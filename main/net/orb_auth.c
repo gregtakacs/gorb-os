@@ -606,7 +606,9 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     if (!hex_field(r->boot, boot, 16) || !orb_ct_eq(boot, a->boot, 16))
         return refuse(v, 401, "stale_boot");
     /* 8. the orb's own clock, whatever it says it is (§4's decision) */
-    if (!time_field(r->time, &t)) return refuse(v, 401, "stale_time");
+    /* time 0 is refused: step 11's store marks an empty slot with t == 0, so a nonce kept at
+     * time 0 would be replayable while an unset clock (0 at boot) is within the window of it */
+    if (!time_field(r->time, &t) || t == 0) return refuse(v, 401, "stale_time");
     {
         const int64_t d = t > r->now ? t - r->now : r->now - t;
         if (d > (int64_t)ORB_AUTH_WINDOW_S) return refuse(v, 401, "stale_time");

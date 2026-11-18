@@ -954,6 +954,16 @@ def t_time_and_nonce():
     check(v.status == 401 and v.code == "replayed"
           and v.json["error"] == "this request was already used",
           "a replayed nonce: %r" % v)
+    # X-Orb-Time 0 is refused: the replay store marks an empty slot with t == 0, so a request
+    # stored at time 0 would be replayable while an unset clock (it starts at 0 at boot) is
+    # within five minutes of it.
+    clean_list()
+    v = gate("GET", "/api/v1/paired", t=0, nonce="c" * 32, now=100, **kw)
+    check(v.status == 401 and v.code == "stale_time", "X-Orb-Time 0 on an unset clock: %r" % v)
+    v = gate("GET", "/api/v1/paired", t=0, nonce="c" * 32, now=100, **kw)
+    check(v.status == 401, "X-Orb-Time 0 twice on an unset clock, the second time: %r" % v)
+    v = gate("GET", "/api/v1/paired", t=1, nonce="d" * 32, now=100, **kw)
+    check(v.status == 0, "X-Orb-Time 1 on an unset clock was refused: %r" % v)
     # A refused request must not spend a nonce (§8 step 11's ordering).
     clean_list()
     v = gate("GET", "/api/v1/paired", nonce="b" * 32, cid="ffffffffffffffff", secret=MGR_SEC)

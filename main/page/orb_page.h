@@ -1,0 +1,76 @@
+/* orb_page.h — the page server's door onto httpd (gal5-design §3.3, §3.4). Three handlers,
+ * the gate that wraps every other route, the per-page token, the route registry G3 plugs
+ * into, the page-presence answer the settings page reads, and the owner-auth seam.
+ *
+ * The decisions themselves are pure and live in orb_page_rules.c; the OS facts live behind
+ * orb_page_os.h. What is here is the wiring that cannot be pure — httpd calls, PSRAM
+ * tables, the stream — and the one security rule it adds of its own: a token table in
+ * PSRAM, one slug's token per boot, never written to any store (§0: no flash, no NVS). */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "esp_http_server.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* §3.2/§3.3: the page server holds state for at most this many slugs — tokens, routes,
+ * presence. ORB_APP_CAP installed apps is the floor (orb_page_os.c asserts it): nothing
+ * can have a page that cannot be installed. */
+#define ORB_PAGE_APPS_MAX 8u
+
+/* §3.3 step 4: the one PSRAM buffer a page request holds, and the most any one card read
+ * asks for. orb_page_os.c pins it against ORB_APP_REGION_PIECE and ORB_PZ_CD_MAX. */
+#define ORB_PAGE_PIECE 32768u
+
+typedef struct {
+    const char     *path;     /* what follows /api/v1/apps/<slug>/, e.g. "list"; [a-z0-9_-/], 1-32 B */
+    httpd_method_t  method;   /* HTTP_GET or HTTP_POST */
+    esp_err_t     (*handler)(httpd_req_t *req);
+} orb_page_route_t;
+
+/* Register an app's routes. `slug` and `routes` must outlive the program (string literals and
+ * a static const array). Boot only: call before orb_net_start(); after the server is up it
+ * answers ESP_ERR_INVALID_STATE. ESP_ERR_NO_MEM past ORB_PAGE_APPS_MAX (8) slugs,
+ * ESP_ERR_INVALID_ARG for a bad slug, path, method, a NULL handler or a duplicate. */
+esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, size_t n);
+
+/* Boot ladder, before orb_net_start() like orb_page_routes_add: idempotent; registers
+ * the CONFIG_ORB_DEBUG_HTTP fixture's echo route under slug "pagefix" (§3.4). */
+void orb_page_init(void);
+
+/* The server is up: orb_page_routes_add answers ESP_ERR_INVALID_STATE from now. */
+void orb_page_seal(void);
+
+/* Does this slug have a page? 1 yes, 0 no, -1 unknown (the card cannot answer right now,
+ * nothing cached). §3.7: the settings row's Open button reads exactly this, cached per
+ * slug and editor_crc in PSRAM. */
+int orb_page_has(const char *slug);
+
+/* THE owner-auth seam (gal5-design §3.6). Owner, 2026-11-18: "don't worry about the auth
+ * check for now. We'll have it designed." When that design lands it lands HERE: this is
+ * called on every OS route (through orb_page_os_gate) and every app route (through
+ * orb_page_h_api) before anything else a stranger could be refused for. It will also
+ * decide #27's non-browser clients (a script, Home Assistant) being admitted to an app's
+ * routes, which today answer the page alone; a Host check against DNS rebinding; and a
+ * cross-site POST check for the OS routes, which today answer the LAN as always.
+ * It returns true today. */
+bool orb_page_owner_ok(httpd_req_t *req);
+
+esp_err_t orb_page_h_page(httpd_req_t *req);        /* GET      "/apps/..."        */
+esp_err_t orb_page_h_api(httpd_req_t *req);         /* GET+POST "/api/v1/apps/..." */
+esp_err_t orb_page_h_preflight(httpd_req_t *req);   /* OPTIONS  "/api/v1/apps/..." */
+
+/* Every other route in orb_net.c's table: registered as {uri, method, .handler =
+ * orb_page_os_gate, .user_ctx = &uris[i]}, it refuses Origin null, asks the seam, and
+ * calls ((const httpd_uri_t *)req->user_ctx)->handler(req). A request it passes gets no
+ * header from this gate at all (§3.4). */
+esp_err_t orb_page_os_gate(httpd_req_t *req);
+
+#ifdef __cplusplus
+}
+#endif

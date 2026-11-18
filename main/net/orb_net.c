@@ -99,6 +99,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_map_raster.h" /* /api/v1/debug/map_bench, radar-plan R0 */
 #include "orb_glass.h"      /* /status: the glass region (§6.21) */
 #include "orb_ring.h"       /* /status: the OS ring's owner, fraction, effect, on_glass (§64.1) */
+#include "orb_page.h"       /* gal5: the page server's handlers, its gate on every other route */
 
 static const char *TAG = "orb_net";
 
@@ -7600,10 +7601,18 @@ static esp_err_t h_app_settings(httpd_req_t *req)
     char b[256], e_slug[2 * ORB_APP_SLUG_MAX], e_title[2 * 40];
     json_put(e_slug, sizeof e_slug, a->slug);
     json_put(e_title, sizeof e_title, a->title ? a->title : "");
+    /* gal5-design §3.7: an app whose card region holds page/index.html gets a page key the
+     * settings page draws an Open button from. orb_page_has answers 1, 0 or -1 (the card
+     * cannot say); only 1 adds the key, and the path is the entry URL — the 302 to the
+     * tokened directory is the page server's, not this route's. Worst case the line below
+     * carries is fixed(43) + slug(47) + title(80) + page(65) + dist(12) = 247, inside b. */
+    char pg[ORB_APP_SLUG_MAX * 2 + 24] = "";
+    if (orb_page_has(a->slug) == 1)
+        snprintf(pg, sizeof pg, ",\"page\":\"/apps/%s/\"", e_slug);
     orb_units_t u;
     orb_units_get(&u);
-    snprintf(b, sizeof b, "{\"slug\":\"%s\",\"title\":\"%s\",\"dist\":\"%s\",\"settings\":", e_slug,
-             e_title, orb_units_key(ORB_UNITS_DIST, u.dist));
+    snprintf(b, sizeof b, "{\"slug\":\"%s\",\"title\":\"%s\"%s,\"dist\":\"%s\",\"settings\":", e_slug,
+             e_title, pg, orb_units_key(ORB_UNITS_DIST, u.dist));
     httpd_resp_send_chunk(req, b, HTTPD_RESP_USE_STRLEN);
     if (a->schema && a->schema_len) httpd_resp_send_chunk(req, a->schema, (ssize_t)a->schema_len);
     else httpd_resp_send_chunk(req, "[]", 2);
@@ -8726,8 +8735,18 @@ static esp_err_t net_start_httpd(void)
      * places, maps and bench doors (radar-plan R1-R3c) and §59's /api/v1/carousel the merged
      * table is 65 textual, so the ceiling moves to 72. §66/§67 (v1.8.2) retired three
      * pages and added the display pair, the manifest and the icon: 72 textual, so the
-     * ceiling moves to 76 (a slot is one pointer in httpd's table). */
-    cfg.max_uri_handlers  = 76;
+     * ceiling moves to 76 (a slot is one pointer in httpd's table). gal5's four page
+     * routes (apps/ star, api/v1/apps/ star, as GET, GET, POST and OPTIONS) bring the
+     * textual count to 77 — the 73 registered today, one over the figure design §1
+     * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. */
+    cfg.max_uri_handlers  = 84;
+    /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
+     * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
+     * template here carries no trailing star or question mark, and
+     * httpd_uri_match_wildcard matches such a template exactly, so the routes above match
+     * as they always did. httpd answers the FIRST match in registration order, so the
+     * wildcards stay the table's last entries. */
+    cfg.uri_match_fn       = httpd_uri_match_wildcard;
     /* 8192, not the 4096 HTTPD_DEFAULT_CONFIG() ships (esp_http_server.h:57). The
      * theme routes put a FATFS file operation on this task: f_open/f_write walk the
      * FAT with their own buffers, and the OTA chunk and upload receive buffers are
@@ -8937,15 +8956,43 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/favicon.ico",       .method = HTTP_GET, .handler = h_captive },
         { .uri = "/gen_204",           .method = HTTP_GET, .handler = h_captive },
         { .uri = "/connect/test.php",  .method = HTTP_GET, .handler = h_captive },
+        /* gal5 (gallery-plan §2.8, gal5-design §3): app pages and their own routes. Prefix
+         * routes, so they stay LAST: httpd answers the first match, and every exact route
+         * above must win over them. Only these four are not wrapped by orb_page_os_gate.
+         * Two known side effects are accepted: a GET to a POST-only /api/v1/apps/<word>
+         * route now answers the page dispatcher's 404 rather than httpd's 405, and an
+         * OPTIONS to one of them answers 404 rather than 405 — the wildcard route stands
+         * in front, and it is the dispatcher that says no. */
+        { .uri = "/apps/*",        .method = HTTP_GET,     .handler = orb_page_h_page },
+        { .uri = "/api/v1/apps/*", .method = HTTP_GET,     .handler = orb_page_h_api },
+        { .uri = "/api/v1/apps/*", .method = HTTP_POST,    .handler = orb_page_h_api },
+        { .uri = "/api/v1/apps/*", .method = HTTP_OPTIONS, .handler = orb_page_h_preflight },
     };
+    /* Boot the page server's own tables first (tokens, routes, presence), register the
+     * whole table through the gate, then seal the registry: nothing adds a route once the
+     * server is answering (gal5-design §3.4). */
+    orb_page_init();
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        /* gal5-design §2: a sandboxed page's Origin is `null` whichever app it belongs to,
+         * and that Origin reaches every OS route a page can script toward. The gate refuses
+         * it there — every entry goes out wrapped except the page server's own three, which
+         * answer their own Origins and read the token themselves. The wrapped copy carries
+         * &uris[i] in user_ctx; the table is static const, so the pointer outlives the
+         * server, and the gate dispatches the real handler for every request it lets by. */
+        httpd_uri_t u = uris[i];
+        if (u.handler != orb_page_h_page && u.handler != orb_page_h_api &&
+            u.handler != orb_page_h_preflight) {
+            u.handler = orb_page_os_gate;
+            u.user_ctx = (void *)&uris[i];
+        }
         /* Checked, not ignored: past max_uri_handlers this returns
          * ESP_ERR_NO_MEM and the endpoint simply 404s forever with nothing in the
          * log — which is how a nine-route server silently loses its ninth route. */
-        const esp_err_t re = httpd_register_uri_handler(s_server, &uris[i]);
+        const esp_err_t re = httpd_register_uri_handler(s_server, &u);
         if (re != ESP_OK)
             ESP_LOGE(TAG, "uri %s: %s (raise max_uri_handlers)", uris[i].uri, esp_err_to_name(re));
     }
+    orb_page_seal();
 
     return ESP_OK;
 }

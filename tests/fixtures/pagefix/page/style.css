@@ -1,0 +1,17 @@
+/* pagefix: plain styling, no framework and nothing fetched from anywhere but this app's
+   own folder — a sandboxed page has no business asking another machine for anything. */
+body { background: #14161a; color: #e8eaee; font: 16px/1.5 system-ui, sans-serif;
+       margin: 0 auto; max-width: 34em; padding: 2em 1em 3em; }
+h1 { font-size: 1.4em; font-weight: 600; margin: 0 0 .4em; }
+h1 .dot { width: .7em; height: .7em; margin-right: .45em; }
+p { color: #9aa0aa; }
+code { background: #1f232a; border-radius: 3px; padding: 0 .3em; }
+ul#out { list-style: none; margin: 1.4em 0; padding: 0; }
+ul#out li { border-left: 3px solid #444; margin: 0 0 .45em; padding: .3em .7em; }
+ul#out li.ok { border-left-color: #3f9d63; }
+ul#out li.bad { border-left-color: #d1603f; }
+form { margin-top: 2em; }
+button { background: #242a33; border: 1px solid #3b434f; border-radius: 6px;
+         color: inherit; font: inherit; padding: .5em .9em; }
+button:focus-visible { outline: 2px solid #6fa8dc; outline-offset: 2px; }
+.note { font-size: .85em; }

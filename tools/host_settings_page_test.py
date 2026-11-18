@@ -10,6 +10,8 @@
             (esprima cannot see a dropped definition; the phone's dead button can)
   doors     the page reaches every setting through the orb's own /api/v1 doors, and
             each of those doors is registered in orb_net.c's URI table
+  open    an app with a page gets a button.act Open that window.open()s the answer's
+            d.page in a noopener new tab (gal5-design §3.7); without d.page, no button
   served    h_index serves it on a connected orb and the provisioning page in a
             setup boot, and the build embeds it
   gone      no route or link to the pages §67 retired (/timezone, /themes, /apps),
@@ -103,6 +105,20 @@ def main():
     # card's list, so a changed or removed theme never draws a stale picture
     check('t.serial + ":" + t.baked' in js and "prevPrune(themes)" in js,
           "the preview cache must key on serial:baked and prune to the card's themes")
+    # gal5-3 §3.7: the Open row. window.open is known to the calls check as a method of
+    # window and as nothing else — a bare open( is not a browser function; the row rides
+    # the answer's page field, and it opens the new tab with the noopener feature.
+    check(re.search(r"(?<![.\w$])open\s*\(", code) is None and "window.open(" in js,
+          "the page must call window.open as a method of window; a bare open() is not a call")
+    oa = js[js.index("function openApp"):js.index("function loadApps")] \
+        if "function openApp" in js and "function loadApps" in js else ""
+    check("d.page" in oa and oa.find("d.page") < oa.find("window.open"),
+          "the Open button is conditional on d.page — no page, no button")
+    check('window.open(d.page, "_blank", "noopener")' in oa,
+          "Open opens d.page in a new tab, noopener")
+    check('el("button", "act", "Open")' in oa and
+          "\"'s own page in a new tab.\"" in oa,
+          "the row is a button.act Open with the design's help line")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
     check("/timezone" not in net.split("static const char HTML_LANDING")[1].split(";\n")[0],

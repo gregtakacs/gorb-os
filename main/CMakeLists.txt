@@ -126,6 +126,17 @@ idf_component_register(
         # it as it stands; nothing calls it until gal1-3 and gal1-4.
         "gallery/orb_photo_fmt.c"
         "gallery/orb_photo.c"
+        # gal5-design §3.1: the page server's pure half — the URI and gate rules, and the bounded
+        # zip reader over the editor region. Neither has an IDF include, so
+        # tools/host_page_test.py compiles both as they stand; orb_page.c (gal5-2) is the first
+        # caller.
+        "page/orb_page_rules.c"
+        "page/orb_page_zip.c"
+        # gal5-2: the handlers, gate, token, registry, presence cache and owner seam, plus the
+        # OS-fact seam they stand behind (orb_page_os.c is the only main/page/ file that
+        # includes the OS headers, and the host suite fakes it).
+        "page/orb_page.c"
+        "page/orb_page_os.c"
         "sd/orb_sd.c"
         "sd/orb_sd_dma.c"     # the card's own DMA arena (heap_caps wraps below)
         "sd/orb_files.c"
@@ -166,6 +177,9 @@ idf_component_register(
         # gal1-design §2: main/gallery is on the path so the worker's two halves, and gal1-4's
         # boot-ladder call, name each other by header alone.
         "gallery"
+        # gal5-design §3.1: main/page is on the path so the page server's two pure halves, and
+        # gal5-2/-3's callers, name each other by header alone.
+        "page"
         "sd"
         "usb"
         "util"

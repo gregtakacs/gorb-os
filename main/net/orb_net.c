@@ -5578,12 +5578,419 @@ static esp_err_t h_debug_png_bench(httpd_req_t *req)
  * /sd/radar-bench, or read them in turn as a loop would, pace ms apart, each into PSRAM, either
  * straight (FatFs bounces every sector) or through a lent display tile (multi-block reads). Each
  * file under the card lock, as an app's read would be; min/avg/max per file. */
+/* ---- gallery-plan G0: one photo, card to cache, timed (op=jpeg on card_bench) ----------------
+ * The worker's path on one original, as G1 would run it: the JPEG streamed off the card in
+ * pieces under the card lock (a phone photo is bigger than the PSRAM free, so it is never read
+ * whole), EXIF orientation from the first piece, the ROM's tjpgd at a scale, the centre square
+ * box-filtered into a 466 plane as the blocks arrive (a band of row sums, no full-size copy),
+ * a 96 thumbnail, and both written to the card. Every phase timed; the dial's frames counted. */
+#include "rom/tjpgd.h"
+#include "esp_jpeg_enc.h"                      /* (c): the ~1k crop preview, encoded as rows pass */
+
+/* esp_new_jpeg asks for its working memory "internal first" (jpeg_calloc_inner: ~8 KB, the
+ * cliff this board lives on). Wrapped at link time (main/CMakeLists.txt) so it is PSRAM's,
+ * unless the bench asks for the library's own choice (encmem=int) to compare. */
+static bool s_jpeg_internal;
+void *__real_jpeg_calloc_inner(size_t size);
+void *__real_jpeg_calloc_align_inner(size_t size, int aligned);
+void *__wrap_jpeg_calloc_inner(size_t size)
+{
+    if (s_jpeg_internal) return __real_jpeg_calloc_inner(size);
+    return heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+void *__wrap_jpeg_calloc_align_inner(size_t size, int aligned)
+{
+    if (s_jpeg_internal) return __real_jpeg_calloc_align_inner(size, aligned);
+    return heap_caps_aligned_calloc((size_t)aligned, 1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+#define JB_D      466
+#define JB_TH     96
+#define JB_ROWS   24                  /* dest rows the band of sums holds */
+
+typedef struct {
+    int      fd;
+    uint8_t *buf;
+    size_t   cap, len, pos, total;
+    int64_t  read_us;
+    int      pieces, tiled;
+    bool     tile, err;
+    /* out */
+    uint16_t *plane;
+    uint16_t (*acc)[4];               /* [JB_ROWS * JB_D] r, g, b, n */
+    int       side, sx0, sy0, orient;
+    int       next_row;               /* the first dest row not yet flushed */
+    int64_t   last_yield, yield_us;
+    int       yields;
+    /* (c): the whole frame at the decode's scale, 16 rows a strip into the block encoder */
+    jpeg_enc_handle_t enc;
+    uint8_t  *strip;                  /* fw x 16 RGB888, 16-byte aligned */
+    int       fw, fh, strip_y0, strip_rows, enc_blocks;
+    uint8_t  *jpg;
+    int       jpg_cap, jpg_len, enc_err;
+    int64_t   enc_us;
+} jb_t;
+
+static void jb_enc_strip(jb_t *b)
+{
+    if (!b->enc || b->enc_err || !b->strip_rows) return;
+    const size_t row = (size_t)b->fw * 3;
+    for (int r = b->strip_rows; r < 16; r++)          /* the last strip: repeat its bottom row */
+        memcpy(b->strip + r * row, b->strip + (b->strip_rows - 1) * row, row);
+    const int64_t t0 = esp_timer_get_time();
+    int out = 0;
+    const int e = jpeg_enc_process_with_block(b->enc, b->strip, (int)(row * 16), b->jpg, b->jpg_cap, &out);
+    b->enc_us += esp_timer_get_time() - t0;
+    if (e < 0) b->enc_err = e; else { b->enc_blocks++; if (out > 0) b->jpg_len = out; }
+    b->strip_y0 += 16; b->strip_rows = 0;
+}
+
+static UINT jb_in(JDEC *jd, BYTE *out, UINT n)
+{
+    jb_t *b = (jb_t *)jd->device;
+    UINT done = 0;
+    while (done < n) {
+        if (b->pos >= b->len) {
+            const int64_t t0 = esp_timer_get_time();
+            orb_sd_lock();
+            size_t tsz = 0;
+            uint8_t *t = b->tile ? display_tile_lend(&tsz) : NULL;
+            tsz &= ~(size_t)511u;
+            const size_t ask = t ? (tsz < b->cap ? tsz : b->cap) : b->cap;
+            const ssize_t r = read(b->fd, t ? t : b->buf, ask);
+            if (t) { if (r > 0) memcpy(b->buf, t, (size_t)r); display_tile_return(t); b->tiled++; }
+            orb_sd_unlock();
+            b->read_us += esp_timer_get_time() - t0;
+            b->pieces++;
+            if (r <= 0) { b->err = true; return done; }
+            b->len = (size_t)r; b->pos = 0; b->total += (size_t)r;
+        }
+        size_t k = b->len - b->pos;
+        if (k > n - done) k = n - done;
+        if (out) memcpy(out + done, b->buf + b->pos, k);
+        b->pos += k; done += (UINT)k;
+    }
+    return done;
+}
+
+/* EXIF orientation (tag 0x0112 in IFD0), 1 when absent or unreadable. */
+static int jb_orient(const uint8_t *p, size_t n)
+{
+    size_t i = 2;
+    while (i + 4 <= n && p[i] == 0xFF) {
+        const uint8_t m = p[i + 1];
+        const size_t L = ((size_t)p[i + 2] << 8) | p[i + 3];
+        if (m == 0xE1 && i + 10 + 8 <= n && !memcmp(p + i + 4, "Exif\0\0", 6)) {
+            const uint8_t *t = p + i + 10;
+            const size_t tn = (i + 2 + L <= n ? L - 8 : n - i - 10);
+            const bool le = t[0] == 'I';
+            #define U16(o) (le ? (uint32_t)t[o] | (uint32_t)t[(o) + 1] << 8 : (uint32_t)t[o] << 8 | t[(o) + 1])
+            #define U32(o) (le ? U16(o) | U16((o) + 2) << 16 : U16(o) << 16 | U16((o) + 2))
+            const size_t ifd = U32(4);
+            if (ifd + 2 > tn) return 1;
+            const uint32_t cnt = U16(ifd);
+            for (uint32_t e = 0; e < cnt && ifd + 2 + e * 12 + 12 <= tn; e++) {
+                const size_t o = ifd + 2 + e * 12;
+                if (U16(o) == 0x0112) { const int v = (int)U16(o + 8); return v >= 1 && v <= 8 ? v : 1; }
+            }
+            #undef U16
+            #undef U32
+            return 1;
+        }
+        if (m == 0xDA) break;
+        i += 2 + L;
+    }
+    return 1;
+}
+
+static void jb_put(jb_t *b, int dx, int dy, uint16_t px)
+{
+    const int M = JB_D - 1;
+    int x = dx, y = dy;
+    switch (b->orient) {
+    case 3: x = M - dx; y = M - dy; break;
+    case 6: x = M - dy; y = dx; break;      /* shot rotated: turn it 90° clockwise */
+    case 8: x = dy; y = M - dx; break;
+    default: break;
+    }
+    b->plane[y * JB_D + x] = px;
+}
+
+/* every dest row whose source ends at or above src row `upto` is whole: average it out */
+static void jb_flush(jb_t *b, int upto)
+{
+    while (b->next_row < JB_D) {
+        const int d = b->next_row;
+        const int src_end = (int)(((int64_t)(d + 1) * b->side + JB_D - 1) / JB_D);
+        if (src_end > upto) break;
+        uint16_t (*a)[4] = b->acc + (d % JB_ROWS) * JB_D;
+        for (int x = 0; x < JB_D; x++) {
+            const unsigned c = a[x][3] ? a[x][3] : 1;
+            const unsigned r = a[x][0] / c, g = a[x][1] / c, bl = a[x][2] / c;
+            jb_put(b, x, d, (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | bl >> 3));
+            a[x][0] = a[x][1] = a[x][2] = a[x][3] = 0;
+        }
+        b->next_row++;
+    }
+}
+
+static UINT jb_out(JDEC *jd, void *bitmap, JRECT *rect)
+{
+    jb_t *b = (jb_t *)jd->device;
+    const int y0 = rect->top - b->sy0;
+    jb_flush(b, y0);                                  /* rows above this block are done */
+    if (b->enc) {                                     /* (c): the whole frame, not the crop */
+        if (rect->top >= b->strip_y0 + 16) jb_enc_strip(b);
+        const uint8_t *q = (const uint8_t *)bitmap;
+        const int rw = rect->right - rect->left + 1;
+        for (int y = rect->top; y <= rect->bottom && y < b->strip_y0 + 16; y++) {
+            memcpy(b->strip + ((size_t)(y - b->strip_y0) * b->fw + rect->left) * 3, q + (size_t)(y - rect->top) * rw * 3, (size_t)rw * 3);
+            if (y - b->strip_y0 + 1 > b->strip_rows) b->strip_rows = y - b->strip_y0 + 1;
+        }
+    }
+    const uint8_t *s = (const uint8_t *)bitmap;
+    const int w = rect->right - rect->left + 1;
+    for (int y = rect->top; y <= rect->bottom; y++) {
+        const int sy = y - b->sy0;
+        if (sy < 0 || sy >= b->side) { s += w * 3; continue; }
+        const int dy = (int)((int64_t)sy * JB_D / b->side);
+        if (dy - b->next_row >= JB_ROWS) { s += w * 3; continue; }   /* cannot happen at side ≥ D */
+        uint16_t (*a)[4] = b->acc + (dy % JB_ROWS) * JB_D;
+        for (int x = rect->left; x <= rect->right; x++, s += 3) {
+            const int sx = x - b->sx0;
+            if (sx < 0 || sx >= b->side) continue;
+            uint16_t *q = a[(int)((int64_t)sx * JB_D / b->side)];
+            q[0] += s[0]; q[1] += s[1]; q[2] += s[2]; q[3]++;
+        }
+    }
+    const int64_t now = esp_timer_get_time();
+    if (now - b->last_yield > 20000) {                /* a worker never starves the idle task */
+        vTaskDelay(1);
+        const int64_t after = esp_timer_get_time();
+        b->yield_us += after - now; b->yields++; b->last_yield = after;
+    }
+    return 1;
+}
+
+static bool jb_write(const char *path, const void *data, size_t n, int64_t *us)
+{
+    char tmp[112];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    const int64_t t0 = esp_timer_get_time();
+    orb_sd_lock();
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    orb_sd_unlock();
+    size_t got = 0;
+    while (fd >= 0 && got < n) {                      /* 32 KB pieces, the lock per piece */
+        const size_t ask = n - got < 32768 ? n - got : 32768;
+        orb_sd_lock();
+        const ssize_t r = write(fd, (const uint8_t *)data + got, ask);
+        orb_sd_unlock();
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    orb_sd_lock();
+    if (fd >= 0) close(fd);
+    const bool ok = fd >= 0 && got == n && (unlink(path), rename(tmp, path) == 0);
+    orb_sd_unlock();
+    *us += esp_timer_get_time() - t0;
+    return ok;
+}
+
+static esp_err_t jb_bench(httpd_req_t *req)
+{
+    char rel[96] = "", v[8];
+    if (!q_param(req, "path", rel, sizeof rel) || strstr(rel, ".."))
+        return httpd_resp_sendstr(req, "{\"error\":\"path\"}");
+    const int force = q_param(req, "scale", v, sizeof v) ? atoi(v) : -1;
+    const int chunk_kb = q_param(req, "chunk", v, sizeof v) ? atoi(v) : 32;
+    const bool tile = q_param(req, "tile", v, sizeof v) && v[0] == '1';
+    const bool wr = !q_param(req, "write", v, sizeof v) || v[0] != '0';
+    const bool send = q_param(req, "send", v, sizeof v) && v[0] == '1';
+    const bool ws_int = q_param(req, "ws", v, sizeof v) && !strcmp(v, "int");
+    if (chunk_kb < 4 || chunk_kb > 256) return httpd_resp_sendstr(req, "{\"error\":\"chunk 4-256\"}");
+    if (orb_sd_ensure_mounted() != ESP_OK) return httpd_resp_sendstr(req, "{\"error\":\"no card\"}");
+
+    char full[128];
+    snprintf(full, sizeof full, ORB_SD_BASE "/%s", rel);
+    const size_t ps0 = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    jb_t b = { .fd = -1, .cap = (size_t)chunk_kb * 1024u, .tile = tile };
+    b.buf   = heap_caps_malloc(b.cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    b.plane = heap_caps_malloc(JB_D * JB_D * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    b.acc   = heap_caps_calloc(JB_ROWS * JB_D, sizeof *b.acc, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const size_t WS = 4096;                           /* tjpgd's pool: 3.1 KB for a 4:2:0 at JD_SZBUF 512 */
+    void *work = heap_caps_malloc(WS, ws_int ? MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT : MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint16_t *th = heap_caps_malloc(JB_TH * JB_TH * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const size_t peak_use = ps0 - heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    EXT_RAM_BSS_ATTR static char out[1152];      /* PSRAM: the httpd stack is 8 KB */
+    int rc = -1, scale = -1;
+    int64_t t_prep = 0, t_dec = 0, t_th = 0, t_wr = 0, rd_dec = 0;
+    long fsize = -1;
+    unsigned W = 0, H = 0;
+    bool wrote = false;
+    const uint32_t f0 = display_frames();
+    const int64_t w0 = esp_timer_get_time();
+    if (!b.buf || !b.plane || !b.acc || !work || !th) {
+        snprintf(out, sizeof out, "{\"error\":\"no memory\",\"psram_free\":%u}", (unsigned)ps0);
+        goto done;
+    }
+    memset(b.plane, 0, JB_D * JB_D * 2);
+    {
+        struct stat st;
+        orb_sd_lock();
+        if (stat(full, &st) == 0) fsize = (long)st.st_size;
+        b.fd = open(full, O_RDONLY);
+        orb_sd_unlock();
+    }
+    if (b.fd < 0) { snprintf(out, sizeof out, "{\"error\":\"open\",\"errno\":%d}", errno); goto done; }
+
+    int64_t t_box = 0;   /* the decode callback does the box filter: it is inside decode_ms */
+
+    JDEC jd;
+    int64_t t0 = esp_timer_get_time();
+    /* the first piece: EXIF is read off it before tjpgd starts consuming */
+    {
+        uint8_t one;
+        JDEC peek = { .device = &b };
+        (void)jb_in(&peek, &one, 1);                  /* fills the first piece */
+        b.orient = jb_orient(b.buf, b.len);
+        b.pos = 0;                                    /* and hands it to tjpgd from byte 0 */
+    }
+    rc = jd_prepare(&jd, jb_in, work, WS, &b);
+    t_prep = esp_timer_get_time() - t0;
+    if (rc != JDR_OK) {
+        snprintf(out, sizeof out, "{\"error\":\"prepare\",\"rc\":%d,\"bytes\":%ld}", rc, fsize);
+        goto done;
+    }
+    W = jd.width; H = jd.height;
+    const unsigned shortside = W < H ? W : H;
+    scale = force;
+    if (scale < 0 || scale > 3) {                     /* the smallest decode whose square still spans D */
+        scale = 0;
+        while (scale < 3 && (shortside >> (scale + 1)) >= JB_D) scale++;
+    }
+    b.side = (int)(shortside >> scale);
+    if (b.side < JB_D) {
+        snprintf(out, sizeof out, "{\"error\":\"too small at this scale\",\"side\":%d}", b.side);
+        goto done;
+    }
+    b.sx0 = (int)((W >> scale) - (unsigned)b.side) / 2;
+    b.sy0 = (int)((H >> scale) - (unsigned)b.side) / 2;
+    /* (c): open the block encoder on the whole frame at this scale */
+    const bool prev = !q_param(req, "prev", v, sizeof v) || v[0] != '0';
+    const int q = q_param(req, "q", v, sizeof v) ? atoi(v) : 80;
+    size_t int_before = 0, int_after = 0, int_largest_before = 0, int_largest_after = 0;
+    int enc_open = 0;
+    if (prev) {
+        b.fw = (int)(W >> scale); b.fh = (int)(H >> scale);
+        jpeg_enc_config_t ec = DEFAULT_JPEG_ENC_CONFIG();
+        ec.width = b.fw; ec.height = b.fh;
+        ec.src_type = JPEG_PIXEL_FORMAT_RGB888;
+        ec.subsampling = JPEG_SUBSAMPLE_420;
+        ec.quality = (uint8_t)(q < 30 ? 30 : q > 95 ? 95 : q);
+        s_jpeg_internal = q_param(req, "encmem", v, sizeof v) && !strcmp(v, "int");
+        int_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        int_largest_before = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        enc_open = jpeg_enc_open(&ec, &b.enc);
+        int_after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        int_largest_after = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        if (enc_open != JPEG_ERR_OK) b.enc = NULL;
+        if (b.enc && jpeg_enc_get_block_size(b.enc) != b.fw * 16 * 3) { b.enc_err = -100 - jpeg_enc_get_block_size(b.enc) / 1000; }
+        b.strip = b.enc ? heap_caps_aligned_alloc(16, (size_t)b.fw * 16 * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+        b.jpg_cap = 512 * 1024;
+        b.jpg = b.enc ? heap_caps_malloc((size_t)b.jpg_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+        if (b.enc && (!b.strip || !b.jpg)) { jpeg_enc_close(b.enc); b.enc = NULL; enc_open = -99; }
+    }
+    b.last_yield = esp_timer_get_time();
+    const int64_t rd_before = b.read_us;
+    t0 = esp_timer_get_time();
+    rc = jd_decomp(&jd, jb_out, (BYTE)scale);
+    jb_flush(&b, INT32_MAX);
+    jb_enc_strip(&b);                                 /* the last strip, padded */
+    t_dec = esp_timer_get_time() - t0;
+    const size_t int_min_enc = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    rd_dec = b.read_us - rd_before;
+    orb_sd_lock(); close(b.fd); orb_sd_unlock(); b.fd = -1;
+
+    int64_t t1 = esp_timer_get_time();
+    for (int y = 0; y < JB_TH; y++)                   /* the thumbnail: a box off the plane */
+        for (int x = 0; x < JB_TH; x++) {
+            const int xa = x * JB_D / JB_TH, xb = (x + 1) * JB_D / JB_TH;
+            const int ya = y * JB_D / JB_TH, yb = (y + 1) * JB_D / JB_TH;
+            unsigned r = 0, g = 0, bl = 0, c = 0;
+            for (int yy = ya; yy < yb; yy++)
+                for (int xx = xa; xx < xb; xx++) {
+                    const uint16_t p = b.plane[yy * JB_D + xx];
+                    r += p >> 11; g += (p >> 5) & 63; bl += p & 31; c++;
+                }
+            th[y * JB_TH + x] = (uint16_t)((r / c) << 11 | (g / c) << 5 | (bl / c));
+        }
+    t_th = esp_timer_get_time() - t1;
+
+    if (wr) {
+        orb_sd_lock();
+        mkdir(ORB_SD_BASE "/apps/gallery", 0777);
+        mkdir(ORB_SD_BASE "/apps/gallery/cache", 0777);
+        orb_sd_unlock();
+        wrote = jb_write(ORB_SD_BASE "/apps/gallery/cache/bench.565", b.plane, JB_D * JB_D * 2, &t_wr)
+             && jb_write(ORB_SD_BASE "/apps/gallery/cache/bench.th", th, JB_TH * JB_TH * 2, &t_wr)
+             && (!b.jpg_len || jb_write(ORB_SD_BASE "/apps/gallery/cache/bench.jpg", b.jpg, (size_t)b.jpg_len, &t_wr));
+    }
+    {
+        const double secs = (esp_timer_get_time() - w0) / 1e6;
+        snprintf(out, sizeof out,
+                 "{\"rc\":%d,\"bytes\":%ld,\"w\":%u,\"h\":%u,\"orient\":%d,\"scale\":%d,\"side\":%d,"
+                 "\"prep_ms\":%.0f,\"decode_ms\":%.0f,\"read_in_decode_ms\":%.0f,\"yield_ms\":%.0f,\"yields\":%d,"
+                 "\"box_ms\":%.0f,\"thumb_ms\":%.1f,\"write_ms\":%.0f,\"wrote\":%s,\"total_ms\":%.0f,"
+                 "\"read_kb_s\":%.0f,\"pieces\":%d,\"tiled\":%d,\"chunk_kb\":%d,\"ws\":\"%s\","
+                 "\"psram_free_before\":%u,\"psram_used\":%u,\"psram_largest_now\":%u,\"fps\":%.1f}",
+                 rc, fsize, W, H, b.orient, scale, b.side,
+                 t_prep / 1000.0, t_dec / 1000.0, rd_dec / 1000.0, b.yield_us / 1000.0, b.yields,
+                 t_box / 1000.0, t_th / 1000.0, t_wr / 1000.0, wrote ? "true" : "false", secs * 1000.0,
+                 b.read_us > 0 ? b.total / 1024.0 / (b.read_us / 1e6) : 0.0, b.pieces, b.tiled, chunk_kb,
+                 ws_int ? "int" : "psram", (unsigned)ps0, (unsigned)peak_use,
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+                 (display_frames() - f0) / secs);
+    }
+    {
+        char *e = out + strlen(out) - 1;             /* the encoder's line, onto the end of the JSON */
+        snprintf(e, sizeof out - (size_t)(e - out),
+                 ",\"prev\":{\"open\":%d,\"err\":%d,\"w\":%d,\"h\":%d,\"q\":%d,\"blocks\":%d,\"bytes\":%d,\"enc_ms\":%.0f,"
+                 "\"internal_before\":%u,\"internal_after_open\":%u,\"largest_before\":%u,\"largest_after_open\":%u,\"internal_min\":%u}}",
+                 enc_open, b.enc_err, b.fw, b.fh, q, b.enc_blocks, b.jpg_len, b.enc_us / 1000.0,
+                 (unsigned)int_before, (unsigned)int_after, (unsigned)int_largest_before, (unsigned)int_largest_after,
+                 (unsigned)int_min_enc);
+    }
+    ESP_LOGI(TAG, "jpeg_bench %s: %s", rel, out);
+    if (q_param(req, "send", v, sizeof v) && v[0] == '2' && b.jpg_len) {   /* (c), to look at */
+        httpd_resp_set_type(req, "image/jpeg");
+        const esp_err_t e = httpd_resp_send(req, (const char *)b.jpg, b.jpg_len);
+        if (b.enc) jpeg_enc_close(b.enc);
+        heap_caps_free(b.strip); heap_caps_free(b.jpg);
+        heap_caps_free(b.buf); heap_caps_free(b.plane); heap_caps_free(b.acc); heap_caps_free(work); heap_caps_free(th);
+        return e;
+    }
+    if (send && rc == JDR_OK) {                       /* the plane itself, to look at */
+        httpd_resp_set_type(req, "application/octet-stream");
+        const esp_err_t e = httpd_resp_send(req, (const char *)b.plane, JB_D * JB_D * 2);
+        heap_caps_free(b.buf); heap_caps_free(b.plane); heap_caps_free(b.acc); heap_caps_free(work); heap_caps_free(th);
+        return e;
+    }
+done:
+    if (b.enc) jpeg_enc_close(b.enc);
+    heap_caps_free(b.strip); heap_caps_free(b.jpg);
+    if (b.fd >= 0) { orb_sd_lock(); close(b.fd); orb_sd_unlock(); }
+    heap_caps_free(b.buf); heap_caps_free(b.plane); heap_caps_free(b.acc); heap_caps_free(work); heap_caps_free(th);
+    return httpd_resp_sendstr(req, out);
+}
+
 static esp_err_t h_debug_card_bench(httpd_req_t *req)
 {
     char op[8] = "", v[8];
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_type(req, "application/json");
     (void)q_param(req, "op", op, sizeof op);
+    if (!strcmp(op, "jpeg")) return jb_bench(req);
     const int n = q_param(req, "n", v, sizeof v) ? atoi(v) : 18;
     const int kb = q_param(req, "kb", v, sizeof v) ? atoi(v) : 200;
     const int pace = q_param(req, "pace", v, sizeof v) ? atoi(v) : 250;

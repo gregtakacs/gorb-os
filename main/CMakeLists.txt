@@ -203,6 +203,9 @@ idf_component_register(
 # orb_panic.c records every panic before ESP-IDF's handler prints and resets: the
 # wrap is the only hook that sees faults, abort() and both watchdogs alike.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+# gallery-plan G0 bench: esp_new_jpeg's "internal first" allocations go to PSRAM (orb_net.c)
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=jpeg_calloc_inner" "-Wl,--wrap=jpeg_calloc_align_inner")
 
 # The card's own DMA arena (main/sd/orb_sd_dma.c): the SD stack's small internal-DMA
 # asks, made by the card lock's holder, come from a private multi_heap instead of the

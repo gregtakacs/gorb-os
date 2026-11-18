@@ -227,7 +227,7 @@ record:  char name[56] (the FATFS name with extension, validator-passed)
 `TOO_SMALL 4` (below 466 at the smallest decodable scale), `READ 5` (card error), `TRUNC 6`
 (`JDR_INP`/`JDR_FMT1`: the file ended wrong — the usual face of a copy interrupted by an MSC
 unmount), `WRITE 7`. Every field is bounded on load (magic, version, `count ≤ cap`, record
-bytes == 80, crc, names through `orb_sd_name_ok()`): the file lives on a card a USB host can
+bytes == 80, crc, names through `gal_photo_name_ok()`, plan ruling 20): the file lives on a card a USB host can
 rewrite, so it is parsed as untrusted input, and a refusal falls back to an empty index — a
 full re-walk, not a brick. `PENDING` and `FAILED` rows persist; `PARKED` (§6) does; nothing
 becomes READY except by a completed rename, so a crash mid-pass costs the pass, not the state.
@@ -394,10 +394,12 @@ stays a *measured* claim about the shipped code, not a remembered one.
 - **Two names, one key** (or a `.disc` file already standing at a freshly derived key from a
   card edited elsewhere): the header's size and the row's decide, and the loser re-renders.
   The suite pins the merge's tie-break order so it is deterministic.
-- **A 0-byte or directory entry in `Photos/`:** `orb_sd_name_ok` or a zero size filters it;
+- **A 0-byte or directory entry in `Photos/`:** `gal_photo_name_ok` or a zero size filters it;
   directories are skipped by the walk.
-- **Names FATFS listed that the validator refuses** (leading dot, embedded slash): not a
-  photo, no row, exactly the walk's existing rule for other apps' directories.
+- **Names FATFS listed that the photo rule refuses** (plan ruling 20: a leading dot, a
+  high byte, one of FAT's forbidden characters, a trailing space or dot, over 55 bytes): not a
+  photo, no row. A visible file among them is counted (`orb_fx_walk_name` answers -1) and
+  `orb_photo_unnamed()` serves the last walk's count; hidden entries and folders are not.
 - **The cap:** a walk stops taking rows at `ORB_GAL_MAX_FILES`; the pass logs it and G3's list
   will say "2000 of N" the way `counted` already lets other sources say it. The first 2048 in
   directory order convert; the rest wait for a deletion, which is honest for a first cut.

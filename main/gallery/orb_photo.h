@@ -157,6 +157,11 @@ void orb_photo_invalidate(void);
 /* The index's generation: moves when the index moves (G2's import, §4). */
 uint32_t orb_photo_gen(void);
 
+/* How many visible files the last walk of Photos/ found and could not name (ruling 20: an
+ * accent, one of / \ : * ? " < > |, a trailing space or dot, more than 55 bytes). They get
+ * no row; G3's page says how many there are and that a rename shows them. 0 before a walk. */
+uint32_t orb_photo_unnamed(void);
+
 /* A snapshot of the rows, in walk order, copied under the worker's mutex — a memcpy of
  * the served state, never a card read. Answers the row count whether or not `cap` held
  * them all, 0 before the first pass. */

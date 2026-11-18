@@ -583,6 +583,16 @@ int orb_fx_expire_ok(int io_error, int truncated, uint32_t counted, uint32_t kep
     return !io_error && !truncated && (counted == 0 || kept > 0);
 }
 
+/* What the Photos/ walk does with one directory entry (ruling 20): 1 = a photo's name, kept;
+ * 0 = not the gallery's to mention (a hidden entry such as macOS's "._IMG_1.jpg", a folder, an
+ * interrupted write's .tmp); -1 = a visible file whose name the photo rule refuses, which the
+ * walk counts so the page can say so instead of dropping it in silence. */
+int orb_fx_walk_name(const char *name, int is_dir)
+{
+    if (gal_photo_name_ok(name)) return strstr(name, ".tmp") != NULL ? 0 : 1;
+    return name != NULL && name[0] != '\0' && name[0] != '.' && !is_dir ? -1 : 0;
+}
+
 /* The serve answer for one file (§6's seams): a READY row whose header bytes cannot be
  * vouched for has no render to show, and a row that is not READY never did. The size to go
  * by rides out through `size`. */
@@ -898,7 +908,7 @@ static int pb_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
     } else {
         const char *base = strrchr(src->path, '/');
         base = base ? base + 1 : src->path;
-        if (!orb_sd_name_ok(base)) { res->err = GAL_R_READ; res->msg = "name"; goto done; }
+        if (!gal_photo_name_ok(base)) { res->err = GAL_R_READ; res->msg = "name"; goto done; }
         gal_key(base, res->src_bytes, res->key);
     }
 
@@ -1258,6 +1268,7 @@ static StaticSemaphore_t gal_ix_buf;
 static gal_row_t       *gal_rows;                          /* PSRAM: the index's records */
 static char            *gal_prune_keys;                    /* PSRAM: dead keys, one pass */
 static gal_index_t      gal_ix;
+static volatile uint32_t gal_unnamed;  /* the last whole walk's refused names (ruling 20) */
 static char            *gal_crops;                         /* PSRAM, or NULL for none */
 static size_t           gal_crops_len;
 static uint32_t         gal_pass_seq;
@@ -1479,14 +1490,17 @@ static bool gal_index_load(void)
 /* ---- Photos/, in batches of ORB_GAL_WALK_BATCH readdir calls: the DIR keeps its
  * place across a release, so a card the door wants comes back to the same
  * directory it was already reading (design §3's amendment).  Every regular file
- * counts, whatever it is called; only the names the card itself would accept are
- * kept, and only up to the gallery's cap. */
+ * counts, whatever it is called; only the names the photo rule accepts are kept,
+ * and only up to the gallery's cap.  A visible entry the rule refuses is counted in
+ * *bad_out, so the page can say "N photos have names the gallery cannot use" instead of
+ * the walk dropping them in silence (ruling 20). */
 static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_out,
-                            uint32_t *counted_out, bool *io_out, bool *trunc_out)
+                            uint32_t *counted_out, uint32_t *bad_out, bool *io_out,
+                            bool *trunc_out)
 {
-    uint32_t n = 0, cnt = 0;
+    uint32_t n = 0, cnt = 0, bad = 0;
     bool io = false, trunc = false;
-    *n_out = 0; *counted_out = 0; *io_out = false; *trunc_out = false;
+    *n_out = 0; *counted_out = 0; *bad_out = 0; *io_out = false; *trunc_out = false;
 
     if (!card_hold()) return false;
     DIR *dir = opendir(GAL_PHOTOS);
@@ -1503,8 +1517,9 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
         if (!card_hold()) { io = true; break; }
         while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
             seen++;
-            if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
-            if (strstr(de->d_name, ".tmp") != NULL) continue;      /* interrupted writes */
+            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
+            if (take < 0) bad++;                                   /* a photo we cannot name */
+            if (take <= 0) continue;                               /* the dot, the length, the set */
             snprintf(pend[np++], sizeof pend[0], "%.55s", de->d_name);
         }
         card_release();
@@ -1520,7 +1535,7 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
             card_release();
             if (!reg) continue;
             cnt++;                                                  /* every regular file */
-            if (!orb_sd_name_ok(pend[i])) continue;                /* not ours to name */
+            if (!gal_photo_name_ok(pend[i])) continue;             /* not ours to name */
             if (n >= cap) { trunc = true; continue; }
             snprintf(ents[n].name, sizeof ents[n].name, "%s", pend[i]);
             ents[n].size = (uint32_t)st.st_size;
@@ -1535,7 +1550,7 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
     if (trunc)
         ESP_LOGW(TAG, "Photos/: the %d-photo cap was reached: the rest wait for a pass that fits",
                  ORB_GAL_MAX_FILES);
-    *n_out = n; *counted_out = cnt; *io_out = io; *trunc_out = trunc;
+    *n_out = n; *counted_out = cnt; *bad_out = bad; *io_out = io; *trunc_out = trunc;
     return !io && !trunc;
 }
 
@@ -1909,9 +1924,16 @@ static bool gal_pass(const char *only)
         gal_walk_entry_t *ents = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *ents,
                                                  GAL_SCRATCH_FLAGS);
         if (ents == NULL) { ESP_LOGE(TAG, "no PSRAM to walk Photos/"); return true; }
-        uint32_t nf = 0, cnt = 0;
+        uint32_t nf = 0, cnt = 0, bad = 0;
         bool io = false, trunc = false;
-        gal_walk_photos(ents, ORB_GAL_MAX_FILES, &nf, &cnt, &io, &trunc);
+        gal_walk_photos(ents, ORB_GAL_MAX_FILES, &nf, &cnt, &bad, &io, &trunc);
+        if (!io) {
+            if (bad != gal_unnamed)
+                ESP_LOGW(TAG, "Photos/: %lu file(s) have names the gallery cannot use (an accent, "
+                              "one of / \\ : * ? \" < > |, a trailing space or dot, or over 55 bytes)",
+                         (unsigned long)bad);
+            gal_unnamed = bad;
+        }
 
         /* §4.4's expiry rule, which is the seam's (§4.4: the index loses rows only to a
          * listing that saw the whole directory).  A walk that could not be trusted hands
@@ -1998,7 +2020,7 @@ static int gal_slot_take(const char *name)
 esp_err_t orb_photo_request(const char *name)
 {
     if (!started()) return ESP_ERR_NO_MEM;
-    if (name == NULL || !orb_sd_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    if (name == NULL || !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;
 
     /* The row is marked here and now: PENDING with its fail count cleared, which is what
      * makes an explicit ask outrank a parked verdict (§5: request() un-parks by force).
@@ -2034,6 +2056,11 @@ void orb_photo_invalidate(void)
 {
     if (!started()) return;
     gal_job(GAL_JOB_ALL, 0);            /* one WAKE is enough: gal_job collapses the rest */
+}
+
+uint32_t orb_photo_unnamed(void)
+{
+    return gal_unnamed;
 }
 
 uint32_t orb_photo_gen(void)

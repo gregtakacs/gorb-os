@@ -18,8 +18,9 @@ over stdin: python holds the references, the C answers, and the two must agree. 
 byte dumps (a band's plane, a cut disc) go to files rather than down the pipe.
 
 The band's reference is the plan's own arithmetic, the strip's a python ramp, the disc's a
-from-scratch pack over orb_disc.h's rule read out of the shipped header, and the name rule is
-linted against orb_sd.c's text so the copy in the fmt file cannot drift from the device's.
+from-scratch pack over orb_disc.h's rule read out of the shipped header, and the photo name
+rule (ruling 20) is judged byte by byte against a python model and linted against the file
+manager's FAT set in orb_sd.c, so a photo the gallery names is one the file manager can delete.
 """
 import os
 import random
@@ -28,6 +29,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -130,6 +132,31 @@ static void ramp(int x, int y, uint8_t *rgb)
 
 static uint32_t lcg(uint32_t *s) { *s = *s * 1103515245u + 12345u; return (*s >> 8) & 0xFFFF; }
 
+/* A name crosses the protocol percent-encoded (ruling 20's names carry spaces and commas,
+ * the protocol's own separators): decoded in place on the way in, encoded on the way out. */
+static char *pct(char *s)
+{
+    char *o = s;
+    for (const char *i = s; *i; i++) {
+        if (*i == '%' && hexv(i[1]) >= 0 && hexv(i[2]) >= 0) {
+            *o++ = (char)(hexv(i[1]) * 16 + hexv(i[2]));
+            i += 2;
+        } else {
+            *o++ = *i;
+        }
+    }
+    *o = 0;
+    return s;
+}
+static void print_name(const char *n)
+{
+    for (const unsigned char *p = (const unsigned char *)n; *p; p++) {
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
+            *p == '.' || *p == '_' || *p == '-') putchar(*p);
+        else printf("%%%02X", *p);
+    }
+}
+
 /* rows and walk entries, as the protocol spells them: name,size,key,status,reason;sep */
 static uint32_t parse_rows(char *s, gal_row_t *out, uint32_t cap)
 {
@@ -144,7 +171,7 @@ static uint32_t parse_rows(char *s, gal_row_t *out, uint32_t cap)
             if (*p == ',') { *p = 0; f[nf++] = p + 1; }
         if (nf < 6) break;
         memset(&out[n], 0, sizeof out[n]);
-        strncpy(out[n].name, f[0], ORB_GAL_NAME_MAX - 1);
+        strncpy(out[n].name, pct(f[0]), ORB_GAL_NAME_MAX - 1);
         out[n].size = (uint32_t)strtoul(f[1], NULL, 10);
         strncpy(out[n].key, f[2], ORB_GAL_KEY_HEX);
         out[n].status = (uint8_t)atoi(f[3]);
@@ -161,9 +188,11 @@ static void print_rows(const gal_row_t *r, uint32_t n)
         printf("-");
         return;
     }
-    for (uint32_t i = 0; i < n; i++)
-        printf("%s%s,%u,%.12s,%u,%u,%u", i ? ";" : "", r[i].name, r[i].size, r[i].key,
-               r[i].status, r[i].reason, r[i].fails);
+    for (uint32_t i = 0; i < n; i++) {
+        printf("%s", i ? ";" : "");
+        print_name(r[i].name);
+        printf(",%u,%.12s,%u,%u,%u", r[i].size, r[i].key, r[i].status, r[i].reason, r[i].fails);
+    }
 }
 
 static uint32_t parse_walk(char *s, gal_walk_entry_t *out, uint32_t cap)
@@ -179,7 +208,7 @@ static uint32_t parse_walk(char *s, gal_walk_entry_t *out, uint32_t cap)
             if (*p == ',') { *p = 0; f[nf++] = p + 1; }
         if (nf < 3) break;
         memset(&out[n], 0, sizeof out[n]);
-        strncpy(out[n].name, f[0], ORB_GAL_NAME_MAX - 1);
+        strncpy(out[n].name, pct(f[0]), ORB_GAL_NAME_MAX - 1);
         out[n].size = (uint32_t)strtoul(f[1], NULL, 10);
         strncpy(out[n].key, f[2], ORB_GAL_KEY_HEX);
         n++;
@@ -223,6 +252,10 @@ int main(void)
             char key[16];
             gal_key(nm ? nm : "", (uint32_t)strtoul(sz ? sz : "0", NULL, 10), key);
             printf("key %s\n", key);
+        } else if (!strcmp(cmd, "pname")) {                 /* the photo name rule, hex in */
+            const size_t n = unhex(strsep(&p, " \n"), blob, sizeof blob - 1);
+            blob[n] = 0;
+            printf("pname %d\n", gal_photo_name_ok((const char *)blob));
         } else if (!strcmp(cmd, "exif")) {
             const size_t n = unhex(strsep(&p, " \n"), blob, sizeof blob);
             printf("exif %d\n", gal_exif_orient(blob, n));
@@ -359,7 +392,7 @@ int main(void)
             printf("\n");
         } else if (!strcmp(cmd, "cropjson")) {
             char *path = strsep(&p, " \n");
-            char *name = strsep(&p, " \n");
+            char *name = pct(strsep(&p, " \n"));
             const uint32_t want = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
             FILE *fp = fopen(path, "rb");
             if (!fp) { printf("cropjson fopen\n"); continue; }
@@ -867,12 +900,19 @@ def idx_bytes(rlist, gen=1, wcap=2048, recbytes=80, count=None, crc=None, fmt=1,
     return bytes(buf)
 
 
+def qn(name):
+    """A name as the driver's protocol carries it: percent-encoded (spaces and commas are its
+    separators, and ruling 20's names hold both)."""
+    return urllib.parse.quote(name, safe="")
+
+
 def rows_spec(rlist):
-    return ";".join("%s,%d,%s,%d,%d,%d" % r for r in rlist) if rlist else "-"
+    return ";".join("%s,%d,%s,%d,%d,%d" % ((qn(r[0]),) + tuple(r[1:])) for r in rlist) \
+        if rlist else "-"
 
 
 def walk_spec(wlist):
-    return ";".join("%s,%d,%s" % (n, s, k) for n, s, k in wlist) if wlist else "-"
+    return ";".join("%s,%d,%s" % (qn(n), s, k) for n, s, k in wlist) if wlist else "-"
 
 
 def parse_rows(tok):
@@ -881,7 +921,8 @@ def parse_rows(tok):
         return out
     for r in tok.split(";"):
         f = r.split(",")
-        out.append((f[0], int(f[1]), f[2], int(f[3]), int(f[4]), int(f[5])))
+        out.append((urllib.parse.unquote(f[0]), int(f[1]), f[2], int(f[3]), int(f[4]),
+                    int(f[5])))
     return out
 
 def hexs(b):
@@ -1281,6 +1322,13 @@ def ck_index(d, tmp):
     f = load(blob)
     check(f[1] == "1" and int(f[2]) == 3 and int(f[3]) == 1, "the round trip loads")
     check(parse_rows(" ".join(f[6:])) == [tuple(r) for r in rows], "row for row")
+    rs = [("IMG_1234 (1), copy.jpg", 5, key_of("IMG_1234 (1), copy.jpg", 5), 1, 0, 0)]
+    n, _, b5 = pack(rs)
+    check(n == 112 and b5 == idx_bytes(rs) and
+          parse_rows(" ".join(load(b5)[6:])) == [tuple(r) for r in rs],
+          "ruling 20: a name with spaces, brackets and a comma packs and loads byte for byte")
+    check(pack([("a.jpg.", 5, key_of("a.jpg.", 5), 1, 0, 0)])[0] == 0,
+          "and the packer refuses a name the photo rule refuses")
     check(load(blob + b"\x00")[1] == "0", "a file with one byte of tail is not ours")
     check(load(blob[:-1])[1] == "0", "a truncated file refuses")
     check(load(bytes(32 + 80 * 3), cap=2048)[1] == "0", "an all-0xFF file refuses")
@@ -1288,7 +1336,16 @@ def ck_index(d, tmp):
     check(load(blob[:4] + b"X" + blob[5:])[1] == "0", "a crc bite refuses")
     b2 = bytearray(blob)
     b2[33:36] = b"a/b"
-    check(load(bytes(b2))[1] == "0", "a name that fails orb_sd_name_ok refuses the whole load")
+    check(load(bytes(b2))[1] == "0", "a name that fails the photo rule refuses the whole load")
+    b2[33:36] = b"a b"
+    b2[16:20] = t32(zlib.crc32(bytes(b2[32:])) & 0xFFFFFFFF)
+    got = load(bytes(b2))
+    n0 = bytes(b2[32:32 + 56]).split(b"\0")[0].decode()
+    check(got[1] == "1" and " " in n0 and parse_rows(" ".join(got[6:]))[0][0] == n0,
+          "ruling 20: a stored name with a space loads (crc re-sealed): %r %s" % (n0, got[:2]))
+    b2[33:36] = b"a*b"
+    b2[16:20] = t32(zlib.crc32(bytes(b2[32:])) & 0xFFFFFFFF)
+    check(load(bytes(b2))[1] == "0", "and one with a '*' refuses, crc or no crc")
     b3 = bytearray(blob)
     b3[60:62] = b"AB"
     check(load(bytes(b3))[1] == "0", "a key that is not 12 lowercase hex refuses")
@@ -1338,7 +1395,7 @@ def ck_crops(d, tmp):
     def find(doc, name, size=0):
         with open(path, "wb") as f:
             f.write(doc if isinstance(doc, bytes) else doc.encode())
-        out = d.ask("cropjson %s %s %d" % (path, name, size)).split(" ")
+        out = d.ask("cropjson %s %s %d" % (path, qn(name), size)).split(" ")
         ok, touched = out[1], int(out[2])
         if ok == "0":
             return None, touched
@@ -1391,6 +1448,9 @@ def ck_crops(d, tmp):
     check(find(b"", "a.jpg", 1)[0] is None, "and so is an empty file")
     check(find(b'{"a.jpg": {"size": 1, "cx": 0.5, "cy": 0.5', "a.jpg", 1)[0] is None,
           "a row the file never closed is auto, not a half-verdict")
+    got, _ = find('{"IMG_1234 (1).jpg": {"size": 7, "cx": 0.25, "cy": 0.5, "zoom": 1, "rot": 0}}',
+                  "IMG_1234 (1).jpg", 7)
+    check(got and got[1] == 0.25, "ruling 20: a crop keyed by a name with spaces and brackets")
     got, touched = find('{"a.jpg": {"size": 1, "cx": 4, "cy": 0.5}}', "a.jpg", 2)
     check(got is None and touched == 0, "the identity check bites before the clamps: t=%d" % touched)
 
@@ -1470,6 +1530,11 @@ def ck_merge(d):
     check(f["prune"] == [A[2]] and f["count"] == 1, "the order of the survivors is index order")
     f = ask([("a/b.jpg", 1000, A[2], 1, 0, 0)], [])
     check(f["count"] == 0, "a stored name the validator refuses goes with the rest")
+    f = ask([], [("IMG_1234 (1).jpg", 1000, A[2]), ("IMG 1, copy.jpg", 2000, B[2])])
+    check(f["count"] == 2 and [r[0] for r in f["rows"]] == ["IMG_1234 (1).jpg", "IMG 1, copy.jpg"],
+          "ruling 20: names with spaces, brackets and a comma become rows: %s" % f)
+    f = ask([], [("a.jpg ", 1000, A[2]), ("b?.jpg", 2000, B[2])])
+    check(f["count"] == 0, "names the photo rule refuses join nothing: %s" % f)
     f = ask([("a.jpg", 1000, A[2], 1, 0, 0)], [("a/b.jpg", 1, "0" * 12)])
     check(f["count"] == 0 and f["prune"] == [A[2]] and f["moved"] == "1",
           "an entry the walk's own rule refuses joins nothing, so the row it stands for dies: %s" % f)
@@ -1607,16 +1672,63 @@ def norm_fn(text, pattern, renames=()):
 
 
 def ck_name_lint():
-    """The store's name rule is one rule; the fmt file's copy is checked against the device's."""
-    dev = norm_fn(open(SD_C).read(), r"bool orb_sd_name_ok\(const char \*name\)\n\{[\s\S]*?\n\}")
-    mine = norm_fn(open(FMT_C).read(), r"static bool gal_name_ok\(const char \*name\)\n\{[\s\S]*?\n\}",
-                   renames=[("static bool gal_name_ok", "bool orb_sd_name_ok"),
-                            ("GAL_NAME_MAX", "ORB_SD_NAME_MAX")])
-    check(dev == mine, "the name rule copied into the fmt file is the store's rule verbatim")
+    """Ruling 20: the photo rule refuses every character the file manager's FAT rule refuses
+    (orb_sd.c fm_seg_ok_read, D39), so any photo row is a name the manager can also delete."""
+    sd = open(SD_C).read()
+    m = re.search(r"static bool fm_seg_ok_read\(const char \*seg[\s\S]*?\n\}", sd)
+    check(m is not None, "the file manager's segment rule is where the lint looks")
+    fm = set(re.findall(r"c == '(\\\\|[^'])'", m.group(0))) if m else set()
+    fm = {"\\" if c == "\\\\" else c for c in fm}
+    check(fm == set('\\:*?"<>|'), "the FAT set read out of orb_sd.c: %s" % sorted(fm))
+    fmt = open(FMT_C).read()
+    m2 = re.search(r"bool gal_photo_name_ok\(const char \*name\)\n\{[\s\S]*?\n\}", fmt)
+    check(m2 is not None, "the photo rule is where the lint looks")
+    mine = set(re.findall(r"c == '(\\\\|[^'])'", m2.group(0))) if m2 else set()
+    mine = {"\\" if c == "\\\\" else c for c in mine}
+    check(fm <= mine and "/" in mine, "the photo rule refuses the FAT set and '/': %s"
+          % sorted(mine))
     hd = open(P("main", "sd", "orb_sd.h")).read()
     m = re.search(r"#define\s+ORB_SD_NAME_MAX\s+(\d+)", hd)
     check(m and int(m.group(1)) + 1 == 56,
           "the index's 56-byte name field is the store's 55-byte name plus its NUL")
+    check(re.search(r"#define GAL_NAME_MAX 55\b", fmt) is not None,
+          "the photo rule's cap is the same 55 bytes")
+
+
+def pname_ref(b):
+    """Ruling 20's photo rule, from its own words."""
+    if not b or b[0] == 0x2E or len(b) > 55:
+        return False
+    if any(c < 0x20 or c > 0x7E or chr(c) in '/\\:*?"<>|' for c in b):
+        return False
+    return b[-1] not in (0x20, 0x2E)
+
+
+def ck_pname(d):
+    """Ruling 20: what a camera or a Windows copy names a photo is a photo."""
+    def ok(b):
+        b = b if isinstance(b, bytes) else b.encode("latin-1")
+        return d.ask("pname %s" % (b.hex() or "-")).split(" ")[1] == "1"
+
+    for nm in ("IMG 1.jpg", "IMG_1234 (1).jpg", "WhatsApp Image 2026-11-18 at 10.23.45 (1).jpeg",
+               "Photo, the beach; #3 & mum's 50% [a] {b} ~!$+=@^`.jpg",
+               " leading space.jpg", "a" * 51 + ".jpg", "IMG~1.JPG", "x"):
+        check(ok(nm), "a photo name the rule must take: %r" % nm)
+    for nm, why in (("", "empty"), (".hidden.jpg", "hidden"), ("._IMG_1.jpg", "AppleDouble"),
+                    ("..", "the escape"), ("a/b.jpg", "a slash"), ("a\\b.jpg", "a backslash"),
+                    ("a.jpg ", "a trailing space FatFs would snip"),
+                    ("a.jpg.", "a trailing dot FatFs would snip"), ("a" * 52 + ".jpg", "56 bytes"),
+                    ("caf\xe9.jpg", "a CP437/latin-1 high byte"), ("caf\xc3\xa9.jpg", "UTF-8"),
+                    ("a\tb.jpg", "a tab"), ("a\x7fb.jpg", "DEL")):
+        check(not ok(nm), "a name the rule must refuse (%s): %r" % (why, nm))
+    for c in '\\:*?"<>|/':
+        check(not ok("a%sb.jpg" % c), "FAT's forbidden %r is refused" % c)
+    wrong = [c for c in range(1, 256) if ok(bytes([0x61, c, 0x61])) != pname_ref(bytes([0x61, c, 0x61]))]
+    check(not wrong, "every byte inside a name agrees with the model: %s" % wrong[:6])
+    wrong = [c for c in range(1, 256) if ok(bytes([c])) != pname_ref(bytes([c]))]
+    check(not wrong, "every one-byte name agrees with the model: %s" % wrong[:6])
+    wrong = [c for c in range(1, 256) if ok(bytes([0x61, c])) != pname_ref(bytes([0x61, c]))]
+    check(not wrong, "every last byte agrees with the model: %s" % wrong[:6])
 
 
 # ---------------------------------------------------------------------------------------
@@ -1944,6 +2056,17 @@ def ck_worker_gates(d, ed):
     def exp(io, tr, cnt, kept):
         return ask("fxexpire %d %d %d %d" % (io, tr, cnt, kept))[1]
 
+    def walk(name, is_dir=0):
+        return ask("fxwalk %s %d" % (name.encode("latin-1").hex() or "-", is_dir))[1]
+
+    check(walk("IMG 1.jpg") == "1" and walk("IMG_1234 (1).jpg") == "1",
+          "walk: ruling 20's names are photos")
+    check(walk("caf\xe9.jpg") == "-1" and walk("a?.jpg") == "-1" and walk("a.jpg ") == "-1",
+          "walk: a visible file the rule refuses is counted, not dropped in silence")
+    check(walk("._IMG_1.jpg") == "0" and walk(".Trashes") == "0",
+          "walk: hidden entries are not counted (macOS leaves ._ twins of every photo)")
+    check(walk("Old? photos", 1) == "0", "walk: a folder is not a photo, whatever its name")
+    check(walk("IMG_1.jpg.tmp") == "0", "walk: an interrupted write is neither kept nor counted")
     check(exp(0, 0, 6, 6) == "1", "expire: a whole walk of six photos lets six rows stand (§4.4)")
     check(exp(1, 0, 6, 6) == "0",
           "expire: a walk that took an I/O error deletes nothing (§4.4's first bar)")
@@ -2266,6 +2389,7 @@ int main(void)
     extern int orb_fx_serve_row(const gal_row_t *row, const uint8_t *hdr, uint32_t *size);
     extern int orb_fx_expire_ok(int io_error, int truncated, uint32_t counted,
                     uint32_t kept);
+    extern int orb_fx_walk_name(const char *name, int is_dir);
     extern int orb_fx_stale(const gal_row_t *row, const uint8_t *hdr, int have_hdr,
                 const gal_crop_t *crop);
 
@@ -2464,6 +2588,15 @@ int main(void)
         } else if (!strcmp(cmd, "fxgen")) {                                  /* mv before */
             uint32_t b4 = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
             printf("fxgen %u\n", orb_fx_gen_next(b4, atoi(strsep(&p, " \n"))));
+        } else if (!strcmp(cmd, "fxwalk")) {                             /* hexname is_dir */
+            static uint8_t nm[128];
+            const char *hx = strsep(&p, " \n");
+            size_t k = 0;
+            for (; hx && hx[0] && hx[1] && k < sizeof nm - 1; hx += 2) {
+                unsigned v; sscanf(hx, "%2x", &v); nm[k++] = (uint8_t)v;
+            }
+            nm[k] = 0;
+            printf("fxwalk %d\n", orb_fx_walk_name((const char *)nm, atoi(strsep(&p, " \n"))));
         } else if (!strcmp(cmd, "fxexpire")) {                   /* io trunc counted kept */
             int io = atoi(strsep(&p, " \n")), tr = atoi(strsep(&p, " \n"));
             uint32_t cnt = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
@@ -2811,19 +2944,23 @@ LINT_MUTATIONS = [
     ("the Photos walk holds the card for the whole listing", lint_walk_holds, PHOTO_C,
      """        while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
             seen++;
-            if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
-            if (strstr(de->d_name, ".tmp") != NULL) continue;      /* interrupted writes */""",
+            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
+            if (take < 0) bad++;                                   /* a photo we cannot name */
+            if (take <= 0) continue;                               /* the dot, the length, the set */""",
      """        while ((de = readdir(dir)) != NULL) {
             seen++;
-            if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
-            if (strstr(de->d_name, ".tmp") != NULL) continue;      /* interrupted writes */"""),
+            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
+            if (take < 0) bad++;                                   /* a photo we cannot name */
+            if (take <= 0) continue;                               /* the dot, the length, the set */"""),
     ("a conversion starts inside the walk's hold", lint_walk_holds, PHOTO_C,
      """            seen++;
-            if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
-            if (strstr(de->d_name, ".tmp") != NULL) continue;      /* interrupted writes */""",
+            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
+            if (take < 0) bad++;                                   /* a photo we cannot name */
+            if (take <= 0) continue;                               /* the dot, the length, the set */""",
      """            seen++; orb_photo_convert(NULL, NULL, NULL);
-            if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
-            if (strstr(de->d_name, ".tmp") != NULL) continue;      /* interrupted writes */"""),
+            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
+            if (take < 0) bad++;                                   /* a photo we cannot name */
+            if (take <= 0) continue;                               /* the dot, the length, the set */"""),
     ("the cache walk stats from inside its hold", lint_walk_holds, PHOTO_C,
      """            seen++;
             if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
@@ -2849,6 +2986,30 @@ LINT_MUTATIONS = [
 # onto the device, or editing it next month. Every one of them bites somewhere above.
 # ---------------------------------------------------------------------------------------
 MUTATIONS = [
+    # ---- ruling 20's photo name rule, judged by the formats' checks ----
+    ("a trailing space is a photo name (FatFs would open another file)",
+     "    return last != ' ' && last != '.';", "    return last != '.';"),
+    ("a trailing dot is a photo name", "    return last != ' ' && last != '.';",
+     "    return last != ' ';"),
+    ("a photo name may hold a '\"'", "            c == '\"' || c == '<'", "            c == '<'"),
+    ("a photo name may hold a '/'", "        if (c == '/' || c == '\\\\' ||", "        if (c == '\\\\' ||"),
+    ("the high half of CP437 passes as a name", "if (c < 0x20 || c > 0x7E) return false;",
+     "if (c < 0x20 || c > 0xFE) return false;"),
+    ("a photo name may run one byte past its field", "        if (n >= GAL_NAME_MAX) return false;",
+     "        if (n > GAL_NAME_MAX) return false;"),
+    ("a hidden name is a photo",
+     "    if (name == NULL || name[0] == '\\0' || name[0] == '.') return false;",
+     "    if (name == NULL || name[0] == '\\0') return false;"),
+    # ---- the walk's count of names it cannot use (ruling 20), judged by the worker's checks ----
+    ("hidden twins are counted as unreadable photos",
+     "name[0] != '\\0' && name[0] != '.' && !is_dir ? -1 : 0;",
+     "name[0] != '\\0' && !is_dir ? -1 : 0;", "photo"),
+    ("a refused name is dropped in silence again",
+     "name[0] != '\\0' && name[0] != '.' && !is_dir ? -1 : 0;",
+     "name[0] != '\\0' && name[0] != '.' && !is_dir && 0 ? -1 : 0;", "photo"),
+    ("a folder with an odd name is counted as a photo",
+     "name[0] != '\\0' && name[0] != '.' && !is_dir ? -1 : 0;",
+     "name[0] != '\\0' && name[0] != '.' && (is_dir || 1) ? -1 : 0;", "photo"),
     # ---- the worker's own seams, mutated in main's file and judged by the policy checks ----
     ("the pass gate forgets the settle window",
      "return mounted && !usb_owned && !share_held && idle_ms >= 1000u;",
@@ -3012,6 +3173,7 @@ def run_all(d, tmp):
     ck_index(d, tmp)
     ck_crops(d, tmp)
     ck_merge(d)
+    ck_pname(d)
     ck_band(d, tmp)
     ck_map(d)
     ck_cut(d, tmp)

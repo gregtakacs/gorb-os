@@ -140,6 +140,11 @@ typedef struct {
 
 /* ---- the key (design §4) -------------------------------------------------------------- */
 
+/* The photo name rule (ruling 20): 1..55 bytes of printable ASCII, no leading '.', none of
+ * / \ : * ? " < > |, no trailing ' ' or '.'. Every name a row, a walk entry, request() or the
+ * index holds passed it. Wider than orb_sd_name_ok, which still judges cache keys. */
+bool gal_photo_name_ok(const char *name);
+
 /* 12 lowercase hex of the low 48 bits of FNV-1a 64 over name, a NUL, then size in decimal. */
 void gal_key(const char *name, uint32_t size, char key[ORB_GAL_KEY_HEX + 1]);
 

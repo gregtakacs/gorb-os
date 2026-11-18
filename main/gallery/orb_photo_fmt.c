@@ -84,24 +84,30 @@ static void wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v
 static void wrf32(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); wr32(p, u); }
 static float rdf32(const uint8_t *p) { uint32_t u = rd32(p); float f; memcpy(&f, &u, 4); return f; }
 
-/* The store's name rule, the copy of orb_sd.c's orb_sd_name_ok that needs no FatFs: the suite
- * lints that the two texts agree (tools/host_photo_test.py), so this is the same verdict. A
- * 56-byte index record holds a name of at most ORB_SD_NAME_MAX (55) bytes and its NUL. */
+/* The gallery's photo name rule (plan §0.1 ruling 20): the file manager's segment rule
+ * (orb_sd.c fm_seg_ok_read, ruling D39), so the names a camera or a Windows copy writes —
+ * "IMG 1.jpg", "IMG_1234 (1).jpg" — are photos, not silently skipped. Accepted: 1..55 bytes
+ * (the index record's 56-byte field and its NUL) of printable ASCII, no leading '.', none of
+ * the characters FAT forbids, no '/', and no trailing ' ' or '.' — FatFs snips those off a
+ * name it looks up, so "a.jpg " would open "a.jpg", another photo. No high bytes: the volume
+ * mounts CP437, so an accented name is not the name on the card. The set leaves out '"', '\\'
+ * and the controls, so a photo name never needs escaping in crops.json or the list's JSON.
+ * Themes and apps keep the store's stricter orb_sd_name_ok; cache files are keys, which pass
+ * both. */
 #define GAL_NAME_MAX 55
-static bool gal_name_ok(const char *name)
+bool gal_photo_name_ok(const char *name)
 {
-    if (name == NULL || name[0] == '\0') return false;
-    if (name[0] == '.') return false;        /* ".", "..", and hidden entries */
+    if (name == NULL || name[0] == '\0' || name[0] == '.') return false;
     size_t n = 0;
     for (const char *p = name; *p; ++p, ++n) {
         if (n >= GAL_NAME_MAX) return false;
-        const char c = *p;
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
-            return false;                    /* '/', '\', space, UTF-8, control */
-        }
+        const unsigned char c = (unsigned char)*p;
+        if (c < 0x20 || c > 0x7E) return false;          /* controls, DEL, CP437's high half */
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') return false;
     }
-    return true;
+    const char last = name[n - 1];
+    return last != ' ' && last != '.';
 }
 
 /* ---- the sniff (design §5.1-2) -------------------------------------------------------- */
@@ -426,7 +432,7 @@ size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap)
     memset(buf, 0, need);
     for (uint32_t i = 0; i < ix->count; i++) {
         const gal_row_t *r = ix->rows + i;
-        if (!gal_name_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;
+        if (!gal_photo_name_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;
     }
     memcpy(buf, "GALI", 4);
     wr32(buf + 4, ix->count);
@@ -466,7 +472,7 @@ bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t 
     if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;
     for (uint32_t i = 0; i < cnt; i++) {                  /* validate, then fill: no partial */
         const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
-        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_name_ok((const char *)rec)) return false;
+        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_photo_name_ok((const char *)rec)) return false;
         if (rec[72] != 0) return false;
         for (int k = 0; k < ORB_GAL_KEY_HEX; k++) {
             const uint8_t c = rec[60 + k];
@@ -628,7 +634,7 @@ bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
     for (uint32_t i = 0; walk && i < walk->count; i++) {
         const gal_walk_entry_t *w = walk->items + i;
         const size_t nl = strlen(w->name);
-        if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_name_ok(w->name)) continue;
+        if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_photo_name_ok(w->name)) continue;
         int at = row_by_name(ix->rows, n, w->name, dead);
         if (at < 0) {                                           /* (1) a name, newly listed */
             if (n >= ix->cap || n >= ORB_GAL_MAX_FILES) continue;  /* §8's cap: the rest wait */

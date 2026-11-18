@@ -1,0 +1,51 @@
+{
+  "name": "sh1-gorb",
+  "repo": "../..",
+  "base": "sh1-gorb",
+  "read": ["/home/greg/docker/worktrees/orb-os-net-sh1-site-ro"],
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "sh1-1-runtimes-zip",
+      "spec": "docs/specs/sh1-1-runtimes-zip.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/packaging/orb-runtimes.py",
+        "tools/host_runtimes_zip_test.py",
+        "tools/orb-manager/Makefile",
+        "Makefile"
+      ],
+      "verify": "bash docs/specs/sh1-1-verify.sh"
+    },
+    {
+      "name": "sh1-2-release-assets",
+      "spec": "docs/specs/sh1-2-release-assets.md",
+      "hard": true,
+      "scope": [
+        "tools/release_assets_check.py",
+        "tools/host_release_assets_test.py",
+        ".github/workflows/release-check.yml",
+        ".github/workflows/release.yml",
+        ".github/workflows/notarize.yml",
+        "tools/release_notes.sh",
+        "RELEASING.md",
+        "BUILDING.md"
+      ],
+      "verify": "bash docs/specs/sh1-2-verify.sh"
+    },
+    {
+      "name": "sh1-3-shelf-publish",
+      "spec": "docs/specs/sh1-3-shelf-publish.md",
+      "hard": true,
+      "scope": [
+        "tools/publish_shelf.py",
+        "tools/host_publish_shelf_test.py",
+        ".github/workflows/release.yml",
+        "RELEASING.md",
+        "apps/README.md"
+      ],
+      "verify": "bash docs/specs/sh1-3-verify.sh"
+    }
+  ]
+}

@@ -1,0 +1,790 @@
+/* orb_photo_fmt.c — the gallery's formats and decisions, with no card (gal1-design §4, §5).
+ *
+ * Compiled as it stands by gcc: tools/host_photo_test.py is the proof, and the firmware builds
+ * the same bytes into the image. No IDF include reaches in here — the device half (gal1-3/-4)
+ * owns the card, the task and the encoder, and calls this file for every decision. The two
+ * includes from the tree are orb_disc.h, whose span rule the disc cut uses and never restates,
+ * and orb_json.h, whose tokenizer is the only way the crops.json finder reads a document (the
+ * same reason the suite compiles main/app/orb_json.c beside this file: no second parser). */
+#include "orb_photo_fmt.h"
+
+#include "orb_disc.h"
+#include "orb_json.h"                     /* the crops.json finder reads through its tokenizer */
+
+#include <stdio.h>
+#include <string.h>
+
+_Static_assert(ORB_GAL_SIDE == ORB_DISC_SIDE, "the gallery's plate is the panel's 466 px disc");
+_Static_assert(ORB_GAL_PAYLOAD == 343736u, "design §4: 171,868 RGB565 pixels, no padding");
+_Static_assert(ORB_GAL_REC_BYTES == 80u, "design §4's index.bin record");
+_Static_assert(ORB_GAL_BAND_ROWS == 24, "plan §2.2 step 4's band of 24 rows of sums");
+
+/* The FNV-1a 64 basis and prime, the same pair the themes' 12-hex ids use. */
+#define FNV_BASIS 14695981039346656037ULL
+#define FNV_PRIME 1099511628211ULL
+
+/* FNV-1a 64 over one run of bytes; hash 0 answers a fold of the whole input from its basis. */
+uint64_t gal_fnv1a64(const void *data, size_t len, uint64_t hash)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    uint64_t h = hash ? hash : FNV_BASIS;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= FNV_PRIME;
+    }
+    return h;
+}
+
+/* Design §4's key: 12 lowercase hex of the low 48 bits over name, a NUL, size in decimal, so a
+ * rename and a resize both move it. Case-sensitive as the card's listing is. */
+void gal_key(const char *name, uint32_t size, char key[ORB_GAL_KEY_HEX + 1])
+{
+    if (key == NULL) return;
+    if (name == NULL) name = "";                /* never answer with a key built from nothing */
+    uint64_t h = gal_fnv1a64(name, strlen(name), 0);
+    h = gal_fnv1a64("", 1, h);                      /* the NUL between the name and the size */
+    char dec[12];
+    int n = 0;
+    if (size == 0) dec[n++] = '0';
+    else {
+        char rev[10];
+        int r = 0;
+        uint32_t v = size;
+        while (v) { rev[r++] = (char)('0' + (v % 10u)); v /= 10u; }
+        while (r) dec[n++] = rev[--r];
+    }
+    h = gal_fnv1a64(dec, (size_t)n, h);
+    snprintf(key, ORB_GAL_KEY_HEX + 1, "%012llx", (unsigned long long)(h & 0xFFFFFFFFFFFFULL));
+}
+
+/* crc32, the reflected IEEE form (zlib's): the header's and the index's one checksum. */
+static uint32_t gal_crc32(const uint8_t *p, size_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(c & 1u));
+    }
+    return ~c;
+}
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void wr32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)((uint32_t)p[0] | (uint32_t)p[1] << 8); }
+static void wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wrf32(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); wr32(p, u); }
+static float rdf32(const uint8_t *p) { uint32_t u = rd32(p); float f; memcpy(&f, &u, 4); return f; }
+
+/* The store's name rule, the copy of orb_sd.c's orb_sd_name_ok that needs no FatFs: the suite
+ * lints that the two texts agree (tools/host_photo_test.py), so this is the same verdict. A
+ * 56-byte index record holds a name of at most ORB_SD_NAME_MAX (55) bytes and its NUL. */
+#define GAL_NAME_MAX 55
+static bool gal_name_ok(const char *name)
+{
+    if (name == NULL || name[0] == '\0') return false;
+    if (name[0] == '.') return false;        /* ".", "..", and hidden entries */
+    size_t n = 0;
+    for (const char *p = name; *p; ++p, ++n) {
+        if (n >= GAL_NAME_MAX) return false;
+        const char c = *p;
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
+            return false;                    /* '/', '\', space, UTF-8, control */
+        }
+    }
+    return true;
+}
+
+/* ---- the sniff (design §5.1-2) -------------------------------------------------------- */
+
+/* One JPEG segment walk over a head: the answer is the marker at the cursor, the flags what it
+ * saw, and the cursor where it stopped. Standalone markers carry no length; everything after
+ * SOS is entropy-coded data the walk must not read as segments. Design §5.2. */
+static size_t seg_walk(const uint8_t *p, size_t n, unsigned *flags, unsigned *marker, int *done)
+{
+    size_t i = 2;                                    /* past SOI, the caller checked it */
+    if (flags) *flags = 0;
+    if (marker) *marker = 0;
+    if (done) *done = 0;
+    while (i + 4 <= n) {
+        if (p[i] != 0xFF) break;                     /* desynced: what it saw stands */
+        const unsigned m = p[i + 1];
+        if (m == 0x00 || m == 0xFF) { i += 1; continue; }        /* fill / stuffed byte */
+        if (m == 0xD9) { if (done) *done = 1; break; }           /* EOI: the head is whole */
+        if (m == 0xDA) {                                           /* SOS: the scan starts */
+            if (flags) *flags |= GAL_M_SOS;
+            if (marker) *marker = m;
+            if (done) *done = 1;
+            break;
+        }
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { i += 2; continue; }   /* no length */
+        const size_t L = ((size_t)p[i + 2] << 8) | (size_t)p[i + 3];
+        if (marker) *marker = m;
+        if (m == 0xC0 || m == 0xC1) { if (flags) *flags |= GAL_M_BASELINE; }
+        else if (m == 0xC2) { if (flags) *flags |= GAL_M_PROGRESSIVE; }
+        else if (m >= 0xC9 && m <= 0xCB) { if (flags) *flags |= GAL_M_UNSUPPORTED; }
+        if (L < 2) break;                            /* a length that is not a length */
+        i += 2 + L;
+    }
+    return i;
+}
+
+/* Design §5.2's flag set, from one segment walk; what the head did not reach stays clear. */
+int gal_jpeg_markers(const uint8_t *p, size_t n, unsigned *flags)
+{
+    unsigned marker = 0;
+    int done = 0;
+    if (flags) *flags = 0;
+    if (!p || n < 2 || p[0] != 0xFF || p[1] != 0xD8) return 0;
+    seg_walk(p, n, flags, &marker, &done);
+    (void)marker;
+    return done;
+}
+
+/* Design §5.1: the EXIF orientation (tag 0x0112 in IFD0) off the first piece — the bench's
+ * jb_orient generalised to every IFD0 tag row with each read bounded against the buffer passed.
+ * Answers 1..8, and 1 for absent, unreadable or out of range: never 0, never above 8. */
+int gal_exif_orient(const uint8_t *p, size_t n)
+{
+    if (!p || n < 2 || p[0] != 0xFF || p[1] != 0xD8) return 1;
+    size_t i = 2;
+    while (i + 4 <= n && p[i] == 0xFF) {
+        const uint8_t m = p[i + 1];
+        const size_t L = ((size_t)p[i + 2] << 8) | (size_t)p[i + 3];
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { i += 2; continue; }
+        if (m == 0xDA || m == 0xD9) break;
+        if (m == 0xE1 && L >= 14 && i + 10 + 8 <= n && !memcmp(p + i + 4, "Exif\0\0", 6)) {
+            const uint8_t *t = p + i + 10;
+            /* The TIFF block runs to the segment's end, or to the buffer's if the piece cut it. */
+            const size_t tn = (i + 2 + L <= n) ? (L - 8) : (n - i - 10);
+            const bool le = t[0] == 'I';
+            if (!(le || (t[0] == 'M' && t[1] == 'M'))) return 1;
+            #define U16(o) (le ? (uint32_t)t[o] | (uint32_t)t[(o) + 1] << 8 : (uint32_t)t[o] << 8 | t[(o) + 1])
+            #define U32(o) (le ? U16(o) | U16((o) + 2) << 16 : U16(o) << 16 | U16((o) + 2))
+            if (U16(2) != 0x2A) return 1;                    /* the TIFF magic: not readable */
+            const size_t ifd = U32(4);
+            if (ifd + 2 > tn) return 1;
+            const uint32_t cnt = U16(ifd);
+            for (uint32_t e = 0; e < cnt; e++) {
+                const size_t o = ifd + 2 + (size_t)e * 12;
+                if (o + 12 > tn) break;                      /* the row runs past the piece */
+                if (U16(o) == 0x0112) {
+                    const int v = (int)U16(o + 8);
+                    return v >= 1 && v <= 8 ? v : 1;
+                }
+            }
+            #undef U16
+            #undef U32
+            return 1;
+        }
+        if (L < 2) break;
+        i += 2 + L;
+    }
+    return 1;
+}
+
+/* Design §5.2's table, entry by entry: what the head says first, tjpgd's code for the rest.
+ * An unknown JDR_* code is a read failure, which is retryable rather than a verdict. */
+gal_reason_t gal_classify(int jd_rc, const uint8_t *head, size_t n)
+{
+    if (!head || n < 2 || head[0] != 0xFF || head[1] != 0xD8) {
+        /* Named here for the log's sake; every one of them, and anything else, is not a JPEG. */
+        return GAL_R_NOT_JPEG;
+    }
+    unsigned flags = 0;
+    gal_jpeg_markers(head, n, &flags);
+    if (flags & GAL_M_PROGRESSIVE) return GAL_R_PROGRESSIVE;
+    if (flags & GAL_M_UNSUPPORTED) return GAL_R_UNSUPPORTED_JPEG;
+    switch (jd_rc) {
+    case 0:  return GAL_R_NONE;                   /* JDR_OK */
+    case 7:                                        /* JDR_FMT2: right format, not supported */
+    case 8:  return GAL_R_UNSUPPORTED_JPEG;       /* JDR_FMT3: not a supported standard */
+    case 2:                                        /* JDR_INP: the stream ended wrong */
+    case 6:  return GAL_R_TRUNC;                  /* JDR_FMT1: damaged data */
+    case 1:                                        /* JDR_INTR */
+    case 3:                                        /* JDR_MEM1 */
+    case 4:                                        /* JDR_MEM2 */
+    case 5:  return GAL_R_READ;                   /* JDR_PAR */
+    default: return GAL_R_READ;
+    }
+}
+
+/* ---- the geometry (design §5.3, §5.5) ------------------------------------------------- */
+
+/* Design §5.3's crop: the square is the short side over the zoom, in the space the crop's
+ * fractions are read against, centred at (cx, cy) and SLID fully inside that frame — the square
+ * never shrinks, so the zoom the page shows never lies. The answer is in source pixels, so an
+ * odd composed quarter-turn (EXIF 6/8 folded into rot by the caller) swaps the axes. */
+bool gal_crop_rect(const gal_crop_t *c, uint32_t w, uint32_t h, gal_rect_t *out)
+{
+    if (!c || !out || w == 0 || h == 0) return false;
+    const bool odd = (c->rot & 1) != 0;
+    const uint32_t fw = odd ? h : w, fh = odd ? w : h;      /* the frame the fractions read on */
+    float zoom = c->zoom;
+    if (!(zoom >= 1.0f)) zoom = 1.0f;                       /* NaN and a hand-edited 0 both */
+    if (zoom > 16.0f) zoom = 16.0f;                         /* refuse to derive geometry from 0 */
+    const uint32_t shortside = fw < fh ? fw : fh;
+    uint32_t side = (uint32_t)((float)shortside / zoom + 0.5f);
+    if (side < 1) side = 1;
+    if (side > shortside) side = shortside;
+    float cx = c->cx, cy = c->cy;
+    if (!(cx >= 0.0f) || cx > 1.0f) cx = 0.5f;              /* clamped, NaN to the centre */
+    if (!(cy >= 0.0f) || cy > 1.0f) cy = 0.5f;
+    int64_t x = (int64_t)(cx * (float)fw + 0.5f) - (int64_t)(side / 2);
+    int64_t y = (int64_t)(cy * (float)fh + 0.5f) - (int64_t)(side / 2);
+    if (x < 0) x = 0;
+    if (x + (int64_t)side > (int64_t)fw) x = (int64_t)fw - (int64_t)side;
+    if (y < 0) y = 0;
+    if (y + (int64_t)side > (int64_t)fh) y = (int64_t)fh - (int64_t)side;
+    out->w = (int32_t)side;
+    out->h = (int32_t)side;
+    out->x = (int32_t)(odd ? y : x);
+    out->y = (int32_t)(odd ? x : y);
+    return true;
+}
+
+/* Plan §2.2 step 3 / design §5.3: the largest tjpgd scale — the most decimation — whose rect
+ * still spans 466 px on both axes, so the band always gets a square at least the disc's side.
+ * -1 when even scale 0 misses: the caller records TOO_SMALL rather than decoding a blur. */
+int gal_scale_for(uint32_t rw, uint32_t rh)
+{
+    for (int s = 3; s >= 0; s--)
+        if ((rw >> s) >= ORB_GAL_SIDE && (rh >> s) >= ORB_GAL_SIDE) return s;
+    return -1;
+}
+
+/* Design §5.5 / §4 item 6: (c)'s geometry. Fit the long side into 1024 — the 1863-wide bench
+ * frame made a 409 KB preview — floor the width to the multiple of 16 the encoder needs (an odd
+ * width moved 1.8 KB of internal RAM at open), and round the height up to whole rows. False is
+ * (c) refused: a frame with nothing left to floor to could not hold a 466 crop anyway. */
+bool gal_preview_geom(uint32_t fw, uint32_t fh, gal_prev_t *out)
+{
+    if (!out || fw == 0 || fh == 0) return false;
+    const uint32_t long_side = fw > fh ? fw : fh;
+    uint32_t w = fw, h = fh;
+    if (long_side > ORB_GAL_PREV_MAX) {
+        w = (uint32_t)(((uint64_t)fw * ORB_GAL_PREV_MAX) / long_side);                    /* floor */
+        h = (uint32_t)((((uint64_t)fh * ORB_GAL_PREV_MAX) + long_side - 1) / long_side); /* ceil */
+    }
+    w &= ~15u;                                                  /* the encoder's own rule */
+    if (w < 16 || h == 0) return false;
+    out->width = (int32_t)w;
+    out->height = (int32_t)h;
+    out->strip_bytes = (int32_t)(w * 16u * 3u);
+    return true;
+}
+
+/* Plan §2.2 step 4's strip, resized: box-average `rows` RGB888 rows of a `sw`-wide frame into
+ * the `dw` x `dh` block of the preview's target rows, over the caller's buffers only. An equal
+ * width and height copies, which is the bench's path; a wider source averages its own boxes. */
+void gal_prev_strip_fit(const uint8_t *src, int sw, int rows, uint8_t *dst, int dw, int dh)
+{
+    if (!src || !dst || sw <= 0 || dw <= 0 || rows <= 0 || dh <= 0) return;
+    if (dh > rows) dh = rows;                       /* never invent rows the decode did not pass */
+    for (int y = 0; y < dh; y++) {
+        int ys = (int)((int64_t)y * rows / dh);
+        int ye = (int)((int64_t)(y + 1) * rows / dh);
+        if (ye <= ys) ye = ys + 1;
+        if (ye > rows) ye = rows;
+        uint8_t *o = dst + (size_t)y * (size_t)dw * 3;
+        for (int x = 0; x < dw; x++) {
+            int xs = (int)((int64_t)x * sw / dw);
+            int xe = (int)((int64_t)(x + 1) * sw / dw);
+            if (xe <= xs) xe = xs + 1;
+            if (xe > sw) xe = sw;
+            unsigned r = 0, g = 0, b = 0, n = 0;
+            for (int sy = ys; sy < ye; sy++) {
+                const uint8_t *p = src + (size_t)sy * (size_t)sw * 3 + (size_t)xs * 3;
+                for (int sx = xs; sx < xe; sx++, p += 3) { r += p[0]; g += p[1]; b += p[2]; n++; }
+            }
+            o[x * 3] = (uint8_t)(r / n);
+            o[x * 3 + 1] = (uint8_t)(g / n);
+            o[x * 3 + 2] = (uint8_t)(b / n);
+        }
+    }
+}
+
+/* ---- the (b) header (design §4) ------------------------------------------------------- */
+
+/* Design §4's 48 bytes, little endian: the pixel dump's whole identity, so every staleness
+ * check happens off the first 48 bytes before the pixels reach the glass. The floats go and
+ * come by their exact bits, which is what makes a save that round-trips cost no re-render. */
+void gal_disc_hdr_pack(uint8_t h[ORB_GAL_HDR_BYTES], const gal_hdr_fields *f)
+{
+    if (!h || !f) return;
+    memset(h, 0, ORB_GAL_HDR_BYTES);
+    memcpy(h, "GAL1", 4);
+    h[4] = 1;                                          /* the format, and the only one yet */
+    h[5] = (uint8_t)(f->scale <= 3 ? f->scale : 3);
+    wr16(h + 6, f->side ? f->side : ORB_GAL_SIDE);
+    wr32(h + 8, f->payload ? f->payload : ORB_GAL_PAYLOAD);
+    wr32(h + 12, f->size);
+    wr32(h + 16, f->sw);
+    wr32(h + 20, f->sh);
+    wrf32(h + 24, f->crop.cx);
+    wrf32(h + 28, f->crop.cy);
+    wrf32(h + 32, f->crop.zoom);
+    h[36] = (uint8_t)(f->crop.rot & 3);
+    h[37] = (uint8_t)(f->orient >= 1 && f->orient <= 8 ? f->orient : 1);
+    h[38] = (uint8_t)(f->flags & 1u);
+    wr32(h + 40, gal_crc32(h, 40));                     /* the header alone, not the pixels */
+}
+
+/* The read side of the same table: a file that is not a v1 466 disc with its payload counted
+ * exact reads as nothing, and the caller falls back to (a). */
+bool gal_disc_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f)
+{
+    if (!h || !f) return false;
+    if (memcmp(h, "GAL1", 4) || h[4] != 1) return false;
+    if (h[5] > 3) return false;
+    if (rd16(h + 6) != ORB_GAL_SIDE) return false;
+    if (rd32(h + 8) != ORB_GAL_PAYLOAD) return false;
+    if (h[37] < 1 || h[37] > 8) return false;
+    if (h[39] || rd32(h + 44)) return false;            /* the reserved bytes stay 0 */
+    if (rd32(h + 40) != gal_crc32(h, 40)) return false;
+    memset(f, 0, sizeof *f);
+    f->scale = h[5];
+    f->side = rd16(h + 6);
+    f->payload = rd32(h + 8);
+    f->size = rd32(h + 12);
+    f->sw = rd32(h + 16);
+    f->sh = rd32(h + 20);
+    f->crop.cx = rdf32(h + 24);
+    f->crop.cy = rdf32(h + 28);
+    f->crop.zoom = rdf32(h + 32);
+    f->crop.rot = h[36] & 3;
+    f->crop.size = f->size;
+    f->orient = (int8_t)h[37];
+    f->flags = h[38];
+    f->crop.auto_crop = (h[38] & 1u) != 0;
+    return true;
+}
+
+/* Design §4's staleness verdict: the original's size, or any bit of the crop the render echo
+ * carries. A header that will not parse is stale by definition — it is not this photo's render. */
+bool gal_disc_stale(const uint8_t h[ORB_GAL_HDR_BYTES], uint32_t size, const gal_crop_t *crop)
+{
+    gal_hdr_fields f;
+    if (!gal_disc_hdr_parse(h, &f)) return true;
+    if (f.size != size) return true;
+    if (!crop) return false;
+    gal_crop_t want = *crop;
+    if (want.auto_crop) { want.cx = 0.5f; want.cy = 0.5f; want.zoom = 1.0f; want.rot = 0; }
+    else if (want.rot & ~3) want.rot &= 3;
+    if ((f.flags & 1u) != (want.auto_crop ? 1u : 0u)) return true;
+    return f.crop.cx != want.cx || f.crop.cy != want.cy || f.crop.zoom != want.zoom ||
+           (f.crop.rot & 3) != (want.rot & 3);
+}
+
+/* ---- index.bin (design §4) ------------------------------------------------------------ */
+
+/* Design §4's offsets, honoured to the byte: magic, count, generation, record bytes, crc over
+ * the record block, the walk cap in force, and the format byte with its flags at 24. */
+size_t gal_index_size(const gal_index_t *ix)
+{
+    if (!ix || !ix->rows || ix->count > ix->cap || ix->count > ORB_GAL_MAX_FILES) return 0;
+    return 32 + (size_t)ix->count * ORB_GAL_REC_BYTES;
+}
+
+/* The whole file, or 0 when it does not fit the caller's buffer or carries a row the card's own
+ * validators would refuse: a name that cannot be a FATFS name never goes into the index. */
+size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap)
+{
+    const size_t need = gal_index_size(ix);
+    if (!need || !buf || cap < need) return 0;
+    memset(buf, 0, need);
+    for (uint32_t i = 0; i < ix->count; i++) {
+        const gal_row_t *r = ix->rows + i;
+        if (!gal_name_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;
+    }
+    memcpy(buf, "GALI", 4);
+    wr32(buf + 4, ix->count);
+    wr32(buf + 8, ix->generation);
+    wr32(buf + 12, ORB_GAL_REC_BYTES);
+    wr32(buf + 20, ix->walk_cap ? ix->walk_cap : ORB_GAL_MAX_FILES);
+    buf[24] = 1;                                        /* format */
+    uint8_t *rec = buf + 32;
+    for (uint32_t i = 0; i < ix->count; i++, rec += ORB_GAL_REC_BYTES) {
+        const gal_row_t *r = ix->rows + i;
+        memcpy(rec, r->name, strlen(r->name));            /* NUL-padded to 56 */
+        wr32(rec + 56, r->size);
+        memcpy(rec + 60, r->key, ORB_GAL_KEY_HEX);
+        rec[73] = r->status;
+        rec[74] = r->reason;
+        rec[75] = r->fails;
+    }
+    wr32(buf + 16, gal_crc32(buf + 32, need - 32));
+    return need;
+}
+
+/* The load path's bounds, every one: this file lives on a card a USB host can rewrite. A
+ * refusal leaves the caller's struct untouched, so the caller falls back to an empty index —
+ * a full re-walk, not a brick (design §4, §8). */
+bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t cap)
+{
+    if (!buf || !ix || !ix->rows || cap == 0) return false;
+    if (cap > ORB_GAL_MAX_FILES) cap = ORB_GAL_MAX_FILES;
+    if (len < 32) return false;
+    if (memcmp(buf, "GALI", 4)) return false;
+    if (buf[24] != 1 || buf[25] != 0) return false;       /* v1, no flags */
+    const uint32_t cnt = rd32(buf + 4);
+    if (cnt > cap || cnt > ORB_GAL_MAX_FILES) return false;
+    if (rd32(buf + 12) != ORB_GAL_REC_BYTES) return false;
+    const size_t need = 32 + (size_t)cnt * ORB_GAL_REC_BYTES;
+    if (len != need) return false;                       /* truncated or trailing junk */
+    if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;
+    for (uint32_t i = 0; i < cnt; i++) {                  /* validate, then fill: no partial */
+        const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
+        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_name_ok((const char *)rec)) return false;
+        if (rec[72] != 0) return false;
+        for (int k = 0; k < ORB_GAL_KEY_HEX; k++) {
+            const uint8_t c = rec[60 + k];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        if (rec[73] > GAL_PARKED || rec[74] > GAL_R_WRITE || rec[76] || rec[77] || rec[78] ||
+            rec[79]) return false;
+    }
+    ix->count = cnt;
+    ix->generation = rd32(buf + 8);
+    ix->walk_cap = rd32(buf + 20);
+    ix->cap = cap;
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
+        gal_row_t *r = ix->rows + i;
+        memset(r, 0, sizeof *r);
+        memcpy(r->name, rec, strlen((const char *)rec));
+        r->size = rd32(rec + 56);
+        memcpy(r->key, rec + 60, ORB_GAL_KEY_HEX);
+        r->status = rec[73];
+        r->reason = rec[74];
+        r->fails = rec[75];
+    }
+    return true;
+}
+
+/* ---- crops.json (plan §2.5) ----------------------------------------------------------- */
+
+/* Plan §2.5's row, found through orb_json's tokenizer over the whole file text: `out->size` is
+ * the identity the caller carries in, and a row whose size moved is no crop at all (auto). Every
+ * value is bounded — the editor writes 1..4 but a hand-edited file must not found the geometry.
+ * A malformed document, or a name too long for the tokenizer's key, answers false: auto. */
+bool gal_crop_json_find(const char *buf, size_t len, const char *name, gal_crop_t *out)
+{
+    if (!buf || !name || !out || len == 0) return false;
+    orb_json_t j;
+    orb_json_tok_t t;
+    orb_json_begin(&j, buf, len);
+    const uint32_t want_size = out->size;
+    int root = 1, have = 0;                          /* the document's own object is not a row */
+    gal_crop_t found;
+    memset(&found, 0, sizeof found);
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR) return false;       /* unreadable, or cut mid-document */
+        if (r == ORB_JSON_END) break;                /* read to the end: the document is whole */
+        if (r != ORB_JSON_OBJ) continue;
+        if (root) { root = 0; continue; }
+        if (t.key_trunc || strcmp(t.key, name) || have) {   /* not this one, or a duplicate */
+            if (orb_json_skip(&j) == ORB_JSON_ERROR) return false;
+            continue;
+        }
+        uint32_t size = 0;
+        float cx = 0.5f, cy = 0.5f, zoom = 1.0f;
+        int rot = 0, have_size = 0, have_cx = 0, have_cy = 0;
+        for (;;) {
+            const int32_t m = orb_json_next(&j, &t);
+            if (m == ORB_JSON_OBJ_END) break;
+            if (m == ORB_JSON_ERROR || m == ORB_JSON_END) return false;
+            if (m == ORB_JSON_OBJ || m == ORB_JSON_ARR) {  /* a row is a flat object */
+                if (orb_json_skip(&j) == ORB_JSON_ERROR) return false;
+                continue;
+            }
+            if (m != ORB_JSON_NUM) continue;
+            if (!strcmp(t.key, "size")) { size = (uint32_t)(t.num >= 0 ? t.num : 0); have_size = 1; }
+            else if (!strcmp(t.key, "cx")) { cx = (float)t.num; have_cx = 1; }
+            else if (!strcmp(t.key, "cy")) { cy = (float)t.num; have_cy = 1; }
+            else if (!strcmp(t.key, "zoom")) zoom = (float)t.num;
+            else if (!strcmp(t.key, "rot")) rot = (int)t.num;
+        }
+        if (!have_size || !have_cx || !have_cy) return false;
+        if (want_size && size != want_size) return false;  /* a different file: back to auto */
+        if (cx < 0.0f) cx = 0.0f; else if (cx > 1.0f) cx = 1.0f;
+        if (cy < 0.0f) cy = 0.0f; else if (cy > 1.0f) cy = 1.0f;
+        if (!(zoom >= 1.0f)) zoom = 1.0f;                  /* NaN, 0 and a negative all say 1 */
+        if (zoom > 16.0f) zoom = 16.0f;
+        found.cx = cx;
+        found.cy = cy;
+        found.zoom = zoom;
+        found.rot = ((rot % 4) + 4) % 4;
+        found.size = size;
+        found.auto_crop = false;
+        have = 1;
+    }
+    if (!have) return false;
+    *out = found;
+    return true;
+}
+
+/* ---- the merge (design §4's five transitions) ----------------------------------------- */
+
+/* The row that speaks for `name`, in index order, skipping rows the merge already dropped: the
+ * card's listing is case-sensitive, so two names differing in case are two rows and this never
+ * de-duplicates them. */
+static int row_by_name(const gal_row_t *rows, uint32_t n, const char *name, const uint8_t *dead)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        if (dead[i / 8] & (uint8_t)(1u << (i % 8))) continue;
+        if (!strcmp(rows[i].name, name)) return (int)i;
+    }
+    return -1;
+}
+
+/* The row that carries `key` besides `skip`, or -1: the collision design §4 refuses to hide. */
+static int row_by_key(const gal_row_t *rows, uint32_t n, const char *key, int skip,
+                      const uint8_t *dead)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        if ((int)i == skip || (dead[i / 8] & (uint8_t)(1u << (i % 8)))) continue;
+        if (!strncmp(rows[i].key, key, ORB_GAL_KEY_HEX + 1)) return (int)i;
+    }
+    return -1;
+}
+
+static void row_set(gal_row_t *r, const gal_walk_entry_t *w, uint8_t status, uint8_t reason)
+{
+    const size_t l = strlen(w->name);
+    memcpy(r->name, w->name, l);
+    r->name[l] = 0;
+    r->size = w->size;
+    memcpy(r->key, w->key, ORB_GAL_KEY_HEX + 1);
+    r->status = status;
+    r->reason = reason;
+    r->fails = 0;
+}
+
+static void prune_add(gal_prune_t *pr, const char *key)
+{
+    /* Bounded twice: by the caller's array and by the index's own ceiling (§4). */
+    if (!pr || !pr->keys || pr->count >= pr->cap || pr->count >= ORB_GAL_MAX_FILES) return;
+    for (uint32_t i = 0; i < pr->count; i++)                 /* one key is pruned once */
+        if (!strncmp(pr->keys[i], key, ORB_GAL_KEY_HEX + 1)) return;
+    memcpy(pr->keys[pr->count], key, ORB_GAL_KEY_HEX + 1);
+    pr->count++;
+}
+
+/* Design §4's five transitions, in walk order and deterministic: (1) a name the index never saw
+ * becomes a PENDING row; (2) a row whose key stands keeps its status, so PENDING, FAILED, UNSUP
+ * and PARKED all persist and an UNSUP file is never re-opened at the same size; (3) a replaced
+ * file resets to PENDING and its old key is pruned; a name the walk did not list is gone and its
+ * key with it; and two live names with one key — the collision that must not be silent — cost the
+ * row the walk reached earlier its READY and queue the survivor to re-render, since one key holds
+ * exactly one render. Both rows stay. True answers "the merge moved something", which is what
+ * tells the pass to rewrite index.bin. */
+bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
+{
+    if (!ix || !ix->rows || ix->count > ix->cap || ix->count > ORB_GAL_MAX_FILES) return false;
+    uint8_t lived[(ORB_GAL_MAX_FILES + 7) / 8];   /* rows a walk entry claimed, by index */
+    uint8_t dead[(ORB_GAL_MAX_FILES + 7) / 8];    /* rows the merge dropped */
+    memset(lived, 0, sizeof lived);
+    memset(dead, 0, sizeof dead);
+    bool moved = false;
+    uint32_t n = ix->count;                       /* rows in the array, dropped ones included */
+
+    for (uint32_t i = 0; walk && i < walk->count; i++) {
+        const gal_walk_entry_t *w = walk->items + i;
+        const size_t nl = strlen(w->name);
+        if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_name_ok(w->name)) continue;
+        int at = row_by_name(ix->rows, n, w->name, dead);
+        if (at < 0) {                                           /* (1) a name, newly listed */
+            if (n >= ix->cap || n >= ORB_GAL_MAX_FILES) continue;  /* §8's cap: the rest wait */
+            row_set(ix->rows + n, w, GAL_PENDING, GAL_R_NONE);
+            at = (int)n++;
+            moved = true;
+        }
+        gal_row_t *r = ix->rows + at;
+        if (strncmp(r->key, w->key, ORB_GAL_KEY_HEX + 1) != 0 || r->size != w->size) {
+            prune_add(prune, r->key);                             /* (3) replaced */
+            row_set(r, w, GAL_PENDING, GAL_R_NONE);
+            moved = true;
+        }
+        const int other = row_by_key(ix->rows, n, r->key, at, dead);
+        if (other >= 0 && (lived[other / 8] & (uint8_t)(1u << (other % 8)))) {
+            /* The row the walk reached first loses its READY — it cannot own the render the
+             * other name already holds — and the survivor is queued to re-render it. Both rows
+             * stay: a live file keeps its row, and its fails counter is what eventually parks
+             * the pair. The loser's key is NOT pruned: it is the survivor's own file. */
+            const int due = r->status == GAL_PENDING || r->status == GAL_READY;
+            if (ix->rows[other].status == GAL_READY) {
+                ix->rows[other].status = GAL_PENDING;
+                ix->rows[other].reason = GAL_R_NONE;
+                moved = true;
+            }
+            if (r->status == GAL_READY) {
+                r->status = GAL_PENDING;
+                r->reason = GAL_R_NONE;
+            }
+            if (due) {                                          /* a row already in trouble stays */
+                if (prune) prune->requeue++;                    /* as it is: the pass parks it,   */
+                moved = true;                                   /* the merge does not re-open it  */
+            }
+        }
+        lived[at / 8] |= (uint8_t)(1u << (at % 8));
+    }
+
+    /* (4) gone: every row no live name claimed dies, and its key with it. */
+    for (uint32_t i = 0; i < n; i++) {
+        if (lived[i / 8] & (uint8_t)(1u << (i % 8))) continue;
+        if (!(dead[i / 8] & (uint8_t)(1u << (i % 8)))) {
+            prune_add(prune, ix->rows[i].key);
+            dead[i / 8] |= (uint8_t)(1u << (i % 8));
+        }
+        moved = true;
+    }
+
+    ix->count = n;
+    uint32_t keep = 0;                                   /* compact: the living keep their order */
+    for (uint32_t i = 0; i < n; i++)
+        if (!(dead[i / 8] & (uint8_t)(1u << (i % 8)))) ix->rows[keep++] = ix->rows[i];
+    if (keep != n) moved = true;
+    ix->count = keep;
+    if (moved) ix->generation++;                        /* G2's seed moves with the index */
+    return moved;
+}
+
+
+/* ---- the band (plan §2.2 step 4, design §5.4) ----------------------------------------- */
+
+/* Design §5.4(ii)'s map, table-driven: the eight EXIF symmetries as (swap, flip x, flip y), the
+ * four quarter-turns the same form, and the answer the composed one gives. Rows and columns are
+ * plane indices inside the m x m square. False when the pair is not a pair: the caller's
+ * orientation came from gal_exif_orient and is 1..8 by construction. */
+static const uint8_t GAL_E[8][3] = {   /* EXIF 1..8, the display from the stored pixels */
+    { 0, 0, 0 }, { 0, 1, 0 }, { 0, 1, 1 }, { 0, 0, 1 },
+    { 1, 1, 1 }, { 1, 1, 0 }, { 1, 0, 0 }, { 1, 0, 1 },
+};
+static const uint8_t GAL_R[4][3] = {   /* rot 0..3, quarter-turns clockwise */
+    { 0, 0, 0 }, { 1, 1, 0 }, { 0, 1, 1 }, { 1, 0, 1 },
+};
+
+static void gal_sym(const uint8_t *t, int m, int px, int py, int *ox, int *oy)
+{
+    const int vx = t[0] ? py : px, vy = t[0] ? px : py;
+    *ox = t[1] ? (m - 1 - vx) : vx;
+    *oy = t[2] ? (m - 1 - vy) : vy;
+}
+
+/* The bench's jb_put generalised (§5.4(ii)): the crop's dest pixel through the EXIF orientation
+ * and the editor's quarter-turns into the plane. Both symmetries are self-inverse or transpose
+ * forms of the square, so the composition is one more of the eight. */
+bool gal_orient_map(int orient, int rot, int m, int dx, int dy, int *x, int *y)
+{
+    if (!x || !y || m <= 0) return false;
+    if (orient < 1 || orient > 8) return false;
+    if (dx < 0 || dy < 0 || dx >= m || dy >= m) return false;
+    const uint8_t *e = GAL_E[orient - 1], *r = GAL_R[((rot % 4) + 4) % 4];
+    int ux, uy;
+    gal_sym(e, m, dx, dy, &ux, &uy);                 /* the upright image */
+    gal_sym(r, m, ux, uy, x, y);                     /* and the editor's turn on it */
+    return true;
+}
+
+/* Design §5.4(i): the band on a rect instead of the centre square. The rect is the caller's
+ * gal_crop_rect answer at 1/1, shifted by the scale it will decode at; the plane and the sums
+ * belong to the caller, and the plane arrives zeroed. */
+void gal_band_init(gal_band *b, int orient, int rot, const gal_rect_t *r, int scale,
+                   uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE])
+{
+    if (!b || !r) return;
+    const int s = (scale < 0 || scale > 3) ? 0 : scale;
+    if (!(orient >= 1 && orient <= 8)) orient = 1;
+    b->plane = plane;
+    b->sx0 = r->x >> s;
+    b->sy0 = r->y >> s;
+    b->side = (r->w >> s) > 0 ? (r->w >> s) : 1;
+    b->orient = orient;
+    b->rot = ((rot % 4) + 4) % 4;
+    b->next_row = 0;
+}
+
+/* Design §5.4(i): the band's flush, lifted from the bench's jb_flush. Every dest row whose
+ * source rows are all behind `upto` is whole: average its columns, pack the RGB565 pixel the
+ * panel wants, and hand the slot to whatever row wraps around to it. */
+void gal_band_flush(gal_band *b, int upto)
+{
+    if (!b || !b->acc || !b->plane || b->side <= 0) return;
+    while (b->next_row < ORB_GAL_SIDE) {
+        const int d = b->next_row;
+        const int src_end = (int)(((int64_t)(d + 1) * b->side + ORB_GAL_SIDE - 1) / ORB_GAL_SIDE);
+        if (src_end > upto) break;
+        uint16_t (*a)[4] = b->acc + (d % ORB_GAL_BAND_ROWS) * ORB_GAL_SIDE;
+        for (int x = 0; x < ORB_GAL_SIDE; x++) {
+            const unsigned c = a[x][3] ? a[x][3] : 1;
+            const unsigned r = a[x][0] / c, g = a[x][1] / c, bl = a[x][2] / c;
+            int px, py;
+            if (gal_orient_map(b->orient, b->rot, ORB_GAL_SIDE, x, d, &px, &py))
+                b->plane[py * ORB_GAL_SIDE + px] =
+                    (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (bl >> 3));
+            a[x][0] = a[x][1] = a[x][2] = a[x][3] = 0;
+        }
+        b->next_row++;
+    }
+}
+
+/* Plan §2.2 step 4, the bench's jb_out with int edges and no yields (the engine yields around
+ * this): flush what the block passed, box every pixel that falls in the crop into the band, and
+ * leave the rest. A block wholly outside accumulates nothing and writes nothing. */
+int gal_band_put(gal_band *b, const uint8_t *rgb888, int x0, int y0, int x1, int y1)
+{
+    if (!b || !b->acc || !b->plane || !rgb888 || x1 < x0 || y1 < y0 || b->side <= 0) return 0;
+    const int w = x1 - x0 + 1;
+    gal_band_flush(b, y0 - b->sy0);                  /* rows above this block are done */
+    const uint8_t *s = rgb888;
+    for (int y = y0; y <= y1; y++) {
+        const int sy = y - b->sy0;
+        if (sy < 0 || sy >= b->side) { s += (size_t)w * 3; continue; }
+        const int dy = (int)((int64_t)sy * ORB_GAL_SIDE / b->side);
+        if (dy - b->next_row >= ORB_GAL_BAND_ROWS) { s += (size_t)w * 3; continue; }
+        uint16_t (*a)[4] = b->acc + (dy % ORB_GAL_BAND_ROWS) * ORB_GAL_SIDE;
+        for (int x = x0; x <= x1; x++, s += 3) {
+            const int sx = x - b->sx0;
+            if (sx < 0 || sx >= b->side) continue;
+            uint16_t *q = a[(int)((int64_t)sx * ORB_GAL_SIDE / b->side)];
+            if (q[3] >= 1023) continue;              /* §7's 89 KB band is what it is: saturate */
+            q[0] += s[0];
+            q[1] += s[1];
+            q[2] += s[2];
+            q[3]++;
+        }
+    }
+    return 1;
+}
+
+/* Design §5.4(iii): the square plane into the disc, in place and forward. Row y's span starts at
+ * y * 466 in the square and at the cursor in the disc, and the cursor never passes its source:
+ * the disc keeps at most 466 pixels a row, so after y rows the cursor sits at or before y * 466,
+ * which is exactly where row y's unread pixels begin. No second buffer, and the suite checks the
+ * bytes against a from-scratch pack. */
+size_t gal_disc_cut(uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE])
+{
+    if (!plane) return 0;
+    size_t at = 0;
+    for (uint32_t y = 0; y < ORB_DISC_SIDE; y++) {
+        uint32_t x0, x1;
+        orb_disc_span(y, &x0, &x1);
+        const uint32_t n = x1 - x0 + 1u;
+        uint16_t *dst = plane + at;
+        const uint16_t *src = plane + (size_t)y * ORB_DISC_SIDE + x0;
+        if (dst != src) memmove(dst, src, n * sizeof *plane);
+        at += n;
+    }
+    return at * sizeof *plane;
+}

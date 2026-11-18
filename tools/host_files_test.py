@@ -81,11 +81,13 @@ def build(src, fi_hdr, sd_src, sd_hdr):
                         for k in ("ORB_FILES_ID_MAX", "ORB_FILES_DIR_MAX",
                                   "ORB_FILES_MAX_NAME", "ORB_FILES_PREFIX_MAX"))
     st = lift(fi_hdr, r"typedef struct \{\s*char\s+id\[ORB_FILES_ID_MAX[\s\S]*?\} orb_file_src_t;", FI_H)
+    sa = ('_Static_assert(sizeof(((orb_file_src_t *)0)->max_entries) == 2,\n'
+          '               "max_entries widened per ruling 8");')
     # The table's own record type and its cap, lifted rather than restated: the
     # harness compiles the shipped register()/src(), and a restated record would
     # let those compile against a layout the device does not use.
     tbl = lift(src, r"#define ORB_FILES_SRC_MAX \d+[\s\S]*?\} src_rec_t;", FI_C)
-    st = st + "\n" + tbl + "\nstatic src_rec_t s_srcs[ORB_FILES_SRC_MAX];"
+    st = st + "\n" + tbl + "\nstatic src_rec_t s_srcs[ORB_FILES_SRC_MAX];" + "\n" + sa
 
     body = r"""
 #include <stdbool.h>
@@ -156,6 +158,22 @@ static void rcase(const char *app, const char *dir, const char *ext, int want,
     rcase_pre(app, dir, ext, NULL, want, why);
 }
 
+static void rcase_wide(const char *app, const char *dir, const char *ext,
+                       unsigned entries, int want, const char *why)
+{
+    orb_file_src_t s; memset(&s, 0, sizeof s);
+    snprintf(s.id, sizeof s.id, "wide");
+    snprintf(s.dir, sizeof s.dir, "%s", dir);
+    snprintf(s.ext, sizeof s.ext, "%s", ext);
+    s.max_entries = (uint16_t)entries;
+    const esp_err_t e = orb_files_register(app, &s);
+    const int got = (e == ESP_OK);
+    if (got != !!want) fails++;
+    printf("%-5s register(max=%u) -> %s (%s)\n",
+           got == !!want ? "ok" : "FAIL", entries,
+           got ? "accepted" : "refused", why);
+}
+
 
 int main(void)
 {
@@ -201,6 +219,9 @@ int main(void)
     rcase_pre("clock", "/sd/themes", ".orbtheme", "-x", 0, "a prefix cannot lead with the separator");
     rcase_pre("clock", "/sd/themes", ".orbtheme", "x-----------------------", 0, "over the prefix cap");
 
+    /* Ruling 8: max_entries is uint16_t, so a source may declare 300. */
+    rcase_wide("gallery", "/sd/Photos", ".jpg", 300, 1, "uint16_t admits >255");
+
     if (orb_files_src("nosuchapp", "themes")) { fails++; printf("FAIL  unknown app resolved\n"); }
     if (orb_files_src("clock", "nosuchid"))   { fails++; printf("FAIL  unknown id resolved\n"); }
     if (orb_files_src(NULL, "themes"))        { fails++; printf("FAIL  null app resolved\n"); }
@@ -243,6 +264,18 @@ def run(tmp_root):
         bad.append("harness exited %d without a clean verdict: %s"
                    % (r2.returncode, (r2.stderr or "")[-200:]))
         return 1, out + "\n".join(bad)
+
+    # Text-lint: the walk's cap compare reads exactly `kept >= (unsigned)src->max_entries`
+    # and every printf of the field with %u carries the (unsigned) cast.
+    if "kept >= (unsigned)src->max_entries" not in src:
+        bad.append("FAIL  text-lint: cap compare missing the (unsigned) cast")
+    if re.search(r'kept\s*>=\s*\(int\)\s*src->max_entries', src):
+        bad.append("FAIL  text-lint: cap compare still casts to (int)")
+    # Every %u printf of the field must carry (unsigned).
+    # The format and the argument span lines, so check by counting occurrences.
+    if src.count("(unsigned)src->max_entries") < 2:
+        bad.append("FAIL  text-lint: %%u printf of max_entries lacks (unsigned) cast")
+
     return (1 if bad else 0), out
 
 
@@ -261,28 +294,35 @@ def main():
     # Each mutation removes one rule the harness above proves. A battery in which
     # a rule can go missing and the suite stays green is a battery that did not
     # learn anything, so every entry here must make run() fail.
+    # Format: (name, target, old, new) where target is 'c' for orb_files.c, 'h' for orb_files.h
     MUT = [
-      ("path builder stops validating the name", "if (!orb_sd_name_ok(name)) return false;", "if (0) return false;"),
-      ("path stops appending the extension",     '"%s/%s%s", src->dir, name, src->ext', '"%s/%s", src->dir, name'),
-      ("path's fit check is deleted",            "if (n < 0 || (size_t)n >= outsz) { out[0] = '\\0'; return false; }", "if (n < 0) { out[0] = '\\0'; return false; }"),
+      ("path builder stops validating the name", 'c', "if (!orb_sd_name_ok(name)) return false;", "if (0) return false;"),
+      ("path stops appending the extension",     'c', '"%s/%s%s", src->dir, name, src->ext', '"%s/%s", src->dir, name'),
+      ("path's fit check is deleted",            'c', "if (n < 0 || (size_t)n >= outsz) { out[0] = '\\0'; return false; }", "if (n < 0) { out[0] = '\\0'; return false; }"),
       ("refusal leaves the old name in out",
-       "    out[0] = '\\0';\n    /* The dir is checked here",
+       'c', "    out[0] = '\\0';\n    /* The dir is checked here",
        "    /* The dir is checked here"),
-      ("register accepts a dotless extension",   "if (src->ext[0] != '.') {", "if (0) {"),
-      ("register stops requiring /sd/",          "if (!dir_under_sd(src->dir)) {", "if (0) {"),
-      ("src() matches on id alone",              "strcmp(r->app, app_slug) == 0 && strcmp(r->src.id, id) == 0", "strcmp(r->src.id, id) == 0"),
-      ("src() accepts a null app",               "if (!app_slug || !app_slug[0] || !id || !id[0]) return NULL;", "if (!id || !id[0]) return NULL;"),
+      ("register accepts a dotless extension",   'c', "if (src->ext[0] != '.') {", "if (0) {"),
+      ("register stops requiring /sd/",          'c', "if (!dir_under_sd(src->dir)) {", "if (0) {"),
+      ("src() matches on id alone",              'c', "strcmp(r->app, app_slug) == 0 && strcmp(r->src.id, id) == 0", "strcmp(r->src.id, id) == 0"),
+      ("src() accepts a null app",               'c', "if (!app_slug || !app_slug[0] || !id || !id[0]) return NULL;", "if (!id || !id[0]) return NULL;"),
+      ("max_entries reverted to uint8_t (ruling 8)", 'h', "uint16_t    max_entries", "uint8_t     max_entries"),
+      ("cap compare casts to (int) (ruling 8)", 'c', "if (kept >= (unsigned)src->max_entries) continue;", "if (kept >= (int)src->max_entries) continue;"),
     ]
     fail = 0
-    for name, old, new in MUT:
-        if fi_src.count(old) < 1:
-            print("FAIL mutation %r: anchor found %dx — the battery is stale" % (name, fi_src.count(old))); fail = 1; continue
+    for name, tgt, old, new in MUT:
+        anchor_text = fi_src if tgt == 'c' else fi_hdr
+        if anchor_text.count(old) < 1:
+            print("FAIL mutation %r: anchor found %dx — the battery is stale" % (name, anchor_text.count(old))); fail = 1; continue
         tmp = tempfile.mkdtemp(prefix="orbfiles_mut")
         for real in (FI_C, FI_H, SD_C, SD_H):
             d = os.path.join(tmp, os.path.relpath(os.path.dirname(real), ROOT))
             os.makedirs(d, exist_ok=True)
             open(os.path.join(tmp, os.path.relpath(real, ROOT)), "w").write(open(real).read())
-        open(os.path.join(tmp, "main", "sd", "orb_files.c"), "w").write(fi_src.replace(old, new, 1))
+        if tgt == 'c':
+            open(os.path.join(tmp, "main", "sd", "orb_files.c"), "w").write(anchor_text.replace(old, new, 1))
+        else:
+            open(os.path.join(tmp, "main", "sd", "orb_files.h"), "w").write(anchor_text.replace(old, new, 1))
         rc2, _ = run(tmp)
         if rc2 == 0:
             print("FAIL  mutation %r SURVIVED — a real regression would pass too" % name); fail = 1

@@ -68,7 +68,7 @@ typedef struct {
     char        id[ORB_FILES_ID_MAX + 1];
     char        dir[ORB_FILES_DIR_MAX];   /* absolute: "/sd/themes" */
     char        ext[16];                  /* with the dot: ".orbtheme" */
-    uint8_t     max_entries;              /* most entries one walk returns */
+    uint16_t    max_entries;              /* most callbacks the walk makes; caller sizes against its own buffers (gallery: 2048, §0 ruling 8 2026-11-06) */
     char        name_prefix[ORB_FILES_PREFIX_MAX + 1];   /* "clock-", or "" */
 } orb_file_src_t;
 

@@ -48,6 +48,7 @@
 #include "art_bank.h"
 #include "orb_edge_arc.h"
 #include "orb_ring.h"     /* the OS ring's service + boot init, beside the arc's (ring-design §8) */
+#include "orb_photo.h"    /* the gallery's pass: its queue, its card rules, its index (design §3) */
 
 static const char *TAG = "main";
 
@@ -431,6 +432,13 @@ void app_main(void)
     if (orb_app_scan_init() != ESP_OK)
         ESP_LOGE(TAG, "the /sd/apps drop zone refused registration — "
                       "the apps page will list nothing");
+    /* The gallery's own pass, posted beside the card it reads: a boot with the card
+     * in converts its photos without being asked (design §3).  A refusal is the log
+     * line below and an API that answers NO_MEM; orb_photo_start() asks again. */
+    const esp_err_t galer = orb_photo_start();
+    if (galer != ESP_OK)
+        ESP_LOGW(TAG, "gallery did not start (%s) — no pass, no thumbnails yet",
+                 esp_err_to_name(galer));
 #endif
 
 #if CONFIG_ORB_USB_MSC

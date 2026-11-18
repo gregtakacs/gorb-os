@@ -1,0 +1,225 @@
+/* orb_photo_fmt.h — the gallery's formats and decisions, with no card (gal1-design §4, §5).
+ *
+ * The pure half of the gallery worker, the pattern of main/net/orb_geo.c: no IDF include, so
+ * tools/host_photo_test.py compiles this .c as it stands and pins every number the card carries
+ * and every choice the conversion takes that can be taken without one — the key, the EXIF and
+ * marker sniff, the failure classification, the crop geometry and scale choice, the preview
+ * geometry, the (b) header, the index.bin codec, the crops.json finder, the band accumulator
+ * with its orientation map and its in-place disc cut, and the walk/index merge. The device half
+ * (orb_photo.c, gal1-3/-4) calls these and decides nothing of its own. */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* §4: the key is 12 lowercase hex; the walk's cap is the owner's Q1 pick. */
+#define ORB_GAL_KEY_HEX   12
+#define ORB_GAL_MAX_FILES 2048
+/* §4: the record is 80 bytes and the name field is FATFS's, one name sans directory. */
+#define ORB_GAL_NAME_MAX  56
+#define ORB_GAL_REC_BYTES 80
+#define ORB_GAL_HDR_BYTES 48
+/* §4 / orb_disc.h: a 466 px disc is 171,868 pixels = 343,736 payload bytes. */
+#define ORB_GAL_SIDE      466
+#define ORB_GAL_PAYLOAD   343736u
+/* §5.5: the (c) preview's cap and the encoder's width rule (odd widths moved internal RAM). */
+#define ORB_GAL_PREV_MAX  1024
+/* §2.2/§5.4: the band holds this many dest rows of sums; the engine's flush order needs it. */
+#define ORB_GAL_BAND_ROWS 24
+
+typedef enum {                                  /* index.bin's status column */
+    GAL_PENDING = 0,
+    GAL_READY = 1,
+    GAL_UNSUP = 2,
+    GAL_FAILED = 3,
+    GAL_PARKED = 4
+} gal_status_t;
+
+typedef enum {                                  /* why a row is not READY (design §4) */
+    GAL_R_NONE = 0,
+    GAL_R_NOT_JPEG = 1,        /* no SOI where a JPEG should start, or PNG/HEIC/GIF */
+    GAL_R_PROGRESSIVE = 2,
+    GAL_R_UNSUPPORTED_JPEG = 3,/* the other JDR_FMT2/FMT3 cases: "can't read here" */
+    GAL_R_TOO_SMALL = 4,       /* below 466 at the smallest decodable scale */
+    GAL_R_READ = 5,            /* card error */
+    GAL_R_TRUNC = 6,           /* JDR_INP/JDR_FMT1: the file ended wrong */
+    GAL_R_WRITE = 7
+} gal_reason_t;
+
+/* gal_jpeg_markers' flags (design §5.2): what the segment walk saw before SOS. */
+#define GAL_M_BASELINE    1u
+#define GAL_M_PROGRESSIVE 2u
+#define GAL_M_UNSUPPORTED 4u
+#define GAL_M_SOS         8u
+
+/* One crop, §2.5's numbers. `auto_crop` mirrors (b)'s flag bit0: the centre square. */
+typedef struct {
+    float    cx, cy, zoom;     /* centre on the EXIF-rotated original; zoom 1 = short side */
+    int      rot;              /* the editor's extra quarter-turns, reduced mod 4 */
+    uint32_t size;             /* the identity check against the original's size */
+    bool     auto_crop;
+} gal_crop_t;
+
+/* A rect in source (unrotated) pixels at 1/1. */
+typedef struct {
+    int32_t x, y, w, h;
+} gal_rect_t;
+
+/* (b)'s header fields, design §4's table; the floats round-trip bit for bit. */
+typedef struct {
+    uint8_t    scale;          /* the tjpgd scale used, 0..3 (diagnostics; the door re-reads) */
+    uint16_t   side;           /* 466 */
+    uint32_t   payload;        /* 343736 */
+    uint32_t   size;           /* the original's size: §2.1's identity */
+    uint32_t   sw, sh;         /* source width/height at 1/1, EXIF-rotated */
+    gal_crop_t crop;
+    int8_t     orient;         /* the EXIF orientation used, 1..8 */
+    uint8_t    flags;          /* bit0 = auto */
+} gal_hdr_fields;
+
+/* One index.bin record (§4) and the index itself. The row array is the caller's: the worker
+ * owns PSRAM for it, sized by `cap` (<= ORB_GAL_MAX_FILES). */
+typedef struct {
+    char     name[ORB_GAL_NAME_MAX];
+    uint32_t size;
+    char     key[ORB_GAL_KEY_HEX + 1];
+    uint8_t  status, reason, fails;
+} gal_row_t;
+
+typedef struct {
+    uint32_t   generation;                     /* bumps with every change (G2's seed) */
+    uint32_t   walk_cap;                       /* the cap in force when this was written */
+    uint32_t   count;
+    gal_row_t *rows;                           /* capacity `cap` */
+    uint32_t   cap;
+} gal_index_t;
+
+/* One name the walk listed: what the readdir pass says about a current file (§4's merge input). */
+typedef struct {
+    char     name[ORB_GAL_NAME_MAX];
+    uint32_t size;
+    char     key[ORB_GAL_KEY_HEX + 1];
+} gal_walk_entry_t;
+
+/* The walk's listing, in walk (directory) order. The entries are the caller's array; the merge
+ * reads it and never grows it. */
+typedef struct {
+    uint32_t          count;
+    uint32_t          cap;
+    gal_walk_entry_t *items;
+} gal_walk_t;
+
+/* The merge's output: the keys no live row names, plus what the merge moved. */
+typedef struct {
+    uint32_t count;
+    char   (*keys)[ORB_GAL_KEY_HEX + 1];       /* capacity `cap` */
+    uint32_t cap;
+    uint32_t requeue;                          /* rows the merge queued to re-render: a collision's
+                                                  survivor (design §4's tie-break) */
+} gal_prune_t;
+
+/* The band of row sums (plan §2.2 step 4, the bench's acc): ORB_GAL_BAND_ROWS dest rows of
+ * [sum r, sum g, sum b, count] per column. `plane` is the caller's zeroed RGB565 square. */
+typedef struct {
+    uint16_t (*acc)[4];                        /* [ORB_GAL_BAND_ROWS * ORB_GAL_SIDE] */
+    uint16_t *plane;                           /* ORB_GAL_SIDE * ORB_GAL_SIDE */
+    int      sx0, sy0, side;                   /* the crop at the decode's scale, §5.3 */
+    int      orient, rot;                      /* the two halves of the pixel map */
+    int      next_row;                         /* the first dest row not yet flushed */
+} gal_band;
+
+/* The (c) preview's geometry (§5.5): what the encoder opens at and what one strip costs. */
+typedef struct {
+    int32_t  width, height;                    /* width a multiple of 16, long side <= 1024 */
+    int32_t  strip_bytes;                      /* width * 16 * 3 */
+} gal_prev_t;
+
+/* ---- the key (design §4) -------------------------------------------------------------- */
+
+/* 12 lowercase hex of the low 48 bits of FNV-1a 64 over name, a NUL, then size in decimal. */
+void gal_key(const char *name, uint32_t size, char key[ORB_GAL_KEY_HEX + 1]);
+
+/* The FNV-1a 64 the key derives from, fold-continuable; the suite pins its vectors. */
+uint64_t gal_fnv1a64(const void *data, size_t len, uint64_t hash);
+
+/* ---- the sniff (design §5.1-2) -------------------------------------------------------- */
+
+/* EXIF orientation (tag 0x0112 in IFD0): 1 when absent, unreadable or out of range. */
+int gal_exif_orient(const uint8_t *p, size_t n);
+
+/* Which SOF markers appear before SOS; the answer covers what the walk reached. */
+int gal_jpeg_markers(const uint8_t *p, size_t n, unsigned *flags);
+
+/* Why a file is not a photo, from tjpgd's JDR_* code and the first piece (design §5.2). */
+gal_reason_t gal_classify(int jd_rc, const uint8_t *head, size_t n);
+
+/* ---- the geometry (design §5.3, §5.5) ------------------------------------------------- */
+
+/* The crop's source rect at 1/1 in unrotated pixels, slid fully inside the frame. */
+bool gal_crop_rect(const gal_crop_t *c, uint32_t w, uint32_t h, gal_rect_t *out);
+
+/* The largest tjpgd scale 0..3 whose rect still spans >= 466 on both axes, -1 for TOO_SMALL. */
+int gal_scale_for(uint32_t rw, uint32_t rh);
+
+/* (c)'s target geometry for a decoded frame: false when (c) cannot be encoded at all. */
+bool gal_preview_geom(uint32_t fw, uint32_t fh, gal_prev_t *out);
+
+/* Box-average `rows` RGB888 rows of a `sw`-wide frame into a `dw` x `dh` target block. */
+void gal_prev_strip_fit(const uint8_t *src, int sw, int rows, uint8_t *dst, int dw, int dh);
+
+/* ---- the (b) header (design §4) ------------------------------------------------------- */
+
+/* The 48-byte header, crc included; the parse refuses anything it cannot vouch for. */
+void gal_disc_hdr_pack(uint8_t h[ORB_GAL_HDR_BYTES], const gal_hdr_fields *f);
+bool gal_disc_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f);
+
+/* True when these bytes cannot be this file's render: the size or the crop bits moved. */
+bool gal_disc_stale(const uint8_t h[ORB_GAL_HDR_BYTES], uint32_t size, const gal_crop_t *crop);
+
+/* ---- index.bin (design §4) ------------------------------------------------------------ */
+
+/* The whole file's byte count, or 0 when the index does not fit its own cap. */
+size_t gal_index_size(const gal_index_t *ix);
+
+/* The whole file into buf, refusing to write past `cap`; answers the bytes written or 0. */
+size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap);
+
+/* Untrusted input: every bound refused, and the caller's struct untouched on a refusal. */
+bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t cap);
+
+/* ---- crops.json (plan §2.5) ----------------------------------------------------------- */
+
+/* The row for `name`, every value bounded; false (out untouched) when no saved crop counts. */
+bool gal_crop_json_find(const char *buf, size_t len, const char *name, gal_crop_t *out);
+
+/* ---- the merge (design §4's five transitions) ----------------------------------------- */
+
+/* Walk against index in walk order; fills prune with the keys no live row names, and counts in
+ * prune->requeue the rows this pass must render again. Answers true when the index moved. */
+bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune);
+
+/* ---- the band (plan §2.2 step 4, design §5.4) ----------------------------------------- */
+
+/* The band's scaled crop rect, its map and its plane; the caller zeroes the plane and acc. */
+void gal_band_init(gal_band *b, int orient, int rot, const gal_rect_t *r, int scale,
+                   uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE]);
+
+/* One decoded RGB888 block: flush the rows above it, then box its pixels into the band. */
+int gal_band_put(gal_band *b, const uint8_t *rgb888, int x0, int y0, int x1, int y1);
+
+/* Every dest row whose source ends at or above src row `upto` is whole: average it out. */
+void gal_band_flush(gal_band *b, int upto);
+
+/* The composed EXIF x rot pixel map: dest (dx,dy) of an m-wide square to plane (x,y). */
+bool gal_orient_map(int orient, int rot, int m, int dx, int dy, int *x, int *y);
+
+/* Cut the square plane to the disc in place; answers the payload's byte count. */
+size_t gal_disc_cut(uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE]);
+
+#ifdef __cplusplus
+}
+#endif

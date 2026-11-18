@@ -121,6 +121,11 @@ idf_component_register(
         "net/orb_cities.c"
         "net/orb_tls_mem.c"   # mbedTLS allocator: PSRAM for the task that asks
         "net/orb_mdns.c"      # _orb._tcp advertiser (docs/history/orb-manager-plan.md §5 item 4)
+        # gal1-design §2/§4: the gallery's pure half — the key, the sniff, the geometry, the
+        # card's formats and the merge. No IDF include in it, so tools/host_photo_test.py compiles
+        # it as it stands; nothing calls it until gal1-3 and gal1-4.
+        "gallery/orb_photo_fmt.c"
+        "gallery/orb_photo.c"
         "sd/orb_sd.c"
         "sd/orb_sd_dma.c"     # the card's own DMA arena (heap_caps wraps below)
         "sd/orb_files.c"
@@ -158,6 +163,9 @@ idf_component_register(
         "assets"
         "net"
         "setup"
+        # gal1-design §2: main/gallery is on the path so the worker's two halves, and gal1-4's
+        # boot-ladder call, name each other by header alone.
+        "gallery"
         "sd"
         "usb"
         "util"

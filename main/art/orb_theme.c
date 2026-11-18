@@ -4415,7 +4415,7 @@ static bool scan_entry(void *arg, const orb_file_rec_t *rec, int fd)
  * never a table write, so the httpd task can take it without racing a worker's
  * walk — the law orb_files.h writes the whole registration API under.
  * =========================================================================== */
-_Static_assert(ORB_THEME_LIST_MAX <= 255, "orb_file_src_t.max_entries is a uint8_t");
+_Static_assert(ORB_THEME_LIST_MAX <= 255, "the theme pool sizes its listing arrays for 255; the uint8_t was never the reason");
 /* theme-pool-plan P5: every app's themes, the OS's own read of the shared directory.
  * No prefix: a row's app is its stem's slug, which the doors split and check. A static
  * const, never registered, so any task may read it (orb_files.h's threading rule). */

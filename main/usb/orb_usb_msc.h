@@ -11,8 +11,11 @@
  *
  * The trade is ownership. For the window, the orb does not have a card:
  *   - /sd is not mounted. The dial draws from flash, the clock keeps time, and
- *     the config page answers — the card is an install source, never a runtime
- *     read path, which is what makes giving it away acceptable at all.
+ *     the config page answers, and only the gallery goes
+ *     dark until the reboot that ends the window. The gallery’s OS worker reads
+ *     the card at runtime (§0 ruling 7, 2026-11-06); giving the card away stays
+ *     acceptable because the worker idles for the whole window — it checks
+ *     orb_sd_usb_owned().
  *   - The host owns every sector and may partition, format or erase the volume.
  *     The firmware does not write-protect it and does not care: the owner asked
  *     for a USB stick and the card's contents are the owner's to lose.

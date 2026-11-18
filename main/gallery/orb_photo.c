@@ -1,0 +1,2021 @@
+/* orb_photo.c — the conversion engine, the cache writer, and the bench (gal1-design §5-§9).
+ *
+ * Lifted from G0's card_bench op=jpeg bench and generalised: the crop is saved and in
+ * source space, orientation is composed EXIF x rot before the decoder opens, and the
+ * (b)/(c) writers follow design §4.3 and §4.4. G0's five targets became three: the bench's
+ * raw and plane arms were how G0 measured, and the engine's disc output IS the plane.
+ *
+ * Locking (design §10.2): the SD lock is taken once per cache piece, inside the writer's
+ * read and write helpers, and released before those functions return; every yield comes
+ * after a release, so a press is answered between pieces. A host test builds this file
+ * verbatim under ORB_PHOTO_HOST_TEST, where the seams below answer to the fixture.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "orb_photo.h"
+
+/* Whether the encoder's own allocations keep their internal preference: G0's encmem=int
+ * knob, and the one thing the wrap pair below reads. Both worlds define it. */
+bool s_jpeg_internal;
+
+#ifdef ORB_PHOTO_HOST_TEST
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "orb_files.h"
+#include "orb_sd.h"
+
+/* The fixture's world. orb_sd, orb_files, the clock, the yield and both JPEG libraries
+ * answer to the structures below; tools/host_photo_test.py drives them through the
+ * fixture driver, which externs them by name. */
+int orb_fx_locked, orb_fx_locks, orb_fx_unlocks;
+int orb_fx_locked_in_decode;           /* a decode block ran with the card lock held */
+unsigned long long orb_fx_clock_us;
+int orb_fx_yields, orb_fx_blocks, orb_fx_blocks_since_yield, orb_fx_yield_viol;
+int orb_fx_dec_calls;                  /* jd_prepare entries */
+int orb_fx_enc_opens, orb_fx_enc_blocks, orb_fx_enc_bs_seen, fx_enc_err_forced;
+int fx_last_w, fx_last_h, fx_last_q;   /* the config the fake encoder last opened with */
+unsigned fx_enc_fill = 0x5A;
+long orb_fx_enc_size;                  /* the blob size the fake reports; <0 = derive */
+int orb_fx_mem_limit = -1;             /* alloc cap in bytes; <0 = no cap */
+long orb_fx_mem_now;
+int orb_fx_fail_prepare;               /* nonzero: jd_prepare refuses with this code */
+int orb_fx_fail_code;                  /* nonzero: decomp refuses with this code */
+int orb_fx_fail_block;                 /* decomp refuses at this block count, 0 = never */
+int orb_fx_seen_block;
+int orb_fx_overflow_left;              /* overflow N: the next N encodes report no space */
+int orb_fx_tile_lends, orb_fx_tile_returns;
+int orb_fx_tile_on = 1;
+int orb_fx_sx0, orb_fx_sy0, orb_fx_side, orb_fx_nrow;   /* the band, as the engine left it */
+
+static void fx_yield(void)
+{
+    orb_fx_yields++;
+    if (orb_fx_blocks_since_yield > 64) orb_fx_yield_viol++;   /* starvation, not cadence */
+    orb_fx_blocks_since_yield = 0;
+    orb_fx_clock_us += 30000;          /* the fake clock jumps past the budget, as slow
+                                        * reads would: the engine yields whenever it may */
+}
+
+static void fx_check_locked(void)
+{
+    if (orb_fx_locked) orb_fx_locked_in_decode++;
+}
+
+static void fx_check_yield_gap(void)
+{
+    orb_fx_blocks_since_yield++;
+}
+
+bool orb_sd_mounted(void) { return true; }
+void orb_sd_lock(void) { orb_fx_locked = 1; orb_fx_locks++; }
+void orb_sd_unlock(void) { orb_fx_locked = 0; orb_fx_unlocks++; }
+
+static unsigned long long fx_clock(void) { return orb_fx_clock_us += 1000; }  /* ~1 ms a call: one 16x16 block of a real photo's decode */
+
+/* A mirror of orb_sd_name_ok()'s rule, for the fixture build only: the shipped engine
+ * calls the OS one, and the suite already pins fmt's copy of the text against orb_sd.c. */
+bool orb_sd_name_ok(const char *name)
+{
+    size_t n = 0;
+    for (const char *p = name; *p; p++, n++) {
+        if (n >= 55) return false;
+        char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '.' || c == '-' || c == '_')) return false;
+    }
+    return n > 0;
+}
+
+void *__wrap_jpeg_calloc_inner(size_t size) { return calloc(1, size); }
+void *__wrap_jpeg_calloc_align_inner(size_t size, int aligned)
+{
+    void *p = aligned_alloc((size_t)aligned < 16 ? 16 : (size_t)aligned,
+                            (size + 15) & ~(size_t)15);
+    if (p) memset(p, 0, size);
+    return p;
+}
+
+static uint8_t fx_tile_buf[65536];
+void *display_tile_lend(size_t *out_bytes)
+{
+    orb_fx_tile_lends++;
+    if (!orb_fx_tile_on) return NULL;
+    *out_bytes = sizeof fx_tile_buf;
+    return fx_tile_buf;
+}
+void display_tile_return(void *tile)
+{
+    if (tile == fx_tile_buf) orb_fx_tile_returns++;
+}
+uint32_t display_frames(void) { return (uint32_t)(orb_fx_clock_us / 33333); }
+
+#define PB_PSRAM_FREE() (4 * 1024 * 1024)
+#define PB_PSRAM_LARGEST() (3 * 1024 * 1024)
+#define PB_INTERNAL_FREE() (128 * 1024)
+#define PB_INTERNAL_LARGEST() (64 * 1024)
+#define PB_INTERNAL_MIN() (96 * 1024)
+#define PB_FRAMES() display_frames()
+
+/* The same join orb_files_path() does on the device, hung under $FX_ROOT. */
+bool orb_files_path(const orb_file_src_t *src, const char *name, char *out, size_t cap)
+{
+    if (!orb_sd_name_ok(name)) return false;
+    char full[ORB_FILES_DIR_MAX + ORB_FILES_MAX_NAME + 16];
+    int n = snprintf(full, sizeof full, "%s/%s%s", src->dir, name, src->ext);
+    if (n < 0 || (size_t)n >= sizeof full) return false;
+    const char *root = getenv("FX_ROOT");
+    if (!root) root = "";
+    if (snprintf(out, cap, "%s%s", root, full) >= (int)cap) return false;
+    return true;
+}
+
+#else  /* ------------------------------------------------------------ the device's world */
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "esp_attr.h"
+#include "esp_jpeg_enc.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_heap_caps.h"
+#include "rom/tjpgd.h"
+
+#include "display.h"
+#include "orb_files.h"
+#include "orb_sd.h"
+
+static const char *TAG = "gaphoto";     /* the task's own name, so the log line and the
+                                        * kernel's list of tasks say the same thing */
+
+/* esp_new_jpeg asks for its working memory "internal first" (jpeg_calloc_inner: ~8 KB,
+ * the cliff this board lives on). Wrapped at link time (main/CMakeLists.txt) so it is
+ * PSRAM's, unless the bench asks for the library's own choice (encmem=int) to compare.
+ * The G0 pair, moved verbatim with the module that owns the library (design §9). */
+void *__real_jpeg_calloc_inner(size_t size);
+void *__real_jpeg_calloc_align_inner(size_t size, int aligned);
+void *__wrap_jpeg_calloc_inner(size_t size)
+{
+    if (s_jpeg_internal) return __real_jpeg_calloc_inner(size);
+    return heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+void *__wrap_jpeg_calloc_align_inner(size_t size, int aligned)
+{
+    if (s_jpeg_internal) return __real_jpeg_calloc_align_inner(size, aligned);
+    return heap_caps_aligned_calloc((size_t)aligned, 1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+#define PB_PSRAM_FREE() heap_caps_get_free_size(MALLOC_CAP_SPIRAM)
+#define PB_PSRAM_LARGEST() heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)
+#define PB_INTERNAL_FREE() heap_caps_get_free_size(MALLOC_CAP_INTERNAL)
+#define PB_INTERNAL_LARGEST() heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)
+#define PB_INTERNAL_MIN() heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)
+#define PB_FRAMES() display_frames()
+
+static unsigned long long fx_clock(void) { return (unsigned long long)esp_timer_get_time(); }
+static void fx_yield(void) { vTaskDelay(1); }
+
+#endif
+
+#ifdef ORB_PHOTO_HOST_TEST
+/* ---- the fixture's JPEG libraries. The engine's seams are jd_prepare/jd_decomp and
+ * jpeg_enc_*; under the fixture those names answer here, from the source file's "FX"
+ * first line: "FX <w> <h>" describes the frame the fake decodes, raw and in raster
+ * order, with the closed-form pattern the python reference repeats. */
+typedef enum { JDR_OK = 0, JDR_INTR = 1, JDR_INP = 2, JDR_MEM1 = 3, JDR_MEM2 = 4,
+               JDR_PAR = 5, JDR_FMT1 = 6, JDR_FMT2 = 7, JDR_FMT3 = 8 } JRESULT;
+typedef unsigned int UINT;
+typedef unsigned char BYTE;
+typedef struct JDEC { void *device; unsigned int width, height; } JDEC;
+typedef struct { int left, top, right, bottom; } JRECT;
+#define JD_WBREAD 37
+#define JD_DECOMP 38
+
+typedef struct {
+    int fd;                  /* the engine's own descriptor: the fixture reads real files */
+    int w, h;                /* the true frame, from the file's "FX" first line */
+    int x, y;                /* the next block's corner, raster order */
+} jdstate;
+static jdstate fx_state;
+static UINT (*fx_in_func)(JDEC *, BYTE *, UINT);
+
+JRESULT jd_prepare(JDEC *jd, UINT (*in)(JDEC *, BYTE *, UINT), void *pool, UINT wsz,
+                   void *dev);
+JRESULT jd_decomp(JDEC *jd, UINT (*out)(JDEC *, void *, JRECT *), BYTE scale);
+
+JRESULT jd_prepare(JDEC *jd, UINT (*in)(JDEC *, BYTE *, UINT), void *pool, UINT wsz,
+                   void *dev)
+{
+    (void)pool; (void)wsz;
+    orb_fx_dec_calls++;
+    if (orb_fx_fail_prepare) return (JRESULT)orb_fx_fail_prepare;
+    jdstate *s = &fx_state;
+    unsigned char ln[128];
+    int fd = *(int *)dev;              /* pb_t's first field: the engine's own descriptor */
+    off_t back = lseek(fd, 0, SEEK_SET);
+    ssize_t n = read(fd, ln, sizeof ln - 1);
+    lseek(fd, back, SEEK_SET);
+    if (n <= 0) return JDR_FMT1;
+    const char *fx = NULL;             /* the header is binary: mem, not str, searching */
+    for (ssize_t i = 0; !fx && i + 2 < n; i++)
+        if (ln[i] == 'F' && ln[i + 1] == 'X' && ln[i + 2] == ' ') fx = (const char *)ln + i;
+    int fw = 0, fh = 0;
+    if (!fx || !((const char *)ln + n - fx >= 4) ||
+        sscanf((const char *)fx + 3, "%d %d", &fw, &fh) != 2 || fw < 16 || fh < 16)
+        return JDR_FMT1;
+    s->w = fw; s->h = fh;
+    s->x = s->y = 0;
+    s->fd = fd;
+    jd->device = dev;
+    jd->width = (unsigned)s->w;
+    jd->height = (unsigned)s->h;
+    fx_in_func = in;
+    return JDR_OK;
+}
+
+/* the fixture's pattern, in closed form for the python side too (host_photo_test.py) */
+static void fx_pixel(int x, int y, BYTE *p)   /* the driver's ramp, byte for byte */
+{
+    p[0] = (uint8_t)((x * 5 + y) & 0xFF);
+    p[1] = (uint8_t)((x + y * 3) & 0xFF);
+    p[2] = (uint8_t)((x * y + x) & 0xFF);
+}
+
+JRESULT jd_decomp(JDEC *jd, UINT (*out)(JDEC *, void *, JRECT *), BYTE scale)
+{
+    jdstate *s = &fx_state;
+    const int ss = 16 >> scale;                      /* the MCU a tjpgd scale hands out */
+    const int dw = s->w >> scale, dh = s->h >> scale; /* decoded coordinates, as tjpgd's */
+    if (orb_fx_fail_block > dw * dh / ss / ss) orb_fx_seen_block = orb_fx_fail_block - 1;
+    BYTE *block = malloc((size_t)ss * ss * 3);
+    if (!block) return JDR_MEM2;
+    for (s->y = 0; s->y < dh; s->y += ss) {
+        if (fx_in_func) (void)fx_in_func(jd, NULL, 512);   /* the stream's row worth of scan */
+        for (s->x = 0; s->x < dw; s->x += ss) {
+            int rw = dw - s->x < ss ? dw - s->x : ss;
+            int rh = dh - s->y < ss ? dh - s->y : ss;
+            for (int r = 0; r < rh; r++)
+                for (int c = 0; c < rw; c++)
+                    fx_pixel(s->x + c, s->y + r, block + ((size_t)r * rw + c) * 3);
+            JRECT rect = { s->x, s->y, s->x + rw - 1, s->y + rh - 1 };
+            if (orb_fx_fail_block && orb_fx_seen_block >= orb_fx_fail_block) {
+                free(block);
+                return (JRESULT)(orb_fx_fail_code ? orb_fx_fail_code : JDR_INP);
+            }
+            orb_fx_seen_block++;
+            orb_fx_blocks++;
+            if (!out(jd, block, &rect)) { free(block); return JDR_INTR; }
+            fx_check_locked();
+            fx_check_yield_gap();
+        }
+    }
+    free(block);
+    return JDR_OK;
+}
+
+/* ---- the fixture's esp_new_jpeg: a blob of fx_fill bytes, a forced error, and the
+ * block size the real one answers at this config (width * 16 * 3). */
+typedef enum { JPEG_ERR_OK = 0, JPEG_ERR_FAIL = -1, JPEG_ERR_NO_MEM = -2,
+               JPEG_ERR_INVALID_PARAM = -4 } jpeg_error_t;
+typedef enum { JPEG_SUBSAMPLE_420 = 0, JPEG_SUBSAMPLE_422 = 1, JPEG_SUBSAMPLE_444 = 2
+} jpeg_subsampling_t;
+typedef void *jpeg_enc_handle_t;
+#define JPEG_PIXEL_FORMAT_RGB888 0x33424752
+
+typedef struct {
+    int width, height;
+    int src_type;
+    jpeg_subsampling_t subsampling;
+    unsigned char quality;
+} jpeg_enc_config_t;
+
+jpeg_error_t jpeg_enc_open(jpeg_enc_config_t *cfg, jpeg_enc_handle_t *h)
+{
+    orb_fx_enc_opens++;
+    if (fx_enc_err_forced == -100) return JPEG_ERR_NO_MEM;
+    fx_last_w = cfg->width; fx_last_h = cfg->height; fx_last_q = cfg->quality;
+    *h = (void *)cfg;
+    return JPEG_ERR_OK;
+}
+
+jpeg_error_t jpeg_enc_process_with_block(jpeg_enc_handle_t h, const uint8_t *in_buf,
+                                         int inbuf_size, uint8_t *out_buf, int outbuf_size,
+                                         int *out_size)
+{
+    (void)h; (void)in_buf; (void)inbuf_size;
+    orb_fx_enc_blocks++;
+    orb_fx_enc_bs_seen = inbuf_size;
+    if (fx_enc_err_forced) return (jpeg_error_t)fx_enc_err_forced;
+    if (orb_fx_enc_size > 0) {
+        if ((int)orb_fx_enc_size > outbuf_size) {
+            if (orb_fx_overflow_left > 0 && --orb_fx_overflow_left == 0) orb_fx_enc_size = -1;
+            *out_size = outbuf_size;
+            return JPEG_ERR_NO_MEM;
+        }
+        for (int i = 0; i < (int)orb_fx_enc_size; i++) out_buf[i] = (uint8_t)(fx_enc_fill + i);
+        *out_size = (int)orb_fx_enc_size;
+        return JPEG_ERR_OK;
+    }
+    int n = fx_last_w * fx_last_h / 8 + fx_last_q * 10 + 16;
+    if (n > outbuf_size) return JPEG_ERR_NO_MEM;
+    for (int i = 0; i < n; i++) out_buf[i] = (uint8_t)(fx_enc_fill + i);
+    *out_size = n;
+    return JPEG_ERR_OK;
+}
+
+int jpeg_enc_get_block_size(const jpeg_enc_handle_t h)
+{ (void)h; return fx_last_w * 16 * 3; }
+jpeg_error_t jpeg_enc_close(jpeg_enc_handle_t h) { (void)h; return JPEG_ERR_OK; }
+
+#endif  /* ORB_PHOTO_HOST_TEST: the fixture's JPEG libraries end here */
+
+/* ---- shared world: the numbers, the seams, the cache file table ---------------------- */
+
+#define PB_TH   96                      /* (b)'s headerless thumbnail, §4's fixed size */
+#define PB_JPG_CAP (256 * 1024)         /* (c)'s ceiling: §5.5's budget, §7's buffer */
+#define PB_WS   4096                    /* tjpgd's pool: 3.1 KB for 4:2:0 at JD_SZBUF 512 */
+
+#define PB_O_RDWR_ALL (O_WRONLY | O_CREAT | O_TRUNC)
+
+#ifdef ORB_PHOTO_HOST_TEST
+/* the host's PSRAM is plain malloc under the fixture's cap: the returned pointer carries
+ * its size and the malloc base just below itself, so pb_free gives it all back honestly */
+static void *pb_malloc(size_t n)
+{
+    void *base = malloc(n + 96);
+    if (!base) return NULL;
+    if (orb_fx_mem_limit >= 0 && orb_fx_mem_now + (long)n > orb_fx_mem_limit)
+    {
+        free(base);
+        return NULL;
+    }
+    orb_fx_mem_now += (long)n;
+    uintptr_t p = (((uintptr_t)base + 32 + 15) & ~(uintptr_t)15);
+    *(void **)(p - 16) = base;
+    *(size_t *)(p - 8) = n;
+    return (void *)p;
+}
+static void pb_free(void *p)
+{
+    if (!p) return;
+    void *base = *(void **)((char *)p - 16);
+    orb_fx_mem_now -= (long)*(size_t *)((char *)p - 8);
+    free(base);
+}
+#define PB_HEAP(spi, n) ((void)(spi), pb_malloc(n))
+#define PB_HEAP_FREE(p) pb_free(p)
+#define PB_ALLOC_16(n) pb_malloc(n)
+#define PB_YIELD_DUE() ((int64_t)fx_clock() - pb_last_yield > 20000)
+#define PB_YIELD() do { fx_yield(); pb_last_yield = (int64_t)fx_clock(); } while (0)
+#else
+#define PB_HEAP(spi, n) heap_caps_malloc((n), (spi) ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) \
+                                          : (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))
+#define PB_HEAP_FREE(p) heap_caps_free(p)
+#define PB_ALLOC_16(n) heap_caps_aligned_alloc(16, (n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define PB_YIELD_DUE() ((int64_t)fx_clock() - pb_last_yield > 20000)
+#define PB_YIELD() do { fx_yield(); pb_last_yield = (int64_t)fx_clock(); } while (0)
+#endif
+
+static int64_t pb_last_yield;           /* the seam both worlds time */
+
+/* The three cache targets, as sources for the one path builder the module uses (§5.1). */
+static const orb_file_src_t pb_src[] = {
+    { .id = "gal-disc", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".disc",
+      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
+    { .id = "gal-th", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".th",
+      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
+    { .id = "gal-jpg", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".jpg",
+      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
+};
+#define PB_DISC 0
+#define PB_TH_T 1
+#define PB_JPG 2
+
+const char *orb_photo_cache_dir(void) { return pb_src[PB_DISC].dir; }
+
+void orb_photo_ensure_dirs(void)
+{
+    orb_sd_lock();
+    mkdir(ORB_SD_BASE "/apps", 0777);
+    mkdir(ORB_SD_BASE "/apps/gallery", 0777);
+    mkdir(ORB_SD_BASE "/apps/gallery/cache", 0777);
+    orb_sd_unlock();
+}
+
+/* composed orientation, the two tables of design §5.4 (ii) in one fold:
+ * hflip-after-orient turns t into hflip[t]; the editor's quarter-turns clockwise compose
+ * with the EXIF map the same way gal_orient_map does, table by table (rot k of GAL_R). */
+static const uint8_t pb_hflip_after[9] = { 0, 2, 1, 4, 3, 6, 5, 8, 7 };
+static const uint8_t pb_rot90[9]  = { 0, 6, 5, 8, 7, 4, 3, 2, 1 };
+static const uint8_t pb_rot180[9] = { 0, 3, 4, 1, 2, 7, 8, 5, 6 };
+static const uint8_t pb_rot270[9] = { 0, 8, 7, 6, 5, 2, 1, 4, 3 };
+
+static int pb_fold(int exif, int mirror, int rot)
+{
+    int t = exif < 1 || exif > 8 ? 1 : exif;
+    if (mirror) t = pb_hflip_after[t];
+    switch (((rot % 4) + 4) % 4) {
+        case 1: t = pb_rot90[t]; break;
+        case 2: t = pb_rot180[t]; break;
+        case 3: t = pb_rot270[t]; break;
+        default: break;
+    }
+    return t;
+}
+
+/* ---- shared world: the worker's policy seams (ruling 19: pinned, mutated, by the suite) */
+
+/* The pass gate, the whole of it (§3, Contract 3): a mounted card, no MSC claim, no share,
+ * and a card that has not been written to for a second.  A job the gate refuses is not lost:
+ * it goes back in the queue and the task parks (§3's 3 s), so a pass that stands aside for an
+ * upload runs as soon as the upload is over rather than at the next rescan. */
+int orb_fx_gate(int mounted, int usb_owned, int share_held, uint32_t idle_ms)
+{
+    return mounted && !usb_owned && !share_held && idle_ms >= 1000u;
+}
+
+/* §7's gate before every file: the biggest PSRAM block must hold the render's working set
+ * with the slack on top. Refusing costs the row its turn, not its state. */
+int orb_fx_psram_gate(size_t largest_block, size_t need, size_t slack)
+{
+    return largest_block >= need + slack;
+}
+
+/* Is the row due for a conversion, and at what quality? PENDING rows always are, at 75. A
+ * READY row only when §4's staleness rule says its render is the wrong one — the caller has
+ * read the header and the crops.json line and hands the answer in as `stale`, because the
+ * rule needs the card and this function must not. A FAILED row is due on its transient arms
+ * only: the card write that failed, and the ladder below. A photo that cannot be read waits
+ * for the file to move or for a request, and a parked row (§8) waits for its size to.
+ *
+ * The (c) ladder, Contract 2: a first overflow leaves FAILED/WRITE with fails 1, which asks
+ * for the one retry at q60 — the (b) landed already, only the preview is owed — and a second
+ * overflow takes fails to 2, the no-(c) state that is never due again until the walk or a
+ * request re-opens the row. */
+int orb_fx_row_due(const gal_row_t *row, int stale, uint8_t *quality)
+{
+    if (row->status == GAL_PENDING) { *quality = 75; return 1; }
+    if (row->status == GAL_READY)   { *quality = 75; return stale; }
+    if (row->status == GAL_PARKED)  { *quality = 0; return 0; }
+    if (row->reason != GAL_R_READ && row->reason != GAL_R_WRITE) {
+        *quality = 0; return 0;                          /* the file's fault, not the card's */
+    }
+    if (row->reason == GAL_R_WRITE && row->fails >= 2) {
+        *quality = 0; return 0;                          /* fails 2: the (c) is given up on */
+    }
+    *quality = row->reason == GAL_R_WRITE && row->fails == 1 ? 60 : 75;
+    return 1;
+}
+
+/* What one conversion's answer leaves on the row, in place (§5's failure story, ruling 16,
+ * the amendment's (c) ladder). ok/overflow/corrupt are the conversion's three verdicts and
+ * `why` is res->err for the corrupt arm. Answers true when the row moved — the pass's word
+ * for rewriting index.bin. A success clears everything: a render that lands is READY with
+ * nothing owed, and the (c)'s quality is whatever the attempt ended at. */
+int orb_fx_convert_verdict(gal_row_t *row, int ok, int overflow, int corrupt, int why)
+{
+    if (ok) {
+        const int was = row->status == GAL_READY && row->reason == GAL_R_NONE && row->fails == 0;
+        row->status = GAL_READY; row->reason = GAL_R_NONE; row->fails = 0;
+        return !was;
+    }
+    if (overflow) {                                         /* (b) landed; (c) is the debt */
+        if (row->status != GAL_FAILED || row->reason != GAL_R_WRITE || row->fails == 0) {
+            row->status = GAL_FAILED; row->reason = GAL_R_WRITE; row->fails = 1;
+        } else {
+            row->fails = 2;                                 /* rung two: the (c) is given up */
+        }
+        return 1;
+    }
+    if (row->status == GAL_PARKED) return 0;                /* parked stays parked, as told */
+    row->reason = (uint8_t)(corrupt ? (why >= GAL_R_NOT_JPEG && why <= GAL_R_TOO_SMALL
+                                           ? why : GAL_R_TRUNC)
+                                    : GAL_R_READ);   /* the card's own refusal: try it again */
+    if (row->fails < 255) row->fails++;
+    row->status = row->fails >= 3 ? GAL_PARKED : GAL_FAILED;   /* ruling 16, at three */
+    return 1;
+}
+
+/* The generation a pass leaves behind: one bump for a pass that moved anything (§6's promise
+ * that gen moves when the index moves), and the same number for a pass that did not. */
+uint32_t orb_fx_gen_next(uint32_t before, int moved)
+{
+    return moved ? before + 1 : before;
+}
+
+/* §4's staleness, the whole rule over the bytes the caller read from the card: no header is
+ * a rebuild, a header whose size is not the row's is a rebuild, and a crops.json line the
+ * header does not echo is a rebuild.  The fmt module owns the echo's arithmetic; this owns
+ * the three answers. */
+int orb_fx_stale(const gal_row_t *row, const uint8_t *hdr, int have_hdr, const gal_crop_t *crop)
+{
+    if (row == NULL || !have_hdr || hdr == NULL) return 1;
+    gal_hdr_fields f;
+    if (!gal_disc_hdr_parse(hdr, &f) || f.size != row->size) return 1;
+    if (crop == NULL) return 0;                    /* no line: the size is the whole identity */
+    return gal_disc_stale(hdr, row->size, crop) ? 1 : 0;
+}
+
+/* Whether a listing is allowed to say a photo is gone (§4.4's rule that an index never
+ * empties on a walk that could not see): not after an I/O error, not after a walk that
+ * stopped at its cap, and not when the directory was counted full of names the gallery
+ * cannot use. A card that really holds no photos is the one case that clears it. */
+int orb_fx_expire_ok(int io_error, int truncated, uint32_t counted, uint32_t kept)
+{
+    return !io_error && !truncated && (counted == 0 || kept > 0);
+}
+
+/* The serve answer for one file (§6's seams): a READY row whose header bytes cannot be
+ * vouched for has no render to show, and a row that is not READY never did. The size to go
+ * by rides out through `size`. */
+int orb_fx_serve_row(const gal_row_t *row, const uint8_t *hdr, uint32_t *size)
+{
+    if (row->status != GAL_READY) return -1;
+    gal_hdr_fields f;
+    if (!gal_disc_hdr_parse(hdr, &f) || f.size != row->size) return -1;
+    *size = row->size;
+    return 0;
+}
+
+/* ---- the conversion's whole state ---------------------------------------------------- */
+
+typedef struct {
+    /* the reader: G0's jb_in, piece refill under the lock per piece, kept */
+    int fd;
+    uint8_t *buf;
+    size_t cap, len, pos, total;
+    int pieces, tiled, tile;
+    int64_t read_us;
+    /* the band, and the plane and sums it owns */
+    gal_band band;
+    uint16_t *plane;
+    uint16_t (*acc)[4];
+    /* (c)'s feed: G0's strip, with the width rule's second strip (§5.5) */
+    gal_prev_t geom;
+    int geom_on;
+    int fw, fh;
+    uint8_t *strip, *strip_fit;
+    int strip_y0, strip_rows;
+    jpeg_enc_handle_t enc;
+    int enc_err, enc_blocks, enc_bs_want;
+    uint8_t *jpg;
+    int jpg_len;
+    int64_t enc_us;
+    /* timing, and the two ends the run reports through */
+    int64_t yield_us;
+    int yields;
+    const orb_photo_src_t *opt;
+    orb_photo_res_t *res;
+} pb_t;
+
+static UINT pb_in(JDEC *jd, BYTE *out, UINT n)
+{
+    pb_t *b = (pb_t *)jd->device;
+    UINT done = 0;
+    while (done < n) {
+        if (b->pos >= b->len) {
+            const int64_t t0 = (int64_t)fx_clock();
+            orb_sd_lock();
+            size_t tsz = 0;
+            uint8_t *t = b->tile ? display_tile_lend(&tsz) : NULL;
+            tsz &= ~(size_t)511u;
+            const size_t ask = t ? (tsz < b->cap ? tsz : b->cap) : b->cap;
+            const ssize_t r = read(b->fd, t ? t : b->buf, ask);
+            if (t) { if (r > 0) memcpy(b->buf, t, (size_t)r); display_tile_return(t); b->tiled++; }
+            orb_sd_unlock();
+            b->read_us += (int64_t)fx_clock() - t0;
+            b->pieces++;
+            if (r <= 0) { b->res->err = GAL_R_READ; return done; }
+            b->len = (size_t)r; b->pos = 0; b->total += (size_t)r;
+        }
+        size_t k = b->len - b->pos;
+        if (k > n - done) k = n - done;
+        if (out) memcpy(out + done, b->buf + b->pos, k);
+        b->pos += k; done += (UINT)k;
+    }
+    return done;
+}
+
+/* (c)'s strip out of the feed: box it to the width rule's strip if it differs from the
+ * frame's, then hand the block to the encoder. G0's arm, with §4.3's two rules applied. */
+static void pb_enc_strip(pb_t *b)
+{
+    if (b->enc_err || b->res->jpg_overflow) return;   /* a dead encoder stays fed nothing */
+    const int gw = b->geom.width, bs = gw * 16 * 3;
+    /* pad any tail rows with the last row fed: the block's bottom edge, not its junk */
+    if (b->strip_rows < 16 && b->strip_rows > 0) {
+        for (int y = 16 - 1; y >= b->strip_rows; y--)
+            memcpy(b->strip + (size_t)y * b->fw * 3, b->strip + (size_t)(b->strip_rows - 1) * b->fw * 3,
+                   (size_t)b->fw * 3);
+    }
+    uint8_t *in = b->strip;
+    if (b->strip_fit) {
+        gal_prev_strip_fit(b->strip, b->fw, 16, b->strip_fit, gw, 16);
+        in = b->strip_fit;
+    }
+    const int64_t t0 = (int64_t)fx_clock();
+    int out = 0;
+    const jpeg_error_t e = jpeg_enc_process_with_block(b->enc, in, bs, b->jpg, PB_JPG_CAP, &out);
+    b->enc_us += (int64_t)fx_clock() - t0;
+    if (e != JPEG_ERR_OK) {
+        if (e == JPEG_ERR_NO_MEM && !b->enc_err) { b->enc_err = e; b->res->jpg_overflow = 1; }
+        else if (!b->enc_err) b->enc_err = (int)e;
+    } else if (out > 0) {
+        b->enc_blocks++;
+        b->jpg_len = out;
+        if (out >= PB_JPG_CAP) b->res->jpg_overflow = 1;
+    }
+    b->strip_y0 += 16;
+    b->strip_rows = 0;
+}
+
+/* the decode callback: G0's jb_out, generalized — the band does the map and the flush,
+ * (c) is fed the raw frame at the decode's scale, and the yield seam is the tail */
+static UINT pb_out(JDEC *jd, void *bitmap, JRECT *rect)
+{
+    pb_t *b = (pb_t *)jd->device;
+    if (gal_band_put(&b->band, bitmap, rect->left, rect->top, rect->right,
+                     rect->bottom) == 0)
+        b->res->err = GAL_R_UNSUPPORTED_JPEG;
+    if (b->enc) {                                     /* (c): the whole frame, not the crop */
+        if (rect->top >= b->strip_y0 + 16) pb_enc_strip(b);
+        const uint8_t *q = (const uint8_t *)bitmap;
+        const int rw = rect->right - rect->left + 1;
+        for (int y = rect->top; y <= rect->bottom && y < b->strip_y0 + 16; y++) {
+            memcpy(b->strip + ((size_t)(y - b->strip_y0) * b->fw + rect->left) * 3,
+                   q + (size_t)(y - rect->top) * rw * 3, (size_t)rw * 3);
+            if (y - b->strip_y0 + 1 > b->strip_rows) b->strip_rows = y - b->strip_y0 + 1;
+        }
+    }
+    if (PB_YIELD_DUE()) {                             /* a worker never starves the idle task */
+        const int64_t now = (int64_t)fx_clock();
+        PB_YIELD();
+        b->yield_us += (int64_t)fx_clock() - now;
+        b->yields++;
+    }
+    return 1;
+}
+
+/* the module's one writer, G0's jb_write kept: temp, 32 KB pieces under the lock per
+ * piece, unlink + rename in one final hold, and a header ahead of the payload when the
+ * target carries one. No tile is ever lent here (ruling 15). */
+static bool pb_write(const char *path, const uint8_t *hdr, const void *data, size_t n,
+                     int64_t *us)
+{
+    char tmp[160];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return false;
+    const int64_t t0 = (int64_t)fx_clock();
+    orb_sd_lock();
+    int fd = open(tmp, PB_O_RDWR_ALL, 0666);
+    orb_sd_unlock();
+    const size_t head = hdr ? 48 : 0, tot = head + n;
+    size_t got = 0;
+    if (fd >= 0 && hdr) {                             /* the header rides the first write */
+        orb_sd_lock();
+        const ssize_t r = write(fd, hdr, 48);
+        orb_sd_unlock();
+        if (r == 48) got = 48;
+    }
+    while (fd >= 0 && got < tot) {                    /* 32 KB pieces, the lock per piece */
+        const size_t ask = tot - got < 32768 ? tot - got : 32768;
+        orb_sd_lock();
+        const ssize_t r = write(fd, (const uint8_t *)data + got - head, ask);
+        orb_sd_unlock();
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    orb_sd_lock();
+    if (fd >= 0) close(fd);
+    const bool ok = fd >= 0 && got == tot && (unlink(path), rename(tmp, path) == 0);
+    orb_sd_unlock();
+    *us += (int64_t)fx_clock() - t0;
+    return ok;
+}
+
+static bool cache_path(int which, const char *key, char *out, size_t cap)
+{
+    return orb_files_path(&pb_src[which], key, out, cap);
+}
+
+/* the thumbnail: G0's box off the plane, at §4's fixed 96 */
+static void pb_thumb(const uint16_t *plane, uint16_t *th)
+{
+    for (int y = 0; y < PB_TH; y++)
+        for (int x = 0; x < PB_TH; x++) {
+            const int xa = x * ORB_GAL_SIDE / PB_TH, xb = (x + 1) * ORB_GAL_SIDE / PB_TH;
+            const int ya = y * ORB_GAL_SIDE / PB_TH, yb = (y + 1) * ORB_GAL_SIDE / PB_TH;
+            unsigned r = 0, g = 0, bl = 0, c = 0;
+            for (int yy = ya; yy < yb; yy++)
+                for (int xx = xa; xx < xb; xx++) {
+                    const uint16_t p = plane[yy * ORB_GAL_SIDE + xx];
+                    r += p >> 11; g += (p >> 5) & 63; bl += p & 31; c++;
+                }
+            th[y * PB_TH + x] = (uint16_t)((r / c) << 11 | (g / c) << 5 | (bl / c));
+        }
+}
+
+/* ---- the engine: design §5's six steps, G0's bench order ------------------------------ */
+
+/* one echo chunk pump: send=1's plane or send=2's (c), 32 KB at a time like the writer */
+static int pb_echo(pb_t *b, const void *p, size_t n)
+{
+    size_t got = 0;
+    while (got < n) {
+        const size_t ask = n - got < 32768 ? n - got : 32768;
+        if (!b->opt->sink((const uint8_t *)p + got, ask, b->opt->sink_arg)) return 0;
+        got += ask;
+    }
+    return 1;
+}
+
+int orb_photo_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_photo_res_t *res)
+{
+    memset(res, 0, sizeof *res);
+    res->prev.why = "not tried";
+    pb_t b = { .fd = -1, .opt = src, .res = res,
+               .cap = (size_t)(src->chunk_kb > 0 ? src->chunk_kb : 32) * 1024u,
+               .tile = src->tile };
+    const int quality = src->quality > 0 ? src->quality : 75;   /* §5.5, the amendment */
+    int scale = -1;
+    unsigned flags = 0;
+    int exif = 1;
+    gal_rect_t r = { 0, 0, 0, 0 };
+    gal_crop_t c0 = { .cx = 0.5f, .cy = 0.5f, .zoom = 1.0f, .rot = 0,
+                      .size = (uint32_t)src->size, .auto_crop = crop == NULL };
+    if (crop) c0 = *crop;
+    char disc_path[160] = "", th_path[160] = "", jpg_path[160] = "";
+    int64_t t_wr = 0;
+    uint16_t *th = NULL;
+    JDEC jd;
+    void *work = NULL;
+
+    if (!src->path || strstr(src->path, "..")) {
+        res->err = GAL_R_READ;
+        res->msg = "path";
+        return res->err;
+    }
+
+    /* 1. the original, under the lock; the key when the caller left it to us */
+    struct stat st;
+    orb_sd_lock();
+    const int stok = stat(src->path, &st) == 0;
+    b.fd = stok ? open(src->path, O_RDONLY) : -1;
+    orb_sd_unlock();
+    if (!stok || b.fd < 0) {
+        res->err = GAL_R_READ;
+        res->msg = errno == ENOENT ? "no such file" : "open";
+        return res->err;
+    }
+    res->src_bytes = src->size ? src->size : (uint32_t)st.st_size;
+    if (src->key[0]) {
+        if (!orb_sd_name_ok(src->key)) { res->err = GAL_R_WRITE; res->msg = "key"; goto done; }
+        snprintf(res->key, sizeof res->key, "%s", src->key);
+    } else {
+        const char *base = strrchr(src->path, '/');
+        base = base ? base + 1 : src->path;
+        if (!orb_sd_name_ok(base)) { res->err = GAL_R_READ; res->msg = "name"; goto done; }
+        gal_key(base, res->src_bytes, res->key);
+    }
+
+    /* the writer's world: the plane, its sums, the pool, the thumbnail */
+    b.buf = PB_HEAP(1, b.cap);
+    b.plane = PB_HEAP(1, (size_t)ORB_GAL_SIDE * ORB_GAL_SIDE * 2);
+    b.acc = PB_HEAP(1, sizeof *b.acc * ORB_GAL_BAND_ROWS * ORB_GAL_SIDE);
+    work = PB_HEAP(src->ws_int ? 0 : 1, PB_WS);
+    th = PB_HEAP(1, (size_t)PB_TH * PB_TH * 2);
+    if (!b.buf || !b.plane || !b.acc || !work || !th) {
+        res->err = GAL_R_WRITE;                       /* no dedicated code: say so in msg */
+        res->msg = "no memory";
+        goto done;
+    }
+    memset(b.plane, 0, (size_t)ORB_GAL_SIDE * ORB_GAL_SIDE * 2);
+    memset(b.acc, 0, sizeof *b.acc * ORB_GAL_BAND_ROWS * ORB_GAL_SIDE);
+
+    /* the first piece: EXIF is read off it before tjpgd starts consuming (G0's peek) */
+    {
+        uint8_t one;
+        JDEC peek = { .device = &b };
+        (void)pb_in(&peek, &one, 1);
+        exif = gal_exif_orient(b.buf, b.len);
+        b.pos = 0;
+    }
+    if (res->err) goto done;                          /* a first read that failed says READ */
+
+    /* 2. the head's verdict first, tjpgd's the last word (§5.2) */
+    if (b.len < 2 || b.buf[0] != 0xFF || b.buf[1] != 0xD8) {
+        res->err = GAL_R_NOT_JPEG;
+        res->msg = "no SOI";
+        goto done;
+    }
+    gal_jpeg_markers(b.buf, b.len, &flags);
+    if (flags & GAL_M_PROGRESSIVE) { res->err = GAL_R_PROGRESSIVE; res->msg = "SOF2"; goto done; }
+    if (flags & GAL_M_UNSUPPORTED) { res->err = GAL_R_UNSUPPORTED_JPEG; res->msg = "SOF9/10/11"; goto done; }
+
+    res->internal_before = (unsigned)PB_INTERNAL_FREE();
+    res->largest_before = (unsigned)PB_INTERNAL_LARGEST();
+    const int64_t t_prep0 = (int64_t)fx_clock();
+    int rc = jd_prepare(&jd, pb_in, work, PB_WS, &b);
+    res->prep_ms = (int)(((int64_t)fx_clock() - t_prep0) / 1000);
+    res->rc = rc;
+    if (rc != JDR_OK) {
+        res->err = (int)gal_classify(rc, b.buf, b.len);
+        if (!res->err) res->err = GAL_R_TRUNC;
+        res->msg = "prepare";
+        goto done;
+    }
+    const unsigned W = jd.width, H = jd.height;
+    res->dec_w = (int)W;
+    res->dec_h = (int)H;
+    res->orient = exif;
+
+    /* 3. the crop, at 1/1 in source pixels, and the largest scale that still spans it */
+    if (!gal_crop_rect(&c0, W, H, &r)) { res->err = GAL_R_TOO_SMALL; res->msg = "crop"; goto done; }
+    scale = src->scale >= 0 && src->scale <= 3 ? src->scale
+                                               : gal_scale_for((uint32_t)r.w, (uint32_t)r.h);
+    if (scale < 0) { res->err = GAL_R_TOO_SMALL; res->msg = "too small at 1/1"; goto done; }
+    res->dec_orient = pb_fold(exif, src->mirror, c0.rot);
+    res->scale = scale;
+    res->crop_x = r.x; res->crop_y = r.y; res->crop_w = r.w; res->crop_h = r.h;
+
+    gal_band_init(&b.band, pb_fold(exif, src->mirror, 0), c0.rot, &r, scale, b.plane);
+    b.band.acc = (uint16_t (*)[4])b.acc;      /* init maps the rect, not the sums: ours */
+
+    /* 4/5. (c) opens on the frame as §4.3's rule reads it — when the caller says it is missing */
+    if (src->want_prev) {
+        if (!cache_path(PB_JPG, res->key, jpg_path, sizeof jpg_path)) {
+            res->prev.why = "key";
+        } else if (!gal_preview_geom((uint32_t)(W >> scale), (uint32_t)(H >> scale), &b.geom)) {
+            res->prev.why = "geom";
+        } else {
+            b.fw = (int)(W >> scale); b.fh = (int)(H >> scale);
+            jpeg_enc_config_t ec = { 0 };
+            ec.width = b.geom.width; ec.height = b.geom.height;
+            ec.src_type = JPEG_PIXEL_FORMAT_RGB888;
+            ec.subsampling = JPEG_SUBSAMPLE_420;
+            ec.quality = (uint8_t)(quality < 30 ? 30 : quality > 95 ? 95 : quality);
+            s_jpeg_internal = src->enc_int;
+            const jpeg_error_t e = jpeg_enc_open(&ec, &b.enc);
+            res->internal_after_open = (unsigned)PB_INTERNAL_FREE();
+            res->largest_after_open = (unsigned)PB_INTERNAL_LARGEST();
+            if (e != JPEG_ERR_OK) {
+                b.enc = NULL;
+                res->enc_err = (int)e;
+                res->prev.why = "enc open";
+            } else {
+                res->prev.why = "encoding";
+                if (jpeg_enc_get_block_size(b.enc) != b.geom.width * 16 * 3)
+                    res->enc_err = -100 - jpeg_enc_get_block_size(b.enc) / 1000;
+                b.strip = PB_ALLOC_16((size_t)b.fw * 16 * 3);
+                b.strip_fit = b.geom.width != b.fw ? PB_ALLOC_16((size_t)b.geom.width * 16 * 3) : NULL;
+                b.jpg = PB_HEAP(1, PB_JPG_CAP);
+                if (!b.strip || !b.jpg || (b.geom.width != b.fw && !b.strip_fit)) {
+                    jpeg_enc_close(b.enc);
+                    b.enc = NULL;
+                    res->enc_err = -99;               /* the buffers would not be got */
+                    res->prev.why = "no memory";
+                }
+            }
+        }
+    }
+
+    /* the decode: every pixel decision is the band's, every seam's timing is G0's */
+    res->internal_min = (unsigned)PB_INTERNAL_MIN();
+    const int64_t t_dec0 = (int64_t)fx_clock();
+    pb_last_yield = t_dec0;
+    rc = jd_decomp(&jd, pb_out, (BYTE)scale);
+    res->decode_ms = (int)(((int64_t)fx_clock() - t_dec0) / 1000);
+    res->rc = rc;
+    if (rc != JDR_OK && !res->err) {
+        res->err = (int)gal_classify(rc, b.buf, b.len);
+        if (!res->err) res->err = GAL_R_TRUNC;
+        res->msg = "decomp";
+    }
+    gal_band_flush(&b.band, INT32_MAX);
+    if (res->err == 0 && src->write_cache) {
+        const int64_t t_th0 = (int64_t)fx_clock();     /* (b) boxes the SQUARE plane: before the cut */
+        pb_thumb(b.plane, th);
+        res->thumb_ms = (double)((int64_t)fx_clock() - t_th0) / 1000.0;
+    }
+#ifdef ORB_PHOTO_HOST_TEST
+    extern int orb_fx_sx0, orb_fx_sy0, orb_fx_side, orb_fx_nrow;
+    orb_fx_sx0 = b.band.sx0; orb_fx_sy0 = b.band.sy0;
+    orb_fx_side = b.band.side; orb_fx_nrow = b.band.next_row;
+#endif
+    if (res->err == 0 && src->sink && src->send == 1)
+        pb_echo(&b, b.plane, (size_t)ORB_GAL_SIDE * ORB_GAL_SIDE * 2);   /* before the cut */
+    if (b.enc) pb_enc_strip(&b);
+    res->enc_ms = (int)(b.enc_us / 1000);
+    if (res->err == 0 && b.jpg_len > 0 && !res->jpg_overflow && src->sink && src->send == 2)
+        pb_echo(&b, b.jpg, (size_t)b.jpg_len);
+
+    res->out_w = res->out_h = ORB_GAL_SIDE;
+    res->th_w = PB_TH;
+    res->th_h = PB_TH;
+
+    /* 6. the writes: the disc first (header + cut rows), then (b), then (c) */
+    const size_t payload = gal_disc_cut(b.plane);
+    if (res->err == 0 && payload != ORB_GAL_PAYLOAD) { res->err = GAL_R_WRITE; res->msg = "cut"; }
+    if (res->err == 0 && src->write_cache) {
+        gal_hdr_fields hf = {
+            .scale = (uint8_t)scale, .side = ORB_GAL_SIDE, .payload = ORB_GAL_PAYLOAD,
+            .size = res->src_bytes,
+            .sw = (uint32_t)(exif >= 5 ? H : W),
+            .sh = (uint32_t)(exif >= 5 ? W : H),
+            .crop = c0, .orient = (int8_t)exif,
+            .flags = (uint8_t)(c0.auto_crop ? 1 : 0),
+        };
+        uint8_t hdr[ORB_GAL_HDR_BYTES];
+        gal_disc_hdr_pack(hdr, &hf);
+        if (cache_path(PB_DISC, res->key, disc_path, sizeof disc_path) &&
+            pb_write(disc_path, hdr, b.plane, payload, &t_wr))
+            res->disc_bytes = 48 + (uint32_t)payload;
+        else { res->err = GAL_R_WRITE; res->msg = "disc write"; }
+        if (!res->err) {
+            if (cache_path(PB_TH_T, res->key, th_path, sizeof th_path) &&
+                pb_write(th_path, NULL, th, (size_t)PB_TH * PB_TH * 2, &t_wr))
+                res->th_bytes = PB_TH * PB_TH * 2;
+            else { res->err = GAL_R_WRITE; res->msg = "th write"; }
+        }
+    }
+    if (b.jpg_len > 0 && !res->jpg_overflow && src->write_cache && res->err == 0) {
+        if (cache_path(PB_JPG, res->key, jpg_path, sizeof jpg_path) &&
+            pb_write(jpg_path, NULL, b.jpg, (size_t)b.jpg_len, &t_wr)) {
+            res->jpg_bytes = (uint32_t)b.jpg_len;
+            res->prev.open = 1;
+            res->prev.w = b.geom.width;
+            res->prev.h = b.geom.height;
+            res->prev.why = "open";
+        } else {
+            res->prev.why = "jpg write";
+        }
+    }
+    if (res->jpg_overflow) {
+        res->prev.open = 0;
+        res->prev.why = "jpg overflow";
+    }
+    res->disc_rows_written = res->disc_bytes ? ORB_GAL_SIDE : 0;
+    res->read_in_decode_ms = (int)(b.read_us / 1000);
+    res->write_ms = (int)(t_wr / 1000);
+    res->yield_ms = (int)(b.yield_us / 1000);
+    res->yields = b.yields;
+    res->pieces = b.pieces;
+    res->enc_blocks = b.enc_blocks;
+    res->tiled = b.tiled;
+    res->read_kb_s = b.read_us > 0
+        ? (int)((double)b.total / 1024.0 / ((double)b.read_us / 1e6)) : 0;
+    res->box_ms = 0.0;
+    res->wrote = res->disc_bytes != 0;
+
+done:
+    if (b.enc) jpeg_enc_close(b.enc);
+    if (b.fd >= 0) { orb_sd_lock(); close(b.fd); orb_sd_unlock(); }
+    PB_HEAP_FREE(b.buf); PB_HEAP_FREE(b.plane); PB_HEAP_FREE(b.acc);
+    PB_HEAP_FREE(work); PB_HEAP_FREE(th);
+    PB_HEAP_FREE(b.strip); PB_HEAP_FREE(b.strip_fit); PB_HEAP_FREE(b.jpg);
+    return res->err;
+}
+
+/* ---- the bench: G0's door body, moved; its answer keeps every field (Contract 4) ------ */
+
+int orb_photo_bench(const orb_photo_bench_opts_t *bo, char *out, size_t outsz)
+{
+    orb_photo_res_t res;
+    orb_photo_src_t o = { .path = bo->path, .want_prev = bo->prev != 0,
+                          .quality = bo->quality, .scale = bo->scale,
+                          .chunk_kb = bo->chunk_kb, .tile = bo->tile,
+                          .ws_int = bo->ws_int, .enc_int = bo->enc_int,
+                          .write_cache = bo->write,
+                          .sink = bo->sink, .sink_arg = bo->sink_arg, .send = bo->send };
+    const int64_t t_all = (int64_t)fx_clock();
+    const unsigned ps0 = PB_PSRAM_FREE();
+    const unsigned long long f0 = PB_FRAMES();
+
+    if (o.quality == 0) o.quality = 75;               /* the amendment's shipped default */
+    orb_photo_ensure_dirs();
+    int err = orb_photo_convert(&o, NULL, &res);
+    res.total_ms = (int)(((int64_t)fx_clock() - t_all) / 1000);
+
+    /* the amendment's one retry: an overflowing (c) re-runs at 60, G0's retry semantics */
+    int retried = 0;
+    if (!err && res.jpg_overflow && o.quality != 60) {
+        const int q0 = o.quality;
+        o.quality = 60;
+        err = orb_photo_convert(&o, NULL, &res);
+        if (!err && !res.jpg_overflow) {
+            retried = 1;
+            res.orig_q = q0;
+            res.orig_jpg = res.jpg_bytes;             /* the bytes the first pass would have been:
+                                                       * (b)'s th is the same size at both q's */
+        }
+        res.total_ms = (int)(((int64_t)fx_clock() - t_all) / 1000);
+    }
+
+    if (err) {
+        snprintf(out, outsz, "{\"error\":\"%s\",\"rc\":%d,\"bytes\":%lu}",
+                 res.msg ? res.msg : "convert", res.rc, (unsigned long)res.src_bytes);
+        return err;
+    }
+    const double secs = res.total_ms / 1e3;
+    snprintf(out, outsz,
+             "{\"rc\":%d,\"bytes\":%lu,\"w\":%d,\"h\":%d,\"orient\":%d,\"scale\":%d,\"side\":%d,"
+             "\"key\":\"%s\","
+             "\"prep_ms\":%d,\"decode_ms\":%d,\"read_in_decode_ms\":%d,\"yield_ms\":%d,\"yields\":%d,"
+             "\"box_ms\":0,\"thumb_ms\":%.1f,\"write_ms\":%d,\"wrote\":%s,\"total_ms\":%d,"
+             "\"read_kb_s\":%d,\"pieces\":%d,\"tiled\":%d,\"chunk_kb\":%d,\"ws\":\"%s\",\"q\":%d,"
+             "\"psram_free_before\":%u,\"psram_used\":%u,\"psram_largest_now\":%u,\"fps\":%.1f,"
+             "\"prev\":{\"open\":%d,\"err\":%d,\"w\":%d,\"h\":%d,\"q\":%d,\"blocks\":%d,\"bytes\":%lu,"
+             "\"why\":\"%s\",\"enc_ms\":%d,\"internal_before\":%u,\"internal_after_open\":%u,"
+             "\"largest_before\":%u,\"largest_after_open\":%u,\"internal_min\":%u",
+             res.rc, (unsigned long)res.src_bytes, res.dec_w, res.dec_h, res.orient, res.scale,
+             res.crop_w >> res.scale, res.key,
+             res.prep_ms, res.decode_ms, res.read_in_decode_ms, res.yield_ms, res.yields,
+             res.thumb_ms, res.write_ms, res.wrote ? "true" : "false", res.total_ms,
+             res.read_kb_s, res.pieces, res.tiled, bo->chunk_kb > 0 ? bo->chunk_kb : 32,
+             bo->ws_int ? "int" : "psram", o.quality,
+             ps0, ps0 - PB_PSRAM_FREE(), PB_PSRAM_LARGEST(),
+             secs > 0 ? (PB_FRAMES() - f0) / secs : 0.0,
+             res.prev.open, res.enc_err, res.prev.w, res.prev.h, o.quality,
+             res.enc_blocks,
+             (unsigned long)res.jpg_bytes, res.prev.why, res.enc_ms,
+             res.internal_before, res.internal_after_open,
+             res.largest_before, res.largest_after_open, res.internal_min);
+    if (retried)
+        snprintf(out + strlen(out), outsz - strlen(out),
+                 ",\"retry_q\":60,\"retry_size\":%lu,\"orig_q\":%d,\"orig_size\":%lu",
+                 (unsigned long)res.jpg_bytes, res.orig_q, (unsigned long)res.orig_jpg);
+    snprintf(out + strlen(out), outsz - strlen(out), "}}");
+    return err;
+}
+
+/* ========================================================================
+ * The gallery worker (design §3, §4.4, §6): a queued pass over /sd/Photos/ against
+ * index.bin.  A pass is a request, not an appointment: it runs when the card is left
+ * alone, and a pass that could not start is repeated by the next trigger.  The card
+ * rules that decide it — mount, MSC, share, a second of stillness — are why a gallery
+ * job is a request and not a call.
+ *
+ * The policy those rules share is the seam block above: plain functions of plain
+ * values, which the host suite pins and mutates (ruling 19), because a rule that
+ * reaches a photograph deserves no less than the conversion does.  What follows the
+ * seams is the part that needs a card, and that part is the device's alone. */
+
+/* design §4's ORB_GAL_PHOTOS, named here because the worker is the only thing
+ * that reads that directory; the cache's own name is orb_photo_cache_dir()'s. */
+
+
+/* §6's cache path: the card's own validator on the key, the extension from the
+ * set the formats define, and the join orb_files_path() does for every source —
+ * which is the function that knows where the root is on either world. */
+bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
+                          char *out, size_t cap)
+{
+    if (key == NULL || ext == NULL || out == NULL || cap == 0) return false;
+    if (strlen(key) != ORB_GAL_KEY_HEX) return false;
+    for (int i = 0; i < ORB_GAL_KEY_HEX; i++)
+        if (key[i] < '0' || (key[i] > '9' && key[i] < 'a') || key[i] > 'f') return false;
+    if (strcmp(ext, ".disc") != 0 && strcmp(ext, ".th") != 0 && strcmp(ext, ".jpg") != 0 &&
+        strcmp(ext, ".crop.jpg") != 0) return false;
+
+    orb_file_src_t src;
+    memset(&src, 0, sizeof src);
+    snprintf(src.dir, sizeof src.dir, "%s", orb_photo_cache_dir());
+    snprintf(src.ext, sizeof src.ext, "%s", ext);
+    src.max_entries = ORB_GAL_MAX_FILES;
+    /* the key is a name the card itself would accept, and orb_files_path() says
+     * so: 12 lowercase hex is under its cap and carries no separator. */
+    return orb_files_path(&src, key, out, cap);
+}
+
+#ifndef ORB_PHOTO_HOST_TEST
+
+/* ---- what the worker owns -------------------------------------------------------------
+ * The queue item is 12 bytes and the queue holds 16 of them: a pass and a
+ * served conversion are the only things anybody says to this task, and nobody
+ * shouts at it more than that at once (design §3). */
+#define GAL_PHOTOS        ORB_SD_BASE "/Photos"           /* the design's ORB_GAL_PHOTOS */
+#define GAL_LEAF_INDEX    "index.bin"
+#define GAL_LEAF_CROPS    "crops.json"
+#define GAL_PRUNE_CAP     256                             /* dead keys, one pass */
+#define GAL_CROPS_MAX     (64u * 1024u)                   /* a crops.json this big is not ours */
+#define GAL_TASK_STACK    8192                            /* bytes, as the map's idiom */
+#define GAL_PRIO          1                               /* below every UI task, the door's */
+#define GAL_QUEUE_LEN     16
+#define GAL_JOB_BYTES     12
+#define GAL_SCRATCH_FLAGS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define GAL_TCB_FLAGS     (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+/* Design §7's PSRAM gate: a conversion wants its disc buffer, its (c) and one
+ * more preview-sized block, and the figure below is that sum with the index's
+ * own record block added — the largest block a conversion ever plans around. The
+ * worker asks before *every* conversion, not once per pass, because a failed or
+ * partial one leaves fragmentation behind. */
+#define GAL_SCRATCH_MIN   ((size_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD + 2u * ORB_GAL_PREV_MAX)
+#define GAL_PSRAM_SLACK   ((size_t)96u * 1024u)
+/* The floor of free card space the gallery promises to leave (design §7). */
+#define GAL_FREE_MIN      (8ull * 1024 * 1024)
+
+static QueueHandle_t    gal_queue;
+static StaticQueue_t    gal_queue_struct;
+static uint8_t         *gal_queue_mem;                     /* PSRAM: 16 * 12 bytes */
+static TaskHandle_t     gal_task;
+static StaticTask_t    *gal_tcb;                           /* internal RAM, §7 */
+static StackType_t     *gal_stack_mem;                     /* PSRAM */
+static SemaphoreHandle_t gal_ix_m;
+static StaticSemaphore_t gal_ix_buf;
+static gal_row_t       *gal_rows;                          /* PSRAM: the index's records */
+static char            *gal_prune_keys;                    /* PSRAM: dead keys, one pass */
+static gal_index_t      gal_ix;
+static char            *gal_crops;                         /* PSRAM, or NULL for none */
+static size_t           gal_crops_len;
+static uint32_t         gal_pass_seq;
+static uint32_t         gal_refuse_logged_gen;             /* the mount we complained about */
+static esp_timer_handle_t gal_timer;
+
+/* A ONE job carries its file name outside the queue item: the names arrive one
+ * at a time through the API and are consumed one at a time by the pass, so a
+ * table of pending names is enough and the item records which slot it means. */
+#define GAL_PENDING_MAX 16
+static char     gal_pending_name[GAL_PENDING_MAX][ORB_SD_NAME_MAX + 1];
+static uint8_t  gal_pending_state[GAL_PENDING_MAX];        /* 0 free, 1 queued */
+
+
+/* the queue item */
+#define GAL_JOB_ALL 0                                     /* a full pass */
+#define GAL_JOB_ONE 1                                     /* convert this pending name */
+typedef struct {
+    uint8_t  kind;
+    uint8_t  slot;                        /* the pending-name slot of a ONE job */
+    uint32_t seq;                         /* which request this stands for */
+    uint32_t rsv;
+} gal_job_t;
+_Static_assert(sizeof(gal_job_t) == GAL_JOB_BYTES, "gal: the queue item is 12 bytes");
+
+static void ix_lock(void);
+static void ix_unlock(void);
+static void gal_job(uint8_t kind, uint8_t slot);
+static bool gal_mount_changed(void);
+static bool gal_pass(const char *only);
+static void gal_worker(void *arg);
+static void orb_photo_free(void);
+
+/* Every card touch of a pass, and the one stat the API takes, come through
+ * here.  The hold is short by construction — a batch of readdir, one stat, one
+ * unlink group — which is the amendment's whole point: an API call or a theme
+ * page read waits for a batch, never for a listing.  The card mutex is not
+ * recursive, so nothing a hold calls may take it again; that is what the suite's
+ * walk lint checks by text, and what the worker's shape keeps true. */
+static bool card_hold(void)
+{
+    if (!orb_sd_mounted()) return false;
+    orb_sd_lock();
+    return true;
+}
+
+static void card_release(void) { orb_sd_unlock(); }
+
+/* The mount generation a pass served last: a change is §3's second trigger, and the worker's
+ * own sixty-second look is what notices one it was not told about. */
+static uint32_t gal_served_gen;
+
+static bool started(void) { return gal_task != NULL; }
+
+/* a job, posted never blocked: the pass that will serve it is the same one the timer and
+ * the mount ask for, and a full queue means the ask is already in there in some form. */
+static bool gal_wake;                 /* a WAKE is parked, and §6 collapses the duplicate */
+
+static void gal_job(uint8_t kind, uint8_t slot)
+{
+    if (kind == GAL_JOB_ALL && gal_wake) return;        /* fifty added files, one re-walk */
+    const gal_job_t j = { .kind = kind, .slot = slot, .seq = ++gal_pass_seq };
+    if (xQueueSend(gal_queue, &j, 0) != pdTRUE) {
+        ESP_LOGD(TAG, "the queue is full: the next pass will do it anyway");
+        return;
+    }
+    if (kind == GAL_JOB_ALL) gal_wake = true;
+}
+
+/* the worker's own loop: a queue, and one pass per job. */
+static void gal_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        gal_job_t job;
+        /* sixty seconds of nothing is §3's fourth trigger, and the only thing it costs is a
+         * counter: the mount answer that would wake a pass is a change in it. */
+        if (xQueueReceive(gal_queue, &job, pdMS_TO_TICKS(60000)) != pdTRUE) {
+            if (gal_mount_changed()) gal_job(GAL_JOB_ALL, 0);
+            continue;
+        }
+        const uint8_t slot = job.slot;
+        const char *only = job.kind == GAL_JOB_ONE && slot < GAL_PENDING_MAX
+                               ? gal_pending_name[slot] : NULL;
+        if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */
+        if (!gal_pass(only)) {
+            /* the gate closed the door: the job goes back, the task parks for three seconds
+             * of no card work, and an upload in flight costs a wait and nothing else. */
+            if (xQueueSend(gal_queue, &job, 0) != pdTRUE) {
+                if (only != NULL) gal_pending_state[slot] = 0;   /* it will not run again */
+                else gal_wake = false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+        if (only != NULL) gal_pending_state[slot] = 0;
+    }
+}
+
+/* ---- the gate (design §3): the card is the gallery's, and only a card nobody
+ * else wants to hold is ever touched.  Everything a pass does after this line
+ * is the answer to that question. */
+static bool gal_gate_open(void)
+{
+    const int64_t idle = orb_sd_write_idle_ms();          /* INT64_MAX/2 before the first write */
+    const bool mounted = orb_sd_mounted();
+    const bool usb     = orb_sd_usb_owned();
+    const bool share   = orb_sd_share_held();
+    const bool g = orb_fx_gate(mounted, usb, share,
+                               (uint32_t)(idle < 0xffff0000 ? idle : 0xffff0000));
+    if (!g) {
+        static uint32_t last_log;
+        const uint32_t now = (uint32_t)xTaskGetTickCount();
+        if (now - last_log >= pdMS_TO_TICKS(60000)) {
+            last_log = now;
+            ESP_LOGD(TAG, "pass gate closed: %s%s%s idle %ums",
+                     mounted ? "" : "unmounted ", usb ? "USB " : "", share ? "shared " : "",
+                     (unsigned)idle);
+        }
+    }
+    return g;
+}
+
+/* Has the card been re-mounted since the last pass?  That is §3's second trigger — it covers
+ * a re-insert, an orb_sd_remount(), and the reboot that ends a USB window — and it is the one
+ * thing worth checking without holding the card, so the worker's own sixty-second look costs
+ * a counter read. */
+static bool gal_mount_changed(void)
+{
+    const uint32_t gen = orb_sd_mount_gen();
+    if (gen == gal_served_gen) return false;
+    gal_served_gen = gen;
+    heap_caps_free(gal_crops);                    /* the editor's file: reread it */
+    gal_crops = NULL; gal_crops_len = 0;
+    return true;
+}
+
+/* the cache's own index.bin and crops.json, by name */
+static const char *gal_cache_file(char *buf, size_t n, const char *leaf)
+{
+    if (snprintf(buf, n, "%s/%s", orb_photo_cache_dir(), leaf) <= 0) return NULL;
+    return buf;
+}
+
+
+/* the two directories, made once per pass: a cache/ the formats name and a * Photos/ the walk can open.  orb_photo_ensure_dirs() is the step-3 function
+ * that makes the first, and takes the card lock itself, so it runs outside a
+ * hold of ours. */
+static bool gal_ensure_dirs(void)
+{
+    orb_sd_ensure_store_dirs();                   /* the OS's own, the spec's Contract 3 */
+    orb_photo_ensure_dirs();                      /* the cache's, step 3's */
+    bool ok = true;
+    if (card_hold()) {
+        if (opendir(GAL_PHOTOS) == NULL && errno == ENOENT) {
+            ok = mkdir(GAL_PHOTOS, 0777) == 0 || errno == EEXIST;
+            if (!ok) ESP_LOGW(TAG, "Photos/ could not be made: %d", errno);
+        }
+        card_release();
+    }
+    return ok;
+}
+
+/* A card file, read whole under one hold and into PSRAM: index.bin and
+ * crops.json are capped at a few tens of KB by their own formats, and slicing
+ * those reads buys nothing. NULL for "not there", "too big", or "no room". */
+static uint8_t *gal_read_file(const char *leaf, size_t cap, size_t *len_out)
+{
+    uint8_t *buf = NULL;
+    char path[192];
+    *len_out = 0;
+    if (gal_cache_file(path, sizeof path, leaf) == NULL) return NULL;
+    if (!card_hold()) return NULL;
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+        st.st_size > 0 && (size_t)st.st_size <= cap) {
+        buf = heap_caps_malloc((size_t)st.st_size, GAL_SCRATCH_FLAGS);
+        if (buf != NULL) {
+            FILE *f = fopen(path, "rb");
+            const size_t n = f != NULL ? fread(buf, 1, (size_t)st.st_size, f) : 0;
+            if (f != NULL) fclose(f);
+            if (n == (size_t)st.st_size) *len_out = n;
+            else { heap_caps_free(buf); buf = NULL; }
+        }
+    }
+    card_release();
+    return buf;
+}
+
+/* index.bin, into the worker's own array.  A broken or refused index is an
+ * empty index and a promise to rebuild it (design §4.4): the walk finds every
+ * photo again and the pass's save replaces the file.  Logged once per mount,
+ * because a card that lost it will lose it every pass too. */
+static bool gal_index_load(void)
+{
+    size_t n = 0;
+    uint8_t *raw = gal_read_file(GAL_LEAF_INDEX,
+                                 32u + (size_t)ORB_GAL_MAX_FILES * ORB_GAL_REC_BYTES, &n);
+    if (raw == NULL) return gal_ix.rows != NULL;
+    if (!gal_index_unpack(raw, n, &gal_ix, ORB_GAL_MAX_FILES)) {
+        if (gal_refuse_logged_gen != gal_served_gen) {
+            gal_refuse_logged_gen = gal_served_gen;
+            ESP_LOGW(TAG, "index.bin refused (%u rows in %u bytes): rebuilding from the walk",
+                     (unsigned)gal_ix.count, (unsigned)n);
+        }
+        gal_ix.count = 0;
+        gal_ix.generation++;                     /* the seed moves: old links are stale */
+    }
+    heap_caps_free(raw);
+    return true;
+}
+
+/* ---- Photos/, in batches of ORB_GAL_WALK_BATCH readdir calls: the DIR keeps its
+ * place across a release, so a card the door wants comes back to the same
+ * directory it was already reading (design §3's amendment).  Every regular file
+ * counts, whatever it is called; only the names the card itself would accept are
+ * kept, and only up to the gallery's cap. */
+static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_out,
+                            uint32_t *counted_out, bool *io_out, bool *trunc_out)
+{
+    uint32_t n = 0, cnt = 0;
+    bool io = false, trunc = false;
+    *n_out = 0; *counted_out = 0; *io_out = false; *trunc_out = false;
+
+    if (!card_hold()) return false;
+    DIR *dir = opendir(GAL_PHOTOS);
+    card_release();
+    if (dir == NULL) {
+        if (errno != ENOENT && errno != ENOTDIR) { io = true; ESP_LOGW(TAG, "Photos/: %d", errno); }
+        *io_out = io;
+        return !io;                                  /* no Photos/ is an empty gallery */
+    }
+    for (;;) {
+        char pend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
+        uint32_t np = 0, seen = 0;
+        struct dirent *de = NULL;
+        if (!card_hold()) { io = true; break; }
+        while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
+            seen++;
+            if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
+            if (strstr(de->d_name, ".tmp") != NULL) continue;      /* interrupted writes */
+            snprintf(pend[np++], sizeof pend[0], "%.55s", de->d_name);
+        }
+        card_release();
+        /* one stat per name, each in a hold of its own: a batch of listings is
+         * not a licence to sit on the card for a hundred seeks too. */
+        for (uint32_t i = 0; i < np; i++) {
+            char path[192];
+            if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", pend[i]) <= 0) continue;
+            struct stat st;
+            bool reg = false;
+            if (!card_hold()) { io = true; break; }
+            reg = stat(path, &st) == 0 && S_ISREG(st.st_mode);
+            card_release();
+            if (!reg) continue;
+            cnt++;                                                  /* every regular file */
+            if (!orb_sd_name_ok(pend[i])) continue;                /* not ours to name */
+            if (n >= cap) { trunc = true; continue; }
+            snprintf(ents[n].name, sizeof ents[n].name, "%s", pend[i]);
+            ents[n].size = (uint32_t)st.st_size;
+            gal_key(pend[i], ents[n].size, ents[n].key);
+            n++;
+        }
+        if (io) break;
+        if (seen < ORB_GAL_WALK_BATCH) break;                       /* drained */
+        taskYIELD();                            /* the door and the UI get their turn */
+    }
+    if (card_hold()) { closedir(dir); card_release(); }
+    if (trunc)
+        ESP_LOGW(TAG, "Photos/: the %d-photo cap was reached: the rest wait for a pass that fits",
+                 ORB_GAL_MAX_FILES);
+    *n_out = n; *counted_out = cnt; *io_out = io; *trunc_out = trunc;
+    return !io && !trunc;
+}
+
+/* ---- index.bin, and the room to write it ------------------------------------------- */
+
+/* index.bin, whole, into PSRAM, swapped in with one rename: the file is a few tens of
+ * KB at most, and that rename is the only thing that makes a pass durable (§4.4). */
+static bool gal_index_save(void)
+{
+    const size_t need = gal_index_size(&gal_ix);
+    char path[192];
+    uint8_t *raw = heap_caps_malloc(need ? need : 1, GAL_SCRATCH_FLAGS);
+    if (raw == NULL || gal_cache_file(path, sizeof path, GAL_LEAF_INDEX) == NULL) {
+        heap_caps_free(raw);
+        return false;
+    }
+    int64_t us = 0;
+    /* the module's one writer, and its rule kept: a temp file, one rename into place, the
+     * card lock per 32 KB piece.  A half-written index.bin is not a thing that can exist. */
+    const bool ok = gal_index_pack(&gal_ix, raw, need) == need
+                    && pb_write(path, NULL, raw, need, &us);
+    heap_caps_free(raw);
+    if (ok) orb_sd_note_write();                       /* the pass mutated the card (§4.1) */
+    else ESP_LOGE(TAG, "index.bin could not be written");
+    return ok;
+}
+
+/* The disk reserve (§7): no conversion starts without room for the render it is about
+ * to make, counted against the size the row carries — the only number the OS has for a
+ * file it has not decoded — plus the floor the gallery promises to leave.  False means
+ * "not now": the row keeps its status and the next pass asks again.  The cache is the
+ * only thing here the gallery may delete for room, and the pass prunes dead keys
+ * anyway, which is what frees it. */
+static bool gal_reserve_disk(uint32_t size)
+{
+    uint64_t total = 0, freeb = 0;
+    bool have = false;
+    if (card_hold()) { orb_sd_space(&total, &freeb); have = true; card_release(); }
+    return have && freeb >= (uint64_t)size * 2 + GAL_FREE_MIN;
+}
+
+/* §7's gate, asked again before every single file. */
+static bool gal_psram_room(const char *name)
+{
+    const size_t largest = heap_caps_get_largest_free_block(GAL_SCRATCH_FLAGS);
+    if (orb_fx_psram_gate(largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK)) return true;
+    ESP_LOGW(TAG, "PSRAM's largest block is %u B: %s waits for the next pass",
+             (unsigned)largest, name);
+    return false;
+}
+
+/* ---- crops.json (§4.2): the editor's file, read at most once a mount, and the
+ * header's echo of it is what decides whether a READY row is stale.  The worker never
+ * writes this file; the app that drew the crop does. */
+static bool gal_crop_echo(const char *name, uint32_t size, gal_crop_t *out)
+{
+    if (gal_crops == NULL) {
+        size_t n = 0;
+        uint8_t *raw = gal_read_file(GAL_LEAF_CROPS, GAL_CROPS_MAX, &n);
+        if (raw == NULL) return false;
+        gal_crops = (char *)raw;
+        gal_crops_len = n;
+    }
+    out->size = size;                                 /* the identity the finder checks */
+    return gal_crop_json_find(gal_crops, gal_crops_len, name, out);
+}
+
+/* the first sixteen bytes of a key's disc, under the caller's hold: the header is the
+ * whole of what a serve, and the staleness rule, needs to see. */
+static bool gal_disc_hdr_load(const char *key, uint8_t hdr[ORB_GAL_HDR_BYTES])
+{
+    char path[256];
+    if (!orb_photo_cache_path(key, ".disc", path, sizeof path)) return false;
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return false;
+    const size_t n = fread(hdr, 1, ORB_GAL_HDR_BYTES, f);
+    fclose(f);
+    return n == ORB_GAL_HDR_BYTES;
+}
+
+/* The staleness of a READY row, in the fmt module's own words: the size the header
+ * carries is the file it was made from, and the crop it echoes is the crop that was
+ * set when it was made.  A header that cannot be parsed is stale by definition. */
+static bool gal_disc_stale_hdr(const gal_row_t *row, const uint8_t hdr[ORB_GAL_HDR_BYTES])
+{
+    gal_hdr_fields f;
+    if (!gal_disc_hdr_parse(hdr, &f) || f.size != row->size) return true;
+    gal_crop_t c;
+    if (!gal_crop_echo(row->name, row->size, &c)) return false;      /* no crop, no staleness */
+    return gal_disc_stale(hdr, row->size, &c);
+}
+
+/* ---- the conversion, and what its answer leaves on the row.  orb_photo_convert does
+ * not note the card's activity — a pass writing the cache is the card being mutated
+ * (§4.1), so that note is ours. */
+static int gal_reason_of(const orb_photo_res_t *res)
+{
+    if (res == NULL || res->msg == NULL) return GAL_R_TRUNC;
+    if (strstr(res->msg, "progressive") != NULL) return GAL_R_PROGRESSIVE;
+    if (strstr(res->msg, "unsupported") != NULL) return GAL_R_UNSUPPORTED_JPEG;
+    if (strstr(res->msg, "small") != NULL) return GAL_R_TOO_SMALL;
+    if (strstr(res->msg, "read") != NULL || strstr(res->msg, "card") != NULL) return GAL_R_READ;
+    if (strstr(res->msg, "write") != NULL || strstr(res->msg, "space") != NULL) return GAL_R_WRITE;
+    return GAL_R_TRUNC;
+}
+
+static bool gal_convert_row(gal_row_t *row, const uint8_t *quality)
+{
+    char path[192];
+    if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", row->name) <= 0) return false;
+    orb_photo_src_t src;
+    memset(&src, 0, sizeof src);
+    src.path = path;
+    src.size = row->size;
+    memcpy(src.key, row->key, sizeof src.key);
+    src.want_prev = true;                       /* a pass converts a render it owes, whole */
+    src.quality = *quality;
+    src.tile = 1;                               /* §9's rule 15: the display tile leads */
+    src.write_cache = 1;
+    orb_photo_res_t res;
+    gal_crop_t crop;
+    const bool cropped = gal_crop_echo(row->name, row->size, &crop);
+    const int err = orb_photo_convert(&src, cropped ? &crop : NULL, &res);
+    orb_sd_note_write();
+
+    const bool ok = err == 0 && !res.jpg_overflow && res.disc_bytes > 0;
+    const bool overflow = err == 0 && res.jpg_overflow;             /* (b) landed, (c) is owed */
+    const int why = gal_reason_of(&res);
+    /* Three answers, not two: the file's own fault, the card's, and the debt. A card that
+     * could not be read or that ran out of room is the middle one — the row is retried, and
+     * it is only the (c) that ever owed that takes the ladder's WRITE. */
+    const bool corrupt = !ok && !overflow && why != GAL_R_READ && why != GAL_R_WRITE;
+    ix_lock();
+    const bool moved = orb_fx_convert_verdict(row, ok, overflow, corrupt, why);
+    ix_unlock();
+    return moved;
+}
+
+/* Due for a conversion, and at what quality?  The seam answers for the ladder; only a
+ * READY row needs the card to say whether its render is the wrong one, so only one
+ * gets a header read. */
+static bool gal_row_due(gal_row_t *row, uint8_t *quality)
+{
+    int stale = 0;
+    if (row->status == GAL_READY) {
+        uint8_t hdr[ORB_GAL_HDR_BYTES];
+        if (!card_hold()) return false;
+        const bool vouched = gal_disc_hdr_load(row->key, hdr);
+        card_release();
+        uint32_t sz = 0;
+        stale = !vouched || orb_fx_serve_row(row, hdr, &sz) != 0 || gal_disc_stale_hdr(row, hdr);
+    }
+    return orb_fx_row_due(row, stale, quality) != 0;
+}
+
+/* ---- the cache listing and the pruning (design §4.4): the keys the merge
+ * declared dead, one unlink batch at a time, the same batch size as the
+ * photos walk.  A file whose key lives on in the index is a leftover of an
+ * interrupted pass and stays: the merge of a later pass, when its row dies,
+ * hands it back here.  Stray .tmp files die on sight — nothing reads them. */
+typedef struct {
+    char     name[ORB_SD_NAME_MAX + 1];
+    uint32_t size;
+} gal_cache_ent_t;
+
+static bool gal_walk_cache(gal_cache_ent_t *ents, uint32_t cap, uint32_t *n_out)
+{
+    uint32_t n = 0;
+    *n_out = 0;
+    bool io = false;
+    if (!card_hold()) return false;
+    DIR *dir = opendir(orb_photo_cache_dir());
+    card_release();
+    if (dir == NULL) return errno == ENOENT;            /* nothing cached */
+    for (;;) {
+        char pend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
+        uint32_t np = 0, seen = 0;
+        struct dirent *de = NULL;
+        if (!card_hold()) { io = true; break; }
+        while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
+            seen++;
+            if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
+            snprintf(pend[np], sizeof pend[0], "%.55s", de->d_name);
+            np++;
+        }
+        card_release();
+        for (uint32_t i = 0; i < np; i++) {
+            char path[192];
+            if (snprintf(path, sizeof path, "%s/%s", orb_photo_cache_dir(), pend[i]) <= 0)
+                continue;
+            struct stat st;
+            bool reg = false;
+            if (!card_hold()) { io = true; break; }
+            reg = stat(path, &st) == 0 && S_ISREG(st.st_mode);
+            card_release();
+            if (!reg) continue;
+            if (n < cap) {
+                snprintf(ents[n].name, sizeof ents[n].name, "%s", pend[i]);
+                ents[n].size = (uint32_t)st.st_size;
+                n++;
+            }
+        }
+        if (io) break;
+        if (seen < ORB_GAL_WALK_BATCH) break;           /* the listing is drained */
+        taskYIELD();
+    }
+    if (card_hold()) { closedir(dir); card_release(); }
+    *n_out = n;
+    return !io;
+}
+
+/* the four cache files of one key die together: a half-dead key would serve as a disc
+ * with no full-size file beside it.  Four named calls, no loop: a hold that runs four
+ * unlinks is four file operations, and a hold that runs a loop is a promise nobody checked. */
+static void gal_unlink_key(const char *key)
+{
+    char path[256];
+    if (!card_hold()) return;
+    if (orb_photo_cache_path(key, ".disc", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(key, ".th", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(key, ".jpg", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(key, ".crop.jpg", path, sizeof path)) unlink(path);
+    card_release();
+}
+
+static void gal_prune_run(const gal_prune_t *pr, const gal_cache_ent_t *ents, uint32_t n_ents)
+{
+    for (uint32_t i = 0; i < pr->count; i++) {
+        bool live = false;
+        for (uint32_t r = 0; r < gal_ix.count; r++)
+            if (strncmp(gal_ix.rows[r].key, pr->keys[i], ORB_GAL_KEY_HEX) == 0) live = true;
+        if (live) continue;                  /* a row still wants this key */
+        for (uint32_t j = 0; j < n_ents; j++)
+            if (strncmp(ents[j].name, pr->keys[i], ORB_GAL_KEY_HEX) == 0) gal_unlink_key(pr->keys[i]);
+    }
+    for (uint32_t j = 0; j < n_ents; j++) {             /* interrupted writes */
+        size_t l = strlen(ents[j].name);
+        if (l < 4 || strcmp(ents[j].name + l - 4, ".tmp") != 0) continue;
+        char path[192];
+        if (snprintf(path, sizeof path, "%s/%s", orb_photo_cache_dir(), ents[j].name) <= 0)
+            continue;
+        if (card_hold()) { unlink(path); card_release(); }
+    }
+}
+
+/* ---- the row helpers the merge does not export: the ONE path needs to make
+ * a row, to re-open a dead one, and to look up the name it was given. */
+static uint32_t gal_find_name(const gal_index_t *ix, const char *name)
+{
+    for (uint32_t i = 0; i < ix->count; i++)
+        if (strcmp(ix->rows[i].name, name) == 0) return i;
+    return ix->count;
+}
+
+static gal_row_t *gal_row_new(gal_index_t *ix, const char *name, uint32_t size)
+{
+    if (ix->count >= ix->cap || ix->count >= ORB_GAL_MAX_FILES) return NULL;
+    gal_row_t *r = ix->rows + ix->count++;
+    snprintf(r->name, sizeof r->name, "%s", name);
+    r->size = size;
+    gal_key(name, size, r->key);
+    r->status = GAL_PENDING;
+    r->reason = GAL_R_NONE;
+    r->fails = 0;
+    return r;
+}
+
+static void gal_row_re(gal_row_t *r, const char *name, uint32_t size, uint8_t status,
+                       uint8_t reason, uint8_t fails)
+{
+    snprintf(r->name, sizeof r->name, "%s", name);
+    r->size = size;
+    gal_key(name, size, r->key);
+    r->status = status;
+    r->reason = reason;
+    r->fails = fails;
+}
+
+/* ---- the index's lock, and the row edits the ONE path and the API make outside a merge */
+static void ix_lock(void)   { xSemaphoreTake(gal_ix_m, portMAX_DELAY); }
+static void ix_unlock(void) { xSemaphoreGive(gal_ix_m); }
+
+/* An untrusted walk hands the merge its own index back: every row appears in the listing
+ * as it already is, so nothing is new and nothing dies, and the pass still converts what
+ * is due.  False when the listing has no room for the index at all, which is the same cap
+ * talking twice. */
+static bool gal_walk_protect(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_io)
+{
+    ix_lock();
+    uint32_t n = *n_io;
+    for (uint32_t r = 0; r < gal_ix.count; r++) {
+        if (n >= cap) { ix_unlock(); return false; }
+        bool listed = false;
+        for (uint32_t i = 0; i < *n_io; i++)
+            if (strcmp(ents[i].name, gal_ix.rows[r].name) == 0) listed = true;
+        if (listed) continue;
+        snprintf(ents[n].name, sizeof ents[n].name, "%s", gal_ix.rows[r].name);
+        ents[n].size = gal_ix.rows[r].size;
+        memcpy(ents[n].key, gal_ix.rows[r].key, sizeof ents[n].key);
+        n++;
+    }
+    ix_unlock();
+    *n_io = n;
+    return true;
+}
+
+/* ---- one file, as the API asked for it: request() made its row PENDING already, so the
+ * pass re-stats the file — it may have changed between the ask and now — and converts it
+ * if it is still there, still ours to name, and still due. */
+static bool gal_pass_one(const char *name)
+{
+    char path[192];
+    if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", name) <= 0) return false;
+    struct stat st;
+    bool reg = false;
+    if (card_hold()) { reg = stat(path, &st) == 0 && S_ISREG(st.st_mode); card_release(); }
+    if (!reg) return false;                              /* gone, or the card said no */
+
+    ix_lock();
+    const uint32_t at = gal_find_name(&gal_ix, name);
+    gal_row_t *row = at < gal_ix.count ? gal_ix.rows + at : NULL;
+    if (row == NULL) row = gal_row_new(&gal_ix, name, (uint32_t)st.st_size);
+    else if (row->size != (uint32_t)st.st_size || row->status != GAL_PENDING)
+        gal_row_re(row, name, (uint32_t)st.st_size, GAL_PENDING, GAL_R_NONE, 0);
+    const uint8_t quality = 75;
+    ix_unlock();
+    if (row == NULL) return false;                       /* the index is full: it waits */
+    if (!gal_reserve_disk(row->size)) return false;
+    if (!gal_psram_room(row->name)) return false;
+    return gal_convert_row(row, &quality);
+}
+
+/* ---- one pass: the gate, the index, the walk, the merge, the conversions, the pruning
+ * and the save.  `only` names one file an API call asked for and skips the walk; every
+ * other part of a pass is the same, because a served file is a pass that looked at one
+ * directory entry. */
+static bool gal_pass(const char *only)
+{
+    gal_mount_changed();
+    if (!gal_gate_open()) return false;
+    if (!gal_ensure_dirs()) return true;
+    if (!gal_index_load()) return true;                  /* no PSRAM: another minute */
+    heap_caps_free(gal_crops);                           /* the editor may have written */
+    gal_crops = NULL; gal_crops_len = 0;
+
+    bool moved = false;
+    gal_prune_t pr = { .keys = (char (*)[ORB_GAL_KEY_HEX + 1])gal_prune_keys,
+                       .cap = GAL_PRUNE_CAP, .count = 0, .requeue = 0 };
+
+    if (only != NULL) {
+        const uint32_t before = gal_ix.generation;
+        moved = gal_pass_one(only);
+        gal_ix.generation = orb_fx_gen_next(before, moved);
+    } else {
+        gal_walk_entry_t *ents = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *ents,
+                                                 GAL_SCRATCH_FLAGS);
+        if (ents == NULL) { ESP_LOGE(TAG, "no PSRAM to walk Photos/"); return true; }
+        uint32_t nf = 0, cnt = 0;
+        bool io = false, trunc = false;
+        gal_walk_photos(ents, ORB_GAL_MAX_FILES, &nf, &cnt, &io, &trunc);
+
+        /* §4.4's expiry rule, which is the seam's (§4.4: the index loses rows only to a
+         * listing that saw the whole directory).  A walk that could not be trusted hands
+         * the merge its own index back instead: converts what is due, breaks nothing. */
+        const bool clean = orb_fx_expire_ok(io, trunc, cnt, nf) != 0;
+        if (!clean && !gal_walk_protect(ents, ORB_GAL_MAX_FILES, &nf))
+            ESP_LOGW(TAG, "Photos/: %lu rows and a listing that holds none of them: nothing "
+                          "is merged this pass", (unsigned long)gal_ix.count);
+        if (clean || nf > 0) {
+            const uint32_t before = gal_ix.generation;
+            gal_walk_t w = { .count = nf, .cap = ORB_GAL_MAX_FILES, .items = ents };
+            ix_lock();
+            moved = gal_merge(&gal_ix, &w, &pr) != 0;
+            /* the merge bumps the generation itself; the pass re-bases that bump on the
+             * seam, so the rule about when it moves is one line the tests can reach. */
+            gal_ix.generation = orb_fx_gen_next(before, moved);
+            ix_unlock();
+
+            /* due rows, in index order, one at a time: §7's gate is asked before every
+             * file, not once per pass, because a partial conversion leaves fragmentation
+             * behind, and the disk reserve is asked in the same breath. */
+            for (uint32_t i = 0; i < gal_ix.count; i++) {
+                gal_row_t *row = gal_ix.rows + i;
+                uint8_t quality;
+                if (!gal_row_due(row, &quality)) continue;
+                if (!gal_reserve_disk(row->size)) continue;      /* the row keeps its turn */
+                if (!gal_psram_room(row->name)) break;
+                if (gal_convert_row(row, &quality)) moved = true;
+            }
+
+            /* the pruning: the keys the merge called dead, and only after a listing that
+             * was airtight — the same rule that guarded the merge itself.  Worth a walk of
+             * its own only when there is something to delete. */
+            if (pr.count > 0 && clean) {
+                heap_caps_free(ents);
+                ents = NULL;
+                gal_cache_ent_t *ces = heap_caps_malloc(4u * GAL_PRUNE_CAP * sizeof *ces,
+                                                        GAL_SCRATCH_FLAGS);
+                if (ces != NULL) {
+                    uint32_t ne = 0;
+                    if (gal_walk_cache(ces, 4u * GAL_PRUNE_CAP, &ne)) gal_prune_run(&pr, ces, ne);
+                    heap_caps_free(ces);
+                }
+            }
+        }
+        if (ents != NULL) heap_caps_free(ents);
+    }
+
+    /* the save: a pass that moved nothing rewrites nothing (§4.4's reason — an
+     * interrupted pass must stay interrupted, not look fresh). */
+    if (moved && !gal_index_save()) moved = false;
+    else if (!moved) ESP_LOGD(TAG, "nothing moved: index.bin stays as it is");
+    ESP_LOGI(TAG, "%s: %lu rows, %u moved, gen %lu", only != NULL ? "one" : "pass",
+             (unsigned long)gal_ix.count, (unsigned)moved, (unsigned long)gal_ix.generation);
+    return true;
+}
+
+/* ==================================================================== */
+/* ---- the API (design §6): answers that do not need the worker, and jobs
+ * that never block anybody. */
+
+
+/* ---- the API (design §6): answers that do not need the worker, and posts that never
+ * block anybody. */
+
+/* A ONE job carries its file name here rather than in the queue item, which is twelve bytes
+ * and cannot hold a FATFS name.  Sixteen of them is a pile-up of asks: the caller is told
+ * NO_MEM and the pass that follows will find the file by walking the directory anyway.
+ * The answer -1 means the name is already parked, which is what makes a page that retries
+ * its own request cost nothing. */
+static int gal_slot_take(const char *name)
+{
+    for (int i = 0; i < GAL_PENDING_MAX; i++)
+        if (gal_pending_state[i] == 1 && strcmp(gal_pending_name[i], name) == 0) return -1;
+    for (int i = 0; i < GAL_PENDING_MAX; i++) {
+        if (gal_pending_state[i] != 0) continue;
+        gal_pending_state[i] = 1;
+        snprintf(gal_pending_name[i], sizeof gal_pending_name[0], "%s", name);
+        return i;
+    }
+    return -2;
+}
+
+esp_err_t orb_photo_request(const char *name)
+{
+    if (!started()) return ESP_ERR_NO_MEM;
+    if (name == NULL || !orb_sd_name_ok(name)) return ESP_ERR_INVALID_ARG;
+
+    /* The row is marked here and now: PENDING with its fail count cleared, which is what
+     * makes an explicit ask outrank a parked verdict (§5: request() un-parks by force).
+     * The stat is the call's only card touch, and a name the card does not know is refused
+     * rather than queued for a pass that would only find nothing. */
+    char path[192];
+    if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", name) <= 0) return ESP_ERR_INVALID_ARG;
+    struct stat st;
+    bool reg = false;
+    if (!card_hold()) return ESP_ERR_TIMEOUT;            /* the worker holds the card: ask again */
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) reg = true;
+    card_release();
+    if (!reg) return ESP_ERR_NOT_FOUND;
+
+    ix_lock();
+    const uint32_t at = gal_find_name(&gal_ix, name);
+    if (at < gal_ix.count)
+        gal_row_re(gal_ix.rows + at, name, (uint32_t)st.st_size, GAL_PENDING, GAL_R_NONE, 0);
+    else if (gal_row_new(&gal_ix, name, (uint32_t)st.st_size) == NULL) {
+        ix_unlock();
+        return ESP_ERR_INVALID_SIZE;                     /* the index is at its cap */
+    }
+    ix_unlock();
+
+    const int slot = gal_slot_take(name);
+    if (slot == -1) return ESP_OK;                       /* queued already: nothing to add */
+    if (slot < 0) return ESP_ERR_NO_MEM;                 /* sixteen asks is a pile-up */
+    gal_job(GAL_JOB_ONE, (uint8_t)slot);
+    return ESP_OK;
+}
+
+void orb_photo_invalidate(void)
+{
+    if (!started()) return;
+    gal_job(GAL_JOB_ALL, 0);            /* one WAKE is enough: gal_job collapses the rest */
+}
+
+uint32_t orb_photo_gen(void)
+{
+    ix_lock();
+    const uint32_t g = gal_ix.generation;
+    ix_unlock();
+    return g;
+}
+
+int orb_photo_rows(orb_photo_row_t *out, int cap)
+{
+    if (out == NULL || cap < 0 || !started()) return 0;
+    ix_lock();
+    const int n = (int)gal_ix.count < cap ? (int)gal_ix.count : cap;
+    for (int i = 0; i < n; i++) out[i] = gal_ix.rows[i];     /* the record, whole */
+    const int all = (int)gal_ix.count;
+    ix_unlock();
+    return all;                                              /* the count, cap or no cap */
+}
+
+bool orb_photo_row_by_name(const char *name, orb_photo_row_t *out)
+{
+    if (name == NULL || out == NULL || !started()) return false;
+    ix_lock();
+    const uint32_t at = gal_find_name(&gal_ix, name);
+    const bool found = at < gal_ix.count;
+    if (found) *out = gal_ix.rows[at];
+    ix_unlock();
+    return found;
+}
+
+/* ---- the start: the task, its queue, its timer, and the OS's list of this app's files */
+
+static void gal_timer_cb(void *arg)
+{
+    (void)arg;
+    gal_job(GAL_JOB_ALL, 0);       /* §3's fifth trigger: the re-walk, gate and park included */
+}
+
+esp_err_t orb_photo_start(void)
+{
+    if (started()) { gal_job(GAL_JOB_ALL, 0); return ESP_OK; }     /* a trigger, not a restart */
+
+    /* Everything this task owns comes from the heap it is allowed to use: the records,
+     * the dead-key list and the queue's twelve-byte jobs in PSRAM, the task's own control
+     * block in internal RAM (§7), and its stack in PSRAM like the map's and the live
+     * work's — an internal one takes the block the Wi-Fi driver's buffers come from. */
+    gal_rows = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *gal_rows, GAL_SCRATCH_FLAGS);
+    gal_prune_keys = heap_caps_malloc(GAL_PRUNE_CAP * (ORB_GAL_KEY_HEX + 1), GAL_SCRATCH_FLAGS);
+    gal_queue_mem = heap_caps_malloc(GAL_QUEUE_LEN * GAL_JOB_BYTES, GAL_SCRATCH_FLAGS);
+    StackType_t *stack = heap_caps_malloc(GAL_TASK_STACK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    gal_tcb = heap_caps_calloc(1, sizeof *gal_tcb, GAL_TCB_FLAGS);
+    if (gal_rows == NULL || gal_prune_keys == NULL || gal_queue_mem == NULL || stack == NULL ||
+        gal_tcb == NULL) {
+        heap_caps_free(stack);
+        orb_photo_free();
+        ESP_LOGE(TAG, "no memory for the gallery: %s",
+                 gal_rows == NULL ? "the index's records" : "the queue");
+        return ESP_ERR_NO_MEM;
+    }
+    gal_ix = (gal_index_t){ .generation = 0, .walk_cap = ORB_GAL_MAX_FILES, .count = 0,
+                            .rows = gal_rows, .cap = ORB_GAL_MAX_FILES };
+    gal_ix_m = xSemaphoreCreateMutexStatic(&gal_ix_buf);
+    gal_queue = xQueueCreateStatic(GAL_QUEUE_LEN, sizeof(gal_job_t), gal_queue_mem,
+                                   &gal_queue_struct);
+    if (gal_queue == NULL ||
+        !xTaskCreateStaticPinnedToCore(gal_worker, "gaphoto", GAL_TASK_STACK, NULL, GAL_PRIO,
+                                      stack, gal_tcb, tskNO_AFFINITY)) {
+        heap_caps_free(stack);
+        orb_photo_free();
+        ESP_LOGE(TAG, "the gallery task was refused: no card, no gallery");
+        return ESP_ERR_NO_MEM;
+    }
+    gal_stack_mem = stack;
+    gal_task = (TaskHandle_t)gal_tcb;
+
+    /* §6's registration: the OS owns the walk, the deletion, and the cap a browser's list is
+     * bounded by, and the source says which files of Photos/ that listing may name — the
+     * camera's own extension.  The worker's pass is wider than that on purpose: §4.4's
+     * reason is that an unlisted photo is an index that lies, so the walk reads every regular
+     * file the directory holds and lets the row's reason say what a strange one turned out
+     * to be. */
+    static const orb_file_src_t photos_src = {
+        .id = "photos", .dir = GAL_PHOTOS, .ext = ".jpg", .max_entries = ORB_GAL_MAX_FILES,
+        .name_prefix = "",
+    };
+    const esp_err_t freg = orb_files_register("gallery", &photos_src);
+    if (freg != ESP_OK && freg != ESP_ERR_INVALID_STATE)
+        ESP_LOGW(TAG, "Photos/ is not ours to list (%s): the walk still runs",
+                 esp_err_to_name(freg));
+
+    const esp_timer_create_args_t ta = { .callback = gal_timer_cb, .name = "gaphoto" };
+    esp_timer_create(&ta, &gal_timer);
+    if (gal_timer != NULL)
+        esp_timer_start_periodic(gal_timer, (uint64_t)ORB_GAL_RESCAN_S * 1000000);
+
+    gal_job(GAL_JOB_ALL, 0);                              /* the pass the mount started */
+    ESP_LOGI(TAG, "the gallery: %d photos, the cache at %s", ORB_GAL_MAX_FILES,
+             orb_photo_cache_dir());
+    return ESP_OK;
+}
+
+/* What the card-eject path leaves behind: a task that reads a card nobody is mounting is
+ * not a gallery, it is a crash with a name.  The queue's and the task's own memory goes
+ * with it; the next orb_photo_start() asks for it again. */
+void orb_photo_free(void)
+{
+    if (gal_timer != NULL) {
+        esp_timer_stop(gal_timer);
+        esp_timer_delete(gal_timer);
+        gal_timer = NULL;
+    }
+    if (gal_task != NULL) { vTaskDelete(gal_task); gal_task = NULL; }
+    heap_caps_free(gal_rows);        gal_rows = NULL;
+    heap_caps_free(gal_prune_keys);  gal_prune_keys = NULL;
+    heap_caps_free(gal_queue_mem);   gal_queue_mem = NULL;
+    heap_caps_free(gal_stack_mem);   gal_stack_mem = NULL;
+    heap_caps_free(gal_tcb);         gal_tcb = NULL;
+    heap_caps_free(gal_crops);       gal_crops = NULL;
+    gal_crops_len = 0;
+    gal_queue = NULL;
+    gal_ix.rows = NULL;
+    gal_ix.count = 0;
+}
+
+#endif /* !ORB_PHOTO_HOST_TEST */

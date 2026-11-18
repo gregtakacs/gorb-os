@@ -16,8 +16,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -466,7 +469,7 @@ func TestFlashJSONPlansDifferOnlyByEraseAndKeep(t *testing.T) {
 	if doc.Plans.Update.Erase != "none" {
 		t.Errorf("update erase = %q, want \"none\": the update path keeps the owner's Wi-Fi, settings and claim", doc.Plans.Update.Erase)
 	}
-	if got := strings.Join(doc.Plans.Update.Keep, ","); got != "nvs,otadata,phy_init,storage,assets,apps" {
+	if got := strings.Join(doc.Plans.Update.Keep, ","); got != "nvs,phy_init,storage,assets,apps" {
 		t.Errorf("update keep = %q, want the partitions the RETENTION INVARIANT in partitions.csv leaves alone", got)
 	}
 	if doc.Plans.Full.Keep != nil {
@@ -842,5 +845,49 @@ func TestFlashJSONRefusesPlanPastFlash(t *testing.T) {
 		fixtureImage{0xff0000, "gorb-os.bin", bytes.Repeat([]byte{0xE9}, 65536)})
 	if _, err := FlashJSON(endPlan, endFiles, "v1.8.4", ReleaseChip); err != nil {
 		t.Errorf("a write that ends exactly at 16MB: %v", err)
+	}
+}
+
+// TestFlashJSONUpdateKeepsWhatItDoesNotWrite holds the update plan's keep list to
+// partitions.csv: a partition it names as kept is one no image of that plan writes into.
+// A reader takes keep at its word (the site's /setup skips what it is told survives), so a
+// kept name the plan overwrites — otadata, which the update rewrites to boot ota_0 — would
+// be a promise the flash breaks.
+func TestFlashJSONUpdateKeepsWhatItDoesNotWrite(t *testing.T) {
+	csv, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "partitions.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type span struct{ start, end uint64 }
+	parts := map[string]span{}
+	for _, line := range strings.Split(string(csv), "\n") {
+		f := strings.Split(line, ",")
+		if len(f) < 5 || strings.HasPrefix(strings.TrimSpace(f[0]), "#") {
+			continue
+		}
+		off, err1 := strconv.ParseUint(strings.TrimPrefix(strings.TrimSpace(f[3]), "0x"), 16, 64)
+		size, err2 := strconv.ParseUint(strings.TrimPrefix(strings.TrimSpace(strings.ToLower(f[4])), "0x"), 16, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		parts[strings.TrimSpace(f[0])] = span{off, off + size}
+	}
+	members := bundleOf(t, releasePack(t, makeFiles(t), testManifest, "v1.8.4"))
+	doc := parseFlashJSON(t, memberFlashJSON(t, members))
+	for _, name := range doc.Plans.Update.Keep {
+		p, ok := parts[name]
+		if !ok {
+			t.Errorf("update keeps %q, which partitions.csv does not have", name)
+			continue
+		}
+		for _, im := range doc.Plans.Update.Images {
+			off, err := strconv.ParseUint(strings.TrimPrefix(im.Offset, "0x"), 16, 64)
+			if err != nil {
+				t.Fatalf("image %s offset %q: %v", im.File, im.Offset, err)
+			}
+			if off < p.end && off+uint64(im.Size) > p.start {
+				t.Errorf("update keeps %s (0x%x-0x%x) and writes %s at 0x%x over it", name, p.start, p.end, im.File, off)
+			}
+		}
 	}
 }

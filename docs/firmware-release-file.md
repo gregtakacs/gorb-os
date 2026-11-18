@@ -27,8 +27,8 @@ without the file isn't a release a hub can install.
       "flash": { "mode": "dio", "size": "16MB", "freq": "80m" },
       "plans": {
         "full":   { "erase": "chip",  "images": [ ... ] },
-        "update": { "erase": "none", "keep": [ "nvs", "otadata", "phy_init",
-                                               "storage", "assets", "apps" ],
+        "update": { "erase": "none", "keep": [ "nvs", "phy_init", "storage",
+                                               "assets", "apps" ],
                     "images": [ ... ] }
       }
     }
@@ -95,8 +95,10 @@ loud, and leaves the port closed — there is no partially-applied release.
 
 An update plan writes only the regions it names, and every byte outside them must be
 identical when it finishes. `storage` is the orb's unionfs payload — photos, recordings,
-files an app put there — and it, along with `nvs`, `otadata`, `phy_init`, `assets` and
-`apps`, is the reason the update plan exists. A plan that violates the promise doesn't
+files an app put there — and it, along with `nvs`, `phy_init`, `assets` and `apps`, is
+the reason the update plan exists. `otadata` is not kept: the update writes
+`ota_data_initial.bin` over it so the bootloader boots the new app in `ota_0`, as Orb
+Manager's own app update does. A plan that violates the promise doesn't
 look like corruption afterwards; it looks like a device that woke up with its pictures
 freed. That is why it is refused at *load*: a full plan that does not erase the chip, an
 update plan that does, an empty plan, an update keep without `storage`, or two plans

@@ -392,7 +392,7 @@ FIX_IMAGES = [
     ("images/gorb-os.bin", 0x20000, 400000),
 ]
 FIX_VERSION = "v1.8.4"
-FIX_KEEP = ["nvs", "otadata", "phy_init", "storage", "assets", "apps"]
+FIX_KEEP = ["nvs", "phy_init", "storage", "assets", "apps"]
 FIX_FLASH = {"mode": "dio", "size": "16MB", "freq": "80m"}
 FIX_MANIFEST = (json.dumps({
     "flash_settings": {"flash_mode": "dio", "flash_size": "16MB", "flash_freq": "80m"},

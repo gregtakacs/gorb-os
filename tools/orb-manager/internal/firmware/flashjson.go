@@ -46,7 +46,7 @@ const ReleaseChip = "esp32s3"
 // Wi-Fi, its settings and its claim. It is an assertion the flasher must honour, not a
 // list of writes — the manifest never lists these, and the full plan needs no keep list
 // because the whole chip is erased first.
-var updateKeep = []string{"nvs", "otadata", "phy_init", "storage", "assets", "apps"}
+var updateKeep = []string{"nvs", "phy_init", "storage", "assets", "apps"}
 
 // The document is built from these structs and nothing else: field order is the
 // struct's, so the published bytes never depend on Go sorting map keys. A field that

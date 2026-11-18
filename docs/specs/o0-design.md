@@ -113,7 +113,7 @@ says, never a parallel format, and every field is checkable against the bundle b
     },
     "update": {
       "erase": "none",
-      "keep": ["nvs", "otadata", "phy_init", "storage", "assets", "apps"],
+      "keep": ["nvs", "phy_init", "storage", "assets", "apps"],
       "images": [ …the same four entries, same order… ]
     }
   }

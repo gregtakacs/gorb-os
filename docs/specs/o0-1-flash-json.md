@@ -91,7 +91,7 @@ guard, `TestWriteBundleFromBuildDir` and `TestBuiltInBundleMatchesBuildDirWhenPr
     },
     "update": {
       "erase": "none",
-      "keep": ["nvs", "otadata", "phy_init", "storage", "assets", "apps"],
+      "keep": ["nvs", "phy_init", "storage", "assets", "apps"],
       "images": [ …same entries, same order… ]
     }
   }

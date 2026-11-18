@@ -219,6 +219,21 @@ func TestPairedStatusFlagsAuthenticating(t *testing.T) {
 	}
 }
 
+// TestEnforcedStatusEpochIsTheGateClock: a client syncs X-Orb-Time from status's epoch, so the
+// number status prints must be the clock the gate judges by (h_status prints time(NULL) on the
+// device). A frozen epoch drifted from the gate by the double's uptime: after five minutes every
+// honest client's first request was stale_time.
+func TestEnforcedStatusEpochIsTheGateClock(t *testing.T) {
+	f, srv := enforced(t)
+	f.mu.Lock()
+	f.k2.v.S.SetClock(func() int64 { return statusEpoch + 400 })
+	f.mu.Unlock()
+	p := dial(t, srv, http.MethodGet, "/api/v1/status", nil, nil)
+	if got, want := fieldOf(p.body, "epoch"), float64(statusEpoch+400); got != want {
+		t.Errorf("enforced status epoch = %v, want the gate's clock %v", got, want)
+	}
+}
+
 // TestBootIsOncePerBootAndGatesEverything: §4's reason for the field. Two enforced doubles are two
 // boots, and a signature made for one is answered at step 7 with the boot the orb is on.
 func TestBootIsOncePerBootAndGatesEverything(t *testing.T) {

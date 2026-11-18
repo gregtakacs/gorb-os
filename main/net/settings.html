@@ -150,7 +150,7 @@ h2+div>.app:first-child{border-top:0}
 <section id="pairSec" hidden>
   <h2>Pair this phone</h2>
   <div class="row">
-    <div class="lab">Pairing<div class="help">This orb keeps a list of callers, and signing lets it know who is asking. Pairing gives this page a caller of its own. Already paired here. Open it in Orb Manager, then tap No code? to add this phone.</div></div>
+    <div class="lab">Pairing<div class="help">Pairing lets this phone change the orb's settings. The orb and this page each show six digits; if they match, press the orb's knob.</div></div>
     <div class="ctl"><input type="text" id="pairName" maxlength="32" value="Phone" autocomplete="off" aria-label="Name this phone"><button class="pri" id="pairBtn" type="button">Pair this phone</button></div>
     <div class="msg" id="pairMsg"></div>
   </div>
@@ -546,7 +546,7 @@ function pairShowCode(skC, pkC, pkoHex, id, code) {
   var conf = el("div", "row");
   conf.id = "pairConf";
   var lab = el("div", "lab");
-  lab.appendChild(el("div", "help", "This orb keeps a list of callers, and signing lets it know who is asking. Pairing gives this page a caller of its own. Open Orb Manager, then tap Add orb and enter this code:"));
+  lab.appendChild(el("div", "help", "This phone's number:"));
   lab.appendChild(el("div", "", shown));
   lab.appendChild(el("div", "help", "Check the orb shows the same number, then press its knob."));
   var cancel = el("a", "", "Cancel");

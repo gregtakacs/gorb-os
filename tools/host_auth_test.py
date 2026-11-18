@@ -817,14 +817,14 @@ def t_rights():
     v = gate("GET", "/api/v1/paired", cid=ROWS["ro"][0], secret=ROWS["ro"][1],
              auth=o.bearer_header(ROWS["ro"][0], ROWS["ro"][1]))
     check(v.status == 401 and v.code == "unpaired", "a signed key rode the bearer header: %r" % v)
-    # A token that is not shaped like one of ours answers bearer_malformed; one that is shaped
-    # right but is not on the list answers unpaired, like any unknown caller (§8's table).
-    for bad, want in [("Bearer orbk_zzzzzzzzzzzzzzzz_" + "0" * 64, "bearer_malformed"),
-                      ("Bearer orbk_7777777788888888_" + "0" * 63, "bearer_malformed"),
-                      ("Bearer orbk_777777788888888_" + "0" * 64, "bearer_malformed"),
-                      ("Bearer 7777777788888888_" + "0" * 64, "bearer_malformed"),
+    # A token that is not shaped like one of ours, and one that is shaped right but is not on
+    # the list, both answer unpaired, like any unknown caller (§8 step 5).
+    for bad, want in [("Bearer orbk_zzzzzzzzzzzzzzzz_" + "0" * 64, "unpaired"),
+                      ("Bearer orbk_7777777788888888_" + "0" * 63, "unpaired"),
+                      ("Bearer orbk_777777788888888_" + "0" * 64, "unpaired"),
+                      ("Bearer 7777777788888888_" + "0" * 64, "unpaired"),
                       ("Bearer orbk_7777777788888888_" + "0" * 32 + "_" + "0" * 31,
-                       "bearer_malformed"),
+                       "unpaired"),
                       ("Bearer orbk_7777777788888888_" + "0" * 64, "unpaired"),
                       ("Basic Zm9vOmJhcg==", "unpaired")]:
         v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', auth=bad)

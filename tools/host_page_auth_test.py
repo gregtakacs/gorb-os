@@ -236,8 +236,8 @@ def page_checks():
     b = VECTORS["bearer"]
     ok(re.fullmatch(r"Bearer orbk_[0-9a-f]{16}_[0-9a-f]{64}", b["header"]) is not None
        and "orbk_" in JS, "bearer keys travel as orbk_<id>_<secret>, as the fixture spells it")
-    for sent in ["Pair this phone", "Open Orb Manager", "Add orb",
-                 "and enter this code", "No code?", "Try again", "Paired devices",
+    for sent in ["Pair this phone", "Check the orb shows the same number, then press its knob.",
+                 "Try again", "Paired devices",
                  "API keys", "Create key", "Key name", "Permissions",
                  "the orb never shows it again", "this phone"]:
         ok(sent in PAGE, "the page carries its sentence: " + sent)

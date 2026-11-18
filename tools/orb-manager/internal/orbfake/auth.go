@@ -605,13 +605,16 @@ func digest(pf pairedFile) string {
 // signs anything, and the boot id every signature names. With the gate down it is the pre-K2 answer —
 // zero and the zeros — so a caller that has not been paired is told so by the one read it can always
 // make.
-func (o *Orb) statusAuth() (flag, boot string) {
+func (o *Orb) statusAuth() (flag, boot string, epoch int64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.k2 == nil {
-		return "0", ""
+		return "0", "", statusEpoch
 	}
-	return "1", o.k2.v.Boot()
+	// The epoch status reports is the clock the gate judges X-Orb-Time by, as on the
+	// device (h_status prints time(NULL)): a frozen number here would drift from the
+	// gate by the fake's uptime and stale_time every client's first try after 5 minutes.
+	return "1", o.k2.v.Boot(), o.k2.v.S.Now()
 }
 
 // enforcing says whether the gate stands in front of this double's routes, which is the one question

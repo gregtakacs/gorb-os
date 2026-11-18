@@ -874,7 +874,7 @@ func TestPairCableAckRunsOnce(t *testing.T) {
 	ts, _ := pairFakeRecord(t, f)
 	s := pairHub(t, ts)
 	secret := pairRand(t)
-	callerID := pairMAC + "0de2" // the orb's id, whose first 12 hex are the MAC
+	callerID := "0de2c0ffee15b00c" // random, like the orb's own (orb_auth.c new_caller)
 
 	seedRows(t, f, pairRow{callerID, "Orb Manager on testhost", "manager",
 		orbauth.ScopeOf["control"] | orbauth.ScopeOf["read"], secret})

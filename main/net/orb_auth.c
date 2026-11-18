@@ -585,7 +585,7 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
         uint8_t bid[8], bsec[32];
         if (tl != 86 || memcmp(tok, "orbk_", 5) != 0 || tok[21] != '_' ||
             !hex_n(tok + 5, 16, bid, 8) || !hex_n(tok + 22, 64, bsec, 32))
-            return refuse(v, 401, "bearer_malformed");
+            return refuse(v, 401, "unpaired");   /* §8 step 5: not one of ours */
         i = find_id(a, bid);
         if (i < 0 || a->callers[i].kind != ORB_KIND_KEY || a->callers[i].type != ORB_KEY_BEARER ||
             !orb_ct_eq(a->callers[i].secret, bsec, 32)) return refuse(v, 401, "unpaired");

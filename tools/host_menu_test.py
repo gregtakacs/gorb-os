@@ -3128,9 +3128,15 @@ def main():
     # which outranks the card, and before anything that could spend the event.
     check("the router asks the pairing gate right after the share gate",
           re.search(r"if \(orb_app_share_gate\(pressed \|\| lpress\)\) return;\s*"
-                    r"(?:/\*[\s\S]*?\*/\s*)*if \(menu_view_pair_gate\(delta, pressed, lpress\)\) return;",
+                    r"(?:/\*[\s\S]*?\*/\s*)*if \(menu_view_pair_gate\(phys_delta, phys_pressed, phys_lpress\)\) return;",
                     router_src) is not None,
-          "the pairing gate is not the poll's second owner")
+          "the pairing gate is not the poll's second owner, or it hears folded synthetic events")
+    # The card hears only the physical knob: the values snapshotted before any injected or
+    # control event is folded in, so a reveal racing the erasure above cannot be answered remotely.
+    check("the pairing card hears only the physical knob",
+          re.search(r"const int32_t phys_delta\s*=\s*delta;[\s\S]*?const bool\s+phys_lpress\s*=\s*lpress;"
+                    r"[\s\S]*?const int32_t inj = s_inj_delta;", router_src) is not None,
+          "the physical snapshot is gone or taken after the synthetic fold")
     # k2-4: the address the code points at. The mDNS name survives the lease the
     # IP does not, so the QR must encode orb_net_local_url() and reach for the
     # day's address only while the responder has no name yet. Order is the check:

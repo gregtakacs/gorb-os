@@ -118,7 +118,6 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
  * through parentheses, which is what keeps the macro from recursing. */
 #define httpd_req_recv(r, b, n) orb_gate_recv((r), (b), (n))
 
-/*GATE-F*/
 static const char *gate_reason(int status);
 static esp_err_t gate_refuse(httpd_req_t *req, const char *code);
 static esp_err_t gate_answer_refusal(httpd_req_t *req, int status, const char *json);
@@ -130,7 +129,6 @@ static int orb_gate_recv(httpd_req_t *req, char *buf, size_t len);
 static esp_err_t h_gate(httpd_req_t *req);
 static void gate_boot_hex(char out[33]);   /* §10: both status bodies say which boot */
 static void gate_auth_clear_locked(void);  /* factory reset takes the list with it */
-/*GATE-E*/
 #include "orb_map_raster.h" /* /api/v1/debug/map_bench, radar-plan R0 */
 #include "orb_glass.h"      /* /status: the glass region (§6.21) */
 #include "orb_ring.h"       /* /status: the OS ring's owner, fraction, effect, on_glass (§64.1) */
@@ -3450,7 +3448,6 @@ static esp_err_t h_control_knob(httpd_req_t *req)
     input_router_control(k.turn, k.press, k.hold);
     return gate_send_json(req, 200, "{\"state\":\"accepted\"}");
 }
-/*GATE-D*/
 
 /* POST /api/v1/config {"tz":"US/Eastern"} — or any raw POSIX rule.
  *

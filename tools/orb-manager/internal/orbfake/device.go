@@ -990,7 +990,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// auth:0 and a boot of zeros, which is what every pre-K2 caller reads today and what keeps the
 	// hub's suite signing nothing; enforcing, it says what a device says. The keys are the same and
 	// in the same places either way, which is what the firmware's own format strings do too.
-	auth, boot := o.statusAuth()
+	auth, boot, epoch := o.statusAuth()
 	const zeroBoot = "00000000000000000000000000000000"
 	if boot == "" {
 		boot = zeroBoot
@@ -1000,7 +1000,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 			`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 			`"art_ready":true,"art_bytes":8388608,"slot":"a","img":"valid",`+
 			`"synced":`+fmt.Sprint(state == "connected")+
-			`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
+			`,"epoch":`+strconv.FormatInt(epoch, 10)+`,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 			`,"name":"`+name+`"`+
 			`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
 			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"`+
@@ -1012,7 +1012,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 		`"heap_internal":131072,"heap_internal_largest":65536,"heap_psram":2097152,`+
 		`"art_ready":true,"art_bytes":8388608,"art_pages":2048,"art_banks":8,"art_refusals":0,`+
 		`"slot":"a","img":"valid","synced":`+fmt.Sprint(state == "connected")+
-		`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
+		`,"epoch":`+strconv.FormatInt(epoch, 10)+`,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 		`,"name":"`+name+`"`+
 		`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
 		`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`",`+

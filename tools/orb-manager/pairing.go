@@ -715,11 +715,34 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 		pairSay(w, http.StatusConflict, "this orb is not on a cable Orb Manager holds")
 		return
 	}
-	if port == "" {
-		port = s.cables.cablePortFor(macBare(ip), time.Now())
+	// The store is keyed by the orb's MAC, and the cable is what names it: the
+	// sighting on the port carries the MAC the USB bridge read. A caller id is
+	// random (orb_auth.c new_caller) and says nothing about which orb issued it.
+	var want string
+	if ip != "" {
+		s.pairMu.Lock()
+		want, _, _ = s.pairEntryLocked(ip)
+		s.pairMu.Unlock()
 	}
-	if port == "" || !s.heldPort(port) {
+	if port == "" && want != "" {
+		port = s.cables.cablePortFor(want, time.Now())
+	}
+	mac := ""
+	if port != "" {
+		seen, _ := s.cables.refresh(time.Now())
+		for _, c := range seen {
+			if c.port == port {
+				mac = macBare(c.mac)
+				break
+			}
+		}
+	}
+	if port == "" || mac == "" {
 		pairSay(w, http.StatusConflict, "this orb is not on a cable Orb Manager holds")
+		return
+	}
+	if want != "" && want != mac {
+		pairSay(w, http.StatusConflict, "the orb on that cable is not the orb at this address")
 		return
 	}
 	fn := s.pairCable
@@ -746,7 +769,6 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 		pairSay(w, http.StatusConflict, "the orb sent a cable pairing answer this hub could not read")
 		return
 	}
-	mac := id[:12]
 	s.pairMu.Lock()
 	s.loadPairings()
 	s.pairOrbs[mac] = pairedOrb{ID: id, Secret: secretHex, Name: name, PairedAt: time.Now().Unix()}
@@ -761,19 +783,6 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 	}
 	log.Printf("orb-manager: paired with orb %s over the cable as caller %s", mac, id)
 	writePairJSON(w, http.StatusOK, `{"state":"paired","id":`+jsonString(id)+`,"name":`+jsonString(name)+`}`)
-}
-
-// heldPort reports whether this hub holds the named USB port right now, which is
-// the whole difference between a cable pairing the page may ask for and one it
-// may not: a hub that cannot drive the line cannot read the ack.
-func (s *Server) heldPort(port string) bool {
-	seen, _ := s.cables.refresh(time.Now())
-	for _, c := range seen {
-		if c.port == port {
-			return true
-		}
-	}
-	return false
 }
 
 // cableNakSentence turns the one word the orb sent after PAIR-NAK into the

@@ -503,6 +503,14 @@ static void poll_timer_cb(lv_timer_t *timer)
         }
     }
 
+    /* The physical knob's own values, before any synthetic event is folded in: the
+     * pairing card below hears only these. The erasure above runs only when a pairing
+     * is already on the glass at the top of this poll; a reveal landing between there
+     * and the card's gate must still never let a queued remote press answer it. */
+    const int32_t phys_delta   = delta;
+    const bool    phys_pressed = pressed;
+    const bool    phys_lpress  = lpress;
+
     /* Fold in anything injected. Draining the whole pending delta keeps the
      * injected path honest: it feeds the same stream a real turn feeds. The three
      * flags are latched first, because draining them here is what would otherwise
@@ -583,7 +591,7 @@ static void poll_timer_cb(lv_timer_t *timer)
      * physical stream: the erasure block upstream zeroes an injected or control
      * turn and press before either reaches here, so a request over HTTP can
      * never answer itself. */
-    if (menu_view_pair_gate(delta, pressed, lpress)) return;
+    if (menu_view_pair_gate(phys_delta, phys_pressed, phys_lpress)) return;
 
 #if CONFIG_ORB_DEBUG_HTTP
     /* The transition bench (/api/v1/debug/fx) borrows the glass for one run and

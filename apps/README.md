@@ -222,18 +222,16 @@ An app moves into this repo unchanged:
    `orbsdk.py`, writes the shelf ones into `tools/orb-manager/apps/`, and the hub
    compiles them in.
 4. Commit the directory and the container.
-5. **Reserve its slug on orb-studio.net before it ships.** The site hands a slug to the first
-   outside developer whose release of it is approved, and holds it for anyone with a release
-   of it pending (orb-studio.net ruling 44). A shelf app's slug is protected only once it is in
-   the site's reserved list, `RESERVED_SLUGS` in orb-studio.net `src/lib/slug-claims.ts`, or once
-   a gorb-os release carrying it has been loaded there. Add the slug to that list in the same
-   change that adds `"shelf": true`; otherwise someone could claim the name first, and the
-   site's shelf loader would then refuse the whole orb-web load until the clash is resolved.
+5. **Claim its slug on the site before it ships.** The shelf apps are ordinary apps owned by
+   the owner's developer account (orb-studio.net rulings 45 and 57): claim the new slug on the
+   site's `/dev` with that account — a first upload claims it — and from then on every release
+   whose `apps/<slug>/version.txt` went up publishes it through the CI door (RELEASING.md,
+   "Publishing the shelf apps to the site"). A developer token publishes apps, it cannot
+   create a slug, so an unclaimed name is refused at the door until someone claims it.
 
-Shelf apps are a transitional arrangement. They are meant to become ordinary apps, authored
-by the owner under a developer account and published, reviewed and versioned through the
-same door and rules as any other app (orb-studio.net ruling 45). Until then, step 5 is what keeps
-their names safe.
+The arrangement is no longer transitional in that sense: a shelf app is an ordinary app that
+the hub also carries built in. Its versions are reviewed by the site's rules like any app's,
+and its name is held by owning it on the site, not by a reserved list.
 
 `make_factory_apps.py --check` (part of `make check`) holds the committed containers
 to their sources. `--unreleased DIR` writes the `"shelf": false` apps to DIR for a

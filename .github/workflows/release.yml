@@ -97,10 +97,53 @@ jobs:
       # editors. The Linux build just made lays out the runtime, so it is this release's.
       - name: Web release file
         run: packaging/orb-web.sh '${{ steps.v.outputs.version }}' bin/web bin/release/orb-manager-linux-amd64/orb-manager
+      # Kept as `web-release` and not `dist-web`, so publish never merges it into dist and the
+      # release attaches no orb-web file: the public site's release pull refuses a file it has
+      # no place for (`names no platform the download page knows`), and the runtimes zip below is
+      # what carries the runtime to a site now. A site pinned to an orb-web build makes one
+      # itself with `make web` from the commit its lock names (RELEASING.md).
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-web
+          name: web-release
           path: tools/orb-manager/bin/web/*.tar.gz
+      # The editor runtimes as a release file of their own (docs/specs/sh1-design.md, SH1):
+      # every runtime id this hub serves, the migration runner and the editor API contract, with
+      # the orb-runtimes.json manifest the site's release pull reads. The same program a laptop
+      # runs through `make runtimes` packs it, reproducibly, from the Linux build above.
+      - name: Runtimes release file
+        run: python3 packaging/orb-runtimes.py '${{ steps.v.outputs.version }}' bin/runtimes bin/release/orb-manager-linux-amd64/orb-manager
+      # Verified on the way out exactly as the firmware asset is, in the job below: unpacked
+      # with Python's own reader, every digest the manifest declares recomputed with sha256sum
+      # (a different implementation from the one that wrote them), and then the program's own
+      # --check, which applies the site's rules to the archive and the manifest inside it. A bad
+      # asset fails this job, on this job's logs, instead of costing the release at publish.
+      - name: The runtimes file verifies
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          zips=(bin/runtimes/orb-runtimes-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/runtimes holds ${#zips[@]} runtimes files, and the release attaches one"; exit 1; }
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          python3 -m zipfile -e "${zips[0]}" "$dir"
+          python3 - "$dir/orb-runtimes.json" >"$dir/expected.txt" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          for runtime in doc["runtimes"]:
+              for entry in sorted(runtime["files"], key=lambda f: f["name"]):
+                  print("%s  runtime/%s/%s" % (entry["sha256"], runtime["id"], entry["name"]))
+          for entry in sorted(doc["runner"], key=lambda f: f["name"]):
+              print("%s  runner/%s" % (entry["sha256"], entry["name"]))
+          if doc["contract"] is not None:
+              print("%s  contract/editor-api.json" % doc["contract"]["sha256"])
+          PY
+          (cd "$dir" && sha256sum --quiet -c expected.txt) ||
+            { echo "::error::${zips[0]} carries a member that does not match its own orb-runtimes.json"; exit 1; }
+          python3 packaging/orb-runtimes.py --check "${zips[0]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-runtimes
+          path: tools/orb-manager/bin/runtimes/orb-runtimes-*.zip
 
   # The firmware file the release attaches (docs/specs/o0-design.md): the same build
   # ci.yml runs on every pull request, on the same image, packed by the same script a
@@ -357,8 +400,26 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
+      # One file per release, one checksum file: the sums are written here, once, over whatever
+      # the run merged out of the dist-* artifacts, and every step after this one holds the
+      # release to them. The two checks below are the two halves of that, from the two sides:
+      # `--dist` says the directory about to be drafted matches its own sums, and `--release`
+      # says the draft GitHub made carries exactly those files, with GitHub's own digests. A
+      # release whose files and checksums disagree is refused whole by the public site's release
+      # pull, and v1.7.0 to v1.8.3 were published that way: nothing had ever compared the two.
       - name: Checksums
         run: cd dist && sha256sum -- * > sha256sums.txt && cat sha256sums.txt
+      # Before anything is drafted: every file the merge put in dist is named by the sums and
+      # every name the sums carry is a file in dist with that digest. The three requires are the
+      # files this release must not lose on the way here — a whole platform or the firmware or
+      # the runtimes going missing is a failed upload, not a smaller release. The firmware is
+      # named from version.txt and not git describe's: a rebuild tag's -N suffix is a fact about
+      # the hub, and the firmware file keeps its name (docs/specs/o0-design.md).
+      - name: Every file is listed, every listed file is here
+        run: |
+          os=$(sed 's/-[0-9]*$//' version.txt)   # version.txt verbatim, the tag's -N is not in it
+          python3 tools/release_assets_check.py --dist dist \
+            --require "orb-firmware-$os.zip" --require "orb-runtimes-$VERSION.zip" --require "orb-sdk-$os.tar.gz"
       # The hand-written docs/releases/<tag>.md on top, the template every release carries
       # (firmware, apps, downloads, signing), then every commit since the previous tag,
       # folded. tools/release_notes.sh previews the same on a laptop before tagging.
@@ -397,3 +458,55 @@ jobs:
             gh release delete "$VERSION" --yes
           fi
           gh release create "$VERSION" dist/* --draft --verify-tag --title "Orb Manager $VERSION" --notes-file notes.md
+      # The draft as GitHub wrote it, not as the job meant it: names, GitHub's own sha256 for
+      # each asset, and the state each is in, against the sums file the draft itself carries.
+      # This is what the site does with the published release, run a step earlier and on the
+      # draft; `release-check.yml` runs the same program again the moment anyone publishes.
+      # An asset left in state starter, or one GitHub never computed a digest for, is refused
+      # too: the release must be whole and checkable before a person reads it over.
+      - name: The draft carries exactly what sha256sums.txt lists
+        run: |
+          gh release view "$VERSION" --json assets > "$RUNNER_TEMP/assets.json"
+          python3 tools/release_assets_check.py --release "$RUNNER_TEMP/assets.json" --sums dist/sha256sums.txt || {
+            echo "::error::the draft of $VERSION does not match its sha256sums.txt: delete the draft and push the tag again"
+            exit 1
+          }
+
+  # The shelf apps ride the release (the public site's rulings 45 and 57): every one of them
+  # is an ordinary app there, owned by the owner's developer account, and this job posts the
+  # raised ones — each shelf app whose apps/<slug>/version.txt went up since the previous
+  # release tag — through the site's CI door with apps/sdk/orbsdk.py publish, one developer
+  # token for the whole shelf, and reports the site's answer per app. Unchanged apps are the
+  # site's already and are not re-sent. The job runs after publish, so a failed release
+  # never sends anything and a refused app never costs the release: the draft is out by
+  # then, and pushing the tag again re-publishes (the site answers a re-send duplicate).
+  # Only a tag pushed to this repository runs it — the owner's act, and all a single shared
+  # token can be trusted with: no pull request, no fork, no by-hand run ever sees it. The
+  # token lives in the one step that needs it, never in the job's env, where every step
+  # could read it; its sibling step dry-runs without one. RELEASING.md, "Publishing the
+  # shelf apps to the site", sets up the secret and the ORB_SITE variable it publishes to.
+  apps:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}
+      ORB_SITE: ${{ vars.ORB_SITE || 'orb.takacsfamily.com' }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the previous release is found among the tags
+          persist-credentials: false
+      - name: No site token
+        if: env.HAS_SITE_TOKEN != 'true'
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$GITHUB_REF_NAME" --dry-run && echo "::notice::ORB_SITE_TOKEN is not set, so no shelf app was published to $ORB_SITE (RELEASING.md)"
+      - name: Publish the shelf apps
+        if: env.HAS_SITE_TOKEN == 'true'
+        env:
+          ORB_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN }}
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$GITHUB_REF_NAME"

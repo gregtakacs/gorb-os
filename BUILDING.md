@@ -70,6 +70,7 @@ make hub                                  # tools/orb-manager/bin/orb-manager
 make -C tools/orb-manager run             # build and open the app window
 make -C tools/orb-manager run ARGS=--no-window   # serve on 127.0.0.1:3779, no window
 make web                                  # tools/orb-manager/bin/web/orb-web-<version>.tar.gz
+make runtimes                             # tools/orb-manager/bin/runtimes/orb-runtimes-<version>.zip
 make check-web                            # that file's editors, in headless Chromium
 ```
 
@@ -179,9 +180,12 @@ Two workflows live in `.github/workflows/`:
 ## Cutting a release
 
 A release is the hub executable for three platforms, with the current firmware, the shelf
-apps and the default theme built in, plus `orb-sdk-<version>.tar.gz` for app developers
-and `orb-web-<version>.tar.gz` (the runtime, the shelf and the editor API fixtures, loose)
-for a site hosting the editors.
+apps and the default theme built in, plus `orb-sdk-<version>.tar.gz` for app developers,
+`orb-firmware-<version>.zip` for flashing a board over USB, and
+`orb-runtimes-<version>.zip` (every editor runtime the hub serves, the migration runner and
+the editor API contract) for a site hosting the editors. `orb-web-<version>.tar.gz` is built
+by the same run and kept as its `web-release` artifact, not attached: see
+[RELEASING.md](RELEASING.md).
 
 1. **Firmware.** If `main/` changed since the last release, bump `version.txt`, run
    `idf.py reconfigure && idf.py build`, check it on a board, then run

@@ -1,0 +1,50 @@
+# The release's files and its sha256sums.txt, checked again on the published release.
+#
+# The release job writes the checksums once, holds the merged dist to them, and holds the draft
+# to them; between the draft and a published release sits a person with an edit page. Removing a
+# file there, or adding one, leaves a release whose own sha256sums.txt disagrees with it — and
+# orb-studio.net's release pull refuses such a release whole, every file of it, because it
+# requires every listed name to be served and serves nothing it cannot place (v1.7.0 to v1.8.3
+# went out without the orb-web file their checksums named, and the site has refused them since).
+# This catches that the moment anyone presses Publish: the same check the release job runs, on
+# what GitHub says the release actually holds. Run it by hand for any tag to check an old one.
+name: release-check
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to check (v1.8.4)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The release carries exactly what its checksums list
+        env:
+          # The tag never reaches the script itself: a tag name is text a stranger can influence
+          # on a workflow_dispatch run, and a run: block that interpolates it is a
+          # script-injection foothold. It comes in here as TAG and every use below quotes it.
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          [ -n "$TAG" ] || { echo "::error::no tag: publish a release or run this with one"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/sums"
+          gh release download "$TAG" --pattern sha256sums.txt --dir "$RUNNER_TEMP/sums" || true
+          sums="$RUNNER_TEMP/sums/sha256sums.txt"
+          [ -f "$sums" ] || {
+            echo "::error::$TAG attaches no sha256sums.txt, so none of its files can be checked"
+            exit 1
+          }
+          gh release view "$TAG" --json assets > "$RUNNER_TEMP/assets.json"
+          python3 tools/release_assets_check.py --release "$RUNNER_TEMP/assets.json" --sums "$sums"

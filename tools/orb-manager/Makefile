@@ -29,7 +29,7 @@ MODULE    := github.com/gregtakacs/gorb-os/tools/orb-manager
 VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware firmware-release vendor-runtime vendor-check release dist web winres usb-doc-test
+.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware firmware-release vendor-runtime vendor-check release dist web runtimes winres usb-doc-test
 
 all: test build
 
@@ -285,6 +285,13 @@ dist: release
 web: manager
 	@rm -f $(BIN_DIR)/web/orb-web-*.tar.gz
 	packaging/orb-web.sh $(VERSION) $(BIN_DIR)/web $(BIN_DIR)/orb-manager
+
+## runtimes: the release's runtimes file, bin/runtimes/orb-runtimes-<version>.zip (SH1): every
+## runtime id this build serves, the migration runner and the editor API contract, with the
+## orb-runtimes.json manifest the site's release pull reads. Reproducible.
+runtimes: manager
+	@rm -f $(BIN_DIR)/runtimes/orb-runtimes-*.zip
+	python3 packaging/orb-runtimes.py $(VERSION) $(BIN_DIR)/runtimes $(BIN_DIR)/orb-manager
 
 ## winres: the Windows exe's icon and version resource, as rsrc_windows_amd64.syso in this
 ## dir, which the next GOOS=windows build of the hub links in. Fetches go-winres, so it is

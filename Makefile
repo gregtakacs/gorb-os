@@ -11,6 +11,7 @@
 #   make sdk            write build/orb-sdk-<version>.tar.gz, the standalone app SDK
 #   make dist           the hub's release archives (unsigned), into tools/orb-manager/bin/dist/
 #   make web            the release's web file, into tools/orb-manager/bin/web/ (design §6.1)
+#   make runtimes       the release's runtimes file, into tools/orb-manager/bin/runtimes/ (SH1)
 #   make check-web      open the shipped editors in headless Chromium: needs Go, Chromium, minutes
 #   make check-pictures the studio kit's picture fitter in headless Chromium: needs Node, Chromium
 #   make check-svg-live  the SVG rules' live gate, in headless Chromium: needs Node, Chromium
@@ -21,7 +22,7 @@
 PYTHON ?= python3
 NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-gorb/bin/node 2>/dev/null)
 
-.PHONY: check check-sandbox check-host check-apps check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations rebake firmware apps hub sdk dist web
+.PHONY: check check-sandbox check-host check-apps check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations rebake firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -194,3 +195,6 @@ dist:
 
 web:
 	$(MAKE) -C tools/orb-manager web
+
+runtimes:
+	$(MAKE) -C tools/orb-manager runtimes

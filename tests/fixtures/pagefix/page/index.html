@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Page fixture</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<h1><img class="dot" src="img/dot.svg" alt=""> Page fixture</h1>
+
+<p>The page server's own self-test, run on the bench (gal5-design §5). One line per
+check, in the order the checks run: <code>ok</code> when the orb did what it owes a
+sandboxed page, <code>FAIL</code> and the reason when it did not.</p>
+
+<ul id="out"></ul>
+
+<form method="post" action="/api/v1/sound/test"><button>Try an OS route (the orb must stay silent)</button></form>
+
+<p class="note">The dot above is <code>img/dot.svg</code>, a nested member: the orb read it
+out of this app's editor region, deflated, and handed it over as a gzip body.</p>
+
+<script src="orb-page.js"></script><script src="app.js"></script>
+</body>
+</html>

@@ -883,9 +883,21 @@ function openApp(app, body) {
   call("/api/v1/apps/settings?id=" + encodeURIComponent(app.slug)).then(function (d) {
     body.innerHTML = "";
     if (d.dist) DIST = d.dist;
+    // gal5-design §3.7: a page app gets an Open row first — the answer names its entry URL
+    // in d.page only when the card really holds its page. window.open, never a bare open().
+    var openRow = null;
+    if (typeof d.page === "string" && d.page.slice(0, 6) === "/apps/") {
+      openRow = el("div", "row");
+      var ob = el("button", "act", "Open");
+      ob.type = "button";
+      ob.onclick = function () { window.open(d.page, "_blank", "noopener"); };
+      openRow.appendChild(ob);
+      openRow.appendChild(el("span", "help", "Opens " + (app.title || app.slug) + "'s own page in a new tab."));
+      body.appendChild(openRow);
+    }
     var shown = (d.settings || []).filter(function (s) { return s.show === "hub" || s.show === "both"; });
     if (!shown.length) {
-      body.appendChild(el("div", "row sub", "No settings to change here."));
+      if (!openRow) body.appendChild(el("div", "row sub", "No settings to change here."));
       return;
     }
     var vals = d.values || {};

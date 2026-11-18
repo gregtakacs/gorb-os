@@ -47,6 +47,7 @@ my_app/
 | `memory_kb` | the module's linear memory, 64 (default) or 128 |
 | `shelf` | in this repo only: `true` puts the app on the hub's shelf; `false` builds and checks it but keeps it off |
 | `editor` | the app's theme editor: names a folder of the app (`"editor": "editor"`) holding `editor.json` (`entry`, the `runtime` ids it needs, and `schema` — the design schema the editor reads, required when it lists `theme@1` — and optionally `minSchema`, the lowest design schema it still reads, which lifts the fixture floor) and the editor's files. `orbsdk.py` packs that folder into the container's editor region, which Orb Manager opens from the Themes page (the clock's region is built by `tools/make_clock_region.py`) |
+| `page` | the app's own web page: names `<folder>/index.html`, a folder of the app; `orbsdk.py` packs the folder's files, deflated, into the editor region, and the orb serves them at `http://<orb>/apps/<slug>/`, sandboxed, with an Open button on its settings page. The page calls its app's own routes through `orbPage.fetch(path, init)` from the `orb-page.js` the orb serves beside it (`<script src="orb-page.js"></script>`); it can reach no other route, has no storage, and cannot be framed |
 
 Kind, serial and the header's version all come from the SDK and `version.txt`, so
 there is nothing else to declare.
@@ -209,7 +210,7 @@ hub alike, however the app arrived (hub, or a file copied over USB and installed
 menu); older firmware refuses the same way but says only "failed". An app that needs a newer OS than its
 imports alone show (the flight tracker needs v1.2.8's theme pool and app-picked frames)
 names the oldest release in `app.json`: `"os_min": "v1.2.8"`. The SDK writes it into the
-stamp in the app's editor region, so it needs an `"editor"`, and Orb Manager refuses to
+stamp in the app's editor region, so it needs an `"editor"` or a `"page"`, and Orb Manager refuses to
 install the app on older firmware, saying to update the firmware first.
 
 ## Folding an app into gorb-os

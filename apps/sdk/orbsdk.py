@@ -92,7 +92,7 @@ orbapp = _orbapp()
 # ---- the app directory ------------------------------------------------------------
 
 MANIFEST_KEYS = {"slug", "title", "caps", "period_ms", "settings", "memory_kb",
-                 "editor", "shelf", "os_min", "icon"}
+                 "editor", "shelf", "os_min", "icon", "page"}
 
 
 def manifest(appdir):
@@ -116,15 +116,21 @@ def manifest(appdir):
     m.setdefault("settings", [])
     m.setdefault("period_ms", 0)
     m.setdefault("memory_kb", 64)
+    # gal5-4 §3.8: the app's own web page, when it ships one. The name is checked here, on
+    # the way past every other manifest rule, because the region builder and the packer both
+    # take the directory from it; what rides in it is page_members' business.
+    if "page" in m:
+        page_dir(appdir, m)
     # os_min: the oldest OS release the app runs on (owner, 2026-11-04: flights needs the
     # theme pool). It rides the editor region's stamp, where the hub reads it to refuse an
     # install on older firmware; the container has no field for it, and older readers
-    # check the header's spare word zero.
+    # check the header's spare word zero. Since gal5-4 a page carries a stamp too, so the
+    # release rides an editor or a page — either region is the one the orb reads it out of.
     if "os_min" in m:
         if not isinstance(m["os_min"], str) or not re.match(r"^v\d{1,2}\.\d{1,2}\.\d{1,2}$", m["os_min"]):
             fail("%s: os_min is a release like v1.2.8, not %r" % (path, m["os_min"]))
-        if not m.get("editor"):
-            fail("%s: os_min rides the editor region, and this app ships no editor" % path)
+        if not m.get("editor") and not m.get("page"):
+            fail("%s: os_min rides the editor region, and this app ships neither an editor nor a page" % path)
     # §57: the settings are the app's own schema, which the dial and the hub both draw, so
     # each one names what they call it; orbapp.normalize_settings checks the rest
     for st in m["settings"]:
@@ -420,6 +426,121 @@ def editor_dir(appdir, m):
     return d if os.path.isdir(d) else None
 
 
+# ---- the app's page (gal5-design §3.8) -------------------------------------------------
+# app.json's "page" names `<dir>/index.html`, a directory of the app. Its files ride the
+# editor region as `page/<relative path>`, DEFLATED — the orb serves a deflated member as a
+# gzip body without inflating anything (§2.8) — and a stored one it will not serve at all, so
+# the flag is part of the contract and the read-back proves it. Every name is checked against
+# the rule the device applies to a request (orb_page_rules.c's orb_page_path_ok, whose caps
+# are the headers' ORB_PAGE_PATH_MAX and ORB_PAGE_MEMBER_MAX), so nothing this builder packs
+# is a member the orb cannot serve. The numbers below are those headers' constants restated
+# for a tarball with no main/ to read; host_sdk_page_test.py pins each one against the header.
+PAGE_KEY = re.compile(r"^([a-z0-9_][a-z0-9_-]{0,31})/index\.html$")
+PAGE_FILES_MAX = 128          # the members one page may carry
+PAGE_PATH_MAX = 90            # ORB_PAGE_PATH_MAX: a page path, after the token directory
+PAGE_MEMBER_MAX = 96          # ORB_PAGE_MEMBER_MAX: "page/" + a path
+PAGE_SEGS_MAX = 4             # how deep a page's folders may go
+PAGE_CD_MAX = 32768           # ORB_PZ_CD_MAX: the central directory is one PSRAM piece
+PAGE_CH = set(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/")
+
+
+def page_dir(appdir, m):
+    """The app's page directory when app.json names a page, else None. The name, the
+    directory and its index.html are all checked, and the directory may not be the one the
+    app's editor lives in: the two lists of files would pack into one region."""
+    p = m.get("page")
+    if p is None:
+        return None
+    path = os.path.join(appdir, "app.json")
+    g = PAGE_KEY.match(p) if isinstance(p, str) else None
+    if not g:
+        fail("%s: page names <dir>/index.html, a directory of the app and its index.html, "
+             "not %r" % (path, p))
+    d = os.path.join(appdir, g.group(1))
+    if os.path.islink(d):
+        fail("%s: page %s is a symlink: a page is a directory of the app, and the region packs "
+             "what is in it" % (path, p))
+    if not os.path.isdir(d):
+        fail("%s: page %s has no directory %s/ of the app" % (path, p, g.group(1)))
+    ed = editor_dir(appdir, m)
+    if ed is not None and os.path.realpath(d) == os.path.realpath(ed):
+        fail("%s: page and editor are the same directory %s/, and the region holds one list "
+             "of files" % (path, g.group(1)))
+    idx = os.path.join(d, "index.html")
+    if not os.path.isfile(idx):
+        fail("%s: page names %s, which the app does not hold: %s is not a regular file"
+             % (path, p, os.path.relpath(idx, appdir)))
+    return d
+
+
+def page_path_ok(rel):
+    """The device's own rule (§3.2), for a path relative to the page directory: 1 to
+    ORB_PAGE_PATH_MAX bytes of [A-Za-z0-9._-/], no leading or trailing slash, no `//`, no more
+    than PAGE_SEGS_MAX segments, and every segment a letter, digit, `_` or `-` and then
+    [A-Za-z0-9._-]* — so no segment begins with `.`, and a space, a `%`, a `\\` or a non-ASCII
+    byte cannot pass. The member name is "page/" + this, which is the cap the reader holds."""
+    b = os.fsencode(rel)
+    if not b or len(b) > PAGE_PATH_MAX or set(b) - PAGE_CH:
+        return False
+    if b[:1] == b"/" or b[-1:] == b"/" or b"//" in b:
+        return False
+    segs = b.split(b"/")
+    return len(segs) <= PAGE_SEGS_MAX and all(re.match(rb"^[A-Za-z0-9_-][A-Za-z0-9._-]*$", s)
+                                             for s in segs)
+
+
+def page_files(pdir):
+    """The page directory's files, by their paths relative to it and in sorted order: every
+    regular file under it, with a dotfile or a dot-directory skipped (what a computer leaves
+    beside a page is nobody's business and the orb could not serve it) and a symlink anywhere
+    refused. The walk is sorted at every level, so the list the region carries does not depend
+    on the order the filesystem happens to give."""
+    out = []
+
+    def walk(d, rel):
+        for e in sorted(os.listdir(d)):
+            if e.startswith("."):
+                continue
+            p = os.path.join(d, e)
+            r = (rel + "/" + e) if rel else e
+            if os.path.islink(p):
+                fail("%s is a symlink: a page is the app's own files, packed as they are" % p)
+            if os.path.isdir(p):
+                walk(p, r)
+            elif os.path.isfile(p):
+                out.append(r)
+            else:
+                fail("%s is neither a file nor a directory: a page holds files only" % p)
+    walk(pdir, "")
+    return out
+
+
+def page_members(appdir, m):
+    """The page's members for the region: a sorted list of `(name, bytes)`, every file of the
+    page directory under `page/<relative path>`. The caller writes them deflated, because a
+    deflated member is the only kind the orb can serve (§3.8): its bytes are already a gzip
+    body once the reader frames them."""
+    d = page_dir(appdir, m)
+    if d is None:
+        return []
+    names = page_files(d)
+    if len(names) > PAGE_FILES_MAX:
+        fail("%s's page holds %d files; a page carries %d, and the orb reads its list in one "
+             "piece" % (m["slug"], len(names), PAGE_FILES_MAX))
+    out = []
+    for r in names:
+        if r == "orb-page.js":
+            fail("%s: the orb serves orb-page.js itself; rename the page's file" % m["slug"])
+        if not page_path_ok(r) or len("page/" + r) > PAGE_MEMBER_MAX:
+            fail("%s's page file %s is not a name the orb can serve: a path of letters, "
+                 "digits, . _ - and /, at most %d segments of them and %d bytes, none of them "
+                 "beginning with a dot or a space or a %% sign"
+                 % (m["slug"], r, PAGE_SEGS_MAX, PAGE_PATH_MAX))
+        with open(os.path.join(d, r), "rb") as f:
+            out.append(("page/" + r, f.read()))
+    return sorted(out)
+
+
 def editor_schema(ej, slug):
     """editor.json's `schema`: the design schema the editor reads (design §6.5 point 1).
     The int, or None when the editor names none and that is allowed — an editor with no
@@ -559,13 +680,80 @@ def schema_fixture_rule(slug, schema, fdir, min_schema=None):
 
 
 def editor_region(appdir, m, release):
-    """The region bytes for the editor directory app.json names, for `release` (version.txt)."""
+    """The region bytes for the app, for `release` (version.txt): the editor directory's
+    members as they have always been — editor.json canonical first, the directory's own files
+    and the schema fixtures in name order, all stored — and then the page's members, deflated
+    (§3.8). An app with a page and no editor ships the same stamp the editor's region carries,
+    alone before its page. One builder for both, because one region holds both: the orb reads
+    the stamp out of the same zip it serves a page out of."""
     import io
     import zipfile
     import zlib
+    pages = page_members(appdir, m)
     d = editor_dir(appdir, m)
-    if not d:
-        fail("%s names editor %r, which is no directory of the app" % (m["slug"], m.get("editor")))
+    if d is None:
+        if m.get("editor"):
+            fail("%s names editor %r, which is no directory of the app" % (m["slug"], m.get("editor")))
+        if not pages:
+            fail("%s ships neither an editor directory nor a page, so it has no region" % m["slug"])
+        members = [("orb-app.js", stamp_text(m, release))]
+    else:
+        members = editor_members(appdir, m, d, release)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in members:
+            info = zipfile.ZipInfo(name, date_time=ZIP_DATE)
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+        # a deflated member is the only kind the orb can serve: its bytes are already a gzip
+        # body minus the head and the trailer, which the reader frames from the directory
+        for name, data in pages:
+            info = zipfile.ZipInfo(name, ZIP_DATE)
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    region = buf.getvalue()
+    zf = zipfile.ZipFile(io.BytesIO(region))
+    want = members + pages
+    if len(zf.infolist()) != len(want):
+        fail("%s's editor region holds %d members, the builder wrote %d"
+             % (m["slug"], len(zf.infolist()), len(want)))
+    for num, (info, (name, data)) in enumerate(zip(zf.infolist(), want)):
+        want_ct = zipfile.ZIP_STORED if num < len(members) else zipfile.ZIP_DEFLATED
+        if info.filename != name or info.compress_type != want_ct or \
+                zf.read(name) != data or zlib.crc32(data) & 0xFFFFFFFF != info.CRC:
+            fail("%s's editor region does not read back at %s" % (m["slug"], name))
+    if zf.comment:
+        fail("%s's editor region ends in a comment, which the orb's reader refuses" % m["slug"])
+    # the device reads the central directory in one PSRAM piece (§3.5), so the page's file
+    # list has to fit in one. The end record is the region's last 22 bytes: its directory
+    # size is the word at +12, and there is no comment (the check above) to shift it.
+    cd = int.from_bytes(region[-10:-6], "little")
+    if cd > PAGE_CD_MAX:
+        fail("%s: the page's file list is too long for the orb (%d B of directory, %d at "
+             "most): fewer or shorter names" % (m["slug"], cd, PAGE_CD_MAX))
+    if len(region) > orbapp.EDITOR_MAX:
+        fail("%s's editor is %d B; a region holds %d" % (m["slug"], len(region), orbapp.EDITOR_MAX))
+    return region
+
+
+def stamp_text(m, release, schema=None, min_schema=None):
+    """orb-app.js: `window.__ORB_APP = {slug, version}`, plus the design schema the editor
+    reads and the floor it still reads, plus the oldest OS this release needs — the stamp the
+    theme session and the hub both read out of the region."""
+    st = {"slug": m["slug"], "version": release}
+    if schema is not None:
+        st["schema"] = schema
+    if min_schema is not None:
+        st["minSchema"] = min_schema
+    if m.get("os_min"):
+        st["os_min"] = m["os_min"]
+    return ("window.__ORB_APP = %s;\n" % json.dumps(st, sort_keys=True)).encode()
+
+
+def editor_members(appdir, m, d, release):
+    """The editor directory's members, in the order they ride: editor.json first and
+    canonical, then the directory's own top-level files, the stamp and the schema fixtures,
+    all in name order — every one of them stored, never deflated."""
     try:
         with open(os.path.join(d, "editor.json"), encoding="utf-8") as f:
             ej = json.load(f)
@@ -613,41 +801,26 @@ def editor_region(appdir, m, release):
     # the one sorted list below, where `_` (0x5F) sorts before the top-level files' letters.
     fixtures = fixture_members(m["slug"], schema, fixtures_dir(appdir, m), min_schema)
     members = [("editor.json", json.dumps(ej, sort_keys=True, separators=(",", ":")).encode())]
-    st = {"slug": m["slug"], "version": release}
-    if schema is not None:
-        st["schema"] = schema
-    if min_schema is not None:
-        st["minSchema"] = min_schema
-    if m.get("os_min"):
-        st["os_min"] = m["os_min"]
-    stamp = ("window.__ORB_APP = %s;\n" % json.dumps(st, sort_keys=True)).encode()
+    stamp = stamp_text(m, release, schema, min_schema)
     for n in sorted(files + ["orb-app.js"] + fixtures):
         if n == "orb-app.js":
             members.append((n, stamp))
             continue
         with open(os.path.join(d, n), "rb") as f:
             members.append((n, f.read()))
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for name, data in members:
-            info = zipfile.ZipInfo(name, date_time=ZIP_DATE)
-            info.external_attr = 0o644 << 16
-            zf.writestr(info, data, compress_type=zipfile.ZIP_STORED)
-    region = buf.getvalue()
-    zf = zipfile.ZipFile(io.BytesIO(region))
-    for info, (name, data) in zip(zf.infolist(), members):
-        if info.filename != name or info.compress_type != zipfile.ZIP_STORED or \
-                zf.read(name) != data or zlib.crc32(data) & 0xFFFFFFFF != info.CRC:
-            fail("%s's editor region does not read back at %s" % (m["slug"], name))
-    if len(region) > orbapp.EDITOR_MAX:
-        fail("%s's editor is %d B; a region holds %d" % (m["slug"], len(region), orbapp.EDITOR_MAX))
-    return region
+    return members
 
 
 def container(appdir, editor=b""):
     """The app's .orbapp bytes, through the one container writer and its checks."""
     m = manifest(appdir)
-    if not editor and editor_dir(appdir, m):
+    if editor and page_dir(appdir, m):
+        # the clock's case: the region arrives as bytes this SDK never wrote, and a page joins
+        # a region only as its builder packs it, so the pair is refused, not quietly dropped
+        fail("a page rides an editor directory's region, and %s's is built by the tree" % m["slug"])
+    # one region for both halves of it: an editor directory packs itself, and a page has to
+    # ride somewhere, which is the same region (§3.8)
+    if not editor and (editor_dir(appdir, m) or page_dir(appdir, m)):
         editor = editor_region(appdir, m, version(appdir))
     if m.get("editor") and not editor:
         fail("%s declares an editor, which only tools/make_factory_apps.py builds "
@@ -788,6 +961,8 @@ def cmd_build(a):
         # the region first: a schema/fixture refusal needs no clang, and the editor
         # checks outrank the compile (container keeps the same order for pack and install)
         if editor_dir(d, m):
+            editor_region(d, m, version(d))
+        elif page_dir(d, m):
             editor_region(d, m, version(d))
         wasm, imp, mem = build(d)
         print("%-14s %7d B code, %3d KB memory, %2d imports: %s"

@@ -239,6 +239,16 @@ typedef esp_err_t (*orb_app_editor_chunk_t)(const uint8_t *bytes, size_t n, void
 esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, void *ctx,
                               uint32_t *total, const char **why);
 
+#define ORB_APP_REGION_PIECE 32768u
+/* G5 (gal5-design §3.3): one piece of an installed build's editor region, under one card lock.
+ * Opens /sd/apps/<slug>.orbapp by its validated path, re-runs the header ladder, and refuses
+ * a card file whose editor_crc is not `editor_crc` (the installed row's) — so every piece is
+ * of the build that was installed, and a file swapped between two pieces stops the stream.
+ * n == 0 only reports the region's size. The lock covers open, header, one pread of at most
+ * ORB_APP_REGION_PIECE bytes, and close: never a network send. */
+esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t off, void *dst,
+                               uint32_t n, uint32_t *region_size, const char **why);
+
 /* The writer's real ceilings, not an invented cap: geometry + header block and
  * the alignment gap. D21 (§0.9) retired the art term — a container that carries
  * art bytes is refused by the reader, so the largest file that can legally exist

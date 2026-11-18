@@ -1878,3 +1878,116 @@ esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, vo
     if (why_out) *why_out = why;
     return r;
 }
+
+/* G5 (gal5-design §3.3): one bounded piece of an installed build's editor region.
+ *
+ * This is the card door the page server reads through, and it is deliberately NOT a
+ * second orb_app_editor_read: that door streams a WHOLE region and its contract holds
+ * the card lock across the caller's sends, which is exactly what a page must not do
+ * (gal5-design §0 item on the card, ruling 16). Here the lock covers open, the header
+ * ladder, one pread of at most ORB_APP_REGION_PIECE bytes, and close — never a byte of
+ * network. The caller (orb_page.c) asks for one piece per lock and sends between them.
+ *
+ * The path comes from orb_files_path on the validated ("orb","apps") source, the same
+ * pass-two shape open_verified_stem uses without its walk: a page request may not run
+ * a directory listing while it holds the httpd task, and the slug rule plus
+ * orb_sd_name_ok plus the header's own stem cross-check between them say the file this
+ * open found IS the app named. Re-running read_and_check_header per piece is the price
+ * of that honesty — one 148 B pread and a parse, off the same lock the piece needs.
+ * The editor_crc comparison is the one that turns "a file with this name" into "the
+ * build that was installed", and every piece pays it. */
+esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t off, void *dst,
+                               uint32_t n, uint32_t *region_size, const char **why)
+{
+    if (region_size) *region_size = 0;
+    if (why) *why = NULL;
+    if (!slug || !*slug || editor_crc == 0 || n > ORB_APP_REGION_PIECE || (n > 0 && !dst))
+        return ESP_ERR_INVALID_ARG;
+
+    /* The three state gates, in this order and all BEFORE the lock — the shape
+     * open_verified_stem puts the mount check in because orb_sd_ensure_mounted takes
+     * the same non-recursive mutex the open then needs, and an httpd task that calls
+     * it inside the lock dead-locks the one worker with the dial still ticking. The
+     * upload and USB refusals ride the same rule as the editor door's: a card held by
+     * somebody else answers now instead of queueing the httpd task behind the hold. */
+    if (orb_app_upload_busy()) {
+        if (why) *why = "an upload holds the card";
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (orb_sd_usb_owned()) {
+        if (why) *why = "the card is shared with a computer";
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (orb_sd_ensure_mounted() != ESP_OK) {
+        if (why) *why = orb_sd_why();
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* A name the SD layer refuses is not an app on this card, and a card answer never
+     * blames the asker: NOT_FOUND is what the page turns into its plain 404. */
+    if (!orb_sd_name_ok(slug)) {
+        if (why) *why = "that is not a usable app name";
+        return ESP_ERR_NOT_FOUND;
+    }
+    const orb_file_src_t *src = orb_files_src(ORB_APP_SCAN_SLUG, ORB_APP_SCAN_ID);
+    if (!src) {
+        if (why) *why = "no \"apps\" file source declared";
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    char path[ORB_SD_PATH_MAX];
+    orbapp_hdr_t h;
+    esp_err_t r;
+    orb_sd_lock();
+    if (!orb_files_path(src, slug, path, sizeof path)) {
+        orb_sd_unlock();
+        if (why) *why = "that is not a usable app name";
+        return ESP_ERR_NOT_FOUND;
+    }
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        orb_sd_unlock();
+        if (why) *why = errno == ENOENT ? "no such app on the card" : "cannot open the app file";
+        return ESP_ERR_NOT_FOUND;
+    }
+    const appsrc_t s = { .fd = fd, .locked = true };   /* the fd carries the lock */
+    const char *bad = read_and_check_header(&s, &h, slug, NULL);
+    if (bad) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = bad;
+        return ESP_ERR_NOT_FOUND;                  /* the header ladder refused the file */
+    }
+    if (region_size) *region_size = h.editor_size; /* the header read: its size is the answer */
+    if (h.editor_size == 0) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = "this app ships no editor";
+        return ESP_ERR_NOT_FOUND;                  /* an app with no region has no page */
+    }
+    if (h.editor_crc != editor_crc) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = "the card holds a different build of this app than the one installed";
+        return ESP_ERR_INVALID_VERSION;
+    }
+    /* The bound is checked in 64 bits: off + n is what the pread claims, and a region
+     * whose last piece starts one byte before its end is legal. */
+    if ((uint64_t)off + (uint64_t)n > (uint64_t)h.editor_size) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = "that read runs past the editor region";
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (n == 0) {
+        close(fd);
+        orb_sd_unlock();
+        return ESP_OK;                             /* a size report, and nothing else */
+    }
+    size_t pos = (size_t)h.editor_off + (size_t)off;
+    r = (rd_at(fd, &pos, dst, n) == (ssize_t)n) ? ESP_OK : ESP_FAIL;
+    if (r != ESP_OK && why) *why = "the file is shorter than its editor claims — re-copy it";
+    close(fd);
+    orb_sd_unlock();
+    return r;
+}

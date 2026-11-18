@@ -159,8 +159,11 @@ gal_reason_t gal_classify(int jd_rc, const uint8_t *head, size_t n);
 
 /* ---- the geometry (design §5.3, §5.5) ------------------------------------------------- */
 
-/* The crop's source rect at 1/1 in unrotated pixels, slid fully inside the frame. */
-bool gal_crop_rect(const gal_crop_t *c, uint32_t w, uint32_t h, gal_rect_t *out);
+/* The crop's source rect at 1/1 in the stored (unrotated) pixels, slid fully inside the
+ * w x h frame. The crop's fractions are read on the photo as the editor shows it: `orient`
+ * (EXIF 1..8, anything else reads as 1) and then c->rot quarter-turns clockwise, so both
+ * are undone to find the centre in stored pixels (plan §2.5). */
+bool gal_crop_rect(const gal_crop_t *c, int orient, uint32_t w, uint32_t h, gal_rect_t *out);
 
 /* The largest tjpgd scale 0..3 whose rect still spans >= 466 on both axes, -1 for TOO_SMALL. */
 int gal_scale_for(uint32_t rw, uint32_t rh);

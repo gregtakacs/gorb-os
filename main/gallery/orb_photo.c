@@ -78,7 +78,9 @@ bool orb_sd_mounted(void) { return true; }
 void orb_sd_lock(void) { orb_fx_locked = 1; orb_fx_locks++; }
 void orb_sd_unlock(void) { orb_fx_locked = 0; orb_fx_unlocks++; }
 
-static unsigned long long fx_clock(void) { return orb_fx_clock_us += 1000; }  /* ~1 ms a call: one 16x16 block of a real photo's decode */
+static unsigned long long fx_clock(void) { return orb_fx_clock_us += 1000; }
+static void pb_conv_take(void) {}
+static void pb_conv_give(void) {}  /* ~1 ms a call: one 16x16 block of a real photo's decode */
 
 /* A mirror of orb_sd_name_ok()'s rule, for the fixture build only: the shipped engine
  * calls the OS one, and the suite already pins fmt's copy of the text against orb_sd.c. */
@@ -189,6 +191,21 @@ void *__wrap_jpeg_calloc_align_inner(size_t size, int aligned)
 static unsigned long long fx_clock(void) { return (unsigned long long)esp_timer_get_time(); }
 static void fx_yield(void) { vTaskDelay(1); }
 
+/* One conversion at a time, whoever asks: the worker's pass and the bench door each hold
+ * ~1 MB of PSRAM and an encoder, and two at once is a budget nobody planned (design §7).
+ * The mutex is made on first use, so the door works with or without the worker started. */
+static SemaphoreHandle_t pb_conv_m;
+static StaticSemaphore_t pb_conv_buf;
+static portMUX_TYPE pb_conv_mux = portMUX_INITIALIZER_UNLOCKED;
+static void pb_conv_take(void)
+{
+    taskENTER_CRITICAL(&pb_conv_mux);
+    if (pb_conv_m == NULL) pb_conv_m = xSemaphoreCreateMutexStatic(&pb_conv_buf);
+    taskEXIT_CRITICAL(&pb_conv_mux);
+    xSemaphoreTake(pb_conv_m, portMAX_DELAY);
+}
+static void pb_conv_give(void) { xSemaphoreGive(pb_conv_m); }
+
 #endif
 
 #ifdef ORB_PHOTO_HOST_TEST
@@ -284,6 +301,9 @@ JRESULT jd_decomp(JDEC *jd, UINT (*out)(JDEC *, void *, JRECT *), BYTE scale)
         }
     }
     free(block);
+    /* tjpgd reads ahead in whole buffers, so the last refill of a real file comes back short
+     * or empty at the end of the file: the fixture does the same, to the end of the file. */
+    if (fx_in_func) while (fx_in_func(jd, NULL, 4096) == 4096) {}
     return JDR_OK;
 }
 
@@ -303,9 +323,11 @@ typedef struct {
     unsigned char quality;
 } jpeg_enc_config_t;
 
+static int fx_enc_left;                /* blocks the open frame still wants */
 jpeg_error_t jpeg_enc_open(jpeg_enc_config_t *cfg, jpeg_enc_handle_t *h)
 {
     orb_fx_enc_opens++;
+    fx_enc_left = (cfg->height + 15) / 16;
     if (fx_enc_err_forced == -100) return JPEG_ERR_NO_MEM;
     fx_last_w = cfg->width; fx_last_h = cfg->height; fx_last_q = cfg->quality;
     *h = (void *)cfg;
@@ -316,10 +338,15 @@ jpeg_error_t jpeg_enc_process_with_block(jpeg_enc_handle_t h, const uint8_t *in_
                                          int inbuf_size, uint8_t *out_buf, int outbuf_size,
                                          int *out_size)
 {
-    (void)h; (void)in_buf; (void)inbuf_size;
+    (void)h; (void)in_buf;
     orb_fx_enc_blocks++;
     orb_fx_enc_bs_seen = inbuf_size;
     if (fx_enc_err_forced) return (jpeg_error_t)fx_enc_err_forced;
+    /* esp_new_jpeg's contract (esp_jpeg_enc.h): every block but the frame's last answers its
+     * own size, a positive number; the last answers JPEG_ERR_OK with the image in out_buf;
+     * a block past the frame's height is an error. */
+    if (fx_enc_left <= 0) return JPEG_ERR_FAIL;
+    if (--fx_enc_left > 0) { *out_size = 0; return (jpeg_error_t)inbuf_size; }
     if (orb_fx_enc_size > 0) {
         if ((int)orb_fx_enc_size > outbuf_size) {
             if (orb_fx_overflow_left > 0 && --orb_fx_overflow_left == 0) orb_fx_enc_size = -1;
@@ -466,10 +493,25 @@ int orb_fx_psram_gate(size_t largest_block, size_t need, size_t slack)
  * for the one retry at q60 — the (b) landed already, only the preview is owed — and a second
  * overflow takes fails to 2, the no-(c) state that is never due again until the walk or a
  * request re-opens the row. */
+/* Is (c) owed for a READY row that has none on the card? Yes, unless the ladder already gave
+ * it up (WRITE, fails 2+): a pass that landed (b) but not (c) — an encoder that refused, a
+ * card that filled, a preview deleted by hand — is finished by the next pass, not never. */
+int orb_fx_prev_owed(const gal_row_t *row, int have_c)
+{
+    if (have_c || row->status != GAL_READY) return 0;
+    return !(row->reason == GAL_R_WRITE && row->fails >= 2);
+}
+
 int orb_fx_row_due(const gal_row_t *row, int stale, uint8_t *quality)
 {
     if (row->status == GAL_PENDING) { *quality = 75; return 1; }
-    if (row->status == GAL_READY)   { *quality = 75; return stale; }
+    if (row->status == GAL_READY) {
+        /* READY with WRITE/1 is a shown photo whose (c) overflowed once: its one retry at q60.
+         * WRITE/2 is the recorded no-(c), due again only when its render goes stale. */
+        if (row->reason == GAL_R_WRITE && row->fails == 1) { *quality = 60; return 1; }
+        *quality = 75;
+        return stale;
+    }
     if (row->status == GAL_PARKED)  { *quality = 0; return 0; }
     if (row->reason != GAL_R_READ && row->reason != GAL_R_WRITE) {
         *quality = 0; return 0;                          /* the file's fault, not the card's */
@@ -493,11 +535,13 @@ int orb_fx_convert_verdict(gal_row_t *row, int ok, int overflow, int corrupt, in
         row->status = GAL_READY; row->reason = GAL_R_NONE; row->fails = 0;
         return !was;
     }
-    if (overflow) {                                         /* (b) landed; (c) is the debt */
-        if (row->status != GAL_FAILED || row->reason != GAL_R_WRITE || row->fails == 0) {
-            row->status = GAL_FAILED; row->reason = GAL_R_WRITE; row->fails = 1;
-        } else {
+    if (overflow) {
+        /* (b) landed, so the photo is READY and the dial shows it; only (c) is owed, and the
+         * WRITE reason with its count is the debt (a FAILED row would never be served). */
+        if (row->status == GAL_READY && row->reason == GAL_R_WRITE && row->fails >= 1) {
             row->fails = 2;                                 /* rung two: the (c) is given up */
+        } else {
+            row->status = GAL_READY; row->reason = GAL_R_WRITE; row->fails = 1;
         }
         return 1;
     }
@@ -570,6 +614,11 @@ typedef struct {
     int fw, fh;
     uint8_t *strip, *strip_fit;
     int strip_y0, strip_rows;
+    /* a frame taller than (c) boxes its rows down too: one output row's sums, the source row
+     * fitted to (c)'s width, the output row they feed, and the rows of strip_fit filled */
+    uint32_t *v_acc;
+    uint8_t *v_row;
+    int v_oy, v_n, v_fill;
     jpeg_enc_handle_t enc;
     int enc_err, enc_blocks, enc_bs_want;
     uint8_t *jpg;
@@ -599,7 +648,9 @@ static UINT pb_in(JDEC *jd, BYTE *out, UINT n)
             orb_sd_unlock();
             b->read_us += (int64_t)fx_clock() - t0;
             b->pieces++;
-            if (r <= 0) { b->res->err = GAL_R_READ; return done; }
+            if (r < 0) { b->res->err = GAL_R_READ; return done; }
+            if (r == 0) return done;      /* end of file: tjpgd reads ahead, a short count is
+                                           * its answer; a cut file is JDR_INP from tjpgd */
             b->len = (size_t)r; b->pos = 0; b->total += (size_t)r;
         }
         size_t k = b->len - b->pos;
@@ -610,12 +661,73 @@ static UINT pb_in(JDEC *jd, BYTE *out, UINT n)
     return done;
 }
 
-/* (c)'s strip out of the feed: box it to the width rule's strip if it differs from the
- * frame's, then hand the block to the encoder. G0's arm, with §4.3's two rules applied. */
-static void pb_enc_strip(pb_t *b)
+/* one 16-row block of (c) into the encoder, and what its answer means */
+static void pb_enc_block(pb_t *b, const uint8_t *in)
+{
+    const int bs = b->geom.width * 16 * 3;
+    const int64_t t0 = (int64_t)fx_clock();
+    int out = 0;
+    const jpeg_error_t e = jpeg_enc_process_with_block(b->enc, in, bs, b->jpg, PB_JPG_CAP, &out);
+    b->enc_us += (int64_t)fx_clock() - t0;
+    /* esp_jpeg_enc.h: a block the encoder took answers its size (positive), the frame's last
+     * block answers JPEG_ERR_OK with the finished image, and only a negative is an error. */
+    if ((int)e < 0) {
+        if (e == JPEG_ERR_NO_MEM && !b->enc_err) { b->enc_err = e; b->res->jpg_overflow = 1; }
+        else if (!b->enc_err) b->enc_err = (int)e;
+        if (!b->res->enc_err) b->res->enc_err = (int)e;   /* the door reports it */
+        return;
+    }
+    b->enc_blocks++;
+    if (e == JPEG_ERR_OK && out > 0) {
+        b->jpg_len = out;
+        if (out >= PB_JPG_CAP) b->res->jpg_overflow = 1;
+    }
+}
+
+/* the output row the sums stand for, averaged into strip_fit; a full block goes to the encoder */
+static void pb_v_emit(pb_t *b)
+{
+    if (b->v_n == 0) return;
+    const int n3 = b->geom.width * 3;
+    uint8_t *o = b->strip_fit + (size_t)b->v_fill * n3;
+    for (int i = 0; i < n3; i++) { o[i] = (uint8_t)(b->v_acc[i] / (uint32_t)b->v_n); b->v_acc[i] = 0; }
+    b->v_n = 0;
+    if (++b->v_fill == 16) { pb_enc_block(b, b->strip_fit); b->v_fill = 0; }
+}
+
+/* (c)'s strip out of the feed. A frame inside (c)'s geometry goes as it came (G0's arm), one
+ * only too wide is boxed across, and one too tall as well — §4.3's 1024 cap applies to both
+ * axes, and the encoder was opened for geom.height rows, so it must get exactly that many.
+ * `last` is the frame's end: the tail is padded with its last row, the block's bottom edge. */
+static void pb_enc_strip(pb_t *b, bool last)
 {
     if (b->enc_err || b->res->jpg_overflow) return;   /* a dead encoder stays fed nothing */
-    const int gw = b->geom.width, bs = gw * 16 * 3;
+    if (b->v_acc) {
+        const int gw = b->geom.width, gh = b->geom.height;
+        for (int y = 0; y < b->strip_rows; y++) {
+            const int sy = b->strip_y0 + y;
+            if (sy >= b->fh) break;
+            const int oy = (int)((int64_t)sy * gh / b->fh);
+            if (oy != b->v_oy) { pb_v_emit(b); b->v_oy = oy; }
+            gal_prev_strip_fit(b->strip + (size_t)y * b->fw * 3, b->fw, 1, b->v_row, gw, 1);
+            for (int i = 0; i < gw * 3; i++) b->v_acc[i] += b->v_row[i];
+            b->v_n++;
+        }
+        b->strip_y0 += 16;
+        b->strip_rows = 0;
+        if (last) {
+            pb_v_emit(b);
+            if (b->v_fill > 0) {
+                for (int y = b->v_fill; y < 16; y++)
+                    memcpy(b->strip_fit + (size_t)y * gw * 3,
+                           b->strip_fit + (size_t)(b->v_fill - 1) * gw * 3, (size_t)gw * 3);
+                pb_enc_block(b, b->strip_fit);
+                b->v_fill = 0;
+            }
+        }
+        return;
+    }
+    const int gw = b->geom.width;
     /* pad any tail rows with the last row fed: the block's bottom edge, not its junk */
     if (b->strip_rows < 16 && b->strip_rows > 0) {
         for (int y = 16 - 1; y >= b->strip_rows; y--)
@@ -627,18 +739,7 @@ static void pb_enc_strip(pb_t *b)
         gal_prev_strip_fit(b->strip, b->fw, 16, b->strip_fit, gw, 16);
         in = b->strip_fit;
     }
-    const int64_t t0 = (int64_t)fx_clock();
-    int out = 0;
-    const jpeg_error_t e = jpeg_enc_process_with_block(b->enc, in, bs, b->jpg, PB_JPG_CAP, &out);
-    b->enc_us += (int64_t)fx_clock() - t0;
-    if (e != JPEG_ERR_OK) {
-        if (e == JPEG_ERR_NO_MEM && !b->enc_err) { b->enc_err = e; b->res->jpg_overflow = 1; }
-        else if (!b->enc_err) b->enc_err = (int)e;
-    } else if (out > 0) {
-        b->enc_blocks++;
-        b->jpg_len = out;
-        if (out >= PB_JPG_CAP) b->res->jpg_overflow = 1;
-    }
+    pb_enc_block(b, in);
     b->strip_y0 += 16;
     b->strip_rows = 0;
 }
@@ -652,7 +753,7 @@ static UINT pb_out(JDEC *jd, void *bitmap, JRECT *rect)
                      rect->bottom) == 0)
         b->res->err = GAL_R_UNSUPPORTED_JPEG;
     if (b->enc) {                                     /* (c): the whole frame, not the crop */
-        if (rect->top >= b->strip_y0 + 16) pb_enc_strip(b);
+        if (rect->top >= b->strip_y0 + 16) pb_enc_strip(b, false);
         const uint8_t *q = (const uint8_t *)bitmap;
         const int rw = rect->right - rect->left + 1;
         for (int y = rect->top; y <= rect->bottom && y < b->strip_y0 + 16; y++) {
@@ -742,7 +843,17 @@ static int pb_echo(pb_t *b, const void *p, size_t n)
     return 1;
 }
 
+static int pb_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_photo_res_t *res);
+
 int orb_photo_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_photo_res_t *res)
+{
+    pb_conv_take();
+    const int err = pb_convert(src, crop, res);
+    pb_conv_give();
+    return err;
+}
+
+static int pb_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_photo_res_t *res)
 {
     memset(res, 0, sizeof *res);
     res->prev.why = "not tried";
@@ -843,7 +954,7 @@ int orb_photo_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
     res->orient = exif;
 
     /* 3. the crop, at 1/1 in source pixels, and the largest scale that still spans it */
-    if (!gal_crop_rect(&c0, W, H, &r)) { res->err = GAL_R_TOO_SMALL; res->msg = "crop"; goto done; }
+    if (!gal_crop_rect(&c0, pb_fold(exif, src->mirror, 0), W, H, &r)) { res->err = GAL_R_TOO_SMALL; res->msg = "crop"; goto done; }
     scale = src->scale >= 0 && src->scale <= 3 ? src->scale
                                                : gal_scale_for((uint32_t)r.w, (uint32_t)r.h);
     if (scale < 0) { res->err = GAL_R_TOO_SMALL; res->msg = "too small at 1/1"; goto done; }
@@ -880,9 +991,17 @@ int orb_photo_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
                 if (jpeg_enc_get_block_size(b.enc) != b.geom.width * 16 * 3)
                     res->enc_err = -100 - jpeg_enc_get_block_size(b.enc) / 1000;
                 b.strip = PB_ALLOC_16((size_t)b.fw * 16 * 3);
-                b.strip_fit = b.geom.width != b.fw ? PB_ALLOC_16((size_t)b.geom.width * 16 * 3) : NULL;
+                const bool tall = b.geom.height != b.fh;     /* rows boxed down as well */
+                const bool fit = tall || b.geom.width != b.fw;
+                b.strip_fit = fit ? PB_ALLOC_16((size_t)b.geom.width * 16 * 3) : NULL;
+                if (tall) {
+                    b.v_acc = PB_HEAP(1, (size_t)b.geom.width * 3 * sizeof *b.v_acc);
+                    b.v_row = PB_HEAP(1, (size_t)b.geom.width * 3);
+                    if (b.v_acc) memset(b.v_acc, 0, (size_t)b.geom.width * 3 * sizeof *b.v_acc);
+                }
                 b.jpg = PB_HEAP(1, PB_JPG_CAP);
-                if (!b.strip || !b.jpg || (b.geom.width != b.fw && !b.strip_fit)) {
+                if (!b.strip || !b.jpg || (fit && !b.strip_fit) ||
+                    (tall && (!b.v_acc || !b.v_row))) {
                     jpeg_enc_close(b.enc);
                     b.enc = NULL;
                     res->enc_err = -99;               /* the buffers would not be got */
@@ -917,7 +1036,7 @@ int orb_photo_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
 #endif
     if (res->err == 0 && src->sink && src->send == 1)
         pb_echo(&b, b.plane, (size_t)ORB_GAL_SIDE * ORB_GAL_SIDE * 2);   /* before the cut */
-    if (b.enc) pb_enc_strip(&b);
+    if (b.enc) pb_enc_strip(&b, true);
     res->enc_ms = (int)(b.enc_us / 1000);
     if (res->err == 0 && b.jpg_len > 0 && !res->jpg_overflow && src->sink && src->send == 2)
         pb_echo(&b, b.jpg, (size_t)b.jpg_len);
@@ -986,6 +1105,7 @@ done:
     PB_HEAP_FREE(b.buf); PB_HEAP_FREE(b.plane); PB_HEAP_FREE(b.acc);
     PB_HEAP_FREE(work); PB_HEAP_FREE(th);
     PB_HEAP_FREE(b.strip); PB_HEAP_FREE(b.strip_fit); PB_HEAP_FREE(b.jpg);
+    PB_HEAP_FREE(b.v_acc); PB_HEAP_FREE(b.v_row);
     return res->err;
 }
 
@@ -1148,7 +1268,7 @@ static esp_timer_handle_t gal_timer;
  * at a time through the API and are consumed one at a time by the pass, so a
  * table of pending names is enough and the item records which slot it means. */
 #define GAL_PENDING_MAX 16
-static char     gal_pending_name[GAL_PENDING_MAX][ORB_SD_NAME_MAX + 1];
+EXT_RAM_BSS_ATTR static char gal_pending_name[GAL_PENDING_MAX][ORB_SD_NAME_MAX + 1];  /* 896 B: PSRAM (ruling 13) */
 static uint8_t  gal_pending_state[GAL_PENDING_MAX];        /* 0 free, 1 queued */
 
 
@@ -1292,7 +1412,10 @@ static bool gal_ensure_dirs(void)
     orb_photo_ensure_dirs();                      /* the cache's, step 3's */
     bool ok = true;
     if (card_hold()) {
-        if (opendir(GAL_PHOTOS) == NULL && errno == ENOENT) {
+        DIR *d = opendir(GAL_PHOTOS);               /* a probe: closed, never kept */
+        if (d != NULL) {
+            closedir(d);
+        } else if (errno == ENOENT) {
             ok = mkdir(GAL_PHOTOS, 0777) == 0 || errno == EEXIST;
             if (!ok) ESP_LOGW(TAG, "Photos/ could not be made: %d", errno);
         }
@@ -1337,7 +1460,9 @@ static bool gal_index_load(void)
     uint8_t *raw = gal_read_file(GAL_LEAF_INDEX,
                                  32u + (size_t)ORB_GAL_MAX_FILES * ORB_GAL_REC_BYTES, &n);
     if (raw == NULL) return gal_ix.rows != NULL;
-    if (!gal_index_unpack(raw, n, &gal_ix, ORB_GAL_MAX_FILES)) {
+    ix_lock();                                   /* the API reads rows from the httpd task */
+    const bool unpacked = gal_index_unpack(raw, n, &gal_ix, ORB_GAL_MAX_FILES);
+    if (!unpacked) {
         if (gal_refuse_logged_gen != gal_served_gen) {
             gal_refuse_logged_gen = gal_served_gen;
             ESP_LOGW(TAG, "index.bin refused (%u rows in %u bytes): rebuilding from the walk",
@@ -1346,6 +1471,7 @@ static bool gal_index_load(void)
         gal_ix.count = 0;
         gal_ix.generation++;                     /* the seed moves: old links are stale */
     }
+    ix_unlock();
     heap_caps_free(raw);
     return true;
 }
@@ -1419,18 +1545,19 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
  * KB at most, and that rename is the only thing that makes a pass durable (§4.4). */
 static bool gal_index_save(void)
 {
-    const size_t need = gal_index_size(&gal_ix);
     char path[192];
-    uint8_t *raw = heap_caps_malloc(need ? need : 1, GAL_SCRATCH_FLAGS);
-    if (raw == NULL || gal_cache_file(path, sizeof path, GAL_LEAF_INDEX) == NULL) {
-        heap_caps_free(raw);
-        return false;
-    }
+    if (gal_cache_file(path, sizeof path, GAL_LEAF_INDEX) == NULL) return false;
     int64_t us = 0;
     /* the module's one writer, and its rule kept: a temp file, one rename into place, the
-     * card lock per 32 KB piece.  A half-written index.bin is not a thing that can exist. */
-    const bool ok = gal_index_pack(&gal_ix, raw, need) == need
-                    && pb_write(path, NULL, raw, need, &us);
+     * card lock per 32 KB piece.  A half-written index.bin is not a thing that can exist.
+     * The size and the pack are one hold of the index lock, because request() can add a
+     * row from the httpd task between them. */
+    ix_lock();
+    const size_t need = gal_index_size(&gal_ix);
+    uint8_t *raw = need ? heap_caps_malloc(need, GAL_SCRATCH_FLAGS) : NULL;
+    const bool packed = raw != NULL && gal_index_pack(&gal_ix, raw, need) == need;
+    ix_unlock();
+    const bool ok = packed && pb_write(path, NULL, raw, need, &us);
     heap_caps_free(raw);
     if (ok) orb_sd_note_write();                       /* the pass mutated the card (§4.1) */
     else ESP_LOGE(TAG, "index.bin could not be written");
@@ -1525,7 +1652,17 @@ static bool gal_convert_row(gal_row_t *row, const uint8_t *quality)
     src.path = path;
     src.size = row->size;
     memcpy(src.key, row->key, sizeof src.key);
-    src.want_prev = true;                       /* a pass converts a render it owes, whole */
+    /* (c) is the whole frame, whatever the crop: made once, when it is not there (design
+     * §5.5), so a crop's re-render costs the (b) alone and never rewrites the preview the
+     * page is cropping on. */
+    char jpg[192];
+    struct stat jst;
+    bool have_c = false;
+    if (orb_photo_cache_path(row->key, ".jpg", jpg, sizeof jpg) && card_hold()) {
+        have_c = stat(jpg, &jst) == 0 && S_ISREG(jst.st_mode) && jst.st_size > 0;
+        card_release();
+    }
+    src.want_prev = !have_c;
     src.quality = *quality;
     src.tile = 1;                               /* §9's rule 15: the display tile leads */
     src.write_cache = 1;
@@ -1558,9 +1695,14 @@ static bool gal_row_due(gal_row_t *row, uint8_t *quality)
         uint8_t hdr[ORB_GAL_HDR_BYTES];
         if (!card_hold()) return false;
         const bool vouched = gal_disc_hdr_load(row->key, hdr);
+        char jpg[192];
+        struct stat jst;
+        const bool have_c = orb_photo_cache_path(row->key, ".jpg", jpg, sizeof jpg) &&
+                            stat(jpg, &jst) == 0 && S_ISREG(jst.st_mode) && jst.st_size > 0;
         card_release();
         uint32_t sz = 0;
-        stale = !vouched || orb_fx_serve_row(row, hdr, &sz) != 0 || gal_disc_stale_hdr(row, hdr);
+        stale = !vouched || orb_fx_serve_row(row, hdr, &sz) != 0 || gal_disc_stale_hdr(row, hdr) ||
+                orb_fx_prev_owed(row, have_c);
     }
     return orb_fx_row_due(row, stale, quality) != 0;
 }

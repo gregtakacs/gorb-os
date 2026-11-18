@@ -171,12 +171,15 @@ int gal_exif_orient(const uint8_t *p, size_t n)
             #define U16(o) (le ? (uint32_t)t[o] | (uint32_t)t[(o) + 1] << 8 : (uint32_t)t[o] << 8 | t[(o) + 1])
             #define U32(o) (le ? U16(o) | U16((o) + 2) << 16 : U16(o) << 16 | U16((o) + 2))
             if (U16(2) != 0x2A) return 1;                    /* the TIFF magic: not readable */
+            /* Subtractions only: on the orb size_t is 32 bits, so `ifd + 2` wraps for an
+             * offset near 4 GB and would pass a `> tn` test. */
             const size_t ifd = U32(4);
-            if (ifd + 2 > tn) return 1;
+            if (ifd > tn || tn - ifd < 2) return 1;
             const uint32_t cnt = U16(ifd);
             for (uint32_t e = 0; e < cnt; e++) {
+                const size_t room = tn - ifd - 2;
+                if ((size_t)e > room / 12 || room - (size_t)e * 12 < 12) break;   /* past the piece */
                 const size_t o = ifd + 2 + (size_t)e * 12;
-                if (o + 12 > tn) break;                      /* the row runs past the piece */
                 if (U16(o) == 0x0112) {
                     const int v = (int)U16(o + 8);
                     return v >= 1 && v <= 8 ? v : 1;
@@ -220,35 +223,54 @@ gal_reason_t gal_classify(int jd_rc, const uint8_t *head, size_t n)
 
 /* ---- the geometry (design §5.3, §5.5) ------------------------------------------------- */
 
-/* Design §5.3's crop: the square is the short side over the zoom, in the space the crop's
- * fractions are read against, centred at (cx, cy) and SLID fully inside that frame — the square
- * never shrinks, so the zoom the page shows never lies. The answer is in source pixels, so an
- * odd composed quarter-turn (EXIF 6/8 folded into rot by the caller) swaps the axes. */
-bool gal_crop_rect(const gal_crop_t *c, uint32_t w, uint32_t h, gal_rect_t *out)
+static const uint8_t GAL_E[8][3] = {   /* EXIF 1..8, the display from the stored pixels */
+    { 0, 0, 0 }, { 0, 1, 0 }, { 0, 1, 1 }, { 0, 0, 1 },
+    { 1, 1, 1 }, { 1, 1, 0 }, { 1, 0, 0 }, { 1, 0, 1 },
+};
+static const uint8_t GAL_R[4][3] = {   /* rot 0..3, quarter-turns clockwise */
+    { 0, 0, 0 }, { 1, 1, 0 }, { 0, 1, 1 }, { 1, 0, 1 },
+};
+
+/* One symmetry undone on a point in fractions of its frame: the flips first (they were
+ * applied last), then the transpose. */
+static void gal_sym_undo(const uint8_t *t, float *x, float *y)
+{
+    const float vx = t[1] ? 1.0f - *x : *x, vy = t[2] ? 1.0f - *y : *y;
+    *x = t[0] ? vy : vx;
+    *y = t[0] ? vx : vy;
+}
+
+/* Design §5.3's crop: the square is the short side over the zoom, centred at (cx, cy) and SLID
+ * fully inside the frame, so the square never shrinks and the zoom the page shows never lies.
+ * Plan §2.5: (cx, cy) sit on the photo as the editor shows it, the EXIF-rotated original turned
+ * by rot. A square stays a square under all eight symmetries, so only the centre needs undoing:
+ * the editor's turn, then the EXIF map, back to fractions of the stored frame. */
+bool gal_crop_rect(const gal_crop_t *c, int orient, uint32_t w, uint32_t h, gal_rect_t *out)
 {
     if (!c || !out || w == 0 || h == 0) return false;
-    const bool odd = (c->rot & 1) != 0;
-    const uint32_t fw = odd ? h : w, fh = odd ? w : h;      /* the frame the fractions read on */
+    if (orient < 1 || orient > 8) orient = 1;
     float zoom = c->zoom;
     if (!(zoom >= 1.0f)) zoom = 1.0f;                       /* NaN and a hand-edited 0 both */
     if (zoom > 16.0f) zoom = 16.0f;                         /* refuse to derive geometry from 0 */
-    const uint32_t shortside = fw < fh ? fw : fh;
+    const uint32_t shortside = w < h ? w : h;
     uint32_t side = (uint32_t)((float)shortside / zoom + 0.5f);
     if (side < 1) side = 1;
     if (side > shortside) side = shortside;
     float cx = c->cx, cy = c->cy;
     if (!(cx >= 0.0f) || cx > 1.0f) cx = 0.5f;              /* clamped, NaN to the centre */
     if (!(cy >= 0.0f) || cy > 1.0f) cy = 0.5f;
-    int64_t x = (int64_t)(cx * (float)fw + 0.5f) - (int64_t)(side / 2);
-    int64_t y = (int64_t)(cy * (float)fh + 0.5f) - (int64_t)(side / 2);
+    gal_sym_undo(GAL_R[((c->rot % 4) + 4) % 4], &cx, &cy);
+    gal_sym_undo(GAL_E[orient - 1], &cx, &cy);
+    int64_t x = (int64_t)(cx * (float)w + 0.5f) - (int64_t)(side / 2);
+    int64_t y = (int64_t)(cy * (float)h + 0.5f) - (int64_t)(side / 2);
     if (x < 0) x = 0;
-    if (x + (int64_t)side > (int64_t)fw) x = (int64_t)fw - (int64_t)side;
+    if (x + (int64_t)side > (int64_t)w) x = (int64_t)w - (int64_t)side;
     if (y < 0) y = 0;
-    if (y + (int64_t)side > (int64_t)fh) y = (int64_t)fh - (int64_t)side;
+    if (y + (int64_t)side > (int64_t)h) y = (int64_t)h - (int64_t)side;
     out->w = (int32_t)side;
     out->h = (int32_t)side;
-    out->x = (int32_t)(odd ? y : x);
-    out->y = (int32_t)(odd ? x : y);
+    out->x = (int32_t)x;
+    out->y = (int32_t)y;
     return true;
 }
 
@@ -509,11 +531,15 @@ bool gal_crop_json_find(const char *buf, size_t len, const char *name, gal_crop_
                 continue;
             }
             if (m != ORB_JSON_NUM) continue;
-            if (!strcmp(t.key, "size")) { size = (uint32_t)(t.num >= 0 ? t.num : 0); have_size = 1; }
+            /* clamped before the casts: a double out of range is undefined in C */
+            if (!strcmp(t.key, "size")) {
+                size = t.num >= 0 && t.num < 4294967296.0 ? (uint32_t)t.num : 0;
+                have_size = 1;
+            }
             else if (!strcmp(t.key, "cx")) { cx = (float)t.num; have_cx = 1; }
             else if (!strcmp(t.key, "cy")) { cy = (float)t.num; have_cy = 1; }
             else if (!strcmp(t.key, "zoom")) zoom = (float)t.num;
-            else if (!strcmp(t.key, "rot")) rot = (int)t.num;
+            else if (!strcmp(t.key, "rot")) rot = t.num > -1e6 && t.num < 1e6 ? (int)t.num : 0;
         }
         if (!have_size || !have_cx || !have_cy) return false;
         if (want_size && size != want_size) return false;  /* a different file: back to auto */
@@ -667,14 +693,6 @@ bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
  * four quarter-turns the same form, and the answer the composed one gives. Rows and columns are
  * plane indices inside the m x m square. False when the pair is not a pair: the caller's
  * orientation came from gal_exif_orient and is 1..8 by construction. */
-static const uint8_t GAL_E[8][3] = {   /* EXIF 1..8, the display from the stored pixels */
-    { 0, 0, 0 }, { 0, 1, 0 }, { 0, 1, 1 }, { 0, 0, 1 },
-    { 1, 1, 1 }, { 1, 1, 0 }, { 1, 0, 0 }, { 1, 0, 1 },
-};
-static const uint8_t GAL_R[4][3] = {   /* rot 0..3, quarter-turns clockwise */
-    { 0, 0, 0 }, { 1, 1, 0 }, { 0, 1, 1 }, { 1, 0, 1 },
-};
-
 static void gal_sym(const uint8_t *t, int m, int px, int py, int *ox, int *oy)
 {
     const int vx = t[0] ? py : px, vy = t[0] ? px : py;

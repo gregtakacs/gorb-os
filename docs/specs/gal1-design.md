@@ -269,8 +269,10 @@ In the plan's order (§2.2 1-5), the engine as moved:
    `jd_prepare` reads through the stream itself, and its `JDR_*` code finishes the
    classification, so a truncated header says `TRUNC`, a wrong standard says the reason.
 3. Crop: the saved crop if `crops.json` has one whose `size` matches, else the auto centre
-   square (§2.2 "The auto crop"). `gal_crop_rect()` answers the crop's source rect at 1/1 in
-   **EXIF-rotated** space, clamped inside the frame; `gal_scale_for()` picks the largest tjpgd
+   square (§2.2 "The auto crop"). `gal_crop_rect()` reads the crop's centre on the photo as
+   the editor shows it (EXIF orientation, then `rot`), undoes both back to stored pixels, and
+   answers the square's source rect at 1/1 in **stored** pixels, clamped inside the frame (a
+   square stays a square under all eight symmetries; the band's map does the turning); `gal_scale_for()` picks the largest tjpgd
    scale (most decimation) whose rect still spans ≥ 466 on both axes, so an auto crop of a
    4000×3000 photo decodes at 1/4 exactly as the plan says, and a 3× crop decodes at 1/1
    (§2.5: ~20 s per save, accepted).
@@ -285,11 +287,14 @@ In the plan's order (§2.2 1-5), the engine as moved:
    behind the header. The thumbnail is boxed off the plane **before** the cut.
 5. (c), only if `<key>.jpg` is absent: the 16-row RGB888 strip feed as in the bench, with the
    two §4-item-6 rules the bench proved but did not enforce — `gal_preview_geom()` fits the
-   frame to ≤ 1024 on the long side and rounds the width **down to a multiple of 16** (a strip
-   whose rows are box-averaged from the decode's rows when the frame is wider than the target;
-   pure, host-pinned), quality 75, 4:2:0, a 256 KB output buffer (the measured size at this
-   width and quality 80 is 93-176 KB; an overflow marks the row so the next pass re-converts
-   that one file once at quality 60, and only a second overflow skips (c) and logs; the crop
+   frame to ≤ 1024 on the long side and rounds the width **down to a multiple of 16** (columns box-averaged when the frame is wider than the target, and rows too when it is
+   taller, so the encoder gets exactly the `ceil(height/16)` blocks it was opened for; pure,
+   host-pinned). esp_new_jpeg answers each accepted block with its size (positive) and
+   `JPEG_ERR_OK` only for the frame's last; only a negative answer is an error, quality 75, 4:2:0, a 256 KB output buffer (the measured size at this
+   width and quality 80 is 93-176 KB; an overflow leaves the row `READY` (its (b) landed and
+   the dial shows it) with reason `WRITE`, fails 1, so the next pass re-converts that one file
+   once at quality 60; a second overflow takes fails to 2, the recorded no-(c). A `READY` row
+   whose `<key>.jpg` is missing for any other reason is due again (`orb_fx_prev_owed`); the crop
    page then falls back to the
    slow (a) fetch rather than the worker growing buffers). tjpgd's pool stays 4 KB, PSRAM
    (`ws=int` survives only as the door's comparison knob).

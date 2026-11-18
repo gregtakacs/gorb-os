@@ -242,6 +242,8 @@ int main(void)
             const int rot = atoi(strsep(&p, " \n"));
             const uint32_t w = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
             const uint32_t h = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            const char *otok = p ? strsep(&p, " \n") : NULL;
+            const int orient = otok && *otok ? atoi(otok) : 1;     /* optional: EXIF 1..8 */
             gal_crop_t c;
             memset(&c, 0, sizeof c);
             c.cx = frombits(cb);
@@ -250,7 +252,7 @@ int main(void)
             c.rot = rot;
             gal_rect_t r;
             memset(&r, 0, sizeof r);
-            const bool ok = gal_crop_rect(&c, w, h, &r);
+            const bool ok = gal_crop_rect(&c, orient, w, h, &r);
             printf("crop %d %d %d %d %d\n", ok, ok ? r.x : -1, ok ? r.y : -1,
                    ok ? r.w : -1, ok ? r.h : -1);
         } else if (!strcmp(cmd, "scale")) {
@@ -476,9 +478,9 @@ int main(void)
             ix.cap = 8;
             ix.rows = rows;
             ix.count = 1;
-            if (!gal_crop_rect(NULL, 100, 100, &r)) m |= 1u;
-            if (!gal_crop_rect(&c, 0, 100, &r)) m |= 2u;
-            if (!gal_crop_rect(&c, 100, 100, NULL)) m |= 4u;
+            if (!gal_crop_rect(NULL, 1, 100, 100, &r)) m |= 1u;
+            if (!gal_crop_rect(&c, 1, 0, 100, &r)) m |= 2u;
+            if (!gal_crop_rect(&c, 1, 100, 100, NULL)) m |= 4u;
             if (!gal_preview_geom(0, 0, &gp)) m |= 8u;
             if (!gal_preview_geom(100, 100, NULL)) m |= 16u;
             if (gal_index_size(NULL) == 0) m |= 32u;
@@ -616,23 +618,39 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
-def crop_ref(cx, cy, zoom, rot, w, h):
-    """Design §5.3: the square slid inside the frame its fractions are read against."""
+GAL_E = {1: (0, 0, 0), 2: (0, 1, 0), 3: (0, 1, 1), 4: (0, 0, 1),
+         5: (1, 1, 1), 6: (1, 1, 0), 7: (1, 0, 0), 8: (1, 0, 1)}
+GAL_R = [(0, 0, 0), (1, 1, 0), (0, 1, 1), (1, 0, 1)]
+
+
+def sym_undo(t, x, y):
+    """One symmetry undone on a point in fractions: the flips, then the transpose."""
+    vx = f32(1.0 - x) if t[1] else x
+    vy = f32(1.0 - y) if t[2] else y
+    return (vy, vx) if t[0] else (vx, vy)
+
+
+def crop_ref(cx, cy, zoom, rot, w, h, orient=1):
+    """Design §5.3 + plan §2.5: the square slid inside the stored frame, its centre read on the
+    photo as the editor shows it (EXIF, then rot) and undone back to stored pixels."""
     if w == 0 or h == 0:
         return None
-    odd = (rot % 4) & 1
-    fw, fh = (h, w) if odd else (w, h)
+    if not 1 <= orient <= 8:
+        orient = 1
     z = zoom if zoom == zoom else 1.0                     # NaN reads as the auto zoom
     z = max(1.0, min(16.0, z))
-    short = min(fw, fh)
+    short = min(w, h)
     side = max(1, min(short, int(f32(f32(short / z) + 0.5))))     # the C's float steps
     if not (0.0 <= cx <= 1.0):
         cx = 0.5
     if not (0.0 <= cy <= 1.0):
         cy = 0.5
-    x = max(0, min(fw - side, int(f32(f32(cx * fw) + 0.5)) - side // 2))
-    y = max(0, min(fh - side, int(f32(f32(cy * fh) + 0.5)) - side // 2))
-    return (y, x, side, side) if odd else (x, y, side, side)
+    cx, cy = f32(cx), f32(cy)
+    cx, cy = sym_undo(GAL_R[rot % 4], cx, cy)
+    cx, cy = sym_undo(GAL_E[orient], cx, cy)
+    x = max(0, min(w - side, int(f32(f32(cx * w) + 0.5)) - side // 2))
+    y = max(0, min(h - side, int(f32(f32(cy * h) + 0.5)) - side // 2))
+    return (x, y, side, side)
 
 
 def scale_ref(rw, rh):
@@ -1010,9 +1028,10 @@ def ck_classify(d):
 
 def ck_crop(d):
     """Design §5.3: short side over zoom, centred, slid inside, answered in source pixels."""
-    def ask(cx, cy, zoom, rot, w, h):
-        f = d.ask("crop %d %d %d %d %d %d"
-                  % (rbits(cx), rbits(cy), rbits(zoom), rot, w, h)).split(" ")
+    def ask(cx, cy, zoom, rot, w, h, orient=None):
+        tail = "" if orient is None else " %d" % orient
+        f = d.ask("crop %d %d %d %d %d %d%s"
+                  % (rbits(cx), rbits(cy), rbits(zoom), rot, w, h, tail)).split(" ")
         return None if f[1] == "0" else (int(f[2]), int(f[3]), int(f[4]), int(f[5]))
 
     cases = [
@@ -1038,6 +1057,27 @@ def ck_crop(d):
         got, want = ask(cx, cy, zoom, rot, w, h), crop_ref(cx, cy, zoom, rot, w, h)
         check(got == want, "crop(%.3f,%.3f,%.2f,rot %d) of %dx%d -> %s, want %s"
                            % (cx, cy, zoom, rot, w, h, got, want))
+    # Plan §2.5: the fractions sit on the photo as the editor shows it. Every orientation and
+    # every turn, off-centre, against the model; then three worked by hand.
+    for orient in range(0, 10):
+        for rot in range(4):
+            for cx, cy, zoom, w, h in ((0.2, 0.1, 2.0, 4000, 3000), (0.9, 0.7, 3.0, 3000, 4000),
+                                       (0.0, 1.0, 1.5, 1234, 5678), (0.5, 0.5, 1.0, 640, 480)):
+                got, want = ask(cx, cy, zoom, rot, w, h, orient), \
+                    crop_ref(cx, cy, zoom, rot, w, h, orient)
+                check(got == want, "crop(%.2f,%.2f,%.1f,rot %d, EXIF %d) of %dx%d -> %s, want %s"
+                      % (cx, cy, zoom, rot, orient, w, h, got, want))
+    # EXIF 6 stores the photo turned: the shown top edge is the stored left edge, and the shown
+    # horizontal centre is the stored vertical centre.
+    check(ask(0.5, 0.0, 2.0, 0, 4000, 3000, 6) == (0, 750, 1500, 1500),
+          "EXIF 6: a crop at the shown top sits at the stored left: %s"
+          % (ask(0.5, 0.0, 2.0, 0, 4000, 3000, 6),))
+    check(ask(0.5, 0.0, 2.0, 1, 4000, 3000) == (0, 750, 1500, 1500),
+          "the editor's quarter-turn reads the same way as EXIF 6")
+    check(ask(0.0, 0.0, 2.0, 2, 4000, 3000) == (2500, 1500, 1500, 1500),
+          "half a turn: the shown top-left corner is the stored bottom-right")
+    check(ask(0.0, 0.0, 2.0, 0, 4000, 3000, 3) == (2500, 1500, 1500, 1500),
+          "and EXIF 3 is the same half turn")
     a = ask(0.5, 0.5, 1.0, 0, 4000, 3000)
     check(a == (500, 0, 3000, 3000), "plan §2.2's auto crop of a 4000x3000: %s" % (a,))
     check(d.ask("scale %d %d" % a[2:]) == "scale 2", "and that is the 1/4 decode step 3 names")
@@ -1948,11 +1988,27 @@ def ck_worker_policy(d, ed):
               "due: a card-read failure is retried at q75 whatever the count says (§8)")
     check(due(FAI, RWRITE, 0) == ("1", 75),
           "due: a write that was refused before (b) landed is retried full quality (contract 2)")
-    check(due(FAI, RWRITE, 1) == ("1", 60),
+    check(due(RDY, RWRITE, 1) == ("1", 60),
           "due: the (c) overflow at q75 asks for its one retry at q60 (the amendment's ladder)")
-    check(due(FAI, RWRITE, 2) == ("0", 0),
+    check(due(RDY, RWRITE, 2) == ("0", 75),
           "due: a second overflow is the recorded no-(c): never retried again (contract 2)")
-    check(due(FAI, RWRITE, 9) == ("0", 0), "due: and no rung above two climbs back on")
+    check(due(RDY, RWRITE, 2, 1) == ("1", 75),
+          "due: but a no-(c) photo whose crop changed is still re-rendered")
+    check(due(RDY, RWRITE, 9) == ("0", 75), "due: and no rung above two climbs back on")
+    check(due(FAI, RWRITE, 2) == ("0", 0), "due: an old FAILED/WRITE/2 row stays given up")
+    check(due(FAI, RWRITE, 1) == ("1", 60),
+          "due: and an old index's FAILED/WRITE/1 overflow row still gets its q60 retry")
+
+    def owed(st, rs, fl, have_c):
+        return ask("fxowed %d %d %d %d" % (st, rs, fl, have_c))[1] == "1"
+
+    check(owed(RDY, RNONE, 0, 0), "owed: a READY photo with no (c) on the card gets one next pass")
+    check(not owed(RDY, RNONE, 0, 1), "owed: and one that has its (c) owes nothing")
+    check(owed(RDY, RWRITE, 1, 0), "owed: an overflow's first rung still owes it")
+    check(not owed(RDY, RWRITE, 2, 0) and not owed(RDY, RWRITE, 7, 0),
+          "owed: the given-up no-(c) never comes due for a missing preview")
+    check(not owed(PEN, RNONE, 0, 0) and not owed(FAI, RREAD, 1, 0),
+          "owed: only a READY row is judged here; the rest are due by their own rules")
 
     def verdict(st, rs, fl, ok=0, ov=0, cc=0, why=0):
         f = ask("fxverdict %d %d %d %d %d %d %d" % (st, rs, fl, ok, ov, cc, why))
@@ -1968,12 +2024,13 @@ def ck_worker_policy(d, ed):
     check((v["status"], v["reason"], v["fails"]) == (RDY, RNONE, 0) and v["moved"] == "1",
           "verdict: the q60 retry landing clears the ladder, not just the status")
     v = verdict(PEN, RNONE, 0, ov=1)
-    check((v["status"], v["reason"], v["fails"]) == (FAI, RWRITE, 1) and v["due"] == "1"
+    check((v["status"], v["reason"], v["fails"]) == (RDY, RWRITE, 1) and v["due"] == "1"
           and v["q"] == 60,
-          "verdict: a (c) overflow at q75 marks the row and hands it its one retry at q60 (§5)")
-    v = verdict(FAI, RWRITE, 1, ov=1)
-    check(v["fails"] == 2 and v["due"] == "0",
-          "verdict: the second overflow is the final no-(c): fails 2, never due (§5, amendment)")
+          "verdict: a (c) overflow at q75 leaves the photo READY (its (b) landed) and hands it "
+          "its one retry at q60 (§5)")
+    v = verdict(RDY, RWRITE, 1, ov=1)
+    check(v["status"] == RDY and v["fails"] == 2 and v["due"] == "0",
+          "verdict: the second overflow is the final no-(c): still READY, fails 2, never due")
     v = verdict(PEN, RNONE, 0, cc=1, why=RJPEG)
     check((v["status"], v["reason"], v["fails"]) == (FAI, RJPEG, 1),
           "verdict: a file that is not a JPEG is its own reason, at once (ruling 16)")
@@ -2202,6 +2259,7 @@ int main(void)
     extern int orb_fx_gate(int mounted, int usb_owned, int share_held, uint32_t idle_ms);
     extern int orb_fx_psram_gate(size_t largest, size_t need, size_t slack);
     extern int orb_fx_row_due(const gal_row_t *row, int stale, uint8_t *quality);
+    extern int orb_fx_prev_owed(const gal_row_t *row, int have_c);
     extern int orb_fx_convert_verdict(gal_row_t *row, int ok, int overflow, int corrupt,
                       int why);
     extern uint32_t orb_fx_gen_next(uint32_t before, int moved);
@@ -2372,6 +2430,14 @@ int main(void)
             unsigned long long b = strtoull(strsep(&p, " \n"), NULL, 10);
             unsigned long long c = strtoull(strsep(&p, " \n"), NULL, 10);
             printf("fxpsram %d\n", orb_fx_psram_gate((size_t)a, (size_t)b, (size_t)c));
+        } else if (!strcmp(cmd, "fxowed")) {                         /* st rs fl have_c */
+            gal_row_t r;
+            memset(&r, 0, sizeof r);
+            r.status = (uint8_t)atoi(strsep(&p, " \n"));
+            r.reason = (uint8_t)atoi(strsep(&p, " \n"));
+            r.fails = (uint8_t)atoi(strsep(&p, " \n"));
+            const int have_c = atoi(strsep(&p, " \n"));
+            printf("fxowed %d\n", orb_fx_prev_owed(&r, have_c));
         } else if (!strcmp(cmd, "fxdue")) {                          /* st rs fl stale */
             gal_row_t r;
             memset(&r, 0, sizeof r);
@@ -2499,8 +2565,13 @@ def ck_engine(d, ed, tmp):
           "the encoder opened at 800x600, at quality 75 (the amendment)")
     check(f["bs"] == str(800 * 16 * 3), "the block the engine fed is the encoder's own width x 16 x 3")
     check(f["viol"] == "0" and f["lockin"] == "0", "no yield skipped a block, no decode held the card")
-    check(f["locks"] == f["unlocks"] and f["pieces"] == "1",
-          "the reads hold once, the writer holds per piece: always balanced, never nested")
+    check(f["locks"] == f["unlocks"] and int(f["pieces"]) >= 2,
+          "the reads hold once per piece, to the empty read at the file's end that tjpgd's "
+          "read-ahead makes, the writer per piece: always balanced, never nested (%s pieces)"
+          % f["pieces"])
+    check(f["err"] == "0" and f["encb"] == str((600 + 15) // 16),
+          "the end of the file is not a card failure, and (c) took all 38 blocks: every one "
+          "but the last answered its size, which is the encoder's success, not an error")
     check(70 <= int(f["yields"]) <= 110,
           "the decode yields on the 20 ms budget: %s yields over %s blocks"
           % (f["yields"], f["decb"]))
@@ -2540,6 +2611,21 @@ def ck_engine(d, ed, tmp):
     check(open(discp, "rb").read()[48:] == pack_disc(plane), "the scale-1 plane: the band ref at 1/2, to the disc")
     check((f["enqw"], f["enqh"]) == ("400", "300") and f["bs"] == str(400 * 16 * 3),
           "(c) is encoded off the decoded frame, not the original: the §4 width rule at scale")
+
+    # -- a frame taller than (c): a panorama decodes at 1/1 (its short side is the crop), so
+    # the frame is 2400x600 and (c) is 1024x256. The encoder was opened for 256 rows and must
+    # be fed exactly 16 blocks; feeding the 600 decoded rows as they came made 38 --
+    path, size = new_src("pano.jpg", w=2400, h=600)
+    f = ed.kv(ed.ask("conv " + path))
+    check(f["err"] == "0" and f["scale"] == "0" and (f["enqw"], f["enqh"]) == ("1024", "256"),
+          "a 2400x600 panorama's (c) is fitted to 1024x256: %s" % ((f["scale"], f["enqw"], f["enqh"]),))
+    check(f["encb"] == "16" and f["bs"] == str(1024 * 16 * 3),
+          "and the encoder gets ceil(256/16) = 16 blocks of the fitted width, not %s" % f["encb"])
+    path, size = new_src("tall.jpg", w=600, h=2100)
+    f = ed.kv(ed.ask("conv " + path))
+    check((f["enqw"], f["enqh"]) == ("288", "1024") and f["encb"] == "64",
+          "a 600x2100 frame boxes down both ways to 288x1024, 64 blocks: %s"
+          % ((f["enqw"], f["enqh"], f["encb"]),))
 
     # -- the read path: chunk size is piece size, and the lock counts them --
     path, size = new_src("chunk.jpg")
@@ -2774,6 +2860,24 @@ MUTATIONS = [
      "!usb_owned && !share_held", "!usb_owned && !(share_held > 1)", "photo"),
     ("the PSRAM gate is one byte too generous",
      "return largest_block >= need + slack;", "return largest_block > need + slack;", "photo"),
+    ("a block the encoder took (its positive size) is read as an error, so (c) dies",
+     "    if ((int)e < 0) {",
+     "    if (e != JPEG_ERR_OK) {", "photo"),
+    ("the end of the file is called a card failure",
+     "            if (r < 0) { b->res->err = GAL_R_READ; return done; }",
+     "            if (r <= 0) { b->res->err = GAL_R_READ; return done; }", "photo"),
+    ("a READY photo missing its (c) is never finished",
+     "    if (have_c || row->status != GAL_READY) return 0;",
+     "    return 0;", "photo"),
+    ("a given-up (c) comes due again for being missing",
+     "    return !(row->reason == GAL_R_WRITE && row->fails >= 2);",
+     "    return 1;", "photo"),
+    ("a READY photo's (c) overflow is never retried at q60",
+     "if (row->reason == GAL_R_WRITE && row->fails == 1) { *quality = 60; return 1; }",
+     "if (0) { *quality = 60; return 1; }", "photo"),
+    ("an overflow leaves the photo FAILED, so the dial never shows its (b)",
+     "            row->status = GAL_READY; row->reason = GAL_R_WRITE; row->fails = 1;",
+     "            row->status = GAL_FAILED; row->reason = GAL_R_WRITE; row->fails = 1;", "photo"),
     ("the (c) retry comes back at full quality",
      "row->reason == GAL_R_WRITE && row->fails == 1 ? 60 : 75;",
      "row->reason == GAL_R_WRITE && row->fails == 1 ? 75 : 75;", "photo"),
@@ -2838,7 +2942,7 @@ MUTATIONS = [
      "if (long_side > ORB_GAL_PREV_MAX) {",
      "if (long_side > (uint32_t) -1) {"),
     ("EXIF: the IFD0 offset is taken on trust",
-     "if (ifd + 2 > tn) return 1;",
+     "if (ifd > tn || tn - ifd < 2) return 1;",
      "if (0) return 1;"),
     ("EXIF: a big-endian TIFF is parsed as a little-endian one",
      "const bool le = t[0] == 'I';",
@@ -2873,9 +2977,15 @@ MUTATIONS = [
     ("crc32 answers without its final complement",
      "    return ~c;",
      "    return c;"),
-    ("the crop's quarter-turn does not swap the axes",
-     "    out->x = (int32_t)(odd ? y : x);\n    out->y = (int32_t)(odd ? x : y);",
-     "    out->x = (int32_t)x;\n    out->y = (int32_t)y;"),
+    ("the crop's quarter-turn is not undone on its centre",
+     "    gal_sym_undo(GAL_R[((c->rot % 4) + 4) % 4], &cx, &cy);\n",
+     ""),
+    ("the crop's centre is read on the stored pixels, not the EXIF-rotated photo (plan §2.5)",
+     "    gal_sym_undo(GAL_E[orient - 1], &cx, &cy);\n",
+     ""),
+    ("the undo transposes before it unflips",
+     "    *x = t[0] ? vy : vx;\n    *y = t[0] ? vx : vy;",
+     "    *x = t[0] ? (t[2] ? 1.0f - *y : *y) : vx;\n    *y = t[0] ? (t[1] ? 1.0f - *x : *x) : vy;"),
     ("the index's load ignores the caller's cap",
      "if (cnt > cap || cnt > ORB_GAL_MAX_FILES) return false;",
      "if (cnt > ORB_GAL_MAX_FILES) return false;"),
@@ -2950,6 +3060,11 @@ def main():
         ck_engine_lints()
         if mode_mut:
             caught = 0
+            # the formats' half unmutated, once: ck_engine checks a mutated engine against it
+            ref_exe = os.path.join(tmp, "refdrv")
+            err = build_src(FMT_C, tmp, ref_exe)
+            if err:
+                sys.exit("COMPILE failed:\n" + err[-4000:])
             for entry in MUTATIONS:
                 label, old, new = entry[:3]
                 where = entry[3] if len(entry) > 3 else "fmt"
@@ -2973,13 +3088,20 @@ def main():
                 if where == "photo":
                     # the worker's seams, judged by the checks that pin them: the same two
                     # functions the full run reaches, on the mutated .c
+                    # and the engine's end-to-end checks, so a mutant in the conversion
+                    # itself (the encoder's answers, the reader's end of file) is judged too
                     ed = EngineD(exe, tmp, os.path.join(tmp, "fx"))
+                    d0 = Driver(ref_exe, tmp)
                     try:
                         ck_worker_gates(None, ed)
                         ck_worker_policy(None, ed)
-                        bit, how = fails > 0, "%d worker checks failed" % fails
+                        ck_engine(d0, ed, tmp)
+                        bit, how = fails > 0, "%d worker/engine checks failed" % fails
+                    except (SystemExit, Exception) as ex:     # a check that cannot even read
+                        bit, how = True, "the engine checks died under it (%s)" % type(ex).__name__
                     finally:
                         ed.close()
+                        d0.close()
                 else:
                     d = Driver(exe, tmp)
                     try:

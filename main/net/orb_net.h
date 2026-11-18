@@ -209,3 +209,33 @@ int orb_net_name_max(void);
  * write, which lands as ESP_FAIL — the same answer a refused string gives.
  */
 esp_err_t orb_net_name_set(const char *name);
+
+/* ---- K2: the paired list and the pairing, for the on-device UI (k2-4) ------
+ *
+ * The settings pages read the auth state through these and nothing else: the
+ * list itself is orb_auth's, the lock is orb_net's, and a page that went around
+ * either would be a second answer to give. All safe from any task. */
+
+/** A pairing waiting for the knob: true, with its 6-digit code, the caller's name
+ *  and kind word filled; false with code "" outside a pairing. The pairing card
+ *  polls this exactly as the input router's control channel does. */
+bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind);
+
+/** The physical knob answered the card: press is yes, a turn or long press is no.
+ *  A yes past the eight-caller cap ends the pairing the way §3 step 4 says. */
+void orb_net_pair_answer(bool yes);
+
+/** Callers currently paired (0..8) — the PAIRED page's row count. */
+int orb_net_paired_count(void);
+
+/** Row i of the paired list (0..count-1): name, kind word ("manager" "phone"
+ *  "sdk" "key"), last use in the orb's epoch (0 = never used). False out of range. */
+bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind, uint32_t *last_use);
+
+/** Remove row i — the Settings PAIRED page's second press. Removes and stores at
+ *  once (RAM and NVS, like the LAN door); false for a row nobody holds. */
+bool orb_net_paired_remove_row(int i);
+
+/** "http://orb-xxxxxx.local/" — the address that survives a new DHCP lease, and
+ *  what the QR and the home-screen hint print. "" before any lease. */
+const char *orb_net_local_url(void);

@@ -1,0 +1,1745 @@
+#!/usr/bin/env python3
+"""
+Host tests for the K2 auth core (docs/specs/k2-design.md §2–§9).
+
+Builds main/net/orb_auth.c plus a small verb driver with the system compiler, runs the driver as
+a subprocess, and talks to it over a pipe. The rng the core is handed is a queue the suite fills,
+so ids, secrets, the boot id and both pairing keys are known in advance, and the clock is a number
+the suite sets. Every refusal is therefore reproducible and every assertion exact.
+
+Signing, pairing and wrapping on the Python side come from apps/sdk/orbauth.py — the phone's copy
+of the same rules — so agreement between the two is measured and not assumed; and the shipped
+vectors in tests/fixtures/k2-auth-vectors.json are verified by the C core itself, not only by the
+Python that generated them.
+
+Usage: python3 tools/host_auth_test.py [--mutations]
+--mutations is the suite's other half: each named security check in orb_auth.c is weakened in turn
+and these tests must fail. Nothing here needs a device, an IDF tree or the network.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+NET = os.path.join(ROOT, "main", "net")
+APP = os.path.join(ROOT, "main", "app")
+SRC = os.path.join(NET, "orb_auth.c")
+VECTORS = os.path.join(ROOT, "tests", "fixtures", "k2-auth-vectors.json")
+sys.path.insert(0, os.path.join(ROOT, "apps", "sdk"))
+import orbauth as o  # noqa: E402
+
+T0 = 1_700_000_000_000                  # the fake wall clock, ms
+EPOCH = T0 // 1000
+BOOT = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"   # the boot id the fixture uses, and the suite keeps
+FAILURES = []
+CHECKS = [0]
+
+CLASS_NAMES = ["open", "captive", "pairing", "wifi_setup", "wifi", "firmware", "never", "debug",
+               "pairadmin", "control", "files", "themes", "apps", "settings", "read"]
+
+
+def check(ok, msg):
+    CHECKS[0] += 1
+    if not ok:
+        FAILURES.append(msg)
+        print("  FAIL: %s" % msg)
+    return bool(ok)
+
+
+def find_cc():
+    for c in ([os.environ["CC"]] if os.environ.get("CC") else []) + ["cc", "gcc", "clang"]:
+        if shutil.which(c):
+            return c
+    return None
+
+
+CC = find_cc()
+if not CC:
+    print("orb_auth: no C compiler on PATH, skipping the host suite")
+    sys.exit(0)
+
+# ------------------------------------------------------------------ the C driver
+DRIVER_C = r"""
+/* Verb driver for tools/host_auth_test.py: one verb line in, one three-field line out. Values
+   that may hold a space travel hex-encoded; a response's fields are split on "|". */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "orb_auth.h"
+
+#define CLASS_COUNT 15
+static const char *const CLASS_NAMES[CLASS_COUNT] = {
+    "open", "captive", "pairing", "wifi_setup", "wifi", "firmware", "never", "debug",
+    "pairadmin", "control", "files", "themes", "apps", "settings", "read" };
+
+static orb_auth_t A;
+static uint64_t CL;                       /* the suite's clock, ms; `clock <ms>` sets it */
+static uint8_t RQ[8192];                 /* the rng queue the suite fills */
+static size_t RQ_N, RQ_I;
+static char S0[64], S1[4200], S2[4200];
+
+static void rng_pop(uint8_t *out, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) out[i] = RQ_N ? RQ[RQ_I++ % RQ_N] : (uint8_t)(i + 1);
+}
+static void reset(void) { S0[0] = '0'; S0[1] = 0; S1[0] = 0; S2[0] = 0; }
+static void emit(void) { printf("%s|%s|%s\n", S0, S1, S2); fflush(stdout); }
+static void say(const char *fmt, ...)
+{
+    va_list ap;
+    reset();
+    va_start(ap, fmt);
+    vsnprintf(S1, sizeof S1, fmt, ap);
+    va_end(ap);
+    emit();
+}
+
+static char LN[400000];
+static char *TK[64];
+static int NT, TI;
+static int next_verb(void)
+{
+    size_t l;
+    char *s;
+    if (!fgets(LN, sizeof LN, stdin)) return 0;
+    l = strlen(LN);
+    while (l && (LN[l - 1] == '\n' || LN[l - 1] == '\r')) LN[--l] = 0;
+    s = LN;
+    NT = 0;
+    while (*s && NT < 64) {
+        char *sp = strchr(s, ' ');
+        TK[NT++] = s;
+        if (!sp) break;
+        *sp = 0;
+        s = sp + 1;
+    }
+    TI = 1;
+    return 1;
+}
+static const char *T(void) { return TI < NT ? TK[TI++] : ""; }
+static const char *TK_(void)            /* "-" is the line's spelling of an empty argument */
+{
+    const char *t = T();
+    return t && strcmp(t, "-") == 0 ? "" : t;
+}
+static long long LL(void) { return TI < NT ? strtoll(TK[TI++], NULL, 10) : 0; }
+
+static size_t unhex(const char *h, uint8_t *o, size_t cap);
+/* hex back into text: free-text arguments travel over the pipe hex-encoded, so that a name with
+   a space in it survives the driver's space-separated line. */
+static void untxt(const char *h, char *o, size_t cap)
+{
+    size_t n = unhex(h, (uint8_t *)o, cap - 1);
+    o[n] = '\0';
+}
+static size_t unhex(const char *h, uint8_t *o, size_t cap)
+{
+    size_t n = strlen(h) / 2, i;
+    if (n > cap) n = cap;
+    for (i = 0; i < n; i++) {
+        const char a = h[2 * i], b = h[2 * i + 1];
+        int hi = a >= 'a' ? a - 'a' + 10 : a - '0', lo = b >= 'a' ? b - 'a' + 10 : b - '0';
+        o[i] = (uint8_t)((hi << 4) | (lo & 15));
+    }
+    return n;
+}
+static void tohex(const uint8_t *b, size_t n, char *o)
+{
+    size_t i;
+    for (i = 0; i < n; i++) sprintf(o + 2 * i, "%02x", b[i]);
+    o[2 * n] = 0;
+}
+static int kind_num(const char *w)
+{
+    if (!strcmp(w, "manager")) return ORB_KIND_MANAGER;
+    if (!strcmp(w, "phone")) return ORB_KIND_PHONE;
+    if (!strcmp(w, "sdk")) return ORB_KIND_SDK;
+    if (!strcmp(w, "key")) return ORB_KIND_KEY;
+    return 0;
+}
+static int mnum(const char *m)
+{
+    if (!strcmp(m, "GET")) return ORB_AUTH_M_GET;
+    if (!strcmp(m, "POST")) return ORB_AUTH_M_POST;
+    return ORB_AUTH_M_OTHER;
+}
+static void txt(char *out, size_t cap, const char *hex)
+{
+    size_t n = unhex(hex, (uint8_t *)out, cap - 1);
+    out[n] = 0;
+}
+/* A record laid down by hand: known ids and known secrets are the point of a host suite, and the
+   struct is public so that exactly this is possible. */
+static void setc(int i, const char *id16, const char *name, const char *kindw, int type,
+                 int scopes, const char *sechex, long long created, long long use)
+{
+    orb_caller_t *c = &A.callers[i];
+    int k;
+    memset(c, 0, sizeof *c);
+    c->used = 1;
+    unhex(id16, c->id, 8);
+    strncpy(c->name, name, ORB_AUTH_NAME_MAX);
+    c->kind = (uint8_t)kind_num(kindw);
+    c->type = (uint8_t)type;
+    c->scopes = (uint8_t)scopes;
+    unhex(sechex, c->secret, 32);
+    c->created = (uint32_t)created;
+    c->last_use = (uint32_t)use;
+    c->last_use_saved = (uint32_t)use;
+    A.ncallers = 0;
+    for (k = 0; k < ORB_AUTH_MAX_CALLERS; k++)
+        if (A.callers[k].used) A.ncallers++;
+    A.dirty = 1;
+}
+static void wipe_all(void) { memset(&A, 0, sizeof A); }
+
+/* One request, every header the gate reads, the verdict and the answer body together. */
+static void v_chk(void)
+{
+    char mh[80], sg[80], bt[40], cl[20], tm[20], nc[40], st[64], ap[64], md[64], js[224], aux[160];
+    const char *ms, *target, *host, *au;
+    /* Each reader pulls the next token, so one comes per statement: the order the compiler
+     * evaluates several of them inside a single expression is not mine to pick. The
+     * Authorization holds a space, so it travels hexed like the rest of the text. */
+    ms = TK_(); target = TK_(); host = TK_();
+    txt(aux, sizeof aux, TK_()); au = aux;
+    orb_auth_req_t r;
+    orb_auth_verdict_t v;
+    int n;
+
+    memset(&r, 0, sizeof r);
+    r.now_ms = (int64_t)CL;
+    txt(mh, sizeof mh, T());
+    txt(sg, sizeof sg, T());
+    txt(bt, sizeof bt, T());
+    txt(cl, sizeof cl, T());
+    txt(tm, sizeof tm, T());
+    txt(nc, sizeof nc, T());
+    txt(st, sizeof st, T());
+    txt(ap, sizeof ap, T());
+    txt(md, sizeof md, T());
+    r.method = mnum(ms);
+    r.method_str = ms;
+    r.target = target;
+    r.host = *host ? host : NULL;
+    r.authorization = *au ? au : NULL;
+    r.body = *mh ? mh : NULL;
+    r.sig = *sg ? sg : NULL;
+    r.boot = *bt ? bt : NULL;
+    r.caller = *cl ? cl : NULL;
+    r.time = *tm ? tm : NULL;
+    r.nonce = *nc ? nc : NULL;
+    r.sta_ip = *st ? st : "";
+    r.ap_ip = *ap ? ap : "";
+    r.mdns_host = *md ? md : "";
+    r.port = (unsigned)LL();
+    r.content_len = (size_t)LL();
+    r.setup_boot = LL() != 0;
+    r.now = LL();
+    orb_auth_check(&A, &r, &v);
+    n = v.status ? orb_auth_refusal_json(&A, v.code, r.now, js, sizeof js) : 0;
+    snprintf(S1, sizeof S1, "%d;%s;%d;%s;%d;%d", v.status, v.code ? v.code : "", v.caller,
+             v.cls >= 0 && v.cls < CLASS_COUNT ? CLASS_NAMES[v.cls] : "?",
+             v.bearer ? 1 : 0, v.body_armed ? 1 : 0);
+    if (v.body_armed) tohex(v.body_want, 32, S2);
+    else if (n > 0) snprintf(S2, sizeof S2, "%s", js);
+    emit();
+}
+
+/* The three pairing routes and the glass, in the order §3 walks them. */
+static void v_pair(void)
+{
+    const char *w = TK[0];
+    int ct = (int)LL();
+    char body[1100], out[1600];
+    int st;
+    txt(body, sizeof body, T());
+    if (!strcmp(w, "begin")) st = orb_auth_pair_begin(&A, ct != 0, body, strlen(body), CL, out, sizeof out);
+    else if (!strcmp(w, "reveal")) st = orb_auth_pair_reveal(&A, ct != 0, body, strlen(body), CL, out, sizeof out);
+    else st = orb_auth_pair_wait(&A, ct != 0, body, strlen(body), CL, out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", out);
+    emit();
+}
+static void v_glass(void)
+{
+    char code[8], name[ORB_AUTH_NAME_MAX + 1];
+    uint8_t kind = 0;
+    CL = (uint64_t)LL();
+    if (!orb_auth_pair_on_glass(&A, (int64_t)CL, code, name, &kind)) { say("-"); return; }
+    snprintf(S1, sizeof S1, "%s;%s;%u", code, name, (unsigned)kind);
+    emit();
+}
+static void v_ans(void)
+{
+    const char *w = T();
+    CL = (uint64_t)LL();
+    orb_auth_pair_answer(&A, *w == 'y', (int64_t)CL);
+    say("%d", A.p_st);
+}
+static void v_rmidx(void) { say(orb_auth_remove_index(&A, (int)LL()) ? "1" : "0"); }
+static void v_cable(void)
+{
+    char name[64], id[17], sec[65];
+    const char *nak;
+    untxt(T(), name, sizeof name);
+    CL = (uint64_t)LL();
+    nak = orb_auth_cable_pair(&A, name, (int64_t)CL, id, sec);
+    say(nak ? "%s" : "%s %s", nak ? nak : id, nak ? "" : sec);
+}
+static void v_keys(void)
+{
+    char body[1100], out[1600], nc[40];
+    int st, ct;
+    long long creator = LL();
+    ct = (int)LL();
+    txt(nc, sizeof nc, TK_());
+    txt(body, sizeof body, T());
+    st = orb_auth_keys_create(&A, (int)creator, nc, ct != 0, body, strlen(body), (int64_t)(CL / 1000),
+                              out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", out);
+    emit();
+}
+static void v_paired(void)
+{
+    char out[3000];
+    int st = orb_auth_paired_json(&A, (int)LL(), out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", out);
+    emit();
+}
+static void v_prm(void)
+{
+    char body[600], out[300];
+    int ct = (int)LL(), st;
+    txt(body, sizeof body, T());
+    st = orb_auth_paired_remove(&A, ct != 0, body, strlen(body), out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", out);
+    emit();
+}
+static void v_knobp(void)
+{
+    char body[700];
+    orb_knob_t k;
+    const char *bad;
+    int ct = (int)LL();
+    txt(body, sizeof body, T());
+    bad = orb_auth_parse_knob(ct != 0, body, strlen(body), &k);
+    if (bad) say("%s", bad);
+    else say("%d %d %d", (int)k.turn, (int)k.press, (int)k.hold);
+}
+static void v_showp(void)
+{
+    char body[700], slug[64];
+    const char *bad;
+    int ct = (int)LL();
+    txt(body, sizeof body, T());
+    slug[0] = 0;
+    bad = orb_auth_parse_show(ct != 0, body, strlen(body), slug, sizeof slug);
+    say(bad ? "%s" : "%s", bad ? bad : slug);
+}
+static void v_take(void)
+{
+    long long ms = LL();
+    int ok = orb_auth_knob_take(&A, ms) ? 1 : 0;
+    say("%d %u", ok, (unsigned)A.k_tok);
+}
+static void v_arm(void)
+{
+    orb_auth_body_t b;
+    uint8_t want[32], data[1400];
+    size_t clen, chunk, extra;
+    clen = (size_t)LL(); chunk = (size_t)LL(); extra = (size_t)LL();
+    size_t n = unhex(T(), data, sizeof data), at = 0;
+    int ok = 1;
+    if (unhex(T(), want, 32) != 32) { say("rig"); return; }
+    orb_auth_body_arm(&b, want, clen);
+    while (at < n && ok) {
+        size_t k = n - at < chunk ? n - at : chunk;
+        ok = orb_auth_body_feed(&b, data + at, k) ? 1 : 0;
+        at += k;
+    }
+    while (extra-- && ok) ok = orb_auth_body_feed(&b, "x", 1) ? 1 : 0;
+    say("%d %d %d", ok, (int)b.bad, (int)b.armed);
+}
+static void v_blob(void)
+{
+    uint8_t b[ORB_AUTH_BLOB_MAX], in[ORB_AUTH_BLOB_MAX + 8];
+    char hex[3];
+    size_t n, i;
+    const char *mode = TK_();
+    if (!strcmp(mode, "w")) {
+        S2[0] = 0;
+        n = orb_auth_blob_write(&A, b, sizeof b);
+        for (i = 0; i < n; i++) { sprintf(hex, "%02x", b[i]); strcat(S2, hex); }
+        snprintf(S1, sizeof S1, "%u", (unsigned)n);
+        emit();
+    } else {
+        n = unhex(T(), in, sizeof in);
+        if (!orb_auth_blob_read(&A, in, n)) say("0 %u %u", (unsigned)A.ncallers,
+                                             (unsigned)A.callers[0].used);
+        else say("1 %u", (unsigned)A.ncallers);
+    }
+}
+
+int main(void)
+{
+    while (next_verb()) {
+        const char *w = TK[0];
+        reset();
+        if (!strcmp(w, "push")) {
+            RQ_N = unhex(T(), RQ, sizeof RQ);
+            RQ_I = 0;
+            say("%u", (unsigned)RQ_N);
+        }
+        else if (!strcmp(w, "init")) {
+            orb_auth_init(&A, rng_pop);
+            tohex(A.boot, 16, S1);
+            emit();
+        }
+        else if (!strcmp(w, "wipe")) { wipe_all(); say("1"); }
+        else if (!strcmp(w, "boothex")) { tohex(A.boot, 16, S1); emit(); }
+        else if (!strcmp(w, "clock")) { CL = (uint64_t)LL(); say("%llu", (unsigned long long)CL); }
+        else if (!strcmp(w, "size")) { say("%u", (unsigned)sizeof(orb_auth_t)); }
+        else if (!strcmp(w, "setc")) {
+            int si = (int)LL();
+            const char *sid = T();
+            const char *snm = T();
+            const char *skd = T();
+            int sty = (int)LL();
+            int ssc = (int)LL();
+            const char *ssk = T();
+            long long scr = LL();
+            long long suu = LL();
+            setc(si, sid, snm, skd, sty, ssc, ssk, scr, suu);
+            say("%u", (unsigned)A.ncallers);
+        }
+        else if (!strcmp(w, "clr")) {
+            int i = (int)LL();
+            memset(&A.callers[i], 0, sizeof A.callers[i]);
+            A.ncallers = 0;
+            for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) if (A.callers[i].used) A.ncallers++;
+            A.dirty = 1;
+            say("%u", (unsigned)A.ncallers);
+        }
+        else if (!strcmp(w, "count")) say("%u", (unsigned)A.ncallers);
+        else if (!strcmp(w, "dirty")) say("%d", orb_auth_dirty(&A, LL()) ? 1 : 0);
+        else if (!strcmp(w, "save")) { orb_auth_saved(&A); say("%d", (int)A.dirty); }
+        else if (!strcmp(w, "scope")) {
+            int ci = (int)LL();
+            int cs = (int)LL();
+            A.callers[ci].scopes = (uint8_t)cs;
+            say("%u", (unsigned)A.callers[0].scopes);
+        }
+        else if (!strcmp(w, "rclass")) {
+            const char *p = TK_();
+            int c = (int)orb_auth_route_class(p, strlen(p), mnum(T()));
+            say("%s", c >= 0 && c < CLASS_COUNT ? CLASS_NAMES[c] : "?");
+        }
+        else if (!strcmp(w, "may")) {
+            int cix = (int)LL();
+            const char *cn = T();
+            int c;
+            for (c = 0; c < CLASS_COUNT; c++) if (!strcmp(CLASS_NAMES[c], cn)) break;
+            say("%d", orb_auth_may(&A.callers[cix], (orb_auth_class_t)c) ? 1 : 0);
+        }
+        else if (!strcmp(w, "host")) {
+            char h[96];
+            const char *hs, *has, *hap, *hmd;
+            unsigned hp;
+            txt(h, sizeof h, TK_());
+            hs = h; has = TK_(); hap = TK_(); hmd = TK_(); hp = (unsigned)LL();
+            say("%d", orb_auth_host_ok(hs, has, hap, hmd, hp) ? 1 : 0);
+        }
+        else if (!strcmp(w, "sentence")) { const char *ss = orb_auth_sentence(T()); say(ss ? "%s" : "", ss ? ss : ""); }
+        else if (!strcmp(w, "statusof")) say("%d", orb_auth_status_of(T()));
+        else if (!strcmp(w, "refusal")) {
+            char buf[ORB_AUTH_REFUSAL_MAX + 16];
+            char rcode[24];
+            long long rnow;
+            int n;
+            snprintf(rcode, sizeof rcode, "%s", T());
+            rnow = LL();
+            n = orb_auth_refusal_json(&A, rcode, rnow, buf, sizeof buf);
+            if (n <= 0) strcpy(S1, "none");
+            else snprintf(S1, sizeof S1, "%s", buf);
+            emit();
+        }
+        else if (!strcmp(w, "chk")) v_chk();
+        else if (!strcmp(w, "begin") || !strcmp(w, "reveal") || !strcmp(w, "wait")) v_pair();
+        else if (!strcmp(w, "glass")) v_glass();
+        else if (!strcmp(w, "ans")) v_ans();
+        else if (!strcmp(w, "rmidx")) v_rmidx();
+        else if (!strcmp(w, "cable")) v_cable();
+        else if (!strcmp(w, "keys")) v_keys();
+        else if (!strcmp(w, "paired")) v_paired();
+        else if (!strcmp(w, "prm")) v_prm();
+        else if (!strcmp(w, "knobp")) v_knobp();
+        else if (!strcmp(w, "showp")) v_showp();
+        else if (!strcmp(w, "take")) v_take();
+        else if (!strcmp(w, "arm")) v_arm();
+        else if (!strcmp(w, "clear")) { orb_auth_clear(&A); say("%u", (unsigned)A.ncallers); }
+        else if (!strcmp(w, "blob")) v_blob();
+        else if (!strcmp(w, "kinit")) { A.k_tok = ORB_AUTH_KNOB_TOKENS; A.k_next = 0; A.k_last = 0; say("1"); }
+        else if (!strcmp(w, "dump")) {
+            orb_caller_t *c = &A.callers[(int)LL()];
+            char sec[65], id[17];
+            if (!c->used) strcpy(S1, "");
+            else {
+                tohex(c->id, 8, id);
+                tohex(c->secret, 32, sec);
+                snprintf(S1, sizeof S1, "%s;%s;%s;%u;%u;%u;%u;%u;%s", id, sec,
+                         orb_auth_kind_name(c->kind), (unsigned)c->type, (unsigned)c->scopes,
+                         c->created, c->last_use, c->last_use_saved, c->name);
+            }
+            emit();
+        }
+        else say("unknown verb %s", w);
+    }
+    return 0;
+}
+"""
+
+
+def compile_cc(out="orb_auth_host_driver", extra=None, src=None):
+    """Builds the driver against orb_auth.c, or against the text in `src` (a mutation)."""
+    d = os.path.join(tempfile.gettempdir(), "orbauth-host")
+    os.makedirs(d, exist_ok=True)
+    src_c = os.path.join(d, "auth_driver.c")
+    with open(src_c, "w") as f:
+        f.write(DRIVER_C)
+    orb_c = SRC
+    if src is not None:
+        orb_c = os.path.join(d, "orb_auth_under_test.c")
+        with open(orb_c, "w") as f:
+            f.write(src)
+    exe = os.path.join(d, out)
+    cmd = [CC] + (list(extra) if extra else ["-std=c99", "-Wall", "-Wextra", "-Werror", "-O1"]) + \
+          ["-I", NET, "-I", APP, "-o", exe, src_c, orb_c, os.path.join(NET, "orb_crypto.c"),
+           os.path.join(APP, "orb_json.c")]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode:
+        sys.stderr.write("".join("%s: %s\n" % (CC, l) for l in p.stderr.splitlines()[:40]))
+        raise SystemExit(1)
+    return exe
+
+
+class Pipe:
+    """The driver as a subprocess: one verb line in, three fields out."""
+
+    def __init__(self, exe):
+        self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def v(self, *args):
+        # A space-separated verb line cannot carry an empty argument, and the C tokenizer would
+        # eat the space in front of the next one; "-" stands for empty, and the driver knows it.
+        line = " ".join("-" if a is None or a == "" else str(a) for a in args)
+        self.p.stdin.write(line + "\n")
+        self.p.stdin.flush()
+        got = self.p.stdout.readline()
+        if not got:
+            raise SystemExit("orb_auth: the test driver stopped answering after: %s" % line[:120])
+        f = got.rstrip("\n").split("|")
+        while len(f) < 3:
+            f.append("")
+        return f[0], f[1], f[2]
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+
+
+P = None
+NONCE = "00112233445566778899aabbccddeeff"
+STA = "192.168.1.7"
+MDNS = "orb-abc123.local"
+
+
+def hx(b):
+    return b.hex() if isinstance(b, (bytes, bytearray)) else str(b).encode().hex()
+
+
+class Verdict:
+    def __init__(self, s0, s1, s2):
+        st, code, caller, cls, bearer, armed = s1.split(";")
+        self.status = int(st)
+        self.code = code
+        self.caller = int(caller)
+        self.cls = cls
+        self.bearer = bearer == "1"
+        self.armed = armed == "1"
+        self.extra = s2                      # body_want hex when armed, else the answer body
+        self.id = s0
+
+    @property
+    def json(self):
+        return json.loads(self.extra)
+
+    def __repr__(self):
+        return "Verdict(status=%s, code=%r, caller=%s, cls=%r)" % (
+            self.status, self.code, self.caller, self.cls)
+
+
+def clock(ms=T0):
+    P.v("clock", ms)
+    return ms
+
+
+def boot_from_rng(boot_hex=BOOT):
+    """Wipes the state, feeds the rng queue and inits: the boot id comes out as asked."""
+    P.v("wipe")
+    P.v("push", hx(bytes.fromhex(boot_hex)))
+    P.v("init")
+    return P.v("boothex")[1]
+
+
+NN = [0]
+
+
+def next_nonce():
+    NN[0] += 1
+    return "%032x" % NN[0]
+
+
+def gate(method, path, query="", body=b"", cid=None, secret=None, t=None, nonce=None,
+         boot_hex=BOOT, auth=None, clen=None, setup=False, host=MDNS, port=80, sig=None,
+         addrs=(STA, "", MDNS), now=EPOCH):
+    """One request through orb_auth_check, signed by the SDK with the values as sent. The nonce
+    comes from a counter, so two calls are two different requests unless one is asked for."""
+    target = path + (("?" + query) if query else "")
+    bodyh = hashlib.sha256(body if body else b"").hexdigest()
+    if nonce is None:
+        nonce = next_nonce()
+    if sig is None and secret is not None:
+        sig = o.sign(secret, method, target, body, EPOCH if t is None else t, nonce,
+                     boot_hex, cid or "")["X-Orb-Sig"]
+    ts = str(EPOCH if t is None else t)
+    _, s1, s2 = P.v("chk", method, target, host, hx(auth or ""), hx(bodyh), hx(sig or ""),
+                    hx(boot_hex), hx(cid or ""), hx(ts), hx(nonce), hx(addrs[0]), hx(addrs[1]),
+                    hx(addrs[2]), port, len(body) if clen is None else clen, 1 if setup else 0, now)
+    return Verdict("", s1, s2)
+
+
+def st_of(method, path, **kw):
+    return gate(method, path, **kw).status
+
+
+V = json.load(open(VECTORS))
+MGR = "010203040506070809"          # a manager record the suite lays down, and its secret
+MGR_ID = "a1b2c3d4e5f60718"
+MGR_SEC = bytes.fromhex(V["sign"]["secret"])
+
+
+def clean_list():
+    """Empty list, one manager at slot 0 with the fixture's id and secret, boot as in the vectors."""
+    boot_from_rng()
+    P.v("setc", 0, MGR_ID, "Test-Cell", "manager", 0, 31, hx(MGR_SEC), EPOCH, 0)
+    P.v("save")
+    clock()
+
+
+# ------------------------------------------------------------------------ the tests
+def t_vectors():
+    """The shipped vectors, through the C core rather than only through the Python that made them."""
+    s = V["sign"]
+    check(o.canonical(s["method"], s["target"], s["body_sha"], s["time"], s["nonce"], s["boot"],
+                      s["caller"]).decode() == s["canonical"],
+          "the SDK's canonical string is not the fixture's")
+    # The core must accept exactly this signature, on exactly this request.
+    clean_list()
+    v = gate("POST", "/api/v1/config", body=bytes.fromhex(s["body"]), cid=s["caller"],
+             t=s["time"], nonce=s["nonce"], boot_hex=s["boot"], sig=s["sig"], now=s["time"])
+    check(v.status == 0 and v.caller == 0, "the fixture's signature does not pass the core: %r" % v)
+    # ... and one flipped bit in it must not.
+    bad = ("0" if s["sig"][0] != "0" else "1") + s["sig"][1:]
+    v = gate("POST", "/api/v1/config", body=bytes.fromhex(s["body"]), cid=s["caller"],
+             t=s["time"], nonce="11112233445566778899aabbccddeeff", boot_hex=s["boot"], sig=bad,
+             now=s["time"])
+    check(v.status == 401 and v.code == "bad_signature", "a flipped signature bit passed: %r" % v)
+    # A body swapped under a signature that hashed another body (§4's point).
+    v = gate("POST", "/api/v1/config", body=b'{"tz":"PST"}', cid=s["caller"], t=s["time"],
+             nonce="21112233445566778899aabbccddeeff", boot_hex=s["boot"], sig=s["sig"],
+             now=s["time"])
+    check(v.status == 401 and v.code == "bad_signature", "a swapped body passed on the old hash")
+    # A declared-no-body request cannot carry some other body's hash.
+    v = gate("POST", "/api/v1/config", body=b"", cid=s["caller"], t=s["time"],
+             nonce="31112233445566778899aabbccddeeff", boot_hex=s["boot"], sig=s["sig"], clen=0,
+             now=s["time"])
+    check(v.status == 401 and v.code == "bad_signature",
+          "content-length 0 with X-Orb-Body of another request: %r" % v)
+    # The wrap vector: the core's own keys_create must produce the fixture's wrapped bytes.
+    w = V["wrap"]
+    clean_list()
+    P.v("setc", 0, w["key_id"], "Creator", "phone", 0, 31, hx(bytes.fromhex(w["creator_secret"])),
+        EPOCH, 0)
+    P.v("save")
+    kid = bytes.fromhex(w["key_id"])
+    ksec = bytes.fromhex(w["key_secret"])
+    P.v("push", hx(kid + ksec))                  # the new id (8) and the new secret (32), in order
+    st, out = P.v("keys", 0, 1, hx(w["nonce"]), hx('{"name":"Kettle","type":"signed",'
+                                                  '"scopes":["read","control"]}'))[:2]
+    j = json.loads(out)
+    check(st == "200" and j["id"] == w["key_id"] and j["wrapped"] == w["wrapped"],
+          "the core's wrap is not the fixture's: %s %s" % (st, out))
+    check(o.unwrap(w["wrapped"], bytes.fromhex(w["creator_secret"]), w["key_id"], w["nonce"])
+          == ksec, "the SDK cannot unwrap what it just wrapped")
+    check(w["wrapped"] != hx(ksec), "the wrapped answer is the key itself")
+    # The pairing vector: both sides' code digits, and the secret from the fixture's shared value.
+    p = V["pairing"]
+    check(o.code(bytes.fromhex(p["pk_caller"]), bytes.fromhex(p["pk_orb"])) == p["code"],
+          "the SDK's code is not the fixture's")
+    check(o.pair_secret(bytes.fromhex(p["shared"]), bytes.fromhex(p["pk_caller"]),
+                        bytes.fromhex(p["pk_orb"])) == bytes.fromhex(p["secret"]),
+          "the SDK's pairing secret is not the fixture's")
+
+
+def t_host():
+    """§8 step 1 and §6: who may knock."""
+    clean_list()
+    for h, want in [(MDNS, 1), ("ORB-ABC123.LOCAL", 1), ("orb-abc123.local.", 1),
+                    (MDNS + ":80", 1), (STA, 1), ("192.168.1.8", 0), ("localhost", 0),
+                    ("127.0.0.1", 0), ("orb-abc123.local:8080", 0), ("evil.com", 0),
+                    (MDNS + ".evil.com", 0), ("", 0), ("orb-abc123.local.", 1)]:
+        got = P.v("host", hx(h), STA, "", MDNS, 80)[1]
+        check(got == ("1" if want else "0"), "host_ok(%r) = %s, wanted %d" % (h, got, want))
+    check(P.v("host", hx(STA), "", "", "", 80)[1] == "0", "an empty sta_ip must never match")
+    check(P.v("host", hx(MDNS), hx(STA), "", "", 0)[1] == "0", "port 0 must not match")
+    v = gate("GET", "/api/v1/status", host="evil.example")
+    check(v.status == 421 and v.code == "wrong_host", "a foreign Host got %r" % v)
+    v = gate("GET", "/generate_204", host="anything.example")
+    check(v.status == 0, "the captive probes must not need our Host: %r" % v)
+    v = gate("GET", "/", host=STA)
+    check(v.status == 0, "an OPEN route only needs the host check to hold: %r" % v)
+    v = gate("GET", "/", host="1.2.3.4.in-addr.arpa")
+    check(v.status == 421 and v.code == "wrong_host",
+          "an OPEN route with someone else's Host is still refused: %r" % v)
+    check(P.v("rclass", "/api/v1/nothing", "GET")[1] == "never", "an unknown route is not NEVER")
+    check(P.v("rclass", "/api/v1/pair/begin", "GET")[1] == "never",
+          "a POST route answered GET: must be NEVER")
+    check(P.v("rclass", "/api/v1/debug/anything", "GET")[1] == "debug", "no debug prefix")
+    check(P.v("rclass", "/api/v1/factory", "POST")[1] == "never", "factory is not NEVER")
+    v = gate("POST", "/api/v1/factory", cid=MGR_ID, secret=MGR_SEC)
+    check(v.status == 403 and v.code == "not_over_lan", "factory over the LAN: %r" % v)
+    v = gate("POST", "/api/v1/ota", cid=MGR_ID, secret=MGR_SEC)
+    check(v.status == 0, "a manager may reach the firmware route (§6): %r" % v)
+    v = gate("GET", "/api/v1/nothing", cid=MGR_ID, secret=MGR_SEC)
+    check(v.status == 403 and v.code == "forbidden", "a route outside the table: %r" % v)
+
+
+# One route per class, as the gate sees it (§6's table).
+CLASS_ROUTE = {
+    "read": ("GET", "/api/v1/config"), "settings": ("POST", "/api/v1/reboot"),
+    "themes": ("POST", "/api/v1/sd/theme"), "apps": ("POST", "/api/v1/apps/install"),
+    "files": ("POST", "/api/v1/sd/mkdir"), "control": ("POST", "/api/v1/control/knob"),
+    "pairadmin": ("GET", "/api/v1/paired"), "wifi": ("POST", "/api/v1/wifi/mode"),
+    "wifi_setup": ("GET", "/api/v1/wifi/scan"), "firmware": ("POST", "/api/v1/ota"),
+    "debug": ("GET", "/api/v1/screen"),
+}
+ALL_SCOPES = 31
+ROWS = {"manager": ("a1b2c3d4e5f60718", MGR_SEC),
+        "phone": ("1111111122222222", bytes([1] * 32)),
+        "sdk": ("3333333344444444", bytes([2] * 32)),
+        "key": ("5555555566666666", bytes([3] * 32)),
+        "bearer": ("7777777788888888", bytes([4] * 32)),
+        "ro": ("9999999900000000", bytes([5] * 32))}
+MAY = {  # class -> the kinds §6 lets through
+    "read": ["manager", "phone", "sdk", "key", "ro"],
+    "settings": ["manager", "phone", "sdk", "key"],
+    "themes": ["manager", "phone", "sdk", "key"],
+    "apps": ["manager", "sdk", "key"],
+    "files": ["manager", "phone", "sdk"],
+    "control": ["manager", "phone", "sdk", "key", "bearer"],
+    "pairadmin": ["manager", "phone", "sdk"],
+    "wifi": ["manager", "phone", "sdk"],
+    "wifi_setup": ["manager", "phone", "sdk"],
+    "firmware": ["manager", "sdk"],
+    "debug": ["manager", "sdk"],
+}
+
+
+def t_rights():
+    """§6's rights, as the gate answers them rather than as orb_auth_may answers them."""
+    clean_list()
+    kinds = {"phone": (1, 0, ALL_SCOPES), "sdk": (2, 0, ALL_SCOPES), "key": (3, 1, ALL_SCOPES),
+             "bearer": (4, 2, 16), "ro": (5, 1, 1)}
+    word = {"phone": "phone", "sdk": "sdk", "key": "key", "bearer": "key", "ro": "key"}
+    for who, (i, ty, sc) in kinds.items():
+        P.v("setc", i, ROWS[who][0], who, word[who], ty, sc, hx(ROWS[who][1]), EPOCH, 0)
+    P.v("save")
+    for cls, who_ok in MAY.items():
+        m, path = CLASS_ROUTE[cls]
+        for who, (cid, sec) in ROWS.items():
+            kw = {"cid": cid, "secret": sec}
+            if cls == "control":
+                kw["body"] = b'{"turn":1}'
+            v = gate(m, path, **kw)
+            if who == "bearer":
+                # §8: a bearer key is not on the list of things that may sign, so the gate
+                # answers it unpaired rather than forbidden, before any rights are read.
+                check(v.status == 401 and v.code == "unpaired",
+                      "a bearer key signing on %s: %r, §8 says unpaired" % (cls, v))
+                continue
+            check((v.status != 403) == (who in who_ok),
+                  "%s on %s: %r, §6 says %s" % (who, cls, v, who in who_ok))
+    # A bearer key reaches control and nothing else, and only by its header (§5).
+    tok = o.bearer_header(ROWS["bearer"][0], ROWS["bearer"][1])
+    v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', auth=tok)
+    check(v.status == 0 and v.bearer and v.cls == "control", "a bearer key on control: %r" % v)
+    for cls in ["read", "settings", "pairadmin", "firmware", "debug", "themes", "apps"]:
+        m, path = CLASS_ROUTE[cls]
+        v = gate(m, path, auth=tok)
+        check(v.status == 403 and v.code == "forbidden", "a bearer key on %s: %r" % (cls, v))
+    # A bearer key may not sign, and a signed key may not ride the header (§8 steps 5 and 6).
+    # On a route the class check would not wave through: an OPEN route answers before either.
+    v = gate("GET", "/api/v1/paired", cid=ROWS["bearer"][0], secret=ROWS["bearer"][1])
+    check(v.status == 401 and v.code == "unpaired", "a bearer key signed a request: %r" % v)
+    v = gate("GET", "/api/v1/paired", cid=ROWS["ro"][0], secret=ROWS["ro"][1],
+             auth=o.bearer_header(ROWS["ro"][0], ROWS["ro"][1]))
+    check(v.status == 401 and v.code == "unpaired", "a signed key rode the bearer header: %r" % v)
+    # A token that is not shaped like one of ours answers bearer_malformed; one that is shaped
+    # right but is not on the list answers unpaired, like any unknown caller (§8's table).
+    for bad, want in [("Bearer orbk_zzzzzzzzzzzzzzzz_" + "0" * 64, "bearer_malformed"),
+                      ("Bearer orbk_7777777788888888_" + "0" * 63, "bearer_malformed"),
+                      ("Bearer orbk_777777788888888_" + "0" * 64, "bearer_malformed"),
+                      ("Bearer 7777777788888888_" + "0" * 64, "bearer_malformed"),
+                      ("Bearer orbk_7777777788888888_" + "0" * 32 + "_" + "0" * 31,
+                       "bearer_malformed"),
+                      ("Bearer orbk_7777777788888888_" + "0" * 64, "unpaired"),
+                      ("Basic Zm9vOmJhcg==", "unpaired")]:
+        v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', auth=bad)
+        check(v.status == 401 and v.code == want,
+              "%r answered %r, §8 says %r" % (bad[:28], v.code, want))
+    # During a set-up boot the Wi-Fi doors are open to anyone (§6); outside it they are not.
+    v = gate("GET", "/api/v1/wifi/scan", setup=True)
+    check(v.status == 0 and v.cls == "wifi_setup", "set-up's scan is closed: %r" % v)
+    v = gate("GET", "/api/v1/wifi/scan")
+    check(v.status == 401 and v.code == "unpaired", "an unpaired scan outside set-up: %r" % v)
+    v = gate("POST", "/api/v1/wifi/join", body=b'{"ssid":"x"}', setup=True)
+    check(v.status == 0, "set-up's join is closed: %r" % v)
+
+
+def t_keys():
+    """§5: what a key may be, what comes back, and what it cannot do."""
+    for ty, sc, want in [("signed", ["read"], 200), ("signed", ["read", "control"], 200),
+                         ("bearer", ["control"], 200), ("bearer", ["read", "control"], 400),
+                         ("bearer", ["read"], 400), ("signed", [], 400),
+                         ("signed", ["nonsense"], 400), ("signed", ["read", "read"], 400),
+                         ("signed", ["apps"], 200), ("nonsense", ["read"], 400),
+                         ("signed", ["read", "settings", "themes", "apps", "control"], 200)]:
+        clean_list()
+        st, s1 = P.v("keys", 0, 1, hx(NONCE), bodj({"name": "K", "type": ty, "scopes": sc}))[:2]
+        check(st == str(want), "type %r scopes %r -> %s, wanted %d" % (ty, sc, st, want))
+    # A phone may not mint a scope it does not hold (§5); a caller that is not a person may not
+    # reach the route at all; a key may not mint anything.
+    clean_list()
+    P.v("setc", 1, "1111111122222222", "Phone", "phone", 0, 1 | 2 | 4 | 16,
+        hx(bytes([1] * 32)), EPOCH, 0)
+    st = P.v("keys", 1, 1, hx(NONCE), bodj({"name": "K", "type": "signed",
+                                           "scopes": ["apps"]}))[0]
+    check(st == "400", "a phone minted an apps key")
+    st = P.v("keys", 1, 1, hx(NONCE), bodj({"name": "K", "type": "signed",
+                                           "scopes": ["read", "settings"]}))[0]
+    check(st == "200", "a phone cannot mint a key inside its own scopes")
+    st = P.v("keys", 9, 1, hx(NONCE), bodj({"name": "K", "type": "signed", "scopes": ["read"]}))[0]
+    check(st == "403", "keys_create accepted a caller that is not there")
+    P.v("setc", 2, "5555555566666666", "K", "key", 1, 31, hx(bytes([3] * 32)), EPOCH, 0)
+    st = P.v("keys", 2, 1, hx(NONCE), bodj({"name": "K", "type": "signed", "scopes": ["read"]}))[0]
+    check(st == "403", "a key minted a key")
+    # The wrap: the creator alone can undo it, and the answer never holds the key itself.
+    clean_list()
+    P.v("push", hx(bytes(range(8, 48))))
+    st, s1 = P.v("keys", 0, 1, hx(NONCE), bodj({"name": "Kettle", "type": "signed",
+                                               "scopes": ["read", "control"]}))[:2]
+    j = json.loads(s1)
+    sec = bytes(range(16, 48))
+    check(st == "200" and set(j) == {"id", "type", "scopes", "wrapped"}, "a key answer: %s" % s1)
+    check(j["type"] == "signed" and j["scopes"] == ["read", "control"], "a key answer's fields: %r" % j)
+    check(len(j["id"]) == 16 and len(j["wrapped"]) == 64, "a key answer's shapes: %r" % j)
+    check(o.unwrap(j["wrapped"], MGR_SEC, j["id"], NONCE) == sec, "the wrap does not undo")
+    check(hx(sec) not in s1 and "secret" not in s1, "the answer carried the key itself")
+    st = P.v("keys", 0, 1, "zz" + NONCE[2:], bodj({"name": "K", "type": "signed",
+                                                  "scopes": ["read"]}))[0]
+    check(st == "400", "a malformed X-Orb-Nonce was not bad_request")
+    # The new key signs at once, inside its scopes and no wider.
+    check(gate("GET", "/api/v1/config", cid=j["id"], secret=sec).status == 0,
+          "a new signed key cannot read")
+    v = gate("POST", "/api/v1/apps/install", cid=j["id"], secret=sec, body=b"{}")
+    check(v.status == 403 and v.code == "forbidden", "a read+control key installed an app: %r" % v)
+    # A bearer key: the token the SDK builds from the unwrapped bytes is what the gate wants.
+    clean_list()
+    P.v("push", hx(bytes(range(40, 80))))
+    st, s1 = P.v("keys", 0, 1, hx(NONCE), bodj({"name": "Remote", "type": "bearer",
+                                               "scopes": ["control"]}))[:2]
+    j = json.loads(s1)
+    tok = o.bearer_header(j["id"], bytes(range(48, 80)))
+    check(tok.startswith("Bearer orbk_") and len(tok) == 7 + 86, "the SDK's token shape: %r" % tok)
+    v = gate("POST", "/api/v1/control/knob", body=b'{"turn":-3}', auth=tok)
+    check(v.status == 0 and v.bearer, "a fresh bearer key cannot control: %r" % v)
+    v = gate("GET", "/api/v1/paired", auth=tok)
+    check(v.status == 403, "a bearer key read the paired list: %r" % v)
+
+
+def t_time_and_nonce():
+    """§4 and §8 steps 7 to 11: the boot, the window, the replay store."""
+    clean_list()
+    kw = {"cid": MGR_ID, "secret": MGR_SEC}
+    for d, want in [(0, 0), (299, 0), (300, 0), (301, 401), (-300, 0), (-301, 401),
+                    (3000, 401), (-3000, 401)]:
+        v = gate("GET", "/api/v1/paired", t=EPOCH + d, **kw)
+        check(v.status == want, "X-Orb-Time %+d: %r, wanted %d" % (d, v, want))
+        if want == 401:
+            j = v.json
+            check(v.code == "stale_time" and j["code"] == "stale_time" and
+                  j["error"] == "the request's time is more than five minutes from the orb's clock"
+                  and j["epoch"] == EPOCH and j["boot"] == BOOT,
+                  "stale_time's answer is not §8's: %r" % j)
+    v = gate("GET", "/api/v1/paired", boot_hex="00" * 16, **kw)
+    check(v.status == 401 and v.code == "stale_boot", "a foreign boot id: %r" % v)
+    if v.status == 401:
+        j = v.json
+        check(j["error"] == "the orb restarted since this was signed"
+              and j["epoch"] == EPOCH, "stale_boot's answer: %r" % j)
+    for tm in ["", "-5", "5.0", "1e9", "0x10", "1234567890123", " 12", "12 ", "+12"]:
+        clean_list()
+        _, s1, s2 = P.v("chk", "GET", "/api/v1/paired", MDNS, "", hx(hashlib.sha256(b"").hexdigest()),
+                        "0" * 64, hx(BOOT), hx(MGR_ID), hx(tm), hx(next_nonce()), hx(STA), "",
+                        hx(MDNS), 80, 0, 0, EPOCH)
+        check(s1.split(";")[0] == "401" and json.loads(s2)["code"] == "stale_time",
+              "X-Orb-Time %r was not stale_time: %s" % (tm, s1))
+    # The signature must be recomputed for the odd time values, so check them unsigned: the
+    # order is boot, then time, then the hex fields, then the HMAC (§8's steps 7 to 9).
+    for f, code in [("boot", "stale_boot"), ("time", "stale_time"), ("nonce", "bad_signature"),
+                    ("body", "bad_signature"), ("sig", "bad_signature"), ("caller", "unpaired")]:
+        clean_list()
+        args = {"boot": "zz" + BOOT[2:], "time": "x", "nonce": "Q" * 32, "body": "0" * 63,
+                "sig": "0" * 63, "caller": "n0t hexadecimal"}
+        h = o.sign(MGR_SEC, "GET", "/api/v1/paired", b"", EPOCH, NONCE, BOOT, MGR_ID)
+        h["X-Orb-" + f[0].upper() + f[1:]] = args[f]
+        if f == "body":
+            h["X-Orb-Body"] = "0" * 63
+        _, s1 = P.v("chk", "GET", "/api/v1/paired", MDNS, "", hx(h["X-Orb-Body"]), hx(h["X-Orb-Sig"]),
+                    hx(h["X-Orb-Boot"]), hx(h["X-Orb-Caller"]), hx(h["X-Orb-Time"]),
+                    hx(h["X-Orb-Nonce"]), hx(STA), "", hx(MDNS), 80, 0, 0, EPOCH)[:2]
+        check(s1.split(";")[1] == code, "a bad %s answered %s, wanted %s" % (f, s1, code))
+    # A caller id that is not in the list, and one that is not hex.
+    clean_list()
+    v = gate("GET", "/api/v1/paired", cid="a1b2c3d4e5f60719", secret=MGR_SEC)
+    check(v.status == 401 and v.code == "unpaired", "an unknown caller id: %r" % v)
+    # One nonce, once: the same request twice is a replay, and the second time changes nothing.
+    clean_list()
+    v = gate("GET", "/api/v1/paired", nonce="a" * 32, **kw)
+    check(v.status == 0, "the first use of a nonce was refused: %r" % v)
+    v = gate("GET", "/api/v1/paired", nonce="a" * 32, **kw)
+    check(v.status == 401 and v.code == "replayed"
+          and v.json["error"] == "this request was already used",
+          "a replayed nonce: %r" % v)
+    # A refused request must not spend a nonce (§8 step 11's ordering).
+    clean_list()
+    v = gate("GET", "/api/v1/paired", nonce="b" * 32, cid="ffffffffffffffff", secret=MGR_SEC)
+    check(v.status == 401 and v.code == "unpaired", "an unsigned request: %r" % v)
+    v = gate("GET", "/api/v1/paired", nonce="b" * 32, **kw)
+    check(v.status == 0, "a refused request spent the nonce")
+    # 96 live slots, then the store is full and the answer is 429 busy; 301 s later it is free.
+    clean_list()
+    for i in range(96):
+        v = gate("GET", "/api/v1/paired", nonce="%032x" % (i + 1), t=EPOCH, **kw)
+        if v.status != 0:
+            check(False, "the %dth live nonce was refused early: %r" % (i + 1, v))
+            break
+    v = gate("GET", "/api/v1/paired", nonce="%032x" % 97, t=EPOCH, **kw)
+    check(v.status == 429 and v.code == "busy"
+          and v.json["error"] == "too many signed requests at once; try again in a minute",
+          "a 97th live nonce: %r" % v)
+    clock(T0 + 301 * 1000)
+    v = gate("GET", "/api/v1/paired", t=EPOCH + 301, nonce="%032x" % 98, now=EPOCH + 301, **kw)
+    check(v.status == 0, "the store is still full 301 s later: %r" % v)
+    clock()
+
+
+def t_body():
+    """§4's body hash, streamed: the guard is the hash, not the declared length."""
+    clean_list()
+    kw = {"cid": MGR_ID, "secret": MGR_SEC}
+    body = b'{"tz":"UTC"}'
+    want = hashlib.sha256(body).hexdigest()
+    v = gate("POST", "/api/v1/config", body=body, **kw)
+    check(v.status == 0 and v.armed and v.extra == want, "a body route's verdict: %r" % v)
+    # The body cap belongs to the routes that carry one, not to the gate (§3, §5, §7): 415 for
+    # the content type, 413 past 512 bytes, at every one of those doors.
+    big = hx(b"x" * 513)
+    for verb, line in [("pair/begin", ("begin", 1, big)), ("pair/reveal", ("reveal", 1, big)),
+                       ("pair/wait", ("wait", 1, big)), ("keys", ("keys", 0, 1, hx(NONCE), big)),
+                       ("paired/remove", ("prm", 1, big))]:
+        st, s1 = P.v(*line)[:2]
+        check(st == "413" and json.loads(s1)["code"] == "too_large",
+              "%s at 513 bytes: %s %s" % (verb, st, s1))
+    for verb, line in [("pair/begin", ("begin", 0, hx(b'{"name":"x"}'))),
+                       ("keys", ("keys", 0, 0, hx(NONCE), hx(b'{"name":"x"}'))),
+                       ("paired/remove", ("prm", 0, hx(b'{"id":"%s"}' % ROWS["key"][0].encode()))),
+                       ("control/show", ("showp", 0, hx(b'{"app":"clock"}'))),
+                       ("control/knob", ("knobp", 0, hx(b'{"turn":1}')))]:
+        got = P.v(*line)[1]
+        expect = "json_only" if line[0] in ("showp", "knobp") else \
+            '{"error":"send this as application/json","code":"json_only"}'
+        check(got == expect, "%s without application/json: %s" % (verb, got))
+    check(P.v("showp", 1, big)[1] == "too_large", "control/show took 513 bytes")
+    check(P.v("knobp", 1, big)[1] == "too_large", "control/knob took 513 bytes")
+    # Streaming the exact bytes passes; one wrong byte, one extra byte, or stopping short does not.
+    def fed(data, chunk, clen=None, extra=0, hash_of=None):
+        """The verdict first (that is where the hash is armed), then the streamed bytes."""
+        n = len(body) if clen is None else clen
+        P.v("chk", "POST", "/api/v1/config", MDNS, "", hx(hash_of or want), "0" * 64, hx(BOOT),
+            hx(MGR_ID), hx(str(EPOCH)), hx(next_nonce()), hx(STA), "", hx(MDNS), 80,
+            n, 0, EPOCH)
+        return P.v("arm", n, chunk, extra, hx(data), hash_of or want)[1]
+    check(fed(body, 1) == "1 0 0", "the whole body in 1-byte pieces failed")
+    check(fed(body, 7) == "1 0 0", "the whole body in 7-byte pieces failed")
+    check(fed(b'{"tz":"PST"}', 3) == "0 1 0", "a swapped body did not go bad")
+    check(fed(body, 4, clen=len(body) + 1, extra=1) == "0 1 0", "one byte more than declared passed")
+    check(fed(body[:5], 5, hash_of=want) == "1 0 1", "stopping early says anything but wait")
+    # A declared-no-body request whose X-Orb-Body is not the empty hash is a signature from a
+    # request that had a body (§4).
+    v = gate("POST", "/api/v1/config", body=b"", clen=0, **kw)
+    check(v.status == 0, "a bodyless POST was refused: %r" % v)
+    check(not v.armed, "a bodyless request armed the guard")
+    clean_list()
+    h = o.sign(MGR_SEC, "POST", "/api/v1/config", body, EPOCH, NONCE, BOOT, MGR_ID)
+    _, s1 = P.v("chk", "POST", "/api/v1/config", MDNS, "", h["X-Orb-Body"], h["X-Orb-Sig"], hx(BOOT),
+                hx(MGR_ID), hx(str(EPOCH)), hx(NONCE), hx(STA), "", hx(MDNS), 80, 0, 0,
+                EPOCH)[:2]
+    check(s1.split(";")[1] == "bad_signature",
+          "no body with another body's hash: %s" % s1)
+
+
+def bodj(d):
+    """A body with no spaces in it, hexed for the pipe."""
+    return hx(json.dumps(d, separators=(",", ":")).encode())
+
+
+def pair(name="Phone-One", kind="phone", kc=None, commit=None):
+    """Steps 1 and 2 of §3 against the core: returns (pair id, skC, pkC, begin, reveal)."""
+    skc, pkc = kc if kc else o.keypair()
+    _, s1 = P.v("begin", 1, bodj({"name": name, "kind": kind,
+                                 "commit": commit if commit else o.commit(pkc)}))[:2]
+    begin = json.loads(s1)
+    _, s1 = P.v("reveal", 1, bodj({"pair": begin["pair"], "pub": hx(pkc)}))[:2]
+    return begin["pair"], skc, pkc, begin, json.loads(s1)
+
+
+def t_pair():
+    """§3: the whole handshake, with the code checked against what the other side computes."""
+    clean_list()
+    pid, skc, pkc, begin, rev = pair()
+    check(rev == {"state": "confirm"}, "reveal did not answer confirm: %r" % rev)
+    check(begin["expires"] == 120, "begin's expires is not §3's 120: %r" % begin)
+    pko = bytes.fromhex(begin["orb_pub"])
+    want = o.code(pkc, pko)
+    glass = P.v("glass", T0 + 5000)[1].split(";")
+    check(glass[0] == want, "the glass shows %r, the phone computes %r" % (glass[0], want))
+    check(glass[1] == "Phone-One" and glass[2] == "2", "the glass does not name the caller: %r" % glass)
+    _, s1 = P.v("wait", 1, bodj({"pair": pid}))[:2]
+    check(s1 == '{"state":"confirm"}', "wait before the press is not confirm: %s" % s1)
+    P.v("ans", "yes", T0 + 9000)
+    w = json.loads(P.v("wait", 1, bodj({"pair": pid}))[1])
+    check(w.get("state") == "paired" and len(w.get("id", "")) == 16, "wait after the press: %r" % w)
+    # Both sides derive the same secret from the exchange, and it is that caller's key already.
+    secret = o.pair_secret(o.x25519(skc, pko), pkc, pko)
+    check(int(P.v("count")[1]) == 2, "the list should hold the manager and the phone")
+    rows = [P.v("dump", i)[1] for i in range(8)]
+    row = [r for r in rows if r and r.split(";")[2] == "phone"]
+    check(len(row) == 1 and row[0].split(";")[0] == w["id"] and
+          bytes.fromhex(row[0].split(";")[1]) == secret,
+          "the stored caller is not the paired one: %r" % (row,))
+    v = gate("GET", "/api/v1/status", cid=w["id"], secret=secret)
+    check(v.status == 0, "a freshly paired caller cannot sign: %r" % v)
+    # A capture of the exchange yields nothing that signs (§3 step 5): the secret never crossed.
+    wire = json.dumps([begin, rev, w])
+    check(hx(secret) not in wire and hx(skc) not in wire and len(secret) == 32,
+          "the secret or a private key crossed the wire")
+    # The kept answer window closes 30 s after it was granted.
+    clock(T0 + 9000 + 31 * 1000)
+    st, s1 = P.v("wait", 1, bodj({"pair": pid}))[:2]
+    check(st == "410" and json.loads(s1)["code"] == "no_pairing",
+          "a kept answer past 30 s is not 410 no_pairing: %s %s" % (st, s1))
+
+
+def t_pair_refusals():
+    """The wrong end of §3, one door at a time."""
+    clean_list()
+    st, s1 = P.v("begin", 0, bodj({"name": "A", "kind": "phone", "commit": "00" * 32}))[:2]
+    check(st == "415" and json.loads(s1)["code"] == "json_only", "no Content-Type: %s %s" % (st, s1))
+    st, s1 = P.v("begin", 1, hx(b"x" * 600))[:2]
+    check(st == "413" and json.loads(s1)["code"] == "too_large", "a 600-byte begin: %s %s" % (st, s1))
+    for body in [b'{"name":"A","kind":"phone"}',
+                 b'{"name":"A","kind":"phone","commit":"' + b"0" * 64 + b'","x":1}',
+                 b'{"name":"A","kind":"phone","commit":"0"}</dev/null',
+                 b'{"name":"A","kind":"phone","commit":"zz' + b"0" * 62 + b'"}',
+                 b'{"name":"A","name":"B","kind":"phone","commit":"' + b"0" * 64 + b'"}',
+                 b'[1,2]', b'{"name":"A","kind":"phone","commit":{"h":"' + b"0" * 64 + b'"}}',
+                 b'{"name":"A",']:
+        st, s1 = P.v("begin", 1, hx(body))[:2]
+        check(st == "400" and json.loads(s1)["code"] == "bad_request",
+              "a bad begin was not 400 bad_request: %r -> %s %s" % (body, st, s1))
+    for name in ["", "x" * 33, 'say"hi"', "line\nbreak", bytes([0x7f]).decode("latin-1")]:
+        clean_list()
+        st = P.v("begin", 1, bodj({"name": name, "kind": "phone", "commit": "00" * 32}))[0]
+        check(st == "400", "the name %r was accepted" % (name,))
+    clean_list()
+    for kind in ["key", "nonsense", ""]:
+        st = P.v("begin", 1, bodj({"name": "ok", "kind": kind, "commit": "00" * 32}))[0]
+        check(st == "400", "kind %r was accepted for pairing" % kind)
+    clean_list()
+    P.v("begin", 1, bodj({"name": "Busy", "kind": "phone", "commit": o.commit(bytes(32))}))
+    st, s1 = P.v("begin", 1, bodj({"name": "Twice", "kind": "phone",
+                                  "commit": o.commit(bytes(32))}))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "pairing_busy",
+          "a second begin while one waits: %s %s" % (st, s1))
+    clean_list()
+    skc, pkc = o.keypair()
+    pid = json.loads(P.v("begin", 1, bodj({"name": "Swap", "kind": "phone",
+                                           "commit": o.commit(pkc)}))[1])["pair"]
+    st, s1 = P.v("reveal", 1, bodj({"pair": pid, "pub": hx(bytes(32))}))[:2]
+    check(st == "400" and json.loads(s1)["code"] == "bad_commit", "a wrong commitment: %s %s" % (st, s1))
+    st, s1 = P.v("reveal", 1, bodj({"pair": pid, "pub": hx(pkc)}))[:2]
+    check(st == "410" and json.loads(s1)["code"] == "no_pairing",
+          "a reveal after the bad_commit that dropped it: %s %s" % (st, s1))
+    st = P.v("begin", 1, bodj({"name": "Again", "kind": "phone",
+                               "commit": o.commit(bytes(32))}))[0]
+    check(st == "200", "a begin after a bad_commit is refused (%s)" % st)
+    # A begin nobody revealed is dropped after 30 s, so the next one is not "busy".
+    clean_list()
+    P.v("begin", 1, bodj({"name": "Stale", "kind": "phone", "commit": o.commit(bytes(32))}))
+    clock(T0 + 31 * 1000)
+    st = P.v("begin", 1, bodj({"name": "Next", "kind": "phone", "commit": o.commit(bytes(32))}))[0]
+    check(st == "200", "a begin 31 s old still holds the door")
+    # A cancel on the glass, and an expiry, both answer the poll 410.
+    clean_list()
+    pid, skc, pkc, begin, rev = pair()
+    P.v("ans", "no", T0 + 6000)
+    st, s1 = P.v("wait", 1, bodj({"pair": pid}))[:2]
+    check(st == "410" and json.loads(s1)["code"] == "no_pairing",
+          "a cancelled pairing is not 410 no_pairing: %s %s" % (st, s1))
+    clean_list()
+    pid, skc, pkc, begin, rev = pair()
+    clock(T0 + 121 * 1000)
+    st = P.v("wait", 1, bodj({"pair": pid}))[0]
+    check(st == "410", "a reveal 121 s old is still answerable (%s)" % st)
+    # An unknown pair id, and a wait for someone else's pairing.
+    clean_list()
+    st = P.v("wait", 1, bodj({"pair": "00" * 8}))[0]
+    check(st == "410", "wait for a pairing that never began: %s" % st)
+    # Eight callers refuse at either door, and the press that races them ends 410 full.
+    clean_list()
+    for i in range(1, 8):
+        P.v("setc", i, "%02x" % i * 8, "Fill-%d" % i, "phone", 0, 31, hx(bytes([i] * 32)), EPOCH, 0)
+    check(int(P.v("count")[1]) == 8, "the filler list does not hold 8")
+    st, s1 = P.v("begin", 1, bodj({"name": "Ninth", "kind": "phone",
+                                  "commit": o.commit(bytes(32))}))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "full", "a ninth begin: %s %s" % (st, s1))
+    st, s1 = P.v("keys", 0, 1, hx(NONCE), bodj({"name": "Ninth", "type": "signed",
+                                               "scopes": ["read"]}))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "full", "a ninth key: %s %s" % (st, s1))
+    check(P.v("cable", hx("Ninth"), T0)[1] == "full", "a ninth cable pairing")
+    clean_list()
+    pid, skc, pkc, begin, rev = pair()
+    for i in range(1, 8):
+        P.v("setc", i, "%02x" % (i + 9) * 8, "Late-%d" % i, "phone", 0, 31,
+            hx(bytes([i] * 32)), EPOCH, 0)
+    P.v("ans", "yes", T0 + 7000)
+    st, s1 = P.v("wait", 1, bodj({"pair": pid}))[:2]
+    check(st == "410" and json.loads(s1)["code"] == "full",
+          "a press with eight stored is not 410 full: %s %s" % (st, s1))
+    clean_list()
+    P.v("ans", "yes", T0)
+    check(int(P.v("count")[1]) == 1, "a press with nothing on the glass made a caller")
+
+
+# ------------------------------------------------------------------ §9's list
+def t_paired():
+    """§9: what the list says, who may call, and what a removal does to the caller."""
+    clean_list()
+    P.v("setc", 1, ROWS["phone"][0], "Kitchen·Cell", "phone", 0, 31, hx(ROWS["phone"][1]),
+        EPOCH - 500, EPOCH - 100)
+    P.v("setc", 2, ROWS["key"][0], "Read-only", "key", 1, 1, hx(ROWS["key"][1]), EPOCH, 0)
+    P.v("setc", 3, ROWS["bearer"][0], "Remote", "key", 2, 16, hx(ROWS["bearer"][1]), EPOCH, 7)
+    P.v("save")
+    st, s1 = P.v("paired", 0)[:2]
+    j = json.loads(s1)
+    check(st == "200", "the paired list was not 200: %s" % st)
+    check(j["max"] == 8 and j["you"] == MGR_ID, "the list's head: %r" % j)
+    check([c["id"] for c in j["callers"]] == [MGR_ID, ROWS["phone"][0], ROWS["key"][0],
+                                              ROWS["bearer"][0]],
+          "the list is not in slot order: %r" % j["callers"])
+    c0, c1, c2, c3 = j["callers"]
+    check(c0["name"] == "Test-Cell" and c0["kind"] == "manager" and c0["created"] == EPOCH
+          and c0["last_use"] == 0, "a person row: %r" % c0)
+    check("type" not in c0 and "scopes" not in c0, "a person row carries key fields: %r" % c0)
+    check(c1["kind"] == "phone" and c1["last_use"] == EPOCH - 100, "a phone's row: %r" % c1)
+    check(c2["type"] == "signed" and c2["scopes"] == ["read"], "a signed key's row: %r" % c2)
+    check(c3["type"] == "bearer" and c3["scopes"] == ["control"], "a bearer key's row: %r" % c3)
+    # The list names the caller who asked, and 413 when it would not fit (§9's answer shape).
+    check(json.loads(P.v("paired", 2)[1])["you"] == ROWS["key"][0], "the list's you is wrong")
+    check(json.loads(P.v("paired", 9)[1])["you"] == "", "an out-of-range you filled an id")
+
+    # POST /api/v1/paired/remove: the row goes, RAM and NVS at once.
+    st, s1 = P.v("prm", 1, hx(json.dumps({"id": ROWS["key"][0]}).encode()))[:2]
+    check(st == "200" and json.loads(s1) == {"removed": ROWS["key"][0]},
+          "removing a caller: %s %s" % (st, s1))
+    check(int(P.v("count")[1]) == 3, "the count did not follow the removal")
+    check(P.v("dirty")[1] == "1", "the removal did not mark the list dirty")
+    v = gate("GET", "/api/v1/config", cid=ROWS["key"][0], secret=ROWS["key"][1])
+    check(v.status == 401 and v.code == "unpaired",
+          "the removed caller's next request: %r (§9 says 401 unpaired)" % v)
+    # A caller may remove itself (§9's sentence about the Settings page).
+    st, s1 = P.v("prm", 1, hx(json.dumps({"id": ROWS["phone"][0]}).encode()))[:2]
+    check(st == "200", "a caller cannot remove itself: %s %s" % (st, s1))
+    # Unknown, malformed, non-hex, too big and non-JSON each answer their own way.
+    st, s1 = P.v("prm", 1, hx(json.dumps({"id": "0011223344556677"}).encode()))[:2]
+    check(st == "404" and json.loads(s1)["code"] == "no_such_caller",
+          "removing a caller that is not there: %s %s" % (st, s1))
+    for body in [b'{"id":"zz11223344556677"}', b'{"id":"001122334455667"}',
+                 b'{"id":"00112233445566778"}', b'{}', b'{"name":"x"}', b'[1]', b'{"id":3}']:
+        st, s1 = P.v("prm", 1, hx(body))[:2]
+        check(st == "400" and json.loads(s1)["code"] == "bad_request",
+              "a bad remove body %r: %s %s" % (body, st, s1))
+    st, s1 = P.v("prm", 0, hx(b'{"id":"' + ROWS["bearer"][0].encode() + b'"}'))[:2]
+    check(st == "415" and json.loads(s1)["code"] == "json_only", "a remove with no Content-Type")
+    st, s1 = P.v("prm", 1, hx(b'{"id":"0011223344556677","pad":"' + b"p" * 600 + b'"}'))[:2]
+    check(st == "413" and json.loads(s1)["code"] == "too_large", "a 600-byte remove body")
+    # The two-press page removes by slot, and refuses a slot nobody holds.
+    clean_list()
+    check(P.v("rmidx", 3)[1] == "0", "remove_index answered yes for an empty slot")
+    check(P.v("rmidx", -1)[1] == "0" and P.v("rmidx", 8)[1] == "0", "remove_index has no bounds")
+    check(P.v("rmidx", 0)[1] == "1", "remove_index refused the manager")
+    check(int(P.v("count")[1]) == 0 and P.v("dirty")[1] == "1",
+          "remove_index did not empty the list or mark it dirty")
+
+
+# ---------------------------------------------------------------- §7's control
+def t_control():
+    """§7: the two bodies, the range they allow, and the one bucket in front of them."""
+    ok = [('{"turn":1}', "1 0 0"), ('{"turn":-1}', "-1 0 0"), ('{"turn":10}', "10 0 0"),
+          ('{"turn":-10}', "-10 0 0"), ('{"press":true}', "0 1 0"), ('{"hold":true}', "0 0 1")]
+    for body, want in ok:
+        check(P.v("knobp", 1, hx(body))[1] == want, "knob %r answered %r, wanted %r"
+              % (body, P.v("knobp", 1, hx(body))[1], want))
+    bad = ['{"turn":0}', '{"turn":11}', '{"turn":-11}', '{"turn":1.5}', '{"turn":-0.5}',
+           '{"turn":1e999}', '{"turn":1e99}', '{"turn":"1"}', '{"turn":null}', '{"turn":true}',
+           '{"turn":[]}', '{"turn":{}}', '{"press":false}', '{"press":"true"}', '{"hold":1}',
+           '{}', '{"x":1}', '{"turn":1,"press":true}', '{"turn":1,"x":2}', '{"press":true,"hold":true}',
+           '{"turn":1,"turn":2}', '[1]', 'not json', '{"turn":1', '', ' ']
+    for body in bad:
+        st = P.v("knobp", 1, hx(body.encode()))[1]
+        check(st == "bad_request", "knob %r answered %r, wanted bad_request" % (body, st))
+    check(P.v("knobp", 0, hx(b'{"turn":1}'))[1] == "json_only", "knob with no Content-Type")
+    check(P.v("knobp", 1, hx(b'{"turn":1,"pad":"' + b"p" * 600 + b'"}'))[1] == "too_large",
+          "a 600-byte knob body")
+
+    good = [('{"slug":"pomodoro"}', "pomodoro"), ('{"slug":"x"}', "x"),
+            ('{"slug":"a_9"}', "a_9"), ('{"slug":"%s"}' % ("z" * 31), "z" * 31)]
+    for body, want in good:
+        check(P.v("showp", 1, hx(body.encode()))[1] == want,
+              "show %r answered %r, wanted %r" % (body, P.v("showp", 1, hx(body.encode()))[1], want))
+    for body in ['{}', '{"slug":""}', '{"slug":"Pomodoro"}', '{"slug":"po-mo"}',
+                 '{"slug":"%s"}' % ("z" * 32,), '{"slug":3}', '{"slug":null}', '{"slug":[]}',
+                 '{"slug":"pomodoro","type":"headline"}', '{"text":"hello"}',
+                 '{"slug":"pomodoro","slug":"x"}', '{"SLUG":"pomodoro"}', '{"slug":pomodoro}']:
+        st = P.v("showp", 1, hx(body.encode()))[1]
+        check(st == "bad_request", "show %r answered %r, wanted bad_request" % (body, st))
+    check(P.v("showp", 0, hx(b'{"slug":"pomodoro"}'))[1] == "json_only", "show without JSON")
+    check(P.v("showp", 1, hx(b'{"slug":"pomodoro","pad":"' + b"p" * 600 + b'"}'))[1] == "too_large",
+          "a 600-byte show body")
+
+    # The bucket: five at once, then one back every 250 ms, and never a burst after a wait.
+    def burst(n, ms):
+        P.v("kinit")
+        out = [P.v("take", ms + i)[1] for i in range(n)]
+        return out
+    got = burst(7, T0)
+    check(all(g.startswith("1") for g in got[:5]), "the first five were refused: %r" % got)
+    check(got[5].startswith("0") and got[6].startswith("0"), "the 6th and 7th were let through: %r" % got)
+    check(got[5].split()[1] == "0", "a denied event still spent a token: %r" % got[5])
+    P.v("kinit")
+    g = P.v("take", T0)[1]
+    check(g == "1 4", "the first take is not 4 left: %r" % g)
+    for _ in range(4):    # the refill edges are only visible from an empty bucket
+        g = P.v("take", T0)[1]
+        check(g.startswith("1"), "the drain was refused early: %r" % g)
+    g = P.v("take", T0)[1]
+    check(g == "0 0", "the drained bucket still gave: %r" % g)
+    for ms, want in [(T0 + 249, "0 0"), (T0 + 250, "1 0"), (T0 + 499, "0 0"), (T0 + 500, "1 0")]:
+        g = P.v("take", ms)[1]
+        check(g == want, "take at the refill edge %r: %r" % (ms, g))
+    P.v("kinit")
+    g = P.v("take", T0 + 10000)[1]
+    check(g == "1 4", "a long wait did not refill the bucket: %r" % g)
+    # A clock that jumps backwards (an SNTP answer lands) costs the one request it lets
+    # through and mints nothing: the next token waits a full interval from the jumped-to now.
+    clock_ms = T0 + 4
+    g = P.v("take", clock_ms)[1]
+    check(g == "1 3", "the backwards jump did not cost exactly one token: %r" % g)
+    g = P.v("take", clock_ms + 2)[1]
+    check(g == "1 2", "a backwards clock spent more than one token: %r" % g)
+    g = P.v("take", clock_ms + 3)[1]
+    check(g == "1 1", "the spend-down went wrong: %r" % g)
+    g = P.v("take", clock_ms + 4)[1]
+    check(g == "1 0", "the spend-down went wrong twice: %r" % g)
+    g = P.v("take", clock_ms + 249)[1]
+    check(g.startswith("0"), "a backwards clock minted a burst: %r" % g)
+    g = P.v("take", clock_ms + 251)[1]
+    check(g == "1 0", "the refill after a jump never came: %r" % g)
+
+
+def t_slow_down():
+    """§7's bucket seen through the gate: the 6th request in a second is 429 slow_down."""
+    clean_list()
+    P.v("kinit")
+    codes, codes2 = [], []
+    for i in range(7):
+        v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', cid=MGR_ID,
+                 secret=MGR_SEC, nonce="%032x" % (i + 1))
+        codes.append(v.status)
+        if v.status == 429:
+            codes2.append(v)
+    check(codes[:5] == [0] * 5 and codes[5] == 429 and codes[6] == 429,
+          "the burst answered %r" % (codes,))
+    v = codes2[0]
+    check(v.code == "slow_down" and v.json["error"] == "too many knob events; slow down",
+          "slow_down's answer: %r" % v.json)
+    # A refused event spends nothing else: no nonce, and no last_use either.
+    v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', cid=MGR_ID,
+             secret=MGR_SEC, nonce="f" * 32)
+    check(v.status == 429, "a token-less event got a nonce slot: %r" % v)
+    clock(T0 + 300)
+    v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', cid=MGR_ID,
+             secret=MGR_SEC, nonce="f" * 32)
+    check(v.status == 0, "the bucket did not refill after 300 ms: %r" % v)
+    clock()
+
+
+# ------------------------------------------------------- §3's cable, and §2's blob
+def t_cable():
+    """The serial PAIR verb: the cable is the proof, so a name in and a key out."""
+    clean_list()
+    P.v("push", hx(bytes.fromhex("c8d9eaf5b6a7c8d9") + bytes(range(0x40, 0x68))))
+    st = P.v("cable", hx("Studio"), T0)[1].split(" ")
+    check(len(st) == 2 and len(st[0]) == 16 and len(st[1]) == 64, "the cable's answer: %r" % st)
+    check(int(P.v("count")[1]) == 2, "the cable did not store a caller")
+    row = P.v("dump", 1)[1].split(";")
+    check(row[0] == st[0] and row[1] == st[1] and row[2] == "manager" and row[3] == "0"
+          and row[4] == "31" and row[8] == "Studio", "what the cable stored: %r" % row)
+    # The caller the cable made may sign at once, and reach everything a manager reaches.
+    v = gate("POST", "/api/v1/paired/remove", body=json.dumps({"id": st[0]},
+             separators=(",", ":")).encode(), cid=st[0], secret=bytes.fromhex(st[1]))
+    check(v.status == 0, "the cable's own caller cannot sign a removal: %r" % v)
+    st2 = P.v("prm", 1, hx(json.dumps({"id": st[0]}, separators=(",", ":")).encode()))[0]
+    check(st2 == "200", "the cable's own caller cannot remove itself: %s" % st2)
+    check(P.v("cable", hx(""), T0)[1] == "bad-name", "the cable took an empty name")
+    check(P.v("cable", hx("x" * 33), T0)[1] == "bad-name", "the cable took a 33-byte name")
+    check(P.v("cable", hx('say"hi"'), T0)[1] == "bad-name", "the cable took a name to escape")
+    # Eight callers and the cable is refused too, at the same word as every other door.
+    for i in range(1, 8):
+        P.v("setc", i, "%02x" % (i * 17) * 8, "Full-%d" % i, "phone", 0, 31,
+            hx(bytes([i] * 32)), EPOCH, 0)
+    check(P.v("cable", hx("Ninth"), T0)[1] == "full", "the cable paired a ninth caller")
+
+
+def t_blob():
+    """§2: one versioned blob whose hash is the whole story, and the save rule."""
+    clean_list()
+    P.v("setc", 1, ROWS["phone"][0], "Pomodór", "phone", 0, 31, hx(ROWS["phone"][1]),
+        EPOCH - 1000, EPOCH - 50)
+    P.v("setc", 2, ROWS["bearer"][0], "Remote", "key", 2, 16, hx(ROWS["bearer"][1]), EPOCH, 0)
+    hexed = P.v("blob", "w")[2]
+    blob = bytes.fromhex(hexed)
+    check(len(blob) == 738, "the blob is %d bytes, §2 says 738" % len(blob))
+    check(blob[0] == 1 and blob[1] == 3, "the blob's version and count: %r" % blob[:2])
+    # A reload into a spent orb brings every field back, and the state says it is stored.
+    P.v("wipe")
+    P.v("init")
+    check(P.v("blob", "r", hexed)[1].startswith("1 3"), "the blob did not read back")
+    check(int(P.v("count")[1]) == 3, "the reloaded list is not three callers deep")
+    for i in (0, 1, 2):
+        check(P.v("dump", i)[1] != "", "the reloaded slot %d is empty" % i)
+    row = P.v("dump", 1)[1].split(";")
+    check(row[0] == ROWS["phone"][0] and row[1] == hx(ROWS["phone"][1]) and row[2] == "phone"
+          and row[4] == "31" and int(row[5]) == EPOCH - 1000 and int(row[6]) == EPOCH - 50
+          and row[8] == "Pomodór", "what came back in slot 1: %r" % row)
+    v = gate("GET", "/api/v1/status", cid=ROWS["phone"][0], secret=ROWS["phone"][1])
+    check(v.status == 0, "a reloaded caller cannot sign: %r" % v)
+    check(P.v("dirty")[1] == "0", "a reload left the list dirty")
+    # Every byte is inside the check: one flip anywhere loads nothing at all.
+    for off in (0, 1, 2, 45, 100, 300, 600, 737):
+        bad = bytearray(blob)
+        bad[off] ^= 0x01
+        P.v("setc", 5, "5a5a5a5a5a5a5a5a", "Canary", "phone", 0, 31, hx(bytes([9] * 32)), EPOCH, 0)
+        check(P.v("blob", "r", bad.hex())[1].startswith("0"), "a flip at %d was accepted" % off)
+        check(int(P.v("count")[1]) == 0, "a rejected blob left %d callers behind" % int(P.v("count")[1]))
+    for n in (0, 1, 737, 739, 1476):
+        check(P.v("blob", "r", hexed[:2 * n] if n < 738 else hexed + "00" * (n - 738))[1]
+              .startswith("0"), "a blob %d bytes long was accepted" % n)
+    # §11's trailing garbage: the writer's exact length is the only accepted one, so a
+    # valid blob with bytes after it — even a whole second blob — loads nothing at all.
+    check(P.v("blob", "r", hexed + hx(b"\xde\xad"))[1].startswith("0"),
+          "two trailing bytes after a valid blob were accepted")
+    P.v("setc", 5, "5a5a5a5a5a5a5a5a", "Canary", "phone", 0, 31, hx(bytes([9] * 32)), EPOCH, 0)
+    check(P.v("blob", "r", hexed + hexed)[1].startswith("0"), "a doubled blob was accepted")
+    check(int(P.v("count")[1]) == 0, "the doubled blob left %d callers behind" % int(P.v("count")[1]))
+    # A blob whose records do not match its count, and one that is an erased page.
+    forged = bytearray(blob)
+    forged[1] = 2
+    h = hashlib.sha256(bytes(forged[:706])).hexdigest()
+    check(P.v("blob", "r", forged[:706].hex() + h)[1].startswith("0"), "a wrong count was accepted")
+    check(P.v("blob", "r", "ff" * 738)[1].startswith("0"), "an erased page was accepted")
+    check(P.v("blob", "r", "00" * 738)[1].startswith("0"), "an all-zero page was accepted")
+    # A record that could not have been written: a signed key whose scopes byte reaches
+    # past the five, or says none. The hash is made to fit, so only the record can refuse it.
+    clean_list()
+    P.v("setc", 1, ROWS["key"][0], "Half", "key", 1, 31, hx(ROWS["key"][1]), EPOCH, 0)
+    kblob = bytes.fromhex(P.v("blob", "w")[2])
+    for scopes in (0x21, 0x80, 0x00):
+        forged = bytearray(kblob)
+        forged[2 + 88 + 40 + 2] = scopes                      # slot 1's flags: kind, type, scopes
+        h = hashlib.sha256(bytes(forged[:706])).hexdigest()
+        check(P.v("blob", "r", forged[:706].hex() + h)[1].startswith("0"),
+              "a stored key with scopes 0x%02x was accepted" % scopes)
+        check(int(P.v("count")[1]) == 0,
+              "a stored key with scopes 0x%02x left %d callers behind" % (scopes, int(P.v("count")[1])))
+
+    # §2's save rule: a change is dirty at once; a last_use rides along once an hour.
+    clean_list()
+    P.v("save")
+    check(P.v("dirty", EPOCH)[1] == "0", "a stored list with nothing changed is dirty")
+    v = gate("GET", "/api/v1/paired", cid=MGR_ID, secret=MGR_SEC)
+    check(v.status == 0, "the warm-up request was refused: %r" % v)
+    check(P.v("dirty", EPOCH)[1] == "1", "a caller's first use did not ask to be stored")
+    P.v("save")
+    v = gate("GET", "/api/v1/paired", cid=MGR_ID, secret=MGR_SEC, t=EPOCH + 600,
+             now=EPOCH + 600)
+    check(v.status == 0, "the second request was refused: %r" % v)
+    check(P.v("dirty", EPOCH + 600)[1] == "0",
+          "a last_use bump asked for a write inside the hour")
+    check(P.v("dirty", EPOCH + 3600)[1] == "1",
+          "an hour of last_use drift did not ask for a flush")
+    P.v("save")
+    P.v("setc", 4, "4444444455555555", "New", "phone", 0, 31, hx(bytes([8] * 32)), EPOCH, EPOCH)
+    check(P.v("dirty", EPOCH + 3600)[1] == "1", "a new caller did not mark the list dirty")
+    P.v("save")
+    check(P.v("dirty", EPOCH + 3600)[1] == "0", "orb_auth_saved left it dirty")
+
+
+def t_factory_reset():
+    """§11's factory row: the list is empty in RAM, and dirty so the blob is rewritten."""
+    clean_list()
+    P.v("setc", 3, "3333333333333333", "Three", "phone", 0, 31, hx(bytes([3] * 32)), EPOCH, 0)
+    pid, skc, pkc, begin, rev = pair("Cancel Me")
+    check(P.v("glass", T0 + 1000)[1] != "-", "nothing was on the glass to begin with")
+    P.v("clear")
+    check(int(P.v("count")[1]) == 0, "a factory reset left callers behind")
+    check(json.loads(P.v("paired", 0)[1])["callers"] == [],
+          "the paired list after a factory reset still names callers")
+    check(P.v("glass", T0 + 1000)[1] == "-", "a factory reset left a pairing on the glass")
+    st = P.v("wait", 1, bodj({"pair": pid}))[0]
+    check(st == "410", "the poll after a factory reset answered %s, not 410" % st)
+    check(P.v("dirty")[1] == "1", "a factory reset did not mark the list for rewriting")
+    check(P.v("blob", "w")[2].startswith("0100"), "the blob after a reset is not an empty list")
+    # A spent boot id: the next request says stale_boot with the new one.
+    v = gate("GET", "/api/v1/paired", cid=MGR_ID, secret=MGR_SEC)
+    check(v.status == 401 and v.code == "unpaired", "a reset orb still knows a caller: %r" % v)
+
+
+# -------------------------------------------------- §8's vocabulary, in full
+MSGS = {  # design §8's table, verbatim, and the one thing the page shows the user
+    "wrong_host":       (421, "this orb answers only to its own address"),
+    "unpaired":         (401, "pair with this orb first"),
+    "stale_boot":       (401, "the orb restarted since this was signed"),
+    "stale_time":       (401, "the request's time is more than five minutes from the orb's clock"),
+    "bad_signature":    (401, "the request's signature did not check out"),
+    "replayed":         (401, "this request was already used"),
+    "forbidden":        (403, "this caller is not allowed to do that"),
+    "not_over_lan":     (403, "a factory reset is done on the orb itself or over the USB cable"),
+    "busy":             (429, "too many signed requests at once; try again in a minute"),
+    "slow_down":        (429, "too many knob events; slow down"),
+    "too_large":        (413, "the request body is too large"),
+    "bad_request":      (400, "the request is not valid"),
+    "json_only":        (415, "send this as application/json"),
+    "full":             (409, "this orb already has 8 paired callers; remove one first"),
+    "pairing_busy":     (409, "another pairing is waiting on the orb's screen"),
+    "no_pairing":       (410, "that pairing is not waiting any more"),
+    "bad_commit":       (400, "the key does not match its commitment"),
+    "bad_key":          (400, "that key cannot be used"),
+    "no_such_caller":   (404, "no paired caller with that id"),
+    "no_such_app":      (404, "no installed app by that name"),
+    "not_walkable":     (409, "that app can't be put on the display"),
+    "pairing_on_glass": (409, "a pairing is waiting on the orb's screen"),
+    "not_app_on_glass": (409, "knob input goes to an app; show one first"),
+    "not_armed":        (409, "a turn goes to an app that owns the knob; press first"),
+}
+
+
+def t_vocab():
+    """§8's table: the core's words are the design's words, and its refusals always fit."""
+    for code, (status, text) in MSGS.items():
+        check(P.v("statusof", code)[1] == str(status), "status_of(%s) != %d" % (code, status))
+        got = P.v("sentence", code)[1]
+        check(got == text, "sentence(%s) is %r, §8 says %r" % (code, got, text))
+    for code in ["", "nope", "Wrong_Host", "wronghost", "wrong host"]:
+        check(P.v("sentence", code)[1] == "", "an unknown code %r has a sentence" % code)
+        check(P.v("statusof", code)[1] == "0", "an unknown code %r has a status" % code)
+    # Every refusal fits the header's promise, the longest sentence and all.
+    clean_list()
+    for code in MSGS:
+        s1 = P.v("refusal", code, EPOCH)[1]
+        check(s1 != "none" and len(s1) <= 192, "%s's refusal does not fit 192: %r" % (code, s1))
+        j = json.loads(s1)
+        check(j["error"] == MSGS[code][1] and j["code"] == code, "%s's refusal shape: %s" % (code, s1))
+        check(sorted(j) == (["boot", "code", "epoch", "error"] if code in ("stale_boot", "stale_time") else ["code", "error"]),
+              "%s's refusal shape: %s" % (code, s1))
+    for code in ["stale_time", "stale_boot"]:
+        j = json.loads(P.v("refusal", code, 1234567890)[1])
+        check(sorted(j) == ["boot", "code", "epoch", "error"],
+              "%s does not say the epoch and the boot: %r" % (code, j))
+        check(j["epoch"] == 1234567890 and j["boot"] == BOOT, "%s's resync values: %r" % (code, j))
+    # The state stays inside the promise the header makes (§2: one blob, no allocation).
+    check(int(P.v("size")[1]) < 8192, "orb_auth_t is %s bytes, the header says under 8 KB"
+          % P.v("size")[1])
+
+
+def t_may():
+    """§6's rights at the door itself: a key's scopes are the whole of what it may do."""
+    clean_list()
+    P.v("setc", 1, ROWS["key"][0], "Half", "key", 1, 1 | 16, hx(ROWS["key"][1]), EPOCH, 0)
+    for cls, want in [("read", 1), ("control", 1), ("settings", 0), ("themes", 0), ("apps", 0),
+                      ("files", 0), ("wifi", 0), ("pairadmin", 0), ("firmware", 0),
+                      ("debug", 0), ("never", 0), ("open", 0), ("captive", 0)]:
+        check(P.v("may", 1, cls)[1] == str(want), "a read+control key on %s" % cls)
+    P.v("setc", 1, ROWS["key"][0], "All", "key", 1, 31, hx(ROWS["key"][1]), EPOCH, 0)
+    for cls in ["read", "settings", "themes", "apps", "control"]:
+        check(P.v("may", 1, cls)[1] == "1", "an all-scopes key on %s" % cls)
+    for cls in ["files", "wifi", "pairadmin", "firmware", "debug", "never", "wifi_setup"]:
+        check(P.v("may", 1, cls)[1] == "0", "a key reached %s" % cls)
+    P.v("setc", 1, ROWS["bearer"][0], "Bearer", "key", 2, 16, hx(ROWS["bearer"][1]), EPOCH, 0)
+    for cls in CLASS_NAMES:
+        want = 1 if cls == "control" else 0
+        check(P.v("may", 1, cls)[1] == str(want), "a bearer key on %s" % cls)
+    # A phone: everything but the app doors, which are a manager's and an sdk's (§6).
+    P.v("setc", 1, ROWS["phone"][0], "Phone", "phone", 0, 1 | 2 | 4 | 16 | 32 | 64 | 128 | 512,
+        hx(ROWS["phone"][1]), EPOCH, 0)
+    for cls, want in [("read", 1), ("settings", 1), ("themes", 1), ("control", 1), ("files", 1),
+                      ("wifi", 1), ("wifi_setup", 1), ("pairadmin", 1), ("firmware", 0),
+                      ("apps", 0), ("debug", 0), ("never", 0)]:
+        check(P.v("may", 1, cls)[1] == str(want), "a phone on %s" % cls)
+    P.v("setc", 1, ROWS["sdk"][0], "Sdk", "sdk", 0, 31, hx(ROWS["sdk"][1]), EPOCH, 0)
+    check(P.v("may", 1, "apps")[1] == "1", "an sdk caller cannot reach the app doors")
+    check(P.v("may", 1, "files")[1] == "1", "§6 gives the sdk every class but never")
+    check(P.v("may", 8, "read")[1] == "0", "orb_auth_may answered an empty slot")
+
+
+def t_boot():
+    """§4's boot id: one per boot, random, and the same string at both ends."""
+    P.v("wipe")
+    P.v("push", hx(bytes(range(16)) + bytes(16)))
+    P.v("init")
+    check(P.v("boothex")[1] == "000102030405060708090a0b0c0d0e0f", "the boot id is not the rng's")
+    # A second boot draws new bytes and refuses the old boot's signatures.
+    clean_list()
+    v = gate("GET", "/api/v1/paired", cid=MGR_ID, secret=MGR_SEC, boot_hex="00" * 16)
+    check(v.status == 401 and v.code == "stale_boot", "a foreign boot id: %r" % v)
+    # An orb with no rng at all makes no promises: init leaves a zero boot id, and the
+    # set-up routes are the only doors. (§4: the id is made once, from esp_fill_random.)
+    P.v("wipe")
+    P.v("init")
+    check(P.v("boothex")[1] != "", "the driver's init is not wired to the rng")
+
+
+# --------------------------------------------------------------------- the run
+TESTS = [t_vectors, t_host, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
+         t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
+         t_factory_reset, t_vocab, t_may, t_boot]
+
+
+def run_all():
+    global P
+    exe = compile_cc()
+    P = Pipe(exe)
+    try:
+        for t in TESTS:
+            before = CHECKS[0]
+            t()
+            print("  %-16s %3d checks" % (t.__name__, CHECKS[0] - before), flush=True)
+    finally:
+        P.close()
+        P = None
+
+
+# ------------------------------------------------------------------ mutations
+# Each weakens one security decision in orb_auth.c. Every one must be caught by
+# the tests above: an anchor that no longer matches is itself a failure, so this
+# table cannot rot quietly.
+MUTATIONS = [
+    ("the Host check is skipped",
+     '    if (v->cls != ORB_AUTH_CAPTIVE &&\n'
+     '        !orb_auth_host_ok(r->host, r->sta_ip, r->ap_ip, r->mdns_host, r->port))\n'
+     '        return refuse(v, 421, "wrong_host");',
+     '    if (0)\n        return refuse(v, 421, "wrong_host");'),
+    ("the route table stops refusing the unknown",
+     '    if (v->cls == ORB_AUTH_NEVER)\n'
+     '        return refuse(v, 403, factory ? "not_over_lan" : "forbidden");',
+     '    if (v->cls == ORB_AUTH_NEVER && !factory)\n'
+     '        return refuse(v, 403, factory ? "not_over_lan" : "forbidden");'),
+    ("a bearer token is not looked up, only shaped",
+     '        i = find_id(a, bid);\n'
+     '        if (i < 0 || a->callers[i].kind != ORB_KIND_KEY || a->callers[i].type != ORB_KEY_BEARER ||\n'
+     '            !orb_ct_eq(a->callers[i].secret, bsec, 32)) return refuse(v, 401, "unpaired");',
+     '        i = find_id(a, bid);\n'
+     '        if (i < 0 || a->callers[i].kind != ORB_KIND_KEY || a->callers[i].type != ORB_KEY_BEARER)\n'
+     '            return refuse(v, 401, "unpaired");'),
+    ("a bearer key may reach any class",
+     '        if (v->cls != ORB_AUTH_CONTROL) return refuse(v, 403, "forbidden");',
+     '        if (0) return refuse(v, 403, "forbidden");'),
+    ("the boot id is not compared",
+     '    if (!hex_field(r->boot, boot, 16) || !orb_ct_eq(boot, a->boot, 16))\n'
+     '        return refuse(v, 401, "stale_boot");',
+     '    if (!hex_field(r->boot, boot, 16))\n        return refuse(v, 401, "stale_boot");'),
+    ("the time window is a hundred times too wide",
+     '        if (d > (int64_t)ORB_AUTH_WINDOW_S) return refuse(v, 401, "stale_time");',
+     '        if (d > (int64_t)ORB_AUTH_WINDOW_S * 100) return refuse(v, 401, "stale_time");'),
+    ("the signature comparison always matches",
+     '    if (!orb_ct_eq(got, sig, 32)) return refuse(v, 401, "bad_signature");',
+     '    if (0) return refuse(v, 401, "bad_signature");'),
+    ("the rights check is skipped",
+     '    if (!orb_auth_may(&a->callers[i], v->cls)) return refuse(v, 403, "forbidden");',
+     '    if (0) return refuse(v, 403, "forbidden");'),
+    ("a replayed nonce gets through",
+     '        if (a->nonces[k].t != 0 && memcmp(a->nonces[k].n, nce, 16) == 0 &&\n'
+     '            nonce_live(a, k, r->now))\n'
+     '            return refuse(v, 401, "replayed");',
+     '        if (0 && memcmp(a->nonces[k].n, nce, 16) == 0 &&\n'
+     '            nonce_live(a, k, r->now))\n'
+     '            return refuse(v, 401, "replayed");'),
+    ("a replay leaves the nonce store alone",
+     '    a->nonces[k].t = t;', '    a->nonces[k].t = 0;'),
+    ("the body guard never fails",
+     '        if (!orb_ct_eq(got, b->want, 32)) b->bad = true;', '        (void) got;'),
+    ("the eight-caller cap is not enforced at the doors",
+     '    if (count_callers(a) >= ORB_AUTH_MAX_CALLERS) return deny(a, now, "full", out, cap);',
+     '    if (0) return deny(a, now, "full", out, cap);'),
+    ("the reveal does not check the key against the commitment",
+     '    if (!orb_ct_eq(h, a->p_commit, sizeof h)) {           /* the key is not the one committed */',
+     '    if (0) {                                              /* the key is not the one committed */'),
+    ("a key may mint a scope its creator does not hold",
+     '        if ((unsigned)(a->callers[creator].scopes & bit) != (unsigned)bit)',
+     '        if (0)'),
+    ("a bearer key may mint any scopes",
+     '    if (type == ORB_KEY_BEARER && got != ORB_SCOPE_CONTROL)',
+     '    if (0 && type == ORB_KEY_BEARER && got != ORB_SCOPE_CONTROL)'),
+    ("the wrap does not mix in the creator's secret",
+     '        orb_sha256_update(&c, a->callers[creator].secret, 32);',
+     '        orb_sha256_update(&c, g_zero32, 32);'),
+    ("the wrap does not mix in this request's nonce",
+     '        orb_sha256_update(&c, (const uint8_t *)nonce_hex, 32);',
+     '        orb_sha256_update(&c, g_zero32, 32);'),
+    ("the saved table's hash is not checked",
+     '    if (!orb_ct_eq(dig, in + n - 32, 32)) goto bad;', '    if (0) goto bad;'),
+    ("a table with a bad record count is accepted",
+     '    if (used != in[1]) goto bad;', '    if (0) goto bad;'),
+    ("a key with scopes outside the five is accepted",
+     '            if (scopes == 0 || (scopes & (uint8_t)~0x1Fu) != 0) goto bad;', '            if (0) goto bad;'),
+    ("a control bucket that never runs dry",
+     '    if (a->k_tok == 0) return false;', '    if (0) return false;'),
+    ("the knob's turn range is unbounded",
+     '        if (!(v >= -10.0 && v <= 10.0) || v == 0.0 || v != (double)(int32_t)v)',
+     '        if (0)'),
+    ("a non-JSON body is accepted on a body route",
+     '    if (!json_ct) return "json_only";', '    if (!json_ct && 0) return "json_only";'),
+    ("a body of any size is accepted",
+     '    if (n > ORB_AUTH_BODY_MAX) return "too_large";', '    if (0) return "too_large";'),
+    ("a pairing on the glass survives a factory reset",
+     '    pair_drop(a);\n    a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */',
+     '    a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */'),
+    ("the pairing secret does not mix in the caller's key",
+     '    pair_secret(a->p_shared, a->p_pkc, a->p_pko, sec);',
+     '    pair_secret(a->p_shared, a->p_pko, a->p_pko, sec);'),
+]
+
+G_ZERO = "static const uint8_t g_zero32[32];\n"
+
+
+def mutations():
+    with open(SRC, encoding="utf-8") as f:
+        orig = f.read()
+    caught, missed = 0, []
+    for i, (desc, want, have) in enumerate(MUTATIONS):
+        if orig.count(want) != 1:
+            missed.append("%s (anchor seen %d times)" % (desc, orig.count(want)))
+            continue
+        text = orig.replace(want, have, 1)
+        if "g_zero32" in text and "static const uint8_t g_zero32" not in text:
+            text = text.replace('#include "orb_json.h"\n',
+                                '#include "orb_json.h"\n' + G_ZERO, 1)
+        try:
+            exe = compile_cc(out="mut%d" % i, src=text)
+        except SystemExit:
+            caught += 1                       # it does not even build: caught
+            continue
+        global P
+        before = CHECKS[0], len(FAILURES)
+        died = False
+        try:
+            P = Pipe(exe)
+            for t in TESTS:
+                t()
+        except BaseException:
+            died = True                         # it died mid-suite
+        finally:
+            if P:
+                P.close()
+            P = None
+        if died or len(FAILURES) > before[1]:
+            caught += 1
+        else:
+            missed.append(desc)
+        del FAILURES[before[1]:]
+        CHECKS[0] = before[0]
+    return caught, missed
+
+
+def main():
+    if "--mutations" in sys.argv:
+        run_all()
+        del FAILURES[:]
+        caught, missed = mutations()
+        for m in missed:
+            print("  SURVIVED: %s" % m)
+        print("mutations: %d/%d caught" % (caught, len(MUTATIONS)))
+        return 1 if missed or caught < 12 else 0
+    run_all()
+    for f in FAILURES:
+        print("FAIL: %s" % f)
+    print("host_auth_test: %d/%d passed" % (CHECKS[0] - len(FAILURES), CHECKS[0]))
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

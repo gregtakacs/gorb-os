@@ -165,6 +165,17 @@ type Orb struct {
 	// fm is v1.1.18's file-manager volume (see fm.go), seeded empty so a test
 	// counts exactly what it created.
 	fm *fakeFS
+
+	// k2 is the enforcing mode's whole state (see auth.go) and nil while the gate is down, which
+	// is the default: the hub's suite drives the pre-K2 surface and must not have to sign for it.
+	// autoPress and k2file are the two -paired flags remembered before Enforce turns the mode on.
+	k2        *k2
+	autoPress bool
+	k2file    string
+	// k2listen and k2port are -addr, the listener the §8 host step counts as one of the
+	// device's own names, remembered before Enforce the same way.
+	k2listen string
+	k2port   int
 }
 
 // New returns a fake orb seeded with the given themes, ids recomputed from each name
@@ -286,6 +297,14 @@ func writeJSON(w http.ResponseWriter, code int, body string) {
 // surface, with the same methods. An unknown route is a 404 in the firmware's shape.
 func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.record(r)
+	// K2's gate, in front of every route below it and off by default (auth.go). It answers the
+	// refusals, the pairing handshake, the list and the two control doors itself; a device route it
+	// let through falls on down the switch with its body put back for the handler to read.
+	if o.enforcing() {
+		if o.serveGate(w, r) {
+			return
+		}
+	}
 	switch {
 	case r.URL.Path == "/api/v1/status" && r.Method == http.MethodGet:
 		o.serveStatus(w, r)
@@ -333,6 +352,13 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveOTA(w, r)
 	case r.URL.Path == "/api/v1/reprov" && r.Method == http.MethodPost:
 		o.serveReprov(w)
+	// K2's paired list and control doors, and only with the gate down: enforcing, serveGate has
+	// answered all four routes above and never falls through for them. This (non-enforcing) double
+	// has no paired callers, so it answers what an orb says to an unsigned caller.
+	case (r.URL.Path == "/api/v1/paired" && r.Method == http.MethodGet) ||
+		(r.Method == http.MethodPost && (r.URL.Path == "/api/v1/paired/remove" ||
+			r.URL.Path == "/api/v1/control/show" || r.URL.Path == "/api/v1/control/knob")):
+		writeJSON(w, http.StatusUnauthorized, `{"error":"pair with this orb first","code":"unpaired"}`)
 	case r.URL.Path == "/api/v1/factory" && r.Method == http.MethodPost:
 		o.serveFactory(w, r)
 	case r.URL.Path == "/api/v1/sd/ls" && r.Method == http.MethodGet:

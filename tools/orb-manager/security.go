@@ -495,6 +495,14 @@ var deviceRoutes = map[string][]string{
 	"/api/v1/sd/mkdir": {http.MethodPost},
 	"/api/v1/sd/rm":    {http.MethodPost},
 	"/api/v1/sd/write": {http.MethodPost},
+	// K2 (orb-os-net ruling 55): the paired list and the two control doors, which the hub
+	// signs like every other device call. The pairing handshake (/api/v1/pair/*) and key
+	// creation (/api/v1/keys) are deliberately absent: the hub runs them itself, so the
+	// key agreement and the key unwrap never pass through a page.
+	"/api/v1/paired":        {http.MethodGet},
+	"/api/v1/paired/remove": {http.MethodPost},
+	"/api/v1/control/show":  {http.MethodPost},
+	"/api/v1/control/knob":  {http.MethodPost},
 }
 
 // Byte caps for one proxied exchange. The orb's httpd is real and sometimes slow, so

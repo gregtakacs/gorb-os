@@ -507,7 +507,11 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		"/api/v1/debug/map_view": true, "/api/v1/debug/png_bench": true,
 		"/api/v1/debug/live": true, "/api/v1/debug/fill": true, "/api/v1/debug/time": true,
 		"/api/v1/debug/usb": true, "/api/v1/debug/card_bench": true,
-		"/api/v1/debug/swap_band": true}
+		"/api/v1/debug/swap_band": true,
+		// K2's pairing handshake and key creation: the hub runs them itself (pairing.go),
+		// so the key agreement and the key unwrap never pass through a page.
+		"/api/v1/pair/begin": true, "/api/v1/pair/reveal": true, "/api/v1/pair/wait": true,
+		"/api/v1/keys": true}
 	checked := 0
 	for _, m := range found {
 		uri, method := m[1], strings.ToUpper(m[2])

@@ -69,6 +69,7 @@ function showTab(name) {
     loadMaps().catch(() => {});
     return loadHome();
   });
+  else if (name === "pair") lazyTab("pair", pairOpen);
 }
 
 // wifiOpen is the Wi-Fi face's first request, and it asks for the cached table
@@ -130,6 +131,13 @@ function orbTabsReset() {
   badgesFor = "";
   stopHomeWake();                 // last orb's home wait is not this orb's promise
   homeClearPend();                // nor is a point proposed to it
+  stopPairPoll();                 // nor is a handshake watched across a board change
+  pairKnownFor = "";
+  pairBar(false);
+  $("#pr-code").hidden = true;
+  $("#pr-form").hidden = true;
+  $("#pr-key").hidden = true;
+  $("#pr-key-value").textContent = "";
   themeFaceReset();
   appList = null; appsSub = "clock"; cardApps = []; appData = null;
   fmPath = "";
@@ -150,6 +158,7 @@ function orbTabsReset() {
 // from under whoever was standing on it, and lands back on Orb.
 function orbTabsStatus(st) {
   fwStamp = (st && st.fw) || "";
+  pairAuthSeen(!!(st && st.auth === 1));   // the switch-over bar reads the same line
   showTab(tabNow);   // re-assert the shape; the faces themselves refresh on press
   warmBadges();
 }
@@ -3013,11 +3022,18 @@ function rtGate() {
 
 $("#mn-resetbtn").onclick = () => {
   const port = current.port;
-  const lan = !port && !!current.ip && tabFwAtLeast(1, 1, 18);
+  // K2 (ruling 55): a board that enforces pairing is not reset over the LAN from
+  // this page. The wipe erases the orb's keyring, which would cut the very pair
+  // the door needs to be stood at, so the door stays shut and says where the
+  // press lives instead: the orb's own glass, or the cable.
+  const authOn = current.auth === true;
+  const lan = !port && !!current.ip && tabFwAtLeast(1, 1, 18) && !authOn;
   $("#rt-sub").textContent = port ? "on cable " + port
     : lan ? "over the LAN at " + current.ip + " \u2014 settings only; the firmware erase needs the cable"
-          : "not on a cable of this computer"
-            + (current.ip && !lan ? " \u2014 this board's firmware has no LAN reset door yet" : "");
+          : authOn && !port && current.ip
+            ? "a factory reset is done on the orb itself or over the USB cable"
+            : "not on a cable of this computer"
+              + (current.ip && !lan ? " \u2014 this board's firmware has no LAN reset door yet" : "");
   $("#rt-choices").hidden = !(port || lan);
   $("#rt-settings").checked = true;
   $("#rt-settings").disabled = false;
@@ -3091,6 +3107,314 @@ $("#rt-go").onclick = async () => {
 // the reveal is the fetch's answer, the hide is the no-board answer's.
 function orbThemeListShown() { $("#mn-themecard").hidden = false; }
 function orbThemeListHidden() { $("#mn-themecard").hidden = true; }
+
+// ---- face: Pairing ------------------------------------------------------------
+// This hub's standing with this one orb. The card reads the orb's own §9 list
+// through the hub (the orb is the authority on who may knock), offers the LAN
+// handshake with its six digits and one knob press, the cable verb when this hub
+// holds the lead, and the key door for callers that can do a handshake at all.
+// A key's secret is on this page exactly once: the answer panel, then Done, then
+// nowhere. The hub's doors answer raw JSON — no ok/data envelope — so every
+// fetch here parses the reply itself and reads the sentence out of a refusal.
+
+let pairPoll = 0;                    // the code watch's timer, if one is running
+let pairBarOn = false;               // what the switch-over bar is showing
+let pairKnownFor = "";               // ip whose unpaired verdict we last read
+
+// pairOpen is the face's first read: the state line, the caller list, and the
+// cable press if this hub holds a lead on this board.
+function pairOpen() {
+  return pairReadList();
+}
+
+// pairDoor is every pairing fetch: token attached, JSON both ways, the refusal's
+// sentence surfaced as the Error's message so one shape covers state and press.
+async function pairDoor(method, path, payload) {
+  const opts = { method };
+  if (payload !== undefined) {
+    opts.headers = { "Content-Type": "application/json" };
+    opts.body = JSON.stringify(payload);
+  }
+  const r = await hubFetch(path, opts);
+  let d = null;
+  try { d = await r.json(); } catch (e) { d = null; }
+  if (!r.ok) throw new Error((d && d.error) || ("HTTP " + r.status));
+  return d || {};
+}
+
+async function pairReadList() {
+  const state = $("#pr-state"), msg = $("#pr-msg");
+  $("#pr-cable").hidden = !current.port;
+  let d;
+  try {
+    d = await pairDoor("GET", "/api/orb/paired?ip=" + encodeURIComponent(current.ip));
+  } catch (e) {
+    const say = String(e.message || e);
+    pairNoticed(say);
+    state.textContent = /pair with this orb first/.test(say)
+      ? "Orb Manager is not paired with this orb" : say;
+    pairRenderList(null, "");
+    return;
+  }
+  const own = d.hub || d.you || "";
+  const mine = (d.callers || []).find((c) => c.id === own);
+  state.textContent = mine ? "paired as \u201c" + mine.name + "\u201d"
+    : (own ? "this hub has a caller id here, but the orb does not list it"
+           : "Orb Manager is not paired with this orb");
+  pairKnownFor = own ? current.ip : "";
+  pairRenderList(d.callers || [], own);
+  stopPairPoll();
+}
+
+// pairRenderList draws the orb's callers: kind word, last use, this hub's own
+// row marked, and a Remove on every row — the orb is the one that enforces it.
+function pairRenderList(rows, own) {
+  const ul = $("#pr-list");
+  ul.textContent = "";
+  if (rows === null) return;
+  if (!rows.length) {
+    const li = document.createElement("li");
+    li.className = "hint";
+    li.textContent = "the orb lists no callers";
+    ul.appendChild(li);
+    return;
+  }
+  for (const c of rows) {
+    const li = document.createElement("li");
+    const what = c.kind === "key" ? (c.type === "bearer" ? "bearer key" : "signed key") : c.kind;
+    const label = document.createElement("b");
+    label.textContent = c.name || c.id;
+    li.appendChild(label);
+    const bits = [what];
+    if (c.kind === "key" && Array.isArray(c.scopes) && c.scopes.length) bits.push(c.scopes.join(" "));
+    bits.push(c.last_use ? "used " + pairAgo(c.last_use) : "never used");
+    const span = document.createElement("span");
+    span.className = "hint";
+    span.textContent = " \u00b7 " + bits.join(" \u00b7 ");
+    li.appendChild(span);
+    if (own && c.id === own) {
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = "this hub";
+      li.appendChild(tag);
+    }
+    const off = document.createElement("button");
+    off.type = "button";
+    off.className = "ghost";
+    off.textContent = "Remove";
+    off.onclick = async () => {
+      const who = own && c.id === own ? "this hub's own pair" : "\u201c" + (c.name || c.id) + "\u201d";
+      const gone = await askConfirm({
+        title: "Remove this caller?",
+        body: "Remove " + who + " from this orb.",
+        detail: "Writes made with it stop working at once. Pairing again takes a fresh handshake.",
+        yes: "Remove",
+      });
+      if (!gone) return;
+      try {
+        await pairDoor("POST", "/api/orb/paired/remove", { ip: current.ip, id: c.id });
+      } catch (e) {
+        $("#pr-msg").textContent = String(e.message || e);
+        return;
+      }
+      if (own && c.id === own) pairBar(true);
+      pairKnownFor = "";
+      await pairReadList();
+    };
+    li.appendChild(off);
+    ul.appendChild(li);
+  }
+}
+
+function pairAgo(sec) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - Number(sec || 0));
+  if (s < 45) return "just now";
+  if (s < 5400) return Math.round(s / 60) + "m ago";
+  if (s < 172800) return Math.round(s / 3600) + "h ago";
+  return Math.round(s / 86400) + "d ago";
+}
+
+// pairStart is the LAN handshake: Pair on the face, Pair now on the bar. The
+// press answers as soon as the hub has the code, and the face then watches for
+// the knob: paired lands the list, none says the glass went dark under us.
+async function pairStart() {
+  const btn = $("#pr-pair"), msg = $("#pr-msg");
+  btn.disabled = true;
+  msg.textContent = "";
+  try {
+    const d = await pairDoor("POST", "/api/orb/pair", { ip: current.ip });
+    if (d.state === "confirm") pairShowCode(d.code);
+    else if (d.state === "paired") await pairLanded();
+    pairWatch();
+  } catch (e) {
+    const say = String(e.message || e);
+    msg.textContent = say;
+    // An already-running session answers 409: the code is on the glass and on
+    // the watch below, not a failure to leave the operator standing at.
+    if (/already pairing/.test(say)) pairWatch();
+    else pairNoticed(say);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function pairShowCode(code) {
+  const six = String(code || "").replace(/\D/g, "");
+  const half = Math.ceil(six.length / 2);
+  const digits = esc(six.slice(0, half)) + " " + esc(six.slice(half));
+  $("#pr-code-what").innerHTML = "Check the orb shows <b>" + digits + "</b>, then press its knob.";
+  $("#pr-code").hidden = false;
+  $("#pr-code-state").textContent = "waiting for the press";
+}
+
+// pairWatch follows a handshake already in flight — a face opened mid-pair, or
+// a 409 that says one is running, finds the session here and reads the code.
+function pairWatch() {
+  stopPairPoll();
+  pairPoll = setInterval(() => {
+    pairPollTick().catch(() => {});
+  }, 1200);
+}
+
+async function pairPollTick() {
+  let d;
+  try {
+    d = await pairDoor("GET", "/api/orb/pair/status?ip=" + encodeURIComponent(current.ip));
+  } catch (e) {
+    stopPairPoll();
+    $("#pr-code").hidden = true;
+    $("#pr-msg").textContent = String(e.message || e);
+    return;
+  }
+  if (d.state === "starting") return;
+  if (d.state === "confirm") {
+    if ($("#pr-code").hidden) pairShowCode(d.code);
+    return;
+  }
+  stopPairPoll();
+  if (d.state === "paired") await pairLanded();
+  else { $("#pr-code").hidden = true; pairReadList(); }   // none: the glass moved on
+}
+
+function stopPairPoll() {
+  if (pairPoll) { clearInterval(pairPoll); pairPoll = 0; }
+}
+
+async function pairLanded() {
+  $("#pr-code").hidden = true;
+  $("#pr-msg").textContent = "";
+  pairKnownFor = current.ip;
+  pairBar(false);
+  await pairReadList();
+}
+
+async function pairCablePress() {
+  const msg = $("#pr-msg");
+  msg.textContent = "";
+  try {
+    const d = await pairDoor("POST", "/api/orb/pair",
+      { ip: current.ip, cable: true, port: current.port });
+    await pairLanded();
+    msg.textContent = "paired over the cable as \u201c" + (d.name || "Orb Manager") + "\u201d";
+  } catch (e) {
+    msg.textContent = String(e.message || e);
+    pairNoticed(msg.textContent);
+  }
+}
+
+// --- the key door: mint once, show once, forget on Done -------------------------
+
+function pairForm(open) {
+  $("#pr-form").hidden = !open;
+  $("#pk-msg").textContent = "";
+  if (!open) return;
+  $("#pk-name").value = "";
+  $("#pk-type").value = "signed";
+  for (const box of $$("#pk-scopes input")) box.checked = false;
+  pairTypeGate();
+  $("#pk-name").focus();
+}
+
+// pairTypeGate is the form saying what the door will do anyway: a bearer key is
+// replayable on the LAN, so the device answers it on the control doors and
+// nowhere else, whatever the boxes say.
+function pairTypeGate() {
+  const bearer = $("#pk-type").value === "bearer";
+  for (const box of $$("#pk-scopes input")) {
+    box.disabled = bearer && box.value !== "control";
+    if (bearer) box.checked = box.value === "control";
+  }
+}
+
+async function pairMint() {
+  const msg = $("#pk-msg");
+  msg.textContent = "";
+  const name = $("#pk-name").value.trim();
+  if (!name) { msg.textContent = "the key needs a name"; return; }
+  const type = $("#pk-type").value;
+  const scopes = $$("#pk-scopes input").filter((b) => b.checked).map((b) => b.value);
+  if (!scopes.length) { msg.textContent = "pick at least one scope"; return; }
+  let d;
+  try {
+    d = await pairDoor("POST", "/api/orb/keys", { ip: current.ip, name, type, scopes });
+  } catch (e) {
+    msg.textContent = String(e.message || e);
+    return;
+  }
+  $("#pr-form").hidden = true;
+  $("#pr-key").hidden = false;
+  $("#pr-key-name").textContent = d.name || name;
+  $("#pr-key-kind").textContent = d.type === "bearer"
+    ? "bearer key \u00b7 " + (d.scopes || []).join(" ") + " \u00b7 sent as the Authorization header"
+    : "signed key \u00b7 " + (d.scopes || []).join(" ") + " \u00b7 id and secret for the caller's own signing";
+  $("#pr-key-value").textContent = d.type === "bearer"
+    ? (d.bearer || "")
+    : "id     " + d.id + "\nsecret " + (d.secret || "");
+  pairReadList().catch(() => {});
+}
+
+// --- the switch-over bar ---------------------------------------------------------
+// The one sentence that means the rules changed under this hub's feet: the orb
+// went from open to K2-enforcing, or a pair was removed from the orb itself.
+
+function pairBar(on) {
+  pairBarOn = !!on;
+  $("#mn-pairbar").hidden = !pairBarOn;
+}
+
+// pairAuthSeen is every status read's line about enforcement: off means the bar
+// is a lie; on means the bar appears the moment the hub learns it has no pair.
+function pairAuthSeen(on) {
+  if (!on) { pairKnownFor = current.ip; pairBar(false); return; }
+  if (pairBarOn || pairKnownFor === current.ip) return;
+  pairKnownFor = current.ip;
+  pairDoor("GET", "/api/orb/paired?ip=" + encodeURIComponent(current.ip))
+    .then(() => pairBar(false))
+    .catch(() => { pairKnownFor = ""; pairBar(true); });
+}
+
+// pairNoticed is the sentence hook: app.js's readDeviceJSON and this face's own
+// refusals call it with anything the orb said, and one sentence means the bar.
+function pairNoticed(say) {
+  if (/pair with this orb first/.test(String(say || ""))) {
+    pairKnownFor = "";
+    pairBar(true);
+  }
+}
+
+$("#pr-pair").onclick = pairStart;
+$("#pr-cable").onclick = pairCablePress;
+$("#pr-newkey").onclick = () => pairForm($("#pr-form").hidden);
+$("#pk-type").onchange = pairTypeGate;
+$("#pk-go").onclick = pairMint;
+$("#pk-cancel").onclick = () => pairForm(false);
+$("#pr-key-done").onclick = () => {
+  $("#pr-key").hidden = true;
+  $("#pr-key-value").textContent = "";
+  pairReadList().catch(() => {});
+};
+$("#mn-pairbar-go").onclick = () => { showTab("pair"); pairStart(); };
+
 // The library import lives on the Apps card, whose markup is static, so it binds once
 // at load rather than per render — a rebind on every render would stack handlers on the one
 // file input and install a picked file twice.

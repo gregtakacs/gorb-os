@@ -20,10 +20,20 @@
 //	                                    # -mdns-port moves the answer port off 5353;
 //	                                    # nothing but a browser told about the port can
 //	                                    # then find the fake, the hub included.
+//	orbfake -paired                     # K2's enforcing mode: status says auth:1 and every
+//	                                    # write needs a paired key (§3-§9). Pair from another
+//	                                    # terminal with apps/sdk/orbsdk.py pair <addr>.
+//	orbfake -paired -autopress          # also answer each pairing at the glass: the code line
+//	                                    # is printed when a reveal lands and the knob is pressed
+//	                                    # one second later. Without -autopress the code is still
+//	                                    # printed, but nothing presses, and -autopress is the
+//	                                    # only way to answer in a headless run.
+//	orbfake -paired -paired-file PATH   # keep the paired list in PATH across restarts.
 package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -44,6 +54,9 @@ func main() {
 	port := flag.Int("mdns-port", 0, "UDP port to answer mDNS on; 0 takes the standard 5353, and an ephemeral one is what lets a second advertiser run beside avahi")
 	provisioning := flag.Bool("provisioning", false, "announce state=provisioning, the factory-reset shape item 10 depends on")
 	otaFW := flag.String("ota-fw", "", "the fw= string the board reports after a Wi-Fi update is staged and rebooted into; empty keeps -fw, as a board whose new image never took")
+	paired := flag.Bool("paired", false, "enforce K2 (§3-§9): status says auth:1, writes need a paired caller, and the pairing handshake runs for real; pair with apps/sdk/orbsdk.py pair <addr>")
+	autopress := flag.Bool("autopress", false, "with -paired: print the revealed pairing code and press the knob one second later, the only way to answer a pairing from a headless run; without it the code is printed and the press waits for a finger")
+	pairedFile := flag.String("paired-file", "", "with -paired: keep the paired list in this JSON file, restored at start and saved after every change, so a restart keeps the keys")
 	flag.Parse()
 
 	f := orbfake.New(
@@ -69,10 +82,23 @@ func main() {
 	if *otaFW != "" {
 		f.SetOTANextFW(*otaFW)
 	}
+	if *paired {
+		// Enforce first: the file has to be set on a gate that is already up for it to
+		// restore the list into, and the press hook and the printer ride the same flag.
+		f.Enforce(true)
+		f.SetAutoPress(*autopress)
+		f.SetPairedFile(*pairedFile)
+		f.SetListener(*addr)
+		go printPairings(f)
+	}
 
 	state, gmac, ip, _, _, _, _, _, _, _ := f.Device()
 	log.Printf("orbfake listening on %s (card %s, %d themes, state=%s mac=%s ip=%s)",
 		*addr, f.Card, len(f.Themes()), state, gmac, ip)
+	if *paired {
+		log.Printf("orbfake enforcing K2: boot=%s autopress=%t paired-file=%q",
+			f.Boot(), *autopress, *pairedFile)
+	}
 	for _, t := range f.Themes() {
 		log.Printf("  %-20s id=%s ok=%t active=%t", t.Name, t.ID, t.OK, t.Active)
 	}
@@ -108,6 +134,24 @@ func main() {
 		os.Exit(0)
 	}()
 	log.Fatal(http.ListenAndServe(*addr, f))
+}
+
+// printPairings prints the §3 code line whenever a pairing reaches its confirm step, so a
+// headless -paired run shows what the glass would show. It polls the same hook the PAIRED
+// page reads; the line format is what tools/host_orbsdk_pair_test.py and a human share.
+func printPairings(f *orbfake.Orb) {
+	last := ""
+	for {
+		if code, name, ok := f.PairOnGlass(); ok {
+			if k := code + "\x00" + name; k != last {
+				last = k
+				fmt.Printf("orbfake: pairing code %s for %q\n", code, name)
+			}
+		} else {
+			last = ""
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // macTail is the six digits the firmware builds the instance name out of, spelled

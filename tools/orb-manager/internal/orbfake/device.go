@@ -986,6 +986,15 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// "[]" would let a hub test pass against an orb that has apps on it.
 	ledger := o.ledgerJSONLocked()
 	o.mu.Unlock()
+	// K2 §10: both bodies carry the flag and the boot id. With the gate down this double says
+	// auth:0 and a boot of zeros, which is what every pre-K2 caller reads today and what keeps the
+	// hub's suite signing nothing; enforcing, it says what a device says. The keys are the same and
+	// in the same places either way, which is what the firmware's own format strings do too.
+	auth, boot := o.statusAuth()
+	const zeroBoot = "00000000000000000000000000000000"
+	if boot == "" {
+		boot = zeroBoot
+	}
 	if r.URL.Query().Get("full") != "1" {
 		writeJSON(w, 200, `{"state":"`+state+`","ip":"`+ip+`","mac":"`+mac+
 			`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
@@ -994,7 +1003,8 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 			`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 			`,"name":"`+name+`"`+
 			`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
-			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"}`)
+			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"`+
+			`,"auth":`+auth+`,"boot":"`+boot+`"}`)
 		return
 	}
 	writeJSON(w, 200, `{"state":"`+state+`","ip":"`+ip+`","mac":"`+mac+
@@ -1009,6 +1019,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 		`"knob":{"raw":4000,"det":100,"spd10":40,"span":9,"valley":2,"ab":3,"vhits":90,"shits":10},`+
 		`"idle":{"on":true,"dimmed":false,"since_s":12,"timeout_s":60,"lit_pct":80,`+
 		`"dim_pct":20,"wakes":3,"worst_mg":44,"worst_dark_mg":12,"stamps":6,"writes_failed":0},`+
+		`"auth":`+auth+`,"boot":"`+boot+`",`+
 		`"apps":`+ledger+`}`)
 }
 

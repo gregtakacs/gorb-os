@@ -1,0 +1,916 @@
+#!/usr/bin/env python3
+"""
+Host tests for the K2 firmware gate (docs/specs/k2-3-firmware-gate.md).
+
+The auth core is orb_auth.c's own; this suite guards the wiring that makes it the orb's only
+door — the part k2-3 owns and a later edit can undo without touching a line of decision logic:
+
+  * every URI in orb_net.c's table registers as h_gate with the table entry as its context, so
+    no handler is reachable by a route nobody gated and none runs with a context that is not its
+    own entry;
+  * httpd_req_recv is redefined to the digest wrapper before any handler that reads a body, and
+    the wrapper calls the macro it replaced with parentheses — the shape that does not recurse;
+  * the paired list persists through the orb.pair namespace of the storage partition;
+  * POST /api/v1/factory cannot erase anything, and net_factory_reset clears the RAM list;
+  * both status bodies carry auth and boot;
+  * the serial PAIR verb answers with printf, never through the log layer that flashes;
+  * the input router's pairing-card guard erases every synthetic counter, including its own
+    control channel, and that channel exists whatever CONFIG_ORB_DEBUG_HTTP says.
+
+The route checks are compiled, not grepped: the table's rows are extracted from orb_net.c and
+driven through the real orb_auth_route_class(), against the classes docs/specs/k2-design.md §6
+states. The core's own table must not name a route the firmware table no longer registers.
+
+Usage: python3 tools/host_auth_gate_test.py [--mutations]  — each named mutation must be caught.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+# The files the gate owns or is wired through; a mutation touches one line of one of them.
+FILES = ["main/net/orb_net.c", "main/net/orb_net.h", "main/net/orb_auth.c", "main/net/orb_auth.h",
+         "main/net/orb_crypto.c", "main/net/orb_crypto.h",   # the probe's link, as host_auth_test's
+         "main/app/orb_json.c", "main/app/orb_json.h",
+         "main/net/orb_mdns.c", "main/net/orb_mdns.h",
+         "main/input/input_router.c", "main/input/input_router.h"]
+
+# ── the commit audit (§4: the signature commits the body) ─────────────────────────
+# Every function in orb_net.c that reads a request body, and the failure path that means a
+# rejected body commits nothing. The list is DERIVED from the file — a route that learns to read
+# a body without being audited is itself a failure. `unwind` is what discards a partial write for
+# the routes that stream one; the others answer 400 before any setter is reachable.
+AUDIT = {
+    "gate_body": None,                 # the six K2 body routes read through this one helper
+    "h_config_post": None, "h_home_post": None, "h_places_post": None, "h_name_post": None,
+    "sound_body": None, "h_wifi_join": None, "h_wifi_mode": None, "h_wifi_ap": None,
+    "h_carousel_post": None, "h_app_cfg": None,
+    "h_paired_remove": None, "h_keys_create": None, "h_control_show": None,
+    "h_control_knob": None,
+    # The four streaming routes open their destination before the bytes arrive, which is what
+    # streaming is; what §4 asks of them is that a failed read closes it discarding the write.
+    "h_ota_body": r"ota_reject\(", "h_sd_write": r"orb_sd_fm_write_close\(w, false\)",
+    "h_app_upload": r"orb_app_upload_cancel\(&up\)",
+    "h_theme_upload": r"orb_theme_upload_cancel\(&up\)",
+}
+# The K2 routes that read a body: each one through gate_body, none of them through the socket.
+GATE_BODY_ROUTES = ["h_pair_begin", "h_pair_reveal", "h_pair_wait", "h_paired_remove",
+                    "h_keys_create", "h_control_show", "h_control_knob"]
+# The three pairing verbs are one function three times over, so the audit walks the shared helper
+# and the table that names it.
+PAIR_VERB = "gate_pair_verb"
+
+# The calls that change the orb. A body that cannot prove itself must never reach one, so in each
+# reader these may only appear after the failed-read guard.
+WRITE_RE = (r"\bnvs_(set|commit|erase)|\borb_[a-z0-9_]*(set|write|commit|save|add|remove|clear|"
+            r"erase|park|create)[a-z0-9_]*\(")
+READ_RE = r"\b(?:httpd_req_recv|gate_body)\s*\("
+GUARD_RE = (r"if \([a-z]+ <= 0\)|if \([a-z]+ != ESP_OK\)|if \(gate_body\(|"
+              r"!= \(size_t\)clen\)")
+
+
+def uncomment(text):
+    """The file with every comment blanked, length and newlines preserved so the offsets the
+    audit works in stay meaningful. Prose is not code here: `h_config_post`'s own doc comment
+    names `httpd_req_recv()` and explains partial reads, and an audit that searched the text as
+    written found that mention before the call it documents, so it judged the comment's shape
+    against the guard. Strings and character literals are skipped so a `"http://…"` does not
+    swallow the statement that holds it."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "\"'":
+            q, i = c, i + 1
+            while i < n and text[i] != q:
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+def fn_body(text, name):
+    """One function's text, definition only, or "" when the file has no such definition."""
+    for sig in ("static esp_err_t %s(" % name, "static int %s(" % name):
+        try:
+            return func(text, sig, name)
+        except (ValueError, AssertionError):
+            continue
+    return ""
+
+
+def branch(text, at):
+    """The guarded statement itself, and nothing past it: from `at` through its matching close
+    brace, or through its semicolon when the body is a single statement. A check that scanned the
+    whole rest of the function would accept a `return` belonging to some later, unrelated test —
+    which is exactly how a `break` out of a read loop once looked like a refusal."""
+    j = text.find(";", at)
+    i = text.find("{", at)
+    if i < 0 or (j >= 0 and j < i):
+        return text[at:j + 1] if j >= 0 else text[at:at + 120]
+    depth = 0
+    for k in range(i, min(len(text), i + 4000)):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[at:k + 1]
+    return text[at:i + 4000]
+
+
+def readers(net):
+    """Every function in orb_net.c that calls for body bytes itself, in the order written."""
+    out = []
+    for m in re.finditer(r"\nstatic [a-z_]+ ([a-z0-9_]+)\(httpd_req_t \*req[^)]*\)\n", net):
+        rest = net[m.start():]
+        end = re.search(r"\n}", rest)
+        body = rest[:end.end()] if end else ""
+        if re.search(READ_RE, body):
+            out.append(m.group(1))
+    return out
+
+
+def audit(net, verbose=False):
+    """Print the audit and re-run it as assertions: the reader reads, its guard guards, the
+    failure path unwinds whatever the read began, and no write is reachable before the guard.
+    §4's whole promise is that the LAST chunk's failure leaves nothing committed."""
+    net = uncomment(net)          # the audit judges calls and guards, never the prose about them
+    found = readers(net)
+    check(len(found) >= 10, "the commit audit found only %d body readers" % len(found))
+    for name in found:
+        check(name in AUDIT, "%s reads a request body and is not in the commit audit" % name)
+    ota = fn_body(net, "ota_reject")
+    check("esp_ota_abort" in ota, "ota_reject no longer aborts the OTA handle it was given")
+    for name in sorted(AUDIT):
+        body = fn_body(net, name)
+        check(bool(body), "the commit audit names %s, which orb_net.c no longer defines" % name)
+        if not body:
+            continue
+        # The audit reads the body, never the signature line: `gate_body`'s own declaration
+        # matches the same pattern as its call, and taking the first hit found the definition.
+        base = body.find("{") + 1
+        m = re.search(READ_RE, body[base:])
+        check(m is not None, "%s no longer reads a body where the audit says" % name)
+        g = re.search(GUARD_RE, body[base + (m.end() if m else 0):]) if m else None
+        check(g is not None, "%s reads a body without checking whether it arrived" % name)
+        if m is None or g is None:
+            continue
+        # The guard's own offset: the read ends where the guard is searched from, so the guard
+        # sits at the read's END plus the match's start. Measured from the read's start instead,
+        # the window below opens fifteen characters early and the branch it cuts is the tail of
+        # the call, which has no way to contain the return that refuses the body.
+        guard = base + m.end() + g.start()
+        # A failed read has to end the handler, or the next line parses whatever did arrive —
+        # and for a streaming route, it has to end by discarding what it already wrote.
+        arms = branch(body, guard)
+        stopped = re.search(r"return\b|\bgoto\b", arms) is not None
+        if AUDIT[name] is not None:          # streaming: unwinding is what stopping looks like
+            stopped = stopped and re.search(AUDIT[name], arms) is not None
+        if not stopped and AUDIT[name] is not None:
+            # The other shape of the same promise, open only to a route that streams: break out of
+            # the loop into a check of what arrived against what was declared, which is where
+            # h_ota_body lands its ota_reject. A route that writes a setting has no such excuse.
+            stopped = "break" in arms and re.search(AUDIT[name], body[guard:]) is not None
+        check(stopped, "%s reads a failed body and falls through to what did arrive" % name)
+        if "break" in arms:
+            # A loop that breaks on a failed read is only honest if what follows refuses the short
+            # body: otherwise the handler parses the prefix that did arrive, and a tampered last
+            # chunk leaves half a request committed.
+            check(re.search(r"if \(got <\s*\(?size_t\)?\s*clen\)|if \(got != "
+                            r"\(?size_t\)?\s*clen\)", body[guard:]) is not None,
+                  "%s breaks its read loop and parses the prefix anyway" % name)
+        if AUDIT[name] is None:                       # nothing opened early: prove nothing written
+            early = re.search(WRITE_RE, body[:guard])
+            check(early is None, "%s reaches %s before its body read is proven"
+                                % (name, early.group(0) if early else ""))
+        else:                                          # streaming: prove the failure unwinds it
+            check(re.search(AUDIT[name], body[guard:guard + 400]) is not None,
+                  "%s leaves a partial write standing after a failed read" % name)
+    for name in GATE_BODY_ROUTES:
+        body = fn_body(net, name)
+        check(bool(body), "%s is gone from orb_net.c" % name)
+        if body:
+            check("gate_body(req" in body or "gate_pair_verb(" in body,
+                  "%s does not read its body through the gate's helper" % name)
+    if verbose:
+        print("  %-17s %s" % ("reader", "what a failed read does"))
+        for name in found:
+            how = AUDIT.get(name, "NOT AUDITED")
+            print("  %-17s %s" % (name, "unwinds a partial write (%s)" % how if how
+                                  else "refused, nothing written"))
+
+
+FAILURES = []
+CHECKS = [0]
+SKIPPED = []
+OBJ_FACTS = (None, "not looked for")
+AUDIT_VERBOSE = [0]
+
+# The eight routes k2-3 adds, with the method each is registered with.
+K2_ROUTES = [("/api/v1/pair/begin", "POST"), ("/api/v1/pair/reveal", "POST"),
+             ("/api/v1/pair/wait", "POST"), ("/api/v1/paired", "GET"),
+             ("/api/v1/paired/remove", "POST"), ("/api/v1/keys", "POST"),
+             ("/api/v1/control/show", "POST"), ("/api/v1/control/knob", "POST")]
+
+CLASS_NAMES = ["OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI", "FIRMWARE", "NEVER", "DEBUG",
+               "PAIRADMIN", "CONTROL", "FILES", "THEMES", "APPS", "SETTINGS", "READ"]
+
+# Every route the gate registers, with the class it must be: parsed out of docs/specs/k2-design.md
+# §6's own table, not transcribed here. A transcription would be a second opinion of my own
+# writing, and agreeing with itself proves nothing; the document is the contract the review reads,
+# so the document is what the suite holds the firmware to. SETTINGS and READ are §6's catch-alls
+# — the doc names examples in parentheses, so they are a rule, not a list.
+CATCH_ALL = ("SETTINGS", "READ")
+DESIGN_DOC = "docs/specs/k2-design.md"
+
+
+def load_design(doc):
+    """§6's table as ({(method, path): class}, prefix_rule, min_routes).
+
+    A row is `| CLASS | route list |`; a path with no method of its own keeps the method before it,
+    which is how the doc writes `POST /a, /b`. The DEBUG row names paths for whatever method each
+    is registered with, so those get the wildcard method `*`, and `/api/v1/debug/*` is the prefix
+    rule rather than a route. Anything the parse cannot read is a failure, never a skip: a §6 this
+    suite cannot read is a §6 the gate cannot be checked against."""
+    sec = doc[doc.index("## 6. Route classes"):]
+    sec = sec[:sec.index("\n## ")]
+    routes, prefix = {}, None
+    for line in sec.splitlines():
+        m = re.match(r"\|\s*`?([A-Z_]+)`?\s*\|\s*(.+?)\s*\|\s*$", line)
+        if not m or m.group(1) not in CLASS_NAMES:
+            continue
+        cls, cell, method = m.group(1), m.group(2), None
+        if cls in CATCH_ALL:
+            continue
+        for tok in re.finditer(r"(GET|POST)\s+|`(/[^`]*\*|/[^`]*)`", cell):
+            if tok.group(1):
+                method = tok.group(1)
+                continue
+            path = tok.group(2)
+            if path.endswith("/*"):
+                prefix = path[:-1]
+                continue
+            if cls == "DEBUG" and not path.startswith("/api/v1/"):
+                path = "/api/v1" + path          # the doc's `/fb`, `/log` shorthand
+            routes[(method or "*", path)] = cls
+    if prefix is None or len(routes) < 35:
+        raise AssertionError("design §6's table is not readable: %d routes, prefix=%r"
+                             % (len(routes), prefix))
+    return routes, prefix
+
+
+def check(ok, msg):
+    CHECKS[0] += 1
+    if not ok:
+        FAILURES.append(msg)
+        print("  FAIL: %s" % msg)
+    return bool(ok)
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+def region(text, start, name):
+    """text[start .. the next column-0 closing brace] — one block, by brace shape."""
+    i = text.index(start)
+    j = re.compile(r"\n}").search(text, i)
+    if not j:
+        raise AssertionError("no end brace for " + name)
+    return text[i:j.end()]
+
+
+def func(text, sig, name=None):
+    """The DEFINITION that starts with `sig` (skipping any prototype of the same name) through
+    its closing brace. Half the functions here are prototyped at the top of the file, and a
+    check that found the prototype instead of the body would be checking nothing."""
+    i = text.index(sig)
+    while True:
+        line = re.sub(r"/\*.*?\*/", "", text[i:text.index("\n", i)]).rstrip()
+        if not line.endswith(";"):
+            break                          # a prototype, not a definition: look again
+        i = text.index(sig, i + 1)
+    j = re.compile(r"\n}").search(text, i)
+    if not j:
+        raise AssertionError("no end brace for " + (name or sig))
+    return text[i:j.end()]
+
+
+def net_table(text):
+    """orb_net.c's registration table as (uri, method) in the order written."""
+    i = text.index("static const httpd_uri_t uris[] = {")
+    block = text[i:text.index("\n    };", i)]
+    return re.findall(r'\{\s*\.uri = "([^"]+)",\s*\.method = HTTP_(\w+)', block)
+
+
+def core_table(text):
+    """orb_auth.c's ROUTES[] as (path, method, class)."""
+    i = text.index("static const orb_route_t ROUTES[] = {")
+    block = text[i:text.index("\n};", i)]
+    return re.findall(r'\{\s*"([^"]+)",\s*ORB_AUTH_M_(\w+),\s*ORB_AUTH_(\w+)\s*\}', block)
+
+
+DESIGN, DESIGN_PREFIX = load_design(read(DESIGN_DOC))
+
+
+def design_class(method, path):
+    """What design §6 says this route's class is — the oracle, independent of both orb_net.c and
+    orb_auth.c, read from the document that binds them."""
+    exact = DESIGN.get((method, path)) or DESIGN.get(("*", path))
+    if exact:
+        return exact
+    if path.startswith(DESIGN_PREFIX):
+        return "DEBUG"
+    return "SETTINGS" if method == "POST" else "READ"
+
+
+PROBE = r"""
+/* Generated by tools/host_auth_gate_test.py: orb_net.c's table against the classes
+ * docs/specs/k2-design.md §6 states, as the compiled core actually answers them. */
+#include <stdio.h>
+#include <string.h>
+#include "orb_auth.h"
+#include "orb_crypto.h"
+
+static int fails;
+static int seen;
+
+/* One behaviour the gate's body promise rests on, reported like the classes are. */
+static void bchk(int ok, const char *what)
+{
+    if (!ok) {
+        printf("FAIL %s\n", what);
+        fails++;
+    }
+}
+
+/* orb_auth_class_t, in the order the enum declares it (§6's table). */
+static const char *const CLASS_NAMES[] = { "OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI",
+                                           "FIRMWARE", "NEVER", "DEBUG", "PAIRADMIN", "CONTROL",
+                                           "FILES", "THEMES", "APPS", "SETTINGS", "READ" };
+
+static void t(const char *path, int method, const char *want)
+{
+    const orb_auth_class_t got = orb_auth_route_class(path, strlen(path), method);
+    seen++;
+    if (CLASS_NAMES[got] == NULL || strcmp(CLASS_NAMES[got], want) != 0) {
+        printf("FAIL class %s %s: core says %s, design says %s\n",
+               method == ORB_AUTH_M_GET ? "GET" : "POST", path,
+               CLASS_NAMES[got] ? CLASS_NAMES[got] : "?", want);
+        fails++;
+    }
+}
+
+int main(void)
+{
+    /* The factory door is closed at the source: NEVER in the table, 403 with §6's exact code
+     * and §6's exact sentence in the answer. */
+    if (orb_auth_route_class("/api/v1/factory", 16, ORB_AUTH_M_POST) != ORB_AUTH_NEVER) {
+        printf("FAIL factory route is not NEVER\n");
+        fails++;
+    }
+    if (orb_auth_status_of("not_over_lan") != 403) { printf("FAIL not_over_lan is not 403\n"); fails++; }
+    if (strcmp(orb_auth_sentence("not_over_lan"),
+               "a factory reset is done on the orb itself or over the USB cable") != 0) {
+        printf("FAIL not_over_lan's sentence drifted\n");
+        fails++;
+    }
+    /* Fail closed: a route nobody owns is never anything, and the K2 table must know the
+     * eight doors k2-3 registers beside it. */
+    if (orb_auth_route_class("/api/v1/nope", 12, ORB_AUTH_M_POST) != ORB_AUTH_NEVER) {
+        printf("FAIL an unknown route is not NEVER\n");
+        fails++;
+    }
+    t("/api/v1/debug/config", ORB_AUTH_M_POST, "DEBUG");
+    t("/api/v1/debug/live", ORB_AUTH_M_GET, "DEBUG");
+    /* The prefix rule is the prefix: the bare word is a route nobody owns. */
+    t("/api/v1/debug", ORB_AUTH_M_GET, "NEVER");
+    t("/api/v1/pair/begin", ORB_AUTH_M_POST, "PAIRING");
+    t("/api/v1/paired", ORB_AUTH_M_GET, "PAIRADMIN");
+    t("/api/v1/keys", ORB_AUTH_M_POST, "PAIRADMIN");
+    t("/api/v1/control/knob", ORB_AUTH_M_POST, "CONTROL");
+    /* The caps the gate wrapper, every body handler and the store all read. */
+    if ((int)ORB_AUTH_BODY_MAX != 512) { printf("FAIL body cap is not 512\n"); fails++; }
+    if ((int)ORB_AUTH_MAX_CALLERS != 8) { printf("FAIL caller cap is not 8\n"); fails++; }
+
+@@ROWS@@
+
+    /* ── the body machine, as the gate depends on it. §4's promise is about a *byte stream*:
+     * a lie is caught at the last declared byte, and nothing after the lie is believed. The
+     * gate's wrapper is one call into this, so what it does under a handler's chunked read is
+     * worth watching happen rather than reading about. */
+    {
+        uint8_t want[32];
+        orb_auth_body_t b;
+        orb_sha256("abcd", 4, want);
+        orb_auth_body_arm(&b, want, 4);
+        bchk(orb_auth_body_feed(&b, "abc", 3) && b.armed && !b.bad,
+             "a partial honest chunk is judged early");
+        bchk(!orb_auth_body_feed(&b, "X", 1) && b.bad, "a tampered final chunk is accepted");
+        bchk(!orb_auth_body_feed(&b, "d", 1) && b.bad, "the stream is believed again after a lie");
+        orb_auth_body_arm(&b, want, 4);
+        bchk(orb_auth_body_feed(&b, "a", 1) && orb_auth_body_feed(&b, "b", 1) &&
+             orb_auth_body_feed(&b, "c", 1) && orb_auth_body_feed(&b, "d", 1) && !b.armed && !b.bad,
+             "an honest chunked body is refused");
+        orb_sha256("a", 1, want);
+        orb_auth_body_arm(&b, want, 1);
+        bchk(!orb_auth_body_feed(&b, "ab", 2) && b.bad,
+             "bytes past the declared length are digested");
+    }
+
+    if (fails == 0) printf("classes=%d\n", seen);
+    return fails != 0;
+}
+"""
+
+
+OBJ_REL = "esp-idf/main/CMakeFiles/__idf_main.dir/net/orb_net.c.obj"
+
+
+def obj_facts(root):
+    """What the compiled gate actually references, read out of the ESP-IDF object file.
+
+    A grep of the source can be satisfied by code that is never reached; relocations cannot. Two
+    facts are worth having as evidence rather than as opinion:
+
+      * which functions reference `httpd_req_recv` — if the wrapper is the only one, then every
+        body read in the file goes through the digest, wherever the `#define` sits and whatever a
+        later handler learns to do;
+      * which functions take the address of `h_gate` — the registration loop must, or the gate is
+        a handler nobody installs.
+
+    Returns (facts, why_absent); facts is None when the object or readelf is not here, which the
+    suite reports as a skip and never as a pass. In a mutation tree the only object that exists
+    was built from the unmutated source, so it can say nothing about the mutation: skip."""
+    if os.path.realpath(root) != ROOT:
+        return None, "the tree under test is a copy, so its object file would be the old build"
+    obj = os.environ.get("ORB_GATE_OBJ") or ""
+    if not os.path.exists(obj):
+        obj = ""
+        for base in (root, os.path.join(root, "build")):
+            for root, _dirs, files in os.walk(base):
+                if os.path.basename(root) == "net" and "orb_net.c.obj" in files:
+                    obj = os.path.join(root, "orb_net.c.obj")
+                    break
+            if obj:
+                break
+    if not obj:
+        return None, "no built orb_net.c.obj (build the firmware, or set ORB_GATE_OBJ)"
+    tool = os.environ.get("ORB_GATE_READELF") or shutil.which("readelf") or shutil.which("greadelf")
+    if tool is None:
+        return None, "no readelf on PATH (set ORB_GATE_READELF)"
+    try:
+        out = subprocess.run([tool, "-r", obj], capture_output=True, text=True,
+                             timeout=120).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "readelf failed: %s" % e
+    sec, facts = None, {"recv": set(), "gate": set(), "wrap_calls": set()}
+    for line in out.splitlines():
+        if line.startswith("Relocation section"):
+            sec = line.split()[2].strip("'")
+            continue
+        if sec is None:
+            continue
+        low = sec.lower()
+        if "httpd_req_recv" in line:
+            facts["recv"].add(sec)
+        if re.search(r"\bh_gate\b", line):
+            facts["gate"].add(sec)
+    return facts, obj
+
+
+def find_cc():
+    for c in ([os.environ["CC"]] if os.environ.get("CC") else []) + ["cc", "gcc", "clang"]:
+        if shutil.which(c):
+            return c
+    return None
+
+
+def compile_probe(root, rows):
+    """Compile orb_auth.c with a driver generated from `rows` (orb_net.c's table) and run it.
+
+    Returns (ok, output). The include path and the sources all come from `root`, so a mutation
+    of the core's table is decided by the compiler and the running binary, not by a grep."""
+    cc = find_cc()
+    if cc is None:
+        return None, "no C compiler on PATH"
+    d = os.path.join(tempfile.gettempdir(), "gorb-auth-gate")
+    os.makedirs(d, exist_ok=True)
+    driver = os.path.join(d, "gate_probe.c")
+    with open(driver, "w", encoding="utf-8") as f:
+        rows_c = "\n".join('    t("%s", ORB_AUTH_M_%s, "%s");' % (u, m, design_class(m, u))
+                           for (u, m) in rows)
+        f.write(PROBE.replace("@@ROWS@@", rows_c))
+    exe = os.path.join(d, "gate_probe")
+    net = os.path.join(root, "main", "net")
+    app = os.path.join(root, "main", "app")
+    cmd = [cc, "-std=c99", "-Wall", "-Wextra", "-Wno-unused-parameter", "-O1",
+           "-Werror", "-I", net, "-I", app, "-o", exe, driver,
+           os.path.join(net, "orb_auth.c"), os.path.join(net, "orb_crypto.c"),
+           os.path.join(app, "orb_json.c")]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if p.returncode != 0:
+        return False, "COMPILE: " + (p.stdout + p.stderr)[-1500:]
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+    return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+# ── the mutations ── each is one line weakened in a copy of the tree, and the suite above must
+# notice. The pair is (name, file, old line, new line).
+MUTATIONS = [
+    ("recv-not-wrapped", "main/net/orb_net.c",
+     "#define httpd_req_recv(r, b, n) orb_gate_recv((r), (b), (n))",
+     "/* mutate: the wrapper is never wired in */"),
+    ("gate-not-registered", "main/net/orb_net.c",
+     "        gated.handler  = h_gate;",
+     "        /* mutate: the raw handler goes in, and the gate never sees the route */"),
+    ("debug-read-class", "main/net/orb_auth.c",
+     'if (len >= 14 && memcmp(path, "/api/v1/debug/", 14) == 0) return ORB_AUTH_DEBUG;',
+     'if (len >= 14 && memcmp(path, "/api/v1/debug/", 14) == 0) return ORB_AUTH_READ;'),
+    ("factory-lan-open", "main/net/orb_net.c",
+     '    return gate_refuse(req, "not_over_lan");',
+     "    return net_factory_reset();"),
+    ("pairing-card-steers", "main/input/input_router.c",
+     "            s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;",
+     "            /* mutate: a synthetic event survives the pairing card */"),
+    ("pair-secret-in-log", "main/net/orb_net.c",
+     r'        printf("PAIR-ACK %s %s\n", pid, psec);',
+     '        ESP_LOGI(TAG, "PAIR-ACK %s %s", pid, psec);'),
+    ("route-not-gated", "main/net/orb_net.c",
+     '        { .uri = "/api/v1/pair/begin",     .method = HTTP_POST, .handler = h_pair_begin },',
+     "        /* mutate: the route is not registered at all */"),
+    ("store-never-written", "main/net/orb_net.c",
+     '    if (nvs_set_blob(h, "callers", blob, n) == ESP_OK) nvs_commit(h);',
+     "    (void)blob;   /* mutate: the list is never written down */"),
+    ("body-not-digested", "main/net/orb_net.c",
+     "        orb_auth_body_arm(&s_gate_body, v.body_want, rq.content_len);",
+     "        /* mutate: the verdict says hash it, and the gate agrees not to */"),
+    ("oversize-read-anyway", "main/net/orb_net.c",
+     '    if (clen > ORB_AUTH_BODY_MAX) return gate_refuse(req, "too_large");',
+     '    /* mutate: the declared length is ignored, and a body is read whatever it claims */'),
+    ("gate-never-resets-ctx", "main/net/orb_net.c",
+     "    memset(&s_gate_body, 0, sizeof s_gate_body);",
+     "    /* mutate: the previous request's digest state carries over */"),
+    ("app-cfg-prefix-committed", "main/net/orb_net.c",
+     '            if (r <= 0) {\n                memset(body, 0, sizeof body);',
+     '            if (r <= 0) break;\n                memset(body, 0, sizeof body);'),
+    ("handler-cap-left-behind", "main/net/orb_net.c",
+     "    cfg.max_uri_handlers  = 88;", "    cfg.max_uri_handlers  = 76;"),
+    ("status-not-gated", "main/net/orb_net.c",
+     r'\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\"}",',
+     r'\"rst\":%d,\"rst_name\":\"%s\"}",'),
+]
+
+
+def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
+    """Every assertion. Each takes a file's text; each returns nothing and records failures."""
+
+    # ── 1. one door, one guard: the table registers h_gate with the entry as its context ──
+    i0 = net.index("static const httpd_uri_t uris[] = {")
+    block = net[i0:net.index("\n    };", i0)]
+    rows = net_table(net)
+    check(rows, "no routes found in orb_net.c's table")
+    check(".user_ctx" not in block,
+          "orb_net.c's table carries a .user_ctx: registration would overwrite the gate's context")
+    check(all(".handler = h_" in r for r in re.findall(r"\{[^{}]*\.uri = \"[^\"]+\"[^{}]*\}", block)),
+          "a row of the table has no handler of its own to be gated to")
+    table = net.index("static const httpd_uri_t uris[]")
+    j = net.index("\n    }\n\n    return ESP_OK", table)
+    reg = net[net.index("for (size_t i = 0; i < sizeof(uris)", table):j]
+    check("gated.handler  = h_gate;" in reg, "the copy handed to httpd does not name h_gate")
+    check("gated.user_ctx = (void *)&uris[i];" in reg,
+          "the copy's user_ctx is not the table entry, so the real handler runs on the wrong door")
+    check("httpd_register_uri_handler(s_server, &gated)" in reg,
+          "the registration does not pass the gated copy")
+    check(re.search(r"const esp_err_t re = httpd_register_uri_handler", reg) is not None,
+          "the registration's result is ignored: a dropped route 404s in silence")
+
+    # ── 2. the recv wrapper: defined before any handler that could read a body ──
+    d = re.search(r"#define httpd_req_recv\(r, *b, *n\) orb_gate_recv\(\(r\), *\(b\), *\(n\)\)", net)
+    check(d is not None, "httpd_req_recv is not redefined as the digest wrapper")
+    if d:
+        first = min(net.index(n) for n in
+                    ["static esp_err_t h_config_get(", "static esp_err_t h_config_post(",
+                     "static esp_err_t h_status(", "static esp_err_t h_sd_read("]
+                    if n in net)
+        check(d.start() < first,
+              "the recv wrapper is defined after the first handler: a route would read around it")
+        check(d.start() > net.index('#include "orb_auth.h"'),
+              "the wrapper is defined among the includes, before the header it needs")
+    obj = OBJ_FACTS[0]
+    if obj is None:
+        SKIPPED.append("compiled object facts: " + OBJ_FACTS[1])
+    else:
+        # Every reference to the real receive call must live in the wrapper's own code: that is
+        # the macro's reach proved in the binary, not in the source ordering.
+        callers = sorted(set(s.split(".", 3)[-1] for s in obj["recv"]))
+        check(obj["recv"] and all(s.endswith("orb_gate_recv") for s in obj["recv"]),
+              "code other than the wrapper can call httpd_req_recv: %s" % ", ".join(callers))
+        # And the gate must be installed by the registration function, not merely exist.
+        check(any(s.endswith("net_start_httpd") for s in obj["gate"]),
+              "nothing in the registration path takes h_gate's address: the door has no guard")
+    wrap = func(net, "static int orb_gate_recv(", "orb_gate_recv")
+    check("(httpd_req_recv)(req, buf, len)" in wrap,
+          "the wrapper calls the real recv without parentheses: it recurses into itself")
+    check("s_gate_body.armed" in wrap and "orb_auth_body_feed(&s_gate_body" in wrap,
+          "the wrapper does not feed the digest")
+    check("HTTPD_SOCK_ERR_FAIL" in wrap, "a mismatched read does not fail like a socket error")
+    check("s_gate_body.bad" in wrap,
+          "the wrapper does not stay failed after a mismatch: bytes past the lie would be digested")
+    check(wrap.count("ESP_LOG") == 1 and '"gate: body does not match its signature"' in wrap,
+          "the mismatch is not reported exactly once, in the words §4's wrapper names")
+    gate = func(net, "static esp_err_t h_gate(", "h_gate")
+    check("memset(&s_gate_body, 0, sizeof s_gate_body)" in gate.split("\n\n")[0] + gate,
+          "the body context is not reset at the top of every gate pass")
+    check("xSemaphoreTake(s_auth_mu" in gate and "xSemaphoreGive(s_auth_mu)" in gate,
+          "the gate does not hold its own lock across the core")
+    check("orb_auth_check(&s_auth" in gate, "the gate does not ask the core")
+    check("orb_auth_body_arm(&s_gate_body" in gate, "a body verdict does not arm the digest")
+    check("entry->handler(req)" in gate and "req->user_ctx = (void *)entry" in gate,
+          "the gate never calls through to the real handler with its own row as ctx")
+
+    # ── 3. the store: one namespace, one key, the core's blob, the storage partition ──
+    store = func(net, "static void gate_store_save_locked(", "gate_store_save_locked")
+    check('nvs_open_from_partition(NET_NVS_PARTITION, "orb.pair", NVS_READWRITE' in store,
+          "the paired list is not stored in orb.pair on the storage partition")
+    check('nvs_set_blob(h, "callers", blob, n)' in store, "the blob is not written under `callers`")
+    check("orb_auth_blob_write(&s_auth, blob, sizeof blob)" in store,
+          "the core's own blob is not what is stored")
+    check("orb_auth_saved(&s_auth)" in store, "a write is not reported back to the core")
+    check("uint8_t blob[ORB_AUTH_BLOB_MAX]" in store,
+          "the store's buffer is not sized by the core's own cap")
+    load = func(net, "static void gate_store_load_locked(", "gate_store_load_locked")
+    check("orb_auth_blob_read(&s_auth, blob, n)" in load,
+          "the load does not hand the blob to the core")
+    check("nvs_open_from_partition(NET_NVS_PARTITION, \"orb.pair\", NVS_READONLY" in load,
+          "the load does not open the same namespace it writes")
+    check("starting unpaired" in load, "an unreadable list is not reported as starting unpaired")
+    check(func(net, "static bool gate_auth_init(", "gate_auth_init").count(
+              "gate_store_load_locked") == 1,
+          "the store is not loaded under the lock as the core comes up")
+    check("xSemaphoreCreateRecursiveMutex" in net and
+          func(net, "static bool gate_auth_init(", "gate_auth_init").count(
+              "orb_auth_init(&s_auth, net_auth_rng)") == 1,
+          "the core is not initialised under a recursive mutex (the wrapper locks while held)")
+    clear = func(net, "static void gate_auth_clear_locked(", "gate_auth_clear_locked")
+    check("orb_auth_clear(&s_auth)" in clear, "the core's list is not cleared for a factory reset")
+    check("gate_auth_clear_locked();" in func(net, "static esp_err_t net_factory_reset(",
+                                                "net_factory_reset"),
+          "net_factory_reset does not clear the paired list")
+
+    # ── 4. factory reset is not a network verb ──
+    fac = func(net, "static esp_err_t h_factory(", "h_factory")
+    check('gate_refuse(req, "not_over_lan")' in fac, "h_factory does not refuse with not_over_lan")
+    for banned in ["nvs_flash_erase", "net_factory_reset(", "esp_restart", "esp_timer_start_once",
+                   "orb_svc_note_clean_reboot", "confirm"]:
+        check(banned not in fac, "h_factory still mentions %s" % banned)
+    check("static void factory_timer_cb" not in net,
+          "the reboot timer for the LAN factory verb is still in the file")
+    check("gate_store_dirty_locked();" in gate,
+          "an authenticated request does not let a changed list reach NVS")
+
+    # ── 5. status says it is gated, and the guard that keeps a truncated body from being sent ──
+    st = func(net, "static esp_err_t h_status(", "h_status")
+    check(st.count('\\"auth\\":1') == 2, "both status bodies do not carry auth:1")
+    check(st.count('\\"boot\\":\\"%s\\"') == 2, "both status bodies do not carry boot")
+    check("gate_boot_hex(boot32)" in st, "the boot id is not read through the gate's lock")
+    check(st.count("(size_t)sn >= sizeof(json)") + st.count("(size_t)n >= sizeof(json)") >= 2,
+          "a status snprintf guard was dropped with the field added")
+    check('"auth":1,' not in st.replace('\\"', ""), "the auth field is unescaped in the format")
+
+    # ── 6. serial PAIR: printf, and never the log layer ──
+    i1 = net.index('if (vlen == 4 && !memcmp(line, "PAIR", 4))')
+    pair = net[i1:net.index("serial cmd: unknown verb", i1)]
+    check("prov_hex(operand" in pair, "PAIR does not decode its operand with the other verbs' helper")
+    check("orb_auth_cable_pair(&s_auth" in pair, "PAIR does not call the core's cable pairing")
+    check('printf("PAIR-ACK %s %s\\n", pid, psec);' in pair, "PAIR-ACK is not printf's own line")
+    check("fflush(stdout);" in pair, "PAIR-ACK is not flushed")
+    check("PAIR-NAK" in pair, "PAIR has no NAK line")
+    check(not re.search(r"ESP_LOG\w\([^;]*(psec|orb_auth_cable_pair)", pair),
+          "the log layer is asked to carry a pairing secret")
+    check("gate_store_dirty_locked();" in pair, "a cable pair does not land in NVS")
+
+    # ── 7. the K2 routes, and only the gate in front of them ──
+    for (uri, method) in K2_ROUTES:
+        check((uri, method) in rows, "%s %s is not in orb_net.c's table" % (method, uri))
+    for name, verb in [("h_pair_begin", "orb_auth_pair_begin"),
+                       ("h_pair_reveal", "orb_auth_pair_reveal"),
+                       ("h_pair_wait", "orb_auth_pair_wait"),
+                       ("h_paired_get", "orb_auth_paired_json"),
+                       ("h_paired_remove", "orb_auth_paired_remove"),
+                       ("h_keys_create", "orb_auth_keys_create"),
+                       ("h_control_show", "orb_auth_parse_show"),
+                       ("h_control_knob", "orb_auth_parse_knob")]:
+        check(verb in func(net, "static esp_err_t %s(" % name, name),
+              "%s does not go through %s" % (name, verb))
+    gate_body = func(net, "static esp_err_t gate_body(", "gate_body")
+    check("ORB_AUTH_BODY_MAX" in gate_body and 'gate_refuse(req, "too_large")' in gate_body,
+          "a declared body over the cap is not refused before the read")
+    check(re.search(r"while \(got < \(size_t\)clen\)", gate_body) is not None,
+          "a partial body is not looped for like h_config_post does")
+    show = func(net, "static esp_err_t h_control_show(", "h_control_show")
+    order = [show.index("orb_auth_parse_show"), show.index("gate_pairing_on_glass"),
+             show.index("orb_app_find_slug"), show.index("input_router_request")]
+    check(order == sorted(order), "control/show answers its refusals out of §7's order")
+    knob = func(net, "static esp_err_t h_control_knob(", "h_control_knob")
+    order = [knob.index("orb_auth_parse_knob"), knob.index("gate_pairing_on_glass"),
+             knob.index("input_router_current"), knob.index("input_router_armed"),
+             knob.index("input_router_control")]
+    check(order == sorted(order), "control/knob answers its refusals out of §7's order")
+    check("orb_auth_knob_take" not in knob,
+          "control/knob spends a second token the route check already spent")
+
+    # ── 8. the glass accessors k2-4 reads, in the enabled and the disabled build alike ──
+    for decl in ["bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind)",
+                 "void orb_net_pair_answer(bool yes)",
+                 "int orb_net_paired_count(void)",
+                 "bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind,"
+                 " uint32_t *last_use)",
+                 "bool orb_net_paired_remove_row(int i)",
+                 'const char *orb_net_local_url(void)']:
+        check(decl in neth, "orb_net.h does not declare %s" % decl.split("(")[0])
+        check(net.count(decl) == 2,
+              "%s is not defined twice: the disabled build has no stub" % decl.split("(")[0])
+    off = net[net.index("#else /* !CONFIG_ORB_NET_ENABLE */"):]
+    for f in ["orb_net_pair_on_glass", "orb_net_pair_answer", "orb_net_paired_count",
+              "orb_net_paired_row", "orb_net_paired_remove_row", "orb_net_local_url"]:
+        check(f in off, "the disabled build does not stub %s" % f)
+    check("return s_id.hostname;" in mdc and "const char *orb_mdns_hostname(void);" in mdnh,
+          "the mDNS name is not exported the one way the gate and Settings both read")
+    check("orb_mdns_hostname()" in net, "the gate does not use the responder's own name")
+
+    # ── 9. the input router's control channel ──
+    check("void input_router_control(int32_t delta, bool press, bool hold);" in inph,
+          "input_router.h does not declare the control channel")
+    guard = inpc.index("#if CONFIG_ORB_DEBUG_HTTP")
+    ctl = inpc.index("void input_router_control(int32_t delta, bool press, bool hold)")
+    endg = inpc.index("#endif", guard)
+    check(ctl > endg, "input_router_control lives inside the debug-HTTP guard: a release knob dies")
+    zi = inpc.index("if (orb_net_pair_on_glass(")
+    zero = inpc[zi:inpc.index("\n        }", zi)]
+    for f in ["s_inj_delta = 0", "s_inj_push = 0", "s_inj_push_end = false", "s_inj_press = false",
+              "s_inj_long = false", "s_ctl_delta = 0", "s_ctl_press = false", "s_ctl_hold = false"]:
+        check(f in zero, "the pairing-card guard leaves %s standing" % f)
+    applied = region(inpc, "bool ctl = false;", "control channel")
+    check("ORB_APP_KIND_APP" in applied and "orb_app_share_gate" in applied,
+          "the control channel does not check what owns the glass before applying")
+    check('idle_dim_activity' in inpc and '"control"' in inpc,
+          "a control event does not wake the dial like any other knob event")
+
+
+def extra_checks(net, auth):
+    """The capacity and the parity between the two tables, plus the route verbs."""
+    rows = net_table(net)
+    cap = re.search(r"cfg\.max_uri_handlers\s*=\s*(\d+)", net)
+    check(cap is not None, "max_uri_handlers is not a literal this suite can count")
+    if cap:
+        check(int(cap.group(1)) >= len(rows),
+              "max_uri_handlers %s is below the %d routes the table registers" % (cap.group(1), len(rows)))
+    for (uri, method) in K2_ROUTES:
+        check((uri, method) in rows, "%s %s is not registered" % (method, uri))
+    for ((method, uri), cls) in sorted(DESIGN.items()):
+        if method == "*":
+            # §6's DEBUG row names three doors outright (screen, fb, log) and leaves the rest to
+            # its `/api/v1/debug/*` rule, so those three are checked by path alone: a verb they
+            # do not answer is the core's business, a door that leaves the table is a lost bench.
+            check(any(u == uri for (u, _m) in rows),
+                  "design §6 names %s (%s) and orb_net.c's table no longer registers it"
+                  % (uri, cls))
+            continue
+        check((uri, method) in rows,
+              "design §6 names %s %s (%s) and orb_net.c's table no longer registers it"
+              % (method, uri, cls))
+    # Every route orb_net.c registers must be one the core knows by class, and the core must not
+    # claim a route the firmware no longer registers: two tables, one truth.
+    core = core_table(auth)
+    for (uri, method) in rows:
+        # The debug family is one rule in orb_auth_route_class, not one row per door.
+        if uri.startswith(DESIGN_PREFIX):
+            check(design_class(method, uri) == "DEBUG", "design §6 changed under the debug prefix")
+            continue
+        check(any(p == uri and m == method for (p, m, _c) in core),
+              "core table has no row for %s %s: the gate would answer NEVER for a live route" % (method, uri))
+    for (path, method, cls) in core:
+        if path.startswith(DESIGN_PREFIX):
+            continue
+        if method not in ("GET", "POST"):
+            check(False, "core table row %s has a method the httpd cannot ask for" % path)
+            continue
+        check((path, method) in rows,
+              "the core classifies %s %s, which orb_net.c no longer registers" % (method, path))
+        check(cls == design_class(method, path),
+              "core table says %s is %s; design §6 says %s" % (path, cls, design_class(method, path)))
+
+
+def stage():
+    """A copy of the files the gate owns, in a temp tree the mutations can weaken."""
+    d = tempfile.mkdtemp(prefix="orbgate-")
+    for rel in FILES + ["docs/specs/k2-design.md"]:
+        src = os.path.join(ROOT, rel)
+        dst = os.path.join(d, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy(src, dst)
+    return d
+
+
+def texts(root):
+    return {rel: open(os.path.join(root, rel), encoding="utf-8").read() for rel in FILES}
+
+
+def net_in(root):
+    return texts(root)["main/net/orb_net.c"]
+
+
+def run_all(root):
+    global OBJ_FACTS
+    OBJ_FACTS = obj_facts(root)
+    AUDIT_VERBOSE[0] = "--audit" in sys.argv
+    t = texts(root)
+    run_checks(t["main/net/orb_net.c"], t["main/net/orb_net.h"], t["main/net/orb_auth.c"],
+               t["main/net/orb_mdns.c"], t["main/net/orb_mdns.h"],
+               t["main/input/input_router.c"], t["main/input/input_router.h"])
+    extra_checks(t["main/net/orb_net.c"], t["main/net/orb_auth.c"])
+    audit(t["main/net/orb_net.c"], bool(AUDIT_VERBOSE[0]))
+    ok, out = compile_probe(root, net_table(t["main/net/orb_net.c"]))
+    if ok is None:
+        print("  skip: %s (route classes checked textually only)" % out)
+    check(bool(ok), "compiled route probe: %s" % out)
+
+
+def mutations():
+    """Weaken one line, re-run everything, and require this suite to notice."""
+    caught, missed = 0, []
+    for (name, rel, old, new) in MUTATIONS:
+        d = stage()
+        p = os.path.join(d, rel)
+        src = open(p, encoding="utf-8").read()
+        if src.count(old) < 1:
+            # A mutation whose target line is gone is not a caught mutation: it is a stale
+            # suite, and saying so is the only honest answer.
+            check(False, "mutation %s: the line it weakens is gone from %s" % (name, rel))
+            missed.append(name + " (stale target line)")
+            caught += 0
+            shutil.rmtree(d, ignore_errors=True)
+            continue
+        open(p, "w", encoding="utf-8").write(src.replace(old, new, 1))
+        before = (CHECKS[0], len(FAILURES))
+        run_all(d)
+        shutil.rmtree(d, ignore_errors=True)
+        if len(FAILURES) > before[1]:
+            caught += 1
+        else:
+            missed.append(name)
+        del FAILURES[before[1]:]
+        CHECKS[0] = before[0]
+    return caught, missed
+
+
+def skipped_note():
+    """One line per compiled check that could not run, so an absent binutils or build tree is a
+    visible gap in the evidence rather than a quiet pass."""
+    for s in SKIPPED:
+        print("  skip: %s" % s)
+
+
+def main():
+    if not os.path.exists(os.path.join(ROOT, "main", "net", "orb_auth.c")):
+        print("SKIP host_auth_gate_test: no auth core here"); return 0
+    if "--mutations" in sys.argv:
+        run_all(ROOT)
+        del FAILURES[:]
+        caught, missed = mutations()
+        for m in missed:
+            print("  SURVIVED: %s" % m)
+        print("mutations: %d/%d caught" % (caught, len(MUTATIONS)))
+        return 1 if missed or caught < 6 else 0
+    run_all(ROOT)
+    skipped_note()
+    for f in FAILURES:
+        print("FAIL: %s" % f)
+    print("host_auth_gate_test: %d/%d passed" % (CHECKS[0] - len(FAILURES), CHECKS[0]))
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

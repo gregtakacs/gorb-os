@@ -61,6 +61,10 @@ async function readDeviceJSON(r) {
   if (d === null || typeof d !== "object") {
     throw new Error((text.trim() || ("HTTP " + r.status)));
   }
+  // K2's switch-over sentence, caught once at the one choke every proxied call
+  // passes: any orb answer that says pair-first puts the bar up, wherever it
+  // came from. The tabs face owns what the bar does; this only lifts it.
+  if (!r.ok && typeof d.error === "string" && typeof pairNoticed === "function") pairNoticed(d.error);
   if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   return d;
 }
@@ -771,7 +775,7 @@ async function showLiveOp(port, el) {
 // is on if any, the address the hub dials if it has one. Everything the manage
 // view writes is keyed on the MAC — the address is a lease, and a name write
 // that trusted one would rename whoever holds it tomorrow.
-let current = { mac: "", ip: "", port: "", name: "", row: null, fw: "" };
+let current = { mac: "", ip: "", port: "", name: "", row: null, fw: "", auth: false };
 
 // paintOrbHead draws the card's headline: the name the board answers to, and only
 // while nothing has said it, the most specific address on hand. It exists as a
@@ -895,6 +899,10 @@ async function loadOrb(returned) {
     // (its /api/v1/config fetch carries the truth), and the join form sends
     // no zone, so a status tick has nothing on this page it needs to draw.
     if (st.name) $("#mn-name").value = st.name;
+    // K2 (ruling 55): the auth line is the board's own word on whether it now
+    // demands a paired caller. The switch-over bar and the reset dialog's LAN
+    // arm both read it off `current`, and the tab's gate decides the bar.
+    current.auth = st.auth === 1;
     gateFwButtons();
     // The themes are the Apps face's clock sub-tab now: no face prefetches them.
     // What a fresh status does instead is hand the stamp to the tab gate and let
@@ -6949,6 +6957,8 @@ function startPolling(ip) {
     if (!row) return; // the card was cleared; stop rather than dial unbidden
     try {
       const st = await readDeviceJSON(await hubFetch("/orb/" + ip + "/api/v1/status"));
+      current.auth = st.auth === 1;
+      if (typeof pairAuthSeen === "function") pairAuthSeen(current.auth);
       // A stamp that moved is a board that rebooted into other firmware (an update this
       // page started, or one from anywhere else). Every face drawn against the old stamp
       // is stale, the Apps face's "needs firmware" chips first among them: re-read the

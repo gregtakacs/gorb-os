@@ -336,3 +336,82 @@ func TestPlacesCardIsTheOrbs(t *testing.T) {
 		t.Error("the allowlist does not let the hub reach /api/v1/places")
 	}
 }
+
+// The Pairing face (K2, ruling 55) is driven from tabs.js, which the id scraper
+// above does not read, so its ids get their own pin: every `$("#…")` the pairing
+// code touches must exist in the markup, the router must load the face, and the
+// switch-over bar must ship hidden — the status read decides whether it is true.
+func TestPairingFaceIdsAreAllInTheMarkupAndTheRouterLoadsThem(t *testing.T) {
+	js, err := os.ReadFile("web/tabs.js")
+	if err != nil {
+		t.Fatalf("tabs.js: %v", err)
+	}
+	app, err := os.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("app.js: %v", err)
+	}
+	page, err := os.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("index.html: %v", err)
+	}
+	src := string(js)
+	for _, want := range []string{
+		`else if (name === "pair") lazyTab("pair", pairOpen);`,
+		`async function pairReadList(`,
+		`async function pairStart(`,
+		`function pairWatch()`,
+		`async function pairMint(`,
+		`function pairAuthSeen(on)`,
+		`function pairNoticed(say)`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("tabs.js lost %q — the Pairing face is wired through it", want)
+		}
+	}
+	for _, id := range []string{"pr-state", "pr-pair", "pr-cable", "pr-newkey", "pr-code", "pr-code-what",
+		"pr-code-state", "pr-msg", "pr-list", "pr-key", "pr-key-name", "pr-key-kind", "pr-key-value",
+		"pr-key-done", "pr-form", "pk-name", "pk-type", "pk-go", "pk-cancel", "pk-msg",
+		"mn-pairbar", "mn-pairbar-go"} {
+		if !strings.Contains(src, `$("#`+id+`")`) {
+			t.Errorf("tabs.js no longer touches #%s, which the Pairing face draws", id)
+		}
+		if !strings.Contains(string(page), `id="`+id+`"`) {
+			t.Errorf(`index.html has no id="%s" for the Pairing face`, id)
+		}
+	}
+	// The three the face reads by class or never rewires: present in markup, and
+	// touched (if at all) through a selector the pin cannot spell as one id.
+	for _, id := range []string{"pk-scopes", "pk-note", "mn-pairbar-what"} {
+		if !strings.Contains(string(page), `id="`+id+`"`) {
+			t.Errorf(`index.html has no id="%s" for the Pairing face`, id)
+		}
+	}
+	for _, id := range []string{"pk-scopes"} {
+		if !strings.Contains(src, `"#`+id+` input"`) {
+			t.Errorf("tabs.js no longer reads the scope boxes through #%s", id)
+		}
+	}
+	if !strings.Contains(string(page), `id="mn-pairbar" hidden`) {
+		t.Error("the switch-over bar must ship hidden; only a status read or a refusal shows it")
+	}
+	if !strings.Contains(string(page), `data-tab="pair"`) {
+		t.Error("index.html lost the Pairing tab button or its card")
+	}
+	// app.js carries the two halves of the switch-over: the status line read
+	// into `current.auth`, and the sentence hook on every proxied refusal.
+	asrc := string(app)
+	for _, want := range []string{
+		`current.auth = st.auth === 1;`,
+		`pairNoticed(d.error);`,
+		`pairAuthSeen(current.auth);`,
+	} {
+		if !strings.Contains(asrc, want) {
+			t.Errorf("app.js lost %q — the switch-over bar stops noticing", want)
+		}
+	}
+	// And the reset dialog's LAN arm stays shut for an enforcing orb, saying
+	// where the press lives instead.
+	if !strings.Contains(src, "a factory reset is done on the orb itself or over the USB cable") {
+		t.Error("tabs.js lost the paired board's reset sentence")
+	}
+}

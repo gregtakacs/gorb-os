@@ -102,6 +102,72 @@ jobs:
           name: dist-web
           path: tools/orb-manager/bin/web/*.tar.gz
 
+  # The firmware file the release attaches (docs/specs/o0-design.md): the same build
+  # ci.yml runs on every pull request, on the same image, packed by the same script a
+  # laptop runs. Its own job because the asset needs ESP-IDF and the ubuntu-latest the
+  # build job runs on carries none; on the release path it runs on a tag, which is the
+  # only moment these bytes are published. The `dist-firmware` name is the whole
+  # publishing mechanism: publish already merges pattern: dist-* and its
+  # `sha256sum -- *` line already covers whatever lands in dist, so the checksum is
+  # written down once and the only new logic there is an assertion.
+  firmware:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v5.5.6   # ci.yml's firmware job's image, and the image's own IDF version (BUILDING.md:53)
+    # No job-wide working-directory: idf.py builds the project at the repo root, and
+    # tools/orb-manager has no CMakeLists.txt to find there.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the build's version stamp carries the commit SHA
+      - name: Build
+        working-directory: .
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . "$IDF_PATH/export.sh"
+          idf.py build
+      # The asset is named for the OS release, read from the file and not from git
+      # describe: a hub-only rebuild tag (v1.8.4-2) ships these same firmware bytes and
+      # must keep one file name. Verbatim, v and all, as orb-sdk and orb-web are named.
+      - id: os
+        name: OS version
+        working-directory: tools/orb-manager
+        run: |
+          os=$(cat ../../version.txt)
+          echo "os=$os" >> "$GITHUB_OUTPUT"
+      - name: Release firmware file
+        working-directory: tools/orb-manager
+        run: packaging/orb-firmware.sh '${{ steps.os.outputs.os }}' bin/dist
+      # Verified on the way out and not only on the way in: unpacked with Python's own
+      # reader, each digest recomputed with sha256sum (a different implementation from
+      # the one that wrote them), and then the same --check the script runs at pack time
+      # and publish runs on the merged dist. A bad asset fails this job, on this job's
+      # logs, instead of costing the whole release at publish.
+      - name: The asset verifies
+        working-directory: tools/orb-manager
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          zips=(bin/dist/orb-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/dist holds ${#zips[@]} firmware files, and the release attaches one"; exit 1; }
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          python3 -m zipfile -e "${zips[0]}" "$dir"
+          python3 - "$dir/flash.json" >"$dir/expected.txt" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          for image in doc["plans"]["full"]["images"]:
+              print("%s  %s" % (image["sha256"], image["file"]))
+          PY
+          (cd "$dir" && sha256sum --quiet -c expected.txt) ||
+            { echo "::error::${zips[0]} carries a member that does not match its own flash.json"; exit 1; }
+          packaging/orb-firmware.sh --check "${zips[0]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-firmware
+          path: tools/orb-manager/bin/dist/orb-firmware-*.zip
+
   windows:
     needs: build
     runs-on: windows-latest
@@ -270,7 +336,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, windows, macos]
+    needs: [build, firmware, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -300,6 +366,23 @@ jobs:
         run: |
           tools/release_notes.sh "$VERSION" > notes.md
           cat notes.md
+      # The gate's first clause, both halves, before anything is drafted: this release
+      # carries orb-firmware-<version>.zip, and this release's own sha256sums.txt verifies
+      # it. Grepping the name out of the checksums file would prove only that someone typed
+      # it, so the check is `sha256sum -c`, from inside dist because the file lists bare
+      # names. The version is version.txt's and not git describe's: a rebuild tag's -N
+      # suffix is a fact about the hub, and the firmware file keeps its name (docs/specs/
+      # o0-design.md). A release that lost the artifact is not published, which is the point.
+      - name: The release carries its firmware
+        run: |
+          set -o pipefail
+          os=$(sed 's/-[0-9]*$//' version.txt)   # version.txt verbatim, the tag's -N is not in it
+          test -f "dist/orb-firmware-$os.zip" || { echo "::error::no orb-firmware-$os.zip in this release"; exit 1; }
+          # grep without -q, output thrown away: -q stops reading, and pipefail then reads
+          # the SIGPIPE sha256sum died of as a release whose checksums do not verify.
+          (cd dist && sha256sum -c sha256sums.txt --ignore-missing) | grep "^orb-firmware-$os.zip: OK$" >/dev/null \
+            || { echo "::error::sha256sums.txt does not verify orb-firmware-$os.zip"; exit 1; }
+          echo "the release carries orb-firmware-$os.zip, and its checksum verifies"
       # A tag moved and pushed again re-deploys: the draft it made last time is replaced.
       # A published release is never replaced; a fix after publishing takes a new tag
       # (v1.2.6-2 for a hub-only rebuild of the same OS).

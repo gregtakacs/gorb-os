@@ -134,6 +134,12 @@ make -C tools/orb-manager firmware        # build/ -> internal/firmware/bundle/o
 The hub suite refuses a bundle that disagrees with a `build/` directory beside it, so a
 stale bundle cannot slip past `make check` on a machine that has built the firmware.
 
+A published release ships the same artifact as the asset `orb-firmware-<version>.zip`.
+`orbpack` adds the `flash.json` plan member when both paths under `-images` and
+`-storage` are given — the pair is what makes a plan honest, so one flag without the
+other is a refusal, not a warning — and the reader-side contract for the file lives in
+[docs/firmware-release-file.md](docs/firmware-release-file.md).
+
 ## The default theme
 
 The theme every new orb receives is `tools/orb-manager/themes/skeleton.orbtheme`, baked

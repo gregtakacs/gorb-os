@@ -1,0 +1,56 @@
+{
+  "name": "o0",
+  "repo": "../..",
+  "base": "delegate/o0-design",
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "o0-1-flash-json",
+      "spec": "docs/specs/o0-1-flash-json.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/internal/firmware/flashjson.go",
+        "tools/orb-manager/internal/firmware/firmware.go",
+        "tools/orb-manager/internal/firmware/flashjson_test.go",
+        "tools/orb-manager/internal/firmware/reproducible_test.go",
+        "tools/orb-manager/cmd/orbpack/main.go",
+        "tools/orb-manager/cmd/orbpack/main_test.go",
+        "tools/orb-manager/Makefile",
+        "tools/orb-manager/internal/firmware/bundle/orb-firmware.zip"
+      ],
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && cd tools/orb-manager && go vet ./... && go test -count=1 -run 'FlashJSON|Reproducible|Bundle' -v ./internal/firmware/ > /tmp/o0-1.log 2>&1; tail -25 /tmp/o0-1.log; ! grep -q -- '--- FAIL' /tmp/o0-1.log && go test -count=1 -run 'BuiltInBundle|WriteBundle|LoadRefuses|LoadAccepts' ./internal/firmware/ && cd ../.. && make check-sandbox > /tmp/o0-1-gate.log 2>&1; tail -25 /tmp/o0-1-gate.log; grep -qE 'SKIP firmware build|ok   firmware builds' /tmp/o0-1-gate.log && ! grep -qE '^FAIL|make: \\*\\*\\*' /tmp/o0-1-gate.log && sh docs/specs/s3-gotest.sh && test -z \"$(git status --porcelain -- . | grep -v '^?? docs/specs/' | grep -vE 'docs/specs/|tools/orb-manager/(internal/firmware/|cmd/orbpack/|Makefile)' | grep -v '^?? tools/orb-manager/testdata/o0/')\""
+    },
+    {
+      "name": "o0-2-release-file",
+      "spec": "docs/specs/o0-2-release-file.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/packaging/orb-firmware.sh",
+        "tools/orb-manager/Makefile",
+        "tools/orb-manager/internal/firmware/firmware.go",
+        "tools/orb-manager/internal/firmware/releasename_test.go",
+        ".github/workflows/release.yml",
+        "tools/release_notes.sh",
+        "docs/releases/README.md"
+      ],
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && bash -n tools/orb-manager/packaging/orb-firmware.sh && test -x tools/orb-manager/packaging/orb-firmware.sh && cd tools/orb-manager && for bad in '' 1.8 latest v1.8.4-2 ../x a/b; do { packaging/orb-firmware.sh \"$bad\" /tmp/o0x 2>&1; test $? = 1; } | grep -q 'not an OS version' || exit 1; done && test ! -e /tmp/o0x && packaging/orb-firmware.sh --self-test | tail -3 && . \"$IDF_PATH/export.sh\" && cd ../.. && idf.py build > /tmp/o0-2-idf.log 2>&1 && cd tools/orb-manager && packaging/orb-firmware.sh \"$(cat ../../version.txt)\" /tmp/o0f | tail -2 && packaging/orb-firmware.sh --check /tmp/o0f/orb-firmware-*.zip && python3 -c \"import json,glob,zipfile;d=json.loads(zipfile.ZipFile(glob.glob('/tmp/o0f/orb-firmware-*.zip')[0]).read('flash.json'));print('flash.json',d['format'],d['version'],len(d['plans']['full']['images']));assert d['format']==1 and len(d['plans']['full']['images'])==4\" && go vet ./... && go test -count=1 -run 'ReleaseName|BuiltInBundle|FlashJSON' ./internal/firmware/ && cd ../.. && python3 -c \"import yaml;yaml.safe_load(open('.github/workflows/release.yml'))\" && grep -c 'dist-firmware' .github/workflows/release.yml | grep -qE '^([2-9]|[1-9][0-9])$' && grep -q 'needs: \\[build, firmware, windows, macos\\]' .github/workflows/release.yml && bash tools/release_notes.sh \"$(cat version.txt)\" | grep -c 'orb-firmware-' | grep -qE '^([2-9]|[1-9][0-9])$' && make check-sandbox > /tmp/o0-2-gate.log 2>&1; tail -25 /tmp/o0-2-gate.log; ! grep -qE '^FAIL|make: \\*\\*\\*' /tmp/o0-2-gate.log && sh docs/specs/s3-gotest.sh && test -z \"$(git status --porcelain -- . | grep -v '^.. docs/specs/' | grep -vE 'docs/releases/README.md|tools/orb-manager/(Makefile|internal/firmware/|packaging/)|\\.github/workflows/release\\.yml|tools/release_notes\\.sh')\""
+    },
+    {
+      "name": "o0-3-reader-contract",
+      "spec": "docs/specs/o0-3-reader-contract.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/internal/firmware/flashjson_read.go",
+        "tools/orb-manager/internal/firmware/flashjson_read_test.go",
+        "tools/orb-manager/internal/firmware/firmware.go",
+        "tools/orb-manager/internal/firmware/flashjson_test.go",
+        "tools/orb-manager/testdata/o0/**",
+        "docs/firmware-release-file.md",
+        "docs/firmware-versioning.md",
+        "BUILDING.md"
+      ],
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && cd tools/orb-manager && go vet ./... && go test -count=1 -run 'FlashJSONRead|ReleasePlan' -v ./internal/firmware/ > /tmp/o0-3.log 2>&1; tail -30 /tmp/o0-3.log; ! grep -q -- '--- FAIL' /tmp/o0-3.log && grep -c -- '--- PASS' /tmp/o0-3.log | grep -qE '^([1-9][0-9]|[1-9])$' && go test -count=1 -run 'LoadRefuses|LoadAccepts|Bundle|BuiltInBundle' ./internal/firmware/ && ls testdata/o0/*.zip | wc -l | grep -qE '^([1-9][0-9]|10)$' && ! grep -nE 'EnterDownloadMode|serial\\.Open|Open\\(' internal/firmware/flashjson_read.go && cd ../.. && test \"$(grep -c '^## ' docs/firmware-release-file.md)\" = 7 && grep -q 'sha256sums.txt' docs/firmware-release-file.md && grep -q 'storage' docs/firmware-release-file.md && grep -q 'format 2' docs/firmware-release-file.md && grep -q 'orb-firmware-' docs/firmware-versioning.md && grep -q 'orb-firmware-' BUILDING.md && make check-sandbox > /tmp/o0-3-gate.log 2>&1; tail -25 /tmp/o0-3-gate.log; ! grep -qE '^FAIL|make: \\*\\*\\*' /tmp/o0-3-gate.log && sh docs/specs/s3-gotest.sh && test -z \"$(git status --porcelain -- . | grep -v '^?? docs/specs/' | grep -vE 'docs/specs/|docs/firmware-release-file.md|docs/firmware-versioning.md|BUILDING.md|tools/orb-manager/(internal/firmware/|testdata/o0/)')\""
+    }
+  ]
+}

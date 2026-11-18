@@ -29,7 +29,7 @@ MODULE    := github.com/gregtakacs/gorb-os/tools/orb-manager
 VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware vendor-runtime vendor-check release dist web winres usb-doc-test
+.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware firmware-release vendor-runtime vendor-check release dist web winres usb-doc-test
 
 all: test build
 
@@ -46,11 +46,36 @@ MANIFEST := flasher_args.json
 ## ORB_BUILD_DIR is set, so a stale bundle cannot slip through unnoticed.
 ## A build stamped -dirty is refused; ALLOW_DIRTY=1 packs it for a bench build that
 ## is never committed.
+##
+## -flashjson (docs/specs/o0-design.md) projects the ESPHome layout into the bundle as
+## flash.json, so the release asset this target prints is the identical member set the manager
+## ships: one pack, both names. The committed $(BUNDLE) keeps its name, so //go:embed and every
+## test beside it is unchanged; the copy under $(BIN_DIR)/firmware is the same bytes, named for
+## version.txt verbatim (docs/specs/o0-design.md's owner question: tag or file, with or without
+## the v — the file, and the v kept) the way the SDK and web assets are named. Step 2's
+## `firmware-release` target and packaging/orb-firmware.sh wrap this for the workflow.
 firmware:
 	@test -f $(BUILD_DIR)/flasher_args.json || { echo 'no $(BUILD_DIR)/flasher_args.json — run idf.py build first'; exit 1; }
-	$(GO) run ./cmd/orbpack -build $(BUILD_DIR) -out $(BUNDLE)$(if $(ALLOW_DIRTY), -force)
+	$(GO) run ./cmd/orbpack -flashjson -build $(BUILD_DIR) -out $(BUNDLE)$(if $(ALLOW_DIRTY), -force)
+	@mkdir -p $(BIN_DIR)/firmware; version=$$(cat $(REPO)/version.txt); \
+		cp $(BUNDLE) "$(BIN_DIR)/firmware/orb-firmware-$$version.zip"; \
+		echo "orb-firmware-$$version.zip"; \
+		printf '%s\n' "$$version" > $(BIN_DIR)/firmware/version.txt
 	ORB_BUILD_DIR=$(BUILD_DIR) $(GO) test ./internal/firmware/ -run BuiltInBundle
 	@echo "embedded firmware refreshed from $(BUILD_DIR) into $(BUNDLE)"
+
+## firmware-release: the release's own firmware file, into $(BIN_DIR)/firmware, through
+## packaging/orb-firmware.sh — the one command the release workflow runs, so a person with
+## this clone and a build dir rebuilds the published asset byte for byte (the standing
+## assumption behind BUILDING.md and docs/releases/README.md). The version is version.txt
+## with a hub-only rebuild's -N removed, not $(VERSION): $(VERSION) is a git describe, and
+## a -2 tag ships these same firmware bytes under the same name, so a suffix in the file
+## name would advertise a firmware that is not new. This target never runs idf.py —
+## ESP-IDF is only on the PATH of the shell that sourced export.sh, and a script that
+## sourced it itself is how a half-build gets packed under a release's name.
+firmware-release:
+	@version=$$(sed 's/-[0-9]*$$//' $(REPO)/version.txt); \
+	packaging/orb-firmware.sh "$$version" $(BIN_DIR)/firmware $(BUILD_DIR)
 
 ## library: mirror the two shelf kinds beside one built executable, the ladder rung
 ## library.go:libLadder names "beside the executable". This is the dev layout: a `make

@@ -7,6 +7,11 @@ downloads, the signing warnings) and folds every commit subject since the last
 *published* release under the end. The release workflow refuses to build a tag that has
 no file here.
 
+Every release also attaches `orb-firmware-v<x.y.z>.zip` — the release's firmware as one
+file, named for `version.txt` and not for the tag, so a hub-only `-2` rebuild keeps it
+(`packaging/orb-firmware.sh` rebuilds it on a laptop, and `publish` refuses to draft a
+release that does not carry it).
+
 Nothing is lost to a release that is never published. A tag whose draft was thrown away,
 or that was rebuilt as `-2`, keeps its file, and the next release that is published
 carries those notes under "Also in <tag>", with every commit since the last release

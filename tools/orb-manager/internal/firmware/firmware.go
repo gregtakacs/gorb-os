@@ -95,7 +95,18 @@ type Bundle struct {
 
 	plan      esprom.FlashPlan
 	partTable []byte
+	// releasePlan is the decoded, checked flash.json member, nil when the bundle
+	// carries none (which stays legal) or holds a merged image.
+	releasePlan *ReleaseFile
 }
+
+// ReleasePlan returns the release file's plan as this hub read it: the full and update
+// plans, the erase claim and the keep promise of the file, decoded and fully checked
+// (every digest against the member beside it, the geometry re-derived, every hostile
+// number refused by name) before Load returned. It is nil when the bundle carries no
+// flash.json member; a bundle that carries an unreadable one never reaches a caller at
+// all, because Load refuses it before a port is opened.
+func (b *Bundle) ReleasePlan() *ReleaseFile { return b.releasePlan }
 
 // Plan returns the full-device plan: every image the manifest lists.
 func (b *Bundle) Plan() esprom.FlashPlan { return b.plan }
@@ -271,6 +282,9 @@ func loadBundle(raw []byte, source string, o Options) (*Bundle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read %s from bundle: %w", name, err)
 		}
+		if _, dup := files[name]; dup {
+			return nil, fmt.Errorf("firmware bundle %s holds two members named %s; one would quietly replace the other, and the flash plan cannot say which survived", source, name)
+		}
 		expanded += int64(len(data))
 		if expanded > maxExpanded {
 			return nil, fmt.Errorf("firmware bundle %s expands beyond the %d MB a bundle is allowed to be", source, maxExpanded>>20)
@@ -324,6 +338,15 @@ func loadBundle(raw []byte, source string, o Options) (*Bundle, error) {
 	if err := esprom.CheckPlanChipIDs(esprom.FlashPlan{Images: b.Images}); err != nil {
 		return nil, fmt.Errorf("firmware bundle %s: %w", source, err)
 	}
+	// A bundle that carries the release's flash plan may not carry one this hub reads
+	// and then ignores, and may not carry one that would flash anything other than
+	// what it says: the reader contract is enforced here, against the resident member
+	// table, before a port exists. A bundle without the member is today's bundle.
+	releasePlan, err := readReleasePlan(files)
+	if err != nil {
+		return nil, fmt.Errorf("firmware bundle %s: %w", source, err)
+	}
+	b.releasePlan = releasePlan
 	if pt := b.imageNamed("partition-table.bin"); pt != nil {
 		b.partTable = pt.Data
 	}
@@ -643,15 +666,59 @@ func (b *Bundle) AppImage() []byte {
 // WriteBundle packs a build's manifest and the images it names into the bundle
 // format. It is the release step's whole job, and the only place in this program
 // that consults OS paths: once the bytes are in a bundle they are self-describing.
+//
+// The signature and the byte layout are the staleness guard's: it repacks through here
+// and compares the built-in bundle's images, so a generated member arriving by this
+// route would compare a plan against a build dir and fail every slice that touches
+// main/. The release step wants that member and calls WriteBundleRelease.
 func WriteBundle(manifest []byte, open esprom.OpenImage) ([]byte, error) {
+	keys, data, err := bundleMembers(manifest, open)
+	if err != nil {
+		return nil, err
+	}
+	return packBundle(nil, manifest, keys, data)
+}
+
+// WriteBundleRelease is WriteBundle plus the generated member, and is what the
+// release step (orbpack) calls. The plan is the one PlanFromManifest built from these
+// same manifest bytes, so the file and the bundle cannot describe different builds.
+//
+// Members go in this order: flash.json, flasher_args.json, then the images by sorted
+// name — so a reader that stops early has still been told the plan, and a reader that
+// does not stop sees today's layout with one entry at the front.
+func WriteBundleRelease(manifest []byte, open esprom.OpenImage, version, chip string) ([]byte, error) {
+	// The plan comes first and from the manifest bytes, not from a re-parse of them
+	// here: this is the same call Load makes, so offsets, order and the image set are
+	// the flasher's own answer rather than a second opinion on the same file.
+	plan, err := esprom.PlanFromManifest(manifest, open)
+	if err != nil {
+		return nil, err
+	}
+	keys, data, err := bundleMembers(manifest, open)
+	if err != nil {
+		return nil, err
+	}
+	member, err := FlashJSON(plan, data, version, chip)
+	if err != nil {
+		return nil, err
+	}
+	return packBundle(member, manifest, keys, data)
+}
+
+// bundleMembers resolves the images a manifest names into the bundle's member bytes:
+// ordered by manifest path, deduped by member name with the first copy kept, and
+// returned with the manifest itself in the map — because the projection of the plan has
+// to digest the bytes that actually got packed, and a manifest that names one path
+// twice or two paths that flatten together leaves exactly one of them in the archive.
+func bundleMembers(manifest []byte, open esprom.OpenImage) ([]string, map[string][]byte, error) {
 	var fa struct {
 		FlashFiles map[string]string `json:"flash_files"`
 	}
 	if err := json.Unmarshal(manifest, &fa); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", ManifestName, err)
+		return nil, nil, fmt.Errorf("parse %s: %w", ManifestName, err)
 	}
 	if len(fa.FlashFiles) == 0 {
-		return nil, fmt.Errorf("%s lists no images to flash", ManifestName)
+		return nil, nil, fmt.Errorf("%s lists no images to flash", ManifestName)
 	}
 	var rels []string
 	for _, rel := range fa.FlashFiles {
@@ -659,11 +726,8 @@ func WriteBundle(manifest []byte, open esprom.OpenImage) ([]byte, error) {
 	}
 	sort.Strings(rels)
 
-	var out bytes.Buffer
-	cw := zip.NewWriter(&out)
-	if err := putFile(cw, ManifestName, manifest); err != nil {
-		return nil, err
-	}
+	keys := make([]string, 0, len(rels))
+	data := map[string][]byte{ManifestName: manifest}
 	seen := map[string]bool{}
 	for _, rel := range rels {
 		key := bundleKey(rel)
@@ -671,11 +735,33 @@ func WriteBundle(manifest []byte, open esprom.OpenImage) ([]byte, error) {
 			continue
 		}
 		seen[key] = true
-		data, err := open(rel)
+		blob, err := open(rel)
 		if err != nil {
-			return nil, fmt.Errorf("image %q: %w", rel, err)
+			return nil, nil, fmt.Errorf("image %q: %w", rel, err)
 		}
-		if err := putFile(cw, key, data); err != nil {
+		data[key] = blob
+		keys = append(keys, key)
+	}
+	return keys, data, nil
+}
+
+// packBundle writes the members: the generated plan first when the release step has
+// one, then the manifest verbatim, then the images in the packer's sorted order. One
+// compression choice and zip.Writer.Create's fixed 1980 date, so the bytes are a
+// function of the inputs and nothing else.
+func packBundle(flashJSON, manifest []byte, keys []string, data map[string][]byte) ([]byte, error) {
+	var out bytes.Buffer
+	cw := zip.NewWriter(&out)
+	if len(flashJSON) > 0 {
+		if err := putFile(cw, FlashJSONName, flashJSON); err != nil {
+			return nil, err
+		}
+	}
+	if err := putFile(cw, ManifestName, manifest); err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		if err := putFile(cw, key, data[key]); err != nil {
 			return nil, err
 		}
 	}
@@ -698,6 +784,34 @@ func putFile(w *zip.Writer, name string, data []byte) error {
 // from the current build; it is committed, so a plain `go build` needs neither
 // ESP-IDF nor the build dir.
 const DefaultName = "orb-firmware.zip"
+
+// ReleaseName is the asset a gorb-os release attaches for OS version v: the
+// version as version.txt writes it, v kept, so the tag v1.8.4 and its rebuild
+// v1.8.4-2 both name orb-firmware-v1.8.4.zip — the firmware bytes are the same,
+// and a name that changed would say they were not.
+//
+// The triple is all the name carries: whatever else a stamp has — a rebuild's -N,
+// the +e1a2b3c of a tree, -dirty — is build metadata, and metadata that reached a
+// file name would advertise new firmware on a release that ships the same bytes.
+// It is spelled from the parsed numbers rather than echoed from the argument for
+// that reason, and a version that does not parse is an error: a name like
+// orb-firmware-.zip blames the release, not the caller. packaging/orb-firmware.sh
+// writes the file this names, the Makefile passes it the same version.txt, and the
+// release workflow looks for exactly this path in dist/ (docs/specs/o0-design.md).
+func ReleaseName(v string) (string, error) {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return "", fmt.Errorf("firmware: no OS version to name a release's firmware file with")
+	}
+	if !strings.HasPrefix(s, "v") {
+		s = "v" + s // 1.8.4 and v1.8.4 are one release; the name keeps the v, as version.txt writes it
+	}
+	parsed, ok := ParseVersion(s)
+	if !ok {
+		return "", fmt.Errorf("firmware: %q is not an OS version: want v<major>.<minor>.<patch>, the way version.txt writes it", v)
+	}
+	return fmt.Sprintf("orb-firmware-v%d.%d.%d.zip", parsed.Major, parsed.Minor, parsed.Patch), nil
+}
 
 //go:embed bundle/orb-firmware.zip
 var embedded []byte

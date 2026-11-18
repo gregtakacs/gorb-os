@@ -26,7 +26,7 @@ NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
 
-## check-sandbox: the gate a delegate worker runs, in tools/delegate/worker.Dockerfile's image.
+## check-sandbox: the gate a delegate worker runs, in .delegate/Dockerfile's image.
 ## Everything `check` runs, with the firmware built first when ESP-IDF is there (a .c file left
 ## out of main/CMakeLists.txt then fails here, not on the bench), minus only the suites named in
 ## SANDBOX_SKIP, each printed as SKIP with its reason. `make check`, the full gate, is what the

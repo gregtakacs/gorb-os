@@ -499,7 +499,10 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 	// so is the USB disk row's press from the bench host (debug/usb, the same section), and
 	// the card's frame-file timing (debug/card_bench, radar frames on the card), and the
 	// swap-band trial (debug/swap_band).
-	refused := map[string]bool{"/api/v1/ota": true, "/generate_204": true,
+	// /api/v1/apps/* is the app-route prefix gal5 added (gallery-plan §2.8, docs/specs/gal5-design.md
+	// §2): those routes answer an app's own sandboxed page alone, through the per-boot token in
+	// that page's X-Orb-Page header, so a hub relay could never pass their gate — and must not try.
+	refused := map[string]bool{"/api/v1/apps/*": true,"/api/v1/ota": true, "/generate_204": true,
 		"/hotspot-detect.html": true, "/connect/test.php": true,
 		"/api/v1/debug/panic": true, "/api/v1/debug/flights": true,
 		"/api/v1/debug/fx": true, "/api/v1/debug/dial": true,

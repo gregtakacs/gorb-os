@@ -11,7 +11,9 @@
 #include "orb_disc.h"
 #include "orb_json.h"                     /* the crops.json finder reads through its tokenizer */
 
+#include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(ORB_GAL_SIDE == ORB_DISC_SIDE, "the gallery's plate is the panel's 466 px disc");
@@ -499,44 +501,92 @@ bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t 
     return true;
 }
 
-/* ---- crops.json (plan §2.5) ----------------------------------------------------------- */
+/* ---- crops.json (plan §2.5, format 2: design §3) --------------------------------------- */
 
-/* Plan §2.5's row, found through orb_json's tokenizer over the whole file text: `out->size` is
- * the identity the caller carries in, and a row whose size moved is no crop at all (auto). Every
- * value is bounded — the editor writes 1..4 but a hand-edited file must not found the geometry.
- * A malformed document, or a name too long for the tokenizer's key, answers false: auto. */
-bool gal_crop_json_find(const char *buf, size_t len, const char *name, gal_crop_t *out)
+/* Format 2 carries the name in a member, not in a key: orb_json cuts a key at 31 bytes and a
+ * photo name runs to 55, so a crop for a Pixel's 35-byte PXL_…PORTRAIT.jpg was never found
+ * under format 1 (design §1). The canonical document, byte for byte:
+ *
+ *   {"v":2,"crops":[
+ *   {"name":"IMG 1.jpg","size":4183552,"cx":0.620000005,"cy":0.409999996,"zoom":2.29999995,"rot":0}
+ *   ]}
+ *
+ * the header, then one row per line, then the tail; the empty file is `{"v":2,"crops":[\n]}\n`.
+ * The reader's rules and G1's clamps are §3's; the strict domain under gal_crop_ok is what a
+ * route may save, so the writer never saves a number the reader would have to clamp. */
+#define CROPS_HDR  "{\"v\":2,\"crops\":[\n"
+#define CROPS_TAIL "]}\n"
+
+/* The rows of one document, in file order, through orb_json's tokenizer — one reading for the
+ * count, the table and the finder, so the three cannot disagree. Answers the rows it kept, or -1
+ * for a document the reader refuses whole: an error anywhere short of its END (a cut file is
+ * never a half-table), a root that is not an object, a "v" that is not 2, no "crops", a "crops"
+ * that is not an array. `name`, when given, is the only row asked for; `ents`/`cap` may be
+ * nothing at all (the count) or one row (the finder). The first row for a name wins, checked
+ * before anything is sorted, so the row kept is the first in file order. */
+static int crops_walk(const char *buf, size_t len, const char *name,
+                      gal_crop_ent_t *ents, int cap)
 {
-    if (!buf || !name || !out || len == 0) return false;
+    if (buf == NULL || len == 0) return -1;
     orb_json_t j;
     orb_json_tok_t t;
     orb_json_begin(&j, buf, len);
-    const uint32_t want_size = out->size;
-    int root = 1, have = 0;                          /* the document's own object is not a row */
-    gal_crop_t found;
-    memset(&found, 0, sizeof found);
+    int kept = 0, state = 0;                 /* 0 before the root, 1 in it, 2 in crops, 3 past it */
+    int have_v = 0, have_crops = 0;
     for (;;) {
         const int32_t r = orb_json_next(&j, &t);
-        if (r == ORB_JSON_ERROR) return false;       /* unreadable, or cut mid-document */
-        if (r == ORB_JSON_END) break;                /* read to the end: the document is whole */
-        if (r != ORB_JSON_OBJ) continue;
-        if (root) { root = 0; continue; }
-        if (t.key_trunc || strcmp(t.key, name) || have) {   /* not this one, or a duplicate */
-            if (orb_json_skip(&j) == ORB_JSON_ERROR) return false;
+        if (r == ORB_JSON_ERROR) return -1;
+        if (r == ORB_JSON_END) return state == 3 && have_v && have_crops ? kept : -1;
+        if (state == 0) {
+            if (r != ORB_JSON_OBJ || t.depth != 0) return -1;        /* the root is an object */
+            state = 1;
             continue;
         }
+        if (state == 1 && r == ORB_JSON_OBJ_END) { state = 3; continue; }
+        if (state == 1) {                                   /* the root's own members, by key */
+            /* A cut key is longer than ORB_JSON_KEY_MAX, so it cannot be "v" and cannot be
+             * "crops": it is one more member we do not know, which §3 says to ignore — and a
+             * document that carries one is still our rows, still our crops. Refusing it would
+             * send every photo on the card back to auto over a member that is none of our
+             * business. */
+            if (!strcmp(t.key, "v")) {
+                if (r != ORB_JSON_NUM || t.num != 2.0) return -1;    /* any other v is no crops */
+                have_v = 1;
+            } else if (!strcmp(t.key, "crops")) {
+                if (r != ORB_JSON_ARR) return -1;                    /* not an array: refused */
+                have_crops = 1;
+                state = 2;
+            } else if (r == ORB_JSON_OBJ || r == ORB_JSON_ARR) {
+                if (orb_json_skip(&j) == ORB_JSON_ERROR) return -1;  /* a member we do not know */
+            }
+            continue;
+        }
+        if (state == 3) return -1;                     /* what follows a closed root is not ours */
+        /* state 2: the crops array, whose elements sit at depth 2. Anything that is not a flat
+         * object with the four numbers is skipped, and the rest of the document still counts. */
+        if (r == ORB_JSON_ARR_END) { if (t.depth == 1) state = 1; continue; }
+        if (r != ORB_JSON_OBJ || t.depth != 2) continue;            /* a row is an object, flat */
+        char nm[ORB_GAL_NAME_MAX];
+        nm[0] = 0;
         uint32_t size = 0;
         float cx = 0.5f, cy = 0.5f, zoom = 1.0f;
-        int rot = 0, have_size = 0, have_cx = 0, have_cy = 0;
+        int rot = 0, have_size = 0, have_cx = 0, have_cy = 0, dead = 0;
         for (;;) {
             const int32_t m = orb_json_next(&j, &t);
             if (m == ORB_JSON_OBJ_END) break;
-            if (m == ORB_JSON_ERROR || m == ORB_JSON_END) return false;
-            if (m == ORB_JSON_OBJ || m == ORB_JSON_ARR) {  /* a row is a flat object */
-                if (orb_json_skip(&j) == ORB_JSON_ERROR) return false;
+            if (m == ORB_JSON_ERROR || m == ORB_JSON_END) return -1;
+            if (m == ORB_JSON_OBJ || m == ORB_JSON_ARR) {          /* a row is a flat object */
+                if (orb_json_skip(&j) == ORB_JSON_ERROR) return -1;
                 continue;
             }
-            if (m != ORB_JSON_NUM) continue;
+            if (!strcmp(t.key, "name")) {
+                if (m == ORB_JSON_STR && !t.str_trunc && strlen(t.str) < ORB_GAL_NAME_MAX &&
+                        gal_photo_name_ok(t.str) && !nm[0])
+                    memcpy(nm, t.str, strlen(t.str) + 1);
+                else dead = 1;                    /* cut, refused or not a string: not a row */
+                continue;
+            }
+            if (m != ORB_JSON_NUM) continue;            /* a member of a row that is not a crop */
             /* clamped before the casts: a double out of range is undefined in C */
             if (!strcmp(t.key, "size")) {
                 size = t.num >= 0 && t.num < 4294967296.0 ? (uint32_t)t.num : 0;
@@ -547,23 +597,180 @@ bool gal_crop_json_find(const char *buf, size_t len, const char *name, gal_crop_
             else if (!strcmp(t.key, "zoom")) zoom = (float)t.num;
             else if (!strcmp(t.key, "rot")) rot = t.num > -1e6 && t.num < 1e6 ? (int)t.num : 0;
         }
-        if (!have_size || !have_cx || !have_cy) return false;
-        if (want_size && size != want_size) return false;  /* a different file: back to auto */
+        if (dead || !nm[0] || !have_size || !have_cx || !have_cy) continue;
         if (cx < 0.0f) cx = 0.0f; else if (cx > 1.0f) cx = 1.0f;
         if (cy < 0.0f) cy = 0.0f; else if (cy > 1.0f) cy = 1.0f;
-        if (!(zoom >= 1.0f)) zoom = 1.0f;                  /* NaN, 0 and a negative all say 1 */
+        if (!(zoom >= 1.0f)) zoom = 1.0f;                          /* NaN, 0 and a negative say 1 */
         if (zoom > 16.0f) zoom = 16.0f;
-        found.cx = cx;
-        found.cy = cy;
-        found.zoom = zoom;
-        found.rot = ((rot % 4) + 4) % 4;
-        found.size = size;
-        found.auto_crop = false;
-        have = 1;
+        if (name != NULL && strcmp(nm, name) != 0) continue;
+        if (ents == NULL) { if (kept < ORB_GAL_MAX_FILES) kept++; continue; }
+        if (kept >= cap) continue;                                 /* at most cap, as asked */
+        int dup = 0;
+        for (int i = 0; i < kept; i++)
+            if (!strcmp(ents[i].name, nm)) { dup = 1; break; }
+        if (dup) continue;                                  /* §3: the first row for a name wins */
+        memcpy(ents[kept].name, nm, strlen(nm) + 1);
+        ents[kept].crop.cx = cx;
+        ents[kept].crop.cy = cy;
+        ents[kept].crop.zoom = zoom;
+        ents[kept].crop.rot = ((rot % 4) + 4) % 4;
+        ents[kept].crop.size = size;
+        ents[kept].crop.auto_crop = false;                        /* an auto crop has no row */
+        kept++;
     }
-    if (!have) return false;
-    *out = found;
+}
+
+/* A parse's row count, to size the one allocation the document needs. Names that repeat are
+ * counted twice here: an over-count costs a few bytes of PSRAM, an under-count would lose a row,
+ * and the set a first-wins rule needs is more than a pure function may keep on the stack. */
+int gal_crops_count(const char *buf, size_t len)
+{
+    return crops_walk(buf, len, NULL, NULL, 0);
+}
+
+/* strcmp is the only order: once the duplicate names are gone no two rows compare equal, so how
+ * the sort is done cannot change the answer, and qsort moves nothing that is already in place. */
+static int crops_cmp(const void *a, const void *b)
+{
+    return strcmp(((const gal_crop_ent_t *)a)->name, ((const gal_crop_ent_t *)b)->name);
+}
+
+int gal_crops_parse(const char *buf, size_t len, gal_crop_ent_t *ents, int cap)
+{
+    const int kept = crops_walk(buf, len, NULL, ents, cap > 0 ? cap : 0);
+    if (kept < 0) return -1;
+    if (kept > 1) qsort(ents, (size_t)kept, sizeof *ents, crops_cmp);
+    return kept;
+}
+
+/* Where `name` is, or where it belongs in, a sorted table. */
+static int crops_pos(const gal_crop_ent_t *ents, int n, const char *name, int *found)
+{
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        const int mid = lo + ((hi - lo) >> 1);
+        const int c = strcmp(ents[mid].name, name);
+        if (c == 0) { *found = 1; return mid; }
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    *found = 0;
+    return lo;
+}
+
+const gal_crop_ent_t *gal_crops_lookup(const gal_crop_ent_t *ents, int n, const char *name)
+{
+    if (ents == NULL || name == NULL || n <= 0) return NULL;
+    int found = 0;
+    const int at = crops_pos(ents, n, name, &found);
+    return found ? &ents[at] : NULL;
+}
+
+/* Plan §2.5's row, by the reader's rules of design §3 — the same reading as the table, so the
+ * answer is what gal_crops_parse + gal_crops_lookup + the identity give. `out->size` is the
+ * identity the caller carries in, 0 is any size, and a refusal leaves `out` as it was. */
+bool gal_crop_json_find(const char *buf, size_t len, const char *name, gal_crop_t *out)
+{
+    if (buf == NULL || name == NULL || out == NULL) return false;
+    gal_crop_ent_t one;
+    memset(&one, 0, sizeof one);
+    const uint32_t want = out->size;
+    if (crops_walk(buf, len, name, &one, 1) != 1) return false;
+    if (want && one.crop.size != want) return false;    /* a different file: back to auto */
+    *out = one.crop;
     return true;
+}
+
+/* The strict domain (design §3): what a route may save, because the writer refuses everything
+ * the reader would have to clamp. One comparison each, so a NaN and both infinities fail. */
+bool gal_crop_ok(const gal_crop_t *c)
+{
+    if (c == NULL || c->auto_crop || c->size == 0) return false;
+    if (!(c->cx >= 0.0f && c->cx <= 1.0f)) return false;
+    if (!(c->cy >= 0.0f && c->cy <= 1.0f)) return false;
+    if (!(c->zoom >= 1.0f && c->zoom <= 16.0f)) return false;
+    return c->rot >= 0 && c->rot <= 3;
+}
+
+/* The one change a route makes to a table, keeping it sorted: the row at the name's place, a
+ * new row at the place the search already found, or the rows above a removed one slid down. */
+int gal_crops_put(gal_crop_ent_t *ents, int n, int cap, const char *name, const gal_crop_t *crop)
+{
+    if (ents == NULL || name == NULL || n < 0 || cap < n) return -1;
+    if (!gal_photo_name_ok(name)) return -1;
+    if (crop != NULL && !gal_crop_ok(crop)) return -1;
+    int found = 0;
+    const int at = crops_pos(ents, n, name, &found);
+    if (!found && crop == NULL) return n;               /* removing a name with no row */
+    if (found && crop == NULL) {
+        memmove(ents + at, ents + at + 1, (size_t)(n - at - 1) * sizeof *ents);
+        memset(&ents[n - 1], 0, sizeof ents[n - 1]);
+        return n - 1;
+    }
+    if (found) {
+        ents[at].crop = *crop;                          /* a replace keeps the count */
+        return n;
+    }
+    if (n >= cap) return -1;                            /* no room for one more name */
+    memmove(ents + at + 1, ents + at, (size_t)(n - at) * sizeof *ents);
+    memset(ents[at].name, 0, sizeof ents[at].name);
+    memcpy(ents[at].name, name, strlen(name) + 1);
+    ents[at].crop = *crop;
+    return n + 1;
+}
+
+/* One row's line, into a buffer of ORB_GAL_CROP_ROW_MAX: answers its length, or 0 for a row that
+ * does not fit its own line. Names pass gal_photo_name_ok and so hold no '"' or '\\', but the
+ * escaping is here anyway: this is the writer's half of a file a hand-editor may yet rewrite. */
+static size_t crops_row_emit(const gal_crop_ent_t *e, char *out, size_t cap)
+{
+    char nm[2 * ORB_GAL_NAME_MAX];
+    size_t o = 0;
+    for (const char *p = e->name; *p != '\0'; p++) {
+        if (*p == '"' || *p == '\\') {
+            if (o + 1 >= sizeof nm) return 0;
+            nm[o++] = '\\';
+        }
+        if (o + 1 >= sizeof nm) return 0;
+        nm[o++] = *p;
+    }
+    nm[o] = '\0';
+    const int k = snprintf(out, cap,
+                           "{\"name\":\"%s\",\"size\":%" PRIu32 ",\"cx\":%.9g,\"cy\":%.9g,"
+                           "\"zoom\":%.9g,\"rot\":%d}",
+                           nm, e->crop.size, (double)e->crop.cx, (double)e->crop.cy,
+                           (double)e->crop.zoom, e->crop.rot);
+    return k > 0 && (size_t)k < cap ? (size_t)k : 0;
+}
+
+/* The canonical document (design §3): the header, the rows one per line, the tail. Two passes,
+ * because a length is only known at the end of the second and the cap is checked before the
+ * first byte lands. Nine significant digits round-trip every float, so a crop read back from
+ * this is bit-identical to the one that was written — which is what (b)'s header echo compares. */
+size_t gal_crops_emit(const gal_crop_ent_t *ents, int n, char *out, size_t cap)
+{
+    if (out == NULL || n < 0 || (n > 0 && ents == NULL)) return 0;
+    char line[ORB_GAL_CROP_ROW_MAX];
+    const size_t hdr = sizeof CROPS_HDR - 1, tail = sizeof CROPS_TAIL - 1;
+    size_t need = hdr + tail + (n > 0 ? 2u * (size_t)n - 1u : 0u);   /* each row's ",\n", one less */
+    for (int i = 0; i < n; i++) {
+        const size_t k = crops_row_emit(ents + i, line, sizeof line);
+        if (k == 0 || k + 2 > sizeof line) return 0;     /* a row over its own line: refused */
+        need += k;
+    }
+    if (need > cap) return 0;                            /* §3: 0, and nothing promised in out */
+    size_t o = 0;
+    memcpy(out + o, CROPS_HDR, hdr);
+    o += hdr;
+    for (int i = 0; i < n; i++) {
+        const size_t k = crops_row_emit(ents + i, line, sizeof line);
+        memcpy(out + o, line, k);
+        o += k;
+        if (i + 1 < n) out[o++] = ',';                  /* the rows are joined by ",\n" */
+        out[o++] = '\n';
+    }
+    memcpy(out + o, CROPS_TAIL, tail);
+    return o + tail;
 }
 
 /* ---- the merge (design §4's five transitions) ----------------------------------------- */

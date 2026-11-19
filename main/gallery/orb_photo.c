@@ -96,6 +96,17 @@ static unsigned long long fx_clock(void) { return orb_fx_clock_us += 1000; }
 static void pb_conv_take(void) {}
 static void pb_conv_give(void) {}  /* ~1 ms a call: one 16x16 block of a real photo's decode */
 
+/* A hush, as the suite drives it (gal3 design §4): pb_in stops at its next piece. orb_fx_hush
+ * is the state the suite sets by hand before a conversion; orb_fx_hush_at raises it on its own
+ * once the card has been held that many times, which is how the suite proves the stop comes
+ * within one piece of the word rather than at the end of the decode. */
+int orb_fx_hush, orb_fx_hush_at;
+static bool pb_hushed(void)
+{
+    if (orb_fx_hush_at > 0 && orb_fx_locks >= orb_fx_hush_at) orb_fx_hush = 1;
+    return orb_fx_hush != 0;
+}
+
 /* A mirror of orb_sd_name_ok()'s rule, for the fixture build only: the shipped engine
  * calls the OS one, and the suite already pins fmt's copy of the text against orb_sd.c. */
 bool orb_sd_name_ok(const char *name)
@@ -219,6 +230,14 @@ static void pb_conv_take(void)
     xSemaphoreTake(pb_conv_m, portMAX_DELAY);
 }
 static void pb_conv_give(void) { xSemaphoreGive(pb_conv_m); }
+
+/* The reader's abort, read without the index mutex: one aligned volatile bool, written only
+ * under gal_ix_m by a pass that starts a hushed conversion and by orb_photo_quiesce, and read
+ * by nothing but pb_hushed(). pb_in may not take the mutex per piece — G2 may call
+ * orb_photo_rows() from the LVGL task while holding it — so this one flag is the whole of what
+ * the reader is allowed to look at, and a hush costs it one aligned load per 32 KB (design §4). */
+static volatile bool gal_conv_abort;
+static bool pb_hushed(void) { return gal_conv_abort; }
 
 #endif
 
@@ -448,12 +467,22 @@ static const orb_file_src_t pb_src[] = {
 
 const char *orb_photo_cache_dir(void) { return pb_src[PB_DISC].dir; }
 
+/* The originals, and the routes' temps (design §4): GAL_PHOTOS is the worker's walk and the
+ * orb_files source both, and GAL_UP is the one directory on the card the worker never lists.
+ * They live here rather than in the worker's half because the routes name them through the
+ * two getters below, and the engine's host fixture compiles this half. */
+#define GAL_PHOTOS   ORB_SD_BASE "/Photos"          /* the design's ORB_GAL_PHOTOS */
+#define GAL_UP       ORB_SD_BASE "/apps/gallery/up"
+const char *orb_photo_photos_dir(void) { return GAL_PHOTOS; }
+const char *orb_photo_up_dir(void) { return GAL_UP; }
+
 void orb_photo_ensure_dirs(void)
 {
     orb_sd_lock();
     mkdir(ORB_SD_BASE "/apps", 0777);
     mkdir(ORB_SD_BASE "/apps/gallery", 0777);
     mkdir(ORB_SD_BASE "/apps/gallery/cache", 0777);
+    mkdir(GAL_UP, 0777);
     orb_sd_unlock();
 }
 
@@ -661,6 +690,11 @@ static UINT pb_in(JDEC *jd, BYTE *out, UINT n)
     UINT done = 0;
     while (done < n) {
         if (b->pos >= b->len) {
+            /* design §4's hush: a delete holds this photo, and the conversion it already
+             * started stops here rather than at the end of the file. The verdict is READ,
+             * not TRUNC: a route's quiesce is the card being busy, and a row that is READ
+             * is retried by the next pass instead of blamed on the file. */
+            if (pb_hushed()) { b->res->err = GAL_R_READ; return done; }
             const int64_t t0 = (int64_t)fx_clock();
             orb_sd_lock();
             size_t tsz = 0;
@@ -1796,11 +1830,9 @@ int orb_fx_job_take(int *kind, int *slot, unsigned *seq)
  * The queue item is 12 bytes and the queue holds 16 of them: a pass and a
  * served conversion are the only things anybody says to this task, and nobody
  * shouts at it more than that at once (design §3). */
-#define GAL_PHOTOS        ORB_SD_BASE "/Photos"           /* the design's ORB_GAL_PHOTOS */
 #define GAL_LEAF_INDEX    "index.bin"
 #define GAL_LEAF_CROPS    "crops.json"
 #define GAL_PRUNE_CAP     256                             /* dead keys, one pass */
-#define GAL_CROPS_MAX     (64u * 1024u)                   /* a crops.json this big is not ours */
 #define GAL_TASK_STACK    8192                            /* bytes, as the map's idiom */
 #define GAL_PRIO          1                               /* below every UI task, the door's */
 #define GAL_QUEUE_LEN     16
@@ -1826,10 +1858,31 @@ static StackType_t     *gal_stack_mem;                     /* PSRAM */
 static gal_row_t       *gal_rows;                          /* PSRAM: the index's records */
 static char            *gal_prune_keys;                    /* PSRAM: dead keys, one pass */
 static volatile uint32_t gal_unnamed;  /* the last whole walk's refused names (ruling 20) */
-static char            *gal_crops;                         /* PSRAM, or NULL for none */
-static size_t           gal_crops_len;
+static gal_crop_ent_t   *gal_crops;                      /* PSRAM: this pass's crops table */
+static int              gal_crops_n;
+static bool             gal_crops_tried;                 /* the load ran; an empty table is its answer */
+static uint32_t         gal_crops_logged_gen;            /* the mount we complained about */
 static uint32_t         gal_refuse_logged_gen;             /* the mount we complained about */
 static esp_timer_handle_t gal_timer;
+
+/* The crops lock (design §4): a bool, not a mutex — a new mutex is internal RAM nobody may
+ * spend (ruling 13) and this lock is only ever asked for by a pass, a route's save and a
+ * route's list, all of which already share gal_ix_m for the index. The queue is the waiting,
+ * and the mutex is never held across it: take = lock, look, mark, unlock, sleep a tick.
+ * Crops first, card pieces inside: nothing here takes the card lock and then this one. */
+static bool gal_crops_busy;
+
+/* The hush (design §4): one held photo or every photo, with its deadline, and the two marks
+ * a caller waits on — a pass running, and the name converting right now. All of it scalars and
+ * two PSRAM name buffers: every read and write is under gal_ix_m, and gal_conv_abort — the
+ * one thing pb_in reads without the lock — is written above and nowhere else. */
+static bool             gal_hush_on;
+static bool             gal_hush_all;
+static int64_t          gal_hush_until_us;
+static bool             gal_in_pass;
+EXT_RAM_BSS_ATTR static char gal_hush_name[ORB_GAL_NAME_MAX];   /* the one held name (PSRAM, ruling 13) */
+EXT_RAM_BSS_ATTR static char gal_conv_name[ORB_GAL_NAME_MAX];   /* "" while nothing converts */
+
 
 /* the queue item: the kinds and the twelve bytes travel together (design §3) */
 typedef struct {
@@ -1842,7 +1895,9 @@ _Static_assert(sizeof(gal_job_t) == GAL_JOB_BYTES, "gal: the queue item is 12 by
 
 static bool gal_mount_changed(void);
 static bool gal_pass(const char *only);
+static bool gal_pass_run(const char *only);
 static void gal_worker(void *arg);
+static void gal_crops_free(void);
 static void orb_photo_free(void);
 
 /* Every card touch of a pass, and the one stat the API takes, come through
@@ -1879,6 +1934,20 @@ static void gal_job(uint8_t kind, uint8_t slot)
     gal_job_send(kind, slot, ++gal_pass_seq);
 }
 
+/* Put a ONE job back after the gate refused the pass: the slot it rode in on was freed when the
+ * job was read, so it asks for a new one. A pending table that is full and a queue that is full
+ * are the same thing from here — the ask is dropped, said, and the 600 s re-walk is what finds
+ * the file again. */
+static void gal_rejob_one(const char *name)
+{
+    const int slot = gal_slot_take(name);
+    if (slot < 0) {
+        ESP_LOGD(TAG, "the queue is full: the next pass will do it anyway");
+        return;
+    }
+    gal_job(GAL_JOB_ONE, (uint8_t)slot);
+}
+
 /* the worker's own loop: a queue, and one pass per job. */
 static void gal_worker(void *arg)
 {
@@ -1891,27 +1960,33 @@ static void gal_worker(void *arg)
             if (gal_mount_changed()) gal_job(GAL_JOB_ALL, 0);
             continue;
         }
-        const uint8_t slot = job.slot;
-        const char *only = job.kind == GAL_JOB_ONE && slot < GAL_PENDING_MAX
-                               ? gal_pending_name[slot] : NULL;
+        /* A ONE job's name comes out of the pending table, and its slot goes back, BEFORE the
+         * pass runs (gal3 design §4): the pass is the longest thing that can happen to an ask,
+         * and a crop saved and re-requested while one conversion is already running is a new
+         * answer, not a duplicate of the one in flight. The free slot is what lets it queue. */
+        char name[ORB_GAL_NAME_MAX];
+        name[0] = 0;
+        if (job.kind == GAL_JOB_ONE && job.slot < GAL_PENDING_MAX) {
+            snprintf(name, sizeof name, "%s", gal_pending_name[job.slot]);
+            gal_pending_state[job.slot] = 0;
+        }
         if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */
         if (job.kind == GAL_JOB_PLANE) {   /* gal2 §4: the plane is served ahead of the pass —
                                             * the pass is long, a plane read is one file, and
                                             * neither starves the other beyond one of them */
-            gal_plane_serve(slot, job.seq);
+            gal_plane_serve(job.slot, job.seq);
             continue;
         }
-        if (!gal_pass(only)) {
+        if (!gal_pass(name[0] != 0 ? name : NULL)) {
             /* the gate closed the door: the job goes back, the task parks for three seconds
-             * of no card work, and an upload in flight costs a wait and nothing else. */
-            if (xQueueSend(gal_queue, &job, 0) != pdTRUE) {
-                if (only != NULL) gal_pending_state[slot] = 0;   /* it will not run again */
-                else gal_wake = false;
-            }
+             * of no card work, and an upload in flight costs a wait and nothing else. A ONE job
+             * needs a fresh slot to go back on — the one it came in on is free again, and may
+             * already be holding the next ask. */
+            if (name[0] != 0) gal_rejob_one(name);
+            else if (xQueueSend(gal_queue, &job, 0) != pdTRUE) gal_wake = false;
             vTaskDelay(pdMS_TO_TICKS(3000));
             continue;
         }
-        if (only != NULL) gal_pending_state[slot] = 0;
     }
 }
 
@@ -1948,8 +2023,7 @@ static bool gal_mount_changed(void)
     const uint32_t gen = orb_sd_mount_gen();
     if (gen == gal_served_gen) return false;
     gal_served_gen = gen;
-    heap_caps_free(gal_crops);                    /* the editor's file: reread it */
-    gal_crops = NULL; gal_crops_len = 0;
+    gal_crops_free();                           /* the editor's file: reread it */
     return true;
 }
 
@@ -1982,29 +2056,61 @@ static bool gal_ensure_dirs(void)
     return ok;
 }
 
-/* A card file, read whole under one hold and into PSRAM: index.bin and
- * crops.json are capped at a few tens of KB by their own formats, and slicing
- * those reads buys nothing. NULL for "not there", "too big", or "no room". */
+/* A card file, in pieces of at most GAL_READ_PIECE bytes: one hold to open it and fstat it, one
+ * hold per piece, one hold to close it — ruling 15's shape, because a 340 KB crops.json under
+ * one lock is a hundred milliseconds of card the dial cannot have. The size is the one the fstat
+ * answered, so a file that grew or shrank between the pieces is refused rather than read half,
+ * and so is a short read. NULL for "not there", "too big", "the card moved", "no room". */
+#define GAL_READ_PIECE  32768
+/* The same bound on the way out (gal3 design §4): crops.json is written in pieces of this
+ * size, one hold each, the write noted before every one of them. */
+#define GAL_WRITE_PIECE 32768
 static uint8_t *gal_read_file(const char *leaf, size_t cap, size_t *len_out)
 {
     uint8_t *buf = NULL;
     char path[192];
     *len_out = 0;
     if (gal_cache_file(path, sizeof path, leaf) == NULL) return NULL;
-    if (!card_hold()) return NULL;
-    struct stat st;
-    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
-        st.st_size > 0 && (size_t)st.st_size <= cap) {
-        buf = heap_caps_malloc((size_t)st.st_size, GAL_SCRATCH_FLAGS);
-        if (buf != NULL) {
-            FILE *f = fopen(path, "rb");
-            const size_t n = f != NULL ? fread(buf, 1, (size_t)st.st_size, f) : 0;
-            if (f != NULL) fclose(f);
-            if (n == (size_t)st.st_size) *len_out = n;
-            else { heap_caps_free(buf); buf = NULL; }
+    FILE *f = NULL;
+    size_t want = 0;
+    if (card_hold()) {
+        f = fopen(path, "rb");
+        struct stat st;
+        if (f != NULL && fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) &&
+            st.st_size > 0 && (size_t)st.st_size <= cap) {
+            want = (size_t)st.st_size;
+        } else if (f != NULL) {
+            fclose(f);                             /* nothing to read, and no hold held for it */
+            f = NULL;
         }
+        card_release();
     }
-    card_release();
+    if (f == NULL) return NULL;
+    buf = want > 0 ? (uint8_t *)heap_caps_malloc(want, GAL_SCRATCH_FLAGS) : NULL;
+    size_t got = 0;
+    while (buf != NULL && got < want) {                    /* one hold per piece, ruling 15 */
+        const size_t ask = want - got > GAL_READ_PIECE ? (size_t)GAL_READ_PIECE : want - got;
+        size_t r = 0;
+        if (!card_hold()) break;
+        r = fread(buf + got, 1, ask, f);
+        card_release();
+        if (r != ask) break;                               /* a short read is a refusal */
+        got += r;
+        taskYIELD();                                       /* the door and the UI get their turn */
+    }
+    struct stat st;
+    bool moved = true;
+    if (card_hold()) {
+        moved = got == want && fstat(fileno(f), &st) == 0 && (size_t)st.st_size == want;
+        fclose(f);
+        card_release();
+    }
+    if (!moved || got != want) {
+        heap_caps_free(buf);
+        buf = NULL;
+        got = 0;
+    }
+    *len_out = got;
     return buf;
 }
 
@@ -2150,20 +2256,208 @@ static bool gal_psram_room(const char *name)
     return false;
 }
 
-/* ---- crops.json (§4.2): the editor's file, read at most once a mount, and the
- * header's echo of it is what decides whether a READY row is stale.  The worker never
- * writes this file; the app that drew the crop does. */
+/* ---- crops.json (§4.2, format 2): the editor's file, parsed once a pass into a sorted
+ * table, and the header's echo of it is what decides whether a READY row is stale.  The worker
+ * never writes this file; the app that drew the crop does, through orb_photo_crop_save() below,
+ * and that pair is what the crops lock exists for.  Design §3: one document, one
+ * allocation the size of its own rows, the text freed at once — the linear scan this used to do
+ * once per row is minutes of tokenizing over two hundred photos and 340 KB. */
+static void gal_crops_free(void)
+{
+    heap_caps_free(gal_crops);
+    gal_crops = NULL;
+    gal_crops_n = 0;
+    gal_crops_tried = false;
+}
+
+/* The crops lock (gal3 design §4): a bool under the index mutex and a tick of sleep, because a
+ * second mutex is internal RAM this slice may not spend (ruling 13) and everything that could
+ * hold this one already shares gal_ix_m. The worker's own load waits without bound — the other
+ * holder is a route's save, and a save is one rename from giving it back — while a route passes
+ * its own wait and answers the timeout upward. Crops first, card pieces inside: no path here
+ * takes the card lock and then this one, which is what the suite's lint reads the text for. */
+#define GAL_CROPS_FOREVER UINT32_MAX
+
+static bool gal_crops_take(uint32_t wait_ms)
+{
+    for (uint32_t waited = 0; wait_ms == UINT32_MAX || waited < wait_ms; waited++) {
+        ix_lock();
+        const bool had = !gal_crops_busy;
+        if (had) gal_crops_busy = true;
+        ix_unlock();
+        if (had) return true;
+        vTaskDelay(1);                       /* a tick, with no lock held: the writer is close */
+    }
+    return false;
+}
+
+static void gal_crops_give(void)
+{
+    ix_lock();
+    gal_crops_busy = false;
+    ix_unlock();
+}
+
+/* The document, read in pieces and parsed: the rows in a PSRAM table the caller frees, with
+ * *n_out their count. NULL with *n_out 0 for no file, a file past the format's own cap, or a
+ * document the reader refuses — every one of them the empty table a caller works with; NULL
+ * with *n_out -1 only when PSRAM said no, which is a refusal rather than an answer.  `room` is
+ * the table a caller needs: 0 for a reader, which wants exactly the rows the document holds,
+ * and a count for the writer, which has to have somewhere to put a name that is not in it yet.
+ * The reason is said once a mount, because a card with a junk crops.json has it every pass too.
+ * A caller that gave a `room` always comes back with its table: for the writer, a document that
+ * cannot be read is the empty one §4 says it works from, and only a refused allocation is a
+ * refusal. */
+static gal_crop_ent_t *gal_crops_read(int *n_out, int room)
+{
+    *n_out = 0;
+    gal_crop_ent_t *ents = NULL;
+    if (room > 0) {                        /* a writer's table: made before the document is read,
+                                           * so a card that costs us the read still leaves the
+                                           * row the caller came to save somewhere to go */
+        ents = heap_caps_malloc((size_t)room * sizeof *ents, GAL_SCRATCH_FLAGS);
+        if (ents == NULL) { *n_out = -1; return NULL; }
+    }
+    size_t n = 0;
+    uint8_t *raw = gal_read_file(GAL_LEAF_CROPS, ORB_GAL_CROPS_MAX, &n);
+    if (raw == NULL) return ents;                        /* no file, no card, no room: empty */
+    const int want = gal_crops_count((const char *)raw, n);
+    int entries = room;
+    if (entries <= 0) {
+        ents = want > 0
+            ? heap_caps_malloc((size_t)want * sizeof *ents, GAL_SCRATCH_FLAGS) : NULL;
+        entries = want;
+    }
+    const int kept = entries > 0 ? gal_crops_parse((const char *)raw, n, ents, entries) : 0;
+    heap_caps_free(raw);                                 /* the document is not kept past this */
+    if (want < 0 || kept < 0 || (entries > 0 && ents == NULL)) {
+        if (gal_crops_logged_gen != gal_served_gen) {
+            gal_crops_logged_gen = gal_served_gen;
+            ESP_LOGW(TAG, "crops.json unread (%d rows in %u bytes): every photo is auto",
+                     want, (unsigned)n);
+        }
+        if (room > 0) { *n_out = 0; return ents; }        /* a writer starts from an empty table */
+        heap_caps_free(ents);
+        *n_out = entries > 0 ? -1 : 0;                   /* no PSRAM: a refusal, not an answer */
+        return NULL;
+    }
+    *n_out = kept;
+    return ents;
+}
+
+/* The pass's table, under the crops lock (§4): the lock with no bound, the read with the
+ * document's own size, and the empty table as the answer to absent, too big, refused or out
+ * of PSRAM. The pass reloads it every time, which is what makes a save seen by the next one. */
+static void gal_crops_load(void)
+{
+    gal_crops_tried = true;
+    if (!gal_crops_take(GAL_CROPS_FOREVER)) return;      /* the loop has no bound: it cannot */
+    int n = 0;
+    gal_crop_ent_t *ents = gal_crops_read(&n, 0);
+    gal_crops_give();
+    if (ents == NULL) return;
+    gal_crops = ents;
+    gal_crops_n = n;
+}
+
+/* The crop a row's header must echo: design §3's identity, and no crop at all when the table
+ * says nothing about the name or the size under it moved. */
 static bool gal_crop_echo(const char *name, uint32_t size, gal_crop_t *out)
 {
-    if (gal_crops == NULL) {
-        size_t n = 0;
-        uint8_t *raw = gal_read_file(GAL_LEAF_CROPS, GAL_CROPS_MAX, &n);
-        if (raw == NULL) return false;
-        gal_crops = (char *)raw;
-        gal_crops_len = n;
+    if (!gal_crops_tried) gal_crops_load();
+    const gal_crop_ent_t *ent = gal_crops_lookup(gal_crops, gal_crops_n, name);
+    if (ent == NULL || (size != 0 && ent->crop.size != size)) return false;
+    *out = ent->crop;
+    return true;
+}
+
+/* The routes' writer for crops.json (gal3 design §4). The whole document is read, one row is
+ * changed, and the whole document is written again: a crop's row is nothing on its own, and a
+ * half-written crops.json is a gallery that has forgotten every crop on the card. The card is
+ * held one GAL_WRITE_PIECE at a time with the write noted before each (§4.1's reason: a noted
+ * write is what keeps the worker's own gate shut), and the hold that lands the file is the one
+ * that removed the file it replaces, because FAT's rename does not replace. Anything that fails
+ * takes the temp away — and a card that went out from under the write leaves it in up/, where
+ * the next save unlinks it before opening its own and where the worker's cache prune will never
+ * reach it. Queues nothing: the caller asks for the render with orb_photo_request(). */
+esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t wait_ms)
+{
+    if (name == NULL || !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    if (crop != NULL && !gal_crop_ok(crop)) return ESP_ERR_INVALID_ARG;
+    if (!started() || !orb_sd_mounted() || orb_sd_usb_owned()) return ESP_ERR_INVALID_STATE;
+    if (!gal_crops_take(wait_ms)) return ESP_ERR_TIMEOUT;
+
+    esp_err_t rc = ESP_OK;
+    char tmp[200], target[200];
+    int n = 0;
+    /* the writer's table: the cap's own size, one allocation, so an insert has somewhere to go
+     * and no row the document holds is lost to a short table. */
+    gal_crop_ent_t *ents = gal_crops_read(&n, ORB_GAL_MAX_FILES);
+    if (ents == NULL) rc = ESP_ERR_NO_MEM;
+    else if (crop == NULL && gal_crops_lookup(ents, n, name) == NULL) {
+        rc = ESP_OK;                                     /* no row to clear: nothing is written */
+    } else {
+        const int n2 = gal_crops_put(ents, n, ORB_GAL_MAX_FILES, name, crop);
+        if (n2 < 0) rc = ESP_ERR_INVALID_SIZE;           /* a new name, and 2048 rows already */
+        char *doc = n2 >= 0 ? heap_caps_malloc(ORB_GAL_CROPS_MAX, GAL_SCRATCH_FLAGS) : NULL;
+        if (rc == ESP_OK && doc == NULL) rc = ESP_ERR_NO_MEM;
+        const size_t len = doc != NULL ? gal_crops_emit(ents, n2, doc, ORB_GAL_CROPS_MAX) : 0;
+        heap_caps_free(ents);
+        ents = NULL;
+        if (rc == ESP_OK && len == 0) rc = ESP_FAIL;     /* the rows would not fit the format */
+        bool done = false;
+        if (rc == ESP_OK
+            && snprintf(tmp, sizeof tmp, "%s/%s.tmp", orb_photo_up_dir(), GAL_LEAF_CROPS) > 0
+            && gal_cache_file(target, sizeof target, GAL_LEAF_CROPS) != NULL) {
+            int fd = -1;
+            if (card_hold()) {
+                unlink(tmp);                             /* a temp an interrupted save left */
+                fd = open(tmp, PB_O_RDWR_ALL, 0666);
+                card_release();
+            }
+            bool written = fd >= 0;
+            size_t got = 0;
+            while (written && got < len) {               /* §4: at most one piece per hold */
+                const size_t ask = len - got > (size_t)GAL_WRITE_PIECE
+                                     ? (size_t)GAL_WRITE_PIECE : len - got;
+                orb_sd_note_write();                     /* the pass's gate stands aside */
+                ssize_t w = -1;
+                if (card_hold()) { w = write(fd, doc + got, ask); card_release(); }
+                if (w != (ssize_t)ask) { written = false; break; }
+                got += (size_t)w;
+                taskYIELD();                             /* the door and the UI get their turn */
+            }
+            /* the close and the move, in one hold, whatever the writes did: the temp never
+             * outlives this, and the file being replaced never stands between them and us. */
+            orb_sd_lock();
+            if (fd >= 0) close(fd);
+            if (written) done = (unlink(target), rename(tmp, target)) == 0;
+            else unlink(tmp);
+            orb_sd_unlock();
+            rc = done ? ESP_OK : ESP_FAIL;
+        } else if (rc == ESP_OK) rc = ESP_FAIL;           /* the paths would not be spelled */
+        heap_caps_free(doc);
     }
-    out->size = size;                                 /* the identity the finder checks */
-    return gal_crop_json_find(gal_crops, gal_crops_len, name, out);
+    if (ents != NULL) heap_caps_free(ents);
+    gal_crops_give();
+    return rc;
+}
+
+/* The crops table for a reader (the list route): the worker's own load, exact in size, under
+ * the caller's wait. The caller frees what comes back; -1 with nothing in hand is the answer
+ * for no card, the USB window, no PSRAM, or a lock that was not had within the wait. */
+int orb_photo_crops_load(gal_crop_ent_t **out, uint32_t wait_ms)
+{
+    if (out == NULL) return -1;
+    *out = NULL;
+    if (!started() || !orb_sd_mounted() || orb_sd_usb_owned()) return -1;
+    if (!gal_crops_take(wait_ms)) return -1;
+    int n = 0;
+    gal_crop_ent_t *ents = gal_crops_read(&n, 0);
+    gal_crops_give();
+    if (n < 0) return -1;
+    *out = ents;
+    return ents == NULL ? 0 : n;
 }
 
 /* the first sixteen bytes of a key's disc, under the caller's hold: the header is the
@@ -2375,6 +2669,52 @@ static gal_row_t *gal_row_new(gal_index_t *ix, const char *name, uint32_t size)
     return r;
 }
 
+/* ---- the hush (gal3 design §4): the worker held off one photo, or off every photo, while a
+ * route deletes. Every byte of it is a scalar or a PSRAM name behind the index mutex, and that
+ * is the whole of why the pair can be trusted: a quiesce that read "idle" between the pass's
+ * check and its own mark would let the route unlink a file the pass still has open, so the
+ * check and the mark are one lock section everywhere, and a hush nobody resumes is a deadline
+ * that passes rather than a hang. */
+
+/* Is a live hush of every photo standing? True means a pass may not start and a conversion may
+ * not: the row loop breaks on it, and the pass wrapper never sets foot on the card. */
+static bool gal_hush_all_live(void)
+{
+    ix_lock();
+    const int64_t now = (int64_t)esp_timer_get_time();
+    const bool stop = gal_hush_on && gal_hush_all && now < gal_hush_until_us;
+    ix_unlock();
+    return stop;
+}
+
+/* Begin a conversion of this name, or refuse to: 1 when it may run — and gal_conv_name says
+ * which one it is, which is what a quiesce waits on and what it aborts — and 0 when a live hush
+ * covers this row, all of them or this one, and the pass moves on to the next. Starting clean
+ * means clearing the abort flag: it is the reader's only source of the order, and a run that
+ * inherits a stop word from the conversion before it would end before its first piece. */
+static bool gal_conv_begin(const char *name)
+{
+    ix_lock();
+    const int64_t now = (int64_t)esp_timer_get_time();
+    const bool live = gal_hush_on && now < gal_hush_until_us;
+    const bool mine = live && (gal_hush_all || strcmp(gal_hush_name, name) == 0);
+    if (!mine) {                              /* one lock section, one way out of it */
+        snprintf(gal_conv_name, sizeof gal_conv_name, "%s", name);
+        gal_conv_abort = false;
+    }
+    ix_unlock();
+    return !mine;
+}
+
+/* End one: no name is converting, and the next one starts with a reader that is not held. */
+static void gal_conv_end(void)
+{
+    ix_lock();
+    gal_conv_name[0] = 0;
+    gal_conv_abort = false;
+    ix_unlock();
+}
+
 /* An untrusted walk hands the merge its own index back: every row appears in the listing
  * as it already is, so nothing is new and nothing dies, and the pass still converts what
  * is due.  False when the listing has no room for the index at all, which is the same cap
@@ -2422,21 +2762,47 @@ static bool gal_pass_one(const char *name)
     if (row == NULL) return false;                       /* the index is full: it waits */
     if (!gal_reserve_disk(row->size)) return false;
     if (!gal_psram_room(row->name)) return false;
-    return gal_convert_row(row, &quality);
+    if (!gal_conv_begin(row->name)) return false;         /* a hush has this photo (design §4) */
+    const bool moved = gal_convert_row(row, &quality);
+    gal_conv_end();
+    return moved;
+}
+
+/* ---- one pass, held or not (design §4): the hush's two seams are the pass's own first and
+ * last lines. A live hush of every photo answers false, which is the worker's existing "the
+ * gate closed the door" path — the job goes back in the queue and the task parks for three
+ * seconds — so a hush costs a route nothing but the pass it stopped, and a delete that never
+ * resumed costs one lapse of the deadline, not the gallery. The "a pass is running" mark is set
+ * in the same lock section as the check that nothing is, which is the whole reason a quiesce's
+ * ESP_OK means what it says. */
+static bool gal_pass(const char *only)
+{
+    ix_lock();
+    const int64_t now = (int64_t)esp_timer_get_time();
+    if (gal_hush_on && gal_hush_all && now < gal_hush_until_us) {
+        ix_unlock();
+        return false;
+    }
+    gal_in_pass = true;
+    ix_unlock();
+    const bool ran = gal_pass_run(only);
+    ix_lock();
+    gal_in_pass = false;
+    ix_unlock();
+    return ran;
 }
 
 /* ---- one pass: the gate, the index, the walk, the merge, the conversions, the pruning
  * and the save.  `only` names one file an API call asked for and skips the walk; every
  * other part of a pass is the same, because a served file is a pass that looked at one
  * directory entry. */
-static bool gal_pass(const char *only)
+static bool gal_pass_run(const char *only)
 {
     gal_mount_changed();
     if (!gal_gate_open()) return false;
     if (!gal_ensure_dirs()) return true;
     if (!gal_index_load()) return true;                  /* no PSRAM: another minute */
-    heap_caps_free(gal_crops);                           /* the editor may have written */
-    gal_crops = NULL; gal_crops_len = 0;
+    gal_crops_free();                                    /* the editor may have written */
 
     bool moved = false;
     gal_prune_t pr = { .keys = (char (*)[ORB_GAL_KEY_HEX + 1])gal_prune_keys,
@@ -2487,7 +2853,10 @@ static bool gal_pass(const char *only)
                 if (!gal_row_due(row, &quality)) continue;
                 if (!gal_reserve_disk(row->size)) continue;      /* the row keeps its turn */
                 if (!gal_psram_room(row->name)) break;
+                if (gal_hush_all_live()) break;          /* §4: a route asked for the card back */
+                if (!gal_conv_begin(row->name)) continue;        /* this row is the name held */
                 if (gal_convert_row(row, &quality)) moved = true;
+                gal_conv_end();
             }
 
             /* the pruning: the keys the merge called dead, and only after a listing that
@@ -2555,11 +2924,55 @@ esp_err_t orb_photo_request(const char *name)
     }
     ix_unlock();
 
+    /* The slot is taken here and freed by the worker the moment it reads the job (§7): a second
+     * request for a name whose conversion is already running is a request to render the NEW
+     * crop, and it queues behind the running one instead of collapsing into it. */
     const int slot = gal_slot_take(name);
     if (slot == -1) return ESP_OK;                       /* queued already: nothing to add */
     if (slot < 0) return ESP_ERR_NO_MEM;                 /* sixteen asks is a pile-up */
     gal_job(GAL_JOB_ONE, (uint8_t)slot);
     return ESP_OK;
+}
+
+/* Hold the worker off one photo, or off every photo, until it has let go (design §4). The hush
+ * goes up first and the wait is only for what was already running: a conversion in flight sees
+ * the flag at its next 32 KB piece and comes back as a card read error, which the pass treats as
+ * the card being busy rather than as the file's fault, and the row is due again next pass. The
+ * wait is a poll on the caller's task with the mutex given back between looks — never with the
+ * card lock held, and never across a sleep — and a timeout leaves the hush up: the caller that
+ * could not get the photo is the caller that must not delete it. */
+esp_err_t orb_photo_quiesce(const char *name, uint32_t wait_ms)
+{
+    if (name != NULL && !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    if (!started()) return ESP_OK;             /* no worker, so nothing holds a photo */
+
+    ix_lock();
+    gal_hush_all = (name == NULL);
+    snprintf(gal_hush_name, sizeof gal_hush_name, "%s", name != NULL ? name : "");
+    gal_hush_until_us = (int64_t)esp_timer_get_time() + (int64_t)ORB_GAL_HUSH_MS * 1000;
+    gal_hush_on = true;
+    if (gal_conv_name[0] != 0 &&
+        (gal_hush_all || (name != NULL && strcmp(gal_conv_name, name) == 0)))
+        gal_conv_abort = true;                 /* whatever is converting stops at its next piece */
+    ix_unlock();
+
+    const int64_t until_us = (int64_t)esp_timer_get_time() + (int64_t)wait_ms * 1000;
+    for (;;) {
+        ix_lock();
+        const bool let_go = name == NULL ? !gal_in_pass : strcmp(gal_conv_name, name) != 0;
+        ix_unlock();
+        if (let_go) return ESP_OK;
+        if ((int64_t)esp_timer_get_time() >= until_us) return ESP_ERR_TIMEOUT;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+/* Let the worker go. The lapse does the same thing 15 s later; this is why a route calls it. */
+void orb_photo_resume(void)
+{
+    ix_lock();
+    gal_hush_on = false;
+    ix_unlock();
 }
 
 void orb_photo_invalidate(void)
@@ -2678,13 +3091,22 @@ void orb_photo_free(void)
         gal_timer = NULL;
     }
     if (gal_task != NULL) { vTaskDelete(gal_task); gal_task = NULL; }
+    if (gal_ix_m != NULL) {                    /* nothing the next start may inherit: a hush with
+                                                * no worker to lift it, and a lock nobody holds */
+        ix_lock();
+        gal_hush_on = false;
+        gal_crops_busy = false;
+        gal_in_pass = false;
+        gal_conv_name[0] = 0;
+        gal_conv_abort = false;
+        ix_unlock();
+    }
     heap_caps_free(gal_rows);        gal_rows = NULL;
     heap_caps_free(gal_prune_keys);  gal_prune_keys = NULL;
     heap_caps_free(gal_queue_mem);   gal_queue_mem = NULL;
     heap_caps_free(gal_stack_mem);   gal_stack_mem = NULL;
     heap_caps_free(gal_tcb);         gal_tcb = NULL;
-    heap_caps_free(gal_crops);       gal_crops = NULL;
-    gal_crops_len = 0;
+    gal_crops_free();            /* the pass's crops table, if a pass was mid-way */
     gal_queue = NULL;
     gal_ix.rows = NULL;
     gal_ix.count = 0;

@@ -804,6 +804,24 @@ def _calls(js_):
     t = re.sub(r"(catch\s*\()[^)]*(\))", r"\1\2", t)
     return set(re.findall(r"(?<![.\w$])([a-z][A-Za-z0-9_$]*)\s*\(", t))
 
+def route_cap():
+    # Every registered route must fit the httpd table cap: registration past
+    # max_uri_handlers 404s with no log line at all. The gallery's routes live in
+    # orb_photo_http.c behind their own register call (gal3 §6), so both tables count.
+    rc = 0
+    n_orb = src.count('{ .uri = "')
+    gal_src = os.path.join(os.path.dirname(os.path.dirname(SRC)), "gallery",
+                           "orb_photo_http.c")
+    n_gal = open(gal_src).read().count('{ .uri = "') if os.path.exists(gal_src) else 0
+    nroutes = n_orb + n_gal
+    mcap = re.search(r'max_uri_handlers\s*=\s*(\d+)', src)
+    cap = int(mcap.group(1)) if mcap else -1
+    if not (0 < nroutes <= cap):
+        print(f'FAIL routes: {n_orb} in orb_net.c + {n_gal} in orb_photo_http.c '
+              f'vs max_uri_handlers {cap}'); rc = 1
+    return rc
+
+
 def landing_page_js():
     # The provisioning landing page (HTML_LANDING), served in a setup boot. The
     # clock page (/timezone, HTML_TZ) was retired in app-platform-plan §67: the
@@ -957,13 +975,9 @@ def landing_page_js():
             print(f'FAIL orb_net.c: config json buffer {cap} B < computed worst case '
                   f'{worst} B — enlarge it or trim a column'); rc = 1
 
-    # Every registered route must fit the httpd table cap: registration past
-    # max_uri_handlers 404s with no log line at all.
-    nroutes = src.count('{ .uri = "')
-    mcap = re.search(r'max_uri_handlers\s*=\s*(\d+)', src)
-    cap = int(mcap.group(1)) if mcap else -1
-    if not (0 < nroutes <= cap):
-        print(f'FAIL orb_net.c: {nroutes} routes vs max_uri_handlers {cap}'); rc = 1
+    # The route table's cap is checked by route_cap(), which runs for every
+    # shape of this file — this function used to hold that check behind the
+    # esprima gate, where a sandbox without the parser never saw it.
 
     # P5.1 (§7 item 7): the routes whose whole purpose is measurement must be
     # gated in BOTH places — an ungated handler inside a #if'd table entry still
@@ -1023,6 +1037,7 @@ def landing_page_js():
 
     if rc:
         return rc
+    nroutes = src.count('{ .uri = "')
     print(f'ok    landing ({len(ljs)} B) JS parse + call linter; '
           f'tz UI off the network page, {len(rows)} zone rows, {nroutes} routes in cap, '
           f'config body fits')
@@ -1109,6 +1124,9 @@ if ZoneInfo is not None and missing_zones:
     for mz in missing_zones:
         print('FAIL orb_net.c: zone table names a zone the IANA database does not know:', mz)
     sys.exit(1)
+rc = route_cap()
+if rc:
+    sys.exit(rc)
 rc = landing_page_js()
 if rc:
     sys.exit(rc)

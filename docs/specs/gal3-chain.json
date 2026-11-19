@@ -1,0 +1,73 @@
+{
+  "name": "gal3",
+  "repo": "../..",
+  "base": "gal3-plan",
+  "retries": 2,
+  "read": [
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-gallery-not-in-theme-pool.md",
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-bench-ui-on-the-real-orb.md",
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-internal-ram-under-clock.md",
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-card-dma-arena.md"
+  ],
+  "steps": [
+    {
+      "name": "gal3-1-crops-format",
+      "spec": "docs/specs/gal3-1-crops-format.md",
+      "hard": true,
+      "scope": [
+        "main/gallery/orb_photo_fmt.h",
+        "main/gallery/orb_photo_fmt.c",
+        "main/gallery/orb_photo.c",
+        "tools/host_photo_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photo_test.py > /tmp/g3_1h.log 2>&1 && grep -q ' 0 failed' /tmp/g3_1h.log && python3 tools/host_photo_test.py --mutations > /tmp/g3_1m.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/g3_1m.log && ! grep -q MISSED /tmp/g3_1m.log && ! grep -nE '(^|[^_])GAL_CROPS_MAX' main/gallery/orb_photo.c && grep -q 'gal_crops_parse' main/gallery/orb_photo_fmt.h && git diff --exit-code gal3-plan -- main/net main/sd main/app main/main.c main/CMakeLists.txt && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/g3_1b0.log 2>&1 && grep -q 'Project build complete' /tmp/g3_1b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/g3_1c.log 2>&1 && idf.py -B /tmp/gal3-build -D SDKCONFIG=/tmp/gal3-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/g3_1b.log 2>&1 && grep -q 'Project build complete' /tmp/g3_1b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal3-2-worker-seams",
+      "spec": "docs/specs/gal3-2-worker-seams.md",
+      "hard": true,
+      "scope": [
+        "main/gallery/orb_photo.h",
+        "main/gallery/orb_photo.c",
+        "tools/host_photo_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photo_test.py > /tmp/g3_2h.log 2>&1 && grep -q ' 0 failed' /tmp/g3_2h.log && python3 tools/host_photo_test.py --mutations > /tmp/g3_2m.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/g3_2m.log && ! grep -q MISSED /tmp/g3_2m.log && grep -q 'orb_photo_quiesce' main/gallery/orb_photo.h && grep -q 'orb_photo_crop_save' main/gallery/orb_photo.h && test \"$(grep -c xSemaphoreCreate main/gallery/orb_photo.c)\" = \"$(git show delegate/gal3-1-crops-format:main/gallery/orb_photo.c | grep -c xSemaphoreCreate)\" && git diff --exit-code delegate/gal3-1-crops-format -- main/gallery/orb_photo_fmt.c main/gallery/orb_photo_fmt.h main/net main/sd main/app main/main.c && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/g3_2b0.log 2>&1 && grep -q 'Project build complete' /tmp/g3_2b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/g3_2c.log 2>&1 && idf.py -B /tmp/gal3-build -D SDKCONFIG=/tmp/gal3-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/g3_2b.log 2>&1 && grep -q 'Project build complete' /tmp/g3_2b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal3-3-route-parsing",
+      "spec": "docs/specs/gal3-3-route-parsing.md",
+      "hard": true,
+      "scope": [
+        "main/gallery/orb_photo_req.h",
+        "main/gallery/orb_photo_req.c",
+        "tools/host_photo_http_test.py",
+        "main/CMakeLists.txt"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photo_http_test.py > /tmp/g3_3t.log 2>&1 && grep -qE 'http: [0-9]+/[0-9]+ checks, 0 failed' /tmp/g3_3t.log && python3 tools/host_photo_http_test.py --mutations > /tmp/g3_3tm.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/g3_3tm.log && ! grep -q MISSED /tmp/g3_3tm.log && test \"$(grep -c 'esp_\\|freertos\\|httpd' main/gallery/orb_photo_req.c)\" = 0 && grep -q 'gallery/orb_photo_req.c' main/CMakeLists.txt && git diff --exit-code delegate/gal3-2-worker-seams -- main/gallery/orb_photo.c main/gallery/orb_photo.h main/gallery/orb_photo_fmt.c main/gallery/orb_photo_fmt.h main/net main/sd main/app tools/host_photo_test.py && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/g3_3b0.log 2>&1 && grep -q 'Project build complete' /tmp/g3_3b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/g3_3c.log 2>&1 && idf.py -B /tmp/gal3-build -D SDKCONFIG=/tmp/gal3-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/g3_3b.log 2>&1 && grep -q 'Project build complete' /tmp/g3_3b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal3-4-read-routes",
+      "spec": "docs/specs/gal3-4-read-routes.md",
+      "hard": true,
+      "scope": [
+        "main/gallery/orb_photo_http.h",
+        "main/gallery/orb_photo_http.c",
+        "main/net/orb_net.c",
+        "main/CMakeLists.txt",
+        "tools/host_tz_test.py",
+        "tools/host_photo_http_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photo_http_test.py > /tmp/g3_4t.log 2>&1 && grep -qE 'http: [0-9]+/[0-9]+ checks, 0 failed' /tmp/g3_4t.log && python3 tools/host_photo_http_test.py --mutations > /tmp/g3_4tm.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/g3_4tm.log && ! grep -q MISSED /tmp/g3_4tm.log && python3 tools/host_tz_test.py > /tmp/g3_4tz.log 2>&1 && git diff --numstat delegate/gal3-3-route-parsing -- main/net/orb_net.c | awk '{ if ($1 > 8 || $2 > 2) bad=1 } END { exit bad }' && grep -q 'orb_photo_http_register(s_server)' main/net/orb_net.c && grep -q 'max_uri_handlers  = 88' main/net/orb_net.c && ! grep -nE 'Access-Control|HTTP_OPTIONS' main/gallery/orb_photo_http.c && git diff --exit-code delegate/gal3-3-route-parsing -- main/gallery/orb_photo.c main/gallery/orb_photo.h main/gallery/orb_photo_fmt.c main/gallery/orb_photo_fmt.h main/gallery/orb_photo_req.c main/gallery/orb_photo_req.h main/sd main/app main/art tools/host_photo_test.py && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/g3_4b0.log 2>&1 && grep -q 'Project build complete' /tmp/g3_4b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/g3_4c.log 2>&1 && idf.py -B /tmp/gal3-build -D SDKCONFIG=/tmp/gal3-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/g3_4b.log 2>&1 && grep -q 'Project build complete' /tmp/g3_4b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal3-5-write-routes",
+      "spec": "docs/specs/gal3-5-write-routes.md",
+      "hard": true,
+      "scope": [
+        "main/gallery/orb_photo_http.c",
+        "tools/host_photo_http_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photo_http_test.py > /tmp/g3_5t.log 2>&1 && grep -qE 'http: [0-9]+/[0-9]+ checks, 0 failed' /tmp/g3_5t.log && python3 tools/host_photo_http_test.py --mutations > /tmp/g3_5tm.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/g3_5tm.log && ! grep -q MISSED /tmp/g3_5tm.log && test \"$(grep -c '{ .uri = \"' main/gallery/orb_photo_http.c)\" = 8 && ! grep -nE 'Access-Control|HTTP_OPTIONS' main/gallery/orb_photo_http.c && git diff --exit-code delegate/gal3-4-read-routes -- main/net main/sd main/app main/art main/CMakeLists.txt tools/host_tz_test.py tools/host_photo_test.py main/gallery/orb_photo.c main/gallery/orb_photo.h main/gallery/orb_photo_fmt.c main/gallery/orb_photo_fmt.h main/gallery/orb_photo_req.c main/gallery/orb_photo_req.h && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/g3_5b0.log 2>&1 && grep -q 'Project build complete' /tmp/g3_5b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/g3_5c.log 2>&1 && idf.py -B /tmp/gal3-build -D SDKCONFIG=/tmp/gal3-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/g3_5b.log 2>&1 && grep -q 'Project build complete' /tmp/g3_5b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    }
+  ]
+}

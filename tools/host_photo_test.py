@@ -227,6 +227,66 @@ static void wr_file(const char *path, const uint8_t *p, size_t n)
     fclose(f);
 }
 
+/* ---- crops.json format 2 (design §3): the table, its text, and one row's change ------
+ * A table crosses the pipe as a file of lines "name,size,cx,cy,zoom,rot,auto" with the name
+ * hex and the floats as bit patterns, so a round trip is compared bit for bit rather than
+ * against a decimal guess, and a 2048-row document never has to fit on a line. */
+#define CROPS_ENT_MAX (ORB_GAL_MAX_FILES + 8)
+static gal_crop_ent_t cents[CROPS_ENT_MAX];
+static char cbuf[1 << 19];                     /* a document, or a table file's text */
+static char tbuf[1 << 19];
+
+static size_t rd_file(const char *path, char *out, size_t cap)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    const size_t n = fread(out, 1, cap, fp);
+    fclose(fp);
+    return n;
+}
+
+static int tab_load(const char *path, gal_crop_ent_t *t, int cap)
+{
+    const size_t n = rd_file(path, tbuf, sizeof tbuf - 1);
+    if (n == 0) return -1;
+    tbuf[n] = 0;
+    int rows = 0;
+    char *save = NULL;
+    for (char *ln = strtok_r(tbuf, "\n", &save); ln != NULL; ln = strtok_r(NULL, "\n", &save)) {
+        char *f[7] = { 0 };
+        int nf = 0;
+        char *q = ln;
+        for (f[nf++] = q; nf < 7 && *q; q++)
+            if (*q == ',') { *q = 0; f[nf++] = q + 1; }
+        if (nf < 7 || rows >= cap) return -2;                /* a short line or a heaped table */
+        const size_t l = unhex(f[0], (uint8_t *)t[rows].name, ORB_GAL_NAME_MAX - 1);
+        memset(t[rows].name + l, 0, ORB_GAL_NAME_MAX - l);
+        t[rows].crop.size = (uint32_t)strtoul(f[1], NULL, 10);
+        t[rows].crop.cx = frombits((uint32_t)strtoul(f[2], NULL, 10));
+        t[rows].crop.cy = frombits((uint32_t)strtoul(f[3], NULL, 10));
+        t[rows].crop.zoom = frombits((uint32_t)strtoul(f[4], NULL, 10));
+        t[rows].crop.rot = atoi(f[5]);
+        t[rows].crop.auto_crop = atoi(f[6]) != 0;
+        rows++;
+    }
+    return rows;
+}
+
+static bool tab_wr(const char *path, const gal_crop_ent_t *t, int n)
+{
+    if (!path || !*path || path[0] != '/') return false;     /* never write into the repo */
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) return false;
+    for (int i = 0; i < n; i++) {
+        for (const unsigned char *p = (const unsigned char *)t[i].name; *p; p++) fprintf(fp, "%02x", *p);
+        fprintf(fp, ",%u,%u,%u,%u,%d,%d\n", t[i].crop.size,
+                (unsigned)fbits(t[i].crop.cx), (unsigned)fbits(t[i].crop.cy),
+                (unsigned)fbits(t[i].crop.zoom), t[i].crop.rot, (int)t[i].crop.auto_crop);
+    }
+    fclose(fp);
+    return true;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);            /* one answer per request, no buffering */
@@ -394,16 +454,13 @@ int main(void)
             char *path = strsep(&p, " \n");
             char *name = pct(strsep(&p, " \n"));
             const uint32_t want = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
-            FILE *fp = fopen(path, "rb");
-            if (!fp) { printf("cropjson fopen\n"); continue; }
-            const size_t n = fread(blob, 1, sizeof blob, fp);
-            fclose(fp);
+            const size_t n = rd_file(path, cbuf, sizeof cbuf);
             gal_crop_t c;
             memset(&c, 0x5A, sizeof c);
             c.size = want;                               /* the identity the caller carries in */
             unsigned char seed[sizeof c];
             memcpy(seed, &c, sizeof c);                  /* what a refusal must leave behind */
-            const bool ok = gal_crop_json_find((char *)blob, n, name, &c);
+            const bool ok = gal_crop_json_find(cbuf, n, name, &c);
             unsigned char touched = 0;
             for (unsigned i = 0; i < sizeof c; i++)
                 if (((unsigned char *)&c)[i] != seed[i]) touched = 1;
@@ -411,6 +468,67 @@ int main(void)
             printf("cropjson %d %u %u %u %u %u %d %d %u\n", ok, touched, c.size,
                    (unsigned)fbits(c.cx), (unsigned)fbits(c.cy), (unsigned)fbits(c.zoom),
                    c.rot, c.auto_crop, (unsigned)fbits((float)0.5));
+        } else if (!strcmp(cmd, "cropcount")) {
+            char *path = strsep(&p, " \n");
+            const size_t n = rd_file(path, cbuf, sizeof cbuf);
+            printf("cropcount %d\n", gal_crops_count(cbuf, n));
+        } else if (!strcmp(cmd, "cropparse")) {
+            char *path = strsep(&p, " \n");
+            const int cap = atoi(strsep(&p, " \n"));
+            char *out = strsep(&p, " \n");
+            const size_t n = rd_file(path, cbuf, sizeof cbuf);
+            const int got = gal_crops_parse(cbuf, n, cents, cap);
+            printf("cropparse %d %d\n", got, got > 0 && tab_wr(out, cents, got) ? 1 : 0);
+        } else if (!strcmp(cmd, "cropemit")) {
+            char *tab = strsep(&p, " \n");
+            const long cap = strtol(strsep(&p, " \n"), NULL, 10);
+            char *out = strsep(&p, " \n");
+            const int n = tab_load(tab, cents, CROPS_ENT_MAX);
+            if (n < 0) { printf("cropemit load %d\n", n); continue; }
+            const size_t l = gal_crops_emit(cents, n, cbuf,
+                                            cap > (long)sizeof cbuf ? sizeof cbuf : (size_t)cap);
+            if (l > 0) wr_file(out, (const uint8_t *)cbuf, l);
+            printf("cropemit %d %zu\n", n, l);
+        } else if (!strcmp(cmd, "cropput")) {
+            char *tab = strsep(&p, " \n");
+            char *hex = strsep(&p, " \n");
+            const int mode = atoi(strsep(&p, " \n"));      /* 0 remove, 1 put */
+            const int cap = atoi(strsep(&p, " \n"));
+            char *crop = strsep(&p, " \n");                /* size,cx,cy,zoom,rot,auto or - */
+            char *out = strsep(&p, " \n");
+            char nm[ORB_GAL_NAME_MAX];
+            const size_t l = unhex(hex, (uint8_t *)nm, sizeof nm - 1);
+            nm[l] = 0;
+            gal_crop_t c;
+            memset(&c, 0, sizeof c);
+            if (mode != 0) {
+                char *f[6] = { 0 };
+                int nf = 0;
+                char *q = crop;
+                for (f[nf++] = q; nf < 6 && *q; q++)
+                    if (*q == ',') { *q = 0; f[nf++] = q + 1; }
+                if (nf < 6) { printf("cropput crop\n"); continue; }
+                c.size = (uint32_t)strtoul(f[0], NULL, 10);
+                c.cx = frombits((uint32_t)strtoul(f[1], NULL, 10));
+                c.cy = frombits((uint32_t)strtoul(f[2], NULL, 10));
+                c.zoom = frombits((uint32_t)strtoul(f[3], NULL, 10));
+                c.rot = atoi(f[4]);
+                c.auto_crop = atoi(f[5]) != 0;
+            }
+            const int n = tab_load(tab, cents, CROPS_ENT_MAX);
+            if (n < 0) { printf("cropput load %d\n", n); continue; }
+            const int got = gal_crops_put(cents, n, cap, nm, mode != 0 ? &c : NULL);
+            printf("cropput %d %d\n", got, got > 0 && tab_wr(out, cents, got) ? 1 : 0);
+        } else if (!strcmp(cmd, "cropok")) {
+            gal_crop_t c;
+            memset(&c, 0, sizeof c);
+            c.size = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            c.cx = frombits((uint32_t)strtoul(strsep(&p, " \n"), NULL, 10));
+            c.cy = frombits((uint32_t)strtoul(strsep(&p, " \n"), NULL, 10));
+            c.zoom = frombits((uint32_t)strtoul(strsep(&p, " \n"), NULL, 10));
+            c.rot = atoi(strsep(&p, " \n"));
+            c.auto_crop = atoi(strsep(&p, " \n")) != 0;
+            printf("cropok %d\n", gal_crop_ok(&c));
         } else if (!strcmp(cmd, "merge")) {
             char *rs = strsep(&p, " \n");
             char *ws = strsep(&p, " \n");
@@ -1397,71 +1515,406 @@ def ck_index(d, tmp):
     check(f[1] == "0", "a 2048-record file whose header says 79 record bytes refuses")
 
 
+def row_bits(f):
+    return struct.unpack("<I", struct.pack("<f", f))[0]
+
+
+def row_line(name, size=1, cx=0.5, cy=0.5, zoom=1.0, rot=0, auto=0):
+    """One line of the driver's table file: hex name, size, the three floats as bit patterns."""
+    return "%s,%d,%d,%d,%d,%d,%d" % (name.encode().hex(), size, row_bits(cx), row_bits(cy),
+                                     row_bits(zoom), rot, auto)
+
+
+def parse_tab(text):
+    out = []
+    for ln in text.split("\n"):
+        if not ln:
+            continue
+        f = ln.split(",")
+        out.append((bytes.fromhex(f[0]), int(f[1]), int(f[2]), int(f[3]), int(f[4]),
+                    int(f[5]), int(f[6])))
+    return out
+
+
+def g9(f):
+    """C's %.9g of a float widened to double, which is what the emitter prints."""
+    return "%.9g" % struct.unpack("<f", struct.pack("<f", f))[0]
+
+
+def canon(rows):
+    """Design §3's canonical document for a list of (name, size, cx, cy, zoom, rot) rows."""
+    body = ',\n'.join('{"name":"%s","size":%d,"cx":%s,"cy":%s,"zoom":%s,"rot":%d}'
+                      % (n, sz, g9(cx), g9(cy), g9(z), r) for n, sz, cx, cy, z, r in rows)
+    return '{"v":2,"crops":[\n' + (body + "\n" if rows else "") + "]}\n"
+
+
 def ck_crops(d, tmp):
-    """Plan §2.5's crops.json, through orb_json: the row, the clamps, and the malformed lot."""
+    """Format 2 (design §3): the reader, the clamps, the canonical text, and a row's change.
+    Every fixture is judged twice — once by the table, once by the finder — because the routes
+    and the worker read the same file through the two doors and must never disagree."""
     path = os.path.join(tmp, "crops.json")
+    tab = os.path.join(tmp, "tab.txt")
+    out = os.path.join(tmp, "out.txt")
+
+    def w(which, b):
+        with open(which, "wb") as f:
+            f.write(b if isinstance(b, bytes) else b.encode())
+
+    def wipe():
+        for which in (tab, out):
+            if os.path.exists(which):
+                os.remove(which)
 
     def find(doc, name, size=0):
-        with open(path, "wb") as f:
-            f.write(doc if isinstance(doc, bytes) else doc.encode())
-        out = d.ask("cropjson %s %s %d" % (path, qn(name), size)).split(" ")
-        ok, touched = out[1], int(out[2])
+        w(path, doc)
+        tok = d.ask("cropjson %s %s %d" % (path, qn(name), size)).split(" ")
+        ok, touched = tok[1], int(tok[2])
         if ok == "0":
             return None, touched
-        return (int(out[3]), struct.unpack("<f", t32(int(out[4])))[0],
-                struct.unpack("<f", t32(int(out[5])))[0],
-                struct.unpack("<f", t32(int(out[6])))[0], int(out[7]), out[8] == "1"), touched
+        return (int(tok[3]), struct.unpack("<f", t32(int(tok[4])))[0],
+                struct.unpack("<f", t32(int(tok[5])))[0],
+                struct.unpack("<f", t32(int(tok[6])))[0], int(tok[7]), tok[8] == "1"), touched
 
-    row = ('{\n  "IMG_2041.jpg": { "size": 4183552, "cx": 0.62, "cy": 0.41, "zoom": 2.3, '
-           '"rot": 0 }\n}')
-    got, touched = find(row.encode(), "IMG_2041.jpg", 4183552)
-    check(got is not None and got[0] == 4183552 and abs(got[1] - 0.62) < 1e-6 and
-          abs(got[2] - 0.41) < 1e-6 and abs(got[3] - 2.3) < 1e-6 and got[4] == 0 and not got[5],
-          "plan §2.5's row verbatim: %s touched=%d" % (got, touched))
-    check(touched == 1, "the finder wrote the verdict it found")
-    got, touched = find(row.encode(), "IMG_2041.jpg", 4183553)
+    def count(doc):
+        w(path, doc)
+        return int(d.ask("cropcount %s" % path).split(" ")[1])
+
+    def parse(doc, cap=2048):
+        wipe()
+        w(path, doc)
+        tok = d.ask("cropparse %s %d %s" % (path, cap, tab)).split(" ")
+        rc = int(tok[1])
+        rows = parse_tab(open(tab).read()) if rc > 0 and os.path.exists(tab) else []
+        return rc, rows
+
+    def emit(lines, cap=1 << 18):
+        wipe()
+        w(tab, ("\n".join(lines) + "\n") if lines else "\n")
+        tok = d.ask("cropemit %s %d %s" % (tab, cap, out)).split(" ")
+        body = open(out, "rb").read() if os.path.exists(out) else b""
+        if not tok[1].lstrip("-").isdigit():
+            return -999, -999, b""                   # the driver refused the request
+        return int(tok[1]), int(tok[2]), body 
+
+    def put(lines, name, crop=None, cap=2048):
+        """One change to the table the file holds: answers (result, the table after it)."""
+        wipe()
+        w(tab, ("\n".join(lines) + "\n") if lines else "\n")
+        mode = 0 if crop is None else 1
+        cs = "-" if crop is None else "%d,%d,%d,%d,%d,%d" % crop
+        tok = d.ask("cropput %s %s %d %d %s %s"
+                    % (tab, name.encode().hex() or "-", mode, cap, cs, out)).split(" ")
+        got = int(tok[1])
+        return got, parse_tab(open(out).read()) if got > 0 and os.path.exists(out) else []
+
+    def ok(size, cx, cy, zoom, rot, auto=0):
+        return d.ask("cropok %d %d %d %d %d %d"
+                     % (size, row_bits(cx), row_bits(cy), row_bits(zoom), rot, auto)
+                     ).split(" ")[1] == "1"
+
+    # ---- design §3's example, the case format 1 could not find --------------------------
+    ex = [("IMG 1.jpg", 4183552, 0.62, 0.41, 2.3, 0),
+          ("PXL_20261117_142233123.PORTRAIT.jpg", 5800000, 0.5, 0.5, 1.0, 3)]
+    exdoc = canon(ex)
+    check(count(exdoc) == 2, "design §3's example document counts two rows")
+    rc, rows = parse(exdoc)
+    check(rc == 2 and len(rows) == 2, "and parses two rows: rc=%d" % rc)
+    check(rows and rows[0][0] == b"IMG 1.jpg" and len(rows[1][0]) == 35,
+          "sorted, so the 35-byte PORTRAIT name is a row like any other")
+    check(rows and rows[1][1] == 5800000 and rows[1][5] == 3, "the second row is its own")
+    got, touched = find(exdoc, "PXL_20261117_142233123.PORTRAIT.jpg", 5800000)
+    check(got is not None and got[0] == 5800000 and got[4] == 3 and touched == 1,
+          "the name over 31 bytes is FOUND, which is what G1 could not do: %s t=%d" % (got, touched))
+    check(canon(ex) == ('{"v":2,"crops":[\n'
+                        '{"name":"IMG 1.jpg","size":4183552,"cx":0.620000005,"cy":0.409999996,'
+                        '"zoom":2.29999995,"rot":0},\n'
+                        '{"name":"PXL_20261117_142233123.PORTRAIT.jpg","size":5800000,"cx":0.5,'
+                        '"cy":0.5,"zoom":1,"rot":3}\n]}\n'),
+          "the reference's canon() writes design §3's document byte for byte")
+
+    # ---- the writer's half, byte for byte ----------------------------------------------
+    _, _, body = emit([row_line(n, sz, cx, cy, z, r) for n, sz, cx, cy, z, r in ex])
+    check(body == exdoc.encode(), "emit(parse(doc)) is the canonical document, byte for byte")
+    rng = random.Random(20261118)
+    legal = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._()-,;%~!#$@'+"
+    big = []
+    for i in range(300):
+        n = ""
+        while not pname_ref(n.encode()):
+            n = "".join(rng.choice(legal) for _ in range(rng.randint(1, 55)))
+        sz = rng.getrandbits(32)
+        cx = struct.unpack("<f", struct.pack("<f", rng.random()))[0]
+        cy = struct.unpack("<f", struct.pack("<f", rng.random()))[0]
+        z = struct.unpack("<f", struct.pack("<f", 1.0 + 15.0 * rng.random()))[0]
+        big.append((n, sz, cx, cy, z, rng.randrange(4)))
+    big.sort(key=lambda r: r[0].encode())
+    doc = canon(big)
+    rc, rows = parse(doc)
+    check(rc == 300, "a table of 300 random rows parses whole: rc=%d" % rc)
+    _, _, body = emit([row_line(*r) for r in big])
+    check(body == doc.encode(), "emit of the 300 rows is byte-identical to the canonical form")
+    rc2, rows2 = parse(body)
+    check(rc2 == 300 and rows2 == rows,
+          "parse(emit(t)) == t, every float bit-identical: rc=%d same=%s" % (rc2, rows2 == rows))
+
+    # ---- the row's own bound, at its worst --------------------------------------------
+    worst_n = "w" * 42 + "987654321.jpg"            # 55 bytes, the field's own width
+    worst = (worst_n, 4294967295, 1.4012984643e-45, 1.1754943508222875e-38,
+             12.3456781, 3)
+    line = '{"name":"%s","size":%d,"cx":%s,"cy":%s,"zoom":%s,"rot":%d}' % (
+        worst[0], worst[1], g9(worst[2]), g9(worst[3]), g9(worst[4]), worst[5])
+    check(len(worst[0]) == 55 and worst[1] == 4294967295 and len(g9(worst[4])) == 10,
+          "the worst row really is the worst: a 55-byte name, the biggest size, a 10-digit zoom")
+    check(len(line.encode()) + 2 <= 168,
+          "the worst row and its `,\\n' are %d bytes, inside ORB_GAL_CROP_ROW_MAX"
+          % (len(line.encode()) + 2))
+    rc, rows = parse(canon([worst]))
+    check(rc == 1 and rows[0][1] == 4294967295 and len(rows[0][0]) == 55,
+          "and the reader keeps it as one row: rc=%d" % rc)
+    _, l, body = emit([row_line(*worst)], 1 << 18)
+    check(l == len(body) and body == canon([worst]).encode(),
+          "and the emitter wrote it byte for byte: %d bytes" % l)
+    whole = [(("%04d" % i) + "a" * 47 + ".jpg", 4294967295, worst[2], worst[3], worst[4],
+              worst[5]) for i in range(2048)]
+    _, l, body = emit([row_line(*r) for r in whole], 1 << 19)
+    check(l == len(body) and l <= 64 + 2048 * 168,
+          "a full table of 2048 worst rows is %d bytes, inside ORB_GAL_CROPS_MAX" % l)
+    check(body == canon(whole).encode(), "and it is the canonical document, to the byte")
+    over = whole + [(("2049" + "a" * 47 + ".jpg"), ) + worst[1:]]
+    check(count(canon(over)) == 2048,
+          "a document of %d rows still counts as one full table: the count is bounded by the "
+          "cap the allocation must fit" % len(over))
+    # The escaping's own bound, at the line's edge. A name that needs escaping cannot come from
+    # the reader — gal_photo_name_ok refuses both characters — but a hand-built table can hold
+    # one, the writer escapes it anyway, and the row still has to fit ORB_GAL_CROP_ROW_MAX.
+    _, l, body = emit([row_line("\\" * 35, *worst[1:])], 1 << 18)
+    check(l == 186 and l == len(body),
+          "a name that doubles under the escaping is the longest row the line still holds: a "
+          "165-byte row in %d bytes of document" % l)
+    check(('{"name":"' + '\\\\' * 35 + '","size"').encode() in body,
+          "and the row carries it escaped, backslash by backslash")
+    _, l, body = emit([row_line("\\" * 36, *worst[1:])], 1 << 18)
+    check(l == 0 and body == b"", "one backslash further is a row over its own line: emit answers "
+                                 "%d and writes nothing" % l)
+    _, l, _ = emit([row_line("\\" * 55, *worst[1:])], 1 << 18)
+    check(l == 0, "and a whole name of them, a 205-byte row, is refused the same way: %d" % l)
+
+    # ---- what the reader refuses whole, what it skips, and what it clamps --------------
+    # One fixture, three doors: the count, the table and the finder must all three say the same
+    # thing about the same bytes (Contract 4), so every fixture below is judged by all three.
+    def fix(doc, want, why, n_want=None):
+        """want: the rows a parse keeps, in sorted order, or None for a refused document.
+        n_want: what the count answers when it is not the rows kept — see the count's note."""
+        rc, rows = parse(doc)
+        n = count(doc)
+        if want is None:
+            check(rc == -1 and n == -1 and rows == [],
+                  "%s: refused whole (rc=%d count=%d)" % (why, rc, n))
+            got, touched = find(doc, "a.jpg", 1)
+            check(got is None and touched == 0,
+                  "%s: and the finder says auto, writing nothing" % why)
+            return
+        check(rc == len(want) and n == (len(want) if n_want is None else n_want),
+              "%s: %d rows kept (rc=%d count=%d)" % (why, len(want), rc, n))
+        check(rc == len(want) and all(
+                  rows[i][0] == w[0].encode() and rows[i][1] == w[1] and
+                  rows[i][2] == row_bits(w[2]) and rows[i][3] == row_bits(w[3]) and
+                  rows[i][4] == row_bits(w[4]) and rows[i][5] == w[5] and rows[i][6] == 0
+                  for i, w in enumerate(want)),
+              "%s: those rows exactly, clamped and sorted: %s" % (why, rows[:3]))
+        for w in want:
+            got, touched = find(doc, w[0], w[1])
+            check(got is not None and got[0] == w[1] and row_bits(got[1]) == row_bits(w[2]) and
+                  row_bits(got[2]) == row_bits(w[3]) and row_bits(got[3]) == row_bits(w[4]) and
+                  got[4] == w[5] and not got[5] and touched == 1,
+                  "%s: the finder agrees, row for row (%s)" % (why, w[0]))
+        for probe in ("a.jpg", "b.jpg", "z.jpg", "IMG 1.jpg"):
+            if probe in [w[0] for w in want]:
+                continue
+            got, touched = find(doc, probe, 0)
+            check(got is None and touched == 0, "%s: and no crop for %s" % (why, probe))
+
+    def row_of(nm, sz, cx, cy, z=1, r=0, extra=""):
+        return ('{"name":"%s","size":%s,"cx":%s,"cy":%s,"zoom":%s,"rot":%s%s}'
+                % (nm, sz, cx, cy, z, r, extra))
+
+    def doc_of(*rows_):
+        return '{"v":2,"crops":[%s]}' % (",".join(rows_) if rows_ else "")
+
+    fix('{"v":2,"crops":[]}', [], "the empty document, with no whitespace at all")
+    fix('{"crops":[],"v":2}', [], "the two members in the other order")
+    fix('  \n\t{"v":2,"crops":[]}  ', [], "whitespace around the root")
+    fix('{"v":2.0,"crops":[]}', [], "a version written 2.0 is 2")
+    fix('{"v":2,"crops":[],"theme":{"v":1}}', [], "a member it does not know, holding a container")
+    fix('{"v":2,"crops":[],"a_member_whose_key_runs_past_the_thirty_one_bytes_orb_json_keeps":1}',
+        [], "an unknown member under a key the tokenizer cuts")
+    fix('{"v":2,"crops":[],"a_member_whose_key_runs_past_the_thirty_one_bytes_orb_json_keeps":'
+        '{"v":9,"crops":[]}}',
+        [], "a cut key over a container of its own, skipped whole: its v is not our v")
+    fix('{"v":2,"crops":[{"name":"a.jpg","size":1,"cx":0.5,"cy":0.5,"a_row_member_whose_key_run'
+        's_past_the_thirty_one_bytes_orb_json_keeps":9}]}',
+        [("a.jpg", 1, 0.5, 0.5, 1.0, 0)], "and a cut key inside a row is a member the row ignores")
+    fix('{"v":2,"crops":[]} trailing', [], "bytes after the closed root, which are none of ours")
+    fix('{"IMG.jpg": {"size": 1, "cx": 0.5, "cy": 0.5}}', None, "format 1, which is not format 2")
+    fix('{"v":1,"crops":[]}', None, "a document that says it is format 1")
+    fix('{"v":"2","crops":[]}', None, "a version that is not a number")
+    fix('{"v":3,"crops":[]}', None, "a version from the future")
+    fix('{"v":2}', None, "no crops member at all")
+    fix('{"v":2,"crops":{}}', None, "crops that is an object")
+    fix('{"v":2,"crops":"a.jpg"}', None, "crops that is a string")
+    fix('{"v":2,"crops":[{', None, "a document cut where the first row begins")
+    fix('[{"name":"a.jpg","size":1,"cx":0.5,"cy":0.5}]', None, "an array for a root")
+    fix('7', None, "a number for a document")
+    fix(b"\x00\x01\x02\xff\xfe".decode("latin-1"), None, "raw bytes")
+    fix("", None, "an empty file")
+    fix(doc_of(row_of("a.jpg", 1, 0.5, 0.5, 1, 0)), [("a.jpg", 1, 0.5, 0.5, 1.0, 0)],
+        "one plain row")
+    fix(doc_of(row_of("z.jpg", 1, 0.5, 0.5), row_of("a.jpg", 2, 0.5, 0.5),
+               row_of("m.jpg", 3, 0.5, 0.5)),
+        [("a.jpg", 2, 0.5, 0.5, 1.0, 0), ("m.jpg", 3, 0.5, 0.5, 1.0, 0),
+         ("z.jpg", 1, 0.5, 0.5, 1.0, 0)], "an unsorted file sorts, and rows keep their own size")
+    fix(doc_of(row_of("a.jpg", 1, 0.25, 0.5, 1, 0), row_of("a.jpg", 2, 0.75, 0.5, 1, 0),
+               row_of("b.jpg", 3, 0.5, 0.5, 1, 0)),
+        [("a.jpg", 1, 0.25, 0.5, 1.0, 0), ("b.jpg", 3, 0.5, 0.5, 1.0, 0)],
+        "the first row for a name wins, and the second is gone", n_want=3)
+    fix(doc_of(row_of("a.jpg", -5, 0.5, 0.5, 1, 0)), [("a.jpg", 0, 0.5, 0.5, 1.0, 0)],
+        "a size below zero reads 0")
+    fix(doc_of(row_of("a.jpg", 18446744073709551615, 0.5, 0.5, 1, 0)),
+        [("a.jpg", 0, 0.5, 0.5, 1.0, 0)], "a size over 2^32-1 reads 0, not wrapped")
+    fix(doc_of(row_of("a.jpg", 7, -1, 4, 0, 5)), [("a.jpg", 7, 0.0, 1.0, 1.0, 1)],
+        "the G1 clamps: cx -1 to 0, cy 4 to 1, zoom 0 to 1, rot 5 to 1")
+    fix(doc_of(row_of("a.jpg", 7, 0.5, 0.5, 99, -1)), [("a.jpg", 7, 0.5, 0.5, 16.0, 3)],
+        "zoom clamps at 16, and rot of a negative comes back mod 4")
+    fix(doc_of(row_of("a.jpg", 7, "1e999", 0.5, "1e999", "1e999")),
+        [("a.jpg", 7, 1.0, 0.5, 16.0, 0)], "a number strtod reads as inf is clamped, not kept")
+    fix(doc_of(row_of("a.jpg", 7, 0.5, 0.5, "1e-999", 0)), [("a.jpg", 7, 0.5, 0.5, 1.0, 0)],
+        "a number that underflows to 0 is below the zoom's floor: 1")
+    fix(doc_of(row_of("a.jpg", 7, 0.5, 0.5)), [("a.jpg", 7, 0.5, 0.5, 1.0, 0)],
+        "no zoom and no rot is the centre square at 1")
+    fix(doc_of(row_of("a.jpg", 7, 0.5, 0.5, 1, 0, extra=',"x":1')),
+        [("a.jpg", 7, 0.5, 0.5, 1.0, 0)], "a member of a row it does not know")
+    fix(doc_of(row_of("a.jpg", 7, 0.5, 0.5, 1, 0, extra=',"x":{"y":[1,2]}')),
+        [("a.jpg", 7, 0.5, 0.5, 1.0, 0)], "a nested container inside a row, skipped whole")
+    fix(doc_of(row_of("a.jpg", 7, 0.5, 0.5, 1, 0, extra=',"auto_crop":true')),
+        [("a.jpg", 7, 0.5, 0.5, 1.0, 0)], "an auto_crop flag is not a member of a row: §3")
+    fix(doc_of('{"name":7,"size":1,"cx":0.5,"cy":0.5}'), [], "a name that is not a string")
+    fix(doc_of('{"name":{"a":1},"size":1,"cx":0.5,"cy":0.5}'), [], "a name that is a container")
+    fix(doc_of('{"size":1,"cx":0.5,"cy":0.5}'), [], "a row with no name")
+    fix(doc_of('{"name":"a.jpg","cx":0.5,"cy":0.5}'), [], "a row with no size")
+    fix(doc_of('{"name":"a.jpg","size":1,"cy":0.5}'), [], "a row with no cx")
+    fix(doc_of('{"name":"a.jpg","size":"1","cx":0.5,"cy":0.5}'), [], "a size that is a string")
+    fix(doc_of('{"name":"a.jpg","size":1,"cx":"0.5","cy":0.5}'), [], "a cx that is a string")
+    fix(doc_of('{"name":"a.jpg ","size":1,"cx":0.5,"cy":0.5}'), [],
+        "a name with the trailing space FatFs would snip")
+    fix(doc_of('{"name":"a/b.jpg","size":1,"cx":0.5,"cy":0.5}'), [], "a name with a slash")
+    fix(doc_of('{"name":".hidden.jpg","size":1,"cx":0.5,"cy":0.5}'), [], "a hidden name")
+    fix(doc_of('{"name":"%s","size":1,"cx":0.5,"cy":0.5}' % ("a" * 52 + ".jpg")), [],
+        "a name of 56 bytes, one past the field")
+    fix(doc_of('{"name":"%s","size":1,"cx":0.5,"cy":0.5}' % ("a" * 120 + ".jpg")), [],
+        "a name so long the tokenizer cuts it: str_trunc")
+    fix(doc_of('"a.jpg"', "7", "null", "[]", "{}", row_of("a.jpg", 1, 0.5, 0.5, 1, 0)),
+        [("a.jpg", 1, 0.5, 0.5, 1.0, 0)], "junk elements, and one row among them")
+    fix(doc_of(row_of("IMG_1234 (1).jpg", 7, 0.25, 0.5, 1, 0)),
+        [("IMG_1234 (1).jpg", 7, 0.25, 0.5, 1.0, 0)], "ruling 20: spaces and brackets in a name")
+    fix(doc_of(row_of("a.jpg", 1, 0.5, 0.5, 1, 0), row_of("a.jpg", 1, 0.5, 0.5, 1, 0)),
+        [("a.jpg", 1, 0.5, 0.5, 1.0, 0)], "the same row twice is still one row", n_want=2)
+    check(count(doc_of(row_of("a.jpg", 1, 0.25, 0.5, 1, 0), row_of("a.jpg", 2, 0.75, 0.5, 1, 0))) == 2
+          and parse(doc_of(row_of("a.jpg", 1, 0.25, 0.5, 1, 0),
+                           row_of("a.jpg", 2, 0.75, 0.5, 1, 0)))[0] == 1,
+          "the count is the one number allowed to be an over-count: it never under-counts")
+
+    # ---- the identity the caller carries in -------------------------------------------
+    two = doc_of(row_of("a.jpg", 1, 0.25, 0.5, 2, 1), row_of("b.jpg", 2, 0.5, 0.5, 1, 0))
+    got, touched = find(two, "a.jpg", 2)
     check(got is None and touched == 0,
-          "a different size under the same name drops to auto, and writes nothing: t=%d" % touched)
-    got, _ = find(row.encode(), "other.jpg", 4183552)
-    check(got is None, "a name the file says nothing about is auto")
-    for key, want in (("zoom", 1.0), ("cx", 0.0), ("cy", 0.0)):
-        doc = '{"a.jpg": {"size": 7, "%s": %s, "cx": 0.5, "cy": 0.5}' % (
-            key, {"zoom": "0", "cx": "-1", "cy": "-0.25"}[key]) + ", \"zoom\": 0}"
-        got, _ = find(doc, "a.jpg", 7)
-        check(got is not None, "a row that clamps still parses (%s)" % key)
-    got, _ = find('{"a.jpg": {"size": 7, "cx": -1, "cy": 4, "zoom": 0, "rot": 5}}', "a.jpg", 7)
-    check(got and got[1] == 0.0 and got[2] == 1.0 and got[3] == 1.0 and got[4] == 1,
-          "zoom 0 refuses to found the geometry: clamped to 1; cx/cy to the edges; rot mod 4")
-    got, _ = find('{"a.jpg": {"size": 7, "cx": 0.5, "cy": 0.5, "zoom": 99, "rot": -1}}', "a.jpg", 7)
-    check(got and got[3] == 16.0 and got[4] == 3, "zoom clamps at 16, rot mod 4 of a negative")
-    got, _ = find('{"a.jpg": {"size": 7, "cx": 0.5, "cy": 0.5}}', "a.jpg", 7)
-    check(got and got[3] == 1.0 and got[4] == 0, "a row with no zoom and no rot is the centre at 1")
-    got, _ = find('{"a.jpg": "not a crop"}', "a.jpg", 7)
-    check(got is None, "a row that is not an object is auto")
-    got, _ = find('{"a.jpg": {"size": "7", "cx": 0.5, "cy": 0.5}}', "a.jpg", 7)
-    check(got is None, "a size that is not a number is a malformed row")
-    got, _ = find('{"a.jpg": {"cx": 0.5, "cy": 0.5}}', "a.jpg", 7)
-    check(got is None, "and a row with no size at all, when the caller carries one, is auto")
-    got, _ = find('{"a.jpg": {"size": 8, "cx": 0.5, "cy": 0.5}}', "a.jpg", 0)
-    check(got and got[0] == 8, "with no identity carried in, any size is the file's own")
-    doc = '{"IMG_1.jpg": {"size": 1, "cx": 0.25, "cy": 0.75, "zoom": 2, "rot": 1}, ' \
-          '"IMG_2.jpg": {"size": 2, "cx": 0.5, "cy": 0.5, "zoom": 1, "rot": 0}}'
-    got, _ = find(doc, "IMG_2.jpg", 2)
-    check(got and got[0] == 2 and got[4] == 0, "the second row is found, not the first")
-    got, _ = find(doc, "IMG_1.jpg", 1)
-    check(got and got[1] == 0.25 and got[4] == 1, "and the first is the first's own")
-    bad = doc.encode()
-    refused = [c for c in range(1, len(bad)) if find(bad[:c], "IMG_2.jpg", 2)[0] is not None]
-    check(not refused, "truncated at every byte length, nothing parses as a crop: %s" % refused[:4])
-    check(find(b"\x00\x01\x02\xff\xfe", "a.jpg", 1)[0] is None, "raw bytes are auto")
-    check(find(b"", "a.jpg", 1)[0] is None, "and so is an empty file")
-    check(find(b'{"a.jpg": {"size": 1, "cx": 0.5, "cy": 0.5', "a.jpg", 1)[0] is None,
-          "a row the file never closed is auto, not a half-verdict")
-    got, _ = find('{"IMG_1234 (1).jpg": {"size": 7, "cx": 0.25, "cy": 0.5, "zoom": 1, "rot": 0}}',
-                  "IMG_1234 (1).jpg", 7)
-    check(got and got[1] == 0.25, "ruling 20: a crop keyed by a name with spaces and brackets")
-    got, touched = find('{"a.jpg": {"size": 1, "cx": 4, "cy": 0.5}}', "a.jpg", 2)
-    check(got is None and touched == 0, "the identity check bites before the clamps: t=%d" % touched)
+          "a different size under the same name is no crop, and writes nothing: t=%d" % touched)
+    rc, rows = parse(two)
+    check(rc == 2 and rows[0][1] == 1, "and the row itself stands: it is the caller that refuses it")
+    got, touched = find(two, "a.jpg", 0)
+    check(got is not None and got[0] == 1 and row_bits(got[1]) == row_bits(0.25) and got[4] == 1,
+          "with no identity carried in, any size is the file's own")
+    got, touched = find(two, "nope.jpg", 0)
+    check(got is None and touched == 0, "a name the file says nothing about is auto")
+    check(parse(two, 1)[0] == 1, "a cap of one row keeps one row, and says so")
+    check(parse(two, 0)[0] == 0, "a cap of nothing keeps nothing")
+    check(count("x" * 4000) == -1, "four thousand bytes of junk are refused, not read as empty")
+
+    # ---- truncation is never a half-table ---------------------------------------------
+    three = canon([("a.jpg", 1, 0.5, 0.5, 1, 0), ("b.jpg", 2, 0.5, 0.5, 1, 0),
+                   ("c.jpg", 3, 0.5, 0.5, 1, 0)])[:-1]      # every cut of a whole document
+    cuts = [c for c in range(1, len(three)) if count(three[:c]) != -1]
+    check(not cuts, "cut at every byte length short of its end, the document is refused: %s"
+          % cuts[:4])
+    cuts = [c for c in range(1, len(three)) if find(three[:c], "c.jpg", 3)[0] is not None]
+    check(not cuts, "and the finder answers auto at every one of those lengths: %s" % cuts[:4])
+    check(count(three) == 3 and count(three + "\n") == 3,
+          "the same document whole is three rows, with its final newline or without")
+
+    # ---- the strict domain, which is what a route may save ----------------------------
+    check(ok(1, 0.5, 0.5, 1.0, 0) and ok(4183552, 0.0, 1.0, 16.0, 3),
+          "the domain's corners are in it: size 1, cx 0 and 1, zoom 1 and 16, rot 0 and 3")
+    for bad, why in (((0, 0.5, 0.5, 1.0, 0, 0), "size 0, which is no file"),
+                     ((1, -0.0001, 0.5, 1.0, 0, 0), "cx just below 0"),
+                     ((1, 1.0001, 0.5, 1.0, 0, 0), "cx just above 1"),
+                     ((1, 0.5, -0.0001, 1.0, 0, 0), "cy just below 0"),
+                     ((1, 0.5, 1.0001, 1.0, 0, 0), "cy just above 1"),
+                     ((1, 0.5, 0.5, 0.9999, 0, 0), "a zoom just below 1"),
+                     ((1, 0.5, 0.5, 16.0001, 0, 0), "a zoom just above 16"),
+                     ((1, 0.5, 0.5, 1.0, 4, 0), "a fifth quarter-turn"),
+                     ((1, 0.5, 0.5, 1.0, -1, 0), "a turn the other way past 0"),
+                     ((1, float("nan"), 0.5, 1.0, 0, 0), "a NaN centre"),
+                     ((1, float("inf"), 0.5, 1.0, 0, 0), "an infinite centre"),
+                     ((1, float("-inf"), 0.5, 1.0, 0, 0), "a negatively infinite centre"),
+                     ((1, 0.5, 0.5, float("inf"), 0, 0), "an infinite zoom"),
+                     ((1, 0.5, 0.5, 1.0, 0, 1), "an auto crop, which has no row")):
+        check(not ok(*bad), "gal_crop_ok refuses %s" % why)
+
+    # ---- put: one row's change, the table still sorted ---------------------------------
+    base = [row_line("b.jpg", 2, 0.5, 0.5, 1.0, 0), row_line("m.jpg", 3, 0.5, 0.5, 1.0, 0),
+            row_line("z.jpg", 4, 0.5, 0.5, 1.0, 0)]
+    C = (9, row_bits(0.25), row_bits(0.75), row_bits(4.0), 2, 0)
+    got, rows = put(base, "m.jpg", C)
+    check(got == 3 and [r[0] for r in rows] == [b"b.jpg", b"m.jpg", b"z.jpg"] and
+          rows[1][1] == 9 and rows[1][2] == C[1] and rows[1][5] == 2,
+          "replace keeps the count and the place: %d %s" % (got, [r[0] for r in rows]))
+    got, rows = put(base, "a.jpg", C)
+    check(got == 4 and rows[0][0] == b"a.jpg", "an insert at the front lands at the front")
+    got, rows = put(base, "m2.jpg", C)
+    check(got == 4 and rows[2][0] == b"m2.jpg", "an insert in the middle lands in the middle")
+    got, rows = put(base, "zz.jpg", C)
+    check(got == 4 and rows[3][0] == b"zz.jpg", "an insert at the end lands at the end")
+    got, rows = put(base, "b.jpg", None)
+    check(got == 2 and [r[0] for r in rows] == [b"m.jpg", b"z.jpg"],
+          "remove takes the row and the count down")
+    got, rows = put(base, "nope.jpg", None)
+    check(got == 3 and [r[0] for r in rows] == [b"b.jpg", b"m.jpg", b"z.jpg"],
+          "removing a name with no row answers the count unchanged, table as it was")
+    for bad, why in (("a.jpg ", "a trailing space"), ("a/b.jpg", "a slash"), ("", "no name at all"),
+                     (".hidden.jpg", "a hidden name")):
+        check(put(base, bad, C)[0] == -1, "put refuses %s (%s)" % (why, bad))
+        check(put(base, bad, None)[0] == -1, "and the same for a removal")
+    for bad, why in (((0, C[1], C[2], C[3], 2, 0), "size 0"),
+                     ((1, row_bits(-0.0001), C[2], C[3], 2, 0), "a cx below 0"),
+                     ((1, C[1], C[2], row_bits(16.0001), 2, 0), "a zoom above 16"),
+                     ((1, C[1], C[2], C[3], 4, 0), "a rot of 4"),
+                     ((1, C[1], C[2], C[3], -1, 0), "a rot of -1"),
+                     ((1, C[1], C[2], C[3], 2, 1), "an auto crop")):
+        check(put(base, "q.jpg", bad)[0] == -1, "put refuses a crop out of the domain (%s)" % why)
+    check(put(base, "q.jpg", C, cap=3)[0] == -1, "an insert into a full table is refused")
+    check(put(base, "m.jpg", C, cap=3)[0] == 3, "a replace at the cap is not an insert: it stands")
+    got, rows = put([], "a.jpg", C, cap=3)
+    check(got == 1 and rows == [(b"a.jpg", 9, C[1], C[2], C[3], 2, 0)],
+          "a name into an empty table is its first row")
+
+    # ---- emit's cap, to the byte ------------------------------------------------------
+    _, l, _ = emit(base)
+    check(l > 0, "the base table emits: %d bytes" % l)
+    check(emit(base, l - 1)[1] == 0, "one byte short of the length, emit answers 0")
+    check(emit(base, l)[1] == l, "exactly the length, emit answers the length")
+    check(emit(base, 0)[1] == 0, "a cap of nothing answers 0")
+    check(emit([], 1 << 12)[2] == b'{"v":2,"crops":[\n]}\n',
+          "and the empty table is the empty document, 20 bytes")
+
 
 
 def ck_merge(d):
@@ -1953,6 +2406,354 @@ def lint_tile(text):
     return bad
 
 
+def lint_pieces(text):
+    """Ruling 15, read off the worker's own reader: a piece is at most 32 KB, one hold covers
+    one piece and nothing else, the open and the close are holds of their own, and the reader
+    yields between pieces. A hold that spans two pieces is lint_locks' business: it is a loop
+    opened inside a hold, which is the same rule wearing a different hat."""
+    bad = []
+    m = re.search(r"#define\s+GAL_READ_PIECE\s+(\d+)", text)
+    if m is None:
+        return ["the worker's reader names no piece bound"]
+    n = int(m.group(1))
+    if n > 32768 or n & (n - 1):
+        bad.append("a read piece of %d bytes is past ruling 15's one 32 KB piece" % n)
+    fn = re.search(r"static uint8_t \*gal_read_file\(const char \*leaf[\s\S]*?\n\}", text)
+    if fn is None:
+        return ["gal_read_file is where this lint looks"]
+    body = fn.group(0)
+    if "GAL_READ_PIECE" not in body:
+        bad.append("the reader's ask does not name its bound")
+    if body.count("card_hold()") != 3 or body.count("card_release()") != 3:
+        bad.append("the reader holds %d times: open, one piece, close is three"
+                   % body.count("card_hold()"))
+    if "taskYIELD" not in body:
+        bad.append("a reader of more than one piece never yields between them")
+    if "fstat" not in body:
+        bad.append("the size a piece read plans around is the one fstat answered")
+    if re.search(r"\bstat\s*\(", body):
+        bad.append("the reader stats by name, which is a second file the card may have moved")
+    if "r != ask" not in body or "got != want" not in body:
+        bad.append("a short read, or a size that moved, is not the refusal it must be")
+    return bad
+
+
+def lint_worker_crops(text):
+    """Design §3's other half, over the shipped text: the crops.json document is parsed once a
+    pass into a table, not once a row, and the table is PSRAM, freed where the pass keeps it.
+    Step 2 adds the lock the pass takes around that read, and the routes read the same document
+    through the same one reader."""
+    bad = []
+    wstart = text.index("#ifndef ORB_PHOTO_HOST_TEST")
+    body = text[wstart:]
+    half = re.search(r"static gal_crop_ent_t \*gal_crops_read\(int \*n_out, int room\)"
+                     r"\n\{[\s\S]*?\n\}", body)
+    if half is None:
+        return ["gal_crops_read is where this lint looks"]
+    if "gal_crop_json_find" in body:
+        bad.append("the worker reads crops.json with the finder again: once a row is minutes")
+    if "gal_crops_parse" not in half.group(0) or body.count("gal_crops_parse") != 1:
+        bad.append("the document is not parsed in one place")
+    if re.search(r"const int want = gal_crops_count\(\(const char \*\)raw, n\);", half.group(0)) is None:
+        bad.append("the table is not sized by the count first: the allocation is a guess")
+    if "ORB_GAL_CROPS_MAX" not in body:
+        bad.append("the crops.json cap is not the format's own ORB_GAL_CROPS_MAX")
+    if "gal_crops_lookup" not in body:
+        bad.append("a row is not looked up in the table")
+    load = re.search(r"static void gal_crops_load\(void\)\n\{[\s\S]*?\n\}", body)
+    if load is None:
+        return bad + ["gal_crops_load is where this lint looks"]
+    if "gal_crops_take(GAL_CROPS_FOREVER)" not in load.group(0):
+        bad.append("the pass loads the table with no crops lock on it: a save can land mid-read")
+    if load.group(0).count("gal_crops_give()") != 1:
+        bad.append("the pass's crops lock is not given back exactly once")
+    if "gal_crops_read" not in load.group(0):
+        bad.append("the pass reads the document somewhere other than where everybody does")
+    echo = re.search(r"static bool gal_crop_echo\(const char \*name[\s\S]*?\n\}", body)
+    if echo is None:
+        return bad + ["gal_crop_echo is where this lint looks"]
+    if "gal_crops_tried" not in echo.group(0):
+        bad.append("the load is not kept to once a pass: the table is being re-read per row")
+    if "gal_crops_load" not in echo.group(0):
+        bad.append("the finder's answer does not come from the table")
+    if "gal_crops_logged_gen != gal_served_gen" not in half.group(0):
+        bad.append("the refusal is not kept to one a mount: a junk crops.json would be said "
+                   "every pass")
+    if body.count("gal_crops_free()") < 3:
+        bad.append("the table is freed in fewer than three places: pass start, mount, orb_photo_free")
+    return bad
+
+
+def lint_worker_ram(text):
+    """Ruling 13 over the worker's own half: no new static buffer in internal RAM. A file-scope
+    static array whose own bounds reach 256 bytes is a buffer; the pending-state flags are not."""
+    bad = []
+    wstart = text.index("#ifndef ORB_PHOTO_HOST_TEST")
+    body = text[wstart:]
+    base = text[:wstart].count("\n")
+    defines = dict((m.group(1), int(m.group(2), 0))
+                   for m in re.finditer(r"#define\s+(\w+)\s+\(?(?:(\d+)u?)\)?[\s/]", text))
+    for i, g in enumerate(body.split("\n")):
+        m = re.match(r"\s*static\s+(?!const)[\w \t\*]+\s+(\w+)\s*\[([^\]]+)\]", g)
+        if m is None or "EXT_RAM_BSS_ATTR" in g:
+            continue
+        n = 1
+        for tok in re.split(r"\]\s*\[", m.group(2)):
+            tok = tok.strip()
+            if tok.isdigit():
+                n *= int(tok)
+            elif re.fullmatch(r"\w+", tok) and tok in defines:
+                n *= defines[tok]
+            else:
+                n = 0
+                break
+        if n >= 256:
+            bad.append("line %d: a %d-byte static array in the worker's half, and no PSRAM on it"
+                       % (base + i + 1, n * 8))
+    return bad
+
+
+# ---- the hush, the crops lock and the request slot (gal3 design §4): four more lints over the
+# same shipped text. The state a route and the worker argue over has one home, the two locks
+# have one order, the writer has one piece size, and a job's slot is free before the pass that
+# may take a minute. Each rule below is a mutant at the bottom of this file.
+
+HUSH_FN = ("orb_photo_quiesce", "orb_photo_resume", "gal_conv_begin", "gal_conv_end",
+           "gal_pass", "gal_hush_all_live")
+
+
+def code_lines(text):
+    """(line, code) for every line of the shipped .c with its comments stripped: the block
+    comments' own voice names these flags, so a naive lint would lint the prose. Continuation
+    lines, definitions and #defines are dropped with them."""
+    out = []
+    for i, g in enumerate(text.split("\n"), 1):
+        s = g.strip()
+        if s.startswith("*") or s.startswith("/*"):
+            continue                                  # a comment's own line
+        code = re.sub(r"/\*.*?\*/", "", s)
+        code = re.sub(r"//.*$", "", code).strip()
+        if not code or re.search(r"\bstatic\b", code) or code.startswith("#define"):
+            continue                                  # the state itself, not a use of it
+        out.append((i, code))
+    return out
+
+
+def cfunc(text, name):
+    """(first_line, body_text) for the C function `name` in the shipped .c — signature line, then
+    the brace on its own line, which is how this file is written — or (None, None). Comments and
+    other functions' bodies never match: the signature has to start the line."""
+    lines = text.split("\n")
+    sig = re.compile(r"^(?:static\s+|inline\s+)*[A-Za-z_][\w \t\*]*\b%s\s*\([^;{]*\)\s*\{?\s*$"
+                     % re.escape(name))
+    for i, s in enumerate(lines):
+        if s[:1] in (" ", "\t", "/", "*", "#"):
+            continue
+        if not sig.match(s):
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j].strip() == "":
+            j += 1
+        opened = s.rstrip().endswith("{")
+        if not opened and (j >= len(lines) or lines[j].strip() != "{"):
+            continue
+        depth, k = 0, i
+        while k < len(lines):
+            depth += lines[k].count("{") - lines[k].count("}")
+            if depth <= 0 and k > i and "}" in lines[k]:
+                break
+            k += 1
+        return i + 1, "\n".join(lines[i:k + 1])
+    return None, None
+
+
+def lint_hush_locks(text):
+    """Design §4's rule about the mutex, in the four shapes a card sitting in a drawer cannot
+    disprove. (a) Every wait inside the hush functions happens with the mutex already back: held
+    across a delay it starves the worker out of its own file, because the worker's last write is
+    the ix_unlock() a quiesce waits for, and that is a deadlock no timeout unwinds — the quiesce's
+    own take is timed, so it expires and the name never clears. (b) The conversion path tests both
+    halves of a hush, the card-wide word and this row's name; a check that is gone is a conversion
+    that runs on through the route that asked to be alone. (c) The one flag the reader loads with
+    no mutex is written only inside a lock section. (d) A hush read comes with its deadline, since
+    held with no lapse is held for ever."""
+    bad = []
+    for fnm in HUSH_FN:
+        at, body = cfunc(text, fnm)
+        if body is None:
+            bad.append("no %s() in this file" % fnm)
+            continue
+        if not any(re.search(r"\b(ix|gal_ix)_\w+\s*\(", code) for _, code in code_lines(body)):
+            bad.append("%s(): takes no mutex at all, so nothing about it is atomic" % fnm)
+            continue
+        held = False
+        for no, code in code_lines(body):
+            tk = re.search(r"\bix_lock\s*\(|\bgal_ix_lock\s*\(", code)
+            rl = re.search(r"\bix_unlock\s*\(", code)
+            if tk and rl:                       # taken and given back in one if-condition
+                continue
+            if rl and code.lstrip().startswith("if") \
+                    and not re.search(r"if\s*\(\s*!\s*(?:gal_)?ix_lock", code):
+                continue                        # guarded unlock: the path past it still holds
+            if tk:
+                held = True
+            elif rl:
+                held = False
+            elif held and (re.search(r"\bvTaskDelay\s*\(", code) or "card_hold" in code
+                           or re.search(r"\borb_sd_(lock|unlock)\s*\(", code)):
+                bad.append("%s(): line %d waits with the mutex still held — starve the worker, "
+                           "deadlock the hush" % (fnm, at + no - 1))
+        if held:
+            bad.append("%s(): returns with the mutex still held" % fnm)
+
+    for fnm, calls in (("gal_pass_run", ("gal_hush_all_live(", "gal_conv_begin(")),
+                       ("gal_pass_one", ("gal_conv_begin(",))):
+        _, body = cfunc(text, fnm)
+        if body is None:
+            bad.append("no %s() in this file" % fnm)
+            continue
+        for call in calls:
+            why = ("whether the whole card is hushed" if "hush_all" in call
+                   else "whether this row is the name held")
+            if call not in body:
+                bad.append("%s() never asks %s: a conversion that runs straight through the "
+                           "hush (%s)" % (fnm, call, why))
+
+    held = False
+    for i, code in code_lines(text):
+        if re.search(r"\b(?:gal_)?ix_lock\s*\(", code) and ";" in code:
+            held = True                                  # timed or bare, it was taken
+        if re.search(r"\bix_unlock\s*\(", code) and ";" in code:
+            held = False
+        if re.search(r"\bgal_conv_abort\s*=[^=]", code) and not held:
+            bad.append("line %d: gal_conv_abort written outside a lock section, and the reader "
+                       "loads it with nothing to stand behind" % i)
+        if re.search(r"\bgal_hush_on\b", code) and not re.search(r"\bgal_hush_on\s*=", code) \
+                and "gal_hush_until_us" not in code and "static" not in code:
+            bad.append("line %d: a hush read with no lapse beside it: held with no deadline is "
+                       "held for ever" % i)
+    return bad
+
+
+def lint_hush_ram(text):
+    """Ruling 13 at the one place it is easiest to break by accident: the two held names are
+    PSRAM. A plain char[56] at file scope is nothing the 256-byte array lint would see, and two
+    of them in internal RAM is two more blocks the dial's DMA cannot have. The rest of the state
+    stays what §4 says it is: scalars."""
+    bad = []
+    lines = text.split("\n")
+    for nm in ("gal_hush_name", "gal_conv_name"):
+        first = next((g for g in lines if re.search(r"\b%s\s*\[" % nm, g)), None)
+        if first is None or "EXT_RAM_BSS_ATTR" not in first:
+            bad.append("%s is not declared EXT_RAM_BSS_ATTR" % nm)
+    for nm in ("gal_hush_on", "gal_hush_all", "gal_hush_until_us", "gal_in_pass",
+               "gal_crops_busy", "gal_conv_abort"):
+        if next((g for g in lines if re.search(r"\bstatic\b[^\n;]*\b%s\s*\[" % nm, g)),
+                None) is not None:
+            bad.append("%s is an array, and §4's whole claim is that it is a scalar" % nm)
+    return bad
+
+
+def lint_lock_order(text):
+    """Design §4's one rule about the two locks: crops first, card pieces inside. A take of the
+    crops lock between a card hold and its release is the other order, and it is a deadlock
+    waiting for two tasks that each already hold half of it."""
+    bad = []
+    held, held_at = False, 0
+    for i, raw in enumerate(text.split("\n"), 1):
+        s = raw.strip()
+        if s.startswith("*") or s.startswith("/*") or CARD_WRAP.search(raw) \
+                or re.search(r"\bstatic\b", s):
+            continue                                  # prose, and the hold's own definitions
+        code = re.sub(r"/\*.*?\*/", "", s)
+        if re.search(r"\bgal_crops_(take|give)\s*\(", code) and held:
+            bad.append("line %d: the crops lock reached for from inside a card hold (opened at "
+                       "%d)" % (i, held_at))
+        if LOCK_CALL.search(code):
+            held, held_at = True, i
+        if UNLOCK_CALL.search(code):
+            held = False
+    return bad
+
+
+def lint_crop_writer(text):
+    """Design §4's writer, read off the text: the crops lock on both sides of it, the document
+    through the reader that knows its pieces, one GAL_WRITE_PIECE per hold with the write noted
+    before each, the temp in the routes' own directory, the unlink and the rename in one final
+    hold, and the allocations given back. 32 KB is ruling 15's number; the hold that lands a
+    file is the one that removed the file it replaces, because FAT's rename does not replace."""
+    bad = []
+    fn = re.search(r"esp_err_t orb_photo_crop_save\(const char \*name[^\n]*\n\{[\s\S]*?\n\}", text)
+    if fn is None:
+        return ["orb_photo_crop_save is where this lint looks"]
+    body = fn.group(0)
+    m = re.search(r"#define\s+GAL_WRITE_PIECE\s+(\d+)", text)
+    if m is None:
+        bad.append("the writer names no piece bound")
+    else:
+        n = int(m.group(1))
+        if n > 32768 or n & (n - 1):
+            bad.append("a write piece of %d bytes is past ruling 15's one 32 KB piece" % n)
+        if "GAL_WRITE_PIECE" not in body:
+            bad.append("the writer's ask does not name its bound")
+    if "gal_crops_take(" not in body:
+        bad.append("crops.json is written with no crops lock: the worker reads it mid-pass")
+    if body.count("gal_crops_give()") < 1:
+        bad.append("the crops lock is never given back: every caller after this one times out")
+    if "gal_crops_read(" not in body:
+        bad.append("the document is not read by the reader that knows its pieces")
+    for want, why in (("gal_crops_put(", "one row is changed in the table"),
+                      ("gal_crops_emit(", "the table comes back out as the canonical document"),
+                      ("orb_photo_up_dir()", "the temp rides in the routes' own directory"),
+                      ("gal_crops_lookup(", "clearing a name with no row asks before it writes")):
+        if want not in body:
+            bad.append("the writer does not " + why)
+    bl = body.split("\n")
+    wpos = [j for j, l in enumerate(bl) if re.search(r"\bwrite\s*\(", l)]
+    npos = [j for j, l in enumerate(bl) if "orb_sd_note_write()" in l]
+    if not npos or (wpos and min(npos) > min(wpos)):
+        bad.append("the note comes after the write, and the pass's gate opened for nothing")
+    if "orb_sd_lock();" not in body or re.search(r"unlink\(target\)[,;]\s*.*?rename\(tmp, target\)",
+                                                 body) is None:
+        bad.append("the close, the unlink and the rename are not one hold")
+    if body.count("heap_caps_free(") < 2:
+        bad.append("the writer keeps an allocation: the table and the document both go back")
+    return bad
+
+
+def lint_slot_order(text):
+    """Design §4's slot rule, in the two text orders it comes down to: the worker gives a ONE
+    job's slot back BEFORE it calls gal_pass(), so a re-crop asked for while a conversion is
+    running is a new job rather than a collapse into the one in flight; and the pass wrapper
+    marks itself running before its body and clears the mark only after, so a quiesce can never
+    read an idle worker out of a pass that is running."""
+    bad = []
+    w = re.search(r"static void gal_worker\(void \*arg\)\n\{[\s\S]*?\n\}", text)
+    if w is None:
+        return bad + ["gal_worker is where the first half of this lint looks"]
+    body = w.group(0)
+    free = re.search(r"gal_pending_state\[[^\]]*\]\s*=\s*0\s*;", body)
+    call = body.find("gal_pass(")
+    if call < 0:
+        bad.append("the worker never runs a pass")
+    elif free is None:
+        bad.append("the worker never frees a pending slot: every ask is a duplicate for ever")
+    elif free.start() > call:
+        bad.append("the slot is freed after gal_pass(): a re-crop during a conversion is lost")
+    p = re.search(r"static bool gal_pass\(const char \*only\)\n\{[\s\S]*?\n\}", text)
+    if p is None:
+        return bad + ["the pass wrapper is where the second half looks"]
+    pbody = p.group(0)
+    on = re.search(r"gal_in_pass\s*=\s*true\s*;", pbody)
+    off = re.search(r"gal_in_pass\s*=\s*false\s*;", pbody)
+    run = pbody.find("gal_pass_run(")
+    if not on or not off or run < 0:
+        bad.append("the pass does not mark itself running around its own body")
+    elif not (on.start() < run < off.start()):
+        bad.append("gal_in_pass is cleared before the pass body: a quiesce reads an idle worker")
+    return bad
+
+
 def ck_worker_lints():
     """The worker's shape, pinned the way this repo pins shape: regex over the shipped text.
     What the runtime shows — a task, a queue, a pass that takes a minute over two hundred photos
@@ -1963,6 +2764,26 @@ def ck_worker_lints():
     hdr = open(P("main", "gallery", "orb_photo.h")).read()
     for b in lint_walk_holds(src):
         check(False, "walk lint: " + b)
+    for b in lint_pieces(src):
+        check(False, "piece lint: " + b)
+    for b in lint_worker_crops(src):
+        check(False, "crops lint: " + b)
+    for b in lint_worker_ram(src):
+        check(False, "ram lint: " + b)
+    for b in lint_hush_locks(src):
+        check(False, "hush lint: " + b)
+    for b in lint_hush_ram(src):
+        check(False, "hush ram lint: " + b)
+    for b in lint_lock_order(src):
+        check(False, "lock order lint: " + b)
+    for b in lint_crop_writer(src):
+        check(False, "crop writer lint: " + b)
+    for b in lint_slot_order(src):
+        check(False, "slot order lint: " + b)
+    check(re.search(r"#define\s+GAL_READ_PIECE\s+32768\b", src) is not None,
+          "worker: the reader's piece is ruling 15's 32 KB, by name")
+    check(re.search(r"gal_crops_lookup\(gal_crops, gal_crops_n", src) is not None,
+          "worker: a row's crop is a binary search, not a scan (design §3)")
     check(re.search(r"\breaddir\s*\(", src) is not None and src.count("card_hold()") >= 6,
           "worker: the walk is written in bounded card holds")
     check(re.search(r"#define\s+ORB_GAL_WALK_BATCH\s+64", hdr) is not None,
@@ -2003,8 +2824,24 @@ def ck_worker_lints():
                 r"uint32_t\s+orb_photo_gen\s*\(\s*void\s*\)",
                 r"int\s+orb_photo_rows\s*\(\s*orb_photo_row_t\s+\*out,\s*int\s+cap\s*\)",
                 r"bool\s+orb_photo_row_by_name\s*\(\s*const char\s+\*name\s*,",
-                r"bool\s+orb_photo_cache_path\s*\(\s*const char\s+key\["):
-        check(re.search(sig, hdr) is not None, "api: design §6 declares %s" % sig[:40])
+                r"bool\s+orb_photo_cache_path\s*\(\s*const char\s+key\[",
+                r"const char\s*\*\s*orb_photo_photos_dir\s*\(\s*void\s*\)",
+                r"const char\s*\*\s*orb_photo_up_dir\s*\(\s*void\s*\)",
+                r"esp_err_t\s+orb_photo_crop_save\s*\(\s*const char\s*\*name,\s*const gal_crop_t"
+                r"\s*\*crop,\s*uint32_t\s+wait_ms\s*\)",
+                r"int\s+orb_photo_crops_load\s*\(\s*gal_crop_ent_t\s+\*\*out,\s*uint32_t"
+                r"\s+wait_ms\s*\)",
+                r"esp_err_t\s+orb_photo_quiesce\s*\(\s*const char\s*\*name,\s*uint32_t"
+                r"\s+wait_ms\s*\)",
+                r"void\s+orb_photo_resume\s*\(\s*void\s*\)"):
+        check(re.search(sig, hdr) is not None, "api: design §4 declares %s" % sig[:40])
+    check(re.search(r"#define\s+ORB_GAL_HUSH_MS\s+15000\b", hdr) is not None,
+          "api: the hold's lapse is the design's 15 s, by name")
+    check(re.search(r"#define\s+GAL_UP\s+ORB_SD_BASE\s+\"/apps/gallery/up\"", src) is not None,
+          "worker: up/ is the design's ORB_SD_BASE \"/apps/gallery/up\" (§4)")
+    check(re.search(r"void orb_photo_ensure_dirs\(void\)[\s\S]{0,400}?mkdir\(GAL_UP, 0777\);",
+                    src) is not None,
+          "worker: ensure_dirs makes the routes' temp directory too (a route may run first)")
 
 
 def ck_worker_boot():
@@ -2347,6 +3184,7 @@ extern int orb_fx_mem_limit;
 extern long orb_fx_mem_now;
 extern int orb_fx_fail_prepare, orb_fx_fail_code, orb_fx_fail_block, orb_fx_seen_block;
 extern int orb_fx_overflow_left, orb_fx_tile_lends, orb_fx_tile_returns, orb_fx_tile_on;
+extern int orb_fx_hush, orb_fx_hush_at;
 extern bool s_jpeg_internal;
 extern int orb_fx_sx0, orb_fx_sy0, orb_fx_side, orb_fx_nrow;
 
@@ -2452,6 +3290,7 @@ int main(void)
             orb_fx_fail_prepare = orb_fx_fail_code = orb_fx_fail_block = orb_fx_seen_block = 0;
             orb_fx_overflow_left = 0; orb_fx_tile_lends = orb_fx_tile_returns = 0;
             orb_fx_tile_on = 1; orb_fx_clock_us = 0; fx_enc_fill = 0x5A; s_jpeg_internal = false;
+            orb_fx_hush = orb_fx_hush_at = 0;      /* the hush is the suite's to set, never keep */
             char dir[600];
             snprintf(dir, sizeof dir, "%s/sd/apps/gallery/cache", fxroot);
             mkdirs(dir);
@@ -2515,14 +3354,14 @@ int main(void)
             }
             printf("conv err=%d rc=%d key=%s exif=%d deco=%d scale=%d rect=%d,%d,%d,%d "
                    "disc=%u th=%u jpg=%u ov=%d pvopen=%d pvw=%d pvh=%d why=%s msg=%s "
-                   "yields=%d pieces=%d locks=%d unlocks=%d lockin=%d viol=%d decb=%d "
+                   "yields=%d pieces=%d locks=%d unlocks=%d lockin=%d locked=%d viol=%d decb=%d "
                    "encb=%d bs=%d enqw=%d enqh=%d enqq=%d lends=%d rets=%d mem=%d sx0=%d sy0=%d bside=%d nrow=%d sinkn=%zu snd=%d snk=%d\n",
                    e, res.rc, res.key, res.orient, res.dec_orient, res.scale,
                    res.crop_x, res.crop_y, res.crop_w, res.crop_h,
                    res.disc_bytes, res.th_bytes, res.jpg_bytes, res.jpg_overflow,
                    res.prev.open, res.prev.w, res.prev.h, why, msg,
                    orb_fx_yields, res.pieces, orb_fx_locks, orb_fx_unlocks,
-                   orb_fx_locked_in_decode, orb_fx_yield_viol, orb_fx_seen_block,
+                   orb_fx_locked_in_decode, orb_fx_locked, orb_fx_yield_viol, orb_fx_seen_block,
                    res.enc_blocks, orb_fx_enc_bs_seen, fx_last_w, fx_last_h, fx_last_q,
                    orb_fx_tile_lends, orb_fx_tile_returns, (int)orb_fx_mem_now,
                    orb_fx_sx0, orb_fx_sy0, orb_fx_side, orb_fx_nrow, sinkn,
@@ -2579,6 +3418,11 @@ int main(void)
             sscanf(p, "%d", &orb_fx_mem_limit); printf("ok\n");
         } else if (!strcmp(cmd, "fill")) {
             unsigned v; sscanf(p, "%u", &v); fx_enc_fill = v; printf("ok\n");
+        } else if (!strcmp(cmd, "hush")) {                        /* now [after N card holds] */
+            int hv = 0, ha = 0;
+            sscanf(p, "%d %d", &hv, &ha);
+            orb_fx_hush = hv; orb_fx_hush_at = ha;
+            printf("hush %d after %d\n", orb_fx_hush, orb_fx_hush_at);
         } else if (!strcmp(cmd, "tile")) {
             sscanf(p, "%d", &orb_fx_tile_on); printf("ok\n");
     /* ---- the worker's seams, one line each: see ck_worker_policy ---- */
@@ -3036,6 +3880,55 @@ def ck_engine(d, ed, tmp):
     f = ed.kv(ed.ask("conv " + path + " q=200"))
     check(f["enqq"] == "95", "quality is a parameter, clamped to the encoder's own range")
 
+    # -- the hush (gal3 design §4): a route holds this photo, so the conversion gives up at its
+    # next piece as a card read error. Nothing lands, nothing leaks, no lock is held. --
+    def cache_ls():
+        root = os.path.join(tmp, "fx", "sd", "apps", "gallery", "cache")
+        return sorted(os.listdir(root)) if os.path.isdir(root) else []
+
+    ed.ask("reset")
+    path, size = new_src()
+    was = cache_ls()                      # the cache as earlier runs left it
+    ed.ask("hush 1 0")
+    f = ed.kv(ed.ask("conv " + path))
+    check(f["err"] == "5",
+          "a held photo's conversion comes back as the card being busy, not the file's fault: %s"
+          % f["err"])
+    check(f["disc"] == "0" and f["th"] == "0" and f["jpg"] == "0",
+          "a hushed conversion writes nothing: disc %s th %s jpg %s"
+          % (f["disc"], f["th"], f["jpg"]))
+    check(f["mem"] == "0", "and the hush gives every byte of the working set back")
+    check(f["locked"] == "0" and f["locks"] == f["unlocks"],
+          "the reader gives up holding nothing: %s locks, %s unlocks, locked %s"
+          % (f["locks"], f["unlocks"], f["locked"]))
+    check(cache_ls() == was and not [x for x in cache_ls() if x.endswith(".tmp")],
+          "and the hushed run opened none of the three files it would have written, and left "
+          "no .tmp behind: %s against %s" % (cache_ls(), was))
+
+    # -- and it stops within one piece of the word, not when the decode finishes on its own --
+    ed.ask("reset")
+    path, size = new_src("hushmid.jpg")
+    f0 = ed.kv(ed.ask("conv " + path + " chunk=4 w0"))
+    n0 = int(f0["pieces"])
+    check(f0["err"] == "0" and n0 >= 8,
+          "the same take unhushed runs to the end in %d pieces: the mid-run hush has room to bite"
+          % n0)
+    for kp in (4, 8):
+        ed.ask("reset")
+        new_src("hushmid.jpg")
+        ed.ask("hush 0 %d" % kp)
+        f = ed.kv(ed.ask("conv " + path + " chunk=4 w0"))
+        check(f["err"] == "5",
+              "a hush raised at piece %d stops the decode: err %s" % (kp, f["err"]))
+        check(kp - 2 <= int(f["pieces"]) <= kp and int(f["pieces"]) < n0,
+              "the stop comes within one piece of the word, not at the end of the file: %d of %d"
+              % (int(f["pieces"]), n0))
+        check(f["disc"] == "0" and f["th"] == "0" and f["locked"] == "0"
+              and f["locks"] == f["unlocks"] and f["mem"] == "0",
+              "and the mid-run stop is as clean as the first piece's: locks %s unlocks %s mem %s"
+              % (f["locks"], f["unlocks"], f["mem"]))
+    ed.ask("reset")
+
 
 # ---------------------------------------------------------------------------------------
 # gal2 §4's fmt seam: the size boundary and the READY walk, pure, on the fmt driver.
@@ -3433,6 +4326,79 @@ LINT_MUTATIONS = [
      '        if (card_hold()) {\n            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;\n'
      '            card_release();\n            fx_yield();\n        }',
      '        if (card_hold()) {\n            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;\n        }'),
+    # ---- the reader's pieces and the crops table (design §3, rulings 13 and 15) -----------
+    ("the reader takes a 64 KB piece", lint_pieces, PHOTO_C,
+     "#define GAL_READ_PIECE  32768", "#define GAL_READ_PIECE  65536"),
+    ("the reader never yields between its pieces", lint_pieces, PHOTO_C,
+     "        taskYIELD();                                       /* the door and the UI get their turn */",
+     "        (void)0;                                           /* the reader keeps going */"),
+    ("one card hold covers the reader's whole piece loop", lint_pieces, PHOTO_C,
+     "        if (!card_hold()) break;\n        r = fread(buf + got, 1, ask, f);\n        card_release();",
+     "        r = fread(buf + got, 1, ask, f);"),
+    ("the reader stats the file by name", lint_pieces, PHOTO_C,
+     "        if (f != NULL && fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) &&",
+     "        if (f != NULL && stat(path, &st) == 0 && S_ISREG(st.st_mode) &&"),
+    ("the crops table is sized by a guess, not by the document", lint_worker_crops, PHOTO_C,
+     "    const int want = gal_crops_count((const char *)raw, n);",
+     "    const int want = ORB_GAL_MAX_FILES;"),
+    ("the crops table is freed in one place instead of three", lint_worker_crops, PHOTO_C,
+     "    gal_crops_free();                           /* the editor's file: reread it */",
+     "    /* the editor's file: nothing here frees it */"),
+    ("a row is looked up by reading crops.json again", lint_worker_crops, PHOTO_C,
+     "    const gal_crop_ent_t *ent = gal_crops_lookup(gal_crops, gal_crops_n, name);",
+     "    gal_crop_ent_t one;\n    const gal_crop_ent_t *ent =\n        gal_crop_json_find(0, 0, name, &one.crop) ? &one : NULL;"),
+    ("the crops table is a static array in internal RAM", lint_worker_ram, PHOTO_C,
+     "static gal_crop_ent_t   *gal_crops;",
+     "static gal_crop_ent_t    gal_crops_tbl[512];"),
+    ("a refused crops.json is complained about every pass, not once a mount",
+     lint_worker_crops, PHOTO_C,
+     "        if (gal_crops_logged_gen != gal_served_gen) {",
+     "        if (gal_crops_n < 0) {                             /* the table says how often */"),
+    # ---- the worker's seams for the routes (gal3 design §4) -------------------------------
+    ("the pass loads crops.json with no crops lock on it", lint_worker_crops, PHOTO_C,
+     "    if (!gal_crops_take(GAL_CROPS_FOREVER)) return;      /* the loop has no bound: it cannot */",
+     "    /* the save is rare enough: read it anyway */"),
+    ("a hush held with no deadline: the worker never runs again", lint_hush_locks, PHOTO_C,
+     "    if (gal_hush_on && gal_hush_all && now < gal_hush_until_us) {",
+     "    if (gal_hush_on && gal_hush_all) {"),
+    ("the conversion mark is taken with no lock around it at all", lint_hush_locks, PHOTO_C,
+     "static bool gal_conv_begin(const char *name)\n{\n    ix_lock();",
+     "static bool gal_conv_begin(const char *name)\n{\n    /* one writer at a time: trust the task */"),
+    ("the pass marks itself idle before its own body has run", lint_slot_order, PHOTO_C,
+     "    const bool ran = gal_pass_run(only);\n    ix_lock();\n    gal_in_pass = false;",
+     "    ix_lock();\n    gal_in_pass = false;\n    ix_unlock();\n"
+     "    const bool ran = gal_pass_run(only);\n    ix_lock();"),
+    ("the request's slot is freed after the pass it asked for", lint_slot_order, PHOTO_C,
+     "            gal_pending_state[job.slot] = 0;\n        }\n"
+     "        if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */\n"
+     "        if (!gal_pass(name[0] != 0 ? name : NULL)) {",
+     "        }\n"
+     "        if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */\n"
+     "        if (!gal_pass(name[0] != 0 ? name : NULL)) {\n"
+     "            gal_pending_state[job.slot] = 0;"),
+    ("crops.json is saved with no crops lock", lint_crop_writer, PHOTO_C,
+     "    if (!gal_crops_take(wait_ms)) return ESP_ERR_TIMEOUT;",
+     "    if (0) return ESP_ERR_TIMEOUT;                      /* the lock is for tourists */"),
+    ("the crops writer's piece is doubled past ruling 15", lint_crop_writer, PHOTO_C,
+     "#define GAL_WRITE_PIECE 32768", "#define GAL_WRITE_PIECE 65536"),
+    ("the crops writer never tells the card it is writing", lint_crop_writer, PHOTO_C,
+     "                orb_sd_note_write();                     /* the pass's gate stands aside */",
+     "                /* the gate will notice the file, one way or the other */"),
+    ("the crops lock taken while the card is already held", lint_lock_order, PHOTO_C,
+     "    gal_crops_tried = true;\n    if (!gal_crops_take(GAL_CROPS_FOREVER)) return;",
+     "    card_hold();\n    gal_crops_tried = true;\n"
+     "    if (!gal_crops_take(GAL_CROPS_FOREVER)) return;"),
+    ("the held name sits in internal RAM, not PSRAM", lint_hush_ram, PHOTO_C,
+     "EXT_RAM_BSS_ATTR static char gal_hush_name[ORB_GAL_NAME_MAX];   /* the one held name (PSRAM, ruling 13) */",
+     "static char gal_hush_name[ORB_GAL_NAME_MAX];"),
+    ("a quiesce that waits for the worker holding the mutex it waits on", lint_hush_locks, PHOTO_C,
+     "        const bool let_go = name == NULL ? !gal_in_pass : strcmp(gal_conv_name, name) != 0;\n"
+     "        ix_unlock();\n        if (let_go) return ESP_OK;",
+     "        const bool let_go = name == NULL ? !gal_in_pass : strcmp(gal_conv_name, name) != 0;\n"
+     "        if (let_go) { ix_unlock(); return ESP_OK; }"),
+    ("crops.json renamed onto a target that was never unlinked", lint_crop_writer, PHOTO_C,
+     "            if (written) done = (unlink(target), rename(tmp, target)) == 0;",
+     "            if (written) done = rename(tmp, target) == 0;"),
 ]
 
 # ---------------------------------------------------------------------------------------
@@ -3481,6 +4447,12 @@ MUTATIONS = [
     ("the end of the file is called a card failure",
      "            if (r < 0) { b->res->err = GAL_R_READ; return done; }",
      "            if (r <= 0) { b->res->err = GAL_R_READ; return done; }", "photo"),
+    ("the reader never looks for the hush, and a delete unlinks under it",
+     "            if (pb_hushed()) { b->res->err = GAL_R_READ; return done; }",
+     "            if (pb_hushed() && 0) { b->res->err = GAL_R_READ; return done; }", "photo"),
+    ("a hush is blamed on the file instead of the card",
+     "            if (pb_hushed()) { b->res->err = GAL_R_READ; return done; }",
+     "            if (pb_hushed()) { b->res->err = GAL_R_TRUNC; return done; }", "photo"),
     ("a READY photo missing its (c) is never finished",
      "    if (have_c || row->status != GAL_READY) return 0;",
      "    return 0;", "photo"),
@@ -3672,6 +4644,61 @@ MUTATIONS = [
     ("another original's header on this key reads as this row's render",
      "    if (!fail && hf.size != esize) fail = GAL_PLANE_STALE;",
      "    if (!fail && 0 && hf.size != esize) fail = GAL_PLANE_STALE;", "photo"),
+    # ---- crops.json, format 2 (design §3): the reader's rules, the sort, the writer's bounds --
+    ("the second row for a name wins over the first (§3's first-wins rule)",
+     "        if (dup) continue;                                  /* §3: the first row for a name wins */",
+     "        if (dup < 0) continue;                              /* every row for a name lands */"),
+    ("rows for different names are treated as duplicates of each other",
+     "            if (!strcmp(ents[i].name, nm)) { dup = 1; break; }",
+     "            if (ents[i].name[0] == nm[0]) { dup = 1; break; }"),
+    ("the crops table is sorted the other way, so the document is not canonical",
+     "    return strcmp(((const gal_crop_ent_t *)a)->name, ((const gal_crop_ent_t *)b)->name);",
+     "    return strcmp(((const gal_crop_ent_t *)b)->name, ((const gal_crop_ent_t *)a)->name);"),
+    ("any version number is taken as format 2",
+     "                if (r != ORB_JSON_NUM || t.num != 2.0) return -1;    /* any other v is no crops */",
+     "                if (r != ORB_JSON_NUM) return -1;                   /* any number is a v */"),
+    ("a member with a key over 31 bytes refuses the whole document",
+     "        if (state == 1) {                                   /* the root's own members, by key */",
+     "        if (state == 1) {                                   /* the root's own members, by key */\n"
+     "            if (t.key_trunc) return -1;                     /* a cut key is not ours to read */"),
+    ("a row whose name the photo rule refuses is kept anyway",
+     "                        gal_photo_name_ok(t.str) && !nm[0])",
+     "                        !nm[0])"),
+    ("a centre past the ends is stored instead of clamped back",
+     "        if (cx < 0.0f) cx = 0.0f; else if (cx > 1.0f) cx = 1.0f;",
+     "        if (cx < -1e30f) cx = 0.0f; else if (cx > 1e30f) cx = 1.0f;"),
+    ("the zoom's top clamp is set a hundred times too high",
+     "        if (zoom > 16.0f) zoom = 16.0f;",
+     "        if (zoom > 1600.0f) zoom = 16.0f;"),
+    ("the count runs past the cap the table is sized to",
+     "        if (ents == NULL) { if (kept < ORB_GAL_MAX_FILES) kept++; continue; }",
+     "        if (ents == NULL) { kept++; continue; }"),
+    ("the writer prints six digits instead of nine, and a crop stops round-tripping",
+     "                           \"{\\\"name\\\":\\\"%s\\\",\\\"size\\\":%\" PRIu32 \",\\\"cx\\\":%.9g,\\\"cy\\\":%.9g,\"\n"
+     "                           \"\\\"zoom\\\":%.9g,\\\"rot\\\":%d}\",",
+     "                           \"{\\\"name\\\":\\\"%s\\\",\\\"size\\\":%\" PRIu32 \",\\\"cx\\\":%.6g,\\\"cy\\\":%.6g,\"\n"
+     "                           \"\\\"zoom\\\":%.6g,\\\"rot\\\":%d}\","),
+    ("a row is allowed past its own line by the width of the joiner",
+     "        if (k == 0 || k + 2 > sizeof line) return 0;     /* a row over its own line: refused */",
+     "        if (k == 0 || k > sizeof line) return 0;         /* the buffer's own edge only */"),
+    ("the writer promises bytes past the buffer it was given",
+     "    if (need > cap) return 0;                            /* §3: 0, and nothing promised in out */",
+     "    if (need > cap + 1) return 0;                        /* a byte over is close enough */"),
+    ("a table one row past its cap is allowed to grow",
+     "    if (n >= cap) return -1;                            /* no room for one more name */",
+     "    if (n > cap) return -1;                             /* room for one past the cap */"),
+    ("the found row is taken to be the one above the match",
+     "        if (c == 0) { *found = 1; return mid; }",
+     "        if (c == 0) { *found = 1; return mid + 1; }"),
+    ("the finder answers a crop whose size is not the file's",
+     "    if (want && one.crop.size != want) return false;    /* a different file: back to auto */",
+     "    if (0 && one.crop.size != want) return false;       /* any size is the same file */"),
+    ("a fifth quarter-turn is a rotation the strict domain accepts",
+     "    return c->rot >= 0 && c->rot <= 3;",
+     "    return c->rot >= 0 && c->rot <= 4;"),
+    ("the strict domain refuses a centre at exactly zero",
+     "    if (!(c->cx >= 0.0f && c->cx <= 1.0f)) return false;",
+     "    if (!(c->cx > 0.0f && c->cx <= 1.0f)) return false;"),
 ]
 
 

@@ -199,9 +199,42 @@ size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap);
 /* Untrusted input: every bound refused, and the caller's struct untouched on a refusal. */
 bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t cap);
 
-/* ---- crops.json (plan §2.5) ----------------------------------------------------------- */
+/* ---- crops.json (plan §2.5, format 2: gal3 design §3) ----------------------------------- */
 
-/* The row for `name`, every value bounded; false (out untouched) when no saved crop counts. */
+/* Format 2 keys each row by a `name` member instead of by the JSON key, because orb_json cuts a
+ * key at 31 bytes and a photo name runs to 55: a Pixel's
+ * PXL_20261117_142233123.PORTRAIT.jpg is 35 and was never found under format 1. The name is a
+ * string value, where ORB_JSON_STR_MAX's 95 holds it. */
+#define ORB_GAL_CROPS_VERSION 2
+#define ORB_GAL_CROP_ROW_MAX  168
+#define ORB_GAL_CROPS_MAX     (64u + (uint32_t)ORB_GAL_MAX_FILES * ORB_GAL_CROP_ROW_MAX)
+
+typedef struct {
+    char       name[ORB_GAL_NAME_MAX];
+    gal_crop_t crop;                  /* clamped as read; crop.size is the row's size */
+} gal_crop_ent_t;
+
+/* rows a parse would keep, or -1 for a document the reader refuses whole. A name that appears
+ * twice is counted twice here: an over-count costs a few bytes of PSRAM, an under-count would
+ * lose a row, and dedup needs a set this function has no room for. */
+int    gal_crops_count(const char *buf, size_t len);
+/* parse into ents (at most cap), first row per name wins, sorted by strcmp(name);
+ * answers the count kept, or -1 for a refused document (ents untouched past what it wrote) */
+int    gal_crops_parse(const char *buf, size_t len, gal_crop_ent_t *ents, int cap);
+/* binary search in a sorted table; NULL when name has no row */
+const gal_crop_ent_t *gal_crops_lookup(const gal_crop_ent_t *ents, int n, const char *name);
+/* the strict domain above */
+bool   gal_crop_ok(const gal_crop_t *c);
+/* replace or insert (crop != NULL) or remove (crop == NULL) name's row, keeping the table
+ * sorted; answers the new count, or -1 (table unchanged) for a name gal_photo_name_ok refuses,
+ * a crop gal_crop_ok refuses, or an insert into a full table (n == cap) */
+int    gal_crops_put(gal_crop_ent_t *ents, int n, int cap, const char *name, const gal_crop_t *crop);
+/* the canonical document; answers its length, or 0 when cap is too small (nothing promised in out) */
+size_t gal_crops_emit(const gal_crop_ent_t *ents, int n, char *out, size_t cap);
+
+/* The row for `name`, every value bounded; false (out untouched) when no saved crop counts.
+ * The same answer as gal_crops_parse + gal_crops_lookup + the size identity, in one scan that
+ * allocates nothing: the routes and the suite use it, the worker reads the table instead. */
 bool gal_crop_json_find(const char *buf, size_t len, const char *name, gal_crop_t *out);
 
 /* ---- the merge (design §4's five transitions) ----------------------------------------- */

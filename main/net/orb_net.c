@@ -66,6 +66,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_app_blob.h"   /* /status: an app's kept bodies (§6.21) */
 #include "orb_photo.h"   /* /api/v1/debug/card_bench op=jpeg: the gallery engine's door */
 #include "orb_photos.h"  /* /status: the plane pair an app's photo viewer holds (§6.21) */
+#include "orb_photo_http.h"   /* the gallery's four GET routes (gal3 design §6) */
 #include "orb_png8.h"    /* /api/v1/debug/png_bench, radar-plan R3 */
 #include "orb_rotation.h"   /* §59: /api/v1/carousel */
 #include "orb_units.h"   /* /api/v1/home: the OS home location (flight-tracker-design §6.4) */
@@ -8744,8 +8745,10 @@ static esp_err_t net_start_httpd(void)
      * ceiling moves to 76 (a slot is one pointer in httpd's table). gal5's four page
      * routes (apps/ star, api/v1/apps/ star, as GET, GET, POST and OPTIONS) bring the
      * textual count to 77 — the 73 registered today, one over the figure design §1
-     * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. */
-    cfg.max_uri_handlers  = 84;
+     * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. The
+     * gallery's eight raw routes (gal3, as built) add 8: 92 until they move onto the page
+     * registry. */
+    cfg.max_uri_handlers  = 92;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
      * template here carries no trailing star or question mark, and
@@ -8998,6 +9001,8 @@ static esp_err_t net_start_httpd(void)
         if (re != ESP_OK)
             ESP_LOGE(TAG, "uri %s: %s (raise max_uri_handlers)", uris[i].uri, esp_err_to_name(re));
     }
+    /* The gallery registers its own table (gal3 design §6): checked inside, logged by uri. */
+    orb_photo_http_register(s_server);
     orb_page_seal();
 
     return ESP_OK;

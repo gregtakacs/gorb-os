@@ -51,6 +51,12 @@ typedef struct {
     int send;                     /* 1 = plane, 2 = (c), 0 = nothing echoed */
 } orb_photo_src_t;
 
+/* Design §4's two directories by name, so a caller never spells ORB_SD_BASE: the originals
+ * the worker walks, and the routes' temp room the worker never lists (its prune of stray
+ * *.tmp files is a promise about cache/, and a route's upload temp must not be in it). */
+const char *orb_photo_photos_dir(void);
+const char *orb_photo_up_dir(void);
+
 /* Where the (c) preview stands once the run is done — the nested prev object's open. */
 typedef struct {
     int open;                     /* 1 = the cache holds a (c) the card may show */
@@ -121,7 +127,8 @@ int orb_photo_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
 int orb_photo_bench(const orb_photo_bench_opts_t *o, char *out, size_t outsz);
 
 /* The cache directory (design §4's ORB_GAL_CACHE) and the mount-time mkdirs, so the door
- * and the task create exactly what the formats say. */
+ * and the task create exactly what the formats say. The routes' temps (up/) are made here
+ * too: one call makes every directory the gallery owns. */
 const char *orb_photo_cache_dir(void);
 void orb_photo_ensure_dirs(void);
 
@@ -226,6 +233,36 @@ int orb_photo_ready_count(void);
 /* The i-th READY row in index (walk) order — the same numbering orb_photo_ready_count()
  * counts. False outside it, out untouched. */
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
+
+/* ---- the worker's seams for the routes (gal3 design §4): crops.json, and holding the
+ * worker off a photo. These four are what G3's handlers call; there is no HTTP here. */
+
+/* crops.json: save (crop != NULL, gal_crop_ok) or clear (NULL: back to auto) one photo's row.
+ * Under the crops lock (taken within wait_ms, else ESP_ERR_TIMEOUT): read cache/crops.json in
+ * pieces (absent = empty; refused = empty, logged once), gal_crops_put, gal_crops_emit into PSRAM,
+ * write up/crops.json.tmp in ≤ 32 KB pieces, then unlink + rename into cache/ in one hold.
+ * ESP_ERR_INVALID_ARG bad name or crop; ESP_ERR_INVALID_SIZE the table is full (a new name past
+ * 2048 rows); ESP_ERR_INVALID_STATE no card or the USB window; ESP_ERR_NO_MEM no PSRAM; ESP_FAIL
+ * the card refused. Clearing a name with no row is ESP_OK and writes nothing. Queues nothing: the
+ * caller calls orb_photo_request(). */
+esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t wait_ms);
+
+/* the crops table for a reader (the list route): the same load the worker does, under the crops
+ * lock (wait_ms). Answers the row count with *out a PSRAM array the caller heap_caps_free()s
+ * (NULL when 0), or -1 (no card, USB window, no PSRAM, lock not had) with *out NULL. */
+int orb_photo_crops_load(gal_crop_ent_t **out, uint32_t wait_ms);
+
+/* Hold the worker off one photo (name) or every photo (NULL), and wait up to wait_ms until it has
+ * let go: for a name, until no conversion of that name is running; for NULL, until no pass is
+ * running at all. While held the worker starts no pass (NULL) or skips that name (name), and a
+ * conversion of a held name stops at its next 32 KB piece as a card read error (READ: retried,
+ * never counted as the file's fault). ESP_OK when let go; ESP_ERR_TIMEOUT (the hold stays) when
+ * not; ESP_ERR_INVALID_ARG for a name gal_photo_name_ok refuses. The hold lapses by itself
+ * ORB_GAL_HUSH_MS (15000) after the last quiesce, so a caller that never resumes cannot stop the
+ * worker for good. A second quiesce replaces the first. */
+#define ORB_GAL_HUSH_MS 15000
+esp_err_t orb_photo_quiesce(const char *name, uint32_t wait_ms);
+void      orb_photo_resume(void);
 
 #ifdef __cplusplus
 }

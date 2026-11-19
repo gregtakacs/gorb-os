@@ -125,6 +125,11 @@ idf_component_register(
         # card's formats and the merge. No IDF include in it, so tools/host_photo_test.py compiles
         # it as it stands; nothing calls it until gal1-3 and gal1-4.
         "gallery/orb_photo_fmt.c"
+        # gal3-design §5: the route parsing — the query, the name and part rules, the body gate,
+        # the crop body, the list's row. No IDF include either, so tools/host_photo_http_test.py
+        # compiles it as it stands; nothing calls it until gal3-4 and gal3-5's handlers.
+        "gallery/orb_photo_req.c"
+        "gallery/orb_photo_http.c"   # gal3-design §6: the four GET routes, registered by orb_net.c
         "gallery/orb_photo.c"
         # gal5-design §3.1: the page server's pure half — the URI and gate rules, and the bounded
         # zip reader over the editor region. Neither has an IDF include, so

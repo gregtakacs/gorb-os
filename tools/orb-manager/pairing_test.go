@@ -662,7 +662,9 @@ func TestSignSpoolsBigBody(t *testing.T) {
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.ContentLength = int64(len(body))
 	done := make(chan struct{})
+	stopped := make(chan struct{})
 	go func() { // the recorder cannot run before the send starts, so poll during it
+		defer close(stopped)
 		for {
 			select {
 			case <-done:
@@ -674,7 +676,11 @@ func TestSignSpoolsBigBody(t *testing.T) {
 		}
 	}()
 	resp, err := s.orb.HTTP().Do(req)
+	// close(done) only asks the poller to stop; the join waits for it, because the read of
+	// spooled below and the glob that checks the spool file is gone both have to happen after
+	// the last thing it could have written.
 	close(done)
+	<-stopped
 	if err != nil {
 		t.Fatal(err)
 	}

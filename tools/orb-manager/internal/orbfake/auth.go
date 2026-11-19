@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbauth"
@@ -41,9 +42,10 @@ type k2 struct {
 	on    string    // the app on the display, "" for one of the orb's own pages
 	armed bool      // a press has given the knob to whatever is on the display
 
-	own   *Orb   // the device this state is, for the one timer the mode runs
-	press bool   // -autopress: presses a pairing code a second after it lands, a reset card two s later
-	sum   string // the list as last written, so a save that changed nothing writes nothing
+	own    *Orb       // the device this state is, for the one timer the mode runs
+	press  bool       // -autopress: presses a pairing code a second after it lands, a reset card two s later
+	sum    string     // the list as last written, so a save that changed nothing writes nothing
+	saveMu sync.Mutex // one save at a time: k.sum and the .tmp file are shared
 }
 
 // gateBodyMax is the ceiling on what the gate holds in memory long enough to hash: above every body
@@ -640,10 +642,18 @@ func (k *k2) load() {
 
 // save writes the list when it is not the list already on disk. force is for the one change a person
 // has to see land: the reset that empties it.
+//
+// One save at a time, for the whole body: k.sum is read and written here and the .tmp file has one
+// name, so two saves at once would race on both and could leave the file holding the older list.
+// The callers are the HTTP handlers (after), the reset's own timer (applyReset) and the menu's
+// FactoryReset, and none of them holds o.mu here — keep it that way, because applyReset takes o.mu
+// after this returns.
 func (k *k2) save(force bool) {
 	if k.file == "" {
 		return
 	}
+	k.saveMu.Lock()
+	defer k.saveMu.Unlock()
 	pf := pairedFile{Boot: k.v.Boot(), Callers: k.v.S.Save()}
 	sum := digest(pf)
 	if sum == k.sum && !force {

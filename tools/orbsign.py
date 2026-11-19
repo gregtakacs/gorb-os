@@ -529,13 +529,9 @@ def _pss_verifier():
 
 
 def _der_rs(r, s):
-    def enc(x):
-        b = x.to_bytes(32, "big")
-        if b[0] & 0x80:
-            b = b"\0" + b
-        return b"\x02" + bytes([len(b)]) + b
-    body = enc(r) + enc(s)
-    return b"\x30" + bytes([len(body)]) + body
+    # minimal DER, as `cryptography` requires: a fixed 32-byte encoding keeps a zero top
+    # byte, and that rejects about 1 valid signature in 128 as tampered
+    return utils.encode_dss_signature(r, s)
 
 
 # ---- images: the length walk and the SBv2 sector (docs/signing.md §2) --------

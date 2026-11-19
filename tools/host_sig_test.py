@@ -451,6 +451,27 @@ def app_cases(drivers, workdir):
 
 # ---- release sums (docs/signing.md §4) — Python side only --------------------
 
+def short_rs_cases(drivers, workdir):
+    """A P-256 signature whose r or s has a zero top byte (about 1 in 128) is as valid as any
+    other; both checkers must take it. Sign until one turns up, put it in the trailer, check."""
+    plain = open(os.path.join(FIX, "plain.orbapp"), "rb").read()
+    slug, version = parse_header_app(os.path.join(FIX, "plain.orbapp"))
+    key = orbsign.load_private(os.path.join(PRIVATE, "TEST-ONLY-app-a.pem"))
+    msg = orbsign.app_message(slug, version, plain)
+    short = None
+    for _ in range(5000):
+        sig = orbsign.sign_message(key, msg)
+        if sig[0] == 0 or sig[32] == 0:
+            short = sig
+            break
+    check("short r/s: found a signature with a zero top byte", short is not None)
+    if short is None:
+        return
+    signed = app_sign_bytes(plain, ["TEST-ONLY-app-a.pem"], workdir=workdir)
+    data = rebuild_app_trailer(signed, lambda r: [[r[0][0], r[0][1], r[0][2], r[0][3], short]])
+    app_case("short-r-or-s", drivers, workdir, data, slug, version, "ok app")
+
+
 def sums_cases(workdir):
     import base64
     import re as _re
@@ -863,6 +884,7 @@ def main(argv):
     else:
         firmware_cases(drivers, workdir)
         app_cases(drivers, workdir)
+        short_rs_cases(drivers, workdir)
         sums_cases(workdir)
         version_cases(drivers)
         keylist_cases(workdir)

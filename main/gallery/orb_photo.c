@@ -1463,14 +1463,14 @@ uint32_t orb_photo_gen(void)
 /* ---- the plane table (gal2 §4): one entry per app slot, newest ask wins ---------------- */
 
 #define GAL_PLANE_SLOTS   8                             /* ORB_APP_CAP: the wasm slots there are */
-/* Amended ruling 15 (gal6 §4): a plane read goes in pieces of at most 128 KB. It was the
- * 32 KB of the original ruling because that number was a guess; the 466 plate is now three
- * pieces of 114,576 + 114,576 + 114,584 rather than eleven of 32 KB, the .peek one piece,
- * and the card is held a third as often. The measured breakdown that drove it — hold,
- * fread, copy, expand at both sizes — is in docs/gallery-plan.md ruling 15. What the rule
- * does NOT do is grow past 128 KB: a piece that large is a card hold of tens of ms at the
- * measured rate, and every orb_sd_read piece in the routes stays at 32 KB. */
-#define GAL_PLANE_PIECE   (128u * 1024u)
+/* Ruling 15 (as restored 2026-11-19): a plane read goes in pieces of at most 32 KB. gal6 tried
+ * 128 KB and Gold measured no gain (a sharp read was ~694 ms either way, ~624 ms of it the card's
+ * own rate at 20 MHz), while each piece held the card ~4x longer: a newer ask can only turn a
+ * running read away between pieces, so a quick look queued behind a sharp read waited up to
+ * ~235 ms instead of ~60 ms, and the theme cache and the hub's stores waited as long. The owner
+ * took it back to 32 KB. The .peek is three pieces, the plate eleven. */
+#define GAL_PLANE_PIECE   (32u * 1024u)
+_Static_assert(GAL_PLANE_PIECE <= 128u * 1024u, "ruling 15: a plane piece holds the card once; never past 128 KB");
 
 typedef struct {
     uint8_t   state;                                    /* ORB_PHOTO_PLANE_* */

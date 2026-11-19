@@ -4166,7 +4166,7 @@ def ck_plane(ed, tmp):
     fx = os.path.join(tmp, "fx")
     cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
     SZ = 40000
-    PIECES = 3                        # ceil(343736 / 131072) — gal6 §4's amended ruling 15
+    PIECES = 11                       # ceil(343736 / 32768) — ruling 15 (restored 2026-11-19)
     LOCKS = PIECES + 3               # the boundary hold, the seek, and the close: each one
                                      # lap of its own, each with its tick after the release
 
@@ -4575,7 +4575,7 @@ def ck_peek(ed, tmp, d):
     check(ed.ask("fxpath %s .peekx" % k0).split()[1] == "0",
           "and the whitelist still closes on a lookalike extension")
 
-    # ---- the quick serve: one piece, the peek's own timing, plate pixels ------
+    # ---- the quick serve: three pieces, the peek's own timing, plate pixels ------
     clean()
     ed.ask("ixset 7 " + spec("a.jpg", SZ))
     pay_a = peek_pay()
@@ -4600,11 +4600,11 @@ def ck_peek(ed, tmp, d):
           % (t["hold"], t["read"], t["copy"], t["expand"]))
     ed.ask("planereq 0 0")
     t2 = tt(ed.ask("planeserve").split())
-    check(t2["hold"] == 3 * t["hold"],
-          "the plate asks for three timed card laps to the peek's one: %d us against %d us"
+    check(3 * t2["hold"] == 11 * t["hold"],
+          "the plate asks for eleven timed card laps to the peek's three: %d us against %d us"
           % (t2["hold"], t["hold"]))
-    check(t2["read"] == 3 * t["read"] and t2["copy"] == 3 * t["copy"],
-          "the plate reads and copies three pieces where the peek needed one")
+    check(3 * t2["read"] == 11 * t["read"] and 3 * t2["copy"] == 11 * t["copy"],
+          "the plate reads and copies eleven pieces where the peek needed three")
     check(t["expand"] == t2["expand"],
           "one window, three moves or one: the expand instrument reads the same minute either way")
 
@@ -4634,7 +4634,7 @@ def ck_peek(ed, tmp, d):
 
     r = fallback(None)
     poll = ed.ask("planepoll 0").split()
-    check(poll[1] == "state=3" and r["hold"] == 3 * t["hold"],
+    check(poll[1] == "state=3" and 3 * r["hold"] == 11 * t["hold"],
           "a peek that is simply gone serves the whole plate instead: %s" % " ".join(poll))
     r = fallback(peek_hdr(SZ) + bytes(PEEK_PAY))
     check(ed.ask("planepoll 0").split()[1] == "state=3" and r["hold"] == t["hold"],
@@ -4712,12 +4712,12 @@ def ck_peek(ed, tmp, d):
 
 
 def lint_peek(text):
-    """gal6's shipped-text shapes: the 128 KB piece, the five-file unlink group,
+    """gal6's shipped-text shapes: the 32 KB piece (ruling 15), the five-file unlink group,
     the quick tail that ends doubled and not cut, and the debug line's field order."""
     bad = []
     m = re.search(r"#define\s+GAL_PLANE_PIECE\s+\(?\s*(\d+)u?\s*\*\s*1024u?\s*\)?", text)
-    if not m or int(m.group(1)) != 128:
-        bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 128")
+    if not m or int(m.group(1)) != 32:
+        bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 32 (ruling 15, restored 2026-11-19)")
     grp = re.search(r"static void gal_unlink_key\(.*?\n\}", text, re.S)
     if not grp or grp.group(0).count('cache_path(key, ".') != 5 or '".peek"' not in grp.group(0):
         bad.append("gal_unlink_key does not unlink all five files of a photo")
@@ -4738,14 +4738,14 @@ def lint_peek(text):
 
 
 def ck_peek_lints():
-    """gal6 §4's shapes out of the shipped text: the 128 KB ceiling of the amended
-    ruling, the five files a deleted photo leaves none of, and the quick tail that
+    """gal6 §4's shapes out of the shipped text: ruling 15's 32 KB piece (128 KB was tried
+    and taken back on 2026-11-19), the five files a deleted photo leaves none of, and the quick tail that
     must not re-cut the plane it just doubled."""
     photo = open(PHOTO_C).read()
     bad = []
     m = re.search(r"#define\s+GAL_PLANE_PIECE\s+\(?\s*(\d+)u?\s*\*\s*1024u?\s*\)?", photo)
-    if not m or int(m.group(1)) != 128:
-        bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 128")
+    if not m or int(m.group(1)) != 32:
+        bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 32 (ruling 15, restored 2026-11-19)")
     grp = re.search(r"static void gal_unlink_key\(.*?\n\}", photo, re.S)
     if not grp or grp.group(0).count('cache_path(key, ".') != 5 or '".peek"' not in grp.group(0):
         bad.append("gal_unlink_key does not unlink all five files of a photo")
@@ -5014,7 +5014,7 @@ LINT_MUTATIONS = [
     ("a photo is deleted leaving its quick look", lint_peek, PHOTO_C,
      '    if (orb_photo_cache_path(key, ".peek", path, sizeof path)) unlink(path);\n', ""),
     ("the plane piece grows past the amended ruling's ceiling", lint_peek, PHOTO_C,
-     "#define GAL_PLANE_PIECE   (128u * 1024u)", "#define GAL_PLANE_PIECE   (256u * 1024u)"),
+     "#define GAL_PLANE_PIECE   (32u * 1024u)", "#define GAL_PLANE_PIECE   (128u * 1024u)"),
     ("the quick serve ends by cutting the plane", lint_peek, PHOTO_C,
      "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n        }",
      "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n            (void)gal_disc_cut((uint16_t *)plane);\n        }"),

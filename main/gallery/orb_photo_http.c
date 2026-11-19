@@ -326,7 +326,9 @@ static esp_err_t gal_stream_file(httpd_req_t *req, const char *path, const char 
 
 /* (c) and (d) serve the same way (§6): the key comes from a fresh stat of the original, not
  * from the index — a row whose bytes are no longer the card's is a different photo — and the
- * cache file under that key is streamed whole. */
+ * cache file under that key is streamed whole. The name it is given is the canonical one: the
+ * key is the name's own bytes with that size, so folding the spelling after gal_key would
+ * stream the wrong photo's cache file, or none. */
 static esp_err_t gal_serve_cached(httpd_req_t *req, const char *name, const char *ext,
                                   const char *missing_body)
 {
@@ -347,6 +349,15 @@ static esp_err_t gal_serve_cached(httpd_req_t *req, const char *name, const char
     return gal_stream_file(req, cache, "image/jpeg", "404 Not Found", missing_body);
 }
 
+/* The routes that name an EXISTING photo pass the validated name through the index first
+ * (ruling 20's case rule, orb_photo.h): FAT opens `IMG_1.JPG` for the file the walk recorded as
+ * `img_1.jpg`, so the row's spelling is the card's own, and the key, the paths, the crops row,
+ * the hush and the name in the answer all speak it — a key from the bytes handed would unlink
+ * cache files of a key that does not exist and leave the real ones orphaned. `canon` stands
+ * beside `name`, never over it: a name with no row (a photo USB filed and not yet walked, an
+ * 8.3 alias) is copied through unchanged and the route proceeds exactly as it did before.
+ * `add` does NOT come through here — it names a file that is not on the card yet, and §7.4's
+ * stat on FAT already answers 409 for a name the card holds in another case. */
 static esp_err_t h_gal_preview(httpd_req_t *req)
 {
     if (!gal_http_allowed(req))
@@ -355,8 +366,10 @@ static esp_err_t h_gal_preview(httpd_req_t *req)
     if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
     if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];
+    orb_photo_canon_name(name, canon);                  /* the door: (c)'s key is the row's bytes */
     if (!gal_card_gate(req)) return gal_after();
-    return gal_serve_cached(req, name, ".jpg", "{\"error\":\"no preview for that photo yet\"}");
+    return gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no preview for that photo yet\"}");
 }
 
 static esp_err_t h_gal_cropjpg(httpd_req_t *req)
@@ -367,8 +380,10 @@ static esp_err_t h_gal_cropjpg(httpd_req_t *req)
     if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
     if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];
+    orb_photo_canon_name(name, canon);
     if (!gal_card_gate(req)) return gal_after();
-    return gal_serve_cached(req, name, ".crop.jpg",
+    return gal_serve_cached(req, canon, ".crop.jpg",
                             "{\"error\":\"no crop image for that photo yet\"}");
 }
 
@@ -382,14 +397,16 @@ static esp_err_t h_gal_orig(httpd_req_t *req)
     if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
     if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];
+    orb_photo_canon_name(name, canon);
     if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
-    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
+    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
-    const size_t l = strlen(name);
-    const bool jpeg = (l > 4 && strcasecmp(name + l - 4, ".jpg") == 0)
-                   || (l > 5 && strcasecmp(name + l - 5, ".jpeg") == 0);
+    const size_t l = strlen(canon);
+    const bool jpeg = (l > 4 && strcasecmp(canon + l - 4, ".jpg") == 0)
+                   || (l > 5 && strcasecmp(canon + l - 5, ".jpeg") == 0);
     return gal_stream_file(req, path, jpeg ? "image/jpeg" : "application/octet-stream",
                            "404 Not Found", "{\"error\":\"no photo by that name\"}");
 }
@@ -496,7 +513,10 @@ static esp_err_t gal_add_body(httpd_req_t *req)
     const char *query = gal_query(req);
     if (query == NULL) return gal_after();
 
-    /* §7.1 the name (judged again as an upload name), then the part. */
+    /* §7.1 the name (judged again as an upload name), then the part. NOT canonicalised: this
+     * names a file that is not on the card yet, and §7.4's stat below is FAT's own — a name
+     * the card holds in another case is a clash it answers 409, not a rename into the row's case,
+     * which would key the upload by bytes the client never sent. */
     char name[ORB_GAL_NAME_MAX];
     if (!gal_name(req, query, name)) return gal_after();
     if (!gal_upload_name_ok(name))
@@ -680,6 +700,9 @@ static esp_err_t h_gal_crop(httpd_req_t *req)
     if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
     if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];                       /* the card's spelling of that name */
+    orb_photo_canon_name(name, canon);                  /* the crops row, the queue and the answer
+                                                           all speak it, never the bytes handed */
 
     const size_t clen = req->content_len;
     const bool te = httpd_req_get_hdr_value_len(req, "Transfer-Encoding") > 0;
@@ -718,7 +741,7 @@ static esp_err_t h_gal_crop(httpd_req_t *req)
     if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
-    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
+    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
         return gal_refuse(req, "400 Bad Request", "{\"error\":\"not a photo name\"}", 0);
     struct stat st;
     orb_sd_lock();
@@ -728,7 +751,7 @@ static esp_err_t h_gal_crop(httpd_req_t *req)
     if (crop.size != (uint32_t)st.st_size)
         return gal_refuse(req, "409 Conflict", "{\"error\":\"the photo changed: reload the list\"}", 0);
 
-    const esp_err_t se = orb_photo_crop_save(name, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);
+    const esp_err_t se = orb_photo_crop_save(canon, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);
     if (se != ESP_OK) {
         if (se == ESP_ERR_INVALID_SIZE)
             return gal_refuse(req, "507 Insufficient Storage", "{\"error\":\"crops.json is full\"}", 0);
@@ -743,10 +766,10 @@ static esp_err_t h_gal_crop(httpd_req_t *req)
         return gal_refuse(req, "500 Internal Server Error",
                        "{\"error\":\"the card refused the write\"}", 0);
     }
-    const bool queued = (orb_photo_request(name) == ESP_OK);
+    const bool queued = (orb_photo_request(canon) == ESP_OK);
 
     char esc[4 * ORB_GAL_NAME_MAX];
-    gal_json_esc(name, esc, sizeof esc);
+    gal_json_esc(canon, esc, sizeof esc);
     char body[256];
     const int n = (cb == GAL_CB_AUTO)
         ? snprintf(body, sizeof body,
@@ -788,10 +811,13 @@ static esp_err_t h_gal_delete(httpd_req_t *req)
     if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
     if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];                       /* the card's spelling of that name */
+    orb_photo_canon_name(name, canon);                  /* its path, its key, its crop row, its
+                                                           hush, and the name in the answer */
     if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
-    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
+    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
         return gal_refuse(req, "400 Bad Request", "{\"error\":\"not a photo name\"}", 0);
     struct stat st;
     orb_sd_lock();
@@ -804,14 +830,14 @@ static esp_err_t h_gal_delete(httpd_req_t *req)
         return gal_refuse(req, "404 Not Found", "{\"error\":\"no photo by that name\"}", 0);
     }
 
-    if (orb_photo_quiesce(name, 3000) == ESP_ERR_TIMEOUT) {
+    if (orb_photo_quiesce(canon, 3000) == ESP_ERR_TIMEOUT) {
         orb_photo_resume();
         return gal_refuse(req, "503 Service Unavailable",
                           "{\"error\":\"the gallery is busy with that photo\",\"retry\":\"later\"}", 0);
     }
 
     char key[ORB_GAL_KEY_HEX + 1];
-    gal_key(name, (uint32_t)st.st_size, key);
+    gal_key(canon, (uint32_t)st.st_size, key);
 
     /* GAL4-REVIEWED item 3: if the card refuses the original's unlink, nothing else is
      * touched — no cache files, no crop row, no invalidate. The row stands, refreshed. */
@@ -820,7 +846,7 @@ static esp_err_t h_gal_delete(httpd_req_t *req)
     const int ue = (unlink(path) == 0) ? 0 : errno;
     orb_sd_unlock();
     if (ue != 0) {
-        ESP_LOGE(TAG, "delete %s: unlink: %s", name, strerror(ue));
+        ESP_LOGE(TAG, "delete %s: unlink: %s", canon, strerror(ue));
         orb_photo_resume();
         return gal_refuse(req, "500 Internal Server Error",
                           "{\"error\":\"the card refused the delete\"}", 0);
@@ -829,17 +855,17 @@ static esp_err_t h_gal_delete(httpd_req_t *req)
     files += gal_unlink_key(key);
 
     orb_photo_row_t row;
-    if (orb_photo_row_by_name(name, &row) && strcmp(row.key, key) != 0)
+    if (orb_photo_row_by_name(canon, &row) && strcmp(row.key, key) != 0)
         files += gal_unlink_key(row.key);
 
-    const esp_err_t ce = orb_photo_crop_save(name, NULL, 2000);
+    const esp_err_t ce = orb_photo_crop_save(canon, NULL, 2000);
     if (ce != ESP_OK)                                 /* logged, not answered: the row goes anyway */
-        ESP_LOGW(TAG, "crop row for %s stayed: %s", name, esp_err_to_name(ce));
+        ESP_LOGW(TAG, "crop row for %s stayed: %s", canon, esp_err_to_name(ce));
     orb_photo_invalidate();
     orb_photo_resume();
 
     char esc[4 * ORB_GAL_NAME_MAX];
-    gal_json_esc(name, esc, sizeof esc);
+    gal_json_esc(canon, esc, sizeof esc);
     char body[160];
     const int n = snprintf(body, sizeof body,
                            "{\"state\":\"deleted\",\"name\":\"%s\",\"files\":%d}", esc, files);

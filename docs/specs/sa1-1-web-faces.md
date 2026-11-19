@@ -30,6 +30,7 @@ route changes here and nothing a default hub shows changes except that dead mark
 
 - modify: `tools/orb-manager/web/index.html`, `tools/orb-manager/web/app.js`, `tools/orb-manager/web/tabs.js`, `tools/orb-manager/web/app.css`
 - modify: `tools/orb-manager/ui_test.go`, `tools/orb-manager/webui_test.go`, `tools/orb-manager/jscheck_test.go`
+- modify: `tools/orb-manager/appstore_test.go`, `tools/orb-manager/siteimport_test.go` (only to delete or trim the test functions that read the page's removed faces: TestSiteAppsFaceReaderExists, TestSiteAppsGetAppsSectionIsThereAndShut, TestSiteAppsWithdrawnBannerOnAppsTab, the page lines of TestSiteBundleCarriesItsSchema, the page line of TestSiteDoorShutWithoutTheFlag)
 
 ## Contract
 

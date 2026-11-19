@@ -32,11 +32,15 @@ Usage:
   fbgrab.py --direct                 copy on the HTTP task, admit the tear
   fbgrab.py --min-ink 1.5            exit 1 if the frame is essentially black
   fbgrab.py --diff a.bmp b.bmp       % pixels changed, mean/max luma delta
-Exit: 0 ok, 1 a policy check failed, 2 transport or device refusal.
+Since K2 the door is signed (k2b §9): pair once with
+`python3 apps/sdk/orbsdk.py pair <ip>`, or name another store with --store PATH.
+Exit: 0 ok, 1 a policy check failed, 2 transport, device refusal or no pairing.
 """
-import argparse, array, os, struct, sys, urllib.error, urllib.request
+import argparse, array, os, struct, sys, urllib.error, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import orb_bind
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench"))
+import orbsign
 
 RAMP = " .:-=+*#%@"
 
@@ -50,20 +54,31 @@ def parse_meta(h):
     return d
 
 
-def fetch(base, fmt, wait_ms, direct):
-    url = "%s/api/v1/fb?fmt=%s&wait=%d" % (base, fmt, wait_ms)
+def hdr(h, name):
+    """One response header, whatever case the server spelled it in."""
+    return next((v for k, v in h.items() if k.lower() == name.lower()), "")
+
+
+def fetch(base, fmt, wait_ms, direct, store=None):
+    path = "/api/v1/fb?fmt=%s&wait=%d" % (fmt, wait_ms)
+    url = "%s%s" % (base.rstrip("/"), path)
     if direct:
+        path += "&direct=1"
         url += "&direct=1"
     try:
-        with urllib.request.urlopen(url, timeout=60) as r:
-            return parse_meta(r.headers.get("X-Orb-FB", "")), r.read()
-    except urllib.error.HTTPError as e:
-        sys.stderr.write("device refused %s: %s %s\n"
-                         % (url, e.code, e.read()[:200].decode("utf8", "replace")))
+        code, body, headers = orbsign.request(urllib.parse.urlsplit(base).netloc, "GET",
+                                              path, timeout=60, store=store)
+    except orbsign.NotPaired as e:
+        sys.stderr.write("%s\n" % e)
         sys.exit(2)
-    except OSError as e:
+    except (urllib.error.URLError, OSError) as e:
         sys.stderr.write("no answer from %s: %s\n" % (url, e))
         sys.exit(2)
+    if code != 200:
+        sys.stderr.write("device refused %s: %s %s\n"
+                         % (url, code, body[:200].decode("utf8", "replace")))
+        sys.exit(2)
+    return parse_meta(hdr(headers, "X-Orb-FB")), body
 
 
 def luma_rows(fmt, buf, w, h):
@@ -164,6 +179,8 @@ def main():
     ap.add_argument("--thumb", type=int, default=32)
     ap.add_argument("--min-ink", type=float, default=-1.0)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--store", default=None,
+                    help="pairing store (default: the SDK's, $XDG_CONFIG_HOME/gorb/pairings.json)")
     ap.add_argument("--diff", nargs=2, metavar=("A", "B"))
     a = ap.parse_args()
 
@@ -172,7 +189,7 @@ def main():
 
     cfg = orb_bind.load()
     base = "http://%s" % orb_bind.gate_ip(cfg)
-    meta, body = fetch(base, a.fmt, a.wait, a.direct)
+    meta, body = fetch(base, a.fmt, a.wait, a.direct, a.store)
     if not meta:
         sys.stderr.write("no X-Orb-FB header: the door is not in this build "
                          "(CONFIG_ORB_DEBUG_HTTP off?)\n")

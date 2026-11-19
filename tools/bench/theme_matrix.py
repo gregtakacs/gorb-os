@@ -24,11 +24,12 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import orb_bind  # noqa: E402  (this clone's bound orb: .orb-target, never a literal address)
+sys.path.insert(0, os.path.join(ROOT, "tools", "bench"))
+import orbsign   # noqa: E402  (K2's signature: k2b-design §9, once `orbsdk.py pair` has run)
 IP = orb_bind.gate_ip(orb_bind.load())
 NODE = shutil.which("node") or os.path.expanduser("~/.local/share/nodeenv-gorb/bin/node")
 ARMS = [
@@ -54,16 +55,22 @@ process.stdout.write(JSON.stringify(e));
 """
 
 
+def ask(method, path, data=None, timeout=40):
+    """One signed call (k2b §9), parsed. A refusal is the exception it used to be: the
+    walk's own retries and skips are written against raising, not against a status."""
+    st, raw, _h = orbsign.request(IP, method, path, data, timeout=timeout)
+    if st != 200:
+        raise RuntimeError("%s %s answered %d: %s"
+                           % (method, path, st, raw[:200].decode("utf-8", "replace")))
+    return json.loads(raw)
+
+
 def get(path, timeout=40):
-    with urllib.request.urlopen("http://%s%s" % (IP, path), timeout=timeout) as r:
-        return json.loads(r.read())
+    return ask("GET", path, None, timeout)
 
 
 def post(path, data=None, timeout=120):
-    req = urllib.request.Request("http://%s%s" % (IP, path), data=data or b"", method="POST",
-                                 headers={"Content-Type": "application/octet-stream"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    return ask("POST", path, data or b"", timeout)
 
 
 def wait_up(name, limit=150):
@@ -95,6 +102,11 @@ def theme_name(path):
 
 def main():
     bakes, out = sys.argv[1], sys.argv[2]
+    try:
+        orbsign.ensure(IP)      # K2: pair once, or say so before the first upload
+    except orbsign.NotPaired as e:
+        sys.stderr.write("%s\n" % e)
+        return 2
     ids = sys.argv[3:] or sorted(f[:-9] for f in os.listdir(bakes) if f.endswith(".orbtheme"))
     res = json.load(open(out)) if os.path.exists(out) else {}
     for pid in ids:
@@ -136,4 +148,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

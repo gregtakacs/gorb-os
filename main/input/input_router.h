@@ -95,6 +95,17 @@ void input_router_inject_push_end(void);
  * must hear a hand and nothing else may trust the folded flags. */
 bool input_router_press_physical(void);
 
+/**
+ * K2 §7: a gesture asked for by POST /api/v1/control/knob — the knob's control channel.
+ * Safe from any task: it only queues, and this file's poll applies it on the LVGL task
+ * exactly as a real detent or tap. It is applied ONLY while the current entry is an
+ * ORB_APP_KIND_APP entry and no pairing card or share window holds the glass; while any
+ * of those is true the queued events are dropped, so a key can never steer the menu,
+ * Settings or the pairing card. Separate from input_router_inject(), which is a debug
+ * bench's claim on the encoder and reaches whatever owns the knob.
+ */
+void input_router_control(int32_t delta, bool press, bool hold);
+
 /** Plan §54: the carousel's gear. Switch to the home entry and open its system pages.
  *  LVGL task only (the carousel calls it from this file's poll). */
 void input_router_open_settings(void);

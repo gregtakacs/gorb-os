@@ -127,6 +127,11 @@ idf_component_register(
         # manifest reader's harness, which no other main/ TU makes possible.
         "assets/orb_assets.c"
         "assets/orb_ui_icons.c"
+        # k2-1: SHA-256, HMAC-SHA256, X25519 and the hex/constant-time helpers, as portable C
+        # with no ESP-IDF and no mbedTLS in sight — the same file tools/host_crypto_test.py
+        # builds on host gcc, so the vectors are run against the code that ships (design §1).
+        "net/orb_crypto.c"
+        "net/orb_auth.c"
         "net/orb_net.c"
         "net/orb_https.c"
         "setup/setup_view.c"

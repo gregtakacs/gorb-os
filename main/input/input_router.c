@@ -20,6 +20,7 @@
 #include "orb_fx.h"         /* the transition bench's run, served from this poll */
 #include "orb_strip.h"      /* plan §54: the carousel owns the knob and the glass while up */
 #include "theme_strip.h"    /* §61: and the theme carousel */
+#include "menu_view.h"      /* k2-4: ONLY the pairing gate — see the call in the poll */
 #include "nvs.h"            /* the boot-page memory: last shown page, one string key  */
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +33,8 @@
 #include "orb_sd.h"          /* orb_sd_lock_idle_ms(): the stall probe's card excuse */
 #include "display.h"        /* display_bench_snapshot(): the M1 switch probe's frame counters */
 #include "orb_theme.h"      /* orb_theme_glass_held(): a store owns the glass until its reboot */
+#include "orb_net.h"        /* K2 §3: is a pairing card on the glass? the poll erases synthetic events while one is */
+#include "orb_confirm.h"    /* K1-2: and a confirm card: the same erasure while one is up */
 #include "lvgl.h"
 
 static const char *TAG = "input";
@@ -67,6 +70,17 @@ static bool             s_poll_phys;
 static volatile int32_t s_inj_push;   /* radar-plan §2.10: an injected press-and-turn */
 static volatile bool s_inj_push_end;  /* and its end */
 static volatile bool  s_inj_long;   /* the escape-hatch gesture, see input_router_inject */
+
+/* K2 §7: knob events from /api/v1/control/knob — a paired caller's turn, press or hold.
+ * Their OWN counters, never the injection stream above: an injection is the bench borrowing
+ * the encoder in a debug build; a control event is a caller asking the app on the glass for
+ * a gesture. The poll treats them differently — only an ORB_APP_KIND_APP entry ever hears
+ * the control channel, and a pairing card on the glass erases both streams before either is
+ * consumed. The one-writer rule keeps its shape: adders only ADD (the httpd task), this
+ * task only reads and zeroes. */
+static volatile int32_t s_ctl_delta;
+static volatile bool    s_ctl_press;
+static volatile bool    s_ctl_hold;
 
 static const char *screen_name(const orb_app_t *app)
 {
@@ -480,15 +494,28 @@ static void poll_timer_cb(lv_timer_t *timer)
     int32_t push = knob_take_push_delta();
     bool push_end = knob_take_push_end();
 
-    /* K1-2 (docs/specs/k1-2-ota.md): the encoder's OWN values, latched before
-     * anything injected can join them. The confirm card is the one listener
-     * that must hear a hand and nothing else — a bench turn or an h_screen
-     * press answering a downgrade card would make the card decorative — so the
-     * gate below is fed these names, never the folded ones. */
-    const int32_t phys_delta = delta;
-    const bool    phys_press = pressed;
-    const bool    phys_long  = lpress;
-    s_poll_phys = phys_press;         /* before the fold, for the whole dispatch (K1-4) */
+    /* K2 §3/§7, k2b-3 and K1-2: a card on the glass owns it absolutely — the
+     * pairing card, the factory-reset card and the K1 confirm card, whichever one
+     * is up (the one-card rule keeps it to one). Asked BEFORE either synthetic
+     * stream is latched or folded: a remote event — a bench injection or a
+     * caller's control request — must never land on any card's yes/no row, and
+     * events that arrive while a card is up are erased rather than queued for the
+     * gesture that dismissed it. Real knob events below are untouched: the hand
+     * that answers a card is the only input a card was built to hear. */
+    if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL)) {
+        s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;
+        s_inj_press = false; s_inj_long = false;
+        s_ctl_delta = 0; s_ctl_press = false; s_ctl_hold = false;
+    }
+
+    /* The physical knob's own values, before any synthetic event is folded in:
+     * the cards below hear only these (K1-2, k2-4, k2b-3). The erasure above runs
+     * when a card is on the glass at the top of this poll; a card landing between
+     * there and its gate must still never let a queued remote press answer it. */
+    const int32_t phys_delta   = delta;
+    const bool    phys_pressed = pressed;
+    const bool    phys_lpress  = lpress;
+    s_poll_phys = phys_pressed;       /* before the fold, for the whole dispatch (K1-4) */
 
     /* Fold in anything injected. Draining the whole pending delta keeps the
      * injected path honest: it feeds the same stream a real turn feeds. The three
@@ -504,6 +531,29 @@ static void poll_timer_cb(lv_timer_t *timer)
     if (s_inj_push_end) { s_inj_push_end = false; push_end = true; }
     if (s_inj_press) { s_inj_press = false; pressed = true; }
     if (s_inj_long)   { s_inj_long   = false; lpress   = true;  }
+
+    /* K2 §7: the control channel, consumed like a detent but heard by less. The route
+     * already refused a caller whose gesture had nowhere to go; this is the race after
+     * the refusal — the knob may have travelled to the menu, or the share card may have
+     * claimed the glass, between the request and this poll. Either way the queued
+     * gesture is DROPPED, not held: a caller that steers a screen it cannot see is the
+     * bug §7 exists to prevent, and an event that survives a rotation becomes the next
+     * screen's surprise. */
+    bool ctl = false;
+    if (s_ctl_delta || s_ctl_press || s_ctl_hold) {
+        const bool app_on_glass = s_current && s_current->kind == ORB_APP_KIND_APP
+                                  && !orb_app_share_gate(false);
+        const int32_t cd = s_ctl_delta;
+        const bool    cp = s_ctl_press;
+        const bool    ch = s_ctl_hold;
+        s_ctl_delta = 0; s_ctl_press = false; s_ctl_hold = false;
+        if (app_on_glass) {
+            ctl   = true;
+            if (cd) delta += cd;
+            if (cp) pressed = true;
+            if (ch) lpress  = true;
+        }
+    }
 
     /* Any knob event is a touch, and the idle dim is told about it here — the
      * one place every knob event, real or injected, is already gathered. After
@@ -524,8 +574,9 @@ static void poll_timer_cb(lv_timer_t *timer)
     if (delta || pressed || lpress || push)
         idle_dim_activity(inj || ipt || ip || il
                           ? "http"
-                          : (delta ? (pressed ? "turn+press" : "turn")
-                                    : (pressed ? "press" : "hold")));
+                          : (ctl ? "control"
+                                 : (delta ? (pressed ? "turn+press" : "turn")
+                                          : (pressed ? "press" : "hold"))));
 
     /* D38: a USB share window owns the card, and the card owns the glass — no
      * frame reaches the panel for the window's whole life, so every screen
@@ -539,9 +590,25 @@ static void poll_timer_cb(lv_timer_t *timer)
     if (orb_app_share_gate(pressed || lpress)) return;
 
     /* K1-2: a confirm ask owns the knob exactly like the share card owns the
-     * glass — the whole poll is spent, and only the PHYSICAL values can answer
-     * (input_router's injection fold ran above these latches, not into them). */
-    if (orb_app_confirm_gate(phys_delta, phys_press, phys_long)) return;
+     * glass — the whole poll is spent, and only the PHYSICAL values can answer. */
+    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) return;
+
+    /* k2-4 (k2-design §3 step 2): a pairing request shown on the glass owns the
+     * dial the same way the share card owns it — turn, press and hold are the
+     * request's answer, not the screen's navigation, and the request outranks
+     * everything except the USB share window above. The card, the wording and
+     * the answering all live in the view; this poll only asks it, on the
+     * physical stream: the erasure block upstream zeroes an injected or control
+     * turn and press before either reaches here, so a request over HTTP can
+     * never answer itself. */
+    if (menu_view_pair_gate(phys_delta, phys_pressed, phys_lpress)) return;
+
+    /* k2b-3: the factory-reset card, on the same physical stream and for the same
+     * reason one window further up — an erase is the ask least safe to trust to
+     * anything but a hand. Turn and hold are the card's no, press on it is the
+     * yes, and the card, its words and the erasing all live in the view; this poll
+     * only asks it. */
+    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) return;
 
 #if CONFIG_ORB_DEBUG_HTTP
     /* The transition bench (/api/v1/debug/fx) borrows the glass for one run and
@@ -804,4 +871,18 @@ void input_router_inject_push(int32_t delta)
 void input_router_inject_push_end(void)
 {
     s_inj_push_end = true;
+}
+
+/* K2 §7: a paired caller's gesture, from POST /api/v1/control/knob. Same shape as the
+ * bench's injection — add-only, saturating, applied by this file's poll on the LVGL
+ * task, never here — but a stream of its own, so the poll can hand it to less of the
+ * system than it hands a finger or the bench. The route checked who may ask; the poll
+ * decides whether the glass is still in a state that should hear it. */
+void input_router_control(int32_t delta, bool press, bool hold)
+{
+    if (delta > 0 && s_ctl_delta > (INT32_MAX - delta)) s_ctl_delta = INT32_MAX;
+    else if (delta < 0 && s_ctl_delta < (INT32_MIN - delta)) s_ctl_delta = INT32_MIN;
+    else s_ctl_delta += delta;
+    if (press) s_ctl_press = true;
+    if (hold)  s_ctl_hold  = true;
 }

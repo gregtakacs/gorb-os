@@ -374,6 +374,27 @@ type Server struct {
 	// about the machine it runs on.
 	cables *cableCache
 
+	// pairOrbs is this hub's half of §2's list: the orbs it is a caller of, keyed by
+	// the chip MAC the pairing was done with, each holding the secret every later
+	// signature is an HMAC of (pairing.go). pairPath is the file it persists to and
+	// exists as a field for the same reason every other seam in this struct does: a
+	// test that writes pairings must not write the operator's real ones. pairMu is
+	// held across the load-modify-save, because two pairings landing at once must
+	// not lose a row.
+	pairMu   sync.Mutex
+	pairPath string
+	pairOrbs map[string]pairedOrb
+
+	// pairSess is the LAN handshakes in flight, one per orb (§3: a second press on
+	// a board this hub is already pairing with is refused, not raced).
+	pairSessMu sync.Mutex
+	pairSess   map[string]*pairSession
+
+	// pairCable is the cable pairing's one line down a held port, and the seam a
+	// test drives in its place: the real one opens a serial device, and the suite
+	// must never open one it did not ask to open (the prover's reason, exactly).
+	pairCable func(ctx context.Context, port, name string) (id, secretHex, nak string, err error)
+
 	// prover is the throttle and the seam behind the free cable read
 	// (cableproof.go): the PING the hub sends itself down a lead it already owns, so
 	// an orb on a cable becomes a card with no reboot, no packet and no dial. Its
@@ -676,6 +697,12 @@ func main() {
 	// is, by construction, interruptible. theme.go's warmClients is the seam.
 	s.warm = orbnet.NewGatedStreamClient(specListBudget, 30*time.Second, dial, orbnet.ClassBackground)
 	s.gate = dial
+	// Every orb dial this hub makes after this point is signed with this hub's own
+	// pair whenever it has one (§4): the transport asks the pairing store, so the
+	// doors that make pairs and the transport that spends them cannot disagree about
+	// who this hub is. An orb the store has no row for is dialled unsigned, which is
+	// how every hub without a pairing still behaves.
+	orbnet.SetSigner(s.pairingFor)
 	// The free identity question (launchprobe.go's lanProof), on the same client and the
 	// same orb-shaped answer the liveness sweeper already pays for every remembered
 	// address. Written as a closure over s rather than bound to the client directly
@@ -1366,6 +1393,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// Generic serial command door (name/scan/mode/reset/ping) on a configured orb:
 	// the wired twin of the fleet card's write, for a board with no reachable address.
 	mux.Handle("/api/orb/cmd", s.requireControl(http.HandlerFunc(s.handleOrbCmd)))
+	// The pairing doors (pairing.go, §3 and §5): who this hub is paired with, how a
+	// pairing starts over the LAN or down a held cable, how a code in flight is
+	// followed, how a caller gets forgotten, and how a bearer key gets minted. All
+	// of them are this hub's own calls to the device, signed with its own pair — not
+	// part of the page's proxy, and so not in the proxy's allowlist either: the
+	// proxy answers /pair/* and /keys with not_over_proxy precisely because the
+	// answer to those is the hub's identity, not the page's.
+	mux.Handle("/api/orb/paired", s.requireControl(http.HandlerFunc(s.h_orbPaired)))
+	mux.Handle("/api/orb/pair", s.requireControl(http.HandlerFunc(s.h_orbPair)))
+	mux.Handle("/api/orb/pair/status", s.requireControl(http.HandlerFunc(s.h_orbPairStatus)))
+	mux.Handle("/api/orb/paired/remove", s.requireControl(http.HandlerFunc(s.h_orbPairedRemove)))
+	mux.Handle("/api/orb/keys", s.requireControl(http.HandlerFunc(s.h_orbKeys)))
 	// Read-only USB console: a port operation, because holding the cable to read it
 	// must exclude a flash for the same reason writing one does.
 	mux.Handle("/api/console", s.requireControl(http.HandlerFunc(s.handleConsole)))

@@ -52,8 +52,14 @@ sleep 8
 # starts only once its config has landed.
 until curl -s -m 3 -o /dev/null "http://$IP/api/v1/status"; do sleep 2; done
 retry() { for _ in $(seq 1 60); do "$@" && return 0; sleep 3; done; return 1; }
-post() { curl -sf -m 6 -X POST -H 'Content-Length: 0' "http://$IP/api/v1/debug/flights?$1" -o /dev/null; }
-snap1() { curl -sf -m 6 "http://$IP/api/v1/debug/flights" -o "$OUT/snap-$1.json" && [ -s "$OUT/snap-$1.json" ]; }
+# K2 (k2b-design §9): every debug door below is signed like any paired caller's, with
+# the words orbsign.py prints. The status read above stays unsigned: it is OPEN. A run
+# whose orb is not paired stops here, on the sentence the helper writes.
+sign() { python3 "$ROOT/tools/bench/orbsign.py" headers "$@"; }
+post() { local q=$1 H; H=$(sign POST "http://$IP/api/v1/debug/flights?$q") || exit 2
+         curl -sf -m 6 -X POST -H 'Content-Length: 0' $H "http://$IP/api/v1/debug/flights?$q" -o /dev/null; }
+snap1() { local n=$1 H; H=$(sign GET "http://$IP/api/v1/debug/flights") || exit 2
+          curl -sf -m 6 $H "http://$IP/api/v1/debug/flights" -o "$OUT/snap-$n.json" && [ -s "$OUT/snap-$n.json" ]; }
 snap() { retry snap1 "$1" || echo "snapshot $1 never answered" >&2; }
 for a in "${ARMS[@]}"; do
   IFS='|' read -r name m q <<<"$a"
@@ -66,6 +72,6 @@ for a in "${ARMS[@]}"; do
   snap "$name-end"
 done
 printf 'end\t%s\t\n' "$(date +%s.%N)" >> "$OUT/arms.tsv"
-curl -s -m 6 -X POST -H 'Content-Length: 0' "http://$IP/api/v1/debug/flights?on=0" -o /dev/null
+post "on=0" || true
 kill $CAP 2>/dev/null; wait $CAP 2>/dev/null
 echo "BENCH_DONE $OUT"

@@ -173,7 +173,19 @@
     <button class="tab" data-tab="apps" role="tab">Apps</button>
     <button class="tab" data-tab="themes" role="tab">Themes</button>
     <button class="tab" data-tab="files" role="tab">Files</button>
+    <button class="tab" data-tab="pair" role="tab">Pairing</button>
   </nav>
+
+  <!-- K2 (ruling 55): the switch-over bar. It says one thing — this orb now refuses an
+       unpaired hub — and offers one press that fixes it. It appears when a status read
+       says the firmware enforces pairing and Orb Manager has no pairing for this orb, and
+       again when any hub operation comes back with the orb's own
+       "pair with this orb first". Hidden by every answer that says otherwise. -->
+  <div class="row pairbar" id="mn-pairbar" hidden>
+    <span class="tag">Pairing needed</span>
+    <span class="hint" id="mn-pairbar-what">This orb now asks Orb Manager to pair before it changes anything.</span>
+    <button id="mn-pairbar-go" type="button">Pair now</button>
+  </div>
 
   <article class="card tabpane" data-tab="fw" id="mn-fwcard">
     <h3>Firmware</h3>
@@ -259,6 +271,61 @@
       <button id="un-go" class="ghost" type="button" title="Write the units to the board">Save units</button>
     </div>
     <div class="row"><span class="hint" id="un-msg"></span></div>
+  </article>
+
+  <article class="card tabpane" data-tab="pair" id="mn-paircard">
+    <h3>Pairing</h3>
+    <!-- K2 (ruling 55): this hub's standing with this one orb. Every write the page or
+         an Orb Manager operation sends is signed with the secret below, so this card is
+         the answer to "who is allowed to change this orb" — the orb's own list, read
+         from the orb, plus the two presses that change it. The secret itself never
+         comes here: the list carries names, kinds and last use, and nothing else. -->
+    <div class="row"><span class="hint" id="pr-state">pairing loads with this tab</span></div>
+    <div class="row">
+      <button id="pr-pair" class="ghost" type="button" title="Pair over the LAN: the orb shows a code, press its knob">Pair</button>
+      <button id="pr-cable" class="ghost" type="button" hidden title="Pair over the USB cable this hub holds: no knob press">Pair over the cable</button>
+      <button id="pr-newkey" class="ghost" type="button" title="Mint an API key this orb will accept">New API key</button>
+    </div>
+    <!-- The handshake's one visible moment: six digits the orb prints too, and the
+         instruction that makes the press mean yes. -->
+    <div class="row paircode" id="pr-code" hidden>
+      <span id="pr-code-what"></span>
+      <span class="hint" id="pr-code-state"></span>
+    </div>
+    <div class="row"><span class="hint" id="pr-msg"></span></div>
+    <!-- The orb's paired callers, and the row that is this hub. -->
+    <ul class="pairlist" id="pr-list" aria-live="polite"></ul>
+    <!-- A key's secret is on this page exactly once: the orb answers it wrapped, this
+         hub unwraps it, and nothing writes it down anywhere. -->
+    <div class="pairkey" id="pr-key" hidden>
+      <div class="row"><b id="pr-key-name"></b> <span class="hint" id="pr-key-kind"></span></div>
+      <pre id="pr-key-value" class="log" aria-live="polite"></pre>
+      <div class="row"><span class="hint">Copy it now: the orb never shows it again.</span>
+        <button id="pr-key-done" class="ghost" type="button">Done</button></div>
+    </div>
+    <!-- The mint form, opened by New API key and closed by Done or by a refusal that
+         names what it did not like. -->
+    <div class="pairform" id="pr-form" hidden>
+      <div class="row">
+        <label class="inline">Name <input id="pk-name" size="18" maxlength="32" autocomplete="off"></label>
+        <label class="inline">Type <select id="pk-type">
+          <option value="signed">signed</option>
+          <option value="bearer">bearer</option></select></label>
+      </div>
+      <div class="row" id="pk-scopes">
+        <label class="check inline"><input type="checkbox" value="read"> read</label>
+        <label class="check inline"><input type="checkbox" value="settings"> settings</label>
+        <label class="check inline"><input type="checkbox" value="themes"> themes</label>
+        <label class="check inline"><input type="checkbox" value="apps"> apps</label>
+        <label class="check inline"><input type="checkbox" value="control"> control</label>
+      </div>
+      <div class="row"><span class="hint" id="pk-note">a bearer key is fixed to <code>control</code>: it is replayable on the LAN, so it reaches only the two control doors</span></div>
+      <div class="row">
+        <button id="pk-go" class="primary" type="button">Create key</button>
+        <button id="pk-cancel" class="ghost" type="button">Cancel</button>
+        <span class="hint" id="pk-msg"></span>
+      </div>
+    </div>
   </article>
 
   <article class="card tabpane" data-tab="wifi" id="mn-wificard">
@@ -635,13 +702,17 @@
       <label class="check"><input type="checkbox" id="rt-firmware">
         <span>Firmware — erase the software as well. The orb stops being an orb and waits to be set up again.</span></label>
     </div>
-    <!-- The settings scope reached v1.1.18 boards over the LAN too: the orb's
-         own /api/v1/factory door, the twin of serial RESET ALL. Typing ALL is
-         what the serial verb demands and what this box repeats — the board
-         will come back unnamed, unnetworked, asking to be set up. -->
+    <!-- Only v1.1.18 boards take the settings wipe over the LAN on a typed word:
+         their door reads the query, has no card, and never asks the orb. Paired
+         K2 boards ask first and the knob answers, so this box stays put away
+         for them — typing ALL here settles nothing on a board with a glass. -->
     <div class="row" id="rt-wordrow" hidden>
       <label class="inline">Type <b>ALL</b> to confirm <input id="rt-word" size="6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
     </div>
+    <!-- The firmware erase is a whole reflash decision, not a checkbox under
+         the choices: cable-only, and it gates the press by itself. -->
+    <label class="check" id="rt-firmwarew" hidden><input type="checkbox" id="rt-firmwarew-box">
+      <span>Firmware — erase the software as well.</span></label>
     <p class="hint" id="rt-state"></p>
     <div class="row">
       <button id="rt-go" class="danger" disabled>Reset</button>

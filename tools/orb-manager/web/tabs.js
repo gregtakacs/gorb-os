@@ -69,6 +69,7 @@ function showTab(name) {
     loadMaps().catch(() => {});
     return loadHome();
   });
+  else if (name === "pair") lazyTab("pair", pairOpen);
 }
 
 // wifiOpen is the Wi-Fi face's first request, and it asks for the cached table
@@ -130,6 +131,13 @@ function orbTabsReset() {
   badgesFor = "";
   stopHomeWake();                 // last orb's home wait is not this orb's promise
   homeClearPend();                // nor is a point proposed to it
+  stopPairPoll();                 // nor is a handshake watched across a board change
+  pairKnownFor = "";
+  pairBar(false);
+  $("#pr-code").hidden = true;
+  $("#pr-form").hidden = true;
+  $("#pr-key").hidden = true;
+  $("#pr-key-value").textContent = "";
   themeFaceReset();
   appList = null; appsSub = "clock"; cardApps = []; appData = null;
   fmPath = "";
@@ -150,6 +158,7 @@ function orbTabsReset() {
 // from under whoever was standing on it, and lands back on Orb.
 function orbTabsStatus(st) {
   fwStamp = (st && st.fw) || "";
+  pairAuthSeen(!!(st && st.auth === 1));   // the switch-over bar reads the same line
   showTab(tabNow);   // re-assert the shape; the faces themselves refresh on press
   warmBadges();
 }
@@ -2978,11 +2987,13 @@ $("#fm-file").addEventListener("change", async () => {
 
 // ---- the Firmware face's reset button, LAN arm included ------------------------
 // The reset modal's opener, gate and press, all of them: app.js keeps only the
-// dismissals. RESET ALL over a lead is the cable arm. A v1.1.18 board answers
-// the same wipe at /api/v1/factory, so the dialog has a second reach — and a
-// typed ALL, because this is the one LAN verb that can make the orb this page
-// is open disappear into its own provisioning AP. The firmware erase stays
-// cable-only: lonely is a whole reflash decision no network door should hold.
+// dismissals, and those route back through rtClose so a waiting card is put
+// away. RESET ALL over a lead is the cable arm. A paired K2 board takes the
+// same wipe over the LAN too — through the hub's signing proxy, but with the
+// confirmation on its own glass: the panel asks, the knob answers, and a typed
+// word plays no part. A v1.1.18 board has no card, so that arm keeps the typed
+// ALL its door demands. The firmware erase stays cable-only: lonely is a whole
+// reflash decision no network door should hold.
 function tabFwAtLeast(major, minor, patch) {
   const m = /v(\d+)\.(\d+)\.(\d+)/.exec(fwStamp || "");
   if (!m) return false;   // an unreadable stamp gates the door closed, as everywhere else
@@ -3000,33 +3011,102 @@ function rtAllowed() {
     && ($("#rt-settings").checked || $("#rt-firmware").checked);
 }
 
+// Which LAN arm the card stands on: "ask" is the factory flow — the orb shows a
+// card on its glass and only its knob settles it, so nothing is typed here.
+// "old" is v1.1.18's door, which wipes on the word in the query and so wants
+// ALL typed as ever. A board that authenticates but has no plain address to
+// reach (no answer, or an IPv6 one the lease never shows) gets neither arm:
+// the cable still speaks.
+function rtArmMode() {
+  if ($("#rt-choices").hidden) return "";
+  const ip = (current.ip || "").trim();
+  const plain = !!ip && ip.indexOf(":") < 0;
+  if (current.auth === true) return plain ? "ask" : "";
+  return plain && tabFwAtLeast(1, 1, 18) ? "old" : "";
+}
+
 function rtLanSettings() {
-  return $("#rt-mask").dataset.lan === "1"
-    && $("#rt-settings").checked && !$("#rt-firmware").checked;
+  return rtArmMode() === "old" && $("#rt-settings").checked && !$("#rt-firmware").checked;
+}
+
+// The word box and the firmware row sit on rules app.css gives their own
+// display — `.row{display:flex}`, `label{display:flex}` — which outrank the
+// hidden attribute's rule from the user agent sheet, exactly the trap app.css
+// answers with named [hidden] rules for a dozen other elements. These two are
+// this dialog's own furniture, so the dialog says it to them itself: hidden
+// for the truth, and the inline style to make the truth show.
+function rtPutAway(el, away) {
+  el.hidden = away;
+  el.style.display = away ? "none" : "";
 }
 
 function rtGate() {
-  $("#rt-go").disabled = !rtAllowed()
-    || (rtLanSettings() && $("#rt-word").value.trim().toUpperCase() !== "ALL");
-  $("#rt-wordrow").hidden = !rtLanSettings();
+  const go = $("#rt-go");
+  rtPutAway($("#rt-wordrow"), !(go.dataset.mode === "lan" && go.dataset.lanmode === "old"));
+  if (go.dataset.mode === "none") { go.disabled = true; return; }
+  if (go.dataset.mode === "lan" && go.dataset.lanmode === "ask") {
+    // Once the card stands, the button belongs to the orb's answer; nothing
+    // short of a settled card or a fresh dialog hands it back.
+    go.disabled = rtWaitId !== "";
+    return;
+  }
+  if (go.dataset.mode === "lan") {
+    // The old door's arm: the word is the whole gate, as it has always been.
+    go.disabled = !rtAllowed() || !rtLanSettings()
+      || $("#rt-word").value.trim().toUpperCase() !== "ALL";
+    return;
+  }
+  go.disabled = !rtAllowed();   // the cable card: the firmware row is the added gate
 }
 
-$("#mn-resetbtn").onclick = () => {
+$("#mn-resetbtn").onclick = async () => {
+  // One flow at a time: a previous card's watch is stopped here, and a card
+  // still waiting on its knob is cancelled and awaited now, so the hub is not
+  // left holding a card this page forgot about.
+  rtCloseFlow();
+  await rtCancelPromise;
   const port = current.port;
-  const lan = !port && !!current.ip && tabFwAtLeast(1, 1, 18);
-  $("#rt-sub").textContent = port ? "on cable " + port
-    : lan ? "over the LAN at " + current.ip + " \u2014 settings only; the firmware erase needs the cable"
-          : "not on a cable of this computer"
-            + (current.ip && !lan ? " \u2014 this board's firmware has no LAN reset door yet" : "");
-  $("#rt-choices").hidden = !(port || lan);
-  $("#rt-settings").checked = true;
-  $("#rt-settings").disabled = false;
+  const ip = (current.ip || "").trim();
+  const plain = !!ip && ip.indexOf(":") < 0;
+  // K2 (ruling 60): a paired board is factory-reset over the LAN by asking the
+  // orb — a card on its glass, settled by its knob. The word typed here plays
+  // no part in that ceremony, and the box that collected it is put away.
+  const ask = !port && plain && current.auth === true;
+  const go = $("#rt-go");
+  const row = $("#rt-firmwarew");
+  rtPutAway(row, !port);                      // an erase is a cable decision, always
+  row.querySelector("input").checked = false;
   $("#rt-firmware").checked = false;
-  $("#rt-firmware").disabled = !port;   // lonely is cable-only, whatever the board runs
+  $("#rt-firmware").disabled = !port;         // lonely is cable-only, whatever the board runs
   $("#rt-word").value = "";
   $("#rt-state").textContent = "";
-  $("#rt-mask").dataset.lan = lan ? "1" : "";
-  rtGate();
+  $("#rt-choices").hidden = false;
+  $("#rt-settings").checked = true;
+  $("#rt-settings").disabled = false;
+  if (port) {
+    go.dataset.mode = "erase";
+    go.dataset.lanmode = "";
+    $("#rt-sub").textContent = "on cable " + port
+      + " \u2014 settings only; the firmware erase needs the cable";
+  } else if (ask) {
+    go.dataset.mode = "lan";
+    go.dataset.lanmode = "ask";
+    $("#rt-sub").textContent = "over the LAN at " + ip
+      + " \u2014 settings only; the orb asks for a press of its knob";
+  } else if (plain && tabFwAtLeast(1, 1, 18)) {
+    go.dataset.mode = "lan";
+    go.dataset.lanmode = "old";
+    $("#rt-sub").textContent = "over the LAN at " + ip
+      + " \u2014 settings only; the firmware erase needs the cable";
+  } else {
+    go.dataset.mode = "none";
+    go.dataset.lanmode = "";
+    $("#rt-choices").hidden = true;
+    $("#rt-sub").textContent = "plug in the USB cable, then reload this page"
+      + (plain ? " \u2014 this board's firmware has no LAN reset door yet" : "");
+  }
+  rtPutAway($("#rt-wordrow"), go.dataset.lanmode !== "old");
+  go.disabled = go.dataset.mode === "none";
   $("#rt-mask").hidden = false;
 };
 
@@ -3041,7 +3121,7 @@ $("#rt-word").addEventListener("input", rtGate);
 $("#rt-go").onclick = async () => {
   const state = $("#rt-state"), go = $("#rt-go");
   if (!rtAllowed() || go.disabled) return;
-  const port = current.port, lan = $("#rt-mask").dataset.lan === "1";
+  const port = current.port, lan = go.dataset.lanmode;
   go.disabled = true;
   try {
     if ($("#rt-firmware").checked) {
@@ -3058,7 +3138,9 @@ $("#rt-go").onclick = async () => {
         location.hash = "";
         $("#mn-find-note").textContent = "";
       }
-    } else if (lan) {
+    } else if (lan === "ask") {
+      await rtAsk(go, state);   // the factory flow; it owns the button meanwhile
+    } else if (lan === "old") {
       state.textContent = "clearing settings over the LAN\u2026";
       const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/factory?confirm=ALL",
         { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
@@ -3080,10 +3162,138 @@ $("#rt-go").onclick = async () => {
   } catch (e) {
     state.textContent = e.message;
   } finally {
-    go.disabled = false;
-    rtGate();
+    rtGate();   // re-arms the button exactly where the flow now stands
   }
 };
+
+// The firmware row, on cable cards only: a whole reflash decision is too large
+// for a checkbox buried under the choices, and the box it drives stays the one
+// state every other reader knows. Unchecking restores the settings arm as it
+// was; pressing Reset with it checked runs the very stream the old checkbox ran.
+$("#rt-firmwarew-box").onchange = (e) => {
+  const armed = e.target.checked;
+  $("#rt-firmware").checked = armed;
+  if (armed) $("#rt-settings").checked = true;
+  $("#rt-settings").disabled = armed;
+  rtGate();
+};
+
+// ---- the factory flow: the panel asks, the orb's knob answers -----------------
+// A paired K2 settles a factory card on its glass, not in this page. The press
+// sends one POST; the answer is whatever the orb says, and the watching starts
+// only once the card stands. One flow at a time: each carries a generation, and
+// any dismissal takes the watch down with it — and a card still waiting on its
+// knob is put back, best effort, before the panel lets the human walk.
+var rtGen = 0;
+var rtTimer = null;          // the pending wake-up, when a watch is running
+var rtWaitId = "";           // the card being watched, empty once it has settled
+var rtCancelPromise = Promise.resolve();
+
+function rtOrbPost(route, body) {
+  return hubFetch("/orb/" + encodeURIComponent(current.ip) + route, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+function rtStopWatch() {
+  rtGen++;             // any answer still in flight belongs to the old flow
+  rtWaitId = "";
+  if (rtTimer) { clearTimeout(rtTimer); rtTimer = null; }
+}
+
+// Every path that closes the card comes through here, and so through the cancel.
+function rtCloseFlow() {
+  const id = rtWaitId;
+  rtStopWatch();
+  if (id) {
+    rtCancelPromise = rtOrbPost("/api/v1/factory/cancel", { reset: id }).then(() => { }, () => { });
+  }
+}
+
+// Stop watching, take a waiting card down, and hide the dialog.
+function rtClose() {
+  rtCloseFlow();
+  $("#rt-mask").hidden = true;
+}
+
+$("#rt-cancel").onclick = () => rtClose();
+
+async function rtAsk(btn, state) {
+  const gen = rtGen;
+  state.textContent = "asking the orb\u2026";
+  let r, d = null;
+  try {
+    r = await rtOrbPost("/api/v1/factory", { confirm: "ALL" });
+    d = await r.json().catch(() => null);
+  } catch (e) {
+    state.textContent = "the orb did not answer";
+    btn.disabled = false;
+    return;
+  }
+  if (gen !== rtGen) return;             // the card was dismissed while asking
+  if (!r.ok || (d && d.error)) {
+    // Any refusal speaks the orb's own sentence — the busy door included.
+    state.textContent = (d && d.error) || ("HTTP " + r.status);
+    btn.disabled = false;
+    return;
+  }
+  rtWaitId = typeof d.reset === "string" ? d.reset : "";
+  state.textContent = "Press the knob on the orb to erase it. Turn the knob to cancel.";
+  btn.disabled = true;
+  rtWatch(gen, state, btn);
+}
+
+function rtWatch(gen, state, btn) {
+  rtTimer = setTimeout(async () => {
+    rtTimer = null;
+    if (gen !== rtGen) return;
+    let r, d = null;
+    try {
+      r = await rtOrbPost("/api/v1/factory/wait", { reset: rtWaitId });
+      d = await r.json().catch(() => null);
+    } catch (e) {
+      if (gen !== rtGen) return;
+      state.textContent = "The orb stopped answering. If you pressed its knob, it is erasing itself.";
+      return;
+    }
+    if (gen !== rtGen) return;
+    const st = (d && (d.status || d.state)) || "";   // the core answers `state`
+    if (r.status === 408 || st === "pending" || st === "confirm") {
+      // Nothing settled yet. The core answers a live wait with a plain
+      // confirm, not a long hang; this beat is one second of a watch whose
+      // real ending is a press, a cancellation, or the card's two-minute
+      // expiry — after which the wait turns to no_reset and the line below.
+      rtWatch(gen, state, btn);
+      return;
+    }
+    rtWaitId = "";                       // settled: a dismissal now owes no cancel
+    if (st === "resetting") {
+      state.textContent = "The orb is erasing itself and restarting as its own setup hotspot.";
+      pullFound();                       // the row must stop claiming its hub
+      return;
+    }
+    state.textContent = "Cancelled on the orb, or no answer in two minutes. Nothing was erased.";
+    btn.disabled = false;
+  }, 1000);
+}
+
+// The face's own test hook for the LAN factory flow, shared with the human's
+// press: current.ip must be a plain address the hub can reach. The suite drives
+// this against the enforcing fake; it answers null when this card stands on no
+// LAN ask arm, and otherwise a promise kept once the flow reaches its verdict.
+function rtOpenAskFlow() {
+  if (rtArmMode() !== "ask") return null;
+  const state = $("#rt-state"), go = $("#rt-go");
+  go.dataset.mode = "lan";
+  go.dataset.lanmode = "ask";
+  go.disabled = true;                    // the press's lock, same as the press itself
+  return rtAsk(go, state).then(() => ({
+    waited: () => rtWaitId,
+    state: () => state.textContent,
+  }));
+}
 
 // app.js's loadThemes reports through these two instead of writing a flag across
 // the file boundary: each classic script owns its own declarations, and the
@@ -3091,6 +3301,314 @@ $("#rt-go").onclick = async () => {
 // the reveal is the fetch's answer, the hide is the no-board answer's.
 function orbThemeListShown() { $("#mn-themecard").hidden = false; }
 function orbThemeListHidden() { $("#mn-themecard").hidden = true; }
+
+// ---- face: Pairing ------------------------------------------------------------
+// This hub's standing with this one orb. The card reads the orb's own §9 list
+// through the hub (the orb is the authority on who may knock), offers the LAN
+// handshake with its six digits and one knob press, the cable verb when this hub
+// holds the lead, and the key door for callers that can do a handshake at all.
+// A key's secret is on this page exactly once: the answer panel, then Done, then
+// nowhere. The hub's doors answer raw JSON — no ok/data envelope — so every
+// fetch here parses the reply itself and reads the sentence out of a refusal.
+
+let pairPoll = 0;                    // the code watch's timer, if one is running
+let pairBarOn = false;               // what the switch-over bar is showing
+let pairKnownFor = "";               // ip whose unpaired verdict we last read
+
+// pairOpen is the face's first read: the state line, the caller list, and the
+// cable press if this hub holds a lead on this board.
+function pairOpen() {
+  return pairReadList();
+}
+
+// pairDoor is every pairing fetch: token attached, JSON both ways, the refusal's
+// sentence surfaced as the Error's message so one shape covers state and press.
+async function pairDoor(method, path, payload) {
+  const opts = { method };
+  if (payload !== undefined) {
+    opts.headers = { "Content-Type": "application/json" };
+    opts.body = JSON.stringify(payload);
+  }
+  const r = await hubFetch(path, opts);
+  let d = null;
+  try { d = await r.json(); } catch (e) { d = null; }
+  if (!r.ok) throw new Error((d && d.error) || ("HTTP " + r.status));
+  return d || {};
+}
+
+async function pairReadList() {
+  const state = $("#pr-state"), msg = $("#pr-msg");
+  $("#pr-cable").hidden = !current.port;
+  let d;
+  try {
+    d = await pairDoor("GET", "/api/orb/paired?ip=" + encodeURIComponent(current.ip));
+  } catch (e) {
+    const say = String(e.message || e);
+    pairNoticed(say);
+    state.textContent = /pair with this orb first/.test(say)
+      ? "Orb Manager is not paired with this orb" : say;
+    pairRenderList(null, "");
+    return;
+  }
+  const own = d.hub || d.you || "";
+  const mine = (d.callers || []).find((c) => c.id === own);
+  state.textContent = mine ? "paired as \u201c" + mine.name + "\u201d"
+    : (own ? "this hub has a caller id here, but the orb does not list it"
+           : "Orb Manager is not paired with this orb");
+  pairKnownFor = own ? current.ip : "";
+  pairRenderList(d.callers || [], own);
+  stopPairPoll();
+}
+
+// pairRenderList draws the orb's callers: kind word, last use, this hub's own
+// row marked, and a Remove on every row — the orb is the one that enforces it.
+function pairRenderList(rows, own) {
+  const ul = $("#pr-list");
+  ul.textContent = "";
+  if (rows === null) return;
+  if (!rows.length) {
+    const li = document.createElement("li");
+    li.className = "hint";
+    li.textContent = "the orb lists no callers";
+    ul.appendChild(li);
+    return;
+  }
+  for (const c of rows) {
+    const li = document.createElement("li");
+    const what = c.kind === "key" ? (c.type === "bearer" ? "bearer key" : "signed key") : c.kind;
+    const label = document.createElement("b");
+    label.textContent = c.name || c.id;
+    li.appendChild(label);
+    const bits = [what];
+    if (c.kind === "key" && Array.isArray(c.scopes) && c.scopes.length) bits.push(c.scopes.join(" "));
+    bits.push(c.last_use ? "used " + pairAgo(c.last_use) : "never used");
+    const span = document.createElement("span");
+    span.className = "hint";
+    span.textContent = " \u00b7 " + bits.join(" \u00b7 ");
+    li.appendChild(span);
+    if (own && c.id === own) {
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = "this hub";
+      li.appendChild(tag);
+    }
+    const off = document.createElement("button");
+    off.type = "button";
+    off.className = "ghost";
+    off.textContent = "Remove";
+    off.onclick = async () => {
+      const who = own && c.id === own ? "this hub's own pair" : "\u201c" + (c.name || c.id) + "\u201d";
+      const gone = await askConfirm({
+        title: "Remove this caller?",
+        body: "Remove " + who + " from this orb.",
+        detail: "Writes made with it stop working at once. Pairing again takes a fresh handshake.",
+        yes: "Remove",
+      });
+      if (!gone) return;
+      try {
+        await pairDoor("POST", "/api/orb/paired/remove", { ip: current.ip, id: c.id });
+      } catch (e) {
+        $("#pr-msg").textContent = String(e.message || e);
+        return;
+      }
+      if (own && c.id === own) pairBar(true);
+      pairKnownFor = "";
+      await pairReadList();
+    };
+    li.appendChild(off);
+    ul.appendChild(li);
+  }
+}
+
+function pairAgo(sec) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - Number(sec || 0));
+  if (s < 45) return "just now";
+  if (s < 5400) return Math.round(s / 60) + "m ago";
+  if (s < 172800) return Math.round(s / 3600) + "h ago";
+  return Math.round(s / 86400) + "d ago";
+}
+
+// pairStart is the LAN handshake: Pair on the face, Pair now on the bar. The
+// press answers as soon as the hub has the code, and the face then watches for
+// the knob: paired lands the list, none says the glass went dark under us.
+async function pairStart() {
+  const btn = $("#pr-pair"), msg = $("#pr-msg");
+  btn.disabled = true;
+  msg.textContent = "";
+  try {
+    const d = await pairDoor("POST", "/api/orb/pair", { ip: current.ip });
+    if (d.state === "confirm") pairShowCode(d.code);
+    else if (d.state === "paired") await pairLanded();
+    pairWatch();
+  } catch (e) {
+    const say = String(e.message || e);
+    msg.textContent = say;
+    // An already-running session answers 409: the code is on the glass and on
+    // the watch below, not a failure to leave the operator standing at.
+    if (/already pairing/.test(say)) pairWatch();
+    else pairNoticed(say);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function pairShowCode(code) {
+  const six = String(code || "").replace(/\D/g, "");
+  const half = Math.ceil(six.length / 2);
+  const digits = esc(six.slice(0, half)) + " " + esc(six.slice(half));
+  $("#pr-code-what").innerHTML = "Check the orb shows <b>" + digits + "</b>, then press its knob.";
+  $("#pr-code").hidden = false;
+  $("#pr-code-state").textContent = "waiting for the press";
+}
+
+// pairWatch follows a handshake already in flight — a face opened mid-pair, or
+// a 409 that says one is running, finds the session here and reads the code.
+function pairWatch() {
+  stopPairPoll();
+  pairPoll = setInterval(() => {
+    pairPollTick().catch(() => {});
+  }, 1200);
+}
+
+async function pairPollTick() {
+  let d;
+  try {
+    d = await pairDoor("GET", "/api/orb/pair/status?ip=" + encodeURIComponent(current.ip));
+  } catch (e) {
+    stopPairPoll();
+    $("#pr-code").hidden = true;
+    $("#pr-msg").textContent = String(e.message || e);
+    return;
+  }
+  if (d.state === "starting") return;
+  if (d.state === "confirm") {
+    if ($("#pr-code").hidden) pairShowCode(d.code);
+    return;
+  }
+  stopPairPoll();
+  if (d.state === "paired") await pairLanded();
+  else { $("#pr-code").hidden = true; pairReadList(); }   // none: the glass moved on
+}
+
+function stopPairPoll() {
+  if (pairPoll) { clearInterval(pairPoll); pairPoll = 0; }
+}
+
+async function pairLanded() {
+  $("#pr-code").hidden = true;
+  $("#pr-msg").textContent = "";
+  pairKnownFor = current.ip;
+  pairBar(false);
+  await pairReadList();
+}
+
+async function pairCablePress() {
+  const msg = $("#pr-msg");
+  msg.textContent = "";
+  try {
+    const d = await pairDoor("POST", "/api/orb/pair",
+      { ip: current.ip, cable: true, port: current.port });
+    await pairLanded();
+    msg.textContent = "paired over the cable as \u201c" + (d.name || "Orb Manager") + "\u201d";
+  } catch (e) {
+    msg.textContent = String(e.message || e);
+    pairNoticed(msg.textContent);
+  }
+}
+
+// --- the key door: mint once, show once, forget on Done -------------------------
+
+function pairForm(open) {
+  $("#pr-form").hidden = !open;
+  $("#pk-msg").textContent = "";
+  if (!open) return;
+  $("#pk-name").value = "";
+  $("#pk-type").value = "signed";
+  for (const box of $$("#pk-scopes input")) box.checked = false;
+  pairTypeGate();
+  $("#pk-name").focus();
+}
+
+// pairTypeGate is the form saying what the door will do anyway: a bearer key is
+// replayable on the LAN, so the device answers it on the control doors and
+// nowhere else, whatever the boxes say.
+function pairTypeGate() {
+  const bearer = $("#pk-type").value === "bearer";
+  for (const box of $$("#pk-scopes input")) {
+    box.disabled = bearer && box.value !== "control";
+    if (bearer) box.checked = box.value === "control";
+  }
+}
+
+async function pairMint() {
+  const msg = $("#pk-msg");
+  msg.textContent = "";
+  const name = $("#pk-name").value.trim();
+  if (!name) { msg.textContent = "the key needs a name"; return; }
+  const type = $("#pk-type").value;
+  const scopes = $$("#pk-scopes input").filter((b) => b.checked).map((b) => b.value);
+  if (!scopes.length) { msg.textContent = "pick at least one scope"; return; }
+  let d;
+  try {
+    d = await pairDoor("POST", "/api/orb/keys", { ip: current.ip, name, type, scopes });
+  } catch (e) {
+    msg.textContent = String(e.message || e);
+    return;
+  }
+  $("#pr-form").hidden = true;
+  $("#pr-key").hidden = false;
+  $("#pr-key-name").textContent = d.name || name;
+  $("#pr-key-kind").textContent = d.type === "bearer"
+    ? "bearer key \u00b7 " + (d.scopes || []).join(" ") + " \u00b7 sent as the Authorization header"
+    : "signed key \u00b7 " + (d.scopes || []).join(" ") + " \u00b7 id and secret for the caller's own signing";
+  $("#pr-key-value").textContent = d.type === "bearer"
+    ? (d.bearer || "")
+    : "id     " + d.id + "\nsecret " + (d.secret || "");
+  pairReadList().catch(() => {});
+}
+
+// --- the switch-over bar ---------------------------------------------------------
+// The one sentence that means the rules changed under this hub's feet: the orb
+// went from open to K2-enforcing, or a pair was removed from the orb itself.
+
+function pairBar(on) {
+  pairBarOn = !!on;
+  $("#mn-pairbar").hidden = !pairBarOn;
+}
+
+// pairAuthSeen is every status read's line about enforcement: off means the bar
+// is a lie; on means the bar appears the moment the hub learns it has no pair.
+function pairAuthSeen(on) {
+  if (!on) { pairKnownFor = current.ip; pairBar(false); return; }
+  if (pairBarOn || pairKnownFor === current.ip) return;
+  pairKnownFor = current.ip;
+  pairDoor("GET", "/api/orb/paired?ip=" + encodeURIComponent(current.ip))
+    .then(() => pairBar(false))
+    .catch(() => { pairKnownFor = ""; pairBar(true); });
+}
+
+// pairNoticed is the sentence hook: app.js's readDeviceJSON and this face's own
+// refusals call it with anything the orb said, and one sentence means the bar.
+function pairNoticed(say) {
+  if (/pair with this orb first/.test(String(say || ""))) {
+    pairKnownFor = "";
+    pairBar(true);
+  }
+}
+
+$("#pr-pair").onclick = pairStart;
+$("#pr-cable").onclick = pairCablePress;
+$("#pr-newkey").onclick = () => pairForm($("#pr-form").hidden);
+$("#pk-type").onchange = pairTypeGate;
+$("#pk-go").onclick = pairMint;
+$("#pk-cancel").onclick = () => pairForm(false);
+$("#pr-key-done").onclick = () => {
+  $("#pr-key").hidden = true;
+  $("#pr-key-value").textContent = "";
+  pairReadList().catch(() => {});
+};
+$("#mn-pairbar-go").onclick = () => { showTab("pair"); pairStart(); };
+
 // The library import lives on the Apps card, whose markup is static, so it binds once
 // at load rather than per render — a rebind on every render would stack handlers on the one
 // file input and install a picked file twice.

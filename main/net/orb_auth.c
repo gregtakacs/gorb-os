@@ -1,0 +1,1609 @@
+/* orb_auth — the orb's pairing, signature and permission core (K2, ruling 55).
+ *
+ * Pure C, no ESP-IDF: the same bytes the firmware links and tools/host_auth_test.py drives,
+ * which is the whole point of the slice — design §11's hostile cases are run against the code
+ * that ships, not against a port of it. The contract is orb_auth.h; the decisions are
+ * docs/specs/k2-design.md §2–§9. */
+#include "orb_auth.h"
+
+#include <string.h>
+
+#include "orb_json.h"
+
+/* The blob's own layout, and the record inside it: kind, type, scopes, name length, name,
+ * id, secret, and the three epochs, big-endian. Fixed size, so a count and an offset are a
+ * whole parser. */
+#define BLOB_V1     1
+#define REC_BYTES   88
+#define REC_KIND     0
+#define REC_TYPE     1
+#define REC_SCOPES   2
+#define REC_NLEN     3
+#define REC_NAME     4              /* 32 bytes, NUL-padded */
+#define REC_ID      36              /* 8 */
+#define REC_SECRET  44              /* 32 */
+#define REC_CREATED 76              /* 4 */
+#define REC_LASTUSE 80              /* 4 */
+#define REC_SAVED   84              /* 4 */
+
+/* ---- §8's refusals, verbatim: code, status, sentence ------------------------------- */
+
+typedef struct {
+    const char *code;
+    uint16_t    status;
+    const char *text;
+} orb_msg_t;
+
+static const orb_msg_t MSGS[] = {
+    { "wrong_host",        421, "this orb answers only to its own address" },
+    { "unpaired",          401, "pair with this orb first" },
+    { "stale_boot",        401, "the orb restarted since this was signed" },
+    { "stale_time",        401, "the request's time is more than five minutes from the orb's clock" },
+    { "bad_signature",     401, "the request's signature did not check out" },
+    { "replayed",          401, "this request was already used" },
+    { "forbidden",         403, "this caller is not allowed to do that" },
+    { "card_busy",         409, "another request is waiting on the orb's screen" },
+    { "no_reset",          410, "that factory reset is not waiting any more" },
+    { "too_late",          409, "the orb is already erasing itself" },
+    { "reset_on_glass",    409, "a factory reset is waiting on the orb's screen" },
+    { "busy",              429, "too many signed requests at once; try again in a minute" },
+    { "slow_down",         429, "too many knob events; slow down" },
+    { "too_large",         413, "the request body is too large" },
+    { "bad_request",       400, "the request is not valid" },
+    { "json_only",         415, "send this as application/json" },
+    { "full",              409, "this orb already has 8 paired callers; remove one first" },
+    { "pairing_busy",      409, "another pairing is waiting on the orb's screen" },
+    { "no_pairing",        410, "that pairing is not waiting any more" },
+    { "bad_commit",        400, "the key does not match its commitment" },
+    { "bad_key",           400, "that key cannot be used" },
+    { "no_such_caller",    404, "no paired caller with that id" },
+    { "no_such_app",       404, "no installed app by that name" },
+    { "not_walkable",      409, "that app can't be put on the display" },
+    { "pairing_on_glass",  409, "a pairing is waiting on the orb's screen" },
+    { "not_app_on_glass",  409, "knob input goes to an app; show one first" },
+    { "not_armed",         409, "a turn goes to an app that owns the knob; press first" },
+};
+
+const char *orb_auth_sentence(const char *code)
+{
+    size_t i;
+    if (!code) return NULL;
+    for (i = 0; i < sizeof MSGS / sizeof MSGS[0]; i++)
+        if (strcmp(MSGS[i].code, code) == 0) return MSGS[i].text;
+    return NULL;
+}
+
+int orb_auth_status_of(const char *code)
+{
+    size_t i;
+    if (!code) return 0;
+    for (i = 0; i < sizeof MSGS / sizeof MSGS[0]; i++)
+        if (strcmp(MSGS[i].code, code) == 0) return MSGS[i].status;
+    return 0;
+}
+
+const char *orb_auth_kind_name(uint8_t kind)
+{
+    switch (kind) {
+    case ORB_KIND_MANAGER: return "manager";
+    case ORB_KIND_PHONE:   return "phone";
+    case ORB_KIND_SDK:     return "sdk";
+    case ORB_KIND_KEY:     return "key";
+    default:               return NULL;
+    }
+}
+
+/* ---- small helpers ---------------------------------------------------------------- */
+
+/* The labels of design §3 and §5: ASCII, no terminator. */
+#define CODE_LABEL "GORB-CODE-1"
+#define PAIR_LABEL "GORB-PAIR-1"
+#define WRAP_LABEL "GORB-WRAP-1"
+#define SIG_LABEL  "GORB-HMAC-1"
+
+/* Exactly nbytes of lower-case hex, and nothing else (§1: a reader refuses upper case). */
+static bool hex_n(const char *s, size_t n, uint8_t *out, size_t nbytes)
+{
+    return s && n == nbytes * 2 && orb_hex_decode(s, n, out, nbytes) == (int)nbytes;
+}
+
+static bool hex_field(const char *s, uint8_t *out, size_t nbytes)
+{
+    return s && hex_n(s, strlen(s), out, nbytes);
+}
+
+static bool str_eq(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }
+
+static int cmp_nocase(const char *a, size_t an, const char *b, size_t bn)
+{
+    size_t i;
+    if (an != bn) return 1;
+    for (i = 0; i < an; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 1;
+    }
+    return 0;
+}
+
+/* §2/§3: 1–32 bytes of printable UTF-8 — no byte under 0x20, no 0x7f, no '"' or '\', and the
+ * multi-byte sequences must be real: no continuation lead, no overlong, no surrogate. */
+static bool name_ok(const char *s, size_t n)
+{
+    const unsigned char *u = (const unsigned char *)s;
+    size_t i;
+    if (n < 1 || n > ORB_AUTH_NAME_MAX) return false;
+    for (i = 0; i < n; ) {
+        unsigned c = u[i];
+        int k, j;
+        unsigned cp;
+        if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') return false;
+        if (c < 0x80) { i++; continue; }
+        if (c >= 0xC2 && c <= 0xDF)      { k = 1; cp = c & 0x1Fu; }
+        else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0Fu; }
+        else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07u; }
+        else return false;
+        if (i + (size_t)k >= n) return false;
+        for (j = 1; j <= k; j++) {
+            if ((u[i + (size_t)j] & 0xC0u) != 0x80u) return false;
+            cp = (cp << 6) | (unsigned)(u[i + (size_t)j] & 0x3F);
+        }
+        if (k == 2 && cp < 0x800u) return false;
+        if (k == 3 && (cp < 0x10000u || cp > 0x10FFFFu)) return false;
+        if (cp >= 0xD800u && cp <= 0xDFFFu) return false;
+        i += (size_t)k + 1;
+    }
+    return true;
+}
+
+static uint32_t clamp_u32(int64_t v)
+{
+    if (v <= 0) return 0;
+    if (v > 0xFFFFFFFFLL) return 0xFFFFFFFFu;
+    return (uint32_t)v;
+}
+
+static uint8_t count_callers(const orb_auth_t *a)
+{
+    size_t i;
+    uint8_t n = 0;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) if (a->callers[i].used) n++;
+    return n;
+}
+
+static int find_id(const orb_auth_t *a, const uint8_t id[8])
+{
+    size_t i;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++)
+        if (a->callers[i].used && memcmp(a->callers[i].id, id, 8) == 0) return (int)i;
+    return -1;
+}
+
+static int free_slot(const orb_auth_t *a)
+{
+    size_t i;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) if (!a->callers[i].used) return (int)i;
+    return -1;
+}
+
+/* The one place a record is made, so no path can forget a field or skip the dirty flag. A
+ * pairing brings its own secret; every other caller gets 32 fresh bytes. The caller must have
+ * checked that a slot is free and that the name passes name_ok(). */
+static int new_caller(orb_auth_t *a, uint8_t kind, uint8_t type, uint8_t scopes,
+                      const char *name, size_t nn, int64_t now, const uint8_t secret[32])
+{
+    int slot = free_slot(a);
+    orb_caller_t *c;
+    if (slot < 0 || !a->rng) return -1;
+    c = &a->callers[slot];
+    memset(c, 0, sizeof *c);
+    c->used = 1;
+    c->kind = kind;
+    c->type = type;
+    c->scopes = scopes;
+    a->rng(c->id, 8);
+    if (secret) memcpy(c->secret, secret, 32);
+    else        a->rng(c->secret, 32);
+    memcpy(c->name, name, nn);
+    c->created = clamp_u32(now);
+    c->last_use = 0;
+    c->last_use_saved = 0;
+    a->ncallers = count_callers(a);
+    a->dirty = 1;
+    return slot;
+}
+
+/* ---- §6: one class for every route the orb answers --------------------------------- */
+
+typedef struct {
+    const char      *path;
+    uint8_t          method;      /* ORB_AUTH_M_GET or ORB_AUTH_M_POST */
+    orb_auth_class_t cls;
+} orb_route_t;
+
+/* Copied from orb_net.c's table (k2-3 registers the K2 routes beside them). A route the table
+ * does not name, or names with another method, is NEVER: fail closed. */
+static const orb_route_t ROUTES[] = {
+    { "/",                         ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
+    { "/manifest.webmanifest",     ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
+    { "/icon.png",                 ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
+    { "/maps.js",                  ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
+    { "/api/v1/status",            ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
+    { "/api/v1/sd/preview",        ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
+    { "/generate_204",             ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
+    { "/hotspot-detect.html",      ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
+    { "/favicon.ico",              ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
+    { "/gen_204",                  ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
+    { "/connect/test.php",         ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
+    { "/api/v1/pair/begin",        ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
+    { "/api/v1/pair/reveal",       ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
+    { "/api/v1/pair/wait",         ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
+    { "/api/v1/wifi/scan",         ORB_AUTH_M_GET,  ORB_AUTH_WIFI_SETUP },
+    { "/api/v1/wifi/join",         ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },
+    { "/api/v1/wifi/ap",           ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },
+    { "/api/v1/wifi/mode",         ORB_AUTH_M_POST, ORB_AUTH_WIFI },
+    { "/api/v1/reprov",            ORB_AUTH_M_POST, ORB_AUTH_WIFI },
+    { "/api/v1/ota",               ORB_AUTH_M_POST, ORB_AUTH_FIRMWARE },
+    { "/api/v1/factory",           ORB_AUTH_M_POST, ORB_AUTH_RESET },
+    { "/api/v1/factory/wait",      ORB_AUTH_M_POST, ORB_AUTH_RESET },
+    { "/api/v1/factory/cancel",    ORB_AUTH_M_POST, ORB_AUTH_RESET },
+    { "/api/v1/paired",            ORB_AUTH_M_GET,  ORB_AUTH_PAIRADMIN },
+    { "/api/v1/paired/remove",     ORB_AUTH_M_POST, ORB_AUTH_PAIRADMIN },
+    { "/api/v1/keys",              ORB_AUTH_M_POST, ORB_AUTH_PAIRADMIN },
+    { "/api/v1/control/show",      ORB_AUTH_M_POST, ORB_AUTH_CONTROL },
+    { "/api/v1/control/knob",      ORB_AUTH_M_POST, ORB_AUTH_CONTROL },
+    { "/api/v1/sd/mkdir",          ORB_AUTH_M_POST, ORB_AUTH_FILES },
+    { "/api/v1/sd/rm",             ORB_AUTH_M_POST, ORB_AUTH_FILES },
+    { "/api/v1/sd/write",          ORB_AUTH_M_POST, ORB_AUTH_FILES },
+    { "/api/v1/sd/theme",          ORB_AUTH_M_POST, ORB_AUTH_THEMES },
+    { "/api/v1/sd/bundle",         ORB_AUTH_M_POST, ORB_AUTH_THEMES },
+    { "/api/v1/sd/delete",         ORB_AUTH_M_POST, ORB_AUTH_THEMES },
+    { "/api/v1/sd/rescan",         ORB_AUTH_M_POST, ORB_AUTH_THEMES },
+    { "/api/v1/apps/install",      ORB_AUTH_M_POST, ORB_AUTH_APPS },
+    { "/api/v1/apps/face",         ORB_AUTH_M_POST, ORB_AUTH_APPS },
+    { "/api/v1/apps/uninstall",    ORB_AUTH_M_POST, ORB_AUTH_APPS },
+    { "/api/v1/apps/clear",        ORB_AUTH_M_POST, ORB_AUTH_APPS },
+    { "/api/v1/sd/app",            ORB_AUTH_M_POST, ORB_AUTH_APPS },
+    { "/api/v1/config",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/name",              ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/home",              ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/places",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/places/maps",       ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/sound",             ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/sound/test",        ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/units",             ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/display",           ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/carousel",          ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/apps/cfg",          ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/reboot",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/config",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/home",              ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/places",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/sound",             ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/units",             ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/display",           ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/apps",              ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/apps/editor",       ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/apps/cfg",          ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/apps/settings",     ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/carousel",          ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/sd",                ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/sd/ls",             ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/sd/design",         ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/theme_cache",       ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    /* CONFIG_ORB_DEBUG_HTTP's three named doors; the /api/v1/debug/ prefix is the whole
+     * family whatever method a bench script tries, and those three are GET-only by the table. */
+    { "/api/v1/screen",            ORB_AUTH_M_GET,  ORB_AUTH_DEBUG },
+    { "/api/v1/fb",                ORB_AUTH_M_GET,  ORB_AUTH_DEBUG },
+    { "/api/v1/log",               ORB_AUTH_M_GET,  ORB_AUTH_DEBUG },
+};
+
+orb_auth_class_t orb_auth_route_class(const char *path, size_t len, int method)
+{
+    size_t i;
+    if (!path) return ORB_AUTH_NEVER;
+    /* The table holds one row per (path, method), and a path may appear twice with different
+     * rights — `/api/v1/config` is READ for GET and SETTINGS for POST. A row whose method is not
+     * this one's is therefore not an answer: the scan goes on, and NEVER is only what is left
+     * when no row matched at all. */
+    for (i = 0; i < sizeof ROUTES / sizeof ROUTES[0]; i++) {
+        const size_t n = strlen(ROUTES[i].path);
+        if (n == len && memcmp(path, ROUTES[i].path, n) == 0 &&
+            ROUTES[i].method == (uint8_t)method)
+            return ROUTES[i].cls;
+    }
+    if (len >= 14 && memcmp(path, "/api/v1/debug/", 14) == 0) return ORB_AUTH_DEBUG;
+    return ORB_AUTH_NEVER;
+}
+
+/* ---- §6's rights ------------------------------------------------------------------ */
+
+/* K2b §1: a phone is a person with all of a manager's rights, so there is no phone list any
+ * more — the only kind the network still turns away over rights is a key, and that is the
+ * scope check at the bottom of orb_auth_may. */
+static uint8_t scope_of_class(orb_auth_class_t cls)
+{
+    switch (cls) {
+    case ORB_AUTH_READ:     return ORB_SCOPE_READ;
+    case ORB_AUTH_SETTINGS: return ORB_SCOPE_SETTINGS;
+    case ORB_AUTH_THEMES:   return ORB_SCOPE_THEMES;
+    case ORB_AUTH_APPS:     return ORB_SCOPE_APPS;
+    case ORB_AUTH_CONTROL:  return ORB_SCOPE_CONTROL;
+    default:                return 0;   /* reset and debug are not scopes: no key gets them */
+    }
+}
+
+bool orb_auth_may(const orb_caller_t *c, orb_auth_class_t cls)
+{
+    uint8_t want;
+    if (!c || !c->used || cls == ORB_AUTH_NEVER) return false;
+    if (c->kind == ORB_KIND_MANAGER || c->kind == ORB_KIND_PHONE ||
+        c->kind == ORB_KIND_SDK)
+        return true;                               /* a person: a phone is a manager (§1) */
+    if (c->kind != ORB_KIND_KEY) return false;     /* an unknown kind: fail closed */
+    if (c->type == ORB_KEY_BEARER) return cls == ORB_AUTH_CONTROL;   /* §5: control only */
+    if (c->type != ORB_KEY_SIGNED) return false;
+    want = scope_of_class(cls);                    /* a key: its scopes and nothing else */
+    return want != 0 && (unsigned)(c->scopes & want) == want;
+}
+
+/* ---- §8 step 1: the host check, the thing a rebinding cannot get past -------------- */
+
+/* The name lower-cased, one trailing dot and one ":<port>" suffix gone, into out. False for
+ * anything that cannot be ours: empty, too long, a second dot, or a port that is not the one. */
+static bool host_name(const char *host, char *out, size_t cap, unsigned port)
+{
+    size_t n, i;
+    const char *colon;
+    if (!host || !*host) return false;
+    n = strlen(host);
+    if (n == 0 || n >= cap) return false;
+    for (i = 0; i < n; i++)
+        out[i] = (host[i] >= 'A' && host[i] <= 'Z') ? (char)(host[i] + 32) : host[i];
+    out[n] = 0;
+    if (out[n - 1] == '.') {
+        out[--n] = 0;
+        if (n == 0 || out[n - 1] == '.') return false;
+    }
+    colon = memchr(out, ':', n);
+    if (!colon) return true;
+    {
+        const size_t pn = n - (size_t)(colon - out) - 1;
+        uint32_t v = 0;
+        if (pn == 0 || pn > 5) return false;
+        for (i = 0; i < pn; i++) {
+            if (colon[1 + i] < '0' || colon[1 + i] > '9') return false;
+            v = v * 10u + (uint32_t)(colon[1 + i] - '0');
+        }
+        if (v != port || colon == out) return false;
+    }
+    out[colon - out] = 0;
+    return true;
+}
+
+bool orb_auth_host_ok(const char *host, const char *sta_ip, const char *ap_ip,
+                      const char *mdns_host, unsigned port)
+{
+    char want[80];
+    const char *mine[3];
+    size_t i;
+    if (!host_name(host, want, sizeof want, port)) return false;
+    mine[0] = sta_ip;
+    mine[1] = ap_ip;
+    mine[2] = mdns_host;
+    for (i = 0; i < 3; i++)
+        if (mine[i] && *mine[i] &&
+            cmp_nocase(want, strlen(want), mine[i], strlen(mine[i])) == 0) return true;
+    return false;
+}
+
+/* ---- state ------------------------------------------------------------------------ */
+
+static void pair_drop(orb_auth_t *a)
+{
+    orb_wipe(a->p_sko, 32);
+    orb_wipe(a->p_shared, 32);
+    orb_wipe(a->p_commit, 32);
+    orb_wipe(a->p_pko, 32);
+    orb_wipe(a->p_pkc, 32);
+    memset(a->p_name, 0, sizeof a->p_name);
+    memset(a->p_code, 0, sizeof a->p_code);
+    memset(a->p_end, 0, sizeof a->p_end);
+    memset(a->p_id, 0, sizeof a->p_id);
+    a->p_kind = 0;
+    a->p_st = 0;
+}
+
+/* K2b §3.2. The card is not in the blob, so the two drops below are the whole of its life. */
+static void reset_drop(orb_auth_t *a)
+{
+    memset(a->r_id, 0, sizeof a->r_id);
+    memset(a->r_cid, 0, sizeof a->r_cid);
+    memset(a->r_name, 0, sizeof a->r_name);
+    a->r_kind = 0;
+    a->r_begin = 0;
+    a->r_st = ORB_RESET_NONE;
+}
+
+/* WAITING dies before the knob ever moves: the TTL runs out, or the requester is gone from the
+ * list (removed on the dial or over the LAN). CONFIRMED is final for this boot: the card stays
+ * up and every `now` is ignored. */
+static void reset_prune(orb_auth_t *a, int64_t now)
+{
+    if (a->r_st != ORB_RESET_WAITING) return;
+    if (now - a->r_begin > (int64_t)ORB_AUTH_RESET_TTL_S * 1000) { reset_drop(a); return; }
+    if (find_id(a, a->r_cid) < 0) reset_drop(a);
+}
+
+void orb_auth_init(orb_auth_t *a, void (*rng)(uint8_t *out, size_t n))
+{
+    memset(a, 0, sizeof *a);
+    a->rng = rng;
+    a->k_tok = ORB_AUTH_KNOB_TOKENS;
+    if (rng) rng(a->boot, 16);
+}
+
+void orb_auth_boot_hex(const orb_auth_t *a, char out[33])
+{
+    orb_hex_encode(a->boot, 16, out);
+}
+
+void orb_auth_clear(orb_auth_t *a)
+{
+    size_t i;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) orb_wipe(&a->callers[i], sizeof a->callers[i]);
+    a->ncallers = 0;
+    pair_drop(a);
+    reset_drop(a);                /* K2b §3.2: the card goes with the list */
+    a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */
+}
+
+/* ---- §4: the body hash, checked as the handler reads ------------------------------ */
+
+void orb_auth_body_arm(orb_auth_body_t *b, const uint8_t want[32], size_t content_len)
+{
+    memset(b, 0, sizeof *b);
+    memcpy(b->want, want, 32);
+    b->left = content_len;
+    b->armed = true;
+    orb_sha256_init(&b->sha);
+}
+
+bool orb_auth_body_feed(orb_auth_body_t *b, const void *p, size_t n)
+{
+    if (!b->armed) return !b->bad;
+    if (n > b->left) {                     /* more than the request declared */
+        b->bad = true;
+        b->armed = false;
+        return false;
+    }
+    orb_sha256_update(&b->sha, p, n);
+    b->left -= n;
+    if (b->left == 0) {
+        uint8_t got[32];
+        b->armed = false;
+        orb_sha256_final(&b->sha, got);
+        if (!orb_ct_eq(got, b->want, 32)) b->bad = true;
+        orb_wipe(got, 32);
+    }
+    return !b->bad;
+}
+
+/* ---- §8 steps 1–12: the gate, one early return per step --------------------------- */
+
+/* FIPS 180-4's own first case: the hash of no bytes, which is what X-Orb-Body carries when
+ * there is no body. A request that declares no body and names another hash is refused: that is
+ * a signature taken off a request that had one. */
+static const uint8_t SHA256_EMPTY[32] = {
+    0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+    0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55
+};
+
+/* §4's X-Orb-Time: 1–12 ASCII digits, no sign. Twelve digits cannot overflow an int64. */
+static bool time_field(const char *s, int64_t *out)
+{
+    int64_t v = 0;
+    size_t i, n;
+    if (!s) return false;
+    n = strlen(s);
+    if (n < 1 || n > 12) return false;
+    for (i = 0; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        v = v * 10 + (int64_t)(s[i] - '0');
+    }
+    *out = v;
+    return true;
+}
+
+/* An entry is live while its time is within the window of now (§4); t 0 is a free slot. */
+static bool nonce_live(const orb_auth_t *a, size_t k, int64_t now)
+{
+    const int64_t t = a->nonces[k].t;
+    const int64_t d = t > now ? t - now : now - t;
+    return t != 0 && d <= (int64_t)ORB_AUTH_WINDOW_S;
+}
+
+static void hmac_line(orb_hmac_ctx *h, const char *s, size_t n)
+{
+    orb_hmac_update(h, "\n", 1);
+    orb_hmac_update(h, s, n);
+}
+
+/* §4's canonical string, HMAC'd with the caller's secret — streamed, so nothing has to hold a
+ * request-target of whatever length a client sends. Values go in exactly as sent, which is why
+ * every one of them was checked to be lower-case hex or digits first. */
+static void sign_of(const uint8_t secret[32], const char *method, const char *target,
+                    const char *body, const char *time_s, const char *nonce,
+                    const char *boot, const char *caller, uint8_t out[32])
+{
+    orb_hmac_ctx h;
+    char up[16];
+    size_t i;
+    orb_hmac_init(&h, secret, 32);
+    orb_hmac_update(&h, SIG_LABEL, 11);
+    for (i = 0; i + 1 < sizeof up && method[i]; i++)
+        up[i] = (method[i] >= 'a' && method[i] <= 'z') ? (char)(method[i] - 32) : method[i];
+    up[i] = 0;
+    hmac_line(&h, up, i);
+    hmac_line(&h, target, strlen(target));
+    hmac_line(&h, body, strlen(body));
+    hmac_line(&h, time_s, strlen(time_s));
+    hmac_line(&h, nonce, strlen(nonce));
+    hmac_line(&h, boot, strlen(boot));
+    hmac_line(&h, caller, strlen(caller));
+    orb_hmac_final(&h, out);
+}
+
+static void refuse(orb_auth_verdict_t *v, int status, const char *code)
+{
+    v->status = status;
+    v->code = code;
+    v->caller = -1;
+    v->bearer = false;
+    v->body_armed = false;
+    memset(v->body_want, 0, sizeof v->body_want);
+}
+
+void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *v)
+{
+    const char *target = r->target ? r->target : "";
+    const char *q = strchr(target, '?');
+    const size_t plen = q ? (size_t)(q - target) : strlen(target);
+    bool knob = false;                                    /* the one bucketed route (§7) */
+    const int64_t kms = r->now_ms ? r->now_ms : r->now * 1000;
+    uint8_t boot[16], id[8], nce[16], want[32], sig[32], got[32];
+    int64_t t = 0;
+    int i = -1;
+    size_t k;
+
+    memset(v, 0, sizeof *v);
+    v->caller = -1;
+    v->cls = orb_auth_route_class(target, plen, r->method);
+    knob = v->cls == ORB_AUTH_CONTROL && plen == 20 &&
+           memcmp(target, "/api/v1/control/knob", 20) == 0;
+
+    /* 1. the host check — what a rebound page still gets wrong (CAPTIVE cannot send ours) */
+    if (v->cls != ORB_AUTH_CAPTIVE &&
+        !orb_auth_host_ok(r->host, r->sta_ip, r->ap_ip, r->mdns_host, r->port))
+        return refuse(v, 421, "wrong_host");
+    /* 2. a request-target that is not a path is not ours to answer */
+    if (target[0] != '/') return refuse(v, 400, "bad_request");
+    /* 3. the open doors, and set-up's Wi-Fi while the hotspot is the only way in */
+    if (v->cls == ORB_AUTH_OPEN || v->cls == ORB_AUTH_CAPTIVE || v->cls == ORB_AUTH_PAIRING ||
+        (v->cls == ORB_AUTH_WIFI_SETUP && r->setup_boot)) { v->status = 0; return; }
+    /* 4. the doors the network does not answer at all — and since K2b, the factory reset is
+     * not one of them: it is a route with a card behind it (§3.1). */
+    if (v->cls == ORB_AUTH_NEVER)
+        return refuse(v, 403, "forbidden");
+    /* 5. a bearer key: replayable by anyone who watches the LAN, so control only (§5) */
+    if (r->authorization && strncmp(r->authorization, "Bearer ", 7) == 0) {
+        const char *tok = r->authorization + 7;
+        const size_t tl = strlen(tok);
+        uint8_t bid[8], bsec[32];
+        if (tl != 86 || memcmp(tok, "orbk_", 5) != 0 || tok[21] != '_' ||
+            !hex_n(tok + 5, 16, bid, 8) || !hex_n(tok + 22, 64, bsec, 32))
+            return refuse(v, 401, "unpaired");   /* §8 step 5: not one of ours */
+        i = find_id(a, bid);
+        if (i < 0 || a->callers[i].kind != ORB_KIND_KEY || a->callers[i].type != ORB_KEY_BEARER ||
+            !orb_ct_eq(a->callers[i].secret, bsec, 32)) return refuse(v, 401, "unpaired");
+        if (v->cls != ORB_AUTH_CONTROL) return refuse(v, 403, "forbidden");
+        if (knob && !orb_auth_knob_take(a, kms)) return refuse(v, 429, "slow_down");
+        a->callers[i].last_use = clamp_u32(r->now);
+        v->status = 0;
+        v->bearer = true;
+        v->caller = i;
+        return;
+    }
+    /* 6. who is signing: a stored caller, and never a bearer key */
+    if (!hex_field(r->caller, id, 8)) return refuse(v, 401, "unpaired");
+    i = find_id(a, id);
+    if (i < 0 || (a->callers[i].kind == ORB_KIND_KEY && a->callers[i].type == ORB_KEY_BEARER))
+        return refuse(v, 401, "unpaired");
+    /* 7. one boot only: the nonce store dies with the boot, so must the signature */
+    if (!hex_field(r->boot, boot, 16) || !orb_ct_eq(boot, a->boot, 16))
+        return refuse(v, 401, "stale_boot");
+    /* 8. the orb's own clock, whatever it says it is (§4's decision) */
+    /* time 0 is refused: step 11's store marks an empty slot with t == 0, so a nonce kept at
+     * time 0 would be replayable while an unset clock (0 at boot) is within the window of it */
+    if (!time_field(r->time, &t) || t == 0) return refuse(v, 401, "stale_time");
+    {
+        const int64_t d = t > r->now ? t - r->now : r->now - t;
+        if (d > (int64_t)ORB_AUTH_WINDOW_S) return refuse(v, 401, "stale_time");
+    }
+    /* 9. the three hex fields, and the HMAC over the canonical string */
+    if (!hex_field(r->nonce, nce, 16) || !hex_field(r->body, want, 32) ||
+        !hex_field(r->sig, sig, 32)) return refuse(v, 401, "bad_signature");
+    if (r->content_len == 0 && !orb_ct_eq(want, SHA256_EMPTY, 32))
+        return refuse(v, 401, "bad_signature");
+    sign_of(a->callers[i].secret, r->method_str ? r->method_str : "", target, r->body, r->time,
+            r->nonce, r->boot, r->caller, got);
+    if (!orb_ct_eq(got, sig, 32)) return refuse(v, 401, "bad_signature");
+    /* 10. may this caller do this thing (§6's rights) */
+    if (!orb_auth_may(&a->callers[i], v->cls)) return refuse(v, 403, "forbidden");
+    /* 10b. the knob's one global bucket, in front of everything it could cost (§7) */
+    if (knob && !orb_auth_knob_take(a, kms)) return refuse(v, 429, "slow_down");
+    /* 11. once, and only once: recorded after the signature held, so garbage cannot
+     * fill the store */
+    for (k = 0; k < ORB_AUTH_NONCE_SLOTS; k++)
+        if (a->nonces[k].t != 0 && memcmp(a->nonces[k].n, nce, 16) == 0 &&
+            nonce_live(a, k, r->now))
+            return refuse(v, 401, "replayed");
+    for (k = 0; k < ORB_AUTH_NONCE_SLOTS; k++) if (!nonce_live(a, k, r->now)) break;
+    if (k == ORB_AUTH_NONCE_SLOTS) return refuse(v, 429, "busy");
+    memcpy(a->nonces[k].n, nce, 16);
+    a->nonces[k].t = t;
+    /* 12. the body is the handler's problem now, and the hash is the handler's guard */
+    v->status = 0;
+    v->caller = i;
+    a->callers[i].last_use = clamp_u32(r->now);
+    if (r->content_len > 0) {
+        v->body_armed = true;
+        memcpy(v->body_want, want, sizeof want);
+    }
+}
+
+/* ---- §8's refusal body, and the little JSON writer every answer here uses ---------- */
+
+typedef struct {
+    char  *p;
+    size_t n, cap;
+    bool   over;
+} sb_t;
+
+static void sb_text(sb_t *b, const char *s, size_t n)
+{
+    if (b->over || b->n + n >= b->cap) { b->over = true; return; }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+}
+
+static void sb_str(sb_t *b, const char *s) { sb_text(b, s, strlen(s)); }
+
+static void sb_ch(sb_t *b, char c) { sb_text(b, &c, 1); }
+
+static void sb_hex(sb_t *b, const uint8_t *in, size_t n)
+{
+    static const char HEX[] = "0123456789abcdef";
+    size_t i;
+    for (i = 0; i < n; i++) {
+        sb_ch(b, HEX[in[i] >> 4]);
+        sb_ch(b, HEX[in[i] & 15u]);
+    }
+}
+
+/* Decimal, no printf dialect to lean on: the epochs are the only numbers these answers
+ * carry and they never exceed a uint32, but a caller's X-Orb-Time can. */
+static void sb_num(sb_t *b, int64_t v)
+{
+    char d[24];
+    int i = 0;
+    if (v < 0) { sb_ch(b, '-'); v = -v; }
+    do {
+        d[i++] = (char)('0' + (int)(v % 10));
+        v /= 10;
+    } while (i < (int)sizeof d && v);
+    while (i > 0) sb_ch(b, d[--i]);
+}
+
+static int sb_done(sb_t *b)
+{
+    if (b->over) { b->p[0] = 0; return 0; }
+    b->p[b->n] = 0;
+    return (int)b->n;
+}
+
+int orb_auth_refusal_json(const orb_auth_t *a, const char *code, int64_t now, char *out, size_t cap)
+{
+    const char *text = orb_auth_sentence(code);
+    sb_t b;
+    if (!out || cap == 0 || !text) { if (out && cap) out[0] = 0; return 0; }
+    b.p = out;
+    b.n = 0;
+    b.cap = cap;
+    b.over = false;
+    sb_str(&b, "{\"error\":\"");
+    sb_str(&b, text);
+    sb_str(&b, "\",\"code\":\"");
+    sb_str(&b, code);
+    sb_str(&b, "\"");
+    /* The two refusals that say anything about the orb say it on purpose: the epoch is already
+     * public in status, and so is the boot id (§4's re-sync). */
+    if (strcmp(code, "stale_time") == 0 || strcmp(code, "stale_boot") == 0) {
+        char boot[33];
+        sb_str(&b, ",\"epoch\":");
+        sb_num(&b, now);
+        sb_str(&b, ",\"boot\":\"");
+        orb_hex_encode(a->boot, 16, boot);
+        sb_str(&b, boot);
+        sb_ch(&b, '"');
+    }
+    sb_ch(&b, '}');
+    return sb_done(&b);
+}
+
+/* A route's refusal, in the same shape, at the status the code's row gives. */
+static int deny(const orb_auth_t *a, int64_t now, const char *code, char *out, size_t cap)
+{
+    orb_auth_refusal_json(a, code, now, out, cap);
+    return orb_auth_status_of(code);
+}
+
+/* A body route's front door: JSON or nothing, and never more than a control body's worth. */
+static const char *body_pre(bool json_ct, size_t n)
+{
+    if (!json_ct) return "json_only";
+    if (n > ORB_AUTH_BODY_MAX) return "too_large";
+    if (n == 0) return "bad_request";
+    return NULL;
+}
+
+/* Eight callers, and not one more: the same answer at either door (§2). */
+static int cap_hit(orb_auth_t *a, int64_t now, char *out, size_t cap)
+{
+    if (count_callers(a) >= ORB_AUTH_MAX_CALLERS) return deny(a, now, "full", out, cap);
+    return 0;
+}
+
+/* ---- the body parsers: one flat object, exactly the keys the route names ----------- */
+
+#define FLD_MAX   4
+#define ARR_MAX   6
+#define ARR_EL   16       /* a scope name fits; anything longer is refused by the compare */
+
+typedef struct {
+    uint8_t type;                                  /* the ORB_JSON_* event, 0 = the key was absent */
+    uint8_t trunc;                                 /* its key or its value was cut: a refusal */
+    uint8_t na;                                    /* ARR: the number of string elements */
+    double  num;
+    char    s[ORB_JSON_STR_MAX + 1];
+    char    a[ARR_MAX][ARR_EL];                    /* ARR: the elements */
+} fld_t;
+
+/* Pulls one flat object whose members are exactly `keys` — each once, no extras, nothing
+ * nested the route did not ask for. False is the route's 400 bad_request. A truncated key or
+ * value counts as malformed rather than as a shorter one (orb_json.h). */
+static bool body_scan(const char *body, size_t n, const char *const *keys, int nk, fld_t *f)
+{
+    orb_json_t j;
+    orb_json_tok_t t;
+    int i;
+
+    for (i = 0; i < nk; i++) memset(&f[i], 0, sizeof f[i]);
+    orb_json_begin(&j, body, n);
+    if (orb_json_next(&j, &t) != ORB_JSON_OBJ || t.depth != 0) return false;
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        int idx = -1;
+        if (r == ORB_JSON_OBJ_END) break;
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_ARR_END || r == ORB_JSON_END) return false;
+        for (i = 0; i < nk; i++) if (strcmp(t.key, keys[i]) == 0) { idx = i; break; }
+        if (idx < 0 || f[idx].type != 0) return false;      /* unknown, or the same key twice */
+        f[idx].type = (uint8_t)r;
+        f[idx].trunc = (uint8_t)(t.key_trunc | t.str_trunc);
+        f[idx].num = t.num;
+        if (r == ORB_JSON_STR) memcpy(f[idx].s, t.str, sizeof f[idx].s);
+        if (r == ORB_JSON_OBJ) {
+            if (orb_json_skip(&j) == ORB_JSON_ERROR) return false;
+        }
+        if (r == ORB_JSON_ARR) {
+            for (;;) {
+                const int32_t e = orb_json_next(&j, &t);
+                if (e == ORB_JSON_ARR_END) break;
+                if (e != ORB_JSON_STR || f[idx].na >= ARR_MAX) return false;
+                if (t.str_trunc || strlen(t.str) >= ARR_EL) f[idx].trunc = 1;
+                memcpy(f[idx].a[f[idx].na], t.str, ARR_EL - 1);
+                f[idx].a[f[idx].na][ARR_EL - 1] = 0;
+                f[idx].na++;
+            }
+        }
+    }
+    if (orb_json_next(&j, &t) != ORB_JSON_END) return false;         /* anything after the } */
+    for (i = 0; i < nk; i++) if (f[i].type == 0) return false;       /* a key nobody sent */
+    return true;
+}
+
+/* A fixed answer, in the caller's buffer: 200, or 413 when it does not fit. */
+static int say(const char *s, char *out, size_t cap)
+{
+    const size_t n = strlen(s);
+    if (n + 1 > cap) { out[0] = 0; return 413; }
+    memcpy(out, s, n + 1);
+    return 200;
+}
+
+/* ---- §3: the pairing state machine, one at a time --------------------------------- */
+
+enum { P_NONE = 0, P_BEGIN = 1, P_CONFIRM = 2, P_PAIRED = 3, P_ENDED = 4 };
+
+static void pair_prune(orb_auth_t *a, int64_t now)
+{
+    bool dead = false;
+    /* Every `now` in this section is the monotonic millisecond clock, which is what the caller
+     * has to hand out; §8's X-Orb-Time is the wall clock in seconds and never comes here. */
+    switch (a->p_st) {
+    case P_BEGIN:
+        dead = now - a->p_begin > (int64_t)ORB_AUTH_REVEAL_S * 1000;
+        break;
+    case P_CONFIRM:
+        dead = now - a->p_begin > (int64_t)ORB_AUTH_PAIR_TTL_S * 1000;
+        break;
+    case P_PAIRED:
+    case P_ENDED:
+        dead = now - a->p_answer > (int64_t)ORB_AUTH_PAIRED_KEEP_S * 1000;
+        break;
+    default: break;
+    }
+    if (dead) pair_drop(a);
+}
+
+static int kind_of_name(const char *s)
+{
+    if (strcmp(s, "manager") == 0) return ORB_KIND_MANAGER;
+    if (strcmp(s, "phone") == 0)   return ORB_KIND_PHONE;
+    if (strcmp(s, "sdk") == 0)     return ORB_KIND_SDK;
+    if (strcmp(s, "key") == 0)     return ORB_KIND_KEY;
+    return 0;
+}
+
+/* The six digits both screens show (§3 step 3): the first four bytes of
+ * SHA-256(label || pkC || pkO) as a big-endian uint32, mod 1 000 000. */
+static void code_of(const uint8_t pkc[32], const uint8_t pko[32], char out[7])
+{
+    uint8_t h[32];
+    orb_sha256_ctx c;
+    uint32_t v;
+    int i;
+    orb_sha256_init(&c);
+    orb_sha256_update(&c, CODE_LABEL, 11);
+    orb_sha256_update(&c, pkc, 32);
+    orb_sha256_update(&c, pko, 32);
+    orb_sha256_final(&c, h);
+    v = (((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) | ((uint32_t)h[2] << 8) | (uint32_t)h[3])
+        % 1000000u;
+    for (i = 5; i >= 0; i--) { out[i] = (char)('0' + (int)(v % 10u)); v /= 10u; }
+    out[6] = 0;
+}
+
+int orb_auth_pair_begin(orb_auth_t *a, bool json_ct, const char *body, size_t n,
+                        int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "name", "kind", "commit" };
+    fld_t f[3];
+    const char *bad = body_pre(json_ct, n);
+    int kind, rc;
+    uint8_t commit[32];
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (!body_scan(body, n, KEYS, 3, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || !name_ok(f[0].s, strlen(f[0].s)))
+        return deny(a, now, "bad_request", out, cap);
+    kind = (f[1].type == ORB_JSON_STR && !f[1].trunc) ? kind_of_name(f[1].s) : 0;
+    if (kind == 0 || kind == ORB_KIND_KEY) return deny(a, now, "bad_request", out, cap);
+    if (f[2].type != ORB_JSON_STR || !hex_field(f[2].s, commit, sizeof commit))
+        return deny(a, now, "bad_request", out, cap);
+    pair_prune(a, now);
+    rc = cap_hit(a, now, out, cap);                       /* §2's eight, and a spent orb */
+    if (rc) return rc;
+    reset_prune(a, now);                                  /* K2b §3.1: one card at a time */
+    if (a->r_st != ORB_RESET_NONE) return deny(a, now, "card_busy", out, cap);
+    if (a->p_st != P_NONE) return deny(a, now, "pairing_busy", out, cap);
+    if (!a->rng) return deny(a, now, "bad_request", out, cap);
+    a->rng(a->p_id, 8);
+    a->rng(a->p_sko, 32);                     /* this pairing's own key, and no other's */
+    orb_x25519_base(a->p_pko, a->p_sko);
+    memcpy(a->p_commit, commit, 32);
+    memcpy(a->p_name, f[0].s, strlen(f[0].s));
+    a->p_kind = (uint8_t)kind;
+    a->p_begin = now;
+    a->p_st = P_BEGIN;
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"pair\":\"");
+    sb_hex(&b, a->p_id, 8);
+    sb_str(&b, "\",\"orb_pub\":\"");
+    sb_hex(&b, a->p_pko, 32);
+    sb_str(&b, "\",\"expires\":");
+    sb_num(&b, ORB_AUTH_PAIR_TTL_S);
+    sb_ch(&b, '}');
+    if (sb_done(&b) == 0) return 413;
+    return 200;
+}
+
+int orb_auth_pair_reveal(orb_auth_t *a, bool json_ct, const char *body, size_t n,
+                         int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "pair", "pub" };
+    fld_t f[2];
+    const char *bad = body_pre(json_ct, n);
+    uint8_t pid[8], pkc[32], h[32];
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (!body_scan(body, n, KEYS, 2, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || !hex_field(f[0].s, pid, 8))
+        return deny(a, now, "bad_request", out, cap);
+    if (f[1].type != ORB_JSON_STR || !hex_field(f[1].s, pkc, sizeof pkc))
+        return deny(a, now, "bad_request", out, cap);
+    pair_prune(a, now);
+    if (a->p_st != P_BEGIN || memcmp(a->p_id, pid, 8) != 0)
+        return deny(a, now, "no_pairing", out, cap);
+    orb_sha256(pkc, sizeof pkc, h);
+    if (!orb_ct_eq(h, a->p_commit, sizeof h)) {           /* the key is not the one committed */
+        pair_drop(a);
+        return deny(a, now, "bad_commit", out, cap);
+    }
+    orb_wipe(a->p_commit, sizeof a->p_commit);            /* spent: it has just been checked */
+    orb_x25519(a->p_shared, a->p_sko, pkc);
+    orb_wipe(a->p_sko, sizeof a->p_sko);                  /* the private key never outlives this */
+    if (orb_is_zero32(a->p_shared)) {                     /* a low-order key (§1) */
+        pair_drop(a);
+        return deny(a, now, "bad_key", out, cap);
+    }
+    memcpy(a->p_pkc, pkc, sizeof pkc);
+    code_of(pkc, a->p_pko, a->p_code);
+    a->p_st = P_CONFIRM;
+    return say("{\"state\":\"confirm\"}", out, cap);      /* never the code: it is on the glass */
+}
+
+int orb_auth_pair_wait(orb_auth_t *a, bool json_ct, const char *body, size_t n,
+                       int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "pair" };
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+    uint8_t pid[8];
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || !hex_field(f[0].s, pid, 8))
+        return deny(a, now, "bad_request", out, cap);
+    pair_prune(a, now);
+    if (a->p_st == P_NONE || memcmp(a->p_id, pid, 8) != 0)
+        return deny(a, now, "no_pairing", out, cap);
+    if (a->p_st == P_BEGIN)                               /* revealed is when the glass lights up */
+        return deny(a, now, "no_pairing", out, cap);
+    if (a->p_st == P_ENDED) {                             /* the race of §3 step 4: 410 full */
+        orb_auth_refusal_json(a, a->p_end[0] ? a->p_end : "no_pairing", now, out, cap);
+        return 410;
+    }
+    if (a->p_st == P_PAIRED) {
+        b.p = out; b.n = 0; b.cap = cap; b.over = false;
+        sb_str(&b, "{\"state\":\"paired\",\"id\":\"");
+        sb_hex(&b, a->p_cid, 8);
+        sb_str(&b, "\"}");
+        if (sb_done(&b) == 0) return 413;
+        return 200;
+    }
+    return say("{\"state\":\"confirm\"}", out, cap);
+}
+
+/* §2/§6: what a paired caller may ask for. A person's rights come from its kind, so the scope
+ * bits only ever gate a key — but they are set to what that kind could mint, so §5's subset
+ * rule has something to bite on: since K2b a person is a person, `apps` included. */
+static uint8_t person_scopes(uint8_t kind)
+{
+    (void)kind;
+    return (uint8_t)(ORB_SCOPE_READ | ORB_SCOPE_SETTINGS | ORB_SCOPE_THEMES |
+                     ORB_SCOPE_APPS | ORB_SCOPE_CONTROL);
+}
+
+/* §3 step 5's derivation, in one place so the pairing and the suite cannot drift apart. */
+static void pair_secret(const uint8_t shared[32], const uint8_t pkc[32], const uint8_t pko[32],
+                        uint8_t out[32])
+{
+    orb_sha256_ctx c;
+    orb_sha256_init(&c);
+    orb_sha256_update(&c, PAIR_LABEL, 11);
+    orb_sha256_update(&c, shared, 32);
+    orb_sha256_update(&c, pkc, 32);
+    orb_sha256_update(&c, pko, 32);
+    orb_sha256_final(&c, out);
+}
+
+bool orb_auth_pair_on_glass(orb_auth_t *a, int64_t now, char code[7],
+                            char name[ORB_AUTH_NAME_MAX + 1], uint8_t *kind)
+{
+    pair_prune(a, now);
+    if (a->p_st != P_CONFIRM) return false;
+    memcpy(code, a->p_code, 7);
+    memcpy(name, a->p_name, sizeof a->p_name);
+    if (kind) *kind = a->p_kind;
+    return true;
+}
+
+void orb_auth_pair_answer(orb_auth_t *a, bool yes, int64_t now)
+{
+    uint8_t sec[32];
+    int slot;
+
+    pair_prune(a, now);
+    if (a->p_st != P_CONFIRM) return;                  /* nothing on the glass: nothing to do */
+    if (!yes) { pair_drop(a); return; }                /* a turn or a long press cancels (§3) */
+    if (count_callers(a) >= ORB_AUTH_MAX_CALLERS) {    /* §3 step 4's race: it ends 410 full */
+        a->p_st = P_ENDED;
+        a->p_answer = now;
+        memcpy(a->p_end, "full\0", 5);                  /* p_id stays: the poll must see the why */
+        return;
+    }
+    pair_secret(a->p_shared, a->p_pkc, a->p_pko, sec);
+    slot = new_caller(a, a->p_kind, 0, person_scopes(a->p_kind), a->p_name,
+                      strlen(a->p_name), now, sec);
+    orb_wipe(sec, sizeof sec);
+    if (slot < 0) { pair_drop(a); return; }
+    memcpy(a->p_cid, a->callers[slot].id, 8);
+    a->p_st = P_PAIRED;
+    a->p_answer = now;
+    orb_wipe(a->p_shared, 32);
+    orb_wipe(a->p_pkc, 32);
+    orb_wipe(a->p_pko, 32);
+}
+
+/* ---- K2b §3.2: the factory reset card, one at a time ----------------------------- */
+
+static int reset_id_body(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                         int64_t now, char *out, size_t cap, uint8_t id[8])
+{
+    static const char *const KEYS[] = { "reset" };
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used)
+        return deny(a, now, "forbidden", out, cap);
+    if (a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || strlen(f[0].s) != 16 ||
+        !hex_field(f[0].s, id, 8)) return deny(a, now, "bad_request", out, cap);
+    reset_prune(a, now);
+    if (a->r_st == ORB_RESET_NONE || memcmp(a->r_cid, a->callers[caller].id, 8) != 0 ||
+        !orb_ct_eq(a->r_id, id, 8)) return deny(a, now, "no_reset", out, cap);
+    return 0;
+}
+
+int orb_auth_reset_request(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                           int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "confirm" };
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+    orb_caller_t *c;
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used)
+        return deny(a, now, "forbidden", out, cap);
+    c = &a->callers[caller];
+    if (c->kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || strcmp(f[0].s, "ALL") != 0)
+        return deny(a, now, "bad_request", out, cap);
+    reset_prune(a, now);
+    pair_prune(a, now);
+    if (a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM)
+        return deny(a, now, "card_busy", out, cap);
+    if (!a->rng) return deny(a, now, "bad_request", out, cap);
+    a->rng(a->r_id, 8);
+    memcpy(a->r_cid, c->id, 8);                   /* the person, not the slot they sit in */
+    memcpy(a->r_name, c->name, sizeof a->r_name);
+    a->r_kind = c->kind;
+    a->r_begin = now;
+    a->r_st = ORB_RESET_WAITING;
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"state\":\"confirm\",\"reset\":\"");
+    sb_hex(&b, a->r_id, 8);
+    sb_str(&b, "\",\"expires\":");
+    sb_num(&b, ORB_AUTH_RESET_TTL_S);
+    sb_ch(&b, '}');
+    if (sb_done(&b) == 0) { reset_drop(a); return 413; }
+    return 200;
+}
+
+int orb_auth_reset_wait(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                        int64_t now, char *out, size_t cap)
+{
+    uint8_t id[8];
+    const int rc = reset_id_body(a, caller, json_ct, body, n, now, out, cap, id);
+
+    if (rc != 0) return rc;
+    if (a->r_st == ORB_RESET_CONFIRMED) return say("{\"state\":\"resetting\"}", out, cap);
+    return say("{\"state\":\"confirm\"}", out, cap);
+}
+
+int orb_auth_reset_cancel(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                          int64_t now, char *out, size_t cap)
+{
+    uint8_t id[8];
+    const int rc = reset_id_body(a, caller, json_ct, body, n, now, out, cap, id);
+
+    if (rc != 0) return rc;
+    if (a->r_st == ORB_RESET_CONFIRMED) return deny(a, now, "too_late", out, cap);
+    reset_drop(a);
+    return say("{\"state\":\"cancelled\"}", out, cap);
+}
+
+int orb_auth_reset_on_glass(orb_auth_t *a, int64_t now, char name[ORB_AUTH_NAME_MAX + 1],
+                            uint8_t *kind)
+{
+    reset_prune(a, now);
+    if (a->r_st == ORB_RESET_NONE) return ORB_RESET_NONE;
+    memcpy(name, a->r_name, sizeof a->r_name);
+    if (kind) *kind = a->r_kind;
+    return (int)a->r_st;
+}
+
+bool orb_auth_reset_answer(orb_auth_t *a, bool yes, int64_t now)
+{
+    reset_prune(a, now);
+    if (a->r_st != ORB_RESET_WAITING) return false;      /* none, or already decided */
+    if (yes && now - a->r_begin < (int64_t)ORB_AUTH_RESET_ARM_MS)
+        return false;                        /* too soon: neither yes nor no (§3.2) */
+    if (!yes) { reset_drop(a); return false; }
+    a->r_st = ORB_RESET_CONFIRMED;           /* final: the poll answers resetting from here */
+    return true;
+}
+
+/* The Settings PAIRED page's second press (§9): the record goes, RAM and NVS at once. */
+bool orb_auth_remove_index(orb_auth_t *a, int i)
+{
+    if (i < 0 || i >= ORB_AUTH_MAX_CALLERS || !a->callers[i].used) return false;
+    memset(&a->callers[i], 0, sizeof a->callers[i]);
+    a->ncallers = count_callers(a);
+    a->dirty = 1;
+    return true;
+}
+
+/* The serial `PAIR <hex name>` of ruling 53: the cable is the proof, so no knob press and no
+ * code. The caller hex-decodes the operand, so `bad-hex` is the serial layer's; what is left to
+ * refuse here is a name that cannot be stored. Returns NULL and fills both hex strings, or the
+ * NAK word. */
+const char *orb_auth_cable_pair(orb_auth_t *a, const char *name, int64_t now,
+                                char id_hex[17], char secret_hex[65])
+{
+    int slot;
+
+    if (count_callers(a) >= ORB_AUTH_MAX_CALLERS) return "full";
+    if (!name || !name_ok(name, strlen(name))) return "bad-name";
+    slot = new_caller(a, ORB_KIND_MANAGER, 0, person_scopes(ORB_KIND_MANAGER), name,
+                      strlen(name), now, NULL);
+    if (slot < 0) return "full";
+    orb_hex_encode(a->callers[slot].id, 8, id_hex);
+    orb_hex_encode(a->callers[slot].secret, 32, secret_hex);
+    return NULL;
+}
+
+/* ---- §5: API keys ----------------------------------------------------------------- */
+
+static const char *const KEY_TYPES[2] = { "signed", "bearer" };
+static const char *const SCOPE_NAMES[5] = { "read", "settings", "themes", "apps", "control" };
+static const uint8_t SCOPE_BITS[5] = { ORB_SCOPE_READ, ORB_SCOPE_SETTINGS, ORB_SCOPE_THEMES,
+                                       ORB_SCOPE_APPS, ORB_SCOPE_CONTROL };
+
+/* A scope list, in §5's order, in a key's answer and in the paired list alike. */
+static void json_scopes(sb_t *b, unsigned got)
+{
+    int i, first = 1;
+    for (i = 0; i < 5; i++) {
+        if ((got & (unsigned)SCOPE_BITS[i]) == 0u) continue;
+        if (!first) sb_ch(b, ',');
+        first = 0;
+        sb_ch(b, '"');
+        sb_str(b, SCOPE_NAMES[i]);
+        sb_ch(b, '"');
+    }
+}
+
+int orb_auth_keys_create(orb_auth_t *a, int creator, const char *nonce_hex, bool json_ct,
+                         const char *body, size_t n, int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "name", "type", "scopes" };
+    static const char LABEL_WRAP[] = WRAP_LABEL;
+    fld_t f[3];
+    const char *bad = body_pre(json_ct, n);
+    uint8_t nonce[16], ks[32], wrapped[32], idhex[16];
+    unsigned got = 0;
+    int type = 0, i, j, slot, rc;
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    /* The nonce is the wrap's second ingredient, so a malformed one is a bad request before
+     * anything is looked at. */
+    if (!hex_field(nonce_hex, nonce, sizeof nonce)) return deny(a, now, "bad_request", out, cap);
+    if (creator < 0 || creator >= ORB_AUTH_MAX_CALLERS || !a->callers[creator].used ||
+        a->callers[creator].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_scan(body, n, KEYS, 3, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || !name_ok(f[0].s, strlen(f[0].s)))
+        return deny(a, now, "bad_request", out, cap);
+    if (f[1].type != ORB_JSON_STR || f[1].trunc) return deny(a, now, "bad_request", out, cap);
+    for (i = 0; i < 2; i++) if (str_eq(f[1].s, KEY_TYPES[i])) type = i + 1;
+    if (type == 0) return deny(a, now, "bad_request", out, cap);
+    if (f[2].type != ORB_JSON_ARR || f[2].na == 0 || f[2].trunc)
+        return deny(a, now, "bad_request", out, cap);
+    for (i = 0; i < f[2].na; i++) {
+        int bit = 0;
+        for (j = 0; j < 5; j++) if (strcmp(f[2].a[i], SCOPE_NAMES[j]) == 0) bit = SCOPE_BITS[j];
+        if (bit == 0 || (got & (unsigned)bit) != 0)              /* unknown, or a duplicate */
+            return deny(a, now, "bad_request", out, cap);
+        if ((unsigned)(a->callers[creator].scopes & bit) != (unsigned)bit)
+            return deny(a, now, "bad_request", out, cap);        /* §5: never more than the creator */
+        got |= (unsigned)bit;
+    }
+    if (type == ORB_KEY_BEARER && got != ORB_SCOPE_CONTROL)      /* §5: exactly ["control"] */
+        return deny(a, now, "bad_request", out, cap);
+    rc = cap_hit(a, now, out, cap);
+    if (rc) return rc;
+    if (!a->rng) return deny(a, now, "bad_request", out, cap);
+    slot = new_caller(a, ORB_KIND_KEY, (uint8_t)type, (uint8_t)got, f[0].s, strlen(f[0].s),
+                      now, NULL);
+    if (slot < 0) return deny(a, now, "full", out, cap);
+
+    /* wrapped = secret XOR SHA-256(label ‖ creator's secret ‖ the new id's 16 ASCII hex ‖
+     * this request's 32 ASCII hex nonce): one request, one creator, never re-sent (§5). */
+    orb_hex_encode(a->callers[slot].id, 8, (char *)idhex);
+    {
+        orb_sha256_ctx c;
+        orb_sha256_init(&c);
+        orb_sha256_update(&c, LABEL_WRAP, 11);
+        orb_sha256_update(&c, a->callers[creator].secret, 32);
+        orb_sha256_update(&c, idhex, 16);
+        orb_sha256_update(&c, (const uint8_t *)nonce_hex, 32);
+        orb_sha256_final(&c, ks);
+    }
+    for (i = 0; i < 32; i++)
+        wrapped[i] = (uint8_t)(a->callers[slot].secret[i] ^ ks[i]);
+    orb_wipe(ks, sizeof ks);
+
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"id\":\"");
+    sb_hex(&b, a->callers[slot].id, 8);
+    sb_str(&b, "\",\"type\":\"");
+    sb_str(&b, KEY_TYPES[type - 1]);
+    sb_str(&b, "\",\"scopes\":[");
+    json_scopes(&b, got);
+    sb_str(&b, "],\"wrapped\":\"");
+    sb_hex(&b, wrapped, 32);
+    sb_ch(&b, '"');
+    sb_ch(&b, '}');
+    orb_wipe(wrapped, sizeof wrapped);
+    orb_wipe(idhex, sizeof idhex);
+    if (sb_done(&b) == 0) return 413;
+    return 200;
+}
+
+/* ---- §9: the paired list, and taking a name off it --------------------------------- */
+
+static void json_name(sb_t *b, const char *s)
+{
+    const unsigned char *u = (const unsigned char *)s;
+    for (; *u; u++) {
+        if (*u == '"' || *u == '\\') sb_ch(b, '\\');
+        sb_ch(b, (char)*u);
+    }
+}
+
+int orb_auth_paired_json(const orb_auth_t *a, int you, char *out, size_t cap)
+{
+    sb_t b;
+    int i, first = 1;
+
+    if (!out || cap == 0) return 500;
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"max\":");
+    sb_num(&b, ORB_AUTH_MAX_CALLERS);
+    sb_str(&b, ",\"you\":\"");
+    if (you >= 0 && you < ORB_AUTH_MAX_CALLERS && a->callers[you].used)
+        sb_hex(&b, a->callers[you].id, 8);
+    sb_str(&b, "\",\"callers\":[");
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
+        const orb_caller_t *c = &a->callers[i];
+        if (!c->used) continue;
+        if (!first) sb_ch(&b, ',');
+        first = 0;
+        sb_str(&b, "{\"id\":\"");
+        sb_hex(&b, c->id, 8);
+        sb_str(&b, "\",\"name\":\"");
+        json_name(&b, c->name);
+        sb_str(&b, "\",\"kind\":\"");
+        sb_str(&b, orb_auth_kind_name(c->kind));
+        sb_ch(&b, '"');
+        if (c->kind == ORB_KIND_KEY) {
+            sb_str(&b, ",\"type\":\"");
+            sb_str(&b, c->type >= 1 && c->type <= 2 ? KEY_TYPES[c->type - 1] : "");
+            sb_str(&b, "\",\"scopes\":[");
+            json_scopes(&b, c->scopes);
+            sb_ch(&b, ']');
+        }
+        sb_str(&b, ",\"created\":");
+        sb_num(&b, (int64_t)c->created);
+        sb_str(&b, ",\"last_use\":");
+        sb_num(&b, (int64_t)c->last_use);
+        sb_ch(&b, '}');
+    }
+    sb_str(&b, "]}");
+    if (sb_done(&b) == 0) return 413;
+    return 200;
+}
+
+int orb_auth_paired_remove(orb_auth_t *a, bool json_ct, const char *body, size_t n,
+                           char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "id" };
+    const int64_t now = 0;              /* none of these refusals says anything about the clock */
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+    uint8_t id[8];
+    int i;
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || !hex_field(f[0].s, id, sizeof id))
+        return deny(a, now, "bad_request", out, cap);
+    i = find_id(a, id);
+    if (i < 0) return deny(a, now, "no_such_caller", out, cap);
+    memset(&a->callers[i], 0, sizeof a->callers[i]);
+    a->ncallers = count_callers(a);
+    a->dirty = 1;
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"removed\":\"");
+    sb_hex(&b, id, 8);
+    sb_str(&b, "\"}");
+    if (sb_done(&b) == 0) return 413;
+    return 200;
+}
+
+/* ---- §7: the control bodies, and the one token bucket in front of them ------------ */
+
+/* Exactly one of the three keys, so each is scanned on its own: body_scan's answer to an object
+ * with any other member in it is false, which is precisely §7's "two keys" refusal. */
+static const char *const K_TURN[]  = { "turn" };
+static const char *const K_PRESS[] = { "press" };
+static const char *const K_HOLD[]  = { "hold" };
+
+const char *orb_auth_parse_knob(bool json_ct, const char *body, size_t n, orb_knob_t *out)
+{
+    const char *bad = body_pre(json_ct, n);
+    fld_t f;
+    int hits = 0;
+
+    if (bad) return bad;
+    if (!out) return "bad_request";
+    memset(out, 0, sizeof *out);
+    if (body_scan(body, n, K_TURN, 1, &f)) {
+        const double v = f.num;
+        hits = 1;
+        if (f.type != ORB_JSON_NUM || f.trunc) return "bad_request";
+        /* The bound is what stops one signed request spinning the carousel to the end of the
+         * SD list; the range test before it is also what rejects NaN and the infinities. */
+        if (!(v >= -10.0 && v <= 10.0) || v == 0.0 || v != (double)(int32_t)v)
+            return "bad_request";
+        out->turn = (int32_t)v;
+    } else if (body_scan(body, n, K_PRESS, 1, &f)) {
+        hits = 1;
+        if (f.type != ORB_JSON_TRUE) return "bad_request";     /* only `true` presses */
+        out->press = true;
+    } else if (body_scan(body, n, K_HOLD, 1, &f)) {
+        hits = 1;
+        if (f.type != ORB_JSON_TRUE) return "bad_request";
+        out->hold = true;
+    }
+    return hits == 1 ? NULL : "bad_request";
+}
+
+/* An app slug: the same characters a manifest's id may hold, 1 to 31 of them. Which slugs exist
+ * is the router's question (§7), not this parser's. */
+const char *orb_auth_parse_show(bool json_ct, const char *body, size_t n, char *slug, size_t cap)
+{
+    static const char *const KEYS[] = { "slug" };
+    const char *bad = body_pre(json_ct, n);
+    fld_t f;
+    size_t l, i;
+
+    if (bad) return bad;
+    if (!slug || cap < 32) return "bad_request";
+    if (!body_scan(body, n, KEYS, 1, &f)) return "bad_request";
+    if (f.type != ORB_JSON_STR || f.trunc) return "bad_request";
+    l = strlen(f.s);
+    if (l < 1 || l > 31 || l >= cap) return "bad_request";
+    for (i = 0; i < l; i++) {
+        const char c = f.s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return "bad_request";
+    }
+    memcpy(slug, f.s, l + 1);
+    return NULL;
+}
+
+/* Five tokens, one back every 250 ms: the burst of a hand turning the knob stays fluid and the
+ * sustained rate cannot flood the glass. The clock may jump (an SNTP answer lands), so a time
+ * before the last one seen restarts the interval rather than minting a hundred tokens. */
+bool orb_auth_knob_take(orb_auth_t *a, int64_t now_ms)
+{
+    if (now_ms < a->k_last) a->k_next = now_ms + ORB_AUTH_KNOB_REFILL_MS;
+    a->k_last = now_ms;
+    while (a->k_tok < ORB_AUTH_KNOB_TOKENS && now_ms >= a->k_next) {
+        a->k_tok++;
+        a->k_next += ORB_AUTH_KNOB_REFILL_MS;
+    }
+    if (a->k_tok == 0) return false;
+    a->k_tok--;
+    if (a->k_tok == ORB_AUTH_KNOB_TOKENS - 1u) a->k_next = now_ms + ORB_AUTH_KNOB_REFILL_MS;
+    return true;
+}
+
+/* ---- §2: one versioned blob, hash-checked, that NVS holds ------------------------ */
+
+/* version, count, then eight fixed records — id 8, secret 32, kind/type/scopes/used 4, created
+ * and last_use as big-endian 32, name 33, three bytes left zero — and the SHA-256 of all of it.
+ * Fixed and flat so a reader cannot be talked into a shorter name or a bigger count, and so an
+ * erased page (all 0xff) fails at once. */
+#define BLOB_REC       88
+#define BLOB_VERSION    1
+#define BLOB_ID         0
+#define BLOB_SECRET     8
+#define BLOB_FLAGS     40
+#define BLOB_CREATED   44
+#define BLOB_USE       48
+#define BLOB_NAME      52
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static size_t blob_size(void)
+{
+    return 2u + (size_t)ORB_AUTH_MAX_CALLERS * BLOB_REC + 32u;
+}
+
+size_t orb_auth_blob_write(const orb_auth_t *a, uint8_t *out, size_t cap)
+{
+    const size_t n = blob_size();
+    size_t i;
+
+    if (!out || cap < n || n != (size_t)ORB_AUTH_BLOB_MAX) return 0;   /* §2's size, checked once */
+    memset(out, 0, n);
+    out[0] = BLOB_VERSION;
+    out[1] = count_callers(a);
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
+        const orb_caller_t *c = &a->callers[i];
+        uint8_t *r = out + 2 + i * BLOB_REC;
+        if (!c->used) continue;
+        memcpy(r + BLOB_ID, c->id, 8);
+        memcpy(r + BLOB_SECRET, c->secret, 32);
+        r[BLOB_FLAGS] = c->kind;
+        r[BLOB_FLAGS + 1] = c->type;
+        r[BLOB_FLAGS + 2] = c->scopes;
+        r[BLOB_FLAGS + 3] = c->used;
+        put32(r + BLOB_CREATED, c->created);
+        put32(r + BLOB_USE, c->last_use);
+        memcpy(r + BLOB_NAME, c->name, sizeof c->name);
+    }
+    orb_sha256(out, n - 32, out + n - 32);
+    return n;
+}
+
+/* strnlen is not C99, and a name field with no NUL inside it is a forgery anyway: this counts to
+ * ORB_AUTH_NAME_MAX and answers 0, which name_ok refuses. */
+static size_t blob_name_len(const uint8_t *r)
+{
+    size_t i;
+    for (i = 0; i < ORB_AUTH_NAME_MAX; i++) if (r[BLOB_NAME + i] == 0) return i;
+    return 0;
+}
+
+/* The writer's own shape and nothing looser: a bad hash, a wrong version, a count that does not
+ * match the records, a duplicate id, a name that could not have been stored, a kind or a type
+ * outside the enums, or a key with no scopes, each loads as an empty list (§2) and nothing else. */
+bool orb_auth_blob_read(orb_auth_t *a, const uint8_t *in, size_t n)
+{
+    const size_t want = blob_size();
+    uint8_t dig[32], seen[ORB_AUTH_MAX_CALLERS][8];
+    size_t i, used = 0;
+
+    if (!a || !in || n != want || in[0] != BLOB_VERSION) goto bad;
+    orb_sha256(in, n - 32, dig);
+    if (!orb_ct_eq(dig, in + n - 32, 32)) goto bad;
+    if (orb_is_zero32(in + n - 32)) goto bad;            /* an erased page, hash and all */
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
+        const uint8_t *r = in + 2 + i * BLOB_REC;
+        if (r[BLOB_FLAGS + 3] == 0) continue;
+        if (r[BLOB_FLAGS + 3] != 1) goto bad;
+        memcpy(seen[used++], r + BLOB_ID, 8);
+    }
+    if (used != in[1]) goto bad;
+    for (i = 0; i < used; i++)
+        for (size_t j = i + 1; j < used; j++)
+            if (memcmp(seen[i], seen[j], 8) == 0) goto bad;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
+        const uint8_t *r = in + 2 + i * BLOB_REC;
+        const uint8_t kind = r[BLOB_FLAGS], type = r[BLOB_FLAGS + 1], scopes = r[BLOB_FLAGS + 2];
+        if (r[BLOB_FLAGS + 3] == 0) continue;
+        if (kind < ORB_KIND_MANAGER || kind > ORB_KIND_KEY) goto bad;
+        if (kind == ORB_KIND_KEY) {
+            if (type != ORB_KEY_SIGNED && type != ORB_KEY_BEARER) goto bad;
+            if (scopes == 0 || (scopes & (uint8_t)~0x1Fu) != 0) goto bad;
+            if (type == ORB_KEY_BEARER && scopes != ORB_SCOPE_CONTROL) goto bad;
+        } else if (type != 0) goto bad;
+        if (!name_ok((const char *)r + BLOB_NAME, blob_name_len(r))) goto bad;
+    }
+    memset(a->callers, 0, sizeof a->callers);
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
+        const uint8_t *r = in + 2 + i * BLOB_REC;
+        orb_caller_t *c = &a->callers[i];
+        if (r[BLOB_FLAGS + 3] == 0) continue;
+        memcpy(c->id, r + BLOB_ID, 8);
+        memcpy(c->secret, r + BLOB_SECRET, 32);
+        c->used = 1;
+        c->kind = r[BLOB_FLAGS];
+        c->type = r[BLOB_FLAGS + 1];
+        c->scopes = r[BLOB_FLAGS + 2];
+        c->created = get32(r + BLOB_CREATED);
+        c->last_use = get32(r + BLOB_USE);
+        memcpy(c->name, r + BLOB_NAME, ORB_AUTH_NAME_MAX);
+    }
+    a->ncallers = (uint8_t)used;
+    orb_auth_saved(a);
+    return true;
+bad:
+    memset(a->callers, 0, sizeof a->callers);
+    a->ncallers = 0;
+    return false;
+}
+
+/* The list is written the moment it changes; a caller's last_use rides along at most once an
+ * hour, which is why the question needs the clock. A caller that has never been used has nothing
+ * to flush: 0 is already what is stored. */
+bool orb_auth_dirty(const orb_auth_t *a, int64_t now)
+{
+    size_t i;
+    if (a->dirty) return true;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
+        const orb_caller_t *c = &a->callers[i];
+        if (c->used && c->last_use != 0 && c->last_use != c->last_use_saved &&
+            now - (int64_t)c->last_use_saved >= (int64_t)ORB_AUTH_LASTUSE_FLUSH_S) return true;
+    }
+    return false;
+}
+
+void orb_auth_saved(orb_auth_t *a)
+{
+    size_t i;
+    a->dirty = 0;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++)
+        if (a->callers[i].used) a->callers[i].last_use_saved = a->callers[i].last_use;
+}

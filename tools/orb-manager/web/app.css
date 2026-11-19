@@ -498,3 +498,26 @@ h4.sub{margin:16px 0 6px;font-size:.95em;color:var(--mut)}
 .mapsprevctl{display:flex;flex-direction:column;gap:8px;max-width:22em}
 .mapsrc{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .mapsrc input{flex:1;min-width:16em}
+/* K2 (ruling 55): the Pairing face and its switch-over bar. The bar is the one
+   warning the manage view raises by itself, so it wears the amber the fleet
+   already reserves for "an update is waiting" — attention, not danger. */
+.pairbar{flex-wrap:wrap;border:1px solid var(--warn);border-radius:8px;background:#1c1608;padding:9px 12px;margin:10px 0}
+/* .row's display:flex outranks the hidden attribute (author beats the UA sheet),
+   so every .row the page hides by attribute needs its own rule — the convention
+   .orbgrid .tag.update[hidden] above already follows. */
+.pairbar[hidden],.paircode[hidden]{display:none}
+.pairbar .tag{font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid var(--warn);color:var(--warn);white-space:nowrap}
+.pairbar .hint{flex:1;min-width:14em}
+.pairlist{list-style:none;margin:10px 0;padding:0;border-top:1px solid var(--line)}
+.pairlist li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:8px 2px;border-bottom:1px solid var(--line)}
+.pairlist li b{font-weight:600}
+.pairlist li .hint{flex:1;min-width:0}
+.pairlist li .tag{font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
+.pairlist li button{margin-left:auto;flex:0 0 auto;font-size:12px;padding:4px 10px}
+.pairlist li.empty,.pairlist li.hint{color:var(--mut);font-size:13px}
+.paircode b{font:18px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em}
+.pairkey{border:1px solid var(--focus);border-radius:8px;padding:10px 12px;margin:10px 0;background:#0d1420}
+.pairkey .log{margin:8px 0}
+.pairform{border:1px solid var(--line);border-radius:8px;padding:4px 12px 10px;margin:10px 0}
+.pairform .row{flex-wrap:wrap}
+.pairform input[type=checkbox]{width:auto}

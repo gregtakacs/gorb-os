@@ -118,6 +118,35 @@ bool menu_view_share_gate(bool press);
  * and the owner is back where they stood. True means the ask spent this poll.
  */
 bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress);
+/**
+ * K2 §9: a pairing waiting for the knob, asked on the same poll as the share
+ * gate and answered with the same absoluteness. While `orb_net_pair_on_glass()`
+ * is true the dial shows the pairing card — who is asking, and the shared code
+ * large — over whatever page it stood on, and this poll's gesture belongs to it:
+ * a press answers yes, a turn or a long press answers no. True means the card
+ * spent the poll, so the router stops there; the numbers and flags a caller
+ * injects are already zero by the time the router asks (input_router.c's K2 §7
+ * block), which is what keeps /api/v1/control/knob off the yes row.
+ *
+ * When the pairing ends — paired, refused, or gone past its answer window — the
+ * next poll finds false here, and the card's own exit runs once: the dial leaves
+ * the glass exactly as a menu exit does, back to the entry the shell was entered
+ * from, so a finished pairing does not strand the owner on a card that is gone.
+ * False with no card to clean up is the ordinary case: every other poll.
+ */
+bool menu_view_pair_gate(int32_t delta, bool press, bool lpress);
+
+/** k2b-3 (k2b-design §3.3): the factory-reset card, same frame and the same claim
+ *  on this poll's knob — a press on the physical encoder is the yes, a turn or a
+ *  long press is the no, and the caller that asked gets neither. Asked after
+ *  menu_view_pair_gate() and on the same physical numbers, because an erase is the
+ *  ask least safe to trust to anything but a hand: the router's card block erases
+ *  every injected and control event before either could be read as a confirmation.
+ *
+ *  The card stays on the glass after the confirming press, saying what is happening,
+ *  until the restart the erase ends in. False here means no ask is waiting, and the
+ *  card's own exit runs once the way the pairing card's does. */
+bool menu_view_reset_gate(int32_t delta, bool press, bool lpress);
 
 #ifdef __cplusplus
 }

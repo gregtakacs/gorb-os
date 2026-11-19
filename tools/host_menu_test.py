@@ -148,6 +148,29 @@ def lifts(src):
         # round-trip run through the SHIPPED pos_save/pos_load, not a restated copy.
         lift(src, r"#define MENU_POS_NS[\s\S]*?nvs_close\(h\);\n\}", MENU_C),
         lift(src, r"void menu_view_set_armed\(bool armed\)\n\{[\s\S]*?\n\}", MENU_C),
+        # k2-4: the pairing card's block and gate. The PAIRED page's own
+        # functions ride the big s_top block above — they are inside its span.
+        # These four lift as a unit in shipped order: the gate calls the two
+        # helpers, the helpers write the record, and C reads top to bottom.
+        lift(src, r"static int   s_pair_up;[\s\S]*?static char  s_pair_copy\[224\];[^\n]*\n[\s\S]*?"
+                  r"static const char \*hint_pair\(void\)[^\n]*\n", MENU_C),
+        lift(src, r"static void pair_code\(char \*out, size_t outsz, const char code\[7\]\)\n\{[\s\S]*?\n\}", MENU_C),
+        lift(src, r"static void pair_copy_build\(void\)\n\{[\s\S]*?\n\}", MENU_C),
+        # k2b-3: the reset card's block, its body and its gate, in shipped order for
+        # the pairing card's reason: the gate calls the builder, the builder writes
+        # the record the four lifted answers read, and C reads top to bottom. The
+        # card's whole claim is that a physical press is the only thing that can
+        # move it, and that is what the checks below drive it with.
+        lift(src, r"static int  s_reset_up;[\s\S]*?static char s_reset_copy\[208\];[^\n]*\n[\s\S]*?"
+                  r"static const char \*hint_reset\(void\)[^\n]*\n", MENU_C),
+        lift(src, r"static void reset_copy_build\(void\)\n\{[\s\S]*?\n\}", MENU_C),
+        # The QR's address, lifted for the same reason the card's copy is: which
+        # of the two answers the URL line prefers is the whole feature, and a
+        # text check alone would let a build that reaches for the lease first pass
+        # while pointing the phone at an address that expires.
+        lift(src, r"static void qr_url\(char \*out, size_t outsz\)\n\{[\s\S]*?\n\}", MENU_C),
+        lift(src, r"bool menu_view_pair_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
+        lift(src, r"bool menu_view_reset_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"void menu_view_apply_input\(int32_t delta, bool pressed\)\n\{[\s\S]*?\n\}", MENU_C),
         # Step 4: the plane answer for the row under the cursor, lifted so the
         # service() re-check compiles against the shipped translation and not a
@@ -232,6 +255,23 @@ def lifts(src):
         'static const host_app_desc_t *esp_app_get_description(void);',
         'static const char *orb_net_ip_str(void);',
         'static const char *orb_net_tz_current(void);',
+        # k2-4: the pairing face, the paired list, and the clock answer, faked
+        # below the way the zone stub fakes the rest of the network.
+        'bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind);',
+        'void orb_net_pair_answer(bool yes);',
+        'int orb_net_paired_count(void);',
+        'bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind,'
+        ' uint32_t *last_use);',
+        'bool orb_net_paired_remove_row(int i);',
+        'bool orb_net_time_synced(void);',
+        'const char *orb_net_page_url(void);',
+        'bool orb_net_reset_on_glass(char name[33], const char **kind);',
+        'bool orb_net_reset_answer(bool yes);',
+        'const orb_app_t *input_router_current(void);',
+        'const orb_app_t *orb_app_home(void);',
+        # k2-4: the share window's veto over the pairing card, compiled because
+        # the harness turns CONFIG_ORB_USB_MSC on; the fake answers from a flag.
+        'bool orb_usb_msc_window_open(void);',
         # ABOUT names the zone through orb_home (the home's IANA name while the
         # zone follows it); the stub answers the zone in force.
         '#include "orb_home.h"',
@@ -377,6 +417,7 @@ HARNESS = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>   /* k2-4: the PAIRED page's last-use day maths */
 
 typedef int esp_err_t;
 struct lv_obj_t; typedef struct lv_obj_t lv_obj_t;
@@ -444,8 +485,14 @@ static void repaint(void)
     if (px) { s_pv_stamp = st; s_pv_w = w; s_pv_h = h; }
     else { s_pv_stamp = 0; }
 }
+/* The two records the park needs are declared here, above the fake that reads
+ * them, so the fake can do what the shipped router's home does: leave the glass
+ * showing home. Without that a card that parks once and a card that parks on
+ * every poll look the same to the checks below. */
+static const orb_app_t *g_current;
+static const orb_app_t *g_home_of;
 static int  g_homes;               /* the share card's park lands here */
-static void input_router_home(void) { g_homes++; }
+static void input_router_home(void) { g_homes++; g_current = g_home_of; }
 /* Item 3's exit door: the lifted go_to/opt_long reach the save only through
  * this, exactly as the shipped router does (menu_exit -> disarm_all -> the
  * menu's own set_armed(false)). Calling it is what keeps the store-on-exit
@@ -753,11 +800,140 @@ esp_err_t orb_app_uninstall(const char *slug, char *why, size_t whysz)
  * a check can put one of the fakes on the glass and watch the label follow. */
 static const orb_app_t *g_current;
 const orb_app_t *orb_app_current(void) { return g_current; }
+/* k2-4: the pair gate parks the dial on the home entry before it paints, and
+ * asks who is on the glass to know. The fakes answer with the same record the
+ * rest of the suite steers, so the gate's park-once rule is real in the tests:
+ * g_home_of answers what input_router_current will say afterwards. */
+static const orb_app_t *g_home_of;
+const orb_app_t *input_router_current(void) { return g_current; }
+const orb_app_t *orb_app_home(void) { return g_home_of; }
 const char *orb_svc_fault_reason(const orb_app_t *a) { (void)a; return g_fault_why; }
 static const host_app_desc_t *esp_app_get_description(void) { return &g_desc; }
 static const char *g_ip = "192.168.2.32";       /* "" = not on a network */
 static const char *orb_net_ip_str(void) { return g_ip; }
 static const char *orb_net_tz_current(void) { return "Europe/Bucharest"; }
+
+/* k2-4: the pairing face and the paired list, faked the way the zone list fakes
+ * the rest of the network. The request lives in these few lines: pair_answer
+ * clears it, the way the gate does the moment an answer lands, so the card's own
+ * leave-when-it-ends branch is driven by a real state change, not by a flag the
+ * test nudges by hand. The list is plain data: rows read fresh on every repaint,
+ * and a removal that shifts the list the way orb_net's does. */
+static bool g_pair_on = false;
+static char g_pair_code[7] = "491802";      /* six digits and the NUL, as the accessor takes */
+static char g_pair_name[33] = "Pixel 9";
+static char g_pair_kind[16] = "phone";
+static int  g_pair_answers = 0;          /* how many answers the card handed the gate */
+static bool g_pair_yes = false;          /* the last one's verdict */
+static int  g_pair_reads = 0;
+
+bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind)
+{
+    g_pair_reads++;
+    if (!g_pair_on) return false;
+    snprintf(code, 7, "%s", g_pair_code);
+    snprintf(name, 33, "%s", g_pair_name);
+    *kind = g_pair_kind;
+    return true;
+}
+void orb_net_pair_answer(bool yes)
+{
+    g_pair_answers++;
+    g_pair_yes = yes;
+    g_pair_on = false;                   /* the request ends with the answer */
+}
+
+static int  g_paired_n = 0;              /* paired rows, in list order */
+static int  g_removed = -1;              /* the row the last removal took */
+static int  g_removes = 0;
+static bool g_time_synced = true;
+
+/* k2b-3: the reset card's face, faked the way the pairing card's is above. The
+ * ask lives in these few lines, and the answers end it the way the core's do: a
+ * no is gone at once, a yes lands only once and leaves the card UP — because the
+ * glass has to keep saying what it promised until the restart takes the orb
+ * down, and a fake that dropped the card on the yes would test a state the
+ * shipped accessor never reports. g_reset_confirm is the core's own arm delay:
+ * while it says false, a press is neither a yes nor a no (§3.2). */
+static bool g_reset_on = false;
+static char g_reset_name[33] = "Orb Manager";
+static char g_reset_kind[16] = "manager";
+static int  g_reset_answers = 0;           /* how many answers the card handed the gate */
+static bool g_reset_yes = false;           /* the last one's verdict */
+static int  g_reset_reads = 0;             /* the poll's cheap question, counted */
+static bool g_reset_confirm = true;        /* false: the arm delay swallows the press */
+static bool g_reset_confirmed = false;     /* the core's state, once the yes landed */
+
+bool orb_net_reset_on_glass(char name[33], const char **kind)
+{
+    g_reset_reads++;
+    if (!g_reset_on) return false;
+    snprintf(name, 33, "%s", g_reset_name);
+    *kind = g_reset_kind;
+    return true;
+}
+bool orb_net_reset_answer(bool yes)
+{
+    g_reset_answers++;
+    g_reset_yes = yes;
+    if (!yes) { g_reset_on = false; return false; }              /* the no ends the ask */
+    if (!g_reset_confirm || g_reset_confirmed) return false;     /* not the press that counts */
+    g_reset_confirmed = true;
+    return true;
+}
+/* Every ask starts where the last one ended, and a test that forgets to say so
+ * would inherit the previous card's state through the gate's own record. */
+static void reset_clear(void)
+{
+    g_reset_on = false; g_reset_answers = 0; g_reset_yes = false; g_reset_reads = 0;
+    g_reset_confirm = true; g_reset_confirmed = false;
+    s_reset_up = 0; s_reset_painted = -1; s_reset_yes = false; s_reset_copy[0] = '\0';
+    g_reset_name[0] = '\0'; snprintf(g_reset_name, sizeof g_reset_name, "%s", "Orb Manager");
+    g_reset_kind[0] = '\0'; snprintf(g_reset_kind, sizeof g_reset_kind, "%s", "manager");
+}
+
+struct fake_row { char name[33]; const char *kind; uint32_t last; };
+static struct fake_row rows[4];
+
+static void paired_set(int n, const char *n1, const char *k1, uint32_t l1,
+                       const char *n2, const char *k2, uint32_t l2)
+{
+    g_paired_n = n;
+    memset(rows, 0, sizeof(rows));
+    if (n > 0) { snprintf(rows[0].name, 33, "%s", n1); rows[0].kind = k1; rows[0].last = l1; }
+    if (n > 1) { snprintf(rows[1].name, 33, "%s", n2); rows[1].kind = k2; rows[1].last = l2; }
+}
+
+int orb_net_paired_count(void) { return g_paired_n; }
+bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind, uint32_t *last_use)
+{
+    if (i < 0 || i >= g_paired_n) return false;
+    snprintf(name, cap, "%s", rows[i].name);
+    *kind = rows[i].kind;
+    *last_use = rows[i].last;
+    return true;
+}
+bool orb_net_paired_remove_row(int i)
+{
+    if (i < 0 || i >= g_paired_n) return false;
+    g_removed = i;
+    g_removes++;
+    for (int j = i; j < g_paired_n - 1; j++) rows[j] = rows[j + 1];
+    g_paired_n--;
+    return true;
+}
+bool orb_net_time_synced(void) { return g_time_synced; }
+/* k2b-3: the settings page's address, faked from the same g_ip the ABOUT rows
+ * read, so the code's URL and the address a check steers cannot disagree about.
+ * The shipped answer is "" with no address, and the fake says the same: an empty
+ * g_ip is exactly the window the shipped accessor answers empty. */
+const char *orb_net_page_url(void)
+{
+    static char url[48];
+    if (!g_ip || !g_ip[0]) return "";
+    snprintf(url, sizeof url, "http://%s/", g_ip);
+    return url;
+}
 static bool orb_sd_mounted(void) { return g_sd_mounted != 0; }
 static const char *orb_sd_card_id(void) { return g_sd_id; }
 
@@ -846,19 +1022,23 @@ int main(void)
     snprintf(g_opt_label0, sizeof g_opt_label0, "diver");
     snprintf(g_opt_val0, sizeof g_opt_val0, "on the dial");
     snprintf(g_opt_label1, sizeof g_opt_label1, "neon"); g_opt_val1[0] = '\0';
-    /* Five OS rows — ABOUT, DISPLAY, UNITS, APPS, DEVELOPER (K1-4 added the fifth:
-     * developer mode is set on the dial and nowhere else) — then the service
+    /* Six OS rows — PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER (K2-4 added
+     * PAIRED on top, K1-4 added DEVELOPER at the end of the run: developer mode is
+     * set on the dial and nowhere else; 2026-11-01: TZ left because the hub sets
+     * the home and the home the zone; 2026-11-07: PERMISSIONS and the per-app rows
+     * went into APPS, one page per app) — then the service
      * pages, then exit. Every index below is derived from top_os_rows() rather
      * than written out, because a check that hardcodes "exit is row 5" goes red
      * for the wrong reason the day the OS grows a row, and a suite that cries
      * wolf at a legitimate new row is a suite someone turns off. */
     const int OSN = top_os_rows(), EXIT = OSN;
-    ck("top page is the OS's five rows, then exit — an app with options adds none",
-       OSN == 5 && page_rows() == 6);
-    ck("row order ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/exit",
-       !strcmp(rowline(0),"ABOUT") && !strcmp(rowline(1),"DISPLAY") &&
-       !strcmp(rowline(2),"UNITS") && !strcmp(rowline(3),"APPS") &&
-       !strcmp(rowline(4),"DEVELOPER") && !strcmp(rowline(EXIT),"exit"));
+    ck("top page is the OS's six rows, then exit — an app with options adds none",
+       OSN == 6 && page_rows() == 7);
+    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/exit",
+       !strcmp(rowline(0),"PAIRED") && !strcmp(rowline(1),"ABOUT") &&
+       !strcmp(rowline(2),"DISPLAY") && !strcmp(rowline(3),"UNITS") &&
+       !strcmp(rowline(4),"APPS") && !strcmp(rowline(5),"DEVELOPER") &&
+       !strcmp(rowline(EXIT),"exit"));
     /* UNITS (weather-plan §2.1): four knob-edited rows and back, each naming the
      * choice in force, and an edit's range is that quantity's choices. */
     { const page_t *spg = NULL; (void)spg;
@@ -950,7 +1130,7 @@ int main(void)
     g_homes = 0; g_menu_exits = 0; g_posts = 0; g_arms = 0; g_activations = 0;
     nvs_reset(); g_nvs_opens = 0;               /* the store-on-exit check below reads a clean slot */
     g_opt_n = 2; g_opt_app_count = 1; g_kind_hook = false;
-    s_cur = 1;
+    s_cur = 2;
     menu_view_apply_input(0, true);
     ck("DISPLAY opens at its first row",
        s_pg == &s_pages[PG_DISPLAY] && s_cur == 0);
@@ -963,13 +1143,13 @@ int main(void)
        !s_edit.on && g_posts == 1 && g_posted_fn == job_dim_to && g_posted_pack == 10 &&
        s_pg == &s_pages[PG_DISPLAY] && s_cur == 1);
     g_posts = 0;
-    s_pg = &s_pages[PG_TOP]; s_cur = 3;
+    s_pg = &s_pages[PG_TOP]; s_cur = 4;
     menu_view_apply_input(0, true);
     ck("APPS opens the app list",
        s_pg == &s_pages[PG_APPS] && s_cur == 0);
-    s_pg = &s_pages[PG_TOP]; s_cur = 0;
+    s_pg = &s_pages[PG_TOP]; s_cur = 1;
     menu_view_apply_input(0, true);
-    ck("the first row opens ABOUT on the address, where the QR shows",
+    ck("the ABOUT row opens ABOUT on the address, where the QR shows",
        s_pg == &s_pages[PG_ABOUT] && s_cur == 0 && about_qr_on());
     s_pg = &s_pages[PG_APPS]; s_cur = 0; g_scan_n = 0; s_card_n = 0;
     menu_view_apply_input(0, true);
@@ -1002,7 +1182,7 @@ int main(void)
      * flag is scripted, the setter records, the reboot counts, and the raw-press
      * latch answers exactly what each check asks for. The mutants below remove
      * one promise this walk makes apiece; none of them survives it. */
-    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 4; s_busy = false;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 5; s_busy = false;
     g_devmode = false; g_devmode_sets = 0; g_devmode_rc = ESP_OK; g_reboots = 0; g_phys = true;
     menu_view_apply_input(0, true);
     ck("the DEVELOPER row opens the DEVELOPER page at its mode row",
@@ -1064,10 +1244,10 @@ int main(void)
     s_cur = 1;                               /* the cursor onto the back row      */
     menu_view_apply_input(0, true);          /* and a press: leaving while armed  */
     ck("back from DEVELOPER lands on the top page's DEVELOPER row",
-       s_pg == &s_pages[PG_TOP] && s_cur == 4);
+       s_pg == &s_pages[PG_TOP] && s_cur == 5);
     ck("leaving the page with an arm up disarms it (no arm rides the page)",
        s_dev_arm == -1 && g_devmode_sets == 0);
-    s_cur = 4;
+    s_cur = 5;
     menu_view_apply_input(0, true);          /* re-open DEVELOPER                 */
     ck("and the row greets re-entry with the plain flag, not the ask it was left on",
        s_pg == &s_pages[PG_DEV] && s_cur == 0 && s_dev_arm == -1 &&
@@ -1095,10 +1275,10 @@ int main(void)
     g_decl[0] = (1u << CAP_POWER) | (1u << CAP_NET);
     g_decl[1] = 1u << CAP_THEMES;
     g_grnt[0] = g_decl[0]; g_grnt[1] = g_decl[1];
-    ck("no refusal, no mark on the APPS row", !strcmp(rowline(3), "APPS"));
+    ck("no refusal, no mark on the APPS row", !strcmp(rowline(4), "APPS"));
     g_dmask[0] = 1u << CAP_POWER;
     ck("an app refused past its declaration marks the APPS row",
-       (s_pg = &s_pages[PG_TOP], !strcmp(rowline(3), "APPS  *")));
+       (s_pg = &s_pages[PG_TOP], !strcmp(rowline(4), "APPS  *")));
     s_pg = &s_pages[PG_APPS]; s_cur = 0;
     ck("the refused app carries the mark into its own row of the list, chrome filtered",
        !strcmp(rowline(0), "* Clock  installed") && !strcmp(rowline(1), "HSB  installed"));
@@ -1205,7 +1385,7 @@ int main(void)
     ck("and its back lands on its own row",
        s_pg == &s_pages[PG_APPS] && s_cur == 1);
     ck("back from the list lands on the APPS row",
-       (go_back(), s_pg == &s_pages[PG_TOP] && s_cur == 3 /* s_top[3] */));
+       (go_back(), s_pg == &s_pages[PG_TOP] && s_cur == 4 /* s_top[4] */));
     g_th_n = 0; g_th_active = NULL;
     ck("entering APPS walks the themes beside the apps, so a page has its row at once",
        (g_th_walks = 0, job_scan(&(int){0}), g_th_walks == 1));
@@ -1530,7 +1710,7 @@ int main(void)
     ck("the display page offers push, not just rotate",
        (s_pg = &s_pages[PG_DISPLAY], !strcmp(page_hint(), "rotate: choose   push: change")));
     ck("back from display returns to the DISPLAY row",
-       (s_pg = &s_pages[PG_DISPLAY], go_back(), s_pg == &s_pages[PG_TOP] && s_cur == 1 /* s_top[1] */));
+       (s_pg = &s_pages[PG_DISPLAY], go_back(), s_pg == &s_pages[PG_TOP] && s_cur == 2 /* s_top[2] */));
 
     /* ---- docs/knob-edit-plan.md: the knob edit mode ----
      * The value's sense is the knob layer's: "more" is the column step's +1, the
@@ -1629,7 +1809,7 @@ int main(void)
      * The two doors are the shipped orb_app_clear_faults()/orb_app_uninstall(), so
      * what is checked here is which press posts which pack and what the line
      * says when the door refuses — not the flash write behind it. */
-    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 3; s_busy = false;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 4; s_busy = false;
     g_posts = 0; g_act_calls = 0; g_en_calls = 0; g_un_calls = 0;
     g_fake_app.failed = false; g_fake_app.active = false;
     g_fake_app2.failed = false; g_fake_app2.active = false;
@@ -1690,7 +1870,7 @@ int main(void)
     g_app_rows_n = 3;
     s_cur = page_rows() - 1; menu_view_apply_input(0, true);
     ck("the catalog's back row lands on its own top row",
-       s_pg == &s_pages[PG_TOP] && s_cur == 3);
+       s_pg == &s_pages[PG_TOP] && s_cur == 4);
 
     /* the doors — D38: show, uninstall, remove from card. No enable switch and
      * no off state (§43.3): a faulted app's first row is retry, and the press
@@ -1901,14 +2081,14 @@ int main(void)
        !strcmp(rowline(0), "install"));
     g_fake_app2.installed = true; g_scan_n = 0; s_pend_slug[0] = '\0';
     { int zz = 0; job_scan(&zz); }
-    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 3; menu_view_apply_input(0, true);
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 4; menu_view_apply_input(0, true);
     ck("back into the catalog clears the subject and both arms with it",
        s_pg == &s_pages[PG_APPS] && s_door_slot == -1 && s_doormode == 0 &&
        s_card_sub == -1 && s_uninst_arm == -1 && s_cardrm_arm == -1);
 
     /* ABOUT: the address first (the QR's row), five facts, the five credits
      * (radar-plan §6.7), and no press that does anything */
-    s_pg = &s_pages[PG_TOP]; s_cur = 0; g_posts = 0;
+    s_pg = &s_pages[PG_TOP]; s_cur = 1; g_posts = 0;
     menu_view_apply_input(0, true);
     ck("ABOUT opens on its address row, and the QR is what shows",
        s_pg == &s_pages[PG_ABOUT] && page_rows() == 11 && s_cur == 0 && about_qr_on());
@@ -1938,6 +2118,38 @@ int main(void)
        !about_qr_on() && !strcmp(rowline(0), "address  none (not on Wi-Fi)")
        && strstr(page_hint(), "nothing here") != NULL);
     g_ip = "192.168.2.32";
+    /* k2b-3: what the code points at. It is the orb's IP now, not its mDNS name:
+     * the pairing a scan starts belongs to the address the phone opened, and a
+     * name a good share of Androids cannot resolve is not an address an owner can
+     * use. The shipped accessor's longest real answer is 23 bytes, and the shipped
+     * buffer's size is part of the contract, so the widest address is what gets
+     * measured here. All of it is the shipped qr_url, called as the painter calls
+     * it. */
+    {
+        char qurl[32];
+        qr_url(qurl, sizeof qurl);
+        ck("the code points at the address the phone can open",
+           !strcmp(qurl, "http://192.168.2.32/"));
+        ck("and that address is the whole line the painter prints under the code",
+           strlen(qurl) == strlen("http://192.168.2.32/"));
+        const char *save = g_ip;
+        g_ip = "255.255.255.255";
+        qr_url(qurl, sizeof qurl);
+        ck("the widest address there is still fits the code's buffer whole, with its NUL",
+           !strcmp(qurl, "http://255.255.255.255/") && strlen(qurl) == 23
+           && strlen(qurl) < sizeof qurl);
+        g_ip = save;
+        /* No lease, no address, nothing to point at: the honest answer is the empty
+         * one, and the encode is refused rather than a blank square printed. */
+        save = g_ip; g_ip = "";
+        qr_url(qurl, sizeof qurl);
+        ck("with no address the code's URL is empty, and it is not a half-built one",
+           qurl[0] == '\0');
+        g_ip = save;
+        qr_url(qurl, sizeof qurl);
+        ck("the code's line never carries the .local form the phone may not resolve",
+           strstr(qurl, ".local") == NULL);
+    }
     s_armed = false;
     ck("unarmed, no QR whatever the page was", !about_qr_on());
     s_armed = true;
@@ -1946,8 +2158,278 @@ int main(void)
     g_sd_mounted = 1;
     s_cur = page_rows() - 1; menu_view_apply_input(0, true);
     ck("ABOUT back lands on its own top row",
-       s_pg == &s_pages[PG_TOP] && s_cur == 0);
+       s_pg == &s_pages[PG_TOP] && s_cur == 1);
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false;
+
+    /* ---- K2-4: the PAIRED page — who may write, and the door that takes it away
+     * Read fresh every repaint, armed by one press and fired by the second on
+     * the same row and name, dead the moment the cursor moves or the page is
+     * left. The fakes shift the list under the arm to prove the name guard. */
+    s_armed = true; s_busy = false; g_removes = 0; g_removed = -1;
+    paired_set(2, "Pixel 9", "phone", (uint32_t)time(NULL),
+               "hub", "manager", 0);
+    s_pg = &s_pages[PG_PAIRED]; s_cur = 0; s_paired_arm = -1; s_paired_arm_name[0] = '\0';
+    ck("PAIRED counts one row per caller and the back row", page_rows() == 3);
+    ck("the title is the row's own word", !strcmp(s_pages[PG_PAIRED].title(), "PAIRED"));
+    ck("a caller row names itself, its kind, and its last use",
+       !strcmp(rowline(0), "Pixel 9  phone  used today") &&
+       !strcmp(rowline(1), "hub  manager  never used") &&
+       !strcmp(rowline(2), "<- back"));
+    ck("the hint offers the door it will open",
+       !strcmp(page_hint(), "rotate: choose   push: remove"));
+    ck("the top page's first row opens the paired list",
+       (s_pg = &s_pages[PG_TOP], s_cur = 0, menu_view_apply_input(0, true),
+        s_pg == &s_pages[PG_PAIRED] && s_cur == 0));
+    menu_view_apply_input(0, true);
+    ck("one press arms the row and says so on the row itself",
+       s_paired_arm == 0 &&
+       !strcmp(rowline(0), "press again to remove Pixel 9") &&
+       g_removes == 0);
+    turn_down(1);
+    ck("a detent ends the arm and its line",
+       s_paired_arm == -1 && s_cur == 1 && !strstr(s_ui.status, "press again"));
+    s_cur = 0;
+    menu_view_apply_input(0, true);                 /* arm on Pixel 9 again */
+    rows[0] = rows[1]; g_paired_n = 1;               /* somebody leaves the list */
+    menu_view_apply_input(0, true);
+    ck("a different caller under the same row number re-arms, and removes nobody",
+       g_removes == 0 && s_paired_arm == 0 &&
+       !strcmp(rowline(0), "press again to remove hub"));
+    menu_view_apply_input(0, true);
+    ck("the second press on the same row and name removes that caller",
+       g_removes == 1 && g_removed == 0 && g_paired_n == 0 &&
+       s_paired_arm == -1 &&
+       strstr(s_ui.status, "\"hub\" removed") != NULL);
+    ck("the list comes back read fresh — now the empty form",
+       page_rows() == 2 && !strcmp(rowline(0), "nobody is paired"));
+    ck("an empty list is one inert row, not a blank page",
+       !strcmp(rowline(1), "<- back"));
+    ck("and it does not claim a door the empty page will not open",
+       !strcmp(page_hint(), "rotate: read   push: nothing here"));
+    menu_view_apply_input(0, true);
+    ck("pressing the empty list's row removes nothing", g_removes == 1 && page_rows() == 2);
+    s_cur = page_rows() - 1;                        /* and the back row still backs */
+    menu_view_apply_input(0, true);
+    ck("PAIRED lands back on its own top row", s_pg == &s_pages[PG_TOP] && s_cur == 0);
+    paired_set(2, "a-very-long-caller-name-indeed", "manager", 0, "hub", "sdk", 0);
+    s_pg = &s_pages[PG_PAIRED]; s_cur = 0;
+    ck("a long name gives way but the row keeps its two other facts and its width",
+       strlen(rowline(0)) <= 40 && strstr(rowline(0), "manager") != NULL &&
+       strstr(rowline(0), "never used") != NULL);
+    paired_set(1, "hub", "manager", 12345u, "", "", 0);
+    g_time_synced = false;
+    ck("before the clock syncs the row blames the clock, not a number",
+       strstr(rowline(0), "used (no clock)") != NULL);
+    g_time_synced = true;
+    ck("and once it has, the same stored second reads as the day it belongs to",
+       strstr(rowline(0), "used (no clock)") == NULL &&
+       strstr(rowline(0), "ago") != NULL);
+    /* The arm must not outlive the visit that made it. */
+    s_cur = 0; menu_view_apply_input(0, true);
+    ck("the arm stands ready until the page ends", s_paired_arm == 0);
+    enter_paired();
+    ck("re-entering the page ends the arm — rows move when the list does",
+       s_paired_arm == -1 && s_paired_arm_name[0] == '\0');
+    paired_set(0, "", "", 0, "", "", 0);
+
+    /* ---- K2-4: the pairing card. A caller waits on the other side of a
+     * number, and the knob is the whole answer: press yes, turn or hold no.
+     * The gate is what the router's poll asks, so it is tested as the poll
+     * asks it. */
+    g_pair_on = false; g_pair_answers = 0; g_menu_exits = 0; g_homes = 0; g_pair_reads = 0;
+    g_current = NULL; g_home_of = FAKE_SERVICE;   /* the glass shows an app, not the home */
+    s_pg = &s_pages[PG_TOP]; s_cur = 0;
+    ck("a poll with no pairing is the ordinary poll",
+       !menu_view_pair_gate(0, false, false) && g_pair_reads == 1 && s_pg == &s_pages[PG_TOP]);
+    g_pair_on = true;
+    ck("a pairing on the glass spends the poll, even one with no gesture",
+       (g_pair_reads = 0, menu_view_pair_gate(0, false, false) && g_pair_reads == 1));
+    ck("the card is the glass, whatever page it cover",
+       s_pg == &s_pages[PG_PAIR] && s_cur == 0 && page_rows() == 0);
+    ck("it parks the dial on home on the way", g_homes == 1);
+    ck("the title is the page's own word", !strcmp(s_pages[PG_PAIR].title(), "PAIR"));
+    ck("the number shows with the space the phone's copy uses",
+       !strcmp(s_pair_code, "491 802"));
+    ck("the body is the request, the test and both doors, in that order",
+       !strcmp(s_pair_copy, "\"Pixel 9\" (phone) wants to pair. "
+               "If your screen shows the same number, press the knob. "
+               "Turn it to cancel."));
+    ck("and the page's hint is that body, so no second wording exists to drift",
+       !strcmp(page_hint(), s_pair_copy));
+    ck("a press answers yes and only yes",
+       menu_view_pair_gate(0, true, false) && g_pair_answers == 1 && g_pair_yes);
+    g_pair_on = true;
+    ck("a turn answers no",
+       menu_view_pair_gate(g_delta_down, false, false) && g_pair_answers == 2 && !g_pair_yes);
+    g_pair_on = true;
+    ck("so does a hold",
+       menu_view_pair_gate(0, false, true) && g_pair_answers == 3 && !g_pair_yes);
+    g_pair_on = true;
+    ck("and a press-and-turn keeps its promise to the press",
+       menu_view_pair_gate(g_delta_down, true, false) &&
+       g_pair_answers == 4 && g_pair_yes);
+    g_pair_on = true;
+    s_armed = true; s_pg = &s_pages[PG_PAIR]; s_cur = 0;
+    menu_view_apply_input(0, true);
+    ck("the dispatcher finds no rows and no press hook on the card",
+       s_pg == &s_pages[PG_PAIR] && s_cur == 0 && g_pair_answers == 4);
+    g_pair_on = false;
+    ck("when the pairing is over the card comes off the glass, once",
+       !menu_view_pair_gate(0, false, false) && g_menu_exits == 1);
+    ck("and the next poll says nothing more about it",
+       !menu_view_pair_gate(0, false, false) && g_menu_exits == 1);
+    ck("and a gesture the moment after is the dial's again, never an answer",
+       !menu_view_pair_gate(0, true, true) && g_pair_answers == 4 && g_menu_exits == 1);
+    g_pair_on = true; g_pair_answers = 0;
+    menu_view_pair_gate(0, false, false);
+    snprintf(g_pair_code, sizeof g_pair_code, "%s", "000111");
+    snprintf(g_pair_name, sizeof g_pair_name, "%s", "other");
+    menu_view_pair_gate(0, false, false);
+    ck("a different pairing takes the card's words with it — no stale number to answer",
+       !strcmp(s_pair_code, "000 111") && strstr(s_pair_copy, "\"other\" (phone)") != NULL);
+    g_pair_on = false;
+    menu_view_pair_gate(0, false, false);           /* the exit the next poll owes */
+    s_paired_arm = -1; s_paired_arm_name[0] = '\0';
+    s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
+
+    /* ---- k2b-3: the factory-reset card. Somebody already paired asked the orb to
+     * erase itself, and the answer belongs to the only hand the network cannot
+     * forge: the encoder. The gate is what the router's poll asks, so it is tested
+     * as the poll asks it. */
+    reset_clear();
+    g_menu_exits = 0; g_homes = 0;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
+    g_current = NULL; g_home_of = FAKE_SERVICE;
+    ck("a poll with no reset ask is the ordinary poll",
+       !menu_view_reset_gate(0, false, false) && g_reset_reads == 1
+       && s_pg == &s_pages[PG_TOP] && g_menu_exits == 0);
+    g_reset_on = true;
+    ck("an ask on the glass spends the poll, even one with no gesture",
+       (g_reset_reads = 0, menu_view_reset_gate(0, false, false) && g_reset_reads == 1));
+    ck("the card is the glass, whatever page it covers",
+       s_pg == &s_pages[PG_RESET] && s_cur == 0 && page_rows() == 0);
+    ck("it parks the dial on home on the way", g_homes == 1);
+    ck("the title is the word the owner needs first", !strcmp(s_pages[PG_RESET].title(), "RESET"));
+    ck("the row is the door, in the five words a glance reads",
+       !strcmp(rowline(0), "press the knob to erase"));
+    ck("the body is the ask, the scope, and both doors, in that order",
+       !strcmp(s_reset_copy, "\"Orb Manager\" (manager) asks to erase this orb: "
+               "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+               "Turn it to cancel."));
+    ck("the scope is stated rather than asked about — what goes and what stays",
+       strstr(s_reset_copy, "Wi-Fi, settings and pairings") != NULL
+       && strstr(s_reset_copy, "Apps stay") != NULL);
+    ck("and the page's hint is that body, so no second wording exists to drift",
+       !strcmp(page_hint(), s_reset_copy));
+    ck("no number on this card: nothing the caller can show proves the owner meant it",
+       strstr(s_reset_copy, "491") == NULL && strstr(s_reset_copy, "number") == NULL);
+    ck("a turn answers no, once",
+       menu_view_reset_gate(g_delta_down, false, false) && g_reset_answers == 1 && !g_reset_yes);
+    g_reset_on = true;
+    ck("so does a hold",
+       menu_view_reset_gate(0, false, true) && g_reset_answers == 2 && !g_reset_yes);
+    g_reset_on = true;
+    ck("and a press-and-turn keeps its promise to the press",
+       menu_view_reset_gate(g_delta_down, true, false) &&
+       g_reset_answers == 3 && g_reset_yes);
+    g_reset_on = true;
+    ck("the dispatcher finds no rows and no press hook on the card",
+       (s_armed = true, s_pg = &s_pages[PG_RESET], s_cur = 0, menu_view_apply_input(0, true),
+        s_pg == &s_pages[PG_RESET] && s_cur == 0 && g_reset_answers == 3));
+    /* The press that counts: the core says so, the card changes its words, and the
+     * knob stops being anybody's answer. */
+    reset_clear();
+    g_reset_on = true;
+    ck("the press on the card is the yes, and the only answer it takes",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1 && g_reset_yes
+       && g_reset_confirmed);
+    ck("confirmed, the body is what is happening now, not an invitation",
+       !strcmp(s_reset_copy, "Erasing. The orb restarts as a new orb in a moment."));
+    ck("and the row says the same word the body ends on",
+       !strcmp(rowline(0), "erasing..."));
+    {
+        char fb[40];
+        dial_text(fb, sizeof fb, "erasing\xE2\x80\xA6");
+        ck("and the design's ellipsis would have folded to the very row that ships",
+           !strcmp(fb, "erasing..."));
+    }
+    ck("the card is still the glass, and the press is spent",
+       s_pg == &s_pages[PG_RESET] && page_rows() == 0);
+    ck("a second press answers nothing — no hand can unerase an orb",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1);
+    ck("nor does a turn, nor a hold, once the erase is on its way",
+       (menu_view_reset_gate(g_delta_down, false, false), menu_view_reset_gate(0, false, true),
+        g_reset_answers == 1));
+    /* The core's own arm delay: too soon is neither a yes nor a no, and the glass
+     * must not pretend a swallowed press was a refusal either. */
+    reset_clear();
+    g_reset_on = true; g_reset_confirm = false;
+    ck("a press inside the arm delay is spent on the card and changes nothing",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1
+       && !g_reset_confirmed && s_pg == &s_pages[PG_RESET]
+       && strstr(s_reset_copy, "asks to erase") != NULL);
+    g_reset_confirm = true;
+    ck("the same press once the arm is run out is the yes",
+       menu_view_reset_gate(0, true, false) && g_reset_yes && g_reset_confirmed);
+    /* The share card outranks the erase the same way it outranks the pairing —
+     * during a window no frame reaches the panel at all. This build leaves the
+     * window's own guard out of the compilation (CONFIG_ORB_USB_MSC=n), so the
+     * veto is pinned where it is written, below, exactly as the pairing card's is,
+     * and both cards have to carry it. */
+    /* And the way off: an ask that timed out, or was answered behind our back,
+     * takes the card with it — once, back where the owner was standing. */
+    reset_clear();
+    g_reset_on = true;
+    menu_view_reset_gate(0, false, false);
+    g_menu_exits = 0;
+    g_reset_on = false;
+    ck("when the ask is over the card comes off the glass, once",
+       !menu_view_reset_gate(0, false, false) && g_menu_exits == 1);
+    ck("and the next poll says nothing more about it",
+       !menu_view_reset_gate(0, false, false) && g_menu_exits == 1);
+    ck("and a gesture the moment after is the dial's again, never an answer",
+       !menu_view_reset_gate(0, true, true) && g_reset_answers == 0 && g_menu_exits == 1);
+    /* A repaint from the worker, or the home switch, can put a normal page back on
+     * a glass the card still owns; the next poll puts the card up again, in the
+     * words the state is in. */
+    reset_clear();
+    g_reset_on = true;
+    s_armed = true;
+    menu_view_reset_gate(0, false, false);
+    g_repaints = 0; s_reset_painted = -1;
+    menu_view_reset_gate(0, false, false);
+    ck("a normal page painted over a live ask puts the card back",
+       g_repaints == 1 && s_pg == &s_pages[PG_RESET]);
+    menu_view_reset_gate(0, false, false);
+    ck("and a poll that changed nothing does not repaint it again", g_repaints == 1);
+    /* A second requester, while the first card is still up, is a different card: the
+     * words change with it, or the owner is answering somebody else's ask. */
+    snprintf(g_reset_name, sizeof g_reset_name, "%s", "Pixel 9");
+    snprintf(g_reset_kind, sizeof g_reset_kind, "%s", "phone");
+    menu_view_reset_gate(0, false, false);
+    ck("a different requester takes the card's words with it — no stale ask to confirm",
+       strstr(s_reset_copy, "\"Pixel 9\" (phone)") != NULL
+       && strstr(s_reset_copy, "Orb Manager") == NULL);
+    /* A confirmed card the worker repainted over still says Erasing, not the promise
+     * that was already spent. */
+    g_reset_confirm = true;
+    menu_view_reset_gate(0, true, false);
+    s_reset_painted = -1;
+    menu_view_reset_gate(0, false, false);
+    ck("and a confirmed card repaints as a confirmed card",
+       s_reset_copy[0] == 'E' && !strcmp(rowline(0), "erasing..."));
+    g_reset_on = false;
+    menu_view_reset_gate(0, false, false);           /* the exit the next poll owes */
+    ck("a fresh ask is a fresh ask: the spent press does not carry over",
+       (g_reset_on = true, g_reset_answers = 0, g_reset_confirmed = false, s_reset_painted = -1,
+        menu_view_reset_gate(0, false, false), strstr(s_reset_copy, "asks to erase") != NULL));
+    reset_clear();
+    g_reset_on = true;
+    ck("the next ask can be confirmed, because the knob was never the thing that broke",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1 && g_reset_confirmed);
+    g_reset_on = false;
+    menu_view_reset_gate(0, false, false);
+    s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
 
     /* ---- P5.4: the position readout on a list that scrolls -----------------
      * The header is the only place a long picker can say where the cursor is:
@@ -2596,7 +3078,7 @@ MUTATIONS = [
      "return s_armed && s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR",
      "return s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR"),
     ("back from ABOUT lands on the wrong top row",
-     ".hint = hint_about, .back_to = PG_TOP, .back_cur = 0 },",
+     ".hint = hint_about, .back_to = PG_TOP, .back_cur = 1 },",
      ".hint = hint_about, .back_to = PG_TOP, .back_cur = 3 },"),
     ("ABOUT shows a blank where the card answer belongs",
      'orb_sd_mounted() ? (orb_sd_card_id()[0] ? orb_sd_card_id() : "mounted")\n                                  : "none");',
@@ -2633,10 +3115,10 @@ MUTATIONS = [
     # from the row that used it, these are one initializer each — and each of
     # these mutations says the old switch was right to fear.
     ("back from DISPLAY opens the top page on the wrong row",
-     ".back_to = PG_TOP, .back_cur = 1, .edit = edit_display },",
+     ".back_to = PG_TOP, .back_cur = 2, .edit = edit_display },",
      ".back_to = PG_TOP, .back_cur = 0, .edit = edit_display },"),
     ("back from the app list opens the top page on the wrong row",
-     ".act = act_apps, .enter = enter_apps,\n                     .back_to = PG_TOP, .back_cur = 3, .edit = edit_apps },",
+     ".act = act_apps, .enter = enter_apps,\n                     .back_to = PG_TOP, .back_cur = 4, .edit = edit_apps },",
      ".act = act_apps, .enter = enter_apps,\n                     .back_to = PG_TOP, .back_cur = 0, .edit = edit_apps },"),
     ("back from the app page loses its row in the dynamic run",
      ".act = act_app, .open = open_app, .ordinal = ord_app,",
@@ -2796,7 +3278,8 @@ MUTATIONS = [
      "    s_uninst_arm = -1;\n    s_cur = next;"),
     ("P5.3: a cancel wipes the status line whatever is on it",
      'if (strstr(s_ui.status, "press uninstall again to confirm") ||\n'
-     '        strstr(s_ui.status, "press again to erase the card copy"))\n'
+     '        strstr(s_ui.status, "press again to erase the card copy") ||\n'
+     '        strstr(s_ui.status, "press again to remove"))\n'
      "        s_ui.status[0] = '\\0';",
      "s_ui.status[0] = '\\0';"),
     # K1-4's two-press rule, one mutant per promise the DEVELOPER row makes. The
@@ -2808,7 +3291,7 @@ MUTATIONS = [
      ''),
     ("K1-4: back from DEVELOPER lands on the wrong top row",
      "                     .hint = hint_dev, .act = act_dev,\n"
-     "                     .back_to = PG_TOP, .back_cur = 4 },",
+     "                     .back_to = PG_TOP, .back_cur = 5 },",
      "                     .hint = hint_dev, .act = act_dev,\n"
      "                     .back_to = PG_TOP, .back_cur = 0 },"),
     ("K1-4: the developer arm outlives a cursor move",
@@ -2833,6 +3316,98 @@ MUTATIONS = [
     ("K1-4: the row stops reading the flag it gates on",
      "            const bool on = orb_sigstore_devmode();",
      "            const bool on = false;"),
+    # ---- K2-4: each pin below is one promise the pairing card or the paired
+    # list makes to the owner, written as the wrong code that breaks only it.
+    # The pair's own two-press rule lives in the harness's behaviour checks; these
+    # are the pins that say the checks would notice.
+    ("k2-4: the third arm's prompt stays on the glass after a cancel",
+     '        strstr(s_ui.status, "press again to erase the card copy") ||\n'
+     '        strstr(s_ui.status, "press again to remove"))',
+     '        strstr(s_ui.status, "press again to erase the card copy"))'),
+    ("k2-4: a press on the card is not the yes",
+     "if (press) orb_net_pair_answer(true);",
+     "if (press) orb_net_pair_answer(false);"),
+    ("k2-4: a turn on the card is not the no",
+     "else if (delta != 0 || lpress) orb_net_pair_answer(false);",
+     "else if (lpress) orb_net_pair_answer(false);"),
+    ("k2-4: the card holds the glass after the pairing ends",
+     "        s_pair_up = false;\n        s_pair_painted = -1;",
+     "        s_pair_painted = -1;"),
+    ("k2-4: the card never comes off when the pairing ends",
+     "        ESP_LOGI(TAG, \"pairing over — the card comes off the glass\");\n"
+     "        input_router_menu_exit();",
+     "        ESP_LOGI(TAG, \"pairing over\");"),
+    ("k2-4: a second caller inherits the first one's words",
+     "    if (s_pair_painted != 0 || strcmp(want_code, s_pair_code) || strcmp(name, s_pair_name)) {",
+     "    if (s_pair_painted != 0) {"),
+    ("k2-4: the card answers a gesture it did not receive",
+     "    if (!orb_net_pair_on_glass(code, name, &kind)) {",
+     "    const bool g4ss = orb_net_pair_on_glass(code, name, &kind);\n    if (!g4ss && !press && !lpress && !delta) {"),
+    ("k2-4: the removal fires at whoever slid into the armed row",
+     "    if (s_paired_arm == row && !strcmp(s_paired_arm_name, name)) {\n"
+     "        const bool gone = orb_net_paired_remove_row(row);",
+     "    if (s_paired_arm == row) {\n"
+     "        const bool gone = orb_net_paired_remove_row(row);"),
+    ("k2-4: the paired list names a day the clock has not confirmed",
+     '    if (!orb_net_time_synced()) { snprintf(out, outsz, "used (no clock)"); return; }',
+     '    if (0) { snprintf(out, outsz, "used (no clock)"); return; }'),
+    ("k2-4: an arm outlives the visit that made it",
+     "static void enter_paired(void)\n{\n    /* Rows move when the list moves, so an arm carried across a visit is an arm\n"
+     "     * on a position, and a position is not a caller. */\n"
+     "    s_paired_arm = -1;\n    s_paired_arm_name[0] = '\\0';\n}",
+     "static void enter_paired(void)\n{\n}"),
+    ("k2-4: the empty list still promises a removal",
+     '    return orb_net_paired_count() > 0 ? "rotate: choose   push: remove"\n'
+     '                                      : "rotate: read   push: nothing here";',
+     '    return "rotate: choose   push: remove";'),
+    ("k2-4: an empty list is a blank page",
+     "    return (n > 0 ? n : 1) + 1;",
+     "    return n + 1;"),
+    ("k2-4: the PAIRED row leaves the top of the menu",
+     '    { "PAIRED",      PG_PAIRED,      NULL },\n',
+     ''),
+    # k2b-3: the erase card. Every one of these is a way the card can stop being the
+    # door the spec made it: a poll it did not own, a promise that outlives the press
+    # that spent it, a body that drops the scope, a glyph the face cannot draw. The
+    # enum's order and the card's restorability are pinned by the text checks above
+    # instead, and cannot ride here: this battery judges the built harness and the
+    # lints, not the table's shape.
+    ("k2b-3: the QR keeps pointing at an address the orb no longer holds",
+     "    const char *page = orb_net_page_url();\n"
+     "    snprintf(out, outsz, \"%s\", (page && page[0]) ? page : \"\");",
+     "    const char *page = orb_net_page_url();\n"
+     "    static char held[48];\n"
+     "    if (page && page[0]) snprintf(held, sizeof held, \"%s\", page);\n"
+     "    snprintf(out, outsz, \"%s\", held);"),
+    ("k2b-3: the erase card answers a poll that asked nothing of it",
+     "    if (!orb_net_reset_on_glass(name, &kind)) {",
+     "    const bool g4sr = orb_net_reset_on_glass(name, &kind);\n"
+     "    if (!g4sr && !press && !lpress && !delta) {"),
+    ("k2b-3: the card stays on the glass after the ask is over",
+     "        ESP_LOGI(TAG, \"factory reset ask over \u2014 the card comes off the glass\");\n"
+     "        input_router_menu_exit();",
+     "        ESP_LOGI(TAG, \"factory reset ask over \u2014 the card stays put\");"),
+    ("k2b-3: a turn on the erase card is read as a yes",
+     "        } else if (delta != 0 || lpress) orb_net_reset_answer(false);",
+     "        } else if (delta != 0 || lpress) orb_net_reset_answer(true);"),
+    ("k2b-3: the knob keeps answering after the erase is committed",
+     "    if (!s_reset_yes) {",
+     "    if (1) {"),
+    ("k2b-3: the erase card repaints on every poll",
+     "    if (s_reset_painted != 0 || strcmp(name, s_reset_name)) {",
+     "    if (1) {"),
+    ("k2b-3: a second caller inherits the erase card's words",
+     "    if (s_reset_painted != 0 || strcmp(name, s_reset_name)) {",
+     "    if (s_reset_painted != 0) {"),
+    ("k2b-3: the confirmed card keeps the promise it just spent",
+     "                s_reset_yes = true;\n                reset_copy_build();",
+     "                s_reset_yes = true;"),
+    ("k2b-3: the erase body stops saying what the erase leaves alone",
+     "\"Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. \"",
+     "\"Wi-Fi, settings and pairings. Press the knob to erase. \""),
+    ("k2b-3: the erase row asks the face for a glyph it does not carry",
+     "             s_reset_yes ? \"erasing...\" : \"press the knob to erase\");",
+     "             s_reset_yes ? \"erasing\u2026\" : \"press the knob to erase\");"),
 ]
 
 def run_mutations():
@@ -2941,8 +3516,68 @@ def main():
     check("the registry, not the router, names the views",
           all(n in app_src for n in ("menu_view_screen()", "menu_view_service()",
                                      "orb_wasm_iface"))
-          and not any(n in _code_only(router_src)
+          # K2-4's one exception: the pairing gate is not a view's navigation,
+          # it is the glass's owner, and the router must name it where it asks —
+          # right after the share gate. With that one call spelled out, the
+          # rule stands exactly as before: strip it and no view may be named.
+          and "menu_view_pair_gate(" in _code_only(router_src)
+          # k2b-3: the reset gate is the same kind of thing the pairing gate is — the
+          # glass's owner, asked by name at the top of the poll — so the one
+          # exception this rule already carries covers both of them.
+          and "menu_view_reset_gate(" in _code_only(router_src)
+          and not any(n in _code_only(router_src).replace("menu_view_pair_gate", "")
+                      .replace("menu_view_reset_gate", "")
                       for n in ("menu_view_", "color_picker_", "clock_view_")))
+    # k2-4: and it is asked where the asking belongs — after the share window,
+    # which outranks the card, and before anything that could spend the event.
+    check("the router asks the pairing gate right after the share gate",
+          re.search(r"if \(orb_app_share_gate\(pressed \|\| lpress\)\) return;\s*"
+                    r"(?:/\*[\s\S]*?\*/\s*)*if \(menu_view_pair_gate\(phys_delta, phys_pressed, phys_lpress\)\) return;",
+                    router_src) is not None,
+          "the pairing gate is not the poll's second owner, or it hears folded synthetic events")
+    # The card hears only the physical knob: the values snapshotted before any injected or
+    # control event is folded in, so a reveal racing the erasure above cannot be answered remotely.
+    check("the pairing card hears only the physical knob",
+          re.search(r"const int32_t phys_delta\s*=\s*delta;[\s\S]*?const bool\s+phys_lpress\s*=\s*lpress;"
+                    r"[\s\S]*?const int32_t inj = s_inj_delta;", router_src) is not None,
+          "the physical snapshot is gone or taken after the synthetic fold")
+    # k2b-3: the address the code points at is the orb's IP — the one the phone can
+    # both resolve and act on, and the one the pairing a scan starts belongs to. The
+    # mDNS accessor is gone from the file, not merely unpreferred: a QR that reaches
+    # for a name behind an Android that cannot ask for it is a code that reads as a
+    # broken orb. And with no address at all the code must not encode nothing
+    # quietly — the guard below is what keeps an empty URL from printing a square.
+    _qr = re.search(r"static void qr_url\(char \*out, size_t outsz\)\n\{([\s\S]*?)\n\}",
+                    menu_src)
+    _qrc = _code_only(_qr.group(1)) if _qr else ""
+    check("the QR points at the IP the phone opened, and at nothing else",
+          _qr is not None
+          and _qrc.find("orb_net_page_url()") >= 0
+          and ".local" not in _qrc
+          and "orb_mdns_hostname" not in _qrc
+          and "orb_net_local" not in _qrc,
+          "qr_url no longer answers from orb_net_page_url()")
+    check("and no code is built when there is no address to point a phone at",
+          re.search(r"static bool qr_build\(void\)\n\{[\s\S]*?if \(!url\[0\]\) \{\s*s_qr_side = 0;\s*return false;",
+                    menu_src) is not None,
+          "an empty URL reaches the encoder, which prints a square of noise")
+    # The share window outranks the card, and the guard is compiled with the
+    # window: the harness cannot watch a window that this build leaves out, so
+    # the veto is pinned where it is written.
+    check("the pairing card gives way to the share window",
+          re.search(r"#if CONFIG_ORB_USB_MSC\n(?:[^\n]*\n)*?\s*if \(orb_usb_msc_window_open\(\)\) return false;",
+                    menu_src) is not None,
+          "the card no longer defers to an open share window")
+    # k2b-3: the reset card carries the same veto for the same reason, and a card
+    # that defers to the window only when it feels like it is a card that sometimes
+    # paints over a frozen glass. Two guards, one per gate.
+    check("the reset card gives way to the share window too",
+          len(re.findall(r"#if CONFIG_ORB_USB_MSC\n(?:[^\n]*\n)*?\s*if \(orb_usb_msc_window_open\(\)\) return false;",
+                         menu_src)) == 2
+          and re.search(r"bool menu_view_reset_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?"
+                        r"#if CONFIG_ORB_USB_MSC[\s\S]*?if \(orb_usb_msc_window_open\(\)\) return false;",
+                        menu_src) is not None,
+          "the reset card no longer defers to an open share window")
     check("main.c builds the apps through the registry, not by name",
           "orb_app_init_all()" in open(P("main", "main.c")).read()
           and "stage_init()" not in _code_only(open(P("main", "main.c")).read()))
@@ -2966,8 +3601,45 @@ def main():
     check("the table rows name every page id exactly once",
           sorted(entry_ids) == sorted(["LANDING", "TOP", "APP", "DISPLAY", "CAPS",
                                        "APPS", "APPACT",
-                                       "ABOUT", "SHARE", "UNITS", "GO", "PHONE", "DEV"])
-          and len(entry_ids) == 13, ",".join(entry_ids))
+                                       "ABOUT", "SHARE", "UNITS", "GO", "PHONE",
+                                       "PAIR", "PAIRED", "RESET", "DEV"])
+          and len(entry_ids) == 16, ",".join(entry_ids))
+    # The ids land after PHONE and before the count, so every page number stored
+    # before K2 keeps its meaning (the same rule the retired rows obey).
+    enum_ids = re.findall(r"(PG_\w+)[, ]*\n",
+                          re.search(r"typedef enum \{[\s\S]*?\} page_t;", tcode).group(0))
+    _et = enum_ids[enum_ids.index("PG_PHONE"):-1]
+    check("PAIR and PAIRED land after PHONE, before the count",
+          _et[:3] == ["PG_PHONE", "PG_PAIR", "PG_PAIRED"] and enum_ids[-1] == "PG_N",
+          ",".join(_et))
+    # k2b-3: and the reset card lands right after PAIRED — the same reason the two
+    # K2 pages have: a page number a device stored before this shipped has to keep
+    # meaning the page it meant then. The integration of K1 appends K1's confirm
+    # card and DEVELOPER page after it, ahead of only the count.
+    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, then the count",
+          enum_ids[-4:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_N"]
+          and enum_ids[-5] == "PG_PAIRED",
+          ",".join(enum_ids[-5:]))
+    # A stored position into a card is a cursor into an ask that ended while the orb
+    # was off the shelf, so neither card may be restored into.
+    check("neither card is a page a stored position can restore into",
+          "1u << PG_PAIR" not in tcode and "1u << PG_RESET" not in tcode)
+    # The copy IS the feature: k2b-design §3.3 wrote it, and an owner's rewording
+    # that left "Apps stay" out would have the phone's owner buying a reflash.
+    # The two sentences are wrapped across adjacent literals, which is one string to
+    # the compiler, so the seam comes out before the sentence is looked for.
+    _flat = re.sub(r'"\s*\n\s*"', '', menu_src)
+    check("the reset card's words are the design's words, ellipsis included",
+          menu_src.count('asks to erase this orb: ') == 1
+          and 'asks to erase' in _flat and 'Apps stay' in _flat
+          and "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+              "Turn it to cancel." in _flat
+          and "Erasing. The orb restarts as a new orb in a moment." in _flat
+          and '"press the knob to erase"' in menu_src
+          and '"erasing..."' in menu_src
+          # The face has no U+2026, so the design's ellipsis is written as the three
+          # dots the fold would have produced: same glass, no box in the row.
+          and '"erasing…"' not in menu_src)
     # The retired page keeps its number, so a stored menu position keeps its
     # meaning, and is neither a page nor restorable; CAPS needs a selected app,
     # which a stored page id cannot re-derive.
@@ -2988,6 +3660,16 @@ def main():
     def entry(pg):
         body = entries.get(pg, "")
         return body[:body.find("},")]
+    # The card is the pairing card's shape for the pairing card's reasons, and the
+    # one thing that must not ride along is a press hook: a row that could navigate
+    # is a second answer to a question the knob already owns.
+    check("the reset card is a page with no press hook and no parent to walk back to",
+          re.search(r"\.rows = rows_reset\b.*\.label = label_reset\b.*"
+                    r"\.title = title_reset\b.*\.hint = hint_reset\b", entry("RESET"), re.S) is not None
+          and ".act" not in entry("RESET")
+          and ".back_to = MENU_GO_NONE" in entry("RESET")
+          and ".back_cur = 0" in entry("RESET"),
+          "PG_RESET is not a card in the pairing card's shape")
     check("every page that can show rows says its count, its labels and its header",
           all(".rows" in entry(p) and ".label" in entry(p) and ".title" in entry(p)
               for p in entry_ids if p != "LANDING")
@@ -3000,7 +3682,22 @@ def main():
     check("a leaving app page says how to leave it",
           ".leave = leave_app" in entry("APP"))
     check("back lands on the sub-table row the page was opened from",
-          ".back_cur = 1" in entry("DISPLAY") and ".back_cur = 2" in entry("UNITS"))
+          ".back_cur = 2" in entry("DISPLAY") and ".back_cur = 3" in entry("UNITS"))
+    # k2-4: the pairing card and the paired list, as table entries. The card is
+    # the share card's shape — no press hook, so no navigation; the gate answers
+    # its press. The list carries its own count, label and door, and lands back
+    # on the top row it sits in.
+    check("the pairing card is a reachable page in the share card's shape",
+          re.search(r"\.rows = rows_pair\b.*\.title = title_pair\b.*"
+                    r"\.hint = hint_pair\b", entry("PAIR"), re.S) is not None
+          and ".act" not in entry("PAIR"),
+          "PG_PAIR is not a title card with no press hook")
+    check("the paired list is wired to its own count, label and door",
+          re.search(r"\.rows = rows_paired\b.*\.label = label_paired\b.*"
+                    r"\.act = act_paired\b", entry("PAIRED"), re.S) is not None
+          and ".enter = enter_paired" in entry("PAIRED")
+          and ".back_cur = 0" in entry("PAIRED"),
+          "PG_PAIRED is not wired the way the pages with state are")
     check("the top page's last row is exit", ".back_to = MENU_GO_EXIT" in entry("TOP"))
     top_rows = re.search(r"menu_row_t s_top\[\] = \{([\s\S]*?)\n\};", menu_src)
     labels = re.findall(r'\{\s*"([^"]+)"', top_rows.group(1)) if top_rows else []
@@ -3012,23 +3709,24 @@ def main():
     # its row: it opens on a QR code for the orb's own page.
     # 2026-11-07: PERMISSIONS went into APPS (one page per app), and UNITS moved
     # above it, so every back_cur below was re-read against this order.
-    check("the OS's top rows are ABOUT, DISPLAY, UNITS, APPS, DEVELOPER",
-          labels == ["ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER"],
+    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER",
+          labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER"],
           ",".join(labels))
-    # K1-4: DEVELOPER is the fifth row of the OS run, after APPS, and its page
+    # K1-4: DEVELOPER is the last row of the OS run, after APPS, and its page
     # says its own parent row. It is deliberately absent from pos_restorable:
     # the page it would restore to arms on a value a restart owns.
     check("DEVELOPER lands back on its own top row and presses through its gate",
-          ".back_cur = 4" in entry("DEV") and ".back_to = PG_TOP" in entry("DEV")
+          ".back_cur = 5" in entry("DEV") and ".back_to = PG_TOP" in entry("DEV")
           and ".act = act_dev" in entry("DEV") and ".hint = hint_dev" in entry("DEV")
           and ".rows = rows_dev" in entry("DEV") and ".label = label_dev" in entry("DEV"))
-    # P5.3's two new sub-pages say their own parent row, and ABOUT promises the
-    # inertness its hint claims: no act hook means no press can do anything.
-    check("APPS and ABOUT land back on their own top rows",
-          ".back_cur = 3" in entry("APPS") and ".back_cur = 0" in entry("ABOUT"))
+    # k2-4: PAIRED took the row above ABOUT, the door to who can write; ABOUT
+    # keeps its inertness — no act hook means no press can do anything.
+    check("the three sub-pages land back on their own top rows",
+          ".back_cur = 4" in entry("APPS") and ".back_cur = 1" in entry("ABOUT")
+          and ".back_cur = 0" in entry("PAIRED"))
     check("ABOUT has no press hook at all", ".act" not in entry("ABOUT"))
     check("UNITS lands back on its own top row and edits by knob",
-          ".back_cur = 2" in entry("UNITS") and ".edit = edit_units" in entry("UNITS"))
+          ".back_cur = 3" in entry("UNITS") and ".edit = edit_units" in entry("UNITS"))
     check("the door page reaches the machine through the two owner doors",
           ".open" not in entry("APPACT") and ".open = open_app" in entry("APP")
           and "orb_app_clear_faults" in tcode and "orb_app_uninstall" in tcode

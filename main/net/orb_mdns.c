@@ -696,6 +696,15 @@ static void mdns_task_loop(void *arg)
     vTaskDelete(NULL);
 }
 
+/* The name this orb answers to, as the responder last registered it: `orb-<mac>.local`,
+ * or the empty string before any interface is up and the MAC has been read. The K2 gate
+ * checks a request's Host: against exactly this (§8 step 1) and Settings prints it
+ * (§10) — one getter, so neither can drift from what the network actually hears. */
+const char *orb_mdns_hostname(void)
+{
+    return s_id.hostname;
+}
+
 /* Start the responder if anything is up, and ask it to stop when nothing is.
  * Called from the default event task, so it only sets flags: the socket, the
  * joins and the closes all belong to the task, one owner, no races. */

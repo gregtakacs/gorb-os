@@ -1122,15 +1122,25 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// which spells the word as the base fake does and what the hub's status
 	// contract pairs with h_status, and rewrites the one word only for an orb
 	// that has actually been put into the mode.
+	// K2 §10: both bodies carry the flag and the boot id. With the gate down this double says
+	// auth:0 and a boot of zeros, which is what every pre-K2 caller reads today and what keeps the
+	// hub's suite signing nothing; enforcing, it says what a device says. The keys are the same and
+	// in the same places either way, which is what the firmware's own format strings do too.
+	auth, boot, epoch := o.statusAuth()
+	const zeroBoot = "00000000000000000000000000000000"
+	if boot == "" {
+		boot = zeroBoot
+	}
 	if r.URL.Query().Get("full") != "1" {
 		writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","mac":"`+mac+
 			`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 			`"art_ready":true,"art_bytes":8388608,"slot":"a","img":"valid",`+
 			`"synced":`+fmt.Sprint(state == "connected")+
-			`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
+			`,"epoch":`+strconv.FormatInt(epoch, 10)+`,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 			`,"name":"`+name+`"`+
 			`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
-			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw",`+
+			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"`+
+			`,"auth":`+auth+`,"boot":"`+boot+`",`+
 			`"dev_mode":false}`))
 		return
 	}
@@ -1139,7 +1149,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 		`"heap_internal":131072,"heap_internal_largest":65536,"heap_psram":2097152,`+
 		`"art_ready":true,"art_bytes":8388608,"art_pages":2048,"art_banks":8,"art_refusals":0,`+
 		`"slot":"a","img":"valid","synced":`+fmt.Sprint(state == "connected")+
-		`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
+		`,"epoch":`+strconv.FormatInt(epoch, 10)+`,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 		`,"name":"`+name+`"`+
 		`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
 		`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`",`+
@@ -1147,6 +1157,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 		`"knob":{"raw":4000,"det":100,"spd10":40,"span":9,"valley":2,"ab":3,"vhits":90,"shits":10},`+
 		`"idle":{"on":true,"dimmed":false,"since_s":12,"timeout_s":60,"lit_pct":80,`+
 		`"dim_pct":20,"wakes":3,"worst_mg":44,"worst_dark_mg":12,"stamps":6,"writes_failed":0},`+
+		`"auth":`+auth+`,"boot":"`+boot+`",`+
 		`"apps":`+ledger+`}`))
 }
 

@@ -70,6 +70,7 @@ def main():
     # doors: what the page talks to, and that each is a registered route
     doors = sorted(set(re.findall(r'"(/api/v1/[a-z/]+)', js)))
     want = ["/api/v1/apps", "/api/v1/apps/cfg", "/api/v1/apps/settings", "/api/v1/display",
+            "/api/v1/factory", "/api/v1/factory/cancel", "/api/v1/factory/wait",
             "/api/v1/home", "/api/v1/name", "/api/v1/places", "/api/v1/reprov", "/api/v1/sd",
             "/api/v1/sd/bundle", "/api/v1/sd/preview", "/api/v1/sound", "/api/v1/status",
             "/api/v1/units"]
@@ -79,6 +80,12 @@ def main():
         check(d in doors, "the page no longer uses %s" % d)
     for d in doors:
         check('.uri = "%s"' % d in net, "the page calls %s, which orb_net.c does not register" % d)
+
+    # k2b-design §5: the pairing belongs to the address the page was opened at. The page
+    # offers and probes the IP only: no .local literal, and no orb-<mac> name built anywhere.
+    check('".local"' not in page, 'the page carries a ".local" string literal again (k2b §5)')
+    check(not re.search(r"orb-.*\.local", page),
+          "the page builds an mDNS host again; k2b §5 says the address is the IP")
 
     # the unit keys are orb_units.c's, so a select can never post a key the orb refuses
     units = open(os.path.join(ROOT, "main", "net", "orb_units.c"), encoding="utf-8").read()

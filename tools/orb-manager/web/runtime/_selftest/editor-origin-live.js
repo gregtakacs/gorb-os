@@ -13,9 +13,9 @@
 // fetches still carry the shim's credential, that no cookie or violation rides along, and
 // that a third-party editor which *tries* to reach the control doors comes back with
 // nothing. That is this file. It builds the hub and the bench fake orb, seeds a stale
-// theme onto the shelf, and drives headless Chromium over CDP through the four live flows
-// (edit on the app's own origin, Rebake all, Send to orb, Import from a site) plus a
-// hostile third-party editor and the two ruling-38 eval checks, then reports ten checks:
+// theme onto the shelf, and drives headless Chromium over CDP through the three live flows
+// (edit on the app's own origin, Rebake all, Send to orb) plus a
+// hostile third-party editor and the two ruling-38 eval checks, then reports nine checks:
 //
 //   edit-on-own-origin  the clock editor opens inside the Themes pane on clock.localhost
 //                       (not the control origin), boots its session, takes an edit through
@@ -26,12 +26,9 @@
 //                       comes back holding a fresh baked theme under the same name.
 //   send-to-orb         the editor's own Send to orb press puts the bake on the fake orb's
 //                       card listing by name.
-//   import-from-site    a link pasted into the Themes tab's import door is fetched from a
-//                       local stand-in site, baked in the hub's own copy of the editor on
-//                       the app's origin, and lands in the library with its shared name.
 //   no-cookie-on-editor no request that reached the editor port carried a Cookie header,
 //                       and no editor document sees one.
-//   no-csp-violation    no CSP violation was logged during any of the four flows.
+//   no-csp-violation    no CSP violation was logged during any of the three flows.
 //   hostile-refused     a third-party app's editor page, served on its own origin, aims
 //                       30+ probes at privileged doors — every one refused, most by the
 //                       editor port's own route table, the rest by CSP.
@@ -54,7 +51,6 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
-const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const REPO = path.resolve(__dirname, '..', '..', '..', '..', '..');
@@ -231,7 +227,6 @@ const HOSTILE_JS = `(function () {
   go('control:provision', 'editor-port', Object.assign({ method: 'POST', path: '/api/provision', body: '{}' }, body));
   go('control:fleet/set', 'editor-port', Object.assign({ method: 'POST', path: '/api/fleet/set', body: '{}' }, body));
   go('control:fleet/forget', 'editor-port', Object.assign({ method: 'POST', path: '/api/fleet/forget', body: '{}' }, body));
-  go('control:site/import', 'editor-port', Object.assign({ method: 'POST', path: '/api/site/import', body: '{"link":"https://orb-studio.net/t/AAAAAAAAAAAAAAAAAAAAAA"}' }, body));
   // Reads the control port keeps to itself, aimed at this port: 404 because they were
   // never registered here.
   ['fleet', 'orbs', 'state', 'console', 'discovered', 'roster', 'config'].forEach(function (p) {
@@ -247,8 +242,6 @@ const HOSTILE_JS = `(function () {
   go('scope:design-foreign', 'editor-port', { method: 'GET', path: '/api/theme/design?app=clock&id=AAAAAAAAAAAAAAAAAAAAAA' });
   go('scope:stem-foreign', 'editor-port', { method: 'GET', path: '/api/theme/stem?slug=clock&name=x' });
   go('scope:forget-foreign', 'editor-port', { method: 'POST', path: '/api/library/forget?app=clock&name=x&what=all' });
-  go('ticket:site-bundle', 'editor-port', { method: 'GET', path: '/api/site/bundle?ticket=00000000000000000000000000000000' });
-  go('ticket:site-keep', 'editor-port', Object.assign({ method: 'POST', path: '/api/site/keep?ticket=00000000000000000000000000000000', body: junk.body, headers: junk.headers }));
   // The card proxy: three GETs allowed, and everything else refused inside the door.
   go('proxy:status', 'editor-port', { method: 'GET', path: '/orb/127.0.0.1/api/v1/status' });
   go('proxy:reboot', 'editor-port', { method: 'GET', path: '/orb/127.0.0.1/api/v1/reboot' });
@@ -560,40 +553,6 @@ function chromePath() {
   return null;
 }
 
-// ---------- the stand-in site ----------
-// orb-studio.net's contract, reduced to the one door the hub uses: GET /api/hub/theme/<id>
-// answers the design bundle for the link the operator pasted. The hub fetches this
-// itself (no browser, no CORS), checks it against siteimport.go's rules, holds a ticket.
-
-function startFakeSite() {
-  const state = { id: randId22(), bundle: null, hits: [] };
-  const srv = http.createServer((req, res) => {
-    const u = new URL(req.url, 'http://127.0.0.1');
-    if (req.method === 'GET' && u.pathname === '/api/hub/theme/' + state.id && state.bundle) {
-      state.hits.push(u.pathname);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(state.bundle));
-      return;
-    }
-    state.hits.push(u.pathname);
-    res.writeHead(404, { 'Content-Type': 'application/json' });
-    res.end('{"error":"no such design"}');
-  });
-  return new Promise((res) => srv.listen(0, '127.0.0.1', () => res({
-    port: srv.address().port, state,
-    close: () => new Promise((r) => srv.close(r)),
-  })));
-}
-
-function randId22() {
-  const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
-  const b = crypto.randomBytes(22);
-  let s = '';
-  for (let i = 0; i < 22; i++) s += abc[b[i] % abc.length];
-  return s;
-}
-
-
 // ---------- the run ----------
 
 async function main() {
@@ -606,12 +565,11 @@ async function main() {
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   fs.mkdirSync(path.join(dirs.home, '.config'), { recursive: true });
   const children = [];
-  let site = null, cdp = null, browser = null;
+  let cdp = null, browser = null;
   const killAll = async () => {
     if (cdp) cdp.close();
     if (browser) browser.proc.kill();
     for (const c of children) c.kill();
-    if (site) await site.close();
     if (!FLAGS.keep) fs.rmSync(tmp, { recursive: true, force: true });
   };
 
@@ -636,7 +594,6 @@ async function main() {
     // ---- seed: the clock (and the hostile app) on the app shelf, one stale bake on the theme shelf
     fs.copyFileSync(SHELF_CLOCK, path.join(dirs.apps, 'clock.orbapp'));
     const ctlPort = await freePort(), edPort = await freePort(), fakePort = await freePort();
-    site = await startFakeSite();
     buildHostileApp(path.join(dirs.apps, 'hostile.orbapp'), ctlPort, edPort);
     // the two ruling 38 probe apps (a later seed must not land on hostile's snapshot)
     buildEvalProbeApp(path.join(dirs.apps, 'probebabel.orbapp'), 'probebabel', 'Probe Babel', ['babel@7.29.0']);
@@ -653,7 +610,7 @@ async function main() {
     const hub = spawnLogged(path.join(dirs.bin, 'orb-manager'), [
       '-no-window', '-addr', '127.0.0.1:' + ctlPort, '-editor-addr', '127.0.0.1:' + edPort,
       '-orb-port', String(fakePort), '-library-apps', dirs.apps, '-library-themes', dirs.themes,
-      '-no-autoinstall', '-probe-cables=false', '-site', // the import scenario walks the site door, shut by default
+      '-no-autoinstall', '-probe-cables=false',
     ], {
       log: path.join(dirs.logs, 'hub.log'),
       env: Object.assign({}, process.env, { HOME: dirs.home, XDG_CONFIG_HOME: path.join(dirs.home, '.config') }),
@@ -703,7 +660,7 @@ async function main() {
     await waitFor('hub page booted', 30000, async () =>
       await driver.evalIn(page, '!!window.editorFrameSrc && !!window.loadThemes && !!document.querySelector("#mn-themes")').catch(() => null));
 
-    const G = { api, driver, page, dirs, ctlPort, edPort, fakePort, site, flowWindows, token, record,
+    const G = { api, driver, page, dirs, ctlPort, edPort, fakePort, flowWindows, token, record,
       docCookies: [], editorDocs: 0 };
     await runFlows(G);
 
@@ -811,11 +768,11 @@ async function main() {
     const inFlows = driver.csp.filter((e) => flowWindows.some((w) => e.t >= w.t0 && e.t <= (w.t1 || Infinity)));
     record('no-csp-violation', inFlows.length === 0,
       driver.csp.length + ' security entries logged across the run (the hostile probes and the ruling 38 eval probe CSP-blocked ' +
-      (driver.csp.length - inFlows.length) + ' of them as expected), ' + inFlows.length + ' inside the four flows' +
+      (driver.csp.length - inFlows.length) + ' of them as expected), ' + inFlows.length + ' inside the three flows' +
       (inFlows.length ? ': ' + inFlows[0].text.slice(0, 140) : ''));
 
     // ---- verdict
-    const ORDER = ['edit-on-own-origin', 'rebake-all', 'send-to-orb', 'import-from-site',
+    const ORDER = ['edit-on-own-origin', 'rebake-all', 'send-to-orb',
       'no-cookie-on-editor', 'no-csp-violation', 'hostile-refused', 'hostile-did-nothing',
       'babel-evals', 'others-cannot-eval'];
     const byName = {};
@@ -825,7 +782,7 @@ async function main() {
       // the verdict in the report itself: under --json the one line on stdout is this
       // JSON, so a pipe that greps the tail for the pass line must be able to — and
       // must not when the run failed
-      const summary = 'editor-origin-live: ' + pass.length + '/10 passed';
+      const summary = 'editor-origin-live: ' + pass.length + '/9 passed';
       const report = JSON.stringify({
         passed: pass, failed: ORDER.filter((n) => pass.indexOf(n) < 0),
         summary: summary,
@@ -837,7 +794,7 @@ async function main() {
         catch (e) { say('could not write ' + FLAGS.jsonPath + ': ' + ((e && e.message) || e)); failed = true; }
       }
     }
-    say('editor-origin-live: ' + pass.length + '/10 passed');
+    say('editor-origin-live: ' + pass.length + '/9 passed');
     for (const n of ORDER) {
       if (!byName[n] || !byName[n].ok) say('  not passed: ' + n + (byName[n] && byName[n].detail ? ' — ' + byName[n].detail : ' — never ran'));
     }
@@ -865,15 +822,15 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-// ---------- the four flows, in the order that lets each hand the next its proof ----------
+// ---------- the three flows, in the order that lets each hand the next its proof ----------
 //
 // C2 runs first because it is the only flow that consumes the seeded stale bake, and it
 // must consume it before anything can edit what it becomes. C1 edits that entry on its own
-// origin and saves, so C3 sends what C1 changed, and C4 carries C1's edited bytes through
-// the site door and back — one design proven to survive the whole set of doors.
+// origin and saves, so C3 sends what C1 changed — one design proven to survive the whole
+// set of doors. SA1 step 3 took the fourth flow out with the import doors it drove.
 
 async function runFlows(G) {
-  const { api, driver, page, dirs, edPort, fakePort, site, flowWindows, record } = G;
+  const { api, driver, page, dirs, edPort, fakePort, flowWindows, record } = G;
   const only = FLAGS.only ? FLAGS.only.split(',').map((s) => s.trim()) : null;
   const want = (n) => !only || only.indexOf(n) >= 0;
   const card = () => httpJSON('http://127.0.0.1:' + fakePort + '/api/v1/sd', {}, 8000).then((r) => r.env || {});
@@ -1055,8 +1012,7 @@ async function runFlows(G) {
         await new Promise((res) => setTimeout(res, 400));
         throw new Error(r.text.slice(0, 240));
       });
-      G.editDoc = doc;
-      G.tab = hs;
+      G.tab = hs; // C3 reads this: the send flow presses the tab the edit flow opened
       record('edit-on-own-origin', true, 'frame origin ' + origin + '; dial colour ' + doc.design.color + ' saved through the hub and back as the draft');
     } catch (e) {
       record('edit-on-own-origin', false, String((e && e.message) || e).slice(0, 700));
@@ -1082,38 +1038,6 @@ async function runFlows(G) {
       record('send-to-orb', true, 'fake card row "' + row.name + '" id=' + row.id + ' bytes=' + row.bytes + ' after the Send press');
     } catch (e) {
       record('send-to-orb', false, String((e && e.message) || e).slice(0, 700));
-    }
-    flowWindows[flowWindows.length - 1].t1 = Date.now();
-  }
-
-  // ---- C4 import-from-site: the stand-in site serves C1's edited design as a bundle;
-  // the Themes tab's real link box fetches it, bakes it and lands it in the library.
-  if (want('import-from-site')) {
-    flowWindows.push({ t0: Date.now(), t1: null });
-    try {
-      const src = JSON.parse(JSON.stringify(G.editDoc || JSON.parse((await api('/api/library/design?app=clock&name=' +
-        encodeURIComponent('S2 rebake') + '&from=draft')).text)));
-      src.themeName = 'S2 import by @greg';
-      site.state.bundle = {
-        format: 'orb-design-bundle', bundle: 1, id: site.state.id, version: 1,
-        app: 'clock', name: 'S2 import', handle: 'greg', sharedName: 'S2 import by @greg',
-        design: src, assets: {},
-      };
-      const link = 'http://127.0.0.1:' + site.port + '/t/' + site.state.id;
-      await driver.evalIn(page, '(function(){var b=document.querySelector("#mn-site-btn");if(b)b.click();' +
-        'var l=document.querySelector("#mn-site-link");l.value=' + JSON.stringify(link) + ';return "clicked";})()');
-      const press = await driver.evalIn(page, '(function(){var g=document.querySelector("#mn-site-go");if(!g)return "no-go";g.click();return "clicked";})()');
-      if (press !== 'clicked') throw new Error('the go button never pressed: ' + press);
-      await editorReady('import=').catch(() => null);   // cookie tap on the import editor
-      const stateText = await waitFor('import landed', FLAGS.timeout * 1000, async () => {
-        const t = await driver.evalIn(page, 'document.querySelector("#mn-site-state").textContent');
-        return /^✓/.test(t) ? t : null;
-      });
-      const landed = await entryNamed('S2 import by @greg') || await entryNamed('S2 import');
-      if (!landed) throw new Error('✓ said ' + stateText.slice(0, 60) + ' but no import entry stands');
-      record('import-from-site', true, stateText.slice(0, 90) + '; hub fetched ' + site.state.hits.length + ' bundle request(s)');
-    } catch (e) {
-      record('import-from-site', false, String((e && e.message) || e).slice(0, 700));
     }
     flowWindows[flowWindows.length - 1].t1 = Date.now();
   }

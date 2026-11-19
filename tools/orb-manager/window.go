@@ -189,6 +189,18 @@ func appArgs(url, profileDir string) []string {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-sync",
+		// SA1 (orb-os-net design ruling 58): this window is the hub's chrome, not a
+		// browser, and the five flags below are the ones that stop Chromium doing its
+		// own dialing behind the page's back — the background network services, the
+		// component and pccn update checks, the domain-reliability probes, the phishing
+		// list (which is a download of a list of hosts), and the analytics beacons
+		// --no-pings covers. What this hub does on the network is what the hub itself
+		// dials through internal/lanonly; the window's job is to draw it.
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-domain-reliability",
+		"--disable-client-side-phishing-detection",
+		"--no-pings",
 		// Chrome picks an ephemeral port and writes it to DevToolsActivePort in
 		// the profile dir; that is how the hub can see its own window even when
 		// a pre-existing browser process owns it. Chrome binds it to loopback.

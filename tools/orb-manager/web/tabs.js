@@ -360,15 +360,12 @@ $("#un-go").onclick = async () => {
 //   * a city from the orb's own list (web/cities.json, baked by
 //     tools/make_cities.py from the rows orb_cities.c is baked from),
 //   * this browser's location,
-//   * a click on the map,
 //   * typed coordinates.
 // The orb previews it (GET /api/v1/home?lat=&lon=): the place and zone it would
-// store, and the point itself, which is what the map pins. Set home then posts that
+// store, which is the whole of the answer now that the card has no map on it. Set home posts that
 // point, and the orb takes the zone with it. (Plus codes were accepted until v1.8.2;
 // the owner dropped them, app-platform-plan §67.1: nobody will type one.)
 const homeURL = (q) => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/home" + (q || "");
-let homeMap = null;
-let homeMark = null;
 let homePend = null;          // the orb's preview of the proposed point, or null
 let homeAsk = 0;              // the newest preview asked for; older answers are dropped
 let homeCities = null;
@@ -458,57 +455,11 @@ async function loadHome(retry) {
   }
 }
 
-// Leaflet (BSD-2, vendored under web/vendor/leaflet) loads with the face, so a
-// hub that never opens it never parses it. Tiles are OpenStreetMap's, fetched by
-// this browser; the attribution is theirs to require.
-function homeLeaflet() {
-  if (window.L) return Promise.resolve(window.L);
-  return new Promise((ok, bad) => {
-    const css = document.createElement("link");
-    css.rel = "stylesheet"; css.href = "/web/vendor/leaflet/leaflet.css";
-    document.head.appendChild(css);
-    const js = document.createElement("script");
-    js.src = "/web/vendor/leaflet/leaflet.js";
-    js.onload = () => ok(window.L);
-    js.onerror = () => bad(new Error("the map library did not load"));
-    document.head.appendChild(js);
-  });
-}
-
-async function homeMapReady() {
-  if (homeMap) { homeMap.invalidateSize(); return homeMap; }
-  const L = await homeLeaflet();
-  if (homeMap) return homeMap;     // two callers raced the first load
-  L.Icon.Default.imagePath = "/web/vendor/leaflet/images/";
-  homeMap = L.map($("#home-map")).setView([20, 0], 2);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 18,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  }).addTo(homeMap);
-  homeMap.on("click", (ev) => homePropose("?lat=" + (+ev.latlng.lat.toFixed(6)) +
-    "&lon=" + (+(((ev.latlng.lng + 540) % 360) - 180).toFixed(6)), "the pin", false));
-  return homeMap;
-}
-
-// One marker, always the point in question: the proposal while there is one,
-// else the stored home. A map that shows anything else is lying about what Set
-// home would do.
-async function homePin(lat, lon, recentre) {
-  let map;
-  try { map = await homeMapReady(); } catch (e) { $("#home-msg").textContent = e.message; return; }
-  if (lat == null) {
-    if (homeMark) { homeMark.remove(); homeMark = null; }
-    return;
-  }
-  if (homeMark) homeMark.setLatLng([lat, lon]); else homeMark = window.L.marker([lat, lon]).addTo(map);
-  if (recentre) map.setView([lat, lon], Math.max(map.getZoom(), 9));
-}
-
-function homeShow(d) {
-  if (homePend) return;            // the proposal owns the map until it is set or replaced
-  const h = d && d.home;
-  homePin(h && h.set ? h.lat : null, h && h.set ? h.lon : null, true);
-}
+// The card is a name, an offset and a button since SA1: no map to pin, so the
+// face that used to draw one just leaves the stored home's line in charge of the
+// words. homeShow stays as the call site's seam — the answers that used to move
+// a marker still arrive here, and now need nothing of them.
+function homeShow(d) { void d; }
 
 function homeClearPend() {
   homePend = null;
@@ -532,7 +483,6 @@ async function homePropose(query, what, recentre, name) {
     if (!p) throw new Error("the orb sent no preview");
     if (name) { p.place = fitUtf8(String(name).replace(/["\\]/g, ""), 39); p.named = true; }
     homePend = p;
-    await homePin(p.lat, p.lon, recentre);
     $("#home-pend").textContent = p.place + " · " + homeAt(p.lat, p.lon) + " · zone " +
       homeZone(p.zone, tzOffAt(p.zone, Date.now())) +
       (p.exact ? "" : " · the orb only approximates this zone's clock changes");
@@ -585,14 +535,14 @@ $("#home-loc").onclick = () => {
   const msg = $("#home-msg");
   if (!navigator.geolocation || !window.isSecureContext) {
     msg.textContent = "this browser will only share its location with a page on localhost or https " +
-      "— open the hub at http://localhost, or search or pin the map instead";
+      "— open the hub at http://localhost, or search or type its coordinates instead";
     return;
   }
   msg.textContent = "asking this browser where it is…";
   navigator.geolocation.getCurrentPosition(
     (p) => homePropose("?lat=" + (+p.coords.latitude.toFixed(6)) + "&lon=" + (+p.coords.longitude.toFixed(6)),
       "this browser's location", true),
-    (e) => { msg.textContent = "the browser did not say (" + (e.message || "denied") + ") — search or pin the map instead"; },
+    (e) => { msg.textContent = "the browser did not say (" + (e.message || "denied") + ") — search or type its coordinates instead"; },
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
 };
 
@@ -1042,7 +992,7 @@ async function loadMaps() {
   try {
     const src = await hubData("/api/maps/source");
     if (document.activeElement !== $("#maps-src")) $("#maps-src").value = src.tilejson;
-    $("#maps-src").placeholder = src.default;
+    $("#maps-src").placeholder = "http://192.168.1.20:8080/planet";
   } catch (e) { $("#maps-srcmsg").textContent = e.message; }
 }
 // A tile, from this browser's cache or through the hub; null for a tile the host has not
@@ -1122,6 +1072,13 @@ async function buildPlaceMaps(ip, say, all) {
 async function makeMaps() {
   if (mapsBusy || !mapsState) return;
   const msg = $("#maps-msg"), make = $("#maps-make");
+  // The row is the source: what is typed in it has not been offered to the hub
+  // until it is saved, so an empty row means there is no source at all. The
+  // answer is the sentence the hub itself gives a fetch.
+  if (!$("#maps-src").value.trim()) {
+    msg.textContent = "Set a Map tiles source on your network first: Orb Manager does not fetch maps from the internet.";
+    return;
+  }
   mapsBusy = true; make.disabled = true;
   try {
     const r = await buildPlaceMaps(current.ip, (t) => { msg.textContent = t; });
@@ -1204,7 +1161,7 @@ $("#maps-src-save").onclick = async () => {
     const d = await hubData("/api/maps/source", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tilejson: $("#maps-src").value.trim() }) });
     $("#maps-src").value = d.tilejson;
-    m.textContent = d.tilejson === d.default ? "OpenFreeMap's planet (the default)" : "saved; Make maps uses it";
+    m.textContent = d.tilejson ? "saved; Make maps uses it" : "no source: Make maps needs one on your network";
   } catch (e) { m.textContent = e.message; }
 };
 // The parts every row shares: its name, what it is now, its help and its links.
@@ -1599,14 +1556,6 @@ async function loadApps() {
   if (typeof renderLibrary === "function") {
     try { await renderLibrary(); } catch (e) { /* renderLibrary reports its own failure */ }
   }
-  // A1 §7.4: the store is read on this same first paint, and only when the hub says the
-  // site is open — the reader in app.js rides its face cache (and the hub's five-minute
-  // one), takes the 404 of a shut door as "no face", and a refusal clears the cache so
-  // the next open asks again. Nothing here dials the site directly, and a shut hub's
-  // page asks the hub one question it has already answered in the library payload.
-  if (typeof siteApps === "function" && siteStoreOpen() && siteAppsCache === null) {
-    try { await siteApps(false); } catch (e) { /* a refused read keeps every A1 element hidden */ }
-  }
   await loadCarousel();
   renderAppsTab();
 }
@@ -1827,91 +1776,12 @@ function appRows() {
   return Array.from(seen.values()).sort((x, y) => String(x.title).localeCompare(String(y.title)));
 }
 
-// ---- A1 §7.4: the store on the Apps face -------------------------------------------
-//
-// Everything below sits behind the same door as every other site surface: the library
-// says site:true, the reader in app.js got an answer, and until then this face keeps
-// every A1 element away — no section, no banner, no amber site chip, and not one dial
-// to the site. siteAppsCache and siteAppsDoorShut are the reader's own face-level state,
-// read here and written nowhere else in this file.
-
-function siteStoreOpen() {
-  return !!(libCache && libCache.site === true && !siteAppsDoorShut);
-}
-
-function siteCatalog() {
-  return (siteAppsCache && Array.isArray(siteAppsCache.apps)) ? siteAppsCache.apps : [];
-}
-
-function siteCatalogEntry(slug) {
-  for (const a of siteCatalog()) if (a.slug === slug) return a;
-  return null;
-}
-
-// siteAppsToOffer: the store's orderable entries the shelf does not hold. A withdrawn-
-// only entry (no live version) is never offered here — §4.1 says only the banner reads
-// it — and a slug the shelf already carries belongs to its row, not to a second verb.
-function siteAppsToOffer() {
-  return siteCatalog().filter((a) => a && a.version && !libEntry(a.slug));
-}
-
-// siteWithdrawnHits: ruling 18's alarm, as a fact rather than a feeling — a worn row
-// whose running version the store lists withdrawn, matched on the vN.N.N head because
-// a +build tail is one build of a release, not a different release. The site-sourced
-// shelf row beside it supplies the host for the sentence (§7.4); none is known, none
-// is guessed: siteHostOf says "a site".
-function siteWithdrawnHits() {
-  const hits = [];
-  if (!siteStoreOpen()) return hits;
-  for (const e of appRows()) {
-    if (!e.installed || e.installed.compiled || !e.installed.version) continue;
-    const ent = siteCatalogEntry(e.slug);
-    if (!ent || !Array.isArray(ent.withdrawn) || !ent.withdrawn.length) continue;
-    const head = String(e.installed.version).split("+")[0];
-    let w = null;
-    for (const cand of ent.withdrawn) {
-      if (cand && String(cand.version || "").split("+")[0] === head) { w = cand; break; }
-    }
-    if (w) hits.push({ e: e, ent: ent, w: w, head: head });
-  }
-  return hits;
-}
-
-// siteUpdateEntry is §7.4's amber fork, and it keeps updateGate's strictness: the offer
-// is owed only when the store's newest live version is newer (by verCompare) than both
-// the copy the shelf holds and every copy already on the orb — and only on a row whose
-// sidecar names a site, because on any other copy the store gets nothing to say, and
-// the add door would rightly refuse to overwrite it.
-function siteUpdateEntry(e) {
-  if (!siteStoreOpen()) return null;
-  const f = e.lib;
-  if (!f || !f.origin || !f.origin.site) return null;
-  const ent = siteCatalogEntry(f.slug);
-  if (!ent || !ent.version) return null;
-  const held = f.version || f.origin.version;
-  if (!held || verCompare(ent.version, held) <= 0) return null;
-  const inst = a2v(e.installed), card = a2v(e.card);
-  if (inst && verCompare(inst, ent.version) >= 0) return null;
-  if (card && verCompare(card, ent.version) >= 0) return null;
-  return ent;
-}
-
-// a2v: the version a dial slot or a card copy states, "" when it states none.
-function a2v(t) {
-  return (t && t.version) ? String(t.version) : "";
-}
 
 function renderAppsTab() {
   const body = $("#mn-apps-body");
   $("#mn-apps-tabs").innerHTML = "";
   body.innerHTML = "";
   renderRotation();
-  // A1 §7.4: the alarm above the rows and Get apps under them, both hidden when the
-  // store has nothing to say (no door, no answer, nothing worn withdrawn, nothing
-  // offered the shelf does not hold). They draw on every redraw, so a row change and
-  // an add press leave the banner on the fact the ledger now states.
-  renderSiteWithdrawnBanner();
-  renderSiteAppsSection();
   if (!appList) return;
   const rows = appRows();
   if (!rows.length) {
@@ -1953,7 +1823,7 @@ function renderAppsTab() {
     if (g) g.focus();
     carFocus = "";
   }
-  const ups = rows.filter((e) => updateGate(e) || siteUpdateEntry(e)).length;
+  const ups = rows.filter((e) => updateGate(e)).length;
   tabBadge("apps", ups, ups + " app update" + (ups === 1 ? "" : "s") + " in the hub library");
   const st = $("#mn-appstate");
   // The list redraws on every carousel change: one chip, replaced, never one per redraw.
@@ -1965,7 +1835,6 @@ function renderAppsTab() {
     u.textContent = ups + " update" + (ups === 1 ? "" : "s") + " available";
     st.appendChild(u);
   }
-  if (typeof paintUpdateAll === "function") paintUpdateAll();
   // Refused shelf files and the resolved directory lines print under the list:
   // they are the hub's own inventory report, not an app the operator can act on.
   renderLibrary();
@@ -2040,7 +1909,6 @@ function appStateSentence(e) {
 function appRow(e, opt) {
   const a = e.installed, c = e.card, f = e.lib;
   opt = opt || {};
-  const su = siteUpdateEntry(e);   // A1 §7.4: the store's amber offer on a site-sourced row
   // The row is the face's table (owner, 2026-11-04): the name over its chips, then the
   // presses in fixed columns, the same verb in the same column on every row. An update is
   // a filled chip and a filled button, not a clause inside a sentence; the whole sentence
@@ -2098,13 +1966,7 @@ function appRow(e, opt) {
   // the amber "for older firmware" chip below already says it when the card copy is the only
   // thing behind and the dial runs the library's own release
   const staleOnly = !!(c && !c.ok && /^app format /.test(c.why || "") && f && a && a.version === f.version);
-  if (su) {
-    // The site's newest live version, named with the host the sidecar carries — never a
-    // word about what the press will do beyond the one sentence the chip already is.
-    chip("update available \u00b7 " + siteHostOf(f.origin.site) + " " + su.version, "upd",
-      siteHostOf(f.origin.site) + " holds " + su.version
-      + "; Update fetches it into the hub library and puts it on this orb");
-  } else if (updateGate(e) && !staleOnly) {
+  if (updateGate(e) && !staleOnly) {
     const have = a ? a.version : c && c.version;
     chip(sameRelease(have, f.version) ? "another build in the hub library" : "update available \u2192 " + f.version, "upd",
       "The hub library holds " + f.version + "; Update puts it on this orb");
@@ -2145,14 +2007,9 @@ function appRow(e, opt) {
   // the dial with the shelf's newer bytes, so Install stands down: one verb
   // per fact, never two buttons for one question. Columns: [Install | Update |
   // Clear fault] [Uninstall] [Add to card | Remove from card] [Remove from hub library].
-  if (!a && (f || (c && c.ok)) && !updateGate(e) && !su)
+  if (!a && (f || (c && c.ok)) && !updateGate(e))
     slots[0] = installButton(e, txt, "Install", false);
-  if (su) {
-    // A1 §7.4: the row's existing amber Update, same column and same ladder, with the
-    // store's newer bytes fetched into the library first. The press installs nothing
-    // of its own; it runs the one run.
-    slots[0] = siteUpdateButton(e, txt, su);
-  } else if (updateGate(e)) {
+  if (updateGate(e)) {
     slots[0] = installButton(e, txt, "Update", true);
     slots[0].className = "upd";
   }
@@ -2180,149 +2037,6 @@ function appRow(e, opt) {
   return row;
 }
 
-// renderSiteWithdrawnBanner redraws ruling 18's one alarm, above the rows and nowhere
-// else. No hit — no store, no door, nothing worn that the store lists withdrawn — and
-// the banner is gone; a healthy face shows no alarm. The press on a hit is the row's
-// own Update (§7.4): the store adds no install path of its own.
-function renderSiteWithdrawnBanner() {
-  const box = $("#mn-site-withdrawn");
-  if (!box) return;
-  box.innerHTML = "";
-  box.hidden = true;
-  const hits = siteWithdrawnHits();
-  if (!hits.length) return;
-  box.hidden = false;
-  for (const h of hits) box.appendChild(siteWithdrawnRow(h));
-}
-
-// siteWithdrawnRow: the sentence exactly as §7.4 words it — title, the withdrawn head,
-// the host the bytes themselves name, the reason — and beside it either the Update
-// press or the one line that says there is nothing to press. Nothing here removes a
-// version, an app or a file; the loudest truth is still a truth, not a broom.
-function siteWithdrawnRow(h) {
-  const row = document.createElement("div");
-  row.className = "wrow";
-  const b = document.createElement("b");
-  b.textContent = (h.e.title || h.ent.title || h.e.slug) + " " + h.head;
-  const s = document.createElement("span");
-  s.textContent = " was withdrawn by " + siteHostOf((h.e.lib && h.e.lib.origin && h.e.lib.origin.site) || (siteAppsCache && siteAppsCache.site))
-    + ": " + (h.w.reason || "The site gave no reason.");
-  row.append(b, s);
-  if (h.ent.version) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "ghost upd";
-    btn.textContent = "Update";
-    btn.title = "Fetch " + h.ent.version + " from the store into the hub library, then put it on this orb.";
-    btn.onclick = async () => {
-      if (!orbIP) { s.textContent = " \u2014 no orb in hand \u2014 connect one first."; return; }
-      btn.disabled = true;
-      const got = await siteAppAdd(h.ent.slug, h.ent.version);
-      if (!got.ok) { s.textContent = " \u2014 " + got.error; btn.disabled = false; return; }
-      try { await renderLibrary(); } catch (err) { /* renderLibrary reports its own failure */ }
-      await installRun({ slug: h.ent.slug, title: h.ent.title || h.e.slug }, btn, s, "Update", true);
-    };
-    row.appendChild(btn);
-  } else {
-    const off = document.createElement("span");
-    off.className = "hint";
-    off.textContent = "No other version is offered.";
-    row.appendChild(off);
-  }
-  return row;
-}
-
-// renderSiteAppsSection draws Get apps: one row per orderable store app the shelf does
-// not hold, caps in plain words before the press, and a state line that carries the
-// hub's own sentence on a refusal or a success. The section hides on a shut door, on a
-// read that refused, and on an empty store — the same discipline every site surface on
-// this page keeps, and why the markup ships hidden.
-function renderSiteAppsSection() {
-  const sec = $("#mn-site-apps"), list = $("#mn-site-apps-list");
-  if (!sec || !list) return;
-  list.innerHTML = "";
-  const state = $("#mn-site-apps-state");
-  const offer = siteAppsToOffer();
-  sec.hidden = !siteStoreOpen() || !offer.length;
-  if (sec.hidden) return;
-  for (const a of offer) list.appendChild(siteAppRow(a, state));
-}
-
-function siteAppRow(a, state) {
-  const row = document.createElement("div");
-  row.className = "arow site-store";
-  const info = document.createElement("div");
-  info.className = "tinfo";
-  const line = document.createElement("div");
-  const name = document.createElement("b");
-  name.textContent = a.title || a.slug;
-  const slug = document.createElement("span");
-  slug.className = "hint";
-  slug.textContent = " " + a.slug;
-  line.append(name, slug);
-  const meta = document.createElement("div");
-  meta.className = "hint";
-  meta.textContent = (a.developer || "gorb-os") + " \u00b7 " + a.version
-    + (a.osMin ? " \u00b7 needs firmware " + a.osMin : "");
-  const caps = document.createElement("div");
-  caps.className = "hint";
-  caps.textContent = capSentence(a.caps);
-  info.append(line, meta, caps);
-  row.appendChild(info);
-  const acts = document.createElement("div");
-  acts.className = "acts";
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "ghost";
-  btn.textContent = "Add to library";
-  btn.title = "Fetch " + (a.title || a.slug) + " " + a.version
-    + " into the hub library. Nothing moves onto a board until that row's Install is pressed.";
-  btn.onclick = async () => {
-    btn.disabled = true;
-    if (state) { state.hidden = false; state.textContent = "fetching " + (a.title || a.slug) + "\u2026"; }
-    const got = await siteAppAdd(a.slug, a.version);
-    if (!got.ok) {
-      if (state) state.textContent = "\u2717 " + got.error;
-      btn.disabled = false;
-      return;
-    }
-    if (state) state.textContent = "\u2713 " + (a.title || a.slug) + " " + (got.data.version || a.version)
-      + " is in the hub library \u2014 its Install puts it on the orb.";
-    renderAppsTab();
-  };
-  acts.appendChild(btn);
-  row.appendChild(acts);
-  return row;
-}
-
-// siteUpdateButton is §7.4's amber press on a site-sourced row: the store's newer
-// bytes come through the add door first, and only then the ordinary ladder runs with
-// force — the shelf's newer bytes crossing again, the same run every Update press
-// walks. A fetch refusal stops the press with its sentence and the row unchanged.
-function siteUpdateButton(e, txt, ent) {
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "upd";
-  btn.textContent = "Update";
-  btn.title = "Fetch " + ent.version + " from " + siteHostOf(e.lib.origin.site)
-    + " into the hub library, then put it on this orb.";
-  btn.onclick = async () => {
-    btn.disabled = true;
-    const was = btn.textContent;
-    txt.textContent = "fetching " + ent.version + " from " + siteHostOf(e.lib.origin.site) + "\u2026";
-    const got = await siteAppAdd(e.lib.slug, ent.version);
-    if (!got.ok) {
-      txt.textContent = got.error;
-      btn.disabled = false;
-      btn.textContent = was;
-      return;
-    }
-    btn.disabled = false;
-    try { await renderLibrary(); } catch (err) { /* renderLibrary reports its own failure */ }
-    await installRun(e, btn, txt, "Update", true);
-  };
-  return btn;
-}
 
 
 // installButton is the run that puts bytes on the dial: the shared progress

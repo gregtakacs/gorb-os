@@ -44,6 +44,26 @@ func TestAppArgsCarriesAppModeFlags(t *testing.T) {
 	}
 }
 
+// The five flags that keep the window's Chromium from being a second, unpoliced
+// network stack beside the hub's one dialer. They are pinned as a set: a Chromium
+// that silently drops one of them is a Chromium phoning home again, and nothing
+// else here would notice. This is the app window only — the plain-tab "browser"
+// mode opens the operator's own browser and speaks for neither.
+func TestAppArgsTurnOffTheBrowserSBackgroundNetworking(t *testing.T) {
+	args := appArgs("http://127.0.0.1:3779", "/cfg/orb-manager/browser-profile")
+	for _, w := range []string{
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-domain-reliability",
+		"--disable-client-side-phishing-detection",
+		"--no-pings",
+	} {
+		if !containsString(args, w) {
+			t.Errorf("appArgs missing %q in %v", w, args)
+		}
+	}
+}
+
 func TestAppArgsOmitsEmptyProfile(t *testing.T) {
 	if got := appArgs("http://x", ""); hasPrefixIn(got, "--user-data-dir") {
 		t.Errorf("empty profile must omit the flag, got %v", got)

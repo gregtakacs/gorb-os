@@ -1,0 +1,9 @@
+pomodoro-signed.orbapp — the app Download from an orb-os-net page, as an operator carries it:
+tools/orb-manager/apps/pomodoro.orbapp with its K1 signature trailer appended, byte for byte.
+Made once with:
+  python3 tools/orbsign.py sign-app --key tests/fixtures/keys/private/TEST-ONLY-app-a.pem tools/orb-manager/apps/pomodoro.orbapp tools/orb-manager/testdata/sa1/pomodoro-signed.orbapp
+Checked with:
+  python3 tools/orbsign.py verify-app --keys-dir tests/fixtures/keys/trusted tools/orb-manager/testdata/sa1/pomodoro-signed.orbapp
+It is signed with a TEST-ONLY key from tests/fixtures/keys: it satisfies a test orb that trusts that
+key and nothing on anybody's desk. sa1_import_test.go imports it; re-run the two commands above to
+regenerate it after the shipped pomodoro container changes.

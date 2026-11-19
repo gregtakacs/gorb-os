@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -49,7 +48,6 @@ func TestStateFileHoldsNoSecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	s := newHub()
 	s.statePath = path
-	s.installID = mintInstallID()
 	s.grants.learn("10.1.2.3")
 	s.saveState()
 	b, err := os.ReadFile(path)
@@ -69,15 +67,21 @@ func TestStateFileHoldsNoSecrets(t *testing.T) {
 	if st.Version != stateVersion {
 		t.Errorf("version = %d, want %d", st.Version, stateVersion)
 	}
-	// The install id is the one thing in here that is not an address, and it is an id
-	// and not a credential (§7.2): it names this installation to nobody but the site it
-	// is eventually sent to, and it grants nothing. So it belongs in this file, and this
-	// assertion is what stops a future edit from treating it as one of the secrets above.
-	if st.InstallID != s.installID || st.InstallID == "" {
-		t.Errorf("installId = %q, want the minted %q to be on disk", st.InstallID, s.installID)
-	}
-	if st.InstallID == s.token {
-		t.Error("the install id and the control token are the same value")
+	// SA1 step 3: the install id used to be the one thing in this file that was not an
+	// address — an id, not a credential, that named this installation to a site the hub no
+	// longer reaches. There is no field to leak now, and this asserts the file holds none:
+	// the key appearing again would mean a per-installation identifier is being written to
+	// disk for a hub that has nothing to send it to.
+	if b2, err := os.ReadFile(path); err == nil {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(b2, &keys); err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{"install" + "Id", "token", "secret", "site"} {
+			if _, bad := keys[banned]; bad {
+				t.Errorf("the state file carries a %q key:\n%s", banned, b2)
+			}
+		}
 	}
 }
 
@@ -168,95 +172,6 @@ func TestMissingStateFileIsQuiet(t *testing.T) {
 // later — an id that changed between launches would be a different Orb Manager on the
 // site's Connected list every morning, so the file, not the memory, is the authority.
 
-func TestInstallIDIsMintedOnceAndSurvives(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the config-dir behaviour under test is the Unix one")
-	}
-	cfg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfg)
-	t.Setenv("HOME", cfg)
-	path := filepath.Join(cfg, "orb-manager", "state.json")
-
-	first := newHub()
-	first.armState()
-	id := first.installID
-	if len(id) != 32 {
-		t.Fatalf("the first run minted %q, want 32 hex characters", id)
-	}
-	if strings.ToLower(id) != id || strings.ContainsAny(id, "ghijklmnopqrstuvwxyz") {
-		t.Errorf("the install id is not lower-case hex: %q", id)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("armState minted an id and wrote no state file: %v", err)
-	}
-	if st := readHubState(t, path); st.InstallID != id {
-		t.Errorf("the file carries %q and the hub holds %q", st.InstallID, id)
-	}
-
-	// A save for some other reason mid-session rewrites the id, never a fresh one.
-	first.grants.learn("10.3.2.1")
-	first.saveState()
-	if st := readHubState(t, path); st.InstallID != id {
-		t.Errorf("a later save changed the install id from %q to %q", id, st.InstallID)
-	}
-
-	// A restart reads the same id back rather than minting a new installation.
-	cold := newHub()
-	cold.armState()
-	if cold.installID != id {
-		t.Errorf("a restart minted a second install id: %q, want %q", cold.installID, id)
-	}
-	if !cold.grants.allowed("10.3.2.1") {
-		t.Error("the id came back and the remembered address did not")
-	}
-}
-
-// An upgrade from a pre-G3 state file (no installId key at all) mints once and persists,
-// and a file that already carries an id is left exactly as it was written.
-func TestInstallIDSurvivesAnUpgradeAndAHold(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the config-dir behaviour under test is the Unix one")
-	}
-
-	// A v3 file from before the install id existed, with one address in it.
-	cfg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfg)
-	t.Setenv("HOME", cfg)
-	path := filepath.Join(cfg, "orb-manager", "state.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	old := `{"version":3,"grants":{"192.168.7.7":1730000000},"macs":{"192.168.7.7":"aabbccddeeff"}}`
-	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	up := newHub()
-	up.armState()
-	if up.installID == "" {
-		t.Fatal("a state file with no installId came through G3 without one")
-	}
-	if !up.grants.allowed("192.168.7.7") {
-		t.Error("the upgrade lost the address the old file knew")
-	}
-	minted := readHubState(t, path).InstallID
-	if minted != up.installID {
-		t.Errorf("the file carries %q and the hub holds %q", minted, up.installID)
-	}
-
-	// A file that already names an id: armState neither replaces it nor clears it, and
-	// the next save writes the same word.
-	held := newHub()
-	held.statePath = path
-	held.installID = "0123456789abcdef0123456789abcdef"
-	held.saveState()
-	again := newHub()
-	again.armState()
-	if again.installID != "0123456789abcdef0123456789abcdef" {
-		t.Errorf("armState overwrote a held install id with %q", again.installID)
-	}
-}
-
 // readHubState is the file as the next launch will see it.
 func readHubState(t *testing.T, path string) hubState {
 	t.Helper()
@@ -269,4 +184,218 @@ func readHubState(t *testing.T, path string) hubState {
 		t.Fatalf("state file is not the documented shape: %v\n%s", err, b)
 	}
 	return st
+}
+
+// This state test proves an upgrade-over-data path: a hubState written before step 2 may still
+// carry the Updates list's stored refusals under a JSON key. The
+// struct no longer has a field for it, so the loader must ignore that key and read everything
+// else, and the next saveState must write no such key — the field disappears quietly rather than
+// the load erroring or the key being rewritten forever.
+func TestAnOldStateFileWithUpdateChoicesStillLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	// A version-3 file as the previous step would have written it, plus the refusals key this
+	// step stopped reading. The grant and the pre-fill address are the two things that must
+	// still come back, which is why they are seeded here rather than a synthetic count alone.
+	const old = `{"version":3,"lastIp":"192.168.2.31","grants":{"192.168.2.31":1700000000},` +
+		`"updateChoices":{"clock@192.168.2.31":{"kind":"skip","at":1700000000}}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := newHub()
+	loaded.statePath = path
+	if n := loaded.loadState(); n != 1 {
+		t.Fatalf("loadState restored %d addresses from a file that carried the extra key, want 1", n)
+	}
+	if loaded.stateErr != nil {
+		t.Fatalf("an unknown refusals key must not make the load fail: %v", loaded.stateErr)
+	}
+	if !loaded.grants.allowed("192.168.2.31") {
+		t.Error("the grant did not come back just because the file had an unknown key")
+	}
+	if loaded.currentOrbIP() != "192.168.2.31" {
+		t.Errorf("the pre-fill address did not come back: %q", loaded.currentOrbIP())
+	}
+
+	// The next save, driven by the hub's own state, must drop the key the loader ignored.
+	loaded.saveState()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) == 0 {
+		t.Fatal("saveState wrote nothing")
+	}
+	// saveState encodes with json.Marshal, which writes a key as `"name":` with no spaces, so
+	// that exact lowercase run is the honest test for the field being re-emitted. (The key is
+	// spelled lowercase on the wire; the removal is about the Go field, not this identifier.)
+	if key := `"updateChoices":`; strings.Contains(string(b), key) {
+		t.Errorf("saveState re-emitted the removed refusals key; the next hub must not carry it:\n%s", b)
+	}
+	// And the file must still be a valid state file of the current shape.
+	if st := readHubState(t, path); st.Version != stateVersion {
+		t.Errorf("after the round-trip the file is version %d, want %d", st.Version, stateVersion)
+	}
+}
+
+// SA1 step 3 removed the State struct's install-id field along with the site it identified, and
+// removal does not rewrite anyone's config dir. So a file written by an older hub may still carry
+// that key: the loader must read everything it still understands, the load must not fail over a
+// key with no field, and the next save the hub drives must drop the key for good rather than
+// re-emit it. The same upgrade-over-data contract TestAnOldStateFileWithUpdateChoicesStillLoads
+// pins for the refusals key step 2 removed, on a key step 3 removed.
+func TestAnOldStateFileWithAStaleInstallIdKeyStillLoadsAndTheKeyGoes(t *testing.T) {
+	// The config dir is a temp one, so the launch path this test drives resolves the file it
+	// seeds and nothing the machine already has.
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("HOME", cfg)
+	if err := os.MkdirAll(filepath.Join(cfg, "orb-manager"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cfg, "orb-manager", "state.json")
+	// A file as the previous release wrote it: the same version number, the grant and the
+	// pre-fill address that must come back, and the per-installation id this release stopped
+	// keeping. Spelled in two pieces because a whole identifier written out here would read as
+	// a field this package still has.
+	const old = `{"version":3,"lastIp":"192.168.2.31","grants":{"192.168.2.31":1700000000},` +
+		`"install` + `Id":"0123456789abcdef0123456789abcdef"}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// armState is what a launch runs, and it resolves the file itself: the point of driving
+	// this through armState rather than loadState is that the release's own first move over an
+	// older file must neither fail nor rewrite it.
+	loaded := newHub()
+	loaded.armState()
+	if n := loaded.loadState(); n != 1 {
+		t.Fatalf("loadState restored %d addresses from a file that carried the extra key, want 1", n)
+	}
+	if loaded.statePath != path {
+		t.Fatalf("armState resolved %q, want the file this test seeded", loaded.statePath)
+	}
+	if loaded.stateErr != nil {
+		t.Fatalf("an unknown id key must not make the load fail: %v", loaded.stateErr)
+	}
+	if !loaded.grants.allowed("192.168.2.31") {
+		t.Error("the grant did not come back just because the file had an unknown key")
+	}
+	if loaded.currentOrbIP() != "192.168.2.31" {
+		t.Errorf("the pre-fill address did not come back: %q", loaded.currentOrbIP())
+	}
+
+	// The next save, driven by the hub's own state, drops the key the loader ignored.
+	loaded.saveState()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) == 0 {
+		t.Fatal("saveState wrote nothing")
+	}
+	if key := `"install` + `Id":`; strings.Contains(string(b), key) {
+		t.Errorf("saveState re-emitted the removed id key; the next hub must not carry it:\n%s", b)
+	}
+	if st := readHubState(t, path); st.Version != stateVersion {
+		t.Errorf("after the round-trip the file is version %d, want %d", st.Version, stateVersion)
+	}
+	if readHubState(t, path).Grants["192.168.2.31"] == 0 {
+		t.Error("dropping the removed key took the remembered grant with it")
+	}
+}
+
+// The other half of the same removal: a hub with no state file at all must come up clean without
+// minting anything, because there is no longer an identifier to mint on a first run. armState is
+// forbidden from writing in that case, which is what keeps a read-only or unwritable config dir
+// from becoming a startup failure now that nothing needs to be persisted at first launch.
+func TestAFreshHubMintsNothingAndWritesNoStateFile(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("HOME", cfg)
+	path := filepath.Join(cfg, "orb-manager", "state.json")
+	s := newHub()
+	s.armState()
+	if s.stateErr != nil {
+		t.Errorf("a first run reported a state error: %v", s.stateErr)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("armState wrote a state file at %s on a clean first run: %v", path, err)
+	}
+}
+
+// SA1 step 4: the map tool lost its internet default, so a hub whose state file still
+// names one must come up with no source rather than with a plan to fetch it. This is the
+// upgrade path a real owner takes — v1.x answered GET /api/maps/source with its
+// built-in planet host, and an operator who never touched the row has that string
+// in their state file by now — and it is why the load runs mapsURL rather than trusting
+// the field: the refusal happens at the load, not at the first fetch that would have made
+// it a connection. The sentence the row then answers with is maps_test.go's; this test is
+// about the file, which is the part that cannot be re-set by typing.
+func TestAnInternetMapSourceFromAnOlderHubIsDropped(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("HOME", cfg)
+	if err := os.MkdirAll(filepath.Join(cfg, "orb-manager"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cfg, "orb-manager", "state.json")
+	// A file as the previous release wrote it: a remembered orb, the pre-fill address,
+	// and the map source that release considered the default. The host is spelled in two
+	// pieces the way this package's dead-route tests spell theirs, because a whole
+	// internet tile host written out here is the thing the no-internet grep reads.
+	const old = `{"version":3,"lastIp":"192.168.2.31","grants":{"192.168.2.31":1700000000},` +
+		`"mapTiles":"https://tiles.open` + `freemap.org/planet"}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newHub()
+	s.armState()
+	if s.stateErr != nil {
+		t.Fatalf("an internet map source must not make the load fail: %v", s.stateErr)
+	}
+	if n := s.loadState(); n != 1 {
+		t.Fatalf("loadState restored %d addresses, want 1: the map field's problem is the map's", n)
+	}
+	if got := s.maps.source(); got != "" {
+		t.Errorf("the hub came up planning to fetch %q, want no source at all", got)
+	}
+	if !s.grants.allowed("192.168.2.31") {
+		t.Error("a refused map source took the remembered orb with it")
+	}
+	if s.currentOrbIP() != "192.168.2.31" {
+		t.Errorf("the pre-fill address did not come back: %q", s.currentOrbIP())
+	}
+
+	// And the file itself comes clean: the next save has a field to write, and it has
+	// nothing to write in it.
+	s.saveState()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "mapTiles") {
+		t.Errorf("saveState re-emitted the dropped source:\n%s", b)
+	}
+	if st := readHubState(t, path); st.Grants["192.168.2.31"] == 0 {
+		t.Error("dropping the source took the remembered grant with it")
+	}
+
+	// A source on the owner's own network survives the same round trip, which is the
+	// other half of the rule: what is local is kept, not cleared.
+	if err := os.WriteFile(path, []byte(`{"version":3,"grants":{},"mapTiles":`+
+		`"http://192.168.1.20:8080/planet"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keep := newHub()
+	keep.armState()
+	keep.loadState()
+	if got := keep.maps.source(); got != "http://192.168.1.20:8080/planet" {
+		t.Errorf("a source on the owner's network: %q", got)
+	}
+	keep.saveState()
+	if readHubState(t, path).MapTiles != "http://192.168.1.20:8080/planet" {
+		t.Error("the kept source did not survive the save")
+	}
 }

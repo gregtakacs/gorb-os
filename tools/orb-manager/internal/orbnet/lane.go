@@ -12,6 +12,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/lanonly"
 )
 
 // ErrLaneBusy is what a control dial gets when the orb's lane is held by a hub
@@ -434,8 +436,9 @@ func (g *DialGate) IdleSince(host string, d time.Duration) bool {
 }
 
 // gatedDialer returns a DialContext that takes a ticket on lane for host before
-// connecting and ties its release to the connection's life. A nil lane dials
-// straight through, which is what every test and the plain NewClient get.
+// connecting and ties its release to the connection's life. A nil lane skips the
+// gate but not the door — it is still the lanonly dialer — which is what every
+// test and the plain NewClient get.
 // Background tickets file their socket with the gate, which is what makes them
 // interruptible; every other class holds its connection whole until it closes
 // its own response, because cutting a page's or an OTA's dial mid-stream is a
@@ -447,7 +450,9 @@ func gatedDialer(lane Lane, class Class) func(context.Context, string, string) (
 	// 800 ms the page's own scan poll reported "orb unreachable" against a healthy
 	// board (bench, 2026-10-31). Every client's own Timeout still bounds the whole
 	// request, so a dead address fails no later than its caller allows.
-	base := (&net.Dialer{Timeout: 3 * time.Second}).DialContext
+	// Every dial this package makes is a lanonly dial: the 3 s is this transport's
+	// own, the rule about which addresses may be dialed at all is the one door's.
+	base := lanonly.Dialer(3 * time.Second).DialContext
 	if lane == nil {
 		return base
 	}

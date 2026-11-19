@@ -146,13 +146,9 @@ body.editing{overflow:hidden}
    established: a hub carrying another project's image, or one whole-flash blob,
    is a state worth spotting at a glance. Scoped to the card, not the list. */
 #ob-build .tag{font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid #c9525a;color:#f2a0a6}
-/* The amber badge rides the Flash firmware button and borrows the fleet tile's
-   existing update flag, so one word means one colour everywhere on the page. */
-#mn-updatebadge{font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid var(--warn);color:var(--warn)}
 .fw-cur{font-size:15px}
 .fw-tech{margin-top:10px}
 .fw-tech summary{cursor:pointer}
-#mn-updatebadge[hidden]{display:none}
 #mn-con-log{max-height:280px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px}
 
 /* The tile's one status word: connected, disconnected, asking, or on a named
@@ -177,22 +173,6 @@ button:disabled:hover{border-color:var(--line)}
    wall of cards tells the eye the whole thing is one door. */
 .fleet{margin-top:14px}
 .fleet > h3{margin:0 0 6px;font-size:15px}
-/* The Updates heading carries the count the endpoint answered with, and it is a count and
-   not a headline: smaller, muted, sitting on the heading's baseline rather than next to it
-   as a second sentence. Zero is drawn, not hidden — "0" is the answer "nothing is due",
-   and an empty badge reads as a list that never loaded. */
-.fleet > h3 .count{font-size:12px;font-weight:400;color:var(--mut);margin-left:2px}
-.fleet > h3 .count::before{content:"("}
-.fleet > h3 .count::after{content:")"}
-.fleet > h3 .count:empty{display:none}
-/* One row of the Updates list: the kind and the name on the left, the from → to beside it,
-   and its choices at the row's end. .themelist already draws the box, the gap and the flex
-   line; these are only what a row of buttons needs that a row of themes does not. */
-#mn-updates-list li{flex-wrap:wrap}
-#mn-updates-list .upfrom{color:var(--mut);font-size:13px}
-#mn-updates-list .upnote{color:var(--mut);font-size:12px;flex:1 1 100%}
-#mn-updates-list .acts{display:flex;gap:6px;margin-left:auto}
-#mn-updates-list .acts button{font-size:12px;padding:5px 10px}
 
 /* The fleet grid: one tile per orb, the only thing the page leads with, and the tile is
    the door. The tile takes the hover and the press; the title button inside it exists for
@@ -339,16 +319,15 @@ body:has(.mask:not([hidden])){overflow:hidden}
   padding:6px 10px;border-radius:6px;cursor:pointer;font:inherit}
 .tzrow:hover{border-color:var(--acc)}
 .tzrow.cur{border-color:var(--acc);font-weight:600}
-/* Location (owner, 2026-11-04): the controls beside a map sized to what it shows, not a
-   page-wide strip under them. Below 820 px the map drops under the controls. */
-.locgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);gap:16px;align-items:start;margin-top:8px}
+/* Location (owner, 2026-11-04; the SA1 map card, owner, 2026-11-19): one column of
+   controls. The home card's map is gone — a card is a name, an offset and a button —
+   and the grid rule stays only as long as one column means the same as a block. */
+.locgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start;margin-top:8px}
 .locside{display:flex;flex-direction:column;gap:10px;min-width:0}
 .locside input{width:100%}
 .locbtns{display:flex;gap:8px;flex-wrap:wrap}
 .locnext{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--focus);border-radius:8px}
 .locnext[hidden]{display:none}
-.homemap{height:300px;border:1px solid var(--line);border-radius:8px}
-@media (max-width:820px){.locgrid{grid-template-columns:minmax(0,1fr)}}
 /* App settings: one page per app, each setting a block with its own help and links */
 .apsset{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
 .apsset p{margin:6px 0;max-width:72ch}
@@ -392,16 +371,6 @@ body:has(.mask:not([hidden])){overflow:hidden}
 .tag.upd{background:var(--warn);border-color:var(--warn)!important;color:#1a1300!important;font-weight:700}
 button.upd{background:var(--warn);border-color:var(--warn);color:#1a1300;font-weight:700}
 button.upd:hover{border-color:#fff}
-/* A1 §7.4: ruling 18's one alarm. One banner above the app rows, shown only when the dial
-   runs a version the store lists withdrawn; the amber press inside it is the row's own
-   Update, and the banner itself says what happened and why and removes nothing. */
-#mn-site-withdrawn{border:1px solid var(--danger);border-radius:8px;background:#2a1416;padding:9px 12px;margin:6px 0}
-#mn-site-withdrawn .wrow{display:flex;gap:12px;align-items:center;flex-wrap:wrap;color:#f2a0a6}
-#mn-site-withdrawn .wrow+.wrow{margin-top:6px}
-#mn-site-withdrawn .wrow>b{color:#ffb4b4;white-space:nowrap}
-#mn-site-apps h4{margin:14px 0 6px}
-.site-store{align-items:start}
-.site-store .tinfo .hint{color:var(--mut)}
 @media (max-width:1100px){
   .themelist li.trow,.arow{grid-template-columns:44px minmax(0,1fr)}
   .arow{grid-template-columns:minmax(0,1fr)}
@@ -410,54 +379,12 @@ button.upd:hover{border-color:#fff}
   .acts{grid-template-columns:repeat(auto-fill,minmax(10em,1fr));justify-content:stretch}
   .acts>.slot{display:none}
 }
-/* Update everything: the orb is behind the hub, said once above the tabs with one press. */
-.row.updall{gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;margin:8px 0;
-  border:1px solid var(--warn);border-radius:8px}
-.row.updall #mn-updall-go{margin-left:auto}
-.row.updall[hidden]{display:none}
-/* H1-3 / H1b: the orb-studio.net link row, collapsed until the Theme library's door is
-   pressed. Not decoration: .row's own display:flex beats the UA [hidden] rule (the same
-   trap .row.updall above steps around), so a collapsed row is drawn open without it. */
-#mn-site-row{flex-wrap:wrap}
-#mn-site-row[hidden]{display:none}
-/* the door is shut until the hub says the site is open (-site, /api/library's site) */
-#mn-site-btn[hidden],#mn-lib-upload[hidden]{display:none}
-#mn-site-link{flex:1 1 200px;min-width:0}
-#mn-site-state{flex:1 1 100%;min-width:0}
 /* The home view's library rows have no plane and no press, so the theme row's three
    columns would spend 44px plus four empty press cells on nothing. One column, and the
    info cell named along with it: .tinfo is placed in column 2 above, which an unheld
    column would make the implicit second one and draw every name flush right. */
 #mn-lib-list li.trow{grid-template-columns:minmax(0,1fr)}
 #mn-lib-list li.trow>.tinfo{grid-column:1}
-/* H2 step 3: My orb-studio.net. The connect block and the design list stand INSIDE the horizontal
-   #mn-site-row toolbar, so a shut hub's row-hiding puts them away with it — which also means each
-   has to be told to claim its own full-width line instead of flex-squishing beside the paste box.
-   .row does not wrap on its own, so the row is wrapped here and the two blocks made to break. */
-#mn-site-row{flex-wrap:wrap}
-#mn-site-connect-block{flex:1 1 100%;display:inline-flex;gap:10px;align-items:center}
-#mn-site-designs-block{flex:1 1 100%;display:block}
-#mn-site-connect-block[hidden],#mn-site-designs-block[hidden]{display:none}
-/* A design row carries no preview cell, so the shared three-column .trow grid would spend an empty
-   44px on one and strand its Import button over the name. Two columns: name and tags left, Import right. */
-#mn-site-designs li.trow{grid-template-columns:minmax(0,1fr) auto}
-#mn-site-designs li.trow>.tinfo{grid-column:1}
-#mn-site-designs li.trow>.acts{grid-column:2}
-/* H4 step 3: the upload dialog. The panel rides the page mask exactly as .flashpanel does —
-   .mask centers it, so this rule positions nothing itself and carries no z-index of its own.
-   Rows wrap because a clash answer is a sentence with three buttons after it, and [hidden] is
-   not decoration: .row's own display:flex beats the UA rule, the trap #mn-site-row steps
-   around above. The two answer lines claim a line of their own inside those rows. */
-.uppanel{width:min(560px,calc(100vw - 40px));max-height:calc(100vh - 40px);overflow:auto;background:var(--card);
-  border:1px solid var(--line);border-radius:12px;padding:18px 20px;box-shadow:0 8px 30px #0009;
-  display:flex;flex-direction:column}
-.uppanel h3{margin:0 0 6px;font-size:16px}
-.uppanel .row{flex-wrap:wrap;margin:10px 0}
-.uppanel .row[hidden]{display:none}
-.uppanel .row .hint{flex:1 1 100%;min-width:0}
-.uppanel p{margin:10px 0}
-.uppanel .upask{margin-left:14px;border-left:2px solid var(--line);padding-left:12px}
-.uppanel #up-newname{min-width:0}
 /* §59: the app list is the carousel (owner, 2026-11-08): a grip to drag by, the rotation's
    checkbox while rotation is on, then the row as before. Rows off the dial keep both cells,
    empty, so the columns line up down the list. */

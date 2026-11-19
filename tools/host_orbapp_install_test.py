@@ -677,9 +677,9 @@ def lint(src):
             if want not in terms:
                 bad.append("D37: ORB_APP_UPLOAD_MAX lost its %s term: %s" % (want, terms))
         # K1-3: the largest legal FILE grew again — the signature trailer, TRAILER_MAX
-        # (docs/signing.md §3): header 4 + 4 records of (36 + 384) + footer 16 = 1688.
-        if "1688u" not in terms:
-            bad.append("K1-3: ORB_APP_UPLOAD_MAX lost its 1688u trailer term — a signed "
+        # (docs/signing.md §3): header 4 + 4 records of (36 + 384) + footer 16 = 1700.
+        if "1700u" not in terms:
+            bad.append("K1-3: ORB_APP_UPLOAD_MAX lost its 1700u trailer term — a signed "
                        "4-record container is refused by the door before the check sees it")
         if "ART" in terms.upper().replace("PART", ""):
             bad.append("P4b: the upload bound grew an art term again — the largest "

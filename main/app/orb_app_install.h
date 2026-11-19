@@ -254,12 +254,12 @@ esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, vo
  * the region at editor_offset(code_off, code_size), so at most one sector of
  * padding separates the two, and the region's cap is ORBAPP_EDITOR_MAX. */
 /* K1-3 grew this by the largest signature trailer a signed container can carry:
- * TRAILER_MAX (docs/signing.md §3) — a 4-record RSA block, 1688 B, the same
+ * TRAILER_MAX (docs/signing.md §3) — a 4-record RSA block, 1700 B, the same
  * bound orb_sig.c and tools/orbsign.py price. The trailer sits after the editor
  * region and never installs, so it raises the largest legal FILE exactly as the
  * editor region did, and the slot's bill is untouched. */
 #define ORB_APP_UPLOAD_MAX  (ORBAPP_GEOM_BYTES_MAX + 0x20000u + \
-                             ORBAPP_EDITOR_MAX + 0x1000u + 1688u)
+                             ORBAPP_EDITOR_MAX + 0x1000u + 1700u)
 
 esp_err_t orb_app_upload_begin(orb_app_up_t **out);
 esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n);

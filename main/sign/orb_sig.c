@@ -58,7 +58,7 @@ static void sig_unlock(void) {}
 #define APP_VER_OFF       48   /* esp_app_desc_t.version */
 #define TRAILER_MAGIC  "ORBSIG01"
 #define TRAILER_MIN     120    /* header(4) + one app record(36+64) + footer(16) */
-#define TRAILER_MAX    1688    /* header(4) + four release records(4*420) + footer(16) */
+#define TRAILER_MAX    1700    /* header(4) + four release records(4*420) + footer(16) */
 /* the .orbapp fixed header, tools/orbapp.py's layout: the identity the signed
  * message must carry (docs/signing.md §3) lives in it, not in the caller's mouth */
 #define ORBAPP_MAGIC   0x415247u
@@ -737,7 +737,9 @@ static void app_check_unlocked(orb_sig_read_fn rd, void *ctx, size_t file_len,
         verdict(v, r, "the signature of the app could not be computed");
         return;
     }
-    for (off = 4; off + 16 <= block_len;) {
+    /* the records end exactly at the footer (checked above), so stop there: the footer
+     * is not a record, and reading it as one would compare a key id past the trailer */
+    for (off = 4; off + 16 < block_len;) {
         uint16_t sig_len = le16(s_trailer + off + 2);
         const uint8_t *rec = s_trailer + off;
         role = rec[0];

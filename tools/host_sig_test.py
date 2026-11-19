@@ -418,6 +418,15 @@ def app_cases(drivers, workdir):
     two_u_ok = app_sign_bytes(plain, [AU], workdir=workdir)
     two_u_ok = rebuild_app_trailer(two_u_ok, lambda r: r + list(orbsign.parse_app_trailer(sa)[1]))
     app_case("two-untrusted-app-a", drivers, workdir, two_u_ok, slug, version, "ok app")
+    # docs/signing.md §3: count is 1 to 4, so four release records — the largest trailer,
+    # 4 + 4*420 + 16 = 1700 bytes — is a legal one, and the trusted last record wins.
+    RU = "TEST-ONLY-untrusted-release.pem"
+    four_rel = app_sign_bytes(plain, [RU, RU, RU, "TEST-ONLY-release-a.pem"], workdir=workdir)
+    check("four-release trailer is 1700 bytes",
+          struct.unpack_from("<I", four_rel, len(four_rel) - 16)[0] == 1700)
+    app_case("four-release-records", drivers, workdir, four_rel, slug, version, "ok release")
+    five = rebuild_app_trailer(four_rel, lambda r: r + [r[0]])
+    app_case("five-records", drivers, workdir, five, slug, version, "damaged")
     both_mix = app_sign_bytes(plain, [AA], workdir=workdir)
     bad_b = [list(x) for x in orbsign.parse_app_trailer(sb)[1]]
     bad_b[0][4] = bytes(b ^ 0xFF for b in bad_b[0][4][:16]) + bad_b[0][4][16:]

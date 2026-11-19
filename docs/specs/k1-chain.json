@@ -103,7 +103,8 @@
         "tools/release_notes.sh",
         "RELEASING.md",
         "BUILDING.md",
-        "docs/firmware-release-file.md"
+        "docs/firmware-release-file.md",
+        "docs/specs/k1-5-verify.sh"
       ],
       "verify": "set -o pipefail; git diff --exit-code delegate/k1-4-dev-mode -- main sdkconfig.defaults docs/signing.md docs/specs ':!docs/specs/k1-5-verify.sh' tests/fixtures keys tools/orb-manager && bash docs/specs/k1-5-verify.sh"
     },

@@ -441,6 +441,20 @@ int main(void)
     if (strcmp(orb_auth_sentence("reset_on_glass"),
                "a factory reset is waiting on the orb's screen") != 0)
         { printf("FAIL reset_on_glass's sentence drifted\n"); fails++; }
+    /* ki-1: the control routes' new refusal is a core code, with the core's pair. */
+    if (orb_auth_status_of("confirm_on_glass") != 409)
+        { printf("FAIL confirm_on_glass is not 409\n"); fails++; }
+    if (strcmp(orb_auth_sentence("confirm_on_glass"),
+               "a confirmation is waiting on the orb's screen") != 0)
+        { printf("FAIL confirm_on_glass's sentence drifted\n"); fails++; }
+    if (orb_auth_card_held(NULL, 0))
+        { printf("FAIL orb_auth_card_held(NULL) said held\n"); fails++; }
+    {
+        orb_auth_t held_a;
+        orb_auth_init(&held_a, 0);
+        if (orb_auth_card_held(&held_a, 12345))
+            { printf("FAIL orb_auth_card_held on a fresh core said held\n"); fails++; }
+    }
     /* Fail closed: a route nobody owns is never anything, and the K2 table must know the
      * eight doors k2-3 registers beside it. */
     if (orb_auth_route_class("/api/v1/nope", 12, ORB_AUTH_M_POST) != ORB_AUTH_NEVER) {
@@ -602,10 +616,50 @@ MUTATIONS = [
      "    orb_auth_reset_answer(&s_auth, yes, esp_timer_get_time() / 1000);\n"
      "    const bool confirmed = true;   /* mutate: any press is treated as the yes */"),
     ("control-over-reset-card", "main/net/orb_net.c",
-     '    if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");\n\n'
+     '    if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");\n'
+     '    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");\n\n'
      "    const orb_app_t *cur = input_router_current();",
-     "    /* mutate: the knob answers an app while somebody's erase waits */\n\n"
+     "    /* mutate: the knob answers an app while somebody's erase waits */\n"
+     '    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");\n\n'
      "    const orb_app_t *cur = input_router_current();"),
+    # ki-1: each side of the cross-card rule has its own mutant, and the pins above
+    # must catch every one of them.
+    ("pair-verb-blind-to-confirm-card", "main/net/orb_net.c",
+     "    s_auth.ext_card = orb_confirm_busy();      /* ki-1: K1's ask counts as a card, §9's "
+     "input */\n    const int st = verb(&s_auth,",
+     "    /* mutate: the pairing door never heard of K1's card */\n    const int st = verb(&s_auth,"),
+    ("factory-blind-to-confirm-card", "main/net/orb_net.c",
+     "    const int64_t ms = esp_timer_get_time() / 1000;\n"
+     "    s_auth.ext_card = orb_confirm_busy();",
+     "    const int64_t ms = esp_timer_get_time() / 1000;\n"
+     "    /* mutate: the erase door never heard of K1's card */"),
+    ("confirm-guard-not-installed", "main/net/orb_net.c",
+     "orb_confirm_install_guard(net_confirm_guard_enter, net_confirm_guard_leave);  /* ki-1 */",
+     "/* mutate: K1 asks blind, with no guard installed */"),
+    ("confirm-guard-enter-lockless", "main/net/orb_net.c",
+     "static bool net_confirm_guard_enter(void)\n{\n    xSemaphoreTake(s_auth_mu, portMAX_DELAY);\n"
+     "    return orb_auth_card_held(&s_auth",
+     "static bool net_confirm_guard_enter(void)\n{\n    return orb_auth_card_held(&s_auth"),
+    ("control-over-confirm-card", "main/net/orb_net.c",
+     '    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");\n\n'
+     "    const orb_app_t *cur = input_router_current();",
+     "    /* mutate: K1's question yields to the network's knob */\n\n"
+     "    const orb_app_t *cur = input_router_current();"),
+    ("control-show-over-confirm-card", "main/net/orb_net.c",
+     '    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");\n\n'
+     "    const orb_app_t *app = orb_app_find_slug(slug);",
+     "    /* mutate: the show route answers while a card waits on the glass */\n\n"
+     "    const orb_app_t *app = orb_app_find_slug(slug);"),
+    ("erase-block-drops-confirm-card", "main/input/input_router.c",
+     "if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL)) {",
+     "if (orb_net_card_on_glass()) {   /* mutate: K1's card no longer erases the folded streams */"),
+    ("confirm-gate-hears-folded", "main/input/input_router.c",
+     "    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) return;",
+     "    if (orb_app_confirm_gate(delta, pressed, lpress)) return;   /* mutate: the folded "
+     "stream reaches the card */"),
+    ("code-table-drops-confirm-row", "main/net/orb_auth.c",
+     '    { "confirm_on_glass",  409, "a confirmation is waiting on the orb\'s screen" },',
+     "    /* mutate: ki-1's row is gone */"),
     ("pairing-card-steers", "main/input/input_router.c",
      "        s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;",
      "        /* mutate: a synthetic event survives the card on the glass */"),
@@ -781,6 +835,37 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     for nm, body in [("show", show), ("knob", knob)]:
         check("gate_reset_on_glass()" in body and 'gate_refuse(req, "reset_on_glass")' in body,
               "control/%s does not refuse while a reset card owns the glass" % nm)
+    # ── ki-1: one card on the glass across all three ───────────────────────────────
+    # The confirm ask is a card the two K2b requests must see (ext_card, read under the
+    # lock immediately around the core call), the pairing and reset cards are a question
+    # the ask must ask before it arms (the installed guard), and the control routes
+    # refuse the confirm card where they already refuse the other two.
+    for nm, body, core in [("gate_pair_verb", func(net, "static esp_err_t gate_pair_verb(",
+                                                      "gate_pair_verb"), "verb(&s_auth,"),
+                           ("h_factory", fac, "orb_auth_reset_request(&s_auth")]:
+        s = body.find("s_auth.ext_card = orb_confirm_busy();")
+        c = body.find(core)
+        check(0 <= s < c, "%s does not read orb_confirm_busy into ext_card before the core call" % nm)
+        check(0 <= s and body.find("xSemaphoreTake(s_auth_mu") < s,
+              "%s reads orb_confirm_busy outside the s_auth_mu take" % nm)
+        e = body.find("s_auth.ext_card = false;", c)
+        check(0 <= e < body.find("xSemaphoreGive(s_auth_mu)"),
+              "%s does not clear ext_card inside the same take/give pair" % nm)
+    ai = func(net, "static bool gate_auth_init(", "gate_auth_init")
+    check("orb_confirm_install_guard(net_confirm_guard_enter, net_confirm_guard_leave)" in ai
+          and ai.index("if (s_auth_mu == NULL) return false;") < ai.index("orb_confirm_install_guard("),
+          "gate_auth_init does not install the confirm guard once the mutex exists")
+    ent = func(net, "static bool net_confirm_guard_enter(void)", "net_confirm_guard_enter")
+    lev = func(net, "static void net_confirm_guard_leave(void)", "net_confirm_guard_leave")
+    check("xSemaphoreTake(s_auth_mu" in ent and "orb_auth_card_held(&s_auth" in ent,
+          "the guard's enter does not ask the core while holding s_auth_mu")
+    check("xSemaphoreGive(s_auth_mu)" in lev,
+          "the guard's leave does not give back the lock its enter took")
+    for nm, body in [("show", show), ("knob", knob)]:
+        r = body.find('gate_refuse(req, "reset_on_glass")')
+        c = body.find('gate_refuse(req, "confirm_on_glass")')
+        check(r >= 0 and c > r and "orb_confirm_pending(NULL, NULL, NULL)" in body,
+              "control/%s does not refuse confirm_on_glass right after the reset card" % nm)
     check("gate_store_dirty_locked();" in gate,
           "an authenticated request does not let a changed list reach NVS")
     # §3.1's statuses are the core's, not the handler's: each of the three answers with the
@@ -907,20 +992,24 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     ctl = inpc.index("void input_router_control(int32_t delta, bool press, bool hold)")
     endg = inpc.index("#endif", guard)
     check(ctl > endg, "input_router_control lives inside the debug-HTTP guard: a release knob dies")
-    zi = inpc.index("if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL)) {")
-    zero = inpc[zi:inpc.index("\n    }", zi)]
-    for f in ["s_inj_delta = 0", "s_inj_push = 0", "s_inj_push_end = false", "s_inj_press = false",
-              "s_inj_long = false", "s_ctl_delta = 0", "s_ctl_press = false", "s_ctl_hold = false"]:
-        check(f in zero, "the card guard leaves %s standing" % f)
+    zi = inpc.find("if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL)) {")
+    check(zi >= 0, "the erasure condition no longer names both the K2 cards and K1's confirm card")
+    if zi >= 0:
+        zero = inpc[zi:inpc.index("\n    }", zi)]
+        for f in ["s_inj_delta = 0", "s_inj_push = 0", "s_inj_push_end = false", "s_inj_press = false",
+                  "s_inj_long = false", "s_ctl_delta = 0", "s_ctl_press = false", "s_ctl_hold = false"]:
+            check(f in zero, "the card guard leaves %s standing" % f)
     # k2b-3: the guard asks about *any* card, so the erase cannot be steered from the
     # network while the pairing card can. The one accessor's name is the whole claim,
     # and a gate that heard the folded stream would undo it from the other side.
     check("orb_net_pair_on_glass" not in inpc[:inpc.index("menu_view_pair_gate(")],
           "the erasure block narrowed back to the pairing card: an erase can be steered")
-    for g in ("menu_view_pair_gate", "menu_view_reset_gate"):
+    # ki-1: the merged erasure block feeds every one of the three cards' gates the
+    # physical values — a confirm card must not hear an injected event either.
+    for g in ("orb_app_confirm_gate", "menu_view_pair_gate", "menu_view_reset_gate"):
         check(inpc.count("if (%s(phys_delta, phys_pressed, phys_lpress)) return;" % g) == 1,
               "%s is not called on the physical stream, exactly once" % g)
-    check(inpc.index("if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL))") < inpc.index("const int32_t phys_delta"),
+    check(0 <= zi < inpc.index("const int32_t phys_delta"),
           "the card guard does not erase the synthetic streams before the physical snapshot")
     check(inpc.index("if (menu_view_pair_gate(") < inpc.index("if (menu_view_reset_gate("),
           "the erase gate is asked first, so a poll can answer two cards at once")

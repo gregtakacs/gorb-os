@@ -355,12 +355,105 @@ def lint_rest(bad):
         bad.append("main.c: the downgrade log prints exactly once at boot")
 
 
+def lint_confirm(bad, glue=None, hdr=None):
+    """ki-1: the guard wiring in orb_confirm.c — the order the mutex rules live in,
+    which no host build of the pure core can see."""
+    if glue is None:
+        glue = read(os.path.join(ROOT, "main", "app", "orb_confirm.c"))
+    if hdr is None:
+        hdr = read(HDR)
+    for decl in ("void orb_confirm_install_guard(bool (*enter)(void), void (*leave)(void));",
+                 "bool orb_confirm_busy(void);"):
+        if decl not in hdr:
+            bad.append("orb_confirm.h: %r missing — the guard is the ki-1 contract" % decl)
+
+    j = glue.find("orb_confirm_t orb_confirm_ask(")
+    if j < 0:
+        bad.append("confirm: orb_confirm_ask vanished")
+        return
+    ask = glue[j:glue.index("\n}", j)]
+    k = ask.find("orb_confirm_t orb_confirm_ask(")          # skip any prototype
+    ask = ask[k:]
+    loop = ask.find("for (;;)")
+    e = ask.find("s_guard_enter()")
+    m = ask.find("pthread_mutex_lock(&s_mux)")
+    held = ask.find("if (held)")
+    busy = ask.find("return ORB_CONFIRM_BUSY;", held if held >= 0 else 0)
+    core = ask.find("orb_confirm_core_ask(")
+    if not (0 <= e < m):
+        bad.append("confirm: the ask must call the enter hook BEFORE it takes s_mux "
+                   "(the one lock order is s_auth_mu, then the confirm lock)")
+    if not (0 <= held < busy < core):
+        bad.append("confirm: an enter verdict of true must return ORB_CONFIRM_BUSY before "
+                   "the core is touched")
+    if loop < 0:
+        bad.append("confirm: the ask's wait loop vanished")
+    if ask.count("s_guard_leave();") != 4:
+        bad.append("confirm: the leave hook must run exactly once on every path that called "
+                   "enter (found %d)" % ask.count("s_guard_leave();"))
+    last_leave = ask.rfind("s_guard_leave();")
+    if not (0 <= last_leave < loop):
+        bad.append("confirm: the ask must give the guard's lock back BEFORE the wait loop")
+
+    i = glue.find("bool orb_confirm_busy(void)")
+    if i < 0:
+        bad.append("confirm: orb_confirm_busy vanished")
+    else:
+        body = glue[i:glue.index("\n}", i)]
+        for want in ("s_asker != NULL",
+                     "orb_confirm_core_poll(&s_core, now_us()) == ORB_CONFIRM_CORE_PENDING"):
+            if want not in body:
+                bad.append("confirm: orb_confirm_busy does not ask %r" % want)
+        if not (0 <= body.find("pthread_mutex_lock(&s_mux);") < body.find("s_asker != NULL")
+                < body.find("pthread_mutex_unlock(&s_mux)")):
+            bad.append("confirm: orb_confirm_busy reads s_asker outside s_mux")
+
+
+# ki-1: each lint above has its mutant, applied to the real orb_confirm.c text and
+# re-linted. The core's mutants are the table above; these bite the glue.
+GLUE_MUTATIONS = [
+    ("the ask never asks the other cards", "s_guard_enter ? s_guard_enter() : false",
+     "false                                /* mutate: the guard is never consulted */"),
+    ("an ask arms under a pairing card", "if (held) {", "if (0) {   /* mutate */"),
+    ("the malformed-ask path keeps the guard's lock",
+     "        s_guard_leave();\n        return ORB_CONFIRM_NO;", "        return ORB_CONFIRM_NO;"),
+    ("the ask holds s_auth_mu through the knob wait",
+     "    s_guard_leave();                            /* never hold s_auth_mu through the wait */\n",
+     ""),
+    ("orb_confirm_busy reads the asker outside the lock",
+     "bool orb_confirm_busy(void)\n{\n    pthread_mutex_lock(&s_mux);",
+     "bool orb_confirm_busy(void)\n{\n    const bool early = s_asker != NULL;\n"
+     "    pthread_mutex_lock(&s_mux);\n    (void)early;"),
+]
+
+
+def run_glue_mutations():
+    """Weaken one line of the guard wiring; the lint above must notice."""
+    src = read(os.path.join(ROOT, "main", "app", "orb_confirm.c"))
+    hdr = read(HDR)
+    fails = 0
+    for what, old, new in GLUE_MUTATIONS:
+        if src.count(old) != 1:
+            print("FAIL  glue mutant anchor stale (%d): %r" % (src.count(old), old[:60]))
+            fails += 1
+            continue
+        bad = []
+        lint_confirm(bad, glue=src.replace(old, new, 1), hdr=hdr)
+        if not bad:
+            print("FAIL  glue mutant survives: %s" % what)
+            fails += 1
+        else:
+            print("ok    glue mutant bites: %s" % what)
+    return fails
+
+
 def lint_all():
     bad = []
     lint_net(bad)
     lint_router(bad)
     lint_menu(bad)
     lint_rest(bad)
+    lint_confirm(bad)
     return bad
 
 
@@ -399,12 +492,14 @@ def main():
     else:
         print("ok    lints: h_ota_body order (version-before-erase, signature-before-commit, "
               "erase-on-refusal), router latch-before-fold and gate-after-share, "
-              "PG_CONFIRM placement, ask contract, sdkconfig, CMake, sigstore layout, one boot print")
+              "PG_CONFIRM placement, ask contract, sdkconfig, CMake, sigstore layout, one boot print, "
+              "ki-1 guard order (enter before s_mux, busy on held, leave before the wait)")
     with tempfile.TemporaryDirectory() as d:
         exe = build(src, read(HDR), d)
         fails += checks(exe)
     if "--mutations" in sys.argv:
         fails += run_mutations(src)
+        fails += run_glue_mutations()
     print("\nhost_confirm_test: %d failed" % fails)
     sys.exit(1 if fails else 0)
 

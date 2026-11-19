@@ -46,6 +46,7 @@ static const orb_msg_t MSGS[] = {
     { "no_reset",          410, "that factory reset is not waiting any more" },
     { "too_late",          409, "the orb is already erasing itself" },
     { "reset_on_glass",    409, "a factory reset is waiting on the orb's screen" },
+    { "confirm_on_glass",  409, "a confirmation is waiting on the orb's screen" },
     { "busy",              429, "too many signed requests at once; try again in a minute" },
     { "slow_down",         429, "too many knob events; slow down" },
     { "too_large",         413, "the request body is too large" },
@@ -909,6 +910,7 @@ int orb_auth_pair_begin(orb_auth_t *a, bool json_ct, const char *body, size_t n,
     if (rc) return rc;
     reset_prune(a, now);                                  /* K2b §3.1: one card at a time */
     if (a->r_st != ORB_RESET_NONE) return deny(a, now, "card_busy", out, cap);
+    if (a->ext_card) return deny(a, now, "card_busy", out, cap);   /* ki-1: K1's confirm card */
     if (a->p_st != P_NONE) return deny(a, now, "pairing_busy", out, cap);
     if (!a->rng) return deny(a, now, "bad_request", out, cap);
     a->rng(a->p_id, 8);
@@ -1105,7 +1107,7 @@ int orb_auth_reset_request(orb_auth_t *a, int caller, bool json_ct, const char *
         return deny(a, now, "bad_request", out, cap);
     reset_prune(a, now);
     pair_prune(a, now);
-    if (a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM)
+    if (a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM || a->ext_card)
         return deny(a, now, "card_busy", out, cap);
     if (!a->rng) return deny(a, now, "bad_request", out, cap);
     a->rng(a->r_id, 8);
@@ -1166,6 +1168,14 @@ bool orb_auth_reset_answer(orb_auth_t *a, bool yes, int64_t now)
     if (!yes) { reset_drop(a); return false; }
     a->r_st = ORB_RESET_CONFIRMED;           /* final: the poll answers resetting from here */
     return true;
+}
+
+bool orb_auth_card_held(orb_auth_t *a, int64_t now)
+{
+    if (!a) return false;
+    pair_prune(a, now);                     /* the same pruning the two request functions do, */
+    reset_prune(a, now);                    /* so an expired card is not held by a stale clock */
+    return a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM;
 }
 
 /* The Settings PAIRED page's second press (§9): the record goes, RAM and NVS at once. */

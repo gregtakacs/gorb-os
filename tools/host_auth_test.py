@@ -462,6 +462,12 @@ int main(void)
         else if (!strcmp(w, "rfields"))
             say("%d", offsetof(orb_auth_t, r_st) > offsetof(orb_auth_t, rng) &&
                      offsetof(orb_auth_t, r_begin) > offsetof(orb_auth_t, r_name) ? 1 : 0);
+        /* ki-1: the confirm-card input, and the question the confirm ask asks. `ext` sets
+           A.ext_card exactly as orb_net does around its core calls; `held` answers
+           orb_auth_card_held at the given clock. */
+        else if (!strcmp(w, "ext")) { A.ext_card = LL() != 0; say("%d", A.ext_card ? 1 : 0); }
+        else if (!strcmp(w, "held")) say("%d", orb_auth_card_held(&A, (int64_t)LL()) ? 1 : 0);
+        else if (!strcmp(w, "heldn")) say("%d", orb_auth_card_held(NULL, 0) ? 1 : 0);
         else if (!strcmp(w, "setc")) {
             int si = (int)LL();
             const char *sid = T();
@@ -1768,6 +1774,93 @@ def t_reset_polls():
           "the cancel after the press: %s %s" % (st, s1))
 
 
+# -------------------------------------------------- ki-1: one card across all three
+def t_one_card():
+    """Integration (ki-1): the confirm ask's input `ext_card` refuses a begin and a reset
+    request as `card_busy`, and `orb_auth_card_held` answers the confirm ask's own question —
+    the pairing card at either state, the reset card at either state, nothing once pruned."""
+    beg = {"name": "Late", "kind": "phone", "commit": o.commit(bytes(32))}
+    # ext_card set: a begin is card_busy, not pairing_busy, and no pairing starts.
+    clean_list()
+    check(P.v("ext", 1)[1] == "1", "the ext verb did not set the input")
+    st, s1 = P.v("begin", 1, bodj(beg))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "a begin under the confirm card: %s %s" % (st, s1))
+    check(P.v("glass", T0)[1] == "-", "the refused begin put a card on the glass")
+    check(P.v("ans", "no", T0)[1] == "0", "the refused begin moved p_st off none")
+    # Cleared, the same begin succeeds.
+    P.v("ext", 0)
+    st = P.v("begin", 1, bodj(beg))[0]
+    check(st == "200", "the same begin after the confirm card went away: %s" % st)
+    P.v("ans", "no", T0)
+    # ext_card set: a person's reset request is card_busy with no card; a key is still
+    # forbidden and a bad body still bad_request — the input joins the busy check, not the walls.
+    clean_list(); add_phone(); add_key()
+    P.v("ext", 1)
+    st, s1 = P.v("rreq", 0, 1, bodj(RESET_ASK))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "a reset request under the confirm card: %s %s" % (st, s1))
+    check(card()[0] == 0, "the refused request still raised a reset card")
+    st, s1 = P.v("rreq", 2, 1, bodj(RESET_ASK))[:2]
+    check(st == "403" and json.loads(s1)["code"] == "forbidden",
+          "a key under the confirm card: %s %s" % (st, s1))
+    st, s1 = P.v("rreq", 0, 1, hx(b'{"confirm":"all"}'))[:2]
+    check(st == "400" and json.loads(s1)["code"] == "bad_request",
+          "a bad body under the confirm card: %s %s" % (st, s1))
+    # ext_card is checked BEFORE pairing_busy: an already-armed pairing gets card_busy and stays.
+    P.v("ext", 0)
+    clean_list()
+    P.v("push", hx(bytes(range(1, 9))))
+    pid, skc, pkc, begin, reveal = pair()
+    g1 = P.v("glass", T0)[1]
+    check(g1.split(";")[1] == "Phone-One", "the fixture pairing is not on the glass: %s" % g1)
+    P.v("ext", 1)
+    st, s1 = P.v("begin", 1, bodj(beg))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "a begin under both cards says %s, ext_card is checked first" %
+          json.loads(s1)["code"])
+    P.v("ext", 0)
+    check(P.v("glass", T0)[1] == g1, "the refused begin disturbed the pairing on the glass")
+    check(P.v("wait", 1, bodj({"pair": pid}))[0] == "200",
+          "the existing pairing did not survive the refusal")
+    # orb_auth_card_held, the question K1's ask asks: false on a fresh core, true for each of
+    # the four holding states, false once the state is pruned or dropped.
+    check(P.v("held", T0)[1] == "1", "a pairing on the glass at T0 does not hold the glass")
+    clean_list()
+    check(P.v("held", T0)[1] == "0", "a fresh core holds the glass")
+    check(P.v("heldn")[1] == "0", "orb_auth_card_held(NULL) said held")
+    skc2, pkc2 = o.keypair()
+    P.v("begin", 1, bodj({"name": "A", "kind": "phone", "commit": o.commit(pkc2)}))
+    check(P.v("held", T0)[1] == "1", "a begin before its reveal does not hold the glass")
+    check(P.v("held", T0 + 31_000)[1] == "0",
+          "the expired begin still holds the glass: card_held does not prune")
+    pair()                                                 # P_CONFIRM on a fresh fixture
+    check(P.v("held", T0)[1] == "1", "a revealed pairing does not hold the glass")
+    P.v("ans", "no", T0 + 1000)                            # the turn ends it (§3 step 4)
+    check(P.v("held", T0 + 2000)[1] == "0", "a pairing ended by a turn still holds the glass")
+    clean_list()
+    rid = asked()                                          # WAITING
+    check(P.v("held", T0 + 1000)[1] == "1", "a waiting reset card does not hold the glass")
+    P.v("rans", "no", T0 + 2000)                           # a turn kills WAITING (§3.2)
+    check(P.v("held", T0 + 3000)[1] == "0", "a card turned down still holds the glass")
+    asked()
+    check(P.v("rans", "yes", T0 + 2000)[0] == "2", "the press did not confirm the card")
+    check(P.v("held", T0 + 3000)[1] == "1",
+          "a confirmed reset card does not hold the glass: WAITING-only check")
+    clean_list()
+    rid = asked()
+    check(P.v("held", T0 + 121_000)[1] == "0", "the 120 s TTL left the reset card held")
+    rid = asked()
+    P.v("rcancel", 0, 1, bodj({"reset": rid}))
+    check(P.v("held", T0 + 1000)[1] == "0", "the requester's cancel left the card held")
+    # Pruned on the way in, at either pairing state: a revealed card past its 120 s answers
+    # false even though the struct still carries the dead state.
+    clean_list()
+    pair()
+    check(P.v("held", T0 + 121_000)[1] == "0", "the revealed pairing's TTL left the glass held")
+
+
+
 # -------------------------------------------------- §8's vocabulary, in full
 MSGS = {  # design §8's table, verbatim, and the one thing the page shows the user
     "wrong_host":       (421, "this orb answers only to its own address"),
@@ -1781,6 +1874,7 @@ MSGS = {  # design §8's table, verbatim, and the one thing the page shows the u
     "no_reset":         (410, "that factory reset is not waiting any more"),
     "too_late":         (409, "the orb is already erasing itself"),
     "reset_on_glass":   (409, "a factory reset is waiting on the orb's screen"),
+    "confirm_on_glass": (409, "a confirmation is waiting on the orb's screen"),
     "busy":             (429, "too many signed requests at once; try again in a minute"),
     "slow_down":        (429, "too many knob events; slow down"),
     "too_large":        (413, "the request body is too large"),
@@ -1881,7 +1975,8 @@ def t_boot():
 # --------------------------------------------------------------------- the run
 TESTS = [t_vectors, t_host, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
-         t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_vocab, t_may, t_boot]
+         t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
+         t_vocab, t_may, t_boot]
 
 
 def run_all():
@@ -2024,6 +2119,25 @@ MUTATIONS = [
     ("the pairing secret does not mix in the caller's key",
      '    pair_secret(a->p_shared, a->p_pkc, a->p_pko, sec);',
      '    pair_secret(a->p_shared, a->p_pko, a->p_pko, sec);'),
+    ("ki-1: a pairing begins underneath K1's confirm card",
+     '    if (a->ext_card) return deny(a, now, "card_busy", out, cap);   /* ki-1: K1\'s confirm '
+     'card */',
+     '    if (0) return deny(a, now, "card_busy", out, cap);'),
+    ("ki-1: a factory reset is requested underneath K1's confirm card",
+     '    if (a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM || '
+     'a->ext_card)\n',
+     '    if (a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM)\n'),
+    ("ki-1: the held question forgets an unrevealed pairing",
+     '    return a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM;',
+     '    return a->r_st != ORB_RESET_NONE || a->p_st == P_CONFIRM;'),
+    ("ki-1: the held question only sees a waiting reset card",
+     '    return a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM;',
+     '    return a->r_st == ORB_RESET_WAITING || a->p_st == P_BEGIN || a->p_st == P_CONFIRM;'),
+    ("ki-1: the held question does not prune before answering",
+     '    pair_prune(a, now);                     /* the same pruning the two request functions '
+     'do, */\n    reset_prune(a, now);                    /* so an expired card is not held by a '
+     'stale clock */',
+     '    (void)now;'),
 ]
 
 G_ZERO = "static const uint8_t g_zero32[32];\n"

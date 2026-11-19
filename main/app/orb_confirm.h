@@ -86,6 +86,18 @@ orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t time
 bool orb_confirm_pending(const char **title, const char **body, uint32_t *left_ms);
 void orb_confirm_answer(bool yes);   /* from the card; no-op when nothing is pending */
 
+/* Integration (ki-1): the other cards' guard. `enter` is called by orb_confirm_ask BEFORE it
+ * takes its own lock and returns true when another card (a pairing or a factory reset)
+ * holds the glass; `leave` is called after the ask has armed (or refused) and released its own
+ * lock. orb_net installs the pair: enter takes s_auth_mu and asks orb_auth_card_held, leave
+ * gives s_auth_mu back. Lock order everywhere: s_auth_mu, then the confirm lock — never the
+ * other way round. NULL hooks (no guard installed) mean no other card can exist. */
+void orb_confirm_install_guard(bool (*enter)(void), void (*leave)(void));
+/* Integration (ki-1): true while an ask is in flight — armed and not yet consumed by its
+ * asker (the card is up, or its answer is on its way back). Takes only the confirm lock, so a
+ * caller holding s_auth_mu may call it (the lock order above). */
+bool orb_confirm_busy(void);
+
 #ifdef __cplusplus
 }
 #endif

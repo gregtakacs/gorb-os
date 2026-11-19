@@ -665,70 +665,71 @@ def checks(exe, quiet=False):
     ck(ls[2] == ["READY", "-6"], "ready() says LOADING while the peek is in flight, exactly like a show")
     ck("0:0:-1:0:0:0gs0" in ls[3][1],
        "the debug line marks the pull a glance and names the settle's row: %s" % ls[3][1])
-    # the settle window: not a microsecond early
-    ls = lines(*prologue(), "G 0 0", "F 1299999", "O 0", "D", "Q b", "O 0", "D")
-    ck(num(ls[3], "reqs") == 1 and num(ls[5], "reqs") == 1,
-       "service inside the window posts nothing, however many passes run")
-    # ...and fires the moment the window closes, as a SHARP re-ask of the same pair
-    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "D", "R")
-    ck(num(ls[3], "reqs") == 2, "service at the deadline re-posts the pull")
-    ck(num(ls[3], "allocs") == 2 and num(ls[3], "kind") == 0,
-       "onto the same pair, and as the SHARP request: the glance ends on the plate, not the peek")
-    ck(ls[4][1] == "[0:0:-1:0:0:0]",
-       "settled and sharp-pulling: the slot is indistinguishable from a show, and that is the point: %s" % ls[4][1])
-    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "Q o", "O 0", "P 0", "R")
-    ck(ls[4] == ["READY", "0"], "the sharp swap lands the card the glance started on")
-    ck("0:-1:0:0:0:1" in ls[5][1], "shown, pulled, settled: no g, no s, the same accounting as any show")
-    # a re-glance while the window is open is an accepted no-op, not a restart
+    # the settle counts from the quick look LANDING, never from the click (Gold, 2026-11-19: a
+    # settle counted from the glance fired while the quick read still queued behind a sharp
+    # one, and its sharp ask turned the quick read away — the owner saw the old wait)
+    ls = lines(*prologue(), "G 0 0", "F 2000000", "O 0", "D", "R")
+    ck(num(ls[3], "reqs") == 1 and "gs0" in ls[4][1],
+       "a settle never fires while its quick look is still in flight, however long it runs: %s"
+       % ls[4][1])
+    # landed: soft, owed; not a microsecond early; then one SHARP ask onto the same pair
+    ls = lines(*prologue(), "G 0 0", "Q o", "O 0", "P 0", "R", "F 1299999", "O 0", "D",
+               "F 1300000", "O 0", "D", "R")
+    ck(ls[2] == ["READY", "0"], "the quick look lands and ready() answers its card")
+    ck("0:-1:0:0:0:1fs0" in ls[3][1], "it is up soft, with its sharp read owed: %s" % ls[3][1])
+    ck(num(ls[6], "reqs") == 1, "no sharp ask inside 300 ms of the landing")
+    ck(num(ls[9], "reqs") == 2 and num(ls[9], "kind") == 0 and num(ls[9], "allocs") == 2,
+       "at 300 ms after the landing: one SHARP ask, onto the same pair")
+    ck(ls[10][1] == "[0:0:0:0:0:1f]",
+       "the soft look stays up while the sharp read runs, and nothing more is owed: %s" % ls[10][1])
+    # the sharp read lands: the photo is in focus and the slot is a plain shown card
+    ls = lines(*prologue(), "G 0 0", "Q o", "O 0", "F 1300000", "O 0", "Q o", "O 0", "P 0", "R")
+    ck(ls[5] == ["READY", "0"] and ls[6][1] == "[0:-1:0:0:0:1]",
+       "the sharp swap lands the glance's card in focus: no f, no g, no s: %s" % ls[6][1])
+    # a glance at the soft card while its settle runs is answered; it does not restart anything
+    ls = lines(*prologue(), "G 0 0", "Q o", "O 0", "G 0 0", "D", "R")
+    ck(ls[2] == ["GLANCE", "0"] and num(ls[3], "reqs") == 1 and "fs0" in ls[4][1],
+       "glancing again at the soft card posts nothing and keeps its debt: %s" % ls[4][1])
+    # a show of the soft card is a request for focus: the sharp read goes now
+    ls = lines(*prologue(), "G 0 0", "Q o", "O 0", "X 0 0", "D", "R")
+    ck(ls[2] == ["SHOW", "0"] and num(ls[3], "reqs") == 2 and num(ls[3], "kind") == 0,
+       "show(i) with i's quick look up posts the sharp read at once (not ruling 14's nothing)")
+    ck("s" not in ls[4][1].split(":")[-1], "and the settle's debt is gone: %s" % ls[4][1])
+    # a re-glance while the quick read is in flight is an accepted no-op, not a restart
     ls = lines(*prologue(), "G 0 0", "F 1299000", "G 0 0", "D", "R")
     ck(ls[2] == ["GLANCE", "0"] and num(ls[3], "reqs") == 1,
        "glancing again at the card already peeking posts no second job")
     ck("gs0" in ls[4][1] and num(ls[3], "allocs") == 2,
        "the original debt stands on the original pair: %s" % ls[4][1])
-    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "Q b", "O 0", "D")
-    ck(num(ls[4], "reqs") == 2, "the settled glance does not re-settle: one sharp ask per glance")
-    # a show kills the pending settle: the user's move supersedes the window
-    ls = lines(*prologue(), "G 0 0", "F 1299000", "X 0 1", "F 1300000", "O 0", "D", "R")
+    # a show of another card kills the pending settle: the user's move supersedes it
+    ls = lines(*prologue(), "G 0 0", "Q o", "O 0", "X 0 1", "F 1300000", "O 0", "D", "R")
     ck(num(ls[5], "reqs") == 2 and num(ls[5], "kind") == 0,
-       "show(1) over a pending glance of 0 is one sharp ask - the window died with the glance")
-    ck("s" not in ls[6][1] and "g" not in ls[6][1], "no settle debt survives a show: %s" % ls[6][1])
+       "show(1) over a soft glance of 0 is one sharp ask, and the deadline adds none")
+    ck("s" not in ls[6][1].split(":")[-1], "no settle debt survives a show: %s" % ls[6][1])
     # a glance at the card already sharp-up is ruling 14's nothing: OK, no job, no debt
     ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "D", "G 0 0", "D", "R")
     ck(ls[3] == ["GLANCE", "0"] and deltas(ls[2], ls[4])["reqs"] == 0
        and deltas(ls[2], ls[4])["allocs"] == 0,
        "a glance at the shown card answers OK and posts nothing")
-    ck("s" not in ls[5][1], "and no settle is owed for what is already up: %s" % ls[5][1])
-    # a glance that replaces a running SHARP pull re-arms with the quick job
-    ls = lines(*prologue(), "X 0 1", "G 0 0", "D", "F 1300000", "O 0", "D", "R")
+    ck("s" not in ls[5][1].split(":")[-1], "and no settle is owed for what is already up: %s" % ls[5][1])
+    # a glance that replaces a running SHARP pull re-arms with the quick job; its landing
+    # starts the settle, which ends on the plate
+    ls = lines(*prologue(), "X 0 1", "G 0 0", "D", "Q o", "O 0", "F 1300000", "O 0", "D", "R")
     ck(num(ls[2], "reqs") == 2 and num(ls[2], "kind") == 1,
        "glancing while a show is in flight re-arms the pull with the quick read")
-    ck(num(ls[5], "reqs") == 3 and num(ls[5], "kind") == 0,
-       "and the settle replaces it with the sharp at the deadline: newest ask, plate at the end")
-    ck(ls[6][1] == "[0:0:-1:0:0:0]", "and it lands exactly like a show pull: no g, no s")
-    ls = lines(*prologue(), "X 0 1", "G 0 0", "F 1300000", "O 0", "Q o", "O 0", "P 0")
-    ck(ls[5] == ["READY", "0"], "and the glance's card lands shown - the superseded show is gone")
-    # the settle's quiet refusals: reasons a sharp read would now be pointless
-    ls = lines(*prologue(), "G 0 0", "S 0 0", "F 1300000", "O 0", "D", "R")
-    ck(num(ls[3], "reqs") == 1 and "s" not in ls[4][1],
-       "glass gone between glance and still: the debt dies quiet, nothing re-posted")
-    ls = lines(*prologue(), "G 0 0", "M 0 0", "F 1300000", "O 0", "D", "R")
-    ck(num(ls[3], "reqs") == 1 and "s" not in ls[4][1],
-       "card out between glance and still: same quiet death")
-    ck(num(ls[3], "allocs") == 2 and num(ls[3], "frees") == 0,
-       "and the pair it owed is not freed by the refusal - it belongs to the slot, not the debt")
-    ls = lines(*prologue(), "G 0 0", "V 0", "F 1300000", "O 0", "D", "R")
-    ck(num(ls[3], "reqs") == 1 and "s" not in ls[4][1],
-       "row gone READY between glance and still: the debt dies quiet too")
+    ck(num(ls[6], "reqs") == 3 and num(ls[6], "kind") == 0,
+       "and 300 ms after the quick look lands, the sharp read of the glance's card")
+    # the settle's quiet refusals, after the landing: reasons a sharp read is now pointless
+    for cmd, what in (("S 0 0", "glass gone"), ("M 0 0", "card out"), ("V 0", "row gone READY")):
+        ls = lines(*prologue(), "G 0 0", "Q o", "O 0", cmd, "F 1300000", "O 0", "D", "R")
+        ck(num(ls[4], "reqs") == 1 and "s" not in ls[5][1].split(":")[-1],
+           "%s between the landing and the deadline: the debt dies quiet: %s" % (what, ls[5][1]))
     # a released slot's orphan takes its settle's reason with it
     ls = lines(*prologue(), "G 0 0", "L 0", "R", "F 1300000", "O 0", "D")
     ck(ls[2][1] == "[0:0:-1:0:1:0]",
        "release orphans the peeking pair and buries its settle with it: %s" % ls[2][1])
     ck(num(ls[5], "reqs") == 1 and num(ls[5], "frees") == 2 and num(ls[5], "held") == 0,
        "and the due settle posts nothing: the orphan reaps in that pass, the debt is gone")
-    # the pull running does not swallow the settle: it is looked at before the pull door
-    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "Q o", "O 0", "D", "P 0")
-    ck(num(ls[4], "reqs") == 2, "the service that meets the deadline posts the sharp even with a pull open")
-    ck(ls[5] == ["READY", "0"], "and the OK that follows is the sharp one landing")
 
     return fails
 
@@ -1006,7 +1007,7 @@ MUTATIONS[:] = [
      "    if (p->refused || pair_held(p)) { r = ORB_PHOTOS_NOROOM; goto out; }"),
     # a shown card is already shown
     ("repeat show re-posts anyway",
-     "    if (p->shown_idx == i && p->img) {\n        // ruling 14:", "    if (0) {\n        // ruling 14:"),
+     "    if (p->shown_idx == i && p->img && !p->soft) {\n        // ruling 14:", "    if (0) {\n        // ruling 14:"),
     # the orphan rule (design §5): every door orphans a pair with a read in flight, the
     # reap waits for the worker's last word, an orphan is never re-used or shown, and a
     # released slot's orphan is swept by any slot's service
@@ -1028,6 +1029,17 @@ MUTATIONS[:] = [
     ("the sweep skips released slots",
      "    for (int k = 0; k < ORB_APP_CAP; k++)\n        if (S[k].orphan) orphan_reap(k, &S[k]);",
      "    if (p->orphan) orphan_reap(slot, p);"),
+    ("the settle counts from the click (it fires while the quick read still queues)",
+     "    p->settle_us = 0;                     // the quick look LANDS",
+     "    p->settle_us = uptime_us() + (uint64_t)ORB_PHOTO_SETTLE_MS * 1000ull; // the quick look LANDS"),
+    ("a landed quick look is not marked soft (its sharp read is never owed)",
+     "        p->soft = p->quick;", "        p->soft = false;"),
+    ("settle_fire takes a soft look for the sharp one up",
+     "    if (p->shown_idx == i && p->img && !p->soft) return;",
+     "    if (p->shown_idx == i && p->img) return;"),
+    ("show() of the soft card is ruling 14's nothing",
+     "    if (p->shown_idx == i && p->img && !p->soft) {\n        // ruling 14",
+     "    if (p->shown_idx == i && p->img) {\n        // ruling 14"),
     ("a BUSY pass clears the pull (falls to the FREE arm)",
      "    case ORB_PHOTO_PLANE_BUSY:\n", "    case 99:\n"),
     ("ready() says LOADING for an orphan",
@@ -1047,23 +1059,24 @@ MUTATIONS[:] = [
      "    img_destroy(p);\n    unlock();\n    orb_photos_release(slot);"),
     # ---- the glance and its settle (gal6 §3): each rule has the mutant that names it ----
     ("service ignores the settle's deadline altogether",
-     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
+     "    if (p->settle_idx >= 0 && p->settle_us != 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
      "    if (p->settle_idx >= 0 && 0) settle_fire(slot, p);"),
     ("the settle window is ignored: it fires the instant the glance lands",
-     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
-     "    if (p->settle_idx >= 0) settle_fire(slot, p);"),
+     "    if (p->settle_idx >= 0 && p->settle_us != 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
+     "    if (p->settle_idx >= 0 && p->settle_us != 0) settle_fire(slot, p);"),
     ("the settle never comes due",
-     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
-     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us + 1) settle_fire(slot, p);"),
-    ("the settle dodges a pull it misreads as the sharp one",
-     "    if (p->pull_idx == i && !p->quick) return;    // this card's sharp read is already in flight",
-     "    if (p->pull_idx == i) return;"),
+     "    if (p->settle_idx >= 0 && p->settle_us != 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
+     "    if (p->settle_idx >= 0 && p->settle_us != 0 && uptime_us() >= p->settle_us + 1) settle_fire(slot, p);"),
+    # ("the settle dodges a pull it misreads as the sharp one") went with the 2026-11-19 fix: the
+    # settle now fires only after its quick look has landed (pull_idx -1), and a show() of any
+    # card clears the settle, so no pull of `i` can be open when it fires — the guard stays as
+    # a defence, and its mutant is equivalent.
     ("glance is a show wearing a different name",
      "    if (orb_photo_plane_request_quick(slot, &row, p->plane[p->back]) != ESP_OK) {",
      "    if (orb_photo_plane_request(slot, &row, p->plane[p->back]) != ESP_OK) {"),
     ("glance at the card already shown re-opens the window",
-     "    if (p->shown_idx == i && p->img) {\n        // the photo is up",
-     "    if (0 && p->shown_idx == i && p->img) {\n        // the photo is up"),
+     "    if (p->shown_idx == i && p->img && !p->soft) {\n        // the photo is up",
+     "    if (0 && p->shown_idx == i && p->img && !p->soft) {\n        // the photo is up"),
     ("a second glance re-posts the running peek",
      "    if (p->pull_idx == i && p->quick && p->settle_idx == i) {",
      "    if (0 && p->pull_idx == i && p->quick && p->settle_idx == i) {"),

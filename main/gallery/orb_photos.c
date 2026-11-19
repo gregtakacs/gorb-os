@@ -59,8 +59,10 @@ typedef struct {
     int32_t shown_idx;          /* card on the front plane, -1 = none shown */
     int32_t pull_idx;           /* card in flight, -1 = nothing in flight */
     bool quick;                 /* the pull in flight is a quick look (gal6 §3) */
+    bool soft;                  /* the card on the front plane is a quick look, not yet sharp */
     int32_t settle_idx;         /* the glance owed its sharp read, -1 = nothing owed */
-    uint64_t settle_us;         /* uptime at which that sharp read is posted */
+    uint64_t settle_us;         /* uptime at which that sharp read is posted; 0 = the quick
+                                   look has not landed yet, so the settle has not started */
     bool orphan;                /* glass lost while held: freed at the next FREE */
     bool refused;               /* last show() hit NOROOM; the next one clears it */
     char name[56];              /* row snapshot at request, for the FAIL log */
@@ -135,6 +137,7 @@ static void pair_retire(int slot, photos_slot_t *p) {
     p->shown_idx = -1;
     p->settle_idx = -1;             // gal6 §3: glass gone, so the sharp read behind the peek
     p->quick = false;               // is owed to nobody — a returning app asks again
+    p->soft = false;
 }
 // An orphan is never shown and never re-used. Free it once its job has ended: the
 // seam answers FREE after an abandon only from the worker's last word (after its
@@ -233,7 +236,7 @@ int32_t orb_photos_show(int slot, int32_t i) {
     // in focus, and a sharp read behind an abandoned glance is a photo nobody asked to see
     p->settle_idx = -1;
 
-    if (p->shown_idx == i && p->img) {
+    if (p->shown_idx == i && p->img && !p->soft) {
         // ruling 14: the card is already on glass — re-pointing nothing, no job
         p->pull_idx = -1;
         r = ORB_PHOTOS_OK;
@@ -277,7 +280,12 @@ int32_t orb_photos_glance(int slot, int32_t i) {
     if (!orphan_reap(slot, p)) { p->refused = true; r = ORB_PHOTOS_NOROOM; goto out; }
     if (!pair_get(p)) { r = ORB_PHOTOS_NOROOM; goto out; }
 
-    if (p->shown_idx == i && p->img) {
+    if (p->shown_idx == i && p->img && p->soft && p->settle_idx == i) {
+        // its quick look is up and its settle is running: the glance is already answered
+        r = ORB_PHOTOS_OK;
+        goto out;
+    }
+    if (p->shown_idx == i && p->img && !p->soft) {
         // the photo is up, in focus: exactly what the glance asked for, and a peek would be
         // worse pixels laid over better ones. Nothing in flight, nothing owed behind it.
         p->pull_idx = -1;
@@ -297,8 +305,11 @@ int32_t orb_photos_glance(int slot, int32_t i) {
     }
     p->pull_idx = i;
     p->quick = true;                      // in flight: the quick look
-    p->settle_idx = i;                    // and owed its sharp read, ORB_PHOTO_SETTLE_MS late
-    p->settle_us = uptime_us() + (uint64_t)ORB_PHOTO_SETTLE_MS * 1000ull;
+    p->settle_idx = i;                    // and owed its sharp read, ORB_PHOTO_SETTLE_MS after
+    p->settle_us = 0;                     // the quick look LANDS (the swap starts the clock): a
+                                          // settle counted from the click fired while the quick
+                                          // read still queued behind a sharp one, and its sharp
+                                          // ask turned the quick read away (Gold, 2026-11-19)
     snprintf(p->name, sizeof(p->name), "%s", row.name);
     snprintf(p->key, sizeof(p->key), "%s", row.key);
     r = ORB_PHOTOS_OK;
@@ -315,7 +326,7 @@ static void settle_fire(int slot, photos_slot_t *p) {
     p->settle_idx = -1;
     if (!orb_photos_on_glass(slot)) return;       // left the glass: retired or orphaned anyway
     if (card_gate() != ORB_PHOTOS_OK) return;     // no card, and nothing will ask again
-    if (p->shown_idx == i && p->img) return;      // ruling 14: it is already the sharp one up
+    if (p->shown_idx == i && p->img && !p->soft) return;   // ruling 14: already the sharp one up
     if (!pair_held(p)) return;                    // retired since: the next ask allocates afresh
     if (p->pull_idx == i && !p->quick) return;    // this card's sharp read is already in flight
     gal_row_t row;
@@ -438,10 +449,10 @@ int orb_photos_debug(char *b, size_t n) {
     for (int s = 0; s < ORB_APP_CAP && k < n; s++) {
         const photos_slot_t *p = &S[s];
         if (!p->seen || (!pair_held(p) && p->pull_idx < 0 && !p->orphan)) continue;
-        int w = snprintf(b + k, n - k, "%s%d:%ld:%ld:%d:%d:%d%s", k ? " " : "", s,
+        int w = snprintf(b + k, n - k, "%s%d:%ld:%ld:%d:%d:%d%s%s", k ? " " : "", s,
                          (long)p->pull_idx, (long)p->shown_idx, p->refused ? 1 : 0,
                          p->orphan ? 1 : 0, p->img ? 1 : 0,
-                         p->quick ? "g" : "");
+                         p->soft ? "f" : "", p->quick ? "g" : "");   // f: a soft quick look is up
         if (w < 0) break;
         k += (size_t)w;
         if (p->settle_idx >= 0) {                 // the debt, only when there is one
@@ -472,7 +483,7 @@ void orb_photos_service(int slot) {
     // gal6 §3: the settle is owed a post whether or not the quick look is still in flight, so
     // it is looked at before the "nothing to service" door. One clock read when a glance is
     // standing, none when none is: the pump runs every frame and this is not a busy-wait.
-    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);
+    if (p->settle_idx >= 0 && p->settle_us != 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);
     if (p->pull_idx < 0 || p->orphan) { unlock(); return; }
     int why = 0;
     switch (orb_photo_plane_poll(slot, &why)) {
@@ -490,6 +501,9 @@ void orb_photos_service(int slot) {
         }
         p->shown_idx = p->pull_idx;
         p->pull_idx = -1;
+        p->soft = p->quick;               // a quick look landed: soft until its sharp read swaps
+        if (p->soft && p->settle_idx == p->shown_idx)   // the settle counts from this landing
+            p->settle_us = uptime_us() + (uint64_t)ORB_PHOTO_SETTLE_MS * 1000ull;
         p->quick = false;                 // gal6 §3: whatever is up now is what this poll landed
         break;
     case ORB_PHOTO_PLANE_FAIL:

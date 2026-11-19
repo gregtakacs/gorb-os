@@ -2824,6 +2824,8 @@ def ck_worker_lints():
                 r"uint32_t\s+orb_photo_gen\s*\(\s*void\s*\)",
                 r"int\s+orb_photo_rows\s*\(\s*orb_photo_row_t\s+\*out,\s*int\s+cap\s*\)",
                 r"bool\s+orb_photo_row_by_name\s*\(\s*const char\s+\*name\s*,",
+                r"bool\s+orb_photo_canon_name\s*\(\s*const char\s+\*name,\s*char\s+out\s*"
+                r"\[\s*ORB_GAL_NAME_MAX\s*\]\s*\)",
                 r"bool\s+orb_photo_cache_path\s*\(\s*const char\s+key\[",
                 r"const char\s*\*\s*orb_photo_photos_dir\s*\(\s*void\s*\)",
                 r"const char\s*\*\s*orb_photo_up_dir\s*\(\s*void\s*\)",
@@ -3084,6 +3086,94 @@ def ck_worker_policy(d, ed):
     for ext in (".exe", "", ".disc.jpg", "-"):
         check(cpath("0123456789ab", ext) == ("0", ""),
               "path: an extension outside the four is refused: %r" % ext)
+
+
+def hx(s):
+    return s.encode("utf-8").hex()
+
+
+def ck_canon(ed, tmp):
+    """The route door's name rule (ruling 20 and the owner's ruling of 2026-11-18): a name of
+    an EXISTING photo is the index's own spelling, ASCII fold and nothing else. The answer comes
+    from the served index alone — never the card, never a wait — so a fold that reached past
+    A-Z/a-z would hand a route a spelling no row holds and a key of a photo nobody has."""
+    def ask(driver, cmd):
+        return driver.ask(cmd).split(" ")
+
+    def one(nm, size=1000, key=None):
+        return "%s,%d,%s,1,0,0" % (nm, size, key or key_of(nm, size))
+
+    # Before a worker stands there is no row to trust. planestart is the fixture's only start
+    # and nothing clears it, so these two answers come from a driver of their own — the process
+    # of a boot that has not reached the gallery yet.
+    fresh = EngineD(ed.p.args[0], tmp, os.path.join(tmp, "fxcanon"))
+    try:
+        f1 = ask(fresh, "canon " + hx("IMG_1.jpg"))
+        check(f1[1] == "0" and bytes.fromhex(f1[2]).decode() == "IMG_1.jpg",
+              "canon: no worker is not an error — false with the name as handed")
+        f2 = ask(fresh, "canon -")
+        check(f2[1] == "0" and f2[2] == "", "canon: a NULL name writes nothing, false")
+    finally:
+        fresh.close()
+
+    def canon(name, spec):
+        """false + the caller's bytes, or true + the row's: every ask re-seeds the index."""
+        t = canon_ask(spec, hx(name))
+        return ("true" if t[1] == "1" else "false",
+                bytes.fromhex(t[2]).decode("utf-8") if len(t) > 2 and t[2] else "")
+
+    def canon_ask(spec, hexname):
+        ask(ed, "planestart")
+        ask(ed, "ixset 7 " + spec)
+        return ask(ed, "canon " + hexname)
+
+    ROW = one("img_1.jpg")
+    check(canon("img_1.jpg", ROW) == ("true", "img_1.jpg"),
+          "canon: the card's own spelling is the row's, and the answer is true")
+    raw = canon_ask(ROW, hx("IMG_1.JPG"))
+    check(raw[3] == "lk=0" and raw[4] == "bk=0",
+          "canon: no card hold and no wait across the door — the two counters ck_plane proves move "
+          "stand still, which is the route's promise to the connection it is holding")
+    check(canon("IMG_1.JPG", ROW) == ("true", "img_1.jpg"),
+          "canon: ASCII folds — IMG_1.JPG resolves to the row's img_1.jpg (ruling 20's case rule)")
+    check(canon("iMg_1.JpG", ROW) == ("true", "img_1.jpg"),
+          "canon: every letter folds, in either direction; digits and '_' ride along unharmed")
+    check(canon("img_1.jp", ROW) == ("false", "img_1.jp"),
+          "canon: a prefix of a row is not that row: false, and the caller's own bytes")
+    check(canon("img_1.jpgx", ROW) == ("false", "img_1.jpgx"),
+          "canon: nor is a row with one byte added — that is another file on the card")
+    check(canon("IMG_12~1.JPG", ROW) == ("false", "IMG_12~1.JPG"),
+          "canon: an 8.3 alias has no row, so it proceeds as given (FatFs opens the file anyway)")
+    check(canon("IMG_1.jpg", "") == ("false", "IMG_1.jpg"),
+          "canon: an index with no rows at all hands the name back — the route uses it as spoke")
+    # the limit, on purpose: FatFs would open one file for these two, this fold does not
+    check(canon("Été.jpg", ROW) == ("false", "Été.jpg"),
+          "canon: a name nothing folds onto keeps its own spelling")
+    check(canon("Été.jpg", one("été.jpg")) == ("false", "Été.jpg"),
+          "canon: É and é are NOT folded — the documented limit: bytes outside A-Z/a-z compare "
+          "exactly, so such a request reaches the file under its given spelling, as today")
+    check(canon("été.jpg", one("été.jpg")) == ("true", "été.jpg"),
+          "canon: and the row's own non-ASCII spelling still matches itself, byte for byte")
+    # the exact row first, whatever the index's order: the fold never moves an exact name onto a
+    # twin, and the function does not lean on FAT holding at most one row per name
+    twins = one("IMG_9.jpg", key="a" * 12) + ";" + one("img_9.jpg", key="b" * 12)
+    check(canon("IMG_9.jpg", twins) == ("true", "IMG_9.jpg"),
+          "canon: an exact row wins over a folded one, met first")
+    check(canon("IMG_9.jpg", ";".join(reversed(twins.split(";")))) == ("true", "IMG_9.jpg"),
+          "canon: and it wins met second — the exact scan runs before the fold")
+    check(canon("iMg_9.JPG", twins) == ("true", "IMG_9.jpg"),
+          "canon: with no exact row, the fold answers the first row index order puts it to")
+    check(canon("iMg_9.JPG", ";".join(reversed(twins.split(";")))) == ("true", "img_9.jpg"),
+          "canon: and that first row is the index's, not the caller's: reversed, the other one wins")
+    # several rows: the row's bytes are copied whole into the caller's buffer
+    three = ";".join([one("a.jpg"), one("beach photo.jpg", 22), one("IMG_1.jpg", 5)])
+    check(canon("BEACH PHOTO.JPG", three) == ("true", "beach photo.jpg"),
+          "canon: ruling 20's name with its spaces survives the fold and the copy whole")
+    check(canon("img_1.jpg", three) == ("true", "IMG_1.jpg"),
+          "canon: a fold that stopped at the first row would answer false here: it walks on")
+    long = "x" * 50 + ".jpg"                      # 55 bytes: the cap's own edge
+    check(canon(long, one(long.upper())) == ("true", long.upper()),
+          "canon: a name at ORB_GAL_NAME_MAX's edge is copied whole, not truncated")
 
 
 def ck_plane_lints():
@@ -3608,6 +3698,20 @@ int main(void)
             const bool ok = orb_photo_ready_row(atoi(strsep(&p, " \n")), &r);
             printf("rrow %s,%u,%u\n", ok ? r.name : "-", (unsigned)r.size,
                    ok ? (unsigned)r.status : 9u);
+        } else if (!strcmp(cmd, "canon")) {                /* hexname — the route's door */
+            static char nm[ORB_GAL_NAME_MAX], out[ORB_GAL_NAME_MAX];
+            const char *hx = strsep(&p, " \n");
+            size_t k = 0;
+            for (; hx && hx[0] && hx[1] && k < sizeof nm - 1; hx += 2) {
+                unsigned v; sscanf(hx, "%2x", &v); nm[k++] = (uint8_t)v;
+            }
+            nm[k] = 0;
+            out[0] = (char)0xA5;                            /* a byte no answer may leave behind */
+            const int l0 = orb_fx_locks, b0 = orb_fx_blocks;    /* the door is card-free, never waits */
+            const bool ok = orb_photo_canon_name(k ? nm : NULL, out);
+            printf("canon %d ", ok);
+            for (const char *c = out; *c; c++) printf("%02x", (unsigned char)*c);
+            printf(" lk=%d bk=%d\n", orb_fx_locks - l0, orb_fx_blocks - b0);
         } else {
             printf("? %s\n", cmd);
         }
@@ -4368,12 +4472,28 @@ LINT_MUTATIONS = [
      "    const bool ran = gal_pass_run(only);\n    ix_lock();\n    gal_in_pass = false;",
      "    ix_lock();\n    gal_in_pass = false;\n    ix_unlock();\n"
      "    const bool ran = gal_pass_run(only);\n    ix_lock();"),
+    # the anchor reaches the gal_pass() call across the PLANE branch gal2 put between
+    # them: the order inverted here is the free and the call, whatever stands in the
+    # middle, and lint_slot_order reads exactly that order out of the worker's body.
     ("the request's slot is freed after the pass it asked for", lint_slot_order, PHOTO_C,
-     "            gal_pending_state[job.slot] = 0;\n        }\n"
+     "            gal_pending_state[job.slot] = 0;\n"
+     "        }\n"
      "        if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */\n"
+     "        if (job.kind == GAL_JOB_PLANE) {   /* gal2 §4: the plane is served ahead of the pass —\n"
+     "                                            * the pass is long, a plane read is one file, and\n"
+     "                                            * neither starves the other beyond one of them */\n"
+     "            gal_plane_serve(job.slot, job.seq);\n"
+     "            continue;\n"
+     "        }\n"
      "        if (!gal_pass(name[0] != 0 ? name : NULL)) {",
      "        }\n"
      "        if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */\n"
+     "        if (job.kind == GAL_JOB_PLANE) {   /* gal2 §4: the plane is served ahead of the pass —\n"
+     "                                            * the pass is long, a plane read is one file, and\n"
+     "                                            * neither starves the other beyond one of them */\n"
+     "            gal_plane_serve(job.slot, job.seq);\n"
+     "            continue;\n"
+     "        }\n"
      "        if (!gal_pass(name[0] != 0 ? name : NULL)) {\n"
      "            gal_pending_state[job.slot] = 0;"),
     ("crops.json is saved with no crops lock", lint_crop_writer, PHOTO_C,
@@ -4699,6 +4819,21 @@ MUTATIONS = [
     ("the strict domain refuses a centre at exactly zero",
      "    if (!(c->cx >= 0.0f && c->cx <= 1.0f)) return false;",
      "    if (!(c->cx > 0.0f && c->cx <= 1.0f)) return false;"),
+    # ---- the routes' door: the index's spelling of a name (ruling 20's case rule) ----
+    ("the case fold is gone: IMG_1.JPG is no longer img_1.jpg to the route that opens it",
+     "    return (c >= 'A' && c <= 'Z') ? c + 32u : c;", "    return c;", "photo"),
+    ("the fold reaches past ASCII, so a route canonicalises onto a row the card cannot name",
+     "    return (c >= 'A' && c <= 'Z') ? c + 32u : c;",
+     # 0x80, not 0xC0: a UTF-8 accent's two bytes differ in the CONTINUATION byte ("É" is
+     # C3 89, "é" is C3 A9), so only a fold that reaches there can answer true for a name the
+     # index does not hold in the case it holds — which is the check this mutant must turn red.
+     "    return ((c >= 'A' && c <= 'Z') || c >= 0x80) ? (c | 0x20u) : c;", "photo"),
+    ("the row is found and the caller's own bytes are copied back anyway",
+     '    snprintf(out, ORB_GAL_NAME_MAX, "%s", canon ? gal_ix.rows[at].name : name);',
+     '    snprintf(out, ORB_GAL_NAME_MAX, "%s", name);', "photo"),
+    ("a name with no row is answered true, and the route keys a photo that is not there",
+     "    const bool canon = at < gal_ix.count;",
+     "    const bool canon = at <= gal_ix.count;", "photo"),
 ]
 
 
@@ -4803,6 +4938,7 @@ def main():
                         ck_worker_policy(None, ed)
                         ck_engine(d0, ed, tmp)
                         ck_plane(ed, tmp)
+                        ck_canon(ed, tmp)
                         bit, how = fails > 0, "%d worker/engine checks failed" % fails
                     except (SystemExit, Exception) as ex:     # a check that cannot even read
                         bit, how = True, "the engine checks died under it (%s)" % type(ex).__name__
@@ -4856,6 +4992,7 @@ def main():
             ck_worker_gates(d, ed)
             ck_worker_policy(d, ed)
             ck_plane(ed, tmp)
+            ck_canon(ed, tmp)
         finally:
             ed.close()
             d.close()

@@ -534,10 +534,13 @@ ORB_IMPORT("press_lent")  int32_t orb_press_lent(void);         /* sig i(): how 
  *                 conversion; a card pulled while loading moves it to NOCARD, a failed
  *                 read to NONE
  *   HIDDEN  -7   show, ready and nudge while this app is off the glass (ruling 17): nothing
- *                 is read, allocated or queued. count and gen still answer off the glass */
+ *                 is read, allocated or queued. count and gen still answer off the glass
+ *   USB     -8   show, ready and count while the card is the computer's disk (USB disk mode):
+ *                 the card is there but not the orb's. Judged before NOCARD (OS v1.9.0; an
+ *                 older OS answers NOCARD for it) */
 enum { ORB_PHOTOS_OK = 0, ORB_PHOTOS_DENIED = -1, ORB_PHOTOS_NOCARD = -2,
        ORB_PHOTOS_RANGE = -3, ORB_PHOTOS_NOROOM = -4, ORB_PHOTOS_NONE = -5,
-       ORB_PHOTOS_LOADING = -6, ORB_PHOTOS_HIDDEN = -7 };
+       ORB_PHOTOS_LOADING = -6, ORB_PHOTOS_HIDDEN = -7, ORB_PHOTOS_USB = -8 };
 
 /* show() numbers READY photos in the order count() speaks — the same walk order, judged
  * against the live index at the call, so a row that left READY in between answers RANGE. */

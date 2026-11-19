@@ -1906,6 +1906,15 @@ static void seen(void)
     if (fx_depth == 0) fx_viol++;                  /* a card call outside a hold (§6) */
 }
 
+/* FAT's own lookup (ruling 20): the medium answers a name without regard to ASCII case, so
+ * `IMG_1.JPG` reaches the file the directory holds as `img_1.jpg`, and the two spellings can
+ * never stand side by side. The host's filesystem is case-sensitive, so with fat=1 the fixture
+ * resolves a Photos/ name against what that directory actually holds — which is what makes a
+ * route that skipped orb_photo_canon_name a case to watch (the file goes, its caches stay)
+ * rather than a 404 that would let the bug pass for correct. */
+static int fx_fat;
+static const char *fat_name(const char *path, char *buf, size_t n);
+
 static int fx_openrc, fx_openerr = ENOSPC;            /* -1 to refuse the temp's open */
 static int fx_wshort, fx_cerc;                  /* a short write; close()'s errno */
 static char fx_uf[80];                          /* unlink(): refuse names with this */
@@ -1917,15 +1926,20 @@ int __wrap_open(const char *path, int flags, ...)
     va_start(ap, flags);
     const int mode = va_arg(ap, int);
     va_end(ap);
+    char al[400];
     if (fx_track) {
         fx_opens++;
         seen();
         if (fx_openrc && (flags & O_WRONLY)) { errno = fx_openerr; return fx_openrc; }
     }
-    return __real_open(path, flags, mode);
+    return __real_open(fat_name(path, al, sizeof al), flags, mode);
 }
 int __wrap_stat(const char *path, struct stat *st)
-{ if (fx_track) seen(); return __real_stat(path, st); }
+{
+    if (fx_track) seen();
+    char al[400];
+    return __real_stat(fat_name(path, al, sizeof al), st);
+}
 int __wrap_fstat(int fd, struct stat *st)
 { if (fx_track) seen(); return __real_fstat(fd, st); }
 int __wrap_close(int fd)
@@ -2024,6 +2038,61 @@ static int fx_bat;                                 /* readdir batches taken (ite
 extern int __real_rename(const char *from, const char *to);
 extern int __real_mkdir(const char *path, mode_t mode);
 
+/* the ASCII fold, spelled here so the fixture's two uses (the fake's row search and the
+ * medium's name lookup) cannot drift apart from each other or from the shipped one */
+static unsigned fx_fold(unsigned c) { return (c >= 'A' && c <= 'Z') ? c + 32u : c; }
+
+static int fx_ieq(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++)
+        if (fx_fold((unsigned char)*a) != fx_fold((unsigned char)*b)) return 0;
+    return *a == '\0' && *b == '\0';
+}
+
+/* the path the card would answer for, or `path` itself: only a name directly in Photos/, only
+ * with fat=1, only when the bytes handed match no file, and never a directory. The exact bytes
+ * win when they exist, as they do on the medium. */
+static const char *fat_name(const char *path, char *buf, size_t n)
+{
+    if (!fx_fat) return path;
+    const size_t dl = strlen(fx_photos);
+    if (strncmp(path, fx_photos, dl) != 0 || path[dl] != '/' || path[dl + 1] == '\0'
+        || strchr(path + dl + 1, '/') != NULL)
+        return path;                                   /* not one name in Photos/: no alias business */
+    struct stat st;
+    if (__real_stat(path, &st) == 0) return path;
+    const char *out = path;
+    DIR *d = opendir(fx_photos);
+    if (d != NULL) {
+        struct dirent *de;
+        char nm[ORB_GAL_NAME_MAX];
+        nm[0] = '\0';
+        while ((de = __real_readdir(d)) != NULL)
+            if (fx_ieq(de->d_name, path + dl + 1)) {
+                snprintf(nm, sizeof nm, "%.*s", (int)sizeof nm - 1, de->d_name);
+                break;
+            }
+        closedir(d);
+        if (nm[0] && snprintf(buf, n, "%s/%s", fx_photos, nm) < (int)n) out = buf;
+    }
+    return out;
+}
+
+bool orb_photo_canon_name(const char *name, char out[ORB_GAL_NAME_MAX])
+{
+    if (out == NULL) return false;
+    if (name == NULL) { out[0] = '\0'; return false; }
+    int at = -1, fold = -1;
+    for (int i = 0; i < fx_nrows; i++) {
+        if (strcmp(fx_rows[i].name, name) == 0) { at = i; break; }
+        if (fold < 0 && fx_ieq(fx_rows[i].name, name)) fold = i;
+    }
+    if (at < 0) at = fold;
+    const bool canon = at >= 0;
+    snprintf(out, ORB_GAL_NAME_MAX, "%s", canon ? fx_rows[at].name : name);
+    return canon;
+}
+
 int httpd_req_get_hdr_value_len(httpd_req_t *req, const char *field)
 {
     /* IDF's answer: the value's length, or 0 when the field is absent. */
@@ -2097,7 +2166,8 @@ int __wrap_unlink(const char *path)
         errno = fx_uferr;
         return -1;
     }
-    return __real_unlink(path);
+    char al[400];
+    return __real_unlink(fat_name(path, al, sizeof al));  /* FAT removes the file the alias names */
 }
 
 int __wrap_rename(const char *from, const char *to)
@@ -2194,6 +2264,7 @@ static void reset_all(void)
     fx_query[0] = 0; fx_qcap = 4096; fx_gen = 7; fx_unnamed_n = 0;
     fx_wopen = fx_wpeak = fx_wrefuse = fx_wbad = 0;
     fx_usb = 0; fx_mounted = 1; fx_ensure_rc = 0; fx_jobs = 0; fx_theme = 0; fx_nomem = 0;
+    fx_fat = 0;
     fx_readfail = -1; fx_sendfail = 0;
     fx_req.content_len = 0;
     fx_in_len = fx_in_at = 0;
@@ -2395,6 +2466,7 @@ int main(void)
                 else if (!strcmp(kv, "reqrc")) fx_reqrc = (int)v;
                 else if (!strcmp(kv, "qrc")) fx_qrc = (int)v;
                 else if (!strcmp(kv, "csv")) fx_csv = (int)v;
+                else if (!strcmp(kv, "fat")) fx_fat = (int)v;
             }
             printf("ok\n");
         } else if (strcmp(cmd, "body") == 0) {
@@ -3121,6 +3193,7 @@ def run_all2(f):
     ck_httpx7(f)
     ck_httpx8(f)
     ck_httpx9(f)
+    ck_httpx10(f)
 
 
 def ck_httpx5(f):
@@ -3702,6 +3775,169 @@ def ck_httpx7(f):
 
 
 
+def ck_httpx10(f):
+    """gal3-7: the routes that name an EXISTING photo speak the index's spelling of it. FAT
+    looks a name up without regard to ASCII case (ruling 20), so `IMG_1.JPG` opens `img_1.jpg`
+    — and a key, a crops row, a hush or an answer built from the bytes handed names a photo the
+    card does not hold. Every case below runs with fat=1, the fixture's own FAT lookup, so a
+    route that skipped the door reaches the file and orphans its caches: the real bug, not a
+    404 that would let it pass for correct."""
+    def caches(k, *exts):
+        for e in exts:
+            f.file("apps/gallery/cache/%s%s" % (k, e), 8)
+
+    # delete on the folded name: img_1.jpg's path, img_1.jpg's key's files, the answer's name.
+    f.reset()
+    f.knob("fat=1")
+    f.file("apps/gallery/Photos/img_1.jpg", 300)
+    k = f.key("img_1.jpg", 300)
+    caches(k, ".disc", ".th", ".jpg", ".crop.jpg")
+    f.row("img_1.jpg", 300)
+    a = f.call(URIS["delete"], "name=IMG_1.JPG", method="POST")
+    check(pd(a.get("status", "")) == b"200 OK"
+          and pd(a.get("body", "")) == b'{"state":"deleted","name":"img_1.jpg","files":5}',
+          "delete of the folded name answers the row's spelling and counts its own files: %s"
+          % pd(a.get("body", ""))[:90])
+    check(pd(a.get("log", "")) == (b"q(img_1.jpg,3000) u(img_1.jpg) u(%s.disc) u(%s.th) "
+                                   b"u(%s.jpg) u(%s.crop.jpg) cs(img_1.jpg:null,2000) iv rs "
+                                   % (k.encode(), k.encode(), k.encode(), k.encode())),
+          "the hush, the original, the four cache files and the crop row all speak img_1.jpg")
+    check(a.get("nunlink") == "5" and a.get("quies") == "1"
+          and pd(a.get("qname", "")) == b"img_1.jpg" and pd(a.get("csname", "")) == b"img_1.jpg"
+          and a.get("inval") == "1" and a.get("resume") == "1" and a.get("viol") == "0",
+          "the worker is hushed by the row's name and the cache it clears is the row's key's")
+    check(not f.exists("apps/gallery/Photos/img_1.jpg")
+          and not any(f.exists("apps/gallery/cache/%s%s" % (k, e))
+                      for e in (".disc", ".th", ".jpg", ".crop.jpg")),
+          "nothing of the photo is left behind: no orphan .disc, .th, (c) or crop for a prune")
+
+    # crop on the folded name: one row under img_2.jpg, one ask for img_2.jpg, one photo.
+    f.reset()
+    f.knob("fat=1")
+    f.file("apps/gallery/Photos/img_2.jpg", 444)
+    f.row("img_2.jpg", 444)
+    cb = '{"size":444,"cx":0.5,"cy":0.25,"zoom":1.5,"rot":1}'
+    f.body(cb)
+    f.knob("clen=%d" % len(cb))
+    a = f.call(URIS["crop"], "name=IMG_2.JPG", method="POST")
+    check(pd(a.get("status", "")) == b"200 OK"
+          and pd(a.get("body", "")) == b'{"state":"saved","name":"img_2.jpg","crop":{"cx":0.5,'
+                                        b'"cy":0.25,"zoom":1.5,"rot":1},"queued":true}',
+          "crop on the folded name answers the row's spelling: %s" % pd(a.get("body", ""))[:110])
+    check(pd(a.get("log", "")) == b"cs(img_2.jpg,2000) req(img_2.jpg) "
+          and pd(a.get("csname", "")) == b"img_2.jpg" and pd(a.get("reqname", "")) == b"img_2.jpg",
+          "the crops.json row and the queue both name img_2.jpg: the walk finds the file it "
+          "already holds a row for, so no second row stands for one photo")
+
+    # preview, cropjpg and orig on the folded name serve img_3.jpg's files.
+    f.reset()
+    f.knob("fat=1")
+    f.file("apps/gallery/Photos/img_3.jpg", 444)
+    k3 = f.key("img_3.jpg", 444)
+    f.file("apps/gallery/cache/%s.jpg" % k3, 900)
+    f.file("apps/gallery/cache/%s.crop.jpg" % k3, 700)
+    f.row("img_3.jpg", 444)
+    for uri, what, size in ((URIS["preview"], "its (c)", 900), (URIS["cropjpg"], "its (d)", 700)):
+        a = f.call(uri, "name=IMG_3.JPG")
+        check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(size)
+              and a.get("viol") == "0",
+              "%s on the folded name streams %s of img_3.jpg, not a 404 for a key nobody holds"
+              % (uri.rsplit("/", 1)[1], what))
+    a = f.call(URIS["orig"], "name=IMG_3.JPG")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(444)
+          and pd(a.get("ctype", "")) == b"image/jpeg",
+          "orig on the folded name is img_3.jpg's own bytes, typed by the row's extension")
+    a = f.call(URIS["preview"], "name=img_3.jpg")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(900),
+          "the card's spelling is served as the folded one is: the door is a lookup, not a rewrite")
+
+    # a name with no row — USB filed, never walked — proceeds as given, and deletes itself.
+    f.reset()
+    f.knob("fat=1")
+    f.file("apps/gallery/Photos/IMG_9.JPG", 300)
+    k9 = f.key("IMG_9.JPG", 300)
+    caches(k9, ".disc", ".th", ".jpg")
+    f.row("other.jpg", 10)                              # an index that has run, and no row for it
+    a = f.call(URIS["delete"], "name=IMG_9.JPG", method="POST")
+    check(pd(a.get("status", "")) == b"200 OK"
+          and pd(a.get("body", "")) == b'{"state":"deleted","name":"IMG_9.JPG","files":4}',
+          "a photo the walk has not seen yet still deletes, under the spelling it was handed: %s"
+          % pd(a.get("body", ""))[:90])
+    check(pd(a.get("qname", "")) == b"IMG_9.JPG" and pd(a.get("csname", "")) == b"IMG_9.JPG"
+          and not f.exists("apps/gallery/Photos/IMG_9.JPG")
+          and not any(f.exists("apps/gallery/cache/%s%s" % (k9, e))
+                      for e in (".disc", ".th", ".jpg")),
+          "a false answer changes nothing: the route proceeds with the name as it was given")
+
+    # the documented limit, unchanged from today: a name with an accent is no photo name at all,
+    # so it never reaches the door — FatFs folds É onto é, this fold does not, and the name rule
+    # refuses the high bytes before either gets a look in.
+    f.reset()
+    f.knob("fat=1")
+    acc = "été.jpg"
+    f.file("apps/gallery/Photos/" + acc, 444)
+    for uri in (URIS["preview"], URIS["orig"], URIS["cropjpg"]):
+        a = f.call(uri, "name=" + acc.replace("é", "É"))
+        check(pd(a.get("status", "")) == b"400 Bad Request"
+              and pd(a.get("body", "")) == b'{"error":"not a photo name"}' and a.get("holds") == "0",
+              "%s with an accented name is the rule's own 400, before the gate and before any fold"
+              % uri.rsplit("/", 1)[1])
+    a = f.call(URIS["delete"], "name=" + acc.replace("é", "É"), method="POST")
+    check(pd(a.get("status", "")) == b"400 Bad Request" and a.get("nunlink") == "0"
+          and f.exists("apps/gallery/Photos/" + acc),
+          "and delete leaves the file standing: the non-ASCII limit is the name rule's, as today")
+
+    # add is NOT canonicalised: it names a file not on the card yet, and §7.4's stat is FAT's
+    # own, so a name the card holds in another case is the 409 it always was.
+    f.reset()
+    f.knob("fat=1")
+    f.file("apps/gallery/Photos/img_1.jpg", 300)
+    f.row("img_1.jpg", 300)
+    f.jpeg(40)
+    f.knob("clen=40")
+    a = f.call(URIS["add"], "name=IMG_1.JPG&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"409 Conflict"
+          and pd(a.get("body", "")) == b'{"error":"a photo by that name is already on the card"}'
+          and a.get("nwrite") == "0" and a.get("nrename") == "0" and a.get("nmkdir") == "0"
+          and a.get("holds") == "1" and pd(a.get("rn", "")) == b"",
+          "add of the folded name over a file FAT opens is §7's 409, before a temp is made")
+    check(f.read("apps/gallery/Photos/img_1.jpg") == pat(300),
+          "and the photo the card holds is untouched by the refused upload")
+
+    # the key proves the same refusal's shape: part=preview on that name is keyed by the bytes the
+    # page sent, because add never speaks the row's spelling.
+    f.reset()
+    f.knob("fat=1")
+    f.file("apps/gallery/Photos/img_5.jpg", 300)
+    f.row("img_5.jpg", 300)
+    f.jpeg(60)
+    f.knob("clen=60")
+    a = f.call(URIS["add"], "name=IMG_5.JPG&part=preview", method="POST")
+    k5 = f.key("IMG_5.JPG", 300)
+    check(pd(a.get("status", "")) == b"200 OK"
+          and pd(a.get("body", "")) == (b'{"state":"written","name":"IMG_5.JPG","part":"preview",'
+                                        b'"bytes":60,"key":"' + k5.encode() + b'","queued":false}'),
+          "add's answer names the caller's bytes and keys them: canonicalising add would move an "
+          "upload to a file the page did not name (%s)" % pd(a.get("body", ""))[:130])
+    check(pd(a.get("rn", "")) == ("preview.tmp>%s.jpg" % k5).encode(),
+          "and the temp lands under the key of the name as handed, exactly as it did before")
+
+    # and with a row standing over no file at all, add still files the name it was given.
+    f.reset()
+    f.knob("fat=1")
+    f.row("img_6.jpg", 300)                              # a stale row: the card's own file is gone
+    f.jpeg(40)
+    f.knob("clen=40")
+    a = f.call(URIS["add"], "name=IMG_6.JPG&part=orig", method="POST")
+    k6 = f.key("IMG_6.JPG", 40)
+    check(pd(a.get("status", "")) == b"200 OK"
+          and b'"name":"IMG_6.JPG"' in pd(a.get("body", "")) and k6.encode() in pd(a.get("body", ""))
+          and pd(a.get("rn", "")) == b"orig.tmp>IMG_6.JPG"
+          and f.exists("apps/gallery/Photos/IMG_6.JPG"),
+          "add files the name the page sent under a stale row, not the row's case: %s"
+          % pd(a.get("body", ""))[:110])
+
+
 def strip_c(text):
     """comments and string literals out: the lints read code, not prose."""
     out, i, n = [], 0, len(text)
@@ -3928,8 +4164,8 @@ MUTATIONS2 = [
     ("the mid-stream read error still answers 500",
      "    if (read_fail) {\n        if (!sent_any)", "    if (read_fail) {\n        if (true)"),
     ("preview's missing sentence becomes crop's",
-     r'''gal_serve_cached(req, name, ".jpg", "{\"error\":\"no preview for that photo yet\"}");''',
-     r'''gal_serve_cached(req, name, ".jpg", "{\"error\":\"no crop image for that photo yet\"}");'''),
+     r'''gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no preview for that photo yet\"}");''',
+     r'''gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no crop image for that photo yet\"}");'''),
     ("cropjpg's missing sentence becomes preview's",
      r'''"{\"error\":\"no crop image for that photo yet\"}");''',
      r'''"{\"error\":\"no preview for that photo yet\"}");'''),
@@ -3958,19 +4194,23 @@ MUTATIONS2 = [
      "    { \"orig\",       HTTP_GET,  h_gal_orig },\n", ""),
     ("orig gates before it judges the name",
      r'''    if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];
+    orb_photo_canon_name(name, canon);
     if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
-    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
+    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
-    const size_t l = strlen(name);''',
+    const size_t l = strlen(canon);''',
      r'''    if (!gal_card_gate(req)) return gal_after();
     if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];
+    orb_photo_canon_name(name, canon);
 
     char path[ORB_GAL_NAME_MAX + 48];
-    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
+    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
-    const size_t l = strlen(name);'''),
+    const size_t l = strlen(canon);'''),
     ("the USB answer loses its card field",
      r'''#define GAL_USB_503 "{\"error\":\"the card is with the computer\",\"card\":\"usb\"}"''',
      r'''#define GAL_USB_503 "{\"error\":\"the card is with the computer\"}"'''),
@@ -4006,24 +4246,24 @@ MUTATIONS2 = [
      "    if (part == GAL_PART_CROP) queued = (orb_photo_request(name) == ESP_OK);",
      "    queued = (orb_photo_request(name) == ESP_OK);"),
     ("the crop POST never queues",
-     "    const bool queued = (orb_photo_request(name) == ESP_OK);", "    const bool queued = false;"),
+     "    const bool queued = (orb_photo_request(canon) == ESP_OK);", "    const bool queued = false;"),
     ("crop saves an auto body as numbers",
-     "    const esp_err_t se = orb_photo_crop_save(name, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);",
-     "    const esp_err_t se = orb_photo_crop_save(name, &crop, 2000);"),
+     "    const esp_err_t se = orb_photo_crop_save(canon, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);",
+     "    const esp_err_t se = orb_photo_crop_save(canon, &crop, 2000);"),
     ("crop trusts the body's size instead of the file's",
      "    if (crop.size != (uint32_t)st.st_size)", "    if (false)"),
     ("crop answers a rotation of its own choosing",
      "esc, (double)crop.cx, (double)crop.cy, (double)crop.zoom, crop.rot,",
      "esc, (double)crop.cx, (double)crop.cy, (double)crop.zoom, 0,"),
     ("delete trusts the served index's key alone",
-     "    if (orb_photo_row_by_name(name, &row) && strcmp(row.key, key) != 0)", "    if (false)"),
+     "    if (orb_photo_row_by_name(canon, &row) && strcmp(row.key, key) != 0)", "    if (false)"),
     ("delete counts the unlink it tried, not the one that worked",
      "    const int ue = (unlink(path) == 0) ? 0 : errno;", "    unlink(path);\n    const int ue = 0;"),
     ("delete goes on clearing caches after the card refused the unlink",
      "    const int ue = (unlink(path) == 0) ? 0 : errno;", "    const int ue = 0;"),
     ("the refused delete forgets to resume the worker",
-     "        ESP_LOGE(TAG, \"delete %s: unlink: %s\", name, strerror(ue));\n        orb_photo_resume();",
-     "        ESP_LOGE(TAG, \"delete %s: unlink: %s\", name, strerror(ue));"),
+     "        ESP_LOGE(TAG, \"delete %s: unlink: %s\", canon, strerror(ue));\n        orb_photo_resume();",
+     "        ESP_LOGE(TAG, \"delete %s: unlink: %s\", canon, strerror(ue));"),
     ("a directory in Photos/ answers the delete's unlink instead of a 404",
      "    const bool have = (stat(path, &st) == 0 && S_ISREG(st.st_mode));\n"
      "    orb_sd_unlock();\n    if (!have) {                                            /* a stale row may stand: refresh it */",
@@ -4033,11 +4273,11 @@ MUTATIONS2 = [
      '    static const char *const ext[4] = { ".disc", ".th", ".jpg", ".crop.jpg" };',
      '    static const char *const ext[3] = { ".disc", ".th", ".jpg" };'),
     ("delete answers without clearing the crop row",
-     "    const esp_err_t ce = orb_photo_crop_save(name, NULL, 2000);",
+     "    const esp_err_t ce = orb_photo_crop_save(canon, NULL, 2000);",
      "    const esp_err_t ce = ESP_OK;"),
     ("a quiesce that timed out is never resumed",
-     "    if (orb_photo_quiesce(name, 3000) == ESP_ERR_TIMEOUT) {\n        orb_photo_resume();",
-     "    if (orb_photo_quiesce(name, 3000) == ESP_ERR_TIMEOUT) {"),
+     "    if (orb_photo_quiesce(canon, 3000) == ESP_ERR_TIMEOUT) {\n        orb_photo_resume();",
+     "    if (orb_photo_quiesce(canon, 3000) == ESP_ERR_TIMEOUT) {"),
     ("delete's 404 leaves the stale row standing",
      "    if (!have) {                                            "
      "/* a stale row may stand: refresh it */\n        orb_photo_invalidate();",
@@ -4111,11 +4351,11 @@ MUTATIONS2 = [
      '    if (part == GAL_PART_ORIG) {\n        if (have)',
      '    if (part == GAL_PART_ORIG) {\n        if (false)'),
     ("the crop POST queues before it saves the row",
-     '    const esp_err_t se = orb_photo_crop_save(name, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);',
-     '    orb_photo_request(name);\n'
-     '    const esp_err_t se = orb_photo_crop_save(name, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);'),
+     '    const esp_err_t se = orb_photo_crop_save(canon, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);',
+     '    orb_photo_request(canon);\n'
+     '    const esp_err_t se = orb_photo_crop_save(canon, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);'),
     ("delete never asks the worker to stand aside",
-     '    if (orb_photo_quiesce(name, 3000) == ESP_ERR_TIMEOUT) {', '    if (false) {'),
+     '    if (orb_photo_quiesce(canon, 3000) == ESP_ERR_TIMEOUT) {', '    if (false) {'),
     ("a cache unlink is handed a prefix of the key",
      '        if (!orb_photo_cache_path(key, ext[i], path, sizeof path)) continue;',
      '        char pfx[ORB_GAL_KEY_HEX + 1] = "";\n        snprintf(pfx, sizeof pfx, "%.8s", key);\n'
@@ -4139,6 +4379,40 @@ MUTATIONS2 = [
     ("the drain answers nothing at all",
      "    const esp_err_t sent = gal_err(req, status, body);",
      "    const esp_err_t sent = ESP_OK;"),
+    # ---- gal3-7: the door every route that names an existing photo goes through (ruling 20) ----
+    ("preview keys the bytes handed, so a folded name 404s over its own (c)",
+     r'''    if (!gal_card_gate(req)) return gal_after();
+    return gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no preview for that photo yet\"}");''',
+     r'''    if (!gal_card_gate(req)) return gal_after();
+    return gal_serve_cached(req, name, ".jpg", "{\"error\":\"no preview for that photo yet\"}");'''),
+    ("cropjpg keys the bytes handed, and answers its 404 for a photo that is there",
+     r'''    if (!gal_card_gate(req)) return gal_after();
+    return gal_serve_cached(req, canon, ".crop.jpg",''',
+     r'''    if (!gal_card_gate(req)) return gal_after();
+    return gal_serve_cached(req, name, ".crop.jpg",'''),
+    ("crop writes its row under the bytes handed, where the list will never look",
+     "    const esp_err_t se = orb_photo_crop_save(canon, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);",
+     "    const esp_err_t se = orb_photo_crop_save(name, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);"),
+    ("crop queues the bytes handed, so the index gains a second row for one file",
+     "    const bool queued = (orb_photo_request(canon) == ESP_OK);",
+     "    const bool queued = (orb_photo_request(name) == ESP_OK);"),
+    ("delete never asks the index how the card spells the name",
+     r'''    orb_photo_canon_name(name, canon);                  /* its path, its key, its crop row, its
+                                                           hush, and the name in the answer */''',
+     '    snprintf(canon, sizeof canon, "%s", name);          /* the door is gone: bytes handed */'),
+    ("delete canonicalises and then unlinks the caches of the key of what it was handed",
+     "    char key[ORB_GAL_KEY_HEX + 1];\n    gal_key(canon, (uint32_t)st.st_size, key);",
+     "    char key[ORB_GAL_KEY_HEX + 1];\n    gal_key(name, (uint32_t)st.st_size, key);"),
+    ("add canonicalises the file it is about to create",
+     r'''    char name[ORB_GAL_NAME_MAX];
+    if (!gal_name(req, query, name)) return gal_after();
+    if (!gal_upload_name_ok(name))''',
+     r'''    char name[ORB_GAL_NAME_MAX];
+    if (!gal_name(req, query, name)) return gal_after();
+    char g7canon[ORB_GAL_NAME_MAX];
+    orb_photo_canon_name(name, g7canon);
+    memcpy(name, g7canon, sizeof name);
+    if (!gal_upload_name_ok(name))'''),
 ]
 
 

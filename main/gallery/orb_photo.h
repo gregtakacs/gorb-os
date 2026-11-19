@@ -177,6 +177,19 @@ int orb_photo_rows(orb_photo_row_t *out, int cap);
 /* One row by name; false when no row with that name stands in the served index. */
 bool orb_photo_row_by_name(const char *name, orb_photo_row_t *out);
 
+/* The card's own spelling of a photo's name, for a route that names an EXISTING photo. FAT
+ * looks a name up without regard to case, so `IMG_1.JPG` opens the file the walk recorded as
+ * `img_1.jpg` — and every key, cache path, crops row and hush computed from the bytes a route
+ * was handed would then name a photo the card does not hold. Under the index mutex, never the
+ * card, never a wait: when one row's name equals `name` ignoring ASCII case (bytes A-Z/a-z
+ * fold; every other byte, UTF-8 sequences included, compares exactly), that row's name goes
+ * into `out` and the answer is true; otherwise `name` is copied unchanged and the answer is
+ * false. An exact match wins over a folded one — the card can hold no two names differing only
+ * in case, but this does not lean on it. False, with the name as given, is also the answer
+ * before the first pass and with no worker: a photo USB filed and not yet walked keeps the
+ * spelling its caller spoke, and an 8.3 alias (`IMG_12~1.JPG`) has no row at all. */
+bool orb_photo_canon_name(const char *name, char out[ORB_GAL_NAME_MAX]);
+
 /* "/sd/apps/gallery/cache/<key><ext>" for a serving caller: key must be the twelve hex
  * digits a row can carry, ext one of ".disc", ".th", ".jpg" — a caller that could spell
  * a suffix could spell any file, so it cannot. False writes nothing. */

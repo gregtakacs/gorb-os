@@ -455,6 +455,16 @@ def lint_msc(text):
     elif "card busy: copying" not in ab[iw:ia] or not re.search(r"return\s*;", ab[iw:ia]):
         bad.append("job_arm refuses without the owner's reason, or notes the refusal and "
                    "arms anyway")
+    rs = cbody(t, "orb_usb_msc_request_start")
+    if rs is None:
+        return bad + ["no orb_usb_msc_request_start() — the press has no refusal"]
+    rb = "\n".join(rs[1])
+    iw, ip = rb.find("orb_sd_writes_open() > 0"), rb.find("s_state = MSC_PENDING")
+    if iw < 0 or ip < 0 or iw > ip:
+        bad.append("the press does not ask orb_sd_writes_open() before the window opens: a "
+                   "refusal found by the handover closes a page that just went up (Gold, 2026-11-18)")
+    elif "card busy: copying" not in rb[iw:ip] or "return ESP_ERR_INVALID_STATE" not in rb[iw:ip]:
+        bad.append("the press refuses without the owner's reason, or refuses and opens anyway")
     return bad
 
 
@@ -533,7 +543,11 @@ MUTANTS = [
      SD_C, "    if (s_writes_open > 0) {\n        s_writes_open--;",
      "    if (1) {\n        s_writes_open--;"),
     ("the arm press not guarded by the count (a reboot kills the copy in flight)",
-     MSC_C, "if (orb_sd_writes_open() > 0) {", "if (false) {"),
+     MSC_C, "if (orb_sd_writes_open() > 0) {\n        snprintf(s_reason, sizeof s_reason, \"%s\", \"card busy: copying\");",
+     "if (false) {\n        snprintf(s_reason, sizeof s_reason, \"%s\", \"card busy: copying\");"),
+    ("the press not refused before the window opens (the share card flashes, the menu snaps back)",
+     MSC_C, "if (orb_sd_writes_open() > 0) {\n        snprintf(s_reason, sizeof s_reason, \"card busy: copying\");",
+     "if (false) {\n        snprintf(s_reason, sizeof s_reason, \"card busy: copying\");"),
     ("the start's dial reason mapped away (the press says a code, not the truth)",
      MSC_C, 'he == ESP_ERR_INVALID_STATE ? "card busy: copying"',
      'he == ESP_ERR_NO_MEM ? "no mem"'),

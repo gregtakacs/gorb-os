@@ -1392,6 +1392,23 @@ static uint32_t gal_find_name(const gal_index_t *ix, const char *name)
     return ix->count;
 }
 
+/* ruling 20's names, as FatFs compares them: A-Z folds onto a-z and nothing else does. This
+ * is the whole of it on purpose — the byte pairs FatFs folds beyond ASCII (É and é in a UTF-8
+ * name) are the documented limit of orb_photo_canon_name, and a fold that reached for them
+ * would answer true for a name the index does not hold in the case the card would open. */
+static unsigned gal_name_fold(unsigned c)
+{
+    return (c >= 'A' && c <= 'Z') ? c + 32u : c;
+}
+
+/* two names the way the medium would judge them */
+static bool gal_name_same(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++)
+        if (gal_name_fold((unsigned char)*a) != gal_name_fold((unsigned char)*b)) return false;
+    return *a == '\0' && *b == '\0';
+}
+
 static void gal_row_re(gal_row_t *r, const char *name, uint32_t size, uint8_t status,
                        uint8_t reason, uint8_t fails)
 {
@@ -1524,6 +1541,34 @@ bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out)
     if (found) *out = gal_ix.rows[at];                   /* outside the READY rows: out untouched */
     ix_unlock();
     return found;
+}
+
+/* The spelling a route must use once it is done naming a file: the row's, when the index holds
+ * one this name folds onto (gal_name_same), and the name as handed otherwise. The exact row is
+ * taken first so a name spelled the card's own way costs one scan and can never be moved onto
+ * a twin; with no worker, or before the first pass, there is no row to trust and the caller's
+ * bytes are the card's own as far as anything here knows. Index only: no card, no wait — the
+ * route that calls this is holding a connection, and the hush it is about to take is the one
+ * that waits. It sits with the index's other read-only seams, in the half of this file the host
+ * fixture compiles too: the fold is a rule about the served index, and the suite bites it here
+ * rather than through a fake that could agree with a wrong implementation. */
+bool orb_photo_canon_name(const char *name, char out[ORB_GAL_NAME_MAX])
+{
+    if (out == NULL) return false;
+    if (name == NULL) { out[0] = '\0'; return false; }
+    if (!started()) {
+        snprintf(out, ORB_GAL_NAME_MAX, "%s", name);
+        return false;
+    }
+    ix_lock();
+    uint32_t at = gal_find_name(&gal_ix, name);
+    if (at >= gal_ix.count)
+        for (uint32_t i = 0; i < gal_ix.count; i++)
+            if (gal_name_same(gal_ix.rows[i].name, name)) { at = i; break; }
+    const bool canon = at < gal_ix.count;
+    snprintf(out, ORB_GAL_NAME_MAX, "%s", canon ? gal_ix.rows[at].name : name);
+    ix_unlock();
+    return canon;
 }
 
 /* §4's endowments: only the job this entry still owes an answer may write it, and a

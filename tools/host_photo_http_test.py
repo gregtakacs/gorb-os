@@ -1885,7 +1885,8 @@ FX_SRC += r"""
 void orb_sd_lock(void)   { fx_holds++; if (++fx_depth > fx_maxdepth) fx_maxdepth = fx_depth; }
 void orb_sd_unlock(void) { if (--fx_depth < 0) { fx_depth = 0; fx_viol++; } }
 bool orb_sd_usb_owned(void) { return fx_usb; }
-/* usb-write-lock: the declared-writes count; wrefuse=1 is a USB press that already won */
+/* usb-write-lock, revised: the declared-writes count; wrefuse=1 is a card that cannot
+ * take a write (busy copying, or claimed to the computer) */
 static int fx_wopen, fx_wpeak, fx_wrefuse, fx_wbad;
 bool orb_sd_write_begin(void) { if (fx_wrefuse) return false; if (++fx_wopen > fx_wpeak) fx_wpeak = fx_wopen; return true; }
 void orb_sd_write_end(void) { if (fx_wopen <= 0) fx_wbad++; else fx_wopen--; }
@@ -2711,7 +2712,6 @@ def ck_httpx(f):
 def ck_httpx2(f):
     """the gates and the hostile queries: §8's rows that must never reach the card."""
     for who, knob, body in (
-            ("usb", "usb=1", b'{"error":"the card is with the computer","card":"usb"}'),
             ("unmounted", "mounted=0", b'{"error":"no card","card":"none"}'),
             ("ensure", "ensure=-1", b'{"error":"no card","card":"none"}'),
             ("jobs", "jobs=1", b'{"error":"the card is busy","retry":"later"}'),
@@ -2751,7 +2751,7 @@ def ck_httpx2(f):
               and a.get("ncard") == "0" and a.get("holds") == "0",
               "preview's name rule is §6's, before the gate: %s" % why.decode())
     f.reset()
-    f.knob("usb=1")
+    f.knob("mounted=0")
     a = f.call(URIS["orig"], "name=a%2Fb.jpg")
     check(b"not a photo name" in pd(a.get("body", "")), "orig judges the name before the gate")
     f.reset()
@@ -2945,7 +2945,7 @@ def ck_httpx8(f):
               b'{"error":"the gallery is busy with that photo","retry":"later"}'
           and a.get("nunlink") == "0" and a.get("resume") == "1",
           "delete-all mid-conversion is 503, nothing removed, the worker resumed (§8)")
-    for knob in ("usb=1", "mounted=0", "jobs=1", "theme=1"):
+    for knob in ("mounted=0", "jobs=1", "theme=1"):
         f.reset()
         f.file("apps/gallery/Photos/w1.jpg", 10)
         f.knob(knob)
@@ -3307,7 +3307,7 @@ def ck_httpx5(f):
               "part=%s carries its own cap in the 413 (§6)" % part)
 
     # the card gate, with the temp's folder still untouched.
-    for knob in ("usb=1", "mounted=0", "ensure=-1", "jobs=1", "theme=1"):
+    for knob in ("mounted=0", "ensure=-1", "jobs=1", "theme=1", "wrefuse=1"):
         f.reset()
         f.knob(knob + " clen=40")
         f.jpeg(40)
@@ -3321,7 +3321,7 @@ def ck_httpx5(f):
     # still end the request with ESP_FAIL once it cut the connection: only a non-OK return stops
     # httpd_req_delete from reading the rest of a 16 MB body after the reset (httpd_sess_process)
     for q, knob, code in (("name=..&part=orig", "clen=70000", b"400 Bad Request"),
-                          ("name=a.jpg&part=orig", "usb=1 clen=70000", b"503 Service Unavailable")):
+                          ("name=a.jpg&part=orig", "mounted=0 clen=70000", b"503 Service Unavailable")):
         f.reset()
         f.knob(knob)
         a = f.call(URIS["add"], q, method="POST")
@@ -3334,8 +3334,9 @@ def ck_httpx5(f):
     check(a.get("nabort") == "0" and a.get("rc") == "0",
           "the same helper refusal with a short body drains and returns ESP_OK")
 
-    # usb-write-lock: an upload is one declared write for the whole request, so the dial's USB
-    # disk press is refused while it runs, and the count is back at zero on every way out
+    # usb-write-lock, revised (owner ruling 2026-11-19): an upload is one declared write for
+    # the whole request; the disk press that would reboot over it is refused, and a card that
+    # refuses the begin — busy copying, or claimed to the computer — answers 503 here.
     f.reset()
     f.jpeg(40)
     f.knob("clen=40 piece=16")
@@ -3344,7 +3345,7 @@ def ck_httpx5(f):
           and a.get("wbad") == "0",
           "add holds one declared write while it lands, and gives it back (usb-write-lock)")
     for q, knob, what in (("name=..&part=orig", "clen=40", "a bad name"),
-                          ("name=a.jpg&part=orig", "usb=1 clen=40", "the card gate"),
+                          ("name=a.jpg&part=orig", "wrefuse=1 clen=40", "the busy card"),
                           ("name=a.jpg&part=orig", "clen=70000 te=1", "the body gate's cut")):
         f.reset()
         f.knob(knob)
@@ -3356,9 +3357,9 @@ def ck_httpx5(f):
     f.knob("clen=40 wrefuse=1")
     a = f.call(URIS["add"], "name=probe.jpg&part=orig", method="POST")
     check(pd(a.get("status", "")) == b"503 Service Unavailable"
-          and b'"card":"usb"' in pd(a.get("body", "")) and a.get("opens") == "0"
-          and a.get("nmkdir") == "0" and a.get("wopen") == "0",
-          "a USB press that already won refuses the upload with the gate's 503 usb, nothing opened")
+          and pd(a.get("body", "")) == b'{"error":"the card is busy","retry":"later"}'
+          and a.get("opens") == "0" and a.get("nmkdir") == "0" and a.get("wopen") == "0",
+          "a card that refuses the declared write answers the gate's own busy 503, nothing opened")
 
     # the room floor: free must cover the body plus the worker's 8 MiB (§7.5).
     f.reset()
@@ -3756,7 +3757,7 @@ def ck_httpx7(f):
           and a.get("nunlink") == "0" and a.get("resume") == "1" and a.get("inval") == "0"
           and f.exists("apps/gallery/Photos/d.jpg"),
           "quiesce timing out is 503, nothing removed, the worker resumed (§8)")
-    for knob in ("usb=1", "mounted=0", "ensure=-1", "jobs=1", "theme=1"):
+    for knob in ("mounted=0", "ensure=-1", "jobs=1", "theme=1"):
         f.reset()
         f.file("apps/gallery/Photos/d.jpg", 300)
         f.knob(knob)
@@ -4135,8 +4136,6 @@ MUTATIONS2 = [
     }'''),
     ("the seam answers false",
      "(void)req; return true;", "(void)req; return false;"),
-    ("gate: the USB answer is ignored",
-     "if (orb_sd_usb_owned()) {", "if (false && orb_sd_usb_owned()) {"),
     ("gate: the mount check is dropped",
      "if (orb_sd_ensure_mounted() != ESP_OK || !orb_sd_mounted()) {", "if (false) {"),
     ("gate: the write work is ignored",
@@ -4211,9 +4210,9 @@ MUTATIONS2 = [
     if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
     const size_t l = strlen(canon);'''),
-    ("the USB answer loses its card field",
-     r'''#define GAL_USB_503 "{\"error\":\"the card is with the computer\",\"card\":\"usb\"}"''',
-     r'''#define GAL_USB_503 "{\"error\":\"the card is with the computer\"}"'''),
+    ("the refused declared write answers a stranger's body",
+     "    if (!orb_sd_write_begin()) {\n        gal_refuse(req, \"503 Service Unavailable\",\n                   \"{\\\"error\\\":\\\"the card is busy\\\",\\\"retry\\\":\\\"later\\\"}\", 0);",
+     "    if (!orb_sd_write_begin()) {\n        gal_refuse(req, \"503 Service Unavailable\",\n                   \"{\\\"error\\\":\\\"try again\\\"}\", 0);"),
     ("the list's card answer is spelled wrong",
      r'''"{\"card\":\"ok\",\"count\":%d''',
      r'''"{\"card\":\"mounted\",\"count\":%d'''),

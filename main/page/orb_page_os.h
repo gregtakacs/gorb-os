@@ -26,13 +26,14 @@ extern "C" {
  * build" means. NULL slug or NULL out is false. */
 bool orb_page_os_app(const char *slug, uint32_t *editor_crc);
 
-/* Whether the card may be read at all, in the order §3.3 step 3 asks it: the USB window
- * owns it → SHARED; the mount fails → NONE; a store or a theme job holds it → BUSY.
- * READY is the only state a page read may start from. This call answers without taking
+/* Whether the card may be read at all, in the order §3.3 step 3 asks it: the mount
+ * fails → NONE; a store or a theme job holds it → BUSY. READY is the only state a
+ * page read may start from. There is no SHARED answer: a card in the computer's
+ * hands is a rebooted, networkless card-reader boot (owner ruling 2026-11-19), and
+ * this server never runs to answer with anything. This call answers without taking
  * the card lock, and nothing on the page side may take it either. */
 typedef enum {
     ORB_PAGE_CARD_READY = 0,
-    ORB_PAGE_CARD_SHARED,   /* 503: eject it on the computer, then reload */
     ORB_PAGE_CARD_NONE,     /* 503: there is no card in the orb */
     ORB_PAGE_CARD_BUSY      /* 503: the card is busy: reload in a moment */
 } orb_page_card_t;

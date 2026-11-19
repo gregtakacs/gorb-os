@@ -5737,7 +5737,8 @@ static esp_err_t h_debug_card_bench(httpd_req_t *req)
 }
 
 /* GET /api/v1/debug/usb?do=share|stop — the dial's USB disk row, pressed from the bench: share
- * hands the card to the host now, stop reboots out of the window (orb_usb_msc.c). */
+ * arms the claim and restarts this boot into the reader (owner, 2026-11-19: never a live
+ * handover), stop reboots out of an open window (orb_usb_msc.c). */
 static esp_err_t h_debug_usb(httpd_req_t *req)
 {
     char v[8] = "";

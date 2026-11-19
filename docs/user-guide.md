@@ -234,6 +234,15 @@ hold to go back where you were. The last row, **settings**, opens the orb's own 
   on its own row and on its Permissions row;
 - the USB drive and sound pages.
 
+The USB drive page shares the card with a computer. Its one row says **Restart as card
+reader**: press it and the orb restarts into a card reader — the whole card appears on
+the computer as one ordinary drive you can read and write, and the orb is off the
+network, a dial with a share card on the glass, until you press the knob again. That
+press restarts it back into an orb. Nothing is formatted: what the computer leaves on
+the card is what the orb comes back to. A press refuses politely while the orb is
+copying photos onto the card (the row says *card busy: copying*); press again once the
+copy has landed. Between a press and the restart, the same row can cancel it instead.
+
 APPS also carries **Rotate apps**: off, or every 15 seconds up to every hour. While it is
 on, each app's page has an **In rotation** row, and the orb moves on to the next app in
 rotation once the knob has been left alone that long. It moves only from an app that is in

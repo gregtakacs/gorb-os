@@ -279,10 +279,13 @@ that file's `{ .uri = "` lines to `orb_net.c`'s against the cap.
 false answer is `403 {"error":"not allowed"}`); `Content-Type: application/json` and
 `Cache-Control: no-store` for every JSON answer; the query read (longer than 1024 bytes → 414
 `{"error":"the query is too long"}`) into an `EXT_RAM_BSS_ATTR` buffer; the parameters; then the
-**card gate**, in this order and before any lock is taken: `orb_sd_usb_owned()` → 503
-`{"error":"the card is with the computer","card":"usb"}`; `orb_sd_ensure_mounted() != ESP_OK` or
+**card gate**, in this order and before any lock is taken: `orb_sd_ensure_mounted() != ESP_OK` or
 `!orb_sd_mounted()` → 503 `{"error":"no card","card":"none"}`; `orb_jobs_busy()` or
-`orb_theme_upload_busy()` → 503 `{"error":"the card is busy","retry":"later"}`. The name errors, for
+`orb_theme_upload_busy()` → 503 `{"error":"the card is busy","retry":"later"}`. (Revised
+2026-11-19, usb-sd-msc-plan §15: the gate's first arm, `orb_sd_usb_owned()` → 503
+`{"error":"the card is with the computer","card":"usb"}`, is gone — the shared card is a
+rebooted, networkless card-reader boot, so no answer was ever reachable; `orb_sd_write_begin()`
+refusing the upload's declared write answers the busy 503 instead.) The name errors, for
 every route that takes `name=`: MISSING → 400 `{"error":"name is missing"}`; TWICE → 400
 `{"error":"name is given more than once"}`; BAD_ESCAPE → 400 `{"error":"name has a bad %-escape"}`;
 BAD_NAME → 400 `{"error":"not a photo name"}`. Every body buffer is one PSRAM allocation per request

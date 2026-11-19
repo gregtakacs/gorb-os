@@ -1914,18 +1914,16 @@ esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t o
     if (!slug || !*slug || editor_crc == 0 || n > ORB_APP_REGION_PIECE || (n > 0 && !dst))
         return ESP_ERR_INVALID_ARG;
 
-    /* The three state gates, in this order and all BEFORE the lock — the shape
+    /* The two state gates, in this order and all BEFORE the lock — the shape
      * open_verified_stem puts the mount check in because orb_sd_ensure_mounted takes
      * the same non-recursive mutex the open then needs, and an httpd task that calls
      * it inside the lock dead-locks the one worker with the dial still ticking. The
-     * upload and USB refusals ride the same rule as the editor door's: a card held by
-     * somebody else answers now instead of queueing the httpd task behind the hold. */
+     * upload refusal rides the same rule as the editor door's: a card held by
+     * somebody else answers now instead of queueing the httpd task behind the hold.
+     * There is no USB gate (owner ruling 2026-11-19): this caller is the page server,
+     * and the card-reader boot it might have named has no page server at all. */
     if (orb_app_upload_busy()) {
         if (why) *why = "an upload holds the card";
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (orb_sd_usb_owned()) {
-        if (why) *why = "the card is shared with a computer";
         return ESP_ERR_INVALID_STATE;
     }
     if (orb_sd_ensure_mounted() != ESP_OK) {

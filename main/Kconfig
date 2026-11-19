@@ -451,11 +451,13 @@ menu "Orb USB file access"
             which is the same account the socket already gives an unreadable
             card, and reformatting it is the owner's call, not the firmware's.
 
-            Entry and exit are a reboot in each direction, exactly as with MTP:
-            becoming a device gives up the console by hardware (§6.1), so the
-            console coming back is what the reboot is for. The arm is one NVS
-            word, read and cleared at boot, so an orb that loses power mid-copy
-            comes back as a clock and not as a disk nobody asked for.
+            Entry and exit are a reboot in each direction (owner ruling
+            2026-11-19): the dial press writes the one-shot claim word and restarts
+            the orb into the reader — never a live handover — and a press on the
+            reader boot restarts it back. Becoming a device gives up the console by
+            hardware (§6.1), so the console coming back is what the reboot is for.
+            The arm is one NVS word, read and cleared at boot, so an orb that loses
+            power mid-copy comes back as a clock and not as a disk nobody asked for.
 
     config ORB_USB_MODE_MTP
         bool "Files mode — share /sd with a host over MTP"
@@ -482,10 +484,11 @@ menu "Orb USB file access"
             arm is one NVS word read-and-cleared at boot, so the port is the
             console and the flash path on every boot nobody asked about, and a
             device left plugged into a sleeping laptop comes back by itself at
-            its next reboot. The dial's row says "Share the disk now" before
-            the press, and every row of the page says "Press to restart, stop
-            sharing" while the window holds — the glass cannot repaint during
-            it, so the press is the door, found blind or not.
+            its next reboot. The dial's row says "Restart as card reader" before
+            the press — which writes the claim and restarts the orb into the
+            reader, never a live handover — and every row of the page says
+            "Press to restart, stop sharing" while the window holds — the glass
+            cannot repaint during it, so the press is the door, found blind or not.
 
             Turned off, the source compiles to one function returning false and
             the port is only ever the console. The shipped build turns it ON, and

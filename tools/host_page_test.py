@@ -1627,7 +1627,7 @@ def section_sdk(d, tmp):
 # and one fake file that stands in for BOTH halves the device owns — orb_page_os.c's seven
 # answers and the httpd API itself. The fake httpd records status, content type, every header,
 # every chunk and every body byte; the fake os serves regions from files python wrote with
-# `zipfile`, counts every pread and its largest n, can make the card SHARED/NONE/BUSY, can make
+# `zipfile`, counts every pread and its largest n, can make the card NONE/BUSY, can make
 # the card's build differ, and can fail the k-th pread. The driver routes requests the way
 # gal5-3 will register them: /apps/... GET to the page handler; GET/POST /api/v1/apps/... to
 # the dispatcher; OPTIONS to the preflight; anything else through orb_page_os_gate around a
@@ -2158,7 +2158,6 @@ CSP_VALUE = "sandbox allow-scripts allow-forms; frame-ancestors 'none'"
 PAGE_HDRS = {"Content-Security-Policy": CSP_VALUE, "X-Content-Type-Options": "nosniff",
              "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
 SENT_NOPAGE = b"no page for this app"
-SENT_SHARED = b"the card is shared with a computer: eject it on the computer, then reload"
 SENT_NOCARD = b"there is no card in the orb"
 SENT_BUSY = b"the card is busy: reload in a moment"
 SENT_VERSION = (b"the card holds a different build of this app than the one installed: "
@@ -2357,11 +2356,12 @@ def lint_install_pread(text):
     code = _code_of(fn)
     check(re.search(r"n > ORB_APP_REGION_PIECE \|\|", code) is not None,
           "region_pread refuses n > ORB_APP_REGION_PIECE before it reads")
-    checks = [code.find(x) for x in ("orb_app_upload_busy()", "orb_sd_usb_owned()",
+    checks = [code.find(x) for x in ("orb_app_upload_busy()",
                                      "orb_sd_ensure_mounted()", "orb_sd_lock()")]
     check(all(c >= 0 for c in checks) and checks == sorted(checks)
-          and all(0 <= c < checks[3] for c in checks[:3]),
-          "upload, usb and mount are all checked before the lock, in that order")
+          and all(0 <= c < checks[2] for c in checks[:2]),
+          "upload and mount are both checked before the lock, in that order (there is no "
+          "USB gate: the shared-card answer died with the live handover)")
     check("httpd_" not in code, "orb_app_region_pread never touches httpd — no send hides in a lock")
     check("close(fd)" in code and code.count("orb_sd_unlock()") >= 8,
           "every one of the eight exits closes the fd and drops the lock")
@@ -2412,7 +2412,7 @@ def http_lints(page=None, osc=None, inst=None, cm=None):
     # §3.3's sentences are the design's words, not a paraphrase: same text, both sides.
     doc = open(DESIGN_MD).read()
     sec = doc[doc.index("### 3.3"):doc.index("### 3.4")]
-    for s in (SENT_NOPAGE, b"not found", SENT_SHARED, SENT_NOCARD, SENT_BUSY,
+    for s in (SENT_NOPAGE, b"not found", SENT_NOCARD, SENT_BUSY,
               SENT_VERSION, SENT_DAMAGED):
         check(s.decode() in sec,
               "§3.3's sentence %r really is the design's own sentence" % s[:34].decode())
@@ -2745,8 +2745,8 @@ def http_checks(h, reg):
           "a region that vanished mid-request answers the plain 404")
 
     # ------------------------------------------------------------- T-card-503 -----
-    for card, sentence, what in ((1, SENT_SHARED, "SHARED"), (2, SENT_NOCARD, "NONE"),
-                                 (3, SENT_BUSY, "BUSY")):
+    for card, sentence, what in ((1, SENT_NOCARD, "NONE"),
+                                 (2, SENT_BUSY, "BUSY")):
         h.ask("card %d" % card)
         r = http_req(h, GM, "/apps/pagea/")
         check(r["st"] == "503 Service Unavailable" and r["bd"] == sentence
@@ -2848,7 +2848,7 @@ def http_checks(h, reg):
     # A card that cannot answer says so — and the -1 is not an answer, so it is not kept.
     h.ask("app pagebusy 70003")
     region("pagebusy", "edman", 70003)
-    for card, what in ((1, "SHARED"), (2, "NONE"), (3, "BUSY")):
+    for card, what in ((1, "NONE"), (2, "BUSY")):
         h.ask("card %d" % card)
         v, pn = ed("pagebusy")
         check(v == -1 and pn == 0,
@@ -3195,7 +3195,7 @@ BLURBS = {
     "T-traversal": "a request path stays inside page/, byte for byte",
     "T-other-app": "no route, no path and no member crosses from one app to another",
     "T-zip-lies": "a region whose records lie is a 422 or a 404, never a partial stream",
-    "T-card-503": "a card that is shared, absent or busy answers its own 503 sentence",
+    "T-card-503": "a card that is absent or busy answers its own 503 sentence",
     "T-not-installed": "one 404 sentence for every way an app can have no page",
     "T-stale-token": "a wrong or spent token returns the entry, never another app's page",
     "T-big-body": "a body over one piece streams whole, in MSS-sized chunks",
@@ -3559,7 +3559,7 @@ PMUT = [
      '#include "orb_page_os.h"\n\nstatic const char *mut_csp = "Content-Security-Policy";\n'
      '\n#include <errno.h>', "lint-os-file"),
     ("lint: orb_page_os.c — the seam includes every OS header it needs",
-     '#include "orb_sd.h"            /* orb_sd_usb_owned, orb_sd_ensure_mounted */',
+     '#include "orb_sd.h"            /* orb_sd_ensure_mounted */',
      '/* mutant: orb_sd.h is not included */', "lint-os"),
     ("lint: orb_page_os.c — the page tables are at least the app cap",
      '_Static_assert(ORB_PAGE_APPS_MAX >= ORB_APP_CAP', '// mutant\n_Static_assert(1 == 1',
@@ -3582,10 +3582,9 @@ PMUT = [
      'static const char S_VERSION[]  = "the card holds a different build of this app than the '
      'one installed: install it again";',
      'static const char S_VERSION[]  = "the card holds another build: reinstall";', "lints"),
-    ("lint: §3.3's shared-card sentence is the design's words, not a paraphrase",
-     'static const char S_SHARED[]   = "the card is shared with a computer: eject it on the '
-     'computer, then reload";',
-     'static const char S_SHARED[]   = "the card is shared";', "lints"),
+    ("lint: §3.3's no-card sentence is the design's words, not a paraphrase",
+     'static const char S_NOCARD[]   = "there is no card in the orb";',
+     'static const char S_NOCARD[]   = "no card";', "lints"),
     # ---- gal5-3: the wiring. One swapped text at a time, each judged by its W- lint alone
     # (the net and html mutants never reach gcc: registration is a boot-time fact). ----
     ("W-matcher: httpd matches without the wildcard hook",

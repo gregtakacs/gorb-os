@@ -160,18 +160,13 @@ static bool gal_name(httpd_req_t *req, const char *query, char out[ORB_GAL_NAME_
     return false;
 }
 
-/* the card gate's USB answer, also the upload's when a USB press won the card first */
-#define GAL_USB_503 "{\"error\":\"the card is with the computer\",\"card\":\"usb\"}"
-
 /* The card gate (§6), in its order and before any lock: the 503 carries the field that tells
- * the page which case it is, and the write work holds the card too. */
+ * the page which case it is, and the write work holds the card too. There is no USB arm: a
+ * card in the computer's hands means the rebooted, networkless card-reader boot, where no
+ * server answers at all — orb_sd_write_begin() is the refusal that still guards writes here
+ * (usb-write-lock §7, revised). */
 static bool gal_card_gate(httpd_req_t *req)
 {
-    if (orb_sd_usb_owned()) {
-        gal_refuse(req, "503 Service Unavailable",
-                   GAL_USB_503, 0);
-        return false;
-    }
     if (orb_sd_ensure_mounted() != ESP_OK || !orb_sd_mounted()) {
         gal_refuse(req, "503 Service Unavailable", "{\"error\":\"no card\",\"card\":\"none\"}", 0);
         return false;
@@ -483,10 +478,12 @@ static esp_err_t gal_commit(int fd, const char *temp, const char *target, bool f
     return out;
 }
 
-/* The USB lock-out (usb-write-lock, owner ruling 2026-11-18): an upload holds a temp file open
- * across card-lock holds, so the whole request is one declared write — begin on the way in, end
- * on the one way out, every exit of the body covered by construction. A refused begin is the
- * card gate's own USB answer: the press won, the card is going to the computer. */
+/* The USB lock-out (usb-write-lock, revised per owner rulings 2026-11-19): an upload holds a
+ * temp file open across card-lock holds, so the whole request is one declared write — begin on
+ * the way in, end on the one way out, every exit of the body covered by construction. A refused
+ * begin is orb_sd's own answer: the card is busy with a copy, or this boot woke as the card
+ * reader (no server here then anyway) — the busy body the gate already knows, and there is
+ * no shared-card answer left to give. */
 static esp_err_t gal_add_body(httpd_req_t *req);
 
 static esp_err_t h_gal_add(httpd_req_t *req)
@@ -495,7 +492,7 @@ static esp_err_t h_gal_add(httpd_req_t *req)
         return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
     if (!orb_sd_write_begin()) {
         gal_refuse(req, "503 Service Unavailable",
-                   GAL_USB_503, 0);
+                   "{\"error\":\"the card is busy\",\"retry\":\"later\"}", 0);
         return gal_after();
     }
     const esp_err_t r = gal_add_body(req);

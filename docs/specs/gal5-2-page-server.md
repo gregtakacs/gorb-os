@@ -76,9 +76,9 @@ then `read_and_check_header`, as `open_verified_stem`'s pass two does.
 ### `main/page/orb_page_os.h`
 
 ```c
-typedef enum { ORB_PAGE_CARD_READY = 0, ORB_PAGE_CARD_SHARED, ORB_PAGE_CARD_NONE, ORB_PAGE_CARD_BUSY } orb_page_card_t;
+typedef enum { ORB_PAGE_CARD_READY = 0, ORB_PAGE_CARD_NONE, ORB_PAGE_CARD_BUSY } orb_page_card_t;
 bool            orb_page_os_app(const char *slug, uint32_t *editor_crc); /* installed card row, editor_crc != 0 */
-orb_page_card_t orb_page_os_card(void);   /* usb owned → SHARED; ensure_mounted fails → NONE; upload or job busy → BUSY */
+orb_page_card_t orb_page_os_card(void);   /* ensure_mounted fails → NONE; upload or job busy → BUSY (no SHARED: §15 of the MSC plan) */
 esp_err_t       orb_page_os_pread(const char *slug, uint32_t editor_crc, uint32_t off, void *dst,
                                   uint32_t n, uint32_t *region_size);   /* orb_app_region_pread */
 void            orb_page_os_random(void *dst, size_t n);                /* esp_fill_random */

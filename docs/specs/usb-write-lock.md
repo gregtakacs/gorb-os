@@ -1,5 +1,12 @@
 # USB disk mode waits for no write: the card's open-writes count
 
+> **Revised 2026-11-19 (`gorb-os-2-gal48`, owner rulings, usb-sd-msc-plan.md §15).** The
+> press below is no longer a runtime entry: it arms the one-shot claim and reboots, and the
+> MSC window belongs to the claimed boot alone. Everything this spec won on 2026-11-18
+> stands — the open-writes count, the refusal's words, the handover's own guard, and the
+> arm's refusal — and the live-handover paths it described at the press are deleted, with
+> the server-side shared-card answers dead alongside them.
+
 ## Goal
 
 The dial's USB disk press (runtime entry, `orb_usb_msc_start` → `orb_sd_hand_to_usb`)

@@ -20,7 +20,7 @@
 #include "orb_app.h"           /* orb_app_find_slug, orb_app_is_card, ORB_APP_CAP */
 #include "orb_app_install.h"   /* orb_app_region_pread, orb_app_upload_busy, ORB_APP_REGION_PIECE */
 #include "orb_jobs.h"          /* orb_jobs_busy */
-#include "orb_sd.h"            /* orb_sd_usb_owned, orb_sd_ensure_mounted */
+#include "orb_sd.h"            /* orb_sd_ensure_mounted */
 #include "orb_page.h"          /* ORB_PAGE_APPS_MAX, ORB_PAGE_PIECE — the bounds pinned below */
 #include "orb_page_zip.h"      /* ORB_PZ_CD_MAX — the same 32 KB the zip reader caps at */
 #include "lwip/sockets.h"      /* setsockopt SO_LINGER, the shape sock_abort_on_close uses */
@@ -50,11 +50,11 @@ bool orb_page_os_app(const char *slug, uint32_t *editor_crc)
 
 orb_page_card_t orb_page_os_card(void)
 {
-    /* The order §3.3 step 3 asks, cheapest and most specific first: a shared card is the
-     * owner's own doing and names the fix; a busy card names a wait. ensure_mounted takes
-     * the card mutex when it does mount — from here nothing is held yet, so it is as safe
-     * as the same call outside the lock in open_verified_stem. */
-    if (orb_sd_usb_owned()) return ORB_PAGE_CARD_SHARED;
+    /* The order §3.3 step 3 asks, cheapest and most specific first: a busy card names
+     * a wait. ensure_mounted takes the card mutex when it does mount — from here
+     * nothing is held yet, so it is as safe as the same call outside the lock in
+     * open_verified_stem. No USB arm: the shared card answers nothing (owner ruling
+     * 2026-11-19) — the card-reader boot has no network to hear this call. */
     if (orb_sd_ensure_mounted() != ESP_OK) return ORB_PAGE_CARD_NONE;
     if (orb_app_upload_busy() || orb_jobs_busy()) return ORB_PAGE_CARD_BUSY;
     return ORB_PAGE_CARD_READY;

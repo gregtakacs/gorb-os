@@ -34,7 +34,6 @@ static const char *TAG = "page";
 /* §3.3's sentences, verbatim — the page shows them and the suite pins them. */
 static const char S_NOPAGE[]   = "no page for this app";
 static const char S_NOTFOUND[] = "not found";
-static const char S_SHARED[]   = "the card is shared with a computer: eject it on the computer, then reload";
 static const char S_NOCARD[]   = "there is no card in the orb";
 static const char S_BUSY[]     = "the card is busy: reload in a moment";
 static const char S_VERSION[]  = "the card holds a different build of this app than the one installed: install it again";
@@ -549,7 +548,6 @@ esp_err_t orb_page_h_page(httpd_req_t *req)
     if (!orb_page_os_app(u.slug, &crc))         /* step 2: an installed card row with a region */
         return page_send(req, "404 Not Found", S_NOPAGE, NULL);
     switch (orb_page_os_card()) {               /* step 3: and the card free to read at all */
-    case ORB_PAGE_CARD_SHARED: return page_send(req, "503 Service Unavailable", S_SHARED, S_RETRY5);
     case ORB_PAGE_CARD_NONE:   return page_send(req, "503 Service Unavailable", S_NOCARD, S_RETRY5);
     case ORB_PAGE_CARD_BUSY:   return page_send(req, "503 Service Unavailable", S_BUSY, S_RETRY5);
     default: break;

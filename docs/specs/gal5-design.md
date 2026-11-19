@@ -146,10 +146,11 @@ entry the zip names `../x` or `page/../x` can never be the one served.
    No page response exists without them.
 2. The app: `orb_page_os_app(slug, &editor_crc)` — an installed **card** row with an editor
    region (`editor_crc ≠ 0`); otherwise 404 `no page for this app`.
-3. The card: `orb_page_os_card()` — shared with a computer → 503
-   `the card is shared with a computer: eject it on the computer, then reload`; no card → 503
+3. The card: `orb_page_os_card()` — no card → 503
    `there is no card in the orb`; a store or theme job holds it → 503
    `the card is busy: reload in a moment`, each with `Retry-After: 5`. Nothing reads the card.
+   There is no shared-card answer: the card in the computer's hands is a rebooted,
+   networkless card-reader boot (usb-sd-msc-plan.md §15), and this server never runs to tell you.
 4. The region: one 32 KB PSRAM buffer for the request. `orb_pz_find` reads the end record and
    the central directory (≤ 32 KB, one piece), finds the member, reads its local header and
    proves it (§3.5). A region of the wrong build → 409

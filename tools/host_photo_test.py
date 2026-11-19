@@ -2865,8 +2865,12 @@ def ck_worker_boot():
           "boot: a refused start is checked and logged, not swallowed")
     check(re.search(r'#include\s+"orb_photo\.h"', src) is not None,
           "boot: main.c includes the worker's header")
-    check("orb_photo_start()" in "\n".join(src.split("\n")[409:441]),
-          "boot: the start sits in app_main's SD block, where the plan's ladder puts it")
+    line = src[:i].count("\n") + 1
+    scan_line = src[:src.index("orb_app_scan_init(")].count("\n") + 1
+    boot_line = src[:src.index("if (files_boot && orb_usb_ms")].count("\n") + 1
+    check(scan_line < line < boot_line,
+          "boot: the start sits in app_main's SD block, after the file stack it registers "
+          "with and before the USB boot modes (plan's ladder), got line %d" % line)
 
 
 def ck_worker_gates(d, ed):

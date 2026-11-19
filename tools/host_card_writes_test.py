@@ -29,10 +29,14 @@ Checked here, in that order:
    orb_sd_write_end() on each return path of that function (a guarded begin's own refusal
    return exempt; the two upload openers and the file manager's open hand their claim to
    their closers, and every orb_sd_unlock() of a closer must have its end at its heel).
-   Plus the handover refusal's structure, the MSC reason mapping, and the !CONFIG stubs.
+   Plus the handover refusal's structure, the MSC press's shape (refuse on a busy card,
+   arm and reboot on an idle one — the window belongs to the claim boot alone, owner
+   ruling 2026-11-19), the boot claim's mark and the networkless disk boot, and the
+   !CONFIG stubs.
 
 3. MUTATIONS: one per writer deleting an end, plus removing the refusal, the mark, the
-   undo, the clamp and the arm guard — none may survive.
+   undo, the clamp and the arm guard, and re-opening the live handover at the press —
+   none may survive.
 
 The lifts fail LOUDLY if the code they extract has moved: a lift that silently came back
 empty would keep reporting green while testing nothing.
@@ -435,8 +439,9 @@ def lint_writers(texts):
 
 def lint_msc(text):
     """orb_usb_msc.c is another task's caller but this task's refusal: the dial must say
-    the owner's words for the handover's INVALID_STATE, and the arm press — a reboot is
-    as fatal to a write in flight as an unmount — must ask the count before it arms."""
+    the owner's words for the handover's INVALID_STATE, the arm must ask the count
+    before it arms, and the press must arm and reboot rather than hand the card over
+    live — the window is the claim boot's alone (owner rulings 2026-11-18/19)."""
     t = strip_comments(text)
     bad = []
     start = cbody(t, "orb_usb_msc_start")
@@ -446,6 +451,12 @@ def lint_msc(text):
     if not re.search(r"ESP_ERR_INVALID_STATE\s*\?\s*\"card busy: copying\"", body):
         bad.append("orb_usb_msc_start no longer maps the handover's ESP_ERR_INVALID_STATE "
                    "to the dial's own words: the press would read as a bare error code")
+    if not re.search(r"if\s*\(\s*!s_claimed\s*\)\s*return", body):
+        bad.append("orb_usb_msc_start opens the window on any call: only the boot the "
+                   "claim woke as a card reader may export the LUN (owner, 2026-11-19)")
+    elif body.index("if (!s_claimed)") > body.index("orb_sd_hand_to_usb("):
+        bad.append("orb_usb_msc_start checks the claim after it has already reached for "
+                   "the card")
     arm = cbody(t, "job_arm")
     if arm is None:
         return bad + ["no job_arm() — arming is not guarded"]
@@ -461,12 +472,35 @@ def lint_msc(text):
     if rs is None:
         return bad + ["no orb_usb_msc_request_start() — the press has no refusal"]
     rb = "\n".join(rs[1])
-    iw, ip = rb.find("orb_sd_writes_open() > 0"), rb.find("s_state = MSC_PENDING")
-    if iw < 0 or ip < 0 or iw > ip:
-        bad.append("the press does not ask orb_sd_writes_open() before the window opens: a "
-                   "refusal found by the handover closes a page that just went up (Gold, 2026-11-18)")
-    elif "card busy: copying" not in rb[iw:ip] or "return ESP_ERR_INVALID_STATE" not in rb[iw:ip]:
-        bad.append("the press refuses without the owner's reason, or refuses and opens anyway")
+    ic = rb.find("s_claimed")
+    iw, iar = rb.find("orb_sd_writes_open() > 0"), rb.find("s_arming = true")
+    if ic < 0 or iw < 0 or iar < 0:
+        bad.append("the press no longer carries all three moves: refuse on a busy card, "
+                   "arm on an idle one, keep the window for the claim branch")
+    else:
+        if iw > iar:
+            bad.append("the press arms (or worse) before it asks orb_sd_writes_open(): a "
+                       "refusal found after the promise reboots over the copy in flight")
+        elif "card busy: copying" not in rb[iw:iar] or "return ESP_ERR_INVALID_STATE" not in rb[iw:iar]:
+            bad.append("the press refuses without the owner's reason, or refuses and arms anyway")
+        if ic > rb.find("post(job_start)"):
+            bad.append("the press hands the card over live: only the claim branch may "
+                       "post job_start, and it must name s_claimed to find that branch")
+    st = cbody(t, "orb_usb_msc_state")
+    if st is None:
+        return bad + ["no orb_usb_msc_state() — the row has nothing to read"]
+    sb = "\n".join(st[1])
+    ia, ifail = sb.find("s_arming"), sb.find("s_reason[0]")
+    if not re.search(r"if\s*\(\s*s_arming\s*\)", sb) or (ifail >= 0 and ia > ifail):
+        bad.append("state() does not answer the armed-reboot window (\"restarting\") before "
+                   "the failure word: the row would read failed, or off, while a promise "
+                   "is on its way")
+    bc = cbody(t, "orb_usb_msc_boot_claim")
+    if bc is None:
+        return bad + ["no orb_usb_msc_boot_claim() — the claim leaves no mark on this file"]
+    if "s_claimed = true" not in "\n".join(bc[1]):
+        bad.append("boot_claim does not mark the boot it claims: request_start and start() "
+                   "judge the window by a flag nobody sets")
     return bad
 
 
@@ -575,11 +609,29 @@ MUTANTS = [
      SD_C, "    if (s_writes_open > 0) {\n        s_writes_open--;",
      "    if (1) {\n        s_writes_open--;"),
     ("the arm press not guarded by the count (a reboot kills the copy in flight)",
-     MSC_C, "if (orb_sd_writes_open() > 0) {\n        snprintf(s_reason, sizeof s_reason, \"%s\", \"card busy: copying\");",
-     "if (false) {\n        snprintf(s_reason, sizeof s_reason, \"%s\", \"card busy: copying\");"),
-    ("the press not refused before the window opens (the share card flashes, the menu snaps back)",
+     MSC_C, "if (orb_sd_writes_open() > 0) {\n        s_arming = false;\n        snprintf(s_reason, sizeof s_reason, \"%s\", \"card busy: copying\");",
+     "if (false) {\n        s_arming = false;\n        snprintf(s_reason, sizeof s_reason, \"%s\", \"card busy: copying\");"),
+    ("the press not refused before it arms (a busy card's press still promises a reboot)",
      MSC_C, "if (orb_sd_writes_open() > 0) {\n        snprintf(s_reason, sizeof s_reason, \"card busy: copying\");",
      "if (false) {\n        snprintf(s_reason, sizeof s_reason, \"card busy: copying\");"),
+    ("the press hands the card over live instead of arming (the boot keeps its card)",
+     MSC_C, "    s_arming = true;\n    s_reason[0] = '\\0';\n    const esp_err_t e = post(job_arm);",
+     "    const esp_err_t e = (s_state = MSC_PENDING, post(job_start));"),
+    ("the press ignores the boot's claim flag (a press is not a claim)",
+     MSC_C, "    if (s_claimed) {",
+     "    if (false) {"),
+    ("the press refuses only after it armed (the promise outranks the refusal)",
+     MSC_C, "    if (orb_sd_writes_open() > 0) {\n        snprintf(s_reason, sizeof s_reason, \"card busy: copying\");\n        ESP_LOGW(TAG, \"USB disk refused at the press: %d write(s) open on the card\",\n                 orb_sd_writes_open());\n        return ESP_ERR_INVALID_STATE;\n    }\n    s_arming = true;",
+     "    s_arming = true;\n    if (orb_sd_writes_open() > 0) {\n        snprintf(s_reason, sizeof s_reason, \"card busy: copying\");\n        ESP_LOGW(TAG, \"USB disk refused at the press: %d write(s) open on the card\",\n                 orb_sd_writes_open());\n        s_arming = false;\n        return ESP_ERR_INVALID_STATE;\n    }"),
+    ("the window opens on a boot the claim never made (live handover has a door again)",
+     MSC_C, "    if (!s_claimed) return ESP_ERR_INVALID_STATE;",
+     "    if (false && !s_claimed) return ESP_ERR_INVALID_STATE;"),
+    ("the armed-reboot word never reaches the row (it reads failed while rebooting)",
+     MSC_C, "    if (s_arming)                return \"restarting\";",
+     "    if (false && s_arming)         return \"restarting\";"),
+    ("the claim leaves no mark on its own file (the claim boot cannot find its branch)",
+     MSC_C, "        s_claimed = true;\n        orb_sd_usb_claim();",
+     "        orb_sd_usb_claim();"),
     ("the start's dial reason mapped away (the press says a code, not the truth)",
      MSC_C, 'he == ESP_ERR_INVALID_STATE ? "card busy: copying"',
      'he == ESP_ERR_NO_MEM ? "no mem"'),

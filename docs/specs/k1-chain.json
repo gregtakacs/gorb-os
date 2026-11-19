@@ -84,7 +84,8 @@
         "main/net/orb_net.c",
         "main/CMakeLists.txt",
         "tools/host_menu_test.py",
-        "tools/host_dev_mode_test.py"
+        "tools/host_dev_mode_test.py",
+        "tools/orb-manager/internal/orbfake/device.go"
       ],
       "verify": "set -o pipefail; python3 tools/host_dev_mode_test.py 2>&1 | tail -5 && python3 tools/host_menu_test.py 2>&1 | tail -5 && bash docs/specs/k1-idf-build.sh && git diff --exit-code delegate/k1-3-app-install -- main/sign/orb_sig.c main/sign/orb_version.c main/app/orb_app_install.c main/app/orb_app_seal.c main/app/orb_confirm.c main/app/orb_confirm_core.c sdkconfig.defaults tools/orbsign.py docs/signing.md docs/specs tests/fixtures keys && bash docs/specs/k1-gate.sh"
     },

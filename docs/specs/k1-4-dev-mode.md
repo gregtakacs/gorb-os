@@ -37,6 +37,7 @@ deleted. While it is on, a **DEV** badge stands on the glass over every app. `GE
 - modify: `main/net/orb_net.c` — `h_status` only: `"dev_mode"`
 - modify: `main/CMakeLists.txt` — the new source
 - modify: `tools/host_menu_test.py` — add the checks below, weaken none
+- modify: `tools/orb-manager/internal/orbfake/device.go` — the fake's status carries `dev_mode` (the hub's device-contract test holds the two to each other)
 - create: `tools/host_dev_mode_test.py` — structural lints for the badge, status and the physical rule
 
 ## Contract

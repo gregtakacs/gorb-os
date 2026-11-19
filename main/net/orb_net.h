@@ -71,6 +71,9 @@ esp_err_t orb_net_start(void);
  */
 esp_err_t orb_net_reserve_httpd_stack(void);
 
+/** Free the reserve unused: a boot that never starts the network (disk mode). */
+void orb_net_release_httpd_stack(void);
+
 /**
  * Apply a factory reset a serial `RESET ALL` acked on the PREVIOUS boot. The
  * verb cannot erase where it lands (the radio task's 3 KB stack, measured too

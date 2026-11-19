@@ -50,6 +50,7 @@ INSTALL_C = P("main", "app", "orb_app_install.c")
 BLOB_C = P("main", "app", "orb_app_blob.c")
 PHOTO_C = P("main", "gallery", "orb_photo.c")
 HTTP_C = P("main", "gallery", "orb_photo_http.c")
+MAIN_C = P("main", "main.c")
 for p in (SD_C, SD_H, MSC_C, THEME_C, INSTALL_C, BLOB_C, PHOTO_C):
     if not os.path.exists(p):
         sys.exit("missing " + p + " — the lifts below have no fallback")
@@ -418,7 +419,8 @@ UNITS = [
 ]
 FILES = {"main/sd/orb_sd.c": SD_C, "main/art/orb_theme.c": THEME_C,
          "main/app/orb_app_install.c": INSTALL_C, "main/app/orb_app_blob.c": BLOB_C,
-         "main/gallery/orb_photo.c": PHOTO_C, "main/gallery/orb_photo_http.c": HTTP_C}
+         "main/gallery/orb_photo.c": PHOTO_C, "main/gallery/orb_photo_http.c": HTTP_C,
+         "main/main.c": MAIN_C}
 
 
 def lint_writers(texts):
@@ -468,6 +470,30 @@ def lint_msc(text):
     return bad
 
 
+def lint_boot(text):
+    """A disk-mode boot is a card reader, not an orb (owner 2026-11-19): app_main reads the
+    claim before the network would start, and that boot starts no network at all — no
+    radio, no web server — so nothing can reach the card or the dial until the reboot."""
+    t = strip_comments(text)
+    main = cbody(t, "app_main")
+    if main is None:
+        return ["no app_main() in main.c — the boot order has nowhere to be read"]
+    b = "\n".join(main[1])
+    ic, inet = b.find("orb_usb_msc_boot_claim()"), b.find("orb_net_start()")
+    if ic < 0 or inet < 0:
+        return ["app_main lost the disk claim or the network start — the card-reader boot "
+                "cannot be judged"]
+    if ic > inet:
+        return ["app_main starts the network before it reads the disk claim: a disk-mode boot "
+                "would bring up the radio and the web server"]
+    gate = b[ic:inet]
+    tail = re.sub(r"#endif\s*$", "", gate[:gate.rfind("if")].rstrip()).rstrip()   # before "if (orb_net_start"
+    if not re.search(r"if\s*\(\s*files_boot\s*\)", gate) or not tail.endswith("else"):
+        return ["the network start is not skipped in a disk-mode boot (if (files_boot) … else "
+                "orb_net_start): the card reader would be an orb on the network"]
+    return []
+
+
 def lint_shape(sd_h, sd_c, photo):
     """The contract's shipped edges: the header declares all three calls, the no-card
     stubs answer begin false / end nothing / count zero, mount_now and orb_sd_remount
@@ -514,7 +540,7 @@ def run_checks(texts, msc_src, sd_h):
     sd_src = texts["main/sd/orb_sd.c"]
     rc, out = build_and_run(sd_src)
     print(out, end="")
-    bad = lint_writers(texts) + lint_msc(msc_src) + \
+    bad = lint_writers(texts) + lint_msc(msc_src) + lint_boot(texts["main/main.c"]) + \
         lint_shape(sd_h, sd_src, texts["main/gallery/orb_photo.c"])
     for b in bad:
         print("FAIL " + b)
@@ -529,6 +555,12 @@ def run_checks(texts, msc_src, sd_h):
 # (orb_sd.c, orb_usb_msc.c) go through the whole pass; lint ones judge the pair/path
 # rules. Every one must make the suite go red.
 MUTANTS = [
+    ("a disk-mode boot starts the network anyway",
+     MAIN_C, "    if (files_boot) {\n        ESP_LOGW(TAG, \"disk-mode boot",
+     "    if (0) {\n        ESP_LOGW(TAG, \"disk-mode boot"),
+    ("the disk claim is read after the network is up",
+     MAIN_C, "    const bool files_boot = orb_usb_msc_boot_claim();",
+     "    const bool files_boot = false;"),
     ("the gallery upload never ends its declared write",
      HTTP_C, "    const esp_err_t r = gal_add_body(req);\n    orb_sd_write_end();",
      "    const esp_err_t r = gal_add_body(req);"),

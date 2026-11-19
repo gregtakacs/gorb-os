@@ -8644,6 +8644,16 @@ esp_err_t orb_net_reserve_httpd_stack(void)
     return ESP_OK;
 }
 
+/* A disk-mode boot never starts the network (main.c), so the ladder never comes
+ * for this block: give it back to the window instead of holding it to the reboot. */
+void orb_net_release_httpd_stack(void)
+{
+    if (!s_httpd_stack_reserve) return;
+    heap_caps_free(s_httpd_stack_reserve);
+    s_httpd_stack_reserve = NULL;
+    ESP_LOGI(TAG, "shield released unused: no network this boot");
+}
+
 /* The ladder's last-resort healer. A boot that still finds no block after the
  * reserve (a theme big enough to hurt even a clean pool) leaves the orb headless
  * until someone reaches the wall — so the net task re-arms this on failure: at

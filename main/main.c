@@ -384,15 +384,6 @@ void app_main(void)
 
     mark_image_valid();
 
-#if CONFIG_ORB_NET_ENABLE
-    /* Start the network AFTER the LVGL task exists, so the dial is already
-     * ticking while the radio comes up and a bring-up failure can never show up
-     * as a blank screen. Deliberately not ESP_ERROR_CHECK: the clock is the
-     * product, and this is a device in a sealed case. */
-    if (orb_net_start() != ESP_OK)
-        ESP_LOGE(TAG, "networking down — clock running without config page");
-#endif
-
 /* First act of the storage ladder and deliberately ahead of it: consume the "next
  * boot shares its files over USB" one-shot before anything else can act on it. The
  * stub answers false when the option is out of the build, so this line is here
@@ -411,6 +402,25 @@ void app_main(void)
 #else
     const bool files_boot = false;
     (void)files_boot;   /* no mode compiled, so nothing consumes the claim below */
+#endif
+
+#if CONFIG_ORB_NET_ENABLE
+    /* Start the network AFTER the LVGL task exists, so the dial is already
+     * ticking while the radio comes up and a bring-up failure can never show up
+     * as a blank screen. Deliberately not ESP_ERROR_CHECK: the clock is the
+     * product, and this is a device in a sealed case.
+     *
+     * A disk-mode boot is a card reader, not an orb (owner 2026-11-19): no radio,
+     * no web server, nothing on the network until the press that ends it reboots.
+     * So the claim above is read first, and that boot never starts the network. */
+#if CONFIG_ORB_USB_MSC
+    if (files_boot) {
+        ESP_LOGW(TAG, "disk-mode boot: a card reader — no network until the reboot");
+        orb_net_release_httpd_stack();
+    } else
+#endif
+    if (orb_net_start() != ESP_OK)
+        ESP_LOGE(TAG, "networking down — clock running without config page");
 #endif
 
 #if CONFIG_ORB_SD_ENABLE

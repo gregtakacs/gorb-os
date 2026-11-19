@@ -2016,6 +2016,7 @@ static void gal_rejob_one(const char *name)
  * otherwise invisible from the LAN (Gold, 2026-11-19: a blank gallery, no log line). */
 static volatile uint8_t  gal_dbg_now;
 static volatile uint32_t gal_dbg_planes, gal_dbg_passes, gal_dbg_rejobs;
+static volatile uint32_t gal_dbg_serve_ms, gal_dbg_serve_max, gal_dbg_pass_ms;
 
 int orb_photo_debug(char *b, size_t n)
 {
@@ -2023,10 +2024,12 @@ int orb_photo_debug(char *b, size_t n)
     for (int i = 0; i < GAL_PLANE_SLOTS; i++) st[i] = (char)('0' + gal_plane[i].state);
     st[GAL_PLANE_SLOTS] = 0;
     return snprintf(b, n, "\"worker\":%u,\"queued\":%u,\"planes\":%u,\"passes\":%u,"
-                    "\"rejobs\":%u,\"plane_st\":\"%s\"", (unsigned)gal_dbg_now,
+                    "\"rejobs\":%u,\"serve_ms\":%u,\"serve_max\":%u,\"pass_ms\":%u,"
+                    "\"plane_st\":\"%s\"", (unsigned)gal_dbg_now,
                     gal_queue ? (unsigned)uxQueueMessagesWaiting(gal_queue) : 0u,
                     (unsigned)gal_dbg_planes, (unsigned)gal_dbg_passes,
-                    (unsigned)gal_dbg_rejobs, st);
+                    (unsigned)gal_dbg_rejobs, (unsigned)gal_dbg_serve_ms,
+                    (unsigned)gal_dbg_serve_max, (unsigned)gal_dbg_pass_ms, st);
 }
 
 static void gal_worker(void *arg)
@@ -2056,13 +2059,19 @@ static void gal_worker(void *arg)
                                             * the pass is long, a plane read is one file, and
                                             * neither starves the other beyond one of them */
             gal_dbg_now = (uint8_t)(job.kind + 1);
+            const int64_t t0 = esp_timer_get_time();
             gal_plane_serve(job.slot, job.seq);
+            gal_dbg_serve_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+            if (gal_dbg_serve_ms > gal_dbg_serve_max) gal_dbg_serve_max = gal_dbg_serve_ms;
             gal_dbg_planes++;
             continue;
         }
         gal_dbg_now = (uint8_t)(job.kind + 1);
         gal_dbg_passes++;
-        if (!gal_pass(name[0] != 0 ? name : NULL)) {
+        const int64_t tp = esp_timer_get_time();
+        const bool passed = gal_pass(name[0] != 0 ? name : NULL);
+        gal_dbg_pass_ms = (uint32_t)((esp_timer_get_time() - tp) / 1000);
+        if (!passed) {
             gal_dbg_rejobs++;
             /* the gate closed the door: the job goes back, the task parks for three seconds
              * of no card work, and an upload in flight costs a wait and nothing else. A ONE job

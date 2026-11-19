@@ -1,0 +1,72 @@
+{
+  "name": "sa1-gorb",
+  "repo": "../..",
+  "base": "sa1",
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "sa1-1-web-faces",
+      "spec": "docs/specs/sa1-1-web-faces.md",
+      "verify": "set -o pipefail && node --check tools/orb-manager/web/app.js && node --check tools/orb-manager/web/tabs.js && ! grep -nE 'orb-studio|/api/site/|/api/updates|/api/release/|mn-site-|mn-lib-upload|mn-lib-reconnect|mn-updates|mn-updall|mn-updatebadge|id=\"up-|#up-|siteApps|siteImport' tools/orb-manager/web/index.html tools/orb-manager/web/app.js tools/orb-manager/web/tabs.js tools/orb-manager/web/app.css && test \"$(grep -c 'id=\"mn-up-btn\"' tools/orb-manager/web/index.html)\" = 1 && git diff --exit-code sa1 -- tools/orb-manager/web/runtime tools/orb-manager/web/vendor docs tools/orb-manager/README.md tools/orb-manager/internal && test -z \"$(git diff --name-only sa1 -- 'tools/orb-manager/*.go' | grep -vE '^tools/orb-manager/(ui|webui|jscheck)_test.go$')\" && (cd tools/orb-manager && go test -count=1 -run TestThePageHasNoSiteDoor -v . >/tmp/sa1-1.log 2>&1; grep -q '^--- PASS: TestThePageHasNoSiteDoor' /tmp/sa1-1.log) && sh docs/specs/s3-gotest.sh",
+      "scope": [
+        "tools/orb-manager/web/index.html",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/app.css",
+        "tools/orb-manager/ui_test.go",
+        "tools/orb-manager/webui_test.go",
+        "tools/orb-manager/jscheck_test.go"
+      ]
+    },
+    {
+      "name": "sa1-2-go-store-updates",
+      "spec": "docs/specs/sa1-2-go-store-updates.md",
+      "verify": "set -o pipefail && test ! -e tools/orb-manager/appstore.go -a ! -e tools/orb-manager/updates.go -a ! -e tools/orb-manager/release.go -a ! -e tools/orb-manager/orbonly.go && ! grep -nE 'AppOrigin|readAppOrigin|appOriginPath|UpdateChoice|releaseCheckLoop|releaseInfo|routesAppStore|routesUpdates|routesOrbOnly|orbOnlyForget|orbOnlyThemeFacts|siteCatalogue|themeBake|siteBakeFn' tools/orb-manager/*.go && test \"$(cd tools/orb-manager && go test -count=1 -run 'TestStoreAndUpdatesDoorsAreGone|TestAnOldStateFileWithUpdateChoicesStillLoads|TestALegacyAppSidecarIsNoRowAndGoesWithItsApp' -v . 2>&1 | grep -c '^--- PASS')\" = 3 && git diff --exit-code delegate/sa1-1-web-faces -- tools/orb-manager/web tools/orb-manager/internal docs tools/orb-manager/README.md apps .github main && sh docs/specs/s3-gotest.sh",
+      "scope": [
+        "tools/orb-manager/*.go"
+      ]
+    },
+    {
+      "name": "sa1-3-go-site-link",
+      "spec": "docs/specs/sa1-3-go-site-link.md",
+      "verify": "set -o pipefail && test ! -e tools/orb-manager/siteimport.go -a ! -e tools/orb-manager/sitelink.go -a ! -e tools/orb-manager/siteinbox.go -a ! -e tools/orb-manager/siteupload.go -a ! -e tools/orb-manager/siteassets.go -a ! -e tools/orb-manager/sitelimits.go && ! grep -nE 'siteHidden|GORB_SITE|siteReleaseBase|defaultSiteBase|siteHTTP|siteClient|siteTicket|siteInbox|siteAttempt|siteLinkMu|liveSiteLink|gorbHostHubScript|editorScopeTicket|ThemeOrigin|readThemeOrigin|removeThemeOrigin|themeOriginPath|installID|InstallID|mintInstallID|orb-studio|takacsfamily|/api/hub/|/api/site/' tools/orb-manager/*.go | grep -v '^tools/orb-manager/sa1_removed_test.go:' && ! grep -nE 'GORB_SITE|/api/site|/api/hub|-site\\b|takacsfamily' tools/orb-manager/README.md && grep -q '^### No internet' tools/orb-manager/README.md && node --check tools/orb-manager/web/runtime/_selftest/editor-origin-live.js && (cd tools/orb-manager && go build -o /tmp/sa1-om . && { /tmp/sa1-om -site -no-window >/tmp/sa1-flag.log 2>&1; true; } && grep -q 'flag provided but not defined: -site' /tmp/sa1-flag.log) && (cd tools/orb-manager && go test -count=1 -run 'TestTheSiteFlagIsUnknown|TestStoreAndUpdatesDoorsAreGone|Themename|ThemeName' -v . >/tmp/sa1-3.log 2>&1; grep -q '^--- PASS: TestTheSiteFlagIsUnknown' /tmp/sa1-3.log && grep -q '^--- PASS: TestStoreAndUpdatesDoorsAreGone' /tmp/sa1-3.log && ! grep -q '^--- FAIL' /tmp/sa1-3.log) && git diff --exit-code delegate/sa1-2-go-store-updates -- tools/orb-manager/web ':(exclude)tools/orb-manager/web/runtime/_selftest/editor-origin-live.js' tools/orb-manager/internal docs apps .github main tools/publish_shelf.py && sh docs/specs/s3-gotest.sh",
+      "scope": [
+        "tools/orb-manager/*.go",
+        "tools/orb-manager/README.md",
+        "tools/orb-manager/web/runtime/_selftest/editor-origin-live.js"
+      ]
+    },
+    {
+      "name": "sa1-4-lan-only",
+      "spec": "docs/specs/sa1-4-lan-only.md",
+      "verify": "set -o pipefail && (cd tools/orb-manager && go test -count=1 ./internal/lanonly/) && test \"$(cd tools/orb-manager && go test -count=1 -run 'TestNothingInTheHubDialsOutsideTheLAN|TestTheDialCheckCatchesAPlantedDial|TestAnInternetMapSourceFromAnOlderHubIsDropped' -v . 2>&1 | grep -c '^--- PASS: Test')\" = 3 && ! grep -rnE 'openfreemap|tile\\.openstreetmap|leaflet|homeMap|home-map' tools/orb-manager/*.go tools/orb-manager/web/index.html tools/orb-manager/web/app.js tools/orb-manager/web/tabs.js tools/orb-manager/web/app.css tools/orb-manager/README.md && test ! -e tools/orb-manager/web/vendor/leaflet && node --check tools/orb-manager/web/tabs.js && git diff --exit-code delegate/sa1-3-go-site-link -- tools/orb-manager/web/runtime tools/orb-manager/internal/orbfake tools/orb-manager/cmd apps .github docs main && make -C tools/orb-manager check BUILD_DIR=/nonexistent >/tmp/sa1-4-check.log 2>&1; r=$?; tail -5 /tmp/sa1-4-check.log; test $r = 0 && grep -q 'check: tests, vet, crosscheck and vendor-check all green' /tmp/sa1-4-check.log && sh docs/specs/s3-gotest.sh",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/*.go",
+        "tools/orb-manager/internal/lanonly/",
+        "tools/orb-manager/internal/orbnet/lane.go",
+        "tools/orb-manager/internal/orbnet/client.go",
+        "tools/orb-manager/internal/orbauth/orbauth.go",
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/index.html",
+        "tools/orb-manager/web/app.css",
+        "tools/orb-manager/web/vendor/leaflet/**",
+        "tools/orb-manager/README.md"
+      ]
+    },
+    {
+      "name": "sa1-5-manual-import",
+      "spec": "docs/specs/sa1-5-manual-import.md",
+      "verify": "set -o pipefail && python3 tools/orbsign.py verify-app --keys-dir tests/fixtures/keys/trusted tools/orb-manager/testdata/sa1/pomodoro-signed.orbapp && test \"$(cd tools/orb-manager && go test -count=1 -run 'TestASiteDesign|TestASignedAppFromTheSite|TestAnAppImportThatIsNot|TestTheManualImportsNeverLeaveTheLAN' -v . 2>&1 | grep -c '^--- PASS: Test')\" = 6 && git diff --exit-code delegate/sa1-4-lan-only -- tools/orb-manager/web tools/orb-manager/internal docs apps .github main tests/fixtures tools/orbsign.py && git diff --exit-code sa1 -- .github apps/sdk tools/publish_shelf.py && bash docs/specs/sa1-gate.sh && git diff --exit-code -- dependencies.lock",
+      "scope": [
+        "tools/orb-manager/sa1_import_test.go",
+        "tools/orb-manager/testdata/sa1/",
+        "tools/orb-manager/libentries.go",
+        "tools/orb-manager/library.go",
+        "tools/orb-manager/installflow.go",
+        "tools/orb-manager/theme.go"
+      ]
+    }
+  ]
+}

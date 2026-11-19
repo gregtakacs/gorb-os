@@ -240,8 +240,8 @@ def lint_menu_row_page_and_badge():
     if table:
         for fn in ("rows_dev", "label_dev", "title_dev", "hint_dev", "act_dev"):
             t += 1; n += check(fn in table.group(1), f"the PG_DEV table entry wires {fn}()")
-        t += 1; n += check(".back_to = PG_TOP" in table.group(1) and ".back_cur = 4" in table.group(1),
-                           "back from DEVELOPER lands on the top page's DEVELOPER row (4)")
+        t += 1; n += check(".back_to = PG_TOP" in table.group(1) and ".back_cur = 5" in table.group(1),
+                           "back from DEVELOPER lands on the top page's DEVELOPER row (5, under K2's PAIRED)")
     t += 1; n += check(re.search(r"\(1u << PG_DEV\)", MENU) is None,
                        "PG_DEV is not pos-restorable: the arm it would restore into belongs "
                        "to a boot, not to a session (and the flag only changes across one)")
@@ -639,8 +639,8 @@ def lint_router_press_physical():
     t += 1; n += check(re.search(r"static bool\s+s_poll_phys;", ROUTER),
                        "the latch is one static bool, cleared rather than counted")
 
-    set_pos = POLL_FN.find("s_poll_phys = phys_press")
-    latch_pos = POLL_FN.find("const bool    phys_press = pressed;")
+    set_pos = POLL_FN.find("s_poll_phys = phys_pressed")
+    latch_pos = POLL_FN.find("const bool    phys_pressed = pressed;")
     fold_pos = POLL_FN.find("if (s_inj_press) { s_inj_press = false; pressed = true; }")
     t += 1; n += check(-1 not in (set_pos, latch_pos, fold_pos) and latch_pos < set_pos < fold_pos,
                        "the latch is taken from the encoder's own value BEFORE the injection fold "

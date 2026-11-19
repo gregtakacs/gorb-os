@@ -75,7 +75,7 @@ PAIR_VERB = "gate_pair_verb"
 WRITE_RE = (r"\bnvs_(set|commit|erase)|\borb_[a-z0-9_]*(set|write|commit|save|add|remove|clear|"
             r"erase|park|create)[a-z0-9_]*\(")
 READ_RE = r"\b(?:httpd_req_recv|gate_body)\s*\("
-GUARD_RE = (r"if \([a-z]+ <= 0\)|if \([a-z]+ != ESP_OK\)|if \(gate_body\(|"
+GUARD_RE = (r"if \([a-z_]+ <= 0\)|if \([a-z_]+ != ESP_OK\)|if \(gate_body\(|"
               r"!= \(size_t\)clen\)")
 
 
@@ -637,8 +637,8 @@ MUTATIONS = [
     ("handler-cap-left-behind", "main/net/orb_net.c",
      "    cfg.max_uri_handlers  = 88;", "    cfg.max_uri_handlers  = 76;"),
     ("status-not-gated", "main/net/orb_net.c",
-     r'\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\"}",',
-     r'\"rst\":%d,\"rst_name\":\"%s\"}",'),
+     r'\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\",',
+     r'\"rst\":%d,\"rst_name\":\"%s\",'),
 ]
 
 
@@ -907,7 +907,7 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     ctl = inpc.index("void input_router_control(int32_t delta, bool press, bool hold)")
     endg = inpc.index("#endif", guard)
     check(ctl > endg, "input_router_control lives inside the debug-HTTP guard: a release knob dies")
-    zi = inpc.index("if (orb_net_card_on_glass()) {")
+    zi = inpc.index("if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL)) {")
     zero = inpc[zi:inpc.index("\n    }", zi)]
     for f in ["s_inj_delta = 0", "s_inj_push = 0", "s_inj_push_end = false", "s_inj_press = false",
               "s_inj_long = false", "s_ctl_delta = 0", "s_ctl_press = false", "s_ctl_hold = false"]:
@@ -920,7 +920,7 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     for g in ("menu_view_pair_gate", "menu_view_reset_gate"):
         check(inpc.count("if (%s(phys_delta, phys_pressed, phys_lpress)) return;" % g) == 1,
               "%s is not called on the physical stream, exactly once" % g)
-    check(inpc.index("if (orb_net_card_on_glass())") < inpc.index("const int32_t phys_delta"),
+    check(inpc.index("if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL))") < inpc.index("const int32_t phys_delta"),
           "the card guard does not erase the synthetic streams before the physical snapshot")
     check(inpc.index("if (menu_view_pair_gate(") < inpc.index("if (menu_view_reset_gate("),
           "the erase gate is asked first, so a poll can answer two cards at once")

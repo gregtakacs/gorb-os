@@ -2408,9 +2408,10 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 989 B, full 5614 B, against the
-     * 6144 B this buffer rejects at: the plain frame keeps about 5.1 KB of headroom,
-     * the full frame about 530 B — enough, but the full frame is the one to size a new
+     * frame grows past what is claimed here. Plain 1054 B, full 5679 B, against the
+     * 6144 B this buffer rejects at (the K1/K2b integration counts K2's "auth" and
+     * "boot" in both frames too): the plain frame keeps about 5.1 KB of headroom, the
+     * full frame about 465 B — enough, but the full frame is the one to size a new
      * diagnostic against. Both fit with this buffer and the reject bound untouched. */
     EXT_RAM_BSS_ATTR static char json[6144];
 

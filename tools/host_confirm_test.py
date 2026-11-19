@@ -270,19 +270,21 @@ def lint_net(bad):
 
 def lint_router(bad):
     src = read(os.path.join(ROOT, "main", "input", "input_router.c"))
-    latch = src.find("const int32_t phys_delta = delta;")
+    # The integration with K2b took K2's names for the shared latch (phys_pressed,
+    # phys_lpress): one latch the three cards' gates all read.
+    latch = src.find("const int32_t phys_delta   = delta;")
     fold = src.find("const int32_t inj = s_inj_delta;")
     if latch < 0 or fold < 0:
         bad.append("router: the physical latch or the injection fold vanished")
         return
     if latch > fold:
-        bad.append("router: phys_delta/phys_press/phys_long must be latched BEFORE "
+        bad.append("router: phys_delta/phys_pressed/phys_lpress must be latched BEFORE "
                    "the injection fold, or an injected event can answer the card")
-    for name in ("const bool    phys_press = pressed;", "const bool    phys_long  = lpress;"):
+    for name in ("const bool    phys_pressed = pressed;", "const bool    phys_lpress  = lpress;"):
         i = src.find(name)
         if i < 0 or i > fold:
             bad.append("router: %r missing before the fold" % name)
-    gate = re.search(r"if \(orb_app_confirm_gate\(phys_delta, phys_press, phys_long\)\) return;", src)
+    gate = re.search(r"if \(orb_app_confirm_gate\(phys_delta, phys_pressed, phys_lpress\)\) return;", src)
     share = src.find("orb_app_share_gate(")
     if not gate:
         bad.append("router: the gate call fed by the three latched names is missing")

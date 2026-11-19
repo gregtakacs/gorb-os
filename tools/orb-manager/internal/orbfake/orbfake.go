@@ -89,9 +89,15 @@ type Orb struct {
 	stageN    uint32
 	tryID     string
 	tryWhy    string
-	stagedID  string
-	stagedWhy string
-	calls     []string
+	// tryStem and tryStemWhy are h_apps_list's install witness — the slug of the
+	// install the ladder refused and the sentence it refused with — which is a
+	// different fact from the theme try pair above and travels in different keys, so
+	// the two are held apart rather than one field answering for two doors.
+	tryStem    string
+	tryStemWhy string
+	stagedID   string
+	stagedWhy  string
+	calls      []string
 
 	// Card is the SD card id h_sd reports when mounted.
 	Card string

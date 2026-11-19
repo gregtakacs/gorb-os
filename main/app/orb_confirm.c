@@ -1,0 +1,105 @@
+/* orb_confirm.c — FreeRTOS glue around the confirm core (K1 step 2).
+ *
+ * The asker blocks here, not the glass: h_ota runs on an httpd worker, and the
+ * upload's remaining bytes wait in TCP while the owner decides. The card is
+ * painted and answered on the LVGL task (menu_view_confirm_gate), which is the
+ * one task this file refuses to block — an ask from the task that paints the
+ * card would wait on itself, so it answers ORB_CONFIRM_BUSY without waiting.
+ *
+ * One mutex guards the core and the asker's handle; the wake is a task
+ * notification, so exactly the blocked task moves.
+ */
+#include "orb_confirm.h"
+
+#include <pthread.h>
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+
+static orb_confirm_core_t s_core;
+static TaskHandle_t s_asker;                 /* the task blocked in ask()      */
+static pthread_mutex_t s_mux = PTHREAD_MUTEX_INITIALIZER;
+/* The LVGL task's name, set by both of its xTaskCreatePinnedToCore calls in
+ * main.c. Named, not handle-shared: the task is born long before any ask, and
+ * one strcmp is the whole coupling. */
+#define ORB_CONFIRM_UI_TASK "lvgl"
+
+static int64_t now_us(void) { return esp_timer_get_time(); }
+
+orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
+{
+    /* Never the LVGL task: the card that answers this ask is painted there, so
+     * blocking it would freeze the glass and the answer both. */
+    const char *me = pcTaskGetName(NULL);
+    if (me && strcmp(me, ORB_CONFIRM_UI_TASK) == 0) return ORB_CONFIRM_BUSY;
+
+    pthread_mutex_lock(&s_mux);
+    const int e = orb_confirm_core_ask(&s_core, title, body, now_us(),
+                                       (int64_t)timeout_ms * 1000);
+    if (e == -1) { pthread_mutex_unlock(&s_mux); return ORB_CONFIRM_BUSY; }
+    if (e < 0) {
+        /* A malformed ask is a programming error, not an owner's no. Log-free
+         * by design: the caller built the words, so the caller can ESP_LOGE it
+         * with its own context; the answer the caller gets is the safe one. */
+        pthread_mutex_unlock(&s_mux);
+        return ORB_CONFIRM_NO;
+    }
+    s_asker = xTaskGetCurrentTaskHandle();
+    /* Drain any stale notification a previous aborted ask could have left. */
+    (void)xTaskNotifyWait(0, 0xFFFFFFFFu, NULL, 0);
+    pthread_mutex_unlock(&s_mux);
+
+    int state;
+    for (;;) {
+        /* Wait to the deadline, not to the timeout: an early wake is either
+         * the answer or a spurious tick, and the remaining time is recomputed
+         * under the same deadline the core holds. */
+        pthread_mutex_lock(&s_mux);
+        state = orb_confirm_core_poll(&s_core, now_us());
+        const int64_t left = orb_confirm_core_left_us(&s_core, now_us());
+        pthread_mutex_unlock(&s_mux);
+        if (state != ORB_CONFIRM_CORE_PENDING) break;
+        const TickType_t ticks = pdMS_TO_TICKS((uint32_t)(left / 1000) + 1);
+        (void)xTaskNotifyWait(0, 0xFFFFFFFFu, NULL, ticks);
+    }
+
+    pthread_mutex_lock(&s_mux);
+    const int got = orb_confirm_core_consume(&s_core);
+    s_asker = NULL;
+    pthread_mutex_unlock(&s_mux);
+
+    switch (got) {
+        case ORB_CONFIRM_CORE_YES: return ORB_CONFIRM_YES;
+        case ORB_CONFIRM_CORE_NO:  return ORB_CONFIRM_NO;
+        default:                   return ORB_CONFIRM_TIMEOUT;
+    }
+}
+
+bool orb_confirm_pending(const char **title, const char **body, uint32_t *left_ms)
+{
+    bool pending = false;
+    pthread_mutex_lock(&s_mux);
+    if (orb_confirm_core_poll(&s_core, now_us()) == ORB_CONFIRM_CORE_PENDING) {
+        if (title) *title = s_core.title;
+        if (body)  *body  = s_core.body;
+        if (left_ms)
+            *left_ms = (uint32_t)((orb_confirm_core_left_us(&s_core, now_us()) + 999999) / 1000000);
+        pending = true;
+    }
+    pthread_mutex_unlock(&s_mux);
+    return pending;
+}
+
+void orb_confirm_answer(bool yes)
+{
+    pthread_mutex_lock(&s_mux);
+    const int before = orb_confirm_core_poll(&s_core, now_us());
+    orb_confirm_core_answer(&s_core, yes, now_us());
+    if (before == ORB_CONFIRM_CORE_PENDING &&
+        (s_core.state == ORB_CONFIRM_CORE_YES || s_core.state == ORB_CONFIRM_CORE_NO) &&
+        s_asker)
+        xTaskNotifyGive(s_asker);
+    pthread_mutex_unlock(&s_mux);
+}

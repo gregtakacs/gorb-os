@@ -152,3 +152,48 @@ change, never a new key.
   a format-1 writer may add them; that is what lets a future version add a field
   without a bump.
 
+## Signatures
+
+From the k1-5 release signing on (`docs/specs/k1-5-release-signing.md`), a release
+bundle is signed: the `gorb-os.bin` member carries an SBv2 signature sector
+([docs/signing.md](signing.md) §2) over the image the plan describes, made by a key
+pinned in this repository's `keys/release/`, and `sign-bundle` rewrites the
+`flash.json` plan first — each partition's `size` and `sha256` set to the app image
+actually embedded in the signed bundle — so the plan the hub would flash and the image
+the hash chain boots are the same bytes under one signature. Signing adds and removes
+no member: a bundle that carries no plan (the built-in one) is signed by replacing the
+app image alone, and a manifest that states the app's size and digest beside its role
+entry is rewritten to match. The release's
+`sha256sums.txt` is signed alongside, detached, as `sha256sums.txt.sig`
+(docs/signing.md §4). An unsigned bundle arriving from the network is refused for
+flashing; `unzip` shows none of this, only the checker reads it.
+
+Verify a file before flashing it:
+
+```sh
+python3 tools/orbsign.py verify-bundle orb-firmware-7.4.2.zip --keys-dir keys
+```
+
+`ok <key-id> <digest>` on stdout and exit 0 is a release bundle: the signature verifies
+over the app member under a pinned key, and every size and digest the bundle itself
+records for that member — `flash.json`'s when it carries a plan, and any stated beside
+a role entry in `flasher_args.json` — match the bytes in the zip beside them. Exit 1
+with `tampered` (a flipped byte, a stale claim, a swapped app), `untrusted` (a key not
+in `keys/`), or a refusal naming a bad `flash.json` claim; exit 3 `unsigned`.
+The same tool checks an app with `verify-app`
+and a release's `sha256sums.txt` with `verify-sums`.
+
+What is actually signed is the app image inside the zip, not the zip container: the
+`gorb-os.bin` member carries an SBv2 signature sector past its padding
+([docs/signing.md](signing.md) §2), which is why `unzip` shows nothing interesting and
+why `orbpack`'s hash chain (the partition digests in `flash.json`) covers the signed
+bytes exactly. A release's `sha256sums.txt` signature is §4's detached form over the
+sums file's own text.
+
+A reader on the hub that pushes over Wi-Fi should expect the orb to refuse an unsigned
+image outright (`unsigned` is a refusal at the gate): the field-updated bytes must
+answer to a pinned key before they boot. The cable is unaffected — `idf.py flash` and
+`tools/serflash.sh` write whatever they are given, and the boot chain checks signatures
+only once the image is in the slot with the pinning policy in it.
+
+

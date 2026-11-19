@@ -199,6 +199,81 @@ gh secret set --env release AZURE_TENANT_ID --body …   # and the other five th
 Then run the workflow once by hand (Run workflow) and check that each job's signing
 step ran, before you push a tag.
 
+## Signing (K1)
+
+A tag release signs what it ships (`docs/specs/k1-5-release-signing.md`): the firmware
+bundle (its app image carries the SBv2 signature sector, and the sizes and digest the
+bundle itself records for that image — in `flash.json` when it carries a plan, in
+`flasher_args.json` wherever it states them — are rewritten to describe the signed
+bytes; `sign-bundle` never adds or removes a member, so the planless built-in bundle
+stays planless), every built-in shelf app, and `sha256sums.txt` — the last
+as a detached `sha256sums.txt.sig`, RSA-3072 with PSS-SHA256 throughout.
+`python3 tools/orbsign.py verify-bundle <zip> --keys-dir keys` (and `verify-app`,
+`verify-sums`) checks one, and the release and pre-release workflows refuse to ship or
+accept a release without them.
+
+**Generating a keypair.** Two commands, anywhere the private key may live — never in this
+repository, and the public half named for the year it was made:
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out release.pem
+chmod 600 release.pem
+openssl pkey -in release.pem -pubout -out keys/release/release-$(date +%Y).pem
+python3 tools/orbsign.py key-id keys/release/release-$(date +%Y).pem  # the id the tool works by
+```
+
+The id is the sha256 hex of the DER public key — 64 lowercase hex characters, and the
+*only* thing that identifies the key. File names and `key_id` labels are decoration.
+
+**Storing the secret.** Base64 the PEM and set it as the `release`-environment secret
+`ORB_RELEASE_SIGNING_KEY`, next to the Apple and Azure values (`gh secret set --env
+release ORB_RELEASE_SIGNING_KEY` after `base64 -w0 release.pem | tr -d '\n' |
+gh secret set --env release ORB_RELEASE_SIGNING_KEY`). Only the `sign` and `publish`
+jobs read it, only on a pushed tag, behind the same environment protection as the other
+signing secrets. On a by-hand run there is no secret and the release is unsigned on
+purpose — the workflow says so in a notice.
+
+**Committing the public half.** The private PEM goes to the secret and to offline storage;
+only the public PEM is committed, as `keys/release/release-<yyyy>.pem`. Regenerate the
+compiled-in list with `make trusted-keys` (it writes `main/sign/orb_trusted_keys.c` from
+the three role directories); `python3 tools/make_trusted_keys.py --check` is the gate that
+says the C file matches `keys/`, and `--release-check` refuses a release role with no key.
+The `sign` job runs both before it signs anything.
+
+**Rotation.** A release-key rotation is a sequence of commits, not a config change: add
+the next public key to `keys/release/` (two keys there is the maximum a role holds) in one
+release, switch the `ORB_RELEASE_SIGNING_KEY` secret to the new private half in a later
+one, and delete the old public key only after no shipped artifact anybody still checks
+was signed by it. Until then verifiers accept both, so past releases keep verifying.
+
+**App key.** The `app` role key belongs to the site (orb-os-net): its public half is
+committed under `keys/app/` and every hub checks network-delivered shelf apps against it
+(docs/signing.md §3). The site holds the private half and signs what it publishes; this
+repository's built-in shelf apps are different — the release `sign` job signs every
+`tools/orb-manager/apps/*.orbapp` with the **release** key, the same key the bundle
+carries, and the desktop installer ships those signed files verbatim.
+
+**Fleet key.** Fleet-signed images are the third key, and this one never goes near
+GitHub: it signs in the field, on the bench or at the gate, against a site's trust file
+(`tools/serve.py`-signed policy), so its private half belongs offline, on the machine or
+token that runs `python3 tools/orbsign.py sign --image ... --key ...` there. Keep it off
+any CI runner.
+
+**Test keys.** The repository ships throwaway keys for tests under
+`tests/fixtures/keys/` (every name `TEST-ONLY-*`); host tests and CI sign with them
+against fixture key dirs only. Never commit one of them — or a bench key of your own —
+under `keys/`: `--check` already refuses a private key there, refuses a release-role key
+that is not RSA-3072 with e=65537, and refuses the same key twice. A test key that
+enters `keys/` has stopped being a test key.
+
+**What a tag release now runs.** `--check` and `--release-check` on the pinned lists;
+`sign-bundle`/`sign-app` and a verify of each in the `sign` job; `verify-bundle` again in
+`build` after the overlay; `sign-bundle` + `orb-firmware.sh --check` + `verify-bundle` in
+`firmware`; `sign-sums`/`verify-sums` and `--require-sig` on both asset checks in
+`publish`; and `verify-sums-when-present` in `release-check.yml` on every published
+release. Every refusal is an `::error::` naming the file and the key.
+
+
 ## Publishing the shelf apps to the site
 
 A release also publishes the shelf. The `apps` job of the release workflow runs once the

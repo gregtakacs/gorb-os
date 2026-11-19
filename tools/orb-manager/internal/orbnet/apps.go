@@ -87,6 +87,24 @@ type AppInstalledRow struct {
 	// means both "not on the card" and "card row, no stamp" — CarriesIdentity already
 	// refuses to read a blank as an opinion, and the pair stays honest because of it.
 	Version string `json:"version,omitempty"`
+	// Sig is k1-3's seal word for this row, exactly as the dial prints it: "signed",
+	// "dev", "legacy", "held", or "builtin" for the shell's own row. It is the answer
+	// the install-time check recorded, which is not the same question as "does it
+	// launch" — a dev-signed row runs because dev mode let it, and an owner who
+	// turns that mode off should be able to see which rows would then be held. "" is
+	// a firmware that sends no key: a pre-K1 orb, where inventing "signed" would
+	// credit a board with a check it never ran.
+	Sig string `json:"sig,omitempty"`
+	// SigRole names the verifying key's role for a signed row — "release" or "app" —
+	// and is present for signed rows alone, because it is a fact about a seal. The
+	// distinction is the owner's: an app-role row can be replaced by any key in that
+	// role, a release-role row only by the release key, which is the pair k1-2's
+	// firmware sentence rests on.
+	SigRole string `json:"sig_role,omitempty"`
+	// Held is the load rule's sentence for a row the seal would not let run: the
+	// device sends the string when it holds a row, and omits the key otherwise. A
+	// bool would lose the half that tells an owner what to do about it.
+	Held string `json:"held,omitempty"`
 	// Built is §63's load state: the dial's own word for whether this row's module is
 	// loaded this boot (`init_done`), which is what makes a live landing observable from
 	// the LAN. A *bool for RestartOwed's stated reason — firmware before step C sends no

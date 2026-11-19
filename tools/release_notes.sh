@@ -94,6 +94,12 @@ echo
 echo "orb-runtimes-$VERSION.zip is the editor runtimes this Orb Manager serves (theme, studio, baker and the rest), the migration runner and the editor API contract, for a site that hosts the editors; orb-studio.net picks it up from the release by itself."
 echo
 echo "orb-firmware-$OS_VERSION.zip is this release's firmware as one file: the images and the flash plan generated from them, for flashing a board over USB. Its checksum is the one in this release's sha256sums.txt."
+echo
+echo "Firmware releases are signed. The bundle's app image and the built-in shelf apps' .orbapp files carry SBv2 signatures over their bytes, and this release's sha256sums.txt carries a detached .sig; all of it is made by the release key, whose id is one of the public keys pinned in this repository's keys/release/. To check a download:"
+echo
+echo '    python3 tools/orbsign.py verify-bundle orb-firmware-'"$OS_VERSION"'.zip --keys-dir keys'
+echo
+echo "verify-app and verify-sums check the shelf apps and the checksum list the same way. An untrusted key, a flipped byte or a swapped flash plan says so, and says tampered or untrusted."
 [ "${WIN_SIGNED:-}" = true ] || { echo; echo "The Windows build is not code-signed: SmartScreen will warn. Choose More info, then Run anyway."; }
 [ "${MAC_SIGNED:-}" = true ] || { echo; echo "The macOS build is not notarized, so macOS says it could not verify Orb Manager. Choose Done, open System Settings > Privacy & Security, press Open Anyway beside Orb Manager, then open it again. (macOS 14 and earlier: right-click Orb Manager, choose Open, then Open.)"; }
 if [ -n "$prev" ]; then

@@ -1,0 +1,92 @@
+/* orb_confirm.h — the physical-knob confirm ask (K1 step 2, docs/specs/k1-2-ota.md).
+ *
+ * One question, one answer, one knob: a caller (the OTA handler today) asks the
+ * owner to allow something the version order cannot decide alone, the menu paints
+ * a card over whatever was on the glass, and the ENCODER ITSELF answers — a press
+ * allows, a turn or a long press cancels. Injected events never reach the card
+ * (input_router latches the physical values before the injection fold), so the
+ * answer is always a hand, not an HTTP call.
+ *
+ * The state lives in orb_confirm_core.c: pure C99, no ESP-IDF include, host-tested
+ * by tools/host_confirm_test.py with the monotonic microsecond clock passed in.
+ * orb_confirm.c wraps it in the FreeRTOS glue: the asking task blocks on a task
+ * notification, and the LVGL task polls and answers through the card.
+ */
+#ifndef ORB_CONFIRM_H
+#define ORB_CONFIRM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ORB_CONFIRM_WAIT_MS 60000        /* the handler's standard patience */
+#define ORB_CONFIRM_TITLE_MAX 15         /* chars, NUL excluded */
+#define ORB_CONFIRM_BODY_MAX  160
+
+typedef enum {
+    ORB_CONFIRM_YES = 1,     /* the knob was pressed */
+    ORB_CONFIRM_NO,          /* turned or long-pressed: the ask was refused */
+    ORB_CONFIRM_TIMEOUT,     /* nobody answered in time */
+    ORB_CONFIRM_BUSY         /* refused at once: one ask at a time */
+} orb_confirm_t;
+
+/* ------------------------------------------------------------------------- */
+/* The pure core (orb_confirm_core.c). Every time is monotonic microseconds  */
+/* from the CALLER — the core reads no clock, which is what makes it testable. */
+/* ------------------------------------------------------------------------- */
+
+typedef enum {
+    ORB_CONFIRM_CORE_IDLE = 0,   /* no ask in flight                          */
+    ORB_CONFIRM_CORE_PENDING,    /* asked, waiting, deadline armed            */
+    ORB_CONFIRM_CORE_YES,        /* answered yes, waiting for the asker       */
+    ORB_CONFIRM_CORE_NO,         /* answered no,  "      "                    */
+    ORB_CONFIRM_CORE_TIMEOUT     /* deadline passed,  "      "                */
+} orb_confirm_core_state_t;
+
+typedef struct {
+    int   state;                        /* orb_confirm_core_state_t          */
+    char  title[ORB_CONFIRM_TITLE_MAX + 1];
+    char  body[ORB_CONFIRM_BODY_MAX + 1];
+    int64_t deadline_us;                /* valid in PENDING only             */
+} orb_confirm_core_t;
+
+void orb_confirm_core_init(orb_confirm_core_t *s);
+/* 0 = asked (idle -> pending); -1 = busy (an ask is already pending; the
+ * caller keeps its answer) — and -2 for a malformed ask (too long, empty or
+ * non-printable-ASCII), which never arms. title/body are copied. */
+int  orb_confirm_core_ask(orb_confirm_core_t *s, const char *title, const char *body,
+                          int64_t now_us, int64_t timeout_us);
+/* Advances time: a pending ask past its deadline becomes TIMEOUT. Returns the
+ * state after the reap. TIMEOUT/YES/NO stick until core_consume(). */
+int  orb_confirm_core_poll(orb_confirm_core_t *s, int64_t now_us);
+/* The card's answer. An answer after the deadline, and any answer with nothing
+ * pending, is ignored. */
+void orb_confirm_core_answer(orb_confirm_core_t *s, bool yes, int64_t now_us);
+/* The asker takes its result and returns to idle; the result is ignored if the
+ * state is not an ended one. Returns the state it consumed. */
+int  orb_confirm_core_consume(orb_confirm_core_t *s);
+/* Time left in PENDING, microseconds, floored at 0; 0 in every other state. */
+int64_t orb_confirm_core_left_us(const orb_confirm_core_t *s, int64_t now_us);
+
+/* ------------------------------------------------------------------------- */
+/* The FreeRTOS glue (orb_confirm.c)                                          */
+/* ------------------------------------------------------------------------- */
+
+/* Blocks the CALLING task (never the LVGL task: returns ORB_CONFIRM_BUSY if called
+ * from it) until the physical knob answers or timeout_ms passes. One ask at a
+ * time: a second caller gets ORB_CONFIRM_BUSY at once. title <= 15 chars, body
+ * <= 160 chars, ASCII; copied. */
+orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms);
+
+/* LVGL task side, for the menu's card: */
+bool orb_confirm_pending(const char **title, const char **body, uint32_t *left_ms);
+void orb_confirm_answer(bool yes);   /* from the card; no-op when nothing is pending */
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* ORB_CONFIRM_H */

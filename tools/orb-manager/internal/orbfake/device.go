@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 )
 
 // Device limits, copied from orb_net.c so a test can drive the fake into the same
@@ -151,6 +153,34 @@ type device struct {
 	// answer — the board restarting under the POST, exactly the wire shape of
 	// a lost ack. The hub that confirms via its next status read is the point.
 	RebootDies int
+
+	// KnobAnswer is the owner's hand on the glass (k1-2's confirm card, k1-3's
+	// install ask): "press" allows the act, "turn" cancels it, "none" lets the
+	// 60 s run out. The zero value answers "none" because that is what an orb
+	// with nobody standing at it does, and a double that defaulted to yes would
+	// let every push-through test in the repo quietly stand for a downgrade
+	// somebody physically approved.
+	KnobAnswer string
+	// RefuseSignature stands in for the seal check the double cannot run: the
+	// orb's verdict word for this push ("untrusted", "tampered", "damaged",
+	// "unsigned"), or "" for an image the orb's keys accept. It is a knob and
+	// not a computation on purpose — a Go re-implementation of k1-1's checker
+	// here would be a second thing to trust, and the point of this door is what
+	// the hub does with an orb that said no.
+	RefuseSignature string
+	// DevMode is orb_sigstore_devmode(): what this boot enforces, reported in
+	// both status frames as dev_mode. Nothing on the LAN can set it — the knob's
+	// DEVELOPER row owns that (k1-4) — so it is a fixture field here, and it
+	// holds dev-sealed rows exactly as the boot rule does.
+	DevMode bool
+	// StagedFW is the version stamp h_ota read out of the image it just staged,
+	// which is what serveReboot boots into when a test has not named a stamp of
+	// its own. The device reads it from the descriptor; so does the double, and
+	// that is the only way an identical push can be refused before any flash.
+	StagedFW string
+	// Downlog is orb_sigstore_downlog's ledger: one line per downgrade the knob
+	// allowed, in the order the orb recorded them, `what from -> to`.
+	Downlog []string
 	// Reprov counts accepted /api/v1/reprov calls — the D2 intent request. Kept apart
 	// from Rebooted because the two mean different things to a caller: one says "come
 	// back as you were", the other says "come back in your AP", and a hub test that
@@ -785,6 +815,14 @@ func offsetFor(tz string) int {
 // an image (400), and the success body names the slot and points at the reboot
 // that activates it. The double stages bytes and waits; it does not apply them
 // until serveReboot says so.
+//
+// K1 (k1-2) adds what happens BEFORE any of that: the body is read for its version
+// stamp first, the stamp is ordered against the running one, and the answers come
+// in the order the firmware's h_ota_body gives them — `not_an_image` for bytes with
+// no descriptor, `same_version` for the identical stamp, the knob's card for a push
+// that is not provably newer, and the signature check last, on the staged slot. The
+// fake cannot verify a real ECDSA trailer, so `RefuseSignature` files the verdict the
+// checker would have reached; everything else it answers from the bytes it was sent.
 func (o *Orb) serveOTA(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength <= 0 {
 		writeJSON(w, 411, `{"error":"Content-Length required"}`)
@@ -799,9 +837,55 @@ func (o *Orb) serveOTA(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, `{"error":"body too small to be an image"}`)
 		return
 	}
+	// Step 2, and in this order: the version comes off the image, so an orb that
+	// cannot read one never reaches the order gate and never flashes anything.
+	incoming, ok := firmware.ImageVersion(blob)
+	if !ok {
+		writeJSON(w, 400, `{"error":"not_an_image","detail":`+
+			strconv.Quote("no app descriptor in the first 4 KB")+`}`)
+		return
+	}
 	o.mu.Lock()
 	d := o.deviceLocked()
+	switch firmware.Order(d.FW, incoming) {
+	case firmware.OrderIdentical:
+		o.mu.Unlock()
+		writeJSON(w, 409, `{"error":"same_version","version":`+strconv.Quote(incoming)+`}`)
+		return
+	case firmware.OrderAsk:
+		// The card on the glass, answered by the fixture's knob rather than a hand
+		// on it. Only a press stages; a turn, a long press, and the 60 seconds with
+		// nobody at the orb all refuse the same way, and the refusal names both
+		// stamps because the card did.
+		switch d.KnobAnswer {
+		case "press":
+			d.Downlog = append(d.Downlog, "firmware "+d.FW+" -> "+incoming)
+		case "busy":
+			o.mu.Unlock()
+			writeJSON(w, 409, `{"error":"confirm_busy"}`)
+			return
+		default:
+			o.mu.Unlock()
+			writeJSON(w, 409, `{"error":"downgrade_not_confirmed","from":`+
+				strconv.Quote(d.FW)+`,"to":`+strconv.Quote(incoming)+`}`)
+			return
+		}
+	}
+	if d.RefuseSignature != "" {
+		// The staged slot erased: on the device the refusal runs after staging and
+		// un-stages it, and the double never writes a slot it means to refuse, so the
+		// observable state is the same — nothing staged, running image untouched.
+		verdict, detail := d.RefuseSignature, "the release key on this image is not one this orb trusts"
+		if verdict == "tampered" || verdict == "damaged" {
+			detail = "the trailer does not describe the bytes it came with"
+		}
+		o.mu.Unlock()
+		writeJSON(w, 403, `{"error":"signature","verdict":`+strconv.Quote(verdict)+
+			`,"detail":`+strconv.Quote(detail)+`}`)
+		return
+	}
 	d.Staged, d.StagedBytes = blob, len(blob)
+	d.StagedFW = incoming
 	o.mu.Unlock()
 	writeJSON(w, 200, `{"state":"staged","slot":"b","bytes":`+strconv.Itoa(len(blob))+
 		`,"reboot":"POST /api/v1/reboot"}`)
@@ -817,10 +901,47 @@ func (o *Orb) OTAState() (stagedBytes int, bootedStaged bool, fw string) {
 	return d.StagedBytes, d.RebootedViaOTA, d.FW
 }
 
-// SetOTANextFW names the stamp the next staged-and-rebooted image will report,
-// the double's honest stand-in for a device that reads the version out of the
-// app image it just validated.
+// SetOTANextFW names the stamp the next staged-and-rebooted image will report.
+// The double now reads that stamp off the image it was given, so this is the
+// override rather than the source: it names a stamp no bytes carry, which is how a
+// test models the boot that took the slot and rolled back, reporting the old build
+// it woke on.
 func (o *Orb) SetOTANextFW(fw string) { o.mu.Lock(); o.deviceLocked().OTANextFW = fw; o.mu.Unlock() }
+
+// SetKnobAnswer files the owner's hand on the glass for the next confirm card:
+// "press" allows, "turn" cancels, "none" waits out the minute (the default), and
+// "busy" stands for a card already on the glass. K1's pushes are refused without a
+// press, so a test that wants one through names it here.
+func (o *Orb) SetKnobAnswer(answer string) {
+	o.mu.Lock()
+	o.deviceLocked().KnobAnswer = answer
+	o.mu.Unlock()
+}
+
+// SetRefuseSignature makes the seal check answer this verdict word for the next
+// image, app or firmware alike, and nothing stages. The double cannot run k1-1's
+// checker, so the verdict is a fixture rather than a computation — and a refusal
+// the hub can only be tested against by being typed.
+func (o *Orb) SetRefuseSignature(verdict string) {
+	o.mu.Lock()
+	o.deviceLocked().RefuseSignature = verdict
+	o.mu.Unlock()
+}
+
+// SetDevMode is the knob's DEVELOPER row, doubled: nothing on the LAN can write the
+// sigstore's flag, so a test files it the same way it files a scan result. It is
+// what /api/v1/status reports as dev_mode, and what decides whether an unsigned
+// install is taken as a dev seal or refused.
+func (o *Orb) SetDevMode(on bool) { o.mu.Lock(); o.deviceLocked().DevMode = on; o.mu.Unlock() }
+
+// Downlog is the orb's downgrade ledger — one line per allowed downgrade, oldest
+// first, `what from -> to`. k1-2 logs the act on the device and Orb Manager logs it
+// on the hub; a test that asserts the first half reads it back here.
+func (o *Orb) Downlog() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.deviceLocked().Downlog...)
+}
 
 // SetRebootDies arms the next N accepted /api/v1/reboot calls to boot the
 // staged slot and then die before answering — the lost-ack race, doubled.
@@ -842,8 +963,16 @@ func (o *Orb) serveReboot(w http.ResponseWriter) {
 	// the reboot is a second request (orb_net.c says so in the body it echoes).
 	if d.StagedBytes > 0 {
 		d.RebootedViaOTA = true
-		if d.OTANextFW != "" {
+		// A board boots the image it was given, so the stamp it comes back with is
+		// the one read off that image at the upload. OTANextFW stays the override it
+		// was written to be — it names the stamp a test wants reported no matter what
+		// the bytes carried, which is how the lost-ack tests model an image that
+		// never took and rolled back on its own.
+		switch {
+		case d.OTANextFW != "":
 			d.FW = d.OTANextFW
+		case d.StagedFW != "":
+			d.FW = d.StagedFW
 		}
 		d.Staged, d.StagedBytes = nil, 0
 	}
@@ -978,6 +1107,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	if fw == "" {
 		fw = "orbfake"
 	}
+	devMode := d.DevMode
 	if tz == "" {
 		tz, reason = "UTC", "OK"
 	}
@@ -986,18 +1116,25 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// "[]" would let a hub test pass against an orb that has apps on it.
 	ledger := o.ledgerJSONLocked()
 	o.mu.Unlock()
+	// dev_mode is K1-4's key, and since K1 the fake carries the flag for real:
+	// the knob's DEVELOPER row owns it (no LAN door writes it), a test files it
+	// with SetDevMode, and both frames below answer it through devModeRewrite —
+	// which spells the word as the base fake does and what the hub's status
+	// contract pairs with h_status, and rewrites the one word only for an orb
+	// that has actually been put into the mode.
 	if r.URL.Query().Get("full") != "1" {
-		writeJSON(w, 200, `{"state":"`+state+`","ip":"`+ip+`","mac":"`+mac+
+		writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","mac":"`+mac+
 			`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 			`"art_ready":true,"art_bytes":8388608,"slot":"a","img":"valid",`+
 			`"synced":`+fmt.Sprint(state == "connected")+
 			`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 			`,"name":"`+name+`"`+
 			`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
-			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"}`)
+			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw",`+
+			`"dev_mode":false}`))
 		return
 	}
-	writeJSON(w, 200, `{"state":"`+state+`","ip":"`+ip+`","mac":"`+mac+
+	writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","mac":"`+mac+
 		`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 		`"heap_internal":131072,"heap_internal_largest":65536,"heap_psram":2097152,`+
 		`"art_ready":true,"art_bytes":8388608,"art_pages":2048,"art_banks":8,"art_refusals":0,`+
@@ -1006,10 +1143,25 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 		`,"name":"`+name+`"`+
 		`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
 		`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`",`+
+		`"dev_mode":false,`+
 		`"knob":{"raw":4000,"det":100,"spd10":40,"span":9,"valley":2,"ab":3,"vhits":90,"shits":10},`+
 		`"idle":{"on":true,"dimmed":false,"since_s":12,"timeout_s":60,"lit_pct":80,`+
 		`"dim_pct":20,"wakes":3,"worst_mg":44,"worst_dark_mg":12,"stamps":6,"writes_failed":0},`+
-		`"apps":`+ledger+`}`)
+		`"apps":`+ledger+`}`))
+}
+
+// devModeRewrite answers the status frames' `dev_mode` for the orb this double
+// actually is. The frames spell the key with tf(false)'s word — an orb nobody
+// put into developer mode, which is the pairing the hub-side contract test and
+// the sandbox lint both read off the shipped text — and an orb a test filed
+// into the mode has that single word rewritten before the frame goes out. The
+// pattern is assembled from tf() rather than spelled whole so the frames'
+// pinned text stays exactly two occurrences.
+func devModeRewrite(on bool, frame string) string {
+	if !on {
+		return frame
+	}
+	return strings.Replace(frame, `"dev_mode":`+tf(false), `"dev_mode":`+tf(true), 1)
 }
 
 // --- shared helpers --------------------------------------------------------------

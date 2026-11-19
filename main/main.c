@@ -29,7 +29,9 @@
 #include "orb_units.h"
 #include "orb_tls_mem.h"
 #include "orb_svc.h"
+#include "orb_sigstore.h"   /* K1-2: the downgrade log printed once at boot */
 #include "orb_carousel.h"
+#include "orb_dev_badge.h"  /* K1-4: the DEV pill, created once at boot under the flag */
 #include "knob.h"
 #include "orb_strip.h"
 #include "input_router.h"
@@ -326,6 +328,11 @@ void app_main(void)
      * (plan §8, the P3 pass line). Inert until an app calls through it; the
      * compiled-in pair reaches the OS directly until P6, as §14 records. */
     ESP_ERROR_CHECK(orb_svc_init());
+    /* K1-2: the downgrades this orb has already swallowed, printed once on the
+     * boot log where a cable owner can read them. After the service (the fact
+     * the log records outlives any app) and against `storage`, which is up by
+     * now; a machine with no log says nothing. */
+    orb_sigstore_print_downlog();
     /* §43.3: a secret lives only as long as an installed app declares it; the card
      * table is complete here, and NVS is up. */
     orb_app_cred_sweep();
@@ -357,6 +364,14 @@ void app_main(void)
     if (carousel_err != ESP_OK)
         ESP_LOGE("carousel", "chip refused (%s) — the knob walks without a peek",
                  esp_err_to_name(carousel_err));
+
+    /* K1-4: the DEV badge, after the carousel so the top layer is already the
+     * chrome's ground like everything else on it. Created at boot and only at boot,
+     * only while the sigstore's flag was on going into this boot — the mode cannot
+     * change mid-run without the restart the DEVELOPER row queues (k1-4 spec). Not
+     * an ESP_ERROR_CHECK: a dial that cannot paint a badge must still boot. */
+    if (orb_sigstore_devmode())
+        (void)orb_dev_badge_init();
 
     /* Rotary knob: GPIO edge ISRs feed the detent + press streams. */
     ESP_ERROR_CHECK(knob_init());

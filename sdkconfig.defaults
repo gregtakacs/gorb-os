@@ -161,6 +161,26 @@ CONFIG_LWIP_SNTP_MAX_SERVERS=3
 # still works after a bad OTA. Costs a little otadata wear; worth it here.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
+# Signed app images, NO secure boot (K1 decision 1, docs/signing.md §2). This turns
+# on nothing that burns anything: no eFuse is read for keys or written, no bootloader
+# check is armed, flash encryption stays off, and the cable still flashes anything —
+# an unsigned bench build boots and takes a signed release over Wi-Fi like any other.
+# What it does buy is the 4096-byte SBv2 signature sector IDF's espsecure v2 format
+# reserves after every image (the build pads with --secure-pad-v2 and never signs:
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is off, signing is a release step done by
+# tools/orbsign.py), so a release image is one espsecure-compatible file and the
+# firmware's own orb_sig_fw_check reads that sector against the compiled-in list.
+# The check is ours, not IDF's: CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT stays
+# OFF on purpose, because IDF's on-update check trusts the keys that signed the
+# RUNNING image, which makes every key rotation a dual-signing event. Trusting a
+# list of two public keys per role instead needs only the next PUBLIC key in a
+# release (docs/specs/k1-design.md decision 1), and the same orb_sig.c compiles for
+# the host, so the code that ships is the code tools/host_sig_test.py runs.
+CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+# CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT is not set
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set
+
 
 # WiFi driver buffer counts: 4/12/12/12 (IDF defaults 10/32/32/32).
 #

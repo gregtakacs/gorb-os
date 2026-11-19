@@ -431,6 +431,83 @@ def case_release_not_the_shape(suite):
     suite.error("an asset report that is not UTF-8", done.stdout, "not UTF-8")
 
 
+def case_dist_sig_allowed(suite):
+    """K1 step 5: sha256sums.txt.sig is the one file a release carries that the list
+    does not name — it signs the list, and a list cannot name its own signature."""
+    d = make_dist(suite, "sig-ok", THREE, extra=(SUMS + ".sig",))
+    done = call(["--dist", d])
+    suite.exits("a dist with its .sig", done.returncode, 0)
+    assert "::error::" not in done.stdout, done.stdout
+    suite.line("a dist with its .sig", done.stdout, OK + "3 files")  # the sig is not a listed file
+
+
+def case_dist_require_sig_missing(suite):
+    d = make_dist(suite, "sig-missing", THREE)
+    done = call(["--dist", d, "--require-sig"])
+    suite.exits("a dist without its .sig under --require-sig", done.returncode, 1)
+    suite.error("a dist without its .sig under --require-sig", done.stdout, SUMS + ".sig")
+
+
+def case_dist_require_sig_present(suite):
+    d = make_dist(suite, "sig-required", THREE, extra=(SUMS + ".sig",))
+    done = call(["--dist", d, "--require-sig"])
+    suite.exits("a dist with its .sig under --require-sig", done.returncode, 0)
+
+
+def case_dist_sig_stray_still_refused(suite):
+    """The .sig allowance is one name, not a new class of tolerated files."""
+    d = make_dist(suite, "sig-and-stray", THREE, extra=(SUMS + ".sig", "stray.txt"))
+    done = call(["--dist", d])
+    suite.exits("a dist whose .sig shares it with a stray", done.returncode, 1)
+    suite.error("a dist whose .sig shares it with a stray", done.stdout, "stray.txt")
+    assert "sha256sums.txt.sig" not in done.stdout, done.stdout
+
+
+def case_dist_sig_must_be_a_file(suite):
+    d = make_dist(suite, "sig-dir", THREE)
+    os.makedirs(os.path.join(d, SUMS + ".sig"))
+    done = call(["--dist", d])
+    suite.exits("a dist whose .sig is a directory", done.returncode, 1)
+    suite.error("a dist whose .sig is a directory", done.stdout, SUMS + ".sig")
+
+
+def case_release_sig_allowed(suite):
+    entries = [asset(n, b) for n, b in sorted(THREE.items())]
+    entries.append(asset(SUMS, run_sums(THREE)))
+    entries.append(asset(SUMS + ".sig", "orb-release-sums-v1\n"))
+    doc = write_assets(suite, "release-sig", assets_json(entries))
+    d = make_dist(suite, "release-sig", THREE)
+    done = call(["--release", doc, "--sums", os.path.join(d, SUMS)])
+    suite.exits("a release carrying its .sig unlisted", done.returncode, 0)
+    done = call(["--release", doc, "--sums", os.path.join(d, SUMS), "--require-sig"])
+    suite.exits("that release under --require-sig", done.returncode, 0)
+
+
+def case_release_require_sig_missing(suite):
+    entries = [asset(n, b) for n, b in sorted(THREE.items())]
+    entries.append(asset(SUMS, run_sums(THREE)))
+    doc = write_assets(suite, "release-nosig", assets_json(entries))
+    d = make_dist(suite, "release-nosig", THREE)
+    done = call(["--release", doc, "--sums", os.path.join(d, SUMS)])
+    suite.exits("a release with no .sig, unsigned mode", done.returncode, 0)
+    done = call(["--release", doc, "--sums", os.path.join(d, SUMS), "--require-sig"])
+    suite.exits("a release with no .sig under --require-sig", done.returncode, 1)
+    suite.error("a release with no .sig under --require-sig", done.stdout, SUMS + ".sig")
+
+
+def case_release_sig_half_uploaded_still_refused(suite):
+    """The .sig joins the asset rules like any file: a signature GitHub is still
+    scanning is not a released signature."""
+    entries = [asset(n, b) for n, b in sorted(THREE.items())]
+    entries.append(asset(SUMS, run_sums(THREE)))
+    entries.append(asset(SUMS + ".sig", "orb-release-sums-v1\n", state="starter"))
+    doc = write_assets(suite, "release-sig-starter", assets_json(entries))
+    d = make_dist(suite, "release-sig-starter", THREE)
+    done = call(["--release", doc, "--sums", os.path.join(d, SUMS)])
+    suite.exits("a release whose .sig is still being scanned", done.returncode, 1)
+    suite.error("a release whose .sig is still being scanned", done.stdout, SUMS + ".sig")
+
+
 def case_usage(suite):
     for args in ([], ["--dist"], ["--release"], ["--sums", "s"], ["--require", "r"],
                  ["--dist", "d", "--release", "a.json"], ["--release", "a.json"],
@@ -484,6 +561,14 @@ def main():
     suite.run("--release refuses a release with no sha256sums.txt", case_release_no_sums_asset)
     suite.run("--release prints every problem, not the first", case_release_two_problems)
     suite.run("--release refuses an asset report that is not the shape", case_release_not_the_shape)
+    suite.run("--dist allows the one unlisted file, sha256sums.txt.sig", case_dist_sig_allowed)
+    suite.run("--require-sig refuses a dist without its .sig", case_dist_require_sig_missing)
+    suite.run("--require-sig accepts a dist with its .sig", case_dist_require_sig_present)
+    suite.run("the .sig allowance leaves every other stray file refused", case_dist_sig_stray_still_refused)
+    suite.run("--dist refuses a .sig that is not a regular file", case_dist_sig_must_be_a_file)
+    suite.run("--release allows and requires the .sig asset", case_release_sig_allowed)
+    suite.run("--require-sig refuses a release without the .sig asset", case_release_require_sig_missing)
+    suite.run("--release refuses a .sig asset GitHub has not finished scanning", case_release_sig_half_uploaded_still_refused)
     suite.run("usage errors exit 2 with the usage", case_usage)
     suite.run("the check is an executable program", case_executable)
     return suite.close()

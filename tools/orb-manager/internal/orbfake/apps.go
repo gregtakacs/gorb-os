@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 )
 
 // Header words the double reads, mirrored from orb_app_manifest.h's enum and spelled once
@@ -136,6 +138,34 @@ type CardApp struct {
 	// lets the hub answer "is the copy on this dial the copy on my shelf" without shipping
 	// either file anywhere, and the whole of the Apps face's update wording.
 	Version string
+	// InstalledVersion is the stamp the SLOT carries — what the installed row reports
+	// as its `version`, and the left side of K1's order. A card row's Version is the
+	// container on the card, which an upload may replace at any moment without the
+	// dial installing a thing; the two only coincide the instant an install lands. An
+	// install records them together, and a fixture that seeds an installed row by hand
+	// leaves this empty to mean "the row's stamp is the file's stamp", which is what
+	// every pre-K1 fixture believed.
+	InstalledVersion string
+	// Sig, SigRole and Held are the slot's seal as K1-3 records it: the check's word
+	// at install time ("signed", "dev", "legacy", "held"), the verifying key's role for
+	// a signed row ("release" or "app"), and the load rule's sentence for a row it
+	// would not start. The double cannot run the checker, so it holds what the install
+	// earned and what a fixture files, and derives the one word the boot rule owns: a
+	// dev-sealed row on a boot with developer mode off reads `held`, because that is
+	// what the boot rule does to it. Empty Sig on a card row means a container this orb
+	// sealed before K1, which is `legacy`.
+	Sig     string
+	SigRole string
+	Held    string
+}
+
+// slotVersion is the installed row's declared stamp: what the slot was built from, not
+// what the card currently holds. See InstalledVersion.
+func (a *CardApp) slotVersion() string {
+	if a.InstalledVersion != "" {
+		return a.InstalledVersion
+	}
+	return a.Version
 }
 
 // builtInSlugs is the device's own inside-the-firmware set. Since D36 (v1.1.20)
@@ -381,7 +411,10 @@ func (o *Orb) serveApps(w http.ResponseWriter) {
 		for _, s := range o.Owed {
 			q = append(q, strconv.Quote(s))
 		}
-		owed = `,"restart_owed":[` + strings.Join(q, ",") + `],"try_stem":"","try_why":""`
+		// The install witness, not the theme one: h_apps_list names the slug and the
+		// sentence, and GET /api/v1/sd keeps its own pair untouched by this.
+		owed = `,"restart_owed":[` + strings.Join(q, ",") + `],"try_stem":` +
+			strconv.Quote(o.tryStem) + `,"try_why":` + strconv.Quote(o.tryStemWhy)
 	}
 	writeJSON(w, 200, fmt.Sprintf(
 		`{"mounted":true,"card":%q,"count":%d,"apps":[%s],"installed":[%s]%s%s}`,
@@ -456,14 +489,16 @@ func (o *Orb) installedJSONLocked() string {
 			ids = append(ids, strconv.Quote(id))
 		}
 		slices.Sort(ids)
-		tail := built + "}"
+		sig, sigRole, held := o.sealWordsLocked(a)
+		tail := built + sig + sigRole + held + "}"
 		if a.Builtin {
-			tail = built + fmt.Sprintf(`,"compiled":true,"reason":"%s"}`, jsonSafe(a.Why))
+			tail = built + fmt.Sprintf(`,"compiled":true,"reason":"%s"%s}`, jsonSafe(a.Why), sig)
 		} else {
 			tail = built + fmt.Sprintf(`,"geom_crc":%d,"code_crc":%d,"code_size":%d,"serial":%d,`+
-				`"editor_crc":%d,"version":"%s","secrets":[%s]}`,
-				a.GeomCRC, a.CodeCRC, a.CodeSize, a.Serial, editorCRC(a.Editor), jsonSafe(a.Version),
-				strings.Join(ids, ","))
+				`"editor_crc":%d,"version":"%s","secrets":[%s]%s%s%s}`,
+				a.GeomCRC, a.CodeCRC, a.CodeSize, a.Serial, editorCRC(a.Editor),
+				jsonSafe(a.slotVersion()),
+				strings.Join(ids, ","), sig, sigRole, held)
 		}
 		rows = append(rows, fmt.Sprintf(
 			`{"slug":%q,"title":%q,"slot":%d,"caps":%q,"period_ms":%d,"n_settings":%d,`+
@@ -533,6 +568,44 @@ func quotedList(csv string) string {
 	return strings.Join(out, ",")
 }
 
+// sealWordsLocked formats K1-3's three seal cells for one row exactly as
+// apps_send_installed does: `sig` always, `sig_role` for a signed row alone, and `held`
+// only for a row the load rule would not start. A built-in was never a container, so its
+// word is the fixed "builtin" and it can be neither signed nor held.
+//
+// Two derivations are the device's own rather than a fixture's, and both are the point of
+// carrying the words at all: a sealed row whose seal the boot rule does not allow to run
+// reports `held` with that rule's sentence, and a card row with no recorded seal reports
+// `legacy` — the state every orb this double stood in for before K1 was actually in.
+func (o *Orb) sealWordsLocked(a *CardApp) (sig, role, held string) {
+	word, why := a.Sig, a.Held
+	if a.Builtin {
+		return `,"sig":"builtin"`, "", ""
+	}
+	if word == "" {
+		word = "legacy"
+	}
+	if word == "dev" && !o.deviceLocked().DevMode {
+		// orb_app_install_resolve_boot's ORB_LOAD_HELD_DEV: the row registers, the
+		// module never starts, and the reason is the sentence below.
+		word, why = "held", "needs developer mode"
+	}
+	if word == "signed" {
+		r := a.SigRole
+		if r != "release" {
+			r = "app"
+		}
+		role = `,"sig_role":"` + r + `"`
+	}
+	if word == "held" {
+		if why == "" {
+			why = "no recorded signature check"
+		}
+		held = `,"held":"` + jsonSafe(why) + `"`
+	}
+	return `,"sig":"` + word + `"`, role, held
+}
+
 // serveAppInstall mirrors h_apps_install. A bad or missing id is a 400 and a running card
 // job is a 409 rather than a 422 — the app may be perfectly installable and the answer is
 // to wait for the first copy and reload. The interesting case is a well-formed stem that
@@ -558,6 +631,15 @@ func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	// K1-3's ladder, decided now and reported later, because the door answers 200 and
+	// the job that runs after the reply is what refuses. The order is the firmware's:
+	// an identical version is refused BEFORE any signature work (a reinstall of what the
+	// dial runs earns no check), the check comes next, and the knob last — the owner
+	// decides with the seal known, and a refusal costs no erase.
+	var refusal, seal string
+	if row != nil {
+		refusal, seal = o.installGateLocked(row)
+	}
 	o.mu.Unlock()
 	writeJSON(w, 200, fmt.Sprintf(`{"state":"installing","stem":%q}`, jsonSafe(stem)))
 	if row == nil {
@@ -565,6 +647,22 @@ func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if refusal != "" {
+		// The job's own refusal: the row it names, the sentence it gave, and nothing
+		// erased. The hub reads this pair off the next listing and says it verbatim.
+		o.tryStem, o.tryStemWhy = row.Slug, refusal
+		return
+	}
+	// A job that is running is the only witness the ledger has: an accepted install
+	// retires the refusal the last one left behind.
+	o.tryStem, o.tryStemWhy = "", ""
+	if seal != "" {
+		// The seal this install earned, and the slot's stamp, which moves with the copy
+		// that went into it. Without the second half an installed row and the file on
+		// the card could never disagree, which is the one state K1's order needs to see.
+		row.Sig, row.SigRole = seal, "app"
+		row.InstalledVersion = row.Version
+	}
 	// §63 on a step C double: the row this call replaces decides the whole answer. No row, or
 	// a row that was not built, is a NEW app — it lands live, owes nothing even under
 	// ?defer=1, and its load is what BuiltPolls keeps in flight. A row already built is an
@@ -585,6 +683,73 @@ func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("defer") == "1" && !o.NoDefer && !row.Failed && !slices.Contains(o.Owed, stem) {
 		o.Owed = append(o.Owed, stem)
 	}
+}
+
+// installGateLocked is orb_app_install's K1 ladder for one card row, in the firmware's
+// order and in its words: the version order first (an identical reinstall costs no
+// check), the seal check next, and the knob last, so the owner answers the downgrade
+// knowing the signature. The sentences are orb_app_install.c's verbatim — a hub test
+// that reads one out of the ledger is testing the device's copywriting, and it breaks
+// when this file invents its own.
+//
+// The double cannot run k1-1's checker, so the seal it records for an accepted install
+// is the word the checker would have written for the fixture in front of it, and
+// `RefuseSignature` is the verdict a test files for the one it wants refused. An
+// unsigned trailer under developer mode is the interesting pair: the install is allowed
+// and the row comes back `dev`, which is the seal the next boot holds when the mode is
+// off again.
+func (o *Orb) installGateLocked(a *CardApp) (refusal, seal string) {
+	d := o.deviceLocked()
+	ask := false
+	if a.Installed {
+		// The left side is the SEAL's stamp: a K1 install records InstalledVersion when it
+		// writes the seal, and a row without one is a pre-K1 install — a device that never
+		// ran this gate is modelled by skipping it, not by comparing the row against the
+		// file the same press just uploaded, which would refuse every pre-K1 reinstall as
+		// identical to bytes it did not order.
+		if installed, incoming := a.InstalledVersion, a.Version; installed != "" && incoming != "" {
+			switch firmware.Order(installed, incoming) {
+			case firmware.OrderIdentical:
+				title := a.Title
+				if title == "" {
+					title = a.Slug
+				}
+				return title + " " + incoming + " is already installed", ""
+			case firmware.OrderAsk:
+				ask = true // the knob answers below, after the check
+			}
+		}
+	}
+	switch d.RefuseSignature {
+	case "":
+		seal = "signed"
+	case "unsigned", "untrusted":
+		if !d.DevMode {
+			return "this app is not signed by a key this orb trusts; " +
+				"turn on developer mode in Settings to install it", ""
+		}
+		seal = "dev"
+	case "damaged":
+		return "the app's signature block is damaged: the trailer's checksum does not match its bytes", ""
+	case "tampered":
+		return "the app's signature does not match it: the file changed after it was signed", ""
+	default:
+		return "this app is not signed by a key this orb trusts: " + d.RefuseSignature, ""
+	}
+	// The downgrade, if the order asked for one. A press allows it and logs it before
+	// the act; a turn, a long press, and nobody at the glass all refuse.
+	if ask {
+		switch d.KnobAnswer {
+		case "press":
+			d.Downlog = append(d.Downlog,
+				"app "+a.Slug+" "+a.slotVersion()+" -> "+a.Version)
+		case "busy":
+			return "another question is on the orb's glass; try again", ""
+		default:
+			return "the older version was not allowed on the orb", ""
+		}
+	}
+	return "", seal
 }
 
 // serveAppFace mirrors h_app_face, the glass door. The gates run in the firmware's
@@ -908,6 +1073,13 @@ func (o *Orb) serveAppUpload(w http.ResponseWriter, r *http.Request) {
 		NSet: hdr[wNSettings], ArtSz: hdr[wArtSize], Bytes: uint32(len(body)),
 		Version: headerField(body, wVersion, versionBytes), Editor: uploadedEditor(body)}
 	if prev != nil {
+		// A card write replaces the FILE and leaves the slot alone: the dial keeps
+		// running what it installed, which is the whole reason K1's order has two sides
+		// to read. An upload that silently uninstalled its own app would make the
+		// identical version unrefusable through the door that installs it.
+		up.Installed, up.InstalledVersion, up.Built = prev.Installed, prev.InstalledVersion, prev.Built
+		up.Failed, up.OnGlass = prev.Failed, prev.OnGlass
+		up.Sig, up.SigRole, up.Held = prev.Sig, prev.SigRole, prev.Held
 		*prev = up
 	} else {
 		o.apps[slug] = &up

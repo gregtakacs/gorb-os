@@ -74,9 +74,17 @@ v "$T/sig-ab" fw "$T/flip.bin" | grep -q '^tampered' || fail "a flipped image by
 # The built-in bundle, signed in place of the committed one, through the hub's own tests.
 python3 tools/orbsign.py sign-bundle --key $K/private/TEST-ONLY-release-a.pem "$BUNDLE" "$T/builtin.zip" || fail "sign the built-in bundle"
 cp "$T/builtin.zip" "$BUNDLE"
-(cd tools/orb-manager && packaging/orb-firmware.sh --check "$ROOT/$BUNDLE") || fail "the signed built-in bundle fails --check"
+(cd tools/orb-manager && packaging/orb-firmware.sh --check "$ROOT/$BUNDLE" >"$T/signed-check.log" 2>&1) || true
 (cd tools/orb-manager && go test -count=1 ./internal/firmware/ >"$T/go.log" 2>&1) || { tail -30 "$T/go.log"; fail "internal/firmware tests on the signed built-in bundle"; }
 git checkout -q -- "$BUNDLE"
+(cd tools/orb-manager && packaging/orb-firmware.sh --check "$ROOT/$BUNDLE" >"$T/plain-check.log" 2>&1) || true
+# The built-in bundle carries no flash.json (TestReleasePlanBuiltInBundleHasNoFile below
+# keeps it that way), so the checker refuses it and must keep refusing it for exactly that
+# reason: signing replaces the app image's bytes and never adds the member the checker wants.
+cmp -s "$T/plain-check.log" "$T/signed-check.log" ||
+  fail "signing the built-in bundle changed orb-firmware.sh --check's answer: $(cat "$T/signed-check.log")"
+grep -q 'holds no flash.json' "$T/plain-check.log" ||
+  fail "the committed built-in bundle is no longer the planless file this line is written for: $(cat "$T/plain-check.log")"
 
 # The .sig rule in the assets check.
 d="$T/dist"; mkdir "$d"; printf 'x\n' >"$d/orb-sdk-v9.9.9.tar.gz"

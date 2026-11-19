@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbfake"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
@@ -1481,4 +1483,189 @@ func TestAPlanOnLiveFirmwareSaysNoRestart(t *testing.T) {
 			t.Errorf("%s: plan carries a restart row = %v, want %v (%v)", c.what, got, c.want, ids(c.live, c.installed))
 		}
 	}
+}
+
+// K1's order at the app door, run against the fake rather than a scripted handler: the
+// five cases docs/signing.md §5 gives this route, each judged by what reaches the device
+// (a call list), what comes back on it (the step ladder), and what the hub logged. The
+// blob is the sentinel fixture — a real container whose header carries a real stamp — so
+// the version the gate reads is the one the dial would read off the same bytes.
+func TestK1AppOrderAtTheInstallDoor(t *testing.T) {
+	old := installPoll
+	installPoll = 10 * time.Millisecond
+	defer func() { installPoll = old }()
+	blob, err := os.ReadFile(filepath.Join("..", "..", "tests", "fixtures", "sentinel.orbapp"))
+	if err != nil {
+		t.Skipf("no sentinel container: %v", err)
+	}
+	c, err := orbnet.ParseApp(blob)
+	if err != nil || c.Version == "" {
+		t.Fatalf("the sentinel fixture must parse and carry its stamp: %v", err)
+	}
+	ver := c.Version
+
+	// Identical, forced: refused before a byte moved. Force buys the orb's ask, not
+	// this — an install of the version the row already names is the reboot an orb pays
+	// for bytes it has, and no door on the device takes it either.
+	t.Run("identical force posts nothing", func(t *testing.T) {
+		o := orbfake.New().WithCardApps(orbfake.CardApp{Stem: "sentinel", Slug: "sentinel",
+			Title: "Sentinel", Installed: true, Built: true,
+			Version: ver, InstalledVersion: ver, Sig: "signed"})
+		s, ip := k1AppHub(t, o)
+		var steps []installStep
+		if err := s.installOneApp(context.Background(), ip, "sentinel", blob, true, false,
+			func(st installStep) { steps = append(steps, st) }); err != nil {
+			t.Fatalf("the identical skip came back an error: %v", err)
+		}
+		last := steps[len(steps)-1]
+		if last.Action != "skipped" || last.Note != "already runs "+ver {
+			t.Errorf("the identical step read %s / %q", last.Action, last.Note)
+		}
+		for _, cl := range o.Calls() {
+			if strings.Contains(cl, "/apps/install") || strings.Contains(cl, "/sd/app") {
+				t.Errorf("the identical refusal still dialed %s", cl)
+			}
+		}
+	})
+
+	// Identical with the card copy gone (the row stands on a slot, and the file behind
+	// it is gone from the card): the press may still put the bytes back, because the
+	// row's version and the blob's are the same and a slot rebuild is not owed. The
+	// upload is the whole act; no install request follows, and the step says so in
+	// those words. Scripted rather than faked because the state — a ledger row with no
+	// card file under it — is one the double's single registry cannot hold.
+	t.Run("identical missing card copy uploads only", func(t *testing.T) {
+		var mu sync.Mutex
+		var paths []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			paths = append(paths, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/apps":
+				fmt.Fprintf(w, `{"mounted":true,"apps":[],"installed":[{"slug":"sentinel",`+
+					`"version":%q,"sig":"signed"}],"restart_owed":[]}`, ver)
+			default:
+				io.Copy(io.Discard, r.Body)
+				w.Write([]byte(`{"state":"stored"}`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+		s := newHub()
+		s.lib = &Library{}
+		s.device = orbnet.NewClient(deviceTimeout)
+		s.device.DevicePort = portOf(srv.URL)
+		s.ota = orbnet.NewClient(otaTimeout)
+		s.ota.DevicePort = portOf(srv.URL)
+		var steps []installStep
+		if err := s.installOneApp(context.Background(), "127.0.0.1", "sentinel", blob, false, false,
+			func(st installStep) { steps = append(steps, st) }); err != nil {
+			t.Fatalf("the card restore refused: %v", err)
+		}
+		last := steps[len(steps)-1]
+		if last.Action != "skipped" || last.Note != "restored the card copy; "+ver+" is already installed" {
+			t.Errorf("the restore step read %s / %q", last.Action, last.Note)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		var uploaded, installed bool
+		for _, p := range paths {
+			uploaded = uploaded || p == "POST /api/v1/sd/app"
+			installed = installed || p == "POST /api/v1/apps/install"
+		}
+		if !uploaded || installed {
+			t.Errorf("the restore dialed upload=%v install=%v, want upload and no install (%v)", uploaded, installed, paths)
+		}
+	})
+
+	// Older, forced, and pressed: the hub logs its half of the downgrade of record,
+	// says out loud what the next wait is for, and lets the device have the last word —
+	// which the press answers, so the row lands on the older stamp.
+	t.Run("older force press installs and logs", func(t *testing.T) {
+		o := orbfake.New().WithCardApps(orbfake.CardApp{Stem: "sentinel", Slug: "sentinel",
+			Title: "Sentinel", Installed: true, Built: true,
+			Version: "v9.9.9+1111111", InstalledVersion: "v9.9.9+1111111", Sig: "signed"})
+		o.SetKnobAnswer("press")
+		s, ip := k1AppHub(t, o)
+		var steps []installStep
+		hubLog := strings.Builder{}
+		restoreLog := swapLogOutput(&hubLog)
+		err := s.installOneApp(context.Background(), ip, "sentinel", blob, true, false,
+			func(st installStep) { steps = append(steps, st) })
+		restoreLog()
+		if err != nil {
+			t.Fatalf("the pressed downgrade refused: %v", err)
+		}
+		want := "app downgrade sentinel on " + ip + ": v9.9.9+1111111 -> " + ver
+		if !strings.Contains(hubLog.String(), want) {
+			t.Errorf("the hub logged no downgrade of record (wanted %q in %q)", want, hubLog.String())
+		}
+		var noted bool
+		for _, st := range steps {
+			noted = noted || st.Note == "the orb asks for a knob press to install "+ver+" over v9.9.9+1111111"
+		}
+		if !noted {
+			t.Error("the forced install never said the knob owns the wait")
+		}
+		if !slices.ContainsFunc(steps, func(st installStep) bool { return st.Action == "installed" }) {
+			t.Error("the pressed downgrade never reported installed")
+		}
+		if dl := o.Downlog(); len(dl) != 1 || !strings.Contains(dl[0], "sentinel") {
+			t.Errorf("the device ledger reads %v", dl)
+		}
+	})
+
+	// Older, forced, and turned down: the hub pushed as far as force reaches — the card
+	// went up and the install was asked — and the orb's own sentence comes back as the
+	// step's error, verbatim. The hub does not translate the dial's refusal; the dial
+	// owns those words.
+	t.Run("older force turn returns the orb sentence", func(t *testing.T) {
+		o := orbfake.New().WithCardApps(orbfake.CardApp{Stem: "sentinel", Slug: "sentinel",
+			Title: "Sentinel", Installed: true, Built: true,
+			Version: "v9.9.9+1111111", InstalledVersion: "v9.9.9+1111111", Sig: "signed"})
+		o.SetKnobAnswer("turn")
+		s, ip := k1AppHub(t, o)
+		err := s.installOneApp(context.Background(), ip, "sentinel", blob, true, false,
+			func(installStep) {})
+		if err == nil || !strings.Contains(err.Error(), "the older version was not allowed on the orb") {
+			t.Errorf("a turned-down forced install -> %v, want the orb's sentence", err)
+		}
+	})
+
+	// A pre-K1 row — no version at all on the ledger — keeps today's behaviour exactly:
+	// the force press means overwrite, the upload and the install both go, and the hub
+	// logs no downgrade it cannot have computed.
+	t.Run("pre-K1 row keeps the force press", func(t *testing.T) {
+		o := orbfake.New().WithCardApps(orbfake.CardApp{Stem: "sentinel", Slug: "sentinel",
+			Title: "Sentinel", Installed: true, Built: true})
+		s, ip := k1AppHub(t, o)
+		if err := s.installOneApp(context.Background(), ip, "sentinel", blob, true, false,
+			func(installStep) {}); err != nil {
+			t.Fatalf("the pre-K1 force install refused: %v", err)
+		}
+		var installed bool
+		for _, cl := range o.Calls() {
+			installed = installed || strings.Contains(cl, "/apps/install")
+		}
+		if !installed {
+			t.Error("the pre-K1 force press never dialed the install door")
+		}
+	})
+}
+
+// k1AppHub wires a hub's device and bulk clients to a fake orb, the way
+// fakeOrbServer does for the update door, and hands back both.
+func k1AppHub(t *testing.T, o *orbfake.Orb) (*Server, string) {
+	t.Helper()
+	srv := httptest.NewServer(o)
+	t.Cleanup(srv.Close)
+	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+	s := newHub()
+	s.lib = &Library{}
+	s.device = orbnet.NewClient(deviceTimeout)
+	s.device.DevicePort = port
+	s.ota = orbnet.NewClient(otaTimeout)
+	s.ota.DevicePort = port
+	return s, "127.0.0.1"
 }

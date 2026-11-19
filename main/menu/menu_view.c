@@ -46,11 +46,13 @@
 #include "orb_net.h"
 #include "orb_sd.h"
 #include "orb_app.h"
+#include "orb_confirm.h"   /* K1-2: the knob confirm card reads the pending ask */
 #include "themes_page.h"
 #include "orb_theme.h"     /* theme-cache-plan: why an app's theme is missing */
 #include "theme_strip.h"   /* §61: the Themes row opens the theme carousel */     /* §58: an app's Themes sub-menu */
 #include "orb_rotation.h"     /* §59: the owner's rotation */
 #include "orb_app_install.h"   /* APPS: the uninstall and fault-clear doors (P5.3) */
+#include "orb_sigstore.h"      /* K1-4: DEVELOPER reads and writes the sigstore's flag */
 #include "orb_app_scan.h"      /* D38: the APPS catalog walks the card too */
 #include "idle_dim.h"          /* DISPLAY submenu: the two runtime settings */
 #include "input_router.h"     /* exit -> input_router_menu_exit() */
@@ -100,6 +102,17 @@ typedef enum {
     PG_UNITS,         /* weather-plan §2.1: temperature, speed, distance for every app */
     PG_GO,            /* plan §51: the app list a hold opens, then settings */
     PG_PHONE,         /* §67.9: the carousel's Phone card: the page's QR, one press leaves */
+    PG_CONFIRM,       /* K1-2: the knob confirm card, forced over any page. It is
+                       * deliberately NOT a row of s_pages — the table is the list of
+                       * where the owner can go, and the card is nowhere one can go;
+                       * it is the slot s_pg holds while an ask owns the glass, and
+                       * the dispatcher reads its zero-filled entry the way it reads
+                       * LANDING's. Appended just before PG_N so every stored page
+                       * number keeps meaning. */
+    PG_DEV,           /* K1-4: the DEVELOPER page. The flag it shows and arms is the
+                       * sigstore's, and this page's two physical presses are the
+                       * only hand that may move it. Also appended just before PG_N,
+                       * for the stored page numbers' sake. */
     PG_N
 } page_t;
 
@@ -194,6 +207,9 @@ static const char *title_appact(void); static const char *hint_appact(void);
 static void act_appact(int);     static int  ord_appact(void);
 static int  rows_about(void);    static void label_about(int, char *, size_t, bool *);
 static const char *title_about(void);
+static int  rows_dev(void);      static void label_dev(int, char *, size_t, bool *);
+static const char *title_dev(void);    static const char *hint_dev(void);
+static void act_dev(int);
 static int  rows_share(void);    static void label_share(int, char *, size_t, bool *);
 static const char *title_share(void);  static const char *hint_share(void);
 static int  top_os_rows(void);   static int app_row_index(const orb_app_t *);
@@ -614,6 +630,11 @@ static const menu_row_t s_top[] = {
      * per-app rows that followed exit are gone into it. The '*' this row can carry
      * is the refusal signal, not an ask (D19): an app the gate closed this boot. */
     { "APPS",        PG_APPS,        NULL },
+    /* K1-4 (docs/specs/k1-4-dev-mode.md): developer mode is set here and nowhere
+     * else — no LAN route reaches it, and the row itself only moves for two
+     * physical presses. It joins the run without moving any other row, so every
+     * back_cur into the run above keeps its number. */
+    { "DEVELOPER",   PG_DEV,         NULL },
 };
 
 /* §58: a row that is a sentence rather than an action ("More on Orb Manager") shows
@@ -839,6 +860,91 @@ static void act_display(int row)
     /* The timeout row never lands here: it is knob-edited (edit_display). */
     if (row == 0) { job_post(job_dim_en, 0); repaint(); }
 }
+
+/* ---- K1-4: DEVELOPER (docs/specs/k1-4-dev-mode.md) -------------------------
+ *
+ * The page that turns developer mode on and off, and the only place in the
+ * firmware that can. Its row reads the sigstore's flag, its two presses are the
+ * UNINSTALL arm's own pattern (s_uninst_arm: arm on the first press of a row,
+ * commit on the second press of the SAME row, a detent kills the arm — see
+ * unarm_arms and the cursor path), and both presses must come from the encoder:
+ * `input_router_press_physical()` is the router's raw latch, set before the
+ * injection fold, so an h_screen press or an orb.inject frame can neither arm
+ * this row nor confirm on it. It reads the latch at the two moments that matter
+ * rather than trusting the caller's folded flag for the same reason
+ * orb_app_confirm_gate takes the phys_ names: dispatch ordering is the router's
+ * business and must not be able to colour a security gate.
+ *
+ * Every change restarts the orb (k1-design decision 6): the flag decides which
+ * apps the boot rule lets LOAD, so mid-run there is nothing to unload or reload
+ * honestly. The restart is the one-minute orb_jobs_reboot_soon job, not a call
+ * from this task, and it is queued only once the write is accepted: a store that
+ * refuses leaves the flag, the row and the uptime exactly as they were. */
+static int  s_dev_arm = -1;    /* 0 = armed on the mode row; -1 = at rest       */
+static bool s_dev_on_at_arm;   /* the flag as the first press found it: the way the toggle turns */
+static bool s_dev_err;         /* the last confirm's write was refused          */
+static bool s_dev_restarting;  /* the last confirm wrote; the reboot job is coming */
+
+static void dev_disarm(void)
+{
+    s_dev_arm = -1;
+}
+
+static int rows_dev(void) { return 2; }                        /* the mode, the back */
+
+static void label_dev(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    if (row == 0) {
+        /* One row, four states, in the order the owner earns them: the flag, the
+         * arm's ask, the accepted write's answer, the refused write's. */
+        if (sel_hi) *sel_hi = !s_dev_restarting && !s_dev_err;
+        if (s_dev_restarting) snprintf(out, outsz, "restarting...");
+        else if (s_dev_err)   snprintf(out, outsz, "could not save; nothing changed");
+        else if (s_dev_arm == 0)
+            snprintf(out, outsz, "%s",
+                     s_dev_on_at_arm ? "press again to turn off (unsigned apps stop; restarts)"
+                                     : "press again to turn on (unsigned apps run; restarts)");
+        else {
+            const bool on = orb_sigstore_devmode();
+            snprintf(out, outsz, "developer mode:  %s", on ? "on" : "off");
+            if (sel_hi) *sel_hi = on;            /* the switch's own word, lit when on */
+        }
+        return;
+    }
+    snprintf(out, outsz, "<- back");
+}
+
+static const char *title_dev(void) { return "DEVELOPER"; }
+static const char *hint_dev(void)  { return "rotate: choose   push: change"; }
+
+static void act_dev(int row)
+{
+    if (row != 0) return;                       /* "<- back" is go_back's, centrally */
+    if (!input_router_press_physical()) {       /* an injected press never arms and */
+        dev_disarm();                           /* never confirms — and it disarms   */
+        repaint();
+        return;                                 /* whatever was pending             */
+    }
+    if (s_dev_arm != 0) {                       /* first PHYSICAL press: ask        */
+        s_dev_arm = 0;
+        s_dev_on_at_arm = orb_sigstore_devmode();
+        s_dev_err = false;
+        s_dev_restarting = false;
+        repaint();
+        return;
+    }
+    /* second PHYSICAL press on the same row: the toggle, then the restart. */
+    const esp_err_t e = orb_sigstore_set_devmode(!s_dev_on_at_arm);
+    s_dev_arm = -1;                             /* the ask is spent either way */
+    if (e != ESP_OK) {
+        s_dev_err = true;                       /* `could not save; nothing changed` */
+        repaint();
+        return;                                 /* and no restart: nothing changed   */
+    }
+    s_dev_restarting = true;                    /* the row's `restarting...`          */
+    orb_jobs_reboot_soon("developer mode");
+    repaint();
+}
 /* ---- P5.3: APPS, its doors, and ABOUT (plan §7 items 2 and 4) --------------
  *
  * The catalog is the registry's installed tier (perm_rows/perm_row), because `orb_app_at()` hides the
@@ -1038,6 +1144,8 @@ static void unarm_arms(void)
 {
     s_uninst_arm = -1;
     s_cardrm_arm = -1;
+    dev_disarm();                  /* K1-4: the developer arm never survives a cursor
+                                    * move, and every long press runs this too */
     if (strstr(s_ui.status, "press uninstall again to confirm") ||
         strstr(s_ui.status, "press again to erase the card copy"))
         s_ui.status[0] = '\0';
@@ -1784,6 +1892,47 @@ bool menu_view_share_gate(bool press)
 #endif
 }
 
+/* ---- K1-2: the knob confirm card --------------------------------------------------
+ *
+ * An OTA that the version order cannot bless (older, or a differently-built same
+ * release) asks the owner with this card: the words of the ask, and the seconds
+ * left of the handler's patience. Like the share card it is forced over any
+ * page and paints on the edge — but its claim is narrower and deliberate: the
+ * router hands it the PHYSICAL knob values, latched before the injection fold,
+ * so a bench turn or an h_screen press can never answer it (input_router.c).
+ * A press allows; a turn or a long press cancels; the timeout cancels by itself.
+ * The ask lives in orb_confirm.c; the card only reads and answers it.
+ *
+ * The card is not a table page (see PG_CONFIRM): it has no rows and no door, so
+ * it needs none of the rows_/label_/title_/hint_ hooks the table dispatches —
+ * repaint() below draws it straight from the pending ask. */
+static const menu_page_t *s_confirm_prev;              /* the page under the card      */
+static bool s_confirm_on;                              /* the card is on the glass     */
+static uint32_t s_confirm_secs;                        /* seconds the last paint named */
+
+/** The card's claim on the dial, one poll at a time. True means the ask spent
+ *  this poll's PHYSICAL knob — injected values never reach here, and while the
+ *  card is up no event reaches an app or the menu either. */
+bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress)
+{
+    const char *t, *b; uint32_t left;
+    if (!orb_confirm_pending(&t, &b, &left)) {
+        if (s_pg == P(PG_CONFIRM)) {        /* the ask ended: step off, once */
+            if (s_confirm_prev) s_pg = s_confirm_prev;
+            s_confirm_prev = NULL;
+            repaint();
+        }
+        return false;
+    }
+    if (s_pg != P(PG_CONFIRM)) { s_confirm_prev = s_pg; s_cur = 0; s_pg = P(PG_CONFIRM); }
+    /* Paint on the edge and at the second: the card is one frame when it goes
+     * up, then one line of its own text moves once a second until it leaves. */
+    if (!s_confirm_on || left != s_confirm_secs) repaint();
+    if (press) orb_confirm_answer(true);
+    else if (delta || lpress) orb_confirm_answer(false);
+    return true;                            /* the ask spent this poll's knob */
+}
+
 
 
 /* The pack the worker decodes: slot in the high bits, cap, wanted state last.
@@ -2110,9 +2259,46 @@ static void repaint(void)
     }
 #endif
 
+    /* K1-2: the knob confirm card owns the glass while an ask is pending —
+     * every paint path that lands here during one paints the card and stops,
+     * including a worker result that would otherwise repaint the page under it
+     * (the share card's discipline, one tier narrower: only a live ask). */
+    {
+        const char *ct, *cb; uint32_t cleft;
+        if (orb_confirm_pending(&ct, &cb, &cleft)) {
+            char gl[160];
+            for (int i = 0; i < ROW_MAX; i++) {
+                lv_label_set_text(s_row_lbl[i], "");
+                lv_obj_set_style_bg_color(s_row[i], lv_color_black(), 0);
+            }
+            /* No preview plane under the card either: the answer waits on a
+             * picture, and a stale theme swatch over the question is a lie. */
+            s_pv_stamp = 0;
+            lv_obj_add_flag(s_pv_img, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_font(s_title, &lv_font_montserrat_48, 0);
+            lv_label_set_text(s_title, ct);
+            /* The body through the share card's own fold, so a non-ASCII byte
+             * from any path can neither grow the card's scratch nor draw a box. */
+            dial_text(gl, sizeof gl, cb);
+            lv_label_set_text(s_status, gl);
+            /* The patience line: whole seconds, and the door named next to it
+             * so the number never reads as a countdown to an action nobody
+             * chose. ASCII by construction. */
+            char hint[64];
+            snprintf(hint, sizeof hint,
+                     "%u s left   press: allow   turn: cancel", (unsigned)cleft);
+            lv_label_set_text(s_hint, hint);
+            s_confirm_on = true;
+            s_confirm_secs = cleft;
+            lv_obj_invalidate(s_scr);
+            return;
+        }
+    }
+
     const int rows = page_rows();
     s_painted_rows = rows;
     s_share_painted = -1;            /* a normal page is on the glass now        */
+    s_confirm_on = false;            /* and no confirm card is                   */
     cursor_fit(rows);
 
     /* Window the list around the cursor so a 62-row zone table scrolls inside
@@ -2204,6 +2390,11 @@ static void repaint(void)
 
 esp_err_t menu_view_init(void)
 {
+    /* K1-2: the registry hands the knob to this screen's confirm card through
+     * one stored pointer, not a name (C6): the router asks orb_app_confirm_gate,
+     * and only this init says which card answers. */
+    orb_app_install_confirm_gate(menu_view_confirm_gate);
+
     /* No task of its own: the shell's single orb_jobs worker runs this
      * screen's NVS writes alongside every app's blocking work. */
     s_res_mx = xSemaphoreCreateMutex();
@@ -2574,6 +2765,7 @@ static void go_to(int to, int cur)
     s_note[0] = '\0';                     /* nor does a message box */
     if (to == MENU_GO_EXIT) { input_router_menu_exit(); return; }
     edit_end();                          /* an edit never outlives its page */
+    dev_disarm();                        /* K1-4: nor does the developer arm */
     if (s_pg->leave) s_pg->leave();
     s_pg  = P(to);
     s_cur = cur;
@@ -2702,6 +2894,12 @@ const menu_page_t s_pages[PG_N] = {
                      .hint = hint_share, .back_to = MENU_GO_NONE, .back_cur = 0 },
     [PG_GO]      = { .rows = rows_go, .label = label_go, .title = title_go,
                      .act = act_go, .back_to = MENU_GO_NONE, .back_cur = 0 },
+    /* K1-4: DEVELOPER. The mode row's press goes through act_dev's two-press gate;
+     * the back row is the table's own (back_to/back_cur), and back lands on the
+     * top page's DEVELOPER row — the fifth of the service run, wherever ABOUT sits. */
+    [PG_DEV]     = { .rows = rows_dev, .label = label_dev, .title = title_dev,
+                     .hint = hint_dev, .act = act_dev,
+                     .back_to = PG_TOP, .back_cur = 4 },
 };
 
 /* ---- docs/knob-edit-plan.md §1.1: the edit mode --------------------------------------
@@ -3015,6 +3213,9 @@ bool menu_view_opt_long(void)
      * gate above this function swallows the hold and answers with the release,
      * and this hook must not grow a second, quieter door out of the window. */
     if (s_pg == P(PG_SHARE)) return false;
+    unarm_arms();                        /* K1-4: the hold is a leaving, and no
+                                          * armed confirmation — removal, card
+                                          * copy or developer mode — survives one */
     input_router_menu_exit();
     return true;
 }

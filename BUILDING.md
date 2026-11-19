@@ -141,6 +141,28 @@ A published release ships the same artifact as the asset `orb-firmware-<version>
 other is a refusal, not a warning — and the reader-side contract for the file lives in
 [docs/firmware-release-file.md](docs/firmware-release-file.md).
 
+### Signing on the bench
+
+Tests sign with the fixture keys, and a bench build can too. Point the trusted list at
+the fixture dir and sign an image the same way CI does — never committing the result of
+the first line, and never putting a test key under `keys/`:
+
+```sh
+python3 tools/make_trusted_keys.py --keys-dir tests/fixtures/keys/trusted \
+  --out main/sign/orb_trusted_keys.c          # generated list: do not commit this
+python3 tools/orbsign.py sign-image \
+  --key tests/fixtures/keys/private/TEST-ONLY-release-a.pem \
+  build/gorb-os.bin /tmp/bench-signed.bin
+python3 tools/orbsign.py verify-image /tmp/bench-signed.bin \
+  --keys-dir tests/fixtures/keys/trusted      # ok release <id>
+git checkout -- main/sign/orb_trusted_keys.c  # back to the real pinned list
+```
+
+Bench signing of whole bundles and shelf apps works the same way with `sign-bundle` and
+`sign-app`; `verify-bundle` refuses an unsigned file (exit 3) and a key that is not in
+the directory it is given (`untrusted`), which is the tool telling the truth about a
+toy key. Production keys, their secrets and their rotation: RELEASING.md, "Signing (K1)".
+
 ## The default theme
 
 The theme every new orb receives is `tools/orb-manager/themes/skeleton.orbtheme`, baked

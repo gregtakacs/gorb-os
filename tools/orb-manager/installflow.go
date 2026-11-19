@@ -983,7 +983,45 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 	// read that failed above is not a claim of live landing either. Every wait below is
 	// chosen by that word and never by a version constant.
 	live := listing.LandsLive()
-	if !force {
+	// The version order (docs/signing.md §5, ruling 56), between this blob's declared
+	// version and the row the orb itself lists. Either half missing is not a verdict:
+	// a pre-K1 row carries no `version`, and a card-only press has no blob to read, and
+	// both keep the behaviour of the row loop below untouched. A row whose version equals
+	// the blob's, though — that is refused with or without `force`, which inverts every
+	// other ask on this route: an identical install is the reboot an orb pays for bytes
+	// it already has.
+	blobVer := ""
+	if hdr, perr := orbnet.ParseApp(blob); perr == nil {
+		blobVer = strings.TrimSpace(hdr.Version)
+	}
+	rowVer := ""
+	order := firmware.OrderVerdict("")
+	if row, found := installedRow(listing, slug); found && row.Version != "" && blobVer != "" {
+		rowVer = row.Version
+		order = firmware.Order(rowVer, blobVer)
+	}
+	// restoreOnly is the identical row's one permitted act: the card copy of the very
+	// version the row already names, back on the card.
+	restoreOnly := false
+	switch {
+	case order == firmware.OrderIdentical:
+		if row, found := installedRow(listing, slug); found && needsCardBytes(row) && !cardHolds(listing, slug) {
+			send(installStep{Step: slug, Action: "installing",
+				Note: "the row stands but the card copy is gone — sending the bytes"})
+			restoreOnly = true
+		} else {
+			send(installStep{Step: slug, Action: "skipped", Note: "already runs " + rowVer})
+			return nil
+		}
+	case order == firmware.OrderAsk && force:
+		// The press that says "cross it anyway" does not own the yes: the orb paints a
+		// card and waits for the knob (k1-2, k1-3). The hub logs its half of the
+		// downgrade and says out loud what the next wait on this step now is for.
+		log.Printf("orb-manager: app downgrade %s on %s: %s -> %s (forced; the orb asks for a knob press)",
+			slug, ip, rowVer, blobVer)
+		send(installStep{Step: slug, Action: "installing",
+			Note: "the orb asks for a knob press to install " + blobVer + " over " + rowVer})
+	case !force:
 		for _, row := range listing.Installed {
 			if row.Slug != slug {
 				continue
@@ -1081,6 +1119,14 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		}
 		send(installStep{Step: slug, Action: "uploaded"})
 	}
+	if restoreOnly {
+		// The file the row already names is back on the card, and that is the whole
+		// of what this press may do: the dial runs this version already, so no
+		// install request follows and the orb keeps its slot and its uptime.
+		send(installStep{Step: slug, Action: "skipped",
+			Note: "restored the card copy; " + rowVer + " is already installed"})
+		return nil
+	}
 
 	// The install: queue it, then watch the ledger for the row.
 	// A busy worker (a theme fill or a card reconcile, v1.6.0) answers 409: wait it
@@ -1139,14 +1185,20 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		if err == nil {
 			waitBuilt = false
 		}
+		// The job's answer, for either ladder: the post cleared the pair first, so a
+		// naming here is THIS press refused, not an earlier one remembered. The
+		// row-present success below cannot be trusted to mean this install landed —
+		// a rejected push over an installed row leaves that row standing, and a hub
+		// that read its presence as success would report installed over the dial's
+		// own sentence (k1-3's refusals are the whole point of the pair).
+		if err == nil && list.TryStem == slug && list.TryWhy != "" {
+			return fmt.Errorf("the dial refused %s: %s", slug, list.TryWhy)
+		}
 		if err == nil && deferred {
 			// the old row stands until the restart, so only the owed list says it copied
 			if list.Owes(slug) {
 				send(installStep{Step: slug, Action: "installed", Note: "copied; the orb restarts once the rest are in"})
 				return nil
-			}
-			if list.TryStem == slug && list.TryWhy != "" {
-				return fmt.Errorf("the dial refused %s: %s", slug, list.TryWhy)
 			}
 			// On live firmware a NEW app is deliberately not in restart_owed — step C's item 5
 			// keeps an install that owes nothing out of the list — so the row's own built word

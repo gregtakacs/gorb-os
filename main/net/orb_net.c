@@ -70,6 +70,10 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_net.h"
 #include "input_router.h"
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
+#include "orb_sig.h"        /* K1-2: POST /api/v1/ota accepts signed images only */
+#include "orb_version.h"    /* K1-2: the one version order (docs/signing.md §5) */
+#include "orb_sigstore.h"   /* K1-2: the downgrade the owner allowed gets logged */
+#include "orb_confirm.h"    /* K1-2: the knob card behind a downgrade */
 #include "orb_app_wasm.h"   /* orb_wasm_stack_peak: the guest stack depth, in /api/v1/status */
 #include "knob.h"     /* h_screen injection; h_status reads the raw/detent pair */
 #include "art_bank.h"
@@ -2347,12 +2351,24 @@ static esp_err_t h_status(httpd_req_t *req)
      * task was already most of the stack. D19's second name list per row pushed it
      * past the point where a glance at the size is a gamble. Handlers run serially
      * on the single httpd task, so one instance is safe, and .bss is the honest
-     * place for a buffer this size. Nothing on the host checks this one. The
-     * /api/v1/config buffer has host_tz_test.py recomputing its worst case from the
-     * zone table, and this has no equivalent.
+     * place for a buffer this size. The /api/v1/config buffer has host_tz_test.py
+     * recomputing its worst case from the zone table; as of K1-4 this one has the
+     * same, from its own format strings (below).
      * §43: PSRAM, and 6 KB. Five installed apps' records (wasm apps carry more of them)
      * overflowed 2048 B on orb-A ("status body overflow (2090 B)"), and 2 KB of internal
-     * .bss is worth more elsewhere; httpd copies out of it, so PSRAM costs nothing. */
+     * .bss is worth more elsewhere; httpd copies out of it, so PSRAM costs nothing.
+     *
+     * K1-4 (2026-11-19): "dev_mode" joined BOTH frames — 12 B of key (`,"dev_mode":`) plus
+     * 4 or 5 B of value, true or false. Re-measured off hardware is still the bench's job
+     * (the curl recipe above); the worst case is measured off the format, not summed by
+     * hand: tools/host_dev_mode_test.py lifts both snprintf format strings out of this
+     * file as the compiler folds them, swaps every conversion for the widest value its
+     * field can carry (integers at their type's maximum, strings at 40 B, the panic and
+     * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
+     * frame grows past what is claimed here. Plain 989 B, full 5614 B, against the
+     * 6144 B this buffer rejects at: the plain frame keeps about 5.1 KB of headroom,
+     * the full frame about 530 B — enough, but the full frame is the one to size a new
+     * diagnostic against. Both fit with this buffer and the reject bound untouched. */
     EXT_RAM_BSS_ATTR static char json[6144];
 
     /* Which A/B slot is running, and whether the bootloader still considers it
@@ -2459,7 +2475,11 @@ static esp_err_t h_status(httpd_req_t *req)
             "\"idf\":\"%s\",\"art_ready\":%s,\"art_bytes\":%u,\"slot\":\"%s\",\"img\":\"%s\","
             "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\","
             "\"ap\":%s,\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
-            "\"rst\":%d,\"rst_name\":\"%s\"}",
+            "\"rst\":%d,\"rst_name\":\"%s\","
+            /* K1-4: what this boot enforces. The hub reads it; nothing on the LAN
+             * can write it — orb_sigstore_set_devmode has one caller, the knob's
+             * DEVELOPER row (docs/specs/k1-4-dev-mode.md). */
+            "\"dev_mode\":%s}",
             s_sta_up      ? "connected"    :
             s_joining     ? "joining"      :
             s_provisioning ? "provisioning" : "down",
@@ -2469,7 +2489,8 @@ static esp_err_t h_status(httpd_req_t *req)
             s_time_synced ? "true" : "false", (long long)now,
             s_tz[0] ? s_tz : "UTC", tz_offset_min(now), s_name,
             s_ap_up ? "true" : "false", (unsigned)s_assoc_fails,
-            (unsigned)s_last_reason, rname, rst, rst_nm);
+            (unsigned)s_last_reason, rname, rst, rst_nm,
+            orb_sigstore_devmode() ? "true" : "false");
         if (sn < 0 || (size_t)sn >= sizeof(json)) {
             httpd_resp_set_status(req, "500 Internal Server Error");
             return httpd_resp_sendstr(req, "{\"error\":\"status too large\"}");
@@ -2716,7 +2737,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"idle\":{\"on\":%s,\"dimmed\":%s,\"since_s\":%u,\"timeout_s\":%u,"
         "\"lit_pct\":%u,\"dim_pct\":%u,\"wakes\":%u,\"worst_mg\":%d,"
         "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u},"
-        "\"rst\":%d,\"rst_name\":\"%s\",%s"
+        "\"rst\":%d,\"rst_name\":\"%s\",\"dev_mode\":%s,%s"
         "\"apps\":%s}",
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
@@ -2778,7 +2799,7 @@ static esp_err_t h_status(httpd_req_t *req)
         idle_lit_pct, idle_dim_pct, idle_wakes, idle_worst_mg, idle_worst_dk,
         (unsigned)idle_dim_activity_count(),
         (unsigned)idle_dim_level_write_fail_count(),
-        rst, rst_nm, panic_json ? panic_json : "",
+        rst, rst_nm, orb_sigstore_devmode() ? "true" : "false", panic_json ? panic_json : "",
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 
     if (n < 0 || (size_t)n >= sizeof(json)) {
@@ -4548,6 +4569,99 @@ static esp_err_t ota_reject(httpd_req_t *req, esp_ota_handle_t *h,
     return httpd_resp_sendstr(req, body);
 }
 
+/* ---- K1-2: the signed-only order (docs/specs/k1-2-ota.md) ----------------------
+ *
+ * The flow the contract dictates: receive before erasing, read the version
+ * before the first erase, let the knob answer a downgrade, and only trust the
+ * bytes once a compiled-in release key has signed exactly clen of them. */
+
+/* A reader on a memory block (the buffered first chunk) for the orb_sig core,
+ * which bounds every read by file_len before calling — but the bound is
+ * re-checked here, because this reader is the promise itself. */
+typedef struct { const uint8_t *b; size_t n; } ota_mem_t;
+
+static int ota_mem_read(void *ctx, size_t off, void *dst, size_t n)
+{
+    const ota_mem_t *m = (const ota_mem_t *)ctx;
+    if (n == 0 || off > m->n || n > m->n - off) return -1;
+    memcpy(dst, m->b + off, n);
+    return 0;
+}
+
+/* A reader on the staged slot for the post-write signature check: the file is
+ * exactly the clen bytes written at the slot's start, so a signature sector
+ * that claims more than the upload delivered fails as damaged, not as a read
+ * past the partition. */
+static int ota_part_read(void *ctx, size_t off, void *dst, size_t n)
+{
+    const esp_partition_t *p = (const esp_partition_t *)ctx;
+    if (n == 0 || off > p->size || n > p->size - off) return -1;
+    return esp_partition_read(p, off, dst, n) == ESP_OK ? 0 : -1;
+}
+
+/* Client-named bytes enter a JSON body only through here. orb_sig_fw_version
+ * already refuses non-printables in a version, and the running stamp comes
+ * from the image descriptor, but the handler escapes '"' and '\' and dots
+ * anything outside printable ASCII anyway — an echo is an echo. */
+static void ota_json_esc(char *dst, size_t dstsz, const char *src)
+{
+    size_t o = 0;
+    for (const char *p = src; *p && o + 1 < dstsz; p++) {
+        const unsigned char c = (const unsigned char)*p;
+        if (c == '"' || c == '\\') {
+            if (o + 2 >= dstsz) break;
+            dst[o++] = '\\'; dst[o++] = (char)c;
+        } else if (c < 0x20 || c > 0x7E) {
+            dst[o++] = '.';
+        } else {
+            dst[o++] = (char)c;
+        }
+    }
+    dst[o] = '\0';
+}
+
+/* Refuse before anything is staged and before the glass is parked: release
+ * the flag, name the refusal once (an ESP_LOGW line per refusal, the contract's
+ * tally), and send the caller-built JSON body. */
+static esp_err_t ota_refuse(httpd_req_t *req, const char *status, const char *json)
+{
+    s_ota_busy = false;
+    ESP_LOGW(TAG, "ota: refused: %s", json);
+    httpd_resp_set_status(req, status);
+    return httpd_resp_sendstr(req, json);
+}
+
+/* The card's words. which: 0 = an older install, 1 = a differently-built
+ * same release, 2 = no provable order (a stamp that does not parse). Stamps
+ * reach the label clamped to 20 chars — the contract's sentences fit the
+ * card's 160 bytes against that bound (the longest is 144), and a dropped
+ * build-metadata tail hides nothing the owner decides on. */
+static void ota_confirm_words(const char *from, const char *to, int which,
+                              char title[16], char body[161])
+{
+    char fc[21], tc[21];
+    const size_t lf = strlen(from), lt = strlen(to);
+    memcpy(fc, from, lf < 20 ? lf : 20); fc[lf < 20 ? lf : 20] = '\0';
+    memcpy(tc, to,   lt < 20 ? lt : 20); tc[lt < 20 ? lt : 20] = '\0';
+    switch (which) {
+        case 0:
+            snprintf(title, 16, "%s", "OLDER FIRMWARE");
+            snprintf(body, 161, "Install firmware %s over %s? Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+        case 1:
+            snprintf(title, 16, "%s", "SAME RELEASE");
+            snprintf(body, 161, "Install another build of %s over %s? Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+        default:
+            snprintf(title, 16, "%s", "FIRMWARE");
+            snprintf(body, 161, "Install firmware %s? This orb can't tell if it is newer than %s. Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+    }
+}
+
 static esp_err_t h_ota_body(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "application/json");
@@ -4602,6 +4716,67 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     ESP_LOGW(TAG, "ota: staging %d B into %s (0x%x)",
              clen, target->label, (unsigned)target->address);
 
+    /* K1-2, in this order: the first chunk, then the version, then the knob —
+     * and only then the glass and the flash. The image header and app
+     * descriptor live in the first 80 bytes, so one chunk already says whether
+     * this is an image at all and what stamp it carries; a refusal below costs
+     * no erase and no parked clock, and the upload's remaining bytes wait in
+     * TCP while the owner reads the card (the contract's edge case, stated). */
+    const int first = clen < OTA_CHUNK ? clen : OTA_CHUNK;
+    const int first_got = httpd_req_recv(req, s_ota_buf, (size_t)first);
+    if (first_got <= 0)
+        return ota_reject(req, NULL, "400 Bad Request", "upload aborted by client", ESP_OK);
+
+    ota_mem_t mr = { .b = (const uint8_t *)s_ota_buf, .n = (size_t)first_got };
+    char incoming[32];
+    if (orb_sig_fw_version(ota_mem_read, &mr, (size_t)first_got, incoming) != 0) {
+        /* No descriptor where an app image must have one: garbage, a text
+         * file, or a chunk too short. A constant detail — the bytes stay in
+         * the buffer, and the answer names only the rule that failed. */
+        return ota_refuse(req, "400 Bad Request",
+                          "{\"error\":\"not_an_image\",\"detail\":\"no app descriptor in the first bytes\"}");
+    }
+
+    /* The one version order (docs/signing.md §5) against the running stamp. */
+    const char *running_v = esp_app_get_description()->version;
+    char esc_from[80], esc_to[80];
+    ota_json_esc(esc_from, sizeof esc_from, running_v);
+    ota_json_esc(esc_to, sizeof esc_to, incoming);
+
+    const orb_ver_order_t ord = orb_version_order(running_v, incoming);
+    if (ord == ORB_VER_IDENTICAL) {
+        static char js[160];
+        snprintf(js, sizeof js, "{\"error\":\"same_version\",\"version\":\"%s\"}", esc_to);
+        return ota_refuse(req, "409 Conflict", js);
+    }
+    if (ord == ORB_VER_ASK) {
+        /* The card's wording splits three ways: a real downgrade says OLDER;
+         * two stamps that parse and sit equal are a rebuild of the same
+         * release; a stamp that does not parse cannot be placed at all. */
+        int cmp = 1;
+        const bool parses = (orb_version_cmp(running_v, incoming, &cmp) == 0);
+        const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
+        char title[16], body[161];
+        ota_confirm_words(running_v, incoming, which, title, body);
+        const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+        if (a == ORB_CONFIRM_YES) {
+            ESP_LOGW(TAG, "ota: owner allowed %s over the knob: %s -> %s",
+                     which == 0 ? "downgrade" : which == 1 ? "same-release rebuild" : "unprovable install",
+                     running_v, incoming);
+            orb_sigstore_downlog("firmware", running_v, incoming);   /* the audit trail before the act */
+        } else if (a == ORB_CONFIRM_BUSY) {
+            return ota_refuse(req, "409 Conflict", "{\"error\":\"confirm_busy\"}");
+        } else {   /* NO or TIMEOUT — turned away, or nobody home */
+            static char js[256];
+            snprintf(js, sizeof js,
+                     "{\"error\":\"downgrade_not_confirmed\",\"from\":\"%s\",\"to\":\"%s\"}",
+                     esc_from, esc_to);
+            return ota_refuse(req, "409 Conflict", js);
+        }
+    }
+
+    /* ORB_VER_NEWER, or an ask the knob blessed: stage it. */
+
     /* The same courtesy the card upload pays: the handler owns the one httpd
      * task for the whole body, so the board answers no HTTP at all while this
      * runs, and erase runs the cache disabled even if it did. Without a park
@@ -4625,7 +4800,16 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, &h, "500 Internal Server Error", "ota_begin failed", e);
     }
 
+    /* The first chunk was read off the wire before the erase and goes into the
+     * slot first — what the version check saw is exactly what gets written. */
     int got = 0;
+    e = esp_ota_write(h, s_ota_buf, (size_t)first_got);
+    if (e != ESP_OK) {
+        if (parked) orb_theme_upload_unpark();
+        return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
+    }
+    got = first_got;
+    if (parked) orb_theme_upload_progress((uint32_t)got, (uint32_t)clen);
     while (got < clen) {
         const int want = clen - got;
         const int r = httpd_req_recv(req, s_ota_buf,
@@ -4663,6 +4847,39 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     if (e != ESP_OK) {
         if (parked) orb_theme_upload_unpark();
         return ota_reject(req, NULL, "500 Internal Server Error", "ota_end failed", e);
+    }
+
+    /* K1-2, the gate the whole step exists for: nothing is bootable until a
+     * compiled-in release key has signed exactly these clen bytes (docs/
+     * signing.md §2). The check reads the SLOT, not the upload — the verdict
+     * belongs to what would actually boot. On any non-OK the first sector is
+     * erased so the bootloader's own image check refuses the slot even if
+     * otadata were ever pointed at it by hand; the running image and otadata
+     * are untouched either way, so the orb stands exactly where it stood. */
+    orb_sig_verdict_t sv;
+    orb_sig_fw_check(ota_part_read, (void *)target, (size_t)clen,
+                     orb_trusted_keys, orb_trusted_keys_n, &sv);
+    if (sv.result != ORB_SIG_OK) {
+        (void)esp_partition_erase_range(target, 0, 4096);
+        if (parked) orb_theme_upload_unpark();
+        /* A build that trusts no release key says so plainly — the owner did
+         * nothing wrong and the fix is a cable, not a different file. */
+        bool have_release = false;
+        for (size_t i = 0; i < orb_trusted_keys_n; i++)
+            if (orb_trusted_keys[i].role == ORB_KEY_RELEASE) { have_release = true; break; }
+        char esc_why[224];
+        ota_json_esc(esc_why, sizeof esc_why, sv.why);
+        const char *detail = (!have_release && sv.result == ORB_SIG_UNTRUSTED)
+            ? "this build trusts no release key: update it over the USB cable"
+            : esc_why;
+        static char js[384];
+        snprintf(js, sizeof js, "{\"error\":\"signature\",\"verdict\":\"%s\",\"detail\":\"%s\"}",
+                 orb_sig_result_name(sv.result), detail);
+        s_ota_busy = false;
+        ESP_LOGW(TAG, "ota: signature refused the staged image: %s (%s)",
+                 orb_sig_result_name(sv.result), detail);
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_sendstr(req, js);
     }
 
     /* Commits the slot as next-to-boot (and re-validates independently). */
@@ -6822,7 +7039,17 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * sentinel recomputes that one from the shipped headers. D38 gave the CARD tier that
  * same word — the Update button answers "is the card copy older than the shelf", and
  * only the device can read a container header on the card — and the sentinel term
- * moved with it: the card row's total is 1083 B and the scratch still carries it. */
+ * moved with it: the card row's total is 1083 B and the scratch still carries it.
+ *
+ * K1-3 measured the installed tier again, as this comment always asked, and grew the
+ * scratch: eight installed rows at the longest fields, by term — slug/title/version
+ * doubled 48 + 64 + 62 B, caps 40, reason 162, secrets 259, the five identity words
+ * (10 digits + key, quotes and comma each) 134, the five bools 99, slot/n_settings
+ * 30, skeleton (leading comma, braces, literal words) ~314 — a card row at 1050 B.
+ * K1-3's three cells worst-case 71 B more (sig 16: worst "builtin"; sig_role 23:
+ * worst "release"; held 55: key, quotes, comma, and the cell's own %.44s cap on the
+ * sentence, which admits no escapable character). 1050 + 71 = 1121 < 1152: the row
+ * bound was re-measured and does not move. */
 #define APPS_ROW_MAX 1152
 
 /* P4a's installed tier — streamed by h_apps_list on every response, card or
@@ -6840,6 +7067,15 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
      * both escape-free, so the doubled width is arithmetic headroom and not a
      * expectation — the same reason the row bound below is a bound. */
     char e_version[2 * ORB_APP_VERSION_MAX];
+    /* K1-3's signature cells answer from the row's own words: `sig` is one of five
+     * fixed lowercase keys (worst word "builtin": 2 + 7 + 6 + 1 = 16 B), `sig_role`
+     * one of two (worst "release": 2 + 11 + 9 + 1 = 23 B), and `held` carries the
+     * load rule's sentence — none of which contains a character JSON escapes, so the
+     * literal bound is the sentence's length, and the cell's %.44s precision caps it
+     * however it arrived. Worst case added to a row: sig + held = 16 + 55 = 71 B;
+     * the row bound below carries it, rounded. */
+    char sig[8], sig_role[24];
+    char held[56];
     int seen = 0;
     /* The compiled tier first (indices 0..ORB_APP_BASE-1). P4a streamed only
      * cards; a built-in that C2 quarantined at boot is exactly the row an owner
@@ -6856,17 +7092,25 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             caps[0] = '\0';
         char e_reason[2 * 96];
         json_put(e_reason, sizeof e_reason, orb_svc_fault_reason(a));
+        /* K1-3: a compiled row was never a container and never checked — the
+         * word says so rather than leaving the key off, because the Manager's
+         * Apps face sorts on it and silence would read as damage. */
+        snprintf(sig, sizeof sig, "%s", "builtin");
+        sig_role[0] = '\0';
+        held[0] = '\0';
         const int w = snprintf(row, rowsz,
             "%s{\"slug\":\"%s\",\"title\":\"%s\",\"slot\":%d,\"caps\":\"%s\","
             "\"period_ms\":%" PRIu32 ",\"n_settings\":%d,"
             "\"failed\":%s,\"walkable\":%s,\"on_glass\":%s,"
-            "\"built\":%s,\"compiled\":true,\"reason\":\"%s\"}",
+            "\"built\":%s,\"compiled\":true,\"reason\":\"%s\""
+            ",\"sig\":\"%s\"%s%s}",
             seen++ ? "," : "", e_slug, e_title, (int)i, caps,
             a->period_ms, a->n_settings,
             orb_app_failed_live(a) ? "true" : "false",
             a->iface ? "true" : "false",
             (a == orb_app_current() || a->active) ? "true" : "false",
-            a->init_done ? "true" : "false", e_reason);
+            a->init_done ? "true" : "false", e_reason,
+            sig, sig_role, held);
         if (w < 0 || (size_t)w >= rowsz) {
             ESP_LOGE(TAG, "compiled app row exceeded %d B", (int)rowsz);
             httpd_resp_send_chunk(req, "{}", HTTPD_RESP_USE_STRLEN);
@@ -6908,13 +7152,38 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
          * that zero would tell an operator reading the field on the hub that their clock
          * ships no editor — an answer about a file that does not exist. Omitting the
          * keys says the true thing: there is nothing here to compare. */
+        /* K1-3: the seal's answer for this row. `sig` names what the install-time
+         * check recorded — signed, dev, legacy, or held (a seal the load rule did
+         * not allow to run, whose sentence then rides in `held`); `sig_role` is
+         * the verifying key's role and belongs to signed rows alone. */
+        switch (a->sig_state) {
+            case ORB_APP_SIG_SIGNED:  snprintf(sig, sizeof sig, "%s", "signed"); break;
+            case ORB_APP_SIG_DEV:     snprintf(sig, sizeof sig, "%s", "dev"); break;
+            case ORB_APP_SIG_LEGACY:  snprintf(sig, sizeof sig, "%s", "legacy"); break;
+            case ORB_APP_SIG_HELD:    snprintf(sig, sizeof sig, "%s", "held"); break;
+            default:                  snprintf(sig, sizeof sig, "%s", "builtin"); break;
+        }
+        if (a->sig_state == ORB_APP_SIG_SIGNED)
+            snprintf(sig_role, sizeof sig_role,
+                     ",\"sig_role\":\"%s\"", a->sig_role == 1 ? "release" : "app");
+        else
+            sig_role[0] = '\0';
+        if (a->sig_state == ORB_APP_SIG_HELD && a->failed) {
+            /* the held sentence, straight off the load rule — the refused word
+             * carries it prefixed with "held: "; the cell carries the fact */
+            const char *r = orb_svc_fault_reason(a);
+            const char *p = !strncmp(r, "held: ", 6) ? r + 6 : r;
+            snprintf(held, sizeof held, ",\"held\":\"%.44s\"", p);
+        } else
+            held[0] = '\0';
         const int w = snprintf(row, rowsz,
             "%s{\"slug\":\"%s\",\"title\":\"%s\",\"slot\":%d,\"caps\":\"%s\","
             "\"period_ms\":%" PRIu32 ",\"n_settings\":%d,"
             "\"failed\":%s,\"walkable\":%s,\"on_glass\":%s,\"built\":%s,"
             "\"geom_crc\":%" PRIu32 ",\"code_crc\":%" PRIu32 ","
             "\"code_size\":%" PRIu32 ",\"serial\":%" PRIu32 ","
-            "\"editor_crc\":%" PRIu32 ",\"version\":\"%s\",\"secrets\":%s,\"reason\":\"%s\"}",
+            "\"editor_crc\":%" PRIu32 ",\"version\":\"%s\",\"secrets\":%s,\"reason\":\"%s\""
+            ",\"sig\":\"%s\"%s%s}",
             seen++ ? "," : "", e_slug, e_title, (int)(i - ORB_APP_BASE), caps,
             a->period_ms, a->n_settings,
             orb_app_failed_live(a) ? "true" : "false",
@@ -6922,7 +7191,7 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             (a == orb_app_current() || a->active) ? "true" : "false",
             a->init_done ? "true" : "false",
             a->geom_crc, a->code_crc, a->code_size, a->serial, a->editor_crc,
-            e_version, secrets, e_why);
+            e_version, secrets, e_why, sig, sig_role, held);
         if (w < 0 || (size_t)w >= rowsz) {        /* cannot: bounds are arithmetic;
                                                   * a placeholder keeps the body valid */
             ESP_LOGE(TAG, "installed app row exceeded %d B", (int)rowsz);

@@ -276,6 +276,19 @@ struct orb_app {
      *  version as "v0". */
     const char         *version;
 
+    /* K1-3: what the install-time signature check recorded, and the role of the
+     * key that signed it. The seal in the slot's header sector is the record;
+     * these are its shadow on the row, so the listing can say what the boot's
+     * load rule read. sig_role is the seal's own word (1 release, 2 app) and
+     * means nothing on a row that is not signed. */
+    enum { ORB_APP_SIG_BUILTIN = 0,   /* a compiled row: never a container, no seal */
+           ORB_APP_SIG_SIGNED  = 1,
+           ORB_APP_SIG_DEV     = 2,   /* unsigned, installed under developer mode */
+           ORB_APP_SIG_LEGACY  = 3,   /* predates seals, allowed by the first boot's capture */
+           ORB_APP_SIG_HELD    = 4    /* a seal the boot did not allow to run; see reason */
+    }                       sig_state;
+    uint8_t                 sig_role;
+
     const orb_app_iface_t *iface;
 
     /* Runtime state, written on the LVGL task only. P4 moves failed
@@ -579,6 +592,18 @@ const void *orb_app_opt_preview(const orb_app_t *app, int idx, uint16_t *w,
  * screen the freeze caught cannot answer anything the owner can see.
  */
 bool orb_app_share_gate(bool press);
+/**
+ * K1-2: the knob confirm card's claim on the dial, asked once per router poll
+ * right after the share gate, with the PHYSICAL knob values. The registry is
+ * asked rather than the view named (C6), and the answer is the view's, installed
+ * at its own init by orb_app_install_confirm_gate below: while an ask is pending
+ * the card owns the glass, a press allows, a turn or a long press cancels, and
+ * every event is spent. False while no card has been installed, and on every
+ * poll that holds no ask.
+ */
+bool orb_app_confirm_gate(int32_t delta, bool press, bool lpress);
+/** K1-2: the menu screen installs its card's answer at menu_view_init. */
+void orb_app_install_confirm_gate(bool (*gate)(int32_t, bool, bool));
 /** True while this entry has anything to show on the options page. */
 bool orb_app_has_options(const orb_app_t *app);
 

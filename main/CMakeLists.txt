@@ -3,8 +3,24 @@ idf_component_register(
         "main.c"
         "app/orb_app.c"
 
+        # K1 (docs/signing.md): the image-integrity verdict core (orb_sig.c), the
+        # semver-lite comparator behind its version rule (orb_version.c), and the
+        # generated trusted-key list (orb_trusted_keys.c — regenerate with
+        # `make trusted-keys`; committed as an empty list until M0 ships).
+        "sign/orb_sig.c"
+        "sign/orb_version.c"
+        "sign/orb_trusted_keys.c"
+        # K1-2: the NVS downgrade log behind the knob confirm card, and the
+        # ask itself — the pure state machine (host-tested by
+        # tools/host_confirm_test.py) plus its FreeRTOS glue.
+        "sign/orb_sigstore.c"
+        "app/orb_confirm_core.c"
+        "app/orb_confirm.c"
 
         "app/orb_app_install.c"
+        # K1-3: the slot seal — pack/parse and the boot's load rule, pure C so
+        # tools/host_app_seal_test.py compiles this exact file on the host.
+        "app/orb_app_seal.c"
         "app/orb_app_manifest.c"
         "app/orb_app_scan.c"
         # P7.2: the wasm3 behaviour module. Own TU because it is the only file in the
@@ -16,6 +32,9 @@ idf_component_register(
         "app/orb_ui.c"
         "app/orb_carousel.c"
         "app/orb_map_credit.c"
+        # K1-4: the DEV badge of developer mode - top-layer pill, boot-gated on the
+        # sigstore's flag, its box claimed in the keep-out registry.
+        "app/orb_dev_badge.c"
         "app/orb_jobs.c"
         # §43: the HTTPS service a wasm app fetches through (the flight feed's gate
         # and TLS discipline, with no idea what a flight is) and the per-app
@@ -141,6 +160,7 @@ idf_component_register(
     INCLUDE_DIRS
         "."
         "app"
+        "sign"
         "display"
         "gfx"
         "stage"

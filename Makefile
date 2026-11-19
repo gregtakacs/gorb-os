@@ -22,7 +22,7 @@
 PYTHON ?= python3
 NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-gorb/bin/node 2>/dev/null)
 
-.PHONY: check check-sandbox check-host check-apps check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations rebake firmware apps hub sdk dist web runtimes
+.PHONY: check check-sandbox check-host check-apps check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations trusted-keys trusted-keys-check vectors rebake firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -70,6 +70,20 @@ check-host:
 	    tail -5 /tmp/gorb-host-$$$$.log; fail=1; fi; \
 	done; rm -f /tmp/gorb-host-$$$$.log; exit $$fail
 	tools/orb_version.sh --self-test
+
+## trusted-keys: regenerate main/sign/orb_trusted_keys.c from the public halves of the
+## PEMs in keys/trusted/ (the firmware list and the hub's bundle must stay one file —
+## tools/host_sig_test.py fails on drift)
+trusted-keys:
+	$(PYTHON) tools/make_trusted_keys.py
+
+## trusted-keys-check: fail if the generated table is stale or keys/ is malformed
+trusted-keys-check:
+	$(PYTHON) tools/make_trusted_keys.py --check
+
+## vectors: regenerate the host_sig_test vectors under tests/fixtures/k1/
+vectors:
+	$(PYTHON) tools/host_sig_test.py --gen-vectors
 
 ## check-apps: the SDK matches the firmware, every app builds, the shelf is fresh
 check-apps:

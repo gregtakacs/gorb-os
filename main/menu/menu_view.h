@@ -108,6 +108,17 @@ void menu_view_open_phone(void);
  */
 bool menu_view_share_gate(bool press);
 
+/**
+ * K1-2: the knob confirm card's claim on the dial, called from the router's
+ * poll with the PHYSICAL knob values (latched before the injection fold, so an
+ * injected event can never answer the card). While an ask is pending it forces
+ * the confirm card over any page (painting on the edge and once a second for
+ * the patience line), spends the whole poll, and answers the ask: a press
+ * allows, a turn or a long press cancels. When the ask ends the card steps off
+ * and the owner is back where they stood. True means the ask spent this poll.
+ */
+bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress);
+
 #ifdef __cplusplus
 }
 #endif

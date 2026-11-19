@@ -58,6 +58,12 @@ static volatile const orb_app_t *s_requested;
  * produces. */
 static volatile int32_t s_inj_delta;
 static volatile bool  s_inj_press;
+/* K1-4 (docs/specs/k1-4-dev-mode.md): the PHYSICAL press latch for the poll being
+ * dispatched. Written once per poll from the encoder's own values, before the
+ * injection fold can colour them, and read by anything that must hear a hand and
+ * nothing else - today the DEVELOPER row's two-press gate. Like the confirm card's
+ * latched names, an orb.inject press cannot light it. */
+static bool             s_poll_phys;
 static volatile int32_t s_inj_push;   /* radar-plan §2.10: an injected press-and-turn */
 static volatile bool s_inj_push_end;  /* and its end */
 static volatile bool  s_inj_long;   /* the escape-hatch gesture, see input_router_inject */
@@ -462,6 +468,7 @@ static void poll_timer_cb(lv_timer_t *timer)
     if (s_sw_open_us) switch_window_close(now);
     knob_poll();
 
+    s_poll_phys = false;             /* a press is exactly one dispatch (K1-4) */
     int32_t delta   = knob_take_delta();
     int64_t press_us = 0;               /* §64.17: when the hand let go, not when we polled */
     bool    pressed = knob_take_press_at(&press_us);
@@ -472,6 +479,16 @@ static void poll_timer_cb(lv_timer_t *timer)
      * either way (knob.c). */
     int32_t push = knob_take_push_delta();
     bool push_end = knob_take_push_end();
+
+    /* K1-2 (docs/specs/k1-2-ota.md): the encoder's OWN values, latched before
+     * anything injected can join them. The confirm card is the one listener
+     * that must hear a hand and nothing else — a bench turn or an h_screen
+     * press answering a downgrade card would make the card decorative — so the
+     * gate below is fed these names, never the folded ones. */
+    const int32_t phys_delta = delta;
+    const bool    phys_press = pressed;
+    const bool    phys_long  = lpress;
+    s_poll_phys = phys_press;         /* before the fold, for the whole dispatch (K1-4) */
 
     /* Fold in anything injected. Draining the whole pending delta keeps the
      * injected path honest: it feeds the same stream a real turn feeds. The three
@@ -520,6 +537,11 @@ static void poll_timer_cb(lv_timer_t *timer)
      * a frozen-but-honest card is not a lost event. The registry, not this
      * file, knows whose view the card is (C6). */
     if (orb_app_share_gate(pressed || lpress)) return;
+
+    /* K1-2: a confirm ask owns the knob exactly like the share card owns the
+     * glass — the whole poll is spent, and only the PHYSICAL values can answer
+     * (input_router's injection fold ran above these latches, not into them). */
+    if (orb_app_confirm_gate(phys_delta, phys_press, phys_long)) return;
 
 #if CONFIG_ORB_DEBUG_HTTP
     /* The transition bench (/api/v1/debug/fx) borrows the glass for one run and
@@ -626,6 +648,16 @@ static void poll_timer_cb(lv_timer_t *timer)
     pressed = tap_gate(pressed, press_us, delta, push, was_dimmed);   /* §64.17: a double press is the claimant's */
     if (push && !orb_app_push(push)) delta += push;   /* no orb_push: an ordinary turn */
     orb_app_input(delta, pressed);
+    s_poll_phys = false;                  /* this poll's press is fully dispatched (K1-4) */
+}
+
+/* K1-4: was the press this poll carries the encoder's own, or the injection fold's?
+ * The DEVELOPER row reads it on both halves of its confirmation; the h_screen stub
+ * and orb.inject never light it, because this returns the latch taken before that
+ * fold ran. */
+bool input_router_press_physical(void)
+{
+    return s_poll_phys;
 }
 
 /* §61 (owner, 2026-11-08): a boot lands on the first app of the carousel, in the owner's

@@ -469,6 +469,32 @@ static uint32_t g_dim_to  = 600;
 static bool     idle_dim_enabled(void)    { return g_dim_on; }
 static uint32_t idle_dim_timeout_s(void)  { return g_dim_to; }
 
+/* K1-4 DEVELOPER: the page reads the sigstore's flag, writes it only through the
+ * setter, gates on the router's raw-press latch, and queues the restart through the
+ * jobs layer. Stubbed the way idle_dim is — a settable global for the flag, a
+ * recorded setter with a settable answer, a counted reboot, and a settable latch —
+ * so the scenario below scripts every state the real layer could be in, including
+ * the refused write the row has words for. */
+static bool g_devmode;                    /* the flag as the sigstore holds it    */
+static int  g_devmode_sets, g_devmode_rc; /* calls, and the answer the next one gives */
+static bool g_devmode_set_last;
+static bool orb_sigstore_devmode(void) { return g_devmode; }
+static esp_err_t orb_sigstore_set_devmode(bool on)
+{
+    g_devmode_sets++; g_devmode_set_last = on;
+    if (g_devmode_rc == ESP_OK) g_devmode = on;   /* an accepted write moves the flag */
+    return g_devmode_rc;
+}
+static int  g_reboots;                    /* orb_jobs_reboot_soon: counted, not run */
+static char g_reboot_why[40];
+static void orb_jobs_reboot_soon(const char *why)
+{
+    g_reboots++;
+    snprintf(g_reboot_why, sizeof g_reboot_why, "%s", why);
+}
+static bool g_phys = true;                /* input_router_press_physical, per check */
+static bool input_router_press_physical(void) { return g_phys; }
+
 /* FreeRTOS semaphore calls inside menu_view_service(): the lifted code must keep
  * its publish/take pair, so these are recorded rather than dropped — deleting the
  * mutex from the lift would silently test a different function. */
@@ -820,20 +846,19 @@ int main(void)
     snprintf(g_opt_label0, sizeof g_opt_label0, "diver");
     snprintf(g_opt_val0, sizeof g_opt_val0, "on the dial");
     snprintf(g_opt_label1, sizeof g_opt_label1, "neon"); g_opt_val1[0] = '\0';
-    /* Four OS rows — ABOUT, DISPLAY, UNITS, APPS (2026-11-01: TZ left because
-     * the hub sets the home and the home the zone; 2026-11-07: PERMISSIONS and
-     * the per-app rows went into APPS, one page per app) — then the service
+    /* Five OS rows — ABOUT, DISPLAY, UNITS, APPS, DEVELOPER (K1-4 added the fifth:
+     * developer mode is set on the dial and nowhere else) — then the service
      * pages, then exit. Every index below is derived from top_os_rows() rather
      * than written out, because a check that hardcodes "exit is row 5" goes red
      * for the wrong reason the day the OS grows a row, and a suite that cries
      * wolf at a legitimate new row is a suite someone turns off. */
     const int OSN = top_os_rows(), EXIT = OSN;
-    ck("top page is the OS's four rows, then exit — an app with options adds none",
-       OSN == 4 && page_rows() == 5);
-    ck("row order ABOUT/DISPLAY/UNITS/APPS/exit",
+    ck("top page is the OS's five rows, then exit — an app with options adds none",
+       OSN == 5 && page_rows() == 6);
+    ck("row order ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/exit",
        !strcmp(rowline(0),"ABOUT") && !strcmp(rowline(1),"DISPLAY") &&
        !strcmp(rowline(2),"UNITS") && !strcmp(rowline(3),"APPS") &&
-       !strcmp(rowline(EXIT),"exit"));
+       !strcmp(rowline(4),"DEVELOPER") && !strcmp(rowline(EXIT),"exit"));
     /* UNITS (weather-plan §2.1): four knob-edited rows and back, each naming the
      * choice in force, and an edit's range is that quantity's choices. */
     { const page_t *spg = NULL; (void)spg;
@@ -972,6 +997,87 @@ int main(void)
        g_menu_exits == 2 && !s_armed && s_pg == &s_pages[PG_LANDING]);
     ck("the exit from DISPLAY stores the page and the row",
        g_nvs_written && g_nvs_pg == PG_DISPLAY && g_nvs_cur == 1);
+    /* ---- K1-4 DEVELOPER: the mode row's two physical presses -----------------
+     * The lifted page runs against the sigstore/jobs/router stubs above: the
+     * flag is scripted, the setter records, the reboot counts, and the raw-press
+     * latch answers exactly what each check asks for. The mutants below remove
+     * one promise this walk makes apiece; none of them survives it. */
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 4; s_busy = false;
+    g_devmode = false; g_devmode_sets = 0; g_devmode_rc = ESP_OK; g_reboots = 0; g_phys = true;
+    menu_view_apply_input(0, true);
+    ck("the DEVELOPER row opens the DEVELOPER page at its mode row",
+       s_pg == &s_pages[PG_DEV] && s_cur == 0);
+    s_dev_arm = -1; s_dev_err = false; s_dev_restarting = false;
+    ck("DEVELOPER is the mode row and back, off spelled as off",
+       page_rows() == 2 && !strcmp(rowline(0), "developer mode:  off") &&
+       !strcmp(rowline(1), "<- back"));
+    ck("the page names itself and the hint says push: change",
+       !strcmp(title_dev(), "DEVELOPER") &&
+       !strcmp(page_hint(), "rotate: choose   push: change"));
+    g_phys = false;                          /* an orb.inject / h_screen press    */
+    menu_view_apply_input(0, true);
+    ck("an injected press does not arm the mode row",
+       g_devmode_sets == 0 && s_dev_arm == -1 &&
+       !strcmp(rowline(0), "developer mode:  off"));
+    g_phys = true;                           /* the encoder's own press           */
+    menu_view_apply_input(0, true);
+    ck("the first physical press arms, and the ask names the way it would turn",
+       s_dev_arm == 0 && g_devmode_sets == 0 &&
+       !strcmp(rowline(0), "press again to turn on (unsigned apps run; restarts)"));
+    turn_down(1); turn_up(1);                /* one detent each way               */
+    ck("a turn disarms, and the row is the plain flag again",
+       s_dev_arm == -1 && g_devmode_sets == 0 &&
+       !strcmp(rowline(0), "developer mode:  off"));
+    menu_view_apply_input(0, true);          /* arm                               */
+    g_phys = false; menu_view_apply_input(0, true);
+    ck("an injected press while armed disarms instead of confirming",
+       s_dev_arm == -1 && g_devmode_sets == 0);
+    g_phys = true;
+    menu_view_apply_input(0, true);          /* arm                               */
+    menu_view_apply_input(0, true);          /* confirm: off -> on                */
+    ck("the second physical press writes the flag the toggle way",
+       g_devmode_sets == 1 && g_devmode_set_last == true && g_devmode == true);
+    ck("an accepted write says restarting and queues the sanctioned reboot",
+       g_reboots == 1 && !strcmp(g_reboot_why, "developer mode") &&
+       !strcmp(rowline(0), "restarting..."));
+    s_dev_restarting = false;                /* the reboot lands; this boot seals on */
+    ck("the row reads the flag it just moved",
+       !strcmp(rowline(0), "developer mode:  on"));
+    g_devmode_rc = ESP_FAIL; g_devmode_sets = 0;
+    menu_view_apply_input(0, true);          /* arm on the on flag                */
+    ck("armed on an on flag, the ask names turning off",
+       !strcmp(rowline(0), "press again to turn off (unsigned apps stop; restarts)"));
+    menu_view_apply_input(0, true);          /* confirm, refused by the store     */
+    ck("a refused write shows its own words and changes nothing",
+       !strcmp(rowline(0), "could not save; nothing changed") && g_devmode == true &&
+       g_reboots == 1 && s_dev_arm == -1);
+    g_devmode_rc = ESP_OK;
+    menu_view_apply_input(0, true);          /* the refusal is a moment, not a state */
+    ck("the row arms fresh after a refusal",
+       !strcmp(rowline(0), "press again to turn off (unsigned apps stop; restarts)"));
+    menu_view_opt_long();                    /* a hold: unarm_arms, and the door out */
+    ck("a long press disarms the developer row", s_dev_arm == -1);
+    s_armed = true; s_pg = &s_pages[PG_DEV]; s_cur = 0; g_devmode_sets = 0;
+    menu_view_apply_input(0, true);
+    ck("and the press after that hold arms rather than confirms",
+       s_dev_arm == 0 && g_devmode_sets == 0);
+    s_cur = 1;                               /* the cursor onto the back row      */
+    menu_view_apply_input(0, true);          /* and a press: leaving while armed  */
+    ck("back from DEVELOPER lands on the top page's DEVELOPER row",
+       s_pg == &s_pages[PG_TOP] && s_cur == 4);
+    ck("leaving the page with an arm up disarms it (no arm rides the page)",
+       s_dev_arm == -1 && g_devmode_sets == 0);
+    s_cur = 4;
+    menu_view_apply_input(0, true);          /* re-open DEVELOPER                 */
+    ck("and the row greets re-entry with the plain flag, not the ask it was left on",
+       s_pg == &s_pages[PG_DEV] && s_cur == 0 && s_dev_arm == -1 &&
+       !strcmp(rowline(0), "developer mode:  on"));
+    dev_disarm();
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false;
+    g_devmode = false; g_phys = true;
+    s_uninst_arm = -1;
+    ck("the walk leaves the shell clean for the checks below it",
+       s_pg == &s_pages[PG_TOP] && s_cur == 0);
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
 
     /* ---- D19 and the themes, as an app's two sub-menus (2026-11-07) ----
@@ -2693,6 +2799,40 @@ MUTATIONS = [
      '        strstr(s_ui.status, "press again to erase the card copy"))\n'
      "        s_ui.status[0] = '\\0';",
      "s_ui.status[0] = '\\0';"),
+    # K1-4's two-press rule, one mutant per promise the DEVELOPER row makes. The
+    # behavioural walk in the harness kills each: a row that arms on injection,
+    # restarts on refusal, or keeps its arm across a detent, a page change or a
+    # hold, fails a ck the moment the mutation is compiled in.
+    ("K1-4: the DEVELOPER row leaves the top page",
+     '    { "DEVELOPER",   PG_DEV,         NULL },\n',
+     ''),
+    ("K1-4: back from DEVELOPER lands on the wrong top row",
+     "                     .hint = hint_dev, .act = act_dev,\n"
+     "                     .back_to = PG_TOP, .back_cur = 4 },",
+     "                     .hint = hint_dev, .act = act_dev,\n"
+     "                     .back_to = PG_TOP, .back_cur = 0 },"),
+    ("K1-4: the developer arm outlives a cursor move",
+     "    s_cardrm_arm = -1;\n    dev_disarm();",
+     "    s_cardrm_arm = -1;"),
+    ("K1-4: the developer arm outlives the page it was armed on",
+     "    edit_end();                          /* an edit never outlives its page */\n"
+     "    dev_disarm();                        /* K1-4: nor does the developer arm */",
+     "    edit_end();                          /* an edit never outlives its page */"),
+    ("K1-4: the mode row answers an injected press",
+     "    if (!input_router_press_physical()) {       /* an injected press never arms and */",
+     "    if (!input_router_press_physical() && false) { /* mutant */"),
+    ("K1-4: the confirm forgets the write",
+     "    const esp_err_t e = orb_sigstore_set_devmode(!s_dev_on_at_arm);",
+     "    const esp_err_t e = ESP_OK; (void)s_dev_on_at_arm;"),
+    ("K1-4: a refused write still restarts",
+     "        s_dev_err = true;                       /* `could not save; nothing changed` */\n"
+     "        repaint();\n"
+     "        return;                                 /* and no restart: nothing changed   */",
+     "        s_dev_err = true;\n"
+     "        repaint();"),
+    ("K1-4: the row stops reading the flag it gates on",
+     "            const bool on = orb_sigstore_devmode();",
+     "            const bool on = false;"),
 ]
 
 def run_mutations():
@@ -2826,8 +2966,8 @@ def main():
     check("the table rows name every page id exactly once",
           sorted(entry_ids) == sorted(["LANDING", "TOP", "APP", "DISPLAY", "CAPS",
                                        "APPS", "APPACT",
-                                       "ABOUT", "SHARE", "UNITS", "GO", "PHONE"])
-          and len(entry_ids) == 12, ",".join(entry_ids))
+                                       "ABOUT", "SHARE", "UNITS", "GO", "PHONE", "DEV"])
+          and len(entry_ids) == 13, ",".join(entry_ids))
     # The retired page keeps its number, so a stored menu position keeps its
     # meaning, and is neither a page nor restorable; CAPS needs a selected app,
     # which a stored page id cannot re-derive.
@@ -2872,9 +3012,16 @@ def main():
     # its row: it opens on a QR code for the orb's own page.
     # 2026-11-07: PERMISSIONS went into APPS (one page per app), and UNITS moved
     # above it, so every back_cur below was re-read against this order.
-    check("the OS's top rows are ABOUT, DISPLAY, UNITS, APPS",
-          labels == ["ABOUT", "DISPLAY", "UNITS", "APPS"],
+    check("the OS's top rows are ABOUT, DISPLAY, UNITS, APPS, DEVELOPER",
+          labels == ["ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER"],
           ",".join(labels))
+    # K1-4: DEVELOPER is the fifth row of the OS run, after APPS, and its page
+    # says its own parent row. It is deliberately absent from pos_restorable:
+    # the page it would restore to arms on a value a restart owns.
+    check("DEVELOPER lands back on its own top row and presses through its gate",
+          ".back_cur = 4" in entry("DEV") and ".back_to = PG_TOP" in entry("DEV")
+          and ".act = act_dev" in entry("DEV") and ".hint = hint_dev" in entry("DEV")
+          and ".rows = rows_dev" in entry("DEV") and ".label = label_dev" in entry("DEV"))
     # P5.3's two new sub-pages say their own parent row, and ABOUT promises the
     # inertness its hint claims: no act hook means no press can do anything.
     check("APPS and ABOUT land back on their own top rows",
@@ -2906,9 +3053,11 @@ def main():
           # four: leaving the catalog, the two firing presses (D38's pair), and
           # the cursor move. Miss the one in apply_input and a detent leaves an
           # arm live; miss its line and the glass still says press again. The
-          # fifth (2026-11-07) is leaving an app's own page, which carries the
-          # doors now.
-          and tcode.count("unarm_arms();") == 5
+          # five (2026-11-07) is leaving an app's own page, which carries the
+          # doors now; the sixth (K1-4) is the hold's own leaving in
+          # menu_view_opt_long, so a long press disarms every arm the menu owns
+          # before it is out the door — the developer row's included.
+          and tcode.count("unarm_arms();") == 6
           and tcode.count("s_uninst_arm != door_subject()") == 1
           and tcode.count("s_uninst_arm == door_subject()") == 1
           and tcode.count("s_cardrm_arm != door_subject()") == 1

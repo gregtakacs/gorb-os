@@ -676,6 +676,11 @@ def lint(src):
         for want in ("ORBAPP_GEOM_BYTES_MAX", "0x20000u", "ORBAPP_EDITOR_MAX", "0x1000u"):
             if want not in terms:
                 bad.append("D37: ORB_APP_UPLOAD_MAX lost its %s term: %s" % (want, terms))
+        # K1-3: the largest legal FILE grew again — the signature trailer, TRAILER_MAX
+        # (docs/signing.md §3): header 4 + 4 records of (36 + 384) + footer 16 = 1688.
+        if "1688u" not in terms:
+            bad.append("K1-3: ORB_APP_UPLOAD_MAX lost its 1688u trailer term — a signed "
+                       "4-record container is refused by the door before the check sees it")
         if "ART" in terms.upper().replace("PART", ""):
             bad.append("P4b: the upload bound grew an art term again — the largest "
                        "installable container is header + settings + geometry, and "
@@ -710,6 +715,64 @@ def lint(src):
             bad.append("D36: %r survives in the installer code — the factory tier was cut "
                        "with the in-image apps; a revived rung here is a second shipping "
                        "path the hub must not have to out-guess" % gone)
+
+    # ---- K1-3: the signature check, the seal, and the LAN version order -------
+    # 14a. the check runs in the shared ladder and BEFORE the first erase: a bad
+    #      trailer must cost a sentence, not a slot (same discipline D9 prices).
+    order("sig_gate(src, h, &seal", "copy_prefix(p, src, h",
+          "the signature check must run before anything erases")
+    if "const orb_sig_verdict_t v;" in src or src.count("orb_sig_app_check(") != 1:
+        bad.append("K1-3: orb_sig_app_check must be called exactly once, inside sig_gate — "
+                   "one check for every source, in this one place")
+    if "e = write_slot_seal(p, v.slot, &seal, &fw);" not in ladder:
+        bad.append("K1-3: the seal must be written in the ladder, after the geometry "
+                   "read-back and before the header (write_slot_seal call missing)")
+    order("verify_slot_geom(", "write_slot_seal(",
+          "the seal belongs to a slot whose geometry already read back intact")
+    order("write_slot_seal(", "write_slot_header(",
+          "the seal must land before the header makes the slot live (D9: header last)")
+    # 14b. the refusal sentences are the contract's, verbatim — the page, the log
+    #      and the hub repeat them, so they are pinned here rather than paraphrased.
+    for lit in ("this app is not signed by a key this orb trusts; ",
+                "turn on developer mode in Settings to install it",
+                "the app's signature block is damaged: ",
+                "the app's signature does not match it: ",
+                " is already installed",
+                "the older version was not allowed on the orb",
+                "another question is on the orb's glass; try again"):
+        if lit not in src:
+            bad.append("K1-3: refusal sentence lost: %r" % lit)
+    # 14c. the knob ask is the LAN door's alone. The guard's words are pinned
+    #      structurally: lan_ask is set only under `if (lan)`, is asked only
+    #      under `if (lan_ask)`, and orb_confirm_ask appears exactly once.
+    if src.count("orb_confirm_ask(") != 1 or "if (lan_ask) {" not in ladder \
+            or "lan_ask = (vord == ORB_VER_ASK);" not in ladder \
+            or "if (lan) {" not in ladder:
+        bad.append("K1-3: the version ask must exist once, guarded by lan_ask, which is "
+                   "set only under `if (lan)` — the menu's reinstall never pays a knob")
+    if "install_from_stem(stem, false, why, whysz)" not in src or \
+            "install_from_stem(r->stem, true, why, sizeof why)" not in src:
+        bad.append("K1-3: only the card front is LAN — orb_app_install passes false and "
+                   "install_job (the LAN worker) passes true")
+    # 14d. the boot applies the load rule per slot, and a held row registers
+    #      refused through the existing mechanism (never a parallel one).
+    if "const orb_load_rule_t rule = orb_seal_load_rule(sst," not in src:
+        bad.append("K1-3: the boot walk must ask orb_seal_load_rule for every slot — "
+                   "the rule lives in orb_app_seal.c so nothing else can improvise it")
+    if src.count("orb_seal_parse(sealbuf, &seal, seal_crc)") < 2:
+        bad.append("K1-3: both the boot walk and the module load must parse the seal "
+                   "through the shared pack/parse (seal_crc adapter)")
+    if "\"held: %s\"" not in src or "orb_svc_note_refused(held" not in src:
+        bad.append("K1-3: a held row must surface through orb_svc_note_refused, "
+                   "not a parallel refused-word mechanism")
+    if "if (legacy_new)\n        orb_sigstore_legacy_capture(leg_slot, leg_crc, n_leg);" not in src or \
+            "orb_sigstore_legacy_done()" not in src:
+        bad.append("K1-3: the first boot's legacy photo must be captured once, behind "
+                   "the legdone marker")
+    if "memcmp(code_hash, seal.code_sha256" not in src:
+        bad.append("K1-3: the module load must rehash the code region against the seal")
+    if "orb_sigstore_legacy_drop((uint8_t)fslot)" not in src:
+        bad.append("K1-3: uninstall must drop the slot's legacy licence with its header")
     return bad
 
 
@@ -775,9 +838,10 @@ MUTATIONS = [
         "const char *vv = NULL; (void)verify_payload;")),
     ("slot header written before the geometry reads back", "device",
      _m("    if (e == ESP_OK) e = verify_slot_geom(p, h, v.slot, &fw);\n"
-        "    if (e == ESP_OK) e = write_slot_header(p, v.slot, raw, &fw);",
+        "    if (e == ESP_OK) {\n        /* K1-3: the seal goes between",
         "    if (e == ESP_OK) e = write_slot_header(p, v.slot, raw, &fw);\n"
-        "    if (e == ESP_OK) e = verify_slot_geom(p, h, v.slot, &fw);")),
+        "    if (e == ESP_OK) e = verify_slot_geom(p, h, v.slot, &fw);\n"
+        "    if (e == ESP_OK) {\n        /* K1-3: the seal goes between")),
 
     ("caps sourced from a scan row, not the header", "device",
      _m("row.caps       = h->caps;", "row.caps       = 0;")),
@@ -850,6 +914,21 @@ MUTATIONS = [
         "    static char why[160];",
         "     * httpd task, one upload at a time (orb_app_upload_begin's gate). */\n"
         "    char why[128];")),
+    # K1-3: the check-before-erase, seal-before-header and LAN-only-ask orders, and
+    # the boot's load rule, each pinned by the mutant that would break it.
+    ("K1-3: signature check skipped (erase runs on an unchecked trailer)", "device",
+     _m("const esp_err_t sg = sig_gate(src, h, &seal, bad, sizeof bad);",
+        "const esp_err_t sg = ESP_OK;")),
+    ("K1-3: seal never written (slot goes live with no recorded check)", "device",
+     _m("        e = write_slot_seal(p, v.slot, &seal, &fw);\n", "")),
+    ("K1-3: knob question leaks to the menu (lan_ask guard dropped)", "device",
+     _m("if (lan_ask) {", "if (1) {")),
+    ("K1-3: boot runs whatever it finds (load rule bypassed)", "device",
+     _m("const orb_load_rule_t rule = orb_seal_load_rule(sst,",
+        "const orb_load_rule_t rule = ORB_LOAD_YES; (void)orb_seal_load_rule(sst,")),
+    ("K1-3: legacy photo re-taken every boot (guard dropped)", "device",
+     _m("    if (legacy_new)\n        orb_sigstore_legacy_capture(leg_slot, leg_crc, n_leg);",
+        "    orb_sigstore_legacy_capture(leg_slot, leg_crc, n_leg);")),
 ]
 
 

@@ -1016,13 +1016,17 @@ async function flashJoinedAgain(port, mac) {
   return true;
 }
 
-// wifiUpdate is the OTA door, and the one place a version verdict is acted on.
-// A downgrade is offered rather than refused: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
-// means the bootloader reverts an image that never marks itself valid, so the
-// hardware holds the safety a page cannot infer from a stamp. The confirm exists so
-// stepping backwards is a deliberate press rather than a second click on an upgrade.
-// ffForced is set only by a downgrade refusal from the hub, and cleared every
-// time the modal opens, so a press that forces an upgrade can never leak into the
+// wifiUpdate is the OTA door, and the one place a version verdict is acted on. A push
+// that is not provably newer is offered rather than refused: CONFIG_BOOTLOADER_APP_
+// ROLLBACK_ENABLE=y means the bootloader reverts an image that never marks itself valid,
+// so the hardware holds the safety a page cannot infer from a stamp. The confirm exists
+// so stepping backwards is a deliberate press rather than a second click on an upgrade —
+// and since K1 it is not the last press: the orb paints its own card and waits for the
+// knob, which is what the button and the state line now say. An identical build has no
+// press at all, offered or otherwise: the hub refuses it with or without force, because a
+// rebuild of what a board runs reboots it to change nothing.
+// ffForced is set only by a refusal the hub marked overridable, and cleared every
+// time the modal opens, so a press that forces a downgrade can never leak into the
 // next board opened in the same page.
 let ffForced = false;
 
@@ -1055,6 +1059,7 @@ function ffWatchStart(ip) {
       const kb = (n) => Math.round((n || 0) / 1024);
       const line = p.phase === "uploading"
         ? "sending " + kb(p.sent) + " of " + kb(p.total) + " KB \u2014 " + p.pct + "%"
+        : p.phase === "confirm on the orb" ? "waiting for the knob: press it on the orb, and it takes this build"
         : p.phase === "staged" ? "staged in the spare slot; asking the orb to reboot\u2026"
         : p.phase === "confirming" ? "the reboot answer died on the wire; waiting for the orb to come back on the new stamp"
         : p.phase === "staged, no reboot ack" ? "staged, but the orb never answered the reboot; it boots the new image at its next restart"
@@ -1079,18 +1084,22 @@ async function wifiUpdate() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) {
-      // A downgrade refusal is not an error to display, it is a second click
-      // waiting to happen. The hub named the verdict, so the button changes and
-      // says what the extra press costs; the rollback flag in the bootloader is
-      // what makes the press recoverable rather than hopeful.
-      if (j.overridable && (j.verdict === "downgrade" || j.verdict === "same-version") && !ffForced) {
+      // A refusal the hub marks overridable is not an error to display, it is a second
+      // click waiting to happen — and, since K1, a click that only opens the orb's own
+      // card. The hub named the verdict, so the button changes and says what the extra
+      // press costs and where the hand has to go next; the rollback flag in the
+      // bootloader is what makes the press recoverable rather than hopeful.
+      if (j.overridable && !ffForced) {
         ffForced = true;
-        go.textContent = j.verdict === "downgrade" ? "Flash anyway over Wi-Fi" : "Flash this hub's build over Wi-Fi";
+        go.textContent = "Push it anyway (press the knob on the orb when it asks)";
         go.disabled = false;
         $("#ff-bar").hidden = true;
-        state.textContent = j.error + " The bootloader rolls back if the new image never boots.";
+        state.textContent = j.error + " The orb asks for a press of its knob before it takes this build.";
         return;
       }
+      // Everything else, the identical version included, is the hub's last word: no
+      // second press exists for it, so the button stays where it was and the sentence
+      // the hub wrote is what the operator reads.
       throw new Error(j.error || ("HTTP " + r.status));
     }
     const d = j.data || {};

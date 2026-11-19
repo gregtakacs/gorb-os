@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """release_assets_check.py — a release's files and its sha256sums.txt, held to each other (SH1 step 2).
 
-    release_assets_check.py --dist DIR [--require NAME]...
-    release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]...
+    release_assets_check.py --dist DIR [--require NAME]... [--require-sig]
+    release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]... [--require-sig]
     release_assets_check.py --help
 
 A release carries `sha256sums.txt`: one line per file the run attached, written once, at draft
@@ -28,6 +28,11 @@ Two modes, one set of rules:
 --require NAME (repeatable) says the release must carry NAME at all: a release that lost a whole
 file to a failed upload is not the release that was drafted.
 
+sha256sums.txt.sig — the detached signature over sha256sums.txt (orbsign.py sign-sums, K1 step
+5) — is the one file a release may carry that sha256sums.txt does not list, in both modes: it is
+the signature over the list, and a list cannot name its own signature. --require-sig says the
+release must carry it: an unsigned release is a finding, not a warning, wherever the flag is set.
+
 Every problem found is printed, one per line, as a GitHub `::error::` annotation, and the exit
 code is 1. A clean release prints one line and exits 0. A wrong command line, or a file named on
 it that cannot be read, exits 2 with the usage.
@@ -45,6 +50,7 @@ import sys
 
 PROG = "release_assets_check.py"
 SUMS = "sha256sums.txt"
+SIG = SUMS + ".sig"   # the detached signature over SUMS: the one file a release may carry unlisted
 
 # The site's cap on the checksums file: it is tens of lines, and that is the most of it the
 # pull parses (release-pull.ts MAX_SUMS_BYTES). Over it, nothing is trusted.
@@ -61,8 +67,8 @@ SUM_LINE = re.compile(r"^([0-9a-f]{64}) [ *]([^/\\\s][^/\\]*)$")
 # computed none — an asset in state starter is being scanned and carries neither.
 GITHUB_SHA256 = re.compile(r"^sha256:([0-9a-f]{64})$")
 
-USAGE = "usage: release_assets_check.py --dist DIR [--require NAME]...\n" \
-        "       release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]...\n"
+USAGE = "usage: release_assets_check.py --dist DIR [--require NAME]... [--require-sig]\n" \
+        "       release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]... [--require-sig]\n"
 
 
 class UsageExit(Exception):
@@ -164,7 +170,7 @@ def digest_of(path, name, problems):
         return None
 
 
-def check_dist(directory, requires, problems):
+def check_dist(directory, requires, problems, require_sig=False):
     """The merged artifact directory: its files and its checksums agree, counting both ways."""
     sums_path = os.path.join(directory, SUMS)
     if not os.path.exists(sums_path):
@@ -194,6 +200,8 @@ def check_dist(directory, requires, problems):
         if kind is not None:
             problems.append("%s in dist/ is %s, and the release attaches files" % (name, kind))
             continue
+        if name == SIG:
+            continue   # the signature over the list: the one file allowed unlisted, in any dist
         if name not in want:
             problems.append("%s is in dist/ but %s does not list it" % (name, SUMS))
             continue
@@ -205,6 +213,9 @@ def check_dist(directory, requires, problems):
     for name, _digest in listed:
         if not os.path.exists(os.path.join(directory, name)):
             problems.append("%s is listed in %s but is not in dist/" % (name, SUMS))
+    if require_sig and not os.path.exists(os.path.join(directory, SIG)):
+        problems.append("%s is required of this release, and the release carries no signature "
+                        "over %s" % (SIG, SUMS))
     return len(listed)
 
 
@@ -243,7 +254,7 @@ def assets_of(blob, problems):
     return out
 
 
-def check_release(assets_path, sums_path, requires, problems):
+def check_release(assets_path, sums_path, requires, problems, require_sig=False):
     """The draft or published release, as GitHub reports it, against the checksums file."""
     assets = assets_of(read_named(assets_path), problems)
     if assets is None:
@@ -257,6 +268,9 @@ def check_release(assets_path, sums_path, requires, problems):
     if SUMS not in assets:
         problems.append("%s is not attached to the release, and it is the release's own list of "
                         "its files" % SUMS)
+    if require_sig and SIG not in assets:
+        problems.append("%s is required of this release, and the release carries no signature "
+                        "over %s" % (SIG, SUMS))
 
     for name, asset in sorted(assets.items()):
         state = asset.get("state")
@@ -273,8 +287,8 @@ def check_release(assets_path, sums_path, requires, problems):
             problems.append("%s is attached with a digest that is not a GitHub sha256: %s"
                             % (name, json.dumps(digest)))
             continue
-        if name == SUMS:
-            continue   # the manifest: checked as an asset, and it lists the rest
+        if name in (SUMS, SIG):
+            continue   # the manifest and its signature: checked as assets, and they list the rest
         got = m.group(1)
         if name not in want:
             problems.append("%s is attached to the release but %s does not list it" % (name, SUMS))
@@ -290,12 +304,15 @@ def check_release(assets_path, sums_path, requires, problems):
 
 def main(argv):
     mode, directory, assets_path, sums_path, requires = None, None, None, None, []
+    require_sig = False
     args = list(argv[1:])
     while args:
         a = args.pop(0)
         if a in ("--help", "-h"):
             sys.stdout.write(USAGE)
             return 0
+        elif a == "--require-sig":
+            require_sig = True
         elif a == "--dist":
             if mode or not args:
                 sys.stderr.write(USAGE)
@@ -331,9 +348,9 @@ def main(argv):
     problems = []
     try:
         if mode == "dist":
-            count = check_dist(directory, requires, problems)
+            count = check_dist(directory, requires, problems, require_sig)
         else:
-            count = check_release(assets_path, sums_path, requires, problems)
+            count = check_release(assets_path, sums_path, requires, problems, require_sig)
     except UsageExit:
         return 2
 

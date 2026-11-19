@@ -117,12 +117,13 @@ func TestOrbUpdateGatesThenStagesAndReboots(t *testing.T) {
 		t.Fatalf("update of an ungranted address: %d %v", code, env["error"])
 	}
 
-	// Granted, and the downgrade refusal says which side is newer in the hub's
-	// own words rather than leaving the button to discover it.
+	// Granted, and the downgrade refusal says what the hub carries against what the
+	// orb runs and names the knob, because K1's orb asks before it takes a build
+	// that is not provably newer (docs/signing.md §5, ruling 56).
 	s.grants.learnAs(ip, "44:bd:8d:78:26:18")
 	o.SetFirmware("v9.9.9+bbbbbbb")
 	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q}`, ip))
-	if env["ok"] == true || !strings.Contains(fmt.Sprint(env["error"]), "newer than this hub") {
+	if env["ok"] == true || !strings.Contains(fmt.Sprint(env["error"]), "needs a knob press on the orb") {
 		t.Errorf("a downgrade was not refused as one: %v", env["error"])
 	}
 	// The refusal is also a contract with the page, which must recognise a
@@ -134,30 +135,38 @@ func TestOrbUpdateGatesThenStagesAndReboots(t *testing.T) {
 	if env["verdict"] != "downgrade" {
 		t.Errorf("a downgrade refusal must carry verdict \"downgrade\", got %v", env["verdict"])
 	}
-	// Forced, the same downgrade is pushed: rollback is enabled in the bootloader,
-	// so the orb reverts an image that never validates and the operator's judgement
-	// is a press rather than a refusal.
-	if _, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q,"force":true}`, ip)); env["ok"] != true {
+	// Forced, the same downgrade is pushed — with a hand on the orb's knob to
+	// answer the card it paints. Rollback is enabled in the bootloader, so the orb
+	// reverts an image that never validates and the operator's judgement is a press
+	// rather than a refusal; the hub's half of the record is the log line §5 wants.
+	o.SetKnobAnswer("press")
+	hubLog := strings.Builder{}
+	restoreLog := swapLogOutput(&hubLog)
+	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q,"force":true}`, ip))
+	restoreLog()
+	if env["ok"] != true {
 		t.Errorf("a forced downgrade was not pushed: %v", env["error"])
 	}
-	// A no-op gets no retry: forcing it would reboot a board to change nothing.
+	if !strings.Contains(hubLog.String(), "downgrade over Wi-Fi") ||
+		!strings.Contains(hubLog.String(), "v9.9.9+bbbbbbb -> v1.0.13+aaaaaaa") {
+		t.Errorf("the hub logged no downgrade of record: %q", hubLog.String())
+	}
+	// A no-op gets no retry: forcing it would reboot a board to change nothing, and
+	// since K1 the second press does not exist for it at all.
 	o.SetFirmware("v1.0.13+aaaaaaa")
 	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q}`, ip))
 	if env["overridable"] == true {
 		t.Error("a no-op refusal carries overridable, so the modal would offer a press that changes nothing")
 	}
-	if env["verdict"] == nil {
-		t.Error("a no-op refusal carries no verdict, so the page cannot say why it stopped")
+	if env["verdict"] != "identical" {
+		t.Errorf("a no-op refusal carries verdict %v, want \"identical\"", env["verdict"])
 	}
-	if env["ok"] == true || !strings.Contains(fmt.Sprint(env["error"]), "already runs") {
+	if env["ok"] == true || !strings.Contains(fmt.Sprint(env["error"]), "already runs this firmware") {
 		t.Errorf("a same-version update was not refused as a no-op: %v", env["error"])
 	}
-	// Another build of the same release (a dev image, then the release) is not a no-op:
-	// the bytes differ, so it refuses once with the second press offered.
 	o.SetFirmware("v1.0.13+ccccccc-dirty")
 	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q}`, ip))
-	if env["ok"] == true || env["overridable"] != true || env["verdict"] != "same-version" ||
-		!strings.Contains(fmt.Sprint(env["error"]), "another build of this release") {
+	if env["ok"] == true || env["overridable"] != true || env["verdict"] != "same-version" {
 		t.Errorf("another build of the release was not offered a second press: %v", env)
 	}
 	o.SetFirmware("v1.0.0+aaaaaaa")
@@ -381,7 +390,11 @@ func TestABoardAnsweringOldAfterALostRebootAckFailsHonestly(t *testing.T) {
 
 	// The reboot POST reaches nothing at all (no slot staged, nothing booted):
 	// drop the connection every time it is asked, and leave the fake on its
-	// old stamp answering status.
+	// old stamp answering status. The override says so here rather than the
+	// bytes, because this is the board the bootloader rolled back: it took the
+	// commit, the new image never validated, and it woke wearing the stamp it
+	// came in with.
+	o.SetOTANextFW("v1.0.0+aaaaaaa")
 	o.SetRebootDies(99)
 	code, env := postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q}`, ip))
 	if env["ok"] == true {
@@ -408,4 +421,84 @@ func getJSONHandlerRaw(t *testing.T, h http.HandlerFunc, query string) (int, map
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
+}
+
+// The K1 order's edges at the update door, one hub and one fake standing through them
+// all: what force buys, what it does not, and which refusal sentence belongs to which
+// device answer. Together these pin the half of docs/signing.md §5 the hub owns — the
+// door refuses on the orb's rule, and the orb's own refusals reach the operator in the
+// hub's words rather than as a status code.
+func TestK1FirmwareOrderEdgesOnTheUpdateDoor(t *testing.T) {
+	s := newHub()
+	s.adoptFirmware(stampedBundle(t, "v1.0.13+aaaaaaa"))
+	o := orbfake.New()
+	o.SetAddress("44bd8d782618", "127.0.0.1")
+	ip, _ := fakeOrbServer(t, s, o)
+	s.grants.learnAs(ip, "44:bd:8d:78:26:18")
+
+	// Identical, and forced: the one refusal force does not reach. The fake answers
+	// status and nothing else — no OTA door was dialed, so no byte crossed and no slot
+	// moved, which is the whole claim of the refusal.
+	o.SetFirmware("v1.0.13+aaaaaaa")
+	_, env := postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q,"force":true}`, ip))
+	if env["ok"] == true || env["verdict"] != "identical" || env["overridable"] != false {
+		t.Errorf("identical + force -> %v, want a verdict=identical overridable=false refusal", env)
+	}
+	for _, c := range o.Calls() {
+		if strings.Contains(c, "/api/v1/ota") {
+			t.Fatalf("the identical refusal still posted the image (%s)", c)
+		}
+	}
+
+	// Older, forced, and the knob is turned down: the hub pushed as far as force can
+	// push — the card went up and the owner declined it — and the hub's sentence says
+	// nobody pressed and nothing changed, which is also what the fake's state says.
+	o.SetFirmware("v9.9.9+bbbbbbb")
+	o.SetKnobAnswer("turn")
+	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q,"force":true}`, ip))
+	if env["ok"] == true || !strings.Contains(fmt.Sprint(env["error"]),
+		"nobody pressed the knob on the orb within a minute; nothing changed") {
+		t.Errorf("a turned-down forced push -> %v, want the knob refusal in the hub's words", env["error"])
+	}
+	if staged, _, fw := o.OTAState(); staged != 0 || fw != "v9.9.9+bbbbbbb" {
+		t.Errorf("the turned-down push moved the board: staged=%d fw=%q", staged, fw)
+	}
+
+	// Newer, so the order gate is silent, and the seal answers instead: k1-2's sentence
+	// names the verdict, and the hub adds the one fact the operator can act on — the
+	// cable is the door that ignores keys.
+	o.SetFirmware("v1.0.0+aaaaaaa")
+	o.SetRefuseSignature("untrusted")
+	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q}`, ip))
+	if env["ok"] == true || !strings.Contains(fmt.Sprint(env["error"]),
+		"the orb refused the firmware's signature (untrusted)") ||
+		!strings.Contains(fmt.Sprint(env["error"]), "the USB cable can flash anything") {
+		t.Errorf("a seal refusal -> %v, want the signature sentence with the cable's exception", env["error"])
+	}
+	o.SetRefuseSignature("")
+
+	// Another build of the same release, forced and pressed: the order says ask, the
+	// press says yes, and the bytes differ, so it goes — same-version is overridable,
+	// not identical, and the hub is not the one holding the key.
+	o.SetFirmware("v1.0.13+ccccccc-dirty")
+	o.SetKnobAnswer("press")
+	hubLog := strings.Builder{}
+	restoreLog := swapLogOutput(&hubLog)
+	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q,"force":true}`, ip))
+	restoreLog()
+	if env["ok"] != true {
+		t.Errorf("a forced, pressed same-release rebuild was not pushed: %v", env["error"])
+	}
+	if !strings.Contains(hubLog.String(), "v1.0.13+ccccccc-dirty -> v1.0.13+aaaaaaa") {
+		t.Errorf("the hub did not log the downgrade it forced: %q", hubLog.String())
+	}
+
+	// An orb reporting a stamp no parser reads is an `ask`, not a pass and not a
+	// refusal: force plus the owner's press takes it, because the one fact the hub
+	// cannot have — which way this push goes — is exactly the one the knob settles.
+	o.SetFirmware("today's build, probably")
+	_, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q,"force":true}`, ip))
+	if env["ok"] != true {
+		t.Errorf("an unparseable orb stamp + force was not pushed: %v", env["error"])
+	}
 }

@@ -1,0 +1,108 @@
+// orb_photos.h — gal2-3: two-plane photo viewer for the orb app glass.
+//
+// One viewer instance per app slot (ORB_APP_CAP = WASM_N_SLOTS = 8). Shows a
+// ready gallery card as a full-screen LVGL image fed by a front/back plane
+// pair of static 466x466 RGB565 buffers (868,624 B for the pair) allocated
+// from the free glass pool two-or-zero: a pair that cannot fully fit is never
+// created, and the next orb_photos_show() retry allocates again (memory is
+// dynamic, so the pool can grow back between attempts).
+//
+// Pixels are pulled by orb_photos_service(), which polls the gal2-2 worker
+// seam (orb_photo_plane_* / orb_photo_ready_row / orb_photo_ready_count):
+// only a polled completion swaps planes — orb_photos_show() itself never
+// swaps or paints. The service call order is fixed: HIDDEN first (off-glass
+// costs nothing), then the card gate (NOCARD), then the row gate (RANGE),
+// then the plane allocation (NOROOM).
+//
+// Loss of the card or of the glass NEVER frees a pair outright: the card
+// stays on glass as the frozen last frame until another show() re-points the
+// pair or orb_photos_release() frees it. While held, the pair is reported
+// through orb_photos_app_bytes() so the glass reserve keeps charging it to
+// its slot. The one exception to service-time freeing: a pair orphaned by a
+// glass loss (note_glass false) is freed at the first poll that reports the
+// in-flight job FREE — the worker may still be writing into it until then.
+#ifndef GALLERY_ORB_PHOTOS_H
+#define GALLERY_ORB_PHOTOS_H
+
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Plane pair geometry (gal2-1): fixed 466x466 RGB565 (LV_COLOR_DEPTH 16). */
+#define ORB_PHOTOS_W        466
+#define ORB_PHOTOS_H        466
+#define ORB_PHOTOS_PLANE_B  (ORB_PHOTOS_W * ORB_PHOTOS_H * 2)   /* 434,312 B */
+#define ORB_PHOTOS_PAIR_B   (2 * ORB_PHOTOS_PLANE_B)             /* 868,624 B */
+#define ORB_PHOTOS_PLANES   2                                    /* the pair */
+
+/* Return / state codes (gal2-4 mirrors them in apps/sdk/orb.h — same numbers).
+ * OK..NOROOM are show() answers; the rest also come back from
+ * orb_photos_ready(). Values are stable. */
+typedef enum {
+    ORB_PHOTOS_OK      =  0,   /* shown (or coming): OK for every mutating call */
+    ORB_PHOTOS_DENIED  = -1,   /* bad slot, or the seam refused the request */
+    ORB_PHOTOS_NOCARD  = -2,   /* no card behind this slot — nothing to show */
+    ORB_PHOTOS_RANGE   = -3,   /* row not ready */
+    ORB_PHOTOS_NOROOM  = -4,   /* the pair did not fit the pool this call */
+    ORB_PHOTOS_NONE    = -5,   /* idle: nothing shown, nothing loading */
+    ORB_PHOTOS_LOADING = -6,   /* a pull is in flight */
+    ORB_PHOTOS_HIDDEN  = -7,   /* slot is off the glass — show() posts nothing */
+} orb_photos_st_t;
+
+/* ---- scripted glass seam (design §13.1) ----------------------------------
+ * Reports whether the slot is on the glass, live at the call. The firmware
+ * links a strong definition (orb_app_wasm.c reads the page's own on_glass
+ * flag there); the host suite scripts it. */
+bool orb_photos_on_glass(int app_slot);
+
+/* ---- commands (LVGL task; they never block) ----------------------------- */
+/* Show card i. The live seam answers first: HIDDEN off glass (no allocation,
+ * no job). Then the fixed gates: NOCARD (no card behind the slot), RANGE
+ * (row not ready), NOROOM (pair would not fit — two-or-zero, both halves
+ * freed on a miss). Then OK: the card already on the planes re-points nothing
+ * and posts no job; otherwise the back plane is pulled and remembered (shown
+ * once it lands; a BUSY re-arm is normal — newest request wins). */
+int32_t orb_photos_show(int app_slot, int32_t i);
+/* Glass attach/detach for the slot (driven by the wasm service). Detach: the
+ * in-flight job is abandoned and the image destroyed — the planes stay held,
+ * marked orphaned, and free at the first orb_photos_service() pass that sees
+ * the job FREE (at once if nothing is in flight); the card does NOT linger.
+ * Attach: the orphan verdict is one-way, so nothing is restored — the next
+ * show() re-allocates and re-reads. */
+void orb_photos_note_glass(int app_slot, bool on_glass);
+/* Leave the glass for good (revoke / slot release): forget the shown card and
+ * free the pair — every later call reads NONE (or NOCARD) until a fresh show. */
+void orb_photos_release(int app_slot);
+/* Page teardown: forget the viewer image (the page tree dies with it) and
+ * take the release path; pair accounting is identical to release(). */
+void orb_photos_unbind(int app_slot);
+/* Shift the viewer image centre by (dx,dy), each axis clamped to [-2,2] px
+ * (the drift nudge). Answers OK when an image is up on glass, HIDDEN
+ * otherwise — the clamped offset is stored either way: a newly created image
+ * gets it, a swap keeps it, and release() resets it to (0,0). */
+int32_t orb_photos_nudge(int app_slot, int32_t dx, int32_t dy);
+
+/* ---- queries ------------------------------------------------------------ */
+/* Current state of the slot: HIDDEN off glass, NOCARD with no card, else the
+ * shown card index (>= 0), else NOROOM / LOADING / NONE in that precedence. */
+int32_t orb_photos_ready(int app_slot);
+/* Cards behind the slot: the mounted catalog's READY count, or NOCARD with no
+ * card. Works without the worker — no card scan is ever triggered. */
+int32_t orb_photos_count(int app_slot);
+/* Glass bytes held by the slot's viewer pair (design table: 868,624 B), or 0
+ * when nothing is held — reported while held, an orphan included. */
+uint32_t orb_photos_app_bytes(int app_slot);
+
+/* One poll pass for one slot (the wasm service pump): adopts a finished read
+ * and swaps planes on OK only, reaps an orphaned pair once its job lands, and
+ * touches no other part of the card world. */
+void orb_photos_service(int app_slot);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

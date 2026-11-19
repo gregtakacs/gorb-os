@@ -812,3 +812,27 @@ size_t gal_disc_cut(uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE])
     }
     return at * sizeof *plane;
 }
+
+/* gal2 §4 item 3, the one spelling: a served .disc is the header plus the payload and
+ * nothing else. A USB host can truncate or pad this file, and the read that follows
+ * bounds itself by it — so the boundary is this equality, host-pinned, not a range. */
+bool gal_disc_fits(uint64_t size)
+{
+    return size == (uint64_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD;
+}
+
+/* gal2 §3/§4 (owner Q1: the app numbers READY rows), so READY-ness is filtered here and
+ * the walk order is rows in hand — the index's own order is the numbering the imports speak.
+ * A NULL row array is an empty index, not a crash: total reads 0 and the answer is -1. */
+int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t *total)
+{
+    int32_t found = -1, nth = 0;
+    for (uint32_t r = 0; rows != NULL && r < count; r++) {
+        if (rows[r].status != GAL_READY) continue;
+        if (found < 0 && nth == i) found = (int32_t)r;
+        nth++;
+        if (total == NULL && found >= 0) break;    /* the row is all that was asked for */
+    }
+    if (total) *total = nth;
+    return found;
+}

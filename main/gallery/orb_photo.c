@@ -19,6 +19,8 @@
 
 #include "orb_photo.h"
 
+#include "orb_disc.h"            /* gal2 §4.5: a read plane expands in place */
+
 /* Whether the encoder's own allocations keep their internal preference: G0's encmem=int
  * knob, and the one thing the wrap pair below reads. Both worlds define it. */
 bool s_jpeg_internal;
@@ -36,6 +38,8 @@ bool s_jpeg_internal;
  * answer to the structures below; tools/host_photo_test.py drives them through the
  * fixture driver, which externs them by name. */
 int orb_fx_locked, orb_fx_locks, orb_fx_unlocks;
+int orb_fx_mounted = 1, orb_fx_usb = 0;                   /* the fake card's gates (gal2 §4) */
+int orb_fx_pl_ab_slot = -1, orb_fx_pl_ab_after = 0;       /* abandon-after-k-releases hook */
 int orb_fx_locked_in_decode;           /* a decode block ran with the card lock held */
 unsigned long long orb_fx_clock_us;
 int orb_fx_yields, orb_fx_blocks, orb_fx_blocks_since_yield, orb_fx_yield_viol;
@@ -74,9 +78,19 @@ static void fx_check_yield_gap(void)
     orb_fx_blocks_since_yield++;
 }
 
-bool orb_sd_mounted(void) { return true; }
+bool orb_sd_mounted(void) { return orb_fx_mounted != 0; }
+bool orb_sd_usb_owned(void) { return orb_fx_usb != 0; }
 void orb_sd_lock(void) { orb_fx_locked = 1; orb_fx_locks++; }
-void orb_sd_unlock(void) { orb_fx_locked = 0; orb_fx_unlocks++; }
+void orb_sd_unlock(void)
+{
+    orb_fx_locked = 0; orb_fx_unlocks++;
+    if (orb_fx_pl_ab_slot >= 0 && --orb_fx_pl_ab_after <= 0) {   /* the caller walks away
+                                                                  * between two pieces */
+        const int s = orb_fx_pl_ab_slot;
+        orb_fx_pl_ab_slot = -1;
+        orb_photo_plane_abandon(s);
+    }
+}
 
 static unsigned long long fx_clock(void) { return orb_fx_clock_us += 1000; }
 static void pb_conv_take(void) {}
@@ -1230,6 +1244,552 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
     return orb_files_path(&src, key, out, cap);
 }
 
+/* ========================================================================
+ * gal2 §4: the plane table, the worker's second job kind, and the READY seam.
+ *
+ * This section compiles in BOTH worlds: the suite drives a real
+ * orb_photo_plane_request() through the serve branch against the same fake card
+ * the engine runs on (ruling 19), because the piece loop, the abandon re-check
+ * and the STALE flip are exactly the parts an edit next month breaks. What the
+ * fixture stands in for is one task deep — the queue answers with the recorder
+ * below, and a no-op mutex sees no contention the single host task could cause.
+ * The worker primitives moved here for that reason; the pass reaches them the
+ * same way it always did. */
+
+/* ---- the moved worker primitives: the index, its lock, the card hold, the ask counter */
+
+static gal_index_t       gal_ix;
+static uint32_t          gal_pass_seq;                      /* the one counter every ask stamps */
+
+
+#ifdef ORB_PHOTO_HOST_TEST
+static int               orb_fx_started;                    /* the fixture's started() */
+#else
+static TaskHandle_t      gal_task;
+static SemaphoreHandle_t gal_ix_m;
+static StaticSemaphore_t gal_ix_buf;
+static void ix_lock(void)   { xSemaphoreTake(gal_ix_m, portMAX_DELAY); }
+static void ix_unlock(void) { xSemaphoreGive(gal_ix_m); }
+#endif
+
+#ifdef ORB_PHOTO_HOST_TEST
+static void ix_lock(void)   {}          /* one task, no contention: the shape still holds */
+static void ix_unlock(void) {}
+#endif
+
+/* Every card touch of a pass, and the one stat the API takes, come through
+ * here.  The hold is short by construction — a batch of readdir, one stat, one
+ * unlink group — which is the amendment's whole point: an API call or a theme
+ * page read waits for a batch, never for a listing.  The card mutex is not
+ * recursive, so nothing a hold calls may take it again; that is what the suite's
+ * walk lint checks by text, and what the worker's shape keeps true. */
+static bool card_hold(void)
+{
+    if (!orb_sd_mounted()) return false;
+    orb_sd_lock();
+    return true;
+}
+
+static void card_release(void) { orb_sd_unlock(); }
+
+static bool started(void)
+{
+#ifdef ORB_PHOTO_HOST_TEST
+    return orb_fx_started != 0;
+#else
+    return gal_task != NULL;
+#endif
+}
+
+/* the queue item's kinds, and the two posting paths: a job's seq is what the serve
+ * branch re-checks, so the caller of a PLANE ask stamps the entry and the item alike. */
+#define GAL_JOB_ALL 0            /* a full pass */
+#define GAL_JOB_ONE 1            /* convert this pending-name slot */
+#define GAL_JOB_PLANE 2          /* fill this app slot's plane (gal2 §4) */
+static void gal_job(uint8_t kind, uint8_t slot);
+static bool gal_job_send(uint8_t kind, uint8_t slot, uint32_t seq);
+
+/* A ONE job carries its file name outside the queue item: the names arrive one
+ * at a time through the API and are consumed one at a time by the pass, so a
+ * table of pending names is enough and the item records which slot it means. */
+#define GAL_PENDING_MAX 16
+#ifdef ORB_PHOTO_HOST_TEST
+static char gal_pending_name[GAL_PENDING_MAX][ORB_SD_NAME_MAX + 1];
+#else
+EXT_RAM_BSS_ATTR static char gal_pending_name[GAL_PENDING_MAX][ORB_SD_NAME_MAX + 1];  /* 896 B: PSRAM (ruling 13) */
+#endif
+static uint8_t  gal_pending_state[GAL_PENDING_MAX];        /* 0 free, 1 queued */
+
+static int gal_slot_take(const char *name)
+{
+    for (int i = 0; i < GAL_PENDING_MAX; i++)
+        if (gal_pending_state[i] == 1 && strcmp(gal_pending_name[i], name) == 0) return -1;
+    for (int i = 0; i < GAL_PENDING_MAX; i++) {
+        if (gal_pending_state[i] != 0) continue;
+        gal_pending_state[i] = 1;
+        snprintf(gal_pending_name[i], sizeof gal_pending_name[0], "%s", name);
+        return i;
+    }
+    return -2;
+}
+
+/* the row lookups the API and the STALE flip make outside a merge */
+static uint32_t gal_find_name(const gal_index_t *ix, const char *name)
+{
+    for (uint32_t i = 0; i < ix->count; i++)
+        if (strcmp(ix->rows[i].name, name) == 0) return i;
+    return ix->count;
+}
+
+static void gal_row_re(gal_row_t *r, const char *name, uint32_t size, uint8_t status,
+                       uint8_t reason, uint8_t fails)
+{
+    snprintf(r->name, sizeof r->name, "%s", name);
+    r->size = size;
+    gal_key(name, size, r->key);
+    r->status = status;
+    r->reason = reason;
+    r->fails = fails;
+}
+
+uint32_t orb_photo_gen(void)
+{
+    if (!started()) return 0;                            /* no index yet: gen zero is its own
+                                                          * state, and the mutex is not made */
+    ix_lock();
+    const uint32_t g = gal_ix.generation;
+    ix_unlock();
+    return g;
+}
+
+/* ---- the plane table (gal2 §4): one entry per app slot, newest ask wins ---------------- */
+
+#define GAL_PLANE_SLOTS   8                             /* ORB_APP_CAP: the wasm slots there are */
+#define GAL_PLANE_PIECE   (32u * 1024u)                 /* ruling 15's piece, the engine's own */
+
+typedef struct {
+    uint8_t   state;                                    /* ORB_PHOTO_PLANE_* */
+    uint8_t   why;                                      /* GAL_PLANE_* while the state is FAIL */
+    uint32_t  seq;                                      /* which ask this entry stands for */
+    char      key[ORB_GAL_KEY_HEX + 1];
+    char      name[ORB_GAL_NAME_MAX];
+    uint32_t  size;                                     /* the original the row was made from */
+    void     *plane;                                    /* the caller's square, read at its head */
+} gal_plane_t;
+
+#ifdef ORB_PHOTO_HOST_TEST
+static gal_plane_t gal_plane[GAL_PLANE_SLOTS];
+static void pl_lock(void)   {}                          /* the fixture's one task contends
+                                                           with nobody */
+static void pl_unlock(void) {}
+#else
+EXT_RAM_BSS_ATTR static gal_plane_t gal_plane[GAL_PLANE_SLOTS];   /* §7: the table is PSRAM */
+static SemaphoreHandle_t gal_pl_m;
+EXT_RAM_BSS_ATTR static StaticSemaphore_t gal_pl_buf;             /* the mutex with it, §7 */
+static void pl_lock(void)   { xSemaphoreTake(gal_pl_m, portMAX_DELAY); }
+static void pl_unlock(void) { xSemaphoreGive(gal_pl_m); }
+#endif
+
+esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void *plane)
+{
+    if (!started()) return ESP_ERR_NO_MEM;               /* like its siblings, before the start */
+    if (app_slot < 0 || app_slot >= GAL_PLANE_SLOTS || row == NULL || plane == NULL)
+        return ESP_ERR_INVALID_ARG;
+    char path[192];
+    if (!gal_photo_name_ok(row->name) ||
+        !orb_photo_cache_path(row->key, ".disc", path, sizeof path))
+        return ESP_ERR_INVALID_ARG;                      /* a row the cache could not name */
+
+    /* The newest ask owns the slot: a BUSY entry re-arms in place, and the older job —
+     * dequeued or still parked — is turned away at §4's re-check without a card touch. */
+    pl_lock();
+    gal_plane_t *e = &gal_plane[app_slot];
+    e->state = ORB_PHOTO_PLANE_BUSY;
+    e->why = 0;
+    memcpy(e->key, row->key, sizeof e->key);             /* the snapshot, whole: the row is
+                                                            the caller's to reuse after this */
+    memcpy(e->name, row->name, sizeof e->name);
+    e->size = row->size;
+    e->plane = plane;
+    const uint32_t seq = e->seq = ++gal_pass_seq;
+    pl_unlock();
+    if (!gal_job_send(GAL_JOB_PLANE, (uint8_t)app_slot, seq)) {  /* §4.1: a full queue keeps the
+                                                                      row exactly as it was, and
+                                                                      the slot going back to free
+                                                                      is how the caller is told to
+                                                                      ask again - no job is left
+                                                                      parked behind it */
+        pl_lock();
+        e->state = ORB_PHOTO_PLANE_FREE;
+        pl_unlock();
+    }
+    return ESP_OK;   /* §4.1's "answers at once": a post the queue refused is not an error code
+                        for the caller — the entry is FREE and the caller's next ask is the retry */
+}
+
+uint8_t orb_photo_plane_poll(int app_slot, int *why)
+{
+    if (why != NULL) *why = 0;
+    if (app_slot < 0 || app_slot >= GAL_PLANE_SLOTS || !started())
+        return ORB_PHOTO_PLANE_FREE;
+    pl_lock();
+    gal_plane_t *e = &gal_plane[app_slot];
+    const uint8_t st = e->state;
+    if (st == ORB_PHOTO_PLANE_FAIL && why != NULL) *why = e->why;
+    if (st == ORB_PHOTO_PLANE_OK || st == ORB_PHOTO_PLANE_FAIL)
+        e->state = ORB_PHOTO_PLANE_FREE;                 /* one-shot: an answer leaves once,
+                                                            adopted or dropped exactly one time */
+    pl_unlock();
+    return st;
+}
+
+void orb_photo_plane_abandon(int app_slot)
+{
+    if (app_slot < 0 || app_slot >= GAL_PLANE_SLOTS || !started()) return;
+    pl_lock();
+    if (gal_plane[app_slot].state == ORB_PHOTO_PLANE_BUSY)
+        gal_plane[app_slot].state = ORB_PHOTO_PLANE_ABANDON;  /* FREE, OK, FAIL and a standing
+                                                                 ABANDON are all no-ops */
+    pl_unlock();
+}
+
+int orb_photo_ready_count(void)
+{
+    if (!started()) return 0;                            /* no worker: an empty index, never a
+                                                            card error — states are the service's */
+    ix_lock();
+    int32_t total = 0;
+    gal_ready_nth(gal_ix.rows, gal_ix.count, -1, &total);
+    ix_unlock();
+    return (int)total;
+}
+
+bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out)
+{
+    if (out == NULL || !started()) return false;
+    ix_lock();
+    const int32_t at = gal_ready_nth(gal_ix.rows, gal_ix.count, i, NULL);
+    const bool found = at >= 0;
+    if (found) *out = gal_ix.rows[at];                   /* outside the READY rows: out untouched */
+    ix_unlock();
+    return found;
+}
+
+/* §4's endowments: only the job this entry still owes an answer may write it, and a
+ * caller that walked away (ABANDON) takes its plane back instead of an answer — the
+ * orphan contract, which is why the release handshake is one piece long. */
+static void gal_plane_result(uint8_t slot, uint32_t seq, uint8_t state, uint8_t why)
+{
+    pl_lock();
+    gal_plane_t *e = &gal_plane[slot];
+    if (e->seq == seq && (e->state == ORB_PHOTO_PLANE_BUSY ||
+                          e->state == ORB_PHOTO_PLANE_ABANDON)) {
+        if (e->state == ORB_PHOTO_PLANE_ABANDON) state = ORB_PHOTO_PLANE_FREE;
+        e->state = state;
+        e->why = state == ORB_PHOTO_PLANE_FAIL ? why : 0;
+    }
+    pl_unlock();
+}
+
+/* the between-pieces look: this job's entry, still waiting, still this job's */
+static bool gal_plane_still_mine(uint8_t slot, uint32_t seq)
+{
+    pl_lock();
+    const bool mine = gal_plane[slot].seq == seq &&
+                      gal_plane[slot].state == ORB_PHOTO_PLANE_BUSY;
+    pl_unlock();
+    return mine;
+}
+
+/* One lap of the card for the whole boundary check (§4.3): the stat, the open and
+ * the 48-byte header, with the engine's own parse as the signature. A file that is
+ * absent, short, the wrong size or unsigned comes back 0 with no handle held open;
+ * a good one comes back 1 with the FILE ready for the payload pieces. */
+static int gal_plane_probe(const char *path, uint64_t *size, FILE **pf,
+                           uint8_t *hdr, gal_hdr_fields *hf)
+{
+    if (!card_hold()) return 0;
+    struct stat st;
+    FILE *f = NULL;
+    int ok = stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+             gal_disc_fits((uint64_t)st.st_size);
+    if (ok) {
+        *size = (uint64_t)st.st_size;
+        f = fopen(path, "rb");
+        ok = f != NULL &&
+             fread(hdr, 1, ORB_GAL_HDR_BYTES, f) == ORB_GAL_HDR_BYTES &&
+             gal_disc_hdr_parse(hdr, hf);
+    }
+    if (!ok && f != NULL) { fclose(f); f = NULL; }
+    if (ok) *pf = f;
+    card_release();
+    fx_yield();
+    return ok;
+}
+
+/* One PLANE job, served exactly as design §4 numbers the steps: re-check, gate, the
+ * file bounded by its own size and header, the payload in the engine's pieces with an
+ * abandon look between them, the expand in place, the answer. The pass may run before,
+ * between or after this; neither starves the other beyond one of them. */
+static void gal_plane_serve(uint8_t slot, uint32_t seq)
+{
+    if (slot >= GAL_PLANE_SLOTS) return;
+    gal_plane_t *e = &gal_plane[slot];
+    char key[ORB_GAL_KEY_HEX + 1], name[ORB_GAL_NAME_MAX];
+    uint32_t esize = 0;
+    uint64_t fsize = 0;
+    void *plane = NULL;
+    bool stale_flip = false;
+
+    pl_lock();
+    if (e->state == ORB_PHOTO_PLANE_ABANDON) {           /* §4.1: done at the dequeue, and the
+                                                            card never hears of it */
+        e->state = ORB_PHOTO_PLANE_FREE;
+        pl_unlock();
+        return;
+    }
+    if (e->state != ORB_PHOTO_PLANE_BUSY || e->seq != seq) {   /* re-armed: the newer ask owns
+                                                        the entry, and its own job serves it */
+        pl_unlock();
+        return;
+    }
+    memcpy(key, e->key, sizeof key);
+    memcpy(name, e->name, sizeof name);
+    esize = e->size;
+    plane = e->plane;
+    pl_unlock();
+
+    if (!orb_sd_mounted() || orb_sd_usb_owned()) {       /* §4.2, ruling 16: the state is the
+                                                            answer, never a spin on the queue */
+        gal_plane_result(slot, seq, ORB_PHOTO_PLANE_FAIL, GAL_PLANE_NOCARD);
+        return;
+    }
+
+    char path[192];
+    uint8_t hdr[ORB_GAL_HDR_BYTES];
+    uint8_t *buf = NULL;
+    FILE *f = NULL;
+    gal_hdr_fields hf;
+    memset(&hf, 0, sizeof hf);
+    memset(hdr, 0, sizeof hdr);
+    uint8_t fail = 0;                                    /* the GAL_PLANE_* of a refusal, 0 = none */
+
+    if (!orb_photo_cache_path(key, ".disc", path, sizeof path)) fail = GAL_PLANE_READ;
+    if (!fail && (buf = (uint8_t *)PB_HEAP(1, GAL_PLANE_PIECE)) == NULL) fail = GAL_PLANE_READ;
+    int sized = gal_plane_probe(path, &fsize, &f, hdr, &hf);   /* §4.3: the file's own size is
+                     the boundary a USB host can move, and the header is the signature: absent,
+                     short, long or unsigned is FAIL/READ, the row left standing to be retried */
+    if (!fail && !sized) fail = GAL_PLANE_READ;
+    if (!fail && hf.size != esize) fail = GAL_PLANE_STALE;     /* another original's header stands
+                     on this key: the row, not the file, is the thing §5 heals */
+    if (fail == GAL_PLANE_STALE && f != NULL && card_hold()) { /* the handle closes under the lock
+                     that opened it; the file itself stays - the posted ONE job overwrites it */
+        fclose(f);
+        f = NULL;
+        card_release();
+        fx_yield();
+    }
+    if (fail == GAL_PLANE_STALE) {          /* §4.3's flip, under the index mutex and nowhere else:
+                     PENDING with fails cleared, the gen where orb_photo_gen() reads it */
+        ix_lock();
+        const uint32_t at = gal_find_name(&gal_ix, name);
+        if (at < gal_ix.count) {
+            gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_NONE, 0);
+            gal_ix.generation++;
+            stale_flip = true;
+        }
+        ix_unlock();
+    }
+    if (stale_flip) {                    /* the worker's own re-render policy, reached from
+                                            inside the worker: a stale .disc heals itself */
+        const int ps = gal_slot_take(name);
+        if (ps >= 0) gal_job(GAL_JOB_ONE, (uint8_t)ps);
+    }
+
+    size_t off = 0, left = ORB_GAL_PAYLOAD;
+    int aborted = 0;
+    if (!fail) {                                        /* §4.4: past the header, into the head */
+        int seeked = 0;
+        if (card_hold()) {
+            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;
+            card_release();
+            fx_yield();
+        }
+        if (!seeked) fail = GAL_PLANE_READ;
+    }
+    while (!fail && !aborted && left > 0) {     /* the engine's rhythm: hold, piece, release,
+                                                    a tick, and only then the between-pieces look */
+        const size_t want = left > GAL_PLANE_PIECE ? GAL_PLANE_PIECE : left;
+        size_t got = 0;
+        if (card_hold()) {
+            got = fread(buf, 1, want, f);
+            card_release();
+            fx_yield();
+        }
+        if (got != want) { fail = GAL_PLANE_READ; break; } /* the row stands READY: the file
+                                                is there, the card was not — the next ask retries */
+        memcpy((uint8_t *)plane + off, buf, want);   /* the payload lands at the plane's head,
+                                                        where §4.5's expand reads it from */
+        off += want;
+        left -= want;
+        if (left > 0 && !gal_plane_still_mine(slot, seq)) aborted = 1;
+    }
+    if (f != NULL && card_hold()) {            /* the close, under its own decision: a pulled
+                                                    card simply lets the handle go */
+        fclose(f);
+        card_release();
+        fx_yield();
+    }
+    if (!fail && !aborted)
+        orb_disc_expand_inplace((uint8_t *)plane, ORB_GAL_SIDE); /* §4.5: the cut undone where it
+                                                    lies; the corners read black as they always did */
+    gal_plane_result(slot, seq,
+                     aborted ? ORB_PHOTO_PLANE_FREE
+                             : fail ? ORB_PHOTO_PLANE_FAIL : ORB_PHOTO_PLANE_OK, fail);
+    PB_HEAP_FREE(buf);                        /* §7's one buffer, back whatever the read decided */
+}
+
+#ifdef ORB_PHOTO_HOST_TEST
+/* ---- the fixture's stand-ins for the device half: a recorded queue, a bounded index,
+ *      the plane square the driver seeds and reads back, and the started flag. */
+static gal_row_t fx_ix_rows[16];
+static uint8_t fx_plane[ORB_GAL_SIDE * ORB_GAL_SIDE * 2u];    /* one square, calloc-once black */
+typedef struct { uint8_t kind, slot; uint32_t seq; } fx_job_t;
+static fx_job_t fx_jobs[24];
+static int fx_njobs;
+int orb_fx_qfull;                                          /* the recorder drops every post */
+
+static void gal_job(uint8_t kind, uint8_t slot) { gal_job_send(kind, slot, ++gal_pass_seq); }
+
+static bool gal_job_send(uint8_t kind, uint8_t slot, uint32_t seq)
+{
+    if (orb_fx_qfull) return false;               /* the dropped item, exactly as the device's
+                                                     debug line says it is dropped */
+    if (fx_njobs < (int)(sizeof fx_jobs / sizeof fx_jobs[0]))
+        fx_jobs[fx_njobs++] = (fx_job_t){ .kind = kind, .slot = slot, .seq = seq };
+    return true;
+}
+
+void orb_fx_plane_start(void)
+{
+    orb_fx_started = 1;
+    memset(gal_plane, 0, sizeof gal_plane);
+    memset(gal_pending_state, 0, sizeof gal_pending_state);
+    memset(gal_pending_name, 0, sizeof gal_pending_name);
+    memset(&gal_ix, 0, sizeof gal_ix);
+    gal_ix.rows = fx_ix_rows;
+    gal_ix.cap = 16;
+    gal_ix.generation = 7;
+    gal_pass_seq = 0;
+    fx_njobs = 0;
+    orb_fx_mounted = 1; orb_fx_usb = 0; orb_fx_qfull = 0;
+    orb_fx_pl_ab_slot = -1; orb_fx_pl_ab_after = 0;
+    orb_fx_locks = orb_fx_unlocks = orb_fx_yields = 0; orb_fx_yield_viol = 0;
+}
+
+int orb_fx_ix_set(int gen, const char *spec)   /* name,size,key,status,reason,fails; ... */
+{
+    uint32_t n = 0;
+    const char *p = spec;
+    while (p && *p && n < sizeof fx_ix_rows / sizeof fx_ix_rows[0]) {
+        char nm[ORB_GAL_NAME_MAX], key[ORB_GAL_KEY_HEX + 1];
+        unsigned size, st, rs, fl;
+        int used = 0;
+        if (sscanf(p, "%55[^,],%u,%12[^,],%u,%u,%u%n", nm, &size, key, &st, &rs, &fl, &used) != 6)
+            break;
+        nm[ORB_GAL_NAME_MAX - 1] = 0;
+        key[ORB_GAL_KEY_HEX] = 0;
+        memset(&fx_ix_rows[n], 0, sizeof fx_ix_rows[n]);
+        snprintf(fx_ix_rows[n].name, sizeof fx_ix_rows[n].name, "%s", nm);
+        fx_ix_rows[n].size = size;
+        snprintf(fx_ix_rows[n].key, sizeof fx_ix_rows[n].key, "%s", key);
+        fx_ix_rows[n].status = (uint8_t)st;
+        fx_ix_rows[n].reason = (uint8_t)rs;
+        fx_ix_rows[n].fails = (uint8_t)fl;
+        n++;
+        p += used;
+        if (*p == ';') p++;
+    }
+    ix_lock();
+    gal_ix.count = n;
+    gal_ix.generation = (uint32_t)gen;
+    ix_unlock();
+    return (int)n;
+}
+
+void orb_fx_ix_row(int i, char *out, size_t n)
+{
+    if (i < 0 || (uint32_t)i >= gal_ix.count) { snprintf(out, n, "-"); return; }
+    snprintf(out, n, "%s,%u,%u,%u,%u", gal_ix.rows[i].name, (unsigned)gal_ix.rows[i].size,
+             (unsigned)gal_ix.rows[i].status, (unsigned)gal_ix.rows[i].reason,
+             (unsigned)gal_ix.rows[i].fails);
+}
+
+static const orb_photo_row_t *fx_row_at(int i)
+{
+    static orb_photo_row_t none;
+    if (i >= 0 && (uint32_t)i < gal_ix.count) return gal_ix.rows + i;
+    memset(&none, 0, sizeof none);                     /* a row the cache could not name */
+    snprintf(none.name, sizeof none.name, "none.jpg");
+    snprintf(none.key, sizeof none.key, "zzzzzzzzzzzz");
+    none.size = 1;
+    return &none;
+}
+
+int orb_fx_planereq(int slot, int rowi, int mode)
+{
+    if (mode == 1) return orb_photo_plane_request(slot, NULL, fx_plane);
+    if (mode == 2) return orb_photo_plane_request(slot, fx_row_at(rowi), NULL);
+    return orb_photo_plane_request(slot, fx_row_at(rowi), fx_plane);
+}
+
+void orb_fx_plane_info(int slot, char *out, size_t n)
+{
+    if (slot < 0 || slot >= GAL_PLANE_SLOTS) { snprintf(out, n, "slot=-1"); return; }
+    pl_lock();
+    const gal_plane_t *e = &gal_plane[slot];
+    snprintf(out, n, "slot=%d state=%u why=%u seq=%u size=%u key=%s name=%s mine=%d",
+             slot, (unsigned)e->state, (unsigned)e->why, (unsigned)e->seq, (unsigned)e->size,
+             e->key, e->name, e->plane == (void *)fx_plane);
+    pl_unlock();
+}
+
+void orb_fx_plane_seed(unsigned v) { memset(fx_plane, (int)(v & 0xffu), sizeof fx_plane); }
+
+void orb_fx_plane_row0(const char *path)
+{
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) return;
+    fwrite(fx_plane, 1, ORB_GAL_SIDE * 2u, fp);        /* the whole first row, corners and all */
+    fclose(fp);
+}
+
+int orb_fx_plane_serve_next(unsigned *seq_out)         /* the worker loop's PLANE arm, told */
+{
+    for (int i = 0; i < fx_njobs; i++) {
+        if (fx_jobs[i].kind != GAL_JOB_PLANE) continue;
+        const uint8_t slot = fx_jobs[i].slot;
+        *seq_out = fx_jobs[i].seq;
+        for (int j = i + 1; j < fx_njobs; j++) fx_jobs[j - 1] = fx_jobs[j];
+        fx_njobs--;
+        gal_plane_serve(slot, *seq_out);
+        return (int)slot;
+    }
+    return -1;
+}
+
+int orb_fx_job_take(int *kind, int *slot, unsigned *seq)
+{
+    if (fx_njobs == 0) return 0;
+    *kind = fx_jobs[0].kind;
+    *slot = fx_jobs[0].slot;
+    *seq = fx_jobs[0].seq;
+    for (int j = 1; j < fx_njobs; j++) fx_jobs[j - 1] = fx_jobs[j];
+    fx_njobs--;
+    return 1;
+}
+#endif  /* ORB_PHOTO_HOST_TEST */
+
 #ifndef ORB_PHOTO_HOST_TEST
 
 /* ---- what the worker owns -------------------------------------------------------------
@@ -1260,82 +1820,63 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
 static QueueHandle_t    gal_queue;
 static StaticQueue_t    gal_queue_struct;
 static uint8_t         *gal_queue_mem;                     /* PSRAM: 16 * 12 bytes */
-static TaskHandle_t     gal_task;
+static TaskHandle_t     gal_task;                          /* started() reads it, §4's guard */
 static StaticTask_t    *gal_tcb;                           /* internal RAM, §7 */
 static StackType_t     *gal_stack_mem;                     /* PSRAM */
-static SemaphoreHandle_t gal_ix_m;
-static StaticSemaphore_t gal_ix_buf;
 static gal_row_t       *gal_rows;                          /* PSRAM: the index's records */
 static char            *gal_prune_keys;                    /* PSRAM: dead keys, one pass */
-static gal_index_t      gal_ix;
 static volatile uint32_t gal_unnamed;  /* the last whole walk's refused names (ruling 20) */
 static char            *gal_crops;                         /* PSRAM, or NULL for none */
 static size_t           gal_crops_len;
-static uint32_t         gal_pass_seq;
 static uint32_t         gal_refuse_logged_gen;             /* the mount we complained about */
 static esp_timer_handle_t gal_timer;
 
-/* A ONE job carries its file name outside the queue item: the names arrive one
- * at a time through the API and are consumed one at a time by the pass, so a
- * table of pending names is enough and the item records which slot it means. */
-#define GAL_PENDING_MAX 16
-EXT_RAM_BSS_ATTR static char gal_pending_name[GAL_PENDING_MAX][ORB_SD_NAME_MAX + 1];  /* 896 B: PSRAM (ruling 13) */
-static uint8_t  gal_pending_state[GAL_PENDING_MAX];        /* 0 free, 1 queued */
-
-
-/* the queue item */
-#define GAL_JOB_ALL 0                                     /* a full pass */
-#define GAL_JOB_ONE 1                                     /* convert this pending name */
+/* the queue item: the kinds and the twelve bytes travel together (design §3) */
 typedef struct {
     uint8_t  kind;
-    uint8_t  slot;                        /* the pending-name slot of a ONE job */
+    uint8_t  slot;                        /* a ONE's pending-name slot, a PLANE's app slot */
     uint32_t seq;                         /* which request this stands for */
     uint32_t rsv;
 } gal_job_t;
 _Static_assert(sizeof(gal_job_t) == GAL_JOB_BYTES, "gal: the queue item is 12 bytes");
 
-static void ix_lock(void);
-static void ix_unlock(void);
-static void gal_job(uint8_t kind, uint8_t slot);
 static bool gal_mount_changed(void);
 static bool gal_pass(const char *only);
 static void gal_worker(void *arg);
 static void orb_photo_free(void);
 
 /* Every card touch of a pass, and the one stat the API takes, come through
- * here.  The hold is short by construction — a batch of readdir, one stat, one
+ * card_hold()/card_release(), now in the shared half above, and gal_job()/gal_job_send()
+ * below.  The hold is short by construction — a batch of readdir, one stat, one
  * unlink group — which is the amendment's whole point: an API call or a theme
  * page read waits for a batch, never for a listing.  The card mutex is not
  * recursive, so nothing a hold calls may take it again; that is what the suite's
  * walk lint checks by text, and what the worker's shape keeps true. */
-static bool card_hold(void)
-{
-    if (!orb_sd_mounted()) return false;
-    orb_sd_lock();
-    return true;
-}
-
-static void card_release(void) { orb_sd_unlock(); }
 
 /* The mount generation a pass served last: a change is §3's second trigger, and the worker's
  * own sixty-second look is what notices one it was not told about. */
 static uint32_t gal_served_gen;
 
-static bool started(void) { return gal_task != NULL; }
-
 /* a job, posted never blocked: the pass that will serve it is the same one the timer and
- * the mount ask for, and a full queue means the ask is already in there in some form. */
+ * the mount ask for, and a full queue means the ask is already in there in some form.
+ * A PLANE ask stamps its own seq — the entry and the item must carry the same one. */
 static bool gal_wake;                 /* a WAKE is parked, and §6 collapses the duplicate */
+
+static bool gal_job_send(uint8_t kind, uint8_t slot, uint32_t seq)
+{
+    const gal_job_t j = { .kind = kind, .slot = slot, .seq = seq };
+    if (xQueueSend(gal_queue, &j, 0) != pdTRUE) {
+        ESP_LOGD(TAG, "the queue is full: the next pass will do it anyway");
+        return false;
+    }
+    if (kind == GAL_JOB_ALL) gal_wake = true;
+    return true;
+}
 
 static void gal_job(uint8_t kind, uint8_t slot)
 {
     if (kind == GAL_JOB_ALL && gal_wake) return;        /* fifty added files, one re-walk */
-    const gal_job_t j = { .kind = kind, .slot = slot, .seq = ++gal_pass_seq };
-    if (xQueueSend(gal_queue, &j, 0) != pdTRUE) {
-        ESP_LOGD(TAG, "the queue is full: the next pass will do it anyway");
-        return;
-    }
-    if (kind == GAL_JOB_ALL) gal_wake = true;
+    gal_job_send(kind, slot, ++gal_pass_seq);
 }
 
 /* the worker's own loop: a queue, and one pass per job. */
@@ -1354,6 +1895,12 @@ static void gal_worker(void *arg)
         const char *only = job.kind == GAL_JOB_ONE && slot < GAL_PENDING_MAX
                                ? gal_pending_name[slot] : NULL;
         if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */
+        if (job.kind == GAL_JOB_PLANE) {   /* gal2 §4: the plane is served ahead of the pass —
+                                            * the pass is long, a plane read is one file, and
+                                            * neither starves the other beyond one of them */
+            gal_plane_serve(slot, job.seq);
+            continue;
+        }
         if (!gal_pass(only)) {
             /* the gate closed the door: the job goes back, the task parks for three seconds
              * of no card work, and an upload in flight costs a wait and nothing else. */
@@ -1812,15 +2359,9 @@ static void gal_prune_run(const gal_prune_t *pr, const gal_cache_ent_t *ents, ui
     }
 }
 
-/* ---- the row helpers the merge does not export: the ONE path needs to make
- * a row, to re-open a dead one, and to look up the name it was given. */
-static uint32_t gal_find_name(const gal_index_t *ix, const char *name)
-{
-    for (uint32_t i = 0; i < ix->count; i++)
-        if (strcmp(ix->rows[i].name, name) == 0) return i;
-    return ix->count;
-}
-
+/* ---- the row helper the merge does not export: the ONE path needs to make
+ * a row and to re-open a dead one.  gal_find_name() and gal_row_re() stand in
+ * the shared half above, next to the STALE flip that needs them. */
 static gal_row_t *gal_row_new(gal_index_t *ix, const char *name, uint32_t size)
 {
     if (ix->count >= ix->cap || ix->count >= ORB_GAL_MAX_FILES) return NULL;
@@ -1833,21 +2374,6 @@ static gal_row_t *gal_row_new(gal_index_t *ix, const char *name, uint32_t size)
     r->fails = 0;
     return r;
 }
-
-static void gal_row_re(gal_row_t *r, const char *name, uint32_t size, uint8_t status,
-                       uint8_t reason, uint8_t fails)
-{
-    snprintf(r->name, sizeof r->name, "%s", name);
-    r->size = size;
-    gal_key(name, size, r->key);
-    r->status = status;
-    r->reason = reason;
-    r->fails = fails;
-}
-
-/* ---- the index's lock, and the row edits the ONE path and the API make outside a merge */
-static void ix_lock(void)   { xSemaphoreTake(gal_ix_m, portMAX_DELAY); }
-static void ix_unlock(void) { xSemaphoreGive(gal_ix_m); }
 
 /* An untrusted walk hands the merge its own index back: every row appears in the listing
  * as it already is, so nothing is new and nothing dies, and the pass still converts what
@@ -1995,27 +2521,11 @@ static bool gal_pass(const char *only)
 /* ---- the API (design §6): answers that do not need the worker, and jobs
  * that never block anybody. */
 
-
-/* ---- the API (design §6): answers that do not need the worker, and posts that never
- * block anybody. */
-
-/* A ONE job carries its file name here rather than in the queue item, which is twelve bytes
- * and cannot hold a FATFS name.  Sixteen of them is a pile-up of asks: the caller is told
- * NO_MEM and the pass that follows will find the file by walking the directory anyway.
- * The answer -1 means the name is already parked, which is what makes a page that retries
- * its own request cost nothing. */
-static int gal_slot_take(const char *name)
-{
-    for (int i = 0; i < GAL_PENDING_MAX; i++)
-        if (gal_pending_state[i] == 1 && strcmp(gal_pending_name[i], name) == 0) return -1;
-    for (int i = 0; i < GAL_PENDING_MAX; i++) {
-        if (gal_pending_state[i] != 0) continue;
-        gal_pending_state[i] = 1;
-        snprintf(gal_pending_name[i], sizeof gal_pending_name[0], "%s", name);
-        return i;
-    }
-    return -2;
-}
+/* The pending-name table, its take-side, and orb_photo_gen() stand in the shared half
+ * above, beside the STALE flip that posts through them. A ONE job carries its file
+ * name there rather than in the queue item, which is twelve bytes and cannot hold a
+ * FATFS name: the caller of a full table is told NO_MEM, and the pass that follows
+ * will find the file by walking the directory anyway. */
 
 esp_err_t orb_photo_request(const char *name)
 {
@@ -2061,14 +2571,6 @@ void orb_photo_invalidate(void)
 uint32_t orb_photo_unnamed(void)
 {
     return gal_unnamed;
-}
-
-uint32_t orb_photo_gen(void)
-{
-    ix_lock();
-    const uint32_t g = gal_ix.generation;
-    ix_unlock();
-    return g;
 }
 
 int orb_photo_rows(orb_photo_row_t *out, int cap)
@@ -2125,6 +2627,7 @@ esp_err_t orb_photo_start(void)
     gal_ix = (gal_index_t){ .generation = 0, .walk_cap = ORB_GAL_MAX_FILES, .count = 0,
                             .rows = gal_rows, .cap = ORB_GAL_MAX_FILES };
     gal_ix_m = xSemaphoreCreateMutexStatic(&gal_ix_buf);
+    gal_pl_m = xSemaphoreCreateMutexStatic(&gal_pl_buf);   /* the plane table's, gal2 §4 */
     gal_queue = xQueueCreateStatic(GAL_QUEUE_LEN, sizeof(gal_job_t), gal_queue_mem,
                                    &gal_queue_struct);
     if (gal_queue == NULL ||

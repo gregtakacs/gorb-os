@@ -228,6 +228,19 @@ bool gal_orient_map(int orient, int rot, int m, int dx, int dy, int *x, int *y);
 /* Cut the square plane to the disc in place; answers the payload's byte count. */
 size_t gal_disc_cut(uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE]);
 
+/* ---- gal2 §4: what a served .disc must weigh, and which rows the app may number ------ */
+
+/* A cache .disc is exactly the header plus the payload: one byte more or less is a USB
+ * host's edit, not our render. The ONE spelling of 343,784 — the stat check and every
+ * test of it read this line, never the sum. */
+bool gal_disc_fits(uint64_t size);
+
+/* The row index of the i-th READY row in rows[0..count), walk order, or -1 when i sits
+ * outside the READY rows (i < 0 answers the total alone). When total is not NULL it
+ * receives the READY count — the seam orb_photo_ready_count() is answered from. Pure:
+ * no card, no allocation, the caller's rows read and never touched. */
+int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t *total);
+
 #ifdef __cplusplus
 }
 #endif

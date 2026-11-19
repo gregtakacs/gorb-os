@@ -137,6 +137,10 @@ idf_component_register(
         # includes the OS headers, and the host suite fakes it).
         "page/orb_page.c"
         "page/orb_page_os.c"
+        # gal2-3: the two-plane photo viewer — per-slot plane pairs, the swap
+        # service, the card-leave rules. Host coverage is tools/host_photos_test.py,
+        # which compiles this file verbatim under faked glass/LVGL/card headers.
+        "gallery/orb_photos.c"
         "sd/orb_sd.c"
         "sd/orb_sd_dma.c"     # the card's own DMA arena (heap_caps wraps below)
         "sd/orb_files.c"

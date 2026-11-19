@@ -1085,15 +1085,15 @@ def lint():
                    "ORBAPP_ART_BYTES_MAX  0x003D0000u",
                    "ORBAPP_SETTINGS_MAX   18u",
                    "ORBAPP_MAGIC      0x00415247u",
-                   '{ "power", "net", "sd_read", "themes", "sound", "location", "ring", "press" }'):
+                   '{ "power", "net", "sd_read", "themes", "sound", "location", "ring", "press", "photos" }'):
         assert needle in both, "reader drifted from the agreed numbers: " + needle
     assert orbapp.BEAT_MIN_MS == 1000 and orbapp.BEAT_MAX_MS == 86400000
     assert orbapp.GEOM_BYTES_MAX == 0x40000 and orbapp.ART_BYTES_MAX == 0x3D0000
     assert orbapp.SETTINGS_MAX == 18 and orbapp.MAGIC == 0x00415247
     assert (orbapp.CAP_FREE, orbapp.CAP_OWNER) == \
            (("time", "config", "ui", "art"),
-            ("power", "net", "sd_read", "themes", "sound", "location", "ring", "press"))
-    assert orbapp.CAP_BITS == 12
+            ("power", "net", "sd_read", "themes", "sound", "location", "ring", "press", "photos"))
+    assert orbapp.CAP_BITS == 13
     # the hand-written reasons, live-verified against the writer's own voice
     try:
         orbapp.unpack_settings(b"\0" * 64, 19)

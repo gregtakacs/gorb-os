@@ -484,6 +484,15 @@ int main(void)
             const size_t n = gal_disc_cut(plane);
             wr_file(out, (const uint8_t *)plane, n);
             printf("cut %zu\n", n);
+        } else if (!strcmp(cmd, "fits")) {                 /* gal2 §4.3: the one boundary */
+            printf("fits %d\n", gal_disc_fits(strtoull(strsep(&p, " \n"), NULL, 10)));
+        } else if (!strcmp(cmd, "rnth")) {        /* gal2 §4: rowspec i [notot] — index and total */
+            char *rs = strsep(&p, " \n"), *it = strsep(&p, " \n"), *mo = strsep(&p, " \n");
+            const uint32_t n = parse_rows(rs, rows, 2100);
+            int32_t tot = -7;
+            const int32_t at = gal_ready_nth(rows, n, atoi(it),
+                                             mo && !strcmp(mo, "notot") ? NULL : &tot);
+            printf("rnth %d %d\n", at, tot);
         } else if (!strcmp(cmd, "map")) {
             const int orient = atoi(strsep(&p, " \n"));
             const int rot = atoi(strsep(&p, " \n"));
@@ -1789,6 +1798,10 @@ CARD_WRAP = re.compile(r"^\s*(?:static\s+)?(?:bool|void)\s+card_(hold|release)\s
 # Contract 6's other half, new with the worker: nothing that decodes or encodes a JPEG may sit
 # between a hold and its release. A conversion is minutes of work; the card is one mutex.
 CONV_CALL = re.compile(r"\borb_photo_convert\s*\(|\bjpeg_enc\b|\bjd_[a-z_]+\s*\(")
+# gal2 §4's other half of the piece rhythm: a hold is held and given back, and the tick
+# comes after the give-back — a yield between a lock and its unlock is the bug class the
+# engine already refuses, and the plane branch may not import.
+WAIT_CALL = re.compile(r"\bfx_yield\s*\(|\bvTaskDelay\s*\(|\bPB_YIELD\s*\(")
 
 
 def lint_locks(text):
@@ -1827,6 +1840,9 @@ def lint_locks(text):
             locks.append((i, end))
             if CONV_CALL.search("\n".join(lines[i:end + 1])):
                 bad.append("line %d: a conversion reached inside a hold" % (base + i + 1))
+            if WAIT_CALL.search("\n".join(lines[i:end + 1])):
+                bad.append("line %d: a yield sits between a hold and its release (ruling 15)"
+                           % (base + i + 1))
             if end != i:
                 for k in range(i + 1, end):
                     g = lines[k]
@@ -2233,6 +2249,14 @@ def ck_worker_policy(d, ed):
               "path: an extension outside the four is refused: %r" % ext)
 
 
+def ck_plane_lints():
+    """gal2 §4.4's own shape, read out of the shipped text: the plane read's file handle
+    closes under the card, the probe never leaves one open, and the piece buffer is freed."""
+    bad = lint_plane_close(open(PHOTO_C).read())
+    check(not bad, "the plane read's handle and buffer come back the way §4 says: "
+          + "; ".join(bad[:3]))
+
+
 def ck_engine_lints():
     """The three lints over the shipped text, plus the door's call site."""
     check(not lint_net_purity(),
@@ -2243,6 +2267,7 @@ def ck_engine_lints():
     bad = lint_tile(photo)
     check(not bad, "the display tile is lent only in the reader, never in the writer: "
           + "; ".join(bad[:3]))
+    ck_plane_lints()
     ck_worker_lints()
     ck_worker_boot()
     net = open(NET_C).read()
@@ -2264,6 +2289,8 @@ ESP_FIX = """/* the host's stand-in for the IDF error enum, only enough for orb_
 #pragma once
 typedef int esp_err_t;
 #define ESP_OK 0
+#define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_INVALID_ARG 0x102
 """
 
 
@@ -2392,6 +2419,17 @@ int main(void)
     extern int orb_fx_walk_name(const char *name, int is_dir);
     extern int orb_fx_stale(const gal_row_t *row, const uint8_t *hdr, int have_hdr,
                 const gal_crop_t *crop);
+    extern void orb_fx_plane_start(void);
+    extern int orb_fx_ix_set(int gen, const char *spec);
+    extern void orb_fx_ix_row(int i, char *out, size_t n);
+    extern int orb_fx_planereq(int slot, int rowi, int mode);
+    extern void orb_fx_plane_info(int slot, char *out, size_t n);
+    extern void orb_fx_plane_seed(unsigned v);
+    extern void orb_fx_plane_row0(const char *path);
+    extern int orb_fx_plane_serve_next(unsigned *seq_out);
+    extern int orb_fx_job_take(int *kind, int *slot, unsigned *seq);
+    extern int orb_fx_qfull, orb_fx_mounted, orb_fx_usb;
+    extern int orb_fx_pl_ab_slot, orb_fx_pl_ab_after;
 
     char line[1400];
     while (fgets(line, sizeof line, stdin)) {
@@ -2649,6 +2687,83 @@ int main(void)
                 if (*c == '/') *c = '|';
             }
             printf("fxpath %d %s\n", ok, out);
+    /* ---- the plane seam (gal2 §4): the recorder's queue, the fixture index, the fake
+     * card's gates, and the abandon hook — one line each, see ck_plane ---- */
+        } else if (!strcmp(cmd, "planestart")) {
+            orb_fx_plane_start();
+            char dir[600];
+            snprintf(dir, sizeof dir, "%s/sd/apps/gallery/cache", fxroot);
+            mkdirs(dir);
+            printf("ok\n");
+        } else if (!strcmp(cmd, "ixset")) {
+            char *g = strsep(&p, " \n");
+            printf("ixset %d\n", orb_fx_ix_set(atoi(g), p ? p : ""));
+        } else if (!strcmp(cmd, "ixrow")) {
+            char rb[160];
+            orb_fx_ix_row(atoi(strsep(&p, " \n")), rb, sizeof rb);
+            printf("ixrow %s\n", rb);
+        } else if (!strcmp(cmd, "ixgen")) {
+            printf("ixgen %u\n", orb_photo_gen());
+        } else if (!strcmp(cmd, "planereq")) {
+            char *s = strsep(&p, " \n"), *r = strsep(&p, " \n"), *m = strsep(&p, " \n");
+            char ib[300];
+            const int slot = atoi(s);
+            const int rc = orb_fx_planereq(slot, atoi(r),
+                                           m && !strcmp(m, "nullrow") ? 1
+                                           : m && !strcmp(m, "nullplane") ? 2 : 0);
+            orb_fx_plane_info(slot, ib, sizeof ib);
+            printf("planereq rc=%d %s\n", rc, rc == 0 ? ib : "");
+        } else if (!strcmp(cmd, "planeinfo")) {
+            char ib[300];
+            orb_fx_plane_info(atoi(strsep(&p, " \n")), ib, sizeof ib);
+            printf("planeinfo %s\n", ib);
+        } else if (!strcmp(cmd, "planepoll")) {
+            int why = 777;
+            const int st = orb_photo_plane_poll(atoi(strsep(&p, " \n")), &why);
+            printf("planepoll state=%d why=%d\n", st, why);
+        } else if (!strcmp(cmd, "planeabandon")) {
+            orb_photo_plane_abandon(atoi(strsep(&p, " \n")));
+            printf("ok\n");
+        } else if (!strcmp(cmd, "planeserve")) {
+            unsigned sq = 0;
+            const int s = orb_fx_plane_serve_next(&sq);
+            printf("planeserve slot=%d seq=%u locks=%d unlocks=%d yields=%d viol=%d\n",
+                   s, sq, orb_fx_locks, orb_fx_unlocks, orb_fx_yields, orb_fx_yield_viol);
+        } else if (!strcmp(cmd, "planeseed")) {
+            orb_fx_plane_seed((unsigned)strtoul(strsep(&p, " \n"), NULL, 10));
+            printf("ok\n");
+        } else if (!strcmp(cmd, "plane0")) {
+            orb_fx_plane_row0(p);
+            printf("ok\n");
+        } else if (!strcmp(cmd, "fxmount")) {
+            orb_fx_mounted = atoi(strsep(&p, " \n"));
+            printf("ok\n");
+        } else if (!strcmp(cmd, "fxusb")) {
+            orb_fx_usb = atoi(strsep(&p, " \n"));
+            printf("ok\n");
+        } else if (!strcmp(cmd, "fxqfull")) {
+            orb_fx_qfull = atoi(strsep(&p, " \n"));
+            printf("ok\n");
+        } else if (!strcmp(cmd, "fxabandon")) {
+            char *a = strsep(&p, " \n"), *b = strsep(&p, " \n");
+            orb_fx_pl_ab_slot = atoi(a);
+            orb_fx_pl_ab_after = atoi(b);
+            printf("ok\n");
+        } else if (!strcmp(cmd, "jobtake")) {
+            int k = -9, s2 = -9;
+            unsigned q = 0;
+            if (orb_fx_job_take(&k, &s2, &q))
+                printf("jobtake kind=%d slot=%d seq=%u\n", k, s2, q);
+            else
+                printf("jobtake -\n");
+        } else if (!strcmp(cmd, "rcount")) {
+            printf("rcount %d\n", orb_photo_ready_count());
+        } else if (!strcmp(cmd, "rrow")) {
+            orb_photo_row_t r;
+            memset(&r, 0, sizeof r);
+            const bool ok = orb_photo_ready_row(atoi(strsep(&p, " \n")), &r);
+            printf("rrow %s,%u,%u\n", ok ? r.name : "-", (unsigned)r.size,
+                   ok ? (unsigned)r.status : 9u);
         } else {
             printf("? %s\n", cmd);
         }
@@ -2922,6 +3037,331 @@ def ck_engine(d, ed, tmp):
     check(f["enqq"] == "95", "quality is a parameter, clamped to the encoder's own range")
 
 
+# ---------------------------------------------------------------------------------------
+# gal2 §4's fmt seam: the size boundary and the READY walk, pure, on the fmt driver.
+# ---------------------------------------------------------------------------------------
+def ck_ready_fmt(d):
+    """gal_disc_fits is the ONE spelling of 343,784; gal_ready_nth is the numbering the
+    imports speak: bounds, the READY filter, and walk order, with the total alongside."""
+    def fits(sz):
+        return d.ask("fits %d" % sz).split(" ")[1] == "1"
+    for sz, want in ((343784, True), (343783, False), (343785, False), (343736, False),
+                     (48, False), (0, False), (2 ** 64 - 1, False), (343784 + 2 ** 32, False),
+                     (171868, False), (343782, False)):
+        check(fits(sz) == want, "gal_disc_fits(%d) is %d: the header plus the payload exactly"
+              % (sz, int(want)))
+
+    def nth(spec, i, notot=False):
+        t = d.ask("rnth %s %d%s" % (spec, i, " notot" if notot else ""))
+        return [int(x) for x in t.split(" ")[1:]]
+
+    def row(nm, sz, st):
+        return "%s,%d,000000000000,%d,0,0" % (nm, sz, st)
+
+    pend = ";".join(row("p%d" % k, 100, 0) for k in range(4))
+    check(nth(pend, 0) == [-1, 0], "an all-PENDING index has no row to show")
+    check(nth(pend, 3) == [-1, 0], "and the total is 0 however far past the READY rows i sits")
+    one = ";".join([row("a", 1, 0), row("b", 1, 0), row("c", 1, 1)])
+    check(nth(one, 0) == [2, 1], "the only READY row is answered by its index, not its order-name")
+    mixed = ";".join([row("r%d" % k, 10, s) for k, s in
+                      enumerate([0, 1, 2, 3, 1, 4, 1])])
+    check(nth(mixed, 0) == [1, 3] and nth(mixed, 1) == [4, 3] and nth(mixed, 2) == [6, 3],
+          "mixed statuses: the READY rows 1, 4, 6 are the app's 0, 1, 2")
+    check(nth(mixed, 3) == [-1, 3], "one past the READY rows answers -1 with the honest total")
+    check(nth(mixed, -1) == [-1, 3] and nth(mixed, -9) == [-1, 3],
+          "a negative i answers the total alone — that is ready_count's call")
+    check(nth(mixed, 1, notot=True) == [4, -7],
+          "no total asked for, none written: the -7 sentinel stands")
+    moved = ";".join([row("r%d" % k, 10, s) for k, s in
+                      enumerate([1, 0, 0, 1, 4, 1, 2])])
+    check(nth(moved, 0) == [0, 3] and nth(moved, 2) == [5, 3],
+          "the same statuses in another order answer different indices: walk order rules")
+
+
+def ck_plane(ed, tmp):
+    """The PLANE job end to end on the fake card: the cycle, every refusal, the
+    abandonment and the READY seam. Design §4's steps 1-6, told against python."""
+    fx = os.path.join(tmp, "fx")
+    cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
+    SZ = 40000
+    PIECES = 11                      # ceil(343736 / 32768)
+    LOCKS = PIECES + 3               # the boundary hold, the seek, and the close: each one
+                                     # lap of its own, each with its tick after the release
+
+    def disc(name, size, seed=7, hdr_size=None, magic=b"GAL1", crc=None,
+             extra=b"", trunc=0):
+        key = key_of(name, size)
+        h = hdr_ref(0, hdr_size if hdr_size is not None else size, 800, 600,
+                    0.5, 0.5, 1.0, 0, 1, 1, crc=crc, magic=magic)
+        px = lcg_run(seed, PAYLOAD // 2)                # the disc's kept pixels, row spans first
+        pay = struct.pack("<%dH" % len(px), *px)
+        blob = h + pay + extra
+        if trunc:
+            blob = blob[:-trunc]
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, key + ".disc"), "wb") as f:
+            f.write(blob)
+        return key, pay
+
+    def spec(nm, size, status=1):
+        return "%s,%d,%s,%d,0,0" % (nm, size, key_of(nm, size), status)
+
+    def clean(mounted=1, usb=0):
+        ed.ask("reset")
+        ed.ask("planestart")
+        ed.ask("fxmount %d" % mounted)
+        ed.ask("fxusb %d" % usb)
+
+    # -- before any worker stands: the seam answers states, and only states --
+    ed.ask("reset")
+    check(ed.ask("rcount").split(" ")[1] == "0",
+          "orb_photo_ready_count with no worker answers 0, never a card error")
+    check("rc=257" in ed.ask("planereq 0 0"),
+          "plane_request before the start is ESP_ERR_NO_MEM, like its siblings")
+    check(ed.ask("planepoll 0") == "planepoll state=0 why=0",
+          "poll on a table nobody started answers FREE with no why")
+
+    # -- bounded arguments, and the snapshot the entry keeps --
+    clean()
+    ed.ask("ixset 7 " + spec("a.jpg", SZ))
+    for line, what in (("planereq -1 0", "a slot below zero"),
+                       ("planereq 8 0", "a slot past ORB_APP_CAP"),
+                       ("planereq 0 0 nullrow", "a NULL row"),
+                       ("planereq 0 0 nullplane", "a NULL plane"),
+                       ("planereq 0 5", "a row whose key the cache could not name")):
+        check("rc=258" in ed.ask(line), "%s is ESP_ERR_INVALID_ARG, answered at once" % what)
+    check(ed.ask("planeserve") == ("planeserve slot=-1 seq=0 locks=0 unlocks=0 yields=0 viol=0"),
+          "no job recorded, no serve: the queue is the only way in")
+
+    # -- the happy read: the seeded pattern lands at row 0, one-shot OK, corners cleared --
+    key, pay = disc("a.jpg", SZ)
+    ed.ask("planeseed 165")
+    f = ed.kv(ed.ask("planereq 0 0"))
+    check(f["rc"] == "0" and f["state"] == "1" and f["seq"] == "1" and f["mine"] == "1",
+          "the entry stands BUSY with the caller's plane, key and size snapshotted (%s)" % f)
+    check(f["key"] == key and f["name"] == "a.jpg" and f["size"] == str(SZ),
+          "the snapshot is the row's own triple, not a pointer to it")
+    s = ed.kv(ed.ask("planeserve"))
+    check(s["slot"] == "0" and s["seq"] == "1", "the PLANE job is served with the stamped seq")
+    check(s["locks"] == str(LOCKS) and s["unlocks"] == str(LOCKS) and s["yields"] == str(LOCKS),
+          "one hold per piece, the release and a tick each, no lap forgotten "
+          "(locks %s yields %s)" % (s["locks"], s["yields"]))
+    check(s["viol"] == "0", "the piece loop's cadence stays the engine's own")
+    i = ed.kv(ed.ask("planeinfo 0"))
+    check(i["state"] == "3" and i["why"] == "0", "the standing state after a clean read is OK")
+    p = ed.kv(ed.ask("planepoll 0"))
+    check(p["state"] == "3" and p["why"] == "0", "poll answers OK once, with no why")
+    check(ed.kv(ed.ask("planeinfo 0"))["state"] == "0",
+          "adopting the OK flipped the entry to FREE: the result leaves exactly once")
+    check(ed.kv(ed.ask("planepoll 0"))["state"] == "0", "the second poll sees only FREE")
+    check(ed.ask("ixgen").split(" ")[1] == "7", "a served-ready read moves nothing in the index")
+    x0, x1 = disc_span(0)
+    out = os.path.join(tmp, "plane_row0.bin")
+    ed.ask("plane0 %s" % out)
+    got = open(out, "rb").read()
+    want = bytes(x0 * 2) + pay[:(x1 - x0 + 1) * 2] + bytes((D - 1 - x1) * 2)
+    check(got == want, "row 0 of the expanded square is the disc's own row 0 at its span, "
+                       "corners back to black: the payload landed at the plane's head")
+
+    # -- the boundary: one byte either way is a USB host's edit, not our render --
+    for extra, trunc, what in ((b"\x00", 0, "one byte long"), (b"", 1, "one byte short")):
+        clean()
+        ed.ask("ixset 7 " + spec("a.jpg", SZ))
+        disc("a.jpg", SZ, extra=extra, trunc=trunc)
+        ed.ask("planereq 0 0")
+        s = ed.kv(ed.ask("planeserve"))
+        check(s["slot"] == "0" and s["locks"] == "1" and s["unlocks"] == "1" and s["yields"] == "1",
+              "the %s refusal costs the boundary hold alone: §4.3 before any payload (%s)"
+              % (what, s))
+        p = ed.kv(ed.ask("planepoll 0"))
+        check(p["state"] == "4" and p["why"] == "2",
+              "a stat %s is FAIL/READ: the size is the boundary, host-pinned" % what)
+        check(ed.kv(ed.ask("planeinfo 0"))["state"] == "0",
+              "and the FAIL is one-shot too: poll dropped it, the entry is FREE")
+        check(ed.ask("ixrow 0").split(" ", 1)[1] == "a.jpg,%d,1,0,0" % SZ,
+              "a FAIL/READ leaves the row READY: the file is there, the read was not")
+        check(ed.ask("jobtake").endswith("-"),
+              "and posts nothing: a truncation is retried by the next show, not by a re-render")
+
+    for magic, crc, what in ((b"GAL2", None, "a header magic that is not GAL1"),
+                             (b"GAL1", 0xDEADBEEF, "a header whose crc does not close")):
+        clean()
+        ed.ask("ixset 7 " + spec("a.jpg", SZ))
+        disc("a.jpg", SZ, magic=magic, crc=crc)
+        ed.ask("planereq 0 0")
+        ed.ask("planeserve")
+        p = ed.kv(ed.ask("planepoll 0"))
+        check(p["state"] == "4" and p["why"] == "2",
+              "%s is FAIL/READ before the payload: G1's parse owns the verdict" % what)
+        check(ed.ask("jobtake").endswith("-"), "a header refused leaves nothing re-queued")
+
+    # -- the STALE flip: the row heals, the gen moves, the ONE job rides --
+    clean()
+    ed.ask("ixset 7 a.jpg,%d,%s,1,7,2" % (SZ, key_of("a.jpg", SZ)))   # READY, WRITE, fails 2:
+                                                  # the ladder gave up on its (c): a real row's shape
+    disc("a.jpg", SZ, hdr_size=SZ + 1)
+    ed.ask("planereq 0 0")
+    ed.ask("planeserve")
+    p = ed.kv(ed.ask("planepoll 0"))
+    check(p["state"] == "4" and p["why"] == "3",
+          "a header naming another original is FAIL/STALE, and nothing read into the plane")
+    r = ed.ask("ixrow 0").split(" ", 1)[1]
+    check(r == "a.jpg,%d,0,0,0" % SZ,
+          "the served row went PENDING with its whole debt cleared - fails 2, the WRITE reason - "
+          "and its size kept: %s" % r)
+    check(ed.ask("ixgen").split(" ")[1] == "8",
+          "the flip moved the generation where orb_photo_gen() reads it")
+    j = ed.ask("jobtake").split(" ")
+    check(j[1] == "kind=1" and j[2] == "slot=0",
+          "a GAL_JOB_ONE for the name rode the pending-name machinery")
+    check(ed.ask("jobtake").endswith("-"), "and exactly one job, not a re-walk request")
+    check(ed.kv(ed.ask("planeinfo 0"))["state"] == "0", "the entry rests at FREE after the drop")
+
+    # -- ruling 16: the card the worker may not touch answers NOCARD, not a spin --
+    for flag, what in (("fxmount 0", "unmounted"), ("fxusb 1", "the MSC window")):
+        clean()
+        ed.ask("ixset 7 " + spec("a.jpg", SZ))
+        disc("a.jpg", SZ)
+        ed.ask("planereq 0 0")
+        ed.ask(flag)
+        s = ed.kv(ed.ask("planeserve"))
+        check(s["locks"] == "0" and s["unlocks"] == "0", "%s: the refusal takes no card lap at all" % what)
+        p = ed.kv(ed.ask("planepoll 0"))
+        check(p["state"] == "4" and p["why"] == "1", "%s answers FAIL/NOCARD and parks" % what)
+
+    # -- abandoned between the pieces: done at the next look, nothing adopted --
+    clean()
+    ed.ask("ixset 7 " + spec("a.jpg", SZ))
+    disc("a.jpg", SZ)
+    ed.ask("planeseed 119")
+    ed.ask("planereq 0 0")
+    ed.ask("fxabandon 0 3")          # the third release: the first payload piece's own
+    s = ed.kv(ed.ask("planeserve"))
+    check(s["slot"] == "0" and s["locks"] == "4" and s["unlocks"] == "4" and s["yields"] == "4",
+          "the caller walked after one piece: the read stopped at the look between pieces, and "
+          "the file was still closed under its own hold (%s)" % s)
+    p = ed.kv(ed.ask("planepoll 0"))
+    check(p["state"] == "0" and p["why"] == "0",
+          "an abandoned read ends at FREE with nothing to adopt — the orphan contract")
+    check(ed.ask("jobtake").endswith("-"),
+          "a walk the caller asked for re-queues nothing: the row is not the broken thing")
+    check(os.path.exists(os.path.join(cache, key_of("a.jpg", SZ) + ".disc")),
+          "and the sidecar stands: an abandoned read is a caller leaving, not a file going bad")
+
+    # -- abandoned before the dequeue: the job costs the card nothing at all --
+    clean()
+    ed.ask("ixset 7 " + spec("a.jpg", SZ))
+    disc("a.jpg", SZ)
+    ed.ask("planereq 0 0")
+    ed.ask("planeabandon 0")
+    check(ed.kv(ed.ask("planeinfo 0"))["state"] == "2", "BUSY answered ABANDON: marked, not read")
+    s = ed.kv(ed.ask("planeserve"))
+    check(s["locks"] == "0" and s["unlocks"] == "0", "an ABANDON job dequeued never reaches the card")
+    check(ed.kv(ed.ask("planeinfo 0"))["state"] == "0",
+          "and it completes to FREE at the dequeue, the plane its caller's again")
+    check(ed.ask("planeabandon 0") == "ok" and
+          ed.kv(ed.ask("planeinfo 0"))["state"] == "0", "abandon of a FREE entry is a no-op")
+
+    # -- re-arm over BUSY: newest wins, the older job turned away without a card touch --
+    clean()
+    ed.ask("ixset 7 " + spec("a.jpg", SZ))
+    disc("a.jpg", SZ)
+    ed.ask("planeseed 204")
+    ed.ask("planereq 0 0")
+    f = ed.kv(ed.ask("planereq 0 0"))
+    check(f["state"] == "1" and f["seq"] == "2", "a BUSY entry re-arms in place, seq bumped")
+    s1 = ed.kv(ed.ask("planeserve"))
+    check(s1["seq"] == "1" and s1["locks"] == "0",
+          "the superseded job is turned away at the re-check: no card, no state written")
+    check(ed.kv(ed.ask("planeinfo 0"))["state"] == "1", "the newer ask still owns the entry")
+    s2 = ed.kv(ed.ask("planeserve"))
+    check(s2["seq"] == "2" and s2["locks"] == str(LOCKS), "the newest job serves whole")
+    check(ed.kv(ed.ask("planepoll 0"))["state"] == "3", "and its result is the one on offer")
+    check(ed.kv(ed.ask("planeinfo 0"))["mine"] == "1", "the re-armed entry kept the caller's plane")
+
+    # -- a full queue: the item drops as elsewhere and the entry sits BUSY, not wedged --
+    clean()
+    ed.ask("ixset 7 " + spec("a.jpg", SZ))
+    disc("a.jpg", SZ)
+    ed.ask("fxqfull 1")
+    f = ed.kv(ed.ask("planereq 0 0"))
+    check(f["rc"] == "0",
+          "the call answers OK: a full queue is the worker's news, not the caller's error")
+    check(ed.ask("jobtake").endswith("-"), "the dropped item is dropped, as the debug line says")
+    check(ed.kv(ed.ask("planeserve"))["slot"] == "-1", "nothing parked, nothing served")
+    p = ed.kv(ed.ask("planepoll 0"))
+    check(p["state"] == "0" and p["why"] == "0",
+          "the entry went back to FREE rather than standing BUSY with no job behind it: that is "
+          "how the caller is told to ask again")
+    check(ed.ask("ixrow 0").split(" ", 1)[1] == "a.jpg,%d,1,0,0" % SZ,
+          "and the row kept its READY: §4.1's full queue leaves the index exactly as it found it")
+    ed.ask("fxqfull 0")
+    f = ed.kv(ed.ask("planereq 0 0"))
+    check(f["seq"] == "2", "the next ask re-posts, the fresh one owning the seq counter")
+    s = ed.kv(ed.ask("planeserve"))
+    check(s["locks"] == str(LOCKS) and ed.kv(ed.ask("planepoll 0"))["state"] == "3",
+          "and the read completes whole once the queue could take it")
+
+    # -- two slots ask: the recorder serves them one at a time, each to its own file --
+    clean()
+    ed.ask("ixset 7 %s;%s" % (spec("a.jpg", SZ), spec("b.jpg", 50000)))
+    disc("a.jpg", SZ)
+    disc("b.jpg", 50000)
+    f0 = ed.kv(ed.ask("planereq 0 0"))
+    f3 = ed.kv(ed.ask("planereq 3 1"))
+    check(f0["seq"] == "1" and f3["seq"] == "2" and f3["slot"] == "3",
+          "one seq counter stamps both asks, each to its own slot")
+    s0 = ed.kv(ed.ask("planeserve"))
+    s1 = ed.kv(ed.ask("planeserve"))
+    check(s0["slot"] == "0" and s1["slot"] == "3", "the queue's order serves both, one at a time")
+    check(s1["locks"] == str(2 * LOCKS), "each read takes its own laps, nothing shared")
+    check(ed.kv(ed.ask("planepoll 3"))["state"] == "3" and
+          ed.kv(ed.ask("planepoll 0"))["state"] == "3", "both planes stand OK, per slot")
+
+    # -- the READY seam at the API: count, order, bounds, and out left alone --
+    clean()
+    ed.ask("ixset 9 %s;%s;%s" % (spec("a.jpg", SZ, 0), spec("b.jpg", SZ, 1), spec("c.jpg", SZ, 1)))
+    check(ed.ask("rcount").split(" ")[1] == "2", "ready_count answers the READY rows under the lock")
+    rr = ed.ask("rrow 0").split(" ", 1)[1].split(",")
+    check(rr[0] == "b.jpg" and rr[2] == "1", "ready_row 0 is the first READY row in walk order")
+    rr = ed.ask("rrow 1").split(" ", 1)[1].split(",")
+    check(rr[0] == "c.jpg", "the second ready_row walks the filter, not the index")
+    rr = ed.ask("rrow 2").split(" ", 1)[1].split(",")
+    check(rr[0] == "-" and rr[2] == "9", "one past the answer is false with out untouched")
+    check(ed.ask("rrow -1").split(" ", 1)[1].split(",")[0] == "-", "a negative index is outside too")
+    check(ed.ask("ixgen").split(" ")[1] == "9", "the READY seam reads the index and moves nothing")
+    ed.ask("cacherm %s .disc" % key_of("a.jpg", SZ))
+    ed.ask("planereq 0 0")           # no .disc stands for this row: gone is a read error, not a spin
+    s = ed.kv(ed.ask("planeserve"))
+    check(s["slot"] == "0" and s["locks"] == "1" and s["yields"] == "1",
+          "a missing .disc costs the boundary hold alone: §4.3 answers before it reaches for a job")
+    p = ed.kv(ed.ask("planepoll 0"))
+    check(p["state"] == "4" and p["why"] == "2", "gone is FAIL/READ too, one-shot like the rest")
+    check(ed.ask("jobtake").endswith("-"),
+          "and a row that is not READY is left exactly as the pass had it")
+
+
+def lint_plane_close(text):
+    """gal2 §4.4: the FILE the plane read opens has to close under the card, and under the
+    same kind of decision the engine's own writes are taken under — the handle outlives no
+    hold, and the read that found nothing still hands its buffer back."""
+    body = shared_body(text)
+    bad = []
+    close = re.search(
+        r"\n    if \(f != NULL && card_hold\(\)\) \{[^}]*?fclose\(f\);[^}]*?card_release\(\);[^}]*?\}",
+        "\n" + body)
+    if close is None:
+        bad.append("the plane read's fclose sits outside a card_hold()/card_release() pair")
+    open_ = re.search(r"\nstatic int gal_plane_probe\(.*?\n\}", body, re.S)
+    if open_ is None or "fclose(f)" not in open_.group(0):
+        bad.append("gal_plane_probe can leave a handle open on a path that answers failure")
+    if re.search(r"\nstatic void gal_plane_serve\(.*?\n\}", body, re.S) is not None:
+        serve = re.search(r"\nstatic void gal_plane_serve\(.*?\n\}", body, re.S).group(0)
+        if "PB_HEAP_FREE(buf)" not in serve:
+            bad.append("the plane read's piece buffer is not freed on the path out of the serve")
+    return bad
+
+
 # Lint mutants: text edits to the shipped files that a lint above must bite. Anchors name
 # shipped lines, so a moved line reports MISSED rather than passing quietly.
 LINT_MUTATIONS = [
@@ -2979,6 +3419,20 @@ LINT_MUTATIONS = [
     ("the engine is called with the card in hand", lint_locks, PHOTO_C,
      'if (card_hold()) { reg = stat(path, &st) == 0 && S_ISREG(st.st_mode); card_release(); }',
      'if (card_hold()) { orb_photo_convert(NULL, NULL, NULL); reg = stat(path, &st) == 0 && S_ISREG(st.st_mode); card_release(); }'),
+    ("the plane read's close is not the card's business", lint_plane_close, PHOTO_C,
+     '    if (f != NULL && card_hold()) {            /* the close, under its own decision: a pulled\n'
+     '                                                    card simply lets the handle go */\n'
+     '        fclose(f);\n        card_release();\n        fx_yield();\n    }',
+     '    if (f != NULL) {\n        fclose(f);\n    }'),
+    ("the plane read's tick comes before the release (ruling 15's cadence)", lint_locks, PHOTO_C,
+     '        if (card_hold()) {\n            got = fread(buf, 1, want, f);\n'
+     '            card_release();\n            fx_yield();\n        }',
+     '        if (card_hold()) {\n            got = fread(buf, 1, want, f);\n'
+     '            fx_yield();\n            card_release();\n        }'),
+    ("the seek holds the card and never gives it back", lint_locks, PHOTO_C,
+     '        if (card_hold()) {\n            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;\n'
+     '            card_release();\n            fx_yield();\n        }',
+     '        if (card_hold()) {\n            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;\n        }'),
 ]
 
 # ---------------------------------------------------------------------------------------
@@ -3156,6 +3610,68 @@ MUTATIONS = [
     ("the preview's height is floored to whole rows instead of rounded up",
      "        h = (uint32_t)((((uint64_t)fh * ORB_GAL_PREV_MAX) + long_side - 1) / long_side); /* ceil */",
      "        h = (uint32_t)(((uint64_t)fh * ORB_GAL_PREV_MAX) / long_side);                   /* floor */"),
+    # ---- gal2 §4: the boundary, the flip, the pieces, the answers (§8's named set) ----
+    ('a served .disc may be longer than the render (gal2 §4.3, the named mutant)',
+     '    return size == (uint64_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD;',
+     '    return size >= (uint64_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD;', "fmt"),
+    ("the served .disc's boundary is one byte loose",
+     '    return size == (uint64_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD;',
+     '    return size == (uint64_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD + 1;', "fmt"),
+    ("the app's numbering counts rows that are not READY",
+     '        if (rows[r].status != GAL_READY) continue;',
+     '        if (0 && rows[r].status != GAL_READY) continue;', "fmt"),
+    ('ready_row answers the first READY row for every index',
+     '        if (found < 0 && nth == i) found = (int32_t)r;',
+     '        if (nth >= i) found = (int32_t)r;', "fmt"),
+    ("the read takes the sidecar's size on faith (gal2 §4.3)",
+     '             gal_disc_fits((uint64_t)st.st_size);',
+     '             st.st_size == st.st_size;', "photo"),
+    ("the payload is read before the header is signed (gal2 §4.3's named mutant)",
+     '             gal_disc_hdr_parse(hdr, hf);',
+     "             hdr[0] == 'G';", "photo"),
+    ('a stale sidecar leaves the row where it stands',
+     '            gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_NONE, 0);',
+     '            gal_row_re(gal_ix.rows + at, name, esize, GAL_READY, GAL_R_NONE, 0);', "photo"),
+    ("the flip forgets the row's debt",
+     '            gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_NONE, 0);',
+     '            gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_WRITE,\n'
+     '                       gal_ix.rows[at].fails);', "photo"),
+    ('the flip moves the row and not the generation',
+     '            gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_NONE, 0);\n            gal_ix.generation++;',
+     '            gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_NONE, 0);', "photo"),
+    ('the healed row is never posted for its render',
+     '        if (ps >= 0) gal_job(GAL_JOB_ONE, (uint8_t)ps);',
+     '        if (ps >= 0 && 0) gal_job(GAL_JOB_ONE, (uint8_t)ps);', "photo"),
+    ("abandon is checked only at the dequeue (gal2 §4.4's named mutant)",
+     '        if (left > 0 && !gal_plane_still_mine(slot, seq)) aborted = 1;',
+     '        if (0 && left > 0 && !gal_plane_still_mine(slot, seq)) aborted = 1;', "photo"),
+    ('an abandoned job is dropped without closing the entry',
+     '    if (e->state == ORB_PHOTO_PLANE_ABANDON) {',
+     '    if (0 && e->state == ORB_PHOTO_PLANE_ABANDON) {', "photo"),
+    ("every piece lands at the plane's head, over its predecessor",
+     '        memcpy((uint8_t *)plane + off, buf, want);',
+     '        memcpy((uint8_t *)plane, buf, want);', "photo"),
+    ("the payload skips the piece buffer, so the plane holds the file's cut rows",
+     '            got = fread(buf, 1, want, f);',
+     '            got = fread((uint8_t *)plane + off, 1, want, f);', "photo"),
+    ("the read starts at the file's first byte, header and all",
+     '            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;',
+     '            seeked = fseek(f, 0, SEEK_SET) == 0;', "photo"),
+    ('the disc reaches the glass unexpanded (gal2 §4.5)',
+     '        orb_disc_expand_inplace((uint8_t *)plane, ORB_GAL_SIDE); /*',
+     '        (void)plane; /*', "photo"),
+    ('no card answers with a read failure instead of its own reason',
+     '        gal_plane_result(slot, seq, ORB_PHOTO_PLANE_FAIL, GAL_PLANE_NOCARD);',
+     '        gal_plane_result(slot, seq, ORB_PHOTO_PLANE_FAIL, GAL_PLANE_READ);', "photo"),
+    ('an OK result stays on offer forever (the one-shot is lost)',
+     '    if (st == ORB_PHOTO_PLANE_OK || st == ORB_PHOTO_PLANE_FAIL)',
+     '    if (st == ORB_PHOTO_PLANE_FAIL)', "photo"),
+    ('a dropped post leaves the entry BUSY with no job behind it',
+     '        e->state = ORB_PHOTO_PLANE_FREE;\n        pl_unlock();\n    }\n    return ESP_OK;',
+     '        pl_unlock();\n    }\n    return ESP_OK;', "photo"),
+    ("another original's header on this key reads as this row's render",
+     "    if (!fail && hf.size != esize) fail = GAL_PLANE_STALE;",
+     "    if (!fail && 0 && hf.size != esize) fail = GAL_PLANE_STALE;", "photo"),
 ]
 
 
@@ -3177,6 +3693,7 @@ def run_all(d, tmp):
     ck_band(d, tmp)
     ck_map(d)
     ck_cut(d, tmp)
+    ck_ready_fmt(d)
     ck_nulls(d)
 
 
@@ -3258,6 +3775,7 @@ def main():
                         ck_worker_gates(None, ed)
                         ck_worker_policy(None, ed)
                         ck_engine(d0, ed, tmp)
+                        ck_plane(ed, tmp)
                         bit, how = fails > 0, "%d worker/engine checks failed" % fails
                     except (SystemExit, Exception) as ex:     # a check that cannot even read
                         bit, how = True, "the engine checks died under it (%s)" % type(ex).__name__
@@ -3310,6 +3828,7 @@ def main():
             ck_engine(d, ed, tmp)
             ck_worker_gates(d, ed)
             ck_worker_policy(d, ed)
+            ck_plane(ed, tmp)
         finally:
             ed.close()
             d.close()

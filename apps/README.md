@@ -41,7 +41,7 @@ my_app/
 |---|---|
 | `slug` | the app's id: lowercase a–z, digits and `_`, at most 23 characters. It names the card file, the settings namespace and the slot |
 | `title` | what the dial shows |
-| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner can revoke any of them on the dial |
+| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`, `photos`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner can revoke any of them on the dial |
 | `settings` | up to 18, each with a type and a label; the OS draws them on the dial and in Orb Manager ([Settings](#settings)) |
 | `period_ms` | the fastest beat the app may ask for, at least 1000. Leave it out and the app never ticks |
 | `memory_kb` | the module's linear memory, 64 (default) or 128 |
@@ -374,6 +374,7 @@ ORB_EXPORT("orb_push") void orb_push(int32_t delta)
 | location | `orb_home`, `orb_home_gen` | `location` |
 | the ring | `orb_ring_set`, `orb_ring_clear` ([sdk/orb.h](sdk/orb.h), "The ring") | `ring` |
 | the lent press | `orb_press_claim`, `orb_press_lent` ([sdk/orb.h](sdk/orb.h), "The lent press") | `press` |
+| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_ready`, `orb_photo_nudge` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error |
 | units | `orb_units`, `orb_units_gen`, and the `orb_*_from_*` and `orb_*_label` helpers | free (OS v1.2.10) |
 | power | `orb_power_request`, `orb_wake` ([sdk/orb.h](sdk/orb.h), "Waking the glass") | `power` |
 | stage | `orb_stage_*` ([sdk/orb_stage.h](sdk/orb_stage.h)) | free; draws only for the theme's own app |
@@ -560,6 +561,43 @@ the period now and `orb_frame_ms(1)` the theme's own. Turn the arm by its speed 
 own / now, integrating the angle rather than computing it from the clock, so a change of pace
 never makes it jump: it then moves as far a frame as at the theme's pace, which looks
 smoother and leaves less of the glass to repaint.
+
+### The gallery's photos
+
+`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_ready` and
+`orb_photo_nudge` (cap `photos`) show the card's photos the way the OS has them: the
+gallery's own worker converts what the card holds into the cache the viewer reads, and an
+app never touches a file. What the OS shows is a full-screen image on **your** page, behind
+your widgets — the plane is the OS's image, so draw words over it and never into it.
+
+```c
+int32_t n = orb_photo_count();      // 0..N ready, ORB_PHOTOS_NOCARD with no card
+if (n > 0) orb_photo_show(i);       // queue the i-th ready photo; answers at once
+int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
+```
+
+- **The declaration is the consent, and the owner revokes it per app.** `photos` goes in
+  `app.json`'s `caps`. Every call without it answers `ORB_PHOTOS_DENIED` (`-1`) — and the
+  refusal takes your plane pair with it, exactly as the dial's toggle does, so a revoked
+  gallery never leaves a photo standing on the glass.
+- **`count` and `show` speak the same numbering**: the READY rows of the served index, in
+  walk order, judged live at the call. A photo still converting is not addressable; a row
+  that stopped being READY between the two calls answers `ORB_PHOTOS_RANGE`. `orb_photo_gen`
+  is the cheap "the list moved, re-read your count" signal — it never refuses for card state.
+- **No card, say so**: with the card down (or in the USB window) `orb_photo_count` answers
+  `ORB_PHOTOS_NOCARD`, which is the state to draw as *"the photos are on the computer"*.
+  A photo already on the glass stays there and `orb_photo_ready` keeps answering its index —
+  the card's absence is `count`'s to tell, and recovery is yours: re-`show` once `count`
+  stops answering `-2` (the OS replays nothing, because the window may have replaced the photo).
+- **`ORB_PHOTOS_NOROOM` is retryable, not an error**: the two planes (868 KB) wanted room
+  the glass pool would not give. Ask again on the next beat — the pair is allocated
+  two-or-zero, so a refusal leaves nothing half-held, and freeing your canvases may be what
+  makes room.
+- **Off the glass, `show` and `ready` answer `ORB_PHOTOS_HIDDEN`** and read nothing, allocate
+  nothing and queue nothing (a slideshow nobody can see costs a card read); `count` and `gen`
+  still answer, so your service beat can keep the list warm and show at the next resume.
+  `orb_photo_nudge(dx, dy)` drifts the photo up to 2 px from centre each way against burn-in;
+  the OS keeps the offset across photos, and a release resets it.
 
 ### Kept bodies on the card (OS v1.6.1)
 

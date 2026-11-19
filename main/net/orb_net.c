@@ -65,6 +65,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_map.h"     /* POST /api/v1/places/maps, radar-plan §2.4 */
 #include "orb_app_blob.h"   /* /status: an app's kept bodies (§6.21) */
 #include "orb_photo.h"   /* /api/v1/debug/card_bench op=jpeg: the gallery engine's door */
+#include "orb_photos.h"  /* /status: the plane pair an app's photo viewer holds (§6.21) */
 #include "orb_png8.h"    /* /api/v1/debug/png_bench, radar-plan R3 */
 #include "orb_rotation.h"   /* §59: /api/v1/carousel */
 #include "orb_units.h"   /* /api/v1/home: the OS home location (flight-tracker-design §6.4) */
@@ -2548,7 +2549,8 @@ static esp_err_t h_status(httpd_req_t *req)
             int doff = 0;
             declared[0] = '\0';
             static const orb_cap_t OC[] = { CAP_POWER, CAP_NET, CAP_SD_READ,
-                                            CAP_THEMES, CAP_SOUND, CAP_LOCATION, CAP_RING, CAP_PRESS };
+                                            CAP_THEMES, CAP_SOUND, CAP_LOCATION, CAP_RING, CAP_PRESS,
+                                            CAP_PHOTOS };
             _Static_assert(sizeof OC / sizeof OC[0] == CAP_N - CAP_POWER,
                            "the ledger names every owner cap");
             const uint32_t gm = orb_svc_grants(a);
@@ -2577,7 +2579,7 @@ static esp_err_t h_status(httpd_req_t *req)
                 "%s{\"slug\":\"%s\",\"grants\":[%s],\"declared\":[%s],\"calls\":%u,"
                 "\"denials\":%u,\"denied_mask\":%u,\"beat_ms\":%u,\"cfg_used\":%u,"
                 "\"faults\":%u,\"layers\":[%d,%u],\"failed\":%s,\"status\":\"%s\","
-                "\"reason\":\"%s\",\"psram\":{\"kept\":%u,\"maps\":%u}}",
+                "\"reason\":\"%s\",\"psram\":{\"kept\":%u,\"maps\":%u,\"photos\":%u}}",
                 i ? "," : "", a->slug, grants, declared,
                 (unsigned)orb_svc_calls(a),
                 (unsigned)orb_svc_denials(a), (unsigned)orb_svc_denied_mask(a),
@@ -2587,9 +2589,13 @@ static esp_err_t h_status(httpd_req_t *req)
                 orb_app_failed_live(a) ? "true" : "false", orb_svc_last_status(a),
                 orb_svc_fault_reason(a),
                 /* radar-plan §6.21: what the app holds in PSRAM through the OS (its own
-                 * module and canvases are its slot's) */
+                 * module and canvases are its slot's). The photos field is gal2-4's: the
+                 * plane pair the viewer holds, charged while held — including an orphan the
+                 * worker may still be writing, which is the honest number until it lands.
+                 * Chrome rows (flash_slot < 0) answer 0, like kept and maps. */
                 (unsigned)(a->flash_slot >= 0 ? orb_blob_used(a->flash_slot) : 0),
-                (unsigned)(a->flash_slot >= 0 ? orb_map_app_bytes(a->flash_slot) : 0));
+                (unsigned)(a->flash_slot >= 0 ? orb_map_app_bytes(a->flash_slot) : 0),
+                (unsigned)(a->flash_slot >= 0 ? orb_photos_app_bytes(a->flash_slot) : 0));
             if (w < 0 || (size_t)w >= APPS_JSON_BYTES - (size_t)off) break;
             off += w;
         }

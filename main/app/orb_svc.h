@@ -79,7 +79,8 @@ typedef enum {
     CAP_LOCATION = 9, /* owner: the OS home location (flight-tracker §6.4) */
     CAP_RING = 10,    /* owner: the OS ring any app may set (§64.1, ring-design) */
     CAP_PRESS = 11,   /* owner: a plain press the OS lends, read from orb_service (§64.13) */
-    CAP_N             /* 12                                             */
+    CAP_PHOTOS = 12,  /* owner: the gallery's photos, the way the app sees them (gallery-plan §2.3) */
+    CAP_N             /* 13                                             */
 } orb_cap_t;
 
 /* TIME|CONFIG|UI|ART: never stored, never revoked — §4.2's "free, always on"

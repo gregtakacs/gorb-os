@@ -176,6 +176,57 @@ bool orb_photo_row_by_name(const char *name, orb_photo_row_t *out);
 bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
                           char *out, size_t outsz);
 
+/* ---- the planes and the READY rows (gal2 §4): the worker's second job kind ----------- */
+
+/* A slot's plane state. FREE is an empty entry and the answer a caller gets after it
+ * adopted or dropped one result; BUSY means a read is queued or running; ABANDON is the
+ * caller's own mark — the plane is its again once poll answers FREE; OK and FAIL are the
+ * read's answers, and poll answers each of them exactly once. */
+#define ORB_PHOTO_PLANE_FREE     0
+#define ORB_PHOTO_PLANE_BUSY     1
+#define ORB_PHOTO_PLANE_ABANDON  2
+#define ORB_PHOTO_PLANE_OK       3
+#define ORB_PHOTO_PLANE_FAIL     4
+
+/* The why behind a FAIL: NOCARD is the worker refusing a card it may not touch (ruling
+ * 16 — unmounted or the MSC window), READ is any refusal along the file itself (gone,
+ * truncated, padded, a header that cannot be parsed, an I/O error mid-payload), STALE is
+ * the header naming another original — which also moved that row back to PENDING, so the
+ * next gen reads higher and the photo comes back healed. */
+#define GAL_PLANE_NOCARD         1
+#define GAL_PLANE_READ           2
+#define GAL_PLANE_STALE          3
+
+/* Queue <key>.disc into the caller's PSRAM plane — a 466x466 RGB565 square the caller
+ * keeps valid until poll answers FREE or OK, and frees nothing before then. The row's
+ * key/name/size are snapshotted here; app_slot is the wasm slot, 0..ORB_APP_CAP-1. The
+ * call never blocks: a BUSY entry re-arms in place (one request per slot, newest wins),
+ * and a job the queue could not take puts the entry back to FREE at once — the call still
+ * answers ESP_OK, and the caller's next ask is the retry. ESP_ERR_INVALID_ARG on a bad
+ * slot, a bad row or a NULL plane; ESP_ERR_NO_MEM before orb_photo_start(), like its
+ * siblings. */
+esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void *plane);
+
+/* The caller's task polls: the state now, *why the fail reason on FAIL and 0 otherwise.
+ * OK and FAIL are one-shot: answering one flips the entry to FREE, so a result is adopted
+ * or dropped exactly once. */
+uint8_t orb_photo_plane_poll(int app_slot, int *why);
+
+/* Abandon the read: nothing more is written to the plane and poll answers FREE at the
+ * piece boundary — the worker re-reads the entry between pieces, so the release handshake
+ * is one piece long, never more. A FREE entry is a no-op, and the caller owns its plane
+ * again either way. */
+void orb_photo_plane_abandon(int app_slot);
+
+/* The READY rows in the served index, answered under the index mutex — never the card,
+ * never a wait. 0 before the first pass and while no worker stands; a count of READY rows
+ * is a state, not a card error. */
+int orb_photo_ready_count(void);
+
+/* The i-th READY row in index (walk) order — the same numbering orb_photo_ready_count()
+ * counts. False outside it, out untouched. */
+bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
+
 #ifdef __cplusplus
 }
 #endif

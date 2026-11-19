@@ -504,6 +504,51 @@ ORB_IMPORT("press_claim") int32_t orb_press_claim(int32_t on);  /* sig i(i): 1 w
 ORB_IMPORT("press_lent")  int32_t orb_press_lent(void);         /* sig i(): how many plain presses
                                                                   * the OS has queued for this app */
 
+/* ---- the gallery's photos (cap "photos"; gal2-design §3, §13) ---------------------- *
+ * The card's photos as the OS has them: every READY row of the served index, addressable
+ * by number, shown by the OS as a full-screen image on THIS app's page behind its widgets
+ * (the pixels are the OS's plane, not the app's canvas: draw words over them, never into
+ * them). Nothing here reads the card on the call — count/gen answer from RAM, show queues
+ * a read on the card worker and answers at once, ready says what is on the glass. Two
+ * planes per app or none (868 KB), so a show can be refused for memory and retried.
+ *
+ * Who answers each state, and when:
+ *   OK       0   show: queued — or already the shown/in-flight index, which answers 0 and
+ *                 queues nothing (a slideshow re-asking on its beat is not a re-read)
+ *   DENIED  -1   every import, cap not declared or revoked on the dial — and the refusal
+ *                 takes this app's planes with it, so a revoked gallery leaves nothing up
+ *   NOCARD  -2   count always when the card is down, and ready only while the glass has no
+ *                 photo: unmounted or the USB window. That is the state behind "the photos
+ *                 are on the computer". With a photo on the glass, ready keeps answering its
+ *                 index through a card pull (ruling 16) and the card's absence is count's
+ *                 to tell; recovery is the app re-showing when count stops answering -2
+ *   RANGE   -3   show only: i < 0 or i >= count at the call — count == 0 lands here too;
+ *                 nothing changes and nothing queues
+ *   NOROOM  -4   show (refused) and ready (standing): the two planes were wanted and PSRAM
+ *                 would not give both. A photo waiting behind a conversion is LOADING, not
+ *                 this; the next show retries the allocation
+ *   NONE    -5   ready only: nothing on the glass and nothing asked — the page's empty state
+ *   LOADING -6   ready only: a read is queued or running and the glass is still blank. No
+ *                 place to sit: a read is ~0.3 s plus its queue behind at most one
+ *                 conversion; a card pulled while loading moves it to NOCARD, a failed
+ *                 read to NONE
+ *   HIDDEN  -7   show, ready and nudge while this app is off the glass (ruling 17): nothing
+ *                 is read, allocated or queued. count and gen still answer off the glass */
+enum { ORB_PHOTOS_OK = 0, ORB_PHOTOS_DENIED = -1, ORB_PHOTOS_NOCARD = -2,
+       ORB_PHOTOS_RANGE = -3, ORB_PHOTOS_NOROOM = -4, ORB_PHOTOS_NONE = -5,
+       ORB_PHOTOS_LOADING = -6, ORB_PHOTOS_HIDDEN = -7 };
+
+/* show() numbers READY photos in the order count() speaks — the same walk order, judged
+ * against the live index at the call, so a row that left READY in between answers RANGE. */
+ORB_IMPORT("photo_count") int32_t orb_photo_count(void);      /* sig i(): ready to show, or <0 */
+ORB_IMPORT("photo_gen")   int32_t orb_photo_gen(void);        /* sig i(): moves when the list changes */
+ORB_IMPORT("photo_show")  int32_t orb_photo_show(int32_t i);  /* sig i(i): queue ready-photo i */
+ORB_IMPORT("photo_ready") int32_t orb_photo_ready(void);      /* sig i(): the index on the glass, or <0 */
+/* Off the glass, `show` and `ready` answer ORB_PHOTOS_HIDDEN and nothing is read (ruling 17);
+ * `count` and `gen` still answer. `photo_nudge(dx, dy)` moves the photo up to 2 px from centre
+ * each way, for burn-in drift; the offset is kept across photos. */
+ORB_IMPORT("photo_nudge") int32_t orb_photo_nudge(int32_t dx, int32_t dy);  /* sig i(ii) */
+
 /* ---- JSON (free): the OS's streaming tokenizer (D51) ----------------------------- *
  * Begin over the landed network body (buf NULL) or a buffer of the app's own (copied,
  * up to 16 KB); each orb_json_next answers one event with the member key it sits

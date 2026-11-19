@@ -1,0 +1,69 @@
+{
+  "name": "gal2",
+  "repo": "../..",
+  "base": "delegate/gal2-design",
+  "retries": 2,
+  "steps": [
+    {
+      "name": "gal2-1-cap-photos",
+      "spec": "docs/specs/gal2-1-cap-photos.md",
+      "hard": true,
+      "scope": [
+        "main/app/orb_svc.h",
+        "main/app/orb_svc.c",
+        "main/menu/menu_view.c",
+        "main/net/orb_net.c",
+        "main/app/orb_app_manifest.c",
+        "tools/orbapp.py",
+        "tools/host_orbapp_test.py",
+        "tools/host_orbapp_reader_test.py",
+        "tools/orb-manager/internal/orbnet/appcontainer.go",
+        "tools/orb-manager/internal/orbnet/appcontainer_test.go",
+        "tools/orb-manager/internal/orbfake/apps.go"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_orbapp_test.py > /tmp/gal2_1a.log 2>&1 && python3 tools/host_orbapp_test.py --mutations > /tmp/gal2_1m.log 2>&1 && ! grep -q 'the pin is stale' /tmp/gal2_1m.log && python3 tools/host_orbapp_reader_test.py > /tmp/gal2_1r.log 2>&1 && python3 tools/host_orbapp_reader_test.py --mutations > /tmp/gal2_1rm.log 2>&1 && grep -q '0 escaped' /tmp/gal2_1rm.log && python3 tools/host_menu_test.py > /tmp/gal2_1u.log 2>&1 && python3 tools/host_svc_test.py > /tmp/gal2_1s.log 2>&1 && (cd tools/orb-manager && GOFLAGS=-buildvcs=false go vet ./... && GOFLAGS=-buildvcs=false go test ./...) > /tmp/gal2_1g.log 2>&1 && grep -q 'CAP_PHOTOS = 12' main/app/orb_svc.h && grep -q '\"photos\"' main/app/orb_svc.c && grep -q CAP_PHOTOS main/menu/menu_view.c && grep -q CAP_PHOTOS main/net/orb_net.c && grep -q '\"photos\"' tools/orbapp.py && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal2_1B0.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_1B0.log && make check-host PYTHO1=/usr/bin/python3 > /tmp/gal2_1C.log 2>&1 && idf.py -B /tmp/gal2-build -D SDKCO1FIG=/tmp/gal2-build/sdkconfig -D SDKCO1FIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal2_1B.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_1B.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal2-2-worker-plane-read",
+      "spec": "docs/specs/gal2-2-worker-plane-read.md",
+      "hard": true,
+      "scope": [
+        "main/gallery/orb_photo_fmt.h",
+        "main/gallery/orb_photo_fmt.c",
+        "main/gallery/orb_photo.h",
+        "main/gallery/orb_photo.c",
+        "tools/host_photo_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photo_test.py > /tmp/gal2_2H.log 2>&1 && grep -q '0 failed' /tmp/gal2_2H.log && python3 tools/host_photo_test.py --mutations > /tmp/gal2_2M.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/gal2_2M.log && ! grep -q MISSED /tmp/gal2_2M.log && grep -q GAL_JOB_PLANE main/gallery/orb_photo.c && grep -q orb_photo_plane_request main/gallery/orb_photo.h && grep -q orb_photo_ready_count main/gallery/orb_photo.h && grep -q gal_ready_nth main/gallery/orb_photo_fmt.c && grep -q gal_disc_fits main/gallery/orb_photo_fmt.c && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal2_2B0.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_2B0.log && make check-host PYTHO2=/usr/bin/python3 > /tmp/gal2_2C.log 2>&1 && idf.py -B /tmp/gal2-build -D SDKCO2FIG=/tmp/gal2-build/sdkconfig -D SDKCO2FIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal2_2B.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_2B.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal2-3-plane-service",
+      "spec": "docs/specs/gal2-3-plane-service.md",
+      "hard": true,
+      "scope": [
+        "main/gallery/orb_photos.h",
+        "main/gallery/orb_photos.c",
+        "main/CMakeLists.txt",
+        "main/app/orb_app_wasm.c",
+        "tools/host_photos_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photos_test.py > /tmp/gal2_3H.log 2>&1 && grep -q '0 failed' /tmp/gal2_3H.log && python3 tools/host_photos_test.py --mutations > /tmp/gal2_3M.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/gal2_3M.log && ! grep -q MISSED /tmp/gal2_3M.log && python3 tools/host_photo_test.py > /tmp/gal2_3p.log 2>&1 && test -f main/gallery/orb_photos.c && grep -q 'gallery/orb_photos.c' main/CMakeLists.txt && grep -q orb_photos_service main/app/orb_app_wasm.c && grep -q orb_photos_note_glass main/app/orb_app_wasm.c && grep -q orb_photos_release main/app/orb_app_wasm.c && grep -q orb_photos_unbind main/app/orb_app_wasm.c && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal2_3B0.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_3B0.log && make check-host PYTHO3=/usr/bin/python3 > /tmp/gal2_3C.log 2>&1 && idf.py -B /tmp/gal2-build -D SDKCO3FIG=/tmp/gal2-build/sdkconfig -D SDKCO3FIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal2_3B.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_3B.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal2-4-imports-and-sdk",
+      "spec": "docs/specs/gal2-4-imports-and-sdk.md",
+      "hard": true,
+      "scope": [
+        "main/app/orb_app_wasm.c",
+        "main/app/orb_svc.c",
+        "apps/sdk/orb.h",
+        "apps/sdk/binds.json",
+        "apps/README.md",
+        "main/net/orb_net.c",
+        "tools/host_svc_test.py",
+        "tools/host_photos_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_photos_test.py > /tmp/gal2_4H.log 2>&1 && grep -q '0 failed' /tmp/gal2_4H.log && python3 tools/host_photos_test.py --mutations > /tmp/gal2_4M.log 2>&1 && grep -qE 'mutants caught ([0-9]+)/\\1' /tmp/gal2_4M.log && ! grep -q MISSED /tmp/gal2_4M.log && python3 tools/host_svc_test.py > /tmp/gal2_4s.log 2>&1 && python3 apps/sdk/orbsdk.py binds > /tmp/gal2_4d.log 2>&1 && grep -q '\"photo_show\": \"i(i)\"' apps/sdk/binds.json && grep -q '\"photo_count\": \"i()\"' apps/sdk/binds.json && grep -q CAP_PHOTOS main/app/orb_svc.c && grep -q orb_photos_release main/app/orb_svc.c && grep -q PHOTO_GATE main/app/orb_app_wasm.c && grep -q photo_ready apps/sdk/orb.h && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal2_4B0.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_4B0.log && make check-host PYTHO4=/usr/bin/python3 > /tmp/gal2_4C.log 2>&1 && idf.py -B /tmp/gal2-build -D SDKCO4FIG=/tmp/gal2-build/sdkconfig -D SDKCO4FIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal2_4B.log 2>&1 && grep -q 'Project build complete' /tmp/gal2_4B.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    }
+  ]
+}

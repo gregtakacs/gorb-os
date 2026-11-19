@@ -109,6 +109,7 @@ typedef gal_row_t orb_photo_row_t;
 #define GAL_PLANE_READ           2
 #define GAL_PLANE_STALE          3
 esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void *plane);
+esp_err_t orb_photo_plane_request_quick(int app_slot, const orb_photo_row_t *row, void *plane);
 uint8_t orb_photo_plane_poll(int app_slot, int *why);
 void orb_photo_plane_abandon(int app_slot);
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
@@ -195,12 +196,22 @@ bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out) { rr_calls++;
 int orb_photo_ready_count(void) { rc_calls++; return rc_val; }
 
 static int reqs_, abds_, polls_, req_err, req_slot;        /* job: 1 pending, 2 done, 3 abandoned */
+static int req_kind;                        /* 0 = the last ask was a sharp read, 1 = a quick one */
 static char q[64];                                          /* scripted poll answers */
 static int fail_why;
 esp_err_t orb_photo_plane_request(int s, const orb_photo_row_t *row, void *plane) { reqs_++;
     if (req_err) { req_err = 0; return ESP_ERR_INVALID_ARG; }
     if (s < 0 || s >= 8 || !row || !plane) return ESP_ERR_INVALID_ARG;
-    req_slot = s; req_dst = plane; job = 1; return ESP_OK; }
+    req_slot = s; req_dst = plane; job = 1; req_kind = 0; return ESP_OK; }
+esp_err_t orb_photo_plane_request_quick(int s, const orb_photo_row_t *row, void *plane)
+{                                            /* gal6 §3: the same seam, the peek's file behind it */
+    const esp_err_t e = orb_photo_plane_request(s, row, plane);
+    if (e == ESP_OK) req_kind = 1;
+    return e; }
+/* The settle's scripted clock (gal6 §3): the suite owns uptime_us through this seam, exactly
+ * as it owns the glass through orb_photos_on_glass, so a 300 ms wait is one op, not a sleep. */
+static unsigned long long fx_us = 1000000;
+uint64_t orb_photos_uptime_us(void) { return (uint64_t)fx_us; }
 uint8_t orb_photo_plane_poll(int s, int *why) { (void)s; polls_++; *why = 0;
     if (q[0]) { char c = *q; memmove(q, q + 1, strlen(q));
         switch (c) {
@@ -240,7 +251,8 @@ void photos_logw(const char *tag, const char *fmt, ...) { (void)tag; va_list ap;
  * S slot on | M m u | W i name key | V i | K n | Q codes | E (request errors once)
  * C cap | Z n | H n (fail why) | X slot i (show) | B slot b (note_glass)
  * L slot (release) | U slot (unbind) | N slot dx dy (nudge) | P slot (ready)
- * T slot (count) | Y slot (app_bytes) | O (service) | D (state dump)             */
+ * T slot (count) | Y slot (app_bytes) | O (service) | D (state dump)
+ * G slot i (glance) | F us (set the settle's clock) | R (orb_photos_debug's own string)  */
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -264,6 +276,11 @@ int main(int argc, char **argv)
         else if (o[0] == 'H') { a = atoi(argv[++i]); fail_why = a; }
         else if (o[0] == 'X') { a = atoi(argv[++i]); b = atoi(argv[++i]);
             printf("SHOW %d\n", (int)orb_photos_show(a, b)); }
+        else if (o[0] == 'G') { a = atoi(argv[++i]); b = atoi(argv[++i]);
+            printf("GLANCE %d\n", (int)orb_photos_glance(a, b)); }
+        else if (o[0] == 'F') { fx_us = strtoull(argv[++i], NULL, 10); printf("US %llu\n", fx_us); }
+        else if (o[0] == 'R') { char db[256]; orb_photos_debug(db, sizeof db);
+            printf("DBG [%s]\n", db); }
         else if (o[0] == 'B') { a = atoi(argv[++i]); b = atoi(argv[++i]);
             orb_photos_note_glass(a, b != 0); printf("NOTE\n"); }
         else if (o[0] == 'L') { a = atoi(argv[++i]); orb_photos_release(a); printf("REL\n"); }
@@ -276,9 +293,11 @@ int main(int argc, char **argv)
         else if (o[0] == 'O') { a = atoi(argv[++i]); orb_photos_service(a); printf("SVC\n"); }
         else if (o[0] == 'D') {
             printf("STATE held %d allocs %d frees %d badfree %d dbl_del %d want %d reqs %d abds %d polls %d"
+                   " kind %d us %llu"
                    " rr %d rc %d create %d dels %d mbg %d aligns %d pslot %d srcd %u srcp %d dstp %d"
                    " uaf %d dangle %d adx %d ady %d asz %d mag %u cf %u w %u h %u stride %u dsize %u log [%s]\n",
                    pool_n, allocs_, frees_, badfree_, dbl_del, want_, reqs_, abds_, polls_,
+                   req_kind, fx_us,
                    rr_calls, rc_calls, creates_, dels_, mbg_, aligns_, parent_slot,
                    src_dsc ? (unsigned)((size_t)src_dsc & 0xffffu) : 0u, src_pool,
                    pool_idx(req_dst), uaf_, dangle_, adx, ady, last_alloc_sz,
@@ -615,10 +634,106 @@ def checks(exe, quiet=False):
        "service(0) leaves slot 1's job and pair standing (untouched, unpolled)")
     ck(ls[6] == ["READY", "0"], "and service(1) is the pass that lands slot 1's card")
 
+    # ---- glance: the gates, the quick post, the debt (gal6 §3) ----------------
+    # the gates in show()'s order; each refusal posts nothing
+    ls = lines("G 0 0", "D")
+    ck(ls[0] == ["GLANCE", "-7"], "off glass a glance is HIDDEN, the first gate, same as show")
+    ck(num(ls[1], "reqs") == 0 and num(ls[1], "allocs") == 0, "and it costs nothing at all")
+    ls = lines("S 0 1", "M 0 0", "G 0 3", "D")
+    ck(ls[0] == ["GLANCE", "-2"], "NOCARD outranks RANGE for a glance too")
+    ck(num(ls[1], "reqs") == 0, "a NOCARD glance posts nothing")
+    ls = lines("S 0 1", "M 1 1", "G 0 0")
+    ck(ls[0] == ["GLANCE", "-2"], "MSC holding the card is NOCARD for glances too")
+    ls = lines(*prologue(), "G 0 5", "D")
+    ck(ls[0] == ["GLANCE", "-3"] and num(ls[1], "reqs") == 0, "an unready row is RANGE, posted nothing")
+    ls = lines("C 1", "S 0 1", "W 0 a.jpg 0123456789ab", "K 1", "G 0 0", "D")
+    ck(ls[0] == ["GLANCE", "-4"], "a pair that cannot fit answers NOROOM, glance included")
+    ck(num(ls[1], "allocs") == 2 and num(ls[1], "frees") == 1 and num(ls[1], "reqs") == 0,
+       "two-or-zero holds for the glance's pair: the half pair was returned, no job posted")
+    # the seam refusing the quick post is DENIED, with the pair kept for the retry
+    ls = lines(*prologue(), "E", "G 0 0", "D", "R")
+    ck(ls[0] == ["GLANCE", "-1"], "a refused quick post is DENIED, like show's")
+    ck(num(ls[1], "allocs") == 2 and num(ls[1], "reqs") == 1,
+       "the pair stands ready, the request never landed (the fake counts the refused ask)")
+    ck("s" not in ls[2][1] and "g" not in ls[2][1],
+       "and the debug line owes no settle for a glance that never started: %s" % ls[2][1])
+    # the happy path: quick posted, pair standing, LOADING verdict, g and s on the debug line
+    ls = lines(*prologue(), "G 0 0", "D", "P 0", "R")
+    ck(ls[0] == ["GLANCE", "0"], "glance at a ready row with room is OK")
+    ck(num(ls[1], "reqs") == 1 and num(ls[1], "allocs") == 2 and num(ls[1], "kind") == 1,
+       "exactly one job, the same two-plane pair, and the seam was asked the QUICK variant")
+    ck(ls[2] == ["READY", "-6"], "ready() says LOADING while the peek is in flight, exactly like a show")
+    ck("0:0:-1:0:0:0gs0" in ls[3][1],
+       "the debug line marks the pull a glance and names the settle's row: %s" % ls[3][1])
+    # the settle window: not a microsecond early
+    ls = lines(*prologue(), "G 0 0", "F 1299999", "O 0", "D", "Q b", "O 0", "D")
+    ck(num(ls[3], "reqs") == 1 and num(ls[5], "reqs") == 1,
+       "service inside the window posts nothing, however many passes run")
+    # ...and fires the moment the window closes, as a SHARP re-ask of the same pair
+    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "D", "R")
+    ck(num(ls[3], "reqs") == 2, "service at the deadline re-posts the pull")
+    ck(num(ls[3], "allocs") == 2 and num(ls[3], "kind") == 0,
+       "onto the same pair, and as the SHARP request: the glance ends on the plate, not the peek")
+    ck(ls[4][1] == "[0:0:-1:0:0:0]",
+       "settled and sharp-pulling: the slot is indistinguishable from a show, and that is the point: %s" % ls[4][1])
+    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "Q o", "O 0", "P 0", "R")
+    ck(ls[4] == ["READY", "0"], "the sharp swap lands the card the glance started on")
+    ck("0:-1:0:0:0:1" in ls[5][1], "shown, pulled, settled: no g, no s, the same accounting as any show")
+    # a re-glance while the window is open is an accepted no-op, not a restart
+    ls = lines(*prologue(), "G 0 0", "F 1299000", "G 0 0", "D", "R")
+    ck(ls[2] == ["GLANCE", "0"] and num(ls[3], "reqs") == 1,
+       "glancing again at the card already peeking posts no second job")
+    ck("gs0" in ls[4][1] and num(ls[3], "allocs") == 2,
+       "the original debt stands on the original pair: %s" % ls[4][1])
+    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "Q b", "O 0", "D")
+    ck(num(ls[4], "reqs") == 2, "the settled glance does not re-settle: one sharp ask per glance")
+    # a show kills the pending settle: the user's move supersedes the window
+    ls = lines(*prologue(), "G 0 0", "F 1299000", "X 0 1", "F 1300000", "O 0", "D", "R")
+    ck(num(ls[5], "reqs") == 2 and num(ls[5], "kind") == 0,
+       "show(1) over a pending glance of 0 is one sharp ask - the window died with the glance")
+    ck("s" not in ls[6][1] and "g" not in ls[6][1], "no settle debt survives a show: %s" % ls[6][1])
+    # a glance at the card already sharp-up is ruling 14's nothing: OK, no job, no debt
+    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "D", "G 0 0", "D", "R")
+    ck(ls[3] == ["GLANCE", "0"] and deltas(ls[2], ls[4])["reqs"] == 0
+       and deltas(ls[2], ls[4])["allocs"] == 0,
+       "a glance at the shown card answers OK and posts nothing")
+    ck("s" not in ls[5][1], "and no settle is owed for what is already up: %s" % ls[5][1])
+    # a glance that replaces a running SHARP pull re-arms with the quick job
+    ls = lines(*prologue(), "X 0 1", "G 0 0", "D", "F 1300000", "O 0", "D", "R")
+    ck(num(ls[2], "reqs") == 2 and num(ls[2], "kind") == 1,
+       "glancing while a show is in flight re-arms the pull with the quick read")
+    ck(num(ls[5], "reqs") == 3 and num(ls[5], "kind") == 0,
+       "and the settle replaces it with the sharp at the deadline: newest ask, plate at the end")
+    ck(ls[6][1] == "[0:0:-1:0:0:0]", "and it lands exactly like a show pull: no g, no s")
+    ls = lines(*prologue(), "X 0 1", "G 0 0", "F 1300000", "O 0", "Q o", "O 0", "P 0")
+    ck(ls[5] == ["READY", "0"], "and the glance's card lands shown - the superseded show is gone")
+    # the settle's quiet refusals: reasons a sharp read would now be pointless
+    ls = lines(*prologue(), "G 0 0", "S 0 0", "F 1300000", "O 0", "D", "R")
+    ck(num(ls[3], "reqs") == 1 and "s" not in ls[4][1],
+       "glass gone between glance and still: the debt dies quiet, nothing re-posted")
+    ls = lines(*prologue(), "G 0 0", "M 0 0", "F 1300000", "O 0", "D", "R")
+    ck(num(ls[3], "reqs") == 1 and "s" not in ls[4][1],
+       "card out between glance and still: same quiet death")
+    ck(num(ls[3], "allocs") == 2 and num(ls[3], "frees") == 0,
+       "and the pair it owed is not freed by the refusal - it belongs to the slot, not the debt")
+    ls = lines(*prologue(), "G 0 0", "V 0", "F 1300000", "O 0", "D", "R")
+    ck(num(ls[3], "reqs") == 1 and "s" not in ls[4][1],
+       "row gone READY between glance and still: the debt dies quiet too")
+    # a released slot's orphan takes its settle's reason with it
+    ls = lines(*prologue(), "G 0 0", "L 0", "R", "F 1300000", "O 0", "D")
+    ck(ls[2][1] == "[0:0:-1:0:1:0]",
+       "release orphans the peeking pair and buries its settle with it: %s" % ls[2][1])
+    ck(num(ls[5], "reqs") == 1 and num(ls[5], "frees") == 2 and num(ls[5], "held") == 0,
+       "and the due settle posts nothing: the orphan reaps in that pass, the debt is gone")
+    # the pull running does not swallow the settle: it is looked at before the pull door
+    ls = lines(*prologue(), "G 0 0", "F 1300000", "O 0", "Q o", "O 0", "D", "P 0")
+    ck(num(ls[4], "reqs") == 2, "the service that meets the deadline posts the sharp even with a pull open")
+    ck(ls[5] == ["READY", "0"], "and the OK that follows is the sharp one landing")
+
     return fails
 
-# ---- the surface pins (gal2-4; design §8, spec Contract 5) -----------------------
-# The five imports ARE the frozen ABI, and none of them is reachable from the compiled
+# ---- the surface pins (gal2-4; design §8, spec Contract 5; gal6 adds the glance) -------
+# The six imports ARE the frozen ABI, and none of them is reachable from the compiled
 # fake above: the thunks need wasm3, the revoke line needs the broker, and the SDK header
 # is compiled by apps, never by the firmware. So the whole surface — wasm table, gate
 # macro, SDK declarations, the broker's revoke drop and its host stub, the README row —
@@ -633,7 +748,8 @@ SHIPPED = {
     "readme": os.path.join(ROOT, "apps", "README.md"),
 }
 # name -> the sig the spec freezes (in this spelling binds.json and the app's link agree)
-PHOTO_SIGS = {"count": "i()", "gen": "i()", "show": "i(i)", "ready": "i()", "nudge": "i(ii)"}
+PHOTO_SIGS = {"count": "i()", "gen": "i()", "show": "i(i)", "glance": "i(i)", "ready": "i()",
+              "nudge": "i(ii)"}
 # the eight numbers design §3's table states (as amended by §13.1's HIDDEN), mirrored
 # by the SDK header and the service header alike
 PHOTO_STATES = {"OK": 0, "DENIED": -1, "NOCARD": -2, "RANGE": -3, "NOROOM": -4,
@@ -702,7 +818,7 @@ def surface(t, quiet=False, run_binds=True):
             continue
         want("CALLER()" in body, "imp_photo_%s resolves its caller" % name)
         gate = body.find("PHOTO_GATE(")
-        call = re.search(r"orb_photos_(?:count|show|ready|nudge)\s*\(|orb_photo_gen\s*\(", body)
+        call = re.search(r"orb_photos_(?:count|show|glance|ready|nudge)\s*\(|orb_photo_gen\s*\(", body)
         want(gate >= 0, "imp_photo_%s has PHOTO_GATE" % name)
         want(call is not None, "imp_photo_%s calls its one service" % name)
         want(gate >= 0 and call is not None and gate < call.start(),
@@ -737,6 +853,29 @@ def surface(t, quiet=False, run_binds=True):
          "apps/sdk/orb.h states design §3's eight numbers")
     want(states(t["photosh"], r"ORB_PHOTOS_") == PHOTO_STATES,
          "main/gallery/orb_photos.h states the same eight numbers as the SDK")
+
+    # gal6 §3: the block IS the ABI — six photo imports, no more and no less, and the quick
+    # look's own row carries the window the OS owns (an app that reads the number off a comment
+    # and starts a timer of its own is the thing the import exists to prevent)
+    block = re.search(r"/\* ---- the gallery's photos(.*?)\n/\* ---- ", t["sdkh"], re.S)
+    want(block is not None, "apps/sdk/orb.h has the photos block the imports live in")
+    if block:
+        names = re.findall(r'ORB_IMPORT\("(photo_\w+)"\)', block.group(1))
+        want(sorted(names) == sorted("photo_" + k for k in PHOTO_SIGS),
+             "apps/sdk/orb.h's photos block declares exactly the %d imports, no stray seam: %s"
+             % (len(PHOTO_SIGS), ",".join(sorted(names))))
+        btxt = block.group(1)
+        gi = btxt.find('ORB_IMPORT("photo_glance")')
+        want(gi >= 0 and re.search(r"ORB_PHOTO_SETTLE_MS|300 ms",
+                                   btxt[max(0, gi - 700):gi + 400]) is not None,
+             "orb.h's photo_glance row names the settle window it is promising (the number is "
+             "the OS's, never the app's to guess)")
+    want(re.search(r"#define\s+ORB_PHOTO_SETTLE_MS\s+300\b", t["photosh"]) is not None,
+         "main/gallery/orb_photos.h defines ORB_PHOTO_SETTLE_MS as 300, the one spelling the "
+         "settle machine and the SDK doc share")
+    want(re.search(r"uint64_t\s+orb_photos_uptime_us\s*\(\s*void\s*\)\s*;", t["photosh"]) is not None,
+         "main/gallery/orb_photos.h declares the settle's clock as a seam, the same shape the "
+         "glass report has, so the module reaches no driver of its own")
 
     # the owner's kill switch, and the stub that proves the shipped line runs
     want("if (!on && cap == CAP_PHOTOS) orb_photos_release(a->flash_slot);" in t["svc"],
@@ -802,9 +941,18 @@ TEXT_MUTATIONS = [
     ("the broker's revoke check lost its stub", "svct",
      "void orb_photos_release(int s) { g_photos_release_slot = s; }",
      "void orb_photos_release(int s) { (void)s; }"),
+    ("the SDK widened photo_glance's sig", "sdkh",
+     'ORB_IMPORT("photo_glance") int32_t orb_photo_glance(int32_t i);',
+     'ORB_IMPORT("photo_glance") int32_t orb_photo_glance(int32_t i, int32_t j);'),
+    ("the bind table renamed the glance", "wasm",
+     '{ "orb", "photo_glance",  "i(i)",      imp_photo_glance },',
+     '{ "orb", "photo_glint",   "i(i)",      imp_photo_glance },'),
+    ("the settle window stopped being 300 ms", "photosh",
+     "#define ORB_PHOTO_SETTLE_MS 300",
+     "#define ORB_PHOTO_SETTLE_MS 3000"),
     ("the README's row stopped naming the calls", "readme",
      "| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, "
-     "`orb_photo_ready`, `orb_photo_nudge`",
+     "`orb_photo_glance`, `orb_photo_ready`, `orb_photo_nudge`",
      "| the gallery's photos | `orb_photo_*`"),
 ]
 
@@ -812,11 +960,19 @@ TEXT_MUTATIONS = [
 MUTATIONS[:] = [
     # the amendments are gates: remove them and the checks must scream
     ("HIDDEN gate removed from show()",
-     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    gal_row_t row;",
-     "    if (0) { r = ORB_PHOTOS_HIDDEN; goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    gal_row_t row;"),
+     "    // the live glass seam comes first (design \u00a713.1): off glass costs nothing\n"
+     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }",
+     "    if (0) { r = ORB_PHOTOS_HIDDEN; goto out; }"),
     ("card gate demoted below the row gate",
-     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    gal_row_t row;\n    if (!orb_photo_ready_row(i, &row)) { r = ORB_PHOTOS_RANGE; goto out; }",
-     "    gal_row_t row;\n    if (!orb_photo_ready_row(i, &row)) { r = ORB_PHOTOS_RANGE; goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;"),
+     "    // the live glass seam comes first (design \u00a713.1): off glass costs nothing\n"
+     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }\n"
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    gal_row_t row;\n"
+     "    if (!orb_photo_ready_row(i, &row)) { r = ORB_PHOTOS_RANGE; goto out; }",
+     "    // the live glass seam comes first (design \u00a713.1): off glass costs nothing\n"
+     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }\n"
+     "    gal_row_t row;\n"
+     "    if (!orb_photo_ready_row(i, &row)) { r = ORB_PHOTOS_RANGE; goto out; }\n"
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;"),
     # the clamp is two pixels, not three, and it bites on both ends
     ("nudge ceiling widened", "#define NUDGE_MAX 2", "#define NUDGE_MAX 3"),
     ("nudge floor dropped",
@@ -829,28 +985,28 @@ MUTATIONS[:] = [
     ("release keeps the nudge", "    p->dx = p->dy = 0;            // the nudge is per-show-session too", "    ;"),
     # only OK adopts the shown card
     ("OK no longer adopts the shown card",
-     "        p->shown_idx = p->pull_idx;\n        p->pull_idx = -1;\n        break;",
-     "        p->pull_idx = -1;\n        break;"),
+     "        p->shown_idx = p->pull_idx;\n        p->pull_idx = -1;",
+     "        p->pull_idx = -1;"),
     # FAIL keeps the shown card standing
     ("FAIL destroys the shown card's state",
      "        p->pull_idx = -1;\n        break;\n    case ORB_PHOTO_PLANE_BUSY:",
      "        p->shown_idx = -1;\n        p->pull_idx = -1;\n        break;\n    case ORB_PHOTO_PLANE_BUSY:"),
     # two-or-zero, and NOROOM asks for room
     ("NOROOM leaks its first half",
-     "        if (!p->plane[0] || !p->plane[1]) {\n            pair_free(p);",
-     "        if (!p->plane[0] || !p->plane[1]) {\n            ;"),
+     "    if (!p->plane[0] || !p->plane[1]) {\n        pair_free(p);",
+     "    if (!p->plane[0] || !p->plane[1]) {\n        ;"),
     ("NOROOM forgets to ask for room",
-     "            orb_app_want_room();          // pool squeeze: reclaim may free it up",
+     "        orb_app_want_room();          // pool squeeze: reclaim may free it up",
      "            ;"),
     ("NOROOM keeps a permanent stamp",
-     "        p->refused = false;\n        p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_B);",
-     "        p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_B);"),
+     "    p->refused = false;\n    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_B);",
+     "    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_B);"),
     ("NOROOM reported while a shown card stands",
      "    if (p->refused) { r = ORB_PHOTOS_NOROOM; goto out; }",
      "    if (p->refused || pair_held(p)) { r = ORB_PHOTOS_NOROOM; goto out; }"),
     # a shown card is already shown
     ("repeat show re-posts anyway",
-     "    if (p->shown_idx == i && p->img) {", "    if (0) {"),
+     "    if (p->shown_idx == i && p->img) {\n        // ruling 14:", "    if (0) {\n        // ruling 14:"),
     # the orphan rule (design §5): every door orphans a pair with a read in flight, the
     # reap waits for the worker's last word, an orphan is never re-used or shown, and a
     # released slot's orphan is swept by any slot's service
@@ -867,8 +1023,8 @@ MUTATIONS[:] = [
      "        if (st == ORB_PHOTO_PLANE_BUSY || st == ORB_PHOTO_PLANE_ABANDON) return false;",
      "        if (st == st) return false;"),
     ("show() re-uses a draining orphan",
-     "    if (!orphan_reap(slot, p)) { p->refused = true; r = ORB_PHOTOS_NOROOM; goto out; }",
-     "    ;"),
+     "    if (!orphan_reap(slot, p)) { p->refused = true; r = ORB_PHOTOS_NOROOM; goto out; }\n\n    if (!pair_get(p))",
+     "    if (0) { p->refused = true; r = ORB_PHOTOS_NOROOM; goto out; }\n\n    if (!pair_get(p))"),
     ("the sweep skips released slots",
      "    for (int k = 0; k < ORB_APP_CAP; k++)\n        if (S[k].orphan) orphan_reap(k, &S[k]);",
      "    if (p->orphan) orphan_reap(slot, p);"),
@@ -889,6 +1045,38 @@ MUTATIONS[:] = [
     ("unbind deletes the page's image",
      "    p->img = NULL;\n    unlock();\n    orb_photos_release(slot);",
      "    img_destroy(p);\n    unlock();\n    orb_photos_release(slot);"),
+    # ---- the glance and its settle (gal6 §3): each rule has the mutant that names it ----
+    ("service ignores the settle's deadline altogether",
+     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
+     "    if (p->settle_idx >= 0 && 0) settle_fire(slot, p);"),
+    ("the settle window is ignored: it fires the instant the glance lands",
+     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
+     "    if (p->settle_idx >= 0) settle_fire(slot, p);"),
+    ("the settle never comes due",
+     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
+     "    if (p->settle_idx >= 0 && uptime_us() >= p->settle_us + 1) settle_fire(slot, p);"),
+    ("the settle dodges a pull it misreads as the sharp one",
+     "    if (p->pull_idx == i && !p->quick) return;    // this card's sharp read is already in flight",
+     "    if (p->pull_idx == i) return;"),
+    ("glance is a show wearing a different name",
+     "    if (orb_photo_plane_request_quick(slot, &row, p->plane[p->back]) != ESP_OK) {",
+     "    if (orb_photo_plane_request(slot, &row, p->plane[p->back]) != ESP_OK) {"),
+    ("glance at the card already shown re-opens the window",
+     "    if (p->shown_idx == i && p->img) {\n        // the photo is up",
+     "    if (0 && p->shown_idx == i && p->img) {\n        // the photo is up"),
+    ("a second glance re-posts the running peek",
+     "    if (p->pull_idx == i && p->quick && p->settle_idx == i) {",
+     "    if (0 && p->pull_idx == i && p->quick && p->settle_idx == i) {"),
+    ("show() leaves the abandoned glance's settle armed",
+     "    // gal6 §3: this ask replaces whatever quick look was settling \u2014 the app wants THIS card,\n"
+     "    // in focus, and a sharp read behind an abandoned glance is a photo nobody asked to see\n"
+     "    p->settle_idx = -1;",
+     "    // gal6 §3: this ask replaces whatever quick look was settling \u2014 the app wants THIS card,\n"
+     "    // in focus, and a sharp read behind an abandoned glance is a photo nobody asked to see"),
+    ("a retiring pair leaves its window armed",
+     "    p->settle_idx = -1;             // gal6 §3: glass gone, so the sharp read behind the peek\n"
+     "    p->quick = false;               // is owed to nobody \u2014 a returning app asks again",
+     "    p->quick = false;"),
 ]
 
 

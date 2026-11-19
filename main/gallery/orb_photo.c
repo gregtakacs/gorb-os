@@ -461,7 +461,7 @@ static void pb_free(void *p)
 
 static int64_t pb_last_yield;           /* the seam both worlds time */
 
-/* The three cache targets, as sources for the one path builder the module uses (§5.1). */
+/* The four cache targets, as sources for the one path builder the module uses (§5.1). */
 static const orb_file_src_t pb_src[] = {
     { .id = "gal-disc", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".disc",
       .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
@@ -469,10 +469,13 @@ static const orb_file_src_t pb_src[] = {
       .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
     { .id = "gal-jpg", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".jpg",
       .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
+    { .id = "gal-peek", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".peek",
+      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
 };
 #define PB_DISC 0
 #define PB_TH_T 1
 #define PB_JPG 2
+#define PB_PEEK 3
 
 const char *orb_photo_cache_dir(void) { return pb_src[PB_DISC].dir; }
 
@@ -943,9 +946,11 @@ static int pb_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
     gal_crop_t c0 = { .cx = 0.5f, .cy = 0.5f, .zoom = 1.0f, .rot = 0,
                       .size = (uint32_t)src->size, .auto_crop = crop == NULL };
     if (crop) c0 = *crop;
-    char disc_path[160] = "", th_path[160] = "", jpg_path[160] = "";
+    char disc_path[160] = "", th_path[160] = "", jpg_path[160] = "", peek_path[160] = "";
     int64_t t_wr = 0;
     uint16_t *th = NULL;
+    uint16_t *pk = NULL;                      /* gal6 §2: the 233 square, cut in place */
+    size_t pk_payload = 0;                    /* its bytes, 0 when this photo has no peek */
     JDEC jd;
     void *work = NULL;
 
@@ -983,6 +988,9 @@ static int pb_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
     b.acc = PB_HEAP(1, sizeof *b.acc * ORB_GAL_BAND_ROWS * ORB_GAL_SIDE);
     work = PB_HEAP(src->ws_int ? 0 : 1, PB_WS);
     th = PB_HEAP(1, (size_t)PB_TH * PB_TH * 2);
+    /* gal6 §2: no room for the peek is not no room for the photo — the plane, the thumb and
+     * the preview are the conversion, the quick look is what the pass heals later. */
+    pk = PB_HEAP(1, (size_t)GAL_PEEK_SQUARE * 2);
     if (!b.buf || !b.plane || !b.acc || !work || !th) {
         res->err = GAL_R_WRITE;                       /* no dedicated code: say so in msg */
         res->msg = "no memory";
@@ -1102,6 +1110,14 @@ static int pb_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
     if (res->err == 0 && src->write_cache) {
         const int64_t t_th0 = (int64_t)fx_clock();     /* (b) boxes the SQUARE plane: before the cut */
         pb_thumb(b.plane, th);
+        /* gal6 §2: the quick look off the same square, in the same window — the cut below
+         * destroys it. Boxed, then cut at 233, both timed into thumb_ms with the (b) box
+         * they share a source with; anything short of the exact payload leaves pk unused,
+         * and the row goes READY without a .peek for the pass to heal. */
+        if (pk && gal_peek_box_down(b.plane, pk, GAL_PEEK_SQUARE)) {
+            const size_t n = gal_peek_cut(pk);
+            if (n == GAL_PEEK_PAYLOAD) pk_payload = n;
+        }
         res->thumb_ms = (double)((int64_t)fx_clock() - t_th0) / 1000.0;
     }
 #ifdef ORB_PHOTO_HOST_TEST
@@ -1138,6 +1154,18 @@ static int pb_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
             pb_write(disc_path, hdr, b.plane, payload, &t_wr))
             res->disc_bytes = 48 + (uint32_t)payload;
         else { res->err = GAL_R_WRITE; res->msg = "disc write"; }
+        /* gal6 §2: the quick look next, under its own packed header — the same hf with the
+         * peek's side and payload, so the two files can never be read for each other. A
+         * missing or failed .peek is not the photo's failure: the row goes READY and the
+         * pass's heal branch writes it whole. */
+        if (!res->err && pk_payload == GAL_PEEK_PAYLOAD) {
+            uint8_t phdr[ORB_GAL_HDR_BYTES];
+            gal_peek_hdr_pack(phdr, &hf);
+            if (cache_path(PB_PEEK, res->key, peek_path, sizeof peek_path) &&
+                pb_write(peek_path, phdr, pk, pk_payload, &t_wr))
+                res->peek_bytes = ORB_GAL_HDR_BYTES + (uint32_t)pk_payload;
+            pk_payload = 0;
+        }
         if (!res->err) {
             if (cache_path(PB_TH_T, res->key, th_path, sizeof th_path) &&
                 pb_write(th_path, NULL, th, (size_t)PB_TH * PB_TH * 2, &t_wr))
@@ -1178,7 +1206,7 @@ done:
     if (b.enc) jpeg_enc_close(b.enc);
     if (b.fd >= 0) { orb_sd_lock(); close(b.fd); orb_sd_unlock(); }
     PB_HEAP_FREE(b.buf); PB_HEAP_FREE(b.plane); PB_HEAP_FREE(b.acc);
-    PB_HEAP_FREE(work); PB_HEAP_FREE(th);
+    PB_HEAP_FREE(work); PB_HEAP_FREE(th); PB_HEAP_FREE(pk);
     PB_HEAP_FREE(b.strip); PB_HEAP_FREE(b.strip_fit); PB_HEAP_FREE(b.jpg);
     PB_HEAP_FREE(b.v_acc); PB_HEAP_FREE(b.v_row);
     return res->err;
@@ -1283,7 +1311,7 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
     for (int i = 0; i < ORB_GAL_KEY_HEX; i++)
         if (key[i] < '0' || (key[i] > '9' && key[i] < 'a') || key[i] > 'f') return false;
     if (strcmp(ext, ".disc") != 0 && strcmp(ext, ".th") != 0 && strcmp(ext, ".jpg") != 0 &&
-        strcmp(ext, ".crop.jpg") != 0) return false;
+        strcmp(ext, ".crop.jpg") != 0 && strcmp(ext, ".peek") != 0) return false;
 
     orb_file_src_t src;
     memset(&src, 0, sizeof src);
@@ -1336,7 +1364,9 @@ static void ix_unlock(void) {}
  * walk lint checks by text, and what the worker's shape keeps true. */
 static bool card_hold(void)
 {
-    if (!orb_sd_mounted()) return false;
+    // the device truth, kept on the host too: a volume handed to USB is unmounted
+    // before the claim (main/sd, the MSC handover), so nothing card-shaped proceeds
+    if (!orb_sd_mounted() || orb_sd_usb_owned()) return false;
     orb_sd_lock();
     return true;
 }
@@ -1433,17 +1463,32 @@ uint32_t orb_photo_gen(void)
 /* ---- the plane table (gal2 §4): one entry per app slot, newest ask wins ---------------- */
 
 #define GAL_PLANE_SLOTS   8                             /* ORB_APP_CAP: the wasm slots there are */
-#define GAL_PLANE_PIECE   (32u * 1024u)                 /* ruling 15's piece, the engine's own */
+/* Amended ruling 15 (gal6 §4): a plane read goes in pieces of at most 128 KB. It was the
+ * 32 KB of the original ruling because that number was a guess; the 466 plate is now three
+ * pieces of 114,576 + 114,576 + 114,584 rather than eleven of 32 KB, the .peek one piece,
+ * and the card is held a third as often. The measured breakdown that drove it — hold,
+ * fread, copy, expand at both sizes — is in docs/gallery-plan.md ruling 15. What the rule
+ * does NOT do is grow past 128 KB: a piece that large is a card hold of tens of ms at the
+ * measured rate, and every orb_sd_read piece in the routes stays at 32 KB. */
+#define GAL_PLANE_PIECE   (128u * 1024u)
 
 typedef struct {
     uint8_t   state;                                    /* ORB_PHOTO_PLANE_* */
     uint8_t   why;                                      /* GAL_PLANE_* while the state is FAIL */
+    uint8_t   quick;                                    /* gal6 §3: this entry's read is a .peek */
+    uint8_t   pad;
     uint32_t  seq;                                      /* which ask this entry stands for */
     char      key[ORB_GAL_KEY_HEX + 1];
     char      name[ORB_GAL_NAME_MAX];
     uint32_t  size;                                     /* the original the row was made from */
     void     *plane;                                    /* the caller's square, read at its head */
 } gal_plane_t;
+
+/* gal6 §4: the plane read's own clock, one lap's worth, split four ways so the next ruling
+ * about the piece size has a number behind it. All four are µs, all four are the sum of the
+ * pieces, and all four are zeroed when a job starts. The card's hold is what the ruling is
+ * about, so it is timed as its own pair around the fread rather than assumed from the total. */
+static int64_t gal_pl_hold_us, gal_pl_read_us, gal_pl_copy_us, gal_pl_expand_us;
 
 #ifdef ORB_PHOTO_HOST_TEST
 static gal_plane_t gal_plane[GAL_PLANE_SLOTS];
@@ -1458,14 +1503,14 @@ static void pl_lock(void)   { xSemaphoreTake(gal_pl_m, portMAX_DELAY); }
 static void pl_unlock(void) { xSemaphoreGive(gal_pl_m); }
 #endif
 
-esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void *plane)
+static esp_err_t plane_request(int app_slot, const orb_photo_row_t *row, void *plane, bool quick)
 {
     if (!started()) return ESP_ERR_NO_MEM;               /* like its siblings, before the start */
     if (app_slot < 0 || app_slot >= GAL_PLANE_SLOTS || row == NULL || plane == NULL)
         return ESP_ERR_INVALID_ARG;
     char path[192];
     if (!gal_photo_name_ok(row->name) ||
-        !orb_photo_cache_path(row->key, ".disc", path, sizeof path))
+        !orb_photo_cache_path(row->key, quick ? ".peek" : ".disc", path, sizeof path))
         return ESP_ERR_INVALID_ARG;                      /* a row the cache could not name */
 
     /* The newest ask owns the slot: a BUSY entry re-arms in place, and the older job —
@@ -1474,6 +1519,7 @@ esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void
     gal_plane_t *e = &gal_plane[app_slot];
     e->state = ORB_PHOTO_PLANE_BUSY;
     e->why = 0;
+    e->quick = quick ? 1 : 0;                            /* gal6 §3: which file this entry is owed */
     memcpy(e->key, row->key, sizeof e->key);             /* the snapshot, whole: the row is
                                                             the caller's to reuse after this */
     memcpy(e->name, row->name, sizeof e->name);
@@ -1493,6 +1539,20 @@ esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void
     }
     return ESP_OK;   /* §4.1's "answers at once": a post the queue refused is not an error code
                         for the caller — the entry is FREE and the caller's next ask is the retry */
+}
+
+esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void *plane)
+{
+    return plane_request(app_slot, row, plane, false);
+}
+
+/* gal6 §3: the same ask, the quick file. The serve that follows reads the .peek, expands it at
+ * 233 and doubles it into the panel's square, so the caller's plane holds a whole 466 plate
+ * either way; a peek that is gone, foreign or unread makes this job a sharp read of
+ * the same photo instead of a failure. Every other part of the contract is the one above. */
+esp_err_t orb_photo_plane_request_quick(int app_slot, const orb_photo_row_t *row, void *plane)
+{
+    return plane_request(app_slot, row, plane, true);
 }
 
 uint8_t orb_photo_plane_poll(int app_slot, int *why)
@@ -1600,27 +1660,136 @@ static bool gal_plane_still_mine(uint8_t slot, uint32_t seq)
 /* One lap of the card for the whole boundary check (§4.3): the stat, the open and
  * the 48-byte header, with the engine's own parse as the signature. A file that is
  * absent, short, the wrong size or unsigned comes back 0 with no handle held open;
- * a good one comes back 1 with the FILE ready for the payload pieces. */
+ * a good one comes back 1 with the FILE ready for the payload pieces.
+ *
+ * gal6 §3: `quick` picks which of the two plates this is — the .peek's own size rule and its
+ * own parse, so a .disc sitting under the .peek name (or the other way about) fails the check
+ * rather than reaching the plane. The fields the parse fills are the same either way. */
 static int gal_plane_probe(const char *path, uint64_t *size, FILE **pf,
-                           uint8_t *hdr, gal_hdr_fields *hf)
+                           uint8_t *hdr, gal_hdr_fields *hf, bool quick)
 {
     if (!card_hold()) return 0;
     struct stat st;
     FILE *f = NULL;
     int ok = stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
-             gal_disc_fits((uint64_t)st.st_size);
+             (quick ? gal_peek_fits((uint64_t)st.st_size)
+                    : gal_disc_fits((uint64_t)st.st_size));
     if (ok) {
         *size = (uint64_t)st.st_size;
         f = fopen(path, "rb");
         ok = f != NULL &&
              fread(hdr, 1, ORB_GAL_HDR_BYTES, f) == ORB_GAL_HDR_BYTES &&
-             gal_disc_hdr_parse(hdr, hf);
+             (quick ? gal_peek_hdr_parse(hdr, hf) : gal_disc_hdr_parse(hdr, hf));
     }
     if (!ok && f != NULL) { fclose(f); f = NULL; }
     if (ok) *pf = f;
     card_release();
     fx_yield();
     return ok;
+}
+
+/* One plate's whole lap for one plane job — §4.3's boundary, §4.4's pieces with the
+ * between-pieces look, §4.5's expand, and for the quick look the doubling and the cut that put
+ * a 233 px file on the panel's glass as a 466 plate. The answer is 0 with the plane holding a
+ * whole plate, or the GAL_PLANE_* of the refusal; *stale says the file's header is another
+ * original's (the row is the thing to heal, and the caller's flip is what does it) and *gone
+ * says the caller walked away mid-read, which stops both the fallback and the answer. Both
+ * flags are set, never cleared, so a caller that reads twice — the peek and then the plate —
+ * learns of a stale peek from a serve that answered with the plate.
+ *
+ * gal6 §4: the four instruments of the amended ruling 15 live here. hold_us is the card's lock
+ * from the take to the give, read_us the fread inside it, copy_us the memcpy outside, and
+ * expand_us whatever it takes to turn the bytes into the glass's pixels — one expand for the
+ * plate, two for the quick look. The fake clock steps a fixed amount per call, so the
+ * suite reads these as multiples of that step and a mutant that times the wrong span shows up. */
+static int gal_plane_read(uint8_t slot, uint32_t seq, bool quick, void *plane, const char *key,
+                          uint32_t esize, bool *stale, bool *gone)
+{
+    char path[192];
+    uint8_t hdr[ORB_GAL_HDR_BYTES];
+    uint8_t *buf = NULL;
+    FILE *f = NULL;
+    gal_hdr_fields hf;
+    uint64_t fsize = 0;
+    memset(&hf, 0, sizeof hf);
+    memset(hdr, 0, sizeof hdr);
+    int fail = 0;                                        /* the GAL_PLANE_* of a refusal, 0 = none */
+
+    if (!orb_photo_cache_path(key, quick ? ".peek" : ".disc", path, sizeof path))
+        fail = GAL_PLANE_READ;
+    if (!fail && (buf = (uint8_t *)PB_HEAP(1, GAL_PLANE_PIECE)) == NULL) fail = GAL_PLANE_READ;
+    int sized = gal_plane_probe(path, &fsize, &f, hdr, &hf, quick);   /* §4.3: the file's own size
+                     is the boundary a USB host can move, and the header is the signature: absent,
+                     short, long or unsigned is FAIL/READ, the row left standing to be retried.
+                     A quick read bounds and signs the file by the peek's own pair: a .disc under
+                     the .peek name is a foreign file, not a plate at half scale */
+    if (!fail && !sized) fail = GAL_PLANE_READ;
+    if (!fail && hf.size != esize) fail = GAL_PLANE_STALE;     /* another original's header stands
+                     on this key: the row, not the file, is the thing §5 heals */
+    if (fail == GAL_PLANE_STALE && f != NULL && card_hold()) { /* the handle closes under the lock
+                     that opened it; the file itself stays - the posted ONE job overwrites it */
+        fclose(f);
+        f = NULL;
+        card_release();
+        fx_yield();
+    }
+    if (fail == GAL_PLANE_STALE) *stale = true;
+
+    size_t off = 0, left = quick ? GAL_PEEK_PAYLOAD : (size_t)ORB_GAL_PAYLOAD;
+    int aborted = 0;
+    if (!fail) {                                        /* §4.4: past the header, into the head */
+        int seeked = 0;
+        if (card_hold()) {
+            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;
+            card_release();
+            fx_yield();
+        }
+        if (!seeked) fail = GAL_PLANE_READ;
+    }
+    while (!fail && !aborted && left > 0) {     /* the engine's rhythm: hold, piece, release,
+                                                    a tick, and only then the between-pieces look */
+        const size_t want = left > GAL_PLANE_PIECE ? GAL_PLANE_PIECE : left;
+        size_t got = 0;
+        const int64_t t_hold0 = (int64_t)fx_clock();
+        const bool held = card_hold();
+        const int64_t t_read0 = (int64_t)fx_clock();
+        if (held) got = fread(buf, 1, want, f);
+        gal_pl_read_us += (int64_t)fx_clock() - t_read0;
+        if (held) card_release();
+        gal_pl_hold_us += (int64_t)fx_clock() - t_hold0;
+        if (held) fx_yield();
+        if (got != want) { fail = GAL_PLANE_READ; break; } /* the row stands READY: the file
+                                                is there, the card was not — the next ask retries */
+        const int64_t t_copy0 = (int64_t)fx_clock();
+        memcpy((uint8_t *)plane + off, buf, want);   /* the payload lands at the plane's head,
+                                                        where §4.5's expand reads it from */
+        gal_pl_copy_us += (int64_t)fx_clock() - t_copy0;
+        off += want;
+        left -= want;
+        if (left > 0 && !gal_plane_still_mine(slot, seq)) aborted = 1;
+    }
+    if (f != NULL && card_hold()) {            /* the close, under its own decision: a pulled
+                                                    card simply lets the handle go */
+        fclose(f);
+        card_release();
+        fx_yield();
+    }
+    if (!fail && !aborted) {
+        const int64_t t_exp0 = (int64_t)fx_clock();
+        if (!quick)
+            orb_disc_expand_inplace((uint8_t *)plane, ORB_GAL_SIDE); /* §4.5: the cut undone where
+                                             it lies; the corners read black as they always did */
+        else {      /* gal6 §3: the peek's disc, the peek's square, the panel's square — the
+                     * glass's end state is the same shape the sharp read leaves: the strided
+                     * 466 the descriptor reads, soft where the plate would be crisp. */
+            orb_disc_expand_inplace((uint8_t *)plane, GAL_PEEK_SIDE);
+            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);
+        }
+        gal_pl_expand_us += (int64_t)fx_clock() - t_exp0;
+    }
+    PB_HEAP_FREE(buf);                        /* §7's one buffer, back whatever the read decided */
+    if (aborted) *gone = true;
+    return fail;
 }
 
 /* One PLANE job, served exactly as design §4 numbers the steps: re-check, gate, the
@@ -1633,9 +1802,8 @@ static void gal_plane_serve(uint8_t slot, uint32_t seq)
     gal_plane_t *e = &gal_plane[slot];
     char key[ORB_GAL_KEY_HEX + 1], name[ORB_GAL_NAME_MAX];
     uint32_t esize = 0;
-    uint64_t fsize = 0;
     void *plane = NULL;
-    bool stale_flip = false;
+    bool quick = false;
 
     pl_lock();
     if (e->state == ORB_PHOTO_PLANE_ABANDON) {           /* §4.1: done at the dequeue, and the
@@ -1653,6 +1821,7 @@ static void gal_plane_serve(uint8_t slot, uint32_t seq)
     memcpy(name, e->name, sizeof name);
     esize = e->size;
     plane = e->plane;
+    quick = e->quick != 0;                               /* gal6 §3: which file this entry is owed */
     pl_unlock();
 
     if (!orb_sd_mounted() || orb_sd_usb_owned()) {       /* §4.2, ruling 16: the state is the
@@ -1661,88 +1830,36 @@ static void gal_plane_serve(uint8_t slot, uint32_t seq)
         return;
     }
 
-    char path[192];
-    uint8_t hdr[ORB_GAL_HDR_BYTES];
-    uint8_t *buf = NULL;
-    FILE *f = NULL;
-    gal_hdr_fields hf;
-    memset(&hf, 0, sizeof hf);
-    memset(hdr, 0, sizeof hdr);
-    uint8_t fail = 0;                                    /* the GAL_PLANE_* of a refusal, 0 = none */
+    /* gal6 §4: one job's four instruments, from nothing. gal6 §3: a quick ask reads the .peek
+     * and, if that file is not there to read, the plate beside it — same job, same plane, and
+     * an answer of OK either way. A glance with no quick look is a photo shown a moment late. */
+    gal_pl_hold_us = gal_pl_read_us = gal_pl_copy_us = gal_pl_expand_us = 0;
+    bool stale = false, gone = false;
+    int fail = gal_plane_read(slot, seq, quick, plane, key, esize, &stale, &gone);
+    if (quick && fail && !gone)
+        fail = gal_plane_read(slot, seq, false, plane, key, esize, &stale, &gone);
 
-    if (!orb_photo_cache_path(key, ".disc", path, sizeof path)) fail = GAL_PLANE_READ;
-    if (!fail && (buf = (uint8_t *)PB_HEAP(1, GAL_PLANE_PIECE)) == NULL) fail = GAL_PLANE_READ;
-    int sized = gal_plane_probe(path, &fsize, &f, hdr, &hf);   /* §4.3: the file's own size is
-                     the boundary a USB host can move, and the header is the signature: absent,
-                     short, long or unsigned is FAIL/READ, the row left standing to be retried */
-    if (!fail && !sized) fail = GAL_PLANE_READ;
-    if (!fail && hf.size != esize) fail = GAL_PLANE_STALE;     /* another original's header stands
-                     on this key: the row, not the file, is the thing §5 heals */
-    if (fail == GAL_PLANE_STALE && f != NULL && card_hold()) { /* the handle closes under the lock
-                     that opened it; the file itself stays - the posted ONE job overwrites it */
-        fclose(f);
-        f = NULL;
-        card_release();
-        fx_yield();
-    }
-    if (fail == GAL_PLANE_STALE) {          /* §4.3's flip, under the index mutex and nowhere else:
-                     PENDING with fails cleared, the gen where orb_photo_gen() reads it */
+    if (stale && !gone) {                     /* §4.3's flip, under the index mutex and nowhere
+                     else: PENDING with fails cleared, the gen where orb_photo_gen() reads it.
+                     Once per job, whichever file asked for it: a stale pair costs one re-render
+                     (gal6 §3: the conversion writes the .disc and the .peek together) */
         ix_lock();
         const uint32_t at = gal_find_name(&gal_ix, name);
-        if (at < gal_ix.count) {
+        const bool found = at < gal_ix.count;
+        if (found) {
             gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_NONE, 0);
             gal_ix.generation++;
-            stale_flip = true;
         }
         ix_unlock();
-    }
-    if (stale_flip) {                    /* the worker's own re-render policy, reached from
-                                            inside the worker: a stale .disc heals itself */
-        const int ps = gal_slot_take(name);
-        if (ps >= 0) gal_job(GAL_JOB_ONE, (uint8_t)ps);
-    }
-
-    size_t off = 0, left = ORB_GAL_PAYLOAD;
-    int aborted = 0;
-    if (!fail) {                                        /* §4.4: past the header, into the head */
-        int seeked = 0;
-        if (card_hold()) {
-            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;
-            card_release();
-            fx_yield();
+        if (found) {                    /* the worker's own re-render policy, reached from inside
+                                           the worker: a stale file heals itself */
+            const int ps = gal_slot_take(name);
+            if (ps >= 0) gal_job(GAL_JOB_ONE, (uint8_t)ps);
         }
-        if (!seeked) fail = GAL_PLANE_READ;
     }
-    while (!fail && !aborted && left > 0) {     /* the engine's rhythm: hold, piece, release,
-                                                    a tick, and only then the between-pieces look */
-        const size_t want = left > GAL_PLANE_PIECE ? GAL_PLANE_PIECE : left;
-        size_t got = 0;
-        if (card_hold()) {
-            got = fread(buf, 1, want, f);
-            card_release();
-            fx_yield();
-        }
-        if (got != want) { fail = GAL_PLANE_READ; break; } /* the row stands READY: the file
-                                                is there, the card was not — the next ask retries */
-        memcpy((uint8_t *)plane + off, buf, want);   /* the payload lands at the plane's head,
-                                                        where §4.5's expand reads it from */
-        off += want;
-        left -= want;
-        if (left > 0 && !gal_plane_still_mine(slot, seq)) aborted = 1;
-    }
-    if (f != NULL && card_hold()) {            /* the close, under its own decision: a pulled
-                                                    card simply lets the handle go */
-        fclose(f);
-        card_release();
-        fx_yield();
-    }
-    if (!fail && !aborted)
-        orb_disc_expand_inplace((uint8_t *)plane, ORB_GAL_SIDE); /* §4.5: the cut undone where it
-                                                    lies; the corners read black as they always did */
     gal_plane_result(slot, seq,
-                     aborted ? ORB_PHOTO_PLANE_FREE
-                             : fail ? ORB_PHOTO_PLANE_FAIL : ORB_PHOTO_PLANE_OK, fail);
-    PB_HEAP_FREE(buf);                        /* §7's one buffer, back whatever the read decided */
+                     gone ? ORB_PHOTO_PLANE_FREE
+                          : fail ? ORB_PHOTO_PLANE_FAIL : ORB_PHOTO_PLANE_OK, fail);
 }
 
 #ifdef ORB_PHOTO_HOST_TEST
@@ -1836,7 +1953,18 @@ int orb_fx_planereq(int slot, int rowi, int mode)
 {
     if (mode == 1) return orb_photo_plane_request(slot, NULL, fx_plane);
     if (mode == 2) return orb_photo_plane_request(slot, fx_row_at(rowi), NULL);
+    if (mode == 3) return orb_photo_plane_request_quick(slot, fx_row_at(rowi), fx_plane);
     return orb_photo_plane_request(slot, fx_row_at(rowi), fx_plane);
+}
+
+/* the amended ruling 15's four instruments, as the last serve left them (µs, fake clock) */
+void orb_fx_plane_timing(unsigned long long *hold, unsigned long long *read,
+                         unsigned long long *copy, unsigned long long *expand)
+{
+    *hold = (unsigned long long)gal_pl_hold_us;
+    *read = (unsigned long long)gal_pl_read_us;
+    *copy = (unsigned long long)gal_pl_copy_us;
+    *expand = (unsigned long long)gal_pl_expand_us;
 }
 
 void orb_fx_plane_info(int slot, char *out, size_t n)
@@ -1844,9 +1972,9 @@ void orb_fx_plane_info(int slot, char *out, size_t n)
     if (slot < 0 || slot >= GAL_PLANE_SLOTS) { snprintf(out, n, "slot=-1"); return; }
     pl_lock();
     const gal_plane_t *e = &gal_plane[slot];
-    snprintf(out, n, "slot=%d state=%u why=%u seq=%u size=%u key=%s name=%s mine=%d",
+    snprintf(out, n, "slot=%d state=%u why=%u seq=%u size=%u key=%s name=%s mine=%d quick=%u",
              slot, (unsigned)e->state, (unsigned)e->why, (unsigned)e->seq, (unsigned)e->size,
-             e->key, e->name, e->plane == (void *)fx_plane);
+             e->key, e->name, e->plane == (void *)fx_plane, (unsigned)e->quick);
     pl_unlock();
 }
 
@@ -1885,6 +2013,128 @@ int orb_fx_job_take(int *kind, int *slot, unsigned *seq)
     return 1;
 }
 #endif  /* ORB_PHOTO_HOST_TEST */
+
+/* gal6 §6: the heal and its two counters live on the neutral ground both builds
+ * compile: the device worker calls the heal from the pass, the host suite calls it
+ * straight, and the worker's arm publishes what it counted. */
+static volatile uint32_t gal_dbg_peeks, gal_dbg_peek_ms;
+
+/* ---- gal6 §6: healing the quick look ---------------------------------------------------
+ * A .peek is derived, never authoritative: the plate and the index are the truth, so a quick
+ * look that is missing, the wrong size, unsigned, or signed by another photo is simply written
+ * again from the plate on hand — no re-decode, no re-render, nothing to retry at the row.
+ *
+ * The work is the plane read's own shape seen from the other side: the boundary under one lap,
+ * the payload in the engine's pieces with a tick between them, then the expand, the box-down,
+ * the cut, and a write that lands whole by rename or not at all (pb_write's temp+rename and its
+ * write-window gate, which is what keeps a USB minute and a teardown from leaving half a file).
+ * Answers 1 when the quick look is on the card, 0 when nothing was written for any reason — a
+ * row that owes a quick look and cannot get one now owes one on the next pass too. */
+int orb_photo_peek_heal(const char *key, uint32_t size)
+{
+    char disc[192], peek[192];
+    uint8_t hdr[ORB_GAL_HDR_BYTES];
+    gal_hdr_fields hf;
+    uint8_t *buf = NULL;
+    uint16_t *sq = NULL, *pk = NULL;
+    FILE *f = NULL;
+    int64_t t_wr = 0;
+    int wrote = 0;
+
+    if (!orb_photo_cache_path(key, ".disc", disc, sizeof disc) ||
+        !orb_photo_cache_path(key, ".peek", peek, sizeof peek)) return 0;
+
+    const int64_t t0 = (int64_t)fx_clock();
+
+    /* One stat first, because that is the common case: the quick look is already there, whole,
+     * under a header of its own, and the pass moves on having spent one file's metadata lap. */
+    int owed = 1;
+    if (card_hold()) {
+        struct stat st;
+        owed = !(stat(peek, &st) == 0 && S_ISREG(st.st_mode) &&
+                 gal_peek_fits((uint64_t)st.st_size));
+        card_release();
+        fx_yield();
+    } else return 0;                                   /* the card is gone: nothing is owed to it */
+    if (!owed && card_hold()) {       /* the right size is not yet the right file: a whole-sized
+                                       * .peek with a dead signature is a foreign file under this
+                                       * name, and the pass that trusts it shows garbage forever */
+        FILE *pf = fopen(peek, "rb");
+        uint8_t ph[ORB_GAL_HDR_BYTES];
+        owed = !(pf != NULL && fread(ph, 1, ORB_GAL_HDR_BYTES, pf) == ORB_GAL_HDR_BYTES &&
+                 gal_peek_hdr_parse(ph, &hf) && hf.size == size);
+        if (pf != NULL) fclose(pf);
+        card_release();
+        fx_yield();
+    }
+    if (!owed) return 0;
+
+    int ok = 0;
+    if (card_hold()) {                                 /* §4.3's boundary, the plate's own */
+        struct stat st;
+        ok = stat(disc, &st) == 0 && S_ISREG(st.st_mode) &&
+             gal_disc_fits((uint64_t)st.st_size);
+        if (ok) {
+            f = fopen(disc, "rb");
+            ok = f != NULL &&
+                 fread(hdr, 1, ORB_GAL_HDR_BYTES, f) == ORB_GAL_HDR_BYTES &&
+                 gal_disc_hdr_parse(hdr, &hf) && hf.size == size;
+            if (!ok && f != NULL) { fclose(f); f = NULL; }
+        }
+        card_release();
+        fx_yield();
+    }
+    if (ok && card_hold()) {                           /* past the header, into the payload */
+        ok = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;
+        card_release();
+        fx_yield();
+    }
+    if (!ok) return 0;
+
+    /* No room is not a failure: the plate stands READY, the row keeps its status, and the next
+     * pass asks the card again. 435 KB for the square, 128 KB for the piece, 106 KB for the
+     * quick look — the same PSRAM a conversion is comfortable holding, minus its sums. */
+    buf = PB_HEAP(1, GAL_PLANE_PIECE);
+    sq = PB_HEAP(1, (size_t)ORB_GAL_SIDE * ORB_GAL_SIDE * 2);
+    pk = PB_HEAP(1, (size_t)GAL_PEEK_SQUARE * 2);
+    if (buf && sq && pk) {
+        size_t off = 0, left = ORB_GAL_PAYLOAD;
+        while (left > 0) {
+            const size_t want = left > GAL_PLANE_PIECE ? GAL_PLANE_PIECE : left;
+            size_t got = 0;
+            if (card_hold()) {
+                got = fread(buf, 1, want, f);
+                card_release();
+                fx_yield();
+            }
+            if (got != want) { ok = 0; break; }
+            memcpy((uint8_t *)sq + off, buf, want);
+            off += want;
+            left -= want;
+        }
+    } else ok = 0;
+    if (f != NULL) {
+        if (card_hold()) {
+            fclose(f);
+            card_release();
+            fx_yield();
+        }
+        f = NULL;
+    }
+    if (ok) {
+        orb_disc_expand_inplace((uint8_t *)sq, ORB_GAL_SIDE);   /* the plate's §4.5, then the
+                                                    box-down, the cut, and a header of its own */
+        uint8_t phdr[ORB_GAL_HDR_BYTES];
+        gal_peek_hdr_pack(phdr, &hf);
+        if (gal_peek_box_down(sq, pk, GAL_PEEK_SQUARE) &&
+            gal_peek_cut(pk) == GAL_PEEK_PAYLOAD)
+            wrote = pb_write(peek, phdr, pk, GAL_PEEK_PAYLOAD, &t_wr) ? 1 : 0;
+    }
+    PB_HEAP_FREE(buf); PB_HEAP_FREE(sq); PB_HEAP_FREE(pk);
+    gal_dbg_peek_ms += (uint32_t)(((int64_t)fx_clock() - t0 + t_wr) / 1000);
+    if (wrote) gal_dbg_peeks++;
+    return wrote;
+}
 
 #ifndef ORB_PHOTO_HOST_TEST
 
@@ -2017,6 +2267,10 @@ static void gal_rejob_one(const char *name)
 static volatile uint8_t  gal_dbg_now;
 static volatile uint32_t gal_dbg_planes, gal_dbg_passes, gal_dbg_rejobs;
 static volatile uint32_t gal_dbg_serve_ms, gal_dbg_serve_max, gal_dbg_pass_ms;
+/* gal6 §4/§6: the last plane read's breakdown (the amended ruling 15's evidence), and the
+ * pass's quick-look heals since boot. Four ms figures are ~60 bytes of the status object's
+ * 320, which is why they are the last read rather than a running average. */
+static volatile uint32_t gal_dbg_hold_ms, gal_dbg_read_ms, gal_dbg_copy_ms, gal_dbg_expand_ms;
 
 int orb_photo_debug(char *b, size_t n)
 {
@@ -2025,11 +2279,16 @@ int orb_photo_debug(char *b, size_t n)
     st[GAL_PLANE_SLOTS] = 0;
     return snprintf(b, n, "\"worker\":%u,\"queued\":%u,\"planes\":%u,\"passes\":%u,"
                     "\"rejobs\":%u,\"serve_ms\":%u,\"serve_max\":%u,\"pass_ms\":%u,"
+                    "\"hold_ms\":%u,\"read_ms\":%u,\"copy_ms\":%u,\"expand_ms\":%u,"
+                    "\"peeks\":%u,\"peek_ms\":%u,"
                     "\"plane_st\":\"%s\"", (unsigned)gal_dbg_now,
                     gal_queue ? (unsigned)uxQueueMessagesWaiting(gal_queue) : 0u,
                     (unsigned)gal_dbg_planes, (unsigned)gal_dbg_passes,
                     (unsigned)gal_dbg_rejobs, (unsigned)gal_dbg_serve_ms,
-                    (unsigned)gal_dbg_serve_max, (unsigned)gal_dbg_pass_ms, st);
+                    (unsigned)gal_dbg_serve_max, (unsigned)gal_dbg_pass_ms,
+                    (unsigned)gal_dbg_hold_ms, (unsigned)gal_dbg_read_ms,
+                    (unsigned)gal_dbg_copy_ms, (unsigned)gal_dbg_expand_ms,
+                    (unsigned)gal_dbg_peeks, (unsigned)gal_dbg_peek_ms, st);
 }
 
 static void gal_worker(void *arg)
@@ -2063,6 +2322,13 @@ static void gal_worker(void *arg)
             gal_plane_serve(job.slot, job.seq);
             gal_dbg_serve_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
             if (gal_dbg_serve_ms > gal_dbg_serve_max) gal_dbg_serve_max = gal_dbg_serve_ms;
+            /* gal6 §4: the same read's four parts, as the instruments left them. hold_ms and
+             * read_ms together are the ruling's point — what a piece costs is mostly the hold
+             * around it, which is why the piece grew and the read did not. */
+            gal_dbg_hold_ms   = (uint32_t)(gal_pl_hold_us / 1000);
+            gal_dbg_read_ms   = (uint32_t)(gal_pl_read_us / 1000);
+            gal_dbg_copy_ms   = (uint32_t)(gal_pl_copy_us / 1000);
+            gal_dbg_expand_ms = (uint32_t)(gal_pl_expand_us / 1000);
             gal_dbg_planes++;
             continue;
         }
@@ -2668,6 +2934,25 @@ static bool gal_row_due(gal_row_t *row, uint8_t *quality)
     return orb_fx_row_due(row, stale, quality) != 0;
 }
 
+
+/* gal6 §6: the pass's own question, one stat deep, asked only for a row the pass is about to
+ * look at anyway. A row that is not READY owes nothing (it will convert, and the conversion
+ * writes the pair); a row whose quick look is whole costs this one call. */
+static bool gal_peek_owed(const gal_row_t *row)
+{
+    if (row->status != GAL_READY) return false;
+    char path[192];
+    if (!orb_photo_cache_path(row->key, ".peek", path, sizeof path)) return false;
+    bool owed = false;
+    if (card_hold()) {
+        struct stat st;
+        owed = !(stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+                 gal_peek_fits((uint64_t)st.st_size));
+        card_release();
+    }
+    return owed;
+}
+
 /* ---- the cache listing and the pruning (design §4.4): the keys the merge
  * declared dead, one unlink batch at a time, the same batch size as the
  * photos walk.  A file whose key lives on in the index is a leftover of an
@@ -2724,14 +3009,16 @@ static bool gal_walk_cache(gal_cache_ent_t *ents, uint32_t cap, uint32_t *n_out)
     return !io;
 }
 
-/* the four cache files of one key die together: a half-dead key would serve as a disc
- * with no full-size file beside it.  Four named calls, no loop: a hold that runs four
- * unlinks is four file operations, and a hold that runs a loop is a promise nobody checked. */
+/* the five cache files of one key die together: a half-dead key would serve as a disc
+ * with no full-size file beside it, or as a quick look of a photo that is gone.  Five
+ * named calls, no loop: a hold that runs five unlinks is five file operations, and a hold
+ * that runs a loop is a promise nobody checked. */
 static void gal_unlink_key(const char *key)
 {
     char path[256];
     if (!card_hold()) return;
     if (orb_photo_cache_path(key, ".disc", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(key, ".peek", path, sizeof path)) unlink(path);
     if (orb_photo_cache_path(key, ".th", path, sizeof path)) unlink(path);
     if (orb_photo_cache_path(key, ".jpg", path, sizeof path)) unlink(path);
     if (orb_photo_cache_path(key, ".crop.jpg", path, sizeof path)) unlink(path);
@@ -2955,13 +3242,20 @@ static bool gal_pass_run(const char *only)
             for (uint32_t i = 0; i < gal_ix.count; i++) {
                 gal_row_t *row = gal_ix.rows + i;
                 uint8_t quality;
-                if (!gal_row_due(row, &quality)) continue;
-                if (!gal_reserve_disk(row->size)) continue;      /* the row keeps its turn */
-                if (!gal_psram_room(row->name)) break;
-                if (gal_hush_all_live()) break;          /* §4: a route asked for the card back */
-                if (!gal_conv_begin(row->name)) continue;        /* this row is the name held */
-                if (gal_convert_row(row, &quality)) moved = true;
-                gal_conv_end();
+                if (gal_row_due(row, &quality)) {
+                    if (!gal_reserve_disk(row->size)) continue;      /* the row keeps its turn */
+                    if (!gal_psram_room(row->name)) break;
+                    if (gal_hush_all_live()) break;      /* §4: a route asked for the card back */
+                    if (!gal_conv_begin(row->name)) continue;        /* this row is the name held */
+                    if (gal_convert_row(row, &quality)) moved = true;
+                    gal_conv_end();
+                } else if (gal_peek_owed(row)) {
+                    /* gal6 §6: current plate, no quick look on it. The heal is the cheapest card
+                     * work a pass can do for the dial — one file in, one file out, the row not
+                     * touched, the index not moved — and it is what brings an old card, or a
+                     * card a computer wrote between boots, up to the glance in one pass. */
+                    (void)orb_photo_peek_heal(row->key, row->size);
+                }
             }
 
             /* the pruning: the keys the merge called dead, and only after a listing that
@@ -2970,11 +3264,11 @@ static bool gal_pass_run(const char *only)
             if (pr.count > 0 && clean) {
                 heap_caps_free(ents);
                 ents = NULL;
-                gal_cache_ent_t *ces = heap_caps_malloc(4u * GAL_PRUNE_CAP * sizeof *ces,
+                gal_cache_ent_t *ces = heap_caps_malloc(5u * GAL_PRUNE_CAP * sizeof *ces,
                                                         GAL_SCRATCH_FLAGS);
                 if (ces != NULL) {
                     uint32_t ne = 0;
-                    if (gal_walk_cache(ces, 4u * GAL_PRUNE_CAP, &ne)) gal_prune_run(&pr, ces, ne);
+                    if (gal_walk_cache(ces, 5u * GAL_PRUNE_CAP, &ne)) gal_prune_run(&pr, ces, ne);
                     heap_caps_free(ces);
                 }
             }

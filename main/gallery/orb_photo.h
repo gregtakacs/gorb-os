@@ -81,6 +81,7 @@ typedef struct {
     int out_w, out_h;             /* the destination square the band wrote */
     int disc_rows_written;        /* cut rows out on the disc; 0 = nothing written */
     uint32_t disc_bytes;          /* the .disc file once renamed into place */
+    uint32_t peek_bytes;          /* gal6 §2: the .peek beside it, 0 when it was skipped */
     int th_w, th_h;               /* (b) as written; th_bytes 0 = it was skipped */
     uint32_t th_bytes;
     uint32_t jpg_bytes;           /* (c) as encoded and written, or kept on the card */
@@ -212,7 +213,14 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
  * 16 — unmounted or the MSC window), READ is any refusal along the file itself (gone,
  * truncated, padded, a header that cannot be parsed, an I/O error mid-payload), STALE is
  * the header naming another original — which also moved that row back to PENDING, so the
- * next gen reads higher and the photo comes back healed. */
+ * next gen reads higher and the photo comes back healed.
+ *
+ * gal6 §3, for a quick ask: a .peek that is gone, bounded wrong or unsigned is not a FAIL at
+ * all — the job turns into the sharp read of the same row and answers with that file's result.
+ * So READ behind a glance means the plate refused too, and STALE behind a glance means this
+ * row's .peek header names another original (the plate's own header said so first, or it would
+ * have been healed by now). Either way the flip ran once: one PENDING row, one re-render, and
+ * that conversion writes the .disc and the .peek together. */
 #define GAL_PLANE_NOCARD         1
 #define GAL_PLANE_READ           2
 #define GAL_PLANE_STALE          3
@@ -226,6 +234,22 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
  * slot, a bad row or a NULL plane; ESP_ERR_NO_MEM before orb_photo_start(), like its
  * siblings. */
 esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void *plane);
+
+/* The same ask for a quick look (gal6 §3): <key>.peek, read, expanded at 233, pixel-doubled
+ * into the panel's square and cut — the caller's plane holds a whole 466 plate either way, and
+ * the release/poll contract does not change. A peek that is absent, the wrong size, unsigned or
+ * signed by another photo makes THIS job a sharp read of the same row instead, so a photo
+ * without a quick look still arrives; only the plate refusing too is a FAIL, with the same
+ * three whys. */
+esp_err_t orb_photo_plane_request_quick(int app_slot, const orb_photo_row_t *row, void *plane);
+
+/* Write the quick look that a READY row's plate already implies (gal6 §6): the .disc's payload
+ * read whole, expanded, boxed to 233, cut, and written under its own header by the temp-and-
+ * rename path, so the file lands complete or not at all. No re-decode, and the row's status,
+ * size and gen are not touched. Answers 1 when the .peek is on the card, 0 when nothing was
+ * written — a wrong-sized, unsigned, foreign or half file is rewritten, a whole one is left
+ * alone, and no memory, a pulled card or a closed write window answers 0 and tries again. */
+int orb_photo_peek_heal(const char *key, uint32_t size);
 
 /* The caller's task polls: the state now, *why the fail reason on FAIL and 0 otherwise.
  * OK and FAIL are one-shot: answering one flips the entry to FREE, so a result is adopted

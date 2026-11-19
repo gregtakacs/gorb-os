@@ -54,6 +54,7 @@
   "now": "i(ii)",
   "photo_count": "i()",
   "photo_gen": "i()",
+  "photo_glance": "i(i)",
   "photo_nudge": "i(ii)",
   "photo_ready": "i()",
   "photo_show": "i(i)",

@@ -26,6 +26,14 @@ extern "C" {
 /* §4 / orb_disc.h: a 466 px disc is 171,868 pixels = 343,736 payload bytes. */
 #define ORB_GAL_SIDE      466
 #define ORB_GAL_PAYLOAD   343736u
+/* gal6 §2: the quick look is the same plate at half scale — a 233 px disc of 42,977
+ * pixels = 85,954 payload bytes, in a .peek file of 48 + 85,954 = 86,002. Its side is
+ * 233 because the rule is the panel's own, halved: ORB_GAL_SIDE / 2 + ORB_GAL_SIDE % 2.
+ * The odd side is not a rounding choice: a 232 px square has no centre row for the
+ * spans to be symmetric about, and it cannot be pixel-doubled into the panel's 466. */
+#define GAL_PEEK_SIDE     233
+#define GAL_PEEK_PAYLOAD  85954u
+#define GAL_PEEK_SQUARE   (GAL_PEEK_SIDE * GAL_PEEK_SIDE)
 /* §5.5: the (c) preview's cap and the encoder's width rule (odd widths moved internal RAM). */
 #define ORB_GAL_PREV_MAX  1024
 /* §2.2/§5.4: the band holds this many dest rows of sums; the engine's flush order needs it. */
@@ -181,12 +189,41 @@ void gal_prev_strip_fit(const uint8_t *src, int sw, int rows, uint8_t *dst, int 
 
 /* ---- the (b) header (design §4) ------------------------------------------------------- */
 
-/* The 48-byte header, crc included; the parse refuses anything it cannot vouch for. */
+/* The 48-byte header, crc included; the parse refuses anything it cannot vouch for.
+ * A .disc header says 466 and 343,736 at 6..12, a .peek's says 233 and 85,954, and each
+ * parse refuses the other's file on those bytes — with the crc valid, so the size fields
+ * are the only thing telling a quick look from the plate. */
 void gal_disc_hdr_pack(uint8_t h[ORB_GAL_HDR_BYTES], const gal_hdr_fields *f);
 bool gal_disc_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f);
 
 /* True when these bytes cannot be this file's render: the size or the crop bits moved. */
 bool gal_disc_stale(const uint8_t h[ORB_GAL_HDR_BYTES], uint32_t size, const gal_crop_t *crop);
+
+/* ---- the quick look (gal6 §2) --------------------------------------------------------- */
+
+/* Box-average the 466 plane's 2x2 boxes into the 233 SQUARE, in RGB565 channel-wise like
+ * gal_prev_strip_fit does in RGB888, rounded by +2 >> 2. `plane` is a whole 466 x 466
+ * square — call it before the disc cut, which destroys it. False and nothing written when
+ * `out_cap_px` is under GAL_PEEK_SQUARE. */
+bool gal_peek_box_down(const uint16_t *plane, uint16_t *out, uint32_t out_cap_px);
+
+/* The 233 square into its disc, in place and forward, the way gal_disc_cut does for the
+ * panel; returns the payload's byte count, 0 for a NULL plane or a short cut. */
+size_t gal_peek_cut(uint16_t *sq);
+
+/* The 233 square at the head of `sq` into the panel's 466 square where it lies, every peek
+ * pixel filling its 2x2 box; rows bottom-up so nothing unread is overwritten. A quick read
+ * expands its disc first and doubles here: the strided square that lands is the glass's own
+ * layout, so the viewer's descriptor needs no second thought about which file filled the plane. */
+void gal_peek_double(uint16_t *sq, uint32_t small);
+
+/* The .peek's own 48 bytes: f->side and f->payload are the peek's, whatever the caller set. */
+void gal_peek_hdr_pack(uint8_t h[ORB_GAL_HDR_BYTES], const gal_hdr_fields *f);
+bool gal_peek_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f);
+
+/* gal2 §4 item 3's rule at the peek's size: a .peek is the header plus its payload and
+ * nothing else — 86,002 bytes exact, refused at any other size. */
+bool gal_peek_fits(uint64_t size);
 
 /* ---- index.bin (design §4) ------------------------------------------------------------ */
 

@@ -374,7 +374,7 @@ ORB_EXPORT("orb_push") void orb_push(int32_t delta)
 | location | `orb_home`, `orb_home_gen` | `location` |
 | the ring | `orb_ring_set`, `orb_ring_clear` ([sdk/orb.h](sdk/orb.h), "The ring") | `ring` |
 | the lent press | `orb_press_claim`, `orb_press_lent` ([sdk/orb.h](sdk/orb.h), "The lent press") | `press` |
-| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_ready`, `orb_photo_nudge` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error |
+| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_ready`, `orb_photo_nudge` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error; `orb_photo_glance(i)` is the quick way in: the photo's own fast answer at once and the sharp one behind it, the window the OS keeps |
 | units | `orb_units`, `orb_units_gen`, and the `orb_*_from_*` and `orb_*_label` helpers | free (OS v1.2.10) |
 | power | `orb_power_request`, `orb_wake` ([sdk/orb.h](sdk/orb.h), "Waking the glass") | `power` |
 | stage | `orb_stage_*` ([sdk/orb_stage.h](sdk/orb_stage.h)) | free; draws only for the theme's own app |
@@ -564,7 +564,7 @@ smoother and leaves less of the glass to repaint.
 
 ### The gallery's photos
 
-`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_ready` and
+`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_ready` and
 `orb_photo_nudge` (cap `photos`) show the card's photos the way the OS has them: the
 gallery's own worker converts what the card holds into the cache the viewer reads, and an
 app never touches a file. What the OS shows is a full-screen image on **your** page, behind
@@ -572,7 +572,7 @@ your widgets — the plane is the OS's image, so draw words over it and never in
 
 ```c
 int32_t n = orb_photo_count();      // 0..N ready, ORB_PHOTOS_NOCARD with no card
-if (n > 0) orb_photo_show(i);       // queue the i-th ready photo; answers at once
+if (n > 0) orb_photo_glance(i);     // quick look now, sharp behind it; answers at once
 int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
 ```
 
@@ -584,6 +584,15 @@ int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
   walk order, judged live at the call. A photo still converting is not addressable; a row
   that stopped being READY between the two calls answers `ORB_PHOTOS_RANGE`. `orb_photo_gen`
   is the cheap "the list moved, re-read your count" signal — it never refuses for card state.
+- **`orb_photo_glance(i)` is the quick way in (OS v1.9.0+).** It answers what `show` answers and
+  does something `show` cannot: the photo's own quick look goes on the glass as soon as the OS
+  has it, and the OS posts the sharp read of the same photo itself a moment later
+  (`ORB_PHOTO_SETTLE_MS`, 300 ms — the window is the OS's, and an app that guesses it is asking
+  for a second read nobody ordered). So a slideshow calls `orb_photo_glance` on its beat, once
+  per photo, and never sets a timer to second-guess it: re-glancing the same photo is a no-op,
+  and `orb_photo_ready()` answers that photo's index the whole way through, quick or sharp. A
+  photo the gallery has never quick-looked costs the glance exactly what a `show` costs — the
+  call is never refused for wanting a quick look the cache does not have.
 - **No card, say so**: with the card down (or in the USB window) `orb_photo_count` answers
   `ORB_PHOTOS_NOCARD`, which is the state to draw as *"the photos are on the computer"*.
   A photo already on the glass stays there and `orb_photo_ready` keeps answering its index —

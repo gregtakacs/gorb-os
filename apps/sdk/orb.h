@@ -514,8 +514,8 @@ ORB_IMPORT("press_lent")  int32_t orb_press_lent(void);         /* sig i(): how 
  * planes per app or none (868 KB), so a show can be refused for memory and retried.
  *
  * Who answers each state, and when:
- *   OK       0   show: queued — or already the shown/in-flight index, which answers 0 and
- *                 queues nothing (a slideshow re-asking on its beat is not a re-read)
+ *   OK       0   show/glance: queued — or already the shown/in-flight index, which answers 0
+ *                 and queues nothing (a slideshow re-asking on its beat is not a re-read)
  *   DENIED  -1   every import, cap not declared or revoked on the dial — and the refusal
  *                 takes this app's planes with it, so a revoked gallery leaves nothing up
  *   NOCARD  -2   count always when the card is down, and ready only while the glass has no
@@ -540,10 +540,21 @@ enum { ORB_PHOTOS_OK = 0, ORB_PHOTOS_DENIED = -1, ORB_PHOTOS_NOCARD = -2,
        ORB_PHOTOS_LOADING = -6, ORB_PHOTOS_HIDDEN = -7 };
 
 /* show() numbers READY photos in the order count() speaks — the same walk order, judged
- * against the live index at the call, so a row that left READY in between answers RANGE. */
+ * against the live index at the call, so a row that left READY in between answers RANGE.
+ * `photo_glance(i)` numbers them the same way and answers the same six things; what it does
+ * differently is queue the 233 px quick look first and the full read itself 300 ms after
+ * (ORB_PHOTO_SETTLE_MS, the OS's own timer — the app never re-asks, and a guess at the window
+ * is a second read the OS did not order). A photo with no quick look costs the glance nothing:
+ * it is a show() whose first answer arrives sooner when the card lets that happen. */
 ORB_IMPORT("photo_count") int32_t orb_photo_count(void);      /* sig i(): ready to show, or <0 */
 ORB_IMPORT("photo_gen")   int32_t orb_photo_gen(void);        /* sig i(): moves when the list changes */
 ORB_IMPORT("photo_show")  int32_t orb_photo_show(int32_t i);  /* sig i(i): queue ready-photo i */
+/* The same card, two steps: its quick look at once and its sharp read ORB_PHOTO_SETTLE_MS
+ * later, both queued by the OS. The answers are show()'s — 0 when the photo is on the glass
+ * already or the quick look is on its way, and DENIED/NOCARD/RANGE/NOROOM/HIDDEN when it is
+ * not, with nothing queued. No card with that name is ever refused for lacking a .peek: the
+ * sharp read goes anyway, and this call still answers 0. */
+ORB_IMPORT("photo_glance") int32_t orb_photo_glance(int32_t i); /* sig i(i): quick look, then sharp */
 ORB_IMPORT("photo_ready") int32_t orb_photo_ready(void);      /* sig i(): the index on the glass, or <0 */
 /* Off the glass, `show` and `ready` answer ORB_PHOTOS_HIDDEN and nothing is read (ruling 17);
  * `count` and `gen` still answer. `photo_nudge(dx, dy)` moves the photo up to 2 px from centre

@@ -1549,10 +1549,10 @@ m3ApiRawFunction(imp_maps_gen)                /* u32 maps_gen(void) */
 }
 
 /* ---- gal2-4 (gallery-plan G2, design §3/§6): the gallery's photos, cap photos -------
- * Five imports, i32s across the boundary and nothing else — at most two arguments in
- * (`nudge`), one answer out, no m3ApiGetArgMem, no m3ApiCopyMemcpy, nothing written back
- * into the guest's memory: the whole linear-memory audit surface of this block is the
- * integers themselves, so a wild app pointer cannot reach the card. Each one is CALLER(),
+ * Six imports (gal6 adds photo_glance), i32s across the boundary and nothing else — at most
+ * two arguments in (`nudge`), one answer out, no m3ApiGetArgMem, no m3ApiCopyMemcpy, nothing
+ * written back into the guest's memory: the whole linear-memory audit surface of this block is
+ * the integers themselves, so a wild app pointer cannot reach the card. Each one is CALLER(),
  * PHOTO_GATE (which drops the app's planes on a refusal, like the ring), and ONE service
  * call: the answers, the bounds and the states are orb_photos.c's, never clamped or
  * translated here. photo_gen is the one call served straight from the G1 engine (design
@@ -1581,6 +1581,15 @@ m3ApiRawFunction(imp_photo_show)              /* i32 photo_show(i32 i) — queue
     m3ApiGetArg(int32_t, i);
     PHOTO_GATE(ORB_PHOTOS_DENIED);
     m3ApiReturn(orb_photos_show(slot_index(s), i));
+}
+
+m3ApiRawFunction(imp_photo_glance)            /* i32 photo_glance(i32 i) — quick look, sharp behind it */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_glance(slot_index(s), i));
 }
 
 m3ApiRawFunction(imp_photo_ready)             /* i32 photo_ready(void) — the index on the glass */
@@ -2095,6 +2104,7 @@ static const wasm_bind_t s_binds[] = {
     { "orb", "photo_count",   "i()",       imp_photo_count },   /* gal2-4: the gallery, cap photos */
     { "orb", "photo_gen",     "i()",       imp_photo_gen },
     { "orb", "photo_show",    "i(i)",      imp_photo_show },
+    { "orb", "photo_glance",  "i(i)",      imp_photo_glance },  /* gal6 §3: the quick look */
     { "orb", "photo_ready",   "i()",       imp_photo_ready },
     { "orb", "photo_nudge",   "i(ii)",     imp_photo_nudge },   /* design §13.2: the burn-in drift */
     { "orb", "units",         "i(i)",      imp_units },

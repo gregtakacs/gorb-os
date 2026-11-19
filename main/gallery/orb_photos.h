@@ -67,6 +67,24 @@ bool orb_photos_on_glass(int app_slot);
  * and posts no job; otherwise the back plane is pulled and remembered (shown
  * once it lands; a BUSY re-arm is normal — newest request wins). */
 int32_t orb_photos_show(int app_slot, int32_t i);
+/* Quick look at card i (gal6 §3): the photo's 233 px .peek, pixel-doubled into the same
+ * plane pair, and the sharp read of card i posted by THIS module ORB_PHOTO_SETTLE_MS later —
+ * the app never asks twice, and the peek is never what stays up. The gate order and every
+ * refusal are show()'s: OK means the photo is on the glass now (it was already the shown one,
+ * ruling 14's shape) or the quick look is on its way; DENIED, NOCARD, RANGE, NOROOM and HIDDEN
+ * mean what they mean for show, and none of them queues anything. A card with no .peek, or one
+ * its size rule refuses, costs the sharp read alone — the read that follows is the same job.
+ * The settle dies on its own if the row stops being READY, the glass goes away, or a newer
+ * show or glance takes the slot; while a peek read is still running when the settle fires, the
+ * sharp request re-arms the entry and the worker turns the peek away at the next piece. */
+int32_t orb_photos_glance(int app_slot, int32_t i);
+/* The settle window, in ms, between a quick look reaching the glass and the sharp read of the
+ * same card being posted. Owned by the OS, not the app: the app that guesses gets told. */
+#define ORB_PHOTO_SETTLE_MS 300
+/* The settle machine's clock: microseconds since boot, monotonic. The firmware answers it from
+ * the esp_timer; the host suite scripts it, the same seam orb_photos_on_glass is — the service
+ * must not reach for a driver header of its own. */
+uint64_t orb_photos_uptime_us(void);
 /* Glass attach/detach for the slot (driven by the wasm service). Detach: the
  * in-flight job is abandoned and the image destroyed — the planes stay held,
  * marked orphaned, and free at the first orb_photos_service() pass that sees
@@ -75,7 +93,10 @@ int32_t orb_photos_show(int app_slot, int32_t i);
  * show() re-allocates and re-reads. */
 void orb_photos_note_glass(int app_slot, bool on_glass);
 /* Leave the glass for good (revoke / slot release): forget the shown card and
- * free the pair — every later call reads NONE (or NOCARD) until a fresh show. */
+ * free the pair — every later call reads NONE (or NOCARD) until a fresh show.
+ * The settle dies with the pair (gal6 §3): a glance whose sharp read never ran is
+ * a debt owed by a slot that no longer holds planes, and an orphaned pair is never
+ * shown again, so an orphan carries no debt either — pair_retire clears both. */
 void orb_photos_release(int app_slot);
 /* Page teardown: forget the viewer image (the page tree dies with it) and
  * take the release path; pair accounting is identical to release(). */
@@ -102,7 +123,8 @@ uint32_t orb_photos_app_bytes(int app_slot);
  * touches no other part of the card world. */
 void orb_photos_service(int app_slot);
 
-/* Per-slot viewer state for /status?full=1 (slot:pull:shown:refused:orphan:img ...). */
+/* Per-slot viewer state for /status?full=1 (slot:pull:shown:refused:orphan:img, with a "g" on a
+ * pull that is a quick look and "s<i>" on the card a glance still owes its sharp read to). */
 int orb_photos_debug(char *b, size_t n);
 
 #ifdef __cplusplus

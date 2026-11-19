@@ -69,6 +69,7 @@ DRIVER_A = r"""
 #include <string.h>
 
 #include "orb_photo_fmt.h"
+#include "orb_disc.h"
 
 /* The Contract of design §4 and §5.2, pinned where a renumber cannot pass unnoticed: this
  * driver stops compiling the moment one of the header's numbers moves. */
@@ -604,6 +605,74 @@ int main(void)
             printf("cut %zu\n", n);
         } else if (!strcmp(cmd, "fits")) {                 /* gal2 §4.3: the one boundary */
             printf("fits %d\n", gal_disc_fits(strtoull(strsep(&p, " \n"), NULL, 10)));
+        } else if (!strcmp(cmd, "peekbox")) {              /* gal6 §2: the box, capped by `out` */
+            char *out = strsep(&p, " \n");
+            const uint32_t seed = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            const uint32_t cap = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            uint32_t s = seed;
+            for (unsigned i = 0; i < ORB_GAL_SIDE * ORB_GAL_SIDE; i++) plane[i] = (uint16_t)lcg(&s);
+            static uint16_t pkbuf[GAL_PEEK_SQUARE];
+            const bool okf = gal_peek_box_down(plane, pkbuf, cap);
+            if (okf && strcmp(out, "-") && strcmp(out, ""))
+                wr_file(out, (const uint8_t *)pkbuf, GAL_PEEK_SQUARE * 2u);
+            printf("peekbox %d\n", okf);
+        } else if (!strcmp(cmd, "peekcut")) {              /* the box, then the disc, in place */
+            char *out = strsep(&p, " \n");
+            const uint32_t seed = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            uint32_t s = seed;
+            for (unsigned i = 0; i < ORB_GAL_SIDE * ORB_GAL_SIDE; i++) plane[i] = (uint16_t)lcg(&s);
+            static uint16_t pkbuf[GAL_PEEK_SQUARE];
+            const size_t n = gal_peek_box_down(plane, pkbuf, GAL_PEEK_SQUARE)
+                             ? gal_peek_cut(pkbuf) : 0;
+            if (n && strcmp(out, "-") && strcmp(out, "")) wr_file(out, (const uint8_t *)pkbuf, n);
+            printf("peekcut %zu\n", n);
+        } else if (!strcmp(cmd, "peekround")) {            /* a quick serve's end state, end to end */
+            char *out = strsep(&p, " \n");
+            const uint32_t seed = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            uint32_t s = seed;
+            for (unsigned i = 0; i < ORB_GAL_SIDE * ORB_GAL_SIDE; i++) plane[i] = (uint16_t)lcg(&s);
+            static uint16_t pkbuf[GAL_PEEK_SQUARE];
+            const size_t n = gal_peek_box_down(plane, pkbuf, GAL_PEEK_SQUARE)
+                             ? gal_peek_cut(pkbuf) : 0;
+            memmove(plane, pkbuf, n);
+            orb_disc_expand_inplace((uint8_t *)plane, GAL_PEEK_SIDE);   /* the serve's three moves, */
+            gal_peek_double(plane, GAL_PEEK_SIDE);                      /* in the serve's own order */
+            if (strcmp(out, "-") && strcmp(out, "")) wr_file(out, (const uint8_t *)plane, sizeof plane);
+            printf("peekround %zu %zu\n", n, sizeof plane);
+        } else if (!strcmp(cmd, "peekhdr")) {              /* the .peek's own 48 bytes */
+            gal_hdr_fields f;
+            memset(&f, 0, sizeof f);
+            f.scale = (uint8_t)atoi(strsep(&p, " \n"));
+            f.size = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            f.sw = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            f.sh = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            f.crop.cx = frombits((uint32_t)strtoul(strsep(&p, " \n"), NULL, 10));
+            f.crop.cy = frombits((uint32_t)strtoul(strsep(&p, " \n"), NULL, 10));
+            f.crop.zoom = frombits((uint32_t)strtoul(strsep(&p, " \n"), NULL, 10));
+            f.crop.rot = atoi(strsep(&p, " \n"));
+            f.orient = (int8_t)atoi(strsep(&p, " \n"));
+            f.flags = (uint8_t)atoi(strsep(&p, " \n"));
+            uint8_t h[48];
+            gal_peek_hdr_pack(h, &f);
+            printf("peekhdr ");
+            outhex(h, 48);
+            printf("\n");
+        } else if (!strcmp(cmd, "peekparse")) {            /* and its parse, both ways of refusal */
+            uint8_t h[48];
+            unhex(strsep(&p, " \n"), h, 48);
+            gal_hdr_fields f;
+            memset(&f, 0xEE, sizeof f);
+            const bool ok = gal_peek_hdr_parse(h, &f);
+            gal_hdr_fields g;
+            memset(&g, 0, sizeof g);
+            const bool cross = gal_disc_hdr_parse(h, &g);   /* the same bytes for the plate: no */
+            printf("peekparse %d %u %u %u %u %u %u %u %d %d %u %d\n", ok,
+                   ok ? (unsigned)f.scale : 99, ok ? (unsigned)f.side : 99,
+                   ok ? f.payload : 0, ok ? f.size : 0, ok ? f.sw : 0, ok ? f.sh : 0,
+                   ok ? (unsigned)fbits(f.crop.cx) : 0, ok ? f.crop.rot : -9,
+                   ok ? (int)f.orient : -9, ok ? (unsigned)f.flags : 99, cross);
+        } else if (!strcmp(cmd, "peekfits")) {             /* the one boundary, the peek's size */
+            printf("peekfits %d\n", gal_peek_fits(strtoull(strsep(&p, " \n"), NULL, 10)));
         } else if (!strcmp(cmd, "rnth")) {        /* gal2 §4: rowspec i [notot] — index and total */
             char *rs = strsep(&p, " \n"), *it = strsep(&p, " \n"), *mo = strsep(&p, " \n");
             const uint32_t n = parse_rows(rs, rows, 2100);
@@ -3199,6 +3268,8 @@ def ck_engine_lints():
     check(not bad, "the display tile is lent only in the reader, never in the writer: "
           + "; ".join(bad[:3]))
     ck_plane_lints()
+    bad = ck_peek_lints()
+    check(not bad, "gal6 §4's shapes hold in the shipped text: " + "; ".join(bad[:3]))
     ck_worker_lints()
     ck_worker_boot()
     net = open(NET_C).read()
@@ -3356,6 +3427,8 @@ int main(void)
     extern void orb_fx_ix_row(int i, char *out, size_t n);
     extern int orb_fx_planereq(int slot, int rowi, int mode);
     extern void orb_fx_plane_info(int slot, char *out, size_t n);
+    extern void orb_fx_plane_timing(unsigned long long *h, unsigned long long *r,
+                                    unsigned long long *c, unsigned long long *x);
     extern void orb_fx_plane_seed(unsigned v);
     extern void orb_fx_plane_row0(const char *path);
     extern int orb_fx_plane_serve_next(unsigned *seq_out);
@@ -3447,12 +3520,12 @@ int main(void)
                 sinkout[0] = 0;                  /* consumed: the next conv writes nowhere */
             }
             printf("conv err=%d rc=%d key=%s exif=%d deco=%d scale=%d rect=%d,%d,%d,%d "
-                   "disc=%u th=%u jpg=%u ov=%d pvopen=%d pvw=%d pvh=%d why=%s msg=%s "
+                   "disc=%u peek=%u th=%u jpg=%u ov=%d pvopen=%d pvw=%d pvh=%d why=%s msg=%s "
                    "yields=%d pieces=%d locks=%d unlocks=%d lockin=%d locked=%d viol=%d decb=%d "
                    "encb=%d bs=%d enqw=%d enqh=%d enqq=%d lends=%d rets=%d mem=%d sx0=%d sy0=%d bside=%d nrow=%d sinkn=%zu snd=%d snk=%d\n",
                    e, res.rc, res.key, res.orient, res.dec_orient, res.scale,
                    res.crop_x, res.crop_y, res.crop_w, res.crop_h,
-                   res.disc_bytes, res.th_bytes, res.jpg_bytes, res.jpg_overflow,
+                   res.disc_bytes, res.peek_bytes, res.th_bytes, res.jpg_bytes, res.jpg_overflow,
                    res.prev.open, res.prev.w, res.prev.h, why, msg,
                    orb_fx_yields, res.pieces, orb_fx_locks, orb_fx_unlocks,
                    orb_fx_locked_in_decode, orb_fx_locked, orb_fx_yield_viol, orb_fx_seen_block,
@@ -3648,7 +3721,8 @@ int main(void)
             const int slot = atoi(s);
             const int rc = orb_fx_planereq(slot, atoi(r),
                                            m && !strcmp(m, "nullrow") ? 1
-                                           : m && !strcmp(m, "nullplane") ? 2 : 0);
+                                           : m && !strcmp(m, "nullplane") ? 2
+                                           : m && !strcmp(m, "quick") ? 3 : 0);
             orb_fx_plane_info(slot, ib, sizeof ib);
             printf("planereq rc=%d %s\n", rc, rc == 0 ? ib : "");
         } else if (!strcmp(cmd, "planeinfo")) {
@@ -3665,8 +3739,15 @@ int main(void)
         } else if (!strcmp(cmd, "planeserve")) {
             unsigned sq = 0;
             const int s = orb_fx_plane_serve_next(&sq);
-            printf("planeserve slot=%d seq=%u locks=%d unlocks=%d yields=%d viol=%d\n",
-                   s, sq, orb_fx_locks, orb_fx_unlocks, orb_fx_yields, orb_fx_yield_viol);
+            unsigned long long th, tr, tc, tx;
+            orb_fx_plane_timing(&th, &tr, &tc, &tx);
+            printf("planeserve slot=%d seq=%u locks=%d unlocks=%d yields=%d viol=%d "
+                   "hold=%llu read=%llu copy=%llu expand=%llu\n",
+                   s, sq, orb_fx_locks, orb_fx_unlocks, orb_fx_yields, orb_fx_yield_viol,
+                   th, tr, tc, tx);
+        } else if (!strcmp(cmd, "heal")) {
+            char *k = strsep(&p, " \n"), *z = strsep(&p, " \n");
+            printf("heal %d\n", orb_photo_peek_heal(k, (uint32_t)strtoul(z, NULL, 10)));
         } else if (!strcmp(cmd, "planeseed")) {
             orb_fx_plane_seed((unsigned)strtoul(strsep(&p, " \n"), NULL, 10));
             printf("ok\n");
@@ -4085,7 +4166,7 @@ def ck_plane(ed, tmp):
     fx = os.path.join(tmp, "fx")
     cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
     SZ = 40000
-    PIECES = 11                      # ceil(343736 / 32768)
+    PIECES = 3                        # ceil(343736 / 131072) — gal6 §4's amended ruling 15
     LOCKS = PIECES + 3               # the boundary hold, the seek, and the close: each one
                                      # lap of its own, each with its tick after the release
 
@@ -4131,7 +4212,8 @@ def ck_plane(ed, tmp):
                        ("planereq 0 0 nullplane", "a NULL plane"),
                        ("planereq 0 5", "a row whose key the cache could not name")):
         check("rc=258" in ed.ask(line), "%s is ESP_ERR_INVALID_ARG, answered at once" % what)
-    check(ed.ask("planeserve") == ("planeserve slot=-1 seq=0 locks=0 unlocks=0 yields=0 viol=0"),
+    check(ed.ask("planeserve") == ("planeserve slot=-1 seq=0 locks=0 unlocks=0 yields=0 viol=0 "
+                  "hold=0 read=0 copy=0 expand=0"),
           "no job recorded, no serve: the queue is the only way in")
 
     # -- the happy read: the seeded pattern lands at row 0, one-shot OK, corners cleared --
@@ -4342,6 +4424,346 @@ def ck_plane(ed, tmp):
           "and a row that is not READY is left exactly as the pass had it")
 
 
+
+# When true, ck_peek stops after its fmt-binary half: the mutation runner reuses
+# that half on a mutated orb_photo_fmt.c, where the engine half is meaningless.
+FMT_ONLY_RUN = [False]
+
+def ck_peek(ed, tmp, d):
+    """gal6 §2/§3/§6: the quick look's own file. The pure geometry against python,
+    the header as its own signature, the serve that reads it (and the plate it falls
+    back to), and the heal that rebuilds it from a plate on hand."""
+    fx = os.path.join(tmp, "fx")
+    cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
+    PEEK = 233
+    PEEK_SQ = PEEK * PEEK
+    PEEK_PAY = 85954
+    SZ = 40000
+
+    def clean():
+        ed.ask("reset")
+        ed.ask("planestart")
+        ed.ask("fxmount 1")
+        ed.ask("fxusb 0")
+
+    def mkrand(n, seed):
+        s = seed & 0xFFFFFFFF
+        out = bytearray()
+        for _ in range(n):
+            s = (s * 1103515245 + 12345) & 0xFFFFFFFF
+            out += struct.pack("<H", (s >> 8) & 0xFFFF)
+        return bytes(out)
+
+    def peek_hdr(size):
+        return hdr_ref(0, size, 800, 600, 0.5, 0.5, 1.0, 0, 1, 1,
+                       side=PEEK, payload=PEEK_PAY)
+
+    def disc_blob(size, seed=7, hdr_size=None):
+        return (hdr_ref(0, hdr_size if hdr_size is not None else size, 800, 600,
+                        0.5, 0.5, 1.0, 0, 1, 1) + mkrand(PAYLOAD // 2, seed))
+
+    def put(name, size, blob, ext=".peek"):
+        os.makedirs(cache, exist_ok=True)
+        k = key_of(name, size)
+        with open(os.path.join(cache, k + ext), "wb") as f:
+            f.write(blob)
+        return k
+
+    def spec(nm, size, status=1):
+        return "%s,%d,%s,%d,0,0" % (nm, size, key_of(nm, size), status)
+
+    def boxdown(sq):
+        out = []
+        for y in range(PEEK):
+            for x in range(PEEK):
+                px = [sq[(2 * y) * D + 2 * x], sq[(2 * y) * D + 2 * x + 1],
+                      sq[(2 * y + 1) * D + 2 * x], sq[(2 * y + 1) * D + 2 * x + 1]]
+                r = sum((v >> 11) & 31 for v in px)
+                g = sum((v >> 5) & 63 for v in px)
+                b = sum(v & 31 for v in px)
+                out.append((((r + 2) >> 2) << 11) | (((g + 2) >> 2) << 5) | ((b + 2) >> 2))
+        return out
+
+    def peek_pay(seed=7):
+        """the .peek payload of the plate: expand the disc, box down, cut at 233"""
+        pay = mkrand(PAYLOAD // 2, seed)
+        sq = [0] * (D * D)
+        at = 0
+        for y in range(D):
+            x0, x1 = disc_span(y, D)
+            for x in range(x0, x1 + 1):
+                sq[y * D + x] = struct.unpack_from("<H", pay, at)[0]
+                at += 2
+        pk = boxdown(sq)
+        out = bytearray()
+        for y in range(PEEK):
+            x0, x1 = disc_span(y, PEEK)
+            for x in range(x0, x1 + 1):
+                out += struct.pack("<H", pk[y * PEEK + x])
+        return bytes(out)
+
+    def serve_row0(pay):
+        """row 0 of the plane after expand(233) and the doubling, from the file's payload"""
+        x0, x1 = disc_span(0, PEEK)
+        n = x1 - x0 + 1
+        r233 = [0] * PEEK
+        for i in range(n):
+            r233[x0 + i] = struct.unpack_from("<H", pay, 2 * i)[0]
+        return struct.pack("<466H", *[r233[x // 2] for x in range(D)])
+
+    # ---- the pure geometry, against a second pair of hands ------------------
+    out = os.path.join(tmp, "pk233.bin")
+    ln = d.ask("peekbox %s 71 %d" % (out, PEEK_SQ)).split()
+    check(ln == ["peekbox", "1"], "box-down of a 466 square into room for 233^2 succeeds")
+    want = struct.pack("<%dH" % PEEK_SQ, *boxdown(lcg_run(71, D * D)))
+    check(open(out, "rb").read() == want,
+          "the 233 square is per-channel 2x2 averages with the +2 rounding, to the byte")
+    ln = d.ask("peekbox %s 71 %d" % (out, PEEK_SQ - 1)).split()
+    check(ln == ["peekbox", "0"],
+          "a buffer one pixel short of the peek's square is refused before a byte is written")
+    out2 = os.path.join(tmp, "pkpay.bin")
+    ln = d.ask("peekcut %s 71" % out2).split()
+    check(ln == ["peekcut", str(PEEK_PAY)],
+          "the peek's cut answers its payload's byte count: %s" % " ".join(ln))
+    sqp = boxdown(lcg_run(71, D * D))
+    pay = bytearray()
+    for y in range(PEEK):
+        x0, x1 = disc_span(y, PEEK)
+        for x in range(x0, x1 + 1):
+            pay += struct.pack("<H", sqp[y * PEEK + x])
+    check(open(out2, "rb").read() == bytes(pay),
+          "the .peek file's byte order is the disc rule at 233, rows first, exactly")
+    out3 = os.path.join(tmp, "pk466.bin")
+    ln = d.ask("peekround %s 71" % out3).split()
+    check(ln == ["peekround", str(PEEK_PAY), str(D * D * 2)],
+          "the quick serve's three moves answer the payload they started from and a full plane")
+    dbl = [0] * (D * D)
+    for y in range(PEEK):
+        sx0, sx1 = disc_span(y, PEEK)
+        for x in range(PEEK):
+            v = sqp[y * PEEK + x] if sx0 <= x <= sx1 else 0
+            dbl[(2 * y) * D + 2 * x] = v
+            dbl[(2 * y) * D + 2 * x + 1] = v
+            dbl[(2 * y + 1) * D + 2 * x] = v
+            dbl[(2 * y + 1) * D + 2 * x + 1] = v
+    check(open(out3, "rb").read() == struct.pack("<%dH" % (D * D), *dbl),
+          "expand, double, and the glass's own strided square: the quick end state to the byte")
+
+
+    # ---- the header: its own signature, refusing to be read as the plate's --
+    def fbb(v):
+        return struct.unpack("<I", struct.pack("<f", v))[0]
+
+    h = d.ask("peekhdr 0 %d 800 600 %d %d %d 0 1 1" % (SZ, fbb(0.5), fbb(0.5), fbb(1.0))).split()[1]
+    ln = d.ask("peekparse %s" % h).split()
+    check(ln[1] == "1" and ln[3] == "233" and ln[4] == str(PEEK_PAY) and ln[5] == str(SZ),
+          "the .peek header carries the peek's side and payload and the row's own size: %s" % " ".join(ln))
+    check(ln[-1] == "0", "and the same 48 bytes are refused by the DISC parse: two signatures, one table")
+    dhx = d.ask("hdrpack 0 %d 800 600 %d %d %d 0 1 1" % (SZ, fbb(0.5), fbb(0.5), fbb(1.0))).split()[1]
+    ln = d.ask("peekparse %s" % dhx).split()
+    check(ln[1] == "0", "a .disc header sitting under the .peek name does not parse as a peek")
+    for n_, v_ in ((86002, "1"), (86001, "0"), (86003, "0"), (343784, "0")):
+        check(d.ask("peekfits %d" % n_).split()[1] == v_,
+              "peek fits says %s for %d bytes: the boundary is an equality at the peek's size"
+              % (v_, n_))
+    if FMT_ONLY_RUN[0]:
+        return
+    k0 = key_of("a.jpg", SZ)
+    ln = ed.ask("fxpath %s .peek" % k0).split()
+    check(ln[1] == "1" and ln[2].endswith("|" + k0 + ".peek"),
+          "the cache seam names the .peek file and nothing stranger")
+    check(ed.ask("fxpath %s .peekx" % k0).split()[1] == "0",
+          "and the whitelist still closes on a lookalike extension")
+
+    # ---- the quick serve: one piece, the peek's own timing, plate pixels ------
+    clean()
+    ed.ask("ixset 7 " + spec("a.jpg", SZ))
+    pay_a = peek_pay()
+    put("a.jpg", SZ, disc_blob(SZ), ext=".disc")
+    put("a.jpg", SZ, peek_hdr(SZ) + pay_a, ext=".peek")
+    check("rc=0" in ed.ask("planereq 0 0 quick"), "the quick ask is accepted by the started worker")
+    info = ed.ask("planeinfo 0")
+    check("quick=1" in info and "state=1" in info,
+          "the entry remembers it is a peek: %s" % info)
+    tt = lambda parts: {kv.split("=")[0]: int(kv.split("=")[1]) for kv in parts
+                        if "=" in kv and kv.split("=")[1].isdigit()}
+    t = tt(ed.ask("planeserve").split())
+    poll = ed.ask("planepoll 0").split()
+    check(poll[1] == "state=3" and poll[2] == "why=0",
+          "a whole .peek reads OK: %s" % " ".join(poll))
+    q0 = os.path.join(tmp, "row0.bin")
+    ed.ask("plane0 %s" % q0)
+    check(open(q0, "rb").read() == serve_row0(pay_a),
+          "the plane holds the expanded, doubled peek: row 0 is the file's row 0 blown 2x")
+    check(t["hold"] > 0 and t["read"] > 0 and t["copy"] > 0 and t["expand"] > 0,
+          "the four instruments all moved: hold=%d read=%d copy=%d expand=%d"
+          % (t["hold"], t["read"], t["copy"], t["expand"]))
+    ed.ask("planereq 0 0")
+    t2 = tt(ed.ask("planeserve").split())
+    check(t2["hold"] == 3 * t["hold"],
+          "the plate asks for three timed card laps to the peek's one: %d us against %d us"
+          % (t2["hold"], t["hold"]))
+    check(t2["read"] == 3 * t["read"] and t2["copy"] == 3 * t["copy"],
+          "the plate reads and copies three pieces where the peek needed one")
+    check(t["expand"] == t2["expand"],
+          "one window, three moves or one: the expand instrument reads the same minute either way")
+
+    # ---- the fallback: no quick look is not a failed glance -------------------
+    def fallback(peek_bytes, disc_bytes=None, disk_ok=True):
+        clean()
+        ed.ask("ixset 7 " + spec("a.jpg", SZ))
+        pd = os.path.join(cache, k0 + ".disc")
+        os.makedirs(cache, exist_ok=True)
+        if disk_ok:
+            with open(pd, "wb") as f:
+                f.write(disc_bytes if disc_bytes is not None else disc_blob(SZ))
+        else:
+            try:
+                os.remove(pd)
+            except OSError:
+                pass
+        if peek_bytes is not None:
+            put("a.jpg", SZ, peek_bytes, ext=".peek")
+        else:
+            try:
+                os.remove(os.path.join(cache, k0 + ".peek"))
+            except OSError:
+                pass
+        ed.ask("planereq 0 0 quick")
+        return tt(ed.ask("planeserve").split())
+
+    r = fallback(None)
+    poll = ed.ask("planepoll 0").split()
+    check(poll[1] == "state=3" and r["hold"] == 3 * t["hold"],
+          "a peek that is simply gone serves the whole plate instead: %s" % " ".join(poll))
+    r = fallback(peek_hdr(SZ) + bytes(PEEK_PAY))
+    check(ed.ask("planepoll 0").split()[1] == "state=3" and r["hold"] == t["hold"],
+          "the signature is the boundary, not the pixels: a black peek is a black plate, served quick")
+    r = fallback(b"GAL1" + bytes(70000))
+    check(ed.ask("planepoll 0").split()[1] == "state=3",
+          "a file under the peek name that is no header at all is still answered with the plate")
+    r = fallback(peek_hdr(SZ + 1) + pay_a)
+    check(ed.ask("planepoll 0").split()[1] == "state=3",
+          "a peek signed for another photo is refused and the plate served anyway")
+    _ix = ed.ask("ixrow 0")
+    check(_ix.split(" ", 1)[1].split(",")[2] == "0" and _ix.split(" ", 1)[1].split(",")[4] == "0",
+          "the wrong signature flipped the row PENDING with fails cleared, once per job: %s" % _ix)
+    r = fallback(peek_hdr(SZ) + bytes(40000), disk_ok=False)
+    poll = ed.ask("planepoll 0").split()
+    check(poll[1] == "state=4" and poll[2] == "why=2",
+          "no peek and no plate is the FAIL READ the old read would have answered: %s"
+          % " ".join(poll))
+    check(r["hold"] == 0, "and a job that opened no file timed no card at all")
+
+    # ---- the heal: derived data, rebuilt from the plate -----------------------
+    clean()
+    put("a.jpg", SZ, disc_blob(SZ), ext=".disc")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    check(ln == ["heal", "1"], "the pass heals a missing quick look from the plate on hand")
+    got = open(os.path.join(cache, k0 + ".peek"), "rb").read()
+    check(len(got) == 48 + PEEK_PAY and got[:48] == peek_hdr(SZ),
+          "and what it writes is the peek's own 86,002 bytes under the peek's own header")
+    check(got[48:] == pay_a,
+          "the healed quick look is byte-identical to the conversion's: one rule, two doors")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    check(ln == ["heal", "0"], "a whole quick look already on the card is left alone: a header's worth of work")
+    marker = bytearray(got)
+    marker[6000] ^= 0xFF
+    put("a.jpg", SZ, bytes(marker), ext=".peek")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    check(ln == ["heal", "0"]
+          and open(os.path.join(cache, k0 + ".peek"), "rb").read() == bytes(marker),
+          "the fits rule guards the file, not the wish: a flipped pixel inside a whole .peek stays")
+    put("a.jpg", SZ, peek_hdr(SZ) + b"\x00" * 80000, ext=".peek")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    check(ln == ["heal", "1"] and open(os.path.join(cache, k0 + ".peek"), "rb").read()[48:] == pay_a,
+          "a truncated peek is rewritten whole")
+    put("a.jpg", SZ, hdr_ref(0, SZ, 800, 600, 0.5, 0.5, 1.0, 0, 1, 1,
+                             side=466, payload=PEEK_PAY) + bytes(PEEK_PAY), ext=".peek")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    check(ln == ["heal", "1"],
+          "a whole-sized file with the wrong signature is not a quick look and is rewritten")
+    try:
+        os.remove(os.path.join(cache, k0 + ".disc"))
+    except OSError:
+        pass
+    peek_bad = peek_hdr(SZ) + bytes(PEEK_PAY - 1)
+    put("a.jpg", SZ, peek_bad, ext=".peek")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    check(ln == ["heal", "0"] and ed.ask("cache %s .peek" % k0) == "cache %d" % (48 + PEEK_PAY - 1),
+          "no plate, no quick look: the heal writes nothing and deletes less")
+    put("a.jpg", SZ, disc_blob(SZ, hdr_size=SZ + 1), ext=".disc")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    check(ln == ["heal", "0"],
+          "a plate signed for another size is not this row's plate: the heal passes")
+    put("a.jpg", SZ, disc_blob(SZ), ext=".disc")
+    ed.ask("fxusb 1")
+    ln = ed.ask("heal %s %d" % (k0, SZ)).split()
+    _now = open(os.path.join(cache, k0 + ".peek"), "rb").read() if os.path.exists(os.path.join(cache, k0 + ".peek")) else b"<gone>"
+    check(ln == ["heal", "0"] and _now == peek_bad,
+          "while the computer holds the card the heal writes nothing at all: %d bytes vs %d"
+          % (len(_now), len(peek_bad)))
+    ed.ask("fxusb 0")
+    ed.ask("fxmount 0")
+    check(ed.ask("heal %s %d" % (k0, SZ)) == "heal 0", "and an unmounted card is the same refusal")
+    ed.ask("fxmount 1")
+    check(ed.ask("heal " + "zz" * 7 + " %d" % SZ) == "heal 0",
+          "a key the cache will not name is refused before a single open")
+
+
+def lint_peek(text):
+    """gal6's shipped-text shapes: the 128 KB piece, the five-file unlink group,
+    the quick tail that ends doubled and not cut, and the debug line's field order."""
+    bad = []
+    m = re.search(r"#define\s+GAL_PLANE_PIECE\s+\(?\s*(\d+)u?\s*\*\s*1024u?\s*\)?", text)
+    if not m or int(m.group(1)) != 128:
+        bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 128")
+    grp = re.search(r"static void gal_unlink_key\(.*?\n\}", text, re.S)
+    if not grp or grp.group(0).count('cache_path(key, ".') != 5 or '".peek"' not in grp.group(0):
+        bad.append("gal_unlink_key does not unlink all five files of a photo")
+    tail = re.search(r"orb_disc_expand_inplace\(\(uint8_t \*\)plane, GAL_PEEK_SIDE\);"
+                     r"[^}]*?gal_peek_double\([^;]+;[^}]*?\}", text, re.S)
+    if not tail:
+        bad.append("the quick serve's expand-and-double tail is not there to read")
+    elif "gal_disc_cut" in tail.group(0):
+        bad.append("the quick serve re-cuts the plane it just doubled")
+    for key in ("hold_ms", "read_ms", "copy_ms", "expand_ms", "peeks", "peek_ms"):
+        if '\\"%s\\":%%u' % key not in text:
+            bad.append("the debug line lost %s" % key)
+    if text.find('\\"peek_ms\\"') > text.find('\\"plane_st\\"'):
+        bad.append("the new debug fields sit behind the anchored plane_st")
+    if "gal_peek_owed(row)" not in text or "orb_photo_peek_heal(row->key, row->size)" not in text:
+        bad.append("the pass loop no longer asks the peek question and heals the owed row")
+    return bad
+
+
+def ck_peek_lints():
+    """gal6 §4's shapes out of the shipped text: the 128 KB ceiling of the amended
+    ruling, the five files a deleted photo leaves none of, and the quick tail that
+    must not re-cut the plane it just doubled."""
+    photo = open(PHOTO_C).read()
+    bad = []
+    m = re.search(r"#define\s+GAL_PLANE_PIECE\s+\(?\s*(\d+)u?\s*\*\s*1024u?\s*\)?", photo)
+    if not m or int(m.group(1)) != 128:
+        bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 128")
+    grp = re.search(r"static void gal_unlink_key\(.*?\n\}", photo, re.S)
+    if not grp or grp.group(0).count('cache_path(key, ".') != 5 or '".peek"' not in grp.group(0):
+        bad.append("gal_unlink_key does not unlink all five files of a photo")
+    tail = re.search(r"else \{[^}]*?orb_disc_expand_inplace\([^,]+, GAL_PEEK_SIDE\);"
+                     r"[^}]*?gal_peek_double\([^;]+GAL_PEEK_SIDE\);\s*\}", photo, re.S)
+    if not tail:
+        bad.append("the quick serve's expand-and-double tail is not there to read")
+    elif "gal_disc_cut" in tail.group(0):
+        bad.append("the quick serve re-cuts what it doubled: the descriptor reads a strided square")
+    if "gal_pl_hold_us = gal_pl_read_us = gal_pl_copy_us = gal_pl_expand_us = 0;" not in photo:
+        bad.append("the four instruments are not zeroed as one line at the job's start")
+    for key in ("hold_ms", "read_ms", "copy_ms", "expand_ms", "peeks", "peek_ms"):
+        if '\\"%s\\":%%u' % key not in photo:
+            bad.append("the debug line lost %s" % key)
+    if photo.index('\\"peek_ms\\"') > photo.index('\\"plane_st\\"'):
+        bad.append("the debug line's new fields come after plane_st: the anchored pins stop seeing them")
+    return bad
+
 def lint_plane_close(text):
     """gal2 §4.4: the FILE the plane read opens has to close under the card, and under the
     same kind of decision the engine's own writes are taken under — the handle outlives no
@@ -4356,10 +4778,16 @@ def lint_plane_close(text):
     open_ = re.search(r"\nstatic int gal_plane_probe\(.*?\n\}", body, re.S)
     if open_ is None or "fclose(f)" not in open_.group(0):
         bad.append("gal_plane_probe can leave a handle open on a path that answers failure")
-    if re.search(r"\nstatic void gal_plane_serve\(.*?\n\}", body, re.S) is not None:
-        serve = re.search(r"\nstatic void gal_plane_serve\(.*?\n\}", body, re.S).group(0)
-        if "PB_HEAP_FREE(buf)" not in serve:
-            bad.append("the plane read's piece buffer is not freed on the path out of the serve")
+    if re.search(r"\nstatic int gal_plane_read\(.*?\n\}", body, re.S) is not None:
+        read_ = re.search(r"\nstatic int gal_plane_read\(.*?\n\}", body, re.S).group(0)
+        if "PB_HEAP_FREE(buf)" not in read_:
+            bad.append("the plane read's piece buffer is not freed on the path out of the read")
+    else:
+        bad.append("gal_plane_read is not a static function of this file any more")
+    serve = re.search(r"\nstatic void gal_plane_serve\(.*?\n\}", body, re.S)
+    if serve is None or "gal_plane_read(slot" not in serve.group(0):
+        bad.append("gal_plane_serve no longer reads through gal_plane_read, so the buffer pin "
+                   "and the quick fallback would both be free to drift")
     return bad
 
 
@@ -4425,12 +4853,22 @@ LINT_MUTATIONS = [
      '                                                    card simply lets the handle go */\n'
      '        fclose(f);\n        card_release();\n        fx_yield();\n    }',
      '    if (f != NULL) {\n        fclose(f);\n    }'),
-    ("the plane read's tick comes before the release (ruling 15's cadence)", lint_locks, PHOTO_C,
-     '        if (card_hold()) {\n            got = fread(buf, 1, want, f);\n'
-     '            card_release();\n            fx_yield();\n        }',
-     '        if (card_hold()) {\n            got = fread(buf, 1, want, f);\n'
-     '            fx_yield();\n            card_release();\n        }'),
-    ("the seek holds the card and never gives it back", lint_locks, PHOTO_C,
+      ("the plane read's tick comes before the release (ruling 15's cadence)", lint_locks, PHOTO_C,
+     "        const bool held = card_hold();\n"
+     "        const int64_t t_read0 = (int64_t)fx_clock();\n"
+     "        if (held) got = fread(buf, 1, want, f);\n"
+     "        gal_pl_read_us += (int64_t)fx_clock() - t_read0;\n"
+     "        if (held) card_release();\n"
+     "        gal_pl_hold_us += (int64_t)fx_clock() - t_hold0;\n"
+     "        if (held) fx_yield();\n",
+     "        const bool held = card_hold();\n"
+     "        const int64_t t_read0 = (int64_t)fx_clock();\n"
+     "        if (held) got = fread(buf, 1, want, f);\n"
+     "        gal_pl_read_us += (int64_t)fx_clock() - t_read0;\n"
+     "        if (held) fx_yield();\n"
+     "        gal_pl_hold_us += (int64_t)fx_clock() - t_hold0;\n"
+     "        if (held) card_release();\n"),
+   ("the seek holds the card and never gives it back", lint_locks, PHOTO_C,
      '        if (card_hold()) {\n            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;\n'
      '            card_release();\n            fx_yield();\n        }',
      '        if (card_hold()) {\n            seeked = fseek(f, ORB_GAL_HDR_BYTES, SEEK_SET) == 0;\n        }'),
@@ -4479,27 +4917,77 @@ LINT_MUTATIONS = [
     # the anchor reaches the gal_pass() call across the PLANE branch gal2 put between
     # them: the order inverted here is the free and the call, whatever stands in the
     # middle, and lint_slot_order reads exactly that order out of the worker's body.
-    ("the request's slot is freed after the pass it asked for", lint_slot_order, PHOTO_C,
+            ("the request's slot is freed after the pass it asked for", lint_slot_order, PHOTO_C,
+     "        if (job.kind == GAL_JOB_ONE && job.slot < GAL_PENDING_MAX) {\n"
+     "            snprintf(name, sizeof name, \"%s\", gal_pending_name[job.slot]);\n"
      "            gal_pending_state[job.slot] = 0;\n"
      "        }\n"
      "        if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */\n"
      "        if (job.kind == GAL_JOB_PLANE) {   /* gal2 §4: the plane is served ahead of the pass —\n"
      "                                            * the pass is long, a plane read is one file, and\n"
      "                                            * neither starves the other beyond one of them */\n"
+     "            gal_dbg_now = (uint8_t)(job.kind + 1);\n"
+     "            const int64_t t0 = esp_timer_get_time();\n"
      "            gal_plane_serve(job.slot, job.seq);\n"
+     "            gal_dbg_serve_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);\n"
+     "            if (gal_dbg_serve_ms > gal_dbg_serve_max) gal_dbg_serve_max = gal_dbg_serve_ms;\n"
+     "            /* gal6 §4: the same read's four parts, as the instruments left them. hold_ms and\n"
+     "             * read_ms together are the ruling's point — what a piece costs is mostly the hold\n"
+     "             * around it, which is why the piece grew and the read did not. */\n"
+     "            gal_dbg_hold_ms   = (uint32_t)(gal_pl_hold_us / 1000);\n"
+     "            gal_dbg_read_ms   = (uint32_t)(gal_pl_read_us / 1000);\n"
+     "            gal_dbg_copy_ms   = (uint32_t)(gal_pl_copy_us / 1000);\n"
+     "            gal_dbg_expand_ms = (uint32_t)(gal_pl_expand_us / 1000);\n"
+     "            gal_dbg_planes++;\n"
      "            continue;\n"
      "        }\n"
-     "        if (!gal_pass(name[0] != 0 ? name : NULL)) {",
+     "        gal_dbg_now = (uint8_t)(job.kind + 1);\n"
+     "        gal_dbg_passes++;\n"
+     "        const int64_t tp = esp_timer_get_time();\n"
+     "        const bool passed = gal_pass(name[0] != 0 ? name : NULL);\n"
+     "        gal_dbg_pass_ms = (uint32_t)((esp_timer_get_time() - tp) / 1000);\n"
+     "        if (!passed) {\n"
+     "            gal_dbg_rejobs++;\n"
+     "            /* the gate closed the door: the job goes back, the task parks for three seconds\n"
+     "             * of no card work, and an upload in flight costs a wait and nothing else. A ONE job\n"
+     "             * needs a fresh slot to go back on — the one it came in on is free again, and may\n"
+     "             * already be holding the next ask. */\n"
+     "            if (name[0] != 0) gal_rejob_one(name);\n",
+     "        if (job.kind == GAL_JOB_ONE && job.slot < GAL_PENDING_MAX) {\n"
+     "            snprintf(name, sizeof name, \"%s\", gal_pending_name[job.slot]);\n"
      "        }\n"
      "        if (job.kind == GAL_JOB_ALL) gal_wake = false;  /* served, or refused and put back */\n"
      "        if (job.kind == GAL_JOB_PLANE) {   /* gal2 §4: the plane is served ahead of the pass —\n"
      "                                            * the pass is long, a plane read is one file, and\n"
      "                                            * neither starves the other beyond one of them */\n"
+     "            gal_dbg_now = (uint8_t)(job.kind + 1);\n"
+     "            const int64_t t0 = esp_timer_get_time();\n"
      "            gal_plane_serve(job.slot, job.seq);\n"
+     "            gal_dbg_serve_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);\n"
+     "            if (gal_dbg_serve_ms > gal_dbg_serve_max) gal_dbg_serve_max = gal_dbg_serve_ms;\n"
+     "            /* gal6 §4: the same read's four parts, as the instruments left them. hold_ms and\n"
+     "             * read_ms together are the ruling's point — what a piece costs is mostly the hold\n"
+     "             * around it, which is why the piece grew and the read did not. */\n"
+     "            gal_dbg_hold_ms   = (uint32_t)(gal_pl_hold_us / 1000);\n"
+     "            gal_dbg_read_ms   = (uint32_t)(gal_pl_read_us / 1000);\n"
+     "            gal_dbg_copy_ms   = (uint32_t)(gal_pl_copy_us / 1000);\n"
+     "            gal_dbg_expand_ms = (uint32_t)(gal_pl_expand_us / 1000);\n"
+     "            gal_dbg_planes++;\n"
      "            continue;\n"
      "        }\n"
-     "        if (!gal_pass(name[0] != 0 ? name : NULL)) {\n"
-     "            gal_pending_state[job.slot] = 0;"),
+     "        gal_dbg_now = (uint8_t)(job.kind + 1);\n"
+     "        gal_dbg_passes++;\n"
+     "        const int64_t tp = esp_timer_get_time();\n"
+     "        const bool passed = gal_pass(name[0] != 0 ? name : NULL);\n"
+     "        gal_dbg_pass_ms = (uint32_t)((esp_timer_get_time() - tp) / 1000);\n"
+     "        if (!passed) {\n"
+     "            gal_dbg_rejobs++;\n"
+     "            /* the gate closed the door: the job goes back, the task parks for three seconds\n"
+     "             * of no card work, and an upload in flight costs a wait and nothing else. A ONE job\n"
+     "             * needs a fresh slot to go back on — the one it came in on is free again, and may\n"
+     "             * already be holding the next ask. */\n"
+     "            gal_pending_state[job.slot] = 0;\n"
+     "            if (name[0] != 0) gal_rejob_one(name);\n"),
     ("crops.json is saved with no crops lock", lint_crop_writer, PHOTO_C,
      "    if (!gal_crops_take(wait_ms)) return ESP_ERR_TIMEOUT;",
      "    if (0) return ESP_ERR_TIMEOUT;                      /* the lock is for tourists */"),
@@ -4523,7 +5011,18 @@ LINT_MUTATIONS = [
     ("crops.json renamed onto a target that was never unlinked", lint_crop_writer, PHOTO_C,
      "            if (written) done = (unlink(target), rename(tmp, target)) == 0;",
      "            if (written) done = rename(tmp, target) == 0;"),
+    ("a photo is deleted leaving its quick look", lint_peek, PHOTO_C,
+     '    if (orb_photo_cache_path(key, ".peek", path, sizeof path)) unlink(path);\n', ""),
+    ("the plane piece grows past the amended ruling's ceiling", lint_peek, PHOTO_C,
+     "#define GAL_PLANE_PIECE   (128u * 1024u)", "#define GAL_PLANE_PIECE   (256u * 1024u)"),
+    ("the quick serve ends by cutting the plane", lint_peek, PHOTO_C,
+     "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n        }",
+     "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n            (void)gal_disc_cut((uint16_t *)plane);\n        }"),
+    ("the debug line's new fields move behind plane_st", lint_peek, PHOTO_C,
+     "                    \"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\"\n                    \"\\\"plane_st\\\":\\\"%s\\\"\", (unsigned)gal_dbg_now,",
+     "                    \"\\\"plane_st\\\":\\\"%s\\\", (unsigned)gal_dbg_now,\n                    \"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\""),
 ]
+
 
 # ---------------------------------------------------------------------------------------
 # The mutants. Each is one edit to the shipped .c: a mistake somebody could make moving this
@@ -4626,8 +5125,8 @@ MUTATIONS = [
      """    if (strlen(key) > ORB_GAL_KEY_HEX) return false;
     for (int i = 0; i < (int)strlen(key); i++)""", "photo"),
     ("the cache path takes any extension",
-     'strcmp(ext, ".crop.jpg") != 0) return false;',
-     'strcmp(ext, ".crop.jpg") != 0 && strcmp(ext, ".exe") != 0) return false;', "photo"),
+     '    if (strcmp(ext, ".disc") != 0 && strcmp(ext, ".th") != 0 && strcmp(ext, ".jpg") != 0 &&\n        strcmp(ext, ".crop.jpg") != 0 && strcmp(ext, ".peek") != 0) return false;',
+     '    if (false) return false;', "photo"),
     ("index.bin's load skips its checksum",
      "if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;",
      "if (0) return false;"),
@@ -4677,8 +5176,8 @@ MUTATIONS = [
      "for (uint32_t y = 0; y < ORB_DISC_SIDE; y++) {",
      "for (int y = (int)ORB_DISC_SIDE - 1; y >= 0; y--) {"),
     ("(b)'s payload count is not checked on the read",
-     "if (rd32(h + 8) != ORB_GAL_PAYLOAD) return false;",
-     "if (0) return false;"),
+     "    if (rd32(h + 8) != payload) return false;",
+     "    if (0) return false;"),
     ("the staleness check ignores the original's size",
      "    if (f.size != size) return true;",
      "    if (size && 0) return true;"),
@@ -4723,8 +5222,8 @@ MUTATIONS = [
      '             gal_disc_fits((uint64_t)st.st_size);',
      '             st.st_size == st.st_size;', "photo"),
     ("the payload is read before the header is signed (gal2 §4.3's named mutant)",
-     '             gal_disc_hdr_parse(hdr, hf);',
-     "             hdr[0] == 'G';", "photo"),
+     "             (quick ? gal_peek_hdr_parse(hdr, hf) : gal_disc_hdr_parse(hdr, hf));",
+     "             (quick ? gal_peek_hdr_parse(hdr, hf) : (hdr[0] == 'G'));", "photo"),
     ('a stale sidecar leaves the row where it stands',
      '            gal_row_re(gal_ix.rows + at, name, esize, GAL_PENDING, GAL_R_NONE, 0);',
      '            gal_row_re(gal_ix.rows + at, name, esize, GAL_READY, GAL_R_NONE, 0);', "photo"),
@@ -4838,6 +5337,43 @@ MUTATIONS = [
     ("a name with no row is answered true, and the route keys a photo that is not there",
      "    const bool canon = at < gal_ix.count;",
      "    const bool canon = at <= gal_ix.count;", "photo"),
+    # ---- gal6: the quick look's own rules, each with the mutant that names it ----
+    ("the fallback is cut: a missing quick look now fails the glance",
+     "    if (quick && fail && !gone)\n        fail = gal_plane_read(slot, seq, false, plane, key, esize, &stale, &gone);",
+     "    if (0 && quick && fail && !gone)\n        fail = gal_plane_read(slot, seq, false, plane, key, esize, &stale, &gone);", "photo"),
+    ("the serve forgets which file its entry was owed",
+     "    quick = e->quick != 0;                               /* gal6 \u00a73: which file this entry is owed */",
+     "    quick = false;", "photo"),
+    ("the peek is bounded by the plate's size rule",
+     "             (quick ? gal_peek_fits((uint64_t)st.st_size)\n                    : gal_disc_fits((uint64_t)st.st_size));",
+     "             gal_disc_fits((uint64_t)st.st_size);", "photo"),
+    ("the peek's header is parsed as a plate header",
+     "             (quick ? gal_peek_hdr_parse(hdr, hf) : gal_disc_hdr_parse(hdr, hf));",
+     "             gal_disc_hdr_parse(hdr, hf);", "photo"),
+    ("box-down ignores the buffer's capacity",
+     "    if (out_cap_px < GAL_PEEK_SQUARE) return false;",
+     "    if (out_cap_px < 1) return false;"),
+    ("the doubling walks top-down and eats its own input",
+     "    for (uint32_t y = small; y-- > 0;) {\n        uint16_t *d0 = sq + (size_t)(2u * y) * (2u * small);",
+     "    for (uint32_t y = 0; y < small; y++) {\n        uint16_t *d0 = sq + (size_t)(2u * y) * (2u * small);"),
+    ("the box-down truncates instead of rounding",
+     "                                (((uint32_t)q1[0] >> 11) & 0x1Fu) + (((uint32_t)q1[1] >> 11) & 0x1Fu) + 2u) >> 2;",
+     "                                (((uint32_t)q1[0] >> 11) & 0x1Fu) + (((uint32_t)q1[1] >> 11) & 0x1Fu)) >> 2;"),
+    ("the peek's cut walks its rows backwards",
+     "    for (uint32_t y = 0; y < GAL_PEEK_SIDE; y++) {\n        uint32_t x0, x1;\n        orb_disc_span_n(GAL_PEEK_SIDE, y, &x0, &x1);",
+     "    for (uint32_t y = GAL_PEEK_SIDE; y-- > 0;) {\n        uint32_t x0, x1;\n        orb_disc_span_n(GAL_PEEK_SIDE, y, &x0, &x1);"),
+    ("the .peek header packs the caller's side and payload",
+     "    gal_hdr_fields g = *f;\n    g.side = GAL_PEEK_SIDE;\n    g.payload = GAL_PEEK_PAYLOAD;",
+     "    gal_hdr_fields g = *f;"),
+    ("the heal rewrites any peek the size agrees with",
+     "        owed = !(stat(peek, &st) == 0 && S_ISREG(st.st_mode) &&\n                 gal_peek_fits((uint64_t)st.st_size));\n        card_release();\n        fx_yield();\n    } else return 0;                                   /* the card is gone: nothing is owed to it */\n    if (!owed && card_hold()) {       /* the right size is not yet the right file: a whole-sized\n                                       * .peek with a dead signature is a foreign file under this\n                                       * name, and the pass that trusts it shows garbage forever */\n        FILE *pf = fopen(peek, \"rb\");\n        uint8_t ph[ORB_GAL_HDR_BYTES];\n        owed = !(pf != NULL && fread(ph, 1, ORB_GAL_HDR_BYTES, pf) == ORB_GAL_HDR_BYTES &&\n                 gal_peek_hdr_parse(ph, &hf) && hf.size == size);",
+     "        owed = !(stat(peek, &st) == 0 && S_ISREG(st.st_mode) &&\n                 gal_peek_fits((uint64_t)st.st_size));\n        card_release();\n        fx_yield();\n    } else return 0;                                   /* the card is gone: nothing is owed to it */\n    if (false && card_hold()) {\n        FILE *pf = fopen(peek, \"rb\");\n        uint8_t ph[ORB_GAL_HDR_BYTES];\n        owed = !(pf != NULL && fread(ph, 1, ORB_GAL_HDR_BYTES, pf) == ORB_GAL_HDR_BYTES &&\n                 gal_peek_hdr_parse(ph, &hf) && hf.size == size);", "photo"),
+    ("one job's timings are not zeroed: serve two, read a sum",
+     "    gal_pl_hold_us = gal_pl_read_us = gal_pl_copy_us = gal_pl_expand_us = 0;",
+     "    ;", "photo"),
+    ("the serve's quick tail re-cuts what it doubled",
+     "            orb_disc_expand_inplace((uint8_t *)plane, GAL_PEEK_SIDE);\n            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);",
+     "            orb_disc_expand_inplace((uint8_t *)plane, GAL_PEEK_SIDE);\n            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n            (void)gal_disc_cut((uint16_t *)plane);", "photo"),
 ]
 
 
@@ -4942,6 +5478,7 @@ def main():
                         ck_worker_policy(None, ed)
                         ck_engine(d0, ed, tmp)
                         ck_plane(ed, tmp)
+                        ck_peek(ed, tmp, d0)
                         ck_canon(ed, tmp)
                         bit, how = fails > 0, "%d worker/engine checks failed" % fails
                     except (SystemExit, Exception) as ex:     # a check that cannot even read
@@ -4953,6 +5490,11 @@ def main():
                     d = Driver(exe, tmp)
                     try:
                         run_all(d, tmp)
+                        FMT_ONLY_RUN[0] = True
+                        try:
+                            ck_peek(None, tmp, d)
+                        finally:
+                            FMT_ONLY_RUN[0] = False
                         bit, how = fails > 0, "%d checks failed" % fails
                     except SystemExit:
                         bit, how = True, "the driver died under it: a bound the mutant let through"
@@ -4996,6 +5538,7 @@ def main():
             ck_worker_gates(d, ed)
             ck_worker_policy(d, ed)
             ck_plane(ed, tmp)
+            ck_peek(ed, tmp, d)
             ck_canon(ed, tmp)
         finally:
             ed.close()

@@ -18,6 +18,11 @@
 
 _Static_assert(ORB_GAL_SIDE == ORB_DISC_SIDE, "the gallery's plate is the panel's 466 px disc");
 _Static_assert(ORB_GAL_PAYLOAD == 343736u, "design §4: 171,868 RGB565 pixels, no padding");
+_Static_assert(GAL_PEEK_SIDE == ORB_GAL_SIDE / 2u + ORB_GAL_SIDE % 2u,
+               "gal6 §2: the peek's side is the panel's, halved and rounded up");
+_Static_assert(GAL_PEEK_PAYLOAD == 85954u, "gal6 §2: orb_disc_px(233) is 42,977 px, no padding");
+_Static_assert(GAL_PEEK_SIDE * GAL_PEEK_SIDE == 54289u,
+               "gal_peek_box_down's output is the whole 233 square, not the disc");
 _Static_assert(ORB_GAL_REC_BYTES == 80u, "design §4's index.bin record");
 _Static_assert(ORB_GAL_BAND_ROWS == 24, "plan §2.2 step 4's band of 24 rows of sums");
 
@@ -369,15 +374,16 @@ void gal_disc_hdr_pack(uint8_t h[ORB_GAL_HDR_BYTES], const gal_hdr_fields *f)
     wr32(h + 40, gal_crc32(h, 40));                     /* the header alone, not the pixels */
 }
 
-/* The read side of the same table: a file that is not a v1 466 disc with its payload counted
- * exact reads as nothing, and the caller falls back to (a). */
-bool gal_disc_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f)
+/* The read side of the same table, told which plate to expect at 6..12: a file that is not a
+ * v1 disc of this kind, with its payload counted exact, reads as nothing. */
+static bool hdr_parse_core(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f,
+                           uint16_t side, uint32_t payload)
 {
     if (!h || !f) return false;
     if (memcmp(h, "GAL1", 4) || h[4] != 1) return false;
     if (h[5] > 3) return false;
-    if (rd16(h + 6) != ORB_GAL_SIDE) return false;
-    if (rd32(h + 8) != ORB_GAL_PAYLOAD) return false;
+    if (rd16(h + 6) != side) return false;
+    if (rd32(h + 8) != payload) return false;
     if (h[37] < 1 || h[37] > 8) return false;
     if (h[39] || rd32(h + 44)) return false;            /* the reserved bytes stay 0 */
     if (rd32(h + 40) != gal_crc32(h, 40)) return false;
@@ -397,6 +403,33 @@ bool gal_disc_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f)
     f->flags = h[38];
     f->crop.auto_crop = (h[38] & 1u) != 0;
     return true;
+}
+
+/* A .disc is a v1 466 disc with its payload counted exact; anything else reads as nothing
+ * and the caller falls back to (a). */
+bool gal_disc_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f)
+{
+    return hdr_parse_core(h, f, ORB_GAL_SIDE, ORB_GAL_PAYLOAD);
+}
+
+/* The .peek's read side: the same table, the peek's own side and payload. A .disc whose
+ * header is perfectly valid answers false here — that is what stops the quick-look arm
+ * from putting a plate's pixels through the peek's expand, double and cut. */
+bool gal_peek_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f)
+{
+    return hdr_parse_core(h, f, GAL_PEEK_SIDE, GAL_PEEK_PAYLOAD);
+}
+
+/* The peek's 48 bytes: pack writes f->side and f->payload when it is given them, so the
+ * peek's own pack forces the peek's pair on a copy — one table, and no caller of either
+ * pack can write the wrong geometry by hand. */
+void gal_peek_hdr_pack(uint8_t h[ORB_GAL_HDR_BYTES], const gal_hdr_fields *f)
+{
+    if (!h || !f) return;
+    gal_hdr_fields g = *f;
+    g.side = GAL_PEEK_SIDE;
+    g.payload = GAL_PEEK_PAYLOAD;
+    gal_disc_hdr_pack(h, &g);
 }
 
 /* Design §4's staleness verdict: the original's size, or any bit of the crop the render echo
@@ -1026,6 +1059,85 @@ size_t gal_disc_cut(uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE])
 bool gal_disc_fits(uint64_t size)
 {
     return size == (uint64_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD;
+}
+
+/* ---- the quick look (gal6 §2) --------------------------------------------------------- */
+
+/* The .peek's fits, the same one-spelling rule at the peek's size: the file is the header
+ * plus 42,977 pixels and nothing else, so a truncation, a pad or a plate written into this
+ * name is refused by the probe before its bytes reach the plane. */
+bool gal_peek_fits(uint64_t size)
+{
+    return size == (uint64_t)ORB_GAL_HDR_BYTES + GAL_PEEK_PAYLOAD;
+}
+
+/* Each peek pixel is the 2x2 box of the plane averaged per channel — the peek stands to the
+ * plate the way the plate's own row stands to two of the peek's, so the doubling that puts
+ * it back on the glass is honest. Rounding by +2 >> 2, not a truncating shift: an average of
+ * four 5-bit reds truncated would darken every mid tone. The channel split is RGB565's, the
+ * same one gal_prev_strip_fit does one layer up in RGB888. */
+bool gal_peek_box_down(const uint16_t *plane, uint16_t *out, uint32_t out_cap_px)
+{
+    if (!plane || !out) return false;
+    if (out_cap_px < GAL_PEEK_SQUARE) return false;
+    for (uint32_t y = 0; y < GAL_PEEK_SIDE; y++) {
+        const uint16_t *r0 = plane + (size_t)(2u * y) * ORB_GAL_SIDE;
+        const uint16_t *r1 = r0 + ORB_GAL_SIDE;
+        uint16_t *o = out + (size_t)y * GAL_PEEK_SIDE;
+        for (uint32_t x = 0; x < GAL_PEEK_SIDE; x++) {
+            const uint16_t *q0 = r0 + 2u * x, *q1 = r1 + 2u * x;
+            const uint32_t r = ((((uint32_t)q0[0] >> 11) & 0x1Fu) + (((uint32_t)q0[1] >> 11) & 0x1Fu) +
+                                (((uint32_t)q1[0] >> 11) & 0x1Fu) + (((uint32_t)q1[1] >> 11) & 0x1Fu) + 2u) >> 2;
+            const uint32_t g = ((((uint32_t)q0[0] >> 5) & 0x3Fu) + (((uint32_t)q0[1] >> 5) & 0x3Fu) +
+                                (((uint32_t)q1[0] >> 5) & 0x3Fu) + (((uint32_t)q1[1] >> 5) & 0x3Fu) + 2u) >> 2;
+            const uint32_t b = ((((uint32_t)q0[0] & 0x1Fu)) + ((uint32_t)q0[1] & 0x1Fu) +
+                                ((uint32_t)q1[0] & 0x1Fu) + ((uint32_t)q1[1] & 0x1Fu) + 2u) >> 2;
+            o[x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+    return true;
+}
+
+/* The peek's square into its disc, forward and in place — the same walk gal_disc_cut takes,
+ * at 233. The cursor stays behind the read head for an ODD side with a stronger margin than
+ * for the even one: a row keeps at most 233 px and rows step 466 apart in the source, so the
+ * cursor is at or before the middle of the source row it is about to read. */
+size_t gal_peek_cut(uint16_t *sq)
+{
+    if (!sq) return 0;
+    size_t at = 0;
+    for (uint32_t y = 0; y < GAL_PEEK_SIDE; y++) {
+        uint32_t x0, x1;
+        orb_disc_span_n(GAL_PEEK_SIDE, y, &x0, &x1);
+        const uint32_t n = x1 - x0 + 1u;
+        uint16_t *dst = sq + at;
+        const uint16_t *src = sq + (size_t)y * GAL_PEEK_SIDE + x0;
+        if (dst != src) memmove(dst, src, n * sizeof *sq);
+        at += n;
+    }
+    if (at != GAL_PEEK_PAYLOAD / 2u) return 0;
+    return at * sizeof *sq;
+}
+
+/* The peek's square at the head of `sq` into the panel's square where it lies: each peek px
+ * fills its 2x2 box, so a quick look reads on the glass as a soft 466 plate rather than a
+ * small picture in the middle. Rows bottom-up, and each row right-to-left: for y >= 1 the
+ * destination row starts past its source row's end (2y >= y/2 + 1), and the last row pair
+ * sits at 4*side^2 - 4*side, past the source rows still unread below side^2 - side/2. */
+void gal_peek_double(uint16_t *sq, uint32_t small)
+{
+    if (!sq || !small) return;
+    for (uint32_t y = small; y-- > 0;) {
+        uint16_t *d0 = sq + (size_t)(2u * y) * (2u * small);
+        uint16_t *d1 = d0 + 2u * small;
+        const uint16_t *s = sq + (size_t)y * small;
+        for (uint32_t x = small; x-- > 0;) {
+            d0[2u * x + 1u] = s[x];
+            d0[2u * x] = s[x];
+            d1[2u * x + 1u] = s[x];
+            d1[2u * x] = s[x];
+        }
+    }
 }
 
 /* gal2 §3/§4 (owner Q1: the app numbers READY rows), so READY-ness is filtered here and

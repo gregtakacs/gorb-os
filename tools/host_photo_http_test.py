@@ -1998,7 +1998,8 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
         if (!isxdigit((unsigned char)key[i])) return false;
     if (key[ORB_GAL_KEY_HEX] != '\0') return false;
     if (strcmp(ext, ".disc") != 0 && strcmp(ext, ".th") != 0 &&
-        strcmp(ext, ".jpg") != 0 && strcmp(ext, ".crop.jpg") != 0) return false;
+        strcmp(ext, ".jpg") != 0 && strcmp(ext, ".crop.jpg") != 0 &&
+        strcmp(ext, ".peek") != 0) return false;
     return snprintf(out, outsz, "%s/%s%s", fx_cachedir, key, ext) < (int)outsz;
 }
 
@@ -3686,7 +3687,7 @@ def ck_httpx7(f):
     f.reset()
     f.file("apps/gallery/Photos/d.jpg", 300)
     k = f.key("d.jpg", 300)
-    for e in (".disc", ".th", ".jpg"):        # no .crop.jpg: it was never made, and is not counted
+    for e in (".disc", ".peek", ".th", ".jpg"):   # no .crop.jpg: it was never made, is not counted
         f.file("apps/gallery/cache/%s%s" % (k, e), 8)
     ksib = f.key("d.jpgx", 77)                                # a photo whose name is ours + a suffix
     knbr = k[:11] + ("0" if k[11] != "0" else "1")            # a key sharing our first 11 hex digits
@@ -3697,15 +3698,15 @@ def ck_httpx7(f):
     f.row("d.jpg", 300)
     a = f.call(URIS["delete"], "name=d.jpg", method="POST")
     check(pd(a.get("status", "")) == b"200 OK"
-          and pd(a.get("body", "")) == b'{"state":"deleted","name":"d.jpg","files":4}',
+          and pd(a.get("body", "")) == b'{"state":"deleted","name":"d.jpg","files":5}',
           "delete counts the files that actually went, not the unlinks it tried: %s"
           % pd(a.get("body", ""))[:90])
-    check(pd(a.get("log", "")) == (b"q(d.jpg,3000) u(d.jpg) u(%s.disc) u(%s.th) u(%s.jpg) "
-                                   b"u(%s.crop.jpg) cs(d.jpg:null,2000) iv rs "
-                                   % (k.encode(), k.encode(), k.encode(), k.encode())),
-          "quiesce, the original, the key's four cache files, the crop row, invalidate, resume")
-    check(a.get("nunlink") == "5" and a.get("holds") == "6" and a.get("ncard") == "6",
-          "five unlink attempts, each in its own hold, and not one file of another key")
+    check(pd(a.get("log", "")) == (b"q(d.jpg,3000) u(d.jpg) u(%s.disc) u(%s.peek) u(%s.th) "
+                                   b"u(%s.jpg) u(%s.crop.jpg) cs(d.jpg:null,2000) iv rs "
+                                   % (k.encode(), k.encode(), k.encode(), k.encode(), k.encode())),
+          "quiesce, the original, the key's five cache files, the crop row, invalidate, resume")
+    check(a.get("nunlink") == "6" and a.get("holds") == "7" and a.get("ncard") == "7",
+          "six unlink attempts, each in its own hold, and not one file of another key")
     check(ksib.encode() not in pd(a.get("un", "")) and knbr.encode() not in pd(a.get("un", "")),
           "the suffix-name's four files and the 11-digit-prefix key's four all stand (§8)")
     check(f.exists("apps/gallery/Photos/d.jpgx")
@@ -3722,13 +3723,16 @@ def ck_httpx7(f):
     f.file("apps/gallery/Photos/e.jpg", 300)
     now, stale = f.key("e.jpg", 300), f.key("e.jpg", 111)
     for kk in (now, stale):
-        for e in (".disc", ".th", ".jpg", ".crop.jpg"):
+        for e in (".disc", ".peek", ".th", ".jpg", ".crop.jpg"):
             f.file("apps/gallery/cache/%s%s" % (kk, e), 8)
     f.row("e.jpg", 111)                                        # the index lies about the size
     a = f.call(URIS["delete"], "name=e.jpg", method="POST")
-    check(pd(a.get("body", "")) == b'{"state":"deleted","name":"e.jpg","files":9}',
-          "the stale row's key's files go as well: five plus four (§7)")
-    check(pd(a.get("un", "")).count(stale.encode()) == 4, "and exactly the old key's four, by the row")
+    check(pd(a.get("body", "")) == b'{"state":"deleted","name":"e.jpg","files":11}',
+          "the stale row's key's files go as well: six plus five (§7)")
+    check(pd(a.get("un", "")).count(stale.encode()) == 5, "and exactly the old key's five, by the row")
+    check(not f.exists("apps/gallery/cache/%s.peek" % stale)
+          and not f.exists("apps/gallery/cache/%s.peek" % now),
+          "no quick look survives the photo it was cut from, current key or superseded one")
 
     # a crop row that will not clear is the log's business, not the answer's.
     f.reset()
@@ -3799,11 +3803,12 @@ def ck_httpx10(f):
           and pd(a.get("body", "")) == b'{"state":"deleted","name":"img_1.jpg","files":5}',
           "delete of the folded name answers the row's spelling and counts its own files: %s"
           % pd(a.get("body", ""))[:90])
-    check(pd(a.get("log", "")) == (b"q(img_1.jpg,3000) u(img_1.jpg) u(%s.disc) u(%s.th) "
+    check(pd(a.get("log", "")) == (b"q(img_1.jpg,3000) u(img_1.jpg) u(%s.disc) u(%s.peek) u(%s.th) "
                                    b"u(%s.jpg) u(%s.crop.jpg) cs(img_1.jpg:null,2000) iv rs "
-                                   % (k.encode(), k.encode(), k.encode(), k.encode())),
-          "the hush, the original, the four cache files and the crop row all speak img_1.jpg")
-    check(a.get("nunlink") == "5" and a.get("quies") == "1"
+                                   % (k.encode(), k.encode(), k.encode(), k.encode(), k.encode())),
+          "the hush, the original, the five cache names the route works through and the crop row "
+          "all speak img_1.jpg")
+    check(a.get("nunlink") == "6" and a.get("quies") == "1"
           and pd(a.get("qname", "")) == b"img_1.jpg" and pd(a.get("csname", "")) == b"img_1.jpg"
           and a.get("inval") == "1" and a.get("resume") == "1" and a.get("viol") == "0",
           "the worker is hushed by the row's name and the cache it clears is the row's key's")

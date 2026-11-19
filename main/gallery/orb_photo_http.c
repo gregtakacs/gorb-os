@@ -783,12 +783,15 @@ static esp_err_t h_gal_crop(httpd_req_t *req)
     return gal_err(req, "200 OK", body);
 }
 
-/* The four cache files of one key, unlinked one hold each; answers how many actually went. */
+/* The five cache files of one key, unlinked one hold each; answers how many actually went.
+ * The .peek is one of them since gal6: a photo deleted with its quick look left behind is a
+ * 106 KB file whose name belongs to nothing, and the prune would not see it until the index
+ * forgot the key anyway. */
 static int gal_unlink_key(const char *key)
 {
-    static const char *const ext[4] = { ".disc", ".th", ".jpg", ".crop.jpg" };
+    static const char *const ext[5] = { ".disc", ".peek", ".th", ".jpg", ".crop.jpg" };
     int gone = 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         char path[96];
         if (!orb_photo_cache_path(key, ext[i], path, sizeof path)) continue;
         orb_sd_lock();

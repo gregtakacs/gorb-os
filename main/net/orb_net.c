@@ -6879,7 +6879,10 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * sentinel recomputes that one from the shipped headers. D38 gave the CARD tier that
  * same word — the Update button answers "is the card copy older than the shelf", and
  * only the device can read a container header on the card — and the sentinel term
- * moved with it: the card row's total is 1083 B and the scratch still carries it. */
+ * moved with it: the card row's total is 1083 B and the scratch still carries it.
+ * gal46 put a sixth word on the INSTALLED tier: "editor" costs its row at most 15 B
+ * (comma, the 10-byte key, and `false`), the installed row stays under the card row,
+ * and the scratch does not move. */
 #define APPS_ROW_MAX 1152
 
 /* P4a's installed tier — streamed by h_apps_list on every response, card or
@@ -6964,14 +6967,26 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
          * compiled row was never a container, so its five words are zero, and printing
          * that zero would tell an operator reading the field on the hub that their clock
          * ships no editor — an answer about a file that does not exist. Omitting the
-         * keys says the true thing: there is nothing here to compare. */
+         * keys says the true thing: there is nothing here to compare.
+         *
+         * gal46 adds the word beside the checksum that says what the checksum cannot: the
+         * region's bytes hold an EDITOR. G5 put an app's web page in this same region, so a
+         * shipped app verifies 14 KB of page and has nothing to author, and a hub reading the
+         * checksum alone would offer it a Themes pane, a Compose button and an Edit link that
+         * opens nothing. orb_page_editor_has answers 1, 0 or -1; a -1 — the card is the
+         * computer's disk, or busy, or gone — prints the OLD answer, because a card that
+         * cannot say now must never be the reason an app loses a pane it plainly has. */
+        const int ed_has = orb_page_editor_has(a->slug);
+        const char *ed_word = (ed_has == 1 || (ed_has < 0 && a->editor_crc != 0))
+                                  ? "true" : "false";
         const int w = snprintf(row, rowsz,
             "%s{\"slug\":\"%s\",\"title\":\"%s\",\"slot\":%d,\"caps\":\"%s\","
             "\"period_ms\":%" PRIu32 ",\"n_settings\":%d,"
             "\"failed\":%s,\"walkable\":%s,\"on_glass\":%s,\"built\":%s,"
             "\"geom_crc\":%" PRIu32 ",\"code_crc\":%" PRIu32 ","
             "\"code_size\":%" PRIu32 ",\"serial\":%" PRIu32 ","
-            "\"editor_crc\":%" PRIu32 ",\"version\":\"%s\",\"secrets\":%s,\"reason\":\"%s\"}",
+            "\"editor_crc\":%" PRIu32 ",\"editor\":%s,\"version\":\"%s\",\"secrets\":%s,"
+            "\"reason\":\"%s\"}",
             seen++ ? "," : "", e_slug, e_title, (int)(i - ORB_APP_BASE), caps,
             a->period_ms, a->n_settings,
             orb_app_failed_live(a) ? "true" : "false",
@@ -6979,7 +6994,7 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             (a == orb_app_current() || a->active) ? "true" : "false",
             a->init_done ? "true" : "false",
             a->geom_crc, a->code_crc, a->code_size, a->serial, a->editor_crc,
-            e_version, secrets, e_why);
+            ed_word, e_version, secrets, e_why);
         if (w < 0 || (size_t)w >= rowsz) {        /* cannot: bounds are arithmetic;
                                                   * a placeholder keeps the body valid */
             ESP_LOGE(TAG, "installed app row exceeded %d B", (int)rowsz);

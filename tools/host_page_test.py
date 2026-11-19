@@ -2064,6 +2064,12 @@ int main(void)
             printf("HAS v=%d pn=%ld\n", v, g_preads);
             counters_reset();
         }
+        else if (strcmp(cmd, "edhas") == 0 && a1) {          /* gal46: the editor question */
+            counters_reset();
+            const int v = orb_page_editor_has(a1);
+            printf("ED v=%d pn=%ld\n", v, g_preads);
+            counters_reset();
+        }
         else if (strcmp(cmd, "req") == 0 && a1) {
             const int m = atoi(a1);
             char *uri = strtok_r(NULL, " \t\r\n", &save);
@@ -2732,6 +2738,74 @@ def http_checks(h, reg):
     v, pn9 = parse_kv(h.ask("has bad-slug"))
     check(v == 0 and pn9 == 0, "T-has: a name that is not a slug is a no with no reads")
 
+    # ------------------------------------------- gal46: the editor question -------
+    # The same region, asked the other question: does it hold something to EDIT? Pagea's
+    # region is a page that carries a manifest, pageb's is a page with nothing else, and the
+    # two shapes below are the pair that came apart when G5 moved a web page into D37's
+    # region: a root index.html with no manifest is an editor the hub can open, and page/…
+    # members with no manifest are not. Each is asked under a crc nothing has answered about,
+    # so the first ask really reads the card and the second really does not.
+    def ed(slug):
+        return parse_kv(h.ask("edhas " + slug))
+
+    for tag, base, slug, want, wp, what in (
+            ("a", 43521, "pagea", 1, 1, "a region that ships editor.json"),
+            ("edroot", 70000, "pageed", 1, 0, "a region whose root index.html has no manifest"),
+            ("b", 48129, "pageb", 0, 1, "a region that ships only page/… members"),
+            ("nx", 52225, "pagec", 0, 0, "a region with no index at all"),
+            ("edman", 70001, "pageboth", 1, 1, "an app that ships an editor and a page together")):
+        h.ask("app %s %d" % (slug, base + 1))
+        region(slug, tag, base + 1)
+        v, pn = ed(slug)
+        check(v == want and pn > 0,
+              "T-has: orb_page_editor_has(%s) = %d after a read, want %d — %s, and nothing about "
+              "this build was cached yet (%r)" % (slug, v, want, what, (v, pn)))
+        v2, pn2 = ed(slug)
+        check(v2 == want and pn2 == 0,
+              "T-has: %s's editor answer is cached — the second ask read no card (%r)"
+              % (what, (v2, pn2)))
+        vh, pnh = parse_kv(h.ask("has " + slug))
+        check(pnh == 0,
+              "T-has: one card read filled both of %s's answers — the page question cost nothing "
+              "after the editor question was asked (pn=%d)" % (slug, pnh))
+        check(vh == wp,
+              "T-has: %s's page answer, filled by the same read, is %d and not %d — the two "
+              "questions are about one region and not one another" % (slug, vh, wp))
+    h.ask("app pagea 43521"); region("pagea", "a", 43521)
+    h.ask("app pageb 48129"); region("pageb", "b", 48129)
+    h.ask("app pagec 52225"); region("pagec", "nx", 52225)
+    # A new build is a new region, and the answers are the region's. The crc the cache holds
+    # pageb's pair under is the loop's 48130; 48131 has never been answered, and the region
+    # installed under it says the opposite about the editor word.
+    h.ask("app pageb 48131")
+    region("pageb", "edman", 48131)
+    v, pn = ed("pageb")
+    check(v == 1 and pn > 0,
+          "T-has: the build moved and the editor answer moved with it (v=%d pn=%d, want 1 and a "
+          "fresh read): a cache that ignored the crc would still say 0" % (v, pn))
+    h.ask("app pageb 48129")
+    region("pageb", "b", 48129)
+    # A card that cannot answer says so — and the -1 is not an answer, so it is not kept.
+    h.ask("app pagebusy 70003")
+    region("pagebusy", "edman", 70003)
+    for card, what in ((1, "SHARED"), (2, "NONE"), (3, "BUSY")):
+        h.ask("card %d" % card)
+        v, pn = ed("pagebusy")
+        check(v == -1 and pn == 0,
+              "T-card-503: orb_page_editor_has answers -1 while the card is %s, and reads nothing "
+              "it could not answer for (%r)" % (what, (v, pn)))
+    h.ask("card 0")
+    v, pn = ed("pagebusy")
+    check(v == 1 and pn > 0, "T-card-503: the -1 was no answer — READY probes, and pagebusy says yes")
+    v, pn = ed("pagebusy")
+    check(v == 1 and pn == 0, "T-card-503: and that yes is cached like any other answer")
+    # An app with no row has no editor, and the card is not touched for the question.
+    h.ask("noapp pagebusy")
+    v, pn = ed("pagebusy")
+    check(v == 0 and pn == 0, "T-has: an uninstalled slug has no editor and reads no card")
+    v, pn = ed("bad-slug")
+    check(v == 0 and pn == 0, "T-has: a name that is not a slug is refused before the card")
+
     # ----------------------------------------------------------- 503 no memory ----
     h.ask("nomem 1")
     r = member("")
@@ -2926,10 +3000,19 @@ def http_fixtures(tmp):
     b = mkzip([gz(b"page/index.html", b"<h1>page b</h1>\n"), gz(b"page/only-b.txt", SRC_ONLYB)])
     nx = mkzip([gz(b"page/one.txt", b"no index here\n")])
     fx = mkzip([gz(b"page/index.html", b"<h1>fixture</h1>\n")])
+    # gal46: the three shapes the editor question turns on. A root index.html with no
+    # manifest is an editor the hub can open; page/… members with no manifest are a page;
+    # and a region can carry both, which is the clock's or a future gallery's answer.
+    edroot = mkzip([gz(b"index.html", b"<!doctype html>\n<h1>root editor</h1>\n"),
+                    gz(b"ui.js", b"export const dial = 1\n")])
+    edman = mkzip([gz(b"editor.json", b'{"entry":"ed.html"}\n'),
+                   gz(b"ed.html", b"<h1>the editor</h1>\n"),
+                   gz(b"page/index.html", b"<h1>and a page too</h1>\n")])
     lie = bytearray(mkzip([gz(b"page/index.html", SRC_A)]))
     struct.pack_into("<I", lie, len(lie) - 22 + 16, 999999)      # the directory is not where it says
     out = {}
-    for tag, blob in (("a", a), ("b", b), ("nx", nx), ("fix", fx), ("lie", bytes(lie))):
+    for tag, blob in (("a", a), ("b", b), ("nx", nx), ("fix", fx), ("lie", bytes(lie)),
+                      ("edroot", edroot), ("edman", edman)):
         p = os.path.join(tmp, "region-%s.bin" % tag)
         with open(p, "wb") as f:
             f.write(blob)
@@ -3106,14 +3189,28 @@ PMUT = [
      '        if (orb_page_has(u.slug) < -1)\n'
      '            return page_send(req, "404 Not Found", S_NOPAGE, NULL);', "page"),
     ("T-card-503: a card that is not READY still has no page, and says so forever",
-     '    if (orb_page_os_card() != ORB_PAGE_CARD_READY) return -1;',
-     '    if (orb_page_os_card() != ORB_PAGE_CARD_READY) return 0;', "page"),
-    ("T-card-503: a cached no is a fact worth keeping",
-     '    if (r == ORB_PZ_NOT_FOUND) { *cacheable = true; return 0; }',
-     '    if (r == ORB_PZ_NOT_FOUND) { *cacheable = true; return 1; }', "page"),
+     '    if (orb_page_os_card() != ORB_PAGE_CARD_READY) { *busy = true; return PRES_CANT; }',
+     '    if (orb_page_os_card() != ORB_PAGE_CARD_READY) { *busy = false; return PRES_CANT; }',
+     "page"),
+    ("T-card-503: a not-found is a fact, not a shrug",
+     '    if (r == ORB_PZ_NOT_FOUND) { return PRES_NO;  }',
+     '    if (r == ORB_PZ_NOT_FOUND) { return PRES_YES; }', "page"),
     ("T-not-installed: the cache does not care which build it answered for",
      '        if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0 && s_has[i].crc == crc)',
      '        if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0 && crc != (crc ^ 1u))', "page"),
+    ("T-has: the rule that page/index.html is a page and not an editor",
+     '    return pz_member(buf, k, "index.html");',
+     '    if (pz_member(buf, k, "page/index.html") == PRES_YES) return PRES_YES;\n'
+     '    return pz_member(buf, k, "index.html");', "page"),
+    ("T-has: the page word is not a passenger on the editor's read",
+     '        if (*page != PRES_CANT) got |= PRES_PAGE;',
+     '        if (*page != PRES_CANT && 0) got |= PRES_PAGE;', "page"),
+    ("W-editor-key: the installed row stops answering the editor question",
+     r'\"editor\":%s,\"version\"',
+     r'\"version\"', "lint-net"),
+    ("W-editor-key: a silent card takes the pane away anyway",
+     r'(ed_has < 0 && a->editor_crc != 0)',
+     r'(ed_has < 0)', "lint-net"),
     ("T-csp-everywhere: out of memory is an empty 200",
      '    if (js == NULL) return page_send(req, "503 Service Unavailable", S_NOMEM, S_RETRY5);',
      '    if (js == NULL) return ESP_ERR_NO_MEM;', "page"),
@@ -3337,8 +3434,8 @@ PMUT = [
      'httpd_register_uri_handler(s_server, &u)',
      'httpd_register_uri_handler(s_server, &uris[i])', "lint-net"),
     ("W-init-seal: the page tables never boot",
-     '    orb_page_init();\n    for (size_t i = 0;',
-     '    for (size_t i = 0;', "lint-net"),
+     '    orb_page_init();\n',
+     '', "lint-net"),
     ("W-init-seal: the registry stays open after the server is up",
      '    orb_page_seal();',
      '    (void)0;                   /* mutant: no seal: routes could appear at runtime */',
@@ -3449,7 +3546,7 @@ def lint_header_text(text):
 # =======================================================================================
 
 W_IDS = ("W-matcher", "W-last-four", "W-gate-all", "W-init-seal", "W-ceiling",
-         "W-no-cors-in-net", "W-page-key", "W-open-button")
+         "W-no-cors-in-net", "W-page-key", "W-editor-key", "W-open-button")
 W_BLURBS = {
     "W-matcher": "httpd matches by wildcard, and only the four page templates carry one",
     "W-last-four": "the table's last four entries are the page routes, in order",
@@ -3458,6 +3555,7 @@ W_BLURBS = {
     "W-ceiling": "max_uri_handlers is 84 and the textual count fits under it",
     "W-no-cors-in-net": "orb_net.c never names a CORS header: main/page/ owns CORS alone",
     "W-page-key": "h_app_settings asks orb_page_has and answers the page key after the title",
+    "W-editor-key": "the card row says editor after editor_crc, and a silent card keeps the old word",
     "W-open-button": "the Open row exists only under d.page and opens noopener",
 }
 
@@ -3557,7 +3655,29 @@ def lint_net_wiring(text):
           "W-page-key: the opening object carries the page key with the /apps/ path")
     check('"title\\":\\"%s\\"%s' in (fn or ""),
           "W-page-key: the key slots in right after the title, before dist")
-    return [n1 - n0, n2 - n1, n3 - n2, n4 - n3, n5 - n4, n6 - n5, checks - n6]
+    n7 = checks
+    # ---- W-editor-key: gal46. The card tier's row says what its region holds, not merely
+    # that it holds something, and the answer comes from the same cache the Open button
+    # reads. A compiled row was never a container, so it says nothing: the first of the
+    # function's two format strings must stay as it is.
+    fn = _fn_body(text, "static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)")
+    check(fn is not None, "W-editor-key: apps_send_installed is where the lint looks")
+    body = fn or ""
+    pieces = body.split("const int w = snprintf(row, rowsz,")
+    check(len(pieces) == 3,
+          "W-editor-key: the installed tier still formats two rows — the built-in's and the card's (%d)"
+          % (len(pieces) - 1))
+    check(len(pieces) == 3 and '\\"editor\\":' not in pieces[1],
+          "W-editor-key: the compiled row carries no editor word: a built-in was never a region")
+    card = pieces[2] if len(pieces) == 3 else ""
+    check('\\"editor_crc\\":%" PRIu32 ",\\"editor\\":%s,\\"version\\"' in card,
+          "W-editor-key: the card row answers editor where editor_crc stops and version starts")
+    check("orb_page_editor_has(a->slug)" in body,
+          "W-editor-key: the word comes from the dial's own editor answer, not from a table")
+    check(re.search(r"ed_has\s*==\s*1\s*\|\|\s*\(ed_has\s*<\s*0\s*&&\s*a->editor_crc\s*!=\s*0\)",
+                    body) is not None,
+          "W-editor-key: a card that cannot say now keeps the old answer (true iff editor_crc != 0)")
+    return [n1 - n0, n2 - n1, n3 - n2, n4 - n3, n5 - n4, n6 - n5, n7 - n6, checks - n7]
 
 
 def lint_html_wiring(text):

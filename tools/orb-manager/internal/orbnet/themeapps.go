@@ -158,9 +158,11 @@ func (c *Client) ThemeAppsFrom(ip string, apps *AppList, appErr error, list *The
 	if apps != nil {
 		for _, a := range apps.Installed {
 			// Theme-aware: the app declares `themes`, or the device reports a verified
-			// editor region for it, or the card already holds themes filed under it. The
+			// editor for it, or the card already holds themes filed under it. The
 			// wasm clock (§43) declares only `sound` -- the OS picks its themes now -- and
 			// keyed on the cap alone the hub lost its pane and its Compose button.
+			// Since gal46 the middle test is the device's EDITOR answer and not its region
+			// answer: an app that ships a page in that region is not theme-aware for it.
 			if ed, answered := editorFromRow(a); !a.HasCap("themes") && !(answered && ed) && groups[a.Slug] == nil {
 				continue
 			}
@@ -186,7 +188,9 @@ func (c *Client) ThemeAppsFrom(ip string, apps *AppList, appErr error, list *The
 			// carries a dial whose firmware predates the identity fields — its row cannot
 			// answer, and the hub still knows the one editor that predates the whole
 			// system. A board at the tuple firmware with a genuinely regionless container
-			// answers zero, and editorFromRow's `answered` split keeps that case honest.
+			// answers zero, and editorFromRow's `answered` split keeps that case honest —
+			// and since gal46 it answers zero for a container whose region is a page, which
+			// is the same nothing to draw a pane with.
 			if ed, answered := editorFromRow(a); answered && ed {
 				ta.HasEditor, ta.EditorURL = true, "/editor/"+ip+"/"+a.Slug+"/"
 			}
@@ -220,9 +224,24 @@ func (c *Client) ThemeAppsFrom(ip string, apps *AppList, appErr error, list *The
 // is a device saying "this app ships an authoring payload". A row with no tuple (a compiled
 // app, or a dial predating the fields) answers neither way, and the caller must not read its
 // zero as "no editor".
+//
+// Since gal46 the tuple carries a second, sharper word beside the checksum: `editor`, the
+// dial's answer to "is what that region holds an editor?". The two are not the same question.
+// G5 put an app's web page in the container's editor region, so a shipped app can report a
+// verified nonzero region and still have nothing to author: Gallery's 14,711 B are page
+// members, and the hub's own rule for opening an editor — a root editor.json, or a root
+// index.html with no manifest — says that region holds no editor. Reading the checksum alone
+// would give that app a Themes pane, a Compose button and an Edit link that opens nothing,
+// which is the same dead-button lie D37's inversion exists to stop. So a present key is the
+// device settling the matter and the checksum alone is only ever "there is something there".
+// An absent key is older firmware, which could not tell the two apart and whose honest
+// reading remains the checksum.
 func editorFromRow(a AppInstalledRow) (has bool, answered bool) {
 	if !a.CarriesIdentity() {
 		return false, false
+	}
+	if a.Editor != nil {
+		return a.EditorCRC != 0 && *a.Editor, true
 	}
 	return a.EditorCRC != 0, true
 }

@@ -610,3 +610,82 @@ func TestAppVersionCompareRefusesSilenceBeforeItOrders(t *testing.T) {
 		}
 	}
 }
+
+// gal46: a region's bytes answer the editor question, not its byte count. G5 put an app's
+// web page into the same region D37 priced for an editor, so "there are 14,711 B there" and
+// "an Edit link opens something" came apart. RegionHasEditor is the hub's one rule — the
+// entry serveEditor resolves — and these are its shapes, including the one that shipped.
+func regionBytes(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, n := range names {
+		w, err := zw.Create(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestRegionHasEditorReadsTheEntryNotTheSize(t *testing.T) {
+	for _, tc := range []struct {
+		what string
+		want bool
+		zone []byte
+	}{
+		{"a manifest and its modules", true,
+			regionBytes(t, "editor.json", "clock-editor.js", "orb-app.js")},
+		{"no manifest, a root index.html", true,
+			regionBytes(t, "index.html", "ui.js")},
+		{"a page and nothing else", false,
+			regionBytes(t, "page/index.html", "page/app.js")},
+		{"an editor that also ships a page", true,
+			regionBytes(t, "editor.json", "page/index.html", "page/gallery.js", "orb-app.js")},
+		{"no members at all", false, regionBytes(t)},
+		{"no region at all", false, nil},
+		{"bytes that are not a zip", false, []byte("a page, in somebody's own words")},
+		{"a name that only ends in the entry", false,
+			regionBytes(t, "editor.json.bak", "sub/index.html", "page/editor.json")},
+	} {
+		if got := RegionHasEditor(tc.zone); got != tc.want {
+			t.Errorf("%s: RegionHasEditor = %v, want %v", tc.what, got, tc.want)
+		}
+	}
+}
+
+// The shipped shelf, not a fixture this file wrote: the app that caused the rule and the app
+// the rule must keep working for. Gallery's caps do not name `themes` either, so the whole
+// Themes face — pane, Compose button, Edit link — hinges on these two answers.
+func TestShippedAppsSeparateAPageFromAnEditor(t *testing.T) {
+	for _, tc := range []struct {
+		slug   string
+		region bool
+		themes bool
+	}{
+		{"gallery", false, false}, // a 14 KB page, and no themes cap to lean on
+		{"clock", true, true},     // an editor region, and the app the card themes
+	} {
+		body, err := os.ReadFile(filepath.Join("..", "..", "apps", tc.slug+".orbapp"))
+		if err != nil {
+			t.Fatalf("read the shelf's %s.orbapp: %v", tc.slug, err)
+		}
+		c, err := ParseApp(body)
+		if err != nil {
+			t.Fatalf("the shelf's %s.orbapp does not parse: %v", tc.slug, err)
+		}
+		if c.HasEditor() != tc.region {
+			t.Errorf("%s: HasEditor = %v, want %v (the region is %d B, which is not the question)",
+				tc.slug, c.HasEditor(), tc.region, c.EditorSize)
+		}
+		if c.HasThemes() != tc.themes {
+			t.Errorf("%s: HasThemes = %v, want %v", tc.slug, c.HasThemes(), tc.themes)
+		}
+	}
+}

@@ -165,14 +165,32 @@ static const char *tok_need(const char *slug)
 
 /* ------------------------------------------------------------ presence cache --- */
 
-/* §3.7's answer, cached by slug + editor_crc so the settings list pays one card probe per
- * install, not one per row refresh. Only 1 and 0 are ever cached: a no that came from
- * damage, an unreadable card or an OOM is the orb's bad day, not the app's fact, and the
- * next question must look again. */
+/* §3.7's answer and gal46's, cached by slug + editor_crc so the settings list and the
+ * installed-app row each pay one card probe per install, not one per row refresh.
+ *
+ * Two questions, one row, because they are asked of one region and answering either alone
+ * means reading the card twice: does this app have a PAGE (the Open button), and does the
+ * same region carry an EDITOR (the hub's Themes pane)? G5 put the page in D37's region, so
+ * the two came apart — gallery answers yes and no — and the hub cannot tell from a region's
+ * checksum which way a card's bytes fall. Only answers the region itself gave are ever
+ * cached: a no that came from damage, an unreadable card or an OOM is the orb's bad day, not
+ * the app's fact, and the next question must look again. */
+#define PRES_PAGE   1u
+#define PRES_EDIT   2u
+
+/* One question's answer. PRES_CANT means the region was never read, so nothing was said:
+ * orb_page_has reads it as the 404 a page that cannot be read already is, and
+ * orb_page_editor_has passes it on as the -1 that keeps an installed row's old answer. */
+#define PRES_YES    1
+#define PRES_NO     0
+#define PRES_CANT   (-1)
+
 typedef struct {
     char     slug[ORB_PAGE_SLUG_MAX];           /* "" = a free slot */
-    uint32_t crc;                               /* the editor_crc this answer is about */
-    int8_t   has;                               /* 0 or 1, valid only with a slug */
+    uint32_t crc;                               /* the editor_crc these answers are about */
+    int8_t   has;                               /* the page answer, 0 or 1 */
+    int8_t   ed;                                /* the editor answer, 0 or 1 */
+    uint8_t  known;                             /* which of the two these bytes answered */
 } presslot_t;
 
 EXT_RAM_BSS_ATTR static presslot_t s_has[ORB_PAGE_APPS_MAX];
@@ -203,6 +221,105 @@ static int piece_read(void *vctx, uint32_t off, uint8_t *dst, uint32_t n)
     return 0;
 }
 
+/* Is `member` one of this region's records? The reader's own verdicts, in the three answers
+ * this table holds: a name it found, a name it looked for and did not find, and everything
+ * else — a zip that lies, a stored member, a card that refused mid-read — which is the card
+ * not having answered rather than the region having said no. */
+static int pz_member(uint8_t *buf, piecectx_t *k, const char *member)
+{
+    orb_pz_entry_t ent;
+    const orb_pz_res_t r = orb_pz_find(piece_read, k, k->size, buf, ORB_PAGE_PIECE, member,
+                                       &ent, NULL);
+    if (r == ORB_PZ_OK)        { return PRES_YES; }
+    if (r == ORB_PZ_NOT_FOUND) { return PRES_NO;  }
+    return PRES_CANT;
+}
+
+/* Does the region carry an editor? The family's one rule, the hub's own serveEditor rule and
+ * orbnet.RegionHasEditor spelled in C: the manifest when the region ships one, a root
+ * index.html when it ships no manifest at all, and NEVER page/index.html — that member is a
+ * page, which is the whole distinction gal46 draws. */
+static int pz_editor(uint8_t *buf, piecectx_t *k)
+{
+    const int manifest = pz_member(buf, k, "editor.json");
+    if (manifest != PRES_NO) return manifest;   /* yes, or a card that never answered */
+    return pz_member(buf, k, "index.html");
+}
+
+/* One card session, both answers. Each comes back PRES_YES, PRES_NO or PRES_CANT, and the
+ * return value names the ones the REGION gave — the only ones worth caching. Runs with the
+ * card known READY and the row known installed, and asks a region for up to three names: the
+ * page's, the manifest's, and a root index.html when the manifest is not there. */
+static unsigned pres_probe(const char *slug, uint32_t crc, int *page, int *edit)
+{
+    *page = *edit = PRES_CANT;
+    uint8_t *buf = (uint8_t *)orb_page_os_alloc(ORB_PAGE_PIECE);
+    if (buf == NULL) return 0;                  /* short of memory today: nothing was said */
+    piecectx_t k = { .slug = slug, .crc = crc, .size = 0, .err = ESP_OK };
+    const esp_err_t e = orb_page_os_pread(slug, crc, 0, NULL, 0, &k.size);
+    unsigned got = 0;
+    if (e == ESP_OK && k.size != 0) {
+        *page = pz_member(buf, &k, "page/index.html");
+        *edit = pz_editor(buf, &k);
+        if (*page != PRES_CANT) got |= PRES_PAGE;
+        if (*edit != PRES_CANT) got |= PRES_EDIT;
+    }
+    orb_page_os_free(buf);
+    return got;
+}
+
+/* The row this slug and build already answered, or NULL. Answers are held under the crc they
+ * were read out of because that is the build they describe: the card holding another build's
+ * bytes is a different region and every question about it is open again. */
+static const presslot_t *pres_peek(const char *slug, uint32_t crc)
+{
+    for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++)
+        if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0 && s_has[i].crc == crc)
+            return &s_has[i];
+    return NULL;
+}
+
+/* Puts the answers the region gave into the table: this slug's row first, then a free row,
+ * then the oldest (s_has_rr turns, so the eviction is fair rather than always slot 0). A row
+ * whose build or slug changed loses both answers before the new ones merge in, so a stale
+ * answer never rides under a fresh crc. */
+static void pres_cache(const char *slug, uint32_t crc, unsigned got, int page, int edit)
+{
+    if (got == 0u) return;
+    unsigned at = ORB_PAGE_APPS_MAX;
+    for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++)                     /* this slug's row */
+        if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0) { at = i; break; }
+    if (at == ORB_PAGE_APPS_MAX)
+        for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++)                 /* a free row */
+            if (!s_has[i].slug[0]) { at = i; break; }
+    if (at == ORB_PAGE_APPS_MAX) {                                       /* the oldest */
+        at = s_has_rr;
+        s_has_rr = (s_has_rr + 1u) % ORB_PAGE_APPS_MAX;
+    }
+    if (strcmp(s_has[at].slug, slug) != 0 || s_has[at].crc != crc) s_has[at].known = 0;
+    snprintf(s_has[at].slug, sizeof s_has[at].slug, "%s", slug);
+    s_has[at].crc = crc;
+    if (got & PRES_PAGE) { s_has[at].has = (int8_t)page; s_has[at].known |= PRES_PAGE; }
+    if (got & PRES_EDIT) { s_has[at].ed = (int8_t)edit;  s_has[at].known |= PRES_EDIT; }
+}
+
+/* One question about one build's region: from the table when the table holds the answer and
+ * from the card when it does not. *busy names the one PRES_CANT that is the CARD's silence —
+ * it is not READY, so nothing was read and nothing is claimed — which is the answer an
+ * installed row refuses to act on. A PRES_CANT that is not busy came from the region's own
+ * bytes being unreadable, and each caller reads that its own door's way. */
+static int pres_ask(const char *slug, uint32_t crc, unsigned want, bool *busy)
+{
+    *busy = false;
+    const presslot_t *row = pres_peek(slug, crc);
+    if (row != NULL && (row->known & want) != 0) return want == PRES_PAGE ? row->has : row->ed;
+    if (orb_page_os_card() != ORB_PAGE_CARD_READY) { *busy = true; return PRES_CANT; }
+    int page = PRES_CANT, edit = PRES_CANT;
+    const unsigned got = pres_probe(slug, crc, &page, &edit);
+    pres_cache(slug, crc, got, page, edit);
+    return want == PRES_PAGE ? page : edit;
+}
+
 /* §3.3 step 4: a card answer that arrives before any byte keeps its own status. */
 static esp_err_t pread_status(httpd_req_t *req, esp_err_t e)
 {
@@ -214,55 +331,39 @@ static esp_err_t pread_status(httpd_req_t *req, esp_err_t e)
     }
 }
 
-/* Does the slug's region hold page/index.html? Runs with the card known READY and the
- * row known installed; the caller of the answer caches what §3.3's rules say is cachable. */
-static int pres_probe(const char *slug, uint32_t crc, bool *cacheable)
-{
-    *cacheable = false;
-    uint8_t *buf = (uint8_t *)orb_page_os_alloc(ORB_PAGE_PIECE);
-    if (buf == NULL) return 0;                  /* short of memory today: no, and forget it */
-    piecectx_t k = { .slug = slug, .crc = crc, .size = 0, .err = ESP_OK };
-    const esp_err_t e = orb_page_os_pread(slug, crc, 0, NULL, 0, &k.size);
-    if (e != ESP_OK || k.size == 0) {
-        orb_page_os_free(buf);
-        return 0;
-    }
-    orb_pz_entry_t ent;
-    const orb_pz_res_t r = orb_pz_find(piece_read, &k, k.size, buf, ORB_PAGE_PIECE,
-                                       "page/index.html", &ent, NULL);
-    orb_page_os_free(buf);
-    if (r == ORB_PZ_OK)        { *cacheable = true; return 1; }
-    if (r == ORB_PZ_NOT_FOUND) { *cacheable = true; return 0; }
-    return 0;                                   /* damage, or a card that refused: uncached */
-}
-
+/* §3.7: does this slug have a page? 1 yes, 0 no, -1 the card cannot say now. A region that
+ * cannot be read at all reads as the 404 an unreadable page already is — the door's own
+ * answer and the §3.3 ladder's too — and the answer is not cached. */
 int orb_page_has(const char *slug)
 {
     if (slug == NULL || !orb_page_slug_ok(slug)) return 0;
     uint32_t crc = 0;
     if (!orb_page_os_app(slug, &crc)) return 0;   /* no row, or no region: no card read at all */
-    for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++)
-        if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0 && s_has[i].crc == crc)
-            return s_has[i].has;
-    if (orb_page_os_card() != ORB_PAGE_CARD_READY) return -1;
-    bool cacheable = false;
-    const int has = pres_probe(slug, crc, &cacheable);
-    if (cacheable) {
-        unsigned at = ORB_PAGE_APPS_MAX;
-        for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++)                    /* this slug's row */
-            if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0) { at = i; break; }
-        if (at == ORB_PAGE_APPS_MAX)
-            for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++)                /* a free row */
-                if (!s_has[i].slug[0]) { at = i; break; }
-        if (at == ORB_PAGE_APPS_MAX) {                                      /* the oldest */
-            at = s_has_rr;
-            s_has_rr = (s_has_rr + 1u) % ORB_PAGE_APPS_MAX;
-        }
-        snprintf(s_has[at].slug, sizeof s_has[at].slug, "%s", slug);
-        s_has[at].crc = crc;
-        s_has[at].has = (int8_t)has;
-    }
-    return has;
+    bool busy = false;
+    const int a = pres_ask(slug, crc, PRES_PAGE, &busy);
+    if (busy) return -1;                          /* the card cannot say now: §3.7's third answer */
+    return a == PRES_YES ? 1 : 0;                 /* unreadable bytes are the 404 they already are */
+}
+
+/* gal46: does the same region carry an EDITOR? 1 yes, 0 no, -1 the card cannot say now.
+ *
+ * The third answer is the whole difference from a hub reading the checksum, and it is there
+ * for one caller: the installed-app row that prints this next to editor_crc. Taking a Themes
+ * pane away from an app because its card happened to be busy is a worse answer than the
+ * coarser old one, so a card that cannot say leaves the row on `editor_crc != 0`, and a card
+ * that answered unreadable bytes says no the way orbnet.RegionHasEditor says no about them.
+ * Where the page answer asks a region for one name this asks for two — the manifest first,
+ * and a root index.html only when no manifest answers — which is why the row and the Open
+ * button share one cache and one probe rather than reading the same card twice. */
+int orb_page_editor_has(const char *slug)
+{
+    if (slug == NULL || !orb_page_slug_ok(slug)) return 0;
+    uint32_t crc = 0;
+    if (!orb_page_os_app(slug, &crc)) return 0;   /* no row, no region: no editor, and no read */
+    bool busy = false;
+    const int a = pres_ask(slug, crc, PRES_EDIT, &busy);
+    if (busy) return -1;             /* the card is the computer's disk, or absent, or busy */
+    return a == PRES_YES ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------ registry --- */

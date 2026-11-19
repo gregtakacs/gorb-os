@@ -51,6 +51,16 @@ void orb_page_seal(void);
  * slug and editor_crc in PSRAM. */
 int orb_page_has(const char *slug);
 
+/* Does this slug's region carry an EDITOR, as opposed to a page? 1 yes, 0 no, -1 unknown (the
+ * card cannot answer right now, nothing cached). gal46: the same two answers of the same
+ * region, because a region that holds only page/… members is a web page and not something to
+ * author, and the hub reads this answer off the installed-app row to decide whether to offer
+ * a Themes pane at all. The rule is the family's one rule — a root editor.json, or a root
+ * index.html with no manifest — and orbnet.RegionHasEditor is its spelling in Go. Cached in
+ * the same row as the page answer, so a board that asked one question about an app pays at
+ * most one card probe for the other. */
+int orb_page_editor_has(const char *slug);
+
 /* THE owner-auth seam (gal5-design §3.6). Owner, 2026-11-18: "don't worry about the auth
  * check for now. We'll have it designed." When that design lands it lands HERE: this is
  * called on every OS route (through orb_page_os_gate) and every app route (through

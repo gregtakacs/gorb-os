@@ -276,8 +276,17 @@ func extractOneApp(root *os.Root, file string, seen map[string]string) (extractR
 		return row, nil
 	}
 	seen[c.Slug] = base
+	// Two refusals that read the same and are not the same file: no region at all, and a
+	// region that holds a page. gal46: G5 put an app's web page in this region, so a shipped
+	// app can carry 14 KB of bytes the hub would never open an editor on, and the site's
+	// listing should say which of the two it passed over rather than filing a page as an
+	// archive it chose to skip.
 	if c.EditorSize == 0 {
 		row.Status, row.Reason = "no-editor", "this app ships no editor"
+		return row, nil
+	}
+	if !c.HasEditor() {
+		row.Status, row.Reason = "no-editor", "this app ships a page, not an editor"
 		return row, nil
 	}
 	region, err := orbnet.AppEditorRegion(body)

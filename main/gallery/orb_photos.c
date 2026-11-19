@@ -160,10 +160,14 @@ static void img_present(int slot, photos_slot_t *p) {
     lv_image_set_src(p->img, &p->dsc[p->front]);
     lv_obj_align(p->img, LV_ALIGN_CENTER, p->dx, p->dy);
 }
-// card gate (fixed call order: HIDDEN -> NOCARD -> RANGE -> NOROOM). The
-// card behind any slot is the one SD card: mounted, not handed to USB.
-static bool card_behind(void) {
-    return orb_sd_mounted() && !orb_sd_usb_owned();
+// card gate (fixed call order: HIDDEN -> USB -> NOCARD -> RANGE -> NOROOM). The
+// card behind any slot is the one SD card: mounted, not handed to USB. The USB case
+// answers first and on its own: the volume is unmounted while the computer holds it,
+// and "no card" would send the owner to the socket for a card that is there.
+static int32_t card_gate(void) {
+    if (orb_sd_usb_owned()) return ORB_PHOTOS_USB;
+    if (!orb_sd_mounted()) return ORB_PHOTOS_NOCARD;
+    return ORB_PHOTOS_OK;
 }
 
 // ---- commands -----------------------------------------------------------
@@ -174,7 +178,7 @@ int32_t orb_photos_show(int slot, int32_t i) {
     if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
     // the live glass seam comes first (design §13.1): off glass costs nothing
     if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }
-    if (!card_behind()) { r = ORB_PHOTOS_NOCARD; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     gal_row_t row;
     if (!orb_photo_ready_row(i, &row)) { r = ORB_PHOTOS_RANGE; goto out; }
     // an orphan still draining at the worker is not ours to write or show, and a
@@ -299,7 +303,7 @@ int32_t orb_photos_ready(int slot) {
     // fixed precedence (design §3 + amendment §13.1): HIDDEN, then NOCARD,
     // then the shown index / view states NOROOM / LOADING / NONE
     if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }
-    if (!card_behind()) { r = ORB_PHOTOS_NOCARD; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     if (p->shown_idx >= 0) { r = p->shown_idx; goto out; }
     if (p->refused) { r = ORB_PHOTOS_NOROOM; goto out; }
     if (p->pull_idx >= 0 && !p->orphan) { r = ORB_PHOTOS_LOADING; goto out; }
@@ -313,7 +317,7 @@ int32_t orb_photos_count(int slot) {
     lock();
     int32_t r;
     if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
-    if (!card_behind()) { r = ORB_PHOTOS_NOCARD; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     r = orb_photo_ready_count();    // snapshot only — never triggers a scan
 out:
     unlock();

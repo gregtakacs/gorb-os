@@ -14,6 +14,12 @@ gcc -Werror:
   any widget of the app's own (no key). The L4 table gets the same depth from
   depth_key, which is lifted with it.
 
+A third thing rides along, as the only host bench that reads main/app/orb_ui.c: the app
+font ladder (apps/sdk/orb.h, gal4-design §4.2). `font_of` is lifted verbatim too and
+compiled against stub faces, so every rung an app may name — and any rung this OS lacks —
+is checked against the table the device builds; and the SDK's enum is linted as text, so a
+rung cannot be renamed, reordered or renumbered without the bench saying so.
+
 Run:  python3 tools/host_live_test.py              (rc 0 = pass)
       python3 tools/host_live_test.py --mutations  (proves the checks bite)
 """
@@ -23,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 UI = os.path.join(ROOT, "main", "app", "orb_ui.c")
 UIH = os.path.join(ROOT, "main", "app", "orb_ui.h")
+SDKH = os.path.join(ROOT, "apps", "sdk", "orb.h")
 STAGE = os.path.join(ROOT, "main", "stage", "orb_stage.c")
 GFX = os.path.join(ROOT, "main", "gfx", "orb_gfx.c")
 GFXH = os.path.join(ROOT, "main", "gfx", "orb_gfx.h")
@@ -46,6 +53,8 @@ MUTATIONS = [
     (UI, "const int32_t c = p->sy * k2 - 2 * p->dy + 1 - p->k;", "const int32_t c = p->sy * k2 - 2 * p->dy;"),
     (UI, "if (x0 < 0 || x0 + 1 >= w) continue;", "if (x0 < 0 || x0 >= w) continue;"),
     (UI, "static int32_t floordiv(int32_t a, int32_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }", "static int32_t floordiv(int32_t a, int32_t b) { return a / b; }"),
+    (UI, "case 3:  return &lv_font_montserrat_28;", "case 3:  return &lv_font_montserrat_48;"),
+    (UI, "case 3:  return &lv_font_montserrat_28;", "case 3:"),
     (UI, "if (floordiv(y * k2 - c + 1, 2) >= p->h) return 1;", "if (0) return 1;"),
     (UI, "a + (uint32_t)da * (255u - a) / 255u", "a + (uint32_t)da * 255u / 255u"),
     (UI, "(uint8_t)(a * 255u / ao)", "a"),
@@ -95,6 +104,8 @@ def lifted(mutation=None):
         ui[ui.index("static int32_t floordiv("):ui.index("\n", ui.index("static int32_t floordiv(")) + 1],   # one line
         func(ui, "static void smooth_prep("),
         func(ui, "static int smooth_row("),
+        # the app font ladder: the table every ORB_P_FONT write and every orb_cv_text draw uses
+        func(ui, "static const lv_font_t *font_of("),
         func(stage, "static uint16_t depth_key("),
         func(stage, "static void live_restack(void)"),
         # the compositor's row painter (§6.19's solid row)
@@ -116,6 +127,9 @@ PRELUDE = r"""
 #include <string.h>
 /* the page, as the walk sees it: children in z order, each with its user data */
 typedef struct { void *user_data; int id; } lv_obj_t;
+/* the four faces the app ladder names (gal4-design §4.2): stubs, so the checks compare addresses */
+typedef struct { int id; } lv_font_t;
+lv_font_t lv_font_montserrat_14, lv_font_montserrat_18, lv_font_montserrat_28, lv_font_montserrat_48;
 static lv_obj_t *kids[16];
 static uint32_t nkids;
 static lv_obj_t *s_scr = (lv_obj_t *)1;
@@ -335,9 +349,39 @@ int main(void)
           if (memcmp(a, b, sizeof a)) same = 0;
       }
       CK(same, "a solid row copies exactly what blending its covering plane gave, in mirror order, inside its box alone"); }
+
+    /* ---- the app font ladder (apps/sdk/orb.h's ORB_FONT_*, gal4-design §4.2) ---- */
+    CK(font_of(0) == &lv_font_montserrat_14, "ORB_FONT_14 = 0: the small print");
+    CK(font_of(1) == &lv_font_montserrat_18, "ORB_FONT_18 = 1: an app's text");
+    CK(font_of(2) == &lv_font_montserrat_48, "ORB_FONT_48 = 2: the one big figure");
+    CK(font_of(3) == &lv_font_montserrat_28,
+       "ORB_FONT_28 = 3: a headline, the rung the gallery's first glass word draws at (OS v1.9.0)");
+    CK(font_of(4) == &lv_font_montserrat_14 && font_of(-1) == &lv_font_montserrat_14,
+       "a rung this OS does not carry draws at 14: an app built for 28 on an older OS is legible, not garbage");
+    CK(font_of((3 | 0x100) & 0xFF) == &lv_font_montserrat_28 && font_of((1 | 0x200) & 0xFF) == &lv_font_montserrat_18,
+       "orb_cv_text's placement bits ride above the rung: masked as that call masks them, the font still resolves");
     return fails ? 1 : 0;
 }
 """
+
+
+def sdk_font_lint():
+    """The SDK half of the ladder: apps/sdk/orb.h's enum, and what its comment promises.
+
+    The rungs are append-only (gal4-design §4.2): an app built for one keeps its number, so a
+    rename, a reorder or a renumber here changes what every shipped app draws."""
+    src = open(SDKH).read()
+    i = src.index("enum { ORB_FONT_")
+    line = src[i:src.index("\n", i)]
+    cm = src[src.rindex("/*", 0, i):i]
+    bad = []
+    want = "enum { ORB_FONT_14 = 0, ORB_FONT_18 = 1, ORB_FONT_48 = 2, ORB_FONT_28 = 3 };"
+    if want not in line:
+        bad.append("the font enum is %r, not %r" % (line, want))
+    for s in ("28 a headline (OS v1.9.0)", "draws at 14"):
+        if s not in cm:
+            bad.append("its comment does not say %r" % s)
+    return bad
 
 
 def run(src, quiet=False):
@@ -358,6 +402,12 @@ def run(src, quiet=False):
 
 
 def main():
+    bad = sdk_font_lint()
+    for b in bad:
+        print("FAIL  apps/sdk/orb.h: %s" % b)
+    if bad:
+        return 1
+    print("ok    apps/sdk/orb.h's font enum and the comment above it")
     if "--mutations" in sys.argv:
         caught = 0
         for m in MUTATIONS:

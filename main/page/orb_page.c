@@ -225,12 +225,16 @@ static int piece_read(void *vctx, uint32_t off, uint8_t *dst, uint32_t n)
  * this table holds: a name it found, a name it looked for and did not find, and everything
  * else — a zip that lies, a stored member, a card that refused mid-read — which is the card
  * not having answered rather than the region having said no. */
-static int pz_member(uint8_t *buf, piecectx_t *k, const char *member)
+static int pz_member(uint8_t *buf, piecectx_t *k, const char *member, bool any_method)
 {
     orb_pz_entry_t ent;
     const orb_pz_res_t r = orb_pz_find(piece_read, k, k->size, buf, ORB_PAGE_PIECE, member,
                                        &ent, NULL);
     if (r == ORB_PZ_OK)        { return PRES_YES; }
+    /* The page server can only send a deflated member, so for the page a stored one is no
+     * answer. The editor question is only "is it there": the shipped editors pack every member
+     * stored (method 0), and the hub opens them, so a stored record is a yes. */
+    if (r == ORB_PZ_STORED && any_method) { return PRES_YES; }
     if (r == ORB_PZ_NOT_FOUND) { return PRES_NO;  }
     return PRES_CANT;
 }
@@ -241,9 +245,9 @@ static int pz_member(uint8_t *buf, piecectx_t *k, const char *member)
  * page, which is the whole distinction gal46 draws. */
 static int pz_editor(uint8_t *buf, piecectx_t *k)
 {
-    const int manifest = pz_member(buf, k, "editor.json");
+    const int manifest = pz_member(buf, k, "editor.json", true);
     if (manifest != PRES_NO) return manifest;   /* yes, or a card that never answered */
-    return pz_member(buf, k, "index.html");
+    return pz_member(buf, k, "index.html", true);
 }
 
 /* One card session, both answers. Each comes back PRES_YES, PRES_NO or PRES_CANT, and the
@@ -259,7 +263,7 @@ static unsigned pres_probe(const char *slug, uint32_t crc, int *page, int *edit)
     const esp_err_t e = orb_page_os_pread(slug, crc, 0, NULL, 0, &k.size);
     unsigned got = 0;
     if (e == ESP_OK && k.size != 0) {
-        *page = pz_member(buf, &k, "page/index.html");
+        *page = pz_member(buf, &k, "page/index.html", false);
         *edit = pz_editor(buf, &k);
         if (*page != PRES_CANT) got |= PRES_PAGE;
         if (*edit != PRES_CANT) got |= PRES_EDIT;

@@ -2753,7 +2753,9 @@ def http_checks(h, reg):
             ("edroot", 70000, "pageed", 1, 0, "a region whose root index.html has no manifest"),
             ("b", 48129, "pageb", 0, 1, "a region that ships only page/… members"),
             ("nx", 52225, "pagec", 0, 0, "a region with no index at all"),
-            ("edman", 70001, "pageboth", 1, 1, "an app that ships an editor and a page together")):
+            ("edman", 70001, "pageboth", 1, 1, "an app that ships an editor and a page together"),
+            ("edclock", 70010, "pageclk", 1, 0, "the shipped clock's region, every member stored"),
+            ("edstored", 70020, "pagestr", 1, 0, "a stored root index.html with no manifest")):
         h.ask("app %s %d" % (slug, base + 1))
         region(slug, tag, base + 1)
         v, pn = ed(slug)
@@ -2771,6 +2773,15 @@ def http_checks(h, reg):
         check(vh == wp,
               "T-has: %s's page answer, filled by the same read, is %d and not %d — the two "
               "questions are about one region and not one another" % (slug, vh, wp))
+    # A stored page/index.html is there, but the page server sends only deflated members:
+    # it is no page (the editor question is the one that admits a stored record).
+    h.ask("app pagepst 70031")
+    region("pagepst", "pgstored", 70031)
+    vh, _ = parse_kv(h.ask("has pagepst"))
+    ve, _ = parse_kv(h.ask("edhas pagepst"))
+    check(vh != 1 and ve == 0,
+          "T-has: a stored page/index.html is no page the server can send, and no editor "
+          "(page=%d editor=%d)" % (vh, ve))
     h.ask("app pagea 43521"); region("pagea", "a", 43521)
     h.ask("app pageb 48129"); region("pageb", "b", 48129)
     h.ask("app pagec 52225"); region("pagec", "nx", 52225)
@@ -3008,11 +3019,23 @@ def http_fixtures(tmp):
     edman = mkzip([gz(b"editor.json", b'{"entry":"ed.html"}\n'),
                    gz(b"ed.html", b"<h1>the editor</h1>\n"),
                    gz(b"page/index.html", b"<h1>and a page too</h1>\n")])
+    # The shipped editors pack every member STORED (make_factory_apps' zip, method 0): the
+    # clock's real region, byte names and methods as shipped, and a stored root index.html.
+    # A probe that only admits deflated members answers no for every editor on the shelf.
+    seed = os.path.join(ROOT, "tools", "orb-manager", "apps", "clock.orbapp")
+    with open(seed, "rb") as f:
+        cb = f.read()
+    with zipfile.ZipFile(io.BytesIO(cb[cb.find(b"PK\x03\x04"):])) as zc:
+        edclock = mkzip([gz(i.filename.encode(), zc.read(i), i.compress_type)
+                         for i in zc.infolist()])
+    edstored = mkzip([gz(b"index.html", b"<h1>stored root editor</h1>\n", zipfile.ZIP_STORED)])
+    pgstored = mkzip([gz(b"page/index.html", b"<h1>stored page</h1>\n", zipfile.ZIP_STORED)])
     lie = bytearray(mkzip([gz(b"page/index.html", SRC_A)]))
     struct.pack_into("<I", lie, len(lie) - 22 + 16, 999999)      # the directory is not where it says
     out = {}
     for tag, blob in (("a", a), ("b", b), ("nx", nx), ("fix", fx), ("lie", bytes(lie)),
-                      ("edroot", edroot), ("edman", edman)):
+                      ("edroot", edroot), ("edman", edman), ("edclock", edclock),
+                      ("edstored", edstored), ("pgstored", pgstored)):
         p = os.path.join(tmp, "region-%s.bin" % tag)
         with open(p, "wb") as f:
             f.write(blob)
@@ -3199,9 +3222,15 @@ PMUT = [
      '        if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0 && s_has[i].crc == crc)',
      '        if (s_has[i].slug[0] && strcmp(s_has[i].slug, slug) == 0 && crc != (crc ^ 1u))', "page"),
     ("T-has: the rule that page/index.html is a page and not an editor",
-     '    return pz_member(buf, k, "index.html");',
-     '    if (pz_member(buf, k, "page/index.html") == PRES_YES) return PRES_YES;\n'
-     '    return pz_member(buf, k, "index.html");', "page"),
+     '    return pz_member(buf, k, "index.html", true);',
+     '    if (pz_member(buf, k, "page/index.html", true) == PRES_YES) return PRES_YES;\n'
+     '    return pz_member(buf, k, "index.html", true);', "page"),
+    ("T-has: the editor probe admits only deflated members (every shipped editor is stored)",
+     '    if (r == ORB_PZ_STORED && any_method) { return PRES_YES; }',
+     '    if (r == ORB_PZ_STORED && any_method && 0) { return PRES_YES; }', "page"),
+    ("T-has: a stored page/index.html counts as a page the server cannot send",
+     'pz_member(buf, &k, "page/index.html", false)',
+     'pz_member(buf, &k, "page/index.html", true)', "page"),
     ("T-has: the page word is not a passenger on the editor's read",
      '        if (*page != PRES_CANT) got |= PRES_PAGE;',
      '        if (*page != PRES_CANT && 0) got |= PRES_PAGE;', "page"),
@@ -3493,7 +3522,10 @@ def run_http_section(tmp, exe, lints=True):
 def run_page_mutant(tmp, src):
     """A mutated orb_page.c: the lints judge its text, the scripted run its behaviour."""
     http_lints(page=src)
-    err = build_http(tmp, src)
+    mut = os.path.join(tmp, "orb_page_mutant.c")      # build_http takes a PATH: handing it the
+    with open(mut, "w") as f:                         # text made gcc fail on every mutant, and a
+        f.write(src)                                  # build failure counts as caught
+    err = build_http(tmp, mut)
     if err:
         raise RuntimeError(err)
     run_http_section(tmp, os.path.join(tmp, "httpdrv"), lints=False)

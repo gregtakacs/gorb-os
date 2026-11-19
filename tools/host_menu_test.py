@@ -156,12 +156,21 @@ def lifts(src):
                   r"static const char \*hint_pair\(void\)[^\n]*\n", MENU_C),
         lift(src, r"static void pair_code\(char \*out, size_t outsz, const char code\[7\]\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"static void pair_copy_build\(void\)\n\{[\s\S]*?\n\}", MENU_C),
+        # k2b-3: the reset card's block, its body and its gate, in shipped order for
+        # the pairing card's reason: the gate calls the builder, the builder writes
+        # the record the four lifted answers read, and C reads top to bottom. The
+        # card's whole claim is that a physical press is the only thing that can
+        # move it, and that is what the checks below drive it with.
+        lift(src, r"static int  s_reset_up;[\s\S]*?static char s_reset_copy\[208\];[^\n]*\n[\s\S]*?"
+                  r"static const char \*hint_reset\(void\)[^\n]*\n", MENU_C),
+        lift(src, r"static void reset_copy_build\(void\)\n\{[\s\S]*?\n\}", MENU_C),
         # The QR's address, lifted for the same reason the card's copy is: which
         # of the two answers the URL line prefers is the whole feature, and a
         # text check alone would let a build that reaches for the lease first pass
         # while pointing the phone at an address that expires.
         lift(src, r"static void qr_url\(char \*out, size_t outsz\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"bool menu_view_pair_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
+        lift(src, r"bool menu_view_reset_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"void menu_view_apply_input\(int32_t delta, bool pressed\)\n\{[\s\S]*?\n\}", MENU_C),
         # Step 4: the plane answer for the row under the cursor, lifted so the
         # service() re-check compiles against the shipped translation and not a
@@ -255,7 +264,9 @@ def lifts(src):
         ' uint32_t *last_use);',
         'bool orb_net_paired_remove_row(int i);',
         'bool orb_net_time_synced(void);',
-        'const char *orb_net_local_url(void);',
+        'const char *orb_net_page_url(void);',
+        'bool orb_net_reset_on_glass(char name[33], const char **kind);',
+        'bool orb_net_reset_answer(bool yes);',
         'const orb_app_t *input_router_current(void);',
         'const orb_app_t *orb_app_home(void);',
         # k2-4: the share window's veto over the pairing card, compiled because
@@ -810,7 +821,50 @@ static int  g_paired_n = 0;              /* paired rows, in list order */
 static int  g_removed = -1;              /* the row the last removal took */
 static int  g_removes = 0;
 static bool g_time_synced = true;
-static char g_local_url[64] = "";
+
+/* k2b-3: the reset card's face, faked the way the pairing card's is above. The
+ * ask lives in these few lines, and the answers end it the way the core's do: a
+ * no is gone at once, a yes lands only once and leaves the card UP — because the
+ * glass has to keep saying what it promised until the restart takes the orb
+ * down, and a fake that dropped the card on the yes would test a state the
+ * shipped accessor never reports. g_reset_confirm is the core's own arm delay:
+ * while it says false, a press is neither a yes nor a no (§3.2). */
+static bool g_reset_on = false;
+static char g_reset_name[33] = "Orb Manager";
+static char g_reset_kind[16] = "manager";
+static int  g_reset_answers = 0;           /* how many answers the card handed the gate */
+static bool g_reset_yes = false;           /* the last one's verdict */
+static int  g_reset_reads = 0;             /* the poll's cheap question, counted */
+static bool g_reset_confirm = true;        /* false: the arm delay swallows the press */
+static bool g_reset_confirmed = false;     /* the core's state, once the yes landed */
+
+bool orb_net_reset_on_glass(char name[33], const char **kind)
+{
+    g_reset_reads++;
+    if (!g_reset_on) return false;
+    snprintf(name, 33, "%s", g_reset_name);
+    *kind = g_reset_kind;
+    return true;
+}
+bool orb_net_reset_answer(bool yes)
+{
+    g_reset_answers++;
+    g_reset_yes = yes;
+    if (!yes) { g_reset_on = false; return false; }              /* the no ends the ask */
+    if (!g_reset_confirm || g_reset_confirmed) return false;     /* not the press that counts */
+    g_reset_confirmed = true;
+    return true;
+}
+/* Every ask starts where the last one ended, and a test that forgets to say so
+ * would inherit the previous card's state through the gate's own record. */
+static void reset_clear(void)
+{
+    g_reset_on = false; g_reset_answers = 0; g_reset_yes = false; g_reset_reads = 0;
+    g_reset_confirm = true; g_reset_confirmed = false;
+    s_reset_up = 0; s_reset_painted = -1; s_reset_yes = false; s_reset_copy[0] = '\0';
+    g_reset_name[0] = '\0'; snprintf(g_reset_name, sizeof g_reset_name, "%s", "Orb Manager");
+    g_reset_kind[0] = '\0'; snprintf(g_reset_kind, sizeof g_reset_kind, "%s", "manager");
+}
 
 struct fake_row { char name[33]; const char *kind; uint32_t last; };
 static struct fake_row rows[4];
@@ -843,7 +897,17 @@ bool orb_net_paired_remove_row(int i)
     return true;
 }
 bool orb_net_time_synced(void) { return g_time_synced; }
-const char *orb_net_local_url(void) { return g_local_url; }
+/* k2b-3: the settings page's address, faked from the same g_ip the ABOUT rows
+ * read, so the code's URL and the address a check steers cannot disagree about.
+ * The shipped answer is "" with no address, and the fake says the same: an empty
+ * g_ip is exactly the window the shipped accessor answers empty. */
+const char *orb_net_page_url(void)
+{
+    static char url[48];
+    if (!g_ip || !g_ip[0]) return "";
+    snprintf(url, sizeof url, "http://%s/", g_ip);
+    return url;
+}
 static bool orb_sd_mounted(void) { return g_sd_mounted != 0; }
 static const char *orb_sd_card_id(void) { return g_sd_id; }
 
@@ -1946,22 +2010,37 @@ int main(void)
        !about_qr_on() && !strcmp(rowline(0), "address  none (not on Wi-Fi)")
        && strstr(page_hint(), "nothing here") != NULL);
     g_ip = "192.168.2.32";
-    /* k2-4: what the code points at. The address is the row's fact and the
-     * lease's answer; the URL is where a scan lands, and the name is the half
-     * of it that still works next month. Both forms are the shipped qr_url's,
-     * called here the way the painter calls it. */
+    /* k2b-3: what the code points at. It is the orb's IP now, not its mDNS name:
+     * the pairing a scan starts belongs to the address the phone opened, and a
+     * name a good share of Androids cannot resolve is not an address an owner can
+     * use. The shipped accessor's longest real answer is 23 bytes, and the shipped
+     * buffer's size is part of the contract, so the widest address is what gets
+     * measured here. All of it is the shipped qr_url, called as the painter calls
+     * it. */
     {
         char qurl[32];
         qr_url(qurl, sizeof qurl);
-        ck("with no name to answer yet the code points at the address it has",
+        ck("the code points at the address the phone can open",
            !strcmp(qurl, "http://192.168.2.32/"));
-        snprintf(g_local_url, sizeof g_local_url, "%s", "http://orb-abc123.local/");
-        qr_url(qurl, sizeof qurl);
-        ck("once the responder answers, the code points at the name, not the lease",
-           !strcmp(qurl, "http://orb-abc123.local/"));
         ck("and that address is the whole line the painter prints under the code",
-           strlen(qurl) == 24);
-        g_local_url[0] = '\0';
+           strlen(qurl) == strlen("http://192.168.2.32/"));
+        const char *save = g_ip;
+        g_ip = "255.255.255.255";
+        qr_url(qurl, sizeof qurl);
+        ck("the widest address there is still fits the code's buffer whole, with its NUL",
+           !strcmp(qurl, "http://255.255.255.255/") && strlen(qurl) == 23
+           && strlen(qurl) < sizeof qurl);
+        g_ip = save;
+        /* No lease, no address, nothing to point at: the honest answer is the empty
+         * one, and the encode is refused rather than a blank square printed. */
+        save = g_ip; g_ip = "";
+        qr_url(qurl, sizeof qurl);
+        ck("with no address the code's URL is empty, and it is not a half-built one",
+           qurl[0] == '\0');
+        g_ip = save;
+        qr_url(qurl, sizeof qurl);
+        ck("the code's line never carries the .local form the phone may not resolve",
+           strstr(qurl, ".local") == NULL);
     }
     s_armed = false;
     ck("unarmed, no QR whatever the page was", !about_qr_on());
@@ -2103,6 +2182,145 @@ int main(void)
     g_pair_on = false;
     menu_view_pair_gate(0, false, false);           /* the exit the next poll owes */
     s_paired_arm = -1; s_paired_arm_name[0] = '\0';
+    s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
+
+    /* ---- k2b-3: the factory-reset card. Somebody already paired asked the orb to
+     * erase itself, and the answer belongs to the only hand the network cannot
+     * forge: the encoder. The gate is what the router's poll asks, so it is tested
+     * as the poll asks it. */
+    reset_clear();
+    g_menu_exits = 0; g_homes = 0;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
+    g_current = NULL; g_home_of = FAKE_SERVICE;
+    ck("a poll with no reset ask is the ordinary poll",
+       !menu_view_reset_gate(0, false, false) && g_reset_reads == 1
+       && s_pg == &s_pages[PG_TOP] && g_menu_exits == 0);
+    g_reset_on = true;
+    ck("an ask on the glass spends the poll, even one with no gesture",
+       (g_reset_reads = 0, menu_view_reset_gate(0, false, false) && g_reset_reads == 1));
+    ck("the card is the glass, whatever page it covers",
+       s_pg == &s_pages[PG_RESET] && s_cur == 0 && page_rows() == 0);
+    ck("it parks the dial on home on the way", g_homes == 1);
+    ck("the title is the word the owner needs first", !strcmp(s_pages[PG_RESET].title(), "RESET"));
+    ck("the row is the door, in the five words a glance reads",
+       !strcmp(rowline(0), "press the knob to erase"));
+    ck("the body is the ask, the scope, and both doors, in that order",
+       !strcmp(s_reset_copy, "\"Orb Manager\" (manager) asks to erase this orb: "
+               "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+               "Turn it to cancel."));
+    ck("the scope is stated rather than asked about — what goes and what stays",
+       strstr(s_reset_copy, "Wi-Fi, settings and pairings") != NULL
+       && strstr(s_reset_copy, "Apps stay") != NULL);
+    ck("and the page's hint is that body, so no second wording exists to drift",
+       !strcmp(page_hint(), s_reset_copy));
+    ck("no number on this card: nothing the caller can show proves the owner meant it",
+       strstr(s_reset_copy, "491") == NULL && strstr(s_reset_copy, "number") == NULL);
+    ck("a turn answers no, once",
+       menu_view_reset_gate(g_delta_down, false, false) && g_reset_answers == 1 && !g_reset_yes);
+    g_reset_on = true;
+    ck("so does a hold",
+       menu_view_reset_gate(0, false, true) && g_reset_answers == 2 && !g_reset_yes);
+    g_reset_on = true;
+    ck("and a press-and-turn keeps its promise to the press",
+       menu_view_reset_gate(g_delta_down, true, false) &&
+       g_reset_answers == 3 && g_reset_yes);
+    g_reset_on = true;
+    ck("the dispatcher finds no rows and no press hook on the card",
+       (s_armed = true, s_pg = &s_pages[PG_RESET], s_cur = 0, menu_view_apply_input(0, true),
+        s_pg == &s_pages[PG_RESET] && s_cur == 0 && g_reset_answers == 3));
+    /* The press that counts: the core says so, the card changes its words, and the
+     * knob stops being anybody's answer. */
+    reset_clear();
+    g_reset_on = true;
+    ck("the press on the card is the yes, and the only answer it takes",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1 && g_reset_yes
+       && g_reset_confirmed);
+    ck("confirmed, the body is what is happening now, not an invitation",
+       !strcmp(s_reset_copy, "Erasing. The orb restarts as a new orb in a moment."));
+    ck("and the row says the same word the body ends on",
+       !strcmp(rowline(0), "erasing..."));
+    {
+        char fb[40];
+        dial_text(fb, sizeof fb, "erasing\xE2\x80\xA6");
+        ck("and the design's ellipsis would have folded to the very row that ships",
+           !strcmp(fb, "erasing..."));
+    }
+    ck("the card is still the glass, and the press is spent",
+       s_pg == &s_pages[PG_RESET] && page_rows() == 0);
+    ck("a second press answers nothing — no hand can unerase an orb",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1);
+    ck("nor does a turn, nor a hold, once the erase is on its way",
+       (menu_view_reset_gate(g_delta_down, false, false), menu_view_reset_gate(0, false, true),
+        g_reset_answers == 1));
+    /* The core's own arm delay: too soon is neither a yes nor a no, and the glass
+     * must not pretend a swallowed press was a refusal either. */
+    reset_clear();
+    g_reset_on = true; g_reset_confirm = false;
+    ck("a press inside the arm delay is spent on the card and changes nothing",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1
+       && !g_reset_confirmed && s_pg == &s_pages[PG_RESET]
+       && strstr(s_reset_copy, "asks to erase") != NULL);
+    g_reset_confirm = true;
+    ck("the same press once the arm is run out is the yes",
+       menu_view_reset_gate(0, true, false) && g_reset_yes && g_reset_confirmed);
+    /* The share card outranks the erase the same way it outranks the pairing —
+     * during a window no frame reaches the panel at all. This build leaves the
+     * window's own guard out of the compilation (CONFIG_ORB_USB_MSC=n), so the
+     * veto is pinned where it is written, below, exactly as the pairing card's is,
+     * and both cards have to carry it. */
+    /* And the way off: an ask that timed out, or was answered behind our back,
+     * takes the card with it — once, back where the owner was standing. */
+    reset_clear();
+    g_reset_on = true;
+    menu_view_reset_gate(0, false, false);
+    g_menu_exits = 0;
+    g_reset_on = false;
+    ck("when the ask is over the card comes off the glass, once",
+       !menu_view_reset_gate(0, false, false) && g_menu_exits == 1);
+    ck("and the next poll says nothing more about it",
+       !menu_view_reset_gate(0, false, false) && g_menu_exits == 1);
+    ck("and a gesture the moment after is the dial's again, never an answer",
+       !menu_view_reset_gate(0, true, true) && g_reset_answers == 0 && g_menu_exits == 1);
+    /* A repaint from the worker, or the home switch, can put a normal page back on
+     * a glass the card still owns; the next poll puts the card up again, in the
+     * words the state is in. */
+    reset_clear();
+    g_reset_on = true;
+    s_armed = true;
+    menu_view_reset_gate(0, false, false);
+    g_repaints = 0; s_reset_painted = -1;
+    menu_view_reset_gate(0, false, false);
+    ck("a normal page painted over a live ask puts the card back",
+       g_repaints == 1 && s_pg == &s_pages[PG_RESET]);
+    menu_view_reset_gate(0, false, false);
+    ck("and a poll that changed nothing does not repaint it again", g_repaints == 1);
+    /* A second requester, while the first card is still up, is a different card: the
+     * words change with it, or the owner is answering somebody else's ask. */
+    snprintf(g_reset_name, sizeof g_reset_name, "%s", "Pixel 9");
+    snprintf(g_reset_kind, sizeof g_reset_kind, "%s", "phone");
+    menu_view_reset_gate(0, false, false);
+    ck("a different requester takes the card's words with it — no stale ask to confirm",
+       strstr(s_reset_copy, "\"Pixel 9\" (phone)") != NULL
+       && strstr(s_reset_copy, "Orb Manager") == NULL);
+    /* A confirmed card the worker repainted over still says Erasing, not the promise
+     * that was already spent. */
+    g_reset_confirm = true;
+    menu_view_reset_gate(0, true, false);
+    s_reset_painted = -1;
+    menu_view_reset_gate(0, false, false);
+    ck("and a confirmed card repaints as a confirmed card",
+       s_reset_copy[0] == 'E' && !strcmp(rowline(0), "erasing..."));
+    g_reset_on = false;
+    menu_view_reset_gate(0, false, false);           /* the exit the next poll owes */
+    ck("a fresh ask is a fresh ask: the spent press does not carry over",
+       (g_reset_on = true, g_reset_answers = 0, g_reset_confirmed = false, s_reset_painted = -1,
+        menu_view_reset_gate(0, false, false), strstr(s_reset_copy, "asks to erase") != NULL));
+    reset_clear();
+    g_reset_on = true;
+    ck("the next ask can be confirmed, because the knob was never the thing that broke",
+       menu_view_reset_gate(0, true, false) && g_reset_answers == 1 && g_reset_confirmed);
+    g_reset_on = false;
+    menu_view_reset_gate(0, false, false);
     s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
 
     /* ---- P5.4: the position readout on a list that scrolls -----------------
@@ -3003,12 +3221,51 @@ MUTATIONS = [
     ("k2-4: an empty list is a blank page",
      "    return (n > 0 ? n : 1) + 1;",
      "    return n + 1;"),
-    ("k2-4: the QR points at the lease instead of the name",
-     "    const char *local = orb_net_local_url();",
-     "    static const char *const local = \"\";"),
     ("k2-4: the PAIRED row leaves the top of the menu",
      '    { "PAIRED",      PG_PAIRED,      NULL },\n',
      ''),
+    # k2b-3: the erase card. Every one of these is a way the card can stop being the
+    # door the spec made it: a poll it did not own, a promise that outlives the press
+    # that spent it, a body that drops the scope, a glyph the face cannot draw. The
+    # enum's order and the card's restorability are pinned by the text checks above
+    # instead, and cannot ride here: this battery judges the built harness and the
+    # lints, not the table's shape.
+    ("k2b-3: the QR keeps pointing at an address the orb no longer holds",
+     "    const char *page = orb_net_page_url();\n"
+     "    snprintf(out, outsz, \"%s\", (page && page[0]) ? page : \"\");",
+     "    const char *page = orb_net_page_url();\n"
+     "    static char held[48];\n"
+     "    if (page && page[0]) snprintf(held, sizeof held, \"%s\", page);\n"
+     "    snprintf(out, outsz, \"%s\", held);"),
+    ("k2b-3: the erase card answers a poll that asked nothing of it",
+     "    if (!orb_net_reset_on_glass(name, &kind)) {",
+     "    const bool g4sr = orb_net_reset_on_glass(name, &kind);\n"
+     "    if (!g4sr && !press && !lpress && !delta) {"),
+    ("k2b-3: the card stays on the glass after the ask is over",
+     "        ESP_LOGI(TAG, \"factory reset ask over \u2014 the card comes off the glass\");\n"
+     "        input_router_menu_exit();",
+     "        ESP_LOGI(TAG, \"factory reset ask over \u2014 the card stays put\");"),
+    ("k2b-3: a turn on the erase card is read as a yes",
+     "        } else if (delta != 0 || lpress) orb_net_reset_answer(false);",
+     "        } else if (delta != 0 || lpress) orb_net_reset_answer(true);"),
+    ("k2b-3: the knob keeps answering after the erase is committed",
+     "    if (!s_reset_yes) {",
+     "    if (1) {"),
+    ("k2b-3: the erase card repaints on every poll",
+     "    if (s_reset_painted != 0 || strcmp(name, s_reset_name)) {",
+     "    if (1) {"),
+    ("k2b-3: a second caller inherits the erase card's words",
+     "    if (s_reset_painted != 0 || strcmp(name, s_reset_name)) {",
+     "    if (s_reset_painted != 0) {"),
+    ("k2b-3: the confirmed card keeps the promise it just spent",
+     "                s_reset_yes = true;\n                reset_copy_build();",
+     "                s_reset_yes = true;"),
+    ("k2b-3: the erase body stops saying what the erase leaves alone",
+     "\"Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. \"",
+     "\"Wi-Fi, settings and pairings. Press the knob to erase. \""),
+    ("k2b-3: the erase row asks the face for a glyph it does not carry",
+     "             s_reset_yes ? \"erasing...\" : \"press the knob to erase\");",
+     "             s_reset_yes ? \"erasing\u2026\" : \"press the knob to erase\");"),
 ]
 
 def run_mutations():
@@ -3122,7 +3379,12 @@ def main():
           # right after the share gate. With that one call spelled out, the
           # rule stands exactly as before: strip it and no view may be named.
           and "menu_view_pair_gate(" in _code_only(router_src)
+          # k2b-3: the reset gate is the same kind of thing the pairing gate is — the
+          # glass's owner, asked by name at the top of the poll — so the one
+          # exception this rule already carries covers both of them.
+          and "menu_view_reset_gate(" in _code_only(router_src)
           and not any(n in _code_only(router_src).replace("menu_view_pair_gate", "")
+                      .replace("menu_view_reset_gate", "")
                       for n in ("menu_view_", "color_picker_", "clock_view_")))
     # k2-4: and it is asked where the asking belongs — after the share window,
     # which outranks the card, and before anything that could spend the event.
@@ -3137,19 +3399,26 @@ def main():
           re.search(r"const int32_t phys_delta\s*=\s*delta;[\s\S]*?const bool\s+phys_lpress\s*=\s*lpress;"
                     r"[\s\S]*?const int32_t inj = s_inj_delta;", router_src) is not None,
           "the physical snapshot is gone or taken after the synthetic fold")
-    # k2-4: the address the code points at. The mDNS name survives the lease the
-    # IP does not, so the QR must encode orb_net_local_url() and reach for the
-    # day's address only while the responder has no name yet. Order is the check:
-    # a suite that only grepped for the accessor would pass on a build that
-    # prefers the IP, which is the wrong answer wearing the right words.
+    # k2b-3: the address the code points at is the orb's IP — the one the phone can
+    # both resolve and act on, and the one the pairing a scan starts belongs to. The
+    # mDNS accessor is gone from the file, not merely unpreferred: a QR that reaches
+    # for a name behind an Android that cannot ask for it is a code that reads as a
+    # broken orb. And with no address at all the code must not encode nothing
+    # quietly — the guard below is what keeps an empty URL from printing a square.
     _qr = re.search(r"static void qr_url\(char \*out, size_t outsz\)\n\{([\s\S]*?)\n\}",
                     menu_src)
-    check("the QR points at the name that outlives the lease",
+    _qrc = _code_only(_qr.group(1)) if _qr else ""
+    check("the QR points at the IP the phone opened, and at nothing else",
           _qr is not None
-          and _qr.group(1).find("orb_net_local_url()") >= 0
-          and _qr.group(1).find("orb_net_ip_str()") >= 0
-          and _qr.group(1).find("orb_net_local_url()") < _qr.group(1).find("orb_net_ip_str()"),
-          "qr_url no longer prefers orb_net_local_url()")
+          and _qrc.find("orb_net_page_url()") >= 0
+          and ".local" not in _qrc
+          and "orb_mdns_hostname" not in _qrc
+          and "orb_net_local" not in _qrc,
+          "qr_url no longer answers from orb_net_page_url()")
+    check("and no code is built when there is no address to point a phone at",
+          re.search(r"static bool qr_build\(void\)\n\{[\s\S]*?if \(!url\[0\]\) \{\s*s_qr_side = 0;\s*return false;",
+                    menu_src) is not None,
+          "an empty URL reaches the encoder, which prints a square of noise")
     # The share window outranks the card, and the guard is compiled with the
     # window: the harness cannot watch a window that this build leaves out, so
     # the veto is pinned where it is written.
@@ -3157,6 +3426,16 @@ def main():
           re.search(r"#if CONFIG_ORB_USB_MSC\n(?:[^\n]*\n)*?\s*if \(orb_usb_msc_window_open\(\)\) return false;",
                     menu_src) is not None,
           "the card no longer defers to an open share window")
+    # k2b-3: the reset card carries the same veto for the same reason, and a card
+    # that defers to the window only when it feels like it is a card that sometimes
+    # paints over a frozen glass. Two guards, one per gate.
+    check("the reset card gives way to the share window too",
+          len(re.findall(r"#if CONFIG_ORB_USB_MSC\n(?:[^\n]*\n)*?\s*if \(orb_usb_msc_window_open\(\)\) return false;",
+                         menu_src)) == 2
+          and re.search(r"bool menu_view_reset_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?"
+                        r"#if CONFIG_ORB_USB_MSC[\s\S]*?if \(orb_usb_msc_window_open\(\)\) return false;",
+                        menu_src) is not None,
+          "the reset card no longer defers to an open share window")
     check("main.c builds the apps through the registry, not by name",
           "orb_app_init_all()" in open(P("main", "main.c")).read()
           and "stage_init()" not in _code_only(open(P("main", "main.c")).read()))
@@ -3181,15 +3460,43 @@ def main():
           sorted(entry_ids) == sorted(["LANDING", "TOP", "APP", "DISPLAY", "CAPS",
                                        "APPS", "APPACT",
                                        "ABOUT", "SHARE", "UNITS", "GO", "PHONE",
-                                       "PAIR", "PAIRED"])
-          and len(entry_ids) == 14, ",".join(entry_ids))
+                                       "PAIR", "PAIRED", "RESET"])
+          and len(entry_ids) == 15, ",".join(entry_ids))
     # The ids land after PHONE and before the count, so every page number stored
     # before K2 keeps its meaning (the same rule the retired rows obey).
     enum_ids = re.findall(r"(PG_\w+)[, ]*\n",
                           re.search(r"typedef enum \{[\s\S]*?\} page_t;", tcode).group(0))
+    _et = enum_ids[enum_ids.index("PG_PHONE"):-1]
     check("PAIR and PAIRED land after PHONE, before the count",
-          enum_ids[-4:-1] == ["PG_PHONE", "PG_PAIR", "PG_PAIRED"] and enum_ids[-1] == "PG_N",
-          ",".join(enum_ids[-4:]))
+          _et[:3] == ["PG_PHONE", "PG_PAIR", "PG_PAIRED"] and enum_ids[-1] == "PG_N",
+          ",".join(_et))
+    # k2b-3: and the reset card lands last, ahead of only the count — the same
+    # reason the two K2 pages have: a page number a device stored before this
+    # shipped has to keep meaning the page it meant then.
+    check("the reset card is the last page before the count",
+          enum_ids[-2:] == ["PG_RESET", "PG_N"]
+          and enum_ids[-3] == "PG_PAIRED",
+          ",".join(enum_ids[-3:]))
+    # A stored position into a card is a cursor into an ask that ended while the orb
+    # was off the shelf, so neither card may be restored into.
+    check("neither card is a page a stored position can restore into",
+          "1u << PG_PAIR" not in tcode and "1u << PG_RESET" not in tcode)
+    # The copy IS the feature: k2b-design §3.3 wrote it, and an owner's rewording
+    # that left "Apps stay" out would have the phone's owner buying a reflash.
+    # The two sentences are wrapped across adjacent literals, which is one string to
+    # the compiler, so the seam comes out before the sentence is looked for.
+    _flat = re.sub(r'"\s*\n\s*"', '', menu_src)
+    check("the reset card's words are the design's words, ellipsis included",
+          menu_src.count('asks to erase this orb: ') == 1
+          and 'asks to erase' in _flat and 'Apps stay' in _flat
+          and "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+              "Turn it to cancel." in _flat
+          and "Erasing. The orb restarts as a new orb in a moment." in _flat
+          and '"press the knob to erase"' in menu_src
+          and '"erasing..."' in menu_src
+          # The face has no U+2026, so the design's ellipsis is written as the three
+          # dots the fold would have produced: same glass, no box in the row.
+          and '"erasing…"' not in menu_src)
     # The retired page keeps its number, so a stored menu position keeps its
     # meaning, and is neither a page nor restorable; CAPS needs a selected app,
     # which a stored page id cannot re-derive.
@@ -3210,6 +3517,16 @@ def main():
     def entry(pg):
         body = entries.get(pg, "")
         return body[:body.find("},")]
+    # The card is the pairing card's shape for the pairing card's reasons, and the
+    # one thing that must not ride along is a press hook: a row that could navigate
+    # is a second answer to a question the knob already owns.
+    check("the reset card is a page with no press hook and no parent to walk back to",
+          re.search(r"\.rows = rows_reset\b.*\.label = label_reset\b.*"
+                    r"\.title = title_reset\b.*\.hint = hint_reset\b", entry("RESET"), re.S) is not None
+          and ".act" not in entry("RESET")
+          and ".back_to = MENU_GO_NONE" in entry("RESET")
+          and ".back_cur = 0" in entry("RESET"),
+          "PG_RESET is not a card in the pairing card's shape")
     check("every page that can show rows says its count, its labels and its header",
           all(".rows" in entry(p) and ".label" in entry(p) and ".title" in entry(p)
               for p in entry_ids if p != "LANDING")

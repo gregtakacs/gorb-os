@@ -486,27 +486,24 @@ static void poll_timer_cb(lv_timer_t *timer)
     int32_t push = knob_take_push_delta();
     bool push_end = knob_take_push_end();
 
-    /* K2 §3/§7: a pairing card on the glass owns it absolutely. Asked BEFORE either
-     * synthetic stream is latched or folded: a remote event — a bench injection or a
-     * caller's control request — must never land on the yes/no row, and events that
-     * arrive while the card is up are erased rather than queued for the gesture that
-     * dismissed it. Real knob events below are untouched: the hand that answers the
-     * card is the only input the card was built to hear. */
-    {
-        char pcode[7];
-        char pname[33];
-        const char *pkind = NULL;
-        if (orb_net_pair_on_glass(pcode, pname, &pkind)) {
-            s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;
-            s_inj_press = false; s_inj_long = false;
-            s_ctl_delta = 0; s_ctl_press = false; s_ctl_hold = false;
-        }
+    /* K2 §3/§7 and k2b-3: a card on the glass owns it absolutely — the pairing
+     * card and the factory-reset card, whichever of the two is waiting. Asked
+     * BEFORE either synthetic stream is latched or folded: a remote event — a bench
+     * injection or a caller's control request — must never land on either card's
+     * yes/no row, and events that arrive while a card is up are erased rather than
+     * queued for the gesture that dismissed it. Real knob events below are
+     * untouched: the hand that answers a card is the only input a card was built to
+     * hear. Both cards, because k2b-3's erase is the ask this block exists for. */
+    if (orb_net_card_on_glass()) {
+        s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;
+        s_inj_press = false; s_inj_long = false;
+        s_ctl_delta = 0; s_ctl_press = false; s_ctl_hold = false;
     }
 
     /* The physical knob's own values, before any synthetic event is folded in: the
-     * pairing card below hears only these. The erasure above runs only when a pairing
-     * is already on the glass at the top of this poll; a reveal landing between there
-     * and the card's gate must still never let a queued remote press answer it. */
+     * cards below hear only these. The erasure above runs when either card is on
+     * the glass at the top of this poll; a reveal landing between there and a
+     * card's gate must still never let a queued remote press answer it. */
     const int32_t phys_delta   = delta;
     const bool    phys_pressed = pressed;
     const bool    phys_lpress  = lpress;
@@ -592,6 +589,13 @@ static void poll_timer_cb(lv_timer_t *timer)
      * turn and press before either reaches here, so a request over HTTP can
      * never answer itself. */
     if (menu_view_pair_gate(phys_delta, phys_pressed, phys_lpress)) return;
+
+    /* k2b-3: the factory-reset card, on the same physical stream and for the same
+     * reason one window further up — an erase is the ask least safe to trust to
+     * anything but a hand. Turn and hold are the card's no, press on it is the
+     * yes, and the card, its words and the erasing all live in the view; this poll
+     * only asks it. */
+    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) return;
 
 #if CONFIG_ORB_DEBUG_HTTP
     /* The transition bench (/api/v1/debug/fx) borrows the glass for one run and

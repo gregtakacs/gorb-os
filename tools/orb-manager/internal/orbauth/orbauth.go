@@ -54,6 +54,8 @@ const (
 	PairedKeepS  = 30      // §3: "paired" stays answerable this long after the press
 	KnobTokens   = 5       // §7: the knob burst ceiling
 	KnobRefillMs = 250     // §7: one token every 250 ms
+	ResetTTLS    = 120     // K2b §3.2: a reset card lives this long
+	ResetArmMs   = 1500    // K2b §3.2: a press this soon after the request is ignored
 	BearerPrefix = "orbk_" // §5: the bearer token's shape, orbk_<id16>_<secret64>
 )
 
@@ -88,12 +90,11 @@ var (
 	TurnBounds = 10                                                           // §7: |turn| <= 10
 )
 
-// PersonScopes is what a kind holds: everything it could mint a key for. A phone is the one that
-// may not have `apps` (§6: a phone may not install).
+// PersonScopes is what a kind holds: everything it could mint a key for. K2b §1: a person is a
+// person — all five scopes for all three kinds, `apps` included, so the kind argument stays only
+// to keep the call sites reading as the rule it is.
 func PersonScopes(kind string) uint8 {
-	if kind == "phone" {
-		return ScopeRead | ScopeSettings | ScopeThemes | ScopeControl
-	}
+	_ = kind
 	return ScopeRead | ScopeSettings | ScopeThemes | ScopeApps | ScopeControl
 }
 
@@ -116,7 +117,10 @@ var Refusals = []Refusal{
 	{401, "bad_signature", "the request's signature did not check out"},
 	{401, "replayed", "this request was already used"},
 	{403, "forbidden", "this caller is not allowed to do that"},
-	{403, "not_over_lan", "a factory reset is done on the orb itself or over the USB cable"},
+	{409, "card_busy", "another request is waiting on the orb's screen"},
+	{410, "no_reset", "that factory reset is not waiting any more"},
+	{409, "too_late", "the orb is already erasing itself"},
+	{409, "reset_on_glass", "a factory reset is waiting on the orb's screen"},
 	{429, "busy", "too many signed requests at once; try again in a minute"},
 	{429, "slow_down", "too many knob events; slow down"},
 	{413, "too_large", "the request body is too large"},
@@ -681,6 +685,7 @@ const (
 	ClassApps      Class = "APPS"
 	ClassSettings  Class = "SETTINGS"
 	ClassRead      Class = "READ"
+	ClassReset     Class = "RESET" // K2b §2: appended after READ, as in the C enum
 	ClassDebug     Class = "DEBUG"
 	ClassNever     Class = "NEVER"
 )
@@ -718,7 +723,9 @@ var Routes = []Route{
 	{"/api/v1/wifi/mode", http.MethodPost, ClassWifi},
 	{"/api/v1/reprov", http.MethodPost, ClassWifi},
 	{"/api/v1/ota", http.MethodPost, ClassFirmware},
-	{"/api/v1/factory", http.MethodPost, ClassNever},
+	{"/api/v1/factory", http.MethodPost, ClassReset},
+	{"/api/v1/factory/wait", http.MethodPost, ClassReset},
+	{"/api/v1/factory/cancel", http.MethodPost, ClassReset},
 	{"/api/v1/paired", http.MethodGet, ClassPairAdmin},
 	{"/api/v1/paired/remove", http.MethodPost, ClassPairAdmin},
 	{"/api/v1/keys", http.MethodPost, ClassPairAdmin},
@@ -794,12 +801,9 @@ func ClassOf(target, method string) Class {
 // table is not always NEVER.
 const DebugPrefix = "/api/v1/debug/"
 
-// PhoneOK is §2's phone, listed the way the firmware lists it: a phone may not install, so the
-// classes it may open are exactly these, and the case that keeps the two apart is APPS.
-var PhoneOK = []Class{ClassRead, ClassSettings, ClassThemes, ClassFiles, ClassWifiSetup, ClassWifi, ClassPairAdmin, ClassControl}
-
 // ClassScope is the scope bit a class needs from a key, and 0 for a class no key may open at all:
-// §6's FILES door is a person's, whatever scopes a key was minted with.
+// §6's FILES door is a person's, whatever scopes a key was minted with, and since K2b §2 so is
+// RESET.
 func ClassScope(c Class) uint8 {
 	switch c {
 	case ClassRead:
@@ -816,23 +820,18 @@ func ClassScope(c Class) uint8 {
 	return 0
 }
 
-// Allowed is §6's right check, one rule per kind and in the firmware's order: a manager or an SDK
-// caller may ask for anything the table itself allows, a phone for what PhoneOK names, and a key
-// for its scopes and nothing else — a bearer key not even for those, since §5 gives it CONTROL.
+// Allowed is §6's right check as K2b §1 rewrites it: one rule per kind and in the firmware's
+// order. A manager, a phone and an SDK caller are person callers and may ask for anything the
+// table itself allows except NEVER — the phone's smaller list is gone, a phone is a person like
+// the other two. A key gets its scopes and nothing else: a bearer key not even for those, since
+// §5 gives it CONTROL, and RESET has no scope to mint (§2).
 func Allowed(c *Caller, class Class) bool {
 	if c == nil || class == ClassNever {
 		return false
 	}
 	switch c.Kind {
-	case "manager", "sdk":
+	case "manager", "phone", "sdk":
 		return true
-	case "phone":
-		for _, ok := range PhoneOK {
-			if ok == class {
-				return true
-			}
-		}
-		return false
 	case "key":
 		if c.Type == "bearer" {
 			return class == ClassControl // §5: control only, because the token is replayable
@@ -1027,6 +1026,26 @@ type Session struct {
 	knobAt   int64                 // the millisecond the bucket was last touched
 	knobNext int64                 // when the next token comes back
 	last     pairRecord            // the last pairing's code and name, which a test reads back
+	reset    *resetState           // K2b §3.2: the one reset card, RAM-only like the pairing
+}
+
+// resetSt is K2b §3.2's three states. CONFIRMED is final for the boot: the card stays up, the
+// poll answers resetting, and only a factory reset takes it down.
+type resetSt int
+
+const (
+	rNone resetSt = iota
+	rWaiting
+	rConfirmed
+)
+
+// resetState is the one reset card: the id wait and cancel name, the requester bound by id and
+// not by list index (removal and re-addition move rows), the name and kind the glass prints, and
+// the millisecond the arm delay and the TTL are measured from. It never reaches Save.
+type resetState struct {
+	id, cid, name, kind string
+	begin               int64
+	st                  resetSt
 }
 
 // pairRecord is what §3's glass held, kept after the pairing is gone so the fake's PairOnGlass and
@@ -1298,6 +1317,12 @@ func (s *Session) PairBegin(name, kind, commitHex string) (string, []byte, int, 
 	if len(s.callers) >= MaxCallers {
 		return "", nil, 0, refuse("full", 0, "")
 	}
+	// K2b §3.1: one card at a time across pairing and reset, and the reset wall comes up
+	// first — the same order orb_auth_pair_begin keeps.
+	s.resetPrune()
+	if s.reset != nil {
+		return "", nil, 0, refuse("card_busy", 0, "")
+	}
 	if s.p != nil {
 		return "", nil, 0, refuse("pairing_busy", 0, "")
 	}
@@ -1467,6 +1492,143 @@ func (s *Session) drop() {
 	s.p = nil
 }
 
+// ---- K2b §3.2: the factory reset card, one at a time ---------------------------------
+//
+// The card's clock is the knob's millisecond clock, measured not told, exactly as orb_auth.c's
+// reset_prune and orb_auth_reset_answer run on now_ms. CONFIRMED is final for the boot.
+
+// resetDrop is the one place the card dies. Called with the lock held.
+func (s *Session) resetDrop() { s.reset = nil }
+
+// resetPrune is the WAITING card's two deaths before the knob ever moves: the TTL, and the
+// requester no longer being in the list. A CONFIRMED card outlives every `now` and every removal.
+// Called with the lock held.
+func (s *Session) resetPrune() {
+	if s.reset == nil || s.reset.st != rWaiting {
+		return
+	}
+	now := s.kms()
+	if now-s.reset.begin > int64(ResetTTLS)*1000 {
+		s.resetDrop()
+		return
+	}
+	if !s.hasCaller(s.reset.cid) {
+		s.resetDrop()
+	}
+}
+
+// hasCaller is the list-membership half of resetPrune — by id, never by position.
+func (s *Session) hasCaller(id string) bool {
+	for _, c := range s.callers {
+		if c.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ResetRequest is POST /api/v1/factory: a person asks, the card goes up. Any card already waiting
+// or confirmed — whoever asked, this same caller included — and any pairing begun or on the glass
+// answers card_busy first. The id it returns is the handle wait and cancel carry; the caller is
+// bound by id, not by the slot it sits in.
+func (s *Session) ResetRequest(c *Caller) (string, *Err) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c == nil || c.Kind == "key" { // the gate's verdict caller, and never a key
+		return "", refuse("forbidden", 0, "")
+	}
+	s.resetPrune()
+	s.prune()
+	if s.reset != nil || (s.p != nil && (s.p.st == pBegin || s.p.st == pConfirm)) {
+		return "", refuse("card_busy", 0, "")
+	}
+	id, err := NewID()
+	if err != nil { // a platform with no random source cannot promise a fresh reset id
+		return "", refuse("bad_request", 0, "")
+	}
+	s.reset = &resetState{id: id, cid: c.ID, name: c.Name, kind: c.Kind,
+		begin: s.kms(), st: rWaiting}
+	return id, nil
+}
+
+// ResetWait is POST /api/v1/factory/wait: the requester's own poll. confirm while the card
+// waits, resetting once the knob has confirmed it (answered until the orb restarts), and 410
+// no_reset when no reset with that id is waiting for this caller — unknown id, another
+// caller's id, cancelled, expired.
+func (s *Session) ResetWait(c *Caller, id string) (string, *Err) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c == nil || c.Kind == "key" {
+		return "", refuse("forbidden", 0, "")
+	}
+	s.resetPrune()
+	if s.reset == nil || s.reset.cid != c.ID || s.reset.id != id {
+		return "", refuse("no_reset", 0, "")
+	}
+	if s.reset.st == rConfirmed {
+		return "resetting", nil
+	}
+	return "confirm", nil
+}
+
+// ResetCancel is POST /api/v1/factory/cancel: the requester's own way out, before the press.
+// After it the answer is 409 too_late; without the card it is 410 no_reset, same as wait's.
+func (s *Session) ResetCancel(c *Caller, id string) *Err {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c == nil || c.Kind == "key" {
+		return refuse("forbidden", 0, "")
+	}
+	s.resetPrune()
+	if s.reset == nil || s.reset.cid != c.ID || s.reset.id != id {
+		return refuse("no_reset", 0, "")
+	}
+	if s.reset.st == rConfirmed {
+		return refuse("too_late", 0, "")
+	}
+	s.resetDrop()
+	return nil
+}
+
+// ResetOnGlass is what the display holds: the requester's name and kind, and the copy the card
+// shows — "confirm" while it waits, "resetting" once confirmed. The fake's -autopress printer
+// and the reset gates of the control routes read it; pruning runs first, so an expired card
+// never prints.
+func (s *Session) ResetOnGlass() (name, kind, state string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetPrune()
+	if s.reset == nil {
+		return "", "", "", false
+	}
+	if s.reset.st == rConfirmed {
+		return s.reset.name, s.reset.kind, "resetting", true
+	}
+	return s.reset.name, s.reset.kind, "confirm", true
+}
+
+// ResetKnob is the physical knob's answer, and the only way the card moves to CONFIRMED: a
+// press at least ResetArmMs after the request confirms it exactly once, a press sooner is
+// ignored (neither yes nor no — a hand already on the knob must not erase the orb), and a turn
+// or a long press cancels. The caller that hears true runs the reset.
+func (s *Session) ResetKnob(press bool) (confirmed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetPrune()
+	if s.reset == nil || s.reset.st != rWaiting { // none, or already decided
+		return false
+	}
+	if press && s.kms()-s.reset.begin < int64(ResetArmMs) {
+		return false // too soon: ignored, the card waits on (§3.2)
+	}
+	if !press {
+		s.resetDrop()
+		return false
+	}
+	s.reset.st = rConfirmed // final: the poll answers resetting from here
+	return true
+}
+
 // add is the one place a caller record is made, so no path can forget a field or skip the cap —
 // the reason the C has one new_caller() too. The secret is copied, never borrowed: a pairing wipes
 // its own the moment the record exists. It is called with the session's lock held.
@@ -1532,6 +1694,7 @@ func (s *Session) FactoryReset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.drop()
+	s.resetDrop() // K2b §3.2: the card goes with the list
 	for _, c := range s.callers {
 		for i := range c.Secret {
 			c.Secret[i] = 0
@@ -1545,10 +1708,11 @@ func (s *Session) FactoryReset() {
 // Keys is §5: a person mints a key, and the new secret leaves once, wrapped in the creator's own.
 //
 // The scope list is checked against the creator before it is checked against itself, and the order
-// matters for the answer: a phone that asks for an `apps` key gets bad_request, which is what the
-// design says, and would get it for the wrong reason if a duplicate were caught first. §5's
-// "each one the creator itself holds" is the rule that makes a minted key narrower than its maker
-// and never wider.
+// matters for the answer: a caller asking for a scope it does not itself hold gets bad_request,
+// which is what the design says, and would get it for the wrong reason if a duplicate were caught
+// first. §5's "each one the creator itself holds" is the rule that makes a minted key narrower than
+// its maker and never wider — and since K2b §1 every person holds all five, so every person can
+// mint an `apps` key.
 func (s *Session) Keys(creator *Caller, nonceHex, name, ctype string, scopes []string) (id, typ string, scopeList []string, wrapped []byte, e *Err) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1762,13 +1926,10 @@ func (v *Verifier) Gate(r *Request) Verdict {
 		(cls == ClassWifiSetup && r.SetupBoot) {
 		return d
 	}
-	// 4. the routes the LAN never reaches. §11's factory row lands here.
+	// 4. the doors the network does not answer at all. K2b §2: since the factory reset grew a
+	// card, NEVER is just NEVER — every path left of the table gets the one 403.
 	if cls == ClassNever {
-		factory := pathOf(r.Target) == "/api/v1/factory"
 		d.Err = refuse("forbidden", 0, "")
-		if factory {
-			d.Err = refuse("not_over_lan", 0, "")
-		}
 		return d
 	}
 	// 4b. a debug door that this build does not have is not a route at all.
@@ -1980,6 +2141,8 @@ func (v *Verifier) Respond(d Verdict, r *Request) (Answer, bool) {
 		return v.pairadmin(d.Caller, p, r), true
 	case ClassControl:
 		return v.control(d, p, r), true
+	case ClassReset:
+		return v.reset(d.Caller, p, r), true
 	}
 	return Answer{}, false
 }
@@ -2104,6 +2267,73 @@ func (v *Verifier) pairadmin(you *Caller, p string, r *Request) Answer {
 		return Answer{Status: 200, Body: []byte(b.String())}
 	}
 	return answerOf(refuse("forbidden", 0, ""))
+}
+
+// reset is K2b §3.1's three routes, in the C's own check order: the front door (415, 413, the
+// empty-body 400) first, then the second wall against a key caller, then the exact-key body and
+// the field's own shape. The query string is ignored: an old Orb Manager's `?confirm=ALL` is
+// harmless next to a body that does not carry the word.
+func (v *Verifier) reset(you *Caller, p string, r *Request) Answer {
+	if e := bodyPre(r); e != nil {
+		return answerOf(e)
+	}
+	if you == nil || you.Kind == "key" { // §3.1: a person asked, or this is the second wall
+		return jsonError("forbidden")
+	}
+	switch p {
+	case "/api/v1/factory":
+		f, e := ParseBody(r.Body, "confirm")
+		if e != nil {
+			return answerOf(e)
+		}
+		confirm, ok := f.Str("confirm")
+		if !ok || confirm != "ALL" { // the serial verb's word, exactly
+			return answerOf(refuse("bad_request", 0, ""))
+		}
+		id, e := v.S.ResetRequest(you)
+		if e != nil {
+			return answerOf(e)
+		}
+		return Answer{Status: 200, Body: []byte(`{"state":"confirm","reset":` + quote(id) +
+			`,"expires":` + strconv.Itoa(ResetTTLS) + `}`)}
+	case "/api/v1/factory/wait":
+		id, e := resetID(r)
+		if e != nil {
+			return answerOf(e)
+		}
+		state, e := v.S.ResetWait(you, id)
+		if e != nil {
+			return answerOf(e)
+		}
+		return Answer{Status: 200, Body: []byte(`{"state":` + quote(state) + `}`)}
+	case "/api/v1/factory/cancel":
+		id, e := resetID(r)
+		if e != nil {
+			return answerOf(e)
+		}
+		if e := v.S.ResetCancel(you, id); e != nil {
+			return answerOf(e)
+		}
+		return Answer{Status: 200, Body: []byte(`{"state":"cancelled"}`)}
+	}
+	return answerOf(refuse("forbidden", 0, ""))
+}
+
+// resetID is the wait and cancel body: exactly one key, and the 16 lowercase hex of the id the
+// request route gave back.
+func resetID(r *Request) (string, *Err) {
+	f, e := ParseBody(r.Body, "reset")
+	if e != nil {
+		return "", e
+	}
+	id, ok := f.Str("reset")
+	if !ok {
+		return "", refuse("bad_request", 0, "")
+	}
+	if _, ok := Hex(id, IDHex); !ok {
+		return "", refuse("bad_request", 0, "")
+	}
+	return id, nil
 }
 
 // pairedJSON is §9's body, in the field order the design writes it and with the scopes back in their
@@ -2259,6 +2489,9 @@ func (v *Verifier) control(d Verdict, p string, r *Request) Answer {
 			_ = code
 			return jsonError("pairing_on_glass")
 		}
+		if _, _, _, ok := v.S.ResetOnGlass(); ok { // K2b §3.5: either card shuts this door
+			return jsonError("reset_on_glass")
+		}
 		if v.Glass == nil {
 			return jsonError("no_such_app")
 		}
@@ -2278,6 +2511,9 @@ func (v *Verifier) control(d Verdict, p string, r *Request) Answer {
 		}
 		if _, _, ok := v.S.PairOnGlass(); ok {
 			return jsonError("pairing_on_glass")
+		}
+		if _, _, _, ok := v.S.ResetOnGlass(); ok { // K2b §3.5: the card owns the dial
+			return jsonError("reset_on_glass")
 		}
 		if v.Glass == nil {
 			return jsonError("not_app_on_glass")
@@ -2309,6 +2545,13 @@ func (v *Verifier) LastPairing() (string, string, bool) { return v.S.LastPairing
 
 // PairKnob is §3 step 3's physical knob: a press pairs, a turn or a long press cancels.
 func (v *Verifier) PairKnob(press bool) *Err { return v.S.PairKnob(press) }
+
+// ResetOnGlass is K2b §3.3's question: the requester's name and kind, whether the card says
+// confirm or resetting, and whether there is a card at all.
+func (v *Verifier) ResetOnGlass() (name, kind, state string, ok bool) { return v.S.ResetOnGlass() }
+
+// ResetKnob is K2b §3.2's physical knob: true exactly once, for the press that confirmed.
+func (v *Verifier) ResetKnob(press bool) bool { return v.S.ResetKnob(press) }
 
 // Paired is §9's list, in the order it was made.
 func (v *Verifier) Paired() []PairedCaller { return v.S.Paired() }

@@ -702,13 +702,17 @@
       <label class="check"><input type="checkbox" id="rt-firmware">
         <span>Firmware — erase the software as well. The orb stops being an orb and waits to be set up again.</span></label>
     </div>
-    <!-- The settings scope reached v1.1.18 boards over the LAN too: the orb's
-         own /api/v1/factory door, the twin of serial RESET ALL. Typing ALL is
-         what the serial verb demands and what this box repeats — the board
-         will come back unnamed, unnetworked, asking to be set up. -->
+    <!-- Only v1.1.18 boards take the settings wipe over the LAN on a typed word:
+         their door reads the query, has no card, and never asks the orb. Paired
+         K2 boards ask first and the knob answers, so this box stays put away
+         for them — typing ALL here settles nothing on a board with a glass. -->
     <div class="row" id="rt-wordrow" hidden>
       <label class="inline">Type <b>ALL</b> to confirm <input id="rt-word" size="6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
     </div>
+    <!-- The firmware erase is a whole reflash decision, not a checkbox under
+         the choices: cable-only, and it gates the press by itself. -->
+    <label class="check" id="rt-firmwarew" hidden><input type="checkbox" id="rt-firmwarew-box">
+      <span>Firmware — erase the software as well.</span></label>
     <p class="hint" id="rt-state"></p>
     <div class="row">
       <button id="rt-go" class="danger" disabled>Reset</button>

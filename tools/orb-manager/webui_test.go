@@ -260,6 +260,17 @@ func TestResetEraseClosesItsProgressPanel(t *testing.T) {
 	if ok < 0 || !strings.Contains(body[ok:], "fpClose()") {
 		t.Error("the firmware erase's success branch no longer closes the progress panel")
 	}
+	// And the fold comes down first: the hub stopped knowing this board the
+	// moment it wiped, and a stale fold must not re-advertise the lost orb after
+	// the panel closes. The card itself goes with the panel.
+	succ := body[ok:]
+	pf, fc := strings.Index(succ, "pullFound()"), strings.Index(succ, "fpClose()")
+	if pf < 0 || fc < 0 || pf > fc {
+		t.Error("the erase success path must run pullFound() before fpClose()")
+	}
+	if !strings.Contains(succ[fc:], `$("#rt-mask").hidden = true`) {
+		t.Error("the erase success path must close #rt-mask after the panel")
+	}
 }
 
 // A join dialog opens only after a flash, and a flash starts a new life for the board, so
@@ -409,9 +420,105 @@ func TestPairingFaceIdsAreAllInTheMarkupAndTheRouterLoadsThem(t *testing.T) {
 			t.Errorf("app.js lost %q — the switch-over bar stops noticing", want)
 		}
 	}
-	// And the reset dialog's LAN arm stays shut for an enforcing orb, saying
-	// where the press lives instead.
-	if !strings.Contains(src, "a factory reset is done on the orb itself or over the USB cable") {
-		t.Error("tabs.js lost the paired board's reset sentence")
+	// And the reset dialog's LAN arm is a conversation with the enforcing orb's
+	// glass, not a sentence about where a reset cannot happen. The two watch
+	// paths ride the proxy, the sub tells the truth about the knob, every §7
+	// sentence is the panel's, and the refusal-era prose is gone for good.
+	for _, want := range []string{
+		"/api/v1/factory/wait",
+		"/api/v1/factory/cancel",
+		"the orb asks for a press of its knob",
+		"Press the knob on the orb to erase it. Turn the knob to cancel.",
+		"The orb is erasing itself and restarting as its own setup hotspot.",
+		"Cancelled on the orb, or no answer in two minutes. Nothing was erased.",
+		"The orb stopped answering. If you pressed its knob, it is erasing itself.",
+		"function rtOpenAskFlow",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("tabs.js lost the factory flow's %q", want)
+		}
+	}
+	for _, gone := range []string{
+		// The two old refusals, split so this file's own bytes stay clean of
+		// the sentences the suite forbids anywhere under tools/orb-manager.
+		"not_over" + "_lan",
+		"a factory reset is do" + "ne on the orb itself or over the USB cable",
+		"can only be done on the orb",
+	} {
+		if strings.Contains(src, gone) {
+			t.Errorf("tabs.js still carries the refusal %q — an enforcing orb is asked, not refused", gone)
+		}
+	}
+}
+
+// TestLanResetDialogPins holds the LAN factory dialog together without a browser:
+// the flow code lives in tabs.js behind a named test hook, the dismissals reach it
+// from app.js, the confirm word box can no longer be revealed for the ask arm, the
+// firmware row carries the old checkbox's duty in the markup, and the choices
+// container keeps an id so tabs.js can show the whole card without guessing.
+func TestLanResetDialogPins(t *testing.T) {
+	js := readTabsJS(t)
+	app := readAppJS(t)
+	page, err := os.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("index.html: %v", err)
+	}
+	html := string(page)
+	// The dialog's factory flow is tabs.js's own, reachable by name: a test that
+	// drives it without a browser calls rtOpenAskFlow, which shares every line of
+	// the human's press with the button handler.
+	i := strings.Index(js, "function rtOpenAskFlow")
+	if i < 0 {
+		t.Fatal("tabs.js lost the reset face's LAN factory flow")
+	}
+	if j := strings.Index(js[i:], "\n}"); j > 0 {
+		hook := js[i : i+j]
+		for _, want := range []string{"rtAsk", `rtArmMode() !== "ask"`} {
+			if !strings.Contains(hook, want) {
+				t.Errorf("rtOpenAskFlow lost %q", want)
+			}
+		}
+	}
+	// Every dismissal runs the tabs.js stop-and-cancel hook first: a card waiting
+	// on its knob must not be left standing by a click that hides the panel. app.js
+	// must not have grown a second handler for the press.
+	if !strings.Contains(app, "rtDismissed") {
+		t.Error("app.js's reset dismissals no longer run the tabs.js stop-and-cancel hook")
+	}
+	if strings.Count(js, `$("#rt-go").onclick`) != 1 {
+		t.Error("the reset press must be bound exactly once, in tabs.js")
+	}
+	if !strings.Contains(js, `$("#rt-cancel").onclick = () => rtClose();`) {
+		t.Error("the reset dialog's Cancel no longer runs rtClose, which stops the poll and cancels a waiting card")
+	}
+	// The auth branch of the dialog open code must never reveal the typed-word
+	// box: the ask arm has nothing to type. Source-text guard — the box is only
+	// ever hidden for a LAN card whose mode is the old door's.
+	if strings.Contains(js, `$("#rt-wordrow").hidden = false`) {
+		t.Error("tabs.js reveals the typed-word box again; the factory flow must leave it put away")
+	}
+	// app.css gives `.row` and `label` their own display, which outranks the
+	// hidden attribute's rule from the user agent sheet — so hiding either
+	// styled row must say it in the row's style too, not the attribute alone.
+	// A page that only flips `.hidden` shows a K2 board the v1.1.18 word box.
+	if !strings.Contains(js, `el.style.display = away ? "none" : "";`) {
+		t.Error("tabs.js no longer hides the dialog's styled rows in their own style; app.css shows them on the attribute alone")
+	}
+	if strings.Count(js, "rtPutAway(") < 4 {
+		t.Error("the reset dialog's styled rows (word box, firmware row) must all hide and show through rtPutAway")
+	}
+	// The markup: the firmware row carries what the checkbox used to, between the
+	// choices and the state line, and its label says the whole truth.
+	if !strings.Contains(html, `id="rt-firmwarew"`) {
+		t.Error(`index.html lost the firmware row (id="rt-firmwarew")`)
+	}
+	ic := strings.Index(html, `id="rt-choices"`)
+	ifw := strings.Index(html, `id="rt-firmwarew"`)
+	ist := strings.Index(html, `id="rt-state"`)
+	if ic < 0 || ifw < 0 || ist < 0 || !(ic < ifw && ifw < ist) {
+		t.Error("the firmware row belongs to the reset card, between its choices and its state line")
+	}
+	if !strings.Contains(html, "Firmware \u2014 erase the software as well.") {
+		t.Error("the firmware row lost its label sentence")
 	}
 }

@@ -42,7 +42,10 @@ static const orb_msg_t MSGS[] = {
     { "bad_signature",     401, "the request's signature did not check out" },
     { "replayed",          401, "this request was already used" },
     { "forbidden",         403, "this caller is not allowed to do that" },
-    { "not_over_lan",      403, "a factory reset is done on the orb itself or over the USB cable" },
+    { "card_busy",         409, "another request is waiting on the orb's screen" },
+    { "no_reset",          410, "that factory reset is not waiting any more" },
+    { "too_late",          409, "the orb is already erasing itself" },
+    { "reset_on_glass",    409, "a factory reset is waiting on the orb's screen" },
     { "busy",              429, "too many signed requests at once; try again in a minute" },
     { "slow_down",         429, "too many knob events; slow down" },
     { "too_large",         413, "the request body is too large" },
@@ -242,7 +245,9 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/wifi/mode",         ORB_AUTH_M_POST, ORB_AUTH_WIFI },
     { "/api/v1/reprov",            ORB_AUTH_M_POST, ORB_AUTH_WIFI },
     { "/api/v1/ota",               ORB_AUTH_M_POST, ORB_AUTH_FIRMWARE },
-    { "/api/v1/factory",           ORB_AUTH_M_POST, ORB_AUTH_NEVER },
+    { "/api/v1/factory",           ORB_AUTH_M_POST, ORB_AUTH_RESET },
+    { "/api/v1/factory/wait",      ORB_AUTH_M_POST, ORB_AUTH_RESET },
+    { "/api/v1/factory/cancel",    ORB_AUTH_M_POST, ORB_AUTH_RESET },
     { "/api/v1/paired",            ORB_AUTH_M_GET,  ORB_AUTH_PAIRADMIN },
     { "/api/v1/paired/remove",     ORB_AUTH_M_POST, ORB_AUTH_PAIRADMIN },
     { "/api/v1/keys",              ORB_AUTH_M_POST, ORB_AUTH_PAIRADMIN },
@@ -314,13 +319,9 @@ orb_auth_class_t orb_auth_route_class(const char *path, size_t len, int method)
 
 /* ---- §6's rights ------------------------------------------------------------------ */
 
-/* A phone reaches settings, places, theme choice, maps, app settings, Wi-Fi set-up-again and
- * the control routes — and not app installs, firmware or debug (§14.9). */
-static const orb_auth_class_t PHONE_OK[] = {
-    ORB_AUTH_READ, ORB_AUTH_SETTINGS, ORB_AUTH_THEMES, ORB_AUTH_FILES,
-    ORB_AUTH_WIFI_SETUP, ORB_AUTH_WIFI, ORB_AUTH_PAIRADMIN, ORB_AUTH_CONTROL
-};
-
+/* K2b §1: a phone is a person with all of a manager's rights, so there is no phone list any
+ * more — the only kind the network still turns away over rights is a key, and that is the
+ * scope check at the bottom of orb_auth_may. */
 static uint8_t scope_of_class(orb_auth_class_t cls)
 {
     switch (cls) {
@@ -329,27 +330,22 @@ static uint8_t scope_of_class(orb_auth_class_t cls)
     case ORB_AUTH_THEMES:   return ORB_SCOPE_THEMES;
     case ORB_AUTH_APPS:     return ORB_SCOPE_APPS;
     case ORB_AUTH_CONTROL:  return ORB_SCOPE_CONTROL;
-    default:                return 0;
+    default:                return 0;   /* reset and debug are not scopes: no key gets them */
     }
 }
 
 bool orb_auth_may(const orb_caller_t *c, orb_auth_class_t cls)
 {
-    size_t i;
+    uint8_t want;
     if (!c || !c->used || cls == ORB_AUTH_NEVER) return false;
-    if (c->kind == ORB_KIND_MANAGER || c->kind == ORB_KIND_SDK) return true;
-    if (c->kind == ORB_KIND_PHONE) {
-        for (i = 0; i < sizeof PHONE_OK / sizeof PHONE_OK[0]; i++)
-            if (PHONE_OK[i] == cls) return true;
-        return false;
-    }
-    if (c->kind != ORB_KIND_KEY) return false;
+    if (c->kind == ORB_KIND_MANAGER || c->kind == ORB_KIND_PHONE ||
+        c->kind == ORB_KIND_SDK)
+        return true;                               /* a person: a phone is a manager (§1) */
+    if (c->kind != ORB_KIND_KEY) return false;     /* an unknown kind: fail closed */
     if (c->type == ORB_KEY_BEARER) return cls == ORB_AUTH_CONTROL;   /* §5: control only */
     if (c->type != ORB_KEY_SIGNED) return false;
-    {
-        const uint8_t want = scope_of_class(cls);   /* a key: its scopes and nothing else */
-        return want != 0 && (unsigned)(c->scopes & want) == want;
-    }
+    want = scope_of_class(cls);                    /* a key: its scopes and nothing else */
+    return want != 0 && (unsigned)(c->scopes & want) == want;
 }
 
 /* ---- §8 step 1: the host check, the thing a rebinding cannot get past -------------- */
@@ -419,6 +415,27 @@ static void pair_drop(orb_auth_t *a)
     a->p_st = 0;
 }
 
+/* K2b §3.2. The card is not in the blob, so the two drops below are the whole of its life. */
+static void reset_drop(orb_auth_t *a)
+{
+    memset(a->r_id, 0, sizeof a->r_id);
+    memset(a->r_cid, 0, sizeof a->r_cid);
+    memset(a->r_name, 0, sizeof a->r_name);
+    a->r_kind = 0;
+    a->r_begin = 0;
+    a->r_st = ORB_RESET_NONE;
+}
+
+/* WAITING dies before the knob ever moves: the TTL runs out, or the requester is gone from the
+ * list (removed on the dial or over the LAN). CONFIRMED is final for this boot: the card stays
+ * up and every `now` is ignored. */
+static void reset_prune(orb_auth_t *a, int64_t now)
+{
+    if (a->r_st != ORB_RESET_WAITING) return;
+    if (now - a->r_begin > (int64_t)ORB_AUTH_RESET_TTL_S * 1000) { reset_drop(a); return; }
+    if (find_id(a, a->r_cid) < 0) reset_drop(a);
+}
+
 void orb_auth_init(orb_auth_t *a, void (*rng)(uint8_t *out, size_t n))
 {
     memset(a, 0, sizeof *a);
@@ -438,6 +455,7 @@ void orb_auth_clear(orb_auth_t *a)
     for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) orb_wipe(&a->callers[i], sizeof a->callers[i]);
     a->ncallers = 0;
     pair_drop(a);
+    reset_drop(a);                /* K2b §3.2: the card goes with the list */
     a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */
 }
 
@@ -552,7 +570,6 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     const char *target = r->target ? r->target : "";
     const char *q = strchr(target, '?');
     const size_t plen = q ? (size_t)(q - target) : strlen(target);
-    const bool factory = plen == 15 && memcmp(target, "/api/v1/factory", 15) == 0;
     bool knob = false;                                    /* the one bucketed route (§7) */
     const int64_t kms = r->now_ms ? r->now_ms : r->now * 1000;
     uint8_t boot[16], id[8], nce[16], want[32], sig[32], got[32];
@@ -575,9 +592,10 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     /* 3. the open doors, and set-up's Wi-Fi while the hotspot is the only way in */
     if (v->cls == ORB_AUTH_OPEN || v->cls == ORB_AUTH_CAPTIVE || v->cls == ORB_AUTH_PAIRING ||
         (v->cls == ORB_AUTH_WIFI_SETUP && r->setup_boot)) { v->status = 0; return; }
-    /* 4. the routes the LAN never reaches */
+    /* 4. the doors the network does not answer at all — and since K2b, the factory reset is
+     * not one of them: it is a route with a card behind it (§3.1). */
     if (v->cls == ORB_AUTH_NEVER)
-        return refuse(v, 403, factory ? "not_over_lan" : "forbidden");
+        return refuse(v, 403, "forbidden");
     /* 5. a bearer key: replayable by anyone who watches the LAN, so control only (§5) */
     if (r->authorization && strncmp(r->authorization, "Bearer ", 7) == 0) {
         const char *tok = r->authorization + 7;
@@ -889,6 +907,8 @@ int orb_auth_pair_begin(orb_auth_t *a, bool json_ct, const char *body, size_t n,
     pair_prune(a, now);
     rc = cap_hit(a, now, out, cap);                       /* §2's eight, and a spent orb */
     if (rc) return rc;
+    reset_prune(a, now);                                  /* K2b §3.1: one card at a time */
+    if (a->r_st != ORB_RESET_NONE) return deny(a, now, "card_busy", out, cap);
     if (a->p_st != P_NONE) return deny(a, now, "pairing_busy", out, cap);
     if (!a->rng) return deny(a, now, "bad_request", out, cap);
     a->rng(a->p_id, 8);
@@ -983,11 +1003,10 @@ int orb_auth_pair_wait(orb_auth_t *a, bool json_ct, const char *body, size_t n,
 
 /* §2/§6: what a paired caller may ask for. A person's rights come from its kind, so the scope
  * bits only ever gate a key — but they are set to what that kind could mint, so §5's subset
- * rule has something to bite on: a phone gets every scope but `apps`. */
+ * rule has something to bite on: since K2b a person is a person, `apps` included. */
 static uint8_t person_scopes(uint8_t kind)
 {
-    if (kind == ORB_KIND_PHONE) return (uint8_t)(ORB_SCOPE_READ | ORB_SCOPE_SETTINGS |
-                                                 ORB_SCOPE_THEMES | ORB_SCOPE_CONTROL);
+    (void)kind;
     return (uint8_t)(ORB_SCOPE_READ | ORB_SCOPE_SETTINGS | ORB_SCOPE_THEMES |
                      ORB_SCOPE_APPS | ORB_SCOPE_CONTROL);
 }
@@ -1041,6 +1060,112 @@ void orb_auth_pair_answer(orb_auth_t *a, bool yes, int64_t now)
     orb_wipe(a->p_shared, 32);
     orb_wipe(a->p_pkc, 32);
     orb_wipe(a->p_pko, 32);
+}
+
+/* ---- K2b §3.2: the factory reset card, one at a time ----------------------------- */
+
+static int reset_id_body(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                         int64_t now, char *out, size_t cap, uint8_t id[8])
+{
+    static const char *const KEYS[] = { "reset" };
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used)
+        return deny(a, now, "forbidden", out, cap);
+    if (a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || strlen(f[0].s) != 16 ||
+        !hex_field(f[0].s, id, 8)) return deny(a, now, "bad_request", out, cap);
+    reset_prune(a, now);
+    if (a->r_st == ORB_RESET_NONE || memcmp(a->r_cid, a->callers[caller].id, 8) != 0 ||
+        !orb_ct_eq(a->r_id, id, 8)) return deny(a, now, "no_reset", out, cap);
+    return 0;
+}
+
+int orb_auth_reset_request(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                           int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "confirm" };
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+    orb_caller_t *c;
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used)
+        return deny(a, now, "forbidden", out, cap);
+    c = &a->callers[caller];
+    if (c->kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || strcmp(f[0].s, "ALL") != 0)
+        return deny(a, now, "bad_request", out, cap);
+    reset_prune(a, now);
+    pair_prune(a, now);
+    if (a->r_st != ORB_RESET_NONE || a->p_st == P_BEGIN || a->p_st == P_CONFIRM)
+        return deny(a, now, "card_busy", out, cap);
+    if (!a->rng) return deny(a, now, "bad_request", out, cap);
+    a->rng(a->r_id, 8);
+    memcpy(a->r_cid, c->id, 8);                   /* the person, not the slot they sit in */
+    memcpy(a->r_name, c->name, sizeof a->r_name);
+    a->r_kind = c->kind;
+    a->r_begin = now;
+    a->r_st = ORB_RESET_WAITING;
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"state\":\"confirm\",\"reset\":\"");
+    sb_hex(&b, a->r_id, 8);
+    sb_str(&b, "\",\"expires\":");
+    sb_num(&b, ORB_AUTH_RESET_TTL_S);
+    sb_ch(&b, '}');
+    if (sb_done(&b) == 0) { reset_drop(a); return 413; }
+    return 200;
+}
+
+int orb_auth_reset_wait(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                        int64_t now, char *out, size_t cap)
+{
+    uint8_t id[8];
+    const int rc = reset_id_body(a, caller, json_ct, body, n, now, out, cap, id);
+
+    if (rc != 0) return rc;
+    if (a->r_st == ORB_RESET_CONFIRMED) return say("{\"state\":\"resetting\"}", out, cap);
+    return say("{\"state\":\"confirm\"}", out, cap);
+}
+
+int orb_auth_reset_cancel(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                          int64_t now, char *out, size_t cap)
+{
+    uint8_t id[8];
+    const int rc = reset_id_body(a, caller, json_ct, body, n, now, out, cap, id);
+
+    if (rc != 0) return rc;
+    if (a->r_st == ORB_RESET_CONFIRMED) return deny(a, now, "too_late", out, cap);
+    reset_drop(a);
+    return say("{\"state\":\"cancelled\"}", out, cap);
+}
+
+int orb_auth_reset_on_glass(orb_auth_t *a, int64_t now, char name[ORB_AUTH_NAME_MAX + 1],
+                            uint8_t *kind)
+{
+    reset_prune(a, now);
+    if (a->r_st == ORB_RESET_NONE) return ORB_RESET_NONE;
+    memcpy(name, a->r_name, sizeof a->r_name);
+    if (kind) *kind = a->r_kind;
+    return (int)a->r_st;
+}
+
+bool orb_auth_reset_answer(orb_auth_t *a, bool yes, int64_t now)
+{
+    reset_prune(a, now);
+    if (a->r_st != ORB_RESET_WAITING) return false;      /* none, or already decided */
+    if (yes && now - a->r_begin < (int64_t)ORB_AUTH_RESET_ARM_MS)
+        return false;                        /* too soon: neither yes nor no (§3.2) */
+    if (!yes) { reset_drop(a); return false; }
+    a->r_st = ORB_RESET_CONFIRMED;           /* final: the poll answers resetting from here */
+    return true;
 }
 
 /* The Settings PAIRED page's second press (§9): the record goes, RAM and NVS at once. */

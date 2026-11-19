@@ -215,6 +215,9 @@ func TestProxyAppUploadIsDeletableByTheCardDoor(t *testing.T) {
 	}
 }
 
+// The older door takes the word in the query and has neither the glass card nor
+// the knob; the Manager's factory flow lives in reset_lan_test.go, and this is
+// the older-firmware proof.
 func TestProxyFactoryDoorCarriesItsWord(t *testing.T) {
 	backend := httptest.NewServer(orbfake.New())
 	defer backend.Close()

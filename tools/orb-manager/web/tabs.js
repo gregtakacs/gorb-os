@@ -2987,11 +2987,13 @@ $("#fm-file").addEventListener("change", async () => {
 
 // ---- the Firmware face's reset button, LAN arm included ------------------------
 // The reset modal's opener, gate and press, all of them: app.js keeps only the
-// dismissals. RESET ALL over a lead is the cable arm. A v1.1.18 board answers
-// the same wipe at /api/v1/factory, so the dialog has a second reach — and a
-// typed ALL, because this is the one LAN verb that can make the orb this page
-// is open disappear into its own provisioning AP. The firmware erase stays
-// cable-only: lonely is a whole reflash decision no network door should hold.
+// dismissals, and those route back through rtClose so a waiting card is put
+// away. RESET ALL over a lead is the cable arm. A paired K2 board takes the
+// same wipe over the LAN too — through the hub's signing proxy, but with the
+// confirmation on its own glass: the panel asks, the knob answers, and a typed
+// word plays no part. A v1.1.18 board has no card, so that arm keeps the typed
+// ALL its door demands. The firmware erase stays cable-only: lonely is a whole
+// reflash decision no network door should hold.
 function tabFwAtLeast(major, minor, patch) {
   const m = /v(\d+)\.(\d+)\.(\d+)/.exec(fwStamp || "");
   if (!m) return false;   // an unreadable stamp gates the door closed, as everywhere else
@@ -3009,40 +3011,102 @@ function rtAllowed() {
     && ($("#rt-settings").checked || $("#rt-firmware").checked);
 }
 
+// Which LAN arm the card stands on: "ask" is the factory flow — the orb shows a
+// card on its glass and only its knob settles it, so nothing is typed here.
+// "old" is v1.1.18's door, which wipes on the word in the query and so wants
+// ALL typed as ever. A board that authenticates but has no plain address to
+// reach (no answer, or an IPv6 one the lease never shows) gets neither arm:
+// the cable still speaks.
+function rtArmMode() {
+  if ($("#rt-choices").hidden) return "";
+  const ip = (current.ip || "").trim();
+  const plain = !!ip && ip.indexOf(":") < 0;
+  if (current.auth === true) return plain ? "ask" : "";
+  return plain && tabFwAtLeast(1, 1, 18) ? "old" : "";
+}
+
 function rtLanSettings() {
-  return $("#rt-mask").dataset.lan === "1"
-    && $("#rt-settings").checked && !$("#rt-firmware").checked;
+  return rtArmMode() === "old" && $("#rt-settings").checked && !$("#rt-firmware").checked;
+}
+
+// The word box and the firmware row sit on rules app.css gives their own
+// display — `.row{display:flex}`, `label{display:flex}` — which outrank the
+// hidden attribute's rule from the user agent sheet, exactly the trap app.css
+// answers with named [hidden] rules for a dozen other elements. These two are
+// this dialog's own furniture, so the dialog says it to them itself: hidden
+// for the truth, and the inline style to make the truth show.
+function rtPutAway(el, away) {
+  el.hidden = away;
+  el.style.display = away ? "none" : "";
 }
 
 function rtGate() {
-  $("#rt-go").disabled = !rtAllowed()
-    || (rtLanSettings() && $("#rt-word").value.trim().toUpperCase() !== "ALL");
-  $("#rt-wordrow").hidden = !rtLanSettings();
+  const go = $("#rt-go");
+  rtPutAway($("#rt-wordrow"), !(go.dataset.mode === "lan" && go.dataset.lanmode === "old"));
+  if (go.dataset.mode === "none") { go.disabled = true; return; }
+  if (go.dataset.mode === "lan" && go.dataset.lanmode === "ask") {
+    // Once the card stands, the button belongs to the orb's answer; nothing
+    // short of a settled card or a fresh dialog hands it back.
+    go.disabled = rtWaitId !== "";
+    return;
+  }
+  if (go.dataset.mode === "lan") {
+    // The old door's arm: the word is the whole gate, as it has always been.
+    go.disabled = !rtAllowed() || !rtLanSettings()
+      || $("#rt-word").value.trim().toUpperCase() !== "ALL";
+    return;
+  }
+  go.disabled = !rtAllowed();   // the cable card: the firmware row is the added gate
 }
 
-$("#mn-resetbtn").onclick = () => {
+$("#mn-resetbtn").onclick = async () => {
+  // One flow at a time: a previous card's watch is stopped here, and a card
+  // still waiting on its knob is cancelled and awaited now, so the hub is not
+  // left holding a card this page forgot about.
+  rtCloseFlow();
+  await rtCancelPromise;
   const port = current.port;
-  // K2 (ruling 55): a board that enforces pairing is not reset over the LAN from
-  // this page. The wipe erases the orb's keyring, which would cut the very pair
-  // the door needs to be stood at, so the door stays shut and says where the
-  // press lives instead: the orb's own glass, or the cable.
-  const authOn = current.auth === true;
-  const lan = !port && !!current.ip && tabFwAtLeast(1, 1, 18) && !authOn;
-  $("#rt-sub").textContent = port ? "on cable " + port
-    : lan ? "over the LAN at " + current.ip + " \u2014 settings only; the firmware erase needs the cable"
-          : authOn && !port && current.ip
-            ? "a factory reset is done on the orb itself or over the USB cable"
-            : "not on a cable of this computer"
-              + (current.ip && !lan ? " \u2014 this board's firmware has no LAN reset door yet" : "");
-  $("#rt-choices").hidden = !(port || lan);
-  $("#rt-settings").checked = true;
-  $("#rt-settings").disabled = false;
+  const ip = (current.ip || "").trim();
+  const plain = !!ip && ip.indexOf(":") < 0;
+  // K2 (ruling 60): a paired board is factory-reset over the LAN by asking the
+  // orb — a card on its glass, settled by its knob. The word typed here plays
+  // no part in that ceremony, and the box that collected it is put away.
+  const ask = !port && plain && current.auth === true;
+  const go = $("#rt-go");
+  const row = $("#rt-firmwarew");
+  rtPutAway(row, !port);                      // an erase is a cable decision, always
+  row.querySelector("input").checked = false;
   $("#rt-firmware").checked = false;
-  $("#rt-firmware").disabled = !port;   // lonely is cable-only, whatever the board runs
+  $("#rt-firmware").disabled = !port;         // lonely is cable-only, whatever the board runs
   $("#rt-word").value = "";
   $("#rt-state").textContent = "";
-  $("#rt-mask").dataset.lan = lan ? "1" : "";
-  rtGate();
+  $("#rt-choices").hidden = false;
+  $("#rt-settings").checked = true;
+  $("#rt-settings").disabled = false;
+  if (port) {
+    go.dataset.mode = "erase";
+    go.dataset.lanmode = "";
+    $("#rt-sub").textContent = "on cable " + port
+      + " \u2014 settings only; the firmware erase needs the cable";
+  } else if (ask) {
+    go.dataset.mode = "lan";
+    go.dataset.lanmode = "ask";
+    $("#rt-sub").textContent = "over the LAN at " + ip
+      + " \u2014 settings only; the orb asks for a press of its knob";
+  } else if (plain && tabFwAtLeast(1, 1, 18)) {
+    go.dataset.mode = "lan";
+    go.dataset.lanmode = "old";
+    $("#rt-sub").textContent = "over the LAN at " + ip
+      + " \u2014 settings only; the firmware erase needs the cable";
+  } else {
+    go.dataset.mode = "none";
+    go.dataset.lanmode = "";
+    $("#rt-choices").hidden = true;
+    $("#rt-sub").textContent = "plug in the USB cable, then reload this page"
+      + (plain ? " \u2014 this board's firmware has no LAN reset door yet" : "");
+  }
+  rtPutAway($("#rt-wordrow"), go.dataset.lanmode !== "old");
+  go.disabled = go.dataset.mode === "none";
   $("#rt-mask").hidden = false;
 };
 
@@ -3057,7 +3121,7 @@ $("#rt-word").addEventListener("input", rtGate);
 $("#rt-go").onclick = async () => {
   const state = $("#rt-state"), go = $("#rt-go");
   if (!rtAllowed() || go.disabled) return;
-  const port = current.port, lan = $("#rt-mask").dataset.lan === "1";
+  const port = current.port, lan = go.dataset.lanmode;
   go.disabled = true;
   try {
     if ($("#rt-firmware").checked) {
@@ -3074,7 +3138,9 @@ $("#rt-go").onclick = async () => {
         location.hash = "";
         $("#mn-find-note").textContent = "";
       }
-    } else if (lan) {
+    } else if (lan === "ask") {
+      await rtAsk(go, state);   // the factory flow; it owns the button meanwhile
+    } else if (lan === "old") {
       state.textContent = "clearing settings over the LAN\u2026";
       const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/factory?confirm=ALL",
         { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
@@ -3096,10 +3162,138 @@ $("#rt-go").onclick = async () => {
   } catch (e) {
     state.textContent = e.message;
   } finally {
-    go.disabled = false;
-    rtGate();
+    rtGate();   // re-arms the button exactly where the flow now stands
   }
 };
+
+// The firmware row, on cable cards only: a whole reflash decision is too large
+// for a checkbox buried under the choices, and the box it drives stays the one
+// state every other reader knows. Unchecking restores the settings arm as it
+// was; pressing Reset with it checked runs the very stream the old checkbox ran.
+$("#rt-firmwarew-box").onchange = (e) => {
+  const armed = e.target.checked;
+  $("#rt-firmware").checked = armed;
+  if (armed) $("#rt-settings").checked = true;
+  $("#rt-settings").disabled = armed;
+  rtGate();
+};
+
+// ---- the factory flow: the panel asks, the orb's knob answers -----------------
+// A paired K2 settles a factory card on its glass, not in this page. The press
+// sends one POST; the answer is whatever the orb says, and the watching starts
+// only once the card stands. One flow at a time: each carries a generation, and
+// any dismissal takes the watch down with it — and a card still waiting on its
+// knob is put back, best effort, before the panel lets the human walk.
+var rtGen = 0;
+var rtTimer = null;          // the pending wake-up, when a watch is running
+var rtWaitId = "";           // the card being watched, empty once it has settled
+var rtCancelPromise = Promise.resolve();
+
+function rtOrbPost(route, body) {
+  return hubFetch("/orb/" + encodeURIComponent(current.ip) + route, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+function rtStopWatch() {
+  rtGen++;             // any answer still in flight belongs to the old flow
+  rtWaitId = "";
+  if (rtTimer) { clearTimeout(rtTimer); rtTimer = null; }
+}
+
+// Every path that closes the card comes through here, and so through the cancel.
+function rtCloseFlow() {
+  const id = rtWaitId;
+  rtStopWatch();
+  if (id) {
+    rtCancelPromise = rtOrbPost("/api/v1/factory/cancel", { reset: id }).then(() => { }, () => { });
+  }
+}
+
+// Stop watching, take a waiting card down, and hide the dialog.
+function rtClose() {
+  rtCloseFlow();
+  $("#rt-mask").hidden = true;
+}
+
+$("#rt-cancel").onclick = () => rtClose();
+
+async function rtAsk(btn, state) {
+  const gen = rtGen;
+  state.textContent = "asking the orb\u2026";
+  let r, d = null;
+  try {
+    r = await rtOrbPost("/api/v1/factory", { confirm: "ALL" });
+    d = await r.json().catch(() => null);
+  } catch (e) {
+    state.textContent = "the orb did not answer";
+    btn.disabled = false;
+    return;
+  }
+  if (gen !== rtGen) return;             // the card was dismissed while asking
+  if (!r.ok || (d && d.error)) {
+    // Any refusal speaks the orb's own sentence — the busy door included.
+    state.textContent = (d && d.error) || ("HTTP " + r.status);
+    btn.disabled = false;
+    return;
+  }
+  rtWaitId = typeof d.reset === "string" ? d.reset : "";
+  state.textContent = "Press the knob on the orb to erase it. Turn the knob to cancel.";
+  btn.disabled = true;
+  rtWatch(gen, state, btn);
+}
+
+function rtWatch(gen, state, btn) {
+  rtTimer = setTimeout(async () => {
+    rtTimer = null;
+    if (gen !== rtGen) return;
+    let r, d = null;
+    try {
+      r = await rtOrbPost("/api/v1/factory/wait", { reset: rtWaitId });
+      d = await r.json().catch(() => null);
+    } catch (e) {
+      if (gen !== rtGen) return;
+      state.textContent = "The orb stopped answering. If you pressed its knob, it is erasing itself.";
+      return;
+    }
+    if (gen !== rtGen) return;
+    const st = (d && (d.status || d.state)) || "";   // the core answers `state`
+    if (r.status === 408 || st === "pending" || st === "confirm") {
+      // Nothing settled yet. The core answers a live wait with a plain
+      // confirm, not a long hang; this beat is one second of a watch whose
+      // real ending is a press, a cancellation, or the card's two-minute
+      // expiry — after which the wait turns to no_reset and the line below.
+      rtWatch(gen, state, btn);
+      return;
+    }
+    rtWaitId = "";                       // settled: a dismissal now owes no cancel
+    if (st === "resetting") {
+      state.textContent = "The orb is erasing itself and restarting as its own setup hotspot.";
+      pullFound();                       // the row must stop claiming its hub
+      return;
+    }
+    state.textContent = "Cancelled on the orb, or no answer in two minutes. Nothing was erased.";
+    btn.disabled = false;
+  }, 1000);
+}
+
+// The face's own test hook for the LAN factory flow, shared with the human's
+// press: current.ip must be a plain address the hub can reach. The suite drives
+// this against the enforcing fake; it answers null when this card stands on no
+// LAN ask arm, and otherwise a promise kept once the flow reaches its verdict.
+function rtOpenAskFlow() {
+  if (rtArmMode() !== "ask") return null;
+  const state = $("#rt-state"), go = $("#rt-go");
+  go.dataset.mode = "lan";
+  go.dataset.lanmode = "ask";
+  go.disabled = true;                    // the press's lock, same as the press itself
+  return rtAsk(go, state).then(() => ({
+    waited: () => rtWaitId,
+    state: () => state.textContent,
+  }));
+}
 
 // app.js's loadThemes reports through these two instead of writing a flag across
 // the file boundary: each classic script owns its own declarations, and the

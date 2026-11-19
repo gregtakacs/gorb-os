@@ -147,6 +147,15 @@ h2+div>.app:first-child{border-top:0}
   </div>
 </section>
 
+<section id="resetSec">
+  <h2>Factory reset</h2>
+  <div class="row">
+    <div class="lab">Erase this orb<div class="help">Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything.</div></div>
+    <button class="act" id="rs" type="button">Factory reset</button>
+    <div class="msg" id="rsmsg"></div>
+  </div>
+</section>
+
 <section id="pairSec" hidden>
   <h2>Pair this phone</h2>
   <div class="row">
@@ -367,9 +376,9 @@ function cat(parts) {
 // ---- end orbauth.js
 
 // ---- pairing and signing: the page's caller side (design §3–§5) ----
-// The one place the secret is kept: localStorage["orbpair:v1"], per origin — which is why
-// homeTip prefers orb-<mac6>.local, an address the router cannot change. The secret never
-// enters the DOM and nothing logs it.
+// The one place the secret is kept: localStorage["orbpair:v1"], per origin. K2b §5: the page
+// is opened at the orb's IP, and this phone's pairing belongs to that address — a new IP
+// means pairing again here. The secret never enters the DOM and nothing logs it.
 var STORE = "orbpair:v1";
 var pairSec = null, pairName = null, pairBtn = null, pairMsg = null, locHint = null;
 var CUR = null;                  // {id, secret(64 hex), mac} while paired to this orb
@@ -587,7 +596,7 @@ function pairOk(d, callerId) {
 // ---- Paired and API keys (design §9, §5): shown only while paired ----
 var pairedBox = null, keysBox = null, keysBody = null;   // top-level so they hold across reloads
 var keyTypeNow = 0;
-var KEY_SCOPES = ["read", "settings", "themes", "control"];
+var KEY_SCOPES = ["read", "settings", "themes", "apps", "control"];
 var keyCB = [];
 
 function kindText(c) {
@@ -767,11 +776,10 @@ function authView(mode) {
   }
   if (mode === "unpaired") {
     pairBack();
-    locHint.textContent = "";
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)) {
-      var host = "orb-" + String(STATUS_MAC).slice(-6) + ".local";
-      locHint.textContent = "Already paired at " + host + "? Open that address instead.";
-    }
+    // K2b §5: the pairing belongs to the address this page was opened at, so no mDNS name is
+    // offered here: many Android phones cannot resolve one, and pairing under it would not
+    // survive the router anyway. The IP in the QR is the address that counts.
+    locHint.textContent = "This phone pairs once per address. If the orb's address changed, pair again here; the old pairing can be removed on the orb in Settings, PAIRED.";
   }
   if (mode === "paired") {
     pairedBox = $("paired");
@@ -790,37 +798,16 @@ function pairedRun() {
     return loadApps().then(loadThemes, function (e) { fail(e); return loadThemes(); });
   }).then(null, fail);
 }
-// The home-screen tip. An icon added from an IP address breaks when the router hands the orb
-// a new one — and so does the pairing, which lives in per-origin storage: a phone that paired
-// at the name keeps it whatever the router does. The orb answers to orb-<last six of its
-// MAC>.local (orb_mdns), which iPhones resolve and many Android phones do not, so the page
-// asks once whether this phone reaches that name (an opaque no-cors request: it only has to
-// arrive) and suggests it if so; otherwise it suggests a fixed address from the router.
+// The home-screen tip. Since K2b (ruling 55 as amended) the QR and this icon point at the
+// orb's IP: the pairing lives in this origin's storage, so it belongs to the address the phone
+// opened, and a new IP means pairing again. No mDNS name is probed or suggested — many Android
+// phones cannot resolve one, an opaque no-cors probe said nothing useful either way, and the
+// pairing would not follow the name even when the probe arrived.
 function homeTip(s) {
   var standalone = window.navigator.standalone ||
                    (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
   if (standalone || !s.mac) return;
-  var p = $("home"), host = "orb-" + String(s.mac).slice(-6) + ".local";
-  p.textContent = "Add this page to your home screen to open it like an app.";
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)) return;
-  var done = false;
-  // after the page's own requests, but outside the lane: a name that never resolves can
-  // take many seconds to fail, and nothing else may wait behind it
-  var ask = orbRaw("http://" + host + "/api/v1/status", { mode: "no-cors", cache: "no-store" });
-  setTimeout(function () { if (!done) { done = true; noName(); } }, 4000);
-  ask.then(function () {
-    if (done) return;
-    done = true;
-    p.textContent = "Add this page to your home screen to open it like an app: open ";
-    var a = el("a", "", "http://" + host + "/");
-    a.href = "http://" + host + "/";
-    p.appendChild(a);
-    p.appendChild(document.createTextNode(" first, so the icon keeps working if the orb's address changes."));
-  }, function () { if (!done) { done = true; noName(); } });
-  function noName() {
-    p.textContent = "Add this page to your home screen to open it like an app. Give the orb a fixed " +
-                    "address in your router first, so the icon keeps working.";
-  }
+  $("home").textContent = "Add this page to your home screen to open it like an app. Give the orb a fixed address in your router first: the icon and this phone's pairing belong to this address.";
 }
 $("nm").onchange = function () {
   var v = $("nm").value.trim();
@@ -1498,8 +1485,90 @@ $("rp").onclick = function () {
          "restarting into setup: scan the code on the orb's glass");
 };
 
+// ---- Factory reset (k2b-design §6): ask, follow the knob's answer, cancel ----
+// The card waits on the orb's glass and only its physical knob can confirm it; this page
+// learns the answer by polling /api/v1/factory/wait about once a second. One flow at a
+// time: a generation counter, as pairFlow's, makes a Cancel, an answer or a newer request
+// stop the old poll loop. Every request is a postJSON: orbFetch signs it, and a refusal
+// shows the orb's own sentence, never markup. A page-side Cancel takes this phone's own
+// card off; a turn of the orb's knob cancels too, and the flow learns that from the 410.
+var rsBtn = null, rsMsg = null;
+var resetFlow = 0;                        // generations: Cancel or an answer stops the wait loop
+var resetWait = false;                    // our card is on the glass, waiting for the knob
+var resetId = "";                         // the 16 hex digits this flow was answered
+function resetInit() {
+  rsBtn = $("rs"); rsMsg = $("rsmsg");
+  // a second click while the ask is still in flight does nothing: there is no card
+  // to cancel yet (resetId is the card's id, empty between flows)
+  rsBtn.onclick = function () {
+    if (resetWait && resetId) resetCancel();
+    else if (!resetWait) resetAsk();
+  };
+}
+function resetBack() {
+  resetWait = false;
+  rsBtn.textContent = "Factory reset";
+  rsBtn.disabled = false;
+}
+function resetAsk() {
+  var gen = ++resetFlow;                  // any older flow's answer is now dead
+  resetWait = true;
+  resetId = "";                           // no card until the orb names one
+  postJSON("/api/v1/factory", { confirm: "ALL" }).then(function (d) {
+    if (gen !== resetFlow) return;
+    resetId = d.reset;
+    rsBtn.textContent = "Cancel";
+    say(rsMsg, "Press the knob on the orb to erase it. Turn the knob to cancel.");
+    resetPoll(gen);
+  }, function (e) {
+    if (gen !== resetFlow) return;        // §6 step 5: the orb's own sentence, button unchanged
+    resetBack();
+    say(rsMsg, e.message, true);
+  });
+}
+function resetPoll(gen) {
+  if (gen !== resetFlow) return;
+  postJSON("/api/v1/factory/wait", { reset: resetId }).then(function (d) {
+    if (gen !== resetFlow) return;
+    if (d.state === "resetting") {        // §6 step 3: the knob was pressed; this is final
+      resetFlow++;
+      resetWait = false;
+      pairForget();                       // the orb restarts as a new orb; this pairing is done
+      rsBtn.textContent = "Factory reset";
+      rsBtn.disabled = true;
+      say(rsMsg, "The orb is erasing itself and restarting. Set it up again from its own Wi-Fi hotspot, then pair this phone again.");
+      return;
+    }
+    setTimeout(function () { resetPoll(gen); }, 1000);   // still waiting, about once a second
+  }, function (e) {
+    if (gen !== resetFlow) return;
+    resetFlow++;                          // every answer below stops this loop
+    resetBack();
+    if (e.orbStatus === 410) {            // §6 step 4: turned on the dial, or two minutes gone
+      say(rsMsg, "Cancelled on the orb, or no answer in two minutes. Nothing was erased.");
+    } else if (e.orbStatus) {             // some other refusal on the poll: the orb's sentence
+      say(rsMsg, e.message, true);
+    } else {                              // §6 step 6: gone mid-card — most likely erasing
+      say(rsMsg, "The orb stopped answering. If you pressed its knob, it is erasing itself.", true);
+    }
+  });
+}
+function resetCancel() {
+  if (!resetWait) return;
+  resetFlow++;                            // the wait loop stops here, before the answer
+  resetWait = false;
+  postJSON("/api/v1/factory/cancel", { reset: resetId }).then(function () {
+    resetBack();                          // §6 step 2
+    say(rsMsg, "Cancelled. Nothing was erased.");
+  }, function (e) {
+    resetBack();                          // e.g. too_late: the knob was faster
+    say(rsMsg, e.message, true);
+  });
+}
+
 function fail(e) { $("sub").textContent = "could not reach the orb: " + e.message; }
 pairInit();
+resetInit();
 // K2: status first. Pre-K2 firmware (no auth in status): everything as before, unsigned.
 // A K2 orb this phone has not paired: the header's facts and the pair card, nothing else.
 // Paired: everything, with the Paired and API keys sections.

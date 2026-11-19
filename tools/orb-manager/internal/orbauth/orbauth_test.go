@@ -521,8 +521,9 @@ func TestPairing(t *testing.T) {
 	if c == nil || c.Name != "Phone" || c.Kind != "phone" {
 		t.Fatalf("the press left no caller: %+v", c)
 	}
-	if c.Scopes&ScopeApps != 0 {
-		t.Errorf("a phone may not install, §6: scopes %d", c.Scopes)
+	// Phones carry the manager's rights, ruling 55 as amended: the install right is one of them.
+	if c.Scopes&ScopeApps == 0 {
+		t.Errorf("a phone carries every person right: scopes %d", c.Scopes)
 	}
 	*now += PairedKeepS + 1
 	if _, _, e := v.S.PairWait(id); e == nil || e.Code != "no_pairing" {
@@ -622,7 +623,6 @@ func TestKeys(t *testing.T) {
 		{"an empty list", creator, "signed", nil},
 		{"a duplicate", creator, "signed", []string{"read", "read"}},
 		{"an unknown name", creator, "signed", []string{"everything"}},
-		{"more than the creator", phone, "signed", []string{"apps"}},
 		{"a bearer with two scopes", creator, "bearer", []string{"read", "control"}},
 		{"another type", creator, "opaque", []string{"read"}},
 	} {
@@ -632,6 +632,16 @@ func TestKeys(t *testing.T) {
 	}
 	if _, _, _, _, e := v.S.Keys(phone, nonce, "n", "signed", []string{"control"}); e != nil {
 		t.Errorf("a phone may mint what it holds: %v", e)
+	}
+	// §6 kept `apps` from a phone and ruling 55 as amended gives it back: the mint takes the one
+	// scope the caller asked for, and the caller behind it now holds all five.
+	if _, _, list, _, e := v.S.Keys(phone, nonce, "n", "signed", []string{"apps"}); e != nil {
+		t.Errorf("a phone may mint the apps scope now: %v", e)
+	} else if strings.Join(list, ",") != "apps" {
+		t.Errorf("what a phone minted: %v, want the one scope it asked for", list)
+	}
+	if c := v.S.Caller(phone.ID); c == nil || c.Scopes != PersonScopes("phone") {
+		t.Errorf("what a phone holds: %+v, want the five person rights", c)
 	}
 	if _, _, _, _, e := v.S.Keys(k, nonce, "n", "signed", []string{"read"}); e == nil || e.Code != "forbidden" {
 		t.Errorf("a key minting a key: %+v, want forbidden", e)
@@ -789,9 +799,12 @@ func TestGateOrder(t *testing.T) {
 			t.Errorf("%s on the station network: %+v, want unpaired", tc.target, d.Err)
 		}
 	}
-	// Step 4: the LAN never reaches these, and the factory row says why in its own words.
+	// Step 4: the NEVER doors answer forbidden to everyone, and the factory's three doors are
+	// reachable people-only doors like any other (§8's step 4 as ruling 55 as amended rewrites it).
 	for _, tc := range []struct{ method, target, code string }{
-		{http.MethodPost, "/api/v1/factory", "not_over_lan"},
+		{http.MethodPost, "/api/v1/factory", "unpaired"},
+		{http.MethodPost, "/api/v1/factory/wait", "unpaired"},
+		{http.MethodPost, "/api/v1/factory/cancel", "unpaired"},
 		{http.MethodGet, "/api/v1/screen", "forbidden"},
 		{http.MethodGet, "/api/v1/never", "forbidden"},
 		{http.MethodGet, "/etc/passwd", "forbidden"},
@@ -807,8 +820,19 @@ func TestGateOrder(t *testing.T) {
 			t.Errorf("%s: %+v, want %s", tc.target, d.Err, tc.code)
 		}
 	}
-	if d := v.Gate(at(http.MethodPost, "/api/v1/factory", testHost)); d.Err.Status != http.StatusForbidden {
-		t.Errorf("the factory row: status %d, want 403", d.Err.Status)
+	// The class answers with the status it always answers with: 403 for a door nothing reaches, and
+	// the ordinary 401 for a factory door nobody has signed at (§8's step 6).
+	for _, tc := range []struct {
+		method, target string
+		want           int
+	}{
+		{http.MethodGet, "/api/v1/screen", http.StatusForbidden},
+		{http.MethodGet, "/api/v1/never", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/factory", http.StatusUnauthorized},
+	} {
+		if d := v.Gate(at(tc.method, tc.target, testHost)); d.Err == nil || d.Err.Status != tc.want {
+			t.Errorf("%s: %+v, want status %d", tc.target, d.Err, tc.want)
+		}
 	}
 	// Step 4b: the debug doors exist only when the build says so.
 	v.Debug = true
@@ -856,23 +880,25 @@ func TestGateOrder(t *testing.T) {
 		t.Errorf("a bearer key signing: %+v, want unpaired", d.Err)
 	}
 
-	// Step 10: a person's rights are their kind's, and the two rows §6 writes are the two that bite.
+	// Step 10: a person's rights are their kind's, and since ruling 55 as amended every person kind
+	// holds every person right — the four rows §6 wrote as phones' have nothing left to refuse.
 	for _, tc := range []struct {
 		method, target string
 		by             *Caller
 		want           string
 	}{
-		{http.MethodPost, "/api/v1/apps/install", phone, "forbidden"},
-		{http.MethodPost, "/api/v1/apps/uninstall", phone, "forbidden"},
-		{http.MethodPost, "/api/v1/sd/app", phone, "forbidden"},
+		{http.MethodPost, "/api/v1/apps/install", phone, ""},
+		{http.MethodPost, "/api/v1/apps/uninstall", phone, ""},
+		{http.MethodPost, "/api/v1/sd/app", phone, ""},
 		{http.MethodPost, "/api/v1/sd/theme", phone, ""},
 		{http.MethodPost, "/api/v1/sd/write", phone, ""},
-		{http.MethodPost, "/api/v1/ota", phone, "forbidden"},
+		{http.MethodPost, "/api/v1/ota", phone, ""},
 		{http.MethodPost, "/api/v1/wifi/mode", phone, ""},
 		{http.MethodGet, "/api/v1/apps", phone, ""},
 		{http.MethodPost, "/api/v1/config", phone, ""},
 		{http.MethodPost, "/api/v1/name", phone, ""},
 		{http.MethodPost, "/api/v1/control/show", phone, ""},
+		{http.MethodPost, "/api/v1/factory", phone, ""}, // the door RESET opens for a person (§3.1)
 		{http.MethodPost, "/api/v1/apps/install", mgr, ""},
 		{http.MethodGet, "/api/v1/paired", phone, ""},
 	} {
@@ -884,6 +910,13 @@ func TestGateOrder(t *testing.T) {
 			t.Errorf("%s by %s: %+v, want %s", tc.target, tc.by.Name, d.Err, tc.want)
 		}
 	}
+	// §1's second wall, from the bearer side: RESET is not CONTROL, so step 5 is where a key's road
+	// to the factory door ends, and it ends with the word forbidden.
+	if d := v.Gate(bearer(http.MethodPost, "/api/v1/factory", own)); d.Err == nil ||
+		d.Err.Code != "forbidden" || d.Err.Status != http.StatusForbidden {
+		t.Errorf("a bearer key at the factory door: %+v, want forbidden 403", d.Err)
+	}
+
 	// Step 10b: the knob's one bucket, five deep, one back every 250 ms, and the answer that says
 	// come back in a second. §7.
 	var knobMs int64 = 1000
@@ -1362,7 +1395,7 @@ func TestTables(t *testing.T) {
 	known := map[Class]bool{}
 	for _, c := range []Class{ClassOpen, ClassCaptive, ClassPairing, ClassWifiSetup, ClassWifi,
 		ClassFirmware, ClassPairAdmin, ClassControl, ClassFiles, ClassThemes, ClassApps,
-		ClassSettings, ClassRead, ClassDebug, ClassNever} {
+		ClassSettings, ClassRead, ClassDebug, ClassNever, ClassReset} {
 		known[c] = true
 	}
 	seen := map[string]bool{}
@@ -1370,7 +1403,7 @@ func TestTables(t *testing.T) {
 		if !known[r.Class] {
 			t.Errorf("the route %s %s names the class %q, which is not one", r.Method, r.Path, r.Class)
 		}
-		if r.Class == ClassNever && r.Path != "/api/v1/factory" {
+		if r.Class == ClassNever {
 			t.Errorf("the route %s %s is in the table and never reachable, which is what a route "+
 				"the table does not name is for", r.Method, r.Path)
 		}
@@ -1435,4 +1468,384 @@ func TestTables(t *testing.T) {
 			t.Errorf("%q is not recoverable by syncing", name)
 		}
 	}
+}
+
+// TestReset is §3.1 and §4's factory card as the Session's machine and as the route's answer: a
+// person may ask and a key may not, the one-card rule is what card_busy is, the id and the two
+// minutes and the arm delay and the cancel and the erase are the five things a client can watch, and
+// removing the caller that asked takes the card down with it. The clock is a knob the test turns, so
+// the 1500 ms and the 120 s are measured rather than slept, and every body row goes through Gate and
+// Respond so that the hostile bodies are refused by the responder that ships.
+func TestReset(t *testing.T) {
+	v, now := newTestVerifier(t, 1763450000)
+	var ms int64 = 1763450000_000
+	v.S.SetKnobClock(func() int64 { return ms })
+	advance := func(d int64) { ms += d; *now += d / 1000 }
+	mgr := pairCaller(t, v, "Mgr", "manager", nil)
+	phone := pairCaller(t, v, "Phone", "phone", nil)
+	sdk := pairCaller(t, v, "Sdk", "sdk", nil)
+	key := pairKey(t, v, mgr, "control")
+
+	// askErr and askOK are the two halves of the door a caller can stand at, and beginErr is the
+	// same wall read from the pairing's side.
+	askErr := func(c *Caller, code string) {
+		t.Helper()
+		if _, e := v.S.ResetRequest(c); e == nil || e.Code != code {
+			t.Fatalf("%+v, want %s", e, code)
+		}
+	}
+	askOK := func(c *Caller) string {
+		t.Helper()
+		id, e := v.S.ResetRequest(c)
+		if e != nil {
+			t.Fatalf("a %s asks: %v", c.Kind, e)
+		}
+		if _, ok := Hex(id, IDHex); !ok {
+			t.Fatalf("the card id %q is not the 16 lowercase hex §3.1 says", id)
+		}
+		return id
+	}
+	beginErr := func(name, commit, code string) {
+		t.Helper()
+		if _, _, _, e := v.S.PairBegin(name, "phone", commit); e == nil || e.Code != code {
+			t.Fatalf("PairBegin(%s): %+v, want %s", name, e, code)
+		}
+	}
+	waitErr := func(c *Caller, id, code string) {
+		t.Helper()
+		if _, e := v.S.ResetWait(c, id); e == nil || e.Code != code {
+			t.Fatalf("%+v, want %s", e, code)
+		}
+	}
+	cancelErr := func(c *Caller, id, code string) {
+		t.Helper()
+		if e := v.S.ResetCancel(c, id); e == nil || e.Code != code {
+			t.Fatalf("%+v, want %s", e, code)
+		}
+	}
+	blank := func(what string) {
+		t.Helper()
+		if _, _, _, ok := v.S.ResetOnGlass(); ok {
+			t.Errorf("%s leaves a card on the glass", what)
+		}
+	}
+
+	// Row 1: every person kind holds the five rights §1 gives a person and may ask, and the answer
+	// is the id and the two minutes §3.1 writes. §6's old list, which ruling 55 as amended rewrote,
+	// excludes no kind any more.
+	for _, kind := range []string{"manager", "phone", "sdk"} {
+		c := pairCaller(t, v, "Extra-"+kind, kind, nil)
+		if c.Scopes != PersonScopes(kind) {
+			t.Errorf("%s holds %d, want the five person rights", kind, c.Scopes)
+		}
+		st, _, body := rst(v, c, "/api/v1/factory", []byte(`{"confirm":"ALL"}`))
+		if st != 200 {
+			t.Fatalf("%s asking: %d %s", kind, st, body)
+		}
+		id := rstField(body, "reset")
+		if !rstCard(t, string(body), id) {
+			t.Fatalf("%s asking: %s", kind, body)
+		}
+		if _, _, body := rstAt(v, c, "/api/v1/factory/cancel", id); !strings.Contains(string(body),
+			`"state":"cancelled"`) {
+			t.Errorf("%s cancelling: %s", kind, body)
+		}
+	}
+
+	// §3.1's second wall, and it is a refusal and not an absence: a key caller is forbidden at 403,
+	// the Session's own door says the same, and an unsigned request is the ordinary 401.
+	// A bearer key authenticates by its header and not by a signature, so that is how the row sends
+	// it: §8's step 5 is where a key's road to the factory door ends.
+	bear := at(http.MethodPost, "/api/v1/factory", testHost)
+	bear.Body = []byte(`{"confirm":"ALL"}`)
+	bear.ContentType = "application/json"
+	bear.ContentLen = int64(len(bear.Body))
+	bear.Headers.Set("Authorization", BearerHeader(key.ID, key.Secret))
+	if st, _, body := rstOf(v, bear); st != 403 || !strings.Contains(string(body), `"code":"forbidden"`) {
+		t.Errorf("a bearer key at the factory door: %d %s, want forbidden", st, body)
+	}
+	// The responder keeps the same wall the gate does, and the test says so at the responder: §3.1's
+	// second half is about the door, not only about the road to it.
+	if a, _ := v.Respond(Verdict{Caller: key, Class: ClassReset}, signed(v, key, http.MethodPost,
+		"/api/v1/factory", []byte(`{"confirm":"ALL"}`))); a.Status != 403 ||
+		!strings.Contains(string(a.Body), `"code":"forbidden"`) {
+		t.Errorf("a key at the responder's factory door: %d %s, want forbidden", a.Status, a.Body)
+	}
+	askErr(key, "forbidden")
+	askErr(nil, "forbidden")
+	if st, _, body := rst(v, nil, "/api/v1/factory", []byte(`{"confirm":"ALL"}`)); st != 401 ||
+		!strings.Contains(string(body), `"code":"unpaired"`) {
+		t.Errorf("nobody at the factory door: %d %s, want unpaired", st, body)
+	}
+
+	// Row 1, at the door itself: the wait answers confirm, the glass says who asked, and §4's by-id
+	// rule means a second caller's wait for the first caller's card is no_reset and not a lie.
+	card1 := askOK(phone)
+	if st, e := v.S.ResetWait(phone, card1); e != nil || st != "confirm" {
+		t.Errorf("the requester's own wait: %q %v, want confirm", st, e)
+	}
+	if name, kind, st, ok := v.S.ResetOnGlass(); !ok || st != "confirm" || name != "Phone" || kind != "phone" {
+		t.Errorf("the glass names the caller that asked: %q %q %q %v", name, kind, st, ok)
+	}
+	waitErr(mgr, card1, "no_reset")
+	waitErr(phone, strings.Repeat("0", IDHex), "no_reset")
+
+	// Row 2 and row 5, the two halves of one card on the glass: a second request is card_busy, a
+	// pairing is card_busy too, and the dead reveal below is the no_pairing §8's table says because a
+	// pairing that was never begun is not a card of either kind.
+	askErr(mgr, "card_busy")
+	beginErr("Later", CommitHex([]byte("later")), "card_busy")
+	if e := v.S.PairReveal("0123456789abcdef", strings.Repeat("ab", 32)); e == nil || e.Code != "no_pairing" {
+		t.Fatalf("the dead reveal: %+v, want no_pairing", e)
+	}
+	// Row 5: the wall is the same from the pairing's side, so the reset card comes down first and the
+	// only thing left standing is a pairing at the confirm stage the knob answers.
+	if e := v.S.ResetCancel(phone, card1); e != nil {
+		t.Fatalf("the requester's cancel: %v", e)
+	}
+	blank("the cancel")
+	pkLate, lperr := NewKeyPair()
+	if lperr != nil {
+		t.Fatalf("NewKeyPair: %v", lperr)
+	}
+	pid, _, _, berr := v.S.PairBegin("Late", "phone", CommitHex(pkLate.Public))
+	if berr != nil {
+		t.Fatalf("the pairing begins: %v", berr)
+	}
+	if e := v.S.PairReveal(pid, hex.EncodeToString(pkLate.Public)); e != nil {
+		t.Fatalf("the pairing reveals: %v", e)
+	}
+	askErr(mgr, "card_busy")
+	// Over a pairing card the refusal keeps its old name, which is the pair's own §8 row and not the
+	// new one: one glass, and the answer says which card is on it.
+	beginErr("Later", CommitHex([]byte("later")), "pairing_busy")
+	if e := v.S.PairKnob(false); e != nil {
+		t.Fatalf("a turn cancels the pairing card: %v", e)
+	}
+	card2 := askOK(mgr) // and the wall came down with the card that raised it
+
+	// Row 6: the two routes the id is good for, over the wire, from the requester's own hand.
+	if st, state, body := rstAt(v, mgr, "/api/v1/factory/wait", card2); st != 200 || state != "confirm" {
+		t.Errorf("the wait: %d %s, want confirm", st, body)
+	}
+	// Those routes take exactly the one body, whatever the card's own state is.
+	for _, body := range []string{`{}`, `{"reset":"zzzzzzzzzzzzzzzz"}`, `{"reset":"0123456789abcdef","x":1}`,
+		`{"reset":"0123456789ABCDEF"}`} {
+		if st, _, out := rst(v, mgr, "/api/v1/factory/wait", []byte(body)); st != 400 ||
+			!strings.Contains(string(out), `"code":"bad_request"`) {
+			t.Errorf("the wait's body %s: %d %s, want bad_request", body, st, out)
+		}
+		if st, _, out := rst(v, mgr, "/api/v1/factory/cancel", []byte(body)); st != 400 ||
+			!strings.Contains(string(out), `"code":"bad_request"`) {
+			t.Errorf("the cancel's body %s: %d %s, want bad_request", body, st, out)
+		}
+	}
+	// A well-formed id that is not this caller's card is no_reset, which is §4's other half; and the
+	// cancel is the end of the card, so a second cancel of the same id is the same answer.
+	cancelErr(mgr, strings.Repeat("f", IDHex), "no_reset")
+	if st, state, body := rstAt(v, mgr, "/api/v1/factory/cancel", card2); st != 200 || state != "cancelled" {
+		t.Errorf("the cancel over the wire: %d %s, want cancelled", st, body)
+	}
+	if st, _, body := rstAt(v, mgr, "/api/v1/factory/cancel", card2); st != 410 ||
+		!strings.Contains(string(body), `"code":"no_reset"`) {
+		t.Errorf("the second cancel: %d %s, want no_reset", st, body)
+	}
+	blank("the cancel")
+
+	// Row 4: the two minutes are the card's and not the caller's, and the removal of the caller that
+	// asked takes the card down with it — by id, and so not by luck of the list's order.
+	card3 := askOK(sdk)
+	advance(int64(ResetTTLS+1) * 1000)
+	waitErr(sdk, card3, "no_reset")
+	blank("the expiry")
+	card4 := askOK(sdk) // the expiry is the card's and not the caller's
+	if e := v.S.Remove(sdk.ID); e != nil {
+		t.Fatalf("Remove: %v", e)
+	}
+	blank("the requester's removal")
+	waitErr(sdk, card4, "no_reset")
+	// The last row of the waiting state: a cancel for an id that is nobody's card is no_reset, and the
+	// cancel of the caller's own card leaves the glass blank for whoever asks next.
+	cardP := askOK(phone)
+	cancelErr(phone, strings.Repeat("e", IDHex), "no_reset")
+	if e := v.S.ResetCancel(phone, cardP); e != nil {
+		t.Fatalf("the cancel of the card that is up: %v", e)
+	}
+
+	// Row 3, the part the glass is for: the press before the arm delay is neither a yes nor a no,
+	// the press at the delay is the yes, and from there the card is the point of no return — the
+	// wait says resetting, the cancel is too_late, and nothing else may ask for anything.
+	card5 := askOK(mgr)
+	advance(ResetArmMs - 1)
+	if v.S.ResetKnob(true) {
+		t.Errorf("the press at %d ms is neither a yes nor a no", ResetArmMs-1)
+	}
+	if name, kind, st, ok := v.S.ResetOnGlass(); !ok || st != "confirm" || name != "Mgr" || kind != "manager" {
+		t.Errorf("the ignored press left %q %q %q %v", name, kind, st, ok)
+	}
+	advance(1)
+	if !v.S.ResetKnob(true) {
+		t.Errorf("the press at exactly %d ms confirms", ResetArmMs)
+	}
+	if st, e := v.S.ResetWait(mgr, card5); e != nil || st != "resetting" {
+		t.Errorf("the wait after the press: %q %v, want resetting", st, e)
+	}
+	if _, _, body := rstAt(v, mgr, "/api/v1/factory/cancel", card5); !strings.Contains(string(body),
+		`"code":"too_late"`) {
+		t.Errorf("the cancel after the press: %s, want too_late", body)
+	}
+	askErr(phone, "card_busy")
+	if _, _, _, e := v.S.PairBegin("Late", "phone", CommitHex([]byte("late4"))); e == nil ||
+		e.Code != "card_busy" {
+		t.Errorf("a pairing over a confirming card: %+v, want card_busy", e)
+	}
+	// A confirming card is final: the two minutes are a waiting card's life and not this one's, and
+	// the card the design says the boot ends with is the only thing that takes it off the glass.
+	advance(2 * 60 * 1000)
+	if st, e := v.S.ResetWait(mgr, card5); e != nil || st != "resetting" {
+		t.Errorf("the wait after the TTL on a confirming card: %q %v, want resetting", st, e)
+	}
+	// The wipe is the end of the card and of every caller, and the door is the same door after it.
+	v.S.FactoryReset()
+	if _, _, _, ok := v.S.ResetOnGlass(); ok {
+		t.Errorf("the wipe leaves a card on the glass")
+	}
+	// The gate is what knows the caller list, and the wipe took the list with it: the very request
+	// mgr made a moment ago is the 401 unpaired §8's step 6 answers with.
+	if st, _, body := rst(v, mgr, "/api/v1/factory", []byte(`{"confirm":"ALL"}`)); st != 401 ||
+		!strings.Contains(string(body), `"code":"unpaired"`) {
+		t.Errorf("a caller outliving the wipe: %d %s, want unpaired", st, body)
+	}
+	again := pairCaller(t, v, "Again", "manager", nil)
+	if _, e := v.S.ResetRequest(again); e != nil {
+		t.Errorf("the factory is not changed by a wipe: %v", e)
+	}
+
+	// §4's four new rows, at the statuses the table gives them and in the order the C table keeps
+	// them, and the row §8 loses is gone from the table — which the full order below pins: an
+	// order check that passes is a row-set check, and it cannot be written without naming what
+	// the amendment deleted.
+	order := []string{"wrong_host", "unpaired", "stale_boot", "stale_time", "bad_signature", "replayed",
+		"forbidden", "card_busy", "no_reset", "too_late", "reset_on_glass", "busy", "slow_down",
+		"too_large", "bad_request", "json_only", "full", "pairing_busy", "no_pairing", "bad_commit",
+		"bad_key", "no_such_caller", "no_such_app", "not_walkable", "pairing_on_glass",
+		"not_app_on_glass", "not_armed"}
+	if len(Refusals) != len(order) {
+		t.Fatalf("the table has %d rows, K2b's amendment leaves %d", len(Refusals), len(order))
+	}
+	byName := map[string]Refusal{}
+	for i, r := range Refusals {
+		byName[r.Code] = r
+		if r.Code != order[i] {
+			t.Errorf("row %d is %q, K2b's table says %q", i, r.Code, order[i])
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		say    string
+	}{
+		{"card_busy", 409, "another request is waiting on the orb's screen"},
+		{"no_reset", 410, "that factory reset is not waiting any more"},
+		{"too_late", 409, "the orb is already erasing itself"},
+		{"reset_on_glass", 409, "a factory reset is waiting on the orb's screen"},
+	} {
+		got := refuse(tc.name, 0, "")
+		if got.Status != tc.status || got.Say != tc.say {
+			t.Errorf("%s: %d %q, want %d %q", tc.name, got.Status, got.Say, tc.status, tc.say)
+		}
+		if in, ok := byName[tc.name]; !ok || in.Status != tc.status || in.Sentence != tc.say {
+			t.Errorf("%s is not the row §4 writes: %+v", tc.name, in)
+		}
+	}
+	// The three factory routes are RESET, and RESET is a class the tables know.
+	for _, path := range []string{"/api/v1/factory", "/api/v1/factory/wait", "/api/v1/factory/cancel"} {
+		if got := ClassOf(path, http.MethodPost); got != ClassReset {
+			t.Errorf("ClassOf(%q, POST) = %q, want RESET", path, got)
+		}
+		if got := ClassOf(path, http.MethodGet); got != ClassNever {
+			t.Errorf("%s by GET is not the route's method: %q", path, got)
+		}
+	}
+	// The class is the wall and the kind is the key to it: a person passes, and the phone is a person
+	// the way ruling 55 as amended writes it. The key is the second wall §1 raises.
+	for _, c := range []*Caller{mgr, phone, again} {
+		if !Allowed(c, ClassReset) {
+			t.Errorf("Allowed(%s, RESET) = false, and a person is a person", c.Kind)
+		}
+	}
+	if Allowed(key, ClassReset) {
+		t.Errorf("a key at the RESET door: want the wall §1's second half is")
+	}
+}
+
+// rstOf is the wire's whole exchange for one request: the gate's verdict, and the responder's
+// answer for the door that verdict says the request reached.
+func rstOf(v *Verifier, r *Request) (int, string, []byte) {
+	d := v.Gate(r)
+	if d.Err != nil {
+		return d.Err.Status, "", RefusalBody(d.Err)
+	}
+	a, _ := v.Respond(d, r)
+	return a.Status, rstField(a.Body, "state"), a.Body
+}
+
+// rst is one route over the wire, signature and all. A nil caller is an unsigned request, which the
+// gate answers before the responder ever sees a body.
+func rst(v *Verifier, c *Caller, path string, body []byte) (int, string, []byte) {
+	if c == nil {
+		r := at(http.MethodPost, path, testHost)
+		r.Body = body
+		r.ContentType = "application/json"
+		r.ContentLen = int64(len(body))
+		return rstOf(v, r)
+	}
+	return rstOf(v, signed(v, c, http.MethodPost, path, body))
+}
+
+// rstPlain is the same request with a Content-Type that is not JSON, which is the form post's shape.
+func rstPlain(v *Verifier, c *Caller, path string, body []byte) (int, string, []byte) {
+	r := signed(v, c, http.MethodPost, path, body)
+	r.ContentType = "text/plain"
+	return rstOf(v, r)
+}
+
+// rstAt is the wait or the cancel with the one body those routes take.
+func rstAt(v *Verifier, c *Caller, path, id string) (int, string, []byte) {
+	body := []byte(`{}`)
+	if id != "" {
+		body = []byte(`{"reset":"` + id + `"}`)
+	}
+	return rst(v, c, path, body)
+}
+
+// rstCard is §3.1's answer for the request route: the confirming state, the id and the two minutes.
+func rstCard(t *testing.T, body, id string) bool {
+	t.Helper()
+	if !strings.Contains(body, `"state":"confirm"`) || !strings.Contains(body, `"expires":120`) {
+		t.Errorf("%s, want the confirm state and the 120 s", body)
+		return false
+	}
+	if _, ok := Hex(id, IDHex); !ok { // Hex is the lowercase check as much as the length one
+		t.Errorf("reset %q is not the 16 lowercase hex §3.1 says", id)
+		return false
+	}
+	return true
+}
+
+// rstField is the little JSON reader the rows need: one top-level key's value, as a string.
+func rstField(body []byte, key string) string {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		return ""
+	}
+	raw, ok := m[key]
+	if !ok {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return string(raw)
 }

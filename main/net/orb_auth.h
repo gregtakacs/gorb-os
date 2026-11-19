@@ -10,7 +10,9 @@
  * what the verdict says (k2-3); nothing else decides.
  *
  * docs/specs/k2-design.md §2–§9 is the contract; every status, code and sentence in here is
- * §8's table verbatim. X25519, SHA-256, HMAC, hex and the constant-time compare come from
+ * §8's table verbatim. K2b (docs/specs/k2b-design.md) amends two of its lines: a phone is a
+ * person with a manager's rights (§1), and the factory reset is a signed route behind a card on
+ * the glass rather than a door the LAN never opens (§3, §4). X25519, SHA-256, HMAC, hex and the constant-time compare come from
  * orb_crypto.h (k2-1); body parsing comes from orb_json.h (D51) — a truncated value is a
  * refusal, never a shortened name.
  *
@@ -39,6 +41,8 @@ extern "C" {
 #define ORB_AUTH_KNOB_TOKENS   5        /* §7: the control bucket */
 #define ORB_AUTH_KNOB_REFILL_MS 250
 #define ORB_AUTH_LASTUSE_FLUSH_S 3600   /* §2: last_use hits NVS once an hour per caller */
+#define ORB_AUTH_RESET_TTL_S   120      /* a reset card lives this long */
+#define ORB_AUTH_RESET_ARM_MS  1500     /* a press this soon after the request is ignored */
 /* v1 + count + 8 records of 88 B + the trailing SHA-256. */
 #define ORB_AUTH_BLOB_MAX      738
 
@@ -53,7 +57,7 @@ typedef enum {
     ORB_AUTH_WIFI_SETUP, /* signed, except during a setup boot (§6) */
     ORB_AUTH_WIFI,
     ORB_AUTH_FIRMWARE,
-    ORB_AUTH_NEVER,      /* factory reset, and anything not in the table */
+    ORB_AUTH_NEVER,      /* anything the table does not name (§6): fail closed */
     ORB_AUTH_DEBUG,
     ORB_AUTH_PAIRADMIN,
     ORB_AUTH_CONTROL,
@@ -61,10 +65,13 @@ typedef enum {
     ORB_AUTH_THEMES,
     ORB_AUTH_APPS,
     ORB_AUTH_SETTINGS,
-    ORB_AUTH_READ
+    ORB_AUTH_READ,
+    ORB_AUTH_RESET       /* K2b §3: the three factory routes, behind a card on the glass */
 } orb_auth_class_t;
 
 enum { ORB_AUTH_M_GET = 1, ORB_AUTH_M_POST = 2, ORB_AUTH_M_OTHER = 3 };
+
+enum { ORB_RESET_NONE = 0, ORB_RESET_WAITING = 1, ORB_RESET_CONFIRMED = 2 };
 
 enum { ORB_KIND_MANAGER = 1, ORB_KIND_PHONE, ORB_KIND_SDK, ORB_KIND_KEY };
 enum { ORB_KEY_SIGNED = 1, ORB_KEY_BEARER = 2 };
@@ -97,6 +104,13 @@ typedef struct orb_auth {
     uint8_t  k_tok;
     int64_t  k_next, k_last;                  /* §7: the knob bucket */
     void   (*rng)(uint8_t *out, size_t n);    /* esp_fill_random on the orb */
+    /* K2b §3.2: the one reset card. Never in the blob — a card does not outlive the boot. */
+    uint8_t  r_st;                            /* ORB_RESET_* */
+    uint8_t  r_id[8];
+    uint8_t  r_cid[8];                        /* the requester's id, not its list index */
+    char     r_name[ORB_AUTH_NAME_MAX + 1];
+    uint8_t  r_kind;
+    int64_t  r_begin;                         /* monotonic ms, the arm and the TTL's zero */
 } orb_auth_t;
 
 /* ---- state ---- */
@@ -104,7 +118,8 @@ typedef struct orb_auth {
 /** An empty list and a fresh boot id from the rng. Also the host suite's reset. */
 void orb_auth_init(orb_auth_t *a, void (*rng)(uint8_t *out, size_t n));
 void orb_auth_boot_hex(const orb_auth_t *a, char out[33]);
-/** Factory reset: list emptied, pairing dropped, dirty so the blob gets rewritten. */
+/** Factory reset: list emptied, the pairing and any reset card dropped, dirty so the blob gets
+ *  rewritten. */
 void orb_auth_clear(orb_auth_t *a);
 
 /* ---- vocabulary ---- */
@@ -182,6 +197,22 @@ int orb_auth_keys_create(orb_auth_t *a, int creator, const char *nonce_hex, bool
 int orb_auth_paired_json(const orb_auth_t *a, int you, char *out, size_t cap);
 int orb_auth_paired_remove(orb_auth_t *a, bool json_ct, const char *body, size_t n,
                            char *out, size_t cap);
+
+/* ---- the factory reset card (K2b §3) ---- */
+
+/* `caller` is the verdict's caller index (s_gate_idx); `now` the monotonic ms clock. */
+int orb_auth_reset_request(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                           int64_t now, char *out, size_t cap);
+int orb_auth_reset_wait   (orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                           int64_t now, char *out, size_t cap);
+int orb_auth_reset_cancel (orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                           int64_t now, char *out, size_t cap);
+/* ORB_RESET_NONE, or WAITING / CONFIRMED with the requester's name and kind filled. */
+int orb_auth_reset_on_glass(orb_auth_t *a, int64_t now, char name[ORB_AUTH_NAME_MAX + 1],
+                            uint8_t *kind);
+/* The physical knob's answer. True exactly once: for the press that moved WAITING to
+ * CONFIRMED. The caller then runs the reset. */
+bool orb_auth_reset_answer(orb_auth_t *a, bool yes, int64_t now);
 
 /* ---- the glass (LVGL task, through orb_net's lock) ---- */
 

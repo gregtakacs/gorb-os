@@ -41,7 +41,7 @@ type k2 struct {
 	armed bool     // a press has given the knob to whatever is on the display
 
 	own   *Orb   // the device this state is, for the one timer the mode runs
-	press bool   // -autopress, which presses one second after a code goes on the glass
+	press bool   // -autopress: presses a pairing code a second after it lands, a reset card two s later
 	sum   string // the list as last written, so a save that changed nothing writes nothing
 }
 
@@ -93,8 +93,9 @@ func (o *Orb) Enforce(on bool) {
 }
 
 // SetAutoPress stands for the hand that is not there: after a reveal that put a code on the glass the
-// knob gets pressed one second later, which is what §3 step 3 asks a person to do. The code is still
-// printed, because the flag replaces the press and not the looking.
+// knob gets pressed one second later, which is what §3 step 3 asks a person to do, and after a reset
+// request that put K2b's card on the glass two seconds later, past the arm delay. The code and the
+// card are still printed, because the flag replaces the press and not the looking.
 func (o *Orb) SetAutoPress(on bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -196,8 +197,22 @@ func (o *Orb) LastPairing() (code, name string, ok bool) {
 	return k.v.LastPairing()
 }
 
+// ResetOnGlass is K2b §3.3's question with the gate down answered false: the requester's name
+// and kind, whether the card says confirm or resetting, and whether one is up at all.
+func (o *Orb) ResetOnGlass() (name, kind, state string, ok bool) {
+	o.mu.Lock()
+	k := o.k2
+	o.mu.Unlock()
+	if k == nil {
+		return "", "", "", false
+	}
+	return k.v.ResetOnGlass()
+}
+
 // Knob is the orb's own knob arriving from outside the HTTP surface: the press §3 step 3 asks for while
-// a pairing waits, and otherwise a press that arms the app on the display for the turns §7 sends it.
+// a pairing waits, the press K2b §3.2 asks for while a reset card waits, and otherwise a press that
+// arms the app on the display for the turns §7 sends it. A pairing card first if somehow both —
+// only one card is ever up, and the pairing answers to a turn exactly like the reset does.
 func (o *Orb) Knob(press bool) {
 	o.mu.Lock()
 	k := o.k2
@@ -207,6 +222,12 @@ func (o *Orb) Knob(press bool) {
 	}
 	if _, _, ok := k.v.PairOnGlass(); ok {
 		_ = k.v.PairKnob(press)
+		return
+	}
+	if _, _, _, ok := k.v.ResetOnGlass(); ok {
+		if k.v.ResetKnob(press) { // true exactly once: this press erases the orb, in 2 s
+			time.AfterFunc(2*time.Second, func() { k.applyReset() })
+		}
 		return
 	}
 	k.armed = true
@@ -233,9 +254,9 @@ func (o *Orb) KnobEvents() []string {
 	return append([]string(nil), o.k2.knobs...)
 }
 
-// FactoryReset is §11's last row through the door that owns it: the orb's own menu, or the cable. The
-// LAN route answers 403 for every caller at every rights level, so this is the only way a test empties
-// the list.
+// FactoryReset is §11's last row through the door that owns it: the orb's own menu, or the cable.
+// K2b's LAN door asks the glass first — this is the press-free half: the menu's second press, emptying
+// the list and the card with it, which is how a test resets a double between rows.
 func (o *Orb) FactoryReset() {
 	o.mu.Lock()
 	k := o.k2
@@ -245,6 +266,21 @@ func (o *Orb) FactoryReset() {
 	}
 	k.v.FactoryReset()
 	k.save(true)
+}
+
+// applyReset is K2b §8's delayed apply: the two seconds the firmware spends logging the intent
+// and arming its restart, spent here emptying the list, rewriting the -paired-file with it, and
+// putting back the device state serveFactory leaves. Until this runs the confirmed card is still
+// up and wait still answers resetting.
+func (k *k2) applyReset() {
+	k.v.FactoryReset()
+	k.save(true)
+	o := k.own
+	o.mu.Lock()
+	d := o.deviceLocked()
+	d.Name = "The Orb" // the word a factory reset leaves behind
+	d.TZ = ""
+	o.mu.Unlock()
 }
 
 // serveGate is §8 in front of the switch. It reads the body the way the design wants it read — whole,
@@ -310,6 +346,19 @@ func (k *k2) after(d orbauth.Verdict, path string, a orbauth.Answer) {
 			// makes a pairing look broken when it is only fast.
 			time.AfterFunc(time.Second, func() { k.own.Knob(true) })
 		}
+	}
+	if d.Class == orbauth.ClassReset && path == "/api/v1/factory" && k.press {
+		// K2b §8: the card line the glass would show, and the press two seconds later — past
+		// the 1500 ms arm delay, so it is the confirm the design asks for and not the ignored
+		// kind. The confirmed line prints only when that press is the one that landed.
+		name, kind, _, _ := k.v.ResetOnGlass()
+		fmt.Printf("factory reset card: %q (%s)\n", name, kind)
+		time.AfterFunc(2*time.Second, func() {
+			k.own.Knob(true)
+			if _, _, state, ok := k.v.ResetOnGlass(); ok && state == "resetting" {
+				fmt.Println("factory reset confirmed")
+			}
+		})
 	}
 	if d.Class == orbauth.ClassPairing || d.Class == orbauth.ClassPairAdmin {
 		k.save(false)

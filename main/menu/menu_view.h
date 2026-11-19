@@ -126,6 +126,18 @@ bool menu_view_share_gate(bool press);
  */
 bool menu_view_pair_gate(int32_t delta, bool press, bool lpress);
 
+/** k2b-3 (k2b-design §3.3): the factory-reset card, same frame and the same claim
+ *  on this poll's knob — a press on the physical encoder is the yes, a turn or a
+ *  long press is the no, and the caller that asked gets neither. Asked after
+ *  menu_view_pair_gate() and on the same physical numbers, because an erase is the
+ *  ask least safe to trust to anything but a hand: the router's card block erases
+ *  every injected and control event before either could be read as a confirmation.
+ *
+ *  The card stays on the glass after the confirming press, saying what is happening,
+ *  until the restart the erase ends in. False here means no ask is waiting, and the
+ *  card's own exit runs once the way the pairing card's does. */
+bool menu_view_reset_gate(int32_t delta, bool press, bool lpress);
+
 #ifdef __cplusplus
 }
 #endif

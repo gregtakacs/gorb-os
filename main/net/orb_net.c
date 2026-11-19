@@ -3389,9 +3389,27 @@ static bool gate_pairing_on_glass(void)
     return glass;
 }
 
-/* POST /api/v1/control/show {"slug":"…"} — design §7's order: parse (400/413/
- * 415), pairing (409), registry (404), walkability (409), and only then the
- * router's own switch: input_router_request, applied on the LVGL task by the
+/* K2b §3.1 and §3.5: a reset card is the other owner of the glass, and the control
+ * routes refuse it for the same reason they refuse a pairing — an app that cannot
+ * be seen must not be steered, and a dial that answers while somebody's erase
+ * waits turns a gesture into a wipe nobody was watching.  Whether the card is up
+ * is the core's answer, pruned against its own TTL by the same clock the routes
+ * stamped it with: a page two minutes late sees no card, and neither do these. */
+static bool gate_reset_on_glass(void)
+{
+    char name[ORB_AUTH_NAME_MAX + 1];
+    uint8_t kind;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool glass = orb_auth_reset_on_glass(&s_auth, esp_timer_get_time() / 1000,
+                                              name, &kind) != ORB_RESET_NONE;
+    xSemaphoreGive(s_auth_mu);
+    return glass;
+}
+
+/* POST /api/v1/control/show {"slug":"…"} — design §7's order, with K2b §3.1's line
+ * added: parse (400/413/415), the glass (409 pairing_on_glass, 409
+ * reset_on_glass), registry (404), walkability (409), and only then the router's
+ * own switch: input_router_request, applied on the LVGL task by the
  * same set_screen the rotation's show uses, with no reboot and nothing stored. */
 static esp_err_t h_control_show(httpd_req_t *req)
 {
@@ -3406,6 +3424,7 @@ static esp_err_t h_control_show(httpd_req_t *req)
     xSemaphoreGive(s_auth_mu);
     if (bad) return gate_refuse(req, bad);
     if (gate_pairing_on_glass()) return gate_refuse(req, "pairing_on_glass");
+    if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");
 
     const orb_app_t *app = orb_app_find_slug(slug);
     if (!app) return gate_refuse(req, "no_such_app");
@@ -3420,7 +3439,8 @@ static esp_err_t h_control_show(httpd_req_t *req)
 }
 
 /* POST /api/v1/control/knob — one of {"turn":n} {"press":true} {"hold":true},
- * §7's refusals in its order.  The bucket is spent inside orb_auth_check's step
+ * §7's refusals in its order, and K2b §3.1's reset card beside the pairing card
+ * the moment §7's parse clears.  The bucket is spent inside orb_auth_check's step
  * 10b for exactly this route, so an empty bucket has already been answered 429
  * and this handler must not take a second token; the 409s that follow still
  * cost one, which §7's "each accepted request costs" is happy with — refusing
@@ -3439,6 +3459,7 @@ static esp_err_t h_control_knob(httpd_req_t *req)
     xSemaphoreGive(s_auth_mu);
     if (bad) return gate_refuse(req, bad);
     if (gate_pairing_on_glass()) return gate_refuse(req, "pairing_on_glass");
+    if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");
 
     const orb_app_t *cur = input_router_current();
     if (cur == NULL || cur->kind != ORB_APP_KIND_APP)
@@ -5442,19 +5463,117 @@ static esp_err_t h_reprov(httpd_req_t *req)
 static bool q_param(httpd_req_t *req, const char *key, char *out, size_t outsz);
 static bool q_param_path(httpd_req_t *req, const char *key, char *out, size_t outsz);
 
-/* POST /api/v1/factory — K2 (design §6) closed this door.  It used to be the network
- * twin of the serial `RESET ALL`, and for two releases that was defensible; K2's
- * reading is that a factory reset is the one verb that destroys the very trust the
- * caller list records, so no LAN request erases it at any rights level — the
- * gate classifies the route NEVER and refuses it before this handler is named,
- * and the handler refuses again, so a table mistake cannot reopen it.  The
- * serial `RESET ALL` is unchanged: deferred intent, boot-top apply, and the same
- * "settings go, apps and card stay" promise.  confirm=ALL is not even parsed:
- * the answer does not depend on the request. */
+/* One confirmation, one reboot, no erase here (§3.4).  The order is the serial
+ * `RESET ALL` verb's (this file's own handler for it, a few hundred lines above):
+ * the intent word first, so a power cut lands on the boot-top apply rather than on
+ * a configured orb with a half-written settings blob; then the two lines a cable
+ * operator would see for a serial reset, so the log tells the same story whichever
+ * way the reset came; then C2's courtesy note, so the factory boot does not bill an
+ * app for a reboot the owner asked for.  The reboot goes out on a one-shot timer —
+ * the card stays on the glass for two seconds and the caller's poll sees
+ * `resetting` before the chip goes down — and if the timer cannot be armed the
+ * reboot happens there and then, because a card that was confirmed must not be left
+ * wondering.  Nothing here touches a partition: the only eraser is the boot-top
+ * apply, which is the same one the serial verb defers to. */
+static void factory_restart_cb(void *arg)
+{
+    (void)arg;
+    esp_restart();
+}
+
+static void net_reset_confirmed(void)
+{
+    s_reset_all_intent = RESET_ALL_INTENT_MAGIC;
+    ESP_LOGW(TAG, "factory: confirmed on the knob — erasing at the next boot");
+    ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
+    orb_svc_note_clean_reboot();
+
+    static esp_timer_handle_t s_reset_timer;
+    if (!s_reset_timer) {
+        const esp_timer_create_args_t ta = { .callback = factory_restart_cb };
+        if (esp_timer_create(&ta, &s_reset_timer) != ESP_OK) {
+            ESP_LOGE(TAG, "factory: no reboot timer — erasing at once");
+            esp_restart();
+        }
+    }
+    if (esp_timer_start_once(s_reset_timer, 2000 * 1000) != ESP_OK) {
+        ESP_LOGE(TAG, "factory: reboot not scheduled — erasing at once");
+        esp_restart();
+    }
+}
+
+/* POST /api/v1/factory — K2 (design §6) closed this door, and for two releases the
+ * reason held: the network twin of `RESET ALL` destroyed the very trust the caller
+ * list records.  K2b (§3.1, §3.4) reopens it as a card rather than a command — a
+ * person on the LAN may ask, and the ask buys a card on the glass that only a
+ * press on the orb settles, so the LAN still cannot erase anything and the answer
+ * below never says `erasing`.  `confirm=ALL`, the caller check and the 120 s are
+ * the core's business (orb_auth_reset_request), timed on the monotonic clock for
+ * the same reason the pairing windows are.  One warning per card, per §3.4: the
+ * log is the operator's only hint that a card they did not see is up. */
 static esp_err_t h_factory(httpd_req_t *req)
 {
-    ESP_LOGW(TAG, "factory: refused over the LAN (say RESET ALL on the cable)");
-    return gate_refuse(req, "not_over_lan");
+    static char body[ORB_AUTH_BODY_MAX + 1];
+    char out[192];
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    char who[ORB_AUTH_NAME_MAX + 1] = "";
+    uint8_t wk = 0;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int64_t ms = esp_timer_get_time() / 1000;
+    const int st = orb_auth_reset_request(&s_auth, s_gate_idx, gate_is_json(req), body, n,
+                                         ms, out, sizeof out);
+    /* One warning per card, and it names who asked: §3.4 wants the log to be enough
+     * for a cable operator to know which paired caller to go and look for. */
+    if (st == 200) orb_auth_reset_on_glass(&s_auth, ms, who, &wk);
+    xSemaphoreGive(s_auth_mu);
+    if (st >= 400) return gate_answer_refusal(req, st, out);
+    if (who[0])
+        ESP_LOGW(TAG, "factory: %s (%s) asks — a reset card is up, the knob decides",
+                 who, orb_auth_kind_name(wk));
+    return gate_send_json(req, st, out);
+}
+
+/* POST /api/v1/factory/wait — the caller's long poll, answered at once: the core
+ * says waiting/confirm/resetting/cancelled from state, never by holding the socket
+ * open.  §3.1's 9500 ms is how long the *caller* sits between asks and how long its
+ * own read may take, so what this side owes is an answer well inside it — and a
+ * read of eight slots is nowhere near send_wait_timeout's 2 s.  The body is the
+ * reset id, so it goes through the same gate wrapper as every other POST; the
+ * mirror refresh is what keeps the glass's card and this answer about one card. */
+static esp_err_t h_factory_wait(httpd_req_t *req)
+{
+    static char body[ORB_AUTH_BODY_MAX + 1];
+    char out[96];
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_reset_wait(&s_auth, s_gate_idx, gate_is_json(req), body, n,
+                                       esp_timer_get_time() / 1000, out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    return st >= 400 ? gate_answer_refusal(req, st, out) : gate_send_json(req, st, out);
+}
+
+/* POST /api/v1/factory/cancel — the asker takes its own card back.  A card the
+ * knob already confirmed answers 409 too_late; that is the core's answer, not one
+ * this gate invents, and it is the only way the caller learns to wipe its chip. */
+static esp_err_t h_factory_cancel(httpd_req_t *req)
+{
+    static char body[ORB_AUTH_BODY_MAX + 1];
+    char out[96];
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_reset_cancel(&s_auth, s_gate_idx, gate_is_json(req), body, n,
+                                        esp_timer_get_time() / 1000, out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    return st >= 400 ? gate_answer_refusal(req, st, out) : gate_send_json(req, st, out);
 }
 
 /* Landing page for the first-boot SoftAP, when there is no PWA loaded yet (the
@@ -9423,11 +9542,15 @@ static esp_err_t net_start_httpd(void)
          * that reboots a wall clock already needs the arm/disarm care plan 5.1 decision
          * 1 pins for /api/v1/menu. */
         { .uri = "/api/v1/reprov",  .method = HTTP_POST, .handler = h_reprov },
-        /* The LAN twin of serial RESET ALL: settings to factory, flash and card
-         * untouched. Separated from net_factory_reset's serial caller on purpose —
-         * a caller has to be able to say "forget my Wi-Fi" (reprov) without
-         * saying "forget everything" (factory). */
+        /* K2b §3.1: a factory reset asked for over the LAN, through the gate like
+         * every other v1 route — so the host check, the class and the caller all
+         * come from orb_auth_classify and orb_auth_check rather than from this
+         * table, and a person's signed ask buys a card rather than an erase.
+         * `wait` is how the manager learns the knob answered; `cancel` is how it
+         * takes the card back when the person at the wall changed their mind. */
         { .uri = "/api/v1/factory", .method = HTTP_POST, .handler = h_factory },
+        { .uri = "/api/v1/factory/wait", .method = HTTP_POST, .handler = h_factory_wait },
+        { .uri = "/api/v1/factory/cancel", .method = HTTP_POST, .handler = h_factory_cancel },
         /* v1.1.18's file manager: one read door, three mutations. /ls answers
          * "what is on my card" for the whole volume, and the mutations reach the
          * whole volume too (orb_sd_fm_path): a row the page lists is a row it can
@@ -10043,12 +10166,83 @@ bool orb_net_paired_remove_row(int i)
     return gone;
 }
 
-const char *orb_net_local_url(void)
+/* ---- K2b's reset accessors (§3.4): the card's twin of the pairing one.  None of
+ * them decides anything — the core's state machine does, and the only action here
+ * is the one a confirmed press is allowed to have. */
+
+/* Whether a factory reset is waiting on the glass, and whose card it is.  Both
+ * facts are the core's: it records the requester's name and kind when the card
+ * goes up, and it prunes the card against `now` before answering — so a card whose
+ * 120 s ran out between two screens is off the glass here and unreachable over the
+ * LAN in the same instant, and no page can keep offering an erase nobody can still
+ * confirm.  A caller that left the list left the card too, which is why a name here
+ * cannot go stale. */
+bool orb_net_reset_on_glass(char name[33], const char **kind)
 {
-    static char url[64];                           /* the hostname's cap plus the wrapper */
-    const char *host = orb_mdns_hostname();
-    if (host == NULL || host[0] == '\0') return "";   /* no lease yet: no address yet */
-    snprintf(url, sizeof url, "http://%s/", host);
+    if (name) name[0] = '\0';
+    if (kind) *kind = "";
+    if (s_auth_mu == NULL) return false;             /* the httpd never came up: no card */
+    char who[ORB_AUTH_NAME_MAX + 1];
+    uint8_t k = 0;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool up = orb_auth_reset_on_glass(&s_auth, esp_timer_get_time() / 1000,
+                                           who, &k) != ORB_RESET_NONE;
+    xSemaphoreGive(s_auth_mu);
+    /* The core fills both fields only on a card, as the pairing accessor beside it
+     * does: a page that asked on no glass gets the empty pair, not the last card's
+     * leftovers. */
+    if (up) {
+        if (name) strlcpy(name, who, 33);
+        if (kind) *kind = orb_auth_kind_name(k);
+    }
+    return up;
+}
+
+/* The knob's answer, posted from the poll task.  The core decides whether this
+ * press is the one that counts; this is the only place allowed to take a
+ * confirmed card to net_reset_confirmed(), and the reset route that put the card
+ * up never reaches that far — that is §3.4's wall, and it holds because the two
+ * are separate functions with nothing in common but the word `reset`.  The lock
+ * goes back before the intent is recorded: that path logs, notes the clean reboot
+ * and arms a timer, with the glass waiting on the same lock. */
+bool orb_net_reset_answer(bool yes)
+{
+    if (s_auth_mu == NULL) return false;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool confirmed = orb_auth_reset_answer(&s_auth, yes, esp_timer_get_time() / 1000) == 1;
+    xSemaphoreGive(s_auth_mu);
+    if (confirmed) net_reset_confirmed();
+    return confirmed;
+}
+
+/* Either card is a card: the poll's cheap question before it asks which one, so
+ * the knob stops meaning "next row" for as long as a card owns the glass.  One
+ * lock, both questions — the same two answers the accessors give separately. */
+bool orb_net_card_on_glass(void)
+{
+    char code[7], who[ORB_AUTH_NAME_MAX + 1];
+    uint8_t kind;
+    bool glass = false;
+
+    if (s_auth_mu == NULL) return false;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int64_t ms = esp_timer_get_time() / 1000;
+    if (orb_auth_pair_on_glass(&s_auth, ms, code, who, &kind) ||
+        orb_auth_reset_on_glass(&s_auth, ms, who, &kind) != ORB_RESET_NONE)
+        glass = true;
+    xSemaphoreGive(s_auth_mu);
+    return glass;
+}
+
+/* The address to type when mDNS is not on the path: the station IP once there is
+ * one, the setup AP's fixed address while it broadcasts, and nothing while the orb
+ * is on no network at all — an empty string, so a caller prints no URL rather than
+ * a confident wrong one (§3.4).  A static buffer, like the accessor above it. */
+const char *orb_net_page_url(void)
+{
+    static char url[48];
+    if (s_ip[0] == '\0' && !s_ap_up) return "";
+    snprintf(url, sizeof url, "http://%s/", s_ip[0] != '\0' ? s_ip : NET_GATE_AP_IP);
     return url;
 }
 
@@ -10127,6 +10321,18 @@ bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind, uint32
     return false;
 }
 bool orb_net_paired_remove_row(int i) { (void)i; return false; }
-const char *orb_net_local_url(void) { return ""; }
+
+/* K2b's reset accessors, disabled build: no card is on a glass this build can put
+ * one there, nothing answers, and there is no address to print.  Same shapes, so
+ * the menu compiles either way — which is the whole point of the guards. */
+bool orb_net_reset_on_glass(char name[33], const char **kind)
+{
+    if (name) name[0] = '\0';
+    if (kind) *kind = "";
+    return false;
+}
+bool orb_net_reset_answer(bool yes) { (void)yes; return false; }
+bool orb_net_card_on_glass(void) { return false; }
+const char *orb_net_page_url(void) { return ""; }
 
 #endif /* CONFIG_ORB_NET_ENABLE */

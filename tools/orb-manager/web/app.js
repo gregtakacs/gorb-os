@@ -1420,9 +1420,20 @@ $("#ob-go").onclick = async () => {
 // returns the board to its provisioning AP; firmware alone also happens to clear
 // settings, because the base image is what re-provisions, so the two boxes are not
 // four states and the modal says so rather than pretending they are. tabs.js owns the
-// opener, the gate and the press (it adds the LAN arm); only the dismissals live here.
-$("#rt-cancel").onclick = () => { $("#rt-mask").hidden = true; };
-$("#rt-mask").addEventListener("click", (e) => { if (e.target === $("#rt-mask")) $("#rt-mask").hidden = true; });
+// opener, the gate and the press (it adds the LAN arm); only the dismissals live
+// here, and both of them hand the card back to tabs.js's rtClose: a factory card
+// waiting on its knob must be put down, and its watch stopped, before this page
+// lets the human walk. rtClose is declared by tabs.js, which classic scripts
+// publish on the global object; the guard is for a page served half-migrated.
+$("#rt-cancel").onclick = () => rtDismissed();
+$("#rt-mask").addEventListener("click", (e) => { if (e.target === $("#rt-mask")) rtDismissed(); });
+function rtDismissed() {
+  if (typeof window.rtClose === "function") {
+    window.rtClose();
+    return;
+  }
+  $("#rt-mask").hidden = true;
+}
 
 
 

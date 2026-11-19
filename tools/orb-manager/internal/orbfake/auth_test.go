@@ -575,20 +575,23 @@ func TestKeysMintListAndRemove(t *testing.T) {
 	}
 }
 
-// TestKeysCeilingIsTheCreators is §5's two real ceilings: a key never wider than the caller that
-// minted it — the design's own example is a phone's `apps` key, which cannot exist — and the orb's
-// eight rows, which the next mint finds already full.
+// TestKeysCeilingIsTheCreators is §5's one real ceiling and the one ruling 55 as amended took away:
+// a phone may mint an `apps` key, which §6 once made the design's own example of an impossibility,
+// because a phone holds every person right — and the orb's eight rows, which the next mint finds
+// already full.
 func TestKeysCeilingIsTheCreators(t *testing.T) {
 	f, srv := enforced(t)
 	id, secret := pair(t, srv, f, "Phone", "phone")
 	mustMint(t, srv, f, id, secret, "one", "signed", []string{"read"})
 	p := signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/keys",
 		[]byte(`{"name":"wide","type":"signed","scopes":["apps"]}`))
-	p.refusal(t, 400, "bad_request", "the request is not valid")
+	if p.status != 200 {
+		t.Fatalf("a phone's apps key: %d %s, want the mint §1 says a person may do", p.status, p.body)
+	}
 
-	// Seven more keys fill the list to eight rows, and the phone's next mint finds no room — the
+	// Six more keys fill the list to eight rows, and the phone's next mint finds no room — the
 	// ceiling is the orb's, and it is a refusal rather than a quiet no.
-	for i := 2; i <= 7; i++ {
+	for i := 3; i <= 7; i++ {
 		mustMint(t, srv, f, id, secret, fmt.Sprintf("key%d", i), "signed", []string{"read"})
 	}
 	if got := len(f.Paired()); got != 8 {
@@ -605,15 +608,20 @@ func TestKeysCeilingIsTheCreators(t *testing.T) {
 	}
 }
 
-// TestRightsComeFromTheKindNotTheList is design §6's one difference between a phone and everyone
-// else, and the scope rule that says a read key may read and may not set: the door a caller may open
-// comes from its kind, and a key's row narrows it further rather than widening it.
+// TestRightsComeFromTheKindNotTheList is §1's ruling that a person is a person, and the scope rule
+// that says a read key may read and may not set: the door a caller may open comes from its kind, and
+// since ruling 55 as amended every person kind holds every person right, so the only doors a phone
+// does not open are the ones no caller opens from the wire. The rows that used to be the phone's two
+// exclusions now meet the route's own answer instead of the rights wall.
 func TestRightsComeFromTheKindNotTheList(t *testing.T) {
 	f, srv := enforced(t)
 	phone, psecret := pair(t, srv, f, "Phone", "phone")
 
-	// §14.9's list, one request per class: a phone sets, themes, files and pairs; it does not
-	// install, push firmware, or walk the debug doors.
+	// §14.9's list, one request per class. The rows §6 once refused a phone are here too, and what
+	// they answer is no longer the rights wall: the install without an id, the ota without an image,
+	// the debug door this build has no handler for, and the factory door's own body are all the route
+	// speaking. Only a path no caller reaches from the wire answers forbidden, which is the screen
+	// door's own class rather than the caller's kind.
 	rows := []struct {
 		method, path, body, want string
 	}{
@@ -623,11 +631,13 @@ func TestRightsComeFromTheKindNotTheList(t *testing.T) {
 		{http.MethodPost, "/api/v1/wifi/join", `{"ssid":"x","psk":"yyyyyyyy"}`, ""},
 		{http.MethodGet, "/api/v1/paired", "", ""},
 		{http.MethodPost, "/api/v1/control/show", `{"slug":"pomodoro"}`, "404"},
-		{http.MethodPost, "/api/v1/apps/install", `{"slug":"x"}`, "403"},
-		{http.MethodPost, "/api/v1/ota", `{"url":"http://x"}`, "403"},
-		{http.MethodGet, "/api/v1/screen", "", "403"},
-		{http.MethodGet, "/api/v1/debug/anything", "", "403"},
-		{http.MethodPost, "/api/v1/factory", `{}`, "not_over_lan"},
+		{http.MethodPost, "/api/v1/apps/install", `{"slug":"x"}`, "route"},
+		{http.MethodPost, "/api/v1/ota", `{"url":"http://x"}`, "route"},
+		{http.MethodGet, "/api/v1/screen", "", "route"},
+		{http.MethodGet, "/api/v1/debug/anything", "", "route"},
+		{http.MethodPost, "/api/v1/factory", `{}`, "bad_request"},
+		{http.MethodPost, "/api/v1/factory", `{"confirm":"ALL"}`, ""},
+		{http.MethodPost, "/api/v1/factory/wait", `{"reset":"0123456789abcdef"}`, "no_reset"},
 	}
 	for _, r := range rows {
 		p := signedBy(t, srv, phone, psecret, r.method, r.path, []byte(r.body))
@@ -636,9 +646,15 @@ func TestRightsComeFromTheKindNotTheList(t *testing.T) {
 			if p.status >= 400 && p.status != 404 && p.status != 400 {
 				t.Errorf("a phone at %s %s: %d %s", r.method, r.path, p.status, p.body)
 			}
-		case "not_over_lan":
-			p.refusal(t, 403, "not_over_lan",
-				"a factory reset is done on the orb itself or over the USB cable")
+		case "route":
+			if p.status != 400 && p.status != 404 {
+				t.Errorf("a phone at %s %s: %d %s, want the route's own answer to what it was given",
+					r.method, r.path, p.status, p.body)
+			}
+		case "bad_request":
+			p.refusal(t, 400, "bad_request", "the request is not valid")
+		case "no_reset":
+			p.refusal(t, 410, "no_reset", "that factory reset is not waiting any more")
 		case "403":
 			p.refusal(t, 403, "forbidden", "this caller is not allowed to do that")
 			if p.hdr.Get("Cache-Control") != "no-store" {
@@ -835,33 +851,33 @@ func TestHostGateAnswersFirstBecauseItIsFirst(t *testing.T) {
 	p.refusal(t, 421, "wrong_host", "this orb answers only to its own address")
 }
 
-// TestFactoryIsRefusedWhateverTheCredentialsSay is §6's NEVER row and §8's step 3, which runs before
-// step 5's bearer check and before the caller lookup: no combination of key and kind opens it, and
-// the answer is never the old one — a factory reset over the LAN is not a thing that is allowed and
-// then declined.
-func TestFactoryIsRefusedWhateverTheCredentialsSay(t *testing.T) {
+// TestFactoryDoorIsTheResetWallIsNot is §3 and k2b §3's wall inverted: the door exists now, and what
+// opens it is the creator's or a manager's key alone. A person's key, whatever it holds, and a bearer
+// token are refused before the body is even looked at — the 403 that says "not your kind of key" and
+// the 401 that says "a key, signed, first" — and the answer is never K2's LAN row: that code is
+// gone from every orb that ships, which is why no refusal helper below can even name it.
+func TestFactoryDoorIsTheResetWallIsNot(t *testing.T) {
 	f, srv := enforced(t)
 	id, secret := pair(t, srv, f, "op", "manager")
 	k := mustMint(t, srv, f, id, secret, "all", "signed",
 		[]string{"read", "settings", "themes", "apps", "control"})
 	token := strings.TrimPrefix(orbauth.BearerHeader(k.id, k.secret), "Bearer ")
 
-	// The manager's signed POST, the key's signed POST, and a bearer token: three ways to ask, one
-	// answer, and it is the LAN row rather than the rights row.
-	h := orbauth.Sign(secret, http.MethodPost, "/api/v1/factory", []byte(`{}`),
+	// The creator's signed POST opens the card; the apps key's signed POST is a wrong-kind refusal;
+	// the bearer token never reaches the caller lookup at all.
+	h := orbauth.Sign(secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`),
 		statusEpoch, mustNonce(t), f.Boot(), id)
-	p := dial(t, srv, http.MethodPost, "/api/v1/factory", []byte(`{}`), h.Map())
-	p.refusal(t, 403, "not_over_lan",
-		"a factory reset is done on the orb itself or over the USB cable")
-	kh := orbauth.Sign(k.secret, http.MethodPost, "/api/v1/factory", []byte(`{}`),
+	p := dial(t, srv, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`), h.Map())
+	if p.status != 200 {
+		t.Fatalf("the creator at the factory door: %d %s", p.status, p.body)
+	}
+	kh := orbauth.Sign(k.secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`),
 		statusEpoch, mustNonce(t), f.Boot(), k.id)
-	p = dial(t, srv, http.MethodPost, "/api/v1/factory", []byte(`{}`), kh.Map())
-	p.refusal(t, 403, "not_over_lan",
-		"a factory reset is done on the orb itself or over the USB cable")
-	p = dial(t, srv, http.MethodPost, "/api/v1/factory", []byte(`{}`),
+	p = dial(t, srv, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`), kh.Map())
+	p.refusal(t, 403, "forbidden", "this caller is not allowed to do that")
+	p = dial(t, srv, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`),
 		map[string]string{"Authorization": "Bearer " + token})
-	p.refusal(t, 403, "not_over_lan",
-		"a factory reset is done on the orb itself or over the USB cable")
+	p.refusal(t, 401, "unpaired", "pair with this orb first")
 
 	// §9's factory reset does the same thing to the same list, from the side a person can reach.
 	if got := len(f.Paired()); got != 2 {
@@ -1518,6 +1534,34 @@ func designSpec(t *testing.T) string {
 	return ""
 }
 
+// readK2b is the amending document's bytes, for the tests that read its prose and not only its table.
+func readK2b(t *testing.T) []byte {
+	t.Helper()
+	src, err := os.ReadFile(designSpecK2b(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+// designSpecK2b walks up to the amending document the same way.
+func designSpecK2b(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ {
+		p := filepath.Join(dir, "..", "..", "..", "docs", "specs", "k2b-design.md")
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+		dir = filepath.Join(dir, "..")
+	}
+	t.Fatal("docs/specs/k2b-design.md is not in this tree")
+	return ""
+}
+
 // firmwareSentences is MSGS[] read the way firmwareRoutes reads ROUTES[]: one regex, and a row that
 // does not match it is a failure rather than a skipped row, because a parity test that silently skips
 // is how a parity test stops meaning anything.
@@ -1573,32 +1617,94 @@ func TestRefusalTableIsTheFirmwareSentenceForSentence(t *testing.T) {
 	}
 }
 
-// TestRefusalTableIsTheDesignTableVerbatim is the same comparison against the document that binds both
-// implementations. `full` is the one row the design writes with two statuses, because §3 step 4's
-// press race refuses a full list at a 410 while every caller that could still be added hears a 409;
-// the table carries the 409 and refusalStatus is the one place the 410 comes from.
-func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
-	src, err := os.ReadFile(designSpec(t))
+// designRows is one document's refusal table read as rows, in order: a header line starts the table,
+// a blank line ends it, and a row that the pattern does not match is a failure rather than a skipped
+// row, because a parity test that silently skips is how a parity test stops meaning anything.
+func designRows(t *testing.T, path string) [][3]string {
+	t.Helper()
+	src, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return designRowsOf(t, src)
+}
+
+func designRowsOf(t *testing.T, src []byte) [][3]string {
 	_, body, found := strings.Cut(string(src), "| code | status | error |")
 	if !found {
-		t.Fatal("k2-design.md has no refusal table to compare against")
+		t.Fatal("the document has no refusal table to compare against")
 	}
 	body, _, _ = strings.Cut(body, "\n\n")
 	row := regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\| ([^|]+) \\| `(.+)` \\|$")
-	rows := row.FindAllStringSubmatch(body, -1)
+	var rows [][3]string
+	for _, m := range row.FindAllStringSubmatch(body, -1) {
+		rows = append(rows, [3]string{m[1], m[2], m[3]})
+	}
+	if len(rows) == 0 {
+		t.Fatal("the refusal table has no rows")
+	}
+	return rows
+}
+
+// TestRefusalTableIsTheDesignTableVerbatim is the same comparison against the documents that bind both
+// implementations — and since K2b there are two of them: §8's table in k2-design.md is the base, and
+// k2b-design.md §4 amends it — it removes one row by name in the document's own prose and adds four
+// in table position after `forbidden` — exactly the way the Go table does. The test composes the
+// amendment before comparing, reading even the removed code out of the sentence that removes it, so
+// each document stays the record of its own round and this file never names a code no orb answers. `full` is the one row the base writes with two statuses, because
+// §3 step 4's press race refuses a full list at a 410 while every caller that could still be added
+// hears a 409; the table carries the 409 and refusalStatus is the one place the 410 comes from.
+func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
+	base := designRows(t, designSpec(t))
+	kb := readK2b(t)
+	amended := designRowsOf(t, kb)
+	if len(amended) != 4 {
+		t.Fatalf("k2b §4 amends the table with four rows, the document has %d", len(amended))
+	}
+	// §4 removes a row by writing a sentence about it. The test reads the code out of that sentence
+	// rather than repeating it, so the only file that ever names the dead code is the document that
+	// killed it.
+	dead := regexp.MustCompile("Removed: `([a-z_]+)`\\.")
+	m := dead.FindSubmatch(kb)
+	if m == nil {
+		t.Fatal("k2b §4 does not say which row it removes")
+	}
+	dropped := -1
+	forbidden := -1
+	for i, r := range base {
+		if r[0] == string(m[1]) {
+			dropped = i // the base document still lists it; K2b being an amendment is the point
+		}
+		if r[0] == "forbidden" {
+			forbidden = i
+		}
+	}
+	if dropped == -1 {
+		t.Fatalf("the base table has no %q row for §4 to remove", m[1])
+	}
+	if forbidden == -1 {
+		t.Fatal("the base table has no forbidden row for §4 to append after")
+	}
+	var rows [][3]string
+	for i, r := range base {
+		if i == dropped {
+			continue
+		}
+		rows = append(rows, r)
+		if i == forbidden {
+			rows = append(rows, amended...)
+		}
+	}
 	if len(rows) != len(orbauth.Refusals) {
-		t.Fatalf("the design's table has %d rows, the Go table has %d", len(rows), len(orbauth.Refusals))
+		t.Fatalf("the amended design table has %d rows, the Go table has %d", len(rows), len(orbauth.Refusals))
 	}
 	for i, m := range rows {
 		want := orbauth.Refusals[i]
-		if m[1] != want.Code || m[3] != want.Sentence {
+		if m[0] != want.Code || m[2] != want.Sentence {
 			t.Errorf("row %d: the design says %q / %q, the table says %q / %q",
-				i, m[1], m[3], want.Code, want.Sentence)
+				i, m[0], m[2], want.Code, want.Sentence)
 		}
-		field := strings.TrimSpace(m[2])
+		field := strings.TrimSpace(m[1])
 		if !strings.Contains(field, strconv.Itoa(want.Status)) {
 			t.Errorf("%s: the design says status %q, the table says %d", want.Code, field, want.Status)
 		}
@@ -1657,4 +1763,294 @@ func TestPairedRemoveForgetsTheCaller(t *testing.T) {
 		fieldOf(p.body, "auth") != float64(1) || fieldOf(p.body, "boot") != f.Boot() {
 		t.Errorf("status on an emptied orb: %d %s", p.status, p.body)
 	}
+}
+
+// TestFactoryResetIsDoorToDoorOnTheWire is k2b §3.1 read the way a host reads it: the card comes up
+// through the door, every other door that touches the glass answers about the card first, wait and
+// cancel carry the id and nothing else, and the wall comes down when the card comes off. The press
+// itself belongs to TestAutoPressPressesTheResetCardAndClearsTheFile and to orbauth's unit rows,
+// because §3 step 3's press is a person's and no route may fake it.
+func TestFactoryResetIsDoorToDoorOnTheWire(t *testing.T) {
+	f, srv := enforced(t)
+	id, secret := pair(t, srv, f, "op", "manager")
+
+	// The value is exactly the string ALL, and the test says so the hostile way.
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"all"}`)).
+		refusal(t, 400, "bad_request", "the request is not valid")
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":true}`)).
+		refusal(t, 400, "bad_request", "the request is not valid")
+
+	// Row 1: the card. §3.1's answer names the id, not the caller's row, and the seconds it lives.
+	p := signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`))
+	if p.status != 200 || fieldOf(p.body, "state") != "confirm" ||
+		fieldOf(p.body, "expires") != float64(120) {
+		t.Fatalf("the card: %d %s", p.status, p.body)
+	}
+	reset := fmt.Sprint(fieldOf(p.body, "reset"))
+	if len(reset) != 16 || strings.Trim(reset, "0123456789abcdef") != "" {
+		t.Fatalf("the card's id = %q, want 16 lowercase hex", reset)
+	}
+	name, kind, state, ok := f.ResetOnGlass()
+	if !ok || name != "op" || kind != "manager" || state != "confirm" {
+		t.Errorf("the glass shows (%q %q %q %v), want the requester and confirm", name, kind, state, ok)
+	}
+
+	// Row 1's second half: whoever asks, even the same caller, gets the busy row — not pairing_busy,
+	// not a second card.
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`)).
+		refusal(t, 409, "card_busy", "another request is waiting on the orb's screen")
+	// §3.1's last paragraph: pairing begins into the same wall, at the door's real shape.
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/pair/begin",
+		[]byte(`{"name":"late","kind":"phone","commit":"`+strings.Repeat("aa", 32)+`"}`)).
+		refusal(t, 409, "card_busy", "another request is waiting on the orb's screen")
+	// §3.5: the two control doors answer the reset row where they used to answer only the pairing one.
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/control/show", []byte(`{"slug":"clock"}`)).
+		refusal(t, 409, "reset_on_glass", "a factory reset is waiting on the orb's screen")
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/control/knob", []byte(`{"turn":1}`)).
+		refusal(t, 409, "reset_on_glass", "a factory reset is waiting on the orb's screen")
+
+	// Rows 2 and 3 wait for an id, exactly one, 16 lowercase hex.
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait", []byte(`{"reset":"nope"}`)).
+		refusal(t, 400, "bad_request", "the request is not valid")
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait",
+		[]byte(`{"reset":"`+strings.ToUpper(reset)+`"}`)).
+		refusal(t, 400, "bad_request", "the request is not valid")
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait", []byte(`{"reset":0000000000000000"}`)).
+		refusal(t, 400, "bad_request", "the request is not valid") // malformed JSON, the old way
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait",
+		[]byte(`{"reset":"`+strings.Repeat("0", 16)+`"}`)).
+		refusal(t, 410, "no_reset", "that factory reset is not waiting any more")
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/cancel", []byte(`{}`)).
+		refusal(t, 400, "bad_request", "the request is not valid")
+
+	// Row 2 while the card waits: the confirm answer, byte for byte.
+	p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait",
+		[]byte(`{"reset":"`+reset+`"}`))
+	if p.status != 200 || fieldOf(p.body, "state") != "confirm" {
+		t.Fatalf("wait: %d %s", p.status, p.body)
+	}
+	// The wait door is a signed door like any other: the same nonce twice is a replay, and the
+	// clock the gate judges by is the clock that stamps it. Both refused before any reset state ran.
+	nonce := mustNonce(t)
+	fixed := func() (string, error) { return nonce, nil }
+	body := []byte(`{"reset":"` + reset + `"}`)
+	if p = signedAt(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait", body, statusEpoch, fixed); p.status != 200 {
+		t.Fatalf("the first wait: %d %s", p.status, p.body)
+	}
+	signedAt(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait", body, statusEpoch, fixed).
+		refusal(t, 401, "replayed", "this request was already used")
+	signedAt(t, srv, id, secret, http.MethodPost, "/api/v1/factory/cancel", body, statusEpoch-301, fixed).
+		refusal(t, 401, "stale_time", "the request's time is more than five minutes from the orb's clock")
+
+	// §3.2's turn: the glass takes a turn as a no, and the card comes off. From the wire the turn
+	// above was refused at the door; here it is the person's knob, and then wait says what §3.2 says.
+	f.Knob(false)
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait", body).
+		refusal(t, 410, "no_reset", "that factory reset is not waiting any more")
+
+	// The wall came down with the card: the same door answers its own next question now, the app
+	// one rather than the card one. (pair/begin cannot be probed here at all: §3 keeps a paired
+	// pairing answerable for PairedKeepS, and that pairing_busy is K2's, pinned at the core.)
+	if p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/control/knob",
+		[]byte(`{"turn":1}`)); p.code != "not_app_on_glass" {
+		t.Errorf("control/knob after the card came off: %d %s", p.status, p.body)
+	}
+	f.Knob(false)
+
+	// Row 3 through the whole cycle: a fresh card, a cancel that answers cancelled, and a second
+	// cancel that has nothing left to name.
+	p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`))
+	reset = fmt.Sprint(fieldOf(p.body, "reset"))
+	p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/cancel",
+		[]byte(`{"reset":"`+reset+`"}`))
+	if p.status != 200 || fieldOf(p.body, "state") != "cancelled" {
+		t.Fatalf("cancel: %d %s", p.status, p.body)
+	}
+	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/cancel",
+		[]byte(`{"reset":"`+reset+`"}`)).
+		refusal(t, 410, "no_reset", "that factory reset is not waiting any more")
+
+	// §3.2's 120 s: a card nobody pressed is no card, and the door opens fresh afterwards.
+	f.k2.v.S.SetClock(func() int64 { return statusEpoch + 121 })
+	signedAt(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait", body, statusEpoch+121, orbauth.NewNonce).
+		refusal(t, 410, "no_reset", "that factory reset is not waiting any more")
+	if p = signedAt(t, srv, id, secret, http.MethodPost, "/api/v1/factory",
+		[]byte(`{"confirm":"ALL"}`), statusEpoch+121, orbauth.NewNonce); p.status != 200 {
+		t.Fatalf("a reset request after the expired one: %d %s", p.status, p.body)
+	}
+	// And the requester's own removal drops the card §3.2 promises: the wait names the caller's id,
+	// and the id is gone.
+	f.FactoryReset()
+	signedAt(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait", body, statusEpoch+121, orbauth.NewNonce).
+		refusal(t, 401, "unpaired", "pair with this orb first")
+}
+
+// TestPhoneIsAPersonAtEveryDoor is §1's sentence checked the only way it means anything: a phone on
+// the wire at the doors it used to be refused at. The gates all open — and what comes back is the
+// door's own answer about the body, not the gate's answer about the kind. The one door a phone should
+// not walk up to is the reset door, so the test walks it last and cancels what it raises: a kind is
+// not a permission slip past the glass.
+func TestPhoneIsAPersonAtEveryDoor(t *testing.T) {
+	f, srv := enforced(t)
+	id, secret := pair(t, srv, f, "Nadia", "phone")
+
+	// The apps door: K2 refused a phone here, and the answer below is the double saying *install
+	// needs a real id*, which is a door standing open.
+	p := signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/apps/install", []byte(`{"slug":"x"}`))
+	if p.code == "forbidden" {
+		t.Fatalf("the apps gate still refuses a phone: %d %s", p.status, p.body)
+	}
+	if p.status != 400 || !strings.Contains(p.body, "id is missing or not a usable app name") {
+		t.Errorf("the door answered %d %s, want its own body complaint", p.status, p.body)
+	}
+	// The firmware door, the debug door, and the screen door: same story, the doors' own words.
+	p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/ota",
+		[]byte(`{"url":"http://example.invalid/x.bin"}`))
+	if p.code == "forbidden" {
+		t.Fatalf("the ota gate still refuses a phone: %d %s", p.status, p.body)
+	}
+	if p.status != 400 || !strings.Contains(p.body, "body too small to be an image") {
+		t.Errorf("the door answered %d %s, want its own body complaint", p.status, p.body)
+	}
+	p = signedBy(t, srv, id, secret, http.MethodGet, "/api/v1/screen", nil)
+	if p.code == "forbidden" {
+		t.Fatalf("the debug gate still refuses a phone: %d %s", p.status, p.body)
+	}
+	if p.status != 400 || !strings.Contains(p.body, "to, turn, push, push_turn or hold required") {
+		t.Errorf("the door answered %d %s, want its own body complaint", p.status, p.body)
+	}
+
+	// And the phone may ask for the factory reset itself: the card names the phone on the glass,
+	// wait answers for the phone that asked, and the phone can put the card down again.
+	p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`))
+	if p.status != 200 {
+		t.Fatalf("the phone at the factory door: %d %s", p.status, p.body)
+	}
+	reset := fmt.Sprint(fieldOf(p.body, "reset"))
+	if name, kind, _, ok := f.ResetOnGlass(); !ok || name != "Nadia" || kind != "phone" {
+		t.Errorf("the glass shows (%q %q %v), want the phone that asked", name, kind, ok)
+	}
+	if p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait",
+		[]byte(`{"reset":"`+reset+`"}`)); p.status != 200 || fieldOf(p.body, "state") != "confirm" {
+		t.Errorf("the phone's own wait: %d %s", p.status, p.body)
+	}
+	if p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/cancel",
+		[]byte(`{"reset":"`+reset+`"}`)); p.status != 200 || fieldOf(p.body, "state") != "cancelled" {
+		t.Errorf("the phone's own cancel: %d %s", p.status, p.body)
+	}
+}
+
+// TestAutoPressPressesTheResetCardAndClearsTheFile is §8's flag the way the bench runs it: the card
+// prints the line the glass would show, the press lands two seconds later (past the arm, or the
+// whole design would be a lie), wait answers `resetting` across the wire while the orb is on its way
+// out, and the apply leaves nothing behind — not the list, not the file the list lived in, not the
+// caller that asked.
+func TestAutoPressPressesTheResetCardAndClearsTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "paired.json")
+	f, srv := enforced(t,
+		func(o *Orb) { o.SetPairedFile(path) },
+		func(o *Orb) { o.SetAutoPress(true) },
+	)
+	id, secret := pair(t, srv, f, "bench", "manager")
+	if got := len(f.Paired()); got == 0 {
+		t.Fatal("nothing paired, nothing to erase")
+	}
+
+	// The glass lines land on the flag's stdout, so the test takes the fd a terminal would read.
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdout
+	os.Stdout = pipeW
+	lines := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		b := make([]byte, 4096)
+		for buf.String() == "" || !strings.Contains(buf.String(), "factory reset confirmed") {
+			n, err := pipeR.Read(b)
+			if n > 0 {
+				buf.Write(b[:n])
+			}
+			if err != nil {
+				break
+			}
+		}
+		lines <- buf.String()
+	}()
+
+	p := signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory", []byte(`{"confirm":"ALL"}`))
+	if p.status != 200 {
+		os.Stdout = saved
+		t.Fatalf("the card: %d %s", p.status, p.body)
+	}
+	reset := fmt.Sprint(fieldOf(p.body, "reset"))
+
+	// The press is the flag's, two seconds out; the card's own face turns first.
+	state := ""
+	deadline := time.Now().Add(3500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, _, st, ok := f.ResetOnGlass(); ok {
+			if st == "resetting" {
+				state = st
+				break
+			}
+		} else if len(f.Paired()) == 0 {
+			state = "applied" // the apply won the race with the poll; the wire rows below still run
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if state == "" {
+		os.Stdout = saved
+		t.Fatal("the card never confirmed: -autopress did not press it")
+	}
+	if state == "resetting" {
+		// §3.1 row 2's middle answer, from the caller that asked, while the orb is erasing.
+		if p = signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/wait",
+			[]byte(`{"reset":"`+reset+`"}`)); p.status != 200 || fieldOf(p.body, "state") != "resetting" {
+			t.Errorf("wait across the wire: %d %s", p.status, p.body)
+		}
+		// §3.1 row 3's last clause: the cancel comes after too late means too late.
+		signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/factory/cancel",
+			[]byte(`{"reset":"`+reset+`"}`)).
+			refusal(t, 409, "too_late", "the orb is already erasing itself")
+	}
+
+	// And then the nothing: the list, the file, the key.
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) && len(f.Paired()) > 0 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := len(f.Paired()); got != 0 {
+		t.Errorf("Paired() = %d rows after the apply, want none", got)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pf pairedFile
+	if json.Unmarshal(b, &pf) != nil || len(pf.Callers) != 0 {
+		t.Errorf("the paired file kept the list: %s", b)
+	}
+	signedBy(t, srv, id, secret, http.MethodGet, "/api/v1/paired", nil).
+		refusal(t, 401, "unpaired", "pair with this orb first")
+
+	os.Stdout = saved
+	if err := pipeW.Close(); err != nil {
+		t.Error(err)
+	}
+	select {
+	case got := <-lines:
+		if !strings.Contains(got, `factory reset card: "bench" (manager)`) {
+			t.Errorf("the glass line missing from %q", got)
+		}
+		if !strings.Contains(got, "factory reset confirmed") {
+			t.Errorf("the confirmed line missing from %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the flag printed nothing on its stdout")
+	}
+	pipeR.Close()
+	srv.Close()
 }

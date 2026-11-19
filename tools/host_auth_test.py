@@ -40,7 +40,7 @@ FAILURES = []
 CHECKS = [0]
 
 CLASS_NAMES = ["open", "captive", "pairing", "wifi_setup", "wifi", "firmware", "never", "debug",
-               "pairadmin", "control", "files", "themes", "apps", "settings", "read"]
+               "pairadmin", "control", "files", "themes", "apps", "settings", "read", "reset"]
 
 
 def check(ok, msg):
@@ -75,10 +75,10 @@ DRIVER_C = r"""
 
 #include "orb_auth.h"
 
-#define CLASS_COUNT 15
+#define CLASS_COUNT 16
 static const char *const CLASS_NAMES[CLASS_COUNT] = {
     "open", "captive", "pairing", "wifi_setup", "wifi", "firmware", "never", "debug",
-    "pairadmin", "control", "files", "themes", "apps", "settings", "read" };
+    "pairadmin", "control", "files", "themes", "apps", "settings", "read", "reset" };
 
 static orb_auth_t A;
 static uint64_t CL;                       /* the suite's clock, ms; `clock <ms>` sets it */
@@ -287,6 +287,48 @@ static void v_ans(void)
     orb_auth_pair_answer(&A, *w == 'y', (int64_t)CL);
     say("%d", A.p_st);
 }
+/* The three reset routes, the card and the physical knob (K2b §3). */
+static void v_reset(void)
+{
+    const char *w = TK[0];
+    const int ci = (int)LL();
+    const int ct = (int)LL();
+    char body[1100], out[1600];
+    int st;
+    txt(body, sizeof body, T());
+    if (!strcmp(w, "rreq"))
+        st = orb_auth_reset_request(&A, ci, ct != 0, body, strlen(body), CL, out, sizeof out);
+    else if (!strcmp(w, "rwait"))
+        st = orb_auth_reset_wait(&A, ci, ct != 0, body, strlen(body), CL, out, sizeof out);
+    else
+        st = orb_auth_reset_cancel(&A, ci, ct != 0, body, strlen(body), CL, out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", out);
+    emit();
+}
+static void v_rglass(void)
+{
+    char name[ORB_AUTH_NAME_MAX + 1];
+    uint8_t kind = 0;
+    int st;
+    CL = (uint64_t)LL();
+    name[0] = 0;                       /* the core leaves the buffers alone when nothing is up */
+    st = orb_auth_reset_on_glass(&A, (int64_t)CL, name, &kind);
+    say("%d;%s;%u", st, st == ORB_RESET_NONE ? "" : name,
+        (unsigned)(st == ORB_RESET_NONE ? 0 : kind));
+}
+static void v_rans(void)
+{
+    const char *w = T();
+    bool ok;
+    CL = (uint64_t)LL();
+    ok = orb_auth_reset_answer(&A, *w == 'y', (int64_t)CL);
+    reset();
+    snprintf(S0, sizeof S0, "%u", (unsigned)A.r_st);
+    snprintf(S1, sizeof S1, "%d", ok ? 1 : 0);
+    emit();
+}
 static void v_rmidx(void) { say(orb_auth_remove_index(&A, (int)LL()) ? "1" : "0"); }
 static void v_cable(void)
 {
@@ -416,6 +458,10 @@ int main(void)
         else if (!strcmp(w, "boothex")) { tohex(A.boot, 16, S1); emit(); }
         else if (!strcmp(w, "clock")) { CL = (uint64_t)LL(); say("%llu", (unsigned long long)CL); }
         else if (!strcmp(w, "size")) { say("%u", (unsigned)sizeof(orb_auth_t)); }
+        /* K2b: the card's fields are appended, so the pairing's and the bucket's stay put. */
+        else if (!strcmp(w, "rfields"))
+            say("%d", offsetof(orb_auth_t, r_st) > offsetof(orb_auth_t, rng) &&
+                     offsetof(orb_auth_t, r_begin) > offsetof(orb_auth_t, r_name) ? 1 : 0);
         else if (!strcmp(w, "setc")) {
             int si = (int)LL();
             const char *sid = T();
@@ -484,6 +530,9 @@ int main(void)
         else if (!strcmp(w, "begin") || !strcmp(w, "reveal") || !strcmp(w, "wait")) v_pair();
         else if (!strcmp(w, "glass")) v_glass();
         else if (!strcmp(w, "ans")) v_ans();
+        else if (!strcmp(w, "rreq") || !strcmp(w, "rwait") || !strcmp(w, "rcancel")) v_reset();
+        else if (!strcmp(w, "rglass")) v_rglass();
+        else if (!strcmp(w, "rans")) v_rans();
         else if (!strcmp(w, "rmidx")) v_rmidx();
         else if (!strcmp(w, "cable")) v_cable();
         else if (!strcmp(w, "keys")) v_keys();
@@ -738,9 +787,15 @@ def t_host():
     check(P.v("rclass", "/api/v1/pair/begin", "GET")[1] == "never",
           "a POST route answered GET: must be NEVER")
     check(P.v("rclass", "/api/v1/debug/anything", "GET")[1] == "debug", "no debug prefix")
-    check(P.v("rclass", "/api/v1/factory", "POST")[1] == "never", "factory is not NEVER")
+    # K2b §3.1: the factory reset is a signed route of its own class, three ways.
+    for p in ["/api/v1/factory", "/api/v1/factory/wait", "/api/v1/factory/cancel"]:
+        check(P.v("rclass", p, "POST")[1] == "reset", "%s is not the reset class" % p)
+        check(P.v("rclass", p, "GET")[1] == "never", "%s answers a GET" % p)
+    # §4: NEVER answers 403 forbidden, and it answers that before anyone's signature is read.
+    v = gate("POST", "/api/v1/nothing")
+    check(v.status == 403 and v.code == "forbidden", "a NEVER door with no signature: %r" % v)
     v = gate("POST", "/api/v1/factory", cid=MGR_ID, secret=MGR_SEC)
-    check(v.status == 403 and v.code == "not_over_lan", "factory over the LAN: %r" % v)
+    check(v.status == 0 and v.cls == "reset", "the LAN door to a reset is shut: %r" % v)
     v = gate("POST", "/api/v1/ota", cid=MGR_ID, secret=MGR_SEC)
     check(v.status == 0, "a manager may reach the firmware route (§6): %r" % v)
     v = gate("GET", "/api/v1/nothing", cid=MGR_ID, secret=MGR_SEC)
@@ -754,7 +809,7 @@ CLASS_ROUTE = {
     "files": ("POST", "/api/v1/sd/mkdir"), "control": ("POST", "/api/v1/control/knob"),
     "pairadmin": ("GET", "/api/v1/paired"), "wifi": ("POST", "/api/v1/wifi/mode"),
     "wifi_setup": ("GET", "/api/v1/wifi/scan"), "firmware": ("POST", "/api/v1/ota"),
-    "debug": ("GET", "/api/v1/screen"),
+    "debug": ("GET", "/api/v1/screen"), "reset": ("POST", "/api/v1/factory"),
 }
 ALL_SCOPES = 31
 ROWS = {"manager": ("a1b2c3d4e5f60718", MGR_SEC),
@@ -763,18 +818,19 @@ ROWS = {"manager": ("a1b2c3d4e5f60718", MGR_SEC),
         "key": ("5555555566666666", bytes([3] * 32)),
         "bearer": ("7777777788888888", bytes([4] * 32)),
         "ro": ("9999999900000000", bytes([5] * 32))}
-MAY = {  # class -> the kinds §6 lets through
+MAY = {  # class -> the kinds §6 lets through, as K2b §1 amends it: a phone is a person
     "read": ["manager", "phone", "sdk", "key", "ro"],
     "settings": ["manager", "phone", "sdk", "key"],
     "themes": ["manager", "phone", "sdk", "key"],
-    "apps": ["manager", "sdk", "key"],
+    "apps": ["manager", "phone", "sdk", "key"],
     "files": ["manager", "phone", "sdk"],
     "control": ["manager", "phone", "sdk", "key", "bearer"],
     "pairadmin": ["manager", "phone", "sdk"],
     "wifi": ["manager", "phone", "sdk"],
     "wifi_setup": ["manager", "phone", "sdk"],
-    "firmware": ["manager", "sdk"],
-    "debug": ["manager", "sdk"],
+    "firmware": ["manager", "phone", "sdk"],
+    "debug": ["manager", "phone", "sdk"],
+    "reset": ["manager", "phone", "sdk"],
 }
 
 
@@ -806,7 +862,7 @@ def t_rights():
     tok = o.bearer_header(ROWS["bearer"][0], ROWS["bearer"][1])
     v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', auth=tok)
     check(v.status == 0 and v.bearer and v.cls == "control", "a bearer key on control: %r" % v)
-    for cls in ["read", "settings", "pairadmin", "firmware", "debug", "themes", "apps"]:
+    for cls in ["read", "settings", "pairadmin", "firmware", "debug", "themes", "apps", "reset"]:
         m, path = CLASS_ROUTE[cls]
         v = gate(m, path, auth=tok)
         check(v.status == 403 and v.code == "forbidden", "a bearer key on %s: %r" % (cls, v))
@@ -850,14 +906,20 @@ def t_keys():
         clean_list()
         st, s1 = P.v("keys", 0, 1, hx(NONCE), bodj({"name": "K", "type": ty, "scopes": sc}))[:2]
         check(st == str(want), "type %r scopes %r -> %s, wanted %d" % (ty, sc, st, want))
-    # A phone may not mint a scope it does not hold (§5); a caller that is not a person may not
-    # reach the route at all; a key may not mint anything.
+    # K2b §1: a phone holds `apps`, so it may mint one — and the subset rule still bites a
+    # caller that does not hold the scope. A caller that is not a person may not reach the
+    # route at all; a key may not mint anything.
     clean_list()
+    P.v("setc", 1, "1111111122222222", "Phone", "phone", 0, ALL_SCOPES,
+        hx(bytes([1] * 32)), EPOCH, 0)
+    st = P.v("keys", 1, 1, hx(NONCE), bodj({"name": "K", "type": "signed",
+                                           "scopes": ["apps"]}))[0]
+    check(st == "200", "a phone cannot mint an apps key (§1)")
     P.v("setc", 1, "1111111122222222", "Phone", "phone", 0, 1 | 2 | 4 | 16,
         hx(bytes([1] * 32)), EPOCH, 0)
     st = P.v("keys", 1, 1, hx(NONCE), bodj({"name": "K", "type": "signed",
                                            "scopes": ["apps"]}))[0]
-    check(st == "400", "a phone minted an apps key")
+    check(st == "400", "a phone minted an apps key it does not hold")
     st = P.v("keys", 1, 1, hx(NONCE), bodj({"name": "K", "type": "signed",
                                            "scopes": ["read", "settings"]}))[0]
     check(st == "200", "a phone cannot mint a key inside its own scopes")
@@ -1081,6 +1143,9 @@ def t_pair():
     check(len(row) == 1 and row[0].split(";")[0] == w["id"] and
           bytes.fromhex(row[0].split(";")[1]) == secret,
           "the stored caller is not the paired one: %r" % (row,))
+    # K2b §1: what the pairing stores for a person is every scope, `apps` included.
+    check(int(row[0].split(";")[4]) == ALL_SCOPES,
+          "a paired phone's scopes are %s, §1 says all five" % row[0].split(";")[4])
     v = gate("GET", "/api/v1/status", cid=w["id"], secret=secret)
     check(v.status == 0, "a freshly paired caller cannot sign: %r" % v)
     # A capture of the exchange yields nothing that signs (§3 step 5): the secret never crossed.
@@ -1479,6 +1544,230 @@ def t_factory_reset():
     check(v.status == 401 and v.code == "unpaired", "a reset orb still knows a caller: %r" % v)
 
 
+# ------------------------------------------------- K2b §3: the factory reset card
+RESET_ASK = {"confirm": "ALL"}
+PHONE_ID = "1111111122222222"
+KEY_ID = "aaaa0000bbbb1111"
+
+
+def add_phone(slot=1):
+    """One more person on the list, so a poll can be someone else's."""
+    P.v("setc", slot, PHONE_ID, "Kitchen", "phone", 0, 31, hx(bytes([2] * 32)), EPOCH, 0)
+
+
+def add_key(slot=2):
+    """A signed key with every scope — and no rights at a door that is not a scope."""
+    P.v("setc", slot, KEY_ID, "Kettle", "key", 1, 31, hx(bytes([3] * 32)), EPOCH, 0)
+
+
+def card(ms=T0 + 10):
+    """What §3.2's on-glass function reports: (state, the requester's name, its kind)."""
+    st, nm, kd = P.v("rglass", ms)[1].split(";")
+    return int(st), nm, int(kd)
+
+
+def asked():
+    """A fresh card for the manager, with the clock pinned back to the suite's zero."""
+    clock()
+    return json.loads(P.v("rreq", 0, 1, bodj(RESET_ASK))[1])["reset"]
+
+
+def t_reset_card():
+    """K2b §3.1: who may ask, what the answer looks like, and one card at a time."""
+    clean_list()
+    P.v("push", hx(bytes(range(1, 9))))
+    st, s1 = P.v("rreq", 0, 1, bodj(RESET_ASK))[:2]
+    j = json.loads(s1)
+    check(st == "200", "a manager's reset request answered %s" % st)
+    check(s1 == '{"state":"confirm","reset":"0102030405060708","expires":120}',
+          "§3.1's answer, exactly: %s" % s1)
+    check(set(j) == {"state", "reset", "expires"}, "the reset answer's keys: %r" % j)
+    check(card() == (1, "Test-Cell", 1), "the card on the glass: %r" % (card(),))
+    check(P.v("dirty")[1] == "0", "a reset card marked the paired list dirty")
+    check(j["reset"] not in P.v("blob", "w")[2], "the reset id got into the saved blob")
+    check(j["reset"] not in P.v("paired", 0)[1], "the reset id is on the paired list")
+    # A second request is busy, whoever asks — and the first card is untouched by it.
+    add_phone()
+    st, s1 = P.v("rreq", 0, 1, bodj(RESET_ASK))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "the same caller asked twice: %s %s" % (st, s1))
+    st, s1 = P.v("rreq", 1, 1, bodj(RESET_ASK))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "another caller while one waits: %s %s" % (st, s1))
+    check(P.v("rwait", 0, 1, bodj({"reset": j["reset"]}))[0] == "200",
+          "the first card did not survive a busy answer")
+    # A pairing on the glass holds the card too, at either of its two states (§3.1).
+    clean_list()
+    P.v("begin", 1, bodj({"name": "Busy", "kind": "phone", "commit": o.commit(bytes(32))}))
+    st, s1 = P.v("rreq", 0, 1, bodj(RESET_ASK))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "a reset over an unrevealed pairing: %s %s" % (st, s1))
+    clean_list()
+    pair()
+    st = P.v("rreq", 0, 1, bodj(RESET_ASK))[0]
+    check(st == "409", "a reset over a pairing on the glass: %s" % st)
+    # And the way round: no pairing begins while the card is up, nor after the press.
+    clean_list()
+    rid = asked()
+    st, s1 = P.v("begin", 1, bodj({"name": "Late", "kind": "phone",
+                                  "commit": o.commit(bytes(32))}))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "a begin while a reset waits: %s %s" % (st, s1))
+    P.v("ans", "no", T0 + 60000)                        # the pairing card goes away
+    P.v("rans", "yes", T0 + 2000)
+    st, s1 = P.v("begin", 1, bodj({"name": "Late", "kind": "phone",
+                                  "commit": o.commit(bytes(32))}))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "card_busy",
+          "a begin after the reset was confirmed: %s %s" % (st, s1))
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[1] == '{"state":"resetting"}',
+          "the confirmed card does not answer resetting")
+    # What is not a request, and who may not make one.
+    clean_list(); add_phone(); add_key()
+    for body in [b'{"confirm":"all"}', b'{"confirm":""}', b'{"confirm":"ALL","x":1}',
+                 b'{"confirm":1}', b'{"confirm":["ALL"]}', b'{"c":"ALL"}', b'{}',
+                 b'[{"confirm":"ALL"}]', b'{"confirm":"ALL"', b'{"confirm":{"a":"ALL"}}']:
+        st, s1 = P.v("rreq", 0, 1, hx(body))[:2]
+        check(st == "400" and json.loads(s1)["code"] == "bad_request",
+              "a bad reset body was not 400 bad_request: %r -> %s %s" % (body, st, s1))
+    st, s1 = P.v("rreq", 0, 0, bodj(RESET_ASK))[:2]
+    check(st == "415" and json.loads(s1)["code"] == "json_only", "no Content-Type: %s %s" % (st, s1))
+    st, s1 = P.v("rreq", 0, 1, hx(b"x" * 513))[:2]      # §3.1's edge case: one over the cap
+    check(st == "413" and json.loads(s1)["code"] == "too_large", "a 513-byte reset: %s %s" % (st, s1))
+    # A person is a person: a phone asks as well as a manager does (§1).
+    check(P.v("rreq", 1, 1, bodj(RESET_ASK))[0] == "200", "a phone may not ask to be erased")
+    # And a key is refused here although its scopes opened the class: the second wall (§3.1).
+    st, s1 = P.v("rreq", 2, 1, bodj(RESET_ASK))[:2]
+    check(st == "403" and json.loads(s1)["code"] == "forbidden", "a key asked for a reset: %s %s"
+          % (st, s1))
+    for who in (-1, 8, 9, 100):        # a caller that is not on the list at all
+        st, s1 = P.v("rreq", who, 1, bodj(RESET_ASK))[:2]
+        check(st == "403" and json.loads(s1)["code"] == "forbidden",
+              "a reset request from caller %d: %s %s" % (who, st, s1))
+    # Two resets in one boot are two different ids (§3.1: a fresh random id).
+    clean_list()
+    P.v("push", hx(bytes(range(1, 9))))
+    a = json.loads(P.v("rreq", 0, 1, bodj(RESET_ASK))[1])["reset"]
+    P.v("rcancel", 0, 1, bodj({"reset": a}))
+    P.v("push", hx(bytes(range(9, 0, -1) )))
+    b = json.loads(P.v("rreq", 0, 1, bodj(RESET_ASK))[1])["reset"]
+    check(a != b, "two resets in one boot share an id: %s" % a)
+
+
+def t_reset_knob():
+    """§3.2: the arm delay, the ways WAITING dies, and what CONFIRMED settles."""
+    clean_list()
+    rid = asked()
+    # A press inside the arm window is neither yes nor no: the card is still there.
+    for ms in (T0, T0 + 1, T0 + 1499):
+        st, told = P.v("rans", "yes", ms)[:2]
+        check(st == "1" and told == "0",
+              "a press at +%d ms: state %s, reported %s" % (ms - T0, st, told))
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[0] == "200", "an early press cancelled it")
+    # A turn or a long press does cancel it, and says nothing was erased.
+    st, told = P.v("rans", "no", T0 + 1000)[:2]
+    check(st == "0" and told == "0", "a turn at +1 s: state %s, reported %s" % (st, told))
+    check(card(T0 + 1001)[0] == 0, "a cancelled card is still on the glass")
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[0] == "410", "the poll after a cancel")
+    # The press that counts reports the confirmation exactly one time.
+    rid = asked()
+    st, told = P.v("rans", "yes", T0 + 1500)[:2]
+    check(st == "2" and told == "1", "the press at +1.5 s: state %s, reported %s" % (st, told))
+    st, told = P.v("rans", "yes", T0 + 1600)[:2]
+    check(st == "2" and told == "0", "a second press reported %s at state %s" % (told, st))
+    st, told = P.v("rans", "no", T0 + 1700)[:2]
+    check(st == "2" and told == "0", "a turn after the press took the card off")
+    check(card(T0 + 1800)[0] == 2, "the erasing card came off the glass")
+    # CONFIRMED is final for this boot: neither the TTL nor a cancel moves it.
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[1] == '{"state":"resetting"}',
+          "a confirmed card does not answer resetting")
+    st, s1 = P.v("rcancel", 0, 1, bodj({"reset": rid}))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "too_late",
+          "a cancel after the press: %s %s" % (st, s1))
+    check(card(T0 + 600000)[0] == 2, "the erasing card timed out")
+    check(P.v("rreq", 0, 1, bodj(RESET_ASK))[0] == "409", "a reset over an erasing card")
+    # The TTL: two minutes, on the monotonic clock.
+    clean_list()
+    rid = asked()
+    check(card(T0 + 119000)[0] == 1, "a card gone before its 120 s")
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[0] == "200", "the poll inside the 120 s")
+    check(card(T0 + 121001)[0] == 0, "a card that outlived §3.2's 120 s")
+    st, s1 = P.v("rwait", 0, 1, bodj({"reset": rid}))[:2]
+    check(st == "410" and json.loads(s1)["code"] == "no_reset",
+          "the poll after the expiry: %s %s" % (st, s1))
+    # The requester leaves the list, and the card goes with it; a factory reset takes it too.
+    # A caller that is not on the list cannot poll for anything, card or no card (§3 step 6).
+    clean_list()
+    rid = asked()
+    P.v("clr", 0)
+    check(card(T0 + 10)[0] == 0, "a card outlived its caller leaving the list")
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[0] == "403", "the poll for a gone requester")
+    clean_list()
+    rid = asked()
+    P.v("clear")
+    check(card(T0 + 10)[0] == 0, "a factory reset left the card on the glass")
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[0] == "403", "the poll after a factory reset")
+    # A factory reset drops the card even once it is CONFIRMED, which no TTL would ever do.
+    clean_list()
+    asked()
+    P.v("rans", "yes", T0 + 1500)
+    check(card(T0 + 1600)[0] == 2, "the press did not confirm the card")
+    P.v("clear")
+    check(card(T0 + 1700)[0] == 0, "a factory reset left the erasing card on the glass")
+    clean_list()
+    check(P.v("rreq", 0, 1, bodj(RESET_ASK))[0] == "200", "a reset card survived the factory reset")
+
+
+def t_reset_polls():
+    """§3.1's routes 2 and 3: the polls and the cancel belong to the caller who asked."""
+    clean_list()
+    add_phone()
+    rid = asked()
+    for verb in ("rwait", "rcancel"):
+        st, s1 = P.v(verb, 1, 1, bodj({"reset": rid}))[:2]
+        check(st == "410" and json.loads(s1)["code"] == "no_reset",
+              "another caller's %s: %s %s" % (verb, st, s1))
+        check(P.v("rwait", 0, 1, bodj({"reset": rid}))[0] == "200", "%s moved someone's card" % verb)
+    for other in ("0" * 16, "ff" * 8, rid[:-1] + "0"):
+        st, s1 = P.v("rwait", 0, 1, bodj({"reset": other}))[:2]
+        check(st == "410" and json.loads(s1)["code"] == "no_reset",
+              "an unknown id %r: %s %s" % (other, st, s1))
+    for bad in [b'{"reset":"zz' + b"0" * 14 + b'"}', b'{"reset":"' + b"0" * 15 + b'"}',
+                b'{"reset":"' + b"0" * 17 + b'"}', b'{"reset":123}',
+                b'{"reset":"' + b"0" * 10 + b"ABCDEF" + b'"}',    # §3.1's id is lowercase hex
+                b'{"pair":"' + b"0" * 16 + b'"}', b'{"reset":"' + b"0" * 16 + b'","x":1}', b'{}']:
+        st, s1 = P.v("rwait", 0, 1, bad)[:2]
+        check(st == "400" and json.loads(s1)["code"] == "bad_request",
+              "a bad id %r: %s %s" % (bad, st, s1))
+    st, s1 = P.v("rwait", 0, 0, bodj({"reset": rid}))[:2]
+    check(st == "415" and json.loads(s1)["code"] == "json_only", "a wait with no Content-Type")
+    st, s1 = P.v("rcancel", 0, 1, hx(b"x" * 513))[:2]
+    check(st == "413" and json.loads(s1)["code"] == "too_large", "a 513-byte cancel: %s %s" % (st, s1))
+    for who in (2, -1, 9):       # a key, and a caller that is nobody
+        add_key()
+        st, s1 = P.v("rwait", who, 1, bodj({"reset": rid}))[:2]
+        check(st == "403" and json.loads(s1)["code"] == "forbidden",
+              "a wait from caller %d: %s %s" % (who, st, s1))
+    # The waiting card's word, and the one word a requester's cancel gets.
+    st, s1 = P.v("rwait", 0, 1, bodj({"reset": rid}))[:2]
+    check(st == "200" and s1 == '{"state":"confirm"}', "the waiting poll: %s %s" % (st, s1))
+    st, s1 = P.v("rcancel", 0, 1, bodj({"reset": rid}))[:2]
+    check(st == "200" and s1 == '{"state":"cancelled"}', "the requester's cancel: %s %s" % (st, s1))
+    check(card(T0 + 10)[0] == 0, "a cancelled card is still on the glass")
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[0] == "410", "the poll after the cancel")
+    # An ignored press changes nothing; the real press changes the words, not the state's owner.
+    clean_list()
+    rid = asked()
+    P.v("rans", "yes", T0 + 100)
+    check(P.v("rwait", 0, 1, bodj({"reset": rid}))[1] == '{"state":"confirm"}',
+          "an ignored press changed what the poll says")
+    P.v("rans", "yes", T0 + 1500)
+    st, s1 = P.v("rwait", 0, 1, bodj({"reset": rid}))[:2]
+    check(st == "200" and s1 == '{"state":"resetting"}', "the poll after the press: %s %s" % (st, s1))
+    st, s1 = P.v("rcancel", 0, 1, bodj({"reset": rid}))[:2]
+    check(st == "409" and json.loads(s1)["code"] == "too_late",
+          "the cancel after the press: %s %s" % (st, s1))
+
+
 # -------------------------------------------------- §8's vocabulary, in full
 MSGS = {  # design §8's table, verbatim, and the one thing the page shows the user
     "wrong_host":       (421, "this orb answers only to its own address"),
@@ -1488,7 +1777,10 @@ MSGS = {  # design §8's table, verbatim, and the one thing the page shows the u
     "bad_signature":    (401, "the request's signature did not check out"),
     "replayed":         (401, "this request was already used"),
     "forbidden":        (403, "this caller is not allowed to do that"),
-    "not_over_lan":     (403, "a factory reset is done on the orb itself or over the USB cable"),
+    "card_busy":        (409, "another request is waiting on the orb's screen"),
+    "no_reset":         (410, "that factory reset is not waiting any more"),
+    "too_late":         (409, "the orb is already erasing itself"),
+    "reset_on_glass":   (409, "a factory reset is waiting on the orb's screen"),
     "busy":             (429, "too many signed requests at once; try again in a minute"),
     "slow_down":        (429, "too many knob events; slow down"),
     "too_large":        (413, "the request body is too large"),
@@ -1534,6 +1826,8 @@ def t_vocab():
     # The state stays inside the promise the header makes (§2: one blob, no allocation).
     check(int(P.v("size")[1]) < 8192, "orb_auth_t is %s bytes, the header says under 8 KB"
           % P.v("size")[1])
+    # K2b §3.2: the card's fields are appended, so everything K2 laid down keeps its offset.
+    check(P.v("rfields")[1] == "1", "the reset fields are not at the end of orb_auth_t")
 
 
 def t_may():
@@ -1542,24 +1836,25 @@ def t_may():
     P.v("setc", 1, ROWS["key"][0], "Half", "key", 1, 1 | 16, hx(ROWS["key"][1]), EPOCH, 0)
     for cls, want in [("read", 1), ("control", 1), ("settings", 0), ("themes", 0), ("apps", 0),
                       ("files", 0), ("wifi", 0), ("pairadmin", 0), ("firmware", 0),
-                      ("debug", 0), ("never", 0), ("open", 0), ("captive", 0)]:
+                      ("debug", 0), ("never", 0), ("open", 0), ("captive", 0), ("reset", 0)]:
         check(P.v("may", 1, cls)[1] == str(want), "a read+control key on %s" % cls)
     P.v("setc", 1, ROWS["key"][0], "All", "key", 1, 31, hx(ROWS["key"][1]), EPOCH, 0)
     for cls in ["read", "settings", "themes", "apps", "control"]:
         check(P.v("may", 1, cls)[1] == "1", "an all-scopes key on %s" % cls)
-    for cls in ["files", "wifi", "pairadmin", "firmware", "debug", "never", "wifi_setup"]:
+    for cls in ["files", "wifi", "pairadmin", "firmware", "debug", "never", "wifi_setup",
+                "reset"]:
         check(P.v("may", 1, cls)[1] == "0", "a key reached %s" % cls)
     P.v("setc", 1, ROWS["bearer"][0], "Bearer", "key", 2, 16, hx(ROWS["bearer"][1]), EPOCH, 0)
     for cls in CLASS_NAMES:
         want = 1 if cls == "control" else 0
         check(P.v("may", 1, cls)[1] == str(want), "a bearer key on %s" % cls)
-    # A phone: everything but the app doors, which are a manager's and an sdk's (§6).
-    P.v("setc", 1, ROWS["phone"][0], "Phone", "phone", 0, 1 | 2 | 4 | 16 | 32 | 64 | 128 | 512,
-        hx(ROWS["phone"][1]), EPOCH, 0)
-    for cls, want in [("read", 1), ("settings", 1), ("themes", 1), ("control", 1), ("files", 1),
-                      ("wifi", 1), ("wifi_setup", 1), ("pairadmin", 1), ("firmware", 0),
-                      ("apps", 0), ("debug", 0), ("never", 0)]:
-        check(P.v("may", 1, cls)[1] == str(want), "a phone on %s" % cls)
+    # K2b §1: a phone is a person. Its rights are the manager's on every class, one by one.
+    P.v("setc", 1, ROWS["phone"][0], "Phone", "phone", 0, 31, hx(ROWS["phone"][1]), EPOCH, 0)
+    P.v("setc", 2, ROWS["manager"][0], "Desk", "manager", 0, 31, hx(ROWS["manager"][1]), EPOCH, 0)
+    for cls in CLASS_NAMES:
+        p, m = P.v("may", 1, cls)[1], P.v("may", 2, cls)[1]
+        check(p == m and p == ("0" if cls == "never" else "1"),
+              "a phone on %s: %s, a manager on %s: %s (§1)" % (cls, p, cls, m))
     P.v("setc", 1, ROWS["sdk"][0], "Sdk", "sdk", 0, 31, hx(ROWS["sdk"][1]), EPOCH, 0)
     check(P.v("may", 1, "apps")[1] == "1", "an sdk caller cannot reach the app doors")
     check(P.v("may", 1, "files")[1] == "1", "§6 gives the sdk every class but never")
@@ -1586,7 +1881,7 @@ def t_boot():
 # --------------------------------------------------------------------- the run
 TESTS = [t_vectors, t_host, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
-         t_factory_reset, t_vocab, t_may, t_boot]
+         t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_vocab, t_may, t_boot]
 
 
 def run_all():
@@ -1615,9 +1910,9 @@ MUTATIONS = [
      '    if (0)\n        return refuse(v, 421, "wrong_host");'),
     ("the route table stops refusing the unknown",
      '    if (v->cls == ORB_AUTH_NEVER)\n'
-     '        return refuse(v, 403, factory ? "not_over_lan" : "forbidden");',
-     '    if (v->cls == ORB_AUTH_NEVER && !factory)\n'
-     '        return refuse(v, 403, factory ? "not_over_lan" : "forbidden");'),
+     '        return refuse(v, 403, "forbidden");',
+     '    if (v->cls == ORB_AUTH_NEVER && 0)\n'
+     '        return refuse(v, 403, "forbidden");'),
     ("a bearer token is not looked up, only shaped",
      '        i = find_id(a, bid);\n'
      '        if (i < 0 || a->callers[i].kind != ORB_KIND_KEY || a->callers[i].type != ORB_KEY_BEARER ||\n'
@@ -1686,8 +1981,46 @@ MUTATIONS = [
     ("a body of any size is accepted",
      '    if (n > ORB_AUTH_BODY_MAX) return "too_large";', '    if (0) return "too_large";'),
     ("a pairing on the glass survives a factory reset",
-     '    pair_drop(a);\n    a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */',
+     '    pair_drop(a);\n    reset_drop(a);                /* K2b §3.2: the card goes with the '
+     'list */\n    a->dirty = 1;             /* the blob has to be rewritten empty, or it comes '
+     'back */',
+     '    reset_drop(a);                /* K2b §3.2: the card goes with the list */\n'
      '    a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */'),
+    ("a reset card survives a factory reset",
+     '    pair_drop(a);\n    reset_drop(a);                /* K2b §3.2: the card goes with the '
+     'list */\n    a->dirty = 1;             /* the blob has to be rewritten empty, or it comes '
+     'back */',
+     '    pair_drop(a);\n    a->dirty = 1;             /* the blob has to be rewritten empty, '
+     'or it comes back */'),
+    ("a reset press ignores §3.2's arm delay",
+     '    if (yes && now - a->r_begin < (int64_t)ORB_AUTH_RESET_ARM_MS)',
+     '    if (0 && now - a->r_begin < (int64_t)ORB_AUTH_RESET_ARM_MS)'),
+    ("a confirmed reset card expires like a waiting one",
+     '    if (a->r_st != ORB_RESET_WAITING) return;', '    if (0) return;'),
+    ("a card outlives the caller it belongs to",
+     '    if (find_id(a, a->r_cid) < 0) reset_drop(a);', '    if (0) reset_drop(a);'),
+    ("a pairing begins underneath a reset card",
+     '    if (a->r_st != ORB_RESET_NONE) return deny(a, now, "card_busy", out, cap);',
+     '    if (0) return deny(a, now, "card_busy", out, cap);'),
+    ("a reset poll does not check whose card it is",
+     '    if (a->r_st == ORB_RESET_NONE || memcmp(a->r_cid, a->callers[caller].id, 8) != 0 ||\n'
+     '        !orb_ct_eq(a->r_id, id, 8)) return deny(a, now, "no_reset", out, cap);',
+     '    if (a->r_st == ORB_RESET_NONE ||\n'
+     '        !orb_ct_eq(a->r_id, id, 8)) return deny(a, now, "no_reset", out, cap);'),
+    ("a reset poll answers for any id it is handed",
+     '        !orb_ct_eq(a->r_id, id, 8)) return deny(a, now, "no_reset", out, cap);',
+     '        orb_ct_eq(a->r_id, id, 8)) return deny(a, now, "no_reset", out, cap);'),
+    ("a key may ask for a factory reset",
+     '    if (c->kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);',
+     '    if (0) return deny(a, now, "forbidden", out, cap);'),
+    ("a key may poll a factory reset",
+     '    if (a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);',
+     '    if (0) return deny(a, now, "forbidden", out, cap);'),
+    ("a phone is not a person any more",
+     '    if (c->kind == ORB_KIND_MANAGER || c->kind == ORB_KIND_PHONE ||\n'
+     '        c->kind == ORB_KIND_SDK)',
+     '    if (c->kind == ORB_KIND_MANAGER ||   /* mutate: §1 left unwritten */\n'
+     '        c->kind == ORB_KIND_SDK)'),
     ("the pairing secret does not mix in the caller's key",
      '    pair_secret(a->p_shared, a->p_pkc, a->p_pko, sec);',
      '    pair_secret(a->p_shared, a->p_pko, a->p_pko, sec);'),

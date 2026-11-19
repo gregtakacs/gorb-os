@@ -487,14 +487,20 @@ var deviceRoutes = map[string][]string{
 	// policy: the device already refuses traversal, the device-owned
 	// directories, and non-empty trees with its own sentences, and a hub that
 	// filtered paths a second way would be a second authority that can
-	// disagree. /factory is allowed because the Firmware tab's Reset button
-	// must reach a board on a wall — that is its whole point — and it is
-	// POST-only, confirm=ALL, with the typed confirmation living in the page.
-	"/api/v1/factory":  {http.MethodPost},
-	"/api/v1/sd/ls":    {http.MethodGet},
-	"/api/v1/sd/mkdir": {http.MethodPost},
-	"/api/v1/sd/rm":    {http.MethodPost},
-	"/api/v1/sd/write": {http.MethodPost},
+	// disagree. /factory is allowed because the Manager's reset dialog must
+	// reach a board on a wall — that is its whole point. A K2 orb answers that
+	// door with a card on its glass which only its knob confirms, never a typed
+	// word; the two watch paths beside it carry the card's answer back to the
+	// dialog (/factory/wait) and take a waiting card down (/factory/cancel).
+	// Older firmware takes neither a card nor a body: it reads the confirm word
+	// from the query, which is why /factory alone stays reachable that way too.
+	"/api/v1/factory":        {http.MethodPost},
+	"/api/v1/factory/wait":   {http.MethodPost},
+	"/api/v1/factory/cancel": {http.MethodPost},
+	"/api/v1/sd/ls":          {http.MethodGet},
+	"/api/v1/sd/mkdir":       {http.MethodPost},
+	"/api/v1/sd/rm":          {http.MethodPost},
+	"/api/v1/sd/write":       {http.MethodPost},
 	// K2 (orb-os-net ruling 55): the paired list and the two control doors, which the hub
 	// signs like every other device call. The pairing handshake (/api/v1/pair/*) and key
 	// creation (/api/v1/keys) are deliberately absent: the hub runs them itself, so the

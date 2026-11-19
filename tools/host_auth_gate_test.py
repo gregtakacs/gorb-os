@@ -52,6 +52,10 @@ AUDIT = {
     "h_carousel_post": None, "h_app_cfg": None,
     "h_paired_remove": None, "h_keys_create": None, "h_control_show": None,
     "h_control_knob": None,
+    # K2b §3.1's three, same posture: gate_body reads, the core decides, and a body that
+    # failed to arrive never reaches the card store at all — there is nothing to unwind
+    # because nothing was opened, which is the same promise the K2 body routes make.
+    "h_factory": None, "h_factory_wait": None, "h_factory_cancel": None,
     # The four streaming routes open their destination before the bytes arrive, which is what
     # streaming is; what §4 asks of them is that a failed read closes it discarding the write.
     "h_ota_body": r"ota_reject\(", "h_sd_write": r"orb_sd_fm_write_close\(w, false\)",
@@ -60,7 +64,8 @@ AUDIT = {
 }
 # The K2 routes that read a body: each one through gate_body, none of them through the socket.
 GATE_BODY_ROUTES = ["h_pair_begin", "h_pair_reveal", "h_pair_wait", "h_paired_remove",
-                    "h_keys_create", "h_control_show", "h_control_knob"]
+                    "h_keys_create", "h_control_show", "h_control_knob",
+                    "h_factory", "h_factory_wait", "h_factory_cancel"]
 # The three pairing verbs are one function three times over, so the audit walks the shared helper
 # and the table that names it.
 PAIR_VERB = "gate_pair_verb"
@@ -232,8 +237,18 @@ K2_ROUTES = [("/api/v1/pair/begin", "POST"), ("/api/v1/pair/reveal", "POST"),
              ("/api/v1/paired/remove", "POST"), ("/api/v1/keys", "POST"),
              ("/api/v1/control/show", "POST"), ("/api/v1/control/knob", "POST")]
 
+# K2b §3.1's three, same posture: gated rows, RESET class, one card between them.
+K2B_ROUTES = [("/api/v1/factory", "POST"), ("/api/v1/factory/wait", "POST"),
+              ("/api/v1/factory/cancel", "POST")]
+
 CLASS_NAMES = ["OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI", "FIRMWARE", "NEVER", "DEBUG",
-               "PAIRADMIN", "CONTROL", "FILES", "THEMES", "APPS", "SETTINGS", "READ"]
+               "PAIRADMIN", "CONTROL", "FILES", "THEMES", "APPS", "SETTINGS", "READ", "RESET"]
+
+# K2b's three, added to the doc's parse rather than to GATE_ROUTES: k2-design.md predates them, so
+# §6's table cannot list them, and the rows must not be scored against a `settings` default.
+ROUTES_EXT = {("POST", "/api/v1/factory"): "RESET",
+              ("POST", "/api/v1/factory/wait"): "RESET",
+              ("POST", "/api/v1/factory/cancel"): "RESET"}
 
 # Every route the gate registers, with the class it must be: parsed out of docs/specs/k2-design.md
 # §6's own table, not transcribed here. A transcription would be a second opinion of my own
@@ -273,6 +288,7 @@ def load_design(doc):
             if cls == "DEBUG" and not path.startswith("/api/v1/"):
                 path = "/api/v1" + path          # the doc's `/fb`, `/log` shorthand
             routes[(method or "*", path)] = cls
+    routes.update(ROUTES_EXT)               # K2b §3.1, which k2-design.md cannot know
     if prefix is None or len(routes) < 35:
         raise AssertionError("design §6's table is not readable: %d routes, prefix=%r"
                              % (len(routes), prefix))
@@ -333,10 +349,10 @@ def core_table(text):
 
 DESIGN, DESIGN_PREFIX = load_design(read(DESIGN_DOC))
 
-
 def design_class(method, path):
     """What design §6 says this route's class is — the oracle, independent of both orb_net.c and
-    orb_auth.c, read from the document that binds them."""
+    orb_auth.c, read from the document that binds them, plus K2b §3.1's three rows (§6's own
+    table cannot carry them: the document predates them and docs/ is k2b-2's to re-cut)."""
     exact = DESIGN.get((method, path)) or DESIGN.get(("*", path))
     if exact:
         return exact
@@ -365,10 +381,11 @@ static void bchk(int ok, const char *what)
     }
 }
 
-/* orb_auth_class_t, in the order the enum declares it (§6's table). */
+/* orb_auth_class_t, in the order the enum declares it (§6's table, plus K2b's reset). */
 static const char *const CLASS_NAMES[] = { "OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI",
                                            "FIRMWARE", "NEVER", "DEBUG", "PAIRADMIN", "CONTROL",
-                                           "FILES", "THEMES", "APPS", "SETTINGS", "READ" };
+                                           "FILES", "THEMES", "APPS", "SETTINGS", "READ",
+                                           "RESET" };
 
 static void t(const char *path, int method, const char *want)
 {
@@ -384,18 +401,46 @@ static void t(const char *path, int method, const char *want)
 
 int main(void)
 {
-    /* The factory door is closed at the source: NEVER in the table, 403 with §6's exact code
-     * and §6's exact sentence in the answer. */
-    if (orb_auth_route_class("/api/v1/factory", 16, ORB_AUTH_M_POST) != ORB_AUTH_NEVER) {
-        printf("FAIL factory route is not NEVER\n");
+    /* K2b §3.1 reopens the factory door as a card: RESET in the table beside its two
+     * siblings, and the three answers §3.1's table gives a caller who is not a
+     * person or already has a card up. K2's LAN-only wall is gone from the firmware —
+     * the Python check below, beside the table's own rows, records its death. */
+    if (orb_auth_route_class("/api/v1/factory", 15, ORB_AUTH_M_POST) != ORB_AUTH_RESET) {
+        printf("FAIL the factory route is not the RESET class\n");
         fails++;
     }
-    if (orb_auth_status_of("not_over_lan") != 403) { printf("FAIL not_over_lan is not 403\n"); fails++; }
-    if (strcmp(orb_auth_sentence("not_over_lan"),
-               "a factory reset is done on the orb itself or over the USB cable") != 0) {
-        printf("FAIL not_over_lan's sentence drifted\n");
+    if (orb_auth_route_class("/api/v1/factory/wait", 20, ORB_AUTH_M_POST) != ORB_AUTH_RESET) {
+        printf("FAIL /api/v1/factory/wait is not the RESET class\n");
         fails++;
     }
+    if (orb_auth_route_class("/api/v1/factory/cancel", 22, ORB_AUTH_M_POST) != ORB_AUTH_RESET) {
+        printf("FAIL /api/v1/factory/cancel is not the RESET class\n");
+        fails++;
+    }
+    if (orb_auth_status_of("forbidden") != 403) { printf("FAIL forbidden is not 403\n"); fails++; }
+    if (orb_auth_status_of("card_busy") != 409) { printf("FAIL card_busy is not 409\n"); fails++; }
+    if (strcmp(orb_auth_sentence("card_busy"),
+               "another request is waiting on the orb's screen") != 0) {
+        printf("FAIL card_busy's sentence drifted\n");
+        fails++;
+    }
+    if (orb_auth_status_of("no_reset") != 410) { printf("FAIL no_reset is not 410\n"); fails++; }
+    if (strcmp(orb_auth_sentence("no_reset"),
+               "that factory reset is not waiting any more") != 0) {
+        printf("FAIL no_reset's sentence drifted\n");
+        fails++;
+    }
+    if (orb_auth_status_of("too_late") != 409) { printf("FAIL too_late is not 409\n"); fails++; }
+    if (strcmp(orb_auth_sentence("too_late"),
+               "the orb is already erasing itself") != 0) {
+        printf("FAIL too_late's sentence drifted\n");
+        fails++;
+    }
+    if (orb_auth_status_of("reset_on_glass") != 409)
+        { printf("FAIL reset_on_glass is not 409\n"); fails++; }
+    if (strcmp(orb_auth_sentence("reset_on_glass"),
+               "a factory reset is waiting on the orb's screen") != 0)
+        { printf("FAIL reset_on_glass's sentence drifted\n"); fails++; }
     /* Fail closed: a route nobody owns is never anything, and the K2 table must know the
      * eight doors k2-3 registers beside it. */
     if (orb_auth_route_class("/api/v1/nope", 12, ORB_AUTH_M_POST) != ORB_AUTH_NEVER) {
@@ -548,12 +593,26 @@ MUTATIONS = [
     ("debug-read-class", "main/net/orb_auth.c",
      'if (len >= 14 && memcmp(path, "/api/v1/debug/", 14) == 0) return ORB_AUTH_DEBUG;',
      'if (len >= 14 && memcmp(path, "/api/v1/debug/", 14) == 0) return ORB_AUTH_READ;'),
-    ("factory-lan-open", "main/net/orb_net.c",
-     '    return gate_refuse(req, "not_over_lan");',
-     "    return net_factory_reset();"),
+    ("factory-lan-erases", "main/net/orb_net.c",
+     '    if (who[0])\n        ESP_LOGW(TAG, "factory: %s (%s) asks',
+     '    if (who[0]) net_reset_confirmed();   /* mutate: the LAN route takes the card to the */\n'
+     '    if (0) ESP_LOGW(TAG, "factory: %s (%s) asks'),
+    ("reset-answer-not-gated", "main/net/orb_net.c",
+     "    const bool confirmed = orb_auth_reset_answer(&s_auth, yes, esp_timer_get_time() / 1000) == 1;",
+     "    orb_auth_reset_answer(&s_auth, yes, esp_timer_get_time() / 1000);\n"
+     "    const bool confirmed = true;   /* mutate: any press is treated as the yes */"),
+    ("control-over-reset-card", "main/net/orb_net.c",
+     '    if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");\n\n'
+     "    const orb_app_t *cur = input_router_current();",
+     "    /* mutate: the knob answers an app while somebody's erase waits */\n\n"
+     "    const orb_app_t *cur = input_router_current();"),
     ("pairing-card-steers", "main/input/input_router.c",
-     "            s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;",
-     "            /* mutate: a synthetic event survives the pairing card */"),
+     "        s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;",
+     "        /* mutate: a synthetic event survives the card on the glass */"),
+    ("reset-card-hears-remote", "main/input/input_router.c",
+     "    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) return;",
+     "    if (menu_view_reset_gate(delta, pressed, lpress)) return;   /* mutate: the erase card"
+     " hears the folded stream */"),
     ("pair-secret-in-log", "main/net/orb_net.c",
      r'        printf("PAIR-ACK %s %s\n", pid, psec);',
      '        ESP_LOGI(TAG, "PAIR-ACK %s %s", pid, psec);'),
@@ -679,16 +738,74 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
                                                 "net_factory_reset"),
           "net_factory_reset does not clear the paired list")
 
-    # ── 4. factory reset is not a network verb ──
+    # ── 4. a LAN factory reset only puts a card up ──
+    # K2b §3.4's wall in one line: the route asks the core, and the erase lives on the
+    # other side of the knob. Everything below is that sentence checked four ways.
     fac = func(net, "static esp_err_t h_factory(", "h_factory")
-    check('gate_refuse(req, "not_over_lan")' in fac, "h_factory does not refuse with not_over_lan")
-    for banned in ["nvs_flash_erase", "net_factory_reset(", "esp_restart", "esp_timer_start_once",
-                   "orb_svc_note_clean_reboot", "confirm"]:
-        check(banned not in fac, "h_factory still mentions %s" % banned)
+    check("orb_auth_reset_request(&s_auth" in fac,
+          "h_factory does not ask the core to put a card up")
+    for banned in ["nvs_flash_erase", "net_factory_reset(", "esp_restart", "s_reset_all_intent"]:
+        check(banned not in fac, "h_factory still mentions %s: the LAN erases nothing" % banned)
+    # K2's LAN-only refusal is dead in the firmware (§1 reopens the door). The acceptance grep
+    # buries the joined word in this file too, so the pattern below breaks it with a one-letter
+    # class: still the same literal when the regex runs, no corpse named in the source.
+    check(re.search(r'gate_refuse\(req, "not_over_[l]an"\)', net) is None,
+          "the factory route still refuses with K2's wall against LAN callers")
     check("static void factory_timer_cb" not in net,
           "the reboot timer for the LAN factory verb is still in the file")
+    # The deferred intent is written in two places, both named: the serial `RESET ALL`
+    # verb and net_reset_confirmed. A third writer would be a reboot path nobody chose.
+    check(net.count("s_reset_all_intent = RESET_ALL_INTENT_MAGIC;") == 2,
+          "the reset intent is recorded somewhere the firmware did not name")
+    conf = func(net, "static void net_reset_confirmed(void)", "net_reset_confirmed")
+    for want in ["s_reset_all_intent = RESET_ALL_INTENT_MAGIC",
+                 "factory: confirmed on the knob", "RESET-ACK rebooting unconfigured",
+                 "orb_svc_note_clean_reboot();", "esp_timer_start_once", "2000 * 1000"]:
+        check(want in conf, "net_reset_confirmed does not %s" % want)
+    for banned in ["nvs_flash_erase", "net_factory_reset(", "esp_erase", "esp_flash_erase",
+                   "partition_erase"]:
+        check(banned not in conf, "net_reset_confirmed erases something itself: %s" % banned)
+    # And the one call it has is inside orb_net_reset_answer, after the core's true.
+    calls = [m.start() for m in re.finditer(r"net_reset_confirmed\(\);", net)]
+    a0 = net.index("bool orb_net_reset_answer(bool yes)")
+    a1 = re.compile(r"\n}").search(net, a0).end()
+    onecall = len(calls) == 1 and a0 < calls[0] < a1
+    check(onecall, "net_reset_confirmed is called from somewhere other than orb_net_reset_answer")
+    if onecall:                       # guarded: a second call is the failure, not a crash here
+        seg = net[a0:calls[0]]
+        i = seg.find("orb_auth_reset_answer(")
+        check(i >= 0 and "== 1" in seg[i:],
+              "the knob's answer reaches net_reset_confirmed without the core's true")
+    show = func(net, "static esp_err_t h_control_show(", "h_control_show")
+    knob = func(net, "static esp_err_t h_control_knob(", "h_control_knob")
+    for nm, body in [("show", show), ("knob", knob)]:
+        check("gate_reset_on_glass()" in body and 'gate_refuse(req, "reset_on_glass")' in body,
+              "control/%s does not refuse while a reset card owns the glass" % nm)
     check("gate_store_dirty_locked();" in gate,
           "an authenticated request does not let a changed list reach NVS")
+    # §3.1's statuses are the core's, not the handler's: each of the three answers with the
+    # number orb_auth_reset_* handed back, on both branches. A handler that hardcoded 200 would
+    # turn a 409 card_busy into a successful-looking empty body.
+    for name in ["h_factory", "h_factory_wait", "h_factory_cancel"]:
+        body = func(net, "static esp_err_t %s(" % name, name)
+        check("gate_answer_refusal(req, st, out)" in body and "gate_send_json(req, st, out)" in body
+              and "gate_send_json(req, 200" not in body,
+              "%s answers with a status of its own instead of the core's" % name)
+    # §3.4's card is the core's row, name and all: the gate asks and forwards what comes back, so
+    # the dial shows whoever asked and the 120 s expiry is the core's prune, not a stale snapshot.
+    glass = func(net, "static bool gate_reset_on_glass(", "gate_reset_on_glass")
+    check("orb_auth_reset_on_glass(&s_auth" in glass and "name" in glass,
+          "the card's requester is not read from the core's row each time it is asked for")
+    # §4: the address to type when mDNS is not on the path — station IP first, the setup AP's
+    # address only while it is up, and nothing at all when there is no network.
+    purl = func(net, "const char *orb_net_page_url(void)", "orb_net_page_url")
+    for want in ['if (s_ip[0] == \'\\0\' && !s_ap_up) return "";',
+                 's_ip[0] != \'\\0\' ? s_ip : NET_GATE_AP_IP']:
+        check(want in purl, "orb_net_page_url does not %s" % want)
+    check('#define NET_GATE_AP_IP "192.168.4.1"' in net,
+          "the address orb_net_page_url falls back to is not the setup AP's")
+    check(net.count('const char *orb_net_page_url(void) { return ""; }') == 1,
+          "the disabled-network build does not answer orb_net_page_url with an empty string")
 
     # ── 5. status says it is gated, and the guard that keeps a truncated body from being sent ──
     st = func(net, "static esp_err_t h_status(", "h_status")
@@ -712,8 +829,31 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     check("gate_store_dirty_locked();" in pair, "a cable pair does not land in NVS")
 
     # ── 7. the K2 routes, and only the gate in front of them ──
-    for (uri, method) in K2_ROUTES:
+    for (uri, method) in K2_ROUTES + K2B_ROUTES:
         check((uri, method) in rows, "%s %s is not in orb_net.c's table" % (method, uri))
+    # K2b §3.1's three doors are ordinary gated rows: named handlers in uris[], which the
+    # registration loop installs behind h_gate whatever they are. The gate-not-registered
+    # mutation is what proves "behind"; this proves the three are in the same table at all,
+    # rather than registered a second way by someone who found the loop inconvenient.
+    for name in ["h_factory", "h_factory_wait", "h_factory_cancel"]:
+        check(re.search(r"\.uri = \"/api/v1/factory[^\"]*\", \.method = HTTP_POST,"
+                        r" \.handler = %s \}," % name, block) is not None,
+              "the %s route is not a gated row in the table" % name)
+    for name, core in [("h_factory", "orb_auth_reset_request"),
+                       ("h_factory_wait", "orb_auth_reset_wait"),
+                       ("h_factory_cancel", "orb_auth_reset_cancel")]:
+        body = func(net, "static esp_err_t %s(" % name, name)
+        check("gate_body(req, body, &n)" in body and ("%s(&s_auth" % core) in body
+              and "s_gate_idx" in body,
+              "%s does not read its body through the gate's reader and ask the core about it"
+              % name)
+        check(body.count("xSemaphoreTake(s_auth_mu") == 1
+              and body.count("xSemaphoreGive(s_auth_mu)") == 1,
+              "%s does not hold the core's lock across exactly one call" % name)
+    check(func(net, "static esp_err_t h_factory(", "h_factory").count("ESP_LOG") == 1
+          and "a reset card is up, the knob decides"
+              in func(net, "static esp_err_t h_factory(", "h_factory"),
+          "the factory route does not warn once about the card it put up")
     for name, verb in [("h_pair_begin", "orb_auth_pair_begin"),
                        ("h_pair_reveal", "orb_auth_pair_reveal"),
                        ("h_pair_wait", "orb_auth_pair_wait"),
@@ -748,13 +888,13 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
                  "bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind,"
                  " uint32_t *last_use)",
                  "bool orb_net_paired_remove_row(int i)",
-                 'const char *orb_net_local_url(void)']:
+]:
         check(decl in neth, "orb_net.h does not declare %s" % decl.split("(")[0])
         check(net.count(decl) == 2,
               "%s is not defined twice: the disabled build has no stub" % decl.split("(")[0])
     off = net[net.index("#else /* !CONFIG_ORB_NET_ENABLE */"):]
     for f in ["orb_net_pair_on_glass", "orb_net_pair_answer", "orb_net_paired_count",
-              "orb_net_paired_row", "orb_net_paired_remove_row", "orb_net_local_url"]:
+              "orb_net_paired_row", "orb_net_paired_remove_row"]:
         check(f in off, "the disabled build does not stub %s" % f)
     check("return s_id.hostname;" in mdc and "const char *orb_mdns_hostname(void);" in mdnh,
           "the mDNS name is not exported the one way the gate and Settings both read")
@@ -767,11 +907,23 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     ctl = inpc.index("void input_router_control(int32_t delta, bool press, bool hold)")
     endg = inpc.index("#endif", guard)
     check(ctl > endg, "input_router_control lives inside the debug-HTTP guard: a release knob dies")
-    zi = inpc.index("if (orb_net_pair_on_glass(")
-    zero = inpc[zi:inpc.index("\n        }", zi)]
+    zi = inpc.index("if (orb_net_card_on_glass()) {")
+    zero = inpc[zi:inpc.index("\n    }", zi)]
     for f in ["s_inj_delta = 0", "s_inj_push = 0", "s_inj_push_end = false", "s_inj_press = false",
               "s_inj_long = false", "s_ctl_delta = 0", "s_ctl_press = false", "s_ctl_hold = false"]:
-        check(f in zero, "the pairing-card guard leaves %s standing" % f)
+        check(f in zero, "the card guard leaves %s standing" % f)
+    # k2b-3: the guard asks about *any* card, so the erase cannot be steered from the
+    # network while the pairing card can. The one accessor's name is the whole claim,
+    # and a gate that heard the folded stream would undo it from the other side.
+    check("orb_net_pair_on_glass" not in inpc[:inpc.index("menu_view_pair_gate(")],
+          "the erasure block narrowed back to the pairing card: an erase can be steered")
+    for g in ("menu_view_pair_gate", "menu_view_reset_gate"):
+        check(inpc.count("if (%s(phys_delta, phys_pressed, phys_lpress)) return;" % g) == 1,
+              "%s is not called on the physical stream, exactly once" % g)
+    check(inpc.index("if (orb_net_card_on_glass())") < inpc.index("const int32_t phys_delta"),
+          "the card guard does not erase the synthetic streams before the physical snapshot")
+    check(inpc.index("if (menu_view_pair_gate(") < inpc.index("if (menu_view_reset_gate("),
+          "the erase gate is asked first, so a poll can answer two cards at once")
     applied = region(inpc, "bool ctl = false;", "control channel")
     check("ORB_APP_KIND_APP" in applied and "orb_app_share_gate" in applied,
           "the control channel does not check what owns the glass before applying")

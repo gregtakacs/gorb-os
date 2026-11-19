@@ -8,20 +8,27 @@ LAN half holds no port, so run this while the orb is otherwise idle.
 
 Usage: python3 tools/bench/turnsession.py
 """
-import json, os, sys, time, urllib.request
+import json, os, sys, time
 
 import serial
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import orb_bind
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import orbsign
 
 cfg = orb_bind.load()
 IP = orb_bind.gate_ip(cfg)
-BASE = "http://%s/api/v1" % IP
 
 def get(p):
-    with urllib.request.urlopen(BASE + p, timeout=6) as f:
-        return json.loads(f.read())
+    """One read through the signing helper (k2b §9). The knob counters live in status,
+    which is OPEN, so this costs one unsigned request exactly as before — and the day
+    this tool wants a route that is not open, it is already the paired caller it needs
+    to be."""
+    st, raw, _h = orbsign.request(IP, "GET", "/api/v1" + p, timeout=6)
+    if st != 200:
+        raise RuntimeError("status answered %d" % st)
+    return json.loads(raw)
 
 # Wait for the radio, do not sleep a fixed time.
 end = time.time() + 45

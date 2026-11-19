@@ -359,6 +359,9 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		(r.Method == http.MethodPost && (r.URL.Path == "/api/v1/paired/remove" ||
 			r.URL.Path == "/api/v1/control/show" || r.URL.Path == "/api/v1/control/knob")):
 		writeJSON(w, http.StatusUnauthorized, `{"error":"pair with this orb first","code":"unpaired"}`)
+	// K2b's three RESET routes answer through the gate's Session when it stands (serveGate →
+	// orbauth's reset handler); with the gate down this is the older orb's one factory door, and
+	// /factory/wait and /factory/cancel have no case at all — 404, no such door here.
 	case r.URL.Path == "/api/v1/factory" && r.Method == http.MethodPost:
 		o.serveFactory(w, r)
 	case r.URL.Path == "/api/v1/sd/ls" && r.Method == http.MethodGet:

@@ -511,7 +511,12 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		// K2's pairing handshake and key creation: the hub runs them itself (pairing.go),
 		// so the key agreement and the key unwrap never pass through a page.
 		"/api/v1/pair/begin": true, "/api/v1/pair/reveal": true, "/api/v1/pair/wait": true,
-		"/api/v1/keys": true}
+		"/api/v1/keys": true,
+		// K2b's factory-reset follow-ups (k2b-design §3): the host that raised the card waits or
+		// cancels it over its own socket, the way it pushes /api/v1/ota. No page dials them and
+		// the hub has no reason to relay an erase; if k2b-5's hub work ever changes that, these
+		// two lines move to the allowlist rather than the doors changing.
+		"/api/v1/factory/wait": true, "/api/v1/factory/cancel": true}
 	checked := 0
 	for _, m := range found {
 		uri, method := m[1], strings.ToUpper(m[2])

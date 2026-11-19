@@ -28,6 +28,28 @@ static pthread_mutex_t s_mux = PTHREAD_MUTEX_INITIALIZER;
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 
+/* ki-1: the other cards' guard, installed once by orb_net's gate_auth_init before any asker
+ * exists (the httpd is only up after it returns true), so the pair needs no lock of its own.
+ * enter runs before this file takes s_mux and leaves by the time the wait loop starts: the
+ * one lock order is s_auth_mu, then the confirm lock — never the other way round. */
+static bool (*s_guard_enter)(void);
+static void (*s_guard_leave)(void);
+
+void orb_confirm_install_guard(bool (*enter)(void), void (*leave)(void))
+{
+    s_guard_enter = enter;
+    s_guard_leave = leave;
+}
+
+bool orb_confirm_busy(void)
+{
+    pthread_mutex_lock(&s_mux);
+    const bool b = s_asker != NULL ||
+        orb_confirm_core_poll(&s_core, now_us()) == ORB_CONFIRM_CORE_PENDING;
+    pthread_mutex_unlock(&s_mux);
+    return b;
+}
+
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
 {
     /* Never the LVGL task: the card that answers this ask is painted there, so
@@ -35,21 +57,32 @@ orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t time
     const char *me = pcTaskGetName(NULL);
     if (me && strcmp(me, ORB_CONFIRM_UI_TASK) == 0) return ORB_CONFIRM_BUSY;
 
+    /* ki-1: ask the other cards first, on their lock and before ours — and give that
+     * lock back on every path below, exactly once, before this task waits on the knob. */
+    const bool held = s_guard_enter ? s_guard_enter() : false;
+
     pthread_mutex_lock(&s_mux);
+    if (held) {
+        pthread_mutex_unlock(&s_mux);
+        s_guard_leave();
+        return ORB_CONFIRM_BUSY;                /* a pairing or reset card is up; try again */
+    }
     const int e = orb_confirm_core_ask(&s_core, title, body, now_us(),
                                        (int64_t)timeout_ms * 1000);
-    if (e == -1) { pthread_mutex_unlock(&s_mux); return ORB_CONFIRM_BUSY; }
+    if (e == -1) { pthread_mutex_unlock(&s_mux); s_guard_leave(); return ORB_CONFIRM_BUSY; }
     if (e < 0) {
         /* A malformed ask is a programming error, not an owner's no. Log-free
          * by design: the caller built the words, so the caller can ESP_LOGE it
          * with its own context; the answer the caller gets is the safe one. */
         pthread_mutex_unlock(&s_mux);
+        s_guard_leave();
         return ORB_CONFIRM_NO;
     }
     s_asker = xTaskGetCurrentTaskHandle();
     /* Drain any stale notification a previous aborted ask could have left. */
     (void)xTaskNotifyWait(0, 0xFFFFFFFFu, NULL, 0);
     pthread_mutex_unlock(&s_mux);
+    s_guard_leave();                            /* never hold s_auth_mu through the wait */
 
     int state;
     for (;;) {

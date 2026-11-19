@@ -3011,6 +3011,22 @@ done:
     nvs_close(h);
 }
 
+/* ki-1: the guard K1's confirm ask runs before it may arm (orb_confirm_install_guard): is a
+ * pairing or a reset card on the glass?  enter takes s_auth_mu and asks the core — the one
+ * lock order, s_auth_mu then the confirm lock, is orb_confirm's ask side, which calls this
+ * before it takes its own mutex; give is its own function because the ask must not hold
+ * s_auth_mu through the knob wait.  s_auth_mu is the recursive mutex gate_auth_init just made. */
+static bool net_confirm_guard_enter(void)
+{
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    return orb_auth_card_held(&s_auth, esp_timer_get_time() / 1000);
+}
+
+static void net_confirm_guard_leave(void)
+{
+    xSemaphoreGive(s_auth_mu);
+}
+
 /* §9: init the core, open its store, and tell the truth if either fails — the
  * caller leaves the httpd down on false, because an orb that cannot record its
  * decisions must not accept requests at all. */
@@ -3019,6 +3035,7 @@ static bool gate_auth_init(void)
     if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) == 0) return false;  /* s_auth lives there */
     s_auth_mu = xSemaphoreCreateRecursiveMutex();
     if (s_auth_mu == NULL) return false;
+    orb_confirm_install_guard(net_confirm_guard_enter, net_confirm_guard_leave);  /* ki-1 */
     orb_auth_init(&s_auth, net_auth_rng);
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
     gate_store_load_locked();
@@ -3319,8 +3336,10 @@ static esp_err_t gate_pair_verb(httpd_req_t *req,
     const esp_err_t rd = gate_body(req, body, &n);
     if (rd != ESP_OK) return rd;
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    s_auth.ext_card = orb_confirm_busy();      /* ki-1: K1's ask counts as a card, §9's input */
     const int st = verb(&s_auth, gate_is_json(req), body, n, esp_timer_get_time() / 1000,
                         out, sizeof out);
+    s_auth.ext_card = false;                   /* the core reads it and is done; not stored */
     xSemaphoreGive(s_auth_mu);
     return st >= 400 ? gate_answer_refusal(req, st, out) : gate_send_json(req, st, out);
 }
@@ -3448,6 +3467,7 @@ static esp_err_t h_control_show(httpd_req_t *req)
     if (bad) return gate_refuse(req, bad);
     if (gate_pairing_on_glass()) return gate_refuse(req, "pairing_on_glass");
     if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");
+    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");
 
     const orb_app_t *app = orb_app_find_slug(slug);
     if (!app) return gate_refuse(req, "no_such_app");
@@ -3483,6 +3503,7 @@ static esp_err_t h_control_knob(httpd_req_t *req)
     if (bad) return gate_refuse(req, bad);
     if (gate_pairing_on_glass()) return gate_refuse(req, "pairing_on_glass");
     if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");
+    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");
 
     const orb_app_t *cur = input_router_current();
     if (cur == NULL || cur->kind != ORB_APP_KIND_APP)
@@ -5742,8 +5763,10 @@ static esp_err_t h_factory(httpd_req_t *req)
     uint8_t wk = 0;
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
     const int64_t ms = esp_timer_get_time() / 1000;
+    s_auth.ext_card = orb_confirm_busy();      /* ki-1: K1's ask counts as a card, §9's input */
     const int st = orb_auth_reset_request(&s_auth, s_gate_idx, gate_is_json(req), body, n,
                                          ms, out, sizeof out);
+    s_auth.ext_card = false;                   /* the core reads it and is done; not stored */
     /* One warning per card, and it names who asked: §3.4 wants the log to be enough
      * for a cable operator to know which paired caller to go and look for. */
     if (st == 200) orb_auth_reset_on_glass(&s_auth, ms, who, &wk);

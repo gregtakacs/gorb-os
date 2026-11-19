@@ -111,6 +111,10 @@ typedef struct orb_auth {
     char     r_name[ORB_AUTH_NAME_MAX + 1];
     uint8_t  r_kind;
     int64_t  r_begin;                         /* monotonic ms, the arm and the TTL's zero */
+    /* Integration (ki-1): another card — K1's confirm ask — holds the glass. An INPUT, set by
+     * orb_net under s_auth_mu immediately before orb_auth_pair_begin / orb_auth_reset_request and
+     * cleared right after; never in the blob, never set by the core itself. */
+    bool     ext_card;
 } orb_auth_t;
 
 /* ---- state ---- */
@@ -213,6 +217,10 @@ int orb_auth_reset_on_glass(orb_auth_t *a, int64_t now, char name[ORB_AUTH_NAME_
 /* The physical knob's answer. True exactly once: for the press that moved WAITING to
  * CONFIRMED. The caller then runs the reset. */
 bool orb_auth_reset_answer(orb_auth_t *a, bool yes, int64_t now);
+/* Integration (ki-1): true while the pairing card (P_BEGIN or P_CONFIRM) or the reset card
+ * (WAITING or CONFIRMED) holds the glass, after pruning both against `now` (monotonic ms) —
+ * the question K1's confirm ask asks before it may arm. */
+bool orb_auth_card_held(orb_auth_t *a, int64_t now);
 
 /* ---- the glass (LVGL task, through orb_net's lock) ---- */
 

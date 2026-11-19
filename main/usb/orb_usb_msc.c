@@ -448,6 +448,17 @@ esp_err_t orb_usb_msc_request_start(void)
      * row cancels that instead (usb_opt_sel routes armed to disarm), so this
      * arm path only runs from the boot claim, where NVS was already consumed. */
     if (orb_usb_msc_armed()) return post(job_arm);
+    /* A copy is landing (usb-write-lock): refuse at the press, before the window opens. A
+     * refusal found later by the handover closes a page that has just gone up, and the owner
+     * sees the share card flash and the menu snap back with no time to read why (Gold,
+     * 2026-11-18). Refused here, the menu stays and the row reads "failed: card busy: copying".
+     * The handover's own refusal stays the guard for a write that begins after this line. */
+    if (orb_sd_writes_open() > 0) {
+        snprintf(s_reason, sizeof s_reason, "card busy: copying");
+        ESP_LOGW(TAG, "USB disk refused at the press: %d write(s) open on the card",
+                 orb_sd_writes_open());
+        return ESP_ERR_INVALID_STATE;
+    }
     /* The state flips here, synchronously, on the press's own task — before the
      * repaint act_app takes one call later can read it. That ordering is the
      * whole point: it puts the true label on the last frame the glass gets. */

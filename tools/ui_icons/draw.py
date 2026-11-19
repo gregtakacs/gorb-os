@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The orb's drawn cards (app-platform-plan §61): the carousel's Settings and the theme
 carousel's Back, which the firmware carries (owner, 2026-11-08, lifting D22 for these two),
-and HSB's app icon, which ships in its own .orbapp (orb.icon).
+and the app icon HSB ships in its own .orbapp (orb.icon).
 
 tools/ui_icons/draw.py OUTDIR    -> OUTDIR/settings.png, back.png, hsb.png, phone.png (466 px)
 
@@ -194,6 +194,33 @@ def hsb(out):
     sm = cov(d_sel)
     img = img * (1 - sm)[..., None] + sel * sm[..., None]
     save(img, disc, out + "/hsb.png")
+
+
+def rot(x, y, deg):
+    a = math.radians(deg)
+    return x * math.cos(a) + y * math.sin(a), -x * math.sin(a) + y * math.cos(a)
+
+
+def rbox(x, y, hw, hh, r):
+    """Inside-positive signed distance of a rounded rectangle centred at the origin."""
+    qx, qy = np.abs(x) - (hw - r), np.abs(y) - (hh - r)
+    return -(np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0) - r)
+
+
+def landscape(u, v, sky_top, sky_bot, sun, m1, m2):
+    """A small landscape in local coordinates u, v in [-1, 1], v down: sky, sun, two ridges."""
+    t = np.clip((v + 1) / 2, 0, 1)[..., None]
+    img = np.array(sky_top, np.float32) * (1 - t) + np.array(sky_bot, np.float32) * t
+    ds = np.hypot(u - 0.42, v + 0.35)
+    img = img + (np.exp(-(ds / 0.42) ** 2) * 0.35)[..., None] * np.array(sun, np.float32)
+    sm = cov(0.17 - ds)[..., None]
+    img = img * (1 - sm) + np.array(sun, np.float32) * sm
+    r1 = 0.18 + 0.30 * np.abs(((u + 0.35) * 1.4) % 2 - 1) + 0.05 * np.sin(u * 9)
+    m = cov(v - r1)[..., None]
+    img = img * (1 - m) + np.array(m1, np.float32) * (1.05 - 0.25 * np.clip(v, 0, 1))[..., None] * m
+    r2 = 0.42 + 0.18 * np.abs(((u - 0.1) * 1.1) % 2 - 1) + 0.03 * np.sin(u * 13)
+    m = cov(v - r2)[..., None]
+    return np.clip(img * (1 - m) + np.array(m2, np.float32) * m, 0, 1)
 
 
 def phone(out):

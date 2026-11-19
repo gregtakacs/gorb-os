@@ -1,5 +1,7 @@
 /* orb_photo_http.c — the gallery's eight routes (gal3 design §6).
  *
+ * Review fixes are tagged GAL4-REVIEWED, the notes say.
+ *
  * The read half streams the list, the two cache images and the original. The write half
  * (gal3-5) receives the page's uploads one part at a time, saves a crop, and removes one
  * photo or every photo. Either way the card gate runs before any lock is taken; every card
@@ -32,6 +34,8 @@
 #include "esp_log.h"
 
 #include "orb_jobs.h"          /* the write-work gate the design shares with the theme routes */
+#include "orb_page.h"          /* the registry these eight routes go up through (gal5 §3.4) */
+#include "orb_page_os.h"       /* orb_page_os_abort: the reset behind a refusal with a body to come */
 #include "orb_photo.h"
 #include "orb_photo_req.h"
 #include "orb_sd.h"
@@ -67,15 +71,74 @@ static esp_err_t gal_err(httpd_req_t *req, const char *status, const char *body)
     return httpd_resp_sendstr(req, body);
 }
 
+/* A refusal, and the body the client still has in the pipe. An answer sent before the body is
+ * read leaves httpd's own purge loop (httpd_req_delete) to take all of content_len on the one
+ * httpd task — up to 16 MB nobody will read. Under GAL_DRAIN_MAX the bytes are read and
+ * discarded HERE, so the client reads its JSON on a connection that stays clean; over it the
+ * connection dies with a reset, which is orb_page.c's refuse_json rule, and the handler
+ * answers ESP_FAIL. `got` is what this route has read of the body so far. Every refusal on a
+ * route that can carry one goes through here; a route with no body left takes the first
+ * branch and answers exactly what gal_err answered. */
+#define GAL_DRAIN_MAX   65536
+#define GAL_DRAIN_PIECE  4096
+EXT_RAM_BSS_ATTR static char gal_drain[GAL_DRAIN_PIECE];
+
+/* Set when gal_refuse cut the connection rather than drain it. A handler that refused through a
+ * helper (gal_query, gal_name, gal_card_gate: they answer NULL/false, not an esp_err_t) returns
+ * gal_after(): ESP_FAIL after a cut, because only a non-OK return makes httpd close the session
+ * without httpd_req_delete reading the rest of the body (httpd_sess_process). One httpd task, so
+ * one flag, like gal_q; gal_refuse resets it on every refusal. */
+static bool gal_cut;
+
+static esp_err_t gal_after(void)
+{
+    const bool cut = gal_cut;
+    gal_cut = false;
+    return cut ? ESP_FAIL : ESP_OK;
+}
+
+static esp_err_t gal_refuse(httpd_req_t *req, const char *status, const char *body, size_t got)
+{
+    gal_cut = false;
+    const esp_err_t sent = gal_err(req, status, body);
+    const size_t clen = req->content_len;
+    size_t left = clen > got ? clen - got : 0;
+    if (left == 0) return sent;
+    if (left > GAL_DRAIN_MAX) {
+        orb_page_os_abort(req);
+        gal_cut = true;
+        return ESP_FAIL;
+    }
+    while (left > 0) {
+        const int r = httpd_req_recv(req, gal_drain,
+                                     left < GAL_DRAIN_PIECE ? left : GAL_DRAIN_PIECE);
+        if (r <= 0) break;
+        left -= (size_t)r;
+    }
+    return sent;
+}
+
 /* §6's first step after the seam: the raw query into the static buffer, refused whole when
- * it will not fit. NULL when the 414 has been sent: a truncated query would parse as some
- * other request, so a value the buffer cannot hold is an error, not a shorter name. httpd's
- * own HTTPD_MAX_URI_LEN gate usually answers first, before a handler runs; this is the guard
- * that keeps the promise if a buffer or the config moves. */
+ * it will not fit. NULL when an answer has been sent and the route must stop. A URL with no
+ * `?` at all is not an error and not a long query: httpd answers ESP_ERR_NOT_FOUND for it,
+ * which here is the empty query — GET /list and POST /delete-all take no parameters and
+ * answer 200. Only the truncation is §6's 414: a query the buffer cannot hold would parse as
+ * some other request. Anything else httpd says about the request line is a 400. httpd's own
+ * HTTPD_MAX_URI_LEN gate usually answers first, before a handler runs; this is the guard that
+ * keeps the promise if a buffer or the config moves. */
 static const char *gal_query(httpd_req_t *req)
 {
-    if (httpd_req_get_url_query_str(req, gal_q, sizeof gal_q) != ESP_OK) {
-        gal_err(req, "414 Request-URI Too Long", "{\"error\":\"the query is too long\"}");
+    const esp_err_t q = httpd_req_get_url_query_str(req, gal_q, sizeof gal_q);
+    if (q == ESP_ERR_NOT_FOUND) {
+        gal_q[0] = '\0';
+        return gal_q;
+    }
+    if (q == ESP_ERR_HTTPD_RESULT_TRUNC) {
+        gal_refuse(req, "414 Request-URI Too Long", "{\"error\":\"the query is too long\"}", 0);
+        return NULL;
+    }
+    if (q != ESP_OK) {
+        gal_refuse(req, "400 Bad Request", "{\"error\":\"bad request\"}", 0);
         return NULL;
     }
     return gal_q;
@@ -93,26 +156,29 @@ static bool gal_name(httpd_req_t *req, const char *query, char out[ORB_GAL_NAME_
     char body[72];
     if (snprintf(body, sizeof body, "{\"error\":\"%s\"}", why[e]) < 0)
         strcpy(body, "{\"error\":\"not a photo name\"}");
-    gal_err(req, "400 Bad Request", body);
+    gal_refuse(req, "400 Bad Request", body, 0);
     return false;
 }
+
+/* the card gate's USB answer, also the upload's when a USB press won the card first */
+#define GAL_USB_503 "{\"error\":\"the card is with the computer\",\"card\":\"usb\"}"
 
 /* The card gate (§6), in its order and before any lock: the 503 carries the field that tells
  * the page which case it is, and the write work holds the card too. */
 static bool gal_card_gate(httpd_req_t *req)
 {
     if (orb_sd_usb_owned()) {
-        gal_err(req, "503 Service Unavailable",
-                "{\"error\":\"the card is with the computer\",\"card\":\"usb\"}");
+        gal_refuse(req, "503 Service Unavailable",
+                   GAL_USB_503, 0);
         return false;
     }
     if (orb_sd_ensure_mounted() != ESP_OK || !orb_sd_mounted()) {
-        gal_err(req, "503 Service Unavailable", "{\"error\":\"no card\",\"card\":\"none\"}");
+        gal_refuse(req, "503 Service Unavailable", "{\"error\":\"no card\",\"card\":\"none\"}", 0);
         return false;
     }
     if (orb_jobs_busy() || orb_theme_upload_busy()) {
-        gal_err(req, "503 Service Unavailable",
-                "{\"error\":\"the card is busy\",\"retry\":\"later\"}");
+        gal_refuse(req, "503 Service Unavailable",
+                   "{\"error\":\"the card is busy\",\"retry\":\"later\"}", 0);
         return false;
     }
     return true;
@@ -124,8 +190,8 @@ static esp_err_t h_gal_list(httpd_req_t *req)
     if (!gal_http_allowed(req))
         return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
     const char *query = gal_query(req);
-    if (query == NULL) return ESP_OK;          /* list takes no parameters; 414 is still §6 */
-    if (!gal_card_gate(req)) return ESP_OK;    /* the list reads crops.json: it is a card reader */
+    if (query == NULL) return gal_after();          /* list takes no parameters; 414 is still §6 */
+    if (!gal_card_gate(req)) return gal_after();    /* the list reads crops.json: it is a card reader */
 
     /* The served index, whole: one PSRAM allocation of the cap's size, a memcpy under the
      * worker's mutex, never a card read (orb_photo.h). The worker may hold more rows than the
@@ -286,10 +352,10 @@ static esp_err_t h_gal_preview(httpd_req_t *req)
     if (!gal_http_allowed(req))
         return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
     const char *query = gal_query(req);
-    if (query == NULL) return ESP_OK;
+    if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
-    if (!gal_name(req, query, name)) return ESP_OK;
-    if (!gal_card_gate(req)) return ESP_OK;
+    if (!gal_name(req, query, name)) return gal_after();
+    if (!gal_card_gate(req)) return gal_after();
     return gal_serve_cached(req, name, ".jpg", "{\"error\":\"no preview for that photo yet\"}");
 }
 
@@ -298,10 +364,10 @@ static esp_err_t h_gal_cropjpg(httpd_req_t *req)
     if (!gal_http_allowed(req))
         return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
     const char *query = gal_query(req);
-    if (query == NULL) return ESP_OK;
+    if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
-    if (!gal_name(req, query, name)) return ESP_OK;
-    if (!gal_card_gate(req)) return ESP_OK;
+    if (!gal_name(req, query, name)) return gal_after();
+    if (!gal_card_gate(req)) return gal_after();
     return gal_serve_cached(req, name, ".crop.jpg",
                             "{\"error\":\"no crop image for that photo yet\"}");
 }
@@ -313,10 +379,10 @@ static esp_err_t h_gal_orig(httpd_req_t *req)
     if (!gal_http_allowed(req))
         return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
     const char *query = gal_query(req);
-    if (query == NULL) return ESP_OK;
+    if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
-    if (!gal_name(req, query, name)) return ESP_OK;
-    if (!gal_card_gate(req)) return ESP_OK;
+    if (!gal_name(req, query, name)) return gal_after();
+    if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
     if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
@@ -381,17 +447,43 @@ static esp_err_t gal_commit(int fd, const char *temp, const char *target, bool f
     esp_err_t out = ESP_OK;
     *clash = false;
     orb_sd_lock();
-    close(fd);
-    struct stat s;
-    if (fresh && stat(target, &s) == 0 && S_ISREG(s.st_mode)) {
-        unlink(temp);                                   /* the host won the race; drop ours */
-        *clash = true;
+    /* GAL4-REVIEWED item 4: a close the card refused is a failed write — the last piece may
+     * never have reached the medium — so the temp goes and nothing is renamed. */
+    if (close(fd) != 0) {
+        unlink(temp);
+        out = ESP_FAIL;
     } else {
-        if (!fresh) unlink(target);
-        if (rename(temp, target) != 0) { unlink(temp); out = ESP_FAIL; }
+        struct stat s;
+        if (fresh && stat(target, &s) == 0 && S_ISREG(s.st_mode)) {
+            unlink(temp);                               /* the host won the race; drop ours */
+            *clash = true;
+        } else {
+            if (!fresh) unlink(target);
+            if (rename(temp, target) != 0) { unlink(temp); out = ESP_FAIL; }
+        }
     }
     orb_sd_unlock();
     return out;
+}
+
+/* The USB lock-out (usb-write-lock, owner ruling 2026-11-18): an upload holds a temp file open
+ * across card-lock holds, so the whole request is one declared write — begin on the way in, end
+ * on the one way out, every exit of the body covered by construction. A refused begin is the
+ * card gate's own USB answer: the press won, the card is going to the computer. */
+static esp_err_t gal_add_body(httpd_req_t *req);
+
+static esp_err_t h_gal_add(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    if (!orb_sd_write_begin()) {
+        gal_refuse(req, "503 Service Unavailable",
+                   GAL_USB_503, 0);
+        return gal_after();
+    }
+    const esp_err_t r = gal_add_body(req);
+    orb_sd_write_end();
+    return r;
 }
 
 /* (b): POST add?name=&part=orig|preview|crop. §7's nine steps. The body streams from the
@@ -399,23 +491,21 @@ static esp_err_t gal_commit(int fd, const char *temp, const char *target, bool f
  * the rename: the commit stats the target again first (a USB/MTP host may have filed the name
  * meanwhile), and preview/crop unlink before renaming because FAT's rename does not replace.
  * The card lock is never held across a recv, a send or the head's check. */
-static esp_err_t h_gal_add(httpd_req_t *req)
+static esp_err_t gal_add_body(httpd_req_t *req)
 {
-    if (!gal_http_allowed(req))
-        return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
     const char *query = gal_query(req);
-    if (query == NULL) return ESP_OK;
+    if (query == NULL) return gal_after();
 
     /* §7.1 the name (judged again as an upload name), then the part. */
     char name[ORB_GAL_NAME_MAX];
-    if (!gal_name(req, query, name)) return ESP_OK;
+    if (!gal_name(req, query, name)) return gal_after();
     if (!gal_upload_name_ok(name))
-        return gal_err(req, "400 Bad Request",
-                       "{\"error\":\"an upload name ends .jpg or .jpeg and holds no .tmp\"}");
+        return gal_refuse(req, "400 Bad Request",
+                       "{\"error\":\"an upload name ends .jpg or .jpeg and holds no .tmp\"}", 0);
     const gal_part_t part = gal_q_part(query);
     if (part == GAL_PART_NONE)
-        return gal_err(req, "400 Bad Request",
-                       "{\"error\":\"part must be orig, preview or crop\"}");
+        return gal_refuse(req, "400 Bad Request",
+                       "{\"error\":\"part must be orig, preview or crop\"}", 0);
 
     /* §7.2 the body gate, before a byte is read: chunked or a length of 0 is 411; over the
      * part's cap is 413 carrying that cap as the number. */
@@ -424,22 +514,22 @@ static esp_err_t h_gal_add(httpd_req_t *req)
     const bool te = httpd_req_get_hdr_value_len(req, "Transfer-Encoding") > 0;
     const gal_body_t bg = gal_body_gate(clen, te, cap);
     if (bg == GAL_BODY_CHUNKED || bg == GAL_BODY_NO_LENGTH)
-        return gal_err(req, "411 Length Required",
-                       "{\"error\":\"a body needs a Content-Length; chunked bodies are refused\"}");
+        return gal_refuse(req, "411 Length Required",
+                       "{\"error\":\"a body needs a Content-Length; chunked bodies are refused\"}", 0);
     if (bg == GAL_BODY_TOO_LARGE) {
         char b[64];
         snprintf(b, sizeof b, "{\"error\":\"too large\",\"max\":%u}", (unsigned)cap);
-        return gal_err(req, "413 Payload Too Large", b);
+        return gal_refuse(req, "413 Payload Too Large", b, 0);
     }
 
     /* §7.3 the card gate, and only now any card work. */
-    if (!gal_card_gate(req)) return ESP_OK;
+    if (!gal_card_gate(req)) return gal_after();
 
     /* §7.4 the existence rule and the key: orig may not stand already; preview/crop need the
      * original to be there, and their target key is the original's current size. */
     char orig_path[ORB_GAL_NAME_MAX + 48];
     if (snprintf(orig_path, sizeof orig_path, "%s/%s", orb_photo_photos_dir(), name) < 0)
-        return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"not a photo name\"}", 0);
     char key[ORB_GAL_KEY_HEX + 1] = "";
     struct stat st;
     orb_sd_lock();
@@ -447,13 +537,13 @@ static esp_err_t h_gal_add(httpd_req_t *req)
     orb_sd_unlock();
     if (part == GAL_PART_ORIG) {
         if (have)
-            return gal_err(req, "409 Conflict",
-                           "{\"error\":\"a photo by that name is already on the card\"}");
+            return gal_refuse(req, "409 Conflict",
+                           "{\"error\":\"a photo by that name is already on the card\"}", 0);
         gal_key(name, (uint32_t)clen, key);
     } else {
         if (!have)
-            return gal_err(req, "404 Not Found",
-                           "{\"error\":\"no photo by that name: send part=orig first\"}");
+            return gal_refuse(req, "404 Not Found",
+                           "{\"error\":\"no photo by that name: send part=orig first\"}", 0);
         gal_key(name, (uint32_t)st.st_size, key);
     }
 
@@ -461,16 +551,16 @@ static esp_err_t h_gal_add(httpd_req_t *req)
     uint64_t freeb = 0;
     orb_sd_space(NULL, &freeb);
     if (freeb < clen + (8ull << 20))
-        return gal_err(req, "507 Insufficient Storage",
-                       "{\"error\":\"the card has no room for that\"}");
+        return gal_refuse(req, "507 Insufficient Storage",
+                       "{\"error\":\"the card has no room for that\"}", 0);
 
     /* §7.6 the temp: make up/ with its parents, then in one hold clear any stale corpse and
      * open fresh. The name is fixed per part (§2): one upload runs at a time. */
     orb_photo_ensure_dirs();
     char temp[128];
     if (snprintf(temp, sizeof temp, "%s/%s.tmp", orb_photo_up_dir(), gal_part_word(part)) < 0)
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
     orb_sd_lock();
     unlink(temp);
     const int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -478,10 +568,10 @@ static esp_err_t h_gal_add(httpd_req_t *req)
     if (fd < 0) {
         /* §8: a card that is full says so at the open, and that is 507, not 500. */
         if (errno == ENOSPC)
-            return gal_err(req, "507 Insufficient Storage",
-                           "{\"error\":\"the card has no room for that\"}");
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+            return gal_refuse(req, "507 Insufficient Storage",
+                           "{\"error\":\"the card has no room for that\"}", 0);
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
     }
 
     char *buf = gal_body_buf(req);
@@ -509,9 +599,19 @@ static esp_err_t h_gal_add(httpd_req_t *req)
         if (fill == GAL_PIECE || got == clen) {
             orb_sd_lock();
             orb_sd_note_write();                        /* the worker's idle gate stands aside */
+            /* GAL4-REVIEWED item 5: errno is cleared first — FAT answers a full card with a
+             * short write, not with -1, and a leftover code from earlier work must not stand
+             * in for this write's verdict. A write that came back short is the card having no
+             * room, whichever way it said it. */
+            errno = 0;
             const ssize_t w = write(fd, buf, fill);
+            const int we = errno;
             orb_sd_unlock();
-            if (w != (ssize_t)fill) { aerrno = errno; aborted = 3; break; }
+            if (w != (ssize_t)fill) {
+                aerrno = (w < 0 && we != 0) ? we : ENOSPC;
+                aborted = 3;
+                break;
+            }
             fill = 0;
         }
     }
@@ -522,13 +622,13 @@ static esp_err_t h_gal_add(httpd_req_t *req)
         heap_caps_free(buf);
         gal_abort(fd, temp);
         if (aborted == 1)
-            return gal_err(req, "400 Bad Request", "{\"error\":\"upload aborted by client\"}");
+            return gal_refuse(req, "400 Bad Request", "{\"error\":\"upload aborted by client\"}", got);
         if (aborted == 2)
-            return gal_err(req, "415 Unsupported Media Type", "{\"error\":\"not a JPEG\"}");
+            return gal_refuse(req, "415 Unsupported Media Type", "{\"error\":\"not a JPEG\"}", got);
         if (aerrno == ENOSPC)
-            return gal_err(req, "507 Insufficient Storage", "{\"error\":\"the card filled up\"}");
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+            return gal_refuse(req, "507 Insufficient Storage", "{\"error\":\"the card filled up\"}", got);
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
     }
     heap_caps_free(buf);
 
@@ -540,16 +640,16 @@ static esp_err_t h_gal_add(httpd_req_t *req)
     } else if (!orb_photo_cache_path(key, (part == GAL_PART_PREVIEW) ? ".jpg" : ".crop.jpg",
                                      target, sizeof target)) {
         gal_abort(fd, temp);
-        return gal_err(req, "404 Not Found", "{\"error\":\"no photo by that name\"}");
+        return gal_refuse(req, "404 Not Found", "{\"error\":\"no photo by that name\"}", 0);
     }
     bool clash = false;
     const esp_err_t out = gal_commit(fd, temp, target, part == GAL_PART_ORIG, &clash);
     if (clash)
-        return gal_err(req, "409 Conflict",
-                       "{\"error\":\"a photo by that name is already on the card\"}");
+        return gal_refuse(req, "409 Conflict",
+                       "{\"error\":\"a photo by that name is already on the card\"}", 0);
     if (out != ESP_OK)
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
 
     /* §7.9 only the crop part queues (b): the page sends orig, then preview, then crop last. */
     bool queued = false;
@@ -564,8 +664,8 @@ static esp_err_t h_gal_add(httpd_req_t *req)
                            esc, gal_part_word(part), (uint64_t)clen, key,
                            queued ? "true" : "false");
     if (n <= 0 || n >= (int)sizeof body)
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
     return gal_err(req, "200 OK", body);
 }
 
@@ -575,26 +675,26 @@ static esp_err_t h_gal_add(httpd_req_t *req)
 static esp_err_t h_gal_crop(httpd_req_t *req)
 {
     if (!gal_http_allowed(req))
-        return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
     const char *query = gal_query(req);
-    if (query == NULL) return ESP_OK;
+    if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
-    if (!gal_name(req, query, name)) return ESP_OK;
+    if (!gal_name(req, query, name)) return gal_after();
 
     const size_t clen = req->content_len;
     const bool te = httpd_req_get_hdr_value_len(req, "Transfer-Encoding") > 0;
     const gal_body_t bg = gal_body_gate(clen, te, GAL_CROP_BODY_MAX);
     if (bg == GAL_BODY_CHUNKED || bg == GAL_BODY_NO_LENGTH)
-        return gal_err(req, "411 Length Required",
-                       "{\"error\":\"a body needs a Content-Length; chunked bodies are refused\"}");
+        return gal_refuse(req, "411 Length Required",
+                       "{\"error\":\"a body needs a Content-Length; chunked bodies are refused\"}", 0);
     if (bg == GAL_BODY_TOO_LARGE)
-        return gal_err(req, "413 Payload Too Large", "{\"error\":\"too large\",\"max\":256}");
+        return gal_refuse(req, "413 Payload Too Large", "{\"error\":\"too large\",\"max\":256}", 0);
 
     char *buf = gal_body_buf(req);
     if (buf == NULL) return ESP_OK;
     if (!gal_read_body(req, buf, clen)) {
         heap_caps_free(buf);
-        return gal_err(req, "400 Bad Request", "{\"error\":\"upload aborted by client\"}");
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"upload aborted by client\"}", 0);
     }
     gal_crop_t crop;
     const char *field = "";
@@ -612,36 +712,36 @@ static esp_err_t h_gal_crop(httpd_req_t *req)
             ? snprintf(b, sizeof b, "{\"error\":\"%s\"}", why[cb])
             : snprintf(b, sizeof b, "{\"error\":\"%s\",\"field\":\"%s\"}", why[cb], field);
         if (n <= 0 || n >= (int)sizeof b) strcpy(b, "{\"error\":\"the body is not JSON\"}");
-        return gal_err(req, "400 Bad Request", b);
+        return gal_refuse(req, "400 Bad Request", b, 0);
     }
 
-    if (!gal_card_gate(req)) return ESP_OK;
+    if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
     if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
-        return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"not a photo name\"}", 0);
     struct stat st;
     orb_sd_lock();
     const bool have = (stat(path, &st) == 0 && S_ISREG(st.st_mode));
     orb_sd_unlock();
-    if (!have) return gal_err(req, "404 Not Found", "{\"error\":\"no photo by that name\"}");
+    if (!have) return gal_refuse(req, "404 Not Found", "{\"error\":\"no photo by that name\"}", 0);
     if (crop.size != (uint32_t)st.st_size)
-        return gal_err(req, "409 Conflict", "{\"error\":\"the photo changed: reload the list\"}");
+        return gal_refuse(req, "409 Conflict", "{\"error\":\"the photo changed: reload the list\"}", 0);
 
     const esp_err_t se = orb_photo_crop_save(name, (cb == GAL_CB_AUTO) ? NULL : &crop, 2000);
     if (se != ESP_OK) {
         if (se == ESP_ERR_INVALID_SIZE)
-            return gal_err(req, "507 Insufficient Storage", "{\"error\":\"crops.json is full\"}");
+            return gal_refuse(req, "507 Insufficient Storage", "{\"error\":\"crops.json is full\"}", 0);
         if (se == ESP_ERR_TIMEOUT)
-            return gal_err(req, "503 Service Unavailable",
-                           "{\"error\":\"the card is busy\",\"retry\":\"later\"}");
+            return gal_refuse(req, "503 Service Unavailable",
+                              "{\"error\":\"the card is busy\",\"retry\":\"later\"}", 0);
         if (se == ESP_ERR_INVALID_STATE)
-            return gal_err(req, "503 Service Unavailable",
-                           "{\"error\":\"no card\",\"card\":\"none\"}");
+            return gal_refuse(req, "503 Service Unavailable",
+                              "{\"error\":\"no card\",\"card\":\"none\"}", 0);
         if (se == ESP_ERR_NO_MEM)
-            return gal_err(req, "503 Service Unavailable", "{\"error\":\"out of memory\"}");
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+            return gal_refuse(req, "503 Service Unavailable", "{\"error\":\"out of memory\"}", 0);
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
     }
     const bool queued = (orb_photo_request(name) == ESP_OK);
 
@@ -658,8 +758,8 @@ static esp_err_t h_gal_crop(httpd_req_t *req)
                    esc, (double)crop.cx, (double)crop.cy, (double)crop.zoom, crop.rot,
                    queued ? "true" : "false");
     if (n <= 0 || n >= (int)sizeof body)
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
     return gal_err(req, "200 OK", body);
 }
 
@@ -683,38 +783,49 @@ static int gal_unlink_key(const char *key)
 static esp_err_t h_gal_delete(httpd_req_t *req)
 {
     if (!gal_http_allowed(req))
-        return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
     const char *query = gal_query(req);
-    if (query == NULL) return ESP_OK;
+    if (query == NULL) return gal_after();
     char name[ORB_GAL_NAME_MAX];
-    if (!gal_name(req, query, name)) return ESP_OK;
-    if (!gal_card_gate(req)) return ESP_OK;
+    if (!gal_name(req, query, name)) return gal_after();
+    if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
     if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
-        return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"not a photo name\"}", 0);
     struct stat st;
     orb_sd_lock();
-    const bool have = (stat(path, &st) == 0);
+    /* GAL4-REVIEWED item 3: only a regular file is a photo. A directory standing in the
+     * way answers the same 404 as no photo at all — and never reaches the unlink. */
+    const bool have = (stat(path, &st) == 0 && S_ISREG(st.st_mode));
     orb_sd_unlock();
     if (!have) {                                            /* a stale row may stand: refresh it */
         orb_photo_invalidate();
-        return gal_err(req, "404 Not Found", "{\"error\":\"no photo by that name\"}");
+        return gal_refuse(req, "404 Not Found", "{\"error\":\"no photo by that name\"}", 0);
     }
 
     if (orb_photo_quiesce(name, 3000) == ESP_ERR_TIMEOUT) {
         orb_photo_resume();
-        return gal_err(req, "503 Service Unavailable",
-                       "{\"error\":\"the gallery is busy with that photo\",\"retry\":\"later\"}");
+        return gal_refuse(req, "503 Service Unavailable",
+                          "{\"error\":\"the gallery is busy with that photo\",\"retry\":\"later\"}", 0);
     }
 
     char key[ORB_GAL_KEY_HEX + 1];
     gal_key(name, (uint32_t)st.st_size, key);
 
+    /* GAL4-REVIEWED item 3: if the card refuses the original's unlink, nothing else is
+     * touched — no cache files, no crop row, no invalidate. The row stands, refreshed. */
     int files = 0;
     orb_sd_lock();
-    if (unlink(path) == 0) files++;
+    const int ue = (unlink(path) == 0) ? 0 : errno;
     orb_sd_unlock();
+    if (ue != 0) {
+        ESP_LOGE(TAG, "delete %s: unlink: %s", name, strerror(ue));
+        orb_photo_resume();
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the delete\"}", 0);
+    }
+    files++;
     files += gal_unlink_key(key);
 
     orb_photo_row_t row;
@@ -733,8 +844,8 @@ static esp_err_t h_gal_delete(httpd_req_t *req)
     const int n = snprintf(body, sizeof body,
                            "{\"state\":\"deleted\",\"name\":\"%s\",\"files\":%d}", esc, files);
     if (n <= 0 || n >= (int)sizeof body)
-        return gal_err(req, "500 Internal Server Error",
-                       "{\"error\":\"the card refused the write\"}");
+        return gal_refuse(req, "500 Internal Server Error",
+                       "{\"error\":\"the card refused the write\"}", 0);
     return gal_err(req, "200 OK", body);
 }
 
@@ -760,14 +871,14 @@ static bool gal_next_name(DIR *d, char *out, size_t cap)
 static esp_err_t h_gal_delete_all(httpd_req_t *req)
 {
     if (!gal_http_allowed(req))
-        return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
     if (gal_query(req) == NULL) return ESP_OK;              /* no parameters, but §6's 414 stands */
-    if (!gal_card_gate(req)) return ESP_OK;
+    if (!gal_card_gate(req)) return gal_after();
 
     if (orb_photo_quiesce(NULL, 5000) == ESP_ERR_TIMEOUT) {
         orb_photo_resume();
-        return gal_err(req, "503 Service Unavailable",
-                       "{\"error\":\"the gallery is busy with that photo\",\"retry\":\"later\"}");
+        return gal_refuse(req, "503 Service Unavailable",
+                          "{\"error\":\"the gallery is busy with that photo\",\"retry\":\"later\"}", 0);
     }
     const int64_t deadline = esp_timer_get_time() + 4000000;
 
@@ -775,7 +886,7 @@ static esp_err_t h_gal_delete_all(httpd_req_t *req)
     dirs[0] = orb_photo_photos_dir();
     dirs[1] = orb_photo_cache_dir();
     dirs[2] = orb_photo_up_dir();
-    int photos = 0, cache = 0, kept = 0, did = 0;
+    int photos = 0, cache = 0, kept = 0, did = 0, failed = 0;
     bool more = false;
 
     for (int di = 0; di < 3 && !more; di++) {
@@ -803,61 +914,68 @@ static esp_err_t h_gal_delete_all(httpd_req_t *req)
                 struct stat s;
                 const bool reg = (stat(p, &s) == 0 && S_ISREG(s.st_mode));
                 const bool ok = (di != 0) || gal_photo_name_ok(gal_batch[i]);
-                if (reg && ok) { if (unlink(p) == 0) went = true; } else { keep = true; }
+                int ue = 0;
+                if (reg && ok) { if (unlink(p) == 0) went = true; else ue = errno; }
+                else { keep = true; }
                 orb_sd_unlock();
+                if (ue != 0) {                              /* GAL4-REVIEWED item 3: a refused
+                                                             * unlink is not deleted: the caches
+                                                             * and the crop row stay with it */
+                    failed++;
+                    did++;                                  /* the attempt still spent budget */
+                }
                 if (went) { did++; if (di == 0) photos++; else if (di == 1) cache++; }
                 else if (keep && di == 0) kept++;
             }
-            if (drained) break;
+            /* GAL4-REVIEWED item 6: past the budget the walk stops — no further readdir batch,
+             * no further directory. "more" is the page's cue to call again. */
+            if (drained || more) break;
         }
         orb_sd_lock();
         closedir(d);
         orb_sd_unlock();
     }
 
-    char body[128];
+    char body[160];
     if (more) {
-        snprintf(body, sizeof body, "{\"state\":\"more\",\"photos\":%d,\"cache\":%d,\"kept\":%d}",
-                 photos, cache, kept);
+        snprintf(body, sizeof body,
+                 "{\"state\":\"more\",\"photos\":%d,\"cache\":%d,\"kept\":%d,\"failed\":%d}",
+                 photos, cache, kept, failed);
         return gal_err(req, "200 OK", body);                /* no resume, no invalidate: call again */
     }
     orb_photo_invalidate();
     orb_photo_resume();
-    snprintf(body, sizeof body, "{\"state\":\"deleted\",\"photos\":%d,\"cache\":%d,\"kept\":%d}",
-             photos, cache, kept);
+    snprintf(body, sizeof body,
+             "{\"state\":\"deleted\",\"photos\":%d,\"cache\":%d,\"kept\":%d,\"failed\":%d}",
+             photos, cache, kept, failed);
     return gal_err(req, "200 OK", body);
 }
 
-/* The table, in the design's order, one line per route: host_tz_test.py counts these lines
- * against cfg.max_uri_handlers together with orb_net.c's own table. */
-static const httpd_uri_t gal_uris[] = {
-    { .uri = "/api/v1/apps/gallery/list",       .method = HTTP_GET,  .handler = h_gal_list },
-    { .uri = "/api/v1/apps/gallery/preview",    .method = HTTP_GET,  .handler = h_gal_preview },
-    { .uri = "/api/v1/apps/gallery/cropjpg",    .method = HTTP_GET,  .handler = h_gal_cropjpg },
-    { .uri = "/api/v1/apps/gallery/orig",       .method = HTTP_GET,  .handler = h_gal_orig },
-    { .uri = "/api/v1/apps/gallery/add",        .method = HTTP_POST, .handler = h_gal_add },
-    { .uri = "/api/v1/apps/gallery/crop",       .method = HTTP_POST, .handler = h_gal_crop },
-    { .uri = "/api/v1/apps/gallery/delete",     .method = HTTP_POST, .handler = h_gal_delete },
-    { .uri = "/api/v1/apps/gallery/delete-all", .method = HTTP_POST, .handler = h_gal_delete_all },
+/* The table, in the design's order, one line per route, with the path the page's own slug
+ * prefix leaves standing (gal5-design §3.4). The registry — not httpd — holds these: the
+ * gate runs before every handler, and host_tz_test.py counts no httpd slot for any of them. */
+static const orb_page_route_t s_routes[] = {
+    { "list",       HTTP_GET,  h_gal_list },
+    { "preview",    HTTP_GET,  h_gal_preview },
+    { "cropjpg",    HTTP_GET,  h_gal_cropjpg },
+    { "orig",       HTTP_GET,  h_gal_orig },
+    { "add",        HTTP_POST, h_gal_add },
+    { "crop",       HTTP_POST, h_gal_crop },
+    { "delete",     HTTP_POST, h_gal_delete },
+    { "delete-all", HTTP_POST, h_gal_delete_all },
 };
 
 #endif /* CONFIG_ORB_SD_ENABLE */
 
-esp_err_t orb_photo_http_register(httpd_handle_t server)
+esp_err_t orb_photo_http_init(void)
 {
 #if CONFIG_ORB_SD_ENABLE
-    esp_err_t rc = ESP_OK;
-    for (size_t i = 0; i < sizeof gal_uris / sizeof gal_uris[0]; i++) {
-        const esp_err_t re = httpd_register_uri_handler(server, &gal_uris[i]);
-        if (re != ESP_OK) {
-            ESP_LOGE(TAG, "uri %s: %s (raise max_uri_handlers)",
-                     gal_uris[i].uri, esp_err_to_name(re));
-            if (rc == ESP_OK) rc = re;
-        }
-    }
+    const esp_err_t rc = orb_page_routes_add("gallery", s_routes,
+                                             sizeof s_routes / sizeof s_routes[0]);
+    if (rc != ESP_OK)
+        ESP_LOGE(TAG, "gallery: routes add: %s", esp_err_to_name(rc));
     return rc;
 #else
-    (void)server;
     return ESP_OK;                       /* a build without the card has no gallery to serve */
 #endif
 }

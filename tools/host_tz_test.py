@@ -805,20 +805,18 @@ def _calls(js_):
     return set(re.findall(r"(?<![.\w$])([a-z][A-Za-z0-9_$]*)\s*\(", t))
 
 def route_cap():
-    # Every registered route must fit the httpd table cap: registration past
-    # max_uri_handlers 404s with no log line at all. The gallery's routes live in
-    # orb_photo_http.c behind their own register call (gal3 §6), so both tables count.
+    # Every httpd-registered route must fit the httpd table cap: registration past
+    # max_uri_handlers 404s with no log line at all. The gallery's routes have been on
+    # G5's page registry since gal3-6 (rows take no httpd slot of their own — the page
+    # routes behind the gate answer them), so orb_net.c is counted alone again, as it
+    # was before gal3. This runs OUTSIDE the esprima gate, so a sandbox without the
+    # parser still sees it.
     rc = 0
     n_orb = src.count('{ .uri = "')
-    gal_src = os.path.join(os.path.dirname(os.path.dirname(SRC)), "gallery",
-                           "orb_photo_http.c")
-    n_gal = open(gal_src).read().count('{ .uri = "') if os.path.exists(gal_src) else 0
-    nroutes = n_orb + n_gal
     mcap = re.search(r'max_uri_handlers\s*=\s*(\d+)', src)
     cap = int(mcap.group(1)) if mcap else -1
-    if not (0 < nroutes <= cap):
-        print(f'FAIL routes: {n_orb} in orb_net.c + {n_gal} in orb_photo_http.c '
-              f'vs max_uri_handlers {cap}'); rc = 1
+    if not (0 < n_orb <= cap):
+        print(f'FAIL routes: {n_orb} in orb_net.c vs max_uri_handlers {cap}'); rc = 1
     return rc
 
 

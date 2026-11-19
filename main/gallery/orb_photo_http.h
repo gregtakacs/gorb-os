@@ -1,16 +1,20 @@
-/* orb_photo_http.h — the gallery's four GET routes (gal3 design §6).
-
- * The routes read the worker's index and the cache only; nothing here converts, deletes,
- * renames or writes. The four rows live in a table inside the .c file and are registered on
- * the running httpd server by orb_photo_http_register(); the registration call sits in
- * orb_net.c — the only lines of that file step 4 touches. */
+/* orb_photo_http.h — the gallery's eight routes, on the page registry (gal3 design §6,
+ * gal5 design §3.4).
+ *
+ * The routes read the worker's index and the cache; the write half receives the page's
+ * uploads, saves a crop and removes photos. The eight rows live in a table inside the .c
+ * file and go to orb_page_routes_add() under the slug "gallery": orb_photo_http_init() is
+ * the only line of this file orb_net.c calls, and it runs there inside the server's start,
+ * after orb_page_init() and before the registry is sealed. G5's gate — the per-boot page
+ * token, an Origin absent or null, the CORS headers — therefore runs before every handler
+ * here, and nothing below sets or reads a CORS header, an Origin or X-Orb-Page. */
 
 #pragma once
 
 #include "esp_err.h"
-#include "esp_http_server.h"
 
-/* Register the gallery's four GET routes on the server orb_net started.
- * ESP_OK when all four are on the table, the failure of the first one that was not
- * registered otherwise — logged with the route's uri and the method set. */
-esp_err_t orb_photo_http_register(httpd_handle_t server);
+/* Hand the gallery's routes to the page registry. ESP_OK when the table went up whole,
+ * orb_page_routes_add's own error otherwise — logged with the slug before it is returned.
+ * A build without CONFIG_ORB_SD_ENABLE registers none and answers ESP_OK: no card, no
+ * gallery to serve, and the boot ladder must not hear about it. */
+esp_err_t orb_photo_http_init(void);

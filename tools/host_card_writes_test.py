@@ -49,6 +49,7 @@ THEME_C = P("main", "art", "orb_theme.c")
 INSTALL_C = P("main", "app", "orb_app_install.c")
 BLOB_C = P("main", "app", "orb_app_blob.c")
 PHOTO_C = P("main", "gallery", "orb_photo.c")
+HTTP_C = P("main", "gallery", "orb_photo_http.c")
 for p in (SD_C, SD_H, MSC_C, THEME_C, INSTALL_C, BLOB_C, PHOTO_C):
     if not os.path.exists(p):
         sys.exit("missing " + p + " — the lifts below have no fallback")
@@ -412,10 +413,12 @@ UNITS = [
      "the gallery worker's cache writer"),
     ("main/gallery/orb_photo.c",   "orb_photo_crop_save",   None,
      "the gallery's crops.json writer"),
+    ("main/gallery/orb_photo_http.c", "h_gal_add",          None,
+     "the gallery's upload route — one declared write for the whole request"),
 ]
 FILES = {"main/sd/orb_sd.c": SD_C, "main/art/orb_theme.c": THEME_C,
          "main/app/orb_app_install.c": INSTALL_C, "main/app/orb_app_blob.c": BLOB_C,
-         "main/gallery/orb_photo.c": PHOTO_C}
+         "main/gallery/orb_photo.c": PHOTO_C, "main/gallery/orb_photo_http.c": HTTP_C}
 
 
 def lint_writers(texts):
@@ -516,6 +519,9 @@ def run_checks(texts, msc_src, sd_h):
 # (orb_sd.c, orb_usb_msc.c) go through the whole pass; lint ones judge the pair/path
 # rules. Every one must make the suite go red.
 MUTANTS = [
+    ("the gallery upload never ends its declared write",
+     HTTP_C, "    const esp_err_t r = gal_add_body(req);\n    orb_sd_write_end();",
+     "    const esp_err_t r = gal_add_body(req);"),
     ("the hand-over's refusal removed (a press unmounts under an open writer)",
      SD_C, "if (s_writes_open > 0 || s_being_handed) {", "if (false) {"),
     ("the being-handed mark removed (a writer joins mid-hand-over)",

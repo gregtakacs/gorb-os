@@ -1470,9 +1470,10 @@ def run_handlers(tmp):
     else:
         g = FxD(exe3)
         check(g.reg == 0, "a build without CONFIG_ORB_SD_ENABLE registers none (§6)")
+        check(g.slug == "", "…and the registry never hears the slug there")
         r = g.rereg(0)
         check(r.get("regrc") == "0" and r.get("nreg") == "0",
-              "…and orb_photo_http_register still answers ESP_OK")
+              "…and orb_photo_http_init still answers ESP_OK")
         check(g.call(URIS["list"]).get("found") == "0", "…so every gallery URL 404s there")
         g.close()
     return 0
@@ -1493,9 +1494,9 @@ def main(argv):
     d = Driver(exe)
     run_all(d)
     d.close()
-    run_handlers(tmp)
+    rc2 = run_handlers(tmp)
     print("http: %d/%d checks, %d failed" % (checks - fails, checks, fails))
-    return 1 if fails else 0
+    return 1 if (fails or rc2) else 0
 
 
 # =======================================================================================
@@ -1528,6 +1529,7 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_NOT_FOUND 0x105
 #define ESP_ERR_TIMEOUT 0x107
+#define ESP_ERR_HTTPD_RESULT_TRUNC 0xB004
 const char *esp_err_to_name(esp_err_t e);
 """
 STUBS["esp_system.h"] = "#pragma once\n#define EXT_RAM_BSS_ATTR\n"
@@ -1582,6 +1584,8 @@ STUBS["orb_sd.h"] = r"""
 void orb_sd_lock(void);
 void orb_sd_unlock(void);
 bool orb_sd_usb_owned(void);
+bool orb_sd_write_begin(void);
+void orb_sd_write_end(void);
 bool orb_sd_mounted(void);
 esp_err_t orb_sd_ensure_mounted(void);
 void orb_sd_space(uint64_t *out_total, uint64_t *out_free);
@@ -1596,6 +1600,24 @@ STUBS["orb_theme.h"] = r"""
 #pragma once
 #include <stdbool.h>
 bool orb_theme_upload_busy(void);
+"""
+STUBS["orb_page.h"] = r"""
+#pragma once
+#include <stddef.h>
+#include "esp_err.h"
+#include "esp_http_server.h"
+typedef struct {
+    const char *path;
+    httpd_method_t method;
+    esp_err_t (*handler)(httpd_req_t *req);
+} orb_page_route_t;
+esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, size_t n);
+"""
+STUBS["orb_page_os.h"] = r"""
+#pragma once
+#include "esp_err.h"
+#include "esp_http_server.h"
+void orb_page_os_abort(httpd_req_t *req);
 """
 STUBS["esp_timer.h"] = "#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n"
 
@@ -1626,7 +1648,8 @@ def fx_build(tmp, exe, sd_on=True, http_src=None):
            "-fsanitize=address,undefined",
            "-Wl,--wrap=open", "-Wl,--wrap=stat", "-Wl,--wrap=fstat",
            "-Wl,--wrap=read", "-Wl,--wrap=close", "-Wl,--wrap=write",
-           "-Wl,--wrap=unlink", "-Wl,--wrap=rename", "-Wl,--wrap=mkdir"]
+           "-Wl,--wrap=unlink", "-Wl,--wrap=rename", "-Wl,--wrap=mkdir",
+           "-Wl,--wrap=readdir"]
     for i in [stub] + INC:
         cmd += ["-I", i]
     cmd += [chttp, csrc, REQ_C, FMT_C, JSON_C, "-lm", "-o", exe]
@@ -1645,6 +1668,7 @@ FX_SRC = r"""
  * table. Counters: holds and depth in the orb_sd fakes; violations counted where the design
  * forbids them — a card call with no hold, or an httpd_resp_* inside one. */
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -1663,6 +1687,8 @@ FX_SRC = r"""
 #include "esp_log.h"
 
 #include "orb_jobs.h"
+#include "orb_page.h"
+#include "orb_page_os.h"
 #include "orb_photo.h"
 #include "orb_photo_fmt.h"
 #include "orb_photo_http.h"
@@ -1698,13 +1724,15 @@ static size_t fx_body_n, fx_body_cap = 1u << 20;
 static int fx_legs, fx_term;
 static char fx_chunks[96];
 
-/* ---- registration capture */
-static httpd_uri_t fx_reg[8];
-static int fx_nreg, fx_ncalls, fx_regfail;         /* fail the fx_regfail-th call */
+/* ---- registration capture: the rows orb_page_routes_add was handed */
+static orb_page_route_t fx_reg[8];
+static char fx_slug[40];
+static int fx_nreg, fx_ncalls, fx_regfail;
+static int fx_sealed, fx_brow = -1, fx_qforced;   /* the seal, a bad row, the query's verdict */
+static int fx_aborts;                              /* orb_page_os_abort calls */
 static char fx_logbuf[4096];
 static size_t fx_logn;
 static httpd_req_t fx_req;
-static int fx_server_slot;
 
 static void *xmalloc(size_t n)
 {
@@ -1765,24 +1793,48 @@ void *heap_caps_malloc(size_t n, int flags) { (void)flags; return fx_nomem ? NUL
 void *heap_caps_calloc(size_t a, size_t b, int flags) { (void)flags; return calloc(a, b); }
 void heap_caps_free(void *p) { free(p); }
 
-esp_err_t httpd_register_uri_handler(httpd_handle_t server, const httpd_uri_t *uri)
+/* The registry's stand-in, faithful to orb_page.c's verdicts (design 3.4), cleared per boot
+ * (the real s_reg clears at orb_page_init; each `reset` here stands for a boot). fx_brow
+ * stands for a bad row: the real gate validates the whole table before storing any of
+ * it, so a table with one bad row goes up as a whole refusal. fx_regfail stands for the
+ * table being full by the time this slug asks. */
+esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, size_t n)
 {
-    (void)server;
     fx_ncalls++;
+    if (fx_sealed) return ESP_ERR_INVALID_STATE;
+    if (slug == NULL || routes == NULL || n == 0) return ESP_ERR_INVALID_ARG;
+    if (fx_slug[0] && strcmp(fx_slug, slug) != 0) return ESP_ERR_NO_MEM;   /* the ninth slug */
+    if (fx_slug[0] && strcmp(fx_slug, slug) == 0) return ESP_ERR_INVALID_ARG;  /* once only */
+    if (fx_brow >= 0 && (size_t)fx_brow < n) return ESP_ERR_INVALID_ARG;
     if (fx_regfail == fx_ncalls) return ESP_ERR_NO_MEM;
-    if (fx_nreg < 8) fx_reg[fx_nreg] = *uri;
-    fx_nreg++;
+    snprintf(fx_slug, sizeof fx_slug, "%s", slug);
+    for (size_t i = 0; i < n && fx_nreg < 8; i++)
+        fx_reg[fx_nreg++] = routes[i];
     return ESP_OK;
+}
+
+/* gal3-6 item 7: the reset behind a refusal whose body will not drain. The fake counts
+ * it; what the client sees is a connection reset, which no answer line can follow. */
+void orb_page_os_abort(httpd_req_t *req)
+{
+    (void)req;
+    fx_aborts++;
 }
 
 esp_err_t httpd_req_get_url_query_str(httpd_req_t *req, char *buf, size_t len)
 {
     (void)req;
+    /* IDF's rule, mirrored: no '?' at all answers ESP_ERR_NOT_FOUND; a buffer (or the
+     * qcap knob's cap) that cannot hold the query and its NUL gets nothing and
+     * ESP_ERR_HTTPD_RESULT_TRUNC; the qrc knob forces any other code item 2 wants seen. */
+    if (fx_qforced) {
+        const esp_err_t forced = (esp_err_t)fx_qforced;
+        if (forced == ESP_ERR_NOT_FOUND && len) buf[0] = 0;
+        return forced;
+    }
     const size_t full = strlen(fx_query);
     if (full == 0) { if (len) buf[0] = 0; return ESP_OK; }
-    /* IDF's rule, mirrored: a buffer that cannot hold the query and its NUL gets nothing
-     * and the refusal code; a fitting one is copied and NUL-terminated. */
-    if (full >= len || full > (size_t)fx_qcap) return ESP_ERR_INVALID_SIZE;
+    if (full >= len || full > (size_t)fx_qcap) return ESP_ERR_HTTPD_RESULT_TRUNC;
     memcpy(buf, fx_query, full);
     buf[full] = 0;
     return ESP_OK;
@@ -1833,6 +1885,10 @@ FX_SRC += r"""
 void orb_sd_lock(void)   { fx_holds++; if (++fx_depth > fx_maxdepth) fx_maxdepth = fx_depth; }
 void orb_sd_unlock(void) { if (--fx_depth < 0) { fx_depth = 0; fx_viol++; } }
 bool orb_sd_usb_owned(void) { return fx_usb; }
+/* usb-write-lock: the declared-writes count; wrefuse=1 is a USB press that already won */
+static int fx_wopen, fx_wpeak, fx_wrefuse, fx_wbad;
+bool orb_sd_write_begin(void) { if (fx_wrefuse) return false; if (++fx_wopen > fx_wpeak) fx_wpeak = fx_wopen; return true; }
+void orb_sd_write_end(void) { if (fx_wopen <= 0) fx_wbad++; else fx_wopen--; }
 bool orb_sd_mounted(void) { return fx_mounted; }
 esp_err_t orb_sd_ensure_mounted(void) { return (esp_err_t)fx_ensure_rc; }
 bool orb_jobs_busy(void) { return fx_jobs; }
@@ -1851,6 +1907,9 @@ static void seen(void)
 }
 
 static int fx_openrc, fx_openerr = ENOSPC;            /* -1 to refuse the temp's open */
+static int fx_wshort, fx_cerc;                  /* a short write; close()'s errno */
+static char fx_uf[80];                          /* unlink(): refuse names with this */
+static int fx_uferr = EIO;
 
 int __wrap_open(const char *path, int flags, ...)
 {
@@ -1870,7 +1929,15 @@ int __wrap_stat(const char *path, struct stat *st)
 int __wrap_fstat(int fd, struct stat *st)
 { if (fx_track) seen(); return __real_fstat(fd, st); }
 int __wrap_close(int fd)
-{ if (fx_track) seen(); return __real_close(fd); }
+{
+    if (fx_track) {
+        seen();
+        const int r = __real_close(fd);           /* the fd is really dropped */
+        if (fx_cerc) { errno = fx_cerc; return -1; }
+        return r;
+    }
+    return __real_close(fd);
+}
 ssize_t __wrap_read(int fd, void *buf, size_t n)
 {
     if (fx_track) {
@@ -1952,6 +2019,8 @@ static int fx_reqs, fx_reqrc, fx_quies, fx_qrc, fx_resumes, fx_invals, fx_css, f
 static char fx_reqname[80], fx_qname[80], fx_csname[80];
 extern ssize_t __real_write(int fd, const void *buf, size_t n);
 extern int __real_unlink(const char *path);
+extern struct dirent *__real_readdir(DIR *d);
+static int fx_bat;                                 /* readdir batches taken (item 6) */
 extern int __real_rename(const char *from, const char *to);
 extern int __real_mkdir(const char *path, mode_t mode);
 
@@ -2002,6 +2071,11 @@ ssize_t __wrap_write(int fd, const void *b, size_t n)
     }
     if (fx_wrc != (1 << 30)) return fx_wrc;
     if (fx_wat == fx_writes && errno) return -1;
+    if (fx_wshort > 0 && (int)n > fx_wshort) {       /* FAT's answer to a full card */
+        const ssize_t w = __real_write(fd, b, (size_t)fx_wshort);
+        fx_logf("w%zd ", w);
+        return w;
+    }
     fx_logf("w%zu ", n);
     return __real_write(fd, b, n);
 }
@@ -2019,6 +2093,10 @@ int __wrap_unlink(const char *path)
     seen();
     if (fx_un_n < 16) snprintf(fx_un[fx_un_n++], sizeof fx_un[0], "%.190s", baseof(path));
     fx_logf("u(%s) ", baseof(path));
+    if (fx_uf[0] && strstr(baseof(path), fx_uf) != NULL) {   /* the card refuses this one */
+        errno = fx_uferr;
+        return -1;
+    }
     return __real_unlink(path);
 }
 
@@ -2034,6 +2112,12 @@ int __wrap_rename(const char *from, const char *to)
         snprintf(fx_rn[fx_rn_n++], sizeof fx_rn[0], "%s>%s", baseof(from), baseof(to));
     fx_logf("r(%s) ", baseof(to));
     return __real_rename(from, to);
+}
+
+struct dirent *__wrap_readdir(DIR *d)
+{
+    if (fx_track) fx_bat++;                        /* one batch read of the walk (§6) */
+    return __real_readdir(d);
 }
 
 int __wrap_mkdir(const char *path, mode_t mode)
@@ -2108,19 +2192,22 @@ static void reset_all(void)
 {
     fx_nrows = fx_ncrops = fx_crops_mode = fx_rowcount = 0;
     fx_query[0] = 0; fx_qcap = 4096; fx_gen = 7; fx_unnamed_n = 0;
+    fx_wopen = fx_wpeak = fx_wrefuse = fx_wbad = 0;
     fx_usb = 0; fx_mounted = 1; fx_ensure_rc = 0; fx_jobs = 0; fx_theme = 0; fx_nomem = 0;
     fx_readfail = -1; fx_sendfail = 0;
     fx_req.content_len = 0;
     fx_in_len = fx_in_at = 0;
     fx_piece = 1 << 30; fx_stopat = -1; fx_recvrc = 0; fx_te = 0;
     fx_wrc = 1 << 30; fx_wat = 0; fx_werr = EIO;
+    fx_wshort = 0; fx_cerc = 0; fx_uf[0] = 0; fx_uferr = EIO;
+    fx_qforced = 0; fx_sealed = 0; fx_brow = -1; fx_aborts = 0;
     fx_rnrc = 0; fx_rnerr = EEXIST;
     fx_race[0] = 0; fx_raceat = 0;
     fx_openrc = 0; fx_openerr = ENOSPC;
     fx_reqrc = fx_qrc = fx_csv = 0;
     fx_free = 4000000000ull; fx_now = 1000000; fx_step = 0;
     fx_logn = 0; fx_logbuf[0] = 0;
-    fx_nreg = fx_ncalls = fx_regfail = 0;
+    fx_nreg = fx_ncalls = fx_regfail = 0; fx_slug[0] = 0;
     snprintf(fx_root, sizeof fx_root, "%s", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
     strncat(fx_root, "/fxgalXXXXXX", sizeof fx_root - 1);
     if (!mkdtemp(fx_root)) { perror("mkdtemp"); exit(2); }
@@ -2131,7 +2218,7 @@ static void reset_all(void)
     snprintf(cmd, sizeof cmd, "mkdir -p '%s' '%s' '%s'", fx_photos, fx_cachedir, fx_updir);
     if (system(cmd) != 0) exit(2);
     fx_body = xmalloc(fx_body_cap);
-    (void)orb_photo_http_register((httpd_handle_t)&fx_server_slot);
+    (void)orb_photo_http_init();      /* the boot this fixture stands for (gal3-6) */
 }
 
 static void seed_file(const char *rel, long size)   /* deterministic pattern bytes */
@@ -2151,15 +2238,19 @@ static void seed_file(const char *rel, long size)   /* deterministic pattern byt
 
 static void call_now(const char *method, const char *uri)
 {
-    const httpd_uri_t *hit = NULL;
+    /* the gate's own door: /api/v1/apps/<slug>/<path>, and this app's slug is gallery */
+    const orb_page_route_t *hit = NULL;
     const httpd_method_t want = strcmp(method, "POST") == 0 ? HTTP_POST : HTTP_GET;
-    for (int i = 0; i < fx_nreg; i++)
-        if (fx_reg[i].method == want && strcmp(fx_reg[i].uri, uri) == 0) hit = &fx_reg[i];
+    for (int i = 0; i < fx_nreg; i++) {
+        char full[80];
+        snprintf(full, sizeof full, "/api/v1/apps/gallery/%s", fx_reg[i].path);
+        if (fx_reg[i].method == want && strcmp(full, uri) == 0) hit = &fx_reg[i];
+    }
     if (!hit) { printf("resp found=0\n"); fflush(stdout); return; }
     fx_depth = fx_maxdepth = fx_viol = fx_holds = fx_opens = fx_ncard = 0;
-    fx_rd_total = 0; fx_sendn = 0;
+    fx_rd_total = 0; fx_sendn = 0; fx_aborts = 0;
     fx_recvs = fx_writes = fx_wmax = fx_note_n = 0;
-    fx_un_n = fx_rn_n = fx_mk_n = 0;
+    fx_un_n = fx_rn_n = fx_mk_n = fx_bat = 0;
     fx_reqs = fx_quies = fx_resumes = fx_invals = fx_css = 0;
     fx_in_at = 0; fx_wfirst[0] = 0;
     fx_logn = 0; fx_logbuf[0] = 0;
@@ -2173,10 +2264,12 @@ static void call_now(const char *method, const char *uri)
     fx_body[fx_body_n] = 0;
     printf("resp found=1 rc=%d legs=%d term=%d viol=%d depth=%d maxdepth=%d holds=%d "
            "opens=%d ncard=%d nrecv=%d nwrite=%d wmax=%d note=%d nunlink=%d nrename=%d "
-           "nmkdir=%d req=%d quies=%d resume=%d inval=%d cs=%d chunks=",
+           "nmkdir=%d req=%d quies=%d resume=%d inval=%d cs=%d nabort=%d nbatch=%d "
+           "wopen=%d wpeak=%d wbad=%d chunks=",
            (int)rc, fx_legs, fx_term, fx_viol, fx_depth, fx_maxdepth, fx_holds, fx_opens,
            fx_ncard, fx_recvs, fx_writes, fx_wmax, fx_note_n, fx_un_n, fx_rn_n, fx_mk_n,
-           fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css);
+           fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css, fx_aborts, fx_bat,
+           fx_wopen, fx_wpeak, fx_wbad);
     pct_put("status", fx_status);
     pct_put("ctype", fx_ctype);
     pct_put("cc", fx_cc);
@@ -2214,7 +2307,8 @@ int main(void)
         if (!cmd) continue;
         if (strcmp(cmd, "quit") == 0) { free(fx_body); fx_body = NULL; break; }
         char *a1 = strtok_r(NULL, " ", &save);
-        if (strcmp(cmd, "reset") == 0) { free(fx_body); reset_all(); printf("ok regs=%d\n", fx_nreg); }
+        if (strcmp(cmd, "reset") == 0) { free(fx_body); reset_all();
+            printf("ok regs=%d slug=%s\n", fx_nreg, fx_slug); }
         else if (strcmp(cmd, "row") == 0) {
             pct_dec(a1);
             orb_photo_row_t *r = &fx_rows[fx_nrows];
@@ -2258,8 +2352,13 @@ int main(void)
                 char *eq = strchr(kv, '=');
                 if (!eq) continue;
                 *eq = 0;
+                if (!strcmp(kv, "uf")) {                       /* a name, not a number */
+                    snprintf(fx_uf, sizeof fx_uf, "%.70s", eq + 1);
+                    continue;
+                }
                 const long v = atol(eq + 1);
                 if (!strcmp(kv, "usb")) fx_usb = (int)v;
+                if (!strcmp(kv, "wrefuse")) fx_wrefuse = (int)v;
                 else if (!strcmp(kv, "mounted")) fx_mounted = (int)v;
                 else if (!strcmp(kv, "ensure")) fx_ensure_rc = (int)v;
                 else if (!strcmp(kv, "jobs")) fx_jobs = (int)v;
@@ -2277,6 +2376,12 @@ int main(void)
                 else if (!strcmp(kv, "stopat")) fx_stopat = (int)v;
                 else if (!strcmp(kv, "recvrc")) fx_recvrc = (int)v;
                 else if (!strcmp(kv, "wrc")) fx_wrc = (int)v;
+                else if (!strcmp(kv, "wshort")) fx_wshort = (int)v;
+                else if (!strcmp(kv, "cerc")) fx_cerc = (int)v;
+                else if (!strcmp(kv, "uferr")) fx_uferr = (int)v;
+                else if (!strcmp(kv, "qerr")) fx_qforced = (int)v;
+                else if (!strcmp(kv, "sealed")) fx_sealed = (int)v;
+                else if (!strcmp(kv, "brow")) fx_brow = (int)v;
                 else if (!strcmp(kv, "wat")) fx_wat = (int)v;
                 else if (!strcmp(kv, "werr")) fx_werr = (int)v;
                 else if (!strcmp(kv, "rnrc")) fx_rnrc = (int)v;
@@ -2325,11 +2430,14 @@ int main(void)
             pct_dec(uri);
             call_now(a1, uri);
         } else if (strcmp(cmd, "rereg") == 0) {
-            fx_nreg = 0; fx_ncalls = 0;
-            fx_regfail = a1 && strcmp(a1, "-") ? atoi(a1) : 0;
+            /* `rereg -` calls init again without a boot: a slug registers once, so the
+             * registry must refuse it whole. `rereg again` clears the table first, the
+             * way a reboot clears the registry before the boot ladder runs. */
             fx_logn = 0; fx_logbuf[0] = 0;
-            const esp_err_t rc = orb_photo_http_register((httpd_handle_t)&fx_server_slot);
-            printf("regrc=%d nreg=%d", (int)rc, fx_nreg);
+            if (a1 && strcmp(a1, "again") == 0) { fx_nreg = 0; fx_slug[0] = 0; }
+            const esp_err_t rc = orb_photo_http_init();
+            printf("regrc=%d nreg=%d calls=%d", (int)rc, fx_nreg, fx_ncalls);
+            pct_put("slug", fx_slug);
             pct_put("log", fx_logbuf);
             printf("\n");
         } else {
@@ -2348,14 +2456,18 @@ class FxD:
     def __init__(self, exe):
         self.d = Driver(exe)
         r = self.d.ask("reset")
-        self.reg = int(r.split("regs=")[1])
+        self.reg = int(r.split("regs=")[1].split()[0])
+        w = r.split("slug=")[1].split() if "slug=" in r else []
+        self.slug = w[0] if w else ""
 
     def ask(self, line):
         return self.d.ask(line)
 
     def reset(self):
         r = self.d.ask("reset")
-        self.reg = int(r.split("regs=")[1])
+        self.reg = int(r.split("regs=")[1].split()[0])
+        w = r.split("slug=")[1].split() if "slug=" in r else []
+        self.slug = w[0] if w else ""
         return self.reg
 
     def knob(self, spec):
@@ -2416,8 +2528,8 @@ class FxD:
         EXTRA["line"] = raw[:200]
         return raw
 
-    def rereg(self, failat=0):
-        raw = self.ask("rereg %d" % failat)
+    def rereg(self, again=0):
+        raw = self.ask("rereg %s" % ("again" if again else "-"))
         EXTRA["line"] = raw[:400]
         return pars(raw)
 
@@ -2445,16 +2557,24 @@ def pars(s):
 
 def ck_httpx(f):
     """§6 through the fixture: the registration, then the list."""
-    check(f.reg == 8, "register puts the design's eight routes on the table (got %d)" % f.reg)
-    r = f.rereg(0)
-    check(r.get("regrc") == "0" and r.get("nreg") == "8", "re-register answers ESP_OK on all eight")
-    r = f.rereg(2)
-    check(r.get("regrc") != "0", "a failed registration is reported, not swallowed")
-    check(r.get("nreg") == "7", "the failure leaves the other seven on the table")
+    check(f.reg == 8 and f.slug == "gallery",
+          "init puts the design's eight rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
+    r = f.rereg(0)                                   # init again, no boot between
+    check(r.get("regrc") == "258" and r.get("nreg") == "8" and int(r.get("calls", "9")) == 2,
+          "a second init is refused the whole table — a slug registers once (§3.4)")
     log = pd(r.get("log", ""))
-    check(b"/api/v1/apps/gallery/preview" in log and b"max_uri_handlers" in log,
-          "the failure logs the route's uri and the raise note, in orb_net.c's words")
-    f.rereg(0)
+    check(b"gallery" in log and b"routes add" in log,
+          "the failure is logged by orb_photo_http_init, naming the table")
+    f.reset()
+    f.knob("brow=3")                                 # one bad row in the table
+    r = f.rereg(1)                                   # `again`: the registry is fresh
+    check(r.get("regrc") == "258" and r.get("nreg") == "0",
+          "one bad row refuses the whole table: no half of it goes up (§3.4)")
+    f.knob("brow=-1 sealed=1")                       # the seal fell without the gallery on it
+    r = f.rereg(1)                                   # `again`: the table cleared first
+    check(r.get("regrc") == "259" and r.get("nreg") == "0",
+          "init after the seal answers INVALID_STATE and registers none — so it must run before it")
+    f.reset()
     for u in GET_URIS:
         check(f.call(u).get("found") == "1", "every GET route dispatches through the table: %s" % u)
     for u in POST_URIS:
@@ -2704,7 +2824,7 @@ def ck_httpx8(f):
     f.row("w1.jpg", 10)
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("status", "")) == b"200 OK"
-          and pd(a.get("body", "")) == b'{"state":"deleted","photos":2,"cache":2,"kept":2}',
+          and pd(a.get("body", "")) == b'{"state":"deleted","photos":2,"cache":2,"kept":2,"failed":0}',
           "delete-all empties the three folders and counts what the rule kept: %s"
           % pd(a.get("body", ""))[:80])
     check(pd(a.get("log", "")).startswith(b"q(*,5000) ")
@@ -2716,14 +2836,14 @@ def ck_httpx8(f):
     check(a.get("req") == "0" and a.get("viol") == "0" and a.get("maxdepth") == "1",
           "delete-all queues nothing of its own and broke no lock rule")
     a = f.call(URIS["delete-all"], method="POST")
-    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":2}',
+    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":2,"failed":0}',
           "a card with nothing left to remove is \"deleted\" with zeroes, not an error")
 
     f.reset()                                        # a folder where a photo should be
     f.file("apps/gallery/Photos/keepdir.jpg", 10)
     f.file("apps/gallery/Photos/sub/inner.jpg", 10)
     a = f.call(URIS["delete-all"], method="POST")
-    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":1,"cache":0,"kept":1}',
+    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":1,"cache":0,"kept":1,"failed":0}',
           "a folder in Photos/ is left by the rule and counted kept (§8)")
 
     f.reset()                              # past the 4 s budget: "more", then the next call ends it
@@ -2765,7 +2885,7 @@ def ck_httpx8(f):
     f.reset()                              # a folder that is not there is empty
     f.rmdir("apps/gallery/cache")
     a = f.call(URIS["delete-all"], method="POST")
-    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":0}'
+    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":0,"failed":0}'
           and a.get("viol") == "0",
           "a cache folder that is not there is empty, not an error (§6's last line)")
 
@@ -2783,7 +2903,8 @@ def ck_httpx8(f):
     f.file("apps/gallery/cache/crops.json", 20)
     f.file("apps/gallery/up/preview.tmp", 20)
     a = f.call(URIS["delete-all"], method="POST")
-    want = ('{"state":"deleted","photos":5,"cache":%d,"kept":3}' % (len(keys) + 2)).encode()
+    want = ('{"state":"deleted","photos":5,"cache":%d,"kept":3,"failed":0}'
+            % (len(keys) + 2)).encode()
     check(pd(a.get("body", "")) == want, "the uninstall takes the three folders and counts them: %s"
           % pd(a.get("body", ""))[:80])
     check(pd(a.get("log", "")).startswith(b"q(*,5000) ") and pd(a.get("log", "")).endswith(b"iv rs "),
@@ -2822,7 +2943,7 @@ def ck_httpx8(f):
     f.reset()
     f.rmdir("apps/gallery/Photos")
     a = f.call(URIS["delete-all"], method="POST")
-    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":0}',
+    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":0,"failed":0}',
           "a Photos/ folder that is not there is empty, not an error (§6)")
 
     # the batch rule, counted: sixty-four names to a hold.
@@ -2830,12 +2951,164 @@ def ck_httpx8(f):
     for i in range(70):
         f.file("apps/gallery/Photos/b%02d.jpg" % i, 4)
     a = f.call(URIS["delete-all"], method="POST")
-    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":70,"cache":0,"kept":0}',
+    check(pd(a.get("body", "")) == b'{"state":"deleted","photos":70,"cache":0,"kept":0,"failed":0}',
           "seventy names is two batches of the readdir rule, and all seventy go (§7)")
     check(a.get("holds") == "81" and a.get("maxdepth") == "1" and a.get("viol") == "0",
           "the batch is exactly 64 wide: three readdir holds, seventy unlink holds, one each for "
           "the opendir and the closedir, and the two empty folders three apiece (got %s)"
           % a.get("holds"))
+
+
+def ck_httpx9(f):
+    """gal3-6's own review items: the query's verdicts, the refused delete, the failed
+    close and short write, the walk's budget, and the refusal that owes the pipe."""
+
+    # item 2: no '?' at all is the empty query, not a long one.
+    f.reset()
+    f.row("one.jpg", 111)
+    f.knob("qerr=261")
+    a = f.call(URIS["list"])
+    check(pd(a.get("status", "")) == b"200 OK" and b'"count":1' in pd(a.get("body", "")),
+          "GET /list with no query line at all answers the list (item 2)")
+    a = f.call(URIS["delete-all"], method="POST")
+    check(b'"state":"deleted"' in pd(a.get("body", "")),
+          "POST /delete-all with no query line at all still deletes (item 2)")
+    a = f.call(URIS["preview"])
+    check(pd(a.get("status", "")) == b"400 Bad Request"
+          and pd(a.get("body", "")) == b'{"error":"name is missing"}',
+          "GET /preview with no query line is the missing-name 400, not a 414 (item 2)")
+    f.knob("qerr=45060")
+    a = f.call(URIS["list"])
+    check(pd(a.get("status", "")) == b"414 Request-URI Too Long"
+          and pd(a.get("body", "")) == b'{"error":"the query is too long"}',
+          "a query that will not fit is 414, by httpd's own truncation code (item 2)")
+    a = f.call(URIS["delete-all"], method="POST")
+    check(pd(a.get("status", "")) == b"414 Request-URI Too Long" and a.get("nunlink") == "0",
+          "delete-all's query refused for length is 414 before the quiesce (item 2)")
+    f.knob("qerr=258")
+    a = f.call(URIS["list"])
+    check(pd(a.get("status", "")) == b"400 Bad Request"
+          and pd(a.get("body", "")) == b'{"error":"bad request"}',
+          "any other verdict on the request line is a 400 bad request (item 2)")
+    a = f.call(URIS["add"], method="POST")
+    check(pd(a.get("status", "")) == b"400 Bad Request" and a.get("nmkdir") == "0",
+          "and it stands on POSTs too, before any card work (item 2)")
+
+    # item 3: a directory is not a photo, and a refused unlink touches nothing else.
+    f.knob("qerr=0")
+    f.reset()
+    f.file("apps/gallery/Photos/sub/inner.jpg", 10)
+    a = f.call(URIS["delete"], "name=sub", method="POST")
+    check(pd(a.get("status", "")) == b"404 Not Found"
+          and pd(a.get("body", "")) == b'{"error":"no photo by that name"}'
+          and a.get("nunlink") == "0" and a.get("quies") == "0" and a.get("resume") == "0"
+          and f.exists("apps/gallery/Photos/sub"),
+          "delete of a directory is the 404, and the unlink is never attempted (item 3)")
+    f.reset()
+    f.file("apps/gallery/Photos/d.jpg", 300)
+    k = f.key("d.jpg", 300)
+    f.file("apps/gallery/cache/%s.jpg" % k, 20)
+    f.row("d.jpg", 300)
+    f.knob("uf=d.jpg")
+    a = f.call(URIS["delete"], "name=d.jpg", method="POST")
+    check(pd(a.get("status", "")) == b"500 Internal Server Error"
+          and pd(a.get("body", "")) == b'{"error":"the card refused the delete"}'
+          and a.get("nunlink") == "1" and a.get("cs") == "0" and a.get("inval") == "0"
+          and a.get("resume") == "1",
+          "a card that refuses the unlink answers 500, resumed, and touched nothing else (item 3)")
+    check(f.exists("apps/gallery/Photos/d.jpg") and f.exists("apps/gallery/cache/%s.jpg" % k),
+          "the photo and its caches all still stand after the refused delete (item 3)")
+
+    # item 3 again, delete-all's shape: the failed file is not counted deleted.
+    f.reset()
+    for i in (1, 2, 3):
+        f.file("apps/gallery/Photos/p%d.jpg" % i, 20)
+    f.knob("uf=p2.jpg")
+    a = f.call(URIS["delete-all"], method="POST")
+    b9 = pd(a.get("body", ""))
+    check(b'"failed":1' in b9 and b'"photos":2' in b9 and b'"state":"deleted"' in b9
+          and a.get("resume") == "1" and a.get("inval") == "1" and f.exists("apps/gallery/Photos/p2.jpg"),
+          "delete-all counts the refused unlink in failed, not in photos (item 3) %r" % b9[:90])
+    f.knob("now=0 step=4100000")              # the budget, but only one file is left
+    a = f.call(URIS["delete-all"], method="POST")
+    b9 = pd(a.get("body", ""))
+    check(b'"state":"deleted"' in b9 and b'"failed":1' in b9 and b'"photos":0' in b9,
+          "the p2 that stands is reported failed again on the next call's answer (item 3)")
+
+    # item 6: the budget stops the whole walk, not just the unlinks in this batch.
+    f.reset()
+    for i in range(70):
+        f.file("apps/gallery/Photos/b%02d.jpg" % i, 4)
+    f.knob("now=0 step=4100000")
+    a = f.call(URIS["delete-all"], method="POST")
+    check(pd(a.get("body", "")) == b'{"state":"more","photos":1,"cache":0,"kept":0,"failed":0}'
+          and 60 < int(a.get("nbatch")) < 70 and a.get("nunlink") == "1",
+          "past the budget the walk takes no further readdir batch and no further folder (item 6)")
+
+    # item 4: a close the card refused is a failed write — nothing is renamed.
+    f.reset()
+    f.jpeg(40)
+    f.knob("clen=40 cerc=16")
+    a = f.call(URIS["add"], "name=c4.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"500 Internal Server Error"
+          and pd(a.get("body", "")) == b'{"error":"the card refused the write"}'
+          and a.get("nrename") == "0" and b"orig.tmp" in pd(a.get("un", ""))
+          and not f.exists("apps/gallery/Photos/c4.jpg")
+          and not f.exists("apps/gallery/up/orig.tmp"),
+          "a failed close at the commit is 500, the temp gone, the name never filed (item 4)")
+
+    # item 5: a write that answers short is the card having no room, not a 500.
+    f.reset()
+    f.jpeg(40)
+    f.knob("clen=40 piece=16 wshort=8")
+    a = f.call(URIS["add"], "name=c5.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"507 Insufficient Storage"
+          and pd(a.get("body", "")) == b'{"error":"the card filled up"}'
+          and a.get("nrename") == "0" and not f.exists("apps/gallery/Photos/c5.jpg"),
+          "a positive short write is 507 with the temp cleared (item 5)")
+    f.reset()
+    f.jpeg(40)
+    f.knob("clen=40 piece=16 wrc=0")
+    a = f.call(URIS["add"], "name=c5b.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"507 Insufficient Storage",
+          "a write that took nothing is the same 507 (item 5)")
+
+    # item 7: under the threshold the pipe drains; over it, the connection resets.
+    f.reset()
+    f.jpeg(2000)
+    f.knob("clen=2000 te=1 piece=512")
+    a = f.call(URIS["add"], "name=a.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"411 Length Required" and a.get("nabort") == "0"
+          and a.get("nrecv") == "4",
+          "a 2000-byte body left after the 411 drains in four pieces, connection kept (item 7)")
+    f.reset()
+    f.jpeg(2000)
+    f.knob("clen=2000 te=1")
+    a = f.call(URIS["add"], "name=a.jpg&part=orig", method="POST")
+    check(a.get("nrecv") == "1" and a.get("nabort") == "0",
+          "and one recv when the pipe can hand the whole 2000 over (item 7)")
+    f.reset()
+    f.knob("clen=100000 te=1")
+    a = f.call(URIS["add"], "name=a.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"411 Length Required"
+          and a.get("nabort") == "1" and a.get("rc") == "-1",
+          "over the threshold the answer goes and the connection resets behind it (item 7)")
+    f.reset()
+    f.file("apps/gallery/Photos/that.jpg", 300)
+    f.jpeg(100000)
+    f.knob("clen=100000 piece=60000")
+    a = f.call(URIS["add"], "name=that.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"409 Conflict" and a.get("nabort") == "1"
+          and a.get("rc") == "-1",
+          "and so is the 409 that stands over a body nobody will read (item 7)")
+    f.reset()
+    f.file("apps/gallery/Photos/that.jpg", 300)
+    f.jpeg(4000)
+    f.knob("clen=4000")
+    a = f.call(URIS["add"], "name=that.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"409 Conflict" and a.get("nabort") == "0"
+          and a.get("nrecv") == "1" and a.get("rc") == "0",
+          "under it the same 409 drains its 4000 bytes and the connection stands (item 7)")
 
 
 def run_all2(f):
@@ -2847,6 +3120,7 @@ def run_all2(f):
     ck_httpx6(f)
     ck_httpx7(f)
     ck_httpx8(f)
+    ck_httpx9(f)
 
 
 def ck_httpx5(f):
@@ -2913,8 +3187,10 @@ def ck_httpx5(f):
         f.jpeg(8)
         a = f.call(URIS["add"], q, method="POST")
         check(pd(a.get("status", "")) == b"400 Bad Request" and why in pd(a.get("body", ""))
-              and a.get("nrecv") == "0" and a.get("nmkdir") == "0" and a.get("holds") == "0",
-              "add's %s is answered before a byte is read or a folder made" % why.decode())
+              and a.get("nwrite") == "0" and a.get("nmkdir") == "0" and a.get("holds") == "0"
+              and a.get("nrecv") == "1" and a.get("nabort") == "0",
+              "add's %s is answered before a folder made, then the short body drains (item 7)"
+              % why.decode())
 
     # a double-escaped name is one decode deep and a legal FAT name, never a path (§8).
     f.reset()
@@ -2927,21 +3203,28 @@ def ck_httpx5(f):
           "a%%252F decodes once to a literal `a%2Fb.jpg`: written as one name, not a directory")
 
     # the body gate, with the part's own cap in the number (§6).
-    for knob, code, body in (
+    for knob, code, body, nrecv, nabort in (
             ("clen=0", b"411 Length Required",
-             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}'),
+             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}', "0", "0"),
             ("clen=0 te=1", b"411 Length Required",
-             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}'),
+             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}', "0", "0"),
             ("clen=40 te=1", b"411 Length Required",
-             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}'),
-            ("clen=20000000", b"413 Payload Too Large", b'{"error":"too large","max":16777216}'),
+             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}', "1", "0"),
+            ("clen=65536 te=1", b"411 Length Required",
+             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}', "1", "0"),
+            ("clen=65537 te=1", b"411 Length Required",
+             b'{"error":"a body needs a Content-Length; chunked bodies are refused"}', "0", "1"),
+            ("clen=20000000", b"413 Payload Too Large",
+             b'{"error":"too large","max":16777216}', "0", "1"),
     ):
         f.reset()
         f.knob(knob)
         a = f.call(URIS["add"], "name=a.jpg&part=orig", method="POST")
         check(pd(a.get("status", "")) == code and pd(a.get("body", "")) == body
-              and a.get("nrecv") == "0" and a.get("nmkdir") == "0" and a.get("holds") == "0",
-              "add's body gate is §6's (%s): nothing opened" % knob)
+              and a.get("nwrite") == "0" and a.get("nmkdir") == "0" and a.get("holds") == "0"
+              and a.get("nrecv") == nrecv and a.get("nabort") == nabort,
+              "add's body gate is §6's (%s): nothing opened, and item 7's drain rule decides "
+              "the pipe (%s recv, %s abort)" % (knob, nrecv, nabort))
     for part, cap in (("preview", 524288), ("crop", 262144)):
         f.reset()
         f.knob("clen=%d" % (cap + 1))
@@ -2957,8 +3240,52 @@ def ck_httpx5(f):
         f.jpeg(40)
         a = f.call(URIS["add"], "name=a.jpg&part=orig", method="POST")
         check(pd(a.get("status", "")) == b"503 Service Unavailable" and a.get("nmkdir") == "0"
-              and a.get("nunlink") == "0" and a.get("nrecv") == "0" and a.get("holds") == "0",
-              "add with %s: §6's 503, no lock, no folder, no body read" % knob)
+              and a.get("nunlink") == "0" and a.get("nrecv") == "1" and a.get("holds") == "0",
+              "add with %s: §6's 503, no lock, no folder, and the promised body drains after it"
+              % knob)
+
+    # a refusal made inside a helper (gal_name, gal_card_gate, gal_query answer false/NULL) must
+    # still end the request with ESP_FAIL once it cut the connection: only a non-OK return stops
+    # httpd_req_delete from reading the rest of a 16 MB body after the reset (httpd_sess_process)
+    for q, knob, code in (("name=..&part=orig", "clen=70000", b"400 Bad Request"),
+                          ("name=a.jpg&part=orig", "usb=1 clen=70000", b"503 Service Unavailable")):
+        f.reset()
+        f.knob(knob)
+        a = f.call(URIS["add"], q, method="POST")
+        check(pd(a.get("status", "")) == code and a.get("nabort") == "1" and a.get("rc") == "-1",
+              "add's helper refusal (%s, %s) over the drain threshold cuts AND returns ESP_FAIL"
+              % (q.split("&")[0], knob))
+    f.reset()
+    f.knob("clen=40")
+    a = f.call(URIS["add"], "name=..&part=orig", method="POST")
+    check(a.get("nabort") == "0" and a.get("rc") == "0",
+          "the same helper refusal with a short body drains and returns ESP_OK")
+
+    # usb-write-lock: an upload is one declared write for the whole request, so the dial's USB
+    # disk press is refused while it runs, and the count is back at zero on every way out
+    f.reset()
+    f.jpeg(40)
+    f.knob("clen=40 piece=16")
+    a = f.call(URIS["add"], "name=probe.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"200 OK" and a.get("wpeak") == "1" and a.get("wopen") == "0"
+          and a.get("wbad") == "0",
+          "add holds one declared write while it lands, and gives it back (usb-write-lock)")
+    for q, knob, what in (("name=..&part=orig", "clen=40", "a bad name"),
+                          ("name=a.jpg&part=orig", "usb=1 clen=40", "the card gate"),
+                          ("name=a.jpg&part=orig", "clen=70000 te=1", "the body gate's cut")):
+        f.reset()
+        f.knob(knob)
+        a = f.call(URIS["add"], q, method="POST")
+        check(a.get("wopen") == "0" and a.get("wbad") == "0",
+              "add refused by %s still gives its declared write back" % what)
+    f.reset()
+    f.jpeg(40)
+    f.knob("clen=40 wrefuse=1")
+    a = f.call(URIS["add"], "name=probe.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"503 Service Unavailable"
+          and b'"card":"usb"' in pd(a.get("body", "")) and a.get("opens") == "0"
+          and a.get("nmkdir") == "0" and a.get("wopen") == "0",
+          "a USB press that already won refuses the upload with the gate's 503 usb, nothing opened")
 
     # the room floor: free must cover the body plus the worker's 8 MiB (§7.5).
     f.reset()
@@ -3000,7 +3327,7 @@ def ck_httpx5(f):
     a = f.call(URIS["add"], "name=zero.jpg&part=orig", method="POST")
     check(pd(a.get("status", "")) == b"400 Bad Request"
           and pd(a.get("body", "")) == b'{"error":"upload aborted by client"}'
-          and a.get("nwrite") == "0" and a.get("nrecv") == "1"
+          and a.get("nwrite") == "0" and a.get("nrecv") == "2"
           and pd(a.get("un", "")) == b"orig.tmp,orig.tmp",
           "a body that stops at zero bytes is 400 aborted with the temp gone (§8)")
 
@@ -3213,7 +3540,7 @@ def ck_httpx6(f):
     f.knob("clen=%d" % len(big))
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
     check(pd(a.get("status", "")) == b"413 Payload Too Large"
-          and pd(a.get("body", "")) == b'{"error":"too large","max":256}' and a.get("nrecv") == "0",
+          and pd(a.get("body", "")) == b'{"error":"too large","max":256}' and a.get("nrecv") == "1",
           "a crop body over GAL_CROP_BODY_MAX is 413 with max 256, and is never read (§6)")
     f.knob("clen=0")
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
@@ -3464,55 +3791,112 @@ def ck_lints():
           is not None,
           "delete-all's readdir batch is the one PSRAM static the §6 row names")
 
-    # §6's table, line by line: eight routes, this order, these methods, nothing else.
+    # §6's table, line by line, in its gal3-6 shape: registry rows under the gallery slug —
+    # eight paths, this order, these methods, these handlers, and nothing httpd-shaped left.
     want = [("list", "HTTP_GET"), ("preview", "HTTP_GET"), ("cropjpg", "HTTP_GET"),
             ("orig", "HTTP_GET"), ("add", "HTTP_POST"), ("crop", "HTTP_POST"),
             ("delete", "HTTP_POST"), ("delete-all", "HTTP_POST")]
-    got = [(m.group(1), m.group(2)) for m in
-           re.finditer(r'\{ \.uri = "/api/v1/apps/gallery/([\w-]+)",\s*\.method = (HTTP_\w+)', raw)]
+    ROWS = re.compile(r'^\s*\{ "([\w-]+)",\s+(HTTP_(?:GET|POST)),\s+(h_gal_\w+) \},$', re.M)
+    def rows_of(t):
+        return [(m.group(1), m.group(2)) for m in ROWS.finditer(t)]
+    got = rows_of(raw)
     check(got == want, "the table is §6's eight routes in order and no others (%r)" % (got,))
-    check(raw.count('{ .uri = "') == 8, "eight table lines for host_tz_test.py to count")
+    check([m.group(3) for m in ROWS.finditer(raw)] ==
+          ["h_gal_" + p.replace("-", "_") for p, _ in want],
+          "every row's handler is the one its path names")
+    check("httpd_uri_t" not in raw and "httpd_register_uri_handler" not in raw
+          and '{ .uri = "' not in raw,
+          "the file never touches httpd's raw table again (gal3-6)")
+    check(re.search(r'orb_page_routes_add\(\s*"gallery",\s*s_routes,\s*\n?\s*sizeof s_routes',
+                    raw) is not None,
+          "the eight go up as one table under the gallery slug (§3.4)")
+    check(re.search(r"esp_err_t orb_photo_http_init\(void\)", raw) is not None
+          and re.search(r"\(void\)server", raw) is None,
+          "the door is orb_photo_http_init(void), server-free")
+    # mutants of every pin above, at the string level: a pin nobody can break is no pin.
+    check(rows_of(raw.replace('    { "orig",', '    { "origx",', 1)) != want,
+          "the rows pin bites: a renamed path leaves the table")
+    check(rows_of(raw.replace(' "cropjpg",    HTTP_GET', ' "cropjpg",   HTTP_POST', 1)) != want,
+          "the rows pin bites: a flipped method leaves the table")
+    check("httpd_uri_t" in raw.replace("orb_page_routes_add", "httpd_uri_t", 1),
+          "the httpd ban's needle exists to be seen (the mutant re-plants it)")
     for w in ("411 Length Required", "413 Payload Too Large", "507 Insufficient Storage",
               "415 Unsupported Media Type", "409 Conflict", "503 Service Unavailable"):
         check(w in raw, "the handler answers %s somewhere (§6)" % w)
 
-    # and the net side: the seam's three lines, and both tables against the cap.
+    # and the net side: init runs after the page's own tables and before the seal, and the
+    # cap came back down to the pre-gal3 figure with the raw table gone.
     net = open(P("main", "net", "orb_net.c")).read()
     check('#include "orb_photo_http.h"' in net, "orb_net.c includes the gallery's routes")
-    check("orb_photo_http_register(s_server);" in net, "orb_net.c registers them, checked")
+    check("orb_photo_http_register" not in net,
+          "the raw-httpd register call is gone from orb_net.c (gal3-6)")
+    def net_order(t):                                          # the boot line, as one rule
+        try:
+            return (t.index("orb_page_init();") < t.index("orb_photo_http_init();")
+                    < t.index("orb_page_seal();"))
+        except ValueError:
+            return False
+    check(net_order(net),
+          "orb_net.c boots the gallery after the page's tables and before the seal (§3.4)")
+    after_seal = net.replace("    orb_photo_http_init();\n", "").replace(
+                   "orb_page_seal();", "orb_page_seal();\n    orb_photo_http_init();", 1)
+    check(not net_order(after_seal),
+          "the order pin bites: init after the seal leaves the gallery out (§3.4)")
+    check(not net_order(net.replace("    orb_photo_http_init();\n", "")),
+          "the order pin bites: an orb_net.c that never calls init leaves the gallery out")
     cap = int(re.search(r"max_uri_handlers\s*=\s*(\d+)", net).group(1))
-    n = net.count('{ .uri = "') + raw.count('{ .uri = "')
-    check(cap >= n, "max_uri_handlers %d covers both tables (%d routes)" % (cap, n))
+    check(cap == 84, "max_uri_handlers is back to 84 with the gallery off httpd's table (got %d)" % cap)
+    check(net.count('{ .uri = "') <= cap,
+          "orb_net.c's own table fits its cap (%d in %d)" % (net.count('{ .uri = "'), cap))
 
 
 def ck_tzcount(tmp):
-    """host_tz_test.py's cap count must include the gallery's table: a scratch orb_net.c
-    carrying the OLD cap (76) fails only because the four new lines across the file count."""
+    """gal3-6: host_tz_test.py's cap count is orb_net.c only again — registry rows take no
+    httpd slot. The proof runs the cap test over a scratch tree whose cap is exactly its own
+    row count and whose gallery file is the OLD shape with eight raw rows: counting those
+    rows again would fail the scratch, and the shipped count must pass it."""
     import shutil
     t = os.path.join(tmp, "tzcount")
     os.makedirs(os.path.join(t, "main", "net"), exist_ok=True)
     os.makedirs(os.path.join(t, "main", "gallery"), exist_ok=True)
     net = open(P("main", "net", "orb_net.c")).read()
-    old = net.replace("max_uri_handlers  = 88", "max_uri_handlers  = 76")
-    check(old != net, "orb_net.c still carries the raised cap the test must read")
+    n = net.count('{ .uri = "')
+    old = re.sub(r"max_uri_handlers\s*=\s*\d+",
+                 "max_uri_handlers  = %d" % n, net, count=1)
+    check(old != net, "orb_net.c carries the cap the count test can move")
     with open(os.path.join(t, "main", "net", "orb_net.c"), "w") as f:
         f.write(old)
-    shutil.copyfile(HTTP_C, os.path.join(t, "main", "gallery", "orb_photo_http.c"))
+    gal_old = "\n".join(
+        "        { .uri = \"/api/v1/apps/gallery/%s\", .method = HTTP_GET, .handler = h_x }," % p
+        for p in ("list", "preview", "cropjpg", "orig", "add", "crop", "delete", "delete-all"))
+    with open(os.path.join(t, "main", "gallery", "orb_photo_http.c"), "w") as f:
+        f.write(gal_old)                                       # the shape gal3-6 removed
     r = subprocess.run([sys.executable, P("tools", "host_tz_test.py"), "--src",
                         os.path.join(t, "main", "net", "orb_net.c")],
                        capture_output=True, text=True, timeout=600)
-    check(r.returncode != 0 and "orb_photo_http.c" in r.stdout,
-          "the cap test counts both tables (rc %d, out: %s)" % (r.returncode,
-                                                                r.stdout.strip().splitlines()[-1:]))
+    check(r.returncode == 0 and "FAIL routes" not in r.stdout,
+          "the cap test counts orb_net.c alone: eight raw rows across the file take no slot "
+          "(rc %d, out: %r)" % (r.returncode, r.stdout.strip().splitlines()[-1:]))
 
 
 MUTATIONS2 = [
-    ("414 bound and its error both dropped",
-     r'''    if (httpd_req_get_url_query_str(req, gal_q, sizeof gal_q) != ESP_OK) {
-        gal_err(req, "414 Request-URI Too Long", "{\"error\":\"the query is too long\"}");
+    ("the query's verdicts are all dropped",
+     "    const esp_err_t q = httpd_req_get_url_query_str(req, gal_q, sizeof gal_q);",
+     "    const esp_err_t q = (void)httpd_req_get_url_query_str(req, gal_q, sizeof gal_q), 0;"),
+    ("no '?' is treated as a long query again",
+     "    if (q == ESP_ERR_NOT_FOUND) {",
+     "    if (q == ESP_ERR_HTTPD_RESULT_TRUNC) {"),
+    ("truncation answers like any other refusal, not 414",
+     r'''        gal_refuse(req, "414 Request-URI Too Long", "{\"error\":\"the query is too long\"}", 0);''',
+     r'''        gal_refuse(req, "400 Bad Request", "{\"error\":\"bad request\"}", 0);'''),
+    ("a request-line error nobody maps goes unrefused",
+     r'''    if (q != ESP_OK) {
+        gal_refuse(req, "400 Bad Request", "{\"error\":\"bad request\"}", 0);
         return NULL;
     }''',
-     '''    (void)httpd_req_get_url_query_str(req, gal_q, sizeof gal_q);'''),
+     r'''    if (q != ESP_OK) {
+        return gal_q;
+    }'''),
     ("the seam answers false",
      "(void)req; return true;", "(void)req; return false;"),
     ("gate: the USB answer is ignored",
@@ -3567,29 +3951,29 @@ MUTATIONS2 = [
     ("the head's cap field lies",
      "count, ORB_GAL_MAX_FILES, orb_photo_unnamed(), orb_photo_gen());",
      "count, 0, orb_photo_unnamed(), orb_photo_gen());"),
-    ("a failed registration is swallowed",
-     "if (rc == ESP_OK) rc = re;", "(void)re;"),
-    ("one table row never registers",
-     "for (size_t i = 0; i < sizeof gal_uris / sizeof gal_uris[0]; i++) {",
-     "for (size_t i = 0; i < sizeof gal_uris / sizeof gal_uris[0] - 1; i++) {"),
+    ("the registry's refusal of the whole table is swallowed",
+     "    if (rc != ESP_OK)\n        ESP_LOGE(TAG, \"gallery: routes add: %s\", esp_err_to_name(rc));\n    return rc;",
+     "    (void)rc;\n    return ESP_OK;"),
+    ("one table row never goes up",
+     "    { \"orig\",       HTTP_GET,  h_gal_orig },\n", ""),
     ("orig gates before it judges the name",
-     r'''    if (!gal_name(req, query, name)) return ESP_OK;
-    if (!gal_card_gate(req)) return ESP_OK;
+     r'''    if (!gal_name(req, query, name)) return gal_after();
+    if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
     if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
     const size_t l = strlen(name);''',
-     r'''    if (!gal_card_gate(req)) return ESP_OK;
-    if (!gal_name(req, query, name)) return ESP_OK;
+     r'''    if (!gal_card_gate(req)) return gal_after();
+    if (!gal_name(req, query, name)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
     if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), name) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
     const size_t l = strlen(name);'''),
     ("the USB answer loses its card field",
-     r'''"{\"error\":\"the card is with the computer\",\"card\":\"usb\"}");''',
-     r'''"{\"error\":\"the card is with the computer\"}");'''),
+     r'''#define GAL_USB_503 "{\"error\":\"the card is with the computer\",\"card\":\"usb\"}"''',
+     r'''#define GAL_USB_503 "{\"error\":\"the card is with the computer\"}"'''),
     ("the list's card answer is spelled wrong",
      r'''"{\"card\":\"ok\",\"count\":%d''',
      r'''"{\"card\":\"mounted\",\"count\":%d'''),
@@ -3610,17 +3994,14 @@ MUTATIONS2 = [
     ("a body of two bytes is filed as a JPEG",
      "    if (!aborted && !head) aborted = 2;", "    (void)head;"),
     ("the write runs with the card unlocked",
-     "            orb_sd_lock();\n            orb_sd_note_write();"
-     "                        /* the worker's idle gate stands aside */\n"
-     "            const ssize_t w = write(fd, buf, fill);\n            orb_sd_unlock();",
-     "            orb_sd_note_write();\n            const ssize_t w = write(fd, buf, fill);"),
+     "            orb_sd_lock();\n            orb_sd_note_write();", "            orb_sd_note_write();"),
     ("one write carries the whole body, however long",
      "        if (fill == GAL_PIECE || got == clen) {", "        if (got == clen) {"),
     ("the commit renames over a name the card already holds",
-     "        if (!fresh) unlink(target);", "        (void)fresh;"),
+     "            if (!fresh) unlink(target);", "            (void)fresh;"),
     ("the commit never looks again for the USB host's file",
-     "    if (fresh && stat(target, &s) == 0 && S_ISREG(s.st_mode)) {",
-     "    if ((void)s, false) {"),
+     "        if (fresh && stat(target, &s) == 0 && S_ISREG(s.st_mode)) {",
+     "        if ((void)s, false) {"),
     ("every part queues, not only the crop",
      "    if (part == GAL_PART_CROP) queued = (orb_photo_request(name) == ESP_OK);",
      "    queued = (orb_photo_request(name) == ESP_OK);"),
@@ -3637,7 +4018,17 @@ MUTATIONS2 = [
     ("delete trusts the served index's key alone",
      "    if (orb_photo_row_by_name(name, &row) && strcmp(row.key, key) != 0)", "    if (false)"),
     ("delete counts the unlink it tried, not the one that worked",
-     "    if (unlink(path) == 0) files++;", "    unlink(path);\n    files++;"),
+     "    const int ue = (unlink(path) == 0) ? 0 : errno;", "    unlink(path);\n    const int ue = 0;"),
+    ("delete goes on clearing caches after the card refused the unlink",
+     "    const int ue = (unlink(path) == 0) ? 0 : errno;", "    const int ue = 0;"),
+    ("the refused delete forgets to resume the worker",
+     "        ESP_LOGE(TAG, \"delete %s: unlink: %s\", name, strerror(ue));\n        orb_photo_resume();",
+     "        ESP_LOGE(TAG, \"delete %s: unlink: %s\", name, strerror(ue));"),
+    ("a directory in Photos/ answers the delete's unlink instead of a 404",
+     "    const bool have = (stat(path, &st) == 0 && S_ISREG(st.st_mode));\n"
+     "    orb_sd_unlock();\n    if (!have) {                                            /* a stale row may stand: refresh it */",
+     "    const bool have = (stat(path, &st) == 0);\n"
+     "    orb_sd_unlock();\n    if (!have) {                                            /* a stale row may stand: refresh it */"),
     ("delete leaves one cache file type out",
      '    static const char *const ext[4] = { ".disc", ".th", ".jpg", ".crop.jpg" };',
      '    static const char *const ext[3] = { ".disc", ".th", ".jpg" };'),
@@ -3663,8 +4054,22 @@ MUTATIONS2 = [
      "                const bool ok = (di != 0) || gal_photo_name_ok(gal_batch[i]);",
      "                const bool ok = true;"),
     ("delete-all removes a directory it finds in Photos/",
-     "                if (reg && ok) { if (unlink(p) == 0) went = true; } else { keep = true; }",
-     "                if ((void)reg, ok) { if (unlink(p) == 0) went = true; } else { keep = true; }"),
+     "                if (reg && ok) { if (unlink(p) == 0) went = true; else ue = errno; }\n"
+     "                else { keep = true; }",
+     "                if ((void)reg, ok) { if (unlink(p) == 0) went = true; else ue = 0; }\n"
+     "                else { keep = true; }"),
+    ("delete-all counts a refused unlink as deleted",
+     "                if (reg && ok) { if (unlink(p) == 0) went = true; else ue = errno; }\n"
+     "                else { keep = true; }",
+     "                if (reg && ok) { went = true; }\n"
+     "                else { keep = true; }"),
+    ("delete-all's failed count is decoration",
+     "                if (ue != 0) {", "                if (false && ue != 0) {"),
+    ("delete-all's answer drops the failed count",
+     r'''\"state\":\"more\",\"photos\":%d,\"cache\":%d,\"kept\":%d,\"failed\":%d''',
+     r'''\"state\":\"more\",\"photos\":%d,\"cache\":%d,\"kept\":%d'''),
+    ("delete-all keeps reading batches past its budget",
+     "            if (drained || more) break;", "            if (drained) break;"),
     ("delete-all's readdir batch is unbounded",
      "            while (seen < ORB_GAL_WALK_BATCH && gal_next_name(d, gal_batch[seen], ORB_GAL_NAME_MAX))",
      "            while (seen < ORB_GAL_MAX_FILES && gal_next_name(d, gal_batch[seen], ORB_GAL_NAME_MAX))"),
@@ -3690,6 +4095,15 @@ MUTATIONS2 = [
     ("the abort closes the temp and leaves it on the card",
      '    orb_sd_lock();\n    close(fd);\n    unlink(temp);\n    orb_sd_unlock();',
      '    orb_sd_lock();\n    close(fd);\n    (void)temp;\n    orb_sd_unlock();'),
+    ("the commit swallows a close the card refused",
+     "    if (close(fd) != 0) {\n        unlink(temp);\n        out = ESP_FAIL;",
+     "    if (false) {\n        unlink(temp);\n        out = ESP_FAIL;"),
+    ("a short write is called the card's fault, not the card's fullness",
+     "                aerrno = (w < 0 && we != 0) ? we : ENOSPC;",
+     "                aerrno = we;"),
+    ("the write's verdict trusts errno left standing",
+     "            errno = 0;\n            const ssize_t w = write(fd, buf, fill);",
+     "            const ssize_t w = write(fd, buf, fill);"),
     ("the commit runs before the body's last byte is written",
      '        if (fill == GAL_PIECE || got == clen) {',
      '        if (fill == GAL_PIECE) {'),
@@ -3710,6 +4124,21 @@ MUTATIONS2 = [
      '        const int r = httpd_req_recv(req, buf + fill, want);',
      '        orb_sd_lock();\n        const int r = httpd_req_recv(req, buf + fill, want);\n'
      '        orb_sd_unlock();'),
+    ("the refusal with a body in the pipe forgets the reset",
+     "    if (left > GAL_DRAIN_MAX) {", "    if (false) {"),
+    ("the upload never gives its declared write back (USB disk stays locked out)",
+     "    const esp_err_t r = gal_add_body(req);\n    orb_sd_write_end();", "    const esp_err_t r = gal_add_body(req);"),
+    ("the upload ignores a USB press that already won",
+     "    if (!orb_sd_write_begin()) {", "    if (!orb_sd_write_begin() && 0) {"),
+    ("a helper's cut still answers ESP_OK (httpd then drains the 16 MB)",
+     "    return cut ? ESP_FAIL : ESP_OK;", "    return cut ? ESP_OK : ESP_OK;"),
+    ("a cut is forgotten before the helper's caller reads it",
+     "        gal_cut = true;\n", "\n"),
+    ("the refusal with a short body in the pipe never drains it",
+     "    while (left > 0) {", "    while (0 && left > 0) {"),
+    ("the drain answers nothing at all",
+     "    const esp_err_t sent = gal_err(req, status, body);",
+     "    const esp_err_t sent = ESP_OK;"),
 ]
 
 

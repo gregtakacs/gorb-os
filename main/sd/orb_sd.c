@@ -1266,7 +1266,6 @@ esp_err_t orb_sd_fm_write_close(void *h, bool commit)
 }
 
 bool orb_sd_name_ok(const char *name)
-bool orb_sd_name_ok(const char *name)
 {
     /* Alive even with the card off, and deliberately not `return true`: the
      * HTTP layer validates with this either way, and a permissive stub is

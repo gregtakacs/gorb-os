@@ -160,12 +160,11 @@ static void img_present(int slot, photos_slot_t *p) {
     lv_image_set_src(p->img, &p->dsc[p->front]);
     lv_obj_align(p->img, LV_ALIGN_CENTER, p->dx, p->dy);
 }
-// card gate (fixed call order: HIDDEN -> USB -> NOCARD -> RANGE -> NOROOM). The
-// card behind any slot is the one SD card: mounted, not handed to USB. The USB case
-// answers first and on its own: the volume is unmounted while the computer holds it,
-// and "no card" would send the owner to the socket for a card that is there.
+// card gate (fixed call order: HIDDEN -> NOCARD -> RANGE -> NOROOM). The
+// card behind any slot is the one SD card: mounted, not handed to USB. A card the
+// computer holds is not mounted, so the gate answers NOCARD for it: no app is on the
+// glass during that window anyway — arming USB disk mode reboots into its own boot.
 static int32_t card_gate(void) {
-    if (orb_sd_usb_owned()) return ORB_PHOTOS_USB;
     if (!orb_sd_mounted()) return ORB_PHOTOS_NOCARD;
     return ORB_PHOTOS_OK;
 }

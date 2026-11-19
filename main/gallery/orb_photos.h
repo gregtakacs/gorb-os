@@ -51,8 +51,6 @@ typedef enum {
     ORB_PHOTOS_NONE    = -5,   /* idle: nothing shown, nothing loading */
     ORB_PHOTOS_LOADING = -6,   /* a pull is in flight */
     ORB_PHOTOS_HIDDEN  = -7,   /* slot is off the glass — show() posts nothing */
-    ORB_PHOTOS_USB     = -8,   /* the card is the computer's disk (USB disk mode) — the gate
-                                  answers it before NOCARD, so the app can say why (owner, 2026-11-18) */
 } orb_photos_st_t;
 
 /* ---- scripted glass seam (design §13.1) ----------------------------------

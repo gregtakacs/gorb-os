@@ -178,8 +178,11 @@ void orb_glass_free(void *p) { int i = pool_idx(p);
 void orb_app_want_room(void) { want_++; }
 
 /* ---- fakes: the card and the SD ------------------------------------------- */
+/* sd_m is the card in the socket, sd_u USB disk mode holding it. The two are not independent
+ * the way the firmware is not: a card handed to USB is unmounted, so `mounted` answers false
+ * while the computer owns the volume (main/usb/orb_usb_msc.c unmounts before the claim). */
 static int sd_m = 1, sd_u = 0;
-bool orb_sd_mounted(void) { return sd_m; }
+bool orb_sd_mounted(void) { return sd_m && !sd_u; }
 bool orb_sd_usb_owned(void) { return sd_u; }
 
 /* ---- fakes: the gal2-2 seam (rows + plane jobs) ---------------------------- */
@@ -371,9 +374,7 @@ def checks(exe, quiet=False):
     ck(ls[0] == ["SHOW", "-2"], "on glass with no card mounted is NOCARD, even for a bad row")
     ck(num(ls[1], "reqs") == 0, "NOCARD posts nothing")
     ls = lines("S 0 1", "M 1 1", "X 0 3")
-    ck(ls[0] == ["SHOW", "-8"], "MSC holding the card is USB, its own answer (owner 2026-11-18)")
-    ck(lines("S 0 1", "M 0 1", "X 0 3", "P 0") == [["SHOW", "-8"], ["READY", "-8"]],
-       "the card unmounted because the computer has it reads USB, not NOCARD: USB is judged first")
+    ck(ls[0] == ["SHOW", "-2"], "MSC holding the card is NOCARD too")
     # RANGE: mounted, in range of nothing — row 5 not scripted
     ls = lines("S 0 1", "M 1 0", "K 0", "X 0 5", "D")
     ck(ls[0] == ["SHOW", "-3"] and num(ls[1], "reqs") == 0, "an unready row is RANGE and posts nothing")
@@ -489,8 +490,8 @@ def checks(exe, quiet=False):
     ck(lines(*prologue(), "B 0 1", "P 0") == [["NOTE"], ["READY", "-5"]],
        "attach on a virgin slot leaves it NONE")
     ck(lines("S 0 1", "W 0 a.jpg 0123456789ab", "K 1", "X 0 0", "Q o", "O 0", "M 1 1", "B 0 1", "P 0") ==
-       [["SHOW", "0"], ["SVC"], ["NOTE"], ["READY", "-8"]],
-       "with MSC holding the card, attach leaves ready() at USB (the frozen pair stands)")
+       [["SHOW", "0"], ["SVC"], ["NOTE"], ["READY", "-2"]],
+       "with MSC holding the card, attach leaves ready() at NOCARD (the frozen pair stands)")
     # ---- release and unbind: zero held, both forget everything ----------------
     ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "D", "N 0 1 1", "L 0", "D", "P 0", "T 0")
     ck(num(ls[2], "held") == 2 and num(ls[5], "held") == 0 and deltas(ls[2], ls[5])["frees"] == 2
@@ -557,8 +558,8 @@ def checks(exe, quiet=False):
 
     # ---- count and ready without a worker -------------------------------------
     ck(lines("M 1 0", "K 7", "T 0") == [["COUNT", "7"]], "count reads the served READY count as a state, no scan")
-    ck(lines("M 0 0", "T 0", "M 1 1", "T 0") == [["COUNT", "-2"], ["COUNT", "-8"]],
-       "count says NOCARD with no card mounted, USB while MSC holds it")
+    ck(lines("M 0 0", "T 0", "M 1 1", "T 0") == [["COUNT", "-2"], ["COUNT", "-2"]],
+       "count says NOCARD with no card mounted or MSC holding it")
     ck(lines("T -1") == [["COUNT", "-1"]], "count denies a slot the table cannot name")
     ls = lines("M 1 0", "K 7", "T 0", "D")
     ck(num(ls[1], "rr") == 0 and num(ls[1], "reqs") == 0, "count touches no row and posts no job")
@@ -585,9 +586,9 @@ def checks(exe, quiet=False):
 
     # ---- USB mid-view: the frozen card and its bytes stand, gates answer -------
     ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "D", "M 1 1", "P 0", "X 0 0", "Y 0", "D")
-    ck(ls[3] == ["READY", "-8"] and ls[4] == ["SHOW", "-8"] and ls[5] == ["BYTES", str(PAIR)]
+    ck(ls[3] == ["READY", "-2"] and ls[4] == ["SHOW", "-2"] and ls[5] == ["BYTES", str(PAIR)]
        and num(ls[6], "held") == 2 and deltas(ls[2], ls[6])["dels"] == 0,
-       "MSC mid-view: gates say USB but the frozen card, image and 868,624 B all stand")
+       "MSC mid-view: gates say NOCARD but the frozen card, image and 868,624 B all stand")
     ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "M 1 1", "M 1 0", "P 0")
     ck(ls[2] == ["READY", "0"], "and MSC letting go returns the shown index")
 
@@ -625,11 +626,10 @@ SHIPPED = {
 }
 # name -> the sig the spec freezes (in this spelling binds.json and the app's link agree)
 PHOTO_SIGS = {"count": "i()", "gen": "i()", "show": "i(i)", "ready": "i()", "nudge": "i(ii)"}
-# the nine numbers design §3's table states (as amended by §13.1's HIDDEN and the owner's
-# USB -8, 2026-11-18), mirrored
+# the eight numbers design §3's table states (as amended by §13.1's HIDDEN), mirrored
 # by the SDK header and the service header alike
 PHOTO_STATES = {"OK": 0, "DENIED": -1, "NOCARD": -2, "RANGE": -3, "NOROOM": -4,
-                "NONE": -5, "LOADING": -6, "HIDDEN": -7, "USB": -8}
+                "NONE": -5, "LOADING": -6, "HIDDEN": -7}
 
 
 def load_shipped():
@@ -726,9 +726,9 @@ def surface(t, quiet=False, run_binds=True):
 
     # the state twins: orb.h's app-facing numbers are orb_photos.h's numbers
     want(states(t["sdkh"], r"ORB_PHOTOS_") == PHOTO_STATES,
-         "apps/sdk/orb.h states design §3's nine numbers")
+         "apps/sdk/orb.h states design §3's eight numbers")
     want(states(t["photosh"], r"ORB_PHOTOS_") == PHOTO_STATES,
-         "main/gallery/orb_photos.h states the same nine numbers as the SDK")
+         "main/gallery/orb_photos.h states the same eight numbers as the SDK")
 
     # the owner's kill switch, and the stub that proves the shipped line runs
     want("if (!on && cap == CAP_PHOTOS) orb_photos_release(a->flash_slot);" in t["svc"],
@@ -802,11 +802,6 @@ TEXT_MUTATIONS = [
 
 
 MUTATIONS[:] = [
-    ("the USB answer folded back into NOCARD",
-     "    if (orb_sd_usb_owned()) return ORB_PHOTOS_USB;\n", "    if (orb_sd_usb_owned()) return ORB_PHOTOS_NOCARD;\n"),
-    ("NOCARD judged before USB (an unmounted, computer-held card says no card)",
-     "    if (orb_sd_usb_owned()) return ORB_PHOTOS_USB;\n    if (!orb_sd_mounted()) return ORB_PHOTOS_NOCARD;",
-     "    if (!orb_sd_mounted()) return ORB_PHOTOS_NOCARD;\n    if (orb_sd_usb_owned()) return ORB_PHOTOS_USB;"),
     # the amendments are gates: remove them and the checks must scream
     ("HIDDEN gate removed from show()",
      "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    gal_row_t row;",
@@ -897,7 +892,9 @@ def main():
     surface_t = load_shipped()
     sfails = surface(surface_t, quiet=mutemode)
     if not mutemode:
-        print("%d failed" % (fails + sfails))
+        # the suite's name first, the http and gallery suites' shape: the line reads as one
+        # suite's verdict rather than a bare number in a log
+        print("photos: %d failed" % (fails + sfails))
     rc = 1 if (fails or sfails) else 0
     if mutemode:
         caught = 0

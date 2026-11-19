@@ -331,6 +331,26 @@ uint32_t orb_photos_app_bytes(int slot) {
     return r;
 }
 
+// The viewer's state per slot for /status?full=1: slot:pull:shown:refused:orphan:img
+// for every slot holding a pair or a pull. A JSON string's body, no quotes.
+int orb_photos_debug(char *b, size_t n) {
+    if (n == 0) return 0;
+    size_t k = 0;
+    b[0] = 0;
+    lock();
+    for (int s = 0; s < ORB_APP_CAP && k < n; s++) {
+        const photos_slot_t *p = &S[s];
+        if (!p->seen || (!pair_held(p) && p->pull_idx < 0 && !p->orphan)) continue;
+        int w = snprintf(b + k, n - k, "%s%d:%ld:%ld:%d:%d:%d", k ? " " : "", s,
+                         (long)p->pull_idx, (long)p->shown_idx, p->refused ? 1 : 0,
+                         p->orphan ? 1 : 0, p->img ? 1 : 0);
+        if (w < 0) break;
+        k += (size_t)w;
+    }
+    unlock();
+    return (int)(k < n ? k : n - 1);
+}
+
 // ---- service ------------------------------------------------------------
 // One poll pass for one slot (the wasm service pump, LVGL task, between
 // frames). The path holds no card call: the seam entries it touches are this
@@ -369,6 +389,12 @@ void orb_photos_service(int slot) {
         ESP_LOGW(TAG, "card %ld (%s key=%s) plane read failed why=%d",
                  (long)p->pull_idx, p->name, p->key, why);
         p->pull_idx = -1;
+        break;
+    case ORB_PHOTO_PLANE_BUSY:
+        // the read is still running: keep the marker, so ready() answers LOADING and
+        // the app does not ask again (a re-ask re-arms the entry and turns the running
+        // job away — on a real card a read outlasts a pass, and no read ever landed:
+        // Gold, 2026-11-19)
         break;
     case ORB_PHOTO_PLANE_ABANDON:
         // only an orphan abandons, and orphans are the reap's — nothing to do

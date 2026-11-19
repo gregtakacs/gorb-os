@@ -232,6 +232,9 @@ esp_err_t orb_photo_plane_request(int app_slot, const orb_photo_row_t *row, void
  * or dropped exactly once. */
 uint8_t orb_photo_plane_poll(int app_slot, int *why);
 
+/* The worker's state for /status?full=1 (firmware only): JSON members, no braces. */
+int orb_photo_debug(char *b, size_t n);
+
 /* Abandon the read: nothing more is written to the plane and poll answers FREE at the
  * piece boundary — the worker re-reads the entry between pieces, so the release handshake
  * is one piece long, never more. A FREE entry is a no-op, and the caller owns its plane

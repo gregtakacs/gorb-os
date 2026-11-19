@@ -2011,10 +2011,29 @@ static void gal_rejob_one(const char *name)
 }
 
 /* the worker's own loop: a queue, and one pass per job. */
+/* What the worker is doing, for /status?full=1's "photo" object: the job kind it is
+ * inside plus one (0 = waiting), and counts since boot. A plane that never lands is
+ * otherwise invisible from the LAN (Gold, 2026-11-19: a blank gallery, no log line). */
+static volatile uint8_t  gal_dbg_now;
+static volatile uint32_t gal_dbg_planes, gal_dbg_passes, gal_dbg_rejobs;
+
+int orb_photo_debug(char *b, size_t n)
+{
+    char st[GAL_PLANE_SLOTS + 1];
+    for (int i = 0; i < GAL_PLANE_SLOTS; i++) st[i] = (char)('0' + gal_plane[i].state);
+    st[GAL_PLANE_SLOTS] = 0;
+    return snprintf(b, n, "\"worker\":%u,\"queued\":%u,\"planes\":%u,\"passes\":%u,"
+                    "\"rejobs\":%u,\"plane_st\":\"%s\"", (unsigned)gal_dbg_now,
+                    gal_queue ? (unsigned)uxQueueMessagesWaiting(gal_queue) : 0u,
+                    (unsigned)gal_dbg_planes, (unsigned)gal_dbg_passes,
+                    (unsigned)gal_dbg_rejobs, st);
+}
+
 static void gal_worker(void *arg)
 {
     (void)arg;
     for (;;) {
+        gal_dbg_now = 0;
         gal_job_t job;
         /* sixty seconds of nothing is §3's fourth trigger, and the only thing it costs is a
          * counter: the mount answer that would wake a pass is a change in it. */
@@ -2036,10 +2055,15 @@ static void gal_worker(void *arg)
         if (job.kind == GAL_JOB_PLANE) {   /* gal2 §4: the plane is served ahead of the pass —
                                             * the pass is long, a plane read is one file, and
                                             * neither starves the other beyond one of them */
+            gal_dbg_now = (uint8_t)(job.kind + 1);
             gal_plane_serve(job.slot, job.seq);
+            gal_dbg_planes++;
             continue;
         }
+        gal_dbg_now = (uint8_t)(job.kind + 1);
+        gal_dbg_passes++;
         if (!gal_pass(name[0] != 0 ? name : NULL)) {
+            gal_dbg_rejobs++;
             /* the gate closed the door: the job goes back, the task parks for three seconds
              * of no card work, and an upload in flight costs a wait and nothing else. A ONE job
              * needs a fresh slot to go back on — the one it came in on is free again, and may

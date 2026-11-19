@@ -413,6 +413,14 @@ def checks(exe, quiet=False):
     ls = lines(*prologue(), "X 0 0", "Q b", "O 0", "D", "Q a", "O 0", "D")
     ck(field(ls[2], "srcp") == "-1" and field(ls[2], "held") == "2" and field(ls[4], "held") == "2",
        "BUSY and ABANDON polls leave the pair and the (empty) front plane untouched")
+    # a read still running is still running: a BUSY pass keeps the pull, ready() says LOADING,
+    # and the OK that follows swaps it in (Gold, 2026-11-19: a BUSY pass cleared the pull, the app
+    # re-asked every second, each ask re-armed the entry, and no read ever landed)
+    ls = lines(*prologue(), "X 0 0", "Q b", "O 0", "P 0", "Q b", "O 0", "P 0", "Q o", "O 0", "P 0", "D")
+    ck(ls[2] == ["READY", "-6"] and ls[4] == ["READY", "-6"],
+       "BUSY passes keep the pull in flight: ready() stays LOADING, not NONE")
+    ck(ls[6] == ["READY", "0"] and num(ls[7], "reqs") == 1,
+       "the OK after them swaps photo 0 in, and only the one request was ever posted")
     # OK swaps: image created on slot 0's screen, backgrounded, src is the
     # requested plane, described by a static TRUE_COLOR RGB565 dsc
     ls = lines(*prologue(), "X 0 0", "D", "Q o", "O 0", "D", "P 0")
@@ -825,8 +833,8 @@ MUTATIONS[:] = [
      "        p->pull_idx = -1;\n        break;"),
     # FAIL keeps the shown card standing
     ("FAIL destroys the shown card's state",
-     "        p->pull_idx = -1;\n        break;\n    case ORB_PHOTO_PLANE_ABANDON:",
-     "        p->shown_idx = -1;\n        p->pull_idx = -1;\n        break;\n    case ORB_PHOTO_PLANE_ABANDON:"),
+     "        p->pull_idx = -1;\n        break;\n    case ORB_PHOTO_PLANE_BUSY:",
+     "        p->shown_idx = -1;\n        p->pull_idx = -1;\n        break;\n    case ORB_PHOTO_PLANE_BUSY:"),
     # two-or-zero, and NOROOM asks for room
     ("NOROOM leaks its first half",
      "        if (!p->plane[0] || !p->plane[1]) {\n            pair_free(p);",
@@ -864,6 +872,8 @@ MUTATIONS[:] = [
     ("the sweep skips released slots",
      "    for (int k = 0; k < ORB_APP_CAP; k++)\n        if (S[k].orphan) orphan_reap(k, &S[k]);",
      "    if (p->orphan) orphan_reap(slot, p);"),
+    ("a BUSY pass clears the pull (falls to the FREE arm)",
+     "    case ORB_PHOTO_PLANE_BUSY:\n", "    case 99:\n"),
     ("ready() says LOADING for an orphan",
      "    if (p->pull_idx >= 0 && !p->orphan) { r = ORB_PHOTOS_LOADING; goto out; }",
      "    if (p->pull_idx >= 0) { r = ORB_PHOTOS_LOADING; goto out; }"),

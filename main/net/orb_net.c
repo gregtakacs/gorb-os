@@ -2426,6 +2426,18 @@ static esp_err_t h_status(httpd_req_t *req)
     static char *panic_json;
     if (!panic_json) panic_json = heap_caps_malloc(PANIC_JSON_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (panic_json) (void)orb_panic_json(panic_json, PANIC_JSON_BYTES);
+    /* The gallery's viewer and worker (PSRAM, like the panic record): the one way to see a
+     * plane that never lands without a serial cable. */
+    static char *photo_json;
+    if (!photo_json) photo_json = heap_caps_malloc(320, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (photo_json) {
+        int k = snprintf(photo_json, 320, "\"photo\":{");
+        k += orb_photo_debug(photo_json + k, 320 - (size_t)k);
+        if (k < 300) k += snprintf(photo_json + k, 320 - (size_t)k, ",\"view\":\"");
+        if (k < 300) k += orb_photos_debug(photo_json + k, 300 - (size_t)k);
+        if (k < 316) snprintf(photo_json + k, 320 - (size_t)k, "\"},");
+        else photo_json[0] = 0;                 /* never a broken object */
+    }
 
     /* The chip's BASE MAC, not the SoftAP one. esp_read_mac(ESP_MAC_WIFI_SOFTAP)
      * returns base+1 on this target (mac_addr.c:366-387 derives it as memcpy(base)
@@ -2725,7 +2737,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"idle\":{\"on\":%s,\"dimmed\":%s,\"since_s\":%u,\"timeout_s\":%u,"
         "\"lit_pct\":%u,\"dim_pct\":%u,\"wakes\":%u,\"worst_mg\":%d,"
         "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u},"
-        "\"rst\":%d,\"rst_name\":\"%s\",%s"
+        "\"rst\":%d,\"rst_name\":\"%s\",%s%s"
         "\"apps\":%s}",
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
@@ -2787,7 +2799,7 @@ static esp_err_t h_status(httpd_req_t *req)
         idle_lit_pct, idle_dim_pct, idle_wakes, idle_worst_mg, idle_worst_dk,
         (unsigned)idle_dim_activity_count(),
         (unsigned)idle_dim_level_write_fail_count(),
-        rst, rst_nm, panic_json ? panic_json : "",
+        rst, rst_nm, panic_json ? panic_json : "", photo_json ? photo_json : "",
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 
     if (n < 0 || (size_t)n >= sizeof(json)) {

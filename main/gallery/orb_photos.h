@@ -102,6 +102,9 @@ uint32_t orb_photos_app_bytes(int app_slot);
  * touches no other part of the card world. */
 void orb_photos_service(int app_slot);
 
+/* Per-slot viewer state for /status?full=1 (slot:pull:shown:refused:orphan:img ...). */
+int orb_photos_debug(char *b, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

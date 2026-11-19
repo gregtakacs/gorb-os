@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Protocol constants, §1 through §7. An id is 8 random bytes shown as 16 lowercase hex, and a
@@ -121,6 +122,7 @@ var Refusals = []Refusal{
 	{410, "no_reset", "that factory reset is not waiting any more"},
 	{409, "too_late", "the orb is already erasing itself"},
 	{409, "reset_on_glass", "a factory reset is waiting on the orb's screen"},
+	{409, "confirm_on_glass", "a confirmation is waiting on the orb's screen"},
 	{429, "busy", "too many signed requests at once; try again in a minute"},
 	{429, "slow_down", "too many knob events; slow down"},
 	{413, "too_large", "the request body is too large"},
@@ -1027,6 +1029,7 @@ type Session struct {
 	knobNext int64                 // when the next token comes back
 	last     pairRecord            // the last pairing's code and name, which a test reads back
 	reset    *resetState           // K2b §3.2: the one reset card, RAM-only like the pairing
+	confirm  *confirmState         // ki-1 contract 1: K1's confirm card, the second card on the glass
 }
 
 // resetSt is K2b §3.2's three states. CONFIRMED is final for the boot: the card stays up, the
@@ -1320,7 +1323,7 @@ func (s *Session) PairBegin(name, kind, commitHex string) (string, []byte, int, 
 	// K2b §3.1: one card at a time across pairing and reset, and the reset wall comes up
 	// first — the same order orb_auth_pair_begin keeps.
 	s.resetPrune()
-	if s.reset != nil {
+	if s.reset != nil || s.confirm != nil { // ki-1 contract 3: the confirm card is busy glass too
 		return "", nil, 0, refuse("card_busy", 0, "")
 	}
 	if s.p != nil {
@@ -1457,6 +1460,77 @@ func (s *Session) LastPairing() (string, string, bool) {
 	return s.last.code, s.last.name, s.last.seen
 }
 
+// confirmState is the one confirm card K1's OTA and install asks put on the glass, and it is the
+// whole state: the firmware renders straight from the words, with no mode, no clock and no id, so
+// the Go mirror needs nothing else. The slot has no id because orb_confirm_pending and
+// orb_confirm_busy give the guards their yes or no and never a name to check.
+type confirmState struct {
+	title string
+	body  string
+}
+
+// ConfirmBegin is orb_confirm_ask's guard on this side of the mirror: the card goes up when the slot
+// is empty and nothing else is waiting on the glass, and the answer is no otherwise. Both prunes run
+// first, in the order the C's orb_auth_card_held keeps them — the pairing's, which frees a dead
+// pairing, then the reset's — and neither touches this slot: the ask owns it, and ki-1's contract
+// item 7 says plainly that a reset that arrives leaves a standing ask where it found it. The card
+// has no timer of its own: firmware waits on the knob, and the slot empties when its holder calls
+// ConfirmEnd.
+func (s *Session) ConfirmBegin(title, body string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prune()
+	s.resetPrune()
+	if s.confirm != nil || s.reset != nil ||
+		(s.p != nil && (s.p.st == pBegin || s.p.st == pConfirm)) {
+		return false // the glass is somebody else's, including this card's own holder's second ask
+	}
+	// The same ceilings the firmware's words keep: the title is 24 display cells and the body is
+	// 120, and a card with no words at all would render as a blank screen the knob owns. Rune
+	// counts, not bytes: the C copies into arrays measured in cells. A stamp that carries a NUL
+	// is the C's snprintf stopping at it, so the Go mirror keeps the prefix and raises the card
+	// the same words would have written.
+	if i := strings.IndexByte(title, 0); i >= 0 {
+		title = title[:i]
+	}
+	if i := strings.IndexByte(body, 0); i >= 0 {
+		body = body[:i]
+	}
+	if title == "" || body == "" || utf8.RuneCountInString(title) > 24 ||
+		utf8.RuneCountInString(body) > 120 {
+		return false
+	}
+	s.confirm = &confirmState{title: title, body: body}
+	return true
+}
+
+// ConfirmEnd is orb_confirm_hide: the card goes down by the holder saying so, whoever it is, and
+// twice in a row says the same thing. The reset path goes through here too; what it must never
+// reach is FactoryReset, which holds s.mu and would self-deadlock — §2.3's point, and the reason
+// the slot lives outside the erasure it does not clear.
+func (s *Session) ConfirmEnd() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.confirm = nil
+}
+
+// ConfirmOnGlass is orb_confirm_pending: the two lines of the card as it was raised, or no at all.
+// The same cleanup the C getter runs — a body that leads with space carries the same words, and the
+// renderer collapses its runs the way this trims them — so both sides answer a test of a padded
+// body with the same body.
+func (s *Session) ConfirmOnGlass() (title, body string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.confirm == nil {
+		return "", "", false
+	}
+	body = strings.Join(strings.Fields(s.confirm.body), " ")
+	if n := utf8.RuneCountInString(body); n > 120 {
+		body = string([]rune(body)[:120])
+	}
+	return s.confirm.title, body, true
+}
+
 // prune is the three windows, in the design's own reading: an unrevealed pairing has RevealS to be
 // revealed, a revealed one lives until PairTTLS after its begin, and an ended one is answerable for
 // PairedKeepS after the answer that ended it.
@@ -1539,7 +1613,12 @@ func (s *Session) ResetRequest(c *Caller) (string, *Err) {
 	}
 	s.resetPrune()
 	s.prune()
-	if s.reset != nil || (s.p != nil && (s.p.st == pBegin || s.p.st == pConfirm)) {
+	// ki-1's contract item 4: the confirm card joins the busy condition here and nowhere else —
+	// the request that loses does not take the winner's card down, because a reset route that
+	// cleared a card it never raised would answer the same caller's next request with a
+	// different wall than the glass shows. The ask owns its own slot.
+	if s.reset != nil || s.confirm != nil ||
+		(s.p != nil && (s.p.st == pBegin || s.p.st == pConfirm)) {
 		return "", refuse("card_busy", 0, "")
 	}
 	id, err := NewID()
@@ -2492,6 +2571,9 @@ func (v *Verifier) control(d Verdict, p string, r *Request) Answer {
 		if _, _, _, ok := v.S.ResetOnGlass(); ok { // K2b §3.5: either card shuts this door
 			return jsonError("reset_on_glass")
 		}
+		if _, _, ok := v.S.ConfirmOnGlass(); ok { // ki-1 contract 11: as does K1's confirm card
+			return jsonError("confirm_on_glass")
+		}
 		if v.Glass == nil {
 			return jsonError("no_such_app")
 		}
@@ -2514,6 +2596,9 @@ func (v *Verifier) control(d Verdict, p string, r *Request) Answer {
 		}
 		if _, _, _, ok := v.S.ResetOnGlass(); ok { // K2b §3.5: the card owns the dial
 			return jsonError("reset_on_glass")
+		}
+		if _, _, ok := v.S.ConfirmOnGlass(); ok { // ki-1 contract 11: the confirm card owns it too
+			return jsonError("confirm_on_glass")
 		}
 		if v.Glass == nil {
 			return jsonError("not_app_on_glass")
@@ -2549,6 +2634,10 @@ func (v *Verifier) PairKnob(press bool) *Err { return v.S.PairKnob(press) }
 // ResetOnGlass is K2b §3.3's question: the requester's name and kind, whether the card says
 // confirm or resetting, and whether there is a card at all.
 func (v *Verifier) ResetOnGlass() (name, kind, state string, ok bool) { return v.S.ResetOnGlass() }
+
+// ConfirmOnGlass gives the holder of a K1 confirm card the same look the reset card's holder gets,
+// and it is what orbfake's OTA route reads to decide a refusal from a hold.
+func (v *Verifier) ConfirmOnGlass() (title, body string, ok bool) { return v.S.ConfirmOnGlass() }
 
 // ResetKnob is K2b §3.2's physical knob: true exactly once, for the press that confirmed.
 func (v *Verifier) ResetKnob(press bool) bool { return v.S.ResetKnob(press) }

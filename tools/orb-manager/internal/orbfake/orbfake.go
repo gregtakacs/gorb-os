@@ -78,6 +78,18 @@ type Orb struct {
 	// not a sleep a slow runner can outrun.
 	PreviewGate chan struct{}
 
+	// The K1 confirm card, ki-2 contract 8: one ask on the glass at a time, mirroring orb_confirm.
+	// confirmWait is how long a held ask waits for a hand before the minute is up, and it
+	// is a field rather than the firmware's constant because the same 60 s the board gives
+	// a person would only slow a test of the timeout down. The two words and the waiter
+	// are a mode-agnostic copy of the slot: the enforcing double asks the auth session,
+	// and this is what a gate with the auth down leaves on the glass instead — and it is
+	// still a slot, which is why a second ask is refused rather than queued.
+	confirmWait  time.Duration
+	confirmTitle string    // stash: the gate is down, so there is no Session to ask
+	confirmBody  string    // ... and this is the body that goes with it
+	confirmKnob  chan bool // the waiter the stash holds pend on; nil until a card is up
+
 	// The staged-commit contract, mirrored field-for-field from main/art/orb_theme.c's
 	// s_up/s_stage_tok: a duplicate refusal KEEPS the verified body (the firmware keeps
 	// the scratch on the card), issues a one-shot token, and the next empty POST with
@@ -187,7 +199,7 @@ type Orb struct {
 // New returns a fake orb seeded with the given themes, ids recomputed from each name
 // so a caller cannot seed a row whose id disagrees with its name.
 func New(themes ...Theme) *Orb {
-	o := &Orb{Card: "SDSC-8G", Mounted: true,
+	o := &Orb{Card: "SDSC-8G", Mounted: true, confirmWait: confirmWaitDefault,
 		apps: map[string]*CardApp{}, fm: newFakeFS()}
 	// Seed the inside-the-firmware rows first, in device order. h_status walks the registry
 	// from row zero, so a double that omits them answers a status request with "apps":[]

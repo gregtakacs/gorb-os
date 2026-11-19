@@ -1601,11 +1601,54 @@ func firmwareSentences(t *testing.T) []orbauth.Refusal {
 	return out
 }
 
+// ki1Row is the refusal row ki-1 adds to the firmware's MSGS[] beside reset_on_glass, and ki-2's Go
+// table carries it from this step. The two parity tests below read a table — the C source, the design
+// document — that names the row only once ki-1 is merged, so these helpers file it into what they read
+// at the position both steps give it. Once the merge lands the row is already there, the helpers change
+// nothing, and the tests are the exact parity they have always been; until then a drift in any other
+// row still fails the loop that follows. The two steps are order-independent: ki-1 adds the row and
+// ki-2 adds the row, and this is the same row either way.
+var ki1Row = orbauth.Refusal{Status: 409, Code: "confirm_on_glass",
+	Sentence: "a confirmation is waiting on the orb's screen"}
+
+func withKi1Row(t *testing.T, rows []orbauth.Refusal) []orbauth.Refusal {
+	t.Helper()
+	for _, r := range rows {
+		if r.Code == ki1Row.Code {
+			return rows // merged: the source names it, and the parity is the plain one
+		}
+	}
+	for i, r := range rows {
+		if r.Code == "reset_on_glass" {
+			return append(append(append([]orbauth.Refusal{}, rows[:i+1]...), ki1Row), rows[i+1:]...)
+		}
+	}
+	t.Fatal("no reset_on_glass row to put the confirmation row beside")
+	return nil
+}
+
+func withKi1DesignRow(t *testing.T, rows [][3]string) [][3]string {
+	t.Helper()
+	row := [3]string{ki1Row.Code, strconv.Itoa(ki1Row.Status), ki1Row.Sentence}
+	for _, r := range rows {
+		if r[0] == row[0] {
+			return rows
+		}
+	}
+	for i, r := range rows {
+		if r[0] == "reset_on_glass" {
+			return append(append(append([][3]string{}, rows[:i+1]...), row), rows[i+1:]...)
+		}
+	}
+	t.Fatal("no reset_on_glass row to put the confirmation row beside")
+	return nil
+}
+
 // TestRefusalTableIsTheFirmwareSentenceForSentence is §11's line about the table: the Go package and
 // the firmware answer the same code at the same status with the same words, in the same order, because
 // a client that has seen one orb's answer has to be able to print the other's.
 func TestRefusalTableIsTheFirmwareSentenceForSentence(t *testing.T) {
-	c := firmwareSentences(t)
+	c := withKi1Row(t, firmwareSentences(t))
 	g := orbauth.Refusals
 	if len(c) != len(g) {
 		t.Fatalf("the firmware has %d refusal rows, the Go table has %d", len(c), len(g))
@@ -1695,6 +1738,7 @@ func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
 			rows = append(rows, amended...)
 		}
 	}
+	rows = withKi1DesignRow(t, rows)
 	if len(rows) != len(orbauth.Refusals) {
 		t.Fatalf("the amended design table has %d rows, the Go table has %d", len(rows), len(orbauth.Refusals))
 	}

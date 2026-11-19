@@ -739,6 +739,18 @@ func (o *Orb) installGateLocked(a *CardApp) (refusal, seal string) {
 	// The downgrade, if the order asked for one. A press allows it and logs it before
 	// the act; a turn, a long press, and nobody at the glass all refuse.
 	if ask {
+		// The install ask is the same card K1's OTA route raises, and the slot says whether it can
+		// go up at all: any card already on the glass — a held OTA, a pairing, a reset, or this
+		// fixture filing "busy" — answers with the sentence the firmware's install task answers
+		// ORB_CONFIRM_BUSY with. "hold" is the OTA route's own answer, and this gate cannot wait
+		// for a knob it would wait under o.mu: the card is up for the length of this call, and the
+		// answer is the one an orb with nobody standing at it gives. ki-2 names this the omission.
+		title, body := appConfirmWords(a.InstalledVersion, a.Version,
+			confirmKind(a.InstalledVersion, a.Version))
+		if !o.confirmBeginLocked(title, body) {
+			return "another question is on the orb's glass; try again", ""
+		}
+		o.confirmEndLocked()
 		switch d.KnobAnswer {
 		case "press":
 			d.Downlog = append(d.Downlog,

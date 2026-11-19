@@ -2026,13 +2026,19 @@ int main(void)
             int n = 0;
             char *spec;
             while (n < 8 && (spec = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
-                char *colon = strchr(spec, ':');
+                /* A "hex:" prefix names the path's own bytes, so the separator between the
+                 * path and the method is the colon PAST the prefix, not the one inside it:
+                 * splitting on the first colon made every hex path the literal "hex" and left
+                 * the hex digits for the method, so no caller ever put a refused path — a dot,
+                 * a double slash, a leading slash, the empty name — in front of the registry. */
+                const int hexpath = strncmp(spec, "hex:", 4) == 0;
+                char *colon = strchr(hexpath ? spec + 4 : spec, ':');
                 if (!colon) { printf("ERR spec\n"); n = -1; break; }
                 *colon = 0;
                 char *m = colon + 1;
                 char *nullh = strchr(m, ':');
                 if (nullh) { *nullh = 0; }
-                if (strncmp(spec, "hex:", 4) == 0) {
+                if (hexpath) {
                     const size_t k = unhex(spec + 4, argbuf, sizeof argbuf);
                     argbuf[k] = 0;
                     snprintf(rs->path[n], sizeof rs->path[n], "%.63s", (const char *)argbuf);
@@ -2495,8 +2501,51 @@ def http_checks(h, reg):
     check(add("pg1 x:g x:g") == E_ARG, "T-registry: a duplicate within the call is refused")
     check(add("pg1 x:p x:g") == E_OK, "T-registry: the same path with two methods is one legal row pair")
     check(add("pg2") == E_ARG, "T-registry: no routes is no registration")
+    # §3.4's vetting reaches the PATH a registrant names, not only the shape of a URI: every
+    # form orb_page_rest_ok refuses is refused before a slot is kept, whatever the caller's
+    # method or handler. The first four names are the ones the loop below registers anyway, so
+    # that loop doubles as this rule's other half — a refusal keeps no slot, and the same slug
+    # takes its clean row a line later. The pgb* names belong to nothing else in the run.
+    for s, bad, why in (("pg3", "a.b", "a dot belongs to a member name, not a route"),
+                        ("pg4", "a//b", "an empty segment"),
+                        ("pg5", "/abs", "a leading slash"),
+                        ("pg8", "x" * 33, "over the 32-byte route cap"),
+                        ("pgb1", "../x", "a walk out of the app"),
+                        ("pgb2", "%2e", "a percent, however it is spelled"),
+                        ("pgb3", "", "no path at all"),
+                        ("pgb4", "UP", "upper case"),
+                        ("pgb5", "trail/", "a trailing slash")):
+        rc = add("%s hex:%s:g" % (s, hexarg(bad)))
+        check(rc == E_ARG, "T-registry: %s's route path %r is refused with INVALID_ARG (%s) — "
+                           "orb_page_routes_add vets what the caller names, as the URI door does "
+                           "(add answered %d)" % (s, bad, why, rc))
+        r = http_req(h, OM, "/api/v1/apps/%s/%s" % (s, bad), o=b"null", m=b"GET")
+        check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["hd"] == {}
+              and r["apr"] == 0,
+              "T-registry: and the refused path %r is no door either — an OPTIONS for it answers "
+              "the 404 sentence with no CORS header and runs nothing (st=%r bd=%r hd=%r)"
+              % (bad, r["st"], r["bd"][:40], r["hd"]))
+    # The loop fills the table to the header's 8; every refusal above kept nothing, so each of
+    # these four slugs still takes its one clean row (the mutant that skips the path veto has
+    # already spent the slot by now, and answers INVALID_ARG here instead).
     for s in ("pg3", "pg4", "pg5", "pg8"):         # the table now holds 8 slugs
         check(add("%s ping:g" % s) == E_OK, "the registry takes %s" % s)
+    # What one of those rows actually holds: the clean route, and nothing else. pg3's row is
+    # registered, so its preflight passes once the slug is installed — the refused "a.b" is not
+    # in the table, and a call for it stays the 404 it was. A preflight reads no card, so the
+    # app row alone is enough to stand at this door.
+    h.ask("app pg3 43522")
+    r = http_req(h, OM, "/api/v1/apps/pg3/ping", o=b"null", m=b"GET",
+                 hh=b"x-orb-page, content-type")
+    check(r["st"] == "204 No Content" and r["bd"] == b"" and r["pn"] == 0
+          and r["hd"].get("Access-Control-Allow-Origin") == "null",
+          "T-registry: pg3's refused path registered nothing: the one row it does hold answers "
+          "its preflight (st=%r acao=%r)" % (r["st"], r["hd"].get("Access-Control-Allow-Origin")))
+    r = http_req(h, OM, "/api/v1/apps/pg3/a.b", o=b"null", m=b"GET")
+    check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["hd"] == {},
+          "T-registry: and pg3/a.b is still the 404 it was refused as, with no CORS header "
+          "(st=%r hd=%r)" % (r["st"], r["hd"]))
+    h.ask("noapp pg3")
     check(add("pg6 ping:g") == E_NOMEM, "T-registry: the ninth slug is NO_MEM")
     r = http_req(h, OM, "/api/v1/apps/pg6/ghost", o=b"null", m=b"GET")
     check(r["rc"] == E_OK and r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE
@@ -2855,6 +2904,28 @@ def http_checks(h, reg):
               "T-os-unchanged: %s reaches the OS handler and the gate added no header at all (%r)"
               % (what, r["hd"]))
         check(r["ct"] == "application/json", "the OS handler's own Content-Type survived")
+    # §3.6's seam stands on this door too, before the dispatch: what an OS route answers while
+    # it says yes is the handler's own 200 with nothing added, and what it must never answer is
+    # the seam's refusal — 403, the dispatcher's JSON, and the OS handler silent. The seam reads
+    # no request today (orb_page_owner_ok is `(void)req; return true;`), so the fake has no input
+    # it can turn to make it say no, and a host-only hook in that function is a change to
+    # main/page/. The mutant that stands in for the removal — which cannot change behaviour while
+    # the seam is a constant — inverts what this door does with the answer, and these are the
+    # assertions it fails on. lint_page_text holds the call itself in place on both doors.
+    for uri, m, nm in (("/api/v1/ota", PM, "POST /api/v1/ota"),
+                       ("/api/v1/status", GM, "GET /api/v1/status")):
+        r = http_req(h, m, uri)
+        check(r["st"] == "200 OK" and r["osr"] == 1 and r["bd"] == b'{"ran":"os"}'
+              and r["hd"] == {} and r["rc"] == E_OK,
+              "T-os-unchanged: %s is the seam saying yes — the OS handler ran, the gate added "
+              "nothing, and the seam's refusal (403 %s) did not answer it (st=%r bd=%r osr=%d "
+              "hd=%r)" % (nm, J_NOTALLOWED, r["st"], r["bd"][:40], r["osr"], r["hd"]))
+        refused = (r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED
+                   and r["osr"] == 0)
+        check(not refused,
+              "T-os-unchanged: %s is not the shape of the seam's refusal: a gate that answers for "
+              "the seam says 403 %s and never runs the handler (st=%r bd=%r osr=%d)"
+              % (nm, J_NOTALLOWED, r["st"], r["bd"][:40], r["osr"]))
 
     # ----------------------------------------------------- T-preflight-scope ------
     P5 = {"Access-Control-Allow-Origin": "null", "Access-Control-Allow-Methods": "GET, POST",
@@ -2883,6 +2954,29 @@ def http_checks(h, reg):
         check(r["st"] == "403 Forbidden" and r["hd"] == {} and r["bd"].decode() == body,
               "T-preflight-scope: %s is a 403 with no CORS header and the gate's JSON (%r)"
               % (why, r["bd"]))
+    # The registry lookup is OPTIONS' whole scope, and the method the preflight names is the
+    # method the call after it will use: a pair the app never registered is the same 404 with
+    # no CORS header that very call gets, so the requested list is nothing near advice. The
+    # pairs a registrant did name answer §3.4's five headers in that direction and no other.
+    for slug, rest, meth, why in (("pagea", "ping", b"POST", "pagea's ping is a GET route"),
+                                  ("pageb", "ping", b"POST", "pageb registered one GET route"),
+                                  ("pagea", "ghost", b"GET", "pagea never named a ghost route"),
+                                  ("pageb", "echo", b"POST", "the fixture's echo is not pageb's"),
+                                  ("pagefix", "ping", b"GET", "pagea's ping is not the fixture's")):
+        r = http_req(h, OM, "/api/v1/apps/%s/%s" % (slug, rest), o=b"null", m=meth,
+                     hh=b"x-orb-page, content-type")
+        check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["hd"] == {}
+              and r["apr"] == 0,
+              "T-preflight-scope: an OPTIONS for %s %s/%s answers a 404 with no CORS header — %s "
+              "(st=%r hd=%r)" % (meth.decode(), slug, rest, why, r["st"], r["hd"]))
+    for slug, rest, meth in (("pagea", "ping", b"GET"), ("pageb", "ping", b"GET"),
+                             ("pagea", "echo", b"POST"), ("pagefix", "echo", b"POST")):
+        r = http_req(h, OM, "/api/v1/apps/%s/%s" % (slug, rest), o=b"null", m=meth,
+                     hh=b"x-orb-page, content-type")
+        check(r["st"] == "204 No Content" and r["hd"] == P5 and r["bd"] == b"" and r["nch"] == 0,
+              "T-preflight-scope: the registered pair %s %s still carries exactly §3.4's five "
+              "headers and no body, in this direction too (st=%r hd=%r)"
+              % (meth.decode(), rest, r["st"], r["hd"]))
 
     # -------------------------------------------------------- T-b-calls-a --------
     for meth, nm in ((GM, "GET"), (PM, "POST")):
@@ -2904,6 +2998,42 @@ def http_checks(h, reg):
     r = http_req(h, GM, "/api/v1/apps/pageb/ping", o=b"null", x=TOK_B.encode())
     check(r["st"] == "200 OK" and r["apr"] == 1,
           "and the same call with its own app's token does run (the refusal above is the token)")
+    # A token buys an app's routes only while that app is really before the card: §3.3 step 2's
+    # row comes last in the dispatcher, and a registered slug whose row is gone — uninstalled,
+    # or a compiled row with no region to read — is refused the 404 sentence before the table is
+    # looked at. The fake's own counters say whether a handler ran; the fixture's echo body says
+    # it louder, because only that handler speaks that body.
+    h.ask("app pageb 0")                              # installed, and a compiled row: no region
+    r = http_req(h, GM, "/api/v1/apps/pageb/ping", o=b"null", x=TOK_B.encode())
+    check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["apr"] == 0
+          and r["pn"] == 0 and not any(k.lower().startswith("access-control") for k in r["hd"]),
+          "T-b-calls-a: pageb's registered route is refused while its row is a compiled one — "
+          "404, no CORS, and the handler ran not at all (st=%r apr=%d)" % (r["st"], r["apr"]))
+    h.ask("noapp pageb")                              # uninstalled: the table still names it
+    r = http_req(h, GM, "/api/v1/apps/pageb/ping", o=b"null", x=TOK_B.encode())
+    check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["apr"] == 0
+          and r["pn"] == 0,
+          "T-b-calls-a: a slug that is registered and not installed answers the same 404 and "
+          "runs nothing (st=%r apr=%d)" % (r["st"], r["apr"]))
+    h.ask("app pageb 48129")
+    h.ask("noapp pagefix")                            # the boot fixture's echo, without its row
+    r = http_req(h, GM, "/api/v1/apps/pagefix/echo", o=b"null", x=TOK_F.encode())
+    check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["apr"] == 0
+          and b'"ok"' not in r["bd"],
+          "T-b-calls-a: the fixture's route answers the dispatcher's 404, not the echo body that "
+          "would prove its handler woke up (st=%r bd=%r)" % (r["st"], r["bd"][:48]))
+    r = http_req(h, PM, "/api/v1/apps/pagefix/echo", o=b"null", x=TOK_F.encode())
+    check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["apr"] == 0
+          and b'"ok"' not in r["bd"],
+          "T-b-calls-a: the POST half of the fixture's registration is refused the same way "
+          "(st=%r bd=%r)" % (r["st"], r["bd"][:48]))
+    h.ask("app pagefix 61441")                        # the row was the whole refusal: ...
+    r = http_req(h, PM, "/api/v1/apps/pagefix/echo", o=b"null", x=TOK_F.encode(),
+                 ln=5, body=b"k=v&j")
+    check(r["st"] == "200 OK" and r["apr"] == 0
+          and r["bd"].decode() == '{"ok":true,"slug":"pagefix","method":"POST","bytes":5}',
+          "T-b-calls-a: ...and the echo answers again the moment the row is installed, so the "
+          "404s above were the row and nothing stuck (st=%r bd=%r)" % (r["st"], r["bd"][:48]))
 
     # ----------------------------------------------------------- T-no-token ------
     for x, why in ((None, "no X-Orb-Page at all"), (b"0" * 31, "a token too short to be one"),
@@ -3276,6 +3406,10 @@ PMUT = [
      '        (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "null");',
      '    if (o == 2 && o != 1) {\n'
      '        (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "null");', "page"),
+    # The row the dispatcher asks for last: what bites it is the run of T-b-calls-a assertions
+    # that refuse a registered slug with no installed card row — pageb's row a compiled one,
+    # pageb and the fixture uninstalled — and then read the handler's own silence, apr=0 and the
+    # fixture's echo body absent, as the proof it never woke up.
     ("T-b-calls-a: an unregistered slug is allowed to call, and finds nothing",
      '    if (!orb_page_os_app(slug, &crc))           /* the table\'s last row: installed and registered */\n'
      '        return refuse_json(req, "404 Not Found", J_NOROUTE);',
@@ -3288,6 +3422,9 @@ PMUT = [
     ("T-preflight-scope: the Origin is not the door",
      '    const orb_page_pf_t pf = orb_page_preflight(o == 0 ? NULL : (o == 2 ? "--" : org),',
      '    const orb_page_pf_t pf = orb_page_preflight(NULL,', "page"),
+    # Bit by the T-preflight-scope pair that follows: a (method, path) the app never registered
+    # is the 404 with no CORS header that the same call would get, in both directions, and the
+    # pairs it did register still answer §3.4's five headers.
     ("T-preflight-scope: the requested method list is advisory",
      '    if (reg_find(slug, rest, method ? HTTP_POST : HTTP_GET) == NULL)\n'
      '        return refuse_json(req, "404 Not Found", J_NOROUTE);',
@@ -3314,9 +3451,18 @@ PMUT = [
     ("T-os-unchanged: the OS gate stamps its own headers on every answer",
      '    return inner->handler(req);                 /* a pass adds no header of this gate\'s own */',
      '    page_hdrs(req);\n    return inner->handler(req);', "page"),
+    # The seam answers from no input at all — orb_page_owner_ok is `(void)req; return true;` —
+    # so a mutant that only skips the call is provably equivalent to the shipped code, and the
+    # hook that could steer it lives in main/page/, which the host build may not compile. The
+    # removal mutant that stood here for gal5-2 therefore never bit. What does bite is this door
+    # mishandling the answer it is handed, the same shape as the app door's seam mutant above:
+    # every OS route then answers the seam's refusal and its handler goes unsaid, and the pair of
+    # T-os-unchanged assertions that names that refusal is what fails. lint_page_text still holds
+    # the call present in both doors, so the seam cannot be dropped from either one quietly.
     ("T-os-unchanged: the gate wraps the owner seam too",
      '    if (!orb_page_owner_ok(req))                /* the seam, on every OS route too (§3.6) */',
-     '    if (!orb_page_owner_ok(req) && 0)           /* mutant: the seam is skipped */', "page"),
+     '    if (orb_page_owner_ok(req))                 /* mutant: this door answers for the seam */',
+     "page"),
     ("T-echo: the fixture answers without its own token",
      '#if CONFIG_ORB_DEBUG_HTTP\n\nstatic esp_err_t h_fixture_echo(httpd_req_t *req)',
      '#if !CONFIG_ORB_DEBUG_HTTP\n\nstatic esp_err_t h_fixture_echo(httpd_req_t *req)',
@@ -3396,6 +3542,12 @@ PMUT = [
     ("T-registry: the table is bounded by the header's 8, not by a caller's count",
      '    if (at == ORB_PAGE_APPS_MAX) return ESP_ERR_NO_MEM;',
      '    if (at == ORB_PAGE_APPS_MAX + 8u) return ESP_ERR_NO_MEM;', "page"),
+    # It never bit before gal59 for a driver reason, not a code reason: `add` split its spec on
+    # the first colon, so "hex:612e62:g" reached the registry as the path "hex" and the method
+    # 612, and the suite's only bad-path assertion was really refusing an unknown method. With the
+    # split taken past the prefix (HTTP_FAKE_C), this is nine refused paths and nine 404s at the
+    # OPTIONS door — and the fill loop below them in http_checks, which is how a refusal that
+    # keeps no slot shows: the same slug goes on to take its one clean row.
     ("T-registry: the path a registrant names is not vetted",
      '        if (r->path == NULL || r->handler == NULL || !orb_page_rest_ok(r->path))\n'
      '            return ESP_ERR_INVALID_ARG;',

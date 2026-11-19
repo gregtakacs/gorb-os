@@ -330,10 +330,15 @@ esp_err_t orb_usb_msc_start(void)
     const esp_err_t he = orb_sd_hand_to_usb(&card);
     if (he != ESP_OK) {
         s_state = MSC_OFF;
+        /* INVALID_STATE here has exactly one source (ruling 2026-11-18): the open-writes
+         * count refused the press, because something is landing on the card right now.
+         * The row's %.20s window has room for the owner's sentence, and the press is
+         * gone, not queued — press again when the copy has landed. */
         snprintf(s_reason, sizeof s_reason, "%s",
-                 he == ESP_ERR_NOT_FOUND ? "no card in the socket" : esp_err_to_name(he));
-        ESP_LOGE(TAG, "nothing to hand over: the card did not attach (%s)",
-                 esp_err_to_name(he));
+                 he == ESP_ERR_NOT_FOUND ? "no card in the socket"
+                                         : he == ESP_ERR_INVALID_STATE ? "card busy: copying"
+                                                                       : esp_err_to_name(he));
+        ESP_LOGE(TAG, "nothing to hand over (%s)", esp_err_to_name(he));
         return he;
     }
     if (!buffer_take()) {
@@ -407,6 +412,17 @@ static void job_stop(void *arg)  { (void)arg; orb_usb_msc_stop(); }
 static void job_arm(void *arg)
 {
     (void)arg;
+    /* Arming disk mode is a promise to hand the card over at the next boot, and that
+     * boot kills whatever write is under way as surely as a runtime unmount would.
+     * The same lock-out covers it (ruling 2026-11-18): refused while a write holds a
+     * file open, with the runtime press's own reason, arming nothing and rebooting
+     * nothing. Nothing waits: the owner presses again. */
+    if (orb_sd_writes_open() > 0) {
+        snprintf(s_reason, sizeof s_reason, "%s", "card busy: copying");
+        ESP_LOGW(TAG, "arm refused: %d write(s) open on the card — not armed, no reboot",
+                 orb_sd_writes_open());
+        return;
+    }
     const esp_err_t e = orb_usb_msc_set_armed(true);
     if (e != ESP_OK) return;
     orb_jobs_reboot_soon("USB disk mode armed");

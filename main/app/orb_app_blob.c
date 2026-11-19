@@ -381,29 +381,40 @@ static bool run_job(int a, int i)
     path_of(path, sizeof path, a, i);
     const int64_t t0 = esp_timer_get_time();
     bool ok = false, said = false;
+    bool claimed = false;
     if (job == J_WRITE) {
-        orb_sd_lock();
-        mkdir(ORB_SD_BASE "/System", 0777);
-        mkdir(BLOB_DIR, 0777);
-        const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-        orb_sd_unlock();
+        /* Ruling 2026-11-18: a park opens the body's file, lets the lock go between pieces
+         * (and between the 100 ms stands-asides), and lives across all of it — exactly the
+         * writer the hand-over cannot see from the mutex. The claim spans open to close;
+         * its end is the one guarded call at the bottom of this function. A refused begin
+         * answers the way a card that went unusable mid-job already does: the job fails,
+         * the body stays in PSRAM, the next service retries it. */
+        claimed = orb_sd_write_begin();
+        int fd = -1;
         uint32_t off = 0;
-        while (fd >= 0 && off < len) {
-            for (const char *w; (w = write_waits_for()) != NULL && still(b, i, gen);) {
-                if (!said) { ESP_LOGI(TAG, "a park stands aside for %s", w); said = true; }
-                vTaskDelay(pdMS_TO_TICKS(100));
-            }
-            if (!still(b, i, gen) || !card_usable()) break;
-            const uint32_t n = len - off < PIECE ? len - off : PIECE;
+        if (claimed) {
             orb_sd_lock();
-            const ssize_t r = write(fd, jb + off, n);
+            mkdir(ORB_SD_BASE "/System", 0777);
+            mkdir(BLOB_DIR, 0777);
+            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
             orb_sd_unlock();
-            if (r != (ssize_t)n) break;
-            off += n;
-            vTaskDelay(pdMS_TO_TICKS(5));               /* the card's other users get in */
+            while (fd >= 0 && off < len) {
+                for (const char *w; (w = write_waits_for()) != NULL && still(b, i, gen);) {
+                    if (!said) { ESP_LOGI(TAG, "a park stands aside for %s", w); said = true; }
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                }
+                if (!still(b, i, gen) || !card_usable()) break;
+                const uint32_t n = len - off < PIECE ? len - off : PIECE;
+                orb_sd_lock();
+                const ssize_t r = write(fd, jb + off, n);
+                orb_sd_unlock();
+                if (r != (ssize_t)n) break;
+                off += n;
+                vTaskDelay(pdMS_TO_TICKS(5));               /* the card's other users get in */
+            }
+            if (fd >= 0) { orb_sd_lock(); ok = close(fd) == 0 && off == len; orb_sd_unlock(); }
+            if (!ok && fd >= 0) { orb_sd_lock(); unlink(path); orb_sd_unlock(); }
         }
-        if (fd >= 0) { orb_sd_lock(); ok = close(fd) == 0 && off == len; orb_sd_unlock(); }
-        if (!ok && fd >= 0) { orb_sd_lock(); unlink(path); orb_sd_unlock(); }
     } else {
         orb_sd_lock();
         const int fd = open(path, O_RDONLY);
@@ -428,6 +439,8 @@ static bool run_job(int a, int i)
         if (fd >= 0) { orb_sd_lock(); close(fd); orb_sd_unlock(); }
         ok = off == len;
     }
+    if (claimed) orb_sd_write_end();   /* the park's file is closed, unlinked or never opened:
+                                          USB disk mode may be pressed from here on */
     lock();
     e->running = false;
     e->done = ok ? D_OK : D_FAIL;

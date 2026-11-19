@@ -4595,11 +4595,19 @@ esp_err_t orb_theme_upload_begin(orb_theme_up_t **out)
     const int n = snprintf(u->tmp, sizeof u->tmp, "%s/%s", src->dir, THEME_SCRATCH);
     if (n < 0 || (size_t)n >= sizeof u->tmp) { free(u); return ESP_ERR_INVALID_SIZE; }
 
+    /* Ruling 2026-11-18: the scratch lives open from here to upload_end's close, across
+     * this function's return and every chunk in between, so USB disk mode is locked out
+     * for the window (orb_sd.h). A refused begin is the card-being-handed answer and
+     * takes the door's existing no-card road: ESP_ERR_NOT_FOUND, which h_theme_upload
+     * already answers 503 "no card in the socket" — the owner retries when the disk
+     * window closes. The claim ends in upload_end and upload_cancel, on every path. */
+    if (!orb_sd_write_begin()) { free(u); return ESP_ERR_NOT_FOUND; }
+
     orb_sd_lock();
     u->fd = open(u->tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (u->fd < 0) {
         const int e = errno;
-        orb_sd_unlock(); free(u);
+        orb_sd_unlock(); orb_sd_write_end(); free(u);
         ESP_LOGW(TAG, "upload: create failed (%s)", strerror(e));
         return ESP_FAIL;
     }
@@ -4658,7 +4666,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
     const int fd = open(up->tmp, O_RDONLY);
     if (fd < 0) {
         *why = "the uploaded file is not on the card";
-        unlink(up->tmp); orb_sd_unlock(); free(up);
+        unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
         return ESP_FAIL;
     }
     orb_bundle3_hdr_t b3;
@@ -4704,7 +4712,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
                 /* Idempotent: identical bundle, discard the scratch, nothing changed.
                  * The id is still reported so the caller re-stores the one it already
                  * has — an upload armed the slot, so the only way out is a store. */
-                unlink(up->tmp); orb_sd_unlock(); free(up);
+                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
                 if (committed_id) strlcpy(committed_id, id, ORB_THEME_HANDLE_MAX + 1);
                 stage_forget();
                 ESP_LOGI(TAG, "upload of \"%s\" (%s) is unchanged — kept as is", b3.name, id);
@@ -4720,6 +4728,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
                  * keeps its fixed non-.orbtheme name so the list never shows it, and
                  * the next upload_begin() truncates whatever a refusal left behind. */
                 orb_sd_unlock();
+                orb_sd_write_end();   /* the scratch is closed: the lock-out lifts, token stands */
                 const uint32_t rnd[2] = { esp_random(), esp_random() };
                 static const char hx[] = "0123456789abcdef";
                 for (int i = 0; i < 8; i++) {
@@ -4743,6 +4752,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
          * uploaded it or somebody else did. */
         unlink(up->tmp);
         orb_sd_unlock();
+        orb_sd_write_end();
         stage_forget();
         *why = r;
         ESP_LOGW(TAG, "upload rejected: %s", r);
@@ -4762,6 +4772,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
     const int rr = rename(up->tmp, final);
     const int re = errno;
     orb_sd_unlock();
+    orb_sd_write_end();
     free(up);
     if (rr != 0) {
         *why = "could not put the uploaded theme in place";
@@ -4878,6 +4889,7 @@ void orb_theme_upload_cancel(orb_theme_up_t **u)
         unlink(up->tmp);
         stage_forget();
         orb_sd_unlock();
+        orb_sd_write_end();
     }
     free(up);
 }

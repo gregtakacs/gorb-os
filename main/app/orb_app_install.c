@@ -1600,11 +1600,18 @@ esp_err_t orb_app_upload_begin(orb_app_up_t **out)
     const int n = snprintf(u->tmp, sizeof u->tmp, "%s/%s", src->dir, APPS_SCRATCH);
     if (n < 0 || (size_t)n >= sizeof u->tmp) { free(u); return ESP_ERR_INVALID_SIZE; }
 
+    /* Ruling 2026-11-18, the theme upload's rule verbatim: the scratch lives open from
+     * here to upload_end's close across function returns, so USB disk mode is locked out
+     * for the window (orb_sd.h). Refused begin = the door's existing no-card answer
+     * (ESP_ERR_NOT_FOUND → 503); the claim ends in upload_end and upload_cancel, every
+     * path. */
+    if (!orb_sd_write_begin()) { free(u); return ESP_ERR_NOT_FOUND; }
+
     orb_sd_lock();
     u->fd = open(u->tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (u->fd < 0) {
         const int e = errno;
-        orb_sd_unlock(); free(u);
+        orb_sd_unlock(); orb_sd_write_end(); free(u);
         ESP_LOGW(TAG, "app upload: create failed (%s)", strerror(e));
         return ESP_FAIL;
     }
@@ -1654,7 +1661,7 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
     const int fd = open(up->tmp, O_RDONLY);
     if (fd < 0) {
         *why = "the uploaded file is not on the card";
-        unlink(up->tmp); orb_sd_unlock(); free(up);
+        unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
         return ESP_FAIL;
     }
     orbapp_hdr_t h;
@@ -1714,12 +1721,12 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
                  * about which release sat in the slot. The art words on both sides are
                  * zero because
                  * app_hdr_validate just refused any file that carried art (D21). */
-                unlink(up->tmp); orb_sd_unlock(); free(up);
+                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
                 ESP_LOGI(TAG, "app upload of \"%s\" is unchanged — kept as is", h.slug);
                 return ESP_OK;
             }
             if (!overwrite) {
-                unlink(up->tmp); orb_sd_unlock(); free(up);
+                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
                 *why = "a different app with that name is already on the card";
                 ESP_LOGW(TAG, "app upload \"%s\" collides with a different file of that name", h.slug);
                 return ORB_APP_UPLOAD_E_DUP;
@@ -1733,6 +1740,7 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
          * in the list as an unloadable entry (orb_theme.c:1996). */
         unlink(up->tmp);
         orb_sd_unlock();
+        orb_sd_write_end();
         static char whybuf[128];
         strlcpy(whybuf, r, sizeof whybuf);
         free(up);
@@ -1749,6 +1757,7 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
     const int rr = rename(up->tmp, final);
     const int re = errno;
     orb_sd_unlock();
+    orb_sd_write_end();
     free(up);
     if (rr != 0) {
         static char whybuf2[64];
@@ -1775,6 +1784,7 @@ void orb_app_upload_cancel(orb_app_up_t **u)
          * corruption months later (orb_theme.c:2039). */
         unlink(up->tmp);
         orb_sd_unlock();
+        orb_sd_write_end();
     }
     free(up);
 }

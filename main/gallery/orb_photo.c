@@ -80,6 +80,15 @@ static void fx_check_yield_gap(void)
 
 bool orb_sd_mounted(void) { return orb_fx_mounted != 0; }
 bool orb_sd_usb_owned(void) { return orb_fx_usb != 0; }
+/* The cross-hold write declaration (ruling 2026-11-18), faked as always-open: the engine
+ * under test does not own the lock-out decision (the lifted orb_sd.c suite in
+ * tools/host_card_writes_test.py checks that one); the worker's writers only need the
+ * call to exist and to answer yes, so every existing row keeps its exact old behaviour.
+ * The counter lets a fixture that cares witness the pair balance from the outside. */
+int orb_fx_writes_open;
+bool orb_sd_write_begin(void) { orb_fx_writes_open++; return true; }
+void orb_sd_write_end(void) { if (orb_fx_writes_open > 0) orb_fx_writes_open--; }
+int orb_sd_writes_open(void) { return orb_fx_writes_open; }
 void orb_sd_lock(void) { orb_fx_locked = 1; orb_fx_locks++; }
 void orb_sd_unlock(void)
 {
@@ -831,12 +840,19 @@ static UINT pb_out(JDEC *jd, void *bitmap, JRECT *rect)
 
 /* the module's one writer, G0's jb_write kept: temp, 32 KB pieces under the lock per
  * piece, unlink + rename in one final hold, and a header ahead of the payload when the
- * target carries one. No tile is ever lent here (ruling 15). */
+ * target carries one. No tile is ever lent here (ruling 15). The file lives open across
+ * those holds, so the write declares itself (ruling 2026-11-18): a refused begin — the
+ * card handed to USB or on its way there — answers exactly like an open that failed, the
+ * caller's GAL_R_WRITE path, and the row asks again on the next pass. */
 static bool pb_write(const char *path, const uint8_t *hdr, const void *data, size_t n,
                      int64_t *us)
 {
     char tmp[160];
-    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return false;
+    if (!orb_sd_write_begin()) return false;
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) {
+        orb_sd_write_end();
+        return false;
+    }
     const int64_t t0 = (int64_t)fx_clock();
     orb_sd_lock();
     int fd = open(tmp, PB_O_RDWR_ALL, 0666);
@@ -861,6 +877,7 @@ static bool pb_write(const char *path, const uint8_t *hdr, const void *data, siz
     if (fd >= 0) close(fd);
     const bool ok = fd >= 0 && got == tot && (unlink(path), rename(tmp, path) == 0);
     orb_sd_unlock();
+    orb_sd_write_end();
     *us += (int64_t)fx_clock() - t0;
     return ok;
 }
@@ -2386,6 +2403,15 @@ esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t
     if (crop != NULL && !gal_crop_ok(crop)) return ESP_ERR_INVALID_ARG;
     if (!started() || !orb_sd_mounted() || orb_sd_usb_owned()) return ESP_ERR_INVALID_STATE;
     if (!gal_crops_take(wait_ms)) return ESP_ERR_TIMEOUT;
+    /* Ruling 2026-11-18: this is a cross-hold writer too — the temp opens under one hold,
+     * the pieces land under later ones, and the close/unlink/rename form the last — so it
+     * declares itself before the first card touch. A refused begin is the function's
+     * existing USB answer (ESP_ERR_INVALID_STATE, same as the gate above); the give-back
+     * runs on every exit, this one included. The end sits at the single funnel below. */
+    if (!orb_sd_write_begin()) {
+        gal_crops_give();
+        return ESP_ERR_INVALID_STATE;
+    }
 
     esp_err_t rc = ESP_OK;
     char tmp[200], target[200];
@@ -2439,6 +2465,7 @@ esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t
         heap_caps_free(doc);
     }
     if (ents != NULL) heap_caps_free(ents);
+    orb_sd_write_end();   /* the funnel: no temp is open past here */
     gal_crops_give();
     return rc;
 }

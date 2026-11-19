@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""Bench check for the open-writes count and the USB disk-mode lock-out (ruling 2026-11-18).
+
+    python3 tools/host_card_writes_test.py
+    python3 tools/host_card_writes_test.py --mutations   # every mutant must bite
+
+USB disk mode unmounts /sd to hand the raw volume to a host. With FATFS_FS_LOCK=0 an
+unmount under a writer that holds a file open across card-mutex holds loses the clusters
+its temp file already took: the host sees lost chains, the writer's next write answers
+EBADF, and its cleanup unlink does nothing. The card mutex does not cover that writer —
+it is deliberately free between the writer's pieces. The owner's ruling closes the hole
+at the door instead: while any write is open, the disk press and the arm press are both
+refused with the reason the dial shows ("card busy: copying"), and the owner presses
+again when the copy has landed.
+
+Checked here, in that order:
+
+1. THE COUNT AND THE DECISION, compiled from orb_sd.c's real code (host_fm_path_test.py's
+   lift-and-compile approach — no helper file moved: the shipped code stays one
+   translation unit and the suite lifts the state block, the three API functions, the
+   static handover helpers, orb_sd_hand_to_usb/hand_back and the claim line whole).
+   begin/end balance; the handover refused while a write is open with NOTHING unmounted
+   and the count untouched; the handover allowed at zero with every begin after it false;
+   a failed handover undoing the mark so writers resume; the disk BOOT claim still able
+   to hand over (the boot path holds no writes); end below zero clamping at 0 and
+   ESP_LOGE-ing exactly once.
+
+2. A TEXT LINT over every wired writer: every orb_sd_write_begin() call site has an
+   orb_sd_write_end() on each return path of that function (a guarded begin's own refusal
+   return exempt; the two upload openers and the file manager's open hand their claim to
+   their closers, and every orb_sd_unlock() of a closer must have its end at its heel).
+   Plus the handover refusal's structure, the MSC reason mapping, and the !CONFIG stubs.
+
+3. MUTATIONS: one per writer deleting an end, plus removing the refusal, the mark, the
+   undo, the clamp and the arm guard — none may survive.
+
+The lifts fail LOUDLY if the code they extract has moved: a lift that silently came back
+empty would keep reporting green while testing nothing.
+"""
+import hashlib, io, os, re, subprocess, sys
+from contextlib import redirect_stdout
+
+ROOT = (sys.argv[sys.argv.index("--root") + 1] if "--root" in sys.argv
+        else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+P = lambda *a: os.path.join(ROOT, *a)
+SD_C, SD_H = P("main", "sd", "orb_sd.c"), P("main", "sd", "orb_sd.h")
+MSC_C = P("main", "usb", "orb_usb_msc.c")
+THEME_C = P("main", "art", "orb_theme.c")
+INSTALL_C = P("main", "app", "orb_app_install.c")
+BLOB_C = P("main", "app", "orb_app_blob.c")
+PHOTO_C = P("main", "gallery", "orb_photo.c")
+for p in (SD_C, SD_H, MSC_C, THEME_C, INSTALL_C, BLOB_C, PHOTO_C):
+    if not os.path.exists(p):
+        sys.exit("missing " + p + " — the lifts below have no fallback")
+
+
+def lift(text, pattern, where):
+    m = re.search(pattern, text, re.S)
+    if not m:
+        sys.exit("could not lift %r from %s — did the code move? Dying here is the "
+                 "point: an empty lift would keep this suite green while testing a "
+                 "copy that no longer ships." % (pattern[:60], where))
+    return m.group(0)
+
+
+FN = r"[\s\S]*?\n\}"                      # up to the first line-initial closing brace
+
+LIFTS = {
+    "STATE": (SD_C, r"static portMUX_TYPE s_wr_mx[\s\S]*?s_wr_underflow_logged;[^\n]*"),
+    "BEGIN": (SD_C, r"bool orb_sd_write_begin\(void\)\n\{" + FN),
+    "END":   (SD_C, r"void orb_sd_write_end\(void\)\n\{" + FN),
+    "WOPEN": (SD_C, r"int orb_sd_writes_open\(void\)\n\{" + FN),
+    "BEING": (SD_C, r"static bool wr_being_handed\(void\)\n\{" + FN),
+    "DEC":   (SD_C, r"static esp_err_t hand_take_decision\(void\)\n\{" + FN),
+    "UNDO":  (SD_C, r"static void hand_undo\(void\)\n\{" + FN),
+    "CLAIM": (SD_C, r"void orb_sd_usb_claim\(void\)[^\n]*\n"),
+    "HAND":  (SD_C, r"esp_err_t orb_sd_hand_to_usb\(orb_sd_raw_card_t \*out_card\)\n\{" + FN),
+    "BACK":  (SD_C, r"\nvoid orb_sd_hand_back\(void\)\n\{" + FN),
+}
+
+
+def lifts_of(sd_src):
+    out = {}
+    for k, (_f, rx) in LIFTS.items():
+        out[k] = lift(sd_src, rx, SD_C)
+    for k in ("BEGIN", "END", "WOPEN", "DEC", "UNDO", "HAND"):
+        if len(out[k]) < 120:
+            sys.exit("the lift of %s is %d bytes — too short to be the shipped code"
+                     % (k, len(out[k])))
+    # The atomic section is a portMUX and never the card mutex: a writer may call begin
+    # while holding the mutex, and a critical section that waits on a mutex deadlocks.
+    for k in ("STATE", "BEGIN", "END", "WOPEN", "BEING", "DEC", "UNDO"):
+        if "orb_sd_lock" in out[k]:
+            sys.exit("the lifted %s touches orb_sd_lock — the count's atomic section is a "
+                     "portMUX precisely because the card mutex can be the very thing the "
+                     "caller holds" % k)
+    return out
+
+
+# --------------------------------------------------------------------------- C harness
+HARNESS = r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL (-1)
+#define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_INVALID_ARG 0x102
+#define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_NOT_SUPPORTED 0x106
+#define ESP_ERR_TIMEOUT 0x107
+typedef int sdspi_dev_handle_t;
+typedef struct { struct { unsigned capacity; unsigned short sector_size; } csd;
+                 struct { char name[16]; } cid;
+                 int is_mmc; unsigned ocr; int max_freq_khz; } sdmmc_card_t;
+typedef void *orb_sd_raw_card_t;
+#define ORB_SD_BASE "/sd"
+#define CONFIG_ORB_SD_SPI_MAX_KHZ 20000
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+static const char *TAG = "orb_sd";
+static int g_erc, g_wrc;
+#define ESP_LOGE(...) (g_erc++)
+#define ESP_LOGW(...) (g_wrc++)
+#define ESP_LOGI(...) (void)0
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "fake"; }
+
+static bool s_usb_owns;                     /* the shipped file declares it; so does this */
+static int fails;
+
+/* ---- fakes for everything the lifted hand-over reaches ---- */
+static int g_lock, g_lock_max, g_lock_viol;
+static void orb_sd_lock(void)   { if (++g_lock > g_lock_max) g_lock_max = g_lock;
+                                  if (g_lock != 1) g_lock_viol++; }
+static void orb_sd_unlock(void) { if (--g_lock < 0) { g_lock = 0; g_lock_viol++; } }
+static int g_unm, g_unmount_rc;
+static sdmmc_card_t *g_unm_card_last;
+static esp_err_t esp_vfs_fat_sdcard_unmount(const char *p, sdmmc_card_t *c)
+{ (void)p; g_unm++; g_unm_card_last = c; return (esp_err_t)g_unmount_rc; }
+static int g_att, g_attach_rc, g_log_card, g_rmdev, g_hostdeinit;
+static sdmmc_card_t fake_card;
+static esp_err_t raw_attach_at_khz(uint32_t khz, sdmmc_card_t **out)
+{ (void)khz; g_att++; if (g_attach_rc != 0) return (esp_err_t)g_attach_rc;
+  *out = &fake_card; return ESP_OK; }
+#define log_card(card, verb) do { (void)(card); (void)(verb); g_log_card++; } while (0)
+static esp_err_t sdspi_host_remove_device(sdspi_dev_handle_t d) { (void)d; g_rmdev++; return ESP_OK; }
+static esp_err_t sdspi_host_deinit(void) { g_hostdeinit++; return ESP_OK; }
+
+/* the shipped state and functions, verbatim: */
+@STATE@
+static sdmmc_card_t *s_card;
+static esp_err_t s_last_err;
+static sdmmc_card_t *s_raw_card;
+static sdspi_dev_handle_t s_raw_dev = -1;
+static bool s_raw_host_inited;
+static bool s_mounted;
+@BEGIN@
+@END@
+@WOPEN@
+@BEING@
+@DEC@
+@UNDO@
+@CLAIM@
+@HAND@
+@BACK@
+
+static void rst(void)
+{
+    s_writes_open = 0; s_being_handed = false; s_wr_underflow_logged = false;
+    s_usb_owns = false; s_mounted = false; s_card = NULL;
+    s_raw_card = NULL; s_raw_dev = -1; s_raw_host_inited = false;
+    g_erc = g_wrc = g_lock = g_lock_max = g_lock_viol = 0;
+    g_unm = g_unmount_rc = g_att = g_attach_rc = g_log_card = g_rmdev = g_hostdeinit = 0;
+}
+#define WANT(cond, what) do { if (!(cond)) { fails++; printf("FAIL %s\n", what); } \
+                              else puts("ok   " what); } while (0)
+
+int main(void)
+{
+    puts("== the count's balance, and its underflow clamp ==");
+    rst();
+    WANT(orb_sd_writes_open() == 0, "quiet boot: nothing open");
+    WANT(orb_sd_write_begin(), "begin at rest answers true");
+    WANT(orb_sd_writes_open() == 1, "the begin counted");
+    orb_sd_write_end();
+    WANT(orb_sd_writes_open() == 0, "the end counted back");
+    orb_sd_write_end();
+    WANT(orb_sd_writes_open() == 0, "an end below zero clamps at 0");
+    WANT(g_erc == 1, "and the clamp says it exactly once");
+    orb_sd_write_end();
+    WANT(g_erc == 1, "a second underflow stays quiet");
+
+    puts("== the handover refused while a write is open ==");
+    rst();
+    s_mounted = true; s_card = &fake_card;
+    orb_sd_write_begin();
+    orb_sd_raw_card_t out = NULL;
+    WANT(orb_sd_hand_to_usb(&out) == ESP_ERR_INVALID_STATE,
+         "the press reads ESP_ERR_INVALID_STATE");
+    WANT(g_unm == 0, "nothing was unmounted");
+    WANT(g_att == 0 && !s_usb_owns, "nothing was attached, the card stays the dial's");
+    WANT(orb_sd_writes_open() == 1, "the refused handover changed no count");
+    WANT(orb_sd_write_begin(), "and writers may still begin (nothing was marked)");
+    orb_sd_write_end();
+
+    puts("== the decision marks; a second one is refused; the undo frees the card ==");
+    rst();
+    WANT(hand_take_decision() == ESP_OK, "decision at zero succeeds");
+    WANT(!orb_sd_write_begin(), "every begin after the decision is false");
+    WANT(hand_take_decision() == ESP_ERR_INVALID_STATE, "a second decision is refused");
+    WANT(orb_sd_hand_to_usb(&out) == ESP_ERR_INVALID_STATE, "as is a second handover");
+    hand_undo();
+    WANT(orb_sd_write_begin(), "the undo lets writers back in");
+    orb_sd_write_end();
+
+    puts("== the handover at zero: unmount, claim, and begins stay shut ==");
+    rst();
+    s_mounted = true; s_card = &fake_card;
+    WANT(orb_sd_hand_to_usb(&out) == ESP_OK, "the press lands");
+    WANT(g_unm == 1 && g_unm_card_last == &fake_card, "the mounted volume came down");
+    WANT(s_card == NULL && !s_mounted, "the mount table says gone");
+    WANT(g_att == 1 && out == (orb_sd_raw_card_t)&fake_card, "the raw card reached the caller");
+    WANT(g_log_card == 1, "and the hand-over was logged");
+    WANT(g_lock == 0 && g_lock_viol == 0, "the card mutex balanced across it");
+    WANT(!orb_sd_write_begin(), "no write begins on a handed card");
+    WANT(wr_being_handed(), "success keeps the being-handed mark (exit is a reboot)");
+
+    puts("== a failed handover returns the card to the dial ==");
+    rst();
+    s_mounted = true; s_card = &fake_card; g_unmount_rc = ESP_FAIL;
+    WANT(orb_sd_hand_to_usb(&out) == ESP_FAIL, "the unmount's own error comes back");
+    WANT(!s_usb_owns, "the claim rolled back");
+    WANT(orb_sd_write_begin(), "writers resume after the failed unmount");
+    orb_sd_write_end();
+    rst();
+    s_mounted = true; s_card = &fake_card; g_attach_rc = ESP_ERR_TIMEOUT;
+    WANT(orb_sd_hand_to_usb(&out) == ESP_ERR_TIMEOUT, "a socket with no card answers timeout");
+    WANT(g_att == 3, "down the whole speed ladder");
+    WANT(!s_usb_owns, "and the card was not claimed");
+    WANT(orb_sd_write_begin(), "writers resume after a failed attach too");
+    orb_sd_write_end();
+
+    puts("== hand_back (the start-failure path) clears claim and mark together ==");
+    rst();
+    s_mounted = true; s_card = &fake_card;
+    WANT(orb_sd_hand_to_usb(&out) == ESP_OK, "a handover to take back");
+    s_raw_card = calloc(1, sizeof *s_raw_card);
+    s_raw_dev = 3; s_raw_host_inited = true;
+    orb_sd_hand_back();
+    WANT(s_raw_card == NULL && g_rmdev == 1 && g_hostdeinit == 1, "the raw card was laid down");
+    WANT(!s_usb_owns && !wr_being_handed(), "claim and mark are both gone");
+    WANT(orb_sd_write_begin(), "writers resume after the failure path");
+    orb_sd_write_end();
+
+    puts("== the boot claim hands over with the card never mounted, and refuses begins ==");
+    rst();
+    orb_sd_usb_claim();
+    WANT(!orb_sd_write_begin(), "a claimed card admits no new write");
+    WANT(orb_sd_hand_to_usb(&out) == ESP_OK, "and the claimed boot's own hand-over still lands");
+    WANT(g_unm == 0 && g_att == 1, "it unmounted nothing (nothing was mounted) and attached");
+    return fails != 0;
+}
+'''
+
+
+def build_and_run(sd_src):
+    frag = lifts_of(sd_src)
+    src = HARNESS
+    for k, v in frag.items():
+        src = src.replace("@" + k + "@", "\n" + v.strip("\n") + "\n")
+    if re.search(r"@[A-Z]+@", src):
+        sys.exit("leftover token in the harness:\n"
+                 + "\n".join(l for l in src.split("\n") if re.search(r"@[A-Z]+@", l))[:400])
+    binroot = "/tmp/orb_card_writes_" + hashlib.md5(sd_src.encode()).hexdigest()[:10]
+    open(binroot + ".c", "w").write(src)
+    cc = subprocess.run(["gcc", "-O1", "-Wall", "-Wextra", "-Wno-unused-function",
+                         "-o", binroot + ".out", binroot + ".c"],
+                        capture_output=True, text=True)
+    if cc.returncode:
+        print("FAIL the lifted hand-over does not compile on the host:")
+        print(cc.stderr[-3000:])
+        return 1, cc.stderr
+    r = subprocess.run([binroot + ".out"], capture_output=True)
+    return r.returncode, r.stdout.decode("utf-8", "backslashreplace")
+
+
+# --------------------------------------------------------------------------- text lints
+def strip_comments(text):
+    t = re.sub(r"/\*[\s\S]*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+    return re.sub(r"//[^\n]*", "", t)
+
+
+def _depths(lines):
+    depths, d = [], 0
+    for ln in lines:
+        depths.append(d)
+        d += ln.count("{") - ln.count("}")
+    return depths
+
+
+def cbody(text, name):
+    """(base line, lines, per-line brace depth) of the function named `name`; None when
+    there is no such definition — every caller dies rather than skipping the check."""
+    m = re.search(r"(?:^|\n)[A-Za-z_][\w \t\*]*\b" + re.escape(name) + r"\s*\([^;{]*?\)\s*\{",
+                  text)
+    if m is None:
+        return None
+    i = text.index("{", m.start())
+    depth, j = 0, i
+    while j < len(text):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    lines = text[i:j + 1].split("\n")
+    return text[:i].count("\n"), lines, _depths(lines)
+
+
+BEGIN_CALL = re.compile(r"\borb_sd_write_begin\s*\(")
+END_CALL = re.compile(r"\borb_sd_write_end\s*\(")
+RETURN_RE = re.compile(r"\breturn\b")
+LOCK_LINE = re.compile(r"\borb_sd_unlock\s*\(")
+
+
+def lint_writer(where, text, fname, closers, note):
+    """The path rule over the writer's begin function: every return after a successful
+    begin has an end that dominates it — a call at the return's own brace depth or
+    shallower, between. A guarded `if (!orb_sd_write_begin()) return ...` never claimed,
+    so the refusal inside the guard's own statement is exempt; the last-step `return
+    ESP_OK` of an opener is the hand-off to its closers, checked next."""
+    body = cbody(text, fname)
+    if body is None:
+        return ["no %s definition in %s — this lint has nothing to check, which means it "
+                "silently stopped working" % (fname, where)]
+    base, lines, depths = body
+    begins = [k for k, l in enumerate(lines) if BEGIN_CALL.search(l)]
+    if len(begins) != 1:
+        return ["%s: %s carries %d orb_sd_write_begin calls; this rule is one claim per "
+                "writer (%s)" % (where, fname, len(begins), note)]
+    b0 = begins[0]
+    guarded = re.search(r"\bif\s*\([^;]*orb_sd_write_begin", lines[b0]) is not None
+    guard_close = None
+    if guarded:
+        if RETURN_RE.search(lines[b0]):
+            guard_close = b0
+        elif lines[b0].rstrip().endswith("{"):
+            guard_close = next((k - 1 for k in range(b0 + 1, len(lines))
+                                if depths[k] <= depths[b0]), len(lines) - 1)
+    bad = []
+    for k in range(b0 + 1, len(lines)):
+        if not RETURN_RE.search(lines[k]) or (guard_close is not None and k <= guard_close):
+            continue
+        covered = any(END_CALL.search(lines[j]) and depths[j] <= depths[k]
+                      for j in range(b0 + 1, k))
+        if covered or (closers and "ESP_OK" in lines[k]):
+            continue
+        bad.append("%s:%d: %s: a return path past orb_sd_write_begin() that no "
+                   "orb_sd_write_end() covers" % (where, base + k + 1, note))
+    return bad
+
+
+def lint_closer(where, text, fname):
+    """The pair rule for a closer (the upload/file-manager function an opener's claim is
+    handed to): every orb_sd_unlock() has its orb_sd_write_end() at its heel — within the
+    next few lines, with no return cutting in — because the claim must lift exactly where
+    the card mutex goes back, never a branch later."""
+    body = cbody(text, fname)
+    if body is None:
+        return ["no %s definition in %s" % (fname, where)]
+    base, lines, _d = body
+    bad = []
+    for k, ln in enumerate(lines):
+        if not LOCK_LINE.search(ln):
+            continue
+        end = ret = None
+        for j in range(k, min(k + 7, len(lines))):
+            if END_CALL.search(lines[j]):
+                end = j
+                break
+            if j > k and RETURN_RE.search(lines[j]):
+                ret = j
+                break
+        if end is None:
+            bad.append("%s:%d: %s gives the card back with no orb_sd_write_end() at its "
+                       "heel%s" % (where, base + k + 1, fname,
+                                   " (a return cuts in first)" if ret is not None else ""))
+    if not any(END_CALL.search(l) for l in lines):
+        bad.append("%s: %s never ends the claim its opener began" % (where, fname))
+    return bad
+
+
+# (file, begin function, closer functions or None, human note)
+UNITS = [
+    ("main/sd/orb_sd.c",           "orb_sd_fm_write_open",  ["orb_sd_fm_write_close"],
+     "the file manager's door trio — the claim rides the handle from open to close"),
+    ("main/art/orb_theme.c",       "orb_theme_upload_begin",
+     ["orb_theme_upload_end", "orb_theme_upload_cancel"], "the theme upload"),
+    ("main/app/orb_app_install.c", "orb_app_upload_begin",
+     ["orb_app_upload_end", "orb_app_upload_cancel"], "the app upload"),
+    ("main/app/orb_app_blob.c",    "run_job",               None,
+     "an app's kept-body park"),
+    ("main/gallery/orb_photo.c",   "pb_write",              None,
+     "the gallery worker's cache writer"),
+    ("main/gallery/orb_photo.c",   "orb_photo_crop_save",   None,
+     "the gallery's crops.json writer"),
+]
+FILES = {"main/sd/orb_sd.c": SD_C, "main/art/orb_theme.c": THEME_C,
+         "main/app/orb_app_install.c": INSTALL_C, "main/app/orb_app_blob.c": BLOB_C,
+         "main/gallery/orb_photo.c": PHOTO_C}
+
+
+def lint_writers(texts):
+    bad = []
+    for path, fn, closers, note in UNITS:
+        text = strip_comments(texts[path])
+        bad += lint_writer(path, text, fn, closers, note)
+        for c in closers or ():
+            bad += lint_closer(path, text, c)
+    return bad
+
+
+def lint_msc(text):
+    """orb_usb_msc.c is another task's caller but this task's refusal: the dial must say
+    the owner's words for the handover's INVALID_STATE, and the arm press — a reboot is
+    as fatal to a write in flight as an unmount — must ask the count before it arms."""
+    t = strip_comments(text)
+    bad = []
+    start = cbody(t, "orb_usb_msc_start")
+    if start is None:
+        return ["no orb_usb_msc_start() — the reason mapping has nowhere to live"]
+    body = "\n".join(start[1])
+    if not re.search(r"ESP_ERR_INVALID_STATE\s*\?\s*\"card busy: copying\"", body):
+        bad.append("orb_usb_msc_start no longer maps the handover's ESP_ERR_INVALID_STATE "
+                   "to the dial's own words: the press would read as a bare error code")
+    arm = cbody(t, "job_arm")
+    if arm is None:
+        return bad + ["no job_arm() — arming is not guarded"]
+    ab = "\n".join(arm[1])
+    iw, ia = ab.find("orb_sd_writes_open() > 0"), ab.find("orb_usb_msc_set_armed(true)")
+    if iw < 0 or ia < 0 or iw > ia:
+        bad.append("job_arm does not ask orb_sd_writes_open() before arming — arming a disk "
+                   "boot kills a write exactly as surely as unmounting does")
+    elif "card busy: copying" not in ab[iw:ia] or not re.search(r"return\s*;", ab[iw:ia]):
+        bad.append("job_arm refuses without the owner's reason, or notes the refusal and "
+                   "arms anyway")
+    return bad
+
+
+def lint_shape(sd_h, sd_c, photo):
+    """The contract's shipped edges: the header declares all three calls, the no-card
+    stubs answer begin false / end nothing / count zero, mount_now and orb_sd_remount
+    both honour the being-handed mark, the hand-over decides BEFORE the card mutex (an
+    upload holds that mutex across its whole transfer: decide after the take and the
+    press hangs instead of refusing), and the photo fixture carries the fakes its own
+    wired writers call."""
+    bad = []
+    for rx, what in ((r"bool\s+orb_sd_write_begin\s*\(\s*void\s*\)\s*;", "begin"),
+                     (r"void\s+orb_sd_write_end\s*\(\s*void\s*\)\s*;", "end"),
+                     (r"int\s+orb_sd_writes_open\s*\(\s*void\s*\)\s*;", "writes_open")):
+        if not re.search(rx, sd_h):
+            bad.append("orb_sd.h does not declare %s — the contract is the header" % what)
+    tail = sd_c[sd_c.rindex("#else"):]
+    if not re.search(r"orb_sd_write_begin\s*\(\s*void\s*\)\s*\{\s*return false;\s*\}", tail):
+        bad.append("the no-card build's orb_sd_write_begin stub is missing or answers true: "
+                   "a caller must always hear 'no card to write to'")
+    if not re.search(r"orb_sd_write_end\s*\(\s*void\s*\)\s*\{\s*\}", tail):
+        bad.append("the no-card build's orb_sd_write_end stub is missing")
+    if not re.search(r"orb_sd_writes_open\s*\(\s*void\s*\)\s*\{\s*return 0;\s*\}", tail):
+        bad.append("the no-card build's orb_sd_writes_open stub is missing")
+    body = sd_c[:sd_c.rindex("#else")]
+    if "if (s_usb_owns || wr_being_handed()) return ESP_ERR_INVALID_STATE;" not in body:
+        bad.append("mount_now does not refuse a volume being handed — the rescan back-off "
+                   "could raise the mount the press is about to take away")
+    if ("if (s_share_held || s_usb_owns || wr_being_handed()) "
+            "return ESP_ERR_INVALID_STATE;") not in body:
+        bad.append("orb_sd_remount still unmounts a volume whose hand-over is decided")
+    m = re.search(r"esp_err_t orb_sd_hand_to_usb\(orb_sd_raw_card_t[\s\S]*?\n\}", body)
+    if m is None or "hand_take_decision" not in m.group(0) or \
+            m.group(0).index("hand_take_decision") > m.group(0).index("orb_sd_lock("):
+        bad.append("orb_sd_hand_to_usb does not decide before taking the card mutex — the "
+                   "press hangs behind the upload instead of refusing")
+    for fn in ("orb_sd_write_begin", "orb_sd_write_end", "orb_sd_writes_open"):
+        if re.search(r"\b%s\s*\(\s*void\s*\)" % fn, photo) is None:
+            bad.append("orb_photo.c's fixture build has no fake for %s — the writers lost "
+                       "their call, or the host engine no longer links" % fn)
+    return bad
+
+
+def run_checks(texts, msc_src, sd_h):
+    """One full pass: the compiled rules on this snapshot of orb_sd.c, then the text
+    lints on the same snapshot."""
+    sd_src = texts["main/sd/orb_sd.c"]
+    rc, out = build_and_run(sd_src)
+    print(out, end="")
+    bad = lint_writers(texts) + lint_msc(msc_src) + \
+        lint_shape(sd_h, sd_src, texts["main/gallery/orb_photo.c"])
+    for b in bad:
+        print("FAIL " + b)
+    if rc == 0 and not bad:
+        print("ok    writers balanced, hand-over refused at the door, reasons mapped, "
+              "stubs holding")
+    return 1 if (rc or bad) else 0
+
+
+# --------------------------------------------------------------------------- mutations
+# Each deletes, inverts or reorders one load-bearing half of the ruling. Behaviour ones
+# (orb_sd.c, orb_usb_msc.c) go through the whole pass; lint ones judge the pair/path
+# rules. Every one must make the suite go red.
+MUTANTS = [
+    ("the hand-over's refusal removed (a press unmounts under an open writer)",
+     SD_C, "if (s_writes_open > 0 || s_being_handed) {", "if (false) {"),
+    ("the being-handed mark removed (a writer joins mid-hand-over)",
+     SD_C, "} else {\n        s_being_handed = true;", "} else {\n        (void)0;"),
+    ("the unmount-failure undo removed (a failed press locks every writer out)",
+     SD_C, "        if (ue != ESP_OK) {\n            hand_undo();",
+     "        if (ue != ESP_OK) {"),
+    ("the underflow clamp removed (an extra end hides a still-open writer)",
+     SD_C, "    if (s_writes_open > 0) {\n        s_writes_open--;",
+     "    if (1) {\n        s_writes_open--;"),
+    ("the arm press not guarded by the count (a reboot kills the copy in flight)",
+     MSC_C, "if (orb_sd_writes_open() > 0) {", "if (false) {"),
+    ("the start's dial reason mapped away (the press says a code, not the truth)",
+     MSC_C, 'he == ESP_ERR_INVALID_STATE ? "card busy: copying"',
+     'he == ESP_ERR_NO_MEM ? "no mem"'),
+    ("the file manager's close ends no claim",
+     SD_C, "    free(w);\n    orb_sd_write_end();   /* landed", "    free(w);\n    /* landed"),
+    ("the theme upload's duplicate refusal gives the card back without ending",
+     THEME_C,
+     "                orb_sd_unlock();\n                orb_sd_write_end();   /* the scratch is closed",
+     "                orb_sd_unlock();\n                /* the scratch is closed"),
+    ("the app upload's vanished-file path gives the card back without ending",
+     INSTALL_C,
+     "unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);\n        return ESP_FAIL;",
+     "unlink(up->tmp); orb_sd_unlock(); free(up);\n        return ESP_FAIL;"),
+    ("the blob park's end removed (the claim never lifts)",
+     BLOB_C, "if (claimed) orb_sd_write_end();", "if (claimed) (void)0;"),
+    ("the gallery's pb_write funnel ends nothing",
+     PHOTO_C, "    orb_sd_unlock();\n    orb_sd_write_end();\n    *us +=",
+     "    orb_sd_unlock();\n    *us +="),
+    ("the gallery's crops.json funnel ends nothing",
+     PHOTO_C,
+     "    orb_sd_write_end();   /* the funnel: no temp is open past here */\n    gal_crops_give();",
+     "    gal_crops_give();"),
+    ("the gallery's pb_write temp-name refusal leaks the claim",
+     PHOTO_C,
+     "        orb_sd_write_end();\n        return false;\n    }\n    const int64_t t0",
+     "        return false;\n    }\n    const int64_t t0"),
+]
+
+
+def quiet(texts, msc, hdr):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = run_checks(texts, msc, hdr)
+    return rc, buf.getvalue()
+
+
+def main():
+    mode_mut = "--mutations" in sys.argv[1:]
+    texts = {p: open(f).read() for p, f in FILES.items()}
+    msc0, hdr0 = open(MSC_C).read(), open(SD_H).read()
+    if not mode_mut:
+        sys.exit(run_checks(texts, msc0, hdr0))
+    caught, total = 0, len(MUTANTS)
+    for desc, path, old, new in MUTANTS:
+        src = open(path).read()
+        if src.count(old) != 1:
+            print("MISSED  %s (anchor found %d times in %s — suite drift)"
+                  % (desc, src.count(old), os.path.basename(path)))
+            continue
+        mut = src.replace(old, new, 1)
+        key = os.path.relpath(path, ROOT)
+        t2, m2 = dict(texts), msc0
+        if path == MSC_C:
+            m2 = mut
+        else:
+            t2[key] = mut
+        rc, out = quiet(t2, m2, hdr0)
+        if rc == 0 and "MISSED" not in out:
+            print("MISSED  %s" % desc)
+        else:
+            print("caught  %s" % desc)
+            caught += 1
+    print("%d/%d mutants bite" % (caught, total))
+    sys.exit(0 if caught == total else 1)
+
+
+if __name__ == "__main__":
+    main()

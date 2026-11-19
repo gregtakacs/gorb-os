@@ -14,6 +14,7 @@ T=$(mktemp -d)
 BUNDLE=tools/orb-manager/internal/firmware/bundle/orb-firmware.zip
 trap 'git checkout -q -- "$BUNDLE" 2>/dev/null; rm -rf "$T"' EXIT
 fail() { echo "k1-5-verify: $*"; exit 1; }
+v() { "$@" 2>&1 || true; }   # a checker's verdict line, whatever its exit status
 
 python3 tools/host_orbsign_bundle_test.py >"$T/b.log" 2>&1 || { tail -30 "$T/b.log"; fail "host_orbsign_bundle_test"; }
 tail -2 "$T/b.log"
@@ -52,15 +53,15 @@ app "$T/untrusted.zip" "$T/untrusted.bin" || fail "extract untrusted app"
 app "$T/next.zip" "$T/next.bin" || fail "extract next app"
 python3 tools/host_sig_test.py --cli "$T/sig-ab" --keys-dir $K/trusted >/dev/null || fail "build the C checker (a+b)"
 python3 tools/host_sig_test.py --cli "$T/sig-a" --keys-dir $K/a-only >/dev/null || fail "build the C checker (a only)"
-"$T/sig-ab" fw "$T/signed.bin" | tee "$T/v1" | grep -q '^ok release ' || { cat "$T/v1"; fail "the C checker refused the signed release image"; }
-"$T/sig-ab" fw "$T/unsigned.bin" | grep -q '^ok' && fail "the C checker accepted an unsigned image"
-"$T/sig-ab" fw "$T/untrusted.bin" | grep -q '^untrusted' || fail "an untrusted key was not refused as untrusted"
-"$T/sig-ab" fw "$T/next.bin" | grep -q '^ok release ' || fail "the next key (trusted) was refused"
-"$T/sig-a" fw "$T/next.bin" | grep -q '^untrusted' || fail "the next key was accepted before it was trusted"
+v "$T/sig-ab" fw "$T/signed.bin" | tee "$T/v1" | grep -q '^ok release ' || { cat "$T/v1"; fail "the C checker refused the signed release image"; }
+v "$T/sig-ab" fw "$T/unsigned.bin" | grep -q '^ok' && fail "the C checker accepted an unsigned image"
+v "$T/sig-ab" fw "$T/untrusted.bin" | grep -q '^untrusted' || fail "an untrusted key was not refused as untrusted"
+v "$T/sig-ab" fw "$T/next.bin" | grep -q '^ok release ' || fail "the next key (trusted) was refused"
+v "$T/sig-a" fw "$T/next.bin" | grep -q '^untrusted' || fail "the next key was accepted before it was trusted"
 cp "$T/signed.bin" "$T/flip.bin"; python3 - "$T/flip.bin" <<'PY'
 import sys; p=sys.argv[1]; b=bytearray(open(p,'rb').read()); b[4096]^=1; open(p,'wb').write(bytes(b))
 PY
-"$T/sig-ab" fw "$T/flip.bin" | grep -q '^tampered' || fail "a flipped image byte was not tampered"
+v "$T/sig-ab" fw "$T/flip.bin" | grep -q '^tampered' || fail "a flipped image byte was not tampered"
 "$T/sig-ab" fwver "$T/signed.bin" | grep -qF "$(sed "s/-[0-9]*$//" version.txt)" || fail "fwver does not read the build's version"
 # espsecure agrees (IDF's own verifier)
 "$VPY" -m espsecure --help >/dev/null 2>&1 && {
@@ -82,7 +83,7 @@ d="$T/dist"; mkdir "$d"; printf 'x\n' >"$d/orb-sdk-v9.9.9.tar.gz"
 (cd "$d" && sha256sum -- * >sha256sums.txt)
 python3 tools/orbsign.py sign-sums --key $K/private/TEST-ONLY-release-a.pem --tag v9.9.9 "$d/sha256sums.txt" "$d/sha256sums.txt.sig" || fail "sign-sums"
 python3 tools/orbsign.py verify-sums --keys-dir $K/trusted --tag v9.9.9 "$d/sha256sums.txt" "$d/sha256sums.txt.sig" | grep -q '^ok release ' || fail "verify-sums"
-python3 tools/orbsign.py verify-sums --keys-dir $K/trusted --tag v9.9.8 "$d/sha256sums.txt" "$d/sha256sums.txt.sig" | grep -q '^ok' && fail "a sums signature moved to another tag"
+v python3 tools/orbsign.py verify-sums --keys-dir $K/trusted --tag v9.9.8 "$d/sha256sums.txt" "$d/sha256sums.txt.sig" | grep -q '^ok' && fail "a sums signature moved to another tag"
 python3 tools/release_assets_check.py --dist "$d" --require-sig >/dev/null || fail "a dist with its .sig refused"
 mv "$d/sha256sums.txt.sig" "$T/"
 python3 tools/release_assets_check.py --dist "$d" --require-sig >/dev/null 2>&1 && fail "a dist without its .sig passed --require-sig"

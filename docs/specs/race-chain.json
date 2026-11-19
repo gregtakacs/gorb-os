@@ -1,0 +1,19 @@
+{
+  "name": "race",
+  "repo": "../..",
+  "base": "race-fix",
+  "retries": 2,
+  "timeout": 3600,
+  "steps": [
+    {
+      "name": "race-1-fix",
+      "spec": "docs/specs/race-1-fix.md",
+      "scope": [
+        "tools/orb-manager/pairing_test.go",
+        "tools/orb-manager/internal/orbfake/auth.go",
+        "tools/orb-manager/internal/orbfake/auth_race_test.go"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && test -z \"$(git diff --name-only race-fix -- . ':!tools/orb-manager/pairing_test.go' ':!tools/orb-manager/internal/orbfake/auth.go' ':!tools/orb-manager/internal/orbfake/auth_race_test.go')\" && (cd tools/orb-manager && go test -race -run 'TestSignSpoolsBigBody|TestResetLanKnobConfirmErasesAndEndsThePair' -count=5 . && go test -race -run TestSaveIsSerialised -count=3 ./internal/orbfake/) && sh docs/specs/s3-gotest.sh"
+    }
+  ]
+}

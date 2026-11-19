@@ -360,12 +360,15 @@ $("#un-go").onclick = async () => {
 //   * a city from the orb's own list (web/cities.json, baked by
 //     tools/make_cities.py from the rows orb_cities.c is baked from),
 //   * this browser's location,
+//   * a click on the map,
 //   * typed coordinates.
 // The orb previews it (GET /api/v1/home?lat=&lon=): the place and zone it would
-// store, which is the whole of the answer now that the card has no map on it. Set home posts that
+// store, and the point itself, which is what the map pins. Set home then posts that
 // point, and the orb takes the zone with it. (Plus codes were accepted until v1.8.2;
 // the owner dropped them, app-platform-plan §67.1: nobody will type one.)
 const homeURL = (q) => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/home" + (q || "");
+let homeMap = null;
+let homeMark = null;
 let homePend = null;          // the orb's preview of the proposed point, or null
 let homeAsk = 0;              // the newest preview asked for; older answers are dropped
 let homeCities = null;
@@ -455,11 +458,57 @@ async function loadHome(retry) {
   }
 }
 
-// The card is a name, an offset and a button since SA1: no map to pin, so the
-// face that used to draw one just leaves the stored home's line in charge of the
-// words. homeShow stays as the call site's seam — the answers that used to move
-// a marker still arrive here, and now need nothing of them.
-function homeShow(d) { void d; }
+// Leaflet (BSD-2, vendored under web/vendor/leaflet) loads with the face, so a
+// hub that never opens it never parses it. Tiles are OpenStreetMap's, fetched by
+// this browser; the attribution is theirs to require.
+function homeLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  return new Promise((ok, bad) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet"; css.href = "/web/vendor/leaflet/leaflet.css";
+    document.head.appendChild(css);
+    const js = document.createElement("script");
+    js.src = "/web/vendor/leaflet/leaflet.js";
+    js.onload = () => ok(window.L);
+    js.onerror = () => bad(new Error("the map library did not load"));
+    document.head.appendChild(js);
+  });
+}
+
+async function homeMapReady() {
+  if (homeMap) { homeMap.invalidateSize(); return homeMap; }
+  const L = await homeLeaflet();
+  if (homeMap) return homeMap;     // two callers raced the first load
+  L.Icon.Default.imagePath = "/web/vendor/leaflet/images/";
+  homeMap = L.map($("#home-map")).setView([20, 0], 2);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(homeMap);
+  homeMap.on("click", (ev) => homePropose("?lat=" + (+ev.latlng.lat.toFixed(6)) +
+    "&lon=" + (+(((ev.latlng.lng + 540) % 360) - 180).toFixed(6)), "the pin", false));
+  return homeMap;
+}
+
+// One marker, always the point in question: the proposal while there is one,
+// else the stored home. A map that shows anything else is lying about what Set
+// home would do.
+async function homePin(lat, lon, recentre) {
+  let map;
+  try { map = await homeMapReady(); } catch (e) { $("#home-msg").textContent = e.message; return; }
+  if (lat == null) {
+    if (homeMark) { homeMark.remove(); homeMark = null; }
+    return;
+  }
+  if (homeMark) homeMark.setLatLng([lat, lon]); else homeMark = window.L.marker([lat, lon]).addTo(map);
+  if (recentre) map.setView([lat, lon], Math.max(map.getZoom(), 9));
+}
+
+function homeShow(d) {
+  if (homePend) return;            // the proposal owns the map until it is set or replaced
+  const h = d && d.home;
+  homePin(h && h.set ? h.lat : null, h && h.set ? h.lon : null, true);
+}
 
 function homeClearPend() {
   homePend = null;
@@ -483,6 +532,7 @@ async function homePropose(query, what, recentre, name) {
     if (!p) throw new Error("the orb sent no preview");
     if (name) { p.place = fitUtf8(String(name).replace(/["\\]/g, ""), 39); p.named = true; }
     homePend = p;
+    await homePin(p.lat, p.lon, recentre);
     $("#home-pend").textContent = p.place + " · " + homeAt(p.lat, p.lon) + " · zone " +
       homeZone(p.zone, tzOffAt(p.zone, Date.now())) +
       (p.exact ? "" : " · the orb only approximates this zone's clock changes");
@@ -535,14 +585,14 @@ $("#home-loc").onclick = () => {
   const msg = $("#home-msg");
   if (!navigator.geolocation || !window.isSecureContext) {
     msg.textContent = "this browser will only share its location with a page on localhost or https " +
-      "— open the hub at http://localhost, or search or type its coordinates instead";
+      "— open the hub at http://localhost, or search or pin the map instead";
     return;
   }
   msg.textContent = "asking this browser where it is…";
   navigator.geolocation.getCurrentPosition(
     (p) => homePropose("?lat=" + (+p.coords.latitude.toFixed(6)) + "&lon=" + (+p.coords.longitude.toFixed(6)),
       "this browser's location", true),
-    (e) => { msg.textContent = "the browser did not say (" + (e.message || "denied") + ") — search or type its coordinates instead"; },
+    (e) => { msg.textContent = "the browser did not say (" + (e.message || "denied") + ") — search or pin the map instead"; },
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
 };
 
@@ -992,7 +1042,7 @@ async function loadMaps() {
   try {
     const src = await hubData("/api/maps/source");
     if (document.activeElement !== $("#maps-src")) $("#maps-src").value = src.tilejson;
-    $("#maps-src").placeholder = "http://192.168.1.20:8080/planet";
+    $("#maps-src").placeholder = src.default;
   } catch (e) { $("#maps-srcmsg").textContent = e.message; }
 }
 // A tile, from this browser's cache or through the hub; null for a tile the host has not
@@ -1072,13 +1122,6 @@ async function buildPlaceMaps(ip, say, all) {
 async function makeMaps() {
   if (mapsBusy || !mapsState) return;
   const msg = $("#maps-msg"), make = $("#maps-make");
-  // The row is the source: what is typed in it has not been offered to the hub
-  // until it is saved, so an empty row means there is no source at all. The
-  // answer is the sentence the hub itself gives a fetch.
-  if (!$("#maps-src").value.trim()) {
-    msg.textContent = "Set a Map tiles source on your network first: Orb Manager does not fetch maps from the internet.";
-    return;
-  }
   mapsBusy = true; make.disabled = true;
   try {
     const r = await buildPlaceMaps(current.ip, (t) => { msg.textContent = t; });
@@ -1161,7 +1204,7 @@ $("#maps-src-save").onclick = async () => {
     const d = await hubData("/api/maps/source", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tilejson: $("#maps-src").value.trim() }) });
     $("#maps-src").value = d.tilejson;
-    m.textContent = d.tilejson ? "saved; Make maps uses it" : "no source: Make maps needs one on your network";
+    m.textContent = d.tilejson === d.default ? "OpenFreeMap's planet (the default)" : "saved; Make maps uses it";
   } catch (e) { m.textContent = e.message; }
 };
 // The parts every row shares: its name, what it is now, its help and its links.

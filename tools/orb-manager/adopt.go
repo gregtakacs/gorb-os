@@ -26,13 +26,11 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
-	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/lanonly"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbfleet"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbmdns"
 )
@@ -64,15 +62,6 @@ func (s *Server) handleOrbAdd(w http.ResponseWriter, r *http.Request) {
 	// as trustworthy pointed at 127.0.0.1 as the typed box it replaces.
 	if ip == "0.0.0.0" || strings.HasPrefix(ip, "224.") || strings.HasPrefix(ip, "255.") {
 		s.jsonErr(w, ip+" is not an address an orb can hold")
-		return
-	}
-	// And nothing outside this computer or its network is an address this hub dials
-	// (SA1, design ruling 58). The dialer would refuse it anyway — every connection
-	// the hub makes goes through internal/lanonly, which refuses before connect — but
-	// the dialog asked a question and deserves the sentence rather than a dial error.
-	// Loopback stays accepted: the bench fake orb answers from here.
-	if !lanonly.IsLAN(net.ParseIP(ip)) {
-		s.jsonErr(w, ip+" is not on your local network: Orb Manager only talks to orbs on the LAN")
 		return
 	}
 	st, err := s.device.Status(ip)

@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/lanonly"
 )
 
 // Status mirrors the subset of the hand-formatted GET /api/v1/status body
@@ -141,34 +139,28 @@ func NewGatedStreamClient(respTimeout, firstByte time.Duration, lane Lane, class
 }
 
 func newClient(respTimeout, firstByte time.Duration, lane Lane, class Class) *Client {
-	// The transport is the one door's transport: lanonly builds it with the
-	// local-network dialer in it and no proxy, and every setting below is this
-	// package's own. The DialContext is then wrapped, not replaced by accident —
-	// gatedDialer holds the lane ticket around the same lanonly dial, so a
-	// connection that gets scheduled is still a connection that cannot leave the
-	// LAN. signRT sits over traceRT (see sign.go): the trace and the lane gate
-	// must see the signed request, and Preempting clones the transport under both
-	// wrappers.
-	tr := lanonly.Transport(3 * time.Second)
-	tr.DialContext = gatedDialer(lane, class)
-	tr.ResponseHeaderTimeout = firstByte
-	// Deliberately NO MaxConnsPerHost. One connection to an orb at a time
-	// is exactly what the orb's single-task httpd can serve, and it is
-	// achieved here by the DialGate (lane): every hub client shares one
-	// gate, so the grant is per-orb across all four, not per-transport.
-	// Capping the transport as well would be redundant for a gated client
-	// and actively wrong for the resend path: when the orb RSTs a POST
-	// mid-write (a store that reboots it, an h_ota that answers nothing),
-	// orbnet resends on a fresh connection, and a one-slot transport cap
-	// can make that immediate re-dial wait for the just-killed socket's
-	// slot to be reclaimed — the fast retry TestDevicePostResendsOnceOnDead
-	// Socket exists to guarantee. DisableKeepAlives already means one live
-	// connection per request, which is what an ungated bench client needs.
-	tr.MaxIdleConnsPerHost = 2
-	tr.DisableKeepAlives = true
+	// signRT sits over traceRT (see sign.go): the trace and the lane gate must see
+	// the signed request, and Preempting clones the transport under both wrappers.
 	return &Client{h: &http.Client{
-		Timeout:   respTimeout,
-		Transport: &signRT{base: &traceRT{class: class, base: tr}},
+		Timeout: respTimeout,
+		Transport: &signRT{base: &traceRT{class: class, base: &http.Transport{
+			DialContext:           gatedDialer(lane, class),
+			ResponseHeaderTimeout: firstByte,
+			// Deliberately NO MaxConnsPerHost. One connection to an orb at a time
+			// is exactly what the orb's single-task httpd can serve, and it is
+			// achieved here by the DialGate (lane): every hub client shares one
+			// gate, so the grant is per-orb across all four, not per-transport.
+			// Capping the transport as well would be redundant for a gated client
+			// and actively wrong for the resend path: when the orb RSTs a POST
+			// mid-write (a store that reboots it, an h_ota that answers nothing),
+			// orbnet resends on a fresh connection, and a one-slot transport cap
+			// can make that immediate re-dial wait for the just-killed socket's
+			// slot to be reclaimed — the fast retry TestDevicePostResendsOnceOnDead
+			// Socket exists to guarantee. DisableKeepAlives already means one live
+			// connection per request, which is what an ungated bench client needs.
+			MaxIdleConnsPerHost: 2,
+			DisableKeepAlives:   true,
+		}}},
 	}}
 }
 

@@ -5,34 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/lanonly"
 )
 
 // The OS maps' tool (radar-plan §2.4, R4). The page builds a place's .orbmap levels in
 // the browser (web/runtime/maps@1/orbmap.js) from OpenMapTiles vector tiles, and writes
 // them to the orb's card. The tiles come through here, for one reason: a tile host asks
-// an offline download for a User-Agent naming the app (§0 ruling 10), and a page cannot
-// set one. So the hub asks, as
+// an offline download for a User-Agent naming the app (OpenFreeMap's terms; §0 ruling
+// 10), and a page cannot set one. So the hub asks, as
 //
 //	gorb-os/<version> (+https://github.com/gregtakacs/gorb-os)
 //
 // and hands the bytes back untouched. It is not an open proxy: it answers only the
 // TileJSON the Map tiles row names and the hosts that TileJSON's tile URLs point at, at
-// most four requests at a time (the plan's fetch).
+// most four requests at a time (the plan's fetch, and OpenFreeMap's ask).
 //
-// SA1 (orb-os-net design ruling 58) narrowed where that source may be: the hub fetches
-// tiles only from the owner's own network. The source is the hub's, kept in its state
-// file, and there is no default — an owner who wants maps points the Map tiles row at an
-// OpenMapTiles TileJSON they serve themselves, and the hub fetches nothing until then.
-// Orb Manager never fetches maps from the internet, and internal/lanonly is what makes
-// that true of the socket as well as of this file.
+// The source is the hub's, kept in its state file: an OpenMapTiles-schema TileJSON,
+// OpenFreeMap's planet by default, and a self-hosted planet is the same tool pointed
+// elsewhere.
+
+const defaultMapTiles = "https://tiles.openfreemap.org/planet"
 
 const (
 	mapsInFlight = 4
@@ -40,19 +36,10 @@ const (
 	mapsTimeout  = 30 * time.Second
 )
 
-// noMapSource is the refusal every door gives while the owner has named no source.
-const noMapSource = "no Map tiles source is set: give the Map tiles row an OpenMapTiles TileJSON served on your own network"
-
-// notLocalMap is the refusal for a source that is not on the owner's own network. It
-// says what to type rather than only what is wrong, because the shape — a planet on
-// one's own box — is the whole idea of the row.
-const notLocalMap = "the Map tiles source must be on your own network: an http(s) URL whose " +
-	"host is a local address, like http://192.168.1.20:8080/planet"
-
 type mapsFwd struct {
 	mu     sync.Mutex
-	src    string          // the TileJSON URL; "" = the owner has set none
-	hosts  map[string]bool // tile hosts the last TileJSON read through here named, all local
+	src    string          // the TileJSON URL; "" = the default
+	hosts  map[string]bool // tile hosts the last TileJSON read through here named
 	sem    chan struct{}
 	client *http.Client
 }
@@ -62,22 +49,20 @@ func (m *mapsFwd) init() {
 	defer m.mu.Unlock()
 	if m.sem == nil {
 		m.sem = make(chan struct{}, mapsInFlight)
-		// Every fetch this file makes goes out through the one door, so a source
-		// that read as local to mapsURL and turned out not to be is refused by the
-		// dialer before a packet leaves.
-		m.client = lanonly.Client(mapsTimeout)
+		m.client = &http.Client{Timeout: mapsTimeout}
 	}
 }
 
-// source is what the tool will fetch: the owner's URL, or "" for none. There is no
-// default to fall back on; every caller has to answer for the empty case.
 func (m *mapsFwd) source() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.src == "" {
+		return defaultMapTiles
+	}
 	return m.src
 }
 
-// stored is what the state file keeps: "" for no source.
+// stored is what the state file keeps: nothing for the default.
 func (m *mapsFwd) stored() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -87,50 +72,27 @@ func (m *mapsFwd) stored() string {
 func (m *mapsFwd) set(src string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if src == defaultMapTiles {
+		src = ""
+	}
 	if src != m.src {
 		m.hosts = nil // the old source's tile hosts are not this one's
 	}
 	m.src = src
 }
 
-// mapsURL accepts an absolute http(s) URL with a host, no credentials, and that host on
-// this computer or the network it sits on: localhost, or an IP literal IsLAN allows. A
-// name is refused rather than resolved — the hub has no business being a resolver for
-// the map tool, and the host a name happens to mean today is not a promise the owner
-// made when they typed it.
+// mapsURL accepts an absolute http(s) URL with a host and no credentials.
 func mapsURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-		return nil, errors.New(notLocalMap)
-	}
-	if !localMapHost(u) {
-		return nil, errors.New(notLocalMap)
+		return nil, errors.New("a map tiles source is an http(s) URL with a host, like " + defaultMapTiles)
 	}
 	return u, nil
 }
 
-// localMapHost is the host test mapsURL applies, on a URL already parsed: a name is
-// acceptable only as the literal "localhost", and otherwise the host must be an IP
-// literal on the local network. A bracketed IPv6 host arrives without its brackets from
-// Hostname(); a zone is not something this hub dials and refuses.
-func localMapHost(u *url.URL) bool {
-	if strings.Contains(u.Hostname(), "%") {
-		return false
-	}
-	if strings.EqualFold(u.Hostname(), "localhost") {
-		return true
-	}
-	// net.ParseIP answers nil for a name, which is the refusal too.
-	return lanonly.IsLAN(net.ParseIP(u.Hostname()))
-}
-
-// allowed says whether u may be fetched, and whether it is the TileJSON itself. With no
-// source set, nothing is.
+// allowed says whether u may be fetched, and whether it is the TileJSON itself.
 func (m *mapsFwd) allowed(u *url.URL) (ok, isSource bool) {
 	src := m.source()
-	if src == "" {
-		return false, false
-	}
 	su, err := url.Parse(src)
 	if err != nil {
 		return false, false
@@ -143,10 +105,7 @@ func (m *mapsFwd) allowed(u *url.URL) (ok, isSource bool) {
 	return strings.EqualFold(u.Host, su.Host) || m.hosts[strings.ToLower(u.Host)], false
 }
 
-// learn records the hosts a TileJSON's tile templates name — the ones on the owner's own
-// network. A template naming any other host is dropped here rather than left to be
-// refused at the fetch: a TileJSON from a box on the LAN that points its tiles at the
-// internet is a TileJSON this tool cannot use, and the row's answer says so.
+// learn records the hosts a TileJSON's tile templates name.
 func (m *mapsFwd) learn(body []byte) {
 	var tj struct {
 		Tiles []string `json:"tiles"`
@@ -162,7 +121,7 @@ func (m *mapsFwd) learn(body []byte) {
 	for _, t := range tj.Tiles {
 		// a template's {z}/{x}/{y} are not URL syntax; the host is all we read
 		if u, err := url.Parse(strings.NewReplacer("{", "", "}", "").Replace(t)); err == nil &&
-			(u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && localMapHost(u) {
+			(u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
 			m.hosts[strings.ToLower(u.Host)] = true
 		}
 	}
@@ -178,8 +137,7 @@ func (s *Server) routesMaps(mux *http.ServeMux) {
 	mux.Handle("/api/maps/fetch", s.requireControl(http.HandlerFunc(s.handleMapsFetch)))
 }
 
-// GET answers {tilejson, userAgent} — the empty tilejson is the truth about a hub whose
-// owner has set no source; POST {"tilejson": URL} sets it ("" clears it).
+// GET answers {tilejson, default}; POST {"tilejson": URL} sets it ("" = the default).
 func (s *Server) handleMapsSource(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -206,12 +164,11 @@ func (s *Server) handleMapsSource(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{
-		"tilejson": s.maps.source(), "userAgent": mapsUserAgent()}})
+		"tilejson": s.maps.source(), "default": defaultMapTiles, "userAgent": mapsUserAgent()}})
 }
 
 // GET ?u=URL: the source's TileJSON or one of its tiles, fetched as the hub, the bytes
-// and the upstream status passed back. A refusal is 403 with the reason in the body, and
-// a hub with no source set says so with 409 — the request is fine, the hub is not ready.
+// and the upstream status passed back. A refusal is 403 with the reason in the body.
 func (s *Server) handleMapsFetch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET", http.StatusMethodNotAllowed)
@@ -220,10 +177,6 @@ func (s *Server) handleMapsFetch(w http.ResponseWriter, r *http.Request) {
 	u, err := mapsURL(r.URL.Query().Get("u"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if s.maps.source() == "" {
-		http.Error(w, noMapSource, http.StatusConflict)
 		return
 	}
 	ok, isSource := s.maps.allowed(u)

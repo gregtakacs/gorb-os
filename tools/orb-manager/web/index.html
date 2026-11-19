@@ -333,9 +333,10 @@
           <button id="home-set" class="primary" type="button">Set location</button>
         </div>
         <div class="hint" id="home-msg"></div>
-        <p class="hint">Search, use this browser, or type its coordinates: the orb previews the place
-          and its time zone, and Set location stores both.</p>
+        <p class="hint">Search, use this browser, or click the map: the orb previews the place and its
+          time zone, and Set location stores both.</p>
       </div>
+      <div id="home-map" class="homemap"></div>
     </div>
   </article>
 
@@ -378,9 +379,8 @@
       <span class="hint" id="maps-srcmsg"></span>
     </div>
     <p class="hint">Map data &copy; OpenStreetMap contributors, through OpenMapTiles. The Map tiles
-      row takes an OpenMapTiles TileJSON served on your own network, like
-      http://192.168.1.20:8080/planet; there is no default, and the hub fetches nothing from the
-      internet. The hub fetches as gorb-os, at most four tiles at a time.</p>
+      row takes any OpenMapTiles TileJSON; OpenFreeMap's planet is the default, and a planet you
+      host yourself works the same way. The hub fetches as gorb-os, at most four tiles at a time.</p>
   </article>
 
   <article class="card tabpane" data-tab="orb">

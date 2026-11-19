@@ -266,27 +266,26 @@ Offsets are still never hardcoded: the manifest travels inside the bundle beside
 the exact bytes it describes, so a plan cannot mix one build's offsets with
 another build's images.
 
-### No internet
+### No orb-studio.net
 
-Orb Manager talks only to the orbs on your network and to this computer. It has no
-account, no sign-in and no online features: it never contacts orb-studio.net or any other
-internet host. Content moves by hand. A design you downloaded from orb-studio.net is an
-`.orbtheme` file: open an orb, its **Themes** tab, and press **Import a theme**, or use
+Orb Manager has no account, no sign-in and no door onto the design site: it never contacts
+orb-studio.net for themes, apps, firmware or anything else, and it checks nothing against it.
+Ruling 58 took that machinery out of the binary rather than defaulting it off, the `-site`
+switch with it — that flag is unknown now, and the doors it opened answer 404.
+
+Content from the site comes in by hand, like any other file. A design you downloaded there is
+an `.orbtheme` file: open an orb, its **Themes** tab, and press **Import a theme**, or use
 **Import a file** in the app's editor to put it in the Theme library without an orb. An app
-is its signed `.orbapp` file: press **Import an app** on the Apps tab, then **Install**.
-The apps that ship with Orb Manager are already on its shelf. An Orb Manager that once
-linked to the site may still hold `site-link.json` and a `site-inbox` folder in its config
-directory; nothing reads them now, and you may delete them.
+is its signed `.orbapp` file: press **Import an app** on the Apps tab, then **Install**. The
+apps that ship with Orb Manager are already on its shelf. An Orb Manager that once linked to
+the site may still hold `site-link.json` and a `site-inbox` folder in its config directory;
+nothing reads them now, and you may delete them.
 
-The **Maps** tab has no tiles source by default and will never fetch one from the internet.
-The row takes an OpenMapTiles TileJSON served on your own network — an http(s) URL whose
-host is a local address, like `http://192.168.1.20:8080/planet` — and **Make maps** waits
-for that row until you set it. The home card is a name, an offset and a button: the map it
-used to carry is gone, and a location comes from search, this browser, or typed coordinates.
-
-Every connection it opens goes through one dialer that refuses any address that is not on
-this computer or your local network (loopback, 10/8, 172.16/12, 192.168/16, link-local), so
-an orb address or map source elsewhere is refused before anything is sent.
+Everything else is an ordinary program's network. The **Maps** tab fetches OpenMapTiles tiles
+from the source its row names — OpenFreeMap's planet until you point it somewhere else — and
+the home card's map draws OpenStreetMap tiles in your own browser. The hub forwards the tile
+bytes a page asks for, as `gorb-os/<version>`, to the one source the row names and the hosts
+that source's TileJSON lists; it is not an open proxy.
 
 ### Flashing firmware that is not gorb-os
 

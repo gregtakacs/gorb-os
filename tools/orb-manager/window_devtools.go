@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/lanonly"
 )
 
 // --- window lifetime through the browser's own view of it --------------------
@@ -65,10 +63,7 @@ func newWindowTracker(profileDir, url string) *windowTracker {
 		return nil
 	}
 	return &windowTracker{
-		// The DevTools endpoint is Chrome's own, on loopback, and this goes through
-		// the one door anyway: the window tracker is not a hole in the rule that
-		// Orb Manager never leaves the local network.
-		c:    lanonly.Client(2 * time.Second),
+		c:    &http.Client{Timeout: 2 * time.Second},
 		base: "http://127.0.0.1:" + strconv.Itoa(port),
 		url:  url,
 	}

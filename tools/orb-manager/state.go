@@ -62,12 +62,8 @@ type hubState struct {
 	// let the next sweep rebuild from the MAC the lonely board still enumerates,
 	// and the row the operator ended would rise quietly on the first frame.
 	Lonely []string `json:"lonely,omitempty"`
-	// MapTiles is the map tool's TileJSON (maps.go), and it is absent for a hub whose
-	// owner has set no source — which a fresh hub is, because there is no default. What
-	// is written must be on this computer or its network: loadState reads the value
-	// through mapsURL, so a state.json from an older hub naming an internet tile host
-	// loads with no source set, and the next save writes none. A hub that never set one
-	// writes nothing, and an older hub drops it harmlessly.
+	// MapTiles is the map tool's TileJSON (maps.go), absent for OpenFreeMap's default. A
+	// hub that never set one writes nothing, and an older hub drops it harmlessly.
 	MapTiles string `json:"mapTiles,omitempty"`
 	// SA1 step 3: the installation id (the hubState installId key) is gone with the site link it
 	// was minted to be sent to. A state.json written by an older hub that still carries an

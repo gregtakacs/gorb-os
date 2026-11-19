@@ -141,8 +141,9 @@ type Server struct {
 	lib *Library
 	// SA1 step 3: the doors onto the design site are gone, and with them the client that
 	// dialed it, the bundle ticket store, the inbox's lock and the connect attempt that held
-	// the hub's only non-loopback listener. The hub reaches no internet host at all now;
-	// content comes in by hand through the library's own import doors.
+	// the hub's only non-loopback listener. Site content now comes in by hand, through the
+	// library's own import doors; everything else the hub dials is what the owner pointed it
+	// at — an orb address, or the map source the Maps row names.
 	// noAutoInstall turns the join-time install off and leaves every press intact (-no-autoseed),
 	// for a bench run that must not touch a board it is about to instrument.
 	noAutoInstall bool
@@ -484,8 +485,7 @@ type launchFlags struct {
 // the flags bind into. main passes flag.CommandLine; a test builds the same set on a FlagSet
 // of its own, which is the seam TestTheSiteFlagIsUnknown needs: the only honest way to prove
 // a flag is NOT defined is to parse the set that defines all the others. SA1 step 3 removed
-// the last flag that reached the internet with it: the one that used to open the doors onto
-// the design site is gone, not defaulted off.
+// the last flag that opened a door onto the design site: it is gone, not defaulted off.
 func newFlagSet(fs *flag.FlagSet) *launchFlags {
 	var v launchFlags
 	fs.StringVar(&v.addr, "addr", fmt.Sprintf("127.0.0.1:%d", listenPort), "host:port to bind")
@@ -760,9 +760,9 @@ func main() {
 
 	// The dial port is validated here rather than at first use, so a typo surfaces as
 	// a startup message instead of as every orb timing out. This reads the flag itself
-	// rather than asking net.LookupPort: SA1 step 4's static check (nointernet_test.go)
-	// forbids the resolver calls in the hub, and a service name in -orb-port was never
-	// the bench setting the flag describes. A number from 1 to 65535, and nothing else.
+	// rather than asking net.LookupPort: a service name in -orb-port was never the bench
+	// setting the flag describes, and the flag's own help says a number: from 1 to 65535,
+	// and nothing else.
 	if orbPort == "" {
 		orbPort = "80"
 	}
@@ -794,10 +794,11 @@ func main() {
 	defer stopListen()
 	s.startListening(listenCtx)
 
-	// SA1 step 3: the hub dials no internet host of any kind. Steps 1 and 2 took the page's
+	// SA1 step 3: the design site's doors are shut for good. Steps 1 and 2 took the page's
 	// faces and the store, the Updates list and the release check; this one takes the import,
 	// the link, the inbox, Upload and the asset doors, and the -site flag with them. What
-	// listens is discovery, and what is dialed is a LAN address the operator committed to.
+	// listens is discovery, and what is dialed is what the owner named — no account, no
+	// catalog and no release check behind any of it.
 
 	// The cable half of the one list (roster.go). Enabled here rather than in newHub so
 	// the suite never pays for a sysfs read, and watched on the same shutdown as

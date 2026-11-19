@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/lanonly"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbmdns"
 )
 
@@ -595,15 +594,6 @@ func (s *Server) handleAllowIP(w http.ResponseWriter, r *http.Request) {
 	ip := strings.TrimSpace(req.IP)
 	if net.ParseIP(ip) == nil || strings.Contains(ip, ":") {
 		s.jsonErr(w, "not an IPv4 address: "+ip)
-		return
-	}
-	// SA1 (design ruling 58): and the address has to be on this computer or its
-	// network. This door is the one that decides what the proxy may dial at all, so
-	// the rule belongs here as well as in the dialer: an operator who types a public
-	// address gets the sentence, and the grant set never learns a host the hub would
-	// refuse to reach. Loopback is accepted — the bench fake orb is served from there.
-	if !lanonly.IsLAN(net.ParseIP(ip)) {
-		s.jsonErr(w, ip+" is not on your local network: Orb Manager only talks to orbs on the LAN")
 		return
 	}
 	// The MAC is optional and it is not trusted: it is what the operator clicked, and

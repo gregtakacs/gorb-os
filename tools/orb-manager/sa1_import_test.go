@@ -562,15 +562,17 @@ func TestAnAppImportThatIsNotAnOrbappIsRefused(t *testing.T) {
 	}
 }
 
-// sa1OffLAN is the test's own door onto the internet: it refuses every OFF-LAN dial and
-// remembers the host that asked, and it forwards loopback dials to the transport it replaced,
-// untouched and unrecorded. The hub's device clients ride lanonly.Transport and never touch
-// http.DefaultTransport, so a call reaching this one means something in these flows went
-// looking for a network the hub is not allowed to have. The loopback pass-through is what
-// keeps the swap honest about its own blast radius: this package's watcher tests leave a
-// detached browser-watch goroutine polling the loopback hub it last knew, and a guard that
-// refused or recorded that poll would judge THIS test on another test's housekeeping — the
-// poll never leaves the machine, which is exactly the line the claim draws.
+// sa1OffLAN is the test's own door onto the internet: it refuses every dial that is not
+// loopback and remembers the host that asked, and it forwards loopback dials to the
+// transport it replaced, untouched and unrecorded. It is a test's claim about one flow,
+// not a rule about the hub's socket: what these flows import comes from a file the owner
+// downloaded by hand, so an import that put a byte on the wire to a board would have
+// skipped the door it is supposed to go through, and a dial arriving here is the failure
+// itself. The loopback pass-through is what keeps the swap honest about its own blast
+// radius: this package's watcher tests leave a detached browser-watch goroutine polling
+// the loopback hub it last knew, and a guard that refused or recorded that poll would
+// judge THIS test on another test's housekeeping — the poll never leaves the machine,
+// which is exactly the line the claim draws.
 type sa1OffLAN struct {
 	mu    sync.Mutex
 	hosts []string
@@ -587,7 +589,7 @@ func (g *sa1OffLAN) RoundTrip(r *http.Request) (*http.Response, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.hosts = append(g.hosts, r.URL.Host)
-	return nil, errors.New("this hub has no route off the LAN")
+	return nil, errors.New("this import flow dials nothing off this machine")
 }
 
 func (g *sa1OffLAN) asked() []string {
@@ -673,6 +675,6 @@ func TestTheManualImportsNeverLeaveTheLAN(t *testing.T) {
 	}
 
 	if got := guard.asked(); len(got) != 0 {
-		t.Errorf("the hand-carried imports asked for %d off-LAN destinations: %v", len(got), got)
+		t.Errorf("the hand-carried imports asked for %d off-machine destinations: %v", len(got), got)
 	}
 }

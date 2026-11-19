@@ -324,15 +324,13 @@ func TestAFreshHubMintsNothingAndWritesNoStateFile(t *testing.T) {
 	}
 }
 
-// SA1 step 4: the map tool lost its internet default, so a hub whose state file still
-// names one must come up with no source rather than with a plan to fetch it. This is the
-// upgrade path a real owner takes — v1.x answered GET /api/maps/source with its
-// built-in planet host, and an operator who never touched the row has that string
-// in their state file by now — and it is why the load runs mapsURL rather than trusting
-// the field: the refusal happens at the load, not at the first fetch that would have made
-// it a connection. The sentence the row then answers with is maps_test.go's; this test is
-// about the file, which is the part that cannot be re-set by typing.
-func TestAnInternetMapSourceFromAnOlderHubIsDropped(t *testing.T) {
+// SA1b (ruling 58, as the owner clarified it): the map tool has its internet default back,
+// so this upgrade path goes the other way from the way SA1 step 4 wrote it. A v1.x hub
+// answered GET /api/maps/source with OpenFreeMap's planet, and an owner who never touched the
+// row has that string in their state file by now; the hub they upgrade to must go on fetching
+// the maps that owner had. The load runs the value through mapsURL, which accepts it, and the
+// only thing it still refuses is a URL the tool could not use whatever its host.
+func TestAnInternetMapSourceFromAnOlderHubIsKept(t *testing.T) {
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
 	t.Setenv("HOME", cfg)
@@ -341,11 +339,9 @@ func TestAnInternetMapSourceFromAnOlderHubIsDropped(t *testing.T) {
 	}
 	path := filepath.Join(cfg, "orb-manager", "state.json")
 	// A file as the previous release wrote it: a remembered orb, the pre-fill address,
-	// and the map source that release considered the default. The host is spelled in two
-	// pieces the way this package's dead-route tests spell theirs, because a whole
-	// internet tile host written out here is the thing the no-internet grep reads.
+	// and the map source that release considered the default.
 	const old = `{"version":3,"lastIp":"192.168.2.31","grants":{"192.168.2.31":1700000000},` +
-		`"mapTiles":"https://tiles.open` + `freemap.org/planet"}`
+		`"mapTiles":"https://tiles.openfreemap.org/planet"}`
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -356,34 +352,34 @@ func TestAnInternetMapSourceFromAnOlderHubIsDropped(t *testing.T) {
 		t.Fatalf("an internet map source must not make the load fail: %v", s.stateErr)
 	}
 	if n := s.loadState(); n != 1 {
-		t.Fatalf("loadState restored %d addresses, want 1: the map field's problem is the map's", n)
+		t.Fatalf("loadState restored %d addresses, want 1: the map field is the map's own", n)
 	}
-	if got := s.maps.source(); got != "" {
-		t.Errorf("the hub came up planning to fetch %q, want no source at all", got)
+	if got := s.maps.source(); got != "https://tiles.openfreemap.org/planet" {
+		t.Errorf("the hub came up fetching %q, want the source the file names", got)
 	}
 	if !s.grants.allowed("192.168.2.31") {
-		t.Error("a refused map source took the remembered orb with it")
+		t.Error("the map source took the remembered orb with it")
 	}
 	if s.currentOrbIP() != "192.168.2.31" {
 		t.Errorf("the pre-fill address did not come back: %q", s.currentOrbIP())
 	}
 
-	// And the file itself comes clean: the next save has a field to write, and it has
-	// nothing to write in it.
+	// The next save keeps the behaviour rather than the string: that URL IS the default,
+	// and the default is what this file leaves unstored, so an older hub's file converges
+	// on a fresh hub's without the owner's maps changing at all.
 	s.saveState()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if got := readHubState(t, path).MapTiles; got != "" {
+		t.Errorf("saveState wrote %q for the default source, want the field absent", got)
 	}
-	if strings.Contains(string(b), "mapTiles") {
-		t.Errorf("saveState re-emitted the dropped source:\n%s", b)
+	if got := s.maps.source(); got != defaultMapTiles {
+		t.Errorf("after the save the tool fetches %q, want %q", got, defaultMapTiles)
 	}
-	if st := readHubState(t, path); st.Grants["192.168.2.31"] == 0 {
-		t.Error("dropping the source took the remembered grant with it")
+	if readHubState(t, path).Grants["192.168.2.31"] == 0 {
+		t.Error("the round trip lost the remembered grant")
 	}
 
-	// A source on the owner's own network survives the same round trip, which is the
-	// other half of the rule: what is local is kept, not cleared.
+	// A source that is not the default, on the owner's own network, is kept whole on the
+	// same terms: the rule is the URL's shape, not where its host is.
 	if err := os.WriteFile(path, []byte(`{"version":3,"grants":{},"mapTiles":`+
 		`"http://192.168.1.20:8080/planet"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -397,5 +393,19 @@ func TestAnInternetMapSourceFromAnOlderHubIsDropped(t *testing.T) {
 	keep.saveState()
 	if readHubState(t, path).MapTiles != "http://192.168.1.20:8080/planet" {
 		t.Error("the kept source did not survive the save")
+	}
+
+	// What the load has always refused, and still does: a URL the tool cannot use at all
+	// loads as no source, so the row falls back to the default rather than to a broken
+	// promise the fetch would fail.
+	if err := os.WriteFile(path, []byte(`{"version":3,"grants":{},"mapTiles":`+
+		`"ftp://tiles.example.org/planet"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junk := newHub()
+	junk.armState()
+	junk.loadState()
+	if got := junk.maps.stored(); got != "" {
+		t.Errorf("a scheme the tool does not speak loaded as %q, want nothing stored", got)
 	}
 }

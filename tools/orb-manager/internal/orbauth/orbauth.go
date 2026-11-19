@@ -35,8 +35,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/lanonly"
 )
 
 // Protocol constants, §1 through §7. An id is 8 random bytes shown as 16 lowercase hex, and a
@@ -547,18 +545,8 @@ type Client struct {
 	ID     string // our caller id, 16 hex
 }
 
-// lanClient is what a caller that named no HTTP client gets: the one door's
-// client, with no whole-request timeout because orbauth's budgets are the
-// per-call ones §10 gives. It is shared the way http.DefaultClient used to be —
-// a Transport is a connection pool, and one pool is the point — and it is not
-// http.DefaultClient, so it ignores the environment's proxy and refuses any
-// address that is not on this machine or its network.
-var lanClient = lanonly.Client(0)
-
-// NewClient points a client at an orb, at "host" or "http://host:port". A bare
-// host gets §10's port. The HTTP client it arrives with dials through
-// internal/lanonly, so a base pointing off the local network is refused at dial
-// time rather than answered.
+// NewClient points a client at an orb, at "host" or "http://host:port". A bare host gets §10's
+// port.
 func NewClient(base string) *Client {
 	if !strings.Contains(base, "://") {
 		host := strings.TrimSuffix(base, "/")
@@ -567,7 +555,7 @@ func NewClient(base string) *Client {
 		}
 		base = "http://" + host
 	}
-	return &Client{Base: strings.TrimSuffix(base, "/"), HTTP: lanClient}
+	return &Client{Base: strings.TrimSuffix(base, "/"), HTTP: http.DefaultClient}
 }
 
 // Post sends one request with whatever headers the caller named and returns the status, the
@@ -602,9 +590,7 @@ func (c *Client) client() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	// Not http.DefaultClient: that one follows the environment's proxy and dials
-	// anything. A caller that named no client still gets the local network's door.
-	return lanClient
+	return http.DefaultClient
 }
 
 // refusalOf turns an answer into the *Err it says it is, keeping the epoch and boot §4 sends with

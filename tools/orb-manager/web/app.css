@@ -319,15 +319,16 @@ body:has(.mask:not([hidden])){overflow:hidden}
   padding:6px 10px;border-radius:6px;cursor:pointer;font:inherit}
 .tzrow:hover{border-color:var(--acc)}
 .tzrow.cur{border-color:var(--acc);font-weight:600}
-/* Location (owner, 2026-11-04; the SA1 map card, owner, 2026-11-19): one column of
-   controls. The home card's map is gone — a card is a name, an offset and a button —
-   and the grid rule stays only as long as one column means the same as a block. */
-.locgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start;margin-top:8px}
+/* Location (owner, 2026-11-04): the controls beside a map sized to what it shows, not a
+   page-wide strip under them. Below 820 px the map drops under the controls. */
+.locgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);gap:16px;align-items:start;margin-top:8px}
 .locside{display:flex;flex-direction:column;gap:10px;min-width:0}
 .locside input{width:100%}
 .locbtns{display:flex;gap:8px;flex-wrap:wrap}
 .locnext{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--focus);border-radius:8px}
 .locnext[hidden]{display:none}
+.homemap{height:300px;border:1px solid var(--line);border-radius:8px}
+@media (max-width:820px){.locgrid{grid-template-columns:minmax(0,1fr)}}
 /* App settings: one page per app, each setting a block with its own help and links */
 .apsset{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0}
 .apsset p{margin:6px 0;max-width:72ch}

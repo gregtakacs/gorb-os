@@ -160,8 +160,12 @@ waits or is confirmed (checked where they answer `pairing_on_glass`, after it).
 | `no_reset` | 410 | `that factory reset is not waiting any more` |
 | `too_late` | 409 | `the orb is already erasing itself` |
 | `reset_on_glass` | 409 | `a factory reset is waiting on the orb's screen` |
+| `confirm_on_glass` | 409 | `a confirmation is waiting on the orb's screen` |
 
 Removed: `not_over_lan`.
+
+The last row joined at the K1 integration (`docs/specs/ki-1-fw-cards.md`): the control routes
+answer it while K1's knob confirm card is up, after `reset_on_glass`.
 
 ## 5. The orb's address: its IP (amends K2 §9's last sentence)
 

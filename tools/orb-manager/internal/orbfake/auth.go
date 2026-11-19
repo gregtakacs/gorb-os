@@ -35,10 +35,11 @@ type k2 struct {
 	listen string // -addr's host: the address the double binds is one of its own names (§8 step 1)
 	lport  int    // -addr's port; 0 says nobody told the double where it listens
 
-	shown []string // §7: every show that got through, oldest first
-	knobs []string // §7: every knob event that got through, oldest first
-	on    string   // the app on the display, "" for one of the orb's own pages
-	armed bool     // a press has given the knob to whatever is on the display
+	shown []string  // §7: every show that got through, oldest first
+	knobs []string  // §7: every knob event that got through, oldest first
+	knob  chan bool // the hand on the dial: one value per press, so a hold can wait on it
+	on    string    // the app on the display, "" for one of the orb's own pages
+	armed bool      // a press has given the knob to whatever is on the display
 
 	own   *Orb   // the device this state is, for the one timer the mode runs
 	press bool   // -autopress: presses a pairing code a second after it lands, a reset card two s later
@@ -68,7 +69,7 @@ func (o *Orb) Enforce(on bool) {
 		return
 	}
 	k := &k2{ip: o.devIPLocked(), mac: o.devMACLocked(), press: o.autoPress, file: o.k2file,
-		listen: o.k2listen, lport: o.k2port}
+		listen: o.k2listen, lport: o.k2port, knob: make(chan bool, 8)}
 	boot, err := orbauth.NewBootID()
 	if err != nil { // a platform with no random source has no business signing anything
 		panic("orbfake: no boot id: " + err.Error())
@@ -85,6 +86,9 @@ func (o *Orb) Enforce(on bool) {
 	base := time.Now()
 	s.SetClock(func() int64 { return statusEpoch + int64(time.Since(base)/time.Second) })
 	k.v = &orbauth.Verifier{S: s, Debug: true, Glass: orbGlass{k: k, o: o}}
+	// A boot takes the glass clean, and that includes a confirm card a gate with the auth down
+	// had left on it: the slot it belonged to is a new one.
+	o.confirmTitle, o.confirmBody = "", ""
 	k.own = o
 	o.k2 = k
 	if k.file != "" {
@@ -216,6 +220,38 @@ func (o *Orb) ResetOnGlass() (name, kind, state string, ok bool) {
 func (o *Orb) Knob(press bool) {
 	o.mu.Lock()
 	k := o.k2
+	// ki-2 contract 12: K1's confirm card owns the dial before the pairing card does, before the reset
+	// card does, and before the app on the display — the same precedence the firmware's router
+	// gives it. Either mode can hold the card: the enforcing one in the auth session, the gate
+	// down double in its stash, and the hand at the glass cannot tell them apart.
+	var onGlass bool
+	switch {
+	case k != nil && k.v != nil:
+		_, _, onGlass = k.v.ConfirmOnGlass()
+	case o.confirmTitle != "" || o.confirmBody != "":
+		onGlass = true
+	}
+	if onGlass {
+		if k != nil {
+			k.armed = false // the dial belongs to the card, not to whatever is behind it
+			select {
+			case k.knob <- press:
+			default: // no waiter: the press is the card's own dismissal, and nothing more
+			}
+		} else if o.confirmKnob != nil {
+			select {
+			case o.confirmKnob <- press:
+			default:
+			}
+		} else {
+			o.confirmTitle, o.confirmBody = "", ""
+		}
+		o.mu.Unlock()
+		if press {
+			fmt.Println("confirm card pressed")
+		}
+		return
+	}
 	o.mu.Unlock()
 	if k == nil {
 		return

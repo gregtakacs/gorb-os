@@ -1726,12 +1726,13 @@ func TestReset(t *testing.T) {
 	// order check that passes is a row-set check, and it cannot be written without naming what
 	// the amendment deleted.
 	order := []string{"wrong_host", "unpaired", "stale_boot", "stale_time", "bad_signature", "replayed",
-		"forbidden", "card_busy", "no_reset", "too_late", "reset_on_glass", "busy", "slow_down",
+		"forbidden", "card_busy", "no_reset", "too_late", "reset_on_glass", "confirm_on_glass",
+		"busy", "slow_down",
 		"too_large", "bad_request", "json_only", "full", "pairing_busy", "no_pairing", "bad_commit",
 		"bad_key", "no_such_caller", "no_such_app", "not_walkable", "pairing_on_glass",
 		"not_app_on_glass", "not_armed"}
 	if len(Refusals) != len(order) {
-		t.Fatalf("the table has %d rows, K2b's amendment leaves %d", len(Refusals), len(order))
+		t.Fatalf("the table has %d rows, K2b's amendment and ki-1's leave %d", len(Refusals), len(order))
 	}
 	byName := map[string]Refusal{}
 	for i, r := range Refusals {
@@ -1749,6 +1750,7 @@ func TestReset(t *testing.T) {
 		{"no_reset", 410, "that factory reset is not waiting any more"},
 		{"too_late", 409, "the orb is already erasing itself"},
 		{"reset_on_glass", 409, "a factory reset is waiting on the orb's screen"},
+		{"confirm_on_glass", 409, "a confirmation is waiting on the orb's screen"},
 	} {
 		got := refuse(tc.name, 0, "")
 		if got.Status != tc.status || got.Say != tc.say {
@@ -1848,4 +1850,295 @@ func rstField(body []byte, key string) string {
 		return s
 	}
 	return string(raw)
+}
+
+// TestConfirmSlot is ki-1's contract read at the Session: the one card, the guards that refuse a second
+// question while it stands, and the two orderings the firmware's own guards keep — a reset that
+// outranks an ask, and a dead pairing that stops blocking one.
+func TestConfirmSlot(t *testing.T) {
+	v, clk := newTestVerifier(t, 1763450000)
+	s := v.S
+	const body = "Install firmware v1.9.0 over v1.8.3? Press the knob to allow. Turn it to cancel."
+	commit := strings.Repeat("ab", 32) // 64 hex: a commitment this route cannot tell from a real one
+	if _, _, ok := s.ConfirmOnGlass(); ok {
+		t.Fatal("a fresh session has no card on the glass")
+	}
+	if !s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Fatal("an empty slot, an empty orb: the ask is refused")
+	}
+	title, got, ok := s.ConfirmOnGlass()
+	if !ok || title != "OLDER FIRMWARE" || got != body {
+		t.Errorf("the getter lost the card's words: %q %q", title, got)
+	}
+	if s.ConfirmBegin("SAME RELEASE", body) {
+		t.Error("a second card went up on top of the first")
+	}
+	s.ConfirmEnd()
+	if _, _, ok := s.ConfirmOnGlass(); ok {
+		t.Error("ConfirmEnd left a card up")
+	}
+	s.ConfirmEnd() // twice is the same no the C's hide gives twice
+	if !s.ConfirmBegin("SAME RELEASE", body) {
+		t.Fatal("the slot is not reusable after the first card came down")
+	}
+	s.ConfirmEnd()
+
+	// The words a card can carry: both lines, at the exact ceilings the firmware's arrays
+	// measure, and nothing at all outside them. A blank line would render as a knob owning an
+	// empty screen.
+	for _, tc := range []struct {
+		title, body string
+		ok          bool
+		why         string
+	}{
+		{"", body, false, "no title"},
+		{"T", "", false, "no body"},
+		{strings.Repeat("A", 15), body, true, "ORB_CONFIRM_TITLE_MAX, 15"},
+		{strings.Repeat("A", 16), body, false, "one over"},
+		{"T", strings.Repeat("b", 160), true, "ORB_CONFIRM_BODY_MAX, 160"},
+		{"T", strings.Repeat("b", 161), false, "one byte over"},
+		// The firmware's longest sentence, with both stamps at their 20-character clamp, fits.
+		{"FIRMWARE", "Install firmware " + strings.Repeat("9", 20) + "? This orb can't tell if it is newer than " +
+			strings.Repeat("8", 20) + ". Press the knob to allow. Turn it to cancel.", true, "the longest card the fake raises"},
+	} {
+		if got := s.ConfirmBegin(tc.title, tc.body); got != tc.ok {
+			t.Errorf("ConfirmBegin(%q, %d of body) = %v, want %v (%s)",
+				tc.title, len(tc.body), got, tc.ok, tc.why)
+		}
+		s.ConfirmEnd()
+	}
+
+	// A stamp with a NUL in it is the C's snprintf stopping there, and the card is the prefix.
+	if !s.ConfirmBegin("OLDER\x00FIRMWARE", body+"\x00more") {
+		t.Fatal("the ask that carries a NUL is refused outright")
+	}
+	if title, got, _ = s.ConfirmOnGlass(); title != "OLDER" || got != body {
+		t.Errorf("the NUL cut to the wrong place: %q %q", title, got)
+	}
+	s.ConfirmEnd()
+
+	// A pairing in flight is glass in use.
+	if _, _, _, e := s.PairBegin("desk", "manager", commit); e != nil {
+		t.Fatalf("PairBegin: %v", e)
+	}
+	if s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Error("the confirm card went up over a pairing that has not been revealed")
+	}
+	*clk += RevealS + 1 // the pairing dies, and the ask goes up in its place
+	if !s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Fatal("a dead pairing still refused the card")
+	}
+	if _, _, ok := s.ConfirmOnGlass(); !ok {
+		t.Fatal("the card that replaced a dead pairing is not on the glass")
+	}
+	s.ConfirmEnd()
+
+	// An answered pairing is glass let go: the card is off the screen the moment the press lands,
+	// so the ask goes up over the record the pairing left behind. Handshake by hand, because the
+	// helper reads the pair record out of the session and so ends the state this looks at.
+	pk, err := NewKeyPair()
+	if err != nil {
+		t.Fatalf("NewKeyPair: %v", err)
+	}
+	pid, _, _, e := s.PairBegin("phone", "phone", CommitHex(pk.Public))
+	if e != nil {
+		t.Fatalf("PairBegin: %v", e)
+	}
+	if e := s.PairReveal(pid, hex.EncodeToString(pk.Public)); e != nil {
+		t.Fatalf("PairReveal: %v", e)
+	}
+	if s.ConfirmBegin("OLDER FIRMWARE", body) { // pConfirm: the code is on the glass
+		t.Error("the confirm card went up over a pairing the knob has not answered")
+	}
+	if e := s.PairKnob(true); e != nil {
+		t.Fatalf("PairKnob: %v", e)
+	}
+	if _, _, ok := s.PairOnGlass(); ok {
+		t.Fatal("the press left the pairing card on the glass")
+	}
+	if !s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Error("a finished pairing still refused the confirm card")
+	}
+	if _, _, ok := s.ConfirmOnGlass(); !ok {
+		t.Fatal("the card that replaced a finished pairing is not on the glass")
+	}
+	s.ConfirmEnd()
+
+	// The caller that handshake made is what §3.2's reset door asks for: read off the list, since
+	// the helper that pairs and waits would take the pair record out of the session as it goes.
+	var phone *Caller
+	for _, p := range s.Paired() {
+		if p.Name == "phone" {
+			phone = s.Caller(p.ID)
+		}
+	}
+	if phone == nil {
+		t.Fatal("the handshake left no phone on the list")
+	}
+	// The reset's three shapes: waiting, armed, gone. And the one-card rule as item 4 writes it:
+	// the reset that arrives second is the one refused, and the card it lost to stays up — a route
+	// that hid a card it never raised would answer this caller's next request with a different
+	// wall than the glass shows.
+	if !s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Fatal("the ask under the reset did not go up")
+	}
+	if _, e := s.ResetRequest(phone); e == nil || e.Code != "card_busy" {
+		t.Errorf("a reset under the confirm card: %v, want card_busy", e)
+	}
+	if _, _, ok := s.ConfirmOnGlass(); !ok {
+		t.Error("the refused reset took the confirm card down, which is not its slot to clear")
+	}
+	if _, _, _, ok := s.ResetOnGlass(); ok {
+		t.Error("the refused reset raised a reset card of its own")
+	}
+	// The key wall is still the first wall: ki-1's card did not give a key a seat at the reset
+	// door, whatever the glass is doing. The card from a moment ago is still the one standing.
+	if _, _, _, _, ke := s.Keys(phone, strings.Repeat("b", NonceHex), "bench", "signed",
+		[]string{"read"}); ke != nil {
+		t.Fatalf("Keys: %v", ke)
+	}
+	var key *Caller
+	for _, p := range s.Paired() {
+		if c := s.Caller(p.ID); c != nil && c.Kind == "key" {
+			key = c
+		}
+	}
+	if key == nil {
+		t.Fatal("the key mint is not on the list")
+	}
+	if s.ConfirmBegin("SAME RELEASE", body) {
+		t.Fatal("a second ask went up over the card the reset just lost to")
+	}
+	if _, e := s.ResetRequest(key); e == nil || e.Code != "forbidden" {
+		t.Errorf("a key asking for a reset under a confirm card: %v, want forbidden", e)
+	}
+	if _, _, ok := s.ConfirmOnGlass(); !ok {
+		t.Error("the forbidden request took the confirm card down, which is not its to take")
+	}
+	s.ConfirmEnd()
+	if _, e := s.ResetRequest(phone); e != nil {
+		t.Fatalf("the confirm card out of the way, the reset is refused too: %v", e)
+	}
+	if s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Error("the confirm card went up over a reset that is waiting")
+	}
+	if s.ResetKnob(true) { // too soon: the arm delay ignores it, the card waits on
+		t.Fatal("the press landed inside the arm delay")
+	}
+	if s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Error("an armed reset let the confirm card up")
+	}
+	// A turned-down reset is the third way the glass frees: the card is gone, so the ask is back.
+	if s.ResetKnob(false) {
+		t.Fatal("the turn reported a confirmation")
+	}
+	if !s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Error("a cancelled reset still refused the confirm card")
+	}
+	s.ConfirmEnd()
+	if _, e := s.ResetRequest(phone); e != nil {
+		t.Fatalf("the second reset request: %v", e)
+	}
+	*clk += ResetArmMs/1000 + 1
+	if !s.ResetKnob(true) {
+		t.Fatal("the press after the arm delay did not confirm")
+	}
+	if s.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Error("the confirm card went up over a reset that is erasing")
+	}
+	// Item 7 is the point of the whole shape: the card is not the factory reset's to clear, because
+	// the wipe holds the lock the card's own guard takes. A confirmed reset is the wipe's own to
+	// finish, and once it has, the ask that was refused under it goes up — and a second wipe
+	// arriving under that ask leaves it standing. A FactoryReset that reached for the confirm slot
+	// would self-deadlock right here rather than return.
+	s.FactoryReset()
+	if _, _, _, ok := s.ResetOnGlass(); ok {
+		t.Error("the wipe left its own reset card standing")
+	}
+	if !s.ConfirmBegin("FIRMWARE", body) {
+		t.Error("the wipe left the reset card's slot occupied as well")
+	}
+	s.FactoryReset()
+	if title, _, ok := s.ConfirmOnGlass(); !ok || title != "FIRMWARE" {
+		t.Error("FactoryReset cleared the confirm card, which is §2.3's whole rule")
+	}
+	if len(s.Paired()) != 0 {
+		t.Error("the wipe left callers behind")
+	}
+
+	// Item 3 and its position: PairBegin answers card_busy over a confirm card — the same row a
+	// reset card answers, and checked at the same place, ahead of pairing_busy — and pairs once the
+	// card is down. (A confirm card and a live pairing never co-exist in this mirror, which is the
+	// guard's own point: the second ask of the two is the one refused.)
+	if _, _, _, e := s.PairBegin("guest", "sdk", commit); e == nil || e.Code != "card_busy" {
+		t.Errorf("a begin over the card the second wipe lost to: %v, want card_busy", e)
+	}
+	s.ConfirmEnd()
+	if _, _, _, e := s.PairBegin("desk", "manager", commit); e != nil {
+		t.Errorf("after ConfirmEnd the pairing is refused too: %v", e)
+	}
+}
+
+// TestControlRefusesConfirmCard is ki-1's contract item 11: the two control doors K2b built for the
+// pairing and reset cards read the confirm card too, and answer it with the row item 5 adds for it.
+func TestControlRefusesConfirmCard(t *testing.T) {
+	v, _ := newTestVerifier(t, 1763450000)
+	g := &aGlass{}
+	v.Glass = g
+	phone := pairCaller(t, v, "phone", "phone", nil)
+	const body = "Install firmware v1.9.0 over v1.8.3? Press the knob to allow. Turn it to cancel."
+
+	ask := func(path, body string) Answer {
+		return respond(t, v, signed(v, phone, http.MethodPost, path, []byte(body)))
+	}
+	if a := ask("/api/v1/control/show", `{"slug":"pomodoro"}`); a.Status != 200 {
+		t.Fatalf("the door is shut before any card: %d %s", a.Status, a.Body)
+	}
+	if !v.S.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Fatal("the card did not go up")
+	}
+	for _, tc := range []struct{ path, body string }{
+		{"/api/v1/control/show", `{"slug":"carousel"}`},
+		{"/api/v1/control/knob", `{"press":true}`},
+	} {
+		a := ask(tc.path, tc.body)
+		_, _, tok := v.S.ConfirmOnGlass()
+		t.Logf("after %s: status=%d body=%s slot ok=%t", tc.path, a.Status, a.Body, tok)
+		if a.Status != 409 || !strings.Contains(string(a.Body), `"confirm_on_glass"`) ||
+			!strings.Contains(string(a.Body), "a confirmation is waiting on the orb's screen") {
+			t.Errorf("%s under the confirm card = %d %s", tc.path, a.Status, a.Body)
+		}
+	}
+	if len(g.shown) != 1 {
+		t.Errorf("the show that was refused reached the glass: %v", g.shown)
+	}
+	v.S.ConfirmEnd()
+	if a := ask("/api/v1/control/show", `{"slug":"pomodoro"}`); a.Status != 200 {
+		t.Errorf("with the card down the door sticks shut: %d %s", a.Status, a.Body)
+	}
+
+	// The order the two cards reach the door in, which is the order they reach the glass in: the
+	// confirm card is standing, so the reset that arrives second is the one refused and the door
+	// still answers with the card that is actually up.
+	v.S.ConfirmBegin("OLDER FIRMWARE", body)
+	if _, e := v.S.ResetRequest(phone); e == nil || e.Code != "card_busy" {
+		t.Fatalf("a reset under the confirm card: %v, want card_busy", e)
+	}
+	if a := ask("/api/v1/control/knob", `{"press":true}`); a.Status != 409 ||
+		!strings.Contains(string(a.Body), `"confirm_on_glass"`) {
+		t.Errorf("the door read the wrong card: %d %s", a.Status, a.Body)
+	}
+	// And the other way round: with the reset card up, the ask that arrives second never goes up,
+	// so the door's answer is the reset card's own sentence rather than the new row's.
+	v.S.ConfirmEnd()
+	if _, e := v.S.ResetRequest(phone); e != nil {
+		t.Fatalf("ResetRequest: %v", e)
+	}
+	if v.S.ConfirmBegin("OLDER FIRMWARE", body) {
+		t.Fatal("the ask that lost to a reset went up anyway")
+	}
+	a := ask("/api/v1/control/knob", `{"press":true}`)
+	if a.Status != 409 || !strings.Contains(string(a.Body), `"reset_on_glass"`) {
+		t.Errorf("the reset card's own refusal came back as: %d %s", a.Status, a.Body)
+	}
 }

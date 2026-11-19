@@ -1658,8 +1658,8 @@ func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
 	base := designRows(t, designSpec(t))
 	kb := readK2b(t)
 	amended := designRowsOf(t, kb)
-	if len(amended) != 4 {
-		t.Fatalf("k2b §4 amends the table with four rows, the document has %d", len(amended))
+	if len(amended) != 5 { // K2b's four, and the integration's confirm_on_glass (ki-1)
+		t.Fatalf("k2b §4 amends the table with five rows, the document has %d", len(amended))
 	}
 	// §4 removes a row by writing a sentence about it. The test reads the code out of that sentence
 	// rather than repeating it, so the only file that ever names the dead code is the document that

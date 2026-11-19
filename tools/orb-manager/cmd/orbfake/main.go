@@ -23,14 +23,18 @@
 //	orbfake -paired                     # K2's enforcing mode: status says auth:1 and every
 //	                                    # write needs a paired key (§3-§9). Pair from another
 //	                                    # terminal with apps/sdk/orbsdk.py pair <addr>.
-//	orbfake -paired -autopress          # also answer each pairing and each factory reset at the
-//	                                    # glass: the code line is printed when a reveal lands and
-//	                                    # the knob is pressed one second later, and the reset card
-//	                                    # line ("factory reset card: ..." and "factory reset
-//	                                    # confirmed") is printed around the press two seconds
-//	                                    # after the card appears. Without -autopress the pairing
-//	                                    # code is still printed, but nothing presses, and
-//	                                    # -autopress is the only way to answer in a headless run.
+//	orbfake -paired -autopress          # also answer each pairing, each factory reset and each
+//	                                    # K1 confirm at the glass: the code line is printed when a
+//	                                    # reveal lands and the knob is pressed one second later,
+//	                                    # the reset card line ("factory reset card: ..." and
+//	                                    # "factory reset confirmed") is printed around the press
+//	                                    # two seconds after the card appears, and a confirm card
+//	                                    # ("confirm card: ...", then "confirm card pressed") is
+//	                                    # pressed two seconds after it goes up too — which is what
+//	                                    # lets a headless run stage a downgrade it physically
+//	                                    # approved. Without -autopress the pairing code is still
+//	                                    # printed, but nothing presses, and -autopress is the only
+//	                                    # way to answer in a headless run.
 //	orbfake -paired -paired-file PATH   # keep the paired list in PATH across restarts.
 package main
 
@@ -68,6 +72,12 @@ func main() {
 		orbfake.Theme{Name: "damaged", Why: "art short", Bytes: 12, Serial: 2, OK: false},
 	)
 	f.Verbose = true
+	// A headless run has no finger at the glass, and a K1 push that waits for one fails the
+	// way an orb with nobody standing at it fails: refused. The double presses instead, the
+	// way -autopress presses the pairing code — so a run that pushes firmware at this fake
+	// sees the card, and sees it answered two seconds later. A driver that wants some other
+	// answer files it with orbfake.New's SetKnobAnswer, which is what the hub's tests do.
+	f.SetKnobAnswer("hold")
 
 	// The scan the double serves is async because the firmware's is, so a human needs
 	// something playing the role of the radio task or the wizard hangs on "scanning"

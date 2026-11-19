@@ -10,12 +10,14 @@ package orbfake
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 )
@@ -808,6 +810,190 @@ func offsetFor(tz string) int {
 	return 0
 }
 
+// --- the K1 confirm card, ki-2 contract 8 -------------------------------------------------
+
+// confirmWaitDefault is the double's patience with a hand at the glass, the firmware's
+// ORB_CONFIRM_WAIT_MS (main/app/orb_confirm.h) in Go's own unit: a minute, because that is
+// how long a person standing at the orb gets to decide. A test of that minute does not have
+// to wait it out — SetConfirmWait says how long to hold.
+const confirmWaitDefault = 60 * time.Second
+
+// otaConfirmWords copies main/net/orb_net.c's ota_confirm_words, words and all: the title is
+// the kind of not-provably-newer this is and the body the sentence under it. `which` keeps the
+// C function's numbering — 0 an older install, 1 a differently-built copy of the release being
+// run, 2 a stamp that cannot be read — and the stamps reach the card clamped to twenty of them,
+// runes here where the C counts bytes: a build stamp is ASCII by construction, and the clamp is
+// a display bound rather than an encoding question.
+func otaConfirmWords(from, to string, which int) (title, body string) {
+	trunc := func(s string) string {
+		if r := []rune(s); len(r) > 20 {
+			return string(r[:20])
+		}
+		return s
+	}
+	fc, tc := trunc(from), trunc(to)
+	switch which {
+	case 0:
+		return "OLDER FIRMWARE", fmt.Sprintf(
+			"Install firmware %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	case 1:
+		return "SAME RELEASE", fmt.Sprintf(
+			"Install another build of %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	default:
+		return "FIRMWARE", fmt.Sprintf("Install firmware %s? This orb can't tell if it is newer"+
+			" than %s. Press the knob to allow. Turn it to cancel.", tc, fc)
+	}
+}
+
+// appConfirmWords copies main/app/orb_app_install.c's app_confirm_words: the same three sentences
+// the OTA card speaks, with `app` where the firmware's says `firmware`, OLDER APP and APP as the
+// firmware's titles for the same two cases, and the same twenty-rune clamp on the stamps. The
+// install gate asks with these words, which is why one slot answers both askers: the firmware's
+// orb_confirm has exactly one core.
+func appConfirmWords(from, to string, which int) (title, body string) {
+	trunc := func(s string) string {
+		if r := []rune(s); len(r) > 20 {
+			return string(r[:20])
+		}
+		return s
+	}
+	fc, tc := trunc(from), trunc(to)
+	switch which {
+	case 0:
+		return "OLDER APP", fmt.Sprintf(
+			"Install app %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	case 1:
+		return "SAME RELEASE", fmt.Sprintf(
+			"Install another build of %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	default:
+		return "APP", fmt.Sprintf("Install app %s? This orb can't tell if it is newer"+
+			" than %s. Press the knob to allow. Turn it to cancel.", tc, fc)
+	}
+}
+
+// confirmKind reads the order the route already reached — firmware.OrderAsk, which means
+// "not provably newer" — and names which of the three cards the firmware's wording splits that
+// into. Order folds the reasons into one verdict, so the reason comes from the stamps themselves
+// exactly as h_ota_body reads them: stamps that do not parse at all is the card that says so
+// (`which` 2), stamps that parse and sit equal is a rebuild of the same release (1), and anything
+// else the two stamps disagree about is the older install (0) — the C does not ask which way.
+func confirmKind(installed, incoming string) int {
+	a, aok := firmware.ParseVersion(installed)
+	b, bok := firmware.ParseVersion(incoming)
+	if !aok || !bok {
+		return 2
+	}
+	if a.Compare(b) == 0 {
+		return 1
+	}
+	return 0
+}
+
+// confirmBeginLocked is orb_confirm_ask's guard, on the auth session when the gate is up and on
+// the stash when it is down. Callers hold o.mu and nothing deeper: the session takes its own
+// lock inside, which is the one order this double is allowed (o.mu, then the session's) and the
+// order the race test proves it keeps.
+func (o *Orb) confirmBeginLocked(title, body string) bool {
+	if o.k2 != nil && o.k2.v != nil {
+		return o.k2.v.S.ConfirmBegin(title, body)
+	}
+	if o.confirmTitle != "" || o.confirmBody != "" {
+		return false // the slot is a slot with the gate down too
+	}
+	o.confirmTitle, o.confirmBody = title, body
+	if o.confirmKnob == nil {
+		o.confirmKnob = make(chan bool, 8)
+	}
+	return true
+}
+
+// confirmEndLocked is orb_confirm_hide from whoever holds the card: the session's slot when the
+// gate is up, the stash when it is down. Going down twice is the same no either way.
+func (o *Orb) confirmEndLocked() {
+	if o.k2 != nil && o.k2.v != nil {
+		o.k2.v.S.ConfirmEnd()
+		return
+	}
+	o.confirmTitle, o.confirmBody = "", ""
+}
+
+// ConfirmOnGlass is the double's own read of the slot, for a test and for any door that has to
+// tell a refusal from a hold: the card's two lines, and whether one is up at all.
+func (o *Orb) ConfirmOnGlass() (title, body string, ok bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.k2 != nil && o.k2.v != nil {
+		return o.k2.v.ConfirmOnGlass()
+	}
+	if o.confirmTitle == "" && o.confirmBody == "" {
+		return "", "", false
+	}
+	return o.confirmTitle, o.confirmBody, true
+}
+
+// confirmWaitLocked is the minute, or whatever SetConfirmWait filed in its place.
+func (o *Orb) confirmWaitLocked() time.Duration {
+	if o.confirmWait <= 0 {
+		return confirmWaitDefault
+	}
+	return o.confirmWait
+}
+
+// SetConfirmWait says how long a held confirm card waits for the knob before the orb gives up on
+// it. The double's default is the firmware's minute; a test names a fraction of one.
+func (o *Orb) SetConfirmWait(d time.Duration) {
+	o.mu.Lock()
+	o.confirmWait = d
+	o.mu.Unlock()
+}
+
+// holdResolved is the knob's answer as the held card saw it, and it is one of exactly three: a
+// press, a turn (which the firmware reads as the cancel it is), or nobody at the glass.
+type holdResolved int
+
+const (
+	holdNothing holdResolved = iota
+	holdPress
+	holdTurn
+)
+
+// holdLocked is what K1's confirm card really is: the handler stands in the router's task with
+// the card on the glass, holding no lock while it waits — o.mu goes back, or the caller's own
+// press could never be taken — until the knob answers, the patience runs out, or the caller hangs
+// up. The returned func is the hide, and every caller runs it deferred with the lock back in
+// hand; the card coming down is the one thing all three answers have in common.
+func (o *Orb) holdLocked(k *k2, ctx context.Context, wait time.Duration) (holdResolved, func()) {
+	ch := o.confirmKnob
+	if k != nil && k.knob != nil {
+		ch = k.knob
+	}
+	// The same drain the firmware's ask runs before it waits: a press that landed on a card whose
+	// asker had already given up has no business answering this one.
+	select {
+	case <-ch:
+	default:
+	}
+	hide := func() { o.confirmEndLocked() }
+	if ch == nil { // no waiter at all: nobody is at this glass
+		return holdNothing, hide
+	}
+	o.mu.Unlock()
+	select {
+	case press := <-ch:
+		o.mu.Lock()
+		if press {
+			return holdPress, hide
+		}
+		return holdTurn, hide
+	case <-ctx.Done(): // the caller gave up on the request
+		o.mu.Lock()
+		return holdNothing, hide
+	case <-time.After(wait):
+		o.mu.Lock()
+		return holdNothing, hide
+	}
+}
+
 // --- ota (h_ota, orb_net.c:3522) -------------------------------------------------
 //
 // The firmware's rules, mirrored rather than invented: Content-Length is
@@ -853,10 +1039,63 @@ func (o *Orb) serveOTA(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, `{"error":"same_version","version":`+strconv.Quote(incoming)+`}`)
 		return
 	case firmware.OrderAsk:
-		// The card on the glass, answered by the fixture's knob rather than a hand
-		// on it. Only a press stages; a turn, a long press, and the 60 seconds with
-		// nobody at the orb all refuse the same way, and the refusal names both
-		// stamps because the card did.
+		// The card on the glass, answered by the fixture's knob rather than a hand on it.
+		// Only a press stages; a turn, a long press, and the minute with nobody at the orb
+		// all refuse the same way, and the refusal names both stamps because the card did.
+		//
+		// "hold" is the same card as the firmware runs it: the words go up, this handler
+		// waits for a knob that may never come, and the press, the turn, the timeout or the
+		// caller's own hang-up is what answers it. The second guard the C route runs before
+		// raising the card is not run here: orb_confirm_ask already answered no to that
+		// question by refusing the slot, and a check that ran anyway would be one more place
+		// for the two answers to drift.
+		if d.KnobAnswer == "hold" {
+			title, body := otaConfirmWords(d.FW, incoming, confirmKind(d.FW, incoming))
+			if !o.confirmBeginLocked(title, body) {
+				o.mu.Unlock()
+				writeJSON(w, 409, `{"error":"confirm_busy"}`)
+				return
+			}
+			// The line the glass shows, and the hand -autopress files for it: two seconds,
+			// which is past the arm delay the firmware ignores a sooner press for. The print
+			// is here rather than in k2.after, where the reset card's line prints, because
+			// the ask is gone by the time a response exists to print from — the answer to a
+			// held card IS the card's coming down.
+			fmt.Printf("confirm card: %q %s\n", title, body)
+			if k := o.k2; k != nil && k.press || o.autoPress {
+				time.AfterFunc(2*time.Second, func() {
+					if _, _, ok := o.ConfirmOnGlass(); ok { // the card this timer was for
+						o.Knob(true)
+					}
+				})
+			}
+			k := o.k2
+			wait := o.confirmWaitLocked()
+			answer, hide := o.holdLocked(k, r.Context(), wait)
+			d = o.deviceLocked() // the wait was long enough that the device is re-read
+			hide()               // orb_confirm_hide: the card goes down whatever the answer was
+			switch answer {
+			case holdPress:
+				d.Downlog = append(d.Downlog, "firmware "+d.FW+" -> "+incoming)
+			default:
+				o.mu.Unlock()
+				writeJSON(w, 409, `{"error":"downgrade_not_confirmed","from":`+
+					strconv.Quote(d.FW)+`,"to":`+strconv.Quote(incoming)+`}`)
+				return
+			}
+			break
+		}
+		// The immediate fixtures still go through the one slot, so a pairing or reset card on
+		// the glass refuses this ask exactly as it refuses a held one (the one-card rule).
+		if d.KnobAnswer != "busy" {
+			title, body := otaConfirmWords(d.FW, incoming, confirmKind(d.FW, incoming))
+			if !o.confirmBeginLocked(title, body) {
+				o.mu.Unlock()
+				writeJSON(w, 409, `{"error":"confirm_busy"}`)
+				return
+			}
+			o.confirmEndLocked()
+		}
 		switch d.KnobAnswer {
 		case "press":
 			d.Downlog = append(d.Downlog, "firmware "+d.FW+" -> "+incoming)
@@ -912,6 +1151,11 @@ func (o *Orb) SetOTANextFW(fw string) { o.mu.Lock(); o.deviceLocked().OTANextFW 
 // "press" allows, "turn" cancels, "none" waits out the minute (the default), and
 // "busy" stands for a card already on the glass. K1's pushes are refused without a
 // press, so a test that wants one through names it here.
+//
+// "hold" is the odd one: it files no answer at all. The card goes up, the request waits, and
+// the hand that answers it is a real Orb.Knob — or the patience in SetConfirmWait, or the
+// caller hanging up. A double with no hand on it should say "none", which is what this flag
+// defaults to; a run that wants to behave like an orb somebody is standing at says "hold".
 func (o *Orb) SetKnobAnswer(answer string) {
 	o.mu.Lock()
 	o.deviceLocked().KnobAnswer = answer

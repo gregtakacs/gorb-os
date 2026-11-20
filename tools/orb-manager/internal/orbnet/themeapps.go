@@ -17,8 +17,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 )
 
 // ThemeApp is one entry in the theme enumeration: an installed, enabled app that
@@ -332,9 +335,40 @@ func (c *Client) AppPageAt(ip, slug string) (string, bool) {
 // answer, and the page door reads DeviceError.Status to tell the two apart. A client
 // with no transport is an error too: a caller that means to ask must not be told the
 // app has no page because the asker has no hands.
+//
+// The request is composed here rather than through deviceGet because a hub response
+// must stop waiting when its browser goes away and the counted GET carries no context
+// (orbStatusOnce and PostImageProgress are the same precedent: one ctx-carrying read
+// composed at the call site's own file). The reply follows roundTrip's rules exactly:
+// one maxDeviceReply window, DeviceError for every status over the wire, silence for
+// anything the transport could not carry.
 func (c *Client) AppSettingsRowCtx(ctx context.Context, ip, slug string) (json.RawMessage, error) {
 	if c == nil || c.h == nil || ip == "" || slug == "" {
 		return nil, fmt.Errorf("orbnet: asking a settings row of a client with no transport")
 	}
-	return c.deviceGetCtx(ctx, ip, "/api/v1/apps/settings?id="+url.QueryEscape(slug))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.url(ip, "/api/v1/apps/settings?id="+url.QueryEscape(slug)), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.h.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("orbnet: %s unreachable: %w", req.URL.Host, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDeviceReply+1))
+	if err != nil {
+		return nil, fmt.Errorf("orbnet: reading %s from %s: %w", req.URL.Path, req.URL.Host, err)
+	}
+	if int64(len(raw)) > maxDeviceReply {
+		return nil, fmt.Errorf("orbnet: %s sent more than the %d B a device reply may be", req.URL.Host, maxDeviceReply)
+	}
+	if resp.StatusCode >= 300 {
+		return nil, deviceError(req, resp.StatusCode, raw)
+	}
+	if !json.Valid(raw) {
+		return nil, fmt.Errorf("orbnet: %s answered %s with something that is not JSON: %.120s",
+			req.URL.Host, req.URL.Path, strings.TrimSpace(string(raw)))
+	}
+	return raw, nil
 }

@@ -2,7 +2,6 @@ package orbnet
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,13 +18,7 @@ import (
 // reason the firmware gave — a full card, a bad name, a job already running.
 
 func (c *Client) deviceGet(ip, path string) (json.RawMessage, error) {
-	return c.deviceGetCtx(context.Background(), ip, path)
-}
-
-// deviceGetCtx is deviceGet with the caller's context on the request, for a hub
-// response that must stop waiting when its browser goes away.
-func (c *Client) deviceGetCtx(ctx context.Context, ip, path string) (json.RawMessage, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url(ip, path), nil)
+	req, err := http.NewRequest(http.MethodGet, c.url(ip, path), nil)
 	if err != nil {
 		return nil, err
 	}

@@ -49,21 +49,63 @@ func k1App(slug, title, version string) []byte {
 }
 
 // k1Install files a container on the card, installs the slug, and returns the sentence the
-// job left in the ledger — the only way a refusal the door answered 200 for is seen at all.
+// job left in the ledger. Since F7 a refusal before the copy also comes back in the install's
+// own reply (k1Post has both); the ledger is still where the knob's outcome is read.
 func k1Install(t *testing.T, srv *httptest.Server, slug, title, version string) string {
 	t.Helper()
-	if _, body := appDo(t, srv, "POST", "/api/v1/sd/app?overwrite=1", k1App(slug, title, version)); body == "" {
-		t.Fatal("the card write answered nothing")
+	return k1Post(t, srv, slug, title, version).tryWhy
+}
+
+// k1Answer is one install as a caller sees it: the door's reply, parsed, and the try
+// triple the next listing carries.
+type k1Answer struct {
+	status                   int
+	body                     string
+	reply                    map[string]any
+	tryStem, tryWhy, tryCode string
+	listing                  string
+}
+
+// k1Post files a container on the card (unless version is "-", which installs whatever is
+// there, or nothing), posts the install, and reads the listing after it.
+func k1Post(t *testing.T, srv *httptest.Server, slug, title, version string) k1Answer {
+	t.Helper()
+	if version != "-" {
+		if _, body := appDo(t, srv, "POST", "/api/v1/sd/app?overwrite=1", k1App(slug, title, version)); body == "" {
+			t.Fatal("the card write answered nothing")
+		}
 	}
-	appDo(t, srv, "POST", "/api/v1/apps/install?id="+slug, nil)
-	_, body := appDo(t, srv, "GET", "/api/v1/apps", nil)
+	var a k1Answer
+	a.status, a.body = appDo(t, srv, "POST", "/api/v1/apps/install?id="+slug, nil)
+	if err := json.Unmarshal([]byte(a.body), &a.reply); err != nil {
+		t.Fatalf("the install reply is not JSON: %d %q", a.status, a.body)
+	}
+	_, a.listing = appDo(t, srv, "GET", "/api/v1/apps", nil)
 	var got struct {
-		TryWhy string `json:"try_why"`
+		TryStem  string `json:"try_stem"`
+		TryWhy   string `json:"try_why"`
+		TryError string `json:"try_error"`
 	}
-	if err := json.Unmarshal([]byte(body), &got); err != nil {
-		t.Fatalf("apps body is not JSON: %s", body)
+	if err := json.Unmarshal([]byte(a.listing), &got); err != nil {
+		t.Fatalf("apps body is not JSON: %s", a.listing)
 	}
-	return got.TryWhy
+	a.tryStem, a.tryWhy, a.tryCode = got.TryStem, got.TryWhy, got.TryError
+	return a
+}
+
+// refused checks one refusal answered in the reply: the status, the code, the detail, and
+// the same sentence and code on the listing after it.
+func (a k1Answer) refused(t *testing.T, what string, status int, code, detail string) {
+	t.Helper()
+	if a.status != status || a.reply["error"] != code || a.reply["detail"] != detail {
+		t.Errorf("%s -> %d %s, want %d %s %q", what, a.status, a.body, status, code, detail)
+	}
+	if a.tryWhy != detail || a.tryCode != code {
+		t.Errorf("%s left try_why %q try_error %q, want the reply's %q / %s", what, a.tryWhy, a.tryCode, detail, code)
+	}
+	if strings.Contains(a.body, "card job") {
+		t.Errorf("%s answered with the words the hub reads as a busy worker: %s", what, a.body)
+	}
 }
 
 // k1Row is one installed row, or nil when the orb lists no such thing.
@@ -342,4 +384,284 @@ func TestK1OrbReportsPreK1RowsAsLegacyAndTheShellAsBuiltin(t *testing.T) {
 	if _, ok := shell["held"]; ok {
 		t.Error("a compiled row reports a load rule's sentence it cannot carry")
 	}
+}
+
+// F7 (i6-1): the install door answers with the job's first decision. A refusal before the
+// copy is its own status and code with the ladder's sentence, in orb_app_answer_reply's key
+// order; the knob card going up is 200 confirming and its outcome is the ledger's; every
+// check passed is 200 installing with "checked":true. Each refusal also leaves the try
+// triple, and a post clears it first.
+func TestK1OrbAnswersTheInstallWithItsFirstDecision(t *testing.T) {
+	const unsigned = "this app is not signed by a key this orb trusts; " +
+		"turn on developer mode in Settings to install it"
+
+	t.Run("identical", func(t *testing.T) {
+		o := New().WithCardApps(CardApp{Stem: "hue", Slug: "hue", Title: "Hue", Installed: true,
+			Version: "v1.0.0+1111111", InstalledVersion: "v1.0.0+1111111", Sig: "signed"})
+		o.SetRefuseSignature("unsigned") // never consulted: the order refuses first
+		srv := httptest.NewServer(o)
+		defer srv.Close()
+		a := k1Post(t, srv, "hue", "Hue", "v1.0.0+1111111")
+		a.refused(t, "the identical install", 409, "same_version", "Hue v1.0.0+1111111 is already installed")
+		if want := `{"error":"same_version","stem":"hue","version":"v1.0.0+1111111",` +
+			`"detail":"Hue v1.0.0+1111111 is already installed"}`; a.body != want {
+			t.Errorf("same_version body\n got %s\nwant %s", a.body, want)
+		}
+		if a.tryStem != "hue" {
+			t.Errorf("try_stem %q, want hue", a.tryStem)
+		}
+	})
+
+	t.Run("signature verdicts", func(t *testing.T) {
+		for _, c := range []struct {
+			file, verdict, detail string
+		}{
+			{"unsigned", "unsigned", unsigned},
+			{"untrusted", "unsigned", unsigned},
+			{"expired", "unsigned", unsigned}, // a word the app checker has no verdict for
+			{"damaged", "damaged", "the app's signature block is damaged: the trailer's checksum does not match its bytes"},
+			{"tampered", "tampered", "the app's signature does not match it: the file changed after it was signed"},
+		} {
+			o := New()
+			o.SetRefuseSignature(c.file)
+			srv := httptest.NewServer(o)
+			a := k1Post(t, srv, "hue", "Hue", "v1.0.0+1111111")
+			srv.Close()
+			a.refused(t, c.file, 403, "signature", c.detail)
+			if a.reply["verdict"] != c.verdict {
+				t.Errorf("%s: verdict %v, want %s", c.file, a.reply["verdict"], c.verdict)
+			}
+			if c.file == "unsigned" {
+				want := `{"error":"signature","stem":"hue","verdict":"unsigned","detail":"` + unsigned + `"}`
+				if a.body != want {
+					t.Errorf("signature body\n got %s\nwant %s", a.body, want)
+				}
+			}
+			if k1RowIn(t, a.listing, "hue") != nil {
+				t.Errorf("%s: a refused install wrote a row", c.file)
+			}
+		}
+	})
+
+	t.Run("unsigned under developer mode is accepted", func(t *testing.T) {
+		o := New()
+		o.SetRefuseSignature("unsigned")
+		o.SetDevMode(true)
+		srv := httptest.NewServer(o)
+		defer srv.Close()
+		a := k1Post(t, srv, "hue", "Hue", "v1.0.0+1111111")
+		if a.status != 200 || a.body != `{"state":"installing","stem":"hue","checked":true}` {
+			t.Errorf("a dev install -> %d %s, want 200 installing checked", a.status, a.body)
+		}
+		if a.tryWhy != "" || a.tryCode != "" {
+			t.Errorf("an accepted install left try %q / %q", a.tryWhy, a.tryCode)
+		}
+	})
+
+	t.Run("missing stem", func(t *testing.T) {
+		o := New()
+		srv := httptest.NewServer(o)
+		defer srv.Close()
+		a := k1Post(t, srv, "nothere", "", "-")
+		a.refused(t, "a stem with no file", 404, "not_found", "no such app on the card")
+		if a.tryStem != "nothere" || a.reply["stem"] != "nothere" {
+			t.Errorf("the missing stem is named %q / %v, want the one asked for", a.tryStem, a.reply["stem"])
+		}
+	})
+
+	confirming := `{"state":"confirming","stem":"hue","from":"v1.0.0+1111111","to":"v0.9.0+0000000"}`
+	older := func(knob string) (*Orb, k1Answer) {
+		o := New().WithCardApps(CardApp{Stem: "hue", Slug: "hue", Title: "Hue", Installed: true,
+			Version: "v1.0.0+1111111", InstalledVersion: "v1.0.0+1111111", Sig: "signed"})
+		o.SetKnobAnswer(knob)
+		srv := httptest.NewServer(o)
+		defer srv.Close()
+		return o, k1Post(t, srv, "hue", "Hue", "v0.9.0+0000000")
+	}
+
+	t.Run("confirming then refused", func(t *testing.T) {
+		for _, c := range []struct{ knob, code, why string }{
+			{"", "downgrade_not_confirmed", "the older version was not allowed on the orb"},
+			{"turn", "downgrade_not_confirmed", "the older version was not allowed on the orb"},
+			{"busy", "confirm_busy", "another question is on the orb's glass; try again"},
+		} {
+			o, a := older(c.knob)
+			if a.status != 200 || a.body != confirming {
+				t.Errorf("knob %q: the downgrade ask -> %d %s, want 200 %s", c.knob, a.status, a.body, confirming)
+			}
+			if a.tryStem != "hue" || a.tryWhy != c.why || a.tryCode != c.code {
+				t.Errorf("knob %q: the card's outcome reads %q %q %q, want hue %q %s",
+					c.knob, a.tryStem, a.tryWhy, a.tryCode, c.why, c.code)
+			}
+			if got := k1RowIn(t, a.listing, "hue")["version"]; got != "v1.0.0+1111111" {
+				t.Errorf("knob %q: a refused downgrade moved the row to %v", c.knob, got)
+			}
+			if len(o.Downlog()) != 0 {
+				t.Errorf("knob %q: a refused downgrade wrote the ledger", c.knob)
+			}
+		}
+	})
+
+	t.Run("confirming then pressed", func(t *testing.T) {
+		o, a := older("press")
+		if a.status != 200 || a.body != confirming {
+			t.Errorf("the pressed downgrade ask -> %d %s, want 200 %s", a.status, a.body, confirming)
+		}
+		if a.tryWhy != "" || a.tryCode != "" {
+			t.Errorf("a pressed downgrade left try %q / %q", a.tryWhy, a.tryCode)
+		}
+		if got := k1RowIn(t, a.listing, "hue")["version"]; got != "v0.9.0+0000000" {
+			t.Errorf("the pressed downgrade left the row at %v", got)
+		}
+		if len(o.Downlog()) != 1 {
+			t.Errorf("the pressed downgrade's ledger reads %v", o.Downlog())
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		o := New().WithCardApps(CardApp{Stem: "hue", Slug: "hue", Title: "Hue", Installed: true,
+			Version: "v1.0.0+1111111", InstalledVersion: "v1.0.0+1111111", Sig: "signed"})
+		srv := httptest.NewServer(o)
+		defer srv.Close()
+		a := k1Post(t, srv, "hue", "Hue", "v2.0.0+5555555")
+		if a.status != 200 || a.body != `{"state":"installing","stem":"hue","checked":true}` {
+			t.Errorf("an upgrade -> %d %s, want 200 installing checked", a.status, a.body)
+		}
+		if got := k1RowIn(t, a.listing, "hue")["version"]; got != "v2.0.0+5555555" {
+			t.Errorf("the upgrade left the row at %v", got)
+		}
+	})
+}
+
+// try_error sits right after try_why in the listing, as h_apps_list writes it, and a post
+// clears the triple before it decides: the refusal that follows is this press's, and a
+// success leaves it empty.
+func TestK1OrbInstallTryErrorFollowsTryWhyAndClearsOnPost(t *testing.T) {
+	o := New()
+	o.SetRefuseSignature("tampered")
+	srv := httptest.NewServer(o)
+	defer srv.Close()
+	a := k1Post(t, srv, "hue", "Hue", "v1.0.0+1111111")
+	want := `"try_stem":"hue","try_why":"the app's signature does not match it: the file changed after it was signed","try_error":"signature"}`
+	if !strings.HasSuffix(a.listing, want) {
+		t.Errorf("the listing's tail is not try_stem, try_why, try_error:\n%s", a.listing)
+	}
+	// A busy post still clears: orb_app_install_post clears before orb_jobs_post refuses.
+	o.mu.Lock()
+	o.Busy = true
+	o.mu.Unlock()
+	if code, body := appDo(t, srv, "POST", "/api/v1/apps/install?id=hue", nil); code != 409 ||
+		body != `{"error":"a card job is already running"}` {
+		t.Errorf("a busy install -> %d %s, want the unchanged 409", code, body)
+	}
+	o.mu.Lock()
+	o.Busy = false
+	o.mu.Unlock()
+	_, listing := appDo(t, srv, "GET", "/api/v1/apps", nil)
+	if !strings.Contains(listing, `"try_stem":"","try_why":"","try_error":""`) {
+		t.Errorf("a post did not clear the last refusal: %s", listing)
+	}
+	// Refused again, then accepted: the success leaves nothing behind.
+	if a := k1Post(t, srv, "hue", "Hue", "-"); a.tryCode != "signature" {
+		t.Errorf("the second refusal left try_error %q", a.tryCode)
+	}
+	o.SetRefuseSignature("")
+	if a := k1Post(t, srv, "hue", "Hue", "-"); a.status != 200 || a.tryStem != "" || a.tryWhy != "" || a.tryCode != "" {
+		t.Errorf("an accepted install after a refusal -> %d, try %q %q %q", a.status, a.tryStem, a.tryWhy, a.tryCode)
+	}
+	// A bad id is refused before the post: it neither queues nor clears. (The row now runs
+	// the file's stamp, so the refusal that stands is the identical one.)
+	if a := k1Post(t, srv, "hue", "Hue", "-"); a.tryCode != "same_version" {
+		t.Fatalf("the reinstall left try_error %q, want same_version", a.tryCode)
+	}
+	if code, _ := appDo(t, srv, "POST", "/api/v1/apps/install?id=../x", nil); code != 400 {
+		t.Errorf("a bad id -> %d, want 400", code)
+	}
+	if _, listing := appDo(t, srv, "GET", "/api/v1/apps", nil); !strings.Contains(listing, `"try_error":"same_version"`) {
+		t.Errorf("a 400 cleared the last refusal: %s", listing)
+	}
+}
+
+// The kinds the double cannot reach on its own answer in the firmware's shape when a test
+// files them: a kind with a status is the reply before the copy, a kind without one (flash)
+// is 200 installing and the ledger's; behind a knob card any of them is the ledger's.
+func TestK1OrbInstallAnswersFiledRefusalsByTheirKind(t *testing.T) {
+	for code, status := range AppInstallCodes {
+		if code == "same_version" || code == "signature" {
+			continue // the ladder reaches these itself, with the key each carries (above)
+		}
+		o := New()
+		o.SetInstallRefusal(code, "the "+code+" sentence")
+		srv := httptest.NewServer(o)
+		a := k1Post(t, srv, "hue", "Hue", "v1.0.0+1111111")
+		srv.Close()
+		if status == 0 {
+			if a.status != 200 || a.body != `{"state":"installing","stem":"hue","checked":true}` {
+				t.Errorf("%s: a refusal after the copy began -> %d %s, want 200 installing", code, a.status, a.body)
+			}
+			if a.tryWhy != "the "+code+" sentence" || a.tryCode != code {
+				t.Errorf("%s: the ledger reads %q / %q", code, a.tryWhy, a.tryCode)
+			}
+			if k1RowIn(t, a.listing, "hue") != nil {
+				t.Errorf("%s: a failed copy wrote a row", code)
+			}
+			continue
+		}
+		a.refused(t, code, status, code, "the "+code+" sentence")
+		for _, k := range []string{"version", "verdict"} {
+			if _, ok := a.reply[k]; ok {
+				t.Errorf("%s: the reply carries %q, which only its own code does: %s", code, k, a.body)
+			}
+		}
+	}
+
+	// Behind the knob: the card went up and was pressed, so the door said confirming, and
+	// the full dial that refuses afterwards is the ledger's.
+	o := New().WithCardApps(CardApp{Stem: "hue", Slug: "hue", Title: "Hue", Installed: true,
+		Version: "v1.0.0+1111111", InstalledVersion: "v1.0.0+1111111", Sig: "signed"})
+	o.SetKnobAnswer("press")
+	o.SetInstallRefusal("no_room", "the dial is full")
+	srv := httptest.NewServer(o)
+	defer srv.Close()
+	a := k1Post(t, srv, "hue", "Hue", "v0.9.0+0000000")
+	if a.status != 200 || a.reply["state"] != "confirming" || a.tryCode != "no_room" || a.tryWhy != "the dial is full" {
+		t.Errorf("a refusal behind the knob -> %d %s, try %q %q", a.status, a.body, a.tryWhy, a.tryCode)
+	}
+	// An unknown code is the firmware's default kind.
+	o.SetKnobAnswer("")
+	o.SetInstallRefusal("gremlins", "x")
+	if a := k1Post(t, srv, "hue", "Hue", "v2.0.0+5555555"); a.status != 500 || a.reply["error"] != "install_failed" {
+		t.Errorf("an unknown filed code -> %d %s, want 500 install_failed", a.status, a.body)
+	}
+}
+
+// Every string in the reply is escaped: a title with a quote and a backslash in it still
+// parses, and the same_version detail round-trips it.
+func TestK1OrbInstallReplyEscapesTheTitle(t *testing.T) {
+	title := `Say "hi" \ bye`
+	o := New().WithCardApps(CardApp{Stem: "hue", Slug: "hue", Title: title, Installed: true,
+		Version: "v1.0.0+1111111", InstalledVersion: "v1.0.0+1111111", Sig: "signed"})
+	srv := httptest.NewServer(o)
+	defer srv.Close()
+	a := k1Post(t, srv, "hue", "-", "-") // k1Post fails the test if the reply does not parse
+	if want := title + " v1.0.0+1111111 is already installed"; a.status != 409 || a.reply["detail"] != want || a.tryWhy != want {
+		t.Errorf("an escaped title -> %d %s (try_why %q), want detail %q", a.status, a.body, a.tryWhy, want)
+	}
+}
+
+// k1RowIn is k1Row over a listing already read.
+func k1RowIn(t *testing.T, listing, slug string) map[string]any {
+	t.Helper()
+	var got struct {
+		Installed []map[string]any `json:"installed"`
+	}
+	if err := json.Unmarshal([]byte(listing), &got); err != nil {
+		t.Fatalf("apps body is not JSON: %s", listing)
+	}
+	for _, r := range got.Installed {
+		if r["slug"] == slug {
+			return r
+		}
+	}
+	return nil
 }

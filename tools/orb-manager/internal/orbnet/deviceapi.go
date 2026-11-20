@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"syscall"
 )
@@ -198,9 +199,66 @@ func (e *DeviceError) OverwriteConflict() bool {
 // onto the card worker (apps/install) while another job holds it. v1.6.0 runs theme
 // fills and card reconciles on that worker, so an owner's install can arrive mid-job;
 // the answer is to wait for the worker, not to fail the run.
+//
+// An install refusal (AppRefusal) is never busy, whatever its sentence says: a
+// same_version 409 carries the app's own title, and a title is not the worker's word.
 func (e *DeviceError) CardJobBusy() bool {
+	if _, _, ok := e.AppRefusal(); ok {
+		return false
+	}
 	return e.Status == http.StatusConflict && !e.OverwriteConflict() &&
 		bytes.Contains(e.Body, []byte("card job"))
+}
+
+// appInstallPath is the one door whose refusals AppRefusal reads.
+const appInstallPath = "/api/v1/apps/install"
+
+// appRefusalCodes is every code word orb_app_install.c records for a refused install
+// (F7, i6-1 §2). The door answers the ones decided before the copy; the rest (the knob's
+// outcome, a flash failure) only ever appear as the apps list's try_error, and are
+// accepted here so a reply and the ledger read alike. firmware_contract_test.go holds the
+// set equal to the C source's.
+var appRefusalCodes = map[string]bool{
+	"no_app_storage": true, "not_found": true, "bad_file": true, "no_memory": true,
+	"same_version": true, "signature": true, "no_room": true, "install_failed": true,
+	"confirm_busy": true, "downgrade_not_confirmed": true, "flash": true,
+}
+
+// AppRefusalCodes lists the codes AppRefusal accepts, sorted.
+func AppRefusalCodes() []string {
+	out := make([]string, 0, len(appRefusalCodes))
+	for c := range appRefusalCodes {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// AppRefusal reads an install door refusal (F7, i6-1 §4): a 403/404/409/422/500/503/507
+// whose body is {"error":<an install code>,…,"detail":<the ladder's sentence>}. ok is false
+// for everything else — the busy 409, the full-queue 503 and the 500 "job refused: …",
+// whose error is a sentence and not a code, a refusal with no sentence, and a reply from
+// any other door (the OTA door answers {"error":"signature"} too). A DeviceError built by
+// hand with no Path is read as the install door's.
+func (e *DeviceError) AppRefusal() (code, detail string, ok bool) {
+	if e == nil || (e.Path != "" && e.Path != appInstallPath) {
+		return "", "", false
+	}
+	switch e.Status {
+	case http.StatusForbidden, http.StatusNotFound, http.StatusConflict,
+		http.StatusUnprocessableEntity, http.StatusInternalServerError,
+		http.StatusServiceUnavailable, http.StatusInsufficientStorage:
+	default:
+		return "", "", false
+	}
+	var env struct {
+		Error  string `json:"error"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(e.Body, &env) != nil || !appRefusalCodes[env.Error] || env.Detail == "" {
+		return "", "", false
+	}
+	return env.Error, env.Detail, true
 }
 
 // CommitToken reads the one-shot commit token out of a duplicate refusal's body.

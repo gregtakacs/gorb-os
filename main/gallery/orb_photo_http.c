@@ -1464,11 +1464,651 @@ static esp_err_t h_gal_settings(httpd_req_t *req)
     return gal_err(req, "200 OK", gal_state);
 }
 
+/* ---- gal8-3: albums managed from the page ------------------------------------------------
+ * Owner, 2026-11-20: "make and manipulate galleries from the phone page including moving
+ * photos/copying photos or renaming albums." Five POST routes, one JSON body each (crop's
+ * grammar, gal_album_body), on the same registry, gate and seam as the rest. Every name is
+ * judged by ruling 20's rule before the card is touched: an album is one folder directly under
+ * Photos/ (gal_photo_name_ok — so no `..`, no `/`, no hidden name, 1..55 bytes), the root album is
+ * "" and is never created, renamed or deleted, and a photo is one file name. A path is then built
+ * only from the card's OWN spelling of each name (gal_dir_find, FAT's ASCII fold), so a request
+ * reaches a folder or a file that stands under Photos/, or nothing; cache paths only ever come
+ * from orb_photo_cache_path over a key, never from page bytes.
+ *
+ * Each route is ONE declared write (orb_sd_write_begin at the door, end on the one way out), so
+ * the USB lock-out holds for all of it, and holds every pass off (orb_photo_quiesce(NULL)) while it
+ * moves files, then edits and saves the served index the way the next walk would leave it
+ * (orb_photo_index_edit: one generation bump) and queues that walk (orb_photo_invalidate) to say so.
+ *
+ * Failure in the middle (spec item 7): a move or rename is UNDONE — the cache files renamed so
+ * far go back to their old key, a carried crops row goes back, and the folder or file is not
+ * moved — and an undo the card itself refuses UN-CACHES instead: the file under the new key is
+ * removed, so the photo is short a cache file and the pass converts it. A copy that has landed
+ * keeps its original copy and is un-cached if its cache files did not all copy: every file
+ * already copied under the new key goes, and the row goes in PENDING. Either way no cache file
+ * ever stands under a key that is not its photo's own. */
+
+static const char *const GAL_KEY_EXT[5] = { ".disc", ".peek", ".th", ".jpg", ".crop.jpg" };
+static const char GAL_AB_BUSY[] = "{\"error\":\"the card is busy\",\"retry\":\"later\"}";
+#define GAL_AB_HUSH_MS 5000           /* the wait for a running pass, as delete-all's */
+
+enum { GAB_CREATE = 0, GAB_RENAME, GAB_DELETE, GAB_MOVE, GAB_COPY };
+#define GAB_ANY  (-1)                 /* gal_dir_find: any entry */
+#define GAB_FILE   0                  /* ... a regular file only */
+#define GAB_DIR    1                  /* ... a directory only */
+
+/* the album routes' one refusal shape, {"error":"<words>"}, the body already read (got) */
+static esp_err_t gal_ab_no(httpd_req_t *req, const char *status, const char *words, size_t got)
+{
+    char b[96];
+    snprintf(b, sizeof b, "{\"error\":\"%s\"}", words);
+    return gal_refuse(req, status, b, got);
+}
+
+/* FAT's view of two names: ASCII letters fold, every other byte compares exactly */
+static bool gal_ab_same(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        const unsigned x = (unsigned char)*a, y = (unsigned char)*b;
+        if ((x >= 'A' && x <= 'Z' ? x + 32u : x) != (y >= 'A' && y <= 'Z' ? y + 32u : y))
+            return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+/* `want` in `dir` the way the card would find it — ASCII case folded, `kind` GAB_ANY, GAB_FILE or
+ * GAB_DIR — read one batch per hold (ruling 7). 1 with the card's spelling in out, 0 when it is
+ * not there (a missing dir is empty), -1 when the card would not list. */
+static int gal_dir_find(const char *dir, const char *want, int kind, char out[ORB_GAL_NAME_MAX])
+{
+    orb_sd_lock();
+    DIR *d = opendir(dir);
+    const int oe = errno;
+    orb_sd_unlock();
+    if (d == NULL) return (oe == ENOENT || oe == ENOTDIR) ? 0 : -1;
+    int found = 0;
+    for (;;) {
+        int seen = 0;
+        orb_sd_lock();
+        struct dirent *de = NULL;
+        while (!found && seen < ORB_GAL_WALK_BATCH && (de = readdir(d)) != NULL) {
+            seen++;
+            if (!gal_ab_same(de->d_name, want)) continue;
+            const int k = de->d_type == DT_DIR ? GAB_DIR : de->d_type == DT_REG ? GAB_FILE : 2;
+            if (kind != GAB_ANY && k != kind) continue;
+            snprintf(out, ORB_GAL_NAME_MAX, "%.55s", de->d_name);
+            found = 1;
+        }
+        orb_sd_unlock();
+        if (found || seen < ORB_GAL_WALK_BATCH) break;
+    }
+    orb_sd_lock();
+    closedir(d);
+    orb_sd_unlock();
+    return found;
+}
+
+/* 1 when `dir` holds nothing but "." and "..", 0 when it holds anything at all (a hidden file
+ * too: the route does not delete what it did not list), -1 when the card would not list it */
+static int gal_dir_empty(const char *dir)
+{
+    orb_sd_lock();
+    DIR *d = opendir(dir);
+    int empty = -1;
+    if (d != NULL) {
+        empty = 1;
+        struct dirent *de;
+        int seen = 0;                       /* "." and "..", then the first name is the answer */
+        while (empty && seen++ < ORB_GAL_WALK_BATCH && (de = readdir(d)) != NULL)
+            if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0) empty = 0;
+        closedir(d);
+    }
+    orb_sd_unlock();
+    return empty;
+}
+
+/* Photos/ joined with a display path; false when it would not fit */
+static bool gal_ab_full(const char *dpath, char *out, size_t cap)
+{
+    const int n = snprintf(out, cap, "%s/%s", orb_photo_photos_dir(), dpath);
+    return n > 0 && (size_t)n < cap;
+}
+
+/* One photo's cache files back from key `to` to key `from`: each one standing under `to` is
+ * renamed home, and one the card will not rename is removed — the un-cache that the undo falls
+ * back to, so no file is ever left under a key that is not its photo's. */
+static void gal_cache_return(const char *from, const char *to)
+{
+    for (int i = 0; i < 5; i++) {
+        char src[96], dst[96];
+        if (!orb_photo_cache_path(from, GAL_KEY_EXT[i], src, sizeof src) ||
+            !orb_photo_cache_path(to, GAL_KEY_EXT[i], dst, sizeof dst)) continue;
+        orb_photo_page_card();
+        orb_sd_lock();
+        orb_sd_note_write();
+        struct stat st;
+        if (stat(dst, &st) == 0 && rename(dst, src) != 0) unlink(dst);
+        orb_sd_unlock();
+    }
+}
+
+/* One photo's cache files from key `from` to key `to`, one rename per hold, the page's lease
+ * renewed before each (ruling 28 revised). A file the photo does not have is not an error, and a
+ * stale file already under `to` is removed first (FAT's rename never replaces; nothing owns that
+ * key — the route checked that no photo stands at the new path). True when every file the photo
+ * had went; false with every one of them back under `from` (gal_cache_return's undo). */
+static bool gal_cache_move(const char *from, const char *to)
+{
+    if (strcmp(from, to) == 0) return true;
+    bool ok = true;
+    for (int i = 0; i < 5 && ok; i++) {
+        char src[96], dst[96];
+        if (!orb_photo_cache_path(from, GAL_KEY_EXT[i], src, sizeof src) ||
+            !orb_photo_cache_path(to, GAL_KEY_EXT[i], dst, sizeof dst)) { ok = false; break; }
+        orb_photo_page_card();
+        orb_sd_lock();
+        orb_sd_note_write();
+        struct stat st;
+        const bool have = stat(src, &st) == 0 && S_ISREG(st.st_mode);
+        if (have) {
+            unlink(dst);
+            if (rename(src, dst) != 0) ok = false;
+        }
+        orb_sd_unlock();
+    }
+    if (!ok) gal_cache_return(from, to);
+    return ok;
+}
+
+/* `src` to `dst` through up/copy.tmp: open both under one hold, then one GAL_PIECE read and its
+ * write per hold with the page's lease renewed before each (a copy is the page's own card work),
+ * and the close, the clash stat and the rename that never replaces under the last. 0 copied;
+ * EEXIST something stood at dst by commit time; ENOSPC the card filled (a short write is that,
+ * whatever errno said); EIO anything else. The temp never outlives the call. */
+static int gal_copy_file(const char *src, const char *dst, uint8_t *buf)
+{
+    char tmp[128];
+    if (snprintf(tmp, sizeof tmp, "%s/copy.tmp", orb_photo_up_dir()) >= (int)sizeof tmp)
+        return EIO;
+    orb_sd_lock();
+    const int in = open(src, O_RDONLY);
+    unlink(tmp);                                       /* a corpse an earlier copy left */
+    errno = 0;
+    const int out = in >= 0 ? open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+    const int oe = errno;
+    if (in >= 0 && out < 0) close(in);
+    orb_sd_unlock();
+    if (in < 0) return EIO;
+    if (out < 0) return oe == ENOSPC ? ENOSPC : EIO;
+    int err = 0;
+    for (;;) {
+        orb_photo_page_card();
+        orb_sd_lock();
+        orb_sd_note_write();
+        const ssize_t got = read(in, buf, GAL_PIECE);
+        ssize_t w = 0;
+        int we = 0;
+        if (got > 0) {
+            errno = 0;
+            w = write(out, buf, (size_t)got);
+            we = errno;
+        }
+        orb_sd_unlock();
+        if (got == 0) break;
+        if (got < 0) { err = EIO; break; }
+        if (w != got) { err = (w < 0 && we != 0 && we != ENOSPC) ? EIO : ENOSPC; break; }
+    }
+    orb_sd_lock();
+    close(in);
+    if (close(out) != 0 && err == 0) err = EIO;
+    struct stat st;
+    if (err == 0 && stat(dst, &st) == 0) err = EEXIST;  /* a USB host or a race filed it first */
+    if (err == 0 && rename(tmp, dst) != 0) err = EIO;
+    if (err != 0) unlink(tmp);
+    orb_sd_unlock();
+    return err;
+}
+
+/* One rename of the route's own (a folder, a photo) — page card work, one hold, the write noted
+ * first; answers 0 or the errno the card gave. And one unlink of a file the route made. */
+static int gal_ab_mv(const char *from, const char *to)
+{
+    orb_photo_page_card();
+    orb_sd_lock();
+    orb_sd_note_write();
+    const int e = rename(from, to) == 0 ? 0 : errno;
+    orb_sd_unlock();
+    return e;
+}
+
+static void gal_ab_rm(const char *path)
+{
+    orb_sd_lock();
+    orb_sd_note_write();
+    unlink(path);
+    orb_sd_unlock();
+}
+
+/* The engine's refusal of a crops carry, in the words the card gate uses */
+static esp_err_t gal_ab_crops_no(httpd_req_t *req, esp_err_t ce, size_t got)
+{
+    if (ce == ESP_ERR_TIMEOUT) return gal_refuse(req, "503 Service Unavailable", GAL_AB_BUSY, got);
+    if (ce == ESP_ERR_INVALID_STATE)
+        return gal_refuse(req, "503 Service Unavailable", "{\"error\":\"no card\",\"card\":\"none\"}",
+                          got);
+    return gal_refuse(req, "500 Internal Server Error",
+                      "{\"error\":\"the card refused the write\"}", got);
+}
+
+static esp_err_t gal_ab_written(httpd_req_t *req, const char *body)
+{
+    return gal_err(req, "200 OK", body);
+}
+
+/* the index edit after the card moved: logged, never answered — the walk queued next re-reads
+ * the card either way, and the worst it can then do is convert a photo again */
+static void gal_ab_index(int op, const char *a, const char *b)
+{
+    const esp_err_t ie = orb_photo_index_edit(op, a, b);
+    if (ie != ESP_OK) ESP_LOGW(TAG, "album edit %d (%s): index: %s", op, a, esp_err_to_name(ie));
+    orb_photo_invalidate();
+}
+
+static esp_err_t gal_ab_create(httpd_req_t *req, const gal_album_body_t *b, size_t got)
+{
+    char canon[ORB_GAL_NAME_MAX];
+    const int f = gal_dir_find(orb_photo_photos_dir(), b->name, GAB_ANY, canon);
+    if (f < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (f > 0 || gal_ab_same(b->name, "Gallery"))      /* the root is called Gallery already */
+        return gal_ab_no(req, "409 Conflict", "album exists", got);
+    if (orb_photo_album_count() >= (int32_t)ORB_GAL_ALBUM_MAX)
+        return gal_ab_no(req, "507 Insufficient Storage", "album table full", got);
+    char path[ORB_GAL_NAME_MAX + 48];
+    if (!gal_ab_full(b->name, path, sizeof path))
+        return gal_ab_no(req, "400 Bad Request", "bad name", got);
+    orb_sd_lock();
+    orb_sd_note_write();
+    mkdir(orb_photo_photos_dir(), 0777);               /* a card with no Photos/ yet */
+    const int me = mkdir(path, 0777) == 0 ? 0 : errno;
+    orb_sd_unlock();
+    if (me == EEXIST) return gal_ab_no(req, "409 Conflict", "album exists", got);
+    if (me == ENOSPC) return gal_ab_no(req, "507 Insufficient Storage", "card full", got);
+    if (me != 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the write\"}", got);
+    gal_ab_index(GAL_EDIT_ALBUM_ADD, b->name, NULL);
+    char body[160];
+    snprintf(body, sizeof body, "{\"state\":\"created\",\"album\":\"%s\"}", b->name);
+    return gal_ab_written(req, body);
+}
+
+static esp_err_t gal_ab_delete(httpd_req_t *req, const gal_album_body_t *b, size_t got)
+{
+    char canon[ORB_GAL_NAME_MAX], path[ORB_GAL_NAME_MAX + 48];
+    const int f = gal_dir_find(orb_photo_photos_dir(), b->name, GAB_DIR, canon);
+    if (f < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (f == 0) return gal_ab_no(req, "404 Not Found", "no such album", got);
+    if (!gal_ab_full(canon, path, sizeof path))
+        return gal_ab_no(req, "400 Bad Request", "bad name", got);
+    const int empty = gal_dir_empty(path);
+    if (empty < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (empty == 0) return gal_ab_no(req, "409 Conflict", "album not empty", got);
+    orb_sd_lock();
+    orb_sd_note_write();
+    const int re = rmdir(path) == 0 ? 0 : errno;
+    orb_sd_unlock();
+    if (re == ENOTEMPTY || re == EEXIST)               /* filed between the listing and now */
+        return gal_ab_no(req, "409 Conflict", "album not empty", got);
+    if (re != 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the write\"}", got);
+    gal_ab_index(GAL_EDIT_ALBUM_DROP, canon, NULL);
+    char body[160];
+    snprintf(body, sizeof body, "{\"state\":\"deleted\",\"album\":\"%s\"}", canon);
+    return gal_ab_written(req, body);
+}
+
+/* The album's rows from the served index: their old keys are the cache's truth, and the new
+ * key of each is its new display path's. Every cache moves first, then the crops rows, then
+ * the folder; a refusal at any step puts back what went before it. */
+static esp_err_t gal_ab_rename(httpd_req_t *req, const gal_album_body_t *b, size_t got)
+{
+    char from[ORB_GAL_NAME_MAX], clash[ORB_GAL_NAME_MAX];
+    const int f = gal_dir_find(orb_photo_photos_dir(), b->from, GAB_DIR, from);
+    if (f < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (f == 0) return gal_ab_no(req, "404 Not Found", "no such album", got);
+    const int t = gal_dir_find(orb_photo_photos_dir(), b->to, GAB_ANY, clash);
+    if (t < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (t > 0 || gal_ab_same(b->to, "Gallery"))
+        return gal_ab_no(req, "409 Conflict", "album exists", got);
+    char opath[ORB_GAL_NAME_MAX + 48], npath[ORB_GAL_NAME_MAX + 48];
+    if (!gal_ab_full(from, opath, sizeof opath) || !gal_ab_full(b->to, npath, sizeof npath))
+        return gal_ab_no(req, "400 Bad Request", "bad name", got);
+
+    orb_photo_row_t *own = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *own,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (own == NULL)
+        return gal_refuse(req, "503 Service Unavailable", "{\"error\":\"out of memory\"}", got);
+    int count = orb_photo_rows(own, ORB_GAL_MAX_FILES);
+    if (count > ORB_GAL_MAX_FILES) count = ORB_GAL_MAX_FILES;
+    const size_t fl = strlen(from);
+    int mine = 0;                                      /* the album's own, packed to the front */
+    for (int i = 0; i < count; i++) {
+        if (strncmp(own[i].name, from, fl) != 0 || own[i].name[fl] != '/') continue;
+        char np[ORB_GAL_NAME_MAX];
+        if (!gal_photo_path(b->to, own[i].name + fl + 1, np)) {
+            heap_caps_free(own);                      /* a photo the new name could not hold */
+            return gal_ab_no(req, "400 Bad Request", "bad name", got);
+        }
+        own[mine++] = own[i];
+    }
+    char nkey[ORB_GAL_KEY_HEX + 1], np[ORB_GAL_NAME_MAX];
+    int went = 0;
+    bool ok = true;
+    for (; went < mine && ok; went++) {
+        (void)orb_photo_quiesce(NULL, 0);              /* renew the hold: a big album outlasts 15 s */
+        gal_photo_path(b->to, own[went].name + fl + 1, np);
+        gal_key(np, own[went].size, nkey);
+        if (!gal_cache_move(own[went].key, nkey)) ok = false;
+    }
+    esp_err_t ce = ESP_OK;
+    int re = 0;
+    if (ok) {
+        ce = orb_photo_crops_carry(GAL_EDIT_ALBUM_RENAME, from, b->to, 2000);
+        if (ce == ESP_OK) {
+            re = gal_ab_mv(opath, npath);
+            if (re != 0 && orb_photo_crops_carry(GAL_EDIT_ALBUM_RENAME, b->to, from, 2000) != ESP_OK)
+                ESP_LOGW(TAG, "rename %s: the crops own stayed under %s", from, b->to);
+        }
+    }
+    if (!ok || ce != ESP_OK || re != 0) {
+        for (int i = 0; i < went; i++) {              /* every photo's cache goes home (the one
+                                                         * that failed undid itself already: its
+                                                         * second return finds nothing to move) */
+            gal_photo_path(b->to, own[i].name + fl + 1, np);
+            gal_key(np, own[i].size, nkey);
+            gal_cache_return(own[i].key, nkey);
+        }
+        heap_caps_free(own);
+        if (ce != ESP_OK) return gal_ab_crops_no(req, ce, got);
+        if (re == EEXIST) return gal_ab_no(req, "409 Conflict", "album exists", got);
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the write\"}", got);
+    }
+    heap_caps_free(own);
+    gal_ab_index(GAL_EDIT_ALBUM_RENAME, from, b->to);
+    char body[224];
+    snprintf(body, sizeof body,
+             "{\"state\":\"renamed\",\"from\":\"%s\",\"to\":\"%s\",\"photos\":%d}", from, b->to,
+             mine);
+    return gal_ab_written(req, body);
+}
+
+/* An album named by the page: "" is the root; anything else must be a folder under Photos/,
+ * answered in the card's spelling. 1 found, 0 no such album, -1 the card would not list. */
+static int gal_ab_album(const char *want, char out[ORB_GAL_NAME_MAX])
+{
+    if (want[0] == '\0') { out[0] = '\0'; return 1; }
+    return gal_dir_find(orb_photo_photos_dir(), want, GAB_DIR, out);
+}
+
+/* photo-move and photo-copy: the shared half — both albums, the photo, the clash, the paths —
+ * then the move (undo on failure) or the copy (the original stays, un-cached on failure). */
+static esp_err_t gal_ab_photo(httpd_req_t *req, const gal_album_body_t *b, size_t got, bool copy)
+{
+    char from[ORB_GAL_NAME_MAX], to[ORB_GAL_NAME_MAX], name[ORB_GAL_NAME_MAX];
+    const int fa = gal_ab_album(b->from, from), ta = gal_ab_album(b->to, to);
+    if (fa < 0 || ta < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (fa == 0 || ta == 0) return gal_ab_no(req, "404 Not Found", "no such album", got);
+    if (strcmp(from, to) == 0) return gal_ab_no(req, "409 Conflict", "same album", got);
+    char fdir[ORB_GAL_NAME_MAX + 48], tdir[ORB_GAL_NAME_MAX + 48];
+    snprintf(fdir, sizeof fdir, "%s%s%s", orb_photo_photos_dir(), from[0] ? "/" : "", from);
+    snprintf(tdir, sizeof tdir, "%s%s%s", orb_photo_photos_dir(), to[0] ? "/" : "", to);
+    const int pf = gal_dir_find(fdir, b->name, GAB_FILE, name);
+    if (pf < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (pf == 0) return gal_ab_no(req, "404 Not Found", "no such photo", got);
+    char clash[ORB_GAL_NAME_MAX];
+    const int pc = gal_dir_find(tdir, name, GAB_ANY, clash);
+    if (pc < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the read\"}", got);
+    if (pc > 0) return gal_ab_no(req, "409 Conflict", "photo exists", got);
+    char sp[ORB_GAL_NAME_MAX], dp[ORB_GAL_NAME_MAX];
+    char spath[ORB_GAL_NAME_MAX + 48], dpath[ORB_GAL_NAME_MAX + 48];
+    if (!gal_photo_path(from, name, sp) || !gal_photo_path(to, name, dp) ||
+        !gal_ab_full(sp, spath, sizeof spath) || !gal_ab_full(dp, dpath, sizeof dpath))
+        return gal_ab_no(req, "400 Bad Request", "bad name", got);   /* past the record's 55 */
+    struct stat st;
+    orb_sd_lock();
+    const bool have = stat(spath, &st) == 0 && S_ISREG(st.st_mode);
+    orb_sd_unlock();
+    if (!have) return gal_ab_no(req, "404 Not Found", "no such photo", got);
+
+    /* the old key is the row's when the row still speaks for these bytes, else the path's own */
+    char okey[ORB_GAL_KEY_HEX + 1], nkey[ORB_GAL_KEY_HEX + 1];
+    orb_photo_row_t row;
+    if (orb_photo_row_by_name(sp, &row) && row.size == (uint32_t)st.st_size)
+        memcpy(okey, row.key, sizeof okey);
+    else
+        gal_key(sp, (uint32_t)st.st_size, okey);
+    gal_key(dp, (uint32_t)st.st_size, nkey);
+
+    char body[224];
+    snprintf(body, sizeof body, "{\"state\":\"%s\",\"name\":\"%s\",\"from\":\"%s\",\"to\":\"%s\"}",
+             copy ? "copied" : "moved", name, from, to);
+
+    if (!copy) {
+        if (!gal_cache_move(okey, nkey))
+            return gal_refuse(req, "500 Internal Server Error",
+                              "{\"error\":\"the card refused the write\"}", got);
+        const esp_err_t ce = orb_photo_crops_carry(GAL_EDIT_MOVE, sp, dp, 2000);
+        if (ce != ESP_OK) {
+            gal_cache_return(okey, nkey);
+            return gal_ab_crops_no(req, ce, got);
+        }
+        const int re = gal_ab_mv(spath, dpath);
+        if (re != 0) {
+            if (orb_photo_crops_carry(GAL_EDIT_MOVE, dp, sp, 2000) != ESP_OK)
+                ESP_LOGW(TAG, "move %s: its crops row stayed under %s", sp, dp);
+            gal_cache_return(okey, nkey);
+            if (re == EEXIST) return gal_ab_no(req, "409 Conflict", "photo exists", got);
+            return gal_refuse(req, "500 Internal Server Error",
+                              "{\"error\":\"the card refused the write\"}", got);
+        }
+        gal_ab_index(GAL_EDIT_MOVE, sp, dp);
+        return gal_ab_written(req, body);
+    }
+
+    /* the copy: room first — the original, every cache file it has, and the gallery's floor */
+    uint64_t need = (uint64_t)st.st_size + ORB_GAL_FREE_MIN;
+    for (int i = 0; i < 5; i++) {
+        char cp[96];
+        struct stat cs;
+        if (!orb_photo_cache_path(okey, GAL_KEY_EXT[i], cp, sizeof cp)) continue;
+        orb_sd_lock();
+        if (stat(cp, &cs) == 0 && S_ISREG(cs.st_mode)) need += (uint64_t)cs.st_size;
+        orb_sd_unlock();
+    }
+    uint64_t freeb = 0;
+    orb_sd_space(NULL, &freeb);
+    if (freeb < need) return gal_ab_no(req, "507 Insufficient Storage", "card full", got);
+    uint8_t *buf = heap_caps_malloc(GAL_PIECE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL)
+        return gal_refuse(req, "503 Service Unavailable", "{\"error\":\"out of memory\"}", got);
+    orb_photo_ensure_dirs();                            /* up/, where the temp lives */
+    const int cpe = gal_copy_file(spath, dpath, buf);
+    if (cpe != 0) {
+        heap_caps_free(buf);
+        if (cpe == EEXIST) return gal_ab_no(req, "409 Conflict", "photo exists", got);
+        if (cpe == ENOSPC) return gal_ab_no(req, "507 Insufficient Storage", "card full", got);
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the card refused the write\"}", got);
+    }
+    const esp_err_t ce = orb_photo_crops_carry(GAL_EDIT_COPY, sp, dp, 2000);
+    if (ce != ESP_OK) {                                 /* no crop for it: the copy goes too */
+        heap_caps_free(buf);
+        gal_ab_rm(dpath);
+        return gal_ab_crops_no(req, ce, got);
+    }
+    bool cached = true;
+    for (int i = 0; i < 5 && cached; i++) {
+        char cs[96], cd[96];
+        struct stat cst;
+        if (!orb_photo_cache_path(okey, GAL_KEY_EXT[i], cs, sizeof cs) ||
+            !orb_photo_cache_path(nkey, GAL_KEY_EXT[i], cd, sizeof cd)) { cached = false; break; }
+        orb_sd_lock();
+        const bool hv = stat(cs, &cst) == 0 && S_ISREG(cst.st_mode);
+        if (hv) unlink(cd);                             /* a stale file nothing owns */
+        orb_sd_unlock();
+        if (hv && gal_copy_file(cs, cd, buf) != 0) cached = false;
+    }
+    heap_caps_free(buf);
+    if (!cached) {                                      /* the un-cache: the pass converts it */
+        for (int i = 0; i < 5; i++) {
+            char cd[96];
+            if (orb_photo_cache_path(nkey, GAL_KEY_EXT[i], cd, sizeof cd)) gal_ab_rm(cd);
+        }
+    }
+    gal_ab_index(cached ? GAL_EDIT_COPY : GAL_EDIT_COPY_BARE, sp, dp);
+    return gal_ab_written(req, body);
+}
+
+/* The members each route takes, by route, and the parse-to-answer path every route shares: the
+ * body (gal_album_body: 400 for any shape it refuses), the names (400), the card gate (503), the
+ * hold on every pass (503 while one will not let go), and the route's own work. */
+static const unsigned GAB_WANT[5] = {
+    1u << GAL_AB_NAME,                                       /* album-create {"name"} */
+    (1u << GAL_AB_FROM) | (1u << GAL_AB_TO),                 /* album-rename {"from","to"} */
+    1u << GAL_AB_NAME,                                       /* album-delete {"name"} */
+    (1u << GAL_AB_NAME) | (1u << GAL_AB_FROM) | (1u << GAL_AB_TO),   /* photo-move */
+    (1u << GAL_AB_NAME) | (1u << GAL_AB_FROM) | (1u << GAL_AB_TO),   /* photo-copy */
+};
+
+static esp_err_t gal_ab_body(httpd_req_t *req, int route)
+{
+    const size_t clen = req->content_len;
+    const bool te = httpd_req_get_hdr_value_len(req, "Transfer-Encoding") > 0;
+    const gal_body_t bg = gal_body_gate(clen, te, GAL_ALBUM_BODY_MAX);
+    if (bg == GAL_BODY_CHUNKED || bg == GAL_BODY_NO_LENGTH)
+        return gal_refuse(req, "411 Length Required",
+                          "{\"error\":\"a body needs a Content-Length; chunked bodies are refused\"}", 0);
+    if (bg == GAL_BODY_TOO_LARGE)
+        return gal_refuse(req, "413 Payload Too Large", "{\"error\":\"too large\",\"max\":512}", 0);
+    char *buf = gal_body_buf(req);
+    if (buf == NULL) return ESP_OK;
+    if (!gal_read_body(req, buf, clen)) {
+        heap_caps_free(buf);
+        return gal_ab_no(req, "400 Bad Request", "bad request", 0);
+    }
+    gal_album_body_t b;
+    const gal_ab_t pr = gal_album_body(buf, clen, GAB_WANT[route], &b);
+    heap_caps_free(buf);
+    if (pr != GAL_AB_OK) return gal_ab_no(req, "400 Bad Request", "bad request", clen);
+
+    if (route == GAB_CREATE || route == GAB_DELETE) {
+        if (b.name[0] == '\0') return gal_ab_no(req, "400 Bad Request", "root album", clen);
+        if (!gal_photo_name_ok(b.name)) return gal_ab_no(req, "400 Bad Request", "bad name", clen);
+    } else if (route == GAB_RENAME) {
+        if (b.from[0] == '\0' || b.to[0] == '\0')
+            return gal_ab_no(req, "400 Bad Request", "root album", clen);
+        if (!gal_photo_name_ok(b.from) || !gal_photo_name_ok(b.to))
+            return gal_ab_no(req, "400 Bad Request", "bad name", clen);
+    } else {
+        if (!gal_photo_name_ok(b.name) ||
+            (b.from[0] != '\0' && !gal_photo_name_ok(b.from)) ||
+            (b.to[0] != '\0' && !gal_photo_name_ok(b.to)))
+            return gal_ab_no(req, "400 Bad Request", "bad name", clen);
+        if (gal_ab_same(b.from, b.to)) return gal_ab_no(req, "409 Conflict", "same album", clen);
+    }
+
+    if (!gal_card_gate(req)) return gal_after();
+    if (orb_photo_quiesce(NULL, GAL_AB_HUSH_MS) == ESP_ERR_TIMEOUT) {
+        orb_photo_resume();
+        return gal_refuse(req, "503 Service Unavailable", GAL_AB_BUSY, clen);
+    }
+    esp_err_t out;
+    switch (route) {
+        case GAB_CREATE: out = gal_ab_create(req, &b, clen); break;
+        case GAB_RENAME: out = gal_ab_rename(req, &b, clen); break;
+        case GAB_DELETE: out = gal_ab_delete(req, &b, clen); break;
+        case GAB_MOVE:   out = gal_ab_photo(req, &b, clen, false); break;
+        default:         out = gal_ab_photo(req, &b, clen, true); break;
+    }
+    orb_photo_resume();
+    return out;
+}
+
+/* The USB lock-out (usb-write-lock, revised): an album route is one declared write for the whole
+ * request — begin on the way in, end on the one way out, every exit of the body covered by
+ * construction, exactly as `add` holds its upload. A refused begin is the card copying, or a boot
+ * that woke as the card reader: the busy answer the gate already gives. */
+static esp_err_t gal_ab_route(httpd_req_t *req, int route)
+{
+    if (!orb_sd_write_begin()) {
+        gal_refuse(req, "503 Service Unavailable", GAL_AB_BUSY, 0);
+        return gal_after();
+    }
+    const esp_err_t r = gal_ab_body(req, route);
+    orb_sd_write_end();
+    return r;
+}
+
+/* the five doors: the seam first, as every handler here (§8), then the one shared path */
+static esp_err_t h_gal_album_create(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    return gal_ab_route(req, GAB_CREATE);
+}
+
+static esp_err_t h_gal_album_rename(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    return gal_ab_route(req, GAB_RENAME);
+}
+
+static esp_err_t h_gal_album_delete(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    return gal_ab_route(req, GAB_DELETE);
+}
+
+static esp_err_t h_gal_photo_move(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    return gal_ab_route(req, GAB_MOVE);
+}
+
+static esp_err_t h_gal_photo_copy(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    return gal_ab_route(req, GAB_COPY);
+}
+
 /* The table, in the design's order, one line per route, with the path the page's own slug
  * prefix leaves standing (gal5-design §3.4). The registry — not httpd — holds these: the
  * gate runs before every handler, and host_tz_test.py counts no httpd slot for any of them.
- * gal7-4 adds the last two: state answers what the slideshow is doing, and settings is what
- * the owner wants it to do — both the OS's own rows, gated as the eight beside them are. */
+ * gal7-4 adds the next two: state answers what the slideshow is doing, and settings is what
+ * the owner wants it to do — both the OS's own rows, gated as the eight beside them are.
+ * gal8-3 adds the last five: the albums, managed from the page. */
 static const orb_page_route_t s_routes[] = {
     { "list",       HTTP_GET,  h_gal_list },
     { "preview",    HTTP_GET,  h_gal_preview },
@@ -1481,6 +2121,11 @@ static const orb_page_route_t s_routes[] = {
     { "delete-all", HTTP_POST, h_gal_delete_all },
     { "state",      HTTP_GET,  h_gal_state },
     { "settings",   HTTP_POST, h_gal_settings },
+    { "album-create", HTTP_POST, h_gal_album_create },
+    { "album-rename", HTTP_POST, h_gal_album_rename },
+    { "album-delete", HTTP_POST, h_gal_album_delete },
+    { "photo-move",   HTTP_POST, h_gal_photo_move },
+    { "photo-copy",   HTTP_POST, h_gal_photo_copy },
 };
 
 #endif /* CONFIG_ORB_SD_ENABLE */

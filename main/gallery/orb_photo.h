@@ -339,6 +339,28 @@ int orb_photo_crops_load(gal_crop_ent_t **out, uint32_t wait_ms);
 esp_err_t orb_photo_quiesce(const char *name, uint32_t wait_ms);
 void      orb_photo_resume(void);
 
+/* ---- gal8-3: the album routes' engine half --------------------------------------------- */
+
+/* The gallery's free-space floor (GAL_FREE_MIN beside the pass's reserve): a route that adds
+ * bytes to the card leaves at least this much behind. */
+#define ORB_GAL_FREE_MIN (8ull * 1024 * 1024)
+
+/* The served index after a route moved files on the card: index.bin reloaded, edited with
+ * gal_index_edit's op (GAL_EDIT_* in orb_photo_fmt.h; a and b are album names for the album ops,
+ * display paths for MOVE/COPY/COPY_BARE), the selection carried, the generation moved, and the
+ * file saved through the worker's own writer. The caller holds every pass off first. ESP_OK
+ * saved; ESP_ERR_NO_MEM no worker or PSRAM; ESP_ERR_INVALID_ARG / _NOT_FOUND / _INVALID_STATE
+ * (exists) / _INVALID_SIZE (full or too long) the edit refused, nothing changed; ESP_FAIL the
+ * edit stands in memory and the save did not land (the next pass re-walks, re-converting at
+ * worst — never a row pointing at another photo's cache). */
+esp_err_t orb_photo_index_edit(int op, const char *a, const char *b);
+
+/* crops.json's rows carried by the same ops: GAL_EDIT_MOVE / _COPY (display paths), or
+ * GAL_EDIT_ALBUM_RENAME (album names: every `from/...` row goes under `to`). The crops writer's
+ * own lock, funnel and declared write; a carry that matched no row writes nothing and answers
+ * ESP_OK. Errors as orb_photo_crop_save's. */
+esp_err_t orb_photo_crops_carry(int op, const char *from, const char *to, uint32_t wait_ms);
+
 #ifdef __cplusplus
 }
 #endif

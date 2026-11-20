@@ -1700,7 +1700,7 @@ static esp_err_t plane_request(int app_slot, const orb_photo_row_t *row, void *p
     if (app_slot < 0 || app_slot >= GAL_PLANE_SLOTS || row == NULL || plane == NULL)
         return ESP_ERR_INVALID_ARG;
     char path[192];
-    if (!gal_photo_name_ok(row->name) ||
+    if (!gal_photo_path_ok(row->name) ||
         !orb_photo_cache_path(row->key, quick ? ".peek" : ".disc", path, sizeof path))
         return ESP_ERR_INVALID_ARG;                      /* a row the cache could not name */
 
@@ -3024,10 +3024,15 @@ static int gal_walk_one_folder(const char *fold, uint32_t *n, gal_walk_entry_t *
             if (!reg) continue;
             (*cnt_io)++;
             if (!gal_photo_name_ok(apend[i])) continue;
+            /* gal8-3 (gal7-design §11.3): the row carries the display path, `<folder>/<name>`,
+             * and the key hashes it — two folders' IMG_1.jpg are two photos. A path past the
+             * record's 55 bytes is a name the gallery cannot hold: counted, as ruling 20 counts. */
+            char dpath[ORB_GAL_NAME_MAX];
+            if (!gal_photo_path(fold, apend[i], dpath)) { (*bad_io)++; continue; }
             if (*n >= cap) { *trunc_io = true; continue; }
-            snprintf(ents[*n].name, sizeof ents[*n].name, "%s", apend[i]);
+            snprintf(ents[*n].name, sizeof ents[*n].name, "%s", dpath);
             ents[*n].size = (uint32_t)st.st_size;
-            gal_key(apend[i], ents[*n].size, ents[*n].key);
+            gal_key(dpath, ents[*n].size, ents[*n].key);
             ents[*n].album = (uint8_t)id;
             (*n)++;
         }
@@ -3317,9 +3322,19 @@ static bool gal_crop_echo(const char *name, uint32_t size, gal_crop_t *out)
  * takes the temp away — and a card that went out from under the write leaves it in up/, where
  * the next save unlinks it before opening its own and where the worker's cache prune will never
  * reach it. Queues nothing: the caller asks for the render with orb_photo_request(). */
-esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t wait_ms)
+/* gal8-3: the same writer carries rows for the album routes — op 0 is the save above (name's
+ * row put, or cleared when crop is NULL); GAL_EDIT_MOVE / _COPY / _ALBUM_RENAME hand the table to
+ * gal_crops_carry with `to`, and a carry that matched no row writes nothing, like a clear of a
+ * name with no row. One writer, one funnel, one declared write. */
+static esp_err_t gal_crops_change(const char *name, const gal_crop_t *crop, int op, const char *to,
+                                  uint32_t wait_ms)
 {
-    if (name == NULL || !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    if (op != 0 && (to == NULL || name == NULL)) return ESP_ERR_INVALID_ARG;
+    if (op == GAL_EDIT_ALBUM_RENAME) {
+        if (!gal_photo_name_ok(name) || !gal_photo_name_ok(to)) return ESP_ERR_INVALID_ARG;
+    } else if (name == NULL || !gal_photo_path_ok(name) || (op != 0 && !gal_photo_path_ok(to))) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (crop != NULL && !gal_crop_ok(crop)) return ESP_ERR_INVALID_ARG;
     if (!started() || !orb_sd_mounted() || orb_sd_usb_owned()) return ESP_ERR_INVALID_STATE;
     if (!gal_crops_take(wait_ms)) return ESP_ERR_TIMEOUT;
@@ -3340,19 +3355,22 @@ esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t
      * and no row the document holds is lost to a short table. */
     gal_crop_ent_t *ents = gal_crops_read(&n, ORB_GAL_MAX_FILES);
     if (ents == NULL) rc = ESP_ERR_NO_MEM;
-    else if (crop == NULL && gal_crops_lookup(ents, n, name) == NULL) {
+    else if (op == 0 && crop == NULL && gal_crops_lookup(ents, n, name) == NULL) {
         rc = ESP_OK;                                     /* no row to clear: nothing is written */
     } else {
-        const int n2 = gal_crops_put(ents, n, ORB_GAL_MAX_FILES, name, crop);
+        int went = 1;                                    /* a carry that matched nothing: 0 */
+        const int n2 = op == 0 ? gal_crops_put(ents, n, ORB_GAL_MAX_FILES, name, crop)
+                               : gal_crops_carry(ents, n, ORB_GAL_MAX_FILES, op, name, to, &went);
         if (n2 < 0) rc = ESP_ERR_INVALID_SIZE;           /* a new name, and 2048 rows already */
-        char *doc = n2 >= 0 ? heap_caps_malloc(ORB_GAL_CROPS_MAX, GAL_SCRATCH_FLAGS) : NULL;
-        if (rc == ESP_OK && doc == NULL) rc = ESP_ERR_NO_MEM;
+        char *doc = (n2 >= 0 && went) ? heap_caps_malloc(ORB_GAL_CROPS_MAX, GAL_SCRATCH_FLAGS)
+                                      : NULL;
+        if (rc == ESP_OK && doc == NULL && went) rc = ESP_ERR_NO_MEM;
         const size_t len = doc != NULL ? gal_crops_emit(ents, n2, doc, ORB_GAL_CROPS_MAX) : 0;
         heap_caps_free(ents);
         ents = NULL;
-        if (rc == ESP_OK && len == 0) rc = ESP_FAIL;     /* the rows would not fit the format */
+        if (rc == ESP_OK && len == 0 && went) rc = ESP_FAIL;   /* rows past the format */
         bool done = false;
-        if (rc == ESP_OK
+        if (rc == ESP_OK && went
             && snprintf(tmp, sizeof tmp, "%s/%s.tmp", orb_photo_up_dir(), GAL_LEAF_CROPS) > 0
             && gal_cache_file(target, sizeof target, GAL_LEAF_CROPS) != NULL) {
             int fd = -1;
@@ -3381,13 +3399,52 @@ esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t
             else unlink(tmp);
             orb_sd_unlock();
             rc = done ? ESP_OK : ESP_FAIL;
-        } else if (rc == ESP_OK) rc = ESP_FAIL;           /* the paths would not be spelled */
+        } else if (rc == ESP_OK && went) rc = ESP_FAIL;   /* the paths would not be spelled */
         heap_caps_free(doc);
     }
     if (ents != NULL) heap_caps_free(ents);
     orb_sd_write_end();   /* the funnel: no temp is open past here */
     gal_crops_give();
     return rc;
+}
+
+esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t wait_ms)
+{
+    return gal_crops_change(name, crop, 0, NULL, wait_ms);
+}
+
+esp_err_t orb_photo_crops_carry(int op, const char *from, const char *to, uint32_t wait_ms)
+{
+    if (op != GAL_EDIT_MOVE && op != GAL_EDIT_COPY && op != GAL_EDIT_ALBUM_RENAME)
+        return ESP_ERR_INVALID_ARG;
+    return gal_crops_change(from, NULL, op, to, wait_ms);
+}
+
+/* gal8-3: the served index, edited the way the next walk would leave it after an album route
+ * moved files (gal_index_edit's rule), and saved — the pass reloads index.bin before every walk,
+ * so an edit that stayed in memory would be undone by the next pass and its rows re-born PENDING,
+ * which is the re-conversion the routes exist to avoid. The caller holds every pass off
+ * (orb_photo_quiesce(NULL)), so the load, the edit and the save are the only index work running.
+ * The load comes first: a worker that has not walked since boot holds an empty index, and saving
+ * that would forget the card. The one selection follows its album through the re-sort; an album
+ * that went takes it back to the root, as a walk that lost the folder would. */
+esp_err_t orb_photo_index_edit(int op, const char *a, const char *b)
+{
+    if (!started()) return ESP_ERR_NO_MEM;
+    if (!gal_index_load(NULL)) return ESP_ERR_NO_MEM;
+    uint8_t map[ORB_GAL_ALBUM_MAX];
+    ix_lock();
+    const int r = gal_index_edit(&gal_ix, op, a, b, map);
+    if (r == GAL_EDIT_OK) {
+        const uint8_t sel = map[(uint8_t)gal_sel_album % ORB_GAL_ALBUM_MAX];
+        gal_sel_album = (int8_t)(sel == 0xFF ? 0 : sel);
+    }
+    ix_unlock();
+    if (r == GAL_EDIT_BAD) return ESP_ERR_INVALID_ARG;
+    if (r == GAL_EDIT_MISSING) return ESP_ERR_NOT_FOUND;
+    if (r == GAL_EDIT_EXISTS) return ESP_ERR_INVALID_STATE;
+    if (r == GAL_EDIT_FULL || r == GAL_EDIT_LONG) return ESP_ERR_INVALID_SIZE;
+    return gal_index_save() ? ESP_OK : ESP_FAIL;
 }
 
 /* The crops table for a reader (the list route): the worker's own load, exact in size, under
@@ -3893,7 +3950,7 @@ static bool gal_pass_run(const char *only)
 esp_err_t orb_photo_request(const char *name)
 {
     if (!started()) return ESP_ERR_NO_MEM;
-    if (name == NULL || !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    if (name == NULL || !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;
 
     /* The row is marked here and now: PENDING with its fail count cleared, which is what
      * makes an explicit ask outrank a parked verdict (§5: request() un-parks by force).
@@ -3937,7 +3994,7 @@ esp_err_t orb_photo_request(const char *name)
  * could not get the photo is the caller that must not delete it. */
 esp_err_t orb_photo_quiesce(const char *name, uint32_t wait_ms)
 {
-    if (name != NULL && !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    if (name != NULL && !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;
     if (!started()) return ESP_OK;             /* no worker, so nothing holds a photo */
 
     ix_lock();

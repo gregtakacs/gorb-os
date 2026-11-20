@@ -182,6 +182,13 @@ typedef struct {
  * index holds passed it. Wider than orb_sd_name_ok, which still judges cache keys. */
 bool gal_photo_name_ok(const char *name);
 
+/* gal8-3: a photo's display path — the bare name for a root photo, `<album>/<name>` for a
+ * folder's, each half passing the name rule and the whole at most 55 bytes. Rows, crops rows
+ * and the key all carry it (gal7-design §11.3). */
+bool gal_photo_path_ok(const char *path);
+/* the display path of `name` in `album` ("" = the root) into out; false (out "") when it is not one */
+bool gal_photo_path(const char *album, const char *name, char out[ORB_GAL_NAME_MAX]);
+
 /* 12 lowercase hex of the low 48 bits of FNV-1a 64 over name, a NUL, then size in decimal. */
 void gal_key(const char *name, uint32_t size, char key[ORB_GAL_KEY_HEX + 1]);
 
@@ -356,6 +363,36 @@ bool gal_disc_fits(uint64_t size);
  * allocation, the caller's rows read and never touched. */
 int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t album,
                       const gal_album_t *albums, uint32_t album_n, int32_t *total);
+
+/* ---- gal8-3: the album routes' edits ---------------------------------------------------- */
+
+/* The served index edited the way the next walk would leave it after a route moved files: an
+ * album added (a), renamed (a -> b: its rows re-pathed and re-keyed) or dropped (a, with any rows
+ * it still held); a photo's row moved (a -> b, display paths), copied with its status (COPY: its
+ * cache came along) or copied PENDING (COPY_BARE). Statuses, fails and walk order stay; the
+ * generation moves on success; map[old slot] answers the new slot, 0xFF for one that is gone.
+ * Nothing changes on a refusal: BAD (a name the rules refuse, the root), MISSING (no such album
+ * or row), EXISTS, FULL (the 16-slot table, or the row cap), LONG (a path past 55 bytes). */
+#define GAL_EDIT_ALBUM_ADD     1
+#define GAL_EDIT_ALBUM_RENAME  2
+#define GAL_EDIT_ALBUM_DROP    3
+#define GAL_EDIT_MOVE          4
+#define GAL_EDIT_COPY          5
+#define GAL_EDIT_COPY_BARE     6
+#define GAL_EDIT_OK            0
+#define GAL_EDIT_BAD         (-1)
+#define GAL_EDIT_FULL        (-2)
+#define GAL_EDIT_MISSING     (-3)
+#define GAL_EDIT_EXISTS      (-4)
+#define GAL_EDIT_LONG        (-5)
+int gal_index_edit(gal_index_t *ix, int op, const char *a, const char *b,
+                   uint8_t map[ORB_GAL_ALBUM_MAX]);
+
+/* crops.json's rows, carried by the same ops (MOVE, COPY: display paths; ALBUM_RENAME: album
+ * names, every `a/...` row re-pathed under b, a path that would not fit dropped). Answers the new
+ * count, or -1 (bad arguments, no room); *moved the rows carried. */
+int gal_crops_carry(gal_crop_ent_t *ents, int n, int cap, int op, const char *a, const char *b,
+                    int *moved);
 
 #ifdef __cplusplus
 }

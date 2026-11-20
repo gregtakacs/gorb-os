@@ -361,6 +361,56 @@ int main(void)
             const size_t n = unhex(strsep(&p, " \n"), blob, sizeof blob - 1);
             blob[n] = 0;
             printf("pname %d\n", gal_photo_name_ok((const char *)blob));
+        } else if (!strcmp(cmd, "ppath")) {                 /* gal8-3: the display path, hex in */
+            const size_t n = unhex(strsep(&p, " \n"), blob, sizeof blob - 1);
+            blob[n] = 0;
+            printf("ppath %d\n", gal_photo_path_ok((const char *)blob));
+        } else if (!strcmp(cmd, "pjoin")) {                 /* album|- name -> ok path */
+            char *al = strsep(&p, " \n"), *nm = strsep(&p, " \n");
+            char out[ORB_GAL_NAME_MAX];
+            memset(out, 0x55, sizeof out);
+            const bool ok = gal_photo_path(strcmp(al, "-") ? pct(al) : "", pct(nm), out);
+            printf("pjoin %d ", ok);
+            if (strnlen(out, sizeof out) == sizeof out) printf("!");
+            else if (!out[0]) printf("-");
+            else print_name(out);
+            printf("\n");
+        } else if (!strcmp(cmd, "iedit")) {      /* rows albs op a|- b|- cap: gal8-3's edits */
+            char *rs = strsep(&p, " \n"), *as = strsep(&p, " \n");
+            const int op = atoi(strsep(&p, " \n"));
+            char *ea = strsep(&p, " \n"), *eb = strsep(&p, " \n");
+            const uint32_t cap = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            gal_index_t ix;
+            memset(&ix, 0, sizeof ix);
+            memset(albs, 0, sizeof(gal_album_t) * ORB_GAL_ALBUM_MAX);
+            ix.rows = rows;
+            ix.cap = cap;
+            ix.count = strcmp(rs, "-") ? parse_rows(rs, rows, 2100) : 0;
+            ix.albums = albs;
+            ix.album_n = (uint32_t)parse_albs(as, albs);
+            ix.generation = 5;
+            uint8_t map[ORB_GAL_ALBUM_MAX];
+            memset(map, 0x77, sizeof map);
+            const int rc = gal_index_edit(&ix, op, strcmp(ea, "-") ? pct(ea) : NULL,
+                                          strcmp(eb, "-") ? pct(eb) : NULL, map);
+            printf("iedit %d %u %u ", rc, ix.generation, ix.count);
+            print_rows(ix.rows, ix.count);
+            printf(" ");
+            print_albs(ix.albums, ix.album_n);
+            printf(" ");
+            for (uint32_t i = 0; i < ORB_GAL_ALBUM_MAX; i++) printf("%s%u", i ? "," : "", map[i]);
+            printf("\n");
+        } else if (!strcmp(cmd, "ccarry")) {     /* tab op a b cap out: gal8-3's crops carry */
+            char *tab = strsep(&p, " \n");
+            const int op = atoi(strsep(&p, " \n"));
+            char *ea = pct(strsep(&p, " \n")), *eb = pct(strsep(&p, " \n"));
+            const int cap = atoi(strsep(&p, " \n"));
+            char *out = strsep(&p, " \n");
+            const int n = tab_load(tab, cents, CROPS_ENT_MAX);
+            if (n < 0) { printf("ccarry load %d\n", n); continue; }
+            int moved = -7;
+            const int got = gal_crops_carry(cents, n, cap, op, ea, eb, &moved);
+            printf("ccarry %d %d %d\n", got, moved, got >= 0 && tab_wr(out, cents, got) ? 1 : 0);
         } else if (!strcmp(cmd, "exif")) {
             const size_t n = unhex(strsep(&p, " \n"), blob, sizeof blob);
             printf("exif %d\n", gal_exif_orient(blob, n));
@@ -1744,8 +1794,17 @@ def ck_index(d, tmp):
     check(f[1] == "0", "a count past the caller's cap refuses: %s" % f[1])
     check(f[2] == "3" and int(f[3]) == 7 and int(f[5]) == 0,
           "and a refusal leaves the caller's struct alone: %s %s touched=%s" % (f[2], f[3], f[5]))
-    check(pack([("a/b.jpg", 1, "0" * 12, 0, 0, 0)])[0] == 0,
-          "the pack refuses a name holding a path separator")
+    check(pack([("a/b/c.jpg", 1, "0" * 12, 0, 0, 0)])[0] == 0,
+          "the pack refuses a name two folders deep")
+    check(pack([("../b.jpg", 1, "0" * 12, 0, 0, 0)])[0] == 0
+          and pack([("/b.jpg", 1, "0" * 12, 0, 0, 0)])[0] == 0
+          and pack([("a/", 1, "0" * 12, 0, 0, 0)])[0] == 0,
+          "and one whose folder half is a dot-dot, empty, or whose file half is")
+    _n, _sz, _bl = pack([("a/b.jpg", 1, "0" * 12, 0, 0, 0)])
+    check(_n > 0, "gal8-3: a folder photo's display path (one level) is a row name")
+    _f = load(_bl, name="dp.bin")
+    check(_f[1] == "1" and got_rows(_f)[0][0] == "a/b.jpg",
+          "…and index.bin gives it back: the loader takes a display path too")
     check(pack([(".hidden", 1, "0" * 12, 0, 0, 0)])[0] == 0, "and one with a leading dot")
     check(pack([("a.jpg", 1, "0" * 11, 0, 0, 0)])[0] == 0, "and a key that is not a key")
     empty = pack([])
@@ -2155,7 +2214,10 @@ def ck_crops(d, tmp):
     fix(doc_of('{"name":"a.jpg","size":1,"cx":"0.5","cy":0.5}'), [], "a cx that is a string")
     fix(doc_of('{"name":"a.jpg ","size":1,"cx":0.5,"cy":0.5}'), [],
         "a name with the trailing space FatFs would snip")
-    fix(doc_of('{"name":"a/b.jpg","size":1,"cx":0.5,"cy":0.5}'), [], "a name with a slash")
+    fix(doc_of('{"name":"a/b/c.jpg","size":1,"cx":0.5,"cy":0.5}'), [], "a name two folders deep")
+    fix(doc_of('{"name":"T/b.jpg","size":1,"cx":0.5,"cy":0.5}'), [("T/b.jpg", 1, 0.5, 0.5, 1.0, 0)],
+        "gal8-3: a folder photo's crops row, by display path")
+    fix(doc_of('{"name":"../b.jpg","size":1,"cx":0.5,"cy":0.5}'), [], "a dot-dot folder")
     fix(doc_of('{"name":".hidden.jpg","size":1,"cx":0.5,"cy":0.5}'), [], "a hidden name")
     fix(doc_of('{"name":"%s","size":1,"cx":0.5,"cy":0.5}' % ("a" * 52 + ".jpg")), [],
         "a name of 56 bytes, one past the field")
@@ -2238,10 +2300,13 @@ def ck_crops(d, tmp):
     got, rows = put(base, "nope.jpg", None)
     check(got == 3 and [r[0] for r in rows] == [b"b.jpg", b"m.jpg", b"z.jpg"],
           "removing a name with no row answers the count unchanged, table as it was")
-    for bad, why in (("a.jpg ", "a trailing space"), ("a/b.jpg", "a slash"), ("", "no name at all"),
-                     (".hidden.jpg", "a hidden name")):
+    for bad, why in (("a.jpg ", "a trailing space"), ("a/b/c.jpg", "two slashes"),
+                     ("../b.jpg", "a dot-dot folder"), ("/b.jpg", "an empty folder"),
+                     ("", "no name at all"), (".hidden.jpg", "a hidden name")):
         check(put(base, bad, C)[0] == -1, "put refuses %s (%s)" % (why, bad))
         check(put(base, bad, None)[0] == -1, "and the same for a removal")
+    got, rows = put(base, "T/x.jpg", C)
+    check(got == 4 and rows[0][0] == b"T/x.jpg", "gal8-3: put takes a display path, sorted in")
     for bad, why in (((0, C[1], C[2], C[3], 2, 0), "size 0"),
                      ((1, row_bits(-0.0001), C[2], C[3], 2, 0), "a cx below 0"),
                      ((1, C[1], C[2], row_bits(16.0001), 2, 0), "a zoom above 16"),
@@ -2346,14 +2411,17 @@ def ck_merge(d):
     f = ask([("a.jpg", 1000, A[2], 1, 0, 0), ("b.jpg", 2000, B[2], 1, 0, 0)],
             [("b.jpg", 2000, B[2])], cap=2048)
     check(f["prune"] == [A[2]] and f["count"] == 1, "the order of the survivors is index order")
-    f = ask([("a/b.jpg", 1000, A[2], 1, 0, 0)], [])
+    f = ask([("a/b/c.jpg", 1000, A[2], 1, 0, 0)], [])
     check(f["count"] == 0, "a stored name the validator refuses goes with the rest")
     f = ask([], [("IMG_1234 (1).jpg", 1000, A[2]), ("IMG 1, copy.jpg", 2000, B[2])])
     check(f["count"] == 2 and [r[0] for r in f["rows"]] == ["IMG_1234 (1).jpg", "IMG 1, copy.jpg"],
           "ruling 20: names with spaces, brackets and a comma become rows: %s" % f)
     f = ask([], [("a.jpg ", 1000, A[2]), ("b?.jpg", 2000, B[2])])
     check(f["count"] == 0, "names the photo rule refuses join nothing: %s" % f)
-    f = ask([("a.jpg", 1000, A[2], 1, 0, 0)], [("a/b.jpg", 1, "0" * 12)])
+    f = ask([], [("T/b.jpg", 7, k("T/b.jpg", 7))])
+    check(f["count"] == 1 and f["rows"][0][0] == "T/b.jpg",
+          "gal8-3: a walk entry carrying a display path joins as a row: %s" % f)
+    f = ask([("a.jpg", 1000, A[2], 1, 0, 0)], [("a/b/c.jpg", 1, "0" * 12)])
     check(f["count"] == 0 and f["prune"] == [A[2]] and f["moved"] == "1",
           "an entry the walk's own rule refuses joins nothing, so the row it stands for dies: %s" % f)
     # gal7-2 §2: the walk's table is the truth, rows follow their folder, and an
@@ -2554,6 +2622,212 @@ def pname_ref(b):
     if any(c < 0x20 or c > 0x7E or chr(c) in '/\\:*?"<>|' for c in b):
         return False
     return b[-1] not in (0x20, 0x2E)
+
+
+def ck_album_edit(d, tmp):
+    """gal8-3: the display path (gal7-design §11.3), the index edits the album routes leave
+    behind (the walk's own end state), and the crops rows they carry."""
+    # ---- the display path's rule: one folder, each half the name rule, 55 bytes whole
+    def pp(b):
+        b = b if isinstance(b, bytes) else b.encode("latin-1")
+        return d.ask("ppath %s" % (b.hex() or "-")).split(" ")[1] == "1"
+    for nm in ("a.jpg", "Trips/a.jpg", "2019 Road Trip/IMG 1 (1).jpg", "a" * 30 + "/" + "b" * 24):
+        check(pp(nm), "a display path the rule takes: %r" % nm)
+    for nm, why in (("a/b/c.jpg", "two levels"), ("/a.jpg", "an empty folder"), ("a/", "an empty file"),
+                    ("../a.jpg", "a dot-dot folder"), ("a/..", "a dot-dot file"),
+                    (".t/a.jpg", "a hidden folder"), ("t/.a.jpg", "a hidden file"),
+                    ("t /a.jpg", "a folder FatFs would snip"), ("t./a.jpg", "and its trailing dot"),
+                    ("a\\b/c.jpg", "a backslash"), ("a" * 30 + "/" + "b" * 25, "56 bytes"),
+                    ("", "nothing"), ("t/a:b.jpg", "a colon in the file half")):
+        check(not pp(nm), "a display path the rule refuses (%s): %r" % (why, nm))
+    check(not pp(b"t/" + b"a" * 60), "a long tail is refused, not read past")
+
+    def join(album, name):
+        r = d.ask("pjoin %s %s" % (qn(album) if album else "-", qn(name))).split(" ")
+        return r[1] == "1", (None if r[2] == "-" else "!" if r[2] == "!" else urllib.parse.unquote(r[2]))
+    check(join("", "a.jpg") == (True, "a.jpg"), "a root photo's path is its bare name")
+    check(join("Trips", "a.jpg") == (True, "Trips/a.jpg"), "a folder photo's is folder/name")
+    check(join("T" * 50, "abcde.jpg") == (False, None), "a path past 55 is refused, out left empty")
+    check(join("T" * 45, "abcde.jpg") == (True, "T" * 45 + "/abcde.jpg"), "and 55 exactly fits")
+    check(join("T" * 46, "abcde.jpg") == (False, None), "and 56 is one over, never cut to fit")
+    check(join("..", "a.jpg") == (False, None) and join("T", "a/b") == (False, None)
+          and join("T", "") == (False, None), "a half the name rule refuses joins nothing")
+
+    # ---- gal_index_edit
+    ADD, REN, DROP, MOVE, COPY, BARE = 1, 2, 3, 4, 5, 6
+    OK, BAD, FULL, MISSING, EXISTS, LONG = 0, -1, -2, -3, -4, -5
+    k = key_of
+
+    def ie(rlist, albs, op, a, b, cap=64):
+        r = d.ask("iedit %s %s %d %s %s %d" % (rows_spec(rlist), albs_spec(albs), op,
+                                              qn(a) if a is not None else "-",
+                                              qn(b) if b is not None else "-", cap)).split(" ")
+        return dict(rc=int(r[1]), gen=int(r[2]), count=int(r[3]), rows=parse_rows(r[4]),
+                    albs=[] if r[5] == "none" else [urllib.parse.unquote(x) for x in r[5].split(";")],
+                    map=[int(x) for x in r[6].split(",")])
+
+    R = lambda n, s, st=1, al=0, rs=0, fl=0: (n, s, k(n, s), st, rs, fl, al)
+    base = [R("r.jpg", 10), R("M/a.jpg", 20, 1, 1), R("T/b.jpg", 30, 3, 2, 5, 2), R("T/c.jpg", 40, 0, 2)]
+    albs = ["M", "T"]
+    # add: sorted in, every later slot shifts, the rows follow their folder
+    e = ie(base, albs, ADD, "N", None)
+    check(e["rc"] == OK and e["albs"] == ["M", "N", "T"] and e["gen"] == 6,
+          "add: the album sorts into the table and the generation moves: %s" % e)
+    check([r[6] for r in e["rows"]] == [0, 1, 3, 3] and e["map"][:3] == [0, 1, 3],
+          "add: the rows of a folder after it follow it to its new slot, and map says so: %s" % e)
+    check([r[:6] for r in e["rows"]] == [r[:6] for r in base],
+          "add: no row's name, key, status, reason or fails moves")
+    e = ie(base, albs, ADD, "A", None)
+    check(e["albs"] == ["A", "M", "T"] and [r[6] for r in e["rows"]] == [0, 2, 3, 3],
+          "add before the first folder: every folder slides")
+    e = ie(base, albs, ADD, "Z", None)
+    check(e["albs"] == ["M", "T", "Z"] and [r[6] for r in e["rows"]] == [0, 1, 2, 2],
+          "add after the last: nothing slides")
+    for a, rc, why in (("T", EXISTS, "a folder already in the table"), ("", BAD, "the root"),
+                       ("a/b", BAD, "a slash"), ("..", BAD, "a dot-dot")):
+        e = ie(base, albs, ADD, a, None)
+        check(e["rc"] == rc and e["gen"] == 5 and e["albs"] == albs and e["rows"] == base,
+              "add refuses %s and changes nothing: %s" % (why, e))
+    full = ["A%02d" % i for i in range(15)]
+    e = ie([], full, ADD, "Z", None)
+    check(e["rc"] == FULL and len(e["albs"]) == 15, "add into a 16-slot table is FULL")
+    e = ie([], full[:14], ADD, "Z", None)
+    check(e["rc"] == OK and len(e["albs"]) == 15, "the 16th slot takes one")
+    # rename: re-pathed, re-keyed, re-sorted, statuses kept
+    e = ie(base, albs, REN, "T", "A")
+    check(e["rc"] == OK and e["albs"] == ["A", "M"] and e["gen"] == 6,
+          "rename: the album takes its new name and its new place: %s" % e)
+    check(e["rows"][2] == ("A/b.jpg", 30, k("A/b.jpg", 30), 3, 5, 2, 1)
+          and e["rows"][3] == ("A/c.jpg", 40, k("A/c.jpg", 40), 0, 0, 0, 1),
+          "rename: each photo's path and key are the new folder's, status/reason/fails kept: %s"
+          % e["rows"])
+    check(e["rows"][1] == ("M/a.jpg", 20, k("M/a.jpg", 20), 1, 0, 0, 2) and e["rows"][0] == base[0],
+          "rename: the folder it passed slides, the root's row stands")
+    check(e["map"][:3] == [0, 2, 1], "rename: map sends the renamed slot to its new place: %s" % e["map"])
+    for a, b, rc, why in (("T", "M", EXISTS, "onto another album"), ("X", "Y", MISSING, "an album not there"),
+                          ("T", "", BAD, "to the root"), ("", "T", BAD, "from the root"),
+                          ("T", "a/b", BAD, "to a path"), ("T", "L" * 50, LONG, "a name its photos' paths will not fit")):
+        e = ie(base, albs, REN, a, b)
+        check(e["rc"] == rc and e["gen"] == 5 and e["rows"] == base and e["albs"] == albs,
+              "rename refuses %s and changes nothing: %s" % (why, e["rc"]))
+    # drop
+    e = ie(base, albs, DROP, "M", None)
+    check(e["rc"] == OK and e["albs"] == ["T"] and e["count"] == 3
+          and [r[0] for r in e["rows"]] == ["r.jpg", "T/b.jpg", "T/c.jpg"]
+          and [r[6] for r in e["rows"]] == [0, 1, 1] and e["map"][:3] == [0, 255, 1],
+          "drop: the slot goes, its rows with it, later slots slide, map names the gone one: %s" % e)
+    e = ie(base, albs, DROP, "X", None)
+    check(e["rc"] == MISSING and e["rows"] == base, "drop of an album not there is MISSING")
+    e = ie(base, albs, DROP, "", None)
+    check(e["rc"] == BAD and e["albs"] == albs, "the root is never dropped")
+    # move
+    e = ie(base, albs, MOVE, "r.jpg", "T/r.jpg")
+    check(e["rc"] == OK and e["rows"][0] == ("T/r.jpg", 10, k("T/r.jpg", 10), 1, 0, 0, 2)
+          and e["count"] == 4 and e["gen"] == 6,
+          "move: the row in place, its path, key and album the target's, READY kept: %r" % (e["rows"][0],))
+    e = ie(base, albs, MOVE, "T/b.jpg", "b.jpg")
+    check(e["rows"][2] == ("b.jpg", 30, k("b.jpg", 30), 3, 5, 2, 0),
+          "move to the root: the bare key, album 0, the verdict kept")
+    for a, b, rc, why in (("x.jpg", "T/x.jpg", MISSING, "a row that is not there"),
+                          ("r.jpg", "X/r.jpg", MISSING, "an album that is not there"),
+                          ("r.jpg", "T/b.jpg", EXISTS, "onto a row that stands"),
+                          ("r.jpg", "a/b/c", BAD, "a path two deep")):
+        e = ie(base, albs, MOVE, a, b)
+        check(e["rc"] == rc and e["rows"] == base and e["gen"] == 5,
+              "move refuses %s and changes nothing" % why)
+    # copy
+    e = ie(base, albs, COPY, "T/b.jpg", "M/b.jpg")
+    check(e["rc"] == OK and e["count"] == 5 and e["rows"][:4] == base
+          and e["rows"][4] == ("M/b.jpg", 30, k("M/b.jpg", 30), 3, 5, 2, 1),
+          "copy: the source stands, the copy is appended with its verdict (its cache came): %s"
+          % e["rows"][4:])
+    e = ie(base, albs, BARE, "T/b.jpg", "M/b.jpg")
+    check(e["rows"][4] == ("M/b.jpg", 30, k("M/b.jpg", 30), 0, 0, 0, 1),
+          "a bare copy goes in PENDING with no reason and no fails: the pass converts it")
+    e = ie(base, albs, COPY, "T/b.jpg", "M/b.jpg", cap=4)
+    check(e["rc"] == FULL and e["count"] == 4, "copy into a full index is FULL")
+    e = ie(base, albs, COPY, "T/b.jpg", "T/c.jpg")
+    check(e["rc"] == EXISTS and e["count"] == 4, "copy onto a row that stands is EXISTS")
+
+    # ---- gal_crops_carry
+    tab, out = os.path.join(tmp, "ct.tab"), os.path.join(tmp, "ct.out")
+
+    def cc(lines, op, a, b, cap=2048):
+        for pth in (tab, out):
+            if os.path.exists(pth):
+                os.unlink(pth)
+        with open(tab, "w") as fh:
+            fh.write(("\n".join(lines) + "\n") if lines else "\n")
+        r = d.ask("ccarry %s %d %s %s %d %s" % (tab, op, qn(a), qn(b), cap, out)).split(" ")
+        rows = parse_tab(open(out).read()) if r[3] == "1" and os.path.exists(out) else []
+        return int(r[1]), int(r[2]), [x[0].decode() for x in rows], rows
+    T = [row_line("M/a.jpg", 20, 0.5, 0.5, 1.0, 0), row_line("T/b.jpg", 30, 0.25, 0.5, 2.0, 1),
+         row_line("T/c.jpg", 40, 0.5, 0.75, 1.0, 3), row_line("TX/d.jpg", 50, 0.5, 0.5, 1.0, 0),
+         row_line("r.jpg", 10, 0.5, 0.5, 1.0, 0)]
+    got, mv, names, rows = cc(T, MOVE, "T/b.jpg", "M/b.jpg")
+    check(got == 5 and mv == 1 and names == ["M/a.jpg", "M/b.jpg", "T/c.jpg", "TX/d.jpg", "r.jpg"]
+          and rows[1][1:] == parse_tab(T[1] + "\n")[0][1:],
+          "move: the row goes under the new path with its crop, sorted, the old one gone: %s" % names)
+    got, mv, names, rows = cc(T, COPY, "T/b.jpg", "b.jpg")
+    check(got == 6 and mv == 1 and "T/b.jpg" in names and "b.jpg" in names,
+          "copy: the row is cloned, the source keeps its own")
+    got, mv, names, rows = cc(T, MOVE, "nope.jpg", "T/nope.jpg")
+    check(got == 5 and mv == 0 and names == ["M/a.jpg", "T/b.jpg", "T/c.jpg", "TX/d.jpg", "r.jpg"],
+          "a photo with no crops row carries nothing (moved 0, table unchanged)")
+    got, mv, names, rows = cc(T, REN, "T", "A")
+    check(got == 5 and mv == 2 and names == ["A/b.jpg", "A/c.jpg", "M/a.jpg", "TX/d.jpg", "r.jpg"],
+          "album rename: every T/ row goes under A/, and TX/ (a longer name) is not T's: %s" % names)
+    check([r[1:] for r in rows[:2]] == [x[1:] for x in parse_tab("\n".join(T[1:3]) + "\n")],
+          "…each with its crop, bit for bit")
+    got, mv, names, rows = cc(T, REN, "T", "L" * 50)
+    check(got == 3 and mv == 2 and not any(n.startswith("T/") for n in names),
+          "a row the new name cannot hold is dropped, never cut: %s" % names)
+    got, mv, names, rows = cc(T, MOVE, "a/b/c.jpg", "x.jpg")
+    check(got == -1, "a carry from a path the rule refuses is -1")
+    got, mv, names, rows = cc(T, COPY, "T/b.jpg", "b.jpg", cap=5)
+    check(got == -1, "a copy into a full table is -1")
+
+
+def lint_album_engine(text):
+    """gal8-3's device half, off the text: the walk keys a folder's photo by its display path and
+    counts one whose path will not fit; the row-naming doors take a display path; the index edit
+    reloads index.bin first, carries the selection and saves through the worker's writer."""
+    bad = []
+    if ("if (!gal_photo_path(fold, apend[i], dpath)) { (*bad_io)++; continue; }" not in text
+            or "gal_key(dpath, ents[*n].size, ents[*n].key);" not in text
+            or 'snprintf(ents[*n].name, sizeof ents[*n].name, "%s", dpath);' not in text):
+        bad.append("the walk no longer names and keys a folder's photo by its display path")
+    for door in ("    if (!gal_photo_path_ok(row->name) ||",
+                 "    if (name == NULL || !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;",
+                 "    if (name != NULL && !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;"):
+        if door not in text:
+            bad.append("a door that names a row judges a bare name again: " + door.strip()[:50])
+    fn = re.search(r"esp_err_t orb_photo_index_edit\(int op[^\n]*\n\{[\s\S]*?\n\}", text)
+    if fn is None:
+        return bad + ["orb_photo_index_edit is where this lint looks"]
+    body = fn.group(0)
+    lo, ed = body.find("gal_index_load(NULL)"), body.find("gal_index_edit(&gal_ix")
+    if lo < 0 or ed < 0 or lo > ed:
+        bad.append("the edit is made before index.bin is reloaded: an unwalked boot saves nothing")
+    if "gal_sel_album = (int8_t)(sel == 0xFF ? 0 : sel);" not in body:
+        bad.append("the selection does not follow its album through the re-sort")
+    if "return gal_index_save() ? ESP_OK : ESP_FAIL;" not in body:
+        bad.append("the edit is not saved through the worker's writer")
+    lk = body.find("ix_lock();")
+    if lk < 0 or lk > ed or body.find("ix_unlock();") < ed:
+        bad.append("the edit runs outside the index lock")
+    return bad
+
+
+def ck_album_lints():
+    bad = lint_album_engine(open(PHOTO_C).read())
+    check(not bad, "gal8-3's engine half: " + "; ".join(bad[:3]))
+    h = open(PHOTO_H).read()
+    check("esp_err_t orb_photo_index_edit(int op, const char *a, const char *b);" in h
+          and "esp_err_t orb_photo_crops_carry(int op, const char *from, const char *to, uint32_t wait_ms);" in h
+          and "#define ORB_GAL_FREE_MIN (8ull * 1024 * 1024)" in h
+          and "#define GAL_FREE_MIN      (8ull * 1024 * 1024)" in open(PHOTO_C).read(),
+          "the routes' two seams and the one floor are in the header, the floor the pass's own")
 
 
 def ck_pname(d):
@@ -3089,9 +3363,12 @@ def lint_crop_writer(text):
     hold, and the allocations given back. 32 KB is ruling 15's number; the hold that lands a
     file is the one that removed the file it replaces, because FAT's rename does not replace."""
     bad = []
-    fn = re.search(r"esp_err_t orb_photo_crop_save\(const char \*name[^\n]*\n\{[\s\S]*?\n\}", text)
+    fn = re.search(r"static esp_err_t gal_crops_change\([^)]*\)\s*\{[\s\S]*?\n\}", text)
     if fn is None:
-        return ["orb_photo_crop_save is where this lint looks"]
+        return ["gal_crops_change (orb_photo_crop_save's body since gal8-3) is where this lint looks"]
+    if ("    return gal_crops_change(name, crop, 0, NULL, wait_ms);" not in text
+            or "    return gal_crops_change(from, NULL, op, to, wait_ms);" not in text):
+        bad.append("the save and the carry are no longer the one writer's two doors")
     body = fn.group(0)
     m = re.search(r"#define\s+GAL_WRITE_PIECE\s+(\d+)", text)
     if m is None:
@@ -3814,9 +4091,12 @@ def lint_page_renewals(text):
     """The route's half of the lease: every loop that takes the card piece by piece renews
     the lease at the top of the piece, immediately before the hold and never inside it."""
     bad = []
-    if text.count("orb_photo_page_card();") != 2:
-        bad.append("the stream loop and the body loop are the page's two renewals, one each")
-    if len(re.findall(r"orb_photo_page_card\(\);\s*\n\s*orb_sd_lock\(\);", text)) != 2:
+    # the stream loop, the body loop, and gal8-3's four: a cache file moved, one moved back,
+    # a copy's piece, and the photo's own rename
+    if text.count("orb_photo_page_card();") != 6:
+        bad.append("the stream loop, the body loop and the album routes' four pieces are the "
+                   "page's six renewals, one each")
+    if len(re.findall(r"orb_photo_page_card\(\);\s*\n\s*orb_sd_lock\(\);", text)) != 6:
         bad.append("a renewal stands somewhere other than immediately before its hold")
     return bad
 
@@ -5862,6 +6142,34 @@ LINT_MUTATIONS = [
      "             * already be holding the next ask. */\n"
      "            gal_pending_state[job.slot] = 0;\n"
      "            if (name[0] != 0) gal_rejob_one(name);\n"),
+    # ---- gal8-3: the engine half of the album routes ----
+    ("the walk keys a folder's photo by its bare name again", lint_album_engine, PHOTO_C,
+     "            gal_key(dpath, ents[*n].size, ents[*n].key);",
+     "            gal_key(apend[i], ents[*n].size, ents[*n].key);"),
+    ("the walk drops a too-long path silently", lint_album_engine, PHOTO_C,
+     "            if (!gal_photo_path(fold, apend[i], dpath)) { (*bad_io)++; continue; }",
+     "            if (!gal_photo_path(fold, apend[i], dpath)) continue;"),
+    ("request() judges a bare name (a folder photo can never be re-rendered)", lint_album_engine,
+     PHOTO_C,
+     "    if (!started()) return ESP_ERR_NO_MEM;\n    if (name == NULL || !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;",
+     "    if (!started()) return ESP_ERR_NO_MEM;\n    if (name == NULL || !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;"),
+    ("the plane door refuses a folder photo's row", lint_album_engine, PHOTO_C,
+     "    if (!gal_photo_path_ok(row->name) ||", "    if (!gal_photo_name_ok(row->name) ||"),
+    ("quiesce refuses a folder photo", lint_album_engine, PHOTO_C,
+     "    if (name != NULL && !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;",
+     "    if (name != NULL && !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;"),
+    ("the index edit runs on an unloaded index", lint_album_engine, PHOTO_C,
+     "    if (!gal_index_load(NULL)) return ESP_ERR_NO_MEM;\n", ""),
+    ("the selection stays on a slot that moved", lint_album_engine, PHOTO_C,
+     "        gal_sel_album = (int8_t)(sel == 0xFF ? 0 : sel);", "        (void)sel;"),
+    ("the edit is never saved (the next pass reloads the old file)", lint_album_engine, PHOTO_C,
+     "    return gal_index_save() ? ESP_OK : ESP_FAIL;", "    return ESP_OK;"),
+    ("the edit runs outside the index lock", lint_album_engine, PHOTO_C,
+     "    uint8_t map[ORB_GAL_ALBUM_MAX];\n    ix_lock();\n    const int r = gal_index_edit(",
+     "    uint8_t map[ORB_GAL_ALBUM_MAX];\n    const int r = gal_index_edit("),
+    ("the crops carry skips the one writer", lint_crop_writer, PHOTO_C,
+     "    return gal_crops_change(from, NULL, op, to, wait_ms);",
+     "    (void)from; (void)to; (void)wait_ms; return ESP_OK;"),
     ("crops.json is saved with no crops lock", lint_crop_writer, PHOTO_C,
      "    if (!gal_crops_take(wait_ms)) return ESP_ERR_TIMEOUT;",
      "    if (0) return ESP_ERR_TIMEOUT;                      /* the lock is for tourists */"),
@@ -5920,7 +6228,8 @@ LINT_MUTATIONS = [
      "static esp_err_t h_index(httpd_req_t *req)\n{",
      "static esp_err_t h_index(httpd_req_t *req)\n{\n    orb_photo_page_card();"),
     ("the stream loop stops renewing the page card", lint_page_renewals, HTTP_C,
-     "        orb_photo_page_card();\n        orb_sd_lock();", "        orb_sd_lock();"),
+     "        orb_photo_page_card();\n        orb_sd_lock();\n        const ssize_t got = read(fd,",
+     "        orb_sd_lock();\n        const ssize_t got = read(fd,"),
     ("the upload body loop stops renewing the page card", lint_page_renewals, HTTP_C,
      "            orb_photo_page_card();\n            orb_sd_lock();", "            orb_sd_lock();"),
     ("the page's file loop stops renewing between its pieces", lint_page_fileloop, PAGE_C,
@@ -6256,7 +6565,7 @@ MUTATIONS = [
      "        if (state == 1) {                                   /* the root's own members, by key */\n"
      "            if (t.key_trunc) return -1;                     /* a cut key is not ours to read */"),
     ("a row whose name the photo rule refuses is kept anyway",
-     "                        gal_photo_name_ok(t.str) && !nm[0])",
+     "                        gal_photo_path_ok(t.str) && !nm[0])",
      "                        !nm[0])"),
     ("a centre past the ends is stored instead of clamped back",
      "        if (cx < 0.0f) cx = 0.0f; else if (cx > 1.0f) cx = 1.0f;",
@@ -6345,6 +6654,82 @@ MUTATIONS = [
     ("the serve's quick tail re-cuts what it doubled",
      "            orb_disc_expand_inplace((uint8_t *)plane, GAL_PEEK_SIDE);\n            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);",
      "            orb_disc_expand_inplace((uint8_t *)plane, GAL_PEEK_SIDE);\n            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n            (void)gal_disc_cut((uint16_t *)plane);", "photo"),
+    # ---- gal8-3: the display path, the index edits, the crops carry ----
+    ("a display path may run past the record's 55 bytes",
+     "    if (n > GAL_NAME_MAX) return false;\n    const char *slash", "    const char *slash"),
+    ("a display path's bound is read with strlen (an unterminated record runs off)",
+     "    const size_t n = strnlen(path, ORB_GAL_NAME_MAX);", "    const size_t n = strlen(path);"),
+    ("a display path's folder half skips the name rule",
+     "    return gal_photo_name_ok(album) && gal_photo_name_ok(slash + 1);",
+     "    return album[0] != 0 && gal_photo_name_ok(slash + 1);"),
+    ("a display path's file half skips the name rule",
+     "    return gal_photo_name_ok(album) && gal_photo_name_ok(slash + 1);",
+     "    return gal_photo_name_ok(album) && slash[1] != 0;"),
+    ("a joined path is cut to the field instead of refused",
+     "    if (n <= 0 || n > GAL_NAME_MAX) { out[0] = '\\0'; return false; }",
+     "    if (n <= 0) { out[0] = '\\0'; return false; }"),
+    ("a joined path's album skips the name rule",
+     "    if (album[0] != '\\0' && !gal_photo_name_ok(album)) return false;", ""),
+    ("the pack refuses a display path again",
+     "        if (!gal_photo_path_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;",
+     "        if (!gal_photo_name_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;"),
+    ("the loader refuses a display path again",
+     "        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_photo_path_ok((const char *)rec)) return false;",
+     "        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_photo_name_ok((const char *)rec)) return false;"),
+    ("crops.json drops a folder photo's row",
+     "                        gal_photo_path_ok(t.str) && !nm[0])",
+     "                        gal_photo_name_ok(t.str) && !nm[0])"),
+    ("put refuses a folder photo's row",
+     "    if (!gal_photo_path_ok(name)) return -1;\n    if (crop != NULL && !gal_crop_ok(crop)) return -1;",
+     "    if (!gal_photo_name_ok(name)) return -1;\n    if (crop != NULL && !gal_crop_ok(crop)) return -1;"),
+    ("the merge drops a folder photo's walk entry",
+     "        if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_photo_path_ok(w->name)) continue;",
+     "        if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_photo_name_ok(w->name)) continue;"),
+    ("an album add lands on one the table holds",
+     "        if (op != GAL_EDIT_ALBUM_DROP && alb_slot(ix, to) >= 0) return GAL_EDIT_EXISTS;", ""),
+    ("the 16-slot table takes a seventeenth",
+     "        if (op == GAL_EDIT_ALBUM_ADD && ix->album_n >= ORB_GAL_ALBUM_MAX) return GAL_EDIT_FULL;",
+     "        if (op == GAL_EDIT_ALBUM_ADD && ix->album_n > ORB_GAL_ALBUM_MAX) return GAL_EDIT_FULL;"),
+    ("a rename that its photos' paths cannot hold half-happens",
+     "                if (!gal_photo_path(to, leaf ? leaf + 1 : ix->rows[i].name, np))\n                    return GAL_EDIT_LONG;",
+     "                (void)gal_photo_path(to, leaf ? leaf + 1 : ix->rows[i].name, np);"),
+    ("a renamed album's rows lose their folder (to the root)",
+     "        if (op == GAL_EDIT_ALBUM_RENAME) map[from] = (uint8_t)alb_slot(ix, to);  /* its rows follow */\n", ""),
+    ("a dropped album's rows stay behind",
+     "            if (mine && op == GAL_EDIT_ALBUM_DROP) continue;   /* the folder went: so do its rows */\n", ""),
+    ("rows keep their old slot after the table moves",
+     "            r->album = map[r->album] == 0xFF ? 0 : map[r->album];", "            (void)map;"),
+    ("an album edit never moves the generation",
+     "        ix->count = keep;\n        ix->generation++;", "        ix->count = keep;"),
+    ("a renamed album's photos keep their old keys",
+     "                memcpy(r->name, np, strlen(np));\n                gal_key(r->name, r->size, r->key);",
+     "                memcpy(r->name, np, strlen(np));"),
+    ("the table sorts a new album the wrong way round",
+     "        if (!placed && strcmp(add, was[i].name) < 0) {",
+     "        if (!placed && strcmp(add, was[i].name) > 0) {"),
+    ("a moved photo keeps its old key",
+     "    memcpy(r->name, b, strlen(b));\n    gal_key(r->name, r->size, r->key);",
+     "    memcpy(r->name, b, strlen(b));"),
+    ("a moved photo keeps its old album",
+     "    r->album = (uint8_t)slot;\n", ""),
+    ("a move lands on a row that stands",
+     "    if (edit_row(ix, b) >= 0) return GAL_EDIT_EXISTS;\n", ""),
+    ("a copy runs past the row cap",
+     "    if (op != GAL_EDIT_MOVE && (ix->count >= ix->cap || ix->count >= ORB_GAL_MAX_FILES))\n        return GAL_EDIT_FULL;\n",
+     ""),
+    ("a bare copy keeps the source's READY (the pass never converts it)",
+     "        r->status = GAL_PENDING;\n        r->reason = GAL_R_NONE;\n        r->fails = 0;\n",
+     "        r->reason = GAL_R_NONE;\n        r->fails = 0;\n"),
+    ("a photo edit never moves the generation",
+     "        r->fails = 0;\n    }\n    ix->generation++;\n    return GAL_EDIT_OK;",
+     "        r->fails = 0;\n    }\n    return GAL_EDIT_OK;"),
+    ("a moved crops row stays behind too",
+     "        if (op == GAL_EDIT_MOVE) n2 = gal_crops_put(ents, n2, cap, a, NULL);\n", ""),
+    ("an album rename's crops carry takes TX/ for T/",
+     "            if (!strncmp(ents[i].name, a, al) && ents[i].name[al] == '/') { hit = i; break; }",
+     "            if (!strncmp(ents[i].name, a, al)) { hit = i; break; }"),
+    ("an album rename's crops carry counts nothing",
+     "    if (moved) *moved = went;\n    return n;", "    return n;"),
 ]
 
 
@@ -6363,6 +6748,7 @@ def run_all(d, tmp):
     ck_crops(d, tmp)
     ck_merge(d)
     ck_pname(d)
+    ck_album_edit(d, tmp)
     ck_band(d, tmp)
     ck_map(d)
     ck_cut(d, tmp)
@@ -6411,6 +6797,7 @@ def main():
         ck_name_lint()
         ck_engine_lints()
         ck_lease_lints()
+        ck_album_lints()
         if mode_mut:
             caught = 0
             # the formats' half unmutated, once: ck_engine checks a mutated engine against it

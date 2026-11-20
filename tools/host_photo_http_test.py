@@ -230,6 +230,22 @@ int main(void)
             if (field && *field) out_pct(field, strlen(field)); else putchar('-');
             print_crop(&c, dirty);
             printf(" %d\n", dirty);
+        } else if (!strcmp(cmd, "abody")) {            /* gal8-3: want body -> rc seen n f t */
+            const unsigned want = (unsigned)strtoul(strsep(&p, " \n"), NULL, 10);
+            char *body = arg_in(strsep(&p, " \n"));
+            const size_t n = blob_n;
+            gal_album_body_t b;
+            memset(&b, 0x3C, sizeof b);
+            const gal_ab_t r = gal_album_body(body, n, want, &b);
+            printf("abody %d %u ", (int)r, b.seen);
+            const char *f3[3] = { b.name, b.from, b.to };
+            for (int i = 0; i < 3; i++) {
+                const size_t l = strnlen(f3[i], ORB_GAL_NAME_MAX);
+                if (l == ORB_GAL_NAME_MAX) printf("!");          /* not terminated: a bug */
+                else if (l == 0) putchar('-');
+                else out_pct(f3[i], l);
+                putchar(i < 2 ? ' ' : '\n');
+            }
         } else if (!strcmp(cmd, "esc")) {
             const long cap = strtol(strsep(&p, " \n"), NULL, 10);
             char *s = arg_in(strsep(&p, " \n"));
@@ -441,6 +457,16 @@ def ref_name_ok(n):
     return n[-1:] not in (b" ", b".")
 
 
+def ref_path_ok(n):
+    """gal8-3: a display path — a name, or one folder name, '/', one name; 55 bytes whole."""
+    if b"/" not in n:
+        return ref_name_ok(n)
+    if len(n) > NAME_MAX:
+        return False
+    album, _, leaf = n.partition(b"/")
+    return ref_name_ok(album) and ref_name_ok(leaf)
+
+
 MISSING, TWICE, BAD_ESCAPE, BAD_NAME = 1, 2, 3, 4
 
 
@@ -459,7 +485,7 @@ def ref_qname(q):
     ok, dec = ref_dec(found, 1 << 20)
     if not ok:
         return BAD_ESCAPE, None
-    if not ref_name_ok(dec):
+    if not ref_path_ok(dec):
         return BAD_NAME, None
     return 0, dec
 
@@ -697,8 +723,19 @@ def ck_name(d):
 
     N55 = "a" * 55
     go(b"name=a.jpg", 0, "a.jpg")
-    go(b"name=a%2Fb.jpg", BAD_NAME, None, "a decoded '/' is the traversal itself")
-    go(b"name=a%2fb.jpg", BAD_NAME, None, "either case of the escape")
+    go(b"name=a%2Fb.jpg", 0, "a/b.jpg", "gal8-3: one folder deep is a folder photo's display path")
+    go(b"name=a%2fb.jpg", 0, "a/b.jpg", "either case of the escape")
+    go(b"name=a%2Fb%2Fc.jpg", BAD_NAME, None, "two folders deep is past one level")
+    go(b"name=..%2Fx.jpg", BAD_NAME, None, "a dot-dot folder is the traversal itself")
+    go(b"name=%2Fx.jpg", BAD_NAME, None, "an empty folder half: the absolute path")
+    go(b"name=a%2F", BAD_NAME, None, "an empty file half")
+    go(b"name=a%2F..", BAD_NAME, None, "a dot-dot file half")
+    go(b"name=.a%2Fx.jpg", BAD_NAME, None, "a hidden folder")
+    go(b"name=a%5C..%2Fx.jpg", BAD_NAME, None, "a backslash in the folder half")
+    go(b"name=" + ("a" * 30 + "%2F" + "b" * 25).encode(), BAD_NAME, None,
+       "a path of 56 bytes is past the record, however its halves stand")
+    go(b"name=" + ("a" * 30 + "%2F" + "b" * 24).encode(), 0, "a" * 30 + "/" + "b" * 24,
+       "and 55 fits")
     go(b"name=..%2F..%2Fx.jpg", BAD_NAME, None, "the classic double-dot path")
     go(b"name=%2e%2e", BAD_NAME, None, 'a decoded ".." is not a name')
     go(b"name=.", BAD_NAME, None, "a lone dot is not a name")
@@ -1051,6 +1088,54 @@ def ck_cropfuzz(d):
 
 
 
+def ck_abody(d):
+    """gal8-3: gal_album_body — crop's grammar over three string members, each route's set."""
+    NAME, FROM, TO = 1, 2, 4
+    OK, BAD_JSON, NOT_OBJECT, UNKNOWN, DUPLICATE, BAD_VALUE, MISSING = range(7)
+
+    def go(want, body, rc, vals=None, why=""):
+        if isinstance(body, str):
+            body = body.encode()
+        EXTRA["line"] = "abody %d %s" % (want, pe(body))
+        r = d.ask(EXTRA["line"]).split(" ")
+        got = [None if x == "-" else pd(x) for x in r[3:6]]
+        ok = r[0] == "abody" and int(r[1]) == rc and "!" not in r[3:6]
+        if vals is not None:
+            ok = ok and got == [None if v is None else v.encode() for v in vals]
+        check(ok, "gal_album_body(%d, %r) -> %d %s%s" % (want, body[:60], rc, vals or "",
+                                                         " — " + why if why else ""))
+
+    go(NAME, '{"name":"Trips"}', OK, ["Trips", None, None], "album-create's one member")
+    go(FROM | TO, '{"from":"A","to":"B"}', OK, [None, "A", "B"], "album-rename's pair")
+    go(FROM | TO, ' {"to":"B" , "from":"A"}\r\n', OK, [None, "A", "B"], "any order, whitespace around")
+    go(NAME | FROM | TO, '{"name":"p.jpg","from":"","to":"T"}', OK, ["p.jpg", None, "T"],
+       "an empty string is a value: the root album")
+    go(NAME, '{"name":"T","to":"x"}', UNKNOWN, None, "a member the route does not take")
+    go(NAME, '{"Name":"T"}', UNKNOWN, None, "keys are case-sensitive")
+    go(NAME, '{"name":"T","name":"U"}', DUPLICATE, None, "a second spelling of one member")
+    go(NAME | FROM | TO, '{"name":"p","from":""}', MISSING, None, "every member must stand")
+    go(NAME, '{}', MISSING, None, "an empty object")
+    go(NAME, '{"name":1}', BAD_VALUE, None, "a number")
+    go(NAME, '{"name":null}', BAD_VALUE, None, "a null")
+    go(NAME, '{"name":true}', BAD_VALUE, None, "a bool")
+    go(NAME, '{"name":["T"]}', BAD_VALUE, None, "an array")
+    go(NAME, '{"name":{"a":"b"}}', BAD_VALUE, None, "an object")
+    go(NAME, '["T"]', NOT_OBJECT, None, "the root is an array")
+    go(NAME, '"T"', BAD_JSON, None, "the root is a string")
+    go(NAME, '{"name":"T"', BAD_JSON, None, "no close")
+    go(NAME, '{"name":"T"}}', BAD_JSON, None, "a second close")
+    go(NAME, '{"name":"T"} {}', BAD_JSON, None, "a second object after it")
+    go(NAME, b'{"name":"T"}\x00', BAD_JSON, None, "a NUL after it")
+    go(NAME, '', BAD_JSON, None, "nothing at all")
+    go(NAME, '{"name":"%s"}' % ("a" * 55), OK, ["a" * 55, None, None], "55 bytes lands whole")
+    go(NAME, '{"name":"%s"}' % ("a" * 56), OK, ["/", None, None],
+       "56 bytes lands as the name no rule passes, never cut to 55")
+    go(NAME, '{"name":"%s"}' % ("a" * 200), OK, ["/", None, None],
+       "and so does a string the tokenizer cut")
+    go(NAME, r'{"name":"a\/b"}', OK, ["a/b", None, None],
+       "escapes are the tokenizer's, decoded once (the route's name rule judges the slash)")
+
+
 def ck_esc(d):
     """gal_json_esc: the escape the list's rows lean on (§5, §6)."""
     def go(s, cap, want=None, why=""):
@@ -1221,8 +1306,8 @@ MUTATIONS = [
      "        return GAL_Q_BAD_ESCAPE;",
      "        return GAL_Q_BAD_NAME;"),
     ("q_name: out written even on the refusal",
-     "    if (!gal_photo_name_ok(dec)) return GAL_Q_BAD_NAME;",
-     "    if (!gal_photo_name_ok(dec)) {\n"
+     "    if (!gal_photo_path_ok(dec)) return GAL_Q_BAD_NAME;    /* gal8-3: a folder photo's path */",
+     "    if (!gal_photo_path_ok(dec)) {\n"
      "        strncpy(out, dec, ORB_GAL_NAME_MAX - 1);\n"
      "        out[ORB_GAL_NAME_MAX - 1] = '\\0';\n"
      "        return GAL_Q_BAD_NAME;\n    }"),
@@ -1368,6 +1453,32 @@ MUTATIONS = [
     ("list_row: the status word stops being looked up",
      "                           gal_status_word(row->status), gal_reason_word(row->reason),",
      "                           \"ready\", gal_reason_word(row->reason),"),
+    # ---- gal8-3: the display path at name=, and the album routes' body grammar ----
+    ("q_name: a folder photo's path is refused again (the bare-name rule)",
+     "    if (!gal_photo_path_ok(dec)) return GAL_Q_BAD_NAME;    /* gal8-3: a folder photo's path */",
+     "    if (!gal_photo_name_ok(dec)) return GAL_Q_BAD_NAME;"),
+    ("album body: a member the route does not take is let in",
+     "        if (m < 0 || !(want & (1u << m))) return GAL_AB_UNKNOWN;",
+     "        if (m < 0) return GAL_AB_UNKNOWN;"),
+    ("album body: a second spelling of a member overwrites the first",
+     "        if (out->seen & (1u << m)) return GAL_AB_DUPLICATE;\n", ""),
+    ("album body: a value that is not a string is taken",
+     "        if (r != ORB_JSON_STR) return GAL_AB_BAD_VALUE;   /* a container too: no skip owed */",
+     "        if (r == ORB_JSON_ERROR) return GAL_AB_BAD_VALUE;"),
+    ("album body: a long string is cut to a name instead of refused as one",
+     '            memcpy(dst, "/", 2);              /* a string no name can be: the route\'s "bad name" */',
+     '            { memcpy(dst, t.str, ORB_GAL_NAME_MAX - 1); dst[ORB_GAL_NAME_MAX - 1] = 0; }'),
+    ("album body: the tail after the object is never read",
+     "        if (c == ' ' || c == '\\t' || c == '\\n' || c == '\\r') continue;\n        return GAL_AB_BAD_JSON;\n    }\n    if (out->seen != want)",
+     "        if (c == ' ' || c == '\\t' || c == '\\n' || c == '\\r') continue;\n    }\n    if (out->seen != want)"),
+    ("album body: a missing member passes",
+     "    if (out->seen != want) return GAL_AB_MISSING;\n", ""),
+    ("album body: an array root reads as broken JSON, not as the wrong shape",
+     "    if (r != ORB_JSON_OBJ) return r == ORB_JSON_ARR ? GAL_AB_NOT_OBJECT : GAL_AB_BAD_JSON;",
+     "    if (r != ORB_JSON_OBJ) return GAL_AB_BAD_JSON;"),
+    ("album body: out is not zeroed first (an absent member reads as garbage)",
+     "    if (out == NULL) return GAL_AB_BAD_JSON;\n    memset(out, 0, sizeof *out);",
+     "    if (out == NULL) return GAL_AB_BAD_JSON;"),
 ]
 
 
@@ -1375,7 +1486,7 @@ MUTATIONS = [
 # Running it: the checks, or the mutants.
 # ---------------------------------------------------------------------------------------
 CHECK_GROUPS = (ck_contract, ck_qraw, ck_decode, ck_name, ck_upload, ck_part, ck_gate,
-                ck_jhead, ck_nulls, ck_crop, ck_cropfuzz, ck_esc, ck_words, ck_row)
+                ck_jhead, ck_nulls, ck_crop, ck_cropfuzz, ck_esc, ck_words, ck_row, ck_abody)
 
 
 def run_all(d):
@@ -1650,7 +1761,7 @@ def fx_build(tmp, exe, sd_on=True, http_src=None):
            "-Wl,--wrap=open", "-Wl,--wrap=stat", "-Wl,--wrap=fstat",
            "-Wl,--wrap=read", "-Wl,--wrap=close", "-Wl,--wrap=write",
            "-Wl,--wrap=unlink", "-Wl,--wrap=rename", "-Wl,--wrap=mkdir",
-           "-Wl,--wrap=readdir"]
+           "-Wl,--wrap=readdir", "-Wl,--wrap=rmdir"]
     for i in [stub] + INC:
         cmd += ["-I", i]
     cmd += [chttp, csrc, REQ_C, FMT_C, JSON_C, "-lm", "-o", exe]
@@ -2033,6 +2144,8 @@ static int fx_wrc = 1 << 30, fx_wat, fx_werr = EIO;  /* write(): code, the nth, 
 static int fx_writes, fx_wmax, fx_note_n;
 static char fx_wfirst[16];                           /* the first bytes of the first write */
 static int fx_un_n, fx_rn_n, fx_rnrc, fx_rnerr = EEXIST, fx_mk_n;
+static int fx_rncalls, fx_rnat, fx_rnfrom, fx_rmrc, fx_rm_n;   /* gal8-3: rename/rmdir faults */
+extern int __real_rmdir(const char *path);
 static char fx_un[16][200], fx_rn[4][420];
 static uint64_t fx_free = 4000000000ull;             /* orb_sd_space's free bytes */
 static long long fx_now = 1000000, fx_step;          /* esp_timer_get_time, by hand */
@@ -2183,7 +2296,12 @@ int __wrap_rename(const char *from, const char *to)
     seen();
     /* FAT's rename never replaces a file that stands there: the card answers EEXIST */
     errno = 0;
+    fx_rncalls++;
     if (fx_rnrc) { errno = fx_rnrc; return -1; }
+    if ((fx_rnat && fx_rncalls == fx_rnat) || (fx_rnfrom && fx_rncalls >= fx_rnfrom)) {
+        errno = EIO;                                   /* gal8-3: the nth, or the nth on */
+        return -1;
+    }
     if (access(to, F_OK) == 0) { errno = fx_rnerr; return -1; }
     if (fx_rn_n < 4)
         snprintf(fx_rn[fx_rn_n++], sizeof fx_rn[0], "%s>%s", baseof(from), baseof(to));
@@ -2195,6 +2313,17 @@ struct dirent *__wrap_readdir(DIR *d)
 {
     if (fx_track) fx_bat++;                        /* one batch read of the walk (§6) */
     return __real_readdir(d);
+}
+
+int __wrap_rmdir(const char *path)
+{
+    if (fx_track) {
+        seen();
+        fx_rm_n++;
+        fx_logf("rd(%s) ", baseof(path));
+        if (fx_rmrc) { errno = fx_rmrc; return -1; }
+    }
+    return __real_rmdir(path);
 }
 
 int __wrap_mkdir(const char *path, mode_t mode)
@@ -2262,6 +2391,30 @@ esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t
     snprintf(fx_csname, sizeof fx_csname, "%.70s", name ? name : "");
     fx_logf("cs(%s%s,%u) ", baseof(fx_csname), crop ? "" : ":null", wait_ms);
     return (esp_err_t)fx_csv;
+}
+
+/* ---- gal8-3: the album routes' two engine seams, recorded. index_edit is the walk's end
+ * state (host_photo_test.py pins gal_index_edit itself); crops_carry is crops.json's row going
+ * with its photo. Each logs its call with the op and the two names, and answers what the case
+ * scripts: ierc for the edit, ccrc for every carry, ccat for the nth carry alone. */
+static int fx_ie, fx_ierc, fx_ccn, fx_ccrc, fx_ccat;
+static char fx_ielast[160], fx_cclast[160];
+esp_err_t orb_photo_index_edit(int op, const char *a, const char *b)
+{
+    if (fx_depth > 0) fx_viol++;
+    fx_ie++;
+    snprintf(fx_ielast, sizeof fx_ielast, "%d|%.60s|%.60s", op, a ? a : "-", b ? b : "-");
+    fx_logf("ie(%s) ", fx_ielast);
+    return (esp_err_t)fx_ierc;
+}
+esp_err_t orb_photo_crops_carry(int op, const char *from, const char *to, uint32_t wait_ms)
+{
+    if (fx_depth > 0) fx_viol++;
+    fx_ccn++;
+    snprintf(fx_cclast, sizeof fx_cclast, "%d|%.60s|%.60s", op, from ? from : "-", to ? to : "-");
+    fx_logf("cc(%s,%u) ", fx_cclast, wait_ms);
+    if (fx_ccat && fx_ccn == fx_ccat) return ESP_FAIL;
+    return (esp_err_t)fx_ccrc;
 }
 
 /* ---- gal7-4's fake world: a store holding the manifest the gallery ships, an album
@@ -2349,6 +2502,17 @@ void orb_photo_walk_tallies(uint32_t *bad, uint32_t *more)
 int32_t orb_photo_next_in_ms(void) { return fx_nextms; }
 
 /* ---- the protocol */
+/* every reset made a fresh tree under /tmp and none was ever removed: 120k of them filled the
+ * volume's inodes (gal8-3). The tree a reset or a quit leaves behind is removed here. */
+static void fx_root_drop(void)
+{
+    if (strstr(fx_root, "/fxgal") == NULL) return;    /* only a tree this fixture made */
+    char cmd[300];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", fx_root);
+    if (system(cmd) != 0) fprintf(stderr, "fixture: could not remove %s\n", fx_root);
+    fx_root[0] = 0;
+}
+
 static void reset_all(void)
 {
     fx_nrows = fx_ncrops = fx_crops_mode = fx_rowcount = 0;
@@ -2364,6 +2528,8 @@ static void reset_all(void)
     fx_wshort = 0; fx_cerc = 0; fx_uf[0] = 0; fx_uferr = EIO;
     fx_qforced = 0; fx_sealed = 0; fx_brow = -1; fx_aborts = 0;
     fx_rnrc = 0; fx_rnerr = EEXIST;
+    fx_rnat = fx_rnfrom = fx_rmrc = 0;
+    fx_ierc = fx_ccrc = fx_ccat = 0;
     fx_race[0] = 0; fx_raceat = 0;
     fx_openrc = 0; fx_openerr = ENOSPC;
     fx_reqrc = fx_qrc = fx_csv = 0;
@@ -2378,6 +2544,7 @@ static void reset_all(void)
     fx_free = 4000000000ull; fx_now = 1000000; fx_step = 0;
     fx_logn = 0; fx_logbuf[0] = 0;
     fx_nreg = fx_ncalls = fx_regfail = 0; fx_slug[0] = 0;
+    fx_root_drop();                   /* gal8-3: the last boot's tree goes; /tmp is not a heap */
     snprintf(fx_root, sizeof fx_root, "%s", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
     strncat(fx_root, "/fxgalXXXXXX", sizeof fx_root - 1);
     if (!mkdtemp(fx_root)) { perror("mkdtemp"); exit(2); }
@@ -2422,6 +2589,7 @@ static void call_now(const char *method, const char *uri)
     fx_recvs = fx_writes = fx_wmax = fx_note_n = 0;
     fx_un_n = fx_rn_n = fx_mk_n = fx_bat = 0;
     fx_reqs = fx_quies = fx_resumes = fx_invals = fx_css = 0;
+    fx_ie = fx_ccn = fx_rncalls = fx_rm_n = 0; fx_ielast[0] = fx_cclast[0] = 0;
     fx_in_at = 0; fx_wfirst[0] = 0;
     fx_ncfg = 0; fx_cfgw[0][0] = 0;                    /* the writes of THIS call, §4's witness */
     fx_logn = 0; fx_logbuf[0] = 0;
@@ -2436,11 +2604,13 @@ static void call_now(const char *method, const char *uri)
     printf("resp found=1 rc=%d legs=%d term=%d viol=%d depth=%d maxdepth=%d holds=%d "
            "opens=%d ncard=%d pagecards=%d nrecv=%d nwrite=%d wmax=%d note=%d nunlink=%d nrename=%d "
            "nmkdir=%d req=%d quies=%d resume=%d inval=%d cs=%d nabort=%d nbatch=%d "
-           "wopen=%d wpeak=%d wbad=%d ncfg=%d chunks=",
+           "wopen=%d wpeak=%d wbad=%d ncfg=%d ie=%d ncarry=%d nrmdir=%d chunks=",
            (int)rc, fx_legs, fx_term, fx_viol, fx_depth, fx_maxdepth, fx_holds, fx_opens,
            fx_ncard, fx_pagecards, fx_recvs, fx_writes, fx_wmax, fx_note_n, fx_un_n, fx_rn_n, fx_mk_n,
            fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css, fx_aborts, fx_bat,
-           fx_wopen, fx_wpeak, fx_wbad, fx_ncfg);
+           fx_wopen, fx_wpeak, fx_wbad, fx_ncfg, fx_ie, fx_ccn, fx_rm_n);
+    pct_put("ielast", fx_ielast);
+    pct_put("cclast", fx_cclast);
     pct_put("status", fx_status);
     pct_put("ctype", fx_ctype);
     pct_put("cc", fx_cc);
@@ -2481,7 +2651,7 @@ int main(void)
         char *save = NULL;
         char *cmd = strtok_r(line, " ", &save);
         if (!cmd) continue;
-        if (strcmp(cmd, "quit") == 0) { free(fx_body); fx_body = NULL; break; }
+        if (strcmp(cmd, "quit") == 0) { free(fx_body); fx_body = NULL; fx_root_drop(); break; }
         char *a1 = strtok_r(NULL, " ", &save);
         if (strcmp(cmd, "reset") == 0) { free(fx_body); reset_all();
             printf("ok regs=%d slug=%s\n", fx_nreg, fx_slug); }
@@ -2599,6 +2769,12 @@ int main(void)
                 else if (!strcmp(kv, "albrc")) fx_albrc = (int)v;
                 else if (!strcmp(kv, "cfgfail")) fx_cfgfail = (int)v;
                 else if (!strcmp(kv, "appoff")) fx_appoff = (int)v;
+                else if (!strcmp(kv, "rnat")) fx_rnat = (int)v;
+                else if (!strcmp(kv, "rnfrom")) fx_rnfrom = (int)v;
+                else if (!strcmp(kv, "rmrc")) fx_rmrc = (int)v;
+                else if (!strcmp(kv, "ierc")) fx_ierc = (int)v;
+                else if (!strcmp(kv, "ccrc")) fx_ccrc = (int)v;
+                else if (!strcmp(kv, "ccat")) fx_ccat = (int)v;
             }
             printf("ok\n");
         } else if (strcmp(cmd, "body") == 0) {
@@ -2623,6 +2799,11 @@ int main(void)
             pct_dec(a1);
             snprintf(path, sizeof path, "%s/%s", fx_root, a1);
             printf("ok %d\n", rmdir(path) == 0);
+        } else if (strcmp(cmd, "mkd") == 0) {              /* gal8-3: an (empty) folder */
+            char path[400];
+            pct_dec(a1);
+            snprintf(path, sizeof path, "%s/%s", fx_root, a1);
+            printf("ok %d\n", mkdirat(AT_FDCWD, path, 0777) == 0);
         } else if (strcmp(cmd, "race") == 0) {
             snprintf(fx_race, sizeof fx_race, "%.70s", a1 ? a1 : "");
             pct_dec(fx_race);
@@ -2649,6 +2830,7 @@ int main(void)
         }
         fflush(stdout);
     }
+    fx_root_drop();                   /* stdin closed without a quit: the last tree goes too */
     return 0;
 }
 """
@@ -2716,6 +2898,9 @@ class FxD:
     def root(self):
         return self.d.ask("root").split()[1]
 
+    def mkd(self, rel):
+        return self.d.ask("mkd %s" % pe(rel))
+
     def rmdir(self, rel):
         return self.d.ask("rmdir %s" % pe(rel))
 
@@ -2773,10 +2958,10 @@ def pars(s):
 
 def ck_httpx(f):
     """§6 through the fixture: the registration, then the list."""
-    check(f.reg == 11 and f.slug == "gallery",
-          "init puts the design's eleven rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
+    check(f.reg == 16 and f.slug == "gallery",
+          "init puts the design's sixteen rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
     r = f.rereg(0)                                   # init again, no boot between
-    check(r.get("regrc") == "258" and r.get("nreg") == "11" and int(r.get("calls", "9")) == 2,
+    check(r.get("regrc") == "258" and r.get("nreg") == "16" and int(r.get("calls", "9")) == 2,
           "a second init is refused the whole table — a slug registers once (§3.4)")
     log = pd(r.get("log", ""))
     check(b"gallery" in log and b"routes add" in log,
@@ -2883,7 +3068,8 @@ def ck_httpx2(f):
                   and a.get("ncard") == "0",
                   "gate %s on %s: §6's 503 before any lock or file" % (who, u))
 
-    for q, why in (("name=a%2Fb.jpg", b"not a photo name"),
+    for q, why in (("name=a%2Fb%2Fc.jpg", b"not a photo name"),
+                   ("name=..%2Fb.jpg", b"not a photo name"),
                    ("name=a%zzb.jpg", b"name has a bad %-escape"),
                    ("name=a.jpg&name=b.jpg", b"name is given more than once"),
                    ("name=", b"not a photo name"),
@@ -2895,7 +3081,7 @@ def ck_httpx2(f):
               "preview's name rule is §6's, before the gate: %s" % why.decode())
     f.reset()
     f.knob("mounted=0")
-    a = f.call(URIS["orig"], "name=a%2Fb.jpg")
+    a = f.call(URIS["orig"], "name=a%2Fb%2Fc.jpg")
     check(b"not a photo name" in pd(a.get("body", "")), "orig judges the name before the gate")
     f.reset()
     f.knob("qcap=1024")
@@ -3374,6 +3560,7 @@ def run_all2(f):
     ck_httpx9(f)
     ck_httpx10(f)
     ck_httpx11(f)
+    ck_httpx12(f)
 
 
 def ck_httpx5(f):
@@ -3952,7 +4139,7 @@ def ck_httpx7(f):
         check(pd(a.get("status", "")) == b"503 Service Unavailable" and a.get("holds") == "0"
               and a.get("quies") == "0" and a.get("nunlink") == "0",
               "delete with %s never quiesces, locks or touches a file" % knob)
-    for q, why in (("name=a%2Fb.jpg", b"not a photo name"), ("name=a%zzb.jpg", b"bad %-escape"),
+    for q, why in (("name=a%2Fb%2Fc.jpg", b"not a photo name"), ("name=a%zzb.jpg", b"bad %-escape"),
                    ("name=d.jpg&name=e.jpg", b"more than once"), ("", b"name is missing")):
         f.reset()
         f.file("apps/gallery/Photos/d.jpg", 300)
@@ -4125,6 +4312,511 @@ def ck_httpx10(f):
           and f.exists("apps/gallery/Photos/IMG_6.JPG"),
           "add files the name the page sent under a stale row, not the row's case: %s"
           % pd(a.get("body", ""))[:110])
+
+
+EXTS5 = (".disc", ".peek", ".th", ".jpg", ".crop.jpg")
+AB_ROUTES = ("album-create", "album-rename", "album-delete", "photo-move", "photo-copy")
+PH = "apps/gallery/Photos/"
+CA = "apps/gallery/cache/"
+
+
+def ab_call(f, route, obj=None, raw=None, clen=None):
+    """one album route: the body as JSON (or raw bytes), its Content-Length declared."""
+    import json
+    data = raw if raw is not None else json.dumps(obj, ensure_ascii=False).encode()
+    f.body(data)
+    f.knob("clen=%d" % (len(data) if clen is None else clen))
+    return f.call("/api/v1/apps/gallery/" + route, method="POST")
+
+
+def ab_ok(a, body, why):
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == body
+          and a.get("viol") == "0" and a.get("depth") == "0" and a.get("wopen") == "0"
+          and a.get("wpeak") == "1" and a.get("wbad") == "0" and a.get("req") == "0",
+          "%s: 200 %s, every card call held, one declared write, no conversion asked (got %s %s)"
+          % (why, body.decode(), pd(a.get("status", "")).decode(), pd(a.get("body", ""))[:120]))
+
+
+def ab_no(a, status, words, why, untouched=True):
+    """a refusal in the answers' shape; untouched: no index edit, no crops carry, no rename,
+    no mkdir/rmdir — the card as it was, and the declared write closed again."""
+    want = b'{"error":"' + words.encode() + b'"}'
+    ok = (pd(a.get("status", "")).startswith(status.encode()) and pd(a.get("body", "")) == want
+          and a.get("viol") == "0" and a.get("wopen") == "0" and a.get("wbad") == "0")
+    if untouched:
+        ok = ok and a.get("ie") == "0" and a.get("ncarry") == "0" and a.get("nmkdir") == "0" \
+            and a.get("nrmdir") == "0"
+    check(ok, "%s: %s %s (got %s %s)" % (why, status, words, pd(a.get("status", "")).decode(),
+                                         pd(a.get("body", ""))[:100]))
+
+
+def caches5(f, key, size=40, exts=EXTS5):
+    for i, e in enumerate(exts):
+        f.file(CA + key + e, size + i)
+
+
+def cache_at(f, key, exts=EXTS5):
+    return [e for e in exts if f.exists(CA + key + e)]
+
+
+def ck_httpx12(f):
+    """gal8-3: the five album routes. The body's grammar and the name rules first (nothing is
+    touched); the card gate and the USB lock; each route's happy path watched on the card (files
+    moved or copied, cache files under the new key byte for byte, the crops row and the index edit
+    asked for, no conversion queued); every refusal the answers name; the mid-failure rule (undo,
+    and un-cache where the undo itself is refused); the page lease per piece of a copy."""
+    # ---- the doors: five POST rows; a GET of each is not a route.
+    for r in AB_ROUTES:
+        f.reset()
+        a = f.call("/api/v1/apps/gallery/" + r)
+        check(a.get("found") == "0", "%s answers POST only (a GET is not routed)" % r)
+
+    # ---- the body: crop's gate and grammar, refused before any card call.
+    bad_bodies = [
+        (b'{"name":"T"', "a body that is not JSON"), (b'["T"]', "an array"),
+        (b'{"name":"T","x":1}', "an unknown member"), (b'{"name":"T","name":"U"}', "a duplicate"),
+        (b'{}', "a missing member"), (b'{"name":7}', "a member that is not a string"),
+        (b'{"name":{"a":"b"}}', "a container"), (b'{"name":"T","from":""}', "a member this route does not take"),
+        (b'{"name":"T"} x', "a tail after the object"),
+        (b'{"name":"T"}\x00', "a NUL after the object"), (b'"T"', "a bare string"),
+    ]
+    for raw, why in bad_bodies:
+        f.reset()
+        a = ab_call(f, "album-create", raw=raw)
+        ab_no(a, "400", "bad request", "album-create refuses %s" % why)
+        check(a.get("holds") == "0" and a.get("quies") == "0",
+              "…and never takes the card or the worker for it (%s)" % why)
+    f.reset()
+    a = ab_call(f, "photo-move", {"name": "p.jpg", "from": ""})
+    ab_no(a, "400", "bad request", "photo-move with no `to` is a missing member")
+    f.reset()
+    a = ab_call(f, "album-rename", {"name": "A", "from": "A", "to": "B"})
+    ab_no(a, "400", "bad request", "album-rename refuses a `name` it does not take")
+    f.reset()
+    f.knob("te=7")
+    a = ab_call(f, "album-create", {"name": "T"})
+    check(pd(a.get("status", "")) == b"411 Length Required" and a.get("holds") == "0"
+          and a.get("wopen") == "0", "a chunked body is refused 411 before a byte is read")
+    f.reset()
+    a = ab_call(f, "album-create", raw=b"", clen=0)
+    check(pd(a.get("status", "")) == b"411 Length Required", "no Content-Length is 411 too")
+    f.reset()
+    a = ab_call(f, "album-delete", raw=b" " * 513 + b'{"name":"T"}')
+    check(pd(a.get("status", "")) == b"413 Payload Too Large" and a.get("nrecv") == "1"
+          and pd(a.get("body", "")) == b'{"error":"too large","max":512}',
+          "a body past 512 bytes is 413 with the cap, and is drained, not parsed: %s"
+          % pd(a.get("body", ""))[:60])
+    f.reset()
+    a = ab_call(f, "album-create", raw=b'{"name":"T"}', clen=12 + 40)
+    ab_no(a, "400", "bad request", "a body that stops short of its length (the client went)")
+
+    # ---- the names: ruling 20's rule, the root, before the gate.
+    names_bad = [("..", "a dot-dot"), ("a/b", "a slash"), (".hidden", "a hidden name"),
+                 ("a" * 56, "56 bytes"), ("a ", "a trailing space"), ("a.", "a trailing dot"),
+                 ("a:b", "a colon"), ("a\\b", "a backslash"), ("café", "a high byte")]
+    for route, mk in (("album-create", lambda n: {"name": n}), ("album-delete", lambda n: {"name": n}),
+                      ("album-rename", lambda n: {"from": n, "to": "B"}),
+                      ("album-rename", lambda n: {"from": "B", "to": n}),
+                      ("photo-move", lambda n: {"name": n, "from": "", "to": "B"}),
+                      ("photo-copy", lambda n: {"name": "p.jpg", "from": n, "to": "B"}),
+                      ("photo-move", lambda n: {"name": "p.jpg", "from": "B", "to": n})):
+        for n, why in names_bad:
+            f.reset()
+            f.knob("mounted=0")                      # the name answers first, the gate never runs
+            a = ab_call(f, route, mk(n))
+            ab_no(a, "400", "bad name", "%s %s refuses %s" % (route, list(mk(n).keys()), why))
+    for route, obj in (("album-create", {"name": ""}), ("album-delete", {"name": ""}),
+                       ("album-rename", {"from": "", "to": "B"}),
+                       ("album-rename", {"from": "B", "to": ""})):
+        f.reset()
+        a = ab_call(f, route, obj)
+        ab_no(a, "400", "root album", "%s %r: the root album is never created, renamed or deleted"
+              % (route, obj))
+    f.reset()
+    a = ab_call(f, "photo-move", {"name": "", "from": "", "to": "B"})
+    ab_no(a, "400", "bad name", "photo-move of an empty photo name")
+    for route in ("photo-move", "photo-copy"):
+        f.reset()
+        a = ab_call(f, route, {"name": "p.jpg", "from": "trips", "to": "Trips"})
+        ab_no(a, "409", "same album", "%s between one folder's two spellings is the same album" % route)
+        check(a.get("holds") == "0", "…decided before the card is touched")
+        f.reset()
+        a = ab_call(f, route, {"name": "p.jpg", "from": "", "to": ""})
+        ab_no(a, "409", "same album", "%s from the root to the root" % route)
+
+    # ---- the gates: the card gate's own answers, the USB lock-out, a worker that will not let go.
+    for route, obj in (("album-create", {"name": "T"}), ("album-rename", {"from": "T", "to": "U"}),
+                       ("album-delete", {"name": "T"}),
+                       ("photo-move", {"name": "p.jpg", "from": "", "to": "T"}),
+                       ("photo-copy", {"name": "p.jpg", "from": "", "to": "T"})):
+        f.reset()
+        f.mkd(PH + "T")
+        f.file(PH + "p.jpg", 100)
+        f.knob("wrefuse=1")                          # the card is copying, or handed to a computer
+        a = ab_call(f, route, obj)
+        check(pd(a.get("status", "")) == b"503 Service Unavailable"
+              and pd(a.get("body", "")) == b'{"error":"the card is busy","retry":"later"}'
+              and a.get("holds") == "0" and a.get("ncard") == "0" and a.get("wopen") == "0"
+              and a.get("wbad") == "0" and a.get("ie") == "0",
+              "%s under the USB lock-out: 503 busy, not one card call, no write declared" % route)
+        f.reset()
+        f.knob("mounted=0")
+        a = ab_call(f, route, obj)
+        check(pd(a.get("status", "")) == b"503 Service Unavailable"
+              and pd(a.get("body", "")) == b'{"error":"no card","card":"none"}'
+              and a.get("holds") == "0" and a.get("wopen") == "0" and a.get("wpeak") == "1",
+              "%s with no card: the gate's 503, inside the declared write, which closes" % route)
+        f.reset()
+        f.mkd(PH + "T")
+        f.file(PH + "p.jpg", 100)
+        f.knob("qrc=%d" % 0x107)                     # ESP_ERR_TIMEOUT: a pass would not stop
+        a = ab_call(f, route, obj)
+        check(pd(a.get("status", "")) == b"503 Service Unavailable" and a.get("resume") == "1"
+              and a.get("holds") == "0" and a.get("ie") == "0" and f.exists(PH + "p.jpg"),
+              "%s when the worker will not let go: 503, the hush lifted, nothing touched" % route)
+
+    # ---- album-create.
+    f.reset()
+    a = ab_call(f, "album-create", {"name": "Trips"})
+    ab_ok(a, b'{"state":"created","album":"Trips"}', "album-create")
+    check(os.path.isdir(os.path.join(f.root(), PH + "Trips")) and a.get("nmkdir") == "2"
+          and pd(a.get("ielast", "")) == b"1|Trips|-" and a.get("ie") == "1"
+          and a.get("inval") == "1" and a.get("quies") == "1" and a.get("resume") == "1",
+          "the folder stands, the index gains the album (one edit), the walk is queued")
+    for clash, why in (("trips", "a folder in another case"), ("TRIPS", "and in capitals")):
+        f.reset()
+        f.mkd(PH + clash)
+        a = ab_call(f, "album-create", {"name": "Trips"})
+        ab_no(a, "409", "album exists", "album-create over %s (FAT is case-blind)" % why)
+    f.reset()
+    f.file(PH + "trips", 10)
+    a = ab_call(f, "album-create", {"name": "Trips"})
+    ab_no(a, "409", "album exists", "album-create over a FILE of that name")
+    f.reset()
+    a = ab_call(f, "album-create", {"name": "gallery"})
+    ab_no(a, "409", "album exists", "album-create of Gallery: the root already has that name")
+    f.reset()
+    f.alb("", 0)
+    for i in range(15):
+        f.alb("A%02d" % i, 0)
+    a = ab_call(f, "album-create", {"name": "Trips"})
+    ab_no(a, "507", "album table full", "album-create with sixteen albums standing")
+    check(not f.exists(PH + "Trips"), "…and no folder is made for it")
+    f.reset()
+    f.alb("", 0)
+    for i in range(14):
+        f.alb("A%02d" % i, 0)
+    a = ab_call(f, "album-create", {"name": "Trips"})
+    ab_ok(a, b'{"state":"created","album":"Trips"}', "album-create into the sixteenth slot")
+    f.reset()
+    f.knob("ierc=%d" % 0x101)                       # the index edit says no memory
+    a = ab_call(f, "album-create", {"name": "Trips"})
+    ab_ok(a, b'{"state":"created","album":"Trips"}', "album-create whose index edit failed")
+    check(a.get("inval") == "1", "…still queues the walk that will find the folder")
+
+    # ---- album-delete.
+    f.reset()
+    a = ab_call(f, "album-delete", {"name": "Trips"})
+    ab_no(a, "404", "no such album", "album-delete of a folder that is not there")
+    f.reset()
+    f.file(PH + "Trips", 10)
+    a = ab_call(f, "album-delete", {"name": "Trips"})
+    ab_no(a, "404", "no such album", "album-delete of a file wearing the name")
+    for inner in ("p.jpg", "._p.jpg"):
+        f.reset()
+        f.file(PH + "Trips/" + inner, 10)
+        a = ab_call(f, "album-delete", {"name": "Trips"})
+        ab_no(a, "409", "album not empty", "album-delete of a folder holding %s" % inner)
+        check(f.exists(PH + "Trips/" + inner), "…and nothing in it is touched")
+    f.reset()
+    f.mkd(PH + "Trips")
+    a = ab_call(f, "album-delete", {"name": "trips"})
+    ab_ok(a, b'{"state":"deleted","album":"Trips"}', "album-delete, named in another case")
+    check(not f.exists(PH + "Trips") and a.get("nrmdir") == "1"
+          and pd(a.get("ielast", "")) == b"3|Trips|-" and a.get("inval") == "1",
+          "the folder goes, by the card's spelling, and the index drops it")
+    f.reset()
+    f.mkd(PH + "Trips")
+    f.knob("rmrc=%d" % 39)                          # ENOTEMPTY: filed between the look and now
+    a = ab_call(f, "album-delete", {"name": "Trips"})
+    ab_no(a, "409", "album not empty", "album-delete whose rmdir finds it filled", untouched=False)
+    check(a.get("ie") == "0", "…and the index keeps the album")
+
+    # ---- album-rename: the happy path, every cache moved byte for byte.
+    def rename_world():
+        f.reset()
+        f.file(PH + "Trips/a.jpg", 100)
+        f.file(PH + "Trips/b.jpg", 200)
+        f.file(PH + "c.jpg", 300)
+        ka, kb, kc = f.row("Trips/a.jpg", 100), f.row("Trips/b.jpg", 200), f.row("c.jpg", 300)
+        caches5(f, ka, 40)
+        caches5(f, kb, 50)
+        caches5(f, kc, 60, (".disc", ".th"))
+        return ka, kb, kc
+    ka, kb, kc = rename_world()
+    na, nb = f.key("Holidays/a.jpg", 100), f.key("Holidays/b.jpg", 200)
+    a = ab_call(f, "album-rename", {"from": "trips", "to": "Holidays"})
+    ab_ok(a, b'{"state":"renamed","from":"Trips","to":"Holidays","photos":2}', "album-rename")
+    check(f.exists(PH + "Holidays/a.jpg") and f.exists(PH + "Holidays/b.jpg")
+          and not f.exists(PH + "Trips") and f.read(PH + "Holidays/b.jpg") == pat(200),
+          "the folder is renamed with its photos in it")
+    check(all(f.read(CA + na + e) == pat(40 + i) for i, e in enumerate(EXTS5))
+          and all(f.read(CA + nb + e) == pat(50 + i) for i, e in enumerate(EXTS5))
+          and cache_at(f, ka) == [] and cache_at(f, kb) == [],
+          "every photo's five cache files stand under its new key, byte for byte, none under the old")
+    check(cache_at(f, kc, (".disc", ".th")) == [".disc", ".th"],
+          "a photo outside the album keeps its cache where it was")
+    check(pd(a.get("cclast", "")) == b"2|Trips|Holidays" and a.get("ncarry") == "1"
+          and pd(a.get("ielast", "")) == b"2|Trips|Holidays" and a.get("ie") == "1"
+          and a.get("inval") == "1",
+          "the crops rows go with the album and the index renames it: one carry, one edit")
+    check(a.get("pagecards") == "11" and a.get("quies") == "3",
+          "each cache rename and the folder's own is a page card piece (11), and the hold is "
+          "renewed per photo")
+    # refusals
+    f.reset()
+    a = ab_call(f, "album-rename", {"from": "Trips", "to": "Holidays"})
+    ab_no(a, "404", "no such album", "album-rename of a folder that is not there")
+    for clash in ("holidays", "HOLIDAYS"):
+        rename_world()
+        f.mkd(PH + clash)
+        a = ab_call(f, "album-rename", {"from": "Trips", "to": "Holidays"})
+        ab_no(a, "409", "album exists", "album-rename onto %s (case-folded)" % clash)
+    rename_world()
+    a = ab_call(f, "album-rename", {"from": "Trips", "to": "TRIPS"})
+    ab_no(a, "409", "album exists", "album-rename to its own name in another case")
+    rename_world()
+    a = ab_call(f, "album-rename", {"from": "Trips", "to": "Gallery"})
+    ab_no(a, "409", "album exists", "album-rename to Gallery, the root's name")
+    ka, kb, kc = rename_world()
+    a = ab_call(f, "album-rename", {"from": "Trips", "to": "L" * 50})
+    ab_no(a, "400", "bad name", "album-rename to a name its photos' paths would not fit")
+    check(cache_at(f, ka) == list(EXTS5) and f.exists(PH + "Trips/a.jpg") and a.get("nrename") == "0",
+          "…refused before one file moves")
+    # the mid-failure rule: undo
+    ka, kb, kc = rename_world()
+    f.knob("rnat=7")                                 # b's .peek: a's five went, b's .disc went
+    a = ab_call(f, "album-rename", {"from": "Trips", "to": "Holidays"})
+    ab_no(a, "500", "the card refused the write", "album-rename whose 7th cache rename fails",
+          untouched=False)
+    check(all(f.read(CA + ka + e) == pat(40 + i) for i, e in enumerate(EXTS5))
+          and all(f.read(CA + kb + e) == pat(50 + i) for i, e in enumerate(EXTS5))
+          and cache_at(f, na) == [] and cache_at(f, nb) == [],
+          "UNDO: every cache file is back under its old key, byte for byte, none under the new")
+    check(f.exists(PH + "Trips/a.jpg") and not f.exists(PH + "Holidays")
+          and a.get("ncarry") == "0" and a.get("ie") == "0",
+          "…the folder never moved, no crops row was carried, the index was not edited")
+    # the mid-failure rule: an undo the card refuses un-caches
+    ka, kb, kc = rename_world()
+    f.knob("rnfrom=7")                               # the 7th and every rename after it fail
+    a = ab_call(f, "album-rename", {"from": "Trips", "to": "Holidays"})
+    ab_no(a, "500", "the card refused the write", "album-rename whose undo is refused too",
+          untouched=False)
+    check(cache_at(f, na) == [] and cache_at(f, nb) == [],
+          "UN-CACHE: nothing is left under a new key, whatever the undo could not rename")
+    check(cache_at(f, ka) == [] and cache_at(f, kb) == [".peek", ".th", ".jpg", ".crop.jpg"],
+          "…the files that could not go home are gone (the pass re-converts), the rest stand")
+    check(f.exists(PH + "Trips/a.jpg") and a.get("ie") == "0", "…and the folder never moved")
+    # the folder itself refuses: every cache comes home and the crops rows are carried back
+    ka, kb, kc = rename_world()
+    f.knob("rnat=11")                                # after the ten cache renames
+    a = ab_call(f, "album-rename", {"from": "Trips", "to": "Holidays"})
+    ab_no(a, "500", "the card refused the write", "album-rename whose folder rename fails",
+          untouched=False)
+    check(all(f.read(CA + ka + e) == pat(40 + i) for i, e in enumerate(EXTS5))
+          and cache_at(f, na) == [] and cache_at(f, nb) == []
+          and a.get("ncarry") == "2" and pd(a.get("cclast", "")) == b"2|Holidays|Trips"
+          and a.get("ie") == "0",
+          "…every cache back, the crops rows carried back, the index untouched")
+    for rc, status, words in ((-1, "500", "the card refused the write"),
+                              (0x107, "503", "the card is busy")):
+        ka, kb, kc = rename_world()
+        f.knob("ccrc=%d" % rc)
+        a = ab_call(f, "album-rename", {"from": "Trips", "to": "Holidays"})
+        check(pd(a.get("status", "")).startswith(status.encode()) and words.encode() in pd(a.get("body", ""))
+              and all(f.read(CA + ka + e) == pat(40 + i) for i, e in enumerate(EXTS5))
+              and cache_at(f, na) == [] and f.exists(PH + "Trips/a.jpg") and a.get("ie") == "0",
+              "album-rename whose crops carry answers %d: %s, every cache back, nothing moved"
+              % (rc, status))
+
+    # ---- photo-move.
+    def move_world(src_album="", name="p1.jpg", size=1000):
+        f.reset()
+        f.mkd(PH + "Trips")
+        sp = (src_album + "/" if src_album else "") + name
+        f.file(PH + sp, size)
+        k = f.row(sp, size)
+        caches5(f, k, 30)
+        return k
+    k = move_world()
+    nk = f.key("Trips/p1.jpg", 1000)
+    a = ab_call(f, "photo-move", {"name": "P1.JPG", "from": "", "to": "trips"})
+    ab_ok(a, b'{"state":"moved","name":"p1.jpg","from":"","to":"Trips"}', "photo-move root -> Trips")
+    check(f.read(PH + "Trips/p1.jpg") == pat(1000) and not f.exists(PH + "p1.jpg"),
+          "the photo moves, in the card's own spelling")
+    check(all(f.read(CA + nk + e) == pat(30 + i) for i, e in enumerate(EXTS5)) and cache_at(f, k) == [],
+          "its five cache files stand under the new path's key, byte for byte")
+    check(pd(a.get("cclast", "")) == b"4|p1.jpg|Trips/p1.jpg"
+          and pd(a.get("ielast", "")) == b"4|p1.jpg|Trips/p1.jpg" and a.get("inval") == "1",
+          "its crops row and its index row go with it, by display path")
+    k = move_world("Trips")
+    nk = f.key("p1.jpg", 1000)
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "Trips", "to": ""})
+    ab_ok(a, b'{"state":"moved","name":"p1.jpg","from":"Trips","to":""}', "photo-move Trips -> root")
+    check(f.exists(PH + "p1.jpg") and cache_at(f, nk) == list(EXTS5) and cache_at(f, k) == [],
+          "…and back to the root, its cache keyed by the bare name again")
+    k = move_world()
+    nk = f.key("Trips/p1.jpg", 1000)
+    f.file(CA + nk + ".disc", 9)                     # a stale file under the new key, owner gone
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_ok(a, b'{"state":"moved","name":"p1.jpg","from":"","to":"Trips"}',
+          "photo-move over a stale cache file nobody owns")
+    check(f.read(CA + nk + ".disc") == pat(30), "…the photo's own .disc replaces it (FAT renames never do)")
+    k = move_world()
+    f.file(PH + "p1.jpg", 1001)                     # the row is stale: the card's bytes moved
+    stale = f.key("p1.jpg", 1001)
+    caches5(f, stale, 70)
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_ok(a, b'{"state":"moved","name":"p1.jpg","from":"","to":"Trips"}', "photo-move of a stale row")
+    check(cache_at(f, f.key("Trips/p1.jpg", 1001)) == list(EXTS5) and cache_at(f, k) == list(EXTS5),
+          "a row whose size is not the card's: the key comes from the file, the row's stays")
+    for obj, status, words, why in (
+            ({"name": "p1.jpg", "from": "Nope", "to": "Trips"}, "404", "no such album", "a source album that is not there"),
+            ({"name": "p1.jpg", "from": "", "to": "Nope"}, "404", "no such album", "a target album that is not there"),
+            ({"name": "p2.jpg", "from": "", "to": "Trips"}, "404", "no such photo", "a photo that is not there")):
+        move_world()
+        a = ab_call(f, "photo-move", obj)
+        ab_no(a, status, words, "photo-move: %s" % why)
+    k = move_world()
+    f.file(PH + "Trips/P1.jpg", 5)
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "409", "photo exists", "photo-move onto the same name in another case")
+    check(f.exists(PH + "p1.jpg") and cache_at(f, k) == list(EXTS5), "…and nothing moved")
+    f.reset()
+    f.mkd(PH + "T" * 50)
+    f.file(PH + "abcdef.jpg", 10)
+    a = ab_call(f, "photo-move", {"name": "abcdef.jpg", "from": "", "to": "T" * 50})
+    ab_no(a, "400", "bad name", "photo-move to a path past 55 bytes")
+    f.reset()
+    f.mkd(PH + "Trips")
+    f.mkd(PH + "p1.jpg")
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "404", "no such photo", "photo-move of a folder wearing a photo's name")
+    # mid-failure: undo
+    k = move_world()
+    f.knob("rnat=3")
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "500", "the card refused the write", "photo-move whose 3rd cache rename fails")
+    check(all(f.read(CA + k + e) == pat(30 + i) for i, e in enumerate(EXTS5))
+          and cache_at(f, f.key("Trips/p1.jpg", 1000)) == [] and f.exists(PH + "p1.jpg"),
+          "UNDO: the photo's cache is home byte for byte and the photo never moved")
+    k = move_world()
+    f.knob("rnfrom=3")
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    check(cache_at(f, f.key("Trips/p1.jpg", 1000)) == []
+          and cache_at(f, k) == [".th", ".jpg", ".crop.jpg"]
+          and f.exists(PH + "p1.jpg") and a.get("ie") == "0",
+          "UN-CACHE: an undo the card refuses leaves nothing under the new key")
+    k = move_world()
+    f.knob("rnat=6")                                 # the photo's own rename, after its five
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "500", "the card refused the write", "photo-move whose file rename fails",
+          untouched=False)
+    check(cache_at(f, k) == list(EXTS5) and f.exists(PH + "p1.jpg") and a.get("ncarry") == "2"
+          and pd(a.get("cclast", "")) == b"4|Trips/p1.jpg|p1.jpg" and a.get("ie") == "0",
+          "…its cache home, its crops row carried back, the index untouched")
+    k = move_world()
+    f.knob("ccrc=-1")
+    a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    check(pd(a.get("status", "")).startswith(b"500") and cache_at(f, k) == list(EXTS5)
+          and f.exists(PH + "p1.jpg") and a.get("ie") == "0",
+          "photo-move whose crops carry fails: the cache comes home and the photo stays")
+
+    # ---- photo-copy.
+    def copy_world(size=70000, exts=EXTS5):
+        f.reset()
+        f.mkd(PH + "Trips")
+        f.file(PH + "p1.jpg", size)
+        k = f.row("p1.jpg", size)
+        caches5(f, k, 40000, exts)
+        return k
+    k = copy_world()
+    nk = f.key("Trips/p1.jpg", 70000)
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_ok(a, b'{"state":"copied","name":"p1.jpg","from":"","to":"Trips"}', "photo-copy")
+    check(f.read(PH + "Trips/p1.jpg") == pat(70000) and f.read(PH + "p1.jpg") == pat(70000),
+          "the copy is the original's bytes, and the original stands")
+    check(all(f.read(CA + nk + e) == pat(40000 + i) for i, e in enumerate(EXTS5))
+          and all(f.read(CA + k + e) == pat(40000 + i) for i, e in enumerate(EXTS5)),
+          "its cache files are copied under the copy's key, byte for byte; the original keeps its own")
+    check(pd(a.get("cclast", "")) == b"5|p1.jpg|Trips/p1.jpg"
+          and pd(a.get("ielast", "")) == b"5|p1.jpg|Trips/p1.jpg" and a.get("inval") == "1",
+          "the crops row is cloned and the index gains the copy READY (COPY, not COPY_BARE)")
+    want_pieces = sum((n + 32767) // 32768 + 1 for n in [70000] + [40000 + i for i in range(5)])
+    check(a.get("pagecards") == str(want_pieces),
+          "every piece of the copy renews the page's lease: %s of %d" % (a.get("pagecards"), want_pieces))
+    check(int(a.get("wmax", "0")) <= 32768 and not f.exists("apps/gallery/up/copy.tmp"),
+          "one 32 KB piece per hold, and the temp never outlives the call")
+    copy_world()
+    f.knob("free=%d" % (70000 + 5 * 40000 + 8 * 1024 * 1024 - 1))
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "507", "card full", "photo-copy one byte short of the gallery's floor")
+    check(not f.exists(PH + "Trips/p1.jpg") and a.get("nwrite") == "0", "…and nothing is written")
+    copy_world()
+    f.knob("free=%d" % (70000 + 10 + 40000 * 5 + 8 * 1024 * 1024))
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_ok(a, b'{"state":"copied","name":"p1.jpg","from":"","to":"Trips"}', "photo-copy with exactly room")
+    copy_world()
+    f.file(PH + "Trips/P1.JPG", 5)
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "409", "photo exists", "photo-copy onto the name in another case")
+    copy_world()
+    a = ab_call(f, "photo-copy", {"name": "p9.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "404", "no such photo", "photo-copy of a photo that is not there")
+    # mid-failure: the original copy lands, a cache file does not — un-cached
+    k = copy_world()
+    f.knob("wat=5 werr=5")                           # the 5th write: the .disc's second piece
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_ok(a, b'{"state":"copied","name":"p1.jpg","from":"","to":"Trips"}',
+          "photo-copy whose cache copy fails")
+    check(f.read(PH + "Trips/p1.jpg") == pat(70000) and cache_at(f, nk) == []
+          and cache_at(f, k) == list(EXTS5) and pd(a.get("ielast", "")) == b"6|p1.jpg|Trips/p1.jpg"
+          and not f.exists("apps/gallery/up/copy.tmp"),
+          "UN-CACHE: the copy stands with no cache file at all and goes in PENDING (COPY_BARE)")
+    k = copy_world()
+    f.knob("wat=2 werr=5")                           # the original's second piece
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "500", "the card refused the write", "photo-copy whose original's copy fails",
+          untouched=False)
+    check(not f.exists(PH + "Trips/p1.jpg") and not f.exists("apps/gallery/up/copy.tmp")
+          and a.get("ie") == "0" and a.get("ncarry") == "0"
+          and cache_at(f, nk) == [], "…no copy, no temp, no cache under the copy's key")
+    copy_world()
+    f.knob("wshort=100")                             # FAT's answer to a full card
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_no(a, "507", "card full", "photo-copy that the card fills under", untouched=False)
+    check(not f.exists(PH + "Trips/p1.jpg") and not f.exists("apps/gallery/up/copy.tmp")
+          and a.get("ie") == "0", "…and leaves no half copy, no temp, no index edit")
+    copy_world()
+    f.knob("ccrc=-1")
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    check(pd(a.get("status", "")).startswith(b"500") and not f.exists(PH + "Trips/p1.jpg")
+          and a.get("ie") == "0" and a.get("viol") == "0",
+          "photo-copy whose crops carry fails: the copy goes again and the index is untouched")
+    f.reset()
+    f.file(PH + "Trips/p1.jpg", 70000)
+    f.row("Trips/p1.jpg", 70000)
+    f.race("p1.jpg", 3)                              # a USB host files the root's p1.jpg mid-copy
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "Trips", "to": ""})
+    ab_no(a, "409", "photo exists", "photo-copy whose target is filed while it streams",
+          untouched=False)
+    check(f.read(PH + "p1.jpg") == b"0123456789" and not f.exists("apps/gallery/up/copy.tmp")
+          and a.get("ie") == "0", "…the host's file stands, the temp is gone, nothing is indexed")
+    k = copy_world(500, (".disc",))
+    a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
+    ab_ok(a, b'{"state":"copied","name":"p1.jpg","from":"","to":"Trips"}', "photo-copy of a half-cached photo")
+    check(cache_at(f, f.key("Trips/p1.jpg", 500)) == [".disc"],
+          "…copies the cache files it has and invents none")
 
 
 def strip_c(text):
@@ -4361,12 +5053,13 @@ def ck_lints():
     for i, j in regions:
         between = "\n".join(lines[i + 1:j])
         exc = "ORB_GAL_WALK_BATCH" in between                             # §7's readdir batch
-        check(not re.search(r"httpd_|vTaskDelay|orb_photo_quiesce|\bfor\b|\bwhile\b|mkdir",
-                            between) or exc,
+        check(not re.search(r"httpd_|vTaskDelay|orb_photo_quiesce|orb_photo_ensure_dirs|"
+                            r"\bfor\b|\bwhile\b", between) or exc,
               "nothing between lock and unlock but card work (line %d)" % (i + 1))
     def in_hold(k):
         return any(i <= k <= j for i, j in regions)
-    callw = re.compile(r"(open|read|write|close|stat|unlink|rename|mkdir|opendir|readdir|closedir)\s*\(")
+    callw = re.compile(r"\b(open|read|write|close|stat|unlink|rename|mkdir|rmdir|opendir|readdir|"
+                       r"closedir)\s*\(")
     for k, l in enumerate(lines):
         for m in callw.finditer(l):
             if re.search(r"\bfor\s*\(.*\bunlink\s*\(", l) or "mkdtemp" in l:
@@ -4386,7 +5079,7 @@ def ck_lints():
             check("EXT_RAM_BSS_ATTR" in raw.splitlines()[k] or "EXT_RAM_BSS_ATTR" in l,
                   "the file-scope array at line %d is PSRAM (§8)" % (k + 1))
     hs = [k for k, l in enumerate(lines) if re.match(r"static esp_err_t h_gal_", l)]
-    check(len(hs) == 11, "eleven h_gal_ handlers, as the table has rows (got %d)" % len(hs))
+    check(len(hs) == 16, "sixteen h_gal_ handlers, as the table has rows (got %d)" % len(hs))
     for k in hs:
         nxt = next(l for l in lines[k + 1:] if l.strip() and l.strip() not in ("{", ")) {"))
         check("gal_http_allowed(req)" in nxt,
@@ -4403,13 +5096,16 @@ def ck_lints():
     want = [("list", "HTTP_GET"), ("preview", "HTTP_GET"), ("thumb", "HTTP_GET"), ("cropjpg", "HTTP_GET"),
             ("orig", "HTTP_GET"), ("add", "HTTP_POST"), ("crop", "HTTP_POST"),
             ("delete", "HTTP_POST"), ("delete-all", "HTTP_POST"),
-            ("state", "HTTP_GET"), ("settings", "HTTP_POST")]
+            ("state", "HTTP_GET"), ("settings", "HTTP_POST"),
+            ("album-create", "HTTP_POST"), ("album-rename", "HTTP_POST"),
+            ("album-delete", "HTTP_POST"), ("photo-move", "HTTP_POST"),
+            ("photo-copy", "HTTP_POST")]
     ROWS = re.compile(r'^\s*\{ "([\w-]+)",\s+(HTTP_(?:GET|POST)),\s+(h_gal_\w+) \},\s*(?:/\*.*)?$',
                       re.M)
     def rows_of(t):
         return [(m.group(1), m.group(2)) for m in ROWS.finditer(t)]
     got = rows_of(raw)
-    check(got == want, "the table is §6's eleven routes in order and no others (%r)" % (got,))
+    check(got == want, "the table is §6's sixteen routes in order and no others (%r)" % (got,))
     check([m.group(3) for m in ROWS.finditer(raw)] ==
           ["h_gal_" + p.replace("-", "_") for p, _ in want],
           "every row's handler is the one its path names")
@@ -4743,7 +5439,8 @@ MUTATIONS2 = [
     ("the upload never gives its declared write back (USB disk stays locked out)",
      "    const esp_err_t r = gal_add_body(req);\n    orb_sd_write_end();", "    const esp_err_t r = gal_add_body(req);"),
     ("the upload ignores a USB press that already won",
-     "    if (!orb_sd_write_begin()) {", "    if (!orb_sd_write_begin() && 0) {"),
+     "    if (!orb_sd_write_begin()) {\n        gal_refuse(req, \"503 Service Unavailable\",\n",
+     "    if (!orb_sd_write_begin() && 0) {\n        gal_refuse(req, \"503 Service Unavailable\",\n"),
     ("a helper's cut still answers ESP_OK (httpd then drains the 16 MB)",
      "    return cut ? ESP_FAIL : ESP_OK;", "    return cut ? ESP_OK : ESP_OK;"),
     ("a cut is forgotten before the helper's caller reads it",
@@ -4801,11 +5498,11 @@ MUTATIONS2 = [
      r'''    return gal_err(req, "200 OK", gal_state);
 }
 
-/* The table,''',
+/* ---- gal8-3: albums managed''',
      r'''    return gal_err(req, "200 OK", "{\"state\":\"set\"}");
 }
 
-/* The table,'''),
+/* ---- gal8-3: albums managed'''),
     ("next_in_ms is computed while paused: the -1 loses its first case",
      r'''    if (paused || !orb_sd_mounted()) return -1;''',
      r'''    if (!orb_sd_mounted()) return -1;'''),
@@ -4819,11 +5516,150 @@ MUTATIONS2 = [
      r'''        return gal_refuse(req, "400 Bad Request", "{\"error\":\"bad_body\"}", 0);''',
      r'''        return gal_refuse(req, "413 Payload Too Large", "{\"error\":\"too large\"}", 0);'''),
     ("the stream loop stops renewing the page card (ruling 28 revised)",
-     "        orb_photo_page_card();\n        orb_sd_lock();",
-     "        orb_sd_lock();"),
+     "        orb_photo_page_card();\n        orb_sd_lock();\n        const ssize_t got = read(fd,",
+     "        orb_sd_lock();\n        const ssize_t got = read(fd,"),
     ("the upload's body loop stops renewing the page card (ruling 28 revised)",
      "            orb_photo_page_card();\n            orb_sd_lock();",
      "            orb_sd_lock();"),
+    # ---- gal8-3: the album routes ----
+    ("album routes: no declared write (the USB lock-out no longer covers them)",
+     "static esp_err_t gal_ab_route(httpd_req_t *req, int route)\n{\n    if (!orb_sd_write_begin()) {",
+     "static esp_err_t gal_ab_route(httpd_req_t *req, int route)\n{\n    if (0) {"),
+    ("album routes: the declared write is never ended",
+     "    const esp_err_t r = gal_ab_body(req, route);\n    orb_sd_write_end();",
+     "    const esp_err_t r = gal_ab_body(req, route);"),
+    ("album routes: the root album is judged as a bad name, not refused as the root",
+     '        if (b.name[0] == \'\\0\') return gal_ab_no(req, "400 Bad Request", "root album", clen);\n', ""),
+    ("album routes: an album name skips ruling 20's rule",
+     '        if (!gal_photo_name_ok(b.name)) return gal_ab_no(req, "400 Bad Request", "bad name", clen);\n    } else if (route == GAB_RENAME) {',
+     '    } else if (route == GAB_RENAME) {'),
+    ("album-rename: its target name skips the rule",
+     "        if (!gal_photo_name_ok(b.from) || !gal_photo_name_ok(b.to))",
+     "        if (!gal_photo_name_ok(b.from))"),
+    ("photo routes: an album half skips the rule",
+     "            (b.to[0] != '\\0' && !gal_photo_name_ok(b.to)))",
+     "            0)"),
+    ("photo routes: from == to is left to the card",
+     '        if (gal_ab_same(b.from, b.to)) return gal_ab_no(req, "409 Conflict", "same album", clen);\n', ""),
+    ("album routes: no card gate",
+     "    if (!gal_card_gate(req)) return gal_after();\n    if (orb_photo_quiesce(NULL, GAL_AB_HUSH_MS)",
+     "    if (orb_photo_quiesce(NULL, GAL_AB_HUSH_MS)"),
+    ("album routes: a worker that will not let go is not waited out",
+     "    if (orb_photo_quiesce(NULL, GAL_AB_HUSH_MS) == ESP_ERR_TIMEOUT) {",
+     "    if (orb_photo_quiesce(NULL, GAL_AB_HUSH_MS) == ESP_ERR_TIMEOUT && 0) {"),
+    ("album routes: the hush is never lifted",
+     "    }\n    orb_photo_resume();\n    return out;\n}", "    }\n    return out;\n}"),
+    ("the card lookup stops folding case (FAT's two spellings become two names)",
+     "            if (!gal_ab_same(de->d_name, want)) continue;",
+     "            if (strcmp(de->d_name, want) != 0) continue;"),
+    ("the card lookup takes any kind for any ask",
+     "            if (kind != GAB_ANY && k != kind) continue;",
+     "            if (kind != GAB_ANY && k != kind && 0) continue;"),
+    ("album-create: Gallery is creatable beside the root",
+     '    if (f > 0 || gal_ab_same(b->name, "Gallery"))      /* the root is called Gallery already */',
+     '    if (f > 0)'),
+    ("album-create: the sixteenth slot is not the last",
+     "    if (orb_photo_album_count() >= (int32_t)ORB_GAL_ALBUM_MAX)",
+     "    if (orb_photo_album_count() > (int32_t)ORB_GAL_ALBUM_MAX)"),
+    ("album-create: the index is never told",
+     "    gal_ab_index(GAL_EDIT_ALBUM_ADD, b->name, NULL);\n", ""),
+    ("the walk is never queued after an album edit",
+     "    if (ie != ESP_OK) ESP_LOGW(TAG, \"album edit %d (%s): index: %s\", op, a, esp_err_to_name(ie));\n    orb_photo_invalidate();",
+     "    if (ie != ESP_OK) ESP_LOGW(TAG, \"album edit %d (%s): index: %s\", op, a, esp_err_to_name(ie));"),
+    ("album-delete: the emptiness is left to rmdir",
+     '    if (empty == 0) return gal_ab_no(req, "409 Conflict", "album not empty", got);\n', ""),
+    ("album-delete: a folder filled under it answers 500",
+     "    if (re == ENOTEMPTY || re == EEXIST)               /* filed between the listing and now */",
+     "    if (re == EEXIST)"),
+    ("album-rename: the clash is judged in one case only",
+     "    const int t = gal_dir_find(orb_photo_photos_dir(), b->to, GAB_ANY, clash);",
+     "    const int t = 0; (void)clash;"),
+    ("album-rename: a photo path the new name cannot hold is let through",
+     "        if (!gal_photo_path(b->to, own[i].name + fl + 1, np)) {\n            heap_caps_free(own);",
+     "        if (!gal_photo_path(b->to, own[i].name + fl + 1, np) && 0) {\n            heap_caps_free(own);"),
+    ("album-rename: the caches stay under the old keys",
+     "        if (!gal_cache_move(own[went].key, nkey)) ok = false;",
+     "        (void)nkey;"),
+    ("album-rename: the hold is not renewed per photo",
+     "        (void)orb_photo_quiesce(NULL, 0);              /* renew the hold: a big album outlasts 15 s */\n", ""),
+    ("album-rename: no undo of the photos that went before the failure",
+     "            gal_cache_return(own[i].key, nkey);\n        }\n        heap_caps_free(own);",
+     "        }\n        heap_caps_free(own);"),
+    ("album-rename: a refused folder rename leaves the crops rows under the new name",
+     "            if (re != 0 && orb_photo_crops_carry(GAL_EDIT_ALBUM_RENAME, b->to, from, 2000) != ESP_OK)",
+     "            if (re != 0 && 0)"),
+    ("album-rename: a refused crops carry is ignored",
+     "        if (ce == ESP_OK) {\n            re = gal_ab_mv(opath, npath);",
+     "        ce = ESP_OK;\n        if (ce == ESP_OK) {\n            re = gal_ab_mv(opath, npath);"),
+    ("album-rename: the crops rows are never carried",
+     "        ce = orb_photo_crops_carry(GAL_EDIT_ALBUM_RENAME, from, b->to, 2000);",
+     "        ce = ESP_OK;"),
+    ("a cache move does not clear a stale file at the new key (FAT will not replace it)",
+     "        if (have) {\n            unlink(dst);\n            if (rename(src, dst) != 0) ok = false;",
+     "        if (have) {\n            if (rename(src, dst) != 0) ok = false;"),
+    ("a cache move is not page card work",
+     "            !orb_photo_cache_path(to, GAL_KEY_EXT[i], dst, sizeof dst)) { ok = false; break; }\n        orb_photo_page_card();",
+     "            !orb_photo_cache_path(to, GAL_KEY_EXT[i], dst, sizeof dst)) { ok = false; break; }"),
+    ("a cache move that fails is not undone",
+     "    if (!ok) gal_cache_return(from, to);\n", ""),
+    ("an undo the card refuses leaves the file under the new key (no un-cache)",
+     "        if (stat(dst, &st) == 0 && rename(dst, src) != 0) unlink(dst);",
+     "        if (stat(dst, &st) == 0) (void)rename(dst, src);"),
+    ("photo-move: the old key is the path's even when the row speaks for the bytes",
+     "    if (orb_photo_row_by_name(sp, &row) && row.size == (uint32_t)st.st_size)",
+     "    if (orb_photo_row_by_name(sp, &row) && 0)"),
+    ("photo-move: the old key is the row's even when the bytes moved",
+     "    if (orb_photo_row_by_name(sp, &row) && row.size == (uint32_t)st.st_size)",
+     "    if (orb_photo_row_by_name(sp, &row))"),
+    ("photo-move: the target's clash is not looked for",
+     '    if (pc > 0) return gal_ab_no(req, "409 Conflict", "photo exists", got);\n', ""),
+    ("photo-move: a path past the record is let through",
+     "    if (!gal_photo_path(from, name, sp) || !gal_photo_path(to, name, dp) ||",
+     "    if (!gal_photo_path(from, name, sp) || (gal_photo_path(to, name, dp), 0) ||"),
+    ("photo-move: a crops carry that failed leaves the cache moved",
+     "        if (ce != ESP_OK) {\n            gal_cache_return(okey, nkey);\n            return gal_ab_crops_no(req, ce, got);",
+     "        if (ce != ESP_OK) {\n            return gal_ab_crops_no(req, ce, got);"),
+    ("photo-move: a refused file rename keeps the crops row moved",
+     "            if (orb_photo_crops_carry(GAL_EDIT_MOVE, dp, sp, 2000) != ESP_OK)",
+     "            if (0)"),
+    ("photo-move: a refused file rename leaves the cache under the new key",
+     "                ESP_LOGW(TAG, \"move %s: its crops row stayed under %s\", sp, dp);\n            gal_cache_return(okey, nkey);",
+     "                ESP_LOGW(TAG, \"move %s: its crops row stayed under %s\", sp, dp);"),
+    ("photo-copy: the gallery's floor is not counted",
+     "    uint64_t need = (uint64_t)st.st_size + ORB_GAL_FREE_MIN;",
+     "    uint64_t need = (uint64_t)st.st_size;"),
+    ("photo-copy: the cache files' bytes are not counted",
+     "        if (stat(cp, &cs) == 0 && S_ISREG(cs.st_mode)) need += (uint64_t)cs.st_size;",
+     "        if (stat(cp, &cs) == 0 && S_ISREG(cs.st_mode)) (void)need;"),
+    ("photo-copy: a piece is not page card work",
+     "    for (;;) {\n        orb_photo_page_card();\n        orb_sd_lock();\n        orb_sd_note_write();\n        const ssize_t got = read(in, buf, GAL_PIECE);",
+     "    for (;;) {\n        orb_sd_lock();\n        orb_sd_note_write();\n        const ssize_t got = read(in, buf, GAL_PIECE);"),
+    ("photo-copy: a failed copy leaves its temp",
+     "    if (err == 0 && rename(tmp, dst) != 0) err = EIO;\n    if (err != 0) unlink(tmp);",
+     "    if (err == 0 && rename(tmp, dst) != 0) err = EIO;"),
+    ("photo-copy: a file filed at the target mid-copy is not seen at commit",
+     "    if (err == 0 && stat(dst, &st) == 0) err = EEXIST;  /* a USB host or a race filed it first */\n",
+     "    (void)st;\n"),
+    ("photo-copy: a short write is a card error, not a full card",
+     "        if (w != got) { err = (w < 0 && we != 0 && we != ENOSPC) ? EIO : ENOSPC; break; }",
+     "        if (w != got) { (void)we; err = EIO; break; }"),
+    ("photo-copy: a refused crops carry keeps the copy",
+     "        heap_caps_free(buf);\n        gal_ab_rm(dpath);", "        heap_caps_free(buf);"),
+    ("a route's own rename is not page card work",
+     "{\n    orb_photo_page_card();\n    orb_sd_lock();\n    orb_sd_note_write();\n    const int e = rename(from, to)",
+     "{\n    orb_sd_lock();\n    orb_sd_note_write();\n    const int e = rename(from, to)"),
+    ("photo-copy: the cache files are not copied",
+     "        if (hv && gal_copy_file(cs, cd, buf) != 0) cached = false;",
+     "        (void)hv;"),
+    ("photo-copy: a cache copy that failed is not un-cached",
+     "    if (!cached) {                                      /* the un-cache: the pass converts it */",
+     "    if (0) {"),
+    ("photo-copy: an un-cached copy goes in READY",
+     "    gal_ab_index(cached ? GAL_EDIT_COPY : GAL_EDIT_COPY_BARE, sp, dp);",
+     "    gal_ab_index(GAL_EDIT_COPY, sp, dp);"),
+    ("photo-copy: the crops row is not cloned",
+     "    const esp_err_t ce = orb_photo_crops_carry(GAL_EDIT_COPY, sp, dp, 2000);",
+     "    const esp_err_t ce = ESP_OK;"),
 ]
 
 

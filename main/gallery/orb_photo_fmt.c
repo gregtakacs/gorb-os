@@ -117,6 +117,38 @@ bool gal_photo_name_ok(const char *name)
     return last != ' ' && last != '.';
 }
 
+/* gal8-3: a photo's DISPLAY PATH, the name a row, a crops row and the key carry (gal7-design
+ * §11.3, the pick that stands): the bare file name for a root photo, `<album>/<name>` for a
+ * folder's. Each half passes the name rule above on its own — so no `..`, no leading or doubled
+ * slash, no second level — and the whole is still the 55 bytes index.bin's field holds: a folder
+ * photo whose path does not fit is counted with the unnamed, the way a long name always was. */
+bool gal_photo_path_ok(const char *path)
+{
+    if (path == NULL) return false;
+    const size_t n = strnlen(path, ORB_GAL_NAME_MAX);      /* bounded: a record need not end */
+    if (n > GAL_NAME_MAX) return false;
+    const char *slash = memchr(path, '/', n);
+    if (slash == NULL) return gal_photo_name_ok(path);
+    const size_t al = (size_t)(slash - path);        /* 0: an empty folder half, refused below */
+    char album[ORB_GAL_NAME_MAX];
+    memcpy(album, path, al);
+    album[al] = '\0';
+    return gal_photo_name_ok(album) && gal_photo_name_ok(slash + 1);
+}
+
+/* The display path of `name` in `album` ("" is the root), or false with out empty. */
+bool gal_photo_path(const char *album, const char *name, char out[ORB_GAL_NAME_MAX])
+{
+    if (out == NULL) return false;
+    out[0] = '\0';
+    if (album == NULL || name == NULL || !gal_photo_name_ok(name)) return false;
+    if (album[0] != '\0' && !gal_photo_name_ok(album)) return false;
+    const int n = album[0] ? snprintf(out, ORB_GAL_NAME_MAX, "%s/%s", album, name)
+                           : snprintf(out, ORB_GAL_NAME_MAX, "%s", name);
+    if (n <= 0 || n > GAL_NAME_MAX) { out[0] = '\0'; return false; }
+    return true;
+}
+
 /* ---- the sniff (design §5.1-2) -------------------------------------------------------- */
 
 /* One JPEG segment walk over a head: the answer is the marker at the cursor, the flags what it
@@ -494,7 +526,7 @@ size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap)
     memset(buf, 0, need);
     for (uint32_t i = 0; i < ix->count; i++) {
         const gal_row_t *r = ix->rows + i;
-        if (!gal_photo_name_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;
+        if (!gal_photo_path_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;
         if (r->album >= ix->album_n) return 0;              /* every row owns a listed album */
     }
     memcpy(buf, "GALI", 4);
@@ -575,7 +607,7 @@ bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t 
     }
     for (uint32_t i = 0; i < cnt; i++) {                  /* validate, then fill: no partial */
         const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
-        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_photo_name_ok((const char *)rec)) return false;
+        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_photo_path_ok((const char *)rec)) return false;
         if (rec[72] != 0) return false;
         for (int k = 0; k < ORB_GAL_KEY_HEX; k++) {
             const uint8_t c = rec[60 + k];
@@ -757,7 +789,7 @@ static int crops_walk(const char *buf, size_t len, const char *name,
             }
             if (!strcmp(t.key, "name")) {
                 if (m == ORB_JSON_STR && !t.str_trunc && strlen(t.str) < ORB_GAL_NAME_MAX &&
-                        gal_photo_name_ok(t.str) && !nm[0])
+                        gal_photo_path_ok(t.str) && !nm[0])
                     memcpy(nm, t.str, strlen(t.str) + 1);
                 else dead = 1;                    /* cut, refused or not a string: not a row */
                 continue;
@@ -873,7 +905,7 @@ bool gal_crop_ok(const gal_crop_t *c)
 int gal_crops_put(gal_crop_ent_t *ents, int n, int cap, const char *name, const gal_crop_t *crop)
 {
     if (ents == NULL || name == NULL || n < 0 || cap < n) return -1;
-    if (!gal_photo_name_ok(name)) return -1;
+    if (!gal_photo_path_ok(name)) return -1;
     if (crop != NULL && !gal_crop_ok(crop)) return -1;
     int found = 0;
     const int at = crops_pos(ents, n, name, &found);
@@ -1009,8 +1041,10 @@ static void prune_add(gal_prune_t *pr, const char *key)
  * gal7-2 adds the album dimension without a sixth transition: the walk's own album table is
  * adopted wholesale when the walk carries one — the table is what the folders on the card
  * say, not something history can hold — and a row that keeps its key picks up the album the
- * walk says owns it, which is a move between folders: it costs no render (the key is name and
- * size and neither moved), it counts as moved because index.bin itself changed. */
+ * walk says owns it; it counts as moved because index.bin itself changed. gal8-3: a row's name
+ * is its display path (`<folder>/<name>`), so a file a computer moves between folders is a new
+ * name here and renders again; the page's own moves carry the cache to the new key first
+ * (orb_photo_http.c's album routes) and leave nothing for this merge to do. */
 bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
 {
     if (!ix || !ix->rows || ix->count > ix->cap || ix->count > ORB_GAL_MAX_FILES) return false;
@@ -1037,7 +1071,7 @@ bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
     for (uint32_t i = 0; walk && i < walk->count; i++) {
         const gal_walk_entry_t *w = walk->items + i;
         const size_t nl = strlen(w->name);
-        if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_photo_name_ok(w->name)) continue;
+        if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_photo_path_ok(w->name)) continue;
         if (walk->albums && w->album >= ix->album_n) continue;  /* an album this table lacks */
         int at = row_by_name(ix->rows, n, w->name, dead);
         if (at < 0) {                                           /* (1) a name, newly listed */
@@ -1099,6 +1133,182 @@ bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
     return moved;
 }
 
+
+/* ---- gal8-3: the album routes' edits, the walk's own end state ---------------------------
+ * A route that moved files on the card leaves the served index exactly where the next walk would:
+ * the album table holds the folders, sorted, root first; a row's name is its display path and its
+ * key that path's; every row's album byte names its folder's slot. The edit is made in place —
+ * a row that moved keeps its status (its cache came with it), its fails and its place in the walk
+ * order — and `map` answers where each old slot went (0xFF: gone), so the caller can carry the
+ * one selection that names a slot. The table is never left half-edited: every refusal is decided
+ * before the first byte moves. */
+
+/* the slot of `name` in the table, exact bytes (the card's own spelling), or -1 */
+static int alb_slot(const gal_index_t *ix, const char *name)
+{
+    for (uint32_t i = 1; i < ix->album_n; i++)
+        if (!strcmp(ix->albums[i].name, name)) return (int)i;
+    return -1;
+}
+
+/* the row whose display path is `path`, or -1 */
+static int edit_row(const gal_index_t *ix, const char *path)
+{
+    for (uint32_t i = 0; i < ix->count; i++)
+        if (!strcmp(ix->rows[i].name, path)) return (int)i;
+    return -1;
+}
+
+/* the album part of a display path ("" for a root photo) into out */
+static void path_album(const char *path, char out[ORB_GAL_NAME_MAX])
+{
+    const char *s = strchr(path, '/');
+    const size_t l = s ? (size_t)(s - path) : 0;
+    memcpy(out, path, l);
+    out[l] = '\0';
+}
+
+/* the table with `drop` taken out and `add` put in, sorted; map[old] = new slot or 0xFF */
+static void alb_resort(gal_index_t *ix, int drop, const char *add, uint8_t map[ORB_GAL_ALBUM_MAX])
+{
+    gal_album_t was[ORB_GAL_ALBUM_MAX];
+    const uint32_t n = ix->album_n;
+    memcpy(was, ix->albums, sizeof(gal_album_t) * n);
+    uint32_t m = 1;
+    bool placed = (add == NULL);
+    for (uint32_t i = 0; i < ORB_GAL_ALBUM_MAX; i++) map[i] = (i < n) ? (uint8_t)i : 0xFF;
+    memset(ix->albums + 1, 0, sizeof(gal_album_t) * (ORB_GAL_ALBUM_MAX - 1));
+    for (uint32_t i = 1; i < n; i++) {
+        if ((int)i == drop) { map[i] = 0xFF; continue; }
+        if (!placed && strcmp(add, was[i].name) < 0) {
+            snprintf(ix->albums[m].name, ORB_GAL_NAME_MAX, "%s", add);
+            m++;
+            placed = true;
+        }
+        ix->albums[m] = was[i];
+        map[i] = (uint8_t)m++;
+    }
+    if (!placed) snprintf(ix->albums[m++].name, ORB_GAL_NAME_MAX, "%s", add);
+    ix->album_n = m;
+}
+
+int gal_index_edit(gal_index_t *ix, int op, const char *a, const char *b,
+                   uint8_t map[ORB_GAL_ALBUM_MAX])
+{
+    uint8_t own[ORB_GAL_ALBUM_MAX];
+    if (map == NULL) map = own;
+    for (uint32_t i = 0; i < ORB_GAL_ALBUM_MAX; i++) map[i] = (uint8_t)i;
+    if (!ix || !ix->rows || !ix->albums || ix->album_n < 1 || ix->album_n > ORB_GAL_ALBUM_MAX ||
+        ix->count > ix->cap || a == NULL)
+        return GAL_EDIT_BAD;
+
+    if (op == GAL_EDIT_ALBUM_ADD || op == GAL_EDIT_ALBUM_RENAME || op == GAL_EDIT_ALBUM_DROP) {
+        const char *to = (op == GAL_EDIT_ALBUM_ADD) ? a : b;
+        if (!gal_photo_name_ok(a)) return GAL_EDIT_BAD;                   /* never the root */
+        if (op != GAL_EDIT_ALBUM_DROP && (to == NULL || !gal_photo_name_ok(to))) return GAL_EDIT_BAD;
+        const int from = (op == GAL_EDIT_ALBUM_ADD) ? -1 : alb_slot(ix, a);
+        if (op != GAL_EDIT_ALBUM_ADD && from < 0) return GAL_EDIT_MISSING;
+        if (op != GAL_EDIT_ALBUM_DROP && alb_slot(ix, to) >= 0) return GAL_EDIT_EXISTS;
+        if (op == GAL_EDIT_ALBUM_ADD && ix->album_n >= ORB_GAL_ALBUM_MAX) return GAL_EDIT_FULL;
+        if (op == GAL_EDIT_ALBUM_RENAME)                     /* every path must fit, first */
+            for (uint32_t i = 0; i < ix->count; i++) {
+                if (ix->rows[i].album != (uint8_t)from) continue;
+                char np[ORB_GAL_NAME_MAX];
+                const char *leaf = strchr(ix->rows[i].name, '/');
+                if (!gal_photo_path(to, leaf ? leaf + 1 : ix->rows[i].name, np))
+                    return GAL_EDIT_LONG;
+            }
+        alb_resort(ix, from, op == GAL_EDIT_ALBUM_DROP ? NULL : to, map);
+        if (op == GAL_EDIT_ALBUM_RENAME) map[from] = (uint8_t)alb_slot(ix, to);  /* its rows follow */
+        uint32_t keep = 0;
+        for (uint32_t i = 0; i < ix->count; i++) {
+            gal_row_t *r = ix->rows + i;
+            const bool mine = (int)r->album == from;
+            if (mine && op == GAL_EDIT_ALBUM_DROP) continue;   /* the folder went: so do its rows */
+            if (mine) {
+                char np[ORB_GAL_NAME_MAX];
+                const char *leaf = strchr(r->name, '/');
+                gal_photo_path(to, leaf ? leaf + 1 : r->name, np);
+                memset(r->name, 0, sizeof r->name);
+                memcpy(r->name, np, strlen(np));
+                gal_key(r->name, r->size, r->key);
+            }
+            r->album = map[r->album] == 0xFF ? 0 : map[r->album];
+            ix->rows[keep++] = *r;
+        }
+        ix->count = keep;
+        ix->generation++;
+        return GAL_EDIT_OK;
+    }
+
+    if (op != GAL_EDIT_MOVE && op != GAL_EDIT_COPY && op != GAL_EDIT_COPY_BARE)
+        return GAL_EDIT_BAD;
+    if (b == NULL || !gal_photo_path_ok(a) || !gal_photo_path_ok(b)) return GAL_EDIT_BAD;
+    const int at = edit_row(ix, a);
+    if (at < 0) return GAL_EDIT_MISSING;
+    if (edit_row(ix, b) >= 0) return GAL_EDIT_EXISTS;
+    char alb[ORB_GAL_NAME_MAX];
+    path_album(b, alb);
+    const int slot = alb[0] ? alb_slot(ix, alb) : 0;
+    if (slot < 0) return GAL_EDIT_MISSING;
+    if (op != GAL_EDIT_MOVE && (ix->count >= ix->cap || ix->count >= ORB_GAL_MAX_FILES))
+        return GAL_EDIT_FULL;
+    gal_row_t *r = (op == GAL_EDIT_MOVE) ? ix->rows + at : ix->rows + ix->count;
+    if (op != GAL_EDIT_MOVE) {
+        *r = ix->rows[at];
+        ix->count++;
+    }
+    memset(r->name, 0, sizeof r->name);
+    memcpy(r->name, b, strlen(b));
+    gal_key(r->name, r->size, r->key);
+    r->album = (uint8_t)slot;
+    if (op == GAL_EDIT_COPY_BARE) {           /* its cache did not come: the pass converts it */
+        r->status = GAL_PENDING;
+        r->reason = GAL_R_NONE;
+        r->fails = 0;
+    }
+    ix->generation++;
+    return GAL_EDIT_OK;
+}
+
+/* the crops rows the same edits carry: a photo's row goes with it (move), is cloned (copy), or
+ * every row of an album goes under the new folder (album rename). *moved counts the rows that
+ * went; nothing matched answers n with *moved 0 and the table untouched. */
+int gal_crops_carry(gal_crop_ent_t *ents, int n, int cap, int op, const char *a, const char *b,
+                    int *moved)
+{
+    if (moved) *moved = 0;
+    if (ents == NULL || a == NULL || b == NULL || n < 0 || cap < n) return -1;
+    if (op == GAL_EDIT_MOVE || op == GAL_EDIT_COPY) {
+        if (!gal_photo_path_ok(a) || !gal_photo_path_ok(b)) return -1;
+        const gal_crop_ent_t *e = gal_crops_lookup(ents, n, a);
+        if (e == NULL) return n;
+        const gal_crop_t c = e->crop;
+        int n2 = gal_crops_put(ents, n, cap, b, &c);
+        if (n2 < 0) return -1;
+        if (op == GAL_EDIT_MOVE) n2 = gal_crops_put(ents, n2, cap, a, NULL);
+        if (moved) *moved = 1;
+        return n2;
+    }
+    if (op != GAL_EDIT_ALBUM_RENAME || !gal_photo_name_ok(a) || !gal_photo_name_ok(b)) return -1;
+    const size_t al = strlen(a);
+    int went = 0;
+    for (int pass = 0; pass < n; pass++) {          /* one row per turn: puts re-sort the table */
+        int hit = -1;
+        for (int i = 0; i < n; i++)
+            if (!strncmp(ents[i].name, a, al) && ents[i].name[al] == '/') { hit = i; break; }
+        if (hit < 0) break;
+        char np[ORB_GAL_NAME_MAX], old[ORB_GAL_NAME_MAX];
+        snprintf(old, sizeof old, "%s", ents[hit].name);
+        const gal_crop_t c = ents[hit].crop;
+        n = gal_crops_put(ents, n, cap, old, NULL);
+        if (gal_photo_path(b, old + al + 1, np)) n = gal_crops_put(ents, n, cap, np, &c);
+        if (n < 0) return -1;                        /* a removal made room: cannot happen */
+        went++;
+    }
+    if (moved) *moved = went;
+    return n;
+}
 
 /* ---- the band (plan §2.2 step 4, design §5.4) ----------------------------------------- */
 

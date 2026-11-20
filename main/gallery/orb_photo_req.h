@@ -66,6 +66,21 @@ typedef enum { GAL_CB_OK = 0, GAL_CB_AUTO, GAL_CB_BAD_JSON, GAL_CB_NOT_OBJECT, G
  * true); on any refusal *field names the member at fault ("" when none). */
 gal_cb_t gal_crop_body(const char *buf, size_t len, gal_crop_t *out, const char **field);
 
+/* gal8-3: the album routes' bodies — {"name"}, {"from","to"}, {"name","from","to"} — every
+ * member a JSON string of at most 55 bytes. `want` is the members the route takes, a mask of
+ * 1 << GAL_AB_*; every one of them must stand, and no other may. out is zeroed first and holds
+ * the strings verbatim (judging them is the route's); a string longer than a name can be lands
+ * as "/", which no name rule passes, so it is refused as a name and never cut into one. */
+#define GAL_ALBUM_BODY_MAX 512
+enum { GAL_AB_NAME = 0, GAL_AB_FROM, GAL_AB_TO, GAL_AB_N };
+typedef enum { GAL_AB_OK = 0, GAL_AB_BAD_JSON, GAL_AB_NOT_OBJECT, GAL_AB_UNKNOWN,
+               GAL_AB_DUPLICATE, GAL_AB_BAD_VALUE, GAL_AB_MISSING } gal_ab_t;
+typedef struct {
+    unsigned seen;
+    char name[ORB_GAL_NAME_MAX], from[ORB_GAL_NAME_MAX], to[ORB_GAL_NAME_MAX];
+} gal_album_body_t;
+gal_ab_t gal_album_body(const char *buf, size_t len, unsigned want, gal_album_body_t *out);
+
 /* JSON string escape of s into out (no quotes added): '"' and '\\' escaped, \n \r \t as escapes,
  * other bytes below 0x20 as \u00XX; answers the length, or 0 when it does not fit (an empty s
  * answers 0 too and writes ""). */

@@ -129,7 +129,7 @@ gal_qerr_t gal_q_name(const char *query, char out[ORB_GAL_NAME_MAX])
     if (!found) return GAL_Q_MISSING;
     if (!gal_pct_decode(raw, dec, sizeof dec))
         return GAL_Q_BAD_ESCAPE;
-    if (!gal_photo_name_ok(dec)) return GAL_Q_BAD_NAME;
+    if (!gal_photo_path_ok(dec)) return GAL_Q_BAD_NAME;    /* gal8-3: a folder photo's path */
     memcpy(out, dec, strlen(dec) + 1);
     return GAL_Q_OK;
 }
@@ -403,5 +403,47 @@ size_t gal_list_row(const gal_row_t *row, const gal_crop_ent_t *crop, bool first
     return (size_t)k;
 }
 
+/* gal8-3: the album routes' bodies, in crop's grammar — one object, the orb_json tokenizer, one
+ * event per member, nothing but whitespace after it — over three string members. A member this
+ * grammar does not know, a second spelling of one it does, a value that is not a string or that
+ * the tokenizer cut, and a member the route did not ask for are all refusals: the route answers
+ * every one of them with the same 400. Strings land verbatim; the name rules are the route's. */
+static const char *const AB_NAME[GAL_AB_N] = { "name", "from", "to" };
 
-
+gal_ab_t gal_album_body(const char *buf, size_t len, unsigned want, gal_album_body_t *out)
+{
+    if (out == NULL) return GAL_AB_BAD_JSON;
+    memset(out, 0, sizeof *out);
+    if (buf == NULL) return GAL_AB_BAD_JSON;
+    orb_json_t j;
+    orb_json_tok_t t;
+    orb_json_begin(&j, buf, len);
+    int32_t r = orb_json_next(&j, &t);
+    if (r != ORB_JSON_OBJ) return r == ORB_JSON_ARR ? GAL_AB_NOT_OBJECT : GAL_AB_BAD_JSON;
+    for (;;) {
+        r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR) return GAL_AB_BAD_JSON;
+        if (r == ORB_JSON_OBJ_END) break;
+        if (r == ORB_JSON_ARR_END || r == ORB_JSON_END) return GAL_AB_BAD_JSON;
+        int m = -1;
+        if (!t.key_trunc)
+            for (int i = 0; i < GAL_AB_N; i++)
+                if (!strcmp(t.key, AB_NAME[i])) { m = i; break; }
+        if (m < 0 || !(want & (1u << m))) return GAL_AB_UNKNOWN;
+        if (out->seen & (1u << m)) return GAL_AB_DUPLICATE;
+        out->seen |= 1u << m;
+        if (r != ORB_JSON_STR) return GAL_AB_BAD_VALUE;   /* a container too: no skip owed */
+        char *dst = m == GAL_AB_NAME ? out->name : m == GAL_AB_FROM ? out->from : out->to;
+        if (t.str_trunc || strlen(t.str) >= ORB_GAL_NAME_MAX)
+            memcpy(dst, "/", 2);              /* a string no name can be: the route's "bad name" */
+        else
+            memcpy(dst, t.str, strlen(t.str) + 1);
+    }
+    for (const char *p = j.p; p < j.end; p++) {
+        const char c = *p;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
+        return GAL_AB_BAD_JSON;
+    }
+    if (out->seen != want) return GAL_AB_MISSING;
+    return GAL_AB_OK;
+}

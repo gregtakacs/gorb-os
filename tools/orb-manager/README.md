@@ -139,6 +139,7 @@ Each app gets a per-launch token (`X-Orb-Editor`, or `?et=` for a document load)
 signing key the control token never sees and handed out by the control route
 `GET /api/editor/origin?app=<app>`, the only door through which an editor token leaves the hub.
 The editor port's whole route list: `/editor/`, `/editor/hub/`, `/runtime/`,
+`/apps/`, `/pageapi/`,
 `/api/library/{entries,design,keep,forget}`, `/api/design/save`, `/api/theme/{design,stem}`,
 `/api/editor/source`, the send door `/api/theme/{upload,commit,upload-status}` and
 `/api/orb/known`, an import's bake `/api/site/{bundle,keep}`, the map tool's two reads, and
@@ -154,6 +155,19 @@ names (`421` otherwise, off under `-allow-remote`) and serves its page with
 `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so an app cannot frame the hub and
 size a Flash button under its own click. Editors need a browser that resolves `*.localhost`
 itself — Chromium, Edge, Firefox; the app window is Chromium.
+
+Since gal7-5 the same port hosts an app's own page: `/apps/<orb-ip>/<app>/` serves the
+device's page directory (entry 302s scraped for the boot token, members fetched through the
+token, the token never in a body that leaves this machine), and `/pageapi/<orb-ip>/<app>/…`
+relays the page's own `fetch()` calls to the device's app route with exactly four upstream
+headers. The gate is the device's answer — the `page` key of its
+`GET /api/v1/apps/settings?id=<app>` row, the same read the orb's own settings screen draws
+its Open button from — so nothing here is per-app: an app is hostable when its board says
+so (`pageproxy.go`, `pageproxy_test.go`). The document keeps the device's sandbox CSP with
+one edit, `frame-ancestors 'self'`, because it is this page that frames it; the hub's rewrite
+of the generated `orb-page.js` points its two API holes at `/pageapi/` and swaps the boot
+token for the launch's own. `GET /api/editor/origin` answers `hosted` beside the origin and
+token when the call names an `ip`, and that is the whole control-side change.
 
 ## Run it
 

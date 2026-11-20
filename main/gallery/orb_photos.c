@@ -236,6 +236,12 @@ int32_t orb_photos_show(int slot, int32_t i) {
     // in focus, and a sharp read behind an abandoned glance is a photo nobody asked to see
     p->settle_idx = -1;
 
+    if (p->shown_idx >= 0 && p->img && !orb_photo_page_quiet()) {
+        // ruling 28: a page is in use — the photo up stays up and no read is posted; the app's
+        // next show() after the window is the one that lands (a turn's glance still goes)
+        r = ORB_PHOTOS_OK;
+        goto out;
+    }
     if (p->shown_idx == i && p->img && !p->soft) {
         // ruling 14: the card is already on glass — re-pointing nothing, no job
         p->pull_idx = -1;

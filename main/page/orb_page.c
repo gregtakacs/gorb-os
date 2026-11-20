@@ -538,6 +538,7 @@ static esp_err_t page_file(httpd_req_t *req, const orb_page_uri_t *u, uint32_t c
 
 esp_err_t orb_page_h_page(httpd_req_t *req)
 {
+    orb_page_os_activity();                     /* ruling 28: the gallery stands still */
     orb_page_uri_t u;
     orb_page_parse_uri(req->uri, &u);
     page_hdrs(req);                             /* §3.3 step 1: before the status, everything */
@@ -583,6 +584,7 @@ esp_err_t orb_page_h_page(httpd_req_t *req)
 
 esp_err_t orb_page_h_api(httpd_req_t *req)
 {
+    orb_page_os_activity();                     /* ruling 28 */
     char slug[ORB_PAGE_SLUG_MAX], rest[ORB_PAGE_REST_MAX + 1];
     if (!orb_page_parse_api(req->uri, slug, rest))
         return refuse_json(req, "404 Not Found", J_NOROUTE);

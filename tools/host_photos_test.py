@@ -114,6 +114,7 @@ uint8_t orb_photo_plane_poll(int app_slot, int *why);
 void orb_photo_plane_abandon(int app_slot);
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
 int orb_photo_ready_count(void);
+bool orb_photo_page_quiet(void);
 """,
     "gfx/orb_glass.h": r"""
 #pragma once
@@ -224,6 +225,8 @@ uint8_t orb_photo_plane_poll(int s, int *why) { (void)s; polls_++; *why = 0;
     if (job == 3) job = 0;                                  /* FREE after an abandon: the worker is done */
     return job == 1 ? ORB_PHOTO_PLANE_BUSY : ORB_PHOTO_PLANE_FREE; }
 void orb_photo_plane_abandon(int s) { (void)s; abds_++; if (job == 1) job = 3; }
+static int fx_page_busy;                                    /* ruling 28: a page in use */
+bool orb_photo_page_quiet(void) { return !fx_page_busy; }
 /* ---- fakes: LVGL and the page screens -------------------------------------- */
 static struct lv_obj_t screens[8], objs[64]; static int nobjs;
 static int creates_, dels_, mbg_, aligns_, parent_slot = -1, dbl_del;
@@ -270,6 +273,7 @@ int main(int argc, char **argv)
         else if (o[0] == 'V') { a = atoi(argv[++i]); rows_rdy[a] = 0; }
         else if (o[0] == 'K') { a = atoi(argv[++i]); rc_val = a; }
         else if (o[0] == 'Q') { strncat(q, argv[++i], sizeof q - strlen(q) - 1); }
+        else if (o[0] == 'A') { fx_page_busy = atoi(argv[++i]); }
         else if (o[0] == 'E') { req_err = 1; }
         else if (o[0] == 'C') { a = atoi(argv[++i]); pool_cap = a; }
         else if (o[0] == 'Z') { a = atoi(argv[++i]); pool_fail = a; }
@@ -432,6 +436,15 @@ def checks(exe, quiet=False):
     ls = lines(*prologue(), "X 0 0", "Q b", "O 0", "D", "Q a", "O 0", "D")
     ck(field(ls[2], "srcp") == "-1" and field(ls[2], "held") == "2" and field(ls[4], "held") == "2",
        "BUSY and ABANDON polls leave the pair and the (empty) front plane untouched")
+    # ruling 28 (owner 2026-11-19): while a page is in use the photo up stays up — show() answers
+    # OK and posts no read; quiet again, the next show() posts it. The first photo is never held.
+    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "A 1", "X 0 1", "D", "A 0", "X 0 1", "D")
+    ck(ls[2] == ["SHOW", "0"] and num(ls[3], "reqs") == 1,
+       "a page in use: show(1) over photo 0 answers OK and posts no read")
+    ck(num(ls[5], "reqs") == 2, "the page quiet again: the same show(1) posts its read")
+    ls = lines(*prologue(), "A 1", "X 0 0", "D")
+    ck(ls[0] == ["SHOW", "0"] and num(ls[1], "reqs") == 1,
+       "with nothing up yet, a page in use does not hold back the first photo")
     # a read still running is still running: a BUSY pass keeps the pull, ready() says LOADING,
     # and the OK that follows swaps it in (Gold, 2026-11-19: a BUSY pass cleared the pull, the app
     # re-asked every second, each ask re-armed the entry, and no read ever landed)
@@ -1040,6 +1053,9 @@ MUTATIONS[:] = [
     ("show() of the soft card is ruling 14's nothing",
      "    if (p->shown_idx == i && p->img && !p->soft) {\n        // ruling 14",
      "    if (p->shown_idx == i && p->img) {\n        // ruling 14"),
+    ("ruling 28: a page in use no longer holds the slideshow",
+     "    if (p->shown_idx >= 0 && p->img && !orb_photo_page_quiet()) {",
+     "    if (0) {"),
     ("a BUSY pass clears the pull (falls to the FREE arm)",
      "    case ORB_PHOTO_PLANE_BUSY:\n", "    case 99:\n"),
     ("ready() says LOADING for an orphan",

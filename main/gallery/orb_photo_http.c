@@ -325,7 +325,7 @@ static esp_err_t gal_stream_file(httpd_req_t *req, const char *path, const char 
  * key is the name's own bytes with that size, so folding the spelling after gal_key would
  * stream the wrong photo's cache file, or none. */
 static esp_err_t gal_serve_cached(httpd_req_t *req, const char *name, const char *ext,
-                                  const char *missing_body)
+                                  const char *ctype, const char *missing_body)
 {
     char orig[ORB_GAL_NAME_MAX + 48];            /* the Photos path is spelled by G1, never here */
     if (snprintf(orig, sizeof orig, "%s/%s", orb_photo_photos_dir(), name) < 0)
@@ -341,7 +341,7 @@ static esp_err_t gal_serve_cached(httpd_req_t *req, const char *name, const char
     char cache[64];
     if (!orb_photo_cache_path(key, ext, cache, sizeof cache))
         return gal_err(req, "404 Not Found", "{\"error\":\"no photo by that name\"}");
-    return gal_stream_file(req, cache, "image/jpeg", "404 Not Found", missing_body);
+    return gal_stream_file(req, cache, ctype, "404 Not Found", missing_body);
 }
 
 /* The routes that name an EXISTING photo pass the validated name through the index first
@@ -364,7 +364,26 @@ static esp_err_t h_gal_preview(httpd_req_t *req)
     char canon[ORB_GAL_NAME_MAX];
     orb_photo_canon_name(name, canon);                  /* the door: (c)'s key is the row's bytes */
     if (!gal_card_gate(req)) return gal_after();
-    return gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no preview for that photo yet\"}");
+    return gal_serve_cached(req, canon, ".jpg", "image/jpeg",
+                            "{\"error\":\"no preview for that photo yet\"}");
+}
+
+/* Ruling 29 (owner, 2026-11-19): the page's grid takes the dial's own 96x96 thumbnail, 18 KB of
+ * raw little-endian RGB565 (cache/<key>.th), instead of an 80-195 KB preview JPEG; the page
+ * draws it on a canvas. Same door, gate and name rules as the preview. */
+static esp_err_t h_gal_thumb(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
+    const char *query = gal_query(req);
+    if (query == NULL) return gal_after();
+    char name[ORB_GAL_NAME_MAX];
+    if (!gal_name(req, query, name)) return gal_after();
+    char canon[ORB_GAL_NAME_MAX];
+    orb_photo_canon_name(name, canon);
+    if (!gal_card_gate(req)) return gal_after();
+    return gal_serve_cached(req, canon, ".th", "application/octet-stream",
+                            "{\"error\":\"no thumbnail for that photo yet\"}");
 }
 
 static esp_err_t h_gal_cropjpg(httpd_req_t *req)
@@ -378,7 +397,7 @@ static esp_err_t h_gal_cropjpg(httpd_req_t *req)
     char canon[ORB_GAL_NAME_MAX];
     orb_photo_canon_name(name, canon);
     if (!gal_card_gate(req)) return gal_after();
-    return gal_serve_cached(req, canon, ".crop.jpg",
+    return gal_serve_cached(req, canon, ".crop.jpg", "image/jpeg",
                             "{\"error\":\"no crop image for that photo yet\"}");
 }
 
@@ -983,6 +1002,7 @@ static esp_err_t h_gal_delete_all(httpd_req_t *req)
 static const orb_page_route_t s_routes[] = {
     { "list",       HTTP_GET,  h_gal_list },
     { "preview",    HTTP_GET,  h_gal_preview },
+    { "thumb",      HTTP_GET,  h_gal_thumb },
     { "cropjpg",    HTTP_GET,  h_gal_cropjpg },
     { "orig",       HTTP_GET,  h_gal_orig },
     { "add",        HTTP_POST, h_gal_add },

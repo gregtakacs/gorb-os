@@ -1725,7 +1725,7 @@ static int fx_legs, fx_term;
 static char fx_chunks[96];
 
 /* ---- registration capture: the rows orb_page_routes_add was handed */
-static orb_page_route_t fx_reg[8];
+static orb_page_route_t fx_reg[16];
 static char fx_slug[40];
 static int fx_nreg, fx_ncalls, fx_regfail;
 static int fx_sealed, fx_brow = -1, fx_qforced;   /* the seal, a bad row, the query's verdict */
@@ -1808,7 +1808,7 @@ esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, 
     if (fx_brow >= 0 && (size_t)fx_brow < n) return ESP_ERR_INVALID_ARG;
     if (fx_regfail == fx_ncalls) return ESP_ERR_NO_MEM;
     snprintf(fx_slug, sizeof fx_slug, "%s", slug);
-    for (size_t i = 0; i < n && fx_nreg < 8; i++)
+    for (size_t i = 0; i < n && fx_nreg < 16; i++)
         fx_reg[fx_nreg++] = routes[i];
     return ESP_OK;
 }
@@ -2612,11 +2612,12 @@ class FxD:
 
 
 URIS = {"list": "/api/v1/apps/gallery/list", "preview": "/api/v1/apps/gallery/preview",
+        "thumb": "/api/v1/apps/gallery/thumb",
         "cropjpg": "/api/v1/apps/gallery/cropjpg", "orig": "/api/v1/apps/gallery/orig",
         "add": "/api/v1/apps/gallery/add", "crop": "/api/v1/apps/gallery/crop",
         "delete": "/api/v1/apps/gallery/delete",
         "delete-all": "/api/v1/apps/gallery/delete-all"}
-GET_URIS = [URIS[k] for k in ("list", "preview", "cropjpg", "orig")]
+GET_URIS = [URIS[k] for k in ("list", "preview", "thumb", "cropjpg", "orig")]
 POST_URIS = [URIS[k] for k in ("add", "crop", "delete", "delete-all")]
 
 
@@ -2631,10 +2632,10 @@ def pars(s):
 
 def ck_httpx(f):
     """§6 through the fixture: the registration, then the list."""
-    check(f.reg == 8 and f.slug == "gallery",
-          "init puts the design's eight rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
+    check(f.reg == 9 and f.slug == "gallery",
+          "init puts the design's nine rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
     r = f.rereg(0)                                   # init again, no boot between
-    check(r.get("regrc") == "258" and r.get("nreg") == "8" and int(r.get("calls", "9")) == 2,
+    check(r.get("regrc") == "258" and r.get("nreg") == "9" and int(r.get("calls", "9")) == 2,
           "a second init is refused the whole table — a slug registers once (§3.4)")
     log = pd(r.get("log", ""))
     check(b"gallery" in log and b"routes add" in log,
@@ -2871,6 +2872,25 @@ def ck_httpx4(f):
     check(pd(a.get("body", "")) == b'{"error":"out of memory"}' and a.get("holds") == "3"
           and int(a.get("ncard", "0")) == 4 and a.get("viol") == "0",
           "no PSRAM for the piece is 503 out of memory, after closing the fd under its own hold")
+
+    # ruling 29 (owner 2026-11-19): the grid's thumbnail is the dial's own .th, served whole as bytes
+    f.reset()
+    f.file("apps/gallery/Photos/a.jpg", 444)
+    k = f.key("a.jpg", 444)
+    f.file("apps/gallery/cache/%s.th" % k, 18432)
+    a = f.call(URIS["thumb"], "name=a.jpg")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(18432)
+          and pd(a.get("ctype", "")) == b"application/octet-stream" and a.get("viol") == "0",
+          "thumb serves the photo's 18 KB .th whole, as bytes (ruling 29)")
+    f.reset()
+    f.file("apps/gallery/Photos/a.jpg", 444)
+    a = f.call(URIS["thumb"], "name=a.jpg")
+    check(pd(a.get("status", "")) == b"404 Not Found"
+          and pd(a.get("body", "")) == b'{"error":"no thumbnail for that photo yet"}',
+          "a thumbnail the worker has not made is the route's own 404")
+    a = f.call(URIS["thumb"], "name=z.jpg")
+    check(pd(a.get("body", "")) == b'{"error":"no photo by that name"}',
+          "thumb of no photo is the shared 404, like the preview's")
 
     f.reset()
     f.row("one.jpg", 111)
@@ -4022,7 +4042,7 @@ def ck_lints():
             check("EXT_RAM_BSS_ATTR" in raw.splitlines()[k] or "EXT_RAM_BSS_ATTR" in l,
                   "the file-scope array at line %d is PSRAM (§8)" % (k + 1))
     hs = [k for k, l in enumerate(lines) if re.match(r"static esp_err_t h_gal_", l)]
-    check(len(hs) == 8, "eight h_gal_ handlers, as the table has rows (got %d)" % len(hs))
+    check(len(hs) == 9, "nine h_gal_ handlers, as the table has rows (got %d)" % len(hs))
     for k in hs:
         nxt = next(l for l in lines[k + 1:] if l.strip() and l.strip() not in ("{", ")) {"))
         check("gal_http_allowed(req)" in nxt,
@@ -4035,14 +4055,14 @@ def ck_lints():
 
     # §6's table, line by line, in its gal3-6 shape: registry rows under the gallery slug —
     # eight paths, this order, these methods, these handlers, and nothing httpd-shaped left.
-    want = [("list", "HTTP_GET"), ("preview", "HTTP_GET"), ("cropjpg", "HTTP_GET"),
+    want = [("list", "HTTP_GET"), ("preview", "HTTP_GET"), ("thumb", "HTTP_GET"), ("cropjpg", "HTTP_GET"),
             ("orig", "HTTP_GET"), ("add", "HTTP_POST"), ("crop", "HTTP_POST"),
             ("delete", "HTTP_POST"), ("delete-all", "HTTP_POST")]
     ROWS = re.compile(r'^\s*\{ "([\w-]+)",\s+(HTTP_(?:GET|POST)),\s+(h_gal_\w+) \},$', re.M)
     def rows_of(t):
         return [(m.group(1), m.group(2)) for m in ROWS.finditer(t)]
     got = rows_of(raw)
-    check(got == want, "the table is §6's eight routes in order and no others (%r)" % (got,))
+    check(got == want, "the table is §6's routes, ruling 29's thumb among them, in order and no others (%r)" % (got,))
     check([m.group(3) for m in ROWS.finditer(raw)] ==
           ["h_gal_" + p.replace("-", "_") for p, _ in want],
           "every row's handler is the one its path names")
@@ -4122,6 +4142,9 @@ def ck_tzcount(tmp):
 
 
 MUTATIONS2 = [
+    ("thumb serves the preview's file (ruling 29's 18 KB becomes 80-195 KB again)",
+     '    return gal_serve_cached(req, canon, ".th", "application/octet-stream",',
+     '    return gal_serve_cached(req, canon, ".jpg", "application/octet-stream",'),
     ("the query's verdicts are all dropped",
      "    const esp_err_t q = httpd_req_get_url_query_str(req, gal_q, sizeof gal_q);",
      "    const esp_err_t q = (void)httpd_req_get_url_query_str(req, gal_q, sizeof gal_q), 0;"),
@@ -4168,8 +4191,8 @@ MUTATIONS2 = [
     ("the mid-stream read error still answers 500",
      "    if (read_fail) {\n        if (!sent_any)", "    if (read_fail) {\n        if (true)"),
     ("preview's missing sentence becomes crop's",
-     r'''gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no preview for that photo yet\"}");''',
-     r'''gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no crop image for that photo yet\"}");'''),
+     r'''"{\"error\":\"no preview for that photo yet\"}");''',
+     r'''"{\"error\":\"no crop image for that photo yet\"}");'''),
     ("cropjpg's missing sentence becomes preview's",
      r'''"{\"error\":\"no crop image for that photo yet\"}");''',
      r'''"{\"error\":\"no preview for that photo yet\"}");'''),
@@ -4274,8 +4297,8 @@ MUTATIONS2 = [
      "    const bool have = (stat(path, &st) == 0);\n"
      "    orb_sd_unlock();\n    if (!have) {                                            /* a stale row may stand: refresh it */"),
     ("delete leaves one cache file type out",
-     '    static const char *const ext[4] = { ".disc", ".th", ".jpg", ".crop.jpg" };',
-     '    static const char *const ext[3] = { ".disc", ".th", ".jpg" };'),
+     '    static const char *const ext[5] = { ".disc", ".peek", ".th", ".jpg", ".crop.jpg" };',
+     '    static const char *const ext[4] = { ".disc", ".peek", ".th", ".jpg" };'),
     ("delete answers without clearing the crop row",
      "    const esp_err_t ce = orb_photo_crop_save(canon, NULL, 2000);",
      "    const esp_err_t ce = ESP_OK;"),
@@ -4385,10 +4408,8 @@ MUTATIONS2 = [
      "    const esp_err_t sent = ESP_OK;"),
     # ---- gal3-7: the door every route that names an existing photo goes through (ruling 20) ----
     ("preview keys the bytes handed, so a folded name 404s over its own (c)",
-     r'''    if (!gal_card_gate(req)) return gal_after();
-    return gal_serve_cached(req, canon, ".jpg", "{\"error\":\"no preview for that photo yet\"}");''',
-     r'''    if (!gal_card_gate(req)) return gal_after();
-    return gal_serve_cached(req, name, ".jpg", "{\"error\":\"no preview for that photo yet\"}");'''),
+     r'''    return gal_serve_cached(req, canon, ".jpg", "image/jpeg",''',
+     r'''    return gal_serve_cached(req, name, ".jpg", "image/jpeg",'''),
     ("cropjpg keys the bytes handed, and answers its 404 for a photo that is there",
      r'''    if (!gal_card_gate(req)) return gal_after();
     return gal_serve_cached(req, canon, ".crop.jpg",''',

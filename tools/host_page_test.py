@@ -1765,6 +1765,7 @@ void orb_page_os_random(void *dst, size_t n)
 void *orb_page_os_alloc(size_t n) { if (g_nomem) return NULL; return malloc(n); }
 void orb_page_os_free(void *p) { free(p); }
 void orb_page_os_abort(httpd_req_t *req) { (void)req; g_aborts++; }
+void orb_page_os_activity(void) { }       /* ruling 28's hit: the text lint below holds both calls */
 
 /* --------------------------------------------------------------- httpd fake --- */
 #define MXH 24
@@ -2378,6 +2379,11 @@ def http_lints(page=None, osc=None, inst=None, cm=None):
     cm = open(CMAKE).read() if cm is None else cm
     http_lints.bad = []
     http_lints.bad += lint_page_text(page)
+    # ruling 28 (owner 2026-11-19): every app page file and every app route marks the page in use,
+    # first thing, so the gallery stands still while it is served
+    for fn in ("orb_page_h_page", "orb_page_h_api"):
+        mm = re.search(r"esp_err_t " + fn + r"\(httpd_req_t \*req\)\s*\{\s*orb_page_os_activity\(\);", page)
+        check(mm is not None, "%s calls orb_page_os_activity() first (ruling 28)" % fn)
     http_lints.bad += lint_os_text(osc)
     http_lints.bad += lint_install_pread(inst)
     # no Content-Security-Policy literal anywhere else in main/'s sources
@@ -3225,6 +3231,12 @@ def http_says():
 # page_mutation_pass). A mutant whose anchor moved is reported, never skipped.
 
 PMUT = [
+    ("ruling 28: the page files stop marking the page in use",
+     "esp_err_t orb_page_h_page(httpd_req_t *req)\n{\n    orb_page_os_activity();",
+     "esp_err_t orb_page_h_page(httpd_req_t *req)\n{\n    ;", "lints"),
+    ("ruling 28: the app routes stop marking the page in use",
+     "esp_err_t orb_page_h_api(httpd_req_t *req)\n{\n    orb_page_os_activity();",
+     "esp_err_t orb_page_h_api(httpd_req_t *req)\n{\n    ;", "lints"),
     # ---- T-other-app / T-redirect-opaque / T-big-body: the frame, the table, the MSS ----
     ("T-other-app: the route table is looked up without asking which app it is",
      '        if (s_reg[i].slug == NULL || strcmp(s_reg[i].slug, slug) != 0) continue;',

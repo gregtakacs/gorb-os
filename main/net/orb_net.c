@@ -8554,6 +8554,7 @@ static esp_err_t h_icon(httpd_req_t *req)
  * orb serves its settings page: the dial's SETTINGS menu and every app's settings. */
 static esp_err_t h_index(httpd_req_t *req)
 {
+    orb_photo_page_hit();                       /* ruling 28: the gallery stands still */
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (s_setup_boot) return httpd_resp_send(req, HTML_LANDING, HTTPD_RESP_USE_STRLEN);

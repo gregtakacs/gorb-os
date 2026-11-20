@@ -274,6 +274,15 @@ int orb_photo_ready_count(void);
  * counts. False outside it, out untouched. */
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
 
+/* Ruling 28 (owner, 2026-11-19): the gallery stands still while a page is in use. The orb's
+ * settings page and every app page (its files and its routes) call orb_photo_page_hit(); for
+ * ORB_PHOTO_PAGE_WINDOW_MS after the last hit the viewer posts no new plane read for a show()
+ * and the conversion pass waits, because the pages load far slower while the gallery reads the
+ * card and whoever is on a page is not looking at the glass. Firmware only (esp_timer). */
+#define ORB_PHOTO_PAGE_WINDOW_MS 12000u
+void orb_photo_page_hit(void);
+bool orb_photo_page_quiet(void);
+
 /* ---- the worker's seams for the routes (gal3 design §4): crops.json, and holding the
  * worker off a photo. These four are what G3's handlers call; there is no HTTP here. */
 

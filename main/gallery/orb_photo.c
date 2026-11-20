@@ -2291,6 +2291,16 @@ int orb_photo_debug(char *b, size_t n)
                     (unsigned)gal_dbg_peeks, (unsigned)gal_dbg_peek_ms, st);
 }
 
+/* Ruling 28: the last page hit, by the uptime clock; INT64_MIN/2 = never, so a boot is quiet. */
+static volatile int64_t gal_page_us = INT64_MIN / 2;
+
+void orb_photo_page_hit(void) { gal_page_us = esp_timer_get_time(); }
+
+bool orb_photo_page_quiet(void)
+{
+    return esp_timer_get_time() - gal_page_us >= (int64_t)ORB_PHOTO_PAGE_WINDOW_MS * 1000;
+}
+
 static void gal_worker(void *arg)
 {
     (void)arg;
@@ -2361,7 +2371,8 @@ static bool gal_gate_open(void)
     const bool usb     = orb_sd_usb_owned();
     const bool share   = orb_sd_share_held();
     const bool g = orb_fx_gate(mounted, usb, share,
-                               (uint32_t)(idle < 0xffff0000 ? idle : 0xffff0000));
+                               (uint32_t)(idle < 0xffff0000 ? idle : 0xffff0000))
+                   && orb_photo_page_quiet();         /* ruling 28: a page in use has the card */
     if (!g) {
         static uint32_t last_log;
         const uint32_t now = (uint32_t)xTaskGetTickCount();

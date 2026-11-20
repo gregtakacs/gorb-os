@@ -21,6 +21,7 @@
 #include "orb_app_install.h"   /* orb_app_region_pread, orb_app_upload_busy, ORB_APP_REGION_PIECE */
 #include "orb_jobs.h"          /* orb_jobs_busy */
 #include "orb_sd.h"            /* orb_sd_ensure_mounted */
+#include "orb_photo.h"         /* ruling 28: orb_photo_page_hit */
 #include "orb_page.h"          /* ORB_PAGE_APPS_MAX, ORB_PAGE_PIECE — the bounds pinned below */
 #include "orb_page_zip.h"      /* ORB_PZ_CD_MAX — the same 32 KB the zip reader caps at */
 #include "lwip/sockets.h"      /* setsockopt SO_LINGER, the shape sock_abort_on_close uses */
@@ -85,6 +86,8 @@ void orb_page_os_free(void *p)
 {
     heap_caps_free(p);
 }
+
+void orb_page_os_activity(void) { orb_photo_page_hit(); }
 
 void orb_page_os_abort(httpd_req_t *req)
 {

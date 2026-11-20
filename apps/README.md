@@ -374,7 +374,7 @@ ORB_EXPORT("orb_push") void orb_push(int32_t delta)
 | location | `orb_home`, `orb_home_gen` | `location` |
 | the ring | `orb_ring_set`, `orb_ring_clear` ([sdk/orb.h](sdk/orb.h), "The ring") | `ring` |
 | the lent press | `orb_press_claim`, `orb_press_lent` ([sdk/orb.h](sdk/orb.h), "The lent press") | `press` |
-| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_ready`, `orb_photo_nudge` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error; `orb_photo_glance(i)` is the quick way in: the photo's own fast answer at once and the sharp one behind it, the window the OS keeps |
+| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_swap`, `orb_photo_ready`, `orb_photo_nudge` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error; `orb_photo_glance(i)` is the quick way in: the photo's own fast answer at once and the sharp one behind it, the window the OS keeps; `orb_photo_swap(i, kind, ms)` is `show(i)` whose promotion animates — four kinds, 80–1500 ms, and a transition is not a state: `ready()` answers the new index mid-animation |
 | units | `orb_units`, `orb_units_gen`, and the `orb_*_from_*` and `orb_*_label` helpers | free (OS v1.2.10) |
 | power | `orb_power_request`, `orb_wake` ([sdk/orb.h](sdk/orb.h), "Waking the glass") | `power` |
 | stage | `orb_stage_*` ([sdk/orb_stage.h](sdk/orb_stage.h)) | free; draws only for the theme's own app |
@@ -564,8 +564,8 @@ smoother and leaves less of the glass to repaint.
 
 ### The gallery's photos
 
-`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_ready` and
-`orb_photo_nudge` (cap `photos`) show the card's photos the way the OS has them: the
+`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_swap`,
+`orb_photo_ready` and `orb_photo_nudge` (cap `photos`) show the card's photos the way the OS has them: the
 gallery's own worker converts what the card holds into the cache the viewer reads, and an
 app never touches a file. What the OS shows is a full-screen image on **your** page, behind
 your widgets — the plane is the OS's image, so draw words over it and never into it.
@@ -593,6 +593,18 @@ int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
   and `orb_photo_ready()` answers that photo's index the whole way through, quick or sharp. A
   photo the gallery has never quick-looked costs the glance exactly what a `show` costs — the
   call is never refused for wanting a quick look the cache does not have.
+- **`orb_photo_swap(i, kind, ms)` animates the promotion (OS v1.9.0+).** It is `orb_photo_show(i)`
+  in every gate, every answer and every side-effect, and one thing more: when the pixels land, the
+  new photo comes in over the old one with `kind` over `ms` instead of snapping. The kinds are the
+  OS's offer — `ORB_PHOTO_TRANS_NONE` (the cut, as today), `_BLEND`, `_SLIDE_L`, `_SLIDE_R`,
+  `_ZOOM` — and `ms` is clamped into `ORB_PHOTO_TRANS_MS_MIN`..`_MS_MAX` (80..1500; a `0` is a cut
+  whatever kind says). The transition belongs to the pull it was posted with: the ask records it,
+  the promotion draws it, so a newer request replaces it, a read that fails promotes nothing, and
+  the OS never fades on its own — a plain `show` or `glance` is always the hard cut. It is one
+  decode like `show`, never two: the cliff is the pair (868 KB, `ORB_PHOTOS_NOROOM` is a retry),
+  and an animated promotion costs no plane and no second read. And a transition is **not a state**:
+  `orb_photo_ready()` answers the new index the moment the promotion is decided, mid-animation or
+  not — polling for the animation to end is not a thing your app has to do.
 - **No card, say so**: with the card down (or in the USB window) `orb_photo_count` answers
   `ORB_PHOTOS_NOCARD`, which is the state to draw as *"the photos are on the computer"*.
   A photo already on the glass stays there and `orb_photo_ready` keeps answering its index —

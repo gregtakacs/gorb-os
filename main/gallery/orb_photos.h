@@ -81,6 +81,25 @@ int32_t orb_photos_glance(int app_slot, int32_t i);
 /* The settle window, in ms, between a quick look reaching the glass and the sharp read of the
  * same card being posted. Owned by the OS, not the app: the app that guesses gets told. */
 #define ORB_PHOTO_SETTLE_MS 300
+/* Kinds and duration bounds for orb_photos_swap (gal7 ruling 24), mirrored in apps/sdk/orb.h.
+ * The OS's offer: the app names the kind, the OS draws the promotion — and the OS never fades
+ * on its own. NONE is the hard cut, as today; every other kind is a cut too if the promotion
+ * cannot be posed, which at 466 px it always can. */
+#define ORB_PHOTO_TRANS_NONE     0   /* the hard cut, as today */
+#define ORB_PHOTO_TRANS_BLEND    1   /* the new photo dissolves in over the old */
+#define ORB_PHOTO_TRANS_SLIDE_L  2   /* new in from the right, old out left */
+#define ORB_PHOTO_TRANS_SLIDE_R  3   /* the mirror */
+#define ORB_PHOTO_TRANS_ZOOM     4   /* new in at 112 %, settling to 100 % */
+#define ORB_PHOTO_TRANS_MS_MIN   80
+#define ORB_PHOTO_TRANS_MS_MAX   1500
+/* show()'s gates, show()'s answers, in show()'s order, and one addition: when the pull this ask
+ * posts lands, the promotion is animated with kind over ms instead of snapped. kind outside
+ * 0..4 answers RANGE before the gates are consulted and queues nothing — the same answer an
+ * index out of range gives, no new state code. ms is clamped into the window; 0 is a cut
+ * whatever kind says. The ask records the transition, it does not run one: the animation
+ * belongs to the pull, so a newer request replaces it and a read that fails promotes nothing.
+ * A swap to the photo already on the glass in focus answers OK and animates nothing. */
+int32_t orb_photos_swap(int app_slot, int32_t i, int32_t kind, int32_t ms);
 /* The settle machine's clock: microseconds since boot, monotonic. The firmware answers it from
  * the esp_timer; the host suite scripts it, the same seam orb_photos_on_glass is — the service
  * must not reach for a driver header of its own. */
@@ -124,7 +143,8 @@ uint32_t orb_photos_app_bytes(int app_slot);
 void orb_photos_service(int app_slot);
 
 /* Per-slot viewer state for /status?full=1 (slot:pull:shown:refused:orphan:img, with a "g" on a
- * pull that is a quick look and "s<i>" on the card a glance still owes its sharp read to). */
+ * pull that is a quick look and "s<i>" on the card a glance still owes its sharp read to, and a
+ * " t<k>,<ms>" tail on a slot whose promotion is animating (gal7 §1.4)). */
 int orb_photos_debug(char *b, size_t n);
 
 #ifdef __cplusplus

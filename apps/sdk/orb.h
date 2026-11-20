@@ -555,6 +555,23 @@ ORB_IMPORT("photo_show")  int32_t orb_photo_show(int32_t i);  /* sig i(i): queue
  * not, with nothing queued. No card with that name is ever refused for lacking a .peek: the
  * sharp read goes anyway, and this call still answers 0. */
 ORB_IMPORT("photo_glance") int32_t orb_photo_glance(int32_t i); /* sig i(i): quick look, then sharp */
+/* Kinds for orb_photo_swap; the OS's offer. NONE is a cut, and every other kind
+ * is a cut if the panel cannot afford the draw, which it always can at 466. */
+#define ORB_PHOTO_TRANS_NONE     0
+#define ORB_PHOTO_TRANS_BLEND    1
+#define ORB_PHOTO_TRANS_SLIDE_L  2
+#define ORB_PHOTO_TRANS_SLIDE_R  3
+#define ORB_PHOTO_TRANS_ZOOM     4
+#define ORB_PHOTO_TRANS_MS_MIN   80
+#define ORB_PHOTO_TRANS_MS_MAX   1500
+/* show(i)'s gates, show(i)'s answers, and the promotion is animated: kind over
+ * ms, from the frame the pixels land on. kind outside 0..4 answers RANGE and queues
+ * nothing. ms is clamped into the window; 0 is a cut whatever kind says. The ask
+ * records the transition, it does not run one — the animation belongs to the pull,
+ * so a newer request replaces it and a read that fails promotes nothing.
+ * A swap to the photo already on the glass in focus answers OK and animates
+ * nothing (ruling 14's nothing). */
+ORB_IMPORT("photo_swap") int32_t orb_photo_swap(int32_t i, int32_t kind, int32_t ms);
 ORB_IMPORT("photo_ready") int32_t orb_photo_ready(void);      /* sig i(): the index on the glass, or <0 */
 /* Off the glass, `show` and `ready` answer ORB_PHOTOS_HIDDEN and nothing is read (ruling 17);
  * `count` and `gen` still answer. `photo_nudge(dx, dy)` moves the photo up to 2 px from centre

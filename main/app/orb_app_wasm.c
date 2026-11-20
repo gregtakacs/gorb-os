@@ -1549,8 +1549,8 @@ m3ApiRawFunction(imp_maps_gen)                /* u32 maps_gen(void) */
 }
 
 /* ---- gal2-4 (gallery-plan G2, design §3/§6): the gallery's photos, cap photos -------
- * Six imports (gal6 adds photo_glance), i32s across the boundary and nothing else — at most
- * two arguments in (`nudge`), one answer out, no m3ApiGetArgMem, no m3ApiCopyMemcpy, nothing
+ * Seven imports (gal6 adds photo_glance, gal7 photo_swap), i32s across the boundary and nothing else — at most
+ * two arguments in (`nudge`), three for `swap`, one answer out, no m3ApiGetArgMem, no m3ApiCopyMemcpy, nothing
  * written back into the guest's memory: the whole linear-memory audit surface of this block is
  * the integers themselves, so a wild app pointer cannot reach the card. Each one is CALLER(),
  * PHOTO_GATE (which drops the app's planes on a refusal, like the ring), and ONE service
@@ -1590,6 +1590,17 @@ m3ApiRawFunction(imp_photo_glance)            /* i32 photo_glance(i32 i) — qui
     m3ApiGetArg(int32_t, i);
     PHOTO_GATE(ORB_PHOTOS_DENIED);
     m3ApiReturn(orb_photos_glance(slot_index(s), i));
+}
+
+m3ApiRawFunction(imp_photo_swap)              /* i32 orb_photo_swap(i32 i, i32 kind, i32 ms) — the named transition (gal7 ruling 24) */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    m3ApiGetArg(int32_t, kind);
+    m3ApiGetArg(int32_t, ms);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_swap(slot_index(s), i, kind, ms));
 }
 
 m3ApiRawFunction(imp_photo_ready)             /* i32 photo_ready(void) — the index on the glass */
@@ -2105,6 +2116,7 @@ static const wasm_bind_t s_binds[] = {
     { "orb", "photo_gen",     "i()",       imp_photo_gen },
     { "orb", "photo_show",    "i(i)",      imp_photo_show },
     { "orb", "photo_glance",  "i(i)",      imp_photo_glance },  /* gal6 §3: the quick look */
+    { "orb", "photo_swap",    "i(iii)",    imp_photo_swap },   /* gal7 ruling 24: the app names the transition */
     { "orb", "photo_ready",   "i()",       imp_photo_ready },
     { "orb", "photo_nudge",   "i(ii)",     imp_photo_nudge },   /* design §13.2: the burn-in drift */
     { "orb", "units",         "i(i)",      imp_units },

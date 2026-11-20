@@ -276,9 +276,12 @@ type Server struct {
 	expectedSelfReboot map[string]time.Time
 	// owed is the silence escalation for the identity pass currently running: MACs whose
 	// wired dial went quiet and whose question is therefore due regardless of how fresh the
-	// cached answer looks. Set and cleared inside one identifyCables pass, so it needs no
-	// lock and lives only as long as that pass.
-	owed map[string]bool
+	// cached answer looks. Set and cleared inside one identifyCables pass and read only
+	// by it, so identifyMu, which makes the passes one at a time, is its lock: the launch
+	// identify and the watcher's first tick both start at launch, and two passes at once
+	// raced on this field, the second clearing the first's silence flags mid-pass.
+	identifyMu sync.Mutex
+	owed       map[string]bool
 	// slate holds the chips this hub has just written its FIRST gorb-os into. The
 	// automatic join-time install reads it once and wipes what it found, because the
 	// owner's rule is that an adopted board arrives with the shipped baseline and
@@ -363,6 +366,16 @@ type Server struct {
 	// round trip is wired by main beside enableCables, for the cables reason: the
 	// suite must never open a serial device it did not ask to open.
 	prover *cableProof
+
+	// cablesHandsOff is -probe-cables=false: no lead is opened unless the operator asks
+	// for it. The free PING, the paid bootloader probe, the silence escalation and the
+	// post-update serial re-read each open a lead on their own, and on a USB-Serial-JTAG
+	// board the open alone moves DTR/RTS. So every one of them asks
+	// mayTouchCablesUnasked first, and only a press (flash, console, name, cable pair)
+	// still reaches a port. The sysfs sweep opens nothing and keeps running, so a cable
+	// is still drawn as one. The zero value is the flag's default, so a hub newHub builds
+	// probes the way a release launch does.
+	cablesHandsOff bool
 
 	// rereadPause spaces the post-update serial re-read from the reboot that
 	// update just caused. Zero means cableAfterUpdatePause; a suite sets a
@@ -507,7 +520,7 @@ func newFlagSet(fs *flag.FlagSet) *launchFlags {
 	// The flag shipped its first cut named -no-autoseed; the verb the operator reads is
 	// Install now, and a shortcut built against the old spelling keeps working.
 	fs.BoolVar(&v.noAutoSeedAlias, "no-autoseed", false, "deprecated spelling of -no-autoinstall")
-	fs.BoolVar(&v.probeCablesOnLaunch, "probe-cables", true, "at launch, identify every board on an attributable USB lead by resetting it and reading its bootloader, so the hub never decides from a MAC which firmware a cable carries; costs each wired board one reboot per hub start, and a board with no orb on it is otherwise drawn as one forever")
+	fs.BoolVar(&v.probeCablesOnLaunch, "probe-cables", true, "at launch, identify every board on an attributable USB lead by resetting it and reading its bootloader, so the hub never decides from a MAC which firmware a cable carries; costs each wired board one reboot per hub start, and a board with no orb on it is otherwise drawn as one forever. false opens no serial port unasked: no probe, no console PING, no post-update re-read; only a press (flash, console, name, cable pair) reaches a lead")
 	return &v
 }
 
@@ -815,18 +828,7 @@ func main() {
 	// to reach the cancel: the deferred one above only runs when main returns, and
 	// main returns only after quit has already waited out the shelter.
 	s.stopCables = stopCables
-	go s.watchCables(cableCtx)
-	// Once before the first tick, so a hub started with a cable already in it is not
-	// three minutes late to its own bench.
-	go s.proveCables(cableCtx)
-	// And the paid question, once, before the card is believed (launchprobe.go). The
-	// free read above can only ever say a board IS an orb: it is a PING, and a PING
-	// that says nothing is indistinguishable from an asleep orb. Only a reboot reads
-	// the bootloader and can say a board on this lead is running something else, which
-	// is the fact the descriptor cannot supply and the one a reflash invalidates.
-	if probeCablesOnLaunch {
-		go s.probeCablesAtLaunch(cableCtx)
-	}
+	s.startCableLoops(cableCtx, probeCablesOnLaunch)
 
 	// The liveness verdicts Forget is gated on (liveness.go). The probe is the same
 	// status fetch the post-flash watch uses — one GET, orb-shaped answer or nothing —
@@ -969,6 +971,34 @@ const opQuitBudget = 5 * time.Minute
 // below the context, in an open or close that ignores it, and bench logs from
 // 2026-10-26 show a cmd holding quit for the full opQuitBudget this way.
 var quietQuitBudget = 10 * time.Second
+
+// startCableLoops starts the background cable work on cableCtx: the watcher tick, one
+// free read before that tick, and the launch identify. It is main's, split out so the
+// suite can start a hub's loops exactly as a launch does. probeCablesOnLaunch is the
+// -probe-cables flag, and false is a promise about the serial ports, not only about
+// the launch sweep: the watcher keeps enumerating (sysfs, no open), and every door
+// that would open a lead unasked stands down (mayTouchCablesUnasked).
+func (s *Server) startCableLoops(cableCtx context.Context, probeCablesOnLaunch bool) {
+	s.cablesHandsOff = !probeCablesOnLaunch
+	go s.watchCables(cableCtx)
+	// Once before the first tick, so a hub started with a cable already in it is not
+	// three minutes late to its own bench.
+	go s.proveCables(cableCtx)
+	// And the paid question, once, before the card is believed (launchprobe.go). The
+	// free read above can only ever say a board IS an orb: it is a PING, and a PING
+	// that says nothing is indistinguishable from an asleep orb. Only a reboot reads
+	// the bootloader and can say a board on this lead is running something else, which
+	// is the fact the descriptor cannot supply and the one a reflash invalidates.
+	if probeCablesOnLaunch {
+		go s.probeCablesAtLaunch(cableCtx)
+	}
+}
+
+// mayTouchCablesUnasked reports whether the hub may open a serial lead on its own,
+// with no press behind it. -probe-cables=false says no to all of them: the 2026-11-19
+// bench ran that way and a PING still opened Bronze's lead eight seconds after start,
+// which on USB-Serial-JTAG is a DTR/RTS edge, and left it in ROM download mode.
+func (s *Server) mayTouchCablesUnasked() bool { return !s.cablesHandsOff }
 
 // quit releases the listener. Window-close and Ctrl-C both land here. The order is
 // the point: srv.Shutdown waits a bounded 3 s and then returns, and main returning

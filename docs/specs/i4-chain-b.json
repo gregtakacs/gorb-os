@@ -48,6 +48,12 @@
         "tools/host_heap_soak_test.py"
       ],
       "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH; python3 -m py_compile tools/bench/heap_soak.py tools/host_heap_soak_test.py && python3 tools/host_heap_soak_test.py | tail -4 && python3 tools/host_bench_sign_test.py | tail -2 && git diff --exit-code delegate/i4-4-internal-ram -- main tools/bench/orbsign.py tools/bench/heap_watch.py tools/host_bench_sign_test.py apps tools/orb-manager docs/specs/i4-gate.sh docs/specs/i4-dram-check.sh && bash docs/specs/i4-gate.sh"
+    },
+    {
+      "name": "i4-6-b3-flake",
+      "spec": "docs/specs/i4-6-b3-flake.md",
+      "hard": true,
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH; (cd tools/orb-manager && go test -race -count=300 -run '^TestThePassParksForADemandAndResumesItsOwnQueue$' . 2>&1 | tail -3) && bash docs/specs/i4-gate.sh && ! git diff --name-only HEAD~1 | grep -vE '^(tools/orb-manager/|docs/bugs\\.md)' || { echo OUT OF SCOPE; exit 1; }"
     }
   ]
 }

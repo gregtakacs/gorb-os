@@ -811,7 +811,14 @@ void input_router_home(void)
 {
     /* Reached from a screen's own exit row, on the LVGL task inside this file's
      * poll. Cancel first: an exit pressed while a name was up means the user
-     * chose the dial over the flick, and the chip must not outlive that. */
+     * chose the dial over the flick, and the chip must not outlive that. A card
+     * gate arriving here with a carousel in flight (I4-2: the confirm card now
+     * homes over whatever the glass showed) aborts both carousels the way the
+     * requested-screen path does: a card named the destination, so a name still
+     * up from the last flick is wrong and would otherwise commit itself over the
+     * top of the ask. */
+    if (orb_strip_active()) orb_strip_abort();
+    if (theme_strip_active()) theme_strip_abort();
     orb_carousel_cancel();
     disarm_all();
     set_screen(orb_app_home(), true);

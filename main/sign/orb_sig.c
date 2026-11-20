@@ -5,11 +5,19 @@
  * same in both twins, and tools/host_sig_test.py runs every case through both.
  * mbedTLS does the maths: SHA-256, `pk` parse of the trusted DER, RSA-PSS with
  * an exact 32-byte salt (mbedtls_rsa_rsassa_pss_verify_ext) and ECDSA over the
- * P-256 group (mbedtls_ecdsa_verify) on raw r||s. No ESP-IDF header lives here:
- * the file that ships is the file the host suite compiles.
+ * P-256 group (mbedtls_ecdsa_verify) on raw r||s. No ESP-IDF header lives here
+ * UNGUARDED: the one below (esp_attr.h, for the scratch buffers' PSRAM home) is
+ * closed on ESP_PLATFORM and the host build sees the plain translation unit it
+ * always saw — the file that ships is the file the host suite compiles.
  */
 #include <stdio.h>
 #include <string.h>
+
+#if defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR   /* the host build keeps its plain .bss */
+#endif
 
 #include "mbedtls/ecp.h"
 #include "mbedtls/ecdsa.h"
@@ -70,13 +78,22 @@ static void sig_unlock(void) {}
 #define ORBAPP_VER_FIELD 32
 
 /* One check at a time (single-threaded by contract): fixed scratch, no malloc
- * of anything the file sizes. */
-static uint8_t s_buf[SECTOR_SIZE];        /* streaming the signed region / body */
-static uint8_t s_block[SIG_BLOCK_SIZE];   /* one SBv2 block */
-static uint8_t s_trailer[TRAILER_MAX];    /* one app trailer */
-static uint8_t s_be[384];                 /* block field, byte-reversed */
-static uint8_t s_hash[32];
-static char    s_hex[65];
+ * of anything the file sizes. All six are CPU-only streaming scratch — filled by
+ * the caller's read fn, read by the SHA/HMAC update and the verify — so they
+ * live in PSRAM (bench F2: 7,589 B of internal .bss these six alone cost the
+ * boot heap). Nothing here reaches a DMA engine directly: the S3's SHA port
+ * accepts PSRAM input (IDF port/sha/dma/sha.c, esp_ptr_dma_ext_capable) and the
+ * flash driver bounces non-DMA destinations internally in small pieces, so
+ * esp_partition_read into s_buf and hashing it from PSRAM cost no internal
+ * buffer. The mutex trio above stays internal: FreeRTOS objects cannot live in
+ * PSRAM. Variables with a non-zero initialiser stay as they are, by the same
+ * rule the repo already keeps for s_gate_idx. */
+EXT_RAM_BSS_ATTR static uint8_t s_buf[SECTOR_SIZE];        /* streaming the signed region / body */
+EXT_RAM_BSS_ATTR static uint8_t s_block[SIG_BLOCK_SIZE];   /* one SBv2 block */
+EXT_RAM_BSS_ATTR static uint8_t s_trailer[TRAILER_MAX];    /* one app trailer */
+EXT_RAM_BSS_ATTR static uint8_t s_be[384];                 /* block field, byte-reversed */
+EXT_RAM_BSS_ATTR static uint8_t s_hash[32];
+EXT_RAM_BSS_ATTR static char    s_hex[65];
 
 static uint32_t le32(const uint8_t *p)
 {

@@ -171,6 +171,11 @@ def lifts(src):
         lift(src, r"static void qr_url\(char \*out, size_t outsz\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"bool menu_view_pair_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"bool menu_view_reset_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
+        # I4-2: the confirm card's gate, lifted beside its two siblings. Its
+        # statics and the orb_confirm doors are harness-declared rather than
+        # lifted (the pre-fix gate must compile against the same harness for the
+        # --root run to say WHICH checks are new), so only the gate itself lifts.
+        lift(src, r"bool menu_view_confirm_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"void menu_view_apply_input\(int32_t delta, bool pressed\)\n\{[\s\S]*?\n\}", MENU_C),
         # Step 4: the plane answer for the row under the cursor, lifted so the
         # service() re-check compiles against the shipped translation and not a
@@ -198,6 +203,19 @@ def lifts(src):
         presets,
         model,
         protos,
+        # I4-2: the confirm card's state and its doors, declared rather than
+        # lifted, after the model block that names menu_page_t: the --root run
+        # against the pre-fix tree must compile the OLD gate against this same
+        # harness and go red only on the new checks, and s_confirm_took does not
+        # exist there. The fakes live in the harness body below, beside the
+        # pairing and reset card faces they stand for.
+        "static const menu_page_t *s_confirm_prev;",
+        "static bool s_confirm_on;",
+        "static bool s_confirm_took;",
+        "static uint32_t s_confirm_secs;",
+        'bool orb_confirm_pending(const char **title, const char **body, uint32_t *left_ms);',
+        'void orb_confirm_answer(bool yes);',
+        'void idle_dim_activity(const char *why);',
         # D19: the revocation ladder's state, the four caps, and the row
         # helpers - one block, lifted ahead of the page functions that call
         # into it. The orb_svc doors it reaches are declared by the real
@@ -891,6 +909,46 @@ static void reset_clear(void)
     g_reset_name[0] = '\0'; snprintf(g_reset_name, sizeof g_reset_name, "%s", "Orb Manager");
     g_reset_kind[0] = '\0'; snprintf(g_reset_kind, sizeof g_reset_kind, "%s", "manager");
 }
+
+/* I4-2: the K1 confirm ask, faked the way the pairing card's face above is. The
+ * ask lives in g_cf_on and an answer ends it, the way the core's does, so the
+ * card's own leave-when-it-ends branch is driven by a real state change rather
+ * than a flag the test nudges by hand. The words and the patience figure are
+ * settable because the shipped accessor answers all three per poll. */
+static bool     g_cf_on;                               /* an ask is pending          */
+static char     g_cf_title[24] = "OLDER FIRMWARE";     /* the card's title           */
+static char     g_cf_body[180] = "Install firmware 9 over 10?";   /* and its body    */
+static uint32_t g_cf_left = 30000;                     /* ms of patience the ask has */
+static int      g_cf_answers = 0;                      /* answers the card handed the core */
+static int      g_cf_yes = -1;                         /* the last one's verdict, -1 none */
+
+bool orb_confirm_pending(const char **title, const char **body, uint32_t *left_ms)
+{
+    if (!g_cf_on) return false;
+    if (title)   *title   = g_cf_title;
+    if (body)    *body    = g_cf_body;
+    if (left_ms) *left_ms = g_cf_left;
+    return true;
+}
+void orb_confirm_answer(bool yes)
+{
+    g_cf_answers++;
+    g_cf_yes = yes ? 1 : 0;
+    g_cf_on = false;                        /* the ask ends with the answer */
+}
+/* Every ask starts where the last one ended, for the gate's own record too: the
+ * up-edge memory is the card-up flag now, and a spent card's page must not leak
+ * into the next ask's edge. */
+static void confirm_clear(void)
+{
+    g_cf_on = false; g_cf_answers = 0; g_cf_yes = -1; g_cf_left = 30000;
+    s_confirm_prev = NULL; s_confirm_took = false; s_confirm_on = false;
+    s_confirm_secs = 0;
+}
+/* I4-2: every card wakes a dimmed glass on its way up. The router's own stamping
+ * runs in a poll this suite does not drive, so every count here is a card's. */
+static int g_dim_wakes = 0;
+void idle_dim_activity(const char *why) { (void)why; g_dim_wakes++; }
 
 struct fake_row { char name[33]; const char *kind; uint32_t last; };
 static struct fake_row rows[4];
@@ -2237,6 +2295,7 @@ int main(void)
      * The gate is what the router's poll asks, so it is tested as the poll
      * asks it. */
     g_pair_on = false; g_pair_answers = 0; g_menu_exits = 0; g_homes = 0; g_pair_reads = 0;
+    g_dim_wakes = 0;
     g_current = NULL; g_home_of = FAKE_SERVICE;   /* the glass shows an app, not the home */
     s_pg = &s_pages[PG_TOP]; s_cur = 0;
     ck("a poll with no pairing is the ordinary poll",
@@ -2247,6 +2306,9 @@ int main(void)
     ck("the card is the glass, whatever page it cover",
        s_pg == &s_pages[PG_PAIR] && s_cur == 0 && page_rows() == 0);
     ck("it parks the dial on home on the way", g_homes == 1);
+    ck("the pairing card wakes a dimmed glass once, on its up-edge", g_dim_wakes == 1);
+    ck("and the next poll neither wakes again nor parks again",
+       menu_view_pair_gate(0, false, false) && g_dim_wakes == 1 && g_homes == 1);
     ck("the title is the page's own word", !strcmp(s_pages[PG_PAIR].title(), "PAIR"));
     ck("the number shows with the space the phone's copy uses",
        !strcmp(s_pair_code, "491 802"));
@@ -2297,7 +2359,7 @@ int main(void)
      * forge: the encoder. The gate is what the router's poll asks, so it is tested
      * as the poll asks it. */
     reset_clear();
-    g_menu_exits = 0; g_homes = 0;
+    g_menu_exits = 0; g_homes = 0; g_dim_wakes = 0;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
     g_current = NULL; g_home_of = FAKE_SERVICE;
     ck("a poll with no reset ask is the ordinary poll",
@@ -2309,6 +2371,9 @@ int main(void)
     ck("the card is the glass, whatever page it covers",
        s_pg == &s_pages[PG_RESET] && s_cur == 0 && page_rows() == 0);
     ck("it parks the dial on home on the way", g_homes == 1);
+    ck("the reset card wakes a dimmed glass once, on its up-edge", g_dim_wakes == 1);
+    ck("and the next poll neither wakes again nor parks again",
+       menu_view_reset_gate(0, false, false) && g_dim_wakes == 1 && g_homes == 1);
     ck("the title is the word the owner needs first", !strcmp(s_pages[PG_RESET].title(), "RESET"));
     ck("the row is the door, in the five words a glance reads",
        !strcmp(rowline(0), "press the knob to erase"));
@@ -2430,6 +2495,87 @@ int main(void)
     g_reset_on = false;
     menu_view_reset_gate(0, false, false);
     s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
+
+    /* ---- I4-2: the K1 confirm card takes the glass. F4 on the bench (Bronze,
+     * 2026-11-19): with the clock current the ask was never seen — the card
+     * claimed the MENU's page and painted there, and the orb waited its 60 s
+     * refused. The gate now takes the glass the pairing card's way and gives it
+     * back the pairing card's way, and it wakes a dimmed dial on its way up. The
+     * gate is what the router's poll asks, so it is tested as the poll asks it. */
+    confirm_clear();
+    g_menu_exits = 0; g_homes = 0; g_dim_wakes = 0;
+    g_current = NULL; g_home_of = FAKE_SERVICE;   /* an app on the glass, not home */
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
+    g_cf_on = true;
+    ck("confirm card: the poll the ask lands on is spent, with no gesture on it",
+       menu_view_confirm_gate(0, false, false));
+    ck("confirm card: the card claims its page before anything can repaint it away",
+       s_pg == &s_pages[PG_CONFIRM] && s_cur == 0);
+    ck("confirm card: an ask over an app takes the glass home", g_homes == 1);
+    ck("confirm card: the ask wakes a dimmed glass once, on its up-edge", g_dim_wakes == 1);
+    ck("confirm card: the next poll holds the glass, with no second park or wake",
+       menu_view_confirm_gate(0, false, false) && s_pg == &s_pages[PG_CONFIRM]
+       && g_homes == 1 && g_dim_wakes == 1);
+    ck("confirm card: a press answers one yes",
+       menu_view_confirm_gate(0, true, false) && g_cf_answers == 1 && g_cf_yes == 1);
+    ck("confirm card: the ask ending gives the glass back once, the pairing way",
+       !menu_view_confirm_gate(0, false, false) && g_menu_exits == 1
+       && s_confirm_prev == NULL && s_confirm_took == false);
+    ck("confirm card: the next poll says nothing more about it",
+       !menu_view_confirm_gate(0, false, false) && g_menu_exits == 1);
+    ck("confirm card: a gesture the moment after is the dial's again, never an answer",
+       !menu_view_confirm_gate(0, true, true) && g_cf_answers == 1 && g_menu_exits == 1);
+    /* A turn and a hold answer the same no's, and the exit that follows is the
+     * glass's return, not a second card: each ask starts on an app's glass. */
+    g_current = NULL; g_cf_on = true; g_homes = 0; g_dim_wakes = 0;
+    ck("confirm card: a turn answers one no",
+       menu_view_confirm_gate(g_delta_down, false, false)
+       && g_cf_answers == 2 && g_cf_yes == 0 && g_homes == 1 && g_dim_wakes == 1);
+    (void)menu_view_confirm_gate(0, false, false);   /* the give-back it owes */
+    g_current = NULL; g_cf_on = true; g_homes = 0; g_dim_wakes = 0;
+    menu_view_confirm_gate(0, false, false);
+    ck("confirm card: a long press answers one no",
+       menu_view_confirm_gate(0, false, true)
+       && g_cf_answers == 3 && g_cf_yes == 0 && g_homes == 1 && g_dim_wakes == 1);
+    ck("confirm card: the refused glass goes back too",
+       !menu_view_confirm_gate(0, false, false) && g_menu_exits == 3);
+    /* The timeout is the same exit with nobody on the knob: the asker's window
+     * closes by itself and the next poll owes the give-back. */
+    g_current = NULL; g_cf_on = true;
+    menu_view_confirm_gate(0, false, false);
+    g_cf_on = false;                        /* the patience ran out */
+    ck("confirm card: an unanswered ask times out back to the entry it covered",
+       !menu_view_confirm_gate(0, false, false) && g_menu_exits == 4
+       && s_confirm_prev == NULL);
+    /* And a second ask is a fresh ask: it recomputes its own up-edge, parks and
+     * wakes again, and its end is the only thing that owes the exit again. */
+    g_current = NULL; g_cf_on = true; g_homes = 0; g_dim_wakes = 0;
+    ck("confirm card: a second ask starts fresh — its own up-edge parks and wakes",
+       menu_view_confirm_gate(0, false, false) && g_homes == 1 && g_dim_wakes == 1);
+    g_cf_on = false;
+    (void)menu_view_confirm_gate(0, false, false);   /* the give-back it owes */
+
+    /* The same ask over the menu's OWN glass (Settings current, today's path —
+     * the bench saw the card at once there): no screen move, and the page under
+     * the card comes back without the router being asked at all. */
+    confirm_clear();
+    g_menu_exits = 0; g_homes = 0; g_dim_wakes = 0;
+    g_current = g_home_of = FAKE_SERVICE;   /* the home entry IS the glass now */
+    s_pg = &s_pages[PG_DISPLAY]; s_cur = 2;
+    g_cf_on = true;
+    ck("confirm card: over the menu's own glass no screen moves",
+       menu_view_confirm_gate(0, false, false) && g_homes == 0 && g_menu_exits == 0
+       && g_dim_wakes == 1);
+    ck("confirm card: the card covers the page it found", s_pg == &s_pages[PG_CONFIRM]);
+    g_cf_on = false;
+    ck("confirm card: the ask ends back on that same page, no menu exit owed",
+       !menu_view_confirm_gate(0, false, false) && s_pg == &s_pages[PG_DISPLAY]
+       && g_menu_exits == 0 && g_homes == 0);
+    ck("confirm card: and the next poll says nothing more about it either",
+       !menu_view_confirm_gate(0, false, false) && s_pg == &s_pages[PG_DISPLAY]
+       && g_menu_exits == 0 && g_homes == 0);
+    confirm_clear();
+    s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL; g_dim_wakes = 0;
 
     /* ---- P5.4: the position readout on a list that scrolls -----------------
      * The header is the only place a long picker can say where the cursor is:
@@ -2923,17 +3069,18 @@ MUTATIONS = [
     # s_dirty opens the page empty. Forcing that back must red the new check.
     # Step 4 added pv_landed to the same guard; each re-check is mutated out of
     # the shipped text separately, and each mutation is written against the
-    # three-reason guard as it now ships.
+    # guard as it now ships.
     ("the app's scan landing no longer repaints the shell",
-     "    if (!own_result && !app_grew && !pv_landed) return;",
-     "    (void)app_grew;\n    if (!own_result && !pv_landed) return;"),
-    # Step 4: the plane landing is the third reason. The shipped guard now reads
-    # all three, so this mutation is written against the shipped text: forcing
-    # pv_landed out must redden the plane-landing checks, exactly as the
-    # app_grew mutation reddens the scan-landing check.
+     "    if (!own_result && !app_grew && !pv_landed && !busy_flip) return;",
+     "    (void)app_grew;\n    if (!own_result && !pv_landed && !busy_flip) return;"),
+    # Step 4: the plane landing is the third reason. The shipped guard now
+    # carries a fourth (busy_flip) since this pin was written, so the anchors
+    # below read the guard as it ships; forcing one reason out must still
+    # redden its own checks, exactly as the app_grew mutation reddens the
+    # scan-landing check.
     ("the plane landing no longer repaints the shell",
-     "    if (!own_result && !app_grew && !pv_landed) return;",
-     "    (void)pv_landed;\n    if (!own_result && !app_grew) return;"),
+     "    if (!own_result && !app_grew && !pv_landed && !busy_flip) return;",
+     "    (void)pv_landed;\n    if (!own_result && !app_grew && !busy_flip) return;"),
     ("page_rows forgets that unarmed means no list",
      "static int page_rows(void) { return s_armed && s_pg->rows ? s_pg->rows() : 0; }",
      "static int page_rows(void) { return s_pg->rows ? s_pg->rows() : 0; }"),
@@ -3068,15 +3215,20 @@ MUTATIONS = [
     ("ABOUT stops promising it is read-only",
      ': "rotate: read   push: nothing here"; }',
      ': "rotate: choose   push: change"; }'),
+    # about_qr_on() grew a phone-page branch since these three pins were
+    # written, so the anchors read the guard as it ships. Each mutation still
+    # forces out exactly the one reason its name names.
     ("the QR shows with no address to point at",
-     "s_cur == ABOUT_ROW_ADDR && orb_net_ip_str()[0];",
-     "s_cur == ABOUT_ROW_ADDR;"),
+     "    return s_armed && orb_net_ip_str()[0] &&\n"
+     "           ((s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR) || s_pg == P(PG_PHONE));",
+     "    return s_armed &&\n"
+     "           ((s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR) || s_pg == P(PG_PHONE));"),
     ("the QR stays up on every ABOUT row",
-     "s_cur == ABOUT_ROW_ADDR && orb_net_ip_str()[0];",
-     "orb_net_ip_str()[0];"),
+     "           ((s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR) || s_pg == P(PG_PHONE));",
+     "           (s_pg == P(PG_ABOUT) || s_pg == P(PG_PHONE));"),
     ("the QR shows over an unarmed menu",
-     "return s_armed && s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR",
-     "return s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR"),
+     "    return s_armed && orb_net_ip_str()[0] &&",
+     "    return orb_net_ip_str()[0] &&"),
     ("back from ABOUT lands on the wrong top row",
      ".hint = hint_about, .back_to = PG_TOP, .back_cur = 1 },",
      ".hint = hint_about, .back_to = PG_TOP, .back_cur = 3 },"),
@@ -3084,8 +3236,8 @@ MUTATIONS = [
      'orb_sd_mounted() ? (orb_sd_card_id()[0] ? orb_sd_card_id() : "mounted")\n                                  : "none");',
      'orb_sd_mounted() ? "mounted" : "");'),
     ("the back row of ABOUT disappears",
-     "static int rows_about(void)  { return 5 + 1; }",
-     "static int rows_about(void)  { return 5; }"),
+     "static int rows_about(void)  { return 5 + ABOUT_CREDITS_N + 1; }",
+     "static int rows_about(void)  { return 5 + ABOUT_CREDITS_N; }"),
     ("ABOUT leaves the top of the menu",
      '    { "ABOUT",       PG_ABOUT,       NULL },\n',
      ''),
@@ -3408,6 +3560,26 @@ MUTATIONS = [
     ("k2b-3: the erase row asks the face for a glyph it does not carry",
      "             s_reset_yes ? \"erasing...\" : \"press the knob to erase\");",
      "             s_reset_yes ? \"erasing\u2026\" : \"press the knob to erase\");"),
+    # I4-2: the confirm card's claim on the GLASS, and the wake every card owes a
+    # dimmed dial. Each mutant is one way F4 comes back: the card painted where
+    # nobody is looking, the glass kept after the ask, or a dimmed face sitting
+    # dark through an ask the owner was never given the chance to see.
+    ("i4-2: the confirm card stops taking the glass (F4)",
+     "    if (input_router_current() != orb_app_home()) input_router_home();\n"
+     "    /* Paint on the edge and at the second: the card is one frame when it goes",
+     "    /* Paint on the edge and at the second: the card is one frame when it goes"),
+    ("i4-2: the confirm card keeps the glass it took",
+     "            input_router_menu_exit();",
+     ""),
+    ("i4-2: the confirm card stops waking a dimmed glass",
+     "\n        idle_dim_activity(\"card\");",
+     ""),
+    ("i4-2: the pairing card stops waking a dimmed glass",
+     "    s_pair_up = true;\n    if (!was_up) idle_dim_activity(\"card\");",
+     "    s_pair_up = true;"),
+    ("i4-2: the reset card stops waking a dimmed glass",
+     "    s_reset_up = true;\n    if (!was_up) idle_dim_activity(\"card\");",
+     "    s_reset_up = true;"),
 ]
 
 def run_mutations():

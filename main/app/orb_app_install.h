@@ -199,10 +199,16 @@ void orb_app_install_apply_code(void);
  * (already validated by orbapp_check_header to be FATFS-safe and equal the stem),
  * so no ?name= reaches a path. ?overwrite=1 is the only client decision, and it
  * only governs whether a verified file replaces a DIFFERENT app already filed
- * under the same slug. Duplicate policy matches the theme path byte-for-byte:
- * same slug + same geom_crc/art_crc/serial is accepted idempotently; a different
- * set of bytes under an existing slug is refused with ORB_APP_UPLOAD_E_DUP unless
- * overwrite.
+ * under the same slug. Duplicate policy: an existing file is "unchanged" only when it is
+ * BYTE-IDENTICAL to the one that arrived — same size and every byte — and then the scratch
+ * is dropped and orb_app_upload_end returns ORB_APP_UPLOAD_KEPT (nothing was written; the
+ * card already holds exactly these bytes). The header's identity tuple is a cheap first
+ * test only: a mismatch is already "different" without reading the old bytes, but a match
+ * must still pass the byte comparison, because the tuple cannot see a K1 signature trailer
+ * or any byte the region CRCs do not cover (bench F3: an unsigned container and its signed
+ * twin of the same stamp compared equal and the signed bytes were silently dropped). A
+ * DIFFERENT file under an existing slug is refused with ORB_APP_UPLOAD_E_DUP unless
+ * overwrite=1 replaces it.
  *
  * One upload at a time, holding the one card lock for its whole duration — so
  * orb_app_scan() reports busy instead of blocking the httpd task behind a
@@ -268,6 +274,14 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n);
  * Chosen above the ESP common-error range so it cannot collide with an esp_err_t
  * the transport already assigns a meaning to (orb_theme.h:353's rule). */
 #define ORB_APP_UPLOAD_E_DUP  ((esp_err_t)0x0101F3)
+/* The card already holds EXACTLY these bytes under that name (same size, every byte
+ * equal): nothing was written and the scratch was dropped. A success, not a refusal —
+ * the owner's re-send of an unchanged file is idempotent — but distinct from ESP_OK so
+ * h_app_upload can say "unchanged":true and the caller learns no bytes moved. Bench F3
+ * (2026-11-19): an unsigned container and its signed twin share a header, so the old
+ * identity-tuple test called the pair identical and kept the old file; "unchanged" now
+ * means byte-identical, and only this code returns it. */
+#define ORB_APP_UPLOAD_KEPT   ((esp_err_t)0x0101F4)
 esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why);
 void      orb_app_upload_cancel(orb_app_up_t **u);
 

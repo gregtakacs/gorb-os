@@ -2076,23 +2076,65 @@ bool menu_view_share_gate(bool press)
  * repaint() below draws it straight from the pending ask. */
 static const menu_page_t *s_confirm_prev;              /* the page under the card      */
 static bool s_confirm_on;                              /* the card is on the glass     */
+static bool s_confirm_took;                            /* the card pulled the glass off home */
 static uint32_t s_confirm_secs;                        /* seconds the last paint named */
 
 /** The card's claim on the dial, one poll at a time. True means the ask spent
  *  this poll's PHYSICAL knob — injected values never reach here, and while the
- *  card is up no event reaches an app or the menu either. */
+ *  card is up no event reaches an app or the menu either.
+ *
+ *  F4 (bench, Bronze, 2026-11-19): claiming the MENU's page is not taking the
+ *  glass. With the clock current the card painted on the menu's screen and no
+ *  card was ever seen; the orb waited its 60 s and refused, while the same ask
+ *  under Settings appeared at once. The card now goes where the pairing card
+ *  goes — home, on every poll that finds the glass off home — and gives the
+ *  glass back the pairing card's way when the ask ends, so the entry that stood
+ *  under it returns on its own. The menu's own page is remembered, and walked
+ *  back to, only when the card came up over the menu itself. */
 bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress)
 {
     const char *t, *b; uint32_t left;
     if (!orb_confirm_pending(&t, &b, &left)) {
-        if (s_pg == P(PG_CONFIRM)) {        /* the ask ended: step off, once */
-            if (s_confirm_prev) s_pg = s_confirm_prev;
-            s_confirm_prev = NULL;
+        if (!s_confirm_prev) return false;  /* no card up: the ordinary poll */
+        /* The ask ended — answered, refused, or past its window — and the card is
+         * what the glass holds. Step off, once: the memory of the page under the
+         * card doubles as the card-up flag, so no later poll says the exit twice,
+         * and the up-edge below keys on it rather than on s_pg, which the home
+         * switch's show hook can put a normal page back on. */
+        const menu_page_t *prev = s_confirm_prev;
+        const bool took = s_confirm_took;
+        s_confirm_prev = NULL;
+        s_confirm_took = false;
+        s_confirm_on   = false;             /* a later ask is a fresh ask     */
+        if (took) {
+            /* The glass showed an entry other than home when the ask arrived:
+             * give it back the way the pairing card comes off, to the entry the
+             * router remembers under the shell. */
+            ESP_LOGI(TAG, "confirm ask over — the glass goes back where it stood");
+            input_router_menu_exit();
+        } else {
+            if (prev) s_pg = prev;
             repaint();
         }
-        return false;
+        return false;                                 /* the poll is the dial's again */
     }
-    if (s_pg != P(PG_CONFIRM)) { s_confirm_prev = s_pg; s_cur = 0; s_pg = P(PG_CONFIRM); }
+    if (!s_confirm_prev) {                            /* the up-edge, once per ask */
+        s_confirm_prev = s_pg;
+        s_confirm_took = input_router_current() != orb_app_home();
+        idle_dim_activity("card");  /* a dimmed glass lights for the ask */
+    }
+    /* Claim the page before anything can repaint this screen: the home switch
+     * below runs the menu's show hook, and a landing card painted over an ask
+     * waiting for a hand is the door this card exists to be (the pairing
+     * card's order). Re-claimed on every poll, because that show hook can put
+     * a normal page back while the ask is still open. */
+    s_pg  = P(PG_CONFIRM);
+    s_cur = 0;
+    /* Every poll that finds the glass off home goes back home: set_screen()
+     * re-activates a target it already holds, so the pairing card's != guard
+     * must stay (and it re-asks for the glass if anything moved it underneath
+     * the card). */
+    if (input_router_current() != orb_app_home()) input_router_home();
     /* Paint on the edge and at the second: the card is one frame when it goes
      * up, then one line of its own text moves once a second until it leaves. */
     if (!s_confirm_on || left != s_confirm_secs) repaint();
@@ -2135,7 +2177,8 @@ static int   s_pair_painted = -1;      /* stamped 0 by repaint()'s card branch a
 static char  s_pair_code[8];             /* "123 456": the code, with its space  */
 static char  s_pair_name[33];            /* who is asking, as they named themselves */
 static const char *s_pair_kind = "";     /* "manager" "phone" "sdk" "key"        */
-static char  s_pair_copy[224];           /* the body, once per pairing            */
+EXT_RAM_BSS_ATTR static char  s_pair_copy[224];  /* the body, once per pairing — PSRAM (F2),
+                                                   * CPU-only text read by the painter */
 
 static int rows_pair(void) { return 0; }  /* nothing to choose: one gesture to make */
 static void label_pair(int row, char *out, size_t outsz, bool *sel_hi)
@@ -2198,6 +2241,7 @@ bool menu_view_pair_gate(int32_t delta, bool press, bool lpress)
     s_cur = 0;
     const bool was_up = s_pair_up;
     s_pair_up = true;
+    if (!was_up) idle_dim_activity("card");  /* a dimmed glass lights for the pairing */
     if (input_router_current() != orb_app_home()) input_router_home();
     /* Paint on the edge: once per pairing, once more when a *different* pairing
      * takes its place (a second caller after a timeout), and again whenever a
@@ -2251,9 +2295,10 @@ static int  s_reset_painted = -1;
 static bool s_reset_yes;                 /* this card's press landed; the body changed */
 static char s_reset_name[33];            /* who asked, as they named themselves        */
 static const char *s_reset_kind = "";    /* "manager" "phone" "sdk" "key"              */
-static char s_reset_copy[208];           /* the body, once per ask: the WAITING form is
-                                          * the long one, at 154 bytes with a 32-byte
-                                          * name and an 8-byte kind                   */
+EXT_RAM_BSS_ATTR static char s_reset_copy[208];  /* the body, once per ask; PSRAM (F2): the
+                                           * painter reads it with its own CPU. The WAITING
+                                           * form is the long one, at 154 bytes with a
+                                           * 32-byte name and an 8-byte kind */
 
 static int rows_reset(void) { return 0; }  /* nothing to choose: one gesture to make */
 static void label_reset(int row, char *out, size_t outsz, bool *sel_hi)
@@ -2318,6 +2363,7 @@ bool menu_view_reset_gate(int32_t delta, bool press, bool lpress)
     s_cur = 0;
     const bool was_up = s_reset_up;
     s_reset_up = true;
+    if (!was_up) idle_dim_activity("card");  /* a dimmed glass lights for the erase */
     if (input_router_current() != orb_app_home()) input_router_home();
     /* Paint on the edge: once per ask, once more when a *different* caller's card
      * takes its place, once more when a press turns the ask into an erasing (the

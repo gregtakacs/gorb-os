@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_memory_utils.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -34,6 +35,69 @@
 
 #define ORB_TLS_PSRAM_TASKS 2
 static TaskHandle_t volatile s_psram_task[ORB_TLS_PSRAM_TASKS];
+
+/* Scoped PSRAM (bench F2, i4-4): a task that only runs signature checks — an OTA
+ * verify on the httpd task, an app install on the worker — asks for PSRAM for
+ * the duration of one check instead of for its whole life. The table is per-task
+ * and nestable by count; at most 4 tasks hold a scope at once, and the fifth
+ * keeps today's internal behaviour and says so once (the scope is an
+ * optimisation, never a precondition: no check fails for lack of it). The mux
+ * covers the table only; the allocation happens outside it. tls_free needs no
+ * change: it already frees either kind. */
+#define ORB_TLS_PSRAM_SCOPES 4
+static TaskHandle_t s_scope_task[ORB_TLS_PSRAM_SCOPES];
+static int          s_scope_count[ORB_TLS_PSRAM_SCOPES];
+static portMUX_TYPE s_scope_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool s_scope_full_logged;
+
+/* Whether the calling task sits inside an open scope. */
+static bool scope_in_effect(void)
+{
+    const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    bool scoped = false;
+    taskENTER_CRITICAL(&s_scope_mux);
+    for (int i = 0; i < ORB_TLS_PSRAM_SCOPES; i++)
+        if (s_scope_task[i] == me) { scoped = s_scope_count[i] > 0; break; }
+    taskEXIT_CRITICAL(&s_scope_mux);
+    return scoped;
+}
+
+void orb_tls_mem_psram_begin(void)
+{
+    const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    bool scoped = false;
+    taskENTER_CRITICAL(&s_scope_mux);
+    for (int i = 0; i < ORB_TLS_PSRAM_SCOPES; i++)
+        if (s_scope_task[i] == me) { s_scope_count[i]++; scoped = true; break; }
+    if (!scoped) {
+        for (int i = 0; i < ORB_TLS_PSRAM_SCOPES; i++) {
+            if (!s_scope_task[i]) {
+                s_scope_task[i] = me;
+                s_scope_count[i] = 1;
+                scoped = true;
+                break;
+            }
+        }
+    }
+    taskEXIT_CRITICAL(&s_scope_mux);
+    if (!scoped && !s_scope_full_logged) {
+        s_scope_full_logged = true;
+        ESP_LOGW("tls_mem", "psram scope: table full — this check runs on internal RAM");
+    }
+}
+
+void orb_tls_mem_psram_end(void)
+{
+    const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    taskENTER_CRITICAL(&s_scope_mux);
+    for (int i = 0; i < ORB_TLS_PSRAM_SCOPES; i++) {
+        if (s_scope_task[i] == me) {
+            if (--s_scope_count[i] <= 0) { s_scope_count[i] = 0; s_scope_task[i] = NULL; }
+            break;
+        }
+    }
+    taskEXIT_CRITICAL(&s_scope_mux);
+}
 
 void orb_tls_mem_psram_for_me(void)
 {
@@ -66,6 +130,11 @@ static void *tls_calloc(size_t n, size_t size)
                 break;
             }
         }
+    }
+    if (scope_in_effect()) {                     /* inside a psram_begin/end scope (F2) */
+        void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (p) return p;                         /* PSRAM out: the internal path below,
+                                                  * which is exactly today's behaviour */
     }
     return book(heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }

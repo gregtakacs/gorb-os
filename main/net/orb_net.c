@@ -71,6 +71,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "input_router.h"
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
 #include "orb_sig.h"        /* K1-2: POST /api/v1/ota accepts signed images only */
+#include "orb_tls_mem.h"    /* F2: the scoped PSRAM switch around the signature checks, and tls_live in /status */
 #include "orb_version.h"    /* K1-2: the one version order (docs/signing.md §5) */
 #include "orb_sigstore.h"   /* K1-2: the downgrade the owner allowed gets logged */
 #include "orb_confirm.h"    /* K1-2: the knob card behind a downgrade */
@@ -2408,10 +2409,11 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1054 B, full 5679 B, against the
-     * 6144 B this buffer rejects at (the K1/K2b integration counts K2's "auth" and
+     * frame grows past what is claimed here. Plain 1054 B, full 5738 B, against the
+     * 6144 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
+     * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
      * "boot" in both frames too): the plain frame keeps about 5.1 KB of headroom, the
-     * full frame about 465 B — enough, but the full frame is the one to size a new
+     * full frame about 406 B — enough, but the full frame is the one to size a new
      * diagnostic against. Both fit with this buffer and the reject bound untouched. */
     EXT_RAM_BSS_ATTR static char json[6144];
 
@@ -2695,8 +2697,15 @@ static esp_err_t h_status(httpd_req_t *req)
     const int n = snprintf(json, sizeof(json),
         "{\"state\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\",\"idf\":\"%s\","
         "\"heap_internal\":%u,\"heap_internal_largest\":%u,\"heap_psram\":%u,"
+        /* F4: seconds since power-on, so a hub can tell a young boot from an old one
+         * without reading a boot log. */
+        "\"uptime_s\":%llu,"
         "\"internal\":{\"min_free\":%u,\"free_blocks\":%u,\"dma_free\":%u,"
-        "\"dma_largest\":%u,\"dma_min_free\":%u},"
+        "\"dma_largest\":%u,\"dma_min_free\":%u,"
+        /* F4: mbedTLS allocations the PSRAM scope is holding right now, clamped at 0:
+         * the number the hub needs when a signature check fails and the heap lines
+         * look fine — nonzero here says the working set is on internal after all. */
+        "\"tls_live\":%d},"
         /* radar-plan §6.21: free is not enough. A big ask needs one block, and PSRAM
          * cut into pieces refuses it with plenty free (Gold, 2026-11-08: 919 KB free,
          * a 312 KB map refused) */
@@ -2795,9 +2804,11 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+        (unsigned long long)(esp_timer_get_time() / 1000000LL),
         (unsigned)in_info.minimum_free_bytes, (unsigned)in_info.free_blocks,
         (unsigned)dma_info.total_free_bytes, (unsigned)dma_info.largest_free_block,
         (unsigned)dma_info.minimum_free_bytes,
+        (int)(orb_tls_mem_internal_live() < 0 ? 0 : orb_tls_mem_internal_live()),
         (unsigned)ps_info.largest_free_block, (unsigned)ps_info.free_blocks,
         (unsigned)ps_info.allocated_blocks, (unsigned)ps_info.minimum_free_bytes,
         (unsigned)gl.size, (unsigned)gl.free, (unsigned)gl.largest, (unsigned)gl.fallbacks,
@@ -2944,9 +2955,10 @@ static SemaphoreHandle_t s_auth_mu;
  * signed with (`/api/v1/keys` echoes that header per §5). One request at a time
  * is the honest posture here: the httpd runs one task, and every body buffer in
  * this file is a shared static already, uploads excepted. */
-static orb_auth_body_t s_gate_body;               /* reset per request; armed = digest live */
+EXT_RAM_BSS_ATTR static orb_auth_body_t s_gate_body;   /* reset per request; armed = digest live;
+                                                 * PSRAM (F2): fed by httpd_req_recv, read by the CPU */
 static int  s_gate_idx = -1;                      /* verdict's caller index, -1 = none */
-static char s_gate_nonce[80];                     /* X-Orb-Nonce, as sent (keys echoes it) */
+EXT_RAM_BSS_ATTR static char s_gate_nonce[80];    /* X-Orb-Nonce, as sent (keys echoes it); PSRAM (F2) */
 
 #define NET_GATE_AP_IP "192.168.4.1"               /* the SoftAP's fixed address, §4's host check */
 
@@ -3057,8 +3069,19 @@ static bool gate_hdr(httpd_req_t *req, const char *name, char *buf, size_t cap)
 
 static void gate_collect(httpd_req_t *req, orb_auth_req_t *rq)
 {
-    static char host[80], boot[40], tstamp[24], nonce[80], caller[41], auth[160], sha[80], sig[128];
-    static char target[HTTPD_MAX_URI_LEN + 1];
+    /* Bench F2 (i4-4): these header copies and the request-target are pure CPU
+     * scratch — filled by httpd_req_get_hdr_value_str, read by the auth core —
+     * so they live in PSRAM and cost the internal pool nothing.
+     *
+     * The guard belongs HERE, inside the function, not at file scope:
+     * host_auth_names_test.py lifts this whole body verbatim into a host driver,
+     * so the lift carries its own empty spelling of the macro. On the device the
+     * definition above (esp_attr.h) is already there and #ifndef skips it. */
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
+    EXT_RAM_BSS_ATTR static char host[80], boot[40], tstamp[24], nonce[80], caller[41], auth[160], sha[80], sig[128];
+    EXT_RAM_BSS_ATTR static char target[HTTPD_MAX_URI_LEN + 1];
 
     memset(rq, 0, sizeof *rq);
     rq->method = req->method == HTTP_GET ? ORB_AUTH_M_GET :
@@ -3090,8 +3113,8 @@ static void gate_collect(httpd_req_t *req, orb_auth_req_t *rq)
     strlcpy(s_gate_nonce, nonce, sizeof s_gate_nonce);
     rq->caller = gate_hdr(req, "X-Orb-Caller", caller, sizeof caller) ? caller : NULL;
     rq->authorization = gate_hdr(req, "Authorization", auth, sizeof auth) ? auth : NULL;
-    rq->body = gate_hdr(req, "X-Orb-Body-SHA256", sha, sizeof sha) ? sha : NULL;
-    rq->sig  = gate_hdr(req, "X-Orb-Signature", sig, sizeof sig) ? sig : NULL;
+    rq->body = gate_hdr(req, "X-Orb-Body", sha, sizeof sha) ? sha : NULL;
+    rq->sig  = gate_hdr(req, "X-Orb-Sig", sig, sizeof sig) ? sig : NULL;
     rq->content_len = req->content_len > 0 ? (size_t)req->content_len : 0;
     rq->setup_boot = s_setup_boot;
     /* The addresses this orb actually serves on and the name mDNS advertises;
@@ -3329,8 +3352,8 @@ static esp_err_t gate_pair_verb(httpd_req_t *req,
                                 int (*verb)(orb_auth_t *, bool, const char *, size_t, int64_t,
                                             char *, size_t))
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
-    static char out[1024];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    EXT_RAM_BSS_ATTR static char out[1024];   /* PSRAM (F2) */
     size_t n = 0;
 
     const esp_err_t rd = gate_body(req, body, &n);
@@ -3366,7 +3389,7 @@ static esp_err_t h_pair_wait(httpd_req_t *req)
  * cannot do in 2 KB; if it ever claims it, the honest answer is 500. */
 static esp_err_t h_paired_get(httpd_req_t *req)
 {
-    static char out[2048];
+    EXT_RAM_BSS_ATTR static char out[2048];   /* PSRAM (F2) */
     int st;
 
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
@@ -3381,8 +3404,8 @@ static esp_err_t h_paired_get(httpd_req_t *req)
  * refused even if this answer is still on the wire. */
 static esp_err_t h_paired_remove(httpd_req_t *req)
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
-    static char out[256];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    EXT_RAM_BSS_ATTR static char out[256];   /* PSRAM (F2) */
     size_t n = 0;
 
     const esp_err_t rd = gate_body(req, body, &n);
@@ -3402,8 +3425,8 @@ static esp_err_t h_paired_remove(httpd_req_t *req)
  * sees it. */
 static esp_err_t h_keys_create(httpd_req_t *req)
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
-    static char out[1024];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    EXT_RAM_BSS_ATTR static char out[1024];   /* PSRAM (F2) */
     size_t n = 0;
 
     const esp_err_t rd = gate_body(req, body, &n);
@@ -3455,7 +3478,7 @@ static bool gate_reset_on_glass(void)
  * same set_screen the rotation's show uses, with no reboot and nothing stored. */
 static esp_err_t h_control_show(httpd_req_t *req)
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
     char slug[40];
     size_t n = 0;
 
@@ -3491,7 +3514,7 @@ static esp_err_t h_control_show(httpd_req_t *req)
  * channel, applied by the poll only while an app actually holds the glass. */
 static esp_err_t h_control_knob(httpd_req_t *req)
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
     orb_knob_t k;
     size_t n = 0;
 
@@ -4583,8 +4606,8 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
          * a person holding it, and that person's new caller goes straight into
          * the list the next request is checked against. Every buffer static:
          * this runs on the serial reader's small stack. */
-        static char pname[ORB_AUTH_NAME_MAX + 1];
-        static char pid[17], psec[65];
+        EXT_RAM_BSS_ATTR static char pname[ORB_AUTH_NAME_MAX + 1];   /* PSRAM (F2): CPU-only */
+        EXT_RAM_BSS_ATTR static char pid[17], psec[65];
         if (prov_hex(operand, strlen(operand), pname, sizeof(pname)) < 0) {
             ESP_LOGW(TAG, "pair: rejected (bad hex)");
             ESP_LOGI(TAG, "PAIR-NAK bad-hex");
@@ -5407,7 +5430,11 @@ static esp_err_t h_ota_body(httpd_req_t *req)
 
     ota_mem_t mr = { .b = (const uint8_t *)s_ota_buf, .n = (size_t)first_got };
     char incoming[32];
-    if (orb_sig_fw_version(ota_mem_read, &mr, (size_t)first_got, incoming) != 0) {
+    int vrc;
+    orb_tls_mem_psram_begin();   /* F2: whatever the checker's mbedTLS working set wants, PSRAM first */
+    vrc = orb_sig_fw_version(ota_mem_read, &mr, (size_t)first_got, incoming);
+    orb_tls_mem_psram_end();     /* the scope ends at the call: every refusal below costs no mbedTLS */
+    if (vrc != 0) {
         /* No descriptor where an app image must have one: garbage, a text
          * file, or a chunk too short. A constant detail — the bytes stay in
          * the buffer, and the answer names only the rule that failed. */
@@ -5423,7 +5450,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
 
     const orb_ver_order_t ord = orb_version_order(running_v, incoming);
     if (ord == ORB_VER_IDENTICAL) {
-        static char js[160];
+        EXT_RAM_BSS_ATTR static char js[160];   /* PSRAM (F2) */
         snprintf(js, sizeof js, "{\"error\":\"same_version\",\"version\":\"%s\"}", esc_to);
         return ota_refuse(req, "409 Conflict", js);
     }
@@ -5445,7 +5472,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         } else if (a == ORB_CONFIRM_BUSY) {
             return ota_refuse(req, "409 Conflict", "{\"error\":\"confirm_busy\"}");
         } else {   /* NO or TIMEOUT — turned away, or nobody home */
-            static char js[256];
+            EXT_RAM_BSS_ATTR static char js[256];   /* PSRAM (F2) */
             snprintf(js, sizeof js,
                      "{\"error\":\"downgrade_not_confirmed\",\"from\":\"%s\",\"to\":\"%s\"}",
                      esc_from, esc_to);
@@ -5535,8 +5562,12 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * otadata were ever pointed at it by hand; the running image and otadata
      * are untouched either way, so the orb stands exactly where it stood. */
     orb_sig_verdict_t sv;
+    orb_tls_mem_psram_begin();   /* F2: the verify's RSA/ECDSA working set goes to PSRAM; the
+                                  * flight feed's sessions already live there per task, and a
+                                  * PSRAM exhaustion here falls back to internal, as today */
     orb_sig_fw_check(ota_part_read, (void *)target, (size_t)clen,
                      orb_trusted_keys, orb_trusted_keys_n, &sv);
+    orb_tls_mem_psram_end();
     if (sv.result != ORB_SIG_OK) {
         (void)esp_partition_erase_range(target, 0, 4096);
         if (parked) orb_theme_upload_unpark();
@@ -5550,7 +5581,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         const char *detail = (!have_release && sv.result == ORB_SIG_UNTRUSTED)
             ? "this build trusts no release key: update it over the USB cable"
             : esc_why;
-        static char js[384];
+        EXT_RAM_BSS_ATTR static char js[384];   /* PSRAM (F2) */
         snprintf(js, sizeof js, "{\"error\":\"signature\",\"verdict\":\"%s\",\"detail\":\"%s\"}",
                  orb_sig_result_name(sv.result), detail);
         s_ota_busy = false;
@@ -5753,7 +5784,7 @@ static void net_reset_confirmed(void)
  * log is the operator's only hint that a card they did not see is up. */
 static esp_err_t h_factory(httpd_req_t *req)
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
     char out[192];
     size_t n = 0;
 
@@ -5787,7 +5818,7 @@ static esp_err_t h_factory(httpd_req_t *req)
  * mirror refresh is what keeps the glass's card and this answer about one card. */
 static esp_err_t h_factory_wait(httpd_req_t *req)
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
     char out[96];
     size_t n = 0;
 
@@ -5805,7 +5836,7 @@ static esp_err_t h_factory_wait(httpd_req_t *req)
  * this gate invents, and it is the only way the caller learns to wipe its chip. */
 static esp_err_t h_factory_cancel(httpd_req_t *req)
 {
-    static char body[ORB_AUTH_BODY_MAX + 1];
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
     char out[96];
     size_t n = 0;
 
@@ -9059,6 +9090,15 @@ static esp_err_t h_app_upload(httpd_req_t *req)
             "{\"error\":\"a different app with that name is already on the card\","
             "\"overwrite\":false}");
     }
+    if (ee == ORB_APP_UPLOAD_KEPT) {
+        /* The card already held exactly these bytes under that name — "stored" is
+         * true (they are on the card), and "unchanged":true tells the page no bytes
+         * moved, so an owner re-sending a file they already pushed sees a quiet 200
+         * instead of a 409 it would have to explain away. */
+        char b[192];
+        snprintf(b, sizeof b, "{\"state\":\"stored\",\"bytes\":%d,\"unchanged\":true}", got);
+        return httpd_resp_sendstr(req, b);
+    }
     if (ee != ESP_OK) {
         /* The reason goes in the body, not only the status line: whoever is at this
          * page has no serial cable and no reason to go and get one. */
@@ -9443,6 +9483,29 @@ static esp_err_t h_manifest(httpd_req_t *req)
     return httpd_resp_sendstr(req, out);
 }
 
+/* F3: the three flash blobs the browser refetches wholesale — the settings page,
+ * the map kit, the icon — go out one segment per write (send_paced), not one
+ * httpd_resp_send of the whole file. One write makes lwIP chain pbufs out of the
+ * fragmented internal heap, and the chain is what dies under load; one segment
+ * asks for one buffer. A short body is a truncated page, so the socket is
+ * aborted rather than left for the client to cache half a file. */
+static esp_err_t send_blob(httpd_req_t *req, const char *route, const void *blob, size_t len)
+{
+    size_t left = 0;
+    bool budgeted = false;
+    const esp_err_t r = send_paced(req, blob, len, &left, &budgeted);
+    if (left) {
+        ESP_LOGW(TAG, "%s: %s after %u of %u B (internal free %u B, largest %u B)",
+                 route, budgeted ? "out of budget" : "socket refused more",
+                 (unsigned)(len - left), (unsigned)len,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        sock_abort_on_close(req);
+        return ESP_FAIL;
+    }
+    return r;
+}
+
 extern const uint8_t orbmap_js_gz_start[] asm("_binary_orbmap_js_gz_start");
 extern const uint8_t orbmap_js_gz_end[]   asm("_binary_orbmap_js_gz_end");
 
@@ -9452,14 +9515,16 @@ static esp_err_t h_maps_js(httpd_req_t *req)
     httpd_resp_set_type(req, "application/javascript");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return httpd_resp_send(req, (const char *)orbmap_js_gz_start, orbmap_js_gz_end - orbmap_js_gz_start);
+    return send_blob(req, "GET /orbmap.js", orbmap_js_gz_start,
+                     (size_t)(orbmap_js_gz_end - orbmap_js_gz_start));
 }
 
 static esp_err_t h_icon(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "image/png");
     httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
-    return httpd_resp_send(req, (const char *)icon_png_start, icon_png_end - icon_png_start);
+    return send_blob(req, "GET /icon.png", icon_png_start,
+                     (size_t)(icon_png_end - icon_png_start));
 }
 
 /* §67: one address, two pages. A setup boot (no working network, §66) serves the
@@ -9471,8 +9536,8 @@ static esp_err_t h_index(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (s_setup_boot) return httpd_resp_send(req, HTML_LANDING, HTTPD_RESP_USE_STRLEN);
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return httpd_resp_send(req, (const char *)settings_html_gz_start,
-                           settings_html_gz_end - settings_html_gz_start);
+    return send_blob(req, "GET / settings", settings_html_gz_start,
+                     (size_t)(settings_html_gz_end - settings_html_gz_start));
 }
 
 
@@ -10534,7 +10599,7 @@ bool orb_net_card_on_glass(void)
  * a confident wrong one (§3.4).  A static buffer, like the accessor above it. */
 const char *orb_net_page_url(void)
 {
-    static char url[48];
+    EXT_RAM_BSS_ATTR static char url[48];   /* PSRAM (F2): a printed string, CPU-only */
     if (s_ip[0] == '\0' && !s_ap_up) return "";
     snprintf(url, sizeof url, "http://%s/", s_ip[0] != '\0' ? s_ip : NET_GATE_AP_IP);
     return url;

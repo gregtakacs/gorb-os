@@ -194,6 +194,7 @@ bool install_decide(const orbapp_hdr_t *h, const orbapp_install_slots_t *sl,
 #include "sd/orb_sd.h"          /* lock/unlock, mounted, name_ok, path */
 #include "app/orb_app_seal.h"   /* K1-3: the seal's pack/parse and the boot rule */
 #include "orb_sig.h"            /* K1-3: the install-time signature check */
+#include "orb_tls_mem.h"        /* F2: the scoped PSRAM switch around that check */
 #include "orb_sigstore.h"       /* K1-3: developer mode, the legacy list, the downlog */
 #include "orb_version.h"        /* K1-3: the one version order */
 #include "orb_confirm.h"        /* K1-3: the knob's ask on a LAN downgrade */
@@ -691,8 +692,12 @@ static esp_err_t sig_gate(const appsrc_t *src, const orbapp_hdr_t *h, orb_seal_t
 {
     orb_sig_verdict_t v;
     memset(&v, 0, sizeof v);
+    orb_tls_mem_psram_begin();   /* F2: the verify's mbedTLS working set goes to PSRAM; the
+                                  * install worker holds no scope outside this call, and a PSRAM
+                                  * exhaustion here falls back to internal, as today */
     orb_sig_app_check(sig_src_read, (void *)src, src_len(src), h->slug, h->version,
                       orb_trusted_keys, orb_trusted_keys_n, &v);
+    orb_tls_mem_psram_end();     /* every switch below reads the captured verdict only */
     memset(seal, 0, sizeof *seal);
     switch (v.result) {
         case ORB_SIG_OK:
@@ -2021,6 +2026,51 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n)
     return ESP_OK;
 }
 
+/* Byte-for-byte compare two card files. Sizes first (stat), then the bytes in
+ * chunks. Used only when the header identity tuple already matched, so "identical"
+ * here means the two files really are the same bytes — not merely the same stamp.
+ * A tuple match cannot see a K1 signature trailer or any byte the region CRCs do
+ * not cover (bench F3), and only this comparison may call a re-upload unchanged.
+ *
+ * Returns true only when the two files are the same length AND every byte agrees.
+ * A stat/open/read failure is "different" (never identical — the door fails safe
+ * toward replacing or refusing, and a card read that died must not be filed as a
+ * quiet re-send). The two 512-byte read buffers live in PSRAM, not the httpd task's
+ * 8 KB stack and not internal RAM: this runs under the card lock on the httpd task,
+ * and the FatFs chain already spends most of that stack (orb_app_upload_end's own
+ * comment). A single heap_caps_malloc backs both halves; freed on every path. */
+enum { APP_CMP_CHUNK = 512 };
+static bool app_upload_bytes_identical(const char *path_new, const char *path_old)
+{
+    struct stat sn, so;
+    if (stat(path_new, &sn) != 0 || stat(path_old, &so) != 0)
+        return false;                              /* unreadable: not identical */
+    if (sn.st_size != so.st_size)
+        return false;                              /* different sizes are different */
+
+    const int f_new = open(path_new, O_RDONLY);
+    if (f_new < 0) return false;
+    const int f_old = open(path_old, O_RDONLY);
+    if (f_old < 0) { close(f_new); return false; }
+
+    uint8_t *buf = heap_caps_malloc(2 * APP_CMP_CHUNK, MALLOC_CAP_SPIRAM);
+    if (!buf) buf = malloc(2 * APP_CMP_CHUNK);     /* only when PSRAM gave none */
+    bool same = (buf != NULL);
+    size_t npos = 0, opos = 0;
+    while (same && npos < (size_t)sn.st_size) {
+        size_t want = (size_t)sn.st_size - npos;
+        if (want > APP_CMP_CHUNK) want = APP_CMP_CHUNK;
+        if (rd_at(f_new, &npos, buf, want) != (ssize_t)want) same = false;
+        else if (rd_at(f_old, &opos, buf + APP_CMP_CHUNK, want) != (ssize_t)want) same = false;
+        else if (memcmp(buf, buf + APP_CMP_CHUNK, want) != 0) same = false;
+    }
+    if (buf) heap_caps_free(buf);                   /* plain malloc pairs with this too */
+    close(f_new); close(f_old);
+    if (!same)
+        ESP_LOGI(TAG, "app upload: \"%s\" shares its header but not its bytes", path_old);
+    return same;
+}
+
 esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
 {
     orb_app_up_t *const up = *u;
@@ -2096,9 +2146,19 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
                  * about which release sat in the slot. The art words on both sides are
                  * zero because
                  * app_hdr_validate just refused any file that carried art (D21). */
-                unlink(up->tmp); orb_sd_unlock(); free(up);
-                ESP_LOGI(TAG, "app upload of \"%s\" is unchanged — kept as is", h.slug);
-                return ESP_OK;
+                /* A tuple match is only a cheap first test, never the verdict. The
+                 * tuple cannot see the K1 trailer the signer appends after every CRC'd
+                 * region, nor any byte the header's CRCs leave uncovered — so an
+                 * unsigned container and its signed twin of one stamp compared equal
+                 * and the signed bytes were dropped while the reply said "stored"
+                 * (bench F3, integration-16cdceba). A file is unchanged ONLY when it
+                 * is byte-identical; a same-stamp file that differs falls through to
+                 * the refuse/replace decision below. */
+                if (app_upload_bytes_identical(up->tmp, final)) {
+                    unlink(up->tmp); orb_sd_unlock(); free(up);
+                    ESP_LOGI(TAG, "app upload of \"%s\" is byte-identical — kept as is", h.slug);
+                    return ORB_APP_UPLOAD_KEPT;
+                }
             }
             if (!overwrite) {
                 unlink(up->tmp); orb_sd_unlock(); free(up);

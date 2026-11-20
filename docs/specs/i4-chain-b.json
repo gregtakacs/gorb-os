@@ -1,0 +1,53 @@
+{
+  "name": "i4b-gorb",
+  "repo": "../..",
+  "base": "delegate/i4-2-cards-take-glass",
+  "retries": 2,
+  "timeout": 5400,
+  "gate": "bash docs/specs/i4-gate.sh",
+  "steps": [
+    {
+      "name": "i4-3-upload-bytes",
+      "spec": "docs/specs/i4-3-upload-bytes.md",
+      "hard": true,
+      "scope": [
+        "main/app/orb_app_install.c",
+        "main/app/orb_app_install.h",
+        "main/net/orb_net.c",
+        "tools/host_app_upload_test.py",
+        "tools/orb-manager/internal/orbfake/apps.go",
+        "tools/orb-manager/internal/orbfake/apps_test.go"
+      ],
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH; python3 tools/host_app_upload_test.py | tail -3 && python3 tools/host_app_upload_test.py --mutations | tail -3 && T=$(mktemp -d) && git archive c2b6649e | tar -x -C \"$T\" && { python3 tools/host_app_upload_test.py --root \"$T\" > \"$T/old.log\" 2>&1; test $? != 0; } && grep -iE 'fail' \"$T/old.log\" | head -5 && python3 tools/host_orbapp_install_test.py | tail -1 && python3 tools/host_orbapp_wasm_test.py | tail -1 && (cd tools/orb-manager && go test ./internal/orbfake/ -count=1 -run 'Upload' | tail -3) && git diff --exit-code delegate/i4-2-cards-take-glass -- main/menu main/input main/sign main/net/orb_auth.c tools/host_orbapp_install_test.py tools/host_orbapp_wasm_test.py tools/host_menu_test.py docs/specs/i4-gate.sh docs/specs/i4-dram-check.sh && bash docs/specs/i4-gate.sh"
+    },
+    {
+      "name": "i4-4-internal-ram",
+      "spec": "docs/specs/i4-4-internal-ram.md",
+      "scope": [
+        "main/net/orb_net.c",
+        "main/sign/orb_sig.c",
+        "main/net/orb_tls_mem.c",
+        "main/net/orb_tls_mem.h",
+        "main/app/orb_app_install.c",
+        "main/menu/menu_view.c",
+        "tools/host_sig_test.py",
+        "tools/host_sig_driver.c",
+        "tools/host_heap_test.py",
+        "tools/orb-manager/internal/orbfake/",
+        "tools/orb-manager/*_test.go",
+        "tools/orb-manager/contract/"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_sig_test.py | tail -2 && python3 tools/host_sig_test.py --heap | tail -12 && python3 tools/host_sig_test.py --soak 200 | tail -3 && python3 tools/host_heap_test.py | tail -3 && python3 tools/host_heap_test.py --mutations | tail -3 && bash docs/specs/i4-dram-check.sh && git diff --exit-code delegate/i4-3-upload-bytes -- main/input main/net/orb_auth.c main/net/orb_auth.h main/net/settings.html sdkconfig.defaults apps tools/host_menu_test.py tools/host_app_upload_test.py tools/host_auth_names_test.py docs/specs/i4-gate.sh docs/specs/i4-dram-check.sh && bash docs/specs/i4-gate.sh",
+      "hard": true
+    },
+    {
+      "name": "i4-5-heap-soak",
+      "spec": "docs/specs/i4-5-heap-soak.md",
+      "scope": [
+        "tools/bench/heap_soak.py",
+        "tools/host_heap_soak_test.py"
+      ],
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH; python3 -m py_compile tools/bench/heap_soak.py tools/host_heap_soak_test.py && python3 tools/host_heap_soak_test.py | tail -4 && python3 tools/host_bench_sign_test.py | tail -2 && git diff --exit-code delegate/i4-4-internal-ram -- main tools/bench/orbsign.py tools/bench/heap_watch.py tools/host_bench_sign_test.py apps tools/orb-manager docs/specs/i4-gate.sh docs/specs/i4-dram-check.sh && bash docs/specs/i4-gate.sh"
+    }
+  ]
+}

@@ -2,17 +2,27 @@
  * host_sig_driver.c — host entry point around the orb signature checker.
  *
  * Prints the same one-line verdicts as `tools/orbsign.py verify-*` so the
- * host suite can diff the two implementations:
+ * suite can diff the two implementations:
  *
  *   host_sig_driver --noop
  *   host_sig_driver fw FILE
  *   host_sig_driver app FILE SLUG VERSION
  *   host_sig_driver fwver FILE
  *   host_sig_driver ver INSTALLED INCOMING     (newer|identical|ask CMP)
+ *   host_sig_driver heapfw FILE                fw, plus a heap: accounting line
+ *   host_sig_driver heapapp FILE SLUG VERSION  app, plus a heap: accounting line
+ *   host_sig_driver --leakproof                leaks on purpose (LSan self-test)
+ *
+ * heapfw/heapapp count every calloc the check performs — the whole mbedTLS
+ * working set is a calloc/malloc-and-free pair, so counting those two is
+ * counting it (docs/specs: the PSRAM switch must leave nothing live). They
+ * link with -Wl,--wrap=calloc -Wl,--wrap=free (host_sig_test.py --heap builds
+ * that); without the link flags the verbs are not offered.
  *
  * Reads whole files into memory (host side only; the library streams).
  */
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +30,90 @@
 #include "orb_sig.h"
 #include "orb_trusted_keys.h"
 #include "orb_version.h"
+
+/* A fixed table of live calloc/malloc blocks. The window opens after the file
+ * buffer exists (so the buffer's own free is a mismatch and mismatches are
+ * ignored) and closes when the verdict is in: peak is the high water of live
+ * bytes, allocs the calls, live_after what is still held. A few hundred live
+ * blocks per check, so a plain scan beats any hash and its deletion bugs. */
+#define HEAP_TBL 1024u
+static struct { const void *p; size_t n; } s_heap[HEAP_TBL];
+static size_t s_heap_live, s_heap_peak, s_heap_allocs;
+static int s_heap_on;
+
+static void heap_note(const void *p, size_t n)
+{
+    unsigned i;
+    for (i = 0; i < HEAP_TBL; i++) {
+        if (s_heap[i].p == NULL) {
+            break;
+        }
+    }
+    if (i == HEAP_TBL) {
+        fprintf(stderr, "host_sig_driver: heap table full\n");
+        exit(4);
+    }
+    s_heap[i].p = p;
+    s_heap[i].n = n;
+    s_heap_live += n;
+    s_heap_allocs++;
+    if (s_heap_live > s_heap_peak) {
+        s_heap_peak = s_heap_live;
+    }
+}
+
+static void heap_drop(const void *p)
+{
+    unsigned i;
+    for (i = 0; i < HEAP_TBL; i++) {
+        if (s_heap[i].p == p) {
+            s_heap_live -= s_heap[i].n;
+            s_heap[i].p = NULL;
+            return;
+        }
+    }
+    /* not ours: a malloc the C runtime made, or the file buffer read in
+     * before the window opened. free it and say nothing. */
+}
+
+static void heap_reset(void)
+{
+    memset(s_heap, 0, sizeof s_heap);
+    s_heap_live = s_heap_peak = s_heap_allocs = 0;
+    s_heap_on = 1;
+}
+
+void __wrap_free(void *p)
+{
+    extern void __real_free(void *);
+    if (p == NULL) {
+        return;
+    }
+    if (s_heap_on) {
+        heap_drop(p);
+    }
+    __real_free(p);
+}
+
+void *__wrap_calloc(size_t nm, size_t size)
+{
+    extern void *__real_calloc(size_t, size_t);
+    void *p = __real_calloc(nm, size);
+    if (p != NULL && s_heap_on) {
+        heap_note(p, nm * size);
+    }
+    return p;
+}
+
+static void print_verdict(const orb_sig_verdict_t *v);
+
+static void print_heap(const orb_sig_verdict_t *v)
+{
+    print_verdict(v);
+    printf("heap: peak=%zu allocs=%zu live_after=%zu\n",
+           s_heap_peak, s_heap_allocs, s_heap_live);
+    s_heap_on = 0;
+}
 
 static int read_file(const char *path, uint8_t **out, size_t *len)
 {
@@ -92,10 +186,20 @@ int main(int argc, char **argv)
     int rc = 1;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: host_sig_driver --noop|fw FILE|app FILE SLUG VERSION|fwver FILE|ver A B\n");
+        fprintf(stderr, "usage: host_sig_driver --noop|--leakproof|fw FILE|app FILE SLUG VERSION"
+                        "|fwver FILE|ver A B|heapfw FILE|heapapp FILE SLUG VERSION\n");
         return 2;
     }
     if (strcmp(argv[1], "--noop") == 0) {
+        return 0;
+    }
+    if (strcmp(argv[1], "--leakproof") == 0) {
+        /* host_heap_test/host_sig_test --soak call this: a block made
+         * unreachable on purpose. ASan+LSan must report it; an environment
+         * where they do not gets no soak at all, and says so. */
+        void *volatile p = malloc(65536);
+        void *volatile *q = &p;
+        *q = NULL;
         return 0;
     }
     if (strcmp(argv[1], "ver") == 0) {
@@ -128,26 +232,40 @@ int main(int argc, char **argv)
         free((void *) mem.data);
         return rc2;
     }
-    if (strcmp(argv[1], "fw") == 0) {
-        if (argc != 3 || read_file(argv[2], (uint8_t **) &mem.data, &mem.len) != 0) {
+    if (strcmp(argv[1], "fw") == 0 || strcmp(argv[1], "heapfw") == 0 ||
+        strcmp(argv[1], "app") == 0 || strcmp(argv[1], "heapapp") == 0) {
+        int heap = argv[1][0] == 'h';
+        int is_app = strcmp(argv[1], "app") == 0 || strcmp(argv[1], "heapapp") == 0;
+        if (read_file(argv[2], (uint8_t **) &mem.data, &mem.len) != 0) {
             return 1;
         }
-        orb_sig_fw_check(mem_read_fn, &mem, mem.len, orb_trusted_keys, orb_trusted_keys_n, &v);
-    } else if (strcmp(argv[1], "app") == 0) {
-        if (argc != 5 || read_file(argv[2], (uint8_t **) &mem.data, &mem.len) != 0) {
-            return 1;
+        heap_reset();   /* the window: what read_file malloced stays out of it,
+                         * and its free at the end is an ignored mismatch */
+        if (is_app) {
+            if (argc != 5) {
+                return 2;
+            }
+            orb_sig_app_check(mem_read_fn, &mem, mem.len, argv[3], argv[4],
+                              orb_trusted_keys, orb_trusted_keys_n, &v);
+        } else {
+            if (argc != 3) {
+                return 2;
+            }
+            orb_sig_fw_check(mem_read_fn, &mem, mem.len, orb_trusted_keys,
+                             orb_trusted_keys_n, &v);
         }
-        orb_sig_app_check(mem_read_fn, &mem, mem.len, argv[3], argv[4],
-                          orb_trusted_keys, orb_trusted_keys_n, &v);
-    } else {
-        return 2;
+        if (heap) {
+            print_heap(&v);
+        } else {
+            print_verdict(&v);
+        }
+        free((void *) mem.data);
+        if (v.result == ORB_SIG_OK) {
+            rc = 0;
+        } else if (v.result == ORB_SIG_UNSIGNED) {
+            rc = 3;
+        }
+        return rc;
     }
-    print_verdict(&v);
-    free((void *) mem.data);
-    if (v.result == ORB_SIG_OK) {
-        rc = 0;
-    } else if (v.result == ORB_SIG_UNSIGNED) {
-        rc = 3;
-    }
-    return rc;
+    return 2;
 }

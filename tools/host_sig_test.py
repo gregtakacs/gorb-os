@@ -7,6 +7,8 @@ on mbedTLS) and the Python reference (`tools/orbsign.py`) — and asserts both
 answer with the expected one-line verdict.
 
   python3 tools/host_sig_test.py                  run the suite
+  python3 tools/host_sig_test.py --heap           per-check allocation accounting
+  python3 tools/host_sig_test.py --soak N         every vector, N times, ASan+LSan
   python3 tools/host_sig_test.py --check-vectors  re-verify tests/fixtures/k1
   python3 tools/host_sig_test.py --cli OUT [--keys-dir DIR]   build only
   python3 tools/host_sig_test.py --gen-vectors    rewrite tests/fixtures/k1
@@ -65,6 +67,11 @@ class Driver:
     def verdict(self, *args):
         rc, out = self.run(*args)
         return out.splitlines()[0] if out else "io"
+
+    def raw(self, *args):
+        r = subprocess.run([self.exe] + list(args), capture_output=True, text=True,
+                           timeout=120)
+        return r.returncode, (r.stdout or ""), (r.stderr or "")
 
 
 def mbedtls_source():
@@ -126,28 +133,33 @@ ORB_VER_C = os.path.join(ROOT, "main", "sign", "orb_version.c")
 SAN = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 
 
-def build_driver(keys_dir, out_exe, libdir, incdir):
+def build_driver(keys_dir, out_exe, libdir, incdir, san=True, ldextra=()):
     tmp = tempfile.mkdtemp(prefix="orb-sig-")
     keys_c = os.path.join(tmp, "orb_trusted_keys_gen.c")
     gen_key_list(keys_dir, keys_c)
     base = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-O1",
             "-I", os.path.join(ROOT, "main", "sign"), "-I", incdir,
-            ORB_SIG_C, ORB_VER_C, keys_c, DRIVER_C]
-    cmd = ["gcc"] + base + SAN + ["-L", libdir, "-lmbedcrypto", "-lm", "-o", out_exe]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit("host_sig_test: driver build failed:\n" + r.stderr[-2000:])
-    if os.path.exists(out_exe):
-        p = subprocess.run([out_exe, "--noop"], capture_output=True)
-        if p.returncode != 0:
-            os.unlink(out_exe)
-        else:
-            return tmp
-    # sanitizer runtime cannot start here: rebuild without sanitizers
-    if not getattr(build_driver, "noted", False):
-        print("NOTE: sanitizers unavailable in this environment; rebuilt the driver without them")
-        build_driver.noted = True
-    cmd = ["gcc"] + base + ["-L", libdir, "-lmbedcrypto", "-lm", "-o", out_exe]
+            ORB_SIG_C, ORB_VER_C, keys_c, DRIVER_C,
+            # the driver's accounting wrappers need their __real_ counterparts
+            # linked in every build; they idle unless a heap verb opens a window
+            "-Wl,--wrap=calloc", "-Wl,--wrap=free"]
+    if san:
+        cmd = ["gcc"] + base + SAN + list(ldextra) + ["-L", libdir, "-lmbedcrypto", "-lm", "-o", out_exe]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit("host_sig_test: driver build failed:\n" + r.stderr[-2000:])
+        if os.path.exists(out_exe):
+            p = subprocess.run([out_exe, "--noop"], capture_output=True)
+            if p.returncode != 0:
+                os.unlink(out_exe)
+            else:
+                return tmp
+        # sanitizer runtime cannot start here: rebuild without sanitizers
+        if not getattr(build_driver, "noted", False):
+            print("NOTE: sanitizers unavailable in this environment; rebuilt the driver without them")
+            build_driver.noted = True
+        ldextra = ()
+    cmd = ["gcc"] + base + list(ldextra) + ["-L", libdir, "-lmbedcrypto", "-lm", "-o", out_exe]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit("host_sig_test: driver build (no sanitizers) failed:\n" + r.stderr[-2000:])
@@ -856,7 +868,125 @@ def check_vectors(drivers, vecdir=None):
                        "verify-image", ["--keys-dir", kd, path], expect)
 
 
+# ---- the PSRAM working-set heap accounting (--heap) ---------------------------
+
+def heap_cases(workdir, libdir, incdir):
+    """Every signature check must return every byte it took. The driver wraps
+    calloc/free around just the check (tools/host_sig_driver.c), built without
+    sanitizers so nothing but mbedTLS and orb_sig moves the numbers. The
+    firmware case is the RSA-3072 release key, the app case the P-256 app key —
+    the two working sets the board switches to PSRAM under a scope."""
+    exe = os.path.join(workdir, "driver-heap")
+    build_driver(TRUSTED, exe, libdir, incdir, san=False,
+                 ldextra=["-Wl,--wrap=calloc", "-Wl,--wrap=free"])
+    drv = Driver(exe, "heap")
+    plain = open(os.path.join(FIX, "plain.orbapp"), "rb").read()
+    slug, version = parse_header_app(os.path.join(FIX, "plain.orbapp"))
+    base = build_image([b"A" * 1024, b"B" * 512])
+    sra = sign_image_bytes(base, ["TEST-ONLY-release-a.pem"], workdir=workdir)
+    sa = app_sign_bytes(plain, ["TEST-ONLY-app-a.pem"], workdir=workdir)
+    cases = []
+    def put(name, args, data, expect, ran_check):
+        path = os.path.join(workdir, "heap-" + name)
+        with open(path, "wb") as f:
+            f.write(data)
+        cases.append((name, args, path, expect, ran_check))
+    put("fw-rsa3072-ok", ("heapfw",), sra, "ok release", True)
+    put("fw-rsa3072-unsigned", ("heapfw",), pad_image(base), "unsigned", False)
+    put("fw-rsa3072-tampered", ("heapfw",), flip(sra, 100), "tampered", True)
+    put("app-p256-ok", ("heapapp",), sa, "ok app", True)
+    put("app-p256-unsigned", ("heapapp",), plain, "unsigned", False)
+    put("app-p256-tampered", ("heapapp",), flip(sa, 300), "tampered", True)
+    for name, verb, path, expect, ran_check in cases:
+        argv = list(verb) + [path]
+        if verb[0] == "heapapp":
+            argv += [slug, version]
+        rc, out, err = drv.raw(*argv)
+        lines = out.strip().splitlines()
+        want_ok = expect.startswith("ok")
+        got = lines[0] if lines else "io"
+        ok = (got == expect or got.startswith(expect + " ")) if want_ok \
+            else expect_of(got) == expect
+        check("heap verdict " + name, ok,
+              "got %r want %r (%s)" % (lines[:1], expect, err[-200:]))
+        m = [ln for ln in lines if ln.startswith("heap: ")]
+        check("heap line " + name, len(m) == 1, out[-200:])
+        if not m:
+            continue
+        g = dict(p.split("=", 1) for p in m[0].split()[1:])
+        peak, allocs, live = int(g["peak"]), int(g["allocs"]), int(g["live_after"])
+        check("heap live_after==0 " + name, live == 0, m[0])
+        check("heap allocs seen " + name, allocs > 0 if ran_check else True,
+              "the wrap caught nothing: %s" % m[0])
+        if ran_check:
+            check("heap peak plausible " + name, 256 <= peak <= 8 * 1024 * 1024, m[0])
+        print("heap: %s peak=%d allocs=%d live_after=%d" % (name, peak, allocs, live))
+
+
+# ---- the sanitizer soak (--soak N) ---------------------------------------------
+
+def leak_proof(drv):
+    """The soak is only worth running if LeakSanitizer actually reports the
+    leak this build makes on purpose. Prove it first; refuse if not."""
+    rc, out, err = drv.raw("--leakproof")
+    blob = out + err
+    if rc == 0 or "LeakSanitizer" not in blob:
+        sys.exit("host_sig_test: LeakSanitizer is not active here "
+                 "(--leakproof exited %d, no report) — refusing to soak" % rc)
+    print("soak: LeakSanitizer reported the deliberate leak (proof holds)")
+
+
+def soak(rounds, workdir, libdir, incdir):
+    """Every fixture vector, N times, under ASan+UBSan+LSan: the check runs
+    thousands of times per orb-day on a hub-driven OTA fleet, and one lost
+    allocation per check is a board that wedges at 3 a.m."""
+    exe = os.path.join(workdir, "driver-soak")
+    build_driver(TRUSTED, exe, libdir, incdir, san=True)
+    exe_aonly = os.path.join(workdir, "driver-soak-aonly")
+    build_driver(AONLY, exe_aonly, libdir, incdir, san=True)
+    drv = Driver(exe, "soak")
+    leak_proof(drv)
+    vdir = os.path.join(workdir, "soak-vec")
+    os.makedirs(vdir, exist_ok=True)
+    todo = []
+    for c in vector_cases(workdir):
+        if c["kind"] == "sums":
+            continue  # the sums checker is orbsign.py; orb_sig.c never runs it
+        ext = ".orbapp" if c["kind"] == "app" else ".bin"
+        path = os.path.join(vdir, c["name"] + ext)
+        with open(path, "wb") as f:
+            f.write(c["file"])
+        argv = ["app", path, c.get("slug", ""), c.get("version", "")] \
+            if c["kind"] == "app" else ["fw", path]
+        todo.append((c["name"], argv, c["expect"],
+                     exe_aonly if c["keys"] == "a-only" else exe))
+    bad = 0
+    for r in range(rounds):
+        for name, argv, expect, which in todo:
+            rc, out, err = Driver(which, "soak").raw(*argv)
+            line = out.strip().splitlines()[0] if out.strip() else "io"
+            ok = (line == expect or line.startswith(expect + " ")) \
+                if expect.startswith("ok") else expect_of(line) == expect
+            if not ok or "Sanitizer" in err:
+                bad += 1
+                print("FAIL soak r%d %s: rc=%d line=%r %s" % (r, name, rc, line,
+                                                               err[-400:]))
+        if bad:
+            break
+    check("soak %d rounds x %d vectors clean" % (rounds, len(todo)), bad == 0,
+          "%d bad runs" % bad)
+    print("soak: %d rounds x %d vectors, %d bad" % (rounds, len(todo), bad))
+
+
 # ---- main ---------------------------------------------------------------------
+
+def report():
+    n, f = CHECKS[0], FAILS
+    for line in f:
+        print("FAIL " + line)
+    print("host_sig_test: %d checks, %d failed" % (n, len(f)))
+    return 1 if f else 0
+
 
 def main(argv):
     if argv[:1] == ["--cli"]:
@@ -868,6 +998,17 @@ def main(argv):
         build_driver(keys_dir, out, libdir, incdir)
         print("host_sig_test: built %s for %s" % (out, keys_dir))
         return 0
+    if argv[:1] == ["--heap"]:
+        libdir, incdir = mbedtls_lib()
+        heap_cases(tempfile.mkdtemp(prefix="orb-sig-heap-"), libdir, incdir)
+        return report()
+    if argv[:1] == ["--soak"]:
+        n = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
+        if n < 1:
+            sys.exit("host_sig_test: --soak needs a round count, e.g. --soak 200")
+        libdir, incdir = mbedtls_lib()
+        soak(n, tempfile.mkdtemp(prefix="orb-sig-soak-"), libdir, incdir)
+        return report()
     libdir, incdir = mbedtls_lib()
     workdir = tempfile.mkdtemp(prefix="orb-sig-suite-")
     drivers = {}

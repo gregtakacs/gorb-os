@@ -9,6 +9,7 @@
 package orbfake
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -157,6 +158,14 @@ type CardApp struct {
 	Sig     string
 	SigRole string
 	Held    string
+
+	// sha is the SHA-256 of the exact container bytes last stored for this row — the
+	// double's stand-in for the firmware's byte comparison (orb_app_install.c's
+	// app_upload_bytes_identical). Unexported on purpose: it is not part of any JSON
+	// the double serves, only the rule the upload door decides on. A row this field is
+	// zero on (a hand-seeded fixture, or anything before an upload) reads as "different"
+	// from any real container, so a first upload over it still needs overwrite.
+	sha [sha256.Size]byte
 }
 
 // slotVersion is the installed row's declared stamp: what the slot was built from, not
@@ -1030,9 +1039,12 @@ func (o *Orb) serveAppUninstall(w http.ResponseWriter, r *http.Request) {
 // serveAppUpload mirrors h_app_upload: 411 with no declared length, 413 refused on the
 // declared length before a byte is read, 409 against a concurrent upload, and the
 // destination taken from the container's own header rather than any caller-supplied name.
-// A theme container is named rather than miscalled — the two magics differ on purpose.
-// The double reads the header words it needs and stops there: it does not check the
-// geometry CRC, so a test that needs a CRC refusal needs a real orb.
+// A duplicate on the same slug follows the firmware's byte-identical rule (bench F3): an
+// identical re-send answers 200 unchanged with nothing written, a differing file is refused
+// 409 without ?overwrite=1 and replaces with it. A theme container is named rather than
+// miscalled — the two magics differ on purpose. The double reads the header words it needs
+// and stops there: it does not check the geometry CRC, so a test that needs a CRC refusal
+// needs a real orb.
 func (o *Orb) serveAppUpload(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength < 0 {
 		writeJSON(w, 411, `{"error":"Content-Length required"}`)
@@ -1075,15 +1087,31 @@ func (o *Orb) serveAppUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prev := o.apps[slug]
-	if prev != nil && prev.Stem != "" && r.URL.Query().Get("overwrite") != "1" {
-		writeJSON(w, 409, `{"error":"a different app with that name is already on the card",`+
-			`"overwrite":false}`)
-		return
+	// The upload door's byte-identical rule, following the firmware (bench F3): a
+	// container already on the card is "unchanged" only when its bytes match to the
+	// bit, not when its header merely shares a stamp. The double cannot read the card,
+	// so it keeps the SHA-256 of the bytes last stored under this slug and compares
+	// that. An identical re-send is accepted with no overwrite — exactly the firmware's
+	// ORB_APP_UPLOAD_KEPT — while a differing same-slug file is refused without
+	// overwrite and replaces with it. (Today's firmware never refused an identical
+	// re-send; this double used to, so this also closes that divergence.)
+	sum := sha256.Sum256(body)
+	if prev != nil && prev.Stem != "" {
+		if prev.sha == sum {
+			writeJSON(w, 200, fmt.Sprintf(`{"state":"stored","bytes":%d,"unchanged":true}`, len(body)))
+			return
+		}
+		if r.URL.Query().Get("overwrite") != "1" {
+			writeJSON(w, 409, `{"error":"a different app with that name is already on the card",`+
+				`"overwrite":false}`)
+			return
+		}
 	}
 	up := CardApp{Stem: slug, Slug: slug, Title: headerField(body, wTitle, titleBytes),
 		AppID: hdr[wAppID], Caps: hdr[wCaps], Serial: hdr[wSerial], Period: hdr[wPeriodMs],
 		NSet: hdr[wNSettings], ArtSz: hdr[wArtSize], Bytes: uint32(len(body)),
-		Version: headerField(body, wVersion, versionBytes), Editor: uploadedEditor(body)}
+		Version: headerField(body, wVersion, versionBytes), Editor: uploadedEditor(body),
+		sha: sum}
 	if prev != nil {
 		// A card write replaces the FILE and leaves the slot alone: the dial keeps
 		// running what it installed, which is the whole reason K1's order has two sides

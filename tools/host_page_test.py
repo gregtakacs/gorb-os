@@ -1722,7 +1722,7 @@ typedef struct { char slug[32]; uint32_t crc; } appent_t;
 static appent_t g_app[MAXE]; static int g_napp;
 static int g_card, g_nomem;
 static uint32_t g_seed = 1;
-static long g_preads, g_maxpiece, g_aborts, g_pf_k; static int g_pf_code;
+static long g_preads, g_maxpiece, g_aborts, g_activity, g_pf_k; static int g_pf_code;
 
 bool orb_page_os_app(const char *slug, uint32_t *crc)
 {
@@ -1765,7 +1765,9 @@ void orb_page_os_random(void *dst, size_t n)
 void *orb_page_os_alloc(size_t n) { if (g_nomem) return NULL; return malloc(n); }
 void orb_page_os_free(void *p) { free(p); }
 void orb_page_os_abort(httpd_req_t *req) { (void)req; g_aborts++; }
-void orb_page_os_activity(void) { }       /* ruling 28's hit: the text lint below holds both calls */
+void orb_page_os_activity(void) { g_activity++; }  /* ruling 28 revised: the lease's one cheap
+                                                   * call; counted per request and said on the
+                                                   * line below, so the checks can watch it */
 
 /* --------------------------------------------------------------- httpd fake --- */
 #define MXH 24
@@ -1899,7 +1901,7 @@ static void req_reset(void)
     g_nch = 0; g_mxch = 0; g_closed = 0; g_viol = 0; g_nih = 0;
     g_rb = NULL; g_rlen = 0; g_rcur = 0; g_osran = 0; g_appran = 0; g_apuri[0] = 0;
 }
-static void counters_reset(void) { g_preads = 0; g_maxpiece = 0; g_aborts = 0; }
+static void counters_reset(void) { g_preads = 0; g_maxpiece = 0; g_aborts = 0; g_activity = 0; }
 
 static void say_req(int rc)
 {
@@ -1922,7 +1924,7 @@ static void say_req(int rc)
     printf(" nch=%d mxch=%ld cls=%d viol=%d osr=%d apr=%d apu=", g_nch, g_mxch, g_closed,
            g_viol, g_osran, g_appran);
     if (g_appran) outhex((const unsigned char *)g_apuri, strlen(g_apuri)); else printf("-");
-    printf(" pn=%ld pmx=%ld ab=%ld\n", g_preads, g_maxpiece, g_aborts);
+    printf(" pn=%ld pmx=%ld ab=%ld act=%ld\n", g_preads, g_maxpiece, g_aborts, g_activity);
     counters_reset();
     fflush(stdout);
 }
@@ -2241,7 +2243,7 @@ def parse_resp(line):
             hd[k] = v
     out["hd"] = hd
     out["bd"] = bytes.fromhex(out["bd"])
-    for k in ("rc", "nch", "cls", "viol", "osr", "apr", "pn", "pmx", "ab", "mxch"):
+    for k in ("rc", "nch", "cls", "viol", "osr", "apr", "pn", "pmx", "ab", "mxch", "act"):
         out[k] = int(out[k])
     out["apu"] = bytes.fromhex(out["apu"]).decode() if out["apu"] != "-" else ""
     return out
@@ -2703,6 +2705,9 @@ def http_checks(h, reg):
     r = http_req(h, GM, "/apps/pagec/")
     check(r["st"] == "404 Not Found" and r["bd"] == SENT_NOPAGE,
           "T-not-installed: a region without page/index.html has no page")
+    check(r["act"] == 1,
+          "ruling 28 revised: the door stamps the lease before it reads the URI: a refused "
+          "page still says the card was the page's a moment ago (got act=%d)" % r["act"])
     region("pagea", "a", 47000, mode=2)             # the card file is a different build
     r = member("")
     check(r["st"] == "409 Conflict" and r["bd"] == SENT_VERSION,
@@ -2711,6 +2716,9 @@ def http_checks(h, reg):
     region("pagea", "a", 43521)
     r = member("")
     check(r["st"] == "200 OK", "and it recovers the moment the card matches again")
+    check(r["act"] == 2,
+          "T-pieces: one member is two stamps: the door and the one piece. The count rides "
+          "the pieces, not the bytes of the body (got act=%d)" % r["act"])
     # -------------------------------------------------------------- T-pieces ------
     comp = reg["bigc"]
     npieces = (comp + 32767) // 32768
@@ -2724,6 +2732,9 @@ def http_checks(h, reg):
     check(gzip.decompress(r["bd"]) == SRC_BIG,
           "T-pieces: the assembled stream inflates to the source")
     check(r["cls"] == 1, "T-pieces: the body ended with the closing empty chunk")
+    check(r["act"] == 1 + npieces,
+          "T-pieces: the door stamps the page's card lease once and every piece stamps it "
+          "again (ruling 28 revised; got act=%d for %d pieces)" % (r["act"], npieces))
     h.ask("pfail 8 -1")                             # the third piece (6,7,8 = pieces 1..3)
     r = member("big.bin")
     check(r["rc"] == E_FAIL and r["ab"] == 1 and len(r["bd"]) == 10 + 2 * 32768,
@@ -2995,6 +3006,9 @@ def http_checks(h, reg):
     r = http_req(h, GM, "/api/v1/apps/pageb/ping", o=b"null", x=TOK_A.encode())
     check(r["st"] == "403 Forbidden" and r["bd"].decode() == GATE_TOKEN and r["apr"] == 0,
           "T-b-calls-a: pagea's token on pageb's route is the same 403, in the other direction")
+    check(r["act"] == 1,
+          "ruling 28 revised: the app-route door stamps the lease once, and one stamp is all "
+          "a route that reads no file piece owes (got act=%d)" % r["act"])
     r = http_req(h, GM, "/api/v1/apps/pageb/echo", o=b"null", x=TOK_B.encode())
     check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["apr"] == 0,
           "T-b-calls-a: a token that fits the slug cannot buy a path that slug never registered")
@@ -3237,6 +3251,9 @@ PMUT = [
     ("ruling 28: the app routes stop marking the page in use",
      "esp_err_t orb_page_h_api(httpd_req_t *req)\n{\n    orb_page_os_activity();",
      "esp_err_t orb_page_h_api(httpd_req_t *req)\n{\n    ;", "lints"),
+    ("ruling 28 revised: the page's piece loop stops renewing between its pieces",
+     "        orb_page_os_activity();\n        /* The build re-check rides",
+     "        /* The build re-check rides", "page"),
     # ---- T-other-app / T-redirect-opaque / T-big-body: the frame, the table, the MSS ----
     ("T-other-app: the route table is looked up without asking which app it is",
      '        if (s_reg[i].slug == NULL || strcmp(s_reg[i].slug, slug) != 0) continue;',

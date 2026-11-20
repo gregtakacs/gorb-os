@@ -294,6 +294,11 @@ static esp_err_t gal_stream_file(httpd_req_t *req, const char *path, const char 
     bool sent_any = false, read_fail = false;
     off_t off = 0;
     while (off < size && out == ESP_OK) {
+        /* Ruling 28, revised 2026-11-20: the lease is renewed per card piece, here and only
+         * here in this route — one store, before the read that takes the card. The worker
+         * waits for it between its own pieces, so a page pulling a 195 KB preview and a
+         * slideshow turning a page no longer fight over who is slower. */
+        orb_photo_page_card();
         orb_sd_lock();
         const ssize_t got = read(fd, buf, GAL_PIECE);
         orb_sd_unlock();
@@ -637,6 +642,9 @@ static esp_err_t gal_add_body(httpd_req_t *req)
             head = true;
         }
         if (fill == GAL_PIECE || got == clen) {
+            /* Ruling 28 revised: the write is a card piece, so it renews the lease the same
+             * way a read does — a minute of uploading keeps the worker yielded, not frozen. */
+            orb_photo_page_card();
             orb_sd_lock();
             orb_sd_note_write();                        /* the worker's idle gate stands aside */
             /* GAL4-REVIEWED item 5: errno is cleared first — FAT answers a full card with a

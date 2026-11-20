@@ -21,7 +21,7 @@
 #include "orb_app_install.h"   /* orb_app_region_pread, orb_app_upload_busy, ORB_APP_REGION_PIECE */
 #include "orb_jobs.h"          /* orb_jobs_busy */
 #include "orb_sd.h"            /* orb_sd_ensure_mounted */
-#include "orb_photo.h"         /* ruling 28: orb_photo_page_hit */
+#include "orb_photo.h"         /* ruling 28 revised: orb_photo_page_card */
 #include "orb_page.h"          /* ORB_PAGE_APPS_MAX, ORB_PAGE_PIECE — the bounds pinned below */
 #include "orb_page_zip.h"      /* ORB_PZ_CD_MAX — the same 32 KB the zip reader caps at */
 #include "lwip/sockets.h"      /* setsockopt SO_LINGER, the shape sock_abort_on_close uses */
@@ -87,7 +87,12 @@ void orb_page_os_free(void *p)
     heap_caps_free(p);
 }
 
-void orb_page_os_activity(void) { orb_photo_page_hit(); }
+/* Ruling 28, revised 2026-11-20: this is the page's one card-lease renewal, the seam every
+ * piece of card work the page server does comes through — one store of the uptime, cheap
+ * enough to call per piece. It lapses on its own ORB_PHOTO_PAGE_LEASE_MS after the last one,
+ * which is what makes the signal "the page is on the card now" rather than "a page was open a
+ * minute ago": the gallery yields its worker to a live lease and goes on when it lapses. */
+void orb_page_os_activity(void) { orb_photo_page_card(); }
 
 void orb_page_os_abort(httpd_req_t *req)
 {

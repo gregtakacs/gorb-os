@@ -121,7 +121,7 @@ uint8_t orb_photo_plane_poll(int app_slot, int *why);
 void orb_photo_plane_abandon(int app_slot);
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
 int orb_photo_ready_count(void);
-bool orb_photo_page_quiet(void);
+bool orb_photo_page_live(void);          /* gal8-1, ruling 28 revised */
 /* gal7-2 §2.3: the album seam the viewer maps to the app's states */
 #define ORB_PHOTO_ALB_NO_ENGINE (-1000)
 #define ORB_PHOTO_ALB_NO_ALBUM  (-1001)
@@ -247,8 +247,8 @@ uint8_t orb_photo_plane_poll(int s, int *why) { (void)s; polls_++; *why = 0;
     if (job == 3) job = 0;                                  /* FREE after an abandon: the worker is done */
     return job == 1 ? ORB_PHOTO_PLANE_BUSY : ORB_PHOTO_PLANE_FREE; }
 void orb_photo_plane_abandon(int s) { (void)s; abds_++; if (job == 1) job = 3; }
-static int fx_page_busy;                                    /* ruling 28: a page in use */
-bool orb_photo_page_quiet(void) { return !fx_page_busy; }
+static int fx_page_busy;                             /* gal8-1: a page's card lease is live */
+bool orb_photo_page_live(void) { return fx_page_busy != 0; }
 /* ---- fakes: the gal7-2 album seam (ruling 25: the four the viewer maps) ------------
  * The scripted answers arrive as rc numbers; album_name's fake keeps the engine's
  * own rule that a cap too small is refused whole, so the viewer's mapping is the
@@ -344,7 +344,7 @@ int main(int argc, char **argv)
         else if (o[0] == 'V') { a = atoi(argv[++i]); rows_rdy[a] = 0; }
         else if (o[0] == 'K') { a = atoi(argv[++i]); rc_val = a; }
         else if (o[0] == 'Q') { strncat(q, argv[++i], sizeof q - strlen(q) - 1); }
-        else if (o[0] == 'a') { fx_page_busy = atoi(argv[++i]); }   /* ruling 28: a page in use */
+        else if (o[0] == 'a') { fx_page_busy = atoi(argv[++i]); }   /* gal8-1: a page in use */
         else if (o[0] == 'E') { req_err = 1; }
         else if (o[0] == 'C') { a = atoi(argv[++i]); pool_cap = a; }
         else if (o[0] == 'Z') { a = atoi(argv[++i]); pool_fail = a; }
@@ -556,15 +556,19 @@ def checks(exe, quiet=False):
     ls = lines(*prologue(), "X 0 0", "Q b", "O 0", "D", "Q a", "O 0", "D")
     ck(field(ls[2], "srcp") == "-1" and field(ls[2], "held") == "2" and field(ls[4], "held") == "2",
        "BUSY and ABANDON polls leave the pair and the (empty) front plane untouched")
-    # ruling 28 (owner 2026-11-19): while a page is in use the photo up stays up — show() answers
-    # OK and posts no read; quiet again, the next show() posts it. The first photo is never held.
-    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "a 1", "X 0 1", "D", "a 0", "X 0 1", "D")
-    ck(ls[2] == ["SHOW", "0"] and num(ls[3], "reqs") == 1,
-       "a page in use: show(1) over photo 0 answers OK and posts no read")
-    ck(num(ls[5], "reqs") == 2, "the page quiet again: the same show(1) posts its read")
+    # ruling 28, revised (gal8-1, owner 2026-11-20): a page in use never holds the slideshow.
+    # The viewer posts its read with the page's card lease live; the worker waits for the page
+    # between its own pieces instead, which costs a photo its seconds and not its turn.
+    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "a 1", "X 0 1", "D", "X 0 1", "D")
+    ck(ls[2] == ["SHOW", "0"] and num(ls[3], "reqs") == 2,
+       "a page in use: show(1) over photo 0 answers OK and posts its read all the same")
+    ck(num(ls[5], "reqs") == 3, "and the next ask posts again: the door never closes on a page")
     ls = lines(*prologue(), "a 1", "X 0 0", "D")
     ck(ls[0] == ["SHOW", "0"] and num(ls[1], "reqs") == 1,
-       "with nothing up yet, a page in use does not hold back the first photo")
+       "with nothing up yet, a page in use does not hold back the first photo either")
+    ls = lines(*prologue(), "a 1", "G 0 0", "D")
+    ck(ls[0] == ["GLANCE", "0"] and num(ls[1], "reqs") == 1,
+       "a quick look goes out with the page's lease live too: a glance is a read like any other")
     # a read still running is still running: a BUSY pass keeps the pull, ready() says LOADING,
     # and the OK that follows swaps it in (Gold, 2026-11-19: a BUSY pass cleared the pull, the app
     # re-asked every second, each ask re-armed the entry, and no read ever landed)
@@ -1563,9 +1567,14 @@ MUTATIONS[:] = [
     ("show() of the soft card is ruling 14's nothing",
      "    if (p->shown_idx == i && p->img && !p->soft) {\n        // ruling 14",
      "    if (p->shown_idx == i && p->img) {\n        // ruling 14"),
-    ("ruling 28: a page in use no longer holds the slideshow",
-     "    if (p->shown_idx >= 0 && p->img && !orb_photo_page_quiet()) {",
-     "    if (0) {"),
+    ("ruling 28 revised: a page in use closes the viewer's door again",
+     "    // the live glass seam comes first (design \u00a713.1): off glass costs nothing\n"
+     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }\n"
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;",
+     "    // the live glass seam comes first (design \u00a713.1): off glass costs nothing\n"
+     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }\n"
+     "    if (orb_photo_page_live()) { r = ORB_PHOTOS_OK; goto out; }\n"
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;"),
     ("a BUSY pass clears the pull (falls to the FREE arm)",
      "    case ORB_PHOTO_PLANE_BUSY:\n", "    case 99:\n"),
     ("ready() says LOADING for an orphan",

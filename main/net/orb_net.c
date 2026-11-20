@@ -2427,15 +2427,17 @@ static esp_err_t h_status(httpd_req_t *req)
     if (!panic_json) panic_json = heap_caps_malloc(PANIC_JSON_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (panic_json) (void)orb_panic_json(panic_json, PANIC_JSON_BYTES);
     /* The gallery's viewer and worker (PSRAM, like the panic record): the one way to see a
-     * plane that never lands without a serial cable. */
+     * plane that never lands without a serial cable. gal8-1's two yield fields widened the
+     * worker object's worst case past 320, so the record holds 384 and the view's own door
+     * moved with it. */
     static char *photo_json;
-    if (!photo_json) photo_json = heap_caps_malloc(320, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!photo_json) photo_json = heap_caps_malloc(384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (photo_json) {
-        int k = snprintf(photo_json, 320, "\"photo\":{");
-        k += orb_photo_debug(photo_json + k, 320 - (size_t)k);
-        if (k < 300) k += snprintf(photo_json + k, 320 - (size_t)k, ",\"view\":\"");
-        if (k < 300) k += orb_photos_debug(photo_json + k, 300 - (size_t)k);
-        if (k < 316) snprintf(photo_json + k, 320 - (size_t)k, "\"},");
+        int k = snprintf(photo_json, 384, "\"photo\":{");
+        k += orb_photo_debug(photo_json + k, 384 - (size_t)k);
+        if (k < 360) k += snprintf(photo_json + k, 384 - (size_t)k, ",\"view\":\"");
+        if (k < 360) k += orb_photos_debug(photo_json + k, 360 - (size_t)k);
+        if (k < 380) snprintf(photo_json + k, 384 - (size_t)k, "\"},");
         else photo_json[0] = 0;                 /* never a broken object */
     }
 
@@ -8554,7 +8556,8 @@ static esp_err_t h_icon(httpd_req_t *req)
  * orb serves its settings page: the dial's SETTINGS menu and every app's settings. */
 static esp_err_t h_index(httpd_req_t *req)
 {
-    orb_photo_page_hit();                       /* ruling 28: the gallery stands still */
+    /* gal8-1: no card lease here. The settings document is flash's, not the card's, and the
+     * gallery yields the card to the page's card pieces, not to this one. */
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (s_setup_boot) return httpd_resp_send(req, HTML_LANDING, HTTPD_RESP_USE_STRLEN);

@@ -2644,7 +2644,7 @@ CONV_CALL = re.compile(r"\borb_photo_convert\s*\(|\bjpeg_enc\b|\bjd_[a-z_]+\s*\(
 # gal2 §4's other half of the piece rhythm: a hold is held and given back, and the tick
 # comes after the give-back — a yield between a lock and its unlock is the bug class the
 # engine already refuses, and the plane branch may not import.
-WAIT_CALL = re.compile(r"\bfx_yield\s*\(|\bvTaskDelay\s*\(|\bPB_YIELD\s*\(")
+WAIT_CALL = re.compile(r"\bfx_yield\s*\(|\bvTaskDelay\s*\(|\bPB_YIELD\s*\(|\bgal_yield_page\s*\(")
 
 
 def lint_locks(text):
@@ -3586,6 +3586,321 @@ def ck_canon(ed, tmp):
           "canon: a name at ORB_GAL_NAME_MAX's edge is copied whole, not truncated")
 
 
+# =============================================================================
+# gal8-1, ruling 28 revised: the page card lease. A page's card piece renews
+# the lease; the worker waits between its own pieces while the lease is live;
+# every wait is capped and ends the moment the page lets go. The fixture drives
+# the same code the device runs: the fake clock is the lease's clock, one fake
+# step is one 20 ms wait, and `pagewit` is the one witness line every check
+# below reads. `pagefree <us>` moves that clock without renewing anything: the
+# suite's way of watching a lease lapse on its own.
+# =============================================================================
+PHOTO_H = P("main", "gallery", "orb_photo.h")
+PHOTOS_C = P("main", "gallery", "orb_photos.c")
+HTTP_C = P("main", "gallery", "orb_photo_http.c")
+PAGE_C = P("main", "page", "orb_page.c")
+OS_C = P("main", "page", "orb_page_os.c")
+LEASE_SZ = 40000                      # the row's source size, as ck_plane names it
+LEASE_PIECES = 11                     # ceil(ORB_GAL_PAYLOAD / 32 KB): ruling 15
+LEASE_READ_WAITS = LEASE_PIECES + 1   # the boundary lap, and one wait per piece
+LEASE_LOCKS = LEASE_PIECES + 3        # probe, seek, the pieces, the close
+LEASE_CAP = 100                       # one capped wait: 2000 ms over 20 ms steps
+LEASE_LAPSE = 20                      # one lease window: 400 ms over 20 ms steps
+LEASE_HEAL_WAITS = 15                 # the door, eleven plate pieces, three written ones
+
+
+def lease_disc(tmp, name="a.jpg", size=LEASE_SZ):
+    """the .disc plate ck_plane writes, so the read has something to read"""
+    cache = os.path.join(tmp, "fx", "sd", "apps", "gallery", "cache")
+    key = key_of(name, size)
+    px = lcg_run(7, PAYLOAD // 2)
+    blob = hdr_ref(0, size, 800, 600, 0.5, 0.5, 1.0, 0, 1, 1) \
+        + struct.pack("<%dH" % len(px), *px)
+    os.makedirs(cache, exist_ok=True)
+    for ext in (".disc", ".peek"):
+        try:
+            os.remove(os.path.join(cache, key + ext))
+        except OSError:
+            pass
+    with open(os.path.join(cache, key + ".disc"), "wb") as f:
+        f.write(blob)
+    return key
+
+
+def lease_boot(ed):
+    """a worker at rest on a mounted card, booted with no page on it"""
+    ed.ask("reset")
+    ed.ask("planestart")
+    ed.ask("fxmount 1")
+    ed.ask("fxusb 0")
+    ed.ask("pagezero 1000000")
+
+
+def ck_lease(ed, tmp):
+    """the lease at the door, the wait between pieces, and the cap on the wait."""
+    def spec(nm, size, status=1):
+        return "%s,%d,%s,%d,0,0" % (nm, size, key_of(nm, size), status)
+
+    def wit():
+        return ed.kv(ed.ask("pagewit"))
+
+    def planereq_read():
+        """the same plain sharp read ck_plane pins, queue and all"""
+        lease_boot(ed)
+        lease_disc(tmp)
+        ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+        ed.ask("planereq 0 0")
+        s = ed.kv(ed.ask("planeserve"))
+        return s, wit()
+
+    # -- the door: the renewal is the card piece, and it stands one window ----
+    lease_boot(ed)
+    check(ed.kv(ed.ask("pagefree 1000000"))["live"] == "0",
+          "a boot with no page on it holds no lease: the worker waits for nothing")
+    check(ed.kv(ed.ask("pagecard 1000000"))["live"] == "1",
+          "one card piece at the door: the page holds the lease")
+    lease_boot(ed)
+    ed.ask("pagecard 1000000")
+    check(ed.kv(ed.ask("pagefree 1399999"))["live"] == "1",
+          "one microsecond short of a window and the lease still stands")
+    lease_boot(ed)
+    ed.ask("pagecard 1000000")
+    check(ed.kv(ed.ask("pagefree 1400000"))["live"] == "0",
+          "a full window of silence and it is gone: 400 ms, to the microsecond")
+
+    # -- no page, no wait: the rule costs a plain read nothing at all ---------
+    s, w = planereq_read()
+    check(s["slot"] == "0" and s["locks"] == str(LEASE_LOCKS) and s["viol"] == "0",
+          "a read with no page on it is the read ck_plane pins: %s holds, none of them waited"
+          % s["locks"])
+    check(w["yield_ms"] == "0" and w["yields"] == "0" and w["waits"] == "0"
+          and w["locklive"] == "0",
+          "and it never once waited, in the readout or out: %s" % EXTRA["line"])
+
+    # -- one renewal, then silence: one window waited out, once --------------
+    lease_boot(ed)
+    lease_disc(tmp)
+    ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+    ed.ask("planereq 0 0")
+    ed.ask("pagecard 1000000")
+    s = ed.kv(ed.ask("planeserve"))
+    w = wit()
+    check(s["slot"] == "0",
+          "a page that streamed one chunk and stopped costs the read its time, not its result")
+    check(w["yields"] == "1" and w["waits"] == str(LEASE_LAPSE)
+          and w["yield_ms"] == str(LEASE_LAPSE * 20),
+          "one wait, exactly one lease window long, and the read was on its way: %s" % EXTRA["line"])
+    check(w["locklive"] == "0",
+          "and the piece it took next, it took with the lease gone: %s" % EXTRA["line"])
+
+    # -- a page that keeps its card: the read waits, once per piece -----------
+    lease_boot(ed)
+    lease_disc(tmp)
+    ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+    ed.ask("planereq 0 0")
+    ed.ask("pagekeep 1")                    # the page renews as fast as we wait
+    s = ed.kv(ed.ask("planeserve"))
+    w = wit()
+    check(s["slot"] == "0" and s["viol"] == "0",
+          "a stuck page costs the read its time and never the read: slot %s" % s["slot"])
+    check(w["yields"] == str(LEASE_READ_WAITS),
+          "one wait per piece, the boundary lap's own too: %s vs %d"
+          % (w["yields"], LEASE_READ_WAITS))
+    check(w["waits"] == str(LEASE_READ_WAITS * LEASE_CAP),
+          "and every one of them the full two seconds: %s waits" % w["waits"])
+    check(w["yield_ms"] == str(LEASE_READ_WAITS * 2000),
+          "the readout spells the same arithmetic in ms: %s" % EXTRA["line"])
+    check(w["locklive"] == str(LEASE_LOCKS),
+          "and every piece it took, it took after waiting, not while holding: %s" % EXTRA["line"])
+    ed.ask("pagekeep 0")
+
+    # -- the page lets go mid-wait: one wait ends early, the read proceeds ----
+    lease_boot(ed)
+    lease_disc(tmp)
+    ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+    ed.ask("planereq 0 0")
+    ed.ask("pagekeep 1")
+    ed.ask("pagestop 2")                    # the body's last chunk, two steps in
+    s = ed.kv(ed.ask("planeserve"))
+    w = wit()
+    check(s["slot"] == "0", "a page that lets go mid-wait costs the row nothing: slot %s" % s["slot"])
+    check(w["yields"] == "1" and w["waits"] == str(2 + LEASE_LAPSE)
+          and w["yield_ms"] == str((2 + LEASE_LAPSE) * 20),
+          "the wait ends when the last chunk lands, and the rest of the read waits nothing: %s"
+          % EXTRA["line"])
+    ed.ask("pagestop 0")
+    ed.ask("pagekeep 0")
+
+    # -- and the cap rides first: two seconds at a piece, never three ---------
+    lease_boot(ed)
+    lease_disc(tmp)
+    ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+    ed.ask("planereq 0 0")
+    ed.ask("pagekeep 1")
+    ed.ask("pagestop 150")                  # long past one wait's cap of a hundred steps
+    s = ed.kv(ed.ask("planeserve"))
+    w = wit()
+    check(s["slot"] == "0", "the queue moves past a page two full waits deep: slot %s" % s["slot"])
+    check(w["yields"] == "2" and w["waits"] == "170" and w["yield_ms"] == "3400",
+          "two seconds, then the piece; then the page lets go and the next one is free: %s"
+          % EXTRA["line"])
+    ed.ask("pagestop 0")
+    ed.ask("pagekeep 0")
+
+    # -- the quick look's heal is the worker too: it pays the same waits ------
+    lease_boot(ed)
+    k = lease_disc(tmp, name="layer.jpg")
+    ed.ask("ixset 7 " + spec("layer.jpg", LEASE_SZ))
+    ed.ask("pagekeep 1")
+    ln = ed.ask("heal " + k + " " + str(LEASE_SZ))
+    w = wit()
+    check(ln == "heal 1" and ed.ask("cache %s .peek" % k) == "cache 86002",
+          "a quick look rebuilt under a live lease is rebuilt whole: %s" % EXTRA["line"])
+    check(w["yields"] == str(LEASE_HEAL_WAITS) and w["waits"] == str(LEASE_HEAL_WAITS * LEASE_CAP),
+          "one wait at its door, one per plate piece, one per written piece: %s" % EXTRA["line"])
+    ed.ask("pagekeep 0")
+
+    # -- a conversion reads and writes its pieces with the page in use --------
+    lease_boot(ed)
+    ed.ask("pagekeep 1")
+    r = ed.ask("src holiday.jpg 800 600 40000 ffd8").split(" ")
+    f = ed.kv(ed.ask("conv " + r[1]))
+    w = wit()
+    check(f["err"] == "0" and f["disc"] == str(48 + PAYLOAD),
+          "the page's card costs a conversion its time and never its result: %s" % f["msg"])
+    check(int(w["waits"]) == int(w["yields"]) * LEASE_CAP and int(w["yields"]) >= 10,
+          "the reader and the writer each paid once per piece, capped: %s" % EXTRA["line"])
+    check(int(w["locklive"]) >= 10,
+          "and the pieces it did take were taken with the page in place: %s" % EXTRA["line"])
+    ed.ask("pagekeep 0")
+
+    # -- abandonment outranks the wait, at the door and in the middle --------
+    lease_boot(ed)
+    lease_disc(tmp)
+    ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+    ed.ask("planereq 0 0")
+    ed.ask("pagekeep 1")
+    ed.ask("planeabandon 0")
+    s = ed.kv(ed.ask("planeserve"))
+    w = wit()
+    check(s["locks"] == "0" and s["unlocks"] == "0",
+          "an ABANDON job dequeued never reaches the card, page or no page")
+    check(w["waits"] == "0" and w["yields"] == "0",
+          "and it waited for nothing either: the check stays ahead of the wait: %s" % EXTRA["line"])
+    ed.ask("pagekeep 0")
+
+    lease_boot(ed)
+    lease_disc(tmp)
+    ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+    ed.ask("planereq 0 0")
+    ed.ask("pagekeep 1")
+    ed.ask("fxabandon 0 3")                 # the caller walks away at the third release
+    ed.kv(ed.ask("planeserve"))
+    w = wit()
+    check(int(w["yields"]) < LEASE_READ_WAITS and int(w["waits"]) < LEASE_READ_WAITS * LEASE_CAP,
+          "abandoned mid-read, the walk stops paying the page its waits: %s" % EXTRA["line"])
+    ed.ask("pagekeep 0")
+    lease_boot(ed)
+
+
+def lint_page_terms(text):
+    """Ruling 28's revision, at the two doors that must not speak of the page at all: the
+    viewer's own door, and the settings document's route. Neither holds the card, so neither
+    renews the lease and neither can be held by one."""
+    return ["a page term stands where the card is not the page's"] if "orb_photo_page" in text else []
+
+
+def lint_page_renewals(text):
+    """The route's half of the lease: every loop that takes the card piece by piece renews
+    the lease at the top of the piece, immediately before the hold and never inside it."""
+    bad = []
+    if text.count("orb_photo_page_card();") != 2:
+        bad.append("the stream loop and the body loop are the page's two renewals, one each")
+    if len(re.findall(r"orb_photo_page_card\(\);\s*\n\s*orb_sd_lock\(\);", text)) != 2:
+        bad.append("a renewal stands somewhere other than immediately before its hold")
+    return bad
+
+
+def lint_page_fileloop(text):
+    """The page's own file loop: one renewal per piece, before the read that takes the card."""
+    bad = []
+    if text.count("orb_page_os_activity();") != 3:
+        bad.append("the page renews its card in its file loop and at both of its doors")
+    if not re.search(r"while \(left != 0\) \{[^}]*?orb_page_os_activity\(\);[^}]*?orb_page_os_pread",
+                     text, re.S):
+        bad.append("the page's piece loop no longer renews for the read it is about to take")
+    return bad
+
+
+def lint_page_seam(text):
+    """orb_page_os_activity is the seam between the page's loop and the photo service's
+    lease. One call and nothing else: the loop may not grow a second way to say the same."""
+    if "void orb_page_os_activity(void) { orb_photo_page_card(); }" in text:
+        return []
+    return ["orb_page_os_activity is no longer the lease's one cheap call"]
+
+
+def lint_page_lease(text):
+    """gal8-1's shape in the shipped text: the worker waits before every piece it takes,
+    the wait is capped, the pass's gate never consults the page, and the readout spells both
+    new fields ahead of the anchored plane state."""
+    bad = []
+    if "gal_yield_page();               /* ruling 28 revised: between pieces, never inside one */" \
+            not in text:
+        bad.append("the plane read's payload loop no longer waits before it holds")
+    if "gal_page_us = page_now();" not in text:
+        bad.append("the card's door no longer stamps the lease with its own clock")
+    if "ORB_PHOTO_PAGE_WAIT_MS * 1000" not in text:
+        bad.append("the wait is not bounded by ORB_PHOTO_PAGE_WAIT_MS")
+    gate = re.search(r"static bool gal_gate_open\(void\)\n\{(.*?)\n\}", text, re.S)
+    if not gate:
+        bad.append("gal_gate_open is not a plain function of this file any more")
+    elif "orb_photo_page" in gate.group(1):
+        bad.append("the pass's gate consults the page: ruling 28's revision is the gate's silence")
+    for key in ("yield_ms", "yields_page"):
+        if '\\"%s\\":%%u' % key not in text:
+            bad.append("the debug line lost %s" % key)
+    if text.index('\\"yield_ms\\"') > text.index('\\"plane_st\\"'):
+        bad.append("the page fields sit behind the anchored plane_st")
+    return bad
+
+
+def ck_lease_lints():
+    """the lease's contract, read out of the shipped text rather than the running engine"""
+    photo = open(PHOTO_C).read()
+    bad = lint_page_lease(photo)
+    check(not bad, "the worker yields between its pieces and the gate stays blind: "
+          + "; ".join(bad[:3]))
+    check("ORB_PHOTO_PAGE_WAIT_STEP_MS 20" in photo
+          and "ORB_PHOTO_PAGE_WAIT_MS      2000" in photo,
+          "one wait is 20 ms and the cap is 2 s, spelled where a check can see them")
+    check("#define ORB_PHOTO_PAGE_LEASE_MS 400u" in open(PHOTO_H).read(),
+          "the lease stands the 400 ms window we settled on")
+    check("void orb_photo_page_card(void);" in open(PHOTO_H).read()
+          and "bool orb_photo_page_live(void);" in open(PHOTO_H).read(),
+          "the door and the question are both in the header, as one cheap entry point")
+    check("void orb_photo_page_stat(uint32_t *yield_ms, uint32_t *yields);" in open(PHOTO_H).read(),
+          "and the readout's one call is declared beside them")
+    for path, what in ((PHOTOS_C, "the viewer's door holds no page term: show and glance read "
+                                  "after a tap, page or not"),
+                       (NET_C, "h_index renews nothing: a background job is not a page "
+                               "holding the card")):
+        bad = lint_page_terms(open(path).read())
+        check(not bad, what + (": " + bad[0] if bad else ""))
+    bad = lint_page_renewals(open(HTTP_C).read())
+    check(not bad, "the two route loops renew the lease at the top of every piece, outside "
+          "the hold" + (": " + bad[0] if bad else ""))
+    bad = lint_page_fileloop(open(PAGE_C).read())
+    check(not bad, "the page renews its own card once per piece" + (": " + bad[0] if bad else ""))
+    bad = lint_page_seam(open(OS_C).read())
+    check(not bad, "the page's seam is the photo service's lease, one cheap call"
+          + (": " + bad[0] if bad else ""))
+    for gone in ("orb_photo_page_hit", "orb_photo_page_quiet", "ORB_PHOTO_PAGE_WINDOW_MS"):
+        check(all(gone not in open(p).read() for p in
+                  (PHOTO_C, PHOTO_H, PHOTOS_C, HTTP_C, PAGE_C, OS_C, NET_C)),
+              "the old page window's name is gone everywhere: " + gone)
+
+
 def ck_plane_lints():
     """gal2 §4.4's own shape, read out of the shipped text: the plane read's file handle
     closes under the card, the probe never leaves one open, and the piece buffer is freed."""
@@ -3689,6 +4004,10 @@ extern long orb_fx_mem_now;
 extern int orb_fx_fail_prepare, orb_fx_fail_code, orb_fx_fail_block, orb_fx_seen_block;
 extern int orb_fx_overflow_left, orb_fx_tile_lends, orb_fx_tile_returns, orb_fx_tile_on;
 extern int orb_fx_hush, orb_fx_hush_at;
+extern int orb_fx_page_keep, orb_fx_lock_live;
+extern unsigned long long orb_fx_page_us, orb_fx_page_waits, orb_fx_page_stop;
+void orb_fx_page_zero(unsigned long long now_us);
+void orb_fx_page_witness(char *out, size_t n);
 extern bool s_jpeg_internal;
 extern int orb_fx_sx0, orb_fx_sy0, orb_fx_side, orb_fx_nrow;
 
@@ -4134,6 +4453,38 @@ int main(void)
         } else if (!strcmp(cmd, "heal")) {
             char *k = strsep(&p, " \n"), *z = strsep(&p, " \n");
             printf("heal %d\n", orb_photo_peek_heal(k, (uint32_t)strtoul(z, NULL, 10)));
+        /* ---- the page's card lease (gal8-1, ruling 28 revised). `pagezero` is a boot: the
+         * clock reads what it is told, nothing was ever renewed, nothing was ever waited.
+         * `pagecard` is one card piece of the page; `pagekeep` says the page renews as fast as
+         * the worker waits; `pagefree` is the page going away mid-read; `pagewit` is the
+         * witness line the checks read. */
+        } else if (!strcmp(cmd, "pagezero")) {
+            char wb[200], *z = strsep(&p, " \n");
+            orb_fx_page_zero((z && *z) ? strtoull(z, NULL, 10) : 1000000ull);
+            orb_fx_page_witness(wb, sizeof wb);
+            printf("pagezero %s\n", wb);
+        } else if (!strcmp(cmd, "pagecard")) {
+            char wb[200], *z = strsep(&p, " \n");
+            if (z && *z && strcmp(z, "-") != 0) orb_fx_page_us = strtoull(z, NULL, 10);
+            orb_photo_page_card();
+            orb_fx_page_witness(wb, sizeof wb);
+            printf("pagecard live=%d %s\n", orb_photo_page_live() ? 1 : 0, wb);
+        } else if (!strcmp(cmd, "pagekeep")) {
+            orb_fx_page_keep = atoi(strsep(&p, " \n"));
+            printf("pagekeep %d\n", orb_fx_page_keep);
+        } else if (!strcmp(cmd, "pagestop")) {   /* the page's last chunk, N steps from now */
+            orb_fx_page_stop = strtoull(strsep(&p, " \n"), NULL, 10);
+            printf("pagestop %llu\n", orb_fx_page_stop);
+        } else if (!strcmp(cmd, "pagefree")) {          /* the page stops: no more renewals */
+            char wb[200], *z = strsep(&p, " \n");
+            orb_fx_page_keep = 0;
+            if (z && *z) orb_fx_page_us = strtoull(z, NULL, 10);
+            orb_fx_page_witness(wb, sizeof wb);
+            printf("pagefree live=%d %s\n", orb_photo_page_live() ? 1 : 0, wb);
+        } else if (!strcmp(cmd, "pagewit")) {
+            char wb[200];
+            orb_fx_page_witness(wb, sizeof wb);
+            printf("pagewit %s\n", wb);
         } else if (!strcmp(cmd, "planeseed")) {
             orb_fx_plane_seed((unsigned)strtoul(strsep(&p, " \n"), NULL, 10));
             printf("ok\n");
@@ -5542,8 +5893,39 @@ LINT_MUTATIONS = [
      "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n        }",
      "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n            (void)gal_disc_cut((uint16_t *)plane);\n        }"),
     ("the debug line's new fields move behind plane_st", lint_peek, PHOTO_C,
-     "                    \"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\"\n                    \"\\\"plane_st\\\":\\\"%s\\\"\", (unsigned)gal_dbg_now,",
-     "                    \"\\\"plane_st\\\":\\\"%s\\\", (unsigned)gal_dbg_now,\n                    \"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\""),
+     "                    \"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\"\n                    "
+     "\"\\\"yield_ms\\\":%u,\\\"yields_page\\\":%u,\"\n                    \"\\\"plane_st\\\":\\\"%s\\\"\", (unsigned)gal_dbg_now,",
+     "                    \"\\\"plane_st\\\":\\\"%s\\\"\", (unsigned)gal_dbg_now,\n                    "
+     "\"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\"\n                    "
+     "\"\\\"yield_ms\\\":%u,\\\"yields_page\\\":%u,\""),
+    ("the debug line loses the page's own two fields", lint_page_lease, PHOTO_C,
+     "                    \"\\\"yield_ms\\\":%u,\\\"yields_page\\\":%u,\"\n", ""),
+    # ---- gal8-1: the page card lease, at the five places it lives in the text ----
+    ("the pass's gate closes again while a page card is live", lint_page_lease, PHOTO_C,
+     "    const bool g = orb_fx_gate(mounted, usb, share,",
+     "    const bool g = orb_photo_page_live() && orb_fx_gate(mounted, usb, share,"),
+    ("the worker's wait moves inside the piece it waits for", lint_locks, PHOTO_C,
+     "        gal_yield_page();               /* ruling 28 revised: between pieces, never inside one */\n"
+     "        const int64_t t_hold0 = (int64_t)fx_clock();\n        const bool held = card_hold();",
+     "        const int64_t t_hold0 = (int64_t)fx_clock();\n        const bool held = card_hold();\n"
+     "        gal_yield_page();"),
+    ("the viewer refuses to show again while a page holds the card", lint_page_terms, PHOTOS_C,
+     "int32_t orb_photos_show(int slot, int32_t i)\n{\n    lock();",
+     "int32_t orb_photos_show(int slot, int32_t i)\n{\n"
+     "    if (orb_photo_page_live()) return ORB_PHOTOS_DENIED;\n    lock();"),
+    ("the settings document starts renewing the page's lease", lint_page_terms, NET_C,
+     "static esp_err_t h_index(httpd_req_t *req)\n{",
+     "static esp_err_t h_index(httpd_req_t *req)\n{\n    orb_photo_page_card();"),
+    ("the stream loop stops renewing the page card", lint_page_renewals, HTTP_C,
+     "        orb_photo_page_card();\n        orb_sd_lock();", "        orb_sd_lock();"),
+    ("the upload body loop stops renewing the page card", lint_page_renewals, HTTP_C,
+     "            orb_photo_page_card();\n            orb_sd_lock();", "            orb_sd_lock();"),
+    ("the page's file loop stops renewing between its pieces", lint_page_fileloop, PAGE_C,
+     "        orb_page_os_activity();\n        /* The build re-check rides",
+     "        /* The build re-check rides"),
+    ("the page's seam stops handing the card to the photo service", lint_page_seam, OS_C,
+     "void orb_page_os_activity(void) { orb_photo_page_card(); }",
+     "void orb_page_os_activity(void) { }"),
 ]
 
 
@@ -5552,6 +5934,25 @@ LINT_MUTATIONS = [
 # onto the device, or editing it next month. Every one of them bites somewhere above.
 # ---------------------------------------------------------------------------------------
 MUTATIONS = [
+    # ---- gal8-1, ruling 28 revised: the page card lease, in the worker's own half ----
+    ("the worker stops yielding between its pieces",
+     "        gal_yield_page();               /* ruling 28 revised: between pieces, never inside one */\n",
+     "", "photo"),
+    ("the quick look's plate walk stops waiting for the page",
+     "            gal_yield_page();               /* ruling 28 revised: one wait per piece, from here */\n",
+     "", "photo"),
+    ("the conversion's reader stops waiting for the page",
+     "            gal_yield_page();                      /* ruling 28 revised: the page's chunk first,\n"
+     "                                                    * between pieces, never inside one */\n",
+     "", "photo"),
+    ("the wait loses its two second cap", "#define ORB_PHOTO_PAGE_WAIT_MS      2000",
+     "#define ORB_PHOTO_PAGE_WAIT_MS      2000000", "photo"),
+    ("the page's lease never lapses",
+     "    return page_now() - gal_page_us < (int64_t)ORB_PHOTO_PAGE_LEASE_MS * 1000;",
+     "    return true;", "photo"),
+    ("a card piece stops stamping the lease",
+     "void orb_photo_page_card(void) { gal_page_us = page_now(); }",
+     "void orb_photo_page_card(void) { }", "photo"),
     ("the preview height is not floored to 16 (garbage chroma on Gold)",
      "    h &= ~15u;   /* and height too", "    h &= ~0u;   /* and height too"),
     # ---- ruling 20's photo name rule, judged by the formats' checks ----
@@ -6006,6 +6407,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="hostphoto") as tmp:
         ck_name_lint()
         ck_engine_lints()
+        ck_lease_lints()
         if mode_mut:
             caught = 0
             # the formats' half unmutated, once: ck_engine checks a mutated engine against it
@@ -6048,6 +6450,7 @@ def main():
                         ck_albums_os(ed)
                         ck_peek(ed, tmp, d0)
                         ck_canon(ed, tmp)
+                        ck_lease(ed, tmp)
                         bit, how = fails > 0, "%d worker/engine checks failed" % fails
                     except (SystemExit, Exception) as ex:     # a check that cannot even read
                         bit, how = True, "the engine checks died under it (%s)" % type(ex).__name__
@@ -6108,6 +6511,7 @@ def main():
             ck_plane(ed, tmp)
             ck_peek(ed, tmp, d)
             ck_canon(ed, tmp)
+            ck_lease(ed, tmp)
         finally:
             ed.close()
             d.close()

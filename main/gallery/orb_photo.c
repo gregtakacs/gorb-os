@@ -42,6 +42,11 @@ int orb_fx_mounted = 1, orb_fx_usb = 0;                   /* the fake card's gat
 int orb_fx_pl_ab_slot = -1, orb_fx_pl_ab_after = 0;       /* abandon-after-k-releases hook */
 int orb_fx_locked_in_decode;           /* a decode block ran with the card lock held */
 unsigned long long orb_fx_clock_us;
+unsigned long long orb_fx_page_us;                    /* the lease's clock (gal8-1, ruling 28) */
+unsigned long long orb_fx_page_waits;                 /* 20 ms steps the worker waited */
+int orb_fx_page_keep;                        /* nonzero: the page renews, the lease never lapses */
+unsigned long long orb_fx_page_stop;   /* with keep: the page lets go after this many steps */
+int orb_fx_lock_live;              /* card pieces taken while the page's lease was live */
 int orb_fx_yields, orb_fx_blocks, orb_fx_blocks_since_yield, orb_fx_yield_viol;
 int orb_fx_dec_calls;                  /* jd_prepare entries */
 int orb_fx_enc_opens, orb_fx_enc_blocks, orb_fx_enc_bs_seen, fx_enc_err_forced;
@@ -89,7 +94,11 @@ int orb_fx_writes_open;
 bool orb_sd_write_begin(void) { orb_fx_writes_open++; return true; }
 void orb_sd_write_end(void) { if (orb_fx_writes_open > 0) orb_fx_writes_open--; }
 int orb_sd_writes_open(void) { return orb_fx_writes_open; }
-void orb_sd_lock(void) { orb_fx_locked = 1; orb_fx_locks++; }
+void orb_sd_lock(void)
+{
+    orb_fx_locked = 1; orb_fx_locks++;
+    if (orb_photo_page_live()) orb_fx_lock_live++;   /* the wait came inside a piece (ruling 28) */
+}
 void orb_sd_unlock(void)
 {
     orb_fx_locked = 0; orb_fx_unlocks++;
@@ -461,6 +470,82 @@ static void pb_free(void *p)
 
 static int64_t pb_last_yield;           /* the seam both worlds time */
 
+/* ---- the page's card lease (ruling 28, revised by the owner 2026-11-20) --------------
+ * The page goes first and the gallery keeps running. The signal is one timestamp: every card
+ * piece a page takes — a streamed chunk on a gallery route, an upload body chunk, one piece of
+ * an app page — renews it, and the renewal stands for ORB_PHOTO_PAGE_LEASE_MS. The worker asks
+ * the lease before every piece of card it takes, inside the four loops that hold the card for
+ * a piece (gal_plane_read's payload, the heal's payload, the conversion reader pb_in and the
+ * writer pb_write), and waits it out in steps of 20 ms. A piece already in hand finishes: the
+ * page never waits for more than one 32 KB piece (ruling 15), and the worker never waits more
+ * than ORB_PHOTO_PAGE_WAIT_MS for one piece, so a page that keeps renewing costs late photos,
+ * never a stopped slideshow. Both halves of the wait are seams, so the host suite drives the
+ * same code the device runs: the fake clock is the lease's clock and one step is one wait. */
+#define ORB_PHOTO_PAGE_WAIT_STEP_MS 20
+#define ORB_PHOTO_PAGE_WAIT_MS      2000
+
+static volatile int64_t  gal_page_us = INT64_MIN / 2;  /* the last renewal: INT64_MIN/2 = none */
+static volatile uint32_t gal_dbg_yield_ms;             /* ms spent yielding to the page, since boot */
+static volatile uint32_t gal_dbg_yields_page;          /* waits that waited, since boot */
+
+#ifdef ORB_PHOTO_HOST_TEST
+static int64_t page_now(void) { return (int64_t)orb_fx_page_us; }
+static void page_step(void)
+{
+    orb_fx_page_us += (unsigned long long)ORB_PHOTO_PAGE_WAIT_STEP_MS * 1000ull;
+    orb_fx_page_waits++;
+    /* The page lets go: the suite's way of saying its body finished streaming mid-wait. The
+     * last chunk renews the lease as it lands and is not followed by another, so what follows
+     * is the ordinary lapse — the worker waits ORB_PHOTO_PAGE_LEASE_MS out and takes its
+     * piece. The order the two lines below is consumed once, on purpose. */
+    if (orb_fx_page_stop != 0 && orb_fx_page_waits >= orb_fx_page_stop) {
+        orb_fx_page_keep = 0;
+        orb_fx_page_stop = 0;
+        orb_photo_page_card();
+    }
+}
+#else
+static int64_t page_now(void) { return esp_timer_get_time(); }
+static void page_step(void) { vTaskDelay(pdMS_TO_TICKS(ORB_PHOTO_PAGE_WAIT_STEP_MS)); }
+#endif
+
+void orb_photo_page_card(void) { gal_page_us = page_now(); }
+
+bool orb_photo_page_live(void)
+{
+#ifdef ORB_PHOTO_HOST_TEST
+    if (orb_fx_page_keep) return true;     /* a page that renews as fast as we wait */
+#endif
+    return page_now() - gal_page_us < (int64_t)ORB_PHOTO_PAGE_LEASE_MS * 1000;
+}
+
+/* Only the worker owes the page a wait. A route handler runs on the httpd task, which is the
+ * one holding the lease: making it wait for a lease it renews itself is the page stalling
+ * itself, which is the opposite of the ruling. Defined with the worker's own handle below. */
+static bool gal_page_may_wait(void);
+
+/* One wait, timed: nothing here holds the card, so the page's own read is never behind this
+ * line for longer than one step of it. Called between pieces, never inside one. */
+static void gal_yield_page(void)
+{
+    if (!gal_page_may_wait() || !orb_photo_page_live()) return;
+    const int64_t t0 = page_now();
+    while (orb_photo_page_live()
+           && page_now() - t0 < (int64_t)ORB_PHOTO_PAGE_WAIT_MS * 1000)
+        page_step();
+    const uint32_t spent = (uint32_t)((page_now() - t0) / 1000);
+    gal_dbg_yield_ms += spent;
+    gal_dbg_yields_page++;
+}
+
+/* The lease, as the readout spells it (and the host suite checks it): ms yielded, waits. */
+void orb_photo_page_stat(uint32_t *yield_ms, uint32_t *yields)
+{
+    if (yield_ms != NULL) *yield_ms = gal_dbg_yield_ms;
+    if (yields != NULL) *yields = gal_dbg_yields_page;
+}
+
+
 /* The four cache targets, as sources for the one path builder the module uses (§5.1). */
 static const orb_file_src_t pb_src[] = {
     { .id = "gal-disc", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".disc",
@@ -775,6 +860,8 @@ static UINT pb_in(JDEC *jd, BYTE *out, UINT n)
              * not TRUNC: a route's quiesce is the card being busy, and a row that is READ
              * is retried by the next pass instead of blamed on the file. */
             if (pb_hushed()) { b->res->err = GAL_R_READ; return done; }
+            gal_yield_page();                      /* ruling 28 revised: the page's chunk first,
+                                                    * between pieces, never inside one */
             const int64_t t0 = (int64_t)fx_clock();
             orb_sd_lock();
             size_t tsz = 0;
@@ -938,6 +1025,7 @@ static bool pb_write(const char *path, const uint8_t *hdr, const void *data, siz
     }
     while (fd >= 0 && got < tot) {                    /* 32 KB pieces, the lock per piece */
         const size_t ask = tot - got < 32768 ? tot - got : 32768;
+        gal_yield_page();                    /* ruling 28 revised: between pieces, never inside */
         orb_sd_lock();
         const ssize_t r = write(fd, (const uint8_t *)data + got - head, ask);
         orb_sd_unlock();
@@ -1457,6 +1545,19 @@ static bool card_hold(void)
 
 static void card_release(void) { orb_sd_unlock(); }
 
+/* The lease's other half: the wait belongs to the worker alone (declared above, with the
+ * piece loops that ask for it). A route handler runs on the httpd task, and the httpd task is
+ * whoever holds the lease — making it wait is the page stalling its own request. On the host
+ * the fixture is one task, and the suite's plane, heal and conversion drives are the worker. */
+static bool gal_page_may_wait(void)
+{
+#ifdef ORB_PHOTO_HOST_TEST
+    return true;
+#else
+    return xTaskGetCurrentTaskHandle() == gal_task;
+#endif
+}
+
 static bool started(void)
 {
 #ifdef ORB_PHOTO_HOST_TEST
@@ -1835,6 +1936,7 @@ static bool gal_plane_still_mine(uint8_t slot, uint32_t seq)
 static int gal_plane_probe(const char *path, uint64_t *size, FILE **pf,
                            uint8_t *hdr, gal_hdr_fields *hf, bool quick)
 {
+    gal_yield_page();                        /* ruling 28 revised: the boundary lap is a piece */
     if (!card_hold()) return 0;
     struct stat st;
     FILE *f = NULL;
@@ -1917,6 +2019,7 @@ static int gal_plane_read(uint8_t slot, uint32_t seq, bool quick, void *plane, c
                                                     a tick, and only then the between-pieces look */
         const size_t want = left > GAL_PLANE_PIECE ? GAL_PLANE_PIECE : left;
         size_t got = 0;
+        gal_yield_page();               /* ruling 28 revised: between pieces, never inside one */
         const int64_t t_hold0 = (int64_t)fx_clock();
         const bool held = card_hold();
         const int64_t t_read0 = (int64_t)fx_clock();
@@ -2051,6 +2154,30 @@ static bool gal_job_send(uint8_t kind, uint8_t slot, uint32_t seq)
     return true;
 }
 
+/* The lease, as the suite drives it. `zero` is the boot the first check starts from (never
+ * renewed, nothing counted, the clock at the µs named); `witness` is one line holding all six
+ * numbers the checks read, and the fake lock counts a piece taken while the lease was live —
+ * the shape ruling 28's revision turns on, that the wait comes between pieces, never inside
+ * one. */
+void orb_fx_page_zero(unsigned long long now_us)
+{
+    orb_fx_page_us = now_us;
+    orb_fx_page_waits = 0;
+    orb_fx_page_keep = 0;
+    orb_fx_page_stop = 0;
+    orb_fx_lock_live = 0;
+    gal_page_us = INT64_MIN / 2;
+    gal_dbg_yield_ms = 0;
+    gal_dbg_yields_page = 0;
+}
+
+void orb_fx_page_witness(char *out, size_t n)
+{
+    snprintf(out, n, "yield_ms=%u yields=%u waits=%llu keep=%d stop=%llu locklive=%d pageus=%llu",
+             (unsigned)gal_dbg_yield_ms, (unsigned)gal_dbg_yields_page, orb_fx_page_waits,
+             orb_fx_page_keep, orb_fx_page_stop, orb_fx_lock_live, orb_fx_page_us);
+}
+
 void orb_fx_plane_start(void)
 {
     orb_fx_started = 1;
@@ -2070,6 +2197,7 @@ void orb_fx_plane_start(void)
     orb_fx_mounted = 1; orb_fx_usb = 0; orb_fx_qfull = 0;
     orb_fx_pl_ab_slot = -1; orb_fx_pl_ab_after = 0;
     orb_fx_locks = orb_fx_unlocks = orb_fx_yields = 0; orb_fx_yield_viol = 0;
+    orb_fx_page_zero(1000000ull);               /* a boot with no page on it (gal8-1) */
 }
 
 int orb_fx_ix_set(int gen, const char *spec)   /* name,size,key,status,reason,fails[,album]; ... */
@@ -2294,6 +2422,7 @@ int orb_photo_peek_heal(const char *key, uint32_t size)
     /* One stat first, because that is the common case: the quick look is already there, whole,
      * under a header of its own, and the pass moves on having spent one file's metadata lap. */
     int owed = 1;
+    gal_yield_page();                                /* ruling 28 revised: the page goes first */
     if (card_hold()) {
         struct stat st;
         owed = !(stat(peek, &st) == 0 && S_ISREG(st.st_mode) &&
@@ -2347,6 +2476,7 @@ int orb_photo_peek_heal(const char *key, uint32_t size)
         while (left > 0) {
             const size_t want = left > GAL_PLANE_PIECE ? GAL_PLANE_PIECE : left;
             size_t got = 0;
+            gal_yield_page();               /* ruling 28 revised: one wait per piece, from here */
             if (card_hold()) {
                 got = fread(buf, 1, want, f);
                 card_release();
@@ -2527,6 +2657,7 @@ int orb_photo_debug(char *b, size_t n)
                     "\"rejobs\":%u,\"serve_ms\":%u,\"serve_max\":%u,\"pass_ms\":%u,"
                     "\"hold_ms\":%u,\"read_ms\":%u,\"copy_ms\":%u,\"expand_ms\":%u,"
                     "\"peeks\":%u,\"peek_ms\":%u,"
+                    "\"yield_ms\":%u,\"yields_page\":%u,"
                     "\"plane_st\":\"%s\"", (unsigned)gal_dbg_now,
                     gal_queue ? (unsigned)uxQueueMessagesWaiting(gal_queue) : 0u,
                     (unsigned)gal_dbg_planes, (unsigned)gal_dbg_passes,
@@ -2534,18 +2665,12 @@ int orb_photo_debug(char *b, size_t n)
                     (unsigned)gal_dbg_serve_max, (unsigned)gal_dbg_pass_ms,
                     (unsigned)gal_dbg_hold_ms, (unsigned)gal_dbg_read_ms,
                     (unsigned)gal_dbg_copy_ms, (unsigned)gal_dbg_expand_ms,
-                    (unsigned)gal_dbg_peeks, (unsigned)gal_dbg_peek_ms, st);
+                    (unsigned)gal_dbg_peeks, (unsigned)gal_dbg_peek_ms,
+                    (unsigned)gal_dbg_yield_ms, (unsigned)gal_dbg_yields_page, st);
 }
 
-/* Ruling 28: the last page hit, by the uptime clock; INT64_MIN/2 = never, so a boot is quiet. */
-static volatile int64_t gal_page_us = INT64_MIN / 2;
-
-void orb_photo_page_hit(void) { gal_page_us = esp_timer_get_time(); }
-
-bool orb_photo_page_quiet(void)
-{
-    return esp_timer_get_time() - gal_page_us >= (int64_t)ORB_PHOTO_PAGE_WINDOW_MS * 1000;
-}
+/* Ruling 28, as revised 2026-11-20: the lease itself — its state, its clock and the worker's
+ * wait — lives above with the code that uses it, in the half both worlds compile. */
 
 static void gal_worker(void *arg)
 {
@@ -2617,8 +2742,10 @@ static bool gal_gate_open(void)
     const bool usb     = orb_sd_usb_owned();
     const bool share   = orb_sd_share_held();
     const bool g = orb_fx_gate(mounted, usb, share,
-                               (uint32_t)(idle < 0xffff0000 ? idle : 0xffff0000))
-                   && orb_photo_page_quiet();         /* ruling 28: a page in use has the card */
+                               (uint32_t)(idle < 0xffff0000 ? idle : 0xffff0000));
+                              /* gal8-1: and no page term. The page's card pieces make the
+                               * worker wait between its own pieces; they never close the pass's
+                               * gate, which is what turned ruling 28 into a 12 s freeze. */
     if (!g) {
         static uint32_t last_log;
         const uint32_t now = (uint32_t)xTaskGetTickCount();
@@ -2709,6 +2836,7 @@ static uint8_t *gal_read_file(const char *leaf, size_t cap, size_t *len_out)
     while (buf != NULL && got < want) {                    /* one hold per piece, ruling 15 */
         const size_t ask = want - got > GAL_READ_PIECE ? (size_t)GAL_READ_PIECE : want - got;
         size_t r = 0;
+        gal_yield_page();                       /* ruling 28 revised: the page's piece goes first */
         if (!card_hold()) break;
         r = fread(buf + got, 1, ask, f);
         card_release();

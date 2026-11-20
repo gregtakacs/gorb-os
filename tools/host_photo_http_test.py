@@ -1717,6 +1717,8 @@ static long fx_readfail = -1;
 
 /* ---- per-call counters (track=1 only while a handler runs) */
 static int fx_track, fx_depth, fx_maxdepth, fx_viol, fx_holds, fx_opens, fx_ncard;
+static int fx_pagecards;                      /* orb_photo_page_card: the page's card lease */
+void orb_photo_page_card(void) { fx_pagecards++; }
 static long fx_rd_total;
 static int fx_sendfail, fx_sendn;
 
@@ -2416,7 +2418,7 @@ static void call_now(const char *method, const char *uri)
     }
     if (!hit) { printf("resp found=0\n"); fflush(stdout); return; }
     fx_depth = fx_maxdepth = fx_viol = fx_holds = fx_opens = fx_ncard = 0;
-    fx_rd_total = 0; fx_sendn = 0; fx_aborts = 0;
+    fx_rd_total = 0; fx_sendn = 0; fx_aborts = 0; fx_pagecards = 0;
     fx_recvs = fx_writes = fx_wmax = fx_note_n = 0;
     fx_un_n = fx_rn_n = fx_mk_n = fx_bat = 0;
     fx_reqs = fx_quies = fx_resumes = fx_invals = fx_css = 0;
@@ -2432,11 +2434,11 @@ static void call_now(const char *method, const char *uri)
     if (fx_depth != 0) fx_viol++;                  /* a hold the handler never dropped */
     fx_body[fx_body_n] = 0;
     printf("resp found=1 rc=%d legs=%d term=%d viol=%d depth=%d maxdepth=%d holds=%d "
-           "opens=%d ncard=%d nrecv=%d nwrite=%d wmax=%d note=%d nunlink=%d nrename=%d "
+           "opens=%d ncard=%d pagecards=%d nrecv=%d nwrite=%d wmax=%d note=%d nunlink=%d nrename=%d "
            "nmkdir=%d req=%d quies=%d resume=%d inval=%d cs=%d nabort=%d nbatch=%d "
            "wopen=%d wpeak=%d wbad=%d ncfg=%d chunks=",
            (int)rc, fx_legs, fx_term, fx_viol, fx_depth, fx_maxdepth, fx_holds, fx_opens,
-           fx_ncard, fx_recvs, fx_writes, fx_wmax, fx_note_n, fx_un_n, fx_rn_n, fx_mk_n,
+           fx_ncard, fx_pagecards, fx_recvs, fx_writes, fx_wmax, fx_note_n, fx_un_n, fx_rn_n, fx_mk_n,
            fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css, fx_aborts, fx_bat,
            fx_wopen, fx_wpeak, fx_wbad, fx_ncfg);
     pct_put("status", fx_status);
@@ -2938,6 +2940,9 @@ def ck_httpx3(f):
         check(a.get("opens") == "1" and int(a.get("ncard", "0")) == pieces + 4,
               "every card call sits in a hold: %s at the syscall for %d pieces"
               % (a.get("ncard"), pieces))
+        check(a.get("pagecards") == str(pieces),
+              "the stream loop renews the page's card lease once per piece and only once "
+              "(ruling 28 revised; got %s for %d pieces)" % (a.get("pagecards"), pieces))
 
     f.reset()
     f.file("apps/gallery/Photos/b.jpg", 66000)
@@ -2946,6 +2951,9 @@ def ck_httpx3(f):
           and pd(a.get("chunks", "")) == b"32768:32768:464"
           and pd(a.get("ctype", "")) == b"image/jpeg" and a.get("viol") == "0",
           "orig streams the file itself in ≤ 32 kB pieces")
+    check(a.get("pagecards") == "3",
+          "orig's three pieces each stamp the page's card lease, and nothing else does (got %s)"
+          % a.get("pagecards"))
     f.reset()
     f.file("apps/gallery/Photos/h.heic", 500)
     check(pd(f.call(URIS["orig"], "name=h.heic").get("ctype", "")) == b"application/octet-stream",
@@ -2971,8 +2979,15 @@ def ck_httpx3(f):
           and pd(a.get("body", "")) == b'{"error":"no photo by that name"}'
           and a.get("holds") == "1" and a.get("viol") == "0",
           "no original is §6's shared 404, the stat holding the card exactly once")
+    check(a.get("pagecards") == "0",
+          "a refused read is no card piece: it does not renew the page's lease")
     check(pd(f.call(URIS["orig"], "name=z.jpg").get("body", ""))
           == b'{"error":"no photo by that name"}', "orig: no photo, the same 404")
+    f.reset()
+    a = f.call(URIS["list"])
+    check(pd(a.get("status", "")) == b"200 OK" and a.get("pagecards") == "0",
+          "list answers from the table and stamps no lease: only loops that take the card "
+          "piece by piece renew it")
 
 
 def ck_httpx4(f):
@@ -3406,6 +3421,10 @@ def ck_httpx5(f):
     check(int(a.get("nwrite")) == 19 and int(a.get("note")) >= 19 and a.get("wmax") == "32768",
           "nineteen writes, each after a note_write and each at most 32768 bytes (got %s/%s/%s)"
           % (a.get("nwrite"), a.get("note"), a.get("wmax")))
+    check(a.get("pagecards") == "19",
+          "the upload's body loop renews the page's lease once per write piece, four hundred "
+          "recvs between them do not (ruling 28 revised; got %s for 19 writes)"
+          % a.get("pagecards"))
     check(a.get("req") == "0" and a.get("viol") == "0" and a.get("maxdepth") == "1",
           "part=orig queued nothing, and four hundred recvs never once rode inside a hold")
     check(not f.exists("apps/gallery/up/orig.tmp"), "and the temp is gone behind it")
@@ -4799,6 +4818,12 @@ MUTATIONS2 = [
     ("the body cap answers 413 where the route promises bad_body in a 400",
      r'''        return gal_refuse(req, "400 Bad Request", "{\"error\":\"bad_body\"}", 0);''',
      r'''        return gal_refuse(req, "413 Payload Too Large", "{\"error\":\"too large\"}", 0);'''),
+    ("the stream loop stops renewing the page card (ruling 28 revised)",
+     "        orb_photo_page_card();\n        orb_sd_lock();",
+     "        orb_sd_lock();"),
+    ("the upload's body loop stops renewing the page card (ruling 28 revised)",
+     "            orb_photo_page_card();\n            orb_sd_lock();",
+     "            orb_sd_lock();"),
 ]
 
 

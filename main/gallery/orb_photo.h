@@ -291,14 +291,23 @@ int orb_photo_ready_count(void);
  * counts. False outside it, out untouched. */
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
 
-/* Ruling 28 (owner, 2026-11-19): the gallery stands still while a page is in use. The orb's
- * settings page and every app page (its files and its routes) call orb_photo_page_hit(); for
- * ORB_PHOTO_PAGE_WINDOW_MS after the last hit the viewer posts no new plane read for a show()
- * and the conversion pass waits, because the pages load far slower while the gallery reads the
- * card and whoever is on a page is not looking at the glass. Firmware only (esp_timer). */
-#define ORB_PHOTO_PAGE_WINDOW_MS 12000u
-void orb_photo_page_hit(void);
-bool orb_photo_page_quiet(void);
+/* Ruling 28, revised by the owner on 2026-11-20 (gal8-1): the page goes first and the gallery
+ * keeps running. The signal is "the page is using the card NOW", not "a page was opened
+ * lately": every card piece the page server reads or writes — one streamed chunk of a gallery
+ * file route, one upload body chunk, one piece of an app page — renews a short LEASE, and the
+ * lease lapses ORB_PHOTO_PAGE_LEASE_MS after the last renewal. The gallery's worker then waits
+ * out a live lease between its own card pieces (steps of 20 ms, one wait capped at 2 s), and a
+ * piece already in progress finishes whole: the page waits at most one 32 KB piece (ruling 15)
+ * and a photo is only ever later, never refused — the viewer posts its reads whatever the page
+ * is doing. The settings page document is served from flash and takes no lease. Both worlds
+ * compile the lease: on the host the fixture owns its clock and its wait step. */
+#define ORB_PHOTO_PAGE_LEASE_MS 400u
+void orb_photo_page_card(void);            /* one card piece of the page: renew the lease */
+bool orb_photo_page_live(void);            /* the lease is live: the worker owes the page a turn */
+
+/* What the yielding cost since boot: the readout's yield_ms and yields_page. Either half may
+ * be NULL. The worker's own arm writes them; every page request reads them off /status?full=1. */
+void orb_photo_page_stat(uint32_t *yield_ms, uint32_t *yields);
 
 /* ---- the worker's seams for the routes (gal3 design §4): crops.json, and holding the
  * worker off a photo. These four are what G3's handlers call; there is no HTTP here. */

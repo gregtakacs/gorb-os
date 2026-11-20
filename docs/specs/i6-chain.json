@@ -1,0 +1,72 @@
+{
+  "name": "i6-gorb",
+  "repo": "../..",
+  "base": "integration-6",
+  "retries": 2,
+  "timeout": 5400,
+  "gate": "bash docs/specs/i6-gate.sh",
+  "steps": [
+    {
+      "name": "i6-1-install-answer",
+      "spec": "docs/specs/i6-1-install-answer.md",
+      "hard": true,
+      "scope": [
+        "main/app/orb_app_install.c",
+        "main/app/orb_app_install.h",
+        "main/net/orb_net.c",
+        "tools/host_app_install_answer_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_app_install_answer_test.py | tail -3 && python3 tools/host_app_install_answer_test.py --mutations | tail -3 && T=$(mktemp -d) && git archive d052b5ed | tar -x -C \"$T\" && { python3 tools/host_app_install_answer_test.py --root \"$T\" > \"$T/old.log\" 2>&1; test $? != 0; } && grep -E \"FAIL\" \"$T/old.log\" | head -3 && python3 tools/host_orbapp_install_test.py | tail -1 && python3 tools/host_orbapp_wasm_test.py | tail -1 && python3 tools/host_app_upload_test.py | tail -1 && git diff --exit-code integration-6 -- tools/orb-manager apps tools/host_orbapp_install_test.py tools/host_orbapp_wasm_test.py tools/host_app_upload_test.py main/input main/sign main/util main/art docs/specs/i6-gate.sh docs/specs/i4-dram-check.sh && bash docs/specs/i6-gate.sh"
+    },
+    {
+      "name": "i6-2-install-answer-hub",
+      "spec": "docs/specs/i6-2-install-answer-hub.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/internal/orbfake/apps.go",
+        "tools/orb-manager/internal/orbfake/k1_test.go",
+        "tools/orb-manager/internal/orbfake/apps_test.go",
+        "tools/orb-manager/internal/orbnet/apps.go",
+        "tools/orb-manager/internal/orbnet/deviceapi.go",
+        "tools/orb-manager/internal/orbnet/install_answer_test.go",
+        "tools/orb-manager/installflow.go",
+        "tools/orb-manager/installflow_test.go",
+        "tools/orb-manager/firmware_contract_test.go",
+        "apps/README.md"
+      ],
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH; (cd tools/orb-manager && go vet ./... && go test ./internal/orbfake/ ./internal/orbnet/ -count=1 2>&1 | tail -3 && go test . -count=1 -run 'Install|Contract|K1' 2>&1 | tail -3) && if git diff --name-only delegate/i6-1-install-answer | grep -vE '^(tools/orb-manager/(internal/orbfake/(apps|k1_test|apps_test)\\.go|internal/orbnet/(apps|deviceapi|install_answer_test)\\.go|installflow(_test)?\\.go|firmware_contract_test\\.go)|apps/README\\.md)$'; then echo OUT OF SCOPE; exit 1; fi && bash docs/specs/i6-gate.sh"
+    },
+    {
+      "name": "i6-3-restart-why",
+      "spec": "docs/specs/i6-3-restart-why.md",
+      "hard": true,
+      "scope": [
+        "main/input/input_router.c",
+        "main/util/orb_restart.c",
+        "main/util/orb_restart.h",
+        "main/CMakeLists.txt",
+        "main/main.c",
+        "main/net/orb_net.c",
+        "main/app/orb_jobs.c",
+        "tools/host_switch_heal_test.py",
+        "tools/host_restart_note_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_switch_heal_test.py | tail -3 && python3 tools/host_switch_heal_test.py --mutations | tail -3 && T=$(mktemp -d) && git archive d052b5ed | tar -x -C \"$T\" && { python3 tools/host_switch_heal_test.py --root \"$T\" > \"$T/old.log\" 2>&1; test $? != 0; } && grep -E \"FAIL\" \"$T/old.log\" | head -3 && python3 tools/host_restart_note_test.py | tail -3 && { python3 tools/host_restart_note_test.py --root \"$T\" > \"$T/old2.log\" 2>&1; test $? != 0; } && python3 tools/host_menu_test.py | tail -2 && python3 tools/host_confirm_test.py | tail -1 && python3 tools/host_dev_mode_test.py | tail -1 && python3 tools/host_app_install_answer_test.py | tail -1 && git diff --exit-code delegate/i6-2-install-answer-hub -- main/app/orb_app_install.c main/app/orb_app_install.h main/sign main/art tools/orb-manager apps tools/host_menu_test.py tools/host_confirm_test.py tools/host_dev_mode_test.py tools/host_app_install_answer_test.py docs/specs/i6-gate.sh docs/specs/i4-dram-check.sh && bash docs/specs/i6-gate.sh"
+    },
+    {
+      "name": "i6-4-log-and-chunk",
+      "spec": "docs/specs/i6-4-log-and-chunk.md",
+      "hard": true,
+      "scope": [
+        "main/sign/orb_sigstore.c",
+        "main/sign/orb_sigstore.h",
+        "main/net/orb_net.c",
+        "main/app/orb_app_install.c",
+        "tools/host_app_install_answer_test.py",
+        "tools/host_log_door_test.py",
+        "tools/host_install_chunk_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_log_door_test.py | tail -3 && python3 tools/host_log_door_test.py --mutations | tail -3 && T=$(mktemp -d) && git archive d052b5ed | tar -x -C \"$T\" && { python3 tools/host_log_door_test.py --root \"$T\" > \"$T/old.log\" 2>&1; test $? != 0; } && grep -E \"FAIL\" \"$T/old.log\" | head -3 && python3 tools/host_install_chunk_test.py | tail -3 && python3 tools/host_install_chunk_test.py --mutations | tail -3 && { python3 tools/host_install_chunk_test.py --root \"$T\" > \"$T/old2.log\" 2>&1; test $? != 0; } && python3 tools/host_app_install_answer_test.py | tail -1 && python3 tools/host_orbapp_install_test.py | tail -1 && python3 tools/host_orbapp_wasm_test.py | tail -1 && python3 tools/host_app_upload_test.py | tail -1 && python3 tools/host_dev_mode_test.py | tail -1 && python3 tools/host_switch_heal_test.py | tail -1 && python3 tools/host_restart_note_test.py | tail -1 && git diff --exit-code delegate/i6-3-restart-why -- main/util main/input main/art main/app/orb_jobs.c main/main.c tools/orb-manager apps tools/host_orbapp_install_test.py tools/host_orbapp_wasm_test.py tools/host_app_upload_test.py tools/host_switch_heal_test.py tools/host_restart_note_test.py docs/specs/i6-gate.sh docs/specs/i4-dram-check.sh && bash docs/specs/i6-gate.sh"
+    }
+  ]
+}

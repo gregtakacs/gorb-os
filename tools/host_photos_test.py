@@ -121,6 +121,14 @@ uint8_t orb_photo_plane_poll(int app_slot, int *why);
 void orb_photo_plane_abandon(int app_slot);
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
 int orb_photo_ready_count(void);
+/* gal7-2 §2.3: the album seam the viewer maps to the app's states */
+#define ORB_PHOTO_ALB_NO_ENGINE (-1000)
+#define ORB_PHOTO_ALB_NO_ALBUM  (-1001)
+#define ORB_PHOTO_ALB_SMALL     (-1002)
+int32_t orb_photo_album_count(void);
+int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap);
+int32_t orb_photo_album_photos(int32_t i);
+int32_t orb_photo_album_select(int32_t i);
 """,
     "gfx/orb_glass.h": r"""
 #pragma once
@@ -238,6 +246,23 @@ uint8_t orb_photo_plane_poll(int s, int *why) { (void)s; polls_++; *why = 0;
     if (job == 3) job = 0;                                  /* FREE after an abandon: the worker is done */
     return job == 1 ? ORB_PHOTO_PLANE_BUSY : ORB_PHOTO_PLANE_FREE; }
 void orb_photo_plane_abandon(int s) { (void)s; abds_++; if (job == 1) job = 3; }
+/* ---- fakes: the gal7-2 album seam (ruling 25: the four the viewer maps) ------------
+ * The scripted answers arrive as rc numbers; album_name's fake keeps the engine's
+ * own rule that a cap too small is refused whole, so the viewer's mapping is the
+ * only thing under test at this height. The call counters let a gate check say the
+ * engine was never reached, not merely that the answer looked right. */
+static int ab_cnt = 2, ab_nm = -1001, ab_ph = 7, ab_sel = 0;
+static char ab_nm_txt[64] = "Beach";
+static int ab_cnt_c, ab_nm_c, ab_ph_c, ab_sel_c, ab_nm_i, ab_nm_cap;
+int32_t orb_photo_album_count(void) { ab_cnt_c++; return ab_cnt; }
+int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap) {
+    ab_nm_c++; ab_nm_i = i; ab_nm_cap = cap;
+    if (ab_nm < 0) return ab_nm;
+    if (cap < (int32_t)(strlen(ab_nm_txt) + 1)) return ORB_PHOTO_ALB_SMALL;
+    snprintf(buf, (size_t)cap, "%s", ab_nm_txt);
+    return (int32_t)strlen(ab_nm_txt); }
+int32_t orb_photo_album_photos(int32_t i) { ab_ph_c++; (void)i; return ab_ph; }
+int32_t orb_photo_album_select(int32_t i) { ab_sel_c++; (void)i; return ab_sel; }
 /* ---- fakes: LVGL and the page screens --------------------------------------
  * gal7: every pose property is recorded PER OBJECT (the transition's witnesses must say
  * what img and img2 are each doing), and nmax records the worst case the design's memory
@@ -336,6 +361,25 @@ int main(int argc, char **argv)
         else if (o[0] == 'U') { a = atoi(argv[++i]); orb_photos_unbind(a); printf("UNBD\n"); }
         else if (o[0] == 'N') { a = atoi(argv[++i]); b = atoi(argv[++i]); c = atoi(argv[++i]);
             printf("NUDGE %d\n", (int)orb_photos_nudge(a, b, c)); }
+        else if (o[0] == 'k') { ab_cnt = atoi(argv[++i]); }        /* gal7-2: script the engine */
+        else if (o[0] == 'z') { ab_nm = atoi(argv[++i]);
+            snprintf(ab_nm_txt, sizeof ab_nm_txt, "%s", argv[++i]); }
+        else if (o[0] == 'l') { ab_ph = atoi(argv[++i]); }
+        else if (o[0] == 'y') { ab_sel = atoi(argv[++i]); }
+        else if (o[0] == 'I') { a = atoi(argv[++i]);
+            printf("ACNT %d\n", (int)orb_photos_album_count(a)); }
+        else if (o[0] == 'n') { a = atoi(argv[++i]); b = atoi(argv[++i]); c = atoi(argv[++i]);
+            char nb[64]; memset(nb, 0xAA, sizeof nb);
+            const int32_t r = orb_photos_album_name(a, b, nb, c);
+            printf("ANM %d %d %s\n", (int)r, (int)((unsigned char)nb[0] == 0xAAu),
+                   r >= 0 ? nb : "-"); }
+        else if (o[0] == 't') { a = atoi(argv[++i]); b = atoi(argv[++i]);
+            printf("APHS %d\n", (int)orb_photos_album_photos(a, b)); }
+        else if (o[0] == 'u') { a = atoi(argv[++i]); b = atoi(argv[++i]);
+            printf("ASEL %d\n", (int)orb_photos_album_select(a, b)); }
+        else if (o[0] == 'v') {
+            printf("ABW %d %d %d %d %d %d\n", ab_cnt_c, ab_nm_c, ab_ph_c, ab_sel_c,
+                   ab_nm_i, ab_nm_cap); }
         else if (o[0] == 'P') { a = atoi(argv[++i]); printf("READY %d\n", orb_photos_ready(a)); }
         else if (o[0] == 'T') { a = atoi(argv[++i]); printf("COUNT %d\n", orb_photos_count(a)); }
         else if (o[0] == 'Y') { a = atoi(argv[++i]); printf("BYTES %d\n", (int)orb_photos_app_bytes(a)); }
@@ -1040,6 +1084,47 @@ def checks(exe, quiet=False):
 
     # row 13 (orb_album_select mid-transition) is step 2's row: the op does not exist yet.
     # Its safety half is already pinned by row 4b \u2014 album_select comes through the same door.
+
+    # ---- gal7-2: the album face. Same gates in the same order, the engine's three
+    # refusals mapped to the app's two states, and a select that drops the in-flight
+    # pull without ever touching the glass. ------------------------------------------
+    ls = lines("I -1", "I 8", "n -1 1 64", "t 8 0", "u -1 0", "v")
+    ck(ls[0] == ["ACNT", "-1"] and ls[1] == ["ACNT", "-1"] and ls[2][1] == "-1"
+       and ls[3] == ["APHS", "-1"] and ls[4] == ["ASEL", "-1"]
+       and ls[5] == ["ABW", "0", "0", "0", "0", "0", "0"],
+       "a slot the table cannot name is DENIED at all four album faces, and the engine heard nothing")
+    ls = lines("M 0 0", "k 3", "I 0", "n 0 1 64", "v")
+    ck(ls[0] == ["ACNT", "-2"] and ls[1][:2] == ["ANM", "-2"] and ls[2][:5] == ["ABW", "0", "0", "0", "0"],
+       "no card is NOCARD at the album face too, and nothing reaches the engine: %s" % ls[2])
+    ck(lines("k 3", "I 0") == [["ACNT", "3"]],
+       "the count rides through unharmed: the engine says three, the app hears three")
+    ck(lines("z -1001 -", "n 0 1 64") == [["ANM", "-3", "1", "-"]],
+       "NO_ALBUM comes back RANGE, and a refused name leaves the buffer as it found it")
+    ck(lines("z -1002 -", "n 0 1 64") == [["ANM", "-3", "1", "-"]],
+       "and SMALL wears the same face: a cap too small is refused whole, never cut short")
+    ck(lines("z -1000 -", "n 0 1 64") == [["ANM", "-1", "1", "-"]],
+       "no engine behind the seam is DENIED here too")
+    ck(lines("z 5 Beach", "n 0 1 64") == [["ANM", "5", "0", "Beach"]],
+       "a name that fits lands verbatim, and the answer is its byte count")
+    ck(lines("z 5 Beach", "n 0 1 5") == [["ANM", "-3", "1", "-"]],
+       "four bytes for five letters and a NUL: RANGE at the app's edge, buffer untouched")
+    ck(lines("l 7", "t 0 1") == [["APHS", "7"]], "the photo count rides through too")
+    ck(lines("y -1001", "u 0 1") == [["ASEL", "-3"]], "select of a slot the table lacks: RANGE")
+    ck(lines("y -1000", "u 0 1") == [["ASEL", "-1"]], "select with no engine: DENIED")
+    ck(lines("M 1 1", "y -1001", "u 0 9") == [["ASEL", "-2"]],
+       "USB owns the disk: NOCARD at the album face, before the select is even tried")
+    # the pull: a select drops the in-flight sharp read, keeps the standing frame.
+    ls = lines("S 0 1", "W 0 a.jpg 0123456789ab", "K 1", "X 0 0", "y 0", "u 0 0", "D")
+    ck(ls[0] == ["SHOW", "0"] and num(ls[2], "abds") == 1,
+       "select with a pull in flight abandons exactly that pull")
+    ck(num(ls[2], "frees") == 0 and num(ls[2], "dels") == 0,
+       "and the glass is none of the select's business: nothing freed, nothing deleted")
+    ls = lines("S 0 1", "W 0 a.jpg 0123456789ab", "K 1", "X 0 0", "y -1001", "u 0 9", "D")
+    ck(ls[0] == ["SHOW", "0"] and ls[1][1] == "-3" and num(ls[2], "abds") == 0,
+       "a select that was refused abandons nothing: the pull in flight stands to its own owner")
+    ls = lines("y 0", "u 0 0", "D")
+    ck(ls[0] == ["ASEL", "0"] and num(ls[1], "abds") == 0,
+       "a select with no pull in flight calls no abandon: there is nothing to drop")
     return fails
 
 # ---- the surface pins (gal2-4; design §8, spec Contract 5; gal6 adds the glance) -------
@@ -1150,6 +1235,57 @@ def surface(t, quiet=False, run_binds=True):
              "apps/sdk/orb.h declares orb_photo_%s with the sig the table binds (%s)"
              % (name, sig))
 
+    # gal7-2 §2.3: the four album imports. Same audit surface as the photos' seven:
+    # the gate before the one service call, frozen sigs in table and SDK alike, no
+    # guest memory anywhere except album_name's one checked buffer.
+    album_sigs = {"album_count": "i()", "album_name": "i(iii)",
+                  "album_photos": "i(i)", "album_select": "i(i)"}
+
+    def album_sdk_sig(text, name):
+        m = re.search(r'ORB_IMPORT\("' + name + r'"\)\s+int32_t\s+orb_' + name +
+                      r'\(([^)]*)\)', text)
+        if not m:
+            return None
+        a = m.group(1).strip()
+        if a in ("", "void"):
+            return "i()"
+        return "i(" + "".join("i" if p.strip().startswith(("int32_t", "char *")) else "?"
+                              for p in a.split(",")) + ")"
+
+    for name, sig in sorted(album_sigs.items()):
+        body = imp_body(t["wasm"], "imp_" + name)
+        if body is None:
+            want(False, "imp_%s is gone from orb_app_wasm.c" % name)
+            continue
+        want("CALLER()" in body, "imp_%s resolves its caller" % name)
+        gate = body.find("PHOTO_GATE(")
+        call = re.search(r"orb_photos_" + name + r"\s*\(", body)
+        want(gate >= 0 and call is not None and gate < call.start(),
+             "imp_%s gates before it reaches the service" % name)
+        m = re.search(r'\{\s*"orb",\s*"' + name + r'",\s*"([^"]+)",\s*(\w+)\s*\}', t["wasm"])
+        want(m is not None and m.group(1) == sig and m.group(2) == "imp_" + name,
+             's_binds row "%s" is the frozen {%s, imp_%s} the app links against'
+             % (name, sig, name))
+        want(album_sdk_sig(t["sdkh"], name) == sig,
+             "apps/sdk/orb.h declares orb_%s with the sig the table binds (%s)" % (name, sig))
+    nb = imp_body(t["wasm"], "imp_album_name")
+    if nb:
+        want("m3ApiGetArgMem" in nb and "m3ApiCheckMem" in nb,
+             "imp_album_name measures the guest buffer with m3ApiCheckMem before a byte moves")
+    for name in ("album_count", "album_photos", "album_select"):
+        body = imp_body(t["wasm"], "imp_" + name) or ""
+        for no in ("m3ApiGetArgMem", "m3ApiCopyMemcpy", "m3ApiWriteMem"):
+            want(no not in body,
+                 "imp_%s crosses no guest memory (%s absent): the i32 is the whole audit"
+                 % (name, no))
+    ablock = re.search(r"/\* ---- the gallery's albums(.*?)\n/\* ---- ", t["sdkh"], re.S)
+    want(ablock is not None, "apps/sdk/orb.h has the albums block the imports live in")
+    if ablock:
+        anames = re.findall(r'ORB_IMPORT\("(album_\w+)"\)', ablock.group(1))
+        want(sorted(anames) == sorted(album_sigs),
+             "the albums block declares exactly the four album imports, no stray seam: %s"
+             % ",".join(sorted(anames)))
+
     # the gate's other half: a refusal drops the standing thing (design §2, ruling 19)
     g = re.search(r"#define PHOTO_GATE\(fail\)(.*?)\}", t["wasm"], re.S)
     want(g is not None, "PHOTO_GATE is in orb_app_wasm.c")
@@ -1229,6 +1365,14 @@ def surface(t, quiet=False, run_binds=True):
              and "NOROOM" in row.group(0),
              "apps/README.md's photos row says what to draw with no card and that NOROOM "
              "is a retry")
+        for aname in ("orb_album_count", "orb_album_name", "orb_album_photos",
+                      "orb_album_select"):
+            want(aname in row.group(0),
+                 "apps/README.md's photos row names %s: the albums ride the same cap and "
+                 "the same table row" % aname)
+    want(re.search(r"- \*\*Albums are folders, one level deep", t["readme"]) is not None,
+         "apps/README.md's gallery section states the one-level folder rule the four "
+         "imports answer for")
 
     # the generated file is the firmware's (the same call make check-apps makes)
     if run_binds:
@@ -1299,6 +1443,28 @@ TEXT_MUTATIONS = [
      "| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, "
      "`orb_photo_glance`, `orb_photo_swap`, `orb_photo_ready`, `orb_photo_nudge`",
      "| the gallery's photos | `orb_photo_*`"),
+    # ---- gal7-2: the four album imports, pinned the same way the photos' seven are ----
+    ("the bind table renamed the select", "wasm",
+     '{ "orb", "album_select",  "i(i)",      imp_album_select },',
+     '{ "orb", "album_chosen",  "i(i)",      imp_album_select },'),
+    ("the album_name row lied about its sig", "wasm",
+     '{ "orb", "album_name",    "i(iii)",    imp_album_name },',
+     '{ "orb", "album_name",    "i(ii)",     imp_album_name },'),
+    ("the SDK widened album_photos' arg list", "sdkh",
+     'ORB_IMPORT("album_photos") int32_t orb_album_photos(int32_t i);',
+     'ORB_IMPORT("album_photos") int32_t orb_album_photos(int32_t i, int32_t j);'),
+    ("the albums block grew a fifth seam", "sdkh",
+     'ORB_IMPORT("album_count")  int32_t orb_album_count(void);',
+     'ORB_IMPORT("albums_count") int32_t orb_album_count(void);'),
+    ("the import stopped checking the guest buffer's length", "wasm",
+     "    m3ApiCheckMem(buf, (uint32_t)cap);\n",
+     ""),
+    ("the README's row lost the albums' names", "readme",
+     "`, `orb_album_count`, `orb_album_name`, `orb_album_photos`, `orb_album_select`",
+     ""),
+    ("the README stopped saying the albums are folders", "readme",
+     "- **Albums are folders, one level deep",
+     "- **Albums are a UI concept"),
 ]
 
 
@@ -1487,6 +1653,32 @@ MUTATIONS[:] = [
     ("the debug tail never rides (row 14: an unfinished transition is invisible)",
      "        if (p->trans_until_us) {                  // gal7 \u00a71.4: the animation, only when one is",
      "        if (0) {                  // gal7 \u00a71.4: the animation, only when one is"),
+    # ---- gal7-2: the album faces' gates, mapping and the select's one courtesy ----
+    ("select stops dropping the in-flight pull",
+     "    if (p->pull_idx >= 0) orb_photo_plane_abandon(slot);   /* the pull is from the album left; a",
+     "    if (0) orb_photo_plane_abandon(slot);   /* the pull is from the album left; a"),
+    ("select drops a pull it never earned the right to drop",
+     "    r = orb_photo_album_select(i);\n"
+     "    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */",
+     "    if (p->pull_idx >= 0) orb_photo_plane_abandon(slot);\n"
+     "    r = orb_photo_album_select(i);\n"
+     "    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */"),
+    ("select's bad album leaks the engine's private sentinel",
+     "    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */",
+     "    if (0) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */"),
+    ("the album count asks the engine before it asks the card",
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    r = orb_photo_album_count();",
+     "    r = orb_photo_album_count();\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;"),
+    ("the name's small-buffer refusal stops wearing the RANGE face",
+     "    else if (r == ORB_PHOTO_ALB_NO_ALBUM || r == ORB_PHOTO_ALB_SMALL)\n"
+     "                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */",
+     "    else if (r == ORB_PHOTO_ALB_NO_ALBUM)\n"
+     "                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */"),
+    ("the album count forgets its slot gate",
+     "int32_t orb_photos_album_count(int slot) {\n    lock();\n    int32_t r;\n"
+     "    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }",
+     "int32_t orb_photos_album_count(int slot) {\n    lock();\n    int32_t r;\n"
+     "    if (slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }"),
 ]
 
 

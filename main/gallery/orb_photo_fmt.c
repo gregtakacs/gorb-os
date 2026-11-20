@@ -453,18 +453,40 @@ bool gal_disc_stale(const uint8_t h[ORB_GAL_HDR_BYTES], uint32_t size, const gal
            (f.crop.rot & 3) != (want.rot & 3);
 }
 
-/* ---- index.bin (design §4) ------------------------------------------------------------ */
+/* ---- index.bin (design §4, format 2: gal7 design §2) ------------------------------------ */
+
+/* Every table slot below `n` is a name gal_photo_name_ok accepts (ruling 25: the folder's name
+ * verbatim under ruling 20's rule — no second rule is invented), unique and in strcmp order,
+ * NUL-padded inside its 56; slot 0 is the root album's empty name; and the used names fit the
+ * table's bytes. The same rule pack refuses and unpack demands. */
+static bool albums_table_ok(const gal_album_t *albums, uint32_t n)
+{
+    if (!albums || n < 1 || n > ORB_GAL_ALBUM_MAX) return false;
+    if (albums[0].name[0] != '\0') return false;
+    size_t bytes = 1;
+    for (uint32_t i = 1; i < n; i++) {
+        if (!gal_photo_name_ok(albums[i].name)) return false;
+        if (i > 1 && strcmp(albums[i - 1].name, albums[i].name) >= 0) return false;
+        bytes += strlen(albums[i].name) + 1;
+    }
+    return bytes <= ORB_GAL_ALBUM_TABLE_BYTES;
+}
 
 /* Design §4's offsets, honoured to the byte: magic, count, generation, record bytes, crc over
- * the record block, the walk cap in force, and the format byte with its flags at 24. */
+ * the record block, the walk cap in force, and the format byte with its flags at 24. Format 2
+ * adds the album count at 26 and the name table behind the records. */
 size_t gal_index_size(const gal_index_t *ix)
 {
     if (!ix || !ix->rows || ix->count > ix->cap || ix->count > ORB_GAL_MAX_FILES) return 0;
-    return 32 + (size_t)ix->count * ORB_GAL_REC_BYTES;
+    if (!albums_table_ok(ix->albums, ix->album_n)) return 0;
+    return 32 + (size_t)ix->count * ORB_GAL_REC_BYTES +
+           (size_t)(ix->album_n - 1) * ORB_GAL_NAME_MAX;
 }
 
 /* The whole file, or 0 when it does not fit the caller's buffer or carries a row the card's own
- * validators would refuse: a name that cannot be a FATFS name never goes into the index. */
+ * validators would refuse: a name that cannot be a FATFS name never goes into the index, and
+ * neither (gal7-2) does a row that names an album the table does not hold or an album table
+ * that breaks its own rule. */
 size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap)
 {
     const size_t need = gal_index_size(ix);
@@ -473,13 +495,16 @@ size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap)
     for (uint32_t i = 0; i < ix->count; i++) {
         const gal_row_t *r = ix->rows + i;
         if (!gal_photo_name_ok(r->name) || strlen(r->key) != ORB_GAL_KEY_HEX) return 0;
+        if (r->album >= ix->album_n) return 0;              /* every row owns a listed album */
     }
     memcpy(buf, "GALI", 4);
     wr32(buf + 4, ix->count);
     wr32(buf + 8, ix->generation);
     wr32(buf + 12, ORB_GAL_REC_BYTES);
     wr32(buf + 20, ix->walk_cap ? ix->walk_cap : ORB_GAL_MAX_FILES);
-    buf[24] = 1;                                        /* format */
+    buf[24] = (uint8_t)ORB_GAL_FMT_VERSION;                 /* format */
+    buf[25] = 0;                                            /* no flags */
+    wr16(buf + 26, (uint16_t)ix->album_n);                  /* album table's slot count */
     uint8_t *rec = buf + 32;
     for (uint32_t i = 0; i < ix->count; i++, rec += ORB_GAL_REC_BYTES) {
         const gal_row_t *r = ix->rows + i;
@@ -489,17 +514,126 @@ size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap)
         rec[73] = r->status;
         rec[74] = r->reason;
         rec[75] = r->fails;
+        rec[76] = r->album;                               /* gal7-2: the byte 76 album */
     }
-    wr32(buf + 16, gal_crc32(buf + 32, need - 32));
+    /* The name table: slot 0's root is all zeros and needs no bytes; names 1.. follow in
+     * name order, each NUL-padded to a full 56. */
+    uint8_t *tbl = buf + 32 + (size_t)ix->count * ORB_GAL_REC_BYTES;
+    for (uint32_t i = 1; i < ix->album_n; i++, tbl += ORB_GAL_NAME_MAX) {
+        memcpy(tbl, ix->albums[i].name, strlen(ix->albums[i].name));
+    }
+    wr32(buf + 16, gal_crc32(buf + 32, need - 32));       /* crc covers records AND table */
     return need;
 }
 
 /* The load path's bounds, every one: this file lives on a card a USB host can rewrite. A
  * refusal leaves the caller's struct untouched, so the caller falls back to an empty index —
- * a full re-walk, not a brick (design §4, §8). */
+ * a full re-walk, not a brick (design §4, §8). Format 2's refusals, each of which sends the
+ * loader to the re-walk branch: a version byte that is not 2 or a flag that is set; an album
+ * count outside 1..ORB_GAL_ALBUM_MAX or reserved bytes at 28 that are not zero; a length that
+ * is not exactly the records plus 56·(album_n−1); a name table that breaks its rule (an empty
+ * stored slot, an illegal or duplicate or unsorted name, padding bytes that are not NUL); and a
+ * row whose album byte names a slot the table does not hold. */
 bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t cap)
 {
-    if (!buf || !ix || !ix->rows || cap == 0) return false;
+    if (!buf || !ix || !ix->rows || !ix->albums || cap == 0) return false;
+    if (cap > ORB_GAL_MAX_FILES) cap = ORB_GAL_MAX_FILES;
+    if (len < 32) return false;
+    if (memcmp(buf, "GALI", 4)) return false;
+    if (buf[24] != ORB_GAL_FMT_VERSION || buf[25] != 0) return false;   /* v2, no flags */
+    if (rd16(buf + 28) != 0) return false;                    /* reserved at 28 stays 0 */
+    const uint32_t album_n = rd16(buf + 26);
+    if (album_n < 1 || album_n > ORB_GAL_ALBUM_MAX) return false;
+    const uint32_t cnt = rd32(buf + 4);
+    if (cnt > cap || cnt > ORB_GAL_MAX_FILES) return false;
+    if (rd32(buf + 12) != ORB_GAL_REC_BYTES) return false;
+    const size_t need = 32 + (size_t)cnt * ORB_GAL_REC_BYTES +
+                        (size_t)(album_n - 1) * ORB_GAL_NAME_MAX;
+    if (len != need) return false;                       /* truncated or trailing junk */
+    if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;
+    /* The name table, before any row reads it: the stored slots are names 1..,
+     * each legal, unique and in strcmp order, every byte past a name NUL to the
+     * slot's end. The root album is the absence of a name, not a stored one.
+     * Checked off the blob, so a refusal still leaves the struct untouched. */
+    const uint8_t *tbl = buf + 32 + (size_t)cnt * ORB_GAL_REC_BYTES;
+    for (uint32_t a = 1; a < album_n; a++) {
+        const uint8_t *slot = tbl + (size_t)(a - 1) * ORB_GAL_NAME_MAX;
+        if (slot[ORB_GAL_NAME_MAX - 1]) return false;        /* no name, however long, is cut */
+        size_t nl = 0;
+        while (nl < ORB_GAL_NAME_MAX - 1 && slot[nl] != 0) nl++;
+        for (size_t k = nl; k < ORB_GAL_NAME_MAX; k++)
+            if (slot[k] != 0) return false;                  /* padding is NUL, never junk */
+        char nm[ORB_GAL_NAME_MAX];
+        memcpy(nm, slot, nl);
+        nm[nl] = 0;
+        if (nl == 0 || !gal_photo_name_ok(nm)) return false; /* ruling 25: the photo rule, reused;
+                                                                the root's own emptiness is not stored */
+        if (a > 1) {
+            const uint8_t *prev = tbl + (size_t)(a - 2) * ORB_GAL_NAME_MAX;
+            if (strcmp((const char *)prev, nm) >= 0) return false;  /* duplicate or unsorted */
+        }
+    }
+    for (uint32_t i = 0; i < cnt; i++) {                  /* validate, then fill: no partial */
+        const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
+        if (rec[ORB_GAL_NAME_MAX - 1] || !gal_photo_name_ok((const char *)rec)) return false;
+        if (rec[72] != 0) return false;
+        for (int k = 0; k < ORB_GAL_KEY_HEX; k++) {
+            const uint8_t c = rec[60 + k];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        if (rec[73] > GAL_PARKED || rec[74] > GAL_R_WRITE || rec[76] >= (uint8_t)album_n ||
+            rec[77] || rec[78] || rec[79]) return false;
+    }
+    ix->count = cnt;
+    ix->generation = rd32(buf + 8);
+    ix->walk_cap = rd32(buf + 20);
+    ix->cap = cap;
+    ix->format = 2;
+    memset(ix->albums, 0, sizeof(gal_album_t) * ORB_GAL_ALBUM_MAX);
+    ix->album_n = album_n;
+    for (uint32_t a = 1; a < album_n; a++) {
+        const uint8_t *slot = tbl + (size_t)(a - 1) * ORB_GAL_NAME_MAX;
+        memcpy(ix->albums[a].name, slot, strlen((const char *)slot));
+    }
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
+        gal_row_t *r = ix->rows + i;
+        memset(r, 0, sizeof *r);
+        memcpy(r->name, rec, strlen((const char *)rec));
+        r->size = rd32(rec + 56);
+        memcpy(r->key, rec + 60, ORB_GAL_KEY_HEX);
+        r->status = rec[73];
+        r->reason = rec[74];
+        r->fails = rec[75];
+        r->album = rec[76];
+    }
+    return true;
+}
+
+/* The migration probe (gal7 §2): the format byte of a plausible cache, without trusting
+ * anything else. 1 or 2 only for a blob that wears our magic, a zero flags byte at 25 and a
+ * length of at least a header; 0 for everything else, which the loader reads as
+ * "no cache, walk". The full validation stays gal_index_unpack's job — this only says which
+ * migration branch the load path takes. */
+int gal_index_fmt_of(const uint8_t *buf, size_t len)
+{
+    if (!buf || len < 32) return 0;
+    if (memcmp(buf, "GALI", 4)) return 0;
+    if (buf[25] != 0) return 0;
+    if (buf[24] == 1 || buf[24] == (uint8_t)ORB_GAL_FMT_VERSION) return buf[24];
+    return 0;
+}
+
+/* The v1 reader, kept only for the migration's upgrade branch (gal7 §2.2): the
+ * format-1 bounds, byte for byte what gal_index_unpack held before albums —
+ * version 1, no flags, exact 32+80·count, reserved zero at 76..79 — applied to
+ * a blob gal_index_fmt_of already called v1. Every row lands on album 0 and
+ * the table holds the root alone, which is what a v2 index says about a card
+ * with no folders; the generation and walk_cap load as v1 read them. A
+ * refusal touches nothing, as ever. */
+bool gal_index_unpack_v1(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t cap)
+{
+    if (!buf || !ix || !ix->rows || !ix->albums || cap == 0) return false;
     if (cap > ORB_GAL_MAX_FILES) cap = ORB_GAL_MAX_FILES;
     if (len < 32) return false;
     if (memcmp(buf, "GALI", 4)) return false;
@@ -508,7 +642,7 @@ bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t 
     if (cnt > cap || cnt > ORB_GAL_MAX_FILES) return false;
     if (rd32(buf + 12) != ORB_GAL_REC_BYTES) return false;
     const size_t need = 32 + (size_t)cnt * ORB_GAL_REC_BYTES;
-    if (len != need) return false;                       /* truncated or trailing junk */
+    if (len != need) return false;
     if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;
     for (uint32_t i = 0; i < cnt; i++) {                  /* validate, then fill: no partial */
         const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
@@ -525,6 +659,9 @@ bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t 
     ix->generation = rd32(buf + 8);
     ix->walk_cap = rd32(buf + 20);
     ix->cap = cap;
+    ix->format = 1;
+    memset(ix->albums, 0, sizeof(gal_album_t) * (size_t)ORB_GAL_ALBUM_MAX);
+    ix->album_n = 1;
     for (uint32_t i = 0; i < cnt; i++) {
         const uint8_t *rec = buf + 32 + (size_t)i * ORB_GAL_REC_BYTES;
         gal_row_t *r = ix->rows + i;
@@ -535,6 +672,7 @@ bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t 
         r->status = rec[73];
         r->reason = rec[74];
         r->fails = rec[75];
+        r->album = 0;                                    /* the world a v1 index describes */
     }
     return true;
 }
@@ -846,6 +984,7 @@ static void row_set(gal_row_t *r, const gal_walk_entry_t *w, uint8_t status, uin
     r->status = status;
     r->reason = reason;
     r->fails = 0;
+    r->album = w->album;                              /* gal7-2: the folder that owns it */
 }
 
 static void prune_add(gal_prune_t *pr, const char *key)
@@ -865,10 +1004,17 @@ static void prune_add(gal_prune_t *pr, const char *key)
  * key with it; and two live names with one key — the collision that must not be silent — cost the
  * row the walk reached earlier its READY and queue the survivor to re-render, since one key holds
  * exactly one render. Both rows stay. True answers "the merge moved something", which is what
- * tells the pass to rewrite index.bin. */
+ * tells the pass to rewrite index.bin.
+ *
+ * gal7-2 adds the album dimension without a sixth transition: the walk's own album table is
+ * adopted wholesale when the walk carries one — the table is what the folders on the card
+ * say, not something history can hold — and a row that keeps its key picks up the album the
+ * walk says owns it, which is a move between folders: it costs no render (the key is name and
+ * size and neither moved), it counts as moved because index.bin itself changed. */
 bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
 {
     if (!ix || !ix->rows || ix->count > ix->cap || ix->count > ORB_GAL_MAX_FILES) return false;
+    if (walk && walk->albums && ix->albums == NULL) return false;  /* nowhere to adopt it */
     uint8_t lived[(ORB_GAL_MAX_FILES + 7) / 8];   /* rows a walk entry claimed, by index */
     uint8_t dead[(ORB_GAL_MAX_FILES + 7) / 8];    /* rows the merge dropped */
     memset(lived, 0, sizeof lived);
@@ -876,10 +1022,23 @@ bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
     bool moved = false;
     uint32_t n = ix->count;                       /* rows in the array, dropped ones included */
 
+    /* Adopt the walk's album table whole or not at all. An entry naming a slot the adopted
+     * table does not hold is one more listing this merge refuses to carry. */
+    if (walk && walk->albums && walk->album_n >= 1 && walk->album_n <= ORB_GAL_ALBUM_MAX &&
+        albums_table_ok(walk->albums, walk->album_n) &&
+        (ix->album_n != walk->album_n ||
+         memcmp(ix->albums, walk->albums,
+                sizeof(gal_album_t) * (size_t)walk->album_n) != 0)) {
+        memcpy(ix->albums, walk->albums, sizeof(gal_album_t) * (size_t)walk->album_n);
+        ix->album_n = walk->album_n;
+        moved = true;
+    }
+
     for (uint32_t i = 0; walk && i < walk->count; i++) {
         const gal_walk_entry_t *w = walk->items + i;
         const size_t nl = strlen(w->name);
         if (nl == 0 || nl >= ORB_GAL_NAME_MAX || !gal_photo_name_ok(w->name)) continue;
+        if (walk->albums && w->album >= ix->album_n) continue;  /* an album this table lacks */
         int at = row_by_name(ix->rows, n, w->name, dead);
         if (at < 0) {                                           /* (1) a name, newly listed */
             if (n >= ix->cap || n >= ORB_GAL_MAX_FILES) continue;  /* §8's cap: the rest wait */
@@ -891,6 +1050,9 @@ bool gal_merge(gal_index_t *ix, const gal_walk_t *walk, gal_prune_t *prune)
         if (strncmp(r->key, w->key, ORB_GAL_KEY_HEX + 1) != 0 || r->size != w->size) {
             prune_add(prune, r->key);                             /* (3) replaced */
             row_set(r, w, GAL_PENDING, GAL_R_NONE);
+            moved = true;
+        } else if (walk->albums && r->album != w->album) {
+            r->album = w->album;          /* the file moved folders; the render stands */
             moved = true;
         }
         const int other = row_by_key(ix->rows, n, r->key, at, dead);
@@ -1147,12 +1309,18 @@ void gal_peek_double(uint16_t *sq, uint32_t small)
 
 /* gal2 §3/§4 (owner Q1: the app numbers READY rows), so READY-ness is filtered here and
  * the walk order is rows in hand — the index's own order is the numbering the imports speak.
- * A NULL row array is an empty index, not a crash: total reads 0 and the answer is -1. */
-int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t *total)
+ * A NULL row array is an empty index, not a crash: total reads 0 and the answer is -1.
+ * gal7-2's `album` narrows the count to one album: -1 every READY row as before, 0.. a
+ * READY row only when the index's table holds that album and the row's byte names it. */
+int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t album,
+                      const gal_album_t *albums, uint32_t album_n, int32_t *total)
 {
     int32_t found = -1, nth = 0;
+    const int sel = (album >= 0 && albums != NULL && album_n >= 1 &&
+                     (uint32_t)album < album_n && (uint32_t)album < ORB_GAL_ALBUM_MAX);
     for (uint32_t r = 0; rows != NULL && r < count; r++) {
         if (rows[r].status != GAL_READY) continue;
+        if (album >= 0 && (!sel || rows[r].album != (uint8_t)album)) continue;
         if (found < 0 && nth == i) found = (int32_t)r;
         nth++;
         if (total == NULL && found >= 0) break;    /* the row is all that was asked for */

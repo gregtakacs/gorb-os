@@ -639,13 +639,81 @@ int orb_fx_expire_ok(int io_error, int truncated, uint32_t counted, uint32_t kep
 }
 
 /* What the Photos/ walk does with one directory entry (ruling 20): 1 = a photo's name, kept;
- * 0 = not the gallery's to mention (a hidden entry such as macOS's "._IMG_1.jpg", a folder, an
- * interrupted write's .tmp); -1 = a visible file whose name the photo rule refuses, which the
- * walk counts so the page can say so instead of dropping it in silence. */
+ * 0 = not the gallery's to mention (a hidden entry such as macOS's "._IMG_1.jpg", a folder —
+ * see orb_fx_walk_dir_kind for which kind — or an interrupted write's .tmp); -1 = a visible
+ * file whose name the photo rule refuses, which the walk counts so the page can say so
+ * instead of dropping it in silence. */
+#define ORB_GAL_DIR_ALBUM 1      /* gal7-2: a directory the descent opens */
+#define ORB_GAL_DIR_SKIP  2      /* "." and "..": walked past in silence */
+#define ORB_GAL_DIR_OTHER 3      /* not an album: folders_bad++ */
 int orb_fx_walk_name(const char *name, int is_dir)
 {
+    if (is_dir) return 0;                                  /* the kind decides, not the tally */
     if (gal_photo_name_ok(name)) return strstr(name, ".tmp") != NULL ? 0 : 1;
-    return name != NULL && name[0] != '\0' && name[0] != '.' && !is_dir ? -1 : 0;
+    return name != NULL && name[0] != '\0' && name[0] != '.' ? -1 : 0;
+}
+
+/* gal7-2 §2.1: the three answers the descent takes about one directory entry.
+ * ORB_GAL_DIR_ALBUM: descend one level. ORB_GAL_DIR_SKIP: "." and "..", silence.
+ * ORB_GAL_DIR_OTHER: not an album — skipped, tallied in folders_bad, and no
+ * second rule is invented: the name passes or fails gal_photo_name_ok exactly
+ * as a photo's name does, so "." ".." and every hidden or mangled name fails it. */
+int orb_fx_walk_dir_kind(const char *name)
+{
+    if (name == NULL || name[0] == '\0') return ORB_GAL_DIR_OTHER;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return ORB_GAL_DIR_SKIP;
+    if (!gal_photo_name_ok(name)) return ORB_GAL_DIR_OTHER;
+    return ORB_GAL_DIR_ALBUM;
+}
+
+/* Merge one folder name the walk found into the walk's album table: names sort
+ * by strcmp, a byte-identical name shares the slot it already holds, and the
+ * first ORB_GAL_ALBUM_MAX distinct names fill it. Returns the id the name
+ * holds — names that already had one keep it — or -1 when the name fails the
+ * rule, and -2 when the table is full: the 17th album, which the walk tallies
+ * in folders_more, logs once, and leaves off the card. */
+int orb_fx_albums_merge(gal_album_t *albums, uint32_t *n, const char *name)
+{
+    if (albums == NULL || n == NULL || *n < 1 || *n > ORB_GAL_ALBUM_MAX ||
+        name == NULL || !gal_photo_name_ok(name)) return -1;
+    uint32_t at = 1;
+    while (at < *n && strcmp(albums[at].name, name) < 0) at++;
+    if (at < *n && strcmp(albums[at].name, name) == 0) return (int)at;   /* one folder, one id */
+    if (*n >= ORB_GAL_ALBUM_MAX) return -2;
+    memmove(&albums[at + 1], &albums[at], sizeof(gal_album_t) * (*n - at));
+    memset(&albums[at], 0, sizeof(gal_album_t));
+    snprintf(albums[at].name, ORB_GAL_NAME_MAX, "%s", name);
+    (*n)++;
+    return (int)at;
+}
+
+/* The migration verdict (gal7 §2.2): what the first mount does with a cache of
+ * format `fmt_ver` (0 = none) when the walk lists folders (folders_seen != 0).
+ * The only upgrade branch is v1 with no folders in the world: root-owning rows
+ * and a one-slot table are exactly what a v2 index says about that world, so
+ * the cache re-keys at the same generation and no decode runs. Everything
+ * else — v1 with folders, format > 2, a refusal, no cache — re-walks. */
+#define ORB_FX_MIG_UPGRADE 0     /* keep the rows, re-key to v2, save */
+#define ORB_FX_MIG_REWALK  1     /* count = 0, walk, merge, v2 save */
+int orb_fx_migration_verdict(int fmt_ver, int folders_seen)
+{
+    if (fmt_ver == 1 && !folders_seen) return ORB_FX_MIG_UPGRADE;
+    return ORB_FX_MIG_REWALK;
+}
+
+/* The upgrade itself, over rows an existing v1 cache loaded: every row owned
+ * by the root album, the table holds the root alone, and the format moves so
+ * the save below writes v2. Generation, walk_cap and the cache dir are none
+ * of this function's business — it touches none of them. */
+void orb_fx_migration_apply(gal_index_t *ix)
+{
+    if (ix == NULL) return;
+    for (uint32_t i = 0; i < ix->count; i++) ix->rows[i].album = 0;
+    if (ix->albums != NULL) {
+        memset(ix->albums, 0, sizeof(gal_album_t) * (size_t)ORB_GAL_ALBUM_MAX);
+        ix->album_n = 1;
+    }
+    ix->format = 2;
 }
 
 /* The serve answer for one file (§6's seams): a READY row whose header bytes cannot be
@@ -1340,6 +1408,22 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
 static gal_index_t       gal_ix;
 static uint32_t          gal_pass_seq;                      /* the one counter every ask stamps */
 
+/* gal7-2 §2.3: the one selected album the whole card shares, and the second term
+ * of the served generation. Both live beside the index and ride the same lock:
+ * the selection filters the numbering every app sees, so it is index state, not
+ * viewer state. s_sel_gen moves once per selection *change* — never on a select
+ * of the album already selected, never on a rebuild that does not move the
+ * selection — so gen stays a change detector. The sum, not a replacement: a
+ * walk and a select each keep moving it monotonically without the card's own
+ * generation being touched by a browse. */
+#ifdef ORB_PHOTO_HOST_TEST
+static int8_t            gal_sel_album;
+static uint32_t          gal_sel_gen;
+#else
+EXT_RAM_BSS_ATTR static int8_t gal_sel_album;      /* 1 B: PSRAM (ruling 13), read under ix_lock */
+EXT_RAM_BSS_ATTR static uint32_t gal_sel_gen;      /* 4 B: the selection term of orb_photo_gen */
+#endif
+
 
 #ifdef ORB_PHOTO_HOST_TEST
 static int               orb_fx_started;                    /* the fixture's started() */
@@ -1450,12 +1534,16 @@ static void gal_row_re(gal_row_t *r, const char *name, uint32_t size, uint8_t st
     r->fails = fails;
 }
 
+/* The served generation, gal7-2's sum: the index's own term moves with every
+ * change to the rows (G2's seed), the selection's term moves with every album
+ * change that is not a no-op. Both are read under one lock, so an app's
+ * change detector sees a rebuild and a select alike and nothing else. */
 uint32_t orb_photo_gen(void)
 {
     if (!started()) return 0;                            /* no index yet: gen zero is its own
                                                           * state, and the mutex is not made */
     ix_lock();
-    const uint32_t g = gal_ix.generation;
+    const uint32_t g = gal_ix.generation + gal_sel_gen;
     ix_unlock();
     return g;
 }
@@ -1587,7 +1675,8 @@ int orb_photo_ready_count(void)
                                                             card error — states are the service's */
     ix_lock();
     int32_t total = 0;
-    gal_ready_nth(gal_ix.rows, gal_ix.count, -1, &total);
+    gal_ready_nth(gal_ix.rows, gal_ix.count, -1, gal_sel_album, gal_ix.albums, gal_ix.album_n,
+                  &total);
     ix_unlock();
     return (int)total;
 }
@@ -1596,11 +1685,89 @@ bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out)
 {
     if (out == NULL || !started()) return false;
     ix_lock();
-    const int32_t at = gal_ready_nth(gal_ix.rows, gal_ix.count, i, NULL);
+    const int32_t at = gal_ready_nth(gal_ix.rows, gal_ix.count, i, gal_sel_album, gal_ix.albums,
+                                     gal_ix.album_n, NULL);
     const bool found = at >= 0;
     if (found) *out = gal_ix.rows[at];                   /* outside the READY rows: out untouched */
     ix_unlock();
     return found;
+}
+
+/* ---- albums (gal7-2 §2.3): the engine half of ruling 25 ---------------------------------
+ * One selection for the whole card, kept beside the index and read under its
+ * lock. The codes below are the engine's own sentinels, negative so no count
+ * and no code can name the other; the viewer maps them to the app's answers
+ * (ORB_PHOTOS_DENIED for NO_ENGINE, ORB_PHOTOS_RANGE for NO_ALBUM). The sentinels
+ * themselves are declared in orb_photo.h, beside the four. */
+
+int32_t orb_photo_album_count(void)
+{
+    if (!started()) return ORB_PHOTO_ALB_NO_ENGINE;
+    ix_lock();
+    const int32_t n = (int32_t)gal_ix.album_n;
+    ix_unlock();
+    return n;                              /* always >= 1: the root album stands */
+}
+
+/* The name's byte count on success (0 for the root album, whose name is the
+ * empty string the app spells Gallery); NO_ALBUM for an i the table does not
+ * hold, SMALL when cap cannot hold the name and its NUL. */
+int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap)
+{
+    if (buf == NULL || cap < 1) return ORB_PHOTO_ALB_SMALL;
+    if (!started()) return ORB_PHOTO_ALB_NO_ENGINE;
+    ix_lock();
+    int32_t r;
+    if (gal_ix.albums == NULL || i < 0 || (uint32_t)i >= gal_ix.album_n) {
+        r = ORB_PHOTO_ALB_NO_ALBUM;
+    } else if ((uint32_t)cap < strlen(gal_ix.albums[i].name) + 1u) {
+        r = ORB_PHOTO_ALB_SMALL;
+    } else {
+        snprintf(buf, (size_t)cap, "%s", gal_ix.albums[i].name);   /* verbatim, NUL-terminated */
+        r = (int32_t)strlen(buf);
+    }
+    ix_unlock();
+    return r;
+}
+
+int32_t orb_photo_album_photos(int32_t i)
+{
+    if (!started()) return ORB_PHOTO_ALB_NO_ENGINE;
+    ix_lock();
+    int32_t r;
+    if (i < 0 || (uint32_t)i >= gal_ix.album_n) {
+        r = ORB_PHOTO_ALB_NO_ALBUM;
+    } else {
+        int32_t total = 0;
+        gal_ready_nth(gal_ix.rows, gal_ix.count, -1, i, gal_ix.albums, gal_ix.album_n, &total);
+        r = total;
+    }
+    ix_unlock();
+    return r;
+}
+
+/* Select album i: the four things §2.3 lists, in one ix_lock — set the
+ * selection, move the served gen (a no-op select moves nothing, not even
+ * gen), and leave the glass alone: no shown-idx touch, no draw, the app that
+ * selected re-shows. Dropping the in-flight pull belongs to the viewer, which
+ * owns the plane table: it abandons its slot after this answers OK. Bad i
+ * answers NO_ALBUM and does none of the four. */
+int32_t orb_photo_album_select(int32_t i)
+{
+    if (!started()) return ORB_PHOTO_ALB_NO_ENGINE;
+    ix_lock();
+    int32_t r;
+    if (i < 0 || (uint32_t)i >= gal_ix.album_n) {
+        r = ORB_PHOTO_ALB_NO_ALBUM;
+    } else if ((uint32_t)gal_sel_album == (uint32_t)i) {
+        r = 0;                                           /* the same album: nothing moves */
+    } else {
+        gal_sel_album = (int8_t)i;
+        gal_sel_gen++;
+        r = 0;
+    }
+    ix_unlock();
+    return r;
 }
 
 /* The spelling a route must use once it is done naming a file: the row's, when the index holds
@@ -1866,6 +2033,7 @@ static void gal_plane_serve(uint8_t slot, uint32_t seq)
 /* ---- the fixture's stand-ins for the device half: a recorded queue, a bounded index,
  *      the plane square the driver seeds and reads back, and the started flag. */
 static gal_row_t fx_ix_rows[16];
+static gal_album_t fx_ix_albums[ORB_GAL_ALBUM_MAX];
 static uint8_t fx_plane[ORB_GAL_SIDE * ORB_GAL_SIDE * 2u];    /* one square, calloc-once black */
 typedef struct { uint8_t kind, slot; uint32_t seq; } fx_job_t;
 static fx_job_t fx_jobs[24];
@@ -1889,8 +2057,12 @@ void orb_fx_plane_start(void)
     memset(gal_plane, 0, sizeof gal_plane);
     memset(gal_pending_state, 0, sizeof gal_pending_state);
     memset(gal_pending_name, 0, sizeof gal_pending_name);
+    gal_sel_album = 0;                               /* the selection is the fixture's to keep */
+    gal_sel_gen = 0;
     memset(&gal_ix, 0, sizeof gal_ix);
     gal_ix.rows = fx_ix_rows;
+    gal_ix.albums = fx_ix_albums;                  /* the fixture's table: the root album alone */
+    gal_ix.album_n = 1;
     gal_ix.cap = 16;
     gal_ix.generation = 7;
     gal_pass_seq = 0;
@@ -1900,16 +2072,22 @@ void orb_fx_plane_start(void)
     orb_fx_locks = orb_fx_unlocks = orb_fx_yields = 0; orb_fx_yield_viol = 0;
 }
 
-int orb_fx_ix_set(int gen, const char *spec)   /* name,size,key,status,reason,fails; ... */
+int orb_fx_ix_set(int gen, const char *spec)   /* name,size,key,status,reason,fails[,album]; ... */
 {
     uint32_t n = 0;
     const char *p = spec;
     while (p && *p && n < sizeof fx_ix_rows / sizeof fx_ix_rows[0]) {
         char nm[ORB_GAL_NAME_MAX], key[ORB_GAL_KEY_HEX + 1];
-        unsigned size, st, rs, fl;
+        unsigned size, st, rs, fl, al = 0;
         int used = 0;
         if (sscanf(p, "%55[^,],%u,%12[^,],%u,%u,%u%n", nm, &size, key, &st, &rs, &fl, &used) != 6)
             break;
+        {                                        /* gal7-2: the optional 7th field is the album */
+            const char *q = p + used;
+            int used2 = 0;
+            if (sscanf(q, ",%u%n", &al, &used2) == 1 && used2 > 0) used += used2;
+            else al = 0;
+        }
         nm[ORB_GAL_NAME_MAX - 1] = 0;
         key[ORB_GAL_KEY_HEX] = 0;
         memset(&fx_ix_rows[n], 0, sizeof fx_ix_rows[n]);
@@ -1919,6 +2097,7 @@ int orb_fx_ix_set(int gen, const char *spec)   /* name,size,key,status,reason,fa
         fx_ix_rows[n].status = (uint8_t)st;
         fx_ix_rows[n].reason = (uint8_t)rs;
         fx_ix_rows[n].fails = (uint8_t)fl;
+        fx_ix_rows[n].album = (uint8_t)al;
         n++;
         p += used;
         if (*p == ';') p++;
@@ -1930,12 +2109,78 @@ int orb_fx_ix_set(int gen, const char *spec)   /* name,size,key,status,reason,fa
     return (int)n;
 }
 
+/* The fixture's album table: names separated by ';', slot 0 stays the root's
+ * empty name whatever the spec says. Answers the filled count, refusals included. */
+int orb_fx_ix_albums_set(const char *spec)
+{
+    gal_album_t staged[ORB_GAL_ALBUM_MAX];
+    uint32_t n = 1;
+    memset(staged, 0, sizeof staged);
+    if (spec != NULL && *spec && strcmp(spec, "-") != 0) {
+        const char *p = spec;
+        while (p != NULL && *p != '\0') {
+            const char *sep = strchr(p, ';');
+            const size_t len = sep != NULL ? (size_t)(sep - p) : strlen(p);
+            char nm[ORB_GAL_NAME_MAX];
+            if (len >= ORB_GAL_NAME_MAX) return -1;
+            memcpy(nm, p, len);
+            nm[len] = 0;
+            const int at = orb_fx_albums_merge(staged, &n, nm);
+            if (at < 0) return at;
+            p = sep != NULL ? sep + 1 : NULL;
+        }
+    }
+    ix_lock();
+    memcpy(gal_ix.albums, staged, sizeof staged);
+    gal_ix.album_n = n;
+    ix_unlock();
+    return (int)n;
+}
+
+/* Name of fixture album `id` ("" for the root), for the suite's witness lines. */
+void orb_fx_ix_album(int id, char *out, size_t n)
+{
+    if (id < 0 || (uint32_t)id >= gal_ix.album_n) { snprintf(out, n, "-"); return; }
+    snprintf(out, n, "%s", gal_ix.albums[id].name);
+}
+
 void orb_fx_ix_row(int i, char *out, size_t n)
 {
     if (i < 0 || (uint32_t)i >= gal_ix.count) { snprintf(out, n, "-"); return; }
-    snprintf(out, n, "%s,%u,%u,%u,%u", gal_ix.rows[i].name, (unsigned)gal_ix.rows[i].size,
-             (unsigned)gal_ix.rows[i].status, (unsigned)gal_ix.rows[i].reason,
-             (unsigned)gal_ix.rows[i].fails);
+    const int at = snprintf(out, n, "%s,%u,%u,%u,%u", gal_ix.rows[i].name,
+                            (unsigned)gal_ix.rows[i].size,
+                            (unsigned)gal_ix.rows[i].status, (unsigned)gal_ix.rows[i].reason,
+                            (unsigned)gal_ix.rows[i].fails);
+    if (at > 0 && gal_ix.rows[i].album && (size_t)at + 1 < n)   /* gal7-2: only when it moved */
+        snprintf(out + at, n - (size_t)at, ",%u", (unsigned)gal_ix.rows[i].album);
+}
+
+/* gal7-2 §2: merge NAME into the fixture's live table, so the suite can watch the
+ * slot the name lands in, the duplicate that does not move, and the two refusals. */
+int orb_fx_ix_amerge(const char *name)
+{
+    ix_lock();
+    const int id = orb_fx_albums_merge(gal_ix.albums, &gal_ix.album_n, name);
+    ix_unlock();
+    return id;
+}
+
+/* gal7 §2.2: run the migration's apply half on the fixture index, as if the load
+ * had refused a format-1 cache and found no folders under it. */
+void orb_fx_ix_migrate(int fmt)
+{
+    ix_lock();
+    gal_ix.format = (uint32_t)fmt;
+    orb_fx_migration_apply(&gal_ix);
+    ix_unlock();
+}
+
+/* One witness line for the fixture index as it stands now (gal7 §2.2). */
+void orb_fx_ix_state(char *out, size_t n)
+{
+    snprintf(out, n, "fmt=%u an=%u count=%u r0al=%d",
+             (unsigned)gal_ix.format, (unsigned)gal_ix.album_n, (unsigned)gal_ix.count,
+             gal_ix.count ? (int)gal_ix.rows[0].album : -1);
 }
 
 static const orb_photo_row_t *fx_row_at(int i)
@@ -2168,6 +2413,7 @@ static TaskHandle_t     gal_task;                          /* started() reads it
 static StaticTask_t    *gal_tcb;                           /* internal RAM, §7 */
 static StackType_t     *gal_stack_mem;                     /* PSRAM */
 static gal_row_t       *gal_rows;                          /* PSRAM: the index's records */
+static gal_album_t     *gal_ix_albums;                     /* PSRAM: the index's album table (gal7-2) */
 static char            *gal_prune_keys;                    /* PSRAM: dead keys, one pass */
 static volatile uint32_t gal_unnamed;  /* the last whole walk's refused names (ruling 20) */
 static gal_crop_ent_t   *gal_crops;                      /* PSRAM: this pass's crops table */
@@ -2475,29 +2721,180 @@ static uint8_t *gal_read_file(const char *leaf, size_t cap, size_t *len_out)
     return buf;
 }
 
+/* gal7-2: the walk's album table and its folder tallies, one per pass, PSRAM
+ * like the row array it is listed beside (ruling 13: no new internal RAM).
+ * The index's own table is the row array's sibling allocation; this one is the
+ * walk's staging, adopted into it by the merge. */
+EXT_RAM_BSS_ATTR static gal_album_t gal_walk_albums[ORB_GAL_ALBUM_MAX];
+EXT_RAM_BSS_ATTR static uint32_t gal_walk_folders;          /* albums opened by the last walk */
+EXT_RAM_BSS_ATTR static uint32_t gal_walk_folders_bad;      /* dirs skipped: the page says so */
+EXT_RAM_BSS_ATTR static uint32_t gal_walk_folders_more;     /* the 17th onward, same sentence */
+
 /* index.bin, into the worker's own array.  A broken or refused index is an
  * empty index and a promise to rebuild it (design §4.4): the walk finds every
  * photo again and the pass's save replaces the file.  Logged once per mount,
- * because a card that lost it will lose it every pass too. */
-static bool gal_index_load(void)
+ * because a card that lost it will lose it every pass too.
+ *
+ * gal7-2's migration branch rides the same load: a v1 cache and a card with no
+ * folders re-key to v2 where they stand — album 0 for every row, a one-slot
+ * table, the generation kept — and the pass's own save moves the file. A v1
+ * cache on a card that does hold album folders is a half-truth about the
+ * album list, which is exactly what ruling 19 forbids: wiped and re-walked. */
+/* One opendir of Photos/ that answers only "is any acceptable album folder in
+ * there": the v1 probe that decides upgrade-in-place against wipe-and-rewalk
+ * (gal7 §2.2), and the reason no decode runs on the upgrade path. A readdir
+ * batch in its own hold, exactly the root walk's shape; the first acceptable
+ * directory is all the answer the load path needs, so this one stops early. */
+static bool gal_folders_seen(void)
 {
+    if (!card_hold()) return false;
+    DIR *dir = opendir(GAL_PHOTOS);
+    card_release();
+    if (dir == NULL) return false;                   /* unreadable: the walk will say more */
+    bool seen = false;
+    for (;;) {
+        struct dirent *de = NULL;
+        uint32_t seen_n = 0;
+        if (!card_hold()) break;
+        while (seen_n < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
+            seen_n++;
+            if (de->d_type == DT_DIR &&
+                orb_fx_walk_dir_kind(de->d_name) == ORB_GAL_DIR_ALBUM) { seen = true; break; }
+        }
+        card_release();
+        if (seen || seen_n < ORB_GAL_WALK_BATCH) break;
+        taskYIELD();
+    }
+    if (card_hold()) { closedir(dir); card_release(); }
+    return seen;
+}
+
+static bool gal_index_load(bool *upgraded_out)
+{
+    if (upgraded_out != NULL) *upgraded_out = false;
     size_t n = 0;
     uint8_t *raw = gal_read_file(GAL_LEAF_INDEX,
-                                 32u + (size_t)ORB_GAL_MAX_FILES * ORB_GAL_REC_BYTES, &n);
+                                 32u + (size_t)ORB_GAL_MAX_FILES * ORB_GAL_REC_BYTES +
+                                 (size_t)(ORB_GAL_ALBUM_MAX - 1) * ORB_GAL_NAME_MAX, &n);
     if (raw == NULL) return gal_ix.rows != NULL;
+    const int fver = gal_index_fmt_of(raw, n);
+    bool upgraded = false;
     ix_lock();                                   /* the API reads rows from the httpd task */
-    const bool unpacked = gal_index_unpack(raw, n, &gal_ix, ORB_GAL_MAX_FILES);
-    if (!unpacked) {
+    bool ok = gal_index_unpack(raw, n, &gal_ix, ORB_GAL_MAX_FILES);
+    if (!ok && fver == 1 && gal_ix.albums != NULL) {
+        /* The v1 file is the migration's input, not a corruption: read it under
+         * the version's own rules. No folders on the card means every row was
+         * and stays the root's: rows at v1's values, album 0 on each, a
+         * one-slot table, the generation and walk_cap the file carries, and
+         * format 2 so the pass's save moves the file and nothing re-renders. */
+        ix_unlock();
+        const bool folders = gal_folders_seen();
+        ix_lock();
+        if (!folders && gal_index_unpack_v1(raw, n, &gal_ix, ORB_GAL_MAX_FILES)) {
+            orb_fx_migration_apply(&gal_ix);
+            gal_sel_album = 0;                   /* one root album: the default fits it */
+            ok = true;
+            upgraded = true;
+        }
+    }
+    if (!ok) {
+        const bool was_v1_folders = fver == 1;   /* a half-known album list, ruled out (ruling 19) */
+        gal_ix.count = 0;
+        gal_ix.album_n = 1;
+        if (gal_ix.albums != NULL)
+            memset(gal_ix.albums, 0, sizeof(gal_album_t) * (size_t)ORB_GAL_ALBUM_MAX);
+        gal_ix.generation++;                     /* the seed moves: old links are stale */
         if (gal_refuse_logged_gen != gal_served_gen) {
             gal_refuse_logged_gen = gal_served_gen;
-            ESP_LOGW(TAG, "index.bin refused (%u rows in %u bytes): rebuilding from the walk",
-                     (unsigned)gal_ix.count, (unsigned)n);
+            if (was_v1_folders)
+                ESP_LOGW(TAG, "index.bin v1 holds folders it cannot name: rebuilding from the walk");
+            else
+                ESP_LOGW(TAG, "index.bin refused (%u rows in %u bytes): rebuilding from the walk",
+                         (unsigned)gal_ix.count, (unsigned)n);
         }
-        gal_ix.count = 0;
-        gal_ix.generation++;                     /* the seed moves: old links are stale */
+    } else if (upgraded) {
+        ESP_LOGI(TAG, "index.bin v1 re-keyed to v2: %lu rows at gen %lu",
+                 (unsigned long)gal_ix.count, (unsigned long)gal_ix.generation);
     }
     ix_unlock();
     heap_caps_free(raw);
+    if (upgraded_out != NULL) *upgraded_out = upgraded;
+    return true;
+}
+
+#define GAL_WALK_FOLD_MAX  64   /* gal7-2: held folder names per root batch — the readdir
+                                   batch is 64 and no batch can list more albums than it
+                                   listed entries */
+
+/* Answers 0 = the folder was opened and drained, whatever it held; 1 = the
+ * folder is not an album after all (its name refused the merge, or it vanished
+ * or turned out not to be a directory between the readdir and the stat — no
+ * tally for a thing that is gone); 2 = the album table is full, which the
+ * caller counts once per name and logs once per pass. */
+static int gal_walk_one_folder(const char *fold, uint32_t *n, gal_walk_entry_t *ents,
+                               uint32_t cap, uint32_t *cnt_io, uint32_t *bad_io, bool *io_io,
+                               bool *trunc_io, gal_album_t *albums, uint32_t *album_n)
+{
+    int id = orb_fx_albums_merge(albums, album_n, fold);
+    if (id == -2) return 2;                                /* the 17th album */
+    if (id < 0) return 1;
+    char fpath[224];
+    if (snprintf(fpath, sizeof fpath, GAL_PHOTOS "/%s", fold) <= 0) return 1;
+    struct stat fst;
+    bool is_dir = false;
+    if (!card_hold()) { *io_io = true; return 0; }
+    is_dir = stat(fpath, &fst) == 0 && S_ISDIR(fst.st_mode);
+    card_release();
+    if (!is_dir) return 1;                                   /* FATFS says so between calls */
+    DIR *ad = NULL;
+    if (!card_hold()) { *io_io = true; return 0; }
+    ad = opendir(fpath);
+    card_release();
+    if (ad == NULL) {
+        if (errno != ENOENT && errno != ENOTDIR) *io_io = true;  /* a real error stops the pass */
+        return 1;                                   /* gone between stat and open: no tally */
+    }
+    for (;;) {
+        char apend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
+        uint32_t anp = 0, aseen = 0;
+        struct dirent *ade = NULL;
+        if (!card_hold()) { *io_io = true; break; }
+        while (aseen < ORB_GAL_WALK_BATCH && (ade = readdir(ad)) != NULL) {
+            aseen++;
+            if (ade->d_type == DT_DIR) {          /* one level is the rule: no second descent,
+                                                    no second tally beyond the bad one */
+                if (strcmp(ade->d_name, ".") != 0 && strcmp(ade->d_name, "..") != 0) (*bad_io)++;
+                continue;
+            }
+            const int take = orb_fx_walk_name(ade->d_name, false);
+            if (take < 0) (*bad_io)++;
+            if (take <= 0) continue;
+            snprintf(apend[anp++], sizeof apend[0], "%.55s", ade->d_name);
+        }
+        card_release();
+        for (uint32_t i = 0; i < anp; i++) {
+            char path[248];
+            if (snprintf(path, sizeof path, "%s/%s", fpath, apend[i]) <= 0) continue;
+            struct stat st;
+            bool reg = false;
+            if (!card_hold()) { *io_io = true; break; }
+            reg = stat(path, &st) == 0 && S_ISREG(st.st_mode);
+            card_release();
+            if (!reg) continue;
+            (*cnt_io)++;
+            if (!gal_photo_name_ok(apend[i])) continue;
+            if (*n >= cap) { *trunc_io = true; continue; }
+            snprintf(ents[*n].name, sizeof ents[*n].name, "%s", apend[i]);
+            ents[*n].size = (uint32_t)st.st_size;
+            gal_key(apend[i], ents[*n].size, ents[*n].key);
+            ents[*n].album = (uint8_t)id;
+            (*n)++;
+        }
+        if (*io_io) break;
+        if (aseen < ORB_GAL_WALK_BATCH) break;               /* the folder is drained */
+        taskYIELD();
+    }
+    if (card_hold()) { closedir(ad); card_release(); }
     return true;
 }
 
@@ -2507,14 +2904,25 @@ static bool gal_index_load(void)
  * counts, whatever it is called; only the names the photo rule accepts are kept,
  * and only up to the gallery's cap.  A visible entry the rule refuses is counted in
  * *bad_out, so the page can say "N photos have names the gallery cannot use" instead of
- * the walk dropping them in silence (ruling 20). */
+ * the walk dropping them in silence (ruling 20).
+ *
+ * gal7-2 descends one level: each album-named directory the batch lists is opened
+ * after the root's batch is released and read with the same batch discipline, its
+ * files listed under the album id the walk's table gave the folder. The descent is
+ * a for-loop over held folder names, not recursion — deeper paths are simply not
+ * the gallery's (ruling 25). Every opendir, every readdir batch, every stat and
+ * the closedir keep their own hold: the batch is a licence to come back to the
+ * same DIR, never a licence to sit on the card. */
 static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_out,
                             uint32_t *counted_out, uint32_t *bad_out, bool *io_out,
-                            bool *trunc_out)
+                            bool *trunc_out,
+                            gal_album_t *albums, uint32_t *album_n, uint32_t *folders_out,
+                            uint32_t *folders_bad_out, uint32_t *folders_more_out)
 {
-    uint32_t n = 0, cnt = 0, bad = 0;
+    uint32_t n = 0, cnt = 0, bad = 0, folders = 0, fbad = 0, fmore = 0;
     bool io = false, trunc = false;
     *n_out = 0; *counted_out = 0; *bad_out = 0; *io_out = false; *trunc_out = false;
+    *folders_out = 0; *folders_bad_out = 0; *folders_more_out = 0;
 
     if (!card_hold()) return false;
     DIR *dir = opendir(GAL_PHOTOS);
@@ -2526,14 +2934,23 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
     }
     for (;;) {
         char pend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
-        uint32_t np = 0, seen = 0;
+        char fold[GAL_WALK_FOLD_MAX][ORB_SD_NAME_MAX + 1];
+        uint32_t np = 0, nf = 0, seen = 0;
         struct dirent *de = NULL;
         if (!card_hold()) { io = true; break; }
         while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
             seen++;
+            const int kind = de->d_type == DT_DIR ? orb_fx_walk_dir_kind(de->d_name) : 0;
+            if (kind == ORB_GAL_DIR_SKIP) continue;                    /* "." and ".." */
+            if (kind == ORB_GAL_DIR_ALBUM) {
+                if (nf < GAL_WALK_FOLD_MAX)
+                    snprintf(fold[nf++], sizeof fold[0], "%.55s", de->d_name);
+                continue;                 /* one readdir cannot say a second batch's names */
+            }
+            if (kind == ORB_GAL_DIR_OTHER) { fbad++; continue; }       /* not an album, not a file */
             const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
-            if (take < 0) bad++;                                   /* a photo we cannot name */
-            if (take <= 0) continue;                               /* the dot, the length, the set */
+            if (take < 0) bad++;                                       /* a photo we cannot name */
+            if (take <= 0) continue;                                   /* the dot, the length, the set */
             snprintf(pend[np++], sizeof pend[0], "%.55s", de->d_name);
         }
         card_release();
@@ -2554,7 +2971,24 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
             snprintf(ents[n].name, sizeof ents[n].name, "%s", pend[i]);
             ents[n].size = (uint32_t)st.st_size;
             gal_key(pend[i], ents[n].size, ents[n].key);
+            ents[n].album = 0;                                       /* the root's own file */
             n++;
+        }
+        /* The descent, one folder per turn, the loop outside every hold: the
+         * folder's stat, opendir, batches, file stats and close each take their
+         * own, in that order, and a folder never holds the card twice. */
+        for (uint32_t fi = 0; fi < nf && !io; fi++) {
+            const int w = gal_walk_one_folder(fold[fi], &n, ents, cap, &cnt, &bad, &io, &trunc,
+                                              albums, album_n);
+            if (w == 2) {                                    /* the 17th album and onward */
+                fmore++;
+                if (fmore == 1u)
+                    ESP_LOGW(TAG, "Photos/%s: the %u-album cap was reached: further folders "
+                                  "are skipped and counted in folders_more",
+                             fold[fi], (unsigned)ORB_GAL_ALBUM_MAX);
+            } else if (w == 0) {
+                folders++;                          /* an album the walk opened: §5's folders */
+            }
         }
         if (io) break;
         if (seen < ORB_GAL_WALK_BATCH) break;                       /* drained */
@@ -2565,6 +2999,7 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
         ESP_LOGW(TAG, "Photos/: the %d-photo cap was reached: the rest wait for a pass that fits",
                  ORB_GAL_MAX_FILES);
     *n_out = n; *counted_out = cnt; *bad_out = bad; *io_out = io; *trunc_out = trunc;
+    *folders_out = folders; *folders_bad_out = fbad; *folders_more_out = fmore;
     return !io && !trunc;
 }
 
@@ -3193,7 +3628,8 @@ static bool gal_pass_run(const char *only)
     gal_mount_changed();
     if (!gal_gate_open()) return false;
     if (!gal_ensure_dirs()) return true;
-    if (!gal_index_load()) return true;                  /* no PSRAM: another minute */
+    bool migrated = false;       /* gal7-2: a v1→v2 re-key owes the card one write, rest or not */
+    if (!gal_index_load(&migrated)) return true;         /* no PSRAM: another minute */
     gal_crops_free();                                    /* the editor may have written */
 
     bool moved = false;
@@ -3209,8 +3645,14 @@ static bool gal_pass_run(const char *only)
                                                  GAL_SCRATCH_FLAGS);
         if (ents == NULL) { ESP_LOGE(TAG, "no PSRAM to walk Photos/"); return true; }
         uint32_t nf = 0, cnt = 0, bad = 0;
+        uint32_t wfld = 0, wbad = 0, wmore = 0, walb = 1;
         bool io = false, trunc = false;
-        gal_walk_photos(ents, ORB_GAL_MAX_FILES, &nf, &cnt, &bad, &io, &trunc);
+        memset(gal_walk_albums, 0, sizeof gal_walk_albums);   /* the root album stands alone */
+        gal_walk_photos(ents, ORB_GAL_MAX_FILES, &nf, &cnt, &bad, &io, &trunc,
+                        gal_walk_albums, &walb, &wfld, &wbad, &wmore);
+        gal_walk_folders = wfld;
+        gal_walk_folders_bad = wbad;
+        gal_walk_folders_more = wmore;
         if (!io) {
             if (bad != gal_unnamed)
                 ESP_LOGW(TAG, "Photos/: %lu file(s) have names the gallery cannot use (an accent, "
@@ -3228,9 +3670,17 @@ static bool gal_pass_run(const char *only)
                           "is merged this pass", (unsigned long)gal_ix.count);
         if (clean || nf > 0) {
             const uint32_t before = gal_ix.generation;
-            gal_walk_t w = { .count = nf, .cap = ORB_GAL_MAX_FILES, .items = ents };
+            gal_walk_t w = { .count = nf, .cap = ORB_GAL_MAX_FILES, .items = ents,
+                             .albums = gal_walk_albums, .album_n = walb };
             ix_lock();
             moved = gal_merge(&gal_ix, &w, &pr) != 0;
+            /* gal7-2: the selection rides the rebuild. The table just adopted
+             * says which albums exist now; a selection that no longer names
+             * one falls back to the root, and a selection that survives a
+             * rebuild is the owner's own context kept — the gen already moves
+             * with the index, so an app's change detector sees the rebuild
+             * whatever the selection did. */
+            if ((uint32_t)gal_sel_album >= gal_ix.album_n) gal_sel_album = 0;
             /* the merge bumps the generation itself; the pass re-bases that bump on the
              * seam, so the rule about when it moves is one line the tests can reach. */
             gal_ix.generation = orb_fx_gen_next(before, moved);
@@ -3277,7 +3727,11 @@ static bool gal_pass_run(const char *only)
     }
 
     /* the save: a pass that moved nothing rewrites nothing (§4.4's reason — an
-     * interrupted pass must stay interrupted, not look fresh). */
+     * interrupted pass must stay interrupted, not look fresh). A re-keyed cache
+     * IS a moved one (gal7 §2.2): the upgrade's whole promise is that the file
+     * comes back v2 at the same generation, and this is the pass that made it
+     * so — asked after every generation re-base, so it costs no gen. */
+    if (migrated) moved = true;
     if (moved && !gal_index_save()) moved = false;
     else if (!moved) ESP_LOGD(TAG, "nothing moved: index.bin stays as it is");
     ESP_LOGI(TAG, "%s: %lu rows, %u moved, gen %lu", only != NULL ? "one" : "pass",
@@ -3424,12 +3878,15 @@ esp_err_t orb_photo_start(void)
      * block in internal RAM (§7), and its stack in PSRAM like the map's and the live
      * work's — an internal one takes the block the Wi-Fi driver's buffers come from. */
     gal_rows = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *gal_rows, GAL_SCRATCH_FLAGS);
+    /* gal7-2: the index's album table, the records' sibling — 896 B at the cap of
+     * sixteen 56-byte names, PSRAM like every other index byte (ruling 13). */
+    gal_ix_albums = heap_caps_malloc(ORB_GAL_ALBUM_MAX * sizeof *gal_ix_albums, GAL_SCRATCH_FLAGS);
     gal_prune_keys = heap_caps_malloc(GAL_PRUNE_CAP * (ORB_GAL_KEY_HEX + 1), GAL_SCRATCH_FLAGS);
     gal_queue_mem = heap_caps_malloc(GAL_QUEUE_LEN * GAL_JOB_BYTES, GAL_SCRATCH_FLAGS);
     StackType_t *stack = heap_caps_malloc(GAL_TASK_STACK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     gal_tcb = heap_caps_calloc(1, sizeof *gal_tcb, GAL_TCB_FLAGS);
-    if (gal_rows == NULL || gal_prune_keys == NULL || gal_queue_mem == NULL || stack == NULL ||
-        gal_tcb == NULL) {
+    if (gal_rows == NULL || gal_ix_albums == NULL || gal_prune_keys == NULL ||
+        gal_queue_mem == NULL || stack == NULL || gal_tcb == NULL) {
         heap_caps_free(stack);
         orb_photo_free();
         ESP_LOGE(TAG, "no memory for the gallery: %s",
@@ -3437,7 +3894,9 @@ esp_err_t orb_photo_start(void)
         return ESP_ERR_NO_MEM;
     }
     gal_ix = (gal_index_t){ .generation = 0, .walk_cap = ORB_GAL_MAX_FILES, .count = 0,
-                            .rows = gal_rows, .cap = ORB_GAL_MAX_FILES };
+                            .rows = gal_rows, .cap = ORB_GAL_MAX_FILES,
+                            .format = 0, .albums = gal_ix_albums, .album_n = 1 };
+    memset(gal_ix_albums, 0, ORB_GAL_ALBUM_MAX * sizeof *gal_ix_albums);
     gal_ix_m = xSemaphoreCreateMutexStatic(&gal_ix_buf);
     gal_pl_m = xSemaphoreCreateMutexStatic(&gal_pl_buf);   /* the plane table's, gal2 §4 */
     gal_queue = xQueueCreateStatic(GAL_QUEUE_LEN, sizeof(gal_job_t), gal_queue_mem,
@@ -3501,6 +3960,7 @@ void orb_photo_free(void)
         ix_unlock();
     }
     heap_caps_free(gal_rows);        gal_rows = NULL;
+    heap_caps_free(gal_ix_albums);   gal_ix_albums = NULL;   /* gal7-2: the table rides with the rows */
     heap_caps_free(gal_prune_keys);  gal_prune_keys = NULL;
     heap_caps_free(gal_queue_mem);   gal_queue_mem = NULL;
     heap_caps_free(gal_stack_mem);   gal_stack_mem = NULL;
@@ -3508,6 +3968,7 @@ void orb_photo_free(void)
     gal_crops_free();            /* the pass's crops table, if a pass was mid-way */
     gal_queue = NULL;
     gal_ix.rows = NULL;
+    gal_ix.albums = NULL;
     gal_ix.count = 0;
 }
 

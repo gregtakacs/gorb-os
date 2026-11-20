@@ -170,6 +170,23 @@ uint32_t orb_photo_gen(void);
  * no row; G3's page says how many there are and that a rename shows them. 0 before a walk. */
 uint32_t orb_photo_unnamed(void);
 
+/* ---- albums (gal7-2 §2.3, ruling 25): the engine half of the app's four imports -------
+ * The selection is one int8 under the index lock, the served generation is its sum with the
+ * index's own, and the filter rides inside gal_ready_nth so every existing numbering rule
+ * keeps meaning. These four answer the engine's own sentinels (ORB_PHOTO_ALB_* in
+ * orb_photos.c's include of this header): NO_ENGINE when the worker is not stood up,
+ * NO_ALBUM for an i the table does not hold, SMALL when a name will not fit the caller's
+ * cap; album_name answers the name's byte count (0 for the root album, whose name is the
+ * empty string the app spells Gallery), album_photos a READY count, album_select 0. A
+ * select of the album already selected answers 0 and moves nothing, gen included. */
+#define ORB_PHOTO_ALB_NO_ENGINE (-1000)
+#define ORB_PHOTO_ALB_NO_ALBUM  (-1001)
+#define ORB_PHOTO_ALB_SMALL     (-1002)
+int32_t orb_photo_album_count(void);
+int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap);
+int32_t orb_photo_album_photos(int32_t i);
+int32_t orb_photo_album_select(int32_t i);
+
 /* A snapshot of the rows, in walk order, copied under the worker's mutex — a memcpy of
  * the served state, never a card read. Answers the row count whether or not `cap` held
  * them all, 0 before the first pass. */

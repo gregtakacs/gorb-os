@@ -131,8 +131,25 @@ int32_t orb_photos_nudge(int app_slot, int32_t dx, int32_t dy);
  * shown card index (>= 0), else NOROOM / LOADING / NONE in that precedence. */
 int32_t orb_photos_ready(int app_slot);
 /* Cards behind the slot: the mounted catalog's READY count, or NOCARD with no
- * card. Works without the worker — no card scan is ever triggered. */
+ * card. Works without the worker — no card scan is ever triggered. gal7-2:
+ * with an album selected the count is that album's, which is the numbering
+ * show()/glance()/ready() already speak. */
 int32_t orb_photos_count(int app_slot);
+
+/* ---- albums (gal7-2 §2.3, ruling 25) -------------------------------------------------
+ * The app's four imports, gated like every query here: DENIED for a bad slot,
+ * NOCARD off a card. count answers 1..ORB_GAL_ALBUM_MAX; name copies album i's
+ * folder name verbatim ("" for album 0, which the app spells Gallery) and
+ * answers the byte count, RANGE for a bad index or a cap under the name+1;
+ * photos answers the READY count of album i, RANGE for an i the table does not
+ * hold. select is the mutating one: OK sets the shared selection, moves the
+ * served generation (a select of the album already selected moves neither),
+ * abandons this slot's in-flight pull between pieces, and draws nothing — the
+ * frozen frame stands until the app re-shows. RANGE for a bad i, no effect. */
+int32_t orb_photos_album_count(int app_slot);
+int32_t orb_photos_album_name(int app_slot, int32_t i, char *buf, int32_t cap);
+int32_t orb_photos_album_photos(int app_slot, int32_t i);
+int32_t orb_photos_album_select(int app_slot, int32_t i);
 /* Glass bytes held by the slot's viewer pair (design table: 868,624 B), or 0
  * when nothing is held — reported while held, an orphan included. */
 uint32_t orb_photos_app_bytes(int app_slot);

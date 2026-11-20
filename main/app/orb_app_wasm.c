@@ -1621,6 +1621,52 @@ m3ApiRawFunction(imp_photo_nudge)             /* i32 photo_nudge(i32 dx, i32 dy)
     m3ApiReturn(orb_photos_nudge(slot_index(s), dx, dy));
 }
 
+/* gal7-2 §2.3: the four album imports, same gate and same one-call shape. The
+ * names are the card's facts served through the one shared selection; like the
+ * photo thunks these clamp nothing and translate nothing — the answers, the
+ * bounds and the states are orb_photos.c's. album_name copies through the
+ * guest buffer under m3ApiCheckMem, and a cap under the name+1 is refused
+ * there, before the name is ever looked up. */
+
+m3ApiRawFunction(imp_album_count)             /* i32 album_count(void) — 1..16, or <0 */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_album_count(slot_index(s)));
+}
+
+m3ApiRawFunction(imp_album_name)              /* i32 album_name(i32 i, char *buf, i32 cap) */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    m3ApiGetArgMem(char *, buf);
+    m3ApiGetArg(int32_t, cap);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    if (cap < 1) m3ApiReturn(ESP_ERR_INVALID_SIZE);
+    m3ApiCheckMem(buf, (uint32_t)cap);
+    m3ApiReturn(orb_photos_album_name(slot_index(s), i, buf, cap));
+}
+
+m3ApiRawFunction(imp_album_photos)            /* i32 album_photos(i32 i) — READY rows in album i */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_album_photos(slot_index(s), i));
+}
+
+m3ApiRawFunction(imp_album_select)            /* i32 album_select(i32 i) — browse album i */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_album_select(slot_index(s), i));
+}
+
 m3ApiRawFunction(imp_net_cred)       /* i32 net_cred(const char *id): 1 when that secret is set */
 {
     m3ApiReturnType(int32_t);
@@ -2119,6 +2165,10 @@ static const wasm_bind_t s_binds[] = {
     { "orb", "photo_swap",    "i(iii)",    imp_photo_swap },   /* gal7 ruling 24: the app names the transition */
     { "orb", "photo_ready",   "i()",       imp_photo_ready },
     { "orb", "photo_nudge",   "i(ii)",     imp_photo_nudge },   /* design §13.2: the burn-in drift */
+    { "orb", "album_count",   "i()",       imp_album_count },   /* gal7-2 ruling 25: the albums,  */
+    { "orb", "album_name",    "i(iii)",    imp_album_name },    /* cap photos, one shared         */
+    { "orb", "album_photos",  "i(i)",      imp_album_photos },  /* selection the whole card       */
+    { "orb", "album_select",  "i(i)",      imp_album_select },  /* sees through to the album wall */
     { "orb", "units",         "i(i)",      imp_units },
     { "orb", "units_gen",     "i()",       imp_units_gen },
     { "orb", "units_pressure", "i()",      imp_units_pressure },

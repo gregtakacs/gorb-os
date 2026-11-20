@@ -567,6 +567,73 @@ out:
     return r;
 }
 
+/* ---- albums (gal7-2 §2.3): the viewer's turn of ruling 25 ------------------------------
+ * The selection is one engine fact every app shares; these four are its
+ * guarded doors. count/photos answer the codes every query here answers
+ * (NOCARD off card, the engine's answer with a card); name answers RANGE for a
+ * bad index or a cap that cannot hold the name and its NUL, and the byte count
+ * for a good one. select does the engine's four things and this file's fifth:
+ * it abandons the slot's in-flight pull the way a superseded show drops it
+ * (orb_photo_plane_abandon, between pieces — the bytes coming are from the
+ * album the owner left), and it touches nothing on the glass: the frozen last
+ * frame stands until the app that selected re-shows. */
+int32_t orb_photos_album_count(int slot) {
+    lock();
+    int32_t r;
+    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_count();
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;
+out:
+    unlock();
+    return r;
+}
+
+int32_t orb_photos_album_name(int slot, int32_t i, char *buf, int32_t cap) {
+    lock();
+    int32_t r;
+    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_name(i, buf, cap);
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;      /* the app's three refusals,  */
+    else if (r == ORB_PHOTO_ALB_NO_ALBUM || r == ORB_PHOTO_ALB_SMALL)
+                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */
+out:
+    unlock();
+    return r;
+}
+
+int32_t orb_photos_album_photos(int slot, int32_t i) {
+    lock();
+    int32_t r;
+    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_photos(i);
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;
+    else if (r == ORB_PHOTO_ALB_NO_ALBUM) r = ORB_PHOTOS_RANGE;
+out:
+    unlock();
+    return r;
+}
+
+int32_t orb_photos_album_select(int slot, int32_t i) {
+    lock();
+    photos_slot_t *p = slot_get(slot);
+    int32_t r;
+    if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_select(i);
+    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) { r = ORB_PHOTOS_DENIED; goto out; } /* of the four      */
+    if (p->pull_idx >= 0) orb_photo_plane_abandon(slot);   /* the pull is from the album left; a
+                                                              LOADING turns to NONE at the next
+                                                              poll, the glass frame untouched */
+    r = ORB_PHOTOS_OK;
+out:
+    unlock();
+    return r;
+}
+
 uint32_t orb_photos_app_bytes(int slot) {
     if (slot < 0 || slot >= ORB_APP_CAP) return 0;
     lock();

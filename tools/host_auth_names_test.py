@@ -378,6 +378,7 @@ DRIVER_C = r"""
 
 /* ---- what esp_http_server.h and orb_net.c's own file scope would give us ------------------ */
 #define HTTPD_MAX_URI_LEN 4096
+#define CONFIG_HTTPD_MAX_URI_LEN HTTPD_MAX_URI_LEN  /* the sdkconfig name orb_net.c uses since a495548d */
 #define HTTP_GET 1
 #define HTTP_POST 3
 #define ESP_OK 0

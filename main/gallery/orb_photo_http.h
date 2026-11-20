@@ -1,8 +1,9 @@
-/* orb_photo_http.h — the gallery's eight routes, on the page registry (gal3 design §6,
- * gal5 design §3.4).
+/* orb_photo_http.h — the gallery's ten routes, on the page registry (gal3 design §6,
+ * gal5 design §3.4, gal7-4 §2).
  *
  * The routes read the worker's index and the cache; the write half receives the page's
- * uploads, saves a crop and removes photos. The eight rows live in a table inside the .c
+ * uploads, saves a crop and removes photos, and the state and settings rows carry the
+ * slideshow's panel (ruling 26). The ten rows live in a table inside the .c
  * file and go to orb_page_routes_add() under the slug "gallery": orb_photo_http_init() is
  * the only line of this file orb_net.c calls, and it runs there inside the server's start,
  * after orb_page_init() and before the registry is sealed. G5's gate — the per-boot page

@@ -247,3 +247,20 @@ name is checked by the function a photo name is checked by, which is ruling 20's
 
 One commit on `gal7`: `gal7-2: albums are folders — index.bin v2, one level of walk, four imports
 (ruling 25)`. No device, no flash (ruling 19).
+
+## Base facts (orchestrator, 2026-11-20) — read before anything else
+
+A first attempt at this step described a base that does not exist and then reported its work
+"reset". This is the base you start on, and nothing else:
+
+- Your branch starts at `delegate/gal7-1-swap-os` (commit a523c965, "delegate(gal7-1-swap-os):
+  round 1"). There is **no** `main/gallery/orb_photo_swap.c`; gal7-1's swap lives in
+  `main/gallery/orb_photos.c` / `.h`.
+- The root `version.txt` is the firmware's (**v1.8.3**); the gallery app's own is
+  `apps/gallery/version.txt` (**v1.9.0**). Neither changes in this step.
+- `tools/host_photo_test.py` runs **1,473** checks (154 mutants); `tools/host_photos_test.py` is the
+  viewer suite gal7-1 extended. The index is `gal_index_t` with `ORB_GAL_REC_BYTES` = 80 in
+  `main/gallery/orb_photo_fmt.c/.h`; `ORB_GAL_FMT_VERSION` does **not** exist yet — this step adds it.
+- The repo you work in is your own worktree. Do not run `git reset`, `git checkout`, `git stash` or
+  `git clean`; if the tree ever looks different from what you edited, stop with STATUS: blocked and
+  quote `git log --oneline -3` and `git status --short`.

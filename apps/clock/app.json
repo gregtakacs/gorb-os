@@ -1,5 +1,6 @@
 {
   "slug": "clock",
+  "icon": "icon.png",
   "title": "Clock",
   "caps": ["sound"],
   "period_ms": 1000,

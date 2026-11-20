@@ -24,7 +24,9 @@ import theme_schema  # noqa: E402
 
 C_OUT = os.path.join(ROOT, "main", "assets", "orb_ui_icons.c")
 ICON_OUT = os.path.join(ROOT, "apps", "color_picker", "icon.png")
-APP_ICONS = (("hsb", ICON_OUT),)
+APP_ICONS = (("hsb", ICON_OUT),) + tuple(
+    (slug, os.path.join(ROOT, "apps", slug, "icon.png"))
+    for slug in ("clock", "flights", "weather", "radar", "pomodoro"))
 CARDS = (("settings", 466), ("back", 300), ("phone", 300))
 
 

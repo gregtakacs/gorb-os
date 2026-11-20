@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""The orb's drawn cards (app-platform-plan §61): the carousel's Settings and the theme
-carousel's Back, which the firmware carries (owner, 2026-11-08, lifting D22 for these two),
-and the app icon HSB ships in its own .orbapp (orb.icon).
+"""The orb's drawn cards (app-platform-plan §61) in Orb Studio's dark paper-and-ink language
+(owner, 2026-11-19, after the Clock Bench mock-up): a flat warm-charcoal ground, two hairline
+rings for a border, every glyph one ink line weight inside the same envelope, and one brass
+accent. The firmware carries Settings, Back and Phone; every app ships its own icon in its
+.orbapp (orb.icon). The polished-metal set is kept in draw_metal.py.
 
-tools/ui_icons/draw.py OUTDIR    -> OUTDIR/settings.png, back.png, hsb.png, phone.png (466 px)
+tools/ui_icons/draw.py OUTDIR -> OUTDIR/settings.png, back.png, phone.png, and the app icons
+    hsb, clock, flights, weather, radar, pomodoro (.png, 466 px)
 
-Run through tools/ui_icons/make.py, which writes the firmware arrays and the app icon.
-Deterministic: seeded noise, fixed supersampling, Pillow's BOX filter.
-
-Each card is drawn SS x supersampled from signed distances and height maps: a dark dial,
-a polished bevelled rim, and a raised glyph lit from the top left with a soft drop shadow,
-then box-filtered down to 466."""
+Run through tools/ui_icons/make.py, which writes the firmware arrays and the app icons.
+Deterministic: fixed supersampling, Pillow's BOX filter, no noise."""
 import math
 import sys
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 N, SS = 466, 3
 M = N * SS
@@ -26,174 +25,37 @@ Y = (yy - c) / (M / 2.0)
 R = np.sqrt(X * X + Y * Y)
 TH = np.arctan2(Y, X)
 AA = 1.2 / (M / 2.0)
-LIGHT = np.array([-0.5, -0.62, 0.6]); LIGHT /= np.linalg.norm(LIGHT)
-HALF = LIGHT + np.array([0, 0, 1.0]); HALF /= np.linalg.norm(HALF)
+
+
+def hexc(h):
+    h = h.lstrip("#")
+    return np.array([int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)], np.float32)
+
+
+GROUND, GROUND_2 = hexc("#1e1a15"), hexc("#141210")
+LINE, LINE_2 = hexc("#332c22"), hexc("#453c2f")
+INK, INK_2, INK_3 = hexc("#f2ede3"), hexc("#c4baa8"), hexc("#a39683")
+ACCENT = hexc("#cba36a")      # the Studio's dark-theme accent (brass)
+STROKE = 0.034            # the ink line, in dial radii: ~8 px on the 466 glass, ~4 px at 232
+ENVELOPE = 0.60           # every glyph inside this radius
 
 
 def cov(d):
     return np.clip(d / AA + 0.5, 0, 1).astype(np.float32)
 
 
-def smooth(e0, e1, x):
-    t = np.clip((x - e0) / (e1 - e0), 0, 1)
-    return t * t * (3 - 2 * t)
+def stroke(d, w=STROKE):
+    """Coverage of a line of width w along the zero set of a signed distance d."""
+    return cov(w / 2 - np.abs(d))
 
 
-def bevel(d, width, height):
-    """A rounded bevel: 0 at the edge, `height` from `width` inside."""
-    t = np.clip(d / width, 0, 1)
-    return (np.sqrt(1 - (1 - t) ** 2) * height).astype(np.float32)
+def paint(img, mask, colour):
+    return img * (1 - mask)[..., None] + np.asarray(colour, np.float32) * mask[..., None]
 
 
-def lit(h, base, spec=0.6, shine=40, amb=0.35):
-    gy, gx = np.gradient(h)
-    k = M / 2.0
-    nx, ny, nz = -gx * k, -gy * k, np.ones_like(h)
-    n = np.sqrt(nx * nx + ny * ny + nz * nz)
-    nx, ny, nz = nx / n, ny / n, nz / n
-    diff = np.clip(nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2], 0, 1)
-    sp = np.clip(nx * HALF[0] + ny * HALF[1] + nz * HALF[2], 0, 1) ** shine
-    return np.clip(base * (amb + (1 - amb) * diff)[..., None] + (spec * sp)[..., None], 0, 1)
-
-
-def brushed(seed, amount):
-    rng = np.random.default_rng(seed)
-    rings = np.convolve(rng.normal(0, 1, 8192), np.ones(7) / 7, mode="same").astype(np.float32)
-    return (1 + amount * rings[np.clip((R * 4095).astype(int), 0, 8191)]).astype(np.float32)
-
-
-def shadow(mask, dx=0.02, dy=0.03, blur=9, strength=0.65):
-    a = np.asarray(Image.fromarray((mask * 255).astype(np.uint8))
-                   .filter(ImageFilter.GaussianBlur(blur * SS)), np.float32) / 255
-    a = np.roll(np.roll(a, int(dy * M / 2), 0), int(dx * M / 2), 1)
-    return (1 - strength * a).astype(np.float32)
-
-
-def glow(mask, blur, colour, strength):
-    a = np.asarray(Image.fromarray((mask * 255).astype(np.uint8))
-                   .filter(ImageFilter.GaussianBlur(blur * SS)), np.float32) / 255
-    return (strength * a)[..., None] * np.array(colour, np.float32)
-
-
-def hsv_rgb(h, s, v):
-    i = np.floor(h * 6).astype(int) % 6
-    f = h * 6 - np.floor(h * 6)
-    p, q, t = v * (1 - s), v * (1 - f * s), v * (1 - (1 - f) * s)
-    choices = [np.stack(x, -1) for x in ((v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q))]
-    out = np.zeros(h.shape + (3,), np.float32)
-    for k in range(6):
-        out = np.where((i == k)[..., None], choices[k], out)
-    return out
-
-
-def card(seed, ground):
-    """The dial every card shares: a dark ground with a vignette and faint sunray brushing,
-    inside a polished, bevelled bezel."""
-    g = np.array(ground, np.float32)
-    img = g * (1.18 - 0.5 * R ** 1.5)[..., None] * (1 + 0.03 * np.sin(TH * 140))[..., None]
-    r0, r1 = 0.905, 0.995
-    d_rim = np.minimum(R - r0, r1 - R)
-    h = bevel(d_rim, 0.045, 0.05)
-    metal = np.array([0.80, 0.81, 0.84], np.float32) * brushed(seed, 0.035)[..., None]
-    metal *= (0.78 + 0.22 * np.cos(2 * (TH + 0.75)))[..., None]
-    rim = lit(h, metal, spec=0.9, shine=70, amb=0.25)
-    m = cov(d_rim)
-    img = img * (1 - m)[..., None] + rim * m[..., None]
-    img *= (1 - 0.6 * smooth(r0 - 0.07, r0, R) * (R < r0))[..., None]      # inner shade
-    return img.astype(np.float32), cov(1.0 - R)
-
-
-def lay(img, d, h_bev, colour, spec=0.7, shine=45, amb=0.35, sh=True):
-    m = cov(d)
-    if sh:
-        img = img * shadow(m)[..., None]
-    g = lit(bevel(d, h_bev, 0.035), colour, spec=spec, shine=shine, amb=amb)
-    return img * (1 - m)[..., None] + g * m[..., None], m
-
-
-def save(img, disc, path):
-    img = np.clip(img * disc[..., None], 0, 1)
-    Image.fromarray((img * 255 + 0.5).astype(np.uint8), "RGB").resize((N, N), Image.BOX).save(path)
-
-
-def settings(out):
-    img, disc = card(3, (0.11, 0.13, 0.16))
-    teeth, r_root, r_tip, r_hole = 10, 0.50, 0.66, 0.155
-    f = (TH / (2 * math.pi) * teeth) % 1.0
-    prof = smooth(0.10, 0.27, f) * (1 - smooth(0.60, 0.77, f))
-    d = np.minimum((r_root + (r_tip - r_root) * prof) - R, R - r_hole)
-    for k in range(6):                                   # six windows through the web
-        a = k * math.pi / 3 + math.pi / 6
-        d = np.minimum(d, np.hypot(X - 0.33 * math.cos(a), Y - 0.33 * math.sin(a)) - 0.072)
-    steel = np.array([0.83, 0.85, 0.89], np.float32) * brushed(7, 0.06)[..., None]
-    steel *= (1 + 0.035 * np.sin(R * 260))[..., None]
-    img, _ = lay(img, d, 0.045, steel, spec=0.85, shine=55, amb=0.3)
-    # a ruby jewel in the hub, as a movement carries one
-    dj = 0.095 - R
-    jm = cov(dj)
-    ruby = np.array([0.80, 0.10, 0.14], np.float32) * (1.1 - 0.6 * R / 0.095)[..., None]
-    j = lit(bevel(dj, 0.095, 0.05), ruby, spec=1.0, shine=90, amb=0.45)
-    img = img * (1 - jm)[..., None] + j * jm[..., None]
-    save(img, disc, out + "/settings.png")
-
-
-def back(out):
-    img, disc = card(5, (0.09, 0.115, 0.15))
-    rc, w = 0.34, 0.085
-    # the arc runs from the arrowhead on the left (angle 180°) over the top to the right and
-    # down to about 60° below it; screen y grows downward, so "over the top" is 180°..360°.
-    a = np.mod(TH, 2 * math.pi)
-    start, end = math.radians(178), math.radians(400)
-    aa = np.where(a < math.radians(90), a + 2 * math.pi, a)
-    band = np.where((aa >= start) & (aa <= end), w - np.abs(R - rc), -1.0)
-    tx_, ty_ = rc * math.cos(end), rc * math.sin(end)
-    band = np.maximum(band, w - np.hypot(X - tx_, Y - ty_))          # round tail
-    # the head at the start of the arc, pointing down (the arc's direction of travel)
-    hx, hy = rc * math.cos(start), rc * math.sin(start)
-    ux, uy = 0.0, 1.0
-    vx, vy = 1.0, 0.0
-    u = (X - hx) * ux + (Y - hy) * uy
-    v = (X - hx) * vx + (Y - hy) * vy
-    tip, base_u, half = 0.21, -0.07, 0.21
-    tt = np.clip((tip - u) / (tip - base_u), 0, 1)
-    tri = np.minimum(np.minimum(half * tt - np.abs(v), u - base_u), tip - u)
-    d = np.maximum(band, tri)
-    m = cov(d)
-    img = img + glow(m, 16, (0.10, 0.55, 0.70), 0.35)                  # a cool halo
-    white = np.array([0.95, 0.96, 0.98], np.float32) * (1.06 - 0.22 * (Y + 0.4))[..., None]
-    img, _ = lay(img, d, 0.05, white, spec=0.6, shine=40, amb=0.5)
-    save(img, disc, out + "/back.png")
-
-
-def hsb(out):
-    img, disc = card(11, (0.07, 0.07, 0.08))
-    hue = np.mod(-TH / (2 * math.pi) + 0.25, 1.0)
-    r_ring0, r_ring1, r_face = 0.60, 0.83, 0.54
-    d_ring = np.minimum(R - r_ring0, r_ring1 - R)
-    ring_col = hsv_rgb(hue, np.ones_like(R), np.ones_like(R))
-    img, _ = lay(img, d_ring, 0.04, ring_col, spec=0.55, shine=30, amb=0.55)
-    # the face: saturation out from a white centre, as a picker's wheel draws it
-    d_face = r_face - R
-    s = np.clip(R / r_face, 0, 1) ** 0.9
-    face_col = hsv_rgb(hue, s, np.full_like(R, 0.97))
-    fm = cov(d_face)
-    face = lit(bevel(d_face, 0.06, 0.03), face_col, spec=0.35, shine=25, amb=0.7)
-    img = img * shadow(fm, blur=6, strength=0.5)[..., None]
-    img = img * (1 - fm)[..., None] + face * fm[..., None]
-    # a glassy dome highlight over the face
-    hl = np.exp(-(((X + 0.16) / 0.30) ** 2 + ((Y + 0.24) / 0.17) ** 2)) * 0.35 * fm
-    img = np.clip(img + hl[..., None], 0, 1)
-    # the selector: a white ring on the ring of hues, at the picker's default (210°)
-    sa = -(210 / 360 - 0.25) * 2 * math.pi
-    sx, sy = 0.715 * math.cos(sa), 0.715 * math.sin(sa)
-    ds = np.hypot(X - sx, Y - sy)
-    d_sel = np.minimum(ds - 0.075, 0.115 - ds)
-    sel = lit(bevel(d_sel, 0.02, 0.02), np.array([0.98, 0.98, 0.99], np.float32) * np.ones_like(img),
-              spec=0.8, shine=50, amb=0.6)
-    img = img * shadow(cov(0.115 - ds), blur=5, strength=0.55)[..., None]
-    sm = cov(d_sel)
-    img = img * (1 - sm)[..., None] + sel * sm[..., None]
-    save(img, disc, out + "/hsb.png")
+def rbox(x, y, hw, hh, r):
+    qx, qy = np.abs(x) - (hw - r), np.abs(y) - (hh - r)
+    return -(np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0) - r)
 
 
 def rot(x, y, deg):
@@ -201,63 +63,213 @@ def rot(x, y, deg):
     return x * math.cos(a) + y * math.sin(a), -x * math.sin(a) + y * math.cos(a)
 
 
-def rbox(x, y, hw, hh, r):
-    """Inside-positive signed distance of a rounded rectangle centred at the origin."""
-    qx, qy = np.abs(x) - (hw - r), np.abs(y) - (hh - r)
-    return -(np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0) - r)
+def seg(x, y, ax, ay, bx, by):
+    """Distance to a segment (unsigned)."""
+    px, py, dx, dy = x - ax, y - ay, bx - ax, by - ay
+    t = np.clip((px * dx + py * dy) / (dx * dx + dy * dy), 0, 1)
+    return np.hypot(px - t * dx, py - t * dy)
 
 
-def landscape(u, v, sky_top, sky_bot, sun, m1, m2):
-    """A small landscape in local coordinates u, v in [-1, 1], v down: sky, sun, two ridges."""
-    t = np.clip((v + 1) / 2, 0, 1)[..., None]
-    img = np.array(sky_top, np.float32) * (1 - t) + np.array(sky_bot, np.float32) * t
-    ds = np.hypot(u - 0.42, v + 0.35)
-    img = img + (np.exp(-(ds / 0.42) ** 2) * 0.35)[..., None] * np.array(sun, np.float32)
-    sm = cov(0.17 - ds)[..., None]
-    img = img * (1 - sm) + np.array(sun, np.float32) * sm
-    r1 = 0.18 + 0.30 * np.abs(((u + 0.35) * 1.4) % 2 - 1) + 0.05 * np.sin(u * 9)
-    m = cov(v - r1)[..., None]
-    img = img * (1 - m) + np.array(m1, np.float32) * (1.05 - 0.25 * np.clip(v, 0, 1))[..., None] * m
-    r2 = 0.42 + 0.18 * np.abs(((u - 0.1) * 1.1) % 2 - 1) + 0.03 * np.sin(u * 13)
-    m = cov(v - r2)[..., None]
-    return np.clip(img * (1 - m) + np.array(m2, np.float32) * m, 0, 1)
+def card():
+    """The dial every card shares: a flat warm ground with the faintest lift to the centre and
+    two hairline rings at the rim, like a card's border in the Studio."""
+    img = GROUND_2 + (GROUND - GROUND_2) * np.clip(1 - R, 0, 1)[..., None] ** 0.6
+    img = paint(img, stroke(R - 0.955, 0.012), LINE_2)
+    img = paint(img, stroke(R - 0.915, 0.006), LINE)
+    return img.astype(np.float32)
+
+
+def save(img, path):
+    img = np.clip(img * cov(1.0 - R)[..., None], 0, 1)
+    Image.fromarray((img * 255 + 0.5).astype(np.uint8), "RGB").resize((N, N), Image.BOX).save(path)
+
+
+def settings(out):
+    img = card()
+    teeth, r_root, r_tip = 10, 0.43, ENVELOPE
+    f = (TH / (2 * math.pi) * teeth) % 1.0
+    t = np.clip(np.minimum((f - 0.08) / 0.12, (0.62 - f) / 0.12), 0, 1)
+    prof = t * t * (3 - 2 * t)
+    d = (r_root + (r_tip - r_root) * prof) - R                     # the gear's outline
+    img = paint(img, stroke(d), INK)
+    img = paint(img, stroke(R - 0.22), INK)                         # the bore
+    img = paint(img, cov(0.075 - R), ACCENT)                        # the jewel, the one accent
+    save(img, out + "/settings.png")
+
+
+def back(out):
+    img = card()
+    global X, Y, R, TH
+    X0, Y0, R0, TH0 = X, Y, R, TH
+    X = X0 + -0.065                                                  # centre the glyph: the head hangs left
+    R, TH = np.sqrt(X * X + Y * Y), np.arctan2(Y, X)
+    rc = 0.36
+    a = np.mod(TH, 2 * math.pi)
+    start, end = math.radians(180), math.radians(405)
+    aa = np.where(a < math.radians(90), a + 2 * math.pi, a)
+    on = (aa >= start) & (aa <= end)
+    arc = np.where(on, stroke(R - rc), 0)                            # the same line as every card
+    ex, ey = rc * math.cos(end), rc * math.sin(end)
+    arc = np.maximum(arc, cov(STROKE / 2 - np.hypot(X - ex, Y - ey)))
+    hx, hy = rc * math.cos(start), rc * math.sin(start)              # the arc's left end
+    tipy = hy + 0.13                                                 # the arc runs on, down, into the head
+    arc = np.maximum(arc, stroke(seg(X, Y, hx, hy, hx, tipy)))
+    img = paint(img, arc, INK)
+    L = 0.13                                                         # the head: a chevron on the tip
+    head = np.maximum(stroke(seg(X, Y, hx, tipy, hx - L, tipy - L)),
+                      stroke(seg(X, Y, hx, tipy, hx + L, tipy - L)))
+    head = np.maximum(head, cov(STROKE / 2 - np.hypot(X - hx, Y - tipy)))
+    img = paint(img, head, ACCENT)
+    X, Y, R, TH = X0, Y0, R0, TH0
+    save(img, out + "/back.png")
 
 
 def phone(out):
-    """§67.9: the carousel's Phone, beside Settings: a steel phone with three QR finder
-    squares on its screen, amber like the settings page that a scan opens."""
-    img, disc = card(13, (0.10, 0.12, 0.15))
-    X, Y = globals()["X"] / 1.2, globals()["Y"] / 1.2   # the glyph drawn 1.2x, to stand as large as the gear
-    hw, hh, rr = 0.25, 0.43, 0.085                    # the body: half width, half height, corner
-    qx, qy = np.abs(X) - (hw - rr), np.abs(Y) - (hh - rr)
-    body = rr - (np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0))
-    sw, sh, sr = 0.195, 0.33, 0.03                    # the screen, a dark pane inset in it
-    px, py = np.abs(X) - (sw - sr), np.abs(Y + 0.02) - (sh - sr)
-    screen = sr - (np.hypot(np.maximum(px, 0), np.maximum(py, 0)) + np.minimum(np.maximum(px, py), 0))
-    steel = np.array([0.83, 0.85, 0.89], np.float32) * brushed(9, 0.05)[..., None]
-    img, _ = lay(img, body, 0.04, steel, spec=0.85, shine=55, amb=0.3)
-    sm = cov(screen)
-    glass = np.array([0.05, 0.06, 0.08], np.float32) * (1.25 - 0.5 * (Y + 0.35))[..., None]
-    img = img * (1 - sm)[..., None] + glass * sm[..., None]
-    amber = np.array([0.94, 0.65, 0.23], np.float32)
-    def finder(cx, cy, s):                            # a QR finder: ring and centre
+    img = card()
+    hw, hh = 0.30, ENVELOPE * 0.86
+    body = rbox(X, Y, hw, hh, 0.09)
+    img = paint(img, stroke(body), INK)
+    img = paint(img, stroke(rbox(X, Y + 0.02, hw - 0.065, hh - 0.11, 0.03), STROKE * 0.5), INK_3)
+    img = paint(img, cov(0.022 - np.hypot(X, Y - (hh - 0.055))), INK_2)
+    def finder(cx, cy, s):
         d = np.maximum(np.abs(X - cx), np.abs(Y - cy))
-        return np.maximum(np.minimum(s - d, d - s * 0.62), s * 0.36 - d)
-    q = 0.075
-    f = np.maximum(np.maximum(finder(-0.095, -0.15, q), finder(0.095, -0.15, q)), finder(-0.095, 0.04, q))
-    dots = -1.0
-    for (dx, dy) in ((0.06, 0.03), (0.12, 0.07), (0.08, 0.12), (0.03, 0.17), (0.13, 0.18), (-0.06, 0.18)):
-        dots = np.maximum(dots, 0.024 - np.maximum(np.abs(X - dx), np.abs(Y - dy)))
-    fm = cov(np.maximum(f, dots)) * sm
-    img = img + glow(fm, 10, (0.94, 0.65, 0.23), 0.25)
-    img = img * (1 - fm)[..., None] + amber * fm[..., None]
-    sp = cov(0.022 - np.hypot(X, Y - 0.375))         # the speaker slot's dot under the screen
-    img = img * (1 - sp)[..., None] + np.array([0.2, 0.21, 0.24], np.float32) * sp[..., None]
-    save(img, disc, out + "/phone.png")
+        return np.maximum(stroke(d - s * 0.8, s * 0.32), cov(s * 0.32 - d))
+    q, oy = 0.085, -0.05
+    f = np.maximum(np.maximum(finder(-0.11, oy - 0.13, q), finder(0.11, oy - 0.13, q)), finder(-0.11, oy + 0.09, q))
+    for dx, dy in ((0.07, 0.05), (0.13, 0.09), (0.09, 0.14), (0.15, 0.17)):
+        f = np.maximum(f, cov(0.022 - np.maximum(np.abs(X - dx), np.abs(Y - dy - oy))))
+    img = paint(img, f, ACCENT)
+    save(img, out + "/phone.png")
+
+
+def hsv_rgb(h, s, v):
+    i = np.floor(h * 6).astype(int) % 6
+    f = h * 6 - np.floor(h * 6)
+    p, q, t = v * (1 - s), v * (1 - f * s), v * (1 - (1 - f) * s)
+    ch = [np.stack(x, -1) for x in ((v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q))]
+    out = np.zeros(h.shape + (3,), np.float32)
+    for k in range(6):
+        out = np.where((i == k)[..., None], ch[k], out)
+    return out
+
+
+def hsb(out):
+    img = card()
+    hue = np.mod(-TH / (2 * math.pi) + 0.25, 1.0)
+    r0, r1 = ENVELOPE - 0.13, ENVELOPE
+    band = cov(np.minimum(R - r0, r1 - R))
+    spec = hsv_rgb(hue, np.full_like(R, 0.62), np.full_like(R, 0.86))   # a print's spectrum, not a screen's
+    img = paint(img, band, 0)
+    img = img + spec * band[..., None]
+    img = paint(img, stroke(R - r1, STROKE * 0.5), INK)
+    img = paint(img, stroke(R - r0, STROKE * 0.5), INK)
+    img = paint(img, stroke(R - 0.24), INK)                         # the face, as a plain ink circle
+    img = paint(img, np.maximum(stroke(seg(X, Y, -0.09, 0, 0.09, 0), STROKE * 0.6),
+                                stroke(seg(X, Y, 0, -0.09, 0, 0.09), STROKE * 0.6)), INK_2)
+    sa = -(210 / 360 - 0.25) * 2 * math.pi
+    sx, sy = (r0 + r1) / 2 * math.cos(sa), (r0 + r1) / 2 * math.sin(sa)
+    ds = np.hypot(X - sx, Y - sy)
+    img = paint(img, cov(0.085 - ds), GROUND)
+    img = paint(img, stroke(ds - 0.085, STROKE * 0.8), INK)
+    save(img, out + "/hsb.png")
+
+
+def arcmask(a0, a1):
+    """Angles from twelve, clockwise, in degrees: a mask of the wedge a0..a1."""
+    a = np.mod(np.degrees(np.arctan2(X, -Y)), 360)
+    return (a >= a0) & (a <= a1) if a1 >= a0 else (a >= a0) | (a <= a1)
+
+
+def hand(ang_deg, length, w):
+    a = math.radians(ang_deg)
+    return stroke(seg(X, Y, 0, 0, length * math.sin(a), -length * math.cos(a)), w)
+
+
+def clock(out):
+    img = card()
+    r = ENVELOPE
+    img = paint(img, stroke(R - r), INK)                            # the case
+    for k in range(12):                                             # twelve hour marks
+        a = math.radians(k * 30)
+        ln = 0.10 if k % 3 == 0 else 0.055
+        x0, y0 = (r - 0.07) * math.sin(a), -(r - 0.07) * math.cos(a)
+        x1, y1 = (r - 0.07 - ln) * math.sin(a), -(r - 0.07 - ln) * math.cos(a)
+        img = paint(img, stroke(seg(X, Y, x0, y0, x1, y1), STROKE * (0.8 if k % 3 == 0 else 0.5)), INK_2)
+    img = paint(img, hand((10 + 9 / 60) * 30, 0.27, STROKE * 1.25), INK)        # 10:09, the catalogue pose
+    img = paint(img, hand(9 * 6, 0.43, STROKE), INK)
+    img = paint(img, np.maximum(hand(36 * 6, 0.47, STROKE * 0.45),              # the seconds at :36,
+                                hand(36 * 6 + 180, 0.10, STROKE * 0.45)), ACCENT)  # with its tail, the accent
+    img = paint(img, cov(0.04 - R), ACCENT)
+    save(img, out + "/clock.png")
+
+
+def flights(out):
+    img = card()
+    u, v = rot(X / 1.22, Y / 1.22, 45)                               # the plane's frame: nose up, then turned
+    u, v = u, v + 0.06                                               # to head up and to the right; 1.22x
+    w = STROKE * 1.5
+    body = stroke(seg(u, v, 0, -0.34, 0, 0.26), w)                    # the fuselage
+    wings = np.maximum(stroke(seg(u, v, 0, -0.04, -0.34, 0.10), w), stroke(seg(u, v, 0, -0.04, 0.34, 0.10), w))
+    tail = np.maximum(stroke(seg(u, v, 0, 0.24, -0.13, 0.33), w * 0.8), stroke(seg(u, v, 0, 0.24, 0.13, 0.33), w * 0.8))
+    img = paint(img, np.maximum.reduce([body, wings, tail]), INK)
+    for k in range(5):                                               # the trail behind it, in brass
+        t = 0.40 + k * 0.10
+        tx, ty = -t * math.sin(math.radians(45)), t * math.cos(math.radians(45))
+        tx, ty = tx - 0.012 * k * k, ty - 0.012 * k * k * 0.3
+        img = paint(img, cov((0.032 - 0.004 * k) - np.hypot(X - tx, Y - ty)), ACCENT)
+    save(img, out + "/flights.png")
+
+
+def weather(out):
+    img = card()
+    sx, sy, sr = 0.14, -0.16, 0.20                                    # the sun, behind the cloud
+    img = paint(img, cov(sr - np.hypot(X - sx, Y - sy)), ACCENT)
+    for k in range(8):
+        a = math.radians(k * 45)
+        img = paint(img, stroke(seg(X, Y, sx + (sr + 0.06) * math.cos(a), sy + (sr + 0.06) * math.sin(a),
+                                    sx + (sr + 0.13) * math.cos(a), sy + (sr + 0.13) * math.sin(a)),
+                                STROKE * 0.7), ACCENT)
+    cloud = np.maximum.reduce([0.16 - np.hypot(X + 0.10, Y - 0.10), 0.13 - np.hypot(X - 0.10, Y - 0.14),
+                               0.11 - np.hypot(X + 0.28, Y - 0.18),
+                               np.minimum(np.minimum(0.29 - Y, Y - 0.12), np.minimum(X + 0.39, 0.25 - X))])
+    img = paint(img, cov(cloud + STROKE / 2), GROUND)                # the cloud covers the sun
+    img = paint(img, stroke(cloud), INK)
+    save(img, out + "/weather.png")
+
+
+def radar(out):
+    img = card()
+    r = ENVELOPE
+    for k, rr in enumerate((r, r * 0.66, r * 0.33)):                 # range rings
+        img = paint(img, stroke(R - rr, STROKE * (1.0 if k == 0 else 0.5)), INK if k == 0 else INK_3)
+    img = paint(img, np.maximum(stroke(seg(X, Y, -r, 0, r, 0), STROKE * 0.4),
+                                stroke(seg(X, Y, 0, -r, 0, r), STROKE * 0.4)), INK_3)
+    wedge = arcmask(20, 60) & (R < r)                                 # the sweep, fading behind its line
+    a = np.mod(np.degrees(np.arctan2(X, -Y)), 360)
+    fade = np.clip((a - 20) / 40, 0, 1) * 0.22
+    img = img + (np.asarray(INK, np.float32) * (fade * wedge)[..., None])
+    img = paint(img, hand(60, r, STROKE * 0.8), INK)
+    for bx, by, br in ((0.24, -0.20, 0.06), (0.32, -0.08, 0.04), (0.17, -0.32, 0.035)):   # a storm cell
+        img = paint(img, cov(br - np.hypot(X - bx, Y - by)), ACCENT)
+    save(img, out + "/radar.png")
+
+
+def pomodoro(out):
+    img = card()
+    r = ENVELOPE
+    img = paint(img, stroke(R - r, STROKE * 0.5), INK_3)             # the hour's track
+    img = paint(img, stroke(R - r, STROKE * 1.3) * arcmask(0, 150), ACCENT)   # time left, in brass
+    tom = 0.37 - np.hypot(X / 1.12, (Y - 0.06) * (1 + 0.12 * (Y < 0.06)))  # the tomato: wide, a little flat on top
+    img = paint(img, stroke(tom), INK)
+    cy = -0.27                                                        # its calyx: a five-point star of leaves
+    for k in range(5):
+        a = math.radians(-90 + k * 72 + 36)
+        img = paint(img, stroke(seg(X, Y, 0, cy, 0.22 * math.cos(a), cy + 0.12 * math.sin(a)), STROKE), INK)
+    img = paint(img, stroke(seg(X, Y, 0, cy, 0.05, cy - 0.15), STROKE), INK)        # the stem
+    save(img, out + "/pomodoro.png")
 
 
 if __name__ == "__main__":
     out = sys.argv[1]
-    for f in (settings, back, hsb, phone):
+    for f in (settings, back, phone, hsb, clock, flights, weather, radar, pomodoro):
         f(out)
-        print("drew", f.__name__)

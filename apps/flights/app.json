@@ -1,5 +1,6 @@
 {
   "slug": "flights",
+  "icon": "icon.png",
   "title": "Flights",
   "caps": ["net", "location"],
   "period_ms": 1000,

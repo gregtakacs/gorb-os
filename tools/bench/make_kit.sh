@@ -234,23 +234,18 @@ cp "$CLONE/tools/orb-manager/apps/clock.orbapp" "$SHELF/clocks/clock-v1.8.2-unsi
 # --- kit assembly: firmware + wifi + apps -----------------------------------
 echo "==> assembling $OUT_DIR"
 # The cable dir is pass 1: v1.8.4 trusting a+b.
-mkdir -p "$OUT_DIR/firmware-cable" "$OUT_DIR/orb-manager"
-cp -a "$SHELF/passes/p184a/build/bootloader/bootloader.bin" \
-      "$SHELF/passes/p184a/build/partition_table/partition-table.bin" \
-      "$SHELF/passes/p184a/build/ota_data_initial.bin" \
-      "$SHELF/passes/p184a/build/gorb-os.bin" \
-      "$SHELF/passes/p184a/build/flash_args" \
-      "$SHELF/passes/p184a/build/flasher_args.json" \
-      "$OUT_DIR/firmware-cable/"
-# ... and pass 4 is the same v1.8.4 trusting only TEST release-a / app-a.
-mkdir -p "$OUT_DIR/firmware-cable-a-only"
-cp -a "$SHELF/passes/p184b/build/bootloader/bootloader.bin" \
-      "$SHELF/passes/p184b/build/partition_table/partition-table.bin" \
-      "$SHELF/passes/p184b/build/ota_data_initial.bin" \
-      "$SHELF/passes/p184b/build/gorb-os.bin" \
-      "$SHELF/passes/p184b/build/flash_args" \
-      "$SHELF/passes/p184b/build/flasher_args.json" \
-      "$OUT_DIR/firmware-cable-a-only/"
+mkdir -p "$OUT_DIR/orb-manager"
+# put_cable <pass> <kit dir>: the files idf.py flash writes, at the paths flash_args names
+# (bootloader/ and partition_table/ subfolders), so `write_flash @flash_args` finds them.
+put_cable() {
+  local b="$SHELF/passes/$1/build" d="$OUT_DIR/$2"
+  mkdir -p "$d/bootloader" "$d/partition_table"
+  cp -a "$b/bootloader/bootloader.bin" "$d/bootloader/"
+  cp -a "$b/partition_table/partition-table.bin" "$d/partition_table/"
+  cp -a "$b/ota_data_initial.bin" "$b/gorb-os.bin" "$b/flash_args" "$b/flasher_args.json" "$d/"
+}
+put_cable p184a firmware-cable          # pass 1: v1.8.4 trusting a+b
+put_cable p184b firmware-cable-a-only   # pass 4: the same v1.8.4 trusting only release-a / app-a
 
 mkdir -p "$OUT_DIR/wifi"
 put_wifi() {  # <shelf-zip> <kit basename>
@@ -296,7 +291,7 @@ echo "==> BUILD.txt"
   echo "om:      orb-manager $OM_VERSION"
   echo ""
   echo "firmware stamps (image-version):"
-  for f in "$OUT_DIR"/wifi/*.bin; do
+  for f in "$OUT_DIR"/firmware-cable/gorb-os.bin "$OUT_DIR"/firmware-cable-a-only/gorb-os.bin "$OUT_DIR"/wifi/*.bin; do
     printf '  %-46s %s\n' "$(basename "$f")" \
       "$(python3 tools/orbsign.py image-version "$f")"
   done
@@ -304,7 +299,7 @@ echo "==> BUILD.txt"
   echo "apps:"
   for f in "$OUT_DIR"/apps/*.orbapp; do
     printf '  %-46s %s\n' "$(basename "$f")" \
-      "$(basename "$f" .orbapp | sed 's/^clock-//')"
+      "$(python3 -c 'import sys; sys.path.insert(0, "tools"); import orbapp; print(orbapp.parse_header(open(sys.argv[1], "rb").read())["version"])' "$f")"
   done
 } > "$OUT_DIR/BUILD.txt"
 
@@ -378,6 +373,13 @@ PY
   esac
 done
 echo "  ok  every artifact's version stamp matches its filename"
+
+for d in firmware-cable firmware-cable-a-only; do   # write_flash @flash_args must find every file
+  for f in $(grep -oE '^0x[0-9a-f]+ [^ ]+' "$OUT_DIR/$d/flash_args" | cut -d' ' -f2); do
+    [ -f "$OUT_DIR/$d/$f" ] || { echo "CHECK FAILED: $d/flash_args names $f, which is not in the kit"; exit 1; }
+  done
+done
+echo "  ok  every file flash_args names is in both cable folders"
 
 [ -s "$OUT_DIR/sha256sums.txt" ] || { echo "CHECK FAILED: sha256sums.txt missing"; exit 1; }
 [ -s "$OUT_DIR/BUILD.txt" ] || { echo "CHECK FAILED: BUILD.txt missing"; exit 1; }

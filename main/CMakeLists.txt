@@ -160,6 +160,9 @@ idf_component_register(
         # The last panic, recorded in RTC memory by a wrap of esp_panic_handler (below)
         # and reported by /api/v1/status after the reset (2026-10-31).
         "util/orb_panic.c"
+        # Why the last software restart happened and the OTA door's last stage, kept in
+        # RTC memory across it and printed at boot (bench F8, 2026-11-19).
+        "util/orb_restart.c"
         "util/orb_layout_carry.c"
         "util/orb_io_window.c"
     INCLUDE_DIRS

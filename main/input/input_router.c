@@ -35,6 +35,8 @@
 #include "orb_theme.h"      /* orb_theme_glass_held(): a store owns the glass until its reboot */
 #include "orb_net.h"        /* K2 §3: is a pairing card on the glass? the poll erases synthetic events while one is */
 #include "orb_confirm.h"    /* K1-2: and a confirm card: the same erasure while one is up */
+#include "orb_io_window.h"  /* F8: an OTA's flash erase is a large transfer, not a stall */
+#include "orb_restart.h"    /* F8: the heal names itself before its restart */
 #include "lvgl.h"
 
 static const char *TAG = "input";
@@ -119,6 +121,7 @@ static uint64_t    s_sw_us;
 static const char *s_sw_name;
 static int64_t     s_sw_since_us;      /* window-origin, never re-armed: total silence */
 static bool        s_sw_lent_logged;   /* the with-explanation line prints once */
+static uint32_t    s_sw_io_gen;        /* orb_io_heavy_gen() when the window (re)opened */
 
 /* An app switch is under way: from the press until the new view's first frame. Read from any
  * task (a 64-bit word written on the LVGL task: a torn read only says "busy" a moment). */
@@ -159,14 +162,30 @@ static void switch_window_close(int64_t now)
              * board mid-write. Re-arm this window and keep waiting: no
              * guessed ceiling on how long a real card sequence takes — the
              * card's own lock says whether the card is still working. */
+            /* A large transfer is the same kind of explanation (bench F8, Bronze
+             * 2026-11-19: a `sw` restart during an OTA upload). h_ota brackets the whole
+             * upload with orb_io_heavy_begin/end, and inside it esp_ota_begin erases a
+             * slot of up to 2.5 MB with the flash cache disabled, block after block:
+             * the LVGL task can run between blocks often enough for this probe and
+             * not for a frame. That bracket is neither the card lock nor the DMA
+             * loan, so such a silence read as unexplained and the heal would reboot a
+             * healthy update (the one esp_restart that fits the bench's timing).
+             * The generation catches a bracket that opened and closed inside the
+             * window. */
             const int64_t idle = orb_sd_lock_idle_ms();
-            if (display_dma_lent() || idle < SW_CARD_QUIET_MS) {
+            const bool io = orb_io_heavy_now() || orb_io_heavy_gen() != s_sw_io_gen;
+            if (display_dma_lent() || idle < SW_CARD_QUIET_MS || io) {
                 if (!s_sw_lent_logged) {
-                    ESP_LOGI(TAG, "switch %s: silent with the card at work (lock held %lld ms) — waiting",
-                             s_sw_name, (long long)orb_sd_lock_held_ms());
+                    if (io && !display_dma_lent() && idle >= SW_CARD_QUIET_MS)
+                        ESP_LOGI(TAG, "switch %s: silent during a large transfer (flash or card) — waiting",
+                                 s_sw_name);
+                    else
+                        ESP_LOGI(TAG, "switch %s: silent with the card at work (lock held %lld ms) — waiting",
+                                 s_sw_name, (long long)orb_sd_lock_held_ms());
                     s_sw_lent_logged = true;
                 }
                 s_sw_open_us = now;   /* re-arm; s_sw_since_us keeps the total */
+                s_sw_io_gen  = orb_io_heavy_gen();   /* the next window asks afresh */
                 return;
             }
             /* Unexplained. The self-heal, measured on orb-B 2026-10-27 and
@@ -197,6 +216,11 @@ static void switch_window_close(int64_t now)
                 orb_svc_note_clean_reboot();   /* this restart is a heal, not a crash */
                 s_sw_open_us = 0;
                 s_sw_since_us = 0;
+                {
+                    char why[48];
+                    snprintf(why, sizeof why, "display stall heal: %s", s_sw_name ? s_sw_name : "?");
+                    orb_restart_note(why);
+                }
                 esp_restart();
             }
             ESP_LOGW(TAG, "switch %s: no display commit within %lld ms — card %s, the new view never painted",
@@ -299,6 +323,7 @@ static esp_err_t set_screen(const orb_app_t *app, bool load)
      * maximum as a bare `worst` on every line — reading like a 303 ms switch. */
     const int64_t sw_t0 = esp_timer_get_time();
     display_bench_snapshot(&s_sw_frames, &s_sw_us, NULL);
+    s_sw_io_gen  = orb_io_heavy_gen();
     s_sw_open_us = sw_t0;
     s_sw_since_us = sw_t0;         /* total-silence origin for the lend-excuse bound */
     s_sw_lent_logged = false;

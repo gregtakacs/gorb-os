@@ -79,6 +79,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "knob.h"     /* h_screen injection; h_status reads the raw/detent pair */
 #include "art_bank.h"
 #include "orb_io_window.h"  /* h_ota brackets itself for the wasm time budget */
+#include "orb_restart.h"    /* F8: every restart's reason and the OTA stage, kept in RTC */
 #include "display.h"        /* h_fb: the one-shot frame capture over the panel mirror */
 #include "orb_edge_arc.h"   /* the card uploads' progress round the rim */
 #include "orb_fx.h"         /* h_debug_fx: the shell-transition bench */
@@ -1418,6 +1419,7 @@ static void ap_close(const char *why)
         ESP_LOGW(TAG, "setup done (%s): rebooting into the dial", why);
         vTaskDelay(pdMS_TO_TICKS(300));      /* the page's close request gets its reply */
         orb_svc_note_clean_reboot();
+        orb_restart_note("setup done");
         esp_restart();
     }
 }
@@ -1795,6 +1797,7 @@ static void net_task_loop(void *arg)
                           "setup", (unsigned)s_assoc_fails);
             if (orb_net_request_provisioning()) {
                 orb_svc_note_clean_reboot();
+                orb_restart_note("rescue: the stored network refused");
                 esp_restart();
             }
             break;
@@ -1835,6 +1838,7 @@ static void net_task_loop(void *arg)
                               "lease; rebooting to retry the stored network",
                          CONFIG_ORB_NET_PROV_SOJOURN_S);
                 orb_svc_note_clean_reboot();
+                orb_restart_note("provisioning sojourn expired");
                 esp_restart();
             }
             else if (!s_provisioning) {
@@ -4505,6 +4509,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         ESP_LOGI(TAG, "MODE-ACK rebooting into %s", s_mode[0] ? "AP-isolated" : "station");
         orb_svc_note_clean_reboot();            /* a commanded reboot, not a crash */
         vTaskDelay(pdMS_TO_TICKS(300));         /* let the ack reach the host first */
+        orb_restart_note("serial MODE");
         esp_restart();
         return true;                            /* unreachable */
     }
@@ -4538,6 +4543,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
         orb_svc_note_clean_reboot();
         vTaskDelay(pdMS_TO_TICKS(300));
+        orb_restart_note("serial RESET ALL");
         esp_restart();
         return true;                            /* unreachable */
     }
@@ -5253,6 +5259,7 @@ static esp_err_t ota_reject(httpd_req_t *req, esp_ota_handle_t *h,
         esp_ota_abort(*h);      /* frees the ops entry; slot left uncommitted */
         *h = 0;
     }
+    if (s_ota_busy) orb_restart_ota_mark("refused");   /* F8: the door's last stage */
     s_ota_busy = false;
     if (logged != ESP_OK) ESP_LOGE(TAG, "ota: %s (%s)", msg, esp_err_to_name(logged));
     else                  ESP_LOGE(TAG, "ota: %s", msg);
@@ -5326,6 +5333,7 @@ static void ota_json_esc(char *dst, size_t dstsz, const char *src)
  * tally), and send the caller-built JSON body. */
 static esp_err_t ota_refuse(httpd_req_t *req, const char *status, const char *json)
 {
+    orb_restart_ota_mark("refused");   /* F8: every caller holds the door */
     s_ota_busy = false;
     ESP_LOGW(TAG, "ota: refused: %s", json);
     httpd_resp_set_status(req, status);
@@ -5414,6 +5422,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     }
 
     s_ota_busy = true;
+    orb_restart_ota_stage("receiving", 0, (uint32_t)clen);   /* F8: stages kept in RTC memory */
     ESP_LOGW(TAG, "ota: staging %d B into %s (0x%x)",
              clen, target->label, (unsigned)target->address);
 
@@ -5425,8 +5434,11 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * TCP while the owner reads the card (the contract's edge case, stated). */
     const int first = clen < OTA_CHUNK ? clen : OTA_CHUNK;
     const int first_got = httpd_req_recv(req, s_ota_buf, (size_t)first);
-    if (first_got <= 0)
-        return ota_reject(req, NULL, "400 Bad Request", "upload aborted by client", ESP_OK);
+    if (first_got <= 0) {
+        const esp_err_t rv = ota_reject(req, NULL, "400 Bad Request", "upload aborted by client", ESP_OK);
+        orb_restart_ota_mark("aborted");
+        return rv;
+    }
 
     ota_mem_t mr = { .b = (const uint8_t *)s_ota_buf, .n = (size_t)first_got };
     char incoming[32];
@@ -5463,6 +5475,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
         char title[16], body[161];
         ota_confirm_words(running_v, incoming, which, title, body);
+        orb_restart_ota_mark("asking");
         const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
         if (a == ORB_CONFIRM_YES) {
             ESP_LOGW(TAG, "ota: owner allowed %s over the knob: %s -> %s",
@@ -5493,6 +5506,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     bool parked = orb_theme_upload_park((uint32_t)clen, "updating");
 
     esp_ota_handle_t h = 0;
+    orb_restart_ota_stage("erasing", 0, (uint32_t)clen);
     esp_err_t e = esp_ota_begin(target, (size_t)clen, &h);
     if (e != ESP_OK) {
         /* ESP_ERR_OTA_ROLLBACK_INVALID_STATE lands here: rollback is compiled in
@@ -5514,6 +5528,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
     }
     got = first_got;
+    orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
     if (parked) orb_theme_upload_progress((uint32_t)got, (uint32_t)clen);
     while (got < clen) {
         const int want = clen - got;
@@ -5524,7 +5539,9 @@ static esp_err_t h_ota_body(httpd_req_t *req)
              * boot partition still points at the working image — this failure
              * mode is the whole reason staging and rebooting are two requests. */
             if (parked) orb_theme_upload_unpark();
-            return ota_reject(req, &h, "400 Bad Request", "upload aborted by client", ESP_OK);
+            const esp_err_t rv = ota_reject(req, &h, "400 Bad Request", "upload aborted by client", ESP_OK);
+            orb_restart_ota_mark("aborted");
+            return rv;
         }
         e = esp_ota_write(h, s_ota_buf, (size_t)r);
         if (e != ESP_OK) {
@@ -5532,6 +5549,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
             return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
         }
         got += r;
+        orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
         /* The overlay's own 10 Hz throttle keeps this per-chunk call cheap;
          * every 4 KB the glass says how far the flash has actually come, which
          * is the figure the erase-stalled dial could not otherwise show. */
@@ -5542,6 +5560,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * and validates via esp_image_verify() — so h must not be aborted after it.
      * This validation is the reason to be here at all: a truncated or garbage
      * upload fails and the boot partition is left pointing at the working image. */
+    orb_restart_ota_mark("verifying");
     e = esp_ota_end(h);
     h = 0;
     if (e == ESP_ERR_OTA_VALIDATE_FAILED) {
@@ -5584,6 +5603,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         EXT_RAM_BSS_ATTR static char js[384];   /* PSRAM (F2) */
         snprintf(js, sizeof js, "{\"error\":\"signature\",\"verdict\":\"%s\",\"detail\":\"%s\"}",
                  orb_sig_result_name(sv.result), detail);
+        orb_restart_ota_mark("refused");
         s_ota_busy = false;
         ESP_LOGW(TAG, "ota: signature refused the staged image: %s (%s)",
                  orb_sig_result_name(sv.result), detail);
@@ -5598,6 +5618,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, NULL, "500 Internal Server Error", "set_boot_partition failed", e);
     }
 
+    orb_restart_ota_mark("staged");
     s_ota_busy = false;
     ESP_LOGW(TAG, "ota: staged %d B; boot slot -> %s, reboot to activate", clen, target->label);
 
@@ -5635,6 +5656,7 @@ static void reboot_timer_cb(void *arg)
      * the owner talking, so the next boot bills no app. */
     orb_svc_note_clean_reboot();
     ESP_LOGW(TAG, "rebooting on request (POST /api/v1/reboot)");
+    orb_restart_note("reboot requested (POST /api/v1/reboot)");
     esp_restart();
 }
 
@@ -5689,6 +5711,7 @@ static void reprov_timer_cb(void *arg)
      * bills no app for it. */
     orb_svc_note_clean_reboot();
     ESP_LOGW(TAG, "rebooting into provisioning on request (POST /api/v1/reprov)");
+    orb_restart_note("reprovision requested (POST /api/v1/reprov)");
     esp_restart();
 }
 
@@ -5749,6 +5772,7 @@ static bool q_param_path(httpd_req_t *req, const char *key, char *out, size_t ou
 static void factory_restart_cb(void *arg)
 {
     (void)arg;
+    orb_restart_note("factory reset (knob)");
     esp_restart();
 }
 
@@ -5764,11 +5788,13 @@ static void net_reset_confirmed(void)
         const esp_timer_create_args_t ta = { .callback = factory_restart_cb };
         if (esp_timer_create(&ta, &s_reset_timer) != ESP_OK) {
             ESP_LOGE(TAG, "factory: no reboot timer — erasing at once");
+            orb_restart_note("factory reset (knob), no timer");
             esp_restart();
         }
     }
     if (esp_timer_start_once(s_reset_timer, 2000 * 1000) != ESP_OK) {
         ESP_LOGE(TAG, "factory: reboot not scheduled — erasing at once");
+        orb_restart_note("factory reset (knob), timer not armed");
         esp_restart();
     }
 }

@@ -45,6 +45,7 @@
 #include "orb_usb_msc.h"   /* D38: the disk mode's claim, same seam, opposite mount rule  */
 #include "orb_log.h"       /* the RAM log ring: /api/v1/log's only source */
 #include "orb_panic.h"     /* the last panic, kept across its reset for /api/v1/status */
+#include "orb_restart.h"   /* why the last software restart happened (bench F8) */
 #include "orb_layout_carry.h" /* storage across the Layout B -> C table change */
 #include "orb_theme.h"
 #include "art_bank.h"
@@ -161,6 +162,10 @@ void app_main(void)
     /* Before anything can panic again: count this boot so a panic record the RTC
      * kept can say how many boots ago it happened. */
     orb_panic_boot();
+    /* And name the restart this boot came out of, once, from the note its caller left
+     * in RTC memory (orb_restart.h): rst_name "sw" alone cannot say which of a dozen
+     * esp_restart() callers it was, or what the OTA door was doing at the time. */
+    orb_restart_boot((int)esp_reset_reason());
     /* mbedTLS's allocator before anything uses it: the radio's supplicant
      * allocates through it from esp_wifi_start on (net/orb_tls_mem.c). */
     orb_tls_mem_init();

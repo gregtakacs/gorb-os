@@ -3267,7 +3267,7 @@ def ck_httpx4(f):
     a = f.call(URIS["preview"], "name=a.jpg&v=1f2e3d4c")
     check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
           "after a kept thumbnail the next image route is no-store again: only the thumb keeps")
-    a = f.call(URIS["thumb"], "name=a%2Fb.jpg&v=1f2e3d4c")
+    a = f.call(URIS["thumb"], "name=..%2Fb.jpg&v=1f2e3d4c")      # gal8-3: a/b.jpg is an album path now
     check(pd(a.get("status", "")) == b"400 Bad Request"
           and pd(a.get("body", "")) == b'{"error":"not a photo name"}'
           and pd(a.get("cc", "")) == b"no-store",

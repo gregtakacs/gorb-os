@@ -344,7 +344,7 @@ int main(int argc, char **argv)
         else if (o[0] == 'V') { a = atoi(argv[++i]); rows_rdy[a] = 0; }
         else if (o[0] == 'K') { a = atoi(argv[++i]); rc_val = a; }
         else if (o[0] == 'Q') { strncat(q, argv[++i], sizeof q - strlen(q) - 1); }
-        else if (o[0] == 'A') { fx_page_busy = atoi(argv[++i]); }
+        else if (o[0] == 'a') { fx_page_busy = atoi(argv[++i]); }   /* ruling 28: a page in use */
         else if (o[0] == 'E') { req_err = 1; }
         else if (o[0] == 'C') { a = atoi(argv[++i]); pool_cap = a; }
         else if (o[0] == 'Z') { a = atoi(argv[++i]); pool_fail = a; }
@@ -558,11 +558,11 @@ def checks(exe, quiet=False):
        "BUSY and ABANDON polls leave the pair and the (empty) front plane untouched")
     # ruling 28 (owner 2026-11-19): while a page is in use the photo up stays up — show() answers
     # OK and posts no read; quiet again, the next show() posts it. The first photo is never held.
-    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "A 1", "X 0 1", "D", "A 0", "X 0 1", "D")
+    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "a 1", "X 0 1", "D", "a 0", "X 0 1", "D")
     ck(ls[2] == ["SHOW", "0"] and num(ls[3], "reqs") == 1,
        "a page in use: show(1) over photo 0 answers OK and posts no read")
     ck(num(ls[5], "reqs") == 2, "the page quiet again: the same show(1) posts its read")
-    ls = lines(*prologue(), "A 1", "X 0 0", "D")
+    ls = lines(*prologue(), "a 1", "X 0 0", "D")
     ck(ls[0] == ["SHOW", "0"] and num(ls[1], "reqs") == 1,
        "with nothing up yet, a page in use does not hold back the first photo")
     # a read still running is still running: a BUSY pass keeps the pull, ready() says LOADING,

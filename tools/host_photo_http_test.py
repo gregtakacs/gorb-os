@@ -1834,7 +1834,7 @@ static long fx_rd_total;
 static int fx_sendfail, fx_sendn;
 
 /* ---- captured response */
-static char fx_status[64], fx_ctype[64], fx_cc[32], fx_xniff[32];
+static char fx_status[64], fx_ctype[64], fx_cc[64], fx_xniff[32];
 static char *fx_body;
 static size_t fx_body_n, fx_body_cap = 1u << 20;
 static int fx_legs, fx_term;
@@ -3235,6 +3235,62 @@ def ck_httpx4(f):
     a = f.call(URIS["thumb"], "name=z.jpg")
     check(pd(a.get("body", "")) == b'{"error":"no photo by that name"}',
           "thumb of no photo is the shared 404, like the preview's")
+
+    # gal8-2: a v'd thumbnail is kept by the browser for good (a new crop is a new v, so a kept
+    # one is never stale); no v is no-store as before, and only a 200 is ever kept
+    keep = b"private, max-age=31536000, immutable"
+    f.reset()
+    f.file("apps/gallery/Photos/a.jpg", 444)
+    k = f.key("a.jpg", 444)
+    f.file("apps/gallery/cache/%s.th" % k, 18432)
+    f.file("apps/gallery/cache/%s.jpg" % k, 1000)
+    a = f.call(URIS["thumb"], "name=a.jpg&v=1f2e3d4c")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(18432)
+          and pd(a.get("cc", "")) == keep and pd(a.get("xniff", "")) == b"nosniff",
+          "thumb with v is the same 18 KB, immutable for a year, still nosniff (gal8-2)")
+    a = f.call(URIS["thumb"], "v=1f2e3d4c&name=a.jpg")
+    check(pd(a.get("cc", "")) == keep, "v before the name is the same v")
+    a = f.call(URIS["thumb"], "name=a.jpg")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
+          "thumb without v stays no-store, as it was")
+    a = f.call(URIS["thumb"], "name=a.jpg&v=")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
+          "an empty v names no version: no-store")
+    a = f.call(URIS["thumb"], "name=a.jpg&v=1&v=2")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
+          "v given twice names no one version: no-store")
+    a = f.call(URIS["thumb"], "name=a.jpg&vv=1f2e3d4c")
+    check(pd(a.get("cc", "")) == b"no-store", "a key that merely starts with v is not v")
+    a = f.call(URIS["thumb"], "name=a.jpg&v=" + "0" * 17)
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
+          "a v past 16 characters is not one the page sends: no-store, still served")
+    a = f.call(URIS["preview"], "name=a.jpg&v=1f2e3d4c")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
+          "after a kept thumbnail the next image route is no-store again: only the thumb keeps")
+    a = f.call(URIS["thumb"], "name=a%2Fb.jpg&v=1f2e3d4c")
+    check(pd(a.get("status", "")) == b"400 Bad Request"
+          and pd(a.get("body", "")) == b'{"error":"not a photo name"}'
+          and pd(a.get("cc", "")) == b"no-store",
+          "a bad name with v is still refused, and the refusal is no-store")
+    a = f.call(URIS["thumb"], "name=z.jpg&v=1f2e3d4c")
+    check(pd(a.get("status", "")) == b"404 Not Found" and pd(a.get("cc", "")) == b"no-store",
+          "a photo that is not there, with v: the 404 is no-store")
+    f.reset()
+    f.file("apps/gallery/Photos/a.jpg", 444)
+    a = f.call(URIS["thumb"], "name=a.jpg&v=1f2e3d4c")
+    check(pd(a.get("body", "")) == b'{"error":"no thumbnail for that photo yet"}'
+          and pd(a.get("cc", "")) == b"no-store",
+          "a thumbnail not made yet, with v: the 404 is no-store, so the made one is fetched later")
+    f.file("apps/gallery/cache/%s.th" % k, 18432)
+    f.knob("jobs=1")
+    a = f.call(URIS["thumb"], "name=a.jpg&v=1f2e3d4c")
+    check(pd(a.get("status", "")) == b"503 Service Unavailable" and pd(a.get("cc", "")) == b"no-store",
+          "a busy card's 503, with v, is no-store: the page tries again")
+    f.knob("jobs=0")
+    f.file("apps/gallery/cache/%s.jpg" % k, 1000)
+    a = f.call(URIS["preview"], "name=a.jpg")
+    check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
+          "and a refusal leaves no keep behind for the next image route")
 
     f.reset()
     f.row("one.jpg", 111)
@@ -5186,8 +5242,30 @@ def ck_tzcount(tmp):
 
 MUTATIONS2 = [
     ("thumb serves the preview's file (ruling 29's 18 KB becomes 80-195 KB again)",
-     '    return gal_serve_cached(req, canon, ".th", "application/octet-stream",',
-     '    return gal_serve_cached(req, canon, ".jpg", "application/octet-stream",'),
+     '    const esp_err_t r = gal_serve_cached(req, canon, ".th", "application/octet-stream",',
+     '    const esp_err_t r = gal_serve_cached(req, canon, ".jpg", "application/octet-stream",'),
+    ("gal8-2: a v'd thumbnail is no-store after all (the browser keeps nothing)",
+     '    gal_cache = keep ? GAL_CC_KEEP : "no-store";', '    gal_cache = keep ? "no-store" : "no-store";'),
+    ("gal8-2: the stream ignores the route's cache line",
+     '            httpd_resp_set_hdr(req, "Cache-Control", gal_cache);\n            httpd_resp_set_hdr(req, "X-Content-Type',
+     '            httpd_resp_set_hdr(req, "Cache-Control", "no-store");\n            httpd_resp_set_hdr(req, "X-Content-Type'),
+    ("gal8-2: every thumbnail is kept, v or not",
+     "    const bool keep = gal_q_raw(query, \"v\", v, sizeof v) == 1 && v[0] != '\\0';",
+     "    const bool keep = true; (void)v;"),
+    ("gal8-2: an empty v is kept",
+     "    const bool keep = gal_q_raw(query, \"v\", v, sizeof v) == 1 && v[0] != '\\0';",
+     "    const bool keep = gal_q_raw(query, \"v\", v, sizeof v) == 1;"),
+    ("gal8-2: a v given twice (or too long) is kept",
+     "    const bool keep = gal_q_raw(query, \"v\", v, sizeof v) == 1 && v[0] != '\\0';",
+     "    const bool keep = gal_q_raw(query, \"v\", v, sizeof v) != 0 && v[0] != '\\0';"),
+    ("gal8-2: the keep is never put back, so the next image route is kept too",
+     '    gal_cache = "no-store";\n    return r;', '    return r;'),
+    ("gal8-2: the keep is set before the gate, and a refused request leaves it for the next",
+     '    if (!gal_card_gate(req)) return gal_after();\n    gal_cache = keep ? GAL_CC_KEEP : "no-store";',
+     '    gal_cache = keep ? GAL_CC_KEEP : "no-store";\n    if (!gal_card_gate(req)) return gal_after();'),
+    ("gal8-2: the keep line drops immutable",
+     '#define GAL_CC_KEEP "private, max-age=31536000, immutable"',
+     '#define GAL_CC_KEEP "private, max-age=31536000"'),
     ("the query's verdicts are all dropped",
      "    const esp_err_t q = httpd_req_get_url_query_str(req, gal_q, sizeof gal_q);",
      "    const esp_err_t q = (void)httpd_req_get_url_query_str(req, gal_q, sizeof gal_q), 0;"),
@@ -5243,10 +5321,10 @@ MUTATIONS2 = [
      'gal_stream_file(req, path, jpeg ? "image/jpeg" : "application/octet-stream",',
      'gal_stream_file(req, path, "image/jpeg",'),
     ("the image routes lose nosniff",
-     r'''            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+     r'''            httpd_resp_set_hdr(req, "Cache-Control", gal_cache);
             httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
         }''',
-     r'''            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+     r'''            httpd_resp_set_hdr(req, "Cache-Control", gal_cache);
         }'''),
     ("the list's flush never fires",
      "if (n == 0 && used > 0) {", "if (false && used > 0) {"),

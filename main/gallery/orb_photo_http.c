@@ -257,6 +257,13 @@ static esp_err_t h_gal_list(httpd_req_t *req)
 
 /* ---- the streaming of one card file, shared by the three image routes. */
 
+/* gal8-2: the cache line a streamed image flies with. no-store, except while h_gal_thumb serves a
+ * v'd URL (the page's hash of the size and crop the thumbnail is made from, so a new crop is a new
+ * URL and the old answer can never be stale): then the browser may keep it for good. Set and put
+ * back around the one call by that route alone; one httpd task, so one pointer, like gal_q. */
+#define GAL_CC_KEEP "private, max-age=31536000, immutable"
+static const char *gal_cache = "no-store";
+
 /* Open and size under one hold, then one hold per read of at most GAL_PIECE bytes with the
  * send chunk after its release, and close under a hold of its own (ruling 7). A read error
  * after the first chunk leaves the stream without its terminator — the headers have flown,
@@ -307,7 +314,7 @@ static esp_err_t gal_stream_file(httpd_req_t *req, const char *path, const char 
         if (!sent_any) {                         /* the image headers fly with the first chunk,
                                                   * so a 500 before it carries none of them */
             httpd_resp_set_type(req, ctype);
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            httpd_resp_set_hdr(req, "Cache-Control", gal_cache);
             httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
         }
         out = httpd_resp_send_chunk(req, (const char *)buf, got);
@@ -379,7 +386,9 @@ static esp_err_t h_gal_preview(httpd_req_t *req)
 
 /* Ruling 29 (owner, 2026-11-19): the page's grid takes the dial's own 96x96 thumbnail, 18 KB of
  * raw little-endian RGB565 (cache/<key>.th), instead of an 80-195 KB preview JPEG; the page
- * draws it on a canvas. Same door, gate and name rules as the preview. */
+ * draws it on a canvas. Same door, gate and name rules as the preview. gal8-2: a v= the page
+ * sends once and non-empty (its value is never read) makes the 200 immutable; a refusal or a
+ * 404 is gal_err's no-store whatever v says, so only a thumbnail that exists is ever kept. */
 static esp_err_t h_gal_thumb(httpd_req_t *req)
 {
     if (!gal_http_allowed(req))
@@ -390,9 +399,14 @@ static esp_err_t h_gal_thumb(httpd_req_t *req)
     if (!gal_name(req, query, name)) return gal_after();
     char canon[ORB_GAL_NAME_MAX];
     orb_photo_canon_name(name, canon);
+    char v[17];
+    const bool keep = gal_q_raw(query, "v", v, sizeof v) == 1 && v[0] != '\0';
     if (!gal_card_gate(req)) return gal_after();
-    return gal_serve_cached(req, canon, ".th", "application/octet-stream",
-                            "{\"error\":\"no thumbnail for that photo yet\"}");
+    gal_cache = keep ? GAL_CC_KEEP : "no-store";
+    const esp_err_t r = gal_serve_cached(req, canon, ".th", "application/octet-stream",
+                                         "{\"error\":\"no thumbnail for that photo yet\"}");
+    gal_cache = "no-store";
+    return r;
 }
 
 static esp_err_t h_gal_cropjpg(httpd_req_t *req)

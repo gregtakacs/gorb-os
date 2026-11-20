@@ -5910,9 +5910,12 @@ LINT_MUTATIONS = [
      "        const int64_t t_hold0 = (int64_t)fx_clock();\n        const bool held = card_hold();\n"
      "        gal_yield_page();"),
     ("the viewer refuses to show again while a page holds the card", lint_page_terms, PHOTOS_C,
-     "int32_t orb_photos_show(int slot, int32_t i)\n{\n    lock();",
-     "int32_t orb_photos_show(int slot, int32_t i)\n{\n"
-     "    if (orb_photo_page_live()) return ORB_PHOTOS_DENIED;\n    lock();"),
+     "    trans_finish(slot, p, 1);             // §1.3, and ruling 24's glance is instant: "
+     "a quick look never dissolves\n    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN;"
+     " goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;",
+     "    trans_finish(slot, p, 1);\n    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN;"
+     " goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n"
+     "    if (orb_photo_page_live()) { r = ORB_PHOTOS_DENIED; goto out; }"),
     ("the settings document starts renewing the page's lease", lint_page_terms, NET_C,
      "static esp_err_t h_index(httpd_req_t *req)\n{",
      "static esp_err_t h_index(httpd_req_t *req)\n{\n    orb_photo_page_card();"),

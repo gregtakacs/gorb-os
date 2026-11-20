@@ -1025,7 +1025,9 @@ static bool pb_write(const char *path, const uint8_t *hdr, const void *data, siz
     }
     while (fd >= 0 && got < tot) {                    /* 32 KB pieces, the lock per piece */
         const size_t ask = tot - got < 32768 ? tot - got : 32768;
+#ifdef ORB_PHOTO_H                   /* the lease and its wait ride the photo module's own header */
         gal_yield_page();                    /* ruling 28 revised: between pieces, never inside */
+#endif
         orb_sd_lock();
         const ssize_t r = write(fd, (const uint8_t *)data + got - head, ask);
         orb_sd_unlock();

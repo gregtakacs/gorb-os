@@ -2972,6 +2972,18 @@ static bool gal_index_load(bool *upgraded_out)
  * or turned out not to be a directory between the readdir and the stat — no
  * tally for a thing that is gone); 2 = the album table is full, which the
  * caller counts once per name and logs once per pass. */
+/* The walk's name batches, off the worker's stack (2026-11-20). The worker has 8 KB of
+ * PSRAM stack; these three batches are 10.5 KB, and with them as locals gal_walk_photos'
+ * one frame came to 11,632 B (-fstack-usage). Every pass ran the worker past the end of its
+ * stack into the next block down, which was orbserial's stack: Gold crash-looped ~4 s
+ * into every boot with the clock up (InstrFetchProhibited in orbserial, PC = a walk's
+ * leftover word). Only the worker walks, one walk at a time, so one set is enough.
+ * tools/stack_budget.py fails the build on any frame over 2 KB (check-sandbox). */
+EXT_RAM_BSS_ATTR static char gal_walk_pend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
+EXT_RAM_BSS_ATTR static char gal_walk_fold[GAL_WALK_FOLD_MAX][ORB_SD_NAME_MAX + 1];
+EXT_RAM_BSS_ATTR static char gal_walk_apend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
+EXT_RAM_BSS_ATTR static char gal_walk_cpend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];   /* gal_walk_cache's */
+
 static int gal_walk_one_folder(const char *fold, uint32_t *n, gal_walk_entry_t *ents,
                                uint32_t cap, uint32_t *cnt_io, uint32_t *bad_io, bool *io_io,
                                bool *trunc_io, gal_album_t *albums, uint32_t *album_n)
@@ -2996,7 +3008,7 @@ static int gal_walk_one_folder(const char *fold, uint32_t *n, gal_walk_entry_t *
         return 1;                                   /* gone between stat and open: no tally */
     }
     for (;;) {
-        char apend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
+        char (*apend)[ORB_SD_NAME_MAX + 1] = gal_walk_apend;   /* off the stack: see above */
         uint32_t anp = 0, aseen = 0;
         struct dirent *ade = NULL;
         if (!card_hold()) { *io_io = true; break; }
@@ -3079,8 +3091,8 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
         return !io;                                  /* no Photos/ is an empty gallery */
     }
     for (;;) {
-        char pend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
-        char fold[GAL_WALK_FOLD_MAX][ORB_SD_NAME_MAX + 1];
+        char (*pend)[ORB_SD_NAME_MAX + 1] = gal_walk_pend;     /* off the stack: see above */
+        char (*fold)[ORB_SD_NAME_MAX + 1] = gal_walk_fold;
         uint32_t np = 0, nf = 0, seen = 0;
         struct dirent *de = NULL;
         if (!card_hold()) { io = true; break; }
@@ -3606,7 +3618,7 @@ static bool gal_walk_cache(gal_cache_ent_t *ents, uint32_t cap, uint32_t *n_out)
     card_release();
     if (dir == NULL) return errno == ENOENT;            /* nothing cached */
     for (;;) {
-        char pend[ORB_GAL_WALK_BATCH][ORB_SD_NAME_MAX + 1];
+        char (*pend)[ORB_SD_NAME_MAX + 1] = gal_walk_cpend;    /* off the stack: see gal_walk_pend */
         uint32_t np = 0, seen = 0;
         struct dirent *de = NULL;
         if (!card_hold()) { io = true; break; }

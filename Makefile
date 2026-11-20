@@ -42,6 +42,7 @@ check-sandbox:
 	  echo "firmware: idf.py build"; \
 	  if . "$$IDF_PATH/export.sh" >/dev/null 2>&1 && idf.py build >$(SANDBOX_LOG) 2>&1; then echo "ok   firmware builds"; \
 	  else grep -E 'error:|undefined reference|ninja: build stopped' $(SANDBOX_LOG) | head -30; exit 1; fi; \
+	  $(PYTHON) tools/stack_budget.py build || exit 1; \
 	else echo "SKIP firmware build: no ESP-IDF (IDF_PATH unset)"; fi
 	@fail=0; for t in tools/host_*_test.py; do b=$${t#tools/}; \
 	  case " $(SANDBOX_SKIP) " in *" $$b "*) echo "SKIP $$t: $$($(MAKE) -s --no-print-directory sandbox-why-$$b)"; continue;; esac; \

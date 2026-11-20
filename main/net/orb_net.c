@@ -2281,7 +2281,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
  * URI-match table is sized at compile time from HTTPD_URI_CONTAINS-style
  * defaults, so the only runtime cost here is the handlers themselves.
  * ------------------------------------------------------------------------ */
-#define PANIC_JSON_BYTES 320
+#define PANIC_JSON_BYTES 2048  /* task snapshot, stack, code words, heap (orb_panic.c) */
 
 static esp_err_t h_status(httpd_req_t *req)
 {

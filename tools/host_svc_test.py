@@ -328,6 +328,14 @@ int64_t esp_timer_get_time(void) { return g_timer_us; }
  * whatever this process happened to survive. */
 int g_rst;
 esp_reset_reason_t esp_reset_reason(void) { return (esp_reset_reason_t)g_rst; }
+/* the panic record's task (orb_panic.c): NULL is "this boot did not come out of a panic" */
+const char *g_panic_task;
+bool orb_panic_last_task(char *out, size_t cap)
+{
+    if (!g_panic_task || !cap) { if (cap) out[0] = 0; return false; }
+    snprintf(out, cap, "%s", g_panic_task);
+    return out[0] != 0;
+}
 time_t  g_real;               /* the time() half — scripted, never the host RTC */
 time_t time(time_t *tloc) { if (tloc) *tloc = g_real; return g_real; }
 bool    g_sync;
@@ -938,6 +946,41 @@ int main(int argc, char **argv)
        !orb_reset_blames_code(ESP_RST_JTAG) && !orb_reset_blames_code(ESP_RST_SDIO) &&
        !orb_reset_blames_code(ESP_RST_DEEPSLEEP) && !orb_reset_blames_code(ESP_RST_BROWNOUT) &&
        !orb_reset_blames_code(ESP_RST_PWR_GLITCH) && !orb_reset_blames_code(ESP_RST_EFUSE));
+    /* 2026-11-20: a panic in an OS task (orbserial, at boot) billed the clock twice and
+     * quarantined it. Only the task app code runs on implicates the app. */
+    CK("a panic on the LVGL task (where app code runs) is the app's to answer for",
+       orb_panic_task_is_app("lvgl"));
+    CK("a panic in an OS task is not an app's: orbserial, wifi, httpd, gaphoto, none",
+       !orb_panic_task_is_app("orbserial") && !orb_panic_task_is_app("wifi") &&
+       !orb_panic_task_is_app("httpd") && !orb_panic_task_is_app("gaphoto") &&
+       !orb_panic_task_is_app("") && !orb_panic_task_is_app(NULL) &&
+       !orb_panic_task_is_app("lvgl2"));
+    {   /* the whole verdict, end to end: beta on the glass, the boot ends in a panic */
+        extern const char *g_panic_task;
+        orb_svc_clear_faults(B);
+        orb_svc_init();                                   /* arms the record */
+        orb_svc_boot_done();
+        orb_svc_current_note(B);                          /* beta is the face */
+        g_rst = ESP_RST_PANIC; g_panic_task = "orbserial";
+        orb_svc_init();                                   /* the boot after the panic */
+        CK("a panic in orbserial with beta on the glass bills beta nothing",
+           orb_svc_fault_count(B) == 0 && !orb_svc_faulted(B));
+        orb_svc_boot_done();
+        orb_svc_current_note(B);
+        g_rst = ESP_RST_PANIC; g_panic_task = "lvgl";
+        orb_svc_init();
+        CK("a panic on the LVGL task with beta on the glass bills beta",
+           orb_svc_fault_count(B) == 1);
+        orb_svc_boot_done();
+        orb_svc_current_note(B);
+        g_rst = ESP_RST_PANIC; g_panic_task = NULL;
+        orb_svc_init();
+        CK("a panic with no record of its task still bills, as before",
+           orb_svc_fault_count(B) == 2 && orb_svc_faulted(B));
+        g_rst = 0; g_panic_task = NULL;
+        orb_svc_clear_faults(B);
+        orb_svc_init();
+    }
     orb_svc_note_fault(B, "unexpected reset");
     orb_svc_note_fault(B, "unexpected reset");
     CK("setup: failed on the reset cause alone", orb_svc_faulted(B) &&
@@ -1101,6 +1144,8 @@ HDRS = {
                     "esp_reset_reason_t esp_reset_reason(void);\n",
     "esp_partition.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"
                        "typedef struct esp_partition esp_partition_t;\n",
+    "orb_panic.h": "#pragma once\n#include <stdbool.h>\n#include <stddef.h>\n"
+                   "bool orb_panic_last_task(char *out, size_t cap);\n",
     "nvs_flash.h": "#pragma once\n#include \"esp_err.h\"\n"
                    "esp_err_t nvs_flash_init_partition(const char *);\n",
     "nvs.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"

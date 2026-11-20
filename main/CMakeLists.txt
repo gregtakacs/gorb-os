@@ -270,3 +270,9 @@ foreach(src "${CMAKE_CURRENT_SOURCE_DIR}/net/settings.html"
     add_dependencies(${COMPONENT_LIB} "gz_${nm}")
     target_add_binary_data(${COMPONENT_LIB} "${gz}" BINARY)
 endforeach()
+
+# 2026-11-20: every function's stack frame, measured by the compiler (.su next to each .o),
+# for tools/stack_budget.py. gal7-2 grew gal_walk_photos' frame to 11,632 B on the photo
+# worker's 8 KB stack; it ran into orbserial's stack below and Gold crash-looped at boot.
+# Nothing on the host could see it; the compiler always could.
+target_compile_options(${COMPONENT_LIB} PRIVATE "-fstack-usage")

@@ -321,6 +321,8 @@ int          orb_svc_reset_verdict(uint32_t magic, uint32_t booted); /* pure, ho
  *  argument is an esp_reset_reason_t widened to int: the frozen app header
  *  stays out of esp_system.h, so an app TU never sees esp_restart() in scope. */
 bool         orb_reset_blames_code(int rr);
+/* True for the task app code runs on (the LVGL task): only a panic there bills the app. */
+bool         orb_panic_task_is_app(const char *task);
 /** C2's owner half: an unbilled reset (the chip says EN, power, USB, an
  *  esptool RTS pulse) breaks the two-consecutive chain and heals a mark that
  *  chain set from a reset alone. A fault with a real reason stands. */

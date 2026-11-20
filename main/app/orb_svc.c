@@ -53,6 +53,7 @@
 #include "esp_heap_caps.h"    /* the layer planes: PSRAM, off the frame path */
 #include "esp_attr.h"         /* EXT_RAM_BSS_ATTR: the theme list copy lives in PSRAM */
 #include "nvs.h"
+#include "orb_panic.h"        /* orb_panic_last_task: which task the last panic hit */
 #include "nvs_flash.h"        /* nvs_flash_init_partition("storage") — the
                               * same idempotent call idle_dim.c makes before
                               * opening its namespace */
@@ -982,10 +983,18 @@ esp_err_t orb_svc_init(void)
     if (orb_svc_reset_verdict(s_rec.magic, s_rec.booted)) {
         const int slot = (s_rec.slot < ORB_SVC_ROWS) ? (int)s_rec.slot : -1;
         const int rr = (int)esp_reset_reason();
+        char ptask[16];
+        const bool have_task = rr == ESP_RST_PANIC && orb_panic_last_task(ptask, sizeof ptask);
         if (!orb_reset_blames_code(rr)) {
             ESP_LOGW(TAG, "reset record live but the chip says reason %d — the "
                           "owner's hand, nothing billed", rr);
             if (slot >= 0) orb_svc_note_owner_reset(slot);
+        } else if (have_task && !orb_panic_task_is_app(ptask)) {
+            /* 2026-11-20: the OS crashed in one of its own tasks (orbserial, at boot, as
+             * Wi-Fi came up) and the clock — only the face on the glass — was billed twice
+             * and quarantined. The panic record names the task now: a crash outside the
+             * task app code runs on is the OS's, and the app keeps its seat. */
+            ESP_LOGE(TAG, "the OS crashed in task \"%s\", not in an app — nothing billed", ptask);
         } else if (slot >= 0) note_fault_slot(slot, "unexpected reset");
         else ESP_LOGW(TAG, "unexpected reset with no app on the glass — nothing billed");
     }
@@ -1244,6 +1253,13 @@ bool orb_reset_blames_code(int rr)
                                * owner or the supply moved the board.          */
         return false;
     }
+}
+
+/* The task app code runs on: every wasm guest call is made on the LVGL task (its PSRAM guest
+ * stack rides on it). A panic there may be the app's; a panic anywhere else is the OS's own. */
+bool orb_panic_task_is_app(const char *task)
+{
+    return task != NULL && strcmp(task, "lvgl") == 0;
 }
 
 static esp_err_t fault_word(int slot, const char *prefix, uint32_t *rw, bool write)

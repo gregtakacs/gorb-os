@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 
 /* Count this boot and validate the record. Call once, early in app_main. */
@@ -18,3 +19,12 @@ void orb_panic_boot(void);
 /* Write `"panic":{...},` describing the last recorded panic into out, or nothing
  * when there is none. Returns the bytes written, or -1 when cap is too small. */
 int orb_panic_json(char *out, size_t cap);
+
+/* Sample internal RAM now (free, lowest since boot, largest block) for the next panic's
+ * record; a timer also does it once a minute and logs the line "heapmin". */
+void orb_panic_note_heap(void);
+
+/* The name of the task the panic that ended the last boot happened in; false when this boot
+ * did not come out of a recorded panic. orb_svc's fault ledger reads it: an OS task's crash
+ * is not the app's fault. */
+bool orb_panic_last_task(char *out, size_t cap);

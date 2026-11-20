@@ -206,3 +206,24 @@ The firmware leg builds it (`CONFIG_ORB_SD_ENABLE` and all).
 Commit on `gal7` after the gate is green, one commit, message naming the ruling and the import:
 `gal7-1: orb_photo_swap — the app names the transition, the OS draws the promotion (ruling 24)`.
 No bench, no flash, no device (plan §0.2 ruling 19: the device is the orchestrator's).
+## 8. Round-2 amendment (ruling 28)
+
+Two lines of this step change when step 6 lands, and they are named here so step 1 is written once.
+Neither changes the swap's behaviour at all. The live text of the ruling is `gal7-design.md` §10 and
+`gal7-6-stand-still.md`; this section only says where they land in step 1's files.
+
+1. **The seam is declared and stubbed here.** `main/gallery/orb_photo.h` grows one declaration,
+   `void orb_photo_page_hit(const char *slug);` — the page server's slug, or NULL when the request
+   was not a page's — and `main/gallery/orb_photo.c` grows the no-op definition beside
+   `orb_photo_start()`: `void orb_photo_page_hit(const char *slug) { (void) slug; }`. Step 6 moves
+   the *body* into `main/page/orb_page_activity.c` and leaves the declaration where it is, because
+   the caller is the httpd task and the answer belongs to the gallery (`gal7-6-stand-still.md` §3).
+   A step-1 tree with the stub in place behaves exactly as a card that has never served a page: the
+   pass gate's fifth argument answers `UINT32_MAX` for quiet, which is the gate step 1 tests against.
+2. **`main/CMakeLists.txt` is not this step's.** Step 1 adds no source to the build — the gallery's
+   five are already listed. Step 6 adds one (`orb_page_activity.c` to the gallery group, §10 of its
+   own spec), which is the only file-adding event in the slice.
+
+The import count moves with this step's one new bind: **107 → 108** (`photo_swap`). Step 2 takes it
+to 112 and step 6 to **114**; the ladder is `gal7-6-stand-still.md` §8, and `make check-apps`'s line
+is what prints it at every step.

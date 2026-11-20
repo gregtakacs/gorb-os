@@ -183,3 +183,23 @@ origin, and the Themes pane that opens them (ruling 27)`. This step is `hard`: t
 line by line and runs the hub's gate on the host. The bench rows that belong to it — a real orb, a real
 card with two folders, the pane opened from a laptop, the pause pressed from the pane and seen on the
 glass — are the orchestrator's, not a worker's (ruling 19).
+
+## 8. Round-2 amendment (ruling 28)
+
+Step 6 lands in two places in this step's files, both tiny, and this step is written so they are
+additions rather than rewrites.
+
+- **`pageproxy.go` is owned by two steps.** Step 6 (gal7-6 §7) adds two lines to `pageDoc`'s answer —
+  a `data-held="0|1"` attribute on the frame's wrapper and the `pageMs` age in the `?et=` pair it
+  already appends — and one branch to the JS that mounts it: the live dot goes amber and says
+  "standing still" while `pageMs < 12000`, grey otherwise. The refresh is the pane's existing one
+  (`/api/editor/origin?app=` on the same interval); step 6 adds no route, no polling loop and no hub
+  cache of its own.
+- **Why the dot is not a hub-side fact.** The hub could know only by asking `GET api/v1/status`, which
+  costs a round trip per device per refresh, and would be a *claim* about a board the hub is not
+  talking to. Riding the document the hub already dials makes the pane say what the orb said at the
+  moment it was fetched, and the `12 s` that decides the colour is the one window the OS answers with
+  `ORB_PAGE_ACTIVITY_WINDOW`, named once in `orb_page_activity.h`, so the pane cannot drift from the rule. Ruling 27 says the hub reaches
+  the *same data* as the phone page, not that it may hold a second copy of a state.
+- Nothing else in this step moves: the guard, the scrape, the CSP rewrite, the refused-prefix refusal
+  and the pane's two branches are ruling 27's, and step 6 files nothing against any of them.

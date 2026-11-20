@@ -42,7 +42,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && git clone --depth 1 --branch v5.5.6 --recursive --shallow-submodules \
       https://github.com/espressif/esp-idf.git /opt/esp/esp-idf \
  && IDF_TOOLS_PATH=/opt/esp/tools /opt/esp/esp-idf/install.sh esp32s3 \
- && chmod -R a+rX /opt/esp
+ && chmod -R a+rX /opt/esp \
+ && mkdir -p /opt/esp/tools/root_managed_components \
+ && chmod 1777 /opt/esp/tools/root_managed_components
+# IDF 5.5's component manager writes root_managed_components under IDF_TOOLS_PATH on every
+# configure; the worker runs as a normal user (CI runs as root), so it must be writable.
 ENV IDF_PATH=/opt/esp/esp-idf IDF_TOOLS_PATH=/opt/esp/tools
 
 # For the system Python the host suites run on: tzdata at CI's pin (the zone-rule suites), and

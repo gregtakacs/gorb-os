@@ -3081,7 +3081,7 @@ static void gate_collect(httpd_req_t *req, orb_auth_req_t *rq)
 #define EXT_RAM_BSS_ATTR
 #endif
     EXT_RAM_BSS_ATTR static char host[80], boot[40], tstamp[24], nonce[80], caller[41], auth[160], sha[80], sig[128];
-    EXT_RAM_BSS_ATTR static char target[HTTPD_MAX_URI_LEN + 1];
+    EXT_RAM_BSS_ATTR static char target[CONFIG_HTTPD_MAX_URI_LEN + 1];
 
     memset(rq, 0, sizeof *rq);
     rq->method = req->method == HTTP_GET ? ORB_AUTH_M_GET :

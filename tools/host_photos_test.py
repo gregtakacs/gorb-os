@@ -79,12 +79,19 @@ typedef struct { lv_image_header_t header; uint32_t data_size; const uint8_t *da
 #define LV_IMAGE_HEADER_MAGIC 0x19u
 #define LV_COLOR_FORMAT_RGB565 0x2Fu
 #define LV_ALIGN_CENTER 1
+#define LV_PART_MAIN 0
+#define LV_OPA_COVER 255
 typedef struct lv_obj_t lv_obj_t;
 lv_obj_t *lv_image_create(lv_obj_t *parent);
 void lv_image_set_src(lv_obj_t *obj, const void *src);
 void lv_obj_move_background(lv_obj_t *obj);
 void lv_obj_delete(lv_obj_t *obj);
 lv_obj_t *lv_obj_align(lv_obj_t *obj, int base, lv_coord_t x, lv_coord_t y);
+void lv_obj_set_style_image_opa(lv_obj_t *obj, int32_t v, int sel);
+void lv_obj_set_style_transform_scale_x(lv_obj_t *obj, int32_t v, int sel);
+void lv_obj_set_style_transform_scale_y(lv_obj_t *obj, int32_t v, int sel);
+void lv_obj_set_style_transform_pivot_x(lv_obj_t *obj, int32_t v, int sel);
+void lv_obj_set_style_transform_pivot_y(lv_obj_t *obj, int32_t v, int sel);
 """,
     "gallery/orb_photo_fmt.h": r"""
 #pragma once
@@ -115,6 +122,14 @@ void orb_photo_plane_abandon(int app_slot);
 bool orb_photo_ready_row(int32_t i, orb_photo_row_t *out);
 int orb_photo_ready_count(void);
 bool orb_photo_page_quiet(void);
+/* gal7-2 §2.3: the album seam the viewer maps to the app's states */
+#define ORB_PHOTO_ALB_NO_ENGINE (-1000)
+#define ORB_PHOTO_ALB_NO_ALBUM  (-1001)
+#define ORB_PHOTO_ALB_SMALL     (-1002)
+int32_t orb_photo_album_count(void);
+int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap);
+int32_t orb_photo_album_photos(int32_t i);
+int32_t orb_photo_album_select(int32_t i);
 """,
     "gfx/orb_glass.h": r"""
 #pragma once
@@ -156,6 +171,11 @@ HARNESS = r"""
 static int glass[8];
 bool orb_photos_on_glass(int slot) { return slot >= 0 && slot < 8 && glass[slot]; }
 
+/* gal7: the host build of orb_photos.c exports its transition bookkeeping through this
+ * witness (mirror of the module's host-only orb_photos_trans_t, field-for-field). */
+typedef struct { int32_t kind, ms; unsigned long long start_us, until_us; } orb_photos_trans_t;
+void orb_photos_trans_peek(int slot, orb_photos_trans_t *out);
+
 /* ---- fakes: glass pool ----------------------------------------------------- */
 #define PLANE_B 434312u                       /* 466*466*2, the pinned size */
 static void *pool[16]; static int pool_n, pool_cap = 16, pool_fail;
@@ -166,7 +186,9 @@ void *orb_glass_alloc(size_t n) { allocs_++; last_alloc_sz = (int)n;
     if (pool_n >= pool_cap) return NULL;
     void *p = malloc(n ? n : 1); pool[pool_n++] = p; return p; }
 void *orb_glass_alloc_only(size_t n) { return orb_glass_alloc(n); }
-struct lv_obj_t { int kind, idx, del; };                  /* kind 1 = screen, 2 = image */
+/* per-object pose state (gal7): the A-op witnesses read the INCOMING and the OUTgoing
+ * image separately, so align/opa/scale are recorded on the object, not globally. */
+struct lv_obj_t { int kind, idx, del, opa, scl, pvx, pvy, alx, aly, slot; };   /* kind 1 = screen, 2 = image */
 static int job;                                   /* the seam's job, declared early for the witnesses */
 static void *req_dst;
 static int uaf_, dangle_;
@@ -227,14 +249,36 @@ uint8_t orb_photo_plane_poll(int s, int *why) { (void)s; polls_++; *why = 0;
 void orb_photo_plane_abandon(int s) { (void)s; abds_++; if (job == 1) job = 3; }
 static int fx_page_busy;                                    /* ruling 28: a page in use */
 bool orb_photo_page_quiet(void) { return !fx_page_busy; }
-/* ---- fakes: LVGL and the page screens -------------------------------------- */
-static struct lv_obj_t screens[8], objs[64]; static int nobjs;
+/* ---- fakes: the gal7-2 album seam (ruling 25: the four the viewer maps) ------------
+ * The scripted answers arrive as rc numbers; album_name's fake keeps the engine's
+ * own rule that a cap too small is refused whole, so the viewer's mapping is the
+ * only thing under test at this height. The call counters let a gate check say the
+ * engine was never reached, not merely that the answer looked right. */
+static int ab_cnt = 2, ab_nm = -1001, ab_ph = 7, ab_sel = 0;
+static char ab_nm_txt[64] = "Beach";
+static int ab_cnt_c, ab_nm_c, ab_ph_c, ab_sel_c, ab_nm_i, ab_nm_cap;
+int32_t orb_photo_album_count(void) { ab_cnt_c++; return ab_cnt; }
+int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap) {
+    ab_nm_c++; ab_nm_i = i; ab_nm_cap = cap;
+    if (ab_nm < 0) return ab_nm;
+    if (cap < (int32_t)(strlen(ab_nm_txt) + 1)) return ORB_PHOTO_ALB_SMALL;
+    snprintf(buf, (size_t)cap, "%s", ab_nm_txt);
+    return (int32_t)strlen(ab_nm_txt); }
+int32_t orb_photo_album_photos(int32_t i) { ab_ph_c++; (void)i; return ab_ph; }
+int32_t orb_photo_album_select(int32_t i) { ab_sel_c++; (void)i; return ab_sel; }
+/* ---- fakes: LVGL and the page screens --------------------------------------
+ * gal7: every pose property is recorded PER OBJECT (the transition's witnesses must say
+ * what img and img2 are each doing), and nmax records the worst case the design's memory
+ * rule allows: 8 slots x 2 images, never a third. */
+static struct lv_obj_t screens[8], objs[64]; static int nobjs, nmax;
 static int creates_, dels_, mbg_, aligns_, parent_slot = -1, dbl_del;
 static int src_pool = -1; static int adx, ady;
+static int cur_opa, cur_scl;                    /* last pose set, any object */
 lv_obj_t *orb_ui_screen(int slot) { return (lv_obj_t *)&screens[slot]; }
 lv_obj_t *lv_image_create(lv_obj_t *parent) { struct lv_obj_t *p = (struct lv_obj_t *)parent;
     parent_slot = p->idx; creates_++;
     struct lv_obj_t *o = &objs[nobjs++]; o->kind = 2; o->idx = nobjs - 1; o->del = 0;
+    o->opa = 255; o->scl = 256; o->pvx = 0; o->pvy = 0; o->alx = 0; o->aly = 0; o->slot = p->idx;
     return (lv_obj_t *)o; }
 void lv_obj_move_background(lv_obj_t *o) { (void)o; mbg_++; }
 void lv_obj_delete(lv_obj_t *o) { struct lv_obj_t *x = (struct lv_obj_t *)o;
@@ -243,18 +287,45 @@ void lv_obj_delete(lv_obj_t *o) { struct lv_obj_t *x = (struct lv_obj_t *)o;
 void lv_image_set_src(lv_obj_t *o, const void *src) { cur_img = (struct lv_obj_t *)o; src_dsc = (const lv_image_dsc_t *)src;
     src_pool = pool_idx(src_dsc->data); }
 lv_obj_t *lv_obj_align(lv_obj_t *o, int base, lv_coord_t x, lv_coord_t y) {
-    (void)o; (void)base; aligns_++; adx = x; ady = y; return o; }
+    struct lv_obj_t *v = (struct lv_obj_t *)o;
+    (void)base; aligns_++; adx = x; ady = y; v->alx = x; v->aly = y; return o; }
+void lv_obj_set_style_image_opa(lv_obj_t *o, int32_t v, int sel) {
+    (void)sel; struct lv_obj_t *x = (struct lv_obj_t *)o; x->opa = v; cur_opa = v; }
+void lv_obj_set_style_transform_scale_x(lv_obj_t *o, int32_t v, int sel) {
+    (void)sel; struct lv_obj_t *x = (struct lv_obj_t *)o; x->scl = v; cur_scl = v; }
+void lv_obj_set_style_transform_scale_y(lv_obj_t *o, int32_t v, int sel) {
+    (void)sel; ((struct lv_obj_t *)o)->scl = v; }
+void lv_obj_set_style_transform_pivot_x(lv_obj_t *o, int32_t v, int sel) {
+    (void)sel; ((struct lv_obj_t *)o)->pvx = v; }
+void lv_obj_set_style_transform_pivot_y(lv_obj_t *o, int32_t v, int sel) {
+    (void)sel; ((struct lv_obj_t *)o)->pvy = v; }
+static int live_objs(void) { int n = 0;
+    for (int i = 0; i < nobjs; i++) if (objs[i].kind == 2 && !objs[i].del) n++;
+    if (n > nmax) nmax = n;                    /* the run's peak: 8 slots x 2, never more */
+    return n; }
 
 /* ---- the captured warning --------------------------------------------------- */
 static char lbuf[256];
 void photos_logw(const char *tag, const char *fmt, ...) { (void)tag; va_list ap; va_start(ap, fmt);
     vsnprintf(lbuf, sizeof lbuf, fmt, ap); va_end(ap); }
 
+/* the transition dump's view of one object: opa, scale, align-x (-1/-99999 = none live) */
+static void oview(const struct lv_obj_t *v, int *opa, int *scl, int *ax) {
+    if (!v) { *opa = -1; *scl = -1; *ax = -99999; return; }
+    *opa = v->opa; *scl = v->scl; *ax = v->alx; }
+static int slot_imgs(int slot, const struct lv_obj_t **v, int max) {
+    int n = 0;
+    for (int i = 0; i < nobjs && n < max; i++)
+        if (objs[i].kind == 2 && !objs[i].del && objs[i].slot == slot) v[n++] = &objs[i];
+    return n; }
+static int dslot;                                  /* the D dump's window (gal7): slot read */
+
 /* ---- ops ---------------------------------------------------------------------
  * S slot on | M m u | W i name key | V i | K n | Q codes | E (request errors once)
  * C cap | Z n | H n (fail why) | X slot i (show) | B slot b (note_glass)
+ * A slot i kind ms (swap, gal7) | J slot (the D dump's window)
  * L slot (release) | U slot (unbind) | N slot dx dy (nudge) | P slot (ready)
- * T slot (count) | Y slot (app_bytes) | O (service) | D (state dump)
+ * T slot (count) | Y slot (app_bytes) | O slot (service) | D (state dump)
  * G slot i (glance) | F us (set the settle's clock) | R (orb_photos_debug's own string)  */
 int main(int argc, char **argv)
 {
@@ -282,6 +353,9 @@ int main(int argc, char **argv)
             printf("SHOW %d\n", (int)orb_photos_show(a, b)); }
         else if (o[0] == 'G') { a = atoi(argv[++i]); b = atoi(argv[++i]);
             printf("GLANCE %d\n", (int)orb_photos_glance(a, b)); }
+        else if (o[0] == 'A') { a = atoi(argv[++i]); b = atoi(argv[++i]); c = atoi(argv[++i]);
+            printf("SWAP %d\n", (int)orb_photos_swap(a, b, c, atoi(argv[++i]))); }
+        else if (o[0] == 'J') { dslot = atoi(argv[++i]); }
         else if (o[0] == 'F') { fx_us = strtoull(argv[++i], NULL, 10); printf("US %llu\n", fx_us); }
         else if (o[0] == 'R') { char db[256]; orb_photos_debug(db, sizeof db);
             printf("DBG [%s]\n", db); }
@@ -291,15 +365,50 @@ int main(int argc, char **argv)
         else if (o[0] == 'U') { a = atoi(argv[++i]); orb_photos_unbind(a); printf("UNBD\n"); }
         else if (o[0] == 'N') { a = atoi(argv[++i]); b = atoi(argv[++i]); c = atoi(argv[++i]);
             printf("NUDGE %d\n", (int)orb_photos_nudge(a, b, c)); }
+        else if (o[0] == 'k') { ab_cnt = atoi(argv[++i]); }        /* gal7-2: script the engine */
+        else if (o[0] == 'z') { ab_nm = atoi(argv[++i]);
+            snprintf(ab_nm_txt, sizeof ab_nm_txt, "%s", argv[++i]); }
+        else if (o[0] == 'l') { ab_ph = atoi(argv[++i]); }
+        else if (o[0] == 'y') { ab_sel = atoi(argv[++i]); }
+        else if (o[0] == 'I') { a = atoi(argv[++i]);
+            printf("ACNT %d\n", (int)orb_photos_album_count(a)); }
+        else if (o[0] == 'n') { a = atoi(argv[++i]); b = atoi(argv[++i]); c = atoi(argv[++i]);
+            char nb[64]; memset(nb, 0xAA, sizeof nb);
+            const int32_t r = orb_photos_album_name(a, b, nb, c);
+            printf("ANM %d %d %s\n", (int)r, (int)((unsigned char)nb[0] == 0xAAu),
+                   r >= 0 ? nb : "-"); }
+        else if (o[0] == 't') { a = atoi(argv[++i]); b = atoi(argv[++i]);
+            printf("APHS %d\n", (int)orb_photos_album_photos(a, b)); }
+        else if (o[0] == 'u') { a = atoi(argv[++i]); b = atoi(argv[++i]);
+            printf("ASEL %d\n", (int)orb_photos_album_select(a, b)); }
+        else if (o[0] == 'v') {
+            printf("ABW %d %d %d %d %d %d\n", ab_cnt_c, ab_nm_c, ab_ph_c, ab_sel_c,
+                   ab_nm_i, ab_nm_cap); }
         else if (o[0] == 'P') { a = atoi(argv[++i]); printf("READY %d\n", orb_photos_ready(a)); }
         else if (o[0] == 'T') { a = atoi(argv[++i]); printf("COUNT %d\n", orb_photos_count(a)); }
         else if (o[0] == 'Y') { a = atoi(argv[++i]); printf("BYTES %d\n", (int)orb_photos_app_bytes(a)); }
         else if (o[0] == 'O') { a = atoi(argv[++i]); orb_photos_service(a); printf("SVC\n"); }
         else if (o[0] == 'D') {
+            const struct lv_obj_t *sv[4]; int ns = slot_imgs(dslot, sv, 4);
+            int o1a, o1s, o1x, o2a, o2s, o2x;
+            oview(ns > 0 ? sv[0] : NULL, &o1a, &o1s, &o1x);
+            if (ns > 1) oview(sv[1], &o2a, &o2s, &o2x);
+            else if (ns == 1) { o2a = o1a; o2s = o1s; o2x = o1x; }   /* the viewer stands alone */
+            else { o2a = -1; o2s = -1; o2x = -99999; }
+            orb_photos_trans_t tr; orb_photos_trans_peek(dslot, &tr);
+            int pv2 = (ns > 1) ? sv[1]->pvx : -1;   /* ZOOM pivot witness (== pvy by construction) */
+            int lov = live_objs();                  /* updates nmax BEFORE the dump reads it */
+            long long tleft = 0; int tms = (int)tr.ms;
+            if (tr.until_us) {                        /* live: left is the pump's own arithmetic */
+                tleft = fx_us < tr.until_us ? (long long)((tr.until_us - fx_us + 999) / 1000) : 0;
+                if (tms > (int)((tr.until_us - tr.start_us) / 1000)) tms = (int)((tr.until_us - tr.start_us) / 1000);
+            }
             printf("STATE held %d allocs %d frees %d badfree %d dbl_del %d want %d reqs %d abds %d polls %d"
                    " kind %d us %llu"
                    " rr %d rc %d create %d dels %d mbg %d aligns %d pslot %d srcd %u srcp %d dstp %d"
-                   " uaf %d dangle %d adx %d ady %d asz %d mag %u cf %u w %u h %u stride %u dsize %u log [%s]\n",
+                   " uaf %d dangle %d adx %d ady %d asz %d mag %u cf %u w %u h %u stride %u dsize %u"
+                   " dslot %d objs %d opa1 %d opa2 %d scl2 %d pv2 %d x1 %d x2 %d trans %d,%d,%lld,%d objs_peak %d"
+                   " log [%s]\n",
                    pool_n, allocs_, frees_, badfree_, dbl_del, want_, reqs_, abds_, polls_,
                    req_kind, fx_us,
                    rr_calls, rc_calls, creates_, dels_, mbg_, aligns_, parent_slot,
@@ -310,7 +419,9 @@ int main(int argc, char **argv)
                    src_dsc ? (unsigned)src_dsc->header.w : 0u,
                    src_dsc ? (unsigned)src_dsc->header.h : 0u,
                    src_dsc ? (unsigned)src_dsc->header.stride : 0u,
-                   src_dsc ? (unsigned)src_dsc->data_size : 0u, lbuf);
+                   src_dsc ? (unsigned)src_dsc->data_size : 0u,
+                   dslot, lov, o1a, o2a, o2s, pv2, o1x, o2x,
+                   (int)tr.kind, tms, tleft, ns, nmax, lbuf);
             q[0] = 0; lbuf[0] = 0;   /* consumed: later dumps read clean */
         }
     }
@@ -340,12 +451,21 @@ def build(src, hdr, d):
     return exe
 
 
-def run(exe, *ops):
+def run(exe, *ops, env=None):
     args = []
     for a in ops:
         args += str(a).split()
+    e = dict(os.environ)
+    if env:
+        e.update(env)
     return [ln.split() for ln in subprocess.run(
-        [exe] + args, capture_output=True, text=True).stdout.splitlines()]
+        [exe] + args, capture_output=True, text=True, env=e).stdout.splitlines()]
+
+
+def trans(ln):
+    """The D dump's transition quad: kind, ms, ms_left, live images on the dump's slot."""
+    f = field(ln, "trans")
+    return [int(x) for x in f.split(",")] if f else [0, 0, 0, 0]
 
 
 def field(ln, name):
@@ -379,8 +499,8 @@ def checks(exe, quiet=False):
             print(("ok    " if c else "FAIL  ") + what)
         fails += not c
 
-    def lines(*ops):
-        return run(exe, *ops)
+    def lines(*ops, **kw):
+        return run(exe, *ops, **kw)
     # ---- gates, in order, and each one posts nothing ----------------------
     l = lines("P 0")[0]
     ck(l == ["READY", "-7"], "a cold slot is off the glass: ready() says HIDDEN")
@@ -744,6 +864,280 @@ def checks(exe, quiet=False):
     ck(num(ls[5], "reqs") == 1 and num(ls[5], "frees") == 2 and num(ls[5], "held") == 0,
        "and the due settle posts nothing: the orphan reaps in that pass, the debt is gone")
 
+    # ---- gal7 §1: the swap — the app names it, the OS draws the promotion ------------
+    # Silent ops (scripting) print nothing, so the rows below pick their witnesses by
+    # line tag rather than by count: ST/N = the STATE dumps in order, SWAP/GLANCE/SHOW/
+    # READY/DBG the answers they name. AIMG adds the rows the glance and settle rows script.
+    AIMG = prologue(extra=("W 2 c.jpg c23456789ab", "W 3 d.jpg d23456789ab",
+                           "W 4 e.jpg e23456789ab", "W 5 f.jpg f23456789ab"))
+
+    def st_of(ls, k):
+        return [l for l in ls if l and l[0] == "STATE"][k]
+
+    def one(ls, tag):
+        g = [l for l in ls if l and l[0] == tag]
+        assert len(g) == 1, (tag, ls)
+        return g[0]
+
+    # row 1: the ask posts, the promotion poses — two live images, the incoming at t=0
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 1 1 400", "D", "Q o", "O 0", "D")
+    stB, stC = st_of(ls, 1), st_of(ls, 2)
+    ck(one(ls, "SWAP") == ["SWAP", "0"], "swap at a ready row with a shown card is OK — the ask, not the animation")
+    ck(trans(stC) == [1, 400, 400, 2],
+       "the pull lands into a live transition, not a cut: trans %s with two images" % trans(stC))
+    ck(num(stC, "opa2") == 0 and num(stC, "x1") == 0 and num(stC, "x2") == 0,
+       "posed at t=0: the incoming image is fully transparent (BLEND), the outgoing unmoved")
+    ck(num(stC, "allocs") == 2 and deltas(stB, stC)["create"] == 1 and deltas(stB, stC)["dels"] == 0,
+       "one LVGL object created, zero planes: the pair stays two-or-zero through a transition")
+
+    # row 2: mid-pose on the scripted clock — opa follows §3's arithmetic exactly
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
+               "A 0 1 1 400", "Q o", "O 0", "F 1100000", "O 0", "D")
+    ck(trans(st_of(ls, 0)) == [1, 400, 300, 2] and num(st_of(ls, 0), "opa2") == 64,
+       "at t=0.25 of a 400 ms BLEND: opa2 64 (255t rounded), trans 1,400,300,2 — the pump poses, not sleeps")
+    ck(num(st_of(ls, 0), "x1") == 0 and num(st_of(ls, 0), "x2") == 0,
+       "BLEND never moves the planes: both images hold the nudge")
+
+    # row 2b: SLIDE_L poses off the right edge and drags both planes at half-time
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
+               "A 0 1 2 400", "Q o", "O 0", "D", "F 1200000", "O 0", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck(trans(sts[0]) == [2, 400, 400, 2] and num(sts[0], "x2") == 466 and num(sts[0], "x1") == 0,
+       "SLIDE_L at t=0: the incoming image waits one width off the right edge (x2 466), the old unmoved")
+    ck(trans(sts[1]) == [2, 400, 200, 2] and num(sts[1], "x2") == 233 and num(sts[1], "x1") == -233,
+       "at half-time the pair has crossed halves of their travel together: x2 233, x1 -233 (the mirror)")
+
+    # row 2c: ZOOM comes in over-scaled about the centre — no corner of the glass uncovered
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
+               "A 0 1 4 400", "Q o", "O 0", "D", "F 1200000", "O 0", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck(trans(sts[0]) == [4, 400, 400, 2] and num(sts[0], "scl2") == 287 and num(sts[0], "pv2") == 233,
+       "ZOOM at t=0: 287 (112 %) about the pivot at the centre (233), never a corner "
+       "\u2014 a corner pivot would uncover half the glass")
+    ck(trans(sts[1]) == [4, 400, 200, 2] and num(sts[1], "scl2") == 271,
+       "at half-time the scale is halfway down the 31 units: scl2 271, still no corner uncovered")
+
+    # row 3: the deadline finishes — forward, once, into the single-image state
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 1 1 400", "D", "Q o", "O 0", "F 1400000", "O 0", "D", "P 0", "Y 0")
+    stA, stB, stC = st_of(ls, 0), st_of(ls, 1), st_of(ls, 2)
+    ck(trans(stC) == [0, 0, 0, 1] and deltas(stB, stC)["dels"] == 1,
+       "at the deadline the promotion completes: img2 deleted once, exactly one image live, trans cleared")
+    ck(field(stC, "srcp") == field(stB, "dstp") and int(field(stC, "srcp")) >= 0,
+       "finished forward: img names the new front plane, the one the swap posted against")
+    ck(num(stC, "x1") == 0 and num(stC, "opa1") == 255,
+       "the nudge re-asserts at finish: x1 0, opa1 255 (the outgoing never moved for BLEND)")
+    ck(num(stC, "dbl_del") == 0 and num(stC, "uaf") == 0 and num(stC, "dangle") == 0,
+       "no double delete, no use-after-free, no dangling source")
+    ck(num(stC, "held") == 2 and one(ls, "READY") == ["READY", "1"]
+       and one(ls, "BYTES") == ["BYTES", str(PAIR)],
+       "the pair still stands charged, and ready() names the promoted card")
+
+    # row 4: a door before the pull lands cancels the recorded transition — newest ask wins
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
+               "A 0 1 1 400", "Q b", "O 0", "X 0 2", "D", "Q o", "O 0", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck([l for l in ls if l and l[0] == "SHOW"][-1] == ["SHOW", "0"],
+       "show over an unlanded swap ask is the normal re-arm: OK")
+    ck(trans(sts[0]) == [0, 0, 0, 1],
+       "the door cleared the standing intent: trans %s — one image, nothing animating" % trans(sts[0]))
+    ck(num(sts[0], "frees") == 0 and num(sts[0], "allocs") == 2,
+       "and the held pair stands untouched: frees 0 for a pair still held")
+    ck(trans(sts[1]) == [0, 0, 0, 1], "the re-armed pull lands as the plain cut the show asked for")
+
+    # row 4b: a door DURING a live promotion finishes it forward, synchronously
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 1 1 400", "Q o", "O 0", "X 0 2", "D", "P 0")
+    stL, stR = st_of(ls, 0), st_of(ls, 1)
+    ck(trans(stR) == [0, 0, 0, 1] and num(stR, "dbl_del") == 0 and num(stR, "uaf") == 0
+       and deltas(stL, stR)["dels"] == 1,
+       "show mid-promotion finishes it synchronously: img2 gone, one image, no dangling object")
+    ck(one(ls, "READY") == ["READY", "1"],
+       "and finishes it FORWARD: ready() still names the promoted photo, never a rollback")
+
+    # row 5: the glass goes away mid-promotion (note_glass door), then the release door
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 1 1 400", "Q o", "O 0", "S 0 0", "B 0 0", "D", "O 0", "D")
+    stL, stR = st_of(ls, 0), st_of(ls, 1)
+    ck(deltas(stL, stR)["dels"] == 2 and num(stR, "objs") == 0,
+       "detach deletes BOTH image objects (dels up two) and leaves none live")
+    ck(trans(stR) == [0, 0, 0, 0] and num(stR, "uaf") == 0 and num(stR, "dangle") == 0
+       and num(stR, "dbl_del") == 0,
+       "the promotion bookkeeping is dead clean off glass — the witness that nothing was deleted twice")
+    ck(num(stR, "held") == 0 and num(stR, "frees") == 2,
+       "nothing in flight at the detach: the pair goes now, exactly as today")
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 1 1 400", "Q o", "O 0", "L 0", "D", "P 0")
+    stL, stR = st_of(ls, 0), st_of(ls, 1)
+    ck(deltas(stL, stR)["dels"] == 2 and num(stR, "objs") == 0 and trans(stR)[0] == 0,
+       "release mid-promotion deletes both images and the marker: none live, trans cleared")
+    ck(num(stR, "uaf") == 0 and num(stR, "dangle") == 0 and num(stR, "dbl_del") == 0,
+       "the release door frees nothing under the worker and deletes nothing twice")
+    ck(one(ls, "READY") == ["READY", "-5"], "the released slot reads NONE")
+
+    # row 6: the read itself fails — forward as a cut, intent and all
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 1 1 400", "H 2", "Q f", "O 0", "D", "P 0")
+    stL, stR = st_of(ls, 0), st_of(ls, 1)
+    ck(trans(stR) == [0, 0, 0, 1],
+       "a FAIL clears the standing intent too: trans %s, one image, no promotion waiting on a dead read"
+       % trans(stR))
+    ck(one(ls, "READY") == ["READY", "0"] and num(stR, "held") == 2,
+       "the shown card and pair survive the failure exactly as a failed show's would")
+    ck(deltas(stL, stR)["dels"] == 0, "nothing was created for the failed pull, so nothing was deleted")
+
+    # row 7: a glance is NEVER animated, and a swap's 300 ms runs during its promotion
+    ls = lines(*AIMG, "G 0 4", "Q o", "O 0", "D", "R", "A 0 5 1 400", "Q o", "O 0",
+               "F 1300000", "O 0", "D", "F 1400000", "O 0", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck(num(sts[0], "objs") == 1 and trans(sts[0]) == [0, 0, 0, 1] and num(sts[0], "mbg") == 1,
+       "the peek's own promotion is a cut: one image, no second ever created for a glance")
+    ck("fs4" in one(ls, "DBG")[1], "and the glance's settles ride on as always: %s" % one(ls, "DBG")[1])
+    ck(one(ls, "SWAP") == ["SWAP", "0"],
+       "the swap that followed is OK — the newest ask won: the peek's settle died at this door, "
+       "as gal6 §3 already rules for a show over a settling glance")
+    ck(num(sts[1], "reqs") == 2 and trans(sts[1]) == [1, 400, 100, 2] and num(sts[1], "opa2") == 191,
+       "at the settle's dead 300 ms nothing re-arms, and the promotion is mid-pose (opa2 191): "
+       "the swap's own 400 ms runs on, the settle's window passing DURING it, not before or after")
+    ck(trans(sts[2]) == [0, 0, 0, 1], "and it lands, as everything does, with one image")
+
+    # row 7b: a glance over a LIVE promotion — the door finishes it forward FIRST, and the
+    # soft look can never inherit a dissolving promotion (ruling 24's last sentence, bitten
+    # at the door the guard stands behind)
+    ls = lines(*AIMG, "X 0 0", "Q o", "O 0", "D", "A 0 1 1 400", "Q o", "O 0",
+               "G 0 2", "D", "Q o", "O 0", "F 1300000", "O 0", "D", "Q o", "O 0", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck(trans(sts[1]) == [0, 0, 0, 1] and num(sts[1], "objs") == 1
+       and deltas(sts[0], sts[1])["dels"] == 1 and num(sts[1], "dbl_del") == 0 and num(sts[1], "uaf") == 0,
+       "a glance at a live promotion finishes it at its door: img2 gone synchronously, one image, "
+       "then the quick read posts — a soft look never dissolves (the doorless mutant leaves two)")
+    ck(num(sts[2], "reqs") == 4 and num(sts[2], "kind") == 0,
+       "and the glance keeps its own settle: at its 300 ms the SHARP read posts, kind 0, "
+       "nothing transition about it")
+    ck(trans(sts[3]) == [0, 0, 0, 1] and num(sts[3], "objs") == 1,
+       "the sharp read lands clean: no stale intent survived the whole peek/sharp dance")
+
+    # row 8: kind outside the offer is RANGE at the hand, and nothing moves
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 1 9 400", "D")
+    stL, stR = st_of(ls, 0), st_of(ls, 1)
+    ck(one(ls, "SWAP") == ["SWAP", "-3"], "kind 9 answers RANGE \u2014 the same answer an index out of range gives")
+    ck(deltas(stL, stR)["reqs"] == 0 and deltas(stL, stR)["create"] == 0,
+       "and a refused kind posts nothing and creates nothing: the gates were never reached")
+    ck(trans(stR) == [0, 0, 0, 1], "no marker moved, no intent recorded: trans %s" % trans(stR))
+    ck(lines("A 0 1 -1 400") == [["SWAP", "-3"]], "kind -1 answers RANGE too, and is judged before the glass")
+
+    # a swap at the photo already up, in focus: ruling 14's nothing, and no animation either
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
+               "A 0 0 1 400", "D", "P 0", "G 0 0", "D")
+    stL, stR = st_of(ls, 0), st_of(ls, 1)
+    ck(one(ls, "SWAP") == ["SWAP", "0"] and deltas(stL, stR)["reqs"] == 0 and num(stR, "mbg") == 1,
+       "a swap to the shown sharp photo answers OK, posts nothing, and creates no image")
+    ck(one(ls, "READY") == ["READY", "0"], "and ready() keeps answering its index across the nothing")
+    ck(one(ls, "GLANCE") == ["GLANCE", "0"] and num(st_of(ls, 2), "reqs") == 1,
+       "the un-kept intent dies at the next door instead of ambushing a later pull")
+
+    # row 9: the clamp \u2014 1500 is the ceiling, 80 the floor, 0 the cut, NONE always the cut
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
+               "A 0 1 1 99999", "D", "A 0 1 1 5", "D", "A 0 1 1 0", "D", "A 0 1 0 400", "D",
+               "Q o", "O 0", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck(trans(sts[0])[:2] == [1, 1500], "99999 ms clamps to 1500")
+    ck(trans(sts[1])[:2] == [1, 80], "5 ms clamps to 80")
+    ck(trans(sts[2])[:2] == [1, 0], "ms 0 records a cut whatever kind says")
+    ck(trans(sts[3])[:2] == [0, 0], "kind NONE clears the intent outright")
+    ck(trans(sts[4]) == [0, 0, 0, 1],
+       "and it lands as a plain cut \u2014 the newest ask (NONE) is the one the pull carries")
+
+    # row 10: the new call is the old call: gates, in order, unchanged
+    ck(lines("A 0 1 1 400") == [["SWAP", "-7"]], "off glass a swap is HIDDEN, the first gate, as show's")
+    ck(lines("S 0 1", "M 0 0", "A 0 1 1 400") == [["SWAP", "-2"]], "no card is NOCARD for a swap too")
+    ck(lines("S 0 1", "M 1 1", "A 0 9 1 400") == [["SWAP", "-2"]],
+       "NOCARD outranks RANGE for a swap, bad row and all (the order is show's)")
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 1", "A 0 5 1 400", "D", "Q o", "O 0", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck(one(ls, "SWAP") == ["SWAP", "-3"] and num(sts[0], "reqs") == 1,
+       "an unready row is RANGE and posts nothing, kind or no kind")
+    ck(trans(sts[0]) == [0, 0, 0, 0] and trans(sts[1]) == [0, 0, 0, 1] and num(sts[1], "mbg") == 1,
+       "and a refused ask records NO intent: the pull already in flight lands as the plain cut it "
+       "was posted as (a front that records on refusals would animate this promotion: trans 1,400,400,2)")
+    ck(lines("C 1", "S 0 1", "W 0 a.jpg 0123456789ab", "K 1", "A 0 0 1 400") == [["SWAP", "-4"]],
+       "a pair that cannot fit answers NOROOM to a swap exactly as to a show")
+
+    # row 11: two slots animating at once \u2014 each on its own clock, its own one-or-two images
+    ls = lines("S 0 1", "S 1 1", "M 1 0", "W 0 a.jpg 0123456789ab", "W 1 b.jpg fedcba987654", "K 2",
+               "X 0 0", "Q o", "O 0", "X 1 1", "Q o", "O 1",
+               "A 0 1 1 400", "A 1 0 1 800", "Q o", "O 0", "Q o", "O 1", "D",
+               "F 1400000", "O 0", "D", "J 1", "D", "F 1800000", "O 1", "J 1", "D")
+    sts = [l for l in ls if l and l[0] == "STATE"]
+    ck(field(sts[1], "dslot") == "0" and trans(sts[1]) == [0, 0, 0, 1]
+       and field(sts[2], "dslot") == "1" and trans(sts[2]) == [1, 800, 400, 2],
+       "slot 0 finished at its 400 ms while slot 1 is mid its 800 \u2014 independent clocks, one pump")
+    ck(num(sts[0], "objs") == 4 and trans(sts[0]) == [1, 400, 400, 2] and num(sts[0], "objs_peak") == 4,
+       "8 slots x 2 images is the worst case and the peak witness says so: %d live at the joint worst"
+       % num(sts[0], "objs_peak"))
+    ck(trans(sts[3]) == [0, 0, 0, 1], "and the second one lands, alone, too")
+
+    # row 12: NO_GAL_TRANS=1 \u2014 the escape hatch bites at the promotion, not at the ask
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
+               "A 0 1 1 400", "Q o", "O 0", "D", "P 0", env={"NO_GAL_TRANS": "1"})
+    ck(one(ls, "SWAP") == ["SWAP", "0"] and trans(st_of(ls, 0))[:2] == [0, 0]
+       and num(st_of(ls, 0), "objs") == 1,
+       "with NO_GAL_TRANS the promotion lands as a cut: no second image, no live marker")
+    ck(one(ls, "READY") == ["READY", "1"], "and the bookkeeping that matters is untouched: the pull still promoted")
+
+    # row 14: the debug line carries the animation on the tail the settle's s<i> rides
+    ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
+               "A 0 1 1 400", "Q o", "O 0", "F 1050000", "R", "F 1400000", "O 0", "R")
+    dbgs = [" ".join(l[1:]) for l in ls if l and l[0] == "DBG"]
+    ck("t1,350" in dbgs[0],
+       "the transition is tellable from /status?full=1 without a logic analyser: %s" % dbgs[0])
+    ck(" t" not in dbgs[1], "and no tail once nothing is live: %s" % dbgs[1])
+
+    # row 13 (orb_album_select mid-transition) is step 2's row: the op does not exist yet.
+    # Its safety half is already pinned by row 4b \u2014 album_select comes through the same door.
+
+    # ---- gal7-2: the album face. Same gates in the same order, the engine's three
+    # refusals mapped to the app's two states, and a select that drops the in-flight
+    # pull without ever touching the glass. ------------------------------------------
+    ls = lines("I -1", "I 8", "n -1 1 64", "t 8 0", "u -1 0", "v")
+    ck(ls[0] == ["ACNT", "-1"] and ls[1] == ["ACNT", "-1"] and ls[2][1] == "-1"
+       and ls[3] == ["APHS", "-1"] and ls[4] == ["ASEL", "-1"]
+       and ls[5] == ["ABW", "0", "0", "0", "0", "0", "0"],
+       "a slot the table cannot name is DENIED at all four album faces, and the engine heard nothing")
+    ls = lines("M 0 0", "k 3", "I 0", "n 0 1 64", "v")
+    ck(ls[0] == ["ACNT", "-2"] and ls[1][:2] == ["ANM", "-2"] and ls[2][:5] == ["ABW", "0", "0", "0", "0"],
+       "no card is NOCARD at the album face too, and nothing reaches the engine: %s" % ls[2])
+    ck(lines("k 3", "I 0") == [["ACNT", "3"]],
+       "the count rides through unharmed: the engine says three, the app hears three")
+    ck(lines("z -1001 -", "n 0 1 64") == [["ANM", "-3", "1", "-"]],
+       "NO_ALBUM comes back RANGE, and a refused name leaves the buffer as it found it")
+    ck(lines("z -1002 -", "n 0 1 64") == [["ANM", "-3", "1", "-"]],
+       "and SMALL wears the same face: a cap too small is refused whole, never cut short")
+    ck(lines("z -1000 -", "n 0 1 64") == [["ANM", "-1", "1", "-"]],
+       "no engine behind the seam is DENIED here too")
+    ck(lines("z 5 Beach", "n 0 1 64") == [["ANM", "5", "0", "Beach"]],
+       "a name that fits lands verbatim, and the answer is its byte count")
+    ck(lines("z 5 Beach", "n 0 1 5") == [["ANM", "-3", "1", "-"]],
+       "four bytes for five letters and a NUL: RANGE at the app's edge, buffer untouched")
+    ck(lines("l 7", "t 0 1") == [["APHS", "7"]], "the photo count rides through too")
+    ck(lines("y -1001", "u 0 1") == [["ASEL", "-3"]], "select of a slot the table lacks: RANGE")
+    ck(lines("y -1000", "u 0 1") == [["ASEL", "-1"]], "select with no engine: DENIED")
+    ck(lines("M 1 1", "y -1001", "u 0 9") == [["ASEL", "-2"]],
+       "USB owns the disk: NOCARD at the album face, before the select is even tried")
+    # the pull: a select drops the in-flight sharp read, keeps the standing frame.
+    ls = lines("S 0 1", "W 0 a.jpg 0123456789ab", "K 1", "X 0 0", "y 0", "u 0 0", "D")
+    ck(ls[0] == ["SHOW", "0"] and num(ls[2], "abds") == 1,
+       "select with a pull in flight abandons exactly that pull")
+    ck(num(ls[2], "frees") == 0 and num(ls[2], "dels") == 0,
+       "and the glass is none of the select's business: nothing freed, nothing deleted")
+    ls = lines("S 0 1", "W 0 a.jpg 0123456789ab", "K 1", "X 0 0", "y -1001", "u 0 9", "D")
+    ck(ls[0] == ["SHOW", "0"] and ls[1][1] == "-3" and num(ls[2], "abds") == 0,
+       "a select that was refused abandons nothing: the pull in flight stands to its own owner")
+    ls = lines("y 0", "u 0 0", "D")
+    ck(ls[0] == ["ASEL", "0"] and num(ls[1], "abds") == 0,
+       "a select with no pull in flight calls no abandon: there is nothing to drop")
     return fails
 
 # ---- the surface pins (gal2-4; design §8, spec Contract 5; gal6 adds the glance) -------
@@ -762,12 +1156,15 @@ SHIPPED = {
     "readme": os.path.join(ROOT, "apps", "README.md"),
 }
 # name -> the sig the spec freezes (in this spelling binds.json and the app's link agree)
-PHOTO_SIGS = {"count": "i()", "gen": "i()", "show": "i(i)", "glance": "i(i)", "ready": "i()",
-              "nudge": "i(ii)"}
+PHOTO_SIGS = {"count": "i()", "gen": "i()", "show": "i(i)", "glance": "i(i)", "swap": "i(iii)",
+              "ready": "i()", "nudge": "i(ii)"}
 # the eight numbers design §3's table states (as amended by §13.1's HIDDEN), mirrored
 # by the SDK header and the service header alike
 PHOTO_STATES = {"OK": 0, "DENIED": -1, "NOCARD": -2, "RANGE": -3, "NOROOM": -4,
                 "NONE": -5, "LOADING": -6, "HIDDEN": -7}
+# gal7 §1.2: the transition's offer, spelled the same in both headers
+PHOTO_TRANS = {"NONE": 0, "BLEND": 1, "SLIDE_L": 2, "SLIDE_R": 3, "ZOOM": 4,
+               "MS_MIN": 80, "MS_MAX": 1500}
 
 
 def load_shipped():
@@ -832,7 +1229,7 @@ def surface(t, quiet=False, run_binds=True):
             continue
         want("CALLER()" in body, "imp_photo_%s resolves its caller" % name)
         gate = body.find("PHOTO_GATE(")
-        call = re.search(r"orb_photos_(?:count|show|glance|ready|nudge)\s*\(|orb_photo_gen\s*\(", body)
+        call = re.search(r"orb_photos_(?:count|show|glance|swap|ready|nudge)\s*\(|orb_photo_gen\s*\(", body)
         want(gate >= 0, "imp_photo_%s has PHOTO_GATE" % name)
         want(call is not None, "imp_photo_%s calls its one service" % name)
         want(gate >= 0 and call is not None and gate < call.start(),
@@ -851,6 +1248,57 @@ def surface(t, quiet=False, run_binds=True):
              "apps/sdk/orb.h declares orb_photo_%s with the sig the table binds (%s)"
              % (name, sig))
 
+    # gal7-2 §2.3: the four album imports. Same audit surface as the photos' seven:
+    # the gate before the one service call, frozen sigs in table and SDK alike, no
+    # guest memory anywhere except album_name's one checked buffer.
+    album_sigs = {"album_count": "i()", "album_name": "i(iii)",
+                  "album_photos": "i(i)", "album_select": "i(i)"}
+
+    def album_sdk_sig(text, name):
+        m = re.search(r'ORB_IMPORT\("' + name + r'"\)\s+int32_t\s+orb_' + name +
+                      r'\(([^)]*)\)', text)
+        if not m:
+            return None
+        a = m.group(1).strip()
+        if a in ("", "void"):
+            return "i()"
+        return "i(" + "".join("i" if p.strip().startswith(("int32_t", "char *")) else "?"
+                              for p in a.split(",")) + ")"
+
+    for name, sig in sorted(album_sigs.items()):
+        body = imp_body(t["wasm"], "imp_" + name)
+        if body is None:
+            want(False, "imp_%s is gone from orb_app_wasm.c" % name)
+            continue
+        want("CALLER()" in body, "imp_%s resolves its caller" % name)
+        gate = body.find("PHOTO_GATE(")
+        call = re.search(r"orb_photos_" + name + r"\s*\(", body)
+        want(gate >= 0 and call is not None and gate < call.start(),
+             "imp_%s gates before it reaches the service" % name)
+        m = re.search(r'\{\s*"orb",\s*"' + name + r'",\s*"([^"]+)",\s*(\w+)\s*\}', t["wasm"])
+        want(m is not None and m.group(1) == sig and m.group(2) == "imp_" + name,
+             's_binds row "%s" is the frozen {%s, imp_%s} the app links against'
+             % (name, sig, name))
+        want(album_sdk_sig(t["sdkh"], name) == sig,
+             "apps/sdk/orb.h declares orb_%s with the sig the table binds (%s)" % (name, sig))
+    nb = imp_body(t["wasm"], "imp_album_name")
+    if nb:
+        want("m3ApiGetArgMem" in nb and "m3ApiCheckMem" in nb,
+             "imp_album_name measures the guest buffer with m3ApiCheckMem before a byte moves")
+    for name in ("album_count", "album_photos", "album_select"):
+        body = imp_body(t["wasm"], "imp_" + name) or ""
+        for no in ("m3ApiGetArgMem", "m3ApiCopyMemcpy", "m3ApiWriteMem"):
+            want(no not in body,
+                 "imp_%s crosses no guest memory (%s absent): the i32 is the whole audit"
+                 % (name, no))
+    ablock = re.search(r"/\* ---- the gallery's albums(.*?)\n/\* ---- ", t["sdkh"], re.S)
+    want(ablock is not None, "apps/sdk/orb.h has the albums block the imports live in")
+    if ablock:
+        anames = re.findall(r'ORB_IMPORT\("(album_\w+)"\)', ablock.group(1))
+        want(sorted(anames) == sorted(album_sigs),
+             "the albums block declares exactly the four album imports, no stray seam: %s"
+             % ",".join(sorted(anames)))
+
     # the gate's other half: a refusal drops the standing thing (design §2, ruling 19)
     g = re.search(r"#define PHOTO_GATE\(fail\)(.*?)\}", t["wasm"], re.S)
     want(g is not None, "PHOTO_GATE is in orb_app_wasm.c")
@@ -868,7 +1316,23 @@ def surface(t, quiet=False, run_binds=True):
     want(states(t["photosh"], r"ORB_PHOTOS_") == PHOTO_STATES,
          "main/gallery/orb_photos.h states the same eight numbers as the SDK")
 
-    # gal6 §3: the block IS the ABI — six photo imports, no more and no less, and the quick
+    # gal7 §1.2: the transition's offer, the same seven numbers in both headers, and the
+    # swap's declaration beside them (the OS's offer is the ABI; a drifted bound is a
+    # different offer).
+    def trans_consts(text):
+        return {m.group(1): int(m.group(2)) for m in re.finditer(
+            r"#define\s+ORB_PHOTO_TRANS_(\w+)\s+(\d+)", text)}
+    want(trans_consts(t["sdkh"]) == PHOTO_TRANS,
+         "apps/sdk/orb.h offers the five kinds and the two ms bounds, at their §1.2 numbers")
+    want(trans_consts(t["photosh"]) == PHOTO_TRANS,
+         "main/gallery/orb_photos.h mirrors the same seven transition numbers as the SDK")
+    want(re.search(r"int32_t\s+orb_photos_swap\s*\(\s*int\s+\w+\s*,\s*int32_t\s+i\s*,"
+                   r"\s*int32_t\s+kind\s*,\s*int32_t\s+ms\s*\)\s*;", t["photosh"]) is not None,
+         "main/gallery/orb_photos.h declares orb_photos_swap(slot, i, kind, ms) — the service "
+         "owns the mechanism, the import is its front")
+
+    # gal6 §3: the block IS the ABI — every photo import, no more and no less (gal7 adds
+    # swap: seven), and the quick
     # look's own row carries the window the OS owns (an app that reads the number off a comment
     # and starts a timer of its own is the thing the import exists to prevent)
     block = re.search(r"/\* ---- the gallery's photos(.*?)\n/\* ---- ", t["sdkh"], re.S)
@@ -914,6 +1378,14 @@ def surface(t, quiet=False, run_binds=True):
              and "NOROOM" in row.group(0),
              "apps/README.md's photos row says what to draw with no card and that NOROOM "
              "is a retry")
+        for aname in ("orb_album_count", "orb_album_name", "orb_album_photos",
+                      "orb_album_select"):
+            want(aname in row.group(0),
+                 "apps/README.md's photos row names %s: the albums ride the same cap and "
+                 "the same table row" % aname)
+    want(re.search(r"- \*\*Albums are folders, one level deep", t["readme"]) is not None,
+         "apps/README.md's gallery section states the one-level folder rule the four "
+         "imports answer for")
 
     # the generated file is the firmware's (the same call make check-apps makes)
     if run_binds:
@@ -961,13 +1433,51 @@ TEXT_MUTATIONS = [
     ("the bind table renamed the glance", "wasm",
      '{ "orb", "photo_glance",  "i(i)",      imp_photo_glance },',
      '{ "orb", "photo_glint",   "i(i)",      imp_photo_glance },'),
+    # ---- gal7-1: the swap's own surface, each pin with the mutant that names it ----
+    ("the bind table renamed the swap", "wasm",
+     '{ "orb", "photo_swap",    "i(iii)",    imp_photo_swap },',
+     '{ "orb", "photo_morph",   "i(iii)",    imp_photo_swap },'),
+    ("the swap row lied about its sig", "wasm",
+     '{ "orb", "photo_swap",    "i(iii)",    imp_photo_swap },',
+     '{ "orb", "photo_swap",    "i(ii)",     imp_photo_swap },'),
+    ("the SDK narrowed photo_swap's args", "sdkh",
+     'ORB_IMPORT("photo_swap") int32_t orb_photo_swap(int32_t i, int32_t kind, int32_t ms);',
+     'ORB_IMPORT("photo_swap") int32_t orb_photo_swap(int32_t i, int32_t kind);'),
+    ("the transition's ceiling widened past the offer", "photosh",
+     "#define ORB_PHOTO_TRANS_MS_MAX   1500",
+     "#define ORB_PHOTO_TRANS_MS_MAX   5000"),
+    ("the SDK's kind list grew a sixth kind", "sdkh",
+     "#define ORB_PHOTO_TRANS_ZOOM     4",
+     "#define ORB_PHOTO_TRANS_ZOOM     6"),
     ("the settle window stopped being 300 ms", "photosh",
      "#define ORB_PHOTO_SETTLE_MS 300",
      "#define ORB_PHOTO_SETTLE_MS 3000"),
     ("the README's row stopped naming the calls", "readme",
      "| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, "
-     "`orb_photo_glance`, `orb_photo_ready`, `orb_photo_nudge`",
+     "`orb_photo_glance`, `orb_photo_swap`, `orb_photo_ready`, `orb_photo_nudge`",
      "| the gallery's photos | `orb_photo_*`"),
+    # ---- gal7-2: the four album imports, pinned the same way the photos' seven are ----
+    ("the bind table renamed the select", "wasm",
+     '{ "orb", "album_select",  "i(i)",      imp_album_select },',
+     '{ "orb", "album_chosen",  "i(i)",      imp_album_select },'),
+    ("the album_name row lied about its sig", "wasm",
+     '{ "orb", "album_name",    "i(iii)",    imp_album_name },',
+     '{ "orb", "album_name",    "i(ii)",     imp_album_name },'),
+    ("the SDK widened album_photos' arg list", "sdkh",
+     'ORB_IMPORT("album_photos") int32_t orb_album_photos(int32_t i);',
+     'ORB_IMPORT("album_photos") int32_t orb_album_photos(int32_t i, int32_t j);'),
+    ("the albums block grew a fifth seam", "sdkh",
+     'ORB_IMPORT("album_count")  int32_t orb_album_count(void);',
+     'ORB_IMPORT("albums_count") int32_t orb_album_count(void);'),
+    ("the import stopped checking the guest buffer's length", "wasm",
+     "    m3ApiCheckMem(buf, (uint32_t)cap);\n",
+     ""),
+    ("the README's row lost the albums' names", "readme",
+     "`, `orb_album_count`, `orb_album_name`, `orb_album_photos`, `orb_album_select`",
+     ""),
+    ("the README stopped saying the albums are folders", "readme",
+     "- **Albums are folders, one level deep",
+     "- **Albums are a UI concept"),
 ]
 
 
@@ -1071,8 +1581,8 @@ MUTATIONS[:] = [
      "    if (p->orphan) { unlock(); return; }"),
     # unbind must not touch the dying page's objects
     ("unbind deletes the page's image",
-     "    p->img = NULL;\n    unlock();\n    orb_photos_release(slot);",
-     "    img_destroy(p);\n    unlock();\n    orb_photos_release(slot);"),
+     "    p->img = NULL;\n    p->img2 = NULL;\n    unlock();\n    orb_photos_release(slot);",
+     "    img_destroy(p);\n    p->img2 = NULL;\n    unlock();\n    orb_photos_release(slot);"),
     # ---- the glance and its settle (gal6 §3): each rule has the mutant that names it ----
     ("service ignores the settle's deadline altogether",
      "    if (p->settle_idx >= 0 && p->settle_us != 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);",
@@ -1106,6 +1616,85 @@ MUTATIONS[:] = [
      "    p->settle_idx = -1;             // gal6 §3: glass gone, so the sharp read behind the peek\n"
      "    p->quick = false;               // is owed to nobody \u2014 a returning app asks again",
      "    p->quick = false;"),
+    # ---- gal7 §1.3: the safety rule, each door and each pose with the mutant that names it ----
+    # (the spec's demand: the safety mutants must move a witness, not a compiler)
+    ("trans_finish removed from orb_photos_release (row 5's witnesses)",
+     "    trans_finish(slot, p, 0);     // \u00a71.3: before the plane or the images, every time\n"
+     "    img_destroy(p);\n    pair_retire(slot, p);         // in flight: orphaned, never freed under the worker",
+     "    img_destroy(p);\n    pair_retire(slot, p);         // in flight: orphaned, never freed under the worker"),
+    ("trans_finish removed from the FAIL branch (row 6)",
+     "                 (long)p->pull_idx, p->name, p->key, why);\n        trans_finish(slot, p, 0);",
+     "                 (long)p->pull_idx, p->name, p->key, why);"),
+    ("the deadline check inverted (row 3 never finishes, row 1 never poses)",
+     "        if (uptime_us() >= p->trans_until_us) trans_finish(slot, p, 1);   // the deadline\n"
+     "        else trans_step(slot, p);",
+     "        if (uptime_us() < p->trans_until_us) trans_finish(slot, p, 1);   // the deadline\n"
+     "        else trans_step(slot, p);"),
+    ("img2 not created, the src repointed anyway (row 1: no live pose, one image, no transition)",
+     "    p->img2 = lv_image_create(orb_ui_screen(slot));\n    if (!p->img2)",
+     "    p->img2 = NULL; lv_image_set_src(p->img, &p->dsc[p->front]);\n    if (!p->img2)"),
+    ("trans_finish rolls backward (row 4b: forward is the promise)",
+     "    if (promote && p->trans_until_us) img_present(slot, p);",
+     "    if (promote && p->trans_until_us) { p->front ^= 1; p->back ^= 1; img_present(slot, p); }"),
+    ("a glance does not finish a live promotion at its door (row 7b: img2 leaks, trans stale)",
+     "    trans_finish(slot, p, 1);             // \u00a71.3, and ruling 24's glance is instant: a quick look never dissolves",
+     "    // (mutant: glance does not finish the running promotion at its door)"),
+    ("the glass-off door leaves the second image standing (row 5's dbl_del witness)",
+     "    trans_finish(slot, p, 0);     // \u00a71.3: the second image goes with the first, no promote off glass",
+     "    ;"),
+    ("the swap front records on refusals too (RANGE would keep an intent)",
+     "    if (r == ORB_PHOTOS_OK) {\n        photos_slot_t *p = slot_get(slot);\n"
+     "        if (p) { p->trans_kind = kind; p->trans_ms = cms; }",
+     "    {\n        photos_slot_t *p = slot_get(slot);\n"
+     "        if (p) { p->trans_kind = kind; p->trans_ms = cms; }"),
+    ("the kind gate moved after the gates (row 8/row 10's order)",
+     "    if (kind < ORB_PHOTO_TRANS_NONE || kind > ORB_PHOTO_TRANS_ZOOM) return ORB_PHOTOS_RANGE;",
+     "    if (kind == 77) return ORB_PHOTOS_RANGE;"),
+    ("the ms clamp floor widened (row 9's 5 ms would run a 5 ms animation)",
+     "        else if (cms > 0 && cms < ORB_PHOTO_TRANS_MS_MIN) cms = ORB_PHOTO_TRANS_MS_MIN;",
+     "        else if (cms < 0) cms = 0;"),
+    ("a slide poses the incoming image on the wrong side (row 2's x2 is the nudge, BLEND moves nothing)",
+     "    else if (kind == ORB_PHOTO_TRANS_SLIDE_L)\n        lv_obj_align(p->img2, LV_ALIGN_CENTER, W, p->dy);",
+     "    else if (kind == ORB_PHOTO_TRANS_SLIDE_L)\n        lv_obj_align(p->img2, LV_ALIGN_CENTER, -W, p->dy);"),
+    ("the ZOOM pivot stayed at the corner (the design's no-uncovered-corner)",
+     "        lv_obj_set_style_transform_pivot_x(p->img2, W / 2, LV_PART_MAIN);\n"
+     "        lv_obj_set_style_transform_pivot_y(p->img2, W / 2, LV_PART_MAIN);",
+     "        ;"),
+    ("BLEND poses the incoming at cover: the cut wears a fade's clothes (row 1's opa2 0)",
+     "        lv_obj_set_style_image_opa(p->img2, 0, LV_PART_MAIN);",
+     "        lv_obj_set_style_image_opa(p->img2, LV_OPA_COVER, LV_PART_MAIN);"),
+    ("the NO_GAL_TRANS escape hatch stops biting (row 12)",
+     "        || getenv(\"NO_GAL_TRANS\") != NULL",
+     "        || getenv(\"NO_GAL_TRANS_UNSET_SENTINEL\") != NULL"),
+    ("the debug tail never rides (row 14: an unfinished transition is invisible)",
+     "        if (p->trans_until_us) {                  // gal7 \u00a71.4: the animation, only when one is",
+     "        if (0) {                  // gal7 \u00a71.4: the animation, only when one is"),
+    # ---- gal7-2: the album faces' gates, mapping and the select's one courtesy ----
+    ("select stops dropping the in-flight pull",
+     "    if (p->pull_idx >= 0) orb_photo_plane_abandon(slot);   /* the pull is from the album left; a",
+     "    if (0) orb_photo_plane_abandon(slot);   /* the pull is from the album left; a"),
+    ("select drops a pull it never earned the right to drop",
+     "    r = orb_photo_album_select(i);\n"
+     "    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */",
+     "    if (p->pull_idx >= 0) orb_photo_plane_abandon(slot);\n"
+     "    r = orb_photo_album_select(i);\n"
+     "    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */"),
+    ("select's bad album leaks the engine's private sentinel",
+     "    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */",
+     "    if (0) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */"),
+    ("the album count asks the engine before it asks the card",
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    r = orb_photo_album_count();",
+     "    r = orb_photo_album_count();\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;"),
+    ("the name's small-buffer refusal stops wearing the RANGE face",
+     "    else if (r == ORB_PHOTO_ALB_NO_ALBUM || r == ORB_PHOTO_ALB_SMALL)\n"
+     "                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */",
+     "    else if (r == ORB_PHOTO_ALB_NO_ALBUM)\n"
+     "                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */"),
+    ("the album count forgets its slot gate",
+     "int32_t orb_photos_album_count(int slot) {\n    lock();\n    int32_t r;\n"
+     "    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }",
+     "int32_t orb_photos_album_count(int slot) {\n    lock();\n    int32_t r;\n"
+     "    if (slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }"),
 ]
 
 

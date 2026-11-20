@@ -374,7 +374,7 @@ ORB_EXPORT("orb_push") void orb_push(int32_t delta)
 | location | `orb_home`, `orb_home_gen` | `location` |
 | the ring | `orb_ring_set`, `orb_ring_clear` ([sdk/orb.h](sdk/orb.h), "The ring") | `ring` |
 | the lent press | `orb_press_claim`, `orb_press_lent` ([sdk/orb.h](sdk/orb.h), "The lent press") | `press` |
-| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_ready`, `orb_photo_nudge` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error; `orb_photo_glance(i)` is the quick way in: the photo's own fast answer at once and the sharp one behind it, the window the OS keeps |
+| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_swap`, `orb_photo_ready`, `orb_photo_nudge`, `orb_album_count`, `orb_album_name`, `orb_album_photos`, `orb_album_select` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error; `orb_photo_glance(i)` is the quick way in: the photo's own fast answer at once and the sharp one behind it, the window the OS keeps; `orb_photo_swap(i, kind, ms)` is `show(i)` whose promotion animates — four kinds, 80–1500 ms, and a transition is not a state: `ready()` answers the new index mid-animation; the four `orb_album_*` calls are the same card one folder deeper: album 0 is the root and its name is `""` — the word "Gallery" is yours, not the OS's — and one selection filters the numbering `count`/`show` speak for every app at once |
 | units | `orb_units`, `orb_units_gen`, and the `orb_*_from_*` and `orb_*_label` helpers | free (OS v1.2.10) |
 | power | `orb_power_request`, `orb_wake` ([sdk/orb.h](sdk/orb.h), "Waking the glass") | `power` |
 | stage | `orb_stage_*` ([sdk/orb_stage.h](sdk/orb_stage.h)) | free; draws only for the theme's own app |
@@ -564,9 +564,10 @@ smoother and leaves less of the glass to repaint.
 
 ### The gallery's photos
 
-`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_ready` and
-`orb_photo_nudge` (cap `photos`) show the card's photos the way the OS has them: the
-gallery's own worker converts what the card holds into the cache the viewer reads, and an
+`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_swap`,
+`orb_photo_ready`, `orb_photo_nudge` and the four `orb_album_*` calls (cap `photos`) show the
+card's photos the way the OS has them: the gallery's own worker converts what the card holds
+into the cache the viewer reads, and an
 app never touches a file. What the OS shows is a full-screen image on **your** page, behind
 your widgets — the plane is the OS's image, so draw words over it and never into it.
 
@@ -593,6 +594,18 @@ int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
   and `orb_photo_ready()` answers that photo's index the whole way through, quick or sharp. A
   photo the gallery has never quick-looked costs the glance exactly what a `show` costs — the
   call is never refused for wanting a quick look the cache does not have.
+- **`orb_photo_swap(i, kind, ms)` animates the promotion (OS v1.9.0+).** It is `orb_photo_show(i)`
+  in every gate, every answer and every side-effect, and one thing more: when the pixels land, the
+  new photo comes in over the old one with `kind` over `ms` instead of snapping. The kinds are the
+  OS's offer — `ORB_PHOTO_TRANS_NONE` (the cut, as today), `_BLEND`, `_SLIDE_L`, `_SLIDE_R`,
+  `_ZOOM` — and `ms` is clamped into `ORB_PHOTO_TRANS_MS_MIN`..`_MS_MAX` (80..1500; a `0` is a cut
+  whatever kind says). The transition belongs to the pull it was posted with: the ask records it,
+  the promotion draws it, so a newer request replaces it, a read that fails promotes nothing, and
+  the OS never fades on its own — a plain `show` or `glance` is always the hard cut. It is one
+  decode like `show`, never two: the cliff is the pair (868 KB, `ORB_PHOTOS_NOROOM` is a retry),
+  and an animated promotion costs no plane and no second read. And a transition is **not a state**:
+  `orb_photo_ready()` answers the new index the moment the promotion is decided, mid-animation or
+  not — polling for the animation to end is not a thing your app has to do.
 - **No card, say so**: with the card down (or in the USB window) `orb_photo_count` answers
   `ORB_PHOTOS_NOCARD`, which is the state to draw as *"the photos are on the computer"*.
   A photo already on the glass stays there and `orb_photo_ready` keeps answering its index —
@@ -607,6 +620,21 @@ int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
   still answer, so your service beat can keep the list warm and show at the next resume.
   `orb_photo_nudge(dx, dy)` drifts the photo up to 2 px from centre each way against burn-in;
   the OS keeps the offset across photos, and a release resets it.
+- **Albums are folders, one level deep (OS v1.9.0+).** `orb_album_count()` answers how many
+  albums the card holds now — 1..16, album 0 always among them — `orb_album_name(i, buf, cap)`
+  copies album i's folder name (the bytes as the card has them; **album 0's name is `""`**, which
+  you spell *"Gallery"*: the OS knows a folder, the app knows an album), and
+  `orb_album_photos(i)` counts the READY rows inside album i. `orb_album_select(i)` points the
+  card at one album: `count`/`show`/`glance`/`ready` then speak that album's numbering — the
+  same walk order, filtered — and `orb_photo_gen` moves on the selection as it moves on the
+  list, so your existing change detector sees both. One selection serves the whole card and
+  every app on it: an album plays at a time, and the select that follows an abandoned read
+  leaves your frozen frame standing until you re-`show`. A select of the album already selected
+  answers OK and moves nothing, `gen` included; a bad index answers `ORB_PHOTOS_RANGE`; the
+  selection falls back to album 0 when a rebuild drops the album or the card moves. An app that
+  never calls these sees exactly what it saw before albums existed, and `name` refusing a cap
+  under the name+1 refuses the bytes whole — never a cut name. A folder whose name the photo
+  rule refuses is not an album: the gallery skips it, tallies it, and its files stay unseen.
 
 ### Kept bodies on the card (OS v1.6.1)
 

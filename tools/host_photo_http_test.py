@@ -1528,6 +1528,7 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_NOT_SUPPORTED 0x106
 #define ESP_ERR_TIMEOUT 0x107
 #define ESP_ERR_HTTPD_RESULT_TRUNC 0xB004
 const char *esp_err_to_name(esp_err_t e);
@@ -1686,12 +1687,14 @@ FX_SRC = r"""
 #include "esp_http_server.h"
 #include "esp_log.h"
 
+#include "orb_app.h"
 #include "orb_jobs.h"
 #include "orb_page.h"
 #include "orb_page_os.h"
 #include "orb_photo.h"
 #include "orb_photo_fmt.h"
 #include "orb_photo_http.h"
+#include "orb_photos.h"
 #include "orb_sd.h"
 #include "orb_theme.h"
 
@@ -2259,6 +2262,90 @@ esp_err_t orb_photo_crop_save(const char *name, const gal_crop_t *crop, uint32_t
     return (esp_err_t)fx_csv;
 }
 
+/* ---- gal7-4's fake world: a store holding the manifest the gallery ships, an album
+ * table in the shape gal7-2's engine answers, and STRONG versions of the two seams
+ * orb_photo_http.c defines weak — the walk's folder tallies and the armed deadline.
+ * cfg_set mirrors orb_svc.c's door: the declared range is the store's, the default is
+ * the manifest's (a key never written reads back its def, first-run included), and a
+ * landing moves the generation. Every accepted write is recorded, so a refusal's dump
+ * answers ncfg=0 and a written key is an observed fact in cfgw= and not a claim. */
+static orb_setting_desc_t fx_desc[] = {
+    { "interval", ORB_SET_ENUM,   0, 4,  2, "" },
+    { "order",    ORB_SET_ENUM,   0, 1,  0, "" },
+    { "paused",   ORB_SET_TOGGLE, 0, 1,  0, "" },
+    { "trans",    ORB_SET_ENUM,   0, 4,  1, "" },
+    { "trans_ms", ORB_SET_ENUM,   0, 3,  1, "" },
+    { "album",    ORB_SET_INT,    0, 15, 0, "" },
+};
+#define FX_NCFG 6
+static orb_app_t fx_app;
+static int32_t fx_store[FX_NCFG];           /* -1: no key yet, the manifest's def answers */
+static int fx_appoff, fx_cfgfail;           /* no gallery row; the store says NO_MEM */
+static char fx_cfgw[8][40]; static int fx_ncfg;
+static int fx_ready = 0, fx_nextms = -1;
+static uint32_t fx_tbad, fx_tmore;
+
+static esp_err_t fx_cfg_get(orb_app_t *a, const char *id, int32_t *out)
+{
+    (void)a;
+    for (int i = 0; i < FX_NCFG; i++)
+        if (!strcmp(id, fx_desc[i].id)) {
+            *out = fx_store[i] < 0 ? fx_desc[i].def : fx_store[i];
+            return ESP_OK;
+        }
+    return ESP_ERR_NOT_FOUND;
+}
+static esp_err_t fx_cfg_set(orb_app_t *a, const char *id, int32_t v)
+{
+    (void)a;
+    for (int i = 0; i < FX_NCFG; i++)
+        if (!strcmp(id, fx_desc[i].id)) {
+            if (v < fx_desc[i].min || v > fx_desc[i].max) return ESP_ERR_INVALID_ARG;
+            if (fx_cfgfail) return ESP_ERR_NO_MEM;
+            if (fx_ncfg < 8) snprintf(fx_cfgw[fx_ncfg], sizeof fx_cfgw[0], "%s=%d", id, (int)v);
+            fx_ncfg++;
+            fx_store[i] = v;
+            return ESP_OK;
+        }
+    return ESP_ERR_NOT_FOUND;
+}
+static orb_svc_t fx_svc;
+const orb_svc_t *orb_svc_table(void) { return &fx_svc; }
+const orb_app_t *orb_app_find_slug(const char *slug)
+{
+    return (!fx_appoff && slug && !strcmp(slug, "gallery")) ? &fx_app : NULL;
+}
+int orb_app_index_of(const orb_app_t *a) { (void)a; return 7; }
+int32_t orb_photos_ready(int slot) { (void)slot; return fx_ready; }
+
+/* the album table: root first, folders in name order, index 0's name the empty string
+ * the engine really answers. albrc scripts the sentinel count() and name() answer. */
+static char fx_anm[16][ORB_GAL_NAME_MAX];
+static int32_t fx_acnt[16];
+static int fx_nalb;
+static int32_t fx_albrc;
+int32_t orb_photo_album_count(void) { return fx_albrc ? fx_albrc : fx_nalb; }
+int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap)
+{
+    if (fx_albrc) return fx_albrc;
+    if (i < 0 || i >= fx_nalb) return ORB_PHOTO_ALB_NO_ALBUM;
+    snprintf(buf, cap, "%s", fx_anm[i]);
+    return (int32_t)strlen(fx_anm[i]);
+}
+int32_t orb_photo_album_photos(int32_t i)
+{
+    if (fx_albrc) return fx_albrc;
+    if (i < 0 || i >= fx_nalb) return ORB_PHOTO_ALB_NO_ALBUM;
+    return fx_acnt[i];
+}
+/* the strong seams: what the walk found, and what the slideshow has armed. */
+void orb_photo_walk_tallies(uint32_t *bad, uint32_t *more)
+{
+    if (bad) *bad = fx_tbad;
+    if (more) *more = fx_tmore;
+}
+int32_t orb_photo_next_in_ms(void) { return fx_nextms; }
+
 /* ---- the protocol */
 static void reset_all(void)
 {
@@ -2278,6 +2365,14 @@ static void reset_all(void)
     fx_race[0] = 0; fx_raceat = 0;
     fx_openrc = 0; fx_openerr = ENOSPC;
     fx_reqrc = fx_qrc = fx_csv = 0;
+    for (int i = 0; i < FX_NCFG; i++) fx_store[i] = -1;   /* first run: the manifest's def */
+    fx_app = (orb_app_t){0};
+    fx_app.settings = fx_desc; fx_app.n_settings = FX_NCFG;
+    memset(&fx_svc, 0, sizeof fx_svc);
+    fx_svc.cfg_get = fx_cfg_get; fx_svc.cfg_set = fx_cfg_set;
+    fx_appoff = fx_cfgfail = fx_ncfg = 0; fx_cfgw[0][0] = 0;
+    fx_nalb = 0; fx_albrc = 0; fx_ready = 0; fx_nextms = -1;
+    fx_tbad = fx_tmore = 0;
     fx_free = 4000000000ull; fx_now = 1000000; fx_step = 0;
     fx_logn = 0; fx_logbuf[0] = 0;
     fx_nreg = fx_ncalls = fx_regfail = 0; fx_slug[0] = 0;
@@ -2326,6 +2421,7 @@ static void call_now(const char *method, const char *uri)
     fx_un_n = fx_rn_n = fx_mk_n = fx_bat = 0;
     fx_reqs = fx_quies = fx_resumes = fx_invals = fx_css = 0;
     fx_in_at = 0; fx_wfirst[0] = 0;
+    fx_ncfg = 0; fx_cfgw[0][0] = 0;                    /* the writes of THIS call, §4's witness */
     fx_logn = 0; fx_logbuf[0] = 0;
     fx_status[0] = fx_ctype[0] = fx_cc[0] = fx_xniff[0] = 0;
     fx_body_n = 0; fx_legs = 0; fx_term = 0; fx_chunks[0] = 0;
@@ -2338,11 +2434,11 @@ static void call_now(const char *method, const char *uri)
     printf("resp found=1 rc=%d legs=%d term=%d viol=%d depth=%d maxdepth=%d holds=%d "
            "opens=%d ncard=%d nrecv=%d nwrite=%d wmax=%d note=%d nunlink=%d nrename=%d "
            "nmkdir=%d req=%d quies=%d resume=%d inval=%d cs=%d nabort=%d nbatch=%d "
-           "wopen=%d wpeak=%d wbad=%d chunks=",
+           "wopen=%d wpeak=%d wbad=%d ncfg=%d chunks=",
            (int)rc, fx_legs, fx_term, fx_viol, fx_depth, fx_maxdepth, fx_holds, fx_opens,
            fx_ncard, fx_recvs, fx_writes, fx_wmax, fx_note_n, fx_un_n, fx_rn_n, fx_mk_n,
            fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css, fx_aborts, fx_bat,
-           fx_wopen, fx_wpeak, fx_wbad);
+           fx_wopen, fx_wpeak, fx_wbad, fx_ncfg);
     pct_put("status", fx_status);
     pct_put("ctype", fx_ctype);
     pct_put("cc", fx_cc);
@@ -2351,6 +2447,11 @@ static void call_now(const char *method, const char *uri)
     pct_putn("body", fx_body, fx_body_n);
     pct_put("log", fx_logbuf);
     pct_put("whead", fx_wfirst);
+    char cfglist[8 * 44] = "";
+    for (int i = 0; i < fx_ncfg && i < 8; i++)
+        snprintf(cfglist + strlen(cfglist), sizeof cfglist - strlen(cfglist), "%s%s",
+                 i ? "," : "", fx_cfgw[i]);
+    pct_put("cfgw", cfglist);
     char unlist[16 * 202] = "", rnlist[4 * 422] = "";
     for (int i = 0; i < fx_un_n; i++)
         snprintf(unlist + strlen(unlist), sizeof unlist - strlen(unlist), "%s%s",
@@ -2394,6 +2495,26 @@ int main(void)
             gal_key(r->name, r->size, r->key);
             fx_nrows++;
             printf("ok %s\n", r->key);
+        } else if (strcmp(cmd, "alb") == 0) {
+            /* alb <name|-> <count>: one row of the album table, in the order given —
+             * the engine's own shape is root first, folders in name order. "-" is the
+             * root: the empty name orb_photo_album_name really answers for index 0. */
+            char *nm = a1, *ct = strtok_r(NULL, " ", &save);
+            if (nm && ct && fx_nalb < 16) {
+                snprintf(fx_anm[fx_nalb], sizeof fx_anm[0], "%s", nm);
+                if (!strcmp(fx_anm[fx_nalb], "-")) fx_anm[fx_nalb][0] = 0;
+                else pct_dec(fx_anm[fx_nalb]);
+                fx_acnt[fx_nalb] = atol(ct);
+                printf("ok %d\n", fx_nalb++);
+            } else printf("ok -1\n");
+        } else if (strcmp(cmd, "setv") == 0) {
+            /* setv <key> <v>: script the store directly, the way an app's own write would:
+             * the route reads the same fake the POST writes through. */
+            char *kk = a1, *vv = strtok_r(NULL, " ", &save);
+            int i = 0;
+            while (i < FX_NCFG && strcmp(kk ? kk : "", fx_desc[i].id)) i++;
+            if (i < FX_NCFG && vv) { fx_store[i] = (int32_t)atol(vv); printf("ok\n"); }
+            else printf("ok?\n");
         } else if (strcmp(cmd, "crops") == 0) {
             fx_crops_mode = atoi(a1);
             printf("ok\n");
@@ -2469,6 +2590,13 @@ int main(void)
                 else if (!strcmp(kv, "qrc")) fx_qrc = (int)v;
                 else if (!strcmp(kv, "csv")) fx_csv = (int)v;
                 else if (!strcmp(kv, "fat")) fx_fat = (int)v;
+                else if (!strcmp(kv, "tbad")) fx_tbad = (uint32_t)v;
+                else if (!strcmp(kv, "tmore")) fx_tmore = (uint32_t)v;
+                else if (!strcmp(kv, "nextms")) fx_nextms = (int)v;
+                else if (!strcmp(kv, "ready")) fx_ready = (int)v;
+                else if (!strcmp(kv, "albrc")) fx_albrc = (int)v;
+                else if (!strcmp(kv, "cfgfail")) fx_cfgfail = (int)v;
+                else if (!strcmp(kv, "appoff")) fx_appoff = (int)v;
             }
             printf("ok\n");
         } else if (strcmp(cmd, "body") == 0) {
@@ -2557,6 +2685,15 @@ class FxD:
     def crops(self, mode):
         self.ask("crops %d" % mode)
 
+    def alb(self, name, count):
+        """one album-table row, in order; name "" is the root (the engine's empty name,
+        the word Gallery is this step's route's to spell)."""
+        return self.ask("alb %s %d" % ("-" if not name else pe(name), count)).split()[1]
+
+    def setv(self, key, v):
+        """a stored value without a door: what an app's own write would have left."""
+        return self.ask("setv %s %d" % (key, v))
+
     def file(self, rel, size):
         self.ask("file %s %d" % (pe(rel), size))
 
@@ -2616,9 +2753,11 @@ URIS = {"list": "/api/v1/apps/gallery/list", "preview": "/api/v1/apps/gallery/pr
         "cropjpg": "/api/v1/apps/gallery/cropjpg", "orig": "/api/v1/apps/gallery/orig",
         "add": "/api/v1/apps/gallery/add", "crop": "/api/v1/apps/gallery/crop",
         "delete": "/api/v1/apps/gallery/delete",
-        "delete-all": "/api/v1/apps/gallery/delete-all"}
-GET_URIS = [URIS[k] for k in ("list", "preview", "thumb", "cropjpg", "orig")]
-POST_URIS = [URIS[k] for k in ("add", "crop", "delete", "delete-all")]
+        "delete-all": "/api/v1/apps/gallery/delete-all",
+        "state": "/api/v1/apps/gallery/state",
+        "settings": "/api/v1/apps/gallery/settings"}
+GET_URIS = [URIS[k] for k in ("list", "preview", "thumb", "cropjpg", "orig", "state")]
+POST_URIS = [URIS[k] for k in ("add", "crop", "delete", "delete-all", "settings")]
 
 
 def pat(n):
@@ -2632,10 +2771,10 @@ def pars(s):
 
 def ck_httpx(f):
     """§6 through the fixture: the registration, then the list."""
-    check(f.reg == 9 and f.slug == "gallery",
-          "init puts the design's nine rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
+    check(f.reg == 11 and f.slug == "gallery",
+          "init puts the design's eleven rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
     r = f.rereg(0)                                   # init again, no boot between
-    check(r.get("regrc") == "258" and r.get("nreg") == "9" and int(r.get("calls", "9")) == 2,
+    check(r.get("regrc") == "258" and r.get("nreg") == "11" and int(r.get("calls", "9")) == 2,
           "a second init is refused the whole table — a slug registers once (§3.4)")
     log = pd(r.get("log", ""))
     check(b"gallery" in log and b"routes add" in log,
@@ -2759,6 +2898,10 @@ def ck_httpx2(f):
     f.reset()
     f.knob("qcap=1024")
     for u in URIS.values():
+        if u in (URIS["state"], URIS["settings"]):
+            continue            # gal7-4's two routes read no query at all: neither a 414
+                                # nor anything else hangs on one, so the 1024 rule is crop's
+                                # family's, and these two stand outside that family.
         a = f.call(u, "name=" + "a" * 2000,
                    method="POST" if u in POST_URIS else "GET")
         check(pd(a.get("status", "")) == b"414 Request-URI Too Long"
@@ -3215,6 +3358,7 @@ def run_all2(f):
     ck_httpx8(f)
     ck_httpx9(f)
     ck_httpx10(f)
+    ck_httpx11(f)
 
 
 def ck_httpx5(f):
@@ -3989,6 +4133,187 @@ def strip_c(text):
     return "".join(out)
 
 
+def ck_httpx11(f):
+    """gal7-4 §4: the two new routes through the fixture. The state's exact shape; the
+    settings refusals writing nothing (ncfg=0 is the witness); the answer being the
+    re-read and never an echo; the member order of a partial failure kept. Row 10 is
+    the gate's OWN family — this fixture compiles no gate (orb_page.c's suites own the
+    token and the Origin rows, and §5's git diff proves this step did not touch them),
+    so the row proves the registry shape here: the two new paths dispatch through the
+    table and its method rule, and through nothing else."""
+    def post(body):
+        f.body(body)
+        f.knob("clen=%d" % len(body))
+        return f.call(URIS["settings"], method="POST")
+
+    # ---- row 1: two albums, slideshow armed: the exact JSON, keys in §2's order.
+    f.reset()
+    f.alb("", 12)                                       # the root: the engine's empty name
+    f.alb("2019 Road Trip", 8)
+    f.knob("unnamed=2 tbad=1 tmore=0 nextms=41234 ready=-6")
+    a = f.call(URIS["state"])
+    want = (b'{"albums":[{"name":"Gallery","count":12,"cur":true},'
+            b'{"name":"2019 Road Trip","count":8,"cur":false}],'
+            b'"bad_folders":1,"folders_more":0,"unnamed":2,'
+            b'"paused":false,"album":0,"trans":"cross-fade","trans_ms":400,'
+            b'"interval_ms":60000,"order":"in turn","ready":"loading","next_in_ms":41234}')
+    check(pd(a.get("body", "")) == want and pd(a.get("status", "")) == b"200 OK"
+          and a.get("ncfg") == "0",
+          "GET state answers the one object, root spelled Gallery, rung answered as ms")
+
+    # ---- row 2: no card. The settings still answer; albums is empty and ready says so.
+    f.reset()
+    f.knob("mounted=0 ready=-2")
+    a = f.call(URIS["state"])
+    want = (b'{"albums":[],"bad_folders":0,"folders_more":0,"unnamed":0,'
+            b'"paused":false,"album":0,"trans":"cross-fade","trans_ms":400,'
+            b'"interval_ms":60000,"order":"in turn","ready":"nocard","next_in_ms":-1}')
+    check(pd(a.get("body", "")) == want and pd(a.get("status", "")) == b"200 OK",
+          "GET state with no card: the NVS truth stands, the card's halves empty")
+    f.reset()
+    f.alb("", 3)
+    f.knob("albrc=-1000")                               # NO_ENGINE: no table to answer
+    a = f.call(URIS["state"])
+    check(pd(a.get("body", "")).startswith(b'{"albums":[],"bad_folders":0'),
+          "…and a worker that never stood up answers the same empty table, not an error")
+
+    # ---- row 3: POST paused — one cfg_set in the dump, and the answer is the store's.
+    f.reset()
+    f.alb("", 12)
+    f.knob("nextms=41234")
+    a = post('{"paused":true}')
+    body = pd(a.get("body", ""))
+    check(a.get("ncfg") == "1" and pd(a.get("cfgw", "")) == b"paused=1"
+          and pd(a.get("status", "")) == b"200 OK"
+          and b'"paused":true' in body and body.startswith(b'{"albums":[')
+          and b'"next_in_ms":-1' in body,
+          "POST settings: one write, the answer is the re-read, and a pause ends the promise")
+
+    # ---- row 4: a name lands on its index; the re-read says so in numbers.
+    f.reset()
+    f.alb("", 12)
+    f.alb("2019 Road Trip", 8)
+    a = post('{"album":"2019 Road Trip"}')
+    body = pd(a.get("body", ""))
+    check(a.get("ncfg") == "1" and pd(a.get("cfgw", "")) == b"album=1"
+          and b'"album":1,' in body
+          and b'"name":"Gallery","count":12,"cur":false}' in body
+          and b'"name":"2019 Road Trip","count":8,"cur":true}' in body,
+          "POST settings: the page's name becomes the store's index, cur and all")
+
+    # ---- row 5: the refusals of §2's table, each writing NOTHING (ncfg=0 is the row).
+    f.reset()
+    f.alb("", 3)
+    f.alb("Birthday", 0)
+    f.alb("Road trip", 7)
+    for body, status, why in (
+            ('{"trans":"fade"}', 400, b'"error":"bad_trans"'),
+            ('{"trans_ms":300}', 400, b'"error":"bad_trans_ms"'),
+            ('{"album":"No Such Folder"}', 404, b'"error":"no_such_album"'),
+            ('{"album":17}', 400, b'"error":"album refused:'),
+            ('{"album":-1}', 400, b'"error":"album refused:'),
+            ('{"paused":"yes"}', 400, b'"error":"paused refused:'),
+            ('{"interval":9}', 400, b'"error":"interval refused:'),
+            ('{"interval":"30 s"}', 400, b'"error":"interval refused:'),
+            ('{"album":true}', 400, b'"error":"album refused:'),
+            ('{"album":9}', 400, b'"error":"no_such_album"')):
+        a = post(body)
+        check(a.get("ncfg") == "0" and pd(a.get("body", "")).find(why) >= 0
+              and pd(a.get("status", "")).startswith(("%d" % status).encode()),
+              "refusal %s: %d, %s, and zero writes (row 5)"
+              % (body, status, why.decode(errors="replace")))
+
+    # ---- row 6: a name the photo rule refuses is no_such_album too, in 400's coat —
+    # one word for both absences, and the tally beside it is where the split is told.
+    f.reset()
+    f.alb("", 3)
+    f.knob("tbad=1")
+    a = post('{"album":"Photos/Bad*Name"}')
+    check(pd(a.get("status", "")) == b"400 Bad Request"
+          and pd(a.get("body", "")) == b'{"error":"no_such_album"}' and a.get("ncfg") == "0",
+          "row 6: the walk-refused name answers the same word as the absent one, in 400's")
+
+    # ---- row 7: three keys in one body, one answer; and a partial failure keeps the first.
+    f.reset()
+    f.alb("", 12)
+    f.alb("2019 Road Trip", 8)
+    a = post('{"trans":"slide left","album":1,"paused":true}')
+    check(a.get("ncfg") == "3" and pd(a.get("cfgw", "")) == b"trans=2,album=1,paused=1"
+          and pd(a.get("status", "")) == b"200 OK"
+          and b'"trans":"slide left"' in pd(a.get("body", "")),
+          "three writes in the order the body named them, one re-read, one answer")
+    f.reset()
+    f.alb("", 12)
+    f.alb("2019 Road Trip", 8)
+    a = post('{"paused":true,"trans":"blend"}')
+    check(pd(a.get("status", "")) == b"400 Bad Request"
+          and pd(a.get("body", "")) == b'{"error":"bad_trans"}'
+          and a.get("ncfg") == "1" and pd(a.get("cfgw", "")) == b"paused=1",
+          "a failure mid-object answers for the key that failed and keeps the earlier write")
+
+    # ---- row 8: the cap straddled, the broken bodies, the %-escaped key.
+    f.reset()
+    pad = '{"paused":true}' + " " * (512 - len('{"paused":true}'))
+    a = post(pad)
+    check(pd(a.get("status", "")) == b"200 OK" and a.get("ncfg") == "1",
+          "exactly 512 bytes of body is read whole (the cap is the cap, not a suggestion)")
+    for body, why in ((pad + " ", b'"error":"bad_body"'),          # 513: one byte over
+                      ('{"paused":tru', b'"error":"bad_body"'),    # a truncated object
+                      ('{"paused":true\x00}', b'"error":"bad_body"'),   # a NUL in the body
+                      ('["paused"]', b'"error":"bad_body"'),       # a body with no object
+                      ('{"interval%41":1}', b'"error":"unknown field"')):
+        f.reset()
+        a = post(body)
+        check(pd(a.get("status", "")) == b"400 Bad Request"
+              and why in pd(a.get("body", "")) and a.get("ncfg") == "0",
+              "row 8: %.20r answers 400 %s" % (body, why.decode()))
+    f.reset()
+    f.knob("te=1")
+    f.body('{"paused":true}')
+    f.knob("clen=14")
+    a = f.call(URIS["settings"], method="POST")
+    check(pd(a.get("status", "")) == b"411 Length Required",
+          "a chunked body is refused the way crop refuses it")
+
+    # ---- the re-read rule, its own row: an accepted body never answers as itself.
+    f.reset()
+    f.alb("", 5)
+    a = post('{"trans":"zoom"}')
+    check(pd(a.get("body", "")).startswith(b'{"albums":[')
+          and b'"trans":"zoom"' in pd(a.get("body", "")),
+          "the answer is the state object, never the request wearing its clothes")
+    a = post('{"trans":"zoom","trans":"hard cut"}')
+    check(a.get("ncfg") == "1" and pd(a.get("cfgw", "")) == b"trans=4"
+          and b'"trans":"zoom"' in pd(a.get("body", "")),
+          "a second key says nothing the first did not: first wins, one write")
+
+    # ---- the store's own refusal, in the door's sentence — and the door's status, which
+    # for NO_MEM is the 500 of a server that could not write, not a 400 for the sender.
+    f.reset()
+    f.knob("cfgfail=1")
+    a = post('{"paused":true}')
+    check(pd(a.get("status", "")) == b"500 Internal Server Error"
+          and b'"error":"paused refused:' in pd(a.get("body", "")) and a.get("ncfg") == "0",
+          "a store that says NO_MEM is the door's sentence at the door's status, dump empty")
+    f.reset()
+    f.knob("appoff=1")
+    a = post('{"paused":true}')
+    check(pd(a.get("status", "")) == b"404 Not Found",
+          "no gallery row in the app table is the door's 404")
+
+    # ---- rows 9 and 10: the registry shape, unchanged by this step (row 9's other half
+    # is ck_lints: ten rows, each answered by the handler its path names).
+    f.reset()
+    a = f.call(URIS["state"], method="POST")
+    check(a.get("found") == "0", "a POST to state dispatches to nothing (§6's methods)")
+    a = f.call(URIS["settings"])
+    check(a.get("found") == "0", "a GET to settings dispatches to nothing too")
+    a = f.call("/api/v1/pages/gallery/state")
+    check(a.get("found") == "0", "the two new paths ride the same slug prefix: no other answers")
+    a = f.call("/photos/album/state")
+    check(a.get("found") == "0", "…and a path without the registry's shape reaches no handler")
+
+
 def ck_lints():
     """design §8's lints over the shipped orb_photo_http.c — gal3-4's rules, gal3-5's table."""
     raw = open(HTTP_C).read()
@@ -4042,7 +4367,7 @@ def ck_lints():
             check("EXT_RAM_BSS_ATTR" in raw.splitlines()[k] or "EXT_RAM_BSS_ATTR" in l,
                   "the file-scope array at line %d is PSRAM (§8)" % (k + 1))
     hs = [k for k, l in enumerate(lines) if re.match(r"static esp_err_t h_gal_", l)]
-    check(len(hs) == 9, "nine h_gal_ handlers, as the table has rows (got %d)" % len(hs))
+    check(len(hs) == 11, "eleven h_gal_ handlers, as the table has rows (got %d)" % len(hs))
     for k in hs:
         nxt = next(l for l in lines[k + 1:] if l.strip() and l.strip() not in ("{", ")) {"))
         check("gal_http_allowed(req)" in nxt,
@@ -4053,16 +4378,19 @@ def ck_lints():
           is not None,
           "delete-all's readdir batch is the one PSRAM static the §6 row names")
 
-    # §6's table, line by line, in its gal3-6 shape: registry rows under the gallery slug —
-    # eight paths, this order, these methods, these handlers, and nothing httpd-shaped left.
+    # §6's table plus ruling 29's thumb and gal7-4's two rows, line by line, in its gal3-6 shape:
+    # registry rows under the gallery slug — eleven paths, this order, these methods, these
+    # handlers, and nothing httpd-shaped left.
     want = [("list", "HTTP_GET"), ("preview", "HTTP_GET"), ("thumb", "HTTP_GET"), ("cropjpg", "HTTP_GET"),
             ("orig", "HTTP_GET"), ("add", "HTTP_POST"), ("crop", "HTTP_POST"),
-            ("delete", "HTTP_POST"), ("delete-all", "HTTP_POST")]
-    ROWS = re.compile(r'^\s*\{ "([\w-]+)",\s+(HTTP_(?:GET|POST)),\s+(h_gal_\w+) \},$', re.M)
+            ("delete", "HTTP_POST"), ("delete-all", "HTTP_POST"),
+            ("state", "HTTP_GET"), ("settings", "HTTP_POST")]
+    ROWS = re.compile(r'^\s*\{ "([\w-]+)",\s+(HTTP_(?:GET|POST)),\s+(h_gal_\w+) \},\s*(?:/\*.*)?$',
+                      re.M)
     def rows_of(t):
         return [(m.group(1), m.group(2)) for m in ROWS.finditer(t)]
     got = rows_of(raw)
-    check(got == want, "the table is §6's routes, ruling 29's thumb among them, in order and no others (%r)" % (got,))
+    check(got == want, "the table is §6's eleven routes in order and no others (%r)" % (got,))
     check([m.group(3) for m in ROWS.finditer(raw)] ==
           ["h_gal_" + p.replace("-", "_") for p, _ in want],
           "every row's handler is the one its path names")
@@ -4071,7 +4399,7 @@ def ck_lints():
           "the file never touches httpd's raw table again (gal3-6)")
     check(re.search(r'orb_page_routes_add\(\s*"gallery",\s*s_routes,\s*\n?\s*sizeof s_routes',
                     raw) is not None,
-          "the eight go up as one table under the gallery slug (§3.4)")
+          "the ten go up as one table under the gallery slug (§3.4)")
     check(re.search(r"esp_err_t orb_photo_http_init\(void\)", raw) is not None
           and re.search(r"\(void\)server", raw) is None,
           "the door is orb_photo_http_init(void), server-free")
@@ -4438,6 +4766,39 @@ MUTATIONS2 = [
     orb_photo_canon_name(name, g7canon);
     memcpy(name, g7canon, sizeof name);
     if (!gal_upload_name_ok(name))'''),
+    # ---- gal7-4: the five the spec names, and the sentences the routes must keep.
+    ("the trans validator clamps to hard cut instead of refusing",
+     r'''        *own = "bad_trans";''',
+     r'''        w = 0; goto land; (void)"bad_trans";'''),
+    ("the album count check is dropped: an index past the table is written anyway",
+     r'''            if (cnt < 0 || w >= cnt) {''',
+     r'''            if (cnt < 0) {'''),
+    ("the album name lookup falls back to index 0 instead of refusing",
+     r'''            w = gal_album_by_name(v->str);
+            if (w < 0) {''',
+     r'''            w = gal_album_by_name(v->str); if (w < 0) w = 0;
+            if (w < -1) {'''),
+    ("the settings answer echoes instead of re-reading the state",
+     r'''    return gal_err(req, "200 OK", gal_state);
+}
+
+/* The table,''',
+     r'''    return gal_err(req, "200 OK", "{\"state\":\"set\"}");
+}
+
+/* The table,'''),
+    ("next_in_ms is computed while paused: the -1 loses its first case",
+     r'''    if (paused || !orb_sd_mounted()) return -1;''',
+     r'''    if (!orb_sd_mounted()) return -1;'''),
+    ("a table row without its handler: state dispatches to the list's payload",
+     r'''    { "state",      HTTP_GET,  h_gal_state },''',
+     r'''    { "state",      HTTP_GET,  h_gal_list },'''),
+    ("the absent folder's refusal is downgraded from the table's 404",
+     r'''                *status = "404 Not Found";''',
+     r'''                *status = "400 Bad Request";'''),
+    ("the body cap answers 413 where the route promises bad_body in a 400",
+     r'''        return gal_refuse(req, "400 Bad Request", "{\"error\":\"bad_body\"}", 0);''',
+     r'''        return gal_refuse(req, "413 Payload Too Large", "{\"error\":\"too large\"}", 0);'''),
 ]
 
 

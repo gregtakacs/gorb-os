@@ -2,6 +2,10 @@
  "_": "the orb.* imports the OS binds; generated from main/app/orb_app_wasm.c s_binds by orbsdk.py binds --write",
  "binds": {
   "acos": "F(F)",
+  "album_count": "i()",
+  "album_name": "i(iii)",
+  "album_photos": "i(i)",
+  "album_select": "i(i)",
   "armed": "v(i)",
   "asin": "F(F)",
   "atan2": "F(FF)",
@@ -58,6 +62,7 @@
   "photo_nudge": "i(ii)",
   "photo_ready": "i()",
   "photo_show": "i(i)",
+  "photo_swap": "i(iii)",
   "place": "i(ii)",
   "place_zone": "i(iIi)",
   "places_gen": "i()",

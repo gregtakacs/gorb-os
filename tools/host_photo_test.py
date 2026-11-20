@@ -91,9 +91,13 @@ static uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE];
 static uint16_t acc[ORB_GAL_BAND_ROWS * ORB_GAL_SIDE * 4];
 static uint8_t src[1024 * 16 * 3];
 static uint8_t dst[1024 * 16 * 3];
-static uint8_t blob[4 + 32 + 2048 * 80];
+static uint8_t blob[4 + 32 + 2048 * 80 + ORB_GAL_ALBUM_TABLE_BYTES];   /* gal7-2: a full v2
+                                                                          file is records plus
+                                                                          a full name table */
 static gal_row_t rows[2100];
 static gal_walk_entry_t witems[2100];
+static gal_album_t albs[ORB_GAL_ALBUM_MAX];
+static gal_album_t walbs[ORB_GAL_ALBUM_MAX];
 
 static int hexv(int c)
 {
@@ -158,17 +162,54 @@ static void print_name(const char *n)
     }
 }
 
-/* rows and walk entries, as the protocol spells them: name,size,key,status,reason;sep */
+/* The album table crosses as slot 1 up, ';' joined and percent-encoded like a row
+ * name; "-" or empty is the bare root album. parse returns filled slots (1 at the
+ * root) or -1 for a spec that does not fit the format; print writes "none" when
+ * there is nothing but the root, so the test can read the whole line with a split. */
+static int parse_albs(char *s, gal_album_t *out)
+{
+    if (!s || !*s || !strcmp(s, "-")) {
+        memset(&out[0], 0, sizeof out[0]);
+        return 1;
+    }
+    memset(&out[0], 0, sizeof out[0]);
+    int n = 1;
+    char *save = NULL;
+    for (char *tok = strtok_r(s, ";", &save); tok; tok = strtok_r(NULL, ";", &save)) {
+        if ((uint32_t)n >= ORB_GAL_ALBUM_MAX) return -1;
+        const char *nm = pct(tok);
+        if (!*nm || strlen(nm) >= ORB_GAL_NAME_MAX) return -1;
+        strncpy(out[n].name, nm, ORB_GAL_NAME_MAX - 1);
+        n++;
+    }
+    return n;
+}
+
+static void print_albs(const gal_album_t *a, uint32_t n)
+{
+    if (n <= 1) {
+        printf("none");
+        return;
+    }
+    for (uint32_t i = 1; i < n; i++) {
+        printf("%s", i > 1 ? ";" : "");
+        print_name(a[i].name);
+    }
+}
+
+/* rows and walk entries, as the protocol spells them: name,size,key,status,reason,fails
+ * [,album] — gal7-2's seventh field rides through when the caller names one, and a walk
+ * entry adds its own fourth: name,size,key[,album]. */
 static uint32_t parse_rows(char *s, gal_row_t *out, uint32_t cap)
 {
     uint32_t n = 0;
     if (!s || !*s) return 0;
     char *save = NULL;
     for (char *tok = strtok_r(s, ";", &save); tok && n < cap; tok = strtok_r(NULL, ";", &save)) {
-        char *f[6] = { 0 };
+        char *f[7] = { 0 };
         int nf = 0;
         char *p = tok;
-        for (f[nf++] = p; nf < 6 && *p; p++)
+        for (f[nf++] = p; nf < 7 && *p; p++)
             if (*p == ',') { *p = 0; f[nf++] = p + 1; }
         if (nf < 6) break;
         memset(&out[n], 0, sizeof out[n]);
@@ -178,6 +219,7 @@ static uint32_t parse_rows(char *s, gal_row_t *out, uint32_t cap)
         out[n].status = (uint8_t)atoi(f[3]);
         out[n].reason = (uint8_t)atoi(f[4]);
         out[n].fails = (uint8_t)atoi(f[5]);
+        if (nf >= 7) out[n].album = (uint8_t)atoi(f[6]);
         n++;
     }
     return n;
@@ -193,6 +235,7 @@ static void print_rows(const gal_row_t *r, uint32_t n)
         printf("%s", i ? ";" : "");
         print_name(r[i].name);
         printf(",%u,%.12s,%u,%u,%u", r[i].size, r[i].key, r[i].status, r[i].reason, r[i].fails);
+        if (r[i].album) printf(",%u", (unsigned)r[i].album);   /* gal7-2: only when it moved */
     }
 }
 
@@ -202,16 +245,17 @@ static uint32_t parse_walk(char *s, gal_walk_entry_t *out, uint32_t cap)
     if (!s || !*s) return 0;
     char *save = NULL;
     for (char *tok = strtok_r(s, ";", &save); tok && n < cap; tok = strtok_r(NULL, ";", &save)) {
-        char *f[3] = { 0 };
+        char *f[4] = { 0 };
         int nf = 0;
         char *p = tok;
-        for (f[nf++] = p; nf < 3 && *p; p++)
+        for (f[nf++] = p; nf < 4 && *p; p++)
             if (*p == ',') { *p = 0; f[nf++] = p + 1; }
         if (nf < 3) break;
         memset(&out[n], 0, sizeof out[n]);
         strncpy(out[n].name, pct(f[0]), ORB_GAL_NAME_MAX - 1);
         out[n].size = (uint32_t)strtoul(f[1], NULL, 10);
         strncpy(out[n].key, f[2], ORB_GAL_KEY_HEX);
+        if (nf >= 4) out[n].album = (uint8_t)atoi(f[3]);
         n++;
     }
     return n;
@@ -420,6 +464,7 @@ int main(void)
             const uint32_t wcap = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
             char *rs = strsep(&p, " \n");
             char *out = strsep(&p, " \n");
+            char *as = strsep(&p, " \n");               /* gal7-2: the album table, optional */
             gal_index_t ix;
             memset(&ix, 0, sizeof ix);
             ix.rows = rows;
@@ -427,6 +472,9 @@ int main(void)
             ix.count = parse_rows(rs, rows, 2100);
             ix.generation = gen;
             ix.walk_cap = wcap;
+            ix.albums = albs;
+            ix.album_n = (uint32_t)(as ? parse_albs(as, albs) : 1);
+            if ((int)ix.album_n < 0) { printf("idxpack albspec\n"); continue; }
             const size_t n = gal_index_pack(&ix, blob, sizeof blob);
             wr_file(out, blob, n);
             printf("idxpack %zu %zu\n", n, gal_index_size(&ix));
@@ -440,7 +488,9 @@ int main(void)
             gal_index_t ix;
             memset(&ix, 0, sizeof ix);
             memset(rows, 0x5A, sizeof rows);              /* the untouched check's fingerprint */
+            memset(albs, 0x5A, sizeof albs);              /* ... and the table's */
             ix.rows = rows;
+            ix.albums = albs;
             ix.cap = cap;
             ix.generation = 7;
             ix.count = 3;
@@ -448,9 +498,42 @@ int main(void)
             unsigned char touched = 0;
             for (unsigned i = 0; i < sizeof rows; i++)
                 if (((unsigned char *)rows)[i] != 0x5A) touched = 1;
-            printf("idxload %d %u %u %u %u ", ok, ix.count, ix.generation, ix.walk_cap, touched);
-            if (ok) print_rows(rows, ix.count);
+            for (unsigned i = 0; i < sizeof albs; i++)
+                if (((unsigned char *)albs)[i] != 0x5A) touched = 1;
+            printf("idxload %d %u %u %u %u an=%u albs=", ok, ix.count, ix.generation,
+                   ix.walk_cap, touched, ok ? ix.album_n : 0);
+            if (ok) print_albs(ix.albums, ix.album_n); else printf("-");
+            printf(" fmt=%d ", ok ? (int)ix.format : 0);
+            if (ok) print_rows(rows, ix.count); else printf("-");
             printf("\n");
+        } else if (!strcmp(cmd, "idxloadv1")) {          /* gal7 §2.2: the migration's reader */
+            char *path = strsep(&p, " \n");
+            const uint32_t cap = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            FILE *fp = fopen(path, "rb");
+            if (!fp) { printf("idxloadv1 fopen\n"); continue; }
+            const size_t n = fread(blob, 1, sizeof blob, fp);
+            fclose(fp);
+            gal_index_t ix;
+            memset(&ix, 0, sizeof ix);
+            memset(rows, 0x5A, sizeof rows);
+            memset(albs, 0x5A, sizeof albs);
+            ix.rows = rows;
+            ix.albums = albs;
+            ix.cap = cap;
+            const bool ok = gal_index_unpack_v1(blob, n, &ix, cap);
+            unsigned char touched = 0;
+            for (unsigned i = 0; i < sizeof rows; i++)
+                if (((unsigned char *)rows)[i] != 0x5A) touched = 1;
+            printf("idxloadv1 %d %u %u %u %u ", ok, ix.count, ix.generation, ix.walk_cap, touched);
+            if (ok) print_rows(rows, ix.count);
+            printf(" an=%u fmt=%d\n", ok ? ix.album_n : 0, ok ? (int)ix.format : 0);
+        } else if (!strcmp(cmd, "idxfmt")) {             /* the version probe, gal7 §2.2 */
+            char *path = strsep(&p, " \n");
+            FILE *fp = fopen(path, "rb");
+            if (!fp) { printf("idxfmt fopen\n"); continue; }
+            const size_t n = fread(blob, 1, sizeof blob, fp);
+            fclose(fp);
+            printf("idxfmt %d\n", gal_index_fmt_of(blob, n));
         } else if (!strcmp(cmd, "cropjson")) {
             char *path = strsep(&p, " \n");
             char *name = pct(strsep(&p, " \n"));
@@ -534,17 +617,29 @@ int main(void)
             char *rs = strsep(&p, " \n");
             char *ws = strsep(&p, " \n");
             const uint32_t cap = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            const uint32_t gen = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            char *ias = strsep(&p, " \n");              /* gal7-2: the index's table, optional */
+            char *was = strsep(&p, " \n");              /* ... and the walk's, in slot order   */
             gal_index_t ix;
             memset(&ix, 0, sizeof ix);
             ix.rows = rows;
             ix.cap = cap;
             ix.count = parse_rows(rs, rows, 2100);
-            ix.generation = (uint32_t)strtoul(strsep(&p, " \n"), NULL, 10);
+            ix.albums = albs;
+            ix.album_n = (uint32_t)(ias ? parse_albs(ias, albs) : 1);
+            if ((int)ix.album_n < 0) { printf("merge ialts\n"); continue; }
+            ix.generation = gen;
             gal_walk_t wk;
             memset(&wk, 0, sizeof wk);
             wk.items = witems;
             wk.cap = 2100;
             wk.count = parse_walk(ws, witems, 2100);
+            if (was && *was && strcmp(was, "-") != 0) {
+                wk.albums = walbs;
+                int an = parse_albs(was, walbs);
+                if (an < 0) { printf("merge walts\n"); continue; }
+                wk.album_n = (uint32_t)an;
+            }
             static char pk[2100][13];
             gal_prune_t pr;
             memset(&pr, 0, sizeof pr);
@@ -556,6 +651,8 @@ int main(void)
             printf(" ");
             if (!pr.count) printf("-");
             for (uint32_t i = 0; i < pr.count; i++) printf("%s%.12s", i ? ";" : "", pr.keys[i]);
+            printf(" an=%u albs=", ix.album_n);
+            print_albs(ix.albums, ix.album_n);
             printf("\n");
         } else if (!strcmp(cmd, "band")) {
             char *out = strsep(&p, " \n");
@@ -673,11 +770,17 @@ int main(void)
                    ok ? (int)f.orient : -9, ok ? (unsigned)f.flags : 99, cross);
         } else if (!strcmp(cmd, "peekfits")) {             /* the one boundary, the peek's size */
             printf("peekfits %d\n", gal_peek_fits(strtoull(strsep(&p, " \n"), NULL, 10)));
-        } else if (!strcmp(cmd, "rnth")) {        /* gal2 §4: rowspec i [notot] — index and total */
+        } else if (!strcmp(cmd, "rnth")) {  /* gal2 §4, gal7-2: rowspec i [notot] [album] [altspec] */
             char *rs = strsep(&p, " \n"), *it = strsep(&p, " \n"), *mo = strsep(&p, " \n");
+            char *ab = strsep(&p, " \n"), *as = strsep(&p, " \n");
             const uint32_t n = parse_rows(rs, rows, 2100);
             int32_t tot = -7;
-            const int32_t at = gal_ready_nth(rows, n, atoi(it),
+            int32_t album = -1;                            /* gal7-2: -1 counts every album */
+            if (ab && *ab && strcmp(ab, "-") != 0) album = (int32_t)strtol(ab, NULL, 10);
+            gal_album_t *tab = albs;
+            int an = as && *as && strcmp(as, "-") != 0 ? parse_albs(as, albs) : 1;
+            if (an < 0) { printf("rnth albspec\n"); continue; }
+            const int32_t at = gal_ready_nth(rows, n, atoi(it), album, tab, (uint32_t)an,
                                              mo && !strcmp(mo, "notot") ? NULL : &tot);
             printf("rnth %d %d\n", at, tot);
         } else if (!strcmp(cmd, "map")) {
@@ -707,6 +810,8 @@ int main(void)
             ix.cap = 8;
             ix.rows = rows;
             ix.count = 1;
+            ix.albums = albs;                              /* gal7-2: a root-only table, so the */
+            ix.album_n = 1;                                /* refusal below is the row's name   */
             if (!gal_crop_rect(NULL, 1, 100, 100, &r)) m |= 1u;
             if (!gal_crop_rect(&c, 1, 0, 100, &r)) m |= 2u;
             if (!gal_crop_rect(&c, 1, 100, 100, NULL)) m |= 4u;
@@ -773,6 +878,8 @@ class Driver:
 D = 466                     # the panel's side, the same figure orb_disc.h and §4 use
 ROWS = 24                   # §2.2 step 4's band
 PAYLOAD = 343736            # §4: 171,868 RGB565 pixels
+ORB_GAL_NAME_MAX = 56       # the name field, the album names' field alike (gal7-2)
+ORB_GAL_ALBUM_MAX = 16      # table slots, root included (gal7-2)
 
 # ---------------------------------------------------------------------------------------
 # The references, in python. Where the C answers, this decides.
@@ -1070,11 +1177,23 @@ def cut_ref(seed):
     return bytes(out)
 
 
-def idx_bytes(rlist, gen=1, wcap=2048, recbytes=80, count=None, crc=None, fmt=1, flags=0,
-              magic=b"GALI", pad=80, rev=None):
-    """index.bin by hand, so the C pack is measured against a second pair of hands."""
+def idx_bytes(rlist, gen=1, wcap=2048, recbytes=80, count=None, crc=None, fmt=None, flags=0,
+              magic=b"GALI", pad=80, rev=None, albums=None, reserved28=None):
+    """index.bin by hand, so the C pack is measured against a second pair of hands.
+    gal7-2: fmt defaults to the shipped format. Rows may carry a seventh field,
+    the album byte; `albums` is the name table from slot 1 up, in sort order."""
+    if fmt is None:
+        fmt = 2
     n = len(rlist) if count is None else count
-    buf = bytearray(32 + len(rlist) * pad)
+    names = list(albums or [])
+    table = b""
+    if fmt >= 2:
+        for a in names:
+            ab = bytearray(ORB_GAL_NAME_MAX)
+            nb = a.encode()
+            ab[0:len(nb)] = nb
+            table += bytes(ab)
+    buf = bytearray(32 + len(rlist) * pad + len(table))
     buf[0:4] = magic
     buf[4:8] = t32(n)
     buf[8:12] = t32(gen)
@@ -1082,7 +1201,13 @@ def idx_bytes(rlist, gen=1, wcap=2048, recbytes=80, count=None, crc=None, fmt=1,
     buf[20:24] = t32(wcap)
     buf[24] = fmt
     buf[25] = flags
-    for i, (name, size, key, status, reason, fails) in enumerate(rlist):
+    if fmt >= 2:
+        buf[26:28] = struct.pack("<H", 1 + len(names))
+        if reserved28 is not None:
+            buf[28:30] = struct.pack("<H", reserved28)
+    for i, r in enumerate(rlist):
+        name, size, key, status, reason, fails = r[:6]
+        album = r[6] if len(r) > 6 else 0
         o = 32 + i * pad
         nb = name.encode()
         buf[o:o + len(nb)] = nb
@@ -1091,6 +1216,10 @@ def idx_bytes(rlist, gen=1, wcap=2048, recbytes=80, count=None, crc=None, fmt=1,
         buf[o + 73] = status
         buf[o + 74] = reason
         buf[o + 75] = fails
+        if fmt >= 2:
+            buf[o + 76] = album
+    if fmt >= 2:
+        buf[32 + len(rlist) * pad:] = table
     c = zlib.crc32(bytes(buf[32:])) & 0xFFFFFFFF if crc is None else crc
     buf[16:20] = t32(c)
     for pos, byte in (rev or []):
@@ -1105,22 +1234,48 @@ def qn(name):
 
 
 def rows_spec(rlist):
-    return ";".join("%s,%d,%s,%d,%d,%d" % ((qn(r[0]),) + tuple(r[1:])) for r in rlist) \
-        if rlist else "-"
+    """A row crosses as name,size,key,status,reason,fails[,album]: the seventh
+    field rides only when the caller's row carries one (gal7-2)."""
+    if not rlist:
+        return "-"
+    out = []
+    for r in rlist:
+        s = "%s,%d,%s,%d,%d,%d" % (qn(r[0]), r[1], r[2], r[3], r[4], r[5])
+        if len(r) > 6:
+            s += ",%d" % r[6]
+        out.append(s)
+    return ";".join(out)
 
 
 def walk_spec(wlist):
-    return ";".join("%s,%d,%s" % (qn(n), s, k) for n, s, k in wlist) if wlist else "-"
+    """A walk entry: name,size,key[,album]."""
+    if not wlist:
+        return "-"
+    out = []
+    for w in wlist:
+        s = "%s,%d,%s" % (qn(w[0]), w[1], w[2])
+        if len(w) > 3:
+            s += ",%d" % w[3]
+        out.append(s)
+    return ";".join(out)
+
+
+def albs_spec(names):
+    """An album table crosses as ';' joined percent-encoded names, slot 1 first
+    in sort order; the empty list is '-': the root album alone (gal7-2)."""
+    return ";".join(qn(n) for n in names) if names else "-"
 
 
 def parse_rows(tok):
+    """Always a 7-tuple: the album rides as the seventh field whether or not the
+    driver printed it (print_rows keeps a zero album back, gal7-2)."""
     out = []
     if tok == "-" or not tok:
         return out
     for r in tok.split(";"):
         f = r.split(",")
         out.append((urllib.parse.unquote(f[0]), int(f[1]), f[2], int(f[3]), int(f[4]),
-                    int(f[5])))
+                    int(f[5]), int(f[6]) if len(f) > 6 else 0))
     return out
 
 def hexs(b):
@@ -1502,10 +1657,12 @@ def ck_index(d, tmp):
     rows = [r1, r2, r3]
     path = os.path.join(tmp, "index.bin")
 
-    def pack(rlist, gen=1, wcap=2048):
+    def pack(rlist, gen=1, wcap=2048, albs=None):
         if os.path.exists(path):
             os.unlink(path)
-        out = d.ask("idxpack %d %d %s %s" % (gen, wcap, rows_spec(rlist), path)).split(" ")
+        spec = "" if albs is None else " " + albs_spec(albs)
+        out = d.ask("idxpack %d %d %s %s%s"
+                    % (gen, wcap, rows_spec(rlist), path, spec)).split(" ")
         blob = b""
         if int(out[1]) and os.path.exists(path):
             with open(path, "rb") as f:
@@ -1518,16 +1675,26 @@ def ck_index(d, tmp):
             f.write(blob)
         return d.ask("idxload %s %d" % (p, cap)).split(" ")
 
+    def got_rows(f):
+        # rows ride after the fmt= field: idxload prints ok count gen cap touched
+        # an=N albs=... fmt=F rows...
+        return parse_rows(" ".join(f[9:]))
+
+    def got_albs(f):
+        return [] if f[7] == "albs=none" else f[7].split("=", 1)[1].split(";")
+
     n, size, blob = pack(rows)
     check(n == 32 + 3 * 80 and size == n, "three rows pack to 272 bytes: %d" % n)
     check(blob == idx_bytes(rows), "and the file is design §4's layout, byte for byte")
     f = load(blob)
     check(f[1] == "1" and int(f[2]) == 3 and int(f[3]) == 1, "the round trip loads")
-    check(parse_rows(" ".join(f[6:])) == [tuple(r) for r in rows], "row for row")
+    check(got_rows(f) == [tuple(r) + (0,) for r in rows], "row for row")
+    check(f[6] == "an=1" and f[7] == "albs=none" and f[8] == "fmt=2",
+          "and a table-less file is still a format-2 one: %s %s %s" % (f[6], f[7], f[8]))
     rs = [("IMG_1234 (1), copy.jpg", 5, key_of("IMG_1234 (1), copy.jpg", 5), 1, 0, 0)]
     n, _, b5 = pack(rs)
-    check(n == 112 and b5 == idx_bytes(rs) and
-          parse_rows(" ".join(load(b5)[6:])) == [tuple(r) for r in rs],
+    check(n == 32 + 80 and b5 == idx_bytes(rs) and
+          got_rows(load(b5)) == [tuple(r) + (0,) for r in rs],
           "ruling 20: a name with spaces, brackets and a comma packs and loads byte for byte")
     check(pack([("a.jpg.", 5, key_of("a.jpg.", 5), 1, 0, 0)])[0] == 0,
           "and the packer refuses a name the photo rule refuses")
@@ -1543,7 +1710,7 @@ def ck_index(d, tmp):
     b2[16:20] = t32(zlib.crc32(bytes(b2[32:])) & 0xFFFFFFFF)
     got = load(bytes(b2))
     n0 = bytes(b2[32:32 + 56]).split(b"\0")[0].decode()
-    check(got[1] == "1" and " " in n0 and parse_rows(" ".join(got[6:]))[0][0] == n0,
+    check(got[1] == "1" and " " in n0 and got_rows(got)[0][0] == n0,
           "ruling 20: a stored name with a space loads (crc re-sealed): %r %s" % (n0, got[:2]))
     b2[33:36] = b"a*b"
     b2[16:20] = t32(zlib.crc32(bytes(b2[32:])) & 0xFFFFFFFF)
@@ -1558,11 +1725,18 @@ def ck_index(d, tmp):
     b5[74] = 8
     check(load(bytes(b5))[1] == "0", "and a reason past WRITE")
     b6 = bytearray(blob)
-    b6[76] = 1
-    check(load(bytes(b6))[1] == "0", "and a reserved byte that is not 0")
+    b6[28] = 1
+    check(load(bytes(b6))[1] == "0", "a format-2 file with reserved bytes at 28 that are not 0")
+    b6 = bytearray(blob)
+    b6[32 + 77] = 1
+    b6[16:20] = t32(zlib.crc32(bytes(b6[32:])) & 0xFFFFFFFF)
+    check(load(bytes(b6))[1] == "0", "and a reserved tail byte that is not 0")
     b7 = bytearray(blob)
-    b7[24] = 2
+    b7[24] = 3
     check(load(bytes(b7))[1] == "0", "a format the reader is not")
+    b7b = bytearray(blob)
+    b7b[24] = 1
+    check(load(bytes(b7b))[1] == "0", "and a v1 file: that is the migration's door, not ours")
     b8 = bytearray(blob)
     b8[4:8] = t32(4)
     check(load(bytes(b8))[1] == "0", "a count past the records is a refusal, not a read")
@@ -1588,6 +1762,106 @@ def ck_index(d, tmp):
     lies[12:16] = t32(79)
     f = load(bytes(lies), cap=2048, name="lie.bin")
     check(f[1] == "0", "a 2048-record file whose header says 79 record bytes refuses")
+
+    # ---- gal7-2 §2.2: the version probe, the migration's reader, the name table ----
+    def probe(bl, name="p.bin"):
+        p = os.path.join(tmp, name)
+        with open(p, "wb") as fp:
+            fp.write(bl)
+        return d.ask("idxfmt %s" % p).split(" ")[1]
+
+    def loadv1(bl, cap=2048, name="v1.bin"):
+        p = os.path.join(tmp, name)
+        with open(p, "wb") as fp:
+            fp.write(bl)
+        return d.ask("idxloadv1 %s %d" % (p, cap))
+
+    def reseal(bl):
+        c = bytearray(bl)
+        c[16:20] = t32(zlib.crc32(bytes(c[32:])) & 0xFFFFFFFF)
+        return bytes(c)
+
+    v1 = idx_bytes(rows, fmt=1)
+    check(len(v1) == 32 + 3 * 80, "a v1 file is the header and the records alone")
+    check(probe(v1) == "1", "the probe calls a v1 cache a one")
+    check(probe(blob) == "2", "and ours a two")
+    check(probe(bytes(16)) == "0", "one too short to read probes as none of ours")
+    check(probe(b"XXXX" + blob[4:]) == "0", "and so does one under another magic")
+    check(load(v1)[1] == "0", "the format-2 reader refuses a format-1 file: that is the "
+                              "migration's door, not a re-walk")
+    out = loadv1(v1)
+    fv = out.split(" ")
+    check(fv[1] == "1" and int(fv[2]) == 3 and int(fv[3]) == 1,
+          "the migration's reader takes the v1 file whole: %s" % out[:40])
+    check(out.endswith(" an=1 fmt=1"), "and hands back the root album alone: %s" % out[-12:])
+    check(parse_rows(fv[6].rsplit(" an=", 1)[0]) == [tuple(r) + (0,) for r in rows],
+          "every row lands in the root album")
+    check(loadv1(blob).split(" ")[1] == "0", "and the v1 reader refuses a format-2 file")
+    check(loadv1(reseal(v1[:len(v1) - 1])).split(" ")[1] == "0", "as it refuses a short one")
+
+    # the name table, and the album byte inside the record
+    AR = ("Beach.jpg", 100, key_of("Beach.jpg", 100), 1, 0, 0, 1)
+    HR = ("House.jpg", 200, key_of("House.jpg", 200), 0, 0, 0, 2)
+    LR = ("loose.jpg", 300, key_of("loose.jpg", 300), 1, 0, 0, 0)
+    two = [AR, HR, LR]
+    n, size, tb = pack(two, albs=["Beach", "House"])
+    check(n == 32 + 3 * 80 + 2 * 56 and size == n,
+          "two albums ride behind three rows: %d" % n)
+    check(tb == idx_bytes(two, albums=["Beach", "House"]),
+          "byte for byte: album byte at 76, names NUL-padded to 56 behind the records")
+    f = load(tb)
+    check(f[1] == "1" and f[6] == "an=3" and got_albs(f) == ["Beach", "House"],
+          "the round trip names the table: %s %s" % (f[6], f[7]))
+    check(got_rows(f) == [AR, HR, LR], "row for row, album for album")
+    c = bytearray(tb)
+    c[-4] ^= 0xFF
+    check(load(bytes(c))[1] == "0", "the crc covers the name table: a flip there is a refusal")
+    mod = bytearray(tb)
+    mod[32 + 240] = ord("f")                               # Beach -> feach: legal, sorted, clean
+    check(load(reseal(bytes(mod)))[1] == "0",
+          "a swapped-in name with the crc re-sealed over the records alone is still not our file")
+    check(load(reseal(bytes(c)))[1] == "0",
+          "re-sealed, the flipped byte is padding that is not NUL: still a refusal")
+    c = bytearray(tb)
+    c[32 + 240 + 56:32 + 240 + 112] = b"Aaron" + bytes(51)     # slot 2, before slot 1
+    check(load(reseal(bytes(c)))[1] == "0", "a name table that breaks the sort refuses")
+    c = bytearray(tb)
+    c[32 + 240 + 56:32 + 240 + 112] = b"Beach" + bytes(51)      # slot 2 := slot 1's twin
+    check(load(reseal(bytes(c)))[1] == "0", "as does a duplicate")
+    c = bytearray(tb)
+    c[32 + 240 + 56:32 + 240 + 112] = b"Bad Name*" + bytes(47)
+    check(load(reseal(bytes(c)))[1] == "0", "as does a name the photo rule refuses")
+    c = bytearray(tb)
+    c[32 + 240:32 + 240 + 56] = bytes(56)                     # slot 1 stored empty
+    check(load(reseal(bytes(c)))[1] == "0", "and a stored slot with no name in it")
+    c = bytearray(tb)
+    c[26:28] = struct.pack("<H", 0)
+    check(load(bytes(c))[1] == "0", "an album count of zero refuses: the root album always exists")
+    c = bytearray(tb)
+    c[26:28] = struct.pack("<H", 17)
+    check(load(bytes(c))[1] == "0", "and one past the sixteenth refuses: the table is bounded")
+    c = bytearray(tb)
+    c[32 + 2 * 80 + 76] = 3
+    check(load(reseal(bytes(c)))[1] == "0",
+          "a row whose album byte names a slot the table lacks refuses the load")
+    check(pack([("a.jpg", 1, key_of("a.jpg", 1), 1, 0, 0, 2)])[0] == 0,
+          "the packer refuses a row past its own table")
+    check(pack(two, albs=["Beach", "Beach"])[0] == 0, "and a table holding a duplicate")
+    check(pack(two, albs=["House", "Beach"])[0] == 0, "and a table that is not in name order")
+    check(pack(two, albs=["Bad*Name"])[0] == 0, "and a name the photo rule refuses")
+    check("albspec" in d.ask("idxpack 1 2048 %s %s %s" % (rows_spec(rows), path, "a" * 60)),
+          "the driver itself refuses a name too long to be a slot")
+    erows = [("E%02d.jpg" % i, i + 1, key_of("E%02d.jpg" % i, i + 1), 1, 0, 0,
+              i % 16 if i % 16 else 15) for i in range(64)]
+    enames = ["a%02d" % i for i in range(1, 16)]           # 15 names: slots 1..15, root is 0
+    n, _, eb = pack(erows, albs=enames)
+    check(n == 32 + 64 * 80 + 15 * 56, "the sixteenth album slot packs: %d" % n)
+    check(eb == idx_bytes(erows, albums=enames),
+          "and the whole sixteen-slot file is the layout, byte for byte")
+    f = load(eb, name="edge.bin")
+    check(f[1] == "1" and f[6] == "an=16" and len(got_albs(f)) == 15, "and loads back whole")
+    check(got_rows(f) == [tuple(r) for r in erows], "row for row, album for album, at the edge")
+
 
 
 def row_bits(f):
@@ -1994,11 +2268,18 @@ def ck_crops(d, tmp):
 
 def ck_merge(d):
     """Design §4's five transitions, in walk order, deterministic."""
-    def ask(rlist, wlist, cap=2048, gen=1):
-        out = d.ask("merge %s %s %d %d"
-                    % (rows_spec(rlist), walk_spec(wlist), cap, gen)).split(" ")
+    def ask(rlist, wlist, cap=2048, gen=1, ialbs=None, walbs=None):
+        cmd = "merge %s %s %d %d" % (rows_spec(rlist), walk_spec(wlist), cap, gen)
+        if ialbs is not None or walbs is not None:
+            cmd += " " + albs_spec(ialbs or []) + " " + albs_spec(walbs or [])
+        out = d.ask(cmd).split(" ")
         return dict(moved=out[1], count=int(out[2]), gen=int(out[3]), requeue=int(out[5]),
-                    rows=parse_rows(out[6]), prune=[] if out[7] == "-" else out[7].split(";"))
+                    rows=[r[:6] for r in parse_rows(out[6])],
+                    frows=parse_rows(out[6]),
+                    prune=[] if out[7] == "-" else out[7].split(";"),
+                    an=int(out[8].split("=")[1]) if len(out) > 8 else 1,
+                    albs=[] if len(out) < 10 or out[9] == "albs=none"
+                         else out[9].split("=", 1)[1].split(";"))
 
     k = lambda n, s: key_of(n, s)
     A = ("a.jpg", 1000, k("a.jpg", 1000))
@@ -2075,6 +2356,40 @@ def ck_merge(d):
     f = ask([("a.jpg", 1000, A[2], 1, 0, 0)], [("a/b.jpg", 1, "0" * 12)])
     check(f["count"] == 0 and f["prune"] == [A[2]] and f["moved"] == "1",
           "an entry the walk's own rule refuses joins nothing, so the row it stands for dies: %s" % f)
+    # gal7-2 §2: the walk's table is the truth, rows follow their folder, and an
+    # album the walk's table does not hold is a listing this merge refuses to carry.
+    W1 = ("a.jpg", 1000, A[2], 1)                       # a.jpg under folder slot 1
+    f = ask([], [W1], walbs=["Beach"])
+    check(f["count"] == 1 and f["frows"][0][6] == 1 and f["an"] == 2 and f["albs"] == ["Beach"],
+          "a new name walked out of a folder is born in that folder, table adopted: %s" % f)
+    f = ask([("a.jpg", 1000, A[2], 1, 0, 0)], [W1], walbs=["Beach"])
+    check(f["moved"] == "1" and f["frows"] == [("a.jpg", 1000, A[2], 1, 0, 0, 1)],
+          "a READY row the walk found in a folder picks the folder up: %s" % f)
+    f = ask([("a.jpg", 1000, A[2], 1, 0, 0, 1)], [W1], ialbs=["Beach"], walbs=["Beach"])
+    check(f["moved"] == "0" and f["gen"] == 1 and f["frows"][0][6] == 1,
+          "same folder, same key: the row stands and the file is not re-rendered")
+    f = ask([("a.jpg", 1000, A[2], 1, 0, 0, 2)], [W1], ialbs=["Beach", "House"],
+            walbs=["Beach"])
+    check(f["moved"] == "1" and f["frows"][0][6] == 1,
+          "the file left House and came back under Beach: the row follows, the render stands: %s"
+          % f)
+    f = ask([("a.jpg", 1000, A[2], 1, 0, 0)], [("a.jpg", 1000, A[2], 5)], walbs=["Beach"])
+    check(f["count"] == 0 and f["prune"] == [A[2]] and f["an"] == 2,
+          "an entry naming an album the walk's table lacks joins nothing: the row dies: %s" % f)
+    f = ask([], [W1], walbs=["Bad*Name"])
+    check(f["an"] == 1 and f["count"] == 0,
+          "a table that breaks its own rule is not adopted at all, entry and all")
+    f = ask([("a.jpg", 1000, A[2], 1, 0, 0, 1)], [("a.jpg", 1000, A[2], 2)],
+            ialbs=["Beach", "House"], walbs=["Beach", "House"])
+    check(f["an"] == 3 and f["albs"] == ["Beach", "House"] and f["frows"][0][6] == 2,
+          "the walk's table rides over verbatim and the row follows its slot: %s" % f["albs"])
+    f = ask([], [("a.jpg", 1000, A[2], 1), ("b.jpg", 1000, B[2], 2)], walbs=["Beach", "House"])
+    check(f["count"] == 2 and [r[6] for r in f["frows"]] == [1, 2] and f["an"] == 3,
+          "two folders, two births, the slots the walk named")
+    f = ask([("a.jpg", 1000, A[2], 1, 0, 0, 1)], [("a.jpg", 1000, A[2], 0)],
+            ialbs=["Beach"], walbs=["Beach"])
+    check(f["moved"] == "1" and f["frows"][0][6] == 0,
+          "a file moved out of its folder back to the root: the album byte follows it home")
 
 
 def ck_band(d, tmp):
@@ -2459,6 +2774,22 @@ def lint_walk_holds(text):
                 and not any(a <= i <= b for a, b in brackets):
             bad.append("line %d: a directory call or a stat outside every card hold"
                        % (base + i + 1))
+    return bad
+
+
+def lint_walk_albums(text):
+    """gal7-2 ruling 25 as text: every entry the walk hands the merge carries the id of
+    the album that owns it — the root's path stamps 0, the descent's stamps its
+    folder's slot — and the descent is one level deep, a loop: neither walk function
+    ever calls itself."""
+    bad = []
+    if text.count("ents[n].album = 0;") != 1:
+        bad.append("the walk's root entries have lost their zero stamp")
+    if text.count("ents[*n].album = (uint8_t)id;") != 1:
+        bad.append("the descent's entries have lost their folder's stamp")
+    for fn, want in (("gal_walk_photos", 2), ("gal_walk_one_folder", 2)):
+        if len(re.findall(re.escape(fn) + r"\s*\(", text)) != want:
+            bad.append(fn + " is not one definition and one call: the descent grew recursion")
     return bad
 
 
@@ -3273,6 +3604,8 @@ def ck_engine_lints():
     bad = lint_tile(photo)
     check(not bad, "the display tile is lent only in the reader, never in the writer: "
           + "; ".join(bad[:3]))
+    bad = lint_walk_albums(photo)
+    check(not bad, "gal7-2's descent is one level, both paths stamped: " + "; ".join(bad[:3]))
     ck_plane_lints()
     bad = ck_peek_lints()
     check(not bad, "gal6 §4's shapes hold in the shipped text: " + "; ".join(bad[:3]))
@@ -3431,6 +3764,13 @@ int main(void)
     extern void orb_fx_plane_start(void);
     extern int orb_fx_ix_set(int gen, const char *spec);
     extern void orb_fx_ix_row(int i, char *out, size_t n);
+    extern int orb_fx_ix_albums_set(const char *spec);          /* gal7-2 */
+    extern void orb_fx_ix_album(int id, char *out, size_t n);   /* gal7-2 */
+    extern int orb_fx_ix_amerge(const char *name);              /* gal7-2 */
+    extern void orb_fx_ix_migrate(int fmt);                     /* gal7-2 */
+    extern void orb_fx_ix_state(char *out, size_t n);           /* gal7-2 */
+    extern int orb_fx_walk_dir_kind(const char *name);          /* gal7-2 */
+    extern int orb_fx_migration_verdict(int fmt_ver, int folders_seen);   /* gal7-2 */
     extern int orb_fx_planereq(int slot, int rowi, int mode);
     extern void orb_fx_plane_info(int slot, char *out, size_t n);
     extern void orb_fx_plane_timing(unsigned long long *h, unsigned long long *r,
@@ -3721,6 +4061,46 @@ int main(void)
             printf("ixrow %s\n", rb);
         } else if (!strcmp(cmd, "ixgen")) {
             printf("ixgen %u\n", orb_photo_gen());
+        } else if (!strcmp(cmd, "ixalbs")) {                   /* gal7-2: set the fixture table */
+            printf("ixalbs %d\n", orb_fx_ix_albums_set(p ? p : "-"));
+        } else if (!strcmp(cmd, "ixalb")) {                          /* gal7-2: read album id */
+            char ab[ORB_GAL_NAME_MAX + 8];
+            orb_fx_ix_album(atoi(strsep(&p, " \n")), ab, sizeof ab);
+            printf("ixalb %s\n", ab);
+        } else if (!strcmp(cmd, "selcount")) {                          /* gal7-2 §2.3 */
+            printf("selcount %d\n", (int)orb_photo_album_count());
+        } else if (!strcmp(cmd, "selname")) {                    /* id [cap] — name and its rc */
+            const int id = atoi(strsep(&p, " \n"));
+            const int cap = p && *p ? atoi(strsep(&p, " \n")) : 80;
+            char nb[ORB_GAL_NAME_MAX];
+            memset(nb, 0xAA, sizeof nb);
+            const int32_t rc = orb_photo_album_name(id, nb, cap);
+            printf("selname rc=%d name=%s\n", rc, rc >= 0 ? nb : "-");
+        } else if (!strcmp(cmd, "selphotos")) {                            /* album i */
+            printf("selphotos %d\n", (int)orb_photo_album_photos(atoi(strsep(&p, " \n"))));
+        } else if (!strcmp(cmd, "sel")) {                        /* i — select, then rcount/gen */
+            const int32_t rc = orb_photo_album_select(atoi(strsep(&p, " \n")));
+            printf("sel rc=%d rcount=%d gen=%u\n", (int)rc, orb_photo_ready_count(),
+                   orb_photo_gen());
+        } else if (!strcmp(cmd, "migverdict")) {         /* gal7 §2.2: fmt folders -> branch */
+            printf("migverdict %d\n", orb_fx_migration_verdict(atoi(strsep(&p, " \n")),
+                                                                atoi(strsep(&p, " \n"))));
+        } else if (!strcmp(cmd, "dirkind")) {           /* gal7-2: plain name -> kind */
+            char *nm = strsep(&p, " \n");
+            printf("dirkind %d\n", orb_fx_walk_dir_kind(nm && *nm && strcmp(nm, "-")
+                                                        ? nm : NULL));
+        } else if (!strcmp(cmd, "amerge")) {            /* gal7-2: NAME into the live table */
+            char *nm = strsep(&p, " \n");
+            printf("amerge %d\n", orb_fx_ix_amerge(nm && *nm && strcmp(nm, "-") ? nm : NULL));
+        } else if (!strcmp(cmd, "fxmigapply")) {   /* gal7 §2.2: re-key the fixture index */
+            char sb[96];
+            orb_fx_ix_migrate(atoi(strsep(&p, " \n")));
+            orb_fx_ix_state(sb, sizeof sb);
+            printf("fxmigapply %s\n", sb);
+        } else if (!strcmp(cmd, "ixstate")) {                        /* gal7-2: witness line */
+            char sb[96];
+            orb_fx_ix_state(sb, sizeof sb);
+            printf("ixstate %s\n", sb);
         } else if (!strcmp(cmd, "planereq")) {
             char *s = strsep(&p, " \n"), *r = strsep(&p, " \n"), *m = strsep(&p, " \n");
             char ib[300];
@@ -4139,12 +4519,17 @@ def ck_ready_fmt(d):
         check(fits(sz) == want, "gal_disc_fits(%d) is %d: the header plus the payload exactly"
               % (sz, int(want)))
 
-    def nth(spec, i, notot=False):
-        t = d.ask("rnth %s %d%s" % (spec, i, " notot" if notot else ""))
+    def nth(spec, i, notot=False, album="-", alts=None):
+        t = d.ask("rnth %s %d %s %s %s"
+                  % (spec, i, "notot" if notot else "-", album,
+                     albs_spec(alts) if alts is not None else "-"))
         return [int(x) for x in t.split(" ")[1:]]
 
     def row(nm, sz, st):
         return "%s,%d,000000000000,%d,0,0" % (nm, sz, st)
+
+    def rowal(nm, sz, st, al):
+        return "%s,%d,000000000000,%d,0,0,%d" % (nm, sz, st, al)
 
     pend = ";".join(row("p%d" % k, 100, 0) for k in range(4))
     check(nth(pend, 0) == [-1, 0], "an all-PENDING index has no row to show")
@@ -4164,6 +4549,135 @@ def ck_ready_fmt(d):
                       enumerate([1, 0, 0, 1, 4, 1, 2])])
     check(nth(moved, 0) == [0, 3] and nth(moved, 2) == [5, 3],
           "the same statuses in another order answer different indices: walk order rules")
+    # gal7-2 §2.3: the same numbering with an album filter on top of the READY one.
+    albmix = ";".join(rowal("x%d" % k, 10, s, a) for k, (s, a) in enumerate(
+        [(1, 0), (1, 1), (0, 1), (1, 1), (1, 2), (2, 0), (1, 0)]))
+    tab = ["Beach", "House"]
+    check(nth(albmix, 0, alts=tab) == [0, 5] and nth(albmix, 4, alts=tab) == [6, 5],
+          "no filter, all five READY rows: the whole gallery is album -1")
+    check(nth(albmix, 0, album=1, alts=tab) == [1, 2]
+          and nth(albmix, 1, album=1, alts=tab) == [3, 2],
+          "album 1's own numbering: x1 and x3 are its 0 and 1")
+    check(nth(albmix, 0, album=0, alts=tab) == [0, 2]
+          and nth(albmix, 1, album=0, alts=tab) == [6, 2],
+          "the root album counts the loose files by themselves")
+    check(nth(albmix, 0, album=2, alts=tab) == [4, 1] and nth(albmix, 1, album=2, alts=tab) == [-1, 1],
+          "a one-photo album answers 0 and nothing past it")
+    check(nth(albmix, 0, album=5, alts=tab) == [-1, 0],
+          "a filter naming a slot the table lacks counts none: the app gets an empty album, not a crash")
+    check(nth(albmix, 0, album=2, alts=["Beach"]) == [-1, 0],
+          "and a filter the caller's own table cannot name counts none too")
+
+
+def ck_albums_os(ed):
+    """gal7-2's engine half, on the fixture card: the descent's kind rule, the walk's
+    table merge, the migration's verdict and apply, and the selection the four new
+    imports drive — count, name, photos, select — with the served gen's second term."""
+    def kv(cmd):
+        return ed.kv(ed.ask(cmd))
+
+    # ---- the descent's one rule (dirkind): ALBUM 1, SKIP 2, OTHER 3 -------------------
+    for nm, want in ((".", 2), ("..", 2), ("Beach", 1), ("IMG 1.jpg", 1),
+                     ("._Beach", 3), ("Bad*Name", 3), ("..x", 3), ("a.jpg.tmp", 1)):
+        got = ed.ask("dirkind %s" % nm).split(" ")[1]
+        check(int(got) == want, "dirkind %s is %d: %s" % (nm, want,
+              "a folder the descent opens" if want == 1 else
+              "walked past in silence" if want == 2 else "not an album, and it is said so"))
+    check(ed.ask("dirkind -").split(" ")[1] == "3", "a null name is OTHER, never a crash")
+
+    # ---- the walk's table merge (amerge): sort, share, and the two refusals -----------
+    ed.ask("planestart")
+    ids = [int(ed.ask("amerge %s" % n).split(" ")[1]) for n in ("Beach", "Apple")]
+    check(ids == [1, 1], "Beach opens slot 1 and Apple sorts ahead of it into slot 1: %s" % ids)
+    check(ed.ask("ixalb 1").split(" ", 1)[1].strip() == "Apple"
+          and ed.ask("ixalb 2").split(" ", 1)[1].strip() == "Beach",
+          "and Beach slid up, the table still sorted")
+    check(int(ed.ask("amerge Apple").split(" ")[1]) == 1,
+          "the second sighting of a folder shares its slot: one folder, one id")
+    check(int(ed.ask("amerge Bad*Name").split(" ")[1]) == -1,
+          "a name the photo rule refuses answers -1 and enters nothing")
+    check(int(ed.ask("amerge -").split(" ")[1]) == -1, "as does no name at all")
+    full = ["f%02d" % i for i in range(12)]
+    ids = [int(ed.ask("amerge %s" % n).split(" ")[1]) for n in full]
+    check(min(ids) == 3 and max(ids) == 14 and ed.ask("ixstate").split("an=")[1]
+          .split()[0] == "15",
+          "twelve more fill the table to fourteen names and the root: ids %s..%s"
+          % (min(ids), max(ids)))
+    check(int(ed.ask("amerge zz").split(" ")[1]) == 15,
+          "the fifteenth folder still finds a slot: the root's own is not counted")
+    check(int(ed.ask("amerge last").split(" ")[1]) == -2,
+          "the sixteenth name is -2: folders_more tallies it, the card never sees it")
+    check(int(ed.ask("amerge Apple").split(" ")[1]) == 1,
+          "a full table still shares a name it already holds: one folder, one id, no eviction")
+    check(ed.ask("ixalb 1").split(" ", 1)[1].strip() == "Apple"
+          and ed.ask("ixalb 2").split(" ", 1)[1].strip() == "Beach"
+          and ed.ask("ixalb 15").split(" ", 1)[1].strip() == "zz",
+          "and the fifteen names stand where the sort put them")
+
+    # ---- the fixture table set (ixalbs) and the migration verdict ---------------------
+    check(ed.ask("ixalbs Beach;House").split(" ")[1] == "3", "a two-name set is three slots")
+    check(ed.ask("ixalbs Beach;Beach").split(" ")[1] == "-1"
+          or ed.ask("ixalbs Beach;Beach").split(" ")[1] == "2",
+          "a spec of one name twice answers the shared slot or refuses, never two slots")
+    check(ed.ask("ixalbs Bad*Name").split(" ")[1] == "-1", "and a refused name refuses the set")
+    check(ed.ask("ixalbs " + ";".join("a%d" % i for i in range(16))).split(" ")[1] == "-2",
+          "sixteen names do not fit beside the root: the set is refused whole")
+    for fmt, seen, want in ((1, 0, 0), (1, 1, 1), (0, 0, 1), (3, 0, 1), (2, 0, 1)):
+        got = ed.ask("migverdict %d %d" % (fmt, seen)).split(" ")[1]
+        check(int(got) == want,
+              "verdict(fmt=%d, folders=%d) is %s: %s" % (fmt, seen, got,
+              "upgrade in place" if want == 0 else "re-walk"))
+
+    # ---- the apply half: a v1 index re-keys without moving anything else --------------
+    ed.ask("planestart")
+    ed.ask("ixset 7 a.jpg,10,000000000000,1,0,0,3;b.jpg,10,000000000001,0,0,0,1")
+    ed.ask("ixalbs Beach;House")
+    f = kv("fxmigapply 1")
+    check(f["fmt"] == "2" and f["an"] == "1" and f["count"] == "2" and f["r0al"] == "0",
+          "the upgrade re-keys to two rows at album zero under a root-only table: %s" % f)
+    check(ed.ask("ixalb 1").split(" ", 1)[1].strip() == "-",
+          "and the adopted table is gone: slot 1 does not exist to name")
+    check(ed.ask("ixgen").split(" ")[1] == "7",
+          "the served gen did not move: an upgrade re-keys the cache, it did not change the gallery")
+
+    # ---- the selection: count, name, photos, select, and the gen's second term --------
+    ed.ask("planestart")
+    ed.ask("ixset 7 a.jpg,10,000000000000,1,0,0,0;b.jpg,10,000000000001,1,0,0,1;"
+           "c.jpg,10,000000000002,1,0,0,1;d.jpg,10,000000000003,0,0,0,1;e.jpg,10,"
+           "000000000004,1,0,0,0")
+    ed.ask("ixalbs Beach")
+    check(ed.ask("selcount").split(" ")[1] == "2", "two albums: the root and Beach")
+    f = kv("selname 0")
+    check(f["rc"] == "0" and f["name"] == "",
+          "the root's name is the empty string the app spells Gallery: %s" % f)
+    f = kv("selname 1 80")
+    check(f["rc"] == "5" and f["name"] == "Beach", "Beach answers its five bytes verbatim: %s" % f)
+    f = kv("selname 1 5")
+    check(f["rc"] == "-1002",
+          "a cap that cannot hold the name and its NUL is refused whole, not cut short: %s" % f)
+    f = kv("selname 1 6")
+    check(f["rc"] == "5" and f["name"] == "Beach", "the exact fit — five bytes and a NUL — writes")
+    f = kv("selname 2")
+    check(f["rc"] == "-1001", "slot 2 of a two-slot table is NO_ALBUM, not a crash")
+    check(ed.ask("selphotos 1").split(" ")[1] == "2",
+          "Beach holds two READY photos: b and c, the PENDING one not counted")
+    check(ed.ask("selphotos 0").split(" ")[1] == "2", "the root holds a and e")
+    check(ed.ask("selphotos 5").split(" ")[1] == "-1001", "and a slot the table lacks counts none")
+    f = kv("sel 1")
+    check(f["rc"] == "0" and f["rcount"] == "2", "selecting Beach shows its two: %s" % f)
+    g1 = f["gen"]
+    check(int(g1) == 8, "and the served gen moved once, the selection's term: %s" % f["gen"])
+    f = kv("sel 1")
+    check(f["rc"] == "0" and f["gen"] == g1,
+          "selecting the album already selected answers OK and moves nothing at all: %s" % f)
+    f = kv("sel 0")
+    check(f["rc"] == "0" and int(f["gen"]) == int(g1) + 1 and f["rcount"] == "2",
+          "back to the root: the gen moves again, the root has its own two: %s" % f)
+    f = kv("sel 9")
+    check(f["rc"] == "-1001" and f["gen"] != g1 and int(f["gen"]) == int(g1) + 1,
+          "a select of an album that is not there is NO_ALBUM and moves nothing: %s" % f)
+    f = kv("sel -2")
+    check(f["rc"] == "-1001", "and a negative id is the same refusal, not an underflow")
 
 
 def ck_plane(ed, tmp):
@@ -4819,23 +5333,26 @@ LINT_MUTATIONS = [
     ("the Photos walk holds the card for the whole listing", lint_walk_holds, PHOTO_C,
      """        while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
             seen++;
-            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
-            if (take < 0) bad++;                                   /* a photo we cannot name */
-            if (take <= 0) continue;                               /* the dot, the length, the set */""",
+            const int kind = de->d_type == DT_DIR ? orb_fx_walk_dir_kind(de->d_name) : 0;""",
      """        while ((de = readdir(dir)) != NULL) {
             seen++;
-            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
-            if (take < 0) bad++;                                   /* a photo we cannot name */
-            if (take <= 0) continue;                               /* the dot, the length, the set */"""),
+            const int kind = de->d_type == DT_DIR ? orb_fx_walk_dir_kind(de->d_name) : 0;"""),
     ("a conversion starts inside the walk's hold", lint_walk_holds, PHOTO_C,
-     """            seen++;
-            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
-            if (take < 0) bad++;                                   /* a photo we cannot name */
-            if (take <= 0) continue;                               /* the dot, the length, the set */""",
-     """            seen++; orb_photo_convert(NULL, NULL, NULL);
-            const int take = orb_fx_walk_name(de->d_name, de->d_type == DT_DIR);
-            if (take < 0) bad++;                                   /* a photo we cannot name */
-            if (take <= 0) continue;                               /* the dot, the length, the set */"""),
+     """        while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
+            seen++;
+            const int kind = de->d_type == DT_DIR ? orb_fx_walk_dir_kind(de->d_name) : 0;""",
+     """        while (seen < ORB_GAL_WALK_BATCH && (de = readdir(dir)) != NULL) {
+            seen++; orb_photo_convert(NULL, NULL, NULL);
+            const int kind = de->d_type == DT_DIR ? orb_fx_walk_dir_kind(de->d_name) : 0;"""),
+    ("the descent lists its photos ownerless", lint_walk_albums, PHOTO_C,
+     "ents[*n].album = (uint8_t)id;",
+     "ents[*n].album = 0;"),
+    ("loose files arrive at the merge unrooted", lint_walk_albums, PHOTO_C,
+     "ents[n].album = 0;",
+     "ents[n].album = 1;"),
+    ("the descent recurses a level deeper", lint_walk_albums, PHOTO_C,
+     "static bool gal_walk_photos(gal_walk_entry_t *ents,",
+     "static bool gal_walk_photos(gal_walk_entry_t *ents, bool deep);\nstatic bool gal_walk_photos(gal_walk_entry_t *ents,"),
     ("the cache walk stats from inside its hold", lint_walk_holds, PHOTO_C,
      """            seen++;
             if (!orb_sd_name_ok(de->d_name)) continue;             /* the dot, the length, the set */
@@ -5053,14 +5570,30 @@ MUTATIONS = [
      "    if (name == NULL || name[0] == '\\0') return false;"),
     # ---- the walk's count of names it cannot use (ruling 20), judged by the worker's checks ----
     ("hidden twins are counted as unreadable photos",
-     "name[0] != '\\0' && name[0] != '.' && !is_dir ? -1 : 0;",
-     "name[0] != '\\0' && !is_dir ? -1 : 0;", "photo"),
+     "return name != NULL && name[0] != '\\0' && name[0] != '.' ? -1 : 0;",
+     "return name != NULL && name[0] != '\\0' ? -1 : 0;", "photo"),
     ("a refused name is dropped in silence again",
-     "name[0] != '\\0' && name[0] != '.' && !is_dir ? -1 : 0;",
-     "name[0] != '\\0' && name[0] != '.' && !is_dir && 0 ? -1 : 0;", "photo"),
+     "return name != NULL && name[0] != '\\0' && name[0] != '.' ? -1 : 0;",
+     "return name != NULL && name[0] != '\\0' && name[0] != '.' && 0 ? -1 : 0;", "photo"),
     ("a folder with an odd name is counted as a photo",
-     "name[0] != '\\0' && name[0] != '.' && !is_dir ? -1 : 0;",
-     "name[0] != '\\0' && name[0] != '.' && (is_dir || 1) ? -1 : 0;", "photo"),
+     "    if (is_dir) return 0;                                  /* the kind decides, not the tally */",
+     "    if (is_dir && 0) return 0;", "photo"),
+    ("the descent treats a dot directory as an album",
+     "    if (strcmp(name, \".\") == 0 || strcmp(name, \"..\") == 0) return ORB_GAL_DIR_SKIP;",
+     "    if (strcmp(name, \".\") == 0 || strcmp(name, \"..\") == 0) return ORB_GAL_DIR_ALBUM;",
+     "photo"),
+    ("the walk's table grows a duplicate slot",
+     "    if (at < *n && strcmp(albums[at].name, name) == 0) return (int)at;   /* one folder, one id */",
+     "    if (false) return (int)at;", "photo"),
+    ("the migration upgrades a card that has folders",
+     "    if (fmt_ver == 1 && !folders_seen) return ORB_FX_MIG_UPGRADE;",
+     "    if (fmt_ver == 1) return ORB_FX_MIG_UPGRADE;", "photo"),
+    ("the served gen drops the selection's term",
+     "    const uint32_t g = gal_ix.generation + gal_sel_gen;",
+     "    const uint32_t g = gal_ix.generation;", "photo"),
+    ("a no-op select still bumps the served gen",
+     "    } else if ((uint32_t)gal_sel_album == (uint32_t)i) {",
+     "    } else if (false) {", "photo"),
     # ---- the worker's own seams, mutated in main's file and judged by the policy checks ----
     ("the pass gate forgets the settle window",
      "return mounted && !usb_owned && !share_held && idle_ms >= 1000u;",
@@ -5136,11 +5669,37 @@ MUTATIONS = [
      '    if (strcmp(ext, ".disc") != 0 && strcmp(ext, ".th") != 0 && strcmp(ext, ".jpg") != 0 &&\n        strcmp(ext, ".crop.jpg") != 0 && strcmp(ext, ".peek") != 0) return false;',
      '    if (false) return false;', "photo"),
     ("index.bin's load skips its checksum",
-     "if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;",
-     "if (0) return false;"),
+     "    if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;\n    /* The name table, before any row reads it",
+     "    if (0) return false;\n    /* The name table, before any row reads it"),
     ("index.bin's crc covers the header, not the records",
      "wr32(buf + 16, gal_crc32(buf + 32, need - 32));",
      "wr32(buf + 16, gal_crc32(buf, 32));"),
+    # gal7-2: the name table and the album byte, each pinned by ck_index's v2 block
+    # and ck_merge's adoption checks, each mutated on its own.
+    ("index.bin writes the v1 version byte",
+     "buf[24] = (uint8_t)ORB_GAL_FMT_VERSION;",
+     "buf[24] = 1;"),
+    ("index.bin's crc stops at the records, table unpaid",
+     "    if (rd32(buf + 16) != gal_crc32(buf + 32, need - 32)) return false;\n    /* The name table, before any row reads it",
+     "    if (rd32(buf + 16) != gal_crc32(buf + 32, (size_t)cnt * ORB_GAL_REC_BYTES)) return false;\n    /* The name table, before any row reads it"),
+    ("the name table's padding may hold junk",
+     "        for (size_t k = nl; k < ORB_GAL_NAME_MAX; k++)\n            if (slot[k] != 0) return false;                  /* padding is NUL, never junk */",
+     "        for (size_t k = nl; k < ORB_GAL_NAME_MAX && 0; k++)\n            if (slot[k] != 0) return false;"),
+    ("the record's album byte is not read",
+     "        r->album = rec[76];",
+     "        r->album = 0;"),
+    ("the merge leaves a moved file's row in its old album",
+     "        } else if (walk->albums && r->album != w->album) {",
+     "        } else if (false) {"),
+    ("the merge will not adopt the walk's table",
+     "        memcpy(ix->albums, walk->albums, sizeof(gal_album_t) * (size_t)walk->album_n);\n        ix->album_n = walk->album_n;",
+     "        ix->album_n = walk->album_n;\n        ix->album_n = walk->album_n;"),
+    ("the READY count ignores the album filter",
+     "        if (album >= 0 && (!sel || rows[r].album != (uint8_t)album)) continue;",
+     "        if (false) continue;"),
+    ("an album filter outside the table counts everything",
+     "    const int sel = (album >= 0 && albums != NULL && album_n >= 1 &&\n                     (uint32_t)album < album_n && (uint32_t)album < ORB_GAL_ALBUM_MAX);",
+     "    const int sel = (album >= 0);"),
     ("the merge matches rows by name alone",
      "if (strncmp(r->key, w->key, ORB_GAL_KEY_HEX + 1) != 0 || r->size != w->size) {",
      "if (r->size != w->size) {"),
@@ -5205,8 +5764,8 @@ MUTATIONS = [
      "    *x = t[0] ? vy : vx;\n    *y = t[0] ? vx : vy;",
      "    *x = t[0] ? (t[2] ? 1.0f - *y : *y) : vx;\n    *y = t[0] ? (t[1] ? 1.0f - *x : *x) : vy;"),
     ("the index's load ignores the caller's cap",
-     "if (cnt > cap || cnt > ORB_GAL_MAX_FILES) return false;",
-     "if (cnt > ORB_GAL_MAX_FILES) return false;"),
+     "    if (album_n < 1 || album_n > ORB_GAL_ALBUM_MAX) return false;\n    const uint32_t cnt = rd32(buf + 4);\n    if (cnt > cap || cnt > ORB_GAL_MAX_FILES) return false;",
+     "    if (album_n < 1 || album_n > ORB_GAL_ALBUM_MAX) return false;\n    const uint32_t cnt = rd32(buf + 4);\n    if (cnt > ORB_GAL_MAX_FILES) return false;"),
     ("the band's row window is forgotten and sums land in one slot",
      "uint16_t (*a)[4] = b->acc + (dy % ORB_GAL_BAND_ROWS) * ORB_GAL_SIDE;",
      "uint16_t (*a)[4] = b->acc;"),
@@ -5486,6 +6045,7 @@ def main():
                         ck_worker_policy(None, ed)
                         ck_engine(d0, ed, tmp)
                         ck_plane(ed, tmp)
+                        ck_albums_os(ed)
                         ck_peek(ed, tmp, d0)
                         ck_canon(ed, tmp)
                         bit, how = fails > 0, "%d worker/engine checks failed" % fails

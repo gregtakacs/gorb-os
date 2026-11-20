@@ -23,7 +23,12 @@ Checked here, in that order:
    and the count untouched; the handover allowed at zero with every begin after it false;
    a failed handover undoing the mark so writers resume; the disk BOOT claim still able
    to hand over (the boot path holds no writes); end below zero clamping at 0 and
-   ESP_LOGE-ing exactly once.
+   ESP_LOGE-ing exactly once. And, lifted from orb_photo.c verbatim (gal7-2): the
+   gallery's cache writer and the migration's save — under the hand-over's mark the save
+   answers false and the card does not move at all (no temp opened, no write, no rename,
+   nothing noted, the v1 file byte for byte as found); at rest it is exactly one rename
+   and one note, and it is the same single call whether the pass upgraded the cache or
+   re-walked the card — one write, both branches, no second term anywhere.
 
 2. A TEXT LINT over every wired writer: every orb_sd_write_begin() call site has an
    orb_sd_write_end() on each return path of that function (a guarded begin's own refusal
@@ -35,8 +40,9 @@ Checked here, in that order:
    !CONFIG stubs.
 
 3. MUTATIONS: one per writer deleting an end, plus removing the refusal, the mark, the
-   undo, the clamp and the arm guard, and re-opening the live handover at the press —
-   none may survive.
+   undo, the clamp and the arm guard, and re-opening the live handover at the press, and
+   gal7-2's five on the migration's ride through the funnel — the door's ask, the forced
+   save, the funnel route, a nested hold, the 17th album recursing — none may survive.
 
 The lifts fail LOUDLY if the code they extract has moved: a lift that silently came back
 empty would keep reporting green while testing nothing.
@@ -82,15 +88,20 @@ LIFTS = {
     "CLAIM": (SD_C, r"void orb_sd_usb_claim\(void\)[^\n]*\n"),
     "HAND":  (SD_C, r"esp_err_t orb_sd_hand_to_usb\(orb_sd_raw_card_t \*out_card\)\n\{" + FN),
     "BACK":  (SD_C, r"\nvoid orb_sd_hand_back\(void\)\n\{" + FN),
+    # gal7-2: the gallery's cache writer and the migration's save, lifted from orb_photo.c
+    # the same way — the shipped code stays one translation unit. The pair is what the
+    # migration rides: refused at the door it writes NOTHING, at rest it costs one rename.
+    "GWRITE": (PHOTO_C, r"static bool pb_write\(const char \*path[\s\S]*?\)\n\{" + FN),
+    "GSAVE": (PHOTO_C, r"static bool gal_index_save\(void\)\n\{" + FN),
 }
 
 
-def lifts_of(sd_src):
+def lifts_of(sd_src, photo_src):
     out = {}
-    for k, (_f, rx) in LIFTS.items():
-        out[k] = lift(sd_src, rx, SD_C)
-    for k in ("BEGIN", "END", "WOPEN", "DEC", "UNDO", "HAND"):
-        if len(out[k]) < 120:
+    for k, (f, rx) in LIFTS.items():
+        out[k] = lift(photo_src if f == PHOTO_C else sd_src, rx, f)
+    for k in ("BEGIN", "END", "WOPEN", "DEC", "UNDO", "HAND", "GWRITE", "GSAVE"):
+        if len(out[k]) < (200 if k.startswith("G") else 120):
             sys.exit("the lift of %s is %d bytes — too short to be the shipped code"
                      % (k, len(out[k])))
     # The atomic section is a portMUX and never the card mutex: a writer may call begin
@@ -110,6 +121,10 @@ HARNESS = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL (-1)
@@ -176,6 +191,77 @@ static bool s_mounted;
 @HAND@
 @BACK@
 
+/* ---- gal7-2: the gallery's cache writer and the migration's save, lifted like the
+ * rest. The card here is a host directory; the point is the WRITE COUNT and the door:
+ * under the hand-over mark the save answers false and touches NOTHING, at rest it is
+ * exactly one rename, and the refusal happens before the first file call. ---- */
+static char g_idx[256];                          /* the cache's index.bin, on the host disc */
+static int g_note;                               /* orb_sd_note_write's calls */
+static void orb_sd_note_write(void) { g_note++; }
+static int f_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
+static size_t f_size(const char *p) { struct stat st; return stat(p, &st) == 0 ? (size_t)st.st_size : (size_t)-1; }
+static void f_plant(const char *p)               /* 64 bytes of 0x5A: the v1 file, as found */
+{
+    unsigned char b[64];
+    memset(b, 0x5A, sizeof b);
+    FILE *f = fopen(p, "wb");
+    if (!f) { perror(p); exit(2); }
+    fwrite(b, 1, sizeof b, f);
+    fclose(f);
+}
+static int f_is_planted(const char *p)
+{
+    unsigned char b[64];
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    const size_t n = fread(b, 1, sizeof b, f);
+    fclose(f);
+    unsigned char e[64];
+    memset(e, 0x5A, sizeof e);
+    return n == 64 && memcmp(b, e, 64) == 0;
+}
+static int f_is_saved(const char *p)             /* the pack stub's own 64-byte payload */
+{
+    unsigned char b[64];
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    const size_t n = fread(b, 1, sizeof b, f);
+    fclose(f);
+    if (n != 64 || b[0] != 0xA5) return 0;
+    for (size_t i = 1; i < 64; i++)
+        if (b[i] != (unsigned char)(0xA5 ^ (int)i)) return 0;
+    return 1;
+}
+typedef struct { uint32_t count, generation, cap; void *rows; } gal_index_t;
+static gal_index_t gal_ix;                       /* the stubs below never read past it */
+static size_t gal_index_size(const gal_index_t *ix) { (void)ix; return 64; }
+static size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap)
+{ (void)ix; for (size_t i = 0; i < cap; i++) buf[i] = (uint8_t)(0xA5 ^ (int)i); return cap; }
+#define GAL_LEAF_INDEX   "index.bin"
+#define GAL_SCRATCH_FLAGS 0
+static char *gal_cache_file(char *b, size_t n, const char *leaf)
+{ (void)leaf; snprintf(b, n, "%s", g_idx); return b; }
+static int ix_depth, ix_viol;                    /* the index lock: nested = violation */
+#define ix_lock()   do { if (++ix_depth > 1) ix_viol++; } while (0)
+#define ix_unlock() do { if (--ix_depth < 0) ix_viol++; } while (0)
+static int g_halloc;
+static void *heap_caps_malloc(size_t n, int f) { (void)f; g_halloc++; return malloc(n); }
+static void heap_caps_free(void *p) { free(p); }
+static unsigned long long g_clock;
+static unsigned long long fx_clock(void) { return ++g_clock; }
+#define PB_O_RDWR_ALL (O_RDWR | O_CREAT | O_TRUNC)
+/* the file calls, counted: the shape of the refusal reads off these. The macro's own
+ * `open`/`write`/... tokens are blue-painted to the libc calls they name. */
+static int g_opens, g_writes, g_closes, g_unlinks, g_renames;
+#define open(P, F, M)    (g_opens++, open(P, F, M))
+#define write(FD, B, N)  (g_writes++, write(FD, B, N))
+#define close(FD)        (g_closes++, close(FD))
+#define unlink(P)        (g_unlinks++, unlink(P))
+#define rename(A, B)     (g_renames++, rename(A, B))
+
+@GWRITE@
+@GSAVE@
+
 static void rst(void)
 {
     s_writes_open = 0; s_being_handed = false; s_wr_underflow_logged = false;
@@ -183,12 +269,18 @@ static void rst(void)
     s_raw_card = NULL; s_raw_dev = -1; s_raw_host_inited = false;
     g_erc = g_wrc = g_lock = g_lock_max = g_lock_viol = 0;
     g_unm = g_unmount_rc = g_att = g_attach_rc = g_log_card = g_rmdev = g_hostdeinit = 0;
+    g_note = g_opens = g_writes = g_closes = g_unlinks = g_renames = 0;
+    ix_depth = ix_viol = g_halloc = 0;
 }
 #define WANT(cond, what) do { if (!(cond)) { fails++; printf("FAIL %s\n", what); } \
                               else puts("ok   " what); } while (0)
 
 int main(void)
 {
+    mkdir("/tmp/orb_card_writes_scratch", 0777);
+    snprintf(g_idx, sizeof g_idx, "%s", "/tmp/orb_card_writes_scratch/index.bin");
+    char g_tmp[288];
+    snprintf(g_tmp, sizeof g_tmp, "%s.tmp", g_idx);
     puts("== the count's balance, and its underflow clamp ==");
     rst();
     WANT(orb_sd_writes_open() == 0, "quiet boot: nothing open");
@@ -270,20 +362,55 @@ int main(void)
     WANT(!orb_sd_write_begin(), "a claimed card admits no new write");
     WANT(orb_sd_hand_to_usb(&out) == ESP_OK, "and the claimed boot's own hand-over still lands");
     WANT(g_unm == 0 && g_att == 1, "it unmounted nothing (nothing was mounted) and attached");
+
+    puts("== gal7-2: the migration's save at the closed door writes NOTHING ==");
+    rst();
+    f_plant(g_idx);                              /* the v1 cache, as the mount found it */
+    hand_take_decision();                        /* the press decided: every begin is refused */
+    WANT(!gal_index_save(), "the save answers false — the migration waits, it did not break");
+    WANT(g_opens == 0, "the refusal precedes every file call: no temp was even opened");
+    WANT(g_writes == 0 && g_renames == 0 && g_unlinks == 0,
+         "not one write, rename or unlink reached the card");
+    WANT(f_is_planted(g_idx), "the v1 file stands byte for byte");
+    WANT(!f_exists(g_tmp), "and no .tmp was left behind");
+    WANT(orb_sd_writes_open() == 0, "the refused begin counted nothing");
+    WANT(g_note == 0, "and the idle gate never heard of a mutation that never happened");
+    WANT(ix_depth == 0 && ix_viol == 0, "the index lock balanced, and never nested");
+
+    puts("== gal7-2: at rest the same save is ONE declared write, both branches ==");
+    rst();
+    f_plant(g_idx);
+    WANT(gal_index_save(), "at rest the save lands");
+    WANT(g_renames == 1, "exactly one rename: index.bin is one write");
+    WANT(g_unlinks == 1, "the old file was unlinked once — the rename's own pair");
+    WANT(f_is_saved(g_idx), "and the payload is the packer's, whole");
+    WANT(!f_exists(g_tmp), "the temp never outlives the rename");
+    WANT(orb_sd_writes_open() == 0, "begin and end balanced across the funnel");
+    WANT(g_note == 1, "the card notes one mutation");
+    WANT(g_halloc == 1, "one PSRAM-sized buffer for the whole file");
+    WANT(ix_depth == 0 && ix_viol == 0,
+         "the pack's lock lapses before the funnel: no index lock spans card I/O");
+    /* an upgrade and a re-walk reach this one call from different branches; one call,
+     * one rename — the second save is a second single rename, never a burst. */
+    WANT(gal_index_save(), "the other branch's save, the same single call");
+    WANT(g_renames == 2 && orb_sd_writes_open() == 0,
+         "one write whether it is an upgrade or a re-walk: no second term anywhere");
+
     return fails != 0;
 }
 '''
 
 
-def build_and_run(sd_src):
-    frag = lifts_of(sd_src)
+def build_and_run(sd_src, photo_src):
+    frag = lifts_of(sd_src, photo_src)
     src = HARNESS
     for k, v in frag.items():
         src = src.replace("@" + k + "@", "\n" + v.strip("\n") + "\n")
     if re.search(r"@[A-Z]+@", src):
         sys.exit("leftover token in the harness:\n"
                  + "\n".join(l for l in src.split("\n") if re.search(r"@[A-Z]+@", l))[:400])
-    binroot = "/tmp/orb_card_writes_" + hashlib.md5(sd_src.encode()).hexdigest()[:10]
+    binroot = "/tmp/orb_card_writes_" + hashlib.md5(
+        (sd_src + photo_src).encode()).hexdigest()[:10]
     open(binroot + ".c", "w").write(src)
     cc = subprocess.run(["gcc", "-O1", "-Wall", "-Wextra", "-Wno-unused-function",
                          "-o", binroot + ".out", binroot + ".c"],
@@ -568,14 +695,98 @@ def lint_shape(sd_h, sd_c, photo):
     return bad
 
 
+def lint_migration(photo_src):
+    """gal7-2: the migration rides the declared funnel. The lift above checks the funnel's
+    behaviour; this pins the wiring the lift cannot see: the load reports the re-key, the
+    pass owes the re-keyed cache its one save, the save reaches the card through pb_write
+    and nothing else, and the walk's descent keeps its own-holds-per-step shape with no
+    recursion (the card mutex is not recursive; the 17th folder is a tally, not a descent)."""
+    t = strip_comments(photo_src)
+    bad = []
+    # 1. the load reports the upgrade through its out-param
+    ld = cbody(t, "gal_index_load")
+    if ld is None:
+        return ["no gal_index_load() — the migration has no load path"]
+    ld_src = "\n".join(ld[1])
+    if "upgraded_out" not in ld_src or "*upgraded_out = upgraded" not in ld_src:
+        bad.append("gal_index_load no longer reports the v1->v2 re-key to its caller: "
+                   "the pass could not know the cache it owes one write to")
+    # 2. the pass forces that one write — after every generation re-base, before the save
+    run = cbody(t, "gal_pass_run")
+    if run is None:
+        return bad + ["no gal_pass_run() — the pass's save has no shape to check"]
+    rs = "\n".join(run[1])
+    i_force = rs.find("if (migrated) moved = true;")
+    i_load = rs.find("gal_index_load(&migrated)")
+    i_save = rs.find("gal_index_save()")
+    if i_load < 0 or i_force < 0 or i_save < 0 or not (i_load < i_force < i_save):
+        bad.append("gal_pass_run does not force the save for a migrated cache between the "
+                   "load and the save line: a quiet v1 card would boot on a v1 file forever "
+                   "and every claim about generation is checked on the way, none after")
+    if rs.count("gal_index_save()") != 1:
+        bad.append("gal_pass_run calls gal_index_save more than once: the post-mount pass "
+                   "is one index.bin write whether it upgraded or re-walked")
+    # 3. the save's only route to the card is pb_write, and it opens the door first
+    gs = cbody(t, "gal_index_save")
+    if gs is None:
+        return bad + ["no gal_index_save() — the funnel has no caller to check"]
+    gss = "\n".join(gs[1])
+    if "pb_write(" not in gss:
+        bad.append("gal_index_save no longer writes through pb_write: the migration's save "
+                   "left the declared funnel, and a half-written index.bin is not a thing")
+    for leak in (r"(?<![A-Za-z0-9_])open\(", r"(?<![A-Za-z0-9_])write\(",
+                 r"(?<![A-Za-z0-9_])rename\(", r"(?<![A-Za-z0-9_])unlink\("):
+        if re.search(leak, gss):
+            bad.append("gal_index_save touches the card directly with %s: only the funnel "
+                       "declares a write" % leak.replace("?", "").replace("(?<![A-Za-z0-9_])", "\\b"))
+    if gss.find("ix_unlock()") > gss.find("pb_write("):
+        bad.append("gal_index_save holds the index lock across the funnel: the pack is one "
+                   "lap, the card I/O is none of it")
+    pw = cbody(t, "pb_write")
+    if pw is None:
+        return bad + ["no pb_write() — the funnel itself is gone"]
+    pws = "\n".join(pw[1])
+    i_begin = pws.find("orb_sd_write_begin()")
+    m_open = re.search(r"(?<![A-Za-z0-9_])open\(", pws)
+    if i_begin < 0 or (m_open is not None and m_open.start() < i_begin):
+        bad.append("pb_write reaches the card before it asks the write door: the refusal "
+                   "would come after the temp exists, which is the hole the ruling closed")
+    # 4. the descent: one level, no recursion, one hold per card step
+    for fn in ("gal_walk_photos", "gal_walk_one_folder"):
+        wb = cbody(t, fn)
+        if wb is None:
+            bad.append("no %s() — the walk's descent has nowhere to live" % fn)
+            continue
+        wbs = "\n".join(wb[1])
+        if "%s(" % fn in wbs:
+            bad.append("%s calls itself: the descent is one level, not a recursion — "
+                       "the 17th folder is a tally, not a deeper call" % fn)
+        hold_open = False
+        for ln in wb[1]:
+            if "card_hold()" in ln:      # `if (!card_hold()) return` TAKES the hold: the
+                                         # negation is the failure branch, so every line
+                                         # naming it is a lap of the mutex.
+                if hold_open:
+                    bad.append("%s nests a card hold: the mutex is not recursive and the "
+                               "descent's whole shape is one hold per step" % fn)
+                    break
+                hold_open = True
+            if "card_release()" in ln:
+                hold_open = False
+        if hold_open:
+            bad.append("%s ends a path holding the card: every step releases its own hold" % fn)
+    return bad
+
+
 def run_checks(texts, msc_src, sd_h):
     """One full pass: the compiled rules on this snapshot of orb_sd.c, then the text
     lints on the same snapshot."""
     sd_src = texts["main/sd/orb_sd.c"]
-    rc, out = build_and_run(sd_src)
+    rc, out = build_and_run(sd_src, texts["main/gallery/orb_photo.c"])
     print(out, end="")
     bad = lint_writers(texts) + lint_msc(msc_src) + lint_boot(texts["main/main.c"]) + \
-        lint_shape(sd_h, sd_src, texts["main/gallery/orb_photo.c"])
+        lint_shape(sd_h, sd_src, texts["main/gallery/orb_photo.c"]) + \
+        lint_migration(texts["main/gallery/orb_photo.c"])
     for b in bad:
         print("FAIL " + b)
     if rc == 0 and not bad:
@@ -658,6 +869,27 @@ MUTANTS = [
      PHOTO_C,
      "        orb_sd_write_end();\n        return false;\n    }\n    const int64_t t0",
      "        return false;\n    }\n    const int64_t t0"),
+    # ---- gal7-2: the migration rides this funnel; none of the four may survive ----
+    ("the funnel stops asking the write door (a save under the hand-over writes anyway)",
+     PHOTO_C,
+     "    if (!orb_sd_write_begin()) return false;",
+     "    if (false) return false;"),
+    ("the pass forgets the migrated cache's one save (the card keeps its v1 file forever)",
+     PHOTO_C,
+     "    if (migrated) moved = true;\n    if (moved && !gal_index_save()) moved = false;",
+     "    if (moved && !gal_index_save()) moved = false;"),
+    ("index.bin leaves the funnel (a half-written cache becomes a thing that can exist)",
+     PHOTO_C,
+     "    const bool ok = packed && pb_write(path, NULL, raw, need, &us);",
+     "    const bool ok = packed && need;"),
+    ("the descent nests its card hold (the mutex is not recursive)",
+     PHOTO_C,
+     "    if (!card_hold()) { *io_io = true; return 0; }\n    is_dir = stat(fpath, &fst) == 0 && S_ISDIR(fst.st_mode);",
+     "    if (!card_hold()) { *io_io = true; return 0; }\n    card_hold();\n    is_dir = stat(fpath, &fst) == 0 && S_ISDIR(fst.st_mode);"),
+    ("the 17th album descends anyway (the tally becomes a deeper call)",
+     PHOTO_C,
+     "    if (id == -2) return 2;                                /* the 17th album */",
+     "    if (id == -2) return gal_walk_one_folder(fold, n, ents, cap, cnt_io, bad_io, io_io, trunc_io, albums, album_n);"),
 ]
 
 

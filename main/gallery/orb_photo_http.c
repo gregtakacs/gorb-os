@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <math.h>              /* isfinite/floor: the settings body's numeric lattice */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -33,11 +34,14 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 
+#include "orb_app.h"           /* orb_app_find_slug, orb_app_index_of: the gallery's own row */
 #include "orb_jobs.h"          /* the write-work gate the design shares with the theme routes */
-#include "orb_page.h"          /* the registry these eight routes go up through (gal5 §3.4) */
+#include "orb_json.h"          /* the streaming tokenizer: crop's body parser, and settings' too */
+#include "orb_page.h"          /* the registry these ten routes go up through (gal5 §3.4) */
 #include "orb_page_os.h"       /* orb_page_os_abort: the reset behind a refusal with a body to come */
 #include "orb_photo.h"
 #include "orb_photo_req.h"
+#include "orb_photos.h"        /* orb_photos_ready's codes, named as words in the state answer */
 #include "orb_sd.h"
 #include "orb_theme.h"         /* orb_theme_upload_busy: the same gate, the same reason */
 
@@ -996,9 +1000,467 @@ static esp_err_t h_gal_delete_all(httpd_req_t *req)
     return gal_err(req, "200 OK", body);
 }
 
+/* ---- the slideshow's state and settings (gal7-4, ruling 26) ------------------
+ * GET state answers the one object the whole panel paints from, and POST settings
+ * writes any subset of it through the same service-table door the app itself writes
+ * (orb_net.c's h_app_cfg): the manifest's type, range and quota checks ARE the
+ * validator here, and `orb_svc_table()` is the only way a byte of this route reaches
+ * the store. The words live at the route and the rung indices live in the store:
+ * the page reads and writes the manifest's vocabulary, and never has to know its
+ * ordering — which is why state spells `trans`, `interval_ms` and `order` while the
+ * key it writes beside them is `interval`, a rung.
+ *
+ * Two numbers come over seams this file defines WEAK: the walk's folder tallies
+ * (gal7-2 §3 keeps them inside the walk; a strong `orb_photo_walk_tallies` in
+ * orb_photo.c will supersede this pair of lines without touching this file) and the
+ * slideshow's armed deadline (step 6's arm is that superslater). A board that has
+ * not walked answers 0 and 0 — the truth before the first pass, not a shrug — and
+ * a slideshow that has armed nothing answers -1, which is "no promise", never a
+ * countdown. The host fixture defines both strong, so §4's rows drive real numbers
+ * through this plumbing on every run. */
+__attribute__((weak)) void orb_photo_walk_tallies(uint32_t *folders_bad, uint32_t *folders_more)
+{
+    if (folders_bad) *folders_bad = 0;
+    if (folders_more) *folders_more = 0;
+}
+__attribute__((weak)) int32_t orb_photo_next_in_ms(void) { return -1; }
+
+/* The manifest's vocabulary (apps/gallery/app.json), mirrored as the route's own
+ * spelling tables: five kinds of change (ruling 24), four rungs of time, five rungs
+ * of interval, two orders. The store holds the rung index; these are the words. */
+static const char *const GAL_TRANS_WORD[5] = { "hard cut", "cross-fade", "slide left",
+                                               "slide right", "zoom" };
+static const int32_t GAL_TRANS_MS[4] = { 150, 400, 700, 1200 };
+static const int32_t GAL_INTERVAL_MS[5] = { 10000, 30000, 60000, 300000, 900000 };
+static const char *const GAL_ORDER_WORD[2] = { "in turn", "shuffled" };
+
+static const char *gal_ready_word(int32_t c)
+{
+    switch (c) {
+    case ORB_PHOTOS_OK:      return "shown";
+    case ORB_PHOTOS_DENIED:  return "denied";
+    case ORB_PHOTOS_NOCARD:  return "nocard";
+    case ORB_PHOTOS_RANGE:   return "range";
+    case ORB_PHOTOS_NOROOM:  return "noroom";
+    case ORB_PHOTOS_NONE:    return "none";
+    case ORB_PHOTOS_LOADING: return "loading";
+    case ORB_PHOTOS_HIDDEN:  return "hidden";
+    default:                 return "none";
+    }
+}
+
+/* The door's status for an esp_err_t (orb_net.c's door_http_status, the same words:
+ * a refusal here must look like the same refusal over there). */
+static const char *gal_door_status(esp_err_t e)
+{
+    switch (e) {
+    case ESP_ERR_NOT_FOUND:     return "404 Not Found";
+    case ESP_ERR_INVALID_ARG:   return "400 Bad Request";
+    case ESP_ERR_NOT_SUPPORTED: return "400 Bad Request";
+    case ESP_ERR_INVALID_STATE: return "409 Conflict";
+    case ESP_ERR_INVALID_SIZE:  return "400 Bad Request";
+    default:                    return "500 Internal Server Error";
+    }
+}
+
+/* the gallery's row, or NULL before its manifest is read; the caller answers the
+ * declared defaults when there is none, because the settings are the owner's and a
+ * page deserves the truth about them being unset even while the app is not. */
+static const orb_app_t *gal_this_app(void)
+{
+    return orb_app_find_slug("gallery");
+}
+
+static const orb_setting_desc_t *gal_setting_desc(const orb_app_t *a, const char *id)
+{
+    if (a == NULL) return NULL;
+    for (int i = 0; i < a->n_settings; i++)
+        if (!strcmp(a->settings[i].id, id)) return &a->settings[i];
+    return NULL;
+}
+
+/* One setting as the store holds it; the manifest's default when the store has no
+ * row for it yet (first run has no key to read, which is why the default lives in
+ * the manifest and not here — this is the door's own read path). */
+static int32_t gal_cfg_peek(const orb_app_t *a, const char *id, int32_t def)
+{
+    int32_t v = def;
+    const orb_svc_t *svc = orb_svc_table();
+    if (a == NULL || svc == NULL || svc->cfg_get == NULL ||
+        svc->cfg_get((orb_app_t *)a, id, &v) != ESP_OK) v = def;
+    return v;
+}
+
+/* next_in_ms is the app's own armed deadline, and it is no promise in four cases:
+ * paused, disarmed, off glass, no card. The first and the fourth are decided HERE
+ * (paused is a setting the route can read, and a card that is not mounted armed
+ * nothing); the other two belong to whoever owns the deadline, which is why the
+ * seam answers -1 for them. A number below -1 is not a countdown either. */
+static int32_t gal_next_in_ms(bool paused)
+{
+    if (paused || !orb_sd_mounted()) return -1;
+    const int32_t v = orb_photo_next_in_ms();
+    return v < -1 ? -1 : v;
+}
+
+#define GAL_STATE_MAX 4608
+EXT_RAM_BSS_ATTR static char gal_state[GAL_STATE_MAX];
+
+/* one append, refusing the whole answer rather than sending half of it: a state
+ * object cut mid-flight is a page that paints a half-truth. */
+#define GAL_STATE_APP(...)                                                     \
+    do {                                                                       \
+        const int _a = snprintf(out + n, cap - n, __VA_ARGS__);                \
+        if (_a < 0 || (size_t)_a >= cap - n) return -1;                        \
+        n += (size_t)_a;                                                       \
+    } while (0)
+
+/* the state answer's exact shape (gal7-4 §2): twelve keys, this order, written so
+ * steps 6 and 8 can append to the tail without re-pinning the head. Answers the
+ * length, or -1 when the object did not fit the buffer. */
+static int gal_state_body(char *out, size_t cap)
+{
+    const orb_app_t *a = gal_this_app();
+    const int32_t paused = gal_cfg_peek(a, "paused", 0);
+    const int32_t album = gal_cfg_peek(a, "album", 0);
+    int32_t ti = gal_cfg_peek(a, "trans", 1);
+    int32_t mi = gal_cfg_peek(a, "trans_ms", 1);
+    int32_t ii = gal_cfg_peek(a, "interval", 2);
+    int32_t oi = gal_cfg_peek(a, "order", 0);
+    if (ti < 0 || ti > 4) ti = 1;                       /* a rung the manifest lost reads
+                                                          as the manifest's default, the
+                                                          same way the app's own read of
+                                                          a moved table does */
+    if (mi < 0 || mi > 3) mi = 1;
+    if (ii < 0 || ii > 4) ii = 2;
+    if (oi < 0 || oi > 1) oi = 0;
+    uint32_t fbad = 0, fmore = 0;
+    orb_photo_walk_tallies(&fbad, &fmore);
+
+    size_t n = 0;
+    GAL_STATE_APP("{\"albums\":[");
+    const int32_t cnt = orb_photo_album_count();        /* root first, then the folders in
+                                                          name order: the table the walk
+                                                          keeps already stands in the order
+                                                          this route must answer, and
+                                                          re-sorting it here would be a
+                                                          second copy of a rule */
+    for (int32_t i = 0; i < cnt; i++) {
+        char nm[ORB_GAL_NAME_MAX];
+        char esc[4 * ORB_GAL_NAME_MAX];
+        nm[0] = '\0';
+        const int32_t r = orb_photo_album_name(i, nm, sizeof nm);
+        if (r == ORB_PHOTO_ALB_NO_ENGINE) { n = 0; break; }   /* no table: the array stays
+                                                          empty, said as [] and not as an
+                                                          error — the settings below still
+                                                          answer (§4's row 2) */
+        if (r < 0) nm[0] = '\0';                        /* NO_ALBUM/SMALL: no name, still a row */
+        if (i == 0 && nm[0] == '\0') strcpy(nm, "Gallery");   /* the root's empty name is the
+                                                          engine's answer; this word is the
+                                                          page's spelling of it, as gallery.c
+                                                          spells it on the glass (gal7-2 §2) */
+        if (nm[0] && gal_json_esc(nm, esc, sizeof esc) == 0) return -1;
+        int32_t pc = orb_photo_album_photos(i);
+        if (pc < 0) pc = 0;
+        GAL_STATE_APP("%s{\"name\":\"%s\",\"count\":%d,\"cur\":%s}",
+                      i ? "," : "", esc, (int)pc, album == i ? "true" : "false");
+    }
+    GAL_STATE_APP("],\"bad_folders\":%" PRIu32 ",\"folders_more\":%" PRIu32 ",\"unnamed\":%" PRIu32 ",",
+                  fbad, fmore, orb_photo_unnamed());
+    GAL_STATE_APP("\"paused\":%s,\"album\":%d,\"trans\":\"%s\",\"trans_ms\":%d,"
+                  "\"interval_ms\":%d,\"order\":\"%s\",",
+                  paused ? "true" : "false", (int)album, GAL_TRANS_WORD[ti],
+                  (int)GAL_TRANS_MS[mi], (int)GAL_INTERVAL_MS[ii], GAL_ORDER_WORD[oi]);
+    const int32_t ready = (a != NULL) ? orb_photos_ready(orb_app_index_of(a)) : ORB_PHOTOS_NONE;
+    GAL_STATE_APP("\"ready\":\"%s\",", gal_ready_word(ready));
+    GAL_STATE_APP("\"next_in_ms\":%d}", (int)gal_next_in_ms(paused != 0));
+    return (int)n;
+}
+
+static esp_err_t h_gal_state(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    const int n = gal_state_body(gal_state, sizeof gal_state);
+    if (n < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the state is too wide\"}", 0);
+    return gal_err(req, "200 OK", gal_state);
+}
+
+/* ---- POST settings: any subset of the six keys, written one door's way at a
+ * time (gal7-4 §2). The parser is crop's shape — the same orb_json tokenizer, the
+ * same one-event-per-member discipline, the same tail rule, and first-key-wins on a
+ * duplicate (crop refuses one there because its members must all stand; here a
+ * second `album` says nothing the first did not, and the door's body reader has
+ * always taken a key's first value). The member order is kept, because §2's order
+ * is checks, write, re-read per member, and a partial failure keeps what came
+ * before: the answer is the failing key's refusal, not the whole object's. */
+#define GAL_SETTINGS_BODY_MAX 512
+
+enum { GS_PAUSED = 0, GS_ALBUM, GS_TRANS, GS_TRANS_MS, GS_INTERVAL, GS_ORDER, GS_N };
+static const char *const GS_NAME[GS_N] = { "paused", "album", "trans", "trans_ms",
+                                           "interval", "order" };
+
+typedef struct {
+    int32_t kind;                      /* the value's ORB_JSON_* event type */
+    double  num;
+    char    str[ORB_JSON_STR_MAX + 1];
+    uint8_t trunc;                     /* tokenizer cut it: judged as no match, never as a prefix */
+} gs_val_t;
+
+typedef enum { GS_OK = 0, GS_BAD_JSON, GS_NOT_OBJECT, GS_UNKNOWN } gs_parse_t;
+
+typedef struct {
+    uint8_t  idx[GS_N];                /* member order, first spelling of each key only */
+    uint8_t  n;
+    uint32_t seen;
+    gs_val_t v[GS_N];
+} gs_body_t;
+
+static gs_parse_t gal_settings_body(const char *buf, size_t len, gs_body_t *b)
+{
+    memset(b, 0, sizeof *b);
+    if (buf == NULL) return GS_BAD_JSON;
+
+    orb_json_t j;
+    orb_json_tok_t t;
+    orb_json_begin(&j, buf, len);
+    int32_t r = orb_json_next(&j, &t);
+    if (r != ORB_JSON_OBJ)                          /* shape first: the body is one object */
+        return r == ORB_JSON_ARR ? GS_NOT_OBJECT : GS_BAD_JSON;
+
+    for (;;) {
+        r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR) return GS_BAD_JSON;
+        if (r == ORB_JSON_OBJ_END) break;                 /* the root closed */
+        if (r == ORB_JSON_ARR_END || r == ORB_JSON_END) return GS_BAD_JSON;
+
+        int k = -1;
+        if (!t.key_trunc)
+            for (int i = 0; i < GS_N; i++)
+                if (!strcmp(t.key, GS_NAME[i])) { k = i; break; }
+        if (k < 0) return GS_UNKNOWN;               /* unknown, or a key the tokenizer cut */
+        if (b->seen & (1u << k)) {                  /* first wins: the second value goes unread,
+                                                      * its container skipped so the next key
+                                                      * stays the next event's */
+            if (r == ORB_JSON_OBJ || r == ORB_JSON_ARR)
+                if (orb_json_skip(&j) == ORB_JSON_ERROR) return GS_BAD_JSON;
+            continue;
+        }
+        b->seen |= 1u << k;
+        b->idx[b->n++] = (uint8_t)k;
+        gs_val_t *v = &b->v[k];
+        v->kind = r;
+        v->num = t.num;
+        v->trunc = (uint8_t)(t.key_trunc | t.str_trunc);
+        snprintf(v->str, sizeof v->str, "%s", t.str);
+        if ((r == ORB_JSON_OBJ || r == ORB_JSON_ARR) &&
+            orb_json_skip(&j) == ORB_JSON_ERROR)    /* a container is a value no key here takes:
+                                                      * skip it whole, and let the type check
+                                                      * refuse it, so the row answers with the
+                                                      * door's sentence for that member */
+            return GS_BAD_JSON;
+    }
+    for (const char *p = j.p; p < j.end; p++) {     /* nothing after the object, as crop reads it */
+        const char c = *p;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
+        return GS_BAD_JSON;
+    }
+    return GS_OK;
+}
+
+/* ruling 20's folder-name rule, restated at the route: a name holding one of these,
+ * ending in a space or a dot, or longer than the walk's own cap, can never BE an
+ * album on this card. §4's row 6 asks that a name the walk refused and a folder that
+ * is simply not there answer the SAME word — bad_folders is where that story is told
+ * — so the difference shows only in the status, not in the error. */
+static bool gal_album_name_ok(const char *s)
+{
+    static const char bad[] = "/\\:*?\"<>|";        /* ruling 20's list, as the walk applies it */
+    const size_t n = strlen(s);
+    if (n == 0 || n > 55) return false;
+    if (s[n - 1] == ' ' || s[n - 1] == '.') return false;
+    for (const char *p = s; *p; p++) {
+        const unsigned char c = (unsigned char)*p;
+        if (c < 32 || strchr(bad, c) != NULL) return false;
+    }
+    return true;
+}
+
+/* name → index over the served table: index 0's empty name (byte count 0, gal7-2 §2)
+ * is spelled Gallery here, as the glass spells it. Answers the index, or -1. */
+static int32_t gal_album_by_name(const char *want)
+{
+    const int32_t cnt = orb_photo_album_count();
+    char nm[ORB_GAL_NAME_MAX];
+    for (int32_t i = 0; i < cnt; i++) {
+        if (orb_photo_album_name(i, nm, sizeof nm) < 0) continue;
+        nm[sizeof nm - 1] = '\0';
+        if (i == 0 && nm[0] == '\0') strcpy(nm, "Gallery");
+        if (!strcmp(nm, want)) return i;
+    }
+    return -1;
+}
+
+/* the numeric lattice the door's strtol accepted and this route will not widen: a
+ * JSON 1.5 is not a rung, exactly as the door refused "1.5" with endptr left over. */
+static bool gal_num_int(const gs_val_t *v, int32_t *out)
+{
+    if (v->kind != ORB_JSON_NUM || !isfinite(v->num) || v->num != floor(v->num) ||
+        v->num < -2147483648.0 || v->num > 2147483647.0) return false;
+    *out = (int32_t)v->num;
+    return true;
+}
+
+/* one member, one door's judgement, one write when it passes. Answers ESP_OK with the
+ * value landed; a refusal answers the esp_err whose name fills the door's sentence,
+ * or sets *own to this route's own word for it (bad_trans, bad_trans_ms,
+ * no_such_album) and the status that refusal carries. */
+static esp_err_t gal_setting_apply(orb_app_t *a, const orb_svc_t *svc, int k, const gs_val_t *v,
+                                   const char **status, const char **own)
+{
+    const orb_setting_desc_t *d = gal_setting_desc(a, GS_NAME[k]);
+    int32_t w = 0;
+    *status = "400 Bad Request";
+    *own = NULL;
+    if (d == NULL) return ESP_ERR_NOT_FOUND;        /* the door's 404, in the door's sentence */
+
+    if (k == GS_TRANS) {
+        for (int i = 0; i < 5; i++)
+            if (v->kind == ORB_JSON_STR && !v->trunc && !strcmp(v->str, GAL_TRANS_WORD[i])) {
+                w = i;
+                goto land;
+            }
+        *own = "bad_trans";                         /* not one of the five: the store is not even
+                                                      * asked, because a word that fails here has
+                                                      * no number for the store to take */
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (k == GS_TRANS_MS) {
+        if (v->kind == ORB_JSON_NUM && isfinite(v->num))
+            for (int i = 0; i < 4; i++)
+                if (v->num == (double)GAL_TRANS_MS[i]) { w = i; goto land; }
+        if (v->kind == ORB_JSON_STR && !v->trunc)
+            for (int i = 0; i < 4; i++) {
+                char rung[12];
+                snprintf(rung, sizeof rung, "%d ms", (int)GAL_TRANS_MS[i]);
+                if (!strcmp(v->str, rung)) { w = i; goto land; }
+            }
+        *own = "bad_trans_ms";                      /* a value between the rungs is a page that
+                                                      * has not been told the offer (§2) */
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (k == GS_PAUSED) {
+        if (v->kind == ORB_JSON_TRUE) w = 1;
+        else if (v->kind == ORB_JSON_FALSE) w = 0;
+        else return ESP_ERR_INVALID_ARG;            /* "yes", 1, "on": the toggle's two words,
+                                                      * and the type is part of the grant */
+    } else if (k == GS_ALBUM) {
+        if (v->kind == ORB_JSON_STR) {
+            if (v->trunc || !gal_album_name_ok(v->str)) {
+                *own = "no_such_album";             /* a name the rule refuses cannot be on the
+                                                      * table: row 6's one word, in 400's coat */
+                return ESP_ERR_INVALID_ARG;
+            }
+            w = gal_album_by_name(v->str);
+            if (w < 0) {
+                *own = "no_such_album";             /* plausible and absent: jumping to album 0
+                                                      * would be the page changing the owner's
+                                                      * mind, so 404, and nothing is written */
+                *status = "404 Not Found";
+                return ESP_ERR_NOT_FOUND;
+            }
+        } else if (!gal_num_int(v, &w)) {
+            return ESP_ERR_INVALID_ARG;
+        } else if (w < d->min || w > d->max) {
+            return ESP_ERR_INVALID_ARG;             /* past what the setting can hold at all is
+                                                      * the store's sentence, read from the
+                                                      * manifest itself, not from a copy here */
+        } else {
+            const int32_t cnt = orb_photo_album_count();
+            if (cnt < 0 || w >= cnt) {
+                *own = "no_such_album";             /* in bounds and past the card's table: the
+                                                      * index has to exist to be selected, and a
+                                                      * loud refusal beats the silent clamp the
+                                                      * app would then have to undo (§2) */
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+    } else if (!gal_num_int(v, &w)) {               /* interval, order: numbers on the lattice */
+        return ESP_ERR_INVALID_ARG;
+    }
+land:
+    return (svc->cfg_set == NULL) ? ESP_ERR_NO_MEM : svc->cfg_set(a, GS_NAME[k], w);
+}
+
+static esp_err_t h_gal_settings(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_refuse(req, "403 Forbidden", "{\"error\":\"not allowed\"}", 0);
+    const size_t clen = req->content_len;
+    const bool te = httpd_req_get_hdr_value_len(req, "Transfer-Encoding") > 0;
+    const gal_body_t bg = gal_body_gate(clen, te, GAL_SETTINGS_BODY_MAX);
+    if (bg == GAL_BODY_CHUNKED || bg == GAL_BODY_NO_LENGTH)
+        return gal_refuse(req, "411 Length Required",
+                          "{\"error\":\"a body needs a Content-Length; chunked bodies are refused\"}", 0);
+    if (bg == GAL_BODY_TOO_LARGE)                   /* §2's row: the cap answers bad_body, in 400's */
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"bad_body\"}", 0);
+
+    char *buf = gal_body_buf(req);
+    if (buf == NULL) return ESP_OK;
+    if (!gal_read_body(req, buf, clen)) {
+        heap_caps_free(buf);
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"upload aborted by client\"}", 0);
+    }
+    gs_body_t b;
+    const gs_parse_t gp = gal_settings_body(buf, clen, &b);
+    heap_caps_free(buf);
+    if (gp == GS_BAD_JSON || gp == GS_NOT_OBJECT)   /* no JSON, no object, a truncated object,
+                                                      * a NUL, a tail: one word, as crop's
+                                                      * grammar answers them */
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"bad_body\"}", clen);
+    if (gp == GS_UNKNOWN)                           /* §4's row 8: a key the grammar does not
+                                                      * know is crop's own refusal, in 400's —
+                                                      * the same parser, the same words */
+        return gal_refuse(req, "400 Bad Request", "{\"error\":\"unknown field\"}", clen);
+
+    orb_app_t *a = (orb_app_t *)gal_this_app();
+    if (a == NULL)
+        return gal_refuse(req, "404 Not Found", "{\"error\":\"no such app\"}", clen);
+    const orb_svc_t *svc = orb_svc_table();
+
+    for (uint8_t i = 0; i < b.n; i++) {
+        const int k = b.idx[i];
+        const char *status, *own;
+        const esp_err_t e = gal_setting_apply(a, svc, k, &b.v[k], &status, &own);
+        if (e == ESP_OK) continue;                  /* the next key, in the order the body named */
+        char eb[176];
+        if (own != NULL)
+            snprintf(eb, sizeof eb, "{\"error\":\"%s\"}", own);
+        else if (e == ESP_ERR_NOT_FOUND)
+            snprintf(eb, sizeof eb, "{\"error\":\"the app declares no such setting\"}");
+        else
+            snprintf(eb, sizeof eb, "{\"error\":\"%s refused: %s\"}", GS_NAME[k],
+                     esp_err_to_name(e));
+        if (own == NULL) status = gal_door_status(e);
+        return gal_refuse(req, status, eb, clen);
+    }
+
+    /* the re-read, after every write has landed: the page believes the orb, never its
+     * own echo (the rule `add` already keeps for its row). */
+    const int n = gal_state_body(gal_state, sizeof gal_state);
+    if (n < 0)
+        return gal_refuse(req, "500 Internal Server Error",
+                          "{\"error\":\"the state is too wide\"}", clen);
+    return gal_err(req, "200 OK", gal_state);
+}
+
 /* The table, in the design's order, one line per route, with the path the page's own slug
  * prefix leaves standing (gal5-design §3.4). The registry — not httpd — holds these: the
- * gate runs before every handler, and host_tz_test.py counts no httpd slot for any of them. */
+ * gate runs before every handler, and host_tz_test.py counts no httpd slot for any of them.
+ * gal7-4 adds the last two: state answers what the slideshow is doing, and settings is what
+ * the owner wants it to do — both the OS's own rows, gated as the eight beside them are. */
 static const orb_page_route_t s_routes[] = {
     { "list",       HTTP_GET,  h_gal_list },
     { "preview",    HTTP_GET,  h_gal_preview },
@@ -1009,6 +1471,8 @@ static const orb_page_route_t s_routes[] = {
     { "crop",       HTTP_POST, h_gal_crop },
     { "delete",     HTTP_POST, h_gal_delete },
     { "delete-all", HTTP_POST, h_gal_delete_all },
+    { "state",      HTTP_GET,  h_gal_state },
+    { "settings",   HTTP_POST, h_gal_settings },
 };
 
 #endif /* CONFIG_ORB_SD_ENABLE */

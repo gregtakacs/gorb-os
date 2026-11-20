@@ -18,6 +18,7 @@
 #include "esp_timer.h"             /* the settle's clock (gal6 §3): uptime, not the 1 kHz tick */
 #else
 #include <stdint.h>
+#include <stdlib.h>               /* the host build only: NO_GAL_TRANS, the bench escape hatch */
 // host build (tools/host_photos_test.py): the lock shims to a no-op so the
 // table discipline compiles verbatim; single-threaded there anyway.
 typedef void *SemaphoreHandle_t;
@@ -70,6 +71,11 @@ typedef struct {
     // glass presentation
     lv_obj_t *img;              /* viewer image on the page screen, or NULL */
     int dx, dy;                 /* clamped nudge offset, survives swaps */
+    lv_obj_t *img2;             /* the incoming image, live only during a transition */
+    int32_t trans_kind;         /* the ask's kind, ORB_PHOTO_TRANS_*; NONE = no intent, none live */
+    int32_t trans_ms;           /* the ask's duration, clamped; the animation's whole */
+    uint64_t trans_start_us;    /* the promotion's start, on the settle's clock */
+    uint64_t trans_until_us;    /* start + ms; non-zero IS the live state */
 } photos_slot_t;
 
 EXT_RAM_BSS_ATTR static photos_slot_t S[ORB_APP_CAP];
@@ -180,6 +186,98 @@ static void img_present(int slot, photos_slot_t *p) {
     lv_image_set_src(p->img, &p->dsc[p->front]);
     lv_obj_align(p->img, LV_ALIGN_CENTER, p->dx, p->dy);
 }
+// ---- the transition (gal7 §1, ruling 24) ---------------------------------
+// The app named a kind at the ask; the OS draws the promotion over ms, on a second
+// lv_image over the same two planes. trans_finish is the safety rule in eleven lines
+// (§1.3): every door that touches a plane, an image or the in-flight marker calls it
+// first, synchronously. It is idempotent, and an interruption finishes FORWARD: the
+// photo on the front plane was asked for, and shown_idx already names it.
+static void trans_finish(int slot, photos_slot_t *p, int promote) {
+    if (p->img2) { lv_obj_delete(p->img2); p->img2 = NULL; }
+    // promote only a LIVE animation: an intent that never got to pose has nothing to
+    // repoint (its pull, if any, will), and promoting it here would be a second cut
+    // past a promotion that already happened.
+    if (promote && p->trans_until_us) img_present(slot, p);
+    p->trans_kind = 0;
+    p->trans_ms = 0;
+    p->trans_start_us = 0;
+    p->trans_until_us = 0;
+}
+// The promotion, drawn instead of snapped: roles have already exchanged, so p->front is
+// the new photo. img stays on the descriptor of the plane that just became back — the
+// previous photo keeps the glass for the whole transition, which is the promise — and
+// img2 comes up over it, posed at t=0 for its kind. Returns nothing: a promotion that
+// cannot pose (no screen for the second image) is a cut, the same fallback the panel's
+// own draw budget always has. NO_GAL_TRANS is the host/bench sibling of gal63's
+// NO_GAL_FADE: the escape hatch bites at the promotion, not at the ask.
+static void trans_start(int slot, photos_slot_t *p) {
+    const int32_t kind = p->trans_kind;
+    const int32_t ms = p->trans_ms;
+    if (!p->img) { img_present(slot, p); trans_finish(slot, p, 0); return; }   // nothing to pose over
+    if (ms <= 0 || kind == ORB_PHOTO_TRANS_NONE
+#ifndef ESP_PLATFORM
+        || getenv("NO_GAL_TRANS") != NULL
+#endif
+    ) { img_present(slot, p); trans_finish(slot, p, 0); return; }
+    p->img2 = lv_image_create(orb_ui_screen(slot));
+    if (!p->img2) { img_present(slot, p); trans_finish(slot, p, 0); return; }
+    lv_image_set_src(p->img2, &p->dsc[p->front]);
+    lv_obj_align(p->img2, LV_ALIGN_CENTER, p->dx, p->dy);    // exactly covering img at rest
+    const int W = ORB_PHOTOS_W;
+    if (kind == ORB_PHOTO_TRANS_BLEND)
+        lv_obj_set_style_image_opa(p->img2, 0, LV_PART_MAIN);
+    else if (kind == ORB_PHOTO_TRANS_SLIDE_L)
+        lv_obj_align(p->img2, LV_ALIGN_CENTER, W, p->dy);
+    else if (kind == ORB_PHOTO_TRANS_SLIDE_R)
+        lv_obj_align(p->img2, LV_ALIGN_CENTER, -W, p->dy);
+    else {                                        // ZOOM: over-scaled, no corner uncovered
+        lv_obj_set_style_transform_pivot_x(p->img2, W / 2, LV_PART_MAIN);
+        lv_obj_set_style_transform_pivot_y(p->img2, W / 2, LV_PART_MAIN);
+        lv_obj_set_style_transform_scale_x(p->img2, 287, LV_PART_MAIN);
+        lv_obj_set_style_transform_scale_y(p->img2, 287, LV_PART_MAIN);
+    }
+    p->trans_start_us = uptime_us();
+    p->trans_until_us = p->trans_start_us + (uint64_t)p->trans_ms * 1000ull;
+}
+// One pass of the pump, from the service only: t = elapsed/ms clamped to 1, both images
+// posed, the deadline's work done by trans_finish (nudge re-assert included). One clock
+// read, no card call, no sleep — this is where the panel's frame rate lives.
+static void trans_step(int slot, photos_slot_t *p) {
+    if (!p->img2) { trans_finish(slot, p, 1); return; }   // defence: a live marker over no second
+    const uint64_t now = uptime_us();                     // image promotes at once, forward
+    uint64_t el = now - p->trans_start_us;
+    const uint64_t whole = (uint64_t)p->trans_ms * 1000ull;
+    double t = el >= whole ? 1.0 : (double)el / (double)whole;
+    const int32_t W = ORB_PHOTOS_W;
+    if (p->trans_kind == ORB_PHOTO_TRANS_BLEND) {
+        int o = (int)(255 * t + 0.5);
+        if (o > LV_OPA_COVER) o = LV_OPA_COVER;
+        lv_obj_set_style_image_opa(p->img2, o, LV_PART_MAIN);
+    } else if (p->trans_kind == ORB_PHOTO_TRANS_SLIDE_L) {
+        lv_obj_align(p->img2, LV_ALIGN_CENTER, (int32_t)(W * (1.0 - t)), p->dy);
+        lv_obj_align(p->img, LV_ALIGN_CENTER, (int32_t)(-W * t), p->dy);
+    } else if (p->trans_kind == ORB_PHOTO_TRANS_SLIDE_R) {
+        lv_obj_align(p->img2, LV_ALIGN_CENTER, -(int32_t)(W * (1.0 - t)), p->dy);
+        lv_obj_align(p->img, LV_ALIGN_CENTER, (int32_t)(W * t), p->dy);
+    } else {                                        // ZOOM 287 -> 256 (112 % -> 100 %)
+        const int s = 287 - (int)(31 * t + 0.5);
+        lv_obj_set_style_transform_scale_x(p->img2, s, LV_PART_MAIN);
+        lv_obj_set_style_transform_scale_y(p->img2, s, LV_PART_MAIN);
+    }
+    if (t >= 1.0) trans_finish(slot, p, 1);         // the spec's own backstop: the deadline
+}                                                  // branch above usually gets there first
+// host-build witness for tools/host_photos_test.py's `D` op: the transition's live
+// bookkeeping, without reaching through a struct the suite would have to mirror.
+#ifndef ESP_PLATFORM
+typedef struct { int32_t kind, ms; uint64_t start_us, until_us; } orb_photos_trans_t;
+void orb_photos_trans_peek(int slot, orb_photos_trans_t *out) {
+    out->kind = 0; out->ms = 0; out->start_us = 0; out->until_us = 0;
+    if (slot < 0 || slot >= ORB_APP_CAP) return;
+    const photos_slot_t *p = &S[slot];
+    out->kind = p->trans_kind; out->ms = p->trans_ms;
+    out->start_us = p->trans_start_us; out->until_us = p->trans_until_us;
+}
+#endif
 // card gate (fixed call order: HIDDEN -> NOCARD -> RANGE -> NOROOM). The
 // card behind any slot is the one SD card: mounted, not handed to USB. A card the
 // computer holds is not mounted, so the gate answers NOCARD for it: no app is on the
@@ -221,6 +319,11 @@ int32_t orb_photos_show(int slot, int32_t i) {
     photos_slot_t *p = slot_get(slot);
     int32_t r;
     if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
+    // §1.3's safety rule: nothing past this line may touch a plane, an image or the
+    // in-flight marker with a promotion still running, so every door finishes it here,
+    // forward, synchronously. A plain show after a swap is the app asking for the cut
+    // it had not asked for: trans_finish also drops the standing intent.
+    trans_finish(slot, p, 1);
     // the live glass seam comes first (design §13.1): off glass costs nothing
     if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
@@ -267,6 +370,31 @@ out:
     return r;
 }
 
+/* gal7 §1, ruling 24: the app names the transition, the OS draws the promotion. The thin
+ * front over show() — the same lock, the same gates in the same order, the same answers —
+ * with one extra line before the out-label: on OK, record the intent (or clear it for an
+ * explicit NONE, the newest ask winning). A promotion already running is finished forward
+ * at the door first: show() does that, and a swap inherits it. */
+int32_t orb_photos_swap(int slot, int32_t i, int32_t kind, int32_t ms) {
+    // §1.2: a kind outside the offer is RANGE, the same answer an index out of range
+    // gives and no new state code — judged before the gates, and it changes nothing.
+    if (kind < ORB_PHOTO_TRANS_NONE || kind > ORB_PHOTO_TRANS_ZOOM) return ORB_PHOTOS_RANGE;
+    // 0 is a cut whatever kind says; anything else is clamped into the window — silently,
+    // because a caller naming 30 ms is writing bad code, not hitting a state.
+    int32_t cms = 0;
+    if (kind != ORB_PHOTO_TRANS_NONE) {
+        cms = ms;
+        if (cms > ORB_PHOTO_TRANS_MS_MAX) cms = ORB_PHOTO_TRANS_MS_MAX;
+        else if (cms > 0 && cms < ORB_PHOTO_TRANS_MS_MIN) cms = ORB_PHOTO_TRANS_MS_MIN;
+    }
+    const int32_t r = orb_photos_show(slot, i);
+    if (r == ORB_PHOTOS_OK) {
+        photos_slot_t *p = slot_get(slot);
+        if (p) { p->trans_kind = kind; p->trans_ms = cms; }   // the intent, for the pull to keep
+    }
+    return r;
+}
+
 /* Quick look at card i (gal6 §3): the gates, the pair and the answers are show()'s, in show()'s
  * order — a glance that would be refused is refused the same way, and a glance at the card
  * already sharp-up is ruling 14's nothing: OK, no job, no settle. What differs is the request
@@ -279,6 +407,7 @@ int32_t orb_photos_glance(int slot, int32_t i) {
     photos_slot_t *p = slot_get(slot);
     int32_t r;
     if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
+    trans_finish(slot, p, 1);             // §1.3, and ruling 24's glance is instant: a quick look never dissolves
     if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     gal_row_t row;
@@ -337,6 +466,8 @@ static void settle_fire(int slot, photos_slot_t *p) {
     if (p->pull_idx == i && !p->quick) return;    // this card's sharp read is already in flight
     gal_row_t row;
     if (!orb_photo_ready_row(i, &row)) return;    // it left READY between the glance and now
+    trans_finish(slot, p, 1);                     // §1.3: the post writes the back plane — a running
+                                                  // promotion finishes forward here, synchronously
     if (orb_photo_plane_request(slot, &row, p->plane[p->back]) != ESP_OK) return;
     p->pull_idx = i;                              // in flight, sharp: the swap will show it
     p->quick = false;
@@ -359,6 +490,7 @@ void orb_photos_note_glass(int slot, bool on_glass) {
     // charged (visible via app_bytes) ONLY while the worker can still be
     // writing it — pair_retire's orphan, reaped at the first poll that says
     // the job ended. With nothing in flight it is provably idle, so it goes now.
+    trans_finish(slot, p, 0);     // §1.3: the second image goes with the first, no promote off glass
     img_destroy(p);
     pair_retire(slot, p);
     unlock();
@@ -368,6 +500,7 @@ void orb_photos_release(int slot) {
     lock();
     photos_slot_t *p = slot_get(slot);
     if (!p) { unlock(); return; }
+    trans_finish(slot, p, 0);     // §1.3: before the plane or the images, every time
     img_destroy(p);
     pair_retire(slot, p);         // in flight: orphaned, never freed under the worker
     p->refused = false;
@@ -380,9 +513,12 @@ void orb_photos_unbind(int slot) {
     photos_slot_t *p = slot_get(slot);
     if (!p) { unlock(); return; }
     // the page tree dies with the page — do not touch the (soon freed) image
-    // object, just forget it; everything else is the release path, so the
-    // pair accounting matches release() exactly.
+    // objects, just forget them; the transition's second image belongs to the
+    // same tree and goes the same way, and the release path below then finds
+    // trans_finish with nothing to delete. Everything else is the release
+    // path, so the pair accounting matches release() exactly.
     p->img = NULL;
+    p->img2 = NULL;
     unlock();
     orb_photos_release(slot);
 }
@@ -397,6 +533,8 @@ int32_t orb_photos_nudge(int slot, int32_t dx, int32_t dy) {
     if (dx > NUDGE_MAX) dx = NUDGE_MAX; else if (dx < -NUDGE_MAX) dx = -NUDGE_MAX;
     if (dy > NUDGE_MAX) dy = NUDGE_MAX; else if (dy < -NUDGE_MAX) dy = -NUDGE_MAX;
     p->dx = (int)dx; p->dy = (int)dy;
+    trans_finish(slot, p, 1);     // §1.3: a running promotion finishes forward at the door,
+                                  // and img_present below re-asserts the new nudge on it
     if (!orb_photos_on_glass(slot) || !p->img) { r = ORB_PHOTOS_HIDDEN; goto out; }
     lv_obj_align(p->img, LV_ALIGN_CENTER, p->dx, p->dy);
     r = ORB_PHOTOS_OK;
@@ -435,6 +573,73 @@ out:
     return r;
 }
 
+/* ---- albums (gal7-2 §2.3): the viewer's turn of ruling 25 ------------------------------
+ * The selection is one engine fact every app shares; these four are its
+ * guarded doors. count/photos answer the codes every query here answers
+ * (NOCARD off card, the engine's answer with a card); name answers RANGE for a
+ * bad index or a cap that cannot hold the name and its NUL, and the byte count
+ * for a good one. select does the engine's four things and this file's fifth:
+ * it abandons the slot's in-flight pull the way a superseded show drops it
+ * (orb_photo_plane_abandon, between pieces — the bytes coming are from the
+ * album the owner left), and it touches nothing on the glass: the frozen last
+ * frame stands until the app that selected re-shows. */
+int32_t orb_photos_album_count(int slot) {
+    lock();
+    int32_t r;
+    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_count();
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;
+out:
+    unlock();
+    return r;
+}
+
+int32_t orb_photos_album_name(int slot, int32_t i, char *buf, int32_t cap) {
+    lock();
+    int32_t r;
+    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_name(i, buf, cap);
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;      /* the app's three refusals,  */
+    else if (r == ORB_PHOTO_ALB_NO_ALBUM || r == ORB_PHOTO_ALB_SMALL)
+                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */
+out:
+    unlock();
+    return r;
+}
+
+int32_t orb_photos_album_photos(int slot, int32_t i) {
+    lock();
+    int32_t r;
+    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_photos(i);
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;
+    else if (r == ORB_PHOTO_ALB_NO_ALBUM) r = ORB_PHOTOS_RANGE;
+out:
+    unlock();
+    return r;
+}
+
+int32_t orb_photos_album_select(int slot, int32_t i) {
+    lock();
+    photos_slot_t *p = slot_get(slot);
+    int32_t r;
+    if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
+    r = orb_photo_album_select(i);
+    if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */
+    if (r == ORB_PHOTO_ALB_NO_ENGINE) { r = ORB_PHOTOS_DENIED; goto out; } /* of the four      */
+    if (p->pull_idx >= 0) orb_photo_plane_abandon(slot);   /* the pull is from the album left; a
+                                                              LOADING turns to NONE at the next
+                                                              poll, the glass frame untouched */
+    r = ORB_PHOTOS_OK;
+out:
+    unlock();
+    return r;
+}
+
 uint32_t orb_photos_app_bytes(int slot) {
     if (slot < 0 || slot >= ORB_APP_CAP) return 0;
     lock();
@@ -466,6 +671,15 @@ int orb_photos_debug(char *b, size_t n) {
             if (w < 0) break;
             k += (size_t)w;
         }
+        if (p->trans_until_us) {                  // gal7 §1.4: the animation, only when one is
+            const uint64_t whole = p->trans_ms * 1000ull;              // live; the tail rides the
+            uint64_t el = uptime_us() - p->trans_start_us;             // same line the s<i> does
+            if (el > whole) el = whole;
+            const int left50 = (int)(((uint64_t)p->trans_ms * 1000ull - el + 49999) / 50000) * 50;
+            w = snprintf(b + k, n - k, " t%ld,%d", (long)p->trans_kind, left50);
+            if (w < 0) break;
+            k += (size_t)w;
+        }
         if (k >= n) break;
     }
     unlock();
@@ -490,6 +704,14 @@ void orb_photos_service(int slot) {
     // it is looked at before the "nothing to service" door. One clock read when a glance is
     // standing, none when none is: the pump runs every frame and this is not a busy-wait.
     if (p->settle_idx >= 0 && p->settle_us != 0 && uptime_us() >= p->settle_us) settle_fire(slot, p);
+    // gal7 §1.4: the transition advances here, on the same pump and the same clock as the
+    // settle — one clock read when something is live, none when not. Before the in-flight
+    // door on purpose: an animating promotion outlives its pull by design, and an app
+    // polling ready() mid-dissolve must not stall it by asking another show or glance.
+    if (p->trans_until_us) {
+        if (uptime_us() >= p->trans_until_us) trans_finish(slot, p, 1);   // the deadline
+        else trans_step(slot, p);
+    }
     if (p->pull_idx < 0 || p->orphan) { unlock(); return; }
     int why = 0;
     switch (orb_photo_plane_poll(slot, &why)) {
@@ -503,13 +725,25 @@ void orb_photos_service(int slot) {
             int swap = p->back;
             p->back = p->front;
             p->front = swap;
-            if (orb_photos_on_glass(slot) && pair_held(p)) img_present(slot, p);
+            if (orb_photos_on_glass(slot) && pair_held(p)) {
+                // gal7 §1.1: the promotion the ask named, drawn over trans_ms — or the
+                // plain repoint of a cut, which is what a promotion off glass always is.
+                if (p->trans_kind != ORB_PHOTO_TRANS_NONE) trans_start(slot, p);
+                else { img_present(slot, p); p->trans_kind = 0; p->trans_ms = 0; }
+            } else {
+                p->trans_kind = 0;      // the pull is spent: the intent goes with it
+                p->trans_ms = 0;
+            }
         }
         p->shown_idx = p->pull_idx;
         p->pull_idx = -1;
         p->soft = p->quick;               // a quick look landed: soft until its sharp read swaps
         if (p->soft && p->settle_idx == p->shown_idx)   // the settle counts from this landing
             p->settle_us = uptime_us() + (uint64_t)ORB_PHOTO_SETTLE_MS * 1000ull;
+            // gal7 ruling 24 needs no re-anchor here: a quick look can never land DURING a
+            // transition, because its own door finished any running promotion forward first
+            // (see orb_photos_glance), and the swap's 400 ms that a peek superseded runs on
+            // through the peek's dead settle window regardless — pinned by suite rows 7 and 7b.
         p->quick = false;                 // gal6 §3: whatever is up now is what this poll landed
         break;
     case ORB_PHOTO_PLANE_FAIL:
@@ -517,6 +751,8 @@ void orb_photos_service(int slot) {
         // seam's why, and keep the shown card and the pair — the app re-shows
         ESP_LOGW(TAG, "card %ld (%s key=%s) plane read failed why=%d",
                  (long)p->pull_idx, p->name, p->key, why);
+        trans_finish(slot, p, 0);       // §1.3 before the marker: a dead read promotes
+                                        // nothing — img2 goes, img stays on its photo
         p->pull_idx = -1;
         break;
     case ORB_PHOTO_PLANE_BUSY:
@@ -526,13 +762,17 @@ void orb_photos_service(int slot) {
         // Gold, 2026-11-19)
         break;
     case ORB_PHOTO_PLANE_ABANDON:
-        // only an orphan abandons, and orphans are the reap's — nothing to do
+        // only an orphan abandons, and orphans are the reap's — nothing to do,
+        // save the standing rule: no door clears a marker over a live promotion
+        trans_finish(slot, p, 0);
         break;
     case ORB_PHOTO_PLANE_FREE:
     default:
         // The entry is idle: our request was refused (a full queue accepts
         // with ESP_OK but never enqueues). Clear the marker; the next show()
         // is the retry.
+        trans_finish(slot, p, 0);       // §1.3: the read is gone, so the animation that
+                                        // was waiting on it goes with it, unpromoted
         p->pull_idx = -1;
         break;
     }

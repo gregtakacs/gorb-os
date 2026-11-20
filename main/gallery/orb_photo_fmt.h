@@ -23,6 +23,12 @@ extern "C" {
 #define ORB_GAL_NAME_MAX  56
 #define ORB_GAL_REC_BYTES 80
 #define ORB_GAL_HDR_BYTES 48
+/* gal7-2 §2: index.bin format 2 — the album in record byte 76, an album name
+ * table behind the records. The record itself does not move. */
+#define ORB_GAL_FMT_VERSION       2u
+#define ORB_GAL_ALBUM_MAX         16u  /* table slots; slot 0 is always the root album */
+#define ORB_GAL_ALBUM_NAME_LEN    55   /* byte 56 is the NUL: names run 1..55 */
+#define ORB_GAL_ALBUM_TABLE_BYTES ((uint32_t)ORB_GAL_ALBUM_MAX * ORB_GAL_NAME_MAX)
 /* §4 / orb_disc.h: a 466 px disc is 171,868 pixels = 343,736 payload bytes. */
 #define ORB_GAL_SIDE      466
 #define ORB_GAL_PAYLOAD   343736u
@@ -90,13 +96,24 @@ typedef struct {
 } gal_hdr_fields;
 
 /* One index.bin record (§4) and the index itself. The row array is the caller's: the worker
- * owns PSRAM for it, sized by `cap` (<= ORB_GAL_MAX_FILES). */
+ * owns PSRAM for it, sized by `cap` (<= ORB_GAL_MAX_FILES). gal7-2: byte 76 is the album id,
+ * the index's album table's slot; 77..79 stay reserved-zero. */
 typedef struct {
     char     name[ORB_GAL_NAME_MAX];
     uint32_t size;
     char     key[ORB_GAL_KEY_HEX + 1];
     uint8_t  status, reason, fails;
+    uint8_t  album;
 } gal_row_t;
+_Static_assert(sizeof(gal_row_t) == ORB_GAL_REC_BYTES, "index.bin record must stay 80 bytes");
+
+/* One album's name (gal7-2 §2): the folder name under Photos/ verbatim, or "" for the root
+ * album every loose file belongs to — the app spells that one Gallery. Slot 0 is the root and
+ * the table holds no second empty name; names 1.. all pass gal_photo_name_ok (ruling 25 reuses
+ * ruling 20's rule rather than inventing a second one), unique and in strcmp order. */
+typedef struct {
+    char name[ORB_GAL_NAME_MAX];
+} gal_album_t;
 
 typedef struct {
     uint32_t   generation;                     /* bumps with every change (G2's seed) */
@@ -104,21 +121,33 @@ typedef struct {
     uint32_t   count;
     gal_row_t *rows;                           /* capacity `cap` */
     uint32_t   cap;
+    uint32_t   format;                         /* what the cache carried (0 = none); save writes
+                                                  ORB_GAL_FMT_VERSION whatever this says */
+    gal_album_t *albums;                       /* the caller's table, capacity ORB_GAL_ALBUM_MAX;
+                                                  slot 0 is the root album, names 1.. sorted */
+    uint32_t   album_n;                        /* filled slots, 1..ORB_GAL_ALBUM_MAX */
 } gal_index_t;
 
-/* One name the walk listed: what the readdir pass says about a current file (§4's merge input). */
+/* One name the walk listed: what the readdir pass says about a current file (§4's merge input).
+ * gal7-2: `album` is the index into the walk's own album table that owns this file — 0 for the
+ * root's loose files. */
 typedef struct {
     char     name[ORB_GAL_NAME_MAX];
     uint32_t size;
     char     key[ORB_GAL_KEY_HEX + 1];
+    uint8_t  album;
 } gal_walk_entry_t;
 
 /* The walk's listing, in walk (directory) order. The entries are the caller's array; the merge
- * reads it and never grows it. */
+ * reads it and never grows it. gal7-2: the walk also hands over the album table its folders
+ * produced (`albums`/`album_n`, same rule as gal_index_t's); the merge adopts it and stamps
+ * album onto every row it takes from the walk. */
 typedef struct {
     uint32_t          count;
     uint32_t          cap;
     gal_walk_entry_t *items;
+    gal_album_t      *albums;
+    uint32_t          album_n;
 } gal_walk_t;
 
 /* The merge's output: the keys no live row names, plus what the merge moved. */
@@ -225,16 +254,28 @@ bool gal_peek_hdr_parse(const uint8_t h[ORB_GAL_HDR_BYTES], gal_hdr_fields *f);
  * nothing else — 86,002 bytes exact, refused at any other size. */
 bool gal_peek_fits(uint64_t size);
 
-/* ---- index.bin (design §4) ------------------------------------------------------------ */
+/* ---- index.bin (design §4, format 2: gal7 design §2) ------------------------------------ */
 
-/* The whole file's byte count, or 0 when the index does not fit its own cap. */
+/* The whole file's byte count — records plus the album name table — or 0 when the index does
+ * not fit its own cap or its album table is unusable. */
 size_t gal_index_size(const gal_index_t *ix);
 
-/* The whole file into buf, refusing to write past `cap`; answers the bytes written or 0. */
+/* The whole file into buf, refusing to write past `cap`; answers the bytes written or 0.
+ * A refusal also covers rows the card's validators would refuse and an album table that
+ * breaks its rule (see gal_index_unpack's list); nothing is written when it answers 0. */
 size_t gal_index_pack(const gal_index_t *ix, uint8_t *buf, size_t cap);
 
 /* Untrusted input: every bound refused, and the caller's struct untouched on a refusal. */
 bool gal_index_unpack(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t cap);
+
+/* The migration's v1 reader: the format-1 bounds exactly as the pre-album codec held them,
+ * every row landing on album 0 with the root alone in the table. For the load path's
+ * upgrade branch and nothing else; a refusal leaves the struct untouched as ever. */
+bool gal_index_unpack_v1(const uint8_t *buf, size_t len, gal_index_t *ix, uint32_t cap);
+
+/* The version probe for the migration branch (gal7 §2): the format byte of a plausible
+ * index.bin — 1/2 for the matching version, 0 for "no cache" or any blob that is not ours. */
+int gal_index_fmt_of(const uint8_t *buf, size_t len);
 
 /* ---- crops.json (plan §2.5, format 2: gal3 design §3) ----------------------------------- */
 
@@ -305,11 +346,16 @@ size_t gal_disc_cut(uint16_t plane[ORB_GAL_SIDE * ORB_GAL_SIDE]);
  * test of it read this line, never the sum. */
 bool gal_disc_fits(uint64_t size);
 
-/* The row index of the i-th READY row in rows[0..count), walk order, or -1 when i sits
- * outside the READY rows (i < 0 answers the total alone). When total is not NULL it
- * receives the READY count — the seam orb_photo_ready_count() is answered from. Pure:
- * no card, no allocation, the caller's rows read and never touched. */
-int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t *total);
+/* The row index of the i-th READY row in rows[0..count) whose album passes the filter, walk
+ * order, or -1 when i sits outside them (i < 0 answers the total alone). `album` is gal7-2's
+ * selection: -1 counts every READY row, 0..ORB_GAL_ALBUM_MAX-1 counts only the READY rows of
+ * that album — a row whose album byte is past `albums` is outside every album and counted by
+ * none. When total is not NULL it receives the filtered READY count — the seam
+ * orb_photo_ready_count() is answered from. `albums`/`album_n` are the index's album table,
+ * read and never touched, and may be NULL/0 for a table-free view. Pure: no card, no
+ * allocation, the caller's rows read and never touched. */
+int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t album,
+                      const gal_album_t *albums, uint32_t album_n, int32_t *total);
 
 #ifdef __cplusplus
 }

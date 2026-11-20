@@ -555,11 +555,54 @@ ORB_IMPORT("photo_show")  int32_t orb_photo_show(int32_t i);  /* sig i(i): queue
  * not, with nothing queued. No card with that name is ever refused for lacking a .peek: the
  * sharp read goes anyway, and this call still answers 0. */
 ORB_IMPORT("photo_glance") int32_t orb_photo_glance(int32_t i); /* sig i(i): quick look, then sharp */
+/* Kinds for orb_photo_swap; the OS's offer. NONE is a cut, and every other kind
+ * is a cut if the panel cannot afford the draw, which it always can at 466. */
+#define ORB_PHOTO_TRANS_NONE     0
+#define ORB_PHOTO_TRANS_BLEND    1
+#define ORB_PHOTO_TRANS_SLIDE_L  2
+#define ORB_PHOTO_TRANS_SLIDE_R  3
+#define ORB_PHOTO_TRANS_ZOOM     4
+#define ORB_PHOTO_TRANS_MS_MIN   80
+#define ORB_PHOTO_TRANS_MS_MAX   1500
+/* show(i)'s gates, show(i)'s answers, and the promotion is animated: kind over
+ * ms, from the frame the pixels land on. kind outside 0..4 answers RANGE and queues
+ * nothing. ms is clamped into the window; 0 is a cut whatever kind says. The ask
+ * records the transition, it does not run one — the animation belongs to the pull,
+ * so a newer request replaces it and a read that fails promotes nothing.
+ * A swap to the photo already on the glass in focus answers OK and animates
+ * nothing (ruling 14's nothing). */
+ORB_IMPORT("photo_swap") int32_t orb_photo_swap(int32_t i, int32_t kind, int32_t ms);
 ORB_IMPORT("photo_ready") int32_t orb_photo_ready(void);      /* sig i(): the index on the glass, or <0 */
 /* Off the glass, `show` and `ready` answer ORB_PHOTOS_HIDDEN and nothing is read (ruling 17);
  * `count` and `gen` still answer. `photo_nudge(dx, dy)` moves the photo up to 2 px from centre
  * each way, for burn-in drift; the offset is kept across photos. */
 ORB_IMPORT("photo_nudge") int32_t orb_photo_nudge(int32_t dx, int32_t dy);  /* sig i(ii) */
+
+/* ---- the gallery's albums (same cap "photos"; gal7-design §2.3, ruling 25) ---------- *
+ * Photos/ and one level of its subdirectories, as the walk found them: album 0 is the
+ * root — the photos loose in Photos/ — and its name is the empty string, which the app
+ * spells "Gallery": the OS knows a folder, the app knows an album. An album folder's name
+ * is its verbatim folder name, NUL-terminated, every photo rule and cap included.
+ * One selection serves the whole card and every app on it, and it filters the numbering
+ * count() and show() speak: with album i selected, count answers that album's READY rows
+ * and show(i) numbers them the same way. Default is album 0, so an app that never calls
+ * these sees exactly what it sees today. The selection resets to album 0 when the index
+ * is rebuilt or the card moves, and photo_gen moves when the selection moves as it moves
+ * when the list does — the same change detector, one term richer. */
+ORB_IMPORT("album_count")  int32_t orb_album_count(void);   /* sig i(): 1..16, or <0 */
+ORB_IMPORT("album_name")   int32_t orb_album_name(int32_t i, char *buf, int32_t cap);
+                           /* sig i(iii): album i's folder name into buf ("" for album 0);
+                            * the bytes as the card has them, NUL-terminated; answers the
+                            * name's byte count, or ORB_PHOTOS_RANGE for a bad index or a
+                            * cap under the name+1 — the bytes are refused, never cut */
+ORB_IMPORT("album_photos") int32_t orb_album_photos(int32_t i);  /* sig i(i): READY rows in album i */
+ORB_IMPORT("album_select") int32_t orb_album_select(int32_t i);
+                           /* sig i(i): browse album i — sets the shared selection, moves
+                            * photo_gen, and drops this app's in-flight read between pieces;
+                            * the glass keeps its frozen frame until the app re-shows. OK or
+                            * a <0 state; a bad i answers RANGE and changes nothing, and a
+                            * select of the album already selected answers OK and moves
+                            * nothing, photo_gen included */
 
 /* ---- JSON (free): the OS's streaming tokenizer (D51) ----------------------------- *
  * Begin over the landed network body (buf NULL) or a buffer of the app's own (copied,

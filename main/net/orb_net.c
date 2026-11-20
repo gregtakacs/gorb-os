@@ -9297,7 +9297,13 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
             orb_theme_staged_commit());
         return httpd_resp_sendstr(req, db);
     }
-    if (ee != ESP_OK) {
+    /* ORB_THEME_UPLOAD_KEPT: the card already held exactly these bytes under that id, so
+     * nothing was written — a success all the same (the owner sent it to wear it, and the
+     * store below runs as for a fresh filing), told apart by "unchanged":true so the page
+     * and the hub learn no bytes moved. Only a byte-identical file gets here (bench F3's
+     * rule on this door): a same-identity file that differs is E_DUP above, or replaced. */
+    const bool unchanged = (ee == ORB_THEME_UPLOAD_KEPT);
+    if (ee != ESP_OK && !unchanged) {
         /* The reason goes in the body and not only the status line: whoever is at this
          * page has no serial cable and no reason to go and get one. The upload armed the
          * slot invalid before it ran, so a rejected upload leaves the base face — recover
@@ -9316,8 +9322,8 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
     copy_quiet_end();
     char b[192];
     if (keep && !orb_theme_chosen(committed)) {
-        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"}",
-                 committed, got);
+        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"%s}",
+                 committed, got, unchanged ? ",\"unchanged\":true" : "");
         return httpd_resp_sendstr(req, b);
     }
     /* The one job worker may be busy (a boot's theme check, a fill): wait up to 10 s for its
@@ -9337,7 +9343,7 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
         return httpd_resp_sendstr(req, b);
     }
     snprintf(b, sizeof b, "{\"state\":\"stored\",\"id\":\"%s\",\"bytes\":%d,"
-             "\"reboot\":\"none\"}", committed, got);
+             "\"reboot\":\"none\"%s}", committed, got, unchanged ? ",\"unchanged\":true" : "");
     return httpd_resp_sendstr(req, b);
 }
 

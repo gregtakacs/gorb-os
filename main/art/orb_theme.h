@@ -483,12 +483,27 @@ esp_err_t orb_theme_upload_data(orb_theme_up_t *u, const void *buf, size_t n);
  * fixes by re-baking. Chosen above the ESP common-error range so it cannot collide
  * with an esp_err_t the transport already assigns a meaning to. */
 #define ORB_THEME_UPLOAD_E_DUP  ((esp_err_t)0x0101F2)
+/* The card already holds EXACTLY these bytes under that name (same size, every byte
+ * equal): nothing was written and the scratch was dropped. A success, not a refusal —
+ * an owner's re-send of an unchanged file is idempotent — but distinct from ESP_OK so
+ * h_theme_upload can say "unchanged":true and the caller learns no bytes moved. The
+ * app door's ORB_APP_UPLOAD_KEPT rule (bench F3) on the theme door: the identity tuple
+ * (name, geom_crc, art_crc, serial) cannot see the header's bake stamps or the D43 P7
+ * design carried after the banks, so a re-bake that changed only those was kept as the
+ * old file while the reply said "stored". Chosen beside the other door codes, above
+ * the ESP common-error range. */
+#define ORB_THEME_UPLOAD_KEPT   ((esp_err_t)0x0101F5)
 /* Verifies the whole .part file and renames it into place under the name its own
  * header carries (the filename is theme_id(header.name), never an upload argument).
- * Duplicate policy: same name + same geom_crc/art_crc/serial is accepted
- * idempotently; a different set of bytes under an existing name is refused with
- * ORB_THEME_UPLOAD_E_DUP unless overwrite. On failure nothing is committed and the
- * .part is removed, so a bad upload cannot be loaded by mistake. On success the
+ * Duplicate policy: an existing file is "unchanged" only when it is BYTE-IDENTICAL to
+ * the one that arrived, and then ORB_THEME_UPLOAD_KEPT is returned. The identity
+ * tuple (name + geom_crc/art_crc/serial) is a cheap first test only: a mismatch is
+ * already "different", but a match must still pass the byte comparison. A DIFFERENT
+ * file under an existing name — and an existing file the card cannot read, which is
+ * never called identical — is refused with ORB_THEME_UPLOAD_E_DUP unless overwrite,
+ * which replaces it. On failure nothing is committed and the
+ * .part is removed, so a bad upload cannot be loaded by mistake. On success (ESP_OK,
+ * or ORB_THEME_UPLOAD_KEPT) the
  * committed card stem is copied into `committed_id` (buffer ORB_THEME_HANDLE_MAX
  * + 1, may be NULL); orb_theme_upload_begin
  * already armed the slot invalid, so the caller re-stores this id (post_bundle) to land

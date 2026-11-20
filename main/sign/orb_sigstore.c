@@ -188,6 +188,41 @@ void orb_sigstore_print_downlog(void)
                  ents[i].kind, ents[i].from, ents[i].to);
 }
 
+size_t orb_sigstore_downlog_text(char *out, size_t cap)
+{
+    if (!out || !cap) return 0;
+    out[0] = '\0';
+    if (nvs_flash_init_partition(SIG_NVS_PARTITION) != ESP_OK)
+        return 0;                                        /* no storage: no downgrades */
+    nvs_handle_t h;
+    if (nvs_open_from_partition(SIG_NVS_PARTITION, SIG_NVS_NAMESPACE,
+                                NVS_READONLY, &h) != ESP_OK)
+        return 0;                                        /* no namespace yet */
+    uint8_t blob[DL_BLOB_SZ];
+    size_t len = sizeof blob;
+    const esp_err_t e = nvs_get_blob(h, SIG_NVS_KEY, blob, &len);
+    nvs_close(h);
+    if (e != ESP_OK) return 0;
+
+    dl_ent_t ents[DL_MAX];
+    const size_t n = dl_parse(blob, len, ents, DL_MAX);  /* junk reads as none */
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        /* Bounded by the field widths: dl_parse accepts a field that is printable to its
+         * last byte with no NUL, and a plain %s would read on into the next field. */
+        const int w = snprintf(out + o, cap - o, "# downgrade #%u (up +%lus): %.*s %.*s -> %.*s\n",
+                               (unsigned)(i + 1), (unsigned long)ents[i].uptime_s,
+                               DL_KIND_LEN, ents[i].kind, DL_VER_LEN, ents[i].from,
+                               DL_VER_LEN, ents[i].to);
+        if (w < 0 || (size_t)w >= cap - o) {
+            out[o] = '\0';                               /* the partial line is dropped whole */
+            break;
+        }
+        o += (size_t)w;
+    }
+    return o;
+}
+
 /* ── Developer mode and the legacy list (K1 step 3) ───────────────────────
  *
  * Three more keys in the same namespace. `devmode` is a u8 the Settings

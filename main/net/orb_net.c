@@ -4356,6 +4356,9 @@ static bool scan_on_air(void)
  * data at once. Only a stalled send arms it, never a normal close, so a client that asked
  * for Connection: close still gets the end of its reply. */
 extern int httpd_default_send(httpd_handle_t hd, int sockfd, const char *buf, size_t buf_len, int flags);
+/* The session table's size (net_start_httpd says why 5); net_sock_open's readout compares
+ * against it. */
+#define NET_HTTPD_MAX_SOCKETS 5
 static volatile uint32_t s_send_stalls;
 static int net_send(httpd_handle_t hd, int fd, const char *buf, size_t len, int flags)
 {
@@ -4364,11 +4367,42 @@ static int net_send(httpd_handle_t hd, int fd, const char *buf, size_t len, int 
         const struct linger lg = { .l_onoff = 1, .l_linger = 0 };
         (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
         s_send_stalls++;
+        /* F8: name each one, so a reset the bench sees lines up with a console line */
+        ESP_LOGW(TAG, "httpd: a send on fd %d timed out; its close resets the peer (%u so far)",
+                 fd, (unsigned)s_send_stalls);
     }
     return r;
 }
+/* F8 item 3's readout (/api/v1/log's "# net:" line): how full the session table has been.
+ * With lru_purge_enable, a connection that arrives to a full table makes httpd close the
+ * least recently used session, and lwIP answers the close of a session whose request was
+ * never read with an RST (tcp_close_shutdown's "not all data received"). So "the table was
+ * full" is the precondition of one kind of connection reset this firmware causes, and a
+ * stalled send (s_send_stalls, abort-on-close above) is the other. Counted here, on the
+ * httpd task, at every accept: the new session is already in the table. */
+static uint32_t s_sess_opens;          /* sessions accepted since boot */
+static uint8_t  s_sess_peak;           /* most sessions open at once */
+static uint32_t s_sess_full;           /* accepts that left the table full: the next one purges */
+static int64_t  s_sess_full_logged_us; /* the full-table line, at most every 10 s */
+
 static esp_err_t net_sock_open(httpd_handle_t hd, int fd)
 {
+    int    fds[8];
+    size_t n = sizeof fds / sizeof fds[0];
+    s_sess_opens++;
+    if (httpd_get_client_list(hd, &n, fds) == ESP_OK) {
+        if (n > s_sess_peak) s_sess_peak = (uint8_t)n;
+        if (n >= NET_HTTPD_MAX_SOCKETS) {
+            s_sess_full++;
+            const int64_t now = esp_timer_get_time();
+            if (!s_sess_full_logged_us || now - s_sess_full_logged_us > 10000000) {
+                s_sess_full_logged_us = now;
+                ESP_LOGW(TAG, "httpd: %u of %u sessions open — the next connection closes the "
+                              "least recently used one (%u full-table accepts so far)",
+                         (unsigned)n, (unsigned)NET_HTTPD_MAX_SOCKETS, (unsigned)s_sess_full);
+            }
+        }
+    }
     return httpd_sess_set_send_override(hd, fd, net_send);
 }
 
@@ -6956,20 +6990,67 @@ static esp_err_t h_debug_units_forget(httpd_req_t *req)
  * than the ring's full 2 KB: the caller wants the newest lines, and six trace
  * lines answer "what did Windows ask for" — the older ones are the boot ladder,
  * which the boot log already showed whoever was holding the cable. */
+/* Bench F8: what the ring cannot keep, as header lines above its tail. The downgrade
+ * history is printed once at boot and the ring rolls that print out within seconds, so
+ * it is read from NVS on every request; the last restart's line (orb_restart.h) is kept
+ * for the whole boot; and the "# net:" line is the readout F8 item 3 asks the bench to
+ * take while signed reads are being reset: the session table (a full one purges its
+ * least recently used session, an RST when that request was never read), the sends that
+ * timed out (each one's close is an RST), the internal heap and the card lock. Writes at
+ * most cap bytes, always terminated; a part that does not fit is left out whole. */
+static size_t log_door_head(httpd_handle_t hd, char *out, size_t cap)
+{
+    if (!cap) return 0;
+    out[0] = '\0';
+    size_t o = 0;
+    EXT_RAM_BSS_ATTR static char s_dl[512];   /* PSRAM (F2): four entries fit in ~420 B */
+    const size_t dn = orb_sigstore_downlog_text(s_dl, sizeof s_dl);
+    if (dn) {
+        const int w = snprintf(out + o, cap - o, "# kept in NVS (orb.sig/downlog), newest first:\n%s", s_dl);
+        if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+        else out[o] = '\0';
+    }
+    const char *last = orb_restart_last();
+    if (last && last[0]) {
+        const int w = snprintf(out + o, cap - o, "# %s\n", last);
+        if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+        else out[o] = '\0';
+    }
+    int    fds[8];
+    size_t ns = sizeof fds / sizeof fds[0];
+    if (!hd || httpd_get_client_list(hd, &ns, fds) != ESP_OK) ns = 0;
+    const int w = snprintf(out + o, cap - o,
+                           "# net: %u session(s) open (peak %u of %u, %u full-table accepts, %u accepted), "
+                           "%u send(s) timed out; internal %u B free, largest %u B, min %u B; "
+                           "card lock held %lld ms\n",
+                           (unsigned)ns, (unsigned)s_sess_peak, (unsigned)NET_HTTPD_MAX_SOCKETS,
+                           (unsigned)s_sess_full, (unsigned)s_sess_opens, (unsigned)s_send_stalls,
+                           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                           (long long)orb_sd_lock_held_ms());
+    if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+    else out[o] = '\0';
+    return o;
+}
+
 static esp_err_t h_log(httpd_req_t *req)
 {
     static char s_txt[1024];
+    EXT_RAM_BSS_ATTR static char s_head[1024];   /* PSRAM (F2): no new internal .bss */
 
     const size_t n  = orb_log_tail(s_txt, sizeof s_txt);
     char         hd[96];
     const int    hn = snprintf(hd, sizeof hd,
                                "# log ring: %u B shown of a %d B window, %u B rolled past\n",
                                (unsigned)n, ORB_LOG_BYTES, (unsigned)orb_log_dropped());
+    const size_t headn = log_door_head(req->handle, s_head, sizeof s_head);
 
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     if (hn > 0 && (size_t)hn < sizeof hd) {
         (void)httpd_resp_send_chunk(req, hd, (size_t)hn);
     }
+    if (headn) (void)httpd_resp_send_chunk(req, s_head, headn);
     if (httpd_resp_send_chunk(req, s_txt, n) != ESP_OK) {
         return ESP_FAIL;   /* client hung up mid-tail; nothing to undo */
     }
@@ -9734,7 +9815,7 @@ static esp_err_t net_start_httpd(void)
      * CONFIG_LWIP_MAX_SOCKETS must stay >= max_open_sockets + 3 (httpd_main.c
      * asserts it); lwIP is 16 here since the 2026-10-26 headless-boot fix, so 5
      * clears that floor (8) with room left for the SoftAP and mDNS sockets. */
-    cfg.max_open_sockets = 5;
+    cfg.max_open_sockets = NET_HTTPD_MAX_SOCKETS;
     cfg.lru_purge_enable = true;
     cfg.open_fn = net_sock_open;          /* §67.10: a stalled send frees its RAM on close */
     /* HTTPD_DEFAULT_CONFIG() ships max_uri_handlers at 8 (httpd_config.h:61), and

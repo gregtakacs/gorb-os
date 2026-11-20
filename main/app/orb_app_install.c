@@ -250,6 +250,20 @@ static esp_err_t ensure_chunk(void)
     return ESP_ERR_NO_MEM;
 }
 
+/* Give the buffer back. Bench F8 item 3: the first install used to keep up to 4 KB of
+ * internal RAM for the rest of the boot (only the boot resolver ever freed it), on a
+ * board whose steady state measured 6-8 KB internal free with a 3.3-3.8 KB largest
+ * block — half of what lwIP and the K2 gate allocate from. Every card install ends in
+ * install_close(), which calls this before it gives the card lock back (every s_chunk
+ * user holds that lock, so no reader is mid-chunk); the memory front calls it itself.
+ * The next ensure_chunk() climbs the same 4 KB / 2 KB / 1 KB ladder again. */
+static void chunk_release(void)
+{
+    if (s_chunk) heap_caps_free(s_chunk);
+    s_chunk = NULL;
+    s_chunk_bytes = 0;
+}
+
 /* The apps partition found by label — the sibling of art_bank_partition(), but
  * looked up here because this is the only layer that writes the label in
  * partitions.csv (offset 0xF30000 size 0xD0000, §43). NULL means a board whose
@@ -544,6 +558,7 @@ static int open_verified_stem(const orbapp_hdr_t **h_out, orbapp_hdr_t *h_storag
 static void install_close(int fd)
 {
     if (fd >= 0) close(fd);
+    chunk_release();            /* F8: the read buffer is the install's, not the boot's */
     orb_sd_unlock();
 }
 
@@ -1138,7 +1153,9 @@ esp_err_t orb_app_install_image(const uint8_t *img, size_t len, char *why, size_
     uint32_t raw[ORBAPP_HDR_WORDS];
     const char *bad = read_and_check_header(&src, &h, NULL, raw);
     if (bad) return install_failed(ESP_FAIL, bad, why, whysz);
-    return install_ladder(p, &src, &h, raw, NULL, false, why, whysz);
+    const esp_err_t ret = install_ladder(p, &src, &h, raw, NULL, false, why, whysz);
+    chunk_release();            /* F8: as install_close() does for the card front */
+    return ret;
 }
 
 
@@ -1507,7 +1524,7 @@ int orb_app_install_resolve_boot(void)
     /* Release the transient buffers this resolver reserved, so it leaves no
      * internal or PSRAM block behind for the display or the knob. A later install
      * reserves the read buffer again through ensure_chunk(). */
-    if (s_chunk) { heap_caps_free(s_chunk); s_chunk = NULL; }
+    chunk_release();
     if (scratch) heap_caps_free(scratch);
 
     /* K1-3: the first boot's photograph becomes a fact once the walk is done —

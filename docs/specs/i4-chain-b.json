@@ -53,7 +53,11 @@
       "name": "i4-6-b3-flake",
       "spec": "docs/specs/i4-6-b3-flake.md",
       "hard": true,
-      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH; (cd tools/orb-manager && go test -race -count=300 -run '^TestThePassParksForADemandAndResumesItsOwnQueue$' . 2>&1 | tail -3) && bash docs/specs/i4-gate.sh && ! git diff --name-only HEAD~1 | grep -vE '^(tools/orb-manager/|docs/bugs\\.md)' || { echo OUT OF SCOPE; exit 1; }"
+      "verify": "set -o pipefail; export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH; (cd tools/orb-manager && go test -race -count=300 -run '^TestThePassParksForADemandAndResumesItsOwnQueue$' . 2>&1 | tail -3) || exit 1; if git diff --name-only delegate/i4-5-heap-soak | grep -vE '^(tools/orb-manager/|docs/bugs\\.md$)'; then echo OUT OF SCOPE; exit 1; fi; bash docs/specs/i4-gate.sh",
+      "scope": [
+        "tools/orb-manager/",
+        "docs/bugs.md"
+      ]
     }
   ]
 }

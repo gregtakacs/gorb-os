@@ -3961,7 +3961,8 @@ function themeEmptyPane(list, sub) {
   // which app it is standing on.
   li.textContent = row
     ? themeAppTitle(slug) + " takes themes and this orb has none for it yet."
-      + (row.has_editor ? " Use Compose new theme above to draw the first one."
+      + (row.has_page ? " Its own page is the pane: press Open page to see it hosted."
+        : row.has_editor ? " Use Compose new theme above to draw the first one."
                         : " Its container ships no editor, so themes for it arrive as .orbtheme files.")
     : (slug ? "the card holds no themes for " + slug + " yet" : "the card holds no themes yet");
   list.appendChild(li);
@@ -4000,7 +4001,13 @@ function renderThemeEditRow(sub) {
   const slot = $("#mn-theme-editrow");
   if (!slot) return;
   slot.innerHTML = "";
-  if (sub) slot.appendChild(themeEditButton(sub) || document.createTextNode(""));
+  if (sub) {
+    // gal7-5: an app's row may open a Compose door, a page door, both, or neither,
+    // and the row says which. A page-only app sees no Compose here and no library
+    // row under it: its author shipped a page, not an editor.
+    slot.appendChild(themeEditButton(sub) || document.createTextNode(""));
+    slot.appendChild(themePageButton(sub) || document.createTextNode(""));
+  }
 }
 
 // Safari: app editors run on <app>.localhost (S2), which Safari doesn't open, so a Safari
@@ -4113,6 +4120,84 @@ async function openThemeEditor(row, theme) {
   themeEditorOrigin = opened.origin;
   frame.src = opened.src;
 }
+
+// --- the hosted page (gal7-5, ruling 27) ------------------------------------------------
+//
+// An app whose container carries a page instead of an editor still gets a pane: the hub
+// hosts the board's own /apps/ directory through its editor port and the Themes face
+// frames that. The document is the device's, CSP sandbox and all; the only rewrite is
+// the one the hub's page door already performs on orb-page.js, so the page's fetch()
+// lands on the /pageapi/ relay with the launch's token — the same pair of claims the
+// phone's copy makes, read over the same socket the hub already dials. Nothing here is
+// per-app: the row says has_page, the hub says where and with what.
+
+// themePageButton is themeEditButton's sibling: the press that opens the app's own
+// page in this pane, offered by the device's answer (has_page) and nobody else. An
+// app with a page and an editor gets both presses; a page-only app gets this one and
+// no Compose, because its author never shipped an editor to compose with.
+function themePageButton(sub) {
+  const slug = sub || themeFaceScope();
+  const row = slug ? themeAppsRows.find((a) => a.slug === slug) : null;
+  if (!row || !row.has_page || !row.page_url) return null;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ghost";
+  btn.textContent = "Open page";
+  btn.title = "See the " + themeAppTitle(slug) + " page as the orb serves it, hosted by the hub. The page keeps its own sandbox; the hub only relays what it asks for.";
+  btn.onclick = () => openThemePage(row);
+  return btn;
+}
+
+// pageFrameSrc is editorFrameSrc's neighbour: the same one small call for the origin
+// and the launch's token, with the board's address named so the hub answers hosted —
+// is this app's page hostable on this board right now. A false there is a card pulled
+// or a page deleted since the row was read, and the pane says so in its own line
+// rather than framing the hub's failure screen like a bug.
+async function pageFrameSrc(slug, pathAndQuery) {
+  const r = await hubFetch("/api/editor/origin?app=" + encodeURIComponent(slug) + "&ip=" + encodeURIComponent(themeIP));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
+    throw new Error((j && j.error) || ("HTTP " + r.status));
+  }
+  const origin = j.data.origin;
+  return {
+    origin: origin,
+    hosted: j.data.hosted === true,
+    src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token),
+  };
+}
+
+// openThemePage opens the pane on the page. The plumbing is the editor's — veil,
+// generation counter, Close — because the pane owes an app's page the same care an
+// app's editor got; the sentences differ because this is not an editor.
+async function openThemePage(row) {
+  const pane = $("#mn-theme-editor"), frame = $("#mn-theme-editor-frame");
+  const title = $("#mn-theme-editor-title"), state = $("#mn-theme-editor-state");
+  if (!pane || !frame || !row.page_url) return;
+  const app = themeAppTitle(row.slug);
+  const veil = $("#mn-theme-editor .edveil");
+  if (veil) veil.textContent = "Opening the " + app + " page\u2026";
+  title.textContent = app + "'s page";
+  frame.setAttribute("title", app + "'s page");
+  state.textContent = "";
+  pane.hidden = false;
+  document.body.classList.add("editing");
+  themeEditorFrom = "page";
+  themeEditorApp = row.slug;
+  const gen = ++editorOpenGen;
+  let opened = null;
+  try { opened = await pageFrameSrc(row.slug, row.page_url); }
+  catch (e) { editorOpenRefused(gen, pane, state, e); return; }
+  if (gen !== editorOpenGen) return;
+  if (!opened.hosted) {
+    editorOpenRefused(gen, pane, state, new Error("this orb does not host " + app + "'s page right now"));
+    return;
+  }
+  themeEditorOrigin = opened.origin;
+  frame.src = opened.src;
+  state.textContent = app + "'s page, served by the orb and hosted by the hub.";
+}
+
 // openLibraryEditor opens the same pane on Orb Manager's OWN copy of an app's editor
 // (design ruling 32): /editor/hub/<app>/ is served out of the hub's app library, so the
 // import needs no board in hand, no address, and no card to read an archive off. Since S2
@@ -4294,6 +4379,17 @@ async function themeBridge(ev) {
       back({ state: "error", message: "this editor has no orb: open an orb\u2019s Themes tab to send a theme" });
       return;
     }
+  }
+  // gal7-5: a hosted page's document is the app author's bytes exactly as an editor's
+  // are, but it is not an editor. It may say it is ready, say it is busy, and ask the
+  // pane away; save, update and import are claims it has no standing to make, because
+  // opening a page never promised it the hub's send.
+  if (themeEditorFrom === "page") {
+    if (m.type === "theme.ready") { back({ state: "ok" }); return; }
+    if (m.type === "theme.close") { closeThemeEditor(); return; }
+    if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
+    back({ state: "error", message: "this frame is a hosted page, not an editor: it does not get the hub\u2019s send" });
+    return;
   }
   if (m.type === "theme.ready") { back({ state: "ok" }); return; }
   if (m.type === "theme.close") { closeThemeEditor(); return; }

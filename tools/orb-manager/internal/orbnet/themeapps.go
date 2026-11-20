@@ -13,7 +13,11 @@ package orbnet
 // keep a second copy of it, and no app slug is hard-coded here.
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 )
 
@@ -41,6 +45,16 @@ type ThemeApp struct {
 	// editor, and this field answers "can I author themes for this app here".
 	HasEditor bool   `json:"has_editor"`
 	EditorURL string `json:"editor_url,omitempty"`
+	// HasPage and PageURL are gal7-5's pair beside the editor's (ruling 27): the device
+	// says this app ships a page — GET /api/v1/apps/settings?id=<slug> answers a non-empty
+	// "page" — and the hub can host that page in the pane through its /apps/ door, with the
+	// same data the phone's copy reaches. PageURL names the hub's door, not the device's:
+	// /apps/<ip>/<slug>/ carries the board's address for the same reason EditorURL's
+	// /editor/<ip>/<slug>/ does — a path built from the slug alone names no orb to dial.
+	// An app with both an editor and a page has both pairs set, and the pane shows a press
+	// for each; the two solo branches (page-in-place-of-editor, editor-alone) never do.
+	HasPage bool   `json:"has_page"`
+	PageURL string `json:"page_url,omitempty"`
 	// EditorEval is ruling 38's answer for this app's editor: the hub shelf copy's
 	// editor.json names a runtime that needs 'unsafe-eval', so the editor listener
 	// serves it that allowance and every other app's editor does not get it. The
@@ -158,12 +172,26 @@ func (c *Client) ThemeAppsFrom(ip string, apps *AppList, appErr error, list *The
 	if apps != nil {
 		for _, a := range apps.Installed {
 			// Theme-aware: the app declares `themes`, or the device reports a verified
-			// editor for it, or the card already holds themes filed under it. The
-			// wasm clock (§43) declares only `sound` -- the OS picks its themes now -- and
-			// keyed on the cap alone the hub lost its pane and its Compose button.
+			// editor for it, or the card already holds themes filed under it, or — the
+			// fourth case gal7-5 adds, ruling 27 — the device answers that the app
+			// ships a page, which is what the pane is now for: an app with a page is
+			// theme-aware FOR ITS PAGE. The answer is the device's own (AppPageAt below:
+			// the same /apps/settings row the orb's settings page draws its Open button
+			// from), and it is read before the skip because it can be the only reason a
+			// row exists — a page-only app has no `themes` cap and no editor, and its
+			// page is the pane. The wasm clock (§43) declares only `sound` -- the OS picks its
+			// themes now -- and keyed on the cap alone the hub lost its pane and its
+			// Compose button.
 			// Since gal46 the middle test is the device's EDITOR answer and not its region
 			// answer: an app that ships a page in that region is not theme-aware for it.
-			if ed, answered := editorFromRow(a); !a.HasCap("themes") && !(answered && ed) && groups[a.Slug] == nil {
+			//
+			// AppPageAt answers (value, answered), and the second half is load-bearing
+			// here and at the page door: a board that would not answer at all is NOT
+			// theme-aware-by-its-page — inventing a page row for a silent device would
+			// be the pane lying — while a board that answers without the page key says
+			// the ordinary no that keeps the row by the other three tests.
+			page, pageAnswered := c.AppPageAt(ip, a.Slug)
+			if ed, answered := editorFromRow(a); !a.HasCap("themes") && !(answered && ed) && groups[a.Slug] == nil && !(pageAnswered && page != "") {
 				continue
 			}
 			g := groups[a.Slug]
@@ -193,6 +221,10 @@ func (c *Client) ThemeAppsFrom(ip string, apps *AppList, appErr error, list *The
 			// is the same nothing to draw a pane with.
 			if ed, answered := editorFromRow(a); answered && ed {
 				ta.HasEditor, ta.EditorURL = true, "/editor/"+ip+"/"+a.Slug+"/"
+			}
+			ta.HasPage = pageAnswered && page != ""
+			if ta.HasPage {
+				ta.PageURL = "/apps/" + ip + "/" + a.Slug + "/"
 			}
 			if c.Containers != nil {
 				if body, err := c.Containers(a.Slug); err == nil {
@@ -261,4 +293,48 @@ func editorFromRow(a AppInstalledRow) (has bool, answered bool) {
 // app's container, and the device's row is the only source of truth for it.
 func editorAvailability(slug string) (has bool, url string) {
 	return false, ""
+}
+
+// AppPageAt asks one board the gal7-5 question: does this app ship a page, and what is
+// its entry URL? The answer is the device's own — GET /api/v1/apps/settings?id=<slug>
+// carries a "page" key naming /apps/<slug>/ for exactly the apps whose region holds
+// page/index.html, which is the same read the orb's settings page draws its Open button
+// from (orb_net.c's h_app_settings). No hub-side table of which apps have pages exists,
+// and none is kept here: an app earns the key by shipping the region.
+//
+// Any failure is "" — no such app, a firmware with no page key, a device that would not
+// answer, a client with no transport (a &Client{} built in a unit test dials nothing).
+// A failed read never claims a page and never claims its absence loudly: the row simply
+// carries no page pair, the same concession AppErr documents for the ledger half.
+func (c *Client) AppPageAt(ip, slug string) (string, bool) {
+	raw, err := c.AppSettingsRowCtx(context.Background(), ip, slug)
+	if err != nil {
+		var dev *DeviceError
+		if !errors.As(err, &dev) {
+			return "", false // silence is not an answer, and never claims an absent page
+		}
+		return "", true // the board answered, and its answer is no
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", true
+	}
+	var at string
+	if json.Unmarshal(doc["page"], &at) != nil {
+		return "", true
+	}
+	return at, true
+}
+
+// AppSettingsRowCtx fetches GET /api/v1/apps/settings?id=<slug> with the caller's
+// context and returns the device's own row. Every non-answer is an error, including
+// the 404 for an app the board does not hold — which the firmware phrases as an
+// answer, and the page door reads DeviceError.Status to tell the two apart. A client
+// with no transport is an error too: a caller that means to ask must not be told the
+// app has no page because the asker has no hands.
+func (c *Client) AppSettingsRowCtx(ctx context.Context, ip, slug string) (json.RawMessage, error) {
+	if c == nil || c.h == nil || ip == "" || slug == "" {
+		return nil, fmt.Errorf("orbnet: asking a settings row of a client with no transport")
+	}
+	return c.deviceGetCtx(ctx, ip, "/api/v1/apps/settings?id="+url.QueryEscape(slug))
 }

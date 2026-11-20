@@ -310,7 +310,21 @@ func (s *Server) handleEditorOrigin(w http.ResponseWriter, r *http.Request) {
 		s.jsonErr(w, "expected ?app=<app>")
 		return
 	}
-	s.jsonOK(w, map[string]any{"origin": s.editorOrigin(slug), "token": s.editorToken(slug)})
+	// gal7-5 (ruling 27) grows this answer one field: hosted says the app's own page is
+	// hostable on the board named by ?ip= — the device's settings row answered a page,
+	// freshly read (pageHostable's memo is the pane's own upkeep interval). With it the
+	// pane learns to append the launch pair to the row's page_url instead of its
+	// editor_url, and app.js still never assembles an origin or a token itself. No ip,
+	// no claim: the answer is about a board, and a board was not named. That one field
+	// is the whole control-side change: no new control route, and the gated table's
+	// count stands.
+	out := map[string]any{"origin": s.editorOrigin(slug), "token": s.editorToken(slug)}
+	if ip := r.URL.Query().Get("ip"); ip != "" && isIPv4(ip) {
+		out["hosted"] = s.pageHostable(r.Context(), ip, slug) == nil
+	} else {
+		out["hosted"] = false
+	}
+	s.jsonOK(w, out)
 }
 
 // editorScope carries the request's scope slug — the app whose Host and credential this
@@ -371,8 +385,10 @@ func (s *Server) editorGuard(w http.ResponseWriter, r *http.Request) (string, bo
 		return "", false
 	}
 	p := r.URL.Path
-	static := strings.HasPrefix(p, "/editor/") || strings.HasPrefix(p, "/runtime/")
-	api := !static && (strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/orb/"))
+	static := strings.HasPrefix(p, "/editor/") || strings.HasPrefix(p, "/runtime/") ||
+		strings.HasPrefix(p, "/apps/") // gal7-5: an app's hosted page is a file read, same family
+	api := !static && (strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/orb/") ||
+		strings.HasPrefix(p, "/pageapi/")) // gal7-5: the page's own routes are an API call, header credential only
 	if !static && !api {
 		// Not an editor path at all. 404 rather than 403: this port has no route to
 		// disclose, and a refusal would name one a probe then knows to try.
@@ -388,7 +404,14 @@ func (s *Server) editorGuard(w http.ResponseWriter, r *http.Request) (string, bo
 	slug := ""
 	var okCred bool
 	if api {
-		slug, okCred = s.editorAPICredential(w, r, origin, label)
+		if strings.HasPrefix(p, "/pageapi/") {
+			// The one guard branch gal7-5 adds: same Host-is-the-scope rule, same
+			// header credential, with the null-Origin allowance a CSP-sandboxed page
+			// forces (pageAPICredential, pageproxy.go).
+			slug, okCred = s.pageAPICredential(w, r, origin, label)
+		} else {
+			slug, okCred = s.editorAPICredential(w, r, origin, label)
+		}
 	} else {
 		slug, okCred = s.editorDocCredential(w, r, origin, label)
 	}
@@ -493,13 +516,17 @@ func editorHostLabelOf(host string, port int) (string, bool) {
 // and is scoped by the Host alone.
 func editorPathSlug(p string) string {
 	segs := strings.Split(p, "/")
-	// Both doors name the app in the same position, because both have a component
-	// before it: /editor/<ip>/<slug>/… and /editor/hub/<slug>/… . The empty tail a
-	// directory path leaves is why a name here needs a fifth segment, not a fourth.
+	// Both editor doors name the app in the same position, because both have a
+	// component before it: /editor/<ip>/<slug>/… and /editor/hub/<slug>/… . The empty
+	// tail a directory path leaves is why a name here needs a fifth segment, not a
+	// fourth. Since gal7-5 the page's two doors sit in the same slot for the same
+	// reason — /apps/<ip>/<slug>/… and /pageapi/<ip>/<slug>/… carry the board's address
+	// where the editor doors do and the app next — so one rule, four families.
 	if len(segs) < 5 || segs[3] == "" {
 		return ""
 	}
-	if strings.HasPrefix(p, "/editor/hub/") || strings.HasPrefix(p, "/editor/") {
+	if strings.HasPrefix(p, "/editor/hub/") || strings.HasPrefix(p, "/editor/") ||
+		strings.HasPrefix(p, "/apps/") || strings.HasPrefix(p, "/pageapi/") {
 		return segs[3]
 	}
 	return ""
@@ -602,6 +629,15 @@ func (s *Server) routesEditorListener(mux *http.ServeMux) {
 	mux.Handle("/api/maps/fetch", editorMethod(http.MethodGet, s.handleMapsFetch))
 	// Three device reads, through the proxy that still applies its own grant gate.
 	mux.Handle("/orb/", editorMethod(http.MethodGet, s.editorOrb))
+
+	// gal7-5 (ruling 27): the app's own page, proxied from the orb, and the page's own
+	// routes, relayed to the orb. Both families carry the board's address and the app
+	// slug in the path slots the guard matches against the Host, so one app's origin can
+	// serve one app's page on one board and nothing else; the credential is this app's
+	// editor token, in the header for the relay and in the query for the document load,
+	// and the orb's boot token never comes out here at all (pageproxy.go).
+	mux.Handle("/apps/", editorMethod(http.MethodGet, s.serveOrbPage))
+	mux.Handle("/pageapi/", editorPageMethods(s.relayOrbPageAPI))
 }
 
 // editorOrb narrows /orb/ to the three reads an editor may relay before handing the

@@ -203,3 +203,29 @@ additions rather than rewrites.
   the *same data* as the phone page, not that it may hold a second copy of a state.
 - Nothing else in this step moves: the guard, the scrape, the CSP rewrite, the refused-prefix refusal
   and the pane's two branches are ruling 27's, and step 6 files nothing against any of them.
+
+
+## 9. Owner amendment (2026-11-19): one generic engine, not the gallery's
+
+The owner: "I want this to be generic enough that another app can use the same engine later so
+don't make it gallery specific … Inside the hub would be ideal though so it is seamless."
+Everything above that names `gallery` is now **`<slug>`**, and this section wins where they differ:
+
+1. **Any app with a page is hosted.** An app has a page when the orb says so — the installed row
+   or `GET /api/v1/apps/settings?id=<slug>` answering a non-empty `"page"` (the same answer the
+   orb's settings page draws its Open button from). No slug is named in Go or JS; `grep -rn
+   'gallery' tools/orb-manager/*.go tools/orb-manager/web/app.js` gains **no** match from this step.
+2. **The slug is checked, never trusted.** `/apps/<slug>/` and `/pageapi/<slug>/…` on the editor
+   origin answer only for a slug that (a) passes the OS's own slug rule (the same characters and
+   length `orb_page_slug_ok` accepts — mirror it, with a test pinning both) and (b) is in that
+   orb's **installed** list with a page, looked up fresh (or from the row cache the hub already
+   keeps, never older than its upkeep). Anything else is 404 before any device call. The origin and
+   the credential stay **per app**: `<slug>.localhost`, one token per app per launch, and a token
+   for one app never opens another app's page or routes (a test with two page apps proves it).
+3. **The pane.** An app with a page shows it in the same place for every app: in place of the
+   editor when it has none, and beside the editor (a second tab or button, "Page" / "Editor",
+   in the pane's existing control style) when it has both. The heading names the app by its title.
+4. **Tests** add a second page app (the fake orb serves `pagefix`, the repo's own fixture, beside
+   `gallery`), a third with an editor and a page, and the refusals: a slug not installed, a slug
+   that fails the rule (`../x`, upper case, too long, empty), and one app's token on another's door.
+5. The step stays `"hard": true`.

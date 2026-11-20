@@ -14,11 +14,15 @@
 # Use:    DELEGATE_IMAGE=delegate-worker-gorb:local delegate run|chain ...
 FROM delegate-worker:local
 
+# The exact clang build: the shelf check is byte-for-byte on its output. apt.llvm.org drops old
+# builds, so when this pin stops resolving the build fails loudly; bump it on purpose and re-run
+# the shelf check, never unpin it.
+ARG LLVM_DEB=1:21.1.8~++20251221032947+2078da43e25a-1~exp1~20251221153113.67
 RUN apt-get update && apt-get install -y --no-install-recommends gnupg zlib1g-dev python3-pil python3-numpy tzdata \
  && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg \
  && echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-21 main" \
       > /etc/apt/sources.list.d/llvm-21.list \
- && apt-get update && apt-get install -y --no-install-recommends clang-21 lld-21 \
+ && apt-get update && apt-get install -y --no-install-recommends "clang-21=${LLVM_DEB}" "lld-21=${LLVM_DEB}" \
  && rm -rf /var/lib/apt/lists/* \
  && /usr/lib/llvm-21/bin/clang --version | head -1
 

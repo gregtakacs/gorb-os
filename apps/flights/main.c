@@ -1363,6 +1363,7 @@ static __attribute__((noinline)) void stage_rows(void)
 
 ORB_EXPORT("orb_init") int32_t orb_init(void)
 {
+    (void)ORB_ICON();                    /* §61: the carousel's picture when no theme preview is there */
     orb_knob_dial();                     /* every turn is the dial's, from the first click */
     s_themed = orb_stage_open(&s_stage) == ORB_OK && !s_stage.base;
     read_values();                       /* both paths wear a scale: the theme's, or the default ring */

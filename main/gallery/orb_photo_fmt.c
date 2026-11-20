@@ -311,7 +311,12 @@ bool gal_preview_geom(uint32_t fw, uint32_t fh, gal_prev_t *out)
         h = (uint32_t)((((uint64_t)fh * ORB_GAL_PREV_MAX) + long_side - 1) / long_side); /* ceil */
     }
     w &= ~15u;                                                  /* the encoder's own rule */
-    if (w < 16 || h == 0) return false;
+    h &= ~15u;   /* and height too: a preview whose height is not a multiple of 16 came out of the
+                  * block encoder with garbage chroma (a different tint each run: every landscape
+                  * photo's preview, 1024x772 and 1024x683, on Gold 2026-11-19), while every height
+                  * that was a multiple of 16 encoded clean. At most 15 rows of 1024: the boxes
+                  * absorb it. */
+    if (w < 16 || h < 16) return false;
     out->width = (int32_t)w;
     out->height = (int32_t)h;
     out->strip_bytes = (int32_t)(w * 16u * 3u);

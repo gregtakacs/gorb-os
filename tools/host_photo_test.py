@@ -890,7 +890,8 @@ def scale_ref(rw, rh):
 
 
 def prev_ref(fw, fh):
-    """Design §5.5: fit the long side into 1024, floor the width to 16, round the height up."""
+    """Design §5.5: fit the long side into 1024, floor the width to 16, and the height to 16 too
+    (2026-11-19: a height off 16 came out of the block encoder with garbage chroma)."""
     if fw == 0 or fh == 0:
         return None
     long_side = max(fw, fh)
@@ -900,7 +901,8 @@ def prev_ref(fw, fh):
         w = fw * 1024 // long_side
         h = -(-fh * 1024 // long_side)
     w &= ~15
-    if w < 16 or h == 0:
+    h &= ~15
+    if w < 16 or h < 16:
         return None
     return (w, h, w * 16 * 3)
 
@@ -1357,7 +1359,8 @@ def ck_prev(d):
     pins = [(1008, 672), (931, 1397), (4032, 3024), (3024, 4032), (1863, 2795), (768, 1020),
             (1020, 768), (4096, 1024), (31, 31), (15, 4000), (16, 16), (2048, 1536),
             (1024, 1024), (1025, 1025), (931, 600), (1, 1),
-            (3000, 2000), (2500, 1001), (4095, 2731)]      # a height that is not a whole number
+            (3000, 2000), (2500, 1001), (4095, 2731),      # a height that is not a whole number
+            (3000, 1920)]       # 655.36 rows: rounded up it lands on 656 (16's), down it floors to 640
     for fw, fh in pins:
         got, want = ask(fw, fh), prev_ref(fw, fh)
         check(got == want, "preview of %dx%d -> %s, want %s" % (fw, fh, got, want))
@@ -1365,11 +1368,14 @@ def ck_prev(d):
           "a 4032-wide original at 1/4 is already a multiple of 16 inside the cap")
     check(ask(931, 1397) == (672, 1024, 672 * 48),
           "the frame that made the 409 KB preview fits to 672x1024")
-    check(ask(3000, 2000) == (1024, 683, 1024 * 48),
-          "the height is rounded UP to whole rows: 2000 * 1024/3000 is 682.67, so 683 rows")
+    check(ask(3000, 2000) == (1024, 672, 1024 * 48),
+          "the height floors to 16 like the width: 682.67 rows is 672 (an off-16 height came out of "
+          "the block encoder with garbage chroma, every landscape preview on Gold 2026-11-19)")
+    check(all(g is None or g[1] % 16 == 0 for g in (ask(fw, fh) for fw, fh in pins)),
+          "every preview height is a multiple of 16")
     check(ask(15, 4000) is None,
           "a sliver whose width floors away to nothing refuses (c): it cannot hold a 466 crop")
-    check(ask(31, 31) == (16, 31, 16 * 48), "31 floors to the encoder's 16 and keeps its rows")
+    check(ask(31, 31) == (16, 16, 16 * 48), "31 floors to the encoder's 16, both ways")
     check(ask(0, 0) is None, "a frame with no size refuses")
     for fw, fh in pins:
         g = ask(fw, fh)
@@ -3840,18 +3846,18 @@ def ck_engine(d, ed, tmp):
           "scale 0, no EXIF, the identity map")
     check(f["disc"] == str(48 + PAYLOAD) and f["th"] == "18432",
           "(b) is header + payload exactly, the thumbnail its fixed size")
-    check(f["jpg"] == "60766" and f["pvopen"] == "1" and f["ov"] == "0",
+    check(f["jpg"] == "59966" and f["pvopen"] == "1" and f["ov"] == "0",
           "(c) encodes at the width rule, inside the buffer")
-    check((f["enqw"], f["enqh"], f["enqq"]) == ("800", "600", "75"),
-          "the encoder opened at 800x600, at quality 75 (the amendment)")
+    check((f["enqw"], f["enqh"], f["enqq"]) == ("800", "592", "75"),
+          "the encoder opened at 800x592 (the height floored to 16), at quality 75 (the amendment)")
     check(f["bs"] == str(800 * 16 * 3), "the block the engine fed is the encoder's own width x 16 x 3")
     check(f["viol"] == "0" and f["lockin"] == "0", "no yield skipped a block, no decode held the card")
     check(f["locks"] == f["unlocks"] and int(f["pieces"]) >= 2,
           "the reads hold once per piece, to the empty read at the file's end that tjpgd's "
           "read-ahead makes, the writer per piece: always balanced, never nested (%s pieces)"
           % f["pieces"])
-    check(f["err"] == "0" and f["encb"] == str((600 + 15) // 16),
-          "the end of the file is not a card failure, and (c) took all 38 blocks: every one "
+    check(f["err"] == "0" and f["encb"] == str(592 // 16),
+          "the end of the file is not a card failure, and (c) took all 37 blocks: every one "
           "but the last answered its size, which is the encoder's success, not an error")
     check(70 <= int(f["yields"]) <= 110,
           "the decode yields on the 20 ms budget: %s yields over %s blocks"
@@ -3860,7 +3866,7 @@ def ck_engine(d, ed, tmp):
     check(ed.ask("cache %s .disc" % key).split(" ")[1] == str(48 + PAYLOAD),
           "the .disc landed at the key's name, its exact size")
     check(ed.ask("cache %s .th" % key).split(" ")[1] == "18432"
-          and ed.ask("cache %s .jpg" % key).split(" ")[1] == "60766",
+          and ed.ask("cache %s .jpg" % key).split(" ")[1] == "59966",
           ".th and .jpg too: what the door's write=1 lands is what the dial reads")
     discp = os.path.join(tmp, "disc.bin")
     ed.ask("cat %s .disc %s" % (key, discp))
@@ -3890,7 +3896,7 @@ def ck_engine(d, ed, tmp):
     plane, _c, _n = band_ref(1, 0, (100, 0, 600, 600), 1, 400, 300, tile=8)
     ed.ask("cat %s .disc %s" % (f["key"], discp))
     check(open(discp, "rb").read()[48:] == pack_disc(plane), "the scale-1 plane: the band ref at 1/2, to the disc")
-    check((f["enqw"], f["enqh"]) == ("400", "300") and f["bs"] == str(400 * 16 * 3),
+    check((f["enqw"], f["enqh"]) == ("400", "288") and f["bs"] == str(400 * 16 * 3),
           "(c) is encoded off the decoded frame, not the original: the §4 width rule at scale")
 
     # -- a frame taller than (c): a panorama decodes at 1/1 (its short side is the crop), so
@@ -3960,7 +3966,7 @@ def ck_engine(d, ed, tmp):
           "send=1 echoes the whole square plane, before the cut: G0's send=1 arm, chunked")
     jpg_p = os.path.join(tmp, "echo.jpg")
     ed.ask("conv " + path + " send=2 sinkout=" + jpg_p)
-    check(open(jpg_p, "rb").read() == bytes((0x5A + i) & 255 for i in range(60766)),
+    check(open(jpg_p, "rb").read() == bytes((0x5A + i) & 255 for i in range(59966)),
           "send=2 echoes (c): the crop page's fallback fetch, on the same sink")
 
     # -- the failures: classify, refuse, and leave the card as it was --
@@ -5029,6 +5035,8 @@ LINT_MUTATIONS = [
 # onto the device, or editing it next month. Every one of them bites somewhere above.
 # ---------------------------------------------------------------------------------------
 MUTATIONS = [
+    ("the preview height is not floored to 16 (garbage chroma on Gold)",
+     "    h &= ~15u;   /* and height too", "    h &= ~0u;   /* and height too"),
     # ---- ruling 20's photo name rule, judged by the formats' checks ----
     ("a trailing space is a photo name (FatFs would open another file)",
      "    return last != ' ' && last != '.';", "    return last != '.';"),

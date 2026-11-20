@@ -34,12 +34,27 @@ fixed, set its status to `fixed`, add the commit or release, and leave the entry
 
 ## B3. TestThePassParksForADemandAndResumesItsOwnQueue is flaky
 
-- **Status:** open
+- **Status:** fixed (2026-11-20)
 - **Reported:** 2026-11-10, found while checking G3
 - **Area:** Orb Manager's Go tests (`make check-hub`)
 - **Symptom:** the test fails now and then with no code change. It failed 2 of 10 runs
   (`go test -count=10 -run '^TestThePassParksForADemandAndResumesItsOwnQueue$' .`) on `main` at
   ea04c30, inside `delegate-worker:gorb2`, and once in a full `check-hub` run on the G3 branch. It looks
   like timing-dependent queue parking rather than a real fault.
-- **Repro:** the `-count=10` command above, from `tools/orb-manager`.
-- **Notes:** CI can fail on it at random, so a red `check-hub` should be re-run before it's believed.
+- **Repro:** the `-count=10` command above, from `tools/orb-manager`. Stressing it
+  (`-count=200 -cpu 4` under CPU load) fails it 27 of 200 on the pre-fix code.
+- **Cause:** a real race in the dial gate, not in the test. When a background holder released the
+  lane to a ticket already queued behind it, the handoff left the dead holder's socket filed against
+  the lane; the new holder's first `noteConn` read that stale filing as a double registration and
+  closed the fresh socket. The warm pass then saw a bare `use of closed network connection` with no
+  cut stamp to read, charged it as a plane strike, and — the popped row never being re-queued —
+  finished its pass one dial short. A second hole fed the same wound: a preempt cut landing while
+  the holder was still dialing was dropped entirely (no cut, no stamp). Under `-cpu 4` with load,
+  the resume path hits the handoff window about one run in eight.
+- **Fix:** the handoff now clears the outgoing generation's socket filing, a cut is stamped as an
+  intent even with no socket yet (and delivered when the socket opens), and the warm pass's `fetchAt`
+  re-reads the stamp when a dial dies with the transport's closed-socket words, so the cut never
+  reads as the card's silence. Regression tests: `TestHandoffRegistersTheNextBackgroundHoldersSocket`
+  and `TestInterruptStampsACutWhileTheHolderIsStillDialing` (both red pre-fix, race-clean post-fix).
+- **Notes:** with the cause closed, the retry shim `i4-gate.sh` grew for this suite (commit 35a4dd8e)
+  is now belt-and-braces only.

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -865,5 +867,46 @@ func TestAnExpiredPlaneIsSweptByTheNextOne(t *testing.T) {
 	s.previewMu.Unlock()
 	if old || !fresh || !nw {
 		t.Errorf("after a put: expired kept=%v, fresh kept=%v, new filed=%v; want false, true, true", old, fresh, nw)
+	}
+}
+
+// B3's classification, deterministic: a background dial that dies with the
+// transport's "use of closed network connection" because a page cut was
+// stamped while the dial was still connecting is the hub's doing, not the
+// card's, and the pass must not charge it. Before the fix the cut could be
+// stamped too late for warmAborted's single read — the strike then retired a
+// plane row unwarmed, and under load the parked-and-resumed pass ended its
+// queue one dial short (the flake in TestThePassParksForADemandAndResumesItsOwnQueue).
+func TestAPlaneDialThatDiesClosedIsClassifiedByItsStamp(t *testing.T) {
+	f := orbfake.New(
+		orbfake.Theme{Name: "aurora", Bytes: 99, Serial: 1, OK: true, Active: true},
+		orbfake.Theme{Name: "boring", Bytes: 99, Serial: 2, OK: true},
+	)
+	s, ip, _, _ := fakeOrbHubWith(t, f)
+	host := net.JoinHostPort(ip, s.device.Port())
+
+	// A background holder that has the lane but no filed socket yet — the
+	// still-dialing state. The cut aimed at it must be said and stamped even
+	// though there is nothing yet to close.
+	rel, err := s.gate.Acquire(context.Background(), host, orbnet.ClassBackground)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel()
+	began := time.Now()
+	if !s.gate.Interrupt(host) {
+		t.Fatal("the gate dropped a cut aimed at a background holder that was still dialing (B3)")
+	}
+
+	// The pass's half: the dial comes back with the transport's closed-socket
+	// words, and the stamp that names it (filed too late for the first read)
+	// must still decide the classification — no strike.
+	boom := fmt.Errorf("Get %q: read tcp 127.0.0.1:53000->%s: %w", "http://"+host+"/api/v1/sd/preview?id=aurora", host, net.ErrClosed)
+	err, aborted := s.fetchAt(ip, began, func() error { return boom })
+	if err == nil {
+		t.Fatal("fetchAt swallowed the dial's error")
+	}
+	if !aborted {
+		t.Fatalf("a plane dial that died closed under a live cut stamped at %v was classified as a card failure (B3)", began)
 	}
 }

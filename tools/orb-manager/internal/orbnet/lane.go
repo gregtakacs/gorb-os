@@ -105,8 +105,12 @@ type DialGate struct {
 	abortedAt map[string]time.Time
 }
 
-// CutSince answers whether Interrupt closed a background socket at host after
-// the moment the caller names. The pass's strike logic reads it: a dial the hub
+// CutSince answers whether a page dial asked the gate to cut this host's
+// background work after the moment the caller names — the intent, stamped
+// before anything was touched, so a holder that dies of the cut one beat
+// later (still dialing, or abandoned between the stamp and the read) is
+// still accounted as cut: it closed a socket or it owns the socket it meant
+// to. The pass's strike logic reads it: a dial the hub
 // cut for a page is not a card that failed, and pricing it as one would retire
 // the read-ahead over the page's own success.
 func (g *DialGate) CutSince(host string, since time.Time) bool {
@@ -138,16 +142,31 @@ func (g *DialGate) Interrupt(host string) bool {
 }
 
 // cutLocked is Interrupt's body. Caller holds g.mu.
+//
+// The cut is an INTENT, not a lookup: it is reported and stamped even when the
+// holder has no socket filed yet — it is mid-dial, and the page that paid for
+// the cut must not be told there was nothing to cut while the holder streams
+// on (B3: the dropped cut surfaced later as a closed socket with no stamp and
+// a strike the warm pass should never have paid). noteConn delivers the intent
+// against the generation the stamp names.
 func (g *DialGate) cutLocked(host string) bool {
 	st := g.lanes[host]
-	if st == nil || !st.held || !st.bg || st.conn == nil {
+	if st == nil || !st.held || !st.bg {
 		return false
 	}
-	st.conn.Close() // the release path runs through the closed conn
 	if g.abortedAt == nil {
 		g.abortedAt = map[string]time.Time{}
 	}
-	g.abortedAt[host] = time.Now()
+	st.stampedAt = time.Now()
+	g.abortedAt[host] = st.stampedAt
+	if st.conn != nil {
+		if !st.connClosed {
+			st.connClosed = true
+			st.conn.Close() // the release path runs through the closed conn
+		}
+	} else {
+		st.connClosed = false // the socket is owed; noteConn owes it a close
+	}
 	return true
 }
 
@@ -182,6 +201,15 @@ type laneState struct {
 	// bg says whether cutting it is allowed.
 	bg   bool
 	conn net.Conn
+	// stampedAt files the cut with the generation it was aimed at, not just a
+	// moment: a cut that lands while its holder is still dialing has no socket
+	// to close, and saying so is what keeps the intent from being silently
+	// dropped (B3, docs/bugs.md — a dropped cut left the warm pass holding a
+	// closed socket with no stamp to read and a strike to pay). connClosed
+	// marks the generation's socket as already closed by the cut, so the
+	// delivery in noteConn closes exactly one socket and never two.
+	stampedAt  time.Time
+	connClosed bool
 	// freedAt is the last moment this lane went idle — no holder, no waiters.
 	// IdleSince answers its quiet window.
 	freedAt time.Time
@@ -349,7 +377,18 @@ func (g *DialGate) release(host string) {
 		// so a burst of control dials cannot leapfrog the ticket already next.
 		// The grant stamps the new holder's class: from this instant
 		// Interrupt may close this ticket's socket once the dialer files it.
+		//
+		// The outgoing holder's socket dies with its generation: the filing
+		// clears here, or the next noteConn would read the dead socket as a
+		// double registration and close the fresh one — the B3 wound, a bare
+		// "use of closed network connection" with no stamp to read, charged
+		// to the warm pass as a plane strike. connClosed=true carries the
+		// cut's debt across the handoff: it was aimed at the OLD socket, so
+		// the new generation's first socket registers and lives.
 		st.bg = w.class == ClassBackground
+		st.conn = nil
+		st.connClosed = true
+		st.stampedAt = g.abortedAt[host]
 		w.granted = true
 		close(w.ready)
 		return
@@ -404,15 +443,27 @@ func (c *laneConn) Close() error {
 // the gate does not own.
 func (g *DialGate) noteConn(host string, c net.Conn) {
 	g.mu.Lock()
-	ok := false
-	if st := g.lanes[host]; st != nil && st.held && st.bg && st.conn == nil {
-		st.conn = c
-		ok = true
+	defer g.mu.Unlock()
+	st := g.lanes[host]
+	if st == nil || !st.held || !st.bg {
+		c.Close() // the request outlived its grant; nothing owns this socket
+		return
 	}
-	g.mu.Unlock()
-	if !ok {
+	if st.conn != nil {
+		c.Close() // a second live socket on a held lane is a gate violation
+		return
+	}
+	// Delivery of a cut that landed while this holder was still dialing: the
+	// stamp names this generation and no socket has paid it yet, so this
+	// socket IS the cut's socket. The caller's error reads as a closed
+	// connection, and the stamp is there for the classifier to read.
+	if !st.stampedAt.IsZero() && st.stampedAt.Equal(g.abortedAt[host]) && !st.connClosed {
+		st.connClosed = true
 		c.Close()
+		return
 	}
+	st.conn = c
+	st.connClosed = false
 }
 
 // IdleSince answers the pass's yield question for one host: has the lane held

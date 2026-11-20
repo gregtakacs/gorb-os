@@ -2259,6 +2259,36 @@ func (s *Server) warmAborted(ip string, began time.Time) bool {
 	return s.gate.CutSince(net.JoinHostPort(ip, port), began)
 }
 
+// closedConnErrText is the transport's own words for a socket it closed under
+// a live request. They can arrive a beat after a gate cut that left nothing
+// to close yet — the holder was still dialing — so the stamp is not always on
+// the wire when the error is. A background dial that dies with THIS text and
+// a cut stamp that shows only on re-read was cut by the hub, not failed by
+// the card (B3, docs/bugs.md: the misread cost the pass a strike and, under
+// load, its second queued plane).
+const closedConnErrText = "use of closed network connection"
+
+// fetchAt runs one background card read and files the pass's two answers
+// together: the error, and whether that error was the hub's own cut rather
+// than the card's silence. It is warmAborted with the one race that classifier
+// cannot see from the outside — a cut stamped while this very dial was still
+// connecting, whose socket died before the first stamp check ran — closed
+// inside the call, so every caller classifies identically.
+func (s *Server) fetchAt(ip string, began time.Time, fetch func() error) (err error, aborted bool) {
+	err = fetch()
+	aborted = s.warmAborted(ip, began)
+	if !aborted && err != nil && strings.Contains(err.Error(), closedConnErrText) && s.gate != nil {
+		port := "80"
+		if s.device != nil {
+			port = s.device.Port()
+		}
+		if s.gate.CutSince(net.JoinHostPort(ip, port), began) {
+			aborted = true
+		}
+	}
+	return err, aborted
+}
+
 // recordPageDemand stamps the last deliberate page read at this address, under
 // the same lock and window as the plane demand. The card walks (the proxy's
 // config and status reads, the app ledger, the file manager) are not planes,
@@ -2526,12 +2556,13 @@ func (s *Server) warmOrb(ip string, w *warmRun, list *orbnet.ThemeList) {
 		s.warmStep(ip, w, func(w *warmRun) { w.phase = "planes" })
 		if !s.previewFresh(ip, t.ID) {
 			began := time.Now()
-			if _, err := s.fetchPreviewPlaneWarm(ip, t.ID); err != nil {
+			_, perr := s.fetchPreviewPlaneWarm(ip, t.ID)
+			perr, aborted := s.fetchAt(ip, began, func() error { return perr })
+			if perr != nil {
 				// Said, not swallowed: warm-status carries why a plane went unread, so a
 				// pass that ends with planes missing explains itself (a CI run saw one end
 				// with no plane dialed and nothing to say why).
-				aborted := s.warmAborted(ip, began)
-				why := "plane " + t.ID + " not read: " + err.Error()
+				why := "plane " + t.ID + " not read: " + perr.Error()
 				if aborted {
 					why = "plane " + t.ID + " cut for a page read"
 				}

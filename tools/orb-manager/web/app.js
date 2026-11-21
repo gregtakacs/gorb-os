@@ -812,7 +812,6 @@ function openOrbByIP(ip, mac, row) {
   paintOrbHead();                           // an address until the board says its name
   $("#mn-orbident").textContent = [current.mac && ("mac " + current.mac), current.ip && ("at " + current.ip),
     current.port && ("on cable " + current.port)].filter(Boolean).join("  \u00b7  ");
-  $("#mn-name").value = current.name;
   $('#ob-identify').hidden = !current.port;
   gateFwButtons();
   $("#mn-curfw").textContent = "loading\u2026";
@@ -894,7 +893,6 @@ async function loadOrb(returned) {
     // No tz paint here: the zone display is the Orb face's picker's own read
     // (its /api/v1/config fetch carries the truth), and the join form sends
     // no zone, so a status tick has nothing on this page it needs to draw.
-    if (st.name) $("#mn-name").value = st.name;
     gateFwButtons();
     // The themes are the Apps face's clock sub-tab now: no face prefetches them.
     // What a fresh status does instead is hand the stamp to the tab gate and let

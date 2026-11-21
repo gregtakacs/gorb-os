@@ -183,12 +183,11 @@
        to a board with an address: a cable-only board is provisioned from the
        New Orb flow over the lead, and a dead picker is not a face. -->
   <nav class="tabs" id="orb-tabs" role="tablist">
-    <button class="tab on" data-tab="orb" role="tab">Orb</button>
+    <button class="tab on" data-tab="orb" role="tab" title="The orb's location and places; its other settings are on the orb's own page">Location</button>
     <button class="tab" data-tab="wifi" role="tab">Wi-Fi</button>
     <button class="tab" data-tab="fw" role="tab">Firmware</button>
     <button class="tab" data-tab="apps" role="tab">Apps</button>
     <button class="tab" data-tab="themes" role="tab">Themes</button>
-    <button class="tab" data-tab="files" role="tab">Files</button>
   </nav>
 
   <article class="card tabpane" data-tab="fw" id="mn-fwcard">
@@ -225,59 +224,7 @@
     <span id="ob-fwstate" class="hint" hidden></span>
   </article>
 
-  <article class="card tabpane" data-tab="orb">
-    <h3>Name</h3>
-    <div class="row">
-      <label class="inline">Name <input id="mn-name" size="18" maxlength="32" autocomplete="off"></label>
-      <button id="mn-name-go" class="ghost" title="Write the new name to the board itself">Save name</button>
-      <span class="hint" id="mn-name-note">the name lives on the board — saving writes it there, and every reader sees it</span>
-    </div>
-  </article>
-
-  <article class="card tabpane" data-tab="orb">
-    <h3>Sound</h3>
-    <!-- The owner's level and quiet hours (docs/knob-edit-plan.md): device config,
-         like the home, applied by the OS to every app's sound. The orb's Sound page
-         sets the same values with the knob; both write /api/v1/sound. While quiet
-         hours are off the hours show the ones they come back with, and Save keeps
-         them. -->
-    <div class="row"><span class="hint" id="snd-cur">sound loads with this tab</span></div>
-    <div class="row">
-      <label class="inline">Volume <input id="snd-vol" type="range" min="0" max="100" step="1"
-             aria-describedby="snd-volv"> <span id="snd-volv"></span></label>
-    </div>
-    <div class="row">
-      <label class="check inline"><input id="snd-quiet" type="checkbox"> Quiet hours</label>
-      <label class="inline">from <select id="snd-qfrom"></select></label>
-      <label class="inline">until <select id="snd-qto"></select></label>
-      <button id="snd-go" class="ghost" type="button" title="Write the level and quiet hours to the board">Save sound</button>
-    </div>
-    <div class="row"><span class="hint" id="snd-msg"></span></div>
-  </article>
-
-  <article class="card tabpane" data-tab="orb">
-    <h3>Units</h3>
-    <!-- weather-plan §2.1: one OS setting every app reads (the weather's temperatures
-         and wind, the flight tracker's range). The orb's UNITS page sets the same
-         values with the knob; both write /api/v1/units. -->
-    <div class="row"><span class="hint" id="un-cur">units load with this tab</span></div>
-    <div class="row">
-      <label class="inline">Temperature <select id="un-temp">
-        <option value="c">&deg;C</option><option value="f">&deg;F</option></select></label>
-      <label class="inline">Speed <select id="un-speed">
-        <option value="kmh">km/h</option><option value="mph">mph</option><option value="kn">knots</option></select></label>
-      <label class="inline">Distance <select id="un-dist">
-        <option value="km">km</option><option value="mi">miles</option><option value="nm">nautical miles</option></select></label>
-      <label class="inline" id="un-time-l">Time <select id="un-time">
-        <option value="24h">24-hour</option><option value="12h">12-hour</option></select></label>
-      <label class="inline" id="un-pressure-l">Pressure <select id="un-pressure">
-        <option value="hpa">hPa</option><option value="inhg">inHg</option><option value="mmhg">mmHg</option></select></label>
-      <button id="un-go" class="ghost" type="button" title="Write the units to the board">Save units</button>
-    </div>
-    <div class="row"><span class="hint" id="un-msg"></span></div>
-  </article>
-
-  <article class="card tabpane" data-tab="wifi" id="mn-wificard">
+        <article class="card tabpane" data-tab="wifi" id="mn-wificard">
     <h3>Wi-Fi</h3>
     <!-- Its first read lands when this face is first opened, and it is the
          board's cached scan rather than a fresh one: the radio already swept
@@ -384,21 +331,7 @@
       host yourself works the same way. The hub fetches as gorb-os, at most four tiles at a time.</p>
   </article>
 
-  <article class="card tabpane" data-tab="orb">
-    <h3>App settings</h3>
-    <!-- One page per installed app (owner, 2026-11-04). Today the settings here are the
-         secret ones an app declares (§43): one write-only field each; the orb keeps the
-         value beside the Wi-Fi password, never hands it to the app, and sends it only
-         over https to the one host the app declared. Never read back: each line shows set
-         or not, the header and the last four characters. Every setting comes from the
-         orb's GET /api/v1/apps/settings (the app's own schema, app-platform-plan §57), so
-         the hub knows nothing about any one app. -->
-    <nav class="subtabs appswitch" id="aps-tabs"></nav>
-    <div id="secrets"><div class="row"><span class="hint">app settings load with this tab</span></div></div>
-  </article>
-
-
-  <article class="card tabpane" data-tab="apps" id="mn-appscard">
+    <article class="card tabpane" data-tab="apps" id="mn-appscard">
     <h3>Apps on this orb</h3>
     <p class="hint" id="mn-appstate">The app list loads when this tab first opens.</p>
     <nav class="subtabs" id="mn-apps-tabs"></nav>
@@ -480,34 +413,7 @@
     <p class="hint">A theme's name lives inside its file, and the orb files it under that name. The card filename is the hash of it, which is what these buttons send.</p>
   </article>
 
-  <article class="card tabpane" data-tab="files" id="mn-filescard">
-    <h3>SD card files</h3>
-    <p class="hint">The card as the volume it is. The <code>apps</code> and <code>themes</code>
-      directories belong to the device and its stores; everything else is yours: browse,
-      upload, make folders, delete folders with their contents. Uploads go up to the orb's
-      own 128 MB gate; names must be plain (letters, digits, dot, dash, underscore).</p>
-    <div class="row">
-      <button id="fm-up-dir" class="ghost" title="Go to the directory above">&uarr; Up</button>
-      <span class="hint" id="fm-path">/</span>
-      <button id="fm-refresh" class="ghost">Refresh</button>
-    </div>
-    <ul id="fm-list" class="filelist"></ul>
-    <p class="hint" id="fm-state" hidden></p>
-    <div class="row">
-      <button id="fm-mkdir-btn" class="ghost">New folder</button>
-      <input id="fm-mkdir" size="20" maxlength="55" placeholder="folder name" autocomplete="off" hidden>
-      <button id="fm-mkdir-go" class="primary" hidden>Create</button>
-    </div>
-    <div class="row">
-      <input type="file" id="fm-file" multiple hidden>
-      <button id="fm-upload-btn" class="ghost" title="Upload the chosen file(s) into this directory. An existing name is refused unless you check replace.">Upload files&#8230;</button>
-      <label class="check inline"><input type="checkbox" id="fm-overwrite"> replace existing</label>
-      <span class="hint" id="fm-up-state"></span>
-    </div>
-    <p class="hint" id="fm-space"></p>
-  </article>
-
-  <article class="card tabpane" data-tab="fw" id="mn-consolecard">
+    <article class="card tabpane" data-tab="fw" id="mn-consolecard">
     <h3>USB console (read-only)</h3>
     <p class="hint">Nothing is sent to the orb and it is not restarted: the port is opened, read for a few seconds, and closed.
       IDF only emits console output while a host holds the port, so this is also how you see a running orb talk.</p>

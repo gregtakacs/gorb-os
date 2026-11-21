@@ -75,6 +75,10 @@ def main():
     tops = re.findall(r"(?m)^function ([A-Za-z_$][\w$]*)\s*\(", code)
     dup = sorted({n for n in tops if tops.count(n) > 1})
     check(not dup, "the script declares these functions twice (the later one wins): %s" % dup)
+    # .hidden must beat every display rule: the maps modal's buttons are a .btns row, which
+    # showed through a plain .hidden and let the modal be closed mid-build (Gold, 2026-11-21)
+    check(re.search(r"\.hidden\{display:none!important\}", page) is not None,
+          "the page's .hidden is not display:none!important, so a styled element shows through it")
 
     # doors: what the page talks to, and that each is a registered route
     doors = sorted(set(re.findall(r'"(/api/v1/[a-z/]+)', js)))

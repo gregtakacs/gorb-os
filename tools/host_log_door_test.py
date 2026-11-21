@@ -207,6 +207,13 @@ static size_t heap_caps_get_free_size(unsigned c) { (void)c; return 12345; }
 static size_t heap_caps_get_largest_free_block(unsigned c) { (void)c; return 7168; }
 static size_t heap_caps_get_minimum_free_size(unsigned c) { (void)c; return 311; }
 static int64_t orb_sd_lock_held_ms(void) { return 0; }
+/* F13: the longest hold since the last read, as orb_sd.c keeps it (scripted: the Bronze
+ * ask's 58 s by the install worker). */
+static uint32_t orb_sd_lock_max_take(char *who, size_t whosz)
+{
+    snprintf(who, whosz, "%s", "orb_jobs");
+    return 58238;
+}
 static char g_last[160];
 static const char *orb_restart_last(void) { return g_last; }
 """
@@ -262,7 +269,8 @@ int main(void)
 
     /* 6 */
     check("6 net-readout", strstr(g_body, "# net: 2 session(s) open (peak ") != NULL &&
-          strstr(g_body, "internal 12345 B free, largest 7168 B, min 311 B") != NULL);
+          strstr(g_body, "internal 12345 B free, largest 7168 B, min 311 B") != NULL &&
+          strstr(g_body, "card lock longest hold 58238 ms (orb_jobs) since the last read\n") != NULL);
 
     /* 2 */
     reset_nvs();

@@ -642,6 +642,7 @@ var AppInstallCodes = map[string]int{
 	"install_failed":          500,
 	"confirm_busy":            409,
 	"downgrade_not_confirmed": 0,
+	"changed_while_asking":    0, // F13: the file or the row moved while the knob was asked
 	"flash":                   0,
 }
 

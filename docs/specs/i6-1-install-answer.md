@@ -114,7 +114,9 @@ is), e.g. `ans_refuse("bad_file", 422);`. A refusal with no kind recorded is `"i
 After the knob card has gone up (the door has already answered `confirming`), or after the copy
 started (`installing`), outcomes are asynchronous and recorded only in `try_*` with these codes:
 `confirm_busy` (ORB_CONFIRM_BUSY from the ask itself — only a card that arrived between the F14
-probe and the ask, an accepted race), `downgrade_not_confirmed` (NO or TIMEOUT), `no_room` (registry
+probe and the ask, an accepted race), `changed_while_asking` (F13: the card lock is given back
+for the knob ask, and the second hold found the file's length or SHA-256, or the installed row's
+version, different from what the first hold checked; nothing is copied), `downgrade_not_confirmed` (NO or TIMEOUT), `no_room` (registry
 full), `flash` (any erase/copy/read-back/seal/header failure), and the table's codes for anything
 after the knob that refuses (settings, schema, decide).
 

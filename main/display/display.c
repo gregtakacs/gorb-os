@@ -2260,8 +2260,11 @@ void display_glass_hold(bool on)
 {
     if (s_glass_held == on) return;
 #if CONFIG_ORB_DEBUG_HTTP
+    /* §70: the glass region or nothing. It is a bench aid (a grab of the carousel's frames), and
+     * over an app holding most of the region it was 424 KB of the general heap at every open
+     * (Gold, 2026-11-21); without it a grab shows the mirror, the app under the carousel. */
     if (on && !s_fx_shadow)
-        s_fx_shadow = orb_glass_alloc((size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2);   /* §70 */
+        s_fx_shadow = orb_glass_alloc_only((size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2);
 #endif
     s_glass_held = on;
 #if CONFIG_ORB_DEBUG_HTTP

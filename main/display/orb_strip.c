@@ -111,7 +111,8 @@ static uint32_t  s_thumb_seen;
 EXT_RAM_BSS_ATTR static StaticSemaphore_t s_pv_mx_buf;
 static SemaphoreHandle_t s_pv_mx;   /* a thumbnail's publish against the close's free */
 static bool      s_in_wait;     /* IN: waiting (0.4 s at most) for the centre's full picture */
-static uint16_t *s_names;       /* MAX_ITEMS name planes, back to back */
+static uint16_t *s_names;       /* one name plane: the centred item's, drawn when it settles */
+static int       s_name_i = -1; /* the item s_names shows, -1 none */
 
 static item_t    s_it[MAX_ITEMS];
 static int       s_n;
@@ -593,45 +594,55 @@ void orb_strip_init(void)
 
 /* LVGL draws each name once into a canvas that never reaches a screen; the frames copy
  * the plane. On the LVGL task, at open. */
-static void make_names(void)
+/* The centred item's name, drawn into the one plane when the strip settles on it (owner,
+ * 2026-11-21: the carousel's memory is the app's): a plane for every item at each open was
+ * ~210 KB, and over an app holding most of the glass region it fell back into the general
+ * heap at every open (Gold). One plane, 24 KB, redrawn when the centre changes. LVGL task. */
+static const uint16_t *name_of(int i)
 {
-    orb_glass_free(s_names);            /* this open's places only, freed at close too */
-    s_names = orb_glass_alloc((size_t)s_n * NAME_W * NAME_H * 2);
+    if (s_name_i == i && s_names) return s_names;
+    if (!s_names) s_names = orb_glass_alloc((size_t)NAME_W * NAME_H * 2);
+    if (!s_names) return NULL;
     lv_draw_buf_t *db = lv_draw_buf_create(NAME_W, NAME_H, LV_COLOR_FORMAT_RGB565, 0);
     lv_obj_t *cv = db ? lv_canvas_create(lv_layer_sys()) : NULL;
-    for (int i = 0; i < s_n; i++) s_it[i].name = NULL;
-    if (!s_names || !cv) {
-        if (cv) lv_obj_delete(cv);
+    if (!cv) {
         if (db) lv_draw_buf_destroy(db);
-        return;
+        return NULL;
     }
     lv_obj_add_flag(cv, LV_OBJ_FLAG_HIDDEN);
     lv_canvas_set_draw_buf(cv, db);
-    for (int i = 0; i < s_n; i++) {
-        const orb_app_t *a = s_it[i].app;
-        const char *txt = a ? (a->title ? a->title : a->slug) :
-                          s_it[i].kind == IT_PHONE ? "Phone" : "Settings";
-        lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_COVER);
-        lv_layer_t layer;
-        lv_canvas_init_layer(cv, &layer);
-        lv_draw_label_dsc_t d;
-        lv_draw_label_dsc_init(&d);
-        d.color = lv_color_white();
-        d.font  = &lv_font_montserrat_28;
-        d.align = LV_TEXT_ALIGN_CENTER;
-        d.text  = txt;
-        lv_area_t ar = { 0, 4, NAME_W - 1, NAME_H - 1 };
-        lv_draw_label(&layer, &d, &ar);
-        lv_canvas_finish_layer(cv, &layer);
-        uint16_t *dst = s_names + (size_t)i * NAME_W * NAME_H;
-        for (int y = 0; y < NAME_H; y++) {
-            const uint16_t *src = (const uint16_t *)(db->data + (size_t)y * db->header.stride);
-            for (int x = 0; x < NAME_W; x++) dst[y * NAME_W + x] = wire(src[x]);
-        }
-        s_it[i].name = dst;
+    const orb_app_t *a = s_it[i].app;
+    const char *txt = a ? (a->title ? a->title : a->slug) :
+                      s_it[i].kind == IT_PHONE ? "Phone" : "Settings";
+    lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_COVER);
+    lv_layer_t layer;
+    lv_canvas_init_layer(cv, &layer);
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.color = lv_color_white();
+    d.font  = &lv_font_montserrat_28;
+    d.align = LV_TEXT_ALIGN_CENTER;
+    d.text  = txt;
+    lv_area_t ar = { 0, 4, NAME_W - 1, NAME_H - 1 };
+    lv_draw_label(&layer, &d, &ar);
+    lv_canvas_finish_layer(cv, &layer);
+    for (int y = 0; y < NAME_H; y++) {
+        const uint16_t *src = (const uint16_t *)(db->data + (size_t)y * db->header.stride);
+        for (int x = 0; x < NAME_W; x++) s_names[y * NAME_W + x] = wire(src[x]);
     }
     lv_obj_delete(cv);
     lv_draw_buf_destroy(db);
+    s_name_i = i;
+    return s_names;
+}
+
+/* At open: this open's items may differ from the last one's, so no name is drawn yet. */
+static void make_names(void)
+{
+    orb_glass_free(s_names);
+    s_names = NULL;
+    s_name_i = -1;
+    for (int i = 0; i < s_n; i++) s_it[i].name = NULL;
 }
 
 /* ---- composing ----------------------------------------------------------------- */
@@ -828,7 +839,7 @@ static void layout(float pos, float z, float k)
         }
     }
     const float frac = fabsf(pos - (float)c);
-    s_label = (frac < 0.02f && z <= 0.0f) ? s_it[wrap(c)].name : NULL;
+    s_label = (frac < 0.02f && z <= 0.0f) ? name_of(wrap(c)) : NULL;
 }
 
 /* One open's figures, logged at its close: where a slow turn went. */
@@ -860,6 +871,7 @@ static void strip_give_back(void)
     for (int i = 0; i < MAX_ITEMS; i++) s_it[i].name = NULL;
     orb_glass_free(s_names);
     s_names = NULL;
+    s_name_i = -1;
     for (int i = 0; i < MAX_ITEMS; i++) { orb_glass_free(s_icon[i].px); s_icon[i].px = NULL; s_icon[i].app = NULL; }
     s_hi_ready = false;
     s_hi_want[0] = '\0';                /* or the wake would inflate the last one again */
@@ -970,10 +982,53 @@ bool orb_strip_open(const orb_app_t *from, int step)
     return true;
 }
 
+/* The app is chosen, so the display's memory is the app's (owner, 2026-11-21): everything
+ * the carousel holds but the one picture its close still draws goes now, before the app is
+ * switched in and opens its layers, not after the fade. That picture is the disc the zoom
+ * ended on (the largest): the fade blends it toward the mirror, and the face (FILL, GROW)
+ * draws the same app's. Kept, the rest made the clock's 636 KB layer fall back into the
+ * general heap for as long as the clock stayed up (soak, Gold 2026-11-21). It goes with the
+ * rest at release. LVGL task. */
+static void strip_trim(void)
+{
+    int c = -1;
+    for (int i = 0; i < s_draw_n; i++)
+        if (s_draw[i].px && (c < 0 || s_draw[i].d > s_draw[c].d)) c = i;
+    const uint16_t *kp = c >= 0 ? s_draw[c].px : NULL;
+    if (c >= 0) { s_draw[0] = s_draw[c]; s_draw_n = 1; } else s_draw_n = 0;
+    s_label = NULL;
+    s_thumbs_want = false;
+    uint32_t freed = 0;
+    if (s_pv_mx) xSemaphoreTake(s_pv_mx, portMAX_DELAY);
+    s_thumb_list_n = 0;
+    for (int i = 0; i < s_pv_n; i++)
+        if (s_pv[i].px && s_pv[i].px != kp) { orb_glass_free(s_pv[i].px); s_pv[i].px = NULL; freed++; }
+    if (s_pv_mx) xSemaphoreGive(s_pv_mx);
+    for (int i = 0; i < MAX_ITEMS; i++) {
+        if (s_icon[i].px && s_icon[i].px != kp) { orb_glass_free(s_icon[i].px); s_icon[i].px = NULL; s_icon[i].app = NULL; freed++; }
+        if (s_it[i].px != kp) s_it[i].px = NULL;
+        s_it[i].name = NULL;
+    }
+    if (s_gear && s_gear != kp) { orb_glass_free(s_gear); s_gear = NULL; freed++; }
+    if (s_phone && s_phone != kp) { orb_glass_free(s_phone); s_phone = NULL; freed++; }
+    orb_glass_free(s_names);
+    s_names = NULL;
+    s_name_i = -1;
+    if (kp != s_hi) {                    /* the full plane is the preview task's to free */
+        s_hi_ready = false;
+        s_hi_want[0] = '\0';
+        s_hi_drop = true;
+        if (s_pv_th) xTaskNotifyGive(s_pv_th);
+    }
+    ESP_LOGI(TAG, "trim at the open: %u pictures freed, one kept (%s)", (unsigned)freed,
+             kp == s_hi && kp ? "the full plane" : kp ? "its disc" : "none");
+}
+
 /* The zoom out has landed: switch the app in under the still-held glass, and wait for
  * it to draw before fading to it (step_once's SETTLE and FADE). */
 static void finish(int64_t now)
 {
+    strip_trim();
     const item_t *it = &s_it[wrap(s_open_i)];
     const bool same = wrap(s_open_i) == s_from_i;
     s_frames0 = display_held_frames();

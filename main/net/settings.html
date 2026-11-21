@@ -39,6 +39,12 @@ input[type=number]{width:5.5em}
 input[type=range]{width:150px;accent-color:var(--acc)}
 input[type=color]{width:3.2em;height:2.3em;padding:2px;background:#0f1115;border:1px solid var(--line);border-radius:8px}
 .hidden{display:none}
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.dlg{background:#17191e;border:1px solid var(--line);border-radius:14px;padding:20px 18px;width:100%;max-width:380px}
+.dlg h3{margin:0 0 6px;font-size:18px}
+.bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:14px 0 6px}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.dlg .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 input[type=range]{accent-color:var(--acc);width:180px;max-width:100%}
 .pct{min-width:3.2em;text-align:right}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
@@ -144,8 +150,8 @@ h2+div>.app:first-child{border-top:0}
   <h2>Locations</h2>
   <div id="locs"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
   <div class="row">
-    <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them on this phone or computer from OpenFreeMap and sends them to the orb.</div></div>
-    <button class="act" id="mk" type="button">Make maps</button>
+    <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them from OpenFreeMap and sends them to the orb by itself whenever a location changes.</div></div>
+    <button class="act hidden" id="mk" type="button">Try again</button>
     <div class="msg" id="mkmsg"></div>
   </div>
   <div class="row"><div class="lab help">Home sets the orb's time zone.</div></div>
@@ -174,6 +180,18 @@ h2+div>.app:first-child{border-top:0}
 <p class="foot" id="home"></p>
 <p class="foot">Installing apps and making themes are in Orb Manager.</p>
 </main>
+<div class="mask hidden" id="mapsmask" role="dialog" aria-modal="true" aria-labelledby="mapsh">
+  <div class="dlg">
+    <h3 id="mapsh">Making maps</h3>
+    <div class="sub" id="mapsline">Radar, Flights and Weather need a map around each location. Keep this page open; it takes about a minute.</div>
+    <div class="bar"><i id="mapsbar"></i></div>
+    <div class="msg" id="mapsstep"></div>
+    <div class="btns hidden" id="mapsbtns">
+      <button class="act hidden" id="mapsretry" type="button">Try again</button>
+      <button class="act" id="mapsok" type="button">OK</button>
+    </div>
+  </div>
+</div>
 <script>
 "use strict";
 var $ = function (id) { return document.getElementById(id); };
@@ -540,7 +558,7 @@ function editor(row, title, cur, isPlace, store) {
   set.onclick = function () {
     if (!pick) return;
     set.disabled = true;
-    saving(msg, store(pick, nm.value.trim()), "set").then(function () { editing && editing(); loadLocs(); loadMaps(); },
+    saving(msg, store(pick, nm.value.trim()), "set").then(function () { editing && editing(); loadLocs(); makeMaps(true); },
                                                        function () { set.disabled = false; });
   };
   loadLeaflet().then(function (L) {
@@ -569,7 +587,7 @@ function locRow(box, title, rec, isPlace, store, clear) {
     rm.type = "button";
     rm.onclick = function () {
       if (!confirm("Remove " + (rec.name || title) + "?")) return;
-      saving(msg, clear(), "removed").then(function () { loadLocs(); loadMaps(); });
+      saving(msg, clear(), "removed").then(function () { loadLocs(); makeMaps(true); });
     };
     ctl.appendChild(rm);
   }
@@ -704,36 +722,55 @@ function cardPost(url, body, tries) {
 }
 function mapsShow(st) {
   var need = st.need.length;
-  $("mk").textContent = need ? "Make maps" : "Make maps again";
   $("mapst").textContent = !st.places.length ? "Set a location first." :
     need ? need + " location" + (need === 1 ? " has" : "s have") + " no maps yet: " + st.need.map(function (p) { return p.label; }).join(", ") + "." :
     "Every location has its maps.";
 }
+// On every visit too (owner, 2026-11-21: "there is no reason to ask the user to do it ever, it's
+// a requirement"): a location set elsewhere (Orb Manager, setup) gets its maps the first time
+// this page sees it missing them.
 function loadMaps() {
-  return mapsCompute().then(mapsShow, function (e) { $("mapst").textContent = "the maps could not be read: " + e.message; });
+  return mapsCompute().then(function (st) {
+    mapsShow(st);
+    if (st.need.length || st.stale.length) makeMaps(true);
+  }, function (e) { $("mapst").textContent = "the maps could not be read: " + e.message; });
 }
-$("mk").onclick = function () {
-  if (mapsBusy) return;
+// The maps follow the locations (owner, 2026-11-21: "auto generates all the maps for the
+// locations and evicts all previous ones"): a location set, added or removed runs this with
+// auto, which builds only the locations that lack their maps and removes every map no location
+// wants; the button runs it by hand and, when nothing is missing, makes every location's again.
+// A change made while a run is going queues one more run after it.
+var mapsAgain = false;
+function makeMaps(auto) {
+  if (mapsBusy) { if (auto) mapsAgain = true; return; }
   mapsBusy = true;
-  var btn = $("mk"), m = $("mkmsg");
+  var btn = $("mk"), m = $("mkmsg"), shown = false;
   btn.disabled = true;
-  var keep = function (t) { say(m, t); };
+  var keep = function (t, frac) {
+    say(m, t);
+    if (!shown) return;
+    $("mapsstep").textContent = t;
+    if (frac !== undefined) $("mapsbar").style.width = Math.round(100 * frac) + "%";
+  };
   mapsCompute().then(function (st) {
-    if (!st.places.length) throw new Error("set a location first");
-    var todo = st.need.length ? st.need : st.places, G = st.G, n = todo.length * G.ZOOMS.length, step = 0, tiles = 0;
-    keep("reading OpenFreeMap…");
-    return tileTemplate().then(function (tmpl) {
+    if (!st.places.length && !st.stale.length) throw new Error("set a location first");
+    var todo = st.need.length || auto ? st.need : st.places, G = st.G, n = todo.length * G.ZOOMS.length, step = 0, tiles = 0;
+    if (!todo.length && !st.stale.length) return;             /* auto, and nothing owed */
+    mapsModal(true);                                          /* owner, 2026-11-21: modal, with its steps */
+    shown = true;
+    keep(todo.length ? "reading OpenFreeMap…" : "removing the old maps…", 0);
+    return (todo.length ? tileTemplate() : Promise.resolve(null)).then(function (tmpl) {
       return cardPost("/api/v1/sd/mkdir?path=" + encodeURIComponent(MAPS_DIR)).then(null, function () { }).then(function () {
         var chain = Promise.resolve();
         todo.forEach(function (pl) {
           G.ZOOMS.forEach(function (z) {
             chain = chain.then(function () {
               step++;
-              var tell = function () { keep("Step " + step + " of " + n + ": " + pl.label + ", level " + z + " (" + tiles + " tiles)"); };
+              var tell = function () { keep("Step " + step + " of " + n + ": " + pl.label + ", level " + z + " (" + tiles + " tiles)", (step - 1) / n); };
               tell();
               return level(G, tmpl, pl, z, function () { tiles++; tell(); }).then(function (bytes) {
                 var name = G.mapName(pl.place, pl.latE6, pl.lonE6, z);
-                keep("Step " + step + " of " + n + ": sending " + pl.label + " level " + z + " (" + Math.round(bytes.length / 1024) + " KB)");
+                keep("Step " + step + " of " + n + ": sending " + pl.label + " level " + z + " (" + Math.round(bytes.length / 1024) + " KB)", (step - 0.5) / n);
                 return cardPost("/api/v1/sd/write?overwrite=1&path=" + encodeURIComponent(MAPS_DIR + "/" + name), bytes);
               });
             });
@@ -746,14 +783,45 @@ $("mk").onclick = function () {
           });
           return rm;
         }).then(function () { return call("/api/v1/places/maps", { method: "POST" }); }).then(function () {
-          keep("Done: " + todo.map(function (p) { return p.label; }).join(", ") + " — " + n + " levels from " + tiles + " tiles" +
-               (st.stale.length ? ", " + st.stale.length + " old file" + (st.stale.length === 1 ? "" : "s") + " removed" : "") + ".");
+          var old = st.stale.length ? st.stale.length + " old map file" + (st.stale.length === 1 ? "" : "s") + " removed" : "";
+          keep(todo.length ? "DONE: " + todo.map(function (p) { return p.label; }).join(", ") + " — " + n + " levels from " +
+                             tiles + " tiles" + (old ? ", " + old : "") + ". Apps redraw their maps now." : "DONE: " + old + ".", 1);
+          if (shown) mapsModalEnd(true);
         });
       });
     });
-  }).then(null, function (e) { say(m, "Maps stopped: " + e.message, true); })
-    .then(function () { mapsBusy = false; btn.disabled = false; loadMaps(); });
-};
+  }).then(function () { btn.classList.add("hidden"); },
+          function (e) {
+            say(m, "Maps stopped: " + e.message, true);
+            btn.classList.remove("hidden");
+            if (shown) { $("mapsstep").textContent = "The maps were not made: " + e.message; mapsModalEnd(false); }
+          })
+    .then(function () {
+      mapsBusy = false;
+      btn.disabled = false;
+      if (mapsAgain) { mapsAgain = false; makeMaps(true); }
+      else mapsCompute().then(mapsShow, function () { });   /* the line, not another run */
+    });
+}
+$("mk").onclick = function () { makeMaps(true); };          /* only ever shown after a failure */
+// The modal: nothing on the page can be reached while maps are made, and leaving asks first.
+function mapsModal(on) {
+  $("mapsmask").classList.toggle("hidden", !on);
+  $("mapsbtns").classList.add("hidden");
+  $("mapsh").textContent = "Making maps";
+  $("mapsbar").style.width = "0%";
+  window.onbeforeunload = on ? function () { return "The maps are still being made."; } : null;
+}
+function mapsModalEnd(ok) {
+  window.onbeforeunload = null;
+  $("mapsh").textContent = ok ? "Maps made" : "Maps not made";
+  $("mapsretry").classList.toggle("hidden", ok);
+  $("mapsok").textContent = ok ? "OK" : "Close";
+  $("mapsbtns").classList.remove("hidden");
+  $(ok ? "mapsok" : "mapsretry").focus();
+}
+$("mapsok").onclick = function () { mapsModal(false); };
+$("mapsretry").onclick = function () { mapsModal(false); makeMaps(true); };
 
 // ---- themes: a carousel per app, previews cached in this browser (app-platform-plan §67) ----
 // The orb sends each preview paced so its radio keeps up, seconds each, one at a time.

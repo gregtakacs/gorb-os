@@ -550,7 +550,8 @@ $("#home-set").onclick = async () => {
     homeShow(d);
     msg.textContent = "location set: " + d.home.place + ", clock on " + homeZone(d.zone_label || d.tz, d.tz_offset);
     pullFound();
-    loadMaps().catch(() => {});                   /* home's old maps go; its new ones are owed */
+    mapsFailed = "";
+    autoMaps();                                   /* its new maps are made now, the old ones go */
   } catch (e) {
     msg.textContent = "the orb refused it: " + e.message;
   }
@@ -566,7 +567,7 @@ $("#home-clear").onclick = async () => {
     $("#home-cur").textContent = homeLine(d);
     homeShow(d);
     msg.textContent = "location forgotten; the clock keeps its zone";
-    loadMaps().catch(() => {});
+    autoMaps();
   } catch (e) {
     msg.textContent = "the orb refused it: " + e.message;
   }
@@ -890,7 +891,8 @@ async function loadPlaces() {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
         cur.textContent = placesLine((r.places || [])[p.i]);
         msg.textContent = v ? "saved; every app reads it at once" : "cleared";
-        loadMaps().catch(() => {});                 /* a moved place needs new maps */
+        mapsFailed = "";
+        autoMaps();                                 /* a moved place gets its maps now */
         return true;
       } catch (e) {
         msg.textContent = "the orb refused it: " + e.message;
@@ -1016,8 +1018,8 @@ async function loadMaps() {
   if (!st.places.length) rows.innerHTML = '<div class="hint">set home on the Location card to make maps</div>';
   const out = st.need.length > 0;
   make.className = out ? "upd" : "";
-  make.textContent = out ? "Maps out of date — Make maps" : "Make maps again";
   make.disabled = mapsBusy || !st.places.length;
+  if (out && !mapsBusy && mapsFailed !== current.ip) setTimeout(autoMaps, 0);   /* missing: made now */
   tabBadge("orb", st.need.length, st.need.length + " place" + (st.need.length === 1 ? "" : "s") + " without maps");
   if (!mapsBusy && !st.stale.length && !/removed$/.test(msg.textContent))
     msg.textContent = st.need.length ? "" : "every place has its maps";
@@ -1083,15 +1085,16 @@ async function mapsLevel(G, tmpl, pl, z, onTile) {
 // tells the OS. say(text) hears each step. It answers null when the orb has no home or place
 // set, else what it did. The Orb face's Make maps and the setup journey both run it (owner,
 // 2026-11-09: "the initial install should also make the home maps").
-async function buildPlaceMaps(ip, say, all) {
+async function buildPlaceMaps(ip, say, all, auto) {
   const G = await loadMapsKit();
   const st = await mapsCompute(ip);
-  if (!st.places.length) return null;
-  const todo = all || !st.need.length ? st.places : st.need;   /* nothing missing: remake all */
+  if (!st.places.length && !st.stale.length) return null;
+  /* auto (a location changed): only what is missing; by hand, everything when nothing is */
+  const todo = auto ? st.need : (all || !st.need.length ? st.places : st.need);
   const n = todo.length * G.ZOOMS.length;
   let step = 0, tiles = 0;
-  say("reading the Map tiles source…");
-  const tmpl = await mapsTemplate();
+  say(todo.length ? "reading the Map tiles source…" : "removing the old maps…");
+  const tmpl = todo.length ? await mapsTemplate() : null;
   await readDeviceJSON(await hubFetch(orbURL("/api/v1/sd/mkdir?path=" + encodeURIComponent(MAPS_DIR), ip), { method: "POST" }));
   for (const pl of todo) {
     for (const z of G.ZOOMS) {
@@ -1109,22 +1112,6 @@ async function buildPlaceMaps(ip, say, all) {
     await readDeviceJSON(await hubFetch(orbURL("/api/v1/sd/rm?path=" + encodeURIComponent(MAPS_DIR + "/" + name), ip), { method: "POST" }));
   await readDeviceJSON(await hubFetch(orbURL("/api/v1/places/maps", ip), { method: "POST" }));
   return { places: todo.length, levels: n, tiles, removed: st.stale.length };
-}
-async function makeMaps() {
-  if (mapsBusy || !mapsState) return;
-  const msg = $("#maps-msg"), make = $("#maps-make");
-  mapsBusy = true; make.disabled = true;
-  try {
-    const r = await buildPlaceMaps(current.ip, (t) => { msg.textContent = t; });
-    if (r) msg.textContent = "DONE: " + r.places + " place" + (r.places === 1 ? "" : "s") + ", " + r.levels + " levels, " + r.tiles +
-      " tiles" + (r.removed ? "; " + r.removed + " old file" + (r.removed === 1 ? "" : "s") + " removed" : "") +
-      ". Apps redraw their maps now.";
-  } catch (e) {
-    msg.textContent = "the maps were not made: " + e.message;
-  } finally {
-    mapsBusy = false;
-    await loadMaps().catch(() => {});
-  }
 }
 // The preview draws the level the orb would use at the chosen radius, built from the
 // tiles (this browser's cache first), so it never reads the card.
@@ -1187,7 +1174,62 @@ async function mapsPreview() {
     pm.textContent = "no preview: " + e.message;
   }
 }
-$("#maps-make").onclick = () => { makeMaps(); };
+$("#maps-make").onclick = () => { mapsFailed = ""; autoMaps(); };
+
+// The maps follow the locations (owner, 2026-11-21: "there is no reason to ask the user to do it
+// ever, it's a requirement ... make it modal"): every location save, and the Orb tab finding a
+// place without maps, runs this. It shows the maps modal while it works; a change made meanwhile
+// queues one more run; a failure stops the automatic runs for that orb until Try again.
+let autoMapsAgain = false;
+let mapsFailed = "";
+async function autoMaps() {
+  if (!current || !current.ip) return;
+  if (mapsBusy) { autoMapsAgain = true; return; }
+  const ip = current.ip;
+  let st = null;
+  try { st = await mapsCompute(ip); } catch (e) { return; }
+  if (!st.need.length && !st.stale.length) return;
+  mapsBusy = true;
+  const bar = $("#mm-bar").firstElementChild, step = $("#mm-step");
+  $("#mm-title").textContent = "Making maps";
+  $("#mm-btns").hidden = true;
+  bar.style.width = "0%";
+  step.textContent = "";
+  $("#maps-mask").hidden = false;
+  window.onbeforeunload = () => "The maps are still being made.";
+  let ok = false;
+  try {
+    const r = await buildPlaceMaps(ip, (t) => {
+      step.textContent = t;
+      const m = /^Step (\d+) of (\d+): (writing)?/.exec(t);
+      if (m) bar.style.width = Math.round(100 * (+m[1] - (m[3] ? 0.5 : 1)) / +m[2]) + "%";
+    }, false, true);
+    bar.style.width = "100%";
+    step.textContent = r && r.levels ? "DONE: " + r.places + " place" + (r.places === 1 ? "" : "s") + ", " + r.levels +
+      " levels, " + r.tiles + " tiles" + (r.removed ? "; " + r.removed + " old file" + (r.removed === 1 ? "" : "s") + " removed" : "") +
+      ". Apps redraw their maps now." : "DONE: the old maps are removed.";
+    ok = true;
+    mapsFailed = "";
+  } catch (e) {
+    step.textContent = "The maps were not made: " + e.message;
+    mapsFailed = ip;
+  } finally {
+    window.onbeforeunload = null;
+    mapsBusy = false;
+    $("#mm-title").textContent = ok ? "Maps made" : "Maps not made";
+    $("#mm-retry").hidden = ok;
+    $("#mm-ok").textContent = ok ? "OK" : "Close";
+    $("#mm-btns").hidden = false;
+    $("#maps-make").hidden = ok;
+    (ok ? $("#mm-ok") : $("#mm-retry")).focus();
+  }
+}
+$("#mm-ok").onclick = async () => {
+  $("#maps-mask").hidden = true;
+  if (autoMapsAgain) { autoMapsAgain = false; await autoMaps(); }
+  await loadMaps().catch(() => {});
+};
+$("#mm-retry").onclick = async () => { $("#maps-mask").hidden = true; mapsFailed = ""; await autoMaps(); };
 $("#maps-preview").onclick = () => { mapsPreview(); };
 $("#maps-src-save").onclick = async () => {
   const m = $("#maps-srcmsg");

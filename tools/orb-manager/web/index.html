@@ -108,6 +108,22 @@
      orb's word. Flashing happens inside this same dialog, with the bar live,
      so progress is something you watch and not something you discover
      afterwards. -->
+<!-- The maps modal (owner, 2026-11-21: "make it modal so they can't click away before it's
+     done"): a location set, moved or added makes its maps here by itself, with the steps and a
+     bar, and nothing behind it can be reached until it ends: DONE and OK, or the reason with
+     Try again and Close. -->
+<div id="maps-mask" class="mask" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mm-title">
+    <h3 id="mm-title">Making maps</h3>
+    <p class="hint">Radar, Flights and Weather need a map around each location. Keep this window open; it takes about a minute.</p>
+    <div id="mm-bar" class="bar"><div></div></div>
+    <p id="mm-step"></p>
+    <div class="row" id="mm-btns" hidden>
+      <button id="mm-retry" type="button" hidden>Try again</button>
+      <button id="mm-ok" type="button">OK</button>
+    </div>
+  </div>
+</div>
 <div id="no-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="no-title">
     <h3 id="no-title">New orb</h3>
@@ -342,7 +358,7 @@
     <h4 class="sub">Maps</h4>
     <div class="mapsrows" id="maps-rows"><div class="hint">the maps load with this tab</div></div>
     <div class="mapsbar">
-      <button id="maps-make" type="button">Make maps</button>
+      <button id="maps-make" type="button" hidden>Try again</button>
       <span class="hint" id="maps-msg"></span>
     </div>
     <div class="mapsprev">

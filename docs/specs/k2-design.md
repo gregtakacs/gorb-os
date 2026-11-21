@@ -141,10 +141,26 @@ unsynced orb's clock restarts at the same epoch every boot. With it, a signature
 boot and at most 5 minutes of it, and inside that window each nonce is accepted once. An SNTP
 step mid-boot just makes callers re-sync once (stale_time).
 
-**Nonce store:** 96 entries (nonce, time), in PSRAM. An entry is live while its time is within
-300 s of now. A nonce already live in the store → **401** `replayed`. A new one takes a free or
-non-live slot; when all 96 are live → **429** `busy` (fail closed; never evict a live entry).
-Nonces are recorded only after the signature checked out, so garbage cannot fill the store.
+**Nonce store** (amended by bench integration-7 F17): one store **per caller**, 32 entries
+(nonce, time) and a **floor**, in PSRAM (`orb_auth_t.replay`, 6,272 B for the 8 callers). An entry
+is live while its time is above its caller's floor and within 300 s of now. A request whose
+`X-Orb-Time` is at or below its caller's floor, or whose nonce is live in its own store or in another
+listed caller's → **401** `replayed`. A new nonce takes a free or non-live slot; when all 32 of the
+caller's entries are live, the **oldest is evicted and the floor rises to its time**; only when that
+oldest entry is not older than the new request (more than 32 requests from one caller in one
+second) → **429** `busy`, for that caller alone. Nonces are recorded only after the signature checked
+out, so garbage cannot fill a store.
+
+Why this shape: the first store was one table of 96 entries for the whole orb, fail closed when
+all were live. Ordinary traffic (a signed apps read every 2 s, the log every 10 s, Orb Manager's
+polls: ~0.6 requests a second) filled it in about 2.5 minutes, and from then on every signed caller,
+the hub included, got 429 for the rest of the window. Per-caller stores mean no caller can spend
+another's room. The floor keeps replay protection exact without a store sized for 300 s of traffic:
+every nonce accepted in the window is either still stored or at or below the floor, so its replay is
+refused either way. What a busy caller gives up is reordering only — its acceptance window behind its
+newest request shrinks from 300 s to the span of its last 32 requests (32 s at one a second), and
+clients sign as they send. The one availability cost: an orb clock stepped backward by more than that
+span makes a caller's re-synced requests `replayed` until the clock passes its floor again.
 
 **Body integrity:** the signature covers `X-Orb-Body`, checked before the handler runs, so an
 unpaired or forged request is refused before one body byte is read. The body itself is hashed as
@@ -262,7 +278,9 @@ failure answers):
 8. `X-Orb-Time` malformed or more than 300 s off → **401** `stale_time`.
 9. `X-Orb-Nonce`, `X-Orb-Body`, `X-Orb-Sig` malformed, or the HMAC differs → **401** `bad_signature`.
 10. `orb_auth_may` says no → **403** `forbidden`.
-11. Nonce live → **401** `replayed`; store full → **429** `busy`; else recorded.
+11. Time at or below the caller's floor, or nonce live → **401** `replayed`; the caller's store full
+    of entries no older than this request → **429** `busy`; else recorded (evicting the caller's
+    oldest entry under its floor when full, §4).
 12. Body hash armed for the recv wrapper; `last_use` updated in RAM; handler.
 
 The recv wrapper: after its includes `orb_net.c` defines

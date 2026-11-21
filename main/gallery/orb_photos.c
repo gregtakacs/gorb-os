@@ -29,6 +29,7 @@ static SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *b) { (vo
 static int xSemaphoreTake(SemaphoreHandle_t h, int t) { (void)h; (void)t; return pdTRUE; }
 static void xSemaphoreGive(SemaphoreHandle_t h) { (void)h; }
 #endif
+#include <math.h>                 /* gal8: the alpha plane's round rim */
 #include <stdio.h>
 #include <string.h>
 #include "lvgl.h"                 /* the plane type and the viewer image (host: the suite's shim) */
@@ -54,6 +55,8 @@ typedef struct {
     lv_color_t *plane[2];       /* roles: plane[front] on screen, plane[back] pull target */
     lv_image_dsc_t dsc[2];      /* static, service-owned descriptors (LVGL keeps
                                   the pointer between frames: never a stack dsc) */
+    lv_image_dsc_t dsca[2];     /* the same planes with their alpha (RGB565A8): the zoom's
+                                  incoming photo, drawn smaller than the glass */
     int front, back;            /* role indices into plane[]; -1 with no pair */
     bool seen;                  /* first touch initialised the -1 sentinels */
     // card identity
@@ -188,6 +191,48 @@ static void fill_dsc(lv_image_dsc_t *d, const lv_color_t *px) {
     d->data_size = ORB_PHOTOS_PLANE_B;
     d->data = (const uint8_t *)px;
 }
+// The same plane with the A8 that follows its colour: LVGL's RGB565A8 reads the alpha at half
+// the colour stride, straight after it (lv_draw_sw_img.c).
+static void fill_dsc_alpha(lv_image_dsc_t *d, const lv_color_t *px) {
+    fill_dsc(d, px);
+    d->header.cf = LV_COLOR_FORMAT_RGB565A8;
+    d->data_size = ORB_PHOTOS_PLANE_ALLOC;
+}
+// The round glass's alpha, once per plane: opaque inside the disc, a one-pixel antialiased rim,
+// clear outside. The worker writes the colour only (ORB_PHOTOS_PLANE_B), so this never changes.
+// It runs on the LVGL task at the pair's allocation, so only the rim is computed: each row's span
+// is filled 0 and 255 by memset and the exact coverage is taken within RIM px of either end of the
+// chord (every row near the top and bottom, where the rim runs nearly along the row, in full).
+static uint8_t alpha_px(float c, float dx, float dy) {
+    float v = c - sqrtf(dx * dx + dy * dy) + 0.5f;         // 1 inside, 0 a pixel out
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    return (uint8_t)(v * 255.0f + 0.5f);
+}
+static void fill_alpha(lv_color_t *plane) {
+    enum { RIM = 4 };
+    uint8_t *a = (uint8_t *)plane + ORB_PHOTOS_PLANE_B;
+    const float c = ORB_PHOTOS_W / 2.0f;
+    for (int y = 0; y < ORB_PHOTOS_H; y++) {
+        uint8_t *row = a + (size_t)y * ORB_PHOTOS_W;
+        const float dy = y + 0.5f - c;
+        memset(row, 0, ORB_PHOTOS_W);
+        if (fabsf(dy) > c - (float)RIM - 2.0f) {           // the flat rim rows: every pixel
+            for (int x = 0; x < ORB_PHOTOS_W; x++) row[x] = alpha_px(c, x + 0.5f - c, dy);
+            continue;
+        }
+        const float hw = sqrtf(c * c - dy * dy);
+        int xl = (int)floorf(c - hw) - RIM, xr = (int)ceilf(c + hw) + RIM;
+        if (xl < 0) xl = 0;
+        if (xr > ORB_PHOTOS_W - 1) xr = ORB_PHOTOS_W - 1;
+        const int il = xl + 2 * RIM + 1, ir = xr - 2 * RIM - 1;   // surely inside between these
+        if (il <= ir) memset(row + il, 255, (size_t)(ir - il + 1));
+        for (int x = xl; x <= xr; x++) {
+            if (x == il && il <= ir) { x = ir; continue; }
+            row[x] = alpha_px(c, x + 0.5f - c, dy);
+        }
+    }
+}
 // point the image at the FRONT plane's descriptor and re-apply the stored
 // nudge; creates the image behind the page's other children at the first swap.
 static void img_present(int slot, photos_slot_t *p) {
@@ -223,6 +268,7 @@ static void trans_finish(int slot, photos_slot_t *p, int promote) {
 // cannot pose (no screen for the second image) is a cut, the same fallback the panel's
 // own draw budget always has. NO_GAL_TRANS is the host/bench sibling of gal63's
 // NO_GAL_FADE: the escape hatch bites at the promotion, not at the ask.
+#define ZOOM_FROM 141                             /* 55 % of the glass, in LVGL's 256ths */
 static void trans_start(int slot, photos_slot_t *p) {
     const int32_t kind = p->trans_kind;
     const int32_t ms = p->trans_ms;
@@ -243,11 +289,18 @@ static void trans_start(int slot, photos_slot_t *p) {
         lv_obj_align(p->img2, LV_ALIGN_CENTER, W, p->dy);
     else if (kind == ORB_PHOTO_TRANS_SLIDE_R)
         lv_obj_align(p->img2, LV_ALIGN_CENTER, -W, p->dy);
-    else {                                        // ZOOM: over-scaled, no corner uncovered
-        lv_obj_set_style_transform_pivot_x(p->img2, W / 2, LV_PART_MAIN);
-        lv_obj_set_style_transform_pivot_y(p->img2, W / 2, LV_PART_MAIN);
-        lv_obj_set_style_transform_scale_x(p->img2, 287, LV_PART_MAIN);
-        lv_obj_set_style_transform_scale_y(p->img2, 287, LV_PART_MAIN);
+    else {                                        // ZOOM: the new photo grows out of the centre
+        /* The IMAGE's own scale, never the object's transform style: an object transform is
+         * drawn through a layer the size of the object — 466 x 466, 434-868 KB — out of LVGL's
+         * 24 KB heap, which never succeeds, so the incoming photo was simply not drawn and the
+         * zoom was a 1.2 s hold and a cut (owner, Gold 2026-11-20: "does not work at all"). An
+         * image's scale is drawn straight into the frame, as the menu's previews are. */
+        lv_image_set_pivot(p->img2, W / 2, W / 2);
+        lv_image_set_antialias(p->img2, false);   // nearest: a growing photo, every frame on time
+        lv_image_set_scale(p->img2, ZOOM_FROM);
+        /* with the plane's alpha, so a photo smaller than the glass is its disc on the old one
+         * — RGB565 alone laid the square's black corners over it (owner, Gold 2026-11-20) */
+        lv_image_set_src(p->img2, &p->dsca[p->front]);
     }
     p->trans_start_us = uptime_us();
     p->trans_until_us = p->trans_start_us + (uint64_t)p->trans_ms * 1000ull;
@@ -272,10 +325,9 @@ static void trans_step(int slot, photos_slot_t *p) {
     } else if (p->trans_kind == ORB_PHOTO_TRANS_SLIDE_R) {
         lv_obj_align(p->img2, LV_ALIGN_CENTER, -(int32_t)(W * (1.0 - t)), p->dy);
         lv_obj_align(p->img, LV_ALIGN_CENTER, (int32_t)(W * t), p->dy);
-    } else {                                        // ZOOM 287 -> 256 (112 % -> 100 %)
-        const int s = 287 - (int)(31 * t + 0.5);
-        lv_obj_set_style_transform_scale_x(p->img2, s, LV_PART_MAIN);
-        lv_obj_set_style_transform_scale_y(p->img2, s, LV_PART_MAIN);
+    } else {                                        // ZOOM 55 % -> 100 %, easing out
+        const double e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+        lv_image_set_scale(p->img2, (uint32_t)(ZOOM_FROM + (int)((256 - ZOOM_FROM) * e + 0.5)));
     }
     if (t >= 1.0) trans_finish(slot, p, 1);         // the spec's own backstop: the deadline
 }                                                  // branch above usually gets there first
@@ -309,10 +361,10 @@ static bool pair_get(photos_slot_t *p) {
     // verdict dies with this fresh attempt — memory is dynamic, the pool
     // can grow back between calls, so there is no permanent refused stamp.
     p->refused = false;
-    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_B);
-    if (p->plane[0]) memset(p->plane[0], 0, ORB_PHOTOS_PLANE_B);
-    p->plane[1] = p->plane[0] ? orb_glass_alloc(ORB_PHOTOS_PLANE_B) : NULL;
-    if (p->plane[1]) memset(p->plane[1], 0, ORB_PHOTOS_PLANE_B);
+    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_ALLOC);
+    if (p->plane[0]) { memset(p->plane[0], 0, ORB_PHOTOS_PLANE_B); fill_alpha(p->plane[0]); }
+    p->plane[1] = p->plane[0] ? orb_glass_alloc(ORB_PHOTOS_PLANE_ALLOC) : NULL;
+    if (p->plane[1]) { memset(p->plane[1], 0, ORB_PHOTOS_PLANE_B); fill_alpha(p->plane[1]); }
     if (!p->plane[0] || !p->plane[1]) {
         pair_free(p);
         orb_app_want_room();          // pool squeeze: reclaim may free it up
@@ -322,6 +374,8 @@ static bool pair_get(photos_slot_t *p) {
     p->front = 0; p->back = 1;
     fill_dsc(&p->dsc[0], p->plane[0]);
     fill_dsc(&p->dsc[1], p->plane[1]);
+    fill_dsc_alpha(&p->dsca[0], p->plane[0]);
+    fill_dsc_alpha(&p->dsca[1], p->plane[1]);
     // a freshly allocated pair shows nothing: always pull below
     return true;
 }

@@ -35,8 +35,13 @@ extern "C" {
 /* Plane pair geometry (gal2-1): fixed 466x466 RGB565 (LV_COLOR_DEPTH 16). */
 #define ORB_PHOTOS_W        466
 #define ORB_PHOTOS_H        466
-#define ORB_PHOTOS_PLANE_B  (ORB_PHOTOS_W * ORB_PHOTOS_H * 2)   /* 434,312 B */
-#define ORB_PHOTOS_PAIR_B   (2 * ORB_PHOTOS_PLANE_B)             /* 868,624 B */
+#define ORB_PHOTOS_PLANE_B  (ORB_PHOTOS_W * ORB_PHOTOS_H * 2)   /* 434,312 B: the photo, RGB565 */
+/* gal8 (owner, 2026-11-20: the zoom's edges must be transparent, not black): each plane carries
+ * an A8 plane after its colour, the round glass's own alpha, written once at allocation, so a
+ * photo drawn smaller than the glass shows its disc and nothing of its square (LVGL RGB565A8). */
+#define ORB_PHOTOS_ALPHA_B  (ORB_PHOTOS_W * ORB_PHOTOS_H)       /* 217,156 B */
+#define ORB_PHOTOS_PLANE_ALLOC (ORB_PHOTOS_PLANE_B + ORB_PHOTOS_ALPHA_B)   /* 651,468 B */
+#define ORB_PHOTOS_PAIR_B   (2 * ORB_PHOTOS_PLANE_ALLOC)         /* 1,302,936 B */
 #define ORB_PHOTOS_PLANES   2                                    /* the pair */
 
 /* Return / state codes (gal2-4 mirrors them in apps/sdk/orb.h — same numbers).

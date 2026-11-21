@@ -48,7 +48,7 @@ GAL = os.path.join(ROOT, "main", "gallery")
 SRC = os.path.join(GAL, "orb_photos.c")
 HDR = os.path.join(GAL, "orb_photos.h")
 CAP = 8                     # orb_app_wasm.h's ORB_APP_CAP == WASM_N_SLOTS
-PAIR = 868624               # 2 * 466*466*2 bytes — the design table's number
+PAIR = 1302936              # 2 * 466*466*3: each plane's colour and its alpha (gal8)
 
 # Fake headers shadowing the ESP/LVGL world, keyed by where they sit under the
 # tmpdir (the module's ../ and same-dir quoted includes resolve inside it, so the
@@ -78,6 +78,7 @@ typedef struct { lv_image_header_t header; uint32_t data_size; const uint8_t *da
                } lv_image_dsc_t;
 #define LV_IMAGE_HEADER_MAGIC 0x19u
 #define LV_COLOR_FORMAT_RGB565 0x2Fu
+#define LV_COLOR_FORMAT_RGB565A8 0x14u
 #define LV_ALIGN_CENTER 1
 #define LV_PART_MAIN 0
 #define LV_OPA_COVER 255
@@ -92,6 +93,9 @@ void lv_obj_set_style_transform_scale_x(lv_obj_t *obj, int32_t v, int sel);
 void lv_obj_set_style_transform_scale_y(lv_obj_t *obj, int32_t v, int sel);
 void lv_obj_set_style_transform_pivot_x(lv_obj_t *obj, int32_t v, int sel);
 void lv_obj_set_style_transform_pivot_y(lv_obj_t *obj, int32_t v, int sel);
+void lv_image_set_scale(lv_obj_t *obj, uint32_t zoom);
+void lv_image_set_pivot(lv_obj_t *obj, int32_t x, int32_t y);
+void lv_image_set_antialias(lv_obj_t *obj, _Bool aa);
 """,
     "gallery/orb_photo_fmt.h": r"""
 #pragma once
@@ -160,6 +164,7 @@ bool orb_sd_usb_owned(void);
 MUTATIONS = []   # appended below, after HARNESS, so each old text is shown in context
 
 HARNESS = r"""
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -299,6 +304,27 @@ void lv_obj_set_style_transform_pivot_x(lv_obj_t *o, int32_t v, int sel) {
     (void)sel; ((struct lv_obj_t *)o)->pvx = v; }
 void lv_obj_set_style_transform_pivot_y(lv_obj_t *o, int32_t v, int sel) {
     (void)sel; ((struct lv_obj_t *)o)->pvy = v; }
+void lv_image_set_scale(lv_obj_t *o, uint32_t v) {
+    struct lv_obj_t *x = (struct lv_obj_t *)o; x->scl = (int)v; cur_scl = (int)v; }
+void lv_image_set_pivot(lv_obj_t *o, int32_t x, int32_t y) {
+    ((struct lv_obj_t *)o)->pvx = x; ((struct lv_obj_t *)o)->pvy = y; }
+void lv_image_set_antialias(lv_obj_t *o, _Bool aa) { (void)o; (void)aa; }
+/* gal8: the alpha plane behind the source the last set_src named, when it carries one */
+#define ALPHA_AT(x, y) ((src_dsc && src_dsc->header.cf == LV_COLOR_FORMAT_RGB565A8) \
+    ? (int)src_dsc->data[434312u + (y) * 466u + (x)] : -1)
+/* gal8: the rim-only fill against every pixel computed the plain way, the same float steps */
+static int alpha_mismatch(void) {
+    if (!src_dsc || src_dsc->header.cf != LV_COLOR_FORMAT_RGB565A8) return -1;
+    const unsigned char *a = src_dsc->data + 434312u;
+    const float c = 466 / 2.0f; int bad = 0;
+    for (int y = 0; y < 466; y++) for (int x = 0; x < 466; x++) {
+        const float dx = x + 0.5f - c, dy = y + 0.5f - c;
+        float v = c - sqrtf(dx * dx + dy * dy) + 0.5f;
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        if (a[y * 466 + x] != (unsigned char)(v * 255.0f + 0.5f)) bad++;
+    }
+    return bad; }
 static int live_objs(void) { int n = 0;
     for (int i = 0; i < nobjs; i++) if (objs[i].kind == 2 && !objs[i].del) n++;
     if (n > nmax) nmax = n;                    /* the run's peak: 8 slots x 2, never more */
@@ -408,6 +434,7 @@ int main(int argc, char **argv)
                    " rr %d rc %d create %d dels %d mbg %d aligns %d pslot %d srcd %u srcp %d dstp %d"
                    " uaf %d dangle %d adx %d ady %d asz %d mag %u cf %u w %u h %u stride %u dsize %u"
                    " dslot %d objs %d opa1 %d opa2 %d scl2 %d pv2 %d x1 %d x2 %d trans %d,%d,%lld,%d objs_peak %d"
+                   " acen %d acor %d arim %d amis %d"
                    " log [%s]\n",
                    pool_n, allocs_, frees_, badfree_, dbl_del, want_, reqs_, abds_, polls_,
                    req_kind, fx_us,
@@ -421,7 +448,8 @@ int main(int argc, char **argv)
                    src_dsc ? (unsigned)src_dsc->header.stride : 0u,
                    src_dsc ? (unsigned)src_dsc->data_size : 0u,
                    dslot, lov, o1a, o2a, o2s, pv2, o1x, o2x,
-                   (int)tr.kind, tms, tleft, ns, nmax, lbuf);
+                   (int)tr.kind, tms, tleft, ns, nmax,
+                   ALPHA_AT(233, 233), ALPHA_AT(0, 0), ALPHA_AT(0, 215), alpha_mismatch(), lbuf);   /* (0,215): 34 % on the rim */
             q[0] = 0; lbuf[0] = 0;   /* consumed: later dumps read clean */
         }
     }
@@ -444,7 +472,7 @@ def build(src, hdr, d):
     r = subprocess.run(["gcc", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
                         "-I", d, "-o", exe,
                         os.path.join(d, "gallery", "orb_photos.c"),
-                        os.path.join(d, "h.c")],
+                        os.path.join(d, "h.c"), "-lm"],
                        capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("compile failed:\n" + r.stderr)
@@ -532,7 +560,7 @@ def checks(exe, quiet=False):
     ck(num(st, "allocs") == 2 and num(st, "frees") == 1, "both halves were asked for, the taken half was returned")
     ck(num(st, "want") == 1, "NOROOM asks the OS for room (reclaim may free the pool)")
     ck(num(st, "reqs") == 0, "NOROOM posts no job")
-    ck(num(st, "asz") == 434312, "each plane is asked for as 466*466*2 = 434,312 bytes")
+    ck(num(st, "asz") == 651468, "each plane is asked for as 466*466*3 = 651,468 bytes: colour, then alpha")
     # ready() carries the NOROOM verdict until a show clears it
     ck(field(lines("C 1", "W 0 a.jpg 0123456789ab", "K 1", "S 0 1", "X 0 0", "P 0")[-1], "READY") == "-4",
        "after a refused show, ready() says NOROOM")
@@ -924,15 +952,21 @@ def checks(exe, quiet=False):
     ck(trans(sts[1]) == [2, 400, 200, 2] and num(sts[1], "x2") == 233 and num(sts[1], "x1") == -233,
        "at half-time the pair has crossed halves of their travel together: x2 233, x1 -233 (the mirror)")
 
-    # row 2c: ZOOM comes in over-scaled about the centre — no corner of the glass uncovered
+    # row 2c: ZOOM pushes the new photo in from 125 %, fading it in (gal8: the image's own scale,
+    # never under 100 % — a plane's black corners must stay outside the round glass)
     ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0",
                "A 0 1 4 400", "Q o", "O 0", "D", "F 1200000", "O 0", "D")
     sts = [l for l in ls if l and l[0] == "STATE"]
-    ck(trans(sts[0]) == [4, 400, 400, 2] and num(sts[0], "scl2") == 287 and num(sts[0], "pv2") == 233,
-       "ZOOM at t=0: 287 (112 %) about the pivot at the centre (233), never a corner "
-       "\u2014 a corner pivot would uncover half the glass")
-    ck(trans(sts[1]) == [4, 400, 200, 2] and num(sts[1], "scl2") == 271,
-       "at half-time the scale is halfway down the 31 units: scl2 271, still no corner uncovered")
+    ck(trans(sts[0]) == [4, 400, 400, 2] and num(sts[0], "scl2") == 141 and num(sts[0], "pv2") == 233,
+       "ZOOM at t=0: the new photo at 55 % (141) about the centre (233), the old one round it")
+    ck(trans(sts[1]) == [4, 400, 200, 2] and num(sts[1], "scl2") == 242,
+       "at half-time it has eased most of the way (1-(1-t)^3 = 0.875): scl2 242")
+    ck(num(sts[0], "cf") == 0x14 and num(sts[0], "dsize") == 651468 and num(sts[0], "stride") == 932,
+       "the growing photo is drawn WITH its alpha (RGB565A8, 651,468 bytes, colour stride 932)")
+    ck(num(sts[0], "acen") == 255 and num(sts[0], "acor") == 0 and 0 < num(sts[0], "arim") < 255,
+       "its alpha: opaque at the centre, clear in the corner, antialiased at the rim — no black square")
+    ck(num(sts[0], "amis") == 0,
+       "the rim-only fill equals every pixel of the plain per-pixel formula (%d differ)" % num(sts[0], "amis"))
 
     # row 3: the deadline finishes — forward, once, into the single-image state
     ls = lines(*prologue(extra=("W 2 c.jpg c23456789ab",)), "X 0 0", "Q o", "O 0", "D",
@@ -1170,6 +1204,7 @@ SHIPPED = {
     "sdkh": os.path.join(ROOT, "apps", "sdk", "orb.h"),
     "svct": os.path.join(ROOT, "tools", "host_svc_test.py"),
     "readme": os.path.join(ROOT, "apps", "README.md"),
+    "viewer": os.path.join(ROOT, "main", "gallery", "orb_photos.c"),
 }
 # name -> the sig the spec freezes (in this spelling binds.json and the app's link agree)
 PHOTO_SIGS = {"count": "i()", "gen": "i()", "show": "i(i)", "glance": "i(i)", "swap": "i(iii)",
@@ -1237,6 +1272,12 @@ def surface(t, quiet=False, run_binds=True):
         fails += 1
         if not quiet:
             print("FAIL  surface: " + why)
+
+    # gal8 (Gold, 2026-11-20): an OBJECT transform (style transform_scale/rotation) is drawn
+    # through a layer the object's size out of LVGL's 24 KB heap, which a 466 px photo never
+    # gets: the zoom drew nothing for a year of milliseconds. Scale the image, never the object.
+    want(not re.search(r"lv_obj_set_style_transform_(scale|rotation|skew)", t["viewer"]),
+         "the viewer never uses an object transform (a full-size layer LVGL's heap cannot hold)")
 
     for name, sig in sorted(PHOTO_SIGS.items()):
         body = imp_body(t["wasm"], "imp_photo_" + name)
@@ -1421,6 +1462,9 @@ def surface(t, quiet=False, run_binds=True):
 # BEHAVIOUR is proven separately by tools/host_svc_test.py's check (Contract 2); the
 # mutant here is that the shipped text still holds the line at all.
 TEXT_MUTATIONS = [
+    ("the zoom goes back to the object's transform style (the layer that never comes)", "viewer",
+     "        lv_image_set_scale(p->img2, ZOOM_FROM);",
+     "        lv_obj_set_style_transform_scale_x(p->img2, ZOOM_FROM, LV_PART_MAIN);"),
     ("the cap gate moved after the service call", "wasm",
      "    PHOTO_GATE(ORB_PHOTOS_DENIED);\n    m3ApiReturn(orb_photos_count(slot_index(s)));",
      "    m3ApiReturn(orb_photos_count(slot_index(s)));\n    PHOTO_GATE(ORB_PHOTOS_DENIED);"),
@@ -1539,8 +1583,8 @@ MUTATIONS[:] = [
      "        orb_app_want_room();          // pool squeeze: reclaim may free it up",
      "            ;"),
     ("NOROOM keeps a permanent stamp",
-     "    p->refused = false;\n    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_B);",
-     "    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_B);"),
+     "    p->refused = false;\n    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_ALLOC);",
+     "    p->plane[0] = orb_glass_alloc(ORB_PHOTOS_PLANE_ALLOC);"),
     ("NOROOM reported while a shown card stands",
      "    if (p->refused) { r = ORB_PHOTOS_NOROOM; goto out; }",
      "    if (p->refused || pair_held(p)) { r = ORB_PHOTOS_NOROOM; goto out; }"),
@@ -1683,13 +1727,27 @@ MUTATIONS[:] = [
     ("a slide poses the incoming image on the wrong side (row 2's x2 is the nudge, BLEND moves nothing)",
      "    else if (kind == ORB_PHOTO_TRANS_SLIDE_L)\n        lv_obj_align(p->img2, LV_ALIGN_CENTER, W, p->dy);",
      "    else if (kind == ORB_PHOTO_TRANS_SLIDE_L)\n        lv_obj_align(p->img2, LV_ALIGN_CENTER, -W, p->dy);"),
-    ("the ZOOM pivot stayed at the corner (the design's no-uncovered-corner)",
-     "        lv_obj_set_style_transform_pivot_x(p->img2, W / 2, LV_PART_MAIN);\n"
-     "        lv_obj_set_style_transform_pivot_y(p->img2, W / 2, LV_PART_MAIN);",
-     "        ;"),
+    ("the ZOOM pivot stayed at the corner: it grows from the top left",
+     "        lv_image_set_pivot(p->img2, W / 2, W / 2);", "        ;"),
+    ("the ZOOM draws the plane without its alpha: the black square shows",
+     "        lv_image_set_src(p->img2, &p->dsca[p->front]);", "        ;"),
+    ("the alpha is never written: the corners are whatever the heap held",
+     "    if (p->plane[0]) { memset(p->plane[0], 0, ORB_PHOTOS_PLANE_B); fill_alpha(p->plane[0]); }",
+     "    if (p->plane[0]) { memset(p->plane[0], 0, ORB_PHOTOS_PLANE_B); }"),
+    ("the rim-only fill's band is too narrow for the flat rows",
+     "        if (fabsf(dy) > c - (float)RIM - 2.0f) {           // the flat rim rows: every pixel",
+     "        if (fabsf(dy) > c - 1.0f) {           // the flat rim rows: every pixel"),
+    ("the rim-only fill's solid span reaches into the rim",
+     "        const int il = xl + 2 * RIM + 1, ir = xr - 2 * RIM - 1;   // surely inside between these",
+     "        const int il = xl + RIM - 1, ir = xr - RIM + 1;   // surely inside between these"),
+    ("the alpha's rim is hard: no antialiasing",
+     "    float v = c - sqrtf(dx * dx + dy * dy) + 0.5f;         // 1 inside, 0 a pixel out",
+     "    float v = (c - sqrtf(dx * dx + dy * dy)) > 0.0f ? 1.0f : 0.0f;"),
+    ("the ZOOM goes linear: no ease",
+     "        const double e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);", "        const double e = t;"),
     ("BLEND poses the incoming at cover: the cut wears a fade's clothes (row 1's opa2 0)",
-     "        lv_obj_set_style_image_opa(p->img2, 0, LV_PART_MAIN);",
-     "        lv_obj_set_style_image_opa(p->img2, LV_OPA_COVER, LV_PART_MAIN);"),
+     "    if (kind == ORB_PHOTO_TRANS_BLEND)\n        lv_obj_set_style_image_opa(p->img2, 0, LV_PART_MAIN);",
+     "    if (kind == ORB_PHOTO_TRANS_BLEND)\n        lv_obj_set_style_image_opa(p->img2, LV_OPA_COVER, LV_PART_MAIN);"),
     ("the NO_GAL_TRANS escape hatch stops biting (row 12)",
      "        || getenv(\"NO_GAL_TRANS\") != NULL",
      "        || getenv(\"NO_GAL_TRANS_UNSET_SENTINEL\") != NULL"),

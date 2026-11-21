@@ -127,6 +127,114 @@ func TestDoubleFilesUploadsByTheEmbeddedName(t *testing.T) {
 	}
 }
 
+// The theme door's duplicate rule is the app door's (bench F3), and the firmware's
+// orb_theme_upload_end: a file already filed under the id is "unchanged" only when it is
+// byte-identical — 200 stored with "unchanged":true and nothing written. A file whose name
+// hashes to the same id but whose bytes differ (here: the same container with a trailer
+// after its region, the shape a D43 P7 design takes) is refused 409 without overwrite and
+// replaces with it, and the reply never says stored over bytes it kept.
+func TestDoubleThemeUploadIsUnchangedOnlyWhenByteIdentical(t *testing.T) {
+	f := New()
+	a := container("Mirage")
+	b := append(append([]byte(nil), a...), make([]byte, 64)...)
+	for i := len(a); i < len(b); i++ {
+		b[i] = byte(i * 7)
+	}
+	row := func() (bytes, serial string) {
+		t.Helper()
+		_, list := get(t, f, "/api/v1/sd")
+		i := strings.Index(list, `"name":"Mirage"`)
+		if i < 0 {
+			t.Fatalf("Mirage not listed: %s", list)
+		}
+		r := list[i:]
+		r = r[:strings.Index(r, "}")]
+		field := func(k string) string {
+			j := strings.Index(r, `"`+k+`":`)
+			if j < 0 {
+				t.Fatalf("row has no %s: %s", k, r)
+			}
+			v := r[j+len(k)+3:]
+			return v[:strings.IndexAny(v, ",}")]
+		}
+		return field("bytes"), field("serial")
+	}
+
+	if code, out := post(t, f, "/api/v1/sd/theme", a); code != 200 || !strings.Contains(out, `"state":"stored"`) ||
+		strings.Contains(out, "unchanged") {
+		t.Fatalf("first upload answered %d %s, want 200 stored without unchanged", code, out)
+	}
+	bytes0, serial0 := row()
+
+	// Byte-identical, with and without overwrite: unchanged, nothing written.
+	for _, route := range []string{"/api/v1/sd/theme", "/api/v1/sd/theme?overwrite=1"} {
+		code, out := post(t, f, route, a)
+		if code != 200 || !strings.Contains(out, `"state":"stored"`) || !strings.Contains(out, `"unchanged":true`) {
+			t.Errorf("identical re-send to %s answered %d %s, want 200 stored unchanged:true", route, code, out)
+		}
+		if by, se := row(); by != bytes0 || se != serial0 {
+			t.Errorf("an unchanged re-send rewrote the row: bytes %s serial %s, want %s %s", by, se, bytes0, serial0)
+		}
+	}
+
+	// Same id, different bytes, no overwrite: 409 with a commit token, the old bytes stay.
+	code, out := post(t, f, "/api/v1/sd/theme", b)
+	if code != http.StatusConflict || !strings.Contains(out, `"overwrite":false`) || strings.Contains(out, "stored") {
+		t.Errorf("same-id different-bytes upload answered %d %s, want 409 overwrite:false", code, out)
+	}
+	if by, _ := row(); by != bytes0 {
+		t.Errorf("a refused upload changed the row's bytes to %s (want %s)", by, bytes0)
+	}
+
+	// The same file with overwrite: replaced, and not called unchanged.
+	code, out = post(t, f, "/api/v1/sd/theme?overwrite=1", b)
+	if code != 200 || !strings.Contains(out, `"state":"stored"`) || strings.Contains(out, "unchanged") {
+		t.Errorf("overwrite=1 answered %d %s, want 200 stored without unchanged", code, out)
+	}
+	if by, se := row(); by == bytes0 || se == serial0 {
+		t.Errorf("overwrite=1 left the row at bytes %s serial %s", by, se)
+	}
+	// And the bytes it now holds are the ones an identical re-send is measured against.
+	if code, out = post(t, f, "/api/v1/sd/theme", b); code != 200 || !strings.Contains(out, `"unchanged":true`) {
+		t.Errorf("re-send of the replacing file answered %d %s, want 200 unchanged:true", code, out)
+	}
+	if code, out = post(t, f, "/api/v1/sd/theme", a); code != http.StatusConflict {
+		t.Errorf("the original bytes, after the replace, answered %d %s, want 409", code, out)
+	}
+}
+
+// The staged-commit road files bytes too, so what it filed is what "identical" is
+// measured against afterwards; and a seeded row, whose bytes the double never saw, is
+// never called identical — the firmware's fail-safe direction for a card file it cannot
+// read.
+func TestDoubleThemeCommitAndSeededRowsFollowTheByteRule(t *testing.T) {
+	f := New()
+	a := container("Mirage")
+	b := append(append([]byte(nil), a...), 1, 2, 3, 4)
+	if code, out := post(t, f, "/api/v1/sd/theme", a); code != 200 {
+		t.Fatalf("first upload answered %d %s", code, out)
+	}
+	code, out := post(t, f, "/api/v1/sd/theme", b)
+	i := strings.Index(out, `"commit":"`)
+	if code != http.StatusConflict || i < 0 {
+		t.Fatalf("different bytes answered %d %s, want 409 with a commit token", code, out)
+	}
+	tok := out[i+len(`"commit":"`):]
+	tok = tok[:strings.Index(tok, `"`)]
+	if code, out = post(t, f, "/api/v1/sd/theme?commit="+tok, nil); code != 200 {
+		t.Fatalf("commit answered %d %s", code, out)
+	}
+	if code, out = post(t, f, "/api/v1/sd/theme", b); code != 200 || !strings.Contains(out, `"unchanged":true`) {
+		t.Errorf("re-send of the committed bytes answered %d %s, want 200 unchanged:true", code, out)
+	}
+
+	seeded := New(Theme{Name: "aurora", Bytes: len(container("aurora")), Serial: 1, OK: true, Active: true})
+	if code, out = post(t, seeded, "/api/v1/sd/theme", container("aurora")); code != http.StatusConflict ||
+		strings.Contains(out, "unchanged") {
+		t.Errorf("upload over a seeded row answered %d %s, want 409 (bytes never seen are never identical)", code, out)
+	}
+}
+
 // Content-Length is mandatory: without it a vanished client and a finished upload are the
 // same request, and a partial file must never be reachable under a loadable name.
 func TestDoubleDemandsContentLength(t *testing.T) {

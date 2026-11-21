@@ -15,6 +15,7 @@
 
 #include <esp_err.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -30,6 +31,14 @@ void orb_sigstore_downlog(const char *kind, const char *from, const char *to);
 /* One ESP_LOGI line per kept entry, at boot, after NVS is up. An absent or
  * corrupt log prints nothing but its own one-line notice. */
 void orb_sigstore_print_downlog(void);
+
+/* The same kept entries as text, for /api/v1/log after a reboot has rolled the boot
+ * print out of the log ring (bench F8): one line per entry, newest first, in the boot
+ * print's words with a "# " prefix — "# downgrade #<i> (up +<s>s): <kind> <from> -> <to>\n".
+ * Read-only (nothing is written to NVS). Never writes past cap and always terminates
+ * when cap > 0; a line that does not fit is left out whole. No storage, no namespace, no
+ * blob or an unreadable one: 0 bytes. Returns the bytes written, excluding the NUL. */
+size_t orb_sigstore_downlog_text(char *out, size_t cap);
 
 /* Developer mode, ns("devmode") u8: off when absent or unreadable, and off is
  * the rule — the flag only ever widens what may install or load. */

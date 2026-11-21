@@ -97,6 +97,9 @@ const (
 // bench's own answers — including the one that matters, a board that is no longer an
 // orb and has to stop being drawn as one.
 func (s *Server) probeCablesAtLaunch(ctx context.Context) {
+	if !s.mayTouchCablesUnasked() {
+		return
+	}
 	if _, ok := s.launchSights(ctx); !ok {
 		return
 	}
@@ -479,6 +482,22 @@ func (s *Server) identifyCables(ctx context.Context) int {
 	if s.probeOrb == nil || s.cables == nil || s.identities == nil {
 		return 0
 	}
+	// Every ask here is unattended: the launch, the watcher tick, a re-plug, an aged
+	// verdict and a silence all land in this pass, and the reset it pays is the one
+	// -probe-cables=false exists to refuse. The README's contract is "never identify
+	// wired boards by itself", so the pass asks nothing, the LAN door included.
+	if !s.mayTouchCablesUnasked() {
+		return 0
+	}
+	// One pass at a time, which is what "serial on purpose" above always meant: the
+	// launch sweep and the watcher tick are two goroutines, and both run this. A pass
+	// that finds another running skips rather than waits: the running one is asking the
+	// same bench, and a watcher parked here behind a ten-second probe would stop
+	// noticing plugs for as long.
+	if !s.identifyMu.TryLock() {
+		return 0
+	}
+	defer s.identifyMu.Unlock()
 	seen, cerr := s.cables.refresh(time.Now())
 	// A sweep that could not enumerate is a bench nobody re-read. Working from the last
 	// known set would reset whatever took the place of a board that left.
@@ -561,6 +580,11 @@ func (s *Server) noteWiredSilence(ip string) {
 	if s.fleet == nil || ip == "" || s.cables == nil {
 		return
 	}
+	// A flag is a reset owed, and a hub that owes none files none: otherwise one would
+	// sit armed until the flag came back on.
+	if !s.mayTouchCablesUnasked() {
+		return
+	}
 	for _, r := range s.fleet.Every() {
 		if r.IP != ip || r.MAC == "" {
 			continue
@@ -610,10 +634,13 @@ func (s *Server) noteWiredSilence(ip string) {
 // apply, for as long as that restart plausibly takes. Callers are the theme doors, which
 // are the only ones that reboot a board without the operator pressing Reset.
 func (s *Server) expectSelfReboot(mac string) {
+	// The lazy make is under the lock too: the launch probe and the first free read
+	// both claim a window at start, from two goroutines, and the first two calls raced
+	// on creating the map.
+	s.expectMu.Lock()
 	if s.expectedSelfReboot == nil {
 		s.expectedSelfReboot = map[string]time.Time{}
 	}
-	s.expectMu.Lock()
 	s.expectedSelfReboot[macBare(mac)] = time.Now().Add(selfRebootWindow)
 	s.expectMu.Unlock()
 }

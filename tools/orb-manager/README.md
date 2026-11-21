@@ -384,7 +384,7 @@ Three switches cover the exceptions:
 | `--repo=<clone root>` | serve the Theme Editor from the live clone instead of the copy built in |
 | `--addr=host:port` | bind somewhere other than `127.0.0.1:3779`; needs `--allow-remote` |
 | `--allow-remote` | permit `--addr` to name a non-loopback host, which the hub otherwise refuses at startup |
-| `--probe-cables=false` | never identify wired boards by itself. On by default: the hub resets every board on an attributable USB lead and reads its bootloader, at start, on every re-plug, when a cached answer expires, and when a wired board stops answering its HTTP door. This is the only identification trigger there is — no card offers a button to force one — so turning it off means a board on a lead you cannot name. Replaces the button that was removed on 2026-10-19; `orbprobe -port=...` is the explicit path left. Asks the board's own `/api/v1/status` door first, so a wired board that answers on the LAN costs nothing; one reboot goes to each that does not |
+| `--probe-cables=false` | never identify wired boards by itself, and never open a serial port unasked: no reset probe, no console `PING`, no serial re-read after a Wi-Fi update. Only a press reaches a lead (flash, console command, name, cable pair). On by default: the hub resets every board on an attributable USB lead and reads its bootloader, at start, on every re-plug, when a cached answer expires, and when a wired board stops answering its HTTP door. This is the only identification trigger there is — no card offers a button to force one — so turning it off means a board on a lead you cannot name. Replaces the button that was removed on 2026-10-19; `orbprobe -port=...` is the explicit path left. Asks the board's own `/api/v1/status` door first, so a wired board that answers on the LAN costs nothing; one reboot goes to each that does not |
 
 
 Chromium only, deliberately: the Theme Editor is a Blink canvas app whose file
@@ -558,8 +558,8 @@ A not-an-orb verdict is re-paid inside its own expiry window rather
 than left to age out of `identityTTL` and silently hand the lead back to the guess, so
 the same board cannot reappear on a cable half an hour after it stopped being one. It
 never touches a lead it cannot attribute, a lead a flash holds, or a board it left alone
-on purpose; pass `--probe-cables=false` to skip the whole sweep, and nothing identifies a
-board any more except the CLI.
+on purpose; pass `--probe-cables=false` to skip the whole sweep, the free console `PING`
+with it, and nothing identifies a board any more except the CLI.
 
 **Re-plugging always asks again.** Pulling a cable and putting it back voids whatever the
 hub believed about that lead, including the TTL-exempt not-an-orb verdict, and the board is

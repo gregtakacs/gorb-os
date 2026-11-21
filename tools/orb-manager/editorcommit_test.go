@@ -131,7 +131,13 @@ func TestEditorCommitScopedToItsApp(t *testing.T) {
 	if env := decodeEnv(t, gateEditorCall(t, s, own, http.MethodPost, "/api/theme/upload?ip="+ip, container, nil)); env["ok"] != true {
 		t.Fatalf("flights' own first send: %v", env)
 	}
-	env := decodeEnv(t, gateEditorCall(t, s, own, http.MethodPost, "/api/theme/upload?ip="+ip, container, nil))
+	// The second send is the same theme re-baked — one name, one id, different bytes (a
+	// trailer after the region, where a D43 P7 design rides). A byte-identical re-send is not
+	// a duplicate: the orb answers it 200 "unchanged" (the upload door's byte-identical rule),
+	// so it hands back no token. The card then holds these bytes once committed, which is what
+	// makes the third send below — the original bytes — a duplicate again.
+	rebake := append(append([]byte(nil), container...), "rebaked\x00"...)
+	env := decodeEnv(t, gateEditorCall(t, s, own, http.MethodPost, "/api/theme/upload?ip="+ip, rebake, nil))
 	tok, _ := env["commit"].(string)
 	if env["duplicate"] != true || tok == "" {
 		t.Fatalf("the second send = %v, want the duplicate refusal with its commit token", env)

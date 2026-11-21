@@ -79,6 +79,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "knob.h"     /* h_screen injection; h_status reads the raw/detent pair */
 #include "art_bank.h"
 #include "orb_io_window.h"  /* h_ota brackets itself for the wasm time budget */
+#include "orb_restart.h"    /* F8: every restart's reason and the OTA stage, kept in RTC */
 #include "display.h"        /* h_fb: the one-shot frame capture over the panel mirror */
 #include "orb_edge_arc.h"   /* the card uploads' progress round the rim */
 #include "orb_fx.h"         /* h_debug_fx: the shell-transition bench */
@@ -1418,6 +1419,7 @@ static void ap_close(const char *why)
         ESP_LOGW(TAG, "setup done (%s): rebooting into the dial", why);
         vTaskDelay(pdMS_TO_TICKS(300));      /* the page's close request gets its reply */
         orb_svc_note_clean_reboot();
+        orb_restart_note("setup done");
         esp_restart();
     }
 }
@@ -1795,6 +1797,7 @@ static void net_task_loop(void *arg)
                           "setup", (unsigned)s_assoc_fails);
             if (orb_net_request_provisioning()) {
                 orb_svc_note_clean_reboot();
+                orb_restart_note("rescue: the stored network refused");
                 esp_restart();
             }
             break;
@@ -1835,6 +1838,7 @@ static void net_task_loop(void *arg)
                               "lease; rebooting to retry the stored network",
                          CONFIG_ORB_NET_PROV_SOJOURN_S);
                 orb_svc_note_clean_reboot();
+                orb_restart_note("provisioning sojourn expired");
                 esp_restart();
             }
             else if (!s_provisioning) {
@@ -4352,6 +4356,9 @@ static bool scan_on_air(void)
  * data at once. Only a stalled send arms it, never a normal close, so a client that asked
  * for Connection: close still gets the end of its reply. */
 extern int httpd_default_send(httpd_handle_t hd, int sockfd, const char *buf, size_t buf_len, int flags);
+/* The session table's size (net_start_httpd says why 5); net_sock_open's readout compares
+ * against it. */
+#define NET_HTTPD_MAX_SOCKETS 5
 static volatile uint32_t s_send_stalls;
 static int net_send(httpd_handle_t hd, int fd, const char *buf, size_t len, int flags)
 {
@@ -4360,11 +4367,42 @@ static int net_send(httpd_handle_t hd, int fd, const char *buf, size_t len, int 
         const struct linger lg = { .l_onoff = 1, .l_linger = 0 };
         (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
         s_send_stalls++;
+        /* F8: name each one, so a reset the bench sees lines up with a console line */
+        ESP_LOGW(TAG, "httpd: a send on fd %d timed out; its close resets the peer (%u so far)",
+                 fd, (unsigned)s_send_stalls);
     }
     return r;
 }
+/* F8 item 3's readout (/api/v1/log's "# net:" line): how full the session table has been.
+ * With lru_purge_enable, a connection that arrives to a full table makes httpd close the
+ * least recently used session, and lwIP answers the close of a session whose request was
+ * never read with an RST (tcp_close_shutdown's "not all data received"). So "the table was
+ * full" is the precondition of one kind of connection reset this firmware causes, and a
+ * stalled send (s_send_stalls, abort-on-close above) is the other. Counted here, on the
+ * httpd task, at every accept: the new session is already in the table. */
+static uint32_t s_sess_opens;          /* sessions accepted since boot */
+static uint8_t  s_sess_peak;           /* most sessions open at once */
+static uint32_t s_sess_full;           /* accepts that left the table full: the next one purges */
+static int64_t  s_sess_full_logged_us; /* the full-table line, at most every 10 s */
+
 static esp_err_t net_sock_open(httpd_handle_t hd, int fd)
 {
+    int    fds[8];
+    size_t n = sizeof fds / sizeof fds[0];
+    s_sess_opens++;
+    if (httpd_get_client_list(hd, &n, fds) == ESP_OK) {
+        if (n > s_sess_peak) s_sess_peak = (uint8_t)n;
+        if (n >= NET_HTTPD_MAX_SOCKETS) {
+            s_sess_full++;
+            const int64_t now = esp_timer_get_time();
+            if (!s_sess_full_logged_us || now - s_sess_full_logged_us > 10000000) {
+                s_sess_full_logged_us = now;
+                ESP_LOGW(TAG, "httpd: %u of %u sessions open — the next connection closes the "
+                              "least recently used one (%u full-table accepts so far)",
+                         (unsigned)n, (unsigned)NET_HTTPD_MAX_SOCKETS, (unsigned)s_sess_full);
+            }
+        }
+    }
     return httpd_sess_set_send_override(hd, fd, net_send);
 }
 
@@ -4505,6 +4543,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         ESP_LOGI(TAG, "MODE-ACK rebooting into %s", s_mode[0] ? "AP-isolated" : "station");
         orb_svc_note_clean_reboot();            /* a commanded reboot, not a crash */
         vTaskDelay(pdMS_TO_TICKS(300));         /* let the ack reach the host first */
+        orb_restart_note("serial MODE");
         esp_restart();
         return true;                            /* unreachable */
     }
@@ -4538,6 +4577,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
         orb_svc_note_clean_reboot();
         vTaskDelay(pdMS_TO_TICKS(300));
+        orb_restart_note("serial RESET ALL");
         esp_restart();
         return true;                            /* unreachable */
     }
@@ -5253,6 +5293,7 @@ static esp_err_t ota_reject(httpd_req_t *req, esp_ota_handle_t *h,
         esp_ota_abort(*h);      /* frees the ops entry; slot left uncommitted */
         *h = 0;
     }
+    if (s_ota_busy) orb_restart_ota_mark("refused");   /* F8: the door's last stage */
     s_ota_busy = false;
     if (logged != ESP_OK) ESP_LOGE(TAG, "ota: %s (%s)", msg, esp_err_to_name(logged));
     else                  ESP_LOGE(TAG, "ota: %s", msg);
@@ -5326,6 +5367,7 @@ static void ota_json_esc(char *dst, size_t dstsz, const char *src)
  * tally), and send the caller-built JSON body. */
 static esp_err_t ota_refuse(httpd_req_t *req, const char *status, const char *json)
 {
+    orb_restart_ota_mark("refused");   /* F8: every caller holds the door */
     s_ota_busy = false;
     ESP_LOGW(TAG, "ota: refused: %s", json);
     httpd_resp_set_status(req, status);
@@ -5414,6 +5456,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     }
 
     s_ota_busy = true;
+    orb_restart_ota_stage("receiving", 0, (uint32_t)clen);   /* F8: stages kept in RTC memory */
     ESP_LOGW(TAG, "ota: staging %d B into %s (0x%x)",
              clen, target->label, (unsigned)target->address);
 
@@ -5425,8 +5468,11 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * TCP while the owner reads the card (the contract's edge case, stated). */
     const int first = clen < OTA_CHUNK ? clen : OTA_CHUNK;
     const int first_got = httpd_req_recv(req, s_ota_buf, (size_t)first);
-    if (first_got <= 0)
-        return ota_reject(req, NULL, "400 Bad Request", "upload aborted by client", ESP_OK);
+    if (first_got <= 0) {
+        const esp_err_t rv = ota_reject(req, NULL, "400 Bad Request", "upload aborted by client", ESP_OK);
+        orb_restart_ota_mark("aborted");
+        return rv;
+    }
 
     ota_mem_t mr = { .b = (const uint8_t *)s_ota_buf, .n = (size_t)first_got };
     char incoming[32];
@@ -5463,6 +5509,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
         char title[16], body[161];
         ota_confirm_words(running_v, incoming, which, title, body);
+        orb_restart_ota_mark("asking");
         const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
         if (a == ORB_CONFIRM_YES) {
             ESP_LOGW(TAG, "ota: owner allowed %s over the knob: %s -> %s",
@@ -5493,6 +5540,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     bool parked = orb_theme_upload_park((uint32_t)clen, "updating");
 
     esp_ota_handle_t h = 0;
+    orb_restart_ota_stage("erasing", 0, (uint32_t)clen);
     esp_err_t e = esp_ota_begin(target, (size_t)clen, &h);
     if (e != ESP_OK) {
         /* ESP_ERR_OTA_ROLLBACK_INVALID_STATE lands here: rollback is compiled in
@@ -5514,6 +5562,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
     }
     got = first_got;
+    orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
     if (parked) orb_theme_upload_progress((uint32_t)got, (uint32_t)clen);
     while (got < clen) {
         const int want = clen - got;
@@ -5524,7 +5573,9 @@ static esp_err_t h_ota_body(httpd_req_t *req)
              * boot partition still points at the working image — this failure
              * mode is the whole reason staging and rebooting are two requests. */
             if (parked) orb_theme_upload_unpark();
-            return ota_reject(req, &h, "400 Bad Request", "upload aborted by client", ESP_OK);
+            const esp_err_t rv = ota_reject(req, &h, "400 Bad Request", "upload aborted by client", ESP_OK);
+            orb_restart_ota_mark("aborted");
+            return rv;
         }
         e = esp_ota_write(h, s_ota_buf, (size_t)r);
         if (e != ESP_OK) {
@@ -5532,6 +5583,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
             return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
         }
         got += r;
+        orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
         /* The overlay's own 10 Hz throttle keeps this per-chunk call cheap;
          * every 4 KB the glass says how far the flash has actually come, which
          * is the figure the erase-stalled dial could not otherwise show. */
@@ -5542,6 +5594,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * and validates via esp_image_verify() — so h must not be aborted after it.
      * This validation is the reason to be here at all: a truncated or garbage
      * upload fails and the boot partition is left pointing at the working image. */
+    orb_restart_ota_mark("verifying");
     e = esp_ota_end(h);
     h = 0;
     if (e == ESP_ERR_OTA_VALIDATE_FAILED) {
@@ -5584,6 +5637,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         EXT_RAM_BSS_ATTR static char js[384];   /* PSRAM (F2) */
         snprintf(js, sizeof js, "{\"error\":\"signature\",\"verdict\":\"%s\",\"detail\":\"%s\"}",
                  orb_sig_result_name(sv.result), detail);
+        orb_restart_ota_mark("refused");
         s_ota_busy = false;
         ESP_LOGW(TAG, "ota: signature refused the staged image: %s (%s)",
                  orb_sig_result_name(sv.result), detail);
@@ -5598,6 +5652,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, NULL, "500 Internal Server Error", "set_boot_partition failed", e);
     }
 
+    orb_restart_ota_mark("staged");
     s_ota_busy = false;
     ESP_LOGW(TAG, "ota: staged %d B; boot slot -> %s, reboot to activate", clen, target->label);
 
@@ -5635,6 +5690,7 @@ static void reboot_timer_cb(void *arg)
      * the owner talking, so the next boot bills no app. */
     orb_svc_note_clean_reboot();
     ESP_LOGW(TAG, "rebooting on request (POST /api/v1/reboot)");
+    orb_restart_note("reboot requested (POST /api/v1/reboot)");
     esp_restart();
 }
 
@@ -5689,6 +5745,7 @@ static void reprov_timer_cb(void *arg)
      * bills no app for it. */
     orb_svc_note_clean_reboot();
     ESP_LOGW(TAG, "rebooting into provisioning on request (POST /api/v1/reprov)");
+    orb_restart_note("reprovision requested (POST /api/v1/reprov)");
     esp_restart();
 }
 
@@ -5749,6 +5806,7 @@ static bool q_param_path(httpd_req_t *req, const char *key, char *out, size_t ou
 static void factory_restart_cb(void *arg)
 {
     (void)arg;
+    orb_restart_note("factory reset (knob)");
     esp_restart();
 }
 
@@ -5764,11 +5822,13 @@ static void net_reset_confirmed(void)
         const esp_timer_create_args_t ta = { .callback = factory_restart_cb };
         if (esp_timer_create(&ta, &s_reset_timer) != ESP_OK) {
             ESP_LOGE(TAG, "factory: no reboot timer — erasing at once");
+            orb_restart_note("factory reset (knob), no timer");
             esp_restart();
         }
     }
     if (esp_timer_start_once(s_reset_timer, 2000 * 1000) != ESP_OK) {
         ESP_LOGE(TAG, "factory: reboot not scheduled — erasing at once");
+        orb_restart_note("factory reset (knob), timer not armed");
         esp_restart();
     }
 }
@@ -6930,20 +6990,67 @@ static esp_err_t h_debug_units_forget(httpd_req_t *req)
  * than the ring's full 2 KB: the caller wants the newest lines, and six trace
  * lines answer "what did Windows ask for" — the older ones are the boot ladder,
  * which the boot log already showed whoever was holding the cable. */
+/* Bench F8: what the ring cannot keep, as header lines above its tail. The downgrade
+ * history is printed once at boot and the ring rolls that print out within seconds, so
+ * it is read from NVS on every request; the last restart's line (orb_restart.h) is kept
+ * for the whole boot; and the "# net:" line is the readout F8 item 3 asks the bench to
+ * take while signed reads are being reset: the session table (a full one purges its
+ * least recently used session, an RST when that request was never read), the sends that
+ * timed out (each one's close is an RST), the internal heap and the card lock. Writes at
+ * most cap bytes, always terminated; a part that does not fit is left out whole. */
+static size_t log_door_head(httpd_handle_t hd, char *out, size_t cap)
+{
+    if (!cap) return 0;
+    out[0] = '\0';
+    size_t o = 0;
+    EXT_RAM_BSS_ATTR static char s_dl[512];   /* PSRAM (F2): four entries fit in ~420 B */
+    const size_t dn = orb_sigstore_downlog_text(s_dl, sizeof s_dl);
+    if (dn) {
+        const int w = snprintf(out + o, cap - o, "# kept in NVS (orb.sig/downlog), newest first:\n%s", s_dl);
+        if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+        else out[o] = '\0';
+    }
+    const char *last = orb_restart_last();
+    if (last && last[0]) {
+        const int w = snprintf(out + o, cap - o, "# %s\n", last);
+        if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+        else out[o] = '\0';
+    }
+    int    fds[8];
+    size_t ns = sizeof fds / sizeof fds[0];
+    if (!hd || httpd_get_client_list(hd, &ns, fds) != ESP_OK) ns = 0;
+    const int w = snprintf(out + o, cap - o,
+                           "# net: %u session(s) open (peak %u of %u, %u full-table accepts, %u accepted), "
+                           "%u send(s) timed out; internal %u B free, largest %u B, min %u B; "
+                           "card lock held %lld ms\n",
+                           (unsigned)ns, (unsigned)s_sess_peak, (unsigned)NET_HTTPD_MAX_SOCKETS,
+                           (unsigned)s_sess_full, (unsigned)s_sess_opens, (unsigned)s_send_stalls,
+                           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                           (long long)orb_sd_lock_held_ms());
+    if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+    else out[o] = '\0';
+    return o;
+}
+
 static esp_err_t h_log(httpd_req_t *req)
 {
     static char s_txt[1024];
+    EXT_RAM_BSS_ATTR static char s_head[1024];   /* PSRAM (F2): no new internal .bss */
 
     const size_t n  = orb_log_tail(s_txt, sizeof s_txt);
     char         hd[96];
     const int    hn = snprintf(hd, sizeof hd,
                                "# log ring: %u B shown of a %d B window, %u B rolled past\n",
                                (unsigned)n, ORB_LOG_BYTES, (unsigned)orb_log_dropped());
+    const size_t headn = log_door_head(req->handle, s_head, sizeof s_head);
 
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     if (hn > 0 && (size_t)hn < sizeof hd) {
         (void)httpd_resp_send_chunk(req, hd, (size_t)hn);
     }
+    if (headn) (void)httpd_resp_send_chunk(req, s_head, headn);
     if (httpd_resp_send_chunk(req, s_txt, n) != ESP_OK) {
         return ESP_FAIL;   /* client hung up mid-tail; nothing to undo */
     }
@@ -9312,7 +9419,13 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
             orb_theme_staged_commit());
         return httpd_resp_sendstr(req, db);
     }
-    if (ee != ESP_OK) {
+    /* ORB_THEME_UPLOAD_KEPT: the card already held exactly these bytes under that id, so
+     * nothing was written — a success all the same (the owner sent it to wear it, and the
+     * store below runs as for a fresh filing), told apart by "unchanged":true so the page
+     * and the hub learn no bytes moved. Only a byte-identical file gets here (bench F3's
+     * rule on this door): a same-identity file that differs is E_DUP above, or replaced. */
+    const bool unchanged = (ee == ORB_THEME_UPLOAD_KEPT);
+    if (ee != ESP_OK && !unchanged) {
         /* The reason goes in the body and not only the status line: whoever is at this
          * page has no serial cable and no reason to go and get one. The upload armed the
          * slot invalid before it ran, so a rejected upload leaves the base face — recover
@@ -9331,8 +9444,8 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
     copy_quiet_end();
     char b[192];
     if (keep && !orb_theme_chosen(committed)) {
-        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"}",
-                 committed, got);
+        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"%s}",
+                 committed, got, unchanged ? ",\"unchanged\":true" : "");
         return httpd_resp_sendstr(req, b);
     }
     /* The one job worker may be busy (a boot's theme check, a fill): wait up to 10 s for its
@@ -9352,7 +9465,7 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
         return httpd_resp_sendstr(req, b);
     }
     snprintf(b, sizeof b, "{\"state\":\"stored\",\"id\":\"%s\",\"bytes\":%d,"
-             "\"reboot\":\"none\"}", committed, got);
+             "\"reboot\":\"none\"%s}", committed, got, unchanged ? ",\"unchanged\":true" : "");
     return httpd_resp_sendstr(req, b);
 }
 
@@ -9717,7 +9830,7 @@ static esp_err_t net_start_httpd(void)
      * CONFIG_LWIP_MAX_SOCKETS must stay >= max_open_sockets + 3 (httpd_main.c
      * asserts it); lwIP is 16 here since the 2026-10-26 headless-boot fix, so 5
      * clears that floor (8) with room left for the SoftAP and mDNS sockets. */
-    cfg.max_open_sockets = 5;
+    cfg.max_open_sockets = NET_HTTPD_MAX_SOCKETS;
     cfg.lru_purge_enable = true;
     cfg.open_fn = net_sock_open;          /* §67.10: a stalled send frees its RAM on close */
     /* HTTPD_DEFAULT_CONFIG() ships max_uri_handlers at 8 (httpd_config.h:61), and

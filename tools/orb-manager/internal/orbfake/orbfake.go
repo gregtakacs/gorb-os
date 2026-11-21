@@ -57,6 +57,11 @@ type Theme struct {
 	// h_sd reports its size and GET /api/v1/sd/design streams it with its size and CRC
 	// headers. Empty means the theme carries none (404, the device's sentence).
 	Design []byte
+	// sha is the SHA-256 of the bytes the theme door last filed under this id, or zero
+	// for a seeded row no upload ever sent. The upload door's byte-identical rule (bench
+	// F3, which the firmware's theme door follows too) compares it: the double cannot read
+	// a card, so it keeps the digest of what it would hold.
+	sha [32]byte
 }
 
 // Orb is the fake. The zero value is not useful; build one with New.
@@ -709,8 +714,24 @@ func (o *Orb) serveUpload(w http.ResponseWriter, r *http.Request) {
 	// stored-and-chose on every upload would let a hub pass a test for a device behaviour it
 	// never implemented, which is the reason this branch exists.
 	keep := r.URL.Query().Get("keep") == "1"
+	// The firmware's byte-identical rule (orb_theme_upload_end, bench F3's rule on the
+	// theme door): a file already filed under this id is "unchanged" only when its bytes
+	// match to the bit, never because its name merely hashes to the same id. A seeded row
+	// carries no digest and is never identical.
+	sum := sha256.Sum256(body)
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	for _, t := range o.themes {
+		if t.ID == id && t.sha != ([32]byte{}) && t.sha == sum {
+			// ORB_THEME_UPLOAD_KEPT: nothing is written (bytes and serial stay), the
+			// scratch is dropped, and h_theme_upload queues the same store a fresh
+			// filing queues — so the reply is the ESP_OK one plus "unchanged":true.
+			o.stageBody, o.stageID, o.stageTok = nil, "", ""
+			state := o.fileUpload(t, id, keep)
+			writeJSON(w, 200, fmt.Sprintf(`{"state":%q,"id":%q,"bytes":%d,"reboot":"none","unchanged":true}`, state, id, len(body)))
+			return
+		}
+	}
 	for _, t := range o.themes {
 		if t.ID == id && !overwrite {
 			// The staged-commit mirror: the refusal KEEPS the verified body the way
@@ -724,47 +745,19 @@ func (o *Orb) serveUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// h_theme_upload does not merely file the bytes: after a verified upload it
-	// queues orb_theme_post_bundle(id) and answers reboot:none. The double
-	// lands that queued store synchronously — the same concession serveBundle
-	// already makes ("the double has no worker for the copy to lag behind") — so a
-	// hub that watches for the stored witness after an upload, as theme.go's
-	// waitForStore does, sees the same lifecycle the real board walks through.
-	land := func(t *Theme) {
-		if o.TearStore {
-			o.stagedID, o.stagedWhy = id, "the copy reached the slot but its header did not"
-			return
-		}
-		for _, x := range o.themes {
-			x.Active = false
-		}
-		t.Stored, t.Active = true, true
-		o.active = t.Name
-		o.stagedID, o.stagedWhy = "", ""
-	}
-	// file answers what this upload does to the row: unkept, and kept-onto-an-app-that-already
-	// wears it, both land the queued store; kept-onto-an-app-wearing-something-else files the
-	// bytes and leaves every Active flag and the slot's name witness alone. worn is asked per
-	// row rather than per request because that distinction IS the row.
-	file := func(t *Theme) string {
-		if !keep || t.Active {
-			land(t)
-			return "stored"
-		}
-		t.Stored = true
-		return "filed"
-	}
+	file := func(t *Theme) string { return o.fileUpload(t, id, keep) }
 	for _, t := range o.themes {
 		if t.ID == id {
 			t.Bytes = len(body)
 			t.Serial++
 			t.OK, t.Why = true, ""
+			t.sha = sum
 			writeJSON(w, 200, fmt.Sprintf(`{"state":%q,"id":%q,"bytes":%d,"reboot":"none"}`, file(t), id, len(body)))
 			return
 		}
 	}
 	fresh := &Theme{Name: name, App: containerSlug(body, "clock"), ID: id, Bytes: len(body), Serial: 1,
-		OK: true, Stored: !o.TearStore && !keep, Active: !o.TearStore && !keep}
+		OK: true, Stored: !o.TearStore && !keep, Active: !o.TearStore && !keep, sha: sum}
 	o.themes = append(o.themes, fresh)
 	state := file(fresh)
 	if state == "stored" && !o.TearStore {
@@ -774,6 +767,38 @@ func (o *Orb) serveUpload(w http.ResponseWriter, r *http.Request) {
 		o.active = name
 	}
 	writeJSON(w, 200, fmt.Sprintf(`{"state":%q,"id":%q,"bytes":%d,"reboot":"none"}`, state, id, len(body)))
+}
+
+// fileUpload answers what a verified upload does to its row, under o.mu.
+//
+// h_theme_upload does not merely file the bytes: after a verified upload it
+// queues orb_theme_post_bundle(id) and answers reboot:none. The double
+// lands that queued store synchronously — the same concession serveBundle
+// already makes ("the double has no worker for the copy to lag behind") — so a
+// hub that watches for the stored witness after an upload, as theme.go's
+// waitForStore does, sees the same lifecycle the real board walks through.
+//
+// Unkept, and kept-onto-an-app-that-already wears it, both land the queued store;
+// kept-onto-an-app-wearing-something-else files the bytes and leaves every Active flag
+// and the slot's name witness alone. Worn is asked per row rather than per request
+// because that distinction IS the row. A byte-identical re-send (KEPT) walks the same
+// road: the firmware queues the store for it exactly as for a fresh filing.
+func (o *Orb) fileUpload(t *Theme, id string, keep bool) string {
+	if !keep || t.Active {
+		if o.TearStore {
+			o.stagedID, o.stagedWhy = id, "the copy reached the slot but its header did not"
+			return "stored"
+		}
+		for _, x := range o.themes {
+			x.Active = false
+		}
+		t.Stored, t.Active = true, true
+		o.active = t.Name
+		o.stagedID, o.stagedWhy = "", ""
+		return "stored"
+	}
+	t.Stored = true
+	return "filed"
 }
 
 // serveCommit is orb_theme_upload_recommit: the empty POST that spends a refusal's
@@ -797,6 +822,7 @@ func (o *Orb) serveCommit(w http.ResponseWriter, tok string) {
 			t.Bytes = len(body)
 			t.Serial++
 			t.OK, t.Why = true, ""
+			t.sha = sha256.Sum256(body)
 			if o.TearStore {
 				o.stagedID, o.stagedWhy = id, "the copy reached the slot but its header did not"
 			} else {

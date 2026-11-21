@@ -134,11 +134,9 @@ esp_err_t idle_dim_app_request(const char *slug, uint32_t timeout_s, bool hold);
 void idle_dim_app_release(const char *slug);
 
 /* ---- §68 (owner, 2026-11-20): the OS's idle app ------------------------------
- * The router's, never an app's. os_hold: an idle app is named, so the glass never dims (it
- * shows the idle app instead). watch_motion: the idle app is up, so the detector watches the
- * lit glass at the dark rate and counts each pick-up; moves() is that count, which the router
- * compares to switch back. */
-void     idle_dim_os_hold(bool on);
+ * The router's, never an app's. watch_motion: the idle app is up, so the detector watches the
+ * glass (lit, at the dark rate) and counts each pick-up, dimmed or not; moves() is that count,
+ * which the router compares to switch back. The dim stays the owner's switch in every mode. */
 void     idle_dim_watch_motion(bool on);
 uint32_t idle_dim_moves(void);
 

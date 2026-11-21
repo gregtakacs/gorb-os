@@ -102,7 +102,7 @@ h2+div>.app:first-child{border-top:0}
     <div class="ctl" id="rapps"></div>
   </div>
   <div class="row hidden" id="idlerow">
-    <div class="lab">Idle app<div class="help">Comes up when the orb is idle and stays lit; a turn, a press or picking it up goes back.</div></div>
+    <div class="lab">Idle app<div class="help">Comes up when the orb is idle; a turn, a press or picking it up goes back.</div></div>
     <div class="ctl"><select id="idleapp" aria-label="Idle app"></select></div>
   </div>
   <div class="row">
@@ -110,7 +110,7 @@ h2+div>.app:first-child{border-top:0}
     <div class="ctl"><input type="number" id="to" min="1" max="120" step="1" aria-label="Idle after, in minutes"><span class="sub">min</span></div>
   </div>
   <div class="row" id="dimrow">
-    <div class="lab">Dim when idle<div class="help">The dial dims when it goes idle; turning or pressing the knob wakes it.</div></div>
+    <div class="lab">Dim when idle<div class="help" id="dimhelp">The dial dims when it goes idle; turning or pressing the knob wakes it.</div></div>
     <div class="ctl" id="dim"></div>
   </div>
   <div class="msg" id="dmsg"></div>
@@ -310,7 +310,9 @@ function drawIdle(c) {
   $("rotrow").classList.toggle("hidden", m !== 1);
   $("rotapps").classList.toggle("hidden", m !== 1);
   $("idlerow").classList.toggle("hidden", m !== 2);
-  $("dimrow").classList.toggle("hidden", m === 2);   /* an idle app is never dimmed */
+  $("dimhelp").textContent = m === 2
+    ? "The idle app dims one idle period after it comes up; a turn, a press or picking it up goes back."
+    : "The dial dims when it goes idle; turning or pressing the knob wakes it.";
   var ev = $("every");
   ev.innerHTML = "";
   var known = ROT_EVERY.some(function (e) { return e[0] === c.rotate.every_s; });

@@ -464,20 +464,23 @@ void input_router_page_activity(const char *slug, bool entry)
         input_router_request(a);                    /* §68 rule 5: the page's app on the glass */
 }
 
-/* §68: the idle app's half of the poll. The hold on the dimmer follows the setting on every
- * poll (an idle app named: the glass never dims); the switch up happens once the orb has been
- * idle the timeout, from an app, with no page in use; the switch back is the knob's or motion's,
- * in poll_timer_cb. */
+/* §68: the idle app's half of the poll. The switch up happens once the orb has been idle the
+ * timeout, from an app, with no page in use, and it restarts the dim's clock: with the dim on,
+ * the idle app shows a whole idle period before it dims (owner, 2026-11-20: the dim is settable
+ * in every mode). The switch back is the knob's or motion's, dimmed or not, in poll_timer_cb. */
 static void idle_poll(void)
 {
     orb_rotation_t r;
     orb_rotation_get(&r);
     const orb_app_t *idle = r.idle[0] ? orb_app_find_slug(r.idle) : NULL;
     if (idle && (!idle->installed || idle->kind != ORB_APP_KIND_APP)) idle = NULL;   /* rule 4 */
-    idle_dim_os_hold(idle != NULL);
     if (!idle || s_idle_up || !s_current || s_current->kind != ORB_APP_KIND_APP) return;
     uint32_t to = idle_dim_timeout_s() * 1000u;
     if (to == 0) to = 600000u;                      /* the dim compiled out: the Kconfig default */
+    /* 1.5 s ahead of the dim, which falls due at the same timeout and is acted on at the dimmer's
+     * 1 Hz tick: arriving first, the idle app's touch restarts the dim's clock, so the glass never
+     * dims and re-lights on the way to it. */
+    if (to > 3000u) to -= 1500u;
     if (!orb_rotation_idle_due(idle->slug, s_current->slug, idle_dim_ms_since_touch(), to,
                                page_held()))
         return;
@@ -490,6 +493,7 @@ static void idle_poll(void)
     s_idle_up = true;
     s_idle_moves = idle_dim_moves();
     idle_dim_watch_motion(true);
+    idle_dim_activity("idle app");                  /* the dim counts from the idle app's arrival */
     ESP_LOGI(TAG, "idle: %s -> %s (the idle app)", from->slug, idle->slug);
 }
 
@@ -595,6 +599,11 @@ static void poll_timer_cb(lv_timer_t *timer)
         s_idle_up = false;
         s_idle_from = NULL;
         idle_dim_watch_motion(false);
+        /* The switch back is a touch, whatever caused it: a knob event already told the dimmer,
+         * but a pick-up under the lit glass does not stamp it, and the orb still read idle the
+         * whole timeout — the next poll put the idle app straight back up (owner, Gold
+         * 2026-11-20: "flips back to the clock but immediately blanks and goes back"). */
+        idle_dim_activity("back from the idle app");
         if (back && back->installed && back != s_current) {
             orb_carousel_cancel();
             disarm_all();

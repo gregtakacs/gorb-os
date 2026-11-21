@@ -8518,7 +8518,10 @@ idle app … settable/adjustable from the PWA page, all of it." The rulings:
    and when it moves. Show an app names one installed app. The modes exclude each other: an idle
    app and the rotation are never both on.
 2. **The idle app comes up when the orb has been idle the idle timeout** (the same timeout the
-   dimming uses), from whatever app was up, and the glass does not dim while it is up.
+   dimming uses), from whatever app was up. **The dim stays the owner's switch in every mode**
+   (owner, 2026-11-20, amending the first reading that an idle app is never dimmed): with it on,
+   the idle app shows a whole idle period from its arrival and then dims; with it off, it stays
+   lit. A touch or a pick-up goes back from either.
 3. **The knob or moving the orb switches back** to the app that was up before (a turn, a press,
    or the IMU's motion detector — the one that already wakes a dimmed orb). **That touch only
    switches back**; it does not also act in the app it returns to.

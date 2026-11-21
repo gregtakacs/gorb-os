@@ -191,10 +191,9 @@ static const char *TAG = "idle_dim";
 static volatile uint32_t s_last_ms;           /* last touch, from any source     */
 static volatile uint32_t s_user_pct = 100;    /* where the dial sits while awake */
 static volatile bool     s_dimmed;
-/* §68 (owner, 2026-11-20): the idle app. While the OS names one the glass never dims (the idle
- * app comes up instead), and while it is up the motion detector watches the LIT glass at the dark
- * rate and counts each pick-up for the router, which switches back on it. */
-static volatile bool     s_os_hold;
+/* §68 (owner, 2026-11-20): the idle app. While it is up the motion detector watches the glass —
+ * lit at the dark rate, or dimmed as always — and counts each pick-up for the router, which
+ * switches back on it. The dim itself is the owner's switch in every mode. */
 static volatile bool     s_watch;
 static volatile bool     s_rebase;              /* the watch just began: re-seed the rest vector */
 static volatile uint32_t s_moves;               /* motion one-shots counted while watching */
@@ -456,7 +455,7 @@ static void idle_task(void *arg)
         if (imu_read_accel(a) == ESP_OK) {
             const bool trip = idle_motion_decide(&motion, a, thresh);
             const bool fired = idle_motion_wake_decide(&wake, trip, need);
-            if (fired && s_watch && !s_dimmed) {
+            if (fired && s_watch) {
                 s_moves++;                      /* §68: a pick-up under the idle app */
                 ESP_LOGI(TAG, "motion under the idle app: x %d y %d z %d", a[0], a[1], a[2]);
             }
@@ -504,7 +503,7 @@ static void idle_task(void *arg)
          * the app's third voice around the elapsed test. */
         const bool want = idle_dim_app_decide(now, s_last_ms,
                                               s_timeout_ms, s_enabled,
-                                              s_app_hold || s_os_hold, s_app_until_ms);
+                                              s_app_hold, s_app_until_ms);
         if (want != s_dimmed) {
             /* Ask the panel first, believe it second. The write is the fact; the
              * flag is a claim about it, and a claim the next tick cannot retry is
@@ -787,8 +786,6 @@ uint8_t idle_dim_user_level(void)
     return (uint8_t)s_user_pct;
 }
 
-void idle_dim_os_hold(bool on) { s_os_hold = on; }
-
 void idle_dim_watch_motion(bool on)
 {
     if (on && !s_watch) s_rebase = true;
@@ -857,7 +854,6 @@ esp_err_t idle_dim_set_timeout_s(uint32_t s)  { (void)s; return ESP_ERR_NOT_SUPP
  * that can report that it is not dimmed. */
 uint32_t idle_dim_ms_since_touch(void)         { return 0; }
 uint32_t idle_dim_motion_wakes(void)           { return 0; }
-void     idle_dim_os_hold(bool on)             { (void)on; }
 void     idle_dim_watch_motion(bool on)        { (void)on; }
 uint32_t idle_dim_moves(void)                  { return 0; }
 int      idle_dim_worst_mg(void)               { return 0; }

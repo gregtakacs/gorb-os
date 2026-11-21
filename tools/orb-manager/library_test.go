@@ -841,6 +841,18 @@ func TestPlainDeviceErrRefusesToShowGoPlumbing(t *testing.T) {
 			t.Errorf("the refusal still carries %q: %s", banned, out)
 		}
 	}
+	// The dial's own wording (a host that drops the SYN rather than refusing it, as this WSL
+	// bench does for 127.0.0.1:1): the same plain sentence, whichever way the dial went.
+	dial := plainDeviceErr(fmt.Errorf("orbnet: 1.2.3.4:80 unreachable: Get \"http://1.2.3.4/api/v1/status\": "+
+		"net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)"), 0).Error()
+	for _, banned := range []string{"Get \"", "request canceled", "Client.Timeout", "awaiting headers", "orbnet:"} {
+		if strings.Contains(dial, banned) {
+			t.Errorf("the dial's timeout still carries %q: %s", banned, dial)
+		}
+	}
+	if !strings.Contains(dial, "stopped answering") {
+		t.Errorf("a dial that timed out is the orb not answering, not %q", dial)
+	}
 	// A timeout with a known byte count says the useful thing: the write often finishes
 	// anyway, so the next move is to read the ledger rather than re-send 660 KB.
 	msg := plainDeviceErr(fmt.Errorf("orbnet: 1.2.3.4:80 unreachable: Post \"http://1.2.3.4/api/v1/sd/app\": "+

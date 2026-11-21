@@ -8556,3 +8556,39 @@ auth to the app as well."
    slug's live token and nothing else, and `orb_page_owner_ok()` (gal5-design §3.6, true until
    now) becomes that check. A token never reaches another app's routes or any OS route.
 3. **Until the merge,** the gallery's routes keep the token alone, as released in v1.9.0.
+
+## 70. Memory that does not fragment — 2026-11-21 (owner, Gold)
+
+The owner, after the radar lost its map and its zoom pill to a carved-up heap ("we really need
+way better app memory management and allocation that defragments or does not let the memory
+fragment over time"), and then the ruling (2026-11-21): "any PSRAM an app needs while in the
+background should be stashed to SD card and loaded in when the app comes to the front. The
+performance hit of being in SD card while off-screen is a non-issue for radar and such. This
+means when the radar comes back or when the carousel is displayed it's a quick-ish read back
+from SD card and not re-fetch the whole thing from the internet."
+
+What was measured (step 1: main/util/orb_bigalloc.c, GET /api/v1/debug/heap, an hour's soak on
+Gold with home moved into rain): the general PSRAM heap is shared by everything — Wi-Fi, every
+app's runtime, downloads, fallbacks — with lifetimes from milliseconds to the whole boot, and
+the big short-lived blocks freed between long-lived small ones carve it up until a 222 KB map no
+longer fits (526 KB free, largest 217 KB). Named so far: the app carousel kept a 105 KB picture
+per app icon (735 KB) for the rest of the boot from its first open, and cycled 100-180 KB preview
+blocks through the heap on every open; the glass region fell back into the general heap when it
+was full (five times in one boot).
+
+The rulings:
+
+1. **Background is the card's.** Whatever an app holds in PSRAM while it is off the glass — its
+   kept bodies (radar's frames), its rendered maps, anything it would otherwise download or
+   compute again — is written to the card when it leaves the glass and freed, and read back when
+   it returns. Nothing is fetched from the internet again because the owner looked at another
+   app. Without a card, today's rules stand (free and fetch again).
+2. **The carousel reads the card.** Its pictures (previews, app icons, the gear and phone cards)
+   live on the card in their drawn form and are read when the carousel opens and freed when it
+   closes; nothing of the carousel stays in PSRAM between opens.
+3. **No big short-lived block in the general heap.** Screen-lifetime buffers live in the glass
+   region; background jobs' working sets in a work area set aside once at boot and emptied after
+   each job; a large block from the general heap is a bug the build check and a runtime counter
+   both report.
+4. **It is watched.** /api/v1/debug/heap keeps the general heap's worst moment and every big
+   block's owner; a soak on the bench guards a floor for its largest free block.

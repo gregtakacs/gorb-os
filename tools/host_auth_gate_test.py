@@ -665,9 +665,9 @@ MUTATIONS = [
      "if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL)) {",
      "if (orb_net_card_on_glass()) {   /* mutate: K1's card no longer erases the folded streams */"),
     ("confirm-gate-hears-folded", "main/input/input_router.c",
-     "    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) return;",
-     "    if (orb_app_confirm_gate(delta, pressed, lpress)) return;   /* mutate: the folded "
-     "stream reaches the card */"),
+     "    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }",
+     "    if (orb_app_confirm_gate(delta, pressed, lpress)) { s_card_held = true; return; }   /* mutate:"
+     " the folded stream reaches the card */"),
     ("code-table-drops-confirm-row", "main/net/orb_auth.c",
      '    { "confirm_on_glass",  409, "a confirmation is waiting on the orb\'s screen" },',
      "    /* mutate: ki-1's row is gone */"),
@@ -675,9 +675,9 @@ MUTATIONS = [
      "        s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;",
      "        /* mutate: a synthetic event survives the card on the glass */"),
     ("reset-card-hears-remote", "main/input/input_router.c",
-     "    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) return;",
-     "    if (menu_view_reset_gate(delta, pressed, lpress)) return;   /* mutate: the erase card"
-     " hears the folded stream */"),
+     "    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }",
+     "    if (menu_view_reset_gate(delta, pressed, lpress)) { s_card_held = true; return; }   /* mutate:"
+     " the erase card hears the folded stream */"),
     ("pair-secret-in-log", "main/net/orb_net.c",
      r'        printf("PAIR-ACK %s %s\n", pid, psec);',
      '        ESP_LOGI(TAG, "PAIR-ACK %s %s", pid, psec);'),
@@ -1053,7 +1053,8 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     # ki-1: the merged erasure block feeds every one of the three cards' gates the
     # physical values — a confirm card must not hear an injected event either.
     for g in ("orb_app_confirm_gate", "menu_view_pair_gate", "menu_view_reset_gate"):
-        check(inpc.count("if (%s(phys_delta, phys_pressed, phys_lpress)) return;" % g) == 1,
+        check(inpc.count("if (%s(phys_delta, phys_pressed, phys_lpress)) "
+                         "{ s_card_held = true; return; }" % g) == 1,   # F21: and marks the card
               "%s is not called on the physical stream, exactly once" % g)
     check(0 <= zi < inpc.index("const int32_t phys_delta"),
           "the card guard does not erase the synthetic streams before the physical snapshot")

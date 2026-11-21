@@ -56,6 +56,7 @@ static lv_timer_t      *s_poll_timer;
  * NULL means "nothing pending", and the registry's table is const-address
  * stable, so a posted pointer cannot go stale under the poll. */
 static volatile const orb_app_t *s_requested;
+static bool s_card_held;          /* F21: the last poll was spent by a question card's gate */
 
 /* Synthetic knob events queued by input_router_inject() -- see the header for
  * why. Merged into the real detent/press streams below rather than handled
@@ -616,7 +617,7 @@ static void poll_timer_cb(lv_timer_t *timer)
 
     /* K1-2: a confirm ask owns the knob exactly like the share card owns the
      * glass — the whole poll is spent, and only the PHYSICAL values can answer. */
-    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) return;
+    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }
 
     /* k2-4 (k2-design §3 step 2): a pairing request shown on the glass owns the
      * dial the same way the share card owns it — turn, press and hold are the
@@ -626,14 +627,32 @@ static void poll_timer_cb(lv_timer_t *timer)
      * physical stream: the erasure block upstream zeroes an injected or control
      * turn and press before either reaches here, so a request over HTTP can
      * never answer itself. */
-    if (menu_view_pair_gate(phys_delta, phys_pressed, phys_lpress)) return;
+    if (menu_view_pair_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }
 
     /* k2b-3: the factory-reset card, on the same physical stream and for the same
      * reason one window further up — an erase is the ask least safe to trust to
      * anything but a hand. Turn and hold are the card's no, press on it is the
      * yes, and the card, its words and the erasing all live in the view; this poll
      * only asks it. */
-    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) return;
+    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }
+
+    /* F21 (bench integration-7, console-05 13:22:13): a screen request recorded while a
+     * question card held the glass is stale the moment the card hands the glass back —
+     * the card's own exit already put back what stood under it (input_router_menu_exit),
+     * and applying the leftover on this same poll overrode that. The bench's leftover was
+     * the OTA's park/unpark pair (orb_theme_upload_unpark re-requests the screen it parked
+     * from, which under a card is the menu the card is drawn on): the glass went
+     * "screen -> clock", then "screen -> menu", and Settings stayed up. Dropped once, on
+     * the first poll no card holds; the share window above keeps its requests (it hands
+     * nothing back). */
+    if (s_card_held) {
+        s_card_held = false;
+        if (s_requested) {
+            ESP_LOGI(TAG, "a screen request made under a question card is dropped: the card "
+                     "gave the glass back where it stood");
+            s_requested = NULL;
+        }
+    }
 
 #if CONFIG_ORB_DEBUG_HTTP
     /* The transition bench (/api/v1/debug/fx) borrows the glass for one run and

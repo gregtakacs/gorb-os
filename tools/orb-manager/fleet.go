@@ -702,6 +702,11 @@ func (s *Server) handleFleetForget(w http.ResponseWriter, r *http.Request) {
 		s.jsonErr(w, why)
 		return
 	}
+	// The pairing goes with the board, and before the row does: the signed call that
+	// takes this hub's caller off the orb resolves its pairing through the address the
+	// row and grant still hold. See unpairForgotten.
+	row, _ := s.fleet.Look(req.MAC)
+	s.unpairForgotten(req.MAC, row.IP, time.Now())
 	held, err := s.fleet.Forget(req.MAC)
 	if err != nil {
 		s.jsonErr(w, err.Error())

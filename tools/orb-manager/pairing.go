@@ -543,29 +543,101 @@ func (s *Server) retireCaller(base, mac, oldID, newID string) {
 	if oldID == "" || oldID == newID || !orbCallerIDOK(oldID) || s.orb == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	status, say, err := s.removeCallerOnOrb(base, oldID, 8*time.Second)
+	switch {
+	case err != nil:
+		log.Printf("orb-manager: orb %s still lists this hub's old caller %s: %v", mac, oldID, err)
+	case status == http.StatusOK:
+		log.Printf("orb-manager: removed this hub's old caller %s from orb %s", oldID, mac)
+	case status == http.StatusNotFound:
+		// no_such_caller: the orb had already forgotten it (a reset, or its own list).
+	default:
+		log.Printf("orb-manager: orb %s still lists this hub's old caller %s: %d %s", mac, oldID, status, say)
+	}
+}
+
+// removeCallerOnOrb is the orb's §9 remove door, dialled by the hub for itself
+// through the signing client: whatever pairing the signer holds for base's host
+// signs it. It answers the orb's status and sentence, or the error that kept the
+// request from being answered at all; it never retries.
+func (s *Server) removeCallerOnOrb(base, id string, wait time.Duration) (int, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+base+"/api/v1/paired/remove",
-		strings.NewReader(`{"id":`+jsonString(oldID)+`}`))
+		strings.NewReader(`{"id":`+jsonString(id)+`}`))
 	if err != nil {
-		return
+		return 0, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.orb.HTTP().Do(req)
 	if err != nil {
-		log.Printf("orb-manager: orb %s still lists this hub's old caller %s: %v", mac, oldID, err)
-		return
+		return 0, "", err
 	}
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
 	resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-		log.Printf("orb-manager: removed this hub's old caller %s from orb %s", oldID, mac)
-	case http.StatusNotFound:
-		// no_such_caller: the orb had already forgotten it (a reset, or its own list).
-	default:
-		log.Printf("orb-manager: orb %s still lists this hub's old caller %s: %d %s", mac, oldID, resp.StatusCode, bodySentence(b))
+	return resp.StatusCode, bodySentence(b), nil
+}
+
+// forgetUnpairWait bounds the one dial the Forget button spends on the orb. The
+// gate has usually just found the board gone, so this is a courtesy to an orb that
+// came back, not a wait the operator should feel.
+const forgetUnpairWait = 3 * time.Second
+
+// unpairForgotten is the pairing's half of the operator's Forget: an orb the
+// operator removed from this hub must not stay paired to it, on either side. The
+// orb's side goes first and best-effort — this hub's own caller, removed through
+// the orb's door and signed with the pairing being retired, while the address
+// still resolves to this MAC for the signer — and only when the hub has no fresh
+// verdict that the address is dead, because the Forget gate has usually just paid
+// to learn exactly that. Whatever the orb answers, the hub's row goes: a failure
+// costs the orb a caller slot the operator can clear on its Pairing card, never
+// the forget.
+func (s *Server) unpairForgotten(mac, ip string, now time.Time) {
+	key := macBare(mac)
+	s.pairMu.Lock()
+	s.loadPairings()
+	e, ok := s.pairOrbs[key]
+	s.pairMu.Unlock()
+	if !ok {
+		return
 	}
+	if ip != "" && !softAPAddr(ip) && s.orb != nil && !s.dialledDead(ip, now) {
+		if own, _, signs := s.pairEntry(ip); signs && own == key {
+			status, say, err := s.removeCallerOnOrb(s.pairAddr(ip), e.ID, forgetUnpairWait)
+			switch {
+			case err != nil:
+				log.Printf("orb-manager: forgetting orb %s: could not take caller %s off it: %v", key, e.ID, err)
+			case status == http.StatusOK, status == http.StatusNotFound:
+				log.Printf("orb-manager: forgetting orb %s: caller %s is off its list", key, e.ID)
+			default:
+				log.Printf("orb-manager: forgetting orb %s: it kept caller %s: %d %s", key, e.ID, status, say)
+			}
+		}
+	}
+	s.dropPairing(key, e.ID, "forgotten by the operator")
+}
+
+// dropPairing deletes this hub's row for an orb and writes the store, under the
+// same lock every other writer holds. id, when set, is the row the caller decided
+// about: a press that re-paired the orb meanwhile left a different row, and that
+// one is not this decision's to burn. The log names the id and the MAC, never the
+// secret.
+func (s *Server) dropPairing(key, id, why string) {
+	s.pairMu.Lock()
+	s.loadPairings()
+	e, ok := s.pairOrbs[key]
+	if !ok || (id != "" && e.ID != id) {
+		s.pairMu.Unlock()
+		return
+	}
+	delete(s.pairOrbs, key)
+	err := s.savePairings()
+	s.pairMu.Unlock()
+	if err != nil {
+		log.Printf("orb-manager: dropped the pairing with orb %s (caller %s, %s) and could not write pairings.json: %v", key, e.ID, why, err)
+		return
+	}
+	log.Printf("orb-manager: dropped the pairing with orb %s (caller %s): %s", key, e.ID, why)
 }
 
 // pairFoldStatus folds a freshly paired orb's clock into orbnet's per-host state

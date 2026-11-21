@@ -2133,8 +2133,15 @@ bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress)
     /* Every poll that finds the glass off home goes back home: set_screen()
      * re-activates a target it already holds, so the pairing card's != guard
      * must stay (and it re-asks for the glass if anything moved it underneath
-     * the card). */
-    if (input_router_current() != orb_app_home()) input_router_home();
+     * the card). The switch's disarm puts PG_LANDING back, so the page is
+     * claimed again after it (F9; this card still drew, because repaint asks
+     * orb_confirm_pending() first, but the page was the landing's until the
+     * next poll). */
+    if (input_router_current() != orb_app_home()) {
+        input_router_home();
+        s_pg  = P(PG_CONFIRM);
+        s_cur = 0;
+    }
     /* Paint on the edge and at the second: the card is one frame when it goes
      * up, then one line of its own text moves once a second until it leaves. */
     if (!s_confirm_on || left != s_confirm_secs) repaint();
@@ -2242,7 +2249,15 @@ bool menu_view_pair_gate(int32_t delta, bool press, bool lpress)
     const bool was_up = s_pair_up;
     s_pair_up = true;
     if (!was_up) idle_dim_activity("card");  /* a dimmed glass lights for the pairing */
-    if (input_router_current() != orb_app_home()) input_router_home();
+    if (input_router_current() != orb_app_home()) {
+        input_router_home();
+        /* F9 (bench 2026-11-20): the switch's disarm is the menu's set_armed(false),
+         * which puts PG_LANDING back and paints it, so the claim above does not
+         * survive it. Claimed again, or the edge paint below draws SETTINGS /
+         * push to open over a card the knob is still answering. */
+        s_pg  = P(PG_PAIR);
+        s_cur = 0;
+    }
     /* Paint on the edge: once per pairing, once more when a *different* pairing
      * takes its place (a second caller after a timeout), and again whenever a
      * worker's repaint or a home switch put a normal page back on the glass. */
@@ -2364,7 +2379,11 @@ bool menu_view_reset_gate(int32_t delta, bool press, bool lpress)
     const bool was_up = s_reset_up;
     s_reset_up = true;
     if (!was_up) idle_dim_activity("card");  /* a dimmed glass lights for the erase */
-    if (input_router_current() != orb_app_home()) input_router_home();
+    if (input_router_current() != orb_app_home()) {
+        input_router_home();
+        s_pg  = P(PG_RESET);                     /* the pairing card's F9 re-claim */
+        s_cur = 0;
+    }
     /* Paint on the edge: once per ask, once more when a *different* caller's card
      * takes its place, once more when a press turns the ask into an erasing (the
      * painted flag drops below so this block runs again), and whenever a worker's
@@ -2706,6 +2725,26 @@ static void paint_preview(void)
     lv_obj_remove_flag(s_pv_img, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* F10 (bench 2026-11-20): the confirm card's title is whatever the asker named,
+ * and the glass is round. The title label is TOP_MID at y=60, so a Montserrat-48
+ * line puts its cap tops near y=69, where the 466 px circle is only ~331 px
+ * wide. "OLDER FIRMWARE" measures 470 px in that face, wider than the panel
+ * itself, and the bench read "DER FIRMWA"; "SAME RELEASE" (381 px) loses its
+ * end letters the same way. A title keeps the cards' 48 px face while it
+ * measures within CARD_TITLE_MAX_W, which leaves ~15 px of black on each side
+ * at the cap line ("OLDER APP" is 293 px and stays large). A longer one drops
+ * to the 28 px face, where the cap line sits near y=65 with a ~323 px chord and
+ * the longest title shipped (OLDER FIRMWARE, 275 px) clears it by 24 px a side.
+ * Same words, same place, only the size changes. */
+#define CARD_TITLE_MAX_W 300
+static const lv_font_t *card_title_font(const char *title)
+{
+    lv_point_t sz;
+    lv_text_get_size(&sz, title, &lv_font_montserrat_48, 0, 0, LV_COORD_MAX,
+                     LV_TEXT_FLAG_EXPAND);
+    return sz.x <= CARD_TITLE_MAX_W ? &lv_font_montserrat_48 : &lv_font_montserrat_28;
+}
+
 /* Repaint from the model. Called only from the LVGL task (via apply_input or
  * service), never from the worker — which is the entire point of the queue. */
 static void repaint(void)
@@ -2766,7 +2805,7 @@ static void repaint(void)
              * picture, and a stale theme swatch over the question is a lie. */
             s_pv_stamp = 0;
             lv_obj_add_flag(s_pv_img, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_style_text_font(s_title, &lv_font_montserrat_48, 0);
+            lv_obj_set_style_text_font(s_title, card_title_font(ct), 0);
             lv_label_set_text(s_title, ct);
             /* The body through the share card's own fold, so a non-ASCII byte
              * from any path can neither grow the card's scratch nor draw a box. */

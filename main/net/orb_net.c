@@ -7578,7 +7578,11 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    char body[640];
+    /* PSRAM statics, not the httpd task's stack (stack_budget.py, 2 KB a frame): the server runs
+     * every handler on its one task, one request at a time, so one set serves them all. */
+    EXT_RAM_BSS_ATTR static char body[640];
+    EXT_RAM_BSS_ATTR static char v[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
+    EXT_RAM_BSS_ATTR static char apps[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
     if (req->content_len >= sizeof body) {
         httpd_resp_set_status(req, "413 Payload Too Large");
         return httpd_resp_sendstr(req, "{\"error\":\"the form is too long\"}");
@@ -7591,7 +7595,6 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
         got += r;
     }
     body[got] = '\0';
-    char v[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
     const char *why = NULL;
     if (httpd_query_key_value(body, "order", v, sizeof v) == ESP_OK)
         why = orb_rotation_set_order(v);
@@ -7599,7 +7602,6 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
     orb_rotation_get(&r);
     bool touched = false, on = r.on;
     uint32_t every = r.every_s;
-    char apps[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
     /* "apps=" with nothing after it is a real answer: no app takes part. */
     const bool have_apps = strncmp(body, "apps=", 5) == 0 || strstr(body, "&apps=") != NULL;
     if (have_apps && httpd_query_key_value(body, "apps", apps, sizeof apps) != ESP_OK) apps[0] = '\0';

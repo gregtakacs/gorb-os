@@ -23,14 +23,10 @@ import tempfile
 
 BUDGET = 2048          # bytes: a quarter of the 8 KB worker stacks, half of the 4 KB ones
 
-# Frames already over the budget when it arrived, each pinned at its size so it cannot grow,
-# with where it runs. A new entry needs the same: the task, that task's stack, and the reason.
-ALLOW = {
-    ("orb_gfx.c", "ah_build_row"): (2400, "LVGL task (8 KB, internal): one row of the "
-                                          "anti-aliased hand, built once per bake"),
-    ("orb_net.c", "h_carousel_post"): (2144, "httpd task: the form body (640 B) and the "
-                                             "order list on the frame"),
-}
+# Frames over the budget, each pinned at its size with where it runs and why; a new entry needs
+# the task, that task's stack and the reason. Empty since 2026-11-20 (owner: no exceptions):
+# ah_build_row's segments and h_carousel_post's form moved to PSRAM statics.
+ALLOW = {}
 
 SU_LINE = re.compile(r"^(?P<file>[^:]+):\d+:\d+:(?P<fn>[^\t]+)\t(?P<bytes>\d+)\t(?P<kind>\S+)")
 
@@ -68,12 +64,11 @@ def self_test():
         p = os.path.join(td, "x.c.su")
         with open(p, "w") as f:
             f.write("/w/main/gallery/orb_photo.c:3062:13:gal_walk_photos.constprop.isra\t11632\tstatic\n"
-                    "/w/main/gfx/orb_gfx.c:1525:13:ah_build_row\t2400\tstatic\n"
-                    "/w/main/gfx/orb_gfx.c:1525:13:ah_build_row\t2401\tstatic\n"
+                    "/w/main/gfx/orb_gfx.c:1525:13:ah_build_row\t2049\tstatic\n"
                     "/w/main/a.c:1:1:small\t2048\tstatic\n"
                     "/w/main/a.c:2:1:vla\t64\tdynamic,bounded\n")
         bad = check(read_su([p]))
-        want = ["gal_walk_photos.constprop.isra — 11632 B > 2048 B", "ah_build_row — 2401 B > 2400 B",
+        want = ["gal_walk_photos.constprop.isra — 11632 B > 2048 B", "ah_build_row — 2049 B > 2048 B",
                 "vla — dynamic"]
         ok = len(bad) == 3 and all(any(w in b for b in bad) for w in want)
         print("stack_budget self-test:", "ok" if ok else "FAIL %r" % bad)

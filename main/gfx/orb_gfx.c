@@ -1526,8 +1526,10 @@ static void ah_build_row(int32_t y, int32_t a, int32_t b, uint16_t *row)
 {
     const uint16_t *cv = s_ah_canvas + (size_t)y * CLK_SCR_W;
     for (int32_t x = a; x <= b; x++) { const uint16_t v = cv[x]; row[x] = (uint16_t)((v >> 8) | (v << 8)); }
-    int32_t sx[PP_SEG_MAX + 1], pt[PP_SEG_MAX];
-    int lo[PP_SEG_MAX];
+    /* PSRAM statics, as pp_pf_from_pb's: 1.5 KB of segments off the build-ahead worker's stack
+     * (stack_budget.py, 2 KB a frame). One caller, gfx_prep_ahead_run, on one task. */
+    EXT_RAM_BSS_ATTR static int32_t sx[PP_SEG_MAX + 1], pt[PP_SEG_MAX];
+    EXT_RAM_BSS_ATTR static int lo[PP_SEG_MAX];
     const int ns = ah_segs(y, a, b, sx, lo, pt);
     for (int k = 0; k < ns; k++) {
         const int32_t sa = sx[k], sb = sx[k + 1] - 1;

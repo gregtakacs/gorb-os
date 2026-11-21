@@ -234,7 +234,7 @@ func newIPGrants(ttl time.Duration) *ipGrants {
 }
 
 // learn records an address the hub has legitimate business with, with no board
-// attached to it.
+// attached to it by this call (a board a live grant is already bound to stays bound).
 func (g *ipGrants) learn(ip string) { g.learnAt(ip, "") }
 
 // learnAs records an address AND the board the operator meant to be there. The MAC is
@@ -258,6 +258,16 @@ func (g *ipGrants) learnAt(ip, mac string) {
 	gr := grant{at: now, since: now, mac: c}
 	if had {
 		gr.since = prev.since
+		// A learn that names no board is weaker news about the same address, not a
+		// contradiction of the board a live grant is bound to: the card read's allow,
+		// a cable prov's lease and a provision all arrive without a MAC. Only another
+		// MAC replaces a binding; forget, revoke and expiry drop the grant whole.
+		// Clearing it here was F12 (Bronze bench 2026-11-20): the binding is what keys
+		// the pairing store after a restart, before any mDNS claim is live again, so
+		// the restarted hub dialled its own paired orb unsigned.
+		if c == "" && (g.ttl <= 0 || now.Sub(prev.at) <= g.ttl) {
+			gr.mac = prev.mac
+		}
 	}
 	g.byIP[ip] = gr
 }

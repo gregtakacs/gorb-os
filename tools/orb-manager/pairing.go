@@ -88,7 +88,7 @@ func (s *Server) loadPairings() {
 		return
 	}
 	for mac, e := range f.Orbs {
-		if e.ID == "" || hexLen(e.Secret, 64) == nil {
+		if !orbCallerIDOK(e.ID) || hexLen(e.Secret, 64) != nil {
 			continue // a row that cannot sign is a row that should not exist
 		}
 		s.pairOrbs[macBare(mac)] = e
@@ -512,6 +512,7 @@ func (s *Server) runPairLAN(ss *pairSession) {
 	p.Wipe()
 	s.pairMu.Lock()
 	s.loadPairings()
+	prev := s.pairOrbs[mac]
 	s.pairOrbs[mac] = pairedOrb{ID: p.CallerID, Secret: secret, Name: p.Name, PairedAt: time.Now().Unix()}
 	serr := s.savePairings()
 	s.pairMu.Unlock()
@@ -522,10 +523,49 @@ func (s *Server) runPairLAN(ss *pairSession) {
 		return
 	}
 	s.grants.learnAs(ss.ip, mac)
+	s.saveState()
 	ss.mu.Lock()
 	ss.state, ss.done = "paired", time.Now()
 	ss.mu.Unlock()
 	log.Printf("orb-manager: paired with orb %s as caller %s", mac, p.CallerID)
+	s.retireCaller(ss.base, mac, prev.ID, p.CallerID)
+}
+
+// retireCaller takes this hub's previous caller off an orb it has just paired with
+// again, so a re-pair replaces the hub's row on the orb instead of adding one: the
+// orb has eight caller slots, and every stale "Orb Manager on <host>" was one of
+// them (F12, Bronze bench 2026-11-20). The removal is the orb's own §9 door, signed
+// with the NEW pairing (a manager holds PAIRADMIN and may remove any caller). Only
+// the id this hub's store held is removed: an older row the store never knew, or one
+// with the same name, may be another hub's and is the operator's to remove on the
+// Pairing card. A failure costs a slot, not the pairing, so it is logged and left.
+func (s *Server) retireCaller(base, mac, oldID, newID string) {
+	if oldID == "" || oldID == newID || !orbCallerIDOK(oldID) || s.orb == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+base+"/api/v1/paired/remove",
+		strings.NewReader(`{"id":`+jsonString(oldID)+`}`))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.orb.HTTP().Do(req)
+	if err != nil {
+		log.Printf("orb-manager: orb %s still lists this hub's old caller %s: %v", mac, oldID, err)
+		return
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		log.Printf("orb-manager: removed this hub's old caller %s from orb %s", oldID, mac)
+	case http.StatusNotFound:
+		// no_such_caller: the orb had already forgotten it (a reset, or its own list).
+	default:
+		log.Printf("orb-manager: orb %s still lists this hub's old caller %s: %d %s", mac, oldID, resp.StatusCode, bodySentence(b))
+	}
 }
 
 // pairFoldStatus folds a freshly paired orb's clock into orbnet's per-host state
@@ -771,6 +811,7 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 	}
 	s.pairMu.Lock()
 	s.loadPairings()
+	prev := s.pairOrbs[mac]
 	s.pairOrbs[mac] = pairedOrb{ID: id, Secret: secretHex, Name: name, PairedAt: time.Now().Unix()}
 	serr := s.savePairings()
 	s.pairMu.Unlock()
@@ -780,8 +821,14 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 	}
 	if ip != "" {
 		s.grants.learnAt(ip, mac)
+		s.saveState()
 	}
 	log.Printf("orb-manager: paired with orb %s over the cable as caller %s", mac, id)
+	if ip != "" {
+		s.retireCaller(s.pairAddr(ip), mac, prev.ID, id)
+	} else if prev.ID != "" && prev.ID != id {
+		log.Printf("orb-manager: orb %s still lists this hub's old caller %s: no LAN address to remove it over", mac, prev.ID)
+	}
 	writePairJSON(w, http.StatusOK, `{"state":"paired","id":`+jsonString(id)+`,"name":`+jsonString(name)+`}`)
 }
 

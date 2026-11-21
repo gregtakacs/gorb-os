@@ -150,6 +150,15 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
 .order .t{flex:1;min-width:0}
 .order button{width:36px;height:32px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--well);color:var(--fg);font:inherit;cursor:pointer}
 .order button:disabled{opacity:.3;cursor:default}
+/* the destructive buttons (owner, 2026-11-21: each asks first) */
+button.act.bad{color:var(--bad);border-color:var(--bad)}
+button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line-2);border-radius:var(--r);padding:6px 12px;font:inherit;font-size:14px;cursor:pointer}
+.tw{display:flex;flex-direction:column;align-items:center;min-width:0}
+.tw .rmb{display:none;margin-top:6px;padding:4px 10px;font-size:13px}
+.pane.rm .tw .rmb{display:inline-block}
+.rmrow{display:flex;justify-content:center;padding:4px 0 2px}
+.capp{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
+.capp .lab{flex:1 1 160px}
 </style>
 </head>
 <body>
@@ -231,6 +240,11 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
       <div class="ctl"><input type="range" id="vol" min="0" max="100" step="5" aria-label="Volume"><span class="sub" id="volv"></span></div>
       <div class="msg" id="smsg"></div>
     </div>
+    <div class="row">
+      <div class="lab">Test<div class="help">The orb plays its own chime at this volume.</div></div>
+      <button class="act" id="ding" type="button">Play a test sound</button>
+      <div class="msg" id="dingmsg"></div>
+    </div>
   </div>
 </details>
 
@@ -257,6 +271,7 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
     </div>
     <ol class="order hidden" id="order"></ol>
     <div id="apps"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
+    <div id="cardapps"></div>
   </div>
 </details>
 
@@ -267,6 +282,17 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
       <div class="lab"><span id="wifi">&#8230;</span><div class="help">To move the orb to another network, set it up again: it restarts as its own hotspot and shows a code to scan.</div></div>
       <button class="act" id="rp" type="button">Set up again</button>
       <div class="msg" id="wmsg"></div>
+    </div>
+  </div>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Orb</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Restart<div class="help">The orb starts again and comes back to the app it was showing; this page reconnects by itself.</div></div>
+      <button class="act" id="rb" type="button">Restart</button>
+      <div class="msg" id="rbmsg"></div>
     </div>
   </div>
 </details>
@@ -980,6 +1006,23 @@ function prevNext() {
   }).then(function () { prevBusy = false; prevNext(); });
 }
 var TITLES = {};
+// A theme off the card (POST /api/v1/sd/delete, §63): asked first. A worn one goes too, and the
+// orb dresses its app in the card's newest other theme for it, or its own face when none is left.
+function removeTheme(t, slug, btn) {
+  var title = TITLES[slug] || slug;
+  if (!confirm("Remove the theme \u201c" + t.name + "\u201d from the orb?\n\nIt is deleted from the orb's card." +
+               (t.chosen ? " " + title + " is wearing it: it puts on another of its themes, or its own face if none is left." : "")))
+    return;
+  btn.disabled = true;
+  btn.textContent = "removing\u2026";
+  call("/api/v1/sd/delete?id=" + encodeURIComponent(t.id), { method: "POST" }).then(function () {
+    return loadThemes();
+  }, function (e) {
+    btn.disabled = false;
+    btn.textContent = "Remove";
+    window.alert("The orb did not remove it: " + e.message);
+  });
+}
 function wear(t, card) {
   var st = card.querySelector(".st");
   st.textContent = "putting it on…";
@@ -1060,9 +1103,26 @@ function drawPanes(slugs, by, empty) {
         var cached = prevGet(t);
         if (cached) show(cached); else jobs.push({ t: t, show: show });
         card.onclick = function () { if (!t.chosen) wear(t, card); };
-        grid.appendChild(card);
+        var tw = el("div", "tw"), rmb = el("button", "act bad rmb", "Remove");
+        rmb.type = "button";
+        rmb.setAttribute("aria-label", "Remove " + (TITLES[slug] || slug) + " theme " + t.name + " from the orb");
+        rmb.onclick = function () { removeTheme(t, slug, rmb); };
+        tw.appendChild(card);
+        tw.appendChild(rmb);
+        grid.appendChild(tw);
       });
       pane.appendChild(grid);
+      var rr = el("div", "rmrow"), rs = el("button", "quiet", "Remove a theme\u2026");
+      rs.type = "button";
+      rs.setAttribute("aria-pressed", "false");
+      rs.onclick = function () {
+        var on = pane.classList.toggle("rm");
+        rs.textContent = on ? "Done" : "Remove a theme\u2026";
+        rs.setAttribute("aria-pressed", String(on));
+        fit();
+      };
+      rr.appendChild(rs);
+      pane.appendChild(rr);
     }
     PANES.push({ slug: slug, pane: pane, jobs: jobs, worn: worn, asked: false, paged: false });
     pager.appendChild(pane);
@@ -1322,12 +1382,10 @@ function openApp(app, body) {
     body.innerHTML = "";
     if (d.dist) DIST = d.dist;
     var shown = (d.settings || []).filter(function (s) { return s.show === "hub" || s.show === "both"; });
-    if (!shown.length) {
-      body.appendChild(el("div", "row sub", "No settings to change here."));
-      return;
-    }
+    if (!shown.length) body.appendChild(el("div", "row sub", "No settings to change here."));
     var vals = d.values || {};
     shown.forEach(function (s) { body.appendChild(settingRow(app, s, vals[s.id])); });
+    body.appendChild(uninstallRow(app));
   }, function (e) {
     body.innerHTML = "";
     body.appendChild(el("div", "row bad", "The orb did not answer: " + e.message));
@@ -1342,6 +1400,7 @@ function loadApps() {
     apps.sort(function (x, y) { return String(x.title || x.slug).localeCompare(String(y.title || y.slug)); });
     var box = $("apps");
     box.innerHTML = "";
+    drawCardApps(d);
     if (!apps.length) { box.appendChild(el("div", "row sub", "No apps installed.")); return; }
     apps.forEach(function (a) {
       var det = el("details"), sum = el("summary"), body = el("div", "body");
@@ -1355,6 +1414,88 @@ function loadApps() {
       box.appendChild(det);
     });
   });
+}
+
+// ---- apps on and off the dial (owner, 2026-11-21: Orb Manager's, here too). Install puts a card
+// .orbapp on the dial (live since §63: no restart); Uninstall takes one off, its settings and
+// secrets with it; Delete takes a package that is not installed off the card. The last two ask.
+function uninstallRow(app) {
+  var row = el("div", "row"), t = app.title || app.slug, msg = el("div", "msg");
+  var lab = el("div", "lab", "Uninstall");
+  lab.appendChild(el("div", "help", "Takes " + t + " off the dial. Its package stays on the card, so it can be installed again."));
+  var b = el("button", "act bad", "Uninstall");
+  b.type = "button";
+  b.onclick = function () {
+    if (!confirm("Uninstall " + t + "?\n\nIts settings on the orb are wiped; installing it again starts fresh." +
+                 (app.slug === "gallery" ? " The photos stay on the card." : ""))) return;
+    b.disabled = true;
+    say(msg, "uninstalling\u2026");
+    call("/api/v1/apps/uninstall?id=" + encodeURIComponent(app.slug), { method: "POST" }).then(function () {
+      /* the answer comes as the dial moves off it; the row goes a moment later: watch for that */
+      var t0 = Date.now();
+      var poll = function () {
+        call("/api/v1/apps").then(function (d) {
+          if (!(d.installed || []).some(function (a) { return a.slug === app.slug; }) || Date.now() - t0 > 30000) { appsChanged(); return; }
+          setTimeout(poll, 1500);
+        }, function () { setTimeout(poll, 2000); });
+      };
+      poll();
+    }, function (e) { say(msg, "the orb refused it: " + e.message, true); b.disabled = false; });
+  };
+  row.appendChild(lab);
+  row.appendChild(b);
+  row.appendChild(msg);
+  return row;
+}
+function drawCardApps(d) {
+  var box = $("cardapps"), have = {};
+  box.innerHTML = "";
+  (d.installed || []).forEach(function (a) { have[a.slug] = 1; });
+  var off = (d.apps || []).filter(function (c) { return !have[c.slug]; });
+  if (!d.mounted || !off.length) return;
+  var head = el("div", "row"), hl = el("div", "lab", "On the card, not installed");
+  hl.appendChild(el("div", "help", "Apps copied onto the orb's card. Install puts one on the dial; Delete removes its package from the card."));
+  head.appendChild(hl);
+  box.appendChild(head);
+  off.forEach(function (c) {
+    var row = el("div", "capp"), t = c.title || c.slug, msg = el("div", "msg");
+    var lab = el("div", "lab", t);
+    lab.appendChild(el("div", "help", c.ok ? (c.version || "") : "cannot be installed: " + (c.why || "unknown")));
+    var ib = el("button", "act", "Install"), db = el("button", "act bad", "Delete");
+    ib.type = db.type = "button";
+    ib.disabled = !c.ok;
+    ib.onclick = function () { installApp(c, ib, db, msg); };
+    db.onclick = function () {
+      if (!confirm("Delete " + t + " from the orb's card?\n\nIts package is erased; it can only come back from Orb Manager.")) return;
+      ib.disabled = db.disabled = true;
+      saving(msg, call("/api/v1/sd/rm?path=" + encodeURIComponent("apps/" + c.stem + ".orbapp"), { method: "POST" }), "deleted")
+        .then(appsChanged, function () { ib.disabled = !c.ok; db.disabled = false; });
+    };
+    row.appendChild(lab);
+    row.appendChild(ib);
+    row.appendChild(db);
+    row.appendChild(msg);
+    box.appendChild(row);
+  });
+}
+function installApp(c, ib, db, msg) {
+  ib.disabled = db.disabled = true;
+  say(msg, "installing\u2026");
+  call("/api/v1/apps/install?id=" + encodeURIComponent(c.stem), { method: "POST" }).then(function () {
+    var t0 = Date.now();
+    var poll = function () {                  /* the copy is the orb's job: watch the list for it */
+      call("/api/v1/apps").then(function (d) {
+        if ((d.installed || []).some(function (a) { return a.slug === c.slug; })) { say(msg, "installed"); appsChanged(); return; }
+        if (d.try_stem === c.stem && d.try_why) { say(msg, "the orb refused it: " + d.try_why, true); ib.disabled = db.disabled = false; return; }
+        if (Date.now() - t0 > 180000) { say(msg, "still installing; check the dial", true); return; }
+        setTimeout(poll, 2000);
+      }, function () { setTimeout(poll, 3000); });   /* busy or restarting: ask again */
+    };
+    setTimeout(poll, 1500);
+  }, function (e) { say(msg, "the orb refused it: " + e.message, true); ib.disabled = !c.ok; db.disabled = false; });
+}
+function appsChanged() {                      /* the lists, the order and the panes all move with it */
+  return loadApps().then(function () { return loadIdle(); }).then(function () { sortApps(); drawOrder(); return loadThemes(); }).then(null, fail);
 }
 
 // ---- the dial's app order (plan §59, on this page 2026-11-21): the carousel's own list, moved a
@@ -1413,6 +1554,24 @@ $("arr").onclick = function () {
   $("arr").textContent = open ? "Done" : "Arrange";
   $("arr").setAttribute("aria-expanded", String(open));
   if (open) drawOrder();
+};
+
+// ---- the sound test (the orb's own chime, no theme needed) and a restart ----
+$("ding").onclick = function () {
+  saving($("dingmsg"), postJSON("/api/v1/sound/test", { sound: "ding" }), "played");
+};
+$("rb").onclick = function () {
+  if (!confirm("Restart the orb?\n\nIt is back in about half a minute, on the app it was showing.")) return;
+  $("rb").disabled = true;
+  saving($("rbmsg"), postJSON("/api/v1/reboot", {}), "restarting\u2026 this page reconnects by itself").then(function () {
+    var t0 = Date.now();
+    var back = function () {                  /* gone first, then answering again: reload */
+      fetch("/api/v1/status", { cache: "no-store" }).then(function (r) {
+        if (r.ok && Date.now() - t0 > 8000) location.reload(); else setTimeout(back, 2000);
+      }, function () { setTimeout(back, 2000); });
+    };
+    setTimeout(back, 5000);
+  }, function () { $("rb").disabled = false; });
 };
 
 // ---- Wi-Fi: set up again (a setup boot, §66) ----

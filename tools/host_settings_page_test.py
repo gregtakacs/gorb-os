@@ -141,8 +141,31 @@ def main():
     check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
           "the page has its two tabs, Themes and Settings")
     secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
-    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi"],
-          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi: %r" % [t for _, t in secs])
+    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Orb"],
+          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Orb: %r" % [t for _, t in secs])
+
+    # 2026-11-21 (owner): Orb Manager's sound test, restart, theme removal and app install,
+    # uninstall and delete, here; every destructive one asks first
+    def fn(name):
+        i = js.find("function " + name)
+        return js[i:js.find("\nfunction ", i + 1)] if i >= 0 else ""
+    check('postJSON("/api/v1/sound/test", { sound: "ding" })' in js, "the sound test plays the orb's own chime")
+    rbh = js[js.index('$("rb").onclick'):js.index("// ---- Wi-Fi")] if '$("rb").onclick' in js else ""
+    check("confirm(" in rbh and rbh.find("confirm(") < rbh.find('postJSON("/api/v1/reboot"'),
+          "Restart asks before it restarts")
+    rt = fn("removeTheme")
+    check("confirm(" in rt and rt.find("confirm(") < rt.find('"/api/v1/sd/delete?id="'),
+          "a theme is removed only after it asks")
+    un = fn("uninstallRow")
+    check("confirm(" in un and un.find("confirm(") < un.find('"/api/v1/apps/uninstall?id="'),
+          "an app is uninstalled only after it asks")
+    ca = fn("drawCardApps")
+    check("confirm(" in ca and ca.find("confirm(") < ca.find('"/api/v1/sd/rm?path="')
+          and 'encodeURIComponent("apps/" + c.stem + ".orbapp")' in ca,
+          "an app's package is deleted from the card only after it asks, and only its own .orbapp")
+    check("!have[c.slug]" in ca, "Install and Delete are offered for the card's apps that are not installed")
+    check('"/api/v1/apps/install?id=" + encodeURIComponent(c.stem)' in fn("installApp"),
+          "Install names the card package by its stem")
     check(all("open" not in attrs for attrs, _ in secs), "every settings fold is shut at load")
     check("<section" not in page, "no settings section stands outside a fold")
     check('id="pager"' in page and "scroll-snap-type:x mandatory" in page and ".pane{flex:0 0 100%" in page,

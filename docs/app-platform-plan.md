@@ -8549,6 +8549,13 @@ Later the same day (owner):
 - **The gallery's page wears the same colours** (owner: "the gallery app's page also match the
   same look"). Sandboxed, it has no storage of its own, so it follows the system unless the orb's
   page opened it with its choice (`#look=light|dark`, added by the page box's Manage photos).
+- **Orb Manager's orb controls move here** (owner: "migrate into the PWA"): a sound test (the
+  orb's own chime) in Sound; Restart in a new Orb fold; Remove a theme in each app's pane; in
+  Apps, Uninstall in each installed app's fold and an "On the card, not installed" list with
+  Install and Delete. Restart, Remove, Uninstall and Delete ask first. Uninstall and Install
+  watch the apps list until the orb has done it (the uninstall's answer comes as the dial moves
+  off the app, the row goes a moment later). Delete erases `apps/<stem>.orbapp` and only for an
+  app that is not installed.
 
 ## 68. When idle: dim, rotate, or one idle app — 2026-11-20 (owner, Gold)
 

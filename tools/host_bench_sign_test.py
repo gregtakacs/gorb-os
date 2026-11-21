@@ -151,7 +151,7 @@ ADDR = __import__("os").environ["K2B_ADDR"]
 sys.path.insert(0, TOOLS)
 import orb_bind
 orb_bind.load = lambda: {"root": TOOLS, "_bind": "(test)", "ORB_LABEL": "bench-double",
-                         "ORB_BASE_MAC": "44:bd:8d:78:26:18", "ORB_SERIAL": "/dev/null",
+                         "ORB_BASE_MAC": "02:ca:fe:00:fa:4e", "ORB_SERIAL": "/dev/null",
                          "ORB_IP": ADDR}
 orb_bind.gate_ip = lambda cfg, ip=None: ADDR
 sys.argv = [SCRIPT] + sys.argv[3:]

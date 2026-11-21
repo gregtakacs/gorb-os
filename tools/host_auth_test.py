@@ -2206,6 +2206,7 @@ MUTATIONS = [
 ]
 
 G_ZERO = "static const uint8_t g_zero32[32];\n"
+G_ZERO_AT = '#include "orb_json.h"\n'
 
 
 def mutations():
@@ -2214,12 +2215,18 @@ def mutations():
     caught, missed = 0, []
     for i, (desc, want, have) in enumerate(MUTATIONS):
         if orig.count(want) != 1:
-            missed.append("%s (anchor seen %d times)" % (desc, orig.count(want)))
+            missed.append("stale anchor: %s (anchor seen %d times)" % (desc, orig.count(want)))
             continue
         text = orig.replace(want, have, 1)
         if "g_zero32" in text and "static const uint8_t g_zero32" not in text:
-            text = text.replace('#include "orb_json.h"\n',
-                                '#include "orb_json.h"\n' + G_ZERO, 1)
+            # The declaration rides on this include. Without the check a moved include
+            # would leave g_zero32 undeclared, the build would fail, and the except
+            # below would count that as a catch for a mutant that never ran.
+            if text.count(G_ZERO_AT) != 1:
+                missed.append("stale anchor: %s (the include G_ZERO rides on is seen %d times)"
+                              % (desc, text.count(G_ZERO_AT)))
+                continue
+            text = text.replace(G_ZERO_AT, G_ZERO_AT + G_ZERO, 1)
         try:
             exe = compile_cc(out="mut%d" % i, src=text)
         except SystemExit:

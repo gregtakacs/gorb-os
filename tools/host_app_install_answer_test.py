@@ -883,10 +883,16 @@ def lift(root):
     return "".join(out), pre
 
 # ---- mutants: planted defects, each anchored to one unique lifted line -------
+class StaleAnchor(Exception):
+    """A mutant's anchor no longer names exactly one lifted line. Not a SystemExit on
+    purpose: the loop counts a harness that cannot stand a defect as a catch, and a
+    stale anchor plants no defect at all, so it must fail the run instead."""
+
+
 def _hit_once(lines, marker):
     hits = [i for i, l in enumerate(lines) if marker in l]
     if len(hits) != 1:
-        raise SystemExit("mutant anchor %r hit %d lines (the lift moved?)" % (marker, len(hits)))
+        raise StaleAnchor("mutant anchor %r hit %d lines (the lift moved?)" % (marker, len(hits)))
     return hits[0]
 
 def mut_drop(marker):
@@ -1384,10 +1390,16 @@ def main(argv):
         if pre:
             print("cannot plant mutants into a pre-fix tree")
             return 2
-        escaped = []
+        escaped, stale = [], []
         for name, mut, case in MUTANTS:
             try:
-                b, rc = run_battery(root, mut(lifted), pre, tempfile.mkdtemp(dir=work), "mut-" + name)
+                text = mut(lifted)
+            except StaleAnchor as e:
+                print("MUT-FAIL stale anchor: %s (%s)" % (name, e))
+                stale.append(name)
+                continue
+            try:
+                b, rc = run_battery(root, text, pre, tempfile.mkdtemp(dir=work), "mut-" + name)
             except SystemExit as e:      # an unbuildable mutant is a caught mutant
                 print("MUT-PASS %s (the harness could not stand the defect: %s)" % (name, e))
                 continue
@@ -1398,8 +1410,9 @@ def main(argv):
                 print("MUT-FAIL %s escaped; battery: %s" % (name, b.results))
             if not caught:
                 escaped.append(name)
-        print("mutants: %d planted, %d escaped" % (len(MUTANTS), len(escaped)))
-        return 1 if escaped else 0
+        print("mutants: %d planted, %d escaped, %d stale anchors"
+              % (len(MUTANTS) - len(stale), len(escaped), len(stale)))
+        return 1 if escaped or stale else 0
     b, rc = run_battery(root, lifted, pre, work, "battery")
     print("%s: %d checks, %d failed%s" %
           ("battery" if not pre else "pre-fix battery", len(b.results), b.nfailed(),

@@ -402,10 +402,16 @@ def lint_seam(inst, mn):
 # (name, kind, rewrite). kind picks which lifted text is rewritten; each must turn at
 # least one vector (plan) or table row (entries) red. An uncaught mutant means the
 # vectors do not pin what they claim.
+class StaleAnchor(Exception):
+    """A mutation's anchor no longer matches the text it rewrites. Not a SystemExit
+    on purpose: the plan/entries loop counts a harness that will not compile as a
+    catch, and a stale anchor plants no defect at all, so it must fail the run."""
+
+
 def _sub(old, new):
     def fn(t):
         if old not in t:
-            raise SystemExit("mutation anchor absent — code moved: %r" % old[:60])
+            raise StaleAnchor("mutation anchor absent — code moved: %r" % old[:60])
         return t.replace(old, new, 1)
     return fn
 
@@ -414,7 +420,7 @@ def _rex(pat, repl):
     def fn(t):
         out, n = re.subn(pat, repl, t, count=1)
         if n != 1:
-            raise SystemExit("mutation regex matched nothing — code moved: %r" % pat)
+            raise StaleAnchor("mutation regex matched nothing — code moved: %r" % pat)
         return out
     return fn
 
@@ -497,6 +503,7 @@ def run_mutations(tmp):
             # A shipped-text rewrite: its lint must go red on the mutant. An
             # absent anchor is a MISS, not a catch: the code moved and the
             # mutant silently stopped mutating anything.
+            noted = False
             try:
                 if kind == "lint":
                     red = bool(lint(fn(src)))
@@ -504,16 +511,22 @@ def run_mutations(tmp):
                     red = bool(lint_seam(
                         fn(read(INSTALL_C)) if kind == "seam" else read(INSTALL_C),
                         fn(read(MAIN_C)) if kind == "seam_main" else read(MAIN_C)))
+            except StaleAnchor as e:
+                red, noted = False, True
+                missed.append("stale anchor: %s (%s)" % (name, e))
             except SystemExit:
-                red = False
+                red, noted = False, True
                 missed.append(name + " (anchor moved)")
             if red:
                 caught += 1
-            elif not missed or not missed[-1].startswith(name + " ("):
+            elif not noted:
                 missed.append(name)
             continue
         try:
             binp = compile_harness(tmp, mutate=(kind, fn))
+        except StaleAnchor as e:
+            missed.append("stale anchor: %s (%s)" % (name, e))
+            continue
         except SystemExit:
             caught += 1   # a mutation that stops the harness compiling is still caught
             continue

@@ -836,11 +836,14 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     check("static void factory_timer_cb" not in net,
           "the reboot timer for the LAN factory verb is still in the file")
     # The deferred intent is written in two places, both named: the serial `RESET ALL`
-    # verb and net_reset_confirmed. A third writer would be a reboot path nobody chose.
-    check(net.count("s_reset_all_intent = RESET_ALL_INTENT_MAGIC;") == 2,
+    # verb and net_reset_confirmed, each with its own word so the applying boot can say
+    # which door asked (F20). A third writer would be a reboot path nobody chose.
+    check(len(re.findall(r"s_reset_all_intent = RESET_[A-Z]+_INTENT_MAGIC;", net)) == 2
+          and net.count("s_reset_all_intent = RESET_ALL_INTENT_MAGIC;") == 1
+          and net.count("s_reset_all_intent = RESET_KNOB_INTENT_MAGIC;") == 1,
           "the reset intent is recorded somewhere the firmware did not name")
     conf = func(net, "static void net_reset_confirmed(void)", "net_reset_confirmed")
-    for want in ["s_reset_all_intent = RESET_ALL_INTENT_MAGIC",
+    for want in ["s_reset_all_intent = RESET_KNOB_INTENT_MAGIC",
                  "factory: confirmed on the knob", "RESET-ACK rebooting unconfigured",
                  "orb_svc_note_clean_reboot();", "esp_timer_start_once", "2000 * 1000"]:
         check(want in conf, "net_reset_confirmed does not %s" % want)

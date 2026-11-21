@@ -1239,7 +1239,39 @@ static esp_err_t net_factory_reset(void)
  * shot: an erase that fails mid-way does not boot-loop, and the boot after a
  * failed wipe continues half-wiped and logging, exactly as the inline door did. */
 #define RESET_ALL_INTENT_MAGIC 0x52455331u   /* "RES1" on purpose: a garbage RTC word must not wipe a board */
+#define RESET_KNOB_INTENT_MAGIC 0x5245534Bu  /* "RESK": the same wipe, confirmed on the knob (net_reset_confirmed) */
 RTC_NOINIT_ATTR static uint32_t s_reset_all_intent;
+
+/* Which door armed the wipe, for the boot that applies it (F20: a knob reset used to log
+ * "serial RESET ALL was acked" because both doors wrote one word). NULL: not an intent. */
+static const char *reset_intent_door(uint32_t w)
+{
+    if (w == RESET_ALL_INTENT_MAGIC)  return "serial RESET ALL";
+    if (w == RESET_KNOB_INTENT_MAGIC) return "a factory reset confirmed on the knob";
+    return NULL;
+}
+
+/* F20 (bench integration-7): nvs_flash_erase() DEINITIALISES the default partition before
+ * it erases it (IDF nvs_api.cpp, nvs_flash_erase_partition: "if the partition is
+ * initialized, uninitialize it first"). The inline door never noticed, because it
+ * rebooted straight after; the deferred wipe runs AFTER main.c's nvs_flash_init and the
+ * boot carries on, so esp_wifi_init's nvs_open("nvs.net80211") found no partition
+ * (osi_nvs_open fail ret=4367, ESP_ERR_NVS_PART_NOT_FOUND) and the setup boot drew a join
+ * code with no radio behind it. Both doors (serial and knob) hit it; the next plain reset
+ * was fine because its nvs_flash_init met the erased partition. So the wipe hands the
+ * default partition back initialised, the way main.c had it, with main.c's own recovery
+ * for a partition that will not mount. */
+static esp_err_t reset_default_nvs_reinit(void)
+{
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        if (nvs_flash_erase() == ESP_OK) e = nvs_flash_init();
+    }
+    if (e != ESP_OK)
+        ESP_LOGE(TAG, "deferred factory reset: default nvs not re-initialised (%s) — "
+                 "Wi-Fi will not start this boot", esp_err_to_name(e));
+    return e;
+}
 
 static esp_err_t s_reset_apply_rc;
 static SemaphoreHandle_t s_reset_apply_done;
@@ -1271,16 +1303,20 @@ static void reset_apply_task(void *arg)
             nvs_close(h);
         }
     }
+    /* Whatever the wipe came back with: the erase (or its attempt) left the default
+     * partition closed, and esp_wifi_init is a few hundred ms away. */
+    (void)reset_default_nvs_reinit();          /* logs its own failure */
     xSemaphoreGive(s_reset_apply_done);
     vTaskDelete(NULL);
 }
 
 esp_err_t orb_net_apply_pending_factory_reset(void)
 {
-    if (s_reset_all_intent != RESET_ALL_INTENT_MAGIC)
+    const char *door = reset_intent_door(s_reset_all_intent);
+    if (!door)
         return ESP_OK;                       /* the overwhelming common case */
     s_reset_all_intent = 0;                  /* one shot, taken before the work starts */
-    ESP_LOGW(TAG, "deferred factory reset: serial RESET ALL was acked last boot; erasing now");
+    ESP_LOGW(TAG, "deferred factory reset: %s was acked last boot; erasing now", door);
     s_reset_apply_done = xSemaphoreCreateBinary();
     if (!s_reset_apply_done) {
         ESP_LOGE(TAG, "deferred factory reset: no semaphore — board boots unchanged");
@@ -5841,7 +5877,7 @@ static void factory_restart_cb(void *arg)
 
 static void net_reset_confirmed(void)
 {
-    s_reset_all_intent = RESET_ALL_INTENT_MAGIC;
+    s_reset_all_intent = RESET_KNOB_INTENT_MAGIC;   /* the same wipe; the boot names this door */
     ESP_LOGW(TAG, "factory: confirmed on the knob — erasing at the next boot");
     ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
     orb_svc_note_clean_reboot();

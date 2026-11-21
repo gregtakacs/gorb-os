@@ -660,17 +660,16 @@ func TestRegionHasEditorReadsTheEntryNotTheSize(t *testing.T) {
 	}
 }
 
-// The shipped shelf, not a fixture this file wrote: the app that caused the rule and the app
-// the rule must keep working for. Gallery's caps do not name `themes` either, so the whole
-// Themes face — pane, Compose button, Edit link — hinges on these two answers.
+// The shipped shelf, not a fixture this file wrote: the app the rule must keep working for.
+// The page app that caused it (the gallery) is not on gorb-os's shelf since it moved to its own
+// repo (2026-11-21); the page half is held by the fixture regions above.
 func TestShippedAppsSeparateAPageFromAnEditor(t *testing.T) {
 	for _, tc := range []struct {
 		slug   string
 		region bool
 		themes bool
 	}{
-		{"gallery", false, false}, // a 14 KB page, and no themes cap to lean on
-		{"clock", true, true},     // an editor region, and the app the card themes
+		{"clock", true, true}, // an editor region, and the app the card themes
 	} {
 		body, err := os.ReadFile(filepath.Join("..", "..", "apps", tc.slug+".orbapp"))
 		if err != nil {

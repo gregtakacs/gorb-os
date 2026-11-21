@@ -152,6 +152,16 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
 .order button:disabled{opacity:.3;cursor:default}
 /* the destructive buttons (owner, 2026-11-21: each asks first) */
 button.act.bad{color:var(--bad);border-color:var(--bad)}
+.row.dimmed{opacity:.55}
+/* the card's storage, a bar and its legend (owner, 2026-11-21) */
+.sbar{display:flex;height:14px;border-radius:var(--r);overflow:hidden;background:var(--well);border:1px solid var(--line);margin:4px 0 10px}
+.sbar i{display:block;height:100%}
+.slist{list-style:none;margin:0 0 8px;padding:0}
+.slist li{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
+.slist li:first-child{border-top:0}
+.slist .sw{width:12px;height:12px;border-radius:2px;flex:none}
+.slist .n{flex:1}
+.slist .v{color:var(--dim);font-variant-numeric:tabular-nums}
 button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line-2);border-radius:var(--r);padding:6px 12px;font:inherit;font-size:14px;cursor:pointer}
 .tw{display:flex;flex-direction:column;align-items:center;min-width:0}
 .tw .rmb{display:none;margin-top:6px;padding:4px 10px;font-size:13px}
@@ -241,6 +251,15 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
       <div class="msg" id="smsg"></div>
     </div>
     <div class="row">
+      <div class="lab">Quiet hours<div class="help">No sound between these times; the dial still lights.</div></div>
+      <div class="ctl" id="quiet"></div>
+    </div>
+    <div class="row" id="qrow">
+      <div class="lab">From</div>
+      <div class="ctl"><select id="qfrom" aria-label="Quiet hours from"></select><span class="sub">until</span><select id="qto" aria-label="Quiet hours until"></select></div>
+      <div class="msg" id="qmsg"></div>
+    </div>
+    <div class="row">
       <div class="lab">Test<div class="help">The orb plays its own chime at this volume.</div></div>
       <button class="act" id="ding" type="button">Play a test sound</button>
       <div class="msg" id="dingmsg"></div>
@@ -253,9 +272,14 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   <div class="body">
     <div id="locs"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
     <div class="row">
-      <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them from OpenFreeMap and sends them to the orb by itself whenever a location changes.</div></div>
+      <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them and sends them to the orb by itself whenever a location changes.</div></div>
       <button class="act hidden" id="mk" type="button">Try again</button>
       <div class="msg" id="mkmsg"></div>
+    </div>
+    <div class="row" id="tilerow">
+      <div class="lab">Map tiles<div class="help" id="tilest">&#8230;</div></div>
+      <button class="act" id="tilech" type="button">Change</button>
+      <div class="msg" id="tilemsg"></div>
     </div>
     <div class="row"><div class="lab help">Home sets the orb's time zone.</div></div>
   </div>
@@ -283,6 +307,16 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
       <button class="act" id="rp" type="button">Set up again</button>
       <div class="msg" id="wmsg"></div>
     </div>
+  </div>
+</details>
+
+<details class="sec" id="storage">
+  <summary><span class="t">Storage</span></summary>
+  <div class="body">
+    <div class="row"><div class="lab"><span id="sttot">&#8230;</span><div class="help">The orb's card. Apps, themes and photos are removed in their own places: Apps, Themes, and the gallery's page.</div></div></div>
+    <div class="sbar" id="sbar" role="img" aria-label="What the card holds"></div>
+    <ul class="slist" id="slist"></ul>
+    <div class="msg" id="stmsg"></div>
   </div>
 </details>
 
@@ -578,10 +612,41 @@ function loadUnits() {
 }
 
 // ---- sound ----
+// Quiet hours (docs/knob-edit-plan.md §1.3, Orb Manager's Sound card, here 2026-11-21): on or
+// off, and the two ends in half hours. Off keeps the hours it comes back with, so the pickers
+// show those; a change to either end is one write with the switch's state beside it.
+function hm(h, m) { return (h < 10 ? "0" : "") + h + ":" + (m ? "30" : "00"); }
+function drawQuiet(s) {
+  var on = !!s.quiet_on;
+  var f = on ? [s.quiet_from, s.quiet_from_m] : [s.quiet_last_from, s.quiet_last_from_m];
+  var t = on ? [s.quiet_to, s.quiet_to_m] : [s.quiet_last_to, s.quiet_last_to_m];
+  var box = $("quiet");
+  box.innerHTML = "";
+  box.appendChild(seg(["Off", "On"], on ? 1 : 0, function (i) {
+    saving($("qmsg"), postJSON("/api/v1/sound", { quiet_on: i })).then(drawQuiet);
+  }));
+  ["qfrom", "qto"].forEach(function (id, k) {
+    var sel = $(id), cur = k ? t : f;
+    sel.innerHTML = "";
+    for (var i = 0; i < 48; i++) {
+      var o = el("option", "", hm(i >> 1, i & 1));
+      o.value = String(i);
+      sel.appendChild(o);
+    }
+    sel.value = String(((cur[0] | 0) << 1) | ((cur[1] | 0) === 30 ? 1 : 0));
+    sel.onchange = function () {
+      var a = +$("qfrom").value, b = +$("qto").value;
+      saving($("qmsg"), postJSON("/api/v1/sound", { quiet_on: 1, quiet_from: a >> 1, quiet_from_m: (a & 1) * 30,
+                                                     quiet_to: b >> 1, quiet_to_m: (b & 1) * 30 })).then(drawQuiet);
+    };
+  });
+  $("qrow").classList.toggle("dimmed", !on);
+}
 function loadSound() {
   return call("/api/v1/sound").then(function (s) {
     $("vol").value = s.volume;
     $("volv").textContent = s.volume ? s.volume + "%" : "silent";
+    drawQuiet(s);
   });
 }
 $("vol").oninput = function () { var v = +$("vol").value; $("volv").textContent = v ? v + "%" : "silent"; };
@@ -707,10 +772,11 @@ function locRow(box, title, rec, isPlace, store, clear) {
   ch.onclick = function () { editor(row, title, rec, isPlace, store); };
   ctl.appendChild(ch);
   if (clear && rec && rec.set) {
-    var rm = el("button", "act", "Remove");
+    var rm = el("button", "act", isPlace ? "Remove" : "Forget");
     rm.type = "button";
     rm.onclick = function () {
-      if (!confirm("Remove " + (rec.name || title) + "?")) return;
+      if (!confirm(isPlace ? "Remove " + (rec.name || title) + "?"
+                           : "Forget the orb's home?\n\nThe clock keeps its time zone; Radar, Flights and Weather lose their home until it is set again.")) return;
       saving(msg, clear(), "removed").then(function () { loadLocs(); makeMaps(true); });
     };
     ctl.appendChild(rm);
@@ -726,7 +792,8 @@ function loadLocs() {
     box.innerHTML = "";
     var home = h.home || {};
     if (home.set && !home.zone) home.zone = h.zone_label;
-    locRow(box, "Home", home, false, function (p) { return postJSON("/api/v1/home", { lat: p.lat, lon: p.lon }); });
+    locRow(box, "Home", home, false, function (p) { return postJSON("/api/v1/home", { lat: p.lat, lon: p.lon }); },
+           function () { return postJSON("/api/v1/home", { clear: true }); });
     (r[1].places || []).forEach(function (pl, i) {
       locRow(box, "Place " + (i + 1) + (pl.set && pl.name ? ": " + pl.name : ""), pl, true,
              function (p, name) {
@@ -745,7 +812,7 @@ function loadLocs() {
 // each level is built as the hub builds it, and the files go onto the orb's card through its
 // file doors. Six levels (z6-z11) per location, named for its position, so a moved location
 // misses and its old files are removed; then the OS is told (POST /api/v1/places/maps).
-var MAPS_DIR = "System/Maps", TILES = "https://tiles.openfreemap.org/planet";
+var MAPS_DIR = "System/Maps", TILES = "https://tiles.openfreemap.org/planet", TILES_DEFAULT = TILES;
 var kitP = null, mapsBusy = false;
 function loadKit() {
   if (kitP) return kitP;
@@ -809,11 +876,12 @@ function tile(url) {
   });
 }
 function tileTemplate() {
+  var who = TILES === TILES_DEFAULT ? "OpenFreeMap" : "the map tiles source";
   return fetch(TILES).then(function (r) {
-    if (!r.ok) throw new Error("OpenFreeMap answered " + r.status);
+    if (!r.ok) throw new Error(who + " answered " + r.status);
     return r.json();
   }).then(function (tj) {
-    if (!tj.tiles || !tj.tiles.length) throw new Error("OpenFreeMap named no tiles");
+    if (!tj.tiles || !tj.tiles.length) throw new Error(who + " named no tiles");
     return { url: tj.tiles[0], maxzoom: tj.maxzoom === undefined ? 14 : +tj.maxzoom };
   });
 }
@@ -927,7 +995,59 @@ function makeMaps(auto) {
       else mapsCompute().then(mapsShow, function () { });   /* the line, not another run */
     });
 }
-$("mk").onclick = function () { makeMaps(true); };          /* only ever shown after a failure */
+$("mk").onclick = function () { makeMaps(true); };
+
+// ---- the maps' tile source (Orb Manager's Places card, on the orb: plan §67.11). The orb keeps
+// it, so every phone makes the maps from the same one; "" goes back to OpenFreeMap's planet. ----
+function tileLine() {
+  $("tilest").textContent = TILES === TILES_DEFAULT ? "OpenFreeMap's planet (the default)" : TILES;
+}
+function loadTiles() {
+  return call("/api/v1/maps/source").then(function (d) {
+    TILES_DEFAULT = d.default || TILES_DEFAULT;
+    TILES = d.tilejson || TILES_DEFAULT;
+    tileLine();
+  }, function () { tileLine(); });
+}
+$("tilech").onclick = function () {
+  var row = $("tilerow");
+  if (row.nextSibling && row.nextSibling.className === "ed") return;
+  var ed = el("div", "ed"), q = el("input"), btns = el("div", "btns");
+  q.type = "text";
+  q.value = TILES === TILES_DEFAULT ? "" : TILES;
+  q.placeholder = TILES_DEFAULT;
+  q.setAttribute("aria-label", "TileJSON address");
+  ed.appendChild(el("div", "help", "A TileJSON address, like a self-hosted planet. Empty is OpenFreeMap's."));
+  ed.appendChild(q);
+  var save = el("button", "pri", "Save"), cancel = el("button", "act", "Cancel");
+  save.type = cancel.type = "button";
+  btns.appendChild(save);
+  btns.appendChild(cancel);
+  ed.appendChild(btns);
+  row.parentNode.insertBefore(ed, row.nextSibling);
+  q.focus();
+  cancel.onclick = function () { ed.parentNode.removeChild(ed); };
+  save.onclick = function () {
+    var was = TILES;
+    save.disabled = true;
+    saving($("tilemsg"), postJSON("/api/v1/maps/source", { tilejson: q.value.trim() }), "saved").then(function (d) {
+      TILES = d.tilejson || TILES_DEFAULT;
+      tileLine();
+      ed.parentNode.removeChild(ed);
+      if (TILES !== was && confirm("Make every map again from this source now?\n\nThe maps on the orb are replaced; it takes about a minute a location."))
+        remakeMaps();
+    }, function () { save.disabled = false; });
+  };
+};
+function remakeMaps() {                      /* the old maps go, then the usual run makes them all */
+  mapsListing().then(function (files) {
+    var rm = Promise.resolve();
+    Object.keys(files).filter(function (n) { return /\.orbmap$/.test(n); }).forEach(function (n) {
+      rm = rm.then(function () { return cardPost("/api/v1/sd/rm?path=" + encodeURIComponent(MAPS_DIR + "/" + n)); });
+    });
+    return rm;
+  }).then(function () { makeMaps(true); }, function (e) { say($("tilemsg"), "the old maps could not be removed: " + e.message, true); });
+}          /* only ever shown after a failure */
 // The modal: nothing on the page can be reached while maps are made, and leaving asks first.
 function mapsModal(on) {
   $("mapsmask").classList.toggle("hidden", !on);
@@ -1385,6 +1505,7 @@ function openApp(app, body) {
     if (!shown.length) body.appendChild(el("div", "row sub", "No settings to change here."));
     var vals = d.values || {};
     shown.forEach(function (s) { body.appendChild(settingRow(app, s, vals[s.id])); });
+    if (app.failed) body.appendChild(clearRow(app));
     body.appendChild(uninstallRow(app));
   }, function (e) {
     body.innerHTML = "";
@@ -1419,6 +1540,26 @@ function loadApps() {
 // ---- apps on and off the dial (owner, 2026-11-21: Orb Manager's, here too). Install puts a card
 // .orbapp on the dial (live since §63: no restart); Uninstall takes one off, its settings and
 // secrets with it; Delete takes a package that is not installed off the card. The last two ask.
+// A failed app (quarantined at boot): its fault record cleared, and the orb restarted to build it
+// again (POST /api/v1/apps/clear; Orb Manager's Clear fault, here 2026-11-21). Asked first.
+function clearRow(app) {
+  var row = el("div", "row"), t = app.title || app.slug, msg = el("div", "msg");
+  var lab = el("div", "lab", "Failed: " + (app.reason || "unknown"));
+  lab.className = "lab bad";
+  lab.appendChild(el("div", "help", "Clear the fault and the orb restarts to load " + t + " again. If it fails the same way, the fault comes back."));
+  var b = el("button", "act", "Clear fault");
+  b.type = "button";
+  b.onclick = function () {
+    if (!confirm("Clear " + t + "'s fault and restart the orb?")) return;
+    b.disabled = true;
+    saving(msg, call("/api/v1/apps/clear?id=" + encodeURIComponent(app.slug), { method: "POST" }), "cleared")
+      .then(function () { restartOrb(msg, null); }, function () { b.disabled = false; });
+  };
+  row.appendChild(lab);
+  row.appendChild(b);
+  row.appendChild(msg);
+  return row;
+}
 function uninstallRow(app) {
   var row = el("div", "row"), t = app.title || app.slug, msg = el("div", "msg");
   var lab = el("div", "lab", "Uninstall");
@@ -1556,14 +1697,89 @@ $("arr").onclick = function () {
   if (open) drawOrder();
 };
 
+// ---- the card's storage (owner, 2026-11-21: "how much storage is taken up by what"; Orb Manager's
+// Files tab goes): the total and the free from the orb, the rest by walking the card's own folders
+// once the fold opens (one listing a folder, through the page's one-at-a-time lane) ----
+var STORE = [
+  { n: "Themes", c: "var(--accent)", d: ["themes"] },
+  { n: "Photos", c: "var(--good)", d: ["Photos", "apps/gallery"] },
+  { n: "Apps", c: "var(--ink)", d: ["apps"], top: true },        /* the packages, not the apps' folders */
+  { n: "Maps", c: "var(--ink-3)", d: ["System/Maps"] },
+  { n: "App data", c: "var(--line-2)", d: ["System/blobs"] }
+];
+function sdList(path) {
+  return queued(function () { return fetch("/api/v1/sd/ls?path=" + encodeURIComponent(path)); }).then(function (r) {
+    return r.json().then(function (d) {
+      if (!r.ok) { if (/no such directory/.test(d.error || "")) return { entries: [] }; throw new Error(d.error || "the card answered " + r.status); }
+      return d;
+    });
+  });
+}
+function sdSize(path, filesOnly, cut) {         /* bytes under a folder; cut: a listing was truncated */
+  return sdList(path).then(function (d) {
+    if (d.truncated) cut.at = true;
+    var sum = 0, sub = Promise.resolve();
+    (d.entries || []).forEach(function (e) {
+      if (!e.dir) sum += e.size;
+      else if (!filesOnly) sub = sub.then(function () { return sdSize(path + "/" + e.name, false, cut).then(function (n) { sum += n; }); });
+    });
+    return sub.then(function () { return sum; });
+  });
+}
+function mb(b) { return b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + " MB" : Math.round(b / 1e3) + " KB"; }
+function loadStorage() {
+  $("stmsg").textContent = "counting\u2026";
+  return call("/api/v1/sd").then(function (st) {
+    if (!st.mounted) { $("sttot").textContent = "No card in the orb"; $("stmsg").textContent = ""; return; }
+    var total = st.total_mb * 1048576, free = st.free_mb * 1048576, cut = { at: false };
+    $("sttot").textContent = mb(total - free) + " used of " + mb(total) + " \u00b7 " + mb(free) + " free";
+    var sizes = [], run = Promise.resolve();
+    STORE.forEach(function (k, i) {
+      run = run.then(function () {
+        return k.d.reduce(function (p, dir) {
+          return p.then(function (acc) { return sdSize(dir, !!k.top, cut).then(function (n) { return acc + n; }); });
+        }, Promise.resolve(0)).then(function (n) { sizes[i] = n; });
+      });
+    });
+    return run.then(function () {
+      var known = sizes.reduce(function (a, b) { return a + b; }, 0), other = Math.max(0, total - free - known);
+      var rows = STORE.map(function (k, i) { return { n: k.n, c: k.c, v: sizes[i] }; })
+        .concat([{ n: "Other", c: "repeating-linear-gradient(45deg,var(--ink-3) 0 2px,transparent 2px 5px)", v: other }, { n: "Free", c: "var(--well)", v: free }]);
+      var bar = $("sbar"), list = $("slist");
+      bar.innerHTML = "";
+      list.innerHTML = "";
+      var used = Math.max(1, total - free);   /* the bar is what the used part is made of: a card
+                                                 a few percent full would show a sliver of the whole */
+      rows.forEach(function (r) {
+        if (r.n !== "Free" && r.v > 0) { var seg = el("i"); seg.style.width = (100 * r.v / used) + "%"; seg.style.background = r.c; bar.appendChild(seg); }
+        var li = el("li"), sw = el("span", "sw");
+        sw.style.background = r.c;
+        if (r.n === "Free") sw.style.border = "1px solid var(--line-2)";
+        li.appendChild(sw);
+        var nm = el("span", "n", r.n);
+        if (r.n === "Other") nm.appendChild(el("div", "help", "The card's own bookkeeping, and each small file rounded up to a whole block"));
+        li.appendChild(nm);
+        li.appendChild(el("span", "v", mb(r.v)));
+        list.appendChild(li);
+      });
+      bar.setAttribute("aria-label", "What the used space holds: " + rows.map(function (r) { return r.n + " " + mb(r.v); }).join(", "));
+      $("stmsg").textContent = cut.at ? "Some folders hold more files than one listing shows; their share is at least this." : "";
+    });
+  }).then(null, function (e) { say($("stmsg"), "the card could not be read: " + e.message, true); });
+}
+$("storage").addEventListener("toggle", function () { if ($("storage").open) loadStorage(); });
+
 // ---- the sound test (the orb's own chime, no theme needed) and a restart ----
 $("ding").onclick = function () {
   saving($("dingmsg"), postJSON("/api/v1/sound/test", { sound: "ding" }), "played");
 };
 $("rb").onclick = function () {
   if (!confirm("Restart the orb?\n\nIt is back in about half a minute, on the app it was showing.")) return;
-  $("rb").disabled = true;
-  saving($("rbmsg"), postJSON("/api/v1/reboot", {}), "restarting\u2026 this page reconnects by itself").then(function () {
+  restartOrb($("rbmsg"), $("rb"));
+};
+function restartOrb(msg, btn) {
+  if (btn) btn.disabled = true;
+  saving(msg, postJSON("/api/v1/reboot", {}), "restarting\u2026 this page reconnects by itself").then(function () {
     var t0 = Date.now();
     var back = function () {                  /* gone first, then answering again: reload */
       fetch("/api/v1/status", { cache: "no-store" }).then(function (r) {
@@ -1571,8 +1787,8 @@ $("rb").onclick = function () {
       }, function () { setTimeout(back, 2000); });
     };
     setTimeout(back, 5000);
-  }, function () { $("rb").disabled = false; });
-};
+  }, function () { if (btn) btn.disabled = false; });
+}
 
 // ---- Wi-Fi: set up again (a setup boot, §66) ----
 $("rp").onclick = function () {
@@ -1584,7 +1800,7 @@ $("rp").onclick = function () {
 
 function fail(e) { $("sub").textContent = "could not reach the orb: " + e.message; }
 [loadStatus, loadDisplay, loadUnits, loadSound, loadLocs].forEach(function (f) { f().then(null, fail); });
-loadMaps();
+loadTiles().then(loadMaps);
 // the theme panes want the apps' titles and the dial's order, so both answer first
 var idleP = loadIdle().then(null, fail);
 loadApps().then(function () { return idleP; }, function (e) { fail(e); return idleP; })

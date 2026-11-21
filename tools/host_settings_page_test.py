@@ -141,8 +141,8 @@ def main():
     check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
           "the page has its two tabs, Themes and Settings")
     secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
-    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Orb"],
-          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Orb: %r" % [t for _, t in secs])
+    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Storage", "Orb"],
+          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Storage, Orb: %r" % [t for _, t in secs])
 
     # 2026-11-21 (owner): Orb Manager's sound test, restart, theme removal and app install,
     # uninstall and delete, here; every destructive one asks first
@@ -150,6 +150,10 @@ def main():
         i = js.find("function " + name)
         return js[i:js.find("\nfunction ", i + 1)] if i >= 0 else ""
     check('postJSON("/api/v1/sound/test", { sound: "ding" })' in js, "the sound test plays the orb's own chime")
+    dq = fn("drawQuiet")
+    check('postJSON("/api/v1/sound", { quiet_on: i })' in dq and "quiet_from_m: (a & 1) * 30" in dq
+          and "s.quiet_last_from" in dq,
+          "quiet hours: on and off, the ends in half hours, and off shows the hours it comes back with")
     rbh = js[js.index('$("rb").onclick'):js.index("// ---- Wi-Fi")] if '$("rb").onclick' in js else ""
     check("confirm(" in rbh and rbh.find("confirm(") < rbh.find('postJSON("/api/v1/reboot"'),
           "Restart asks before it restarts")
@@ -163,6 +167,17 @@ def main():
     check("confirm(" in ca and ca.find("confirm(") < ca.find('"/api/v1/sd/rm?path="')
           and 'encodeURIComponent("apps/" + c.stem + ".orbapp")' in ca,
           "an app's package is deleted from the card only after it asks, and only its own .orbapp")
+    cr = fn("clearRow")
+    check("confirm(" in cr and cr.find("confirm(") < cr.find('"/api/v1/apps/clear?id="') and "restartOrb(" in cr,
+          "a failed app's fault is cleared only after it asks, and the orb restarts to build it")
+    check('postJSON("/api/v1/home", { clear: true })' in js and '"Forget"' in js,
+          "Home can be forgotten (Orb Manager's Forget location), asked first")
+    check('postJSON("/api/v1/maps/source", { tilejson: q.value.trim() })' in js and "fetch(TILES)" in js
+          and "loadTiles().then(loadMaps)" in js,
+          "the maps' tile source is the orb's (Orb Manager's Places card), read before any map is made")
+    check('$("storage").addEventListener("toggle"' in js and "st.total_mb" in js and '"System/Maps"' in js
+          and '"Photos"' in js and '"themes"' in js,
+          "Storage: the card's total and free, and what takes it, counted when the fold opens")
     check("!have[c.slug]" in ca, "Install and Delete are offered for the card's apps that are not installed")
     check('"/api/v1/apps/install?id=" + encodeURIComponent(c.stem)' in fn("installApp"),
           "Install names the card package by its stem")

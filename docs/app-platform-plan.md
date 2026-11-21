@@ -8556,6 +8556,36 @@ Later the same day (owner):
   watch the apps list until the orb has done it (the uninstall's answer comes as the dial moves
   off the app, the row goes a moment later). Delete erases `apps/<stem>.orbapp` and only for an
   app that is not installed.
+- **The parity audit** (owner: "check the parity between what you migrated and what you
+  haven't"), every control of Orb Manager's orb view against this page, 2026-11-21:
+
+  | Orb Manager | Here | |
+  |---|---|---|
+  | Name | header | moved |
+  | Sound: volume, quiet hours (on/off, from, until) | Sound | moved (quiet hours were missed at first) |
+  | Units (five) | Units | moved |
+  | Location: find a city or coordinates, set | Locations, Home: Change | moved |
+  | Location: use this browser's location | — | cannot (an http page gets no position) |
+  | Location: forget | Locations, Home: Forget | moved |
+  | Places: set, name, clear | Locations, Place n | moved |
+  | Maps: made, Try again | Locations, Maps (by itself) | moved |
+  | Maps: preview a place at a radius | — | not moved (a bench view) |
+  | Maps: tile source URL | — | not moved: this page uses OpenFreeMap |
+  | App settings | Apps, each app | moved |
+  | Apps: order, rotation's apps and interval, idle app | Apps: Order; Display | moved |
+  | Apps: Uninstall; Clear fault | Apps, each app | moved |
+  | Apps: Install from the card; Remove from card | Apps, On the card | moved |
+  | Apps: Install or Update from the hub library, Add to card, Remove from hub library, Import an app, Restore bundled apps, Open page | — | the hub's library (stays) |
+  | Themes: wear | Themes | moved |
+  | Themes: remove | Themes, Remove a theme | moved |
+  | Themes: import, edit, rebake, track, refresh from orb | — | the hub's library and editor (stays) |
+  | Wi-Fi: scan, join | Wi-Fi: Set up again | different route; owner to decide |
+  | Files: browse, new folder, upload, delete | — | owner to decide |
+  | Firmware: flash, update, update everything, reset this orb, technical details | — | needs the cable or the hub (stays) |
+  | USB console | — | needs the cable (stays) |
+  | Orbs: find, add by address, identify, forget an orb | — | the hub's own (stays) |
+  | — | Display: brightness, idle modes, dim, levels | this page's own |
+  | — | Sound test, Restart | from the hub's bench and update runs |
 
 ## 68. When idle: dim, rotate, or one idle app — 2026-11-20 (owner, Gold)
 

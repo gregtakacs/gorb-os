@@ -141,8 +141,8 @@ const (
 	AppCapNet      = 1 << 5
 	AppCapSDRead   = 1 << 6
 	AppCapThemes   = 1 << 7
-	AppCapSound    = 1 << 8 // D39: the app's own theme sounds, through the OS engine
-	AppCapLocation = 1 << 9 // flight-tracker §6.4: the OS home location
+	AppCapSound    = 1 << 8  // D39: the app's own theme sounds, through the OS engine
+	AppCapLocation = 1 << 9  // flight-tracker §6.4: the OS home location
 	AppCapRing     = 1 << 10 // §64.1 / ring-design: the OS ring any app may set (CAP_RING = 10)
 	AppCapPress    = 1 << 11 // §64.13 / alerts-design: a plain press the OS lends (CAP_PRESS = 11)
 

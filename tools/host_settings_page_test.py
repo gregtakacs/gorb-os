@@ -121,15 +121,32 @@ def main():
     # the answer's page field, and it opens the new tab with the noopener feature.
     check(re.search(r"(?<![.\w$])open\s*\(", code) is None and "window.open(" in js,
           "the page must call window.open as a method of window; a bare open() is not a call")
+    # gal5-3 §3.7, moved 2026-11-21 (owner): an app's own page opens from its pane in the theme
+    # carousel, not from its settings. The URL rides the settings answer's page field, and only
+    # an /apps/ one; the box opens it in a new tab with the noopener feature.
+    po = js[js.index("function pageOf"):js.index("function loadThemes")] if "function pageOf" in js else ""
+    check("d.page" in po and '"/apps/"' in po, "pageOf takes the page from d.page, and only an /apps/ one")
+    pb = js[js.index("function pageBox"):js.index("(function ()", js.index("function pageBox"))] \
+        if "function pageBox" in js else ""
+    check('window.open(url, "_blank", "noopener")' in pb, "the page box opens the page in a new tab, noopener")
+    check("if (url) pageBox(p, url)" in js, "no page, no box")
     oa = js[js.index("function openApp"):js.index("function loadApps")] \
-        if "function openApp" in js and "function loadApps" in js else ""
-    check("d.page" in oa and oa.find("d.page") < oa.find("window.open"),
-          "the Open button is conditional on d.page — no page, no button")
-    check('window.open(d.page, "_blank", "noopener")' in oa,
-          "Open opens d.page in a new tab, noopener")
-    check('el("button", "act", "Open")' in oa and
-          "\"'s own page in a new tab.\"" in oa,
-          "the row is a button.act Open with the design's help line")
+        if "function openApp" in js and "function loadApps" in js else "?"
+    check("window.open" not in oa and "d.page" not in oa, "the app settings no longer open the app's page")
+
+    # 2026-11-21 (owner: "all the settings in a collapsed accordion or on tabs, the themes on a
+    # carousel, one app at a time"): two tabs; every settings section a fold, shut at load; the
+    # Themes tab one pane an app
+    check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
+          "the page has its two tabs, Themes and Settings")
+    secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
+    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi"],
+          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi: %r" % [t for _, t in secs])
+    check(all("open" not in attrs for attrs, _ in secs), "every settings fold is shut at load")
+    check("<section" not in page, "no settings section stands outside a fold")
+    check('id="pager"' in page and "scroll-snap-type:x mandatory" in page and ".pane{flex:0 0 100%" in page,
+          "the themes are panes a whole width wide, snapped one at a time")
+    check("prevQ = p.jobs.concat(prevQ)" in js, "a pane's previews are asked for when it is shown, before the rest")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
     check("/timezone" not in net.split("static const char HTML_LANDING")[1].split(";\n")[0],

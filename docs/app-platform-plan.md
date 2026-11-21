@@ -8506,6 +8506,29 @@ it needs peers that stop acking, which phones do when they lock.
 After: the same six stalled connections held for 30 s, 1400 B pings 0 % lost throughout, the
 status door back within ~12 s (six stalls at 2 s each) and answering from then on.
 
+### 67.11 Two tabs, one app at a time (owner, 2026-11-21)
+
+The owner: "all the settings in a collapsed accordion or on tabs, and the themes on a carousel,
+one app at a time. Otherwise things are just stupid busy" — and the gallery's page "under the
+same theme section, outside of the settings area, since managing the photos is kind of its theme".
+
+- **Two tabs under the orb's name: Themes and Settings.** Themes opens first; the open one rides
+  the address (`#settings`), so nothing new is kept in the browser.
+- **Themes is a carousel of apps, one pane an app**, swiped on a phone, stepped with the arrows,
+  the dots or the arrow keys, opening on the app on the dial. A pane is the app's themes as a
+  grid of discs (tap to wear, as before), its title saying what it wears and whether it is on
+  the dial. Its previews are asked for when its pane is shown, ahead of the rest.
+- **An app's own page opens from its pane**, not from its settings: an app with no theme on the
+  card has a pane only for its page. The gallery's says its photos are its look, with Manage
+  photos; the Settings tab's app folds keep only settings.
+- **Settings is one accordion, every fold shut at load:** Display, Units, Sound, Locations, Apps
+  (each app a fold inside, as before), Wi-Fi.
+
+Bench (headless Chromium, 390 px and 1100 px, against Gold): the page 845 px tall where it was
+3,626, no sideways scroll, no console errors; swipe, arrows and keys move the pane and the dots,
+a redraw keeps the pane in view, the gallery's pane opens its page. host_settings_page_test pins
+the tabs, the shut folds, the panes and the page box (77 checks, each new one seen to fail).
+
 ## 68. When idle: dim, rotate, or one idle app — 2026-11-20 (owner, Gold)
 
 The owner, 2026-11-20: "have the clock/radar whatever we want on then swap to gallery when idle

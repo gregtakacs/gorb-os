@@ -3686,14 +3686,14 @@ PMUT = [
      '"{\\"slug\\":\\"%s\\",\\"title\\":\\"%s\\",\\"dist\\":\\"%s\\"%s,\\"settings\\":",',
      "lint-net"),
     ("W-open-button: the window opens without the noopener feature",
-     'window.open(d.page, "_blank", "noopener")',
-     'window.open(d.page, "_blank")', "lint-html"),
-    ("W-open-button: the row is drawn for any answer, page or not",
-     'if (typeof d.page === "string" && d.page.slice(0, 6) === "/apps/") {',
-     'if (d.page !== undefined) {', "lint-html"),
-    ("W-open-button: the help line is paraphrased",
-     '"Opens " + (app.title || app.slug) + "\'s own page in a new tab."',
-     '"Opens " + (app.title || app.slug) + " in a new tab."', "lint-html"),
+     'window.open(url, "_blank", "noopener")',
+     'window.open(url, "_blank")', "lint-html"),
+    ("W-open-button: any answer's page is taken, /apps/ or not",
+     'typeof d.page === "string" && d.page.slice(0, 6) === "/apps/" ? d.page : ""',
+     'd.page !== undefined ? String(d.page) : ""', "lint-html"),
+    ("W-open-button: a box is drawn with no page",
+     'if (url) pageBox(p, url)',
+     'pageBox(p, url)', "lint-html"),
 ]
 
 
@@ -3911,24 +3911,21 @@ def lint_net_wiring(text):
 
 
 def lint_html_wiring(text):
-    """The Open row: built only under d.page, opened noopener, help text verbatim."""
+    """The app's page button (moved 2026-11-21 from the app's settings to its pane in the theme
+    carousel, owner): the URL only from d.page and only an /apps/ one, no page no box, opened
+    noopener; the settings fold opens nothing."""
     n0 = checks
-    body = _fn_body(text, 'function openApp(app, body) {')
-    check(body is not None, "W-open-button: openApp is where the lint looks")
-    body = body or ""
-    check('typeof d.page === "string"' in body and '"/apps/"' in body,
-          "W-open-button: the row is built under a d.page test, not unconditionally")
-    check(re.search(r"window\.open\(\s*d\.page\s*,\s*\"_blank\"\s*,\s*\"noopener\"\s*\)",
-                    body) is not None,
-          'W-open-button: the button opens window.open(d.page, "_blank", "noopener")')
-    check('el("button", "act", "Open")' in body,
-          'W-open-button: the row opens with el("button", "act", "Open")')
-    check('el("span", "help", "Opens " + (app.title || app.slug) + "\'s own page in a new tab.")'
-          in body, "W-open-button: the help line is the design's sentence, verbatim")
-    check(body.find('"act", "Open"') < body.find("var shown ="),
-          "W-open-button: the Open row comes first, before any settings row")
-    check("if (!openRow)" in body and 'el("div", "row sub", "No settings to change here.")' in body,
-          "W-open-button: with no page and no hub settings the placeholder stays alone")
+    po = _fn_body(text, 'function pageOf(slug) {') or ""
+    pb = _fn_body(text, 'function pageBox(p, url) {') or ""
+    oa = _fn_body(text, 'function openApp(app, body) {') or ""
+    check(po != "" and pb != "" and oa != "", "W-open-button: pageOf, pageBox and openApp are where the lint looks")
+    check('typeof d.page === "string"' in po and '"/apps/"' in po,
+          "W-open-button: the URL is taken under a d.page test, and only an /apps/ one")
+    check(re.search(r"window\.open\(\s*url\s*,\s*\"_blank\"\s*,\s*\"noopener\"\s*\)", pb) is not None,
+          'W-open-button: the button opens window.open(url, "_blank", "noopener")')
+    check("if (url) pageBox(p, url)" in text, "W-open-button: no page, no box")
+    check("window.open" not in oa and 'el("div", "row sub", "No settings to change here.")' in oa,
+          "W-open-button: the settings fold opens nothing, and says so when it has nothing")
     return [checks - n0]
 
 

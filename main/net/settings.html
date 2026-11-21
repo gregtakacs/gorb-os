@@ -58,7 +58,7 @@ summary{list-style:none;cursor:pointer;padding:14px 0;display:flex;align-items:c
 summary::-webkit-details-marker{display:none}
 summary .t{flex:1}
 summary::after{content:"\203A";color:var(--dim);font-size:22px;line-height:1;transition:transform .15s}
-details[open] summary::after{transform:rotate(90deg)}
+details[open]>summary::after{transform:rotate(90deg)}
 details .body{padding:0 0 6px}
 details .body .row:first-child{border-top:0}
 .msg{font-size:13px;color:var(--dim);flex-basis:100%}
@@ -78,13 +78,42 @@ button.pri{background:var(--acc);color:#1a1205;border:1px solid var(--acc);borde
 button.pri:disabled{opacity:.4;cursor:default}
 .app{padding:10px 0 4px;border-top:1px solid var(--line)}
 h2+div>.app:first-child{border-top:0}
-.car{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:8px 2px 10px;-webkit-overflow-scrolling:touch}
 .th{flex:0 0 auto;width:118px;scroll-snap-align:start;background:transparent;border:0;color:var(--fg);font:inherit;padding:0;cursor:pointer;text-align:center}
 .th .disc{width:110px;height:110px;margin:0 auto;border-radius:50%;background:#000;border:2px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px}
 .th.on .disc{border-color:var(--acc)}
 .th img{width:100%;height:100%;display:block}
 .th .nm{font-size:13px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .th .st{font-size:12px;color:var(--acc);min-height:1.2em}
+/* two tabs, Themes and Settings (owner, 2026-11-21: "stupid busy" as one long page) */
+.tabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:var(--bg);padding:4px 0 12px}
+.tabs button{flex:1;background:var(--card);color:var(--dim);border:1px solid var(--line);border-radius:10px;padding:10px;font:600 15px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:#1a1205}
+/* Settings: one fold a section, all shut at load */
+details.sec{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:0 0 10px;padding:0 16px}
+details.sec>summary{padding:15px 0;font-size:17px;font-weight:600}
+details.sec>.body{border-top:1px solid var(--line);padding:0 0 4px}
+details.sec>.body>.row:first-child,details.sec>.body>div:first-child>.row:first-child,
+details.sec>.body>div:first-child>details:first-child{border-top:0}
+/* Themes: one app at a time, swiped or stepped, the dots saying where */
+.cbar{display:flex;align-items:center;gap:10px;padding:2px 0}
+.cbar .nav{flex:0 0 44px;height:44px;border-radius:50%;background:var(--card);border:1px solid var(--line);color:var(--fg);font-size:26px;line-height:1;cursor:pointer;padding:0 0 3px}
+.cbar .nav:disabled{opacity:.3;cursor:default}
+.ctitle{flex:1;min-width:0;text-align:center}
+#cnote{min-height:1.3em}
+#ctitle{font-size:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dots{display:flex;justify-content:center;flex-wrap:wrap;padding:4px 0}
+.dots button{width:24px;height:24px;background:transparent;border:0;padding:0;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.dots button::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--line)}
+.dots button.on::before{background:var(--acc)}
+.pager{display:flex;align-items:flex-start;transition:height .2s;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.pager::-webkit-scrollbar{display:none}
+.pane{flex:0 0 100%;min-width:0;scroll-snap-align:start;scroll-snap-stop:always}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:16px 10px;padding:12px 0 4px}
+.grid .th{width:auto}
+.grid .th .disc{width:136px;height:136px}
+.pagebox{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 16px;margin:12px 0 4px;text-align:center}
+.pagebox .help{margin:0 0 12px}
+.tc{text-align:center;margin:10px 0 0}
 </style>
 </head>
 <body>
@@ -95,87 +124,112 @@ h2+div>.app:first-child{border-top:0}
   <div class="msg" id="nmmsg"></div>
 </header>
 
-<section>
-  <h2>Display</h2>
-  <div class="row">
-    <div class="lab">Brightness</div>
-    <div class="ctl"><input type="range" id="lit" min="5" max="100" step="5" aria-label="Brightness"><span class="sub pct" id="litv"></span></div>
-  </div>
-  <div class="row">
-    <div class="lab">When idle<div class="help" id="idlehelp"></div></div>
-    <div class="ctl" id="mode"></div>
-  </div>
-  <div class="row hidden" id="rotrow">
-    <div class="lab">Every</div>
-    <div class="ctl"><select id="every" aria-label="Rotate every"></select></div>
-  </div>
-  <div class="row hidden" id="rotapps">
-    <div class="lab">Apps in the rotation</div>
-    <div class="ctl" id="rapps"></div>
-  </div>
-  <div class="row hidden" id="idlerow">
-    <div class="lab">Idle app<div class="help">Comes up when the orb is idle; a turn, a press or picking it up goes back.</div></div>
-    <div class="ctl"><select id="idleapp" aria-label="Idle app"></select></div>
-  </div>
-  <div class="row">
-    <div class="lab">Idle after</div>
-    <div class="ctl"><input type="number" id="to" min="1" max="120" step="1" aria-label="Idle after, in minutes"><span class="sub">min</span></div>
-  </div>
-  <div class="row" id="dimrow">
-    <div class="lab">Dim when idle<div class="help" id="dimhelp">The dial dims when it goes idle; turning or pressing the knob wakes it.</div></div>
-    <div class="ctl" id="dim"></div>
-  </div>
-  <div class="row" id="dimlvl">
-    <div class="lab">Dimmed to<div class="help">0 % turns the glass dark until it wakes.</div></div>
-    <div class="ctl"><input type="range" id="dimp" min="0" max="100" step="5" aria-label="Dimmed brightness"><span class="sub pct" id="dimv"></span></div>
-  </div>
-  <div class="msg" id="dmsg"></div>
-</section>
+<nav class="tabs" role="tablist" aria-label="Orb page">
+  <button type="button" role="tab" id="t-themes" aria-controls="p-themes">Themes</button>
+  <button type="button" role="tab" id="t-settings" aria-controls="p-settings">Settings</button>
+</nav>
 
-<section>
-  <h2>Units</h2>
-  <div id="units"></div>
-</section>
-
-<section>
-  <h2>Sound</h2>
-  <div class="row">
-    <div class="lab">Volume</div>
-    <div class="ctl"><input type="range" id="vol" min="0" max="100" step="5" aria-label="Volume"><span class="sub" id="volv"></span></div>
-    <div class="msg" id="smsg"></div>
+<div id="p-themes" role="tabpanel" aria-labelledby="t-themes">
+  <div class="cbar">
+    <button type="button" class="nav" id="cprev" aria-label="Previous app">&#8249;</button>
+    <div class="ctitle"><div id="ctitle">&#8230;</div><div class="sub" id="cnote"></div></div>
+    <button type="button" class="nav" id="cnext" aria-label="Next app">&#8250;</button>
   </div>
-</section>
+  <div class="dots" id="cdots"></div>
+  <div class="pager" id="pager"><div class="pane"><div class="row sub">loading&#8230;</div></div></div>
+  <p class="help tc">Tap a theme to wear it. Making and editing themes is Orb Manager&#8217;s.</p>
+</div>
 
-<section>
-  <h2>Locations</h2>
-  <div id="locs"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
-  <div class="row">
-    <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them from OpenFreeMap and sends them to the orb by itself whenever a location changes.</div></div>
-    <button class="act hidden" id="mk" type="button">Try again</button>
-    <div class="msg" id="mkmsg"></div>
+<div id="p-settings" role="tabpanel" aria-labelledby="t-settings" class="hidden">
+<details class="sec">
+  <summary><span class="t">Display</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Brightness</div>
+      <div class="ctl"><input type="range" id="lit" min="5" max="100" step="5" aria-label="Brightness"><span class="sub pct" id="litv"></span></div>
+    </div>
+    <div class="row">
+      <div class="lab">When idle<div class="help" id="idlehelp"></div></div>
+      <div class="ctl" id="mode"></div>
+    </div>
+    <div class="row hidden" id="rotrow">
+      <div class="lab">Every</div>
+      <div class="ctl"><select id="every" aria-label="Rotate every"></select></div>
+    </div>
+    <div class="row hidden" id="rotapps">
+      <div class="lab">Apps in the rotation</div>
+      <div class="ctl" id="rapps"></div>
+    </div>
+    <div class="row hidden" id="idlerow">
+      <div class="lab">Idle app<div class="help">Comes up when the orb is idle; a turn, a press or picking it up goes back.</div></div>
+      <div class="ctl"><select id="idleapp" aria-label="Idle app"></select></div>
+    </div>
+    <div class="row">
+      <div class="lab">Idle after</div>
+      <div class="ctl"><input type="number" id="to" min="1" max="120" step="1" aria-label="Idle after, in minutes"><span class="sub">min</span></div>
+    </div>
+    <div class="row" id="dimrow">
+      <div class="lab">Dim when idle<div class="help" id="dimhelp">The dial dims when it goes idle; turning or pressing the knob wakes it.</div></div>
+      <div class="ctl" id="dim"></div>
+    </div>
+    <div class="row" id="dimlvl">
+      <div class="lab">Dimmed to<div class="help">0 % turns the glass dark until it wakes.</div></div>
+      <div class="ctl"><input type="range" id="dimp" min="0" max="100" step="5" aria-label="Dimmed brightness"><span class="sub pct" id="dimv"></span></div>
+    </div>
+    <div class="msg" id="dmsg"></div>
   </div>
-  <div class="row"><div class="lab help">Home sets the orb's time zone.</div></div>
-</section>
+</details>
 
-<section>
-  <h2>Themes</h2>
-  <div id="themes"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
-  <div class="row"><div class="lab help">Tap a theme to wear it. Making and editing themes is Orb Manager's.</div></div>
-</section>
-
-<section>
-  <h2>Apps</h2>
-  <div id="apps"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
-</section>
-
-<section>
-  <h2>Wi-Fi</h2>
-  <div class="row">
-    <div class="lab"><span id="wifi">&#8230;</span><div class="help">To move the orb to another network, set it up again: it restarts as its own hotspot and shows a code to scan.</div></div>
-    <button class="act" id="rp" type="button">Set up again</button>
-    <div class="msg" id="wmsg"></div>
+<details class="sec">
+  <summary><span class="t">Units</span></summary>
+  <div class="body">
+    <div id="units"></div>
   </div>
-</section>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Sound</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Volume</div>
+      <div class="ctl"><input type="range" id="vol" min="0" max="100" step="5" aria-label="Volume"><span class="sub" id="volv"></span></div>
+      <div class="msg" id="smsg"></div>
+    </div>
+  </div>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Locations</span></summary>
+  <div class="body">
+    <div id="locs"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
+    <div class="row">
+      <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them from OpenFreeMap and sends them to the orb by itself whenever a location changes.</div></div>
+      <button class="act hidden" id="mk" type="button">Try again</button>
+      <div class="msg" id="mkmsg"></div>
+    </div>
+    <div class="row"><div class="lab help">Home sets the orb's time zone.</div></div>
+  </div>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Apps</span></summary>
+  <div class="body">
+    <div id="apps"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
+  </div>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Wi-Fi</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab"><span id="wifi">&#8230;</span><div class="help">To move the orb to another network, set it up again: it restarts as its own hotspot and shows a code to scan.</div></div>
+      <button class="act" id="rp" type="button">Set up again</button>
+      <div class="msg" id="wmsg"></div>
+    </div>
+  </div>
+</details>
+
+</div>
 
 <p class="foot" id="home"></p>
 <p class="foot">Installing apps and making themes are in Orb Manager.</p>
@@ -869,7 +923,7 @@ function previewImg(t) {
     return c.toDataURL("image/jpeg", 0.85);
   });
 }
-var prevQ = [], prevBusy = false, prevGo = false;
+var prevQ = [], prevBusy = false, prevGo = false;   /* prevGo: the Themes tab has been shown */
 function prevNext() {
   if (!prevGo || prevBusy || !prevQ.length) return;
   prevBusy = true;
@@ -882,7 +936,7 @@ function prevNext() {
   }).then(function () { prevBusy = false; prevNext(); });
 }
 var TITLES = {};
-function wear(t, card, box) {
+function wear(t, card) {
   var st = card.querySelector(".st");
   st.textContent = "putting it on…";
   call("/api/v1/sd/bundle?id=" + encodeURIComponent(t.id), { method: "POST" }).then(function () {
@@ -899,21 +953,56 @@ function wear(t, card, box) {
     poll();
   }, function (e) { st.textContent = "refused: " + e.message; });
 }
+// One app at a time (owner, 2026-11-21): a pane an app, swiped on a phone or stepped with the
+// arrows and the dots, opening on the app on the dial. An app with no theme on the card has a
+// pane only when it has a page of its own (the gallery: its photos are its look).
+var PANES = [], PANE = 0, PANE_SLUG = null, APPS = [], APP_BY = {}, PAGE = {};
+function pageOf(slug) {                       /* its page's entry URL, "" for none; once a visit */
+  if (slug in PAGE) return Promise.resolve(PAGE[slug]);
+  return call("/api/v1/apps/settings?id=" + encodeURIComponent(slug)).then(function (d) {
+    return (PAGE[slug] = typeof d.page === "string" && d.page.slice(0, 6) === "/apps/" ? d.page : "");
+  }, function () { return ""; });              /* not kept: asked again at the next draw */
+}
 function loadThemes() {
   return call("/api/v1/sd").then(function (d) {
-    var box = $("themes"), themes = (d.themes || []).filter(function (t) { return t.ok; });
+    var themes = (d.themes || []).filter(function (t) { return t.ok; });
     prevPrune(themes);
-    box.innerHTML = "";
-    if (!d.mounted) { box.appendChild(el("div", "row sub", "No card in the orb, so no themes to choose.")); return; }
+    if (!d.mounted) { drawPanes([], {}, "No card in the orb, so no themes to choose."); return; }
     var by = {};
     themes.forEach(function (t) { (by[t.app] = by[t.app] || []).push(t); });
-    var apps = Object.keys(by).sort(function (x, y) { return String(TITLES[x] || x).localeCompare(String(TITLES[y] || y)); });
-    if (!apps.length) { box.appendChild(el("div", "row sub", "No themes on the card.")); return; }
-    apps.forEach(function (slug) {
-      var sec = el("div", "app"), car = el("div", "car");
-      sec.appendChild(el("div", "", TITLES[slug] || slug));
-      by[slug].sort(function (x, y) { return (y.chosen ? 1 : 0) - (x.chosen ? 1 : 0) || String(x.name).localeCompare(String(y.name)); });
-      by[slug].forEach(function (t) {
+    var bare = APPS.filter(function (a) { return !by[a.slug]; });
+    return Promise.all(bare.map(function (a) { return pageOf(a.slug); })).then(function (pages) {
+      var slugs = Object.keys(by);
+      bare.forEach(function (a, i) { if (pages[i]) slugs.push(a.slug); });
+      slugs.sort(function (x, y) { return String(TITLES[x] || x).localeCompare(String(TITLES[y] || y)); });
+      drawPanes(slugs, by, "No themes on the card.");
+    });
+  });
+}
+function drawPanes(slugs, by, empty) {
+  var pager = $("pager"), dots = $("cdots");
+  pager.innerHTML = "";
+  pager.style.height = "";
+  dots.innerHTML = "";
+  PANES = [];
+  if (!slugs.length) {
+    var only = el("div", "pane");
+    only.appendChild(el("div", "row sub", empty));
+    pager.appendChild(only);
+    $("ctitle").textContent = "Themes";
+    $("cnote").textContent = "";
+    $("cprev").disabled = $("cnext").disabled = true;
+    return;
+  }
+  slugs.forEach(function (slug, i) {
+    var pane = el("div", "pane"), list = by[slug] || [], jobs = [], worn = null;
+    pane.setAttribute("role", "group");
+    pane.setAttribute("aria-label", TITLES[slug] || slug);
+    if (list.length) {
+      var grid = el("div", "grid");
+      list.sort(function (x, y) { return (y.chosen ? 1 : 0) - (x.chosen ? 1 : 0) || String(x.name).localeCompare(String(y.name)); });
+      list.forEach(function (t) {
+        if (t.chosen) worn = t.name;
         var card = el("button", "th" + (t.chosen ? " on" : "")), disc = el("div", "disc", "…");
         card.type = "button";
         card.appendChild(disc);
@@ -922,23 +1011,112 @@ function loadThemes() {
         card.setAttribute("aria-label", (TITLES[slug] || slug) + " theme " + t.name + (t.chosen ? ", wearing" : ""));
         var show = function (img) {
           disc.textContent = "";
-          if (img) { var i = el("img"); i.src = img; i.alt = ""; disc.appendChild(i); } else disc.textContent = "no preview";
+          if (img) { var im = el("img"); im.src = img; im.alt = ""; disc.appendChild(im); } else disc.textContent = "no preview";
         };
         var cached = prevGet(t);
-        if (cached) show(cached); else { prevQ.push({ t: t, show: show }); }
-        card.onclick = function () { if (!t.chosen) wear(t, card, box); };
-        car.appendChild(card);
+        if (cached) show(cached); else jobs.push({ t: t, show: show });
+        card.onclick = function () { if (!t.chosen) wear(t, card); };
+        grid.appendChild(card);
       });
-      sec.appendChild(car);
-      box.appendChild(sec);
-    });
-    // previews only once the Themes section is on screen: a visit that never scrolls there
-    // costs the orb nothing
-    var go = function () { prevGo = true; prevNext(); };
-    if (prevGo || !window.IntersectionObserver) go();
-    else new IntersectionObserver(function (es, ob) { if (es[0].isIntersecting) { ob.disconnect(); go(); } }).observe(box);
+      pane.appendChild(grid);
+    }
+    PANES.push({ slug: slug, pane: pane, jobs: jobs, worn: worn, asked: false, paged: false });
+    pager.appendChild(pane);
+    var dot = el("button");
+    dot.type = "button";
+    dot.setAttribute("aria-label", TITLES[slug] || slug);
+    dot.onclick = function () { go(i, true); };
+    dots.appendChild(dot);
   });
+  // the pane in view stays across a redraw (a theme worn); the first opens on the app on the dial
+  var at = -1;
+  PANES.forEach(function (p, i) { if (p.slug === PANE_SLUG) at = i; });
+  if (at < 0) PANES.forEach(function (p, i) { if (at < 0 && APP_BY[p.slug] && APP_BY[p.slug].on_glass) at = i; });
+  go(at < 0 ? 0 : at, false);
 }
+function go(i, smooth) {
+  if (!PANES.length) return;
+  PANE = Math.max(0, Math.min(PANES.length - 1, i));
+  PANE_SLUG = PANES[PANE].slug;
+  var pager = $("pager");
+  pager.scrollTo({ left: PANE * pager.clientWidth, behavior: smooth ? "smooth" : "auto" });
+  shown();
+}
+function fit() {                              /* the strip as tall as the pane in view, not the tallest */
+  var p = PANES[PANE];
+  if (p) $("pager").style.height = p.pane.offsetHeight + "px";
+}
+function shown() {                            /* the bar, the dots, the pane's previews and page */
+  var p = PANES[PANE];
+  if (!p) return;
+  fit();
+  var a = APP_BY[p.slug], note = [];
+  $("ctitle").textContent = TITLES[p.slug] || p.slug;
+  if (p.worn) note.push("wearing " + p.worn);
+  if (a && a.on_glass) note.push("on the dial");
+  $("cnote").textContent = note.join(" · ");
+  $("cprev").disabled = PANE === 0;
+  $("cnext").disabled = PANE === PANES.length - 1;
+  Array.prototype.forEach.call($("cdots").children, function (d, i) {
+    d.className = i === PANE ? "on" : "";
+    d.setAttribute("aria-current", i === PANE ? "true" : "false");
+  });
+  if (prevGo && !p.asked) {                   /* this pane's previews first, the orb's one at a time */
+    p.asked = true;
+    prevQ = p.jobs.concat(prevQ);
+    prevNext();
+  }
+  if (!p.paged) {
+    p.paged = true;
+    pageOf(p.slug).then(function (url) { if (url) pageBox(p, url); });
+  }
+}
+// gal5-design §3.7, moved here (owner, 2026-11-21): an app's own page sits with its looks, the
+// gallery's photos being the gallery's. window.open, never a bare open().
+function pageBox(p, url) {
+  var box = el("div", "pagebox"), title = TITLES[p.slug] || p.slug;
+  box.appendChild(el("div", "help", p.slug === "gallery" ? "The gallery's look is its photos: add them, crop them for the round glass and sort them into albums on its own page."
+                                                         : title + " has a page of its own."));
+  var ob = el("button", "pri", p.slug === "gallery" ? "Manage photos" : "Open " + title + "'s page");
+  ob.type = "button";
+  ob.onclick = function () { window.open(url, "_blank", "noopener"); };
+  box.appendChild(ob);
+  p.pane.insertBefore(box, p.pane.firstChild);
+  if (PANES[PANE] === p) fit();
+}
+(function () {
+  var t = null;
+  $("pager").addEventListener("scroll", function () {
+    clearTimeout(t);
+    t = setTimeout(function () {
+      var w = $("pager").clientWidth, i = w ? Math.round($("pager").scrollLeft / w) : 0;
+      if (i !== PANE && PANES[i]) { PANE = i; PANE_SLUG = PANES[i].slug; shown(); }
+    }, 90);
+  });
+  $("cprev").onclick = function () { go(PANE - 1, true); };
+  $("cnext").onclick = function () { go(PANE + 1, true); };
+  window.addEventListener("resize", function () { go(PANE, false); });
+  document.addEventListener("keydown", function (e) {
+    if ($("p-themes").classList.contains("hidden") || /^(INPUT|SELECT|TEXTAREA)$/.test((e.target || {}).tagName || "")) return;
+    if (e.key === "ArrowLeft") go(PANE - 1, true);
+    else if (e.key === "ArrowRight") go(PANE + 1, true);
+  });
+})();
+
+// ---- tabs: Themes and Settings; the open one rides the address (#settings), nothing stored ----
+function showTab(which) {
+  var set = which === "settings";
+  $("p-themes").classList.toggle("hidden", set);
+  $("p-settings").classList.toggle("hidden", !set);
+  $("t-themes").setAttribute("aria-selected", String(!set));
+  $("t-settings").setAttribute("aria-selected", String(set));
+  if (!set) {                                 /* previews only once the themes are looked at */
+    prevGo = true;
+    go(PANE, false);
+  }
+}
+$("t-themes").onclick = function () { history.replaceState(null, "", "#themes"); showTab("themes"); };
+$("t-settings").onclick = function () { history.replaceState(null, "", "#settings"); showTab("settings"); };
 
 // ---- apps: each installed app's declared settings (app-platform-plan §57) ----
 // The orb answers the schema and the values; this page draws what is shown off the
@@ -1075,21 +1253,9 @@ function openApp(app, body) {
   call("/api/v1/apps/settings?id=" + encodeURIComponent(app.slug)).then(function (d) {
     body.innerHTML = "";
     if (d.dist) DIST = d.dist;
-    // gal5-design §3.7: a page app gets an Open row first — the answer names its entry URL
-    // in d.page only when the card really holds its page. window.open, never a bare open().
-    var openRow = null;
-    if (typeof d.page === "string" && d.page.slice(0, 6) === "/apps/") {
-      openRow = el("div", "row");
-      var ob = el("button", "act", "Open");
-      ob.type = "button";
-      ob.onclick = function () { window.open(d.page, "_blank", "noopener"); };
-      openRow.appendChild(ob);
-      openRow.appendChild(el("span", "help", "Opens " + (app.title || app.slug) + "'s own page in a new tab."));
-      body.appendChild(openRow);
-    }
     var shown = (d.settings || []).filter(function (s) { return s.show === "hub" || s.show === "both"; });
     if (!shown.length) {
-      if (!openRow) body.appendChild(el("div", "row sub", "No settings to change here."));
+      body.appendChild(el("div", "row sub", "No settings to change here."));
       return;
     }
     var vals = d.values || {};
@@ -1103,6 +1269,8 @@ function loadApps() {
   return call("/api/v1/apps").then(function (d) {
     (d.installed || []).forEach(function (a) { TITLES[a.slug] = a.title || a.slug; });
     var apps = (d.installed || []).filter(function (a) { return !a.compiled; });
+    APPS = apps;
+    apps.forEach(function (a) { APP_BY[a.slug] = a; });
     apps.sort(function (x, y) { return String(x.title || x.slug).localeCompare(String(y.title || y.slug)); });
     var box = $("apps");
     box.innerHTML = "";
@@ -1133,6 +1301,7 @@ function fail(e) { $("sub").textContent = "could not reach the orb: " + e.messag
 loadMaps();
 // the theme rows want the apps' titles, so the apps answer first
 loadApps().then(loadThemes, function (e) { fail(e); return loadThemes(); }).then(null, fail);
+showTab(location.hash === "#settings" ? "settings" : "themes");
 </script>
 </body>
 </html>

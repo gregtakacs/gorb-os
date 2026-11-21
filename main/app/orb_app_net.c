@@ -49,6 +49,12 @@ static const char *TAG = "appnet";
 #define NET_MIN_LARGEST   1536
 /* How long a request waits on the gate before it fails as "not now". */
 #define NET_GATE_WAIT_MS  20000
+/* A kept connection unused this long is closed: its client and TLS records sit in internal
+ * RAM (~3 KB an app, under CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL), and three of them idle for
+ * minutes were most of what radar's downloads took from the pool Wi-Fi sends from (Gold,
+ * 2026-11-21: internal free 4.6 KB at its worst, replies over 1.4 KB failing). A server
+ * drops an idle one within a minute anyway; a feed polling faster keeps its own. */
+#define NET_KEEP_IDLE_MS  20000
 
 typedef struct {
     volatile int32_t state;          /* ORB_NET_*; written by both sides, see below */
@@ -77,6 +83,7 @@ typedef struct {
     int32_t  status, err;
     uint32_t retry_after_s, total_ms;
     orb_https_t *cli;                /* kept between requests to the same origin */
+    int64_t  cli_used_us;            /* its last request's end; closed NET_KEEP_IDLE_MS on */
     char     cli_origin[72];
     char     cli_hdr[ORB_APP_CRED_HDR_MAX + ORB_APP_CRED_MAX + 2];
 } net_slot_t;
@@ -259,8 +266,31 @@ static void fetch(net_slot_t *n)
         orb_https_free(n->cli);
         n->cli = NULL;
     }
+    n->cli_used_us = esp_timer_get_time();
     ESP_LOGI(TAG, "%s: GET %s%s -> %d %s, %u B in %u ms", n->slug, n->origin, n->path,
              r.status, esp_err_to_name(n->err), (unsigned)n->len, (unsigned)r.total_ms);
+}
+
+/* Close the kept connections idle NET_KEEP_IDLE_MS; the time until the next one is due (ms),
+ * or -1 with none kept. Worker only: it alone uses a slot's client, and a released slot is
+ * freed here too (the reap list), so none is freed under this loop. */
+static int32_t net_sweep(void)
+{
+    const int64_t now = esp_timer_get_time();
+    int32_t next = -1;
+    for (int i = 0; i < ORB_APP_CAP; i++) {
+        net_slot_t *n = __atomic_load_n(&s_net[i], __ATOMIC_ACQUIRE);
+        if (!n || !n->cli || n->queued) continue;
+        const int64_t left_ms = (n->cli_used_us - now) / 1000 + NET_KEEP_IDLE_MS;
+        if (left_ms <= 0) {
+            orb_https_free(n->cli);
+            n->cli = NULL;
+            ESP_LOGI(TAG, "%s: kept connection closed, %d s unused", n->slug, NET_KEEP_IDLE_MS / 1000);
+        } else if (next < 0 || left_ms < next) {
+            next = (int32_t)left_ms;
+        }
+    }
+    return next;
 }
 
 static void net_task(void *arg)
@@ -285,7 +315,8 @@ static void net_task(void *arg)
             __atomic_store_n(&n->state, ok ? ORB_NET_DONE : ORB_NET_FAILED, __ATOMIC_RELEASE);
         }
         net_reap();                            /* released while queued, or just after its fetch */
-        if (!any) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const int32_t due_ms = net_sweep();
+        if (!any) ulTaskNotifyTake(pdTRUE, due_ms < 0 ? portMAX_DELAY : pdMS_TO_TICKS(due_ms + 20));
     }
 }
 
@@ -510,7 +541,15 @@ void orb_app_net_release(int slot)
         ESP_LOGW(TAG, "release: reap list full, a queued request may leak");
         return;
     }
-    net_free(n);
+    /* idle: the worker frees it too, so its idle sweep never meets a freed slot */
+    for (int i = 0; s_task && i < (int)(sizeof s_reap / sizeof s_reap[0]); i++) {
+        net_slot_t *empty = NULL;
+        if (__atomic_compare_exchange_n(&s_reap[i], &empty, n, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            xTaskNotifyGive(s_task);
+            return;
+        }
+    }
+    net_free(n);                               /* no worker yet: nothing else holds it */
 }
 
 /* ---- credentials (§43: an app's declared secrets) ----------------------------------

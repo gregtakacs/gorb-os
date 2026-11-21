@@ -375,6 +375,17 @@ int main(void)
             else if (!out[0]) printf("-");
             else print_name(out);
             printf("\n");
+        } else if (!strcmp(cmd, "pfit")) {                  /* album|- name n -> ok leaf */
+            char *al = strsep(&p, " \n"), *nm = strsep(&p, " \n");
+            const int k = atoi(strsep(&p, " \n"));
+            char out[ORB_GAL_NAME_MAX];
+            memset(out, 0x55, sizeof out);
+            const bool ok = gal_fit_leaf(strcmp(al, "-") ? pct(al) : "", pct(nm), k, out);
+            printf("pfit %d ", ok);
+            if (strnlen(out, sizeof out) == sizeof out) printf("!");
+            else if (!out[0]) printf("-");
+            else print_name(out);
+            printf("\n");
         } else if (!strcmp(cmd, "iedit")) {      /* rows albs op a|- b|- cap: gal8-3's edits */
             char *rs = strsep(&p, " \n"), *as = strsep(&p, " \n");
             const int op = atoi(strsep(&p, " \n"));
@@ -2661,6 +2672,26 @@ def ck_album_edit(d, tmp):
     check(join("T" * 46, "abcde.jpg") == (False, None), "and 56 is one over, never cut to fit")
     check(join("..", "a.jpg") == (False, None) and join("T", "a/b") == (False, None)
           and join("T", "") == (False, None), "a half the name rule refuses joins nothing")
+
+    # ---- gal8: a name fitted to stand in an album (a 53-byte name would not move into Timi)
+    def fit(album, name, n=1):
+        r = d.ask("pfit %s %s %d" % (qn(album) if album else "-", qn(name), n)).split(" ")
+        return r[1] == "1", (None if r[2] == "-" else "!" if r[2] == "!" else urllib.parse.unquote(r[2]))
+    LONG = "5ef3af51-f88c-4b16-b188-b4a7e644c42b-1_all_226354.jpg"
+    check(fit("", LONG) == (True, LONG) and fit("T", "a.jpg") == (True, "a.jpg"),
+          "a name that fits stands unchanged")
+    ok, got = fit("Timi", LONG)
+    check(ok and got == LONG[:46] + ".jpg" and len("Timi/" + got) == 55, "a 53-byte name in Timi/: cut to 55 whole, .jpg kept: %r" % got)
+    ok, got = fit("Timi", LONG, 2)
+    check(ok and got == LONG[:42] + " (2).jpg" and len("Timi/" + got) == 55, "with (2) before the extension, still 55: %r" % got)
+    ok, got = fit("Timi", "IMG 1 (1).jpeg", 3)
+    check(ok and got == "IMG 1 (1) (3).jpeg", "a short name takes (n) without a cut: %r" % got)
+    ok, got = fit("A" * 40, "abcdefghij  .   x.jpg")
+    check(ok and got == "abcdefghi.jpg"[:0] + got and not got[:-4].endswith((" ", ".")) and len("A" * 40 + "/" + got) <= 55,
+          "a cut stem sheds the trailing spaces and dots the name rule forbids: %r" % got)
+    check(fit("A" * 50, "abc.jpg") == (False, None), "no room for one byte of stem: refused, out empty")
+    check(fit("T", "../a.jpg") == (False, None) and fit("T", "a/b.jpg") == (False, None)
+          and fit("..", "a.jpg") == (False, None), "a name or album the rule refuses fits nothing")
 
     # ---- gal8: the album a row made outside the walk belongs to (an upload's request, filed
     # straight into an album, before the pass that walks it)

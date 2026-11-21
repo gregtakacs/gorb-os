@@ -1927,15 +1927,26 @@ static esp_err_t gal_ab_photo(httpd_req_t *req, const gal_album_body_t *b, size_
         return gal_refuse(req, "500 Internal Server Error",
                           "{\"error\":\"the card refused the read\"}", got);
     if (pf == 0) return gal_ab_no(req, "404 Not Found", "no such photo", got);
-    char clash[ORB_GAL_NAME_MAX];
-    const int pc = gal_dir_find(tdir, name, GAB_ANY, clash);
+    /* gal8 (owner, 2026-11-20): a name that fits the root may not fit `<album>/` — a 53-byte
+     * name stopped a move into Timi as "bad name". It goes in under its stem cut to fit, the
+     * extension kept, and a cut name that meets another takes " (2)", " (3)"…; a name that
+     * fits as it is still answers 409 for a clash, as it always did. The answer says `as`. */
+    char dleaf[ORB_GAL_NAME_MAX], clash[ORB_GAL_NAME_MAX];
+    if (!gal_fit_leaf(to, name, 1, dleaf)) return gal_ab_no(req, "400 Bad Request", "bad name", got);
+    const bool fitted = strcmp(dleaf, name) != 0;
+    int pc = gal_dir_find(tdir, dleaf, GAB_ANY, clash);
+    if (pc > 0 && !fitted) return gal_ab_no(req, "409 Conflict", "photo exists", got);
+    for (int k = 2; pc > 0 && k < 100; k++) {
+        if (!gal_fit_leaf(to, name, k, dleaf)) return gal_ab_no(req, "400 Bad Request", "bad name", got);
+        pc = gal_dir_find(tdir, dleaf, GAB_ANY, clash);
+    }
     if (pc < 0)
         return gal_refuse(req, "500 Internal Server Error",
                           "{\"error\":\"the card refused the read\"}", got);
     if (pc > 0) return gal_ab_no(req, "409 Conflict", "photo exists", got);
     char sp[ORB_GAL_NAME_MAX], dp[ORB_GAL_NAME_MAX];
     char spath[ORB_GAL_NAME_MAX + 48], dpath[ORB_GAL_NAME_MAX + 48];
-    if (!gal_photo_path(from, name, sp) || !gal_photo_path(to, name, dp) ||
+    if (!gal_photo_path(from, name, sp) || !gal_photo_path(to, dleaf, dp) ||
         !gal_ab_full(sp, spath, sizeof spath) || !gal_ab_full(dp, dpath, sizeof dpath))
         return gal_ab_no(req, "400 Bad Request", "bad name", got);   /* past the record's 55 */
     struct stat st;
@@ -1953,9 +1964,13 @@ static esp_err_t gal_ab_photo(httpd_req_t *req, const gal_album_body_t *b, size_
         gal_key(sp, (uint32_t)st.st_size, okey);
     gal_key(dp, (uint32_t)st.st_size, nkey);
 
-    char body[224];
-    snprintf(body, sizeof body, "{\"state\":\"%s\",\"name\":\"%s\",\"from\":\"%s\",\"to\":\"%s\"}",
-             copy ? "copied" : "moved", name, from, to);
+    char body[320];                     /* names pass the name rule: no quote, no backslash */
+    if (fitted)
+        snprintf(body, sizeof body, "{\"state\":\"%s\",\"name\":\"%s\",\"from\":\"%s\",\"to\":\"%s\","
+                 "\"as\":\"%s\"}", copy ? "copied" : "moved", name, from, to, dleaf);
+    else
+        snprintf(body, sizeof body, "{\"state\":\"%s\",\"name\":\"%s\",\"from\":\"%s\",\"to\":\"%s\"}",
+                 copy ? "copied" : "moved", name, from, to);
 
     if (!copy) {
         if (!gal_cache_move(okey, nkey))

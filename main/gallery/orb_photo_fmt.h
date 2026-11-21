@@ -188,6 +188,10 @@ bool gal_photo_name_ok(const char *name);
 bool gal_photo_path_ok(const char *path);
 /* the display path of `name` in `album` ("" = the root) into out; false (out "") when it is not one */
 bool gal_photo_path(const char *album, const char *name, char out[ORB_GAL_NAME_MAX]);
+/* gal8: `leaf` fitted to stand in `album` — unchanged when it fits and n is 1; else its stem cut
+ * (extension kept, " (n)" before it for n > 1) so the display path is 55 bytes; false, out "",
+ * when it cannot be */
+bool gal_fit_leaf(const char *album, const char *leaf, int n, char out[ORB_GAL_NAME_MAX]);
 
 /* 12 lowercase hex of the low 48 bits of FNV-1a 64 over name, a NUL, then size in decimal. */
 void gal_key(const char *name, uint32_t size, char key[ORB_GAL_KEY_HEX + 1]);

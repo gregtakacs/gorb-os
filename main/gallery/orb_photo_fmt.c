@@ -149,6 +149,46 @@ bool gal_photo_path(const char *album, const char *name, char out[ORB_GAL_NAME_M
     return true;
 }
 
+/* gal8 (owner, 2026-11-20: a 53-byte name would not move into Timi): `leaf` as it may stand in
+ * `album`. n == 1 and the path fits: the name unchanged. Otherwise the stem is cut so that
+ * `<album>/<stem>[ (n)]<ext>` is the 55 bytes index.bin holds, the extension (the last dot on)
+ * kept whole and the cut stem shedding any trailing space or dot the name rule forbids. False,
+ * out "", when no stem of one byte fits (an album name near the limit) or the result is not a
+ * photo name. */
+bool gal_fit_leaf(const char *album, const char *leaf, int n, char out[ORB_GAL_NAME_MAX])
+{
+    if (out == NULL) return false;
+    out[0] = '\0';
+    if (album == NULL || leaf == NULL || n < 1 || n > 999 || !gal_photo_name_ok(leaf)) return false;
+    const size_t al = strlen(album), ll = strlen(leaf);
+    if (al > 0 && !gal_photo_name_ok(album)) return false;
+    const size_t pre = al ? al + 1 : 0;
+    if (n == 1 && pre + ll <= GAL_NAME_MAX) {
+        memcpy(out, leaf, ll + 1);
+        return true;
+    }
+    const char *dot = strrchr(leaf, '.');
+    const size_t el = (dot != NULL && dot != leaf) ? strlen(dot) : 0;
+    char tail[24];
+    const int tl = n > 1 ? snprintf(tail, sizeof tail, " (%d)", n) : 0;
+    if (tl < 0) return false;
+    if (n == 1) tail[0] = '\0';
+    if (pre + el + (size_t)tl + 1 > GAL_NAME_MAX) return false;
+    size_t sl = ll - el;
+    const size_t room = GAL_NAME_MAX - pre - el - (size_t)tl;
+    if (sl > room) sl = room;
+    while (sl > 0 && (leaf[sl - 1] == ' ' || leaf[sl - 1] == '.')) sl--;
+    if (sl == 0) return false;
+    char b[ORB_GAL_NAME_MAX];
+    memcpy(b, leaf, sl);
+    memcpy(b + sl, tail, (size_t)tl);
+    memcpy(b + sl + (size_t)tl, leaf + ll - el, el);
+    b[sl + (size_t)tl + el] = '\0';
+    if (!gal_photo_name_ok(b)) return false;
+    memcpy(out, b, strlen(b) + 1);
+    return true;
+}
+
 /* ---- the sniff (design §5.1-2) -------------------------------------------------------- */
 
 /* One JPEG segment walk over a head: the answer is the marker at the cursor, the flags what it

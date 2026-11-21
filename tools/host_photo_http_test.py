@@ -4782,6 +4782,40 @@ def ck_httpx12(f):
     check(pd(a.get("cclast", "")) == b"4|p1.jpg|Trips/p1.jpg"
           and pd(a.get("ielast", "")) == b"4|p1.jpg|Trips/p1.jpg" and a.get("inval") == "1",
           "its crops row and its index row go with it, by display path")
+    # gal8 (owner, 2026-11-20): a 53-byte name fits the root but not `Trips/` — it goes in cut
+    # to fit, the extension kept, and the answer says what it is called there
+    LONG = "5ef3af51-f88c-4b16-b188-b4a7e644c42b-1_all_226354.jpg"
+    FIT = LONG[:55 - len("Trips/") - 4] + ".jpg"
+    k = move_world(name=LONG)
+    nk = f.key("Trips/" + FIT, 1000)
+    a = ab_call(f, "photo-move", {"name": LONG, "from": "", "to": "Trips"})
+    ab_ok(a, ('{"state":"moved","name":"%s","from":"","to":"Trips","as":"%s"}' % (LONG, FIT)).encode(),
+          "photo-move of a name too long for the album: moved, cut to fit")
+    check(len("Trips/" + FIT) == 55 and f.read(PH + "Trips/" + FIT) == pat(1000)
+          and not f.exists(PH + LONG) and cache_at(f, nk) == list(EXTS5),
+          "it stands in Trips as a 55-byte path, its cache under that path's key")
+    check(pd(a.get("ielast", "")) == ("4|%s|Trips/%s" % (LONG, FIT)).encode(),
+          "and its index row goes to the fitted path")
+    k = move_world(name=LONG)
+    f.file(PH + "Trips/" + FIT, 7)                       # the cut name is taken already
+    FIT2 = LONG[:55 - len("Trips/") - 4 - 4] + " (2).jpg"
+    a = ab_call(f, "photo-move", {"name": LONG, "from": "", "to": "Trips"})
+    check(pd(a.get("status", "")) == b"200 OK" and ('"as":"%s"' % FIT2).encode() in pd(a.get("body", ""))
+          and f.read(PH + "Trips/" + FIT2) == pat(1000) and f.read(PH + "Trips/" + FIT) == pat(7),
+          "a cut name that meets another takes (2), the other untouched")
+    f.reset()
+    f.mkd(PH + "A" * 51)
+    f.file(PH + "abc.jpg", 1000)
+    f.row("abc.jpg", 1000)
+    a = ab_call(f, "photo-move", {"name": "abc.jpg", "from": "", "to": "A" * 51})
+    ab_no(a, "400", "bad name", "photo-move into an album with no room for one byte of name")
+    check(f.exists(PH + "abc.jpg") and a.get("nrename") == "0", "and nothing moves")
+    k = move_world(name=LONG)
+    a = ab_call(f, "photo-copy", {"name": LONG, "from": "", "to": "Trips"})
+    check(pd(a.get("status", "")) == b"200 OK" and ('"as":"%s"' % FIT).encode() in pd(a.get("body", ""))
+          and f.read(PH + "Trips/" + FIT) == pat(1000) and f.read(PH + LONG) == pat(1000),
+          "photo-copy fits the name the same way, the original kept")
+
     k = move_world("Trips")
     nk = f.key("p1.jpg", 1000)
     a = ab_call(f, "photo-move", {"name": "p1.jpg", "from": "Trips", "to": ""})
@@ -5768,9 +5802,9 @@ MUTATIONS2 = [
      "    if (orb_photo_row_by_name(sp, &row))"),
     ("photo-move: the target's clash is not looked for",
      '    if (pc > 0) return gal_ab_no(req, "409 Conflict", "photo exists", got);\n', ""),
-    ("photo-move: a path past the record is let through",
-     "    if (!gal_photo_path(from, name, sp) || !gal_photo_path(to, name, dp) ||",
-     "    if (!gal_photo_path(from, name, sp) || (gal_photo_path(to, name, dp), 0) ||"),
+    ("photo-move: an album with no room for any name is let through",
+     "    if (!gal_fit_leaf(to, name, 1, dleaf)) return gal_ab_no(req, \"400 Bad Request\", \"bad name\", got);\n    const bool fitted",
+     "    (void)gal_fit_leaf(to, name, 1, dleaf);\n    const bool fitted"),
     ("photo-move: a crops carry that failed leaves the cache moved",
      "        if (ce != ESP_OK) {\n            gal_cache_return(okey, nkey);\n            return gal_ab_crops_no(req, ce, got);",
      "        if (ce != ESP_OK) {\n            return gal_ab_crops_no(req, ce, got);"),
@@ -5828,6 +5862,11 @@ MUTATIONS2 = [
      "orb_photos_ready(a->flash_slot)", "orb_photos_ready(orb_app_index_of(a))"),
     ("gal8 state: a shown index other than 0 is no word",
      "    if (c >= 0) return \"shown\";", "    if (c > 0) return \"none\";"),
+    ("gal8 move: a name too long for the album is refused again",
+     "    if (!gal_fit_leaf(to, name, 1, dleaf)) return gal_ab_no(req, \"400 Bad Request\", \"bad name\", got);\n    const bool fitted",
+     "    if (!gal_fit_leaf(to, name, 1, dleaf) || strcmp(dleaf, name)) return gal_ab_no(req, \"400 Bad Request\", \"bad name\", got);\n    const bool fitted"),
+    ("gal8 move: a cut name that meets another is refused instead of numbered",
+     "    for (int k = 2; pc > 0 && k < 100; k++) {", "    for (int k = 2; pc > 0 && k < 2; k++) {"),
     ("gal8 upload: an album the card does not hold is not refused",
      "        if (fa == 0) return gal_refuse(req, \"404 Not Found\", \"{\\\"error\\\":\\\"no such album\\\"}\", 0);",
      ""),

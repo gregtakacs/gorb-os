@@ -2816,55 +2816,84 @@ function rtGate() {
   go.disabled = !rtAllowed();   // the cable card: the firmware row is the added gate
 }
 
+// The dialog's path is the hub's to choose (resetpath.go, F15): it holds the
+// pairing and asks the orb. A paired orb that answers over the LAN is reset by
+// the K2b ask — a card on its glass, settled by its knob — even when it is on
+// the cable too; the cable keeps what only it can do: the firmware erase, and an
+// orb the LAN cannot reach or that has not paired this hub.
+var rtPlan = null;           // the hub's answer for the dialog now open
+var rtOpenSeq = 0;           // which open that answer belongs to
+
+// rtSay writes the one line that says which way the reset goes and what it
+// erases, for the plan and the firmware box as they stand now.
+function rtSay() {
+  const p = rtPlan || { path: "none" };
+  const sub = $("#rt-sub");
+  const why = { unpaired: " The LAN reset needs Orb Manager paired with this orb first.",
+    unreachable: " The orb does not answer over the LAN." }[p.why] || "";
+  if ($("#rt-firmware").checked && p.firmware) {
+    sub.textContent = "Over the cable " + p.port
+      + ": erases the firmware and every setting. No knob press.";
+  } else if (p.path === "lan") {
+    sub.textContent = "Over the LAN at " + p.ip
+      + ": erases Wi-Fi, settings and pairings; apps stay. Then the orb asks for a press of its knob."
+      + (p.firmware ? " To erase the firmware too, tick Firmware: that goes over the cable." : "");
+  } else if (p.path === "lan-old") {
+    sub.textContent = "Over the LAN at " + p.ip
+      + ": erases Wi-Fi and settings. Erasing the firmware needs the USB cable.";
+  } else if (p.path === "cable") {
+    sub.textContent = "Over the cable " + p.port
+      + ": erases Wi-Fi, settings and pairings; apps stay. No knob press." + why;
+  } else {
+    sub.textContent = "plug in the USB cable, then reload this page"
+      + (p.ip ? " \u2014 this board's firmware has no LAN reset door yet" : "");
+  }
+}
+
 $("#mn-resetbtn").onclick = async () => {
   // One flow at a time: a previous card's watch is stopped here, and a card
   // still waiting on its knob is cancelled and awaited now, so the hub is not
   // left holding a card this page forgot about.
   rtCloseFlow();
   await rtCancelPromise;
-  const port = current.port;
+  const port = current.port || "";
   const ip = (current.ip || "").trim();
-  const plain = !!ip && ip.indexOf(":") < 0;
-  // K2 (ruling 60): a paired board is factory-reset over the LAN by asking the
-  // orb — a card on its glass, settled by its knob. The word typed here plays
-  // no part in that ceremony, and the box that collected it is put away.
-  const ask = !port && plain && current.auth === true;
   const go = $("#rt-go");
   const row = $("#rt-firmwarew");
-  rtPutAway(row, !port);                      // an erase is a cable decision, always
   row.querySelector("input").checked = false;
   $("#rt-firmware").checked = false;
-  $("#rt-firmware").disabled = !port;         // lonely is cable-only, whatever the board runs
   $("#rt-word").value = "";
   $("#rt-state").textContent = "";
   $("#rt-choices").hidden = false;
   $("#rt-settings").checked = true;
   $("#rt-settings").disabled = false;
-  if (port) {
-    go.dataset.mode = "erase";
-    go.dataset.lanmode = "";
-    $("#rt-sub").textContent = "on cable " + port
-      + " \u2014 settings only; the firmware erase needs the cable";
-  } else if (ask) {
-    go.dataset.mode = "lan";
-    go.dataset.lanmode = "ask";
-    $("#rt-sub").textContent = "over the LAN at " + ip
-      + " \u2014 settings only; the orb asks for a press of its knob";
-  } else if (plain && tabFwAtLeast(1, 1, 18)) {
-    go.dataset.mode = "lan";
-    go.dataset.lanmode = "old";
-    $("#rt-sub").textContent = "over the LAN at " + ip
-      + " \u2014 settings only; the firmware erase needs the cable";
-  } else {
-    go.dataset.mode = "none";
-    go.dataset.lanmode = "";
-    $("#rt-choices").hidden = true;
-    $("#rt-sub").textContent = "plug in the USB cable, then reload this page"
-      + (plain ? " \u2014 this board's firmware has no LAN reset door yet" : "");
-  }
-  rtPutAway($("#rt-wordrow"), go.dataset.lanmode !== "old");
-  go.disabled = go.dataset.mode === "none";
+  go.dataset.mode = "none";
+  go.dataset.lanmode = "";
+  go.disabled = true;
+  rtPutAway(row, true);
+  rtPutAway($("#rt-wordrow"), true);
+  rtPlan = null;
+  $("#rt-sub").textContent = "checking how to reach the orb\u2026";
   $("#rt-mask").hidden = false;
+  const open = ++rtOpenSeq;
+  let plan = null;
+  try {
+    const r = await hubFetch("/api/orb/reset/path?ip=" + encodeURIComponent(ip)
+      + "&port=" + encodeURIComponent(port));
+    const d = await r.json().catch(() => null);
+    if (r.ok && d && typeof d.path === "string") plan = d;
+  } catch (e) { /* the hub did not answer: the cable alone, below */ }
+  if (open !== rtOpenSeq || $("#rt-mask").hidden) return;   // closed or reopened meanwhile
+  rtPlan = plan || { path: port ? "cable" : "none", port, ip: "", firmware: !!port };
+  const mode = { lan: ["lan", "ask"], "lan-old": ["lan", "old"], cable: ["erase", ""] }[rtPlan.path]
+    || ["none", ""];
+  go.dataset.mode = mode[0];
+  go.dataset.lanmode = mode[1];
+  $("#rt-choices").hidden = mode[0] === "none";
+  rtPutAway(row, !rtPlan.firmware);           // an erase is a cable decision, always
+  rtPutAway($("#rt-wordrow"), go.dataset.lanmode !== "old");
+  rtSay();
+  go.disabled = go.dataset.mode === "none";
 };
 
 for (const id of ["#rt-settings", "#rt-firmware"])
@@ -2932,6 +2961,7 @@ $("#rt-firmwarew-box").onchange = (e) => {
   $("#rt-firmware").checked = armed;
   if (armed) $("#rt-settings").checked = true;
   $("#rt-settings").disabled = armed;
+  rtSay();      // the line follows the box: the firmware erase is the cable's
   rtGate();
 };
 

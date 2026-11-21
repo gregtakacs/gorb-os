@@ -628,8 +628,9 @@
     <div id="rt-choices">
       <label class="check"><input type="checkbox" id="rt-settings" checked>
         <span>Settings — Wi-Fi password, time zone, name. The orb keeps its firmware.</span></label>
-      <label class="check"><input type="checkbox" id="rt-firmware">
-        <span>Firmware — erase the software as well. The orb stops being an orb and waits to be set up again.</span></label>
+      <!-- The firmware erase's state, read by every arm of the press. Its one
+           visible row is #rt-firmwarew below, shown only while a cable is held. -->
+      <input type="checkbox" id="rt-firmware" hidden>
     </div>
     <!-- Only v1.1.18 boards take the settings wipe over the LAN on a typed word:
          their door reads the query, has no card, and never asks the orb. Paired
@@ -641,7 +642,7 @@
     <!-- The firmware erase is a whole reflash decision, not a checkbox under
          the choices: cable-only, and it gates the press by itself. -->
     <label class="check" id="rt-firmwarew" hidden><input type="checkbox" id="rt-firmwarew-box">
-      <span>Firmware — erase the software as well.</span></label>
+      <span>Firmware — erase the software as well. This goes over the cable; the orb stops being an orb until it is flashed again.</span></label>
     <p class="hint" id="rt-state"></p>
     <div class="row">
       <button id="rt-go" class="danger" disabled>Reset</button>

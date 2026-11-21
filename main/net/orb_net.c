@@ -240,6 +240,8 @@ static volatile bool s_provisioning;   /* booted with no credentials at all */
  * device the AP is the only door there is, and rebooting returns to the same
  * branch. Latched once where the boot branch reads NVS, never re-read after. */
 static volatile bool s_prov_recovery_session;
+/* The boot's own JOIN is queued behind esp_wifi_start: STA_START must not connect first. */
+static volatile bool s_boot_join;
 
 /* ── D2: the reboot-to-provisioning intent flag ────────────────────────────
  * One word of RTC NOINIT memory, and nothing else. Chosen over NVS because its
@@ -2038,6 +2040,13 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         /* During provisioning there is no station profile to associate with yet,
          * so do not fire a connect() that can only fail — the user has not
          * submitted credentials. The join endpoint starts it instead. */
+        /* Except on the boot that is about to push the stored profile (s_boot_join): a
+         * connect here runs on the driver's own cached copy in nvs.net80211, and the boot
+         * JOIN's set_config then met "sta is connecting, cannot set config" —
+         * ESP_ERR_WIFI_STATE on every boot (bench integration-7, console-01 08:01:57), with
+         * the station associating on whatever the cache held rather than on `storage`'s
+         * pair. The JOIN connects itself; this start only spends the flag. */
+        if (s_boot_join) { s_boot_join = false; break; }
         if (!s_provisioning) esp_wifi_connect();
         break;
 
@@ -10505,6 +10514,7 @@ esp_err_t orb_net_start(void)
      * meanwhile and the page is re-sent on the return. Return the ring before the
      * error check: a stranded loan would freeze the dial for the whole boot. */
     const size_t ring_lease = s_provisioning ? display_dma_borrow() : 0;
+    s_boot_join = !s_provisioning && s_net_q != NULL;   /* the JOIN below connects, not STA_START */
     const esp_err_t ws_err = esp_wifi_start();
     if (ring_lease) display_dma_return();
     ESP_RETURN_ON_ERROR(ws_err, TAG, "wifi_start");
@@ -10523,6 +10533,7 @@ esp_err_t orb_net_start(void)
     if (!s_provisioning && !net_post_join(ssid, pass)) {
         /* Queue missing (bring-up OOM): apply here so a correctly-configured
          * orb still reaches its network on first boot. */
+        s_boot_join = false;
         const esp_err_t je = net_apply_sta_config(ssid, pass);
         if (je != ESP_OK) ESP_LOGW(TAG, "initial join failed: %s (will retry)",
                                    esp_err_to_name(je));

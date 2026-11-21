@@ -53,6 +53,18 @@ bool orb_confirm_busy(void)
     return b;
 }
 
+bool orb_confirm_would_busy(void)
+{
+    const char *me = pcTaskGetName(NULL);
+    if (me && strcmp(me, ORB_CONFIRM_UI_TASK) == 0) return true;   /* the ask's own refusal */
+    /* F14: the ask's two BUSY verdicts, in the ask's lock order — the other cards on their
+     * lock first, then the confirm lock (inside orb_confirm_busy) — and nothing armed. */
+    const bool held = s_guard_enter != NULL && s_guard_enter();
+    const bool busy = held || orb_confirm_busy();
+    s_guard_leave();
+    return busy;
+}
+
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
 {
     /* Never the LVGL task: the card that answers this ask is painted there, so

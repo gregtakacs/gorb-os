@@ -400,17 +400,17 @@ func TestOtherCardHoldsTheGlassRefusesTheOTAAsk(t *testing.T) {
 	}
 }
 
-// k2Install writes an older container over an installed row, asks the dial to install it, and returns
-// the sentence the job left in the ledger — the only way to read a refusal the door 200'd for. Signed,
-// because every test here is at a double the gate is up on.
-func k2Install(t *testing.T, srv *httptest.Server, id string, secret []byte,
-	slug, title, version string) string {
+// k2InstallReply writes an older container over an installed row, asks the dial to install it, and
+// returns the sentence the job left in the ledger and the door's own reply (F14: a busy glass is
+// refused there). Signed, because every test here is at a double the gate is up on.
+func k2InstallReply(t *testing.T, srv *httptest.Server, id string, secret []byte,
+	slug, title, version string) (string, probe) {
 	t.Helper()
 	if p := signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/sd/app?overwrite=1",
 		k1App(slug, title, version)); p.status != 200 {
 		t.Fatalf("the card write -> %d %s", p.status, p.body)
 	}
-	signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/apps/install?id="+slug, nil)
+	post := signedBy(t, srv, id, secret, http.MethodPost, "/api/v1/apps/install?id="+slug, nil)
 	p := signedBy(t, srv, id, secret, http.MethodGet, "/api/v1/apps", nil)
 	var got struct {
 		TryWhy string `json:"try_why"`
@@ -418,7 +418,7 @@ func k2Install(t *testing.T, srv *httptest.Server, id string, secret []byte,
 	if err := json.Unmarshal([]byte(p.body), &got); err != nil {
 		t.Fatalf("apps body is not JSON: %s", p.body)
 	}
-	return got.TryWhy
+	return got.TryWhy, post
 }
 
 // k2Row is k1Row with the signature the listing needs at a double this file runs enforced.
@@ -450,9 +450,9 @@ func installedHue() func(*Orb) {
 }
 
 // TestOtherCardHoldsTheGlassRefusesTheInstallAsk is the same three collisions one door over: an older
-// app install under a reset card, under a begun pairing, and under a pairing on the glass. The install
-// door has no confirm_busy of its own to answer with, so it answers the firmware's sentence, and the
-// row it refused keeps the seal and the stamp it had.
+// app install under a reset card, under a begun pairing, and under a pairing on the glass. F14: the
+// install door refuses in its reply, 409 confirm_busy as the OTA door does, with the firmware's
+// sentence in detail and the same in the ledger, and the row it refused keeps its seal and stamp.
 func TestOtherCardHoldsTheGlassRefusesTheInstallAsk(t *testing.T) {
 	for _, which := range []string{"reset", "begun", "glass"} {
 		t.Run(which, func(t *testing.T) {
@@ -460,9 +460,13 @@ func TestOtherCardHoldsTheGlassRefusesTheInstallAsk(t *testing.T) {
 			cancel := otherCard(t, f, srv, id, secret, which)
 			defer cancel()
 
-			why := k2Install(t, srv, id, secret, "hue", "Hue", "v1.0.0+1111111")
+			why, post := k2InstallReply(t, srv, id, secret, "hue", "Hue", "v1.0.0+1111111")
 			if why != "another question is on the orb's glass; try again" {
 				t.Errorf("install under the %s card left %q, want the busy sentence", which, why)
+			}
+			if post.status != 409 || !strings.Contains(post.body, `"error":"confirm_busy"`) ||
+				!strings.Contains(post.body, `"detail":"another question is on the orb's glass; try again"`) {
+				t.Errorf("install under the %s card -> %d %s, want 409 confirm_busy", which, post.status, post.body)
 			}
 			row := k2Row(t, srv, id, secret, "hue")
 			if row == nil {
@@ -484,9 +488,12 @@ func TestInstallUnderAHeldOtdaCardIsRefused(t *testing.T) {
 	f, srv, id, secret, ans := heldCard(t, 8*time.Second, installedHue())
 	cardUp(t, f)
 
-	why := k2Install(t, srv, id, secret, "hue", "Hue", "v1.0.0+1111111")
+	why, post := k2InstallReply(t, srv, id, secret, "hue", "Hue", "v1.0.0+1111111")
 	if why != "another question is on the orb's glass; try again" {
 		t.Errorf("the install under the held OTA card left %q", why)
+	}
+	if post.status != 409 || !strings.Contains(post.body, `"error":"confirm_busy"`) {
+		t.Errorf("the install under the held OTA card -> %d %s, want 409 confirm_busy", post.status, post.body)
 	}
 	f.Knob(true) // the OTA keeps its promise, which is the point of refusing the install
 	if a := <-ans; a.status != 200 {

@@ -30,6 +30,10 @@ Cases (spec docs/specs/i6-1-install-answer.md):
                                 first's answer
  12 everywhere                  no body says "card job"; lock and heap balance;
                                 ASan/UBSan clean (the runner would die otherwise)
+ 13 another card on the glass   (F14) a downgrade answers 409 confirm_busy, the knob
+                                is never asked; an upgrade still installs; the race
+                                (card arrives after the probe) answers confirming
+                                and try_error says confirm_busy
 
 --root DIR lifts from another checkout: against the PRE-FIX tree (d052b5ed) the
 harness still compiles, calls the old two-argument orb_app_install_post, and case 1
@@ -37,7 +41,7 @@ must FAIL on behaviour — a 200 where a 403 is owed. That is the finding.
 
 --mutations plants the named defects into the lifted text; every one must turn a
 case red: no-copying (2), no-signature-kind (1), no-seq-guard (11), no-escape (9),
-publish-after-copy (2), try-error-never (1).
+publish-after-copy (2), try-error-never (1), no-confirming (5), no-busy-probe (13).
 
 Run:  python3 tools/host_app_install_answer_test.py
       python3 tools/host_app_install_answer_test.py --mutations
@@ -194,6 +198,8 @@ static char g_ctype[64];
 static int      g_verdict          = ORB_SIG_UNSIGNED;  /* scripted check outcome */
 static int      g_devmode          = 0;
 static int      g_confirm          = ORB_CONFIRM_YES;
+static int      g_glass_held       = 0;   /* F14: a pairing/reset card or another ask is up */
+static int      g_ask_calls;              /* F14: knob asks the ladder made */
 static int      g_have_partition   = 1;
 static int      g_mounted          = 1;
 static int      g_slots_full       = 0;
@@ -428,9 +434,14 @@ void orb_sig_app_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
 bool orb_sigstore_devmode(void) { return g_devmode != 0; }
 void orb_sigstore_downlog(const char *kind, const char *from, const char *to)
 { (void)kind; (void)from; (void)to; g_downlog_calls++; }
+/* F14: the probe answers what the glass holds; the ask under a held glass refuses at once,
+ * exactly as the real one does, whatever the knob script says. */
+bool orb_confirm_would_busy(void) { return g_glass_held != 0; }
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
 {
     (void)title; (void)body; (void)timeout_ms;
+    g_ask_calls++;
+    if (g_glass_held) return ORB_CONFIRM_BUSY;
 #ifndef PRE_FIX
     if (!(s_ans_decided == s_ans_posted && s_ans.state == ORB_APP_ANS_CONFIRMING))
         g_viol |= V_NO_CONFIRM_PUBLISH;
@@ -632,6 +643,7 @@ static void set_var(const char *key, const char *val)
     SETK("verdict") g_verdict = (int)iv;
     else SETK("devmode") g_devmode = (int)iv;
     else SETK("confirm") g_confirm = (int)iv;
+    else SETK("glass_held") g_glass_held = (int)iv;
     else SETK("have_partition") g_have_partition = (int)iv;
     else SETK("mounted") g_mounted = (int)iv;
     else SETK("slots_full") g_slots_full = (int)iv;
@@ -684,6 +696,8 @@ int main(void)
                    pct(orb_app_install_try_why()), pct(orb_app_install_try_error()));
 #endif
             fflush(stdout);
+        } else if (!strcmp(verb, "ASKS")) {
+            printf("ASKS %d\n", g_ask_calls); fflush(stdout);
         } else if (!strcmp(verb, "WAIT")) {
             ans_wait_jobs();
             printf("WAIT 0\n"); fflush(stdout);
@@ -832,6 +846,8 @@ MUTANTS = [
     ("try-error-never",    mut_line("try_code_note((e == ESP_OK)",
                                     "    try_code_note(NULL);"),         "case1"),
     ("no-confirming",      mut_drop("ans_publish_confirming(installed_v, h->version);"), "case5"),
+    ("no-busy-probe",      mut_line("if (orb_confirm_would_busy()) {",
+                                    "        if (0) {"),                 "case13"),
 ]
 
 # ---- the harness: one build of the lifted door plus the command pipe ----------
@@ -897,7 +913,8 @@ class Harness:
     def defaults(self):
         for k, v in (("verdict", "1"), ("devmode", "0"), ("confirm", "1"),
                      ("have_partition", "1"), ("mounted", "1"), ("slots_full", "0"),
-                     ("sig_delay_us", "0"), ("land_ret", "1"), ("row", "-"), ("rowver", "-")):
+                     ("sig_delay_us", "0"), ("land_ret", "1"), ("row", "-"), ("rowver", "-"),
+                     ("glass_held", "0")):
             self.setv(k, v)
         self.cmd("CLRVIOL")
         self.cmd("WAIT")
@@ -908,6 +925,9 @@ class Harness:
         body = unquote(body)
         self.bodies.append(body)
         return status, int(blen), body
+
+    def asks(self):
+        return int(self.cmd("ASKS").split()[1])
 
     def tryv(self):
         r = self.cmd("TRY")
@@ -936,6 +956,7 @@ class Harness:
         return rc
 
 # ---- the battery ----------------------------------------------------------------
+BUSY_SENT = "another question is on the orb's glass; try again"
 K1_SENT = ("this app is not signed by a key this orb trusts; "
            "turn on developer mode in Settings to install it")
 GEOM = bytes((i * 7 + 3) & 0xFF for i in range(128))
@@ -1144,6 +1165,42 @@ class Battery:
         s = h.show()
         self.check("case11 late-decision-counted", s["decided"] == 2 and s["copy"] > 0, s)
         h.setv("sig_delay_us", "0")
+        # ---- 13 (F14): another card holds the glass. The downgrade's reply is the refusal —
+        # 409 confirm_busy, the OTA door's word — never a confirming no card follows; the knob
+        # is not asked and nothing is copied. The signature still ran first (the ladder order).
+        h.defaults(); h.setv("verdict", "0"); h.setv("row", "ansplain"); h.setv("rowver", "v9.9.9")
+        h.setv("glass_held", "1"); s0 = h.show(); a0 = h.asks()
+        st, n, b = h.door("id=ansplain")
+        h.cmd("WAIT")
+        self.jcheck("case13 glass-held-answers-409-confirm-busy", st, "409 Conflict", b,
+                    {"error": "confirm_busy", "stem": "ansplain", "detail": BUSY_SENT})
+        stem, why, err = h.tryv()
+        self.check("case13 glass-held-try-trio",
+                   (stem, why, err) == ("ansplain", BUSY_SENT, "confirm_busy"), repr((stem, why, err)))
+        self.check("case13 glass-held-no-ask-no-copy",
+                   h.asks() == a0 and d(s0, "copy") == 0 and d(s0, "erase") == 0
+                   and d(s0, "sig") == 1 and h.show()["viol"] == 0, (h.asks() - a0, h.show()))
+        # an upgrade under the same card asks nothing, so the probe never refuses it
+        h.setv("rowver", "v0.0.1"); s0 = h.show(); a0 = h.asks()
+        st, n, b = h.door("id=ansplain")
+        h.cmd("WAIT")
+        self.jcheck("case13 glass-held-upgrade-still-installs", st, "200 OK", b,
+                    {"state": "installing", "checked": True})
+        self.check("case13 glass-held-upgrade-no-ask", h.asks() == a0 and d(s0, "copy") == 1,
+                   (h.asks() - a0, h.show()))
+        # the accepted race: the glass was free at the probe and a card beat the ask. The
+        # reply already said confirming; the late refusal still lands as confirm_busy.
+        h.setv("rowver", "v9.9.9"); h.setv("glass_held", "0"); h.setv("confirm", "4")
+        s0 = h.show(); a0 = h.asks()
+        st, n, b = h.door("id=ansplain")
+        h.cmd("WAIT")
+        self.jcheck("case13 race-answers-confirming", st, "200 OK", b,
+                    {"state": "confirming", "from": "v9.9.9", "to": "v1.0.0"})
+        stem, why, err = h.tryv()
+        self.check("case13 race-lands-confirm-busy-in-try",
+                   (why, err) == (BUSY_SENT, "confirm_busy") and h.asks() == a0 + 1
+                   and d(s0, "copy") == 0, repr((why, err, h.asks() - a0)))
+        h.setv("confirm", "1")
         # ---- 12: the everywhere rules over every reply this battery drew
         st, n, b = h.door("")
         self.jcheck("case12 missing-id-400", st, "400 Bad Request", b,

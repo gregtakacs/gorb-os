@@ -97,6 +97,13 @@ void orb_confirm_install_guard(bool (*enter)(void), void (*leave)(void));
  * asker (the card is up, or its answer is on its way back). Takes only the confirm lock, so a
  * caller holding s_auth_mu may call it (the lock order above). */
 bool orb_confirm_busy(void);
+/* F14: true when an ask made right now would answer ORB_CONFIRM_BUSY without arming — another
+ * card (pairing, factory reset) holds the glass, an ask is already in flight, or the caller is
+ * the LVGL task. Arms nothing and waits on nothing: a door whose reply must carry its first
+ * decision (the LAN app install) asks this BEFORE it promises a card, then asks for real; a card
+ * that arrives between the two is still answered BUSY by orb_confirm_ask. Takes the guard's lock
+ * then the confirm lock, the ask's own order — so never call it holding the confirm lock. */
+bool orb_confirm_would_busy(void);
 
 #ifdef __cplusplus
 }

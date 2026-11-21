@@ -109,10 +109,12 @@ is), e.g. `ans_refuse("bad_file", 422);`. A refusal with no kind recorded is `"i
 | `sig_gate` `ORB_SIG_NOMEM` | as today | `no_memory` | 503 |
 | settings table read / unpack, schema CRC | as today | `bad_file` | 422 |
 | `install_decide` refuses (size, wasm bound, quota, cap, slot range) | `v.why` | `no_room` | 507 |
+| F14: a LAN downgrade while another card holds the glass (pairing, reset, another ask): `orb_confirm_would_busy()` before `confirming` is published | "another question is on the orb's glass; try again" | `confirm_busy` | 409 |
 
 After the knob card has gone up (the door has already answered `confirming`), or after the copy
 started (`installing`), outcomes are asynchronous and recorded only in `try_*` with these codes:
-`confirm_busy` (ORB_CONFIRM_BUSY), `downgrade_not_confirmed` (NO or TIMEOUT), `no_room` (registry
+`confirm_busy` (ORB_CONFIRM_BUSY from the ask itself — only a card that arrived between the F14
+probe and the ask, an accepted race), `downgrade_not_confirmed` (NO or TIMEOUT), `no_room` (registry
 full), `flash` (any erase/copy/read-back/seal/header failure), and the table's codes for anything
 after the knob that refuses (settings, schema, decide).
 

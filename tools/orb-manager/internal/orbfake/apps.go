@@ -622,6 +622,8 @@ func (o *Orb) sealWordsLocked(a *CardApp) (sig, role, held string) {
 // copy. A 0 marks a kind decided only after the door has answered — the knob's outcome, a
 // flash failure — which reaches a caller in the apps list's try_error and never in a reply.
 // no_room is both: install_decide refuses before the copy (507), a full registry after it.
+// confirm_busy is both too (F14): another card on the glass is refused before the knob card is
+// promised (409, the OTA door's word); a card that beats the ask by a moment reaches try_error.
 //
 // The double answers every refusal through this table (installRefusalLocked), so the set
 // here is the set it can answer; firmware_contract_test.go holds it equal to the C source.
@@ -638,7 +640,7 @@ var AppInstallCodes = map[string]int{
 	"signature":               403,
 	"no_room":                 507,
 	"install_failed":          500,
-	"confirm_busy":            0,
+	"confirm_busy":            409,
 	"downgrade_not_confirmed": 0,
 	"flash":                   0,
 }
@@ -661,7 +663,7 @@ type installVerdict struct {
 	ask      bool   // the knob card went up: the door answers confirming
 	from, to string // the installed stamp and the incoming one, when ask
 	// lateCode and lateWhy are a refusal reached after the door's decision: the knob card's
-	// outcome (busy, cancelled, timed out), or a filed refusal behind the card or behind the
+	// outcome (cancelled, timed out), or a filed refusal behind the card or behind the
 	// copy. They reach the caller only through try_*: the door has already answered.
 	lateCode, lateWhy string
 
@@ -893,24 +895,28 @@ func (o *Orb) installGateLocked(a *CardApp) installVerdict {
 	if v.ask {
 		// The install ask is the same card K1's OTA route raises, and the slot says whether it can
 		// go up at all: any card already on the glass — a held OTA, a pairing, a reset, or this
-		// fixture filing "busy" — answers with the sentence the firmware's install task answers
-		// ORB_CONFIRM_BUSY with. "hold" is the OTA route's own answer, and this gate cannot wait
-		// for a knob it would wait under o.mu: the card is up for the length of this call, and the
-		// answer is the one an orb with nobody standing at it gives. ki-2 names this the omission.
+		// fixture filing "busy" — is refused BEFORE the door promises a card (F14), 409
+		// confirm_busy with the firmware's sentence, as orb_confirm_would_busy refuses it there.
+		// The firmware's narrow race (a card arriving between that probe and the ask: 200
+		// confirming, then try_error confirm_busy) is not modelled: this gate holds o.mu
+		// throughout, so no card can arrive in between. "hold" is the OTA route's own answer,
+		// and this gate cannot wait for a knob it would wait under o.mu: the card is up for the
+		// length of this call, and the answer is the one an orb with nobody standing at it
+		// gives. ki-2 names this the omission.
+		busy := installVerdict{code: "confirm_busy", why: "another question is on the orb's glass; try again"}
+		if d.KnobAnswer == "busy" {
+			return busy
+		}
 		title, body := appConfirmWords(a.InstalledVersion, a.Version,
 			confirmKind(a.InstalledVersion, a.Version))
 		if !o.confirmBeginLocked(title, body) {
-			v.lateCode, v.lateWhy = "confirm_busy", "another question is on the orb's glass; try again"
-			return v
+			return busy
 		}
 		o.confirmEndLocked()
 		switch d.KnobAnswer {
 		case "press":
 			d.Downlog = append(d.Downlog,
 				"app "+a.Slug+" "+a.slotVersion()+" -> "+a.Version)
-		case "busy":
-			v.lateCode, v.lateWhy = "confirm_busy", "another question is on the orb's glass; try again"
-			return v
 		default:
 			v.lateCode, v.lateWhy = "downgrade_not_confirmed", "the older version was not allowed on the orb"
 			return v

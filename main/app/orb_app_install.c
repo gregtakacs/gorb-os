@@ -1143,6 +1143,18 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
         const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
         char title[16], body[161];
         app_confirm_words(installed_v, h->version, which, title, body);
+        /* F14: the door's reply is this job's first decision, so a card that cannot go up
+         * (a pairing or reset card holds the glass, or another ask is out) is refused HERE,
+         * 409 confirm_busy as the OTA door answers, before confirming is promised. A card
+         * that arrives between this probe and the ask is the BUSY branch below: the reply
+         * already said confirming, and try_error still records confirm_busy. */
+        if (orb_confirm_would_busy()) {
+            ans_refuse("confirm_busy", 409);
+            ret = install_failed(ESP_ERR_INVALID_STATE,
+                                 "another question is on the orb's glass; try again",
+                                 why, whysz);
+            goto out;
+        }
         ans_publish_confirming(installed_v, h->version);   /* the door answers confirming */
         const orb_confirm_t ans = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
         if (ans == ORB_CONFIRM_YES) {

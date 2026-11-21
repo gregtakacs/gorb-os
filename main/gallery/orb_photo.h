@@ -166,6 +166,10 @@ esp_err_t orb_photo_request(const char *name);
  * index, or no worker, answers false and the walk lists the file later. */
 bool orb_photo_note_added(const char *name, uint32_t size);
 
+/* The last walk's folder tallies: folders it could not use (a bad name) and folders past the
+ * table's 16th. 0 and 0 before the first walk. Read by the gallery's state route. */
+void orb_photo_walk_tallies(uint32_t *folders_bad, uint32_t *folders_more);
+
 /* Re-walk: G3 after add/delete-all. Queues; answers at once; a duplicate parked WAKE
  * collapses into the one already there. */
 void orb_photo_invalidate(void);

@@ -2490,7 +2490,8 @@ const orb_app_t *orb_app_find_slug(const char *slug)
     return (!fx_appoff && slug && !strcmp(slug, "gallery")) ? &fx_app : NULL;
 }
 int orb_app_index_of(const orb_app_t *a) { (void)a; return 7; }
-int32_t orb_photos_ready(int slot) { (void)slot; return fx_ready; }
+static int fx_ready_slot = -99;                       /* gal8: the slot the route asked about */
+int32_t orb_photos_ready(int slot) { fx_ready_slot = slot; return fx_ready; }
 
 /* the album table: root first, folders in name order, index 0's name the empty string
  * the engine really answers. albrc scripts the sentinel count() and name() answer. */
@@ -2554,6 +2555,8 @@ static void reset_all(void)
     fx_reqrc = fx_qrc = fx_csv = 0;
     for (int i = 0; i < FX_NCFG; i++) fx_store[i] = -1;   /* first run: the manifest's def */
     fx_app = (orb_app_t){0};
+    fx_app.flash_slot = 5;                            /* gal8: distinct from orb_app_index_of's 7 */
+    fx_ready_slot = -99;
     fx_app.settings = fx_desc; fx_app.n_settings = FX_NCFG;
     memset(&fx_svc, 0, sizeof fx_svc);
     fx_svc.cfg_get = fx_cfg_get; fx_svc.cfg_set = fx_cfg_set;
@@ -2631,7 +2634,7 @@ static void call_now(const char *method, const char *uri)
            fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css, fx_aborts, fx_bat,
            fx_wopen, fx_wpeak, fx_wbad, fx_ncfg, fx_ie, fx_ccn, fx_rm_n);
     pct_put("ielast", fx_ielast);
-    printf(" noted=%d", fx_noted);
+    printf(" noted=%d rslot=%d", fx_noted, fx_ready_slot);
     pct_put("notedname", fx_notedname);
     pct_put("cclast", fx_cclast);
     pct_put("status", fx_status);
@@ -4992,6 +4995,16 @@ def ck_httpx11(f):
           and a.get("ncfg") == "0",
           "GET state answers the one object, root spelled Gallery, rung answered as ms")
 
+    # gal8 (Gold, 2026-11-20): a card up answers its index, and the viewer is asked by the app's
+    # flash slot — the registry index answered DENIED for every card app
+    f.reset()
+    f.alb("", 12)
+    f.knob("ready=3")
+    a = f.call(URIS["state"])
+    check(b'"ready":"shown"' in pd(a.get("body", "")) and a.get("rslot") == "5",
+          "a photo up (ready() answers its index 3) is \"shown\", asked of the app's flash slot (%s)"
+          % a.get("rslot"))
+
     # ---- row 2: no card. The settings still answer; albums is empty and ready says so.
     f.reset()
     f.knob("mounted=0 ready=-2")
@@ -5811,6 +5824,10 @@ MUTATIONS2 = [
     ("gal8 upload: every part is listed, not only the original",
      "    if (part == GAL_PART_ORIG) (void)orb_photo_note_added(name, (uint32_t)clen);",
      "    (void)orb_photo_note_added(name, (uint32_t)clen);"),
+    ("gal8 state: the viewer asked by the registry index again",
+     "orb_photos_ready(a->flash_slot)", "orb_photos_ready(orb_app_index_of(a))"),
+    ("gal8 state: a shown index other than 0 is no word",
+     "    if (c >= 0) return \"shown\";", "    if (c > 0) return \"none\";"),
     ("gal8 upload: an album the card does not hold is not refused",
      "        if (fa == 0) return gal_refuse(req, \"404 Not Found\", \"{\\\"error\\\":\\\"no such album\\\"}\", 0);",
      ""),

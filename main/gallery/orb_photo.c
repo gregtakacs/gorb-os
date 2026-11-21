@@ -4019,6 +4019,14 @@ esp_err_t orb_photo_request(const char *name)
     return ESP_OK;
 }
 
+/* The walk's folder tallies for the state route (gal7-2 §3): the strong half of the route's weak
+ * seam, which had stood alone and answered 0 and 0 whatever the walk had skipped. */
+void orb_photo_walk_tallies(uint32_t *folders_bad, uint32_t *folders_more)
+{
+    if (folders_bad) *folders_bad = gal_walk_folders_bad;
+    if (folders_more) *folders_more = gal_walk_folders_more;
+}
+
 bool orb_photo_note_added(const char *name, uint32_t size)
 {
     if (!started() || name == NULL || !gal_photo_path_ok(name)) return false;

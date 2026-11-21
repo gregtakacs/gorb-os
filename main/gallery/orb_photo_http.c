@@ -1085,6 +1085,7 @@ static const char *const GAL_ORDER_WORD[2] = { "in turn", "shuffled" };
 
 static const char *gal_ready_word(int32_t c)
 {
+    if (c >= 0) return "shown";         /* ready() answers the card's index when one is up */
     switch (c) {
     case ORB_PHOTOS_OK:      return "shown";
     case ORB_PHOTOS_DENIED:  return "denied";
@@ -1220,7 +1221,11 @@ static int gal_state_body(char *out, size_t cap)
                   "\"interval_ms\":%d,\"order\":\"%s\",",
                   paused ? "true" : "false", (int)album, GAL_TRANS_WORD[ti],
                   (int)GAL_TRANS_MS[mi], (int)GAL_INTERVAL_MS[ii], GAL_ORDER_WORD[oi]);
-    const int32_t ready = (a != NULL) ? orb_photos_ready(orb_app_index_of(a)) : ORB_PHOTOS_NONE;
+    /* the viewer's table is indexed by the app's flash slot, as the wasm imports index it — not
+     * by the registry's index, which answered DENIED for every card app (Gold, 2026-11-20: the
+     * page said "denied" with the slideshow on the glass) */
+    const int32_t ready = (a != NULL && a->flash_slot >= 0) ? orb_photos_ready(a->flash_slot)
+                                                            : ORB_PHOTOS_NONE;
     GAL_STATE_APP("\"ready\":\"%s\",", gal_ready_word(ready));
     GAL_STATE_APP("\"next_in_ms\":%d}", (int)gal_next_in_ms(paused != 0));
     return (int)n;

@@ -32,7 +32,14 @@ EXT_RAM_BSS_ATTR static big_t s_ilive[ORB_BIGALLOC_ILIVE];
 /* The internal table as it stood at internal RAM's lowest free yet (seen at a tracked alloc):
  * who held it at the worst moment, read later when the replies go through again. */
 EXT_RAM_BSS_ATTR static big_t s_isnap[ORB_BIGALLOC_ILIVE];
-static uint32_t s_isnap_free = UINT32_MAX, s_isnap_ms, s_isnap_n;
+static uint32_t s_isnap_free = UINT32_MAX, s_isnap_ms, s_isnap_n, s_isnap_tracked, s_isnap_size;
+static char s_isnap_task[8];                 /* the taker whose alloc made the low */
+/* The heap's own minimum, when it fell between two looks: the low came where no look ran (a
+ * small block taken with the flash cache off — a flash write — or before the hooks saw it). */
+static uint32_t s_ioff_n, s_ioff_b;           /* internal allocs with the cache off, and bytes */
+static uint32_t s_unseen_min = UINT32_MAX, s_unseen_ms, s_unseen_off_n;
+static uint32_t s_seen_min = UINT32_MAX, s_off_n_at_look;
+
 static uint32_t s_hist_at, s_count, s_dropped, s_live_bytes, s_peak_bytes;
 static uint32_t s_icount, s_idropped, s_iblind, s_ibytes;
 static uint32_t s_ilargest_low = UINT32_MAX, s_ifree_low = UINT32_MAX, s_ilow_at_ms;
@@ -41,6 +48,39 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static esp_timer_handle_t s_timer;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+/* A new low of internal free: the table copied, with who took the block that made it (any size:
+ * the true bottom comes from lwIP's and the radio's small blocks, which the table does not keep). */
+static void low_check(uint32_t size)   /* flash: called with the cache on only */
+{
+    const uint32_t ifree = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const uint32_t imin = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    if (imin < s_seen_min) {                  /* it fell since the last look */
+        if (imin < ifree && imin < s_unseen_min) {
+            s_unseen_min = imin;
+            s_unseen_ms = now_ms();
+            s_unseen_off_n = s_ioff_n - s_off_n_at_look;
+        }
+        s_seen_min = imin;
+    }
+    s_off_n_at_look = s_ioff_n;
+    if (ifree >= s_isnap_free) return;
+    TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    const char *tn = me ? pcTaskGetName(me) : NULL;
+    portENTER_CRITICAL_SAFE(&s_mux);
+    if (ifree < s_isnap_free) {
+        memcpy(s_isnap, s_ilive, sizeof s_isnap);
+        s_isnap_free = ifree;
+        s_isnap_ms = now_ms();
+        s_isnap_n++;
+        s_isnap_tracked = s_ibytes;
+        s_isnap_size = size;
+        size_t i = 0;
+        for (; tn && i + 1 < sizeof s_isnap_task && tn[i]; i++) s_isnap_task[i] = tn[i];
+        s_isnap_task[i] = 0;
+    }
+    portEXIT_CRITICAL_SAFE(&s_mux);
+}
 
 /* The taker: four return addresses above the allocator, from the frame we are called in. */
 static void take_pcs(uint32_t pc[ORB_BIGALLOC_PCS])
@@ -63,8 +103,12 @@ void esp_heap_trace_alloc_hook(void *ptr, size_t size, uint32_t caps)
     (void)caps;
     if (ptr == NULL) return;
     const bool ext = esp_ptr_external_ram(ptr);
-    if (ext ? size < ORB_BIGALLOC_MIN : size < ORB_BIGALLOC_IMIN) return;   /* the common case */
-    if (!ext && !spi_flash_cache_enabled()) { s_iblind++; return; }        /* the table is PSRAM */
+    if (ext ? size < ORB_BIGALLOC_MIN : size < ORB_BIGALLOC_IMIN) {        /* the common case */
+        if (!ext && spi_flash_cache_enabled()) low_check((uint32_t)size);
+        else if (!ext) { s_ioff_n++; s_ioff_b += (uint32_t)size; }
+        return;
+    }
+    if (!ext && !spi_flash_cache_enabled()) { s_iblind++; s_ioff_n++; s_ioff_b += (uint32_t)size; return; }   /* the table is PSRAM */
     big_t b = { .ptr = ptr, .size = (uint32_t)size, .at_ms = now_ms() };
     take_pcs(b.pc);
     TaskHandle_t me = xTaskGetCurrentTaskHandle();            /* NULL before the scheduler */
@@ -87,18 +131,7 @@ void esp_heap_trace_alloc_hook(void *ptr, size_t size, uint32_t caps)
     if (ext) { s_count++; if (s_live_bytes > s_peak_bytes) s_peak_bytes = s_live_bytes; }
     else s_icount++;
     portEXIT_CRITICAL_SAFE(&s_mux);
-    if (ext) return;
-    /* a new low of internal free: keep who holds it (a free never makes one) */
-    const uint32_t ifree = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if (ifree >= s_isnap_free) return;
-    portENTER_CRITICAL_SAFE(&s_mux);
-    if (ifree < s_isnap_free) {
-        memcpy(s_isnap, s_ilive, sizeof s_isnap);
-        s_isnap_free = ifree;
-        s_isnap_ms = b.at_ms;
-        s_isnap_n++;
-    }
-    portEXIT_CRITICAL_SAFE(&s_mux);
+    if (!ext) low_check((uint32_t)size);              /* a free never makes a low */
 }
 
 void esp_heap_trace_free_hook(void *ptr)
@@ -170,14 +203,17 @@ int orb_bigalloc_json(char *out, size_t cap, bool with_int)
     /* a copy under the lock, the formatting outside it (PSRAM: internal RAM is what this watches) */
     EXT_RAM_BSS_ATTR static big_t live[ORB_BIGALLOC_LIVE], hist[ORB_BIGALLOC_HIST];
     EXT_RAM_BSS_ATTR static big_t ilive[ORB_BIGALLOC_ILIVE], isnap[ORB_BIGALLOC_ILIVE];
-    uint32_t snfree, snms, snn;
+    uint32_t snfree, snms, snn, sntr, snsz, unmin, unms, unoff, offn, offb;
+    char sntask[8];
     uint32_t hat, count, dropped, lb, pb, llow, flow, lowat;
     uint32_t ic, idr, ibl, ib, illow, iflow, ilowat;
     portENTER_CRITICAL_SAFE(&s_mux);
     memcpy(live, s_live, sizeof live);
     memcpy(hist, s_hist, sizeof hist);
     if (with_int) { memcpy(ilive, s_ilive, sizeof ilive); memcpy(isnap, s_isnap, sizeof isnap); }
-    snfree = s_isnap_free; snms = s_isnap_ms; snn = s_isnap_n;
+    snfree = s_isnap_free; snms = s_isnap_ms; snn = s_isnap_n; sntr = s_isnap_tracked; snsz = s_isnap_size;
+    memcpy(sntask, s_isnap_task, sizeof sntask);
+    unmin = s_unseen_min; unms = s_unseen_ms; unoff = s_unseen_off_n; offn = s_ioff_n; offb = s_ioff_b;
     hat = s_hist_at; count = s_count; dropped = s_dropped; lb = s_live_bytes; pb = s_peak_bytes;
     llow = s_largest_low; flow = s_free_low; lowat = s_low_at_ms;
     ic = s_icount; idr = s_idropped; ibl = s_iblind; ib = s_ibytes;
@@ -214,8 +250,16 @@ int orb_bigalloc_json(char *out, size_t cap, bool with_int)
         put(out, cap, &n, &ilive[i], false);
     }
     /* the table at the lowest free yet; age_s there is its age now, at_s when the low was */
-    w = snprintf(out + n, n < cap ? cap - n : 0, "],\"at_low\":{\"free\":%u,\"at_s\":%u,\"lows\":%u,\"blocks\":[",
-                 (unsigned)(snfree == UINT32_MAX ? 0 : snfree), (unsigned)(snms / 1000), (unsigned)snn);
+    /* untracked = what was taken but is in no row: blocks under min_b, and the cache-off ones */
+    w = snprintf(out + n, n < cap ? cap - n : 0,
+                 "],\"at_low\":{\"free\":%u,\"at_s\":%u,\"lows\":%u,\"by\":\"%s\",\"size\":%u,"
+                 "\"tracked_b\":%u,\"untracked_b\":%d,"
+                 "\"unseen\":{\"min\":%u,\"at_s\":%u,\"cache_off_allocs\":%u},\"cache_off\":{\"n\":%u,\"b\":%u},\"blocks\":[",
+                 (unsigned)(snfree == UINT32_MAX ? 0 : snfree), (unsigned)(snms / 1000), (unsigned)snn, sntask,
+                 (unsigned)snsz, (unsigned)sntr,
+                 snfree == UINT32_MAX ? 0 : (int)(ii.total_free_bytes + ii.total_allocated_bytes) - (int)snfree - (int)sntr,
+                 (unsigned)(unmin == UINT32_MAX ? 0 : unmin), (unsigned)(unms / 1000), (unsigned)unoff,
+                 (unsigned)offn, (unsigned)offb);
     if (w > 0) n += (size_t)w;
     first = true;
     for (int i = 0; with_int && i < ORB_BIGALLOC_ILIVE; i++) {

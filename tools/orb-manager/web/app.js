@@ -670,6 +670,7 @@ async function streamFlash(url, payload, ui) {
   log.textContent = ""; bar.style.width = "0%"; bar.title = ""; opEl.textContent = "";
   let mac = null;
   let ok = false;
+  let ask = null;      // the hub's question before a same-version cable flash (F11)
   const port = payload.port || "";
   const loneling = url === "/api/lonely";
   ui.doing.textContent = loneling ? "freeing " + port : "flashing " + port;
@@ -690,6 +691,7 @@ async function streamFlash(url, payload, ui) {
       else if (ev.error) log.textContent += "\n\u2717 " + ev.error + "\n";
       else if (ev.done) { log.textContent += "\n\u2713 " + ev.done + "\n"; ok = true; }
       else if (ev.mac) mac = ev.mac;
+      else if (ev.confirm) ask = ev;
       else if (ev.progress) {
         const p = JSON.parse(ev.progress);
         const pct = Number.isFinite(p.pct) ? p.pct
@@ -705,7 +707,7 @@ async function streamFlash(url, payload, ui) {
     clearInterval(tick);
     cancelBtn.hidden = true;
   }
-  return { mac, ok };
+  return { mac, ok, ask };
 }
 
 // The manage view's own flash frame: a dialog centered on the page mask for as
@@ -964,16 +966,26 @@ async function loadOrb(returned) {
 // cableFlash is the one cable write, for the hub's own firmware and for a file from
 // disk alike. The ROM conversation does not care which bytes it is carrying, and the
 // UI should not either: both converge on the join dialog a fresh flash converges on,
-// so every successful flash ends the same way. It writes the whole manifest, which is
-// why no version comparison is consulted here: bootloader, partition table, otadata
-// and both app slots are rewritten whatever the board ran before, so a downgrade over
-// a cable is not a special case and needs no confirmation of its own.
+// so every successful flash ends the same way. It writes the whole manifest, so the
+// cable may put any version on a board (ruling 53) — but a board that already runs
+// this firmware, or a newer one, is asked about first (F11): the hub refuses that
+// flash until the request carries confirm, and its stream says what to ask. No
+// flashes nothing; yes sends the same flash again with confirm.
 async function cableFlash(wipe) {
   const port = current.port;
   if (!port) return;
   fpOpen();
-  const { mac, ok } = await streamFlash("/api/flash",
+  let { mac, ok, ask } = await streamFlash("/api/flash",
     { port, mode: "full", wipe: !!wipe }, fpUI());
+  if (ask) {
+    fpClose();                          // the question stands alone, not under the panel
+    const yes = await askConfirm({ title: "Flash this orb again?", body: ask.confirm,
+      yes: "Flash over the cable", no: "Cancel" });
+    if (!yes) return;                   // nothing was written: the hub refused before the cable
+    fpOpen();
+    ({ mac, ok } = await streamFlash("/api/flash",
+      { port, mode: "full", wipe: !!wipe, confirm: true }, fpUI()));
+  }
   if (ok) {
     // The card's headline names the channel this stamp arrived on, until the
     // board's own next answer overwrites it with the truth of the boot.

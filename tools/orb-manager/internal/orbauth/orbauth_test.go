@@ -725,6 +725,57 @@ func at(method, target, host string) *Request {
 	return &Request{Method: method, Target: target, Host: host, Headers: http.Header{}}
 }
 
+// TestGatePortalIsSetupOnly is F16: a phone's sign-in browser on the setup hotspot asks under the
+// probe's own name, so a setup boot with the hotspot up sends a foreign-Host GET to the hotspot's page
+// instead of a 421 — and nothing else moves: a non-GET, a missing Host, no hotspot, or a boot that is
+// not a setup boot all get step 1's wrong_host exactly as before.
+func TestGatePortalIsSetupOnly(t *testing.T) {
+	v, _ := newTestVerifier(t, 1763450000)
+	v.Hotspot = "192.168.4.1"
+	if got := PortalURL("192.168.4.1", 80); got != "http://192.168.4.1/" {
+		t.Errorf("PortalURL on 80: %q", got)
+	}
+	if got := PortalURL("192.168.4.1", 8080); got != "http://192.168.4.1:8080/" {
+		t.Errorf("PortalURL on 8080: %q", got)
+	}
+	if got := PortalURL("", 80); got != "" {
+		t.Errorf("PortalURL with no hotspot: %q", got)
+	}
+	setup := func(method, target, host string) *Request {
+		r := at(method, target, host)
+		r.SetupBoot = true
+		return r
+	}
+	want := "http://192.168.4.1:" + strconv.Itoa(testPort) + "/"
+	for _, host := range []string{"connectivitycheck.gstatic.com", "captive.apple.com", "evil.example"} {
+		for _, target := range []string{"/", "/api/v1/status", "/api/v1/wifi/scan", "/api/v1/paired"} {
+			d := v.Gate(setup(http.MethodGet, target, host))
+			if d.Portal != want || d.Err != nil {
+				t.Errorf("setup GET %s under %q: portal %q err %+v, want the portal", target, host, d.Portal, d.Err)
+			}
+		}
+	}
+	// The hotspot is one of the orb's own names: its page is served, not redirected.
+	if d := v.Gate(setup(http.MethodGet, "/", "192.168.4.1:"+strconv.Itoa(testPort))); d.Portal != "" || d.Err != nil {
+		t.Errorf("setup GET / under the hotspot: portal %q err %+v", d.Portal, d.Err)
+	}
+	refused := func(what string, r *Request) {
+		t.Helper()
+		d := v.Gate(r)
+		if d.Portal != "" || d.Err == nil || d.Err.Code != "wrong_host" {
+			t.Errorf("%s: portal %q err %+v, want wrong_host", what, d.Portal, d.Err)
+		}
+	}
+	for _, target := range []string{"/api/v1/wifi/join", "/api/v1/wifi/ap", "/api/v1/pair/begin", "/api/v1/factory"} {
+		refused("setup POST "+target+" under a foreign Host", setup(http.MethodPost, target, "evil.example"))
+	}
+	refused("setup GET / with no Host", setup(http.MethodGet, "/", ""))
+	refused("normal GET / under a foreign Host", at(http.MethodGet, "/", "evil.example"))
+	refused("normal GET /api/v1/paired under a foreign Host", at(http.MethodGet, "/api/v1/paired", "evil.example"))
+	v.Hotspot = ""
+	refused("setup GET / with no hotspot up", setup(http.MethodGet, "/", "evil.example"))
+}
+
 // TestGateOrder is §8's steps in the order the design writes them, because the order is the answer:
 // the code a request gets is its first failure, and a step that moved would change what a client
 // sees for the same mistake.

@@ -598,6 +598,14 @@ def compile_probe(root, rows):
 # ── the mutations ── each is one line weakened in a copy of the tree, and the suite above must
 # notice. The pair is (name, file, old line, new line).
 MUTATIONS = [
+    ("captive-relative-location", "main/net/orb_net.c",
+     '    return gate_send_portal(req, s_ap_up ? NET_GATE_AP_IP : "");',
+     '    httpd_resp_set_status(req, "302 Found");\n'
+     '    httpd_resp_set_hdr(req, "Location", "/");   /* mutate: the pre-F16 relative form */\n'
+     '    return httpd_resp_send(req, NULL, 0);'),
+    ("portal-serves-the-page", "main/net/orb_net.c",
+     "        return gate_send_portal(req, rq.ap_ip);",
+     "        return entry->handler(req);   /* mutate: a foreign Host is served */"),
     ("recv-not-wrapped", "main/net/orb_net.c",
      "#define httpd_req_recv(r, b, n) orb_gate_recv((r), (b), (n))",
      "/* mutate: the wrapper is never wired in */"),
@@ -762,6 +770,26 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     check("orb_auth_body_arm(&s_gate_body" in gate, "a body verdict does not arm the digest")
     check("entry->handler(req)" in gate and "req->user_ctx = (void *)entry" in gate,
           "the gate never calls through to the real handler with its own row as ctx")
+    # F16: the core's portal verdict is answered with the redirect and nothing else, before
+    # any refusal and long before the handler; the captive probes send the same absolute
+    # address, never a relative "/" a phone resolves against the probe's host.
+    portal_at = gate.find("if (v.status == 302)")
+    check(portal_at >= 0, "the gate does not answer the core's portal verdict (F16)")
+    if portal_at >= 0:
+        arm = gate[portal_at:gate.index("\n    }", portal_at)]
+        check("return gate_send_portal(req, rq.ap_ip);" in arm and "handler" not in arm,
+              "the portal verdict does not end in the redirect, or reaches a handler")
+        check(portal_at < gate.index("if (v.status != 0)") < gate.index("entry->handler(req)"),
+              "the portal branch is not ahead of the refusal and the handler")
+    has_send = "static esp_err_t gate_send_portal(" in net
+    check(has_send, "orb_net.c has no gate_send_portal: nothing answers the portal (F16)")
+    send = func(net, "static esp_err_t gate_send_portal(", "gate_send_portal") if has_send else ""
+    check("orb_auth_portal_url(ap_ip, CONFIG_ORB_NET_HTTPD_PORT" in send and
+          '"Location"' in send and '"302 Found"' in send,
+          "the portal redirect is not a 302 to the core's portal URL")
+    cap = func(net, "static esp_err_t h_captive(", "h_captive")
+    check("gate_send_portal(req, s_ap_up ? NET_GATE_AP_IP" in cap and '"Location"' not in cap,
+          "the captive probes do not redirect to the hotspot's absolute address (F16)")
 
     # ── 3. the store: one namespace, one key, the core's blob, the storage partition ──
     store = func(net, "static void gate_store_save_locked(", "gate_store_save_locked")

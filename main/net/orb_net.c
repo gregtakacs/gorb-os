@@ -3236,9 +3236,30 @@ static void gate_log_refusal(const orb_auth_req_t *rq, const char *code)
     if (rq->caller && rq->caller[0])
         ESP_LOGI(TAG, "auth: refused %s %.*s %s (caller %s)", rq->method_str, (int)plen,
                  rq->target, code ? code : "forbidden", rq->caller);
+    else if (code && strcmp(code, "wrong_host") == 0)
+        /* F16: which name was refused is the whole diagnosis of a wrong_host — the bench
+         * could not tell a captive browser's probe host from a rebinding from no Host at all. */
+        ESP_LOGI(TAG, "auth: refused %s %.*s %s (host %.40s)", rq->method_str, (int)plen,
+                 rq->target, code, rq->host ? rq->host : "-");
     else
         ESP_LOGI(TAG, "auth: refused %s %.*s %s", rq->method_str, (int)plen, rq->target,
                  code ? code : "forbidden");
+}
+
+/* F16: a 302 to the setup hotspot's own page. The captive probes send every phone here, and
+ * so does the gate's portal verdict, so both say the same absolute address: a relative "/"
+ * is resolved by the phone against the probe's host (connectivitycheck.gstatic.com/), which
+ * is a Host the gate rightly refuses outside this one answer. No hotspot (no URL) falls back
+ * to the relative form, which is all a station-side probe ever got. */
+static esp_err_t gate_send_portal(httpd_req_t *req, const char *ap_ip)
+{
+    char url[40];
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Location",
+                       orb_auth_portal_url(ap_ip, CONFIG_ORB_NET_HTTPD_PORT, url, sizeof url) > 0
+                           ? url : "/");
+    return httpd_resp_send(req, NULL, 0);
 }
 
 /* The one handler every URI in the table below is registered as.  user_ctx is
@@ -3269,6 +3290,14 @@ static esp_err_t h_gate(httpd_req_t *req)
     gate_collect(req, &rq);
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
     orb_auth_check(&s_auth, &rq, &v);
+    if (v.status == 302) {
+        /* F16: a setup boot's GET under someone else's Host — sent to the page, not served */
+        const size_t plen = strcspn(rq.target, "?");
+        ESP_LOGI(TAG, "auth: portal %s %.*s (host %.40s)", rq.method_str, (int)plen, rq.target,
+                 rq.host ? rq.host : "-");
+        xSemaphoreGive(s_auth_mu);
+        return gate_send_portal(req, rq.ap_ip);
+    }
     if (v.status != 0) {
         char out[ORB_AUTH_REFUSAL_MAX];
         const int n = orb_auth_refusal_json(&s_auth, v.code ? v.code : "forbidden", rq.now,
@@ -9678,9 +9707,8 @@ static esp_err_t h_index(httpd_req_t *req)
  * Redirect rather than return 204: the point is to land them on the page. */
 static esp_err_t h_captive(httpd_req_t *req)
 {
-    httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "/");
-    return httpd_resp_send(req, NULL, 0);
+    /* Absolute, the hotspot's own address (F16): see gate_send_portal. */
+    return gate_send_portal(req, s_ap_up ? NET_GATE_AP_IP : "");
 }
 
 /* --------------------------------------------------------------------------

@@ -244,6 +244,14 @@ failure answers):
    hotspot is up) or the mDNS host name `orb-xxxxxx.local`. Missing or anything else → **421**
    `wrong_host`. (DNS rebinding: a page on `evil.example` that rebinds to the orb still sends
    `Host: evil.example`.)
+   **The setup hotspot's portal (bench F16, i7):** during a setup boot with the hotspot up, a
+   **GET** whose `Host` was sent and is not one of the above is answered **302** to
+   `http://<hotspot IP>/` (`orb_auth_portal_url`, verdict code `portal`) instead of 421, and no
+   handler runs. The captive DNS answers every name with the hotspot, so a phone's sign-in
+   browser asks under the probe's name; the 302 carries nothing of the orb's, and the page it
+   leads to loads under the hotspot IP, where this check holds as written. Every other method, a
+   missing `Host`, no hotspot, and any boot that is not a setup boot still get 421. The captive
+   probes' own 302 names the same absolute URL (a relative `/` resolves against the probe's host).
 2. A request-target not starting with `/` → **400** `bad_request`.
 3. Class: `OPEN`, `CAPTIVE`, `PAIRING`, and `WIFI_SETUP` during a setup boot → handler.
 4. `NEVER` → **403** `not_over_lan` for `/api/v1/factory`, **403** `forbidden` otherwise.

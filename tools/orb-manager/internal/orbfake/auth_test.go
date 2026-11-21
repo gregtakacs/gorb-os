@@ -851,6 +851,49 @@ func TestHostGateAnswersFirstBecauseItIsFirst(t *testing.T) {
 	p.refusal(t, 421, "wrong_host", "this orb answers only to its own address")
 }
 
+// TestSetupHotspotSendsAForeignHostToItsPage is F16 on the wire: with the setup hotspot up, the sign-in
+// browser's GET / under the probe's name is a 302 to the hotspot's own page (not followed, not served);
+// a POST under that name, and the same GET once the hotspot is down, are still the 421.
+func TestSetupHotspotSendsAForeignHostToItsPage(t *testing.T) {
+	f, srv := enforced(t)
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	send := func(method, path, host string) (int, string) {
+		t.Helper()
+		var rd io.Reader
+		if method == http.MethodPost {
+			rd = strings.NewReader(`{"ssid":"x"}`)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, rd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		resp, err := noFollow.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get("Location")
+	}
+	f.SetSoftAP(true, "192.168.4.1")
+	f.SetProvisioning(true)
+	if st, loc := send(http.MethodGet, "/", "connectivitycheck.gstatic.com"); st != http.StatusFound ||
+		loc != "http://192.168.4.1:"+port+"/" {
+		t.Errorf("setup GET / under the probe's host: %d %q, want 302 to the hotspot", st, loc)
+	}
+	if st, _ := send(http.MethodPost, "/api/v1/wifi/join", "evil.example"); st != http.StatusMisdirectedRequest {
+		t.Errorf("setup POST wifi/join under a foreign Host: %d, want 421", st)
+	}
+	f.SetSoftAP(false, "")
+	f.SetProvisioning(false)
+	if st, loc := send(http.MethodGet, "/", "evil.example"); st != http.StatusMisdirectedRequest || loc != "" {
+		t.Errorf("normal GET / under a foreign Host: %d %q, want 421", st, loc)
+	}
+}
+
 // TestFactoryDoorIsTheResetWallIsNot is §3 and k2b §3's wall inverted: the door exists now, and what
 // opens it is the creator's or a manager's key alone. A person's key, whatever it holds, and a bearer
 // token are refused before the body is even looked at — the 403 that says "not your kind of key" and

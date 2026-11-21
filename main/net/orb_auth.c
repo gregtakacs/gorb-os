@@ -584,6 +584,21 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     knob = v->cls == ORB_AUTH_CONTROL && plen == 20 &&
            memcmp(target, "/api/v1/control/knob", 20) == 0;
 
+    /* 1a. F16, the setup hotspot's captive page. The captive DNS answers every name with the
+     * hotspot, so a phone's sign-in browser asks under the probe's own name (Host:
+     * connectivitycheck.gstatic.com) — and a 421 there is a dead end on the one screen set-up
+     * has. During a setup boot, with the hotspot up, a GET under a Host that is not ours is
+     * pointed at http://<hotspot>/ instead: no handler runs, nothing of the orb's is in the
+     * answer, and the page then loads under our own name, where step 1 holds as always. Only a
+     * GET, only a Host that was sent: every other method still gets step 1's 421, and outside a
+     * setup boot nothing here applies. */
+    if (r->setup_boot && r->method == ORB_AUTH_M_GET && v->cls != ORB_AUTH_CAPTIVE &&
+        r->ap_ip && r->ap_ip[0] && r->host && r->host[0] &&
+        !orb_auth_host_ok(r->host, r->sta_ip, r->ap_ip, r->mdns_host, r->port)) {
+        v->status = 302;
+        v->code = "portal";
+        return;
+    }
     /* 1. the host check — what a rebound page still gets wrong (CAPTIVE cannot send ours) */
     if (v->cls != ORB_AUTH_CAPTIVE &&
         !orb_auth_host_ok(r->host, r->sta_ip, r->ap_ip, r->mdns_host, r->port))
@@ -712,6 +727,25 @@ static int sb_done(sb_t *b)
     if (b->over) { b->p[0] = 0; return 0; }
     b->p[b->n] = 0;
     return (int)b->n;
+}
+
+/* F16: where the setup hotspot's page lives. Built here rather than in orb_net so the host suite
+ * pins the exact bytes the captive probes and the portal verdict send. */
+int orb_auth_portal_url(const char *ap_ip, unsigned port, char *out, size_t cap)
+{
+    sb_t b;
+    if (!out || cap == 0) return 0;
+    out[0] = 0;
+    if (!ap_ip || !*ap_ip || port == 0) return 0;
+    b.p = out;
+    b.n = 0;
+    b.cap = cap;
+    b.over = false;
+    sb_str(&b, "http://");
+    sb_str(&b, ap_ip);
+    if (port != 80) { sb_ch(&b, ':'); sb_num(&b, (int64_t)port); }
+    sb_ch(&b, '/');
+    return sb_done(&b);
 }
 
 int orb_auth_refusal_json(const orb_auth_t *a, const char *code, int64_t now, char *out, size_t cap)

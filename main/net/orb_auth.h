@@ -143,6 +143,10 @@ bool orb_auth_may(const orb_caller_t *c, orb_auth_class_t cls);
  *  sta_ip/ap_ip/mdns_host never matches. */
 bool orb_auth_host_ok(const char *host, const char *sta_ip, const char *ap_ip,
                       const char *mdns_host, unsigned port);
+/** F16: the setup hotspot's own page, "http://<ap_ip>/" (":<port>" when not 80), into out.
+ *  Its length, or 0 with out empty when there is no hotspot (an empty ap_ip), the port is 0, or
+ *  it does not fit. The captive probes' Location and the portal verdict both use this. */
+int orb_auth_portal_url(const char *ap_ip, unsigned port, char *out, size_t cap);
 
 typedef struct {
     int method;                          /* ORB_AUTH_M_* */
@@ -158,7 +162,9 @@ typedef struct {
 } orb_auth_req_t;
 
 typedef struct {
-    int status;                 /* 0 = pass to the handler; else the HTTP status to answer */
+    int status;                 /* 0 = pass to the handler; 302 = "portal" (F16: send the
+                                 * caller to orb_auth_portal_url, run no handler); else the
+                                 * HTTP status to refuse with */
     const char *code;           /* design §8 code, NULL on pass */
     orb_auth_class_t cls;
     int caller;                 /* index into the list, -1 for none */

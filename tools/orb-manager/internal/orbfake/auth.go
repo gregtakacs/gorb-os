@@ -345,6 +345,7 @@ func (o *Orb) serveGate(w http.ResponseWriter, r *http.Request) bool {
 	}
 	v := k.v
 	v.Hosts, v.Port = k.hostnames(), k.listenPort(r.Host)
+	v.Hotspot = o.hotspot()
 	req := orbauth.RequestOf(r, body, o.setupBoot(), v.Debug)
 	// An unknown path is answered here rather than by the gate, because that is the order a device
 	// answers in: httpd has no handler at all for a path its uri table does not name, so that 404 is
@@ -356,6 +357,13 @@ func (o *Orb) serveGate(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	d := v.Gate(req)
+	if d.Portal != "" {
+		// F16: the setup hotspot's captive page, answered the way h_gate answers it.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Location", d.Portal)
+		w.WriteHeader(http.StatusFound)
+		return true
+	}
 	if d.Err != nil {
 		writeAnswer(w, orbauth.AnswerFor(d.Err))
 		return true
@@ -412,6 +420,16 @@ func (o *Orb) setupBoot() bool {
 		return false
 	}
 	return o.dev.APOpen || o.dev.State == "provisioning"
+}
+
+// hotspot is the firmware's ap_ip: the hotspot's address while it is up, "" otherwise.
+func (o *Orb) hotspot() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.dev == nil || !o.dev.APOpen {
+		return ""
+	}
+	return o.dev.ApIP
 }
 
 // hostnames is §8 step 1's allowed list: the device's own names — the station address it was told,

@@ -1908,6 +1908,9 @@ type Verifier struct {
 	Hosts []string // the station IP, the hotspot IP and orb-xxxxxx.local, §8 step 1
 	Port  int      // the port a ":port" suffix is allowed to name
 	Debug bool     // the three debug doors
+	// Hotspot is the setup hotspot's address while it is up and "" otherwise — the firmware's
+	// ap_ip. It is one of the orb's own names, and (F16) where a setup boot's portal points.
+	Hotspot string
 }
 
 // NewVerifier makes the gate for one boot, with the boot id the caller generated.
@@ -1932,7 +1935,7 @@ func (v *Verifier) HostOK(host string) bool {
 	if !ok {
 		return false
 	}
-	for _, mine := range v.Hosts {
+	for _, mine := range append(v.Hosts, v.Hotspot) {
 		if mine == "" {
 			continue
 		}
@@ -1977,6 +1980,21 @@ type Verdict struct {
 	Caller *Caller
 	Class  Class
 	Err    *Err
+	// Portal is set instead of Err when step 1a sends a setup boot's foreign-Host GET to the
+	// hotspot's own page (F16): the answer is a 302 to this URL, and no handler runs.
+	Portal string
+}
+
+// PortalURL is the setup hotspot's own page, "http://<ip>/" with ":<port>" when it is not 80, or ""
+// with no hotspot — the bytes orb_auth_portal_url writes.
+func PortalURL(hotspot string, port int) string {
+	if hotspot == "" || port <= 0 {
+		return ""
+	}
+	if port == 80 {
+		return "http://" + hotspot + "/"
+	}
+	return "http://" + hotspot + ":" + strconv.Itoa(port) + "/"
 }
 
 // Gate is §8's steps 1 through 12, in the order the design writes them, with the first failure the
@@ -1987,6 +2005,16 @@ func (v *Verifier) Gate(r *Request) Verdict {
 	knob := cls == ClassControl && pathOf(r.Target) == "/api/v1/control/knob"
 	d := Verdict{Class: cls}
 
+	// 1a. F16: during a setup boot with the hotspot up, a GET under a Host that is not ours (a
+	// phone's sign-in browser, asking under the probe's own name) is sent to the hotspot's page
+	// rather than refused. Only a GET, only a Host that was sent; nothing else changes.
+	if r.SetupBoot && r.Method == http.MethodGet && cls != ClassCaptive && v.Hotspot != "" &&
+		r.Host != "" && !v.HostOK(r.Host) {
+		if u := PortalURL(v.Hotspot, v.Port); u != "" {
+			d.Portal = u
+			return d
+		}
+	}
 	// 1. the host check, which a captive probe cannot possibly get right.
 	if cls != ClassCaptive && !v.HostOK(r.Host) {
 		d.Err = refuse("wrong_host", 0, "")

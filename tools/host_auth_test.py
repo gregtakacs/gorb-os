@@ -533,6 +533,13 @@ int main(void)
             emit();
         }
         else if (!strcmp(w, "chk")) v_chk();
+        else if (!strcmp(w, "portal")) {
+            char pu[64];
+            const char *pap;
+            unsigned pp;
+            pap = TK_(); pp = (unsigned)LL();
+            say("%d:%s", orb_auth_portal_url(pap, pp, pu, sizeof pu), pu);
+        }
         else if (!strcmp(w, "begin") || !strcmp(w, "reveal") || !strcmp(w, "wait")) v_pair();
         else if (!strcmp(w, "glass")) v_glass();
         else if (!strcmp(w, "ans")) v_ans();
@@ -899,6 +906,55 @@ def t_rights():
     check(v.status == 401 and v.code == "unpaired", "an unpaired scan outside set-up: %r" % v)
     v = gate("POST", "/api/v1/wifi/join", body=b'{"ssid":"x"}', setup=True)
     check(v.status == 0, "set-up's join is closed: %r" % v)
+
+
+AP = "192.168.4.1"
+
+
+def t_portal():
+    """F16: the setup hotspot's captive page. A phone's sign-in browser asks under the probe's
+    own name (the captive DNS answers every name with the hotspot), so during a setup boot a GET
+    whose Host is not ours is sent to the orb's own address instead of a 421 it cannot read past.
+    Nothing a handler answers runs for that Host, a non-GET is still refused, and outside a setup
+    boot, or with no hotspot, the K2 check is exactly what it was."""
+    clean_list()
+    check(P.v("portal", AP, 80)[1] == "19:http://192.168.4.1/", "the portal URL on port 80")
+    check(P.v("portal", AP, 8080)[1] == "24:http://192.168.4.1:8080/",
+          "a non-80 port must be in the portal URL")
+    check(P.v("portal", "", 80)[1].startswith("0:"), "no hotspot, no portal URL")
+    check(P.v("portal", AP, 0)[1].startswith("0:"), "port 0 is no portal")
+    hot = ("", AP, MDNS)                         # a setup boot: the hotspot only
+    for host in ["connectivitycheck.gstatic.com", "captive.apple.com", "evil.example",
+                 "192.168.4.2", AP + ":8080"]:
+        for path in ["/", "/api/v1/status", "/api/v1/wifi/scan", "/api/v1/paired"]:
+            v = gate("GET", path, host=host, setup=True, addrs=hot)
+            check(v.status == 302 and v.code == "portal",
+                  "setup boot, GET %s under %r must go to the portal: %r" % (path, host, v))
+    # The orb's own names are served as before.
+    for host in [AP, MDNS, AP + ":80"]:
+        v = gate("GET", "/", host=host, setup=True, addrs=hot)
+        check(v.status == 0, "setup boot, GET / under its own %r: %r" % (host, v))
+    # A foreign Host never reaches a door that changes the orb, setup boot or not.
+    for path, body in [("/api/v1/wifi/join", b'{"ssid":"x"}'), ("/api/v1/wifi/ap", b"{}"),
+                       ("/api/v1/pair/begin", b"{}"), ("/api/v1/factory", b"{}")]:
+        v = gate("POST", path, body=body, host="evil.example", setup=True, addrs=hot)
+        check(v.status == 421 and v.code == "wrong_host",
+              "setup boot, POST %s under a foreign Host: %r" % (path, v))
+    # No Host at all is not a captive browser: still 421, as k2-3 says.
+    v = gate("GET", "/", host="", setup=True, addrs=hot)
+    check(v.status == 421 and v.code == "wrong_host", "setup boot, no Host: %r" % v)
+    # A setup flag with no hotspot up (no AP address) has no portal to send anyone to.
+    v = gate("GET", "/", host="evil.example", setup=True)
+    check(v.status == 421 and v.code == "wrong_host", "setup flag, no hotspot: %r" % v)
+    # Normal mode, with or without an AP address in the list: K2's 421, unchanged.
+    for addrs in [(STA, "", MDNS), (STA, AP, MDNS)]:
+        for path in ["/", "/api/v1/status", "/api/v1/paired"]:
+            v = gate("GET", path, host="evil.example", addrs=addrs)
+            check(v.status == 421 and v.code == "wrong_host",
+                  "normal mode, GET %s under a foreign Host (%r): %r" % (path, addrs, v))
+    # The captive probes themselves still answer any Host, in or out of setup.
+    v = gate("GET", "/generate_204", host="connectivitycheck.gstatic.com", setup=True, addrs=hot)
+    check(v.status == 0 and v.cls == "captive", "setup boot, the probe: %r" % v)
 
 
 def t_keys():
@@ -1973,7 +2029,7 @@ def t_boot():
 
 
 # --------------------------------------------------------------------- the run
-TESTS = [t_vectors, t_host, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
+TESTS = [t_vectors, t_host, t_portal, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
          t_vocab, t_may, t_boot]
@@ -2003,6 +2059,15 @@ MUTATIONS = [
      '        !orb_auth_host_ok(r->host, r->sta_ip, r->ap_ip, r->mdns_host, r->port))\n'
      '        return refuse(v, 421, "wrong_host");',
      '    if (0)\n        return refuse(v, 421, "wrong_host");'),
+    ("the portal answers outside a setup boot",
+     '    if (r->setup_boot && r->method == ORB_AUTH_M_GET &&',
+     '    if (r->method == ORB_AUTH_M_GET &&'),
+    ("the portal answers a POST",
+     '    if (r->setup_boot && r->method == ORB_AUTH_M_GET &&',
+     '    if (r->setup_boot &&'),
+    ("the portal answers with no hotspot",
+     '        r->ap_ip && r->ap_ip[0] && r->host && r->host[0] &&',
+     '        r->host && r->host[0] &&'),
     ("the route table stops refusing the unknown",
      '    if (v->cls == ORB_AUTH_NEVER)\n'
      '        return refuse(v, 403, "forbidden");',

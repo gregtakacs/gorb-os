@@ -154,7 +154,9 @@ void input_router_control(int32_t delta, bool press, bool hold);
 
 - A setup boot (`s_setup_boot`) serves the landing page and `WIFI_SETUP` open, exactly as today.
 - `/api/v1/status` stays open, unsigned, host-checked.
-- Captive probes answer any `Host` (they only redirect).
+- Captive probes answer any `Host` (they only redirect), to the absolute `http://192.168.4.1/`.
+- A setup boot with the hotspot up sends a foreign-`Host` GET to that page with a 302 (F16,
+  k2-design §8 step 1); a foreign-`Host` POST is still 421.
 - A request with no `Host` header to any non-captive route → 421.
 - Debug builds: the bench scripts that dial `/api/v1/screen` unsigned now get 401 (design §12).
 

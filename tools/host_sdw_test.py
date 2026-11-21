@@ -214,6 +214,20 @@ MUTATIONS = [
      "        if (mount == ORB_SDW_MOUNT_UNREADABLE) return clear(rec, \"unreadable\", result);", ""),
     ("the CID is not stored before the format", "core",
      "        memcpy(rec->cid, cid, ORB_SDW_CID_LEN);", ""),
+    ("every unreadable card is formatted", "sd",
+     "static esp_err_t mount_now(void) { return mount_ladder(false); }",
+     "static esp_err_t mount_now(void) { return mount_ladder(true); }"),
+    ("the format starts before STARTED is stored", "sdw",
+     "    const esp_err_t se = rec_store(&rec);\n    if (se != ESP_OK) {",
+     "    const esp_err_t se = ESP_OK;\n    if (se != ESP_OK) {"),
+    ("an unreadable card's CID is read for a fresh request", "sdw",
+     "have = rec.st == ORB_SDW_REC_STARTED && orb_sd_raw_cid(cid) == ESP_OK;",
+     "have = orb_sd_raw_cid(cid) == ESP_OK;"),
+    ("the erase runs after the network is up", "main",
+     "    orb_sdw_boot();\n#endif\n    orb_boot_overlay(\"ready\", 0, 0, 0);",
+     "#endif\n    orb_boot_overlay(\"ready\", 0, 0, 0);"),
+    ("the PSRAM pin is dropped", "dfl",
+     "\nCONFIG_FATFS_ALLOC_PREFER_EXTRAM=y\n", "\n"),
 ]
 
 
@@ -248,22 +262,118 @@ def run_core(core_src):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def lints():
+FILES = {
+    "core": CORE,
+    "sd": os.path.join(SD, "orb_sd.c"),
+    "sdw": os.path.join(SD, "orb_sdw.c"),
+    "main": os.path.join(ROOT, "main", "main.c"),
+    "cmake": os.path.join(ROOT, "main", "CMakeLists.txt"),
+    "dfl": os.path.join(ROOT, "sdkconfig.defaults"),
+}
+
+
+def texts():
+    return {k: open(v).read() for k, v in FILES.items()}
+
+
+def fn_body(src, sig):
+    """The body of the function whose definition starts with `sig`, braces matched."""
+    i = src.find(sig)
+    if i < 0:
+        return None
+    j = src.index("{", i)
+    depth = 0
+    for k in range(j, len(src)):
+        if src[k] == "{":
+            depth += 1
+        elif src[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[j:k + 1]
+    return None
+
+
+def main_tree_calls(name):
+    """Files under main/ (other than orb_sd.c/.h, where they are defined) that call `name`."""
+    out = []
+    for dp, _, fs in os.walk(os.path.join(ROOT, "main")):
+        for f in fs:
+            if not f.endswith((".c", ".h")) or f in ("orb_sd.c", "orb_sd.h"):
+                continue
+            if re.search(r"\b" + name + r"\s*\(", open(os.path.join(dp, f), errors="replace").read()):
+                out.append(f)
+    return sorted(out)
+
+
+def lints(t=None):
     """What a host build cannot see: the sources are registered, the pin is in the defaults,
-    and the core includes no ESP-IDF header (the harness compiles it verbatim)."""
+    the core includes no ESP-IDF header (the harness compiles it verbatim), the formatting
+    mount has one caller, the record is stored before the format, and the boot step runs on
+    the normal boot before anything else can hold the card."""
+    t = t or texts()
     rc = 0
-    core = open(CORE).read()
+    core = t["core"]
     if re.search(r'#include\s*[<"](esp_|freertos/|nvs)', core):
         print("FAIL orb_sdw_core.c includes an ESP-IDF header — it must stay host-compilable"); rc = 1
-    cm = open(os.path.join(ROOT, "main", "CMakeLists.txt")).read()
-    if '"sd/orb_sdw_core.c"' not in cm:
-        print("FAIL main/CMakeLists.txt does not build sd/orb_sdw_core.c"); rc = 1
-    dfl = open(os.path.join(ROOT, "sdkconfig.defaults")).read()
+    cm = t["cmake"]
+    for f in ("sd/orb_sdw_core.c", "sd/orb_sdw.c"):
+        if '"%s"' % f not in cm:
+            print("FAIL main/CMakeLists.txt does not build " + f); rc = 1
+    dfl = t["dfl"]
     if not re.search(r"^CONFIG_FATFS_ALLOC_PREFER_EXTRAM=y$", dfl, re.M):
         print("FAIL sdkconfig.defaults does not pin CONFIG_FATFS_ALLOC_PREFER_EXTRAM=y — the "
               "format's 4 KB work buffer would land in internal RAM (ALWAYSINTERNAL=16384)"); rc = 1
+
+    # -- the formatting mount: false on every mount, true in exactly one place --
+    sd = t["sd"]
+    if ".format_if_mount_failed = format_unreadable," not in sd:
+        print("FAIL orb_sd.c: the mount config no longer takes format_if_mount_failed from "
+              "the ladder's argument"); rc = 1
+    if re.search(r"format_if_mount_failed\s*=\s*true", sd):
+        print("FAIL orb_sd.c: a literal format_if_mount_failed = true formats every unreadable card"); rc = 1
+    if "static esp_err_t mount_now(void) { return mount_ladder(false); }" not in sd:
+        print("FAIL orb_sd.c: mount_now() must be mount_ladder(false) — an ordinary mount never formats"); rc = 1
+    trues = re.findall(r"mount_ladder\(\s*true\s*\)", sd)
+    unread = fn_body(sd, "esp_err_t orb_sd_format_unreadable(void)") or ""
+    if len(trues) != 1 or "mount_ladder(true)" not in unread:
+        print("FAIL orb_sd.c: mount_ladder(true) must appear once, inside orb_sd_format_unreadable "
+              "(found %d)" % len(trues)); rc = 1
+    if "esp_vfs_fat_sdcard_format" in sd.replace(fn_body(sd, "esp_err_t orb_sd_format_mounted(void)") or "", ""):
+        print("FAIL orb_sd.c: esp_vfs_fat_sdcard_format* outside orb_sd_format_mounted"); rc = 1
+    for name in ("orb_sd_format_mounted", "orb_sd_format_unreadable", "orb_sd_raw_cid"):
+        who = main_tree_calls(name)
+        if who != ["orb_sdw.c"]:
+            print("FAIL %s is called from %s — the setup erase's boot step (orb_sdw.c) is its only "
+                  "caller" % (name, who or "nowhere")); rc = 1
+
+    # -- the boot step: STARTED is stored before the format; an unreadable card's CID is
+    #    read only for a STARTED record --
+    boot = fn_body(t["sdw"], "void orb_sdw_boot(void)") or ""
+    i_store = boot.find("const esp_err_t se = rec_store(&rec);")
+    i_fmt = boot.find("orb_sd_format_mounted()")
+    i_bail = boot.find("if (se != ESP_OK) {")
+    if min(i_store, i_fmt, i_bail) < 0 or not (i_store < i_bail < i_fmt):
+        print("FAIL orb_sdw_boot: the STARTED record must be stored, and a failed store must bail, "
+              "before the format starts"); rc = 1
+    if "have = rec.st == ORB_SDW_REC_STARTED && orb_sd_raw_cid(cid) == ESP_OK;" not in boot:
+        print("FAIL orb_sdw_boot: an unreadable card's CID is read only for a STARTED record"); rc = 1
+
+    # -- main.c: the normal boot runs the step before display_init and before the jobs worker,
+    #    the network and USB; the setup boot never does --
+    mn = t["main"]
+    setup = fn_body(mn, "static void setup_boot(void)") or ""
+    app = re.sub(r"/\*.*?\*/|//[^\n]*", "", fn_body(mn, "void app_main(void)") or "", flags=re.S)
+    if "orb_sdw_boot" in setup:
+        print("FAIL main.c: the setup boot must not touch the card (sdw-design §4.3)"); rc = 1
+    k = app.find("orb_sdw_boot();")
+    order = [app.find(x) for x in ("orb_net_setup_boot()", "orb_sdw_boot();", "display_init()",
+                                    "orb_jobs_start()", "orb_net_start()", "orb_sd_init()")]
+    if k < 0 or min(order) < 0 or order != sorted(order):
+        print("FAIL main.c: orb_sdw_boot() must run after the setup-boot branch and before "
+              "display_init, orb_jobs_start, orb_net_start and orb_sd_init"); rc = 1
     if not rc:
-        print("ok    lints: core is host-pure, built, and the PSRAM pin is in sdkconfig.defaults")
+        print("ok    lints: core is host-pure and built, the PSRAM pin is in sdkconfig.defaults, "
+              "the formatting mount has one caller, STARTED is stored first, the step runs first")
     return rc
 
 
@@ -276,9 +386,9 @@ def run_all():
 
 def mutations():
     rc = 0
-    core = open(CORE).read()
+    base = texts()
     for name, which, old, new in MUTATIONS:
-        src = {"core": core}[which]
+        src = base[which]
         if src.count(old) != 1:
             print("FAIL mutation %r: stale anchor (found %dx, want 1)" % (name, src.count(old)))
             rc = 1
@@ -287,7 +397,9 @@ def mutations():
             saved = sys.stdout
             sys.stdout = dn
             try:
-                r = run_core(src.replace(old, new, 1))
+                t = dict(base)
+                t[which] = src.replace(old, new, 1)
+                r = run_core(t["core"]) if which == "core" else lints(t)
             finally:
                 sys.stdout = saved
         if r == 0:

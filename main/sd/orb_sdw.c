@@ -1,0 +1,139 @@
+/* orb_sdw.c — erasing the SD card during setup: the glue around orb_sdw_core.c.
+ * See orb_sdw.h and docs/specs/sdw-design.md. */
+#include "orb_sdw.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_attr.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+#include "orb_boot_overlay.h"
+#include "orb_sd.h"
+#include "orb_sdw_core.h"
+
+static const char *TAG = "sdw";
+
+/* The request lives beside the owner's other set-up state, in `storage` (orb_net.c's
+ * NET_NVS_PARTITION): a RESET ALL erases that partition, and with it a request that has
+ * not run yet, which is the safe side. Its own namespace, so nothing else reads it. */
+#define SDW_NVS_PARTITION "storage"
+#define SDW_NVS_NAMESPACE "sdw"
+#define SDW_NVS_KEY       "rec"
+
+_Static_assert(ORB_SD_CID_LEN == ORB_SDW_CID_LEN, "the card's CID and the record's CID are one size");
+
+EXT_RAM_BSS_ATTR static char s_result[16];   /* PSRAM: no internal RAM for a status word */
+
+const char *orb_sdw_result(void) { return s_result; }
+
+static void result_set(const char *w) { snprintf(s_result, sizeof s_result, "%s", w ? w : ""); }
+
+#if CONFIG_ORB_SD_ENABLE
+
+static bool rec_open(nvs_open_mode_t mode, nvs_handle_t *h)
+{
+    if (nvs_flash_init_partition(SDW_NVS_PARTITION) != ESP_OK) return false;
+    return nvs_open_from_partition(SDW_NVS_PARTITION, SDW_NVS_NAMESPACE, mode, h) == ESP_OK;
+}
+
+/* True with a valid record in *rec. Absent is the common answer and costs one open. A blob
+ * that is not a record is erased: a request the orb cannot read is not a request. */
+static bool rec_load(orb_sdw_rec_t *rec)
+{
+    nvs_handle_t h;
+    if (!rec_open(NVS_READONLY, &h)) return false;
+    uint8_t buf[sizeof(orb_sdw_rec_t) + 4];
+    size_t len = sizeof buf;
+    const esp_err_t e = nvs_get_blob(h, SDW_NVS_KEY, buf, &len);
+    nvs_close(h);
+    if (e == ESP_ERR_NVS_NOT_FOUND) return false;
+    if (e != ESP_OK || !orb_sdw_rec_ok(buf, len)) {
+        ESP_LOGW(TAG, "stored request unreadable (%s, %u B) — dropped, the card is untouched",
+                 esp_err_to_name(e), (unsigned)len);
+        nvs_handle_t w;
+        if (rec_open(NVS_READWRITE, &w)) { nvs_erase_key(w, SDW_NVS_KEY); nvs_commit(w); nvs_close(w); }
+        return false;
+    }
+    memcpy(rec, buf, sizeof *rec);
+    return true;
+}
+
+static esp_err_t rec_store(const orb_sdw_rec_t *rec)
+{
+    nvs_handle_t h;
+    if (!rec_open(NVS_READWRITE, &h)) return ESP_FAIL;
+    esp_err_t e = rec->st == ORB_SDW_REC_NONE ? nvs_erase_key(h, SDW_NVS_KEY)
+                                              : nvs_set_blob(h, SDW_NVS_KEY, rec, sizeof *rec);
+    if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;          /* clearing what is not there */
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
+void orb_sdw_boot(void)
+{
+    orb_sdw_rec_t rec;
+    if (!rec_load(&rec)) return;
+
+    ESP_LOGW(TAG, "a confirmed SD card erase is waiting (%s, resume %u)",
+             rec.st == ORB_SDW_REC_STARTED ? "started" : "requested", (unsigned)rec.tries);
+    orb_boot_overlay("erasing sd card", 0, 0, 0);
+
+    /* Look at the card. A mount that fails as ESP_FAIL is a card that answered and whose
+     * filesystem FatFs refused; anything else is no card. Only a STARTED record reads an
+     * unreadable card's CID: nothing else may format it (ruling 2). */
+    uint8_t cid[ORB_SD_CID_LEN];
+    bool have = false;
+    int mount;
+    const esp_err_t me = orb_sd_ensure_mounted();
+    if (me == ESP_OK) {
+        mount = ORB_SDW_MOUNT_OK;
+        have = orb_sd_card_cid(cid);
+    } else if (me == ESP_FAIL) {
+        mount = ORB_SDW_MOUNT_UNREADABLE;
+        have = rec.st == ORB_SDW_REC_STARTED && orb_sd_raw_cid(cid) == ESP_OK;
+    } else {
+        mount = ORB_SDW_MOUNT_NOCARD;
+    }
+
+    const char *res = "";
+    const int act = orb_sdw_boot_plan(&rec, mount, have ? cid : NULL, &res);
+    if (act == ORB_SDW_ACT_NONE) return;
+    if (act == ORB_SDW_ACT_CLEAR) {
+        const esp_err_t ce = rec_store(&rec);
+        ESP_LOGW(TAG, "SD card not erased: %s (mount %s)%s", res, esp_err_to_name(me),
+                 ce == ESP_OK ? "" : " — and the request could not be cleared");
+        result_set(res);
+        return;
+    }
+
+    /* STARTED goes to flash BEFORE the first sector is written: a power cut from here on
+     * lands on a resume of this card, never on a request that forgot it was running. A
+     * record that cannot be stored is a format that must not start. */
+    const esp_err_t se = rec_store(&rec);
+    if (se != ESP_OK) {
+        ESP_LOGE(TAG, "cannot store the erase's progress (%s) — the card is NOT erased",
+                 esp_err_to_name(se));
+        result_set("failed");
+        return;
+    }
+    const esp_err_t fe = act == ORB_SDW_ACT_FORMAT ? orb_sd_format_mounted()
+                                                   : orb_sd_format_unreadable();
+    orb_sdw_boot_done(&rec, fe == ESP_OK, &res);
+    const esp_err_t ce = rec_store(&rec);
+    if (fe == ESP_OK) ESP_LOGW(TAG, "SD card erased");
+    else              ESP_LOGE(TAG, "SD card erase failed: %s", esp_err_to_name(fe));
+    if (ce != ESP_OK) ESP_LOGE(TAG, "the finished erase could not clear its record (%s)",
+                               esp_err_to_name(ce));
+    result_set(res);
+}
+
+#else  /* !CONFIG_ORB_SD_ENABLE */
+
+void orb_sdw_boot(void) { }
+
+#endif /* CONFIG_ORB_SD_ENABLE */

@@ -89,6 +89,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "board_config.h"   /* h_fb: SCREEN_WIDTH/HEIGHT, the row scratch's size */
 #include "orb_sd.h"
 #include "orb_sd_dma.h"
+#include "orb_sdw.h"       /* sdw: the setup erase (sd.wipe, the setup door, SDWIPE) */
 #include "orb_theme.h"
 #if CONFIG_ORB_USB_MTP || CONFIG_ORB_USB_MSC
 #include "orb_usb_mtp.h"   /* §13.3: the share window has no console, so status is its only witness */
@@ -2755,7 +2756,7 @@ static esp_err_t h_status(httpd_req_t *req)
          * is the answer to "why will a rescan refuse right now". Both are cache
          * reads (orb_sd.c:255, :290), so the few-Hz poll costs no flash traffic. */
         "\"sd\":{\"mounted\":%s,\"share\":%s,\"card\":\"%s\",\"why\":\"%s\",\"tried\":\"%s\","
-        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u},"
+        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u,\"wipe\":\"%s\"},"
         "\"art_ready\":%s,\"art_bytes\":%u,\"art_pages\":%u,\"art_banks\":%u,\"art_refusals\":%u,\"slot\":\"%s\",\"img\":\"%s\","
         "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\",\"ap\":%s,"
         "\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
@@ -2832,6 +2833,7 @@ static esp_err_t h_status(httpd_req_t *req)
         orb_sd_mounted() ? "true" : "false", orb_sd_share_held() ? "true" : "false",
         orb_sd_card_id(), orb_sd_why(), orb_sd_tried(),
         (unsigned)sd_dma_free, (unsigned)sd_dma_min, (unsigned)sd_dma_falls,
+        orb_sdw_result(),   /* sdw-design §3.1: how this boot's card erase ended, "" none */
         art_bank_ready() ? "true" : "false", (unsigned)art_bank_bytes(),
         (unsigned)art_bank_mmu_pages(), (unsigned)orb_art_resident_count(),
         (unsigned)orb_art_refusals(),

@@ -149,6 +149,7 @@ idf_component_register(
         "sd/orb_sd_dma.c"     # the card's own DMA arena (heap_caps wraps below)
         "sd/orb_files.c"
         "sd/orb_sdw_core.c"   # sdw: the setup erase card + boot plan, pure (tools/host_sdw_test.py)
+        "sd/orb_sdw.c"        # sdw: its NVS record, the boot step, the setup-boot glue
         # D38: the MTP file-share mode, in its own file because the SD layer it
         # borrows the card from is not its owner. MSC is out of the tree, not out
         # of the menu — see docs/history/usb-sd-msc-plan.md §13.1.

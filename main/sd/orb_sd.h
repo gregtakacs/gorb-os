@@ -89,6 +89,22 @@ bool orb_sd_mounted(void);
  */
 esp_err_t orb_sd_remount(void);
 
+/* ---- the setup erase's card side (docs/specs/sdw-design.md §3) ------------------------
+ * main/sd/orb_sdw.c's boot step is the only caller of these four: it runs before the jobs
+ * worker, the network and USB, so nothing else holds a file on the volume. */
+#define ORB_SD_CID_LEN 16
+
+/** The mounted card's packed CID; false when nothing is mounted. */
+bool orb_sd_card_cid(uint8_t out[ORB_SD_CID_LEN]);
+/** Attach an UNMOUNTED card raw, read its CID, and detach it again. */
+esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN]);
+/** Reformat the mounted volume in place (esp_vfs_fat_sdcard_format_cfg: f_mkfs on the
+ *  same partition, MBR untouched), then re-create the store directories. */
+esp_err_t orb_sd_format_mounted(void);
+/** The one formatting mount (format_if_mount_failed = true): only for a card the erase's
+ *  own interrupted format left unreadable, matched by CID first. */
+esp_err_t orb_sd_format_unreadable(void);
+
 /** Why no card is mounted, in the owner's words: no card answered, or a card answered
  *  whose format the orb cannot read (FAT32 on an MBR partition is the one it can; GPT
  *  and exFAT are not). "" while mounted. A user's fresh card that would not mount read

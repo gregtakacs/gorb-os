@@ -41,6 +41,7 @@
 #include "orb_net.h"
 #include "setup_view.h"     /* §66: the setup boot's one screen */
 #include "orb_sd.h"
+#include "orb_sdw.h"        /* sdw: a confirmed setup erase runs before anything uses the card */
 #include "orb_usb_mtp.h"   /* the file-share mode's one-shot claim; stub false when off */   /* D37: the MTP mode's, on the same boot-ladder terms  */
 #include "orb_usb_msc.h"   /* D38: the disk mode's claim, same seam, opposite mount rule  */
 #include "orb_log.h"       /* the RAM log ring: /api/v1/log's only source */
@@ -289,6 +290,13 @@ void app_main(void)
     /* Arm the LVGL flush on the panel that came up before the theme (§6.2).
      * The overlay's "ready" frame is the last thing the glass shows before the
      * first real commit paints over it. */
+#if CONFIG_ORB_SD_ENABLE
+    /* sdw-design §3.1: a card erase the owner confirmed on the setup screen runs here, the
+     * boot after it was pressed, while the overlay still owns the glass and before the jobs
+     * worker, the network or USB can hold a file on the volume. No stored request: one NVS
+     * read. The mount it makes is the one orb_sd_init() below would have made anyway. */
+    orb_sdw_boot();
+#endif
     orb_boot_overlay("ready", 0, 0, 0);
     ESP_ERROR_CHECK(display_init());
     /* The dial owns the glass from here, so the overlay gives back its band of

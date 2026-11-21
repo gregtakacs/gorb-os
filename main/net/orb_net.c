@@ -8430,6 +8430,24 @@ static esp_err_t h_apps_install(httpd_req_t *req)
     const bool defer = q_param(req, "defer", dv, sizeof dv) && dv[0] == '1';
     const esp_err_t e = orb_app_install_post(stem, defer, &s_ans_door, ORB_APP_ANSWER_WAIT_MS);
     if (e == ESP_ERR_INVALID_STATE) {
+        /* F19 (bench integration-7): the job that holds the worker is often an older
+         * install waiting on its knob ask — a question on the glass. That answer is
+         * F14's, byte for byte (orb_app_answer_reply over a confirm_busy refusal), so
+         * Orb Manager and the SDK say the same sentence whichever door met the card. */
+        const bool on_glass = orb_confirm_would_busy();
+        if (on_glass) {
+            memset(&s_ans_door, 0, sizeof s_ans_door);
+            s_ans_door.state = ORB_APP_ANS_REFUSED;
+            s_ans_door.code = "confirm_busy";
+            s_ans_door.http = 409;
+            strlcpy(s_ans_door.why, "another question is on the orb's glass; try again",
+                    sizeof s_ans_door.why);
+            if (orb_app_answer_reply(&s_ans_door, stem, s_ans_status, sizeof s_ans_status,
+                                     s_ans_body, sizeof s_ans_body) >= 0) {
+                httpd_resp_set_status(req, s_ans_status);
+                return httpd_resp_sendstr(req, s_ans_body);
+            }
+        }
         /* One job at a time (orb_jobs' gate): a second press while a copy runs is
          * 409, not 422 — the app may be perfectly installable and the answer is to
          * wait for the first to finish and reload. */

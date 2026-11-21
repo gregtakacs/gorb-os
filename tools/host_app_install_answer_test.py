@@ -247,6 +247,7 @@ static bool s_installed_code;
 /* verify_payload's read buffer, at the same boundary as everywhere else. */
 static uint8_t *s_chunk;
 static uint32_t s_chunk_bytes;
+static void chunk_release(void);   /* defined with ensure_chunk below; install_close calls it (F8) */
 static esp_err_t ensure_chunk(void);
 
 /* the door's httpd surface and query reader, recorded after the lift. */
@@ -589,6 +590,14 @@ static esp_err_t ensure_chunk(void)
 {
     if (!s_chunk) { s_chunk = malloc(APPS_CHUNK_BYTES); if (s_chunk) s_chunk_bytes = APPS_CHUNK_BYTES; }
     return s_chunk ? ESP_OK : ESP_ERR_NO_MEM;
+}
+/* F8 (i6-f8) made install_close free the read buffer; the host twin of orb_app_install.c's
+ * chunk_release, with malloc/free standing in for heap_caps_malloc/heap_caps_free. */
+static void chunk_release(void)
+{
+    free(s_chunk);
+    s_chunk = NULL;
+    s_chunk_bytes = 0;
 }
 
 /* ---- orb_jobs: the copy-and-run-pthread runner, and the reboot door ------ */

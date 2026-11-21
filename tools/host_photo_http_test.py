@@ -491,7 +491,7 @@ def ref_qname(q):
 
 
 def ref_upload_ok(n):
-    if not ref_name_ok(n):
+    if not ref_path_ok(n):
         return False
     low = n.lower()
     if b".tmp" in low:
@@ -819,6 +819,16 @@ def ck_upload(d):
     go("a" * 51 + ".jpeg", False, "56 is past the name rule")
     go("a.jpgx", False)
     go("a;b.jpg", True, "a semicolon is printable and FAT allows it: the walk still shows it")
+    go("Timi/a.jpg", True, "gal8: an album's photo, filed straight into the album")
+    go("Timi/a.png", False, "the extension rule holds for the album's photo too")
+    go("a.tmp/b.jpg", False, "a .tmp album half is refused like a .tmp name")
+    go("../a.jpg", False, "no climbing out of Photos/")
+    go("/a.jpg", False, "no empty album half")
+    go("a//b.jpg", False, "no doubled slash")
+    go("a/b/c.jpg", False, "one level of albums, never two")
+    go("Timi/", False, "an album is not a photo")
+    go("a" * 20 + "/" + "b" * 30 + ".jpg", True, "a 55-byte album path")
+    go("a" * 21 + "/" + "b" * 30 + ".jpg", False, "56 bytes is past index.bin's field")
     for i in range(12):
         n = "x" * rnd.randint(0, 60) + rnd.choice([".jpg", ".jpeg", ".tmp.jpg", ".txt", ""])
         want = ref_upload_ok(n.encode())
@@ -1321,7 +1331,7 @@ MUTATIONS = [
      "        if (lc(s[sl - nl + i]) != low[i]) return false;",
      "        if (s[sl - nl + i] != low[i]) return false;"),
     ("upload_name_ok: the photo name rule itself skipped",
-     "    if (!gal_photo_name_ok(name)) return false;\n    if (ci_has(name",
+     "    if (!gal_photo_path_ok(name)) return false;     /* gal8: `<album>/<name>` files it there */\n    if (ci_has(name",
      "    if (name == NULL) return false;\n    if (ci_has(name"),
     ("q_part: the words compared before decoding",
      "    if (!strcmp(val, \"orig\")) return GAL_PART_ORIG;\n"
@@ -2151,6 +2161,8 @@ static uint64_t fx_free = 4000000000ull;             /* orb_sd_space's free byte
 static long long fx_now = 1000000, fx_step;          /* esp_timer_get_time, by hand */
 static int fx_reqs, fx_reqrc, fx_quies, fx_qrc, fx_resumes, fx_invals, fx_css, fx_csv;
 static char fx_reqname[80], fx_qname[80], fx_csname[80];
+static int fx_noted;                                  /* gal8: orb_photo_note_added calls */
+static char fx_notedname[96];
 extern ssize_t __real_write(int fd, const void *buf, size_t n);
 extern int __real_unlink(const char *path);
 extern struct dirent *__real_readdir(DIR *d);
@@ -2363,6 +2375,13 @@ esp_err_t orb_photo_request(const char *name)
     snprintf(fx_reqname, sizeof fx_reqname, "%.70s", name ? name : "");
     fx_logf("req(%s) ", baseof(fx_reqname));
     return (esp_err_t)fx_reqrc;
+}
+bool orb_photo_note_added(const char *name, uint32_t size)
+{
+    if (fx_depth > 0) fx_viol++;                     /* the index lock, never under the card's */
+    fx_noted++;
+    snprintf(fx_notedname, sizeof fx_notedname, "%.70s %u", name ? name : "", (unsigned)size);
+    return true;
 }
 esp_err_t orb_photo_quiesce(const char *name, uint32_t wait_ms)
 {
@@ -2589,6 +2608,8 @@ static void call_now(const char *method, const char *uri)
     fx_recvs = fx_writes = fx_wmax = fx_note_n = 0;
     fx_un_n = fx_rn_n = fx_mk_n = fx_bat = 0;
     fx_reqs = fx_quies = fx_resumes = fx_invals = fx_css = 0;
+    fx_noted = 0;
+    fx_notedname[0] = 0;
     fx_ie = fx_ccn = fx_rncalls = fx_rm_n = 0; fx_ielast[0] = fx_cclast[0] = 0;
     fx_in_at = 0; fx_wfirst[0] = 0;
     fx_ncfg = 0; fx_cfgw[0][0] = 0;                    /* the writes of THIS call, §4's witness */
@@ -2610,6 +2631,8 @@ static void call_now(const char *method, const char *uri)
            fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css, fx_aborts, fx_bat,
            fx_wopen, fx_wpeak, fx_wbad, fx_ncfg, fx_ie, fx_ccn, fx_rm_n);
     pct_put("ielast", fx_ielast);
+    printf(" noted=%d", fx_noted);
+    pct_put("notedname", fx_notedname);
     pct_put("cclast", fx_cclast);
     pct_put("status", fx_status);
     pct_put("ctype", fx_ctype);
@@ -3701,6 +3724,47 @@ def ck_httpx5(f):
           and pd(a.get("rn", "")) == b"orig.tmp>a%2Fb.jpg"
           and f.read("apps/gallery/Photos/a%2Fb.jpg") == f.jbytes(8),
           "a%%252F decodes once to a literal `a%2Fb.jpg`: written as one name, not a directory")
+
+    # gal8 (owner 2026-11-20): an upload names its album, `<album>/<name>`, and lands in it.
+    f.reset()
+    f.mkd("apps/gallery/Photos/Timi")
+    f.jpeg(8)
+    f.knob("clen=8")
+    a = f.call(URIS["add"], "name=Timi%2Fa.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"200 OK" and b'"name":"Timi/a.jpg"' in pd(a.get("body", ""))
+          and f.read("apps/gallery/Photos/Timi/a.jpg") == f.jbytes(8)
+          and not f.exists("apps/gallery/Photos/a.jpg"),
+          "an upload to Timi/a.jpg is filed straight into the album, not the root")
+    check(b'"key":"%s"' % f.key("Timi/a.jpg", 8).encode() in pd(a.get("body", "")),
+          "and keyed by its display path, the key the walk will give it")
+    check(a.get("noted") == "1" and pd(a.get("notedname", "")) == b"Timi/a.jpg 8"
+          and a.get("req") == "0" and a.get("viol") == "0",
+          "the landed original is listed at once (note_added, its path and size), with no "
+          "conversion queued and no card lock held")
+    f.reset()
+    f.mkd("apps/gallery/Photos/Timi")
+    f.jpeg(8)
+    f.knob("clen=8")
+    a = f.call(URIS["add"], "name=timi%2Fb.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"200 OK" and b'"name":"Timi/b.jpg"' in pd(a.get("body", ""))
+          and b'"key":"%s"' % f.key("Timi/b.jpg", 8).encode() in pd(a.get("body", "")),
+          "an album named in another case is filed, named and keyed in the card's own spelling")
+    f.reset()
+    f.jpeg(8)
+    f.knob("clen=8")
+    a = f.call(URIS["add"], "name=Nope%2Fa.jpg&part=orig", method="POST")
+    check(pd(a.get("status", "")) == b"404 Not Found"
+          and pd(a.get("body", "")) == b'{"error":"no such album"}'
+          and a.get("nwrite") == "0" and not f.exists("apps/gallery/Photos/Nope"),
+          "an album the card does not hold is 404 no such album: nothing written, no folder made")
+    check(a.get("noted") == "0", "and nothing is listed for it")
+    f.reset()
+    f.file("apps/gallery/Photos/a.jpg", 300)
+    f.jpeg(8)
+    f.knob("clen=8")
+    a = f.call(URIS["add"], "name=a.jpg&part=preview", method="POST")
+    check(pd(a.get("status", "")) == b"200 OK" and a.get("noted") == "0",
+          "a preview part lists nothing: only the original's landing does")
 
     # the body gate, with the part's own cap in the number (§6).
     for knob, code, body, nrecv, nabort in (
@@ -5738,6 +5802,18 @@ MUTATIONS2 = [
     ("photo-copy: the crops row is not cloned",
      "    const esp_err_t ce = orb_photo_crops_carry(GAL_EDIT_COPY, sp, dp, 2000);",
      "    const esp_err_t ce = ESP_OK;"),
+    ("gal8 upload: the album half used as the page spelled it, not as the card does",
+     "        if (!gal_photo_path(album, leaf, name))       /* the card's spelling is never longer */",
+     "        if (0)"),
+    ("gal8 upload: a landed original is not listed until a pass walks it",
+     "    if (part == GAL_PART_ORIG) (void)orb_photo_note_added(name, (uint32_t)clen);",
+     ""),
+    ("gal8 upload: every part is listed, not only the original",
+     "    if (part == GAL_PART_ORIG) (void)orb_photo_note_added(name, (uint32_t)clen);",
+     "    (void)orb_photo_note_added(name, (uint32_t)clen);"),
+    ("gal8 upload: an album the card does not hold is not refused",
+     "        if (fa == 0) return gal_refuse(req, \"404 Not Found\", \"{\\\"error\\\":\\\"no such album\\\"}\", 0);",
+     ""),
 ]
 
 

@@ -36,8 +36,10 @@ typedef enum { GAL_Q_OK = 0, GAL_Q_MISSING, GAL_Q_TWICE, GAL_Q_BAD_ESCAPE, GAL_Q
  * longer than 3 * 55 bytes, is GAL_Q_BAD_NAME. out is written only on GAL_Q_OK. */
 gal_qerr_t gal_q_name(const char *query, char out[ORB_GAL_NAME_MAX]);
 
-/* a name an upload may create: gal_photo_name_ok, ends ".jpg" or ".jpeg" (any case), and holds
- * no ".tmp" anywhere (any case) — the worker's walk would never show it */
+/* a name an upload may create: gal_photo_path_ok (a bare name for the root album, or
+ * `<album>/<name>` — gal8, owner 2026-11-20: uploads go straight into an album), ends ".jpg" or
+ * ".jpeg" (any case), and holds no ".tmp" anywhere (any case) — the worker's walk would never
+ * show it. The route then asks the card for the album: it must already stand. */
 bool gal_upload_name_ok(const char *name);
 
 typedef enum { GAL_PART_NONE = -1, GAL_PART_ORIG = 0, GAL_PART_PREVIEW = 1, GAL_PART_CROP = 2 } gal_part_t;

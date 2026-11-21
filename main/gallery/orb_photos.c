@@ -68,6 +68,11 @@ typedef struct {
     bool refused;               /* last show() hit NOROOM; the next one clears it */
     char name[56];              /* row snapshot at request, for the FAIL log */
     char key[13];               /* cardKey of that row */
+    char shown_key[13];         /* cardKey of the card on the front plane: an index names a
+                                   photo only inside one album and one index generation, so
+                                   "already up" is the index AND this (Gold, 2026-11-20: a
+                                   switch to an album whose photo 0 met the old album's photo 0
+                                   kept the old photo up for a whole interval) */
     // glass presentation
     lv_obj_t *img;              /* viewer image on the page screen, or NULL */
     int dx, dy;                 /* clamped nudge offset, survives swaps */
@@ -111,6 +116,14 @@ static uint64_t uptime_us(void) {
 #else
     return orb_photos_uptime_us();
 #endif
+}
+// Is card i, which is `row` now, the one up / the one in flight? The index alone is not an
+// identity: an album switch or a rebuilt index renumbers the cards under the same i.
+static bool up_is(const photos_slot_t *p, int32_t i, const gal_row_t *row) {
+    return p->shown_idx == i && strcmp(p->shown_key, row->key) == 0;
+}
+static bool pull_is(const photos_slot_t *p, int32_t i, const gal_row_t *row) {
+    return p->pull_idx == i && strcmp(p->key, row->key) == 0;
 }
 static bool pair_held(const photos_slot_t *p) {
     return p->plane[0] != NULL && p->plane[1] != NULL;
@@ -339,7 +352,7 @@ int32_t orb_photos_show(int slot, int32_t i) {
     // in focus, and a sharp read behind an abandoned glance is a photo nobody asked to see
     p->settle_idx = -1;
 
-    if (p->shown_idx == i && p->img && !p->soft) {
+    if (up_is(p, i, &row) && p->img && !p->soft) {
         // ruling 14: the card is already on glass — re-pointing nothing, no job
         p->pull_idx = -1;
         r = ORB_PHOTOS_OK;
@@ -409,12 +422,12 @@ int32_t orb_photos_glance(int slot, int32_t i) {
     if (!orphan_reap(slot, p)) { p->refused = true; r = ORB_PHOTOS_NOROOM; goto out; }
     if (!pair_get(p)) { r = ORB_PHOTOS_NOROOM; goto out; }
 
-    if (p->shown_idx == i && p->img && p->soft && p->settle_idx == i) {
+    if (up_is(p, i, &row) && p->img && p->soft && p->settle_idx == i) {
         // its quick look is up and its settle is running: the glance is already answered
         r = ORB_PHOTOS_OK;
         goto out;
     }
-    if (p->shown_idx == i && p->img && !p->soft) {
+    if (up_is(p, i, &row) && p->img && !p->soft) {
         // the photo is up, in focus: exactly what the glance asked for, and a peek would be
         // worse pixels laid over better ones. Nothing in flight, nothing owed behind it.
         p->pull_idx = -1;
@@ -422,7 +435,7 @@ int32_t orb_photos_glance(int slot, int32_t i) {
         r = ORB_PHOTOS_OK;
         goto out;
     }
-    if (p->pull_idx == i && p->quick && p->settle_idx == i) {
+    if (pull_is(p, i, &row) && p->quick && p->settle_idx == i) {
         // already glancing at this card with its settle running: the newest ask wins, and
         // re-arming here would only restart the wait this one has partly paid
         r = ORB_PHOTOS_OK;
@@ -455,11 +468,11 @@ static void settle_fire(int slot, photos_slot_t *p) {
     p->settle_idx = -1;
     if (!orb_photos_on_glass(slot)) return;       // left the glass: retired or orphaned anyway
     if (card_gate() != ORB_PHOTOS_OK) return;     // no card, and nothing will ask again
-    if (p->shown_idx == i && p->img && !p->soft) return;   // ruling 14: already the sharp one up
     if (!pair_held(p)) return;                    // retired since: the next ask allocates afresh
-    if (p->pull_idx == i && !p->quick) return;    // this card's sharp read is already in flight
     gal_row_t row;
     if (!orb_photo_ready_row(i, &row)) return;    // it left READY between the glance and now
+    if (up_is(p, i, &row) && p->img && !p->soft) return;   // ruling 14: already the sharp one up
+    if (pull_is(p, i, &row) && !p->quick) return;          // its sharp read is already in flight
     trans_finish(slot, p, 1);                     // §1.3: the post writes the back plane — a running
                                                   // promotion finishes forward here, synchronously
     if (orb_photo_plane_request(slot, &row, p->plane[p->back]) != ESP_OK) return;
@@ -628,6 +641,7 @@ int32_t orb_photos_album_select(int slot, int32_t i) {
     if (p->pull_idx >= 0) orb_photo_plane_abandon(slot);   /* the pull is from the album left; a
                                                               LOADING turns to NONE at the next
                                                               poll, the glass frame untouched */
+    p->settle_idx = -1;                 /* a glance's sharp read numbers a card of the album left */
     r = ORB_PHOTOS_OK;
 out:
     unlock();
@@ -730,6 +744,7 @@ void orb_photos_service(int slot) {
             }
         }
         p->shown_idx = p->pull_idx;
+        memcpy(p->shown_key, p->key, sizeof p->shown_key);   // the newest ask's card is what landed
         p->pull_idx = -1;
         p->soft = p->quick;               // a quick look landed: soft until its sharp read swaps
         if (p->soft && p->settle_idx == p->shown_idx)   // the settle counts from this landing

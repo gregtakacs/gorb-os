@@ -158,6 +158,14 @@ esp_err_t orb_photo_start(void);
  * ENOENT refused), and the queue carries the rest: the call never blocks. */
 esp_err_t orb_photo_request(const char *name);
 
+/* gal8 (owner 2026-11-20: "yeah I got them, they're just not ready yet"): an upload's original
+ * just landed at `name` (a display path) with `size` bytes — list it now, PENDING, under its
+ * album, so the page shows it from this moment rather than from the pass that finds it. Index
+ * only: no card touch, no job (the crop part's orb_photo_request() queues the conversion, and
+ * the walk's merge adopts the row as it stands). A row already standing is left alone; a full
+ * index, or no worker, answers false and the walk lists the file later. */
+bool orb_photo_note_added(const char *name, uint32_t size);
+
 /* Re-walk: G3 after add/delete-all. Queues; answers at once; a duplicate parked WAKE
  * collapses into the one already there. */
 void orb_photo_invalidate(void);

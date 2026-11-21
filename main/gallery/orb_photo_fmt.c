@@ -1168,6 +1168,19 @@ static void path_album(const char *path, char out[ORB_GAL_NAME_MAX])
     out[l] = '\0';
 }
 
+/* gal8: the album slot a display path belongs to, for a row made outside the walk (an upload's
+ * request, before the pass that walks it): 0 for a root photo, the folder's slot when the table
+ * holds it, else album_n — outside every album, so it is counted nowhere until the walk files
+ * it, rather than shown under whatever album a reused record last held. */
+uint8_t gal_path_album_slot(const gal_index_t *ix, const char *path)
+{
+    if (ix == NULL || path == NULL || strchr(path, '/') == NULL) return 0;
+    char alb[ORB_GAL_NAME_MAX];
+    path_album(path, alb);
+    const int slot = alb_slot(ix, alb);
+    return (uint8_t)(slot > 0 ? slot : (int)ix->album_n);
+}
+
 /* the table with `drop` taken out and `add` put in, sorted; map[old] = new slot or 0xFF */
 static void alb_resort(gal_index_t *ix, int drop, const char *add, uint8_t map[ORB_GAL_ALBUM_MAX])
 {

@@ -400,6 +400,15 @@ int main(void)
             printf(" ");
             for (uint32_t i = 0; i < ORB_GAL_ALBUM_MAX; i++) printf("%s%u", i ? "," : "", map[i]);
             printf("\n");
+        } else if (!strcmp(cmd, "palb")) {       /* albs path: gal8's album slot of a new row */
+            char *as = strsep(&p, " \n");
+            char *pa = pct(strsep(&p, " \n"));
+            gal_index_t ix;
+            memset(&ix, 0, sizeof ix);
+            memset(albs, 0, sizeof(gal_album_t) * ORB_GAL_ALBUM_MAX);
+            ix.albums = albs;
+            ix.album_n = (uint32_t)parse_albs(as, albs);
+            printf("palb %u\n", (unsigned)gal_path_album_slot(&ix, pa));
         } else if (!strcmp(cmd, "ccarry")) {     /* tab op a b cap out: gal8-3's crops carry */
             char *tab = strsep(&p, " \n");
             const int op = atoi(strsep(&p, " \n"));
@@ -2653,6 +2662,17 @@ def ck_album_edit(d, tmp):
     check(join("..", "a.jpg") == (False, None) and join("T", "a/b") == (False, None)
           and join("T", "") == (False, None), "a half the name rule refuses joins nothing")
 
+    # ---- gal8: the album a row made outside the walk belongs to (an upload's request, filed
+    # straight into an album, before the pass that walks it)
+    def palb(albs, path):
+        return int(d.ask("palb %s %s" % (albs_spec(albs), qn(path))).split(" ")[1])
+    check(palb(["M", "T"], "a.jpg") == 0, "a root photo's new row is the root album's")
+    check(palb(["M", "T"], "T/a.jpg") == 2 and palb(["M", "T"], "M/a.jpg") == 1,
+          "a folder photo's new row takes its folder's slot")
+    check(palb(["M", "T"], "Q/a.jpg") == 3,
+          "a folder the table does not hold yet is no album (album_n): counted nowhere till the walk")
+    check(palb(["M", "T"], "t/a.jpg") == 3, "the folder is matched in the card's spelling, exactly")
+
     # ---- gal_index_edit
     ADD, REN, DROP, MOVE, COPY, BARE = 1, 2, 3, 4, 5, 6
     OK, BAD, FULL, MISSING, EXISTS, LONG = 0, -1, -2, -3, -4, -5
@@ -3453,6 +3473,12 @@ def ck_worker_lints():
         check(False, "crops lint: " + b)
     for b in lint_worker_ram(src):
         check(False, "ram lint: " + b)
+    # gal8: a row made outside the walk (an upload's request) files itself under its path's
+    # album — the record it reuses kept the last album it held, so it must be written
+    rn = re.search(r"static gal_row_t \*gal_row_new\([^)]*\)\s*\{(.*?)\n\}", src, re.S)
+    check(rn is not None and re.search(r"r->album\s*=\s*gal_path_album_slot\(\s*ix\s*,\s*name\s*\)",
+                                       rn.group(1)) is not None,
+          "gal_row_new files a new row under its path's album (gal_path_album_slot)")
     for b in lint_hush_locks(src):
         check(False, "hush lint: " + b)
     for b in lint_hush_ram(src):

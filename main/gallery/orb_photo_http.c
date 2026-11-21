@@ -527,6 +527,7 @@ static esp_err_t gal_commit(int fd, const char *temp, const char *target, bool f
  * reader (no server here then anyway) — the busy body the gate already knows, and there is
  * no shared-card answer left to give. */
 static esp_err_t gal_add_body(httpd_req_t *req);
+static int gal_ab_album(const char *want, char out[ORB_GAL_NAME_MAX]);
 
 static esp_err_t h_gal_add(httpd_req_t *req)
 {
@@ -583,6 +584,27 @@ static esp_err_t gal_add_body(httpd_req_t *req)
 
     /* §7.3 the card gate, and only now any card work. */
     if (!gal_card_gate(req)) return gal_after();
+
+    /* gal8 (owner 2026-11-20): `<album>/<name>` files the upload straight into an album. The
+     * album must stand on the card already — the page makes one with album-create — and the
+     * path is rebuilt from the card's own spelling of it, so the key computed below is the key
+     * the walk will compute for the same file (a FAT lookup folds case; the walk does not). */
+    const char *slash = strchr(name, '/');
+    if (slash != NULL) {
+        char want[ORB_GAL_NAME_MAX], album[ORB_GAL_NAME_MAX];
+        const size_t al = (size_t)(slash - name);
+        memcpy(want, name, al);
+        want[al] = '\0';
+        const int fa = gal_ab_album(want, album);
+        if (fa < 0)
+            return gal_refuse(req, "500 Internal Server Error",
+                              "{\"error\":\"the card refused the read\"}", 0);
+        if (fa == 0) return gal_refuse(req, "404 Not Found", "{\"error\":\"no such album\"}", 0);
+        char leaf[ORB_GAL_NAME_MAX];
+        snprintf(leaf, sizeof leaf, "%s", slash + 1);
+        if (!gal_photo_path(album, leaf, name))       /* the card's spelling is never longer */
+            return gal_refuse(req, "400 Bad Request", "{\"error\":\"not a photo name\"}", 0);
+    }
 
     /* §7.4 the existence rule and the key: orig may not stand already; preview/crop need the
      * original to be there, and their target key is the original's current size. */
@@ -712,6 +734,11 @@ static esp_err_t gal_add_body(httpd_req_t *req)
     if (out != ESP_OK)
         return gal_refuse(req, "500 Internal Server Error",
                        "{\"error\":\"the card refused the write\"}", 0);
+
+    /* gal8 (owner 2026-11-20): the original is on the card, so it is listed from now — PENDING,
+     * under its album — and the page shows it while the orb gets it ready, instead of nothing
+     * until a pass happens to walk it. Index only; the crop part, last, queues the conversion. */
+    if (part == GAL_PART_ORIG) (void)orb_photo_note_added(name, (uint32_t)clen);
 
     /* §7.9 only the crop part queues (b): the page sends orig, then preview, then crop last. */
     bool queued = false;

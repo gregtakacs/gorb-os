@@ -164,7 +164,7 @@ static bool ci_ends(const char *s, const char *low)
 
 bool gal_upload_name_ok(const char *name)
 {
-    if (!gal_photo_name_ok(name)) return false;
+    if (!gal_photo_path_ok(name)) return false;     /* gal8: `<album>/<name>` files it there */
     if (ci_has(name, ".tmp")) return false;     /* the worker's walk would never show it */
     return ci_ends(name, ".jpg") || ci_ends(name, ".jpeg");
 }

@@ -603,6 +603,18 @@ def checks(exe, quiet=False):
     ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "D", "X 0 0", "D")
     ck(ls[3] == ["SHOW", "0"] and deltas(ls[2], ls[4])["reqs"] == 0 and deltas(ls[2], ls[4])["allocs"] == 0,
        "re-showing the card already on glass answers OK and posts nothing")
+    # the same index naming ANOTHER card (an album switch, a rebuilt index) is a new photo: the
+    # index alone is no identity (Gold, 2026-11-20: switching to an album whose photo 0 met the
+    # old album's photo 0 kept the old photo up for a whole interval)
+    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "D", "W 0 c.jpg 00aa00aa00aa", "X 0 0", "D",
+               "Q o", "O 0", "X 0 0", "D")
+    ck(ls[3] == ["SHOW", "0"] and deltas(ls[2], ls[4])["reqs"] == 1,
+       "show(i) when i now names a different card (same index, new key) posts a read")
+    ck(ls[6] == ["SHOW", "0"] and deltas(ls[4], ls[7])["reqs"] == 0,
+       "once that card has landed, re-showing it is ruling 14's nothing again")
+    ls = lines(*prologue(), "X 0 0", "Q o", "O 0", "D", "W 0 c.jpg 00aa00aa00aa", "G 0 0", "D")
+    ck(ls[3] == ["GLANCE", "0"] and deltas(ls[2], ls[4])["reqs"] == 1,
+       "a glance at index i that now names a different card posts the quick read")
     # newest wins while in flight
     ls = lines(*prologue(), "X 0 0", "X 0 1", "D", "Q o", "O 0", "P 0")
     ck(num(ls[2], "reqs") == 2 and num(ls[2], "held") == 2,
@@ -1513,8 +1525,8 @@ MUTATIONS[:] = [
     ("release keeps the nudge", "    p->dx = p->dy = 0;            // the nudge is per-show-session too", "    ;"),
     # only OK adopts the shown card
     ("OK no longer adopts the shown card",
-     "        p->shown_idx = p->pull_idx;\n        p->pull_idx = -1;",
-     "        p->pull_idx = -1;"),
+     "        p->shown_idx = p->pull_idx;\n",
+     ""),
     # FAIL keeps the shown card standing
     ("FAIL destroys the shown card's state",
      "        p->pull_idx = -1;\n        break;\n    case ORB_PHOTO_PLANE_BUSY:",
@@ -1534,7 +1546,7 @@ MUTATIONS[:] = [
      "    if (p->refused || pair_held(p)) { r = ORB_PHOTOS_NOROOM; goto out; }"),
     # a shown card is already shown
     ("repeat show re-posts anyway",
-     "    if (p->shown_idx == i && p->img && !p->soft) {\n        // ruling 14:", "    if (0) {\n        // ruling 14:"),
+     "    if (up_is(p, i, &row) && p->img && !p->soft) {\n        // ruling 14:", "    if (0) {\n        // ruling 14:"),
     # the orphan rule (design §5): every door orphans a pair with a read in flight, the
     # reap waits for the worker's last word, an orphan is never re-used or shown, and a
     # released slot's orphan is swept by any slot's service
@@ -1562,11 +1574,17 @@ MUTATIONS[:] = [
     ("a landed quick look is not marked soft (its sharp read is never owed)",
      "        p->soft = p->quick;", "        p->soft = false;"),
     ("settle_fire takes a soft look for the sharp one up",
-     "    if (p->shown_idx == i && p->img && !p->soft) return;",
-     "    if (p->shown_idx == i && p->img) return;"),
+     "    if (up_is(p, i, &row) && p->img && !p->soft) return;",
+     "    if (up_is(p, i, &row) && p->img) return;"),
+    ("an index is taken for the card's identity again (the album-switch stall)",
+     "    return p->shown_idx == i && strcmp(p->shown_key, row->key) == 0;",
+     "    return (void)row, p->shown_idx == i;"),
+    ("a landed card's key is never recorded",
+     "        memcpy(p->shown_key, p->key, sizeof p->shown_key);",
+     "        (void)0;"),
     ("show() of the soft card is ruling 14's nothing",
-     "    if (p->shown_idx == i && p->img && !p->soft) {\n        // ruling 14",
-     "    if (p->shown_idx == i && p->img) {\n        // ruling 14"),
+     "    if (up_is(p, i, &row) && p->img && !p->soft) {\n        // ruling 14",
+     "    if (up_is(p, i, &row) && p->img) {\n        // ruling 14"),
     ("ruling 28 revised: a page in use closes the viewer's door again",
      "    // the live glass seam comes first (design \u00a713.1): off glass costs nothing\n"
      "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }\n"
@@ -1610,11 +1628,11 @@ MUTATIONS[:] = [
      "    if (orb_photo_plane_request_quick(slot, &row, p->plane[p->back]) != ESP_OK) {",
      "    if (orb_photo_plane_request(slot, &row, p->plane[p->back]) != ESP_OK) {"),
     ("glance at the card already shown re-opens the window",
-     "    if (p->shown_idx == i && p->img && !p->soft) {\n        // the photo is up",
-     "    if (0 && p->shown_idx == i && p->img && !p->soft) {\n        // the photo is up"),
+     "    if (up_is(p, i, &row) && p->img && !p->soft) {\n        // the photo is up",
+     "    if (0 && up_is(p, i, &row) && p->img && !p->soft) {\n        // the photo is up"),
     ("a second glance re-posts the running peek",
-     "    if (p->pull_idx == i && p->quick && p->settle_idx == i) {",
-     "    if (0 && p->pull_idx == i && p->quick && p->settle_idx == i) {"),
+     "    if (pull_is(p, i, &row) && p->quick && p->settle_idx == i) {",
+     "    if (0 && pull_is(p, i, &row) && p->quick && p->settle_idx == i) {"),
     ("show() leaves the abandoned glance's settle armed",
      "    // gal6 §3: this ask replaces whatever quick look was settling \u2014 the app wants THIS card,\n"
      "    // in focus, and a sharp read behind an abandoned glance is a photo nobody asked to see\n"

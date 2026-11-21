@@ -460,10 +460,26 @@ static void pb_free(void *p)
 #define PB_YIELD_DUE() ((int64_t)fx_clock() - pb_last_yield > 20000)
 #define PB_YIELD() do { fx_yield(); pb_last_yield = (int64_t)fx_clock(); } while (0)
 #else
-#define PB_HEAP(spi, n) heap_caps_malloc((n), (spi) ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) \
-                                          : (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))
-#define PB_HEAP_FREE(p) heap_caps_free(p)
-#define PB_ALLOC_16(n) heap_caps_aligned_alloc(16, (n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+/* Where a conversion's PSRAM comes from (Gold, 2026-11-20). Its working set is ~700 KB in
+ * blocks up to 434 KB (the disc plane, the (c) buffer, the scan strips of a wide JPEG), and
+ * with every app loaded the general heap is down to ~470 KB free whose largest block is
+ * 180 KB, while the glass region beside it has 2 MB free in one piece: seven uploads sat
+ * PENDING behind §7's gate for good. So a block of PB_BIG or more borrows from the glass
+ * region first (free room only, never a reclaim: what is on the glass keeps everything it
+ * holds), and the general heap is the fallback — and the small blocks stay in the general
+ * heap, which is where every other task's small asks go. orb_glass_free frees either. */
+#include "../gfx/orb_glass.h"
+#define PB_BIG ((size_t)64 * 1024)
+static void *pb_dev_alloc(size_t n, size_t align)
+{
+    void *p = n >= PB_BIG ? orb_glass_borrow(n, align) : NULL;
+    if (p == NULL) p = heap_caps_aligned_alloc(align, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p;
+}
+#define PB_HEAP(spi, n) ((spi) ? pb_dev_alloc((n), 4) \
+                               : heap_caps_malloc((n), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))
+#define PB_HEAP_FREE(p) orb_glass_free(p)
+#define PB_ALLOC_16(n) pb_dev_alloc((n), 16)
 #define PB_YIELD_DUE() ((int64_t)fx_clock() - pb_last_yield > 20000)
 #define PB_YIELD() do { fx_yield(); pb_last_yield = (int64_t)fx_clock(); } while (0)
 #endif
@@ -3205,8 +3221,13 @@ static bool gal_psram_room(const char *name)
 {
     const size_t largest = heap_caps_get_largest_free_block(GAL_SCRATCH_FLAGS);
     if (orb_fx_psram_gate(largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK)) return true;
-    ESP_LOGW(TAG, "PSRAM's largest block is %u B: %s waits for the next pass",
-             (unsigned)largest, name);
+    /* the conversion's big blocks borrow from the glass region first (pb_dev_alloc): its free
+     * room counts, with the same slack left for what the glass itself will ask next */
+    orb_glass_info_t gi;
+    orb_glass_info(&gi);
+    if (orb_fx_psram_gate(gi.largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK)) return true;
+    ESP_LOGW(TAG, "PSRAM's largest block is %u B (glass %u B): %s waits for the next pass",
+             (unsigned)largest, (unsigned)gi.largest, name);
     return false;
 }
 
@@ -3703,6 +3724,7 @@ static gal_row_t *gal_row_new(gal_index_t *ix, const char *name, uint32_t size)
     r->status = GAL_PENDING;
     r->reason = GAL_R_NONE;
     r->fails = 0;
+    r->album = gal_path_album_slot(ix, name);   /* gal8: a reused record kept its last album */
     return r;
 }
 
@@ -3995,6 +4017,16 @@ esp_err_t orb_photo_request(const char *name)
     if (slot < 0) return ESP_ERR_NO_MEM;                 /* sixteen asks is a pile-up */
     gal_job(GAL_JOB_ONE, (uint8_t)slot);
     return ESP_OK;
+}
+
+bool orb_photo_note_added(const char *name, uint32_t size)
+{
+    if (!started() || name == NULL || !gal_photo_path_ok(name)) return false;
+    ix_lock();
+    bool ok = gal_find_name(&gal_ix, name) < gal_ix.count;
+    if (!ok) ok = gal_row_new(&gal_ix, name, size) != NULL;
+    ix_unlock();
+    return ok;
 }
 
 /* Hold the worker off one photo, or off every photo, until it has let go (design §4). The hush

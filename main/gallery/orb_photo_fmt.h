@@ -388,6 +388,10 @@ int32_t gal_ready_nth(const gal_row_t *rows, uint32_t count, int32_t i, int32_t 
 int gal_index_edit(gal_index_t *ix, int op, const char *a, const char *b,
                    uint8_t map[ORB_GAL_ALBUM_MAX]);
 
+/* gal8: the album slot a display path belongs to, for a row made outside the walk: 0 for a root
+ * photo, the folder's slot when the table holds that folder, album_n (no album) when it does not. */
+uint8_t gal_path_album_slot(const gal_index_t *ix, const char *path);
+
 /* crops.json's rows, carried by the same ops (MOVE, COPY: display paths; ALBUM_RENAME: album
  * names, every `a/...` row re-pathed under b, a path that would not fit dropped). Answers the new
  * count, or -1 (bad arguments, no room); *moved the rows carried. */

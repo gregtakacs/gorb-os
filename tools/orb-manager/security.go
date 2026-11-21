@@ -373,8 +373,9 @@ var deviceRoutes = map[string][]string{
 	// The retained log tail, plain text. Read-only and guarded on the device by the
 	// same token as /screen; the hub's diagnose flow reads it after any failed call,
 	// so a hub that cannot dial it makes the firmware's own witness unreachable.
-	"/api/v1/log":    {http.MethodGet},
-	"/api/v1/config": {http.MethodGet, http.MethodPost},
+	"/api/v1/log":         {http.MethodGet},
+	"/api/v1/config":      {http.MethodGet, http.MethodPost},
+	"/api/v1/maps/source": {http.MethodGet, http.MethodPost}, // plan §67.11: the maps' tile source, the orb's
 	// The device owns its name, so the hub's rename button has to be able to put it
 	// there. POST only: the value is already on /api/v1/status, and a GET door on this
 	// path would be a second answer to the same question that could disagree with the

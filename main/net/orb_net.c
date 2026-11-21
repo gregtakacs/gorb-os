@@ -145,6 +145,11 @@ static const char *TAG = "orb_net";
  * on which surface you looked at last. */
 #define NET_NAME_MAX     32     /* == orbfleet.MaxName; keep them equal */
 #define NET_NAME_KEY     "name" /* NVS; absent means "unnamed" */
+/* The maps' tile source (plan §67.11, owner 2026-11-21): the TileJSON the orb's page makes the
+ * maps from, the orb's so every phone uses the same one. NVS; absent means the default. */
+#define NET_TILES_KEY     "map_tiles"
+#define NET_TILES_MAX     200
+#define NET_TILES_DEFAULT "https://tiles.openfreemap.org/planet"
 #define NET_NAME_DEFAULT "The Orb" /* the word a factory reset leaves behind; see net_factory_reset */
 /* {"name":"…"} for 32 printable bytes is 41 B. Same 128 B frame as config: this
  * endpoint carries one key and nothing else, so the sizing argument from
@@ -2948,6 +2953,74 @@ static esp_err_t h_config_post(httpd_req_t *req)
     if (n < 0 || (size_t)n >= sizeof(resp))
         return httpd_resp_sendstr(req, "{\"state\":\"zoned\"}");
     return httpd_resp_sendstr(req, resp);
+}
+
+/* GET /api/v1/maps/source -> {"tilejson":URL,"default":URL}; POST {"tilejson":URL} sets it, and
+ * "" goes back to the default (Orb Manager's /api/maps/source, on the orb: plan §67.11). A source
+ * is an http(s) URL with a host, printable, no quote and no backslash, so it is echoed as is. */
+static bool tiles_ok(const char *u)
+{
+    const size_t n = strlen(u);
+    if (n == 0 || n > NET_TILES_MAX) return false;
+    const char *h = !strncmp(u, "https://", 8) ? u + 8 : !strncmp(u, "http://", 7) ? u + 7 : NULL;
+    if (!h || !*h || *h == '/') return false;
+    for (size_t i = 0; i < n; i++)
+        if (u[i] < 0x21 || u[i] > 0x7e || u[i] == '"' || u[i] == '\\') return false;
+    return true;
+}
+
+static void tiles_get(char *out, size_t cap)
+{
+    size_t sz = cap;
+    if (nvs_get_str(s_nvs, NET_TILES_KEY, out, &sz) != ESP_OK || !tiles_ok(out))
+        snprintf(out, cap, "%s", NET_TILES_DEFAULT);
+}
+
+static esp_err_t h_maps_source_get(httpd_req_t *req)
+{
+    char u[NET_TILES_MAX + 1], b[2 * NET_TILES_MAX + 64];
+    tiles_get(u, sizeof u);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    snprintf(b, sizeof b, "{\"tilejson\":\"%s\",\"default\":\"%s\"}", u, NET_TILES_DEFAULT);
+    return httpd_resp_sendstr(req, b);
+}
+
+static esp_err_t h_maps_source_post(httpd_req_t *req)
+{
+    char body[NET_TILES_MAX + 64], u[NET_TILES_MAX + 1] = "";
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    const int clen = (int)req->content_len;
+    if (clen <= 0 || clen >= (int)sizeof body) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"a body {\\\"tilejson\\\":URL} is required\"}");
+    }
+    int got = 0;
+    while (got < clen) {
+        const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
+        if (r <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+        }
+        got += r;
+    }
+    body[got] = '\0';
+    if (!json_str(body, (size_t)got, "tilejson", u, sizeof u)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"no tilejson in body\"}");
+    }
+    if (!u[0] || !strcmp(u, NET_TILES_DEFAULT)) {
+        nvs_erase_key(s_nvs, NET_TILES_KEY);
+    } else if (!tiles_ok(u)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"a map tiles source is an http(s) URL with a host\"}");
+    } else if (nvs_set_str(s_nvs, NET_TILES_KEY, u) != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "{\"error\":\"not stored (nvs)\"}");
+    }
+    if (nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "map tiles: commit failed (kept until reboot)");
+    return h_maps_source_get(req);
 }
 
 /* --------------------------------------------------------------------------
@@ -8839,7 +8912,8 @@ static esp_err_t net_start_httpd(void)
      * ceiling moves to 76 (a slot is one pointer in httpd's table). gal5's four page
      * routes (apps/ star, api/v1/apps/ star, as GET, GET, POST and OPTIONS) bring the
      * textual count to 77 — the 73 registered today, one over the figure design §1
-     * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. */
+     * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. §67.11's
+     * /api/v1/maps/source pair (2026-11-21) brings the textual count to 80, under it. */
     cfg.max_uri_handlers  = 84;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
@@ -8970,6 +9044,8 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/wifi/mode", .method = HTTP_POST, .handler = h_wifi_mode },
         { .uri = "/api/v1/config",   .method = HTTP_GET,  .handler = h_config_get },
         { .uri = "/api/v1/config",   .method = HTTP_POST, .handler = h_config_post },
+        { .uri = "/api/v1/maps/source", .method = HTTP_GET,  .handler = h_maps_source_get },
+        { .uri = "/api/v1/maps/source", .method = HTTP_POST, .handler = h_maps_source_post },
         { .uri = "/api/v1/name",     .method = HTTP_POST, .handler = h_name_post },
         { .uri = "/api/v1/home",     .method = HTTP_GET,  .handler = h_home_get },
         { .uri = "/api/v1/places",   .method = HTTP_GET,  .handler = h_places_get },

@@ -61,10 +61,11 @@ type Theme struct {
 
 // Orb is the fake. The zero value is not useful; build one with New.
 type Orb struct {
-	mu     sync.Mutex
-	sound  *soundCfg // D39's settings, nil until first read (the device's defaults)
-	themes []*Theme
-	active string
+	mu       sync.Mutex
+	sound    *soundCfg // D39's settings, nil until first read (the device's defaults)
+	mapTiles string    // the maps' tile source (plan §67.11); "" = the default
+	themes   []*Theme
+	active   string
 
 	// SDWait and PreviewWait hold the card walk and one plane open in the
 	// handler — the device's own cold arithmetic on a big card — so a hub test
@@ -311,6 +312,10 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.servePlacesPost(w, r)
 	case r.URL.Path == "/api/v1/places/maps" && r.Method == http.MethodPost:
 		o.servePlacesMaps(w)
+	case r.URL.Path == "/api/v1/maps/source" && r.Method == http.MethodGet:
+		o.serveMapsSource(w)
+	case r.URL.Path == "/api/v1/maps/source" && r.Method == http.MethodPost:
+		o.serveMapsSourcePost(w, r)
 	case r.URL.Path == "/api/v1/name" && r.Method == http.MethodPost:
 		o.serveNamePost(w, r)
 	case r.URL.Path == "/api/v1/sound" && r.Method == http.MethodGet:

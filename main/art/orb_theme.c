@@ -2641,10 +2641,10 @@ static esp_err_t store_choose(const char *slug, const char *id, const char *name
     else
         voice_add(slug);
     s_hide_slug[0] = '\0';
-    strlcpy(s_refill_slug, slug, sizeof s_refill_slug);   /* on the glass: it fills there */
+    strlcpy(s_refill_slug, slug, sizeof s_refill_slug);   /* its app comes up and fills */
     staged_clear();
-    ESP_LOGI(TAG, "stored \"%s\" (%s) for %s: chosen, no reboot; it fills from the card when "
-                  "%s is on the glass", name, id, slug, slug);
+    ESP_LOGI(TAG, "stored \"%s\" (%s) for %s: chosen, no reboot; %s comes up and fills from the "
+                  "card", name, id, slug, slug);
     return ESP_OK;
 }
 
@@ -4093,11 +4093,14 @@ bool orb_theme_chosen(const char *stem)
 void orb_theme_service(void)
 {
     if (s_fill_changed) { s_fill_changed = false; s_reconciled_gen--; }   /* due again */
-    /* a theme chosen for the app on the glass fills there, once the store's job is done */
+    /* A theme just stored puts its app on the glass (owner, 2026-11-21: "changing themes in the
+     * background seems silly"), once the store's job is done: on the glass already, it fills
+     * there; anywhere else the switch brings it up, and its activation posts the fill. */
     if (s_refill_slug[0] && !orb_jobs_busy()) {
         orb_app_t *app = (orb_app_t *)orb_app_find_slug(s_refill_slug);
         s_refill_slug[0] = '\0';
         if (app && input_router_current() == app) orb_wasm_theme_changed(app);
+        else if (app && app->installed && app->kind == ORB_APP_KIND_APP) input_router_request(app);
     }
     /* after the boot has settled (the first app bound, the carousel's previews read), with
      * the worker free and no upload in flight; a refused post tries again next poll */

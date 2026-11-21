@@ -40,6 +40,7 @@
 #include "nvs_flash.h"
 
 #include "orb_theme.h"
+#include "orb_glass.h"
 #include "orb_bundle.h"
 #include "orb_pool.h"
 #include "orb_pagemap.h"
@@ -1750,7 +1751,7 @@ uint8_t *orb_theme_preview_zcopy_ex(const char *handle, uint32_t *n, uint16_t *s
                    == ORB_ELEMS_OK &&
         !e.masked && e.plane_w && e.plane_w == e.plane_h &&
         e.size >= 6u && e.size < orb_disc_px(e.plane_w) * 2u)
-        buf = heap_caps_malloc(e.size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        buf = orb_glass_alloc(e.size);       /* §70: a picture for the glass, not the general heap */
     bool lost = false;                       /* the card was given back and not retaken */
     if (buf) {
         size_t pos = sec->art_off + e.off;
@@ -1774,7 +1775,7 @@ uint8_t *orb_theme_preview_zcopy_ex(const char *handle, uint32_t *n, uint16_t *s
         }
         if (done != e.size || !orb_inflate_head_ok(buf, e.size)) {
             if (!lost && why && whysz) strlcpy(why, "the preview's compressed plane could not be read", whysz);
-            heap_caps_free(buf);
+            orb_glass_free(buf);
             buf = NULL;
         } else {
             *n = e.size;
@@ -2439,7 +2440,7 @@ static esp_err_t preview_store(const char *slug, const char *stem, uint32_t file
     int r = orb_pool_reserve(&s_pool_io, s_pool, &s_pool_which, slug, ORB_POOL_PREVIEW, total,
                              ord, nord, keep, pg, NULL, NULL);
     if (r == ORB_POOL_ERR_FULL) {                    /* a preview takes only free room */
-        heap_caps_free(z);
+        orb_glass_free(z);
         ESP_LOGI(TAG, "%s's preview: no free room in flash, so it stays on the card", slug);
         return ESP_ERR_NO_MEM;
     }
@@ -2448,7 +2449,7 @@ static esp_err_t preview_store(const char *slug, const char *stem, uint32_t file
     if (e == ESP_OK) e = pg_erase(pg, 0, orb_pool_round(total));
     if (e == ESP_OK) e = pg_write(pg, 0, head, sizeof head);
     if (e == ESP_OK) e = pg_write(pg, 16, z, zn);
-    heap_caps_free(z);
+    orb_glass_free(z);
     orb_pool_entry_t pe;
     memset(&pe, 0, sizeof pe);
     strlcpy(pe.slug, slug, sizeof pe.slug);

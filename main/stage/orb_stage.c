@@ -2353,7 +2353,7 @@ esp_err_t stage_init(orb_app_t *self)
                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_row)
         for (int i = 0; i < CLK_ROW_MAX; i++) {
-            if (s_row[i].tplane) heap_caps_free(s_row[i].tplane);
+            if (s_row[i].tplane) orb_glass_free(s_row[i].tplane);
             memset(&s_row[i], 0, sizeof s_row[i]);
             s_row[i].ang_10 = ROW_HIDDEN;
             s_row[i].opa = LV_OPA_COVER;
@@ -2412,8 +2412,7 @@ esp_err_t stage_init(orb_app_t *self)
                     /* theme-text-plan §2.3: a label draws its own plane, the panel
                      * until the app gives it a string. */
                     const size_t pb = (size_t)r->spr.w * r->spr.h * 3u;
-                    s_row[i].tplane = heap_caps_malloc(LABEL_PLANE_OFF + pb,
-                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                    s_row[i].tplane = orb_glass_alloc(LABEL_PLANE_OFF + pb);   /* §70: a picture on the glass */
                     if (!s_row[i].tplane) {
                         ESP_LOGE(TAG, "label at slot %u: no PSRAM for its plane", (unsigned)r->tag);
                         break;
@@ -2737,7 +2736,7 @@ static void stage_release(void)
         orb_sched_set_layer_claim(0, 0);
         for (int i = 0; s_row && i < CLK_ROW_MAX; i++) {
             if (s_row[i].obj) { lv_obj_delete(s_row[i].obj); s_row[i].obj = NULL; }
-            if (s_row[i].tplane) { heap_caps_free(s_row[i].tplane); s_row[i].tplane = NULL; }
+            if (s_row[i].tplane) { orb_glass_free(s_row[i].tplane); s_row[i].tplane = NULL; }
         }
         s_text_sec = NULL;
         for (int i = 0; i < CLK_COMP_MAX; i++)

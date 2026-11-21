@@ -43,6 +43,7 @@
 #include "themes_page.h"
 #include "orb_jobs.h"
 #include "orb_theme.h"
+#include "orb_glass.h"
 #include "orb_sd.h"        /* orb_sd_mounted(), for the reason line only */
 #include "orb_app.h"       /* D35: this app's own ledger row */
 #include "orb_svc.h"
@@ -242,7 +243,7 @@ static uint32_t zc_bytes(void)
 }
 static void zc_drop_all(void)
 {
-    for (int i = 0; i < ZC_MAX; i++) { if (s_zc[i].z) heap_caps_free(s_zc[i].z); memset(&s_zc[i], 0, sizeof s_zc[i]); }
+    for (int i = 0; i < ZC_MAX; i++) { if (s_zc[i].z) orb_glass_free(s_zc[i].z); memset(&s_zc[i], 0, sizeof s_zc[i]); }
 }
 
 static void publish(const cui_t *src)
@@ -383,7 +384,7 @@ static void pv_job_run(void *arg)
             }
             xSemaphoreGive(s_mx);
             if (filed) s_z_dirty = true;
-            else heap_caps_free(z);
+            else orb_glass_free(z);
             pv_publish(&out);
             return;
         }
@@ -404,7 +405,7 @@ static void pv_job_run(void *arg)
         } else {
             a = orb_theme_preview_read(id, px, bytes, &w, &h, why, sizeof why);
             if (a == ORB_ASSET_OK) { out.px = px; out.w = w; out.h = h; }
-            else heap_caps_free(px);      /* read refused after the alloc */
+            else orb_glass_free(px);      /* read refused after the alloc */
         }
     }
     /* NO_SLOT/NO_CONTENT stay e=ESP_OK with a NULL plane: the quiet no-preview
@@ -475,7 +476,7 @@ void themes_page_reset(void)
  * never paints, so the worker never frees. */
 void themes_page_drop_preview(void)
 {
-    if (s_pvu.px) heap_caps_free(s_pvu.px);
+    if (s_pvu.px) orb_glass_free(s_pvu.px);
     memset(&s_pvu, 0, sizeof s_pvu);
     s_pv_row = -1;
     s_pv_since = 0;
@@ -544,12 +545,12 @@ void themes_page_service(void)
         const bool ours = i >= 0 && next.id[0] &&
                           strcmp(next.id, s_ui.e[i].id) == 0;
         if (!ours) {
-            if (next.px) heap_caps_free(next.px);
-            if (s_pvu.px) heap_caps_free(s_pvu.px);
+            if (next.px) orb_glass_free(next.px);
+            if (s_pvu.px) orb_glass_free(s_pvu.px);
             memset(&s_pvu, 0, sizeof s_pvu);
             if (next.gen >= s_pvu.gen) s_pvu.gen = next.gen;   /* paint still keys off it */
         } else {
-            if (s_pvu.px) heap_caps_free(s_pvu.px);
+            if (s_pvu.px) orb_glass_free(s_pvu.px);
             s_pvu = next;
             if (s_pvu.e != ESP_OK && s_pvu.why[0])
                 strlcpy(s_ui.status, s_pvu.why, sizeof s_ui.status);
@@ -590,15 +591,15 @@ void themes_page_service(void)
                     if (d > fd) { fd = d; far = i; }
                 }
                 if (far < 0 || fd <= dnew) { s_zc_full = true; break; }
-                heap_caps_free(s_zc[far].z);
+                orb_glass_free(s_zc[far].z);
                 memset(&s_zc[far], 0, sizeof s_zc[far]);
             }
             int slot = -1;
             for (int i = 0; i < ZC_MAX && slot < 0; i++) if (!s_zc[i].z) slot = i;
             if (slot >= 0 && zc_bytes() + got.n <= ZC_BUDGET) s_zc[slot] = got;
-            else { heap_caps_free(got.z); s_zc_full = true; }
+            else { orb_glass_free(got.z); s_zc_full = true; }
         } else if (got.z) {
-            heap_caps_free(got.z);
+            orb_glass_free(got.z);
         } else {
             /* §61: a fetch that came back empty (no memory, a moved cursor) rests the
              * prefetch until the next move; retrying at once read the card in a loop with
@@ -886,7 +887,7 @@ void themes_opt_focus(orb_app_t *app, int idx)
     s_zc_full = false;
     s_pv_since = idx >= ROW_ITEMS ? esp_timer_get_time() : 0;
     if (mine(idx - ROW_ITEMS) < 0) {
-        if (s_pvu.px) heap_caps_free(s_pvu.px);
+        if (s_pvu.px) orb_glass_free(s_pvu.px);
         memset(&s_pvu, 0, sizeof s_pvu);
     }
 }

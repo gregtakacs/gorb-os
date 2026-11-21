@@ -94,6 +94,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_app_scan.h"   /* /api/v1/apps: the /sd/apps listing and its disclosures */
 #include "orb_app_install.h" /* h_apps_install: the POST that queues a card-to-flash copy */
 #include "orb_jobs.h"     /* h_sd: the job-busy witness the themes page polls after a press */
+#include "orb_bigalloc.h"   /* memory plan step 1: /api/v1/debug/heap */
 #include "orb_log.h"      /* /api/v1/log + the status line's SD witness (§13.3) */
 #include "idle_dim.h" /* h_status: the dim's countdown and its motion high-water */
 #include "orb_sound.h"  /* D39: /api/v1/sound, the owner's level and quiet hours */
@@ -5521,6 +5522,32 @@ static int png_bench_row(void *ctx, int y, const uint8_t *idx, int w)
  * S3 for an indexed PNG on the card (a LibreWXR frame), and its echo pixels. */
 /* GET /api/v1/debug/time?warp=<seconds> — every wall-clock reading moved by `seconds` (0 ends
  * it), so a bench reaches the hour's chime without waiting for it. */
+/* Memory plan step 1 (owner, 2026-11-21): the general PSRAM heap's big blocks — who holds what
+ * now, the last ones freed and how long they lived, and the heap's worst moment (orb_bigalloc.h). */
+static esp_err_t h_debug_heap(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char v[4];
+    const bool with_int = q_param(req, "int", v, sizeof v) && v[0] == '1';
+    const size_t cap = with_int ? 48 * 1024 : 12 * 1024;
+    char *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!b) return httpd_resp_sendstr(req, "{\"error\":\"no memory\"}");
+    const int n = orb_bigalloc_json(b, cap, with_int);
+    if (n <= 0 || (size_t)n >= cap) {
+        heap_caps_free(b);
+        return httpd_resp_sendstr(req, "{\"error\":\"too large\"}");
+    }
+    /* small pieces: this is read when internal RAM is short, and one big send needs whole
+     * segments' worth of lwIP buffers at once */
+    esp_err_t e = ESP_OK;
+    for (int at = 0; e == ESP_OK && at < n; at += 512)
+        e = httpd_resp_send_chunk(req, b + at, n - at < 512 ? n - at : 512);
+    if (e == ESP_OK) e = httpd_resp_send_chunk(req, NULL, 0);
+    heap_caps_free(b);
+    return e;
+}
+
 static esp_err_t h_debug_time(httpd_req_t *req)
 {
     char v[16];
@@ -8992,6 +9019,7 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/debug/png_bench", .method = HTTP_GET, .handler = h_debug_png_bench },
         { .uri = "/api/v1/debug/fill", .method = HTTP_GET, .handler = h_debug_fill },
         { .uri = "/api/v1/debug/time", .method = HTTP_GET, .handler = h_debug_time },
+        { .uri = "/api/v1/debug/heap", .method = HTTP_GET, .handler = h_debug_heap },
         { .uri = "/api/v1/debug/usb",  .method = HTTP_GET,  .handler = h_debug_usb },
         { .uri = "/api/v1/debug/card_bench", .method = HTTP_GET, .handler = h_debug_card_bench },
         { .uri = "/api/v1/debug/swap_band", .method = HTTP_GET, .handler = h_debug_swap_band },

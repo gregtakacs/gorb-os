@@ -509,7 +509,7 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 	// routes with the scraped boot token the browser never sees. It is not a relay of this prefix
 	// on this port: that prefix stays refused here, and TestDeviceContractControlPortStillRefusesPageDoor
 	// is the row that proves the refusal and the absence together.
-	refused := map[string]bool{"/api/v1/apps/*": true,"/api/v1/ota": true, "/generate_204": true,
+	refused := map[string]bool{"/api/v1/apps/*": true, "/api/v1/ota": true, "/generate_204": true,
 		"/hotspot-detect.html": true, "/connect/test.php": true,
 		"/api/v1/debug/panic": true, "/api/v1/debug/flights": true,
 		"/api/v1/debug/fx": true, "/api/v1/debug/dial": true,
@@ -517,7 +517,7 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		"/api/v1/debug/map_view": true, "/api/v1/debug/png_bench": true,
 		"/api/v1/debug/live": true, "/api/v1/debug/fill": true, "/api/v1/debug/time": true,
 		"/api/v1/debug/usb": true, "/api/v1/debug/card_bench": true,
-		"/api/v1/debug/swap_band": true}
+		"/api/v1/debug/swap_band": true, "/api/v1/debug/heap": true} // heap: the memory plan's bench reader
 	checked := 0
 	for _, m := range found {
 		uri, method := m[1], strings.ToUpper(m[2])

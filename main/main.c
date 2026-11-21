@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "orb_bigalloc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -160,6 +161,7 @@ void app_main(void)
     /* Before anything can panic again: count this boot so a panic record the RTC
      * kept can say how many boots ago it happened. */
     orb_panic_boot();
+    orb_bigalloc_init();          /* memory plan step 1: the general PSRAM heap's big blocks */
     /* mbedTLS's allocator before anything uses it: the radio's supplicant
      * allocates through it from esp_wifi_start on (net/orb_tls_mem.c). */
     orb_tls_mem_init();

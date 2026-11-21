@@ -54,6 +54,12 @@ bool orb_sdw_card_answer(orb_sdw_card_t *c, bool yes, int64_t now)
     return true;
 }
 
+void orb_sdw_card_store_failed(orb_sdw_card_t *c)
+{
+    c->st = ORB_SDW_NONE;
+    c->end = ORB_SDW_END_FAILED;
+}
+
 const char *orb_sdw_card_word(orb_sdw_card_t *c, int64_t now)
 {
     switch (orb_sdw_card_state(c, now)) {
@@ -61,7 +67,8 @@ const char *orb_sdw_card_word(orb_sdw_card_t *c, int64_t now)
     case ORB_SDW_CONFIRMED: return "confirmed";
     default:
         return c->end == ORB_SDW_END_DECLINED ? "declined"
-             : c->end == ORB_SDW_END_EXPIRED  ? "expired" : "none";
+             : c->end == ORB_SDW_END_EXPIRED  ? "expired"
+             : c->end == ORB_SDW_END_FAILED   ? "failed" : "none";
     }
 }
 

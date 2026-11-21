@@ -318,3 +318,6 @@ Each step is under about 1500 lines and passes the full gate.
 - The hub's allowlist leaves `/api/v1/setup/sdwipe` out: its setup path is the serial verb.
 - Built with `idf.py size`: DIRAM .bss and DIRAM used are unchanged from `i8-cleanup`
   (99,256 / 219,831); the statics are PSRAM.
+- A yes whose NVS write fails ends the card `failed` (never `confirmed`): the console prints
+  `SDWIPE-NAK store`, the screen gives the QR back, and the page says "Couldn't save the
+  erase: nothing will be erased." with the button back.

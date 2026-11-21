@@ -35,7 +35,7 @@ extern "C" {
 /* ---- 1. the card ---------------------------------------------------------------------- */
 
 enum { ORB_SDW_NONE = 0, ORB_SDW_WAITING = 1, ORB_SDW_CONFIRMED = 2 };
-enum { ORB_SDW_END_NONE = 0, ORB_SDW_END_DECLINED = 1, ORB_SDW_END_EXPIRED = 2 };
+enum { ORB_SDW_END_NONE = 0, ORB_SDW_END_DECLINED = 1, ORB_SDW_END_EXPIRED = 2, ORB_SDW_END_FAILED = 3 };
 
 typedef struct {
     uint8_t st;          /* ORB_SDW_NONE / WAITING / CONFIRMED (final for the boot) */
@@ -51,7 +51,10 @@ int  orb_sdw_card_state(orb_sdw_card_t *c, int64_t now_ms);
 /* The knob answered: true only for the press that confirmed. A press inside the arm window
  * changes nothing; a no drops the card. Nothing pending: ignored. */
 bool orb_sdw_card_answer(orb_sdw_card_t *c, bool yes, int64_t now_ms);
-/* "none" "waiting" "confirmed" "declined" "expired" — /api/v1/status's sd.wipe_card. */
+/* The yes could not be stored: the card ends "failed", never "confirmed", so nothing on the
+ * page or in status claims an erase that will not happen. A new ask may follow. */
+void orb_sdw_card_store_failed(orb_sdw_card_t *c);
+/* "none" "waiting" "confirmed" "declined" "expired" "failed" — /api/v1/status's sd.wipe_card. */
 const char *orb_sdw_card_word(orb_sdw_card_t *c, int64_t now_ms);
 
 /* POST /api/v1/setup/sdwipe, decided whole: the HTTP status, with the JSON answer in *ans

@@ -104,13 +104,20 @@ bool orb_sdw_glass_answer(bool yes)
     orb_sdw_rec_requested(&rec);
     const esp_err_t e = rec_store(&rec);
     if (e != ESP_OK) {
+        /* Nothing is stored, so nothing will be erased: the card must not keep saying
+         * "confirmed" to the page or to status. It ends "failed", and the screen gives the
+         * QR back on its next poll. */
+        taskENTER_CRITICAL(&s_mux);
+        orb_sdw_card_store_failed(&s_card);
+        s_glass_last = ORB_SDW_NONE;
+        taskEXIT_CRITICAL(&s_mux);
         ESP_LOGE(TAG, "the confirmed erase could not be stored (%s): the card will NOT be erased",
                  esp_err_to_name(e));
         ESP_LOGI(TAG, "SDWIPE-NAK store");
-    } else {
-        ESP_LOGW(TAG, "SD card erase confirmed on the knob: it runs when the orb restarts");
-        ESP_LOGI(TAG, "SDWIPE-ACK confirmed");
+        return false;
     }
+    ESP_LOGW(TAG, "SD card erase confirmed on the knob: it runs when the orb restarts");
+    ESP_LOGI(TAG, "SDWIPE-ACK confirmed");
     return true;
 }
 

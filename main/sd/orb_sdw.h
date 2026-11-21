@@ -25,13 +25,13 @@ const char *orb_sdw_result(void);
 int orb_sdw_door_answer(bool setup_boot, bool json_ct, const char *body, size_t n, const char **ans);
 /** The serial SDWIPE verb: the console line to print. */
 const char *orb_sdw_serial_answer(bool setup_boot);
-/** /api/v1/status sd.wipe_card: "none" "waiting" "confirmed" "declined" "expired". */
+/** /api/v1/status sd.wipe_card: "none" "waiting" "confirmed" "declined" "expired" "failed". */
 const char *orb_sdw_card_word_now(void);
 
 /** The setup screen's poll (LVGL task): the card's state now (ORB_SDW_NONE / WAITING /
  *  CONFIRMED), printing the console line when it changes (SDWIPE-NAK expired). */
 int orb_sdw_glass_poll(void);
 /** The PHYSICAL knob answered (setup_view reads the knob driver, never input_router): a
- *  press is the yes, a turn or a hold the no. True only for the press that confirmed, and
- *  that press is the one place a request is stored. */
+ *  press is the yes, a turn or a hold the no. True only for the press that confirmed AND
+ *  whose request reached NVS; a yes that could not be stored ends the card "failed". */
 bool orb_sdw_glass_answer(bool yes);

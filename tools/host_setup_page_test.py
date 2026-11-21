@@ -28,6 +28,7 @@ SENT = {
     "set": "The card will be erased when the orb restarts.",
     "kept": "Kept: the card will not be erased.",
     "lapsed": "No answer on the orb: the card will not be erased.",
+    "failed": "Couldn't save the erase: nothing will be erased.",
 }
 
 
@@ -145,6 +146,13 @@ async function scenario(name, answers, steps) {
     c.setWipe("expired"); await c.tick(1600);
     ok(c.el("sdwt").textContent === SENT.lapsed, "expired copy verbatim");
     ok(c.el("sdwb").disabled === false, "expired: the button is back");
+  });
+  await scenario("the yes could not be stored: failed", {}, async function (c) {
+    await c.el("sdwb").onclick(); await c.settle();
+    c.setWipe("failed"); await c.tick(1600);
+    ok(c.el("sdwt").textContent === SENT.failed && c.el("sdwt").className === "bad", "failed copy verbatim");
+    ok(c.el("sdwt").textContent !== SENT.set, "a failed store never reads as an erase to come");
+    ok(c.el("sdwb").disabled === false, "failed: the button is back");
   });
   await scenario("a card already up: busy", {door: [409, {error: "busy"}]}, async function (c) {
     await c.el("sdwb").onclick(); await c.settle();

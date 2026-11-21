@@ -82,6 +82,14 @@ int main(void)
     CHECK(strcmp(orb_sdw_card_word(&c, ORB_SDW_TTL_MS + 1), "expired") == 0, "the card lapses after the TTL");
     CHECK(orb_sdw_card_answer(&c, true, ORB_SDW_TTL_MS + 2) == false, "a press after the lapse confirms nothing");
 
+    orb_sdw_card_init(&c);
+    orb_sdw_card_request(&c, 0);
+    orb_sdw_card_answer(&c, true, ORB_SDW_ARM_MS);
+    orb_sdw_card_store_failed(&c);
+    CHECK(orb_sdw_card_state(&c, ORB_SDW_ARM_MS) == ORB_SDW_NONE, "a yes that could not be stored is not confirmed");
+    CHECK(strcmp(orb_sdw_card_word(&c, ORB_SDW_ARM_MS), "failed") == 0, "a yes that could not be stored reads failed");
+    CHECK(orb_sdw_card_request(&c, 9000) == 0, "after a failed store the owner can ask again");
+
     /* ---- the door ---- */
     orb_sdw_card_init(&c);
     CHECK(door(&c, 0, 1, "{\"confirm\":\"ERASE\"}", 0, o) == 409 && strstr(o, "not_setup"),
@@ -187,6 +195,87 @@ int main(void)
 }
 """
 
+# orb_sdw.c's orb_sdw_glass_answer, lifted verbatim and compiled against stubs with the real
+# core: the confirming press with a store that FAILS must leave the card not-confirmed.
+GLUE_HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include "orb_sdw_core.h"
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL -1
+#define TAG "sdw"
+#define ESP_LOGE(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
+#define taskENTER_CRITICAL(m) ((void)(m))
+#define taskEXIT_CRITICAL(m) ((void)(m))
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "E"; }
+static int s_mux;
+static orb_sdw_card_t s_card;
+static int s_glass_last;
+static long long s_now;
+static int s_store_rc, s_stores;
+static long long now_ms(void) { return s_now; }
+static esp_err_t rec_store(const orb_sdw_rec_t *rec) { (void)rec; s_stores++; return s_store_rc; }
+/*GLASS*/
+static int fails;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL %s\n", msg); fails++; } } while (0)
+int main(void)
+{
+    orb_sdw_card_init(&s_card);
+    orb_sdw_card_request(&s_card, 0);
+    s_now = ORB_SDW_ARM_MS; s_store_rc = ESP_FAIL;
+    CHECK(orb_sdw_glass_answer(true) == false, "glue: a yes whose store failed answers false");
+    CHECK(s_stores == 1, "glue: the yes tried to store once");
+    CHECK(orb_sdw_card_state(&s_card, s_now) != ORB_SDW_CONFIRMED, "glue: a failed store leaves the card not-confirmed");
+    CHECK(strcmp(orb_sdw_card_word(&s_card, s_now), "failed") == 0, "glue: status reads failed after a failed store");
+    orb_sdw_card_init(&s_card);
+    orb_sdw_card_request(&s_card, 10000);
+    s_now = 10000 + ORB_SDW_ARM_MS; s_store_rc = ESP_OK;
+    CHECK(orb_sdw_glass_answer(true) == true, "glue: a stored yes answers true");
+    CHECK(orb_sdw_card_state(&s_card, s_now) == ORB_SDW_CONFIRMED, "glue: a stored yes is confirmed");
+    s_stores = 0;
+    orb_sdw_card_init(&s_card);
+    orb_sdw_card_request(&s_card, 20000);
+    s_now = 20000 + ORB_SDW_ARM_MS;
+    CHECK(orb_sdw_glass_answer(false) == false && s_stores == 0, "glue: a turn stores nothing");
+    printf("%s %d glue failure(s)\n", fails ? "FAILED" : "ok", fails);
+    return fails ? 1 : 0;
+}
+"""
+
+
+def run_glue(sdw_src, core_src, strict=True):
+    """orb_sdw_glass_answer under stubs. 2 = it did not build."""
+    cc = find_cc()
+    if not cc:
+        print("SKIP  no C compiler on PATH")
+        return 0
+    body = fn_body(sdw_src, "bool orb_sdw_glass_answer(bool yes)")
+    if not body:
+        print("FAIL orb_sdw.c: bool orb_sdw_glass_answer(bool yes) not found — the glue check is stale")
+        return 1
+    tmp = tempfile.mkdtemp()
+    try:
+        shutil.copy(HDR, tmp)
+        open(os.path.join(tmp, "orb_sdw_core.c"), "w").write(core_src)
+        open(os.path.join(tmp, "g.c"), "w").write(
+            GLUE_HARNESS.replace("/*GLASS*/", "static bool orb_sdw_glass_answer(bool yes)\n" + body))
+        exe = os.path.join(tmp, "g")
+        flags = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"] if strict else ["-w"]
+        b = subprocess.run([cc, "-std=c99"] + flags + ["-I", tmp, os.path.join(tmp, "g.c"),
+                            os.path.join(tmp, "orb_sdw_core.c"), "-o", exe], capture_output=True, text=True)
+        if b.returncode != 0:
+            print("FAIL COMPILE orb_sdw_glass_answer + stubs:\n" + b.stderr[-2000:])
+            return 2
+        r = subprocess.run([exe], capture_output=True, text=True)
+        sys.stdout.write(r.stdout)
+        return r.returncode
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # (name, file, old, new): each must turn this suite red.
 MUTATIONS = [
     ("press inside the arm window counts", "core",
@@ -243,6 +332,13 @@ MUTATIONS = [
     ("the setup screen reads injected presses", "view",
      "    const bool    press = knob_take_press();",
      "    const bool    press = knob_take_press() || input_router_take_press();"),
+    ("a failed store leaves the card confirmed", "sdw-glue",
+     "        orb_sdw_card_store_failed(&s_card);\n", "\n"),
+    ("a failed store still answers yes", "sdw-glue",
+     "        ESP_LOGI(TAG, \"SDWIPE-NAK store\");\n        return false;",
+     "        ESP_LOGI(TAG, \"SDWIPE-NAK store\");\n        return true;"),
+    ("store_failed does not end the card", "core",
+     "    c->st = ORB_SDW_NONE;\n    c->end = ORB_SDW_END_FAILED;", "    c->end = ORB_SDW_END_FAILED;"),
     ("the PSRAM pin is dropped", "dfl",
      "\nCONFIG_FATFS_ALLOC_PREFER_EXTRAM=y\n", "\n"),
 ]
@@ -430,6 +526,9 @@ def lints(t=None):
 def run_all():
     rc = run_core(open(CORE).read())
     if rc == 0:
+        t = texts()
+        rc = run_glue(t["sdw"], t["core"])
+    if rc == 0:
         rc = lints()
     return rc
 
@@ -438,7 +537,8 @@ def mutations():
     rc = 0
     base = texts()
     for name, which, old, new in MUTATIONS:
-        src = base[which]
+        key = "sdw" if which == "sdw-glue" else which
+        src = base[key]
         if src.count(old) != 1:
             print("FAIL mutation %r: stale anchor (found %dx, want 1)" % (name, src.count(old)))
             rc = 1
@@ -448,8 +548,13 @@ def mutations():
             sys.stdout = dn
             try:
                 t = dict(base)
-                t[which] = src.replace(old, new, 1)
-                r = run_core(t["core"], strict=False) if which == "core" else lints(t)
+                t[key] = src.replace(old, new, 1)
+                if which == "core":
+                    r = run_core(t["core"], strict=False)
+                elif which == "sdw-glue":
+                    r = run_glue(t["sdw"], t["core"], strict=False)
+                else:
+                    r = lints(t)
             finally:
                 sys.stdout = saved
         if r == 2:

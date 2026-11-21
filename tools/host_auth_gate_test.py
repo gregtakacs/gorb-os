@@ -56,6 +56,9 @@ AUDIT = {
     # failed to arrive never reaches the card store at all — there is nothing to unwind
     # because nothing was opened, which is the same promise the K2 body routes make.
     "h_factory": None, "h_factory_wait": None, "h_factory_cancel": None,
+    # sdw-design §2: the setup page's SD card erase ask reads through gate_body too, and a 200
+    # only raises a card in RAM; the request is stored by the knob, never by this handler.
+    "h_setup_sdwipe": None,
     # The four streaming routes open their destination before the bytes arrive, which is what
     # streaming is; what §4 asks of them is that a failed read closes it discarding the write.
     "h_ota_body": r"ota_reject\(", "h_sd_write": r"orb_sd_fm_write_close\(w, false\)",
@@ -65,7 +68,7 @@ AUDIT = {
 # The K2 routes that read a body: each one through gate_body, none of them through the socket.
 GATE_BODY_ROUTES = ["h_pair_begin", "h_pair_reveal", "h_pair_wait", "h_paired_remove",
                     "h_keys_create", "h_control_show", "h_control_knob",
-                    "h_factory", "h_factory_wait", "h_factory_cancel"]
+                    "h_factory", "h_factory_wait", "h_factory_cancel", "h_setup_sdwipe"]
 # The three pairing verbs are one function three times over, so the audit walks the shared helper
 # and the table that names it.
 PAIR_VERB = "gate_pair_verb"
@@ -248,7 +251,11 @@ CLASS_NAMES = ["OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI", "FIRMWARE", "
 # §6's table cannot list them, and the rows must not be scored against a `settings` default.
 ROUTES_EXT = {("POST", "/api/v1/factory"): "RESET",
               ("POST", "/api/v1/factory/wait"): "RESET",
-              ("POST", "/api/v1/factory/cancel"): "RESET"}
+              ("POST", "/api/v1/factory/cancel"): "RESET",
+              # sdw-design §4.2: the setup page's SD card erase ask, opened like the Wi-Fi
+              # set-up doors (unsigned only in a setup boot, signed otherwise; the handler
+              # then refuses 409 not_setup outside one).
+              ("POST", "/api/v1/setup/sdwipe"): "WIFI_SETUP"}
 
 # Every route the gate registers, with the class it must be: parsed out of docs/specs/k2-design.md
 # §6's own table, not transcribed here. A transcription would be a second opinion of my own

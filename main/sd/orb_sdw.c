@@ -8,6 +8,8 @@
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -31,6 +33,86 @@ EXT_RAM_BSS_ATTR static char s_result[16];   /* PSRAM: no internal RAM for a sta
 const char *orb_sdw_result(void) { return s_result; }
 
 static void result_set(const char *w) { snprintf(s_result, sizeof s_result, "%s", w ? w : ""); }
+
+/* ---- the setup boot's card ----------------------------------------------------------
+ *
+ * Three tasks touch it — the httpd task (the door), the radio task (the serial verb) and the
+ * LVGL task (the knob) — and every touch is a few compares, so a spinlock is the whole
+ * protocol. The card itself is PSRAM; the lock word is the only DRAM this file adds. */
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+EXT_RAM_BSS_ATTR static orb_sdw_card_t s_card;    /* zeroed = ORB_SDW_NONE */
+EXT_RAM_BSS_ATTR static int s_glass_last;
+
+static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
+
+int orb_sdw_door_answer(bool setup_boot, bool json_ct, const char *body, size_t n, const char **ans)
+{
+    const int64_t t = now_ms();
+    taskENTER_CRITICAL(&s_mux);
+    const int st = orb_sdw_door(&s_card, setup_boot, json_ct, body, n, t, ans);
+    taskEXIT_CRITICAL(&s_mux);
+    return st;
+}
+
+const char *orb_sdw_serial_answer(bool setup_boot)
+{
+    const int64_t t = now_ms();
+    taskENTER_CRITICAL(&s_mux);
+    const char *a = orb_sdw_serial(&s_card, setup_boot, t);
+    taskEXIT_CRITICAL(&s_mux);
+    return a;
+}
+
+const char *orb_sdw_card_word_now(void)
+{
+    const int64_t t = now_ms();
+    taskENTER_CRITICAL(&s_mux);
+    const char *w = orb_sdw_card_word(&s_card, t);
+    taskEXIT_CRITICAL(&s_mux);
+    return w;
+}
+
+int orb_sdw_glass_poll(void)
+{
+    const int64_t t = now_ms();
+    taskENTER_CRITICAL(&s_mux);
+    const int st = orb_sdw_card_state(&s_card, t);
+    const bool lapsed = s_glass_last == ORB_SDW_WAITING && st == ORB_SDW_NONE &&
+                        s_card.end == ORB_SDW_END_EXPIRED;
+    s_glass_last = st;
+    taskEXIT_CRITICAL(&s_mux);
+    if (lapsed) ESP_LOGI(TAG, "SDWIPE-NAK expired");
+    return st;
+}
+
+static esp_err_t rec_store(const orb_sdw_rec_t *rec);
+
+bool orb_sdw_glass_answer(bool yes)
+{
+    const int64_t t = now_ms();
+    taskENTER_CRITICAL(&s_mux);
+    const bool was_up = orb_sdw_card_state(&s_card, t) == ORB_SDW_WAITING;
+    const bool confirmed = orb_sdw_card_answer(&s_card, yes, t);
+    const bool declined = was_up && !yes;
+    s_glass_last = orb_sdw_card_state(&s_card, t);
+    taskEXIT_CRITICAL(&s_mux);
+    if (declined) ESP_LOGI(TAG, "SDWIPE-NAK declined");
+    if (!confirmed) return false;
+    /* The one place a request is written. From the LVGL task: the setup screen is a still
+     * QR, and one blob commit is a few ms of flash time it can spare. */
+    orb_sdw_rec_t rec;
+    orb_sdw_rec_requested(&rec);
+    const esp_err_t e = rec_store(&rec);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "the confirmed erase could not be stored (%s): the card will NOT be erased",
+                 esp_err_to_name(e));
+        ESP_LOGI(TAG, "SDWIPE-NAK store");
+    } else {
+        ESP_LOGW(TAG, "SD card erase confirmed on the knob: it runs when the orb restarts");
+        ESP_LOGI(TAG, "SDWIPE-ACK confirmed");
+    }
+    return true;
+}
 
 #if CONFIG_ORB_SD_ENABLE
 
@@ -135,5 +217,7 @@ void orb_sdw_boot(void)
 #else  /* !CONFIG_ORB_SD_ENABLE */
 
 void orb_sdw_boot(void) { }
+/* With the socket off there is no card to erase: a confirmed press stores nothing. */
+static esp_err_t rec_store(const orb_sdw_rec_t *rec) { (void)rec; return ESP_ERR_NOT_SUPPORTED; }
 
 #endif /* CONFIG_ORB_SD_ENABLE */

@@ -2756,7 +2756,7 @@ static esp_err_t h_status(httpd_req_t *req)
          * is the answer to "why will a rescan refuse right now". Both are cache
          * reads (orb_sd.c:255, :290), so the few-Hz poll costs no flash traffic. */
         "\"sd\":{\"mounted\":%s,\"share\":%s,\"card\":\"%s\",\"why\":\"%s\",\"tried\":\"%s\","
-        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u,\"wipe\":\"%s\"},"
+        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u,\"wipe\":\"%s\",\"wipe_card\":\"%s\"},"
         "\"art_ready\":%s,\"art_bytes\":%u,\"art_pages\":%u,\"art_banks\":%u,\"art_refusals\":%u,\"slot\":\"%s\",\"img\":\"%s\","
         "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\",\"ap\":%s,"
         "\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
@@ -2834,6 +2834,7 @@ static esp_err_t h_status(httpd_req_t *req)
         orb_sd_card_id(), orb_sd_why(), orb_sd_tried(),
         (unsigned)sd_dma_free, (unsigned)sd_dma_min, (unsigned)sd_dma_falls,
         orb_sdw_result(),   /* sdw-design §3.1: how this boot's card erase ended, "" none */
+        orb_sdw_card_word_now(),   /* §4.1: the setup screen's erase card, for the page */
         art_bank_ready() ? "true" : "false", (unsigned)art_bank_bytes(),
         (unsigned)art_bank_mmu_pages(), (unsigned)orb_art_resident_count(),
         (unsigned)orb_art_refusals(),
@@ -4613,6 +4614,15 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         return true;                            /* unreachable */
     }
 
+    if (vlen == 6 && !memcmp(line, "SDWIPE", 6)) {
+        /* sdw-design §2: the site's /setup and Orb Manager's erase ask, over the cable. The
+         * same card as the setup page's button, and only in a setup boot; the cable alone
+         * is not enough (ruling 6), so the answer here is WAIT and the knob decides — the
+         * glass prints SDWIPE-ACK confirmed / SDWIPE-NAK declined|expired when it does. */
+        ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));
+        return true;
+    }
+
     if (vlen == 4 && !memcmp(line, "PING", 4)) {
         /* The stamp travels with the ack so a hub with only a lead learns the
          * running version without a reboot-probe: esp_app_get_description is the
@@ -5898,6 +5908,27 @@ static esp_err_t h_factory(httpd_req_t *req)
         ESP_LOGW(TAG, "factory: %s (%s) asks — a reset card is up, the knob decides",
                  who, orb_auth_kind_name(wk));
     return gate_send_json(req, st, out);
+}
+
+/* POST /api/v1/setup/sdwipe — sdw-design §2, §4: the setup page's "Erase SD card". Class
+ * WIFI_SETUP, so the gate opens it unsigned only in a setup boot and only under our own Host
+ * (a foreign Host is step 1's 421; the F16 portal redirect is for GETs and runs no handler).
+ * The answer is orb_sdw_core's whole decision — 409 not_setup outside a setup boot, whoever
+ * signed; 415 json_only; 400 without {"confirm":"ERASE"}; 409 busy — and a 200 only raises
+ * the card on the setup screen. Nothing here can erase: the orb's own knob decides, and the
+ * erase itself runs at the next normal boot (orb_sdw_boot). */
+static esp_err_t h_setup_sdwipe(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    const char *ans = NULL;
+    const int st = orb_sdw_door_answer(s_setup_boot, gate_is_json(req), body, n, &ans);
+    if (st == 200 && strstr(ans, "waiting"))
+        ESP_LOGW(TAG, "sdw: an SD card erase was asked for — a card is up, the knob decides");
+    return st >= 400 ? gate_answer_refusal(req, st, ans) : gate_send_json(req, st, ans);
 }
 
 /* POST /api/v1/factory/wait — the caller's long poll, answered at once: the core
@@ -10070,6 +10101,8 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/factory", .method = HTTP_POST, .handler = h_factory },
         { .uri = "/api/v1/factory/wait", .method = HTTP_POST, .handler = h_factory_wait },
         { .uri = "/api/v1/factory/cancel", .method = HTTP_POST, .handler = h_factory_cancel },
+        /* sdw-design §2: the setup page's SD card erase ask; a card, never an erase. */
+        { .uri = "/api/v1/setup/sdwipe", .method = HTTP_POST, .handler = h_setup_sdwipe },
         /* v1.1.18's file manager: one read door, three mutations. /ls answers
          * "what is on my card" for the whole volume, and the mutations reach the
          * whole volume too (orb_sd_fm_path): a row the page lists is a row it can

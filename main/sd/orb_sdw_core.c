@@ -3,7 +3,6 @@
  * this file verbatim. */
 #include "orb_sdw_core.h"
 
-#include <stdio.h>
 #include <string.h>
 
 /* ---- 1. the card ---------------------------------------------------------------------- */
@@ -87,7 +86,7 @@ static bool confirm_ok(const char *b, size_t n)
 }
 
 int orb_sdw_door(orb_sdw_card_t *c, bool setup_boot, bool json_ct, const char *body, size_t n,
-                 int64_t now, char *out, size_t outsz)
+                 int64_t now, const char **out)
 {
     int st;
     const char *ans;
@@ -100,7 +99,7 @@ int orb_sdw_door(orb_sdw_card_t *c, bool setup_boot, bool json_ct, const char *b
         else if (r == 1) { st = 200; ans = "{\"state\":\"confirmed\"}"; }
         else             { st = 200; ans = "{\"state\":\"waiting\"}"; }
     }
-    if (out && outsz) snprintf(out, outsz, "%s", ans);
+    if (out) *out = ans;
     return st;
 }
 

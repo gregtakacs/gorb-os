@@ -911,6 +911,30 @@ def t_rights():
 AP = "192.168.4.1"
 
 
+def t_sdwipe():
+    """sdw-design §4.2: the setup page's SD card erase ask. WIFI_SETUP: open in a setup boot under
+    the orb's own names, unsigned refused outside one, a foreign Host 421 always (a rebound page or
+    a captive browser's probe name never reaches the handler), a GET is no route at all."""
+    clean_list()
+    hot = ("", AP, MDNS)
+    ask = b'{"confirm":"ERASE"}'
+    for host in [AP, MDNS]:
+        v = gate("POST", "/api/v1/setup/sdwipe", body=ask, host=host, setup=True, addrs=hot)
+        check(v.status == 0 and v.cls == "wifi_setup",
+              "setup boot, the erase ask under its own %r must reach the handler: %r" % (host, v))
+    for host in ["evil.example", "connectivitycheck.gstatic.com", "192.168.4.2", AP + ":8080"]:
+        v = gate("POST", "/api/v1/setup/sdwipe", body=ask, host=host, setup=True, addrs=hot)
+        check(v.status == 421 and v.code == "wrong_host",
+              "setup boot, the erase ask under a foreign Host %r: %r" % (host, v))
+    v = gate("POST", "/api/v1/setup/sdwipe", body=ask)
+    check(v.status == 401 and v.code == "unpaired",
+          "outside a setup boot an unsigned erase ask must be refused: %r" % v)
+    v = gate("POST", "/api/v1/setup/sdwipe", body=ask, host="evil.example")
+    check(v.status == 421, "outside a setup boot, a foreign Host: %r" % v)
+    v = gate("GET", "/api/v1/setup/sdwipe", host=AP, setup=True, addrs=hot)
+    check(v.status == 403 and v.cls == "never", "a GET of the erase door is no route: %r" % v)
+
+
 def t_portal():
     """F16: the setup hotspot's captive page. A phone's sign-in browser asks under the probe's
     own name (the captive DNS answers every name with the hotspot), so during a setup boot a GET
@@ -2029,7 +2053,7 @@ def t_boot():
 
 
 # --------------------------------------------------------------------- the run
-TESTS = [t_vectors, t_host, t_portal, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
+TESTS = [t_vectors, t_host, t_portal, t_sdwipe, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
          t_vocab, t_may, t_boot]
@@ -2054,6 +2078,12 @@ def run_all():
 # the tests above: an anchor that no longer matches is itself a failure, so this
 # table cannot rot quietly.
 MUTATIONS = [
+    ("the set-up doors open outside a setup boot (sdw)",
+     '(v->cls == ORB_AUTH_WIFI_SETUP && r->setup_boot)) { v->status = 0; return; }',
+     '(v->cls == ORB_AUTH_WIFI_SETUP)) { v->status = 0; return; }'),
+    ("the erase door leaves the route table (sdw)",
+     '    { "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },',
+     '    { "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_OPEN },'),
     ("the Host check is skipped",
      '    if (v->cls != ORB_AUTH_CAPTIVE &&\n'
      '        !orb_auth_host_ok(r->host, r->sta_ip, r->ap_ip, r->mdns_host, r->port))\n'

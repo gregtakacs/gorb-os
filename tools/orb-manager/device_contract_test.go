@@ -516,7 +516,10 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		// cancels it over its own socket, the way it pushes /api/v1/ota. No page dials them and
 		// the hub has no reason to relay an erase; if k2b-5's hub work ever changes that, these
 		// two lines move to the allowlist rather than the doors changing.
-		"/api/v1/factory/wait": true, "/api/v1/factory/cancel": true}
+		"/api/v1/factory/wait": true, "/api/v1/factory/cancel": true,
+		// sdw-design §2: the setup page's SD card erase ask lives on the orb's own hotspot,
+		// in a setup boot; the hub's setup path is the serial SDWIPE verb, so it never dials it.
+		"/api/v1/setup/sdwipe": true}
 	checked := 0
 	for _, m := range found {
 		uri, method := m[1], strings.ToUpper(m[2])

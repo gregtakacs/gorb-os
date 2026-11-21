@@ -37,7 +37,10 @@ static int fails;
 
 static int door(orb_sdw_card_t *c, int setup, int json, const char *body, long long now, char *o)
 {
-    return orb_sdw_door(c, setup, json, body, body ? strlen(body) : 0, now, o, 64);
+    const char *a = "";
+    const int st = orb_sdw_door(c, setup, json, body, body ? strlen(body) : 0, now, &a);
+    snprintf(o, 64, "%s", a);
+    return st;
 }
 
 int main(void)
@@ -226,6 +229,20 @@ MUTATIONS = [
     ("the erase runs after the network is up", "main",
      "    orb_sdw_boot();\n#endif\n    orb_boot_overlay(\"ready\", 0, 0, 0);",
      "#endif\n    orb_boot_overlay(\"ready\", 0, 0, 0);"),
+    ("the door is told it is always a setup boot", "net",
+     "orb_sdw_door_answer(s_setup_boot, gate_is_json(req), body, n, &ans)",
+     "orb_sdw_door_answer(true, gate_is_json(req), body, n, &ans)"),
+    ("the serial verb is told it is always a setup boot", "net",
+     'ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));',
+     'ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(true));'),
+    ("the erase door opens to everyone", "auth",
+     '{ "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP }',
+     '{ "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_OPEN }'),
+    ("the press stores before the core confirms", "sdw",
+     "    if (!confirmed) return false;\n", "\n"),
+    ("the setup screen reads injected presses", "view",
+     "    const bool    press = knob_take_press();",
+     "    const bool    press = knob_take_press() || input_router_take_press();"),
     ("the PSRAM pin is dropped", "dfl",
      "\nCONFIG_FATFS_ALLOC_PREFER_EXTRAM=y\n", "\n"),
 ]
@@ -238,7 +255,8 @@ def find_cc():
     return None
 
 
-def run_core(core_src):
+def run_core(core_src, strict=True):
+    """2 = the source did not build (a mutant that does not build proves nothing)."""
     cc = find_cc()
     if not cc:
         print("SKIP  no C compiler on PATH")
@@ -249,12 +267,13 @@ def run_core(core_src):
         open(os.path.join(tmp, "orb_sdw_core.c"), "w").write(core_src)
         open(os.path.join(tmp, "h.c"), "w").write(HARNESS)
         exe = os.path.join(tmp, "h")
-        b = subprocess.run([cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", tmp,
+        flags = ["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]
+        b = subprocess.run([cc, "-std=c99"] + flags + ["-I", tmp,
                             os.path.join(tmp, "h.c"), os.path.join(tmp, "orb_sdw_core.c"), "-o", exe],
                            capture_output=True, text=True)
         if b.returncode != 0:
             print("FAIL COMPILE orb_sdw_core.c + harness:\n" + b.stderr[-2000:])
-            return 1
+            return 2
         r = subprocess.run([exe], capture_output=True, text=True)
         sys.stdout.write(r.stdout)
         return r.returncode
@@ -269,6 +288,9 @@ FILES = {
     "main": os.path.join(ROOT, "main", "main.c"),
     "cmake": os.path.join(ROOT, "main", "CMakeLists.txt"),
     "dfl": os.path.join(ROOT, "sdkconfig.defaults"),
+    "net": os.path.join(ROOT, "main", "net", "orb_net.c"),
+    "auth": os.path.join(ROOT, "main", "net", "orb_auth.c"),
+    "view": os.path.join(ROOT, "main", "setup", "setup_view.c"),
 }
 
 
@@ -371,9 +393,37 @@ def lints(t=None):
     if k < 0 or min(order) < 0 or order != sorted(order):
         print("FAIL main.c: orb_sdw_boot() must run after the setup-boot branch and before "
               "display_init, orb_jobs_start, orb_net_start and orb_sd_init"); rc = 1
+
+    # -- the doors (sdw-design §2, §4): both hand the real setup-boot flag to the core, the
+    #    route is in both tables with the WIFI_SETUP class, and only the physical knob on the
+    #    setup screen can store a request --
+    net = t["net"]
+    door = fn_body(net, "static esp_err_t h_setup_sdwipe(httpd_req_t *req)") or ""
+    if "orb_sdw_door_answer(s_setup_boot, gate_is_json(req), body, n, &ans)" not in door:
+        print("FAIL h_setup_sdwipe must hand orb_sdw_door_answer the real s_setup_boot and Content-Type"); rc = 1
+    if 'ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));' not in net:
+        print("FAIL the SDWIPE verb must hand orb_sdw_serial_answer the real s_setup_boot"); rc = 1
+    if '{ .uri = "/api/v1/setup/sdwipe", .method = HTTP_POST, .handler = h_setup_sdwipe },' not in net:
+        print("FAIL orb_net.c does not register POST /api/v1/setup/sdwipe"); rc = 1
+    if not re.search(r'\{\s*"/api/v1/setup/sdwipe",\s*ORB_AUTH_M_POST,\s*ORB_AUTH_WIFI_SETUP\s*\}', t["auth"]):
+        print("FAIL orb_auth.c ROUTES[]: /api/v1/setup/sdwipe must be POST WIFI_SETUP"); rc = 1
+    view = t["view"]
+    if "input_router" in view or "knob_take_press()" not in view:
+        print("FAIL setup_view.c must read the knob driver itself, never input_router (an injected "
+              "press must not answer the erase card)"); rc = 1
+    if [f for f in main_tree_calls("orb_sdw_glass_answer") if f not in ("orb_sdw.c", "orb_sdw.h")] != ["setup_view.c"]:
+        print("FAIL orb_sdw_glass_answer is called from %s — the setup screen's knob is its one caller"
+              % main_tree_calls("orb_sdw_glass_answer")); rc = 1
+    if main_tree_calls("orb_sdw_rec_requested") != ["orb_sdw.c", "orb_sdw_core.c", "orb_sdw_core.h"] or \
+            t["sdw"].count("orb_sdw_rec_requested(") != 1 or \
+            "orb_sdw_rec_requested(&rec);" not in (fn_body(t["sdw"], "bool orb_sdw_glass_answer(bool yes)") or ""):
+        print("FAIL a request may be stored only by orb_sdw_glass_answer's confirmed press"); rc = 1
+    ga = fn_body(t["sdw"], "bool orb_sdw_glass_answer(bool yes)") or ""
+    if ga.find("if (!confirmed) return false;") < 0 or ga.find("if (!confirmed) return false;") > ga.find("orb_sdw_rec_requested(&rec);"):
+        print("FAIL orb_sdw_glass_answer stores a request before (or without) the core's confirm"); rc = 1
     if not rc:
         print("ok    lints: core is host-pure and built, the PSRAM pin is in sdkconfig.defaults, "
-              "the formatting mount has one caller, STARTED is stored first, the step runs first")
+              "the formatting mount has one caller, STARTED is stored first, the step runs first, the doors pass the real setup flag and only the physical knob stores a request")
     return rc
 
 
@@ -399,10 +449,13 @@ def mutations():
             try:
                 t = dict(base)
                 t[which] = src.replace(old, new, 1)
-                r = run_core(t["core"]) if which == "core" else lints(t)
+                r = run_core(t["core"], strict=False) if which == "core" else lints(t)
             finally:
                 sys.stdout = saved
-        if r == 0:
+        if r == 2:
+            print("FAIL mutation %r does not build — it proves nothing" % name)
+            rc = 1
+        elif r == 0:
             print("FAIL mutation %r SURVIVED" % name)
             rc = 1
         else:

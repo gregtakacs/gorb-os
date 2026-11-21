@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1599,4 +1600,39 @@ func (o *Orb) serveSoundTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.serveSound(w)
+}
+
+// --- setup/sdwipe (h_setup_sdwipe + orb_sdw_core's orb_sdw_door, sdw-design §4) ---------------
+
+// sdwConfirm is the door's body word, ORB_SDW_CONFIRM.
+var sdwConfirm = regexp.MustCompile(`"confirm"\s*:\s*"ERASE"`)
+
+// serveSetupSdwipe is the setup page's "Erase SD card" ask, in the firmware's order: outside a
+// setup boot 409 not_setup whoever signed, a non-JSON body 415, no {"confirm":"ERASE"} 400, a
+// second ask while the card is up 409 busy, and otherwise 200 waiting — a card, never an erase.
+func (o *Orb) serveSetupSdwipe(w http.ResponseWriter, r *http.Request) {
+	body, ok := readBoundedBody(w, r, ConfigBodyMax)
+	if !ok {
+		return
+	}
+	if !o.setupBoot() {
+		writeJSON(w, 409, `{"error":"not_setup"}`)
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		writeJSON(w, 415, `{"error":"json_only"}`)
+		return
+	}
+	if !sdwConfirm.Match(body) {
+		writeJSON(w, 400, `{"error":"confirm"}`)
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.sdwCard == "waiting" {
+		writeJSON(w, 409, `{"error":"busy"}`)
+		return
+	}
+	o.sdwCard = "waiting"
+	writeJSON(w, 200, `{"state":"waiting"}`)
 }

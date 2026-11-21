@@ -243,6 +243,7 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/wifi/scan",         ORB_AUTH_M_GET,  ORB_AUTH_WIFI_SETUP },
     { "/api/v1/wifi/join",         ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },
     { "/api/v1/wifi/ap",           ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },
+    { "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },   /* sdw-design §4.2 */
     { "/api/v1/wifi/mode",         ORB_AUTH_M_POST, ORB_AUTH_WIFI },
     { "/api/v1/reprov",            ORB_AUTH_M_POST, ORB_AUTH_WIFI },
     { "/api/v1/ota",               ORB_AUTH_M_POST, ORB_AUTH_FIRMWARE },

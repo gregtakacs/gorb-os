@@ -54,11 +54,12 @@ bool orb_sdw_card_answer(orb_sdw_card_t *c, bool yes, int64_t now_ms);
 /* "none" "waiting" "confirmed" "declined" "expired" — /api/v1/status's sd.wipe_card. */
 const char *orb_sdw_card_word(orb_sdw_card_t *c, int64_t now_ms);
 
-/* POST /api/v1/setup/sdwipe, decided whole: the HTTP status, with the JSON answer in out.
+/* POST /api/v1/setup/sdwipe, decided whole: the HTTP status, with the JSON answer in *ans
+ * (a constant: the glue calls this inside a spinlock, so it formats nothing).
  * Refuses outside a setup boot (409 not_setup), a body that is not JSON (415 json_only) or
  * lacks {"confirm":"ERASE"} (400 confirm), and a second card while one is up (409 busy). */
 int  orb_sdw_door(orb_sdw_card_t *c, bool setup_boot, bool json_ct, const char *body, size_t n,
-                  int64_t now_ms, char *out, size_t outsz);
+                  int64_t now_ms, const char **ans);
 /* The serial SDWIPE verb's answer line: "SDWIPE-WAIT", "SDWIPE-ACK confirmed",
  * "SDWIPE-NAK busy" or "SDWIPE-NAK not-setup". */
 const char *orb_sdw_serial(orb_sdw_card_t *c, bool setup_boot, int64_t now_ms);

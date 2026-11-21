@@ -470,9 +470,10 @@ static void pb_free(void *p)
  * heap, which is where every other task's small asks go. orb_glass_free frees either. */
 #include "../gfx/orb_glass.h"
 #define PB_BIG ((size_t)64 * 1024)
+#define PB_GLASS_KEEP ((size_t)1024 * 1024)   /* owner, 2026-11-20: 1 MB stays for the glass */
 static void *pb_dev_alloc(size_t n, size_t align)
 {
-    void *p = n >= PB_BIG ? orb_glass_borrow(n, align) : NULL;
+    void *p = n >= PB_BIG ? orb_glass_borrow(n, align, PB_GLASS_KEEP) : NULL;
     if (p == NULL) p = heap_caps_aligned_alloc(align, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return p;
 }
@@ -3225,7 +3226,8 @@ static bool gal_psram_room(const char *name)
      * room counts, with the same slack left for what the glass itself will ask next */
     orb_glass_info_t gi;
     orb_glass_info(&gi);
-    if (orb_fx_psram_gate(gi.largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK)) return true;
+    if (orb_fx_psram_gate(gi.largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK) &&
+        gi.free >= GAL_SCRATCH_MIN + PB_GLASS_KEEP) return true;   /* and the 1 MB reserve */
     ESP_LOGW(TAG, "PSRAM's largest block is %u B (glass %u B): %s waits for the next pass",
              (unsigned)largest, (unsigned)gi.largest, name);
     return false;

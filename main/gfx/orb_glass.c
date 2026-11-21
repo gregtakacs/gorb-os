@@ -77,12 +77,14 @@ void *orb_glass_alloc_only(size_t n)
     return p;
 }
 
-void *orb_glass_borrow(size_t n, size_t align)
+void *orb_glass_borrow(size_t n, size_t align, size_t keep_free)
 {
     if (!s_mx) s_mx = xSemaphoreCreateMutexStatic(&s_mx_buf);
     lock();
     carve();
-    void *p = s_heap ? multi_heap_aligned_alloc(s_heap, n, align) : NULL;
+    void *p = NULL;
+    if (s_heap && multi_heap_free_size(s_heap) >= n + keep_free)   /* one lock: no race */
+        p = multi_heap_aligned_alloc(s_heap, n, align);
     unlock();
     return p;                              /* freed by orb_glass_free, like any region block */
 }

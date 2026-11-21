@@ -1851,7 +1851,7 @@ static int fx_legs, fx_term;
 static char fx_chunks[96];
 
 /* ---- registration capture: the rows orb_page_routes_add was handed */
-static orb_page_route_t fx_reg[16];
+static orb_page_route_t fx_reg[32];
 static char fx_slug[40];
 static int fx_nreg, fx_ncalls, fx_regfail;
 static int fx_sealed, fx_brow = -1, fx_qforced;   /* the seal, a bad row, the query's verdict */
@@ -1934,7 +1934,7 @@ esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, 
     if (fx_brow >= 0 && (size_t)fx_brow < n) return ESP_ERR_INVALID_ARG;
     if (fx_regfail == fx_ncalls) return ESP_ERR_NO_MEM;
     snprintf(fx_slug, sizeof fx_slug, "%s", slug);
-    for (size_t i = 0; i < n && fx_nreg < 16; i++)
+    for (size_t i = 0; i < n && fx_nreg < 32; i++)
         fx_reg[fx_nreg++] = routes[i];
     return ESP_OK;
 }
@@ -2984,10 +2984,10 @@ def pars(s):
 
 def ck_httpx(f):
     """§6 through the fixture: the registration, then the list."""
-    check(f.reg == 16 and f.slug == "gallery",
-          "init puts the design's sixteen rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
+    check(f.reg == 17 and f.slug == "gallery",
+          "init puts the design's seventeen rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
     r = f.rereg(0)                                   # init again, no boot between
-    check(r.get("regrc") == "258" and r.get("nreg") == "16" and int(r.get("calls", "9")) == 2,
+    check(r.get("regrc") == "258" and r.get("nreg") == "17" and int(r.get("calls", "9")) == 2,
           "a second init is refused the whole table — a slug registers once (§3.4)")
     log = pd(r.get("log", ""))
     check(b"gallery" in log and b"routes add" in log,
@@ -5246,7 +5246,7 @@ def ck_lints():
             check("EXT_RAM_BSS_ATTR" in raw.splitlines()[k] or "EXT_RAM_BSS_ATTR" in l,
                   "the file-scope array at line %d is PSRAM (§8)" % (k + 1))
     hs = [k for k, l in enumerate(lines) if re.match(r"static esp_err_t h_gal_", l)]
-    check(len(hs) == 16, "sixteen h_gal_ handlers, as the table has rows (got %d)" % len(hs))
+    check(len(hs) == 17, "seventeen h_gal_ handlers, as the table has rows (got %d)" % len(hs))
     for k in hs:
         nxt = next(l for l in lines[k + 1:] if l.strip() and l.strip() not in ("{", ")) {"))
         check("gal_http_allowed(req)" in nxt,
@@ -5260,7 +5260,7 @@ def ck_lints():
     # §6's table plus ruling 29's thumb and gal7-4's two rows, line by line, in its gal3-6 shape:
     # registry rows under the gallery slug — eleven paths, this order, these methods, these
     # handlers, and nothing httpd-shaped left.
-    want = [("list", "HTTP_GET"), ("preview", "HTTP_GET"), ("thumb", "HTTP_GET"), ("cropjpg", "HTTP_GET"),
+    want = [("list", "HTTP_GET"), ("preview", "HTTP_GET"), ("thumb", "HTTP_GET"), ("thumbs", "HTTP_GET"), ("cropjpg", "HTTP_GET"),
             ("orig", "HTTP_GET"), ("add", "HTTP_POST"), ("crop", "HTTP_POST"),
             ("delete", "HTTP_POST"), ("delete-all", "HTTP_POST"),
             ("state", "HTTP_GET"), ("settings", "HTTP_POST"),
@@ -5272,7 +5272,7 @@ def ck_lints():
     def rows_of(t):
         return [(m.group(1), m.group(2)) for m in ROWS.finditer(t)]
     got = rows_of(raw)
-    check(got == want, "the table is §6's sixteen routes in order and no others (%r)" % (got,))
+    check(got == want, "the table is §6's seventeen routes in order and no others (%r)" % (got,))
     check([m.group(3) for m in ROWS.finditer(raw)] ==
           ["h_gal_" + p.replace("-", "_") for p, _ in want],
           "every row's handler is the one its path names")

@@ -8505,3 +8505,28 @@ it needs peers that stop acking, which phones do when they lock.
 
 After: the same six stalled connections held for 30 s, 1400 B pings 0 % lost throughout, the
 status door back within ~12 s (six stalls at 2 s each) and answering from then on.
+
+## 68. When idle: dim, rotate, or one idle app — 2026-11-20 (owner, Gold)
+
+The owner, 2026-11-20: "have the clock/radar whatever we want on then swap to gallery when idle
+and swap back to the other app immediately when moved … make this an OS level setting for idle
+app choice … combine this with the app rotation. You either rotate apps, or you have a single
+idle app … settable/adjustable from the PWA page, all of it." The rulings:
+
+1. **One setting, three modes: Dim, Rotate apps, Show an app.** Dim is today's behaviour (the
+   glass dims after the idle timeout). Rotate apps is §59.1's rotation, unchanged in how it picks
+   and when it moves. Show an app names one installed app. The modes exclude each other: an idle
+   app and the rotation are never both on.
+2. **The idle app comes up when the orb has been idle the idle timeout** (the same timeout the
+   dimming uses), from whatever app was up, and the glass does not dim while it is up.
+3. **The knob or moving the orb switches back** to the app that was up before (a turn, a press,
+   or the IMU's motion detector — the one that already wakes a dimmed orb). **That touch only
+   switches back**; it does not also act in the app it returns to.
+4. **An idle app that is uninstalled leaves the setting at Dim.** Nothing names a missing app.
+5. **Opening an app's phone page puts that app on the glass** (gallery first; any app with a
+   page), and the rotation and the idle switch hold off while the page is in use — until about
+   a minute after its last request. **A closed page leaves the glass where it is**; the normal
+   rules resume from there.
+6. **The orb's own settings page carries all of it**: the mode, the idle app, the rotation's
+   interval and its apps, beside the idle timeout. The dial menu's Rotate apps rows and Orb
+   Manager's carousel keep working on the same store.

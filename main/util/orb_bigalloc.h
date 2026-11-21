@@ -25,7 +25,9 @@
 /* Internal RAM (the cliff Wi-Fi TX and lwIP stand on): every live block of ORB_BIGALLOC_IMIN or
  * more, so a slow leak or a fragmenting holder shows by its callers. The table is in PSRAM and is
  * only touched while the flash cache is on; a block taken or freed with the cache off (an ISR
- * during a flash write) is not seen — rare, and counted in "int.blind". */
+ * during a flash write) is not seen — rare, and counted in "int.blind". At each new low of internal
+ * free (checked at a tracked internal alloc) the table is copied: "int.at_low" names who held
+ * internal RAM at its worst moment. */
 #define ORB_BIGALLOC_IMIN  256u
 #define ORB_BIGALLOC_ILIVE 256
 

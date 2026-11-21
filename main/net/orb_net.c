@@ -5530,7 +5530,7 @@ static esp_err_t h_debug_heap(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     char v[4];
     const bool with_int = q_param(req, "int", v, sizeof v) && v[0] == '1';
-    const size_t cap = with_int ? 48 * 1024 : 12 * 1024;
+    const size_t cap = with_int ? 80 * 1024 : 12 * 1024;   /* the table twice: now and at the low */
     char *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!b) return httpd_resp_sendstr(req, "{\"error\":\"no memory\"}");
     const int n = orb_bigalloc_json(b, cap, with_int);

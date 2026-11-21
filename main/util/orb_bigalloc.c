@@ -29,6 +29,10 @@ typedef struct {
 EXT_RAM_BSS_ATTR static big_t s_live[ORB_BIGALLOC_LIVE];
 EXT_RAM_BSS_ATTR static big_t s_hist[ORB_BIGALLOC_HIST];
 EXT_RAM_BSS_ATTR static big_t s_ilive[ORB_BIGALLOC_ILIVE];
+/* The internal table as it stood at internal RAM's lowest free yet (seen at a tracked alloc):
+ * who held it at the worst moment, read later when the replies go through again. */
+EXT_RAM_BSS_ATTR static big_t s_isnap[ORB_BIGALLOC_ILIVE];
+static uint32_t s_isnap_free = UINT32_MAX, s_isnap_ms, s_isnap_n;
 static uint32_t s_hist_at, s_count, s_dropped, s_live_bytes, s_peak_bytes;
 static uint32_t s_icount, s_idropped, s_iblind, s_ibytes;
 static uint32_t s_ilargest_low = UINT32_MAX, s_ifree_low = UINT32_MAX, s_ilow_at_ms;
@@ -82,6 +86,18 @@ void esp_heap_trace_alloc_hook(void *ptr, size_t size, uint32_t caps)
     if (slot >= 0 || empty >= 0) *bytes += (uint32_t)size;
     if (ext) { s_count++; if (s_live_bytes > s_peak_bytes) s_peak_bytes = s_live_bytes; }
     else s_icount++;
+    portEXIT_CRITICAL_SAFE(&s_mux);
+    if (ext) return;
+    /* a new low of internal free: keep who holds it (a free never makes one) */
+    const uint32_t ifree = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (ifree >= s_isnap_free) return;
+    portENTER_CRITICAL_SAFE(&s_mux);
+    if (ifree < s_isnap_free) {
+        memcpy(s_isnap, s_ilive, sizeof s_isnap);
+        s_isnap_free = ifree;
+        s_isnap_ms = b.at_ms;
+        s_isnap_n++;
+    }
     portEXIT_CRITICAL_SAFE(&s_mux);
 }
 
@@ -153,13 +169,15 @@ int orb_bigalloc_json(char *out, size_t cap, bool with_int)
 {
     /* a copy under the lock, the formatting outside it (PSRAM: internal RAM is what this watches) */
     EXT_RAM_BSS_ATTR static big_t live[ORB_BIGALLOC_LIVE], hist[ORB_BIGALLOC_HIST];
-    EXT_RAM_BSS_ATTR static big_t ilive[ORB_BIGALLOC_ILIVE];
+    EXT_RAM_BSS_ATTR static big_t ilive[ORB_BIGALLOC_ILIVE], isnap[ORB_BIGALLOC_ILIVE];
+    uint32_t snfree, snms, snn;
     uint32_t hat, count, dropped, lb, pb, llow, flow, lowat;
     uint32_t ic, idr, ibl, ib, illow, iflow, ilowat;
     portENTER_CRITICAL_SAFE(&s_mux);
     memcpy(live, s_live, sizeof live);
     memcpy(hist, s_hist, sizeof hist);
-    if (with_int) memcpy(ilive, s_ilive, sizeof ilive);
+    if (with_int) { memcpy(ilive, s_ilive, sizeof ilive); memcpy(isnap, s_isnap, sizeof isnap); }
+    snfree = s_isnap_free; snms = s_isnap_ms; snn = s_isnap_n;
     hat = s_hist_at; count = s_count; dropped = s_dropped; lb = s_live_bytes; pb = s_peak_bytes;
     llow = s_largest_low; flow = s_free_low; lowat = s_low_at_ms;
     ic = s_icount; idr = s_idropped; ibl = s_iblind; ib = s_ibytes;
@@ -195,7 +213,19 @@ int orb_bigalloc_json(char *out, size_t cap, bool with_int)
         first = false;
         put(out, cap, &n, &ilive[i], false);
     }
-    w = snprintf(out + n, n < cap ? cap - n : 0, "]},\"live\":[");
+    /* the table at the lowest free yet; age_s there is its age now, at_s when the low was */
+    w = snprintf(out + n, n < cap ? cap - n : 0, "],\"at_low\":{\"free\":%u,\"at_s\":%u,\"lows\":%u,\"blocks\":[",
+                 (unsigned)(snfree == UINT32_MAX ? 0 : snfree), (unsigned)(snms / 1000), (unsigned)snn);
+    if (w > 0) n += (size_t)w;
+    first = true;
+    for (int i = 0; with_int && i < ORB_BIGALLOC_ILIVE; i++) {
+        if (isnap[i].ptr == NULL) continue;
+        if (!first && n < cap) out[n] = ',';
+        if (!first) n++;
+        first = false;
+        put(out, cap, &n, &isnap[i], false);
+    }
+    w = snprintf(out + n, n < cap ? cap - n : 0, "]}},\"live\":[");
     if (w > 0) n += (size_t)w;
     first = true;
     for (int i = 0; i < ORB_BIGALLOC_LIVE; i++) {

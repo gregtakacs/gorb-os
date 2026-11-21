@@ -1356,7 +1356,7 @@ make manager                                        # bin/orb-manager
 go build -o /tmp/orbfake ./cmd/orbfake
 /tmp/orbfake -advertise                             # announces, answers, goodbyes on stop
 ../bench/browse_mdns.py --iface 192.168.2.48 \
-    --expect-ip 192.168.2.34 --expect-mac 02cafe00fa4e   # python-zeroconf, not our browser
+    --expect-ip 192.0.2.34 --expect-mac 02cafe00fa4e   # python-zeroconf, not our browser
 curl -s localhost:3779/api/orbs                     # the hub's own card, tokenless read
 curl -sN localhost:3779/api/orbs/stream             # the same card, pushed; one frame on open
 ```

@@ -151,20 +151,30 @@ func TestAppVerbRefusals(t *testing.T) {
 		t.Errorf("busy orb, unknown id -> %d %s, want 409 job-busy", code, body)
 	}
 	o.JobBusy = false
-	// The one answer that looks wrong and is not: a well-formed stem naming nothing is
-	// accepted, because h_apps_install queues before it looks. The failure surfaces on
-	// the next listing rather than as a refusal here.
+	// A well-formed stem naming nothing: since F7 (i6-1) h_apps_install waits for the job's
+	// first decision, and open_verified_stem's walk is it — 404 not_found with the
+	// ladder's sentence, and the same pair (with its code) on the next listing. Before F7
+	// this was a 200 installing and the listing was the only place the refusal showed.
 	code, body := appDo(t, srv, http.MethodPost, "/api/v1/apps/install?id=notthere", []byte("{}"))
-	if code != 200 || !strings.Contains(body, `"installing"`) {
-		t.Errorf("install of an unknown but valid stem -> %d %s, want 200 installing", code, body)
+	if code != 404 || body != `{"error":"not_found","stem":"notthere","detail":"no such app on the card"}` {
+		t.Errorf("install of an unknown but valid stem -> %d %s, want 404 not_found", code, body)
+	}
+	_, body = appDo(t, srv, http.MethodGet, "/api/v1/apps", nil)
+	if !strings.Contains(body, `"try_stem":"notthere","try_why":"no such app on the card","try_error":"not_found"`) {
+		t.Errorf("the listing after a missing stem does not name it with its code: %s", body)
 	}
 	// And a real install flips the tiers.
-	if code, _ = appDo(t, srv, http.MethodPost, "/api/v1/apps/install?id=hue", []byte("{}")); code != 200 {
-		t.Fatalf("install hue -> %d", code)
+	if code, body = appDo(t, srv, http.MethodPost, "/api/v1/apps/install?id=hue", []byte("{}")); code != 200 ||
+		body != `{"state":"installing","stem":"hue","checked":true}` {
+		t.Fatalf("install hue -> %d %s, want 200 installing checked", code, body)
 	}
 	_, body = appDo(t, srv, http.MethodGet, "/api/v1/apps", nil)
 	if !strings.Contains(body, `"installed":[{`) {
 		t.Errorf("installed tier stayed empty after a real install: %s", body)
+	}
+	// The post cleared the missing stem's refusal, and a success writes nothing there.
+	if !strings.Contains(body, `"try_stem":"","try_why":"","try_error":""`) {
+		t.Errorf("an accepted install left the last refusal in the listing: %s", body)
 	}
 	if o.apps["hue"].Installed != true {
 		t.Error("the row did not flip installed")

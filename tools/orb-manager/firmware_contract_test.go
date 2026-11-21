@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbfake"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
@@ -436,4 +437,92 @@ func cUntil(t *testing.T, src, marker, end string) string {
 		t.Fatalf("%s never closes", marker)
 	}
 	return src[i : i+j+len(end)]
+}
+
+// F7 (i6-1, i6-2): the install door's refusal codes are three copies — the firmware's
+// ladder, the double that answers for it, and the client that reads them — so all three
+// are read here and held equal, with the firmware's as the one that counts.
+//
+// The firmware records a refusal's kind with a one-line call beside the ladder's existing
+// refusal (`ans_refuse("bad_file", 422);`, `ans_kind("flash");` …), and an unrecorded one
+// is "install_failed". Every code word passed first to an ans_* call is read out of
+// orb_app_install.c; every code the double or the client knows must appear there as a
+// literal (which is how the default kind is found, whatever function returns it); and the
+// two sets must be the same. The status each ans_refuse names must be the double's.
+func TestInstallRefusalCodesMatchTheFirmwaresLadder(t *testing.T) {
+	src := firmwareFile(t, filepath.Join("main", "app", "orb_app_install.c"))
+	calls := regexp.MustCompile(`\bans_\w*\(\s*"([a-z][a-z_]*)"`).FindAllStringSubmatch(src, -1)
+	if len(calls) == 0 {
+		t.Fatal("orb_app_install.c records no install refusal kind (no ans_*(\"code\", …) call): " +
+			"the F7 answer (i6-1) is not in this tree, or its spelling changed and this pin is blind")
+	}
+	fromC := map[string]bool{}
+	for _, m := range calls {
+		fromC[m[1]] = true
+	}
+	fake := map[string]bool{}
+	for c := range orbfake.AppInstallCodes {
+		fake[c] = true
+	}
+	client := map[string]bool{}
+	for _, c := range orbnet.AppRefusalCodes() {
+		client[c] = true
+	}
+	for c := range fromC {
+		if !fake[c] {
+			t.Errorf("the firmware records %q and orbfake.AppInstallCodes does not answer it", c)
+		}
+		if !client[c] {
+			t.Errorf("the firmware records %q and orbnet's AppRefusal does not accept it", c)
+		}
+	}
+	for c := range fake {
+		if !strings.Contains(src, `"`+c+`"`) {
+			t.Errorf("orbfake answers %q, which orb_app_install.c never spells", c)
+		}
+		if !client[c] {
+			t.Errorf("orbfake answers %q and orbnet's AppRefusal does not accept it", c)
+		}
+	}
+	for c := range client {
+		if !fake[c] {
+			t.Errorf("orbnet's AppRefusal accepts %q and orbfake does not answer it", c)
+		}
+	}
+	// Each status the ladder names is the one the double answers with.
+	for _, m := range regexp.MustCompile(`\bans_refuse\w*\(\s*"([a-z_]+)"\s*,\s*(\d+)`).FindAllStringSubmatch(src, -1) {
+		if want, _ := strconv.Atoi(m[2]); orbfake.AppInstallCodes[m[1]] != want {
+			t.Errorf("the firmware refuses %s with %d, orbfake with %d", m[1], want, orbfake.AppInstallCodes[m[1]])
+		}
+	}
+}
+
+// The reply's key names, as orb_app_answer_reply renders them, and try_error after
+// try_why in h_apps_list: a key the hub parses that the C never writes would read as empty
+// on every real orb, which is the break this file exists to catch.
+func TestInstallAnswerKeysMatchTheFirmware(t *testing.T) {
+	src := firmwareFile(t, filepath.Join("main", "app", "orb_app_install.c"))
+	if !strings.Contains(src, "int orb_app_answer_reply(") {
+		t.Fatal("orb_app_install.c has no orb_app_answer_reply: the F7 answer (i6-1) is not in this tree")
+	}
+	// To the function's closing line, not brace-matched: its bodies end in "}" strings.
+	reply := cUntil(t, src, "int orb_app_answer_reply(", "\n}\n")
+	for _, k := range []string{"state", "stem", "checked", "from", "to", "error", "detail", "version", "verdict"} {
+		if !strings.Contains(reply, `\"`+k+`\"`) {
+			t.Errorf("orb_app_answer_reply never writes the key %q the hub reads", k)
+		}
+	}
+	for _, w := range []string{"installing", "confirming"} {
+		if !strings.Contains(reply, w) {
+			t.Errorf("orb_app_answer_reply never writes the state %q", w)
+		}
+	}
+	net := firmwareFile(t, filepath.Join("main", "net", "orb_net.c"))
+	// Sliced to the next handler, not brace-matched: the list's closer is the string "\"}",
+	// which a brace counter reads as the function's end.
+	list := cUntil(t, net, "static esp_err_t h_apps_list(", "static esp_err_t h_apps_install(")
+	why, tryErr := strings.Index(list, `\"try_why\"`), strings.Index(list, `\"try_error\"`)
+	if why < 0 || tryErr < 0 || tryErr < why {
+		t.Errorf("h_apps_list does not write \"try_error\" after \"try_why\" (try_why at %d, try_error at %d)", why, tryErr)
+	}
 }

@@ -160,6 +160,10 @@ type AppList struct {
 	// success), so a deferred install that will never be owed is reported, not waited on.
 	TryStem string `json:"try_stem,omitempty"`
 	TryWhy  string `json:"try_why,omitempty"`
+	// TryError is the machine code beside that sentence (F7, i6-1: "signature",
+	// "downgrade_not_confirmed", "flash", …), empty when TryWhy is. Older firmware sends no
+	// key, and the sentence alone stays the whole report.
+	TryError string `json:"try_error,omitempty"`
 }
 
 // Defers reports whether this orb takes ?defer=1 on an install.
@@ -269,9 +273,46 @@ func AppStemOK(s string) bool {
 	return true
 }
 
+// InstallAnswer is h_apps_install's 200 reply, parsed (F7, i6-1 §4). State is
+// "installing" — every check passed and the copy is starting, Checked true; or the job had
+// not decided inside the door's wait, Checked false — or "confirming": the knob card went
+// up to allow a downgrade From the installed stamp To the incoming one, and its outcome is
+// read from the apps list's try_* like anything after the copy starts. Checked is nil on
+// firmware before F7, which always answered installing and decided nothing first.
+type InstallAnswer struct {
+	State, Stem, From, To string
+	Checked               *bool
+}
+
+// Confirming reports the knob ask: the orb is waiting on a press to take this install.
+func (a InstallAnswer) Confirming() bool { return a.State == "confirming" }
+
+// ParseInstallAnswer reads the body AppInstallCard returned. An empty body (or JSON null)
+// is the zero answer, not an error: a caller treats it as the pre-F7 "installing" it always
+// was. A refusal never reaches here — it is a non-2xx, so a *DeviceError (AppRefusal).
+func ParseInstallAnswer(raw json.RawMessage) (InstallAnswer, error) {
+	var a InstallAnswer
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return a, nil
+	}
+	var env struct {
+		State   string `json:"state"`
+		Stem    string `json:"stem"`
+		From    string `json:"from"`
+		To      string `json:"to"`
+		Checked *bool  `json:"checked"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return a, fmt.Errorf("orbnet: the install answer is not JSON: %w", err)
+	}
+	return InstallAnswer{State: env.State, Stem: env.Stem, From: env.From, To: env.To, Checked: env.Checked}, nil
+}
+
 // AppInstallCard queues the card-to-slot copy for one stem (POST
-// /api/v1/apps/install?id=). A nil error means the job was queued; the ledger
-// shows the row when the worker lands it.
+// /api/v1/apps/install?id=). A nil error means the job was taken: since F7 the body says
+// what the orb decided first (ParseInstallAnswer), and a refusal decided before the copy
+// is the error, a *DeviceError whose AppRefusal names the code and the sentence. The
+// ledger shows the row when the worker lands it.
 func (c *Client) AppInstallCard(ip, stem string) (json.RawMessage, error) {
 	if stem == "" {
 		return nil, fmt.Errorf("orbnet: refusing an install with no stem")

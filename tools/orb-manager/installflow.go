@@ -1132,17 +1132,31 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 	// A busy worker (a theme fill or a card reconcile, v1.6.0) answers 409: wait it
 	// out on the install's own hard leash, saying so, instead of failing the run.
 	busyUntil := time.Now().Add(installHard)
+	var answer orbnet.InstallAnswer
 	for told := false; ; {
 		var err error
+		var raw json.RawMessage
 		if deferred {
-			_, err = s.device.AppInstallCardDeferred(ip, slug)
+			raw, err = s.device.AppInstallCardDeferred(ip, slug)
 		} else {
-			_, err = s.device.AppInstallCard(ip, slug)
+			raw, err = s.device.AppInstallCard(ip, slug)
 		}
 		if err == nil {
+			// F7: the door's first decision. A body this hub cannot read is the old
+			// "installing": the ledger poll below decides either way.
+			answer, _ = orbnet.ParseInstallAnswer(raw)
 			break
 		}
 		var de *orbnet.DeviceError
+		// F7 (i6-1): a refusal decided before the copy comes back in the reply, with the
+		// code and the very sentence the ledger's try_why would carry, so it is reported
+		// now in the words the poll below reports it in — no ledger read, no busy wait,
+		// and a 409 same_version is never taken for the worker's 409.
+		if errors.As(err, &de) {
+			if _, detail, ok := de.AppRefusal(); ok {
+				return fmt.Errorf("the dial refused %s: %s", slug, detail)
+			}
+		}
 		if !errors.As(err, &de) || !de.CardJobBusy() || time.Now().After(busyUntil) {
 			return fmt.Errorf("installing %s: %w", slug, plainDeviceErr(err, 0))
 		}
@@ -1156,7 +1170,16 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		case <-time.After(installPoll):
 		}
 	}
-	send(installStep{Step: slug, Action: "installing"})
+	if answer.Confirming() && !(order == firmware.OrderAsk && force) {
+		// The orb raised the knob card where the hub's own read of the versions did not
+		// expect one (a row with no stamp in the listing, or a listing older than the
+		// slot), so the forced branch above has not said what this wait is for. The
+		// card's outcome comes from the ledger poll, like anything after the reply.
+		send(installStep{Step: slug, Action: "installing",
+			Note: "the orb asks for a knob press to install " + answer.To + " over " + answer.From})
+	} else {
+		send(installStep{Step: slug, Action: "installing"})
+	}
 	deadline := time.Now().Add(installWait)
 	hard := time.Now().Add(installHard)
 	// The dial reboots 750 ms after the slot write (orb_jobs_reboot_soon), so this poll

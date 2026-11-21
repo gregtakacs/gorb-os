@@ -147,6 +147,32 @@ def main():
     check('id="pager"' in page and "scroll-snap-type:x mandatory" in page and ".pane{flex:0 0 100%" in page,
           "the themes are panes a whole width wide, snapped one at a time")
     check("prevQ = p.jobs.concat(prevQ)" in js, "a pane's previews are asked for when it is shown, before the rest")
+
+    # 2026-11-21 (owner): Orb Studio's paper and ink, light and dark; the system's unless the
+    # header's switch chose, the choice set before the page draws
+    style = page[page.index("<style>"):page.index("</style>")]
+    check("--accent:#a65e3f" in style and "--accent:#cba36a" in style and "--paper:#f5f5f4" in style
+          and "--paper:#141210" in style, "the page's colours are the Studio's, light and dark")
+    check(re.search(r"@media \(prefers-color-scheme:dark\)\{:root:not\(\[data-theme=light\]\)\{", style)
+          is not None and ":root[data-theme=dark]{" in style,
+          "dark follows the system unless Light was chosen, and Dark can be chosen")
+    check(re.search(r"#(?:0f1115|1a1205|17191e|0d0e11|16181d)\b", style) is None,
+          "no colour of the old palette is left in the styles")
+    early = re.search(r"<script data-early>(.*?)</script>", page, re.S)
+    check(early is not None and page.index("<script data-early>") < page.index("<body>")
+          and 'setAttribute("data-theme"' in early.group(1),
+          "the chosen colours are set in the head, before the page draws")
+    # the dial's app order on the page (owner, 2026-11-21: Orb Manager's capability, here too)
+    mv = js[js.index("function moveApp"):js.index("function sortApps")] if "function moveApp" in js else ""
+    check('postForm("/api/v1/carousel", { order: o.join(",") })' in mv,
+          "a move saves the whole order through the carousel door, as Orb Manager does")
+    pf = js[js.index("function postForm"):js.index("function idleMode")] if "function postForm" in js else ""
+    check('.replace(/%2C/gi, ",")' in pf,
+          "a form's commas go as they are: the orb does not read %2C, so a list never matched an app")
+    check('id="arr"' in page and 'id="order"' in page and "slugs.sort(byDial)" in js,
+          "the Apps fold arranges the order, and the theme panes follow it")
+    check('seg(["System", "Light", "Dark"]' in js and 'localStorage.removeItem("orblook")' in js,
+          "the switch is System, Light, Dark, and System stores nothing")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
     check("/timezone" not in net.split("static const char HTML_LANDING")[1].split(";\n")[0],

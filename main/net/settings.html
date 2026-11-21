@@ -7,7 +7,12 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
-<meta name="theme-color" content="#0d0e11">
+<meta name="theme-color" content="#f5f5f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
+<script data-early>
+/* the page's colours before it draws (owner, 2026-11-21): the system's, unless this browser chose */
+try { var lk = localStorage.getItem("orblook"); if (lk === "light" || lk === "dark") document.documentElement.setAttribute("data-theme", lk); } catch (e) { }
+</script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -19,7 +24,28 @@
      Orb Manager uses; nothing is cached and nothing is stored in the browser.
      tools/host_settings_page_test.py parses the script and pins its doors. -->
 <style>
-:root{color-scheme:dark;--bg:#0d0e11;--card:#16181d;--line:#262a31;--fg:#e8e9ec;--dim:#8d929b;--acc:#f0a63a;--bad:#ff7a6b}
+/* Orb Studio's paper and ink (owner, 2026-11-21: the page in the Studio's design language, light
+   and dark, following the system unless the header's switch says otherwise). The tokens are the
+   Studio's (Clock Bench); the page's own names alias them. */
+:root{
+  --paper:#f5f5f4;--paper-2:#ebebea;--card:#ffffff;--line:#e0e0df;--line-2:#cfcfce;
+  --ink:#2a2622;--ink-2:#5c5a57;--ink-3:#8a8885;--accent:#a65e3f;--accent-ink:#9a330a;--hi:#f1e3d9;
+  --good:#3d7a4f;--warn:#a8741a;--bad:#a3392a;
+  --shadow:0 1px 0 rgba(42,38,34,.04),0 8px 24px -16px rgba(42,38,34,.25);--r:3px;
+  --bg:var(--paper);--fg:var(--ink);--dim:var(--ink-2);--acc:var(--accent);--on-acc:#ffffff;
+  --well:var(--paper-2);--scrim:rgba(42,38,34,.45);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+  --paper:#141210;--paper-2:#1a1714;--card:#1e1a15;--line:#332c22;--line-2:#453c2f;
+  --ink:#f2ede3;--ink-2:#c4baa8;--ink-3:#a39683;--accent:#cba36a;--accent-ink:#d9b47c;--hi:#3a2f22;
+  --good:#8cc29a;--warn:#e0b25c;--bad:#e58a78;
+  --shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);
+  --dim:var(--ink-3);--on-acc:#1a1409;--scrim:rgba(0,0,0,.7);color-scheme:dark}}
+:root[data-theme=dark]{
+  --paper:#141210;--paper-2:#1a1714;--card:#1e1a15;--line:#332c22;--line-2:#453c2f;
+  --ink:#f2ede3;--ink-2:#c4baa8;--ink-3:#a39683;--accent:#cba36a;--accent-ink:#d9b47c;--hi:#3a2f22;
+  --good:#8cc29a;--warn:#e0b25c;--bad:#e58a78;
+  --shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);
+  --dim:var(--ink-3);--on-acc:#1a1409;--scrim:rgba(0,0,0,.7);color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:640px;margin:0 auto;padding:16px 16px 48px}
@@ -27,31 +53,31 @@ header{padding:8px 0 14px}
 #nm{font:600 26px/1.25 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:transparent;border:0;border-bottom:1px solid transparent;color:var(--fg);width:100%;padding:2px 0}
 #nm:focus{outline:none;border-bottom-color:var(--acc)}
 .sub{color:var(--dim);font-size:14px}
-section{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:0 0 14px;padding:2px 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 14px;padding:2px 16px}
 h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:14px 0 2px;font-weight:600}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px 14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}
 h2+.row,h2+div>.row:first-child{border-top:0}
 .lab{flex:1 1 170px;min-width:0}
 .help{color:var(--dim);font-size:13px;margin-top:2px}
 .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-select,input[type=number],input[type=text],input[type=password]{background:#0f1115;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;max-width:100%}
+select,input[type=number],input[type=text],input[type=password]{background:var(--well);color:var(--fg);border:1px solid var(--line-2);border-radius:var(--r);padding:8px 10px;font:inherit;max-width:100%}
 input[type=number]{width:5.5em}
 input[type=range]{width:150px;accent-color:var(--acc)}
-input[type=color]{width:3.2em;height:2.3em;padding:2px;background:#0f1115;border:1px solid var(--line);border-radius:8px}
+input[type=color]{width:3.2em;height:2.3em;padding:2px;background:var(--well);border:1px solid var(--line-2);border-radius:var(--r)}
 .hidden{display:none!important}
-.mask{position:fixed;inset:0;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
-.dlg{background:#17191e;border:1px solid var(--line);border-radius:14px;padding:20px 18px;width:100%;max-width:380px}
+.mask{position:fixed;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.dlg{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);padding:20px 18px;width:100%;max-width:380px}
 .dlg h3{margin:0 0 6px;font-size:18px}
 .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:14px 0 6px}
 .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
 .dlg .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 input[type=range]{accent-color:var(--acc);width:180px;max-width:100%}
 .pct{min-width:3.2em;text-align:right}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:var(--r);overflow:hidden}
 .seg button{background:transparent;color:var(--dim);border:0;padding:8px 14px;font:inherit;cursor:pointer}
 .seg button+button{border-left:1px solid var(--line)}
-.seg button.on{background:var(--acc);color:#1a1205}
-button.act{background:transparent;color:var(--acc);border:1px solid var(--acc);border-radius:9px;padding:8px 14px;font:inherit;cursor:pointer}
+.seg button.on{background:var(--acc);color:var(--on-acc)}
+button.act{background:transparent;color:var(--acc);border:1px solid var(--acc);border-radius:var(--r);padding:8px 14px;font:inherit;cursor:pointer}
 details{border-top:1px solid var(--line)}
 h2+div>details:first-child{border-top:0}
 summary{list-style:none;cursor:pointer;padding:14px 0;display:flex;align-items:center;gap:10px}
@@ -71,10 +97,10 @@ a{color:var(--acc)}
 .hits{display:flex;flex-direction:column;margin-top:6px}
 .hits button{text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--fg);padding:9px 2px;font:inherit;cursor:pointer}
 .hits button span{color:var(--dim);font-size:13px}
-.map{height:260px;border-radius:10px;margin-top:10px;background:#0f1115;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:13px;overflow:hidden}
+.map{height:260px;border-radius:var(--r);margin-top:10px;background:var(--well);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:13px;overflow:hidden}
 .prop{margin-top:10px}
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
-button.pri{background:var(--acc);color:#1a1205;border:1px solid var(--acc);border-radius:9px;padding:8px 16px;font:inherit;cursor:pointer}
+button.pri{background:var(--acc);color:var(--on-acc);border:1px solid var(--acc);border-radius:var(--r);padding:8px 16px;font:inherit;cursor:pointer}
 button.pri:disabled{opacity:.4;cursor:default}
 .app{padding:10px 0 4px;border-top:1px solid var(--line)}
 h2+div>.app:first-child{border-top:0}
@@ -86,24 +112,24 @@ h2+div>.app:first-child{border-top:0}
 .th .st{font-size:12px;color:var(--acc);min-height:1.2em}
 /* two tabs, Themes and Settings (owner, 2026-11-21: "stupid busy" as one long page) */
 .tabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:var(--bg);padding:4px 0 12px}
-.tabs button{flex:1;background:var(--card);color:var(--dim);border:1px solid var(--line);border-radius:10px;padding:10px;font:600 15px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;cursor:pointer}
-.tabs button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:#1a1205}
+.tabs button{flex:1;background:var(--card);color:var(--dim);border:1px solid var(--line);border-radius:var(--r);padding:10px;font:600 15px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
 /* Settings: one fold a section, all shut at load */
-details.sec{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:0 0 10px;padding:0 16px}
+details.sec{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 10px;padding:0 16px}
 details.sec>summary{padding:15px 0;font-size:17px;font-weight:600}
 details.sec>.body{border-top:1px solid var(--line);padding:0 0 4px}
 details.sec>.body>.row:first-child,details.sec>.body>div:first-child>.row:first-child,
 details.sec>.body>div:first-child>details:first-child{border-top:0}
 /* Themes: one app at a time, swiped or stepped, the dots saying where */
 .cbar{display:flex;align-items:center;gap:10px;padding:2px 0}
-.cbar .nav{flex:0 0 44px;height:44px;border-radius:50%;background:var(--card);border:1px solid var(--line);color:var(--fg);font-size:26px;line-height:1;cursor:pointer;padding:0 0 3px}
+.cbar .nav{flex:0 0 44px;height:44px;border-radius:50%;background:var(--card);border:1px solid var(--line-2);color:var(--fg);font-size:26px;line-height:1;cursor:pointer;padding:0 0 3px}
 .cbar .nav:disabled{opacity:.3;cursor:default}
 .ctitle{flex:1;min-width:0;text-align:center}
 #cnote{min-height:1.3em}
 #ctitle{font-size:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dots{display:flex;justify-content:center;flex-wrap:wrap;padding:4px 0}
 .dots button{width:24px;height:24px;background:transparent;border:0;padding:0;cursor:pointer;display:flex;align-items:center;justify-content:center}
-.dots button::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--line)}
+.dots button::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--line-2)}
 .dots button.on::before{background:var(--acc)}
 .pager{display:flex;align-items:flex-start;transition:height .2s;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
 .pager::-webkit-scrollbar{display:none}
@@ -111,16 +137,26 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:16px 10px;padding:12px 0 4px}
 .grid .th{width:auto}
 .grid .th .disc{width:136px;height:136px}
-.pagebox{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 16px;margin:12px 0 4px;text-align:center}
+.pagebox{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);padding:18px 16px;margin:12px 0 4px;text-align:center}
 .pagebox .help{margin:0 0 12px}
 .tc{text-align:center;margin:10px 0 0}
+.hrow{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.seg.sm button{padding:4px 10px;font-size:13px}
+/* the dial's app order (owner, 2026-11-21: Orb Manager's drag list, as steps a phone can tap) */
+.order{list-style:none;margin:0 0 10px;padding:0;border:1px solid var(--line);border-radius:var(--r)}
+.order li{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border-top:1px solid var(--line)}
+.order li:first-child{border-top:0}
+.order .n{color:var(--dim);font-size:13px;min-width:1.4em}
+.order .t{flex:1;min-width:0}
+.order button{width:36px;height:32px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--well);color:var(--fg);font:inherit;cursor:pointer}
+.order button:disabled{opacity:.3;cursor:default}
 </style>
 </head>
 <body>
 <main>
 <header>
   <input id="nm" maxlength="32" placeholder="Name this orb" aria-label="Orb name" autocomplete="off">
-  <div class="sub" id="sub">loading&#8230;</div>
+  <div class="hrow"><div class="sub" id="sub">loading&#8230;</div><div class="seg sm" id="look"></div></div>
   <div class="msg" id="nmmsg"></div>
 </header>
 
@@ -214,6 +250,12 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
 <details class="sec">
   <summary><span class="t">Apps</span></summary>
   <div class="body">
+    <div class="row">
+      <div class="lab">Order<div class="help">The order the knob and the carousel walk the apps in.</div></div>
+      <button class="act" id="arr" type="button" aria-expanded="false">Arrange</button>
+      <div class="msg" id="ordmsg"></div>
+    </div>
+    <ol class="order hidden" id="order"></ol>
     <div id="apps"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
   </div>
 </details>
@@ -362,8 +404,10 @@ var IDLE_HELP = ["The app on the glass stays.", "The dial moves along the apps b
                  "The idle app comes up when the orb is idle; a turn, a press or picking it up goes back."];
 var CAR = null;
 function postForm(url, kv) {
+  /* commas as they are: URLSearchParams spells them %2C, and the orb's form reader takes a value
+   * as sent, so a list of apps - the rotation, the dial order - never matched one */
   return call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-                     body: new URLSearchParams(kv).toString() });
+                     body: new URLSearchParams(kv).toString().replace(/%2C/gi, ",") });
 }
 function idleMode(c) { return c.idle ? 2 : c.rotate.on ? 1 : 0; }
 function loadIdle() {
@@ -974,7 +1018,7 @@ function loadThemes() {
     return Promise.all(bare.map(function (a) { return pageOf(a.slug); })).then(function (pages) {
       var slugs = Object.keys(by);
       bare.forEach(function (a, i) { if (pages[i]) slugs.push(a.slug); });
-      slugs.sort(function (x, y) { return String(TITLES[x] || x).localeCompare(String(TITLES[y] || y)); });
+      slugs.sort(byDial);                   /* the dial's order, as the carousel walks them */
       drawPanes(slugs, by, "No themes on the card.");
     });
   });
@@ -1101,6 +1145,29 @@ function pageBox(p, url) {
     if (e.key === "ArrowLeft") go(PANE - 1, true);
     else if (e.key === "ArrowRight") go(PANE + 1, true);
   });
+})();
+
+// ---- the page's colours: System (the default: nothing stored), Light or Dark, this browser's ----
+var LOOKS = ["system", "light", "dark"];
+function lookNow() { var t = document.documentElement.getAttribute("data-theme"); return t === "light" || t === "dark" ? t : "system"; }
+function lookSet(v) {
+  if (v === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", v);
+  try { if (v === "system") localStorage.removeItem("orblook"); else localStorage.setItem("orblook", v); } catch (e) { }
+  var dark = v === "dark" || (v === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  Array.prototype.forEach.call(document.querySelectorAll('meta[name="theme-color"]'), function (m) {
+    if (v === "system") m.content = /dark/.test(m.media) ? "#141210" : "#f5f5f4";
+    else m.content = dark ? "#141210" : "#f5f5f4";
+  });
+}
+(function () {
+  var box = seg(["System", "Light", "Dark"], LOOKS.indexOf(lookNow()), function (i) { lookSet(LOOKS[i]); box.mark(i); });
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Page colours");
+  $("look").replaceWith(box);
+  box.id = "look";
+  box.className = "seg sm";
+  lookSet(lookNow());
 })();
 
 // ---- tabs: Themes and Settings; the open one rides the address (#settings), nothing stored ----
@@ -1277,6 +1344,7 @@ function loadApps() {
     if (!apps.length) { box.appendChild(el("div", "row sub", "No apps installed.")); return; }
     apps.forEach(function (a) {
       var det = el("details"), sum = el("summary"), body = el("div", "body");
+      det.dataset.slug = a.slug;
       sum.appendChild(el("span", "t", a.title || a.slug));
       if (a.failed) sum.appendChild(el("span", "sub bad", "failed: " + (a.reason || "unknown")));
       else if (a.on_glass) sum.appendChild(el("span", "sub", "on the dial"));
@@ -1288,6 +1356,64 @@ function loadApps() {
   });
 }
 
+// ---- the dial's app order (plan §59, on this page 2026-11-21): the carousel's own list, moved a
+// step at a time and saved at each step, as Orb Manager's drag list does ----
+function dialOrder() {                        /* the installed apps' slugs, in the dial's order */
+  var have = {}, out = [];
+  APPS.forEach(function (a) { have[a.slug] = 1; });
+  ((CAR && CAR.apps) || []).forEach(function (a) { if (have[a.slug]) { out.push(a.slug); delete have[a.slug]; } });
+  APPS.forEach(function (a) { if (have[a.slug]) out.push(a.slug); });   /* one the carousel did not name */
+  return out;
+}
+function byDial(x, y) {
+  var o = dialOrder(), i = o.indexOf(x), j = o.indexOf(y);
+  if (i < 0 || j < 0) return String(TITLES[x] || x).localeCompare(String(TITLES[y] || y));
+  return i - j;
+}
+function drawOrder() {
+  var ol = $("order"), o = dialOrder();
+  ol.innerHTML = "";
+  o.forEach(function (slug, i) {
+    var li = el("li"), t = TITLES[slug] || slug;
+    li.appendChild(el("span", "n", String(i + 1)));
+    li.appendChild(el("span", "t", t));
+    var up = el("button", "", "\u2191"), dn = el("button", "", "\u2193");
+    up.type = dn.type = "button";
+    up.setAttribute("aria-label", "Move " + t + " earlier");
+    dn.setAttribute("aria-label", "Move " + t + " later");
+    up.disabled = i === 0;
+    dn.disabled = i === o.length - 1;
+    up.onclick = function () { moveApp(slug, -1); };
+    dn.onclick = function () { moveApp(slug, 1); };
+    li.appendChild(up);
+    li.appendChild(dn);
+    ol.appendChild(li);
+  });
+}
+function moveApp(slug, by) {
+  var o = dialOrder(), i = o.indexOf(slug), j = i + by;
+  if (i < 0 || j < 0 || j >= o.length) return;
+  o.splice(i, 1);
+  o.splice(j, 0, slug);
+  Array.prototype.forEach.call($("order").querySelectorAll("button"), function (b) { b.disabled = true; });
+  saving($("ordmsg"), postForm("/api/v1/carousel", { order: o.join(",") }),
+         (TITLES[slug] || slug) + " is now number " + (j + 1))
+    .then(null, function () { }).then(function () {
+      return loadIdle().then(function () { drawOrder(); sortApps(); loadThemes(); });
+    });
+}
+function sortApps() {                         /* the settings folds in the dial's order too */
+  var box = $("apps"), dets = Array.prototype.slice.call(box.children).filter(function (d) { return d.dataset && d.dataset.slug; });
+  dets.sort(function (a, b) { return byDial(a.dataset.slug, b.dataset.slug); });
+  dets.forEach(function (d) { box.appendChild(d); });
+}
+$("arr").onclick = function () {
+  var open = $("order").classList.toggle("hidden") === false;
+  $("arr").textContent = open ? "Done" : "Arrange";
+  $("arr").setAttribute("aria-expanded", String(open));
+  if (open) drawOrder();
+};
+
 // ---- Wi-Fi: set up again (a setup boot, §66) ----
 $("rp").onclick = function () {
   if (!confirm("Set up Wi-Fi again?\n\nThe orb restarts as its own hotspot and shows a code to scan. " +
@@ -1297,10 +1423,12 @@ $("rp").onclick = function () {
 };
 
 function fail(e) { $("sub").textContent = "could not reach the orb: " + e.message; }
-[loadStatus, loadIdle, loadDisplay, loadUnits, loadSound, loadLocs].forEach(function (f) { f().then(null, fail); });
+[loadStatus, loadDisplay, loadUnits, loadSound, loadLocs].forEach(function (f) { f().then(null, fail); });
 loadMaps();
-// the theme rows want the apps' titles, so the apps answer first
-loadApps().then(loadThemes, function (e) { fail(e); return loadThemes(); }).then(null, fail);
+// the theme panes want the apps' titles and the dial's order, so both answer first
+var idleP = loadIdle().then(null, fail);
+loadApps().then(function () { return idleP; }, function (e) { fail(e); return idleP; })
+  .then(function () { sortApps(); return loadThemes(); }).then(null, fail);
 showTab(location.hash === "#settings" ? "settings" : "themes");
 </script>
 </body>

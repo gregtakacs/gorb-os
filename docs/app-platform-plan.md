@@ -8529,6 +8529,24 @@ Bench (headless Chromium, 390 px and 1100 px, against Gold): the page 845 px tal
 a redraw keeps the pane in view, the gallery's pane opens its page. host_settings_page_test pins
 the tabs, the shut folds, the panes and the page box (77 checks, each new one seen to fail).
 
+Later the same day (owner):
+
+- **Orb Studio's colours, light and dark** (the Clock Bench tokens: paper `#f5f5f4`, ink
+  `#2a2622`, terracotta `#a65e3f`; dark paper `#141210`, ink `#f2ede3`, brass `#cba36a`), its
+  3 px controls and soft shadow. **The page follows the system**; a System / Light / Dark switch
+  in the header overrides it for this browser (stored only when not System, set in the head so
+  the page never draws in the other scheme first).
+- **The dial's app order is on the page** (Orb Manager's drag list, §59): Settings, Apps, Order,
+  Arrange, a step up or down at a tap, saved at each step. The app folds and the theme panes
+  follow the dial's order.
+- **A form's commas go as they are.** The page spelled `order=` and the rotation's `apps=` lists
+  with `%2C`, which the orb's form reader does not decode, so neither list ever matched an app
+  from this page (the rotation's apps since §68). `postForm` now sends commas whole.
+- **No "use my location"**: a browser gives a position only to a secure page, and the orb's is
+  plain http on the LAN (on a PC too: refused, "Only secure origins are allowed"). Orb Manager can
+  because it is localhost. Search and the map stand for it (owner: "map and city address will
+  suffice").
+
 ## 68. When idle: dim, rotate, or one idle app — 2026-11-20 (owner, Gold)
 
 The owner, 2026-11-20: "have the clock/radar whatever we want on then swap to gallery when idle

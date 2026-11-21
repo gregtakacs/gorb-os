@@ -102,11 +102,11 @@ func (t *signRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	if fn == nil || r.Header.Get(orbauth.Names[5]) != "" {
 		// No signer installed, or this request was signed deliberately upstream
 		// (the keys route needs the nonce it signed with, so it signs itself).
-		return t.base.RoundTrip(r)
+		return t.unsigned(r)
 	}
 	pr, ok := (*fn)(r.URL.Host)
 	if !ok || pr.CallerID == "" || len(pr.Secret) == 0 {
-		return t.base.RoundTrip(r)
+		return t.unsigned(r)
 	}
 	body, err := capture(r)
 	if err != nil {
@@ -160,6 +160,18 @@ func (t *signRT) RoundTrip(r *http.Request) (*http.Response, error) {
 		resp.Body = &spoolClean{ReadCloser: resp.Body, b: body}
 	}
 	return resp, nil
+}
+
+// unsigned sends a request this transport does not sign, and still folds a passing status into
+// the host's clock: the hub reads an orb's status long before it pairs, and a clock learned only
+// from signed dials met the first signed request after a pairing with no boot id at all — 401
+// stale_boot and the one retry, every pairing (bench integration-7, om-hub-01 08:32:37).
+func (t *signRT) unsigned(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err == nil {
+		foldStatus(r, resp)
+	}
+	return resp, err
 }
 
 // signHeaders is §4's six for one request whose body hash is already known — the

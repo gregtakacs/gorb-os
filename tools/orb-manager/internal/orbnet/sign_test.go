@@ -250,3 +250,41 @@ func mustReadDir(dir string) []string {
 	}
 	return names
 }
+
+// TestSignTransportFirstSignedCallAfterPairingIsFresh is the bench's first-call stale_boot
+// (integration-7, om-hub-01 08:32:37): the hub reads the orb's status while it is still unpaired,
+// pairs, and its first signed request must already carry the orb's boot id — one request, no
+// stale_boot and retry.
+func TestSignTransportFirstSignedCallAfterPairingIsFresh(t *testing.T) {
+	boot := strings.Repeat("d", 32)
+	id, secret := "0123456789abcdef", signSecret()
+	d, srv := signDevice(t, boot, id, secret)
+	defer srv.Close()
+	paired := false
+	SetSigner(func(host string) (orbauth.Pairing, bool) {
+		if paired && host == signHost(srv) {
+			return orbauth.Pairing{CallerID: id, Secret: secret}, true
+		}
+		return orbauth.Pairing{}, false
+	})
+	defer SetSigner(nil)
+	c := NewClient(0)
+	if r, err := c.h.Get(srv.URL + "/api/v1/status"); err == nil { // unpaired: unsigned
+		io.Copy(io.Discard, r.Body)
+		r.Body.Close()
+	}
+	if d.seen[0].Get(orbauth.Names[5]) != "" {
+		t.Fatal("the unpaired status read was signed")
+	}
+	paired = true
+	d.nCalls = 0
+	if _, err := c.postJSON(signHost(srv), "/api/v1/name", map[string]any{"name": "Fresh"}); err != nil {
+		t.Fatalf("the first signed write: %v", err)
+	}
+	if d.nCalls != 1 {
+		t.Errorf("the first signed write took %d requests (a stale_boot and its retry?), want 1", d.nCalls)
+	}
+	if got := d.seen[len(d.seen)-1].Get(orbauth.Names[1]); got != boot {
+		t.Errorf("the first signed write carried boot %q, want %q", got, boot)
+	}
+}

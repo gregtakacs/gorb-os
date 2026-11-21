@@ -50,6 +50,30 @@ static const char *TAG = "galhttp";
 /* One 32 KB piece per hold, per the design's streaming rule. */
 #define GAL_PIECE 32768
 
+/* The index's rows in a PSRAM block sized to what it holds, a few spare: not the 2048-row cap,
+ * 160 KB of the general heap at every list, refused while radar's screen spills into it (soak,
+ * Gold 2026-11-21; §70 ruling 3). *count is the total, *got the rows in the block (min of the
+ * two); a total that grew past the block between the two looks is read again. */
+static orb_photo_row_t *gal_rows_snapshot(int *count, int *got)
+{
+    int want = orb_photo_rows(NULL, 0);
+    for (int tries = 0; tries < 3; tries++) {
+        want += 8;
+        if (want > ORB_GAL_MAX_FILES) want = ORB_GAL_MAX_FILES;
+        orb_photo_row_t *rows = heap_caps_malloc((size_t)want * sizeof *rows, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (rows == NULL) return NULL;
+        const int n = orb_photo_rows(rows, want);
+        if (n <= want || want == ORB_GAL_MAX_FILES || tries == 2) {
+            *count = n;
+            *got = n < want ? n : want;
+            return rows;
+        }
+        heap_caps_free(rows);
+        want = n;
+    }
+    return NULL;
+}
+
 /* The raw query, once per request, in PSRAM: the httpd task's stack has 8 kB total and a 1 kB
  * buffer on it would be the whole of gal_query's frame (§6: the buffer is static, bounded at
  * HTTPD_MAX_URI_LEN). One request runs on the one httpd task at a time, so one buffer is the
@@ -195,11 +219,10 @@ static esp_err_t h_gal_list(httpd_req_t *req)
     /* The served index, whole: one PSRAM allocation of the cap's size, a memcpy under the
      * worker's mutex, never a card read (orb_photo.h). The worker may hold more rows than the
      * cap fits: count says what it holds, and min(count, cap) says what stands below. */
-    orb_photo_row_t *rows = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *rows,
-                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int count = 0, got = 0;
+    orb_photo_row_t *rows = gal_rows_snapshot(&count, &got);
     if (rows == NULL)
         return gal_err(req, "503 Service Unavailable", "{\"error\":\"out of memory\"}");
-    const int count = orb_photo_rows(rows, ORB_GAL_MAX_FILES);
 
     /* The crops, or nothing: -1 is the design's "every crop null", and an empty table is
      * the same answer. The caller frees what the worker allocated. */
@@ -233,7 +256,7 @@ static esp_err_t h_gal_list(httpd_req_t *req)
     }
 
     size_t used = 0;
-    for (int i = 0; out == ESP_OK && i < count && i < ORB_GAL_MAX_FILES; i++) {
+    for (int i = 0; out == ESP_OK && i < got; i++) {
         const gal_crop_ent_t *crop = ncrops > 0 ? gal_crops_lookup(ents, ncrops, rows[i].name)
                                                 : NULL;
         size_t n = gal_list_row(&rows[i], crop, i == 0, buf + used, 2048 - used);
@@ -1860,12 +1883,11 @@ static esp_err_t gal_ab_rename(httpd_req_t *req, const gal_album_body_t *b, size
     if (!gal_ab_full(from, opath, sizeof opath) || !gal_ab_full(b->to, npath, sizeof npath))
         return gal_ab_no(req, "400 Bad Request", "bad name", got);
 
-    orb_photo_row_t *own = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *own,
-                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int count = 0, have = 0;
+    orb_photo_row_t *own = gal_rows_snapshot(&count, &have);
     if (own == NULL)
         return gal_refuse(req, "503 Service Unavailable", "{\"error\":\"out of memory\"}", got);
-    int count = orb_photo_rows(own, ORB_GAL_MAX_FILES);
-    if (count > ORB_GAL_MAX_FILES) count = ORB_GAL_MAX_FILES;
+    count = have;
     const size_t fl = strlen(from);
     int mine = 0;                                      /* the album's own, packed to the front */
     for (int i = 0; i < count; i++) {

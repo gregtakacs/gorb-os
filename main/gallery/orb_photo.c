@@ -4419,7 +4419,7 @@ uint32_t orb_photo_unnamed(void)
 
 int orb_photo_rows(orb_photo_row_t *out, int cap)
 {
-    if (out == NULL || cap < 0 || !started()) return 0;
+    if (cap < 0 || (out == NULL && cap != 0) || !started()) return 0;   /* (NULL, 0): the count */
     ix_lock();
     const int n = (int)gal_ix.count < cap ? (int)gal_ix.count : cap;
     for (int i = 0; i < n; i++) out[i] = gal_ix.rows[i];     /* the record, whole */

@@ -34,6 +34,8 @@ Cases (spec docs/specs/i6-1-install-answer.md):
                                 gets the lock; a file appended, flipped, deleted, or
                                 a row that moved while asking refuses
                                 changed_while_asking with no copy; unchanged installs
+ 15 a second install under an ask (F19) answers F14's 409 confirm_busy with its own stem;
+                                a plain copy in flight still answers the card-job 409
  13 another card on the glass   (F14) a downgrade answers 409 confirm_busy, the knob
                                 is never asked; an upgrade still installs; the race
                                 (card arrives after the probe) answers confirming
@@ -45,7 +47,7 @@ must FAIL on behaviour — a 200 where a 403 is owed. That is the finding.
 
 --mutations plants the named defects into the lifted text; every one must turn a
 case red: no-copying (2), no-signature-kind (1), no-escape (9),
-publish-after-copy (2), try-error-never (1), no-confirming (5), no-busy-probe (13), ask-under-lock / no-length-check /
+publish-after-copy (2), try-error-never (1), no-confirming (5), no-busy-probe (13), no-f19-glass (15), ask-under-lock / no-length-check /
 no-digest-check / no-row-recheck (14).
 
 Run:  python3 tools/host_app_install_answer_test.py
@@ -210,6 +212,10 @@ static int      g_glass_held       = 0;   /* F14: a pairing/reset card or anothe
 static int      g_ask_calls;              /* F14: knob asks the ladder made */
 static int      g_ask_card_free, g_ask_card_held;   /* F13: what an httpd card request met */
 static int      g_ask_mutate;             /* F13: 1 append, 2 flip, 3 unlink, 4 row moves */
+static int      g_ask_hold;               /* F19: the ask waits on the glass until released */
+static int      g_asking;                 /* F19: an ask is on the glass right now */
+static pthread_mutex_t g_hold_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_hold_cv = PTHREAD_COND_INITIALIZER;
 static int      g_have_partition   = 1;
 static int      g_mounted          = 1;
 static int      g_slots_full       = 0;
@@ -503,12 +509,24 @@ void orb_sigstore_downlog(const char *kind, const char *from, const char *to)
 { (void)kind; (void)from; (void)to; g_downlog_calls++; }
 /* F14: the probe answers what the glass holds; the ask under a held glass refuses at once,
  * exactly as the real one does, whatever the knob script says. */
-bool orb_confirm_would_busy(void) { return g_glass_held != 0; }
+bool orb_confirm_would_busy(void)
+{   /* F19: an ask that is up IS a question on the glass, as orb_confirm_busy() says on the orb */
+    pthread_mutex_lock(&g_hold_mu);
+    const bool b = g_glass_held != 0 || g_asking != 0;
+    pthread_mutex_unlock(&g_hold_mu);
+    return b;
+}
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
 {
     (void)title; (void)body; (void)timeout_ms;
     g_ask_calls++;
     if (g_glass_held) return ORB_CONFIRM_BUSY;
+    pthread_mutex_lock(&g_hold_mu);
+    g_asking = 1;
+    pthread_cond_broadcast(&g_hold_cv);
+    while (g_ask_hold) pthread_cond_wait(&g_hold_cv, &g_hold_mu);
+    g_asking = 0;
+    pthread_mutex_unlock(&g_hold_mu);
     pthread_t t;
     if (pthread_create(&t, NULL, card_probe, NULL) == 0) pthread_join(t, NULL);
     if (g_ask_mutate) ask_mutate();
@@ -639,9 +657,12 @@ static void *ans_job_thunk(void *p)
     g_jobs_live--;
     return NULL;
 }
+static int g_jobs_gate;   /* F19: orb_jobs' one-job rule (s_busy), for the cases that need it */
 esp_err_t orb_jobs_post(orb_job_fn fn, void *arg, size_t arglen)
 {
     pthread_t th;
+    if (g_jobs_gate && __atomic_load_n(&g_jobs_live, __ATOMIC_SEQ_CST) > 0)
+        return ESP_ERR_INVALID_STATE;     /* the real worker's "if (s_busy)" */
     ans_job_t *j = malloc(sizeof *j);
     if (!j) return ESP_ERR_NO_MEM;
     j->arg = malloc(arglen ? arglen : 1);
@@ -715,6 +736,13 @@ static void set_var(const char *key, const char *val)
     else SETK("confirm") g_confirm = (int)iv;
     else SETK("glass_held") g_glass_held = (int)iv;
     else SETK("ask_mutate") g_ask_mutate = (int)iv;
+    else SETK("jobs_gate") g_jobs_gate = (int)iv;
+    else SETK("ask_hold") {
+        pthread_mutex_lock(&g_hold_mu);
+        g_ask_hold = (int)iv;
+        pthread_cond_broadcast(&g_hold_cv);
+        pthread_mutex_unlock(&g_hold_mu);
+    }
     else SETK("have_partition") g_have_partition = (int)iv;
     else SETK("mounted") g_mounted = (int)iv;
     else SETK("slots_full") g_slots_full = (int)iv;
@@ -769,6 +797,16 @@ int main(void)
             fflush(stdout);
         } else if (!strcmp(verb, "ASKS")) {
             printf("ASKS %d %d %d\n", g_ask_calls, g_ask_card_free, g_ask_card_held); fflush(stdout);
+        } else if (!strcmp(verb, "ASKING")) {   /* F19: until the held ask is on the glass */
+            pthread_mutex_lock(&g_hold_mu);
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_sec += 5;
+            int rc = 0;
+            while (!g_asking && rc == 0) rc = pthread_cond_timedwait(&g_hold_cv, &g_hold_mu, &until);
+            const int up = g_asking;
+            pthread_mutex_unlock(&g_hold_mu);
+            printf("ASKING %d\n", up); fflush(stdout);
         } else if (!strcmp(verb, "WAIT")) {
             ans_wait_jobs();
             printf("WAIT 0\n"); fflush(stdout);
@@ -929,6 +967,7 @@ MUTANTS = [
     ("no-confirming",      mut_drop("ans_publish_confirming(installed_v, h->version);"), "case5"),
     ("no-busy-probe",      mut_line("if (orb_confirm_would_busy()) {",
                                     "        if (0) {"),                 "case13"),
+    ("no-f19-glass",       mut_line("if (on_glass) {", "        if (on_glass && 0) {"), "case15"),
     ("ask-under-lock",     mut_drop("if (park) card_park(src);"),        "case14"),
     ("no-length-check",    mut_drop('if (src_len(s) != len0) return "its length changed";'), "case14"),
     ("no-digest-check",    mut_line('if (memcmp(dig, dig0, sizeof dig) != 0) return "its bytes changed";',
@@ -1001,7 +1040,8 @@ class Harness:
         for k, v in (("verdict", "1"), ("devmode", "0"), ("confirm", "1"),
                      ("have_partition", "1"), ("mounted", "1"), ("slots_full", "0"),
                      ("sig_delay_us", "0"), ("land_ret", "1"), ("row", "-"), ("rowver", "-"),
-                     ("glass_held", "0"), ("ask_mutate", "0")):
+                     ("glass_held", "0"), ("ask_mutate", "0"), ("ask_hold", "0"),
+                     ("jobs_gate", "0")):
             self.setv(k, v)
         self.cmd("CLRVIOL")
         self.cmd("WAIT")
@@ -1334,6 +1374,32 @@ class Battery:
         orbapp.write_container(os.path.join(h.apps, "ansplain.orbapp"), "ansplain",
                                "Plain App", geometry=GEOM, version="v1.0.0")
         h.setv("confirm", "1"); h.setv("ask_mutate", "0")
+        # ---- 15 (F19): a second install while the first one's OLDER APP ask is on the glass
+        # answers F14's 409 confirm_busy (stem = the stem it asked for), not the card-job line;
+        # the first ask is untouched and decides as the knob says.
+        h.defaults(); h.setv("verdict", "0"); h.setv("row", "ansplain"); h.setv("rowver", "v9.9.9")
+        h.setv("ask_hold", "1"); h.setv("jobs_gate", "1"); s0 = h.show()
+        st, n, b = h.door("id=ansplain")
+        self.jcheck("case15 first-answers-confirming", st, "200 OK", b, {"state": "confirming"})
+        self.check("case15 the-ask-is-up", h.cmd("ASKING") == "ASKING 1", "the held ask never came up")
+        st, n, b = h.door("id=ansplain")
+        self.jcheck("case15 second-under-the-ask-409-confirm-busy", st, "409 Conflict", b,
+                    {"error": "confirm_busy", "stem": "ansplain", "detail": BUSY_SENT})
+        st, n, b = h.door("id=anstitle")
+        self.jcheck("case15 another-stem-names-itself", st, "409 Conflict", b,
+                    {"error": "confirm_busy", "stem": "anstitle", "detail": BUSY_SENT})
+        h.setv("ask_hold", "0"); h.cmd("WAIT")
+        stem, why, err = h.tryv()
+        self.check("case15 the-first-ask-decides", err == "" and d(s0, "copy") == 1
+                   and h.show()["viol"] == 0 and h.show()["locks"] == 0, (err, why, h.show()))
+        # a plain copy (no card) still holds the worker: that answer is the card-job one
+        h.defaults(); h.setv("verdict", "0"); h.setv("sig_delay_us", "500000"); h.setv("jobs_gate", "1")
+        st, n, b = h.door("id=ansplain")
+        st2, n2, b2 = h.door("id=ansplain")
+        self.check("case15 no-card-job-busy-keeps-its-409", status_is(st2, "409")
+                   and json.loads(b2).get("error") == "a card job is already running", (st2, b2))
+        h.bodies.pop()                       # case 12's rule is about the card, not this line
+        h.cmd("WAIT"); h.setv("sig_delay_us", "0"); h.setv("jobs_gate", "0")
         # ---- 12: the everywhere rules over every reply this battery drew
         st, n, b = h.door("")
         self.jcheck("case12 missing-id-400", st, "400 Bad Request", b,

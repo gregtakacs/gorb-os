@@ -3830,7 +3830,8 @@ def main():
     # which outranks the card, and before anything that could spend the event.
     check("the router asks the pairing gate right after the share gate",
           re.search(r"if \(orb_app_share_gate\(pressed \|\| lpress\)\) return;\s*"
-                    r"(?:/\*[\s\S]*?\*/\s*)*if \(menu_view_pair_gate\(phys_delta, phys_pressed, phys_lpress\)\) return;",
+                    r"(?:/\*[\s\S]*?\*/\s*)*if \(menu_view_pair_gate\(phys_delta, phys_pressed, phys_lpress\)\) "
+                    r"(?:return;|\{ s_card_held = true; return; \})",   # F21: the gate marks the card
                     router_src) is not None,
           "the pairing gate is not the poll's second owner, or it hears folded synthetic events")
     # The card hears only the physical knob: the values snapshotted before any injected or

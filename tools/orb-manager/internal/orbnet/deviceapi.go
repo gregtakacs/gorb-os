@@ -210,6 +210,24 @@ func (e *DeviceError) CardJobBusy() bool {
 		bytes.Contains(e.Body, []byte("card job"))
 }
 
+// GlassBusy reads F18's refusal (owner ruling, 2026-11-21): while any question card is on the
+// orb's glass (a reset or pairing card, or a knob ask), every door that changes what the orb runs
+// — install, uninstall, the OTA, a theme store or upload — answers 409
+// {"error":"confirm_busy","stem":…,"detail":<the sentence>}. ok is false for any other answer.
+func (e *DeviceError) GlassBusy() (detail string, ok bool) {
+	if e == nil || e.Status != http.StatusConflict {
+		return "", false
+	}
+	var env struct {
+		Error  string `json:"error"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(e.Body, &env) != nil || env.Error != "confirm_busy" || env.Detail == "" {
+		return "", false
+	}
+	return env.Detail, true
+}
+
 // appInstallPath is the one door whose refusals AppRefusal reads.
 const appInstallPath = "/api/v1/apps/install"
 

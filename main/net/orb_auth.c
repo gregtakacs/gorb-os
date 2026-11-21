@@ -517,12 +517,70 @@ static bool time_field(const char *s, int64_t *out)
     return true;
 }
 
-/* An entry is live while its time is within the window of now (§4); t 0 is a free slot. */
-static bool nonce_live(const orb_auth_t *a, size_t k, int64_t now)
+/* An entry is live while its time is above its caller's floor and within the window of now
+ * (§4); t 0 is a free slot. */
+static bool nonce_live(const orb_replay_t *rp, size_t k, int64_t now)
 {
-    const int64_t t = a->nonces[k].t;
+    const int64_t t = rp->e[k].t;
     const int64_t d = t > now ? t - now : now - t;
-    return t != 0 && d <= (int64_t)ORB_AUTH_WINDOW_S;
+    return t != 0 && t > rp->floor && d <= (int64_t)ORB_AUTH_WINDOW_S;
+}
+
+/* §4 and §8 step 11, F17's store. Bench integration-7: one table of 96 nonces for the whole
+ * orb, each live for the 300 s window, filled in ~2.5 min under ordinary polling (an apps read
+ * every 2 s, the log every 10 s, Orb Manager's own polls), and from then on EVERY signed caller
+ * got 429 busy — the hub locked out by a bench script. Two changes, and the window stays exact:
+ *
+ *  - one store per caller (orb_replay_t, ORB_AUTH_NONCE_SLOTS each), so a caller can only ever
+ *    spend its own entries: a flood from one cannot refuse another (the other stores are only
+ *    read, for an exact nonce match);
+ *  - a full store evicts its oldest entry instead of refusing, and raises the caller's `floor`
+ *    to that entry's time; a request whose X-Orb-Time is at or below the floor is refused as
+ *    `replayed`. Every nonce accepted inside the window is therefore either still in the store
+ *    or at or below the floor, so a replay is refused exactly as before; what a busy caller
+ *    gives up is only reordering — its acceptance window shrinks from 300 s to the span of its
+ *    last ORB_AUTH_NONCE_SLOTS requests (32 s at 1 request a second; clients sign the moment
+ *    they send, and httpd's few sockets cannot reorder 32 deep).
+ *
+ * `busy` is left for one case: a caller that sends more than ORB_AUTH_NONCE_SLOTS requests
+ * with ONE X-Orb-Time (a second), where evicting would put the floor at the request's own
+ * time. That caller alone waits a second (Orb Manager's busiest second on the bench was 13).
+ * The cost is PSRAM only: 8 x (8 + 8 + 32 x 24) B = 6,272 B in s_auth against the old
+ * 96 x 40 B = 3,840 B. Returns NULL when the nonce was recorded, else the refusal's code. */
+static const char *nonce_take(orb_auth_t *a, int i, const uint8_t nce[16], int64_t t,
+                              int64_t now)
+{
+    orb_replay_t *rp = &a->replay[i];
+    size_t j, k, slot = ORB_AUTH_NONCE_SLOTS, old = 0;
+    if (memcmp(rp->id, a->callers[i].id, 8) != 0) {     /* a new caller in this slot */
+        memset(rp, 0, sizeof *rp);
+        memcpy(rp->id, a->callers[i].id, 8);
+    }
+    if (t <= rp->floor) return "replayed";              /* its nonce may have been evicted */
+    for (k = 0; k < ORB_AUTH_NONCE_SLOTS; k++)
+        if (nonce_live(rp, k, now) && memcmp(rp->e[k].n, nce, 16) == 0) return "replayed";
+    /* §4 still means "a nonce is one request", whoever sent it: a nonce another caller has
+     * live is spent for this one too (orbfake's ReplayOfAnotherCaller). Only an exact match
+     * refuses, so it costs a busy caller nothing; it is not what makes replays fail (the
+     * signature binds the caller id), so an entry another caller evicted is not looked for. */
+    for (j = 0; j < ORB_AUTH_MAX_CALLERS; j++) {
+        const orb_replay_t *o = &a->replay[j];
+        if (o == rp || !a->callers[j].used || memcmp(o->id, a->callers[j].id, 8) != 0) continue;
+        for (k = 0; k < ORB_AUTH_NONCE_SLOTS; k++)
+            if (nonce_live(o, k, now) && memcmp(o->e[k].n, nce, 16) == 0) return "replayed";
+    }
+    for (k = 0; k < ORB_AUTH_NONCE_SLOTS; k++) {
+        if (!nonce_live(rp, k, now)) { slot = k; break; }
+        if (rp->e[k].t < rp->e[old].t) old = k;
+    }
+    if (slot == ORB_AUTH_NONCE_SLOTS) {                 /* full: the oldest goes under the floor */
+        if (rp->e[old].t >= t) return "busy";
+        rp->floor = rp->e[old].t;
+        slot = old;
+    }
+    memcpy(rp->e[slot].n, nce, 16);
+    rp->e[slot].t = t;
+    return NULL;
 }
 
 static void hmac_line(orb_hmac_ctx *h, const char *s, size_t n)
@@ -576,7 +634,6 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     uint8_t boot[16], id[8], nce[16], want[32], sig[32], got[32];
     int64_t t = 0;
     int i = -1;
-    size_t k;
 
     memset(v, 0, sizeof *v);
     v->caller = -1;
@@ -660,15 +717,11 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     /* 10b. the knob's one global bucket, in front of everything it could cost (§7) */
     if (knob && !orb_auth_knob_take(a, kms)) return refuse(v, 429, "slow_down");
     /* 11. once, and only once: recorded after the signature held, so garbage cannot
-     * fill the store */
-    for (k = 0; k < ORB_AUTH_NONCE_SLOTS; k++)
-        if (a->nonces[k].t != 0 && memcmp(a->nonces[k].n, nce, 16) == 0 &&
-            nonce_live(a, k, r->now))
-            return refuse(v, 401, "replayed");
-    for (k = 0; k < ORB_AUTH_NONCE_SLOTS; k++) if (!nonce_live(a, k, r->now)) break;
-    if (k == ORB_AUTH_NONCE_SLOTS) return refuse(v, 429, "busy");
-    memcpy(a->nonces[k].n, nce, 16);
-    a->nonces[k].t = t;
+     * fill the store — and in this caller's own store (F17, nonce_take) */
+    {
+        const char *no = nonce_take(a, i, nce, t, r->now);
+        if (no) return refuse(v, orb_auth_status_of(no), no);
+    }
     /* 12. the body is the handler's problem now, and the hash is the handler's guard */
     v->status = 0;
     v->caller = i;
@@ -1650,4 +1703,69 @@ void orb_auth_saved(orb_auth_t *a)
     a->dirty = 0;
     for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++)
         if (a->callers[i].used) a->callers[i].last_use_saved = a->callers[i].last_use;
+}
+
+/* ---- F18: the doors a question on the glass closes --------------------------------
+ * bench integration-7 F18 (a10-f14-om-hold, xc-2, xc-3): an install that needed no knob and a
+ * newer OTA both went through under an armed RESET card, and the OTA under an OLDER APP card —
+ * only the requests that raise their own ask met F14's refusal. The owner's ruling: while any
+ * question is on the glass, nothing that changes what the orb runs goes through. Reads and plain
+ * card uploads still do (an upload installs nothing; the A13 changed-while-asking check is what
+ * stands behind an upload that lands under an ask). */
+static const char *const GLASS_GATED[] = {
+    "/api/v1/apps/install",      /* F14's own door: refused before the job is even queued */
+    "/api/v1/apps/uninstall",
+    "/api/v1/ota",               /* firmware over Wi-Fi: refused before a byte is staged */
+    "/api/v1/sd/bundle",         /* the theme store, which IS the theme change */
+    "/api/v1/sd/theme",          /* a theme upload stores (applies) what it files */
+};
+
+bool orb_auth_glass_gated(const char *target, int method)
+{
+    size_t i, plen;
+    if (!target || method != ORB_AUTH_M_POST) return false;
+    plen = strcspn(target, "?");
+    for (i = 0; i < sizeof GLASS_GATED / sizeof GLASS_GATED[0]; i++)
+        if (strlen(GLASS_GATED[i]) == plen && memcmp(GLASS_GATED[i], target, plen) == 0)
+            return true;
+    return false;
+}
+
+int orb_auth_glass_busy_json(const char *target, char *out, size_t cap)
+{
+    const char *q = target ? strchr(target, '?') : NULL;
+    char stem[65] = "";
+    sb_t b;
+    int n;
+    /* the ?id= value, only when it is a plain name (what every gated door's id is): anything
+     * else is not echoed, so the body never needs an escaper */
+    while (q && *q) {
+        q++;
+        if (strncmp(q, "id=", 3) == 0) {
+            size_t k = 0;
+            const char *v = q + 3;
+            while (v[k] && v[k] != '&' && k < sizeof stem - 1) {
+                const char c = v[k];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                      c == '-' || c == '_' || c == '.')) { k = 0; break; }
+                stem[k] = c;
+                k++;
+            }
+            if (v[k] && v[k] != '&') k = 0;               /* too long, or a byte refused above */
+            stem[k] = '\0';
+            break;
+        }
+        q = strchr(q, '&');
+    }
+    if (!out || cap == 0) return -1;
+    b.p = out;
+    b.n = 0;
+    b.cap = cap;
+    b.over = false;
+    sb_str(&b, "{\"error\":\"confirm_busy\",\"stem\":");
+    if (stem[0]) { sb_ch(&b, '"'); sb_str(&b, stem); sb_ch(&b, '"'); }
+    else sb_str(&b, "null");
+    sb_str(&b, ",\"detail\":\"another question is on the orb's glass; try again\"}");
+    n = sb_done(&b);
+    return n > 0 ? n : -1;
 }

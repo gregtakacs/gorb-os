@@ -47,7 +47,7 @@ const (
 	MaxCallers   = 8       // §2's ceiling: pairings and keys counted together
 	NameMax      = 32      // §2's caller name, in characters
 	WindowS      = 300     // §4's clock skew allowance, in seconds
-	NonceSlots   = 96      // §4's replay window, per caller
+	NonceSlots   = 32      // §4's replay store, per caller (F17; the C's ORB_AUTH_NONCE_SLOTS)
 	BodyMax      = 512     // §3's body ceiling, in bytes
 	PairTTLS     = 120     // §3: a pairing dies this long after its begin
 	RevealS      = 30      // §3: the code sits on the glass this long
@@ -1022,13 +1022,13 @@ type Session struct {
 	kms      func() int64 // the same clock, milliseconds, for §7's bucket
 	callers  []*Caller
 	p        *pairState
-	nonces   [NonceSlots]nonceSlot // §4's replay window, one store for the whole orb
-	knob     int                   // §7's tokens, whole, as the C counts them
-	knobAt   int64                 // the millisecond the bucket was last touched
-	knobNext int64                 // when the next token comes back
-	last     pairRecord            // the last pairing's code and name, which a test reads back
-	reset    *resetState           // K2b §3.2: the one reset card, RAM-only like the pairing
-	confirm  *confirmState         // ki-1 contract 1: K1's confirm card, the second card on the glass
+	replay   map[string]*replayStore // §4's replay store, one per caller id (F17)
+	knob     int                     // §7's tokens, whole, as the C counts them
+	knobAt   int64                   // the millisecond the bucket was last touched
+	knobNext int64                   // when the next token comes back
+	last     pairRecord              // the last pairing's code and name, which a test reads back
+	reset    *resetState             // K2b §3.2: the one reset card, RAM-only like the pairing
+	confirm  *confirmState           // ki-1 contract 1: K1's confirm card, the second card on the glass
 }
 
 // resetSt is K2b §3.2's three states. CONFIRMED is final for the boot: the card stays up, the
@@ -1218,29 +1218,83 @@ func (b Body) Strs(key string) ([]string, bool) {
 	return out, true
 }
 
-// nonceLive is §4's window on one entry: used, and with the time its signature carried still
-// inside the window of now. An entry that has left the window is the slot a new nonce takes.
-func (s *Session) nonceLive(i int, now int64) bool {
-	return s.nonces[i].at != 0 && abs64(s.nonces[i].at-now) <= WindowS
+// replayStore is one caller's §4 store (F17, main/net/orb_auth.c's orb_replay_t): NonceSlots
+// entries and a floor no accepted request may go back to.
+type replayStore struct {
+	floor int64
+	e     [NonceSlots]nonceSlot
 }
 
-// takeNonce is §8 step 11 and §4's store, one answer for the three outcomes: nil when the nonce fit,
-// `replayed` when one live entry already carries it, `busy` when all 96 slots are live — fail closed,
-// never evict a live entry. It is called only after the signature held, so garbage cannot fill the
-// store, and the time it records is the request's, the way the C records it.
-func (s *Session) takeNonce(nonce string, t, now int64) *Err {
-	for i := range s.nonces {
-		if s.nonceLive(i, now) && s.nonces[i].nonce == nonce {
+// live is §4's window on one entry: used, above the caller's floor, and with the time its
+// signature carried still inside the window of now. Any other entry is the slot a new nonce takes.
+func (r *replayStore) live(i int, now int64) bool {
+	at := r.e[i].at
+	return at != 0 && at > r.floor && abs64(at-now) <= WindowS
+}
+
+// takeNonce is §8 step 11 and §4's store, the C's nonce_take: nil when the nonce fit, `replayed`
+// when a live entry of this caller already carries it or its time is at or below the caller's
+// floor, `busy` only when the caller sent more than NonceSlots requests with one time. A full
+// store evicts its oldest entry and raises the floor to it, so every nonce the window accepted is
+// still stored or under the floor: replays stay refused, and one caller's traffic never refuses
+// another's (bench integration-7: one 96-slot store for the whole orb filled in 2.5 minutes of
+// polling). Called only after the signature held, so garbage cannot fill a store.
+func (s *Session) takeNonce(caller, nonce string, t, now int64) *Err {
+	if s.replay == nil {
+		s.replay = map[string]*replayStore{}
+	}
+	r := s.replay[caller]
+	if r == nil {
+		if len(s.replay) >= 4*MaxCallers { // forget the stores of callers no longer listed
+			keep := map[string]*replayStore{}
+			for _, c := range s.callers {
+				if st := s.replay[c.ID]; st != nil {
+					keep[c.ID] = st
+				}
+			}
+			s.replay = keep
+		}
+		r = &replayStore{}
+		s.replay[caller] = r
+	}
+	if t <= r.floor {
+		return refuse("replayed", 0, "")
+	}
+	for i := range r.e {
+		if r.live(i, now) && r.e[i].nonce == nonce {
 			return refuse("replayed", 0, "")
 		}
 	}
-	for i := range s.nonces {
-		if !s.nonceLive(i, now) {
-			s.nonces[i] = nonceSlot{nonce: nonce, at: t}
-			return nil
+	// §4 still means "a nonce is one request", whoever sent it: one another listed caller has live
+	// is spent here too. An exact match only, so a busy caller costs the others nothing.
+	for _, c := range s.callers {
+		if o := s.replay[c.ID]; o != nil && o != r {
+			for i := range o.e {
+				if o.live(i, now) && o.e[i].nonce == nonce {
+					return refuse("replayed", 0, "")
+				}
+			}
 		}
 	}
-	return refuse("busy", 0, "")
+	slot, old := -1, 0
+	for i := range r.e {
+		if !r.live(i, now) {
+			slot = i
+			break
+		}
+		if r.e[i].at < r.e[old].at {
+			old = i
+		}
+	}
+	if slot < 0 {
+		if r.e[old].at >= t {
+			return refuse("busy", 0, "")
+		}
+		r.floor = r.e[old].at
+		slot = old
+	}
+	r.e[slot] = nonceSlot{nonce: nonce, at: t}
+	return nil
 }
 
 // knobTake is §7's bucket: five tokens, one back every 250 ms, and a 429 slow_down with
@@ -2144,7 +2198,7 @@ func (v *Verifier) Gate(r *Request) Verdict {
 		return d
 	}
 	// 11. once, and only once.
-	if err := v.S.take(nonceH, t, now); err != nil {
+	if err := v.S.take(c.ID, nonceH, t, now); err != nil {
 		d.Err = err
 		return d
 	}
@@ -2170,10 +2224,10 @@ func (v *Verifier) used(c *Caller) {
 
 // take is the store's own name, kept off the exported surface so a caller cannot record a nonce
 // without the signature that earned it.
-func (s *Session) take(nonce string, t, now int64) *Err {
+func (s *Session) take(caller, nonce string, t, now int64) *Err {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.takeNonce(nonce, t, now)
+	return s.takeNonce(caller, nonce, t, now)
 }
 
 // pathOf is the target without its query, which is what the table matches on.

@@ -2030,6 +2030,9 @@ func (s *Server) waitOrbBack(ctx context.Context, ip string, budget time.Duratio
 // deviceSentence unwraps an orbnet.DeviceError to the firmware's own words, so a refusal
 // streamed here is the sentence the door gave and not Go's.
 func deviceSentence(err error) error {
+	if s, ok := glassBusySentence(err); ok {
+		return fmt.Errorf("%s", s)
+	}
 	if de, ok := err.(*orbnet.DeviceError); ok {
 		var env struct {
 			Error  string `json:"error"`
@@ -2044,6 +2047,20 @@ func deviceSentence(err error) error {
 		}
 	}
 	return err
+}
+
+// glassBusySentence is F18's refusal in the words F14's install refusal uses ("the dial refused
+// …: <the orb's sentence>"), for every door a question card on the glass closes.
+func glassBusySentence(err error) (string, bool) {
+	var de *orbnet.DeviceError
+	if !errors.As(err, &de) {
+		return "", false
+	}
+	detail, ok := de.GlassBusy()
+	if !ok {
+		return "", false
+	}
+	return "the dial refused it: " + detail, true
 }
 
 // plainDeviceErr words a failed device call for a screen instead of a log. deviceSentence
@@ -2079,6 +2096,9 @@ func (s *Server) storeAfterBusy(ctx context.Context, ip, id string, send func(in
 			_, serr := s.device.ThemeStore(ip, id)
 			if serr == nil {
 				return nil
+			}
+			if _, glass := glassBusySentence(serr); glass { // F18: a card's question, not the worker
+				return serr
 			}
 			if !strings.Contains(serr.Error(), "INVALID_STATE") && !strings.Contains(serr.Error(), "busy") {
 				return serr

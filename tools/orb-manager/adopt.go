@@ -474,6 +474,9 @@ func deviceReason(body json.RawMessage) string {
 	case "downgrade_not_confirmed":
 		return " — nobody pressed the knob on the orb within a minute; nothing changed"
 	case "confirm_busy":
+		if j.Detail != "" { // F18: the orb's own sentence, as the install door shows it
+			return " — the dial refused it: " + j.Detail
+		}
 		return " — the orb is already asking something on its glass; try again"
 	case "signature":
 		detail := j.Detail

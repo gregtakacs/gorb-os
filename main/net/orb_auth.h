@@ -17,7 +17,8 @@
  * refusal, never a shortened name.
  *
  * Nothing allocates: the caller holds an orb_auth_t (under 8 KB, mostly the nonce store), so
- * the whole core is testable at a fixed address and the firmware keeps its list in one static.
+ * the whole core is testable at a fixed address and the firmware keeps its list in one static
+ * (orb_net.c's s_auth, EXT_RAM_BSS_ATTR: PSRAM, not internal RAM).
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -32,7 +33,7 @@ extern "C" {
 #define ORB_AUTH_MAX_CALLERS   8        /* design §2 */
 #define ORB_AUTH_NAME_MAX      32       /* a caller's name, bytes of UTF-8 */
 #define ORB_AUTH_WINDOW_S      300      /* §4: |X-Orb-Time - orb clock| */
-#define ORB_AUTH_NONCE_SLOTS   96       /* §4: the bounded replay store */
+#define ORB_AUTH_NONCE_SLOTS   32       /* §4: the replay store, PER CALLER (F17) */
 #define ORB_AUTH_BODY_MAX      512      /* §3/§7: pair, keys, paired and control bodies */
 #define ORB_AUTH_PAIR_TTL_S    120      /* §3: a revealed pairing lives this long */
 #define ORB_AUTH_REVEAL_S      30       /* a begin not revealed within this is dropped: a stray
@@ -78,6 +79,18 @@ enum { ORB_KEY_SIGNED = 1, ORB_KEY_BEARER = 2 };
 enum { ORB_SCOPE_READ = 1, ORB_SCOPE_SETTINGS = 2, ORB_SCOPE_THEMES = 4,
        ORB_SCOPE_APPS = 8, ORB_SCOPE_CONTROL = 16 };
 
+/* §4 (F17): one caller's replay store. Each caller has its own, so one caller's traffic can
+ * never refuse another's; inside it a full store evicts its OLDEST entry and raises `floor` to
+ * that entry's time, and no request at or below the floor is accepted again — so every nonce
+ * the window ever accepted is either still here or below the floor, and a replay is refused
+ * either way. `id` is the caller the store belongs to: a slot reused by a new pairing starts
+ * clean without every list path having to remember it. */
+typedef struct {
+    uint8_t  id[8];
+    int64_t  floor;
+    struct { uint8_t n[16]; int64_t t; } e[ORB_AUTH_NONCE_SLOTS];
+} orb_replay_t;
+
 typedef struct {
     uint8_t  used, kind, type, scopes;
     uint8_t  id[8], secret[32];
@@ -91,7 +104,7 @@ typedef struct {
  */
 typedef struct orb_auth {
     orb_caller_t callers[ORB_AUTH_MAX_CALLERS];
-    struct { uint8_t n[32]; int64_t t; } nonces[ORB_AUTH_NONCE_SLOTS];
+    orb_replay_t replay[ORB_AUTH_MAX_CALLERS];  /* §4: one store per caller slot (F17) */
     uint8_t  boot[16];                        /* §4: 16 random bytes, made once per boot */
     uint8_t  ncallers, dirty;
     uint8_t  p_st;                            /* §3: none, begun, confirm, paired, ended */
@@ -147,6 +160,18 @@ bool orb_auth_host_ok(const char *host, const char *sta_ip, const char *ap_ip,
  *  Its length, or 0 with out empty when there is no hotspot (an empty ap_ip), the port is 0, or
  *  it does not fit. The captive probes' Location and the portal verdict both use this. */
 int orb_auth_portal_url(const char *ap_ip, unsigned port, char *out, size_t cap);
+
+/** F18 (owner ruling, 2026-11-21): while any question card is on the glass (a reset or pairing
+ *  card, or K1's confirm ask: OLDER APP, OLDER FIRMWARE, SAME RELEASE), every request that would
+ *  change what the orb runs is refused 409 confirm_busy — app install and uninstall, a firmware
+ *  OTA, a theme store or theme upload. True when `target` (path, query allowed) and `method`
+ *  name one of those doors. Reads, status, the log and plain card uploads (sd/write, sd/app) are
+ *  never gated; whether a card is up is the caller's question (orb_confirm_would_busy). */
+bool orb_auth_glass_gated(const char *target, int method);
+/** The 409 body F14's install refusal already answers: {"error":"confirm_busy","stem":<the
+ *  request's ?id= when it is a plain name, else null>,"detail":"another question is on the orb's
+ *  glass; try again"}. Returns its length, or -1 when cap is too small. */
+int orb_auth_glass_busy_json(const char *target, char *out, size_t cap);
 
 typedef struct {
     int method;                          /* ORB_AUTH_M_* */

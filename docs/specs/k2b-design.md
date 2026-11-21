@@ -152,6 +152,20 @@ and app settings go; installed apps and the card stay. Serial `RESET ALL` is unc
 `POST /api/v1/control/show` and `/api/v1/control/knob` answer **409** `reset_on_glass` while a reset
 waits or is confirmed (checked where they answer `pairing_on_glass`, after it).
 
+### 3.6 Changes while any question is on the glass (owner ruling 2026-11-21, bench F18)
+
+While **any** question card is on the glass — a reset or pairing card, or K1's confirm ask (OLDER
+APP, OLDER FIRMWARE, SAME RELEASE) — every request that changes what the orb runs is refused before
+its handler reads a byte: `POST /api/v1/apps/install`, `/apps/uninstall`, `/ota`, `/sd/bundle` (the
+theme store) and `/sd/theme` (an upload that stores what it files) answer **409**
+`{"error":"confirm_busy","stem":<the ?id= name, or null>,"detail":"another question is on the orb's
+glass; try again"}`, F14's install refusal byte for byte. The decision is the gate's (`h_gate`, after
+the signature, `orb_auth_glass_gated` and then `orb_confirm_would_busy`), so no door can forget it.
+Reads, status, the log and plain card uploads (`/sd/write`, `/sd/app`) stay open; an upload installs
+nothing, and an install that later meets a file changed under its ask refuses it
+(`changed_while_asking`). The routes that answer the card itself (`factory/*`, `pair/*`,
+`control/*`) are not gated. Orb Manager shows the `detail` ("the dial refused …: <detail>").
+
 ## 4. New and removed refusal codes (amends K2 §8's table)
 
 | code | status | error |

@@ -2193,3 +2193,79 @@ func TestControlRefusesConfirmCard(t *testing.T) {
 		t.Errorf("the reset card's own refusal came back as: %d %s", a.Status, a.Body)
 	}
 }
+
+// TestReplayStorePerCaller is F17 (bench integration-7): one 96-slot store for the whole orb, live
+// for the 300 s window, filled under ordinary polling and then refused every signed caller with 429
+// busy. The store is now per caller and evicts under a floor: 8 callers at 1 request a second for
+// two windows are never refused, every replay inside the window still is (stored or evicted), and
+// one caller's flood leaves the others alone.
+func TestReplayStorePerCaller(t *testing.T) {
+	const t0 = 1763450000
+	v, now := newTestVerifier(t, t0)
+	var cs []*Caller
+	for i := 0; i < MaxCallers; i++ {
+		cs = append(cs, pairCaller(t, v, fmt.Sprintf("Caller %d", i), "manager", nil))
+	}
+	type sent struct {
+		at    int64
+		nonce string
+	}
+	log := map[int][]sent{}
+	for s := int64(0); s < 2*WindowS+30; s++ {
+		*now = t0 + s
+		for i, c := range cs {
+			n := freshNonce(t)
+			if d := v.Gate(signedAt(v, c, http.MethodGet, "/api/v1/apps", nil, *now, n)); d.Err != nil {
+				t.Fatalf("second %d, caller %d: %v", s, i, d.Err)
+			}
+			log[i] = append(log[i], sent{*now, n})
+		}
+	}
+	for _, age := range []int64{2, 31, 120, 250, 299} {
+		for _, i := range []int{0, 3, 7} {
+			x := log[i][len(log[i])-1-int(age)]
+			d := v.Gate(signedAt(v, cs[i], http.MethodGet, "/api/v1/apps", nil, x.at, x.nonce))
+			if d.Err == nil || d.Err.Code != "replayed" {
+				t.Errorf("caller %d's request from %d s ago, sent again: %+v, want replayed", i, age, d.Err)
+			}
+		}
+	}
+	// A flood: caller 1 sends 200 a second for 10 s; the rest keep their one a second.
+	var flood []sent
+	busy := 0
+	for s := int64(0); s < 10; s++ {
+		*now = t0 + 2*WindowS + 30 + s
+		for k := 0; k < 200; k++ {
+			n := freshNonce(t)
+			d := v.Gate(signedAt(v, cs[1], http.MethodGet, "/api/v1/apps", nil, *now, n))
+			switch {
+			case d.Err == nil:
+				flood = append(flood, sent{*now, n})
+			case d.Err.Code == "busy" && d.Err.Status == 429:
+				busy++
+			default:
+				t.Fatalf("the flood got %v", d.Err)
+			}
+		}
+		for i, c := range cs {
+			if i == 1 {
+				continue
+			}
+			if d := v.Gate(signed(v, c, http.MethodGet, "/api/v1/apps", nil)); d.Err != nil {
+				t.Fatalf("caller %d under caller 1's flood: %v", i, d.Err)
+			}
+		}
+	}
+	if busy == 0 || len(flood) != 10*NonceSlots {
+		t.Errorf("the flooder kept %d (want %d) and was busy %d times", len(flood), 10*NonceSlots, busy)
+	}
+	*now++
+	if d := v.Gate(signed(v, cs[1], http.MethodGet, "/api/v1/apps", nil)); d.Err != nil {
+		t.Fatalf("the flooder a second later: %v", d.Err)
+	}
+	for _, x := range flood {
+		if d := v.Gate(signedAt(v, cs[1], http.MethodGet, "/api/v1/apps", nil, x.at, x.nonce)); d.Err == nil {
+			t.Fatalf("a flood request from %d was accepted twice", x.at)
+		}
+	}
+}

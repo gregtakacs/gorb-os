@@ -72,11 +72,14 @@ esp_err_t orb_net_start(void);
 esp_err_t orb_net_reserve_httpd_stack(void);
 
 /**
- * Apply a factory reset a serial `RESET ALL` acked on the PREVIOUS boot. The
- * verb cannot erase where it lands (the radio task's 3 KB stack, measured too
- * small for a double nvs_flash_erase; see the 2026-10-27 bench), so it sets an
- * RTC-held intent, acks, and reboots; this call finds the intent, runs the same
- * net_factory_reset() on a temporary 8 KB task, and clears it. Call once from
+ * Apply a factory reset acked on the PREVIOUS boot, by the serial `RESET ALL` or
+ * on the knob (the LAN/phone/Orb Manager factory card). Neither door erases where
+ * it lands (the radio task's 3 KB stack, measured too small for a double
+ * nvs_flash_erase; see the 2026-10-27 bench), so each sets its own RTC-held
+ * intent, acks, and reboots; this call finds the intent, logs which door set it,
+ * runs the same net_factory_reset() on a temporary 8 KB task, clears it, and
+ * hands the default NVS back initialised (the erase deinitialises it, and
+ * esp_wifi_init needs it: bench F20). Call once from
  * app_main, after nvs_flash_init and before anything has fragmented the internal
  * pool — that is the one moment the erase is cheap. Returns ESP_OK when nothing
  * was pending; the erase's own error when the wipe came back partial (logged

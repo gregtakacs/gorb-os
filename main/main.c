@@ -191,9 +191,11 @@ void app_main(void)
      * its credentials at the old offset, and nothing else on this boot could find them. */
     orb_layout_carry_storage();
 
-    /* A serial RESET ALL acked last boot lands its erase HERE, at the top of the
-     * heap's rich moment — before the theme, Wi-Fi, or the display have anything
-     * to say about the internal pool. A no-op unless the RTC intent is set. */
+    /* A factory reset acked last boot (serial RESET ALL or the knob) lands its
+     * erase HERE, at the top of the heap's rich moment — before the theme, Wi-Fi,
+     * or the display have anything to say about the internal pool. A no-op unless
+     * the RTC intent is set. After nvs_flash_init on purpose: the apply erases the
+     * partition this just mounted and mounts it again (F20). */
     orb_net_apply_pending_factory_reset();
 
     /* Shield the web server's stack before the theme can fragment it. One board

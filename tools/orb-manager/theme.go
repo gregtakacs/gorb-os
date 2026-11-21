@@ -1597,6 +1597,10 @@ func (s *Server) checkedTargetInto(w http.ResponseWriter, t *themeTarget, needID
 // "a theme job is already running" and "no such theme on the card" are the two an
 // operator has to be able to act on, and paraphrasing them loses the distinction.
 func (s *Server) themeReply(w http.ResponseWriter, raw json.RawMessage, err error) {
+	if g, ok := glassBusySentence(err); ok { // F18: the orb's own sentence, not the transport's
+		s.jsonErr(w, g)
+		return
+	}
 	if err != nil {
 		s.jsonErr(w, err.Error())
 		return

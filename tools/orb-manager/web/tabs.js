@@ -1611,6 +1611,8 @@ async function appPost(path) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
   });
   const d = await readDeviceJSON(r);
+  // F18: a question card on the orb's glass refuses with its own sentence; show that, not the code
+  if (d && d.error === "confirm_busy" && d.detail) throw new Error(d.detail);
   if (!d || d.error) throw new Error((d && d.error) || ("HTTP " + r.status));
   return d;
 }

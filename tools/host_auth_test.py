@@ -533,6 +533,19 @@ int main(void)
             emit();
         }
         else if (!strcmp(w, "chk")) v_chk();
+        else if (!strcmp(w, "glassg")) {          /* F18: is this door closed by a card? */
+            char gt[256];
+            txt(gt, sizeof gt, TK_());
+            const int gm = (int)LL();
+            say("%d", orb_auth_glass_gated(gt, gm) ? 1 : 0);
+        }
+        else if (!strcmp(w, "glassj")) {          /* F18: and the body it answers */
+            char gt[256], gj[200];
+            txt(gt, sizeof gt, TK_());
+            const int gc = (int)LL();
+            const int gn = orb_auth_glass_busy_json(gt, gj, (size_t)gc);
+            say("%d:%s", gn, gn > 0 ? gj : "");
+        }
         else if (!strcmp(w, "portal")) {
             char pu[64];
             const char *pap;
@@ -1094,21 +1107,166 @@ def t_time_and_nonce():
     check(v.status == 401 and v.code == "unpaired", "an unsigned request: %r" % v)
     v = gate("GET", "/api/v1/paired", nonce="b" * 32, **kw)
     check(v.status == 0, "a refused request spent the nonce")
-    # 96 live slots, then the store is full and the answer is 429 busy; 301 s later it is free.
-    clean_list()
-    for i in range(96):
-        v = gate("GET", "/api/v1/paired", nonce="%032x" % (i + 1), t=EPOCH, **kw)
-        if v.status != 0:
-            check(False, "the %dth live nonce was refused early: %r" % (i + 1, v))
-            break
-    v = gate("GET", "/api/v1/paired", nonce="%032x" % 97, t=EPOCH, **kw)
+    clock()
+
+
+SLOTS = 32                          # ORB_AUTH_NONCE_SLOTS, per caller since F17
+
+
+def eight_callers():
+    """Eight managers in slots 0..7, each with its own id and secret."""
+    boot_from_rng()
+    out = []
+    for i in range(8):
+        cid = "%016x" % (0xc0de0000 + i)
+        sec = hashlib.sha256(b"caller %d" % i).digest()
+        P.v("setc", i, cid, "Caller-%d" % i, "manager", 0, 31, hx(sec), EPOCH, 0)
+        out.append({"cid": cid, "secret": sec})
+    P.v("save")
+    clock()
+    return out
+
+
+def t_replay_store():
+    """F17 (bench integration-7): one 96-entry store for the whole orb, live for 300 s, filled
+    in ~2.5 min of ordinary polling, and every signed caller got 429 busy. Now one store per
+    caller that evicts its oldest entry under a floor no request may go back below."""
+    cs = eight_callers()
+    # 1 req/s from each of 8 callers for longer than the whole window, with the hub's busiest
+    # second on the bench (13 requests) from caller 0 every 10 s: never refused.
+    sent = {i: [] for i in range(8)}
+    refused = []
+    for s_ in range(0, 2 * 300 + 30):
+        for i, kw in enumerate(cs):
+            for _ in range(13 if (i == 0 and s_ % 10 == 0) else 1):
+                n = next_nonce()
+                v = gate("GET", "/api/v1/apps", t=EPOCH + s_, now=EPOCH + s_, nonce=n, **kw)
+                if v.status != 0:
+                    refused.append((s_, i, v))
+                sent[i].append((EPOCH + s_, n))
+    check(not refused, "sustained 1 req/s from 8 callers was refused %d times, first %r"
+          % (len(refused), refused[:1]))
+    now = EPOCH + 2 * 300 + 30
+    # A replay inside the window is refused, whether its nonce is still stored (2 s old) or
+    # long evicted (250 s old), and the second sending of the replay too.
+    for age in (2, 31, 120, 250, 299):
+        for i in (0, 3, 7):
+            t, n = [x for x in sent[i] if x[0] == now - 1 - age][0]
+            for _ in range(2):
+                v = gate("GET", "/api/v1/apps", t=t, now=now, nonce=n, **cs[i])
+                check(v.status == 401 and v.code == "replayed",
+                      "caller %d's request from %d s ago was accepted again: %r" % (i, age, v))
+    # ... and one older than the window is stale_time, as it always was.
+    t, n = sent[5][0]
+    v = gate("GET", "/api/v1/apps", t=t, now=now, nonce=n, **cs[5])
+    check(v.status == 401 and v.code == "stale_time", "a replay from %d s ago: %r" % (now - t, v))
+    # A nonce another caller has live is spent for this one too (§4: one nonce, one request).
+    t, n = [x for x in sent[0] if x[0] == now - 3][0]
+    v = gate("GET", "/api/v1/apps", t=now, now=now, nonce=n, **cs[2])
+    check(v.status == 401 and v.code == "replayed", "caller 0's live nonce under caller 2: %r" % v)
+    # A new request a few seconds out of order (inside the store's span) is still accepted.
+    v = gate("GET", "/api/v1/apps", t=now - 6, now=now, **cs[2])
+    check(v.status == 0, "a request signed 6 s before the newest was refused: %r" % v)
+
+    # A flood from one caller (200 requests a second for 10 s) never refuses the others, and
+    # every replay of the flood is refused afterwards.
+    cs = eight_callers()
+    flood = []
+    other_refused = []
+    flood_429 = 0
+    for s_ in range(10):
+        for _ in range(200):
+            n = next_nonce()
+            v = gate("GET", "/api/v1/apps", t=EPOCH + s_, now=EPOCH + s_, nonce=n, **cs[1])
+            if v.status == 0:
+                flood.append((EPOCH + s_, n))
+            elif v.code == "busy":
+                flood_429 += 1
+        for i in (0, 2, 3, 4, 5, 6, 7):
+            v = gate("GET", "/api/v1/apps", t=EPOCH + s_, now=EPOCH + s_, **cs[i])
+            if v.status != 0:
+                other_refused.append((s_, i, v))
+    check(not other_refused, "one caller's flood refused another: %r" % other_refused[:1])
+    check(flood_429 > 0 and all(v == SLOTS for v in [len([f for f in flood if f[0] == EPOCH + k])
+                                                     for k in range(10)]),
+          "the flooder kept %d a second, wanted %d, and %d were busy" %
+          (len(flood) // 10, SLOTS, flood_429))
+    v = gate("GET", "/api/v1/apps", t=EPOCH + 10, now=EPOCH + 10, nonce="%032x" % 0xb1, **cs[1])
+    check(v.status == 0, "the flooder is still refused a second later: %r" % v)
+    escaped = [f for f in flood
+               if gate("GET", "/api/v1/apps", t=f[0], now=EPOCH + 10, nonce=f[1],
+                       **cs[1]).status != 401]
+    check(not escaped, "%d of the flood's %d requests were accepted twice" % (len(escaped), len(flood)))
+    # The busy answer is still §8's sentence, and it is the flooding caller's alone.
+    for k in range(SLOTS):
+        gate("GET", "/api/v1/apps", t=EPOCH + 20, now=EPOCH + 20, **cs[6])
+    v = gate("GET", "/api/v1/apps", t=EPOCH + 20, now=EPOCH + 20, **cs[6])
     check(v.status == 429 and v.code == "busy"
           and v.json["error"] == "too many signed requests at once; try again in a minute",
-          "a 97th live nonce: %r" % v)
-    clock(T0 + 301 * 1000)
-    v = gate("GET", "/api/v1/paired", t=EPOCH + 301, nonce="%032x" % 98, now=EPOCH + 301, **kw)
-    check(v.status == 0, "the store is still full 301 s later: %r" % v)
+          "the %dth request in one second: %r" % (SLOTS + 1, v))
+    v = gate("GET", "/api/v1/apps", t=EPOCH + 20, now=EPOCH + 20, **cs[4])
+    check(v.status == 0, "caller 4 was refused while caller 6 was busy: %r" % v)
+    # A slot a new pairing reuses starts with a clean store: the old caller's floor does not
+    # refuse the new caller's first request.
+    for k in range(SLOTS + 1):
+        gate("GET", "/api/v1/apps", t=EPOCH + 40 + k, now=EPOCH + 40 + k, **cs[3])
+    sec = hashlib.sha256(b"new caller").digest()
+    P.v("setc", 3, "%016x" % 0xfeed, "Newcomer", "manager", 0, 31, hx(sec), EPOCH, 0)
+    v = gate("GET", "/api/v1/apps", t=EPOCH + 30, now=EPOCH + 80,
+             cid="%016x" % 0xfeed, secret=sec)
+    check(v.status == 0, "a new caller in a reused slot met the old caller's floor: %r" % v)
     clock()
+
+
+def t_glass_gate():
+    """F18 (owner ruling 2026-11-21): a question card on the glass closes every door that changes
+    what the orb runs, with F14's 409 confirm_busy body; reads and plain card uploads stay open.
+    The gate (h_gate) asks orb_auth_glass_gated, then orb_confirm_would_busy, whose card half is
+    orb_auth_card_held — checked here too, for a RESET card and a pairing card."""
+    POST, GET = 2, 1
+    closed = ["/api/v1/apps/install?id=clock", "/api/v1/apps/install?id=clock&defer=1",
+              "/api/v1/apps/uninstall?id=clock", "/api/v1/ota", "/api/v1/sd/bundle?id=radar-scope",
+              "/api/v1/sd/theme", "/api/v1/sd/theme?overwrite=1"]
+    open_ = [("/api/v1/apps", GET), ("/api/v1/status", GET), ("/api/v1/log", GET),
+             ("/api/v1/sd", GET), ("/api/v1/sd/ls?path=%2F", GET), ("/api/v1/sd/write?path=x", POST),
+             ("/api/v1/sd/app", POST), ("/api/v1/sd/app?overwrite=1", POST),
+             ("/api/v1/factory/cancel", POST), ("/api/v1/factory/wait", POST),
+             ("/api/v1/control/knob", POST), ("/api/v1/control/show", POST),
+             ("/api/v1/pair/wait", POST), ("/api/v1/paired", GET), ("/api/v1/apps/settings", GET),
+             ("/api/v1/apps/install", GET), ("/api/v1/ota", GET), ("/api/v1/otax", POST),
+             ("/api/v1/apps/installx", POST), ("/api/v1/sd/themes", POST), ("", POST)]
+    for t in closed:
+        check(P.v("glassg", hx(t), POST)[1] == "1", "%s is not closed by a card on the glass" % t)
+    for t, m in open_:
+        check(P.v("glassg", hx(t), m)[1] == "0", "%s %s is closed by a card on the glass" % (m, t))
+    sent = "another question is on the orb's glass; try again"
+    for t, stem in [("/api/v1/apps/install?id=clock", "clock"),
+                    ("/api/v1/apps/install?defer=1&id=pomodoro", "pomodoro"),
+                    ("/api/v1/sd/bundle?id=radar-scope.v2", "radar-scope.v2"),
+                    ("/api/v1/ota", None), ("/api/v1/sd/theme?overwrite=1", None),
+                    ('/api/v1/apps/install?id=a"b', None), ("/api/v1/apps/install?id=a%22b", None),
+                    ("/api/v1/apps/install?id=" + "x" * 65, None), ("/api/v1/apps/install?id=", None),
+                    ("/api/v1/apps/install?xid=clock", None)]:
+        r = P.v("glassj", hx(t), 200)[1]
+        n, _, body = r.partition(":")
+        try:
+            j = json.loads(body)
+        except ValueError:
+            j = None
+        check(j == {"error": "confirm_busy", "stem": stem, "detail": sent} and int(n) == len(body),
+              "the glass refusal for %s: %r" % (t[:60], r))
+    check(P.v("glassj", hx("/api/v1/ota"), 40)[1].startswith("-1:"), "a short buffer was overrun")
+    # the card half of orb_confirm_would_busy: a waiting RESET card and a pairing card hold the
+    # glass, and once it is over the doors open again (the same request then goes through)
+    clean_list()
+    check(P.v("held", T0)[1] == "0", "a fresh core holds the glass")
+    rid = asked()
+    check(P.v("held", T0 + 10)[1] == "1", "an armed RESET card does not hold the glass")
+    st = P.v("rcancel", 0, 1, bodj({"reset": rid}))[0]
+    check(st == "200" and P.v("held", T0 + 20)[1] == "0",
+          "a cancelled RESET card still holds the glass (%s)" % st)
+    rid = asked()
+    check(P.v("held", T0 + 121 * 1000)[1] == "0", "a timed-out RESET card (120 s) still holds")
 
 
 def t_body():
@@ -2029,7 +2187,7 @@ def t_boot():
 
 
 # --------------------------------------------------------------------- the run
-TESTS = [t_vectors, t_host, t_portal, t_rights, t_keys, t_time_and_nonce, t_body, t_pair,
+TESTS = [t_vectors, t_host, t_portal, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
          t_vocab, t_may, t_boot]
@@ -2097,14 +2255,30 @@ MUTATIONS = [
      '    if (!orb_auth_may(&a->callers[i], v->cls)) return refuse(v, 403, "forbidden");',
      '    if (0) return refuse(v, 403, "forbidden");'),
     ("a replayed nonce gets through",
-     '        if (a->nonces[k].t != 0 && memcmp(a->nonces[k].n, nce, 16) == 0 &&\n'
-     '            nonce_live(a, k, r->now))\n'
-     '            return refuse(v, 401, "replayed");',
-     '        if (0 && memcmp(a->nonces[k].n, nce, 16) == 0 &&\n'
-     '            nonce_live(a, k, r->now))\n'
-     '            return refuse(v, 401, "replayed");'),
+     '        if (nonce_live(rp, k, now) && memcmp(rp->e[k].n, nce, 16) == 0) return "replayed";',
+     '        if (0 && memcmp(rp->e[k].n, nce, 16) == 0) return "replayed";'),
     ("a replay leaves the nonce store alone",
-     '    a->nonces[k].t = t;', '    a->nonces[k].t = 0;'),
+     '    rp->e[slot].t = t;', '    rp->e[slot].t = 0;'),
+    ("F18: the OTA door stays open under a card",
+     '    "/api/v1/ota",               /* firmware over Wi-Fi: refused before a byte is staged */',
+     ''),
+    ("F18: a read is closed by a card",
+     '    if (!target || method != ORB_AUTH_M_POST) return false;',
+     '    if (!target) return false;'),
+    ("F18: the stem echoes any byte",
+     "                      c == '-' || c == '_' || c == '.')) { k = 0; break; }",
+     "                      c == '-' || c == '_' || c == '.' || c == '\"')) { k = 0; break; }"),
+    ("F17: the floor is not checked, so an evicted nonce replays",
+     '    if (t <= rp->floor) return "replayed";', '    if (0) return "replayed";'),
+    ("F17: eviction does not raise the floor",
+     '        rp->floor = rp->e[old].t;', '        (void)0;'),
+    ("F17: a full store refuses instead of evicting (the 96-slot behaviour)",
+     '        if (rp->e[old].t >= t) return "busy";', '        return "busy";'),
+    ("F17: one store for the whole orb again",
+     '    orb_replay_t *rp = &a->replay[i];', '    orb_replay_t *rp = &a->replay[0];'),
+    ("F17: a reused caller slot keeps the old caller's floor",
+     '    if (memcmp(rp->id, a->callers[i].id, 8) != 0) {     /* a new caller in this slot */',
+     '    if (0) {'),
     ("the body guard never fails",
      '        if (!orb_ct_eq(got, b->want, 32)) b->bad = true;', '        (void) got;'),
     ("the eight-caller cap is not enforced at the doors",

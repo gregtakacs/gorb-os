@@ -598,6 +598,9 @@ def compile_probe(root, rows):
 # ── the mutations ── each is one line weakened in a copy of the tree, and the suite above must
 # notice. The pair is (name, file, old line, new line).
 MUTATIONS = [
+    ("glass-gate-skipped", "main/net/orb_net.c",
+     "    if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {",
+     "    if (0 && orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {"),
     ("captive-relative-location", "main/net/orb_net.c",
      '    return gate_send_portal(req, s_ap_up ? NET_GATE_AP_IP : "");',
      '    httpd_resp_set_status(req, "302 Found");\n'
@@ -662,9 +665,9 @@ MUTATIONS = [
      "if (orb_net_card_on_glass() || orb_confirm_pending(NULL, NULL, NULL)) {",
      "if (orb_net_card_on_glass()) {   /* mutate: K1's card no longer erases the folded streams */"),
     ("confirm-gate-hears-folded", "main/input/input_router.c",
-     "    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) return;",
-     "    if (orb_app_confirm_gate(delta, pressed, lpress)) return;   /* mutate: the folded "
-     "stream reaches the card */"),
+     "    if (orb_app_confirm_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }",
+     "    if (orb_app_confirm_gate(delta, pressed, lpress)) { s_card_held = true; return; }   /* mutate:"
+     " the folded stream reaches the card */"),
     ("code-table-drops-confirm-row", "main/net/orb_auth.c",
      '    { "confirm_on_glass",  409, "a confirmation is waiting on the orb\'s screen" },',
      "    /* mutate: ki-1's row is gone */"),
@@ -672,9 +675,9 @@ MUTATIONS = [
      "        s_inj_delta = 0; s_inj_push = 0; s_inj_push_end = false;",
      "        /* mutate: a synthetic event survives the card on the glass */"),
     ("reset-card-hears-remote", "main/input/input_router.c",
-     "    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) return;",
-     "    if (menu_view_reset_gate(delta, pressed, lpress)) return;   /* mutate: the erase card"
-     " hears the folded stream */"),
+     "    if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }",
+     "    if (menu_view_reset_gate(delta, pressed, lpress)) { s_card_held = true; return; }   /* mutate:"
+     " the erase card hears the folded stream */"),
     ("pair-secret-in-log", "main/net/orb_net.c",
      r'        printf("PAIR-ACK %s %s\n", pid, psec);',
      '        ESP_LOGI(TAG, "PAIR-ACK %s %s", pid, psec);'),
@@ -781,6 +784,18 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
               "the portal verdict does not end in the redirect, or reaches a handler")
         check(portal_at < gate.index("if (v.status != 0)") < gate.index("entry->handler(req)"),
               "the portal branch is not ahead of the refusal and the handler")
+    # F18 (owner ruling 2026-11-21): a question card on the glass closes the doors the core names
+    # (orb_auth_glass_gated) with the core's 409 confirm_busy body — after the verdict passed and
+    # the auth lock is given back (orb_confirm_would_busy takes it itself), before the handler.
+    glass_at = gate.find("if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {")
+    check(glass_at >= 0, "the gate does not close the doors a card on the glass closes (F18)")
+    if glass_at >= 0:
+        arm = gate[glass_at:gate.index("\n    }", glass_at)]
+        check("orb_auth_glass_busy_json(rq.target" in arm and "gate_answer_refusal(req, 409" in arm
+              and "handler" not in arm, "the F18 branch does not answer the core's 409 and stop")
+        give = gate.find("xSemaphoreGive(s_auth_mu);", max(0, gate.find("orb_auth_body_arm(&s_gate_body")))
+        check(0 <= give < glass_at < gate.find("entry->handler(req)"),
+              "the F18 probe is not between the lock's give and the handler")
     has_send = "static esp_err_t gate_send_portal(" in net
     check(has_send, "orb_net.c has no gate_send_portal: nothing answers the portal (F16)")
     send = func(net, "static esp_err_t gate_send_portal(", "gate_send_portal") if has_send else ""
@@ -836,11 +851,14 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     check("static void factory_timer_cb" not in net,
           "the reboot timer for the LAN factory verb is still in the file")
     # The deferred intent is written in two places, both named: the serial `RESET ALL`
-    # verb and net_reset_confirmed. A third writer would be a reboot path nobody chose.
-    check(net.count("s_reset_all_intent = RESET_ALL_INTENT_MAGIC;") == 2,
+    # verb and net_reset_confirmed, each with its own word so the applying boot can say
+    # which door asked (F20). A third writer would be a reboot path nobody chose.
+    check(len(re.findall(r"s_reset_all_intent = RESET_[A-Z]+_INTENT_MAGIC;", net)) == 2
+          and net.count("s_reset_all_intent = RESET_ALL_INTENT_MAGIC;") == 1
+          and net.count("s_reset_all_intent = RESET_KNOB_INTENT_MAGIC;") == 1,
           "the reset intent is recorded somewhere the firmware did not name")
     conf = func(net, "static void net_reset_confirmed(void)", "net_reset_confirmed")
-    for want in ["s_reset_all_intent = RESET_ALL_INTENT_MAGIC",
+    for want in ["s_reset_all_intent = RESET_KNOB_INTENT_MAGIC",
                  "factory: confirmed on the knob", "RESET-ACK rebooting unconfigured",
                  "orb_svc_note_clean_reboot();", "esp_timer_start_once", "2000 * 1000"]:
         check(want in conf, "net_reset_confirmed does not %s" % want)
@@ -1035,7 +1053,8 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     # ki-1: the merged erasure block feeds every one of the three cards' gates the
     # physical values — a confirm card must not hear an injected event either.
     for g in ("orb_app_confirm_gate", "menu_view_pair_gate", "menu_view_reset_gate"):
-        check(inpc.count("if (%s(phys_delta, phys_pressed, phys_lpress)) return;" % g) == 1,
+        check(inpc.count("if (%s(phys_delta, phys_pressed, phys_lpress)) "
+                         "{ s_card_held = true; return; }" % g) == 1,   # F21: and marks the card
               "%s is not called on the physical stream, exactly once" % g)
     check(0 <= zi < inpc.index("const int32_t phys_delta"),
           "the card guard does not erase the synthetic streams before the physical snapshot")

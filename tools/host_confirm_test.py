@@ -284,7 +284,9 @@ def lint_router(bad):
         i = src.find(name)
         if i < 0 or i > fold:
             bad.append("router: %r missing before the fold" % name)
-    gate = re.search(r"if \(orb_app_confirm_gate\(phys_delta, phys_pressed, phys_lpress\)\) return;", src)
+    # F21: the gate's poll also marks the card as holding the glass (s_card_held) before it returns
+    gate = re.search(r"if \(orb_app_confirm_gate\(phys_delta, phys_pressed, phys_lpress\)\) "
+                     r"(?:return;|\{ s_card_held = true; return; \})", src)
     share = src.find("orb_app_share_gate(")
     if not gate:
         bad.append("router: the gate call fed by the three latched names is missing")

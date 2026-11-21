@@ -176,6 +176,10 @@ def lifts(src):
         # lifted (the pre-fix gate must compile against the same harness for the
         # --root run to say WHICH checks are new), so only the gate itself lifts.
         lift(src, r"bool menu_view_confirm_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
+        # F10: the confirm card's title face, chosen by width so a long title
+        # cannot run off the round glass. Lifted with its budget; the fake
+        # lv_text_get_size below measures with the shipped face's advances.
+        lift(src, r"#define CARD_TITLE_MAX_W [\s\S]*?static const lv_font_t \*card_title_font\(const char \*title\)\n\{[\s\S]*?\n\}", MENU_C),
         lift(src, r"void menu_view_apply_input\(int32_t delta, bool pressed\)\n\{[\s\S]*?\n\}", MENU_C),
         # Step 4: the plane answer for the row under the cursor, lifted so the
         # service() re-check compiles against the shipped translation and not a
@@ -439,6 +443,32 @@ HARNESS = r"""
 
 typedef int esp_err_t;
 struct lv_obj_t; typedef struct lv_obj_t lv_obj_t;
+/* F10: just enough LVGL text measuring for card_title_font(). The two faces are
+ * Montserrat Medium at 48 and 28 px, and each table entry is that face's
+ * advance width in px for ' ' then 'A'..'Z' (glyph_dsc[].adv_w / 16, rounded,
+ * from lvgl__lvgl/src/font/lv_font_montserrat_{48,28}.c). Kerning moves the
+ * shipped titles by at most 2 px, so it is left out. Any byte outside the
+ * table measures as the widest capital, so an unknown title errs toward the
+ * small face, never off the glass. */
+typedef struct { const char *name; unsigned char adv[27]; } lv_font_t;
+typedef struct { int32_t x, y; } lv_point_t;
+#define LV_COORD_MAX 536870911
+#define LV_TEXT_FLAG_EXPAND 1
+static const lv_font_t lv_font_montserrat_48 = { "48", {
+    13,35,36,35,40,32,31,37,39,15,25,35,29,46,39,40,35,40,35,30,28,38,34,54,32,31,32 } };
+static const lv_font_t lv_font_montserrat_28 = { "28", {
+    8,21,21,20,23,19,18,22,23,9,14,20,17,27,23,24,20,24,20,17,16,22,20,32,19,18,18 } };
+static void lv_text_get_size(lv_point_t *sz, const char *t, const lv_font_t *f,
+                             int32_t letter_space, int32_t line_space,
+                             int32_t max_width, int flag)
+{
+    (void)letter_space; (void)line_space; (void)max_width; (void)flag;
+    int32_t w = 0;
+    for (; *t; t++)
+        w += *t == ' ' ? f->adv[0] : (*t >= 'A' && *t <= 'Z') ? f->adv[*t - 'A' + 1] : f->adv[23];
+    sz->x = w;
+    sz->y = f == &lv_font_montserrat_48 ? 52 : 30;
+}
 
 #define ESP_OK 0
 #define ESP_ERR_INVALID_STATE_ 263   /* the doors' refusal code, named apart from
@@ -494,9 +524,12 @@ const void *orb_app_opt_preview(const orb_app_t *a, int i, uint16_t *w,
     return g_pv_px;
 }
 static int  g_repaints;
+static const void *g_painted_pg;   /* F9: the page the LAST repaint drew */
+static const void *host_painted_page(void);   /* s_pg, defined once it is declared */
 static void repaint(void)
 {
     g_repaints++;
+    g_painted_pg = host_painted_page();
     s_painted_rows = page_rows();
     uint16_t w = 0, h = 0; uint32_t st = 0;
     const void *px = app_preview(&w, &h, &st);
@@ -510,7 +543,20 @@ static void repaint(void)
 static const orb_app_t *g_current;
 static const orb_app_t *g_home_of;
 static int  g_homes;               /* the share card's park lands here */
-static void input_router_home(void) { g_homes++; g_current = g_home_of; }
+/* F9 (bench 2026-11-20): the shipped home is disarm_all() -> the menu's own
+ * set_armed(false), which puts the landing page back and repaints it, then the
+ * switch's show hook repaints once more. A fake that only moved g_current let a
+ * card claim its page *before* the switch and still look painted, while the
+ * glass showed SETTINGS / push to open. Only a switch FROM another screen runs
+ * them, as only that one reaches the router (the gates skip the call at home). */
+void menu_view_set_armed(bool armed);   /* shipped definition spliced in later */
+static void input_router_home(void)
+{
+    g_homes++;
+    menu_view_set_armed(false);   /* disarm_all */
+    g_current = g_home_of;
+    repaint();                    /* set_screen -> orb_app_activate -> menu_show */
+}
 /* Item 3's exit door: the lifted go_to/opt_long reach the save only through
  * this, exactly as the shipped router does (menu_exit -> disarm_all -> the
  * menu's own set_armed(false)). Calling it is what keeps the store-on-exit
@@ -1034,6 +1080,8 @@ esp_err_t orb_sd_fm_rm(const char *rel, bool recursive, int *removed_out)
     if (removed_out) *removed_out = 1;
     return ESP_OK;
 }
+
+static const void *host_painted_page(void) { return s_pg; }
 
 int main(void)
 {
@@ -2306,6 +2354,8 @@ int main(void)
     ck("the card is the glass, whatever page it cover",
        s_pg == &s_pages[PG_PAIR] && s_cur == 0 && page_rows() == 0);
     ck("it parks the dial on home on the way", g_homes == 1);
+    ck("F9: arriving over an app, the last paint is the card, not the landing the home switch put back",
+       g_painted_pg == &s_pages[PG_PAIR]);
     ck("the pairing card wakes a dimmed glass once, on its up-edge", g_dim_wakes == 1);
     ck("and the next poll neither wakes again nor parks again",
        menu_view_pair_gate(0, false, false) && g_dim_wakes == 1 && g_homes == 1);
@@ -2351,6 +2401,16 @@ int main(void)
        !strcmp(s_pair_code, "000 111") && strstr(s_pair_copy, "\"other\" (phone)") != NULL);
     g_pair_on = false;
     menu_view_pair_gate(0, false, false);           /* the exit the next poll owes */
+    /* F9's other half: the same card arriving with Settings already on the glass
+     * (the PHONE card open) parks nothing and still paints itself. */
+    g_current = g_home_of; g_homes = 0; g_painted_pg = NULL;
+    s_armed = true; s_pg = &s_pages[PG_PHONE]; s_cur = 0;
+    g_pair_on = true;
+    ck("F9: a pairing over the menu paints the card without a home switch",
+       menu_view_pair_gate(0, false, false) && g_homes == 0
+       && s_pg == &s_pages[PG_PAIR] && g_painted_pg == &s_pages[PG_PAIR]);
+    g_pair_on = false;
+    menu_view_pair_gate(0, false, false);
     s_paired_arm = -1; s_paired_arm_name[0] = '\0';
     s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
 
@@ -2371,6 +2431,8 @@ int main(void)
     ck("the card is the glass, whatever page it covers",
        s_pg == &s_pages[PG_RESET] && s_cur == 0 && page_rows() == 0);
     ck("it parks the dial on home on the way", g_homes == 1);
+    ck("F9: arriving over an app, the last paint is the card, not the landing the home switch put back",
+       g_painted_pg == &s_pages[PG_RESET]);
     ck("the reset card wakes a dimmed glass once, on its up-edge", g_dim_wakes == 1);
     ck("and the next poll neither wakes again nor parks again",
        menu_view_reset_gate(0, false, false) && g_dim_wakes == 1 && g_homes == 1);
@@ -2512,6 +2574,31 @@ int main(void)
     ck("confirm card: the card claims its page before anything can repaint it away",
        s_pg == &s_pages[PG_CONFIRM] && s_cur == 0);
     ck("confirm card: an ask over an app takes the glass home", g_homes == 1);
+    {
+        /* F10 (bench 2026-11-20): the title rides the round glass at y=60. Every
+         * title the two askers ship (the list host_menu_test.py pins against
+         * orb_net.c and orb_app_install.c) is measured in the face the card picks,
+         * and must sit inside the budget, which is inside the chord at the cap
+         * line in either face (~331 px at 48, ~323 px at 28). */
+        static const char *const titles[] = { CARD_TITLES };
+        for (size_t i = 0; i < sizeof titles / sizeof titles[0]; i++) {
+            lv_point_t sz;
+            const lv_font_t *f = card_title_font(titles[i]);
+            lv_text_get_size(&sz, titles[i], f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+            char nm[96];
+            snprintf(nm, sizeof nm, "F10: confirm title \"%s\" fits the glass (%s px face, %d px)",
+                     titles[i], f->name, (int)sz.x);
+            ck(nm, sz.x <= CARD_TITLE_MAX_W);
+        }
+        ck("F10: OLDER FIRMWARE drops to the 28 px face (470 px at 48: the bench's DER FIRMWA)",
+           card_title_font("OLDER FIRMWARE") == &lv_font_montserrat_28);
+        ck("F10: so does SAME RELEASE (381 px at 48)",
+           card_title_font("SAME RELEASE") == &lv_font_montserrat_28);
+        ck("F10: a title that fits keeps the cards' 48 px face",
+           card_title_font("OLDER APP") == &lv_font_montserrat_48
+           && card_title_font("FIRMWARE") == &lv_font_montserrat_48
+           && card_title_font("APP") == &lv_font_montserrat_48);
+    }
     ck("confirm card: the ask wakes a dimmed glass once, on its up-edge", g_dim_wakes == 1);
     ck("confirm card: the next poll holds the glass, with no second park or wake",
        menu_view_confirm_gate(0, false, false) && s_pg == &s_pages[PG_CONFIRM]
@@ -2808,11 +2895,26 @@ esp_err_t orb_app_install(const char *stem, char *why, size_t whysz);
 esp_err_t orb_sd_fm_rm(const char *rel, bool recursive, int *removed_out);
 """
 
+def card_titles():
+    """F10: every title the confirm card can be handed, read from the two askers
+    (ota_confirm_words, app_confirm_words) rather than restated, so a new or
+    renamed title is measured against the round glass without anyone listing it."""
+    found = []
+    for rel in (("main", "net", "orb_net.c"), ("main", "app", "orb_app_install.c")):
+        path = os.path.join(ROOT, *rel)
+        got = re.findall(r'snprintf\(title, 16, "%s", "([^"]+)"\)', open(path).read())
+        if len(got) < 3:
+            sys.exit("could not read the confirm titles from %s — did the asker move?"
+                     % os.path.relpath(path, ROOT))
+        found += got
+    return ", ".join('"%s"' % t for t in sorted(set(found)))
+
+
 def assembled(src):
     """The harness source: the shipped types and functions, spliced verbatim."""
     consts, funcs = lifts(src)
     body = "\n".join(consts[:2] + [ENTRY_DEFS, ENTRY_T] + consts[2:])
-    return (HARNESS
+    return ("#define CARD_TITLES " + card_titles() + "\n" + HARNESS
             .replace("__CONSTS__", KNOB_EDIT + "\n" + body + "\n" + KNOB_HELPERS)
             .replace("__FUNCS__", "\n".join(funcs))
             .replace("__SLUGDEF__", SLUGDEF)
@@ -2958,6 +3060,13 @@ def repaint_lint(src):
     if "title_line(" not in armed:
         bad.append("the armed header is painted from page_title() directly, so the "
                    "position readout exists but nothing draws it")
+    # F10: the confirm card paints a title somebody else chose, so its face must
+    # come from the measuring helper, not a fixed 48 px that "OLDER FIRMWARE"
+    # (470 px) runs off the round glass in.
+    cf = re.search(r"orb_confirm_pending\(&ct, &cb, &cleft\)\)\s*\{([\s\S]*?)\breturn;", body)
+    if not cf or "lv_obj_set_style_text_font(s_title, card_title_font(ct), 0)" not in cf.group(1):
+        bad.append("the confirm card no longer sizes its title with card_title_font(), "
+                   "so a long title runs off the round glass (F10)")
     return bad
 
 
@@ -3565,9 +3674,26 @@ MUTATIONS = [
     # nobody is looking, the glass kept after the ask, or a dimmed face sitting
     # dark through an ask the owner was never given the chance to see.
     ("i4-2: the confirm card stops taking the glass (F4)",
-     "    if (input_router_current() != orb_app_home()) input_router_home();\n"
-     "    /* Paint on the edge and at the second: the card is one frame when it goes",
-     "    /* Paint on the edge and at the second: the card is one frame when it goes"),
+     "        input_router_home();\n        s_pg  = P(PG_CONFIRM);",
+     "        s_pg  = P(PG_CONFIRM);"),
+    # F9 (bench 2026-11-20): the home switch's disarm puts the landing back, so a
+    # card that only claims its page before the switch paints SETTINGS over itself.
+    ("f9: the pairing card's page is not claimed again after the home switch",
+     "        s_pg  = P(PG_PAIR);\n        s_cur = 0;\n    }",
+     "    }"),
+    ("f9: the reset card's page is not claimed again after the home switch",
+     "        s_pg  = P(PG_RESET);                     /* the pairing card's F9 re-claim */",
+     ""),
+    # F10: the confirm title back on a fixed 48 px face, two ways.
+    ("f10: the confirm title's face is 48 px whatever the title measures",
+     "    return sz.x <= CARD_TITLE_MAX_W ? &lv_font_montserrat_48 : &lv_font_montserrat_28;",
+     "    return &lv_font_montserrat_48;"),
+    ("f10: the confirm card stops asking the helper for its title face",
+     "lv_obj_set_style_text_font(s_title, card_title_font(ct), 0);",
+     "lv_obj_set_style_text_font(s_title, &lv_font_montserrat_48, 0);"),
+    ("f9: the confirm card's page is not claimed again after the home switch",
+     "        s_pg  = P(PG_CONFIRM);\n        s_cur = 0;\n    }",
+     "    }"),
     ("i4-2: the confirm card keeps the glass it took",
      "            input_router_menu_exit();",
      ""),

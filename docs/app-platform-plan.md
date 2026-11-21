@@ -8603,6 +8603,11 @@ idle app … settable/adjustable from the PWA page, all of it." The rulings:
    (owner, 2026-11-20, amending the first reading that an idle app is never dimmed): with it on,
    the idle app shows a whole idle period from its arrival and then dims; with it off, it stays
    lit. A touch or a pick-up goes back from either.
+   *Amended 2026-11-21 (owner: "idle app should come up at the idle brightness, swapping to it
+   should not constitute an action"):* the swap is not a touch. With the dim on, the idle app
+   comes up once the glass has dimmed, at the idle level, and stays there; with it off, it comes
+   up lit. A stored theme is a touch (it brings its app up and restarts the idle clock), so the
+   idle app does not take the glass back from it.
 3. **The knob or moving the orb switches back** to the app that was up before (a turn, a press,
    or the IMU's motion detector — the one that already wakes a dimmed orb). **That touch only
    switches back**; it does not also act in the app it returns to.

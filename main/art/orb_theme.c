@@ -56,6 +56,7 @@
 #include "art_bank.h"
 #include "orb_sched.h"          /* store_park_dial: the tick's park gate is the task-safe half of §6.3 */
 #include "orb_app.h"            /* orb_app_home(): the row the store hands the glass to */
+#include "idle_dim.h"           /* a stored theme is somebody at the orb: the idle clock restarts */
 #include "orb_app_wasm.h"       /* theme-cache-plan §2.4: orb_wasm_theme_landed */
 #include "lvgl.h"               /* theme-cache-plan §2.4: lv_async_call, a landed fill rebinds on the LVGL task */
 #include "orb_io_window.h"      /* theme-cache-plan §2.4: the fill is heavy I/O to a guest's budget */
@@ -4099,6 +4100,10 @@ void orb_theme_service(void)
     if (s_refill_slug[0] && !orb_jobs_busy()) {
         orb_app_t *app = (orb_app_t *)orb_app_find_slug(s_refill_slug);
         s_refill_slug[0] = '\0';
+        /* Somebody sent it: that is a touch (owner, 2026-11-21). Without it the idle clock still
+         * read the hour the orb had sat alone, so the idle app took the glass back from the app
+         * the moment it came up, and a dimmed glass stayed dark over the new theme. */
+        idle_dim_activity("theme stored");
         if (app && input_router_current() == app) orb_wasm_theme_changed(app);
         else if (app && app->installed && app->kind == ORB_APP_KIND_APP) input_router_request(app);
     }

@@ -465,9 +465,11 @@ void input_router_page_activity(const char *slug, bool entry)
 }
 
 /* §68: the idle app's half of the poll. The switch up happens once the orb has been idle the
- * timeout, from an app, with no page in use, and it restarts the dim's clock: with the dim on,
- * the idle app shows a whole idle period before it dims (owner, 2026-11-20: the dim is settable
- * in every mode). The switch back is the knob's or motion's, dimmed or not, in poll_timer_cb. */
+ * timeout, from an app, with no page in use. It is not a touch (owner, 2026-11-21: "idle app
+ * should come up at the idle brightness, swapping to it should not constitute an action"): with
+ * the dim on, it waits for the glass to have dimmed and arrives at the idle level; with the dim
+ * off (the owner's switch) it arrives lit. The switch back is the knob's or motion's, dimmed or
+ * not, in poll_timer_cb, and that one is a touch. */
 static void idle_poll(void)
 {
     orb_rotation_t r;
@@ -477,13 +479,12 @@ static void idle_poll(void)
     if (!idle || s_idle_up || !s_current || s_current->kind != ORB_APP_KIND_APP) return;
     uint32_t to = idle_dim_timeout_s() * 1000u;
     if (to == 0) to = 600000u;                      /* the dim compiled out: the Kconfig default */
-    /* 1.5 s ahead of the dim, which falls due at the same timeout and is acted on at the dimmer's
-     * 1 Hz tick: arriving first, the idle app's touch restarts the dim's clock, so the glass never
-     * dims and re-lights on the way to it. */
-    if (to > 3000u) to -= 1500u;
     if (!orb_rotation_idle_due(idle->slug, s_current->slug, idle_dim_ms_since_touch(), to,
                                page_held()))
         return;
+    /* the dim falls due at the same timeout and lands at the dimmer's 1 Hz tick: wait for it, so
+     * the idle app never shows lit first */
+    if (idle_dim_enabled() && !idle_dim_dimmed()) return;
     const orb_app_t *from = s_current;
     s_idle_switching = true;
     const esp_err_t e = input_router_show(idle);
@@ -492,9 +493,9 @@ static void idle_poll(void)
     s_idle_from = from;
     s_idle_up = true;
     s_idle_moves = idle_dim_moves();
-    idle_dim_watch_motion(true);
-    idle_dim_activity("idle app");                  /* the dim counts from the idle app's arrival */
-    ESP_LOGI(TAG, "idle: %s -> %s (the idle app)", from->slug, idle->slug);
+    idle_dim_watch_motion(true);                    /* not a touch: the glass stays at the idle level */
+    ESP_LOGI(TAG, "idle: %s -> %s (the idle app, %s)", from->slug, idle->slug,
+             idle_dim_dimmed() ? "dimmed" : "lit: the dim is off");
 }
 
 static void rotation_poll(int64_t now)

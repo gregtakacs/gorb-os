@@ -2815,6 +2815,12 @@ int orb_photo_sheet_compact(bool (*live)(const char *key))
  * partial one leaves fragmentation behind. */
 #define GAL_SCRATCH_MIN   ((size_t)ORB_GAL_HDR_BYTES + ORB_GAL_PAYLOAD + 2u * ORB_GAL_PREV_MAX)
 #define GAL_PSRAM_SLACK   ((size_t)96u * 1024u)
+/* §70: a conversion out of the general heap leaves this much of its largest block behind, for
+ * what the app on the glass asks for meanwhile (its downloads, its kept bodies' loads, its
+ * screen buffers when the glass region is full). Measured on Gold, 2026-11-21: radar on the
+ * glass and an upload converting took the heap's largest block to 32 KB; the conversion is a
+ * background job, so it waits for the glass to change instead. */
+#define GAL_GENERAL_FLOOR ((size_t)256u * 1024u)
 /* The floor of free card space the gallery promises to leave (design §7). */
 #define GAL_FREE_MIN      (8ull * 1024 * 1024)
 
@@ -3482,19 +3488,42 @@ static bool gal_reserve_disk(uint32_t size)
     return have && freeb >= (uint64_t)size * 2 + GAL_FREE_MIN;
 }
 
-/* §7's gate, asked again before every single file. */
-static bool gal_psram_room(const char *name)
+/* §7's room test: the general heap with its floor, or the glass region with its reserve. */
+static bool gal_room_ok(size_t *largest_out, size_t *glass_out)
 {
     const size_t largest = heap_caps_get_largest_free_block(GAL_SCRATCH_FLAGS);
-    if (orb_fx_psram_gate(largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK)) return true;
+    if (largest_out) *largest_out = largest;
+    if (orb_fx_psram_gate(largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK + GAL_GENERAL_FLOOR)) return true;
     /* the conversion's big blocks borrow from the glass region first (pb_dev_alloc): its free
      * room counts, with the same slack left for what the glass itself will ask next */
     orb_glass_info_t gi;
     orb_glass_info(&gi);
-    if (orb_fx_psram_gate(gi.largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK) &&
-        gi.free >= GAL_SCRATCH_MIN + PB_GLASS_KEEP) return true;   /* and the 1 MB reserve */
-    ESP_LOGW(TAG, "PSRAM's largest block is %u B (glass %u B): %s waits for the next pass",
-             (unsigned)largest, (unsigned)gi.largest, name);
+    if (glass_out) *glass_out = gi.largest;
+    return orb_fx_psram_gate(gi.largest, GAL_SCRATCH_MIN, GAL_PSRAM_SLACK) &&
+           gi.free >= GAL_SCRATCH_MIN + PB_GLASS_KEEP;                /* and the 1 MB reserve */
+}
+
+/* §70: a conversion that waited for room is asked again soon, not at the 10-minute rescan:
+ * every GAL_ROOM_RETRY_S the room is looked at (no card, no walk), and a pass is sent only once
+ * it is there — a few seconds after the app that filled PSRAM (radar) leaves the glass. */
+#define GAL_ROOM_RETRY_S 30
+static esp_timer_handle_t gal_room_timer;
+static void gal_room_cb(void *arg)
+{
+    (void)arg;
+    if (gal_room_ok(NULL, NULL)) gal_job(GAL_JOB_ALL, 0);
+    else esp_timer_start_once(gal_room_timer, (uint64_t)GAL_ROOM_RETRY_S * 1000000);
+}
+
+/* §7's gate, asked again before every single file. */
+static bool gal_psram_room(const char *name)
+{
+    size_t largest = 0, glass = 0;
+    if (gal_room_ok(&largest, &glass)) return true;
+    ESP_LOGW(TAG, "PSRAM's largest block is %u B (glass %u B): %s waits for room",
+             (unsigned)largest, (unsigned)glass, name);
+    if (gal_room_timer && !esp_timer_is_active(gal_room_timer))
+        esp_timer_start_once(gal_room_timer, (uint64_t)GAL_ROOM_RETRY_S * 1000000);
     return false;
 }
 
@@ -4476,6 +4505,8 @@ esp_err_t orb_photo_start(void)
         ESP_LOGW(TAG, "Photos/ is not ours to list (%s): the walk still runs",
                  esp_err_to_name(freg));
 
+    const esp_timer_create_args_t ra = { .callback = gal_room_cb, .name = "garoom" };
+    esp_timer_create(&ra, &gal_room_timer);
     const esp_timer_create_args_t ta = { .callback = gal_timer_cb, .name = "gaphoto" };
     esp_timer_create(&ta, &gal_timer);
     if (gal_timer != NULL)

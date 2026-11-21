@@ -346,8 +346,8 @@ static inline int32_t orb_net_get(const char *url, const char *cred)
 
 /* ---- kept bodies (cap "net"; radar-plan §2.3, OS v1.2.20) ------------------------- *
  * A landed response kept as an OS buffer in PSRAM, named by a slot 0-23: an app's own
- * memory cannot hold a radar's frames. 768 KB an app. OS v1.9 (§70): a few seconds after the
- * app leaves the glass the OS parks them all on the card and they wait there, so on its return
+ * memory cannot hold a radar's frames. 768 KB an app. OS v1.9 (§70): when the app is left (not
+ * under the app carousel) the OS parks them all on the card and they wait there, so on its return
  * orb_blob_state answers ORB_BLOB_CARD: load them back (no fetch). With no card they stay in
  * PSRAM and are freed 15 min after it left. */
 ORB_IMPORT("net_keep")  int32_t  orb_net_keep(uint32_t slot);   /* the landed body -> slot; ORB_OK */

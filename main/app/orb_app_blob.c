@@ -362,10 +362,11 @@ void orb_blob_note_glass(int app_slot, bool on_glass, int64_t now_us)
         b->shed = false;
         return;
     }
-    if (!b->off_since_us) { b->off_since_us = now_us; return; }
+    if (!b->off_since_us) b->off_since_us = now_us;
     const int64_t off = now_us - b->off_since_us;
-    /* a few seconds first: a carousel peek or a quick hop away writes nothing */
-    if (!b->shed && b->used && off >= (int64_t)ORB_BLOB_SHED_S * 1000000) {
+    /* Leaving the app is the moment (owner, 2026-11-21): its bodies go to the card at once. The
+     * app carousel over it is not leaving, so the caller says on the glass while it covers. */
+    if (!b->shed && b->used) {
         const uint32_t was = b->used;
         b->shed = orb_blob_shed(app_slot);
         if (b->shed) ESP_LOGI(TAG, "slot %d: %u B of bodies to the card, off the glass", app_slot, (unsigned)was);

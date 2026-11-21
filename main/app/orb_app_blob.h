@@ -20,7 +20,6 @@
 #define ORB_BLOB_N        24
 #define ORB_BLOB_BUDGET   (768u * 1024u)
 #define ORB_BLOB_LINGER_S (15 * 60)
-#define ORB_BLOB_SHED_S   5           /* §70: off the glass this long, the bodies go to the card */
 
 /* orb_blob_state's answers, as the SDK has them (apps/sdk/orb.h). */
 enum { ORB_BLOB_EMPTY = 0, ORB_BLOB_RAM = 1, ORB_BLOB_CARD = 2, ORB_BLOB_MOVING = 3 };
@@ -54,6 +53,7 @@ void orb_blob_free_all(int app_slot);
 bool orb_blob_shed(int app_slot);
 uint32_t orb_blob_used(int app_slot);
 
-/* The app's glass state, once a service pass: ORB_BLOB_SHED_S off the glass its bodies go to
- * the card (§70) and stay there; with no card they are freed after ORB_BLOB_LINGER_S. */
+/* The app's glass state, once a service pass (on_glass: on the glass or under the app carousel):
+ * the first pass off it sends its bodies to the card (§70), where they stay; with no card they
+ * are freed after ORB_BLOB_LINGER_S. */
 void orb_blob_note_glass(int app_slot, bool on_glass, int64_t now_us);

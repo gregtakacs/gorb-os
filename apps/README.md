@@ -661,9 +661,9 @@ Best practice:
 - **Expect parks to be slow**. A park is the card's last priority: it stands aside while a
   carousel is open, an app is switching, a theme copies, or an upload runs, and a 200 KB
   write takes about a second. Nothing on the glass depends on it.
-- **Off the glass, they wait on the card** (OS v1.9, plan §70). A few seconds after the app
-  leaves the glass, the OS parks every body it holds in PSRAM, so the next app has the
-  memory. When the app comes back, its bodies answer `_CARD`: load them as above, with no new
+- **Off the glass, they wait on the card** (OS v1.9, plan §70). When the app is left (another
+  app or Settings opened; the app carousel over it is not leaving), the OS parks every body it
+  holds in PSRAM at once, so the next app has the memory. When the app comes back, its bodies answer `_CARD`: load them as above, with no new
   fetch. With no usable card they stay in PSRAM and go 15 minutes after the app left.
 - **Bodies are cache, not storage**. They go at uninstall and at every boot, card copies
   included.

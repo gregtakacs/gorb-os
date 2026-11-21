@@ -8592,3 +8592,9 @@ The rulings:
    both report.
 4. **It is watched.** /api/v1/debug/heap keeps the general heap's worst moment and every big
    block's owner; a soak on the bench guards a floor for its largest free block.
+5. **Leaving is the moment; the carousel is not leaving** (owner, 2026-11-21). An app under the
+   app carousel keeps its kept bodies in PSRAM (only the glass region running short parks them);
+   a switch to another app or into Settings sends them to the card at once, with no wait. Map
+   rasters are display buffers and still go when the carousel opens (each app opens a new view
+   on its return). Radar, back after a long absence, shows nothing old: frames a fresh list no
+   longer carries go, the rest wait unshown, and the rain returns with the new list.

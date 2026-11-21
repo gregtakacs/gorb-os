@@ -7,8 +7,8 @@ its glass rules are held to the owner's ruling (2026-11-21: "any PSRAM an app ne
 the background should be stashed to SD card and loaded in when the app comes to the front ...
 not re-fetch the whole thing from the internet"):
 
-- on the glass nothing moves; a few seconds off it (ORB_BLOB_SHED_S), every body in PSRAM is
-  parked, and once written it holds no PSRAM, its length still answers (no re-fetch), and its
+- on the glass (or under the app carousel, which the caller reports as on it) nothing moves;
+  the first pass off it parks every body in PSRAM, and once written it holds no PSRAM, its length still answers (no re-fetch), and its
   card copy reads back byte for byte;
 - past the 15-minute linger a parked body stays on the card (nothing freed);
 - back on the glass before a park began, the park is called off (the body stays in PSRAM);
@@ -30,8 +30,8 @@ SRC = os.path.join(ROOT, "main", "app", "orb_app_blob.c")
 
 MUTATIONS = [
     ("        if (b->off_since_us) unpark_pending(b);", "        ;"),
-    ("    if (!b->shed && b->used && off >= (int64_t)ORB_BLOB_SHED_S * 1000000) {",
-     "    if (!b->shed && b->used && off >= 0) {"),
+    ("    if (!b->shed && b->used) {",
+     "    if (!b->shed && b->used && off > 0) {"),
     ("    if (b->used && off >= (int64_t)ORB_BLOB_LINGER_S * 1000000) {",
      "    if (b->used && off >= (int64_t)ORB_BLOB_LINGER_S * 1000000 && !b->shed) {"),
     ("orb_blob_park(app_slot, i) == ESP_ERR_NOT_SUPPORTED) return false;",
@@ -111,11 +111,10 @@ int main(void)
     CK(orb_blob_put(0, 0, body(N, 1), N) == ESP_OK && orb_blob_put(0, 1, body(N, 2), N) == ESP_OK, "two bodies kept");
     pass_(0, true, 0); pass_(0, true, 100);
     CK(orb_blob_state(0, 0) == ORB_BLOB_RAM && orb_blob_used(0) == 2 * N, "on the glass nothing moves");
-    pass_(0, false, 200); pass_(0, false, 200 + ORB_BLOB_SHED_S - 1); io();
-    CK(orb_blob_state(0, 0) == ORB_BLOB_RAM && orb_blob_used(0) == 2 * N, "off the glass under the shed wait: still in PSRAM");
-    pass_(0, false, 200 + ORB_BLOB_SHED_S);
-    CK(orb_blob_state(0, 0) == ORB_BLOB_MOVING, "then every body is parked");
-    io(); pass_(0, false, 200 + ORB_BLOB_SHED_S + 1);
+    pass_(0, false, 200);
+    CK(orb_blob_state(0, 0) == ORB_BLOB_MOVING && orb_blob_state(0, 1) == ORB_BLOB_MOVING,
+       "the first pass off the glass parks every body (leaving the app is the moment)");
+    io(); pass_(0, false, 200 + 1);
     CK(orb_blob_state(0, 0) == ORB_BLOB_CARD && orb_blob_state(0, 1) == ORB_BLOB_CARD && orb_blob_used(0) == 0 && glass_live == 0,
        "once written they hold no PSRAM");
     CK(orb_blob_len(0, 0) == N, "and their length still answers (the app does not fetch again)");
@@ -126,21 +125,21 @@ int main(void)
     io(); pass_(0, true, 2001);
     uint32_t l = 0; const uint8_t *g = orb_blob_get(0, 0, &l);
     CK(orb_blob_state(0, 0) == ORB_BLOB_RAM && l == N && same(g, N, 1), "and it reads back byte for byte");
-    pass_(0, false, 3000); pass_(0, false, 3000 + ORB_BLOB_SHED_S);
+    pass_(0, false, 3000); pass_(0, false, 3000);
     CK(orb_blob_state(0, 0) == ORB_BLOB_CARD && orb_blob_used(0) == 0, "a body already on the card gives its PSRAM back at once");
 
     /* back before the park began */
     CK(orb_blob_put(1, 0, body(N, 3), N) == ESP_OK, "another app keeps one");
-    pass_(1, true, 0); pass_(1, false, 10); pass_(1, false, 10 + ORB_BLOB_SHED_S);
+    pass_(1, true, 0); pass_(1, false, 10); pass_(1, false, 10);
     CK(orb_blob_state(1, 0) == ORB_BLOB_MOVING, "it goes off the glass and its park is asked");
     pass_(1, true, 20); io(); pass_(1, true, 21);
     CK(orb_blob_state(1, 0) == ORB_BLOB_RAM && orb_blob_used(1) == N, "back before blobio took it: the park is called off");
-    pass_(1, false, 30); pass_(1, false, 30 + ORB_BLOB_SHED_S); io(); pass_(1, false, 31 + ORB_BLOB_SHED_S);
+    pass_(1, false, 30); pass_(1, false, 30); io(); pass_(1, false, 31);
     CK(orb_blob_state(1, 0) == ORB_BLOB_CARD, "and the next time off the glass it parks again");
 
     /* a park blobio is already writing finishes */
     CK(orb_blob_put(3, 0, body(N, 5), N) == ESP_OK, "a third app keeps one");
-    pass_(3, true, 0); pass_(3, false, 10); pass_(3, false, 10 + ORB_BLOB_SHED_S);
+    pass_(3, true, 0); pass_(3, false, 10); pass_(3, false, 10);
     s_b[3].e[0].running = true;                    /* blobio has taken it */
     pass_(3, true, 20);
     CK(s_b[3].e[0].job == J_WRITE, "back on the glass, a park already writing is not called off");
@@ -149,9 +148,9 @@ int main(void)
 
     /* a card that will not take a park: what is left in PSRAM goes after the linger */
     CK(orb_blob_put(1, 1, body(N, 6), N) == ESP_OK, "a body the card will refuse");
-    pass_(1, true, 4000); pass_(1, false, 4010); pass_(1, false, 4010 + ORB_BLOB_SHED_S);
+    pass_(1, true, 4000); pass_(1, false, 4010); pass_(1, false, 4010);
     mkdir(BLOB_DIR "/s1-1.bin", 0777);             /* its file cannot open: the park fails */
-    io(); pass_(1, false, 4011 + ORB_BLOB_SHED_S);
+    io(); pass_(1, false, 4011);
     CK(orb_blob_state(1, 1) == ORB_BLOB_RAM, "a refused park leaves the body in PSRAM");
     pass_(1, false, 4010 + ORB_BLOB_LINGER_S);
     CK(orb_blob_used(1) == 0, "and the linger frees it, as with no card");
@@ -159,7 +158,7 @@ int main(void)
     /* no card: the old rule */
     fake_card = false;
     CK(orb_blob_put(2, 0, body(N, 4), N) == ESP_OK, "with no card an app keeps one");
-    pass_(2, true, 0); pass_(2, false, 10); pass_(2, false, 10 + ORB_BLOB_SHED_S + 60);
+    pass_(2, true, 0); pass_(2, false, 10); pass_(2, false, 10 + 60);
     CK(orb_blob_state(2, 0) == ORB_BLOB_RAM && orb_blob_used(2) == N, "off the glass it stays in PSRAM");
     CK(!orb_blob_shed(2), "a reclaim's shed answers false, so the caller frees as before");
     pass_(2, false, 10 + ORB_BLOB_LINGER_S);

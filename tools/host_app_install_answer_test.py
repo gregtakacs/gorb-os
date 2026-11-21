@@ -30,6 +30,14 @@ Cases (spec docs/specs/i6-1-install-answer.md):
                                 first's answer
  12 everywhere                  no body says "card job"; lock and heap balance;
                                 ASan/UBSan clean (the runner would die otherwise)
+ 14 the knob ask frees the card (F13) an httpd-side card request during the ask
+                                gets the lock; a file appended, flipped, deleted, or
+                                a row that moved while asking refuses
+                                changed_while_asking with no copy; unchanged installs
+ 13 another card on the glass   (F14) a downgrade answers 409 confirm_busy, the knob
+                                is never asked; an upgrade still installs; the race
+                                (card arrives after the probe) answers confirming
+                                and try_error says confirm_busy
 
 --root DIR lifts from another checkout: against the PRE-FIX tree (d052b5ed) the
 harness still compiles, calls the old two-argument orb_app_install_post, and case 1
@@ -37,7 +45,8 @@ must FAIL on behaviour — a 200 where a 403 is owed. That is the finding.
 
 --mutations plants the named defects into the lifted text; every one must turn a
 case red: no-copying (2), no-signature-kind (1), no-seq-guard (11), no-escape (9),
-publish-after-copy (2), try-error-never (1).
+publish-after-copy (2), try-error-never (1), no-confirming (5), no-busy-probe (13), ask-under-lock / no-length-check /
+no-digest-check / no-row-recheck (14).
 
 Run:  python3 tools/host_app_install_answer_test.py
       python3 tools/host_app_install_answer_test.py --mutations
@@ -103,11 +112,13 @@ static inline uint32_t esp_rom_crc32_le(uint32_t crc, const uint8_t *buf, size_t
 SHIM_SHA = """#pragma once
 #include <stddef.h>
 int mbedtls_sha256(const unsigned char *in, size_t ilen, unsigned char out[32], int is224);
-typedef struct { size_t opaque_state[16]; } mbedtls_sha256_context;
-static inline void mbedtls_sha256_init(mbedtls_sha256_context *c) { (void)c; }
-static inline int mbedtls_sha256_starts(mbedtls_sha256_context *c, int x) { (void)c; (void)x; return 0; }
-static inline int mbedtls_sha256_update(mbedtls_sha256_context *c, const unsigned char *d, size_t l) { (void)c; (void)d; (void)l; return 0; }
-static inline int mbedtls_sha256_finish(mbedtls_sha256_context *c, unsigned char *o) { (void)c; if (o) for (int i = 0; i < 32; i++) o[i] = 0; return 0; }
+/* F13: an FNV-1a stand-in, not SHA-256 — but a changed byte changes it, which is what
+ * the changed-while-asking re-check needs the double to show. */
+typedef struct { unsigned long long h; } mbedtls_sha256_context;
+static inline void mbedtls_sha256_init(mbedtls_sha256_context *c) { c->h = 0; }
+static inline int mbedtls_sha256_starts(mbedtls_sha256_context *c, int x) { (void)x; c->h = 1469598103934665603ULL; return 0; }
+static inline int mbedtls_sha256_update(mbedtls_sha256_context *c, const unsigned char *d, size_t l) { for (size_t i = 0; i < l; i++) { c->h ^= d[i]; c->h *= 1099511628211ULL; } return 0; }
+static inline int mbedtls_sha256_finish(mbedtls_sha256_context *c, unsigned char *o) { for (int i = 0; i < 32; i++) o[i] = (unsigned char)(c->h >> ((i % 8) * 8)); return 0; }
 static inline void mbedtls_sha256_free(mbedtls_sha256_context *c) { (void)c; }
 """
 SHIM_FREERTOS = """#pragma once
@@ -134,6 +145,7 @@ HAR_PRE = r"""
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "esp_err.h"
@@ -194,6 +206,10 @@ static char g_ctype[64];
 static int      g_verdict          = ORB_SIG_UNSIGNED;  /* scripted check outcome */
 static int      g_devmode          = 0;
 static int      g_confirm          = ORB_CONFIRM_YES;
+static int      g_glass_held       = 0;   /* F14: a pairing/reset card or another ask is up */
+static int      g_ask_calls;              /* F14: knob asks the ladder made */
+static int      g_ask_card_free, g_ask_card_held;   /* F13: what an httpd card request met */
+static int      g_ask_mutate;             /* F13: 1 append, 2 flip, 3 unlink, 4 row moves */
 static int      g_have_partition   = 1;
 static int      g_mounted          = 1;
 static int      g_slots_full       = 0;
@@ -208,6 +224,7 @@ static int      g_viol;             /* order violations the shims flag */
 #define V_NO_CONFIRM_PUBLISH 1      /* orb_confirm_ask ran with no CONFIRMING published */
 #define V_NO_COPYING_PUBLISH 2      /* copy_prefix ran with no COPYING published */
 #define V_JOB_LEAK           4
+#define V_LOCK_MISUSE        8      /* the card lock taken twice, or given by a non-holder */
 static char     g_row_slug[40] = "", g_row_version[40] = "";   /* scripted installed row */
 
 static const char *g_card_dir(void) { return getenv("ANS_CARD_DIR"); }
@@ -290,8 +307,64 @@ const char *esp_err_to_name(esp_err_t e) { return e == ESP_OK ? "ESP_OK" : "ESP_
 
 esp_err_t orb_sd_ensure_mounted(void) { return g_mounted ? ESP_OK : ESP_FAIL; }
 const char *orb_sd_why(void) { return g_mounted ? "" : "no card in the socket"; }
-void orb_sd_lock(void) { g_lock_net++; if (g_lock_net > g_lock_max) g_lock_max = g_lock_net; }
-void orb_sd_unlock(void) { g_lock_net--; }
+/* F13: the card lock is a real (error-checking) mutex, so a request from another thread —
+ * the httpd's GET /apps — meets exactly what it would on the orb. */
+static pthread_mutex_t g_card_mx;
+static pthread_once_t  g_card_once = PTHREAD_ONCE_INIT;
+static void card_mx_init(void)
+{
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_ERRORCHECK);
+    pthread_mutex_init(&g_card_mx, &a);
+}
+void orb_sd_lock(void)
+{
+    pthread_once(&g_card_once, card_mx_init);
+    if (pthread_mutex_lock(&g_card_mx) != 0) g_viol |= V_LOCK_MISUSE;
+    g_lock_net++; if (g_lock_net > g_lock_max) g_lock_max = g_lock_net;
+}
+void orb_sd_unlock(void)
+{
+    g_lock_net--;
+    pthread_once(&g_card_once, card_mx_init);
+    if (pthread_mutex_unlock(&g_card_mx) != 0) g_viol |= V_LOCK_MISUSE;
+}
+/* an httpd request that needs the card, made while the knob is asked: 300 ms is plenty
+ * for a free lock and far less than the minute a held one would cost it */
+static void *card_probe(void *arg)
+{
+    (void)arg;
+    pthread_once(&g_card_once, card_mx_init);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 300000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    if (pthread_mutex_timedlock(&g_card_mx, &ts) == 0) {
+        g_ask_card_free++;
+        pthread_mutex_unlock(&g_card_mx);
+    } else {
+        g_ask_card_held++;
+    }
+    return NULL;
+}
+/* what lands on the card (or the registry) while the owner is deciding */
+static void ask_mutate(void)
+{
+    char path[600];
+    snprintf(path, sizeof path, "%s/apps/ansplain.orbapp", getenv("ANS_CARD_DIR"));
+    if (g_ask_mutate == 1 || g_ask_mutate == 2) {
+        FILE *f = fopen(path, g_ask_mutate == 1 ? "ab" : "r+b");
+        if (!f) return;
+        if (g_ask_mutate == 1) fputc(0x5A, f);
+        else { fseek(f, -1, SEEK_END); const int c = fgetc(f); fseek(f, -1, SEEK_END); fputc(c ^ 0xFF, f); }
+        fclose(f);
+    } else if (g_ask_mutate == 3) {
+        unlink(path);
+    } else if (g_ask_mutate == 4) {
+        snprintf(g_row_version, sizeof g_row_version, "v8.8.8");
+    }
+}
 bool orb_sd_name_ok(const char *n)
 {
     if (!n || !n[0] || strlen(n) > 31) return false;
@@ -428,9 +501,17 @@ void orb_sig_app_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
 bool orb_sigstore_devmode(void) { return g_devmode != 0; }
 void orb_sigstore_downlog(const char *kind, const char *from, const char *to)
 { (void)kind; (void)from; (void)to; g_downlog_calls++; }
+/* F14: the probe answers what the glass holds; the ask under a held glass refuses at once,
+ * exactly as the real one does, whatever the knob script says. */
+bool orb_confirm_would_busy(void) { return g_glass_held != 0; }
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
 {
     (void)title; (void)body; (void)timeout_ms;
+    g_ask_calls++;
+    if (g_glass_held) return ORB_CONFIRM_BUSY;
+    pthread_t t;
+    if (pthread_create(&t, NULL, card_probe, NULL) == 0) pthread_join(t, NULL);
+    if (g_ask_mutate) ask_mutate();
 #ifndef PRE_FIX
     if (!(s_ans_decided == s_ans_posted && s_ans.state == ORB_APP_ANS_CONFIRMING))
         g_viol |= V_NO_CONFIRM_PUBLISH;
@@ -632,6 +713,8 @@ static void set_var(const char *key, const char *val)
     SETK("verdict") g_verdict = (int)iv;
     else SETK("devmode") g_devmode = (int)iv;
     else SETK("confirm") g_confirm = (int)iv;
+    else SETK("glass_held") g_glass_held = (int)iv;
+    else SETK("ask_mutate") g_ask_mutate = (int)iv;
     else SETK("have_partition") g_have_partition = (int)iv;
     else SETK("mounted") g_mounted = (int)iv;
     else SETK("slots_full") g_slots_full = (int)iv;
@@ -684,6 +767,8 @@ int main(void)
                    pct(orb_app_install_try_why()), pct(orb_app_install_try_error()));
 #endif
             fflush(stdout);
+        } else if (!strcmp(verb, "ASKS")) {
+            printf("ASKS %d %d %d\n", g_ask_calls, g_ask_card_free, g_ask_card_held); fflush(stdout);
         } else if (!strcmp(verb, "WAIT")) {
             ans_wait_jobs();
             printf("WAIT 0\n"); fflush(stdout);
@@ -751,7 +836,9 @@ LIFT_FNS = ("static ssize_t rd_at(", "static ssize_t src_read(", "static size_t 
             "static int sig_src_read(", "static esp_err_t install_failed(",
             "bool install_decide(", "static const char *read_and_check_header(",
             "static const char *verify_payload(", "static bool resolve_entry(",
-            "static void install_close(", "static esp_err_t sig_gate(",
+            "static void install_close(", "F13?static esp_err_t src_digest(",
+            "F13?static void card_park(", "F13?static const char *card_resume(",
+            "static esp_err_t sig_gate(",
             "static void app_confirm_words(", "static int open_verified_stem(",
             "static esp_err_t install_ladder(", "static esp_err_t install_from_stem(",
             "esp_err_t orb_app_install(", "static void install_job(",
@@ -787,6 +874,10 @@ def lift(root):
     if not pre:
         out.append(rx(ic, r"/\* ==ANSWER-BEGIN==.*==ANSWER-END== \*/", ipath) + "\n")
     for sig in LIFT_FNS:
+        if sig.startswith("F13?"):          # F13's helpers: lifted where the tree has them
+            sig = sig[4:]
+            if sig not in ic:
+                continue
         out.append(brace_fn(ic, sig, ipath) + "\n")
     out.append(brace_fn(nc, "static esp_err_t h_apps_install(", npath) + "\n")
     return "".join(out), pre
@@ -832,6 +923,14 @@ MUTANTS = [
     ("try-error-never",    mut_line("try_code_note((e == ESP_OK)",
                                     "    try_code_note(NULL);"),         "case1"),
     ("no-confirming",      mut_drop("ans_publish_confirming(installed_v, h->version);"), "case5"),
+    ("no-busy-probe",      mut_line("if (orb_confirm_would_busy()) {",
+                                    "        if (0) {"),                 "case13"),
+    ("ask-under-lock",     mut_drop("if (park) card_park(src);"),        "case14"),
+    ("no-length-check",    mut_drop('if (src_len(s) != len0) return "its length changed";'), "case14"),
+    ("no-digest-check",    mut_line('if (memcmp(dig, dig0, sizeof dig) != 0) return "its bytes changed";',
+                                    "    (void)dig0;"),                  "case14"),
+    ("no-row-recheck",     mut_line('moved = "the installed app changed";',
+                                    "                (void)now;"),       "case14"),
 ]
 
 # ---- the harness: one build of the lifted door plus the command pipe ----------
@@ -897,7 +996,8 @@ class Harness:
     def defaults(self):
         for k, v in (("verdict", "1"), ("devmode", "0"), ("confirm", "1"),
                      ("have_partition", "1"), ("mounted", "1"), ("slots_full", "0"),
-                     ("sig_delay_us", "0"), ("land_ret", "1"), ("row", "-"), ("rowver", "-")):
+                     ("sig_delay_us", "0"), ("land_ret", "1"), ("row", "-"), ("rowver", "-"),
+                     ("glass_held", "0"), ("ask_mutate", "0")):
             self.setv(k, v)
         self.cmd("CLRVIOL")
         self.cmd("WAIT")
@@ -908,6 +1008,14 @@ class Harness:
         body = unquote(body)
         self.bodies.append(body)
         return status, int(blen), body
+
+    def asks(self):
+        return int(self.cmd("ASKS").split()[1])
+
+    def ask_card(self):
+        """(free, held): what the httpd-side card probes met during the asks so far."""
+        p = self.cmd("ASKS").split()
+        return int(p[2]), int(p[3])
 
     def tryv(self):
         r = self.cmd("TRY")
@@ -936,6 +1044,9 @@ class Harness:
         return rc
 
 # ---- the battery ----------------------------------------------------------------
+BUSY_SENT = "another question is on the orb's glass; try again"
+MOVED_SENT = ("the app changed while the orb was asking; nothing was installed — "
+              "install it again")
 K1_SENT = ("this app is not signed by a key this orb trusts; "
            "turn on developer mode in Settings to install it")
 GEOM = bytes((i * 7 + 3) & 0xFF for i in range(128))
@@ -1144,6 +1255,81 @@ class Battery:
         s = h.show()
         self.check("case11 late-decision-counted", s["decided"] == 2 and s["copy"] > 0, s)
         h.setv("sig_delay_us", "0")
+        # ---- 13 (F14): another card holds the glass. The downgrade's reply is the refusal —
+        # 409 confirm_busy, the OTA door's word — never a confirming no card follows; the knob
+        # is not asked and nothing is copied. The signature still ran first (the ladder order).
+        h.defaults(); h.setv("verdict", "0"); h.setv("row", "ansplain"); h.setv("rowver", "v9.9.9")
+        h.setv("glass_held", "1"); s0 = h.show(); a0 = h.asks()
+        st, n, b = h.door("id=ansplain")
+        h.cmd("WAIT")
+        self.jcheck("case13 glass-held-answers-409-confirm-busy", st, "409 Conflict", b,
+                    {"error": "confirm_busy", "stem": "ansplain", "detail": BUSY_SENT})
+        stem, why, err = h.tryv()
+        self.check("case13 glass-held-try-trio",
+                   (stem, why, err) == ("ansplain", BUSY_SENT, "confirm_busy"), repr((stem, why, err)))
+        self.check("case13 glass-held-no-ask-no-copy",
+                   h.asks() == a0 and d(s0, "copy") == 0 and d(s0, "erase") == 0
+                   and d(s0, "sig") == 1 and h.show()["viol"] == 0, (h.asks() - a0, h.show()))
+        # an upgrade under the same card asks nothing, so the probe never refuses it
+        h.setv("rowver", "v0.0.1"); s0 = h.show(); a0 = h.asks()
+        st, n, b = h.door("id=ansplain")
+        h.cmd("WAIT")
+        self.jcheck("case13 glass-held-upgrade-still-installs", st, "200 OK", b,
+                    {"state": "installing", "checked": True})
+        self.check("case13 glass-held-upgrade-no-ask", h.asks() == a0 and d(s0, "copy") == 1,
+                   (h.asks() - a0, h.show()))
+        # the accepted race: the glass was free at the probe and a card beat the ask. The
+        # reply already said confirming; the late refusal still lands as confirm_busy.
+        h.setv("rowver", "v9.9.9"); h.setv("glass_held", "0"); h.setv("confirm", "4")
+        s0 = h.show(); a0 = h.asks()
+        st, n, b = h.door("id=ansplain")
+        h.cmd("WAIT")
+        self.jcheck("case13 race-answers-confirming", st, "200 OK", b,
+                    {"state": "confirming", "from": "v9.9.9", "to": "v1.0.0"})
+        stem, why, err = h.tryv()
+        self.check("case13 race-lands-confirm-busy-in-try",
+                   (why, err) == (BUSY_SENT, "confirm_busy") and h.asks() == a0 + 1
+                   and d(s0, "copy") == 0, repr((why, err, h.asks() - a0)))
+        h.setv("confirm", "1")
+        # ---- 14 (F13): the card is free while the knob is asked, and what the second hold
+        # finds is checked before the copy. Each run: an older ansplain over v9.9.9, signed.
+        def older(confirm, mutate):
+            orbapp.write_container(os.path.join(h.apps, "ansplain.orbapp"), "ansplain",
+                                   "Plain App", geometry=GEOM, version="v1.0.0")
+            h.defaults(); h.setv("verdict", "0"); h.setv("row", "ansplain")
+            h.setv("rowver", "v9.9.9"); h.setv("confirm", confirm); h.setv("ask_mutate", mutate)
+            s0 = h.show(); c0 = h.ask_card()
+            st, n, b = h.door("id=ansplain")
+            h.cmd("WAIT")
+            c1 = h.ask_card()
+            return st, b, s0, (c1[0] - c0[0], c1[1] - c0[1])
+        st, b, s0, card = older("1", "0")
+        self.check("case14 pressed-ask-card-free", card == (1, 0),
+                   "an httpd card request during the ask: free %d held %d" % card)
+        self.jcheck("case14 pressed-answers-confirming", st, "200 OK", b, {"state": "confirming"})
+        stem, why, err = h.tryv()
+        self.check("case14 unchanged-file-installs",
+                   err == "" and d(s0, "copy") == 1 and d(s0, "downlog") == 1
+                   and h.show()["viol"] == 0 and h.show()["locks"] == 0,
+                   (err, why, h.show()))
+        st, b, s0, card = older("2", "0")
+        stem, why, err = h.tryv()
+        self.check("case14 turned-ask-card-free-and-balanced",
+                   card == (1, 0) and err == "downgrade_not_confirmed" and d(s0, "copy") == 0
+                   and h.show()["viol"] == 0 and h.show()["locks"] == 0,
+                   (card, err, h.show()))
+        for mutate, what in (("1", "appended"), ("2", "same-length-flipped"),
+                             ("3", "deleted"), ("4", "row-moved")):
+            st, b, s0, card = older("1", mutate)
+            stem, why, err = h.tryv()
+            self.check("case14 %s-refused-changed-while-asking" % what,
+                       (stem, why, err) == ("ansplain", MOVED_SENT, "changed_while_asking")
+                       and d(s0, "copy") == 0 and d(s0, "erase") == 0 and d(s0, "downlog") == 0
+                       and h.show()["viol"] == 0 and h.show()["locks"] == 0,
+                       (why, err, h.show()))
+        orbapp.write_container(os.path.join(h.apps, "ansplain.orbapp"), "ansplain",
+                               "Plain App", geometry=GEOM, version="v1.0.0")
+        h.setv("confirm", "1"); h.setv("ask_mutate", "0")
         # ---- 12: the everywhere rules over every reply this battery drew
         st, n, b = h.door("")
         self.jcheck("case12 missing-id-400", st, "400 Bad Request", b,

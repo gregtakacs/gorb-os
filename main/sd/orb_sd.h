@@ -118,6 +118,11 @@ void orb_sd_unlock(void);
 /** ms the card lock has been held right now, or 0 when nobody holds it. */
 int64_t orb_sd_lock_held_ms(void);
 
+/** F13: the longest card-lock hold in ms since the last call (a hold still running counts
+ *  at its age so far), with the holding task's name in `who` ("-" when none); resets the
+ *  window. The log door's "# net:" readout — one reader. */
+uint32_t orb_sd_lock_max_take(char *who, size_t whosz);
+
 /** ms since any task last held the card lock (0 while held; huge if never).
  *  A decider that must not blink at a chunked writer's between-chunk gap
  *  reads this, not lock_held_ms. */

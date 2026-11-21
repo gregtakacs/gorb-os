@@ -222,6 +222,7 @@ var appRefusalCodes = map[string]bool{
 	"no_app_storage": true, "not_found": true, "bad_file": true, "no_memory": true,
 	"same_version": true, "signature": true, "no_room": true, "install_failed": true,
 	"confirm_busy": true, "downgrade_not_confirmed": true, "flash": true,
+	"changed_while_asking": true, // F13: only ever try_error, behind a confirming reply
 }
 
 // AppRefusalCodes lists the codes AppRefusal accepts, sorted.

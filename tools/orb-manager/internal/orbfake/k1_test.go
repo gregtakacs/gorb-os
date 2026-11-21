@@ -483,7 +483,6 @@ func TestK1OrbAnswersTheInstallWithItsFirstDecision(t *testing.T) {
 		for _, c := range []struct{ knob, code, why string }{
 			{"", "downgrade_not_confirmed", "the older version was not allowed on the orb"},
 			{"turn", "downgrade_not_confirmed", "the older version was not allowed on the orb"},
-			{"busy", "confirm_busy", "another question is on the orb's glass; try again"},
 		} {
 			o, a := older(c.knob)
 			if a.status != 200 || a.body != confirming {
@@ -499,6 +498,23 @@ func TestK1OrbAnswersTheInstallWithItsFirstDecision(t *testing.T) {
 			if len(o.Downlog()) != 0 {
 				t.Errorf("knob %q: a refused downgrade wrote the ledger", c.knob)
 			}
+		}
+	})
+
+	// F14: a card already on the glass is the reply, as the OTA door answers it — never a
+	// confirming that no card follows — and the ledger reads the same code and sentence.
+	t.Run("busy glass refused in the reply", func(t *testing.T) {
+		o, a := older("busy")
+		const busy = "another question is on the orb's glass; try again"
+		a.refused(t, "a downgrade behind another card", 409, "confirm_busy", busy)
+		if a.tryStem != "hue" || a.tryWhy != busy || a.tryCode != "confirm_busy" {
+			t.Errorf("the busy refusal reads %q %q %q in the ledger", a.tryStem, a.tryWhy, a.tryCode)
+		}
+		if got := k1RowIn(t, a.listing, "hue")["version"]; got != "v1.0.0+1111111" {
+			t.Errorf("a busy refusal moved the row to %v", got)
+		}
+		if len(o.Downlog()) != 0 {
+			t.Errorf("a busy refusal wrote the ledger")
 		}
 	})
 

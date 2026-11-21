@@ -30,7 +30,7 @@ F7 answer work landing in it beside this one.
                            s_chunk_bytes back to 0
   6 freed-under-lock       every free of the buffer happens with the card lock held
   7 memory-front           orb_app_install_image, success and refusal: 0 live
-  L lint                   install_from_stem ends its ladder with install_close(fd);
+  L lint                   install_from_stem ends its ladder with install_close(src.fd);
                            install_job and orb_app_install go through install_from_stem;
                            the boot resolver releases through chunk_release()
 
@@ -89,9 +89,11 @@ def lift(src):
 def lint(src):
     problems = []
     body = brace_fn(src, "static esp_err_t install_from_stem(")
-    a, b = body.find("install_ladder("), body.find("install_close(fd);")
+    # F13: the ladder may park and reopen the card for the knob ask, so the close takes the
+    # source's fd (whatever the ladder left open), not the one open_verified_stem returned.
+    a, b = body.find("install_ladder("), body.find("install_close(src.fd);")
     if a < 0 or b < a:
-        problems.append("install_from_stem no longer ends its ladder with install_close(fd)")
+        problems.append("install_from_stem no longer ends its ladder with install_close(src.fd)")
     o = body.find("open_verified_stem(")
     if o < 0 or o > a or "if (fd < 0)" not in body[o:a]:
         problems.append("install_from_stem's only path into the ladder is no longer an open fd")

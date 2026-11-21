@@ -7048,16 +7048,18 @@ static size_t log_door_head(httpd_handle_t hd, char *out, size_t cap)
     int    fds[8];
     size_t ns = sizeof fds / sizeof fds[0];
     if (!hd || httpd_get_client_list(hd, &ns, fds) != ESP_OK) ns = 0;
+    char who[12];
+    const uint32_t lock_max = orb_sd_lock_max_take(who, sizeof who);   /* F13: since the last read */
     const int w = snprintf(out + o, cap - o,
                            "# net: %u session(s) open (peak %u of %u, %u full-table accepts, %u accepted), "
                            "%u send(s) timed out; internal %u B free, largest %u B, min %u B; "
-                           "card lock held %lld ms\n",
+                           "card lock longest hold %u ms (%s) since the last read\n",
                            (unsigned)ns, (unsigned)s_sess_peak, (unsigned)NET_HTTPD_MAX_SOCKETS,
                            (unsigned)s_sess_full, (unsigned)s_sess_opens, (unsigned)s_send_stalls,
                            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-                           (long long)orb_sd_lock_held_ms());
+                           (unsigned)lock_max, who);
     if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
     else out[o] = '\0';
     return o;

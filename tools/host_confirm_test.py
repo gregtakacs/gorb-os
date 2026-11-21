@@ -408,6 +408,26 @@ def lint_confirm(bad, glue=None, hdr=None):
                 < body.find("pthread_mutex_unlock(&s_mux)")):
             bad.append("confirm: orb_confirm_busy reads s_asker outside s_mux")
 
+    # F14: the install door's probe answers the ask's own BUSY verdicts without arming —
+    # the other cards on their lock first, then the in-flight ask, then the lock back.
+    if "bool orb_confirm_would_busy(void);" not in hdr:
+        bad.append("orb_confirm.h: orb_confirm_would_busy missing — the F14 probe")
+    i = glue.find("bool orb_confirm_would_busy(void)")
+    if i < 0:
+        bad.append("confirm: orb_confirm_would_busy vanished")
+    else:
+        body = glue[i:glue.index("\n}", i)]
+        ui = body.find("strcmp(me, ORB_CONFIRM_UI_TASK) == 0) return true;")
+        e = body.find("s_guard_enter()")
+        b = body.find("held || orb_confirm_busy()")
+        lv = body.find("s_guard_leave();")
+        if not (0 <= ui < e < b < lv):
+            bad.append("confirm: orb_confirm_would_busy must refuse the LVGL task, ask the other "
+                       "cards, then the in-flight ask, then give the guard's lock back")
+        if body.count("s_guard_leave();") != 1 or "orb_confirm_core_ask(" in body \
+                or "s_asker =" in body:
+            bad.append("confirm: orb_confirm_would_busy must leave the guard once and arm nothing")
+
 
 # ki-1: each lint above has its mutant, applied to the real orb_confirm.c text and
 # re-linted. The core's mutants are the table above; these bite the glue.
@@ -424,6 +444,11 @@ GLUE_MUTATIONS = [
      "bool orb_confirm_busy(void)\n{\n    pthread_mutex_lock(&s_mux);",
      "bool orb_confirm_busy(void)\n{\n    const bool early = s_asker != NULL;\n"
      "    pthread_mutex_lock(&s_mux);\n    (void)early;"),
+    ("the F14 probe never asks the other cards", "const bool busy = held || orb_confirm_busy();",
+     "const bool busy = orb_confirm_busy(); (void)held;"),
+    ("the F14 probe keeps the guard's lock",
+     "    const bool busy = held || orb_confirm_busy();\n    s_guard_leave();",
+     "    const bool busy = held || orb_confirm_busy();"),
 ]
 
 

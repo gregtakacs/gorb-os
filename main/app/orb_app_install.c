@@ -576,6 +576,63 @@ static void install_close(int fd)
     orb_sd_unlock();
 }
 
+/* ---- F13: the card comes off for the knob ask ------------------------------
+ *
+ * A LAN downgrade waits up to a minute on the knob. Holding the card lock through that
+ * wait stalled the one httpd task on the first request that needed the card (Bronze,
+ * 2026-11-20: every request timed out for the whole ask). So the ladder parks the card
+ * before the ask and resumes it after, and the decisive check runs inside the second
+ * hold: the same name opens to the same length and the same SHA-256 the first hold
+ * hashed, which makes it the very bytes every check above passed. The read buffer
+ * (s_chunk) stays allocated across the park: its only users run on this same orb_jobs
+ * worker, which is the task waiting on the knob. No heap, no static: a digest and a
+ * hash context on this worker's stack, the digest through the existing read buffer. */
+static esp_err_t src_digest(const appsrc_t *s, size_t len, uint8_t out[32])
+{
+    if (ensure_chunk() != ESP_OK) return ESP_ERR_NO_MEM;
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    esp_err_t e = (mbedtls_sha256_starts(&sha, 0) == 0) ? ESP_OK : ESP_FAIL;
+    for (size_t off = 0; e == ESP_OK && off < len; ) {
+        const size_t want = (len - off > s_chunk_bytes) ? s_chunk_bytes : len - off;
+        if (src_read(s, off, s_chunk, want) != (ssize_t)want ||
+            mbedtls_sha256_update(&sha, s_chunk, want) != 0)
+            e = ESP_FAIL;
+        off += want;
+    }
+    if (e == ESP_OK && mbedtls_sha256_finish(&sha, out) != 0) e = ESP_FAIL;
+    mbedtls_sha256_free(&sha);
+    return e;
+}
+
+/* Give the card back for the ask: the fd closes first (another task may rename an upload
+ * over this very file while we wait, and a FATFS handle must not outlive its entry),
+ * then the lock. */
+static void card_park(appsrc_t *s)
+{
+    close(s->fd);
+    s->fd = -1;
+    orb_sd_unlock();
+}
+
+/* Take the card back and reopen the same name. NULL when it holds the same bytes the
+ * first hold hashed (len0, dig0); otherwise what moved. The lock is held on return
+ * whatever the answer, so install_close's one unlock stays balanced. */
+static const char *card_resume(appsrc_t *s, const char *stem, size_t len0, const uint8_t dig0[32])
+{
+    orb_sd_lock();
+    const orb_file_src_t *fs = orb_files_src(ORB_APP_SCAN_SLUG, ORB_APP_SCAN_ID);
+    char path[ORB_SD_PATH_MAX];
+    if (!fs || !orb_files_path(fs, stem, path, sizeof path)) return "its name no longer resolves";
+    s->fd = open(path, O_RDONLY);
+    if (s->fd < 0) return "the file is gone";
+    if (src_len(s) != len0) return "its length changed";
+    uint8_t dig[32];
+    if (src_digest(s, len0, dig) != ESP_OK) return "it could not be read back";
+    if (memcmp(dig, dig0, sizeof dig) != 0) return "its bytes changed";
+    return NULL;
+}
+
 /* ---- the slot ledger read + the flash copy --------------------------------- *
  * Every function here runs with the card lock already held (the caller opened
  * through open_verified_stem), and touches flash — never the card mutex again.
@@ -1076,7 +1133,7 @@ static esp_err_t write_slot_seal(const esp_partition_t *p, int slot, const orb_s
  * of either caller, and the ladder keeps that rule for both sources. */
 static bool s_installed_code;            /* the last install carried a wasm module */
 
-static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
+static esp_err_t install_ladder(const esp_partition_t *p, appsrc_t *src,
                                 const orbapp_hdr_t *h, const uint32_t *raw,
                                 const char *stem, bool lan, char *why, size_t whysz)
 {
@@ -1143,8 +1200,55 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
         const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
         char title[16], body[161];
         app_confirm_words(installed_v, h->version, which, title, body);
+        /* F14: the door's reply is this job's first decision, so a card that cannot go up
+         * (a pairing or reset card holds the glass, or another ask is out) is refused HERE,
+         * 409 confirm_busy as the OTA door answers, before confirming is promised. A card
+         * that arrives between this probe and the ask is the BUSY branch below: the reply
+         * already said confirming, and try_error still records confirm_busy. */
+        if (orb_confirm_would_busy()) {
+            ans_refuse("confirm_busy", 409);
+            ret = install_failed(ESP_ERR_INVALID_STATE,
+                                 "another question is on the orb's glass; try again",
+                                 why, whysz);
+            goto out;
+        }
+        /* F13: the identity the second hold must find — hashed here, inside the first. */
+        const bool park = src->fd >= 0 && src->locked && stem;
+        size_t len0 = 0;
+        uint8_t dig0[32];
+        if (park) {
+            len0 = src_len(src);
+            const esp_err_t de = src_digest(src, len0, dig0);
+            if (de != ESP_OK) {
+                if (de == ESP_ERR_NO_MEM) ans_refuse("no_memory", 503);
+                else ans_refuse("bad_file", 422);
+                ret = install_failed(de, de == ESP_ERR_NO_MEM
+                                             ? "out of memory for the card read buffer"
+                                             : "the app file could not be read — re-copy it",
+                                     why, whysz);
+                goto out;
+            }
+        }
         ans_publish_confirming(installed_v, h->version);   /* the door answers confirming */
+        if (park) card_park(src);                           /* F13: the card is free for the ask */
         const orb_confirm_t ans = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+        const char *moved = park ? card_resume(src, stem, len0, dig0) : NULL;
+        if (ans == ORB_CONFIRM_YES && !moved) {
+            /* the row the order was decided against must still be the one installed */
+            const orb_app_t *now = orb_app_find_slug(h->slug);
+            if (!now || !now->installed || !now->version || strcmp(now->version, installed_v) != 0)
+                moved = "the installed app changed";
+        }
+        if (ans == ORB_CONFIRM_YES && moved) {
+            ESP_LOGW(TAG, "install: \"%s\" changed while the orb was asking (%s); nothing installed",
+                     stem, moved);
+            ans_kind("changed_while_asking");
+            ret = install_failed(ESP_ERR_INVALID_STATE,
+                                 "the app changed while the orb was asking; nothing was installed — "
+                                 "install it again",
+                                 why, whysz);
+            goto out;
+        }
         if (ans == ORB_CONFIRM_YES) {
             char f[64], t[64];
             snprintf(f, sizeof f, "%s %s", h->slug, installed_v);
@@ -1344,9 +1448,9 @@ static esp_err_t install_from_stem(const char *stem, bool lan, char *why, size_t
     const int fd = open_verified_stem(&h, &h_store, raw, stem, &cw);
     if (fd < 0) return install_failed(ESP_FAIL, cw, why, whysz);
 
-    const appsrc_t src = { .fd = fd, .locked = true };
+    appsrc_t src = { .fd = fd, .locked = true };   /* F13: the ladder may reopen it */
     const esp_err_t ret = install_ladder(p, &src, h, raw, stem, lan, why, whysz);
-    install_close(fd);
+    install_close(src.fd);
     return ret;
 }
 
@@ -1369,7 +1473,7 @@ esp_err_t orb_app_install_image(const uint8_t *img, size_t len, char *why, size_
         return install_failed(ESP_ERR_NOT_FOUND, "this board has no app storage",
                               why, whysz);
 
-    const appsrc_t src = { .fd = -1, .mem = img, .mem_len = len, .locked = false };
+    appsrc_t src = { .fd = -1, .mem = img, .mem_len = len, .locked = false };
     orbapp_hdr_t h;
     uint32_t raw[ORBAPP_HDR_WORDS];
     const char *bad = read_and_check_header(&src, &h, NULL, raw);

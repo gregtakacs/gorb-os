@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_attr.h"               // EXT_RAM_BSS_ATTR: F13's longest-hold record lives in PSRAM
 #include "esp_vfs_fat.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
@@ -56,6 +57,10 @@ static bool               s_ring_lent;     /* this hold borrowed the tile ring (
  * holder giving the lock), one reader that tolerates a slightly-stale age, so
  * a plain volatile int64 is the whole protocol. */
 static volatile int64_t   s_lock_last_release_us;
+/* F13: the longest hold since the log door last read it, and who held it — the "# net:"
+ * line's readout. 16 B of PSRAM, no internal RAM; written by the holder at its unlock. */
+EXT_RAM_BSS_ATTR static uint32_t s_lock_max_ms;
+EXT_RAM_BSS_ATTR static char     s_lock_max_who[12];
 static bool               s_mounted;
 static volatile uint32_t s_mount_gen;   /* counts mounts: a reader sees a card come (back) */
 static esp_err_t          s_last_err = ESP_FAIL;
@@ -624,6 +629,12 @@ void orb_sd_unlock(void)
     orb_io_heavy_end();
     if (s_lock) {
         s_lock_last_release_us = esp_timer_get_time();
+        const int64_t held_ms = (s_lock_last_release_us - s_lock_taken_us) / 1000;
+        if (s_lock_taken_us && held_ms > (int64_t)s_lock_max_ms) {   /* F13: still the holder here */
+            s_lock_max_ms = held_ms > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)held_ms;
+            const char *nm = s_lock_holder ? pcTaskGetName(s_lock_holder) : NULL;
+            snprintf(s_lock_max_who, sizeof s_lock_max_who, "%s", nm ? nm : "?");
+        }
         s_lock_holder = NULL;
         s_lock_taken_us = 0;
         xSemaphoreGive(s_lock);
@@ -644,6 +655,26 @@ int64_t orb_sd_lock_held_ms(void)
     const TaskHandle_t h = s_lock_holder;
     if (!h) return 0;
     return (esp_timer_get_time() - s_lock_taken_us) / 1000;
+}
+
+/* F13: the longest hold since the last call, counting a hold still running (the
+ * holder named now), and start the next window. Unlocked on purpose, like
+ * orb_sd_lock_held_ms: the log door must never wait on the card it reports, and a
+ * hold that ends between the read and the reset is lost to one window at worst. */
+uint32_t orb_sd_lock_max_take(char *who, size_t whosz)
+{
+    uint32_t ms = s_lock_max_ms;
+    const char *nm = s_lock_max_who;
+    const TaskHandle_t h = s_lock_holder;
+    const int64_t now_ms = orb_sd_lock_held_ms();
+    if (h && now_ms > (int64_t)ms) {
+        ms = now_ms > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)now_ms;
+        nm = pcTaskGetName(h);
+    }
+    if (who && whosz) snprintf(who, whosz, "%s", (ms && nm && nm[0]) ? nm : "-");
+    s_lock_max_ms = 0;
+    s_lock_max_who[0] = '\0';
+    return ms;
 }
 
 /* ms since the card lock was last held — by anyone, including a release two
@@ -1094,6 +1125,11 @@ void      orb_sd_unlock(void) { }
 /* With no socket there is no card to excuse a silent glass, so "idle forever"
  * is the honest answer and the stall probe's verdict stands on its own. */
 int64_t   orb_sd_lock_held_ms(void) { return 0; }
+uint32_t  orb_sd_lock_max_take(char *who, size_t whosz)
+{
+    if (who && whosz) snprintf(who, whosz, "-");
+    return 0;
+}
 int64_t   orb_sd_lock_idle_ms(void) { return INT64_MAX / 2; }
 
 bool orb_sd_fm_path(char *out, size_t outsz, const char *rel)

@@ -1757,6 +1757,10 @@ func TestInstallRefusalsAreNeverRetried(t *testing.T) {
 		{503, `{"error":"no_memory","stem":"sentinel","detail":"out of memory for the settings table"}`, "out of memory for the settings table"},
 		{507, `{"error":"no_room","stem":"sentinel","detail":"no free app slot"}`, "no free app slot"},
 		{500, `{"error":"install_failed","stem":"sentinel","detail":"the install failed"}`, "the install failed"},
+		// F14: another card on the glass is the reply now, and it is final for this step too —
+		// never read as the busy worker, whose 409 shares its status.
+		{409, `{"error":"confirm_busy","stem":"sentinel","detail":"another question is on the orb's glass; try again"}`,
+			"another question is on the orb's glass; try again"},
 	} {
 		var mu sync.Mutex
 		posts, lists := 0, 0
@@ -1888,7 +1892,7 @@ func TestInstallForcedDowngradeNotesTheKnobOnce(t *testing.T) {
 	if err != nil || c.Version == "" {
 		t.Fatalf("the sentinel fixture must parse and carry its stamp: %v", err)
 	}
-	for _, knob := range []string{"press", "turn"} {
+	for _, knob := range []string{"press", "turn", "busy"} {
 		o := orbfake.New().WithCardApps(orbfake.CardApp{Stem: "sentinel", Slug: "sentinel",
 			Title: "Sentinel", Installed: true, Built: true,
 			Version: "v9.9.9+1111111", InstalledVersion: "v9.9.9+1111111", Sig: "signed"})
@@ -1914,6 +1918,18 @@ func TestInstallForcedDowngradeNotesTheKnobOnce(t *testing.T) {
 		}
 		if knob == "turn" && (err == nil || err.Error() != "the dial refused sentinel: the older version was not allowed on the orb") {
 			t.Errorf("a turned-down forced downgrade -> %v", err)
+		}
+		// F14: another card on the glass refuses in the install reply; the hub says the
+		// firmware's sentence and does not take the 409 for the busy card worker.
+		if knob == "busy" {
+			if err == nil || err.Error() != "the dial refused sentinel: another question is on the orb's glass; try again" {
+				t.Errorf("a forced downgrade under another card -> %v", err)
+			}
+			for _, st := range steps {
+				if st.Action == "waiting" {
+					t.Errorf("the busy glass was waited on as the card worker: %v", steps)
+				}
+			}
 		}
 	}
 }

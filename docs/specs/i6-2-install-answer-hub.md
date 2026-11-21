@@ -50,8 +50,10 @@ the door.
      off → `403` verdict `unsigned` and the firmware's unsigned sentence; "damaged" → verdict
      `damaged`; "tampered" → `tampered` (the fake's existing sentences).
    - knob ask → `200 {"state":"confirming","stem":"…","from":"<installed>","to":"<incoming>"}`,
-     and the knob's outcome (the fake answers it at once, as today) goes to `try_*` with the codes
-     `downgrade_not_confirmed` / `confirm_busy`, or installs.
+     and the knob's outcome (the fake answers it at once, as today) goes to `try_*` with the code
+     `downgrade_not_confirmed`, or installs. F14: another card on the glass (or the `busy` knob
+     fixture) is refused before the card is promised: `409 {"error":"confirm_busy",…,"detail":
+     "another question is on the orb's glass; try again"}`, try_* set alike.
    - accepted → `200 {"state":"installing","stem":"…","checked":true}`.
    - every refusal, sync or async, also sets `try_stem`/`try_why` and the new `try_error`; a post
      clears them first; a success leaves them empty. The listing writes `"try_error"` right after

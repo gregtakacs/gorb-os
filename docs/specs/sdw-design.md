@@ -307,3 +307,14 @@ Each step is under about 1500 lines and passes the full gate.
 7. **Should the site's `/setup` pre-select the erase for an orb it recognises as The Orb
    OS?** *Recommend: yes, pre-selected for The Orb OS and off for everything else.* The knob
    press still decides.
+
+## Implementation notes (sdw-1..4, 2026-11-21)
+
+- The lints §5 put in `host_sd_test.py` live in `tools/host_sdw_test.py` instead, beside the
+  core they guard; its `--mutations` run covers core, boot step, doors and the PSRAM pin.
+- `orb_sdw_door` returns its answer as a constant string, so the glue can call it inside the
+  card's spinlock. A `busy` answer on the page reads as the waiting card and polls.
+- The confirmed press writes the NVS record from the LVGL task (the setup screen is a still QR).
+- The hub's allowlist leaves `/api/v1/setup/sdwipe` out: its setup path is the serial verb.
+- Built with `idf.py size`: DIRAM .bss and DIRAM used are unchanged from `i8-cleanup`
+  (99,256 / 219,831); the statics are PSRAM.

@@ -4,7 +4,7 @@ Owner's request (2026-11-21): "I also think the firmware needs to have an option
 reset/wipe the SD card during setup. Otherwise things already on there may interfere with
 our stuff."
 
-Status: design only. Nothing here is built yet. Citations are to branch `i8-cleanup` at a85cd62e.
+Status: approved by greg 2026-11-21 (all seven owner questions ruled as recommended). Citations are to branch `i8-cleanup` at a85cd62e.
 
 **The short version.** The setup page (and the serial setup door) gets an **Erase SD card**
 action. Asking for it puts a card on the orb's setup screen: press the knob to erase, or turn
@@ -283,6 +283,8 @@ Each step is under about 1500 lines and passes the full gate.
 | sdw-4 page and bench | the `HTML_LANDING` section, `host_setup_page_test.py`, the §5.1 bench run on Bronze, user-guide line | 600 |
 
 ## Owner questions
+
+**Ruled by greg 2026-11-21: as recommended**, all seven. The recommended answer below is the ruling.
 
 1. **Reformat, or delete files one by one?** *Recommend: reformat in place (§3).* It's
    complete and fast. Deleting one by one misses long, dot and read-only names, and is slow

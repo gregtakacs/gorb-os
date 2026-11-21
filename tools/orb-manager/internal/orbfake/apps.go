@@ -15,12 +15,9 @@ import (
 	"fmt"
 	"hash/crc32"
 	"net/http"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"weak"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 )
@@ -428,7 +425,7 @@ func (o *Orb) serveApps(w http.ResponseWriter) {
 		// its own pair untouched by this.
 		owed = `,"restart_owed":[` + strings.Join(q, ",") + `],"try_stem":` +
 			strconv.Quote(o.tryStem) + `,"try_why":` + strconv.Quote(o.tryStemWhy) +
-			`,"try_error":` + strconv.Quote(o.installExtra().tryCode)
+			`,"try_error":` + strconv.Quote(o.tryStemCode)
 	}
 	writeJSON(w, 200, fmt.Sprintf(
 		`{"mounted":true,"card":%q,"count":%d,"apps":[%s],"installed":[%s]%s%s}`,
@@ -646,28 +643,10 @@ var AppInstallCodes = map[string]int{
 	"flash":                   0,
 }
 
-// installState is the install door's state beyond the try pair the Orb already holds:
-// the code beside it (try_error) and the refusal a test filed with SetInstallRefusal. It
-// lives in a side table keyed weakly by the Orb so this step changes apps.go alone (i6-2's
-// file list); every read and write happens under o.mu, and the entry goes with its Orb.
-type installState struct {
-	tryCode               string
-	refuseCode, refuseWhy string
-}
-
-var installStates sync.Map // weak.Pointer[Orb] -> *installState
-
-// installExtra returns o's install state, creating it on first use. Callers hold o.mu.
-func (o *Orb) installExtra() *installState {
-	key := weak.Make(o)
-	if x, ok := installStates.Load(key); ok {
-		return x.(*installState)
-	}
-	x, loaded := installStates.LoadOrStore(key, &installState{})
-	if !loaded {
-		runtime.AddCleanup(o, func(k weak.Pointer[Orb]) { installStates.Delete(k) }, key)
-	}
-	return x.(*installState)
+// installRefusal is a refusal a test filed with SetInstallRefusal: the code word and the
+// ladder's sentence. The zero value files nothing.
+type installRefusal struct {
+	code, why string
 }
 
 // installVerdict is one run of the K1 ladder over a card row: the refusal it reached
@@ -707,7 +686,7 @@ func jsonStr(s string) string {
 // carries (version for same_version, verdict for signature), then detail.
 func (o *Orb) installRefusalLocked(stem, slug, code, why, extraKey, extraVal string) (int, string) {
 	o.tryStem, o.tryStemWhy = slug, why
-	o.installExtra().tryCode = code
+	o.tryStemCode = code
 	status := AppInstallCodes[code]
 	if status == 0 {
 		return 0, ""
@@ -736,8 +715,7 @@ func (o *Orb) SetInstallRefusal(code, why string) {
 	if _, ok := AppInstallCodes[code]; code != "" && !ok {
 		code = "install_failed"
 	}
-	x := o.installExtra()
-	x.refuseCode, x.refuseWhy = code, why
+	o.installRefuse = installRefusal{code: code, why: why}
 }
 
 // serveAppInstall mirrors h_apps_install after F7 (i6-1): the door posts the job and
@@ -761,7 +739,7 @@ func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.tryStem, o.tryStemWhy = "", ""
-	o.installExtra().tryCode = ""
+	o.tryStemCode = ""
 	if o.Busy {
 		writeJSON(w, 409, `{"error":"a card job is already running"}`)
 		return
@@ -938,12 +916,12 @@ func (o *Orb) installGateLocked(a *CardApp) installVerdict {
 			return v
 		}
 	}
-	if x := o.installExtra(); x.refuseCode != "" {
-		if v.ask || AppInstallCodes[x.refuseCode] == 0 {
-			v.lateCode, v.lateWhy = x.refuseCode, x.refuseWhy
+	if f := o.installRefuse; f.code != "" {
+		if v.ask || AppInstallCodes[f.code] == 0 {
+			v.lateCode, v.lateWhy = f.code, f.why
 			return v
 		}
-		return installVerdict{code: x.refuseCode, why: x.refuseWhy}
+		return installVerdict{code: f.code, why: f.why}
 	}
 	return v
 }

@@ -116,6 +116,12 @@ type Orb struct {
 	stagedWhy  string
 	calls      []string
 
+	// tryStemCode is the code word beside tryStem/tryStemWhy (F7, i6-1: h_apps_list's
+	// try_error), and installRefuse the refusal a test filed with SetInstallRefusal. Both
+	// under mu, like the try pair.
+	tryStemCode   string
+	installRefuse installRefusal
+
 	// Card is the SD card id h_sd reports when mounted.
 	Card string
 	// Mounted answers "is there a card at all".

@@ -1412,6 +1412,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("/api/orb/pair/status", s.requireControl(http.HandlerFunc(s.h_orbPairStatus)))
 	mux.Handle("/api/orb/paired/remove", s.requireControl(http.HandlerFunc(s.h_orbPairedRemove)))
 	mux.Handle("/api/orb/keys", s.requireControl(http.HandlerFunc(s.h_orbKeys)))
+	// Which way the Reset dialog's settings reset travels: the LAN K2b ask when the
+	// orb is paired and answers, the cable otherwise (resetpath.go, F15).
+	mux.Handle("/api/orb/reset/path", s.requireControl(http.HandlerFunc(s.h_orbResetPath)))
 	// Read-only USB console: a port operation, because holding the cable to read it
 	// must exclude a flash for the same reason writing one does.
 	mux.Handle("/api/console", s.requireControl(http.HandlerFunc(s.handleConsole)))

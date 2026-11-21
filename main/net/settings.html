@@ -150,6 +150,16 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
 .order .t{flex:1;min-width:0}
 .order button{width:36px;height:32px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--well);color:var(--fg);font:inherit;cursor:pointer}
 .order button:disabled{opacity:.3;cursor:default}
+/* the drag handle: a finger or a mouse carries the row (pointer events, so phones too) */
+.order .grip{cursor:grab;touch-action:none;color:var(--dim);font-size:18px;line-height:1;padding:4px 2px;user-select:none}
+.order li.drag{background:var(--hi);box-shadow:var(--shadow);position:relative;z-index:2}
+.order.dragging{user-select:none}
+/* the Apps fold: an app's name line is a heading, and its options sit inside its own panel */
+#apps>details>summary{font-weight:600;font-size:16px}
+#apps>details>summary .sub{font-weight:400}
+#apps>details[open]{background:var(--well);border-radius:var(--r);margin:4px -8px 8px;padding:0 8px;border-top-color:transparent}
+#apps>details[open]+details{border-top-color:transparent}
+#apps>details>.body{border-left:2px solid var(--acc);padding:0 0 8px 12px;margin:0 0 4px 2px}
 /* the destructive buttons (owner, 2026-11-21: each asks first) */
 button.act.bad{color:var(--bad);border-color:var(--bad)}
 .row.dimmed{opacity:.55}
@@ -1658,6 +1668,10 @@ function drawOrder() {
   ol.innerHTML = "";
   o.forEach(function (slug, i) {
     var li = el("li"), t = TITLES[slug] || slug;
+    var grip = el("span", "grip", "\u283f");
+    grip.setAttribute("aria-hidden", "true");                 /* the arrows are the keyboard's way */
+    grip.addEventListener("pointerdown", function (e) { dragRow(e, li, slug); });
+    li.appendChild(grip);
     li.appendChild(el("span", "n", String(i + 1)));
     li.appendChild(el("span", "t", t));
     var up = el("button", "", "\u2191"), dn = el("button", "", "\u2193");
@@ -1672,6 +1686,38 @@ function drawOrder() {
     li.appendChild(dn);
     ol.appendChild(li);
   });
+}
+// A row carried by its handle: it follows the pointer through the list, the others make room,
+// and the new place is saved on the let-go, the way a step of the arrows is.
+function dragRow(e, li, slug) {
+  e.preventDefault();
+  var ol = $("order"), from = Array.prototype.indexOf.call(ol.children, li);
+  li.classList.add("drag");
+  ol.classList.add("dragging");
+  var move = function (ev) {
+    var rows = Array.prototype.slice.call(ol.children), y = ev.clientY;
+    for (var k = 0; k < rows.length; k++) {
+      var r = rows[k];
+      if (r === li) continue;
+      var b = r.getBoundingClientRect();
+      if (y < b.top + b.height / 2) { if (r.previousSibling !== li) ol.insertBefore(li, r); return; }
+    }
+    if (ol.lastChild !== li) ol.appendChild(li);
+  };
+  /* on the document, not the handle: moving the row in the list drops the handle's pointer
+   * capture, and the let-go then lands on whatever is under the finger */
+  var up = function () {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    document.removeEventListener("pointercancel", up);
+    li.classList.remove("drag");
+    ol.classList.remove("dragging");
+    var to = Array.prototype.indexOf.call(ol.children, li);
+    if (to !== from) moveApp(slug, to - from); else drawOrder();
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", up);
+  document.addEventListener("pointercancel", up);
 }
 function moveApp(slug, by) {
   var o = dialOrder(), i = o.indexOf(slug), j = i + by;

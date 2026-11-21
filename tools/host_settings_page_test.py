@@ -178,6 +178,10 @@ def main():
     check('$("storage").addEventListener("toggle"' in js and "st.total_mb" in js and '"System/Maps"' in js
           and '"Photos"' in js and '"themes"' in js,
           "Storage: the card's total and free, and what takes it, counted when the fold opens")
+    dr = fn("dragRow")
+    check('document.addEventListener("pointerup", up)' in dr and "moveApp(slug, to - from)" in dr,
+          "a row dragged by its handle is saved on the let-go, heard on the document (moving the row "
+          "drops the handle's capture)")
     check("!have[c.slug]" in ca, "Install and Delete are offered for the card's apps that are not installed")
     check('"/api/v1/apps/install?id=" + encodeURIComponent(c.stem)' in fn("installApp"),
           "Install names the card package by its stem")

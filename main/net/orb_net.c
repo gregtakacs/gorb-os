@@ -2738,7 +2738,8 @@ static esp_err_t h_status(httpd_req_t *req)
          * dimmed stuck true is the whole diagnosis of "it will not wake". */
         "\"idle\":{\"on\":%s,\"dimmed\":%s,\"since_s\":%u,\"timeout_s\":%u,"
         "\"lit_pct\":%u,\"dim_pct\":%u,\"wakes\":%u,\"worst_mg\":%d,"
-        "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u},"
+        "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u,"
+        "\"moves\":%u,\"glass\":\"%s\"},"
         "\"rst\":%d,\"rst_name\":\"%s\",%s%s"
         "\"apps\":%s}",
         s_sta_up      ? "connected"    :
@@ -2801,6 +2802,8 @@ static esp_err_t h_status(httpd_req_t *req)
         idle_lit_pct, idle_dim_pct, idle_wakes, idle_worst_mg, idle_worst_dk,
         (unsigned)idle_dim_activity_count(),
         (unsigned)idle_dim_level_write_fail_count(),
+        (unsigned)idle_dim_moves(),                   /* §68: pick-ups under the idle app */
+        (orb_app_current() && orb_app_current()->slug) ? orb_app_current()->slug : "",
         rst, rst_nm, panic_json ? panic_json : "", photo_json ? photo_json : "",
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 
@@ -7560,9 +7563,10 @@ static esp_err_t carousel_send(httpd_req_t *req)
         httpd_resp_send_chunk(req, b, HTTPD_RESP_USE_STRLEN);
         first = false;
     }
-    char t[96];
-    snprintf(t, sizeof t, "],\"rotate\":{\"on\":%s,\"every_s\":%lu}}", r.on ? "true" : "false",
-             (unsigned long)r.every_s);
+    char t[96 + 2 * ORB_ROTATION_SLUG], e_idle[2 * ORB_ROTATION_SLUG];
+    json_put(e_idle, sizeof e_idle, r.idle);                 /* §68: the idle app, "" = none */
+    snprintf(t, sizeof t, "],\"rotate\":{\"on\":%s,\"every_s\":%lu},\"idle\":\"%s\"}",
+             r.on ? "true" : "false", (unsigned long)r.every_s, e_idle);
     httpd_resp_send_chunk(req, t, HTTPD_RESP_USE_STRLEN);
     return httpd_resp_send_chunk(req, NULL, 0);
 }
@@ -7608,6 +7612,17 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
     if (httpd_query_key_value(body, "rotate", v, sizeof v) == ESP_OK) { on = v[0] == '1'; touched = true; }
     if (httpd_query_key_value(body, "every_s", v, sizeof v) == ESP_OK) { every = (uint32_t)strtoul(v, NULL, 10); touched = true; }
     if (!why && (touched || have_apps)) why = orb_rotation_set(on, every, have_apps ? apps : NULL);
+    /* §68: idle=<slug> names the idle app (it turns the rotation off), idle= clears it. A slug
+     * must be an installed app: the setting never names one that is not there. */
+    const bool have_idle = strncmp(body, "idle=", 5) == 0 || strstr(body, "&idle=") != NULL;
+    if (!why && have_idle) {
+        if (httpd_query_key_value(body, "idle", v, sizeof v) != ESP_OK) v[0] = '\0';
+        const orb_app_t *ia = v[0] ? orb_app_find_slug(v) : NULL;
+        if (v[0] && (!ia || !ia->installed || ia->kind != ORB_APP_KIND_APP))
+            why = "the idle app is not an installed app";
+        else
+            orb_rotation_set_idle(v);
+    }
     if (why) {
         char b[160], e[120];
         json_put(e, sizeof e, why);

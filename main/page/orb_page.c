@@ -570,6 +570,7 @@ esp_err_t orb_page_h_page(httpd_req_t *req)
         const char *tok = tok_need(u.slug);
         if (tok == NULL)
             return page_send(req, "503 Service Unavailable", S_TOOMANY, S_RETRY5);
+        orb_page_os_presence(u.slug, true);     /* §68: the page opened — its app on the glass */
         return page_redirect(req, u.slug, tok);
     }
 
@@ -613,6 +614,7 @@ esp_err_t orb_page_h_api(httpd_req_t *req)
     const orb_page_route_t *route = reg_find(slug, rest, req->method);
     if (route == NULL)
         return refuse_json(req, "404 Not Found", J_NOROUTE);
+    orb_page_os_presence(slug, false);          /* §68: the page is in use */
     if (o == 1) {                               /* a null-Origin pass: the page may read the answer back */
         (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "null");
         (void)httpd_resp_set_hdr(req, "Vary", "Origin");

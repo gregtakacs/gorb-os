@@ -42,6 +42,11 @@ orb_page_card_t orb_page_os_card(void);
 /* Ruling 28: an app page (a file or a route) is being served — the gallery stands still. */
 void orb_page_os_activity(void);
 
+/* §68 (owner, 2026-11-20): a phone page for app `slug` is in use. entry: it was just opened (its
+ * token issued), which puts the app on the glass; every passed API call renews the hold that
+ * keeps the rotation and the idle app off for about a minute after the last one. */
+void orb_page_os_presence(const char *slug, bool entry);
+
 /* One piece of an installed build's editor region under one card lock
  * (orb_app_region_pread's contract, restated without the `why` the page server does not
  * read): n <= ORB_PAGE_PIECE bytes at off, or n == 0 for the region's size alone.

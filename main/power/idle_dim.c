@@ -191,6 +191,13 @@ static const char *TAG = "idle_dim";
 static volatile uint32_t s_last_ms;           /* last touch, from any source     */
 static volatile uint32_t s_user_pct = 100;    /* where the dial sits while awake */
 static volatile bool     s_dimmed;
+/* §68 (owner, 2026-11-20): the idle app. While the OS names one the glass never dims (the idle
+ * app comes up instead), and while it is up the motion detector watches the LIT glass at the dark
+ * rate and counts each pick-up for the router, which switches back on it. */
+static volatile bool     s_os_hold;
+static volatile bool     s_watch;
+static volatile bool     s_rebase;              /* the watch just began: re-seed the rest vector */
+static volatile uint32_t s_moves;               /* motion one-shots counted while watching */
 /* The wake task's handle, so a knob touch on the LVGL task can pull it off its
  * dark-tick sleep and restore the face now (ulTaskNotifyTake below) rather than
  * after the remaining 50 ms. Written once in idle_dim_init before the task can
@@ -440,10 +447,20 @@ static void idle_task(void *arg)
          * zero exactly when it is needed. Awake this costs one 6-byte burst read a
          * second, on a bus the frame flush dwarfs. */
 #if CONFIG_ORB_IDLE_MOTION_ENABLE
+        if (s_rebase) {                     /* §68: the watch measures from where it began */
+            s_rebase = false;
+            motion.have_base = false;
+            wake.run = 0;
+        }
         int16_t a[3];
         if (imu_read_accel(a) == ESP_OK) {
             const bool trip = idle_motion_decide(&motion, a, thresh);
-            if (idle_motion_wake_decide(&wake, trip, need) && s_dimmed) {
+            const bool fired = idle_motion_wake_decide(&wake, trip, need);
+            if (fired && s_watch && !s_dimmed) {
+                s_moves++;                      /* §68: a pick-up under the idle app */
+                ESP_LOGI(TAG, "motion under the idle app: x %d y %d z %d", a[0], a[1], a[2]);
+            }
+            if (fired && s_dimmed) {
                 /* The log the whole diagnosis needs: a motion wake that nobody
                  * caused is the failure the owner sees as "it never stays dimmed",
                  * and from the outside it is indistinguishable from a timer that
@@ -487,7 +504,7 @@ static void idle_task(void *arg)
          * the app's third voice around the elapsed test. */
         const bool want = idle_dim_app_decide(now, s_last_ms,
                                               s_timeout_ms, s_enabled,
-                                              s_app_hold, s_app_until_ms);
+                                              s_app_hold || s_os_hold, s_app_until_ms);
         if (want != s_dimmed) {
             /* Ask the panel first, believe it second. The write is the fact; the
              * flag is a claim about it, and a claim the next tick cannot retry is
@@ -514,7 +531,7 @@ static void idle_task(void *arg)
             }
             s_dimmed = idle_dim_level_apply_decide(want, s_dimmed, wrote);
         }
-        per = pdMS_TO_TICKS(s_dimmed ? TICK_MS_DARK : TICK_MS_LIGHT);
+        per = pdMS_TO_TICKS((s_dimmed || s_watch) ? TICK_MS_DARK : TICK_MS_LIGHT);
     }
 }
 
@@ -770,6 +787,17 @@ uint8_t idle_dim_user_level(void)
     return (uint8_t)s_user_pct;
 }
 
+void idle_dim_os_hold(bool on) { s_os_hold = on; }
+
+void idle_dim_watch_motion(bool on)
+{
+    if (on && !s_watch) s_rebase = true;
+    s_watch = on;
+    if (s_idle_task) xTaskNotifyGive(s_idle_task); /* to the fast poll now, not in a second */
+}
+
+uint32_t idle_dim_moves(void) { return s_moves; }
+
 uint32_t idle_dim_ms_since_touch(void)
 {
     /* One subtraction of the same unsigned clock the task compares, so the
@@ -829,6 +857,9 @@ esp_err_t idle_dim_set_timeout_s(uint32_t s)  { (void)s; return ESP_ERR_NOT_SUPP
  * that can report that it is not dimmed. */
 uint32_t idle_dim_ms_since_touch(void)         { return 0; }
 uint32_t idle_dim_motion_wakes(void)           { return 0; }
+void     idle_dim_os_hold(bool on)             { (void)on; }
+void     idle_dim_watch_motion(bool on)        { (void)on; }
+uint32_t idle_dim_moves(void)                  { return 0; }
 int      idle_dim_worst_mg(void)               { return 0; }
 int      idle_dim_worst_dark_mg(void)          { return 0; }
 /* 100, not 0: with the dim compiled out the panel keeps the 0xFF its own init

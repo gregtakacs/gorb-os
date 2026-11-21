@@ -38,6 +38,7 @@ select,input[type=number],input[type=text],input[type=password]{background:#0f11
 input[type=number]{width:5.5em}
 input[type=range]{width:150px;accent-color:var(--acc)}
 input[type=color]{width:3.2em;height:2.3em;padding:2px;background:#0f1115;border:1px solid var(--line);border-radius:8px}
+.hidden{display:none}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
 .seg button{background:transparent;color:var(--dim);border:0;padding:8px 14px;font:inherit;cursor:pointer}
 .seg button+button{border-left:1px solid var(--line)}
@@ -89,14 +90,30 @@ h2+div>.app:first-child{border-top:0}
 <section>
   <h2>Display</h2>
   <div class="row">
-    <div class="lab">Dim when idle<div class="help">The dial dims after the timeout; turning or pressing the knob wakes it.</div></div>
-    <div class="ctl" id="dim"></div>
+    <div class="lab">When idle<div class="help" id="idlehelp"></div></div>
+    <div class="ctl" id="mode"></div>
+  </div>
+  <div class="row hidden" id="rotrow">
+    <div class="lab">Every</div>
+    <div class="ctl"><select id="every" aria-label="Rotate every"></select></div>
+  </div>
+  <div class="row hidden" id="rotapps">
+    <div class="lab">Apps in the rotation</div>
+    <div class="ctl" id="rapps"></div>
+  </div>
+  <div class="row hidden" id="idlerow">
+    <div class="lab">Idle app<div class="help">Comes up when the orb is idle and stays lit; a turn, a press or picking it up goes back.</div></div>
+    <div class="ctl"><select id="idleapp" aria-label="Idle app"></select></div>
   </div>
   <div class="row">
-    <div class="lab">Timeout</div>
-    <div class="ctl"><input type="number" id="to" min="1" max="120" step="1" aria-label="Timeout in minutes"><span class="sub">min</span></div>
-    <div class="msg" id="dmsg"></div>
+    <div class="lab">Idle after</div>
+    <div class="ctl"><input type="number" id="to" min="1" max="120" step="1" aria-label="Idle after, in minutes"><span class="sub">min</span></div>
   </div>
+  <div class="row" id="dimrow">
+    <div class="lab">Dim when idle<div class="help">The dial dims when it goes idle; turning or pressing the knob wakes it.</div></div>
+    <div class="ctl" id="dim"></div>
+  </div>
+  <div class="msg" id="dmsg"></div>
 </section>
 
 <section>
@@ -256,6 +273,77 @@ $("nm").onchange = function () {
     document.title = (NAME || "Orb") + " settings";
   }, function () { $("nm").value = NAME; });
 };
+
+// ---- when idle (§68): stay, rotate apps, or one idle app — the carousel route's store ----
+var ROT_EVERY = [[10, "10 s"], [30, "30 s"], [60, "1 min"], [300, "5 min"], [900, "15 min"], [3600, "1 hour"]];
+var IDLE_HELP = ["The app on the glass stays.", "The dial moves along the apps below while nobody touches it.",
+                 "The idle app comes up when the orb is idle; a turn, a press or picking it up goes back."];
+var CAR = null;
+function postForm(url, kv) {
+  return call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                     body: new URLSearchParams(kv).toString() });
+}
+function idleMode(c) { return c.idle ? 2 : c.rotate.on ? 1 : 0; }
+function loadIdle() {
+  return call("/api/v1/carousel").then(function (c) {
+    CAR = c;
+    var box = $("mode"), m = idleMode(c);
+    box.innerHTML = "";
+    var s = seg(["Stay", "Rotate apps", "Show an app"], m, function (i) {
+      var kv = i === 0 ? { rotate: "0", idle: "" }
+             : i === 1 ? { rotate: "1" }
+             : { idle: c.idle || pickIdle(c) };
+      if (i === 2 && !kv.idle) { say($("dmsg"), "there is no app to show", true); return; }
+      saving($("dmsg"), postForm("/api/v1/carousel", kv)).then(loadIdle);
+    });
+    box.appendChild(s);
+    drawIdle(c);
+  });
+}
+function pickIdle(c) {                         /* the gallery when there is one, else the first */
+  var g = c.apps.filter(function (a) { return a.slug === "gallery"; })[0] || c.apps[0];
+  return g ? g.slug : "";
+}
+function drawIdle(c) {
+  var m = idleMode(c);
+  $("idlehelp").textContent = IDLE_HELP[m];
+  $("rotrow").classList.toggle("hidden", m !== 1);
+  $("rotapps").classList.toggle("hidden", m !== 1);
+  $("idlerow").classList.toggle("hidden", m !== 2);
+  $("dimrow").classList.toggle("hidden", m === 2);   /* an idle app is never dimmed */
+  var ev = $("every");
+  ev.innerHTML = "";
+  var known = ROT_EVERY.some(function (e) { return e[0] === c.rotate.every_s; });
+  (known ? ROT_EVERY : ROT_EVERY.concat([[c.rotate.every_s, c.rotate.every_s + " s"]])).forEach(function (e) {
+    var o = el("option", "", e[1]); o.value = String(e[0]); ev.appendChild(o);
+  });
+  ev.value = String(c.rotate.every_s);
+  ev.onchange = function () {
+    saving($("dmsg"), postForm("/api/v1/carousel", { rotate: "1", every_s: ev.value })).then(loadIdle, loadIdle);
+  };
+  var ra = $("rapps");
+  ra.innerHTML = "";
+  c.apps.forEach(function (a) {
+    var l = el("label"), cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = !!a.rotate;
+    cb.onchange = function () {
+      a.rotate = cb.checked;
+      var on = c.apps.filter(function (x) { return x.rotate; }).map(function (x) { return x.slug; });
+      saving($("dmsg"), postForm("/api/v1/carousel", { rotate: "1", apps: on.join(",") })).then(loadIdle, loadIdle);
+    };
+    l.appendChild(cb);
+    l.appendChild(document.createTextNode(" " + a.title));
+    ra.appendChild(l);
+  });
+  var ia = $("idleapp");
+  ia.innerHTML = "";
+  c.apps.forEach(function (a) { var o = el("option", "", a.title); o.value = a.slug; ia.appendChild(o); });
+  ia.value = c.idle || pickIdle(c);
+  ia.onchange = function () {
+    saving($("dmsg"), postForm("/api/v1/carousel", { idle: ia.value })).then(loadIdle, loadIdle);
+  };
+}
 
 // ---- display: the dial's DISPLAY page ----
 function loadDisplay() {
@@ -937,7 +1025,7 @@ $("rp").onclick = function () {
 };
 
 function fail(e) { $("sub").textContent = "could not reach the orb: " + e.message; }
-[loadStatus, loadDisplay, loadUnits, loadSound, loadLocs].forEach(function (f) { f().then(null, fail); });
+[loadStatus, loadIdle, loadDisplay, loadUnits, loadSound, loadLocs].forEach(function (f) { f().then(null, fail); });
 loadMaps();
 // the theme rows want the apps' titles, so the apps answer first
 loadApps().then(loadThemes, function (e) { fail(e); return loadThemes(); }).then(null, fail);

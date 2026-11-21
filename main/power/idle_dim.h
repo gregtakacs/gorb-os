@@ -133,6 +133,15 @@ esp_err_t idle_dim_app_request(const char *slug, uint32_t timeout_s, bool hold);
  *  revoke a first one's hold. */
 void idle_dim_app_release(const char *slug);
 
+/* ---- §68 (owner, 2026-11-20): the OS's idle app ------------------------------
+ * The router's, never an app's. os_hold: an idle app is named, so the glass never dims (it
+ * shows the idle app instead). watch_motion: the idle app is up, so the detector watches the
+ * lit glass at the dark rate and counts each pick-up; moves() is that count, which the router
+ * compares to switch back. */
+void     idle_dim_os_hold(bool on);
+void     idle_dim_watch_motion(bool on);
+uint32_t idle_dim_moves(void);
+
 /** What /api/v1/status shows: whether any app ask is live, and whose. */
 bool        idle_dim_app_hold(void);
 const char *idle_dim_app_holder(void);

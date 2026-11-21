@@ -22,6 +22,7 @@
 #include "orb_jobs.h"          /* orb_jobs_busy */
 #include "orb_sd.h"            /* orb_sd_ensure_mounted */
 #include "orb_photo.h"         /* ruling 28 revised: orb_photo_page_card */
+#include "input_router.h"      /* §68: a page in use holds the rotation and the idle app off */
 #include "orb_page.h"          /* ORB_PAGE_APPS_MAX, ORB_PAGE_PIECE — the bounds pinned below */
 #include "orb_page_zip.h"      /* ORB_PZ_CD_MAX — the same 32 KB the zip reader caps at */
 #include "lwip/sockets.h"      /* setsockopt SO_LINGER, the shape sock_abort_on_close uses */
@@ -93,6 +94,8 @@ void orb_page_os_free(void *p)
  * which is what makes the signal "the page is on the card now" rather than "a page was open a
  * minute ago": the gallery yields its worker to a live lease and goes on when it lapses. */
 void orb_page_os_activity(void) { orb_photo_page_card(); }
+
+void orb_page_os_presence(const char *slug, bool entry) { input_router_page_activity(slug, entry); }
 
 void orb_page_os_abort(httpd_req_t *req)
 {

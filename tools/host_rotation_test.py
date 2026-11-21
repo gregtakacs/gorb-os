@@ -25,6 +25,12 @@ ROOT = os.path.dirname(HERE)
 SRC = os.path.join(ROOT, "main", "app", "orb_rotation.c")
 
 MUTATIONS = [
+    ("    if (on) s_rot.idle[0] = '\\0';", "    ;"),
+    ("        s_rot.on = false;                                  /* §68: one or the other */", "        ;"),
+    ("    s_rot.idle[0] = '\\0';                                  /* §68 rule 4: back to Dim */", "    ;"),
+    ("    if (cur && !strcmp(cur, idle)) return false;", "    ;"),
+    ("    if (!idle || !idle[0] || held) return false;", "    if (!idle || !idle[0]) return false;"),
+    ("    return idle_ms >= timeout_ms;", "    return idle_ms > timeout_ms;"),
     ("if (!in_set(r, walk[cur])) return -1;", ";"),
     ("if (quiet_us < (int64_t)r->every_s * 1000000) return -1;", "if (quiet_us < (int64_t)r->every_s * 1000) return -1;"),
     ("const int i = (cur + k) % n;", "const int i = cur + k < n ? cur + k : n - 1;"),
@@ -80,6 +86,28 @@ int main(void)
     CK(orb_rotation_pick(&r, walk, 4, 3, 10 * MIN) == -1, "the only app taking part stays");
     orb_rotation_set(true, 60, ""); orb_rotation_get(&r);
     CK(r.n == 0, "an empty list leaves no app taking part");
+
+    /* §68 (owner, 2026-11-20): the rotation or one idle app, never both */
+    orb_rotation_set(true, 60, "clock,radar"); orb_rotation_set_idle("gallery"); orb_rotation_get(&r);
+    CK(!r.on && !strcmp(r.idle, "gallery") && r.n == 2,
+       "naming an idle app turns the rotation off (its apps kept for when it comes back)");
+    orb_rotation_set(true, 60, NULL); orb_rotation_get(&r);
+    CK(r.on && r.idle[0] == 0, "turning the rotation on clears the idle app");
+    orb_rotation_set_idle("gallery"); orb_rotation_set(false, 120, NULL); orb_rotation_get(&r);
+    CK(!strcmp(r.idle, "gallery") && r.every_s == 120,
+       "an interval change with the rotation left off keeps the idle app");
+    orb_rotation_forget("radar"); orb_rotation_get(&r);
+    CK(!strcmp(r.idle, "gallery"), "uninstalling another app leaves the idle app alone");
+    orb_rotation_forget("gallery"); orb_rotation_get(&r);
+    CK(r.idle[0] == 0 && !r.on, "uninstalling the idle app leaves the setting at Dim (rule 4)");
+    orb_rotation_set_idle("gallery"); orb_rotation_set_idle(""); orb_rotation_get(&r);
+    CK(r.idle[0] == 0, "an empty name clears it");
+    CK(orb_rotation_idle_due("gallery", "clock", 600000, 600000, 0), "idle the whole timeout: due");
+    CK(!orb_rotation_idle_due("gallery", "clock", 599999, 600000, 0), "a millisecond short: not yet");
+    CK(!orb_rotation_idle_due("gallery", "gallery", 900000, 600000, 0), "already up: nothing to do");
+    CK(!orb_rotation_idle_due("gallery", "clock", 900000, 600000, 1), "a phone page in use holds it off");
+    CK(!orb_rotation_idle_due("", "clock", 900000, 600000, 0), "no idle app: never");
+    CK(orb_rotation_idle_due("gallery", NULL, 900000, 600000, 0), "from no app at all: due");
     printf(fails ? "%d of %d FAILED\n" : "all %d checks pass\n", fails ? fails : checks, checks);
     return fails ? 1 : 0;
 }

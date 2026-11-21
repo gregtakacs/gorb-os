@@ -63,6 +63,7 @@ static void save(void)
     join(buf, sizeof buf, s_rot.apps, s_rot.n);
     nvs_set_str(h, "apps", buf);
     nvs_set_u8(h, "on", s_rot.on ? 1 : 0);
+    nvs_set_str(h, "idle", s_rot.idle);
     nvs_set_u32(h, "every", s_rot.every_s);
     nvs_commit(h);
     nvs_close(h);
@@ -85,12 +86,16 @@ void orb_rotation_init(void)
         s_rot.n = orb_rotation_csv(buf, s_rot.apps, ORB_ROTATION_MAX);
     uint8_t on = 0;
     if (nvs_get_u8(h, "on", &on) == ESP_OK) s_rot.on = on != 0;
+    sz = sizeof s_rot.idle;
+    if (nvs_get_str(h, "idle", s_rot.idle, &sz) != ESP_OK) s_rot.idle[0] = '\0';
+    if (s_rot.idle[0]) s_rot.on = false;                 /* §68: never both, whatever was stored */
     uint32_t ev = 0;
     if (nvs_get_u32(h, "every", &ev) == ESP_OK && ev >= ORB_ROTATION_MIN_S && ev <= ORB_ROTATION_MAX_S)
         s_rot.every_s = ev;
     nvs_close(h);
-    ESP_LOGI(TAG, "order %d app(s); rotation %s every %lu s over %d app(s)",
-             s_order_n, s_rot.on ? "on" : "off", (unsigned long)s_rot.every_s, s_rot.n);
+    ESP_LOGI(TAG, "order %d app(s); rotation %s every %lu s over %d app(s); idle app %s",
+             s_order_n, s_rot.on ? "on" : "off", (unsigned long)s_rot.every_s, s_rot.n,
+             s_rot.idle[0] ? s_rot.idle : "none");
 #endif
 }
 
@@ -123,10 +128,37 @@ const char *orb_rotation_set(bool on, uint32_t every_s, const char *apps_csv)
     if (every_s < ORB_ROTATION_MIN_S || every_s > ORB_ROTATION_MAX_S)
         return "the interval runs 10 s to a day";
     s_rot.on = on;
+    if (on) s_rot.idle[0] = '\0';                          /* §68: the rotation or the idle app */
     s_rot.every_s = every_s;
     if (apps_csv) s_rot.n = orb_rotation_csv(apps_csv, s_rot.apps, ORB_ROTATION_MAX);
     save();
     return NULL;
+}
+
+void orb_rotation_set_idle(const char *slug)
+{
+    if (slug && slug[0] && strlen(slug) < ORB_ROTATION_SLUG) {
+        snprintf(s_rot.idle, sizeof s_rot.idle, "%s", slug);
+        s_rot.on = false;                                  /* §68: one or the other */
+    } else {
+        s_rot.idle[0] = '\0';
+    }
+    save();
+}
+
+void orb_rotation_forget(const char *slug)
+{
+    if (!slug || !s_rot.idle[0] || strcmp(s_rot.idle, slug)) return;
+    s_rot.idle[0] = '\0';                                  /* §68 rule 4: back to Dim */
+    save();
+}
+
+bool orb_rotation_idle_due(const char *idle, const char *cur, uint32_t idle_ms,
+                           uint32_t timeout_ms, bool held)
+{
+    if (!idle || !idle[0] || held) return false;
+    if (cur && !strcmp(cur, idle)) return false;          /* already up: nothing to do */
+    return idle_ms >= timeout_ms;
 }
 
 bool orb_rotation_takes_part(const char *slug)

@@ -1765,6 +1765,10 @@ void orb_page_os_random(void *dst, size_t n)
 void *orb_page_os_alloc(size_t n) { if (g_nomem) return NULL; return malloc(n); }
 void orb_page_os_free(void *p) { free(p); }
 void orb_page_os_abort(httpd_req_t *req) { (void)req; g_aborts++; }
+static int g_presence, g_presence_entry; static char g_presence_slug[32];
+void orb_page_os_presence(const char *slug, bool entry) {   /* §68 */
+    g_presence++; g_presence_entry += entry ? 1 : 0;
+    snprintf(g_presence_slug, sizeof g_presence_slug, "%s", slug ? slug : ""); }
 void orb_page_os_activity(void) { g_activity++; }  /* ruling 28 revised: the lease's one cheap
                                                    * call; counted per request and said on the
                                                    * line below, so the checks can watch it */
@@ -1924,7 +1928,9 @@ static void say_req(int rc)
     printf(" nch=%d mxch=%ld cls=%d viol=%d osr=%d apr=%d apu=", g_nch, g_mxch, g_closed,
            g_viol, g_osran, g_appran);
     if (g_appran) outhex((const unsigned char *)g_apuri, strlen(g_apuri)); else printf("-");
-    printf(" pn=%ld pmx=%ld ab=%ld act=%ld\n", g_preads, g_maxpiece, g_aborts, g_activity);
+    printf(" pn=%ld pmx=%ld ab=%ld act=%ld prs=%d pre=%d\n", g_preads, g_maxpiece, g_aborts,
+           g_activity, g_presence, g_presence_entry);
+    g_presence = g_presence_entry = 0;
     counters_reset();
     fflush(stdout);
 }
@@ -2243,7 +2249,7 @@ def parse_resp(line):
             hd[k] = v
     out["hd"] = hd
     out["bd"] = bytes.fromhex(out["bd"])
-    for k in ("rc", "nch", "cls", "viol", "osr", "apr", "pn", "pmx", "ab", "mxch", "act"):
+    for k in ("rc", "nch", "cls", "viol", "osr", "apr", "pn", "pmx", "ab", "mxch", "act", "prs", "pre"):
         out[k] = int(out[k])
     out["apu"] = bytes.fromhex(out["apu"]).decode() if out["apu"] != "-" else ""
     return out
@@ -2574,6 +2580,8 @@ def http_checks(h, reg):
           "T-token-shape: the entry 302s to /apps/pagea/<tok>/ — the token is the seeded 16 "
           "bytes in hex (got %r)" % r["hd"].get("Location"))
     check(re.fullmatch(r"[0-9a-f]{32}", TOK_A) is not None, "T-token-shape: 32 lowercase hex")
+    check(r["prs"] == 1 and r["pre"] == 1,
+          "§68: the entry reports the page opened (presence, entry) — its app comes up on the glass")
     note_page("entry 302", r, "/apps/pagea/")
     note_redir("entry", r, "/apps/pagea/")
     r = http_req(h, GM, "/apps/pagea")
@@ -3006,6 +3014,7 @@ def http_checks(h, reg):
     r = http_req(h, GM, "/api/v1/apps/pageb/ping", o=b"null", x=TOK_A.encode())
     check(r["st"] == "403 Forbidden" and r["bd"].decode() == GATE_TOKEN and r["apr"] == 0,
           "T-b-calls-a: pagea's token on pageb's route is the same 403, in the other direction")
+    check(r["prs"] == 0, "§68: a refused call is no presence: a stranger cannot hold the rotation off")
     check(r["act"] == 1,
           "ruling 28 revised: the app-route door stamps the lease once, and one stamp is all "
           "a route that reads no file piece owes (got act=%d)" % r["act"])
@@ -3018,6 +3027,8 @@ def http_checks(h, reg):
     r = http_req(h, GM, "/api/v1/apps/pageb/ping", o=b"null", x=TOK_B.encode())
     check(r["st"] == "200 OK" and r["apr"] == 1,
           "and the same call with its own app's token does run (the refusal above is the token)")
+    check(r["prs"] == 1 and r["pre"] == 0,
+          "§68: a passed route call reports the page in use (presence, not an entry)")
     # A token buys an app's routes only while that app is really before the card: §3.3 step 2's
     # row comes last in the dispatcher, and a registered slug whose row is gone — uninstalled,
     # or a compiled row with no region to read — is refused the 404 sentence before the table is
@@ -3245,6 +3256,13 @@ def http_says():
 # page_mutation_pass). A mutant whose anchor moved is reported, never skipped.
 
 PMUT = [
+    ("§68: the entry stops reporting the page opened",
+     "        orb_page_os_presence(u.slug, true);", "        ;", "page"),
+    ("§68: a route call stops reporting the page in use",
+     "    orb_page_os_presence(slug, false);          /* §68: the page is in use */", "    ;", "page"),
+    ("§68: presence is reported before the token gate, so a stranger holds the rotation off",
+     "    if (!orb_page_owner_ok(req))                /* the seam (§3.6): true today */",
+     "    orb_page_os_presence(slug, false);\n    if (!orb_page_owner_ok(req))                /* the seam (§3.6): true today */", "page"),
     ("ruling 28: the page files stop marking the page in use",
      "esp_err_t orb_page_h_page(httpd_req_t *req)\n{\n    orb_page_os_activity();",
      "esp_err_t orb_page_h_page(httpd_req_t *req)\n{\n    ;", "lints"),

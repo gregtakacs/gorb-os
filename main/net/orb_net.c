@@ -2512,7 +2512,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * runtime and the number here must be what the dial is actually counting
      * against, not what Kconfig once said. */
     const unsigned idle_timeout_s = (unsigned)idle_dim_timeout_s();
-    const unsigned idle_dim_pct   = (unsigned)CONFIG_ORB_IDLE_DIM_PCT;
+    const unsigned idle_dim_pct   = (unsigned)idle_dim_dim_level();
 #else
     /* ORB_IDLE_DIM_TIMEOUT_S and _PCT do not exist in this build — they are
      * depends-on children of the option that is off — so the only honest values
@@ -3521,9 +3521,10 @@ static esp_err_t h_units_post(httpd_req_t *req)
  * ------------------------------------------------------------------------ */
 static esp_err_t display_reply(httpd_req_t *req)
 {
-    char out[64];
-    snprintf(out, sizeof out, "{\"dim\":%d,\"timeout_s\":%lu}",
-             idle_dim_enabled() ? 1 : 0, (unsigned long)idle_dim_timeout_s());
+    char out[96];
+    snprintf(out, sizeof out, "{\"dim\":%d,\"timeout_s\":%lu,\"lit_pct\":%u,\"dim_pct\":%u}",
+             idle_dim_enabled() ? 1 : 0, (unsigned long)idle_dim_timeout_s(),
+             (unsigned)idle_dim_user_level(), (unsigned)idle_dim_dim_level());
     return httpd_resp_sendstr(req, out);
 }
 
@@ -3542,12 +3543,19 @@ static esp_err_t h_display_post(httpd_req_t *req)
     if (!body) return sound_refuse(req, "no memory");
     const int len = sound_body(req, body, NET_SOUND_BODY_MAX);
     if (len < 0) { heap_caps_free(body); return ESP_OK; }
-    long dim = -1, to = -1;
+    long dim = -1, to = -1, lp = -1, dp = -1;
     const bool has_dim = json_int(body, (size_t)len, "dim", &dim);
     const bool has_to  = json_int(body, (size_t)len, "timeout_s", &to);
+    const bool has_lp  = json_int(body, (size_t)len, "lit_pct", &lp);   /* the owner's two levels */
+    const bool has_dp  = json_int(body, (size_t)len, "dim_pct", &dp);
     heap_caps_free(body);
-    if (!has_dim && !has_to) return sound_refuse(req, "no display setting in body");
+    if (!has_dim && !has_to && !has_lp && !has_dp) return sound_refuse(req, "no display setting in body");
     if (has_to && to <= 0) return sound_refuse(req, "timeout_s must be positive");
+    if (has_lp && (lp < (long)IDLE_DIM_LIT_MIN || lp > 100))
+        return sound_refuse(req, "lit_pct runs 5 to 100");
+    if (has_dp && (dp < 0 || dp > 100)) return sound_refuse(req, "dim_pct runs 0 to 100");
+    if (has_lp) idle_dim_set_user_level((uint8_t)lp);
+    if (has_dp) idle_dim_set_dim_level((uint8_t)dp);
     if (has_dim) idle_dim_set_enabled(dim != 0);
     if (has_to)  idle_dim_set_timeout_s(idle_dim_clamp_timeout_s((uint32_t)to));
     return display_reply(req);

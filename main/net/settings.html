@@ -39,6 +39,8 @@ input[type=number]{width:5.5em}
 input[type=range]{width:150px;accent-color:var(--acc)}
 input[type=color]{width:3.2em;height:2.3em;padding:2px;background:#0f1115;border:1px solid var(--line);border-radius:8px}
 .hidden{display:none}
+input[type=range]{accent-color:var(--acc);width:180px;max-width:100%}
+.pct{min-width:3.2em;text-align:right}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
 .seg button{background:transparent;color:var(--dim);border:0;padding:8px 14px;font:inherit;cursor:pointer}
 .seg button+button{border-left:1px solid var(--line)}
@@ -90,6 +92,10 @@ h2+div>.app:first-child{border-top:0}
 <section>
   <h2>Display</h2>
   <div class="row">
+    <div class="lab">Brightness</div>
+    <div class="ctl"><input type="range" id="lit" min="5" max="100" step="5" aria-label="Brightness"><span class="sub pct" id="litv"></span></div>
+  </div>
+  <div class="row">
     <div class="lab">When idle<div class="help" id="idlehelp"></div></div>
     <div class="ctl" id="mode"></div>
   </div>
@@ -112,6 +118,10 @@ h2+div>.app:first-child{border-top:0}
   <div class="row" id="dimrow">
     <div class="lab">Dim when idle<div class="help" id="dimhelp">The dial dims when it goes idle; turning or pressing the knob wakes it.</div></div>
     <div class="ctl" id="dim"></div>
+  </div>
+  <div class="row" id="dimlvl">
+    <div class="lab">Dimmed to<div class="help">0 % turns the glass dark until it wakes.</div></div>
+    <div class="ctl"><input type="range" id="dimp" min="0" max="100" step="5" aria-label="Dimmed brightness"><span class="sub pct" id="dimv"></span></div>
   </div>
   <div class="msg" id="dmsg"></div>
 </section>
@@ -347,15 +357,39 @@ function drawIdle(c) {
   };
 }
 
+// The two brightness levels: the glass follows the slider (a quarter second after it stops), so
+// the level is chosen by looking at the orb, and the orb's answer is what the slider settles on.
+function brightLevel(inp, out, now, key) {
+  var t = 0;
+  inp.value = now;
+  out.textContent = now + " %";
+  inp.oninput = function () {
+    out.textContent = inp.value + " %";
+    clearTimeout(t);
+    t = setTimeout(function () {
+      var b = {}; b[key] = +inp.value;
+      saving($("dmsg"), postJSON("/api/v1/display", b)).then(function (j) {
+        inp.value = j[key]; out.textContent = j[key] + " %";
+      });
+    }, 250);
+  };
+}
+
 // ---- display: the dial's DISPLAY page ----
 function loadDisplay() {
   return call("/api/v1/display").then(function (d) {
     var box = $("dim");
     box.innerHTML = "";
     var s = seg(["Off", "On"], d.dim ? 1 : 0, function (i) {
-      saving($("dmsg"), postJSON("/api/v1/display", { dim: i })).then(function (j) { s.mark(j.dim ? 1 : 0); });
+      saving($("dmsg"), postJSON("/api/v1/display", { dim: i })).then(function (j) {
+        s.mark(j.dim ? 1 : 0);
+        $("dimlvl").classList.toggle("hidden", !j.dim);
+      });
     });
     box.appendChild(s);
+    $("dimlvl").classList.toggle("hidden", !d.dim);
+    brightLevel($("lit"), $("litv"), d.lit_pct, "lit_pct");
+    brightLevel($("dimp"), $("dimv"), d.dim_pct, "dim_pct");
     $("to").value = Math.max(1, Math.round(d.timeout_s / 60));
   });
 }

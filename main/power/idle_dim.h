@@ -82,9 +82,16 @@ void idle_dim_activity(const char *why);
  *  that tells the two apart without a serial cable. */
 uint32_t idle_dim_activity_count(void);
 
-/** Record the level the user wants the dial at (a future menu control calls
- *  this). While dimmed it also counts as a touch, so the change is visible. */
+/** The owner's lit level (2026-11-20, from /api/v1/display lit_pct): what a wake restores and
+ *  what the glass shows now if it is lit. Clamped to IDLE_DIM_LIT_MIN..100, persisted, applied
+ *  at once; it also counts as a touch, so a change made in the dark is seen. */
+#define IDLE_DIM_LIT_MIN 5u     /* a lit glass is never black: 5 % is still readable */
 void idle_dim_set_user_level(uint8_t percent);
+
+/** The owner's dimmed level, 0..100 (0: the glass goes dark), persisted, shown at once if the
+ *  glass is dimmed. Replaces CONFIG_ORB_IDLE_DIM_PCT, which stays the default. */
+esp_err_t idle_dim_set_dim_level(uint8_t percent);
+uint8_t   idle_dim_dim_level(void);
 
 /* ---- the runtime settings, behind the DISPLAY menu ------------------------
  * The Kconfig values are the boot defaults, not the shipped behaviour: the
@@ -256,12 +263,8 @@ uint32_t idle_dim_ms_since_touch(void);
 /** True while the dim level is applied. */
 bool idle_dim_dimmed(void);
 
-/** The level the dial returns to when it wakes, which is the level a brightness
- *  control would set. It is reported on /api/v1/status precisely because it is
- *  NOT yet controllable: nothing in the firmware calls idle_dim_set_user_level(),
- *  so this reads the boot level forever, and a page that shows it as 100 while the
- *  panel was dimmed to 20 tells the difference between a dim that failed to lift
- *  and a level that was never set. */
+/** The level the dial returns to when it wakes: the owner's lit level (100 until one is set).
+ *  Reported on /api/v1/status so "awake" is a number, not a guess. */
 uint8_t idle_dim_user_level(void);
 
 /** How many times motion alone has been credited with a wake, since boot. */

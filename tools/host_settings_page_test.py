@@ -25,7 +25,7 @@ NET = os.path.join(ROOT, "main", "net", "orb_net.c")
 CMAKE = os.path.join(ROOT, "main", "CMakeLists.txt")
 
 BUILTINS = {"fetch", "if", "else", "for", "while", "switch", "return", "typeof", "function", "throw",
-            "catch", "parseInt", "isFinite", "isNaN", "confirm", "setTimeout",
+            "catch", "parseInt", "isFinite", "isNaN", "confirm", "setTimeout", "clearTimeout",
             "encodeURIComponent", "String", "Error", "Math", "JSON"}
 
 
@@ -68,6 +68,13 @@ def main():
     used = set(re.findall(r"(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(", code))
     undef = sorted(used - defs - BUILTINS)
     check(not undef, "the script calls undefined functions: %s" % undef)
+
+    # one name, one function: a second top-level declaration silently replaces the first in the
+    # page's one script scope (2026-11-20: a brightness helper named level() shadowed the map
+    # tiler's, and the Display section never loaded)
+    tops = re.findall(r"(?m)^function ([A-Za-z_$][\w$]*)\s*\(", code)
+    dup = sorted({n for n in tops if tops.count(n) > 1})
+    check(not dup, "the script declares these functions twice (the later one wins): %s" % dup)
 
     # doors: what the page talks to, and that each is a registered route
     doors = sorted(set(re.findall(r'"(/api/v1/[a-z/]+)', js)))

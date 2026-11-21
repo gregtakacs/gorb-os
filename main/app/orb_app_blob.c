@@ -68,6 +68,7 @@ typedef struct {
     ent_t    e[ORB_BLOB_N];
     uint32_t used;                /* PSRAM bytes, a load counted from when it is asked */
     int64_t  off_since_us;        /* 0 while on the glass or empty */
+    bool     shed;                /* §70: this time off the glass, its bodies were sent to the card */
     bool     wipe;                /* blobio: the app's card files go */
 } app_blobs_t;
 
@@ -321,16 +322,58 @@ void orb_blob_service(int app_slot)
     }
 }
 
+/* §70 (owner, 2026-11-21): an app off the glass keeps its bodies on the card, not in PSRAM:
+ * every body in PSRAM is parked (a copy already there frees its PSRAM at once, the rest when
+ * blobio has written them). false with no card to take them: today's rule then stands. */
+bool orb_blob_shed(int app_slot)
+{
+    app_blobs_t *b = of(app_slot);
+    if (!b) return true;
+    for (int i = 0; i < ORB_BLOB_N; i++)               /* a park answers NOT_SUPPORTED with no card */
+        if (b->e[i].buf && orb_blob_park(app_slot, i) == ESP_ERR_NOT_SUPPORTED) return false;
+    return true;
+}
+
+/* Back on the glass before a park began: it is called off, so the body the app is about to
+ * draw is not written and then read straight back. A park already writing finishes. */
+static void unpark_pending(app_blobs_t *b)
+{
+    lock();
+    for (int i = 0; i < ORB_BLOB_N; i++) {
+        ent_t *e = &b->e[i];
+        if (e->job != J_WRITE || e->running || e->orphan || e->jgen != e->gen) continue;
+        e->job = J_NONE;
+        e->done = D_NONE;
+        e->jbuf = NULL;
+    }
+    unlock();
+}
+
 void orb_blob_note_glass(int app_slot, bool on_glass, int64_t now_us)
 {
     app_blobs_t *b = of(app_slot);
     if (!b) return;
     bool any = b->used != 0;
     for (int i = 0; !any && i < ORB_BLOB_N; i++) any = b->e[i].card;
-    if (!any) { b->off_since_us = 0; return; }
-    if (on_glass) { b->off_since_us = 0; return; }
+    if (!any) { b->off_since_us = 0; b->shed = false; return; }
+    if (on_glass) {
+        if (b->off_since_us) unpark_pending(b);
+        b->off_since_us = 0;
+        b->shed = false;
+        return;
+    }
     if (!b->off_since_us) { b->off_since_us = now_us; return; }
-    if (now_us - b->off_since_us >= (int64_t)ORB_BLOB_LINGER_S * 1000000) {
+    const int64_t off = now_us - b->off_since_us;
+    /* a few seconds first: a carousel peek or a quick hop away writes nothing */
+    if (!b->shed && b->used && off >= (int64_t)ORB_BLOB_SHED_S * 1000000) {
+        const uint32_t was = b->used;
+        b->shed = orb_blob_shed(app_slot);
+        if (b->shed) ESP_LOGI(TAG, "slot %d: %u B of bodies to the card, off the glass", app_slot, (unsigned)was);
+    }
+    /* With the card the copies stay there (they hold no PSRAM) until the app frees them; what
+     * is still in PSRAM after the linger (no card, or one that would not take a park) goes as
+     * before. */
+    if (b->used && off >= (int64_t)ORB_BLOB_LINGER_S * 1000000) {
         ESP_LOGI(TAG, "slot %d: %u B freed, and its card copies, after %d min off the glass", app_slot,
                  (unsigned)b->used, ORB_BLOB_LINGER_S / 60);
         orb_blob_free_all(app_slot);

@@ -1310,7 +1310,7 @@ m3ApiRawFunction(imp_net_keep)                /* i32 net_keep(u32 slot) */
     if (!b) m3ApiReturn(ESP_ERR_INVALID_STATE);
     /* §6.21: kept in the glass region (bodies that come and go every few minutes, in the
      * sizes radar frames are, cut the general heap up); the network's copy goes at once */
-    uint8_t *g = orb_glass_alloc_only(len);
+    uint8_t *g = orb_glass_owns(b) ? NULL : orb_glass_alloc_only(len);   /* landed there: kept */
     if (g) { memcpy(g, b, len); heap_caps_free(b); b = g; }
     const esp_err_t e = orb_blob_put(slot_index(s), (int)i, b, len);
     if (e != ESP_OK) orb_glass_free(b);
@@ -2713,12 +2713,13 @@ static int64_t s_room_us;
 void orb_app_want_room(void) { s_room_us = esp_timer_get_time(); }
 
 /* §6.21: the glass region runs short: every app off the glass gives back its lingering
- * kept bodies and maps now. LVGL task (orb_glass_set_reclaim's caller). */
+ * kept bodies (to the card, §70) and maps now. LVGL task (orb_glass_set_reclaim's caller). */
 static void glass_reclaim(void)
 {
     for (int i = 0; i < WASM_N_SLOTS; i++) {
         if (!s_slot[i].rt || s_slot[i].on_glass) continue;
-        if (orb_blob_used(i)) orb_blob_free_all(i);
+        /* §70: to the card, read back on the return (no fetch); freed only with no card */
+        if (orb_blob_used(i) && !orb_blob_shed(i)) orb_blob_free_all(i);
         orb_map_drop(i);
     }
 }
@@ -2742,7 +2743,7 @@ static void wasm_service(orb_app_t *app)
         /* radar-plan §2.3/§2.4: an app's kept bodies and maps go 15 min off the glass. */
         const int64_t now = esp_timer_get_time();
         if (!s->on_glass && s_room_us && now - s_room_us < ROOM_HOLD_US) {
-            if (orb_blob_used(slot_index(s))) orb_blob_free_all(slot_index(s));
+            if (orb_blob_used(slot_index(s)) && !orb_blob_shed(slot_index(s))) orb_blob_free_all(slot_index(s));
             orb_map_drop(slot_index(s));
         }
         orb_blob_service(slot_index(s));             /* §7: what the card worker finished */

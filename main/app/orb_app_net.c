@@ -10,6 +10,7 @@
  * queue (the measurement the feed's own init recorded).
  */
 #include "orb_app_net.h"
+#include "orb_glass.h"        /* §70: a body the general heap cannot hold */
 
 #include <stdio.h>
 #include <stdlib.h>          /* strtoul: the sweep reads its own key names */
@@ -92,7 +93,7 @@ static net_slot_t  *s_reap[ORB_APP_CAP * 2];
 static void net_free(net_slot_t *n)
 {
     if (n->cli) orb_https_free(n->cli);
-    heap_caps_free(n->body);
+    orb_glass_free(n->body);
     heap_caps_free(n->jbuf);
     heap_caps_free(n->req_body);
     heap_caps_free(n);
@@ -139,14 +140,36 @@ static const char *gate(void)
 
 /* ---- the worker ---------------------------------------------------------------- */
 
+/* The body's room to `want` bytes, what it holds kept: the general heap first, and when that
+ * has no block so big (a fragmented day's 70 KB, Gold 2026-11-21: radar's frames failed after
+ * a 200 and backed off ten minutes, so it showed only "now"), the glass region (§70). A body
+ * in the region is never realloc'd; every body is freed with orb_glass_free, which takes
+ * either heap's. */
+static bool body_room(net_slot_t *n, uint32_t want)
+{
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    uint8_t *nb = NULL;
+    if (!n->body || !orb_glass_owns(n->body)) {
+        nb = heap_caps_realloc(n->body, want, caps);       /* a failure leaves the body as it was */
+    } else if ((nb = heap_caps_malloc(want, caps)) != NULL) {
+        memcpy(nb, n->body, n->len);
+        orb_glass_free(n->body);
+    }
+    if (!nb && (nb = orb_glass_alloc_only(want)) != NULL) {
+        if (n->len) memcpy(nb, n->body, n->len);
+        orb_glass_free(n->body);
+    }
+    if (!nb) return false;
+    n->body = nb;
+    n->cap = want;
+    return true;
+}
+
 static bool sink(const char *buf, size_t len, void *ctx)
 {
     net_slot_t *n = ctx;
     if (!buf) {                       /* the length, told first (§6.21): one block that size */
-        if (len <= ORB_APP_NET_BODY_MAX && len > n->cap) {
-            uint8_t *nb = heap_caps_realloc(n->body, len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (nb) { n->body = nb; n->cap = (uint32_t)len; }
-        }
+        if (len <= ORB_APP_NET_BODY_MAX && len > n->cap) (void)body_room(n, (uint32_t)len);
         return true;                  /* a refusal here is the doubling's to meet */
     }
     if (n->len + len > ORB_APP_NET_BODY_MAX) { n->over = true; return false; }
@@ -154,10 +177,7 @@ static bool sink(const char *buf, size_t len, void *ctx)
         uint32_t want = n->cap ? n->cap : 16384u;
         while (want < n->len + len) want *= 2;
         if (want > ORB_APP_NET_BODY_MAX) want = ORB_APP_NET_BODY_MAX;
-        uint8_t *nb = heap_caps_realloc(n->body, want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!nb) { n->over = true; return false; }
-        n->body = nb;
-        n->cap = want;
+        if (!body_room(n, want)) { n->over = true; return false; }
     }
     memcpy(n->body + n->len, buf, len);
     n->len += (uint32_t)len;
@@ -440,7 +460,7 @@ void orb_app_net_free(int slot)
 {
     net_slot_t *n = slot_get(slot, false);
     if (!n || __atomic_load_n(&n->state, __ATOMIC_ACQUIRE) == ORB_NET_BUSY) return;
-    heap_caps_free(n->body);
+    orb_glass_free(n->body);
     n->body = NULL;
     n->len = n->cap = 0;
     if (!n->jbuf) orb_json_begin(&n->json, "", 0);   /* a reader over the body ends here */
@@ -454,7 +474,7 @@ uint8_t *orb_app_net_take(int slot, uint32_t *len)
     if (!n || __atomic_load_n(&n->state, __ATOMIC_ACQUIRE) != ORB_NET_DONE || !n->body || !n->len || n->over)
         return NULL;
     uint8_t *b = n->body;
-    if (n->cap > n->len) {                       /* give back the doubling's slack */
+    if (n->cap > n->len && !orb_glass_owns(b)) {   /* give back the doubling's slack */
         uint8_t *t = heap_caps_realloc(b, n->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (t) b = t;
     }

@@ -128,7 +128,8 @@ def main():
     check("d.page" in po and '"/apps/"' in po, "pageOf takes the page from d.page, and only an /apps/ one")
     pb = js[js.index("function pageBox"):js.index("(function ()", js.index("function pageBox"))] \
         if "function pageBox" in js else ""
-    check('window.open(url, "_blank", "noopener")' in pb, "the page box opens the page in a new tab, noopener")
+    check('window.open(lk === "system" ? url : url + "#look=" + lk, "_blank", "noopener")' in pb,
+          "the page box opens the page in a new tab, noopener, with this page's colours")
     check("if (url) pageBox(p, url)" in js, "no page, no box")
     oa = js[js.index("function openApp"):js.index("function loadApps")] \
         if "function openApp" in js and "function loadApps" in js else "?"

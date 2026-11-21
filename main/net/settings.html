@@ -1123,7 +1123,8 @@ function pageBox(p, url) {
                                                          : title + " has a page of its own."));
   var ob = el("button", "pri", p.slug === "gallery" ? "Manage photos" : "Open " + title + "'s page");
   ob.type = "button";
-  ob.onclick = function () { window.open(url, "_blank", "noopener"); };
+  /* the page's colours go with it: the app's page is sandboxed and keeps nothing of its own */
+  ob.onclick = function () { var lk = lookNow(); window.open(lk === "system" ? url : url + "#look=" + lk, "_blank", "noopener"); };
   box.appendChild(ob);
   p.pane.insertBefore(box, p.pane.firstChild);
   if (PANES[PANE] === p) fit();

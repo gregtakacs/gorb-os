@@ -8546,6 +8546,9 @@ Later the same day (owner):
   plain http on the LAN (on a PC too: refused, "Only secure origins are allowed"). Orb Manager can
   because it is localhost. Search and the map stand for it (owner: "map and city address will
   suffice").
+- **The gallery's page wears the same colours** (owner: "the gallery app's page also match the
+  same look"). Sandboxed, it has no storage of its own, so it follows the system unless the orb's
+  page opened it with its choice (`#look=light|dark`, added by the page box's Manage photos).
 
 ## 68. When idle: dim, rotate, or one idle app — 2026-11-20 (owner, Gold)
 

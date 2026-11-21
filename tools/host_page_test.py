@@ -3686,8 +3686,8 @@ PMUT = [
      '"{\\"slug\\":\\"%s\\",\\"title\\":\\"%s\\",\\"dist\\":\\"%s\\"%s,\\"settings\\":",',
      "lint-net"),
     ("W-open-button: the window opens without the noopener feature",
-     'window.open(url, "_blank", "noopener")',
-     'window.open(url, "_blank")', "lint-html"),
+     'url + "#look=" + lk, "_blank", "noopener")',
+     'url + "#look=" + lk, "_blank")', "lint-html"),
     ("W-open-button: any answer's page is taken, /apps/ or not",
      'typeof d.page === "string" && d.page.slice(0, 6) === "/apps/" ? d.page : ""',
      'd.page !== undefined ? String(d.page) : ""', "lint-html"),
@@ -3921,8 +3921,8 @@ def lint_html_wiring(text):
     check(po != "" and pb != "" and oa != "", "W-open-button: pageOf, pageBox and openApp are where the lint looks")
     check('typeof d.page === "string"' in po and '"/apps/"' in po,
           "W-open-button: the URL is taken under a d.page test, and only an /apps/ one")
-    check(re.search(r"window\.open\(\s*url\s*,\s*\"_blank\"\s*,\s*\"noopener\"\s*\)", pb) is not None,
-          'W-open-button: the button opens window.open(url, "_blank", "noopener")')
+    check(re.search(r"window\.open\([^;]*,\s*\"_blank\"\s*,\s*\"noopener\"\s*\)", pb) is not None,
+          'W-open-button: the button opens window.open(url..., "_blank", "noopener")')
     check("if (url) pageBox(p, url)" in text, "W-open-button: no page, no box")
     check("window.open" not in oa and 'el("div", "row sub", "No settings to change here.")' in oa,
           "W-open-button: the settings fold opens nothing, and says so when it has nothing")

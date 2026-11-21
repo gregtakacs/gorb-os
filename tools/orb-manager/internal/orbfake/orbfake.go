@@ -95,6 +95,10 @@ type Orb struct {
 	confirmBody  string    // ... and this is the body that goes with it
 	confirmKnob  chan bool // the waiter the stash holds pend on; nil until a card is up
 
+	// sdwCard is the setup screen's SD card erase card (sdw-design §4.1): "" none, "waiting"
+	// once POST /api/v1/setup/sdwipe raised it. The double has no knob, so it only ever waits.
+	sdwCard string
+
 	// The staged-commit contract, mirrored field-for-field from main/art/orb_theme.c's
 	// s_up/s_stage_tok: a duplicate refusal KEEPS the verified body (the firmware keeps
 	// the scratch on the card), issues a one-shot token, and the next empty POST with
@@ -343,6 +347,8 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveWifiJoin(w, r)
 	case r.URL.Path == "/api/v1/wifi/ap" && r.Method == http.MethodPost:
 		o.serveWifiAP(w, r)
+	case r.URL.Path == "/api/v1/setup/sdwipe" && r.Method == http.MethodPost:
+		o.serveSetupSdwipe(w, r)
 	case r.URL.Path == "/api/v1/wifi/mode" && r.Method == http.MethodPost:
 		o.serveWifiMode(w, r)
 	case r.URL.Path == "/api/v1/config" && r.Method == http.MethodGet:

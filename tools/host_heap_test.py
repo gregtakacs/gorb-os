@@ -174,7 +174,7 @@ ATTR_BUFFERS = [
     ("net", r"static char s_gate_nonce\["),
     ("net", r"static char host\[80\], boot\[40\]"),
     ("net", r"static char target\[CONFIG_HTTPD_MAX_URI_LEN"),
-    ("net", r"static char body\[ORB_AUTH_BODY_MAX \+ 1\]", 8),
+    ("net", r"static char body\[ORB_AUTH_BODY_MAX \+ 1\]", 9),   # sdw: h_setup_sdwipe's
     ("net", r"static char out\[1024\]", 2),
     ("net", r"static char out\[2048\]"), ("net", r"static char out\[256\]"),
     ("net", r"static char js\[160\]"), ("net", r"static char js\[256\]"),

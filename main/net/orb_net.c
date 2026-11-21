@@ -89,6 +89,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "board_config.h"   /* h_fb: SCREEN_WIDTH/HEIGHT, the row scratch's size */
 #include "orb_sd.h"
 #include "orb_sd_dma.h"
+#include "orb_sdw.h"       /* sdw: the setup erase (sd.wipe, the setup door, SDWIPE) */
 #include "orb_theme.h"
 #if CONFIG_ORB_USB_MTP || CONFIG_ORB_USB_MSC
 #include "orb_usb_mtp.h"   /* §13.3: the share window has no console, so status is its only witness */
@@ -2458,11 +2459,12 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1054 B, full 5738 B, against the
+     * frame grows past what is claimed here. Plain 1054 B, full 5851 B, against the
      * 6144 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
-     * "boot" in both frames too): the plain frame keeps about 5.1 KB of headroom, the
-     * full frame about 406 B — enough, but the full frame is the one to size a new
+     * "boot" in both frames too; sdw's "wipe" and "wipe_card" in the full frame's sd object
+     * took 113 B of it): the plain frame keeps about 5.1 KB of headroom, the
+     * full frame about 293 B — enough, but the full frame is the one to size a new
      * diagnostic against. Both fit with this buffer and the reject bound untouched. */
     EXT_RAM_BSS_ATTR static char json[6144];
 
@@ -2800,7 +2802,7 @@ static esp_err_t h_status(httpd_req_t *req)
          * is the answer to "why will a rescan refuse right now". Both are cache
          * reads (orb_sd.c:255, :290), so the few-Hz poll costs no flash traffic. */
         "\"sd\":{\"mounted\":%s,\"share\":%s,\"card\":\"%s\",\"why\":\"%s\",\"tried\":\"%s\","
-        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u},"
+        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u,\"wipe\":\"%s\",\"wipe_card\":\"%s\"},"
         "\"art_ready\":%s,\"art_bytes\":%u,\"art_pages\":%u,\"art_banks\":%u,\"art_refusals\":%u,\"slot\":\"%s\",\"img\":\"%s\","
         "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\",\"ap\":%s,"
         "\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
@@ -2877,6 +2879,8 @@ static esp_err_t h_status(httpd_req_t *req)
         orb_sd_mounted() ? "true" : "false", orb_sd_share_held() ? "true" : "false",
         orb_sd_card_id(), orb_sd_why(), orb_sd_tried(),
         (unsigned)sd_dma_free, (unsigned)sd_dma_min, (unsigned)sd_dma_falls,
+        orb_sdw_result(),   /* sdw-design §3.1: how this boot's card erase ended, "" none */
+        orb_sdw_card_word_now(),   /* §4.1: the setup screen's erase card, for the page */
         art_bank_ready() ? "true" : "false", (unsigned)art_bank_bytes(),
         (unsigned)art_bank_mmu_pages(), (unsigned)orb_art_resident_count(),
         (unsigned)orb_art_refusals(),
@@ -4670,6 +4674,15 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         return true;                            /* unreachable */
     }
 
+    if (vlen == 6 && !memcmp(line, "SDWIPE", 6)) {
+        /* sdw-design §2: the site's /setup and Orb Manager's erase ask, over the cable. The
+         * same card as the setup page's button, and only in a setup boot; the cable alone
+         * is not enough (ruling 6), so the answer here is WAIT and the knob decides — the
+         * glass prints SDWIPE-ACK confirmed / SDWIPE-NAK declined|expired when it does. */
+        ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));
+        return true;
+    }
+
     if (vlen == 4 && !memcmp(line, "PING", 4)) {
         /* The stamp travels with the ack so a hub with only a lead learns the
          * running version without a reboot-probe: esp_app_get_description is the
@@ -5959,6 +5972,27 @@ static esp_err_t h_factory(httpd_req_t *req)
         ESP_LOGW(TAG, "factory: %s (%s) asks — a reset card is up, the knob decides",
                  who, orb_auth_kind_name(wk));
     return gate_send_json(req, st, out);
+}
+
+/* POST /api/v1/setup/sdwipe — sdw-design §2, §4: the setup page's "Erase SD card". Class
+ * WIFI_SETUP, so the gate opens it unsigned only in a setup boot and only under our own Host
+ * (a foreign Host is step 1's 421; the F16 portal redirect is for GETs and runs no handler).
+ * The answer is orb_sdw_core's whole decision — 409 not_setup outside a setup boot, whoever
+ * signed; 415 json_only; 400 without {"confirm":"ERASE"}; 409 busy — and a 200 only raises
+ * the card on the setup screen. Nothing here can erase: the orb's own knob decides, and the
+ * erase itself runs at the next normal boot (orb_sdw_boot). */
+static esp_err_t h_setup_sdwipe(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    const char *ans = NULL;
+    const int st = orb_sdw_door_answer(s_setup_boot, gate_is_json(req), body, n, &ans);
+    if (st == 200 && strstr(ans, "waiting"))
+        ESP_LOGW(TAG, "sdw: an SD card erase was asked for — a card is up, the knob decides");
+    return st >= 400 ? gate_answer_refusal(req, st, ans) : gate_send_json(req, st, ans);
 }
 
 /* POST /api/v1/factory/wait — the caller's long poll, answered at once: the core
@@ -9593,6 +9627,8 @@ static const char HTML_LANDING[] =
 "input{font:inherit;padding:.5rem;width:100%;box-sizing:border-box;background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:.35rem}"
 ".row{display:flex;gap:.5rem;align-items:center;margin:.5rem 0}"
 "select{font:inherit;padding:.5rem;background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:.35rem;max-width:100%}"
+"#sdw{margin-top:1.4rem;border-top:1px solid #2a2a2a;padding-top:.6rem}#sdwt.ok{color:#8d8}#sdwt.bad{color:#f99}"
+"button:disabled{opacity:.45}"
 "</style></head><body>"
 "<h1>orb setup</h1>"
 "<div id=state>loading&hellip;</div>"
@@ -9601,8 +9637,13 @@ static const char HTML_LANDING[] =
 "<div class=row><input id=pass type=password placeholder='leave empty for open' autocomplete=off autocapitalize=none style='flex:1;min-width:0'><button id=eye>show</button></div>"
 "<div class=row><button id=go>Connect</button><button id=rs>Rescan</button></div></div>"
 "<ul id=ns></ul>"
+/* sdw-design §2: the SD card erase ask. The button only raises a card on the orb's glass:
+   the knob decides, and the erase runs when the orb restarts after joining. */
+"<div id=sdw><b>SD card</b>"
+"<p id=sdwt>Erase everything on the orb's SD card, including files from other firmware. Apps you've installed stay.</p>"
+"<button id=sdwb>Erase SD card</button></div>"
 "<script>"
-"var sel=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false;"
+"var sel=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false,joined=false,sdwTmr=0;"
 "function say(t,c){var e=document.getElementById('state');e.textContent=t;e.className=c||''}"
 "async function j(u,o){var r=await fetch(u,o);if(!r.ok)throw new Error((await r.json()).error||r.status);return r.json()}"
 "async function status(){if(done)return;try{var d=await j('/api/v1/status');fails=0;"
@@ -9625,6 +9666,7 @@ static const char HTML_LANDING[] =
 "li.appendChild(b);ns.appendChild(li)});say('pick your network from the list');}catch(e){scanStop();scanning=0;say('scan failed: '+e.message,'bad')}}"
 "function scan(force){scanStop();scan1(!!force)}"
 "async function join(){if(!sel){say('pick a network first','bad');return}"
+"joined=true;sdwBtn(false);"
 "var p=document.getElementById('pass').value;"
 "say('joining '+sel+'\\u2026');"
 "try{await j('/api/v1/wifi/join',{method:'POST',headers:{'Content-Type':'application/json'},"
@@ -9688,6 +9730,25 @@ orb does not answer. */
 "a.onclick=function(){ack('opening the orb page - you can close this one')};e.appendChild(a);"
 "tip=document.createElement('div');tip.style.color='#9cf';tip.style.marginTop='.4rem';"
 "e.appendChild(tip)}"
+"function sdwSay(t,c){var e=document.getElementById('sdwt');e.textContent=t;e.className=c||''}"
+"function sdwBtn(on){document.getElementById('sdwb').disabled=!on||joined}"
+"function sdwEnd(){clearInterval(sdwTmr);sdwTmr=0}"
+"var SDW_SET='The card will be erased when the orb restarts.';"
+"async function sdwPoll(){try{var d=await j('/api/v1/status');var w=d.sd&&d.sd.wipe_card;"
+"if(w=='confirmed'){sdwEnd();sdwSay(SDW_SET,'ok');return}"
+"if(w=='declined'){sdwEnd();sdwSay('Kept: the card will not be erased.');sdwBtn(true);return}"
+"if(w=='expired'){sdwEnd();sdwSay('No answer on the orb: the card will not be erased.');sdwBtn(true);return}"
+"if(w=='failed'){sdwEnd();sdwSay('Couldn\\'t save the erase: nothing will be erased.','bad');sdwBtn(true)}}catch(e){}}"
+"async function sdwAsk(){sdwBtn(false);"
+"try{var d=await j('/api/v1/setup/sdwipe',{method:'POST',headers:{'Content-Type':'application/json'},"
+"body:JSON.stringify({confirm:'ERASE'})});"
+"if(d.state=='confirmed'){sdwSay(SDW_SET,'ok');return}"
+"sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
+"sdwEnd();sdwTmr=setInterval(sdwPoll,1500)}"
+"catch(e){if(e.message=='busy'){sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
+"sdwEnd();sdwTmr=setInterval(sdwPoll,1500);return}"
+"sdwSay('could not ask the orb: '+e.message,'bad');sdwBtn(true)}}"
+"document.getElementById('sdwb').onclick=sdwAsk;"
 "document.getElementById('go').onclick=join;"
 "document.getElementById('rs').onclick=function(){scan(true)};"
 "document.getElementById('pass').onkeydown=function(e){if(e.key=='Enter')join()};"
@@ -10149,6 +10210,8 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/factory", .method = HTTP_POST, .handler = h_factory },
         { .uri = "/api/v1/factory/wait", .method = HTTP_POST, .handler = h_factory_wait },
         { .uri = "/api/v1/factory/cancel", .method = HTTP_POST, .handler = h_factory_cancel },
+        /* sdw-design §2: the setup page's SD card erase ask; a card, never an erase. */
+        { .uri = "/api/v1/setup/sdwipe", .method = HTTP_POST, .handler = h_setup_sdwipe },
         /* v1.1.18's file manager: one read door, three mutations. /ls answers
          * "what is on my card" for the whole volume, and the mutations reach the
          * whole volume too (orb_sd_fm_path): a row the page lists is a row it can

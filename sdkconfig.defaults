@@ -284,6 +284,11 @@ CONFIG_ORB_SD_RETRY_S=30
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=64
 CONFIG_FATFS_CODEPAGE_437=y
+# sdw (docs/specs/sdw-design.md §4.3): FatFs's own buffers, f_mkfs's 4 KB work buffer among
+# them, come from PSRAM. This is IDF's default with SPIRAM on and the built sdkconfig already
+# has it; pinned because CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384 would otherwise send the
+# card erase's buffer to internal RAM.
+CONFIG_FATFS_ALLOC_PREFER_EXTRAM=y
 
 # The /api/v1/screen bench door (plan §7 item 7). Tracked here because a new
 # Kconfig `default y` does NOT materialize into an existing local sdkconfig —

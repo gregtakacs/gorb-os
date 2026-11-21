@@ -721,6 +721,7 @@ var Routes = []Route{
 	{"/api/v1/wifi/scan", http.MethodGet, ClassWifiSetup},
 	{"/api/v1/wifi/join", http.MethodPost, ClassWifiSetup},
 	{"/api/v1/wifi/ap", http.MethodPost, ClassWifiSetup},
+	{"/api/v1/setup/sdwipe", http.MethodPost, ClassWifiSetup}, // sdw-design §4.2
 	{"/api/v1/wifi/mode", http.MethodPost, ClassWifi},
 	{"/api/v1/reprov", http.MethodPost, ClassWifi},
 	{"/api/v1/ota", http.MethodPost, ClassFirmware},

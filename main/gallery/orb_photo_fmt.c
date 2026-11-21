@@ -189,6 +189,32 @@ bool gal_fit_leaf(const char *album, const char *leaf, int n, char out[ORB_GAL_N
     return true;
 }
 
+void gal_sheet_rec_pack(uint8_t hdr[ORB_GAL_SHEET_HDR], const char key[ORB_GAL_KEY_HEX + 1],
+                        uint16_t len)
+{
+    hdr[0] = 'T';
+    hdr[1] = 'H';
+    memcpy(hdr + 2, key, ORB_GAL_KEY_HEX);
+    hdr[14] = (uint8_t)(len & 0xFF);
+    hdr[15] = (uint8_t)(len >> 8);
+}
+
+bool gal_sheet_rec_parse(const uint8_t hdr[ORB_GAL_SHEET_HDR], char key[ORB_GAL_KEY_HEX + 1],
+                         uint16_t *len)
+{
+    if (hdr[0] != 'T' || hdr[1] != 'H') return false;
+    for (int i = 0; i < ORB_GAL_KEY_HEX; i++) {
+        const uint8_t c = hdr[2 + i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    const uint16_t n = (uint16_t)(hdr[14] | (uint16_t)hdr[15] << 8);
+    if (n == 0 || n > ORB_GAL_SHEET_REC_MAX) return false;
+    memcpy(key, hdr + 2, ORB_GAL_KEY_HEX);
+    key[ORB_GAL_KEY_HEX] = '\0';
+    *len = n;
+    return true;
+}
+
 /* ---- the sniff (design §5.1-2) -------------------------------------------------------- */
 
 /* One JPEG segment walk over a head: the answer is the marker at the cursor, the flags what it

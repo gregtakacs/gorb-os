@@ -2530,6 +2530,269 @@ int orb_photo_peek_heal(const char *key, uint32_t size)
     return wrote;
 }
 
+/* ---- gal8 (owner, 2026-11-20): the thumbnail sheet, cache/thumbs.bin -------------------
+ * Every READY photo's 96 px thumbnail as a small JPEG in one append-only file (the record format
+ * is orb_photo_fmt.h's), so the phone's page loads them all in one request: a .th is 18 KB and
+ * one FAT open in a directory of five files a photo, and the card reads ~570 KB/s.
+ *
+ * Nothing is rebuilt as a job of its own. The table below is the file's directory (key, offset,
+ * length of each key's last record), read once after a boot or a remount by stepping over the
+ * bodies; a READY row the table does not hold is healed by the pass that meets it — its .th read,
+ * encoded, appended — which covers a fresh conversion, a moved photo (a new path is a new key)
+ * and every photo from before the sheet alike; a re-conversion forgets its key first, so the new
+ * crop's thumbnail is appended and the last record wins. Dead records (deleted, moved, re-cropped)
+ * stay until they are the larger part of a file worth rewriting, and then one pass copies the
+ * live ones to a temp file and renames it over. The page reads whatever is there and keeps the
+ * last record per key that its list still names. */
+typedef struct { char key[ORB_GAL_KEY_HEX + 1]; uint32_t off; uint16_t len; } gal_sheet_ent_t;
+#define GAL_SHEET_LEAF   "thumbs.bin"
+#define GAL_SHEET_TMP    "thumbs.tmp"
+#define GAL_SHEET_QUAL   70
+#define GAL_SHEET_SLACK  (128u * 1024u)    /* dead bytes worth a rewrite, and more than the live */
+static gal_sheet_ent_t *gal_sheet;         /* PSRAM, ORB_GAL_MAX_FILES entries */
+static uint32_t gal_sheet_n, gal_sheet_end, gal_sheet_dead;
+static bool     gal_sheet_loaded;
+static volatile uint32_t gal_dbg_sheet_heals;
+
+/* The sheet's own name in the cache directory, through the one path builder (the host fixture
+ * maps it onto its card as it maps every cache file): "thumbs.bin", or "thumbs.tmp" mid-rewrite. */
+static bool sheet_path(const char *leaf, char *out, size_t cap)
+{
+    orb_file_src_t src;
+    memset(&src, 0, sizeof src);
+    snprintf(src.dir, sizeof src.dir, "%s", orb_photo_cache_dir());
+    snprintf(src.ext, sizeof src.ext, "%s", strcmp(leaf, GAL_SHEET_TMP) == 0 ? ".tmp" : ".bin");
+    src.max_entries = ORB_GAL_MAX_FILES;
+    return orb_files_path(&src, "thumbs", out, cap);
+}
+
+static int sheet_find(const char *key)
+{
+    for (uint32_t i = 0; i < gal_sheet_n; i++)
+        if (memcmp(gal_sheet[i].key, key, ORB_GAL_KEY_HEX) == 0) return (int)i;
+    return -1;
+}
+
+/* A remount or a rewrite starts the directory over; the next load reads the file again. */
+static void sheet_reset(void)
+{
+    gal_sheet_loaded = false;
+    gal_sheet_n = gal_sheet_end = gal_sheet_dead = 0;
+}
+
+/* One record's header read and its body stepped over, the table told: false at the end of the
+ * good part (a header that does not parse, or a body the file does not hold). Under a hold. */
+static bool sheet_take(FILE *f, uint32_t *off)
+{
+    uint8_t h[ORB_GAL_SHEET_HDR];
+    char key[ORB_GAL_KEY_HEX + 1];
+    uint16_t len = 0;
+    if (fread(h, 1, sizeof h, f) != sizeof h || !gal_sheet_rec_parse(h, key, &len)) return false;
+    if (fseek(f, len, SEEK_CUR) != 0) return false;
+    const long at = ftell(f);
+    if (at < 0 || (uint32_t)at != *off + ORB_GAL_SHEET_HDR + len) return false;   /* a cut body */
+    const int i = sheet_find(key);
+    if (i >= 0) {
+        gal_sheet_dead += ORB_GAL_SHEET_HDR + gal_sheet[i].len;
+        gal_sheet[i].off = *off;
+        gal_sheet[i].len = len;
+    } else if (gal_sheet_n < ORB_GAL_MAX_FILES) {
+        memcpy(gal_sheet[gal_sheet_n].key, key, sizeof key);
+        gal_sheet[gal_sheet_n].off = *off;
+        gal_sheet[gal_sheet_n].len = len;
+        gal_sheet_n++;
+    }
+    *off += ORB_GAL_SHEET_HDR + len;
+    return true;
+}
+
+/* Read the directory, a walk batch of headers per hold with the page and a tick between, the way
+ * the walk reads a folder. An append writes from where the good part ends. */
+static bool sheet_load(void)
+{
+    if (gal_sheet_loaded) return true;
+    if (gal_sheet == NULL) {
+        gal_sheet = PB_HEAP(1, (size_t)ORB_GAL_MAX_FILES * sizeof *gal_sheet);
+        if (gal_sheet == NULL) return false;
+    }
+    sheet_reset();
+    char path[192];
+    if (!sheet_path(GAL_SHEET_LEAF, path, sizeof path)) return false;
+    FILE *f = NULL;
+    if (!card_hold()) return false;
+    f = fopen(path, "rb");
+    card_release();
+    uint32_t off = 0;
+    bool more = f != NULL;                            /* no file yet: an empty sheet */
+    while (more) {
+        gal_yield_page();
+        if (!card_hold()) { fclose(f); return false; }   /* the card went: load again later */
+        for (int k = 0; more && k < ORB_GAL_WALK_BATCH; k++) more = sheet_take(f, &off);
+        card_release();
+        fx_yield();
+    }
+    if (f != NULL) {                                 /* the directory read's handle, under the card */
+        if (card_hold()) { fclose(f); card_release(); }
+    }
+    gal_sheet_end = off;
+    gal_sheet_loaded = true;
+    return true;
+}
+
+/* A re-conversion's crop is a new thumbnail under the same key: forget it, and the heal appends. */
+#ifdef ORB_PHOTO_HOST_TEST
+void orb_fx_sheet_reset(void) { sheet_reset(); }   /* the suite's reboot of the directory */
+#endif
+
+void orb_photo_sheet_forget(const char *key)
+{
+    const int i = sheet_find(key);
+    if (i < 0) return;
+    gal_sheet_dead += ORB_GAL_SHEET_HDR + gal_sheet[i].len;
+    gal_sheet[i] = gal_sheet[--gal_sheet_n];
+}
+
+/* The .th (96 x 96 RGB565) as a JPEG in out; its length, or 0. Its working memory is PSRAM. */
+static int sheet_encode(const uint16_t *th, uint8_t *out, int cap)
+{
+    jpeg_enc_config_t ec = { 0 };
+    ec.width = PB_TH; ec.height = PB_TH;
+    ec.src_type = JPEG_PIXEL_FORMAT_RGB888;
+    ec.subsampling = JPEG_SUBSAMPLE_420;
+    ec.quality = GAL_SHEET_QUAL;
+    s_jpeg_internal = false;
+    jpeg_enc_handle_t h = NULL;
+    if (jpeg_enc_open(&ec, &h) != JPEG_ERR_OK) return 0;
+    const int bs = PB_TH * 16 * 3;
+    uint8_t *blk = PB_HEAP(1, (size_t)bs);
+    int len = 0;
+    for (int by = 0; blk != NULL && by < PB_TH / 16; by++) {
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < PB_TH; x++) {
+                const uint16_t v = th[(by * 16 + y) * PB_TH + x];
+                uint8_t *o = blk + ((size_t)y * PB_TH + (size_t)x) * 3;
+                const uint8_t r = (uint8_t)((v >> 11) & 31), g = (uint8_t)((v >> 5) & 63),
+                              b = (uint8_t)(v & 31);
+                o[0] = (uint8_t)(r << 3 | r >> 2);
+                o[1] = (uint8_t)(g << 2 | g >> 4);
+                o[2] = (uint8_t)(b << 3 | b >> 2);
+            }
+        int n = 0;
+        const jpeg_error_t e = jpeg_enc_process_with_block(h, blk, bs, out, cap, &n);
+        if (e < JPEG_ERR_OK) { len = 0; break; }       /* an error; a block taken is positive */
+        if (e == JPEG_ERR_OK && n > 0) len = n;            /* the frame's last block: the image */
+    }
+    PB_HEAP_FREE(blk);
+    jpeg_enc_close(h);
+    return (len > 0 && len < cap) ? len : 0;
+}
+
+/* One READY photo into the sheet: 1 appended, 0 nothing to do or not now (the next pass asks
+ * again). Its .th must be whole; a photo whose .th is missing waits for its conversion. */
+int orb_photo_sheet_heal(const char *key)
+{
+    if (!sheet_load() || sheet_find(key) >= 0) return 0;
+    char th_path[192], path[192];
+    if (!orb_photo_cache_path(key, ".th", th_path, sizeof th_path) ||
+        !sheet_path(GAL_SHEET_LEAF, path, sizeof path)) return 0;
+    const size_t th_bytes = (size_t)PB_TH * PB_TH * 2;
+    uint16_t *th = PB_HEAP(1, th_bytes);
+    uint8_t *jpg = PB_HEAP(1, ORB_GAL_SHEET_REC_MAX);
+    int wrote = 0;
+    if (th != NULL && jpg != NULL) {
+        size_t got = 0;
+        gal_yield_page();                                 /* ruling 28 revised: the page goes first */
+        if (card_hold()) {
+            FILE *f = fopen(th_path, "rb");
+            if (f != NULL) {
+                got = fread(th, 1, th_bytes, f);
+                if (fgetc(f) != EOF) got = 0;             /* longer than a .th: not one */
+                fclose(f);
+            }
+            card_release();
+            fx_yield();
+        }
+        const int n = got == th_bytes ? sheet_encode(th, jpg, ORB_GAL_SHEET_REC_MAX) : 0;
+        if (n > 0 && gal_sheet_n < ORB_GAL_MAX_FILES) {
+            uint8_t h[ORB_GAL_SHEET_HDR];
+            gal_sheet_rec_pack(h, key, (uint16_t)n);
+            gal_yield_page();
+            if (card_hold()) {
+                FILE *f = fopen(path, "r+b");
+                if (f == NULL) f = fopen(path, "wb");
+                bool ok = f != NULL && fseek(f, (long)gal_sheet_end, SEEK_SET) == 0 &&
+                          fwrite(h, 1, sizeof h, f) == sizeof h &&
+                          fwrite(jpg, 1, (size_t)n, f) == (size_t)n;
+                if (f != NULL && fclose(f) != 0) ok = false;
+                card_release();
+                fx_yield();
+                if (ok) {
+                    memcpy(gal_sheet[gal_sheet_n].key, key, ORB_GAL_KEY_HEX + 1);
+                    gal_sheet[gal_sheet_n].off = gal_sheet_end;
+                    gal_sheet[gal_sheet_n].len = (uint16_t)n;
+                    gal_sheet_n++;
+                    gal_sheet_end += ORB_GAL_SHEET_HDR + (uint32_t)n;
+                    gal_dbg_sheet_heals++;
+                    wrote = 1;
+                } else {
+                    sheet_reset();                        /* the file is not what we think: reread */
+                }
+            }
+        }
+    }
+    PB_HEAP_FREE(th);
+    PB_HEAP_FREE(jpg);
+    return wrote;
+}
+
+/* Rewrite the sheet with only the records `live` keeps, when the dead are the larger part of a
+ * file worth the I/O. live(key) answers whether a row still names the key. Answers 1 rewritten,
+ * 0 not owed or not now. The temp file is the prune's to clear if a pass dies mid-way. */
+int orb_photo_sheet_compact(bool (*live)(const char *key))
+{
+    if (!sheet_load()) return 0;
+    uint32_t keep = 0, n_keep = 0;
+    for (uint32_t i = 0; i < gal_sheet_n; i++)
+        if (live(gal_sheet[i].key)) { keep += ORB_GAL_SHEET_HDR + gal_sheet[i].len; n_keep++; }
+    const uint32_t dead = gal_sheet_end - keep;
+    if (dead < GAL_SHEET_SLACK || dead < keep) return 0;
+    char path[192], tmp[192];
+    if (!sheet_path(GAL_SHEET_LEAF, path, sizeof path) || !sheet_path(GAL_SHEET_TMP, tmp, sizeof tmp))
+        return 0;
+    uint8_t *buf = PB_HEAP(1, ORB_GAL_SHEET_HDR + ORB_GAL_SHEET_REC_MAX);
+    if (buf == NULL) return 0;
+    bool ok = true;
+    FILE *in = NULL, *out = NULL;
+    if (card_hold()) {
+        unlink(tmp);
+        in = fopen(path, "rb");
+        out = fopen(tmp, "wb");
+        ok = in != NULL && out != NULL;
+        card_release();
+        fx_yield();
+    } else ok = false;
+    for (uint32_t i = 0; ok && i < gal_sheet_n; i++) {
+        if (!live(gal_sheet[i].key)) continue;
+        const size_t n = ORB_GAL_SHEET_HDR + gal_sheet[i].len;
+        gal_yield_page();
+        if (!card_hold()) { ok = false; break; }
+        ok = fseek(in, (long)gal_sheet[i].off, SEEK_SET) == 0 && fread(buf, 1, n, in) == n &&
+             fwrite(buf, 1, n, out) == n;
+        card_release();
+        fx_yield();
+    }
+    if (card_hold()) {
+        if (in != NULL) fclose(in);
+        if (out != NULL && fclose(out) != 0) ok = false;
+        if (ok) { unlink(path); ok = rename(tmp, path) == 0; }
+        if (!ok) unlink(tmp);
+        card_release();
+    }
+    PB_HEAP_FREE(buf);
+    sheet_reset();                                       /* the offsets moved: reread next time */
+    return ok ? 1 : 0;
+}
+
 #ifndef ORB_PHOTO_HOST_TEST
 
 /* ---- what the worker owns -------------------------------------------------------------
@@ -2675,7 +2938,7 @@ int orb_photo_debug(char *b, size_t n)
     return snprintf(b, n, "\"worker\":%u,\"queued\":%u,\"planes\":%u,\"passes\":%u,"
                     "\"rejobs\":%u,\"serve_ms\":%u,\"serve_max\":%u,\"pass_ms\":%u,"
                     "\"hold_ms\":%u,\"read_ms\":%u,\"copy_ms\":%u,\"expand_ms\":%u,"
-                    "\"peeks\":%u,\"peek_ms\":%u,"
+                    "\"peeks\":%u,\"peek_ms\":%u,\"sheet\":%u,\"sheet_heals\":%u,"
                     "\"yield_ms\":%u,\"yields_page\":%u,"
                     "\"plane_st\":\"%s\"", (unsigned)gal_dbg_now,
                     gal_queue ? (unsigned)uxQueueMessagesWaiting(gal_queue) : 0u,
@@ -2685,6 +2948,7 @@ int orb_photo_debug(char *b, size_t n)
                     (unsigned)gal_dbg_hold_ms, (unsigned)gal_dbg_read_ms,
                     (unsigned)gal_dbg_copy_ms, (unsigned)gal_dbg_expand_ms,
                     (unsigned)gal_dbg_peeks, (unsigned)gal_dbg_peek_ms,
+                    (unsigned)gal_sheet_n, (unsigned)gal_dbg_sheet_heals,
                     (unsigned)gal_dbg_yield_ms, (unsigned)gal_dbg_yields_page, st);
 }
 
@@ -2788,6 +3052,7 @@ static bool gal_mount_changed(void)
     if (gen == gal_served_gen) return false;
     gal_served_gen = gen;
     gal_crops_free();                           /* the editor's file: reread it */
+    sheet_reset();                              /* gal8: and the thumbnail sheet's directory */
     return true;
 }
 
@@ -3857,6 +4122,17 @@ static bool gal_pass(const char *only)
  * and the save.  `only` names one file an API call asked for and skips the walk; every
  * other part of a pass is the same, because a served file is a pass that looked at one
  * directory entry. */
+/* gal8: does a row still name this key? The thumbnail sheet's rewrite keeps only these. */
+static bool gal_key_live(const char *key)
+{
+    bool live = false;
+    ix_lock();
+    for (uint32_t r = 0; r < gal_ix.count && !live; r++)
+        live = strncmp(gal_ix.rows[r].key, key, ORB_GAL_KEY_HEX) == 0;
+    ix_unlock();
+    return live;
+}
+
 static bool gal_pass_run(const char *only)
 {
     gal_mount_changed();
@@ -3874,6 +4150,20 @@ static bool gal_pass_run(const char *only)
         const uint32_t before = gal_ix.generation;
         moved = gal_pass_one(only);
         gal_ix.generation = orb_fx_gen_next(before, moved);
+        /* gal8: the one photo an upload or a crop asked for reaches the thumbnail sheet in the
+         * same pass — a new render forgets the old record, and a READY row heals — rather than
+         * waiting for the next whole walk (Gold: a new upload sat a minute out of the sheet) */
+        char k[ORB_GAL_KEY_HEX + 1] = "";
+        bool ready = false;
+        ix_lock();
+        const uint32_t at = gal_find_name(&gal_ix, only);
+        if (at < gal_ix.count) {
+            memcpy(k, gal_ix.rows[at].key, sizeof k);
+            ready = gal_ix.rows[at].status == GAL_READY;
+        }
+        ix_unlock();
+        if (k[0] && moved) orb_photo_sheet_forget(k);
+        if (k[0] && ready) (void)orb_photo_sheet_heal(k);
     } else {
         gal_walk_entry_t *ents = heap_caps_malloc(ORB_GAL_MAX_FILES * sizeof *ents,
                                                  GAL_SCRATCH_FLAGS);
@@ -3933,6 +4223,7 @@ static bool gal_pass_run(const char *only)
                     if (!gal_conv_begin(row->name)) continue;        /* this row is the name held */
                     if (gal_convert_row(row, &quality)) moved = true;
                     gal_conv_end();
+                    orb_photo_sheet_forget(row->key);   /* gal8: a new render, a new thumbnail */
                 } else if (gal_peek_owed(row)) {
                     /* gal6 §6: current plate, no quick look on it. The heal is the cheapest card
                      * work a pass can do for the dial — one file in, one file out, the row not
@@ -3940,7 +4231,13 @@ static bool gal_pass_run(const char *only)
                      * card a computer wrote between boots, up to the glance in one pass. */
                     (void)orb_photo_peek_heal(row->key, row->size);
                 }
+                /* gal8: every READY photo has its record in the thumbnail sheet — a fresh
+                 * render, a moved photo (a new key) and one from before the sheet alike */
+                if (row->status == GAL_READY && !gal_hush_all_live())
+                    (void)orb_photo_sheet_heal(row->key);
             }
+
+            (void)orb_photo_sheet_compact(gal_key_live);   /* gal8: only when mostly dead */
 
             /* the pruning: the keys the merge called dead, and only after a listing that
              * was airtight — the same rule that guarded the merge itself.  Worth a walk of

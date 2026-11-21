@@ -193,6 +193,19 @@ bool gal_photo_path(const char *album, const char *name, char out[ORB_GAL_NAME_M
  * when it cannot be */
 bool gal_fit_leaf(const char *album, const char *leaf, int n, char out[ORB_GAL_NAME_MAX]);
 
+/* gal8 (owner, 2026-11-20): the thumbnail sheet, cache/thumbs.bin — every photo's thumbnail as
+ * a small JPEG in one file, so the phone's page loads them all in one request instead of one
+ * file open and one request each. Append-only records: 16 header bytes ("TH", the photo's key
+ * as 12 lowercase hex, the JPEG's length as a little-endian u16), then the JPEG. A key may
+ * appear more than once (a new crop re-heals it): the last record for a key is its thumbnail. */
+#define ORB_GAL_SHEET_HDR      16
+#define ORB_GAL_SHEET_REC_MAX  8192     /* one 96 px thumbnail's JPEG, with room to spare */
+void gal_sheet_rec_pack(uint8_t hdr[ORB_GAL_SHEET_HDR], const char key[ORB_GAL_KEY_HEX + 1],
+                        uint16_t len);
+/* true with key and len for a well-formed header: the magic, 12 lowercase hex, 1..REC_MAX */
+bool gal_sheet_rec_parse(const uint8_t hdr[ORB_GAL_SHEET_HDR], char key[ORB_GAL_KEY_HEX + 1],
+                         uint16_t *len);
+
 /* 12 lowercase hex of the low 48 bits of FNV-1a 64 over name, a NUL, then size in decimal. */
 void gal_key(const char *name, uint32_t size, char key[ORB_GAL_KEY_HEX + 1]);
 

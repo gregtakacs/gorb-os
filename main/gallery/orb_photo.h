@@ -280,6 +280,16 @@ esp_err_t orb_photo_plane_request_quick(int app_slot, const orb_photo_row_t *row
  * alone, and no memory, a pulled card or a closed write window answers 0 and tries again. */
 int orb_photo_peek_heal(const char *key, uint32_t size);
 
+/* gal8 (owner, 2026-11-20): the thumbnail sheet, cache/thumbs.bin (orb_photo_fmt.h's records).
+ * heal: a READY photo's .th encoded and appended unless the sheet holds its key already; 1 when
+ * written. compact: the sheet rewritten with only the records live() keeps, when the dead are
+ * the larger part of a file worth it; 1 when rewritten. The worker's pass calls both. */
+int orb_photo_sheet_heal(const char *key);
+int orb_photo_sheet_compact(bool (*live)(const char *key));
+/* A re-conversion's new crop is a new thumbnail under the same key: forget the key's record, and
+ * the next heal appends the new one (the last record for a key wins). */
+void orb_photo_sheet_forget(const char *key);
+
 /* The caller's task polls: the state now, *why the fail reason on FAIL and 0 otherwise.
  * OK and FAIL are one-shot: answering one flips the entry to FREE, so a result is adopted
  * or dropped exactly once. */

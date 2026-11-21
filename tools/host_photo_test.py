@@ -375,6 +375,13 @@ int main(void)
             else if (!out[0]) printf("-");
             else print_name(out);
             printf("\n");
+        } else if (!strcmp(cmd, "srec")) {                  /* gal8: hex of 16 header bytes */
+            uint8_t hb[ORB_GAL_SHEET_HDR];
+            const size_t hn = unhex(strsep(&p, " \n"), hb, sizeof hb);
+            char sk[ORB_GAL_KEY_HEX + 1] = "";
+            uint16_t sl = 0;
+            const bool ok = hn == sizeof hb && gal_sheet_rec_parse(hb, sk, &sl);
+            printf("srec %d %s %u\n", ok ? 1 : 0, ok ? sk : "-", (unsigned)sl);
         } else if (!strcmp(cmd, "pfit")) {                  /* album|- name n -> ok leaf */
             char *al = strsep(&p, " \n"), *nm = strsep(&p, " \n");
             const int k = atoi(strsep(&p, " \n"));
@@ -2693,6 +2700,16 @@ def ck_album_edit(d, tmp):
     check(fit("T", "../a.jpg") == (False, None) and fit("T", "a/b.jpg") == (False, None)
           and fit("..", "a.jpg") == (False, None), "a name or album the rule refuses fits nothing")
 
+    # ---- gal8: a thumbnail sheet record's header
+    def srec(b):
+        return d.ask("srec " + b.hex()).split()[1:]
+    good = b"TH" + b"0123456789ab" + bytes([0x4c, 0x0b])
+    check(srec(good) == ["1", "0123456789ab", "2892"], "a sheet header parses: key and length")
+    for bad, why in ((b"TX" + good[2:], "the magic"), (b"TH" + b"0123456789aB" + good[14:], "an upper-case hex digit"),
+                     (b"TH" + b"0123456789az" + good[14:], "a non-hex key"), (good[:14] + b"\x00\x00", "a zero length"),
+                     (good[:14] + bytes([0x01, 0x20]), "a length past 8192")):
+        check(srec(bad)[0] == "0", "a sheet header with %s is refused" % why)
+
     # ---- gal8: the album a row made outside the walk belongs to (an upload's request, filed
     # straight into an album, before the pass that walks it)
     def palb(albs, path):
@@ -4394,6 +4411,25 @@ static void opt_tokens(char *toks)
     }
 }
 
+/* gal8: the thumbnail sheet's driver half — the live set a compaction is told */
+#include <stdbool.h>
+extern int orb_photo_sheet_heal(const char *key);
+extern int orb_photo_sheet_compact(bool (*live)(const char *key));
+extern void orb_photo_sheet_forget(const char *key);
+extern void orb_fx_sheet_reset(void);
+static char fx_live_keys[2048];
+static bool fx_key_live(const char *key)
+{
+    const char *p = fx_live_keys;
+    while (*p) {
+        if (strncmp(p, key, 12) == 0) return true;
+        const char *c = strchr(p, ',');
+        if (!c) break;
+        p = c + 1;
+    }
+    return false;
+}
+
 int main(void)
 {
     const char *r = getenv("FX_ROOT");
@@ -4787,6 +4823,17 @@ int main(void)
                    "hold=%llu read=%llu copy=%llu expand=%llu\n",
                    s, sq, orb_fx_locks, orb_fx_unlocks, orb_fx_yields, orb_fx_yield_viol,
                    th, tr, tc, tx);
+        } else if (!strcmp(cmd, "sheetheal")) {           /* gal8: the thumbnail sheet */
+            printf("sheetheal %d\n", orb_photo_sheet_heal(strsep(&p, " \n")));
+        } else if (!strcmp(cmd, "sheetforget")) {
+            orb_photo_sheet_forget(strsep(&p, " \n"));
+            printf("sheetforget\n");
+        } else if (!strcmp(cmd, "sheetreset")) {
+            orb_fx_sheet_reset();
+            printf("sheetreset\n");
+        } else if (!strcmp(cmd, "sheetcompact")) {        /* live keys, comma separated, or - */
+            snprintf(fx_live_keys, sizeof fx_live_keys, "%s", strsep(&p, " \n"));
+            printf("sheetcompact %d\n", orb_photo_sheet_compact(fx_key_live));
         } else if (!strcmp(cmd, "heal")) {
             char *k = strsep(&p, " \n"), *z = strsep(&p, " \n");
             printf("heal %d\n", orb_photo_peek_heal(k, (uint32_t)strtoul(z, NULL, 10)));
@@ -5637,6 +5684,87 @@ def ck_plane(ed, tmp):
 # that half on a mutated orb_photo_fmt.c, where the engine half is meaningless.
 FMT_ONLY_RUN = [False]
 
+def ck_sheet(ed, tmp):
+    """gal8 (owner, 2026-11-20): the thumbnail sheet, cache/thumbs.bin, on the fixture's card.
+    A heal writes one well-formed record (the .th encoded at 96 px, quality 70); a key it holds,
+    a short .th or a missing one writes nothing; forget then heal appends and the last record
+    wins; a reload reads what the file holds; a cut tail is written over; a compaction keeps
+    exactly the live keys' last records, only once the dead are the larger part."""
+    fx = os.path.join(tmp, "fx")
+    cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
+    sheet = os.path.join(cache, "thumbs.bin")
+    TH = 96 * 96 * 2
+    JPG = 96 * 96 // 8 + 70 * 10 + 16               # the fixture encoder's size for 96 px, q 70
+
+    def clean():
+        ed.ask("reset")
+        ed.ask("planestart")
+        ed.ask("fxmount 1")
+        ed.ask("fxusb 0")
+        os.makedirs(cache, exist_ok=True)
+        if os.path.exists(sheet):
+            os.remove(sheet)
+        ed.ask("sheetreset")
+
+    def th(key, n=TH):
+        with open(os.path.join(cache, key + ".th"), "wb") as f:
+            f.write(bytes((i * 7) & 0xFF for i in range(n)))
+
+    def records():
+        out, b = [], open(sheet, "rb").read() if os.path.exists(sheet) else b""
+        at = 0
+        while at + 16 <= len(b) and b[at:at + 2] == b"TH":
+            n = b[at + 14] | b[at + 15] << 8
+            if at + 16 + n > len(b):
+                break
+            out.append((b[at + 2:at + 14].decode(), n))
+            at += 16 + n
+        return out, len(b)
+
+    heal = lambda k: int(ed.ask("sheetheal " + k).split()[1])
+    k1, k2, k3, k4 = "a1a1a1a1a1a1", "b2b2b2b2b2b2", "c3c3c3c3c3c3", "d4d4d4d4d4d4"
+    clean()
+    th(k1)
+    check(heal(k1) == 1 and records() == ([(k1, JPG)], 16 + JPG),
+          "a heal appends one record: TH, the key, the JPEG's length, the JPEG (%r)" % (records(),))
+    raw = open(sheet, "rb").read()
+    check(raw[:2] == b"TH" and raw[2:14] == k1.encode() and raw[14] | raw[15] << 8 == JPG,
+          "the header is the format's own sixteen bytes")
+    check(heal(k1) == 0 and records()[1] == 16 + JPG, "a key the sheet holds is not appended again")
+    th(k2, TH - 2)
+    check(heal(k2) == 0 and heal(k3) == 0 and records()[1] == 16 + JPG,
+          "a short .th, or none at all, writes nothing (the photo waits for its render)")
+    th(k2)
+    check(heal(k2) == 1 and [r[0] for r in records()[0]] == [k1, k2], "a second photo appends after")
+    ed.ask("sheetforget " + k1)
+    check(heal(k1) == 1 and [r[0] for r in records()[0]] == [k1, k2, k1],
+          "forget (a new crop) then heal appends the key again: the last record is its thumbnail")
+    ed.ask("sheetreset")
+    check(heal(k1) == 0 and heal(k2) == 0, "after a reboot the directory read back from the file holds both")
+    good = records()[1]                                  # the good part, before the cut tail
+    with open(sheet, "ab") as f:
+        f.write(b"TH" + b"zz" * 6 + b"\x10\x00" + b"garbage")      # a header that does not parse
+    ed.ask("sheetreset")
+    th(k4)
+    check(heal(k4) == 1 and [r[0] for r in records()[0]] == [k1, k2, k1, k4]
+          and os.path.getsize(sheet) == good + 16 + JPG,
+          "a cut tail ends the good part, and the next append writes over it")
+    check(int(ed.ask("sheetcompact " + ",".join((k2, k4))).split()[1]) == 0
+          and len(records()[0]) == 4, "a few dead bytes are not worth a rewrite")
+    for _ in range(80):                                  # crops edited eighty times over
+        ed.ask("sheetforget " + k1)
+        heal(k1)
+    before = len(records()[0])
+    check(int(ed.ask("sheetcompact " + ",".join((k2, k4))).split()[1]) == 1,
+          "with the dead the larger part (%d records), the sheet is rewritten" % before)
+    recs, size = records()
+    check(sorted(r[0] for r in recs) == sorted([k2, k4]) and size == 2 * (16 + JPG)
+          and not os.path.exists(os.path.join(cache, "thumbs.tmp")),
+          "only the live keys' records stand, whole, and no temp file is left (%r)" % (recs,))
+    check(heal(k2) == 0 and heal(k4) == 0 and heal(k1) == 1,
+          "the rewrite's directory is read again: the live are held, a dropped key heals anew")
+
+
 def ck_peek(ed, tmp, d):
     """gal6 §2/§3/§6: the quick look's own file. The pure geometry against python,
     the header as its own signature, the serve that reads it (and the plate it falls
@@ -6258,7 +6386,7 @@ LINT_MUTATIONS = [
      "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n        }",
      "            gal_peek_double((uint16_t *)plane, GAL_PEEK_SIDE);\n            (void)gal_disc_cut((uint16_t *)plane);\n        }"),
     ("the debug line's new fields move behind plane_st", lint_peek, PHOTO_C,
-     "                    \"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\"\n                    "
+     "                    \"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\\\"sheet\\\":%u,\\\"sheet_heals\\\":%u,\"\n                    "
      "\"\\\"yield_ms\\\":%u,\\\"yields_page\\\":%u,\"\n                    \"\\\"plane_st\\\":\\\"%s\\\"\", (unsigned)gal_dbg_now,",
      "                    \"\\\"plane_st\\\":\\\"%s\\\"\", (unsigned)gal_dbg_now,\n                    "
      "\"\\\"peeks\\\":%u,\\\"peek_ms\\\":%u,\"\n                    "
@@ -6303,6 +6431,25 @@ LINT_MUTATIONS = [
 # onto the device, or editing it next month. Every one of them bites somewhere above.
 # ---------------------------------------------------------------------------------------
 MUTATIONS = [
+    # ---- gal8: the thumbnail sheet ----
+    ("the sheet heals a key it already holds (a record per pass)",
+     "    if (!sheet_load() || sheet_find(key) >= 0) return 0;", "    if (!sheet_load()) return 0;", "photo"),
+    ("a .th of the wrong length is encoded anyway",
+     "        const int n = got == th_bytes ? sheet_encode(th, jpg, ORB_GAL_SHEET_REC_MAX) : 0;",
+     "        const int n = got > 0 ? sheet_encode(th, jpg, ORB_GAL_SHEET_REC_MAX) : 0;", "photo"),
+    ("an append writes at the file's end, after a cut tail, not over it",
+     "                bool ok = f != NULL && fseek(f, (long)gal_sheet_end, SEEK_SET) == 0 &&",
+     "                bool ok = f != NULL && fseek(f, 0, SEEK_END) == 0 &&", "photo"),
+    ("forget leaves the key held: a new crop never reaches the sheet",
+     "    gal_sheet[i] = gal_sheet[--gal_sheet_n];", "    (void)i;", "photo"),
+    ("the rewrite runs whatever the dead come to",
+     "    if (dead < GAL_SHEET_SLACK || dead < keep) return 0;", "    (void)dead;", "photo"),
+    ("the rewrite keeps the dead too",
+     "        if (!live(gal_sheet[i].key)) continue;\n        const size_t n = ORB_GAL_SHEET_HDR",
+     "        const size_t n = ORB_GAL_SHEET_HDR", "photo"),
+    ("a record header with a non-hex key parses",
+     "        const uint8_t c = hdr[2 + i];\n        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;",
+     "        const uint8_t c = hdr[2 + i];\n        (void)c;", "fmt"),
     # ---- gal8-1, ruling 28 revised: the page card lease, in the worker's own half ----
     ("the worker stops yielding between its pieces",
      "        gal_yield_page();               /* ruling 28 revised: between pieces, never inside one */\n",
@@ -6957,6 +7104,7 @@ def main():
             ck_worker_policy(d, ed)
             ck_plane(ed, tmp)
             ck_peek(ed, tmp, d)
+            ck_sheet(ed, tmp)
             ck_canon(ed, tmp)
             ck_lease(ed, tmp)
         finally:

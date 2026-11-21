@@ -409,6 +409,25 @@ static esp_err_t h_gal_thumb(httpd_req_t *req)
     return r;
 }
 
+/* gal8 (owner, 2026-11-20): GET thumbs — the thumbnail sheet, cache/thumbs.bin, as it stands:
+ * every READY photo's thumbnail as a small JPEG in one response (orb_photo_fmt.h's records; the
+ * page keeps the last record per key its list names and asks thumb? for any the sheet lacks).
+ * The size is taken when the file opens, under the card lock, and every append is one locked
+ * write, so a sheet streamed while the worker heals is never a half record. 404 before the first
+ * heal. Never cached: the page's origin is opaque (§69). */
+static esp_err_t h_gal_thumbs(httpd_req_t *req)
+{
+    if (!gal_http_allowed(req))
+        return gal_err(req, "403 Forbidden", "{\"error\":\"not allowed\"}");
+    if (!gal_card_gate(req)) return gal_after();
+    char path[ORB_GAL_NAME_MAX + 64];
+    if (snprintf(path, sizeof path, "%s/thumbs.bin", orb_photo_cache_dir()) <= 0)
+        return gal_err(req, "500 Internal Server Error", "{\"error\":\"no path\"}");
+    gal_cache = "no-store";
+    return gal_stream_file(req, path, "application/octet-stream", "404 Not Found",
+                           "{\"error\":\"no thumbnail sheet yet\"}");
+}
+
 static esp_err_t h_gal_cropjpg(httpd_req_t *req)
 {
     if (!gal_http_allowed(req))
@@ -2174,6 +2193,7 @@ static const orb_page_route_t s_routes[] = {
     { "list",       HTTP_GET,  h_gal_list },
     { "preview",    HTTP_GET,  h_gal_preview },
     { "thumb",      HTTP_GET,  h_gal_thumb },
+    { "thumbs",     HTTP_GET,  h_gal_thumbs },
     { "cropjpg",    HTTP_GET,  h_gal_cropjpg },
     { "orig",       HTTP_GET,  h_gal_orig },
     { "add",        HTTP_POST, h_gal_add },

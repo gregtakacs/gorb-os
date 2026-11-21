@@ -8533,3 +8533,26 @@ idle app … settable/adjustable from the PWA page, all of it." The rulings:
 6. **The orb's own settings page carries all of it**: the mode, the idle app, the rotation's
    interval and its apps, beside the idle timeout. The dial menu's Rotate apps rows and Orb
    Manager's carousel keep working on the same store.
+
+## 69. App pages under the paired auth, still sandboxed — 2026-11-20 (owner)
+
+Ruled ahead of the security merge (docker-boy's integration-6: the K2 gate, pairing, signed
+apps). The owner: "this is the same situation we ran into on orb-studio.net where we ended up
+sandboxing every app's theme editor to their own slug.orb-studio.net domain for the very same
+reason. So sandboxing and no cache is probably the way to go while retaining the paired phone
+auth to the app as well."
+
+1. **An app's page stays sandboxed, for every app, signed or not.** Its script runs in an
+   opaque origin, never the orb's own, so it can never reach the pairing keys the orb's
+   settings page holds or sign anything as the owner. The trust is in the isolation, not in
+   who signed the app — the orb-studio.net rule (each app's editor on its own
+   `<slug>.orb-studio.net`), applied on the orb. The browser cannot cache an opaque origin's
+   files, and that is accepted; speed comes from the orb (the gallery's thumbnails in one
+   file), not from a cache.
+2. **The page sits under the paired auth.** Only a signed, paired caller (a paired phone or
+   Orb Manager) may open `/apps/<slug>/`, which is what issues the page's token; an unpaired
+   caller is refused at the entry. The token is then a key scoped to that one app's routes
+   (`/api/v1/apps/<slug>/…`): the K2 gate gets a page class that admits a request carrying the
+   slug's live token and nothing else, and `orb_page_owner_ok()` (gal5-design §3.6, true until
+   now) becomes that check. A token never reaches another app's routes or any OS route.
+3. **Until the merge,** the gallery's routes keep the token alone, as released in v1.9.0.

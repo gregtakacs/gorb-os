@@ -3351,6 +3351,20 @@ static esp_err_t h_gate(httpd_req_t *req)
         orb_auth_body_arm(&s_gate_body, v.body_want, rq.content_len);
     xSemaphoreGive(s_auth_mu);
 
+    /* F18 (owner ruling 2026-11-21): a question on the glass — a reset or pairing card,
+     * or K1's ask — closes every door that changes what the orb runs, before its handler
+     * reads a byte. Asked after the auth lock is given back: the probe takes it itself
+     * (the other cards' guard), in the ask's own lock order. */
+    if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {
+        /* PSRAM, not h_gate's frame: every route runs on top of this frame */
+        EXT_RAM_BSS_ATTR static char out[160];
+        const int n = orb_auth_glass_busy_json(rq.target, out, sizeof out);
+        const size_t plen = strcspn(rq.target, "?");
+        ESP_LOGW(TAG, "glass: refused %s %.*s confirm_busy — a question is on the glass",
+                 rq.method_str, (int)plen, rq.target);
+        return gate_answer_refusal(req, 409, n > 0 ? out : NULL);
+    }
+
     /* The handler runs with the ctx its row carries, not the gate's copy of that
      * row: nothing in this file reads user_ctx today, and a handler that ever
      * does should read the row it was written for. Restored after the call, so a
@@ -5582,7 +5596,11 @@ static esp_err_t h_ota_body(httpd_req_t *req)
                      running_v, incoming);
             orb_sigstore_downlog("firmware", running_v, incoming);   /* the audit trail before the act */
         } else if (a == ORB_CONFIRM_BUSY) {
-            return ota_refuse(req, "409 Conflict", "{\"error\":\"confirm_busy\"}");
+            /* F18: the same body the glass gate answers (the door has no stem) */
+            EXT_RAM_BSS_ATTR static char busy_js[160];   /* PSRAM (F2) */
+            if (orb_auth_glass_busy_json("", busy_js, sizeof busy_js) < 0)
+                strlcpy(busy_js, "{\"error\":\"confirm_busy\"}", sizeof busy_js);
+            return ota_refuse(req, "409 Conflict", busy_js);
         } else {   /* NO or TIMEOUT — turned away, or nobody home */
             EXT_RAM_BSS_ATTR static char js[256];   /* PSRAM (F2) */
             snprintf(js, sizeof js,

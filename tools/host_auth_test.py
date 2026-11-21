@@ -533,6 +533,19 @@ int main(void)
             emit();
         }
         else if (!strcmp(w, "chk")) v_chk();
+        else if (!strcmp(w, "glassg")) {          /* F18: is this door closed by a card? */
+            char gt[256];
+            txt(gt, sizeof gt, TK_());
+            const int gm = (int)LL();
+            say("%d", orb_auth_glass_gated(gt, gm) ? 1 : 0);
+        }
+        else if (!strcmp(w, "glassj")) {          /* F18: and the body it answers */
+            char gt[256], gj[200];
+            txt(gt, sizeof gt, TK_());
+            const int gc = (int)LL();
+            const int gn = orb_auth_glass_busy_json(gt, gj, (size_t)gc);
+            say("%d:%s", gn, gn > 0 ? gj : "");
+        }
         else if (!strcmp(w, "portal")) {
             char pu[64];
             const char *pap;
@@ -1203,6 +1216,57 @@ def t_replay_store():
              cid="%016x" % 0xfeed, secret=sec)
     check(v.status == 0, "a new caller in a reused slot met the old caller's floor: %r" % v)
     clock()
+
+
+def t_glass_gate():
+    """F18 (owner ruling 2026-11-21): a question card on the glass closes every door that changes
+    what the orb runs, with F14's 409 confirm_busy body; reads and plain card uploads stay open.
+    The gate (h_gate) asks orb_auth_glass_gated, then orb_confirm_would_busy, whose card half is
+    orb_auth_card_held — checked here too, for a RESET card and a pairing card."""
+    POST, GET = 2, 1
+    closed = ["/api/v1/apps/install?id=clock", "/api/v1/apps/install?id=clock&defer=1",
+              "/api/v1/apps/uninstall?id=clock", "/api/v1/ota", "/api/v1/sd/bundle?id=radar-scope",
+              "/api/v1/sd/theme", "/api/v1/sd/theme?overwrite=1"]
+    open_ = [("/api/v1/apps", GET), ("/api/v1/status", GET), ("/api/v1/log", GET),
+             ("/api/v1/sd", GET), ("/api/v1/sd/ls?path=%2F", GET), ("/api/v1/sd/write?path=x", POST),
+             ("/api/v1/sd/app", POST), ("/api/v1/sd/app?overwrite=1", POST),
+             ("/api/v1/factory/cancel", POST), ("/api/v1/factory/wait", POST),
+             ("/api/v1/control/knob", POST), ("/api/v1/control/show", POST),
+             ("/api/v1/pair/wait", POST), ("/api/v1/paired", GET), ("/api/v1/apps/settings", GET),
+             ("/api/v1/apps/install", GET), ("/api/v1/ota", GET), ("/api/v1/otax", POST),
+             ("/api/v1/apps/installx", POST), ("/api/v1/sd/themes", POST), ("", POST)]
+    for t in closed:
+        check(P.v("glassg", hx(t), POST)[1] == "1", "%s is not closed by a card on the glass" % t)
+    for t, m in open_:
+        check(P.v("glassg", hx(t), m)[1] == "0", "%s %s is closed by a card on the glass" % (m, t))
+    sent = "another question is on the orb's glass; try again"
+    for t, stem in [("/api/v1/apps/install?id=clock", "clock"),
+                    ("/api/v1/apps/install?defer=1&id=pomodoro", "pomodoro"),
+                    ("/api/v1/sd/bundle?id=radar-scope.v2", "radar-scope.v2"),
+                    ("/api/v1/ota", None), ("/api/v1/sd/theme?overwrite=1", None),
+                    ('/api/v1/apps/install?id=a"b', None), ("/api/v1/apps/install?id=a%22b", None),
+                    ("/api/v1/apps/install?id=" + "x" * 65, None), ("/api/v1/apps/install?id=", None),
+                    ("/api/v1/apps/install?xid=clock", None)]:
+        r = P.v("glassj", hx(t), 200)[1]
+        n, _, body = r.partition(":")
+        try:
+            j = json.loads(body)
+        except ValueError:
+            j = None
+        check(j == {"error": "confirm_busy", "stem": stem, "detail": sent} and int(n) == len(body),
+              "the glass refusal for %s: %r" % (t[:60], r))
+    check(P.v("glassj", hx("/api/v1/ota"), 40)[1].startswith("-1:"), "a short buffer was overrun")
+    # the card half of orb_confirm_would_busy: a waiting RESET card and a pairing card hold the
+    # glass, and once it is over the doors open again (the same request then goes through)
+    clean_list()
+    check(P.v("held", T0)[1] == "0", "a fresh core holds the glass")
+    rid = asked()
+    check(P.v("held", T0 + 10)[1] == "1", "an armed RESET card does not hold the glass")
+    st = P.v("rcancel", 0, 1, bodj({"reset": rid}))[0]
+    check(st == "200" and P.v("held", T0 + 20)[1] == "0",
+          "a cancelled RESET card still holds the glass (%s)" % st)
+    rid = asked()
+    check(P.v("held", T0 + 121 * 1000)[1] == "0", "a timed-out RESET card (120 s) still holds")
 
 
 def t_body():
@@ -2123,7 +2187,7 @@ def t_boot():
 
 
 # --------------------------------------------------------------------- the run
-TESTS = [t_vectors, t_host, t_portal, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_body, t_pair,
+TESTS = [t_vectors, t_host, t_portal, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
          t_vocab, t_may, t_boot]
@@ -2195,6 +2259,15 @@ MUTATIONS = [
      '        if (0 && memcmp(rp->e[k].n, nce, 16) == 0) return "replayed";'),
     ("a replay leaves the nonce store alone",
      '    rp->e[slot].t = t;', '    rp->e[slot].t = 0;'),
+    ("F18: the OTA door stays open under a card",
+     '    "/api/v1/ota",               /* firmware over Wi-Fi: refused before a byte is staged */',
+     ''),
+    ("F18: a read is closed by a card",
+     '    if (!target || method != ORB_AUTH_M_POST) return false;',
+     '    if (!target) return false;'),
+    ("F18: the stem echoes any byte",
+     "                      c == '-' || c == '_' || c == '.')) { k = 0; break; }",
+     "                      c == '-' || c == '_' || c == '.' || c == '\"')) { k = 0; break; }"),
     ("F17: the floor is not checked, so an evicted nonce replays",
      '    if (t <= rp->floor) return "replayed";', '    if (0) return "replayed";'),
     ("F17: eviction does not raise the floor",

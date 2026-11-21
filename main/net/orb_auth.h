@@ -161,6 +161,18 @@ bool orb_auth_host_ok(const char *host, const char *sta_ip, const char *ap_ip,
  *  it does not fit. The captive probes' Location and the portal verdict both use this. */
 int orb_auth_portal_url(const char *ap_ip, unsigned port, char *out, size_t cap);
 
+/** F18 (owner ruling, 2026-11-21): while any question card is on the glass (a reset or pairing
+ *  card, or K1's confirm ask: OLDER APP, OLDER FIRMWARE, SAME RELEASE), every request that would
+ *  change what the orb runs is refused 409 confirm_busy — app install and uninstall, a firmware
+ *  OTA, a theme store or theme upload. True when `target` (path, query allowed) and `method`
+ *  name one of those doors. Reads, status, the log and plain card uploads (sd/write, sd/app) are
+ *  never gated; whether a card is up is the caller's question (orb_confirm_would_busy). */
+bool orb_auth_glass_gated(const char *target, int method);
+/** The 409 body F14's install refusal already answers: {"error":"confirm_busy","stem":<the
+ *  request's ?id= when it is a plain name, else null>,"detail":"another question is on the orb's
+ *  glass; try again"}. Returns its length, or -1 when cap is too small. */
+int orb_auth_glass_busy_json(const char *target, char *out, size_t cap);
+
 typedef struct {
     int method;                          /* ORB_AUTH_M_* */
     const char *method_str;              /* "GET", "POST" … as sent */

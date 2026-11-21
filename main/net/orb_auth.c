@@ -1704,3 +1704,68 @@ void orb_auth_saved(orb_auth_t *a)
     for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++)
         if (a->callers[i].used) a->callers[i].last_use_saved = a->callers[i].last_use;
 }
+
+/* ---- F18: the doors a question on the glass closes --------------------------------
+ * bench integration-7 F18 (a10-f14-om-hold, xc-2, xc-3): an install that needed no knob and a
+ * newer OTA both went through under an armed RESET card, and the OTA under an OLDER APP card —
+ * only the requests that raise their own ask met F14's refusal. The owner's ruling: while any
+ * question is on the glass, nothing that changes what the orb runs goes through. Reads and plain
+ * card uploads still do (an upload installs nothing; the A13 changed-while-asking check is what
+ * stands behind an upload that lands under an ask). */
+static const char *const GLASS_GATED[] = {
+    "/api/v1/apps/install",      /* F14's own door: refused before the job is even queued */
+    "/api/v1/apps/uninstall",
+    "/api/v1/ota",               /* firmware over Wi-Fi: refused before a byte is staged */
+    "/api/v1/sd/bundle",         /* the theme store, which IS the theme change */
+    "/api/v1/sd/theme",          /* a theme upload stores (applies) what it files */
+};
+
+bool orb_auth_glass_gated(const char *target, int method)
+{
+    size_t i, plen;
+    if (!target || method != ORB_AUTH_M_POST) return false;
+    plen = strcspn(target, "?");
+    for (i = 0; i < sizeof GLASS_GATED / sizeof GLASS_GATED[0]; i++)
+        if (strlen(GLASS_GATED[i]) == plen && memcmp(GLASS_GATED[i], target, plen) == 0)
+            return true;
+    return false;
+}
+
+int orb_auth_glass_busy_json(const char *target, char *out, size_t cap)
+{
+    const char *q = target ? strchr(target, '?') : NULL;
+    char stem[65] = "";
+    sb_t b;
+    int n;
+    /* the ?id= value, only when it is a plain name (what every gated door's id is): anything
+     * else is not echoed, so the body never needs an escaper */
+    while (q && *q) {
+        q++;
+        if (strncmp(q, "id=", 3) == 0) {
+            size_t k = 0;
+            const char *v = q + 3;
+            while (v[k] && v[k] != '&' && k < sizeof stem - 1) {
+                const char c = v[k];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                      c == '-' || c == '_' || c == '.')) { k = 0; break; }
+                stem[k] = c;
+                k++;
+            }
+            if (v[k] && v[k] != '&') k = 0;               /* too long, or a byte refused above */
+            stem[k] = '\0';
+            break;
+        }
+        q = strchr(q, '&');
+    }
+    if (!out || cap == 0) return -1;
+    b.p = out;
+    b.n = 0;
+    b.cap = cap;
+    b.over = false;
+    sb_str(&b, "{\"error\":\"confirm_busy\",\"stem\":");
+    if (stem[0]) { sb_ch(&b, '"'); sb_str(&b, stem); sb_ch(&b, '"'); }
+    else sb_str(&b, "null");
+    sb_str(&b, ",\"detail\":\"another question is on the orb's glass; try again\"}");
+    n = sb_done(&b);
+    return n > 0 ? n : -1;
+}

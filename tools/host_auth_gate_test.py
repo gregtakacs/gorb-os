@@ -598,6 +598,9 @@ def compile_probe(root, rows):
 # ── the mutations ── each is one line weakened in a copy of the tree, and the suite above must
 # notice. The pair is (name, file, old line, new line).
 MUTATIONS = [
+    ("glass-gate-skipped", "main/net/orb_net.c",
+     "    if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {",
+     "    if (0 && orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {"),
     ("captive-relative-location", "main/net/orb_net.c",
      '    return gate_send_portal(req, s_ap_up ? NET_GATE_AP_IP : "");',
      '    httpd_resp_set_status(req, "302 Found");\n'
@@ -781,6 +784,18 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
               "the portal verdict does not end in the redirect, or reaches a handler")
         check(portal_at < gate.index("if (v.status != 0)") < gate.index("entry->handler(req)"),
               "the portal branch is not ahead of the refusal and the handler")
+    # F18 (owner ruling 2026-11-21): a question card on the glass closes the doors the core names
+    # (orb_auth_glass_gated) with the core's 409 confirm_busy body — after the verdict passed and
+    # the auth lock is given back (orb_confirm_would_busy takes it itself), before the handler.
+    glass_at = gate.find("if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {")
+    check(glass_at >= 0, "the gate does not close the doors a card on the glass closes (F18)")
+    if glass_at >= 0:
+        arm = gate[glass_at:gate.index("\n    }", glass_at)]
+        check("orb_auth_glass_busy_json(rq.target" in arm and "gate_answer_refusal(req, 409" in arm
+              and "handler" not in arm, "the F18 branch does not answer the core's 409 and stop")
+        give = gate.find("xSemaphoreGive(s_auth_mu);", max(0, gate.find("orb_auth_body_arm(&s_gate_body")))
+        check(0 <= give < glass_at < gate.find("entry->handler(req)"),
+              "the F18 probe is not between the lock's give and the handler")
     has_send = "static esp_err_t gate_send_portal(" in net
     check(has_send, "orb_net.c has no gate_send_portal: nothing answers the portal (F16)")
     send = func(net, "static esp_err_t gate_send_portal(", "gate_send_portal") if has_send else ""

@@ -8209,10 +8209,12 @@ static esp_err_t h_apps_list(httpd_req_t *req)
         }
         /* and the last install that failed, so a deferred one that will never be
          * owed is named rather than waited on */
-        char t_stem[ORB_SD_NAME_MAX + 1], t_why[160];
+        char t_stem[ORB_SD_NAME_MAX + 1], t_why[160], t_err[40];
         json_put(t_stem, sizeof t_stem, orb_app_install_try_stem());
         json_put(t_why, sizeof t_why, orb_app_install_try_why());
-        snprintf(row, APPS_ROW_MAX, "],\"try_stem\":\"%s\",\"try_why\":\"%s", t_stem, t_why);
+        json_put(t_err, sizeof t_err, orb_app_install_try_error());
+        snprintf(row, APPS_ROW_MAX, "],\"try_stem\":\"%s\",\"try_why\":\"%s\",\"try_error\":\"%s",
+                 t_stem, t_why, t_err);
         httpd_resp_send_chunk(req, row, HTTPD_RESP_USE_STRLEN);
         snprintf(closer, sizeof closer, "\"}");
     }
@@ -8230,8 +8232,15 @@ static esp_err_t h_apps_list(httpd_req_t *req)
  * so a crafted id can only ever select a real .orbapp in the drop zone. The route
  * itself only validates the stem is a legal FATFS name (orb_sd_name_ok) and queues
  * the job; the multi-second card-to-flash copy is the worker's, exactly as a theme
- * install's is. A 202-style "installing" reply means the job was accepted, not that
- * it finished — the owner reloads /apps to see the row and any refusal it earned. */
+ * install's is. i6-1 F7: the reply now waits up to ORB_APP_ANSWER_WAIT_MS for the
+ * job's FIRST decision and carries it — a refusal answers with its real status and
+ * the ladder's sentence, the knob with confirming, and a passed ladder with
+ * installing checked:true. A job that has not decided inside the bound answers
+ * installing checked:false, exactly as the 202-style reply did: the outcome is in
+ * the /apps row's try_* words when the poll lands. */
+EXT_RAM_BSS_ATTR static orb_app_answer_t s_ans_door;   /* httpd is one task (spec §4) */
+EXT_RAM_BSS_ATTR static char s_ans_body[768];
+static char s_ans_status[40];
 static esp_err_t h_apps_install(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "application/json");
@@ -8245,7 +8254,7 @@ static esp_err_t h_apps_install(httpd_req_t *req)
      * one /api/v1/reboot, or with an install that does not defer) */
     char dv[4] = "";
     const bool defer = q_param(req, "defer", dv, sizeof dv) && dv[0] == '1';
-    const esp_err_t e = orb_app_install_post(stem, defer);
+    const esp_err_t e = orb_app_install_post(stem, defer, &s_ans_door, ORB_APP_ANSWER_WAIT_MS);
     if (e == ESP_ERR_INVALID_STATE) {
         /* One job at a time (orb_jobs' gate): a second press while a copy runs is
          * 409, not 422 — the app may be perfectly installable and the answer is to
@@ -8263,10 +8272,16 @@ static esp_err_t h_apps_install(httpd_req_t *req)
         snprintf(b, sizeof b, "{\"error\":\"job refused: %s\"}", esp_err_to_name(e));
         return httpd_resp_sendstr(req, b);
     }
-    char b[192];
-    const int n = snprintf(b, sizeof b, "{\"state\":\"installing\",\"stem\":\"%s\"}", stem);
-    if (n < 0 || (size_t)n >= sizeof b) return httpd_resp_sendstr(req, "{\"error\":\"stem too long\"}");
-    return httpd_resp_sendstr(req, b);
+    /* i6-1: the answer is s_ans_door's — rendered pure, so the host test can
+     * re-render the same struct and see the same bytes. */
+    const int n = orb_app_answer_reply(&s_ans_door, stem, s_ans_status, sizeof s_ans_status,
+                                       s_ans_body, sizeof s_ans_body);
+    if (n < 0) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "{\"error\":\"the install answer does not fit\"}");
+    }
+    httpd_resp_set_status(req, s_ans_status);
+    return httpd_resp_sendstr(req, s_ans_body);
 }
 
 /* ---- P4a's owner doors: /api/v1/apps/uninstall and /apps/clear ---------------

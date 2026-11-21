@@ -112,12 +112,53 @@ esp_err_t orb_app_install(const char *stem, char *why, size_t whysz);
  *  half-valid. Returns the number of apps resolved. */
 int orb_app_install_resolve_boot(void);
 
-/* Queue an install onto the worker. ESP_ERR_INVALID_STATE when one is
- * outstanding; ESP_ERR_NO_MEM when the queue refused. defer holds back the reboot a
+/* ==ANSWER-HDR-BEGIN== i6-1 F7: the install door waits a bounded moment for the
+ * job's FIRST decision and answers with it. tools/host_app_install_answer_test.py
+ * lifts this block verbatim between the markers and rewrites the bound to a
+ * test-sized wait. */
+
+/* What the job had decided by the time the door's wait ended. */
+typedef enum {
+    ORB_APP_ANS_PENDING = 0,  /* no decision inside the wait: the job runs on */
+    ORB_APP_ANS_COPYING,      /* every check passed; the slot copy is about to start */
+    ORB_APP_ANS_CONFIRMING,   /* the knob card is going up (K1-3's LAN downgrade ask) */
+    ORB_APP_ANS_REFUSED,      /* refused before anything was erased */
+} orb_app_ans_state_t;
+
+typedef struct {
+    orb_app_ans_state_t state;
+    const char *code;                 /* REFUSED: a static code word (table below); else NULL */
+    int         http;                 /* REFUSED: the status number (403, 404, …) */
+    char        why[128];             /* REFUSED: the ladder's sentence, verbatim (s_try_why's text) */
+    char        version[ORBAPP_VERSION_MAX]; /* same_version: the incoming stamp; CONFIRMING: "to" */
+    char        from[ORBAPP_VERSION_MAX];    /* CONFIRMING: the installed stamp */
+    char        verdict[12];          /* code "signature": "unsigned" | "damaged" | "tampered" */
+} orb_app_answer_t;
+
+#define ORB_APP_ANSWER_WAIT_MS 3000   /* the door's bound; see the spec's Notes */
+
+/* Queue an install onto the worker and wait up to wait_ms for its first decision,
+ * written into *ans (state PENDING when none came). ESP_ERR_INVALID_STATE when one
+ * job is outstanding; ESP_ERR_NO_MEM when the queue refused; ESP_ERR_INVALID_ARG
+ * for a bad stem — ans is untouched on all three. defer holds back the reboot a
  * code install ends in: the stem joins the restart-owed list instead, so a hub
  * updating several apps copies them all and restarts the orb once (owner,
- * 2026-11-09). An install that does not defer reboots when anything is owed. */
-esp_err_t orb_app_install_post(const char *stem, bool defer);
+ * 2026-11-09). An install that does not defer reboots when anything is owed.
+ * ans may be NULL (post and go). */
+esp_err_t orb_app_install_post(const char *stem, bool defer,
+                               orb_app_answer_t *ans, uint32_t wait_ms);
+
+/* The code word of the last failed install (empty after a success or a fresh
+ * post), beside orb_app_install_try_stem()/_try_why(). */
+const char *orb_app_install_try_error(void);
+
+/* Render an answer as h_apps_install's reply: writes the full status line (e.g.
+ * "403 Forbidden") into status and the JSON body into body. Pure: no globals,
+ * host-testable. Returns the body length, or -1 when bodysz is too small (the
+ * caller then answers a fixed 500 body). */
+int orb_app_answer_reply(const orb_app_answer_t *a, const char *stem,
+                         char *status, size_t statussz, char *body, size_t bodysz);
+/* ==ANSWER-HDR-END== */
 
 /* The stems installed with defer since this boot, waiting on a restart to load:
  * up to `max` of them into `out`, and the count owed. A reboot clears the list. */

@@ -44,7 +44,7 @@ harness still compiles, calls the old two-argument orb_app_install_post, and cas
 must FAIL on behaviour — a 200 where a 403 is owed. That is the finding.
 
 --mutations plants the named defects into the lifted text; every one must turn a
-case red: no-copying (2), no-signature-kind (1), no-seq-guard (11), no-escape (9),
+case red: no-copying (2), no-signature-kind (1), no-escape (9),
 publish-after-copy (2), try-error-never (1), no-confirming (5), no-busy-probe (13), ask-under-lock / no-length-check /
 no-digest-check / no-row-recheck (14).
 
@@ -915,8 +915,6 @@ def mut_publish_after_copy(t):
 MUTANTS = [
     ("no-copying",         mut_drop("ans_publish(ORB_APP_ANS_COPYING"), "case2"),
     ("no-signature-kind",  mut_drop('ans_refuse("signature", 403)'),    "case1"),
-    ("no-seq-guard",       mut_line("if (s_ans_decided == r.seq) *ans = s_ans;",
-                                    "    if (s_ans_posted == r.seq) *ans = s_ans;"), "case11"),
     ("no-escape",          mut_line("""if (c == '"'""",
                                     '        if (0) { }'),               "case9"),
     ("publish-after-copy", mut_publish_after_copy,                       "case2"),

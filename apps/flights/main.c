@@ -1449,7 +1449,10 @@ static void set_visible(bool v)
     else schedule_next();
     s_layer = s_map_drawn = false;   /* the OS frees the live layers off the glass */
     s_scale_px = -1;                 /* and the scale's figure stood on one of them */
-    if (!v) { s_view = s_view_next = 0; s_view_key = s_next_key = -1; }   /* and closes the map's views */
+    /* and closes the map's views; under the app carousel (OS v1.9) a ready view stays, and is
+     * drawn again from it on the return */
+    if (!v) { s_view_next = 0; s_next_key = -1; }
+    else if (s_view > 0 && orb_map_ready(s_view) != 1) { s_view = 0; s_view_key = -1; }
 }
 
 ORB_EXPORT("orb_activate") void orb_activate(void) { s_sel[0] = 0; orb_dial_home(&s_dial); s_reread = true; set_visible(true); }

@@ -419,7 +419,9 @@ Best practice, which the shipped apps follow:
 - **Open no maps off the glass.** From OS v1.6.1, `orb_map_open` answers
   `ORB_MAP_OFF_GLASS` to an app off the glass. Treat that as "not now", not as a
   failure: open the view again in `orb_resume`. The OS also frees an app's map
-  views when it leaves the glass.
+  views when it leaves the glass. Under the app carousel (OS v1.9) a ready view stays:
+  in `orb_resume`, keep a view whose `orb_map_ready` still answers 1 and draw from it;
+  any other answer means it went, so open a new one.
 - **Fetch only what the background needs.** Data for a notification, an alarm or a
   chime keeps flowing (`orb_net_*` from `orb_service`). Data only the screen shows
   (a radar frame, a picture) waits until the app is back. The radar app's

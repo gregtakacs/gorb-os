@@ -351,7 +351,7 @@ void orb_map_drop(int app_slot)
     if (s_busy) xSemaphoreGive(s_busy);
 }
 
-void orb_map_note_glass(int app_slot, bool on_glass, int64_t now_us)
+void orb_map_note_glass(int app_slot, bool on_glass, bool covered, int64_t now_us)
 {
     app_maps_t *a = app_of(app_slot);
     if (!a) return;
@@ -371,10 +371,17 @@ void orb_map_note_glass(int app_slot, bool on_glass, int64_t now_us)
     }
     /* Off the glass an app keeps no display buffers (owner, 2026-11-07): its views and their
      * rasters go at once, and it opens new ones when it is back. The level files are data,
-     * not pixels: they stay LINGER_S, so a return does not read the card again. */
-    if (!on_glass && (a->v[0].raster || a->v[1].raster) &&
-        (!s_busy || xSemaphoreTake(s_busy, 0) == pdTRUE)) {       /* a render runs: next pass */
+     * not pixels: they stay LINGER_S, so a return does not read the card again. Under the app
+     * carousel (covered: not leaving, owner 2026-11-21) a READY view stays, raster and all, and
+     * the app draws it again on its return; one still rendering goes (no card read under the
+     * carousel), and glass_reclaim drops the rest if the region runs short. */
+    bool drop = false;
+    for (int i = 0; i < ORB_MAP_VIEWS; i++)
+        drop |= (a->v[i].raster || (a->v[i].opened_us && a->v[i].state == ORB_MAP_RENDERING)) &&
+                !(covered && a->v[i].state == ORB_MAP_READY);
+    if (!on_glass && drop && (!s_busy || xSemaphoreTake(s_busy, 0) == pdTRUE)) {   /* a render runs: next pass */
         for (int i = 0; i < ORB_MAP_VIEWS; i++) {
+            if (covered && a->v[i].state == ORB_MAP_READY) continue;
             a->v[i].seq++;
             a->v[i].opened_us = 0;
             a->v[i].state = ORB_MAP_ABSENT;
@@ -385,7 +392,7 @@ void orb_map_note_glass(int app_slot, bool on_glass, int64_t now_us)
     }
     bool any = false;
     for (int i = 0; i < ORB_MAP_VIEWS; i++) any |= a->v[i].raster != NULL;
-    if (!any || on_glass) { a->off_since_us = 0; return; }
+    if (!any || on_glass || covered) { a->off_since_us = 0; return; }
     if (!a->off_since_us) { a->off_since_us = now_us; return; }
     if (now_us - a->off_since_us >= (int64_t)LINGER_S * 1000000) {
         if (s_busy && xSemaphoreTake(s_busy, 0) != pdTRUE) return;   /* a render is running: next pass */

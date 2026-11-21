@@ -2743,7 +2743,7 @@ static void wasm_service(orb_app_t *app)
         /* radar-plan §2.3/§2.4: an app's kept bodies and maps go 15 min off the glass. */
         const int64_t now = esp_timer_get_time();
         /* the app carousel over it is not leaving (owner, 2026-11-21): it keeps its kept bodies
-         * there, unless the glass region runs short (glass_reclaim) */
+         * and its ready map views there, unless the glass region runs short (glass_reclaim) */
         const bool covered = !s->on_glass && orb_app_covered(app);
         if (!s->on_glass && !covered && s_room_us && now - s_room_us < ROOM_HOLD_US) {
             if (orb_blob_used(slot_index(s)) && !orb_blob_shed(slot_index(s))) orb_blob_free_all(slot_index(s));
@@ -2751,7 +2751,7 @@ static void wasm_service(orb_app_t *app)
         }
         orb_blob_service(slot_index(s));             /* §7: what the card worker finished */
         orb_blob_note_glass(slot_index(s), s->on_glass || covered, now);
-        orb_map_note_glass(slot_index(s), s->on_glass, now);   /* a display buffer: it goes, cover or not */
+        orb_map_note_glass(slot_index(s), s->on_glass, covered, now);
         /* gal2-3: the photo viewer follows the glass like the blob/map trio;
          * the per-slot poll pass is what swaps planes (the seam never
          * swaps on its own). */

@@ -466,7 +466,7 @@ const orb_app_t  *orb_app_current(void);
  * switch, resumed if the carousel lands back on it. LVGL task. */
 void orb_app_cover(bool on);
 /* The app carousel covers this app now (owner, 2026-11-21: that is not leaving it, so it keeps
- * its kept bodies; its map rasters are display buffers and still go). LVGL task. */
+ * its kept bodies and its ready map views). LVGL task. */
 bool orb_app_covered(const orb_app_t *app);
 /** Index of an entry, for the carousel's wraparound; -1 if not in the table. */
 int               orb_app_index_of(const orb_app_t *app);

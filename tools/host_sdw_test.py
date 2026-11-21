@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""host_sdw_test.py — erasing the SD card during setup (docs/specs/sdw-design.md), on host gcc.
+
+main/sd/orb_sdw_core.c is compiled VERBATIM beside a C harness that drives every guard the
+design names: the 120 s card, the 1.5 s arm window (a press inside it is neither a yes nor a
+no), a turn or hold as the no, the busy second ask, the door's setup-boot-only rule and its
+confirm word, the serial verb's answers, and every row of the boot plan (§3.1) — no card at
+the boot after the press drops the request, a different card (CID) is never erased, and a
+STARTED record gets at most ORB_SDW_RETRY_MAX resume boots.
+
+--mutations plants the regressions the design is afraid of and proves each one fails here.
+
+Run:  python3 tools/host_sdw_test.py              (rc 0 = pass)
+      python3 tools/host_sdw_test.py --mutations  (also prove the checks bite)
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = (sys.argv[sys.argv.index("--root") + 1] if "--root" in sys.argv
+        else os.path.dirname(HERE))
+SD = os.path.join(ROOT, "main", "sd")
+CORE = os.path.join(SD, "orb_sdw_core.c")
+HDR = os.path.join(SD, "orb_sdw_core.h")
+
+HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include "orb_sdw_core.h"
+
+static int fails;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL %s\n", msg); fails++; } } while (0)
+
+static int door(orb_sdw_card_t *c, int setup, int json, const char *body, long long now, char *o)
+{
+    return orb_sdw_door(c, setup, json, body, body ? strlen(body) : 0, now, o, 64);
+}
+
+int main(void)
+{
+    orb_sdw_card_t c;
+    char o[64];
+    const char *res;
+    static const uint8_t CID_A[ORB_SDW_CID_LEN] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    static const uint8_t CID_B[ORB_SDW_CID_LEN] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 99 };
+
+    /* ---- the card ---- */
+    orb_sdw_card_init(&c);
+    CHECK(strcmp(orb_sdw_card_word(&c, 0), "none") == 0, "a fresh card reads none");
+    CHECK(orb_sdw_card_answer(&c, true, 5000) == false, "a press with no card pending confirms nothing");
+    CHECK(orb_sdw_card_state(&c, 5000) == ORB_SDW_NONE, "a press with no card pending raises nothing");
+
+    CHECK(orb_sdw_card_request(&c, 1000) == 0, "the first ask raises a card");
+    CHECK(strcmp(orb_sdw_card_word(&c, 1000), "waiting") == 0, "a raised card reads waiting");
+    CHECK(orb_sdw_card_request(&c, 1200) == -1, "a second ask while one is up is busy");
+    CHECK(orb_sdw_card_answer(&c, true, 1000 + 1499) == false, "press at 1499 ms: inside the arm window, not a yes");
+    CHECK(orb_sdw_card_state(&c, 2499) == ORB_SDW_WAITING, "press inside the arm window is not a no either");
+    CHECK(orb_sdw_card_answer(&c, true, 1000 + 1500) == true, "press at 1500 ms confirms");
+    CHECK(orb_sdw_card_state(&c, 2500) == ORB_SDW_CONFIRMED, "a confirmed card stays confirmed");
+    CHECK(orb_sdw_card_answer(&c, false, 3000) == false && orb_sdw_card_state(&c, 3000) == ORB_SDW_CONFIRMED,
+          "a turn after the yes cannot take it back");
+    CHECK(orb_sdw_card_request(&c, 4000) == 1, "an ask after the yes answers confirmed");
+    CHECK(orb_sdw_card_state(&c, 4000 + 10 * ORB_SDW_TTL_MS) == ORB_SDW_CONFIRMED, "confirmed never lapses");
+
+    orb_sdw_card_init(&c);
+    orb_sdw_card_request(&c, 0);
+    CHECK(orb_sdw_card_answer(&c, false, 100) == false, "a turn is not a yes");
+    CHECK(strcmp(orb_sdw_card_word(&c, 100), "declined") == 0, "a turn (or hold) declines, even inside the arm window");
+    CHECK(orb_sdw_card_answer(&c, true, 5000) == false, "a press after the decline confirms nothing");
+    CHECK(orb_sdw_card_request(&c, 6000) == 0, "a declined card can be asked again");
+
+    orb_sdw_card_init(&c);
+    orb_sdw_card_request(&c, 0);
+    CHECK(orb_sdw_card_state(&c, ORB_SDW_TTL_MS) == ORB_SDW_WAITING, "the card is still up at exactly the TTL");
+    CHECK(strcmp(orb_sdw_card_word(&c, ORB_SDW_TTL_MS + 1), "expired") == 0, "the card lapses after the TTL");
+    CHECK(orb_sdw_card_answer(&c, true, ORB_SDW_TTL_MS + 2) == false, "a press after the lapse confirms nothing");
+
+    /* ---- the door ---- */
+    orb_sdw_card_init(&c);
+    CHECK(door(&c, 0, 1, "{\"confirm\":\"ERASE\"}", 0, o) == 409 && strstr(o, "not_setup"),
+          "outside a setup boot the door refuses 409 not_setup");
+    CHECK(orb_sdw_card_state(&c, 0) == ORB_SDW_NONE, "the not-setup refusal raised no card");
+    CHECK(door(&c, 1, 0, "{\"confirm\":\"ERASE\"}", 0, o) == 415 && strstr(o, "json_only"),
+          "a body that is not JSON is refused 415");
+    CHECK(door(&c, 1, 1, "{}", 0, o) == 400 && strstr(o, "confirm"), "a body without the confirm word is refused 400");
+    CHECK(door(&c, 1, 1, "{\"confirm\":\"erase\"}", 0, o) == 400, "the confirm word is case-exact");
+    CHECK(door(&c, 1, 1, "{\"confirmX\":\"ERASE\"}", 0, o) == 400, "the word under another key is not the ask");
+    CHECK(door(&c, 1, 1, "{\"x\":\"ERASE\"}", 0, o) == 400, "the word alone is not the ask");
+    CHECK(door(&c, 1, 1, NULL, 0, o) == 400, "an empty body is refused 400");
+    CHECK(orb_sdw_card_state(&c, 0) == ORB_SDW_NONE, "no refusal raised a card");
+    CHECK(door(&c, 1, 1, "{ \"confirm\" : \"ERASE\" }", 10, o) == 200 && strstr(o, "waiting"),
+          "the ask raises a card: 200 waiting");
+    CHECK(door(&c, 1, 1, "{\"confirm\":\"ERASE\"}", 20, o) == 409 && strstr(o, "busy"), "a second ask is 409 busy");
+    orb_sdw_card_answer(&c, true, 10 + ORB_SDW_ARM_MS);
+    CHECK(door(&c, 1, 1, "{\"confirm\":\"ERASE\"}", 9000, o) == 200 && strstr(o, "confirmed"),
+          "an ask after the yes is 200 confirmed");
+
+    /* ---- the serial verb ---- */
+    orb_sdw_card_init(&c);
+    CHECK(strcmp(orb_sdw_serial(&c, 0, 0), "SDWIPE-NAK not-setup") == 0, "serial outside a setup boot: NAK not-setup");
+    CHECK(orb_sdw_card_state(&c, 0) == ORB_SDW_NONE, "serial not-setup raised no card");
+    CHECK(strcmp(orb_sdw_serial(&c, 1, 0), "SDWIPE-WAIT") == 0, "serial in a setup boot raises the card");
+    CHECK(strcmp(orb_sdw_serial(&c, 1, 5), "SDWIPE-NAK busy") == 0, "serial twice: busy");
+    orb_sdw_card_answer(&c, true, ORB_SDW_ARM_MS);
+    CHECK(strcmp(orb_sdw_serial(&c, 1, 9000), "SDWIPE-ACK confirmed") == 0, "serial after the yes: ACK confirmed");
+
+    /* ---- the stored record ---- */
+    orb_sdw_rec_t r, z;
+    memset(&z, 0, sizeof z);
+    orb_sdw_rec_requested(&r);
+    CHECK(orb_sdw_rec_ok(&r, sizeof r), "a requested record is a record");
+    CHECK(!orb_sdw_rec_ok(&r, sizeof r - 1), "a short blob is not a record");
+    CHECK(!orb_sdw_rec_ok(&z, sizeof z), "an empty record is not a request");
+    r.st = 7;
+    CHECK(!orb_sdw_rec_ok(&r, sizeof r), "an impossible state is not a request");
+    r.st = ORB_SDW_REC_STARTED; r.tries = ORB_SDW_RETRY_MAX + 1;
+    CHECK(!orb_sdw_rec_ok(&r, sizeof r), "a STARTED record past the retry cap is not a request");
+
+    /* ---- the boot plan (§3.1's table, row by row) ---- */
+    memset(&r, 0, sizeof r);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res) == ORB_SDW_ACT_NONE && !res[0],
+          "no record: nothing to do, whatever the card");
+
+    orb_sdw_rec_requested(&r);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res) == ORB_SDW_ACT_FORMAT,
+          "requested + mounted: format");
+    CHECK(r.st == ORB_SDW_REC_STARTED && r.tries == 0 && memcmp(r.cid, CID_A, ORB_SDW_CID_LEN) == 0,
+          "requested + mounted: the record to store first is STARTED with the card's CID");
+    orb_sdw_boot_done(&r, true, &res);
+    CHECK(r.st == ORB_SDW_REC_NONE && strcmp(res, "erased") == 0, "a format that ended clears the record: erased");
+
+    orb_sdw_rec_requested(&r);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, NULL, &res) == ORB_SDW_ACT_CLEAR, "mounted but no CID: no erase");
+
+    orb_sdw_rec_requested(&r);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_NOCARD, NULL, &res) == ORB_SDW_ACT_CLEAR &&
+          r.st == ORB_SDW_REC_NONE && strcmp(res, "no_card") == 0,
+          "requested + no card at that boot: the request is dropped (no_card)");
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res) == ORB_SDW_ACT_NONE,
+          "a card put in after the dropped request is never erased");
+
+    orb_sdw_rec_requested(&r);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_UNREADABLE, CID_A, &res) == ORB_SDW_ACT_CLEAR &&
+          strcmp(res, "unreadable") == 0, "requested + unreadable card: not formatted (ruling 2)");
+
+    orb_sdw_rec_requested(&r);
+    orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res);   /* stored STARTED, then power was cut */
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res) == ORB_SDW_ACT_FORMAT && r.tries == 1,
+          "started + same card mounted: format again (resume 1)");
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_UNREADABLE, CID_A, &res) == ORB_SDW_ACT_FORMAT_RAW && r.tries == 2,
+          "started + same card left unreadable: format the raw card (resume 2)");
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res) == ORB_SDW_ACT_CLEAR &&
+          strcmp(res, "failed") == 0 && r.st == ORB_SDW_REC_NONE,
+          "the retry cap: a third resume boot drops the record as failed");
+
+    orb_sdw_rec_requested(&r);
+    orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_B, &res) == ORB_SDW_ACT_CLEAR &&
+          strcmp(res, "other_card") == 0, "started + a different card mounted (CID mismatch): no erase");
+    orb_sdw_rec_requested(&r);
+    orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_UNREADABLE, CID_B, &res) == ORB_SDW_ACT_CLEAR &&
+          strcmp(res, "other_card") == 0, "started + a different unreadable card: no raw format");
+    orb_sdw_rec_requested(&r);
+    orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_NOCARD, NULL, &res) == ORB_SDW_ACT_CLEAR &&
+          strcmp(res, "no_card") == 0, "started + no card: dropped");
+    orb_sdw_rec_requested(&r);
+    orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res);
+    CHECK(orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_UNREADABLE, NULL, &res) == ORB_SDW_ACT_CLEAR,
+          "started + unreadable card whose CID could not be read: no raw format");
+
+    orb_sdw_rec_requested(&r);
+    orb_sdw_boot_plan(&r, ORB_SDW_MOUNT_OK, CID_A, &res);
+    orb_sdw_boot_done(&r, false, &res);
+    CHECK(r.st == ORB_SDW_REC_NONE && strcmp(res, "failed") == 0, "a format that failed clears the record: failed");
+
+    printf("%s %d failure(s)\n", fails ? "FAILED" : "ok", fails);
+    return fails ? 1 : 0;
+}
+"""
+
+# (name, file, old, new): each must turn this suite red.
+MUTATIONS = [
+    ("press inside the arm window counts", "core",
+     "    if (yes && now - c->begin_ms < (int64_t)ORB_SDW_ARM_MS)\n        return false;",
+     "    if (0)\n        return false;"),
+    ("a turn is ignored instead of declining", "core",
+     "    if (!yes) {\n        c->st = ORB_SDW_NONE;", "    if (!yes) {\n        return false;\n        c->st = ORB_SDW_NONE;"),
+    ("the card never lapses", "core",
+     "if (c->st == ORB_SDW_WAITING && now - c->begin_ms > (int64_t)ORB_SDW_TTL_MS)",
+     "if (0)"),
+    ("the door forgets the setup-boot rule", "core",
+     "    if (!setup_boot)                 {", "    if (0)                 {"),
+    ("the door forgets the confirm word", "core",
+     "    else if (!confirm_ok(body, n))", "    else if (0)"),
+    ("the serial verb forgets the setup-boot rule", "core",
+     "    if (!setup_boot) return \"SDWIPE-NAK not-setup\";", ""),
+    ("a second ask replaces the waiting card", "core",
+     "    if (c->st == ORB_SDW_WAITING) return -1;", ""),
+    ("no card at the boot keeps the request", "core",
+     "        if (mount == ORB_SDW_MOUNT_NOCARD)     return clear(rec, \"no_card\", result);",
+     "        if (mount == ORB_SDW_MOUNT_NOCARD)     return ORB_SDW_ACT_NONE;"),
+    ("the CID compare is dropped", "core",
+     "        if (memcmp(rec->cid, cid, ORB_SDW_CID_LEN) != 0)\n            return clear(rec, \"other_card\", result);",
+     ""),
+    ("the retry cap is dropped", "core",
+     "        if (rec->tries >= ORB_SDW_RETRY_MAX)   return clear(rec, \"failed\", result);", ""),
+    ("an unreadable card is formatted on request", "core",
+     "        if (mount == ORB_SDW_MOUNT_UNREADABLE) return clear(rec, \"unreadable\", result);", ""),
+    ("the CID is not stored before the format", "core",
+     "        memcpy(rec->cid, cid, ORB_SDW_CID_LEN);", ""),
+]
+
+
+def find_cc():
+    for cc in ("gcc", "cc", "clang"):
+        if shutil.which(cc):
+            return cc
+    return None
+
+
+def run_core(core_src):
+    cc = find_cc()
+    if not cc:
+        print("SKIP  no C compiler on PATH")
+        return 0
+    tmp = tempfile.mkdtemp()
+    try:
+        shutil.copy(HDR, tmp)
+        open(os.path.join(tmp, "orb_sdw_core.c"), "w").write(core_src)
+        open(os.path.join(tmp, "h.c"), "w").write(HARNESS)
+        exe = os.path.join(tmp, "h")
+        b = subprocess.run([cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", tmp,
+                            os.path.join(tmp, "h.c"), os.path.join(tmp, "orb_sdw_core.c"), "-o", exe],
+                           capture_output=True, text=True)
+        if b.returncode != 0:
+            print("FAIL COMPILE orb_sdw_core.c + harness:\n" + b.stderr[-2000:])
+            return 1
+        r = subprocess.run([exe], capture_output=True, text=True)
+        sys.stdout.write(r.stdout)
+        return r.returncode
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def lints():
+    """What a host build cannot see: the sources are registered, the pin is in the defaults,
+    and the core includes no ESP-IDF header (the harness compiles it verbatim)."""
+    rc = 0
+    core = open(CORE).read()
+    if re.search(r'#include\s*[<"](esp_|freertos/|nvs)', core):
+        print("FAIL orb_sdw_core.c includes an ESP-IDF header — it must stay host-compilable"); rc = 1
+    cm = open(os.path.join(ROOT, "main", "CMakeLists.txt")).read()
+    if '"sd/orb_sdw_core.c"' not in cm:
+        print("FAIL main/CMakeLists.txt does not build sd/orb_sdw_core.c"); rc = 1
+    dfl = open(os.path.join(ROOT, "sdkconfig.defaults")).read()
+    if not re.search(r"^CONFIG_FATFS_ALLOC_PREFER_EXTRAM=y$", dfl, re.M):
+        print("FAIL sdkconfig.defaults does not pin CONFIG_FATFS_ALLOC_PREFER_EXTRAM=y — the "
+              "format's 4 KB work buffer would land in internal RAM (ALWAYSINTERNAL=16384)"); rc = 1
+    if not rc:
+        print("ok    lints: core is host-pure, built, and the PSRAM pin is in sdkconfig.defaults")
+    return rc
+
+
+def run_all():
+    rc = run_core(open(CORE).read())
+    if rc == 0:
+        rc = lints()
+    return rc
+
+
+def mutations():
+    rc = 0
+    core = open(CORE).read()
+    for name, which, old, new in MUTATIONS:
+        src = {"core": core}[which]
+        if src.count(old) != 1:
+            print("FAIL mutation %r: stale anchor (found %dx, want 1)" % (name, src.count(old)))
+            rc = 1
+            continue
+        with open(os.devnull, "w") as dn:
+            saved = sys.stdout
+            sys.stdout = dn
+            try:
+                r = run_core(src.replace(old, new, 1))
+            finally:
+                sys.stdout = saved
+        if r == 0:
+            print("FAIL mutation %r SURVIVED" % name)
+            rc = 1
+        else:
+            print("ok    mutation %r caught" % name)
+    print("mutations: %d planted, %s" % (len(MUTATIONS), "all caught" if rc == 0 else "SOME ESCAPED"))
+    return rc
+
+
+if __name__ == "__main__":
+    if "--mutations" in sys.argv:
+        sys.exit(mutations())
+    sys.exit(run_all())

@@ -162,6 +162,7 @@ idf_component_register(
         # and reported by /api/v1/status after the reset (2026-10-31).
         "util/orb_panic.c"
         "util/orb_bigalloc.c"
+        "util/orb_flash_read.c"
         "util/orb_layout_carry.c"
         "util/orb_io_window.c"
     INCLUDE_DIRS
@@ -235,6 +236,11 @@ idf_component_register(
 # orb_panic.c records every panic before ESP-IDF's handler prints and resets: the
 # wrap is the only hook that sees faults, abort() and both watchdogs alike.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+# A flash read into PSRAM in 2 KB pieces (main/util/orb_flash_read.c): IDF's bounce buffer is
+# the largest free internal block, which left the radio nothing at a theme read. -u pulls the
+# object in for IDF's own callers too.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_partition_read"
+                      "-u __wrap_esp_partition_read")
 # gallery-plan G0 bench: esp_new_jpeg's "internal first" allocations go to PSRAM (orb_net.c)
 target_link_libraries(${COMPONENT_LIB} INTERFACE
     "-Wl,--wrap=jpeg_calloc_inner" "-Wl,--wrap=jpeg_calloc_align_inner")

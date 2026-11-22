@@ -203,7 +203,7 @@ func (l *Library) entryFold(app, name string) *LibEntry {
 // nameTakenAnswer is the sentence a refused new name comes back with, worded after the
 // "no “…” in the … library on this hub" the read doors already use.
 func nameTakenAnswer(name, app string) string {
-	return "a design called “" + name + "” is already in the " + app + " library on this hub, under another spelling of its name"
+	return refuse("hub.refuse.name-taken-under-another-spelling", "name", name, "app", app).Error()
 }
 
 // checkNewName is the rule S3b puts on a name being chosen for the first time: the basic
@@ -219,7 +219,7 @@ func (s *Server) checkNewName(app, name string) error {
 		return err
 	}
 	if e := s.library().entryFold(app, name); e != nil {
-		return errors.New(nameTakenAnswer(e.Name, app))
+		return refuse("hub.refuse.name-taken-under-another-spelling", "name", e.Name, "app", app)
 	}
 	return nil
 }
@@ -254,12 +254,12 @@ func (s *Server) handleLibDesign(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := designName(r.URL.Query().Get("name"))
 	if err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	e := s.library().entry(app, name)
 	if e == nil {
-		s.jsonErr(w, "no “"+name+"” in the "+app+" library on this hub")
+		s.jsonRefuse(w, refuse("hub.refuse.no-such-entry", "name", name, "app", app), nil)
 		return
 	}
 	var body []byte
@@ -299,7 +299,7 @@ func (s *Server) handleLibKeep(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(orbnet.MaxThemeUpload)+1))
 	if err != nil || len(body) > orbnet.MaxThemeUpload {
-		s.jsonErr(w, "that theme is over what an orb will accept")
+		s.jsonRefuse(w, refuse("hub.refuse.that-theme-is-over-what-an-orb-accepts"), nil)
 		return
 	}
 	c, err := orbnet.ContainerName(body)
@@ -308,19 +308,19 @@ func (s *Server) handleLibKeep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(c.Sections) == 0 || c.Sections[0] != app {
-		s.jsonErr(w, "that theme is not one of the "+app+" app’s")
+		s.jsonRefuse(w, refuse("hub.refuse.that-theme-is-not-the-apps", "app", app), nil)
 		return
 	}
 	// S3b: a keep chooses a name for the shelf. A theme arriving under a name the shelf
 	// already holds exactly is the rebake it claims to be; a name that is new to the
 	// library, or new but for its case, has to clear the character rule first.
 	if err := s.checkNewName(app, c.Name); err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	dest, err := s.library().keepTheme(body, r.URL.Query().Get("fold") != "0")
 	if err != nil {
-		s.jsonErr(w, "the theme could not be kept: "+err.Error())
+		s.jsonRefuse(w, refuse("hub.refuse.the-theme-could-not-be-kept", "why", err.Error()), nil)
 		return
 	}
 	s.jsonOK(w, map[string]any{"name": c.Name, "file": filepath.Base(dest)})
@@ -339,7 +339,7 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := designName(r.URL.Query().Get("name"))
 	if err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	what := r.URL.Query().Get("what")
@@ -350,12 +350,12 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 	lib := s.library()
 	e := lib.entry(app, name)
 	if e == nil {
-		s.jsonErr(w, "no “"+name+"” in the "+app+" library on this hub")
+		s.jsonRefuse(w, refuse("hub.refuse.no-such-entry", "name", name, "app", app), nil)
 		return
 	}
 	if e.Draft != nil {
 		if err := os.Remove(filepath.Join(dir, designFile(name))); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.jsonErr(w, "the draft could not be removed: "+err.Error())
+			s.jsonRefuse(w, refuse("hub.refuse.the-draft-could-not-be-removed", "why", err.Error()), nil)
 			return
 		}
 	}

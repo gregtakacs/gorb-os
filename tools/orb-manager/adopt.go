@@ -54,7 +54,7 @@ func (s *Server) handleOrbAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := strings.TrimSpace(req.IP)
 	if !isIPv4(ip) {
-		s.jsonErr(w, "that is not an IPv4 address: "+ip)
+		s.jsonRefuse(w, refuse("hub.refuse.that-is-not-an-ipv4-address", "ip", ip), nil)
 		return
 	}
 	// The addresses that can never be a board: the wildcard, multicast, and the
@@ -62,7 +62,7 @@ func (s *Server) handleOrbAdd(w http.ResponseWriter, r *http.Request) {
 	// bench fake orb is served from here, and the token-gated dialog was always
 	// as trustworthy pointed at 127.0.0.1 as the typed box it replaces.
 	if ip == "0.0.0.0" || strings.HasPrefix(ip, "224.") || strings.HasPrefix(ip, "255.") {
-		s.jsonErr(w, ip+" is not an address an orb can hold")
+		s.jsonRefuse(w, refuse("hub.refuse.not-an-address-an-orb-can-hold", "ip", ip), nil)
 		return
 	}
 	st, err := s.device.Status(ip)
@@ -70,7 +70,7 @@ func (s *Server) handleOrbAdd(w http.ResponseWriter, r *http.Request) {
 		// The one sentence the dialog needs: nothing was learned, nothing was
 		// granted, try another address. A wrong typing costs a round-trip and
 		// nothing else — the grant set does not move on a failed check.
-		s.jsonErr(w, "no orb answering at "+ip+": "+plainDialError(err))
+		s.jsonRefuse(w, refuse("hub.refuse.no-orb-answering-at-ip", "ip", ip, "why", plainDialError(err)), nil)
 		return
 	}
 	// A board that answers as an orb but reports no MAC gets a grant and no row:
@@ -86,13 +86,13 @@ func (s *Server) handleOrbAdd(w http.ResponseWriter, r *http.Request) {
 			MAC: mac, IP: ip, FW: st.FW, State: st.State,
 			Instance: "orb-" + mac[len(mac)-6:], At: time.Now(),
 		}); err != nil {
-			s.jsonErr(w, "the orb at "+ip+" refused to join the fleet: "+err.Error())
+			s.jsonRefuse(w, refuse("hub.refuse.the-orb-refused-to-join-the-fleet", "ip", ip, "why", err.Error()), nil)
 			return
 		}
 	}
 	if badMac == "" && st.Name != "" {
 		if _, _, err := s.fleet.NoteDeviceName(mac, st.Name); err != nil {
-			s.jsonErr(w, "the orb at "+ip+" is on the wire but its name would not fold: "+err.Error())
+			s.jsonRefuse(w, refuse("hub.refuse.its-name-would-not-fold", "ip", ip, "why", err.Error()), nil)
 			return
 		}
 	}
@@ -146,7 +146,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := strings.TrimSpace(req.IP)
 	if !isIPv4(ip) {
-		s.jsonErr(w, "not an IPv4 address: "+ip)
+		s.jsonRefuse(w, refuse("hub.refuse.not-an-ipv4-address", "ip", ip), nil)
 		return
 	}
 	// The same gate every other off-box dial passes: granted, and not contradicted
@@ -158,7 +158,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	b := s.firmwareBundle()
 	if b == nil {
-		s.jsonErr(w, "this hub carries no firmware to update with")
+		s.jsonRefuse(w, refuse("hub.refuse.this-hub-carries-no-firmware"), nil)
 		return
 	}
 	app := b.AppImage()
@@ -168,10 +168,10 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		// whole-flash image is exactly what it claims and simply has no separable
 		// slot to push. Say which, so the fix is in the message.
 		if b.Merged {
-			s.jsonErr(w, "the hub's firmware is a whole-flash image written at 0x0, which has no app slot to push over WiFi — flash this orb over the cable, or load a .zip bundle to update it wirelessly")
+			s.jsonRefuse(w, refuse("hub.refuse.whole-flash-has-no-app-slot"), nil)
 			return
 		}
-		s.jsonErr(w, "the hub's firmware carries no app image to push")
+		s.jsonRefuse(w, refuse("hub.refuse.no-app-image-to-push"), nil)
 		return
 	}
 	// The device answers for itself before anything is written, and its reply is
@@ -179,7 +179,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	// the orb's own reported stamp, not the fleet's cached one.
 	st, err := s.device.Status(ip)
 	if err != nil {
-		s.jsonErr(w, "no orb answering at "+ip+": "+plainDialError(err))
+		s.jsonRefuse(w, refuse("hub.refuse.no-orb-answering-at-ip", "ip", ip, "why", plainDialError(err)), nil)
 		return
 	}
 	verdict := firmware.Compare(firmware.Release{Version: st.FW}, b.Release())
@@ -195,7 +195,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		// one release are not this pair — they differ byte for byte, the orb
 		// takes the second under force — and an orb that reports the stamp we
 		// carry has nothing to gain from a reboot.
-		s.jsonErrFields(w, ip+" already runs this firmware ("+st.FW+")", map[string]any{
+		s.jsonRefuse(w, refuse("hub.refuse.already-runs-this-firmware", "ip", ip, "fw", st.FW), map[string]any{
 			"verdict": string(order), "overridable": false,
 		})
 		return
@@ -217,8 +217,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		case firmware.VerdictDowngrade, firmware.VerdictSameVersion:
 			word = string(verdict)
 		}
-		s.jsonErrFields(w, ip+" runs "+st.FW+", this hub carries "+b.Version+
-			"; pushing it needs a knob press on the orb", map[string]any{
+		s.jsonRefuse(w, refuse("hub.refuse.pushing-it-needs-a-knob-press", "ip", ip, "fw", st.FW, "version", b.Version), map[string]any{
 			"verdict": word, "overridable": true,
 			"from": st.FW, "to": b.Version,
 		})
@@ -253,8 +252,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	// orb's status first and refuse here, with its own sentence, before a byte is sent.
 	if fresh, ferr := s.device.Status(ip); ferr == nil && fresh.Question {
 		s.updSet(ip, "failed", st.FW, b.Version, 0, int64(len(app)))
-		s.jsonErr(w, "the orb refused the update, and nothing changed on it — the dial refused it: "+
-			orbnet.GlassBusySentence)
+		s.jsonRefuse(w, refuse("hub.refuse.the-dial-refused-the-update", "why", orbnet.GlassBusySentence), nil)
 		return
 	}
 	s.updSet(ip, "uploading", st.FW, b.Version, 0, int64(len(app)))
@@ -265,8 +263,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		// all-or-nothing (esp_ota_end validates, set_boot_partition commits), so
 		// the honest report is "nothing moved" plus the device's own reason.
 		s.updSet(ip, "failed", st.FW, b.Version, 0, int64(len(app)))
-		s.jsonErr(w, "the orb refused the update, and nothing changed on it: "+
-			plainDialError(err)+deviceReason(res))
+		s.jsonRefuse(w, refuse("hub.refuse.the-orb-refused-the-update", "why", plainDialError(err), "reason", deviceReason(res)), nil)
 		return
 	}
 	s.updSet(ip, "staged", st.FW, b.Version, int64(len(app)), int64(len(app)))
@@ -283,8 +280,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		s.updSet(ip, "confirming", st.FW, b.Version, int64(len(app)), int64(len(app)))
 		if !s.confirmBootAfterLostAck(ip, b.Version) {
 			s.updSet(ip, "staged, no reboot ack", st.FW, b.Version, int64(len(app)), int64(len(app)))
-			s.jsonErr(w, "staged, but the orb did not acknowledge the reboot: "+plainDialError(err)+
-				" — the new image is already the one it will boot; reboot it when you are ready")
+			s.jsonRefuse(w, refuse("hub.refuse.staged-but-no-reboot-ack", "why", plainDialError(err)), nil)
 			return
 		}
 	}
@@ -423,7 +419,7 @@ func (s *Server) handleOrbUpdateProgress(w http.ResponseWriter, r *http.Request)
 	}
 	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
 	if !isIPv4(ip) {
-		s.jsonErr(w, "not an IPv4 address: "+ip)
+		s.jsonRefuse(w, refuse("hub.refuse.not-an-ipv4-address", "ip", ip), nil)
 		return
 	}
 	s.updMu.Lock()

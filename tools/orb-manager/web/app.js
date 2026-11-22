@@ -37,6 +37,14 @@ function fillWords(root) {
 }
 fillWords(document);
 
+// said is what a hub answer refuses with, in words (P1-11c): a refusal with a code the words
+// hold is drawn from the words with its vars, anything else (an orb's own answer, an uncoded
+// refusal) is its error as sent.
+function said(j) {
+  if (j && j.code && W.has(j.code)) return W(j.code, j.vars || {});
+  return j ? j.error : undefined;
+}
+
 // ORB_TOKEN arrives inlined into index.html by the hub at serve time, one value per
 // launch. The hub demands it on every request that changes anything, alongside the
 // HttpOnly cookie the browser attaches by itself: the cookie stops a cross-site form
@@ -67,7 +75,7 @@ async function hubFetch(url, opts = {}) {
 async function getJSON(url) {
   const r = await fetch(url);
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error || (W("hub.ui.get-url-failed", { url: url })));
+  if (!j.ok) throw new Error(said(j) || (W("hub.ui.get-url-failed", { url: url })));
   return j.data;
 }
 
@@ -87,7 +95,7 @@ async function readDeviceJSON(r) {
   // passes: any orb answer that says pair-first puts the bar up, wherever it
   // came from. The tabs face owns what the bar does; this only lifts it.
   if (!r.ok && typeof d.error === "string" && typeof pairNoticed === "function") pairNoticed(d.error);
-  if (!r.ok) throw new Error(d.error || (W("hub.pair.http-status", { status: r.status })));
+  if (!r.ok) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
   return d;
 }
 
@@ -474,7 +482,7 @@ async function ffProbe(file) {
   const res = await hubFetch("/api/firmware", { method: "POST", body: form });
   const j = await res.json().catch(() => ({}));
   if (!res.ok || j.ok === false) {
-    return { error: j.error || (W("hub.pair.http-status", { status: res.status })) };
+    return { error: said(j) || (W("hub.pair.http-status", { status: res.status })) };
   }
   const d = j.data || {};
   return { file, name: file.name, project: d.project || "", version: d.version || "",
@@ -591,7 +599,7 @@ $("#ff-go").onclick = async () => {
       form.append("allow_foreign", "1");
       const res = await hubFetch("/api/firmware", { method: "POST", body: form });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: res.status })));
+      if (!res.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: res.status })));
       await refreshBuild();
     } else if (hubFirmware && hubFirmware.source && hubFirmware.source !== "built-in") {
       // Choosing "this hub" while the hub still carries a previous disk pick means
@@ -1122,13 +1130,13 @@ async function wifiUpdate() {
         go.textContent = W("hub.orb.push-it-anyway-press-the-knob-on-the");
         go.disabled = false;
         $("#ff-bar").hidden = true;
-        state.textContent = W("hub.orb.error-the-orb-asks-for-a-press-of", { error: j.error });
+        state.textContent = W("hub.orb.error-the-orb-asks-for-a-press-of", { error: said(j) });
         return;
       }
       // Everything else, the identical version included, is the hub's last word: no
       // second press exists for it, so the button stays where it was and the sentence
       // the hub wrote is what the operator reads.
-      throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+      throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     }
     const d = j.data || {};
     $("#mn-curfw").textContent = W("hub.orb.staged-and-rebooting-over-wi-fi-from", { from: d.from, to: d.to });
@@ -1443,7 +1451,7 @@ $("#fj-forget").onclick = async () => {
     });
     const j = await r.json().catch(() => ({}));
     dropped = r.ok && j.ok !== false;
-    if (!dropped) refusal = j.error || (W("hub.forget.the-hub-refused-with-http-status", { status: r.status }));
+    if (!dropped) refusal = said(j) || (W("hub.forget.the-hub-refused-with-http-status", { status: r.status }));
   } catch (e) { refusal = e.message; }
   finally { fjBusy = false; }
   await pullFound();                       // the row leaves the list, and that closes this
@@ -2130,7 +2138,7 @@ async function streamSteps(q, frame, ip, onStep, body) {
       // headline, not a line in the fold (a v1.2.12 owner saw only "the hub refused it",
       // with the reason behind "the bytes behind the bar").
       let why = t.trim();
-      try { const j = JSON.parse(why); if (j && j.error) why = j.error; } catch (e) { /* plain text */ }
+      try { const j = JSON.parse(why); if (j && j.error) why = said(j); } catch (e) { /* plain text */ }
       gLastRefusal = why || W("hub.pair.http-status", { status: r.status });
       if (frame && frame.doing) frame.doing.textContent = W("hub.join.refused-glastrefusal", { glastrefusal: gLastRefusal });
       return false;
@@ -2149,7 +2157,7 @@ async function streamSteps(q, frame, ip, onStep, body) {
         let j;
         try { j = JSON.parse(raw); } catch (e) { continue; }
         // A route that refused before its stream began answers one JSON error instead.
-        if (j.ok === false && j.error) { refusal = j.error; gLastRefusal = refusal; line(W("hub.join.refused-error", { error: j.error })); continue; }
+        if (j.ok === false && j.error) { refusal = said(j); gLastRefusal = refusal; line(W("hub.join.refused-error", { error: refusal })); continue; }
         if (j.action === "plan") {
           if (sl && Array.isArray(j.plan) && j.plan.length) {
             if (frame.splice) sl.splice(frame.splice, j.plan); else sl.set(j.plan);
@@ -2770,7 +2778,7 @@ async function watchOrbs() {
         if (!line || line.charAt(0) === ":") continue;
         let j;
         try { j = JSON.parse(line); } catch (e) { continue; }
-        if (!j.ok) { state.textContent = "\u2717 " + (j.error || W("hub.fleet.the-hub-refused-the-stream")); continue; }
+        if (!j.ok) { state.textContent = "\u2717 " + (said(j) || W("hub.fleet.the-hub-refused-the-stream")); continue; }
         applyFound(j.data);
       }
     }
@@ -3134,7 +3142,7 @@ async function themeGet(path, timeoutMs) {
   if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) opts.signal = AbortSignal.timeout(timeoutMs || 20000);
   const r = await hubFetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+  if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   return j.data;
 }
 
@@ -3281,7 +3289,7 @@ async function themePost(path, payload, timeoutMs) {
   if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) opts.signal = AbortSignal.timeout(timeoutMs || 20000);
   const r = await hubFetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+  if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   return j.data;
 }
 
@@ -3338,7 +3346,7 @@ async function themePreviewPlane(el, t, mark) {
     }
     if (!r.ok) {
       let why = W("hub.pair.http-status", { status: r.status });
-      try { const j = await r.json(); if (j && j.error) why = j.error; } catch (e) {}
+      try { const j = await r.json(); if (j && j.error) why = said(j); } catch (e) {}
       return fail(W("hub.themes.preview-read-failed-why", { why: why }));
     }
     b = await r.arrayBuffer().catch(() => null);
@@ -3412,7 +3420,7 @@ async function shelfPreviewPlane(el, mark, name) {
     }
     if (!r.ok) {
       let why = W("hub.pair.http-status", { status: r.status });
-      try { const j = await r.json(); if (j && j.error) why = j.error; } catch (e) {}
+      try { const j = await r.json(); if (j && j.error) why = said(j); } catch (e) {}
       return fail(W("hub.themes.preview-read-failed-why", { why: why }));
     }
     b = await r.arrayBuffer().catch(() => null);
@@ -3811,7 +3819,7 @@ async function editorFrameSrc(slug, pathAndQuery) {
   const r = await hubFetch("/api/editor/origin?app=" + encodeURIComponent(slug));
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
-    throw new Error((j && j.error) || (W("hub.pair.http-status", { status: r.status })));
+    throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
   return { origin: origin, src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token) };
@@ -3932,7 +3940,7 @@ async function pageFrameSrc(slug, pathAndQuery) {
   const r = await hubFetch("/api/editor/origin?app=" + encodeURIComponent(slug) + "&ip=" + encodeURIComponent(themeIP));
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
-    throw new Error((j && j.error) || (W("hub.pair.http-status", { status: r.status })));
+    throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
   return {
@@ -4451,7 +4459,7 @@ function themeLibraryRows(app, deviceRows, state, entries) {
     try {
       const r = await hubFetch("/api/library/forget?app=" + encodeURIComponent(app) + "&name=" + encodeURIComponent(e.name) + "&what=" + what, { method: "POST" });
       const d = await r.json().catch(() => null);
-      if (!d || !d.ok) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
+      if (!d || !d.ok) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
       state.textContent = (what === "draft" ? W("hub.editor.discarded-the-unsent-changes-to-name", { name: e.name }) : W("hub.editor.name-removed-from-the-hub-library", { name: e.name }));
       loadThemes(themeIP);
     } catch (x) {
@@ -4920,7 +4928,7 @@ async function loadLibThemes() {
   try {
     const r = await hubFetch("/api/library");
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || (W("hub.pair.http-status", { status: r.status })));
+    if (!r.ok || !j || j.ok !== true) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     data = j.data || {};
   } catch (e) {
     if (state) state.textContent = W("hub.library.the-library-could-not-be-read", { message: e.message });
@@ -5043,7 +5051,7 @@ $("#mn-fw-file").onchange = async (e) => {
       // the copy on its card, and offers to file the keep for an empty POST.
       // The token lives on the hold so the second press can take the short road;
       // a refusal without one (older firmware) keeps the re-upload it always was.
-      const why = j.error || (W("hub.pair.http-status", { status: r.status }));
+      const why = said(j) || (W("hub.pair.http-status", { status: r.status }));
       if (why.indexOf("already on the card") >= 0) {
         pendingReplace = { f, commit: j.commit || "" };
         st.textContent = (j.commit ? W("hub.library.the-orb-refused-why-press-import-a", { why: why }) : W("hub.library.the-orb-refused-why-press-import-a-2", { why: why }));
@@ -5068,7 +5076,7 @@ async function uploadTheme(f, overwrite, st) {
       { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
     const j = await r.json().catch(() => ({}));
     stopSendWatch();
-    if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+    if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
     st.textContent = W("hub.library.replaced-name-id", { name: d.name || "?", id: d.id || "?", storeverdictsentence: storeVerdictSentence(d, f) });
     await loadThemes(themeIP);
@@ -5089,7 +5097,7 @@ async function commitTheme(f, tok, st) {
       body: JSON.stringify({ ip: themeIP, commit: tok })
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+    if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
     st.textContent = (d.reboot === "automatic" ? W("hub.library.replaced-name-id-from-the-copy-on", { name: f.name, id: d.id || "?" }) : W("hub.library.replaced-name-id-from-the-copy-on-2", { name: f.name, id: d.id || "?" }));
     await loadThemes(themeIP);
@@ -5244,7 +5252,7 @@ $("#ad-check").onclick = async () => {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip }),
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+    if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
     closeDialog();
     $("#mn-find-note").textContent = W("hub.dialog.added-name-at-ip-the-hub-dials-it-as", { name: d.name || d.mac || "", ip: ip });

@@ -19,7 +19,6 @@ package main
 // Themes tab's door. Nothing else about that site is spoken of any more.
 
 import (
-	"errors"
 	"regexp"
 	"strings"
 )
@@ -59,10 +58,10 @@ func themeNameOK(n string) bool {
 func checkThemeName(raw string) (string, error) {
 	n := strings.TrimSpace(raw)
 	if n == "" {
-		return "", errors.New("a design needs a name")
+		return "", refuse("hub.refuse.a-design-needs-a-name")
 	}
 	if !themeNameOK(n) {
-		return "", errors.New(themeNameRefusalChars)
+		return "", refuse("hub.refuse.name-characters")
 	}
 	return n, nil
 }

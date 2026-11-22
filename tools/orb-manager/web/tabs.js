@@ -611,7 +611,7 @@ const orbURL = (path, ip) => "/orb/" + encodeURIComponent(ip || current.ip) + pa
 async function hubData(url, opts) {
   const r = await hubFetch(url, opts);
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error || (W("hub.maps.the-hub-refused-url", { url: url })));
+  if (!j.ok) throw new Error(said(j) || (W("hub.maps.the-hub-refused-url", { url: url })));
   return j.data;
 }
 // Home and the places as the OS names their maps: [{place, label, latE6, lonE6}] (set ones).
@@ -630,7 +630,7 @@ async function mapsListing(ip) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (/no such directory/.test(d.error || "")) return {};
-    throw new Error(d.error || (W("hub.maps.the-orb-s-card-answered-status", { status: r.status })));
+    throw new Error(said(d) || (W("hub.maps.the-orb-s-card-answered-status", { status: r.status })));
   }
   const files = {};
   for (const e of d.entries || []) if (!e.dir) files[e.name] = e.size;
@@ -1047,7 +1047,7 @@ async function loadApps() {
   if (!current.ip) { state.textContent = W("hub.apps.no-address-to-read"); return; }
   state.textContent = W("hub.apps.reading-the-app-ledger");
   const d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/apps"));
-  if (!d || d.error) throw new Error((d && d.error) || W("hub.apps.the-app-list-did-not-answer"));
+  if (!d || d.error) throw new Error(said(d) || W("hub.apps.the-app-list-did-not-answer"));
   appData = d;
   // §7: the shell leaves the button matrix. D35 left ONE compiled row and it is always on,
   // never togglable and never uninstallable, so a sub-tab for it could only ever hold the
@@ -1084,7 +1084,7 @@ async function appPost(path) {
   const d = await readDeviceJSON(r);
   // F18: a question card on the orb's glass refuses with its own sentence; show that, not the code
   if (d && d.error === "confirm_busy" && d.detail) throw new Error(d.detail);
-  if (!d || d.error) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
+  if (!d || d.error) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
   return d;
 }
 
@@ -1124,7 +1124,7 @@ async function carouselPost(form, say) {
       body: Object.entries(form).map(([k, v]) => k + "=" + v).join("&"),
     });
     const d = await readDeviceJSON(r);
-    if (!d || d.error) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
+    if (!d || d.error) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
     carData = d;
     msg = say || "saved";
   } catch (e) {
@@ -1719,7 +1719,7 @@ function removeFromLibraryButton(a, txt) {
     const d = await r.json().catch(() => null);
     if (!d || !d.ok) {
       btn.disabled = false;
-      txt.textContent = W("hub.apps.title-the-hub-refused-d", { title: a.title || a.slug, d: (d && d.error) || (W("hub.pair.http-status", { status: r.status })) });
+      txt.textContent = W("hub.apps.title-the-hub-refused-d", { title: a.title || a.slug, d: said(d) || (W("hub.pair.http-status", { status: r.status })) });
       return;
     }
     txt.textContent = W("hub.apps.title-removed-from-the-hub-library", { title: a.title || a.slug });
@@ -1921,7 +1921,7 @@ function wireLibraryRestore() {
       return;
     }
     if (!d || !d.ok) {
-      state.textContent = W("hub.apps.the-hub-refused-d", { d: (d && d.error) || (W("hub.apps.http-r", { r: r && r.status })) });
+      state.textContent = W("hub.apps.the-hub-refused-d", { d: said(d) || (W("hub.apps.http-r", { r: r && r.status })) });
       syncRestoreButton();
       return;
     }
@@ -1968,7 +1968,7 @@ function wireLibraryImport() {
     }
     let j = null;
     try { j = await r.json(); } catch (e) { /* a non-JSON error body is the sentence below */ }
-    const msg = j && (j.error || (j.data && j.data.keep_refused));
+    const msg = j && (said(j) || (j.data && j.data.keep_refused));
     if (!j || !j.ok) {
       state.textContent = "\u2717 " + f.name + " \u2014 " + (msg || (W("hub.pair.http-status", { status: r.status })));
       pick.disabled = false; file.value = ""; return;
@@ -2168,7 +2168,7 @@ $("#rt-go").onclick = async () => {
       const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/factory?confirm=ALL",
         { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const d = await r.json().catch(() => null);
-      if (!r.ok || (d && d.error)) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
+      if (!r.ok || (d && d.error)) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
       state.textContent = W("hub.reset.settings-cleared-the-orb-rebooted-as");
       pullFound();
     } else {
@@ -2178,7 +2178,7 @@ $("#rt-go").onclick = async () => {
         body: JSON.stringify({ port, mac: current.mac, command: "reset", operand: "ALL" }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+      if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
       state.textContent = W("hub.reset.settings-cleared-the-orb-is-ready-to");
       pullFound();
     }
@@ -2259,7 +2259,7 @@ async function rtAsk(btn, state) {
   if (gen !== rtGen) return;             // the card was dismissed while asking
   if (!r.ok || (d && d.error)) {
     // Any refusal speaks the orb's own sentence — the busy door included.
-    state.textContent = (d && d.error) || (W("hub.pair.http-status", { status: r.status }));
+    state.textContent = said(d) || (W("hub.pair.http-status", { status: r.status }));
     btn.disabled = false;
     return;
   }
@@ -2356,7 +2356,7 @@ async function pairDoor(method, path, payload) {
   const r = await hubFetch(path, opts);
   let d = null;
   try { d = await r.json(); } catch (e) { d = null; }
-  if (!r.ok) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
+  if (!r.ok) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
   return d || {};
 }
 

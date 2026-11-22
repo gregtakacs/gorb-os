@@ -837,7 +837,7 @@ func interpolations(body, field string) []string {
 func TestFirmwareUploadReportsARefusedProject(t *testing.T) {
 	src := readAppJS(t)
 	state := blockContaining(t, src, "async function ffProbe")
-	if !strings.Contains(state, "j.error") {
+	if !strings.Contains(state, "said(j)") {
 		t.Error("ffProbe must surface the hub's error text, or a refused bundle looks like a stalled upload")
 	}
 	// The refusal is drawn, not appended to a sentence: the modal shows the hub's

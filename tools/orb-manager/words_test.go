@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -296,9 +297,48 @@ func TestHubWordsEveryKeyThePageNamesIsInTheWordsFile(t *testing.T) {
 		}
 	}
 	for k := range words {
-		if !used[k] {
+		if !used[k] && !strings.HasPrefix(k, "hub.refuse.") {
 			t.Errorf("words:hub@en holds %q and no page file names it", k)
 		}
+	}
+}
+
+// P1-11c: every code the hub answers a refusal with is an entry of words:hub@en, and every
+// hub.refuse entry is a code some handler answers.
+func TestHubRefusalCodesAreWords(t *testing.T) {
+	words := hubWords(t)
+	files, _ := filepath.Glob("*.go")
+	codeRe := regexp.MustCompile(`\brefuse\("([a-z0-9.-]+)"`)
+	seen := map[string]bool{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range codeRe.FindAllStringSubmatch(string(raw), -1) {
+			seen[m[1]] = true
+			if _, ok := words[m[1]]; !ok {
+				t.Errorf("%s refuses with %q, which words:hub@en lacks", f, m[1])
+			}
+		}
+	}
+	if len(seen) < 25 {
+		t.Errorf("only %d refusal codes found; the scan is not reading the handlers", len(seen))
+	}
+	for k := range words {
+		if strings.HasPrefix(k, "hub.refuse.") && !seen[k] {
+			t.Errorf("words:hub@en holds the refusal %q and no handler answers it", k)
+		}
+	}
+	// the English a refusal answers is its entry's, filled
+	if got := hubSentence("hub.refuse.no-such-entry", map[string]any{"name": "Luna", "app": "clock"}); got != "no “Luna” in the clock library on this hub" {
+		t.Errorf("hubSentence = %q", got)
+	}
+	if got := refuse("hub.refuse.name-characters").Error(); got != themeNameRefusalChars {
+		t.Errorf("the name rule's refusal reads %q, the constant %q", got, themeNameRefusalChars)
 	}
 }
 
@@ -356,5 +396,29 @@ func TestHubWordsSlottedElementsNameEveryChild(t *testing.T) {
 				depth++
 			}
 		}
+	}
+}
+
+// A refusal a page shows carries its code and vars beside the English it always had: the
+// name taken under another spelling, provoked through the design door.
+func TestHubRefusalAnswersCarryCodeAndVars(t *testing.T) {
+	s, _, _ := libHub(t)
+	if env := designCall(t, s, http.MethodPost, "/api/design/save?app=clock&name=Big%20sub", designDoc("Big sub", "v1.2.16", 1)); env["ok"] != true {
+		t.Fatalf("save: %v", env)
+	}
+	env := designCall(t, s, http.MethodPost, "/api/design/save?app=clock&name=big%20SUB", designDoc("big SUB", "v1.2.16", 1))
+	if env["code"] != "hub.refuse.name-taken-under-another-spelling" {
+		t.Fatalf("code = %v, want the name-taken refusal: %v", env["code"], env)
+	}
+	vars, _ := env["vars"].(map[string]any)
+	if vars["name"] != "Big sub" || vars["app"] != "clock" {
+		t.Errorf("vars = %v, want name Big sub and app clock", env["vars"])
+	}
+	if env["error"] != "a design called “Big sub” is already in the clock library on this hub, under another spelling of its name" {
+		t.Errorf("error = %q: the English a refusal answers must not change", env["error"])
+	}
+	env = designCall(t, s, http.MethodPost, "/api/design/save?app=clock&name=a%2Fb", designDoc("x", "v1.2.16", 1))
+	if env["code"] != "hub.refuse.name-characters" || env["error"] != themeNameRefusalChars {
+		t.Errorf("the character rule answers %v / %q", env["code"], env["error"])
 	}
 }

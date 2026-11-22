@@ -41,11 +41,12 @@ const args = (n) => process.argv.map((a, i) => (a === '--' + n ? process.argv[i 
 const ONLY = arg('only', ''), OUT = arg('out', ''), PY = process.env.PY || 'python3';
 // 10:10:30 on a Tuesday: every hand apart, the seconds on the half
 const WHEN = [2026, 0, 6, 10, 10, 30];
-// the tolerances: a texel is "off" when a channel differs by more than 48 of 255 (the page's
-// BAD). The orb samples a turned row nearest and the stage draws it smoothed, so a hand's edge
-// is off by design; its body is not. A hand drawn wrong (a template hand for a picture hand)
-// puts most of its texels off; a dial drawn wrong puts most of the dial off.
-const MAX_OFF_PCT = 2.5, MAX_HAND_OFF_PCT = 25, MAX_MEAN = 10;
+// the tolerances: a texel is "off" when every one of the baked texel and its eight neighbours
+// differs from it by more than 48 of 255 in a channel (the page's BAD): the orb samples a turned
+// row nearest and the stage draws it smoothed, so an edge may land a texel over. A hand drawn
+// wrong (a template hand for a picture hand) puts most of its texels off; a dial drawn wrong
+// puts most of the dial off.
+const MAX_OFF_PCT = 1, MAX_HAND_OFF_PCT = 8, MAX_MEAN = 6;
 
 function chromePath() {
   const named = arg('chrome', process.env.CHROME || '');
@@ -164,6 +165,13 @@ function makeCases(dir) {
       if (h.shows === 'minute') Object.assign(h, { color: 'none', outline: { width: 2, color: '#ffffff' } });
       if (h.shows === 'second') Object.assign(h, { color: '#ff3300' });
     }), 'Parity styled'), { styled: true });
+    // generated hands (hand-gen step 1): a hollow hour with a tail and a round weight, a straight
+    // railway minute with a disc three quarters out, a seconds hand with a diamond weight
+    put('gen', await docOf('sectional', (d) => handsOf(d).forEach((h) => {
+      if (h.shows === 'hour') Object.assign(h, { style: 'gen', gen: { tipW: 3, tail: 30, hollow: 0.55, weight: { shape: 'round', r: 7 } } });
+      if (h.shows === 'minute') Object.assign(h, { style: 'gen', gen: { straight: true, tail: 24, tailW: 9, tipW: 5, round: 0, weight: { shape: 'round', r: 8, at: 140 } } });
+      if (h.shows === 'second') Object.assign(h, { style: 'gen', gen: { tipW: 1, tail: 40, tailW: 2, weight: { shape: 'diamond', r: 6, at: -40 } } });
+    }), 'Parity generated'), { gen: true });
     const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
     const skd = JSON.parse(Buffer.from(sk.design).toString('utf8'));
     put('skeleton', skd);
@@ -269,6 +277,8 @@ function compare(cases) {
       if (OUT) fs.writeFileSync(path.join(work, s.name + '-sheet.png'), Buffer.from(s.sheet.split(',')[1], 'base64'));
       const tag = st.offPct + '% of the dial off, ' + st.handOffPct + '% of the hands, mean ' + st.mean + ', art bank ' + s.artSize + ' B';
       console.log('     ' + s.name + ': ' + tag + (s.unposed.length ? ', rows not posed: ' + s.unposed.join(',') : ''));
+      // what each hand costs the orb: its row's plane (the bake cost greg's rule asks for)
+      console.log('       hand rows: ' + s.rows.map((r) => r.src + ' ' + r.w + 'x' + r.h + ' (' + (r.w * r.h * 3) + ' B)').join(', '));
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
       ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);

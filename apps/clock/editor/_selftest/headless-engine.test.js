@@ -604,6 +604,17 @@ setTimeout(() => {
         const coloured = fc({ color: '#8aa41c' }), named = fc({ finish: 'blued' });
         ok(sp(coloured).c.width === plain.c.width && coloured.hands.find((h) => h.id === 'h1').fin.m === '#8aa41c' && named.hands.find((h) => h.id === 'h1').fin.m !== '#8aa41c',
           'a colour is the hand\u2019s body and leaves its plane as it was');
+        // the hand generator (docs/specs/hand-gen-design.md): its numbers kept as numbers, its sprite sized by them
+        const g1 = cd({ style: 'gen', gen: { tipW: '3.04', tail: 40, tailW: -2, straight: 'yes', round: 0.333, hollow: 2, weight: { shape: 'star', r: 9, at: -40 }, junk: 1 } }).comps[0];
+        ok(JSON.stringify(g1.gen) === JSON.stringify({ tipW: 3, tail: 40, round: 0.33, hollow: 0.9, weight: { shape: 'round', r: 9, at: -40 } }),
+          'a generated hand keeps its numbers to a tenth, drops what says nothing, caps the hollow at 0.9 and takes an unknown weight as round', JSON.stringify(g1.gen));
+        ok(!('gen' in cd({ style: 'baton', gen: { tail: 40 } }).comps[0]), 'a hand of a drawn style carries no gen');
+        const gsp = (gen, extra) => sp(fc(Object.assign({ style: 'gen', length: 120, width: 8, gen }, extra || {})));
+        const g0 = gsp({}), gLong = gsp({ tail: 60 }), gNone = gsp({ tail: 0 }), gW = gsp({ tail: 0, weight: { r: 10, at: 150 } });
+        ok(g0.c && g0.c.height > 0 && gLong.c.height - g0.c.height >= 60 - 0.16 * 120 - 1 && gNone.c.height < g0.c.height,
+          'Generated with no numbers is a hand, and its tail sets how far the plane runs past the pivot', [g0.c.height, gLong.c.height, gNone.c.height].join(','));
+        ok(gW.py - gNone.py >= 150 + 10 - 120 - 1 && gW.c.width >= 2 * 10, 'a weight placed past the point grows the plane to hold it', [gNone.py, gW.py, gW.c.width].join(','));
+
       }
       if (checked < 72) { fails++; console.log('FAIL only ' + checked + ' checks ran'); }
   console.log(fails ? '\n' + fails + ' FAILED' : '\nall green (' + checked + ' checks)');

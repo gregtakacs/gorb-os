@@ -3550,7 +3550,7 @@ class Component extends DCLogic {
    * window.__ORB_APP) and a schema this editor reads. Art rides along unless the author
    * leaves it out or the file would pass the orb's upload cap, when it goes without and
    * says so. The OS keeps the bytes and never reads them. */
-  DESIGN_SCHEMA = 2;
+  DESIGN_SCHEMA = 3;
   /* Compatibility (owner ruling, 2026-11-02, option b): a breaking change to the design
    * document bumps DESIGN_SCHEMA and adds ONE pure step here, DESIGN_MIGRATE[n](doc) -> the
    * same watch as schema n+1, so every theme ever baked stays editable. Steps are never
@@ -3560,7 +3560,12 @@ class Component extends DCLogic {
    * L0 step 3 (l0-hub-3-clock) is the first such change: an uploaded sound stops being a list
    * of samples in the design and becomes the owner's own file, §3.1's WAV data URL, so the
    * site's file, a download and the voice bank are one sound with no second encode. */
-  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles };
+  /* hand-gen (owner, 2026-11-21; docs/specs/hand-gen-design.md): schema 3 holds a drawn hand's
+   * own colour, outline and generated shape. A schema-2 design means the same watch unchanged,
+   * so its step is the identity; the schema moves so that an older editor refuses a design that
+   * carries them instead of drawing its template hands in their place. */
+  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen };
+  static migrateHandGen(doc) { return JSON.parse(JSON.stringify(doc)); }
   /* The ONE 1 → 2 step, shared by the class's session and the hub's host (clock-host.js
    * registers this very function as its app.migrate): every upload entry becomes what soundWrite
    * writes — its samples encoded ONCE into the entry's own file, and no inline pcm left behind.

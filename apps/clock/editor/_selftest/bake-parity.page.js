@@ -128,14 +128,21 @@
   const to565 = (r, g, bl) => ((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3);
   const pixOf = (c) => IT.wbPix(new Uint8Array(c.getContext('2d').getImageData(0, 0, S, S).data.slice().buffer));
   function compare(eng, engNoHands, baked) {
-    const BAD = 48, RIN = 228;                    // a texel is off when a channel is out by more than BAD
+    const BAD = 48, RIN = 228;                    // a texel is off when a channel is out by more than BAD (inside the glass)
     let n = 0, bad = 0, sum = 0, hn = 0, hbad = 0;
     const diff = new Uint8Array(S * S);
     for (let p = 0; p < S * S; p++) {
       const x = p % S, y = (p / S) | 0;
       if ((x - C + 0.5) ** 2 + (y - C + 0.5) ** 2 > RIN * RIN) continue;
-      const q = rgbOf(to565(eng[p * 4], eng[p * 4 + 1], eng[p * 4 + 2])), r = rgbOf(baked[p]);
-      const d = Math.max(Math.abs(q[0] - r[0]), Math.abs(q[1] - r[1]), Math.abs(q[2] - r[2]));
+      /* The orb turns a row nearest-neighbour and the stage draws it smoothed, so a hand's edge
+       * texel may land one texel over: a texel is held against the best of the baked texel and
+       * its eight neighbours. A hand drawn wrong is wrong in its body, which no shift explains. */
+      const q = rgbOf(to565(eng[p * 4], eng[p * 4 + 1], eng[p * 4 + 2]));
+      let d = 255;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const r = rgbOf(baked[(y + dy) * S + x + dx]);
+        d = Math.min(d, Math.max(Math.abs(q[0] - r[0]), Math.abs(q[1] - r[1]), Math.abs(q[2] - r[2])));
+      }
       diff[p] = Math.min(255, d); n++; sum += d; if (d > BAD) bad++;
       const hand = Math.max(Math.abs(eng[p * 4] - engNoHands[p * 4]), Math.abs(eng[p * 4 + 1] - engNoHands[p * 4 + 1]), Math.abs(eng[p * 4 + 2] - engNoHands[p * 4 + 2])) > 24;
       if (hand) { hn++; if (d > BAD) hbad++; }

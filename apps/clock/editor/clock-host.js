@@ -328,10 +328,11 @@
   /* ---- what the host asks of the clock ---- */
   var presets = function () { return root.WatchEngine ? Object.keys(root.WatchEngine.PRESETS) : []; };
   var app = {
-    slug: 'clock', title: 'Clock', schema: 2,
-    // L0's one step, and the very function the class's own session walks (clock-logic.js): the hub's
-    // editor and an .orbdesign opened in the clock agree on what schema 1 to schema 2 means
-    migrate: { 1: Base.migrateSoundFiles },
+    slug: 'clock', title: 'Clock', schema: 3,
+    // the very functions the class's own session walks (clock-logic.js): the hub's editor and an
+    // .orbdesign opened in the clock agree on what each step means (L0's sound files; hand-gen's
+    // identity step, schema 3 holding the hands' own colour, outline and shape)
+    migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen },
     check: function (d) { return d && d.design && Array.isArray(d.design.comps) && root.WatchEngine && (d.scratch || root.WatchEngine.template(d.dial)) ? null : 'that design has no watch in it'; },
     blank: { note: 'Nothing yet: no dial, hands, case or glass', make: scratchSnap },
     get templates() {

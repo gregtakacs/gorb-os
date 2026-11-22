@@ -115,7 +115,7 @@
   const screenInch = (css, cal) => css / (PANEL.cssInch * (cal > 0 ? cal : 1));
 
   const SEC_STYLES = { classic: 'Classic counterweight', lollipop: 'Lollipop', ring: 'Open ring', arrowtip: 'Arrow tip', paddle: 'Lume paddle', bolt: 'Lightning', boltarrow: 'Lightning \u00b7 arrow tip', crescent: 'Crescent tail', star: 'Star tail', needle: 'Long needle', station: 'Station · disc at tip', flieger: 'Flieger · three lume discs', disc: 'Lume disc · paddle tail' };
-  const HAND_STYLES = { station: 'Station bar', aviator: 'Aviator sword', cathedral: 'Cathedral', poire: 'Poire', fleur: 'Fleur-de-lis', serpentine: 'Serpentine', louis: 'Louis XV', breguet: 'Breguet', spade: 'Spade', leaf: 'Leaf', baton: 'Baton', sword: 'Sword', dauphine: 'Dauphine', pencil: 'Pencil', skeleton: 'Skeleton', framed: 'Framed lume', rails: 'Twin rail', arrow: 'Arrow', broad: 'Broad arrow', crescent: 'Crescent tip', diamond: 'Diamond tip', sunburst: 'Sunburst tip', pierced: 'Pierced ring', pennant: 'Pennant' };
+  const HAND_STYLES = { station: 'Station bar', aviator: 'Aviator sword', cathedral: 'Cathedral', poire: 'Poire', fleur: 'Fleur-de-lis', serpentine: 'Serpentine', louis: 'Louis XV', breguet: 'Breguet', spade: 'Spade', leaf: 'Leaf', baton: 'Baton', sword: 'Sword', dauphine: 'Dauphine', pencil: 'Pencil', skeleton: 'Skeleton', framed: 'Framed lume', rails: 'Twin rail', arrow: 'Arrow', broad: 'Broad arrow', crescent: 'Crescent tip', diamond: 'Diamond tip', sunburst: 'Sunburst tip', pierced: 'Pierced ring', pennant: 'Pennant', gen: 'Generated' };
   const HAND_FINISHES = { blued: 'Blued', gilt: 'Gilt', black: 'Black', steel: 'Steel', white: 'White', orange: 'Orange', red: 'Red', magenta: 'Magenta', yellow: 'Yellow', lime: 'Lime', mint: 'Mint', cyan: 'Cyan', violet: 'Violet', royal: 'Royal blue', green: 'Green' };
   const DENSITY = { all: () => true, even: (h) => h % 2 === 0, quarters: (h) => h % 3 === 0, twelve: (h) => h === 0, none: () => false };
   const NUMERALS = { all: 'All twelve', even: 'Even hours', quarters: 'Quarters', twelve: '12 only', none: 'None' };
@@ -3568,22 +3568,84 @@
     Pp.push(circ(0, 0, w * 0.95));
     return { Pp, cut, span, lumeFrom, lumeOnly, lumeIns };
   }
+  /* The hand generator (owner, 2026-11-21; docs/specs/hand-gen-design.md): a drawn hand whose
+   * silhouette is the author's numbers rather than one of HAND_STYLES' drawings. `g` is the hand
+   * comp's `gen`; every field is optional and an absent one takes the default below. The blade
+   * runs from the counterweight's end (y = +tail) through the pivot to the point (y = -len), its
+   * half-width linear between the three (or one straight taper end to end), each end closed by
+   * a half-ellipse whose depth is `round` of its half-width. A balance weight is a part of its
+   * own, `over`: drawn after the hollow is cut, so a frame hand keeps a solid weight. Answers
+   * handParts' shape, plus the tail it decided. */
+  const GEN_HOLLOW_MAX = 0.9, GEN_WEIGHTS = { round: 'Round', square: 'Square', diamond: 'Diamond' };
+  // a generated hand's numbers as a design keeps them: px to a tenth, only the fields that say something
+  function canonGen(g) {
+    const o = {}, px = (v) => Math.round(+v * 10) / 10, ok = (v) => v != null && v !== '' && isFinite(+v);
+    ['tipW', 'tail', 'tailW'].forEach((k) => { if (ok(g[k]) && +g[k] >= 0) o[k] = px(Math.min(480, +g[k])); });
+    if (g.straight === true) o.straight = true;
+    if (ok(g.round) && +g.round !== 1) o.round = Math.round(Math.max(0, Math.min(1, +g.round)) * 100) / 100;
+    if (ok(g.hollow) && +g.hollow > 0) o.hollow = Math.round(Math.min(GEN_HOLLOW_MAX, +g.hollow) * 100) / 100;
+    const W = g.weight;
+    if (W && typeof W === 'object') {
+      const w = { shape: GEN_WEIGHTS[W.shape] ? W.shape : 'round' };
+      if (ok(W.r) && +W.r > 0) w.r = px(Math.min(120, +W.r));
+      if (ok(W.at)) w.at = px(Math.max(-480, Math.min(480, +W.at)));
+      o.weight = w;
+    }
+    return o;
+  }
+  function genParts(g, len, w) {
+    g = g || {};
+    const num = (v, d) => (v != null && v !== '' && isFinite(+v) ? +v : d);
+    const tipH = Math.max(0.25, num(g.tipW, 0.4 * w) / 2), tail = Math.max(0, num(g.tail, 0.16 * len));
+    const tailH = Math.max(0.25, num(g.tailW, 2 * tipH) / 2), rnd = Math.max(0, Math.min(1, num(g.round, 1)));
+    const straight = !!g.straight && tail > 0, hp = straight ? tailH + (tipH - tailH) * tail / (tail + len) : Math.max(0.25, w / 2);
+    const blade = (k, inset) => (x) => {
+      const a = tipH * k, b = hp * k, t = tailH * k, yT = -len + inset, yB = tail > 0 ? tail - inset : Math.min(0, -inset + b);
+      x.moveTo(tail > 0 ? t : b, yB);
+      if (!straight) x.lineTo(b, 0);
+      x.lineTo(a, yT);
+      x.ellipse(0, yT, a, Math.max(0.01, rnd * a), 0, 0, Math.PI, true);
+      if (!straight) x.lineTo(-b, 0);
+      const e = tail > 0 ? t : b;
+      x.lineTo(-e, yB);
+      x.ellipse(0, yB, e, Math.max(0.01, rnd * e), 0, Math.PI, 0, true);
+      x.closePath();
+    };
+    const Pp = [blade(1, 0)], cut = [], over = [];
+    const hol = Math.max(0, Math.min(GEN_HOLLOW_MAX, num(g.hollow, 0)));
+    if (hol > 0) { const fr = Math.max(0.6, hp * (1 - hol)); cut.push(blade(hol, 2 * fr)); }
+    let span = Math.max(hp, tipH, tailH);
+    const W = g.weight;
+    if (W && typeof W === 'object') {
+      const r = Math.max(0.5, num(W.r, 1.6 * w)), cy = -num(W.at, -tail), sh = GEN_WEIGHTS[W.shape] ? W.shape : 'round';
+      over.push(sh === 'round' ? (x) => { x.moveTo(r, cy); x.arc(0, cy, r, 0, TAU); }
+        : sh === 'square' ? (x) => { x.rect(-r, cy - r, 2 * r, 2 * r); }
+        : (x) => { x.moveTo(0, cy - r); x.lineTo(r, cy); x.lineTo(0, cy + r); x.lineTo(-r, cy); x.closePath(); });
+      span = Math.max(span, r);
+    }
+    let up = len, down = tail;
+    if (W && typeof W === 'object') { const r = Math.max(0.5, num(W.r, 1.6 * w)), at = num(W.at, -tail); up = Math.max(up, at + r); down = Math.max(down, -at + r); }
+    return { Pp, cut, over, span: span + 1.5, tail, up, down };
+  }
   /* deco (owner, 2026-11-21), absent for every hand before it: { outline: { width, color } } rings
    * the drawn hand outside its edge, width px wide, under the hand; { hollow: true } draws the hand
    * as its outline alone (a line along its edge and its cut-outs), in the outline's colour. The
    * plane grows by the outline's width on every side, and by nothing without one. */
   function handSprite(style, kind, len, w, fin, sec, lume, flat, deco) {
-    const tail = kind === 'second' ? len * 0.26 : kind === 'sub' ? len * 0.2 : len * 0.16;
-    const { Pp, cut, span, lumeFrom, lumeOnly, lumeIns } = handParts(style, kind, len, w, tail, sec);
+    const G0 = style === 'gen' ? genParts(deco && deco.gen, len, w) : null;
+    const tail = G0 ? G0.tail : kind === 'second' ? len * 0.26 : kind === 'sub' ? len * 0.2 : len * 0.16;
+    const { Pp, cut, span, lumeFrom, lumeOnly, lumeIns } = G0 || handParts(style, kind, len, w, tail, sec), over = (G0 && G0.over) || [];
     const xt = style === 'station' && kind !== 'sub' ? len * 0.24 - tail : kind === 'second' && sec === 'station' ? len * 0.33 - tail : 0;
     const ow = deco && deco.outline ? Math.max(0, Math.min(HAND_OUTLINE_MAX, +deco.outline.width || 0)) : 0, hollow = !!(deco && deco.hollow);
     const P = Math.ceil(ow) + (hollow ? 1 : 0);
-    const hw = Math.ceil(span + 3) + P, top = 3 + P, c = cv(hw * 2, Math.ceil(top + len + tail + Math.max(0, xt) + span + 4) + P), x = c.getContext('2d');
+    const above = G0 ? Math.ceil(Math.max(0, G0.up - len)) : 0, below = G0 ? Math.ceil(Math.max(0, G0.down - tail)) : 0;   // a weight past either end
+    const hw = Math.ceil(span + 3) + P, top = 3 + P + above, c = cv(hw * 2, Math.ceil(top + len + tail + Math.max(0, xt) + span + 4) + P + below), x = c.getContext('2d');
     const px = hw, py = top + len;
     x.translate(px, py);
     const out = cv(c.width, c.height), ox = out.getContext('2d');
     x.fillStyle = '#fff'; Pp.forEach((p) => { x.beginPath(); p(x); x.fill(); });
     x.globalCompositeOperation = 'destination-out'; cut.forEach((p) => { x.beginPath(); p(x); x.fill(); });
+    if (over.length) { x.globalCompositeOperation = 'source-over'; over.forEach((p) => { x.beginPath(); p(x); x.fill(); }); }
     x.globalCompositeOperation = 'source-atop';
     let g;
     if (flat) { x.fillStyle = fin.m; x.fillRect(-hw, -py, hw * 2, c.height); }
@@ -3615,13 +3677,14 @@
       rx.translate(px, py); rx.lineJoin = 'round'; rx.strokeStyle = rx.fillStyle = oc;
       if (hollow) {
         rx.lineWidth = Math.max(1.5, ow);
-        Pp.concat(cut).forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+        Pp.concat(cut, over).forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
         return { c: r, px, py };
       }
       rx.lineWidth = 2 * ow;
       Pp.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); rx.stroke(); });
       rx.globalCompositeOperation = 'destination-out'; cut.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); });
       rx.globalCompositeOperation = 'source-over'; cut.forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+      over.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); rx.stroke(); });
       rx.setTransform(1, 0, 0, 1, 0, 0); rx.drawImage(out, 0, 0);
       return { c: r, px, py };
     };
@@ -3633,6 +3696,7 @@
     cut.forEach((p) => { ox.beginPath(); p(ox); ox.save(); ox.clip(); ox.fillRect(-hw, -py, hw * 2, out.height); ox.restore(); });
     ox.globalCompositeOperation = 'source-over'; ox.strokeStyle = fin.edge || '#000'; ox.lineWidth = 1.3;
     cut.forEach((p) => { ox.beginPath(); p(ox); ox.stroke(); });
+    over.forEach((p) => { ox.beginPath(); p(ox); ox.fill(); ox.stroke(); });
     ox.setTransform(1, 0, 0, 1, 0, 0); ox.drawImage(c, 0, 0);
     return decorate();
   }
@@ -3920,7 +3984,7 @@
       const calTip = cal && !small, style = pickS(hc, calTip ? CAL_DEF[k] : null), marker = MARKERS[style] && style !== 'hand' ? style : null;
       const art = marker ? null : artOf(hc, len), sprite = small ? 'sub' : sec ? 'second' : cal ? 'hour' : k;
       const sp = art || (marker ? markerSprite(marker, len, w, fin) : handSprite(style, sprite, len, w, fin, calTip ? null : hc.sec || design.secStyle, pickL(hc), pickFlat(hc),
-        hc.outline || hc.color === 'none' ? { outline: hc.outline || null, hollow: hc.color === 'none' } : undefined));
+        hc.outline || hc.color === 'none' || style === 'gen' ? { outline: hc.outline || null, hollow: hc.color === 'none', gen: style === 'gen' ? hc.gen || {} : null } : undefined));
       const base = baseTurn(k, hc);
       all[id] = { id, kind: k, host: s ? s.id : 'dial', x: g.x, y: g.y, rot: 0, sp, flat: pickFlat(hc), turn: base,
         capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
@@ -5272,6 +5336,7 @@
         // a drawn hand's own colour (a hex, or 'none': hollow, its outline alone) and outline
         // (owner, 2026-11-21: Orb Studio's hands); absent, the finish and no outline as before
         if (!isHex(c.color) && c.color !== 'none') delete c.color;
+        if (c.style !== 'gen' || !c.gen || typeof c.gen !== 'object') delete c.gen; else c.gen = canonGen(c.gen);
         if (!c.outline || typeof c.outline !== 'object' || !numOk(c.outline.width) || +c.outline.width <= 0) delete c.outline;
         else c.outline = { width: Math.min(HAND_OUTLINE_MAX, Math.round(+c.outline.width * 10) / 10), color: isHex(c.outline.color) ? c.outline.color : '#000000' };
         // an art-backed hand keeps its reference plus the authored pivot, in source
@@ -5420,7 +5485,7 @@
    * second copy of the number exists to drift. */
   window.WatchEngine = { SIZE: S, PRESETS, SCRATCH, template,
     TEETH_PER_LOOP: window.DialRenderer.TEETH_PER_LOOP,
-    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, HAND_STYLES, HAND_FINISHES, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
+    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,

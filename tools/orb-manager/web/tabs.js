@@ -2148,6 +2148,7 @@ $("#mn-resetbtn").onclick = async () => {
   $("#rt-firmware").checked = false;
   $("#rt-word").value = "";
   $("#rt-state").textContent = "";
+  $("#rt-cancel").textContent = "Cancel";       // a settled reset left it reading Close
   $("#rt-choices").hidden = false;
   $("#rt-settings").checked = true;
   $("#rt-settings").disabled = false;
@@ -2343,11 +2344,46 @@ function rtWatch(gen, state, btn) {
     if (st === "resetting") {
       state.textContent = "The orb is erasing itself and restarting as its own setup hotspot.";
       pullFound();                       // the row must stop claiming its hub
+      rtGone(gen, state, Date.now());    // the bench's "it just stays": watch it go, then say so
       return;
     }
     state.textContent = "Cancelled on the orb, or no answer in two minutes. Nothing was erased.";
     btn.disabled = false;
   }, 1000);
+}
+
+// rtGone ends a confirmed LAN reset (bench integration-9b note: the modal "has no way of
+// knowing it succeeded so it just stays"). The orb answers `resetting`, then restarts into its
+// setup hotspot and leaves this LAN, so the end the panel can see is the orb going quiet: the
+// first status that does not answer ends it with the result in words and Close in place of
+// Cancel. An orb still answering after RT_GONE_MS says that instead — never a silent wait.
+const RT_GONE_MS = 45000;
+function rtGone(gen, state, since) {
+  rtTimer = setTimeout(async () => {
+    rtTimer = null;
+    if (gen !== rtGen) return;
+    let up = false;
+    try {
+      const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/status");
+      up = r.ok;
+    } catch (e) { up = false; }
+    if (gen !== rtGen) return;
+    if (!up) {
+      state.textContent = "Done: the orb erased its settings and restarted as its own setup " +
+        "hotspot, so it has left this network. Set it up again from its hotspot or over the cable.";
+      $("#rt-cancel").textContent = "Close";
+      pullFound();
+      return;
+    }
+    if (Date.now() - since >= RT_GONE_MS) {
+      state.textContent = "The orb said it would erase, but it still answers on this network " +
+        "after " + Math.round(RT_GONE_MS / 1000) + " s. Look at its glass: if it shows the setup " +
+        "code, the reset is done.";
+      $("#rt-cancel").textContent = "Close";
+      return;
+    }
+    rtGone(gen, state, since);
+  }, 1500);
 }
 
 // The face's own test hook for the LAN factory flow, shared with the human's

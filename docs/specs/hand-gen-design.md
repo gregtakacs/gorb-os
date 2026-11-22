@@ -74,12 +74,9 @@ Studio strokes its edge **centred** on the silhouette (half in, half out); step 
 rings the hand **outside** it. Both are real looks, so `outline.at: 'mid' | 'out'` (absent =
 `'mid'`, ruled 2026-11-21). `'mid'` strokes `Pp` and `cut` at `width`, over the body.
 
-### 3. Glow
+### 3. Glow — not promised
 
-`glow: { color, blur, opacity }` (absent = none): one more stamp of the hand's silhouette, in
-`color`, blurred by `blur` px at `opacity`, drawn **under** the hand inside its own sprite (it
-turns with the hand, as on the orb it must: the row is one plane). The plane grows by
-`ceil(1.5 x blur) + 2` on every side.
+Glow around the hands is not on the Clock Bench list (bigger hand images turned every frame, against the frame rate): not built.
 
 ### 4. Shadow colour
 
@@ -92,14 +89,14 @@ silhouette. Theme-wide, as the light is.
 Nothing above is drawn outside `handSprite` / `handParts`, and the bake takes `h.sp` (the
 same canvas the stage composes) for its rows, so the one sprite serves both. `bake-parity.js`
 gains a case per feature (a `gen` hand with a tail and a round weight, a straight railway bar
-with a disc at 3/4, a hollow frame, a `'mid'` edge, a glow, a coloured shadow) and each must
+with a disc at 3/4, a hollow frame, a `'mid'` edge, a coloured shadow) and each must
 pass the same tolerances as the drawn and picture hands.
 
 ## PSRAM: trimmed like a picture hand
 
-A generated hand's row (and any hand with `outline` or `glow`) goes through `trimArt3`: its
+A generated hand's row (and any hand with an `outline` or drawn hollow) goes through `trimArt3`: its
 plane is cut to the visible texels plus 1 px with the pivot carried in, exactly as a picture
-hand. Today's drawn hands (no `gen`, `outline`, `glow`) are **not** trimmed, so every existing
+hand. Today's drawn hands (no `gen`, `outline`, hollow colour) are **not** trimmed, so every existing
 bake, the shelf's Skeleton included, stays byte-identical (proven by re-baking Skeleton and
 comparing geometry and art regions, as step 0 did).
 
@@ -120,8 +117,7 @@ released between them).
 
 The hand pane's Look section: Style gains "Generated"; choosing it opens a **Shape** fold
 with Tip width, Tail, Tail end width, Straight taper, End round, Weight (shape, size, where),
-Hollow; Look keeps Colour (with None), Outline (width, colour, Outside/Centred) and adds Glow
-(colour, blur, opacity). The Light section gains Shadow colour. Every row is a kit row (`Rg`,
+Hollow; Look keeps Colour (with None) and Outline (width, colour, Centred/Outside). The Light section gains Shadow colour. Every row is a kit row (`Rg`,
 `Sl`, `Ch`, `Co`) like the rest of the pane; resetting the hand set clears all of them.
 
 ## Steps
@@ -130,10 +126,10 @@ Hollow; Look keeps Colour (with None), Outline (width, colour, Outside/Centred) 
    canon, engine checks, `styled` and `styled-sub` parity cases. Shelf byte-identical.
 1. **Schema 3** and `style: 'gen'` + `gen` (geometry, canon, defaults), engine checks on the
    paths and the sprite span; parity cases for a tailed/weighted, a railway and a hollow hand.
-2. **Edge `at`, glow, shadow colour**; parity cases.
-3. **Trim** generated/outlined/glowing hand rows; parity's trim check widened to them; Skeleton
+2. **Edge `at`, shadow colour**; parity cases.
+3. **Trim** generated/outlined hand rows; parity's trim check widened to them; Skeleton
    re-bake byte-identical (geometry + art regions).
-4. **The pane** (Shape fold, Glow, Shadow colour), flow-test coverage that every new field is
+4. **The pane** (Shape fold, Shadow colour), flow-test coverage that every new field is
    reachable, and the README row for the parity cases.
 
 Gates per step: `make check-editor` (with `bake-parity.js`), `make check-apps` (clock repacked;
@@ -145,9 +141,7 @@ no further version bump — v1.8.4 is unreleased), and at the end `make check-ho
 1. **Outline position matches Orb Studio:** the default `outline.at` is centred (`'mid'`), the
    edge half inside and half outside the silhouette; `'out'` (step 0's ring) is the option. No
    design was released with step 0's default, so nothing carried changes look.
-2. **Glow is not a committed feature yet.** It must be benchmarked on the orb first. It is built
-   **last**, with engine and bake support only so a bench design can carry `glow`, and **no
-   editor control** (the hand pane does not offer it). See "Bench: glow" below.
+2. **Glow is not promised** (the Clock Bench list, 2026-11-21): not built at all.
 3. **Shadow colour: yes,** dial-wide `cfg.shColor`, recolouring the existing twin shadow rows:
    no row added, no plane resized (parity output confirms the sizes equal black's).
 
@@ -156,17 +150,3 @@ and worth having. Every feature's bake cost (its hand row's plane against today'
 the same length) is reported, and anything that grows a plane or adds per-frame work is flagged.
 None of these features adds per-frame work on the orb: each is drawn into the hand's own plane
 at bake time, and the orb turns that plane exactly as it turns any hand row.
-
-## Bench: glow (for a later kit's BENCH.md)
-
-On the orb, one theme twice: the same design with glowing hour, minute and second hands
-(`glow: { color, blur: 6, opacity: 0.6 }` on each) and without. For each, with the dial on the
-glass for 60 s after a settle of 10 s:
-
-- frame time: the stage's per-frame time (mean, p95, max) and the fps the dial holds, with the
-  seconds hand sweeping;
-- PSRAM: free PSRAM and the theme's art arena (`art_bank` arena size) after the theme loads;
-- the hand rows' planes (w x h) from `orbtheme.py --inspect` / the parity output.
-
-Ship glow to the pane only if the glowing theme holds the same fps and its p95 frame time is
-within 5% of the plain one, and its PSRAM growth is the planes' growth and nothing more.

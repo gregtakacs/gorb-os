@@ -228,8 +228,10 @@ for n in clock-v1.8.3-app-a clock-v1.8.1-app-a clock-v1.8.0-app-a; do
   sign_app TEST-ONLY-app-a.pem "$SHELF/clocks/$n.orbapp" "$SHELF/clocks/$n.orbapp.signed"
   mv "$SHELF/clocks/$n.orbapp.signed" "$SHELF/clocks/$n.orbapp"
 done
-# The known-unsigned app is the prebuilt app the repo ships today.
-cp "$CLONE/tools/orb-manager/apps/clock.orbapp" "$SHELF/clocks/clock-v1.8.2-unsigned.orbapp"
+# The known-unsigned app is the prebuilt app the repo ships today, named for the version it
+# really carries (apps/clock/version.txt), so the stamp-vs-filename check holds whatever it is.
+SHIPPED_CLOCK=$(tr -d '[:space:]' < "$CLONE/apps/clock/version.txt")
+cp "$CLONE/tools/orb-manager/apps/clock.orbapp" "$SHELF/clocks/clock-$SHIPPED_CLOCK-unsigned.orbapp"
 
 # --- kit assembly: firmware + wifi + apps -----------------------------------
 echo "==> assembling $OUT_DIR"
@@ -338,7 +340,7 @@ for n in clock-v1.8.3-app-a clock-v1.8.1-app-a clock-v1.8.0-app-a; do
   expect 0 "ok app $KEY_APP" python3 tools/orbsign.py verify-app "$OUT_DIR/apps/$n.orbapp" --keys-dir "$TD"
 done
 expect 3 "unsigned" python3 tools/orbsign.py verify-app \
-  "$OUT_DIR/apps/clock-v1.8.2-unsigned.orbapp" --keys-dir "$TD"
+  "$OUT_DIR/apps/clock-$SHIPPED_CLOCK-unsigned.orbapp" --keys-dir "$TD"
 
 for f in "$OUT_DIR"/wifi/*.bin; do
   n=$(LC_ALL=C grep -a -c 'X-Orb-Sig' "$f" || true)

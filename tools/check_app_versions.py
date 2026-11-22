@@ -37,6 +37,7 @@ _mk = importlib.util.spec_from_file_location(
     "make_factory_apps", os.path.join(HERE, "make_factory_apps.py"))
 make_factory_apps = importlib.util.module_from_spec(_mk)
 _mk.loader.exec_module(make_factory_apps)
+vendored_apps = make_factory_apps.vendored_apps
 
 RELEASE_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 SHELF_DIR = os.path.join("tools", "orb-manager", "apps")
@@ -76,15 +77,45 @@ def parse_version(v):
 
 def references():
     """(label, artifact_rel, version_rel) for every blob ruling 39 guards: each shelf app
-    against its own version.txt, and the firmware bundle against the root version.txt."""
+    against its own version.txt, the firmware bundle against the root version.txt, and each
+    vendored shelf app against its row in vendored.json (version_rel is then
+    ("vendored", slug): the version is the row's, at the tag and in the working tree)."""
     refs = []
     for slug, m in sorted(make_factory_apps.app_dirs().items()):
         if not m.get("shelf"):
             continue
         refs.append((slug, os.path.join(SHELF_DIR, slug + ".orbapp"),
                      os.path.join("apps", slug, "version.txt")))
+    for r in vendored_apps.load(ROOT):
+        refs.append((r["slug"] + " (vendored)", os.path.join(SHELF_DIR, r["slug"] + ".orbapp"),
+                     ("vendored", r["slug"])))
     refs.append(("firmware", FIRMWARE, "version.txt"))
     return refs
+
+
+def vendored_version(text, slug):
+    """A vendored app's version in a manifest's text, or None (no manifest, no row). A manifest
+    the tag shipped is not re-judged here: one that does not parse names no version."""
+    if text is None:
+        return None
+    try:
+        rows = vendored_apps.parse_manifest(text)
+    except vendored_apps.VendorError:
+        return None
+    return next((r["version"] for r in rows if r["slug"] == slug), None)
+
+
+def versions(tag, version_rel):
+    """(working-tree version, version at the tag) for one reference, either absent as None."""
+    if isinstance(version_rel, tuple):
+        slug = version_rel[1]
+        work = os.path.join(ROOT, vendored_apps.MANIFEST_REL)
+        cur = vendored_version(open(work, encoding="utf-8").read() if os.path.exists(work) else None, slug)
+        at = git_show(tag, vendored_apps.MANIFEST_GIT)
+        return cur, vendored_version(None if at is None else at.decode("utf-8", "replace"), slug)
+    work = os.path.join(ROOT, version_rel)
+    cur = open(work).read().strip() if os.path.exists(work) else None
+    return cur, (git_show(tag, version_rel) or b"").decode("utf-8", "replace").strip() or None
 
 
 def main():
@@ -96,11 +127,13 @@ def main():
             "checkout must run with fetch-depth: 0.\n")
         return 1
     fails = []
-    refs = references()
+    try:
+        refs = references()
+    except vendored_apps.VendorError as e:
+        sys.stderr.write("refused: %s\n" % e)
+        return 1
     for label, artifact, version_rel in refs:
-        work = os.path.join(ROOT, version_rel)
-        cur = open(work).read().strip() if os.path.exists(work) else None
-        tag_v = (git_show(tag, version_rel) or b"").decode("utf-8", "replace").strip() or None
+        cur, tag_v = versions(tag, version_rel)
         tag_bytes = git_show(tag, artifact)
         work_path = os.path.join(ROOT, artifact)
         work_bytes = open(work_path, "rb").read() if os.path.exists(work_path) else None

@@ -24,6 +24,7 @@ Run:  python3 tools/host_photo_tree_test.py              (rc 0 = pass)
 """
 import os
 import random
+import shutil
 import re
 import subprocess
 import sys
@@ -83,7 +84,41 @@ DRIVER = r"""
 
 #include "orb_photo_tree.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 extern int orb_fx_walk_dir_kind(const char *name);          /* lifted, see lift_walk() */
+
+/* §71.6's delete, under a counting lock: every card call the .c makes is wrapped at link time
+ * (-Wl,--wrap), so the bench sees a call made outside a hold (bare), a hold taken inside a
+ * hold (nested), the most card calls one hold covered (maxhold), and the most directory
+ * entries one hold read (maxread). A scripted name's unlink is refused, as a card can. */
+static int fx_locked, fx_nested, fx_bare, fx_calls, fx_maxhold, fx_reads, fx_maxread;
+static char fx_refuse[256];
+static void fx_lock(void) { if (fx_locked) fx_nested++; fx_locked = 1; fx_calls = fx_reads = 0; }
+static void fx_unlock(void) { fx_locked = 0; }
+static void fx_card(void) { if (!fx_locked) fx_bare++; else if (++fx_calls > fx_maxhold) fx_maxhold = fx_calls; }
+int __real_unlink(const char *p);
+int __wrap_unlink(const char *p) { fx_card(); const char *b = strrchr(p, '/');
+    if (fx_refuse[0] && b && !strcmp(b + 1, fx_refuse)) { errno = EACCES; return -1; }
+    return __real_unlink(p); }
+int __real_rmdir(const char *p);
+int __wrap_rmdir(const char *p) { fx_card(); return __real_rmdir(p); }
+int __real_lstat(const char *p, struct stat *st);
+int __wrap_lstat(const char *p, struct stat *st) { fx_card(); return __real_lstat(p, st); }
+int __real_stat(const char *p, struct stat *st);
+int __wrap_stat(const char *p, struct stat *st) { fx_card(); return __real_stat(p, st); }
+DIR *__real_opendir(const char *p);
+DIR *__wrap_opendir(const char *p) { fx_card(); return __real_opendir(p); }
+struct dirent *__real_readdir(DIR *d);
+struct dirent *__wrap_readdir(DIR *d) { struct dirent *e = __real_readdir(d);
+    if (!fx_locked) fx_bare++;
+    else if (e && strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && ++fx_reads > fx_maxread)
+        fx_maxread = fx_reads;
+    return e; }
+static const orb_photo_tree_lock_t fx_lk = { fx_lock, fx_unlock };
 
 #define POOL 64                                            /* the longest slug this bench feeds */
 #define BUF 512
@@ -169,6 +204,23 @@ int main(void)
                    (!null_out && cap > 0 && buf[0] == '\0') ? 1 : 0, dirty(), (int) len);
             phex(buf, len < 80 ? len : 80);
             printf("\n");
+        } else if (!strcmp(line, "refuse")) {             /* name ("-" = none) */
+            char *nm = tok(&rest);
+            if (nm == NULL) return 2;
+            snprintf(fx_refuse, sizeof fx_refuse, "%s", strcmp(nm, "-") ? nm : "");
+        } else if (!strcmp(line, "del")) {                /* prefix hex nulls(1 lk,2 removed,4 kept) */
+            char *pre = tok(&rest), *h = tok(&rest), *fb = tok(&rest);
+            if (pre == NULL || h == NULL || fb == NULL) return 2;
+            char *slug = decode(h, &bad);
+            if (bad) return 2;
+            const int f = atoi(fb);
+            uint32_t rm = 77, kp = 77;
+            fx_nested = fx_bare = fx_maxhold = fx_maxread = 0;
+            const int rc = orb_photo_tree_delete(pre, slug, (f & 1) ? NULL : &fx_lk,
+                                                 (f & 2) ? NULL : &rm, (f & 4) ? NULL : &kp);
+            printf("DEL rc=%d removed=%u kept=%u maxhold=%d nested=%d bare=%d maxread=%d held=%d\n",
+                   rc, (unsigned) rm, (unsigned) kp, fx_maxhold, fx_nested, fx_bare, fx_maxread,
+                   fx_locked);
         } else if (!strcmp(line, "edir") || !strcmp(line, "dirkind")) {   /* hex */
             char *h = tok(&rest);
             if (h == NULL) return 2;
@@ -205,6 +257,7 @@ def build(d, mut=None):
     exe = os.path.join(d, "h")
     args = ["gcc", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE", "-I", d]
     args += sum([["-I", i] for i in INC], [])
+    args += ["-Wl,--wrap=unlink,--wrap=rmdir,--wrap=lstat,--wrap=stat,--wrap=opendir,--wrap=readdir"]
     args += ["-o", exe, os.path.join(d, "drv.c"), os.path.join(d, "lift.c"),
              os.path.join(d, "orb_photo_tree.c"), RULES_C, FMT_C, JSON_C, "-lm"]
     r = subprocess.run(args, capture_output=True, text=True)
@@ -215,8 +268,11 @@ def build(d, mut=None):
 
 def ask(exe, lines):
     """Every line at once, in one run of the bench: the model's table is a batch, not a fork."""
-    out = subprocess.run([exe], input="".join(l + "\n" for l in lines),
-                         capture_output=True, text=True).stdout
+    try:
+        out = subprocess.run([exe], input="".join(l + "\n" for l in lines),
+                             capture_output=True, text=True, timeout=120).stdout
+    except subprocess.TimeoutExpired:
+        return []                                     # a hang is a failure: nothing answered
     return out.splitlines()
 
 
@@ -345,7 +401,159 @@ def checks(exe, quiet=False):
        "%d of them accepted, and not one answer leaves /sd/images/<slug> whole" % len(acc))
     for c, what in lints():
         ck(c, what)
+    ck_delete(exe, ck)
+    ck_main_lint(ck)
     return fails
+
+
+def ck_delete(exe, ck):
+    """§71.6: the delete of one app's photo tree, on a real directory tree under a temp prefix,
+    through the shipped .c and a lock that counts what each hold covers."""
+    def put(root, rel, data=b"x"):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def dele(pre, slug, nulls=0, refuse="-"):
+        h = slug.encode().hex() if slug is not None else "-"
+        out = ask(exe, ["refuse " + refuse, "del %s %s %d" % (pre, h or "00"[:0], nulls)])
+        if not out:
+            return {"rc": "hang"}
+        return dict(kv.split("=", 1) for kv in out[-1].split(" ")[1:])
+
+    with tempfile.TemporaryDirectory(prefix="treedel") as pre:
+        img = os.path.join(pre, "sd", "images")
+        tree = os.path.join(img, "app_a")
+        for rel in ("a.jpg", "b.jpg", "A/x.jpg", "B/y.jpg", "B/z.jpg", ".cache/k1.disc",
+                    ".cache/k2.peek", ".up/u.part"):
+            put(tree, rel)
+        put(img, "other/keep.jpg")
+        r = dele(pre, "app_a")
+        ck(r.get("rc") == "0" and r.get("removed") == "13" and r.get("kept") == "0"
+           and not os.path.exists(tree),
+           "§71.6: a whole tree (root photos, two albums, .cache, .up) is gone, every entry "
+           "counted: 8 files and 5 folders (%s)" % r)
+        ck(os.path.exists(os.path.join(img, "other", "keep.jpg")),
+           "§71.6: and the next app's tree beside it is untouched")
+        ck(r.get("bare") == "0" and r.get("nested") == "0" and r.get("held") == "0",
+           "§71.6: every card call ran inside the caller's lock, no hold inside a hold, none left "
+           "held (%s)" % r)
+
+        put(tree, "top.jpg")
+        put(tree, "n1/n2/n3/n4/n5/n6/f.jpg")
+        r = dele(pre, "app_a")
+        ck(r.get("rc") == "1" and int(r.get("kept", "0")) > 0 and not os.path.exists(os.path.join(tree, "top.jpg"))
+           and os.path.exists(os.path.join(tree, "n1/n2/n3/n4/n5/n6/f.jpg")),
+           "§71.6: a folder nested six deep is partial: the too-deep chain stays, and so does "
+           "every folder above it, the rest goes (%s)" % r)
+        shutil.rmtree(tree, ignore_errors=True)
+
+        put(pre, "outside/t.txt")
+        put(pre, "outdir/o.txt")
+        os.makedirs(tree, exist_ok=True)
+        os.symlink(os.path.join(pre, "outside", "t.txt"), os.path.join(tree, "lf"))
+        os.symlink(os.path.join(pre, "outdir"), os.path.join(tree, "ld"))
+        r = dele(pre, "app_a")
+        ck(r.get("rc") == "0" and not os.path.lexists(os.path.join(tree, "lf"))
+           and os.path.exists(os.path.join(pre, "outside", "t.txt"))
+           and os.path.exists(os.path.join(pre, "outdir", "o.txt")),
+           "§71.6: a link to a file and a link to a folder outside the tree go themselves; "
+           "neither target is followed or touched (%s)" % r)
+
+        for i in range(100):
+            put(tree, "f%03d.jpg" % i)
+        r = dele(pre, "app_a")
+        ck(r.get("rc") == "0" and r.get("removed") == "101" and not os.path.exists(tree),
+           "§71.6: a hundred files in one folder all go: the rounds re-read until none is left (%s)" % r)
+        ck(0 < int(r.get("maxread", "99")) <= 16 and 0 < int(r.get("maxhold", "99")) <= 16,
+           "§71.6: and no one hold read or touched more than 16 entries (%s)" % r)
+
+        put(tree, "r.jpg")
+        put(tree, "ok.jpg")
+        r = dele(pre, "app_a", refuse="r.jpg")
+        ck(r.get("rc") == "1" and r.get("removed") == "1" and r.get("kept") == "1"
+           and os.path.exists(os.path.join(tree, "r.jpg")),
+           "§71.6: a file the card refuses stays, is counted kept once, and the folder stays (%s)" % r)
+        os.unlink(os.path.join(tree, "r.jpg"))
+
+        long = "L" * (190 - len(tree) - 1) + ".jpg"
+        put(tree, long)
+        r = dele(pre, "app_a")
+        ck(r.get("rc") == "1" and r.get("kept") == "1" and os.path.exists(os.path.join(tree, long)),
+           "§71.6: a name the path buffer cannot hold is never cut short: it stays, kept (%s)" % r)
+        shutil.rmtree(tree, ignore_errors=True)
+
+        put(pre, "sd/x/keep.jpg")
+        for bad in ("../x", "", "A", "a/b", ".."):
+            r = dele(pre, bad)
+            ck(r.get("rc") == "-1" and os.path.exists(os.path.join(pre, "sd", "x", "keep.jpg"))
+               and os.path.exists(os.path.join(img, "other", "keep.jpg")),
+               "§71.6: a slug the rule refuses (%r) is -1 and nothing is touched (%s)" % (bad, r))
+        put(tree, "a.jpg")
+        for nulls, what in ((1, "lock"), (2, "removed"), (4, "kept")):
+            r = dele(pre, "app_a", nulls)
+            ck(r.get("rc") == "-1" and os.path.exists(os.path.join(tree, "a.jpg")),
+               "§71.6: a NULL %s is -1 and nothing is touched" % what)
+        r = dele(pre, None)
+        ck(r.get("rc") == "-1", "§71.6: a NULL slug is -1")
+        shutil.rmtree(tree, ignore_errors=True)
+        r = dele(pre, "app_a")
+        ck(r.get("rc") == "-2" and r.get("removed") == "0", "§71.6: no such folder is -2 (%s)" % r)
+        put(img, "app_a")                                     # a FILE where the folder would be
+        r = dele(pre, "app_a")
+        ck(r.get("rc") == "-3" and os.path.exists(tree),
+           "§71.6: a file where the folder should be is -3, and it is left alone (%s)" % r)
+
+
+# §71.8: no path or slug of the one app the OS used to know by name, anywhere in main/
+LINT_PATS = ['/sd/Photos', 'ORB_SD_BASE "/Photos"', 'apps/gallery', '"gallery"', "'gallery'",
+             '=== "gallery"']
+LINT_EXT = (".c", ".h", ".html", ".txt", ".yml", ".cmake")
+
+
+def lint_main(texts, pats):
+    """file:line hits of any pattern; the one allowed line is main/CMakeLists.txt's INCLUDE_DIRS
+    entry "gallery" (the source folder's name, main/gallery — not an app slug)."""
+    hits = []
+    for rel, text in texts.items():
+        for n, ln in enumerate(text.splitlines(), 1):
+            if rel == "main/CMakeLists.txt" and re.fullmatch(r'\s+"gallery"', ln):
+                continue
+            if any(p in ln for p in pats):
+                hits.append("%s:%d" % (rel, n))
+    return hits
+
+
+def main_texts():
+    out = {}
+    for dp, _dn, fns in os.walk(os.path.join(ROOT, "main")):
+        for fn in fns:
+            if fn.endswith(LINT_EXT) or fn == "CMakeLists.txt" or fn.startswith("Kconfig"):
+                path = os.path.join(dp, fn)
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    out[os.path.relpath(path, ROOT)] = f.read()
+    return out
+
+
+def ck_main_lint(ck):
+    texts = main_texts()
+    hits = lint_main(texts, LINT_PATS)
+    ck(len(texts) > 100 and not hits,
+       "§71.8: no /sd/Photos, apps/gallery or \"gallery\" slug in %d files under main/ (%s)"
+       % (len(texts), hits[:8]))
+    planted = {"main/x.c": "\n".join(['a("/sd/Photos/a.jpg");', 'b(ORB_SD_BASE "/Photos");',
+                                      'c("/sd/apps/gallery/x");', 'd("gallery");', "e('gallery');",
+                                      'if (s === "gallery") {}']),
+               "main/CMakeLists.txt": '                    "gallery"\n    "apps/gallery"'}
+    ph = lint_main(planted, LINT_PATS)
+    ck(ph == ["main/x.c:%d" % i for i in range(1, 7)] + ["main/CMakeLists.txt:2"],
+       "§71.8: and the lint names every planted pattern by file:line, sparing only the build's "
+       "own source-folder line (%s)" % ph)
+    st = re.search(r'\{ n: "Photos",[^}]*\}', texts.get("main/net/settings.html", ""))
+    ck(st is not None and 'd: ["images"]' in st.group(0) and '"Photos"]' not in st.group(0),
+       "§71.8: the settings page's storage row counts images/, not Photos/ (%s)"
+       % (st.group(0) if st else None))
 
 
 def lints():
@@ -398,6 +606,22 @@ MUTATIONS = [
     ("tree", r'ORB_PHOTO_TREE_BASE "/%s%s", slug, tail);', r'ORB_PHOTO_TREE_BASE "%s%s", slug, tail);'),
     # and the walk's one line, which is the whole of §71 ruling 2's silence
     ("photo", "    if (orb_photo_tree_engine_dir(name)) return ORB_GAL_DIR_SKIP;\n", ""),
+    # §71.6: the delete, one guarantee at a time
+    ("tree", "#define TREE_LSTAT lstat", "#define TREE_LSTAT stat"),            # follow links
+    ("tree", "if (depth + 1 > ORB_PHOTO_TREE_DEL_DEPTH) {", "if (0) {"),        # no depth cap
+    ("tree", "    if (!orb_photo_tree_dir(dir, sizeof dir, slug, ORB_PHOTO_TREE_ORIGINALS))\n"
+             "        return -1;                                    /* the slug rule: the boundary */",
+     '    if (slug == NULL) return -1;\n    snprintf(dir, sizeof dir, ORB_PHOTO_TREE_BASE "/%s", slug);'),
+    ("tree", "    const bool empty = tree_empty(&d, (size_t)n, 0);",            # one hold for the walk
+     "    lk->lock();\n    const bool empty = tree_empty(&d, (size_t)n, 0);\n    lk->unlock();"),
+    ("tree", "while (taken < (int)ORB_PHOTO_TREE_DEL_BATCH && (de = readdir(dir)) != NULL)",
+     "while ((de = readdir(dir)) != NULL)"),                                    # unbounded batch
+    ("tree", "                gone = unlink(d->path) == 0;          /* a link goes itself, never its target */\n"
+             "                d->lk->unlock();\n                if (gone) d->removed++;\n"
+             "                else d->kept++;",
+     "                gone = unlink(d->path) == 0;          /* a link goes itself, never its target */\n"
+     "                d->lk->unlock();\n                if (gone) d->removed++;"),   # refusal uncounted
+    ("lint", "apps/gallery", None),                                             # the lint goes blind
 ]
 
 
@@ -407,6 +631,13 @@ def main():
         if mode_mut:
             caught = 0
             for key, a, b in MUTATIONS:
+                if key == "lint":                 # the lint's own pattern list, not a shipped file
+                    LINT_PATS.remove(a)
+                    bit = checks(build(d), quiet=True) > 0
+                    LINT_PATS.append(a)
+                    print(("bites " if bit else "MISSED") + "  the lint without " + a)
+                    caught += bit
+                    continue
                 exe = build(d, (key, a, b))
                 bit = checks(exe, quiet=True) > 0
                 print(("bites " if bit else "MISSED") + "  " + a[:70])

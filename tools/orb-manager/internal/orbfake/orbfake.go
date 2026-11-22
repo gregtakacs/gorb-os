@@ -348,6 +348,8 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveFmWrite(w, r)
 	case r.URL.Path == "/api/v1/sd/rm" && r.Method == http.MethodPost:
 		o.serveFmRm(w, r)
+	case r.URL.Path == "/api/v1/images/delete" && r.Method == http.MethodPost:
+		o.serveImagesDelete(w, r)
 	case r.URL.Path == "/api/v1/screen" && r.Method == http.MethodGet:
 		o.serveScreen(w, r)
 	case r.URL.Path == "/api/v1/fb" && r.Method == http.MethodGet:

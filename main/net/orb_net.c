@@ -65,6 +65,8 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_map.h"     /* POST /api/v1/places/maps, radar-plan §2.4 */
 #include "orb_app_blob.h"   /* /status: an app's kept bodies (§6.21) */
 #include "orb_photo.h"   /* /api/v1/debug/card_bench op=jpeg: the gallery engine's door */
+#include "orb_photo_tree.h"   /* §71.6: orb_photo_tree_delete, the uninstalled app's photos */
+#include "orb_page_rules.h"   /* §71.6: orb_page_slug_ok, the one slug rule the delete's id meets */
 #include "orb_photos.h"  /* /status: the plane pair an app's photo viewer holds (§6.21) */
 #include "orb_photo_http.h"   /* the gallery's routes, up on the page registry (gal3 §6, gal5 §3.4) */
 #include "orb_png8.h"    /* /api/v1/debug/png_bench, radar-plan R3 */
@@ -8024,6 +8026,62 @@ static esp_err_t h_sd_rm(httpd_req_t *req)
     return httpd_resp_sendstr(req, bn > 0 ? b : "{\"error\":\"bad path\"}");
 }
 
+/* POST /api/v1/images/delete?id=<slug> — §71 ruling 6: an uninstalled photo app's photos stay
+ * on the card, and this is the owner's door to take them too. Only an app that is NOT installed:
+ * an installed app's photos are its own page's (its delete and delete-all routes). The folder is
+ * built from the id by orb_photo_tree_dir alone, inside orb_photo_tree_delete and only after the
+ * slug rule passed here — that is the boundary; the id is never echoed when it fails. The walk
+ * takes and gives back the card lock between entries, so like the chunked writer it declares
+ * itself (orb_sd_write_begin) and the USB hand-over waits for it. */
+static void images_lock(void) { orb_sd_lock(); }
+static void images_unlock(void) { orb_sd_unlock(); }
+
+static esp_err_t h_images_delete(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char id[ORB_APP_SLUG_MAX + 1] = "";
+    if (!q_param(req, "id", id, sizeof id)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing\"}");
+    }
+    if (!orb_page_slug_ok(id)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"bad id\"}");
+    }
+    if (orb_app_find_slug(id) != NULL) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"error\":\"the app is installed: uninstall it first\"}");
+    }
+    if (orb_sd_ensure_mounted() != ESP_OK || !orb_sd_write_begin()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "{\"error\":\"no card\"}");
+    }
+    orb_photo_forget(id);                       /* harmless when it is not the owner */
+    static const orb_photo_tree_lock_t lk = { images_lock, images_unlock };
+    uint32_t removed = 0, kept = 0;
+    const int r = orb_photo_tree_delete("", id, &lk, &removed, &kept);
+    if (removed > 0) orb_sd_note_write();
+    orb_sd_write_end();
+    char b[160];
+    if (r == 0) {
+        snprintf(b, sizeof b, "{\"state\":\"deleted\",\"slug\":\"%s\",\"removed\":%" PRIu32 "}",
+                 id, removed);
+        return httpd_resp_sendstr(req, b);
+    }
+    if (r == 1) {
+        snprintf(b, sizeof b, "{\"state\":\"partial\",\"slug\":\"%s\",\"removed\":%" PRIu32
+                 ",\"kept\":%" PRIu32 "}", id, removed, kept);
+        return httpd_resp_sendstr(req, b);
+    }
+    if (r == -2) {
+        httpd_resp_set_status(req, "404 Not Found");
+        return httpd_resp_sendstr(req, "{\"error\":\"no photos for that app\"}");
+    }
+    httpd_resp_set_status(req, "500 Internal Server Error");
+    return httpd_resp_sendstr(req, "{\"error\":\"the card refused the delete\"}");
+}
+
 /* POST /api/v1/sd/write?path=REL[&overwrite=1], body = the file's bytes.
  * The upload twin of h_app_upload, for a file the device has no idea what to
  * do with: no container is parsed, nothing is queued to flash, the bytes just
@@ -8913,7 +8971,8 @@ static esp_err_t net_start_httpd(void)
      * routes (apps/ star, api/v1/apps/ star, as GET, GET, POST and OPTIONS) bring the
      * textual count to 77 — the 73 registered today, one over the figure design §1
      * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. §67.11's
-     * /api/v1/maps/source pair (2026-11-21) brings the textual count to 80, under it. */
+     * /api/v1/maps/source pair (2026-11-21) brings the textual count to 80, under it, and
+     * §71.6's /api/v1/images/delete to 81, still under it. */
     cfg.max_uri_handlers  = 84;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
@@ -9080,6 +9139,7 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/sd/ls",     .method = HTTP_GET,  .handler = h_sd_ls },
         { .uri = "/api/v1/sd/mkdir",  .method = HTTP_POST, .handler = h_sd_mkdir },
         { .uri = "/api/v1/sd/rm",     .method = HTTP_POST, .handler = h_sd_rm },
+        { .uri = "/api/v1/images/delete", .method = HTTP_POST, .handler = h_images_delete },
         { .uri = "/api/v1/sd/write",  .method = HTTP_POST, .handler = h_sd_write },
 #if CONFIG_ORB_DEBUG_HTTP
         { .uri = "/api/v1/screen",     .method = HTTP_GET,  .handler = h_screen },

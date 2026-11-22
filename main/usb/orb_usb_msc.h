@@ -11,9 +11,9 @@
  *
  * The trade is ownership. For the window, the orb does not have a card:
  *   - /sd is not mounted. The dial draws from flash, the clock keeps time, and
- *     the config page answers, and only the gallery goes
- *     dark until the reboot that ends the window. The gallery’s OS worker reads
- *     the card at runtime (§0 ruling 7, 2026-11-06); giving the card away stays
+ *     the config page answers, and only a photo app (its photos are images/<slug>/
+ *     on the card, §71) goes dark until the reboot that ends the window. The photo
+ *     engine's worker reads the card at runtime (§0 ruling 7, 2026-11-06); giving the card away stays
  *     acceptable because the worker idles for the whole window — it checks
  *     orb_sd_usb_owned().
  *   - The host owns every sector and may partition, format or erase the volume.

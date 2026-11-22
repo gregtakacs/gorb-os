@@ -496,6 +496,9 @@ var deviceRoutes = map[string][]string{
 	"/api/v1/sd/mkdir": {http.MethodPost},
 	"/api/v1/sd/rm":    {http.MethodPost},
 	"/api/v1/sd/write": {http.MethodPost},
+	// §71.6: an uninstalled photo app's photos, by its slug; the device refuses a bad id, an
+	// installed app and a card it does not hold with its own sentences, as for /sd/rm above.
+	"/api/v1/images/delete": {http.MethodPost},
 }
 
 // Byte caps for one proxied exchange. The orb's httpd is real and sometimes slow, so

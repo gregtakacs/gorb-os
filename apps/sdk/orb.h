@@ -584,12 +584,14 @@ ORB_IMPORT("photo_ready") int32_t orb_photo_ready(void);      /* sig i(): the in
  * each way, for burn-in drift; the offset is kept across photos. */
 ORB_IMPORT("photo_nudge") int32_t orb_photo_nudge(int32_t dx, int32_t dy);  /* sig i(ii) */
 
-/* ---- the gallery's albums (same cap "photos"; gal7-design §2.3, ruling 25) ---------- *
- * Photos/ and one level of its subdirectories, as the walk found them: album 0 is the
- * root — the photos loose in Photos/ — and its name is the empty string, which the app
- * spells "Gallery": the OS knows a folder, the app knows an album. An album folder's name
- * is its verbatim folder name, NUL-terminated, every photo rule and cap included.
- * One selection serves the whole card and every app on it, and it filters the numbering
+/* ---- a photo app's albums (same cap "photos"; gal7-design §2.3, ruling 25; §71) ------ *
+ * This app's own folder on the card, images/<slug>/, and one level of its subfolders, as
+ * the walk found them: album 0 is the root — the photos loose in images/<slug>/ — and its
+ * name is the empty string, which the app names as it likes: the OS knows a folder, the app
+ * knows an album. The engine's own .cache and .up folders are never albums. An album
+ * folder's name is its verbatim folder name, NUL-terminated, every photo rule and cap
+ * included. The selection is one per photo index: it belongs to the app whose photos are
+ * indexed and resets to album 0 when another photo app takes the index, and it filters the numbering
  * count() and show() speak: with album i selected, count answers that album's READY rows
  * and show(i) numbers them the same way. Default is album 0, so an app that never calls
  * these sees exactly what it sees today. The selection resets to album 0 when the index

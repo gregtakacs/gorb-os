@@ -163,6 +163,30 @@ def main():
     un = fn("uninstallRow")
     check("confirm(" in un and un.find("confirm(") < un.find('"/api/v1/apps/uninstall?id="'),
           "an app is uninstalled only after it asks")
+    # §71.6: an uninstalled photo app's photos are offered for deletion, asked first, for an app
+    # that held the photos permission and no other; the door is the OS's, by the app's own slug
+    od = fn("offerPhotoDelete")
+    check("confirm(" in od and od.find("confirm(") < od.find('"/api/v1/images/delete?id="')
+          and 'encodeURIComponent(app.slug)' in od,
+          "an uninstalled app's photos are deleted only after it asks, by that app's own slug")
+    check("var ph = holdsPhotos(app.slug);" in un and "if (gone && ph) { offerPhotoDelete(app, t, msg); return; }" in un
+          and un.count("offerPhotoDelete(") == 1 and "/api/v1/images/delete" not in un,
+          "only an app that held photos is offered the delete, once its row is gone")
+    check('" Its photos stay on the card, in images/" + app.slug + "."' in un,
+          "the uninstall question says where the photos stay")
+    check("PHOTOS[a.slug] = String(a.caps || \"\").split(\", \").indexOf(\"photos\") >= 0;" in js
+          and "function holdsPhotos(slug) { return PHOTOS[slug] === true; }" in js,
+          "a photo app is one whose granted caps hold photos, read from /api/v1/apps")
+    check('"photos deleted"' in od and '"photos deleted, " + r.kept + " files stayed"' in od
+          and '"no photos to delete"' in od and '"the orb refused it: " + e.message' in od,
+          "the delete's four answers, each in the page's own words")
+    check('{ n: "Photos", c: "var(--good)", d: ["images"] }' in js,
+          "Storage counts the photo trees under images/")
+    check('"gallery"' not in page and "'gallery'" not in page,
+          "no app is named by slug in the page (§71 ruling 1)")
+    pi = fn("pickIdle")
+    check("holdsPhotos(a.slug)" in pi and '"gallery"' not in pi,
+          "the idle-app default is a photo app when there is one, by permission, not by name")
     ca = fn("drawCardApps")
     check("confirm(" in ca and ca.find("confirm(") < ca.find('"/api/v1/sd/rm?path="')
           and 'encodeURIComponent("apps/" + c.stem + ".orbapp")' in ca,

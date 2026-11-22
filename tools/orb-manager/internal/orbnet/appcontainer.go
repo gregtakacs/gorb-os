@@ -147,7 +147,7 @@ const (
 	AppCapLocation = 1 << 9 // flight-tracker §6.4: the OS home location
 	AppCapRing     = 1 << 10 // §64.1 / ring-design: the OS ring any app may set (CAP_RING = 10)
 	AppCapPress    = 1 << 11 // §64.13 / alerts-design: a plain press the OS lends (CAP_PRESS = 11)
-	AppCapPhotos   = 1 << 12 // gallery-plan §2.3: the gallery's photos, the way the app sees them (CAP_PHOTOS = 12)
+	AppCapPhotos   = 1 << 12 // §71: the app's own photos, images/<slug>/ on the card (CAP_PHOTOS = 12)
 
 	appCapOwnerAll = AppCapPower | AppCapNet | AppCapSDRead | AppCapThemes | AppCapSound | AppCapLocation | AppCapRing | AppCapPress | AppCapPhotos
 )

@@ -383,7 +383,7 @@ function call(url, opt) {
     return r.text().then(function (t) {
       var j = null;
       try { j = t ? JSON.parse(t) : {}; } catch (e) { j = null; }
-      if (!r.ok) throw new Error((j && j.error) || ("HTTP " + r.status));
+      if (!r.ok) { var er = new Error((j && j.error) || ("HTTP " + r.status)); er.status = r.status; throw er; }
       if (j === null) throw new Error("the orb's answer was not readable");
       return j;
     });
@@ -496,8 +496,8 @@ function loadIdle() {
     drawIdle(c);
   });
 }
-function pickIdle(c) {                         /* the gallery when there is one, else the first */
-  var g = c.apps.filter(function (a) { return a.slug === "gallery"; })[0] || c.apps[0];
+function pickIdle(c) {                         /* a photo app when there is one, else the first */
+  var g = c.apps.filter(function (a) { return holdsPhotos(a.slug); })[0] || c.apps[0];
   return g ? g.slug : "";
 }
 function drawIdle(c) {
@@ -1136,6 +1136,7 @@ function prevNext() {
   }).then(function () { prevBusy = false; prevNext(); });
 }
 var TITLES = {};
+var PHOTOS = {};                               /* §71: slug -> holds the photos permission */
 // A theme off the card (POST /api/v1/sd/delete, §63): asked first. A worn one goes too, and the
 // orb dresses its app in the card's newest other theme for it, or its own face when none is left.
 function removeTheme(t, slug, btn) {
@@ -1305,13 +1306,13 @@ function shown() {                            /* the bar, the dots, the pane's p
     pageOf(p.slug).then(function (url) { if (url) pageBox(p, url); });
   }
 }
-// gal5-design §3.7, moved here (owner, 2026-11-21): an app's own page sits with its looks, the
-// gallery's photos being the gallery's. window.open, never a bare open().
+// gal5-design §3.7, moved here (owner, 2026-11-21): an app's own page sits with its looks, a
+// photo app's photos being its own (§71). window.open, never a bare open().
 function pageBox(p, url) {
-  var box = el("div", "pagebox"), title = TITLES[p.slug] || p.slug;
-  box.appendChild(el("div", "help", p.slug === "gallery" ? "The gallery's look is its photos: add them, crop them for the round glass and sort them into albums on its own page."
-                                                         : title + " has a page of its own."));
-  var ob = el("button", "pri", p.slug === "gallery" ? "Manage photos" : "Open " + title + "'s page");
+  var box = el("div", "pagebox"), title = TITLES[p.slug] || p.slug, ph = holdsPhotos(p.slug);
+  box.appendChild(el("div", "help", ph ? title + "'s look is its photos: add them, crop them for the round glass and sort them into albums on its own page."
+                                       : title + " has a page of its own."));
+  var ob = el("button", "pri", ph ? "Manage photos" : "Open " + title + "'s page");
   ob.type = "button";
   /* the page's colours go with it: the app's page is sandboxed and keeps nothing of its own */
   ob.onclick = function () { var lk = lookNow(); window.open(lk === "system" ? url : url + "#look=" + lk, "_blank", "noopener"); };
@@ -1524,7 +1525,10 @@ function openApp(app, body) {
 }
 function loadApps() {
   return call("/api/v1/apps").then(function (d) {
-    (d.installed || []).forEach(function (a) { TITLES[a.slug] = a.title || a.slug; });
+    (d.installed || []).forEach(function (a) {
+      TITLES[a.slug] = a.title || a.slug;
+      PHOTOS[a.slug] = String(a.caps || "").split(", ").indexOf("photos") >= 0;   /* §71 */
+    });
     var apps = (d.installed || []).filter(function (a) { return !a.compiled; });
     APPS = apps;
     apps.forEach(function (a) { APP_BY[a.slug] = a; });
@@ -1576,9 +1580,10 @@ function uninstallRow(app) {
   lab.appendChild(el("div", "help", "Takes " + t + " off the dial. Its package stays on the card, so it can be installed again."));
   var b = el("button", "act bad", "Uninstall");
   b.type = "button";
+  var ph = holdsPhotos(app.slug);
   b.onclick = function () {
     if (!confirm("Uninstall " + t + "?\n\nIts settings on the orb are wiped; installing it again starts fresh." +
-                 (app.slug === "gallery" ? " The photos stay on the card." : ""))) return;
+                 (ph ? " Its photos stay on the card, in images/" + app.slug + "." : ""))) return;
     b.disabled = true;
     say(msg, "uninstalling\u2026");
     call("/api/v1/apps/uninstall?id=" + encodeURIComponent(app.slug), { method: "POST" }).then(function () {
@@ -1586,7 +1591,9 @@ function uninstallRow(app) {
       var t0 = Date.now();
       var poll = function () {
         call("/api/v1/apps").then(function (d) {
-          if (!(d.installed || []).some(function (a) { return a.slug === app.slug; }) || Date.now() - t0 > 30000) { appsChanged(); return; }
+          var gone = !(d.installed || []).some(function (a) { return a.slug === app.slug; });
+          if (gone && ph) { offerPhotoDelete(app, t, msg); return; }   /* §71.6: they stayed; ask */
+          if (gone || Date.now() - t0 > 30000) { appsChanged(); return; }
           setTimeout(poll, 1500);
         }, function () { setTimeout(poll, 2000); });
       };
@@ -1598,6 +1605,20 @@ function uninstallRow(app) {
   row.appendChild(msg);
   return row;
 }
+/* §71.6: an uninstalled photo app's photos stay on the card; the owner may take them too. */
+function offerPhotoDelete(app, t, msg) {
+  if (!confirm("Delete " + t + "'s photos from the card too?\n\nimages/" + app.slug + " and everything in it goes. This cannot be undone.")) {
+    appsChanged();
+    return;
+  }
+  say(msg, "deleting photos\u2026");
+  call("/api/v1/images/delete?id=" + encodeURIComponent(app.slug), { method: "POST" }).then(function (r) {
+    say(msg, r && r.state === "partial" ? "photos deleted, " + r.kept + " files stayed" : "photos deleted");
+  }, function (e) {
+    say(msg, e.status === 404 ? "no photos to delete" : "the orb refused it: " + e.message, e.status !== 404);
+  }).then(function () { setTimeout(appsChanged, 1500); });
+}
+function holdsPhotos(slug) { return PHOTOS[slug] === true; }
 function drawCardApps(d) {
   var box = $("cardapps"), have = {};
   box.innerHTML = "";
@@ -1748,7 +1769,7 @@ $("arr").onclick = function () {
 // once the fold opens (one listing a folder, through the page's one-at-a-time lane) ----
 var STORE = [
   { n: "Themes", c: "var(--accent)", d: ["themes"] },
-  { n: "Photos", c: "var(--good)", d: ["Photos", "apps/gallery"] },
+  { n: "Photos", c: "var(--good)", d: ["images"] },
   { n: "Apps", c: "var(--ink)", d: ["apps"], top: true },        /* the packages, not the apps' folders */
   { n: "Maps", c: "var(--ink-3)", d: ["System/Maps"] },
   { n: "App data", c: "var(--line-2)", d: ["System/blobs"] }

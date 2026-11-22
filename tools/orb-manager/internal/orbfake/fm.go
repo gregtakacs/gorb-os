@@ -257,6 +257,64 @@ func (o *Orb) serveFmWrite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, fmt.Sprintf(`{"state":"written","path":%q,"bytes":%d}`, rel, len(body)))
 }
 
+// serveImagesDelete is h_images_delete's shape (§71.6): the photo tree of an app that is not
+// installed, images/<id>, and everything in it. The fake's card has no depth or refusals, so
+// its answer is "deleted" or 404; the device's "partial" is its own.
+func (o *Orb) serveImagesDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		writeJSON(w, 400, `{"error":"id is missing"}`)
+		return
+	}
+	if !imagesSlugOk(id) {
+		writeJSON(w, 400, `{"error":"bad id"}`)
+		return
+	}
+	o.mu.Lock()
+	if a := o.apps[id]; a != nil && a.Installed {
+		o.mu.Unlock()
+		writeJSON(w, 409, `{"error":"the app is installed: uninstall it first"}`)
+		return
+	}
+	fs := o.fm
+	root := "images/" + id
+	if !fs.dirs[root] {
+		o.mu.Unlock()
+		writeJSON(w, 404, `{"error":"no photos for that app"}`)
+		return
+	}
+	n := 1
+	for f := range fs.files {
+		if strings.HasPrefix(f, root+"/") {
+			delete(fs.files, f)
+			o.dropCardRowForFileLocked(f)
+			n++
+		}
+	}
+	for d := range fs.dirs {
+		if strings.HasPrefix(d, root+"/") {
+			delete(fs.dirs, d)
+			n++
+		}
+	}
+	delete(fs.dirs, root)
+	o.mu.Unlock()
+	writeJSON(w, 200, fmt.Sprintf(`{"state":"deleted","slug":%q,"removed":%d}`, id, n))
+}
+
+// imagesSlugOk is the app manifest's slug rule (orb_page_slug_ok): 1-23 bytes of [a-z0-9_].
+func imagesSlugOk(s string) bool {
+	if len(s) == 0 || len(s) > 23 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func (o *Orb) serveFmRm(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
 	if rel == "" {

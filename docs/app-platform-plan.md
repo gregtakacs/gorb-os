@@ -8725,3 +8725,22 @@ The rulings:
 8. **No migration in the firmware.** The owner moves Gold's `/sd/Photos` and the old cache by
    hand, once. The firmware does not look at `/sd/Photos` or `/sd/apps/gallery/` again.
 9. **Before v1.9.0 is tagged**, so the SDK publishes this shape.
+
+### 71.1 Built — 2026-11-22
+
+Steps 1-5 of the `photos-perm` slice (specs `docs/specs/photos-perm-{1..5}-*.md`) carry the nine
+rulings. Two calls were made in the building, beyond the specs' words:
+
+- **The delete of an uninstalled app's photos declares itself as a card writer**
+  (`orb_sd_write_begin`/`_end` around `orb_photo_tree_delete`), because the walk takes and gives
+  back the card lock between entries, like the chunked writer the 2026-11-18 ruling names: the
+  USB hand-over waits for it, and a card the host holds answers `503 no card`.
+- **The delete uses `lstat` on the host and `stat` on the device.** FAT has no links and the IDF
+  VFS implements no `lstat` (newlib only declares it); the host suite plants real links, a file
+  and a folder, and proves neither is followed.
+
+A review of step 3 by independent implementations (the step-3 benchmark, 2026-11-22) found five
+gaps in the first build, all closed before step 4: a forget of the claimed app switched the tree
+inside the route's window (now held to the unclaim); a plane read under a switch answered OK and
+could mark a same-named row of the new tree (now re-checked after the read); the walk's tallies
+and the album edit's save were not epoch-checked; the re-walk timer posted a pass with no owner.

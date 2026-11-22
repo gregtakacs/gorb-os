@@ -1418,7 +1418,7 @@ def surface(t, quiet=False, run_binds=True):
             want(no not in body,
                  "imp_%s crosses no guest memory (%s absent): the i32 is the whole audit"
                  % (name, no))
-    ablock = re.search(r"/\* ---- the gallery's albums(.*?)\n/\* ---- ", t["sdkh"], re.S)
+    ablock = re.search(r"/\* ---- a photo app's albums(.*?)\n/\* ---- ", t["sdkh"], re.S)
     want(ablock is not None, "apps/sdk/orb.h has the albums block the imports live in")
     if ablock:
         anames = re.findall(r'ORB_IMPORT\("(album_\w+)"\)', ablock.group(1))

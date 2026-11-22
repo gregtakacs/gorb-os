@@ -471,6 +471,10 @@ func TestEditorAPIOnlyTheListedRoutes(t *testing.T) {
 		{http.MethodPost, "/api/design/save", http.MethodGet},
 		{http.MethodPost, "/api/library/keep", http.MethodGet},
 		{http.MethodPost, "/api/library/forget", http.MethodGet},
+		// P1-8a: the autosave journal's three doors
+		{http.MethodGet, "/api/library/journal", http.MethodPost},
+		{http.MethodPost, "/api/library/journal/put", http.MethodGet},
+		{http.MethodPost, "/api/library/journal/clear", http.MethodGet},
 		{http.MethodGet, "/api/theme/design", http.MethodPost},
 		{http.MethodGet, "/api/theme/stem", http.MethodPost},
 		{http.MethodGet, "/api/editor/source", http.MethodPost},

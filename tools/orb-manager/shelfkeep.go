@@ -127,8 +127,18 @@ func (l *Library) keepTheme(body []byte, fold bool) (string, error) {
 	if dest == "" {
 		dest = filepath.Join(dir, app+"-"+strings.TrimSuffix(designFile(c.Name), ".orbdesign")+".orbtheme")
 	}
+	// P1-8a: a kept theme is an explicit save of its name (a send, a keep, an import): the
+	// entry's journal is cleared under the same lock, unless a rebake keeps the draft the
+	// journal continues (fold=0)
+	journalMu.Lock()
+	defer journalMu.Unlock()
 	if err := writeFileAtomic(dest, body); err != nil {
 		return "", err
+	}
+	if dd := l.designsDir(app); fold && dd != "" {
+		if _, err := endJournal(dd, c.Name); err != nil {
+			log.Printf("theme shelf: %q kept, but its journal could not be cleared: %v", c.Name, err)
+		}
 	}
 	// SA1 step 3: these bytes were baked here or kept from a file the operator handed the hub,
 	// so a legacy `.orbtheme.origin.json` an older site import left beside this theme would now

@@ -2,6 +2,14 @@
   "format": 1,
   "themes": [
     {
+      "file": "pomodoro-scope.orbtheme",
+      "app": "pomodoro",
+      "app_version": "v1.9.0",
+      "sha256": "7c69f2c58659031d53f93126e499b846f0dc02ef241db5ab68d643b39493bd85",
+      "source": "gregtakacs/orb-apps pomodoro-v1.9.0 (36ce9b3)",
+      "licence": "proprietary, free to use with gorb-os"
+    },
+    {
       "file": "radar-scope.orbtheme",
       "app": "radar",
       "app_version": "v1.9.0",

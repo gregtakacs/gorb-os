@@ -415,20 +415,9 @@ const AD = (o) => {                                                   // the orb
   ok(!!c && c.sounds.slots.chime_hour === 'upload' && c.art === true && Array.isArray(c.assets) && !c.assets.length,
     'the clock fixture names its hour chime as the owner’s own upload', c && c.sounds.slots.chime_hour);
 
-  const p = read('apps/pomodoro/editor/_fixtures/schema-1.orbdesign');
-  const ups = (p && p.design && Array.isArray(p.design.uploads)) ? p.design.uploads : [];
-  const hits = ups.filter((u) => u && u.name === 'l0-chime.wav' && u.pcm !== undefined);
-  ok(!!p && p.schema === 1 && p.app === 'pomodoro' && hits.length === 1 && same(G.soundPcm(hits[0].pcm), SINE),
-    'the pomodoro fixture carries inline samples',
-    p ? 'schema ' + p.schema + ', ' + hits.length + ' upload named l0-chime.wav of '
-      + (hits[0] && G.soundPcm(hits[0].pcm) ? G.soundPcm(hits[0].pcm).length : 0) + ' samples' : 'unreadable');
-  ok(!!hits[0] && hits[0].samples === N && /^u[0-9]+$/.test(hits[0].ref || '') && Array.isArray(hits[0].pcm)
-    && (p.design.chimes || {}).focus && p.design.chimes.focus.upload === ups.indexOf(hits[0]),
-    'the pomodoro fixture records the upload the way its editor’s own handler does',
-    hits[0] && Object.keys(hits[0]).join('/') + ' · chimes.focus ' + JSON.stringify(p.design.chimes.focus));
-  // step 2 changes what a NEW file holds, not what an old design holds: these fixtures stay inline
+  // step 2 changes what a NEW file holds, not what an old design holds: the fixture stays inline
   // samples, and the same sound through the kit now is one §3.1 file with the samples inside it
-  ok(!!hits[0] && G.soundFile(G.soundPcm(hits[0].pcm)).url === G.soundFileUrl(SINE),
+  ok(!!cp && G.soundFile(G.soundPcm(cp)).url === G.soundFileUrl(SINE),
     'the same samples give the same file, whether they come from a fixture or from the studio');
 }
 

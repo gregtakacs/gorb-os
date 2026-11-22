@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// L1 hub step 3 (§4.4, ruling 42): flights and pomodoro take the owner's library
+// L1 hub step 3 (§4.4, ruling 42): flights takes the owner's library
 // pick verbatim.
 //
 // Step 1 gave studio@1's file row a `lib` side door; step 3 wired one behind every picture
@@ -7,8 +7,7 @@
 // does — a picture is not fitted, drawn or re-encoded, and a sound is not decoded and
 // re-writ — because theme@1 names the file by its SHA-256 on the next save, so a touched
 // byte is a second stored copy. This suite drives each editor's own fields() over the
-// shipped runtime (baker@1, theme@1, studio@1) under the same node stubs the pomodoro's
-// sound suite uses, picks through the row's own `lib`, and reads the design back.
+// shipped runtime (baker@1, theme@1, studio@1) under node stubs, picks through the row's own `lib`, and reads the design back.
 //
 //   node headless-l1-pickers.test.js
 'use strict';
@@ -55,7 +54,7 @@ require(path.join(RUNTIME, 'theme@1', 'measure.js'));
 require(path.join(RUNTIME, 'studio@1', 'studio.js'));
 
 /* The writers counted at the module boundary: a verbatim path may not re-make a file from
- * samples (the same witnesses headless-pomodoro-sound.test.js installs). */
+ * samples. */
 const enc = { file: 0, url: 0, encode: 0 };
 for (const k of ['soundFile', 'soundFileUrl', 'soundEncode']) {
   const fn = G[k];
@@ -142,55 +141,6 @@ let canvases = 0;
   ok(said, 'the flights custom-plane pick says what the upload says');
   ok(seen.length === 3 && seen.every(([w, f]) => typeof f.lib === 'function'),
     'every flights file row has a library pick', seen.map(([w]) => w).join(', ') + ' (scope keeps the kit default accept)');
-}
-
-/* ---- pomodoro: the kit's sound rows, the pick through takeLibrary ---------------------- */
-{
-  const A = 'apps/pomodoro/editor/';
-  require(path.join(ROOT, A, 'pomodoro-bake.js'));
-  require(path.join(ROOT, A, 'pomodoro-editor.js'));
-  const P = globalThis.PomodoroEditor, B = globalThis.PomodoroBake;
-  const tone = (secs, hz) => { const n = Math.round(secs * G.SOUND_RATE), p = new Int16Array(n);
-    for (let k = 0; k < n; k++) p[k] = Math.round(0.6 * 32767 * Math.sin(2 * Math.PI * (hz || 660) * k / G.SOUND_RATE) * (k % 4410 < 900 ? 1 : 0.2)); return p; };
-  const wavPick = (name, secs) => { const url = G.soundFileUrl(tone(secs));
-    return { ok: true, url, name, sha256: crypto.createHash('sha256').update(Buffer.from(url.split('base64,')[1], 'base64')).digest('hex'),
-      kind: 'sound', mediaType: 'audio/wav' }; };
-  const chimeRows = (c) => fileRows(P.app.fields('chimes', c));
-  const own = () => chimeRows(session(JSON.parse(fs.readFileSync(path.join(ROOT, A, '_fixtures', 'schema-2.orbdesign'), 'utf8')).design));
-
-  const design = JSON.parse(fs.readFileSync(path.join(ROOT, A, '_fixtures', 'schema-2.orbdesign'), 'utf8')).design;
-  const c = session(design);
-  const rows = chimeRows(c);
-  const pk = wavPick('library-ding.wav', 1.0);               // (built first: the fixture's own encode is not the pick's)
-  const e0 = enc.file + enc.url + enc.encode;
-  rows[0].lib.pick(pk);                                     // the focus row's library button
-  const up = (c.d.uploads || []).slice(-1)[0], held = P.waves[up && up.ref];
-  const rd = G.soundRead(pk.url);
-  ok(held && held.wav === pk.url && up.name === 'library-ding.wav' && c.d.chimes.focus.upload === (c.d.uploads.length - 1)
-    && enc.file + enc.url + enc.encode === e0 && /\u201clibrary-ding\.wav\u201d is 1\.0 s of chime for the focus\u2019s end/.test(c.msgs.join(' ')),
-    'a pomodoro library chime is kept verbatim', 'held ' + (held ? held.wav.length : 0) + ' chars, maker calls ' + (enc.file + enc.url + enc.encode - e0));
-  ok(held && held.pcm && rd && held.pcm.length === rd.pcm.length && held.pcm.every((v, x) => v === rd.pcm[x]),
-    'and what it plays is the file\u2019s own samples');
-
-  const c2 = session(JSON.parse(fs.readFileSync(path.join(ROOT, A, '_fixtures', 'schema-2.orbdesign'), 'utf8')).design);
-  const before = JSON.stringify(c2.d.uploads || []);
-  const big = wavPick('long-way.wav', 4.5);
-  chimeRows(c2)[0].lib.pick(big);
-  ok(c2.msgs.join(' ') === 'Not taken: \u201clong-way.wav\u201d is 4.5 s: a pomodoro chime is at most 4.0 s'
-    && JSON.stringify(c2.d.uploads || []) === before,
-    'a pomodoro library chime over 4.0 s is refused with its length', c2.msgs.join(' '));
-
-  const c3 = session(JSON.parse(fs.readFileSync(path.join(ROOT, A, '_fixtures', 'schema-2.orbdesign'), 'utf8')).design);
-  chimeRows(c3)[0].lib.pick({ ok: true, url: 'data:audio/wav;base64,AAAA', name: 'rattle.wav', sha256: '0'.repeat(64), kind: 'sound', mediaType: 'audio/wav' });
-  ok(c3.msgs.join(' ') === 'Not taken: that sound can\'t be read', 'a pomodoro pick that will not decode is refused', c3.msgs.join(' '));
-
-  const all = [];
-  ['ground', 'furniture', 'words', 'count', 'ring', 'chimes'].forEach((step) => {
-    const cs = session(JSON.parse(fs.readFileSync(path.join(ROOT, A, '_fixtures', 'schema-2.orbdesign'), 'utf8')).design);
-    fileRows(P.app.fields(step, cs)).forEach((f) => all.push(['chimes:' + step, f]));
-  });
-  ok(all.length === 3 && all.every(([w, f]) => f.lib && typeof f.lib.pick === 'function' && typeof f.lib.play === 'function'),
-    'every pomodoro file row has a library pick', all.length + ' rows, one per phase end');
 }
 
 console.log((fails ? fails + ' FAILED of ' : 'all green (') + checked + ' checks)');

@@ -18,6 +18,14 @@
       "os_min": "v1.9.0"
     },
     {
+      "slug": "pomodoro",
+      "version": "v1.9.0",
+      "sha256": "16e4965a8ff723e68bc51559b80466eb64124bb372e1d7dd53b6ca762c131220",
+      "source": "gregtakacs/orb-apps pomodoro-v1.9.0 (36ce9b3)",
+      "licence": "proprietary, free to use with gorb-os",
+      "os_min": "v1.8.0"
+    },
+    {
       "slug": "radar",
       "version": "v1.9.0",
       "sha256": "a89d785db3453f2944142b0a59ad0bb6ebcfc216b77288f3814697d9e432be2a",

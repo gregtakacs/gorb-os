@@ -7,3 +7,5 @@
 tools/host_radar_test.py
 tools/host_weather_test.py
 tools/host_weather_fx_test.py
+tools/host_pomodoro_test.py
+tools/orb-manager/web/runtime/_selftest/headless-pomodoro-sound.test.js

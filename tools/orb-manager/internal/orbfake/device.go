@@ -1386,6 +1386,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 			`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
 			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"`+
 			`,"auth":`+auth+`,"boot":"`+boot+`",`+
+			`"question":false,"sd":{"wipe":"","wipe_card":"none"},`+
 			`"dev_mode":false}`))
 		return
 	}

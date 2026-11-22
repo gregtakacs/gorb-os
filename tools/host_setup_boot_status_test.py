@@ -132,9 +132,10 @@ def t_status_frames():
     flat = re.sub(r"\s+", " ", plain)
     check('orb_confirm_would_busy() ? "true" : "false", orb_sdw_result()' in flat,
           "F24: question is orb_confirm_would_busy(), just before the sd words")
-    check("orb_sdw_result(), orb_sdw_card_word_now());" in flat,
-          "F23: the plain frame's last two arguments are orb_sdw_result() and "
-          "orb_sdw_card_word_now()")
+    check(flat.rstrip().endswith('orb_sigstore_devmode() ? "true" : "false");'),
+          "dev_mode stays the plain frame's last field (host_dev_mode_test's rule)")
+    check("orb_sdw_result(), orb_sdw_card_word_now()," in flat,
+          "F23: the sd words are orb_sdw_result() and orb_sdw_card_word_now()")
 
 
 def t_page_reads_plain():

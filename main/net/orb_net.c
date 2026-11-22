@@ -2459,11 +2459,13 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1054 B, full 5851 B, against the
+     * frame grows past what is claimed here. Plain 1230 B, full 5851 B, against the
      * 6144 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
      * "boot" in both frames too; sdw's "wipe" and "wipe_card" in the full frame's sd object
-     * took 113 B of it): the plain frame keeps about 5.1 KB of headroom, the
+     * took 113 B of it; i8 bench F23/F24's "question" and the plain frame's own
+     * "sd":{"wipe","wipe_card"} took the plain frame from 1054 to 1230 B): the plain frame
+     * keeps about 4.9 KB of headroom, the
      * full frame about 293 B — enough, but the full frame is the one to size a new
      * diagnostic against. Both fit with this buffer and the reject bound untouched. */
     EXT_RAM_BSS_ATTR static char json[6144];
@@ -2584,17 +2586,17 @@ static esp_err_t h_status(httpd_req_t *req)
             "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\","
             "\"ap\":%s,\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
             "\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\","
-            /* K1-4: what this boot enforces. The hub reads it; nothing on the LAN
-             * can write it — orb_sigstore_set_devmode has one caller, the knob's
-             * DEVELOPER row (docs/specs/k1-4-dev-mode.md). */
-            "\"dev_mode\":%s,"
             /* i8 bench F24: a question card on the glass. Every door that changes what the
              * orb runs answers 409 confirm_busy while it is up (F18), and a client that reads
              * this first never starts a megabyte upload the orb would have to drain. */
             "\"question\":%s,"
             /* i8 bench F23: the setup page polls this plain frame for the erase card's
              * word; it lived only in the full frame, so the page never saw an answer. */
-            "\"sd\":{\"wipe\":\"%s\",\"wipe_card\":\"%s\"}}",
+            "\"sd\":{\"wipe\":\"%s\",\"wipe_card\":\"%s\"},"
+            /* K1-4: what this boot enforces. The hub reads it; nothing on the LAN
+             * can write it — orb_sigstore_set_devmode has one caller, the knob's
+             * DEVELOPER row (docs/specs/k1-4-dev-mode.md). */
+            "\"dev_mode\":%s}",
             s_sta_up      ? "connected"    :
             s_joining     ? "joining"      :
             s_provisioning ? "provisioning" : "down",
@@ -2605,9 +2607,9 @@ static esp_err_t h_status(httpd_req_t *req)
             s_tz[0] ? s_tz : "UTC", tz_offset_min(now), s_name,
             s_ap_up ? "true" : "false", (unsigned)s_assoc_fails,
             (unsigned)s_last_reason, rname, rst, rst_nm, boot32,
-            orb_sigstore_devmode() ? "true" : "false",
             orb_confirm_would_busy() ? "true" : "false",
-            orb_sdw_result(), orb_sdw_card_word_now());
+            orb_sdw_result(), orb_sdw_card_word_now(),
+            orb_sigstore_devmode() ? "true" : "false");
         if (sn < 0 || (size_t)sn >= sizeof(json)) {
             httpd_resp_set_status(req, "500 Internal Server Error");
             return httpd_resp_sendstr(req, "{\"error\":\"status too large\"}");

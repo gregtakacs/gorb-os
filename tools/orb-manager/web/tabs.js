@@ -3289,6 +3289,31 @@ async function pairLanded() {
   pairKnownFor = current.ip;
   pairBar(false);
   await pairReadList();
+  await pairSeedWiped(current.ip);
+}
+
+// i8 bench note (owner, 2026-11-21): "if sd card is wiped, seed it" — the clock and its
+// Skeleton face, nothing else. A phone setup plus Pair never ran the join-time seed, so an
+// orb whose card the setup erase just emptied came back with no clock. The orb says so in
+// its plain status (sd.wipe "erased", this boot only); the seed is the join's own
+// only=clock auto run, which installs the clock and the theme that rides it and skips on
+// its own when the card already holds themes. Once per orb per page load.
+const pairSeeded = new Set();
+async function pairSeedWiped(ip) {
+  if (!ip || pairSeeded.has(ip)) return;
+  let st = null;
+  try { st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/status")); }
+  catch (e) { return; }   // no answer is no verdict: the owner can still press Install on Clock
+  if (!st || !st.sd || st.sd.wipe !== "erased") return;
+  pairSeeded.add(ip);
+  const msg = $("#pr-msg");
+  msg.textContent = "The SD card was just erased: putting the clock and its Skeleton face back\u2026";
+  let ok = false;
+  try { ok = await streamInstall(ip, "clock", true, null, false, false); }
+  catch (e) { ok = false; }
+  msg.textContent = ok
+    ? "The clock and its Skeleton face are back on the orb."
+    : "The clock didn't go back on: press Install on Clock on the Apps tab.";
 }
 
 async function pairCablePress() {

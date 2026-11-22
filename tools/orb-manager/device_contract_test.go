@@ -641,6 +641,17 @@ func TestSlimStatusCarriesWhatTheHubReads(t *testing.T) {
 	if json.Unmarshal(b, &flat) != nil {
 		t.Fatalf("the fake's slim status is not JSON: %s", b)
 	}
+	// The slim frame's one nested object (i8 bench F23: "sd":{"wipe","wipe_card"}) is read a
+	// level down, the way the key regexp above finds its keys in the format string.
+	for _, v := range flat {
+		if m, ok := v.(map[string]any); ok {
+			for k := range m {
+				if _, dup := flat[k]; !dup {
+					flat[k] = m[k]
+				}
+			}
+		}
+	}
 	for k := range fw {
 		if _, ok := flat[k]; !ok {
 			t.Errorf("h_status's slim body formats %q but the fake's omits it", k)

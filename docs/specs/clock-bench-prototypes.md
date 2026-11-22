@@ -1,0 +1,84 @@
+# Clock bench prototypes: the time as digits, CRT lines, photo glare (2026-11-22)
+
+The Clock Bench page's "if a test passes" list: three prototypes, each built so a bench design
+can carry it, each with its bench steps. Nothing here is called reasonable until the orb's
+numbers are in. **Pass, for every step: the fps holds and p95 frame time moves less than 5%
+against the step's reference design.** Measure each design for 60 s on the glass after a 10 s
+settle: frame time (mean, p95), the fps it holds, and free PSRAM with the theme's art arena.
+Also judge its look on the round glass.
+
+The bench designs are in `apps/clock/editor/_selftest/bench/`, written by
+`make_bench_designs.js` (checked current). Bake each one like any design: the hub's Rebake, or
+`node bake-parity.js --design bench/<name>.orbdesign --out <dir>`. Every one bakes, matches the
+editor's own picture through `bake-parity.js`, and is accepted by the shipped reader
+(`orb_clock3.c`).
+
+## 1. The time as digits
+
+**Vehicle: four digit images (timeDigits), with the glyph label as the comparison.** A
+date-words flare with `timeDigits: true` bakes `%H`, `%I`, `%M` and `%S` as fixed sets of digit
+images, just like a date's digits. The clock app already picks a cell's frame when its value
+changes (`clk_text.h` picks; `comp_value` and `digit_of` read hours, minutes and seconds). So
+`%H:%M` is four cells of 3 + 10 + 6 + 10 images.
+
+Why images rather than the glyph label:
+- The images carry the dial's own print: its finish (applied, engraved, raised), its band and a
+  glow.
+- Their layout cannot shift: each digit has its own cell, as on a wheel.
+- A glyph label is coverage in one colour.
+
+The cost is a little more storage. Neither path adds per-frame work: a picked frame changes once
+a minute (a units cell) and a label recomposes once a minute.
+
+| design | rows | art bank | delta vs text-0-plain (1,153,522 B) |
+|---|---|---|---|
+| proto-digits-images (`%H:%M`, size 16, on a band) | 4 cells: 3x18x23, 10x19x23, 6x19x23, 10x19x23 = 37,812 B | 1,191,682 B | +38,160 B |
+| proto-digits-label (the same as a glyph label) | font 23x43, 10,879 B + label 94x45 panel 12,690 B (+ a 12,690 B PSRAM plane at runtime) | 1,176,916 B | +23,394 B |
+
+Bench steps:
+- **(1a)** `proto-digits-images` against `text-0-plain`, then `proto-digits-label` against
+  `text-0-plain`.
+- **(1b)** Seconds: a design with `%H:%M:%S` and timeDigits (6 cells; the units cell flips
+  every second) against `text-a-seconds` (the glyph label written every second). This shows
+  which vehicle a seconds display should use.
+
+## 2. CRT screen lines
+
+`design.crt { strength 0-1, spacing 2-8 px, weight 0.5-3 px }` draws dark lines across the dial
+into the **glass layer**, the plane the orb already draws over everything each frame. It adds no
+row and no per-frame work: the glass row's plane is the same 466 px masked disc (515,604 B) with
+or without the lines.
+
+| design | glass row | art bank | theme file |
+|---|---|---|---|
+| proto-0-glass (Sectional, domed glass) | 515,604 B | 1,160,501 B | 1,166,774 B |
+| proto-crt (+ lines: 0.35, 3 px, 1 px) | 515,604 B | 1,165,307 B (+4,806: the preview row compresses differently) | 1,171,631 B |
+
+A dial with neither glass nor case could gain a glass row it did not have; the pane says so. In
+practice the clock bakes a glass row whenever the case or the opening ring draws anything
+(Sectional, glass 'none', has one).
+
+Bench step **(2)**: `proto-crt` against `proto-0-glass`. Also judge the lines' look on the round
+glass (beat against the panel's own rows, moiré near the rim).
+
+## 3. Glare from a photo
+
+`design.glare { art, mode light | asis, opacity }` cover-fits a photo to the dial in the
+**glass layer**:
+- 'light' uses only the photo's brightness, as white light (alpha from its luminance);
+- 'asis' uses the photo itself at the given opacity.
+
+As with CRT lines, the glass row is the same plane, so there is no new row and no per-frame
+work. **Storage:** PSRAM is unchanged (the glass plane is the same size). The photo travels in
+the theme's design (the design blob in the .orbtheme, not its art region), so the theme file
+grows by the photo's own bytes: the bench's synthetic 233 px window-light picture adds about
+3 KB, a real photo adds its JPEG or PNG size.
+
+| design | glass row | art bank | theme file |
+|---|---|---|---|
+| proto-0-glass | 515,604 B | 1,160,501 B | 1,166,774 B |
+| proto-glare-light (0.45) | 515,604 B | 1,162,109 B | 1,177,570 B |
+| proto-glare-asis (0.35) | 515,604 B | 1,159,022 B | 1,174,482 B |
+
+Bench step **(3)**: `proto-glare-light` and `proto-glare-asis` against `proto-0-glass`. Also judge
+the look: glare lies over the hands too, as glass does.

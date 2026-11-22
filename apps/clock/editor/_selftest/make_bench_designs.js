@@ -6,6 +6,12 @@
 //   text-a-seconds      + a digital clock with seconds (%H:%M:%S), a glyph label written every second
 //   text-b-glow         + the same label with a glow baked into its glyphs
 //   text-c-arcdate      + a date round the bottom (%A %-d %B), a glyph label written once a day
+//   proto-digits-images bench prototype 1: the time (%H:%M) as four digit images the clock picks
+//   proto-digits-label  the same time as a glyph label the clock writes once a minute
+//   proto-0-glass       Sectional with a domed glass (the glass row the orb already draws)
+//   proto-crt           + CRT screen lines in that glass
+//   proto-glare-light   + a photo's light as glare in that glass
+//   proto-glare-asis    + the photo itself as glare in that glass
 //   hand-0-plain        Skeleton as the shelf ships it
 //   hand-a-outlined     Skeleton with its small-dial seconds hand outlined (2.5 px)
 //
@@ -29,17 +35,36 @@ const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const OUT = path.join(__dirname, 'bench');
 const ej = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'editor.json'), 'utf8'));
 
-async function docOf(key, edit, name) {
+async function docOf(key, edit, name, st) {
   const P = E.PRESETS[key], it = new Comp({});
   it.ready = true; it.rendering = false;
   Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}) }, train: P.train || 'classic',
-    caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name });
+    caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name }, st || {});
   const d = JSON.parse(JSON.stringify(P.design)); if (edit) edit(d);
   it.state.designs = { [key]: E.canonDesign(d) };
   const doc = Object.assign({ format: 'wc-design', schema: ej.schema, app: 'clock' }, await it.designContent(false));
   delete doc.made;
   return doc;
 }
+// a photo for the glare prototype: soft window light (two bright panes and a lamp) on dark,
+// drawn here so the bench needs no artwork; 233 x 233, upscaled by the cover fit like a photo
+const zlib = require('zlib');
+function png(w, h, px) {
+  const CRC = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC[n] = c >>> 0; }
+  const crc32 = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = px(x, y), o = y * (w * 4 + 1) + 1 + x * 4; raw[o] = v[0]; raw[o + 1] = v[1]; raw[o + 2] = v[2]; raw[o + 3] = 255; }
+  const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc32(td)); return Buffer.concat([l, td, c]); };
+  const ih = Buffer.alloc(13); ih.writeUInt32BE(w, 0); ih.writeUInt32BE(h, 4); ih[8] = 8; ih[9] = 6;
+  return 'data:image/png;base64,' + Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+}
+const GLARE_PHOTO = { id: 'bench-glare', name: 'window-light.png', mime: 'image/png', kind: 'png', dataUrl: png(233, 233, (x, y) => {
+  const pane = (cx, cy, w, h) => Math.max(0, 1 - Math.max(Math.abs(x - cx) / w, Math.abs(y - cy) / h)) ** 0.6;
+  const lamp = Math.exp(-((x - 180) ** 2 + (y - 190) ** 2) / 300);
+  const v = Math.min(1, 0.9 * pane(70, 60, 28, 40) + 0.8 * pane(125, 60, 28, 40) + 0.7 * lamp + 0.04);
+  return [Math.round(255 * v), Math.round(245 * v), Math.round(225 * v)];
+}) };
+const DIGITS = { id: 'p1', type: 'flare', host: 'dial', angle: 180, dist: 80, size: 16, icon: 'datetext', fmt: '%H:%M', color: '#ffffff', bg: '#102030', bgW: 1.4, bgH: 1.4, bgR: 6 };
 const SECONDS = { id: 'b1', type: 'flare', host: 'dial', angle: 180, dist: 85, size: 10, icon: 'datetext', fmt: '%H:%M:%S', color: '#9ff2b6', bg: '#102018', bgW: 1.6, bgH: 1.8, bgR: 4 };
 const ARCDATE = { id: 'b2', type: 'flare', host: 'dial', angle: 180, dist: 150, size: 8, icon: 'datetext', fmt: '%A %-d %B', arc: true, color: '#ffffff', bg: '#203050', bgR: 6 };
 
@@ -49,6 +74,15 @@ const ARCDATE = { id: 'b2', type: 'flare', host: 'dial', angle: 180, dist: 150, 
   out['text-a-seconds'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, SECONDS)), 'Bench text seconds');
   out['text-b-glow'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, SECONDS, { glow: { color: '#9ff2b6', blur: 3, opacity: 0.85 } })), 'Bench text glow');
   out['text-c-arcdate'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, ARCDATE)), 'Bench text arc date');
+  // bench prototype 1: the time as digits, as four digit images (timeDigits) and as a glyph label
+  out['proto-digits-images'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS, { timeDigits: true })), 'Bench digits images');
+  out['proto-digits-label'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS)), 'Bench digits label');
+  // bench prototypes 2 and 3: against the same dial with its glass (a glass row the orb already draws)
+  const GLASS = { glassStyle: 'domed' };
+  out['proto-0-glass'] = await docOf('sectional', null, 'Bench glass', GLASS);
+  out['proto-crt'] = await docOf('sectional', (d) => { d.crt = { strength: 0.35, spacing: 3, weight: 1 }; }, 'Bench CRT lines', GLASS);
+  out['proto-glare-light'] = Object.assign(await docOf('sectional', (d) => { d.glare = { art: GLARE_PHOTO.id, mode: 'light', opacity: 0.45 }; }, 'Bench glare light', GLASS), { art: true, assets: [GLARE_PHOTO] });
+  out['proto-glare-asis'] = Object.assign(await docOf('sectional', (d) => { d.glare = { art: GLARE_PHOTO.id, mode: 'asis', opacity: 0.35 }; }, 'Bench glare as is', GLASS), { art: true, assets: [GLARE_PHOTO] });
   const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
   const skd = JSON.parse(Buffer.from(sk.design).toString('utf8'));
   delete skd.made;

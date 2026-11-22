@@ -812,7 +812,8 @@ function pairOk(d, callerId) {
   pairFlow++;
   pairBack();
   say(pairMsg, "");
-  pairedRun();
+  if (OPEN_ASK) openAsked();                  /* page-auth §3.5: and on to the page it came for */
+  else pairedRun();
 }
 
 // ---- Paired and API keys (design §9, §5): shown only while paired ----
@@ -980,8 +981,9 @@ function loadStatus() {
     ORB_NEEDS = s.auth === 1;
     if (!ORB_NEEDS) return pairedRun();           // older firmware: no pairing, unsigned as before
     CUR = pairRecall(STATUS_MAC);
-    if (CUR) return pairedRun();
+    if (CUR) return OPEN_ASK ? openAsked() : pairedRun();
     authView("unpaired");
+    if (OPEN_ASK) say(pairMsg, "Pair this phone to open " + OPEN_ASK + "'s page.");
     return null;
   });
 }
@@ -1881,17 +1883,45 @@ function shown() {                            /* the bar, the dots, the pane's p
     pageOf(p.slug).then(function (url) { if (url) pageBox(p, url); });
   }
 }
+// page-auth-design §3.5: only a signed, paired caller opens an app's page. The open answers the
+// page's session URL, /apps/<slug>/<32 hex>/, bound to this phone and this address; anything
+// else is refused here as well as on the orb.
+function pageOpen(slug) {
+  return call("/api/v1/pages/open", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ slug: slug }) }).then(function (d) {
+    var u = d && typeof d.url === "string" ? d.url : "";
+    if (!/^\/apps\/[a-z0-9_]{1,23}\/[0-9a-f]{32}\/$/.test(u) || u.split("/")[2] !== slug)
+      throw new Error("the orb's answer was not a page of " + slug);
+    return u;
+  });
+}
+function withLook(u) { var lk = lookNow(); return lk === "system" ? u : u + "#look=" + lk; }
 // gal5-design §3.7, moved here (owner, 2026-11-21): an app's own page sits with its looks, the
-// gallery's photos being the gallery's. window.open, never a bare open().
+// gallery's photos being the gallery's. window.open, never a bare open(). page-auth §3.5: the
+// window opens on the click itself (iOS blocks a popup opened after an await), with no opener,
+// and is sent to the session once the signed open answers; a refusal closes it and says why.
 function pageBox(p, url) {
   var box = el("div", "pagebox"), title = TITLES[p.slug] || p.slug;
   box.appendChild(el("div", "help", p.slug === "gallery" ? "The gallery's look is its photos: add them, crop them for the round glass and sort them into albums on its own page."
                                                          : title + " has a page of its own."));
   var ob = el("button", "pri", p.slug === "gallery" ? "Manage photos" : "Open " + title + "'s page");
   ob.type = "button";
+  var om = el("div", "msg");
   /* the page's colours go with it: the app's page is sandboxed and keeps nothing of its own */
-  ob.onclick = function () { var lk = lookNow(); window.open(lk === "system" ? url : url + "#look=" + lk, "_blank", "noopener"); };
+  ob.onclick = function () {
+    var w = window.open("", "_blank");
+    if (w) w.opener = null;
+    say(om, "");
+    pageOpen(p.slug).then(function (u) {
+      if (w) w.location.replace(withLook(u));
+      else location.assign(withLook(u));        /* the popup was blocked: this tab goes instead */
+    }, function (e) {
+      if (w) w.close();
+      say(om, e.message, true);
+    });
+  };
   box.appendChild(ob);
+  box.appendChild(om);
   p.pane.insertBefore(box, p.pane.firstChild);
   if (PANES[PANE] === p) fit();
 }
@@ -2502,6 +2532,23 @@ function resetCancel() {
 }
 
 function fail(e) { $("sub").textContent = "could not reach the orb: " + e.message; }
+// page-auth §3.5: /#open=<slug> is where the orb sends a bare /apps/<slug>/ (a bookmark, a link).
+// The hash is taken once and cleared at once, whatever it held; a paired phone makes the signed
+// open and goes on to the page in this tab, an unpaired one is asked to pair first.
+function openAskOf(h) {
+  var m = /^#open=([a-z0-9_]{1,23})$/.exec(h || "");
+  return m ? m[1] : null;
+}
+var OPEN_ASK = openAskOf(location.hash);
+if (/^#open=/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+function openAsked() {
+  var slug = OPEN_ASK;
+  OPEN_ASK = null;
+  return pageOpen(slug).then(function (u) { location.replace(withLook(u)); }, function (e) {
+    fail(e);
+    return pairedRun();
+  });
+}
 pairInit();
 resetInit();
 showTab(location.hash === "#settings" ? "settings" : "themes");

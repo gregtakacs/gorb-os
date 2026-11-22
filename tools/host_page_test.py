@@ -3861,9 +3861,14 @@ PMUT = [
      '"{\\"slug\\":\\"%s\\",\\"title\\":\\"%s\\"%s,\\"dist\\":\\"%s\\",\\"settings\\":",',
      '"{\\"slug\\":\\"%s\\",\\"title\\":\\"%s\\",\\"dist\\":\\"%s\\"%s,\\"settings\\":",',
      "lint-net"),
-    ("W-open-button: the window opens without the noopener feature",
-     'url + "#look=" + lk, "_blank", "noopener")',
-     'url + "#look=" + lk, "_blank")', "lint-html"),
+    ("W-open-button: the new window keeps its opener",
+     '    if (w) w.opener = null;\n', '', "lint-html"),
+    ("W-open-button: the window opens on the page's old entry URL, unsigned",
+     '    var w = window.open("", "_blank");', '    var w = window.open(url, "_blank");', "lint-html"),
+    ("W-open-button: the button navigates without the signed open",
+     '    pageOpen(p.slug).then(function (u) {\n      if (w) w.location.replace(withLook(u));',
+     '    Promise.resolve(url).then(function (u) {\n      if (w) w.location.replace(withLook(u));',
+     "lint-html"),
     ("W-open-button: any answer's page is taken, /apps/ or not",
      'typeof d.page === "string" && d.page.slice(0, 6) === "/apps/" ? d.page : ""',
      'd.page !== undefined ? String(d.page) : ""', "lint-html"),
@@ -4096,7 +4101,8 @@ def lint_net_wiring(text):
 def lint_html_wiring(text):
     """The app's page button (moved 2026-11-21 from the app's settings to its pane in the theme
     carousel, owner): the URL only from d.page and only an /apps/ one, no page no box, opened
-    noopener; the settings fold opens nothing."""
+    an opener-less window sent to the signed open's session (page-auth §3.5); the settings fold
+    opens nothing."""
     n0 = checks
     po = _fn_body(text, 'function pageOf(slug) {') or ""
     pb = _fn_body(text, 'function pageBox(p, url) {') or ""
@@ -4104,8 +4110,12 @@ def lint_html_wiring(text):
     check(po != "" and pb != "" and oa != "", "W-open-button: pageOf, pageBox and openApp are where the lint looks")
     check('typeof d.page === "string"' in po and '"/apps/"' in po,
           "W-open-button: the URL is taken under a d.page test, and only an /apps/ one")
-    check(re.search(r"window\.open\([^;]*,\s*\"_blank\"\s*,\s*\"noopener\"\s*\)", pb) is not None,
-          'W-open-button: the button opens window.open(url..., "_blank", "noopener")')
+    # page-auth §3.5: the window opens on the click (empty, no opener) and is sent to the session
+    # the signed open answers; the entry URL d.page names is never navigated to.
+    check('var w = window.open("", "_blank");' in pb and "if (w) w.opener = null;" in pb and
+          pb.find('window.open("", "_blank")') < pb.find("pageOpen(p.slug)") and
+          "w.location.replace(withLook(u))" in pb and "w.close()" in pb and "window.open(url" not in pb,
+          'W-open-button: the button opens an empty window with no opener, then the signed open\'s URL')
     check("if (url) pageBox(p, url)" in text, "W-open-button: no page, no box")
     check("window.open" not in oa and 'el("div", "row sub", "No settings to change here.")' in oa,
           "W-open-button: the settings fold opens nothing, and says so when it has nothing")

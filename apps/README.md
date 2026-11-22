@@ -238,6 +238,22 @@ and its name is held by owning it on the site, not by a reserved list.
 to their sources. `--unreleased DIR` writes the `"shelf": false` apps to DIR for a
 bench install.
 
+### Vendored shelf apps (built elsewhere)
+
+An app whose source cannot live in this public, MIT repository (the gallery, built in a
+private repo) ships on the shelf as its BUILT, UNSIGNED container instead
+([docs/specs/vendored-shelf-design.md](../docs/specs/vendored-shelf-design.md)):
+
+    python3 tools/vendor_app.py path/to/gallery.orbapp --source "gregtakacs/orb-apps gallery-v1.0.0"
+
+copies it to `tools/orb-manager/apps/<slug>.orbapp` and writes its row in
+`tools/orb-manager/apps/vendored.json` (slug, version, sha256, source, licence, os_min). It has
+no `apps/<slug>/`, so `make_factory_apps.py --check` holds it to its row instead of to a source,
+`check_app_versions.py` reads its version from the row, and the release signs and publishes it
+like every other shelf app. Its licence is its row's, not this repo's ([NOTICE](../NOTICE)).
+Never commit its source here, and never hand-edit the file: a new build is re-vendored with a
+raised version.
+
 Each app carries its own release in `version.txt`. The tree's root `version.txt`
 stamps the firmware only: an OS release leaves every app's stamp alone, and an app
 release needs no firmware build. One stamp names one set of bytes, by construction: the

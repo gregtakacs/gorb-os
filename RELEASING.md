@@ -280,7 +280,9 @@ A release also publishes the shelf. The `apps` job of the release workflow runs 
 draft release is made, on a pushed tag only: it posts each shelf app **whose
 `apps/<slug>/version.txt` went up since the previous release tag** to the site's CI door
 through `apps/sdk/orbsdk.py publish` — the same client an outside developer uses — and
-reports the site's answer per app in the run's summary. Apps that did not move are already
+reports the site's answer per app in the run's summary. A vendored shelf app (built
+elsewhere, listed in `tools/orb-manager/apps/vendored.json`) counts the same way, with its
+version read from its row in the tag's manifest and in the previous release's. Apps that did not move are already
 on the site under that stamp and are named unchanged, not sent. A refused app fails the
 job, not the release: the draft is out by the time the job runs, so fix the refusal and
 push the tag again (the site answers a re-send `already published`).

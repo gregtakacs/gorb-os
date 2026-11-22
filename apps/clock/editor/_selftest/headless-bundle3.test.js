@@ -1159,6 +1159,22 @@ if (!hasGcc) {
     'a coverage font of the glyphs the format writes, the label naming it for its normal tone, the cell a still row of frames');
   refuses(() => B.bakeClock3({ name: 'x', plate: PL, clockText: { fonts: [], labels: [{ x: 0, y: 0, w: 10, h: 10, panel: { rgba: new Uint8Array(400), w: 10, h: 10 }, font: 0, prog: [65] }] } }),
     'names font 0 of 0', 'a label naming a font the words do not carry is refused');
+  /* a panel that draws nothing ships as an empty frame (0x0, 0 B; orb_clock3.c flags the row
+   * CLK_FLAG_LABEL_CLEAR and the stage composes onto a cleared plane); a drawn one whole */
+  const panelOf = (panel) => {
+    const b = B.bakeClock3({ name: 'Words', plate: PL, clockText: { fonts: [{ w: 8, h: 12, space: 4, track: 1, colour: '#88ff88', planes: glyphs }],
+      labels: [{ x: 150, y: 300, w: 100, h: 16, panel, font: 0, pad: 1, halign: 1, valign: 1, prog: [0x95], cs: 0 }] } });
+    const s = B.verifyBundle3(b.bytes).sections[0], l = s.blob.elements.find((e) => e['class'] === 8 && e.kind === 2);
+    return { sp: s.blob.sprites[l.frame0], l, art: s.art.length };
+  };
+  const clr = panelOf({ rgba: new Uint8Array(100 * 16 * 4), w: 100, h: 16 }), none = panelOf(null);
+  const drawnRgba = new Uint8Array(100 * 16 * 4); drawnRgba[4 * 777 + 3] = 1;    // one faint texel
+  const drawn = panelOf({ rgba: drawnRgba, w: 100, h: 16 });
+  ok(clr.sp.size === 0 && clr.sp.w === 0 && clr.sp.h === 0 && clr.l.w === 100 && clr.l.h === 16,
+    'a clear label panel ships as an empty frame, the row keeping its 100x16 box', JSON.stringify(clr.sp));
+  ok(none.sp.size === 0 && none.art === clr.art, 'no panel at all bakes the same bank as a clear one', none.art + ' / ' + clr.art);
+  ok(drawn.sp.size === 100 * 16 * 3 && drawn.sp.w === 100 && drawn.art - clr.art === 100 * 16 * 3,
+    'a panel with one texel drawn ships whole (w*h*3), the difference the clear one saves', drawn.sp.size + ' B, banks ' + drawn.art + ' / ' + clr.art);
 }
 
 console.log(fails ? fails + ' FAILED of ' + checked : 'RESULT: PASS  ' + checked + ' checks');

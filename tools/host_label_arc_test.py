@@ -10,7 +10,9 @@ ink inset by the font's halo) keeps its glyphs' advances and places. The checks 
 a line along the top sits on the circle's top, centred on its zero and reading left to right;
 the same line along the bottom (a negative radius) sits on the circle's foot and still reads
 left to right (upright); a line centred at 3 o'clock runs down the right; no radius draws
-nothing but the panel; a line off the plane is clipped, never written outside it.
+nothing but the panel; a line off the plane is clipped, never written outside it; with no
+panel (a clear one ships as an empty frame) the line lands on a cleared plane, a clear panel's
+pixels byte for byte.
 --mutations breaks guarded lines in a private copy and expects a check to fail.
 """
 import os
@@ -65,6 +67,16 @@ int main(int argc, char **argv) {
         orb_label_compose(pl, pw, ph, NULL, &f, text, 3, 0, 1);   /* start-aligned in a 3 px pad: the glow reaches past it */
         for (int y = 0; y < ph; y++) for (int x = 0; x < pw; x++) { int a = pl[(size_t)pw * ph * 2 + (size_t)y * pw + x]; if (a) printf("%d %d %d\n", x, y, a); }
         printf("END\n"); return 0;
+    }
+    if (argc > 9 && !strcmp(argv[9], "nopanel")) {   /* a label with no panel (an empty frame) */
+        size_t nn = (size_t)pw * ph * 3; uint8_t *want = calloc(nn, 1), *clr = calloc(nn, 1), *pl = malloc(nn);
+        orb_label_compose_arc(want, pw, ph, clr, &f, text, cx, cy, r, z);    /* over a clear panel */
+        for (int i = 0; i < pw * ph; i++) { ((uint16_t *)pl)[i] = 0xF800; pl[(size_t)pw * ph * 2 + i] = 255; }
+        orb_label_compose_arc(pl, pw, ph, NULL, &f, text, cx, cy, r, z);     /* over a plane still red */
+        size_t inked = 0;
+        for (int i = 0; i < pw * ph; i++) inked += want[(size_t)pw * ph * 2 + i] != 0;
+        printf("NOPANEL %d %zu\n", !memcmp(pl, want, nn), inked);
+        return 0;
     }
     size_t n = (size_t)pw * ph * 3;
     uint8_t *plane = malloc(n + 64), *panel = malloc(n);
@@ -166,6 +178,12 @@ def check(src_path):
         b2, g2 = line(2)
         ok(b0 and sorted(p[:2] for p in b0) == sorted(p[:2] for p in b2), "the bodies land on the same texels, halo or not")
         ok(g2 and min(p[0] for p in g2) < min(p[0] for p in b2) and min(p[0] for p in b2) == 3, "and the glow lies round them, past the padded box at the line's start", str(min(p[0] for p in g2) if g2 else None))
+        # no panel (a clear one ships as an empty frame): the line over a cleared plane is the
+        # line over a clear panel, byte for byte, whatever the plane held before
+        for args in ((100, 50, 50, 60, 40, 0, "AB"), (100, 50, 50, -10, -40, 1800, "BAAB")):
+            np = run2(*(args + (0, "nopanel")))[0].split()
+            ok(np[:2] == ["NOPANEL", "1"] and int(np[2]) > 0, "no panel: the line round the %s over a cleared plane is a clear panel's, byte for byte"
+               % ("top" if args[4] > 0 else "foot"), " ".join(np))
         off = ink(exe, 40, 20, 300, 300, 40, 0, "ABAB")
         ok(off == [], "a line wholly off the plane writes nothing, and nothing past it", repr(off)[:80])
         edge = ink(exe, 30, 30, 15, 40, 30, 0, "BBBBBBBB")
@@ -182,6 +200,8 @@ MUTATIONS = [
     ("int adv = right < 0 ? f->space : right + 1 + f->track - 2 * f->halo;", "int adv = right < 0 ? f->space : right + 1 + f->track;"),
     ("blit(plane, w, h, f, g, x - f->halo, y - f->halo, cx0, cy0, cx1, cy1);", "blit(plane, w, h, f, g, x, y, cx0, cy0, cx1, cy1);"),
     ("const int cx0 = x0 - hl < 0 ? 0 : x0 - hl", "const int cx0 = x0"),
+    ("else memset(plane, 0, (size_t)w * h * 3u);\n    if (!f || !f->glyphs || !text || !r) return;",
+     "if (!f || !f->glyphs || !text || !r) return;"),
 ]
 
 

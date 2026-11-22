@@ -57,6 +57,11 @@ bool orb_glyph_read(orb_glyph_rd_t *r, const char *stop, const orb_font_t *f, in
 /** Where a mark glyph sits over base glyph gi: its x from the base's pen. */
 int orb_mark_dx(const orb_font_t *f, int gi, int mark);
 
+/** A label row's panel in the theme's bank `blob`: its pixels, or NULL when the bake shipped
+ *  none (CLK_FLAG_LABEL_CLEAR: a clear panel travels as an empty frame, and the plane is
+ *  cleared instead: the same pixels for none of the bank's bytes). */
+const uint8_t *orb_label_panel(const clk_row_t *r, const uint8_t *blob);
+
 /** Draw `text` into `plane` (w x h, RGB565A8): `panel` first (the same shape; NULL for a
  *  clear plane), then the string in `f`, lines split at '\n', each glyph over what is
  *  there in straight alpha, clipped to the box inset by `pad`. `halign` places each line

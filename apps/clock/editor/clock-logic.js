@@ -2746,7 +2746,9 @@ class Component extends DCLogic {
         const c6 = /^#[0-9a-f]{6}$/i.test(col) ? col : '#ffffff', wb = this.wbPix(new Uint8Array([parseInt(c6.slice(1, 3), 16), parseInt(c6.slice(3, 5), 16), parseInt(c6.slice(5, 7), 16), 255]));   // balanced as every plane is
         out.fonts.push({ w: F.w, h: F.h, space: F.space, track: F.track, colour: '#' + [wb[0], wb[1], wb[2]].map((v) => v.toString(16).padStart(2, '0')).join(''), planes, halo: F.halo | 0, colourCells: F.bpp === 3 });
         if (L.x < 0 || L.y < 0 || L.x + L.w > W || L.y + L.h > W) return { refuse: 'the words \u201c' + f.id + '\u201d run off the glass: their widest line needs ' + L.w + ' px from x ' + L.x };
-        out.labels.push({ x: L.x, y: L.y, w: L.w, h: L.h, panel: { rgba: new Uint8Array(L.w * L.h * 4), w: L.w, h: L.h }, font: fi, pad: L.pad, halign: L.halign | 0, valign: L.valign | 0,
+        // no panel: a band is plate paint (clock-text §3), so the label ships none and the orb
+        // composes it onto a cleared plane (the baker's label: an empty frame, not w*h*3 clear bytes)
+        out.labels.push({ x: L.x, y: L.y, w: L.w, h: L.h, panel: null, font: fi, pad: L.pad, halign: L.halign | 0, valign: L.valign | 0,
           arc: L.arc, prog: P.prog, cs: P.cs === 'asis' ? 1 : P.cs === 'lower' ? 2 : 0 });
       }
     }

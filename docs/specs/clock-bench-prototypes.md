@@ -33,7 +33,7 @@ a minute (a units cell) and a label recomposes once a minute.
 | design | rows | art bank | delta vs text-0-plain (1,153,522 B) |
 |---|---|---|---|
 | proto-digits-images (`%H:%M`, size 16, on a band) | 4 cells: 3x18x23, 10x19x23, 6x19x23, 10x19x23 = 37,812 B | 1,191,682 B | +38,160 B |
-| proto-digits-label (the same as a glyph label) | font 23x43, 10,879 B + label 94x45 panel 12,690 B (+ a 12,690 B PSRAM plane at runtime) | 1,176,916 B | +23,394 B |
+| proto-digits-label (the same as a glyph label) | font 23x43, 10,879 B + label 94x45, no panel (an empty frame; a 12,690 B PSRAM plane at runtime) | 1,164,226 B | +10,704 B |
 
 Bench steps:
 - **(1a)** `proto-digits-images` against `text-0-plain`, then `proto-digits-label` against

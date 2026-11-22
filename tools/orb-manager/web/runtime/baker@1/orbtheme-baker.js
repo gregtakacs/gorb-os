@@ -2649,6 +2649,13 @@
   var TONES = ['normal', 'accent', 'warning', 'quiet'], ALIGNS = ['start', 'centre', 'end'];
   var LABEL_STILL_COLUMNS = ['span', 'zero', 'vmin', 'vmax', 'dx', 'dy', 'cadence', 'cad_arg', 'ease'];
   function labelFonts(str) { return [0, 1, 2, 3].map(function (k) { return ((str | 0) >> (4 * k)) & 0xF; }); }
+  // A label's panel (an RGBA plane) that draws nothing: every texel's alpha 0. It ships as an
+  // empty frame (stage3's label; theme_schema.check_label_panel, orb_clock3.c's catalogue walk).
+  function labelPanelClear(p) {
+    var a = p.rgba;
+    for (var i = 3; i < a.length; i += 4) if (a[i]) return false;
+    return true;
+  }
   function checkLabel(rec, where) {
     var src = rec.src | 0;
     if (SOURCES[src] !== 'text')
@@ -3899,6 +3906,7 @@
    *
    *   var B = GorbBake.stage3({ scr_w, scr_h, dither });   // dither: false truncates every plane
    *   B.put(bytes, w, h) -> sprite index · B.row(e, plane, masked, dith) · B.rowFrames(e, planes, masked, dith)
+   *   B.label(e, panel) -> rec: a text row, its panel an empty frame when it draws nothing
    *   B.rowDelta(e, planes, delayMs, masked, dith) -> rec · B.preview({plane, x, y, order}) -> bytes
    *   B.id() -> the next element n · B.element(e) -> a pushed blankElement with e's fields
    *   B.rowPick(e, planes, masked, dith) -> rec: a row whose frame the app picks at runtime
@@ -3965,6 +3973,19 @@
       var rec = blankElement();
       for (var f in e) rec[f] = e[f];
       rec.frame0 = bank.sprites.length - 1;
+      elems.push(rec);
+      return rec;
+    }
+    /* A label (a text row) over its panel, an RGBA plane of the row's own w x h. A panel that
+     * draws nothing (no panel, or every texel's alpha 0) ships as an empty frame (0x0, 0 B):
+     * the orb composes the label onto a cleared plane, the same pixels without the panel's
+     * w*h*3 bytes in the bank (orb_clock3.c CLK_FLAG_LABEL_CLEAR, theme_schema.check_label_panel). */
+    function label(e, panel) {
+      if (panel && !labelPanelClear(panel)) return row(e, panel, true, false);
+      e = own(e);
+      var rec = blankElement();
+      for (var f in e) rec[f] = e[f];
+      rec.frame0 = put(new Uint8Array(0), 0, 0);
       elems.push(rec);
       return rec;
     }
@@ -4388,7 +4409,7 @@
     }
     return { bank: bank, elements: elems, scrW: scrW, scrH: scrH,
              id: function () { return nid++; }, put: put, values: values, ditherAt: ditherAt,
-             row: row, rowFrames: rowFrames, font: font,
+             row: row, rowFrames: rowFrames, font: font, label: label,
              // #20: the OS glass, plate slot 1, masked; e carries the row's place (x, y, w, h,
              // order, flags, alpha), the class and slot are the call's
              glass: function (e, plane, dith) {
@@ -4866,7 +4887,8 @@
      * picks: [{x, y, w, h, planes, src, digit, vmin, order}] -- a fixed set's cell, one frame per
      * value, the frame the clock picks -- and labels: [{x, y, w, h, panel, font, pad, halign,
      * valign, arc, prog, cs, order}] -- a string the clock writes from its program (arc: {r, zero,
-     * cx, cy}: the line along a circle of the plane) }. */
+     * cx, cy}: the line along a circle of the plane; panel: an RGBA plane under it, or null for
+     * none: a clear one ships as an empty frame, B.label) }. */
     var ct = o.clockText;
     if (ct) {
       var tbl = [], fontsN = (ct.fonts || []).length;
@@ -4889,11 +4911,11 @@
         if (!(lb.font >= 0 && lb.font < fontsN)) throw new Error('the words\u2019 label ' + k + ' names font ' + lb.font + ' of ' + fontsN);
         if (!lb.prog || !lb.prog.length || lb.prog.length > 255) throw new Error('the words\u2019 label ' + k + ' carries a format of ' + (lb.prog ? lb.prog.length : 0) + ' bytes: 1 to 255');
         var slotL = nextSlot('the words\u2019 label ' + k), arc = lb.arc;
-        row({ n: B.id(), 'class': CLASS_AUX, slot: slotL, kind: SHAPES.indexOf('text'), src: SOURCES.indexOf('text'),
+        B.label({ n: B.id(), 'class': CLASS_AUX, slot: slotL, kind: SHAPES.indexOf('text'), src: SOURCES.indexOf('text'),
               x: lb.x | 0, y: lb.y | 0, w: lb.w, h: lb.h, pivot_x: lb.w >> 1, pivot_y: lb.h >> 1,
               order: lb.order | 0, alpha: 255, n_frames: 1, str: (0xFFF0 | (lb.font & 0xF)), radius: lb.pad | 0,
               digit: arc ? 1 : lb.halign | 0, end: arc ? 1 : lb.valign | 0,
-              span: arc ? arc.r | 0 : 0, zero: arc ? arc.zero | 0 : 0, dx: arc ? arc.cx | 0 : 0, dy: arc ? arc.cy | 0 : 0 }, lb.panel, true, false);
+              span: arc ? arc.r | 0 : 0, zero: arc ? arc.zero | 0 : 0, dx: arc ? arc.cx | 0 : 0, dy: arc ? arc.cy | 0 : 0 }, lb.panel);
         tbl.push([slotL, 2, lb.cs | 0, lb.prog.length].concat(Array.prototype.slice.call(lb.prog)));
       });
       if (tbl.length) {

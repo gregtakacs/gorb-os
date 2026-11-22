@@ -57,10 +57,14 @@ words, and straight date words do not bake.
   0..40 px) and `align` (start, centre, end about the flare's point).
 - **Curved words:** an **arc band**, an annulus sector behind the line. Its radii are the glyph
   band plus a pad, its span is the line's arc plus a pad, and `bgR` rounds its ends.
-  - The editor draws it into the plate for static words and per-value tiles.
-  - For a glyph label it is the label's panel, baked as the label row's art.
-- **Orb cost:** none per frame. The band is pixels of a plane that already exists (the plate,
-  or the label's panel).
+  - The editor draws it into the plate for static words, per-value tiles and glyph labels
+    alike.
+  - A glyph label's own panel is therefore clear, and a clear panel ships as **no panel**: an
+    empty frame (0x0, 0 B) in the label row's place (greg, 2026-11-22: pure PSRAM saved). The
+    reader flags the row (`CLK_FLAG_LABEL_CLEAR`) and the stage composes the line onto a
+    cleared plane, the same pixels a clear panel gave. A theme whose label carries a panel
+    (another app's, or a clock theme baked before) still ships and draws it.
+- **Orb cost:** none per frame. The band is pixels of a plane that already exists (the plate).
 
 ## 4. Fixed sets: per-value images, digits where they shrink
 
@@ -130,6 +134,12 @@ clock app builds from the format whenever the value changes.
   frame**.
   - The stage's label compose already recomposes only on a changed string, and the composed
   plane is a PSRAM row the frame compositor blits like any other.
+- **PSRAM:** a label costs its runtime plane (w x h x 3, the box of its widest line) and, since
+  a clear panel ships as an empty frame (§3), nothing in the art bank. The plane is already
+  the text's own box (the widest string's reach, or round an arc the bounding box of the
+  annulus sector it sweeps), so it cannot shrink without a non-rectangular plane, and it
+  cannot be composed into the plate: the plate is not rewritten at runtime, and restoring the
+  texels under a changed string would need a copy of the same size.
 - **Internal RAM:** no growth. Planes and the string table live in PSRAM. Composing on the
   stage task needs no new static buffers. The per-glyph rotation for an arc works in the
   label's own plane, with at most one glyph cell of scratch, allocated in PSRAM.

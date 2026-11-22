@@ -1227,8 +1227,95 @@ def rows_battery(exe, base):
         lab = parsed(out)["rows"][-1]
         ck((lab["shape"], lab["src"], lab["digit"], lab["end"]) ==
            (ts.SHAPE_TEXT, ts.SOURCES.index("text"), 1, 1), "fonts: the label projected as %s" % lab)
+        ck(not lab["flags"] & CLK_FLAG_LABEL_CLEAR, "fonts: a label with its panel was flagged clear: %s" % lab)
+    label_panel_battery(exe, base)
     print("  rows: a fan, a slide, a digit ring, a still bridge and its twin; the tempo "
-          "the rows ask for; two fonts and a label")
+          "the rows ask for; two fonts and a label; a label with no panel")
+
+
+CLK_FLAG_LABEL_CLEAR = 1 << 9    # clk_types.h: a text row whose bake shipped no panel
+
+
+def _sprites(spr):
+    return [(s["off"], s["size"], s["w"], s["h"]) for s in spr]
+
+
+def label_panel_battery(exe, base):
+    """clock-text: a label whose panel draws nothing ships it as an empty frame (0x0, 0 B).
+    The reader accepts it and flags the row CLK_FLAG_LABEL_CLEAR, last in the bank (its
+    offset at the bank's end) or with planes after it; theme_schema.check_label_panel agrees;
+    an empty frame anywhere else, and a panel of another size, are refused by both."""
+    def clear_label(after, **kw):
+        def m(els, sc, spr, art):
+            add_font(els, spr, art, 0, cover=True)
+            lab = add_label(els, spr, art, next_slot(els), str=0xFFF0, **kw)
+            spr[int(lab["frame0"])].update(size=0, w=0, h=0)
+            _respread(els, spr, art)
+            if after:                                    # planes after it: the next row starts where it does
+                add_row(els, spr, art, next_slot(els))
+        return m
+    for after in (False, True):
+        mut = clear_label(after)
+        path, verdict = forge(base, mut)
+        where = "with a row after it" if after else "last in the bank"
+        ck(verdict is None, "no panel (%s): the writer refused the table: %s" % (where, verdict))
+        try:
+            n = ts.check_label_panels([e for e in ob.read_bundle(path)[1][0]["blob"]["elements"]],
+                                      _sprites(ob.read_bundle(path)[1][0]["blob"]["sprites"]))
+        except ValueError as e:
+            n = str(e)
+        ck(n == 1, "no panel (%s): theme_schema.check_label_panels said %r, not one clear label" % (where, n))
+        rc, out, err = run(exe, "--dump3f", path)
+        ck(rc == 0, "no panel (%s): the device refused it: %r" % (where, out[:300]))
+        if rc == 0:
+            rows = [r for r in parsed(out)["rows"] if r["shape"] == ts.SHAPE_TEXT]
+            ck(len(rows) == 1 and rows[0]["flags"] & CLK_FLAG_LABEL_CLEAR and rows[0]["spr"]["w"] == 120
+               and rows[0]["spr"]["h"] == 24, "no panel (%s): the label projected as %s" % (where, rows))
+    # an arc label with no panel (the bench's date round the bottom)
+    path, verdict = forge(base, clear_label(False, span=-150, zero=1800, dx=60, dy=-120, digit=1, end=1))
+    rc, out, err = run(exe, "--dump3f", path)
+    ck(verdict is None and rc == 0 and [r for r in parsed(out)["rows"] if r["shape"] == ts.SHAPE_TEXT][0]["flags"]
+       & CLK_FLAG_LABEL_CLEAR, "no panel round an arc: refused or not flagged: %r %r" % (verdict, out[:240]))
+
+    # refusals: the empty frame on a row that is not a label, a label's panel of another size
+    def empty_row(els, sc, spr, art):
+        r = add_row(els, spr, art, next_slot(els))
+        spr[int(r["frame0"])].update(size=0, w=0, h=0)
+        _respread(els, spr, art)
+    path, verdict = forge(base, empty_row)
+    rc, out, err = run(exe, "--refuse", path)
+    ck(rc == 0 and "different layers" in out, "an empty frame on a still row was not refused: %r" % out[:240])
+    def short_panel(els, sc, spr, art):
+        add_font(els, spr, art, 0, cover=True)
+        lab = add_label(els, spr, art, next_slot(els), str=0xFFF0)
+        spr[int(lab["frame0"])].update(size=120 * 24 * 2)
+        _respread(els, spr, art)
+    path, verdict = forge(base, short_panel, raw=True)
+    rc, out, err = run(exe, "--refuse", path)
+    ck(rc == 0 and "claims" in out, "a colour-only label panel was not refused by the device: %r" % out[:240])
+    try:
+        b = ob.read_bundle(path)[1][0]["blob"]
+        ts.check_label_panels(b["elements"], _sprites(b["sprites"]))
+        why = None
+    except ValueError as e:
+        why = str(e)
+    ck(why and "an empty frame (0x0, 0 B) for no panel" in why,
+       "theme_schema.check_label_panels accepted a colour-only label panel: %r" % why)
+    def wide_empty(els, sc, spr, art):                   # a frame 0 B but sized: not the empty frame
+        add_font(els, spr, art, 0, cover=True)
+        lab = add_label(els, spr, art, next_slot(els), str=0xFFF0)
+        spr[int(lab["frame0"])].update(size=0, w=120, h=24)
+        _respread(els, spr, art)
+    path, verdict = forge(base, wide_empty, raw=True)
+    rc, out, err = run(exe, "--refuse", path)
+    ck(rc == 0 and "claims" in out, "a sized 0 B label panel was not refused by the device: %r" % out[:240])
+    try:
+        b = ob.read_bundle(path)[1][0]["blob"]
+        ts.check_label_panels(b["elements"], _sprites(b["sprites"]))
+        why = None
+    except ValueError as e:
+        why = str(e)
+    ck(why is not None, "theme_schema.check_label_panels accepted a sized 0 B label panel")
 
 
 # ---------------------------------------------------------------------------

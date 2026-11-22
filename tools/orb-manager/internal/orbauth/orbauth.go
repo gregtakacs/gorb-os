@@ -689,6 +689,11 @@ const (
 	ClassReset     Class = "RESET" // K2b §2: appended after READ, as in the C enum
 	ClassDebug     Class = "DEBUG"
 	ClassNever     Class = "NEVER"
+	// ClassPage is gal5's page server under K2 (the integration-9 merge): /apps/... for a GET and an
+	// app's own /api/v1/apps/<slug>/<rest> for any method, answered by the page server's Origin and
+	// token gate, not by a signature (app-platform-plan §69 rule 3). Appended after RESET, as in
+	// the C enum.
+	ClassPage Class = "PAGE"
 )
 
 // A Route is one row of §6's table: the path, the method it serves, and the class it belongs to.
@@ -750,6 +755,7 @@ var Routes = []Route{
 	{"/api/v1/home", http.MethodPost, ClassSettings},
 	{"/api/v1/places", http.MethodPost, ClassSettings},
 	{"/api/v1/places/maps", http.MethodPost, ClassSettings},
+	{"/api/v1/maps/source", http.MethodPost, ClassSettings}, // §67.11
 	{"/api/v1/sound", http.MethodPost, ClassSettings},
 	{"/api/v1/sound/test", http.MethodPost, ClassSettings},
 	{"/api/v1/units", http.MethodPost, ClassSettings},
@@ -760,6 +766,7 @@ var Routes = []Route{
 	{"/api/v1/config", http.MethodGet, ClassRead},
 	{"/api/v1/home", http.MethodGet, ClassRead},
 	{"/api/v1/places", http.MethodGet, ClassRead},
+	{"/api/v1/maps/source", http.MethodGet, ClassRead}, // §67.11
 	{"/api/v1/sound", http.MethodGet, ClassRead},
 	{"/api/v1/units", http.MethodGet, ClassRead},
 	{"/api/v1/display", http.MethodGet, ClassRead},
@@ -795,6 +802,18 @@ func ClassOf(target, method string) Class {
 	// prefix covers every other path under it, whatever method a bench script tries (orb_auth.c:311).
 	if strings.HasPrefix(path, DebugPrefix) {
 		return ClassDebug
+	}
+	// gal5's page routes, after every exact row, the way orb_auth_route_class scans them: the
+	// slash after the slug is what tells an app's own route from an OS door under /api/v1/apps/.
+	if strings.HasPrefix(path, "/apps/") && len(path) > len("/apps/") {
+		if m == http.MethodGet {
+			return ClassPage
+		}
+		return ClassNever
+	}
+	if rest := strings.TrimPrefix(path, "/api/v1/apps/"); rest != path && rest != "" &&
+		rest[0] != '/' && strings.IndexByte(rest, '/') > 0 {
+		return ClassPage
 	}
 	return ClassNever
 }
@@ -2082,6 +2101,7 @@ func (v *Verifier) Gate(r *Request) Verdict {
 	}
 	// 3. the open doors, and set-up's Wi-Fi while the hotspot is the only way in.
 	if cls == ClassOpen || cls == ClassCaptive || cls == ClassPairing ||
+		cls == ClassPage || // the page server's own token gate answers (§69 rule 3)
 		(cls == ClassWifiSetup && r.SetupBoot) {
 		return d
 	}

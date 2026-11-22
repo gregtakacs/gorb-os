@@ -815,6 +815,26 @@ func TestRouteClassesMatchTheFirmwareTable(t *testing.T) {
 	if got := orbauth.ClassOf("/api/v1/debug", http.MethodGet); got != orbauth.ClassNever {
 		t.Errorf("the bare /api/v1/debug is %s, want NEVER: the prefix rule is one directory deep", got)
 	}
+	// gal5's page prefix rule (the integration-9 merge), as orb_auth_route_class scans it: an app's
+	// own route has a slash after its slug, an OS door under /api/v1/apps/ keeps its row, and a
+	// page file is a GET only.
+	for _, c := range []struct {
+		path, method string
+		want         orbauth.Class
+	}{
+		{"/apps/gallery/", http.MethodGet, orbauth.ClassPage},
+		{"/apps/gallery/0123/index.html", http.MethodGet, orbauth.ClassPage},
+		{"/apps/gallery/", http.MethodPost, orbauth.ClassNever},
+		{"/api/v1/apps/gallery/thumbs", http.MethodGet, orbauth.ClassPage},
+		{"/api/v1/apps/gallery/photo-delete", http.MethodPost, orbauth.ClassPage},
+		{"/api/v1/apps/install", http.MethodPost, orbauth.ClassApps},
+		{"/api/v1/apps/install", http.MethodGet, orbauth.ClassNever},
+		{"/api/v1/apps//x", http.MethodGet, orbauth.ClassNever},
+	} {
+		if got := orbauth.ClassOf(c.path, c.method); got != c.want {
+			t.Errorf("ClassOf(%s %s) = %s, want %s", c.method, c.path, got, c.want)
+		}
+	}
 	// And fail closed: a path nobody registered is NEVER, which is the answer a rebinding gets.
 	for _, p := range []string{"/api/v1/nope", "/api/v1/config/", "/proxy", "/api/v1/pairedx"} {
 		if got := orbauth.ClassOf(p, http.MethodGet); got != orbauth.ClassNever {

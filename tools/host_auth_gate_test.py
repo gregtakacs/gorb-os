@@ -50,6 +50,7 @@ AUDIT = {
     "h_config_post": None, "h_home_post": None, "h_places_post": None, "h_name_post": None,
     "sound_body": None, "h_wifi_join": None, "h_wifi_mode": None, "h_wifi_ap": None,
     "h_carousel_post": None, "h_app_cfg": None,
+    "h_maps_source_post": None,        # §67.11's map tiles source: read whole, then one NVS key
     "h_paired_remove": None, "h_keys_create": None, "h_control_show": None,
     "h_control_knob": None,
     # K2b §3.1's three, same posture: gate_body reads, the core decides, and a body that
@@ -365,7 +366,33 @@ def design_class(method, path):
         return exact
     if path.startswith(DESIGN_PREFIX):
         return "DEBUG"
+    # gal5's page server (the integration-9 merge; app-platform-plan §69 rule 3): /apps/... for
+    # a GET and an app's own /api/v1/apps/<slug>/<rest> for any method answer the page server's
+    # token gate, not a K2 class of their own.
+    if path.startswith("/apps/"):
+        return "PAGE" if method == "GET" else "NEVER"
+    if path.startswith("/api/v1/apps/") and "/" in path[len("/api/v1/apps/"):].lstrip("/"):
+        return "PAGE"
     return "SETTINGS" if method == "POST" else "READ"
+
+
+# The page server's four wildcard rows are one prefix rule in orb_auth_route_class, so the probe
+# asks it about concrete paths under each (and about the shapes that must stay OS doors).
+PAGE_SAMPLES = {
+    ("/apps/*", "GET"): [("/apps/gallery/", "GET"), ("/apps/gallery/0123abcd/index.html", "GET"),
+                         ("/apps/gallery/0123abcd/x", "POST")],
+    ("/api/v1/apps/*", "GET"): [("/api/v1/apps/gallery/thumbs", "GET")],
+    ("/api/v1/apps/*", "POST"): [("/api/v1/apps/gallery/photo-delete", "POST")],
+    ("/api/v1/apps/*", "OPTIONS"): [("/api/v1/apps/gallery/upload", "OTHER")],
+}
+
+
+def probe_rows(rows):
+    """orb_net.c's rows as the probe asks them: a wildcard row by its samples."""
+    out = []
+    for (u, m) in rows:
+        out.extend(PAGE_SAMPLES.get((u, m), [(u, m)]) if u.endswith("*") else [(u, m)])
+    return out
 
 
 PROBE = r"""
@@ -392,7 +419,7 @@ static void bchk(int ok, const char *what)
 static const char *const CLASS_NAMES[] = { "OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI",
                                            "FIRMWARE", "NEVER", "DEBUG", "PAIRADMIN", "CONTROL",
                                            "FILES", "THEMES", "APPS", "SETTINGS", "READ",
-                                           "RESET" };
+                                           "RESET", "PAGE" };
 
 static void t(const char *path, int method, const char *want)
 {
@@ -586,7 +613,7 @@ def compile_probe(root, rows):
     driver = os.path.join(d, "gate_probe.c")
     with open(driver, "w", encoding="utf-8") as f:
         rows_c = "\n".join('    t("%s", ORB_AUTH_M_%s, "%s");' % (u, m, design_class(m, u))
-                           for (u, m) in rows)
+                           for (u, m) in probe_rows(rows))
         f.write(PROBE.replace("@@ROWS@@", rows_c))
     exe = os.path.join(d, "gate_probe")
     net = os.path.join(root, "main", "net")
@@ -707,7 +734,7 @@ MUTATIONS = [
      '            if (r <= 0) {\n                memset(body, 0, sizeof body);',
      '            if (r <= 0) break;\n                memset(body, 0, sizeof body);'),
     ("handler-cap-left-behind", "main/net/orb_net.c",
-     "    cfg.max_uri_handlers  = 88;", "    cfg.max_uri_handlers  = 76;"),
+     "    cfg.max_uri_handlers  = 96;", "    cfg.max_uri_handlers  = 84;"),
     ("status-not-gated", "main/net/orb_net.c",
      r'\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\",',
      r'\"rst\":%d,\"rst_name\":\"%s\",'),
@@ -724,10 +751,12 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     check(rows, "no routes found in orb_net.c's table")
     check(".user_ctx" not in block,
           "orb_net.c's table carries a .user_ctx: registration would overwrite the gate's context")
-    check(all(".handler = h_" in r for r in re.findall(r"\{[^{}]*\.uri = \"[^\"]+\"[^{}]*\}", block)),
+    # gal5's four page rows (the integration-9 merge) name the page server's own handlers.
+    check(all(".handler = h_" in r or ".handler = orb_page_h_" in r
+              for r in re.findall(r"\{[^{}]*\.uri = \"[^\"]+\"[^{}]*\}", block)),
           "a row of the table has no handler of its own to be gated to")
     table = net.index("static const httpd_uri_t uris[]")
-    j = net.index("\n    }\n\n    return ESP_OK", table)
+    j = net.index("\n    }\n    orb_page_seal();\n\n    return ESP_OK", table)
     reg = net[net.index("for (size_t i = 0; i < sizeof(uris)", table):j]
     check("gated.handler  = h_gate;" in reg, "the copy handed to httpd does not name h_gate")
     check("gated.user_ctx = (void *)&uris[i];" in reg,
@@ -1103,6 +1132,10 @@ def extra_checks(net, auth):
         # The debug family is one rule in orb_auth_route_class, not one row per door.
         if uri.startswith(DESIGN_PREFIX):
             check(design_class(method, uri) == "DEBUG", "design §6 changed under the debug prefix")
+            continue
+        # The page server's wildcard rows are the prefix rule too; the probe asks their samples.
+        if uri.endswith("*"):
+            check((uri, method) in PAGE_SAMPLES, "a wildcard row %s %s has no probe samples" % (method, uri))
             continue
         check(any(p == uri and m == method for (p, m, _c) in core),
               "core table has no row for %s %s: the gate would answer NEVER for a live route" % (method, uri))

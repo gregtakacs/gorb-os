@@ -67,7 +67,9 @@ typedef enum {
     ORB_AUTH_APPS,
     ORB_AUTH_SETTINGS,
     ORB_AUTH_READ,
-    ORB_AUTH_RESET       /* K2b §3: the three factory routes, behind a card on the glass */
+    ORB_AUTH_RESET,      /* K2b §3: the three factory routes, behind a card on the glass */
+    ORB_AUTH_PAGE        /* gal5 under K2: /apps/... and /api/v1/apps/<slug>/...; the page
+                          * server's own token gate (plan §69 rule 3, as released in v1.9.0) */
 } orb_auth_class_t;
 
 enum { ORB_AUTH_M_GET = 1, ORB_AUTH_M_POST = 2, ORB_AUTH_M_OTHER = 3 };

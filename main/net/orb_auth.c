@@ -272,6 +272,7 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/home",              ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/places",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/places/maps",       ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    { "/api/v1/maps/source",       ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },   /* §67.11 */
     { "/api/v1/sound",             ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/sound/test",        ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/units",             ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
@@ -282,6 +283,7 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/config",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/home",              ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/places",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/maps/source",       ORB_AUTH_M_GET,  ORB_AUTH_READ },       /* §67.11 */
     { "/api/v1/sound",             ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/units",             ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/display",           ORB_AUTH_M_GET,  ORB_AUTH_READ },
@@ -316,6 +318,19 @@ orb_auth_class_t orb_auth_route_class(const char *path, size_t len, int method)
             return ROUTES[i].cls;
     }
     if (len >= 14 && memcmp(path, "/api/v1/debug/", 14) == 0) return ORB_AUTH_DEBUG;
+    /* gal5 (the integration-9 merge): the page server's prefix routes, after every exact row
+     * so an OS door under /api/v1/apps/ keeps its own class. /apps/<anything> is a GET only
+     * (the entry, the redirects and the page's files), and an app's own route is
+     * /api/v1/apps/<slug>/<rest> with any method (GET, POST, and the preflight's OPTIONS) —
+     * the slash after the slug is what tells it from an OS door, whose word has none. The
+     * page server checks the Origin and the per-boot token itself; plan §69 rule 2 (a
+     * signed, paired caller at the entry) is not built yet, so until it is the class is
+     * the token alone, as v1.9.0 released it (§69 rule 3). */
+    if (len > 6 && memcmp(path, "/apps/", 6) == 0)
+        return method == ORB_AUTH_M_GET ? ORB_AUTH_PAGE : ORB_AUTH_NEVER;
+    if (len > 13 && memcmp(path, "/api/v1/apps/", 13) == 0 &&
+        memchr(path + 13, '/', len - 13) != NULL && path[13] != '/')
+        return ORB_AUTH_PAGE;
     return ORB_AUTH_NEVER;
 }
 
@@ -665,6 +680,7 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     if (target[0] != '/') return refuse(v, 400, "bad_request");
     /* 3. the open doors, and set-up's Wi-Fi while the hotspot is the only way in */
     if (v->cls == ORB_AUTH_OPEN || v->cls == ORB_AUTH_CAPTIVE || v->cls == ORB_AUTH_PAIRING ||
+        v->cls == ORB_AUTH_PAGE ||   /* the page server's token gate answers (§69 rule 3) */
         (v->cls == ORB_AUTH_WIFI_SETUP && r->setup_boot)) { v->status = 0; return; }
     /* 4. the doors the network does not answer at all — and since K2b, the factory reset is
      * not one of them: it is a route with a card behind it (§3.1). */

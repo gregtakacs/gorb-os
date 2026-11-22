@@ -88,6 +88,14 @@ tightens the pane too, and `frame-ancestors 'self'` because the frame is the hub
 one place in the hub's tree where that string exists is `pageproxy.go`, with the test that finds it
 there (§5's grep). Everything else the orb answered about the document passes through.
 
+**v1.9.0 (owner 2026-11-22): the fetch floor.** Between the two clauses the hub now always serves
+`pageFetchPolicy`, ORB_PAGE_CSP's own directives (gal5-design §3.3 rule 1, pinned to the C header by
+`TestPageCSPFloorIsTheOrbs`), whatever the orb answered: on the hub, `'self'` is the app's editor
+origin, where the members and `/pageapi/` live, so a hosted page reaches the relay and no other host,
+and an orb from before v1.9.0 (a sandbox and nothing else) cannot take that off the pane. A device
+directive the floor does not already say rides as a second policy in the same header, which can only
+narrow it.
+
 **`orb-page.js`.** The orb generates one line with four holes
 (`main/page/orb_page_rules.c:339-344`: the slug three times, the token once) and the suite pins its
 whole text. The proxy recognises that exact shape and substitutes two things: the api base becomes

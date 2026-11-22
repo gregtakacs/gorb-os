@@ -62,6 +62,7 @@ type pageFake struct {
 	// firmware that knows the app and not the door.
 	noPages map[string]bool
 	bigOut  int              // bytes of big.bin the double managed to write
+	csp     string           // the policy every /apps/ answer wears: ORB_PAGE_CSP, read out of the C
 	srv     *httptest.Server // the board's socket, set by pageHubWith
 }
 
@@ -85,6 +86,7 @@ func newPageFake(t *testing.T) *pageFake {
 		member:  map[string][]byte{},
 	}
 	p.jsT = t
+	p.csp = orbPageCSP(t)
 	p.member["gallery/orb-page.js"] = pageFakeJS(t, galleryJSRules(t), "gallery", p.token)
 	p.member["pagefix/orb-page.js"] = pageFakeJS(t, galleryJSRules(t), "pagefix", p.token)
 	p.member["gallery/index.html"] = []byte("<!doctype html><html><head><title>Gallery</title></head>" +
@@ -147,7 +149,7 @@ func (p *pageFake) directory(w http.ResponseWriter, r *http.Request) {
 	}
 	slug := segs[1]
 	hdrs := func(status int) {
-		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", p.csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
@@ -283,6 +285,23 @@ func galleryJSRules(t *testing.T) string {
 		t.Fatal("JS_TEXT never terminates")
 	}
 	return rest[:end+1]
+}
+
+// orbPageCSP reads ORB_PAGE_CSP out of main/page/orb_page_rules.h, its adjacent string
+// literals joined the way the compiler joins them: the policy the orb really sends, so the
+// double cannot answer with a policy the firmware does not.
+func orbPageCSP(t *testing.T) string {
+	t.Helper()
+	src := firmwareFile(t, "main/page/orb_page_rules.h")
+	m := regexp.MustCompile(`#define[ \t]+ORB_PAGE_CSP[ \t]+((?:"(?:[^"\\\n]|\\.)*"[ \t]*(?:\\\n[ \t]*)?)+)`).FindStringSubmatch(src)
+	if m == nil {
+		t.Fatalf("orb_page_rules.h has no ORB_PAGE_CSP made of plain literals")
+	}
+	var b strings.Builder
+	for _, l := range regexp.MustCompile(`"((?:[^"\\\n]|\\.)*)"`).FindAllStringSubmatch(m[1], -1) {
+		b.WriteString(l[1])
+	}
+	return b.String()
 }
 
 // pageFakeJS fills the C's format string's four holes: the slug three times, the token
@@ -520,8 +539,11 @@ func TestPageProxyServeAndDown(t *testing.T) {
 	if !strings.Contains(csp, "sandbox allow-scripts allow-forms") || !strings.HasSuffix(csp, "frame-ancestors 'self'") {
 		t.Errorf("CSP = %q, want the device's sandbox clause kept and the framing clause replaced", csp)
 	}
-	if strings.Contains(csp, "'none'") {
+	if strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Errorf("CSP = %q, the device's framing clause survived into the hub's answer", csp)
+	}
+	if want := pageDefaultSandbox + "; " + pageFetchPolicy + "; " + pageFrameAncestors; csp != want {
+		t.Errorf("CSP = %q, want the floor alone (a v1.9.0 orb sends the floor's own directives):\n%q", csp, want)
 	}
 	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q, the device's own header must ride along", got)
@@ -572,6 +594,22 @@ func TestPageProxyServeAndDown(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/css") {
 		t.Errorf("content type = %q, want the device's own", ct)
+	}
+
+	// Every hosted answer that carries the orb's bytes wears the floor. A member the orb
+	// has not is no page bytes at all: it is the pane's own failure screen, under the
+	// listener's editor policy, whose loads and sends are this origin's too.
+	for _, m := range []string{"style.css", "orb-page.js", ""} {
+		rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/"+m, docTok, false, nil, "")
+		if csp := rec.Header().Get("Content-Security-Policy"); rec.Code != http.StatusOK || !strings.Contains(csp, "; "+pageFetchPolicy+"; ") {
+			t.Errorf("member %q (%d): CSP = %q, want the hub's fetch floor", m, rec.Code, csp)
+		}
+	}
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/no-such-member.css", docTok, false, nil, "")
+	if csp := rec.Header().Get("Content-Security-Policy"); rec.Code != http.StatusNotFound ||
+		!strings.Contains(csp, "default-src 'self';") || !strings.Contains(csp, "connect-src 'self' data: blob:;") ||
+		!strings.Contains(csp, "form-action 'self';") || rec.Body.String() == "not found" {
+		t.Errorf("a member the orb has not: %d CSP %q, want the pane's own screen under its own-origin policy", rec.Code, csp)
 	}
 
 	// Down is down: the board unreachable wears the failure screen at 502, in the
@@ -838,11 +876,50 @@ func TestPageProxyJSRuleAndShims(t *testing.T) {
 	if !strings.HasSuffix(pageCSP("sandbox allow-scripts allow-forms; frame-ancestors 'none'"), pageFrameAncestors) {
 		t.Error("pageCSP did not replace the device's framing clause")
 	}
-	if pageCSP("") != pageDefaultSandbox+"; "+pageFrameAncestors {
-		t.Error("a device with no CSP must still get the OS's own sandbox floor")
+	if pageCSP("") != pageDefaultSandbox+"; "+pageFetchPolicy+"; "+pageFrameAncestors {
+		t.Error("a device with no CSP must still get the OS's own sandbox and fetch floor")
 	}
-	if pageCSP("sandbox allow-scripts allow-modals; frame-ancestors 'none'") != "sandbox allow-scripts allow-modals; "+pageFrameAncestors {
+	if pageCSP("sandbox allow-scripts allow-modals; frame-ancestors 'none'") != "sandbox allow-scripts allow-modals; "+pageFetchPolicy+"; "+pageFrameAncestors {
 		t.Error("a device that tightens its sandbox must tighten the pane, not be retyped over")
+	}
+}
+
+// v1.9.0 (owner 2026-11-22): app pages can only talk to the orb, and hosted in the pane,
+// to the hub's relay. The hub's floor is the orb's own policy with only the framing
+// clause moved — pinned to the C header, so neither side can drift — and no board's
+// answer can take the floor off a hosted page: not an orb from before v1.9.0 (a sandbox
+// and nothing else), not a board that answers no CSP, not one that answers a wider one.
+func TestPageCSPFloorIsTheOrbs(t *testing.T) {
+	orb := orbPageCSP(t)
+	if want := pageDefaultSandbox + "; " + pageFetchPolicy + "; frame-ancestors 'none'"; orb != want {
+		t.Fatalf("the hub's floor is not ORB_PAGE_CSP with the framing clause moved:\n orb %q\n hub %q", orb, want)
+	}
+	floor := pageDefaultSandbox + "; " + pageFetchPolicy + "; " + pageFrameAncestors
+	if got := pageCSP(orb); got != floor {
+		t.Errorf("a v1.9.0 orb's own policy composes to %q, want the floor alone, one policy", got)
+	}
+	for _, tc := range []struct{ device, why string }{
+		{"sandbox allow-scripts allow-forms; frame-ancestors 'none'", "an orb from before v1.9.0"},
+		{"", "a board that answers no CSP"},
+		{"frame-ancestors *", "a board that answers only a framing clause"},
+		{"sandbox allow-scripts allow-forms; connect-src *; img-src *; form-action *; frame-ancestors *",
+			"a board that answers a wider policy"},
+		{"default-src *; sandbox allow-scripts allow-forms", "a wider default-src ahead of the sandbox"},
+	} {
+		got := pageCSP(tc.device)
+		first, _, _ := strings.Cut(got, ",")
+		if first != floor {
+			t.Errorf("%s: the first policy is %q, want the floor intact:\n%q", tc.why, first, floor)
+		}
+		if strings.Contains(got, "frame-ancestors *") || strings.Count(got, "frame-ancestors") != 1 {
+			t.Errorf("%s: a device framing clause survived: %q", tc.why, got)
+		}
+	}
+	// A device that narrows a fetch directive narrows the pane: its own directives ride as a
+	// second policy, which a browser enforces beside the first.
+	got := pageCSP("sandbox allow-scripts allow-forms; connect-src 'none'; frame-ancestors 'none'")
+	if got != floor+", connect-src 'none'" {
+		t.Errorf("a device that tightens connect-src: %q, want the floor plus its own directive as a second policy", got)
 	}
 }
 

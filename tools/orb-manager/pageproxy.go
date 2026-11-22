@@ -88,6 +88,19 @@ const (
 	// all: the OS's own (ORB_PAGE_CSP's first directive), so the hub's floor is the
 	// device's floor.
 	pageDefaultSandbox = "sandbox allow-scripts allow-forms"
+
+	// pageFetchPolicy is ORB_PAGE_CSP between its sandbox and its framing clause (v1.9.0,
+	// owner 2026-11-22: app pages can only talk to the orb): every load and every send
+	// 'self' or bytes already in the browser. On the hub, 'self' is this app's editor
+	// origin, where the page's members and its /pageapi/ relay both live, so the hosted
+	// page reaches the relay and nothing past it. The hub serves it whatever the board
+	// answered — an orb from before v1.9.0 sends a sandbox and nothing else, and the pane
+	// is the hub's to keep in — and pageproxy_test.go pins it to the C header's string.
+	pageFetchPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+		"media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; " +
+		"worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; " +
+		"form-action 'self'"
 )
 
 // --- the rules, mirrored ---------------------------------------------------------
@@ -434,15 +447,25 @@ const pageFrameAncestors = "frame-ancestors 'self'"
 
 // pageCSP composes the hub's answer's policy: the sandbox clause read out of the
 // device's own header — not retyped, so a device that tightens it tightens the pane —
-// and this file's framing clause, replacing the device's 'none' because the frame is
-// the hub's own document. A device with no CSP at all gets the OS default clause.
+// then the hub's pageFetchPolicy floor, then this file's framing clause, replacing the
+// device's 'none' because the frame is the hub's own document. A device with no CSP at
+// all gets the OS default clause. Any other directive the device sent that the floor
+// does not already say goes out as a second policy in the same header (a browser
+// enforces every policy it is given, so the second can only narrow the first): a device
+// that tightens a fetch directive tightens the pane too, and none of the device's
+// directives can widen the hub's floor.
 func pageCSP(deviceCSP string) string {
 	clause := ""
+	var rest []string
 	for _, dir := range strings.Split(deviceCSP, ";") {
 		d := strings.TrimSpace(dir)
-		if strings.HasPrefix(d, "sandbox") {
+		name := strings.ToLower(strings.SplitN(d, " ", 2)[0])
+		switch {
+		case d == "" || name == "frame-ancestors":
+		case name == "sandbox" && clause == "":
 			clause = d
-			break
+		case name != "sandbox":
+			rest = append(rest, d)
 		}
 	}
 	if clause == "" {
@@ -451,7 +474,11 @@ func pageCSP(deviceCSP string) string {
 		}
 		clause = pageDefaultSandbox
 	}
-	return clause + "; " + pageFrameAncestors
+	out := clause + "; " + pageFetchPolicy + "; " + pageFrameAncestors
+	if extra := strings.Join(rest, "; "); extra != "" && extra != pageFetchPolicy {
+		out += ", " + extra
+	}
+	return out
 }
 
 // --- the generated orb-page.js --------------------------------------------------------

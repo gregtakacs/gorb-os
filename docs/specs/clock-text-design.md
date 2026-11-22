@@ -166,7 +166,33 @@ clock app builds from the format whenever the value changes.
     as Studio wrote it.
   - Until then Z1 keeps reporting it as dropped.
 
-## 7. Owner questions
+## 7. Owner rulings (greg, 2026-11-22)
+
+1. **Build order:** the band and fixed sets first, **and the glyph path too** ("build the
+   glyphs too, we can use them later").
+2. **Tokens:** limited to §5.1's table; English names unless the design names a language.
+3. **Arc direction:** clockwise along the top, anticlockwise along the bottom (both upright).
+4. **Seconds are allowed:** a label may update once a second ("we need to be able to display a
+   digital clock with seconds"). `%S` and a digital clock with seconds (`%H:%M:%S`) must work,
+   recomposed at 1 Hz, never per frame.
+5. **Glow on text is baked into the images:** glow is an omnidirectional light-coloured shadow
+   (the shadow machinery with zero offset, blurred all round) rendered into each glyph's cell,
+   and into each fixed-set tile, so the orb does no glow work at runtime. Its size growth per
+   glyph and per label is reported.
+
+### Bench steps (greg wants these on the orb before anything is called reasonable)
+
+For each case, the dial on the glass for 60 s after a 10 s settle; measure the dial's frame
+time (mean, p95) and the fps it holds. Pass: the fps holds and p95 moves less than 5% against
+the same design without the case.
+
+- (a) a digital time label updating every second (`%H:%M:%S`) against no label;
+- (b) the same label with glow baked into its glyphs;
+- (c) an arc date label updating once a day (sanity).
+
+The bench designs that carry each case are in `apps/clock/editor/_selftest/bench-text/`.
+
+## 8. Owner questions (answered in §7)
 
 1. **Order:** build §3 (band) and §4 (fixed sets, digits) first, since they need no firmware
    and carry Aviator's banner. Then §5 (glyph path, firmware). Agreed?

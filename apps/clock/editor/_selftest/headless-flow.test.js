@@ -115,12 +115,12 @@ const stepOf = (it) => it.stepNow()[0];
   ok(v6.fields.some((f) => f.isChips && f.opts && /More \(\d+\)/.test(f.opts[0].label)), 'and the sliders wait under More');
   mood.opts.find((o) => o.label === 'Night').pick();
   ok(+it.cfg().glow === 1.4 && +it.cfg().outerTemp === 7000, 'a mood sets the light', it.cfg().glow + '/' + it.cfg().outerTemp);
-  ok(V().fields.find((f) => f.label === 'Mood').opts.find((o) => o.label === 'Night').bd === '#58a6ff', 'and is marked as the mood in use');
+  ok(V().fields.find((f) => f.label === 'Mood').opts.find((o) => o.label === 'Night').bd === 'var(--prim)', 'and is marked as the mood in use');
   V().stepOpts[5].pick();
   const v7 = V();
   ok(stepOf(it) === 'render' && v7.isExport, 'Render shows the export');
   ok(/Fits the orb/.test(v7.badgeText) && /live rows/.test(v7.badgeNote), 'the badge says whether it fits, with the pace and the rows', v7.badgeText + ' · ' + v7.badgeNote);
-  ok(/^Fits/.test(v7.fitShort) && v7.fitDot === '#3fb950', 'the top bar carries the same verdict in two words', v7.fitShort);
+  ok(/^Fits/.test(v7.fitShort) && v7.fitDot === 'var(--good)', 'the top bar carries the same verdict in two words', v7.fitShort);
   // D43 P7: two files and nothing else, the baked theme and the design it carries
   ok(typeof v7.exportTheme === 'function'
     && !['exportDesign', 'designFileNote', 'exportKit', 'exportFrames', 'exportBundle', 'designId', 'toggleMoreExport', 'designShipOpts'].some((k) => k in v7), 'Render offers the .orbtheme and nothing else (K10: the theme is the one file that leaves the hub)');

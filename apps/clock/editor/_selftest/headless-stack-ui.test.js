@@ -51,7 +51,7 @@ ok(it.state.selKind === 'comp' && it.state.tab === 'comps', 'a sub-dial row sele
 const hand = V().stackRows.find((r) => r.isRow && /hand/i.test(r.label) && r.arrows === 'visible');
 hand.pick();
 ok(it.state.selKind === 'hand' && it.state.tab === 'hands', 'a hand row selects it on the Hands tab');
-ok(V().stackRows.some((r) => r.isRow && r.edge === '#58a6ff' && /\bon\b/.test(r.cls)), 'the selected layer is marked in the panel');
+ok(V().stackRows.some((r) => r.isRow && r.edge === 'var(--accent)' && /\bon\b/.test(r.cls)), 'the selected layer is marked in the panel');
 
 // drag and drop between two sub-dials trades their comps slots
 const subs = V().stackRows.filter((r) => r.isRow && /^Sub-dial/.test(r.label));
@@ -85,7 +85,7 @@ ok(!it.design().mechanical && V().stackWarns.length === 0, 'switching it off cle
   const gt = row(/^Geartrain/), mv = row(/^Clock insides$/);
   gt.pick();
   ok(it.state.selKind === 'move' && it.state.tab === 'move' && it._scrollTo === '#', 'the geartrain row opens the Movement tab at its top', it.state.selKind + '/' + it.state.tab + ' ' + it._scrollTo);
-  ok(row(/^Geartrain/).edge === '#58a6ff', 'and is marked selected in the panel');
+  ok(row(/^Geartrain/).edge === 'var(--accent)', 'and is marked selected in the panel');
   mv.pick();
   ok(it.state.sel === 'movement' && it.state.tab === 'insides' && it._scrollTo === 'move-backdrop', 'the clock insides row opens its own sub-tab, at Backdrop', it.state.sel + ' ' + it._scrollTo);
   const heads = V().fields.filter((f) => f.isHead);

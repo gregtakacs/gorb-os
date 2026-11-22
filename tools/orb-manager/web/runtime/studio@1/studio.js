@@ -64,6 +64,17 @@
 
   S.Frame = function (p) { return h('div', { className: 'st' }, p.children); };
 
+  /* the dark-mode switch (ui@1/theme.js): "Dark mode" in light, "Light mode" in dark, in every
+   * editor's top bar; nothing when the page loaded no theme.js (a suite, an old runtime) */
+  S.ThemeSwitch = function () {
+    var T = root.OrbUI && root.OrbUI.theme, R = root.React;
+    if (!T) return null;   // constant for the page's life, so the hooks below always run or never do
+    var st = R.useState(T.get());
+    R.useEffect(function () { return T.on(function (t) { st[1](t); }); }, []);
+    return h('button', { className: 'ui-ghost st-sm st-theme', type: 'button', 'aria-pressed': st[0] === 'dark' ? 'true' : 'false',
+      title: 'Switch between light and dark', onClick: function () { T.toggle(); } }, st[0] === 'dark' ? 'Light mode' : 'Dark mode');
+  };
+
   /* back: fn or null · crumb · name: {value, placeholder, title, onChange} · steps: [{label, tip,
    * cls, pick}] · undo / redo: {on, tip, op} · extra: [{label, title, on}] · fit: {dot, text, tip}
    * · primary: {label, title, on} */
@@ -81,6 +92,7 @@
       p.redo ? h('button', { className: 'ui-ghost st-sm', onClick: p.redo.on, title: p.redo.tip, style: { opacity: p.redo.op } }, '↷') : null,
       list(p.extra).map(function (x, i) { return h('button', { key: 'x' + i, className: 'ui-ghost st-sm', onClick: x.on, title: x.title || '' }, x.label); }),
       fit ? h('div', { className: 'st-fit', title: fit.tip || '' }, h('span', { className: 'st-dot', style: { background: fit.dot } }), fit.text) : null,
+      h(S.ThemeSwitch),
       pr ? h('button', { className: 'ui-primary', onClick: pr.on, title: pr.title || '' }, pr.label) : null);
   };
 
@@ -1034,7 +1046,7 @@
     o = o || {};
     var drafts = o.drafts || {}, refresh = o.refresh || function () {}, scopeOf = o.scope || function () { return ''; };
     var inherit = o.inherit || [{ re: /^Default\b/, src: 'the defaults' }];
-    var on = function (b) { return { cls: b ? 'on' : '', bg: b ? '#1f3a5f' : '#1c2330', bd: b ? '#58a6ff' : '#2b3540', fg: b ? '#e6edf3' : '#e6edf3' }; };
+    var on = function (b) { return { cls: b ? 'on' : '', bg: b ? 'var(--prim)' : 'var(--raise)', bd: b ? 'var(--prim)' : 'var(--line-2)', fg: b ? 'var(--prim-fg)' : 'var(--fg)' }; };
     var mark = function (list, v) { return list.map(function (x) { return Object.assign({}, x, { sel: String(x.v) === String(v) }); }); };
     var mk = function (f) {
       return Object.assign({ label: '', isHead: false, isRow: true, isRange: false, isSelect: false, isChips: false, isNote: false, isColor: false, isText: false, isFile: false, min: 0, max: 1, step: 1, value: '', on: null, opts: [], valText: '', note: '', anchor: null,
@@ -1050,7 +1062,7 @@
       }
       if (!inh) return {};
       var linked = String(value) === String(inh.v);
-      return { hasLink: true, linkText: linked ? '⛓ ' + src : '↺ re-link', linkFg: linked ? '#8b98a5' : '#58a6ff', linkCursor: linked ? 'default' : 'pointer',
+      return { hasLink: true, linkText: linked ? '⛓ ' + src : '↺ re-link', linkFg: linked ? 'var(--mut)' : 'var(--accent-ink)', linkCursor: linked ? 'default' : 'pointer',
         linkTip: linked ? 'Follows ' + src + '; choose another value to set it here' : 'Set here, not from ' + src + ' — click to follow ' + src + ' again',
         relink: linked ? function () {} : function () { onv(inh.v); } };
     };
@@ -1085,7 +1097,7 @@
     var Sw = function (label, value, swatches, onv, extra, vOf) {
       var named = swatches.find(function (w) { return w.k === value; });
       return mk(Object.assign({ label: label, isSwatch: true, valText: named ? named.label : '',
-        opts: (extra || []).concat(swatches.map(function (w) { return { label: w.label, text: '', bg: w.bg, bd: w.k === value ? '#e6edf3' : '#232c36', pick: function () { onv(w.k); } }; })) },
+        opts: (extra || []).concat(swatches.map(function (w) { return { label: w.label, text: '', bg: w.bg, bd: w.k === value ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv(w.k); } }; })) },
         linkOf((extra || []).map(function (x) { return { v: vOf ? vOf(x) : x.v != null ? x.v : x.label, label: x.label }; }), value, onv)));
     };
     var hexRGB = function (v) { var n = parseInt(v.slice(1), 16); return (n >> 16) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255); };
@@ -1104,11 +1116,11 @@
         onHex: function (e) { var v = e.target.value, p = S.parseColor(v); if (p) { delete drafts[key]; onv(p); } else { drafts[key] = v; refresh(); } },
         onHexBlur: function () { if (drafts[key] != null) { delete drafts[key]; refresh(); } },
         valText: value === 'none' ? 'None' : !value || value === 'auto' ? (X.noAuto ? 'None' : autoText || 'Auto') : value,
-        pre: pre ? { label: 'Back to the preset’s ' + pre, text: 'P', cls: 'st-sw-pre', bg: pre, bd: same(pre, value) ? '#e6edf3' : '#2b3540', pick: function () { delete drafts[key]; onv(pre); } } : null,
-        cur: { label: 'Choose a colour', text: value === 'none' ? '∅' : !hex ? 'A' : '', cls: 'st-sw-cur', bg: hex || '#1c2330', bd: '#8b98a5' },
-        opts: [].concat(X.none ? [{ label: 'None', text: '∅', bg: '#1c2330', bd: value === 'none' ? '#e6edf3' : '#2b3540', pick: function () { onv('none'); } }] : [])
-          .concat(X.noAuto ? [] : [{ label: autoText || 'Auto', text: 'A', bg: '#1c2330', bd: !value || value === 'auto' ? '#e6edf3' : '#2b3540', pick: function () { onv('auto'); } }])
-          .concat(ink.map(function (c) { return { label: c[1], text: '', bg: c[0], bd: same(c[0], value) ? '#e6edf3' : '#232c36', pick: function () { onv(c[0]); } }; })) });
+        pre: pre ? { label: 'Back to the preset’s ' + pre, text: 'P', cls: 'st-sw-pre', bg: pre, bd: same(pre, value) ? 'var(--fg)' : 'var(--line-2)', pick: function () { delete drafts[key]; onv(pre); } } : null,
+        cur: { label: 'Choose a colour', text: value === 'none' ? '∅' : !hex ? 'A' : '', cls: 'st-sw-cur', bg: hex || 'var(--raise)', bd: 'var(--mut)' },
+        opts: [].concat(X.none ? [{ label: 'None', text: '∅', bg: 'var(--raise)', bd: value === 'none' ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv('none'); } }] : [])
+          .concat(X.noAuto ? [] : [{ label: autoText || 'Auto', text: 'A', bg: 'var(--raise)', bd: !value || value === 'auto' ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv('auto'); } }])
+          .concat(ink.map(function (c) { return { label: c[1], text: '', bg: c[0], bd: same(c[0], value) ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv(c[0]); } }; })) });
     };
     // a sample: `text` as it will read, style {color, background, fontFamily, fontSize, border}
     var Sa = function (label, text, style, note) { return mk({ label: label, isSample: true, value: text, style: style || {}, valText: note || '' }); };
@@ -1134,7 +1146,7 @@
       if (rows.length <= keep) return rows;
       var hid = rows.length - keep;
       var chip = Object.assign({}, rows[0], { label: '', valText: '', isHead: false, isRow: true, anchor: null, isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
-        opts: [{ label: open ? 'Less' : 'More (' + hid + ')', bg: '#1c2330', bd: '#2b3540', fg: '#8b98a5', pick: toggle }] });
+        opts: [{ label: open ? 'Less' : 'More (' + hid + ')', bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--mut)', pick: toggle }] });
       return (open ? rows : rows.slice(0, keep)).concat([chip]);
     };
     return { on: on, mark: mark, mk: mk, linkOf: linkOf, H: H, snapV: snapV, Rg: Rg, Sl: Sl, Ch: Ch, Nt: Nt, Sw: Sw, Co: Co, Sa: Sa, Tx: Tx, Fi: Fi, Cv: Cv, Rd: Rd, fold: fold };
@@ -1249,7 +1261,7 @@
         cls: (on ? 'on' : '') + (it.parent ? ' child' : '') + (o.dragging === it.id ? ' dragging' : ''), indent: 14 * depth, tag: call(o.tag, it, ''),
         note: call(o.note, it, ''),
         tip: it.movable ? 'Drag onto another layer, or use the arrows' : (o.move(it.id, 1).reason || ''),
-        pad: 6 + 16 * depth, weight: 400, op: hidden ? 0.45 : 1, bg: on ? '#1f3a5f' : 'transparent', edge: on ? '#58a6ff' : 'transparent',
+        pad: 6 + 16 * depth, weight: 400, op: hidden ? 0.45 : 1, bg: on ? 'var(--sel)' : 'transparent', edge: on ? 'var(--accent)' : 'transparent',
         arrows: it.movable ? 'visible' : 'hidden',
         upOp: up.ok ? 1 : 0.35, downOp: dn.ok ? 1 : 0.35, upTip: up.ok ? 'Up one' : up.reason, downTip: dn.ok ? 'Down one' : dn.reason,
         up: function (e) { e.stopPropagation(); o.onMove(it.id, -1); }, down: function (e) { e.stopPropagation(); o.onMove(it.id, 1); },
@@ -1259,7 +1271,7 @@
         drop: function (e) { e.preventDefault(); o.drag.drop(it, e); },
         dragEnd: function () { o.drag.end(); },
         pick: function () { o.pick(it); },
-        eye: hidden ? 'hidden' : 'shown', eyeIcon: hidden ? '○' : '◉', eyeFg: hidden ? '#5d6b78' : '#8b98a5',
+        eye: hidden ? 'hidden' : 'shown', eyeIcon: hidden ? '○' : '◉', eyeFg: hidden ? 'var(--dim)' : 'var(--mut)',
         eyeTip: call(o.eyeTip, it, ''),
         eyeToggle: function (e) { e.stopPropagation(); o.toggleEye(it); } });
     });

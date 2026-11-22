@@ -54,7 +54,9 @@ var runtimeCatalog = map[string]runtimeEntry{
 	"host@1":       {dir: "host@1"},   // the hosted editor: Orb Manager's page an app's module registers into (theme-editor-kit-plan §8)
 	"react@18.3.1": {dir: "vendor", files: []string{"react.production.min.js", "react-dom.production.min.js"}, vendor: true},
 	"babel@7.29.0": {dir: "vendor", files: []string{"babel.min.js"}, vendor: true},
-	"fonts@1":      {dir: "vendor", files: []string{"fonts.css"}, prefix: "fonts/", vendor: true},
+	// fonts.css: the design typefaces a bake draws with; ui-fonts.css: the UI faces (Inter, Geist
+	// Mono) the editors and the hub's pages wear, never a bake's (Clock Bench phase 1, §3.5)
+	"fonts@1": {dir: "vendor", files: []string{"fonts.css", "ui-fonts.css"}, prefix: "fonts/", vendor: true},
 }
 
 // runtimeHas reports whether this binary carries the id, every listed file included.
@@ -211,12 +213,16 @@ func runtimeRefused(w http.ResponseWriter, r *http.Request, slug string, missing
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusConflict)
-		// The frame fills the hub window (D43 §4.2), so this page wears the hub's colours
+		// The frame fills the hub window (D43 §4.2), so this page wears the hub's look: the
+		// one token set and its UI faces, light or dark as the hub's ?ui= says (ui@1/theme.js),
 		// and carries its own way back: the editor's back arrow is not here to press.
-		css := `<style>body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:2rem;background:#0e1116;color:#e6edf3;max-width:720px}` +
-			`code{background:#161b22;border:1px solid #232c36;padding:.1em .3em;border-radius:3px}` +
-			`button{margin:1rem .5rem 0 0;padding:.55em 1.2em;background:#1f6feb;color:#fff;border:1px solid #1f6feb;border-radius:6px;font:inherit;cursor:pointer}` +
-			`button.back{background:none;color:#e6edf3;border-color:#232c36}button[disabled]{opacity:.6;cursor:default}.why{color:#8b98a5;font-size:13px;margin-top:1.5rem}</style>`
+		css := `<link rel="stylesheet" href="/runtime/ui@1/tokens.css"><link rel="stylesheet" href="/runtime/fonts@1/ui-fonts.css">` +
+			`<script src="/runtime/ui@1/theme.js"></script>` +
+			`<style>body{font:15px/1.5 var(--sans);margin:0;padding:2rem;background:var(--bg);color:var(--fg);max-width:720px}` +
+			`code{font-family:var(--mono);background:var(--well);border:1px solid var(--line);padding:.1em .3em;border-radius:var(--r)}` +
+			`button{margin:1rem .5rem 0 0;padding:.55em 1.2em;background:var(--prim);color:var(--prim-fg);border:1px solid var(--prim);border-radius:var(--r);font:inherit;cursor:pointer}` +
+			`button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}` +
+			`button.back{background:none;color:var(--fg);border-color:var(--line-2)}button[disabled]{opacity:.6;cursor:default}.why{color:var(--mut);font-size:13px;margin-top:1.5rem}</style>`
 		// '*': the hub page is on another origin (S2); it checks source and origin itself
 		back := `<button class="back" onclick="try{parent.postMessage({type:'theme.close'},'*')}catch(e){}">Back to themes</button>`
 		if orbOlder {

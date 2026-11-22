@@ -545,7 +545,7 @@
     var paceNow = size.state === 'done' && size.key === keyOf(d) ? paces[paceKey(size.key, view)] : null;
     var verdict = T.fit(Object.assign({}, A.fit(d, view), paceNow && paceNow.done && paceNow.est ? { pace: paceNow.est, want: paceNow.want } : {}));
     var sz = H.sizeWords(size, root.GorbBake && root.GorbBake.THEME_UPLOAD_MAX), fit = S.fitProps(verdict, verdict.note + ' · ' + sz.line);
-    fit = Object.assign({}, fit, { text: fit.text + ' · ' + sz.short }, sz.over ? { dot: '#f85149' } : {});
+    fit = Object.assign({}, fit, { text: fit.text + ' · ' + sz.short }, sz.over ? { dot: 'var(--danger)' } : {});
 
     /* ---- the right pane: the step's fields, the start's hint, or Render ---- */
     var K = S.fieldKit({ drafts: drafts, refresh: redraw, scope: function () { return step; } });

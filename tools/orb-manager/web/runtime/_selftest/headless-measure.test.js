@@ -66,15 +66,15 @@ const paint = (a, x0, y0, w, h, v, ch) => { for (let y = y0; y < y0 + h; y++) fo
 // ---- the verdict
 {
   let v = T.fit({ rows: 10, cap: 24, want: 15, pace: 15 });
-  ok(v.fits && v.full && v.state === 'full' && v.text === '✓ Fits the orb' && v.note === '~15 of 15 fps · 10 of 24 live rows' && v.short === 'Fits · 15 fps' && v.color === '#3fb950' && v.from === 'model',
+  ok(v.fits && v.full && v.state === 'full' && v.text === '✓ Fits the orb' && v.note === '~15 of 15 fps · 10 of 24 live rows' && v.short === 'Fits · 15 fps' && v.color === 'var(--good)' && v.from === 'model',
     'a design at its rate fits', JSON.stringify([v.text, v.note, v.short]));
   v = T.fit({ rows: 10, cap: 24, want: 15, pace: 12 });
-  ok(v.state === 'slow' && v.near && /a little slower/.test(v.text) && v.short === 'Fits, slower · 12 fps' && v.color === '#d29922', 'three quarters of the rate is a little slower', v.text);
+  ok(v.state === 'slow' && v.near && /a little slower/.test(v.text) && v.short === 'Fits, slower · 12 fps' && v.color === 'var(--warn)', 'three quarters of the rate is a little slower', v.text);
   v = T.fit({ rows: 10, cap: 24, want: 15, pace: 4 });
   ok(v.state === 'slow' && !v.near && /paints it slower than designed/.test(v.text), 'under three quarters is slower');
   ok(!T.fit({ rows: 1, cap: 24, want: 15, pace: 11 }).near && T.fit({ rows: 1, cap: 24, want: 16, pace: 12 }).near, 'the line is three quarters: 11 of 15 is under it, 12 of 16 on it');
   v = T.fit({ rows: 25, cap: 24, want: 15, pace: 15 });
-  ok(!v.fits && v.state === 'over' && v.text === '✕ Too many live layers for the orb' && v.short === 'Over · 25 / 24 rows' && v.color === '#f85149', 'over the cap does not fit, whatever the pace');
+  ok(!v.fits && v.state === 'over' && v.text === '✕ Too many live layers for the orb' && v.short === 'Over · 25 / 24 rows' && v.color === 'var(--bad)', 'over the cap does not fit, whatever the pace');
   ok(T.fit({ rows: 24, cap: 24, want: 15, pace: 15 }).fits, 'at the cap still fits');
   v = T.fit({ rows: 3, cap: 24, want: 15, est: { est_fps: 9 } });
   ok(v.pace === 9 && v.from === 'estimate' && v.state === 'slow' && v.note === '~9 of 15 fps · 3 of 24 live rows', 'with no model the bundle’s estimate is the pace', v.note);

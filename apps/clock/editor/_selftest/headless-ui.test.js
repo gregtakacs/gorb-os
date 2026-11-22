@@ -462,7 +462,7 @@ setTimeout(async () => {
   it.cycleGuide(); ok(it.state.guide === 'off', 'off');
   it.cycleGuide(); ok(it.state.guide === 'auto', 'and back to auto');
   const rvG = it.renderVals().g;
-  ok(rvG.label === 'Guide: auto' && rvG.bd === '#58a6ff' && rvG.cls === 'on', 'and the button says which of the three it is', JSON.stringify(rvG));
+  ok(rvG.label === 'Guide: auto' && rvG.bd === 'var(--prim)' && rvG.cls === 'on', 'and the button says which of the three it is', JSON.stringify(rvG));
   // ---- the pane must scroll to the section, not merely change tab ------------------
   it.state.selKind = 'hand'; it.state.sel = 'centre-second';
   ok(it.scrollTarget() === 'hand-centre-second', 'a selected hand asks for its own row', String(it.scrollTarget()));

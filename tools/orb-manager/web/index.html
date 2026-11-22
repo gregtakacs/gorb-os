@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Orb Manager</title>
+<!-- The one token set (Clock Bench phase 1, §3.5): the same file every app's editor links, its UI
+     faces, then the switch before the first paint, so a dark choice never flashes light. -->
+<link rel="stylesheet" href="/runtime/ui@1/tokens.css">
+<link rel="stylesheet" href="/runtime/fonts@1/ui-fonts.css">
+<script src="/runtime/ui@1/theme.js"></script>
 <link rel="stylesheet" href="/web/app.css">
 </head>
 <body>
@@ -13,6 +18,7 @@
   <nav>
     <button id="ad-open" class="ghost" title="Add an orb the hub cannot hear: type its address, and the hub adopts it only if an orb answers there.">Add by IP…</button>
     <button id="mn-add" class="primary" hidden title="A blank ESP32-S3 is on a cable: flash it and it becomes an orb.">+ New Orb</button>
+    <button id="ui-theme" class="ghost" type="button" aria-pressed="false" title="Switch between light and dark">Dark mode</button>
   </nav>
 </header>
 

@@ -28,19 +28,25 @@ func hubIndexHTML(t *testing.T) string {
 func TestRuntimeServesEveryCatalogID(t *testing.T) {
 	s, _ := editorHub(t, "203.0.113.9", nil, nil)
 	cases := map[string]string{
-		"support@1/support.js":                     "web/runtime/support@1/support.js",
-		"baker@1/orbtheme-baker.js":                "web/runtime/baker@1/orbtheme-baker.js",
-		"ui@1/ui.css":                              "web/runtime/ui@1/ui.css",
-		"theme@1/send.js":                          "web/runtime/theme@1/send.js",
-		"theme@1/session.js":                       "web/runtime/theme@1/session.js",
-		"theme@1/preview.js":                       "web/runtime/theme@1/preview.js",
-		"theme@1/measure.js":                       "web/runtime/theme@1/measure.js",
-		"studio@1/studio.js":                       "web/runtime/studio@1/studio.js",
-		"studio@1/studio.css":                      "web/runtime/studio@1/studio.css",
-		"react@18.3.1/react.production.min.js":     "web/runtime/vendor/react.production.min.js",
-		"react@18.3.1/react-dom.production.min.js": "web/runtime/vendor/react-dom.production.min.js",
-		"babel@7.29.0/babel.min.js":                "web/runtime/vendor/babel.min.js",
-		"fonts@1/fonts.css":                        "web/runtime/vendor/fonts.css",
+		"support@1/support.js":                      "web/runtime/support@1/support.js",
+		"baker@1/orbtheme-baker.js":                 "web/runtime/baker@1/orbtheme-baker.js",
+		"ui@1/ui.css":                               "web/runtime/ui@1/ui.css",
+		"ui@1/tokens.css":                           "web/runtime/ui@1/tokens.css",
+		"ui@1/theme.js":                             "web/runtime/ui@1/theme.js",
+		"fonts@1/ui-fonts.css":                      "web/runtime/vendor/ui-fonts.css",
+		"fonts@1/fonts/ui/InterVariable.woff2":      "web/runtime/vendor/fonts/ui/InterVariable.woff2",
+		"fonts@1/fonts/ui/GeistMono-Variable.woff2": "web/runtime/vendor/fonts/ui/GeistMono-Variable.woff2",
+		"fonts@1/fonts/ui/Inter-LICENSE.txt":        "web/runtime/vendor/fonts/ui/Inter-LICENSE.txt",
+		"theme@1/send.js":                           "web/runtime/theme@1/send.js",
+		"theme@1/session.js":                        "web/runtime/theme@1/session.js",
+		"theme@1/preview.js":                        "web/runtime/theme@1/preview.js",
+		"theme@1/measure.js":                        "web/runtime/theme@1/measure.js",
+		"studio@1/studio.js":                        "web/runtime/studio@1/studio.js",
+		"studio@1/studio.css":                       "web/runtime/studio@1/studio.css",
+		"react@18.3.1/react.production.min.js":      "web/runtime/vendor/react.production.min.js",
+		"react@18.3.1/react-dom.production.min.js":  "web/runtime/vendor/react-dom.production.min.js",
+		"babel@7.29.0/babel.min.js":                 "web/runtime/vendor/babel.min.js",
+		"fonts@1/fonts.css":                         "web/runtime/vendor/fonts.css",
 	}
 	for url, embed := range cases {
 		want, err := webFS.ReadFile(embed)
@@ -292,32 +298,164 @@ func TestAnInstallForgetsTheEditorItRemembered(t *testing.T) {
 	}
 }
 
-// D43 §4.2: an editor framed by the hub wears the hub's look, so ui@1's tokens are the
-// hub page's own. A token changed on one side and not the other is the clash this sheet
-// exists to end.
+// D43 §4.2, Clock Bench phase 1 §3.5 (owner ruling Q4): an editor framed by the hub wears the
+// hub's look, and since the token set moved into ui@1/tokens.css there is one definition and
+// nothing to drift. Both pages link it; no other sheet of either page (app.css, ui.css,
+// studio.css, page.html's or index.html's inline style) defines a token in a :root block; and
+// every var(--x) either page reads, the shelf apps' editor modules included, is a token
+// tokens.css defines in both themes.
 func TestUISheetTokensAreTheHubsOwn(t *testing.T) {
-	tokens := func(path string) map[string]string {
+	read := func(path string) string {
 		raw, err := webFS.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		root := regexp.MustCompile(`(?s):root\{(.*?)\}`).FindStringSubmatch(string(raw))
-		if root == nil {
-			t.Fatalf("%s has no :root block", path)
-		}
+		return string(raw)
+	}
+	tok := read("web/runtime/ui@1/tokens.css")
+	tok = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(tok, "")
+	blocks := regexp.MustCompile(`(?s)([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(tok, -1)
+	if len(blocks) != 2 || strings.TrimSpace(blocks[0][1]) != ":root" || strings.TrimSpace(blocks[1][1]) != `:root[data-theme="dark"]` {
+		t.Fatalf("tokens.css is not exactly a :root block and a :root[data-theme=\"dark\"] block")
+	}
+	decls := func(body string) map[string]string {
 		out := map[string]string{}
-		for _, m := range regexp.MustCompile(`(--[a-z]+):([^;}]+)`).FindAllStringSubmatch(root[1], -1) {
+		for _, m := range regexp.MustCompile(`(--[a-z0-9-]+)\s*:\s*([^;]+)`).FindAllStringSubmatch(body, -1) {
 			out[m[1]] = strings.TrimSpace(m[2])
 		}
 		return out
 	}
-	hub, ui := tokens("web/app.css"), tokens("web/runtime/ui@1/ui.css")
-	if len(hub) < 8 {
-		t.Fatalf("the hub sheet carries only %d tokens", len(hub))
+	light := decls(blocks[0][2])
+	dark := map[string]string{}
+	for k, v := range light {
+		dark[k] = v
 	}
-	for k, v := range hub {
-		if ui[k] != v {
-			t.Errorf("token %s: hub %q, ui@1 %q", k, v, ui[k])
+	for k, v := range decls(blocks[1][2]) {
+		dark[k] = v
+	}
+	if len(light) < 30 {
+		t.Fatalf("tokens.css carries only %d tokens", len(light))
+	}
+	varRef := regexp.MustCompile(`^var\((--[a-z0-9-]+)\)$`)
+	var resolve func(set map[string]string, k string, depth int) string
+	resolve = func(set map[string]string, k string, depth int) string {
+		v, ok := set[k]
+		if !ok || depth > 8 {
+			return ""
+		}
+		if m := varRef.FindStringSubmatch(v); m != nil {
+			return resolve(set, m[1], depth+1)
+		}
+		return v
+	}
+
+	// both pages link the one sheet, before their own
+	hub := read("web/index.html")
+	host := read("web/runtime/host@1/page.html")
+	for name, page := range map[string]string{"web/index.html": hub, "host@1/page.html": host} {
+		at := strings.Index(page, `href="/runtime/ui@1/tokens.css"`)
+		if at < 0 {
+			t.Errorf("%s does not link /runtime/ui@1/tokens.css", name)
+			continue
+		}
+		for _, own := range []string{`href="/web/app.css"`, `href="/runtime/ui@1/ui.css"`, `href="/runtime/studio@1/studio.css"`} {
+			if k := strings.Index(page, own); k >= 0 && k < at {
+				t.Errorf("%s links %s before tokens.css", name, own)
+			}
+		}
+		if !strings.Contains(page, `src="/runtime/ui@1/theme.js"`) {
+			t.Errorf("%s does not load the dark-mode switch (ui@1/theme.js)", name)
+		}
+	}
+
+	// no other sheet defines a token in a :root block
+	rootBlock := regexp.MustCompile(`(?s):root[^{]*\{([^}]*)\}`)
+	sheets := map[string]string{
+		"web/app.css":                     read("web/app.css"),
+		"web/runtime/ui@1/ui.css":         read("web/runtime/ui@1/ui.css"),
+		"web/runtime/studio@1/studio.css": read("web/runtime/studio@1/studio.css"),
+		"host@1/page.html (inline)":       host,
+		"web/index.html (inline)":         hub,
+	}
+	for name, css := range sheets {
+		for _, m := range rootBlock.FindAllStringSubmatch(css, -1) {
+			if d := regexp.MustCompile(`--[a-z0-9-]+\s*:`).FindString(m[1]); d != "" {
+				t.Errorf("%s defines a token in a :root block (%s): tokens.css is the one definition", name, d)
+			}
+		}
+	}
+
+	// every var(--x) either page reads is a token, in both themes
+	readers := map[string]string{}
+	for k, v := range sheets {
+		readers[k] = v
+	}
+	for _, f := range []string{"web/app.js", "web/tabs.js", "web/runtime/studio@1/studio.js", "web/runtime/host@1/host.js",
+		"web/runtime/theme@1/measure.js", "web/runtime/theme@1/session.js"} {
+		readers[f] = read(f)
+	}
+	mods, _ := filepath.Glob(filepath.Join("..", "..", "apps", "*", "editor", "*.js"))
+	for _, f := range mods {
+		if b, err := os.ReadFile(f); err == nil {
+			readers[f] = string(b)
+		}
+	}
+	if len(mods) == 0 {
+		t.Log("no apps/*/editor modules beside this tree: the shelf modules are not read")
+	}
+	uses := 0
+	for name, src := range readers {
+		for _, m := range regexp.MustCompile(`var\((--[a-z0-9-]+)`).FindAllStringSubmatch(src, -1) {
+			uses++
+			for theme, set := range map[string]map[string]string{"light": light, "dark": dark} {
+				if resolve(set, m[1], 0) == "" {
+					t.Errorf("%s reads var(%s), which tokens.css does not define in %s", name, m[1], theme)
+				}
+			}
+		}
+	}
+	if uses < 200 {
+		t.Errorf("only %d var() reads found across the pages: the sheets were not read", uses)
+	}
+	// and every colour the light block sets is set again for dark
+	for k, v := range light {
+		if strings.HasPrefix(v, "#") {
+			if _, ok := decls(blocks[1][2])[k]; !ok {
+				t.Errorf("tokens.css: %s has a light value and no dark one", k)
+			}
+		}
+	}
+}
+
+// Clock Bench phase 1, P1-10: the hub's page names its colours through the tokens, so light and
+// dark are one switch. Allowed literals, each for its reason: the glass's black under an orb's
+// picture (an orb is black whatever the page) and the spinner drawn on that black (#pvov).
+func TestAppCSSHasNoLiteralColours(t *testing.T) {
+	raw, err := webFS.ReadFile("web/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(raw), "")
+	colour := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(rgba?|hsla?)\(`)
+	allowed := []*regexp.Regexp{regexp.MustCompile(`background:#000[;}]`), regexp.MustCompile(`^#pvov \.spin::after\{`)}
+	for i, line := range strings.Split(css, "\n") {
+		if !colour.MatchString(line) {
+			continue
+		}
+		ok := false
+		for _, a := range allowed {
+			if a.MatchString(line) {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Errorf("app.css line %d names a colour, not a token: %s", i+1, strings.TrimSpace(line))
+		}
+	}
+	for _, f := range []string{"web/index.html", "web/app.js", "web/tabs.js"} {
+		src, _ := webFS.ReadFile(f)
+		if m := regexp.MustCompile(`style(\.cssText)?\s*=\s*"[^"]*#[0-9a-fA-F]{3,8}`).Find(src); m != nil {
+			t.Errorf("%s sets an inline colour (%s): give it a class in app.css", f, m)
 		}
 	}
 }

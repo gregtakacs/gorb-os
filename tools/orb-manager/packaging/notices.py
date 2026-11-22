@@ -4,9 +4,10 @@
     python3 packaging/notices.py > packaging/THIRD_PARTY_NOTICES.txt   (from tools/orb-manager)
 
 Reads the Go module licences from the module cache (go mod download first), the font
-families from the vendored fonts.css, and the Apache-2.0 text from an ESP-IDF checkout
+families from the vendored fonts.css and ui-fonts.css, and the Apache-2.0 text from an ESP-IDF checkout
 ($IDF_PATH, default ~/esp/esp-idf). Each font's OFL.txt is fetched from the google/fonts
-repository for its copyright lines; a family that is not under ofl/ there fails the run,
+repository for its copyright lines (a UI face's, Inter's and Geist Mono's, from the licence
+file vendored beside it, fonts/ui/); a family that is not under ofl/ there fails the run,
 because it needs a licence this file does not carry. The versions and copyright lines of
 the hand-listed entries below are the ones to update when a dependency moves.
 """
@@ -16,12 +17,17 @@ PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 M = subprocess.run(['go', 'env', 'GOMODCACHE'], capture_output=True, text=True, check=True).stdout.strip()
 IDF = os.environ.get('IDF_PATH') or os.path.expanduser('~/esp/esp-idf')
 FONTS_CSS = os.path.join(PKG, 'web', 'runtime', 'vendor', 'fonts.css')
+UI_FONTS_CSS = os.path.join(PKG, 'web', 'runtime', 'vendor', 'ui-fonts.css')
+# the UI faces' own licence texts, vendored from their releases with them (cmd/orbvendor)
+UI_OFL = {'Inter': 'Inter-LICENSE.txt', 'Geist Mono': 'GeistMono-OFL.txt'}
 out = []
 w = out.append
 def rd(p): return open(p, encoding='utf-8').read().strip('\n')
 _ofl = {}
 def ofl(fam):
     slug = fam.replace(' ', '').lower()
+    if fam in UI_OFL and slug not in _ofl:
+        _ofl[slug] = rd(os.path.join(PKG, 'web', 'runtime', 'vendor', 'fonts', 'ui', UI_OFL[fam]))
     if slug not in _ofl:
         u = 'https://raw.githubusercontent.com/google/fonts/main/ofl/%s/OFL.txt' % slug
         with urllib.request.urlopen(u, timeout=30) as r:
@@ -40,7 +46,7 @@ section("Editor runtime (vendored into the hub)")
 w("React 18.3.1, ReactDOM 18.3.1 ........ MIT           (C) Facebook, Inc. and its affiliates")
 w("Babel standalone 7.29.0 .............. MIT           (C) 2014-present Sebastian McKenzie and other contributors\n")
 section("Fonts (vendored into the hub, all SIL Open Font License 1.1)")
-fams = sorted(set(re.findall(r"font-family: *'([^']*)'", rd(FONTS_CSS))))
+fams = sorted(set(re.findall(r"font-family: *'([^']*)'", rd(FONTS_CSS) + rd(UI_FONTS_CSS))))
 for fam in fams:
     first = [l for l in ofl(fam).splitlines() if l.strip()]
     cr = []

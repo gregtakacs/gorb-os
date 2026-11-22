@@ -15,7 +15,8 @@
 // nothing. That is this file. It builds the hub and the bench fake orb, seeds a stale
 // theme onto the shelf, and drives headless Chromium over CDP through the three live flows
 // (edit on the app's own origin, Rebake all, Send to orb) plus a
-// hostile third-party editor and the two ruling-38 eval checks, then reports nine checks:
+// hostile third-party editor, the two ruling-38 eval checks and the dark-mode handoff, then
+// reports ten checks:
 //
 //   edit-on-own-origin  the clock editor opens inside the Themes pane on clock.localhost
 //                       (not the control origin), boots its session, takes an edit through
@@ -41,6 +42,9 @@
 //   others-cannot-eval  the same eval in the clock's editor, which asks for no such
 //                       runtime, is refused by the CSP; neither the clock's document nor
 //                       the manifest-less hostile app's carries the token.
+//   theme-handoff       the hub set dark opens the clock editor dark (?ui=dark in its
+//                       address); the editor's own switch turns the hub light, and the
+//                       hub's switch turns the open editor dark again (theme.ui messages).
 //
 // It is deliberately NOT part of `make check` (it needs Go, Chromium and minutes — like
 // check-web); `make check-editor-origin` runs it. Exits 0 only on 10/10.
@@ -774,7 +778,7 @@ async function main() {
     // ---- verdict
     const ORDER = ['edit-on-own-origin', 'rebake-all', 'send-to-orb',
       'no-cookie-on-editor', 'no-csp-violation', 'hostile-refused', 'hostile-did-nothing',
-      'babel-evals', 'others-cannot-eval'];
+      'babel-evals', 'others-cannot-eval', 'theme-handoff'];
     const byName = {};
     for (const c of checks) byName[c.name] = c;
     const pass = ORDER.filter((n) => byName[n] && byName[n].ok);
@@ -782,7 +786,7 @@ async function main() {
       // the verdict in the report itself: under --json the one line on stdout is this
       // JSON, so a pipe that greps the tail for the pass line must be able to — and
       // must not when the run failed
-      const summary = 'editor-origin-live: ' + pass.length + '/9 passed';
+      const summary = 'editor-origin-live: ' + pass.length + '/' + ORDER.length + ' passed';
       const report = JSON.stringify({
         passed: pass, failed: ORDER.filter((n) => pass.indexOf(n) < 0),
         summary: summary,
@@ -794,7 +798,7 @@ async function main() {
         catch (e) { say('could not write ' + FLAGS.jsonPath + ': ' + ((e && e.message) || e)); failed = true; }
       }
     }
-    say('editor-origin-live: ' + pass.length + '/9 passed');
+    say('editor-origin-live: ' + pass.length + '/' + ORDER.length + ' passed');
     for (const n of ORDER) {
       if (!byName[n] || !byName[n].ok) say('  not passed: ' + n + (byName[n] && byName[n].detail ? ' — ' + byName[n].detail : ' — never ran'));
     }
@@ -1038,6 +1042,37 @@ async function runFlows(G) {
       record('send-to-orb', true, 'fake card row "' + row.name + '" id=' + row.id + ' bytes=' + row.bytes + ' after the Send press');
     } catch (e) {
       record('send-to-orb', false, String((e && e.message) || e).slice(0, 700));
+    }
+    flowWindows[flowWindows.length - 1].t1 = Date.now();
+  }
+
+  // ---- theme-handoff (Clock Bench phase 1, P1-10): one dark-mode switch across the origin
+  // boundary. The hub set dark opens the editor dark (its address carries ?ui=dark); the
+  // editor's own switch turns the hub light (a theme.ui message up); the hub's switch turns
+  // the open editor dark again (a theme.ui message down, to the origin it opened).
+  if (want('theme-handoff')) {
+    flowWindows.push({ t0: Date.now(), t1: null });
+    const themeOf = (sid) => driver.evalIn(sid, 'document.documentElement.getAttribute("data-theme") || "light"');
+    try {
+      await driver.evalIn(page, '(function(){closeThemeEditor();OrbUI.theme.set("dark");return 1})()');
+      if (await themeOf(page) !== 'dark') throw new Error('the hub page did not go dark');
+      const sid = await openEditorVia('(function(){var row=themeAppsRows.find(function(a){return a.slug==="clock"});' +
+        'if(!row)return "no-row";openThemeEditor(row,{});return "clicked";})()', 'ui=dark');
+      await waitFor('the framed editor is dark', 30000, async () => (await themeOf(sid)) === 'dark' || null);
+      const pressed = await driver.evalIn(sid, '(function(){var b=document.querySelector(".st-theme");if(!b)return "no switch";' +
+        'if(b.textContent!=="Light mode")return "reads "+b.textContent;b.click();return "clicked"})()');
+      if (pressed !== 'clicked') throw new Error('the editor\'s switch: ' + pressed);
+      await waitFor('the hub follows the editor to light', 15000, async () => (await themeOf(page)) === 'light' || null)
+        .catch(async () => { throw new Error('the hub stayed ' + await themeOf(page) + ' after the editor\'s switch'); });
+      const btn = await driver.evalIn(page, 'document.getElementById("ui-theme").textContent');
+      if (btn !== 'Dark mode') throw new Error('the hub\'s switch reads ' + btn);
+      await driver.evalIn(page, '(function(){document.getElementById("ui-theme").click();return 1})()');
+      await waitFor('the open editor follows the hub to dark', 15000, async () => (await themeOf(sid)) === 'dark' || null)
+        .catch(async () => { throw new Error('the editor stayed ' + await themeOf(sid) + ' after the hub\'s switch'); });
+      record('theme-handoff', true, 'hub dark opened the editor dark (?ui=dark); the editor\'s switch turned the hub light; the hub\'s turned the editor dark');
+      await driver.evalIn(page, '(function(){closeThemeEditor();OrbUI.theme.set("light");return 1})()');
+    } catch (e) {
+      record('theme-handoff', false, String((e && e.message) || e).slice(0, 700));
     }
     flowWindows[flowWindows.length - 1].t1 = Date.now();
   }

@@ -9,7 +9,7 @@
 //
 // It writes web/runtime/vendor/ (the hub's OS theme runtime, D43 §9): the three
 // scripts, one fonts.css, the woff2 files
-// it references, and a MANIFEST.json recording every URL, its sha256, its size and
+// it references, the UI faces ui-fonts.css names (taken from their release archives), and a MANIFEST.json recording every URL, its sha256, its size and
 // the SRI the composer expects. Re-running is a no-op when the bytes already match,
 // so drift is visible in git rather than silent.
 //
@@ -22,6 +22,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -46,6 +48,14 @@ type fetched struct {
 }
 
 func fetch(client *http.Client, url string) ([]byte, error) {
+	// 32 MB is far past the largest file here (Babel at 3 MB) and short of letting a
+	// redirect to a huge object exhaust memory.
+	return fetchUpTo(client, url, 32<<20)
+}
+
+// fetchUpTo is fetch with its own ceiling: the UI faces come inside their release archives,
+// and Inter's is 34 MB.
+func fetchUpTo(client *http.Client, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -59,9 +69,7 @@ func fetch(client *http.Client, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	// 32 MB is far past the largest file here (Babel at 3 MB) and short of letting a
-	// redirect to a huge object exhaust memory.
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +146,8 @@ type manifest struct {
 	Scripts     []manifestEntry `json:"scripts"`
 	FontsCSS    string          `json:"fontsCss"`
 	Fonts       []manifestEntry `json:"fonts"`
+	UIFontsCSS  string          `json:"uiFontsCss,omitempty"`
+	UIFonts     []manifestEntry `json:"uiFonts,omitempty"`
 }
 
 type manifestEntry struct {
@@ -147,6 +157,68 @@ type manifestEntry struct {
 	Bytes    int    `json:"bytes"`
 	SRI      string `json:"sri,omitempty"`
 	SRIField string `json:"sriField,omitempty"`
+	// a file taken out of a release archive: URL is the archive's, Member the path inside it
+	Member        string `json:"member,omitempty"`
+	ArchiveSHA256 string `json:"archiveSha256,omitempty"`
+}
+
+// uiFontSources are the UI faces (Clock Bench phase 1, §3.5, owner ruling Q6): Inter and
+// Geist Mono, SIL OFL 1.1, taken from their projects' own GitHub releases and nowhere else,
+// each archive pinned by its sha256 (Geist's matches the digest GitHub lists for the asset;
+// Inter's v4.1 asset lists none, so the pin is the one measured when it was first vendored,
+// 2026-11-22, at the asset's listed size). The licence texts travel with the faces. They are
+// served by ui-fonts.css, which is committed by hand beside fonts.css and never merged into
+// it: fonts.css is what a bake can draw with, and a UI face must never reach a bake.
+var uiFontSources = []struct {
+	archive, archiveSHA256, member, local string
+}{
+	{interZip, interZipSHA, "web/InterVariable.woff2", "fonts/ui/InterVariable.woff2"},
+	{interZip, interZipSHA, "web/InterVariable-Italic.woff2", "fonts/ui/InterVariable-Italic.woff2"},
+	{interZip, interZipSHA, "LICENSE.txt", "fonts/ui/Inter-LICENSE.txt"},
+	{geistZip, geistZipSHA, "geist-font/GeistMono/webfonts/GeistMono[wght].woff2", "fonts/ui/GeistMono-Variable.woff2"},
+	{geistZip, geistZipSHA, "geist-font/OFL.txt", "fonts/ui/GeistMono-OFL.txt"},
+}
+
+const (
+	interZip    = "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip"
+	interZipSHA = "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+	geistZip    = "https://github.com/vercel/geist-font/releases/download/v1.9.2/geist-font-v1.9.2.zip"
+	geistZipSHA = "15f066d58dcb99fb10014a49913009fdaf41e464cfb8851a44b44e593c95d3d8"
+	uiFontsCSS  = "ui-fonts.css"
+)
+
+// collectUIFonts downloads each release archive once, refuses one whose sha256 is not its pin,
+// and takes the named members out of it.
+func collectUIFonts(client *http.Client) ([]fetched, error) {
+	archives := map[string]*zip.Reader{}
+	var out []fetched
+	for _, s := range uiFontSources {
+		zr := archives[s.archive]
+		if zr == nil {
+			b, err := fetchUpTo(client, s.archive, 128<<20)
+			if err != nil {
+				return nil, fmt.Errorf("download %s: %w", s.archive, err)
+			}
+			if got := sum(b); got != s.archiveSHA256 {
+				return nil, fmt.Errorf("%s: sha256 %s, pinned %s", s.archive, got, s.archiveSHA256)
+			}
+			if zr, err = zip.NewReader(bytes.NewReader(b), int64(len(b))); err != nil {
+				return nil, fmt.Errorf("%s: %w", s.archive, err)
+			}
+			archives[s.archive] = zr
+		}
+		f, err := zr.Open(s.member)
+		if err != nil {
+			return nil, fmt.Errorf("%s has no %s: %w", s.archive, s.member, err)
+		}
+		b, err := io.ReadAll(io.LimitReader(f, 16<<20))
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%s!%s: %w", s.archive, s.member, err)
+		}
+		out = append(out, fetched{url: s.archive, local: s.local, data: b})
+	}
+	return out, nil
 }
 
 func main() {
@@ -275,13 +347,43 @@ func verifyTree(out string) error {
 			return fmt.Errorf("%s no longer matches the SRI the composer will demand", e.Local)
 		}
 	}
-	for _, e := range m.Fonts {
+	for _, e := range append(append([]manifestEntry{}, m.Fonts...), m.UIFonts...) {
 		b, err := os.ReadFile(filepath.Join(out, e.Local))
 		if err != nil {
 			return fmt.Errorf("%s: %w", e.Local, err)
 		}
 		if len(b) != e.Bytes || sum(b) != e.SHA256 {
 			return fmt.Errorf("%s does not match its manifest entry", e.Local)
+		}
+	}
+	return verifyUIFonts(out, m)
+}
+
+// verifyUIFonts holds the UI faces to their sources: one manifest row per source, from the
+// pinned archive, and a ui-fonts.css whose every url( is a vendored face.
+func verifyUIFonts(out string, m manifest) error {
+	if len(m.UIFonts) != len(uiFontSources) || m.UIFontsCSS != uiFontsCSS {
+		return fmt.Errorf("manifest lists %d UI font file(s) and sheet %q, expected %d and %q: run vendor-runtime", len(m.UIFonts), m.UIFontsCSS, len(uiFontSources), uiFontsCSS)
+	}
+	vendored := map[string]bool{}
+	for i, s := range uiFontSources {
+		e := m.UIFonts[i]
+		if e.URL != s.archive || e.ArchiveSHA256 != s.archiveSHA256 || e.Member != s.member || e.Local != s.local {
+			return fmt.Errorf("manifest UI font row %d (%s) is not the source this tool pins (%s!%s)", i, e.Local, s.archive, s.member)
+		}
+		vendored[e.Local] = true
+	}
+	css, err := os.ReadFile(filepath.Join(out, uiFontsCSS))
+	if err != nil {
+		return fmt.Errorf("%s: %w", uiFontsCSS, err)
+	}
+	refs := regexp.MustCompile(`url\(([^)]+)\)`).FindAllStringSubmatch(string(css), -1)
+	if len(refs) == 0 {
+		return fmt.Errorf("%s names no face", uiFontsCSS)
+	}
+	for _, r := range refs {
+		if !vendored[strings.Trim(r[1], `'"`)] {
+			return fmt.Errorf("%s names %s, which is not a vendored UI face", uiFontsCSS, r[1])
 		}
 	}
 	return nil
@@ -326,6 +428,18 @@ func vendor(out, source, supportPath string) error {
 		}
 		m.Fonts = append(m.Fonts, manifestEntry{URL: f.url, Local: "fonts/" + filepath.Base(f.local), SHA256: sum(f.data), Bytes: len(f.data)})
 	}
+	ui, err := collectUIFonts(client)
+	if err != nil {
+		return err
+	}
+	for i, f := range ui {
+		if err := writeFileIfChanged(filepath.Join(out, f.local), f.data); err != nil {
+			return err
+		}
+		s := uiFontSources[i]
+		m.UIFonts = append(m.UIFonts, manifestEntry{URL: s.archive, Local: s.local, SHA256: sum(f.data), Bytes: len(f.data), Member: s.member, ArchiveSHA256: s.archiveSHA256})
+	}
+	m.UIFontsCSS = uiFontsCSS
 	m.FontsCSS = "fonts.css"
 	if err := writeFileIfChanged(filepath.Join(out, "fonts.css"), []byte(css)); err != nil {
 		return err

@@ -28,4 +28,5 @@ needed.
 Using it, step by step: https://github.com/gregtakacs/gorb-os/blob/main/docs/user-guide.md
 Problems and ideas: https://github.com/gregtakacs/gorb-os/issues
 
-Licences: LICENSE.txt (Orb Manager) and THIRD_PARTY_NOTICES.txt.
+Licences: LICENSE.txt (Orb Manager), THIRD_PARTY_NOTICES.txt, and NOTICE.txt
+(the built-in shelf apps that are not under LICENSE, each with its own licence).

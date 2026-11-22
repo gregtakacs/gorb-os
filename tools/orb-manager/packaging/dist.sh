@@ -20,6 +20,9 @@ repo=$(cd "$pkg/../.." && pwd)
 
 die() { echo "dist.sh: $*" >&2; exit 1; }
 crlf() { sed 's/$/\r/' "$1" > "$2"; }
+# The repo's NOTICE plus the vendored shelf apps this build embeds (tools/vendored_apps.py):
+# those files are not under LICENSE, and a package carries no vendored.json to say so.
+notice() { python3 "$repo/tools/vendored_apps.py" --notice > "$1" || die "the vendored-app notice did not build"; }
 
 [ $# -ge 1 ] || die "usage: dist.sh stage|pack ..."
 step=$1; shift
@@ -51,6 +54,7 @@ stage)
 		sed "s/@VERSION@/$ver/" "$here/linux/README.txt" > "$d/README.txt"
 		cp "$repo/LICENSE" "$d/LICENSE.txt"
 		cp "$here/THIRD_PARTY_NOTICES.txt" "$d/"
+		notice "$d/NOTICE.txt"
 		;;
 	windows)
 		src="$rel/orb-manager-windows-amd64"
@@ -61,6 +65,9 @@ stage)
 		rm "$d/README.tmp"
 		crlf "$repo/LICENSE" "$d/LICENSE.txt"
 		crlf "$here/THIRD_PARTY_NOTICES.txt" "$d/THIRD_PARTY_NOTICES.txt"
+		notice "$d/NOTICE.tmp"
+		crlf "$d/NOTICE.tmp" "$d/NOTICE.txt"
+		rm "$d/NOTICE.tmp"
 		;;
 	macos)
 		command -v lipo >/dev/null || die "the macOS app needs lipo: stage it on a Mac (CI does)"
@@ -78,6 +85,7 @@ stage)
 		sed "s/@VERSION@/$ver/" "$here/macos/README.txt" > "$d/README.txt"
 		cp "$repo/LICENSE" "$d/LICENSE.txt"
 		cp "$here/THIRD_PARTY_NOTICES.txt" "$d/"
+		notice "$d/NOTICE.txt"
 		ln -s /Applications "$d/Applications"
 		;;
 	*) die "unknown platform $plat" ;;

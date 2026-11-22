@@ -363,6 +363,24 @@ def cases(s):
         f.write('{"format": 2, "apps": []}')
     s.refused("a manifest of another format", check(d), "this tree reads format 1")
 
+    # 12. the licence: NOTICE names the manifest, README and CONTRIBUTING name NOTICE, and the
+    #     notice a hub package carries (packaging/dist.sh) lists each row with its licence
+    notice = open(os.path.join(ROOT, "NOTICE")).read()
+    s.ok("NOTICE names the manifest and the MIT exception",
+         "tools/orb-manager/apps/vendored.json" in notice and "not covered by the MIT License" in notice)
+    for doc in ("README.md", "CONTRIBUTING.md"):
+        s.ok("%s points at NOTICE" % doc, "[NOTICE](NOTICE)" in open(os.path.join(ROOT, doc)).read())
+    s.ok("dist.sh ships NOTICE.txt on every platform",
+         open(os.path.join(ROOT, "tools", "orb-manager", "packaging", "dist.sh")).read().count('notice "$d/NOTICE.') == 3)
+    d = make_root()
+    shutil.copyfile(os.path.join(ROOT, "NOTICE"), os.path.join(d, "NOTICE"))
+    s.passes("an empty manifest's notice says none", run([sys.executable, "tools/vendored_apps.py", "--notice"], d),
+             "embedded in this build:\n  none\n")
+    vendor(d, a_path, "--licence", "proprietary, free to use with gorb-os")
+    s.passes("a vendored row's notice names it, its source and its licence",
+             run([sys.executable, "tools/vendored_apps.py", "--notice"], d),
+             "  %s v1.0.0 — test fixture build; licence: proprietary, free to use with gorb-os\n" % SLUG)
+
 
 # ---- --mutations ---------------------------------------------------------------------------
 

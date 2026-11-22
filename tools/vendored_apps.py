@@ -278,3 +278,32 @@ def verify(root, built):
         except VendorError as e:
             errs.append(str(e))
     return errs
+
+
+# ---- the notice a hub package carries --------------------------------------------------------
+
+def notice(root):
+    """NOTICE, then the vendored apps this tree's Orb Manager embeds, one per line: a package
+    carries no vendored.json, so the licences it names travel in NOTICE.txt (packaging/dist.sh)."""
+    with open(os.path.join(root, "NOTICE"), encoding="utf-8") as f:
+        text = f.read().rstrip("\n") + "\n"
+    rs = load(root)
+    text += "\nVendored shelf apps embedded in this build:\n"
+    if not rs:
+        text += "  none\n"
+    for r in rs:
+        text += "  %s %s — %s; licence: %s\n" % (r["slug"], r["version"], r["source"], r["licence"])
+    return text
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] == ["--notice"]:
+        try:
+            sys.stdout.write(notice(os.path.normpath(os.path.join(HERE, os.pardir))))
+        except (OSError, VendorError) as e:
+            sys.stderr.write("vendored_apps: %s\n" % e)
+            sys.exit(1)
+        sys.exit(0)
+    sys.stderr.write("usage: vendored_apps.py --notice   (the checks run from make_factory_apps.py --check)\n")
+    sys.exit(2)

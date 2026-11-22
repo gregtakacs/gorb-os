@@ -1,0 +1,15 @@
+gorb-os — notice on vendored shelf apps
+
+The source code and the files of this repository are licensed under the MIT
+License in LICENSE, with one exception.
+
+The files listed in tools/orb-manager/apps/vendored.json ("vendored shelf
+apps") are not covered by the MIT License. Each is a built app package
+(.orbapp) made outside this repository from source that is not part of it, and
+each carries the licence named in its own row of that file ("licence"), from
+the source named in the same row ("source"). The MIT License grants no right
+in them, and this repository grants none beyond what each row's licence says.
+
+Orb Manager embeds every shelf app, so each Orb Manager build carries the
+vendored shelf apps listed for the commit it was built from. The MIT License
+covers Orb Manager itself and not those embedded files.

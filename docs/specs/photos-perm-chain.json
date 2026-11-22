@@ -1,0 +1,102 @@
+{
+  "name": "photos-perm",
+  "repo": "../..",
+  "base": "photos-perm",
+  "gate": "make check-sandbox",
+  "read": [
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-nothing-off-the-glass.md",
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-app-pages-sandboxed.md",
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-gallery-not-in-theme-pool.md",
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-stack-budget.md",
+    "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-internal-ram-under-clock.md"
+  ],
+  "retries": 2,
+  "timeout": 7200,
+  "steps": [
+    {
+      "name": "photos-perm-1-tree",
+      "spec": "docs/specs/photos-perm-1-tree.md",
+      "hard": true,
+      "xhigh": true,
+      "scope": [
+        "main/gallery/orb_photo_tree.h",
+        "main/gallery/orb_photo_tree.c",
+        "tools/host_photo_tree_test.py",
+        "main/CMakeLists.txt",
+        "main/gallery/orb_photo.c",
+        "tools/host_photo_test.py"
+      ],
+      "verify": "set -o pipefail; gcc -std=c11 -Wall -Wextra -Werror -I main/gallery -I main/page -c main/gallery/orb_photo_tree.c -o /dev/null && grep -q 'orb_photo_tree_engine_dir(name)' main/gallery/orb_photo.c && grep -q 'gallery/orb_photo_tree.c' main/CMakeLists.txt && python3 tools/host_photo_tree_test.py > /tmp/pp1t.log 2>&1 && grep -q 'RESULT: pass' /tmp/pp1t.log && python3 tools/host_photo_tree_test.py --mutations > /tmp/pp1m.log 2>&1 && ! grep -q MISSED /tmp/pp1m.log && python3 tools/host_photo_test.py > /tmp/pp1p.log 2>&1 && python3 tools/host_photo_test.py --mutations > /tmp/pp1pm.log 2>&1 && ! grep -q MISSED /tmp/pp1pm.log && test -z \"$(git diff --name-only photos-perm -- main/gallery/orb_photo_http.c main/gallery/orb_photos.c main/page main/app main/net apps tools/orb-manager)\" && make check-sandbox"
+    },
+    {
+      "name": "photos-perm-2-routes",
+      "spec": "docs/specs/photos-perm-2-routes-by-permission.md",
+      "hard": true,
+      "xhigh": true,
+      "scope": [
+        "main/page/orb_page.h",
+        "main/page/orb_page.c",
+        "main/page/orb_page_os.h",
+        "main/page/orb_page_os.c",
+        "tools/host_page_test.py"
+      ],
+      "verify": "set -o pipefail; grep -q 'orb_page_routes_add_cap' main/page/orb_page.h && grep -q 'orb_page_route_slug' main/page/orb_page.h && grep -q 'orb_page_os_holds' main/page/orb_page_os.c && ! grep -q 'orb_grant_ok' main/page/orb_page.c main/page/orb_page_os.c && python3 tools/host_page_test.py > /tmp/pp2t.log 2>&1 && python3 tools/host_page_test.py --mutations > /tmp/pp2m.log 2>&1 && ! grep -q MISSED /tmp/pp2m.log && test -z \"$(git diff --name-only delegate/photos-perm-1-tree -- main/gallery main/app main/net apps tools/orb-manager tools/host_photo_test.py tools/host_photo_http_test.py tools/host_photos_test.py tools/host_photo_tree_test.py)\" && make check-sandbox"
+    },
+    {
+      "name": "photos-perm-3-engine",
+      "spec": "docs/specs/photos-perm-3-engine-and-routes.md",
+      "hard": true,
+      "xhigh": true,
+      "timeout": 9000,
+      "scope": [
+        "main/gallery/orb_photo.h",
+        "main/gallery/orb_photo.c",
+        "main/gallery/orb_photo_http.c",
+        "main/gallery/orb_photo_http.h",
+        "main/net/orb_net.c",
+        "main/main.c",
+        "tools/host_photo_test.py",
+        "tools/host_photo_http_test.py",
+        "tools/host_card_writes_test.py",
+        "tools/stack_budget.py"
+      ],
+      "verify": "set -o pipefail; ! grep -rnE '/Photos|apps/gallery|\"gallery\"' main/gallery && grep -q 'orb_page_routes_add_cap' main/gallery/orb_photo_http.c && ! grep -q 'orb_page_routes_add(' main/gallery/orb_photo_http.c && grep -q 'orb_photo_claim' main/gallery/orb_photo_http.c && grep -q 'bool orb_photo_use' main/gallery/orb_photo.h && grep -q 'void orb_photo_forget' main/gallery/orb_photo.h && ! grep -q 'orb_files_register' main/gallery/orb_photo.c && python3 tools/host_photo_http_test.py > /tmp/pp3h.log 2>&1 && python3 tools/host_photo_http_test.py --mutations > /tmp/pp3hm.log 2>&1 && ! grep -q MISSED /tmp/pp3hm.log && python3 tools/host_photo_test.py > /tmp/pp3p.log 2>&1 && python3 tools/host_photo_test.py --mutations > /tmp/pp3pm.log 2>&1 && ! grep -q MISSED /tmp/pp3pm.log && python3 tools/host_card_writes_test.py > /tmp/pp3c.log 2>&1 && test -z \"$(git diff --name-only delegate/photos-perm-2-routes -- main/gallery/orb_photos.c main/gallery/orb_photos.h main/app main/page main/net/settings.html apps tools/orb-manager tools/host_page_test.py tools/host_photos_test.py)\" && make check-sandbox"
+    },
+    {
+      "name": "photos-perm-4-binds",
+      "spec": "docs/specs/photos-perm-4-binds-scoped.md",
+      "hard": true,
+      "xhigh": true,
+      "scope": [
+        "main/gallery/orb_photos.h",
+        "main/gallery/orb_photos.c",
+        "main/app/orb_app_wasm.c",
+        "main/app/orb_svc.c",
+        "main/app/orb_app_install.c",
+        "apps/sdk/orb.h",
+        "tools/host_photos_test.py"
+      ],
+      "verify": "set -o pipefail; grep -q 'orb_photos_slot_slug' main/app/orb_app_wasm.c && grep -q 'orb_photos_gen' main/app/orb_app_wasm.c && grep -q 'orb_photo_forget' main/app/orb_svc.c && grep -q 'orb_photo_forget' main/app/orb_app_install.c && python3 tools/host_photos_test.py > /tmp/pp4t.log 2>&1 && python3 tools/host_photos_test.py --mutations > /tmp/pp4m.log 2>&1 && ! grep -q MISSED /tmp/pp4m.log && python3 tools/host_photo_test.py > /tmp/pp4p.log 2>&1 && python3 tools/host_photo_http_test.py > /tmp/pp4h.log 2>&1 && python3 apps/sdk/orbsdk.py binds > /tmp/pp4b.log 2>&1 && test -z \"$(git diff --name-only delegate/photos-perm-3-engine -- main/gallery/orb_photo.c main/gallery/orb_photo.h main/gallery/orb_photo_http.c main/page main/net tools/orb-manager tools/host_photo_test.py tools/host_photo_http_test.py tools/host_page_test.py)\" && test -z \"$(git diff --name-only delegate/photos-perm-3-engine -- apps ':!apps/sdk/orb.h')\" && make check-sandbox"
+    },
+    {
+      "name": "photos-perm-5-delete",
+      "spec": "docs/specs/photos-perm-5-delete-page-docs.md",
+      "hard": true,
+      "xhigh": true,
+      "scope": [
+        "main/gallery/orb_photo_tree.h",
+        "main/gallery/orb_photo_tree.c",
+        "main/net/orb_net.c",
+        "main/net/settings.html",
+        "apps/sdk/orb.h",
+        "main/app/orb_svc.h",
+        "main/usb/orb_usb_msc.h",
+        "tools/orb-manager/internal/orbnet/appcontainer.go",
+        "tools/host_photo_tree_test.py",
+        "tools/host_settings_page_test.py",
+        "tools/host_tz_test.py"
+      ],
+      "verify": "set -o pipefail; grep -q '/api/v1/images/delete' main/net/orb_net.c && grep -q '/api/v1/images/delete' main/net/settings.html && grep -q 'orb_photo_tree_delete' main/net/orb_net.c && test -z \"$(grep -rnE '/sd/Photos|apps/gallery|\"gallery\"' main | grep -vE '^main/CMakeLists.txt:[0-9]+: +\"gallery\"$')\" && python3 tools/host_photo_tree_test.py > /tmp/pp5t.log 2>&1 && grep -q 'RESULT: pass' /tmp/pp5t.log && python3 tools/host_photo_tree_test.py --mutations > /tmp/pp5m.log 2>&1 && ! grep -q MISSED /tmp/pp5m.log && python3 tools/host_settings_page_test.py > /tmp/pp5s.log 2>&1 && python3 tools/host_tz_test.py > /tmp/pp5z.log 2>&1 && python3 tools/host_photos_test.py --mutations > /tmp/pp5pm.log 2>&1 && ! grep -q MISSED /tmp/pp5pm.log && python3 apps/sdk/orbsdk.py binds > /tmp/pp5b.log 2>&1 && test -z \"$(git diff --name-only delegate/photos-perm-4-binds -- main/gallery/orb_photo.c main/gallery/orb_photo_http.c main/gallery/orb_photos.c main/page tools/host_photo_test.py tools/host_photo_http_test.py tools/host_page_test.py tools/host_photos_test.py)\" && test -z \"$(git diff --name-only delegate/photos-perm-4-binds -- main/app ':!main/app/orb_svc.h')\" && test -z \"$(git diff --name-only delegate/photos-perm-4-binds -- apps ':!apps/sdk/orb.h')\" && make check-sandbox"
+    }
+  ]
+}

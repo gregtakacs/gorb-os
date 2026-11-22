@@ -958,9 +958,11 @@ def seed_check():
         raw = b"".join(w.to_bytes(4, "little") for w in hdr) + blob[orbapp.HDR_BYTES:]
         return bare + "+" + hashlib.sha256(raw).hexdigest()[:7]
     # §43: both are wasm apps (kind 2) carrying their own code; the clock names only
-    # sound now that the theme picker is the OS's Themes page.
+    # sound now that the theme picker is the OS's Themes page. The pair is the two apps built
+    # from source here (the apps split, 2026-11-22: the colour picker is vendored now, and
+    # make_factory_apps.py --check above holds a vendored container to its row).
     want = [("clock", "Clock", 2, "sound"),   # sound: D39
-            ("color_picker", "HSB", 2, "")]
+            ("flights", "Flights", 2, "net|location")]
     for slug, title, kind, capnames in want:
         want_version, want_serial = want_of(slug)
         path = os.path.join(seed_dir, slug + ".orbapp")
@@ -997,15 +999,6 @@ def seed_check():
             check("starter clock carries its editor region", has_reg,
                   "editor_size=%d crc=%08x" % (h.get("editor_size", 0), h.get("editor_crc", 0)))
             fails += 0 if has_reg else 1
-        if slug == "color_picker":
-            rows = orbapp.unpack_settings(blob[h["setting_off"]:
-                                          h["setting_off"] + h["n_settings"] *
-                                          orbapp.SETTINGS_WORDS * 4],
-                                          h["n_settings"])
-            sets = {s["id"]: (s["min"], s["max"], s["default"]) for s in rows}
-            want_sets = {"hue": (0, 359, 210), "sat": (0, 100, 80), "bri": (0, 100, 90)}
-            check("the seeded picker’s settings match its statics", sets == want_sets, str(sets))
-            fails += 0 if sets == want_sets else 1
     return fails
 
 

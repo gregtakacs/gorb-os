@@ -71,8 +71,8 @@ any drawn hand: it is a drawn hand whose parts list came from numbers.
 ### 2. Edge: centred or outside
 
 Studio strokes its edge **centred** on the silhouette (half in, half out); step 0's outline
-rings the hand **outside** it. Both are real looks, so `outline.at: 'out' | 'mid'` (absent =
-`'out'`, today's step-0 look). `'mid'` strokes `Pp` and `cut` at `width`, over the body.
+rings the hand **outside** it. Both are real looks, so `outline.at: 'mid' | 'out'` (absent =
+`'mid'`, ruled 2026-11-21). `'mid'` strokes `Pp` and `cut` at `width`, over the body.
 
 ### 3. Glow
 
@@ -140,10 +140,33 @@ Gates per step: `make check-editor` (with `bake-parity.js`), `make check-apps` (
 no further version bump — v1.8.4 is unreleased), and at the end `make check-host`, `check-hub`,
 `idf.py build`.
 
-## Open questions for review
+## Owner rulings (greg, 2026-11-21)
 
-1. `outline.at` default `'out'` (step 0's look) — or should a Z1-carried edge default to
-   `'mid'` (Studio's) in the converter only? (Proposed: converter writes `'mid'`, editor
-   default stays `'out'`.)
-2. Glow per hand (Studio) vs per dial: proposed per hand.
-3. Shadow colour theme-wide (proposed) — Studio's shadow is per clock too.
+1. **Outline position matches Orb Studio:** the default `outline.at` is centred (`'mid'`), the
+   edge half inside and half outside the silhouette; `'out'` (step 0's ring) is the option. No
+   design was released with step 0's default, so nothing carried changes look.
+2. **Glow is not a committed feature yet.** It must be benchmarked on the orb first. It is built
+   **last**, with engine and bake support only so a bench design can carry `glow`, and **no
+   editor control** (the hand pane does not offer it). See "Bench: glow" below.
+3. **Shadow colour: yes,** dial-wide `cfg.shColor`, recolouring the existing twin shadow rows:
+   no row added, no plane resized (parity output confirms the sizes equal black's).
+
+Standing rule for this work: only features that are meaningful, not disruptive to performance
+and worth having. Every feature's bake cost (its hand row's plane against today's drawn hand of
+the same length) is reported, and anything that grows a plane or adds per-frame work is flagged.
+None of these features adds per-frame work on the orb: each is drawn into the hand's own plane
+at bake time, and the orb turns that plane exactly as it turns any hand row.
+
+## Bench: glow (for a later kit's BENCH.md)
+
+On the orb, one theme twice: the same design with glowing hour, minute and second hands
+(`glow: { color, blur: 6, opacity: 0.6 }` on each) and without. For each, with the dial on the
+glass for 60 s after a settle of 10 s:
+
+- frame time: the stage's per-frame time (mean, p95, max) and the fps the dial holds, with the
+  seconds hand sweeping;
+- PSRAM: free PSRAM and the theme's art arena (`art_bank` arena size) after the theme loads;
+- the hand rows' planes (w x h) from `orbtheme.py --inspect` / the parity output.
+
+Ship glow to the pane only if the glowing theme holds the same fps and its p95 frame time is
+within 5% of the plain one, and its PSRAM growth is the planes' growth and nothing more.

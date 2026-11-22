@@ -2590,12 +2590,16 @@ async function pairSeedWiped(ip) {
   pairSeeded.add(ip);
   const msg = $("#pr-msg");
   msg.textContent = "The SD card was just erased: putting the clock and its Skeleton face back\u2026";
-  let ok = false;
-  try { ok = await streamInstall(ip, "clock", true, null, false, false); }
-  catch (e) { ok = false; }
+  let ok = false, why = "";
+  try { ok = await streamInstall(ip, "clock", true, null, false, false); why = gLastRefusal; }
+  catch (e) { ok = false; why = String(e.message || e); }
+  // Bench integration-9b F29: the run's own sentence, not a guess. The hub checks the clock
+  // will install before the Skeleton goes on, and takes a refused copy back off the card, so
+  // the sentence says what is (and is not) on the orb.
   msg.textContent = ok
     ? "The clock and its Skeleton face are back on the orb."
-    : "The clock didn't go back on: press Install on Clock on the Apps tab.";
+    : "The clock didn't go back on" + (why ? ": " + why : "") +
+      ". Press Install on Clock on the Apps tab once that is fixed.";
 }
 
 async function pairCablePress() {

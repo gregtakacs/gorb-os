@@ -768,6 +768,22 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 	// in front of them that returned at once would take the install down with it — the owner
 	// asked for the app, and the theme only dresses it. The first refusal is kept, said on the
 	// seed's own row, and returned once the run is through.
+	// Bench integration-9b F29: whether each app will install is asked BEFORE anything goes
+	// on, not learned from the install's refusal after the theme was stored and the app was
+	// on the card. The half the hub can read is the signature's frame against the orb's
+	// developer mode (preflightRefusal); a refusal here moves no byte.
+	if !card {
+		for _, slug := range slugs {
+			b, _, err := runBlob(lib, slug)
+			if err != nil {
+				return err
+			}
+			if why := preflightRefusal(slug, b, st, preRead); why != "" {
+				return errors.New(why)
+			}
+		}
+	}
+
 	var seedErr error
 	if phases.chooses {
 		for _, slug := range slugs {
@@ -811,23 +827,13 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 	for _, slug := range slugs {
 		var blob []byte
 		if !card {
-			b, err := lib.Container(slug)
+			b, shipped, err := runBlob(lib, slug)
 			if err != nil {
-				return fmt.Errorf("reading %s from the library: %w", slug, err)
+				return err
 			}
-			// A library copy of an older FORMAT is a release no firmware this hub installs
-			// onto can run; the copy compiled into this hub is the same app, current. Send
-			// that rather than a container the orb refuses by number (owner, 2026-11-08: a
-			// re-flashed orb's setup died on "writing clock to the card: rejected: app
-			// format 3; this build reads format 4").
-			if orbnet.AppFormatOlder(b) {
-				if sb, serr := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, slug+".orbapp")); serr == nil {
-					if _, perr := orbnet.ParseApp(sb); perr == nil {
-						send(installStep{Step: slug, Action: "checking",
-							Note: "the hub library's copy is for older firmware; sending the copy built into this hub (Restore bundled apps puts it in the library)"})
-						b = sb
-					}
-				}
+			if shipped {
+				send(installStep{Step: slug, Action: "checking",
+					Note: "the hub library's copy is for older firmware; sending the copy built into this hub (Restore bundled apps puts it in the library)"})
 			}
 			// The app's own floor (app.json os_min): an older OS loads it as a failed row
 			// with no reason (Gold, 2026-11-04), so the hub says it before a byte moves.
@@ -967,6 +973,59 @@ func installMinVersion() firmware.Version {
 	return v
 }
 
+// runBlob is the bytes a run sends for slug: the library's copy, or the copy compiled into
+// this hub when the library's is of an older FORMAT — a release no firmware this hub installs
+// onto can run, where the shipped copy is the same app, current (owner, 2026-11-08: a
+// re-flashed orb's setup died on "writing clock to the card: rejected: app format 3; this
+// build reads format 4"). shipped says which, so the run can say so.
+func runBlob(lib *Library, slug string) ([]byte, bool, error) {
+	b, err := lib.Container(slug)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading %s from the library: %w", slug, err)
+	}
+	if orbnet.AppFormatOlder(b) {
+		if sb, serr := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, slug+".orbapp")); serr == nil {
+			if _, perr := orbnet.ParseApp(sb); perr == nil {
+				return sb, true, nil
+			}
+		}
+	}
+	return b, false, nil
+}
+
+// preflightRefusal is the install's answer the hub can know before a byte moves (bench
+// integration-9b F29), in the words the run ends with, or "". A damaged signature trailer is
+// refused on every orb; an unsigned app is refused by an orb whose status says developer mode
+// is off (an orb older than K1 sends no dev_mode and checks nothing). A row that already runs
+// these very bytes' version is skipped by the run, not installed, so nothing is asked of it.
+// A trailer whose key the orb does not trust cannot be told from here — the orb lists no keys
+// — so that refusal still comes from the orb, and installOneApp takes the copy back off.
+func preflightRefusal(slug string, blob []byte, st *orbnet.Status, listing *orbnet.AppList) string {
+	if len(blob) == 0 {
+		return ""
+	}
+	if listing != nil {
+		if hdr, err := orbnet.ParseApp(blob); err == nil && hdr.Version != "" {
+			if row, found := installedRow(listing, slug); found && row.Version != "" &&
+				firmware.Order(row.Version, strings.TrimSpace(hdr.Version)) == firmware.OrderIdentical {
+				return ""
+			}
+		}
+	}
+	switch orbnet.AppSignature(blob) {
+	case orbnet.AppSigDamaged:
+		return "the library's " + slug + " has a damaged signature block, which the orb refuses " +
+			"whatever developer mode says: nothing was sent. Restore bundled apps, or sign it again"
+	case orbnet.AppSigUnsigned:
+		if st != nil && st.DevMode != nil && !*st.DevMode {
+			return "the library's " + slug + " is not signed, and this orb installs only signed apps " +
+				"while developer mode is off: nothing was sent. Put a signed copy in the library, " +
+				"or turn on developer mode in the orb's Settings"
+		}
+	}
+	return ""
+}
+
 // installOneApp brings one library slug onto the dial: on the card, in a slot, turned on.
 // Each half asks the device first, so a re-press after any partial costs a read and not a
 // second copy, and an owner's hand-installed clock is honoured untouched — only its
@@ -1051,6 +1110,16 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 	// because the shelf is newer than both copies, and it pushes the shelf's bytes
 	// over a readable card file and a refused one alike (D38).
 	onCard := false
+	// uploaded: this press put the card copy there. A refusal of the install then takes it
+	// back off (bench integration-9b F29): an .orbapp the orb will not install, left on the
+	// card, is a file the Apps face lists as installable and the next press fails on again.
+	uploaded := false
+	refused := func(err error) error {
+		if uploaded {
+			s.takeBackRefused(ip, slug, send)
+		}
+		return err
+	}
 	if !force {
 		for _, row := range listing.Apps {
 			if row.Stem == slug {
@@ -1119,6 +1188,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 			return fmt.Errorf("writing %s to the card: %w", slug, plainDeviceErr(uerr, int(sentLast)))
 		}
 		send(installStep{Step: slug, Action: "uploaded"})
+		uploaded = true
 	}
 	if restoreOnly {
 		// The file the row already names is back on the card, and that is the whole
@@ -1155,7 +1225,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		// and a 409 same_version is never taken for the worker's 409.
 		if errors.As(err, &de) {
 			if _, detail, ok := de.AppRefusal(); ok {
-				return fmt.Errorf("the dial refused %s: %s", slug, detail)
+				return refused(fmt.Errorf("the dial refused %s: %s", slug, detail))
 			}
 		}
 		if !errors.As(err, &de) || !de.CardJobBusy() || time.Now().After(busyUntil) {
@@ -1216,7 +1286,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		// that read its presence as success would report installed over the dial's
 		// own sentence (k1-3's refusals are the whole point of the pair).
 		if err == nil && list.TryStem == slug && list.TryWhy != "" {
-			return fmt.Errorf("the dial refused %s: %s", slug, list.TryWhy)
+			return refused(fmt.Errorf("the dial refused %s: %s", slug, list.TryWhy))
 		}
 		if err == nil && deferred {
 			// the old row stands until the restart, so only the owed list says it copied
@@ -1273,7 +1343,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 			// on a board that has already said no.
 			for _, row := range list.Apps {
 				if row.Stem == slug && !row.OK {
-					return fmt.Errorf("the dial refused %s after the install: %s", slug, row.Why)
+					return refused(fmt.Errorf("the dial refused %s after the install: %s", slug, row.Why))
 				}
 			}
 		}
@@ -1288,6 +1358,22 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 			deadline = time.Now().Add(installWait) // one full extension, then the hard stop
 		}
 	}
+}
+
+// takeBackRefused erases the card copy of slug that this press uploaded and the orb then
+// refused to install (bench integration-9b F29), and says so on the run. A copy the erase
+// could not reach is said too: the owner removes it from the Apps face.
+func (s *Server) takeBackRefused(ip, slug string, send func(installStep)) {
+	card := "apps/" + slug + ".orbapp"
+	if _, err := s.device.SDRemove(ip, card, false); err != nil {
+		log.Printf("orb-manager: %s: the refused %s stays on the card: %s", ip, card, plainDeviceErr(err, 0))
+		send(installStep{Step: slug, Action: "checking",
+			Note: "the refused copy of " + slug + " is still on the card (" + plainDeviceErr(err, 0).Error() +
+				"): remove it from the Apps tab"})
+		return
+	}
+	send(installStep{Step: slug, Action: "checking",
+		Note: "took the refused copy of " + slug + " back off the card"})
 }
 
 // installedRow is the ledger's row for one slug, and the bool that says whether the ledger

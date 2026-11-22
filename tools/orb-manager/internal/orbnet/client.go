@@ -59,6 +59,10 @@ type Status struct {
 	// reads this before a large upload instead of sending megabytes the orb must drain on
 	// its one server task. An orb older than i9 never sends it: false, and the door decides.
 	Question bool `json:"question"`
+	// DevMode is K1-4's dev_mode, in both status frames: whether this boot installs an
+	// unsigned app. nil is an orb older than K1, which checks no signature at all (bench
+	// integration-9b F29: the seed asks it before it sends an unsigned app).
+	DevMode *bool `json:"dev_mode"`
 }
 
 // Client fetches orb JSON over plain HTTP with bounded timeouts.

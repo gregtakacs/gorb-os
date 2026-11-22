@@ -1,4 +1,13 @@
 {
   "format": 1,
-  "apps": []
+  "apps": [
+    {
+      "slug": "gallery",
+      "version": "v1.0.0",
+      "sha256": "5faabf101603b10c1a515d4752d7c1d2659b2a874831d77a95b88820dd809b5a",
+      "source": "gregtakacs/orb-apps gallery-v1.0.0 (dc983ad)",
+      "licence": "proprietary, free to use with gorb-os",
+      "os_min": "v1.9.0"
+    }
+  ]
 }

@@ -175,6 +175,13 @@
       while (!root.WatchEngine || !root.DialRenderer || !root.DialRenderer._) await new Promise(function (r) { setTimeout(r, 50); });
       var fams = ['700 31px "Cormorant Garamond"', 'italic 600 30px "Cormorant Garamond"', '600 40px "IBM Plex Sans"', '500 21px "IBM Plex Sans"', 'italic 600 30px "IBM Plex Sans"'];
       try { await Promise.race([Promise.all(fams.map(function (f) { return document.fonts.load(f); })), new Promise(function (r) { setTimeout(r, 4000); })]); } catch (e) { /* fallback faces */ }
+      /* The engine calls __assetDirty when a picture's bytes finish decoding. The class binds it
+       * in its componentDidMount, which the hosted editor never runs (DCLogic's is a no-op), so
+       * hosted it was never bound: a face built while a picture was still decoding -- the whole
+       * dial, a picture hand -- was kept for good, its faceKey blind to the bytes arriving, and
+       * the bake shipped the design's fallback look (Bronze, 2026-11-21: a cream face and blue
+       * Dauphine hands for Brass and Steam). Bound here, as the class binds it. */
+      root.__assetDirty = function () { if (ctl.ready) ctl.artDirty(); };
       ctl.ready = true;
       if (pending) { var p = pending; pending = null; adopt(p); }
       ctl.buildMovement(); ctl.startTimer(); notify();
@@ -367,6 +374,16 @@
         // the watch the host holds; a hand-over that rebuilds the movement is waited out
         var was = lastKey + '|' + handedKey; adopt(d);
         if (lastKey + '|' + handedKey !== was) await new Promise(function (r) { setTimeout(r, 300); });
+        // a picture the design names that is still decoding (an opened design's art is decoded
+        // after it is applied, and a 1024 px hand is re-encoded once more) is waited for: its
+        // arrival rebuilds the face through __assetDirty. One that never decodes stays lost, and
+        // the bake refuses it by name (artLost3)
+        var Ee = E(), ta = Date.now();
+        while (Date.now() - ta < root.ClockHost.ART_WAIT_MS) {
+          var fa = ctl.face(), lost = (fa && fa.artLost) || [];
+          if (!lost.some(function (l) { var a = Ee.assetGet(l.id); return a && !a.missing && !a.el; })) break;
+          await new Promise(function (r) { setTimeout(r, 100); });
+        }
         // the movement must be drawn before it is baked; it draws only while the window is
         // visible, so a wait is said, and one with no new frame in STALL_MS gives up in words
         var say = (o && o.say) || function () {}, t0 = Date.now(), moved = t0, seen = -1, told = '';
@@ -405,6 +422,6 @@
       overlay: function (c) { return h(Overlay, c); },
     },
   };
-  root.ClockHost = { STALL_MS: 15000, SAY_AFTER_MS: 2000, app: app, snap: function () { return ctl && snap(); }, ctl: function () { return ctl; }, templateSnap: templateSnap, scratchSnap: scratchSnap };
+  root.ClockHost = { STALL_MS: 15000, SAY_AFTER_MS: 2000, ART_WAIT_MS: 10000, app: app, snap: function () { return ctl && snap(); }, ctl: function () { return ctl; }, templateSnap: templateSnap, scratchSnap: scratchSnap };
   if (root.OrbHost) root.OrbHost.register(app);
 })(typeof window !== 'undefined' ? window : globalThis);

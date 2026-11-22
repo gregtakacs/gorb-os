@@ -89,6 +89,10 @@ check-editor:
 	cd apps/clock/editor/_selftest && $(NODE) headless-test.js
 	@# the same clock suite under an explicit host description: kind "hub" must change nothing
 	cd apps/clock/editor/_selftest && GORB_HOST='{"kind":"hub"}' NODE_OPTIONS="--require=$(CURDIR)/tools/orb-manager/web/runtime/_selftest/gorb-host-preload.js" $(NODE) headless-test.js
+	@# the bake as the orb shows it, against the editor's own picture: the hosted editor bakes
+	@# through the migration runner, and the theme painted as the orb paints it must match the
+	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
+	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js
 	@# the .orbtheme suite runs the Python baker as its reference: any python3 with pillow + numpy
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) headless-test.js
 	@# the browser baker's moving-row rules against theme_schema's and the shipped orb_clock3.c (32 rows, picked frames)

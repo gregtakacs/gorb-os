@@ -4592,6 +4592,18 @@
     // opaque static1 cull. Built only when a dial-hosted disc exists; else fall back to
     // the holed dial (no apertures to seal).
     F.dialSealed = lay.dialHoles.some((h) => h.seal) ? buildDial(design, lay, en, pal, G, true, artClipR(o), dialK).canvas : bd.canvas;
+    /* The pictures the design names that this face could not draw, because their bytes were
+     * not decoded when it was built: the stage then shows the fallback the design otherwise
+     * describes, but a bake of this face would ship that fallback as the theme. The bake reads
+     * this list and refuses (clock-logic artLost3), so a missing picture is a sentence, never a
+     * plausible-looking wrong dial (Bronze, 2026-11-21). */
+    F.artLost = [];
+    if (!design.noDial) {
+      if (design.wdArt && !assetReady(design.wdArt)) F.artLost.push({ slot: 'wd', id: design.wdArt });
+      else if (!design.wdArt) ['sf', 'mk'].forEach((p) => { const id = design[p + 'Art']; if (id && !assetReady(id)) F.artLost.push({ slot: p, id }); });
+    }
+    const hcs = handComps(design);
+    F.hands.forEach((h) => { const hc = hcs.find((c) => c.id === h.id) || {}; if (hc.art && !h.art && !h.marker) F.artLost.push({ slot: 'hand', hand: h.id, id: hc.art }); });
 
     /* The plate-slot backdrop under "no case" is NOT baked into the plate: the base frames
      * are banked once per movement and the opening can move while they are cached, and the

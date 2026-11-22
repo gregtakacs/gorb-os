@@ -2155,6 +2155,18 @@ class Component extends DCLogic {
         || this._mk !== this.mvKey()) return null;
     return { M, gt, B, fps, fc };
   }
+  /* A picture the design names that the face could not draw (WatchEngine face().artLost: its
+   * bytes were not decoded when the face was built) is refused in words. The stage may show the
+   * design's fallback for it, but a bake would ship that fallback as the theme: a cream face and
+   * plain hands that look plausible and are not the design (Bronze, 2026-11-21). */
+  artLost3(fc) {
+    const lost = (fc && fc.artLost) || [];
+    if (!lost.length) return null;
+    const what = { wd: 'the dial picture', sf: 'the dial surface picture', mk: 'the dial markings picture' };
+    const one = (l) => (l.slot === 'hand' ? 'the picture of hand ' + l.hand + ' (\u2018' + l.id + '\u2019)' : what[l.slot] + ' \u2018' + l.id + '\u2019');
+    return lost.map(one).join(', ') + ' did not reach the bake: ' + (lost.length > 1 ? 'their images are' : 'its image is')
+      + ' not loaded in this editor \u2014 reopen the design with its pictures, or remove ' + (lost.length > 1 ? 'them' : 'it');
+  }
   /* §49.15: the sweep's beat a banked dial ships — its plan's hand grid (7.5 names 8), once a
    * bake has priced the plans. A carriage keeps Oct 23's rule: its own beat binds the sweep. */
   sweepBeat3(pol) {
@@ -2220,6 +2232,8 @@ class Component extends DCLogic {
       return;
     }
     let M = s0.M, gt = s0.gt, B = s0.B, fps = s0.fps, fc = s0.fc;
+    const lost0 = this.artLost3(fc);
+    if (lost0) { this.setState({ status: 'Not baked: ' + lost0 }); return; }
     // Every comp the plan can plate: static art (custom windows, openings, engravings)
     // rides the plate frames; a planned row's own plates must not.
     const liveIds = plan.rows.map((r) => r.id);
@@ -2263,6 +2277,8 @@ class Component extends DCLogic {
       return;
     }
     M = s1.M; gt = s1.gt; B = s1.B; fps = s1.fps; fc = s1.fc;
+    const lost1 = this.artLost3(fc);
+    if (lost1) { this.setState({ status: 'Not baked: ' + lost1 }); return; }
     /* The plate is measured WITHOUT the carriage (hidden.cage): its orbit is not the
      * plate's motion, and pricing the plate off a swept circle refused the carriage
      * carrier on every orbital dial — then shipped the carriage frozen into the bank.
@@ -2656,6 +2672,32 @@ class Component extends DCLogic {
     const buf = new Uint8Array(len); let at = 0; for (const p of parts) { buf.set(p, at); at += p.length; }
     return G.crc32(buf) >>> 0;
   }
+  /* A picture hand's plane, trimmed to what it shows. handSpriteAsset draws the whole upload at
+   * the scale its tip needs (a 1024 px square, mostly transparent round a hand in the middle,
+   * lands as a 300-400 px square), and every texel of a row is theme data the orb holds in
+   * PSRAM at 3 bytes. So the row ships only the visible texels (alpha > 0) at the size the hand
+   * is drawn, with a 1 px margin, and the pivot carried into the cropped plane -- the device
+   * turns a row about its own pivot column wherever it sits in the plane (orb_clock3.c
+   * fill_sprite), so the crop moves nothing on the glass. The pivot is kept inside the plane
+   * (the row door refuses one outside it), so a hand whose arbour lies off its ink keeps the
+   * strip between them. The design and the stage keep the whole picture. */
+  trimArt3(c, px, py) {
+    const w = c.width, h = c.height, d = c.getContext('2d').getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!d[(y * w + x) * 4 + 3]) continue;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (x1 < 0) return { c, w, h, px, py };            // no ink at all: the row's own refusal, not this trim's
+    const M = 1;
+    x0 = Math.max(0, Math.min(x0 - M, px)); y0 = Math.max(0, Math.min(y0 - M, py));
+    x1 = Math.min(w - 1, Math.max(x1 + M, px)); y1 = Math.min(h - 1, Math.max(y1 + M, py));
+    const tw = x1 - x0 + 1, th = y1 - y0 + 1;
+    if (tw === w && th === h) return { c, w, h, px, py };
+    const t = document.createElement('canvas'); t.width = tw; t.height = th;
+    t.getContext('2d').drawImage(c, -x0, -y0);      // a straight copy of the stored texels
+    return { c: t, w: tw, h: th, px: px - x0, py: py - y0 };
+  }
   /* The seated hands and their cast shadows as bake rows (sprite, pivot, place, drive), through
    * the face's lens. One builder for the export (t3bake) and the live plan price (livePlan4), so
    * the price is of the rows the bake ships. */
@@ -2672,10 +2714,11 @@ class Component extends DCLogic {
       if (ROLE[h.id] === undefined || !h.sp) continue;
       const mo = (this.handComp(h.id, Dm) || {}).motion;
       if (mo && (mo.path === 'slide-x' || mo.path === 'slide-y')) continue;   // a slide rides the pointer table
-      const w = Math.max(1, Math.round(h.sp.c.width * K)), hh = Math.max(1, Math.round(h.sp.c.height * K)), px = Math.round(h.sp.px * K), py = Math.round(h.sp.py * K);
-      const c = document.createElement('canvas'); c.width = w; c.height = hh;
+      let w = Math.max(1, Math.round(h.sp.c.width * K)), hh = Math.max(1, Math.round(h.sp.c.height * K)), px = Math.round(h.sp.px * K), py = Math.round(h.sp.py * K);
+      let c = document.createElement('canvas'); c.width = w; c.height = hh;
       if (K === 1) c.getContext('2d').drawImage(h.sp.c, 0, 0);
       else { const cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(h.sp.c, 0, 0, w, hh); }
+      if (h.art) { const t = this.trimArt3(c, px, py); c = t.c; w = t.w; hh = t.h; px = t.px; py = t.py; }
       oth += w * hh * 3;
       /* The id is the hand's name in depthOrder: without it the baker could not find a slot
        * hand in the author's stack, and Skeleton's hour rode its seconds pointer's rung. */

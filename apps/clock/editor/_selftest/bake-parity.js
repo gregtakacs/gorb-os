@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+// bake-parity.js — the bake against the editor's own picture (owner, 2026-11-21: "the baker has
+// to bake it correctly so it looks correct on the dial").
+//
+//   node bake-parity.js [--chrome <path>] [--out <dir>] [--only <case>] [--design <file>]...
+//
+// Bronze, 2026-11-21: a design with a whole-dial picture and picture hands baked, through the
+// hosted editor, as the template's cream face and blue Dauphine hands, while the editor's stage
+// drew the pictures. Every suite then passed, because none of them looked at the baked theme the
+// way the orb shows it. This one does, end to end:
+//
+//   1. the clock editor is packed from this tree (orbsdk.py's editor_region, the region the hub
+//      and the site serve) and every case is baked through the migration runner
+//      (_runner/migrate.js --bake): host@1's page, clock-host.js's bake, the real door;
+//   2. bake-parity.page.js opens each design in the editor class, draws it with the engine at
+//      10:10:30 (the stage's compose, every layer on), paints the .orbtheme as the orb does at
+//      the same time (plate, rows turned about their pivots by their drive columns), and
+//      compares the two texel for texel.
+//
+// Cases: `pictures`, a whole-dial picture and two picture hands (drawn here, so the suite needs
+// no artwork); `drawn`, the same dial with its drawn hands; `skeleton`, the shelf's own theme
+// design; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
+// words instead of baking the fallback. --design adds a design file of your own as a case
+// (Brass and Steam, Bronze's design). --out keeps the bakes and writes one sheet per case
+// (editor on screen | baked, painted as the orb | difference). Needs Chromium and python3, like
+// svg-vectors.js; `make check-editor` runs it. Deliberately not headless-*.test.js.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const zlib = require('zlib');
+const { spawn, spawnSync } = require('child_process');
+
+const HERE = __dirname;
+const RP = require('./runtime-paths.js');
+const ROOT = RP.ROOT, RUNTIME = RP.RUNTIME, ED = path.dirname(HERE);
+const arg = (n, f) => { const i = process.argv.indexOf('--' + n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : f; };
+const args = (n) => process.argv.map((a, i) => (a === '--' + n ? process.argv[i + 1] : null)).filter(Boolean);
+const ONLY = arg('only', ''), OUT = arg('out', ''), PY = process.env.PY || 'python3';
+// 10:10:30 on a Tuesday: every hand apart, the seconds on the half
+const WHEN = [2026, 0, 6, 10, 10, 30];
+// the tolerances: a texel is "off" when a channel differs by more than 48 of 255 (the page's
+// BAD). The orb samples a turned row nearest and the stage draws it smoothed, so a hand's edge
+// is off by design; its body is not. A hand drawn wrong (a template hand for a picture hand)
+// puts most of its texels off; a dial drawn wrong puts most of the dial off.
+const MAX_OFF_PCT = 2.5, MAX_HAND_OFF_PCT = 25, MAX_MEAN = 10;
+
+function chromePath() {
+  const named = arg('chrome', process.env.CHROME || '');
+  if (named) return fs.existsSync(named) ? named : null;
+  for (const c of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable']) {
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      if (dir && fs.existsSync(path.join(dir, c))) return path.join(dir, c);
+    }
+  }
+  return null;
+}
+const CHROME = chromePath();
+if (!CHROME) {
+  console.log('no Chromium: pass --chrome <path>, set CHROME, or put chromium, chromium-browser or google-chrome on PATH');
+  process.exit(2);
+}
+
+let fails = 0, checked = 0;
+const ok = (c, n, x) => {
+  checked++;
+  if (!c || process.env.VERBOSE) console.log((c ? 'PASS ' : 'FAIL ') + n + (x !== undefined ? '  [' + x + ']' : ''));
+  if (!c) fails++;
+};
+
+// ---- PNG, for the fixture pictures ---------------------------------------------------------
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function png(w, h, px) {                                  // px(x, y) -> [r, g, b, a]
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 4 + 1)] = 0;
+    for (let x = 0; x < w; x++) { const v = px(x, y), o = y * (w * 4 + 1) + 1 + x * 4; raw[o] = v[0]; raw[o + 1] = v[1]; raw[o + 2] = v[2]; raw[o + 3] = v[3]; }
+  }
+  const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc32(td)); return Buffer.concat([l, td, c]); };
+  const ih = Buffer.alloc(13); ih.writeUInt32BE(w, 0); ih.writeUInt32BE(h, 4); ih[8] = 8; ih[9] = 6;
+  return 'data:image/png;base64,' + Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+}
+/* The fixture pictures carry what owners' exports do: texels too faint to see (alpha under the
+ * engine's INVISIBLE_ALPHA) round the art. The engine drops those on load and decodes the picture
+ * a second time (watch-engine.js assetLoad), which is the late arrival that left Bronze's bake
+ * with the fallback dial and hands: a picture whose bytes land after the face was built. */
+// and a photograph's grain, so their bytes are a photograph's size and take a photograph's time
+// to decode and re-encode (Brass and Steam's dial is 274 KB, its hands 70-95 KB)
+const grain = (x, y) => { let h = (x * 374761393 + y * 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) & 15) - 8; };
+// the whole dial: twelve coloured sectors and dark rings, opaque inside the dial, so a dial drawn
+// wrong is seen; its corners, outside the glass, carry the faint texels
+const dialPng = () => png(466, 466, (x, y) => {
+  const dx = x - 233, dy = y - 233, r = Math.hypot(dx, dy), s = Math.floor(((Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI)) * 12) % 12;
+  if (r > 240) return [60, 60, 60, 3];
+  if (Math.abs(r % 36 - 18) < 2) return [30, 24, 20, 255];
+  const g = grain(x, y);
+  return s % 2 ? [196 + g, 120 + s * 8 + g, 60 + g, 255] : [60 + g, 110 + s * 6 + g, 170 + g, 255];
+});
+// a hand picture as owners upload them: 1024 square, transparent, the arbour at the centre and the
+// hand standing up from it, 4x4 supersampled so its edges carry partial alpha, in a faint halo
+const handPng = (tip, wBase, col) => png(1024, 1024, (x, y) => {
+  let n = 0;
+  for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) {
+    const X = x + (sx + 0.5) / 4 - 512, Y = y + (sy + 0.5) / 4 - 512;
+    const hub = X * X + Y * Y <= 26 * 26, tail = Y >= 0 && Y <= 90 && Math.abs(X) <= 9;
+    const blade = Y <= 0 && Y >= -tip && Math.abs(X) <= wBase * (1 + Y / tip) + 2;
+    if (hub || tail || blade) n++;
+  }
+  if (n) { const g = grain(x, y); return [col[0] + g, col[1] + g, col[2] + g, Math.round(255 * n / 16)]; }
+  const X = x + 0.5 - 512, Y = y + 0.5 - 512, near = X * X + Y * Y <= 30 * 30 || (Y >= -tip - 4 && Y <= 94 && Math.abs(X) <= wBase + 6);
+  return near ? [col[0], col[1], col[2], 3] : [0, 0, 0, 0];         // the faint halo
+});
+
+// ---- the designs ---------------------------------------------------------------------------
+function makeCases(dir) {
+  require('./headless-stub.js');
+  const E = global.WatchEngine, G = global.GorbBake;
+  global.React = { createRef: () => ({ current: null }) };
+  require('../clock-logic.js');
+  const DCLogic = function () { };
+  DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
+  const Comp = global.ClockLogic(DCLogic);
+  const ej = JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8'));
+  const docOf = async (key, edit, name) => {
+    const P = E.PRESETS[key], it = new Comp({});
+    it.ready = true; it.rendering = false;
+    Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}) }, train: P.train || 'classic',
+      caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name });
+    const d = JSON.parse(JSON.stringify(P.design)); if (edit) edit(d);
+    it.state.designs = { [key]: E.canonDesign(d) };
+    return Object.assign({ format: 'wc-design', schema: ej.schema, app: 'clock' }, await it.designContent(false));
+  };
+  const handsOf = (d) => (d.comps || []).filter((c) => c.type === 'hand' && (c.host || 'dial') === 'dial');
+  /* the pictures case is Bronze's shape: a whole-dial picture, picture hands, and no other part.
+   * No part (nor a hand's printed scale) names a face the page has still to load, so nothing re-keys the face once the
+   * pictures land: the face built while they decoded is the one a bake meets, unless their
+   * arrival rebuilds it (the hosted __assetDirty) */
+  const pictures = (d) => {
+    d.comps = (d.comps || []).filter((c) => c.type === 'hand').map((c) => { const h = Object.assign({}, c); delete h.scale; return h; });
+    d.wdArt = 'pd-dial';
+    handsOf(d).forEach((h) => {
+      if (h.shows === 'hour') Object.assign(h, { art: 'pd-hour', pivotX: 512, pivotY: 512, zoom: 1, style: 'auto' });
+      if (h.shows === 'minute') Object.assign(h, { art: 'pd-minute', pivotX: 512, pivotY: 512, zoom: 1, style: 'auto' });
+    });
+  };
+  const ASSETS = [
+    { id: 'pd-dial', name: 'dial.png', mime: 'image/png', kind: 'png', dataUrl: dialPng() },
+    { id: 'pd-hour', name: 'hour.png', mime: 'image/png', kind: 'png', dataUrl: handPng(330, 22, [212, 160, 23]) },
+    { id: 'pd-minute', name: 'minute.png', mime: 'image/png', kind: 'png', dataUrl: handPng(450, 16, [32, 178, 170]) },
+  ];
+  return (async () => {
+    const out = [];
+    const put = (name, doc, extra) => { const f = path.join(dir, name + '.orbdesign'); fs.writeFileSync(f, JSON.stringify(doc)); out.push(Object.assign({ name, file: f }, extra || {})); };
+    const pic = await docOf('sectional', pictures, 'Parity pictures');
+    if (!(pic.design.wdArt === 'pd-dial' && handsOf(pic.design).filter((h) => h.art).length === 2)) throw new Error('the pictures case lost its pictures: ' + JSON.stringify(handsOf(pic.design)));
+    put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true });
+    put('drawn', await docOf('sectional', null, 'Parity drawn'));
+    const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
+    put('skeleton', JSON.parse(Buffer.from(sk.design).toString('utf8')));
+    // its own id: the engine's picture store keeps an id it has met, so pd-dial would be the good one
+    const lost = JSON.parse(JSON.stringify(pic));
+    lost.design.wdArt = 'pd-dial-lost';
+    lost.assets = ASSETS.map((a) => (a.id === 'pd-dial' ? Object.assign({}, a, { id: 'pd-dial-lost', dataUrl: 'data:image/png;base64,AAAA' }) : a));
+    put('lost-picture', Object.assign(lost, { themeName: 'Parity lost' }), { refuse: /the dial picture ‘pd-dial-lost’ did not reach the bake/ });
+    args('design').forEach((f) => { const n = path.basename(f).replace(/\.[^.]+$/, ''); const t = path.join(dir, n + '.orbdesign'); fs.copyFileSync(f, t); out.push({ name: n, file: t, own: true }); });
+    return out.filter((c) => !ONLY || c.name === ONLY);
+  })();
+}
+
+// ---- the packed editor and the runner's bakes ---------------------------------------------
+function pack(dir) {
+  const py = [
+    'import io, sys, zipfile',
+    'sys.path.insert(0, sys.argv[1] + "/apps/sdk")',
+    'import orbsdk as o',
+    'd = sys.argv[1] + "/apps/clock"; m = o.manifest(d)',
+    'zipfile.ZipFile(io.BytesIO(o.editor_region(d, m, o.version(d)))).extractall(sys.argv[2])',
+  ].join('\n');
+  const r = spawnSync(PY, ['-c', py, ROOT, dir], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error('packing the clock editor failed: ' + (r.stderr || r.stdout).slice(-400));
+}
+function bake(editor, outDir, files, json) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(RUNTIME, '_runner', 'migrate.js'), '--runtime', RUNTIME, '--editor', editor,
+      '--chrome', CHROME, '--bake', outDir, '--json', json, '--timeout', '900'].concat(files), { stdio: ['ignore', 'pipe', 'pipe'] });
+    let log = ''; child.stdout.on('data', (d) => { log += d; }); child.stderr.on('data', (d) => { log += d; });
+    child.on('exit', () => { let j = null; try { j = JSON.parse(fs.readFileSync(json, 'utf8')); } catch (e) { /* the log says */ } resolve({ log, json: j }); });
+  });
+}
+
+// ---- the comparison page -------------------------------------------------------------------
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2' };
+const PAGE = ['<!doctype html><meta charset="utf-8"><title>bake-parity</title>',
+  '<link rel="stylesheet" href="/rt/vendor/fonts.css"><body>',
+  '<script>window.React = { createRef: () => ({ current: null }) };</script>',
+  ...['/ed/dial-renderer.js', '/ed/watch-engine.js', '/ed/stack.js', '/ed/sound-engine.js', '/rt/baker@1/orbtheme-baker.js',
+    '/rt/theme@1/send.js', '/rt/theme@1/session.js', '/rt/theme@1/preview.js', '/rt/theme@1/measure.js', '/ed/clock-logic.js',
+    '/ed/_selftest/bake-parity.page.js'].map((s) => '<script src="' + s + '"></script>')].join('\n');
+function compare(cases) {
+  return new Promise((resolve) => {
+    let done = null, child = null;
+    const file = (base, rel) => { const f = path.resolve(base, rel); return f.startsWith(base) && fs.existsSync(f) && fs.statSync(f).isFile() ? f : null; };
+    const srv = http.createServer((req, res) => {
+      const u = decodeURIComponent(req.url.split('?')[0]);
+      const send = (code, body, type) => { res.writeHead(code, { 'content-type': type || 'text/plain' }); res.end(body); };
+      if (req.method === 'POST' && u === '/done') {
+        let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { send(200, 'ok'); try { done = JSON.parse(b); } catch (e) { done = [{ name: '(page)', error: 'unreadable result' }]; } if (child) child.kill('SIGKILL'); });
+        return;
+      }
+      if (u === '/' || u === '/page.html') return send(200, PAGE, TYPES['.html']);
+      if (u === '/cases') return send(200, JSON.stringify({ when: WHEN, cases: cases.map((c, i) => ({ name: c.name, doc: '/case/' + i + '/doc', bake: '/case/' + i + '/bake' })) }), TYPES['.json']);
+      let m = /^\/case\/(\d+)\/(doc|bake)$/.exec(u);
+      if (m) { const c = cases[+m[1]]; return send(200, fs.readFileSync(m[2] === 'doc' ? c.file : c.bake), m[2] === 'doc' ? TYPES['.json'] : 'application/octet-stream'); }
+      let f = null;
+      if (u.startsWith('/ed/')) f = file(ED, u.slice(4));
+      else if (u.startsWith('/rt/')) f = file(RUNTIME, u.slice(4)) || file(path.join(RUNTIME, 'vendor'), u.slice(4).replace(/^vendor\//, ''));
+      if (!f) return send(404, 'no ' + u);
+      send(200, fs.readFileSync(f), TYPES[path.extname(f)] || 'application/octet-stream');
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'bake-parity-chrome-'));
+      child = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--user-data-dir=' + prof,
+        '--virtual-time-budget=3600000', '--dump-dom', 'http://127.0.0.1:' + srv.address().port + '/page.html'], { stdio: ['ignore', 'ignore', 'ignore'] });
+      const timer = setTimeout(() => { if (child) child.kill('SIGKILL'); }, 900000);
+      child.on('exit', () => {
+        clearTimeout(timer); srv.close();
+        try { fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* tmp */ }
+        resolve(done || [{ name: '(page)', error: 'the browser ended before the page reported' }]);
+      });
+    });
+  });
+}
+
+(async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bake-parity-'));
+  const work = OUT ? path.resolve(OUT) : tmp;
+  fs.mkdirSync(path.join(work, 'designs'), { recursive: true }); fs.mkdirSync(path.join(work, 'bakes'), { recursive: true });
+  try {
+    const cases = await makeCases(path.join(work, 'designs'));
+    pack(path.join(tmp, 'editor'));
+    const b = await bake(path.join(tmp, 'editor'), path.join(work, 'bakes'), cases.map((c) => c.file), path.join(tmp, 'runner.json'));
+    const res = (b.json && b.json.results) || [];
+    const bakeOf = (c) => res.find((r) => r.file === c.file) || {};
+    for (const c of cases) {
+      const r = bakeOf(c), f = path.join(work, 'bakes', c.name + '.orbtheme');
+      if (c.refuse) { ok(typeof r.bake === 'string' && c.refuse.test(r.bake) && !fs.existsSync(f), c.name + ': a picture that cannot be drawn refuses the bake in words', r.bake); continue; }
+      ok(typeof r.bake === 'number' && fs.existsSync(f), c.name + ': the hosted editor bakes it', typeof r.bake === 'number' ? r.bake + ' B' : r.bake || b.log.slice(-300));
+      if (fs.existsSync(f)) c.bake = f;
+    }
+    const shown = await compare(cases.filter((c) => c.bake));
+    for (const s of shown) {
+      if (s.error) { ok(false, s.name + ': the page compared it', s.error.slice(0, 400)); continue; }
+      const c = cases.find((x) => x.name === s.name), st = s.stats;
+      if (OUT) fs.writeFileSync(path.join(work, s.name + '-sheet.png'), Buffer.from(s.sheet.split(',')[1], 'base64'));
+      const tag = st.offPct + '% of the dial off, ' + st.handOffPct + '% of the hands, mean ' + st.mean + ', art bank ' + s.artSize + ' B';
+      console.log('     ' + s.name + ': ' + tag + (s.unposed.length ? ', rows not posed: ' + s.unposed.join(',') : ''));
+      ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
+      ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
+      ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
+      if (c && c.pictures) {
+        // the trim: a picture hand's plane is its ink at drawn size and a 1 px margin, no square
+        const pic = s.rows.filter((r) => r.src === 'hour12' || r.src === 'minute');
+        const loose = pic.filter((r) => !r.ink || r.ink[0] > 2 || r.ink[1] > 2 || r.w - r.ink[2] > 2 || r.h - r.ink[3] > 2 || (r.w === r.h && r.w >= 300));
+        ok(pic.length === 2 && !loose.length, s.name + ': each picture hand ships trimmed to its ink', pic.map((r) => r.src + ' ' + r.w + 'x' + r.h + ' ink ' + JSON.stringify(r.ink)).join('; '));
+      }
+    }
+    console.log(fails ? 'RESULT: FAIL ' + fails + ' of ' + checked : 'RESULT: PASS  ' + checked + ' checks' + (OUT ? ' (sheets in ' + work + ')' : ''));
+  } catch (e) {
+    console.log('FAIL threw ' + (e && e.stack || e)); fails++;
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* tmp */ }
+  }
+  process.exit(fails ? 1 : 0);
+})();

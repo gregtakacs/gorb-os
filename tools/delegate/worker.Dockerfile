@@ -14,11 +14,15 @@
 # Use:    DELEGATE_IMAGE=delegate-worker-gorb:local delegate run|chain ...
 FROM delegate-worker:local
 
+# The exact clang build: the shelf check is byte-for-byte on its output. apt.llvm.org drops old
+# builds, so when this pin stops resolving the build fails loudly; bump it on purpose and re-run
+# the shelf check, never unpin it.
+ARG LLVM_DEB=1:21.1.8~++20251221032947+2078da43e25a-1~exp1~20251221153113.67
 RUN apt-get update && apt-get install -y --no-install-recommends gnupg zlib1g-dev python3-pil python3-numpy tzdata \
  && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg \
  && echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-21 main" \
       > /etc/apt/sources.list.d/llvm-21.list \
- && apt-get update && apt-get install -y --no-install-recommends clang-21 lld-21 \
+ && apt-get update && apt-get install -y --no-install-recommends "clang-21=${LLVM_DEB}" "lld-21=${LLVM_DEB}" \
  && rm -rf /var/lib/apt/lists/* \
  && /usr/lib/llvm-21/bin/clang --version | head -1
 
@@ -38,7 +42,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && git clone --depth 1 --branch v5.5.6 --recursive --shallow-submodules \
       https://github.com/espressif/esp-idf.git /opt/esp/esp-idf \
  && IDF_TOOLS_PATH=/opt/esp/tools /opt/esp/esp-idf/install.sh esp32s3 \
- && chmod -R a+rX /opt/esp
+ && chmod -R a+rX /opt/esp \
+ && mkdir -p /opt/esp/tools/root_managed_components \
+ && chmod 1777 /opt/esp/tools/root_managed_components
+# IDF 5.5's component manager writes root_managed_components under IDF_TOOLS_PATH on every
+# configure; the worker runs as a normal user (CI runs as root), so it must be writable.
 ENV IDF_PATH=/opt/esp/esp-idf IDF_TOOLS_PATH=/opt/esp/tools
 
 # For the system Python the host suites run on: tzdata at CI's pin (the zone-rule suites), and

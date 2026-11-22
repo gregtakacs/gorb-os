@@ -169,4 +169,4 @@ separate licence-check tool in the tree; `host_vendored_shelf_test.py` asserts t
   its NOTICES file) to its own tag, and never publishes to the site or signs with the release key.
 - **A vendored app has no shelf default theme** until one actually needs it (it would need a
   vendored `.orbtheme` too).
-- The NOTICE wording ("proprietary, free to use with gorb-os") is still the owner's to settle.
+- The NOTICE wording ("proprietary, free to use with gorb-os") stands for now (owner, 2026-11-22).

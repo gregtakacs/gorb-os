@@ -62,7 +62,7 @@
 #include "orb_map_credit.h"     /* radar-plan §2.4: the first map drawn shows the credit */
 #include "orb_map_raster.h"     /* ORB_MAP_W: a view's raster, drawn onto the live layer */
 #include "../gallery/orb_photos.h"  /* gal2-3: the two-plane photo viewer, the photo_* imports */
-#include "../gallery/orb_photo.h"   /* gal2-4: orb_photo_gen(), the one import served from the engine */
+#include "../gallery/orb_photo.h"   /* §71.5: the owner test and the glass take in wasm_service */
 #include "esp_timer.h"
 #include <setjmp.h>
 #include "esp_expression_with_stack.h"   /* the guest's own native stack, below */
@@ -1571,7 +1571,7 @@ m3ApiRawFunction(imp_photo_gen)               /* i32 photo_gen(void) — moves w
     m3ApiReturnType(int32_t);
     CALLER();
     PHOTO_GATE(ORB_PHOTOS_DENIED);
-    m3ApiReturn((int32_t)orb_photo_gen());
+    m3ApiReturn(orb_photos_gen(slot_index(s)));    /* §71.3: 0 unless this app owns the index */
 }
 
 m3ApiRawFunction(imp_photo_show)              /* i32 photo_show(i32 i) — queue ready-photo i */
@@ -2733,6 +2733,13 @@ bool orb_photos_on_glass(int slot)
     return s_slot[slot].on_glass;
 }
 
+/* §71.3: the photo binds' scope step asks whose slot this is, by its registered slug. */
+const char *orb_photos_slot_slug(int slot)
+{
+    if (slot < 0 || slot >= WASM_N_SLOTS || s_slot[slot].app == NULL) return NULL;
+    return s_slot[slot].app->slug;
+}
+
 static void wasm_service(orb_app_t *app)
 {
     static bool reclaim_set;
@@ -2757,6 +2764,12 @@ static void wasm_service(orb_app_t *app)
          * swaps on its own). */
         orb_photos_service(slot_index(s));
         orb_photos_note_glass(slot_index(s), s->on_glass);
+        /* §71.5: a photo app coming onto the glass rebuilds the engine's index from its own
+         * folder at once, not at its first bind. Per tick: one mask test for an app without the
+         * permission, one strcmp for the owner; never the broker's gate (it counts and logs). */
+        if (s->on_glass && (orb_svc_grants(app) & (1u << CAP_PHOTOS)) &&
+            !orb_photo_owner_is(app->slug))
+            (void)orb_photo_use(app->slug);
     }
 }
 

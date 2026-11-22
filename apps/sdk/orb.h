@@ -536,7 +536,11 @@ ORB_IMPORT("press_lent")  int32_t orb_press_lent(void);         /* sig i(): how 
  *                 conversion; a card pulled while loading moves it to NOCARD, a failed
  *                 read to NONE
  *   HIDDEN  -7   show, ready and nudge while this app is off the glass (ruling 17): nothing
- *                 is read, allocated or queued. count and gen still answer off the glass */
+ *                 is read, allocated or queued. count and gen still answer off the glass while
+ *                 this app's photos are the index. It is also every photo and album call's
+ *                 answer (photo_gen answers 0) while the photo index belongs to another photo
+ *                 app: this app is off the glass, or for a moment while another photo app's
+ *                 page is in use. */
 enum { ORB_PHOTOS_OK = 0, ORB_PHOTOS_DENIED = -1, ORB_PHOTOS_NOCARD = -2,
        ORB_PHOTOS_RANGE = -3, ORB_PHOTOS_NOROOM = -4, ORB_PHOTOS_NONE = -5,
        ORB_PHOTOS_LOADING = -6, ORB_PHOTOS_HIDDEN = -7 };

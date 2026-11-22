@@ -425,6 +425,9 @@ void orb_press_drop(int slot) { g_press_drop_slot = slot; }
  * same key the imports and the uninstall wipe use. */
 int g_photos_release_slot = -999;
 void orb_photos_release(int s) { g_photos_release_slot = s; }
+/* §71.6: the same revoke lets the photo engine go of the app's tree */
+char g_photo_forget_slug[32];
+void orb_photo_forget(const char *slug) { snprintf(g_photo_forget_slug, sizeof g_photo_forget_slug, "%s", slug); }
 
 /* ---- the theme leaves: the shipped package manager, scripted ---------------- */
 int g_tscan_calls;
@@ -701,10 +704,12 @@ int main(int argc, char **argv)
     CK("revoking the photos cap released the plane pair with the flash slot",
        orb_svc_set_grant(A, CAP_PHOTOS, false) == ESP_OK &&
        g_photos_release_slot == 2);
+    CK("§71.6: and the photo engine let go of that app's tree", !strcmp(g_photo_forget_slug, "alpha"));
+    g_photo_forget_slug[0] = 0;
     g_photos_release_slot = -999;
     CK("and re-granting it released nothing (a grant opens a door, it does not clear one)",
        orb_svc_set_grant(A, CAP_PHOTOS, true) == ESP_OK &&
-       g_photos_release_slot == -999);
+       g_photos_release_slot == -999 && g_photo_forget_slug[0] == 0);
     CK("power refused after the revoke",
        S->power_request(A, 5, true) == ESP_ERR_NOT_ALLOWED);
     CK("leaf untouched behind the closed gate, refusal counted and marked",

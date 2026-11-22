@@ -2880,7 +2880,7 @@ def lint_album_engine(text):
     if fn is None:
         return bad + ["orb_photo_index_edit is where this lint looks"]
     body = fn.group(0)
-    lo, ed = body.find("gal_index_load(NULL, gal_epoch_now())"), body.find("gal_index_edit(&gal_ix")
+    lo, ed = body.find("if (!gal_index_load(NULL, e0))"), body.find("gal_index_edit(&gal_ix")
     if lo < 0 or ed < 0 or lo > ed:
         bad.append("the edit is made before index.bin is reloaded: an unwalked boot saves nothing")
     if "gal_sel_album = (int8_t)(sel == 0xFF ? 0 : sel);" not in body:
@@ -3506,6 +3506,28 @@ def lint_owner_epoch(text):
     if ld is None or "if (gal_epoch != epoch) {" not in ld.group(0) or \
             ld.group(0).find("if (gal_epoch != epoch) {") > ld.group(0).find("gal_index_unpack(raw, n, &gal_ix"):
         bad.append("the index load unpacks a tree's file over a switched index")
+    tal = body.find("const bool same = gal_epoch == e0;")
+    tal_w = body.find("        if (same) {\n            gal_walk_folders = wfld;")
+    if tal < 0 or tal_w < 0 or not tal < tal_w:
+        bad.append("the walk's tallies are published without re-reading the epoch")
+    ie = re.search(r"esp_err_t orb_photo_index_edit\(int op[^\n]*\n\{[\s\S]*?\n\}", text)
+    if ie is None or "if (gal_epoch_now() != e0) return ESP_ERR_INVALID_STATE;" not in ie.group(0) \
+            or ie.group(0).find("if (gal_epoch_now() != e0) return ESP_ERR_INVALID_STATE;") > \
+            ie.group(0).find("return gal_index_save() ? ESP_OK : ESP_FAIL;"):
+        bad.append("the album edit saves an index a switch emptied under it")
+    ps = re.search(r"static void gal_plane_serve\(uint8_t slot, uint32_t seq\)\n\{[\s\S]*?\n\}", text)
+    if ps is None:
+        bad.append("gal_plane_serve is where the plane half of this lint looks")
+    else:
+        pb = ps.group(0)
+        rd = pb.find("fail = gal_plane_read(slot, seq, false, plane")
+        rc = pb.find("if (gal_epoch_now() != ep_ask) {")
+        fl = pb.find("if (stale && !gone) {")
+        if rd < 0 or rc < 0 or fl < 0 or not rd < rc < fl:
+            bad.append("a plane read the owner moved under is answered, or flips the new tree's row")
+    tm = re.search(r"static void gal_timer_cb\(void \*arg\)\n\{[\s\S]*?\n\}", text)
+    if tm is None or "if (owned) gal_job(GAL_JOB_ALL, 0);" not in tm.group(0):
+        bad.append("the re-walk timer posts a pass with no owner")
     for lit in ('"/Photos', "apps/gallery", '"gallery"'):
         if lit in text:
             bad.append("the engine still names %s (§71.8: no migration, no fixed tree)" % lit)
@@ -5574,6 +5596,22 @@ def ck_owner(ed, tmp):
     s7 = st()
     check(s7["claimed"] == "-" and s7["deferred"] == "-" and s7["owner"] == "c_app",
           "§71: the unclaim applies the waiting use (%s)" % s7)
+    ed.ask("oforce " + FX_SLUG)
+    check(ed.ask("oclaim " + FX_SLUG) == "oclaim 0", "§71: the owner claims its own window")
+    ed.ask("oforget " + FX_SLUG)
+    f1 = st()
+    check(f1["owner"] == "-" and f1["applied"] == FX_SLUG and f1["last"] == "3",
+          "§71: a forget of the claimed app moves the owner and sends the switch (%s)" % f1)
+    ed.ask("oapply")
+    f2 = st()
+    check(f2["applied"] == FX_SLUG and f2["dir"] == "/sd/images/" + FX_SLUG,
+          "§71: the worker never applies a switch inside another app's window (%s)" % f2)
+    ed.ask("ounclaim")
+    f3 = st()
+    check(f3["claimed"] == "-" and f3["last"] == "3" and int(f3["jobs"]) == int(f2["jobs"]) + 1,
+          "§71: the unclaim sends the switch the window held off (%s)" % f3)
+    ed.ask("oapply")
+    check(st()["applied"] == "-", "§71: after the window the forget lands: no tree")
     check(ed.ask("oclaim ../x") == "oclaim %d" % 0x102, "§71: a claim of a bad slug is INVALID_ARG")
     ed.ask("oforce " + FX_SLUG)
     check(ed.ask("oclaim d_app") == "oclaim %d" % 0x107 and st()["claimed"] == "-",
@@ -6316,6 +6354,18 @@ LINT_MUTATIONS = [
     ("§71: the index load unpacks over a switched index", lint_owner_epoch, PHOTO_C,
      "    if (gal_epoch != epoch) {                    /* §71: the owner moved: this tree's file is",
      "    if (0) {                    /* §71: the owner moved: this tree's file is"),
+    ("§71: the walk's tallies land in another owner's state page", lint_owner_epoch, PHOTO_C,
+     "        if (same) {\n            gal_walk_folders = wfld;",
+     "        if (1) {\n            gal_walk_folders = wfld;"),
+    ("§71: the album edit saves an index a forget emptied", lint_owner_epoch, PHOTO_C,
+     "    if (gal_epoch_now() != e0) return ESP_ERR_INVALID_STATE;   /* §71: a forget or use emptied",
+     "    /* §71: a forget or use emptied"),
+    ("§71: a plane read under a switch is answered OK", lint_owner_epoch, PHOTO_C,
+     "    if (gal_epoch_now() != ep_ask) {                     /* §71: the owner moved during the read:",
+     "    if (0) {                     /* §71: the owner moved during the read:"),
+    ("§71: the re-walk timer wakes a pass with no owner", lint_owner_epoch, PHOTO_C,
+     "    if (owned) gal_job(GAL_JOB_ALL, 0);",
+     "    gal_job(GAL_JOB_ALL, 0);"),
     ("main/net reaches for the ROM decoder again", lint_net_purity, NET_C,
      '#include "orb_net.h"', '#include "rom/tjpgd.h"\n#include "orb_net.h"'),
     ("the close after a failed open leaves the hold", lint_locks, PHOTO_C,
@@ -6533,7 +6583,7 @@ LINT_MUTATIONS = [
      "    if (name != NULL && !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;",
      "    if (name != NULL && !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;"),
     ("the index edit runs on an unloaded index", lint_album_engine, PHOTO_C,
-     "    if (!gal_index_load(NULL, gal_epoch_now())) return ESP_ERR_NO_MEM;\n", ""),
+     "    if (!gal_index_load(NULL, e0)) return ESP_ERR_NO_MEM;\n", ""),
     ("the selection stays on a slot that moved", lint_album_engine, PHOTO_C,
      "        gal_sel_album = (int8_t)(sel == 0xFF ? 0 : sel);", "        (void)sel;"),
     ("the edit is never saved (the next pass reloads the old file)", lint_album_engine, PHOTO_C,
@@ -6593,9 +6643,11 @@ LINT_MUTATIONS = [
      "        gal_yield_page();"),
     ("the viewer refuses to show again while a page holds the card", lint_page_terms, PHOTOS_C,
      "    trans_finish(slot, p, 1);             // §1.3, and ruling 24's glance is instant: "
-     "a quick look never dissolves\n    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN;"
+     "a quick look never dissolves\n    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;\n"
+     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN;"
      " goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;",
-     "    trans_finish(slot, p, 1);\n    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN;"
+     "    trans_finish(slot, p, 1);\n    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;\n"
+     "    if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN;"
      " goto out; }\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n"
      "    if (orb_photo_page_live()) { r = ORB_PHOTOS_DENIED; goto out; }"),
     ("the settings document starts renewing the page's lease", lint_page_terms, NET_C,

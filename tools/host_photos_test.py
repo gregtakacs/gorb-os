@@ -134,6 +134,10 @@ int32_t orb_photo_album_count(void);
 int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap);
 int32_t orb_photo_album_photos(int32_t i);
 int32_t orb_photo_album_select(int32_t i);
+/* §71.5: the owner API the scope step asks */
+bool orb_photo_owner_is(const char *slug);
+bool orb_photo_use(const char *slug);
+uint32_t orb_photo_gen(void);
 """,
     "gfx/orb_glass.h": r"""
 #pragma once
@@ -271,6 +275,20 @@ int32_t orb_photo_album_name(int32_t i, char *buf, int32_t cap) {
     return (int32_t)strlen(ab_nm_txt); }
 int32_t orb_photo_album_photos(int32_t i) { ab_ph_c++; (void)i; return ab_ph; }
 int32_t orb_photo_album_select(int32_t i) { ab_sel_c++; (void)i; return ab_sel; }
+/* ---- fakes: §71's owner and the slot-slug seam ------------------------------------
+ * Every slot is app "aa" and "aa" owns the engine unless a check says otherwise, so the
+ * suite's older checks run exactly as they did before the scope step existed. use() records
+ * what it was asked and answers the scripted verdict, taking the engine when it is true. */
+static char fx_owner[32] = "aa", fx_slug[8][32], use_last[32] = "-";
+static int fx_use_ok = 1, use_c, gen_c;
+bool orb_photo_owner_is(const char *slug) { return slug && fx_owner[0] && strcmp(fx_owner, slug) == 0; }
+bool orb_photo_use(const char *slug) { use_c++; snprintf(use_last, sizeof use_last, "%s", slug);
+    if (fx_use_ok) snprintf(fx_owner, sizeof fx_owner, "%s", slug);
+    return fx_use_ok != 0; }
+uint32_t orb_photo_gen(void) { gen_c++; return 42u; }
+const char *orb_photos_slot_slug(int slot) {
+    if (slot < 0 || slot >= 8 || strcmp(fx_slug[slot], "-") == 0) return NULL;
+    return fx_slug[slot]; }
 /* ---- fakes: LVGL and the page screens --------------------------------------
  * gal7: every pose property is recorded PER OBJECT (the transition's witnesses must say
  * what img and img2 are each doing), and nmax records the worst case the design's memory
@@ -352,11 +370,13 @@ static int dslot;                                  /* the D dump's window (gal7)
  * A slot i kind ms (swap, gal7) | J slot (the D dump's window)
  * L slot (release) | U slot (unbind) | N slot dx dy (nudge) | P slot (ready)
  * T slot (count) | Y slot (app_bytes) | O slot (service) | D (state dump)
- * G slot i (glance) | F us (set the settle's clock) | R (orb_photos_debug's own string)  */
+ * G slot i (glance) | F us (set the settle's clock) | R (orb_photos_debug's own string)
+ * §71: w slot slug ("-" = an empty slot) | o owner ("-" = none) | x use-verdict | g slot (gen)
+ *      e (the owner dump: owner, use calls, its last slug, gen calls, engine reads)  */
 int main(int argc, char **argv)
 {
     (void)argc;
-    for (int i = 0; i < 8; i++) { screens[i].kind = 1; screens[i].idx = i; }
+    for (int i = 0; i < 8; i++) { screens[i].kind = 1; screens[i].idx = i; snprintf(fx_slug[i], 32, "aa"); }
     for (int i = 1; i < argc; i++) {
         const char *o = argv[i];
         int a = 0, b = 0, c = 0;
@@ -410,6 +430,15 @@ int main(int argc, char **argv)
         else if (o[0] == 'v') {
             printf("ABW %d %d %d %d %d %d\n", ab_cnt_c, ab_nm_c, ab_ph_c, ab_sel_c,
                    ab_nm_i, ab_nm_cap); }
+        else if (o[0] == 'w') { a = atoi(argv[++i]); snprintf(fx_slug[a], 32, "%s", argv[++i]); }
+        else if (o[0] == 'o') { const char *v = argv[++i];
+            snprintf(fx_owner, sizeof fx_owner, "%s", strcmp(v, "-") ? v : ""); }
+        else if (o[0] == 'x') { fx_use_ok = atoi(argv[++i]); }
+        else if (o[0] == 'g') { a = atoi(argv[++i]); printf("GEN %d\n", (int)orb_photos_gen(a)); }
+        else if (o[0] == 'e') {
+            printf("OWN %s use %d last %s gen %d rr %d rc %d ab %d %d %d %d reqs %d\n",
+                   fx_owner[0] ? fx_owner : "-", use_c, use_last, gen_c, rr_calls, rc_calls,
+                   ab_cnt_c, ab_nm_c, ab_ph_c, ab_sel_c, reqs_); }
         else if (o[0] == 'P') { a = atoi(argv[++i]); printf("READY %d\n", orb_photos_ready(a)); }
         else if (o[0] == 'T') { a = atoi(argv[++i]); printf("COUNT %d\n", orb_photos_count(a)); }
         else if (o[0] == 'Y') { a = atoi(argv[++i]); printf("BYTES %d\n", (int)orb_photos_app_bytes(a)); }
@@ -1188,6 +1217,46 @@ def checks(exe, quiet=False):
     ls = lines("y 0", "u 0 0", "D")
     ck(ls[0] == ["ASEL", "0"] and num(ls[1], "abds") == 0,
        "a select with no pull in flight calls no abandon: there is nothing to drop")
+
+    # ---- §71.3/§71.5: every bind answers from the index only for the app that owns it ----
+    every = ("T 1", "X 1 0", "G 1 0", "A 1 0 1 200", "P 1", "N 1 1 1", "I 1", "n 1 0 64",
+             "t 1 0", "u 1 0", "g 1", "e")
+    def own(ls):
+        e = ls[-1]
+        return {"owner": e[1], "use": int(e[3]), "last": e[5], "gen": int(e[7]), "rr": int(e[9]),
+                "rc": int(e[11]), "ab": [int(x) for x in e[13:17]], "reqs": int(e[18])}
+    ls = lines("S 0 1", "M 1 0", "W 0 a.jpg 0123456789ab", "K 2", "T 0", "X 0 0", "g 0", "e")
+    o = own(ls)
+    ck(ls[0] == ["COUNT", "2"] and ls[1] == ["SHOW", "0"] and ls[2] == ["GEN", "42"]
+       and o["owner"] == "aa" and o["use"] == 0,
+       "§71: the owner's own binds answer as before, and the engine is never asked to switch")
+    ls = lines("w 1 bb", "S 1 1", "M 1 0", "K 2", "T 1", "T 1", "e")
+    o = own(ls)
+    ck(ls[0] == ["COUNT", "2"] and ls[1] == ["COUNT", "2"] and o["owner"] == "bb"
+       and o["use"] == 1 and o["last"] == "bb",
+       "§71.5: a photo app on the glass takes the engine at its first bind, once: %s" % o)
+    ls = lines("w 1 bb", "S 1 1", "x 0", "M 1 0", "K 2", "W 0 a.jpg 0123456789ab", *every)
+    o = own(ls)
+    ck(all(l[1] == "-7" for l in ls[:10]) and ls[10] == ["GEN", "0"],
+       "§71: a photo app the engine refused (another app's page holds it) hears HIDDEN "
+       "everywhere and gen 0: %s" % ls[:11])
+    ck(o["owner"] == "aa" and o["rr"] == 0 and o["rc"] == 0 and o["ab"] == [0, 0, 0, 0]
+       and o["reqs"] == 0 and o["gen"] == 0,
+       "§71: and no engine reader was reached for it (%s)" % o)
+    ls = lines("w 1 bb", "S 1 0", "M 1 0", "K 2", "W 0 a.jpg 0123456789ab", *every)
+    o = own(ls)
+    ck(all(l[1] == "-7" for l in ls[:10]) and ls[10] == ["GEN", "0"] and o["use"] == 0
+       and o["owner"] == "aa",
+       "§71: a photo app off the glass that does not own the index hears HIDDEN and gen 0, "
+       "and asks no switch: %s" % ls[:11])
+    ck(o["rr"] == 0 and o["rc"] == 0 and o["ab"] == [0, 0, 0, 0] and o["reqs"] == 0
+       and o["gen"] == 0,
+       "§71: and its calls touched nothing of the engine, its album select included (%s)" % o)
+    ls = lines("w 1 -", "S 1 1", "M 1 0", "K 2", "W 0 a.jpg 0123456789ab", *every)
+    o = own(ls)
+    ck(all(l[1] == "-1" for l in ls[:10]) and ls[10] == ["GEN", "0"] and o["use"] == 0
+       and o["rr"] == 0 and o["rc"] == 0 and o["ab"] == [0, 0, 0, 0] and o["reqs"] == 0,
+       "§71: a slot with no app behind it is DENIED everywhere and nothing is called: %s" % ls[:11])
     return fails
 
 # ---- the surface pins (gal2-4; design §8, spec Contract 5; gal6 adds the glance) -------
@@ -1205,6 +1274,7 @@ SHIPPED = {
     "svct": os.path.join(ROOT, "tools", "host_svc_test.py"),
     "readme": os.path.join(ROOT, "apps", "README.md"),
     "viewer": os.path.join(ROOT, "main", "gallery", "orb_photos.c"),
+    "install": os.path.join(ROOT, "main", "app", "orb_app_install.c"),
 }
 # name -> the sig the spec freezes (in this spelling binds.json and the app's link agree)
 PHOTO_SIGS = {"count": "i()", "gen": "i()", "show": "i(i)", "glance": "i(i)", "swap": "i(iii)",
@@ -1286,7 +1356,7 @@ def surface(t, quiet=False, run_binds=True):
             continue
         want("CALLER()" in body, "imp_photo_%s resolves its caller" % name)
         gate = body.find("PHOTO_GATE(")
-        call = re.search(r"orb_photos_(?:count|show|glance|swap|ready|nudge)\s*\(|orb_photo_gen\s*\(", body)
+        call = re.search(r"orb_photos_(?:count|show|glance|swap|ready|nudge|gen)\s*\(", body)
         want(gate >= 0, "imp_photo_%s has PHOTO_GATE" % name)
         want(call is not None, "imp_photo_%s calls its one service" % name)
         want(gate >= 0 and call is not None and gate < call.start(),
@@ -1413,8 +1483,32 @@ def surface(t, quiet=False, run_binds=True):
          "glass report has, so the module reaches no driver of its own")
 
     # the owner's kill switch, and the stub that proves the shipped line runs
-    want("if (!on && cap == CAP_PHOTOS) orb_photos_release(a->flash_slot);" in t["svc"],
-         "orb_svc.c drops the planes when the owner revokes the photos cap")
+    rv = re.search(r"if \(!on && cap == CAP_PHOTOS\) \{\s*orb_photos_release\(a->flash_slot\);\s*"
+                   r"orb_photo_forget\(a->slug\);", t["svc"])
+    want(rv is not None,
+         "orb_svc.c drops the planes and lets the engine go (§71.6) when the owner revokes the "
+         "photos cap")
+    # §71.3: no thunk serves the engine's own generation any more; photo_gen is scoped
+    want(not re.search(r"\borb_photo_gen\s*\(", t["wasm"]),
+         "orb_app_wasm.c calls orb_photo_gen nowhere: photo_gen answers through orb_photos_gen")
+    # §71.5: the glass take, guarded so the per-tick cost is a mask test and one strcmp
+    ws = re.search(r"static void wasm_service\(orb_app_t \*app\)\n\{[\s\S]*?\n\}", t["wasm"])
+    wb = ws.group(0) if ws else ""
+    want(re.search(r"if \(s->on_glass && \(orb_svc_grants\(app\) & \(1u << CAP_PHOTOS\)\) &&\s*"
+                   r"!orb_photo_owner_is\(app->slug\)\)\s*\(void\)orb_photo_use\(app->slug\);", wb)
+         is not None and "orb_grant_ok" not in wb,
+         "wasm_service takes the engine for a photo app on the glass, behind the mask test and "
+         "the owner test, never orb_grant_ok")
+    ui = re.search(r"esp_err_t orb_app_uninstall\([^)]*\)\n\{[\s\S]*?\n\}", t["install"])
+    ub = ui.group(0) if ui else ""
+    want("    orb_photo_forget(slug);" in ub and ub.find("    orb_photo_forget(slug);") <
+         ub.find("card_remove_on_lvgl(slug)"),
+         "orb_app_uninstall lets the photo engine go (§71.6) before the row is removed")
+    want("answer (photo_gen answers 0) while the photo index belongs to another photo" in t["sdkh"],
+         "orb.h's HIDDEN row says a photo app that does not own the index hears HIDDEN (§71.3)")
+    want(re.search(r"const char \*orb_photos_slot_slug\(int slot\)\n\{\n\s*if \(slot < 0 \|\| "
+                   r"slot >= WASM_N_SLOTS \|\| s_slot\[slot\]\.app == NULL\) return NULL;", t["wasm"])
+         is not None, "orb_app_wasm.c answers the slot-slug seam from the slot's own row, NULL when empty")
     want(re.search(r"void orb_photos_release\(int \w+\)\s*\{\s*g_photos_release_slot = \w+;\s*\}",
                    t["svct"]) is not None,
          "host_svc_test.py holds the orb_photos_release stub that records its slot — the "
@@ -1482,8 +1576,20 @@ TEXT_MUTATIONS = [
     ("the service header renamed a state", "photosh",
      "ORB_PHOTOS_LOADING = -6,", "ORB_PHOTOS_LOADING = -7,"),
     ("the owner's photos revoke drops nothing", "svc",
-     "if (!on && cap == CAP_PHOTOS) orb_photos_release(a->flash_slot);",
-     "if (!on && cap == CAP_PHOTOS) { }"),
+     "            orb_photos_release(a->flash_slot);\n            orb_photo_forget(a->slug);",
+     "            orb_photo_forget(a->slug);"),
+    ("§71.6: the photos revoke keeps the engine on the app's tree", "svc",
+     "            orb_photo_forget(a->slug);      /* §71.6", "            /* §71.6"),
+    ("§71.6: uninstall leaves the engine on the removed app's tree", "install",
+     "    orb_photo_forget(slug);            /* §71.6", "    /* §71.6"),
+    ("§71.3: photo_gen reads the engine's generation for any app again", "wasm",
+     "    m3ApiReturn(orb_photos_gen(slot_index(s)));", "    m3ApiReturn((int32_t)orb_photo_gen());"),
+    ("§71.5: the glass take loses its owner test (a use every tick)", "wasm",
+     "&&\n            !orb_photo_owner_is(app->slug))\n            (void)orb_photo_use(app->slug);",
+     ")\n            (void)orb_photo_use(app->slug);"),
+    ("§71.3: the SDK forgets the HIDDEN answer for another app's index", "sdkh",
+     "answer (photo_gen answers 0) while the photo index belongs to another photo",
+     "answer while the photo index is someone else's"),
     ("the broker's revoke check lost its stub", "svct",
      "void orb_photos_release(int s) { g_photos_release_slot = s; }",
      "void orb_photos_release(int s) { (void)s; }"),
@@ -1542,6 +1648,33 @@ TEXT_MUTATIONS = [
 
 
 MUTATIONS[:] = [
+    # §71.3/§71.5: the scope step, each door that must carry it, and its four rules
+    ("§71: count answers another app's index (the scope step gone from count)",
+     "    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n"
+     "    r = orb_photo_ready_count();",
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    r = orb_photo_ready_count();"),
+    ("§71: show reads another app's index (the scope step gone from show)",
+     "    trans_finish(slot, p, 1);\n    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;\n"
+     "    // the live glass seam",
+     "    trans_finish(slot, p, 1);\n    // the live glass seam"),
+    ("§71: album_name reads another app's albums (the scope step gone from album_name)",
+     "    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;\n    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n"
+     "    r = orb_photo_album_name(i, buf, cap);",
+     "    if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;\n    r = orb_photo_album_name(i, buf, cap);"),
+    ("§71: gen answers the engine's generation to any app (the scope step gone from gen)",
+     "    if (slot >= 0 && slot < ORB_APP_CAP && scope(slot) == ORB_PHOTOS_OK)\n        r = (int32_t)orb_photo_gen();",
+     "    if (slot >= 0 && slot < ORB_APP_CAP)\n        r = (int32_t)orb_photo_gen();"),
+    ("§71: gen reads the engine for a non-owner after the scope ran",
+     "    if (slot >= 0 && slot < ORB_APP_CAP && scope(slot) == ORB_PHOTOS_OK)\n        r = (int32_t)orb_photo_gen();",
+     "    if (slot >= 0 && slot < ORB_APP_CAP) { (void)scope(slot); r = (int32_t)orb_photo_gen(); }"),
+    ("§71.5: the on-glass test inverted (an app off the glass takes the engine)",
+     "    if (!orb_photos_on_glass(slot)) return ORB_PHOTOS_HIDDEN;\n    return orb_photo_use(slug)",
+     "    if (orb_photos_on_glass(slot)) return ORB_PHOTOS_HIDDEN;\n    return orb_photo_use(slug)"),
+    ("§71.5: a refused use read as granted",
+     "    return orb_photo_use(slug) ? ORB_PHOTOS_OK : ORB_PHOTOS_HIDDEN;",
+     "    (void)orb_photo_use(slug);\n    return ORB_PHOTOS_OK;"),
+    ("§71.3: an empty slot is let through the scope step",
+     "    if (slug == NULL) return ORB_PHOTOS_DENIED;\n", ""),
     # the amendments are gates: remove them and the checks must scream
     ("HIDDEN gate removed from show()",
      "    // the live glass seam comes first (design \u00a713.1): off glass costs nothing\n"
@@ -1775,9 +1908,13 @@ MUTATIONS[:] = [
      "                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */",
      "    else if (r == ORB_PHOTO_ALB_NO_ALBUM)\n"
      "                                                    r = ORB_PHOTOS_RANGE;                       /* one RANGE each */"),
-    ("the album count forgets its slot gate",
+    # §71: the scope step refuses a slot outside the table on its own (the slot-slug seam is
+    # NULL there, on the device as in the fake), so the slot gate alone is no longer a door a
+    # mutant can open: this one takes both away, and a bad slot must still never reach the engine
+    ("the album count forgets its slot gate and its scope step",
      "int32_t orb_photos_album_count(int slot) {\n    lock();\n    int32_t r;\n"
-     "    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }",
+     "    if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }\n"
+     "    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;",
      "int32_t orb_photos_album_count(int slot) {\n    lock();\n    int32_t r;\n"
      "    if (slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }"),
 ]

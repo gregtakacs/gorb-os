@@ -35,6 +35,7 @@
 #include "orb_app_net.h"   /* orb_app_cred_forget: uninstall erases the app's secrets (§43) */  /* P7.4: orb_wasm_loaded/_load/_bind_app for the load rung */
 #include "input_router.h"  /* D38: input_router_request — the task-safe home switch */
 #include "orb_rotation.h"  /* §68: an uninstalled idle app leaves the setting at Dim */
+#include "../gallery/orb_photo.h"   /* §71.6: orb_photo_forget — uninstall lets the engine go */
 #include "lvgl.h"          /* §63: lv_async_call — a landed install builds its face on the LVGL task */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -1549,6 +1550,8 @@ esp_err_t orb_app_uninstall(const char *slug, char *why, size_t whysz)
      * app it was entered for. Erased while the row still names what it declared. */
     orb_app_cred_forget(orb_app_find_slug(slug));
     orb_rotation_forget(slug);         /* §68 rule 4: an idle app that was this one: back to Dim */
+    orb_photo_forget(slug);            /* §71.6: the photo engine lets go; the app's folder
+                                          on the card stays (the delete is the owner's offer) */
     if (orb_svc_forget_row(slot) != ESP_OK)
         ESP_LOGW(TAG, "uninstall \"%s\": some owner words could not be erased — "
                       "reinstalling will wipe them again", slug);

@@ -39,6 +39,7 @@
 #include "orb_ring.h"         /* §64.1: revoking the ring cap drops the app's record */
 #include "orb_press.h"        /* §64.13: revoking the press cap, and a fault, drop the lent-press claim */
 #include "../gallery/orb_photos.h"   /* gal2-4: revoking the photos cap drops the plane pair */
+#include "../gallery/orb_photo.h"    /* §71.6: orb_photo_forget — a revoke lets the engine go */
 #include "orb_layers.h"       /* P5.5: the layer table the four entries drive */
 #include "orb_sound.h"        /* D39: the engine the sound entries hand off to */
 
@@ -1095,7 +1096,10 @@ esp_err_t orb_svc_set_grant(const orb_app_t *a, orb_cap_t cap, bool on)
          * plane pair has to actually take 868 KB off the glass, or the owner's kill switch
          * is a label — the third time this rule is written here. Keyed by the flash slot,
          * the same key the imports release on; a card row's -1 is a no-op. */
-        if (!on && cap == CAP_PHOTOS) orb_photos_release(a->flash_slot);
+        if (!on && cap == CAP_PHOTOS) {
+            orb_photos_release(a->flash_slot);
+            orb_photo_forget(a->slug);      /* §71.6: the engine lets go of its tree too */
+        }
         /* P5.5 notes what it does NOT do here: no layer wipe rides a revoke,
          * because CAP_UI is free (never stored, never revoked), so there is no
          * owner door that closes an app's ink. The rows end at suspend and at

@@ -2199,6 +2199,13 @@ static void gal_plane_serve(uint8_t slot, uint32_t seq)
     if (quick && fail && !gone)
         fail = gal_plane_read(slot, seq, false, plane, key, esize, &stale, &gone);
 
+    if (gal_epoch_now() != ep_ask) {                     /* §71: the owner moved during the read:
+                     the plane is the old tree's, and the stale flip below would mark a row of
+                     the same name in the new owner's index */
+        gal_plane_result(slot, seq, ORB_PHOTO_PLANE_FAIL, GAL_PLANE_STALE);
+        return;
+    }
+
     if (stale && !gone) {                     /* §4.3's flip, under the index mutex and nowhere
                      else: PENDING with fails cleared, the gen where orb_photo_gen() reads it.
                      Once per job, whichever file asked for it: a stale pair costs one re-render
@@ -3025,8 +3032,10 @@ void orb_photo_unclaim(void)
         snprintf(next, sizeof next, "%s", gal_deferred);
         gal_deferred_set = false;
     }
+    const bool owed = strcmp(gal_applied, gal_owner) != 0;   /* a switch the window held off */
     ix_unlock();
     if (next[0]) (void)orb_photo_use(next);
+    else if (owed && started()) (void)gal_job_send(GAL_JOB_USE, 0, ++gal_pass_seq);
 }
 
 /* The worker's half of a switch, between jobs: the tree's folders, and what RAM held of the old
@@ -3036,7 +3045,13 @@ static void gal_apply_owner(void)
     char want[ORB_PHOTO_SLUG_MAX];
     ix_lock();
     snprintf(want, sizeof want, "%s", gal_owner);
+    /* §71: never under a route's window for another app. A forget of the claimed app (an
+     * uninstall, an eject) lands here mid-request; the window keeps the tree it was granted and
+     * orb_photo_unclaim posts this switch again. A claim for the wanted owner itself is what
+     * waits on this apply, so that one goes ahead. */
+    const bool held = gal_claimed[0] != '\0' && strcmp(gal_claimed, want) != 0;
     ix_unlock();
+    if (held) return;
     gal_tree_ram_free();                       /* the old tree's crops table and hush */
     gal_sheet_loaded = false;                  /* the old tree's thumbnail directory */
     gal_sheet_n = gal_sheet_end = gal_sheet_dead = 0;
@@ -4048,7 +4063,8 @@ esp_err_t orb_photo_index_edit(int op, const char *a, const char *b)
 {
     if (!started()) return ESP_ERR_NO_MEM;
     if (!gal_applied[0]) return ESP_ERR_INVALID_STATE;     /* §71: no owner, no tree to edit */
-    if (!gal_index_load(NULL, gal_epoch_now())) return ESP_ERR_NO_MEM;
+    const uint32_t e0 = gal_epoch_now();
+    if (!gal_index_load(NULL, e0)) return ESP_ERR_NO_MEM;
     uint8_t map[ORB_GAL_ALBUM_MAX];
     ix_lock();
     const int r = gal_index_edit(&gal_ix, op, a, b, map);
@@ -4061,6 +4077,8 @@ esp_err_t orb_photo_index_edit(int op, const char *a, const char *b)
     if (r == GAL_EDIT_MISSING) return ESP_ERR_NOT_FOUND;
     if (r == GAL_EDIT_EXISTS) return ESP_ERR_INVALID_STATE;
     if (r == GAL_EDIT_FULL || r == GAL_EDIT_LONG) return ESP_ERR_INVALID_SIZE;
+    if (gal_epoch_now() != e0) return ESP_ERR_INVALID_STATE;   /* §71: a forget or use emptied
+                                       the index under the edit: saving it would erase the tree */
     return gal_index_save() ? ESP_OK : ESP_FAIL;
 }
 
@@ -4493,9 +4511,15 @@ static bool gal_pass_run(const char *only)
         memset(gal_walk_albums, 0, sizeof gal_walk_albums);   /* the root album stands alone */
         gal_walk_photos(ents, ORB_GAL_MAX_FILES, &nf, &cnt, &bad, &io, &trunc,
                         gal_walk_albums, &walb, &wfld, &wbad, &wmore);
-        gal_walk_folders = wfld;
-        gal_walk_folders_bad = wbad;
-        gal_walk_folders_more = wmore;
+        ix_lock();
+        const bool same = gal_epoch == e0;               /* §71: the tallies are this tree's only */
+        if (same) {
+            gal_walk_folders = wfld;
+            gal_walk_folders_bad = wbad;
+            gal_walk_folders_more = wmore;
+        }
+        ix_unlock();
+        if (!same) { heap_caps_free(ents); return true; }
         if (!io) {
             if (bad != gal_unnamed)
                 ESP_LOGW(TAG, "Photos/: %lu file(s) have names the gallery cannot use (an accent, "
@@ -4744,7 +4768,11 @@ bool orb_photo_row_by_name(const char *name, orb_photo_row_t *out)
 static void gal_timer_cb(void *arg)
 {
     (void)arg;
-    gal_job(GAL_JOB_ALL, 0);       /* §3's fifth trigger: the re-walk, gate and park included */
+    ix_lock();
+    const bool owned = gal_owner[0] != '\0';
+    ix_unlock();
+    if (owned) gal_job(GAL_JOB_ALL, 0);   /* §3's fifth trigger: the re-walk, gate and park
+                                              included; §71: with no owner there is no tree */
 }
 
 esp_err_t orb_photo_start(void)

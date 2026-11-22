@@ -380,6 +380,21 @@ static bool pair_get(photos_slot_t *p) {
     return true;
 }
 
+// ---- the scope step (§71.3, §71.5) ----------------------------------------
+// Every bind answers from the engine's index only for the app that owns it. A photo app on the
+// glass takes the engine (its index is rebuilt from its own folder; empty until that pass lands,
+// which reads as today's empty-index answers); one off the glass gets HIDDEN and touches nothing.
+// Binds run on the LVGL task; the only other door that moves the owner is a route's
+// orb_photo_claim on httpd, which refuses while a photo app holds the glass, and while a page of
+// another photo app holds the engine for a moment, orb_photo_use answers false: HIDDEN too.
+static int32_t scope(int slot) {
+    const char *slug = orb_photos_slot_slug(slot);
+    if (slug == NULL) return ORB_PHOTOS_DENIED;
+    if (orb_photo_owner_is(slug)) return ORB_PHOTOS_OK;
+    if (!orb_photos_on_glass(slot)) return ORB_PHOTOS_HIDDEN;
+    return orb_photo_use(slug) ? ORB_PHOTOS_OK : ORB_PHOTOS_HIDDEN;
+}
+
 // ---- commands -----------------------------------------------------------
 int32_t orb_photos_show(int slot, int32_t i) {
     lock();
@@ -391,6 +406,7 @@ int32_t orb_photos_show(int slot, int32_t i) {
     // forward, synchronously. A plain show after a swap is the app asking for the cut
     // it had not asked for: trans_finish also drops the standing intent.
     trans_finish(slot, p, 1);
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     // the live glass seam comes first (design §13.1): off glass costs nothing
     if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
@@ -469,6 +485,7 @@ int32_t orb_photos_glance(int slot, int32_t i) {
     int32_t r;
     if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
     trans_finish(slot, p, 1);             // §1.3, and ruling 24's glance is instant: a quick look never dissolves
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     gal_row_t row;
@@ -596,6 +613,7 @@ int32_t orb_photos_nudge(int slot, int32_t dx, int32_t dy) {
     p->dx = (int)dx; p->dy = (int)dy;
     trans_finish(slot, p, 1);     // §1.3: a running promotion finishes forward at the door,
                                   // and img_present below re-asserts the new nudge on it
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if (!orb_photos_on_glass(slot) || !p->img) { r = ORB_PHOTOS_HIDDEN; goto out; }
     lv_obj_align(p->img, LV_ALIGN_CENTER, p->dx, p->dy);
     r = ORB_PHOTOS_OK;
@@ -612,6 +630,7 @@ int32_t orb_photos_ready(int slot) {
     if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
     // fixed precedence (design §3 + amendment §13.1): HIDDEN, then NOCARD,
     // then the shown index / view states NOROOM / LOADING / NONE
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if (!orb_photos_on_glass(slot)) { r = ORB_PHOTOS_HIDDEN; goto out; }
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     if (p->shown_idx >= 0) { r = p->shown_idx; goto out; }
@@ -627,9 +646,21 @@ int32_t orb_photos_count(int slot) {
     lock();
     int32_t r;
     if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     r = orb_photo_ready_count();    // snapshot only — never triggers a scan
 out:
+    unlock();
+    return r;
+}
+
+// photo_gen for the calling slot (§71.3): the engine's generation for its owner, 0 for any other
+// app — after the same scope step, so a photo app on the glass takes the engine here too.
+int32_t orb_photos_gen(int slot) {
+    lock();
+    int32_t r = 0;
+    if (slot >= 0 && slot < ORB_APP_CAP && scope(slot) == ORB_PHOTOS_OK)
+        r = (int32_t)orb_photo_gen();
     unlock();
     return r;
 }
@@ -648,6 +679,7 @@ int32_t orb_photos_album_count(int slot) {
     lock();
     int32_t r;
     if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     r = orb_photo_album_count();
     if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;
@@ -660,6 +692,7 @@ int32_t orb_photos_album_name(int slot, int32_t i, char *buf, int32_t cap) {
     lock();
     int32_t r;
     if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     r = orb_photo_album_name(i, buf, cap);
     if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;      /* the app's three refusals,  */
@@ -674,6 +707,7 @@ int32_t orb_photos_album_photos(int slot, int32_t i) {
     lock();
     int32_t r;
     if (slot < 0 || slot >= ORB_APP_CAP) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     r = orb_photo_album_photos(i);
     if (r == ORB_PHOTO_ALB_NO_ENGINE) r = ORB_PHOTOS_DENIED;
@@ -688,6 +722,7 @@ int32_t orb_photos_album_select(int slot, int32_t i) {
     photos_slot_t *p = slot_get(slot);
     int32_t r;
     if (!p) { r = ORB_PHOTOS_DENIED; goto out; }
+    if ((r = scope(slot)) != ORB_PHOTOS_OK) goto out;
     if ((r = card_gate()) != ORB_PHOTOS_OK) goto out;
     r = orb_photo_album_select(i);
     if (r == ORB_PHOTO_ALB_NO_ALBUM) { r = ORB_PHOTOS_RANGE; goto out; }   /* bad i: none      */

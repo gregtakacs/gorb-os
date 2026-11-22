@@ -64,6 +64,10 @@ typedef enum {
  * flag there); the host suite scripts it. */
 bool orb_photos_on_glass(int app_slot);
 
+/* §71.3: the app in this slot, by its registered slug (orb_app_t.slug), or NULL for an empty
+ * slot. orb_app_wasm.c answers it from s_slot[slot].app; the host suite scripts it. */
+const char *orb_photos_slot_slug(int app_slot);
+
 /* ---- commands (LVGL task; they never block) ----------------------------- */
 /* Show card i. The live seam answers first: HIDDEN off glass (no allocation,
  * no job). Then the fixed gates: NOCARD (no card behind the slot), RANGE
@@ -140,6 +144,11 @@ int32_t orb_photos_ready(int app_slot);
  * with an album selected the count is that album's, which is the numbering
  * show()/glance()/ready() already speak. */
 int32_t orb_photos_count(int app_slot);
+
+/* photo_gen for the calling slot: orb_photo_gen() when the slot's app is the engine's owner,
+ * 0 otherwise (after the same scope step as every other entry: an app that does not own the
+ * engine's index answers HIDDEN everywhere, and 0 here). */
+int32_t orb_photos_gen(int app_slot);
 
 /* ---- albums (gal7-2 §2.3, ruling 25) -------------------------------------------------
  * The app's four imports, gated like every query here: DENIED for a bad slot,

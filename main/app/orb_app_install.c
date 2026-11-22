@@ -226,7 +226,7 @@ static void try_note(const char *stem, const char *why)
 }
 
 /* i6-1 F7: the machine code word beside the sentence, for the /apps row. */
-static char s_try_code[32];
+EXT_RAM_BSS_ATTR static char s_try_code[32];   /* PSRAM (integration-9) */
 
 const char *orb_app_install_try_error(void) { return s_try_code; }
 
@@ -782,7 +782,7 @@ EXT_RAM_BSS_ATTR static orb_app_answer_t s_ans;
 static volatile uint32_t s_ans_posted;    /* seq carried by the last accepted post */
 static volatile uint32_t s_ans_decided;   /* this seq's first decision is published */
 static volatile uint32_t s_ans_job;       /* the running LAN job's seq; 0 for other fronts */
-static char s_ans_kind[32];               /* the refusal kind the ladder recorded */
+EXT_RAM_BSS_ATTR static char s_ans_kind[32];   /* PSRAM; the refusal kind the ladder recorded */
 static int  s_ans_http;                   /* its status number */
 
 /* Every record/publish call is a no-op at job seq 0 — orb_app_install() (menu)

@@ -17,8 +17,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include "esp_attr.h"         /* EXT_RAM_BSS_ATTR */
 
-static orb_confirm_core_t s_core;
+EXT_RAM_BSS_ATTR static orb_confirm_core_t s_core;   /* PSRAM: internal RAM is the radio's (integration-9) */
 static TaskHandle_t s_asker;                 /* the task blocked in ask()      */
 static pthread_mutex_t s_mux = PTHREAD_MUTEX_INITIALIZER;
 /* The LVGL task's name, set by both of its xTaskCreatePinnedToCore calls in

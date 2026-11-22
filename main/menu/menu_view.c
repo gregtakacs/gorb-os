@@ -1054,7 +1054,7 @@ static int s_cardrm_arm = -1;
  * arm that fired at whatever slid into the row would delete a caller nobody
  * confirmed. unarm_arms() is the only other way out. */
 static int  s_paired_arm = -1;
-static char s_paired_arm_name[33];
+EXT_RAM_BSS_ATTR static char s_paired_arm_name[33];   /* PSRAM (integration-9) */
 
 /* The card walk's snapshot — the menu's private copy of h_apps_list's card
  * tier, sized at the listing's own cap. s_card_n reads -1 until the first walk
@@ -2183,7 +2183,7 @@ static int   s_pair_painted = -1;      /* stamped 0 by repaint()'s card branch a
                                       * the gate below: twice because a host build stubs
                                       * the paint, once would not be enough to see it   */
 static char  s_pair_code[8];             /* "123 456": the code, with its space  */
-static char  s_pair_name[33];            /* who is asking, as they named themselves */
+EXT_RAM_BSS_ATTR static char s_pair_name[33];   /* PSRAM; who is asking, as they named themselves */
 static const char *s_pair_kind = "";     /* "manager" "phone" "sdk" "key"        */
 EXT_RAM_BSS_ATTR static char  s_pair_copy[224];  /* the body, once per pairing — PSRAM (F2),
                                                    * CPU-only text read by the painter */
@@ -2309,7 +2309,7 @@ bool menu_view_pair_gate(int32_t delta, bool press, bool lpress)
 static int  s_reset_up;
 static int  s_reset_painted = -1;
 static bool s_reset_yes;                 /* this card's press landed; the body changed */
-static char s_reset_name[33];            /* who asked, as they named themselves        */
+EXT_RAM_BSS_ATTR static char s_reset_name[33];  /* PSRAM; who asked, as they named themselves        */
 static const char *s_reset_kind = "";    /* "manager" "phone" "sdk" "key"              */
 EXT_RAM_BSS_ATTR static char s_reset_copy[208];  /* the body, once per ask; PSRAM (F2): the
                                            * painter reads it with its own CPU. The WAITING

@@ -8700,7 +8700,7 @@ static esp_err_t h_apps_list(httpd_req_t *req)
  * the /apps row's try_* words when the poll lands. */
 EXT_RAM_BSS_ATTR static orb_app_answer_t s_ans_door;   /* httpd is one task (spec §4) */
 EXT_RAM_BSS_ATTR static char s_ans_body[768];
-static char s_ans_status[40];
+EXT_RAM_BSS_ATTR static char s_ans_status[40];   /* PSRAM (integration-9) */
 static esp_err_t h_apps_install(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "application/json");

@@ -2549,7 +2549,7 @@
   /* A datetext flare's words, planned: its program, and either its parts (literal runs and
    * cells, mode 'fixed') or 'glyph'. Cached on the flare object (the layout's own copy). */
   function dtPlan(f) {
-    const cs = f.fcase || 'upper', prog = dtCompile(f.fmt, cs), key = prog.join(',') + '|' + cs;
+    const cs = f.fcase || 'upper', prog = dtCompile(f.fmt, cs), key = prog.join(',') + '|' + cs + (f.arc ? '|arc' : '');
     if (f.__dt && f.__dt.key === key) return f.__dt;
     const parts = [];
     let fixed = true;
@@ -2557,6 +2557,10 @@
       if (b < 0x80) { const last = parts[parts.length - 1]; if (last && last.lit != null) last.lit += String.fromCharCode(b); else parts.push({ lit: String.fromCharCode(b) }); continue; }
       const cells = dtCells(b & 0x3F, !!(b & 0x40), cs);
       if (!cells) { fixed = false; break; }
+      // round the dial, a name's images are bent and boxed whole: 7 weekdays or 12 months cost more
+      // than the glyphs that write them (a bench of '%A %-d %B': 334 KB of images), so a curved line
+      // with a name is a glyph label; its numbers alone stay images
+      if (f.arc && cells.some((c) => c.digit === 'whole')) { fixed = false; break; }
       cells.forEach((c) => parts.push({ cell: c }));
     }
     const time = prog.some((b) => b >= 0x80 && [0x15, 0x16, 0x17, 0x18, 0x19].includes(b & 0x3F));

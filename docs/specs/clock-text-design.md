@@ -74,6 +74,10 @@ value, posed by the orb when the value changes.
 - **Word tokens** stay whole: weekday 7 tiles, month 12, AM/PM 2.
 - **On an arc**, each tile is drawn already bent along the arc at its own place, and the band
   is plate paint under them.
+- **Round the dial, names take the glyph path:** a weekday or month name bent along an arc is
+  boxed whole per value (measured: '%A %-d %B' round the bottom baked 7 weekday images of 102x60
+  and 12 month images of 95x56, 334 KB), far more than the glyphs that write it, so a curved line
+  with a name is a glyph label; a curved line of numbers alone (Aviator's day) stays images.
 - **When this path applies:** only when the line's layout cannot shift. Either every variable
   token has a fixed advance (digits in a tabular/monospaced setting, or a word drawn in a
   fixed-width cell), or the variable token is the line's last in a start-aligned line. A
@@ -190,7 +194,9 @@ the same design without the case.
 - (b) the same label with glow baked into its glyphs;
 - (c) an arc date label updating once a day (sanity).
 
-The bench designs that carry each case are in `apps/clock/editor/_selftest/bench-text/`.
+The bench designs that carry each case are in `apps/clock/editor/_selftest/bench/` (written by
+`make_bench_designs.js`): `text-0-plain` (the reference), `text-a-seconds`, `text-b-glow`,
+`text-c-arcdate`.
 
 ## 8. Owner questions (answered in §7)
 

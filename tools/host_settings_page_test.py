@@ -148,8 +148,12 @@ def main():
     check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
           "the page has its two tabs, Themes and Settings")
     secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
-    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Storage", "Orb"],
-          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Storage, Orb: %r" % [t for _, t in secs])
+    # The integration-9 merge: K2b's Factory reset is a fold right after Wi-Fi, and K2's Paired
+    # devices and API keys close the tab (shown only to a paired phone).
+    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Factory reset",
+                                   "Storage", "Orb", "Paired devices", "API keys"],
+          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Factory reset, Storage, "
+          "Orb, Paired devices, API keys: %r" % [t for _, t in secs])
 
     # 2026-11-21 (owner): Orb Manager's sound test, restart, theme removal and app install,
     # uninstall and delete, here; every destructive one asks first
@@ -179,7 +183,7 @@ def main():
           "a failed app's fault is cleared only after it asks, and the orb restarts to build it")
     check('postJSON("/api/v1/home", { clear: true })' in js and '"Forget"' in js,
           "Home can be forgotten (Orb Manager's Forget location), asked first")
-    check('postJSON("/api/v1/maps/source", { tilejson: q.value.trim() })' in js and "fetch(TILES)" in js
+    check('postJSON("/api/v1/maps/source", { tilejson: q.value.trim() })' in js and "orbRaw(TILES)" in js
           and "loadTiles().then(loadMaps)" in js,
           "the maps' tile source is the orb's (Orb Manager's Places card), read before any map is made")
     check('$("storage").addEventListener("toggle"' in js and "st.total_mb" in js and '"System/Maps"' in js

@@ -1019,7 +1019,7 @@ function pairedRun() {
   var jobs = [loadDisplay, loadUnits, loadSound, loadLocs, function () { return loadTiles().then(loadMaps); }, loadIdle];
   var chain = Promise.resolve();
   jobs.forEach(function (f) { chain = chain.then(function () { return f(); }, function (e) { fail(e); }); });
-  return chain.then(function () {
+  return chain.then(null, fail).then(function () {   /* the last loader's refusal too: the view still opens */
     authView("paired");
     return loadApps().then(null, fail);
   }).then(function () { sortApps(); return loadThemes(); }).then(null, fail);
@@ -2322,7 +2322,7 @@ $("arr").onclick = function () {
 // ---- the card's storage (owner, 2026-11-21: "how much storage is taken up by what"; Orb Manager's
 // Files tab goes): the total and the free from the orb, the rest by walking the card's own folders
 // once the fold opens (one listing a folder, through the page's one-at-a-time lane) ----
-var STORE = [
+var STORE_KINDS = [   /* what the card holds, each kind of file; not the pairing STORE above */
   { n: "Themes", c: "var(--accent)", d: ["themes"] },
   { n: "Photos", c: "var(--good)", d: ["Photos", "apps/gallery"] },
   { n: "Apps", c: "var(--ink)", d: ["apps"], top: true },        /* the packages, not the apps' folders */
@@ -2330,7 +2330,7 @@ var STORE = [
   { n: "App data", c: "var(--line-2)", d: ["System/blobs"] }
 ];
 function sdList(path) {
-  return queued(function () { return fetch("/api/v1/sd/ls?path=" + encodeURIComponent(path)); }).then(function (r) {
+  return queued(function () { return orbFetch("/api/v1/sd/ls?path=" + encodeURIComponent(path)); }).then(function (r) {
     return r.json().then(function (d) {
       if (!r.ok) { if (/no such directory/.test(d.error || "")) return { entries: [] }; throw new Error(d.error || "the card answered " + r.status); }
       return d;
@@ -2356,7 +2356,7 @@ function loadStorage() {
     var total = st.total_mb * 1048576, free = st.free_mb * 1048576, cut = { at: false };
     $("sttot").textContent = mb(total - free) + " used of " + mb(total) + " \u00b7 " + mb(free) + " free";
     var sizes = [], run = Promise.resolve();
-    STORE.forEach(function (k, i) {
+    STORE_KINDS.forEach(function (k, i) {
       run = run.then(function () {
         return k.d.reduce(function (p, dir) {
           return p.then(function (acc) { return sdSize(dir, !!k.top, cut).then(function (n) { return acc + n; }); });
@@ -2365,7 +2365,7 @@ function loadStorage() {
     });
     return run.then(function () {
       var known = sizes.reduce(function (a, b) { return a + b; }, 0), other = Math.max(0, total - free - known);
-      var rows = STORE.map(function (k, i) { return { n: k.n, c: k.c, v: sizes[i] }; })
+      var rows = STORE_KINDS.map(function (k, i) { return { n: k.n, c: k.c, v: sizes[i] }; })
         .concat([{ n: "Other", c: "repeating-linear-gradient(45deg,var(--ink-3) 0 2px,transparent 2px 5px)", v: other }, { n: "Free", c: "var(--well)", v: free }]);
       var bar = $("sbar"), list = $("slist");
       bar.innerHTML = "";
@@ -2404,7 +2404,7 @@ function restartOrb(msg, btn) {
   saving(msg, postJSON("/api/v1/reboot", {}), "restarting\u2026 this page reconnects by itself").then(function () {
     var t0 = Date.now();
     var back = function () {                  /* gone first, then answering again: reload */
-      fetch("/api/v1/status", { cache: "no-store" }).then(function (r) {
+      orbRaw("/api/v1/status", { cache: "no-store" }).then(function (r) {   /* OPEN: unsigned */
         if (r.ok && Date.now() - t0 > 8000) location.reload(); else setTimeout(back, 2000);
       }, function () { setTimeout(back, 2000); });
     };

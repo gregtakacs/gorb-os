@@ -74,6 +74,19 @@ function makeEl(tag, id) {
     setAttribute: function (k, v) { this["attr:" + k] = v; },
     getAttribute: function (k) { return this["attr:" + k] === undefined ? null : this["attr:" + k]; },
     addEventListener: function () {}, focus: function () {}, select: function () {},
+    removeEventListener: function () {}, dataset: {}, scrollLeft: 0, clientWidth: 390,
+    replaceWith: function (n) {
+      var p = this.parentNode;
+      if (p) { var i = p.childNodes.indexOf(this); if (i >= 0) { p.childNodes[i] = n; n.parentNode = p; } this.parentNode = null; }
+    },
+    remove: function () { if (this.parentNode) this.parentNode.removeChild(this); },
+    removeAttribute: function (k) { delete this["attr:" + k]; },
+    contains: function () { return false; }, scrollTo: function () {},
+    getBoundingClientRect: function () { return { left: 0, top: 0, width: 390, height: 40, right: 390, bottom: 40 }; },
+    getContext: function () { return null; },
+    classList: { _s: new Set(), add: function (c) { this._s.add(c); }, remove: function (c) { this._s.delete(c); },
+                 toggle: function (c, on) { if (on === undefined ? !this._s.has(c) : on) this._s.add(c); else this._s.delete(c); },
+                 contains: function (c) { return this._s.has(c); } },
     querySelector: function () { return null; },
     querySelectorAll: function (sel) { return sel === "section" && this === MAIN ? SECTIONS.slice() : []; },
   };
@@ -105,6 +118,15 @@ globalThis.document = {
 };
 globalThis.window = globalThis;
 globalThis.confirm = function () { return true; };
+// The two-tab page (owner, 2026-11-21) asks a little more of the browser: listeners on the
+// window and the document, the address's history, the colour scheme, and an element's classes.
+globalThis.addEventListener = function () {};
+globalThis.removeEventListener = function () {};
+document.addEventListener = function () {};
+document.querySelectorAll = function () { return []; };
+document.documentElement = makeEl("html", "");
+globalThis.history = { replaceState: function () {} };
+globalThis.matchMedia = function () { return { matches: false, addEventListener: function () {}, addListener: function () {} }; };
 """
 
 DRIVER_B = r"""
@@ -405,14 +427,19 @@ all().then(finish, function (e) {
   finish();
 });
 """
-SEC6 = """<section id="resetSec">
-  <h2>Factory reset</h2>
-  <div class="row">
-    <div class="lab">Erase this orb<div class="help">Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything.</div></div>
-    <button class="act" id="rs" type="button">Factory reset</button>
-    <div class="msg" id="rsmsg"></div>
+# The integration-9 merge: since the orb's page has two tabs (owner, 2026-11-21) every settings
+# section is a fold of the Settings tab, so §6's section is the Factory reset fold, right after
+# the Wi-Fi fold; the pair card stands outside the tabs, ahead of them.
+SEC6 = """<details class="sec" id="resetSec">
+  <summary><span class="t">Factory reset</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Erase this orb<div class="help">Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything.</div></div>
+      <button class="act" id="rs" type="button">Factory reset</button>
+      <div class="msg" id="rsmsg"></div>
+    </div>
   </div>
-</section>"""
+</details>"""
 
 
 def main():
@@ -432,10 +459,12 @@ def main():
     ids = [mo.group(1) or "" for mo in re.finditer(r'<section[^>]*\bid="([^"]*)"', PAGE)]
     blanks = len(re.findall(r"<section>", PAGE))
     pyok(SEC6 in PAGE, "the §6 section sits in the page verbatim")
-    wifi = PAGE.find("<h2>Wi-Fi</h2>")
-    pyok(0 <= wifi < PAGE.find('<section id="resetSec">'), "the section sits right after Wi-Fi")
-    pyok(0 <= PAGE.find('<section id="resetSec">') < PAGE.find('<section id="pairSec"'),
-         "the section sits before the pair card")
+    wifi = PAGE.find('<summary><span class="t">Wi-Fi</span></summary>')
+    rsec = PAGE.find('<details class="sec" id="resetSec">')
+    pyok(0 <= wifi < rsec and PAGE.count("<details", wifi, rsec) == 0,
+         "the fold sits right after Wi-Fi")
+    pyok(0 <= PAGE.find('<div class="pairc" id="pairSec" hidden>') < PAGE.find('id="p-settings"') < rsec,
+         "the pair card stands outside the tabs, ahead of the Settings panel that holds the fold")
     pyok("Installing apps and making themes are in Orb Manager." in PAGE, "the footer sentence stays")
     pyok('var KEY_SCOPES = ["read", "settings", "themes", "apps", "control"];' in PAGE,
          "KEY_SCOPES is the five scopes")

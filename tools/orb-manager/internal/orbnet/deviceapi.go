@@ -228,6 +228,24 @@ func (e *DeviceError) GlassBusy() (detail string, ok bool) {
 	return env.Detail, true
 }
 
+// GlassBusySentence is the orb's own F18 detail (orb_auth_glass_busy_json), used when the hub
+// refuses on the orb's behalf because its status already says a question is on the glass.
+const GlassBusySentence = "another question is on the orb's glass; try again"
+
+// GlassBusyBefore is the hub's F24 pre-check for a large upload to path: when the orb's plain
+// status says a question card is up, it answers the same 409 the door would, without sending a
+// byte, so GlassBusy reads it like the orb's own refusal. A status that can't be read is no
+// answer here: the upload goes ahead and the door decides.
+func (c *Client) GlassBusyBefore(ip, path string) error {
+	st, err := c.Status(ip)
+	if err != nil || !st.Question {
+		return nil
+	}
+	body, _ := json.Marshal(map[string]string{"error": "confirm_busy", "detail": GlassBusySentence})
+	return &DeviceError{Status: http.StatusConflict, Path: path, Body: body,
+		err: fmt.Errorf("orbnet: %s: a question is on the orb's glass; nothing was sent", ip)}
+}
+
 // appInstallPath is the one door whose refusals AppRefusal reads.
 const appInstallPath = "/api/v1/apps/install"
 

@@ -95,7 +95,11 @@ bool orb_sdw_glass_answer(bool yes)
     const bool confirmed = orb_sdw_card_answer(&s_card, yes, t);
     const bool declined = was_up && !yes;
     s_glass_last = orb_sdw_card_state(&s_card, t);
+    /* i8 bench note: a press inside the arm window is neither a yes nor a no. Say so, so the
+     * bench can see it was ignored rather than lost. */
+    const bool early = was_up && yes && !confirmed && s_glass_last == ORB_SDW_WAITING;
     taskEXIT_CRITICAL(&s_mux);
+    if (early) ESP_LOGI(TAG, "SDWIPE early press ignored (inside the 1.5 s arm)");
     if (declined) ESP_LOGI(TAG, "SDWIPE-NAK declined");
     if (!confirmed) return false;
     /* The one place a request is written. From the LVGL task: the setup screen is a still

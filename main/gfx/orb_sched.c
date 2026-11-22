@@ -452,7 +452,10 @@ static uint32_t s_canvas_recovered;    /* retries that brought the gears back */
 /* A dial whose bank wants the delta canvas (GIF mode baked), whether or not it has it. */
 static bool canvas_wanted(void)
 {
-    return clk_theme.bg_mode == 1 && clk_theme.gif_frames >= 2 && clk_theme.gif_frames <= CLK_GIF_MAX;
+    /* i8 bench F22: /status reads this in every boot, and a setup boot adopts no theme, so
+     * the geometry's theme pointer is NULL there. No theme wants no canvas. */
+    const clk_theme_t *t = orb_theme_geo()->theme;
+    return t != NULL && t->bg_mode == 1 && t->gif_frames >= 2 && t->gif_frames <= CLK_GIF_MAX;
 }
 
 void orb_bg_canvas_state(int *state, uint32_t *fails, uint32_t *recovered)

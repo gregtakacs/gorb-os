@@ -33,6 +33,7 @@ import (
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbfleet"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbmdns"
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
 // handleOrbAdd is the Add-by-IP dialog's door. The address must be a plain IPv4
@@ -246,6 +247,15 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		log.Printf("orb-manager: downgrade over Wi-Fi %s: %s -> %s (forced; the orb asks for a knob press)",
 			ip, st.FW, b.Version)
 		s.updSet(ip, "confirm on the orb", st.FW, b.Version, 0, int64(len(app)))
+	}
+	// i8 bench F24: a question card on the glass refuses the OTA (F18), and a refused
+	// upload still makes the orb drain the whole image on its one server task. Read the
+	// orb's status first and refuse here, with its own sentence, before a byte is sent.
+	if fresh, ferr := s.device.Status(ip); ferr == nil && fresh.Question {
+		s.updSet(ip, "failed", st.FW, b.Version, 0, int64(len(app)))
+		s.jsonErr(w, "the orb refused the update, and nothing changed on it — the dial refused it: "+
+			orbnet.GlassBusySentence)
+		return
 	}
 	s.updSet(ip, "uploading", st.FW, b.Version, 0, int64(len(app)))
 	res, err := s.ota.PostImageProgress(ctx, ip, "/api/v1/ota", "application/octet-stream", app,

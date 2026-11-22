@@ -2566,6 +2566,12 @@ static esp_err_t h_status(httpd_req_t *req)
         full = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
                httpd_query_key_value(q, "full", v, sizeof v) == ESP_OK && v[0] == '1';
     }
+    /* i8 bench F22: a setup boot answers the plain frame only. The full frame reads the
+     * dial, the theme bank, the scheduler and the card's subsystems, none of which a setup
+     * boot starts, and its door is open to anyone on the hotspot: one of those reads
+     * (orb_bg_canvas_state through a NULL theme) panicked the orb on every ?full=1. The
+     * plain frame carries everything setup needs, the erase card's word included. */
+    if (s_setup_boot) full = false;
     /* §10: this orb is a gated orb from here on — auth:1 says every door has a
      * guard, and boot lets a caller with a warm signature know which boot the
      * guard is on before it hears stale_boot. */
@@ -2581,7 +2587,14 @@ static esp_err_t h_status(httpd_req_t *req)
             /* K1-4: what this boot enforces. The hub reads it; nothing on the LAN
              * can write it — orb_sigstore_set_devmode has one caller, the knob's
              * DEVELOPER row (docs/specs/k1-4-dev-mode.md). */
-            "\"dev_mode\":%s}",
+            "\"dev_mode\":%s,"
+            /* i8 bench F24: a question card on the glass. Every door that changes what the
+             * orb runs answers 409 confirm_busy while it is up (F18), and a client that reads
+             * this first never starts a megabyte upload the orb would have to drain. */
+            "\"question\":%s,"
+            /* i8 bench F23: the setup page polls this plain frame for the erase card's
+             * word; it lived only in the full frame, so the page never saw an answer. */
+            "\"sd\":{\"wipe\":\"%s\",\"wipe_card\":\"%s\"}}",
             s_sta_up      ? "connected"    :
             s_joining     ? "joining"      :
             s_provisioning ? "provisioning" : "down",
@@ -2592,7 +2605,9 @@ static esp_err_t h_status(httpd_req_t *req)
             s_tz[0] ? s_tz : "UTC", tz_offset_min(now), s_name,
             s_ap_up ? "true" : "false", (unsigned)s_assoc_fails,
             (unsigned)s_last_reason, rname, rst, rst_nm, boot32,
-            orb_sigstore_devmode() ? "true" : "false");
+            orb_sigstore_devmode() ? "true" : "false",
+            orb_confirm_would_busy() ? "true" : "false",
+            orb_sdw_result(), orb_sdw_card_word_now());
         if (sn < 0 || (size_t)sn >= sizeof(json)) {
             httpd_resp_set_status(req, "500 Internal Server Error");
             return httpd_resp_sendstr(req, "{\"error\":\"status too large\"}");

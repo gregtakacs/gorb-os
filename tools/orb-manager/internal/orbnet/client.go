@@ -54,6 +54,11 @@ type Status struct {
 	Name       string `json:"name"`
 	AP         bool   `json:"ap"`
 	AssocFails uint32 `json:"assoc_fails"`
+	// Question is true while a question card is on the orb's glass (i8 bench F24). Every
+	// door that changes what the orb runs answers 409 confirm_busy then (F18), so the hub
+	// reads this before a large upload instead of sending megabytes the orb must drain on
+	// its one server task. An orb older than i9 never sends it: false, and the door decides.
+	Question bool `json:"question"`
 }
 
 // Client fetches orb JSON over plain HTTP with bounded timeouts.

@@ -21,6 +21,15 @@
 (function (root) {
   'use strict';
 
+  /* a refusal (clock-bench-phase1-design §4.2, P1-2b): an Error whose message stays the English
+   * sentence (every caller that prints it, and theme_schema.py's mirror, read the same words) and
+   * whose code and vars a page renders through words:kit@<locale> (studio@1/words.en.js) */
+  function refusal(code, vars, message) {
+    var e = new Error(message);
+    e.code = code; e.vars = vars || {};
+    return e;
+  }
+
   var SCREEN_W = 466, SCREEN_H = 466;
   var KINDS = ['hour', 'minute', 'second', 'static1', 'static2'];
 
@@ -131,14 +140,14 @@
     // CRCs still check. That is how a misnamed property shipped a dial full of noise.
     var n = typeof v === 'number' ? v : Number(v);
     if (!Number.isFinite(n) || v === null || typeof v === 'boolean') {
-      throw new Error(what + ': ' + JSON.stringify(v) + ' is not a number the wire can carry' +
+      throw refusal('baker.what-stringify-is-not-a-number-the', { what: what, stringify: JSON.stringify(v) }, what + ': ' + JSON.stringify(v) + ' is not a number the wire can carry' +
         ' — the bake computed undefined or NaN, which would pack as a silent zero');
     }
     v = Math.trunc(n);
     var r = RANGES[t];
-    if (!r) throw new Error('unknown wire type ' + t + ' for ' + what);
+    if (!r) throw refusal('baker.unknown-wire-type-t-for-what', { t: t, what: what }, 'unknown wire type ' + t + ' for ' + what);
     if (v < r[0] || v > r[1]) {
-      throw new Error(what + ': ' + v + ' does not fit a ' + t + ' field (' + r[0] + '..' + r[1] +
+      throw refusal('baker.what-v-does-not-fit-a-t-field-r-rx', { what: what, v: v, t: t, r: r[0], rx: r[1] }, what + ': ' + v + ' does not fit a ' + t + ' field (' + r[0] + '..' + r[1] +
         ') — the bake computed something the firmware cannot store');
     }
     return v >>> 0;
@@ -195,14 +204,14 @@
   }
   function packRecords(recs, fields, cap, tag) {
     if (recs.length > cap) {
-      throw new Error(tag + ': ' + recs.length + ' records exceed the cap of ' + cap +
+      throw refusal('baker.tag-recs-records-exceed-the-cap-of', { tag: tag, recs: recs.length, cap: cap }, tag + ': ' + recs.length + ' records exceed the cap of ' + cap +
         ' — the extra rows would be dropped by the firmware');
     }
     var out = [];
     for (var i = 0; i < recs.length; i++) {
       for (var k = 0; k < fields.length; k++) {
         var name = fields[k][0], t = fields[k][1];
-        if (!(name in recs[i])) throw new Error(tag + '[' + i + '].' + name + ' is missing from the record');
+        if (!(name in recs[i])) throw refusal('baker.tag-i-name-is-missing-from-the', { tag: tag, i: i, name: name }, tag + '[' + i + '].' + name + ' is missing from the record');
         out.push(val(tag + '[' + i + '].' + name, t, recs[i][name]));
       }
     }
@@ -233,12 +242,12 @@
    * calendar existed, and the one a device without them still loads. */
   function packGeom(m) {
     var i, w = [];
-    if (m.rects.length % 5) throw new Error('rects must be (x, y, w, h, off) quintuples, got ' + m.rects.length + ' words');
+    if (m.rects.length % 5) throw refusal('baker.rects-must-be-x-y-w-h-off-quintuples', { rects: m.rects.length }, 'rects must be (x, y, w, h, off) quintuples, got ' + m.rects.length + ' words');
     var counts = [m.rects.length / 5 | 0, m.rectFirst.length, m.gifDelays.length, m.bgFrames.length,
                   (m.comps || []).length, (m.aux || []).length, (m.bank || []).length];
     var nCounts = (counts[4] || counts[5] || counts[6]) ? 7 : 4;
     if (nCounts === 4 && ((m.comps || []).length || (m.aux || []).length || (m.bank || []).length)) {
-      throw new Error('comp/aux/bank records need a seven-count blob; refusing to emit a blob a reader would misparse');
+      throw refusal('baker.comp-aux-bank-records-need-a-seven', {}, 'comp/aux/bank records need a seven-count blob; refusing to emit a blob a reader would misparse');
     }
     for (i = 0; i < nCounts; i++) w.push(val(GEOM_COUNTS[i], 'u32', counts[i]));
     for (i = 0; i < THEME_FIELDS.length; i++) {
@@ -261,7 +270,7 @@
     w = w.concat(packRecords(m.aux || [], AUX_FIELDS, CLK_AUX_MAX, 'aux'));
     w = w.concat(packRecords(m.bank || [], BANK_FIELDS, CLK_BANK_MAX, 'bank'));
     if (geomNeed(counts, nCounts) !== w.length) {
-      throw new Error('geometry blob came out ' + w.length + ' words but its counts declare ' +
+      throw refusal('baker.geometry-blob-came-out-ws-words-but', { ws: w.length, geomneed: geomNeed(counts, nCounts) }, 'geometry blob came out ' + w.length + ' words but its counts declare ' +
         geomNeed(counts, nCounts) + ' — the packer and the size rule disagree');
     }
     return wordsToBytes(w);
@@ -276,7 +285,7 @@
     // this is the backstop for a caller that skipped it. A truncating writer and a refusing
     // authority are the drift the mirror suite exists to catch.
     if (enc.length > nbytes - 1) {
-      throw new Error('name is ' + enc.length + ' UTF-8 bytes; the header holds at most ' + (nbytes - 1));
+      throw refusal('baker.name-is-encs-utf-8-bytes-the-header', { encs: enc.length, nbytes: nbytes - 1 }, 'name is ' + enc.length + ' UTF-8 bytes; the header holds at most ' + (nbytes - 1));
     }
     for (var i = 0; i < enc.length; i++) {
       hdr[base + (i / 4 | 0)] |= enc[i] << (8 * (i % 4));
@@ -293,7 +302,7 @@
     // under sha256(slug/name)[:12] and refuses a container whose name field is empty,
     // so baking one with no name would only produce a file the device can never list.
     // Refuse it here, where the reason can be said, instead of at the card.
-    if (!o.name) throw new Error('the theme has no name to bake — the card files a theme by sha256(slug/name)[:12] and refuses a container with an empty name');
+    if (!o.name) throw refusal('baker.the-theme-has-no-name-to-bake-the', {}, 'the theme has no name to bake — the card files a theme by sha256(slug/name)[:12] and refuses a container with an empty name');
     var hdr = new Array(HDR_WORDS).fill(0);
     hdr[0] = MAGIC >>> 0; hdr[1] = FORMAT; hdr[2] = GEOM_ABI; hdr[3] = HDR_WORDS * 4;
     hdr[4] = HDR_WORDS * 4;
@@ -376,13 +385,13 @@
   function writeContainer(o) {
     var geom = o.geom, art = o.art;
     var off = artOffset(geom.length);
-    if (art.length < SCREEN_W * SCREEN_H * 2) throw new Error('payload is shorter than one full plate');
+    if (art.length < SCREEN_W * SCREEN_H * 2) throw refusal('baker.payload-is-shorter-than-one-full', {}, 'payload is shorter than one full plate');
     if (geom.length > GEOM_BUDGET) {
-      throw new Error('geometry is ' + geom.length + ' B, over the ' + GEOM_BUDGET +
+      throw refusal('baker.geometry-is-geoms-b-over-the', { geoms: geom.length, geombudget: GEOM_BUDGET }, 'geometry is ' + geom.length + ' B, over the ' + GEOM_BUDGET +
         ' B of tables a slot holds — geometry would overrun the pixels');
     }
     if (art.length > SLOT_CAP) {
-      throw new Error('payload is ' + art.length + ' B, over the ' + SLOT_CAP +
+      throw refusal('baker.payload-is-arts-b-over-the-slotcap-b', { arts: art.length, slotcap: SLOT_CAP }, 'payload is ' + art.length + ' B, over the ' + SLOT_CAP +
         ' B a theme slot holds — theme is larger than a slot; cut bank frames or sprite size');
     }
     var hdr = packHeader({
@@ -810,7 +819,7 @@
    * rounding difference here is a payload whose CRC no longer matches the bench bake's. */
   function shiftForDiv255(v) { return ((v >> 8) + v) >> 8; }
   function compositeOver(dst, src) {
-    if (dst.w !== src.w || dst.h !== src.h) throw new Error('alpha_composite: size mismatch');
+    if (dst.w !== src.w || dst.h !== src.h) throw refusal('baker.alpha-composite-size-mismatch', {}, 'alpha_composite: size mismatch');
     var n = dst.w * dst.h, d = dst.rgba, s = src.rgba;
     for (var i = 0; i < n; i++) {
       var p = i * 4, sa = s[p + 3];
@@ -1126,8 +1135,8 @@
    * planes are the B composed base frames, opaque, at panel size. */
   function bakeBgBank(blob, planes, o) {
     var n = planes.length, i, j, k;
-    if (n < 2) throw new Error('a delta-rect background needs at least two frames');
-    if (n > GIFS_MAX) throw new Error(n + ' background frames exceed the dial\'s cap of ' + GIFS_MAX);
+    if (n < 2) throw refusal('baker.a-delta-rect-background-needs-at', {}, 'a delta-rect background needs at least two frames');
+    if (n > GIFS_MAX) throw refusal('baker.n-background-frames-exceed-the-dial', { n: n, gifsmax: GIFS_MAX }, n + ' background frames exceed the dial\'s cap of ' + GIFS_MAX);
     var imgs = planes.map(matteOverBlack);
     for (i = 0; i < imgs.length; i++)
       for (k = 0; k < (o.matte || []).length; k++) imgs[i] = matteFold(imgs[i], o.matte[k]);
@@ -1169,7 +1178,7 @@
       }
       first.push(rects.length / 5 | 0);
     }
-    if (rects.length / 5 > RECTS_MAX) throw new Error((rects.length / 5 | 0) + ' delta rects exceed the dial\'s cap of ' + RECTS_MAX);
+    if (rects.length / 5 > RECTS_MAX) throw refusal('baker.rects-delta-rects-exceed-the-dial-s', { rects: rects.length / 5 | 0, rectsmax: RECTS_MAX }, (rects.length / 5 | 0) + ' delta rects exceed the dial\'s cap of ' + RECTS_MAX);
     var ms = Math.max(1, Math.round(1000 / (o.fps || 8)));
     return { frames: n, keyOff: keyOff, rects: rects, first: first,
              delays: new Array(n).fill(ms), packedTexels: packedTexels, plane: F };
@@ -1275,9 +1284,9 @@
    * the rect that differs from its predecessor — chained and cyclic, like the bank's. */
   function bakeTourbillon(blob, planes, o) {
     var n = planes.length, i, j, c;
-    if (n > TOURB_MAX) throw new Error(n + ' carriage frames exceed the baked max of ' + TOURB_MAX);
+    if (n > TOURB_MAX) throw refusal('baker.n-carriage-frames-exceed-the-baked', { n: n, tourbmax: TOURB_MAX }, n + ' carriage frames exceed the baked max of ' + TOURB_MAX);
     var rect = carriageRect3(planes, o);
-    if (!rect) throw new Error('the carriage frames are fully transparent');
+    if (!rect) throw refusal('baker.the-carriage-frames-are-fully', {}, 'the carriage frames are fully transparent');
     var l = rect[0], t = rect[1], r = rect[2], b = rect[3];
     var thr = Math.max(1, o.diffThresh || 12) * 3, recs = [];
     var px = o.pivot[0], py = o.pivot[1], cx = o.centre[0], cy = o.centre[1];
@@ -1356,7 +1365,7 @@
   function sourceOf(word) {
     var k = normWord(word);
     if (Object.prototype.hasOwnProperty.call(MANIFEST_SOURCE, k)) return SOURCES.indexOf(MANIFEST_SOURCE[k]);
-    throw new Error('complication source ' + JSON.stringify(word) + ' is not one the dial knows how to drive');
+    throw refusal('baker.complication-source-stringify-is-not', { stringify: JSON.stringify(word) }, 'complication source ' + JSON.stringify(word) + ' is not one the dial knows how to drive');
   }
   var WEEKDAY_TILES = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];   // value 0..6, Mon first
   var MONTH_TILES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -1378,7 +1387,7 @@
       var by = {};
       tiles.forEach(function (t) { by[String(t.value).toUpperCase()] = t; });
       return names.map(function (nm) {
-        if (!by[nm]) throw new Error('a ' + srcWord + ' window needs tile ' + nm + ', which the design does not draw');
+        if (!by[nm]) throw refusal('baker.a-srcword-window-needs-tile-nm-which', { srcword: srcWord, nm: nm }, 'a ' + srcWord + ' window needs tile ' + nm + ', which the design does not draw');
         return by[nm];
       });
     }
@@ -1417,11 +1426,11 @@
       // the dials strides by zero bytes, past every CRC check, into noise.
       var w = order[0].plane.w, h = order[0].plane.h, off0 = 0, k;
       if (!(w > 0 && h > 0))
-        throw new Error('comp ' + cid + ': tile ' + order[0].value + ' is ' + w + 'x' + h +
+        throw refusal('baker.comp-cid-tile-value-is-w-x-h-an', { cid: cid, value: order[0].value, w: w, h: h }, 'comp ' + cid + ': tile ' + order[0].value + ' is ' + w + 'x' + h +
           ' — an empty tile cannot be a window');
       for (k = 1; k < order.length; k++)
         if (order[k].plane.w !== w || order[k].plane.h !== h)
-          throw new Error('comp ' + cid + ': tile ' + order[k].value + ' is ' + order[k].plane.w + 'x' + order[k].plane.h +
+          throw refusal('baker.comp-cid-tile-value-is-w-x-h-but-the', { cid: cid, value: order[k].value, w: order[k].plane.w, h: order[k].plane.h, wx: w, hx: h }, 'comp ' + cid + ': tile ' + order[k].value + ' is ' + order[k].plane.w + 'x' + order[k].plane.h +
             ' but the box is ' + w + 'x' + h + ' — a window strides by one fixed box');
       for (k = 0; k < order.length; k++) {
         var off = packWindowTile(blob, order[k].plane);
@@ -1430,7 +1439,7 @@
       var fan = ctype === 'moon' && (+comp.rot || 0) === 0 &&
                 ROUND_MOON_STYLES.indexOf(String(comp.style || '').toLowerCase()) < 0;
       var bucket = +comp.underLayer || 0;
-      if (bucket < 0 || bucket > 4) throw new Error('comp ' + cid + ': underLayer ' + bucket + ' is not a KINDS slot (0..4)');
+      if (bucket < 0 || bucket > 4) throw refusal('baker.comp-cid-underlayer-bucket-is-not-a', { cid: cid, bucket: bucket }, 'comp ' + cid + ': underLayer ' + bucket + ' is not a KINDS slot (0..4)');
       var rec = blankRecord('comp');
       rec.tag = /^c\d+$/.test(cid) ? parseInt(cid.slice(1), 10) : 0;
       rec.kind = COMP_KINDS.indexOf('window');
@@ -1444,7 +1453,7 @@
       rec.blend = 0; rec.show = 1; rec.flags = 0; rec.reserve = 0;
       recs.push(rec);
     }
-    if (recs.length > CLK_COMP_MAX) throw new Error(recs.length + ' complications exceed the dial\'s cap of ' + CLK_COMP_MAX);
+    if (recs.length > CLK_COMP_MAX) throw refusal('baker.recs-complications-exceed-the-dial-s', { recs: recs.length, clkcompmax: CLK_COMP_MAX }, recs.length + ' complications exceed the dial\'s cap of ' + CLK_COMP_MAX);
     return recs;
   }
 
@@ -1461,19 +1470,19 @@
       var show = a.show === undefined ? true : !!a.show;
       var flags = a.jump ? FLAG_JUMP : 0;
       var crop = cropLayer(a.plane.rgba, a.plane.w, a.plane.h, o.pad);
-      if (!crop) throw new Error('aux ' + i + ' (' + a.src + '): the pointer draws nothing');
+      if (!crop) throw refusal('baker.aux-i-src-the-pointer-draws-nothing', { i: i, src: a.src }, 'aux ' + i + ' (' + a.src + '): the pointer draws nothing');
       var rec = emitSprite(blob, crop, crop.offx, crop.offy, px, py, cx, cy, a.blend || 0, show);
       rec = auxRecord(rec, a, srcIdx, flags);
       rows.push(rec);
       if (a.shadowPlane) {
         var sdx = Math.trunc(a.shadowDx || 0), sdy = Math.trunc(a.shadowDy || 0);
         var sc = cropLayer(a.shadowPlane.rgba, a.shadowPlane.w, a.shadowPlane.h, o.pad);
-        if (!sc) throw new Error('aux ' + i + ': its shadow draws nothing');
+        if (!sc) throw refusal('baker.aux-i-its-shadow-draws-nothing', { i: i }, 'aux ' + i + ': its shadow draws nothing');
         var sr = emitSprite(blob, sc, sc.offx, sc.offy, px, py, cx + sdx, cy + sdy, 0, show);
         rows.push(auxRecord(sr, a, srcIdx, flags | FLAG_AUX_SHADOW));
       }
     }
-    if (rows.length > CLK_AUX_MAX) throw new Error(rows.length + ' aux records exceed the dial\'s cap of ' + CLK_AUX_MAX);
+    if (rows.length > CLK_AUX_MAX) throw refusal('baker.rows-aux-records-exceed-the-dial-s', { rows: rows.length, clkauxmax: CLK_AUX_MAX }, rows.length + ' aux records exceed the dial\'s cap of ' + CLK_AUX_MAX);
     return rows;
   }
   function auxRecord(spr, a, srcIdx, flags) {
@@ -1488,7 +1497,7 @@
     rec.value_min = Math.trunc(a.valueMin || 0);
     rec.value_max = Math.trunc(a.valueMax || 0);
     rec.flags = flags;
-    if (rec.value_max <= 0) throw new Error('aux ' + SOURCES[srcIdx] + ': value_max ' + rec.value_max + ' cannot divide a sweep');
+    if (rec.value_max <= 0) throw refusal('baker.aux-sources-value-max-valuemax', { sources: SOURCES[srcIdx], valuemax: rec.value_max }, 'aux ' + SOURCES[srcIdx] + ': value_max ' + rec.value_max + ' cannot divide a sweep');
     return rec;
   }
 
@@ -1505,7 +1514,7 @@
   }
   function planeAt(planes, name, what) {
     var p = planes[name];
-    if (!p) throw new Error('the kit has no ' + name + ' — nothing to bake for ' + what);
+    if (!p) throw refusal('baker.the-kit-has-no-name-nothing-to-bake', { name: name, what: what }, 'the kit has no ' + name + ' — nothing to bake for ' + what);
     return p;
   }
   /* LVGL's trig table, in 1024 units, exactly as lv_draw_sw_transform.c derives it: using
@@ -1635,8 +1644,8 @@
     var maxRects = opts.bgMaxRects || 16, maxFlush = opts.bgMaxFlush || 0.62;
     var fps = +M.fps || 8, B = +M.frames || 0;
     var report = { notes: [], live: [], counts: {} };
-    if (M.size !== SCREEN_W) throw new Error('kit size ' + M.size + ' != ' + SCREEN_W);
-    if (!B) throw new Error('the kit declares no frames: nothing to bake as the background bank');
+    if (M.size !== SCREEN_W) throw refusal('baker.kit-size-size-screenw', { size: M.size, screenw: SCREEN_W }, 'kit size ' + M.size + ' != ' + SCREEN_W);
+    if (!B) throw refusal('baker.the-kit-declares-no-frames-nothing', {}, 'the kit declares no frames: nothing to bake as the background bank');
 
     // ---- split the kit's hands into the five baked slots and the aux table
     var centre = {}, auxSpec = [];
@@ -1646,7 +1655,7 @@
       // carry more (D43 P5c), and those join the pointer table like any other hand
       if ((h.kind === 'hour' || h.kind === 'minute' || h.kind === 'second') && onCentre && !centre[h.kind]) centre[h.kind] = h;
       else if (h.kind === undefined || h.kind === null) return;               // a fixture entry, not a hand
-      else if (!AUX_KINDS[h.kind]) throw new Error('hand kind ' + JSON.stringify(h.kind) +
+      else if (!AUX_KINDS[h.kind]) throw refusal('baker.hand-kind-stringify-is-neither-a', { stringify: JSON.stringify(h.kind), keys: Object.keys(AUX_KINDS).join(', ') }, 'hand kind ' + JSON.stringify(h.kind) +
         ' is neither a dial hand nor a drivable pointer (' + Object.keys(AUX_KINDS).join(', ') +
         '): the firmware has no driver for it, so it would ship invisible');
       else auxSpec.push(h);
@@ -1668,7 +1677,7 @@
       var hx = (centre[k].pivot || [0, 0])[0], hy = (centre[k].pivot || [0, 0])[1];
       if (Math.abs(sh.pivot[0] - hx - Math.round(sh.pivot[0] - hx)) > 0.02 ||
           Math.abs(sh.pivot[1] - hy - Math.round(sh.pivot[1] - hy)) > 0.02)
-        throw new Error(k + ': the shadow pivot offset (' + (sh.pivot[0] - hx) + ',' + (sh.pivot[1] - hy) +
+        throw refusal('baker.k-the-shadow-pivot-offset-pivot', { k: k, pivot: sh.pivot[0] - hx, pivotx: sh.pivot[1] - hy }, k + ': the shadow pivot offset (' + (sh.pivot[0] - hx) + ',' + (sh.pivot[1] - hy) +
           ') is not integral — the shadow does not share the hand\'s rotation frame');
       shadow[k] = placedPlane(planeAt(planes, sh.file, sh.file), sh.pivot[0], sh.pivot[1],
                               hand[k].centre[0], hand[k].centre[1]);
@@ -1681,7 +1690,7 @@
     var order = M.drawOrder || [];
     var tbNames = namesUnder(planes, 'tourbillon/'), tb = [];
     for (var i = 0; i < tbNames.length; i++) if (/\.png$/i.test(tbNames[i])) tb.push(planes[tbNames[i]]);
-    if (tb.length > TOURB_MAX) throw new Error(tb.length + ' carriage frames exceed the baker\'s max of ' + TOURB_MAX);
+    if (tb.length > TOURB_MAX) throw refusal('baker.tbs-carriage-frames-exceed-the-baker', { tbs: tb.length, tourbmax: TOURB_MAX }, tb.length + ' carriage frames exceed the baker\'s max of ' + TOURB_MAX);
     var handC = null, tbC = null;
     (M.hands || []).forEach(function (h) { if (!handC && h.centre) handC = h.centre; });
     order.forEach(function (d) { if (d.layer === 'tourbillon' && d.centre) tbC = d.centre; });
@@ -1709,7 +1718,7 @@
       if (sh && sh.file && planes[sh.file]) {
         var hx = (pv || [0, 0])[0], hy = (pv || [0, 0])[1], mx = sh.pivot[0] - hx, my = sh.pivot[1] - hy;
         if (Math.abs(mx - Math.round(mx)) > 0.02 || Math.abs(my - Math.round(my)) > 0.02)
-          throw new Error('aux ' + h.kind + ': the shadow pivot offset (' + mx + ',' + my + ') is not integral');
+          throw refusal('baker.aux-kind-the-shadow-pivot-offset-mx', { kind: h.kind, mx: mx, my: my }, 'aux ' + h.kind + ': the shadow pivot offset (' + mx + ',' + my + ') is not integral');
         a.shadowPlane = placedPlane(planes[sh.file], sh.pivot[0], sh.pivot[1], cn[0], cn[1]);
         a.shadowDx = Math.round(sh.offsetPx[0]); a.shadowDy = Math.round(sh.offsetPx[1]);
       }
@@ -1730,7 +1739,7 @@
 
     // ---- the two statics and the overlay, exactly where prep puts them
     var run = staticRun(order);
-    if (!run.dial) throw new Error('the kit\'s drawOrder has no dial layer');
+    if (!run.dial) throw refusal('baker.the-kit-s-draworder-has-no-dial', {}, 'the kit\'s drawOrder has no dial layer');
     var face = copyPlane(planeAt(planes, run.dial, run.dial));
     report.counts.dialUnderFold = zeroUnder(face, fold.fold);
     report.counts.dialInvisible = killInvisible(face, INVISIBLE);
@@ -1761,12 +1770,12 @@
     [['dial', face], ['overlay', overlayPlane]].forEach(function (q) {
       var a = q[1].rgba, n = 0;
       for (var k = 0; k < fold.fold.length; k++) if (fold.fold[k] && a[k * 4 + 3]) n++;
-      if (n) throw new Error('REFUSING to fold the bezel: ' + q[0] + ' still paints ' + n +
+      if (n) throw refusal('baker.refusing-to-fold-the-bezel-q-still', { q: q[0], n: n }, 'REFUSING to fold the bezel: ' + q[0] + ' still paints ' + n +
         ' px on top of folded pixels');
     });
     // ---- the bank: every base frame with the folded rim copied into it
     var baseNames = namesUnder(planes, 'base/').filter(function (n) { return /[.]png$/i.test(n); });
-    if (!baseNames.length) throw new Error('the kit has no base/ frames');
+    if (!baseNames.length) throw refusal('baker.the-kit-has-no-base-frames', {}, 'the kit has no base/ frames');
     var foldImg = outer ? maskedPlane(outer, fold.fold) : null;
     var bankPlanes = baseNames.map(function (n) {
       var im = copyPlane(planes[n]);
@@ -1869,7 +1878,7 @@
     var above = ['second', 'hour', 'minute'].filter(function (k) { return showFlags[k] && below.indexOf(k) < 0; });
     above.sort(function (a, b) { return (zs[a] || 0) - (zs[b] || 0); });
     var kindOrder = below.concat(statics, above).map(function (k) { return orderIdx[k]; });
-    if (!kindOrder.length) throw new Error('the dial draws no live layer at all');
+    if (!kindOrder.length) throw refusal('baker.the-dial-draws-no-live-layer-at-all', {}, 'the dial draws no live layer at all');
 
     // The cadence, in prep_watch_kit.py's order: its default is a sweep with the bank's own
     // fps as the tick rate (so hand_beat_ticks() is 1 and the angle comes from the wall clock
@@ -1910,8 +1919,8 @@
       matte_mask: 0, bg_mode: 1, bg_key_off: bank.keyOff, gif_frames: bank.frames,
       tourbillon_n: tourbRecs.length, tourbillon_fps: opts.tourbillonFps || fps
     };
-    if (kindOrder.length > 5) throw new Error('the layer order is ' + kindOrder.length + ' long; the dial holds 5');
-    if (bank.frames < 2) throw new Error('the bank holds ' + bank.frames + ' frames; a delta-rect background needs two');
+    if (kindOrder.length > 5) throw refusal('baker.the-layer-order-is-kindorders-long', { kindorders: kindOrder.length }, 'the layer order is ' + kindOrder.length + ' long; the dial holds 5');
+    if (bank.frames < 2) throw refusal('baker.the-bank-holds-frames-frames-a-delta', { frames: bank.frames }, 'the bank holds ' + bank.frames + ' frames; a delta-rect background needs two');
     if (occl) report.counts.occludedPx = maskCount(occl);
     report.notes.push('no static fold: the dial and the glass are live layers, so every commit pays their blends (the bench bake proves and folds them with --matte auto)');
     report.live = [
@@ -1963,7 +1972,7 @@
    * bytes to decodePng as its inflate result. The header walk is cheap; the pixel work
    * happens once. */
   async function decodePngAsync(bytes) {
-    if (typeof DecompressionStream !== 'function') throw new Error('this browser has no DecompressionStream, so the kit PNGs cannot be inflated here');
+    if (typeof DecompressionStream !== 'function') throw refusal('baker.this-browser-has-no', {}, 'this browser has no DecompressionStream, so the kit PNGs cannot be inflated here');
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const idat = pngIdat(u8);
     // `Blob` in this file is the art-blob builder, so the stream is drained by hand rather
@@ -2007,7 +2016,7 @@
   function decodePng(bytes, inflate) {
     var u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     var SIG = [137, 80, 78, 71, 13, 10, 26, 10];
-    for (var s = 0; s < 8; s++) if (u[s] !== SIG[s]) throw new Error('not a PNG');
+    for (var s = 0; s < 8; s++) if (u[s] !== SIG[s]) throw refusal('baker.not-a-png', {}, 'not a PNG');
     var p = 8, w = 0, h = 0, depth = 0, ctype = 0, inter = 0, idat = [], plte = null, trns = null;
     while (p < u.length) {
       var len = (u[p] << 24 | u[p + 1] << 16 | u[p + 2] << 8 | u[p + 3]) >>> 0, type = '', q = p + 4;
@@ -2023,9 +2032,9 @@
       if (type === 'IEND') break;
       p = q + 8 + len;                     // length(4) + type(4) + data(len) + CRC(4)
     }
-    if (depth !== 8 || inter !== 0) throw new Error('PNG is bit depth ' + depth + ', interlace ' + inter + '; only 8-bit non-interlaced reads are implemented');
+    if (depth !== 8 || inter !== 0) throw refusal('baker.png-is-bit-depth-depth-interlace', { depth: depth, inter: inter }, 'PNG is bit depth ' + depth + ', interlace ' + inter + '; only 8-bit non-interlaced reads are implemented');
     var channels = ctype === 6 ? 4 : ctype === 2 ? 3 : ctype === 0 ? 1 : ctype === 3 ? 1 : ctype === 4 ? 2 : -1;
-    if (channels < 0) throw new Error('unsupported PNG colour type ' + ctype);
+    if (channels < 0) throw refusal('baker.unsupported-png-colour-type-ctype', { ctype: ctype }, 'unsupported PNG colour type ' + ctype);
     var raw = inflate(concat(idat));
     var stride = w * channels, out = new Uint8Array(w * h * 4), prev = new Uint8Array(stride);
     var pos = 0;
@@ -2038,7 +2047,7 @@
         else if (ft === 4) {
           var pp = a + b - c, pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c);
           v = v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
-        } else if (ft !== 0) throw new Error('unknown PNG filter ' + ft);
+        } else if (ft !== 0) throw refusal('baker.unknown-png-filter-ft', { ft: ft }, 'unknown PNG filter ' + ft);
         cur[x] = v & 0xff;
       }
       prev = cur;
@@ -2049,7 +2058,7 @@
         else if (ctype === 0) { r0 = g0 = b0 = cur[k]; al = trns && cur[k] === (trns[0] << 8 | trns[1]) ? 0 : 255; }
         else if (ctype === 4) { r0 = g0 = b0 = cur[k * 2]; al = cur[k * 2 + 1]; }
         else {
-          var idx = cur[i]; if (!plte || idx * 3 + 2 >= plte.length) throw new Error('PNG palette index out of range');
+          var idx = cur[i]; if (!plte || idx * 3 + 2 >= plte.length) throw refusal('baker.png-palette-index-out-of-range', {}, 'PNG palette index out of range');
           r0 = plte[idx * 3]; g0 = plte[idx * 3 + 1]; b0 = plte[idx * 3 + 2];
           al = trns ? (idx < trns.length ? trns[idx] : 0) : 255;
         }
@@ -2282,9 +2291,10 @@
   function voiceBankCheck(items) {
     var total = voiceBankBytes(items);
     if (total === null)
-      throw new Error((items || []).length + ' sounds: a voice bank holds at most ' + VOICE_BANK_SOUNDS);
+      throw refusal('baker.items-sounds-a-voice-bank-holds-at', { items: (items || []).length, voicebanksounds: VOICE_BANK_SOUNDS }, (items || []).length + ' sounds: a voice bank holds at most ' + VOICE_BANK_SOUNDS);
+    var kb = function (n) { return Math.ceil(n / 1024).toLocaleString('en-US'); };
     if (total > VOICE_BANK_MAX)
-      throw new Error(voiceBankRefusal(total));
+      throw refusal('baker.voice-bank-over', { total: kb(total), max: kb(VOICE_BANK_MAX), over: kb(total - VOICE_BANK_MAX) }, voiceBankRefusal(total));
     return total;
   }
   /* §3.1's ADPCM average byte rate: 22,050 samples a second at 132 bytes per 256 of them. */
@@ -2335,7 +2345,7 @@
    * file, `body` the soundEncode bytes the bake puts in the bank as they are. */
   function soundFile(pcm) {
     var n = (pcm && pcm.length) | 0;
-    if (n < 2) throw new Error('a sound is at least two samples');
+    if (n < 2) throw refusal('baker.a-sound-is-at-least-two-samples', {}, 'a sound is at least two samples');
     var se = soundEncode(pcm), out = wavHeader(se.enc, n, se.bytes.length);
     out.set(se.bytes, se.enc === SOUND_ENC_ADPCM ? 60 : 44);
     return { url: SOUND_WAV_PREFIX + ',' + b64bytes(out), bytes: out, enc: se.enc, n: n, body: se.bytes };
@@ -2450,7 +2460,7 @@
     if (!cd || (cd.enc !== SOUND_ENC_PCM16 && cd.enc !== SOUND_ENC_ADPCM) ||
         !cd.body || cd.body.length !== soundBytes(cd.enc, n)) {
       var num = function (v) { return (v | 0).toLocaleString('en-US'); };
-      throw new Error('sound slot ' + slot + ' carries a stored sound whose bytes do not match '
+      throw refusal('baker.sound-slot-slot-carries-a-stored', { slot: slot, num: num(n), enc: cd ? cd.enc : '\u2014', numx: num(cd ? soundBytes(cd.enc, n) : 0), numy: num(cd && cd.body ? cd.body.length : 0) }, 'sound slot ' + slot + ' carries a stored sound whose bytes do not match '
         + 'its length: ' + num(n) + ' samples in encoding ' + (cd ? cd.enc : '\u2014')
         + ' are ' + num(cd ? soundBytes(cd.enc, n) : 0) + ' B, and the file carries '
         + num(cd && cd.body ? cd.body.length : 0));
@@ -2570,7 +2580,7 @@
    * o={variant,hp,peak,max_s}. Events are summed; the whole is high-passed, peak-normalised
    * to `peak` and clipped. Past max_s it throws naming the recipe and the seconds. */
   function synth(rec, o) {
-    if (!rec || typeof rec !== 'object') throw new Error('a synth recipe that is not an object: a chime is a recipe table of events');
+    if (!rec || typeof rec !== 'object') throw refusal('baker.a-synth-recipe-that-is-not-an-object', {}, 'a synth recipe that is not an object: a chime is a recipe table of events');
     var name = rec.name === undefined ? 'unnamed' : String(rec.name);
     o = o || {};
     var hp = o.hp === undefined ? SYNTH_HP : +o.hp;
@@ -2578,7 +2588,7 @@
     var maxS = o.max_s === undefined ? SYNTH_MAX_S : +o.max_s;
     var evs = rec.events;
     if (!Array.isArray(evs) || !evs.length)
-      throw new Error('the ' + name + ' chime carries no events: a chime is at least one event');
+      throw refusal('baker.the-name-chime-carries-no-events-a', { name: name }, 'the ' + name + ' chime carries no events: a chime is at least one event');
     var fmul = 1, gmul = 1;
     if (o.variant === 'brighter' && rec.brighter) {
       fmul = rec.brighter.f_mul === undefined ? 1 : rec.brighter.f_mul;
@@ -2586,18 +2596,18 @@
       if (Array.isArray(rec.brighter.events)) evs = evs.concat(rec.brighter.events);
     }
     var end = 0, durS = +(rec.dur || 0);
-    if (!(durS > 0)) throw new Error('the ' + name + ' chime lasts ' + rec.dur + ' s: a chime lasts more than nothing');
+    if (!(durS > 0)) throw refusal('baker.the-name-chime-lasts-dur-s-a-chime', { name: name, dur: rec.dur }, 'the ' + name + ' chime lasts ' + rec.dur + ' s: a chime lasts more than nothing');
     for (var i = 0; i < evs.length; i++) {
       var ev = evs[i];
       if (!ev || SYNTH_KINDS[ev.kind] === undefined)
-        throw new Error('the ' + name + ' chime has an event of kind ' + JSON.stringify(ev && ev.kind) + ': a recipe event is tone, bell, click or beep');
-      if (!(ev.t >= 0)) throw new Error('the ' + name + ' chime has an event at t=' + ev.t + ': an event starts at zero seconds or later');
-      if (!(ev.dur > 0)) throw new Error('the ' + name + ' chime has an event lasting ' + ev.dur + ' s: a chime\u2019s every event lasts more than nothing');
+        throw refusal('baker.the-name-chime-has-an-event-of-kind', { name: name, stringify: JSON.stringify(ev && ev.kind) }, 'the ' + name + ' chime has an event of kind ' + JSON.stringify(ev && ev.kind) + ': a recipe event is tone, bell, click or beep');
+      if (!(ev.t >= 0)) throw refusal('baker.the-name-chime-has-an-event-at-t-t', { name: name, t: ev.t }, 'the ' + name + ' chime has an event at t=' + ev.t + ': an event starts at zero seconds or later');
+      if (!(ev.dur > 0)) throw refusal('baker.the-name-chime-has-an-event-lasting', { name: name, dur: ev.dur }, 'the ' + name + ' chime has an event lasting ' + ev.dur + ' s: a chime\u2019s every event lasts more than nothing');
       end = Math.max(end, ev.t + ev.dur);
     }
     var secs = Math.max(durS, end);
     if (secs > maxS)
-      throw new Error('the ' + name + ' chime is ' + secs.toFixed(1) + ' s: an app\u2019s chime is at most ' + maxS.toFixed(1) + ' s');
+      throw refusal('baker.the-name-chime-is-value-s-an-app-s', { name: name, value: secs.toFixed(1), valuex: maxS.toFixed(1) }, 'the ' + name + ' chime is ' + secs.toFixed(1) + ' s: an app\u2019s chime is at most ' + maxS.toFixed(1) + ' s');
     var n = Math.max(2, Math.round(secs * SOUND_RATE)), sum = new Float64Array(n);
     for (var k = 0; k < evs.length; k++) {
       var e2 = evs[k], at0 = Math.round(e2.t * SOUND_RATE);
@@ -2652,29 +2662,29 @@
   function checkLabel(rec, where) {
     var src = rec.src | 0;
     if (SOURCES[src] !== 'text')
-      throw new Error(where + '.src: a text row draws the app\u2019s string, so it reads source text, not ' + q(SOURCES[src]));
+      throw refusal('baker.where-src-a-text-row-draws-the-app-s', { where: where, q: q(SOURCES[src]) }, where + '.src: a text row draws the app\u2019s string, so it reads source text, not ' + q(SOURCES[src]));
     // clock-text §5.2: a label with a radius (span) writes its line round an arc (theme_schema.check_label)
     var arc = Math.trunc(rec.span | 0);
     LABEL_STILL_COLUMNS.forEach(function (c) {
       if (arc && ['span', 'zero', 'dx', 'dy'].indexOf(c) >= 0) return;
       if (Math.trunc(rec[c] | 0))
-        throw new Error(where + '.' + c + ': ' + rec[c] + ' on a text row \u2014 the app places a label, so it names no motion');
+        throw refusal('baker.where-c-rec-on-a-text-row-the-app', { where: where, c: c, rec: rec[c] }, where + '.' + c + ': ' + rec[c] + ' on a text row \u2014 the app places a label, so it names no motion');
     });
     if (arc) {
-      if (Math.abs(arc) < 8 || Math.abs(arc) > 466) throw new Error(where + '.span: a text row\u2019s arc of radius ' + Math.abs(arc) + ': 8 to 466 px');
-      if (!((rec.zero | 0) >= 0 && (rec.zero | 0) < 3600)) throw new Error(where + '.zero: a text row\u2019s arc is centred at ' + (rec.zero | 0) + ' tenths: 0 to 3599');
-      if (Math.abs(rec.dx | 0) > 932 || Math.abs(rec.dy | 0) > 932) throw new Error(where + ': a text row\u2019s arc about (' + (rec.dx | 0) + ',' + (rec.dy | 0) + '): within 932 px of its plane');
+      if (Math.abs(arc) < 8 || Math.abs(arc) > 466) throw refusal('baker.where-span-a-text-row-s-arc-of', { where: where, arc: Math.abs(arc) }, where + '.span: a text row\u2019s arc of radius ' + Math.abs(arc) + ': 8 to 466 px');
+      if (!((rec.zero | 0) >= 0 && (rec.zero | 0) < 3600)) throw refusal('baker.where-zero-a-text-row-s-arc-is', { where: where, zero: rec.zero | 0 }, where + '.zero: a text row\u2019s arc is centred at ' + (rec.zero | 0) + ' tenths: 0 to 3599');
+      if (Math.abs(rec.dx | 0) > 932 || Math.abs(rec.dy | 0) > 932) throw refusal('baker.where-a-text-row-s-arc-about-dx-dy', { where: where, dx: rec.dx | 0, dy: rec.dy | 0 }, where + ': a text row\u2019s arc about (' + (rec.dx | 0) + ',' + (rec.dy | 0) + '): within 932 px of its plane');
     }
     var dg = rec.digit | 0, en = rec.end | 0;
     if (!(dg >= 0 && dg < ALIGNS.length) || !(en >= 0 && en < ALIGNS.length))
-      throw new Error(where + ': a text row aligns by digit ' + dg + ' and end ' + en + ', each one of ' + ALIGNS.join('/'));
+      throw refusal('baker.where-a-text-row-aligns-by-digit-dg', { where: where, dg: dg, en: en, aligns: ALIGNS.join('/') }, where + ': a text row aligns by digit ' + dg + ' and end ' + en + ', each one of ' + ALIGNS.join('/'));
     if (labelFonts(rec.str)[0] === FONT_NONE)
-      throw new Error(where + '.str: a text row names no font for tone 0 (normal), which every other tone falls back to');
+      throw refusal('baker.where-str-a-text-row-names-no-font', { where: where }, where + '.str: a text row names no font for tone 0 (normal), which every other tone falls back to');
     if ((rec.n_frames | 0) !== 1 || ((rec.flags | 0) & AUX_F_SHADOW3))
-      throw new Error(where + ': a text row\u2019s art is its one panel, with no frames and no shadow');
+      throw refusal('baker.where-a-text-row-s-art-is-its-one', { where: where }, where + ': a text row\u2019s art is its one panel, with no frames and no shadow');
     var pad = rec.radius | 0, w = rec.w | 0, h = rec.h | 0;
     if (pad > LABEL_PAD_MAX || 2 * pad >= w || 2 * pad >= h)
-      throw new Error(where + '.radius: a padding of ' + pad + ' leaves no room in a ' + w + 'x' + h + ' panel (at most ' + LABEL_PAD_MAX + ')');
+      throw refusal('baker.where-radius-a-padding-of-pad-leaves', { where: where, pad: pad, w: w, h: h, labelpadmax: LABEL_PAD_MAX }, where + '.radius: a padding of ' + pad + ' leaves no room in a ' + w + 'x' + h + ' panel (at most ' + LABEL_PAD_MAX + ')');
   }
   function checkFonts(recs) {
     var fonts = {};
@@ -2682,20 +2692,20 @@
       if ((r['class'] | 0) !== CLASS_TEXT) return;
       var slot = r.slot | 0, where = 'font' + slot, nf = r.n_frames | 0, w = r.w | 0;
       if (slot >= FONT_SLOTS)
-        throw new Error(where + ': a stage seats ' + FONT_SLOTS + ' fonts (font0..font' + (FONT_SLOTS - 1) + ')');
+        throw refusal('baker.where-a-stage-seats-fontslots-fonts', { where: where, fontslots: FONT_SLOTS, fontslotsx: FONT_SLOTS - 1 }, where + ': a stage seats ' + FONT_SLOTS + ' fonts (font0..font' + (FONT_SLOTS - 1) + ')');
       if (nf < FONT_ASCII_N || nf > FONT_GLYPHS)
-        throw new Error(where + ': a font carries printable ASCII whole (' + FONT_ASCII_N + ' glyphs) and at most ' + FONT_GLYPHS + ', not ' + nf);
+        throw refusal('baker.where-a-font-carries-printable-ascii', { where: where, fontasciin: FONT_ASCII_N, fontglyphs: FONT_GLYPHS, nf: nf }, where + ': a font carries printable ASCII whole (' + FONT_ASCII_N + ' glyphs) and at most ' + FONT_GLYPHS + ', not ' + nf);
       if ((r.x | 0) || (r.y | 0))
-        throw new Error(where + ': a font is never drawn where it stands, so it sits at 0,0');
+        throw refusal('baker.where-a-font-is-never-drawn-where-it', { where: where }, where + ': a font is never drawn where it stands, so it sits at 0,0');
       if (!((r.pivot_x | 0) > 0 && (r.pivot_x | 0) <= w && (r.pivot_y | 0) >= 0 && (r.pivot_y | 0) <= w))
-        throw new Error(where + ': a space of ' + (r.pivot_x | 0) + ' px and tracking of ' + (r.pivot_y | 0) + ' px in a ' + w + ' px cell');
+        throw refusal('baker.where-a-space-of-pivotx-px-and', { where: where, pivotx: r.pivot_x | 0, pivoty: r.pivot_y | 0, w: w }, where + ': a space of ' + (r.pivot_x | 0) + ' px and tracking of ' + (r.pivot_y | 0) + ' px in a ' + w + ' px cell');
       fonts[slot] = r;
     });
     recs.forEach(function (r) {
       if ((r['class'] | 0) !== CLASS_AUX || (r.kind | 0) !== SHAPE_TEXT) return;
       labelFonts(r.str).forEach(function (f, tone) {
         if (f !== FONT_NONE && !fonts[f])
-          throw new Error('ptr' + (r.slot | 0) + ': tone ' + tone + ' (' + TONES[tone] + ') names font' + f + ', which this theme does not carry');
+          throw refusal('baker.ptr-slot-tone-tone-tones-names-font', { slot: r.slot | 0, tone: tone, tones: TONES[tone], f: f }, 'ptr' + (r.slot | 0) + ': tone ' + tone + ' (' + TONES[tone] + ') names font' + f + ', which this theme does not carry');
       });
     });
   }
@@ -2755,46 +2765,46 @@
     var cls = Math.trunc(rec.class | 0), flags = Math.trunc(rec.flags | 0);
     var nf = Math.trunc(rec.n_frames | 0), f0 = Math.trunc(rec.frame0 | 0);
     if (!(cls >= 0 && cls < CLASS_NAMES.length)) {
-      throw new Error(where + '.class: ' + cls + ' is not a class this build knows (0..' +
+      throw refusal('baker.where-class-cls-is-not-a-class-this', { where: where, cls: cls, classnames: CLASS_NAMES.length - 1 }, where + '.class: ' + cls + ' is not a class this build knows (0..' +
         (CLASS_NAMES.length - 1) + ')');
     }
     if (flags & ~EF_ALL) {
-      throw new Error(where + '.flags: unknown flag bits 0x' + pad2hex(flags & ~EF_ALL) +
+      throw refusal('baker.where-flags-unknown-flag-bits-0x', { where: where, padhex: pad2hex(flags & ~EF_ALL) }, where + '.flags: unknown flag bits 0x' + pad2hex(flags & ~EF_ALL) +
         ' — a schema this build does not know, refused rather than drawn wrong');
     }
     if ((flags & AUX_F_SHADOW3) && cls !== CLASS_AUX) {
-      throw new Error(where + '.flags: the pointer shadow twin is a rule for class aux; class ' +
+      throw refusal('baker.where-flags-the-pointer-shadow-twin', { where: where, q: q(CLASS_NAMES[cls]) }, where + '.flags: the pointer shadow twin is a rule for class aux; class ' +
         q(CLASS_NAMES[cls]) + ' already owns its shadow\u2019s placement (§25.2)');
     }
     if ((flags & EF_SMOOTH) && cls !== CLASS_HAND && cls !== CLASS_SPRITE && cls !== CLASS_AUX) {
-      throw new Error(where + '.flags: smoothing is a rotated layer\u2019s sampling (hand, shadow, pointer); class ' +
+      throw refusal('baker.where-flags-smoothing-is-a-rotated', { where: where, q: q(CLASS_NAMES[cls]) }, where + '.flags: smoothing is a rotated layer\u2019s sampling (hand, shadow, pointer); class ' +
         q(CLASS_NAMES[cls]) + ' is not turned by the painter');
     }
     if ((flags & EF_DELTA_WRAP) && cls !== CLASS_PLATE) {
-      throw new Error(where + '.flags: the loop-closing delta (§37) belongs to a delta plate and ' +
+      throw refusal('baker.where-flags-the-loop-closing-delta', { where: where, q: q(CLASS_NAMES[cls]) }, where + '.flags: the loop-closing delta (§37) belongs to a delta plate and ' +
         'nowhere else; class ' + q(CLASS_NAMES[cls]) + ' has no background loop for it to close');
     }
     var ord = Math.trunc(rec.order | 0);
     if (!(ord >= 0 && ord < ELEM_ORDER_N)) {
-      throw new Error(where + '.order: ' + ord + ' is past the dial\u2019s ' + ELEM_ORDER_N + ' depth rungs');
+      throw refusal('baker.where-order-ord-is-past-the-dial-s', { where: where, ord: ord, elemordern: ELEM_ORDER_N }, where + '.order: ' + ord + ' is past the dial\u2019s ' + ELEM_ORDER_N + ' depth rungs');
     }
     if (nf < 1) {
-      throw new Error(where + '.n_frames: 0 draws nothing, and a declared element that ' +
+      throw refusal('baker.where-n-frames-0-draws-nothing-and-a', { where: where }, where + '.n_frames: 0 draws nothing, and a declared element that ' +
         'draws nothing is a row nobody meant to write');
     }
     if (f0 + nf > ELEM_FRAMES_MAX) {
-      throw new Error(where + ': frames ' + f0 + '..' + (f0 + nf - 1) +
+      throw refusal('baker.where-frames-f-fx-run-past-the-art', { where: where, f: f0, fx: f0 + nf - 1, elemframesmax: ELEM_FRAMES_MAX }, where + ': frames ' + f0 + '..' + (f0 + nf - 1) +
         ' run past the art region\u2019s bound of ' + ELEM_FRAMES_MAX);
     }
     if (Math.trunc(rec.degrees | 0) >= 36000) {
-      throw new Error(where + '.degrees: ' + rec.degrees + ' is not a direction (0..35999, 100ths)');
+      throw refusal('baker.where-degrees-degrees-is-not-a', { where: where, degrees: rec.degrees }, where + '.degrees: ' + rec.degrees + ' is not a direction (0..35999, 100ths)');
     }
     if ((flags & EF_OS_ADV) && CLASS_APP_ADV.indexOf(cls) >= 0) {
-      throw new Error(where + ': class ' + q(CLASS_NAMES[cls]) + ' holds app state, so the ' +
+      throw refusal('baker.where-class-q-holds-app-state-so-the', { where: where, q: q(CLASS_NAMES[cls]) }, where + ': class ' + q(CLASS_NAMES[cls]) + ' holds app state, so the ' +
         'OS must not advance its frames — clear the OS_ADV flag and let the app pick');
     }
     if (CLASS_NO_ANIM.indexOf(cls) >= 0 && nf !== 1) {
-      throw new Error(where + ': class ' + q(CLASS_NAMES[cls]) + ' is composited, not ' +
+      throw refusal('baker.where-class-q-is-composited-not', { where: where, q: q(CLASS_NAMES[cls]), nf: nf }, where + ': class ' + q(CLASS_NAMES[cls]) + ' is composited, not ' +
         'animated — it carries one frame, not ' + nf);
     }
     // A hand turns about a point inside itself — orbapp.py asks its offer the same
@@ -2803,18 +2813,18 @@
       var px = Math.trunc(rec.pivot_x | 0), py = Math.trunc(rec.pivot_y | 0);
       var w = Math.trunc(rec.w | 0), h = Math.trunc(rec.h | 0);
       if (!(px >= 0 && px < w && py >= 0 && py < h)) {
-        throw new Error(where + ': a HAND\u2019s pivot (' + px + ',' + py + ') sits outside ' +
+        throw refusal('baker.where-a-hand-s-pivot-px-py-sits', { where: where, px: px, py: py, w: w, h: h }, where + ': a HAND\u2019s pivot (' + px + ',' + py + ') sits outside ' +
           'its own ' + w + 'x' + h + ' plate, so it would turn about a point off the glass');
       }
     }
     // clock-text ruling 5: a font's radius is its glyphs' halo (a glow round an inset body), at most 16 px
     if ((cls === CLASS_STATUS && (rec.radius | 0)) || (cls === CLASS_TEXT && ((rec.radius | 0) < 0 || (rec.radius | 0) > 16))) {
-      throw new Error(where + ': class ' + q(CLASS_NAMES[cls]) + ' places glyphs and has no ' +
+      throw refusal('baker.where-class-q-places-glyphs-and-has', { where: where, q: q(CLASS_NAMES[cls]) }, where + ': class ' + q(CLASS_NAMES[cls]) + ' places glyphs and has no ' +
         'radius to give it beyond a font\u2019s halo of 0 to 16; a larger one means a row written for another class');
     }
     var s16 = Math.trunc(rec.scale16 | 0);
     if (s16 && s16 < 16) {
-      throw new Error(where + '.scale16: ' + s16 + ' scales the element below one sixteenth ' +
+      throw refusal('baker.where-scale16-s-scales-the-element', { where: where, s: s16 }, where + '.scale16: ' + s16 + ' scales the element below one sixteenth ' +
         'of its art, which no bake produces by intent');
     }
     /* ---- D32 ruling A: the two complication columns ----
@@ -2827,27 +2837,27 @@
      * and `src` the encoding; checkClockSounds reads them. */
     if (cls === CLASS_SOUND) {
       if (src !== SOUND_ENC_PCM16 && src !== SOUND_ENC_ADPCM)
-        throw new Error(where + '.src: a sound in encoding ' + src + ' — this build plays 16-bit ' +
+        throw refusal('baker.where-src-a-sound-in-encoding-src', { where: where, src: src, soundrate: SOUND_RATE }, where + '.src: a sound in encoding ' + src + ' — this build plays 16-bit ' +
           'PCM (encoding 0) or IMA ADPCM (encoding 1) at ' + SOUND_RATE + ' Hz');
       if (!(kind >= 0 && kind < HOUR_PATTERNS.length))
-        throw new Error(where + '.kind: ' + kind + ' is not an hour pattern (' +
+        throw refusal('baker.where-kind-kind-is-not-an-hour', { where: where, kind: kind, hourpatterns: HOUR_PATTERNS.join('/'), hourpatternsx: HOUR_PATTERNS.length - 1 }, where + '.kind: ' + kind + ' is not an hour pattern (' +
           HOUR_PATTERNS.join('/') + ', 0..' + (HOUR_PATTERNS.length - 1) + ')');
     } else if (kind && cls !== CLASS_BANK && cls !== CLASS_AUX) {
-      throw new Error(where + '.kind: ' + kind + ' on a ' + CLASS_NAMES[cls] + ' row — how a row ' +
+      throw refusal('baker.where-kind-kind-on-a-classnames-row', { where: where, kind: kind, classnames: CLASS_NAMES[cls] }, where + '.kind: ' + kind + ' on a ' + CLASS_NAMES[cls] + ' row — how a row ' +
         'draws or moves is a driven element’s question, and this class answers it with its slot');
     }
     // radar-plan §2.11: on a VALUES row src is the app's layout version (theme_schema.check_element).
     if (cls === CLASS_VALUES) {
       if (!(src >= 1 && src <= 255))
-        throw new Error(where + '.src: values of layout version ' + src + ' — the app\u2019s editor stamps its layout from 1 to 255');
+        throw refusal('baker.where-src-values-of-layout-version', { where: where, src: src }, where + '.src: values of layout version ' + src + ' — the app\u2019s editor stamps its layout from 1 to 255');
       if ((rec.slot | 0) !== 0)
-        throw new Error(where + '.slot: values at slot ' + (rec.slot | 0) + ' — a theme carries one values blob, at slot 0');
+        throw refusal('baker.where-slot-values-at-slot-slot-a', { where: where, slot: rec.slot | 0 }, where + '.slot: values at slot ' + (rec.slot | 0) + ' — a theme carries one values blob, at slot 0');
       if ((rec.x | 0) || (rec.y | 0) || (rec.w | 0) || (rec.h | 0))
-        throw new Error(where + ': values at (' + (rec.x | 0) + ',' + (rec.y | 0) + ') sized ' + (rec.w | 0) + 'x' + (rec.h | 0) +
+        throw refusal('baker.where-values-at-x-y-sized-w-x-h', { where: where, x: rec.x | 0, y: rec.y | 0, w: rec.w | 0, h: rec.h | 0 }, where + ': values at (' + (rec.x | 0) + ',' + (rec.y | 0) + ') sized ' + (rec.w | 0) + 'x' + (rec.h | 0) +
           ' — values place nothing, and their length is their plane\u2019s');
     }
     if (src && cls !== CLASS_BANK && cls !== CLASS_AUX && cls !== CLASS_SOUND && cls !== CLASS_VALUES) {
-      throw new Error(where + '.src: ' + src + ' on a ' + CLASS_NAMES[cls] + ' row — what drives ' +
+      throw refusal('baker.where-src-src-on-a-classnames-row', { where: where, src: src, classnames: CLASS_NAMES[cls] }, where + '.src: ' + src + ' on a ' + CLASS_NAMES[cls] + ' row — what drives ' +
         'a row is a driven element’s question, and this class answers it with its slot');
     }
     /* ---- D42: the moving row. Rule for rule theme_schema.check_element and
@@ -2858,12 +2868,12 @@
     if (cls !== CLASS_AUX) {
       D42_COLUMNS.forEach(function (c) {
         if (Math.trunc(rec[c] | 0))
-          throw new Error(where + '.' + c + ': ' + rec[c] + ' on a ' + CLASS_NAMES[cls] +
+          throw refusal('baker.where-c-rec-on-a-classnames-row-a', { where: where, c: c, rec: rec[c], classnames: CLASS_NAMES[cls] }, where + '.' + c + ': ' + rec[c] + ' on a ' + CLASS_NAMES[cls] +
             ' row — a row’s poses are a moving row’s question (class aux)');
       });
       // a font's vmin and vmax are its colours (theme_schema.font_colours)
       if (cls !== CLASS_SOUND && cls !== CLASS_TEXT && ['span', 'zero', 'vmin', 'vmax'].some(function (c) { return Math.trunc(rec[c] | 0); }))
-        throw new Error(where + ': span, zero, vmin and vmax are a moving row’s poses, and class ' +
+        throw refusal('baker.where-span-zero-vmin-and-vmax-are-a', { where: where, q: q(CLASS_NAMES[cls]) }, where + ': span, zero, vmin and vmax are a moving row’s poses, and class ' +
           q(CLASS_NAMES[cls]) + ' does not move — every row that moves is an AUX row (D42)');
     }
     if (cls === CLASS_AUX) {
@@ -2872,121 +2882,121 @@
       var dx = Math.trunc(rec.dx | 0), dy = Math.trunc(rec.dy | 0);
       var end = Math.trunc(rec.end | 0), digit = Math.trunc(rec.digit | 0);
       if (!(kind >= 0 && kind < SHAPES.length))
-        throw new Error(where + '.kind: ' + kind + ' is not a row’s shape (' + SHAPES.join('/') + ')');
+        throw refusal('baker.where-kind-kind-is-not-a-row-s-shape', { where: where, kind: kind, shapes: SHAPES.join('/') }, where + '.kind: ' + kind + ' is not a row’s shape (' + SHAPES.join('/') + ')');
       if (kind === SHAPE_TEXT) checkLabel(rec, where);
       else if (Math.trunc(rec.str | 0))
-        throw new Error(where + '.str: ' + rec.str + ' — only a text row names fonts');
+        throw refusal('baker.where-str-str-only-a-text-row-names', { where: where, str: rec.str }, where + '.str: ' + rec.str + ' — only a text row names fonts');
       if (!(src >= 0 && src < SOURCES.length))
-        throw new Error(where + '.src: ' + src + ' is not a value this dial can read (0..' +
+        throw refusal('baker.where-src-src-is-not-a-value-this', { where: where, src: src, sources: SOURCES.length - 1 }, where + '.src: ' + src + ' is not a value this dial can read (0..' +
           (SOURCES.length - 1) + ')');
       if ((SOURCES[src] === 'text' || SOURCES[src] === 'value') && kind !== SHAPE_TEXT)
-        throw new Error(where + '.src: ' + q(SOURCES[src]) + ' is no input of this dial, and a row ' +
+        throw refusal('baker.where-src-q-is-no-input-of-this-dial', { where: where, q: q(SOURCES[src]) }, where + '.src: ' + q(SOURCES[src]) + ' is no input of this dial, and a row ' +
           'that moves by it would never move');
       if (Math.trunc(rec.degrees | 0))
-        throw new Error(where + '.degrees: ' + rec.degrees + ' — a row’s angle at rest is its `zero`');
+        throw refusal('baker.where-degrees-degrees-a-row-s-angle', { where: where, degrees: rec.degrees }, where + '.degrees: ' + rec.degrees + ' — a row’s angle at rest is its `zero`');
       if (kind === SHAPE_TEXT) {
         // checkLabel said it all
       } else if (SOURCES[src] === 'none') {
         MOTION_COLUMNS.concat(['cadence', 'cad_arg', 'ease']).forEach(function (c) {
           if (Math.trunc(rec[c] | 0))
-            throw new Error(where + '.' + c + ': ' + rec[c] + ' on a still row — a row with no source ' +
+            throw refusal('baker.where-c-rec-on-a-still-row-a-row', { where: where, c: c, rec: rec[c] }, where + '.' + c + ': ' + rec[c] + ' on a still row — a row with no source ' +
               'never moves, so it names no motion');
         });
       } else {
         if (!cad)
-          throw new Error(where + '.cadence: a row moving by ' + q(SOURCES[src]) + ' names when it moves ' +
+          throw refusal('baker.where-cadence-a-row-moving-by-q', { where: where, q: q(SOURCES[src]) }, where + '.cadence: a row moving by ' + q(SOURCES[src]) + ' names when it moves ' +
             '(sweep, step, jump, stop-to-go, drag)');
         if (!(end >= 0 && end < ENDS.length))
-          throw new Error(where + '.end: ' + end + ' is not an end rule (' + ENDS.join('/') + ')');
+          throw refusal('baker.where-end-end-is-not-an-end-rule', { where: where, end: end, ends: ENDS.join('/') }, where + '.end: ' + end + ' is not an end rule (' + ENDS.join('/') + ')');
         if (!(digit >= 0 && digit < DIGITS.length))
-          throw new Error(where + '.digit: ' + digit + ' is not a digit selector (' + DIGITS.join('/') + ')');
+          throw refusal('baker.where-digit-digit-is-not-a-digit', { where: where, digit: digit, digits: DIGITS.join('/') }, where + '.digit: ' + digit + ' is not a digit selector (' + DIGITS.join('/') + ')');
         if (vmax <= vmin)
-          throw new Error(where + '.vmax: ' + vmax + ' is not above vmin ' + vmin +
+          throw refusal('baker.where-vmax-vmax-is-not-above-vmin', { where: where, vmax: vmax, vmin: vmin }, where + '.vmax: ' + vmax + ' is not above vmin ' + vmin +
             ' — a domain has to hold at least one unit to divide');
         if (!(span || dx || dy))
-          throw new Error(where + ': a moving row that neither turns nor travels goes nowhere; ' +
+          throw refusal('baker.where-a-moving-row-that-neither', { where: where }, where + ': a moving row that neither turns nor travels goes nowhere; ' +
             'bake it as a still row');
         if (Math.abs(zero) > TURN_10 || Math.abs(span) > TURN_10)
-          throw new Error(where + ': zero ' + zero + ' and span ' + span + ' stay within one turn (±' +
+          throw refusal('baker.where-zero-zero-and-span-span-stay', { where: where, zero: zero, span: span, turn: TURN_10 }, where + ': zero ' + zero + ' and span ' + span + ' stay within one turn (±' +
             TURN_10 + ' tenths)');
         if (Math.abs(dx) > PANEL_PX || Math.abs(dy) > PANEL_PX)
-          throw new Error(where + ': a travel of (' + dx + ',' + dy + ') px cannot stay on a ' +
+          throw refusal('baker.where-a-travel-of-dx-dy-px-cannot', { where: where, dx: dx, dy: dy, panelpx: PANEL_PX }, where + ': a travel of (' + dx + ',' + dy + ') px cannot stay on a ' +
             PANEL_PX + ' px panel');
         if (end === END_WRAP && kind !== SHAPE_DRUM && (Math.abs(span) !== TURN_10 || dx || dy))
-          throw new Error(where + '.end: a wrap starts the next unit at P0, so P1 must look like P0 ' +
+          throw refusal('baker.where-end-a-wrap-starts-the-next', { where: where, turn: TURN_10, span: span, dx: dx, dy: dy }, where + '.end: a wrap starts the next unit at P0, so P1 must look like P0 ' +
             '— a whole turn (±' + TURN_10 + ') and no travel, not span ' + span + ' and (' +
             dx + ',' + dy + ')');
       }
       if (kind === SHAPE_DRUM) {
         // D43: theme_schema.check_element's drum, rule for rule (and orb_clock3.c row_check's)
         var radius = Math.trunc(rec.radius | 0), sh = Math.trunc(rec.h | 0);
-        if (SOURCES[src] === 'none') throw new Error(where + ': a drum that never rolls is plate art');
-        if (span || zero || dx) throw new Error(where + ': a drum only rolls; it neither turns nor travels across');
-        if (!(radius >= 2 && radius <= PANEL_PX / 2)) throw new Error(where + '.radius: a drum of radius ' + radius + ' needs 2..' + (PANEL_PX / 2) + ' px');
-        if (Math.abs(dy) !== sh) throw new Error(where + '.dy: a drum rolls ' + dy + ' px over a strip ' + sh + ' tall; one turn is the whole strip');
-        if (end !== END_WRAP) throw new Error(where + '.end: a drum turns on past its last figure to its first (wrap)');
-        if (nf !== 1 || (flags & AUX_F_SHADOW3)) throw new Error(where + ': a drum is one strip, with no frames and no shadow');
+        if (SOURCES[src] === 'none') throw refusal('baker.where-a-drum-that-never-rolls-is', { where: where }, where + ': a drum that never rolls is plate art');
+        if (span || zero || dx) throw refusal('baker.where-a-drum-only-rolls-it-neither', { where: where }, where + ': a drum only rolls; it neither turns nor travels across');
+        if (!(radius >= 2 && radius <= PANEL_PX / 2)) throw refusal('baker.where-radius-a-drum-of-radius-radius', { where: where, radius: radius, panelpx: PANEL_PX / 2 }, where + '.radius: a drum of radius ' + radius + ' needs 2..' + (PANEL_PX / 2) + ' px');
+        if (Math.abs(dy) !== sh) throw refusal('baker.where-dy-a-drum-rolls-dy-px-over-a', { where: where, dy: dy, sh: sh }, where + '.dy: a drum rolls ' + dy + ' px over a strip ' + sh + ' tall; one turn is the whole strip');
+        if (end !== END_WRAP) throw refusal('baker.where-end-a-drum-turns-on-past-its', { where: where }, where + '.end: a drum turns on past its last figure to its first (wrap)');
+        if (nf !== 1 || (flags & AUX_F_SHADOW3)) throw refusal('baker.where-a-drum-is-one-strip-with-no', { where: where }, where + ': a drum is one strip, with no frames and no shadow');
       }
       var pw = Math.trunc(rec.w | 0), ph = Math.trunc(rec.h | 0);
       var ppx = Math.trunc(rec.pivot_x | 0), ppy = Math.trunc(rec.pivot_y | 0);
       if (pw && ph && !(ppx >= 0 && ppx < pw && ppy >= 0 && ppy < ph))
-        throw new Error(where + ': a row’s pivot (' + ppx + ',' + ppy + ') sits outside its own ' +
+        throw refusal('baker.where-a-row-s-pivot-ppx-ppy-sits', { where: where, ppx: ppx, ppy: ppy, pw: pw, ph: ph }, where + ': a row’s pivot (' + ppx + ',' + ppy + ') sits outside its own ' +
           pw + 'x' + ph + ' plate, so it would turn about a point off the glass');
       if (nf > 1 && Math.trunc(rec.delay | 0) && nf > ROW_FRAMES_MAX)
-        throw new Error(where + ': an animated row carries at most ' + ROW_FRAMES_MAX + ' frames, not ' + nf);
+        throw refusal('baker.where-an-animated-row-carries-at', { where: where, rowframesmax: ROW_FRAMES_MAX, nf: nf }, where + ': an animated row carries at most ' + ROW_FRAMES_MAX + ' frames, not ' + nf);
       if (nf > 1 && !Math.trunc(rec.delay | 0) && nf > CLK_PICK_MAX)
-        throw new Error(where + ': a row offers the app at most ' + CLK_PICK_MAX + ' frames to pick from, not ' + nf);
+        throw refusal('baker.where-a-row-offers-the-app-at-most', { where: where, clkpickmax: CLK_PICK_MAX, nf: nf }, where + ': a row offers the app at most ' + CLK_PICK_MAX + ' frames to pick from, not ' + nf);
       if ((flags & AUX_F_SHADOW3) && (nf !== 1 || src || cad))
-        throw new Error(where + ': a shadow twin takes its hand’s whole pose — one plate, ' +
+        throw refusal('baker.where-a-shadow-twin-takes-its-hand-s', { where: where }, where + ': a shadow twin takes its hand’s whole pose — one plate, ' +
           'no source, no cadence');
     }
     // D41 §2.2, row-local (theme_schema.check_element, rule for rule).
     if (cad || carg || ease) {
       if (cls !== CLASS_AUX && cls !== CLASS_BANK)
-        throw new Error(where + '.cadence: when a row moves is a driven row’s question (a moving ' +
+        throw refusal('baker.where-cadence-when-a-row-moves-is-a', { where: where, q: q(CLASS_NAMES[cls]) }, where + '.cadence: when a row moves is a driven row’s question (a moving ' +
           'row, a bank); class ' + q(CLASS_NAMES[cls]) + ' does not move by a value');
       if (!(cad >= 0 && cad < CADENCES.length))
-        throw new Error(where + '.cadence: ' + cad + ' is not a cadence (' + CADENCES.join('/') +
+        throw refusal('baker.where-cadence-cad-is-not-a-cadence', { where: where, cad: cad, cadences: CADENCES.join('/'), cadencesx: CADENCES.length - 1 }, where + '.cadence: ' + cad + ' is not a cadence (' + CADENCES.join('/') +
           ', 0..' + (CADENCES.length - 1) + ')');
       var eff = SOURCES[src] || 'none';
       var cname = CADENCES[cad];
       if (cad === CAD_STEP && carg < 1)
-        throw new Error(where + '.cad_arg: step 0 divides a unit into no steps — name how many per unit');
+        throw refusal('baker.where-cad-arg-step-0-divides-a-unit', { where: where }, where + '.cad_arg: step 0 divides a unit into no steps — name how many per unit');
       if ((cad === CAD_NONE || cad === CAD_JUMP || cad === CAD_ROLL) && carg)
-        throw new Error(where + '.cad_arg: ' + carg + ' on a ' + cname + ' row, which takes no argument');
+        throw refusal('baker.where-cad-arg-carg-on-a-cname-row', { where: where, carg: carg, cname: cname }, where + '.cad_arg: ' + carg + ' on a ' + cname + ' row, which takes no argument');
       if (cad === CAD_SWEEP && carg > SWEEP_FPS_MAX)
-        throw new Error(where + '.cad_arg: a sweep at ' + carg + ' frames a second — the panel draws ' +
+        throw refusal('baker.where-cad-arg-a-sweep-at-carg-frames', { where: where, carg: carg, sweepfpsmax: SWEEP_FPS_MAX }, where + '.cad_arg: a sweep at ' + carg + ' frames a second — the panel draws ' +
           SWEEP_FPS_MAX + ' at most');
       if (cad === CAD_STOP_TO_GO && eff !== 'second')
-        throw new Error(where + '.cadence: stop-to-go is a seconds hand’s rhythm, and this row reads ' + q(eff));
+        throw refusal('baker.where-cadence-stop-to-go-is-a', { where: where, q: q(eff) }, where + '.cadence: stop-to-go is a seconds hand’s rhythm, and this row reads ' + q(eff));
       if (cad === CAD_DRAG && CAD_DRAG_SOURCES.indexOf(eff) < 0)
-        throw new Error(where + '.cadence: drag holds a calendar row (' + CAD_DRAG_SOURCES.join('/') +
+        throw refusal('baker.where-cadence-drag-holds-a-calendar', { where: where, caddragsources: CAD_DRAG_SOURCES.join('/'), q: q(eff) }, where + '.cadence: drag holds a calendar row (' + CAD_DRAG_SOURCES.join('/') +
           '), and this row reads ' + q(eff));
       if (cls === CLASS_BANK && cad !== CAD_NONE && cad !== CAD_JUMP)
-        throw new Error(where + '.cadence: a complication’s plates are whole values, so it jumps — ' +
+        throw refusal('baker.where-cadence-a-complication-s', { where: where, cname: cname }, where + '.cadence: a complication’s plates are whole values, so it jumps — ' +
           cname + ' waits for a ring the dial can turn');
       if (ease) {
         var efly = cls === CLASS_AUX && Math.trunc(rec.end | 0) === END_FLYBACK;
         var esteps = (cad === CAD_JUMP || cad === CAD_STEP) && eff !== 'second' && cls !== CLASS_BANK;
-        if (ease > 1000) throw new Error(where + '.ease: ' + ease + ' ms — an ease runs at most a second');
+        if (ease > 1000) throw refusal('baker.where-ease-ease-ms-an-ease-runs-at', { where: where, ease: ease }, where + '.ease: ' + ease + ' ms — an ease runs at most a second');
         if (!efly && !esteps)
-          throw new Error(where + '.ease: ' + ease + ' ms with nothing to ease — a settle needs a jump or a ' +
+          throw refusal('baker.where-ease-ease-ms-with-nothing-to', { where: where, ease: ease }, where + '.ease: ' + ease + ' ms with nothing to ease — a settle needs a jump or a ' +
             'step slower than the second, a flyback a flyback row');
       }
     }
     if (cls === CLASS_BANK) {
       if (!(kind >= 0 && kind < COMP_KINDS.length)) {
-        throw new Error(where + '.kind: ' + kind + ' is not a way to draw plates (0..' +
+        throw refusal('baker.where-kind-kind-is-not-a-way-to-draw', { where: where, kind: kind, compkinds: COMP_KINDS.length - 1 }, where + '.kind: ' + kind + ' is not a way to draw plates (0..' +
           (COMP_KINDS.length - 1) + ')');
       }
       if (!(src >= 0 && src < SOURCES.length)) {
-        throw new Error(where + '.src: ' + src + ' is not a value this dial can read (0..' +
+        throw refusal('baker.where-src-src-is-not-a-value-this', { where: where, src: src, sources: SOURCES.length - 1 }, where + '.src: ' + src + ' is not a value this dial can read (0..' +
           (SOURCES.length - 1) + ')');
       }
       if (kind === 0 && CLOCK_WINDOW_DOMAIN.hasOwnProperty(SOURCES[src])) {
         var dom = CLOCK_WINDOW_DOMAIN[SOURCES[src]];
         if (nf !== dom[1]) {
-          throw new Error(where + ': a window driven by ' + q(SOURCES[src]) + ' indexes ' + dom[1] +
+          throw refusal('baker.where-a-window-driven-by-q-indexes', { where: where, q: q(SOURCES[src]), dom: dom[1], nf: nf }, where + ': a window driven by ' + q(SOURCES[src]) + ' indexes ' + dom[1] +
             ' plates, and the row carries ' + nf);
         }
       }
@@ -2997,16 +3007,16 @@
     var par = Math.trunc((rec.parent === undefined || rec.parent === null) ? PARENT_NONE : rec.parent);
     if (par !== PARENT_NONE) {
       if (par === 0) {
-        throw new Error(where + '.parent: 0 is the plate\u2019s own row tag, and a parent ' +
+        throw refusal('baker.where-parent-0-is-the-plate-s-own', { where: where, parentnone: PARENT_NONE, tostring: PARENT_NONE.toString(16) }, where + '.parent: 0 is the plate\u2019s own row tag, and a parent ' +
           'of none is ' + PARENT_NONE + ' (0x' + PARENT_NONE.toString(16) + ') — refused, not guessed');
       }
       if (cls !== CLASS_AUX && cls !== CLASS_BANK) {
-        throw new Error(where + '.parent: class ' + q(CLASS_NAMES[cls]) +
+        throw refusal('baker.where-parent-class-q-draws-it-is-not', { where: where, q: q(CLASS_NAMES[cls]) }, where + '.parent: class ' + q(CLASS_NAMES[cls]) +
           ' draws, it is not hung from — only a pointer or a complication names a parent');
       }
     }
     if (Math.trunc(rec.delay | 0) && nf < 2) {
-      throw new Error(where + '.delay: ' + (rec.delay | 0) + ' ms on a row that carries ' + nf +
+      throw refusal('baker.where-delay-delay-ms-on-a-row-that', { where: where, delay: rec.delay | 0, nf: nf }, where + '.delay: ' + (rec.delay | 0) + ' ms on a row that carries ' + nf +
         ' frame — a tempo nobody will keep is a bake that lost its animation');
     }
     return rec;
@@ -3016,7 +3026,7 @@
    * (class, slot), so two rows claiming one slot leave it painting one on a coin flip. */
   function checkTable(recs) {
     if (recs.length > ELEM_MAX) {
-      throw new Error('element table holds ' + recs.length + ' rows, past the bound of ' + ELEM_MAX);
+      throw refusal('baker.element-table-holds-recs-rows-past', { recs: recs.length, elemmax: ELEM_MAX }, 'element table holds ' + recs.length + ' rows, past the bound of ' + ELEM_MAX);
     }
     var seenN = {}, seenSlot = {};
     for (var i = 0; i < recs.length; i++) {
@@ -3024,10 +3034,10 @@
       var n = Math.trunc(recs[i].n | 0);
       var key = Math.trunc(recs[i].class | 0) + ':' + Math.trunc(recs[i].slot | 0);
       if (seenN.hasOwnProperty(n)) {
-        throw new Error('elem[' + i + ']: row identity ' + n + ' repeats the row at index ' + seenN[n]);
+        throw refusal('baker.elem-i-row-identity-n-repeats-the', { i: i, n: n, seenn: seenN[n] }, 'elem[' + i + ']: row identity ' + n + ' repeats the row at index ' + seenN[n]);
       }
       if (seenSlot.hasOwnProperty(key)) {
-        throw new Error('elem[' + i + ']: two rows claim class ' + q(CLASS_NAMES[Math.trunc(recs[i].class | 0)]) +
+        throw refusal('baker.elem-i-two-rows-claim-class-q-slot', { i: i, q: q(CLASS_NAMES[Math.trunc(recs[i].class | 0)]), trunc: Math.trunc(recs[i].slot | 0), seenslot: seenSlot[key] }, 'elem[' + i + ']: two rows claim class ' + q(CLASS_NAMES[Math.trunc(recs[i].class | 0)]) +
           ' slot ' + Math.trunc(recs[i].slot | 0) + ' (rows ' + seenSlot[key] + ' and ' + i +
           '), and the app cannot paint both');
       }
@@ -3039,22 +3049,22 @@
       var par = Math.trunc((recs[i].parent === undefined || recs[i].parent === null) ? PARENT_NONE : recs[i].parent);
       if (par === PARENT_NONE) continue;
       if (par === Math.trunc(recs[i].n | 0)) {
-        throw new Error('elem[' + i + ']: row ' + (recs[i].n | 0) + ' names itself as its parent');
+        throw refusal('baker.elem-i-row-n-names-itself-as-its', { i: i, n: recs[i].n | 0 }, 'elem[' + i + ']: row ' + (recs[i].n | 0) + ' names itself as its parent');
       }
       var hops = 0, cur = Math.trunc(recs[i].n | 0), seen = {};
       for (;;) {
         if (seen.hasOwnProperty(cur)) {
-          throw new Error('elem[' + i + ']: the parent chain of row ' + (recs[i].n | 0) + ' is a cycle');
+          throw refusal('baker.elem-i-the-parent-chain-of-row-n-is', { i: i, n: recs[i].n | 0 }, 'elem[' + i + ']: the parent chain of row ' + (recs[i].n | 0) + ' is a cycle');
         }
         seen[cur] = 1;
         var j = seenN.hasOwnProperty(par) ? seenN[par] : -1;
         if (j < 0) {
-          throw new Error('elem[' + i + ']: row ' + cur + ' names parent ' + par +
+          throw refusal('baker.elem-i-row-cur-names-parent-par-and', { i: i, cur: cur, par: par }, 'elem[' + i + ']: row ' + cur + ' names parent ' + par +
             ' and no row in this table carries that tag');
         }
         hops++;
         if (hops > 2) {
-          throw new Error('elem[' + i + ']: row ' + cur + ' hangs three deep; the compositor carries two links');
+          throw refusal('baker.elem-i-row-cur-hangs-three-deep-the', { i: i, cur: cur }, 'elem[' + i + ']: row ' + cur + ' hangs three deep; the compositor carries two links');
         }
         cur = Math.trunc(recs[j].n | 0);
         par = Math.trunc((recs[j].parent === undefined || recs[j].parent === null) ? PARENT_NONE : recs[j].parent);
@@ -3073,7 +3083,7 @@
     abi = (abi === undefined) ? GEOM_ABI6 : abi;
     checkTable(recs);
     if (recs.length > cap) {
-      throw new Error('element table: ' + recs.length + ' rows exceed the cap of ' + cap);
+      throw refusal('baker.element-table-recs-rows-exceed-the', { recs: recs.length, cap: cap }, 'element table: ' + recs.length + ' rows exceed the cap of ' + cap);
     }
     var words = abi === GEOM_ABI6 ? ELEMENT_WORDS : ELEMENT_WORDS_V3;
     var out = [];
@@ -3084,7 +3094,7 @@
         var later = ELEMENT_FIELDS.slice(ELEMENT_WORDS_V3).map(function (f) { return f[0]; })
           .filter(function (c) { return c !== 'parent' && Math.trunc(r[c] | 0); });
         if (par !== PARENT_NONE || later.length)
-          throw new Error('elem[' + i + '] names ' + (later.join(', ') || 'parent ' + par) +
+          throw refusal('baker.elem-i-names-later-at-stride', { i: i, later: later.join(', ') || 'parent ' + par, elementwordsv: ELEMENT_WORDS_V3 }, 'elem[' + i + '] names ' + (later.join(', ') || 'parent ' + par) +
             ' at stride ' + ELEMENT_WORDS_V3 + ': an app row is 23 words and carries none of ' +
             'the clock’s appended columns');
       }
@@ -3142,10 +3152,10 @@
       var slot = slots[i], where = 'ptr' + slot;
       r = aux[slot];
       if (slot >= CLK_ROW_MAX)
-        throw new Error(where + ': the clock seats ' + CLK_ROW_MAX + ' moving rows (ptr0..ptr' + (CLK_ROW_MAX - 1) + ')');
+        throw refusal('baker.where-the-clock-seats-clkrowmax', { where: where, clkrowmax: CLK_ROW_MAX, clkrowmaxx: CLK_ROW_MAX - 1 }, where + ': the clock seats ' + CLK_ROW_MAX + ' moving rows (ptr0..ptr' + (CLK_ROW_MAX - 1) + ')');
       var cad = r.cadence | 0;
       if (cad === CAD_STOP_TO_GO && !minuteJumps)
-        throw new Error(where + ': stop-to-go rests until the minute releases it, and no minute row jumps');
+        throw refusal('baker.where-stop-to-go-rests-until-the', { where: where }, where + ': stop-to-go rests until the minute releases it, and no minute row jumps');
       if (SOURCES[r.src | 0] === 'second' && cad === CAD_STEP && !(r.digit | 0) && !steps[r.cad_arg | 0]) {
         steps[r.cad_arg | 0] = 1; nSteps++;
       }
@@ -3154,26 +3164,26 @@
       if ((r.flags | 0) & AUX_F_SHADOW3) {
         var prev = aux[slot - 1];
         if (!prev)
-          throw new Error(where + ': a shadow twin with no row before it — the twin takes its pose from the row in the slot under it');
+          throw refusal('baker.where-a-shadow-twin-with-no-row', { where: where }, where + ': a shadow twin with no row before it — the twin takes its pose from the row in the slot under it');
         if ((prev.flags | 0) & AUX_F_SHADOW3)
-          throw new Error(where + ': a shadow twin under another twin — a twin darkens a row, not a shadow');
+          throw refusal('baker.where-a-shadow-twin-under-another', { where: where }, where + ': a shadow twin under another twin — a twin darkens a row, not a shadow');
         if ((prev.n_frames | 0) > 1 && !(prev.delay | 0))
-          throw new Error(where + ': a shadow twin under a row whose frames the app picks — the twin would shade one frame of many');
+          throw refusal('baker.where-a-shadow-twin-under-a-row', { where: where }, where + ': a shadow twin under a row whose frames the app picks — the twin would shade one frame of many');
       }
       var par = (r.parent === undefined || r.parent === null) ? PARENT_NONE : r.parent;
       if (par !== PARENT_NONE) {
         var p = byN[par];
         if (!p || (p.class | 0) !== CLASS_AUX)
-          throw new Error(where + ': names parent ' + par + ', which is not a moving row — a row rides another row’s pose');
+          throw refusal('baker.where-names-parent-par-which-is-not', { where: where, par: par }, where + ': names parent ' + par + ', which is not a moving row — a row rides another row’s pose');
         if ((p.span | 0) && ((p.x | 0) + (p.pivot_x | 0) !== (r.x | 0) + (r.pivot_x | 0) ||
                              (p.y | 0) + (p.pivot_y | 0) !== (r.y | 0) + (r.pivot_y | 0)))
-          throw new Error(where + ': rides a parent that turns about another centre — a child of a turning row shares its arbour');
+          throw refusal('baker.where-rides-a-parent-that-turns', { where: where }, where + ': rides a parent that turns about another centre — a child of a turning row shares its arbour');
       }
     }
     if (nSteps > 1)
-      throw new Error('seconds rows step at ' + Object.keys(steps).join('/') + ' a second: a dial keeps one beat');
+      throw refusal('baker.seconds-rows-step-at-keys-a-second-a', { keys: Object.keys(steps).join('/') }, 'seconds rows step at ' + Object.keys(steps).join('/') + ' a second: a dial keeps one beat');
     if (animated.length > 1)
-      throw new Error(animated.join(', ') + ' are all animated: a dial carries one animated row (the carriage)');
+      throw refusal('baker.animated-are-all-animated-a-dial', { animated: animated.join(', ') }, animated.join(', ') + ' are all animated: a dial carries one animated row (the carriage)');
     return clockTempo(recs, scalars);
   }
   function unpackElements(words, n, stride) {
@@ -3185,11 +3195,11 @@
     // renumbering. A stride narrower than the dialect has ever written is a torn file.
     var w = stride || ELEMENT_WORDS;
     if (w < ELEMENT_WORDS_MIN || w > 0xFFFF) {
-      throw new Error('elem: row stride of ' + w + ' words is not a width this dialect ' +
+      throw refusal('baker.elem-row-stride-of-w-words-is-not-a', { w: w, elementwordsmin: ELEMENT_WORDS_MIN, elementwords: ELEMENT_WORDS }, 'elem: row stride of ' + w + ' words is not a width this dialect ' +
         'has ever written (' + ELEMENT_WORDS_MIN + '..' + ELEMENT_WORDS + ')');
     }
     if (words.length < n * w) {
-      throw new Error('elem: blob holds ' + words.length + ' words, too few for ' + n +
+      throw refusal('baker.elem-blob-holds-words-words-too-few', { words: words.length, n: n, w: w }, 'elem: blob holds ' + words.length + ' words, too few for ' + n +
         ' records of ' + w);
     }
     var out = [];
@@ -3217,22 +3227,22 @@
     // LENGTH is the same mistake to the caller as one of the wrong characters, and the
     // byte-length check below is pack_blob's separate, later promise about the wire.
     if (typeof slug !== 'string' || slug.length < 1 || slug.length > SLUG_MAX || !SLUG_RE.test(slug)) {
-      throw new Error('bundle slug ' + q(slug) + ' is not lowercase a-z 0-9 _ of 1..' +
+      throw refusal('baker.bundle-slug-q-is-not-lowercase-a-z-0', { q: q(slug), slugmax: SLUG_MAX }, 'bundle slug ' + q(slug) + ' is not lowercase a-z 0-9 _ of 1..' +
         SLUG_MAX + ' chars');
     }
     var n = utf8(slug).length;
     if (n < 1 || n > SLUG_MAX) {
-      throw new Error('bundle slug ' + q(slug) + ' is ' + n + ' bytes, outside 1..' + SLUG_MAX);
+      throw refusal('baker.bundle-slug-q-is-n-bytes-outside-1', { q: q(slug), n: n, slugmax: SLUG_MAX }, 'bundle slug ' + q(slug) + ' is ' + n + ' bytes, outside 1..' + SLUG_MAX);
     }
     return slug;
   }
   function checkBudget3(regionLen, artLen) {
     if (regionLen > GEOM_CAP3) {
-      throw new Error('geometry region is ' + regionLen + ' B; the dial\u2019s table area ' +
+      throw refusal('baker.geometry-region-is-regionlen-b-the', { regionlen: regionLen, geomcap: GEOM_CAP3 }, 'geometry region is ' + regionLen + ' B; the dial\u2019s table area ' +
         'holds ' + GEOM_CAP3 + ' B — geometry would overrun the pixels');
     }
     if (artLen > SLOT_ART_CAP3) {
-      throw new Error('pixel payload is ' + artLen + ' B; a theme slot holds ' + SLOT_ART_CAP3 +
+      throw refusal('baker.pixel-payload-is-artlen-b-a-theme', { artlen: artLen, slotartcap: SLOT_ART_CAP3 }, 'pixel payload is ' + artLen + ' B; a theme slot holds ' + SLOT_ART_CAP3 +
         ' B — theme is larger than a slot');
     }
   }
@@ -3248,26 +3258,26 @@
     abi = (abi === undefined) ? GEOM_ABI3 : abi;
     if (slug === 'clock') {
       if (abi !== GEOM_ABI6)
-        throw new Error('a clock section stamped geometry v' + abi + '; the clock writes v' +
+        throw refusal('baker.a-clock-section-stamped-geometry-v', { abi: abi, geomabi: GEOM_ABI6 }, 'a clock section stamped geometry v' + abi + '; the clock writes v' +
           GEOM_ABI6 + ' and nothing older (D42)');
       checkClockRows(elems, scalars);
       CLOCK_RETIRED_SCALARS.forEach(function (n) {
         if ((scalars || {})[n] | 0)
-          throw new Error('clock scalar ' + q(n) + ' is ' + scalars[n] + ': D42 retired it, and a v6 ' +
+          throw refusal('baker.clock-scalar-q-is-scalars-d42', { q: q(n), scalars: scalars[n] }, 'clock scalar ' + q(n) + ' is ' + scalars[n] + ': D42 retired it, and a v6 ' +
             'section carries it as 0 — the rows say what it said');
       });
     }
     var delta = abi === GEOM_ABI6;
     var sb = utf8(slug);
     if (sb.length < 1 || sb.length > SLUG_MAX) {
-      throw new Error('bundle slug ' + q(slug) + ' is ' + sb.length + ' bytes, outside 1..' + SLUG_MAX);
+      throw refusal('baker.bundle-slug-q-is-sbs-bytes-outside-1', { q: q(slug), sbs: sb.length, slugmax: SLUG_MAX }, 'bundle slug ' + q(slug) + ' is ' + sb.length + ' bytes, outside 1..' + SLUG_MAX);
     }
     var scal = new Array(SCALARS_N).fill(0), name, i, k, hit;
     for (name in (scalars || {})) {
       hit = -1;
       for (i = 0; i < THEME_FIELDS.length; i++) if (THEME_FIELDS[i][0] === name) { hit = i; break; }
       if (hit < 0) {
-        throw new Error('blob ' + q(slug) + ' names scalar ' + q(name) + ' the dialect does not carry');
+        throw refusal('baker.blob-q-names-scalar-qx-the-dialect', { q: q(slug), qx: q(name) }, 'blob ' + q(slug) + ' names scalar ' + q(name) + ' the dialect does not carry');
       }
       scal[hit] = val(slug + '.scalars.' + name, THEME_FIELDS[hit][1], scalars[name]);
     }
@@ -3275,13 +3285,13 @@
     for (i = 0; i < s.length; i++) {
       for (k = 0; k < 4; k++) {
         var f = ['off', 'size', 'w', 'h'][k];
-        if (!(f in s[i])) throw new Error('blob ' + q(slug) + ' sprite[' + i + '] is missing ' + q(f));
+        if (!(f in s[i])) throw refusal('baker.blob-q-sprite-i-is-missing-qx', { q: q(slug), i: i, qx: q(f) }, 'blob ' + q(slug) + ' sprite[' + i + '] is missing ' + q(f));
         sprWords.push(val(slug + '.sprite[' + i + '].' + f, 'u32', s[i][f]));
       }
       for (k = 0; k < 2; k++) {
         var df = ['diffx', 'diffy'][k], dv = s[i][df] | 0;
         if (!delta) {
-          if (dv) throw new Error('blob ' + q(slug) + ' sprite[' + i + '] names ' + df + ' ' + dv +
+          if (dv) throw refusal('baker.blob-q-sprite-i-names-df-dv-at', { q: q(slug), i: i, df: df, dv: dv, abi: abi }, 'blob ' + q(slug) + ' sprite[' + i + '] names ' + df + ' ' + dv +
             ' at geometry v' + abi + ': the v3 catalogue row has no place for a delta rect');
           continue;
         }
@@ -3289,7 +3299,7 @@
       }
     }
     if (elems.length > 0xFFFF || sprWords.length / (delta ? SPR_WORDS2 : SPR_WORDS) > 0xFFFF) {
-      throw new Error('blob ' + q(slug) + ' outgrew its u16 counts');
+      throw refusal('baker.blob-q-outgrew-its-u16-counts', { q: q(slug) }, 'blob ' + q(slug) + ' outgrew its u16 counts');
     }
     var words = [elems.length, sprWords.length / (delta ? SPR_WORDS2 : SPR_WORDS), SCALARS_N, sb.length].concat(scal);
     if (elems.length) words = words.concat(packElements(elems, ELEM_MAX, abi));
@@ -3302,7 +3312,7 @@
   }
   function unpackBlob3(blob, abi) {
     if (blob.length < BLOB_HEAD * 4) {
-      throw new Error('section blob is shorter than its counts and scalars');
+      throw refusal('baker.section-blob-is-shorter-than-its', {}, 'section blob is shorter than its counts and scalars');
     }
     abi = (abi === undefined) ? GEOM_ABI3 : abi;
     var delta = abi === GEOM_ABI6;
@@ -3311,7 +3321,7 @@
     var nElem = v.getUint32(0, true), nSpr = v.getUint32(4, true);
     var nScal = v.getUint32(8, true), nSlug = v.getUint32(12, true);
     if (nScal !== SCALARS_N) {
-      throw new Error('blob carries ' + nScal + ' scalars; this dialect has ' + SCALARS_N);
+      throw refusal('baker.blob-carries-nscal-scalars-this', { nscal: nScal, scalarsn: SCALARS_N }, 'blob carries ' + nScal + ' scalars; this dialect has ' + SCALARS_N);
     }
     var wantMin = (4 + nScal + nSpr * sw) * 4 + nSlug + ((-nSlug) & 3);
     // §23.5's append-only rule, mirrored from orbbundle.unpack_blob and
@@ -3319,25 +3329,25 @@
     // width is the blob's own number, so the leftover bytes after the fixed
     // regions must divide into whole nElem rows of a width this dialect wrote.
     if (blob.length < wantMin) {
-      throw new Error('blob is ' + blob.length + ' bytes; its counts say at least ' +
+      throw refusal('baker.blob-is-blobs-bytes-its-counts-say', { blobs: blob.length, wantmin: wantMin }, 'blob is ' + blob.length + ' bytes; its counts say at least ' +
         wantMin + ' — a torn file, not a short one');
     }
     // A table with no rows carries no width: it reads as the width its stamp writes.
     var eb = blob.length - wantMin,
         elemWords = delta ? ELEMENT_WORDS : ELEMENT_WORDS_V3;
     if (nElem === 0 ? eb !== 0 : eb % (nElem * 4) !== 0) {
-      throw new Error('blob is ' + blob.length + ' bytes; its ' + nElem + ' rows leave ' +
+      throw refusal('baker.blob-is-blobs-bytes-its-nelem-rows', { blobs: blob.length, nelem: nElem, eb: eb }, 'blob is ' + blob.length + ' bytes; its ' + nElem + ' rows leave ' +
         eb + ' B, no whole number of words — a torn file, not a short one');
     }
     if (nElem) {
       elemWords = eb / (nElem * 4);
       if (elemWords < ELEMENT_WORDS_MIN || elemWords > 0xFFFF) {
-        throw new Error('element rows are ' + elemWords + ' words; this dialect has written ' +
+        throw refusal('baker.element-rows-are-elemwords-words', { elemwords: elemWords, elementwordsmin: ELEMENT_WORDS_MIN }, 'element rows are ' + elemWords + ' words; this dialect has written ' +
           ELEMENT_WORDS_MIN + ' at the narrowest and 65535 at the widest a reader may skip ' +
           'whole columns in');
       }
     }
-    if (nElem > 0xFFFF || nSpr > 0xFFFF) throw new Error('blob outgrew its u16 counts');
+    if (nElem > 0xFFFF || nSpr > 0xFFFF) throw refusal('baker.blob-outgrew-its-u16-counts', {}, 'blob outgrew its u16 counts');
     var scal = [], words = [], i;
     for (i = 0; i < nScal; i++) scal.push(v.getUint32(16 + i * 4, true));
     for (i = 0; i < nElem * elemWords; i++) words.push(v.getUint32(BLOB_HEAD * 4 + i * 4, true));
@@ -3396,13 +3406,13 @@
     var ew = rec.elem_words === undefined ? ELEMENT_WORDS : rec.elem_words;
     var spw = rec.spr_words || SPR_WORDS2;
     if (abi !== GEOM_ABI6)
-      throw new Error('a clock section stamped geometry v' + abi + '; this reader’s clock ' +
+      throw refusal('baker.a-clock-section-stamped-geometry-v-2', { abi: abi, geomabi: GEOM_ABI6 }, 'a clock section stamped geometry v' + abi + '; this reader’s clock ' +
         'dialect is v' + GEOM_ABI6 + ' and nothing older (D42) — re-bake it');
     if (ew !== ELEMENT_WORDS)
-      throw new Error('clock rows are ' + ew + ' words under geometry v' + abi +
+      throw refusal('baker.clock-rows-are-ew-words-under', { ew: ew, abi: abi, elementwords: ELEMENT_WORDS }, 'clock rows are ' + ew + ' words under geometry v' + abi +
         '; that stamp writes exactly ' + ELEMENT_WORDS);
     if (spw !== SPR_WORDS2)
-      throw new Error('clock catalogue rows are ' + spw + ' words under geometry v' + abi +
+      throw refusal('baker.clock-catalogue-rows-are-spw-words', { spw: spw, abi: abi }, 'clock catalogue rows are ' + spw + ' words under geometry v' + abi +
         '; that stamp writes 6');
   }
 
@@ -3431,7 +3441,7 @@
       var row = new Array(IDX_WORDS).fill(0);
       for (var k = 0; k < IDX_ORDER.length; k++) {
         var f = IDX_ORDER[k];
-        if (!(f in recs[i])) throw new Error('index[' + i + '].' + f + ' is missing from the record');
+        if (!(f in recs[i])) throw refusal('baker.index-i-f-is-missing-from-the-record', { i: i, f: f }, 'index[' + i + '].' + f + ' is missing from the record');
         var w = val('index[' + i + '].' + f, IDX_TYPES[k], recs[i][f]);
         row[IDX_OFF[k] >> 2] = (IDX_OFF[k] & 2) ? (row[IDX_OFF[k] >> 2] | (w << 16))
                                                 : (row[IDX_OFF[k] >> 2] | w);
@@ -3444,10 +3454,10 @@
     var v = new DataView(region.buffer, region.byteOffset, region.length);
     var n = v.getUint32(0, true);
     if (!(n >= 1 && n <= SECT_MAX)) {
-      throw new Error('index claims ' + n + ' sections; a bundle holds 1..' + SECT_MAX);
+      throw refusal('baker.index-claims-n-sections-a-bundle', { n: n, sectmax: SECT_MAX }, 'index claims ' + n + ' sections; a bundle holds 1..' + SECT_MAX);
     }
     if (region.length < 8 + n * IDX_WORDS * 4) {
-      throw new Error('index claims ' + n + ' sections in ' + region.length + ' region bytes — torn file');
+      throw refusal('baker.index-claims-n-sections-in-regions', { n: n, regions: region.length }, 'index claims ' + n + ' sections in ' + region.length + ' region bytes — torn file');
     }
     var recs = [];
     for (var i = 0; i < n; i++) {
@@ -3501,12 +3511,12 @@
    * the sprite ranges. */
   function writeBundle3(o) {
     var sections = (o.sections || []).slice();
-    if (!o.name) throw new Error('a bundle needs a name: it is the theme_id input (R4)');
+    if (!o.name) throw refusal('baker.a-bundle-needs-a-name-it-is-the', {}, 'a bundle needs a name: it is the theme_id input (R4)');
     var seen = {}, s, i;
     for (i = 0; i < sections.length; i++) {
       var slug = checkSlug(sections[i].slug);
       if (seen.hasOwnProperty(slug)) {
-        throw new Error('bundle lists app ' + q(slug) + ' twice; one slug resolves to one ' +
+        throw refusal('baker.bundle-lists-app-q-twice-one-slug', { q: q(slug) }, 'bundle lists app ' + q(slug) + ' twice; one slug resolves to one ' +
           'section and cannot hold two answers');
       }
       seen[slug] = 1;
@@ -3517,7 +3527,7 @@
     // produce one. The WIRE still reads 1..8 (unpackIndex3 above keeps parse_core's
     // width, because a multi-section file stays a valid REJECTION vector).
     if (sections.length !== 1) {
-      throw new Error('a theme file carries exactly one section — this one carries ' + sections.length);
+      throw refusal('baker.a-theme-file-carries-exactly-one', { sections: sections.length }, 'a theme file carries exactly one section — this one carries ' + sections.length);
     }
     sections.sort(function (a, b) { return a.slug < b.slug ? -1 : (a.slug > b.slug ? 1 : 0); });
 
@@ -3528,12 +3538,12 @@
       var sprs = s.sprites || [];
       for (var k = 0; k < sprs.length; k++) {
         if ((sprs[k].off >>> 0) + (sprs[k].size >>> 0) > art.length) {
-          throw new Error('section ' + q(s.slug) + ' sprite[' + k + '] runs past its own bank (' +
+          throw refusal('baker.section-q-sprite-k-runs-past-its-own', { q: q(s.slug), k: k, off: sprs[k].off, size: sprs[k].size, arts: art.length }, 'section ' + q(s.slug) + ' sprite[' + k + '] runs past its own bank (' +
             sprs[k].off + '+' + sprs[k].size + ' of ' + art.length + ')');
         }
       }
       if (!(s.elements && s.elements.length) && !art.length) {
-        throw new Error('section ' + q(s.slug) + ' carries neither elements nor art');
+        throw refusal('baker.section-q-carries-neither-elements', { q: q(s.slug) }, 'section ' + q(s.slug) + ' carries neither elements nor art');
       }
       blobs.push(packBlob3(s.slug, s.elements, s.scalars, sprs,
                            s.abi_max === undefined ? GEOM_ABI3 : s.abi_max));
@@ -3579,7 +3589,7 @@
     // the design (P7) follows the last bank's last byte; the whole file stays under the doors' cap
     var design = o.design && o.design.length ? o.design : null, end = artOff + artSize;
     if (design && end + design.length > THEME_UPLOAD_MAX) {
-      throw new Error('the dial (' + end + ' B) and its design (' + design.length + ' B) come to more than the ' +
+      throw refusal('baker.the-dial-end-b-and-its-design', { end: end, designs: design.length, themeuploadmax: THEME_UPLOAD_MAX }, 'the dial (' + end + ' B) and its design (' + design.length + ' B) come to more than the ' +
         THEME_UPLOAD_MAX + ' B an orb accepts \u2014 ship the design without its art, or none');
     }
     var hdr = packHeader3({ geomSize: region.length, geomCrc: crc32(region), artOff: artOff,
@@ -3603,21 +3613,21 @@
    * magic, format, ABI, header CRC, the D29 caps, the name. The writer calls it on its own
    * output so a bake cannot ship a file the door would refuse. */
   function parseBundle3(raw) {
-    if (raw.length < HDR_WORDS * 4) throw new Error('too short to hold a theme header');
+    if (raw.length < HDR_WORDS * 4) throw refusal('baker.too-short-to-hold-a-theme-header', {}, 'too short to hold a theme header');
     var v = new DataView(raw.buffer, raw.byteOffset, raw.length);
     var w = new Array(HDR_WORDS);
     for (var i = 0; i < HDR_WORDS; i++) w[i] = v.getUint32(i * 4, true);
-    if (w[0] !== (MAGIC >>> 0)) throw new Error('not an .orbtheme file');
+    if (w[0] !== (MAGIC >>> 0)) throw refusal('baker.not-an-orbtheme-file', {}, 'not an .orbtheme file');
     if (w[1] !== FORMAT3) {
-      throw new Error('theme format ' + w[1] + '; this reader takes format ' + FORMAT3);
+      throw refusal('baker.theme-format-w-this-reader-takes', { w: w[1], format: FORMAT3 }, 'theme format ' + w[1] + '; this reader takes format ' + FORMAT3);
     }
     if (w[2] !== GEOM_ABI3 && w[2] !== GEOM_ABI6) {
-      throw new Error('bundle geometry v' + w[2] + '; this build reads v' + GEOM_ABI3 +
+      throw refusal('baker.bundle-geometry-v-w-this-build-reads', { w: w[2], geomabi: GEOM_ABI3, geomabix: GEOM_ABI6 }, 'bundle geometry v' + w[2] + '; this build reads v' + GEOM_ABI3 +
         ' (apps) and v' + GEOM_ABI6 + ' (a clock) — re-bake it');
     }
     var z = w.slice(); z[W_HDR_CRC] = 0;
     if (w[W_HDR_CRC] !== crc32(wordsToBytes(z))) {
-      throw new Error('container header checksum mismatch — re-copy the file onto the card');
+      throw refusal('baker.container-header-checksum-mismatch', {}, 'container header checksum mismatch — re-copy the file onto the card');
     }
     checkBudget3(w[5], w[7]);
     var len = 0;
@@ -3628,7 +3638,7 @@
     var bytes = new Uint8Array(len);
     for (i = 0; i < len; i++) bytes[i] = (w[W_NAME + (i >> 2)] >>> ((i & 3) * 8)) & 0xFF;
     var name = new TextDecoder('utf-8', { fatal: true }).decode(bytes);   // D28: invalid UTF-8 is damage
-    if (!name) throw new Error('theme has no name in its header — re-bake it');
+    if (!name) throw refusal('baker.theme-has-no-name-in-its-header-re', {}, 'theme has no name in its header — re-bake it');
     // The overlay colour rides the geometry region's second head word (design §2), so it is a
     // region read and not a header read, and the region's checksum is verifyBundle3's job: what
     // comes out HERE is the raw word of an unchecked region, which is why the C keeps its own
@@ -3659,51 +3669,51 @@
    * loading one gets the same sentence the device would print. */
   function verifyBundle3(raw) {
     var h = parseBundle3(raw);
-    if (h.geomOff + h.geomSize > raw.length) throw new Error('geometry region runs past the end of the file');
+    if (h.geomOff + h.geomSize > raw.length) throw refusal('baker.geometry-region-runs-past-the-end-of', {}, 'geometry region runs past the end of the file');
     var region = raw.subarray(h.geomOff, h.geomOff + h.geomSize);
-    if (crc32(region) !== h.geomCrc) throw new Error('geometry checksum mismatch — the copy on the card is damaged');
+    if (crc32(region) !== h.geomCrc) throw refusal('baker.geometry-checksum-mismatch-the-copy', {}, 'geometry checksum mismatch — the copy on the card is damaged');
     if (region.length < 8) {
-      throw new Error('index claims ' + h.nSections + ' sections in ' + region.length + ' region bytes — torn file');
+      throw refusal('baker.index-claims-nsections-sections-in', { nsections: h.nSections, regions: region.length }, 'index claims ' + h.nSections + ' sections in ' + region.length + ' region bytes — torn file');
     }
     var idx = unpackIndex3(region);
-    if (idx.n !== h.nSections) throw new Error('header names ' + h.nSections + ' sections, the index holds ' + idx.n);
-    if (h.artOff + h.artSize > raw.length) throw new Error('art region runs past the end of the file');
+    if (idx.n !== h.nSections) throw refusal('baker.header-names-nsections-sections-the', { nsections: h.nSections, n: idx.n }, 'header names ' + h.nSections + ' sections, the index holds ' + idx.n);
+    if (h.artOff + h.artSize > raw.length) throw refusal('baker.art-region-runs-past-the-end-of-the', {}, 'art region runs past the end of the file');
     var walk = 8 + IDX_WORDS * 4 * idx.n, aoff = h.artOff, out = [], prev = null;
     for (var i = 0; i < idx.recs.length; i++) {
       var r = idx.recs[i];
       if (r.geom_off !== walk) {
-        throw new Error('section ' + i + ' stores geom_off ' + r.geom_off + ' where the walk says ' +
+        throw refusal('baker.section-i-stores-geom-off-geomoff', { i: i, geomoff: r.geom_off, walk: walk }, 'section ' + i + ' stores geom_off ' + r.geom_off + ' where the walk says ' +
           walk + ' — the index and the bytes contradict');
       }
       walk += r.geom_size;
-      if (walk > region.length) throw new Error('section ' + i + '\u2019s blob range is outside the region');
+      if (walk > region.length) throw refusal('baker.section-i-s-blob-range-is-outside', { i: i }, 'section ' + i + '\u2019s blob range is outside the region');
       var blob = region.subarray(r.geom_off, r.geom_off + r.geom_size);
-      if (crc32(blob) !== r.geom_crc) throw new Error('section ' + i + ' blob checksum mismatch');
+      if (crc32(blob) !== r.geom_crc) throw refusal('baker.section-i-blob-checksum-mismatch', { i: i }, 'section ' + i + ' blob checksum mismatch');
       var b = unpackBlob3(blob, r.abi_max === undefined ? GEOM_ABI3 : r.abi_max);
       if (b.slug === 'clock') checkClockStamp({ abi_max: r.abi_max, elem_words: b.elem_words, spr_words: b.spr_words });
-      if (r.slug_off + r.slug_len > h.geomSize) throw new Error('section ' + i + ': the index\u2019s slug and the blob\u2019s disagree');
+      if (r.slug_off + r.slug_len > h.geomSize) throw refusal('baker.section-i-the-index-s-slug-and-the', { i: i }, 'section ' + i + ': the index\u2019s slug and the blob\u2019s disagree');
       var want = region.subarray(r.slug_off, r.slug_off + r.slug_len);
-      if (want.length !== b.slug_b.length) throw new Error('section ' + i + ': the index\u2019s slug and the blob\u2019s disagree');
+      if (want.length !== b.slug_b.length) throw refusal('baker.section-i-the-index-s-slug-and-the', { i: i }, 'section ' + i + ': the index\u2019s slug and the blob\u2019s disagree');
       for (var k = 0; k < want.length; k++) {
-        if (want[k] !== b.slug_b[k]) throw new Error('section ' + i + ': the index\u2019s slug and the blob\u2019s disagree');
+        if (want[k] !== b.slug_b[k]) throw refusal('baker.section-i-the-index-s-slug-and-the', { i: i }, 'section ' + i + ': the index\u2019s slug and the blob\u2019s disagree');
       }
       if (!(b.slug_b.length >= 1 && b.slug_b.length <= SLUG_MAX) || !SLUG_RE.test(b.slug)) {
-        throw new Error('bundle slug ' + q(b.slug) + ' is not lowercase a-z 0-9 _ of 1..' + SLUG_MAX + ' chars');
+        throw refusal('baker.bundle-slug-q-is-not-lowercase-a-z-0', { q: q(b.slug), slugmax: SLUG_MAX }, 'bundle slug ' + q(b.slug) + ' is not lowercase a-z 0-9 _ of 1..' + SLUG_MAX + ' chars');
       }
       if (r.n_elem !== b.elements.length) {
-        throw new Error('section ' + q(b.slug) + ': the index counts ' + r.n_elem + ' elements, the blob carries ' + b.elements.length);
+        throw refusal('baker.section-q-the-index-counts-nelem', { q: q(b.slug), nelem: r.n_elem, elements: b.elements.length }, 'section ' + q(b.slug) + ': the index counts ' + r.n_elem + ' elements, the blob carries ' + b.elements.length);
       }
       if (r.art_off !== aoff) {
-        throw new Error('section ' + i + ' stores art_off ' + r.art_off + ' where the art walk says ' +
+        throw refusal('baker.section-i-stores-art-off-artoff', { i: i, artoff: r.art_off, aoff: aoff }, 'section ' + i + ' stores art_off ' + r.art_off + ' where the art walk says ' +
           aoff + ' — the index and the bytes contradict');
       }
       var a = raw.subarray(r.art_off, r.art_off + r.art_size);
       if (crc32(a) !== r.art_crc) {
-        throw new Error('section ' + q(b.slug) + ' bank checksum mismatch — the copy on the card is damaged');
+        throw refusal('baker.section-q-bank-checksum-mismatch-the', { q: q(b.slug) }, 'section ' + q(b.slug) + ' bank checksum mismatch — the copy on the card is damaged');
       }
       aoff += (r.art_size + SECTOR - 1) & ~(SECTOR - 1);
       if (prev !== null && !(prev < b.slug)) {
-        throw new Error('index is not slug-sorted; the resolver and the inspector both walk it in order, and a shuffled one hides a lost section');
+        throw refusal('baker.index-is-not-slug-sorted-the', {}, 'index is not slug-sorted; the resolver and the inspector both walk it in order, and a shuffled one hides a lost section');
       }
       prev = b.slug;
       out.push({ rec: r, blob: b, art: a });
@@ -3746,14 +3756,14 @@
     // crop's place inside its row) adds to it. Absent, every plane truncates.
     var dith = o.dither || null, at2;
     var out = [], rows = [], at = 0, i, p, col, cost;
-    if (!planes || !planes.length) throw new Error('a bank holds at least one plane; an empty one draws nothing');
+    if (!planes || !planes.length) throw refusal('baker.a-bank-holds-at-least-one-plane-an', {}, 'a bank holds at least one plane; an empty one draws nothing');
     for (i = 0; i < planes.length; i++) {
       p = planes[i];
       if (!(p.w > 0 && p.h > 0)) {
-        throw new Error('bank plane ' + i + ' is ' + p.w + 'x' + p.h + ': a plane with no extent carries no pixels and names no catalogue row');
+        throw refusal('baker.bank-plane-i-is-w-x-h-a-plane-with', { i: i, w: p.w, h: p.h }, 'bank plane ' + i + ' is ' + p.w + 'x' + p.h + ': a plane with no extent carries no pixels and names no catalogue row');
       }
       if (!p.rgba || p.rgba.length !== p.w * p.h * 4) {
-        throw new Error('bank plane ' + i + ' is ' + (p.rgba ? p.rgba.length : 0) + ' B of RGBA, not the ' +
+        throw refusal('baker.bank-plane-i-is-rgbas-b-of-rgba-not', { i: i, rgbas: p.rgba ? p.rgba.length : 0, w: p.w * p.h * 4, wx: p.w, h: p.h }, 'bank plane ' + i + ' is ' + (p.rgba ? p.rgba.length : 0) + ' B of RGBA, not the ' +
           (p.w * p.h * 4) + ' B its ' + p.w + 'x' + p.h + ' extent calls for');
       }
       at2 = dith ? { x: dith.x + (p.ox | 0), y: dith.y + (p.oy | 0) } : null;
@@ -3801,11 +3811,11 @@
       if ((r['class'] | 0) !== CLASS_SOUND) continue;
       slot = r.slot | 0;
       if (slot >= SOUND_SLOTS.length)
-        throw new Error('a sound at slot ' + slot + ': the clock declares ' + SOUND_SLOTS.length + ' sound slots');
+        throw refusal('baker.a-sound-at-slot-slot-the-clock', { slot: slot, soundslots: SOUND_SLOTS.length }, 'a sound at slot ' + slot + ': the clock declares ' + SOUND_SLOTS.length + ' sound slots');
       if ((r.n_frames | 0) !== 1)
-        throw new Error('a sound at slot ' + slot + ' names ' + r.n_frames + ' planes: a sound is one waveform');
+        throw refusal('baker.a-sound-at-slot-slot-names-nframes', { slot: slot, nframes: r.n_frames }, 'a sound at slot ' + slot + ' names ' + r.n_frames + ' planes: a sound is one waveform');
       if ((r.w | 0) || (r.h | 0))
-        throw new Error('element ' + r.n + ' is a sound sized ' + r.w + 'x' + r.h + ': a sound places nothing, and its length is its plane\u2019s');
+        throw refusal('baker.element-n-is-a-sound-sized-w-x-h-a', { n: r.n, w: r.w, h: r.h }, 'element ' + r.n + ' is a sound sized ' + r.w + 'x' + r.h + ': a sound places nothing, and its length is its plane\u2019s');
       at[slot] = r;
     }
     var pattern = -1, tick = SOUND_SLOTS.indexOf('tick_loop');
@@ -3815,28 +3825,28 @@
       var sp = sprites[e.frame0 | 0];
       var senc = e.src | 0, swant = soundBytes(senc, Math.max(sp.w, 0));
       if (sp.h !== 1 || sp.w < 2 || sp.size !== swant)
-        throw new Error('sound slot ' + slot + '\u2019s plane is ' + sp.w + 'x' + sp.h + ' in ' + sp.size + ' B: a sound in encoding ' + senc + ' is w samples by 1 in ' + swant + ' B');
+        throw refusal('baker.sound-slot-slot-s-plane-is-w-x-h-in', { slot: slot, w: sp.w, h: sp.h, size: sp.size, senc: senc, swant: swant }, 'sound slot ' + slot + '\u2019s plane is ' + sp.w + 'x' + sp.h + ' in ' + sp.size + ' B: a sound in encoding ' + senc + ' is w samples by 1 in ' + swant + ' B');
       if (sp.off & 1)
-        throw new Error('sound slot ' + slot + ' starts at odd offset ' + sp.off + ': its samples would load unaligned');
+        throw refusal('baker.sound-slot-slot-starts-at-odd-offset', { slot: slot, off: sp.off }, 'sound slot ' + slot + ' starts at odd offset ' + sp.off + ': its samples would load unaligned');
       var kind = e.kind | 0;
       if (pattern >= 0 && kind !== pattern)
-        throw new Error('sound slot ' + slot + ' names hour pattern ' + kind + ' and an earlier sound names ' + pattern + ': a theme has one pattern');
+        throw refusal('baker.sound-slot-slot-names-hour-pattern', { slot: slot, kind: kind, pattern: pattern }, 'sound slot ' + slot + ' names hour pattern ' + kind + ' and an earlier sound names ' + pattern + ': a theme has one pattern');
       pattern = kind;
       var loop = !!((e.flags | 0) & EF_LOOP), vmax = e.vmax >>> 0, vmin = e.vmin >>> 0;
-      if (slot === tick && !loop) throw new Error('the tick loop is not flagged to loop: it would tick once through and stop');
-      if (slot !== tick && loop) throw new Error('sound slot ' + slot + ' is flagged to loop: only the tick loop runs until it is stopped');
+      if (slot === tick && !loop) throw refusal('baker.the-tick-loop-is-not-flagged-to-loop', {}, 'the tick loop is not flagged to loop: it would tick once through and stop');
+      if (slot !== tick && loop) throw refusal('baker.sound-slot-slot-is-flagged-to-loop', { slot: slot }, 'sound slot ' + slot + ' is flagged to loop: only the tick loop runs until it is stopped');
       if (slot === tick) {
-        if (!vmax) throw new Error('the tick loop names no beat: the dial cannot hold it against the seconds hand');
+        if (!vmax) throw refusal('baker.the-tick-loop-names-no-beat-the-dial', {}, 'the tick loop names no beat: the dial cannot hold it against the seconds hand');
         if ((sp.w * vmax) % (SOUND_RATE * 100))
-          throw new Error('the tick loop\u2019s ' + sp.w + ' samples are not a whole number of beats at ' + vmax + ' beats per 100 s');
+          throw refusal('baker.the-tick-loop-s-w-samples-are-not-a', { w: sp.w, vmax: vmax }, 'the tick loop\u2019s ' + sp.w + ' samples are not a whole number of beats at ' + vmax + ' beats per 100 s');
         var step = tickRate || 1;
         if (!secondSweep && vmax !== step * 100)
-          throw new Error('the tick loop beats ' + Math.floor(vmax / 100) + '.' + ('0' + vmax % 100).slice(-2) +
+          throw refusal('baker.the-tick-loop-beats-vmax-value-times', { vmax: Math.floor(vmax / 100), value: ('0' + vmax % 100).slice(-2), step: step }, 'the tick loop beats ' + Math.floor(vmax / 100) + '.' + ('0' + vmax % 100).slice(-2) +
             ' times a second and the seconds hand steps ' + step + ': the sound would walk off the hand');
         if (vmin * vmax >= SOUND_RATE * 100)
-          throw new Error('the tick loop\u2019s first beat at sample ' + vmin + ' sits past one beat');
+          throw refusal('baker.the-tick-loop-s-first-beat-at-sample', { vmin: vmin }, 'the tick loop\u2019s first beat at sample ' + vmin + ' sits past one beat');
       } else if (vmax || vmin) {
-        throw new Error('sound slot ' + slot + ' carries a beat: only the tick loop has one');
+        throw refusal('baker.sound-slot-slot-carries-a-beat-only', { slot: slot }, 'sound slot ' + slot + ' carries a beat: only the tick loop has one');
       }
       bankSizes.push({ bytes: sp.size });
     }
@@ -3849,11 +3859,11 @@
     if (pattern >= 0) {
       var has = function (n) { return !!at[SOUND_SLOTS.indexOf(n)]; }, name = HOUR_PATTERNS[pattern];
       if ((name === 'count' || name === 'ships_bells') && !has('strike_hour'))
-        throw new Error('the hour pattern strikes and the theme carries no hour stroke');
+        throw refusal('baker.the-hour-pattern-strikes-and-the', {}, 'the hour pattern strikes and the theme carries no hour stroke');
       if (name === 'morse' && !(has('morse_dit') && has('morse_dah')))
-        throw new Error('the hour pattern is morse and the theme lacks a dit or a dah');
+        throw refusal('baker.the-hour-pattern-is-morse-and-the', {}, 'the hour pattern is morse and the theme lacks a dit or a dah');
       if (name === 'repeater' && !(has('strike_hour') && has('strike_qtr') && has('strike_min')))
-        throw new Error('the hour pattern is a repeater and the theme lacks one of its three strokes');
+        throw refusal('baker.the-hour-pattern-is-a-repeater-and', {}, 'the hour pattern is a repeater and the theme lacks one of its three strokes');
     }
     return pattern;
   }
@@ -3866,7 +3876,7 @@
     var m = motion === undefined ? MOTION_ROTATE
           : (typeof motion === 'string' ? MOTION_NAMES.indexOf(motion) : motion);
     if (!(m >= 0 && m < MOTION_NAMES.length))
-      throw new Error('a row moving as ' + JSON.stringify(motion) + ': the composer names ' +
+      throw refusal('baker.a-row-moving-as-stringify-the', { stringify: JSON.stringify(motion), motionnames: MOTION_NAMES.join(', ') }, 'a row moving as ' + JSON.stringify(motion) + ': the composer names ' +
         MOTION_NAMES.join(', ') + ' and this names none of them');
     // vmin is the source's first value (a date runs 1..32): the dial poses at
     // (units - vmin) / (vmax - vmin), so dropping it here put every day 1/32 turn off
@@ -3943,12 +3953,12 @@
     function guardSlot(e) {
       if ((e['class'] | 0) !== CLASS_PLATE) return;
       if ((e.slot | 0) === 1 && !e[GLASS])
-        throw new Error('plate slot 1 is the OS glass, painted above every row the app has: ' +
+        throw refusal('baker.plate-slot-1-is-the-os-glass-painted', {}, 'plate slot 1 is the OS glass, painted above every row the app has: ' +
           'draw glass with glass(e, plane) and put the app\'s own art on plate 0');
       // orb_clock3.c refuses it at load ("one plate and one overlay"): say so at the bake,
       // not on the orb
       if ((e.slot | 0) > 1)
-        throw new Error('a plate at slot ' + (e.slot | 0) + ': a theme has two plates, 0 (the ' +
+        throw refusal('baker.a-plate-at-slot-slot-a-theme-has-two', { slot: e.slot | 0 }, 'a plate at slot ' + (e.slot | 0) + ': a theme has two plates, 0 (the ' +
           'app\'s art, always at the bottom) and 1 (the OS glass, always on top); put other ' +
           'art on plate 0 or in a row with its own order');
     }
@@ -3982,7 +3992,7 @@
       var rec = blankElement();
       for (var f in e) rec[f] = e[f];
       var cell = planes.filter(function (p) { return p && p.w && p.h; })[0];
-      if (!cell) throw new Error('font' + (e.slot | 0) + ' carries no glyph: every plane is empty');
+      if (!cell) throw refusal('baker.font-slot-carries-no-glyph-every', { slot: e.slot | 0 }, 'font' + (e.slot | 0) + ' carries no glyph: every plane is empty');
       /* clock-text ruling 5: a glowing font's cells carry their own colours (the body over its
        * glow), RGB565 then alpha, which the stage reads by size (orb_stage.c: bpp 3) */
       if (colourCells) {
@@ -4175,11 +4185,11 @@
      * the theme carries them, the OS checks them and hands them to the app as they are. */
     function values(bytes, version) {
       if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > VALUES_MAX)
-        throw new Error('values of ' + (bytes && bytes.length) + ' B: a theme\u2019s values are 1 to ' + VALUES_MAX + ' bytes');
+        throw refusal('baker.values-of-bytes-b-a-theme-s-values', { bytes: bytes && bytes.length, valuesmax: VALUES_MAX }, 'values of ' + (bytes && bytes.length) + ' B: a theme\u2019s values are 1 to ' + VALUES_MAX + ' bytes');
       if (!(version >= 1 && version <= 255))
-        throw new Error('values of layout version ' + version + ': the app\u2019s editor stamps its layout from 1 to 255');
+        throw refusal('baker.values-of-layout-version-version-the', { version: version }, 'values of layout version ' + version + ': the app\u2019s editor stamps its layout from 1 to 255');
       if (elems.some(function (e) { return (e['class'] | 0) === CLASS_VALUES; }))
-        throw new Error('a second values blob: a theme carries one');
+        throw refusal('baker.a-second-values-blob-a-theme-carries', {}, 'a second values blob: a theme carries one');
       var f = put(bytes, bytes.length, 1);
       var v = blankElement();
       v.n = nid++; v['class'] = CLASS_VALUES; v.slot = 0;
@@ -4190,15 +4200,15 @@
     function preview(pv) {
       var pp = pv.plane || pv;
       if (!pp || !pp.rgba || !(pp.w > 0) || !(pp.h > 0))
-        throw new Error('a preview row with no plane, or a plane with no extent: the picker reads pixels, not a nameplate');
+        throw refusal('baker.a-preview-row-with-no-plane-or-a', {}, 'a preview row with no plane, or a plane with no extent: the picker reads pixels, not a nameplate');
       if (pp.rgba.length !== pp.w * pp.h * 4)
-        throw new Error('a preview plane of ' + pp.w + 'x' + pp.h + ' carries ' + pp.rgba.length +
+        throw refusal('baker.a-preview-plane-of-w-x-h-carries', { w: pp.w, h: pp.h, rgbas: pp.rgba.length, wx: pp.w * pp.h * 4 }, 'a preview plane of ' + pp.w + 'x' + pp.h + ' carries ' + pp.rgba.length +
           ' B of RGBA, not the ' + (pp.w * pp.h * 4) + ' B its extent calls for');
       if (pp.w !== pp.h)
-        throw new Error('a preview plane of ' + pp.w + 'x' + pp.h + ': a preview is a square, so the OS card slot is a square — ' +
+        throw refusal('baker.a-preview-plane-of-w-x-h-a-preview', { w: pp.w, h: pp.h }, 'a preview plane of ' + pp.w + 'x' + pp.h + ': a preview is a square, so the OS card slot is a square — ' +
           'a non-square plane reads as a wrong bake, not a wrong panel');
       if (pp.w > scrW || pp.h > scrH)
-        throw new Error('a preview plane of ' + pp.w + 'x' + pp.h + ' on a ' + scrW + 'x' + scrH + ' panel: a preview is at most ' +
+        throw refusal('baker.a-preview-plane-of-w-x-h-on-a-scrw-x', { w: pp.w, h: pp.h, scrw: scrW, scrh: scrH }, 'a preview plane of ' + pp.w + 'x' + pp.h + ' on a ' + scrW + 'x' + scrH + ' panel: a preview is at most ' +
           'the glass itself (§60), and a plane past it cannot be held');
       var pb = bank3([pp], { alpha: false, dither: o.dither === false ? null : { x: 0, y: 0 } });   // RGB565 only: w*h*2 B, the exception orb_asset_slot_bytes names
       // OS v1.2.12: stored as its disc (orb_disc.h), so the picker shows it round; §60: and
@@ -4233,12 +4243,12 @@
     function pickPlanes(e, planes) {
       var w = e.w | 0, h = e.h | 0;
       if (!planes || planes.length < 2)
-        throw new Error('a picked row needs two frames or more to pick between; one frame is a still row');
+        throw refusal('baker.a-picked-row-needs-two-frames-or', {}, 'a picked row needs two frames or more to pick between; one frame is a still row');
       if (planes.length > CLK_PICK_MAX)
-        throw new Error('a row offers the app at most ' + CLK_PICK_MAX + ' frames to pick from, not ' + planes.length);
+        throw refusal('baker.a-row-offers-the-app-at-most', { clkpickmax: CLK_PICK_MAX, planes: planes.length }, 'a row offers the app at most ' + CLK_PICK_MAX + ' frames to pick from, not ' + planes.length);
       for (var i = 0; i < planes.length; i++) {
         if (planes[i].w !== w || planes[i].h !== h)
-          throw new Error('frame ' + i + ' of a picked row is ' + planes[i].w + 'x' + planes[i].h + ' and the row is ' + w + 'x' + h +
+          throw refusal('baker.frame-i-of-a-picked-row-is-w-x-h-and', { i: i, w: planes[i].w, h: planes[i].h, wx: w, hx: h }, 'frame ' + i + ' of a picked row is ' + planes[i].w + 'x' + planes[i].h + ' and the row is ' + w + 'x' + h +
             ': the app picks among frames of one size, turned about one pivot');
       }
     }
@@ -4249,7 +4259,7 @@
     }
     // one bank of frames and a row per entry of rows, each naming it: rows[0] lays the bank
     function pool(e, planes, rows, masked, dith) {
-      if (!rows || !rows.length) throw new Error('a pool needs at least one row');
+      if (!rows || !rows.length) throw refusal('baker.a-pool-needs-at-least-one-row', {}, 'a pool needs at least one row');
       for (var g = 0; g < rows.length; g++) guardSlot(Object.assign({}, e, rows[g]));
       var first = rowPick(Object.assign({}, e, rows[0], { n: nid++ }), planes, masked, dith), out = [first];
       for (var i = 1; i < rows.length; i++)
@@ -4283,19 +4293,19 @@
       if (!list.length) return { bytes: 0, rows: 0, enc: [] };   // no sounds: bank untouched, no row, no plate_off
       var patName = o.pattern || 'none', patIx = HOUR_PATTERNS.indexOf(patName);
       if (patIx < 0)
-        throw new Error('hour pattern ' + q(String(patName)) + ': a theme\u2019s sounds name ' + HOUR_PATTERNS.join(', '));
+        throw refusal('baker.hour-pattern-q-a-theme-s-sounds-name', { q: q(String(patName)), hourpatterns: HOUR_PATTERNS.join(', ') }, 'hour pattern ' + q(String(patName)) + ': a theme\u2019s sounds name ' + HOUR_PATTERNS.join(', '));
       // refuse a repeated slot, an out-of-range one, and a stored sound that does not add up,
       // before the bank moves
       var seen = {};
       for (var vi = 0; vi < list.length; vi++) {
         var it = list[vi], slot = it.slot | 0;
         if (!(it.slot === slot && slot >= 0 && slot < SOUND_SLOTS.length))
-          throw new Error('a sound at slot ' + it.slot + ': a theme declares ' + SOUND_SLOTS.length + ' sound slots');
+          throw refusal('baker.a-sound-at-slot-slot-a-theme', { slot: it.slot, soundslots: SOUND_SLOTS.length }, 'a sound at slot ' + it.slot + ': a theme declares ' + SOUND_SLOTS.length + ' sound slots');
         if (seen[slot])
-          throw new Error('two sounds at slot ' + slot + ': a theme carries one waveform per slot');
+          throw refusal('baker.two-sounds-at-slot-slot-a-theme', { slot: slot }, 'two sounds at slot ' + slot + ': a theme carries one waveform per slot');
         seen[slot] = 1;
         if (!it.pcm || !(it.pcm.length >= 2))
-          throw new Error('sound slot ' + slot + ' carries ' + (it.pcm ? it.pcm.length : 0) + ' samples: a sound plane is at least two samples');
+          throw refusal('baker.sound-slot-slot-carries-pcms-samples', { slot: slot, pcms: it.pcm ? it.pcm.length : 0 }, 'sound slot ' + slot + ' carries ' + (it.pcm ? it.pcm.length : 0) + ' samples: a sound plane is at least two samples');
         if (it.coded) codedClip(it, slot);
       }
       // sort into slot order so the head layout is stable however the caller lists them
@@ -4361,7 +4371,7 @@
     }
     function capCheck() {
       if (bank.size > SLOT_ART_CAP3)
-        throw new Error('the bake\'s art bank is ' + bank.size + ' B against the ' + SLOT_ART_CAP3 + ' B the slot leaves for banks — drop frames or shrink the art');
+        throw refusal('baker.the-bake-s-art-bank-is-size-b', { size: bank.size, slotartcap: SLOT_ART_CAP3 }, 'the bake\'s art bank is ' + bank.size + ' B against the ' + SLOT_ART_CAP3 + ' B the slot leaves for banks — drop frames or shrink the art');
     }
     function finish(m) {
       capCheck();
@@ -4379,7 +4389,7 @@
       var b = pack(meta);
       deltas.forEach(function (d) {
         if (!selfVerify3(d.planes, bank.sprites, d.rec.frame0 | 0, !!(d.rec.flags & EF_DELTA_WRAP)))
-          throw new Error('the baked delta bank does not composite back to the frames it was handed: the round trip drifted, and a drifting chain corrupts every later frame — refused, not shipped');
+          throw refusal('baker.the-baked-delta-bank-does-not', {}, 'the baked delta bank does not composite back to the frames it was handed: the round trip drifted, and a drifting chain corrupts every later frame — refused, not shipped');
       });
       b.meter = budget3(b.bytes);
       b.n_elem = elems.length;
@@ -4405,25 +4415,25 @@
     var hands = o.hands || [], shadows = o.shadows || [], plates = o.plates || [];
     var sc = {}, k, deltaBank = 0, prevB = 0;
     for (k in (o.scalars || {})) sc[k] = o.scalars[k];
-    if (!o.plate) throw new Error('a clock section needs a plate: the compiled dial takes its blank-layer centre from the plate’s own middle, so with no plate it has no centre');
+    if (!o.plate) throw refusal('baker.a-clock-section-needs-a-plate-the', {}, 'a clock section needs a plate: the compiled dial takes its blank-layer centre from the plate’s own middle, so with no plate it has no centre');
     var pl = o.plate;
     if (pl.w !== scrW || pl.h !== scrH || pl.x || pl.y) {
-      throw new Error('a plate at extent (' + (pl.x || 0) + ',' + (pl.y || 0) + ',' + pl.w + ',' + pl.h +
+      throw refusal('baker.a-plate-at-extent-x-y-w-h-of-a-scrw', { x: pl.x || 0, y: pl.y || 0, w: pl.w, h: pl.h, scrw: scrW, scrh: scrH }, 'a plate at extent (' + (pl.x || 0) + ',' + (pl.y || 0) + ',' + pl.w + ',' + pl.h +
         ') of a ' + scrW + 'x' + scrH + ' panel: the compiled clock draws its background full-screen, so a plate that is not the whole panel is not a plate');
     }
     var frames = pl.frames;
     if (frames !== undefined) {
       if (!(frames.length >= 2)) {
-        throw new Error('a plate bank of ' + (frames ? frames.length : 0) + ' frames: one keyframe is a still plate, and zero frames draw nothing — pass two or more planes or none');
+        throw refusal('baker.a-plate-bank-of-frames-frames-one', { frames: frames ? frames.length : 0 }, 'a plate bank of ' + (frames ? frames.length : 0) + ' frames: one keyframe is a still plate, and zero frames draw nothing — pass two or more planes or none');
       }
       if (frames.length > BG3_FRAMES_MAX) {
-        throw new Error('a plate animation of ' + frames.length + ' frames: the dial holds ' + BG3_FRAMES_MAX + ', and the rest is a bank it has no room for');
+        throw refusal('baker.a-plate-animation-of-frames-frames', { frames: frames.length, bgframesmax: BG3_FRAMES_MAX }, 'a plate animation of ' + frames.length + ' frames: the dial holds ' + BG3_FRAMES_MAX + ', and the rest is a bank it has no room for');
       }
       if (sc.bg_frames !== undefined && sc.bg_frames !== frames.length - 1) {
-        throw new Error('a plate row naming ' + frames.length + ' frames while the scalars name ' + sc.bg_frames + ' extra: the row’s planes are the animation’s length');
+        throw refusal('baker.a-plate-row-naming-frames-frames', { frames: frames.length, bgframes: sc.bg_frames }, 'a plate row naming ' + frames.length + ' frames while the scalars name ' + sc.bg_frames + ' extra: the row’s planes are the animation’s length');
       }
       if (sc.gif_frames) {
-        throw new Error('an animated plate naming ' + sc.gif_frames + ' gif frames: a keyframe bank carries whole planes and no delta rects');
+        throw refusal('baker.an-animated-plate-naming-gifframes', { gifframes: sc.gif_frames }, 'an animated plate naming ' + sc.gif_frames + ' gif frames: a keyframe bank carries whole planes and no delta rects');
       }
       // A bank with no stated tempo is a loop — what every FORMAT 2 bgAnim kit
       // was. A one-shot must be asked for (loop: 0) and must then name its fps.
@@ -4431,12 +4441,12 @@
       var loop = sc.bg_loop !== undefined ? sc.bg_loop
                                           : (pl.loop !== undefined ? pl.loop : 1);
       if (!loop && fps < 1) {
-        throw new Error('a one-shot plate bank at bg_fps ' + fps + ': an animation with no tempo is a frame that never arrives');
+        throw refusal('baker.a-one-shot-plate-bank-at-bg-fps-fps', { fps: fps }, 'a one-shot plate bank at bg_fps ' + fps + ': an animation with no tempo is a frame that never arrives');
       }
       for (k = 0; k < frames.length; k++) {
         var fp = frames[k];
         if (!fp || fp.w !== scrW || fp.h !== scrH) {
-          throw new Error('keyframe ' + k + ' of a plate bank is ' + (fp ? fp.w + 'x' + fp.h : 'nothing') + ': every frame of a keyframe bank is the whole panel, the frame the consumer paints at rest included');
+          throw (fp ? refusal('baker.keyframe-k-of-a-plate-bank-is-w-x-h', { k: k, w: fp.w, h: fp.h }, 'keyframe ' + k + ' of a plate bank is ' + (fp ? fp.w + 'x' + fp.h : 'nothing') + ': every frame of a keyframe bank is the whole panel, the frame the consumer paints at rest included') : refusal('baker.keyframe-k-of-a-plate-bank-is', { k: k }, 'keyframe ' + k + ' of a plate bank is ' + (fp ? fp.w + 'x' + fp.h : 'nothing') + ': every frame of a keyframe bank is the whole panel, the frame the consumer paints at rest included'));
         }
       }
       sc.bg_frames = frames.length - 1; sc.bg_fps = fps; sc.bg_loop = loop ? 1 : 0;
@@ -4451,7 +4461,7 @@
       // keyframe bank has no restore plane and draws every advance through LVGL.
       deltaBank = 1;
     } else if (sc.bg_frames) {
-      throw new Error('bg_frames = ' + sc.bg_frames + ' with a still plate: the scalars and the table disagree, and the pair would name a bank the art does not hold');
+      throw refusal('baker.bg-frames-bgframes-with-a-still', { bgframes: sc.bg_frames }, 'bg_frames = ' + sc.bg_frames + ' with a still plate: the scalars and the table disagree, and the pair would name a bank the art does not hold');
     }
     /* §31's sprite-region carrier: a carriage bank — the tourbillon row at hand
      * slot 5 that d32 proved on glass. The dial fans its frames by the seconds
@@ -4459,13 +4469,13 @@
      * bounding box as the row's extent and the loop's fps as the scalar. */
     var car = o.carriage;
     if (car) {
-      if (!(car.frames && car.frames.length >= 2)) throw new Error('a carriage bank of ' + (car.frames ? car.frames.length : 0) + ' frames: a carriage is an animation, and one frame is a static hand this bake seats elsewhere');
-      if (car.frames.length > TOURB_MAX) throw new Error('a carriage bank of ' + car.frames.length + ' frames: the dial holds ' + TOURB_MAX + ' tourbillon records');
-      if (!(car.fps >= 1)) throw new Error('a carriage bank at ' + (car.fps || 0) + ' fps: the row animates at its own tempo, and a loop with no tempo is a frame that never arrives');
+      if (!(car.frames && car.frames.length >= 2)) throw refusal('baker.a-carriage-bank-of-frames-frames-a', { frames: car.frames ? car.frames.length : 0 }, 'a carriage bank of ' + (car.frames ? car.frames.length : 0) + ' frames: a carriage is an animation, and one frame is a static hand this bake seats elsewhere');
+      if (car.frames.length > TOURB_MAX) throw refusal('baker.a-carriage-bank-of-frames-frames-the', { frames: car.frames.length, tourbmax: TOURB_MAX }, 'a carriage bank of ' + car.frames.length + ' frames: the dial holds ' + TOURB_MAX + ' tourbillon records');
+      if (!(car.fps >= 1)) throw refusal('baker.a-carriage-bank-at-fps-fps-the-row', { fps: car.fps || 0 }, 'a carriage bank at ' + (car.fps || 0) + ' fps: the row animates at its own tempo, and a loop with no tempo is a frame that never arrives');
       var cw = car.w, chh = car.h;
       for (k = 0; k < car.frames.length; k++) {
         var cf = car.frames[k];
-        if (!cf || cf.w !== cw || cf.h !== chh) throw new Error('carriage frame ' + k + ' is ' + (cf ? cf.w + 'x' + cf.h : 'nothing') + ' against a ' + cw + 'x' + chh + ' row: every frame of one bank is one extent, the same box the dial invalidates');
+        if (!cf || cf.w !== cw || cf.h !== chh) throw (cf ? refusal('baker.carriage-frame-k-is-w-x-h-against-a', { k: k, w: cf.w, h: cf.h, cw: cw, chh: chh }, 'carriage frame ' + k + ' is ' + (cf ? cf.w + 'x' + cf.h : 'nothing') + ' against a ' + cw + 'x' + chh + ' row: every frame of one bank is one extent, the same box the dial invalidates') : refusal('baker.carriage-frame-k-is-nothing-against', { k: k, cw: cw, chh: chh }, 'carriage frame ' + k + ' is ' + (cf ? cf.w + 'x' + cf.h : 'nothing') + ' against a ' + cw + 'x' + chh + ' row: every frame of one bank is one extent, the same box the dial invalidates'));
       }
     }
     /* §31's comp table, D32's ruling A: a window row per live complication, its
@@ -4477,35 +4487,36 @@
     for (k3 = 0; k3 < compRows.length; k3++) {
       var cr = compRows[k3], slot3 = cr.slot;
       if (!(slot3 >= 0 && slot3 < CLK_COMP_MAX))
-        throw new Error('a complication at slot ' + slot3 + ': the clock declares ' + CLK_COMP_MAX +
+        throw refusal('baker.a-complication-at-slot-slot-the', { slot: slot3, clkcompmax: CLK_COMP_MAX }, 'a complication at slot ' + slot3 + ': the clock declares ' + CLK_COMP_MAX +
           ' complication slots and the manifest of any app may not invent one');
       var src3 = String(cr.src), srcId3 = SOURCES.indexOf(src3);
       if (srcId3 < 0)
-        throw new Error('a bank at slot ' + slot3 + ' driven by ' + q(String(cr.src)) + ': this dial reads ' +
+        throw refusal('baker.a-bank-at-slot-slot-driven-by-q-this', { slot: slot3, q: q(String(cr.src)), sources: SOURCES.length }, 'a bank at slot ' + slot3 + ' driven by ' + q(String(cr.src)) + ': this dial reads ' +
           SOURCES.length + ' values and none of them is that');
       if (src3 === 'battery' || src3 === 'power_reserve' || src3 === 'text' || src3 === 'value')
-        throw new Error('a bank at slot ' + slot3 + ' driven by source ' + q(src3) +
+        throw refusal('baker.a-bank-at-slot-slot-driven-by-source', { slot: slot3, q: q(src3) }, 'a bank at slot ' + slot3 + ' driven by source ' + q(src3) +
           ': this dial has no such input, and D32\u2019s ruling refuses the flip rather than ship a comp that would draw nothing');
       var want3 = src3 === 'none' ? 1 : CLOCK_WINDOW_DOMAIN[src3][1];
       var pl3 = cr.planes;
       if (!pl3 || pl3.length !== want3)
-        throw new Error('a window at slot ' + slot3 + ' driven by ' + q(src3) + ' indexes ' + want3 +
+        throw refusal('baker.a-window-at-slot-slot-driven-by-q', { slot: slot3, q: q(src3), want: want3, pls: pl3 ? pl3.length : 0 }, 'a window at slot ' + slot3 + ' driven by ' + q(src3) + ' indexes ' + want3 +
           ' plates, and the bake was handed ' + (pl3 ? pl3.length : 0));
       var cwr = cr.w | 0, chr = cr.h | 0;
       if (!(cwr > 0 && chr > 0))
-        throw new Error('a window at slot ' + slot3 + ' is ' + cwr + 'x' + chr + ': a plate with no extent carries no pixels');
+        throw refusal('baker.a-window-at-slot-slot-is-cwr-x-chr-a', { slot: slot3, cwr: cwr, chr: chr }, 'a window at slot ' + slot3 + ' is ' + cwr + 'x' + chr + ': a plate with no extent carries no pixels');
       if ((cr.x | 0) < 0 || (cr.y | 0) < 0 || (cr.x | 0) + cwr > scrW || (cr.y | 0) + chr > scrH)
-        throw new Error('a window at slot ' + slot3 + ' places its ' + cwr + 'x' + chr + ' box at (' +
+        throw refusal('baker.a-window-at-slot-slot-places-its-cwr', { slot: slot3, cwr: cwr, chr: chr, x: cr.x | 0, y: cr.y | 0, scrw: scrW, scrh: scrH }, 'a window at slot ' + slot3 + ' places its ' + cwr + 'x' + chr + ' box at (' +
           (cr.x | 0) + ',' + (cr.y | 0) + ') of a ' + scrW + 'x' + scrH + ' panel: the runtime would draw it off the glass');
       var ordr = cr.order | 0;
       if (ordr < 0 || ordr >= ELEM_ORDER_N)
-        throw new Error('a bank row at slot ' + slot3 + ' at depth ' + ordr +
+        throw refusal('baker.a-bank-row-at-slot-slot-at-depth', { slot: slot3, ordr: ordr, elemordern: ELEM_ORDER_N }, 'a bank row at slot ' + slot3 + ' at depth ' + ordr +
           ': the dial has ' + ELEM_ORDER_N + ' rungs');
       for (j3 = 0; j3 < pl3.length; j3++) {
         var pp3 = pl3[j3];
         if (!pp3 || pp3.w !== cwr || pp3.h !== chr)
-          throw new Error('complication ' + slot3 + ' frame ' + j3 + ' is ' + (pp3 ? pp3.w + 'x' + pp3.h : 'nothing') +
-            ' against the row\u2019s ' + cwr + 'x' + chr + ': one bank, one extent');
+          throw (pp3 ? refusal('baker.complication-slot-frame-j-is-w-x-h', { slot: slot3, j: j3, w: pp3.w, h: pp3.h, cwr: cwr, chr: chr }, 'complication ' + slot3 + ' frame ' + j3 + ' is ' + (pp3 ? pp3.w + 'x' + pp3.h : 'nothing') +
+            ' against the row\u2019s ' + cwr + 'x' + chr + ': one bank, one extent') : refusal('baker.complication-slot-frame-j-is-nothing', { slot: slot3, j: j3, cwr: cwr, chr: chr }, 'complication ' + slot3 + ' frame ' + j3 + ' is ' + (pp3 ? pp3.w + 'x' + pp3.h : 'nothing') +
+            ' against the row\u2019s ' + cwr + 'x' + chr + ': one bank, one extent'));
       }
       compB += cwr * chr * 3 * want3;
     }
@@ -4532,9 +4543,9 @@
     var soundB = 0, soundEnc = [];
     for (var si = 0; si < sounds3.length; si++) {
       var sn = sounds3[si];
-      if (SOUND_SLOTS.indexOf(sn.slot) < 0) throw new Error('a sound for slot ' + q(String(sn.slot)) + ': the clock declares ' + SOUND_SLOTS.join(', '));
+      if (SOUND_SLOTS.indexOf(sn.slot) < 0) throw refusal('baker.a-sound-for-slot-q-the-clock', { q: q(String(sn.slot)), soundslots: SOUND_SLOTS.join(', ') }, 'a sound for slot ' + q(String(sn.slot)) + ': the clock declares ' + SOUND_SLOTS.join(', '));
       var pcm = sn.pcm;
-      if (!pcm || !(pcm.length >= 2)) throw new Error('the ' + sn.slot + ' sound carries no samples');
+      if (!pcm || !(pcm.length >= 2)) throw refusal('baker.the-slot-sound-carries-no-samples', { slot: sn.slot }, 'the ' + sn.slot + ' sound carries no samples');
       var se = sn.coded ? codedClip(sn, sn.slot) : soundEncode(pcm);
       soundEnc[si] = se.enc;
       B.put(sn.coded ? se.body : se.bytes, pcm.length, 1);
@@ -4569,7 +4580,7 @@
     for (var lid3 in rung3) listedRung3[rung3[lid3]] = lid3;
     function unlistedRung3(what, id, r) {
       if (dOrder3.length && listedRung3[r] !== undefined)
-        throw new Error(what + ' (' + id + ') has no place in depthOrder, and its natural rung ' + r +
+        throw refusal('baker.what-id-has-no-place-in-depthorder', { what: what, id: id, r: r, listedrung: listedRung3[r] }, what + ' (' + id + ') has no place in depthOrder, and its natural rung ' + r +
           ' is the one depthOrder gave ' + listedRung3[r] + ': the two would stack by table order, not as the preview draws them');
     }
     /* The natural fallback ladder: sub-dial pointers in table order, then the
@@ -4608,7 +4619,7 @@
     var auxSlotW = 0, auxB = 0;
     function nextSlot(what) {
       if (auxSlotW >= CLK_ROW_MAX)
-        throw new Error(what + ': the dial seats ' + CLK_ROW_MAX + ' moving rows, shadow twins counted, and this bake needs more');
+        throw refusal('baker.what-the-dial-seats-clkrowmax-moving', { what: what, clkrowmax: CLK_ROW_MAX }, what + ': the dial seats ' + CLK_ROW_MAX + ' moving rows, shadow twins counted, and this bake needs more');
       return auxSlotW++;
     }
     /* An authored cadence, with D41's `inherit` read as the motion it always drew: a
@@ -4635,8 +4646,8 @@
     var elemOfHand = {};
     for (k = 0; k < hands.length; k++) {
       var h = hands[k];
-      if (!(h.slot >= 0 && h.slot < 5)) throw new Error('a hand at slot ' + h.slot + ': the composer names hands 0-4');
-      if (handSlot[h.slot]) throw new Error('two hands at slot ' + h.slot);
+      if (!(h.slot >= 0 && h.slot < 5)) throw refusal('baker.a-hand-at-slot-slot-the-composer', { slot: h.slot }, 'a hand at slot ' + h.slot + ': the composer names hands 0-4');
+      if (handSlot[h.slot]) throw refusal('baker.two-hands-at-slot-slot', { slot: h.slot }, 'two hands at slot ' + h.slot);
       handSlot[h.slot] = 1;
       /* The hand's rung is the author's list position if the list names it, the
        * centre-stack natural otherwise; its shadow twin shares it and draws under it. */
@@ -4686,7 +4697,7 @@
     }
     for (k = 0; k < shadows.length; k++) {
       if (!handSlot[shadows[k].slot])
-        throw new Error('a shadow at slot ' + shadows[k].slot + ' with no hand there: a shadow twin takes its hand’s pose, and there is no hand to take it from');
+        throw refusal('baker.a-shadow-at-slot-slot-with-no-hand', { slot: shadows[k].slot }, 'a shadow at slot ' + shadows[k].slot + ' with no hand there: a shadow twin takes its hand’s pose, and there is no hand to take it from');
     }
     for (k = 0; k < plates.length; k++) {
       B.glass({ n: B.id(), x: plates[k].x, y: plates[k].y,
@@ -4730,11 +4741,11 @@
       var a5 = auxRows[k4];
       var s4 = String(a5.src);
       if (SOURCES.indexOf(s4) < 0)
-        throw new Error('a pointer driven by ' + q(s4) + ': this dial reads ' + SOURCES.length + ' values and none of them is that');
+        throw refusal('baker.a-pointer-driven-by-q-this-dial', { q: q(s4), sources: SOURCES.length }, 'a pointer driven by ' + q(s4) + ': this dial reads ' + SOURCES.length + ' values and none of them is that');
       var apr = a5.plane;
-      if (!apr) throw new Error('a pointer driven by ' + q(s4) + ' with no plate');
+      if (!apr) throw refusal('baker.a-pointer-driven-by-q-with-no-plate', { q: q(s4) }, 'a pointer driven by ' + q(s4) + ' with no plate');
       if (apr.w !== (a5.w | 0) || apr.h !== (a5.h | 0))
-        throw new Error('a pointer driven by ' + q(s4) + ' is ' + (apr.w|0) + 'x' + (apr.h|0) +
+        throw refusal('baker.a-pointer-driven-by-q-is-w-x-h', { q: q(s4), w: apr.w|0, h: apr.h|0, wx: a5.w|0, hx: a5.h|0 }, 'a pointer driven by ' + q(s4) + ' is ' + (apr.w|0) + 'x' + (apr.h|0) +
           ' against the row’s ' + (a5.w|0) + 'x' + (a5.h|0) + ': one row, one extent');
       var av5 = v6Drive(a5.motion, a5, a5.x, a5.y);
       var ac5 = secBeat(s4, v6Cadence(a5.cadence, a5.cad_arg, { cadence: CAD_SWEEP, cad_arg: 0 }));
@@ -4759,9 +4770,9 @@
        * AUX_F_SHADOW3 is what tells the dial it takes its pointer's whole pose. */
       if (a5.shadow) {
         var av = a5.shadow;
-        if (!av.rgba) throw new Error('a pointer driven by ' + q(s4) + ' carries a shadow row with no pixels');
+        if (!av.rgba) throw refusal('baker.a-pointer-driven-by-q-carries-a', { q: q(s4) }, 'a pointer driven by ' + q(s4) + ' carries a shadow row with no pixels');
         if (!(av.w > 0 && av.h > 0) || av.rgba.length !== (av.w | 0) * (av.h | 0) * 4)
-          throw new Error('the shadow of a pointer driven by ' + q(s4) + ' is ' + (av.w | 0) + 'x' + (av.h | 0)
+          throw refusal('baker.the-shadow-of-a-pointer-driven-by-q', { q: q(s4), w: av.w | 0, h: av.h | 0, rgbas: av.rgba.length }, 'the shadow of a pointer driven by ' + q(s4) + ' is ' + (av.w | 0) + 'x' + (av.h | 0)
             + ' against ' + av.rgba.length + ' bytes: one row, one extent');
         row({ n: B.id(), 'class': CLASS_AUX, slot: nextSlot('the shadow of a pointer'), kind: SHAPE_ARM,
               x: (av.x | 0) + av5.x - (a5.x | 0), y: (av.y | 0) + av5.y - (a5.y | 0),
@@ -4786,13 +4797,13 @@
     for (var kw = 0; kw < wheels3.length; kw++) {
       var w3 = wheels3[kw];
       if (!w3.rgba || !(w3.w > 0 && w3.h > 0) || w3.rgba.length !== w3.w * w3.h * 4)
-        throw new Error('the wheel ' + q(String(w3.id)) + ' carries no disc: a turning row ships its art');
+        throw refusal('baker.the-wheel-q-carries-no-disc-a', { q: q(String(w3.id)) }, 'the wheel ' + q(String(w3.id)) + ' carries no disc: a turning row ships its art');
       if (SOURCES.indexOf(String(w3.src)) < 0 || DIGITS.indexOf(String(w3.digit || 'whole')) < 0 || CADENCES.indexOf(String(w3.cadence)) < 0)
-        throw new Error('the wheel ' + q(String(w3.id)) + ' reads ' + q(String(w3.src)) + '/' + q(String(w3.digit)) + ' by ' + q(String(w3.cadence)) + ': not the dial\u2019s vocabulary');
+        throw refusal('baker.the-wheel-q-reads-qx-qy-by-qz-not', { q: q(String(w3.id)), qx: q(String(w3.src)), qy: q(String(w3.digit)), qz: q(String(w3.cadence)) }, 'the wheel ' + q(String(w3.id)) + ' reads ' + q(String(w3.src)) + '/' + q(String(w3.digit)) + ' by ' + q(String(w3.cadence)) + ': not the dial\u2019s vocabulary');
       // D43: a drum's art is its strip (one turn, w3.h tall), placed with its window's top-left at
       // x,y and the window's centre as its pivot; it rolls one strip in its direction per turn
       if (w3.drum && !((w3.radius | 0) >= 2 && (w3.pivot_y | 0) === (w3.radius | 0) && w3.h > w3.radius))
-        throw new Error('the drum ' + q(String(w3.id)) + ' carries no radius its strip can roll through');
+        throw refusal('baker.the-drum-q-carries-no-radius-its', { q: q(String(w3.id)) }, 'the drum ' + q(String(w3.id)) + ' carries no radius its strip can roll through');
       /* D43 P5e: a disc the stack names rides the rung depthOrder gave 'wheel:<id>', exactly
        * as a lifted face rides 'comp:<id>'; one it does not name keeps the old depth 0. A disc
        * that turns under a lifted face must be named, and named just under that face. */
@@ -4801,7 +4812,7 @@
       if (w3.face) {
         var wc3 = 'comp:' + w3.face;
         if (rung3[wk3] === undefined || rung3[wc3] === undefined || rung3[wc3] <= rung3[wk3])
-          throw new Error('the wheel ' + q(String(w3.id)) + ' turns under the lifted face ' + q(String(w3.face))
+          throw refusal('baker.the-wheel-q-turns-under-the-lifted', { q: q(String(w3.id)), qx: q(String(w3.face)) }, 'the wheel ' + q(String(w3.id)) + ' turns under the lifted face ' + q(String(w3.face))
             + ' and has no place just under it in depthOrder');
       }
       row({ n: B.id(), 'class': CLASS_AUX, slot: nextSlot('the wheel ' + q(String(w3.id))), kind: w3.drum ? SHAPE_DRUM : SHAPE_RING,
@@ -4814,16 +4825,16 @@
     }
     if (o.cover) {
       var cv3 = o.cover;
-      if (!wheels3.length) throw new Error('a wheel cover with no wheels under it');
+      if (!wheels3.length) throw refusal('baker.a-wheel-cover-with-no-wheels-under', {}, 'a wheel cover with no wheels under it');
       if (wheels3.every(function (w) { return !!w.face; }))
-        throw new Error('a wheel cover over no wheel it covers: every wheel here turns under a lifted face');   // D43 P5e
+        throw refusal('baker.a-wheel-cover-over-no-wheel-it', {}, 'a wheel cover over no wheel it covers: every wheel here turns under a lifted face');   // D43 P5e
       if (!cv3.rgba || !(cv3.w > 0 && cv3.h > 0) || cv3.rgba.length !== cv3.w * cv3.h * 4)
-        throw new Error('the wheels\u2019 cover carries no pixels: a still row ships its art');
+        throw refusal('baker.the-wheels-cover-carries-no-pixels-a', {}, 'the wheels\u2019 cover carries no pixels: a still row ships its art');
       row({ n: B.id(), 'class': CLASS_AUX, slot: nextSlot('the wheels\u2019 cover'), kind: SHAPE_ARM, src: SOURCES.indexOf('none'),
             x: cv3.x | 0, y: cv3.y | 0, w: cv3.w, h: cv3.h, order: 0, alpha: 255, n_frames: 1 }, cv3, true, true);
       auxB += cv3.w * cv3.h * 3;
     } else if (wheels3.some(function (w) { return !w.exposed && !w.face; }))
-      throw new Error('wheels with no cover: every disc would show whole over the face');   // exposed rings need none; so does a disc under a lifted face (D43 P5e)
+      throw refusal('baker.wheels-with-no-cover-every-disc', {}, 'wheels with no cover: every disc would show whole over the face');   // exposed rings need none; so does a disc under a lifted face (D43 P5e)
     /* D43 P4b: a still row — a sub-dial face the author lifted among the hands. It never
      * moves (source none, no cadence, no travel), takes its depth from depthOrder's
      * 'comp:<id>' entry, and is a still, screen-locked plane, so it dithers. */
@@ -4831,9 +4842,9 @@
     for (var ks = 0; ks < stills.length; ks++) {
       var st = stills[ks], stKey = 'comp:' + st.id;
       if (rung3[stKey] === undefined)
-        throw new Error('a lifted face (' + st.id + ') with no place in depthOrder: a still row takes its depth from the stack, and this one has none');
+        throw refusal('baker.a-lifted-face-id-with-no-place-in', { id: st.id }, 'a lifted face (' + st.id + ') with no place in depthOrder: a still row takes its depth from the stack, and this one has none');
       if (!(st.w > 0 && st.h > 0) || !st.rgba || st.rgba.length !== st.w * st.h * 4)
-        throw new Error('a lifted face (' + st.id + ') with no pixels: a still row ships its art or it is not a row');
+        throw refusal('baker.a-lifted-face-id-with-no-pixels-a', { id: st.id }, 'a lifted face (' + st.id + ') with no pixels: a still row ships its art or it is not a row');
       row({ n: B.id(), 'class': CLASS_AUX, slot: nextSlot('the lifted face ' + q(String(st.id))), kind: SHAPE_ARM,
             src: SOURCES.indexOf('none'), x: st.x | 0, y: st.y | 0, w: st.w, h: st.h,
             order: Math.max(1, Math.min(63, rung3[stKey])), alpha: 255, n_frames: 1 }, st, true, true);
@@ -4870,15 +4881,15 @@
     var ct = o.clockText;
     if (ct) {
       var tbl = [], fontsN = (ct.fonts || []).length;
-      if (fontsN > FONT_SLOTS) throw new Error('the dial\u2019s words need ' + fontsN + ' fonts and a theme carries ' + FONT_SLOTS);
+      if (fontsN > FONT_SLOTS) throw refusal('baker.the-dial-s-words-need-fontsn-fonts', { fontsn: fontsN, fontslots: FONT_SLOTS }, 'the dial\u2019s words need ' + fontsN + ' fonts and a theme carries ' + FONT_SLOTS);
       (ct.fonts || []).forEach(function (fo, fi) {
-        if ((fo.halo | 0) < 0 || (fo.halo | 0) > 16) throw new Error('the words\u2019 font ' + fi + ' glows ' + (fo.halo | 0) + ' px round: 0 to 16');
+        if ((fo.halo | 0) < 0 || (fo.halo | 0) > 16) throw refusal('baker.the-words-font-fi-glows-halo-px', { fi: fi, halo: fo.halo | 0 }, 'the words\u2019 font ' + fi + ' glows ' + (fo.halo | 0) + ' px round: 0 to 16');
         B.font({ n: B.id(), 'class': CLASS_TEXT, slot: fi, x: 0, y: 0, w: fo.w, h: fo.h, order: 0, alpha: 255, radius: fo.halo | 0,
                  pivot_x: Math.min(fo.space | 0, fo.w), pivot_y: fo.track | 0 }, fo.planes, fo.colour, fo.foot, !!fo.colourCells);
       });
       (ct.picks || []).forEach(function (pk, k) {
         if (!pk.planes || pk.planes.length < 2 || pk.planes.length > CLK_PICK_MAX)
-          throw new Error('the words\u2019 cell ' + k + ' carries ' + (pk.planes ? pk.planes.length : 0) + ' values: a cell holds 2 to ' + CLK_PICK_MAX);
+          throw refusal('baker.the-words-cell-k-carries-planes', { k: k, planes: pk.planes ? pk.planes.length : 0, clkpickmax: CLK_PICK_MAX }, 'the words\u2019 cell ' + k + ' carries ' + (pk.planes ? pk.planes.length : 0) + ' values: a cell holds 2 to ' + CLK_PICK_MAX);
         var slotP = nextSlot('the words\u2019 cell ' + k);
         B.rowFrames({ n: B.id(), 'class': CLASS_AUX, slot: slotP, kind: SHAPE_ARM, src: SOURCES.indexOf('none'),
                       x: pk.x | 0, y: pk.y | 0, w: pk.w, h: pk.h, pivot_x: pk.w >> 1, pivot_y: pk.h >> 1,
@@ -4886,8 +4897,8 @@
         tbl.push([slotP, 1, SOURCES.indexOf(String(pk.src)), DIGITS.indexOf(String(pk.digit || 'whole')), pk.vmin | 0]);
       });
       (ct.labels || []).forEach(function (lb, k) {
-        if (!(lb.font >= 0 && lb.font < fontsN)) throw new Error('the words\u2019 label ' + k + ' names font ' + lb.font + ' of ' + fontsN);
-        if (!lb.prog || !lb.prog.length || lb.prog.length > 255) throw new Error('the words\u2019 label ' + k + ' carries a format of ' + (lb.prog ? lb.prog.length : 0) + ' bytes: 1 to 255');
+        if (!(lb.font >= 0 && lb.font < fontsN)) throw refusal('baker.the-words-label-k-names-font-font-of', { k: k, font: lb.font, fontsn: fontsN }, 'the words\u2019 label ' + k + ' names font ' + lb.font + ' of ' + fontsN);
+        if (!lb.prog || !lb.prog.length || lb.prog.length > 255) throw refusal('baker.the-words-label-k-carries-a-format', { k: k, progs: lb.prog ? lb.prog.length : 0 }, 'the words\u2019 label ' + k + ' carries a format of ' + (lb.prog ? lb.prog.length : 0) + ' bytes: 1 to 255');
         var slotL = nextSlot('the words\u2019 label ' + k), arc = lb.arc;
         row({ n: B.id(), 'class': CLASS_AUX, slot: slotL, kind: SHAPES.indexOf('text'), src: SOURCES.indexOf('text'),
               x: lb.x | 0, y: lb.y | 0, w: lb.w, h: lb.h, pivot_x: lb.w >> 1, pivot_y: lb.h >> 1,
@@ -4897,7 +4908,7 @@
         tbl.push([slotL, 2, lb.cs | 0, lb.prog.length].concat(Array.prototype.slice.call(lb.prog)));
       });
       if (tbl.length) {
-        if (tbl.length > 24) throw new Error('the dial\u2019s words need ' + tbl.length + ' rows and the clock reads 24');
+        if (tbl.length > 24) throw refusal('baker.the-dial-s-words-need-tbls-rows-and', { tbls: tbl.length }, 'the dial\u2019s words need ' + tbl.length + ' rows and the clock reads 24');
         var vb = [tbl.length];
         tbl.forEach(function (t) { vb = vb.concat(t); });
         B.values(new Uint8Array(vb), 1);
@@ -4909,7 +4920,7 @@
      * self-verify reads), each naming its plane at the head of the bank. */
     if (sounds3.length) {
       var patIx = HOUR_PATTERNS.indexOf(o.soundPattern || 'none');
-      if (patIx < 0) throw new Error('hour pattern ' + q(String(o.soundPattern)) + ': the clock knows ' + HOUR_PATTERNS.join(', '));
+      if (patIx < 0) throw refusal('baker.hour-pattern-q-the-clock-knows', { q: q(String(o.soundPattern)), hourpatterns: HOUR_PATTERNS.join(', ') }, 'hour pattern ' + q(String(o.soundPattern)) + ': the clock knows ' + HOUR_PATTERNS.join(', '));
       for (si = 0; si < sounds3.length; si++) {
         var srec = blankElement(), sslot = SOUND_SLOTS.indexOf(sounds3[si].slot), stick = sslot === 0;
         srec.n = B.id(); srec['class'] = CLASS_SOUND; srec.slot = sslot;
@@ -4934,7 +4945,7 @@
         (compB ? (frames ? ', and' : ':') + ' the complication tiles cost ' + compB + ' B' : '') +
         (auxB ? (frames || compB ? ', and' : ':') + ' the pointer plates cost ' + auxB + ' B' : '') +
         (prevB ? (frames || compB || auxB ? ', and' : ':') + ' the preview plane costs ' + prevB + ' B' : '');
-      throw new Error('the bake\'s art bank is ' + bank.size + ' B against the ' +
+      throw refusal('baker.the-bake-s-art-bank-is-size-b-2', { size: bank.size, slotartcap: SLOT_ART_CAP3, why: why3 }, 'the bake\'s art bank is ' + bank.size + ' B against the ' +
         SLOT_ART_CAP3 + ' B the slot leaves for banks' + why3 +
         ' — drop frames or shrink the art');
     }
@@ -4951,7 +4962,7 @@
     // drum: only the compositor rolls one (the slow way would slide its strip), so a dial with a
     // drum past the table is refused
     if (drawn3 > ORB_LAYER_MAX3 && elems.some(function (e) { return e['class'] === CLASS_AUX && e.kind === SHAPE_DRUM; }))
-      throw new Error('the dial draws ' + drawn3 + ' layers and the orb seats ' + ORB_LAYER_MAX3 + ' at full speed; a drum rolls only there \u2014 drop a part, a shadow, or make a wheel snap');
+      throw refusal('baker.the-dial-draws-drawn-layers-and-the', { drawn: drawn3, orblayermax: ORB_LAYER_MAX3 }, 'the dial draws ' + drawn3 + ' layers and the orb seats ' + ORB_LAYER_MAX3 + ' at full speed; a drum rolls only there \u2014 drop a part, a shadow, or make a wheel snap');
 
     // D42: every clock section is v6.
     var secAbi = GEOM_ABI6;
@@ -4962,9 +4973,11 @@
     var b = pack();
     if (deltaBank && !selfVerify3(frames, bank.sprites, (elems[0].frame0 | 0),
                                  !!(elems[0].flags & EF_DELTA_WRAP))) {
-      throw new Error('the baked delta bank does not composite back to the frames it was handed' +
+      throw (elems[0].flags & EF_DELTA_WRAP ? refusal('baker.the-baked-delta-bank-does-not-2', {}, 'the baked delta bank does not composite back to the frames it was handed' +
         (elems[0].flags & EF_DELTA_WRAP ? ', or close its loop back to the keyframe' : '') +
-        ': the round trip drifted, and a drifting chain corrupts every later frame — refused, not shipped');
+        ': the round trip drifted, and a drifting chain corrupts every later frame — refused, not shipped') : refusal('baker.the-baked-delta-bank-does-not', {}, 'the baked delta bank does not composite back to the frames it was handed' +
+        (elems[0].flags & EF_DELTA_WRAP ? ', or close its loop back to the keyframe' : '') +
+        ': the round trip drifted, and a drifting chain corrupts every later frame — refused, not shipped'));
     }
     /* Slice 5: the bake decides each turned row's sampling from its own price. A dial
      * whose commit still holds 12 fps WITH the AA term gets EF_SMOOTH on every hand,
@@ -6029,7 +6042,7 @@
     // it, and the bake's refusal when a theme's sounds are more than it holds.
     VOICE_BANK_MAX: VOICE_BANK_MAX, voiceBankBytes: voiceBankBytes, voiceBankRefusal: voiceBankRefusal,
     synth: synth, SYNTH_HP: SYNTH_HP, SOUND_RATE: SOUND_RATE,
-    checkClockSounds: checkClockSounds
+    checkClockSounds: checkClockSounds, refusal: refusal
   };
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
 if (typeof module !== 'undefined' && module.exports) module.exports = (typeof window !== 'undefined' ? window : globalThis).GorbBake;

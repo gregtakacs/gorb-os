@@ -293,8 +293,8 @@
     var assetBytes = async function (h, source) {
       if (source) {
         var t = source.assets && typeof source.assets[h] === 'string' ? source.assets[h] : null;
-        if (!t) throw refusal('session.the-bundle-is-missing-an-image', {  }, 'the bundle is missing an image');
-        try { return unb64(t); } catch (e) { throw refusal('session.the-bundle-is-missing-an-image', {  }, 'the bundle is missing an image'); }
+        if (!t) throw refusal('session.the-bundle-is-missing-an-image', {}, 'the bundle is missing an image');
+        try { return unb64(t); } catch (e) { throw refusal('session.the-bundle-is-missing-an-image', {}, 'the bundle is missing an image'); }
       }
       var r = await fetch(OrbTheme.hostUrl('/asset?sha256=' + h));
       if (!r.ok) throw refusal('session.could-not-fetch-an-image-of-this', { status: r.status }, 'could not fetch an image of this design (' + r.status + ')');
@@ -318,7 +318,7 @@
         if (!/^[0-9a-f]{64}$/.test(h)) continue;
         if (typeof e.prefix !== 'string' || e.prefix.slice(-7) !== ';base64') continue;
         var bytes = await assetBytes(h, source);
-        if (await shaHex(bytes) !== h) throw refusal('session.an-image-of-this-design-came-back', {  }, 'an image of this design came back changed');
+        if (await shaHex(bytes) !== h) throw refusal('session.an-image-of-this-design-came-back', {}, 'an image of this design came back changed');
         var url = e.prefix + ',' + b64(bytes);
         known.set(url, { sha256: h, prefix: e.prefix, size: bytes.length });
         byRef.set('orb-asset:' + h, url);

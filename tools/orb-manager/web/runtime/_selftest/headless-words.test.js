@@ -185,7 +185,7 @@ D['words:demo@pl'] = {
 // ---- every key the kit asks for is in words:kit@en
 {
   const kit = window.OrbData['words:kit@en'];
-  const files = ['host@1/host.js', 'studio@1/studio.js', 'theme@1/session.js', 'theme@1/send.js', 'theme@1/preview.js', 'ui@1/words.js'];
+  const files = ['host@1/host.js', 'studio@1/studio.js', 'theme@1/session.js', 'theme@1/send.js', 'theme@1/preview.js', 'ui@1/words.js', 'baker@1/orbtheme-baker.js'];
   const asked = new Set();
   for (const f of files) {
     const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
@@ -199,6 +199,38 @@ D['words:demo@pl'] = {
   // a refusal said in words reads as its English message
   const e = S.refusal('send.the-hub-closed-the-connection-mid', {}, 'the hub closed the connection mid-send');
   ok(S.words('kit').error(e) === e.message, 'a kit refusal rendered by code reads as its message');
+}
+
+// ---- the baker's refusals are codes (P1-2b)
+{
+  const kit = window.OrbData['words:kit@en'];
+  const src = fs.readFileSync(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'), 'utf8');
+  const bare = (src.match(/new Error\(/g) || []).length;
+  ok(bare === 1 && /function refusal\(code, vars, message\) \{\n\s*var e = new Error\(message\);/.test(src), 'the baker builds no Error but through refusal()', bare + ' new Error(');
+  const codes = [...src.matchAll(/\brefusal\('([^']+)'/g)].map((m) => m[1]);
+  const throws = (src.match(/\bthrow\b/g) || []).length;
+  const rethrows = (src.match(/\bthrow (e|err|x|ex|e2)\b;?/g) || []).length;
+  ok(codes.length >= 300 && codes.length >= throws - rethrows, 'every throw in the baker carries a code (' + codes.length + ' refusals, ' + throws + ' throws, ' + rethrows + ' rethrows)');
+  const lacking = [...new Set(codes)].filter((k) => !kit[k] || !/^baker\./.test(k));
+  ok(!lacking.length, 'and every code is a words:kit@en key under baker.', lacking.slice(0, 8).join(', '));
+  // provoked: each reads in words exactly as its English message, an undefined value included
+  const G = global.GorbBake, Wk = S.words('kit');
+  const inputs = [[], [null], [{}], [new Uint8Array(16)], ['x'], [{ name: '' }], [[{}, {}]], [{}, {}], [{ rects: [1, 2] }], [{ name: 'x'.repeat(200) }]];
+  let n = 0; const seen = new Set(), off = [];
+  for (const k of ['caps', 'aux', 'bank', 'rects', 'packHeader', 'writeContainer', 'nameBytes', 'checkClockRows', 'packGeom', 'packSpr', 'tourb', 'gifs', 'bakeAux', 'blankRecord', 'fieldsOf', 'nameToken', 'clockTempo', 'v6Drive', 'framesToU16']) {
+    if (typeof G[k] !== 'function') continue;
+    for (const a of inputs) {
+      let e = null;
+      try { G[k](...a); } catch (x) { e = x; }
+      // garbage in may also trip a plain TypeError before the baker's own check: not a refusal
+      if (!e || e instanceof TypeError || !/^Error$/.test(e.name)) continue;
+      n++;
+      if (!e.code) { off.push(k + ': no code: ' + e.message); continue; }
+      seen.add(e.code);
+      if (Wk.error(e) !== e.message) off.push(k + ': ' + e.code + ' reads "' + Wk.error(e) + '"');
+    }
+  }
+  ok(n >= 20 && seen.size >= 5 && !off.length, 'a provoked baker refusal carries its code and reads in words as its message (' + n + ' refusals, ' + seen.size + ' codes)', off.slice(0, 4).join(' | '));
 }
 
 console.log(fails ? 'FAIL ' + fails + ' of ' + checked : 'all green (' + checked + ' checks)');

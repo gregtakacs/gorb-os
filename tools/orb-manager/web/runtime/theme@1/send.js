@@ -351,7 +351,7 @@
           try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON: the status line carries the code */ }
           resolve({ status: x.status, j: j });
         };
-        x.onerror = function () { reject(refusal('send.the-hub-closed-the-connection-mid', {  }, 'the hub closed the connection mid-send')); };
+        x.onerror = function () { reject(refusal('send.the-hub-closed-the-connection-mid', {}, 'the hub closed the connection mid-send')); };
         x.onabort = function () { reject(new Error('cancelled')); };
         x.send(bytes);
       });

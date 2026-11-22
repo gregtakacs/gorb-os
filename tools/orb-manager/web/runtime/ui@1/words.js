@@ -40,10 +40,11 @@
   var wordsPlural = function (locale, n) {
     try { return new Intl.PluralRules(locale).select(+n); } catch (e) { return +n === 1 ? 'one' : 'other'; }
   };
+  /* a placeholder the call did not pass is nothing; one it passed reads as the value would in a
+   * concatenation (a refusal's words and its English message read the same, undefined included) */
   var wordsFill = function (s, vars) {
     return String(s).replace(/\{([a-z]+)\}/g, function (m, k) {
-      var v = vars && Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : null;
-      return v == null ? '' : String(v);
+      return vars && Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : '';
     });
   };
   // the entry for a key: the app's own file, then the kit's, in the locale, then in en

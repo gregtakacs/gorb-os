@@ -1424,9 +1424,10 @@ def section_lints(rules, zips):
     check(re.search(r"#define\s+ORB_PZ_NAME_MAX\s+96u", zh) is not None
           and re.search(r"#define\s+ORB_PAGE_MEMBER_MAX\s+96u", hdr) is not None,
           "the two name caps are the same 96 bytes, spelled twice on purpose")
-    check(re.search(r"#define\s+ORB_PAGE_CSP \"sandbox allow-scripts allow-forms; "
-                    r"frame-ancestors 'none'\"", hdr) is not None,
-          "T-csp-everywhere: the CSP is the design's string, in the header")
+    lint_csp_header(hdr, open(DESIGN_MD).read())
+    old = csp_breaches("sandbox allow-scripts allow-forms; frame-ancestors 'none'")
+    check(len(old) >= 18 and any(b.startswith("connect-src is unlimited") for b in old),
+          "T-csp-orb-only: the judge refuses the pre-v1.9.0 policy, which limited no request")
     check(re.search(r"#define\s+ORBAPP_SLUG_MAX\s+24u?\b", open(MANIFEST_H).read()) is not None,
           "the manifest's slug field is 24 bytes, NUL included")
     check("ORB_PZ_UNCOMP_MAX" in zips and "ORB_PZ_CD_MAX" in zips,
@@ -2242,9 +2243,184 @@ GATE_TOKEN = ("{\"error\":\"this route answers its app's page only: open the pag
 J_NOTALLOWED = "{\"error\":\"not allowed\"}"
 J_OSGATE = "{\"error\":\"an app page may call only its own app's routes\"}"
 J_NOROUTE = "{\"error\":\"no such route\"}"
-CSP_VALUE = "sandbox allow-scripts allow-forms; frame-ancestors 'none'"
+# §3.3 rule 1, the design's own string. Typed here, not read out of the header: the scripted
+# run proves the wire carries exactly this, lint_csp_header proves the header spells exactly
+# this, and csp_breaches proves this string keeps a page talking to the orb alone.
+CSP_VALUE = ("sandbox allow-scripts allow-forms; default-src 'self'; "
+             "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+             "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; "
+             "connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; "
+             "base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 PAGE_HDRS = {"Content-Security-Policy": CSP_VALUE, "X-Content-Type-Options": "nosniff",
              "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+
+# T-csp-orb-only: CSP3's fetch directives and the chain each falls back along when a policy
+# leaves it out (default-src ends every chain; a directive with no chain left is unlimited).
+# prefetch-src is gone from the spec, and Chromium judges <link rel=prefetch> by default-src,
+# which its chain here says.
+CSP_FETCH = {
+    "connect-src": (), "img-src": (), "font-src": (), "media-src": (), "manifest-src": (),
+    "object-src": (), "script-src": (), "style-src": (), "child-src": (), "prefetch-src": (),
+    "script-src-elem": ("script-src",), "script-src-attr": ("script-src",),
+    "style-src-elem": ("style-src",), "style-src-attr": ("style-src",),
+    "frame-src": ("child-src",), "worker-src": ("child-src", "script-src"),
+}
+# The only sources a page may be granted: the orb itself, nothing, and the schemes that name
+# bytes already in the browser. A host, a scheme (http:, ws:, https:), '*' or 'strict-dynamic'
+# (which lets a loaded script load from anywhere) is a way out.
+CSP_LOCAL = {"'self'", "'none'", "data:", "blob:", "'unsafe-inline'"}
+# Navigation-ish directives that do NOT fall back to default-src: each must be spelled.
+CSP_NAV = {"form-action": {"'self'", "'none'"}, "base-uri": {"'self'", "'none'"}}
+# Every sandbox flag but these opens a door the policy cannot close: allow-same-origin gives the
+# page the orb's own origin (every app's token readable), allow-popups and
+# allow-top-navigation* navigate a context the page's CSP does not govern.
+CSP_SANDBOX_OK = {"allow-scripts", "allow-forms"}
+
+
+def csp_parse(policy):
+    """{directive: [sources]} the way a browser reads one serialized policy: names
+    case-insensitive, the FIRST occurrence of a name wins, empty items skipped."""
+    out = {}
+    for item in policy.split(";"):
+        toks = item.split()
+        if toks and toks[0].lower() not in out:
+            out[toks[0].lower()] = toks[1:]
+    return out
+
+
+def csp_breaches(policy):
+    """Every way the policy lets a page reach a host other than the one that served it."""
+    bad = []
+    if "," in policy:
+        bad.append("more than one policy in one header")
+    d = csp_parse(policy)
+    if "sandbox" not in d:
+        bad.append("no sandbox: the page runs with the orb's own origin")
+    else:
+        extra = sorted(set(d["sandbox"]) - CSP_SANDBOX_OK)
+        if extra:
+            bad.append("sandbox flags that let the page out: %s" % extra)
+    if d.get("frame-ancestors") != ["'none'"]:
+        bad.append("frame-ancestors is %r, not 'none'" % d.get("frame-ancestors"))
+    for name in sorted(CSP_FETCH):
+        chain = (name,) + CSP_FETCH[name] + ("default-src",)
+        have = next((c for c in chain if c in d), None)
+        if have is None:
+            bad.append("%s is unlimited: neither it nor any fallback is set" % name)
+            continue
+        srcs = [s.lower() for s in d[have]]
+        if not srcs:
+            bad.append("%s (via %s) is an empty list, which a browser reads as 'none' only "
+                       "where it is spelled; spell 'none'" % (name, have))
+        out = sorted(set(srcs) - CSP_LOCAL)
+        if out:
+            bad.append("%s (via %s) reaches past the orb: %s" % (name, have, out))
+    for name, ok in sorted(CSP_NAV.items()):
+        srcs = [s.lower() for s in d.get(name, [])]
+        if not srcs:
+            bad.append("%s is not set, and it never falls back to default-src" % name)
+        elif set(srcs) - ok:
+            bad.append("%s reaches past the orb: %s" % (name, sorted(set(srcs) - ok)))
+    for name in ("report-uri", "report-to"):
+        if name in d:
+            bad.append("%s: a violation report is a request to wherever it names" % name)
+    return bad
+
+
+def csp_header_value(text):
+    """ORB_PAGE_CSP's value out of orb_page_rules.h: its adjacent string literals, joined the
+    way the compiler joins them. None when the define is not there or not only literals."""
+    m = re.search(r'#define[ \t]+ORB_PAGE_CSP[ \t]+((?:"(?:[^"\\\n]|\\.)*"[ \t]*(?:\\\n[ \t]*)?)+)'
+                  r'[ \t]*(?:\n|$)', text)
+    if m is None:
+        return None
+    return "".join(re.findall(r'"((?:[^"\\\n]|\\.)*)"', m.group(1)))
+
+
+def lint_csp_header(text, design=None):
+    """T-csp-orb-only on the header's text: the define is the design's string, and that
+    string keeps a page talking to the orb alone."""
+    v = csp_header_value(text)
+    check(v is not None, "T-csp-orb-only: orb_page_rules.h defines ORB_PAGE_CSP as plain literals")
+    check(v == CSP_VALUE, "T-csp-everywhere: ORB_PAGE_CSP is the design's string (got %r)" % v)
+    for b in csp_breaches(v or ""):
+        check(False, "T-csp-orb-only: ORB_PAGE_CSP: " + b)
+    if design is not None:
+        sec = design[design.index("### 3.3"):design.index("### 3.4")]
+        check("`Content-Security-Policy: %s`" % CSP_VALUE in sec,
+              "T-csp-everywhere: §3.3 rule 1 names the header's policy verbatim")
+
+
+# Each one opens a way out (or loses a rule) in the header's text; lint_csp_header must refuse
+# it, and csp_breaches alone must refuse every one marked True (the semantic judge on its own,
+# not only the string compare).
+CSP_MUT = [
+    ("connect-src: any host", "connect-src 'self';", "connect-src *;", True),
+    ("connect-src: a named host beside the orb", "connect-src 'self';",
+     "connect-src 'self' http://example.com;", True),
+    ("connect-src: every WebSocket", "connect-src 'self';", "connect-src 'self' ws: wss:;", True),
+    ("default-src gone: connect, manifest and prefetch unlimited",
+     "forms; default-src 'self'; ", "forms; ", True),
+    ("default-src: https: everywhere it is the fallback", "default-src 'self';",
+     "default-src 'self' https:;", True),
+    ("img-src: an image from anywhere", "img-src 'self' data: blob:;", "img-src *;", True),
+    ("script-src: 'strict-dynamic' lets a loaded script load from anywhere",
+     "script-src 'self' 'unsafe-inline';", "script-src 'self' 'unsafe-inline' 'strict-dynamic';",
+     True),
+    ("style-src: a stylesheet from http:", "style-src 'self' 'unsafe-inline';",
+     "style-src 'self' 'unsafe-inline' http:;", True),
+    ("font-src: a font from a CDN", "font-src 'self' data:;",
+     "font-src 'self' data: https://fonts.example;", True),
+    ("media-src: audio from anywhere", "media-src 'self' data: blob:;", "media-src *;", True),
+    ("worker-src: a worker script from anywhere", "worker-src 'self' blob:;",
+     "worker-src 'self' blob: *;", True),
+    ("frame-src: a frame from anywhere", "frame-src 'none';", "frame-src *;", True),
+    ("object-src: a plugin from anywhere", "object-src 'none';", "object-src http:;", True),
+    ("form-action gone: a form posts anywhere", "form-action 'self'; ", "", True),
+    ("form-action: any host", "form-action 'self';", "form-action *;", True),
+    ("base-uri gone", "base-uri 'self'; ", "", True),
+    ("base-uri: any host", "base-uri 'self';", "base-uri *;", True),
+    ("frame-ancestors: any document may frame a page", "frame-ancestors 'none'",
+     "frame-ancestors *", True),
+    ("frame-ancestors gone", "; frame-ancestors 'none'", "", True),
+    ("sandbox: allow-same-origin hands the page the orb's origin", "sandbox allow-scripts",
+     "sandbox allow-same-origin allow-scripts", True),
+    ("sandbox: allow-popups opens a window the policy does not govern", "allow-forms;",
+     "allow-forms allow-popups;", True),
+    ("sandbox: allow-top-navigation", "allow-forms;", "allow-forms allow-top-navigation;", True),
+    ("sandbox gone", "sandbox allow-scripts allow-forms; ", "", True),
+    ("a report-uri: violations reported to a host", "frame-ancestors 'none'",
+     "frame-ancestors 'none'; report-uri http://example.com/r", True),
+    ("a second policy beside the first", "frame-ancestors 'none'",
+     "frame-ancestors 'none', connect-src *", True),
+    ("an earlier connect-src * shadows the later 'self'", "default-src 'self';",
+     "connect-src *; default-src 'self';", True),
+    ("the define is no longer the design's string (a harmless reorder)",
+     "frame-src 'none'; object-src 'none';", "object-src 'none'; frame-src 'none';", False),
+]
+
+
+def csp_mutation_pass(hdr_src):
+    """Every CSP_MUT mutant is refused by the header lint, and the ones that open a way out
+    by csp_breaches alone."""
+    global fails
+    caught = 0
+    for label, old, new, semantic in CSP_MUT:
+        if hdr_src.count(old) != 1:
+            print("MISSED  csp: %s (the anchor appears %d times)" % (label, hdr_src.count(old)))
+            continue
+        mut = hdr_src.replace(old, new)
+        fails = 0
+        lint_csp_header(mut)
+        bit = fails > 0
+        sem = bool(csp_breaches(csp_header_value(mut) or ""))
+        if bit and (sem or not semantic):
+            caught += 1
+            print("BIT     csp: %-49s (%s)" % (label, "lint and semantics" if sem else "lint"))
+        else:
+            print("MISSED  csp: %s (lint %s, semantics %s)" % (label, bit, sem))
+    fails = 0
+    return caught
 SENT_NOPAGE = b"no page for this app"
 SENT_NOCARD = b"there is no card in the orb"
 SENT_BUSY = b"the card is busy: reload in a moment"
@@ -4260,8 +4436,10 @@ def main():
             fails = 0
             caught += page_mutation_pass(tmp, page_src, os_src, inst_src, hdr_src, cmake_src,
                                          open(INSTALL_H).read(), net_src, html_src)
-            print("mutants caught %d/%d" % (caught, len(MUTATIONS) + len(PMUT)))
-            return 0 if caught == len(MUTATIONS) + len(PMUT) else 1
+            caught += csp_mutation_pass(open(RULES_H).read())
+            total = len(MUTATIONS) + len(PMUT) + len(CSP_MUT)
+            print("mutants caught %d/%d" % (caught, total))
+            return 0 if caught == total else 1
 
         exe = os.path.join(tmp, "drv")
         err = build(tmp, exe, RULES_C, ZIP_C)

@@ -48,7 +48,7 @@ Includes only `<stdbool.h> <stddef.h> <stdint.h>`. Exactly these names:
 #define ORB_PAGE_PATH_MAX   90u    /* a page path, after the token directory */
 #define ORB_PAGE_MEMBER_MAX 96u    /* "page/" + path, NUL excluded */
 #define ORB_PAGE_REST_MAX   32u    /* an app route's path after /api/v1/apps/<slug>/ */
-#define ORB_PAGE_CSP "sandbox allow-scripts allow-forms; frame-ancestors 'none'"
+#define ORB_PAGE_CSP "sandbox allow-scripts allow-forms; default-src 'self'; ...; frame-ancestors 'none'"  /* v1.9.0: gal5-design §3.3 rule 1 spells it */
 
 bool orb_page_slug_ok(const char *s);
 bool orb_page_path_ok(const char *p);

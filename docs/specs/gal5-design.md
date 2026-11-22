@@ -141,9 +141,20 @@ entry the zip names `../x` or `page/../x` can never be the one served.
 
 1. Every response under `/apps/`, whatever its status (200, 302, 404, 409, 422, 503), goes out
    through one helper that sets, before anything else:
-   `Content-Security-Policy: sandbox allow-scripts allow-forms; frame-ancestors 'none'`,
+   `Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
    No page response exists without them.
+   The policy (v1.9.0, owner 2026-11-22: app pages can only talk to the orb) grants a page
+   `'self'` and local bytes only. `'self'` is the URL the page was served from, which a
+   sandboxed document's opaque origin does not change (Chromium, measured), so it is the orb,
+   or the hub's editor origin when Orb Manager hosts the page (gal7-5, which sends the same
+   directives). Inline script and style stay: the page's own code is the party contained, and
+   inline code reaches no further than a file. `data:`/`blob:` serve images, media and fonts
+   a page builds in the browser (the gallery's thumbnails are `blob:`), `blob:` workers too.
+   `frame-src 'none'` keeps a page from framing the orb's settings page under its own
+   buttons; `form-action` and `base-uri` are spelled because they never fall back to
+   `default-src`. `T-csp-orb-only` judges the string: every fetch directive, along its
+   fallback chain, holds only `'self'`, `'none'`, `data:`, `blob:`, `'unsafe-inline'`.
 2. The app: `orb_page_os_app(slug, &editor_crc)` — an installed **card** row with an editor
    region (`editor_crc ≠ 0`); otherwise 404 `no page for this app`.
 3. The card: `orb_page_os_card()` — no card → 503
@@ -277,7 +288,8 @@ What a **malicious app page** (app B's, sandboxed, opaque origin) can reach:
 | a preflight to an OS route | 404/405, no CORS | `T-preflight-scope` |
 | read A's page files or another app's | another app's directory needs that app's token; a member outside `page/`, `..`, `%2e%2e`, `\`, `//`, dotfiles → 404 | `T-traversal`, `T-other-app` |
 | a zip built to lie (offsets, sizes, duplicates, stored, comment, zip64) | 422, nothing streamed | `T-zip-lies` |
-| exfiltrate its own app's data to the internet | **not stopped**: the sandbox does not limit the network (a `connect-src` is a later ruling) | — |
+| send its own app's data to another host: fetch/XHR, WebSocket, EventSource, beacon, `<a ping>`, img/script/style/font/media/worker/object/prefetch, a form | refused by the browser before any request leaves: every fetch directive is `'self'` or local bytes (`data:`, `blob:`), `form-action 'self'`, `frame-src 'none'` (v1.9.0, owner 2026-11-22) | `T-csp-orb-only` |
+| the same, by navigating its own document (`location`, a link the owner clicks, `<meta refresh>`) with the data in the URL; an inline `<script type=speculationrules>` prefetch (allowed by `'unsafe-inline'`); WebRTC STUN/TURN; a hostname lookup (`dns-prefetch`, `preconnect`, and the DNS and TCP connect Chromium starts before refusing a blocked frame or form) | **not stopped** (Chromium 156, measured): no shipped CSP governs a document's own navigation (`navigate-to` never shipped), WebRTC or name lookups, and speculation rules ride `'unsafe-inline'`; the sandbox still refuses popups and navigating a framing document | — |
 | GET-with-side-effects doors (`/api/v1/debug/*` on a debug build) via `<img src>` | **not stopped**: such a GET sends no Origin; any LAN web page can do the same today | — |
 
 What a **normal web page on the LAN** (or any site the owner visits) can reach:

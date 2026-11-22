@@ -23,9 +23,19 @@ extern "C" {
 #define ORB_PAGE_PATH_MAX   90u    /* a page path, after the token directory */
 #define ORB_PAGE_MEMBER_MAX 96u    /* "page/" + path, NUL excluded */
 #define ORB_PAGE_REST_MAX   32u    /* an app route's path after /api/v1/apps/<slug>/ */
-/* §3.3 rule 1: on every response under /apps/, whatever its status. The one CSP that makes a
- * page unable to frame itself into another document or to leave its sandbox. */
-#define ORB_PAGE_CSP "sandbox allow-scripts allow-forms; frame-ancestors 'none'"
+/* §3.3 rule 1: on every response under /apps/, whatever its status. The one CSP that keeps a
+ * page in its sandbox, out of every other document's frames, and talking to the orb alone:
+ * 'self' is the URL the page came from (the orb, or the hub's relay origin when Orb Manager
+ * hosts it; a sandboxed document's opaque origin does not change what 'self' matches), so
+ * no fetch, image, script, style, font, media, worker, form or WebSocket reaches another
+ * host. Inline script and style stay allowed: the page's own code is the party this policy
+ * contains, and an inline script can reach no further than a file can. 'none' for frames
+ * keeps a page from framing the orb's own settings page under its buttons. */
+#define ORB_PAGE_CSP "sandbox allow-scripts allow-forms; default-src 'self'; " \
+    "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " \
+    "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; " \
+    "connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; " \
+    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 /* ^[a-z0-9_]{1,23}$ — the app manifest's rule (§3.2), byte for byte. */
 bool orb_page_slug_ok(const char *s);

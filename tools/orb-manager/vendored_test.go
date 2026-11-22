@@ -9,6 +9,7 @@ package main
 // tools/vendored_apps.py is the full check (make check-apps); this is its Go mirror.
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -68,6 +69,23 @@ func vendoredStatus(t *testing.T, slug string) string {
 	return "no-editor"
 }
 
+// unsignedBody is the container under a signature trailer (docs/signing.md §3): the row's
+// sha256 names the UNSIGNED build the tree commits, and a release's build job runs this suite
+// over the embeds its sign job has just signed. The trailer ends in its block length, its CRC
+// and the magic; a file without the magic is its own body.
+func unsignedBody(t *testing.T, b []byte) []byte {
+	t.Helper()
+	n := len(b)
+	if n < 16 || string(b[n-8:]) != "ORBSIG01" {
+		return b
+	}
+	blockLen := int(binary.LittleEndian.Uint32(b[n-16:]))
+	if blockLen < 16 || blockLen >= n {
+		t.Fatalf("a shelf file's signature trailer claims %d bytes of %d", blockLen, n)
+	}
+	return b[:n-blockLen]
+}
+
 func TestShippedShelfIsSourceBuiltOrVendored(t *testing.T) {
 	rows := vendoredRows(t)
 	vendored := map[string]vendoredRow{}
@@ -100,7 +118,7 @@ func TestShippedShelfIsSourceBuiltOrVendored(t *testing.T) {
 			continue
 		}
 		b, _ := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, r.Slug+".orbapp"))
-		if got := sha256Hex(b); got != r.SHA256 {
+		if got := sha256Hex(unsignedBody(t, b)); got != r.SHA256 {
 			t.Errorf("the embedded %s.orbapp is sha256 %s and its row says %s", r.Slug, got, r.SHA256)
 		}
 		c, err := orbnet.ParseApp(b)

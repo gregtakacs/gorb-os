@@ -749,7 +749,7 @@ class Component extends DCLogic {
     if (tab === 'comps') { this.upd((d) => { d.comps = JSON.parse(JSON.stringify(P.design.comps || [])); if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; }); this.setState({ sel: null, selKind: null }); say('Parts'); }
     // the hands' shared look: the defaults, each hand's own look back to the preset's, and (owner,
     // P5d.3k) their depth in the stack; their place and what they show are Parts, and stay
-    if (tab === 'hands') { this.upd((d) => { if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'color', 'outline', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say('Hand set'); }
+    if (tab === 'hands') { this.upd((d) => { if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'color', 'outline', 'gen', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say('Hand set'); }
     if (tab === 'timing') { drop(['tick', 'favour', 'plan', 'balance']); this.upd((d) => { d.comps.forEach((h) => { if (h.type === 'hand' && h.shows === 'second' && h.motion) { delete h.motion.cadence; delete h.motion.steps; } }); }); say('Timing'); }
     if (tab === 'move') { drop(['rearFinish', 'spokes', 'etching', 'pinion', 'center', 'finish', 'trainAngle', 'orbD', 'orbTip', 'cageD']); this.setState({ train: P.train || 'classic' }); say('Geartrain'); }
     if (tab === 'insides') { drop(['plateAngle', 'plateScale', 'plate']); say('Clock insides'); }
@@ -2400,6 +2400,33 @@ class Component extends DCLogic {
    * kind of element, one kind of pane). r is the hand's view model (renderVals0's handRows):
    * its handlers take an event, so each kit row hands them one. Sections: what it shows, where
    * it stands, how it moves, how it looks, and its artwork. */
+  /* The hand generator's Shape fold (hand-gen, docs/specs/hand-gen-design.md): the numbers a
+   * Generated hand is drawn from, each shown at the value the engine draws when it is unset. */
+  setGen(id, patch) {
+    const hc = this.handComp(id) || {}, g = Object.assign({}, hc.gen || {}, patch);
+    Object.keys(g).forEach((k) => { if (g[k] == null || g[k] === '') delete g[k]; });
+    this.setHand(id, { gen: g });
+  }
+  genFields(hc, K, len, w) {
+    const { H, Rg, Sl, Ch, Nt } = K, E = WatchEngine, g = hc.gen || {}, id = hc.id, put = (k) => (v) => this.setGen(id, { [k]: +v });
+    const n = (v, d) => (v != null && v !== '' && isFinite(+v) ? +v : d), tipW = n(g.tipW, 0.4 * w), tail = n(g.tail, 0.16 * len), W = g.weight || null;
+    const F = [H('Shape'),
+      Rg('Tip width', +tipW.toFixed(1), 0.5, 30, 0.5, put('tipW'), tipW.toFixed(1) + 'px'),
+      Rg('Tail', +tail.toFixed(1), 0, 160, 1, put('tail'), tail ? tail.toFixed(0) + 'px' : 'none'),
+      Rg('Tail end width', +n(g.tailW, tipW).toFixed(1), 0.5, 30, 0.5, put('tailW'), n(g.tailW, tipW).toFixed(1) + 'px'),
+      Ch('Taper', g.straight ? 'straight' : 'pivot', [{ v: 'pivot', label: 'Widest at the pivot' }, { v: 'straight', label: 'One straight taper' }], (v) => this.setGen(id, { straight: v === 'straight' ? true : null })),
+      Rg('Round ends', n(g.round, 1), 0, 1, 0.05, put('round'), Math.round(n(g.round, 1) * 100) + '%'),
+      Rg('Hollow', n(g.hollow, 0), 0, E.GEN_HOLLOW_MAX, 0.05, (v) => this.setGen(id, { hollow: +v > 0 ? +v : null }), n(g.hollow, 0) ? Math.round(n(g.hollow, 0) * 100) + '%' : 'solid'),
+      Sl('Weight', W ? W.shape || 'round' : 'none', [{ v: 'none', label: 'None' }, ...Object.entries(E.GEN_WEIGHTS).map(([v, label]) => ({ v, label }))],
+        (v) => this.setGen(id, { weight: v === 'none' ? null : Object.assign({}, ((this.handComp(id) || {}).gen || {}).weight || {}, { shape: v }) }))];
+    if (W) {
+      const r = n(W.r, 1.6 * w), at = n(W.at, -tail), wNow = () => ((this.handComp(id) || {}).gen || {}).weight || {}, wput = (k) => (v) => this.setGen(id, { weight: Object.assign({}, wNow(), { [k]: +v }) });
+      F.push(Rg('Weight size', +r.toFixed(1), 0.5, 40, 0.5, wput('r'), r.toFixed(1) + 'px'),
+        Rg('Weight at', +at.toFixed(0), -160, 240, 1, wput('at'), at > 0 ? at.toFixed(0) + 'px toward the tip' : at < 0 ? (-at).toFixed(0) + 'px along the tail' : 'on the pivot'));
+    }
+    F.push(Nt('', 'Drawn in the editor into the same hand image the orb already turns: the numbers cost the orb nothing more than the hand\u2019s own size.'));
+    return F;
+  }
   handFields(r, K, hc) {
     const { H, Rg, Sl, Ch, Nt, Tx, Fi, Cv, Co, mk } = K, E = WatchEngine, ev = (f) => (v) => f({ target: { value: v } });
     const opts = (list) => (list || []).map((o) => ({ v: o.v, label: o.label })), selOf = (list, d) => ((list || []).find((o) => o.sel) || { v: d }).v;
@@ -2437,6 +2464,7 @@ class Component extends DCLogic {
       Nt('', r.isMarker ? 'How far from the arbour the indicator sits.' : 'Arbour to tip. An uploaded picture is fitted so its tip lands here.'));
     if (r.showWid) F.push(Rg(r.isMarker ? 'Size' : 'Width', r.widPx, 0.3, r.isMarker ? 30 : 24, 0.1, r.onWidPx, r.widPx + 'px'));
     if (!r.isMarker && !r.hasArt) F.push(Rg('Cap', r.capPx, 0, 16, 0.1, r.onCapPx, r.capPx ? r.capPx + 'px' : 'none'));
+    if (hc && hc.style === 'gen' && !r.hasArt) F.push(...this.genFields(hc, K, +r.lenPx || 100, +r.widPx || 6));
     F.push(Sl('Finish', selOf(r.finOpts, 'auto'), opts(r.finOpts), ev(r.onFinish)), Sl('Shading', selOf(r.shadeOpts, 'auto'), opts(r.shadeOpts), ev(r.onShade)),
       Sl('Lume', selOf(r.lumeOpts, 'auto'), opts(r.lumeOpts), ev(r.onLume)));
     /* owner, 2026-11-21: a drawn hand in any colour, with an outline, or as its outline alone
@@ -2444,8 +2472,9 @@ class Component extends DCLogic {
     if (!r.hasArt && Co && hc) {
       const ol = hc.outline || null, ow = ol ? +ol.width || 0 : 0;
       F.push(Co('Colour', hc.color, (v) => this.setHand(hc.id, { color: E.isHex(v) || v === 'none' ? v : null }), 'Finish', undefined, { none: true }),
-        Rg('Outline', ow, 0, 12, 0.5, (v) => this.setHand(hc.id, { outline: +v > 0 ? { width: +v, color: (ol && ol.color) || '#000000' } : null }), ow ? ow + 'px' : 'none'));
-      if (ow) F.push(Co('Outline colour', ol.color, (v) => this.setHand(hc.id, { outline: { width: ow, color: E.isHex(v) ? v : '#000000' } }), 'Black'));
+        Rg('Outline', ow, 0, 12, 0.5, (v) => this.setHand(hc.id, { outline: +v > 0 ? Object.assign({}, ol || {}, { width: +v, color: (ol && ol.color) || '#000000' }) : null }), ow ? ow + 'px' : 'none'));
+      if (ow) F.push(Co('Outline colour', ol.color, (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { color: E.isHex(v) ? v : '#000000' }) }), 'Black'),
+        Ch('Outline sits', ol.at === 'out' ? 'out' : 'mid', [{ v: 'mid', label: 'On the edge' }, { v: 'out', label: 'Outside it' }], (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { at: v === 'out' ? 'out' : undefined }) })));
       if (hc.color === 'none') F.push(Nt('', 'Colour None draws the hand as its outline alone, in the outline\u2019s colour (or a 1.5 px line in the finish with no outline).'));
     }
     F.push(H('Artwork'), Fi('Picture', r.onArtFile, r.artLabel, 'image/png,image/svg+xml', r.onArtLib), Nt('', r.artNote));
@@ -4448,6 +4477,8 @@ class Component extends DCLogic {
         Rg('Distance', +c0.shDist, 0, 3, 0.05, cf('shDist'), (+c0.shDist).toFixed(2) + '×'),
         Rg('Softness', +c0.shBlur, 0, 3, 0.05, cf('shBlur'), (+c0.shBlur).toFixed(2) + '×'),
         Rg('Opacity', +c0.shOp, 0, 2, 0.05, cf('shOp'), Math.round(+c0.shOp * 100) + '%'),
+        // the dial's one shadow colour (owner, 2026-11-21): the same twin rows, recoloured
+        K.Co('Colour', c0.shColor, (v) => this.setCfg('shColor', E.isHex(v) ? v : undefined), 'Black'),
         H('Defaults'), Ch('Shading', D.handShade || '3d', [{ v: '3d', label: '3D · bevelled' }, { v: 'flat', label: 'Flat' }], (v) => this.upd((d) => { d.handShade = v; })), Co('Lume', D.handLume, (v) => this.upd((d) => { d.handLume = v; }), 'None'), Sl('Seconds style', D.secStyle || 'classic', opt(E.SEC_STYLES), (v) => this.upd((d) => { d.secStyle = v; })), Sl('Finish', s.handFinish, [{ v: 'auto', label: 'Preset · ' + E.HAND_FINISHES[PR.handFinish] }, ...opt(E.HAND_FINISHES)], (v) => this.setState({ handFinish: v })));
     }
     if (ready && s.tab === 'move') {
@@ -4626,7 +4657,7 @@ class Component extends DCLogic {
       seamText: s.seam, status: s.status,
       isDial: s.tab === 'dial', isComps: s.tab === 'comps', isHands: s.tab === 'hands', isMove: s.tab === 'move', isCase: s.tab === 'case', isExport: s.tab === 'export',
       fields, noSel: !sel,
-      resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.color; delete hc.outline; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
+      resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.color; delete hc.outline; delete hc.gen; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
       dials: (ready ? Object.keys(E.PRESETS) : []).map((id) => ({
         ...on(id === s.dial), ref: this.cb('dialEls', id, (i) => this.drawDialThumb(i)), id,
         // the start flow's tile hands its own canvas (§8.10)
@@ -4713,8 +4744,9 @@ class Component extends DCLogic {
           isSec: secHand,
           notSec: !secHand,
           // a seconds hand's shapes are the seconds list's; an indicator is a style, so it rides here too
-          secOpts: mark([{ v: 'auto', label: 'Hand set \u00b7 ' + ((E && E.SEC_STYLES[D.secStyle || 'classic']) || '') }, ...(ready ? opt(E.SEC_STYLES) : []), ...markerOpts], isMarker ? hc.style : hc.sec || 'auto'),
-          onSec: (e) => { const v = e.target.value; if (E.MARKERS[v] && v !== 'hand') this.setHand(id, { style: v }); else this.setHand(id, { sec: v, style: isMarker ? null : hc.style }); },
+          secOpts: mark([{ v: 'auto', label: 'Hand set \u00b7 ' + ((E && E.SEC_STYLES[D.secStyle || 'classic']) || '') }, ...(ready ? opt(E.SEC_STYLES) : []), { v: 'gen', label: 'Generated' }, ...markerOpts], isMarker || hc.style === 'gen' ? hc.style : hc.sec || 'auto'),
+          // a seconds hand drawn from numbers is the Generated style, as on any hand (hand-gen)
+          onSec: (e) => { const v = e.target.value; if (v === 'gen' || (E.MARKERS[v] && v !== 'hand')) this.setHand(id, { style: v }); else this.setHand(id, { sec: v, style: isMarker || hc.style === 'gen' ? null : hc.style }); },
           ...this.motionProps(id, hc, E.DRIVE_DOM && E.DRIVE_DOM[k] ? k : null, ready, mark),
           lumeOpts: mark([{ v: 'auto', label: 'Hand set \u00b7 ' + (D.handLume && D.handLume !== 'none' ? 'lume' : 'no lume') }, { v: 'none', label: 'No lume' }, { v: '#cfe8b0', label: 'Lume · green' }, { v: '#e8d6a0', label: 'Lume · old radium' }, { v: '#9fd8ff', label: 'Lume · blue' }, { v: '#f4f1e6', label: 'Lume · white' }, { v: '#ff9a3c', label: 'Lume · orange' }, { v: '#ff7bd5', label: 'Lume · pink' }], hc.lume || 'auto'),
           onLume: (e) => this.setHand(id, { lume: e.target.value }),

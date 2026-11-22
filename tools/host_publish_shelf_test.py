@@ -323,16 +323,20 @@ def cases(s, site, host):
 
     # 8. raised version.txt over a container whose header still says the old stamp — or a
     #    container for a different slug: run make apps, and nothing goes to the door
+    # The raise is one patch past the shipped container's own base: the release line's shelf
+    # weather is itself v1.8.3 (the integration-9 merge), so a fixed v1.8.3 was no raise there.
+    _maj, _min, _pat = BASEV["weather"].lstrip("v").split(".")
+    raised = "v%s.%s.%d" % (_maj, _min, int(_pat) + 1)
     repo8 = make_repo("eight", [
         (app_files("weather", "v1.8.0", blob=CONT["weather"]), ["v1.0.0"]),
-        (app_files("weather", "v1.8.3", blob=CONT["weather"]), ["v1.0.1"]),
+        (app_files("weather", raised, blob=CONT["weather"]), ["v1.0.1"]),
     ])
     n = hits(site)
     rc, out, err = run_publish(repo8, ["--site", host, "--tag", "v1.0.1"])
     s.exits("a stale container stamp", rc, 1)
     s.exact("a stale container stamp says run make apps", out,
-            "weather v1.8.3: failed: the shelf container says weather %s, "
-            "apps/weather/version.txt says v1.8.3: run make apps" % HDRV["weather"])
+            "weather %s: failed: the shelf container says weather %s, "
+            "apps/weather/version.txt says %s: run make apps" % (raised, HDRV["weather"], raised))
     s.ok("a stale container dials nothing", hits(site) == n, "%d new hits" % (hits(site) - n))
     repo8b = make_repo("eightb", [
         (app_files("flights", "v1.0.0", blob=CONT["clock"]), ["v1.0.0"]),

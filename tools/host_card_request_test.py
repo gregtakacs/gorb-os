@@ -55,8 +55,8 @@ HAR_PRE = r"""
 #define CONFIG_ORB_DEBUG_HTTP 0
 #define ESP_LOGI(t, ...) do { printf("I %s: ", t); printf(__VA_ARGS__); printf("\n"); } while (0)
 static const char *TAG = "input";
-typedef struct orb_app { const char *slug; } orb_app_t;
-static const orb_app_t CLOCK = { "clock" }, MENU = { "menu" }, WEATHER = { "weather" };
+typedef struct orb_app { const char *slug; bool installed; } orb_app_t;
+static const orb_app_t CLOCK = { "clock", true }, MENU = { "menu", true }, WEATHER = { "weather", true };
 static const orb_app_t *s_current = &CLOCK;
 static int g_confirm, g_pair, g_reset, g_share;     /* which gate holds the glass */
 static const orb_app_t *g_exit_to;                 /* what a card's exit puts back */
@@ -91,6 +91,15 @@ static void theme_strip_abort(void) { }
 static void orb_carousel_cancel(void) { }
 static void disarm_all(void) { }
 static void orb_fx_service(void) { }
+/* The laptop line's §68 idle-app switch-back sits right after the card gates and F21's drop
+ * (the integration-9 merge): lifted with them, never up in these cases (no idle app here). */
+static const orb_app_t *s_idle_from;
+static bool s_idle_up, s_idle_switching;
+static uint32_t s_idle_moves;
+static uint32_t idle_dim_moves(void) { return 0; }
+static void idle_dim_watch_motion(bool on) { (void)on; }
+static void idle_dim_activity(const char *why) { (void)why; }
+static bool input_router_show(const orb_app_t *a) { set_screen(a, true); return true; }
 """
 
 HAR_MID = r"""
@@ -98,6 +107,8 @@ static void poll(void)
 {
     const int32_t phys_delta = 0;
     const bool phys_pressed = false, phys_lpress = false, pressed = false, lpress = false;
+    const int32_t delta = 0, push = 0;
+    const bool push_end = false;
 """
 
 HAR_POST = r"""

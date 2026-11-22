@@ -276,6 +276,12 @@ esp_err_t orb_sd_ensure_mounted(void) { return ESP_OK; }
 void orb_sd_ensure_store_dirs(void) { mkdir(g_src.dir, 0755); }
 void orb_sd_lock(void) { g_locks++; }
 void orb_sd_unlock(void) { g_locks--; }
+/* The laptop line's USB-disk writer count (orb_sd_write_begin/_end); the upload end the
+ * harness lifts closes it on every path. The integration-9 merge brought the two together. */
+bool orb_sd_write_begin(void);
+void orb_sd_write_end(void);
+bool orb_sd_write_begin(void) { return true; }
+void orb_sd_write_end(void) { }
 void orb_sd_note_write(void) { }
 
 void *heap_caps_malloc(size_t n, uint32_t caps)

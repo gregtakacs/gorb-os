@@ -602,6 +602,13 @@ def lint(src):
             bad.append("the removal must be posted to the LVGL task and waited for, bounded")
         if "if (s_rm.pending) return false;" not in rb:
             bad.append("a removal that never ran must refuse the next one")
+    # The card read buffer is internal RAM: an install that lands live must hand it
+    # back at the ladder's exit, not keep it until the next boot (Gold, 2026-11-21).
+    llo = src.find("static esp_err_t install_ladder(")
+    lhi = src.find("esp_err_t orb_app_install(const char *stem", llo if llo >= 0 else 0)
+    lout = src.rfind("\nout:", llo, lhi) if llo >= 0 and lhi >= 0 else -1
+    if lout < 0 or "heap_caps_free(s_chunk); s_chunk = NULL;" not in src[lout:lhi]:
+        bad.append("the install ladder must release the card read buffer at its exit")
     # §43.3: there is no enable door — an app is installed or it is not — and an
     #       uninstall erases the app's secrets with its other owner words.
     if "esp_err_t orb_app_enable(" in src or "orb_app_install_apply_enable" in src:
@@ -843,6 +850,9 @@ MUTATIONS = [
     ("the removal is not waited for", "device",
      _m("    for (int waited = 0; s_rm.pending && waited < UNHOME_WAIT_MS; waited += 20)\n"
         "        vTaskDelay(pdMS_TO_TICKS(20));\n", "")),
+    ("a live install keeps the internal read buffer for the boot", "device",
+     _m("    if (s_chunk) { heap_caps_free(s_chunk); s_chunk = NULL; s_chunk_bytes = 0; }\n"
+        "    return ret;", "    return ret;")),
     ("a never-run removal is overwritten by the next", "device",
      _m("    if (s_rm.pending) return false;\n", "")),
     ("§43.3: uninstall leaves the app's secrets behind", "device",

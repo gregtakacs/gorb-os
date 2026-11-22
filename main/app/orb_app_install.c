@@ -825,6 +825,12 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
 out:
     heap_caps_free(scratch);
     heap_caps_free(sch);
+    /* The card read buffer is INTERNAL RAM (up to 4 KB) and goes back with the rest.
+     * Only the boot resolver ever released it, which was enough while every install
+     * ended in a reboot; an install that lands live (§63) kept it for the whole boot,
+     * on the board whose Wi-Fi TX starves first when internal RAM runs short
+     * (Gold, 2026-11-21: v1.9.0 soak, the 4 KB held 27 minutes after the install). */
+    if (s_chunk) { heap_caps_free(s_chunk); s_chunk = NULL; s_chunk_bytes = 0; }
     return ret;
 }
 

@@ -8685,3 +8685,43 @@ The rulings:
    carousel too"); one still rendering goes, so nothing reads the card under the carousel, and
    radar, weather and flights keep a view that still answers ready on their return. Radar, back after a long absence, shows nothing old: frames a fresh list no
    longer carries go, the rest wait unshown, and the rain returns with the new list.
+
+## 71. Photos by permission, one tree per app — 2026-11-21 (owner)
+
+The photo engine (main/gallery: decoding, the disc/thumbnail/preview/peek caches, albums, the
+upload and listing routes, the `photo_*`/`album_*` binds) is the OS's, but until now it served
+one app by name: its routes were registered under the slug `"gallery"`, it looked the app up as
+`orb_app_find_slug("gallery")`, and it kept its files in `/sd/Photos` and `/sd/apps/gallery/`.
+Only an app whose slug was literally `gallery` could use it. The owner (2026-11-21): "we need to
+use one directory and one structure here to handle it all ... images/<app>/* so we can handle
+them together but separate them so apps only act on their own images."
+
+The rulings:
+
+1. **The `photos` permission is the key, not a slug.** Any installed app that declares the
+   `photos` permission gets the engine. Nothing in the OS names a particular app.
+2. **One tree, one folder per app.** On the card:
+   ```
+   /sd/images/<slug>/          the app's originals; each subfolder is an album (the USB drop target)
+   /sd/images/<slug>/.cache/   what the engine derives: disc, thumbnail, preview jpg, peek
+   /sd/images/<slug>/.up/      upload staging
+   ```
+   The album walk treats the two dot folders as the engine's own, never as albums.
+3. **An app acts on its own images only.** Every bind (`photo_*`, `album_*`) works on the
+   calling app's folder, and every route works on the folder of the app whose page token it
+   carries. The folder is built from the app's slug as the OS registered it, never from a name,
+   path or slug in a request, so nothing a page or an app sends can reach another app's tree.
+   Caches are per app (the leak a shared cache would allow is gone, at the price of storing a
+   photo twice if two apps hold the same one).
+4. **Routes stay under each app's own slug** (`/apps/<slug>/...`, §69's slug-scoped token), for
+   every app holding the permission; an app without it has no photo routes at all.
+5. **The engine works for the app on the glass** (nothing off the glass, 2026-11-09). One photo
+   index in RAM, belonging to the photo app that holds the glass; when another photo app comes
+   on, the index is rebuilt from that app's folder.
+6. **Uninstall keeps `/sd/images/<slug>/`** and offers to delete it, as the gallery's photos
+   were kept before.
+7. **The names stay `photo`.** The binds, the `photos` permission and `ORB_PHOTO_SWAP_*` keep
+   their names: "image" already means firmware images and theme art in this codebase.
+8. **No migration in the firmware.** The owner moves Gold's `/sd/Photos` and the old cache by
+   hand, once. The firmware does not look at `/sd/Photos` or `/sd/apps/gallery/` again.
+9. **Before v1.9.0 is tagged**, so the SDK publishes this shape.

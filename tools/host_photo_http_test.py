@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P = lambda *a: os.path.join(ROOT, *a)
 REQ_C, REQ_H = P("main", "gallery", "orb_photo_req.c"), P("main", "gallery", "orb_photo_req.h")
 FMT_C, JSON_C = P("main", "gallery", "orb_photo_fmt.c"), P("main", "app", "orb_json.c")
+TREE_C, RULES_C = P("main", "gallery", "orb_photo_tree.c"), P("main", "page", "orb_page_rules.c")
 for _p in (REQ_C, REQ_H, FMT_C, JSON_C):
     if not os.path.exists(_p):
         sys.exit("missing " + _p + " — the checks below have no fallback")
@@ -1591,7 +1592,7 @@ def run_handlers(tmp):
     else:
         g = FxD(exe3)
         check(g.reg == 0, "a build without CONFIG_ORB_SD_ENABLE registers none (§6)")
-        check(g.slug == "", "…and the registry never hears the slug there")
+        check(g.slug == "-" and g.cap == -1, "…and the registry never hears a slug or a permission there")
         r = g.rereg(0)
         check(r.get("regrc") == "0" and r.get("nreg") == "0",
               "…and orb_photo_http_init still answers ESP_OK")
@@ -1734,6 +1735,8 @@ typedef struct {
     esp_err_t (*handler)(httpd_req_t *req);
 } orb_page_route_t;
 esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, size_t n);
+esp_err_t orb_page_routes_add_cap(unsigned cap, const orb_page_route_t *routes, size_t n);
+const char *orb_page_route_slug(void);
 """
 STUBS["orb_page_os.h"] = r"""
 #pragma once
@@ -1771,10 +1774,11 @@ def fx_build(tmp, exe, sd_on=True, http_src=None):
            "-Wl,--wrap=open", "-Wl,--wrap=stat", "-Wl,--wrap=fstat",
            "-Wl,--wrap=read", "-Wl,--wrap=close", "-Wl,--wrap=write",
            "-Wl,--wrap=unlink", "-Wl,--wrap=rename", "-Wl,--wrap=mkdir",
-           "-Wl,--wrap=readdir", "-Wl,--wrap=rmdir"]
+           "-Wl,--wrap=readdir", "-Wl,--wrap=rmdir", "-Wl,--wrap=opendir"]
     for i in [stub] + INC:
         cmd += ["-I", i]
-    cmd += [chttp, csrc, REQ_C, FMT_C, JSON_C, "-lm", "-o", exe]
+    cmd += ["-I", P("main", "page")]
+    cmd += [chttp, csrc, REQ_C, FMT_C, JSON_C, TREE_C, RULES_C, "-lm", "-o", exe]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         for line in r.stderr.splitlines():
@@ -1824,6 +1828,32 @@ _Static_assert(ORB_GAL_MAX_FILES == 2048 && ORB_GAL_KEY_HEX == 12 && ORB_GAL_NAM
 
 /* ---- fixture state */
 static char fx_root[128];
+static char fx_rslug[32] = "album_app";     /* §71: the route's own app, as the page server hands it */
+static int fx_rslug_null;                   /* 1: orb_page_route_slug() answers NULL */
+static int fx_cap = -1;                     /* the permission the routes registered by */
+static int fx_claims, fx_unclaims, fx_claimrc; /* §71: the route windows, and a forced refusal */
+static char fx_claimed[32];
+/* §71: a file call that lands in another app's images tree — the witness the isolation checks
+ * read. Every wrapped path passes here, mapped or not. */
+static int fx_foreign;
+static char fx_foreign_last[200];
+static void fx_witness(const char *path)
+{
+    const char *at = path ? strstr(path, "/images/") : NULL;
+    if (at == NULL) return;
+    at += 8;
+    const size_t n = strlen(fx_rslug);
+    if (strncmp(at, fx_rslug, n) == 0 && (at[n] == '/' || at[n] == '\0')) return;
+    fx_foreign++;
+    snprintf(fx_foreign_last, sizeof fx_foreign_last, "%.190s", at);
+}
+/* §71: the routes build /sd/images/<slug>/...; on the host /sd is fx_root. */
+static const char *fx_sd(const char *path, char *buf, size_t n)
+{
+    fx_witness(path);
+    if (path != NULL && strncmp(path, "/sd/", 4) == 0) { snprintf(buf, n, "%s/%s", fx_root, path + 4); return buf; }
+    return path;
+}
 static orb_photo_row_t fx_rows[64];
 static int fx_nrows;
 static gal_crop_ent_t fx_crops[16];
@@ -1924,6 +1954,22 @@ void heap_caps_free(void *p) { free(p); }
  * stands for a bad row: the real gate validates the whole table before storing any of
  * it, so a table with one bad row goes up as a whole refusal. fx_regfail stands for the
  * table being full by the time this slug asks. */
+/* §71.4: the photo routes register by permission; the capture keeps the same rules. */
+esp_err_t orb_page_routes_add_cap(unsigned cap, const orb_page_route_t *routes, size_t n)
+{
+    fx_ncalls++;
+    if (fx_sealed) return ESP_ERR_INVALID_STATE;
+    if (routes == NULL || n == 0 || cap >= 32) return ESP_ERR_INVALID_ARG;
+    if (fx_cap >= 0) return ESP_ERR_INVALID_ARG;                 /* a permission registers once */
+    if (fx_brow >= 0 && (size_t)fx_brow < n) return ESP_ERR_INVALID_ARG;
+    if (fx_regfail == fx_ncalls) return ESP_ERR_NO_MEM;
+    fx_cap = (int)cap;
+    for (size_t i = 0; i < n && fx_nreg < 32; i++)
+        fx_reg[fx_nreg++] = routes[i];
+    return ESP_OK;
+}
+const char *orb_page_route_slug(void) { return fx_rslug_null ? NULL : fx_rslug; }
+
 esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, size_t n)
 {
     fx_ncalls++;
@@ -2049,6 +2095,8 @@ static int fx_uferr = EIO;
 
 int __wrap_open(const char *path, int flags, ...)
 {
+    char sd[400];
+    path = fx_sd(path, sd, sizeof sd);
     va_list ap;
     va_start(ap, flags);
     const int mode = va_arg(ap, int);
@@ -2063,6 +2111,8 @@ int __wrap_open(const char *path, int flags, ...)
 }
 int __wrap_stat(const char *path, struct stat *st)
 {
+    char sd[400];
+    path = fx_sd(path, sd, sizeof sd);
     if (fx_track) seen();
     char al[400];
     return __real_stat(fat_name(path, al, sizeof al), st);
@@ -2093,9 +2143,14 @@ ssize_t __wrap_read(int fd, void *buf, size_t n)
 /* ---- the orb_photo fakes: the served index and the caches, as scripted. */
 static char fx_photos[256], fx_cachedir[256], fx_updir[256];
 
-const char *orb_photo_photos_dir(void) { return fx_photos; }
-const char *orb_photo_cache_dir(void) { return fx_cachedir; }
-const char *orb_photo_up_dir(void) { return fx_updir; }
+/* §71: the engine's claim, as scripted — granted, or a forced refusal; every window counted. */
+esp_err_t orb_photo_claim(const char *slug)
+{
+    fx_claims++;
+    snprintf(fx_claimed, sizeof fx_claimed, "%s", slug ? slug : "-");
+    return (esp_err_t)fx_claimrc;
+}
+void orb_photo_unclaim(void) { fx_unclaims++; }
 uint32_t orb_photo_gen(void) { return fx_gen; }
 uint32_t orb_photo_unnamed(void) { return fx_unnamed_n; }
 
@@ -2117,16 +2172,18 @@ bool orb_photo_row_by_name(const char *name, orb_photo_row_t *out)
     return false;
 }
 
-bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
-                          char *out, size_t outsz)
+bool orb_photo_cache_path(const char *slug, const char key[ORB_GAL_KEY_HEX + 1],
+                          const char *ext, char *out, size_t outsz)
 {
+    char dir[ORB_PHOTO_TREE_DIR_MAX];                 /* the real builder: the asking app's tree */
+    if (!orb_photo_tree_dir(dir, sizeof dir, slug, ORB_PHOTO_TREE_CACHED)) return false;
     for (int i = 0; i < ORB_GAL_KEY_HEX; i++)
         if (!isxdigit((unsigned char)key[i])) return false;
     if (key[ORB_GAL_KEY_HEX] != '\0') return false;
     if (strcmp(ext, ".disc") != 0 && strcmp(ext, ".th") != 0 &&
         strcmp(ext, ".jpg") != 0 && strcmp(ext, ".crop.jpg") != 0 &&
         strcmp(ext, ".peek") != 0) return false;
-    return snprintf(out, outsz, "%s/%s%s", fx_cachedir, key, ext) < (int)outsz;
+    return snprintf(out, outsz, "%s/%s%s", dir, key, ext) < (int)outsz;
 }
 
 int orb_photo_crops_load(gal_crop_ent_t **out, uint32_t wait_ms)
@@ -2290,6 +2347,8 @@ static const char *baseof(const char *p)
 
 int __wrap_unlink(const char *path)
 {
+    char sd[400];
+    path = fx_sd(path, sd, sizeof sd);
     if (!fx_track) return __real_unlink(path);
     seen();
     if (fx_un_n < 16) snprintf(fx_un[fx_un_n++], sizeof fx_un[0], "%.190s", baseof(path));
@@ -2304,6 +2363,9 @@ int __wrap_unlink(const char *path)
 
 int __wrap_rename(const char *from, const char *to)
 {
+    char sf[400], st2[400];
+    from = fx_sd(from, sf, sizeof sf);
+    to = fx_sd(to, st2, sizeof st2);
     if (!fx_track) return __real_rename(from, to);
     seen();
     /* FAT's rename never replaces a file that stands there: the card answers EEXIST */
@@ -2329,6 +2391,8 @@ struct dirent *__wrap_readdir(DIR *d)
 
 int __wrap_rmdir(const char *path)
 {
+    char sd[400];
+    path = fx_sd(path, sd, sizeof sd);
     if (fx_track) {
         seen();
         fx_rm_n++;
@@ -2338,8 +2402,20 @@ int __wrap_rmdir(const char *path)
     return __real_rmdir(path);
 }
 
+DIR *__real_opendir(const char *path);
+static char fx_od[8][200];                          /* §71: every folder a route opened, as asked */
+static int fx_od_n;
+DIR *__wrap_opendir(const char *path)
+{
+    if (fx_track && fx_od_n < 8) snprintf(fx_od[fx_od_n++], sizeof fx_od[0], "%.190s", path);
+    char sd[400];
+    return __real_opendir(fx_sd(path, sd, sizeof sd));
+}
+
 int __wrap_mkdir(const char *path, mode_t mode)
 {
+    char sd[400];
+    path = fx_sd(path, sd, sizeof sd);
     if (fx_track) { seen(); fx_mk_n++; }              /* the fixture's setup is not the handler's */
     return mkdirat(AT_FDCWD, path, mode);             /* not mkdir(): that is the wrapped name */
 }
@@ -2357,14 +2433,13 @@ int64_t esp_timer_get_time(void)
     return v;
 }
 
-void orb_photo_ensure_dirs(void)
+void orb_photo_ensure_dirs(const char *slug)
 {
-    char p[400];
+    char d[ORB_PHOTO_TREE_DIR_MAX];
     orb_sd_lock();
-    snprintf(p, sizeof p, "%s", fx_root);            mkdir(p, 0777);
-    snprintf(p, sizeof p, "%s/apps", fx_root);       mkdir(p, 0777);
-    snprintf(p, sizeof p, "%s/apps/gallery", fx_root); mkdir(p, 0777);
-    snprintf(p, sizeof p, "%s", fx_updir);           mkdir(p, 0777);
+    mkdir(ORB_PHOTO_TREE_BASE, 0777);
+    for (int part = 0; part < 3; part++)
+        if (orb_photo_tree_dir(d, sizeof d, slug, (orb_photo_tree_part_t)part)) mkdir(d, 0777);
     orb_sd_unlock();
 }
 
@@ -2487,7 +2562,7 @@ static orb_svc_t fx_svc;
 const orb_svc_t *orb_svc_table(void) { return &fx_svc; }
 const orb_app_t *orb_app_find_slug(const char *slug)
 {
-    return (!fx_appoff && slug && !strcmp(slug, "gallery")) ? &fx_app : NULL;
+    return (!fx_appoff && slug && !strcmp(slug, "album_app")) ? &fx_app : NULL;
 }
 int orb_app_index_of(const orb_app_t *a) { (void)a; return 7; }
 static int fx_ready_slot = -99;                       /* gal8: the slot the route asked about */
@@ -2556,6 +2631,10 @@ static void reset_all(void)
     for (int i = 0; i < FX_NCFG; i++) fx_store[i] = -1;   /* first run: the manifest's def */
     fx_app = (orb_app_t){0};
     fx_app.flash_slot = 5;                            /* gal8: distinct from orb_app_index_of's 7 */
+    fx_app.slug = "album_app";                        /* §71: the fixture's photo app */
+    fx_app.title = "Gallery";                         /* its title names the root album */
+    snprintf(fx_rslug, sizeof fx_rslug, "album_app");
+    fx_rslug_null = 0; fx_cap = -1; fx_claims = fx_unclaims = fx_claimrc = 0; fx_claimed[0] = 0;
     fx_ready_slot = -99;
     fx_app.settings = fx_desc; fx_app.n_settings = FX_NCFG;
     memset(&fx_svc, 0, sizeof fx_svc);
@@ -2570,9 +2649,9 @@ static void reset_all(void)
     snprintf(fx_root, sizeof fx_root, "%s", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
     strncat(fx_root, "/fxgalXXXXXX", sizeof fx_root - 1);
     if (!mkdtemp(fx_root)) { perror("mkdtemp"); exit(2); }
-    snprintf(fx_photos, sizeof fx_photos, "%s/apps/gallery/Photos", fx_root);
-    snprintf(fx_cachedir, sizeof fx_cachedir, "%s/apps/gallery/cache", fx_root);
-    snprintf(fx_updir, sizeof fx_updir, "%s/apps/gallery/up", fx_root);
+    snprintf(fx_photos, sizeof fx_photos, "%s/images/album_app", fx_root);
+    snprintf(fx_cachedir, sizeof fx_cachedir, "%s/images/album_app/.cache", fx_root);
+    snprintf(fx_updir, sizeof fx_updir, "%s/images/album_app/.up", fx_root);
     char cmd[1100];
     snprintf(cmd, sizeof cmd, "mkdir -p '%s' '%s' '%s'", fx_photos, fx_cachedir, fx_updir);
     if (system(cmd) != 0) exit(2);
@@ -2597,12 +2676,12 @@ static void seed_file(const char *rel, long size)   /* deterministic pattern byt
 
 static void call_now(const char *method, const char *uri)
 {
-    /* the gate's own door: /api/v1/apps/<slug>/<path>, and this app's slug is gallery */
+    /* the gate's own door: /api/v1/apps/<slug>/<path>, the route app's own slug (§71) */
     const orb_page_route_t *hit = NULL;
     const httpd_method_t want = strcmp(method, "POST") == 0 ? HTTP_POST : HTTP_GET;
     for (int i = 0; i < fx_nreg; i++) {
         char full[80];
-        snprintf(full, sizeof full, "/api/v1/apps/gallery/%s", fx_reg[i].path);
+        snprintf(full, sizeof full, "/api/v1/apps/%s/%s", fx_rslug, fx_reg[i].path);
         if (fx_reg[i].method == want && strcmp(full, uri) == 0) hit = &fx_reg[i];
     }
     if (!hit) { printf("resp found=0\n"); fflush(stdout); return; }
@@ -2610,6 +2689,7 @@ static void call_now(const char *method, const char *uri)
     fx_rd_total = 0; fx_sendn = 0; fx_aborts = 0; fx_pagecards = 0;
     fx_recvs = fx_writes = fx_wmax = fx_note_n = 0;
     fx_un_n = fx_rn_n = fx_mk_n = fx_bat = 0;
+    fx_claims = fx_unclaims = fx_foreign = fx_od_n = 0; fx_foreign_last[0] = 0;
     fx_reqs = fx_quies = fx_resumes = fx_invals = fx_css = 0;
     fx_noted = 0;
     fx_notedname[0] = 0;
@@ -2634,7 +2714,10 @@ static void call_now(const char *method, const char *uri)
            fx_reqs, fx_quies, fx_resumes, fx_invals, fx_css, fx_aborts, fx_bat,
            fx_wopen, fx_wpeak, fx_wbad, fx_ncfg, fx_ie, fx_ccn, fx_rm_n);
     pct_put("ielast", fx_ielast);
-    printf(" noted=%d rslot=%d", fx_noted, fx_ready_slot);
+    printf(" noted=%d rslot=%d claims=%d unclaims=%d foreign=%d", fx_noted, fx_ready_slot,
+           fx_claims, fx_unclaims, fx_foreign);
+    pct_put("foreignlast", fx_foreign_last);
+    pct_put("claimed", fx_claimed);
     pct_put("notedname", fx_notedname);
     pct_put("cclast", fx_cclast);
     pct_put("status", fx_status);
@@ -2680,7 +2763,7 @@ int main(void)
         if (strcmp(cmd, "quit") == 0) { free(fx_body); fx_body = NULL; fx_root_drop(); break; }
         char *a1 = strtok_r(NULL, " ", &save);
         if (strcmp(cmd, "reset") == 0) { free(fx_body); reset_all();
-            printf("ok regs=%d slug=%s\n", fx_nreg, fx_slug); }
+            printf("ok regs=%d slug=%s cap=%d\n", fx_nreg, fx_slug[0] ? fx_slug : "-", fx_cap); }
         else if (strcmp(cmd, "row") == 0) {
             pct_dec(a1);
             orb_photo_row_t *r = &fx_rows[fx_nrows];
@@ -2748,6 +2831,17 @@ int main(void)
                     snprintf(fx_uf, sizeof fx_uf, "%.70s", eq + 1);
                     continue;
                 }
+                if (!strcmp(kv, "rslug")) {                    /* §71: the route's app; - is NULL */
+                    fx_rslug_null = strcmp(eq + 1, "-") == 0;
+                    if (!fx_rslug_null) snprintf(fx_rslug, sizeof fx_rslug, "%.30s", eq + 1);
+                    continue;
+                }
+                if (!strcmp(kv, "title")) {                    /* §71: the app's title; - is empty */
+                    static char t[40];
+                    snprintf(t, sizeof t, "%.38s", strcmp(eq + 1, "-") == 0 ? "" : eq + 1);
+                    fx_app.title = t;
+                    continue;
+                }
                 const long v = atol(eq + 1);
                 if (!strcmp(kv, "usb")) fx_usb = (int)v;
                 if (!strcmp(kv, "wrefuse")) fx_wrefuse = (int)v;
@@ -2764,6 +2858,7 @@ int main(void)
                 else if (!strcmp(kv, "sendfail")) fx_sendfail = (int)v;
                 else if (!strcmp(kv, "clen")) fx_req.content_len = (size_t)v;
                 else if (!strcmp(kv, "te")) fx_te = (int)v;
+                else if (!strcmp(kv, "claimrc")) fx_claimrc = (int)v;
                 else if (!strcmp(kv, "piece")) fx_piece = (int)v;
                 else if (!strcmp(kv, "stopat")) fx_stopat = (int)v;
                 else if (!strcmp(kv, "recvrc")) fx_recvrc = (int)v;
@@ -2845,7 +2940,7 @@ int main(void)
              * registry must refuse it whole. `rereg again` clears the table first, the
              * way a reboot clears the registry before the boot ladder runs. */
             fx_logn = 0; fx_logbuf[0] = 0;
-            if (a1 && strcmp(a1, "again") == 0) { fx_nreg = 0; fx_slug[0] = 0; }
+            if (a1 && strcmp(a1, "again") == 0) { fx_nreg = 0; fx_slug[0] = 0; fx_cap = -1; }
             const esp_err_t rc = orb_photo_http_init();
             printf("regrc=%d nreg=%d calls=%d", (int)rc, fx_nreg, fx_ncalls);
             pct_put("slug", fx_slug);
@@ -2871,6 +2966,7 @@ class FxD:
         self.reg = int(r.split("regs=")[1].split()[0])
         w = r.split("slug=")[1].split() if "slug=" in r else []
         self.slug = w[0] if w else ""
+        self.cap = int(r.split("cap=")[1].split()[0]) if "cap=" in r else -1
 
     def ask(self, line):
         return self.d.ask(line)
@@ -2880,6 +2976,7 @@ class FxD:
         self.reg = int(r.split("regs=")[1].split()[0])
         w = r.split("slug=")[1].split() if "slug=" in r else []
         self.slug = w[0] if w else ""
+        self.cap = int(r.split("cap=")[1].split()[0]) if "cap=" in r else -1
         return self.reg
 
     def knob(self, spec):
@@ -2961,14 +3058,14 @@ class FxD:
         self.d.close()
 
 
-URIS = {"list": "/api/v1/apps/gallery/list", "preview": "/api/v1/apps/gallery/preview",
-        "thumb": "/api/v1/apps/gallery/thumb",
-        "cropjpg": "/api/v1/apps/gallery/cropjpg", "orig": "/api/v1/apps/gallery/orig",
-        "add": "/api/v1/apps/gallery/add", "crop": "/api/v1/apps/gallery/crop",
-        "delete": "/api/v1/apps/gallery/delete",
-        "delete-all": "/api/v1/apps/gallery/delete-all",
-        "state": "/api/v1/apps/gallery/state",
-        "settings": "/api/v1/apps/gallery/settings"}
+URIS = {"list": "/api/v1/apps/album_app/list", "preview": "/api/v1/apps/album_app/preview",
+        "thumb": "/api/v1/apps/album_app/thumb",
+        "cropjpg": "/api/v1/apps/album_app/cropjpg", "orig": "/api/v1/apps/album_app/orig",
+        "add": "/api/v1/apps/album_app/add", "crop": "/api/v1/apps/album_app/crop",
+        "delete": "/api/v1/apps/album_app/delete",
+        "delete-all": "/api/v1/apps/album_app/delete-all",
+        "state": "/api/v1/apps/album_app/state",
+        "settings": "/api/v1/apps/album_app/settings"}
 GET_URIS = [URIS[k] for k in ("list", "preview", "thumb", "cropjpg", "orig", "state")]
 POST_URIS = [URIS[k] for k in ("add", "crop", "delete", "delete-all", "settings")]
 
@@ -2984,13 +3081,14 @@ def pars(s):
 
 def ck_httpx(f):
     """§6 through the fixture: the registration, then the list."""
-    check(f.reg == 17 and f.slug == "gallery",
-          "init puts the design's seventeen rows up under the gallery slug (got %d/%s)" % (f.reg, f.slug))
+    check(f.reg == 17 and f.cap == 12 and f.slug == "-",
+          "§71.4: init puts the seventeen rows up for the photos permission (12) and under no "
+          "slug (got %d/%s/%d)" % (f.reg, f.slug, f.cap))
     r = f.rereg(0)                                   # init again, no boot between
     check(r.get("regrc") == "258" and r.get("nreg") == "17" and int(r.get("calls", "9")) == 2,
-          "a second init is refused the whole table — a slug registers once (§3.4)")
+          "a second init is refused the whole table — a permission registers once (§71.4)")
     log = pd(r.get("log", ""))
-    check(b"gallery" in log and b"routes add" in log,
+    check(b"photo routes add" in log,
           "the failure is logged by orb_photo_http_init, naming the table")
     f.reset()
     f.knob("brow=3")                                 # one bad row in the table
@@ -3075,7 +3173,7 @@ def ck_httpx2(f):
                            ("delete", "POST"), ("delete-all", "POST")):
             u = URIS[name]
             f.reset()
-            f.file("apps/gallery/Photos/a.jpg", 40)
+            f.file("images/album_app/a.jpg", 40)
             f.knob(knob)
             if name == "add":
                 q = "name=a.jpg&part=orig"
@@ -3132,9 +3230,9 @@ def ck_httpx3(f):
     for size, chunks in ((300, b"300"), (32768, b"32768"), (32769, b"32768:1"),
                          (65536, b"32768:32768"), (65537, b"32768:32768:1")):
         f.reset()
-        f.file("apps/gallery/Photos/a.jpg", 444)            # the original's size; a lying row too
+        f.file("images/album_app/a.jpg", 444)            # the original's size; a lying row too
         k = f.key("a.jpg", 444)
-        f.file("apps/gallery/cache/%s.jpg" % k, size)
+        f.file("images/album_app/.cache/%s.jpg" % k, size)
         f.row("a.jpg", 999)
         a = f.call(URIS["preview"], "name=a.jpg")
         check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(size)
@@ -3157,7 +3255,7 @@ def ck_httpx3(f):
               "(ruling 28 revised; got %s for %d pieces)" % (a.get("pagecards"), pieces))
 
     f.reset()
-    f.file("apps/gallery/Photos/b.jpg", 66000)
+    f.file("images/album_app/b.jpg", 66000)
     a = f.call(URIS["orig"], "name=b.jpg")
     check(pd(a.get("body", "")) == pat(66000)
           and pd(a.get("chunks", "")) == b"32768:32768:464"
@@ -3167,23 +3265,23 @@ def ck_httpx3(f):
           "orig's three pieces each stamp the page's card lease, and nothing else does (got %s)"
           % a.get("pagecards"))
     f.reset()
-    f.file("apps/gallery/Photos/h.heic", 500)
+    f.file("images/album_app/h.heic", 500)
     check(pd(f.call(URIS["orig"], "name=h.heic").get("ctype", "")) == b"application/octet-stream",
           "orig types a non-JPEG name as bytes (§6)")
     f.reset()
-    f.file("apps/gallery/Photos/U.JPG", 500)
+    f.file("images/album_app/U.JPG", 500)
     check(pd(f.call(URIS["orig"], "name=U.JPG").get("ctype", "")) == b"image/jpeg",
           "orig's extension rule ignores case (§6)")
 
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 100)
+    f.file("images/album_app/a.jpg", 100)
     a = f.call(URIS["preview"], "name=a.jpg")
     check(pd(a.get("status", "")) == b"404 Not Found"
           and pd(a.get("body", "")) == b'{"error":"no preview for that photo yet"}'
           and a.get("viol") == "0" and a.get("holds") == "2" and a.get("xniff", "") == "",
           "a cache the worker has not filled is 404 in §6's words, under holds, with no image headers")
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 100)
+    f.file("images/album_app/a.jpg", 100)
     check(pd(f.call(URIS["cropjpg"], "name=a.jpg").get("body", ""))
           == b'{"error":"no crop image for that photo yet"}', "the crop route's own 404 (§6)")
     a = f.call(URIS["preview"], "name=z.jpg")
@@ -3206,9 +3304,9 @@ def ck_httpx4(f):
     """the card refusing, and the heap refusing: rule 7's two error halves."""
     for fail in (0, 1000):
         f.reset()
-        f.file("apps/gallery/Photos/a.jpg", 444)
+        f.file("images/album_app/a.jpg", 444)
         k = f.key("a.jpg", 444)
-        f.file("apps/gallery/cache/%s.jpg" % k, 40000)
+        f.file("images/album_app/.cache/%s.jpg" % k, 40000)
         f.knob("readfail=%d" % fail)
         a = f.call(URIS["preview"], "name=a.jpg")
         if fail == 0:
@@ -3224,9 +3322,9 @@ def ck_httpx4(f):
                   and a.get("holds") == "5",
                   "a read that fails mid-body stops the stream: no terminator, no lie (rule 7)")
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 444)
+    f.file("images/album_app/a.jpg", 444)
     k = f.key("a.jpg", 444)
-    f.file("apps/gallery/cache/%s.jpg" % k, 32768)
+    f.file("images/album_app/.cache/%s.jpg" % k, 32768)
     f.knob("readfail=32768")
     a = f.call(URIS["preview"], "name=a.jpg")
     check(a.get("rc") == "0" and a.get("term") == "1" and a.get("holds") == "4"
@@ -3234,9 +3332,9 @@ def ck_httpx4(f):
           "a read at the size boundary never happens: the stream closed on EOF, clean")
 
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 444)
+    f.file("images/album_app/a.jpg", 444)
     k = f.key("a.jpg", 444)
-    f.file("apps/gallery/cache/%s.jpg" % k, 1000)
+    f.file("images/album_app/.cache/%s.jpg" % k, 1000)
     f.knob("nomem=1")
     a = f.call(URIS["preview"], "name=a.jpg")
     check(pd(a.get("body", "")) == b'{"error":"out of memory"}' and a.get("holds") == "3"
@@ -3245,15 +3343,15 @@ def ck_httpx4(f):
 
     # ruling 29 (owner 2026-11-19): the grid's thumbnail is the dial's own .th, served whole as bytes
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 444)
+    f.file("images/album_app/a.jpg", 444)
     k = f.key("a.jpg", 444)
-    f.file("apps/gallery/cache/%s.th" % k, 18432)
+    f.file("images/album_app/.cache/%s.th" % k, 18432)
     a = f.call(URIS["thumb"], "name=a.jpg")
     check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(18432)
           and pd(a.get("ctype", "")) == b"application/octet-stream" and a.get("viol") == "0",
           "thumb serves the photo's 18 KB .th whole, as bytes (ruling 29)")
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 444)
+    f.file("images/album_app/a.jpg", 444)
     a = f.call(URIS["thumb"], "name=a.jpg")
     check(pd(a.get("status", "")) == b"404 Not Found"
           and pd(a.get("body", "")) == b'{"error":"no thumbnail for that photo yet"}',
@@ -3266,10 +3364,10 @@ def ck_httpx4(f):
     # one is never stale); no v is no-store as before, and only a 200 is ever kept
     keep = b"private, max-age=31536000, immutable"
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 444)
+    f.file("images/album_app/a.jpg", 444)
     k = f.key("a.jpg", 444)
-    f.file("apps/gallery/cache/%s.th" % k, 18432)
-    f.file("apps/gallery/cache/%s.jpg" % k, 1000)
+    f.file("images/album_app/.cache/%s.th" % k, 18432)
+    f.file("images/album_app/.cache/%s.jpg" % k, 1000)
     a = f.call(URIS["thumb"], "name=a.jpg&v=1f2e3d4c")
     check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("body", "")) == pat(18432)
           and pd(a.get("cc", "")) == keep and pd(a.get("xniff", "")) == b"nosniff",
@@ -3302,18 +3400,18 @@ def ck_httpx4(f):
     check(pd(a.get("status", "")) == b"404 Not Found" and pd(a.get("cc", "")) == b"no-store",
           "a photo that is not there, with v: the 404 is no-store")
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 444)
+    f.file("images/album_app/a.jpg", 444)
     a = f.call(URIS["thumb"], "name=a.jpg&v=1f2e3d4c")
     check(pd(a.get("body", "")) == b'{"error":"no thumbnail for that photo yet"}'
           and pd(a.get("cc", "")) == b"no-store",
           "a thumbnail not made yet, with v: the 404 is no-store, so the made one is fetched later")
-    f.file("apps/gallery/cache/%s.th" % k, 18432)
+    f.file("images/album_app/.cache/%s.th" % k, 18432)
     f.knob("jobs=1")
     a = f.call(URIS["thumb"], "name=a.jpg&v=1f2e3d4c")
     check(pd(a.get("status", "")) == b"503 Service Unavailable" and pd(a.get("cc", "")) == b"no-store",
           "a busy card's 503, with v, is no-store: the page tries again")
     f.knob("jobs=0")
-    f.file("apps/gallery/cache/%s.jpg" % k, 1000)
+    f.file("images/album_app/.cache/%s.jpg" % k, 1000)
     a = f.call(URIS["preview"], "name=a.jpg")
     check(pd(a.get("status", "")) == b"200 OK" and pd(a.get("cc", "")) == b"no-store",
           "and a refusal leaves no keep behind for the next image route")
@@ -3333,13 +3431,13 @@ def ck_httpx4(f):
 def ck_httpx8(f):
     """§6's delete-all: three folders, the name rule, the wall budget, and what it owes back."""
     f.reset()
-    f.file("apps/gallery/Photos/w1.jpg", 10)
-    f.file("apps/gallery/Photos/w2.jpg", 10)
-    f.file("apps/gallery/Photos/.hidden", 10)                  # the rule refuses a leading dot
-    f.file("apps/gallery/Photos/pipe|.jpg", 10)                # and a character FAT refuses
-    f.file("apps/gallery/cache/deadbeefcafe.jpg", 10)
-    f.file("apps/gallery/cache/deadbeefcafe.th", 10)
-    f.file("apps/gallery/up/orig.tmp", 10)
+    f.file("images/album_app/w1.jpg", 10)
+    f.file("images/album_app/w2.jpg", 10)
+    f.file("images/album_app/.hidden", 10)                  # the rule refuses a leading dot
+    f.file("images/album_app/pipe|.jpg", 10)                # and a character FAT refuses
+    f.file("images/album_app/.cache/deadbeefcafe.jpg", 10)
+    f.file("images/album_app/.cache/deadbeefcafe.th", 10)
+    f.file("images/album_app/.up/orig.tmp", 10)
     f.row("w1.jpg", 10)
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("status", "")) == b"200 OK"
@@ -3359,15 +3457,15 @@ def ck_httpx8(f):
           "a card with nothing left to remove is \"deleted\" with zeroes, not an error")
 
     f.reset()                                        # a folder where a photo should be
-    f.file("apps/gallery/Photos/keepdir.jpg", 10)
-    f.file("apps/gallery/Photos/sub/inner.jpg", 10)
+    f.file("images/album_app/keepdir.jpg", 10)
+    f.file("images/album_app/sub/inner.jpg", 10)
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("body", "")) == b'{"state":"deleted","photos":1,"cache":0,"kept":1,"failed":0}',
           "a folder in Photos/ is left by the rule and counted kept (§8)")
 
     f.reset()                              # past the 4 s budget: "more", then the next call ends it
     for i in range(1, 6):
-        f.file("apps/gallery/Photos/w%d.jpg" % i, 10)
+        f.file("images/album_app/w%d.jpg" % i, 10)
     f.knob("now=0 step=1000000")                      # every clock read burns a second
     a = f.call(URIS["delete-all"], method="POST")
     body = pd(a.get("body", ""))
@@ -3384,7 +3482,7 @@ def ck_httpx8(f):
           "the next call takes the rest and is \"deleted\", resumed and invalidated (§11.5)")
 
     f.reset()
-    f.file("apps/gallery/Photos/w1.jpg", 10)
+    f.file("images/album_app/w1.jpg", 10)
     f.knob("qrc=263")
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("status", "")) == b"503 Service Unavailable"
@@ -3394,7 +3492,7 @@ def ck_httpx8(f):
           "delete-all mid-conversion is 503, nothing removed, the worker resumed (§8)")
     for knob in ("mounted=0", "jobs=1", "theme=1"):
         f.reset()
-        f.file("apps/gallery/Photos/w1.jpg", 10)
+        f.file("images/album_app/w1.jpg", 10)
         f.knob(knob)
         a = f.call(URIS["delete-all"], method="POST")
         check(pd(a.get("status", "")) == b"503 Service Unavailable" and a.get("nunlink") == "0"
@@ -3402,7 +3500,7 @@ def ck_httpx8(f):
               "delete-all with %s: §6's 503 before the quiesce" % knob)
 
     f.reset()                              # a folder that is not there is empty
-    f.rmdir("apps/gallery/cache")
+    f.rmdir("images/album_app/.cache")
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":0,"failed":0}'
           and a.get("viol") == "0",
@@ -3411,16 +3509,16 @@ def ck_httpx8(f):
     # §8's whole uninstall picture, in one call.
     f.reset()
     for i in range(1, 6):
-        f.file("apps/gallery/Photos/p%d.jpg" % i, 20)
-    f.file("apps/gallery/Photos/sub/inner.jpg", 20)          # a folder, and a file inside it
-    f.file("apps/gallery/Photos/._x.jpg", 20)                # hidden: the rule refuses it
-    f.file("apps/gallery/Photos/%s.jpg" % ("n" * 59), 20)    # 60 bytes: too long for the rule
+        f.file("images/album_app/p%d.jpg" % i, 20)
+    f.file("images/album_app/sub/inner.jpg", 20)          # a folder, and a file inside it
+    f.file("images/album_app/._x.jpg", 20)                # hidden: the rule refuses it
+    f.file("images/album_app/%s.jpg" % ("n" * 59), 20)    # 60 bytes: too long for the rule
     keys = [f.key("k%d.jpg" % i, 100 * i) for i in range(1, 6)]
     for kk in keys:
-        f.file("apps/gallery/cache/%s.jpg" % kk, 20)
-    f.file("apps/gallery/cache/index.bin", 20)               # the worker's own, gone with the cache
-    f.file("apps/gallery/cache/crops.json", 20)
-    f.file("apps/gallery/up/preview.tmp", 20)
+        f.file("images/album_app/.cache/%s.jpg" % kk, 20)
+    f.file("images/album_app/.cache/index.bin", 20)               # the worker's own, gone with the cache
+    f.file("images/album_app/.cache/crops.json", 20)
+    f.file("images/album_app/.up/preview.tmp", 20)
     a = f.call(URIS["delete-all"], method="POST")
     want = ('{"state":"deleted","photos":5,"cache":%d,"kept":3,"failed":0}'
             % (len(keys) + 2)).encode()
@@ -3428,19 +3526,19 @@ def ck_httpx8(f):
           % pd(a.get("body", ""))[:80])
     check(pd(a.get("log", "")).startswith(b"q(*,5000) ") and pd(a.get("log", "")).endswith(b"iv rs "),
           "quiesce first in the log, invalidate and resume last (§6)")
-    check(f.exists("apps/gallery/Photos/sub/inner.jpg") and f.exists("apps/gallery/Photos/sub"),
+    check(f.exists("images/album_app/sub/inner.jpg") and f.exists("images/album_app/sub"),
           "the folder and the file inside it stand: delete-all never recurses (§8)")
-    check(f.exists("apps/gallery/Photos/._x.jpg")
-          and f.exists("apps/gallery/Photos/%s.jpg" % ("n" * 59)),
+    check(f.exists("images/album_app/._x.jpg")
+          and f.exists("images/album_app/%s.jpg" % ("n" * 59)),
           "the hidden name and the 60-byte name stand, and are two of the three kept")
-    check(not f.exists("apps/gallery/cache/index.bin")
-          and not f.exists("apps/gallery/cache/crops.json"),
+    check(not f.exists("images/album_app/.cache/index.bin")
+          and not f.exists("images/album_app/.cache/crops.json"),
           "the whole cache goes, the worker's own files with it (§2's line for delete-all)")
 
     # the fake clock 1.5 s per call: "more" after the third, then the repeats drain it.
     f.reset()
     for i in range(1, 6):
-        f.file("apps/gallery/Photos/p%d.jpg" % i, 20)
+        f.file("images/album_app/p%d.jpg" % i, 20)
     f.knob("now=0 step=1500000")
     a = f.call(URIS["delete-all"], method="POST")
     n = int(pd(a.get("body", "")).split(b'"photos":')[1].split(b",")[0])
@@ -3460,7 +3558,7 @@ def ck_httpx8(f):
 
     # a Photos/ that is not there at all is empty, and says so.
     f.reset()
-    f.rmdir("apps/gallery/Photos")
+    f.rmdir("images/album_app")
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("body", "")) == b'{"state":"deleted","photos":0,"cache":0,"kept":0,"failed":0}',
           "a Photos/ folder that is not there is empty, not an error (§6)")
@@ -3468,7 +3566,7 @@ def ck_httpx8(f):
     # the batch rule, counted: sixty-four names to a hold.
     f.reset()
     for i in range(70):
-        f.file("apps/gallery/Photos/b%02d.jpg" % i, 4)
+        f.file("images/album_app/b%02d.jpg" % i, 4)
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("body", "")) == b'{"state":"deleted","photos":70,"cache":0,"kept":0,"failed":0}',
           "seventy names is two batches of the readdir rule, and all seventy go (§7)")
@@ -3516,17 +3614,17 @@ def ck_httpx9(f):
     # item 3: a directory is not a photo, and a refused unlink touches nothing else.
     f.knob("qerr=0")
     f.reset()
-    f.file("apps/gallery/Photos/sub/inner.jpg", 10)
+    f.file("images/album_app/sub/inner.jpg", 10)
     a = f.call(URIS["delete"], "name=sub", method="POST")
     check(pd(a.get("status", "")) == b"404 Not Found"
           and pd(a.get("body", "")) == b'{"error":"no photo by that name"}'
           and a.get("nunlink") == "0" and a.get("quies") == "0" and a.get("resume") == "0"
-          and f.exists("apps/gallery/Photos/sub"),
+          and f.exists("images/album_app/sub"),
           "delete of a directory is the 404, and the unlink is never attempted (item 3)")
     f.reset()
-    f.file("apps/gallery/Photos/d.jpg", 300)
+    f.file("images/album_app/d.jpg", 300)
     k = f.key("d.jpg", 300)
-    f.file("apps/gallery/cache/%s.jpg" % k, 20)
+    f.file("images/album_app/.cache/%s.jpg" % k, 20)
     f.row("d.jpg", 300)
     f.knob("uf=d.jpg")
     a = f.call(URIS["delete"], "name=d.jpg", method="POST")
@@ -3535,18 +3633,18 @@ def ck_httpx9(f):
           and a.get("nunlink") == "1" and a.get("cs") == "0" and a.get("inval") == "0"
           and a.get("resume") == "1",
           "a card that refuses the unlink answers 500, resumed, and touched nothing else (item 3)")
-    check(f.exists("apps/gallery/Photos/d.jpg") and f.exists("apps/gallery/cache/%s.jpg" % k),
+    check(f.exists("images/album_app/d.jpg") and f.exists("images/album_app/.cache/%s.jpg" % k),
           "the photo and its caches all still stand after the refused delete (item 3)")
 
     # item 3 again, delete-all's shape: the failed file is not counted deleted.
     f.reset()
     for i in (1, 2, 3):
-        f.file("apps/gallery/Photos/p%d.jpg" % i, 20)
+        f.file("images/album_app/p%d.jpg" % i, 20)
     f.knob("uf=p2.jpg")
     a = f.call(URIS["delete-all"], method="POST")
     b9 = pd(a.get("body", ""))
     check(b'"failed":1' in b9 and b'"photos":2' in b9 and b'"state":"deleted"' in b9
-          and a.get("resume") == "1" and a.get("inval") == "1" and f.exists("apps/gallery/Photos/p2.jpg"),
+          and a.get("resume") == "1" and a.get("inval") == "1" and f.exists("images/album_app/p2.jpg"),
           "delete-all counts the refused unlink in failed, not in photos (item 3) %r" % b9[:90])
     f.knob("now=0 step=4100000")              # the budget, but only one file is left
     a = f.call(URIS["delete-all"], method="POST")
@@ -3557,7 +3655,7 @@ def ck_httpx9(f):
     # item 6: the budget stops the whole walk, not just the unlinks in this batch.
     f.reset()
     for i in range(70):
-        f.file("apps/gallery/Photos/b%02d.jpg" % i, 4)
+        f.file("images/album_app/b%02d.jpg" % i, 4)
     f.knob("now=0 step=4100000")
     a = f.call(URIS["delete-all"], method="POST")
     check(pd(a.get("body", "")) == b'{"state":"more","photos":1,"cache":0,"kept":0,"failed":0}'
@@ -3572,8 +3670,8 @@ def ck_httpx9(f):
     check(pd(a.get("status", "")) == b"500 Internal Server Error"
           and pd(a.get("body", "")) == b'{"error":"the card refused the write"}'
           and a.get("nrename") == "0" and b"orig.tmp" in pd(a.get("un", ""))
-          and not f.exists("apps/gallery/Photos/c4.jpg")
-          and not f.exists("apps/gallery/up/orig.tmp"),
+          and not f.exists("images/album_app/c4.jpg")
+          and not f.exists("images/album_app/.up/orig.tmp"),
           "a failed close at the commit is 500, the temp gone, the name never filed (item 4)")
 
     # item 5: a write that answers short is the card having no room, not a 500.
@@ -3583,7 +3681,7 @@ def ck_httpx9(f):
     a = f.call(URIS["add"], "name=c5.jpg&part=orig", method="POST")
     check(pd(a.get("status", "")) == b"507 Insufficient Storage"
           and pd(a.get("body", "")) == b'{"error":"the card filled up"}'
-          and a.get("nrename") == "0" and not f.exists("apps/gallery/Photos/c5.jpg"),
+          and a.get("nrename") == "0" and not f.exists("images/album_app/c5.jpg"),
           "a positive short write is 507 with the temp cleared (item 5)")
     f.reset()
     f.jpeg(40)
@@ -3613,7 +3711,7 @@ def ck_httpx9(f):
           and a.get("nabort") == "1" and a.get("rc") == "-1",
           "over the threshold the answer goes and the connection resets behind it (item 7)")
     f.reset()
-    f.file("apps/gallery/Photos/that.jpg", 300)
+    f.file("images/album_app/that.jpg", 300)
     f.jpeg(100000)
     f.knob("clen=100000 piece=60000")
     a = f.call(URIS["add"], "name=that.jpg&part=orig", method="POST")
@@ -3621,7 +3719,7 @@ def ck_httpx9(f):
           and a.get("rc") == "-1",
           "and so is the 409 that stands over a body nobody will read (item 7)")
     f.reset()
-    f.file("apps/gallery/Photos/that.jpg", 300)
+    f.file("images/album_app/that.jpg", 300)
     f.jpeg(4000)
     f.knob("clen=4000")
     a = f.call(URIS["add"], "name=that.jpg&part=orig", method="POST")
@@ -3643,6 +3741,90 @@ def run_all2(f):
     ck_httpx10(f)
     ck_httpx11(f)
     ck_httpx12(f)
+    ck_perm(f)
+
+
+def ck_perm(f):
+    """§71 rulings 3-5: every route works on the tree of the app whose token it carried, inside a
+    claimed window, and a page of one app never lists, reads, writes or deletes another's files."""
+    def st(a):
+        return pd(a.get("status", ""))
+
+    def bd(a):
+        return pd(a.get("body", ""))
+
+    # two apps' trees on one card; the route is album_app's
+    f.reset()
+    f.file("images/album_app/a.jpg", 400)
+    f.row("a.jpg", 400)
+    f.file("images/pb/x.jpg", 500)
+    kx = f.key("x.jpg", 500)
+    f.file("images/pb/.cache/%s.jpg" % kx, 300)
+    f.file("images/pb/.cache/%s.disc" % kx, 300)
+    for route, method, q in (("orig", "GET", "name=x.jpg"), ("preview", "GET", "name=x.jpg"),
+                             ("thumb", "GET", "name=x.jpg"), ("cropjpg", "GET", "name=x.jpg"),
+                             ("delete", "POST", "name=x.jpg")):
+        a = f.call(URIS[route], q, method=method)
+        check(a.get("foreign") == "0" and st(a) != b"200 OK" and f.exists("images/pb/x.jpg"),
+              "§71.3: %s of a name only another app holds touches nothing of its tree (%s %s)"
+              % (route, st(a), pd(a.get("foreignlast", ""))))
+    for hostile in ("..%2Fpb%2Fx.jpg", "%2E%2E%2Fpb%2Fx.jpg", "%2Fsd%2Fimages%2Fpb%2Fx.jpg",
+                    ".cache%2F" + kx + ".jpg", ".up%2Fx", "..%5Cpb%5Cx.jpg"):
+        a = f.call(URIS["orig"], "name=" + hostile)
+        check(st(a) in (b"400 Bad Request", b"404 Not Found") and a.get("foreign") == "0"
+              and a.get("opens") == "0",
+              "§71.3: a hostile name (%s) is refused as a name and opens nothing (%s)" % (hostile, st(a)))
+    a = f.call(URIS["delete-all"], method="POST")
+    check(st(a) == b"200 OK" and a.get("foreign") == "0" and f.exists("images/pb/x.jpg")
+          and f.exists("images/pb/.cache/%s.jpg" % kx) and not f.exists("images/album_app/a.jpg"),
+          "§71.3: delete-all empties the route app's tree and nothing of another's (%r)" % bd(a)[:80])
+    check(f.exists("images/album_app/.cache") and f.exists("images/album_app/.up"),
+          "§71.2: delete-all leaves the engine's own two folders standing")
+
+    # the same card, the other app's page: its routes touch only its own tree
+    f.reset()
+    f.file("images/album_app/a.jpg", 400)
+    f.file("images/pb/x.jpg", 500)
+    f.knob("rslug=pb")
+    a = f.call(URIS["delete-all"].replace("/album_app/", "/pb/"), method="POST")
+    check(a.get("foreign") == "0" and not f.exists("images/pb/x.jpg")
+          and f.exists("images/album_app/a.jpg") and pd(a.get("claimed", "")) == b"pb",
+          "§71.3: the other app's delete-all claims for it and empties its tree alone (%r)" % bd(a)[:80])
+
+    # the window: one claim, one unclaim, the handler's own error included
+    f.reset()
+    f.file("images/album_app/a.jpg", 400)
+    f.row("a.jpg", 400)
+    a = f.call(URIS["orig"], "name=nope.jpg")
+    check(a.get("claims") == "1" and a.get("unclaims") == "1" and st(a) == b"404 Not Found"
+          and pd(a.get("claimed", "")) == b"album_app",
+          "§71: a route claims the engine for its own app once and gives it back once, an error "
+          "answer included (%s claims=%s unclaims=%s)" % (st(a), a.get("claims"), a.get("unclaims")))
+    a = f.call(URIS["state"])
+    check(a.get("claims") == "1" and a.get("unclaims") == "1", "§71: so does a read of the state")
+    for rc, status, body in ((0x103, b"409 Conflict", b'{"error":"another photo app is on the glass"}'),
+                             (0x107, b"503 Service Unavailable",
+                              b'{"error":"the photo engine is busy: try again"}'),
+                             (0x101, b"503 Service Unavailable", b'{"error":"no photo engine"}')):
+        f.knob("claimrc=%d" % rc)
+        a = f.call(URIS["orig"], "name=a.jpg")
+        check(st(a) == status and bd(a) == body and a.get("unclaims") == "0" and a.get("opens") == "0",
+              "§71: a claim refused (%#x) answers %s %s, the handler never runs, nothing is owed back"
+              % (rc, status.decode(), body.decode()))
+    f.knob("claimrc=0")
+    f.knob("rslug=-")
+    a = f.call(URIS["orig"], "name=a.jpg")
+    check(st(a) == b"404 Not Found" and bd(a) == b'{"error":"no route"}' and a.get("claims") == "0",
+          "§71: with no route slug the route answers 404 and claims nothing")
+
+    # the root album is the route app's own title, "Photos" when it has none
+    f.reset()
+    f.alb("", 3)
+    a = f.call(URIS["state"])
+    check(b'{"name":"Gallery","count":3' in bd(a), "§71: the root album wears the app's title (%r)" % bd(a)[:60])
+    f.knob("title=-")
+    a = f.call(URIS["state"])
+    check(b'{"name":"Photos","count":3' in bd(a), "§71: an app with no title calls its root Photos (%r)" % bd(a)[:60])
 
 
 def ck_httpx5(f):
@@ -3670,7 +3852,7 @@ def ck_httpx5(f):
           "not one recv inside a hold, and the lock never nested")
     check(a.get("nmkdir") == "4" and a.get("req") == "0",
           "the up/ chain is made with its parents, and part=orig queues nothing (§7.9)")
-    check(f.read("apps/gallery/Photos/probe.jpg") == f.jbytes(40),
+    check(f.read("images/album_app/probe.jpg") == f.jbytes(40),
           "the bytes stand where the answer says they do")
     check(a.get("holds") == "5",
           "five holds for the whole route: stat, dirs, temp open, write, commit (got %s)"
@@ -3685,7 +3867,7 @@ def ck_httpx5(f):
     check(pd(a.get("status", "")) == b"200 OK" and b'"bytes":600000' in pd(a.get("body", ""))
           and b'"queued":false' in pd(a.get("body", "")),
           "a 600 kB orig answers §6's written document with its own count")
-    check(f.read("apps/gallery/Photos/big.jpg") == f.jbytes(600000),
+    check(f.read("images/album_app/big.jpg") == f.jbytes(600000),
           "600 kB in 1460-byte pieces lands byte-identical (§2.8)")
     check(int(a.get("nwrite")) == 19 and int(a.get("note")) >= 19 and a.get("wmax") == "32768",
           "nineteen writes, each after a note_write and each at most 32768 bytes (got %s/%s/%s)"
@@ -3696,7 +3878,7 @@ def ck_httpx5(f):
           % a.get("pagecards"))
     check(a.get("req") == "0" and a.get("viol") == "0" and a.get("maxdepth") == "1",
           "part=orig queued nothing, and four hundred recvs never once rode inside a hold")
-    check(not f.exists("apps/gallery/up/orig.tmp"), "and the temp is gone behind it")
+    check(not f.exists("images/album_app/.up/orig.tmp"), "and the temp is gone behind it")
 
     # the name twice and the part wrong in every shape §8 names, all before any card work.
     for q, why in (
@@ -3725,18 +3907,18 @@ def ck_httpx5(f):
     a = f.call(URIS["add"], "name=a%252Fb.jpg&part=orig", method="POST")
     check(pd(a.get("status", "")) == b"200 OK" and b'"name":"a%2Fb.jpg"' in pd(a.get("body", ""))
           and pd(a.get("rn", "")) == b"orig.tmp>a%2Fb.jpg"
-          and f.read("apps/gallery/Photos/a%2Fb.jpg") == f.jbytes(8),
+          and f.read("images/album_app/a%2Fb.jpg") == f.jbytes(8),
           "a%%252F decodes once to a literal `a%2Fb.jpg`: written as one name, not a directory")
 
     # gal8 (owner 2026-11-20): an upload names its album, `<album>/<name>`, and lands in it.
     f.reset()
-    f.mkd("apps/gallery/Photos/Timi")
+    f.mkd("images/album_app/Timi")
     f.jpeg(8)
     f.knob("clen=8")
     a = f.call(URIS["add"], "name=Timi%2Fa.jpg&part=orig", method="POST")
     check(pd(a.get("status", "")) == b"200 OK" and b'"name":"Timi/a.jpg"' in pd(a.get("body", ""))
-          and f.read("apps/gallery/Photos/Timi/a.jpg") == f.jbytes(8)
-          and not f.exists("apps/gallery/Photos/a.jpg"),
+          and f.read("images/album_app/Timi/a.jpg") == f.jbytes(8)
+          and not f.exists("images/album_app/a.jpg"),
           "an upload to Timi/a.jpg is filed straight into the album, not the root")
     check(b'"key":"%s"' % f.key("Timi/a.jpg", 8).encode() in pd(a.get("body", "")),
           "and keyed by its display path, the key the walk will give it")
@@ -3745,7 +3927,7 @@ def ck_httpx5(f):
           "the landed original is listed at once (note_added, its path and size), with no "
           "conversion queued and no card lock held")
     f.reset()
-    f.mkd("apps/gallery/Photos/Timi")
+    f.mkd("images/album_app/Timi")
     f.jpeg(8)
     f.knob("clen=8")
     a = f.call(URIS["add"], "name=timi%2Fb.jpg&part=orig", method="POST")
@@ -3758,11 +3940,11 @@ def ck_httpx5(f):
     a = f.call(URIS["add"], "name=Nope%2Fa.jpg&part=orig", method="POST")
     check(pd(a.get("status", "")) == b"404 Not Found"
           and pd(a.get("body", "")) == b'{"error":"no such album"}'
-          and a.get("nwrite") == "0" and not f.exists("apps/gallery/Photos/Nope"),
+          and a.get("nwrite") == "0" and not f.exists("images/album_app/Nope"),
           "an album the card does not hold is 404 no such album: nothing written, no folder made")
     check(a.get("noted") == "0", "and nothing is listed for it")
     f.reset()
-    f.file("apps/gallery/Photos/a.jpg", 300)
+    f.file("images/album_app/a.jpg", 300)
     f.jpeg(8)
     f.knob("clen=8")
     a = f.call(URIS["add"], "name=a.jpg&part=preview", method="POST")
@@ -3876,7 +4058,7 @@ def ck_httpx5(f):
                       ("clen=40 piece=16 recvrc=-1", "recv failed"),
                       ("clen=40 piece=16 recvrc=-3", "recv timed out")):
         f.reset()
-        f.file("apps/gallery/Photos/keep.jpg", 77)
+        f.file("images/album_app/keep.jpg", 77)
         f.jpeg(40)
         f.knob(knob)
         a = f.call(URIS["add"], "name=keep.jpg&part=preview", method="POST")
@@ -3885,7 +4067,7 @@ def ck_httpx5(f):
               and a.get("nwrite") == "0" and a.get("nrename") == "0"
               and pd(a.get("un", "")).count(b"preview.tmp") == 2 and a.get("viol") == "0",
               "an upload %s is 400 aborted, the temp gone, nothing renamed (§8)" % why)
-        check(f.read("apps/gallery/Photos/keep.jpg") == pat(77),
+        check(f.read("images/album_app/keep.jpg") == pat(77),
               "and the (c) that stood there is byte-identical")
 
     # the body that stops before the first byte: the same 400, the same clean-up.
@@ -3908,7 +4090,7 @@ def ck_httpx5(f):
           and pd(a.get("body", "")) == b'{"error":"the card filled up"}'
           and a.get("nwrite") == "2" and a.get("nrename") == "0"
           and pd(a.get("un", "")).count(b"orig.tmp") == 2
-          and not f.exists("apps/gallery/Photos/two.jpg"),
+          and not f.exists("images/album_app/two.jpg"),
           "the card filling on the second write is 507, the temp gone, the first piece not filed (§8)")
 
     # a body that is not a JPEG: 415, and not one byte written.
@@ -3949,8 +4131,8 @@ def ck_httpx5(f):
         check(pd(a.get("status", "")) == code and pd(a.get("body", "")) == temp_gone
               and b"ref.jpg" not in pd(a.get("rn", ""))
               and b"orig.tmp" in pd(a.get("un", ""))
-              and not f.exists("apps/gallery/Photos/ref.jpg") and a.get("viol") == "0"
-              and not os.path.exists(os.path.join(f.root(), "apps/gallery/up/orig.tmp")),
+              and not f.exists("images/album_app/ref.jpg") and a.get("viol") == "0"
+              and not os.path.exists(os.path.join(f.root(), "images/album_app/.up/orig.tmp")),
               "add with %s: %s, no name filed and no temp left standing (§8)"
               % (why, code.decode().split()[0]))
 
@@ -3974,7 +4156,7 @@ def ck_httpx5(f):
     check(pd(a.get("status", "")) == b"409 Conflict"
           and pd(a.get("body", "")) == b'{"error":"a photo by that name is already on the card"}'
           and a.get("nrename") == "0" and pd(a.get("un", "")) == b"orig.tmp,orig.tmp"
-          and f.read("apps/gallery/Photos/race.jpg") == b"0123456789",
+          and f.read("images/album_app/race.jpg") == b"0123456789",
           "a USB host that wins the race keeps its own file and gets the 409, the temp dropped")
 
     # preview and crop of a photo that is not there, and of one that is: §6's two answers.
@@ -3987,7 +4169,7 @@ def ck_httpx5(f):
           and a.get("nmkdir") == "0" and a.get("nwrite") == "0",
           "part=preview with no original is 404 before the temp exists (§7.4)")
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     kp = f.key("p.jpg", 444)
     f.jpeg(444)
     f.knob("clen=444 piece=100000")
@@ -3996,7 +4178,7 @@ def ck_httpx5(f):
           and pd(a.get("un", "")) == b"preview.tmp," + kp.encode() + b".jpg"
           and pd(a.get("whead", "")) == b"FFD8FF",
           "the preview's key comes from the original's stat, and FAT's no-replace unlink goes first")
-    check(f.read("apps/gallery/cache/%s.jpg" % kp) == f.jbytes(444),
+    check(f.read("images/album_app/.cache/%s.jpg" % kp) == f.jbytes(444),
           "and the file is where the preview route will look for it")
     f.jpeg(100)
     f.knob("clen=100")
@@ -4012,13 +4194,13 @@ def ck_httpx5(f):
           "a full queue does not undo the write: 200 written, queued false")
 
     # a preview that replaces the cache file the worker already wrote: unlink, then rename (§7.8).
-    f.file("apps/gallery/cache/%s.jpg" % kp, 9)
+    f.file("images/album_app/.cache/%s.jpg" % kp, 9)
     f.jpeg(64)
     f.knob("clen=64")
     a = f.call(URIS["add"], "name=p.jpg&part=preview", method="POST")
     check(pd(a.get("status", "")) == b"200 OK"
           and pd(a.get("un", "")).count(kp.encode() + b".jpg") == 1
-          and f.read("apps/gallery/cache/%s.jpg" % kp) == f.jbytes(64),
+          and f.read("images/album_app/.cache/%s.jpg" % kp) == f.jbytes(64),
           "a second preview replaces the worker's file: the unlink comes first, then the rename")
 
     # two pages, interleaved part by part: every part under its own photo's key (§8).
@@ -4047,7 +4229,7 @@ def ck_httpx6(f):
     """§7's crop POST: the body's grammar through the route, the size rule, the save's answers."""
     body = '{"size":444,"cx":0.5,"cy":0.25,"zoom":1.5,"rot":1}'
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     f.body(body)
     f.knob("clen=%d" % len(body))
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
@@ -4062,7 +4244,7 @@ def ck_httpx6(f):
 
     ab = '{"size":444,"auto":true}'
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     f.body(ab)
     f.knob("clen=%d" % len(ab))
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
@@ -4092,7 +4274,7 @@ def ck_httpx6(f):
              b'aaaa":1}', b'"error":"unknown field","field":"'),
     ):
         f.reset()
-        f.file("apps/gallery/Photos/p.jpg", 444)
+        f.file("images/album_app/p.jpg", 444)
         f.body(cb)
         f.knob("clen=%d" % len(cb))
         a = f.call(URIS["crop"], "name=p.jpg", method="POST")
@@ -4103,7 +4285,7 @@ def ck_httpx6(f):
 
     big = '{"size":444,"cx":0.5,"cy":0.5,"zoom":1,"rot":0' + " " * 300 + '}'
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     f.body(big)
     f.knob("clen=%d" % len(big))
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
@@ -4125,7 +4307,7 @@ def ck_httpx6(f):
           and a.get("holds") == "1" and a.get("cs") == "0",
           "crop for a name with no original is the shared 404, before any save (§7)")
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     short = '{"size":9,"cx":0.5,"cy":0.5,"zoom":1,"rot":0}'
     f.body(short)
     f.knob("clen=%d" % len(short))
@@ -4142,7 +4324,7 @@ def ck_httpx6(f):
             (-1, b"500 Internal Server Error", b'{"error":"the card refused the write"}'),
     ):
         f.reset()
-        f.file("apps/gallery/Photos/p.jpg", 444)
+        f.file("images/album_app/p.jpg", 444)
         f.body(body)
         f.knob("clen=%d csv=%d" % (len(body), csv))
         a = f.call(URIS["crop"], "name=p.jpg", method="POST")
@@ -4151,21 +4333,21 @@ def ck_httpx6(f):
               "crop_save's %s is §7's answer, and it queues nothing after a failed save"
               % code.decode())
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     f.body(body)
     f.knob("clen=%d reqrc=257" % len(body))
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
     check(pd(a.get("status", "")) == b"200 OK" and b'"queued":false' in pd(a.get("body", "")),
           "the row saved and the queue was full: 200 saved, queued false")
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     f.body(body)
     f.knob("clen=%d piece=8" % len(body))
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
     check(pd(a.get("status", "")) == b"200 OK" and int(a.get("nrecv")) >= 5,
           "a crop body that arrives in many pieces is still read whole (§7.7's rule for crop too)")
     f.reset()
-    f.file("apps/gallery/Photos/p.jpg", 444)
+    f.file("images/album_app/p.jpg", 444)
     f.body(body)
     f.knob("clen=%d piece=8 stopat=1" % len(body))
     a = f.call(URIS["crop"], "name=p.jpg", method="POST")
@@ -4178,16 +4360,16 @@ def ck_httpx6(f):
 def ck_httpx7(f):
     """§6's delete: its own files and only its own, in the order a stale row makes safe."""
     f.reset()
-    f.file("apps/gallery/Photos/d.jpg", 300)
+    f.file("images/album_app/d.jpg", 300)
     k = f.key("d.jpg", 300)
     for e in (".disc", ".peek", ".th", ".jpg"):   # no .crop.jpg: it was never made, is not counted
-        f.file("apps/gallery/cache/%s%s" % (k, e), 8)
+        f.file("images/album_app/.cache/%s%s" % (k, e), 8)
     ksib = f.key("d.jpgx", 77)                                # a photo whose name is ours + a suffix
     knbr = k[:11] + ("0" if k[11] != "0" else "1")            # a key sharing our first 11 hex digits
-    f.file("apps/gallery/Photos/d.jpgx", 77)
+    f.file("images/album_app/d.jpgx", 77)
     for e in (".disc", ".th", ".jpg", ".crop.jpg"):
-        f.file("apps/gallery/cache/%s%s" % (ksib, e), 8)
-        f.file("apps/gallery/cache/%s%s" % (knbr, e), 8)
+        f.file("images/album_app/.cache/%s%s" % (ksib, e), 8)
+        f.file("images/album_app/.cache/%s%s" % (knbr, e), 8)
     f.row("d.jpg", 300)
     a = f.call(URIS["delete"], "name=d.jpg", method="POST")
     check(pd(a.get("status", "")) == b"200 OK"
@@ -4202,34 +4384,34 @@ def ck_httpx7(f):
           "six unlink attempts, each in its own hold, and not one file of another key")
     check(ksib.encode() not in pd(a.get("un", "")) and knbr.encode() not in pd(a.get("un", "")),
           "the suffix-name's four files and the 11-digit-prefix key's four all stand (§8)")
-    check(f.exists("apps/gallery/Photos/d.jpgx")
-          and all(f.exists("apps/gallery/cache/%s%s" % (kk, e))
+    check(f.exists("images/album_app/d.jpgx")
+          and all(f.exists("images/album_app/.cache/%s%s" % (kk, e))
                   for kk in (ksib, knbr) for e in (".disc", ".th", ".jpg", ".crop.jpg")),
           "and they are still on the card afterwards, every one of the eight")
     check(a.get("quies") == "1" and pd(a.get("qname", "")) == b"d.jpg" and a.get("resume") == "1"
           and a.get("inval") == "1" and a.get("viol") == "0",
           "the worker's photo is quiesced by name and resumed, the index invalidated once")
-    check(not f.exists("apps/gallery/Photos/d.jpg"), "the original is off the card")
+    check(not f.exists("images/album_app/d.jpg"), "the original is off the card")
 
     # a served index that still names an older key: its four files go too, and no more.
     f.reset()
-    f.file("apps/gallery/Photos/e.jpg", 300)
+    f.file("images/album_app/e.jpg", 300)
     now, stale = f.key("e.jpg", 300), f.key("e.jpg", 111)
     for kk in (now, stale):
         for e in (".disc", ".peek", ".th", ".jpg", ".crop.jpg"):
-            f.file("apps/gallery/cache/%s%s" % (kk, e), 8)
+            f.file("images/album_app/.cache/%s%s" % (kk, e), 8)
     f.row("e.jpg", 111)                                        # the index lies about the size
     a = f.call(URIS["delete"], "name=e.jpg", method="POST")
     check(pd(a.get("body", "")) == b'{"state":"deleted","name":"e.jpg","files":11}',
           "the stale row's key's files go as well: six plus five (§7)")
     check(pd(a.get("un", "")).count(stale.encode()) == 5, "and exactly the old key's five, by the row")
-    check(not f.exists("apps/gallery/cache/%s.peek" % stale)
-          and not f.exists("apps/gallery/cache/%s.peek" % now),
+    check(not f.exists("images/album_app/.cache/%s.peek" % stale)
+          and not f.exists("images/album_app/.cache/%s.peek" % now),
           "no quick look survives the photo it was cut from, current key or superseded one")
 
     # a crop row that will not clear is the log's business, not the answer's.
     f.reset()
-    f.file("apps/gallery/Photos/d.jpg", 300)
+    f.file("images/album_app/d.jpg", 300)
     f.row("d.jpg", 300)
     f.knob("csv=263")
     a = f.call(URIS["delete"], "name=d.jpg", method="POST")
@@ -4245,18 +4427,18 @@ def ck_httpx7(f):
           and a.get("holds") == "1",
           "delete of a name not on the card is 404 with the index invalidated anyway (§8)")
     f.reset()
-    f.file("apps/gallery/Photos/d.jpg", 300)
+    f.file("images/album_app/d.jpg", 300)
     f.knob("qrc=263")
     a = f.call(URIS["delete"], "name=d.jpg", method="POST")
     check(pd(a.get("status", "")) == b"503 Service Unavailable"
           and pd(a.get("body", "")) ==
               b'{"error":"the gallery is busy with that photo","retry":"later"}'
           and a.get("nunlink") == "0" and a.get("resume") == "1" and a.get("inval") == "0"
-          and f.exists("apps/gallery/Photos/d.jpg"),
+          and f.exists("images/album_app/d.jpg"),
           "quiesce timing out is 503, nothing removed, the worker resumed (§8)")
     for knob in ("mounted=0", "ensure=-1", "jobs=1", "theme=1"):
         f.reset()
-        f.file("apps/gallery/Photos/d.jpg", 300)
+        f.file("images/album_app/d.jpg", 300)
         f.knob(knob)
         a = f.call(URIS["delete"], "name=d.jpg", method="POST")
         check(pd(a.get("status", "")) == b"503 Service Unavailable" and a.get("holds") == "0"
@@ -4265,7 +4447,7 @@ def ck_httpx7(f):
     for q, why in (("name=a%2Fb%2Fc.jpg", b"not a photo name"), ("name=a%zzb.jpg", b"bad %-escape"),
                    ("name=d.jpg&name=e.jpg", b"more than once"), ("", b"name is missing")):
         f.reset()
-        f.file("apps/gallery/Photos/d.jpg", 300)
+        f.file("images/album_app/d.jpg", 300)
         a = f.call(URIS["delete"], q, method="POST")
         check(pd(a.get("status", "")) == b"400 Bad Request" and why in pd(a.get("body", ""))
               and a.get("holds") == "0" and a.get("quies") == "0",
@@ -4282,12 +4464,12 @@ def ck_httpx10(f):
     404 that would let it pass for correct."""
     def caches(k, *exts):
         for e in exts:
-            f.file("apps/gallery/cache/%s%s" % (k, e), 8)
+            f.file("images/album_app/.cache/%s%s" % (k, e), 8)
 
     # delete on the folded name: img_1.jpg's path, img_1.jpg's key's files, the answer's name.
     f.reset()
     f.knob("fat=1")
-    f.file("apps/gallery/Photos/img_1.jpg", 300)
+    f.file("images/album_app/img_1.jpg", 300)
     k = f.key("img_1.jpg", 300)
     caches(k, ".disc", ".th", ".jpg", ".crop.jpg")
     f.row("img_1.jpg", 300)
@@ -4305,15 +4487,15 @@ def ck_httpx10(f):
           and pd(a.get("qname", "")) == b"img_1.jpg" and pd(a.get("csname", "")) == b"img_1.jpg"
           and a.get("inval") == "1" and a.get("resume") == "1" and a.get("viol") == "0",
           "the worker is hushed by the row's name and the cache it clears is the row's key's")
-    check(not f.exists("apps/gallery/Photos/img_1.jpg")
-          and not any(f.exists("apps/gallery/cache/%s%s" % (k, e))
+    check(not f.exists("images/album_app/img_1.jpg")
+          and not any(f.exists("images/album_app/.cache/%s%s" % (k, e))
                       for e in (".disc", ".th", ".jpg", ".crop.jpg")),
           "nothing of the photo is left behind: no orphan .disc, .th, (c) or crop for a prune")
 
     # crop on the folded name: one row under img_2.jpg, one ask for img_2.jpg, one photo.
     f.reset()
     f.knob("fat=1")
-    f.file("apps/gallery/Photos/img_2.jpg", 444)
+    f.file("images/album_app/img_2.jpg", 444)
     f.row("img_2.jpg", 444)
     cb = '{"size":444,"cx":0.5,"cy":0.25,"zoom":1.5,"rot":1}'
     f.body(cb)
@@ -4331,10 +4513,10 @@ def ck_httpx10(f):
     # preview, cropjpg and orig on the folded name serve img_3.jpg's files.
     f.reset()
     f.knob("fat=1")
-    f.file("apps/gallery/Photos/img_3.jpg", 444)
+    f.file("images/album_app/img_3.jpg", 444)
     k3 = f.key("img_3.jpg", 444)
-    f.file("apps/gallery/cache/%s.jpg" % k3, 900)
-    f.file("apps/gallery/cache/%s.crop.jpg" % k3, 700)
+    f.file("images/album_app/.cache/%s.jpg" % k3, 900)
+    f.file("images/album_app/.cache/%s.crop.jpg" % k3, 700)
     f.row("img_3.jpg", 444)
     for uri, what, size in ((URIS["preview"], "its (c)", 900), (URIS["cropjpg"], "its (d)", 700)):
         a = f.call(uri, "name=IMG_3.JPG")
@@ -4353,7 +4535,7 @@ def ck_httpx10(f):
     # a name with no row — USB filed, never walked — proceeds as given, and deletes itself.
     f.reset()
     f.knob("fat=1")
-    f.file("apps/gallery/Photos/IMG_9.JPG", 300)
+    f.file("images/album_app/IMG_9.JPG", 300)
     k9 = f.key("IMG_9.JPG", 300)
     caches(k9, ".disc", ".th", ".jpg")
     f.row("other.jpg", 10)                              # an index that has run, and no row for it
@@ -4363,8 +4545,8 @@ def ck_httpx10(f):
           "a photo the walk has not seen yet still deletes, under the spelling it was handed: %s"
           % pd(a.get("body", ""))[:90])
     check(pd(a.get("qname", "")) == b"IMG_9.JPG" and pd(a.get("csname", "")) == b"IMG_9.JPG"
-          and not f.exists("apps/gallery/Photos/IMG_9.JPG")
-          and not any(f.exists("apps/gallery/cache/%s%s" % (k9, e))
+          and not f.exists("images/album_app/IMG_9.JPG")
+          and not any(f.exists("images/album_app/.cache/%s%s" % (k9, e))
                       for e in (".disc", ".th", ".jpg")),
           "a false answer changes nothing: the route proceeds with the name as it was given")
 
@@ -4374,7 +4556,7 @@ def ck_httpx10(f):
     f.reset()
     f.knob("fat=1")
     acc = "été.jpg"
-    f.file("apps/gallery/Photos/" + acc, 444)
+    f.file("images/album_app/" + acc, 444)
     for uri in (URIS["preview"], URIS["orig"], URIS["cropjpg"]):
         a = f.call(uri, "name=" + acc.replace("é", "É"))
         check(pd(a.get("status", "")) == b"400 Bad Request"
@@ -4383,14 +4565,14 @@ def ck_httpx10(f):
               % uri.rsplit("/", 1)[1])
     a = f.call(URIS["delete"], "name=" + acc.replace("é", "É"), method="POST")
     check(pd(a.get("status", "")) == b"400 Bad Request" and a.get("nunlink") == "0"
-          and f.exists("apps/gallery/Photos/" + acc),
+          and f.exists("images/album_app/" + acc),
           "and delete leaves the file standing: the non-ASCII limit is the name rule's, as today")
 
     # add is NOT canonicalised: it names a file not on the card yet, and §7.4's stat is FAT's
     # own, so a name the card holds in another case is the 409 it always was.
     f.reset()
     f.knob("fat=1")
-    f.file("apps/gallery/Photos/img_1.jpg", 300)
+    f.file("images/album_app/img_1.jpg", 300)
     f.row("img_1.jpg", 300)
     f.jpeg(40)
     f.knob("clen=40")
@@ -4400,14 +4582,14 @@ def ck_httpx10(f):
           and a.get("nwrite") == "0" and a.get("nrename") == "0" and a.get("nmkdir") == "0"
           and a.get("holds") == "1" and pd(a.get("rn", "")) == b"",
           "add of the folded name over a file FAT opens is §7's 409, before a temp is made")
-    check(f.read("apps/gallery/Photos/img_1.jpg") == pat(300),
+    check(f.read("images/album_app/img_1.jpg") == pat(300),
           "and the photo the card holds is untouched by the refused upload")
 
     # the key proves the same refusal's shape: part=preview on that name is keyed by the bytes the
     # page sent, because add never speaks the row's spelling.
     f.reset()
     f.knob("fat=1")
-    f.file("apps/gallery/Photos/img_5.jpg", 300)
+    f.file("images/album_app/img_5.jpg", 300)
     f.row("img_5.jpg", 300)
     f.jpeg(60)
     f.knob("clen=60")
@@ -4432,15 +4614,15 @@ def ck_httpx10(f):
     check(pd(a.get("status", "")) == b"200 OK"
           and b'"name":"IMG_6.JPG"' in pd(a.get("body", "")) and k6.encode() in pd(a.get("body", ""))
           and pd(a.get("rn", "")) == b"orig.tmp>IMG_6.JPG"
-          and f.exists("apps/gallery/Photos/IMG_6.JPG"),
+          and f.exists("images/album_app/IMG_6.JPG"),
           "add files the name the page sent under a stale row, not the row's case: %s"
           % pd(a.get("body", ""))[:110])
 
 
 EXTS5 = (".disc", ".peek", ".th", ".jpg", ".crop.jpg")
 AB_ROUTES = ("album-create", "album-rename", "album-delete", "photo-move", "photo-copy")
-PH = "apps/gallery/Photos/"
-CA = "apps/gallery/cache/"
+PH = "images/album_app/"
+CA = "images/album_app/.cache/"
 
 
 def ab_call(f, route, obj=None, raw=None, clen=None):
@@ -4449,7 +4631,7 @@ def ab_call(f, route, obj=None, raw=None, clen=None):
     data = raw if raw is not None else json.dumps(obj, ensure_ascii=False).encode()
     f.body(data)
     f.knob("clen=%d" % (len(data) if clen is None else clen))
-    return f.call("/api/v1/apps/gallery/" + route, method="POST")
+    return f.call("/api/v1/apps/album_app/" + route, method="POST")
 
 
 def ab_ok(a, body, why):
@@ -4491,7 +4673,7 @@ def ck_httpx12(f):
     # ---- the doors: five POST rows; a GET of each is not a route.
     for r in AB_ROUTES:
         f.reset()
-        a = f.call("/api/v1/apps/gallery/" + r)
+        a = f.call("/api/v1/apps/album_app/" + r)
         check(a.get("found") == "0", "%s answers POST only (a GET is not routed)" % r)
 
     # ---- the body: crop's gate and grammar, refused before any card call.
@@ -4912,7 +5094,7 @@ def ck_httpx12(f):
     want_pieces = sum((n + 32767) // 32768 + 1 for n in [70000] + [40000 + i for i in range(5)])
     check(a.get("pagecards") == str(want_pieces),
           "every piece of the copy renews the page's lease: %s of %d" % (a.get("pagecards"), want_pieces))
-    check(int(a.get("wmax", "0")) <= 32768 and not f.exists("apps/gallery/up/copy.tmp"),
+    check(int(a.get("wmax", "0")) <= 32768 and not f.exists("images/album_app/.up/copy.tmp"),
           "one 32 KB piece per hold, and the temp never outlives the call")
     copy_world()
     f.knob("free=%d" % (70000 + 5 * 40000 + 8 * 1024 * 1024 - 1))
@@ -4938,21 +5120,21 @@ def ck_httpx12(f):
           "photo-copy whose cache copy fails")
     check(f.read(PH + "Trips/p1.jpg") == pat(70000) and cache_at(f, nk) == []
           and cache_at(f, k) == list(EXTS5) and pd(a.get("ielast", "")) == b"6|p1.jpg|Trips/p1.jpg"
-          and not f.exists("apps/gallery/up/copy.tmp"),
+          and not f.exists("images/album_app/.up/copy.tmp"),
           "UN-CACHE: the copy stands with no cache file at all and goes in PENDING (COPY_BARE)")
     k = copy_world()
     f.knob("wat=2 werr=5")                           # the original's second piece
     a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
     ab_no(a, "500", "the card refused the write", "photo-copy whose original's copy fails",
           untouched=False)
-    check(not f.exists(PH + "Trips/p1.jpg") and not f.exists("apps/gallery/up/copy.tmp")
+    check(not f.exists(PH + "Trips/p1.jpg") and not f.exists("images/album_app/.up/copy.tmp")
           and a.get("ie") == "0" and a.get("ncarry") == "0"
           and cache_at(f, nk) == [], "…no copy, no temp, no cache under the copy's key")
     copy_world()
     f.knob("wshort=100")                             # FAT's answer to a full card
     a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
     ab_no(a, "507", "card full", "photo-copy that the card fills under", untouched=False)
-    check(not f.exists(PH + "Trips/p1.jpg") and not f.exists("apps/gallery/up/copy.tmp")
+    check(not f.exists(PH + "Trips/p1.jpg") and not f.exists("images/album_app/.up/copy.tmp")
           and a.get("ie") == "0", "…and leaves no half copy, no temp, no index edit")
     copy_world()
     f.knob("ccrc=-1")
@@ -4967,7 +5149,7 @@ def ck_httpx12(f):
     a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "Trips", "to": ""})
     ab_no(a, "409", "photo exists", "photo-copy whose target is filed while it streams",
           untouched=False)
-    check(f.read(PH + "p1.jpg") == b"0123456789" and not f.exists("apps/gallery/up/copy.tmp")
+    check(f.read(PH + "p1.jpg") == b"0123456789" and not f.exists("images/album_app/.up/copy.tmp")
           and a.get("ie") == "0", "…the host's file stands, the temp is gone, nothing is indexed")
     k = copy_world(500, (".disc",))
     a = ab_call(f, "photo-copy", {"name": "p1.jpg", "from": "", "to": "Trips"})
@@ -5274,14 +5456,18 @@ def ck_lints():
     got = rows_of(raw)
     check(got == want, "the table is §6's seventeen routes in order and no others (%r)" % (got,))
     check([m.group(3) for m in ROWS.finditer(raw)] ==
-          ["h_gal_" + p.replace("-", "_") for p, _ in want],
+          ["h_gal_" + p.replace("-", "_") + "_r" for p, _ in want],
           "every row's handler is the one its path names")
     check("httpd_uri_t" not in raw and "httpd_register_uri_handler" not in raw
           and '{ .uri = "' not in raw,
           "the file never touches httpd's raw table again (gal3-6)")
-    check(re.search(r'orb_page_routes_add\(\s*"gallery",\s*s_routes,\s*\n?\s*sizeof s_routes',
-                    raw) is not None,
-          "the ten go up as one table under the gallery slug (§3.4)")
+    check(re.search(r'orb_page_routes_add_cap\(\s*CAP_PHOTOS,\s*s_routes,\s*\n?\s*sizeof s_routes',
+                    raw) is not None and re.search(r'orb_page_routes_add\(', raw) is None,
+          "§71.4: the table goes up as one, for the photos permission, and never by slug")
+    for p, _ in want:
+        h = "h_gal_" + p.replace("-", "_")
+        check(("GAL_ROUTED(%s)" % h) in raw,
+              "§71: %s runs inside the route window (claim, handler, unclaim)" % h)
     check(re.search(r"esp_err_t orb_photo_http_init\(void\)", raw) is not None
           and re.search(r"\(void\)server", raw) is None,
           "the door is orb_photo_http_init(void), server-free")
@@ -5339,7 +5525,7 @@ def ck_tzcount(tmp):
     with open(os.path.join(t, "main", "net", "orb_net.c"), "w") as f:
         f.write(old)
     gal_old = "\n".join(
-        "        { .uri = \"/api/v1/apps/gallery/%s\", .method = HTTP_GET, .handler = h_x }," % p
+        "        { .uri = \"/api/v1/apps/album_app/%s\", .method = HTTP_GET, .handler = h_x }," % p
         for p in ("list", "preview", "cropjpg", "orig", "add", "crop", "delete", "delete-all"))
     with open(os.path.join(t, "main", "gallery", "orb_photo_http.c"), "w") as f:
         f.write(gal_old)                                       # the shape gal3-6 removed
@@ -5352,6 +5538,22 @@ def ck_tzcount(tmp):
 
 
 MUTATIONS2 = [
+    ("§71: the route window skips the claim",
+     "    const esp_err_t c = orb_photo_claim(slug);", "    const esp_err_t c = ESP_OK;"),
+    ("§71: a route builds its folder from another app's slug",
+     "    if (!orb_photo_tree_dir(out, ORB_PHOTO_TREE_DIR_MAX, gal_rslug(), part)) out[0] = '\\0';",
+     "    if (!orb_photo_tree_dir(out, ORB_PHOTO_TREE_DIR_MAX, \"pb\", part)) out[0] = '\\0';"),
+    ("§71: the claim is not given back",
+     "    const esp_err_t e = handler(req);\n    orb_photo_unclaim();", "    const esp_err_t e = handler(req);"),
+    ("§71: a refused claim runs the handler anyway",
+     "    if (c == ESP_ERR_INVALID_STATE)\n        return gal_refuse(req, \"409 Conflict\"",
+     "    if (c == 12345)\n        return gal_refuse(req, \"409 Conflict\""),
+    ("§71: the root album is the literal Gallery",
+     "    return (a != NULL && a->title != NULL && a->title[0]) ? a->title : \"Photos\";",
+     "    (void)a;\n    return \"Gallery\";"),
+    ("§71: delete-all counts the engine's own folders as kept",
+     "                if (di == 0 && orb_photo_tree_engine_dir(gal_batch[i]))\n                    continue;",
+     "                if (0)\n                    continue;"),
     ("thumb serves the preview's file (ruling 29's 18 KB becomes 80-195 KB again)",
      '    const esp_err_t r = gal_serve_cached(req, canon, ".th", "application/octet-stream",',
      '    const esp_err_t r = gal_serve_cached(req, canon, ".jpg", "application/octet-stream",'),
@@ -5449,10 +5651,10 @@ MUTATIONS2 = [
      "count, ORB_GAL_MAX_FILES, orb_photo_unnamed(), orb_photo_gen());",
      "count, 0, orb_photo_unnamed(), orb_photo_gen());"),
     ("the registry's refusal of the whole table is swallowed",
-     "    if (rc != ESP_OK)\n        ESP_LOGE(TAG, \"gallery: routes add: %s\", esp_err_to_name(rc));\n    return rc;",
+     "    if (rc != ESP_OK)\n        ESP_LOGE(TAG, \"photo routes add: %s\", esp_err_to_name(rc));\n    return rc;",
      "    (void)rc;\n    return ESP_OK;"),
     ("one table row never goes up",
-     "    { \"orig\",       HTTP_GET,  h_gal_orig },\n", ""),
+     "    { \"orig\",       HTTP_GET,  h_gal_orig_r },\n", ""),
     ("orig gates before it judges the name",
      r'''    if (!gal_name(req, query, name)) return gal_after();
     char canon[ORB_GAL_NAME_MAX];
@@ -5460,7 +5662,7 @@ MUTATIONS2 = [
     if (!gal_card_gate(req)) return gal_after();
 
     char path[ORB_GAL_NAME_MAX + 48];
-    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
+    if (snprintf(path, sizeof path, "%s/%s", GAL_ORIG(), canon) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
     const size_t l = strlen(canon);''',
      r'''    if (!gal_card_gate(req)) return gal_after();
@@ -5469,7 +5671,7 @@ MUTATIONS2 = [
     orb_photo_canon_name(name, canon);
 
     char path[ORB_GAL_NAME_MAX + 48];
-    if (snprintf(path, sizeof path, "%s/%s", orb_photo_photos_dir(), canon) < 0)
+    if (snprintf(path, sizeof path, "%s/%s", GAL_ORIG(), canon) < 0)
         return gal_err(req, "400 Bad Request", "{\"error\":\"not a photo name\"}");
     const size_t l = strlen(canon);'''),
     ("the refused declared write answers a stranger's body",
@@ -5618,9 +5820,9 @@ MUTATIONS2 = [
     ("delete never asks the worker to stand aside",
      '    if (orb_photo_quiesce(canon, 3000) == ESP_ERR_TIMEOUT) {', '    if (false) {'),
     ("a cache unlink is handed a prefix of the key",
-     '        if (!orb_photo_cache_path(key, ext[i], path, sizeof path)) continue;',
+     '        if (!orb_photo_cache_path(gal_rslug(), key, ext[i], path, sizeof path)) continue;',
      '        char pfx[ORB_GAL_KEY_HEX + 1] = "";\n        snprintf(pfx, sizeof pfx, "%.8s", key);\n'
-     '        if (!orb_photo_cache_path(pfx, ext[i], path, sizeof path)) continue;'),
+     '        if (!orb_photo_cache_path(gal_rslug(), pfx, ext[i], path, sizeof path)) continue;'),
     ("the recv runs inside the write hold",
      '        const int r = httpd_req_recv(req, buf + fill, want);',
      '        orb_sd_lock();\n        const int r = httpd_req_recv(req, buf + fill, want);\n'
@@ -5698,8 +5900,8 @@ MUTATIONS2 = [
      r'''    if (paused || !orb_sd_mounted()) return -1;''',
      r'''    if (!orb_sd_mounted()) return -1;'''),
     ("a table row without its handler: state dispatches to the list's payload",
-     r'''    { "state",      HTTP_GET,  h_gal_state },''',
-     r'''    { "state",      HTTP_GET,  h_gal_list },'''),
+     r'''    { "state",      HTTP_GET,  h_gal_state_r },''',
+     r'''    { "state",      HTTP_GET,  h_gal_list_r },'''),
     ("the absent folder's refusal is downgraded from the table's 404",
      r'''                *status = "404 Not Found";''',
      r'''                *status = "400 Bad Request";'''),
@@ -5747,7 +5949,7 @@ MUTATIONS2 = [
      "            if (kind != GAB_ANY && k != kind) continue;",
      "            if (kind != GAB_ANY && k != kind && 0) continue;"),
     ("album-create: Gallery is creatable beside the root",
-     '    if (f > 0 || gal_ab_same(b->name, "Gallery"))      /* the root is called Gallery already */',
+     '    if (f > 0 || gal_ab_same(b->name, gal_root_name()))      /* the root has the app\'s name already */',
      '    if (f > 0)'),
     ("album-create: the sixteenth slot is not the last",
      "    if (orb_photo_album_count() >= (int32_t)ORB_GAL_ALBUM_MAX)",
@@ -5763,7 +5965,7 @@ MUTATIONS2 = [
      "    if (re == ENOTEMPTY || re == EEXIST)               /* filed between the listing and now */",
      "    if (re == EEXIST)"),
     ("album-rename: the clash is judged in one case only",
-     "    const int t = gal_dir_find(orb_photo_photos_dir(), b->to, GAB_ANY, clash);",
+     "    const int t = gal_dir_find(GAL_ORIG(), b->to, GAB_ANY, clash);",
      "    const int t = 0; (void)clash;"),
     ("album-rename: a photo path the new name cannot hold is let through",
      "        if (!gal_photo_path(b->to, own[i].name + fl + 1, np)) {\n            heap_caps_free(own);",
@@ -5789,8 +5991,8 @@ MUTATIONS2 = [
      "        if (have) {\n            unlink(dst);\n            if (rename(src, dst) != 0) ok = false;",
      "        if (have) {\n            if (rename(src, dst) != 0) ok = false;"),
     ("a cache move is not page card work",
-     "            !orb_photo_cache_path(to, GAL_KEY_EXT[i], dst, sizeof dst)) { ok = false; break; }\n        orb_photo_page_card();",
-     "            !orb_photo_cache_path(to, GAL_KEY_EXT[i], dst, sizeof dst)) { ok = false; break; }"),
+     "            !orb_photo_cache_path(gal_rslug(), to, GAL_KEY_EXT[i], dst, sizeof dst)) { ok = false; break; }\n        orb_photo_page_card();",
+     "            !orb_photo_cache_path(gal_rslug(), to, GAL_KEY_EXT[i], dst, sizeof dst)) { ok = false; break; }"),
     ("a cache move that fails is not undone",
      "    if (!ok) gal_cache_return(from, to);\n", ""),
     ("an undo the card refuses leaves the file under the new key (no un-cache)",

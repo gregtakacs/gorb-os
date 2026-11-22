@@ -20,6 +20,7 @@
 #include "esp_err.h"
 
 #include "orb_photo_fmt.h"
+#include "orb_photo_tree.h"   /* ORB_PHOTO_SLUG_MAX, the tree builder (§71) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,12 +51,6 @@ typedef struct {
     void *sink_arg;               /* ... and its handle */
     int send;                     /* 1 = plane, 2 = (c), 0 = nothing echoed */
 } orb_photo_src_t;
-
-/* Design §4's two directories by name, so a caller never spells ORB_SD_BASE: the originals
- * the worker walks, and the routes' temp room the worker never lists (its prune of stray
- * *.tmp files is a promise about cache/, and a route's upload temp must not be in it). */
-const char *orb_photo_photos_dir(void);
-const char *orb_photo_up_dir(void);
 
 /* Where the (c) preview stands once the run is done — the nested prev object's open. */
 typedef struct {
@@ -127,11 +122,38 @@ int orb_photo_convert(const orb_photo_src_t *src, const gal_crop_t *crop, orb_ph
  * the door sends it whole. */
 int orb_photo_bench(const orb_photo_bench_opts_t *o, char *out, size_t outsz);
 
-/* The cache directory (design §4's ORB_GAL_CACHE) and the mount-time mkdirs, so the door
- * and the task create exactly what the formats say. The routes' temps (up/) are made here
- * too: one call makes every directory the gallery owns. */
-const char *orb_photo_cache_dir(void);
-void orb_photo_ensure_dirs(void);
+/* §71.2: the mkdirs of one photo app's tree — /sd/images, /sd/images/<slug> and its .cache
+ * and .up — under the card lock. A slug orb_photo_tree_dir refuses makes nothing. Every card
+ * path the engine and its routes build is under one app's tree (orb_photo_tree.h). */
+void orb_photo_ensure_dirs(const char *slug);
+
+/* ---- the owner (§71.5): the one app whose tree the engine indexes ------------------------
+ * All task-safe (the ix lock). Nothing in the OS names a particular app: the owner is chosen
+ * at boot as the first installed app holding the photos permission, and moves with a route
+ * window (orb_photo_claim) or an app coming on the glass. */
+#define ORB_PHOTO_CLAIM_WAIT_MS 2000
+
+/* Make `slug`'s tree the engine's. The same owner: true, nothing happens. Otherwise the served
+ * index is emptied at once (rows 0, albums the root only, selection 0, tallies 0), the
+ * generation moves, a running conversion is told to stop, and the worker is sent the switch
+ * and then a full pass: true. False, changing nothing: a slug orb_page_slug_ok refuses, no
+ * worker, or a route holding the engine for ANOTHER slug — that ask is remembered (the latest
+ * wins) and applied by orb_photo_unclaim. */
+bool orb_photo_use(const char *slug);
+bool orb_photo_owner_is(const char *slug);          /* false for NULL/"" or no owner */
+bool orb_photo_owner(char out[ORB_PHOTO_SLUG_MAX]); /* the owner asked; false + out[0]=0 for none */
+/* The app was uninstalled or lost the permission: when it is the owner the engine drops to NO
+ * owner (the index emptied as above, the generation moved, a conversion stopped, no pass). Its
+ * tree on the card is not touched (§71.6). Any other slug: nothing. */
+void orb_photo_forget(const char *slug);
+/* A route's window, httpd task only. ESP_OK: the engine's APPLIED tree is slug's and stays so
+ * until orb_photo_unclaim; a use for another slug waits meanwhile. When slug is not the owner:
+ * another photo app on the glass is ESP_ERR_INVALID_STATE and nothing changes; otherwise the
+ * engine switches to slug and this waits (bounded, ORB_PHOTO_CLAIM_WAIT_MS, never holding a
+ * lock) for the worker to apply it — ESP_ERR_TIMEOUT if it did not. ESP_ERR_INVALID_ARG: a bad
+ * slug. ESP_ERR_NO_MEM: no worker. */
+esp_err_t orb_photo_claim(const char *slug);
+void orb_photo_unclaim(void);                       /* ends the window; applies a waiting use */
 
 /* ---- the worker (design §3, §6): the task, its queue, the served index ----------------- */
 
@@ -220,11 +242,12 @@ bool orb_photo_row_by_name(const char *name, orb_photo_row_t *out);
  * spelling its caller spoke, and an 8.3 alias (`IMG_12~1.JPG`) has no row at all. */
 bool orb_photo_canon_name(const char *name, char out[ORB_GAL_NAME_MAX]);
 
-/* "/sd/apps/gallery/cache/<key><ext>" for a serving caller: key must be the twelve hex
- * digits a row can carry, ext one of ".disc", ".th", ".jpg" — a caller that could spell
- * a suffix could spell any file, so it cannot. False writes nothing. */
-bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
-                          char *out, size_t outsz);
+/* "/sd/images/<slug>/.cache/<key><ext>": slug is the app whose tree it is (a route's own
+ * slug, or the engine's applied owner), key the twelve hex digits a row can carry, ext one of
+ * ".disc", ".th", ".jpg", ".crop.jpg", ".peek" — a caller that could spell a suffix or a folder
+ * could spell any file, so it cannot. A bad slug, key or ext is false and writes nothing. */
+bool orb_photo_cache_path(const char *slug, const char key[ORB_GAL_KEY_HEX + 1],
+                          const char *ext, char *out, size_t outsz);
 
 /* ---- the planes and the READY rows (gal2 §4): the worker's second job kind ----------- */
 

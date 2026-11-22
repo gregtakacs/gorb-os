@@ -33,6 +33,7 @@ import urllib.parse
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FX_SLUG = "album_app"   # §71: the fixture's one photo app (the driver's FX_SLUG)
 P = lambda *a: os.path.join(ROOT, *a)
 FMT_C, FMT_H = P("main", "gallery", "orb_photo_fmt.c"), P("main", "gallery", "orb_photo_fmt.h")
 JSON_C, SD_C = P("main", "app", "orb_json.c"), P("main", "sd", "orb_sd.c")
@@ -2879,7 +2880,7 @@ def lint_album_engine(text):
     if fn is None:
         return bad + ["orb_photo_index_edit is where this lint looks"]
     body = fn.group(0)
-    lo, ed = body.find("gal_index_load(NULL)"), body.find("gal_index_edit(&gal_ix")
+    lo, ed = body.find("gal_index_load(NULL, gal_epoch_now())"), body.find("gal_index_edit(&gal_ix")
     if lo < 0 or ed < 0 or lo > ed:
         bad.append("the edit is made before index.bin is reloaded: an unwalked boot saves nothing")
     if "gal_sel_album = (int8_t)(sel == 0xFF ? 0 : sel);" not in body:
@@ -3232,8 +3233,12 @@ def lint_worker_crops(text):
     if "gal_crops_logged_gen != gal_served_gen" not in half.group(0):
         bad.append("the refusal is not kept to one a mount: a junk crops.json would be said "
                    "every pass")
-    if body.count("gal_crops_free()") < 3:
-        bad.append("the table is freed in fewer than three places: pass start, mount, orb_photo_free")
+    if body.count("gal_crops_free()") < 4:
+        bad.append("the table is freed in fewer than four places: pass start, mount, "
+                   "orb_photo_free, and the owner switch (§71)")
+    sw = re.search(r"static void gal_tree_ram_free\(void\)\n\{[\s\S]*?\n\}", body)
+    if sw is None or "gal_crops_free()" not in sw.group(0):
+        bad.append("an owner switch keeps the old tree's crops table (§71)")
     return bad
 
 
@@ -3460,7 +3465,7 @@ def lint_crop_writer(text):
         bad.append("the document is not read by the reader that knows its pieces")
     for want, why in (("gal_crops_put(", "one row is changed in the table"),
                       ("gal_crops_emit(", "the table comes back out as the canonical document"),
-                      ("orb_photo_up_dir()", "the temp rides in the routes' own directory"),
+                      ("gal_dir_up", "the temp rides in the owner's own staging folder"),
                       ("gal_crops_lookup(", "clearing a name with no row asks before it writes")):
         if want not in body:
             bad.append("the writer does not " + why)
@@ -3474,6 +3479,36 @@ def lint_crop_writer(text):
         bad.append("the close, the unlink and the rename are not one hold")
     if body.count("heap_caps_free(") < 2:
         bad.append("the writer keeps an allocation: the table and the document both go back")
+    return bad
+
+
+def lint_owner_epoch(text):
+    """§71.5: a pass started under one owner publishes nothing into another's index — the
+    epoch is re-read before the index load's unpack, before the merge, and before the save."""
+    bad = []
+    fn = re.search(r"static bool gal_pass_run\(const char \*only\)\n\{[\s\S]*?\n\}", text)
+    if fn is None:
+        return ["gal_pass_run is where this lint looks"]
+    body = fn.group(0)
+    e0 = body.find("const uint32_t e0 = gal_epoch_now();")
+    load = body.find("gal_index_load(&migrated, e0)")
+    guard = body.find("if (gal_epoch != e0) {")
+    merge = body.find("moved = gal_merge(&gal_ix, &w, &pr) != 0;")
+    save_g = body.find("if (gal_epoch_now() != e0) return true;              /* §71: never save")
+    save = body.find("if (moved && !gal_index_save()) moved = false;")
+    if e0 < 0 or load < e0:
+        bad.append("the pass does not capture the epoch before it loads the index")
+    if guard < 0 or merge < 0 or not guard < merge:
+        bad.append("the merge publishes rows without re-reading the epoch under the lock")
+    if save_g < 0 or save < 0 or not save_g < save:
+        bad.append("the save can write a switched index over the old tree's file")
+    ld = re.search(r"static bool gal_index_load\(bool \*upgraded_out, uint32_t epoch\)[\s\S]*?\n\}", text)
+    if ld is None or "if (gal_epoch != epoch) {" not in ld.group(0) or \
+            ld.group(0).find("if (gal_epoch != epoch) {") > ld.group(0).find("gal_index_unpack(raw, n, &gal_ix"):
+        bad.append("the index load unpacks a tree's file over a switched index")
+    for lit in ('"/Photos', "apps/gallery", '"gallery"'):
+        if lit in text:
+            bad.append("the engine still names %s (§71.8: no migration, no fixed tree)" % lit)
     return bad
 
 
@@ -3542,6 +3577,8 @@ def ck_worker_lints():
         check(False, "crop writer lint: " + b)
     for b in lint_slot_order(src):
         check(False, "slot order lint: " + b)
+    for b in lint_owner_epoch(src):
+        check(False, "owner epoch lint: " + b)
     check(re.search(r"#define\s+GAL_READ_PIECE\s+32768\b", src) is not None,
           "worker: the reader's piece is ruling 15's 32 KB, by name")
     check(re.search(r"gal_crops_lookup\(gal_crops, gal_crops_n", src) is not None,
@@ -3565,21 +3602,16 @@ def ck_worker_lints():
           "worker: the pass gate reads the settle window from orb_sd (§3, contract 3)")
     check(re.search(r"orb_sd_ensure_store_dirs\s*\(", src) is not None,
           "worker: a pass makes the store's directories before it reads them (§4.1)")
-    reg = re.search(r'orb_files_register\s*\(\s*"gallery"\s*,\s*&\s*(\w+)', src)
-    check(reg is not None, "worker: it registers gallery's orb_files source (§6, contract 6)")
-    if reg:
-        lit = re.search(re.escape(reg.group(1)) + r"\s*=\s*\{([^{}]*)\}", src[:reg.start()], re.S)
-        check(lit is not None, "worker: that source is spelled out by its registration")
-        if lit:
-            for want, why in ((r'\.id\s*=\s*"photos"', "the camera's own id, photos"),
-                              (r"\.dir\s*=\s*GAL_PHOTOS", "the design's Photos/ directory"),
-                              (r'\.ext\s*=\s*"\.jpg"', "the .jpg extension"),
-                              (r"\.max_entries\s*=\s*ORB_GAL_MAX_FILES", "the index's own cap"),
-                              (r'\.name_prefix\s*=\s*""', "no prefix: names are the camera's")):
-                check(re.search(want, lit.group(1)) is not None,
-                      "worker: the source carries " + why)
-            check(re.search(r'#define\s+GAL_PHOTOS\s+ORB_SD_BASE\s*"/Photos"', src) is not None,
-                  "worker: GAL_PHOTOS is the design's ORB_SD_BASE \"/Photos\" (§4.1)")
+    # §71: the engine registers no orb_files source by an app's name, and its folders come only
+    # from the per-app tree builder; no fixed originals or staging folder is spelled anywhere.
+    check(re.search(r'orb_files_register\s*\(', src) is None,
+          "worker: no orb_files source is registered by app name (§71.1)")
+    check(re.search(r'#define\s+GAL_PHOTOS\b|#define\s+GAL_UP\b', src) is None,
+          "worker: no fixed originals or staging folder macro survives (§71.2)")
+    check(re.search(r'static bool gal_dirs_set\(const char \*slug\)[\s\S]{0,900}?'
+                    r'orb_photo_tree_dir\(gal_dir_orig[\s\S]{0,200}?ORB_PHOTO_TREE_ORIGINALS[\s\S]{0,300}?'
+                    r'ORB_PHOTO_TREE_CACHED[\s\S]{0,300}?ORB_PHOTO_TREE_STAGING', src) is not None,
+          "worker: the three folders come from the owner's slug through the tree builder (§71.2)")
     for sig in (r"esp_err_t\s+orb_photo_start\s*\(\s*void\s*\)",
                 r"esp_err_t\s+orb_photo_request\s*\(\s*const char\s*\*name\s*\)",
                 r"void\s+orb_photo_invalidate\s*\(\s*void\s*\)",
@@ -3588,9 +3620,11 @@ def ck_worker_lints():
                 r"bool\s+orb_photo_row_by_name\s*\(\s*const char\s+\*name\s*,",
                 r"bool\s+orb_photo_canon_name\s*\(\s*const char\s+\*name,\s*char\s+out\s*"
                 r"\[\s*ORB_GAL_NAME_MAX\s*\]\s*\)",
-                r"bool\s+orb_photo_cache_path\s*\(\s*const char\s+key\[",
-                r"const char\s*\*\s*orb_photo_photos_dir\s*\(\s*void\s*\)",
-                r"const char\s*\*\s*orb_photo_up_dir\s*\(\s*void\s*\)",
+                r"bool\s+orb_photo_cache_path\s*\(\s*const char\s*\*slug,\s*const char\s+key\[",
+                r"bool\s+orb_photo_use\s*\(\s*const char\s*\*slug\s*\)",
+                r"void\s+orb_photo_forget\s*\(\s*const char\s*\*slug\s*\)",
+                r"esp_err_t\s+orb_photo_claim\s*\(\s*const char\s*\*slug\s*\)",
+                r"void\s+orb_photo_unclaim\s*\(\s*void\s*\)",
                 r"esp_err_t\s+orb_photo_crop_save\s*\(\s*const char\s*\*name,\s*const gal_crop_t"
                 r"\s*\*crop,\s*uint32_t\s+wait_ms\s*\)",
                 r"int\s+orb_photo_crops_load\s*\(\s*gal_crop_ent_t\s+\*\*out,\s*uint32_t"
@@ -3601,11 +3635,11 @@ def ck_worker_lints():
         check(re.search(sig, hdr) is not None, "api: design §4 declares %s" % sig[:40])
     check(re.search(r"#define\s+ORB_GAL_HUSH_MS\s+15000\b", hdr) is not None,
           "api: the hold's lapse is the design's 15 s, by name")
-    check(re.search(r"#define\s+GAL_UP\s+ORB_SD_BASE\s+\"/apps/gallery/up\"", src) is not None,
-          "worker: up/ is the design's ORB_SD_BASE \"/apps/gallery/up\" (§4)")
-    check(re.search(r"void orb_photo_ensure_dirs\(void\)[\s\S]{0,400}?mkdir\(GAL_UP, 0777\);",
-                    src) is not None,
-          "worker: ensure_dirs makes the routes' temp directory too (a route may run first)")
+    check(re.search(r"const char\s*\*\s*orb_photo_(photos|up|cache)_dir\s*\(", hdr) is None,
+          "api: no fixed-folder getter survives (§71.3: a route builds from its own slug)")
+    check(re.search(r"void orb_photo_ensure_dirs\(const char \*slug\)[\s\S]{0,700}?"
+                    r"ORB_PHOTO_TREE_STAGING[\s\S]{0,300}?mkdir\(up, 0777\);", src) is not None,
+          "worker: ensure_dirs makes the app's staging folder too (a route may run first)")
 
 
 def ck_worker_boot():
@@ -3836,15 +3870,15 @@ def ck_worker_policy(d, ed):
           "serve: no bytes at all is refused, and the size is left where it was")
 
     def cpath(key, ext):
-        f = ask("fxpath %s %s" % (key, ext))
+        f = ask("fxpath %s %s %s" % (FX_SLUG, key, ext))
         return f[1], f[2] if len(f) > 2 else ""
 
     ok, got = cpath("0123456789ab", ".disc")
-    check(ok == "1" and got.endswith("apps|gallery|cache|0123456789ab.disc"),
+    check(ok == "1" and got.endswith("images|" + FX_SLUG + "|.cache|0123456789ab.disc"),
           "path: a row's key and .disc make the cache's own file (§6): %s" % got)
     for ext in (".th", ".jpg"):
         ok, got = cpath("aabbccddeeff", ext)
-        check(ok == "1" and got.endswith("apps|gallery|cache|aabbccddeeff" + ext),
+        check(ok == "1" and got.endswith("images|" + FX_SLUG + "|.cache|aabbccddeeff" + ext),
               "path: %s too, and nothing else (§6's set): %s" % (ext, got))
     for key in ("zz", "0123456789a", "0123456789ABCDEF", "0123456789a/"):
         check(cpath(key, ".disc") == ("0", ""),
@@ -3967,7 +4001,7 @@ LEASE_HEAL_WAITS = 15                 # the door, eleven plate pieces, three wri
 
 def lease_disc(tmp, name="a.jpg", size=LEASE_SZ):
     """the .disc plate ck_plane writes, so the read has something to read"""
-    cache = os.path.join(tmp, "fx", "sd", "apps", "gallery", "cache")
+    cache = os.path.join(tmp, "fx", "sd", "images", FX_SLUG, ".cache")
     key = key_of(name, size)
     px = lcg_run(7, PAYLOAD // 2)
     blob = hdr_ref(0, size, 800, 600, 0.5, 0.5, 1.0, 0, 1, 1) \
@@ -4306,6 +4340,8 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_ERR_INVALID_ARG 0x102
+#define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_TIMEOUT 0x107
 """
 
 
@@ -4370,6 +4406,11 @@ void orb_fx_page_witness(char *out, size_t n);
 extern bool s_jpeg_internal;
 extern int orb_fx_sx0, orb_fx_sy0, orb_fx_side, orb_fx_nrow;
 
+#define FX_SLUG "album_app"                 /* §71: the fixture's one photo app */
+void orb_fx_owner_force(const char *slug);
+void orb_fx_owner_state(char *out, size_t n);
+void orb_fx_apply_owner(void);
+extern int orb_fx_glass_photo;
 static char fxroot[512];
 static orb_photo_src_t O;
 static gal_crop_t CROP;
@@ -4502,8 +4543,9 @@ int main(void)
             orb_fx_tile_on = 1; orb_fx_clock_us = 0; fx_enc_fill = 0x5A; s_jpeg_internal = false;
             orb_fx_hush = orb_fx_hush_at = 0;      /* the hush is the suite's to set, never keep */
             char dir[600];
-            snprintf(dir, sizeof dir, "%s/sd/apps/gallery/cache", fxroot);
+            snprintf(dir, sizeof dir, "%s/sd/images/" FX_SLUG "/.cache", fxroot);
             mkdirs(dir);
+            orb_fx_owner_force(FX_SLUG);           /* §71: the fixture's photo app owns the engine */
             printf("ok\n");
         } else if (!strcmp(cmd, "src")) {
             char name[80]; int w = 0, h = 0, pad = 0; char head[600] = "ffd8";
@@ -4594,13 +4636,13 @@ int main(void)
         } else if (!strcmp(cmd, "cache")) {
             char key[24], ext[8]; sscanf(p, "%23s %7s", key, ext);
             char path[700];
-            snprintf(path, sizeof path, "%s/sd/apps/gallery/cache/%s%s", fxroot, key, ext);
+            snprintf(path, sizeof path, "%s/sd/images/" FX_SLUG "/.cache/%s%s", fxroot, key, ext);
             struct stat st;
             printf("cache %ld\n", stat(path, &st) == 0 ? (long)st.st_size : -1L);
         } else if (!strcmp(cmd, "cat")) {
             char key[24], ext[8], outp[500]; sscanf(p, "%23s %7s %499s", key, ext, outp);
             char path[700];
-            snprintf(path, sizeof path, "%s/sd/apps/gallery/cache/%s%s", fxroot, key, ext);
+            snprintf(path, sizeof path, "%s/sd/images/" FX_SLUG "/.cache/%s%s", fxroot, key, ext);
             FILE *in = fopen(path, "rb");
             if (!in) { printf("cat -1\n"); continue; }
             static uint8_t blob[400000];
@@ -4613,7 +4655,7 @@ int main(void)
         } else if (!strcmp(cmd, "cacherm")) {
             char key[24], ext[8]; sscanf(p, "%23s %7s", key, ext);
             char path[700];
-            snprintf(path, sizeof path, "%s/sd/apps/gallery/cache/%s%s", fxroot, key, ext);
+            snprintf(path, sizeof path, "%s/sd/images/" FX_SLUG "/.cache/%s%s", fxroot, key, ext);
             printf("cacherm %d\n", unlink(path));
         } else if (!strcmp(cmd, "failprep")) {
             sscanf(p, "%d", &orb_fx_fail_prepare); printf("ok\n");
@@ -4730,11 +4772,12 @@ int main(void)
             uint32_t sz = 0xEEEE;
             const int rc = orb_fx_serve_row(&r, have ? h : NULL, &sz);
             printf("fxserve %d %u\n", rc, sz);
-        } else if (!strcmp(cmd, "fxpath")) {                             /* key|- ext|- */
+        } else if (!strcmp(cmd, "fxpath")) {                      /* slug|- key|- ext|- */
             char out[300];
             memset(out, 0, sizeof out);
-            char *k = strsep(&p, " \n"), *e = strsep(&p, " \n");
-            const bool ok = orb_photo_cache_path(k[0] == '-' ? (char *)"zz" : k,
+            char *sl = strsep(&p, " \n"), *k = strsep(&p, " \n"), *e = strsep(&p, " \n");
+            const bool ok = orb_photo_cache_path(sl[0] == '-' ? NULL : sl,
+                                                 k[0] == '-' ? (char *)"zz" : k,
                                                  e[0] == '-' ? (char *)".zz" : e,
                                                  out, sizeof out);
             for (char *c = out; *c; c++) {
@@ -4743,11 +4786,45 @@ int main(void)
             printf("fxpath %d %s\n", ok, out);
     /* ---- the plane seam (gal2 §4): the recorder's queue, the fixture index, the fake
      * card's gates, and the abandon hook — one line each, see ck_plane ---- */
+        } else if (!strcmp(cmd, "oforce")) {                        /* §71: slug|- */
+            char *sl = strsep(&p, " \n");
+            orb_fx_owner_force(sl[0] == '-' ? "" : sl);
+            printf("ok\n");
+        } else if (!strcmp(cmd, "ouse")) {
+            char *sl = strsep(&p, " \n");
+            printf("ouse %d\n", orb_photo_use(sl[0] == '-' ? NULL : sl));
+        } else if (!strcmp(cmd, "oforget")) {
+            char *sl = strsep(&p, " \n");
+            orb_photo_forget(sl[0] == '-' ? NULL : sl);
+            printf("ok\n");
+        } else if (!strcmp(cmd, "oapply")) {
+            orb_fx_apply_owner();
+            printf("ok\n");
+        } else if (!strcmp(cmd, "oclaim")) {
+            char *sl = strsep(&p, " \n");
+            printf("oclaim %d\n", (int)orb_photo_claim(sl[0] == '-' ? NULL : sl));
+        } else if (!strcmp(cmd, "ounclaim")) {
+            orb_photo_unclaim();
+            printf("ok\n");
+        } else if (!strcmp(cmd, "oglass")) {
+            orb_fx_glass_photo = atoi(strsep(&p, " \n"));
+            printf("ok\n");
+        } else if (!strcmp(cmd, "oisown")) {
+            char *sl = strsep(&p, " \n");
+            char o[ORB_PHOTO_SLUG_MAX];
+            const bool has = orb_photo_owner(o);
+            printf("oisown %d %d %s\n", orb_photo_owner_is(sl[0] == '-' ? NULL : sl), has,
+                   o[0] ? o : "-");
+        } else if (!strcmp(cmd, "ostate")) {
+            char o[600];
+            orb_fx_owner_state(o, sizeof o);
+            printf("ostate %s\n", o);
         } else if (!strcmp(cmd, "planestart")) {
             orb_fx_plane_start();
             char dir[600];
-            snprintf(dir, sizeof dir, "%s/sd/apps/gallery/cache", fxroot);
+            snprintf(dir, sizeof dir, "%s/sd/images/" FX_SLUG "/.cache", fxroot);
             mkdirs(dir);
+            orb_fx_owner_force(FX_SLUG);           /* §71: the fixture's photo app owns the engine */
             printf("ok\n");
         } else if (!strcmp(cmd, "ixset")) {
             char *g = strsep(&p, " \n");
@@ -5198,7 +5275,7 @@ def ck_engine(d, ed, tmp):
     # -- the hush (gal3 design §4): a route holds this photo, so the conversion gives up at its
     # next piece as a card read error. Nothing lands, nothing leaks, no lock is held. --
     def cache_ls():
-        root = os.path.join(tmp, "fx", "sd", "apps", "gallery", "cache")
+        root = os.path.join(tmp, "fx", "sd", "images", FX_SLUG, ".cache")
         return sorted(os.listdir(root)) if os.path.isdir(root) else []
 
     ed.ask("reset")
@@ -5423,11 +5500,103 @@ def ck_albums_os(ed):
     check(f["rc"] == "-1001", "and a negative id is the same refusal, not an underflow")
 
 
+def ck_owner(ed, tmp):
+    """§71.5: one photo app's tree at a time — use, forget, claim, the switch, and a plane read
+    asked of one owner's tree refused after the switch."""
+    def st():
+        return ed.kv(ed.ask("ostate"))
+
+    def spec(nm, size, status=1):
+        return "%s,%d,%s,%d,0,0" % (nm, size, key_of(nm, size), status)
+
+    lease_boot(ed)
+    fp = ed.ask("fxpath other_app 0123456789ab .disc").split()
+    check(len(fp) > 2 and fp[1] == "1" and fp[2].endswith("images|other_app|.cache|0123456789ab.disc"),
+          "§71.3: a cache path is the asking app's tree, never the owner's (%s)" % fp)
+    check(ed.ask("fxpath ..|x 0123456789ab .disc").split()[1] == "0",
+          "§71.3: a cache path for a slug that is not one is refused")
+    s0 = st()
+    check(s0["owner"] == FX_SLUG and s0["applied"] == FX_SLUG
+          and s0["dir"] == "/sd/images/" + FX_SLUG,
+          "§71: the fixture's app owns the engine, its originals at /sd/images/<slug> (%s)" % s0)
+    check(ed.ask("ouse " + FX_SLUG) == "ouse 1" and st()["epoch"] == s0["epoch"]
+          and st()["jobs"] == s0["jobs"], "§71: the same owner again is true and changes nothing")
+    for bad in ("../x", "A", "a/b", "-"):
+        check(ed.ask("ouse " + bad) == "ouse 0" and st() == s0,
+              "§71: use refuses a slug that is not one (%r) and changes nothing" % bad)
+
+    ed.ask("ixset 7 " + spec("a.jpg", 1000) + " " + spec("b.jpg", 2000))
+    s1 = st()
+    check(s1["count"] == "2", "the fixture index holds two rows before the switch (%s)" % s1)
+    check(ed.ask("ouse other_app") == "ouse 1", "§71: use of another photo app is true")
+    s2 = st()
+    check(s2["owner"] == "other_app" and s2["applied"] == FX_SLUG,
+          "§71: the owner moves at once; the worker applies it between jobs (%s)" % s2)
+    check(s2["count"] == "0" and s2["albums"] == "1" and s2["sel"] == "0",
+          "§71: the served index is emptied at the switch: no rows, the root album, selection 0")
+    check(int(s2["epoch"]) == int(s1["epoch"]) + 1 and s2["gen"] != s1["gen"],
+          "§71: the switch moves the epoch and the generation")
+    check(s2["prev"] == "3" and s2["last"] == "0",
+          "§71: the switch is sent to the worker, then a full pass of the new tree (%s)" % s2)
+    check(s2["convstop"] == "1" and int(s2["resets"]) == int(s1["resets"]) + 1,
+          "§71: a running conversion is told to stop and the walk's tallies reset")
+    ed.ask("oapply")
+    s3 = st()
+    check(s3["applied"] == "other_app" and s3["dir"] == "/sd/images/other_app"
+          and s3["convstop"] == "0" and int(s3["frees"]) == int(s2["frees"]) + 1,
+          "§71: applied, the folders are the new app's and the old tree's RAM is freed (%s)" % s3)
+
+    ed.ask("oforget " + FX_SLUG)
+    check(st() == s3, "§71: forgetting an app that is not the owner changes nothing")
+    ed.ask("oforget other_app")
+    s4 = st()
+    check(s4["owner"] == "-" and s4["count"] == "0" and int(s4["epoch"]) == int(s3["epoch"]) + 1
+          and s4["last"] == "3", "§71: forgetting the owner leaves no owner and sends the switch (%s)" % s4)
+    ed.ask("oapply")
+    s5 = st()
+    check(s5["applied"] == "-" and s5["dir"] == "-",
+          "§71: with no owner the engine has no tree at all (%s)" % s5)
+    check(ed.ask("oisown other_app") == "oisown 0 0 -", "§71: no owner is nobody's")
+
+    ed.ask("oforce " + FX_SLUG)
+    ed.ask("oglass 1")
+    s6 = st()
+    check(ed.ask("oclaim zz_app") == "oclaim %d" % 0x103 and st() == s6,
+          "§71: a claim while another photo app is on the glass is INVALID_STATE, nothing moves")
+    ed.ask("oglass 0")
+    check(ed.ask("oclaim " + FX_SLUG) == "oclaim 0" and st()["claimed"] == FX_SLUG,
+          "§71: the owner's own claim is granted at once")
+    check(ed.ask("ouse b_app") == "ouse 0" and st()["deferred"] == "b_app"
+          and st()["owner"] == FX_SLUG, "§71: a use under another app's claim waits")
+    ed.ask("ouse c_app")
+    check(st()["deferred"] == "c_app", "§71: the latest waiting use wins")
+    ed.ask("ounclaim")
+    s7 = st()
+    check(s7["claimed"] == "-" and s7["deferred"] == "-" and s7["owner"] == "c_app",
+          "§71: the unclaim applies the waiting use (%s)" % s7)
+    check(ed.ask("oclaim ../x") == "oclaim %d" % 0x102, "§71: a claim of a bad slug is INVALID_ARG")
+    ed.ask("oforce " + FX_SLUG)
+    check(ed.ask("oclaim d_app") == "oclaim %d" % 0x107 and st()["claimed"] == "-",
+          "§71: a claim the worker never applied times out and gives the window back")
+
+    # a plane read asked of one owner's tree is refused once the owner moved
+    lease_boot(ed)
+    lease_disc(tmp)
+    ed.ask("ixset 7 " + spec("a.jpg", LEASE_SZ))
+    ed.ask("planereq 0 0")
+    ed.ask("ouse other_app")
+    ed.ask("planeserve")
+    pl = ed.kv(ed.ask("planepoll 0"))
+    check(pl.get("state") == "4" and pl.get("why") == "3",
+          "§71: a plane asked before the switch is FAIL/STALE, nothing read (%s)" % pl)
+    lease_boot(ed)
+
+
 def ck_plane(ed, tmp):
     """The PLANE job end to end on the fake card: the cycle, every refusal, the
     abandonment and the READY seam. Design §4's steps 1-6, told against python."""
     fx = os.path.join(tmp, "fx")
-    cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
+    cache = os.path.join(fx, "sd", "images", FX_SLUG, ".cache")
     SZ = 40000
     PIECES = 11                       # ceil(343736 / 32768) — ruling 15 (restored 2026-11-19)
     LOCKS = PIECES + 3               # the boundary hold, the seek, and the close: each one
@@ -5699,7 +5868,7 @@ def ck_sheet(ed, tmp):
     wins; a reload reads what the file holds; a cut tail is written over; a compaction keeps
     exactly the live keys' last records, only once the dead are the larger part."""
     fx = os.path.join(tmp, "fx")
-    cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
+    cache = os.path.join(fx, "sd", "images", FX_SLUG, ".cache")
     sheet = os.path.join(cache, "thumbs.bin")
     TH = 96 * 96 * 2
     JPG = 96 * 96 // 8 + 70 * 10 + 16               # the fixture encoder's size for 96 px, q 70
@@ -5778,7 +5947,7 @@ def ck_peek(ed, tmp, d):
     the header as its own signature, the serve that reads it (and the plate it falls
     back to), and the heal that rebuilds it from a plate on hand."""
     fx = os.path.join(tmp, "fx")
-    cache = os.path.join(fx, "sd", "apps", "gallery", "cache")
+    cache = os.path.join(fx, "sd", "images", FX_SLUG, ".cache")
     PEEK = 233
     PEEK_SQ = PEEK * PEEK
     PEEK_PAY = 85954
@@ -5913,10 +6082,10 @@ def ck_peek(ed, tmp, d):
     if FMT_ONLY_RUN[0]:
         return
     k0 = key_of("a.jpg", SZ)
-    ln = ed.ask("fxpath %s .peek" % k0).split()
+    ln = ed.ask("fxpath %s %s .peek" % (FX_SLUG, k0)).split()
     check(ln[1] == "1" and ln[2].endswith("|" + k0 + ".peek"),
           "the cache seam names the .peek file and nothing stranger")
-    check(ed.ask("fxpath %s .peekx" % k0).split()[1] == "0",
+    check(ed.ask("fxpath %s %s .peekx" % (FX_SLUG, k0)).split()[1] == "0",
           "and the whitelist still closes on a lookalike extension")
 
     # ---- the quick serve: three pieces, the peek's own timing, plate pixels ------
@@ -6063,7 +6232,7 @@ def lint_peek(text):
     if not m or int(m.group(1)) != 32:
         bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 32 (ruling 15, restored 2026-11-19)")
     grp = re.search(r"static void gal_unlink_key\(.*?\n\}", text, re.S)
-    if not grp or grp.group(0).count('cache_path(key, ".') != 5 or '".peek"' not in grp.group(0):
+    if not grp or grp.group(0).count('cache_path(gal_applied, key, ".') != 5 or '".peek"' not in grp.group(0):
         bad.append("gal_unlink_key does not unlink all five files of a photo")
     tail = re.search(r"orb_disc_expand_inplace\(\(uint8_t \*\)plane, GAL_PEEK_SIDE\);"
                      r"[^}]*?gal_peek_double\([^;]+;[^}]*?\}", text, re.S)
@@ -6091,7 +6260,7 @@ def ck_peek_lints():
     if not m or int(m.group(1)) != 32:
         bad.append("GAL_PLANE_PIECE is not spelled as N*1024 at 32 (ruling 15, restored 2026-11-19)")
     grp = re.search(r"static void gal_unlink_key\(.*?\n\}", photo, re.S)
-    if not grp or grp.group(0).count('cache_path(key, ".') != 5 or '".peek"' not in grp.group(0):
+    if not grp or grp.group(0).count('cache_path(gal_applied, key, ".') != 5 or '".peek"' not in grp.group(0):
         bad.append("gal_unlink_key does not unlink all five files of a photo")
     tail = re.search(r"else \{[^}]*?orb_disc_expand_inplace\([^,]+, GAL_PEEK_SIDE\);"
                      r"[^}]*?gal_peek_double\([^;]+GAL_PEEK_SIDE\);\s*\}", photo, re.S)
@@ -6138,6 +6307,15 @@ def lint_plane_close(text):
 # Lint mutants: text edits to the shipped files that a lint above must bite. Anchors name
 # shipped lines, so a moved line reports MISSED rather than passing quietly.
 LINT_MUTATIONS = [
+    ("§71: the merge publishes another owner's rows (the epoch guard gone)", lint_owner_epoch, PHOTO_C,
+     "            if (gal_epoch != e0) {                       /* §71: the owner moved mid-walk: this",
+     "            if (0) {                       /* §71: the owner moved mid-walk: this"),
+    ("§71: the pass saves a switched index over the old tree's file", lint_owner_epoch, PHOTO_C,
+     "    if (gal_epoch_now() != e0) return true;              /* §71: never save the switched index",
+     "    /* §71: never save the switched index"),
+    ("§71: the index load unpacks over a switched index", lint_owner_epoch, PHOTO_C,
+     "    if (gal_epoch != epoch) {                    /* §71: the owner moved: this tree's file is",
+     "    if (0) {                    /* §71: the owner moved: this tree's file is"),
     ("main/net reaches for the ROM decoder again", lint_net_purity, NET_C,
      '#include "orb_net.h"', '#include "rom/tjpgd.h"\n#include "orb_net.h"'),
     ("the close after a failed open leaves the hold", lint_locks, PHOTO_C,
@@ -6187,11 +6365,11 @@ LINT_MUTATIONS = [
             snprintf(pend[np], sizeof pend[0], "%.55s", de->d_name);"""),
     ("the cache walk opens its directory outside the hold", lint_walk_holds, PHOTO_C,
      """    if (!card_hold()) return false;
-    DIR *dir = opendir(orb_photo_cache_dir());
+    DIR *dir = opendir(gal_dir_cache);
     card_release();""",
      """    if (!card_hold()) return false;
     card_release();
-    DIR *dir = opendir(orb_photo_cache_dir());"""),
+    DIR *dir = opendir(gal_dir_cache);"""),
     ("the engine is called with the card in hand", lint_locks, PHOTO_C,
      'if (card_hold()) { reg = stat(path, &st) == 0 && S_ISREG(st.st_mode); card_release(); }',
      'if (card_hold()) { orb_photo_convert(NULL, NULL, NULL); reg = stat(path, &st) == 0 && S_ISREG(st.st_mode); card_release(); }'),
@@ -6234,6 +6412,9 @@ LINT_MUTATIONS = [
     ("the crops table is sized by a guess, not by the document", lint_worker_crops, PHOTO_C,
      "    const int want = gal_crops_count((const char *)raw, n);",
      "    const int want = ORB_GAL_MAX_FILES;"),
+    ("§71: the owner switch keeps the old tree's crops table", lint_worker_crops, PHOTO_C,
+     "static void gal_tree_ram_free(void)\n{\n    gal_crops_free();",
+     "static void gal_tree_ram_free(void)\n{\n    ;"),
     ("the crops table is freed in one place instead of three", lint_worker_crops, PHOTO_C,
      "    gal_crops_free();                           /* the editor's file: reread it */",
      "    /* the editor's file: nothing here frees it */"),
@@ -6352,7 +6533,7 @@ LINT_MUTATIONS = [
      "    if (name != NULL && !gal_photo_path_ok(name)) return ESP_ERR_INVALID_ARG;",
      "    if (name != NULL && !gal_photo_name_ok(name)) return ESP_ERR_INVALID_ARG;"),
     ("the index edit runs on an unloaded index", lint_album_engine, PHOTO_C,
-     "    if (!gal_index_load(NULL)) return ESP_ERR_NO_MEM;\n", ""),
+     "    if (!gal_index_load(NULL, gal_epoch_now())) return ESP_ERR_NO_MEM;\n", ""),
     ("the selection stays on a slot that moved", lint_album_engine, PHOTO_C,
      "        gal_sel_album = (int8_t)(sel == 0xFF ? 0 : sel);", "        (void)sel;"),
     ("the edit is never saved (the next pass reloads the old file)", lint_album_engine, PHOTO_C,
@@ -6387,7 +6568,7 @@ LINT_MUTATIONS = [
      "            if (written) done = (unlink(target), rename(tmp, target)) == 0;",
      "            if (written) done = rename(tmp, target) == 0;"),
     ("a photo is deleted leaving its quick look", lint_peek, PHOTO_C,
-     '    if (orb_photo_cache_path(key, ".peek", path, sizeof path)) unlink(path);\n', ""),
+     '    if (orb_photo_cache_path(gal_applied, key, ".peek", path, sizeof path)) unlink(path);\n', ""),
     ("the plane piece grows past the amended ruling's ceiling", lint_peek, PHOTO_C,
      "#define GAL_PLANE_PIECE   (32u * 1024u)", "#define GAL_PLANE_PIECE   (128u * 1024u)"),
     ("the quick serve ends by cutting the plane", lint_peek, PHOTO_C,
@@ -6439,6 +6620,22 @@ LINT_MUTATIONS = [
 # onto the device, or editing it next month. Every one of them bites somewhere above.
 # ---------------------------------------------------------------------------------------
 MUTATIONS = [
+    # ---- §71: the owner ----
+    ("§71: use does not empty the served index",
+     "    gal_owner_set_locked(slug);\n    ix_unlock();", "    snprintf(gal_owner, sizeof gal_owner, \"%s\", slug);\n    ix_unlock();", "photo"),
+    ("§71: forget drops the owner whoever is forgotten",
+     "    const bool owner = strcmp(gal_owner, slug) == 0;\n    if (owner) gal_owner_set_locked(\"\");",
+     "    const bool owner = true;\n    if (owner) gal_owner_set_locked(\"\");", "photo"),
+    ("§71: a claim ignores the photo app on the glass",
+     "    if (!owner && gal_glass_other(slug)) return ESP_ERR_INVALID_STATE;", "    (void)gal_glass_other;", "photo"),
+    ("§71: a cache path is the owner's, whatever app asks",
+     "    if (!orb_photo_tree_dir(dir, sizeof dir, slug, ORB_PHOTO_TREE_CACHED)) return false;",
+     "    if (!orb_photo_tree_dir(dir, sizeof dir, gal_applied, ORB_PHOTO_TREE_CACHED)) return false;", "photo"),
+    ("§71: a use under another app's claim switches anyway",
+     "    if (gal_claimed[0] && strcmp(gal_claimed, slug) != 0) {", "    if (0) {", "photo"),
+    ("§71: a plane asked of the old tree is read after the switch",
+     "    if (ep_ask != ep_now) {                              /* §71: asked of another owner's tree */",
+     "    if (0) {                              /* §71: asked of another owner's tree */", "photo"),
     # ---- gal8: the thumbnail sheet ----
     ("the sheet heals a key it already holds (a record per pass)",
      "    if (!sheet_load() || sheet_find(key) >= 0) return 0;", "    if (!sheet_load()) return 0;", "photo"),
@@ -7053,6 +7250,7 @@ def main():
                         ck_peek(ed, tmp, d0)
                         ck_canon(ed, tmp)
                         ck_lease(ed, tmp)
+                        ck_owner(ed, tmp)
                         bit, how = fails > 0, "%d worker/engine checks failed" % fails
                     except (SystemExit, Exception) as ex:     # a check that cannot even read
                         bit, how = True, "the engine checks died under it (%s)" % type(ex).__name__
@@ -7115,6 +7313,7 @@ def main():
             ck_sheet(ed, tmp)
             ck_canon(ed, tmp)
             ck_lease(ed, tmp)
+            ck_owner(ed, tmp)
         finally:
             ed.close()
             d.close()

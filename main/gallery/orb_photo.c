@@ -201,6 +201,8 @@ bool orb_files_path(const orb_file_src_t *src, const char *name, char *out, size
 #include "esp_heap_caps.h"
 #include "rom/tjpgd.h"
 
+#include "orb_app.h"            /* §71.1: the first photo app at boot, the app on the glass */
+#include "orb_svc.h"            /* CAP_PHOTOS, orb_svc_grants: the uncounted permission mask */
 #include "display.h"
 #include "orb_files.h"
 #include "orb_sd.h"
@@ -564,40 +566,77 @@ void orb_photo_page_stat(uint32_t *yield_ms, uint32_t *yields)
 }
 
 
-/* The four cache targets, as sources for the one path builder the module uses (§5.1). */
-static const orb_file_src_t pb_src[] = {
-    { .id = "gal-disc", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".disc",
-      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
-    { .id = "gal-th", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".th",
-      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
-    { .id = "gal-jpg", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".jpg",
-      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
-    { .id = "gal-peek", .dir = ORB_SD_BASE "/apps/gallery/cache", .ext = ".peek",
-      .max_entries = ORB_GAL_MAX_FILES, .name_prefix = "" },
+#ifdef ORB_PHOTO_HOST_TEST
+#define GAL_PSRAM
+#else
+#define GAL_PSRAM EXT_RAM_BSS_ATTR
+#endif
+
+/* §71: the engine's tree is its OWNER's — the one installed app holding the photos
+ * permission whose folder it indexes — and these are that tree's three folders and the four
+ * cache targets. Only the worker writes them, when it applies an owner (gal_apply_owner);
+ * with no owner they are empty and nothing on the card is touched. */
+GAL_PSRAM static char gal_dir_orig[ORB_PHOTO_TREE_DIR_MAX];   /* /sd/images/<owner>        */
+GAL_PSRAM static char gal_dir_cache[ORB_PHOTO_TREE_DIR_MAX];  /* /sd/images/<owner>/.cache */
+GAL_PSRAM static char gal_dir_up[ORB_PHOTO_TREE_DIR_MAX];     /* /sd/images/<owner>/.up    */
+
+/* The owner state (§71.5), every field read and written under the ix lock:
+ *   gal_owner    the owner asked for (orb_photo_use), "" for none
+ *   gal_applied  the owner the worker's folders above name — written by the worker only
+ *   gal_epoch    moves with every use/forget; a pass or a job that started under another
+ *                epoch publishes nothing (the switch empties the index under it)
+ *   gal_claimed  the slug a route window holds the engine for (httpd task), "" for none
+ *   gal_deferred a use asked while a route held the engine for another slug: the latest wins */
+GAL_PSRAM static char gal_owner[ORB_PHOTO_SLUG_MAX];
+GAL_PSRAM static char gal_applied[ORB_PHOTO_SLUG_MAX];
+GAL_PSRAM static char gal_claimed[ORB_PHOTO_SLUG_MAX];
+GAL_PSRAM static char gal_deferred[ORB_PHOTO_SLUG_MAX];
+GAL_PSRAM static bool gal_deferred_set;
+GAL_PSRAM static uint32_t gal_epoch;
+GAL_PSRAM static uint32_t gal_gen_floor;    /* the served generation a switch set; a loaded tree never goes below it */
+
+/* The four cache targets, as sources for the one path builder the module uses (§5.1). Their
+ * dirs are the applied owner's cache folder, copied in by the worker. */
+GAL_PSRAM static orb_file_src_t pb_src[4];
+static const struct { const char *id, *ext; } pb_kind[4] = {
+    { "gal-disc", ".disc" }, { "gal-th", ".th" }, { "gal-jpg", ".jpg" }, { "gal-peek", ".peek" },
 };
 #define PB_DISC 0
 #define PB_TH_T 1
 #define PB_JPG 2
 #define PB_PEEK 3
 
-const char *orb_photo_cache_dir(void) { return pb_src[PB_DISC].dir; }
-
-/* The originals, and the routes' temps (design §4): GAL_PHOTOS is the worker's walk and the
- * orb_files source both, and GAL_UP is the one directory on the card the worker never lists.
- * They live here rather than in the worker's half because the routes name them through the
- * two getters below, and the engine's host fixture compiles this half. */
-#define GAL_PHOTOS   ORB_SD_BASE "/Photos"          /* the design's ORB_GAL_PHOTOS */
-#define GAL_UP       ORB_SD_BASE "/apps/gallery/up"
-const char *orb_photo_photos_dir(void) { return GAL_PHOTOS; }
-const char *orb_photo_up_dir(void) { return GAL_UP; }
-
-void orb_photo_ensure_dirs(void)
+/* The worker's three folders and pb_src, from the owner's slug (step 1's builder). false and
+ * all of them empty for no owner or a slug the builder refuses. */
+static bool gal_dirs_set(const char *slug)
 {
+    const bool ok = slug != NULL && slug[0] &&
+        orb_photo_tree_dir(gal_dir_orig, sizeof gal_dir_orig, slug, ORB_PHOTO_TREE_ORIGINALS) &&
+        orb_photo_tree_dir(gal_dir_cache, sizeof gal_dir_cache, slug, ORB_PHOTO_TREE_CACHED) &&
+        orb_photo_tree_dir(gal_dir_up, sizeof gal_dir_up, slug, ORB_PHOTO_TREE_STAGING);
+    if (!ok) { gal_dir_orig[0] = gal_dir_cache[0] = gal_dir_up[0] = '\0'; }
+    for (int i = 0; i < 4; i++) {
+        memset(&pb_src[i], 0, sizeof pb_src[i]);  /* name_prefix "" with it */
+        snprintf(pb_src[i].id, sizeof pb_src[i].id, "%s", pb_kind[i].id);
+        snprintf(pb_src[i].ext, sizeof pb_src[i].ext, "%s", pb_kind[i].ext);
+        pb_src[i].max_entries = ORB_GAL_MAX_FILES;
+        snprintf(pb_src[i].dir, sizeof pb_src[i].dir, "%s", gal_dir_cache);
+    }
+    return ok;
+}
+
+void orb_photo_ensure_dirs(const char *slug)
+{
+    char orig[ORB_PHOTO_TREE_DIR_MAX], cache[ORB_PHOTO_TREE_DIR_MAX], up[ORB_PHOTO_TREE_DIR_MAX];
+    if (!orb_photo_tree_dir(orig, sizeof orig, slug, ORB_PHOTO_TREE_ORIGINALS) ||
+        !orb_photo_tree_dir(cache, sizeof cache, slug, ORB_PHOTO_TREE_CACHED) ||
+        !orb_photo_tree_dir(up, sizeof up, slug, ORB_PHOTO_TREE_STAGING))
+        return;                                   /* not a slug: nothing is made */
     orb_sd_lock();
-    mkdir(ORB_SD_BASE "/apps", 0777);
-    mkdir(ORB_SD_BASE "/apps/gallery", 0777);
-    mkdir(ORB_SD_BASE "/apps/gallery/cache", 0777);
-    mkdir(GAL_UP, 0777);
+    mkdir(ORB_PHOTO_TREE_BASE, 0777);
+    mkdir(orig, 0777);
+    mkdir(cache, 0777);
+    mkdir(up, 0777);
     orb_sd_unlock();
 }
 
@@ -1409,7 +1448,11 @@ int orb_photo_bench(const orb_photo_bench_opts_t *bo, char *out, size_t outsz)
     const unsigned long long f0 = PB_FRAMES();
 
     if (o.quality == 0) o.quality = 75;               /* the amendment's shipped default */
-    orb_photo_ensure_dirs();
+    if (!gal_applied[0] || !gal_dir_cache[0]) {         /* §71: the bench writes the owner's cache */
+        if (out != NULL && outsz > 0) snprintf(out, outsz, "{\"error\":\"no photo app\"}");
+        return ESP_ERR_INVALID_STATE;
+    }
+    orb_photo_ensure_dirs(gal_applied);
     int err = orb_photo_convert(&o, NULL, &res);
     res.total_ms = (int)(((int64_t)fx_clock() - t_all) / 1000);
 
@@ -1466,7 +1509,7 @@ int orb_photo_bench(const orb_photo_bench_opts_t *bo, char *out, size_t outsz)
 }
 
 /* ========================================================================
- * The gallery worker (design §3, §4.4, §6): a queued pass over /sd/Photos/ against
+ * The photo worker (design §3, §4.4, §6): a queued pass over the owner's originals against
  * index.bin.  A pass is a request, not an appointment: it runs when the card is left
  * alone, and a pass that could not start is repeated by the next trigger.  The card
  * rules that decide it — mount, MSC, share, a second of stillness — are why a gallery
@@ -1477,17 +1520,17 @@ int orb_photo_bench(const orb_photo_bench_opts_t *bo, char *out, size_t outsz)
  * reaches a photograph deserves no less than the conversion does.  What follows the
  * seams is the part that needs a card, and that part is the device's alone. */
 
-/* design §4's ORB_GAL_PHOTOS, named here because the worker is the only thing
- * that reads that directory; the cache's own name is orb_photo_cache_dir()'s. */
 
 
 /* §6's cache path: the card's own validator on the key, the extension from the
  * set the formats define, and the join orb_files_path() does for every source —
  * which is the function that knows where the root is on either world. */
-bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
-                          char *out, size_t cap)
+bool orb_photo_cache_path(const char *slug, const char key[ORB_GAL_KEY_HEX + 1],
+                          const char *ext, char *out, size_t cap)
 {
     if (key == NULL || ext == NULL || out == NULL || cap == 0) return false;
+    char dir[ORB_PHOTO_TREE_DIR_MAX];                   /* §71.3: the asking app's tree, never the owner's */
+    if (!orb_photo_tree_dir(dir, sizeof dir, slug, ORB_PHOTO_TREE_CACHED)) return false;
     if (strlen(key) != ORB_GAL_KEY_HEX) return false;
     for (int i = 0; i < ORB_GAL_KEY_HEX; i++)
         if (key[i] < '0' || (key[i] > '9' && key[i] < 'a') || key[i] > 'f') return false;
@@ -1496,7 +1539,7 @@ bool orb_photo_cache_path(const char key[ORB_GAL_KEY_HEX + 1], const char *ext,
 
     orb_file_src_t src;
     memset(&src, 0, sizeof src);
-    snprintf(src.dir, sizeof src.dir, "%s", orb_photo_cache_dir());
+    snprintf(src.dir, sizeof src.dir, "%s", dir);
     snprintf(src.ext, sizeof src.ext, "%s", ext);
     src.max_entries = ORB_GAL_MAX_FILES;
     /* the key is a name the card itself would accept, and orb_files_path() says
@@ -1553,6 +1596,15 @@ static void ix_lock(void)   {}          /* one task, no contention: the shape st
 static void ix_unlock(void) {}
 #endif
 
+/* §71: the owner epoch, read under the ix lock (see gal_owner above). */
+static uint32_t gal_epoch_now(void)
+{
+    ix_lock();
+    const uint32_t e = gal_epoch;
+    ix_unlock();
+    return e;
+}
+
 /* Every card touch of a pass, and the one stat the API takes, come through
  * here.  The hold is short by construction — a batch of readdir, one stat, one
  * unlink group — which is the amendment's whole point: an API call or a theme
@@ -1597,6 +1649,8 @@ static bool started(void)
 #define GAL_JOB_ALL 0            /* a full pass */
 #define GAL_JOB_ONE 1            /* convert this pending-name slot */
 #define GAL_JOB_PLANE 2          /* fill this app slot's plane (gal2 §4) */
+#define GAL_JOB_USE 3            /* §71: apply the owner asked (gal_apply_owner) */
+static void gal_apply_owner(void);
 static void gal_job(uint8_t kind, uint8_t slot);
 static bool gal_job_send(uint8_t kind, uint8_t slot, uint32_t seq);
 
@@ -1696,6 +1750,7 @@ typedef struct {
     char      name[ORB_GAL_NAME_MAX];
     uint32_t  size;                                     /* the original the row was made from */
     void     *plane;                                    /* the caller's square, read at its head */
+    uint32_t  epoch;                                    /* §71: the owner epoch it was asked under */
 } gal_plane_t;
 
 /* gal6 §4: the plane read's own clock, one lap's worth, split four ways so the next ruling
@@ -1724,13 +1779,15 @@ static esp_err_t plane_request(int app_slot, const orb_photo_row_t *row, void *p
         return ESP_ERR_INVALID_ARG;
     char path[192];
     if (!gal_photo_path_ok(row->name) ||
-        !orb_photo_cache_path(row->key, quick ? ".peek" : ".disc", path, sizeof path))
+        !orb_photo_cache_path(gal_applied, row->key, quick ? ".peek" : ".disc", path, sizeof path))
         return ESP_ERR_INVALID_ARG;                      /* a row the cache could not name */
 
     /* The newest ask owns the slot: a BUSY entry re-arms in place, and the older job —
      * dequeued or still parked — is turned away at §4's re-check without a card touch. */
+    const uint32_t ep = gal_epoch_now();                 /* read outside pl: ix is never taken inside it */
     pl_lock();
     gal_plane_t *e = &gal_plane[app_slot];
+    e->epoch = ep;
     e->state = ORB_PHOTO_PLANE_BUSY;
     e->why = 0;
     e->quick = quick ? 1 : 0;                            /* gal6 §3: which file this entry is owed */
@@ -2009,7 +2066,7 @@ static int gal_plane_read(uint8_t slot, uint32_t seq, bool quick, void *plane, c
     memset(hdr, 0, sizeof hdr);
     int fail = 0;                                        /* the GAL_PLANE_* of a refusal, 0 = none */
 
-    if (!orb_photo_cache_path(key, quick ? ".peek" : ".disc", path, sizeof path))
+    if (!orb_photo_cache_path(gal_applied, key, quick ? ".peek" : ".disc", path, sizeof path))
         fail = GAL_PLANE_READ;
     if (!fail && (buf = (uint8_t *)PB_HEAP(1, GAL_PLANE_PIECE)) == NULL) fail = GAL_PLANE_READ;
     int sized = gal_plane_probe(path, &fsize, &f, hdr, &hf, quick);   /* §4.3: the file's own size
@@ -2099,6 +2156,8 @@ static void gal_plane_serve(uint8_t slot, uint32_t seq)
     uint32_t esize = 0;
     void *plane = NULL;
     bool quick = false;
+    const uint32_t ep_now = gal_epoch_now();             /* outside pl, as at the ask */
+    uint32_t ep_ask = 0;
 
     pl_lock();
     if (e->state == ORB_PHOTO_PLANE_ABANDON) {           /* §4.1: done at the dequeue, and the
@@ -2117,7 +2176,13 @@ static void gal_plane_serve(uint8_t slot, uint32_t seq)
     esize = e->size;
     plane = e->plane;
     quick = e->quick != 0;                               /* gal6 §3: which file this entry is owed */
+    ep_ask = e->epoch;
     pl_unlock();
+
+    if (ep_ask != ep_now) {                              /* §71: asked of another owner's tree */
+        gal_plane_result(slot, seq, ORB_PHOTO_PLANE_FAIL, GAL_PLANE_STALE);
+        return;
+    }
 
     if (!orb_sd_mounted() || orb_sd_usb_owned()) {       /* §4.2, ruling 16: the state is the
                                                             answer, never a spin on the queue */
@@ -2201,6 +2266,32 @@ void orb_fx_page_witness(char *out, size_t n)
     snprintf(out, n, "yield_ms=%u yields=%u waits=%llu keep=%d stop=%llu locklive=%d pageus=%llu",
              (unsigned)gal_dbg_yield_ms, (unsigned)gal_dbg_yields_page, orb_fx_page_waits,
              orb_fx_page_keep, orb_fx_page_stop, orb_fx_lock_live, orb_fx_page_us);
+}
+
+/* §71: the fixture's photo app — owner asked and applied at once, as the worker would. */
+void orb_fx_owner_force(const char *slug)
+{
+    snprintf(gal_owner, sizeof gal_owner, "%s", slug ? slug : "");
+    const bool ok = gal_dirs_set(slug && slug[0] ? slug : NULL);
+    snprintf(gal_applied, sizeof gal_applied, "%s", ok ? slug : "");
+    gal_claimed[0] = gal_deferred[0] = '\0';
+    gal_deferred_set = false;
+}
+
+/* §71: one line of the owner state for the suite — every field the checks read. */
+int orb_fx_glass_photo;
+extern int orb_fx_tallies_resets, orb_fx_tree_frees, orb_fx_conv_stop;
+void orb_fx_owner_state(char *out, size_t n)
+{
+    snprintf(out, n, "owner=%s applied=%s claimed=%s deferred=%s epoch=%u gen=%u count=%u "
+                     "albums=%u sel=%d dir=%s jobs=%d last=%d prev=%d convstop=%d frees=%d resets=%d",
+             gal_owner[0] ? gal_owner : "-", gal_applied[0] ? gal_applied : "-",
+             gal_claimed[0] ? gal_claimed : "-", gal_deferred_set ? gal_deferred : "-",
+             (unsigned)gal_epoch, (unsigned)gal_ix.generation, (unsigned)gal_ix.count,
+             (unsigned)gal_ix.album_n, (int)gal_sel_album, gal_dir_orig[0] ? gal_dir_orig : "-",
+             fx_njobs, fx_njobs > 0 ? fx_jobs[fx_njobs - 1].kind : -1,
+             fx_njobs > 1 ? fx_jobs[fx_njobs - 2].kind : -1,
+             orb_fx_conv_stop, orb_fx_tree_frees, orb_fx_tallies_resets);
 }
 
 void orb_fx_plane_start(void)
@@ -2439,8 +2530,8 @@ int orb_photo_peek_heal(const char *key, uint32_t size)
     int64_t t_wr = 0;
     int wrote = 0;
 
-    if (!orb_photo_cache_path(key, ".disc", disc, sizeof disc) ||
-        !orb_photo_cache_path(key, ".peek", peek, sizeof peek)) return 0;
+    if (!orb_photo_cache_path(gal_applied, key, ".disc", disc, sizeof disc) ||
+        !orb_photo_cache_path(gal_applied, key, ".peek", peek, sizeof peek)) return 0;
 
     const int64_t t0 = (int64_t)fx_clock();
 
@@ -2566,7 +2657,7 @@ static bool sheet_path(const char *leaf, char *out, size_t cap)
 {
     orb_file_src_t src;
     memset(&src, 0, sizeof src);
-    snprintf(src.dir, sizeof src.dir, "%s", orb_photo_cache_dir());
+    snprintf(src.dir, sizeof src.dir, "%s", gal_dir_cache);
     snprintf(src.ext, sizeof src.ext, "%s", strcmp(leaf, GAL_SHEET_TMP) == 0 ? ".tmp" : ".bin");
     src.max_entries = ORB_GAL_MAX_FILES;
     return orb_files_path(&src, "thumbs", out, cap);
@@ -2699,7 +2790,7 @@ int orb_photo_sheet_heal(const char *key)
 {
     if (!sheet_load() || sheet_find(key) >= 0) return 0;
     char th_path[192], path[192];
-    if (!orb_photo_cache_path(key, ".th", th_path, sizeof th_path) ||
+    if (!orb_photo_cache_path(gal_applied, key, ".th", th_path, sizeof th_path) ||
         !sheet_path(GAL_SHEET_LEAF, path, sizeof path)) return 0;
     const size_t th_bytes = (size_t)PB_TH * PB_TH * 2;
     uint16_t *th = PB_HEAP(1, th_bytes);
@@ -2798,6 +2889,167 @@ int orb_photo_sheet_compact(bool (*live)(const char *key))
     sheet_reset();                                       /* the offsets moved: reread next time */
     return ok ? 1 : 0;
 }
+
+/* The device half's per-tree state, reset by a switch: the walk's tallies (under the ix lock)
+ * and the crops table and hush (the worker's). The host build has stand-ins the suite counts. */
+#ifdef ORB_PHOTO_HOST_TEST
+int orb_fx_tallies_resets, orb_fx_tree_frees, orb_fx_conv_stop;
+static void gal_tallies_reset_locked(void) { orb_fx_tallies_resets++; }
+static void gal_tree_ram_free(void) { orb_fx_tree_frees++; }
+static void gal_conv_stop(bool on) { orb_fx_conv_stop = on; }
+#else
+static void gal_tallies_reset_locked(void);
+static void gal_tree_ram_free(void);
+static void gal_conv_stop(bool on) { gal_conv_abort = on; }
+#endif
+
+/* ==================================================================== */
+/* ---- the owner (§71.5): one photo app's tree at a time ---------------------------------- */
+
+/* Is the app on the glass a photo app other than `slug`? The device asks the registry; the host
+ * suite answers through its fixture. */
+#ifdef ORB_PHOTO_HOST_TEST
+extern int orb_fx_glass_photo;                 /* 0 none, 1 another photo app is on the glass */
+static bool gal_glass_other(const char *slug) { (void)slug; return orb_fx_glass_photo != 0; }
+#else
+static bool gal_glass_other(const char *slug)
+{
+    const orb_app_t *a = orb_app_current();
+    return a != NULL && a->slug != NULL && strcmp(a->slug, slug) != 0 &&
+           (orb_svc_grants(a) & (1u << CAP_PHOTOS)) != 0;
+}
+#endif
+
+static bool gal_slug_ok(const char *slug)
+{
+    char t[ORB_PHOTO_TREE_DIR_MAX];
+    return orb_photo_tree_dir(t, sizeof t, slug, ORB_PHOTO_TREE_ORIGINALS);   /* the page rules' slug rule */
+}
+
+/* Under the ix lock: the served index emptied and stamped as another owner's (§71.5). */
+static void gal_owner_set_locked(const char *slug)
+{
+    snprintf(gal_owner, sizeof gal_owner, "%s", slug ? slug : "");
+    gal_ix.count = 0;
+    gal_ix.album_n = 1;
+    if (gal_ix.albums != NULL)
+        memset(gal_ix.albums, 0, sizeof(gal_album_t) * (size_t)ORB_GAL_ALBUM_MAX);
+    gal_sel_album = 0;
+    gal_tallies_reset_locked();                /* the last walk's counts were the old tree's */
+    gal_ix.generation++;                       /* the switch is a change every reader sees */
+    gal_gen_floor = gal_ix.generation;
+    gal_epoch++;
+    gal_conv_stop(true);                       /* a conversion of the old tree stops */
+}
+
+bool orb_photo_use(const char *slug)
+{
+    if (!gal_slug_ok(slug) || !started()) return false;
+    ix_lock();
+    if (strcmp(gal_owner, slug) == 0) { ix_unlock(); return true; }
+    if (gal_claimed[0] && strcmp(gal_claimed, slug) != 0) {
+        snprintf(gal_deferred, sizeof gal_deferred, "%s", slug);   /* the latest ask wins */
+        gal_deferred_set = true;
+        ix_unlock();
+        return false;
+    }
+    gal_owner_set_locked(slug);
+    ix_unlock();
+    (void)gal_job_send(GAL_JOB_USE, 0, ++gal_pass_seq);
+    (void)gal_job_send(GAL_JOB_ALL, 0, ++gal_pass_seq);           /* the new tree's first pass */
+    return true;
+}
+
+bool orb_photo_owner_is(const char *slug)
+{
+    if (slug == NULL || !slug[0]) return false;
+    ix_lock();
+    const bool is = gal_owner[0] && strcmp(gal_owner, slug) == 0;
+    ix_unlock();
+    return is;
+}
+
+bool orb_photo_owner(char out[ORB_PHOTO_SLUG_MAX])
+{
+    ix_lock();
+    snprintf(out, ORB_PHOTO_SLUG_MAX, "%s", gal_owner);
+    ix_unlock();
+    return out[0] != '\0';
+}
+
+void orb_photo_forget(const char *slug)
+{
+    if (slug == NULL || !slug[0]) return;
+    ix_lock();
+    if (gal_deferred_set && strcmp(gal_deferred, slug) == 0) gal_deferred_set = false;
+    const bool owner = strcmp(gal_owner, slug) == 0;
+    if (owner) gal_owner_set_locked("");       /* no owner: no pass is sent */
+    ix_unlock();
+    if (owner && started()) (void)gal_job_send(GAL_JOB_USE, 0, ++gal_pass_seq);
+}
+
+esp_err_t orb_photo_claim(const char *slug)
+{
+    if (!gal_slug_ok(slug)) return ESP_ERR_INVALID_ARG;
+    if (!started()) return ESP_ERR_NO_MEM;
+    ix_lock();
+    const bool owner = strcmp(gal_owner, slug) == 0;
+    ix_unlock();
+    if (!owner && gal_glass_other(slug)) return ESP_ERR_INVALID_STATE;
+    ix_lock();
+    snprintf(gal_claimed, sizeof gal_claimed, "%s", slug);   /* from here a use of another waits */
+    ix_unlock();
+    if (!owner) (void)orb_photo_use(slug);
+    for (int waited = 0;; waited += 20) {      /* the worker applies it between jobs */
+        ix_lock();
+        const bool applied = strcmp(gal_applied, slug) == 0 && strcmp(gal_owner, slug) == 0;
+        ix_unlock();
+        if (applied) return ESP_OK;
+        if (waited >= ORB_PHOTO_CLAIM_WAIT_MS) break;
+#ifdef ORB_PHOTO_HOST_TEST
+        break;                                 /* one task: the suite applies jobs itself */
+#else
+        vTaskDelay(pdMS_TO_TICKS(20));
+#endif
+    }
+    orb_photo_unclaim();
+    return ESP_ERR_TIMEOUT;
+}
+
+void orb_photo_unclaim(void)
+{
+    char next[ORB_PHOTO_SLUG_MAX] = "";
+    ix_lock();
+    gal_claimed[0] = '\0';
+    if (gal_deferred_set) {
+        snprintf(next, sizeof next, "%s", gal_deferred);
+        gal_deferred_set = false;
+    }
+    ix_unlock();
+    if (next[0]) (void)orb_photo_use(next);
+}
+
+/* The worker's half of a switch, between jobs: the tree's folders, and what RAM held of the old
+ * tree, go; the applied owner is recorded last, which is what a claim waits on. */
+static void gal_apply_owner(void)
+{
+    char want[ORB_PHOTO_SLUG_MAX];
+    ix_lock();
+    snprintf(want, sizeof want, "%s", gal_owner);
+    ix_unlock();
+    gal_tree_ram_free();                       /* the old tree's crops table and hush */
+    gal_sheet_loaded = false;                  /* the old tree's thumbnail directory */
+    gal_sheet_n = gal_sheet_end = gal_sheet_dead = 0;
+    const bool ok = gal_dirs_set(want[0] ? want : NULL);
+    ix_lock();
+    snprintf(gal_applied, sizeof gal_applied, "%s", ok ? want : "");
+    gal_conv_stop(false);                      /* the next conversion is the new tree's */
+    ix_unlock();
+}
+
+#ifdef ORB_PHOTO_HOST_TEST
+void orb_fx_apply_owner(void) { gal_apply_owner(); }   /* the suite runs the USE job itself */
+#endif
 
 #ifndef ORB_PHOTO_HOST_TEST
 
@@ -2983,6 +3235,10 @@ static void gal_worker(void *arg)
          * pass runs (gal3 design §4): the pass is the longest thing that can happen to an ask,
          * and a crop saved and re-requested while one conversion is already running is a new
          * answer, not a duplicate of the one in flight. The free slot is what lets it queue. */
+        if (job.kind == GAL_JOB_USE) {             /* §71: a switch, between jobs, never inside one */
+            gal_apply_owner();
+            continue;
+        }
         char name[ORB_GAL_NAME_MAX];
         name[0] = 0;
         if (job.kind == GAL_JOB_ONE && job.slot < GAL_PENDING_MAX) {
@@ -3071,26 +3327,28 @@ static bool gal_mount_changed(void)
 /* the cache's own index.bin and crops.json, by name */
 static const char *gal_cache_file(char *buf, size_t n, const char *leaf)
 {
-    if (snprintf(buf, n, "%s/%s", orb_photo_cache_dir(), leaf) <= 0) return NULL;
+    if (snprintf(buf, n, "%s/%s", gal_dir_cache, leaf) <= 0) return NULL;
     return buf;
 }
 
 
-/* the two directories, made once per pass: a cache/ the formats name and a * Photos/ the walk can open.  orb_photo_ensure_dirs() is the step-3 function
- * that makes the first, and takes the card lock itself, so it runs outside a
- * hold of ours. */
+/* the owner's tree, made once per pass (§71.2): its originals the walk opens, its .cache the
+ * formats name, its .up the routes' temps use. orb_photo_ensure_dirs() takes the card lock
+ * itself, so it runs outside a hold of ours. With no owner there is no tree: false, and the
+ * pass touches no card path at all. */
 static bool gal_ensure_dirs(void)
 {
+    if (!gal_applied[0] || !gal_dir_orig[0]) return false;
     orb_sd_ensure_store_dirs();                   /* the OS's own, the spec's Contract 3 */
-    orb_photo_ensure_dirs();                      /* the cache's, step 3's */
+    orb_photo_ensure_dirs(gal_applied);
     bool ok = true;
     if (card_hold()) {
-        DIR *d = opendir(GAL_PHOTOS);               /* a probe: closed, never kept */
+        DIR *d = opendir(gal_dir_orig);               /* a probe: closed, never kept */
         if (d != NULL) {
             closedir(d);
         } else if (errno == ENOENT) {
-            ok = mkdir(GAL_PHOTOS, 0777) == 0 || errno == EEXIST;
-            if (!ok) ESP_LOGW(TAG, "Photos/ could not be made: %d", errno);
+            ok = mkdir(gal_dir_orig, 0777) == 0 || errno == EEXIST;
+            if (!ok) ESP_LOGW(TAG, "%s could not be made: %d", gal_dir_orig, errno);
         }
         card_release();
     }
@@ -3165,6 +3423,20 @@ EXT_RAM_BSS_ATTR static uint32_t gal_walk_folders;          /* albums opened by 
 EXT_RAM_BSS_ATTR static uint32_t gal_walk_folders_bad;      /* dirs skipped: the page says so */
 EXT_RAM_BSS_ATTR static uint32_t gal_walk_folders_more;     /* the 17th onward, same sentence */
 
+/* §71: the device's per-tree state, reset when the owner moves (gal_owner_set_locked). */
+static void gal_tallies_reset_locked(void)
+{
+    gal_unnamed = 0;
+    gal_walk_folders = gal_walk_folders_bad = gal_walk_folders_more = 0;
+}
+static void gal_tree_ram_free(void)
+{
+    gal_crops_free();
+    ix_lock();
+    gal_hush_on = false;
+    ix_unlock();
+}
+
 /* index.bin, into the worker's own array.  A broken or refused index is an
  * empty index and a promise to rebuild it (design §4.4): the walk finds every
  * photo again and the pass's save replaces the file.  Logged once per mount,
@@ -3183,7 +3455,7 @@ EXT_RAM_BSS_ATTR static uint32_t gal_walk_folders_more;     /* the 17th onward, 
 static bool gal_folders_seen(void)
 {
     if (!card_hold()) return false;
-    DIR *dir = opendir(GAL_PHOTOS);
+    DIR *dir = opendir(gal_dir_orig);
     card_release();
     if (dir == NULL) return false;                   /* unreadable: the walk will say more */
     bool seen = false;
@@ -3204,7 +3476,7 @@ static bool gal_folders_seen(void)
     return seen;
 }
 
-static bool gal_index_load(bool *upgraded_out)
+static bool gal_index_load(bool *upgraded_out, uint32_t epoch)
 {
     if (upgraded_out != NULL) *upgraded_out = false;
     size_t n = 0;
@@ -3215,7 +3487,16 @@ static bool gal_index_load(bool *upgraded_out)
     const int fver = gal_index_fmt_of(raw, n);
     bool upgraded = false;
     ix_lock();                                   /* the API reads rows from the httpd task */
+    if (gal_epoch != epoch) {                    /* §71: the owner moved: this tree's file is
+                                                    not the served index's any more */
+        ix_unlock();
+        heap_caps_free(raw);
+        return false;
+    }
     bool ok = gal_index_unpack(raw, n, &gal_ix, ORB_GAL_MAX_FILES);
+    if (ok && gal_ix.generation < gal_gen_floor)  /* §71: a tree's stored generation never takes
+                                                     the served one back below a switch */
+        gal_ix.generation = gal_gen_floor;
     if (!ok && fver == 1 && gal_ix.albums != NULL) {
         /* The v1 file is the migration's input, not a corruption: read it under
          * the version's own rules. No folders on the card means every row was
@@ -3286,7 +3567,7 @@ static int gal_walk_one_folder(const char *fold, uint32_t *n, gal_walk_entry_t *
     if (id == -2) return 2;                                /* the 17th album */
     if (id < 0) return 1;
     char fpath[224];
-    if (snprintf(fpath, sizeof fpath, GAL_PHOTOS "/%s", fold) <= 0) return 1;
+    if (snprintf(fpath, sizeof fpath, "%s/%s", gal_dir_orig, fold) <= 0) return 1;
     struct stat fst;
     bool is_dir = false;
     if (!card_hold()) { *io_io = true; return 0; }
@@ -3377,7 +3658,7 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
     *folders_out = 0; *folders_bad_out = 0; *folders_more_out = 0;
 
     if (!card_hold()) return false;
-    DIR *dir = opendir(GAL_PHOTOS);
+    DIR *dir = opendir(gal_dir_orig);
     card_release();
     if (dir == NULL) {
         if (errno != ENOENT && errno != ENOTDIR) { io = true; ESP_LOGW(TAG, "Photos/: %d", errno); }
@@ -3410,7 +3691,7 @@ static bool gal_walk_photos(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_ou
          * not a licence to sit on the card for a hundred seeks too. */
         for (uint32_t i = 0; i < np; i++) {
             char path[192];
-            if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", pend[i]) <= 0) continue;
+            if (snprintf(path, sizeof path, "%s/%s", gal_dir_orig, pend[i]) <= 0) continue;
             struct stat st;
             bool reg = false;
             if (!card_hold()) { io = true; break; }
@@ -3706,7 +3987,7 @@ static esp_err_t gal_crops_change(const char *name, const gal_crop_t *crop, int 
         if (rc == ESP_OK && len == 0 && went) rc = ESP_FAIL;   /* rows past the format */
         bool done = false;
         if (rc == ESP_OK && went
-            && snprintf(tmp, sizeof tmp, "%s/%s.tmp", orb_photo_up_dir(), GAL_LEAF_CROPS) > 0
+            && snprintf(tmp, sizeof tmp, "%s/%s.tmp", gal_dir_up, GAL_LEAF_CROPS) > 0
             && gal_cache_file(target, sizeof target, GAL_LEAF_CROPS) != NULL) {
             int fd = -1;
             if (card_hold()) {
@@ -3766,7 +4047,8 @@ esp_err_t orb_photo_crops_carry(int op, const char *from, const char *to, uint32
 esp_err_t orb_photo_index_edit(int op, const char *a, const char *b)
 {
     if (!started()) return ESP_ERR_NO_MEM;
-    if (!gal_index_load(NULL)) return ESP_ERR_NO_MEM;
+    if (!gal_applied[0]) return ESP_ERR_INVALID_STATE;     /* §71: no owner, no tree to edit */
+    if (!gal_index_load(NULL, gal_epoch_now())) return ESP_ERR_NO_MEM;
     uint8_t map[ORB_GAL_ALBUM_MAX];
     ix_lock();
     const int r = gal_index_edit(&gal_ix, op, a, b, map);
@@ -3804,7 +4086,7 @@ int orb_photo_crops_load(gal_crop_ent_t **out, uint32_t wait_ms)
 static bool gal_disc_hdr_load(const char *key, uint8_t hdr[ORB_GAL_HDR_BYTES])
 {
     char path[256];
-    if (!orb_photo_cache_path(key, ".disc", path, sizeof path)) return false;
+    if (!orb_photo_cache_path(gal_applied, key, ".disc", path, sizeof path)) return false;
     FILE *f = fopen(path, "rb");
     if (f == NULL) return false;
     const size_t n = fread(hdr, 1, ORB_GAL_HDR_BYTES, f);
@@ -3841,7 +4123,7 @@ static int gal_reason_of(const orb_photo_res_t *res)
 static bool gal_convert_row(gal_row_t *row, const uint8_t *quality)
 {
     char path[192];
-    if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", row->name) <= 0) return false;
+    if (snprintf(path, sizeof path, "%s/%s", gal_dir_orig, row->name) <= 0) return false;
     orb_photo_src_t src;
     memset(&src, 0, sizeof src);
     src.path = path;
@@ -3853,7 +4135,7 @@ static bool gal_convert_row(gal_row_t *row, const uint8_t *quality)
     char jpg[192];
     struct stat jst;
     bool have_c = false;
-    if (orb_photo_cache_path(row->key, ".jpg", jpg, sizeof jpg) && card_hold()) {
+    if (orb_photo_cache_path(gal_applied, row->key, ".jpg", jpg, sizeof jpg) && card_hold()) {
         have_c = stat(jpg, &jst) == 0 && S_ISREG(jst.st_mode) && jst.st_size > 0;
         card_release();
     }
@@ -3892,7 +4174,7 @@ static bool gal_row_due(gal_row_t *row, uint8_t *quality)
         const bool vouched = gal_disc_hdr_load(row->key, hdr);
         char jpg[192];
         struct stat jst;
-        const bool have_c = orb_photo_cache_path(row->key, ".jpg", jpg, sizeof jpg) &&
+        const bool have_c = orb_photo_cache_path(gal_applied, row->key, ".jpg", jpg, sizeof jpg) &&
                             stat(jpg, &jst) == 0 && S_ISREG(jst.st_mode) && jst.st_size > 0;
         card_release();
         uint32_t sz = 0;
@@ -3910,7 +4192,7 @@ static bool gal_peek_owed(const gal_row_t *row)
 {
     if (row->status != GAL_READY) return false;
     char path[192];
-    if (!orb_photo_cache_path(row->key, ".peek", path, sizeof path)) return false;
+    if (!orb_photo_cache_path(gal_applied, row->key, ".peek", path, sizeof path)) return false;
     bool owed = false;
     if (card_hold()) {
         struct stat st;
@@ -3937,7 +4219,7 @@ static bool gal_walk_cache(gal_cache_ent_t *ents, uint32_t cap, uint32_t *n_out)
     *n_out = 0;
     bool io = false;
     if (!card_hold()) return false;
-    DIR *dir = opendir(orb_photo_cache_dir());
+    DIR *dir = opendir(gal_dir_cache);
     card_release();
     if (dir == NULL) return errno == ENOENT;            /* nothing cached */
     for (;;) {
@@ -3954,7 +4236,7 @@ static bool gal_walk_cache(gal_cache_ent_t *ents, uint32_t cap, uint32_t *n_out)
         card_release();
         for (uint32_t i = 0; i < np; i++) {
             char path[192];
-            if (snprintf(path, sizeof path, "%s/%s", orb_photo_cache_dir(), pend[i]) <= 0)
+            if (snprintf(path, sizeof path, "%s/%s", gal_dir_cache, pend[i]) <= 0)
                 continue;
             struct stat st;
             bool reg = false;
@@ -3985,11 +4267,11 @@ static void gal_unlink_key(const char *key)
 {
     char path[256];
     if (!card_hold()) return;
-    if (orb_photo_cache_path(key, ".disc", path, sizeof path)) unlink(path);
-    if (orb_photo_cache_path(key, ".peek", path, sizeof path)) unlink(path);
-    if (orb_photo_cache_path(key, ".th", path, sizeof path)) unlink(path);
-    if (orb_photo_cache_path(key, ".jpg", path, sizeof path)) unlink(path);
-    if (orb_photo_cache_path(key, ".crop.jpg", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(gal_applied, key, ".disc", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(gal_applied, key, ".peek", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(gal_applied, key, ".th", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(gal_applied, key, ".jpg", path, sizeof path)) unlink(path);
+    if (orb_photo_cache_path(gal_applied, key, ".crop.jpg", path, sizeof path)) unlink(path);
     card_release();
 }
 
@@ -4007,7 +4289,7 @@ static void gal_prune_run(const gal_prune_t *pr, const gal_cache_ent_t *ents, ui
         size_t l = strlen(ents[j].name);
         if (l < 4 || strcmp(ents[j].name + l - 4, ".tmp") != 0) continue;
         char path[192];
-        if (snprintf(path, sizeof path, "%s/%s", orb_photo_cache_dir(), ents[j].name) <= 0)
+        if (snprintf(path, sizeof path, "%s/%s", gal_dir_cache, ents[j].name) <= 0)
             continue;
         if (card_hold()) { unlink(path); card_release(); }
     }
@@ -4106,7 +4388,7 @@ static bool gal_walk_protect(gal_walk_entry_t *ents, uint32_t cap, uint32_t *n_i
 static bool gal_pass_one(const char *name)
 {
     char path[192];
-    if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", name) <= 0) return false;
+    if (snprintf(path, sizeof path, "%s/%s", gal_dir_orig, name) <= 0) return false;
     struct stat st;
     bool reg = false;
     if (card_hold()) { reg = stat(path, &st) == 0 && S_ISREG(st.st_mode); card_release(); }
@@ -4172,9 +4454,10 @@ static bool gal_pass_run(const char *only)
 {
     gal_mount_changed();
     if (!gal_gate_open()) return false;
-    if (!gal_ensure_dirs()) return true;
+    const uint32_t e0 = gal_epoch_now();                 /* §71: what this pass may publish into */
+    if (!gal_ensure_dirs()) return true;                 /* no owner: no tree, no card path */
     bool migrated = false;       /* gal7-2: a v1→v2 re-key owes the card one write, rest or not */
-    if (!gal_index_load(&migrated)) return true;         /* no PSRAM: another minute */
+    if (!gal_index_load(&migrated, e0)) return true;     /* no PSRAM, or the owner moved */
     gal_crops_free();                                    /* the editor may have written */
 
     bool moved = false;
@@ -4182,6 +4465,7 @@ static bool gal_pass_run(const char *only)
                        .cap = GAL_PRUNE_CAP, .count = 0, .requeue = 0 };
 
     if (only != NULL) {
+        if (gal_epoch_now() != e0) return true;          /* §71: the owner moved */
         const uint32_t before = gal_ix.generation;
         moved = gal_pass_one(only);
         gal_ix.generation = orb_fx_gen_next(before, moved);
@@ -4232,6 +4516,12 @@ static bool gal_pass_run(const char *only)
             gal_walk_t w = { .count = nf, .cap = ORB_GAL_MAX_FILES, .items = ents,
                              .albums = gal_walk_albums, .album_n = walb };
             ix_lock();
+            if (gal_epoch != e0) {                       /* §71: the owner moved mid-walk: this
+                                                            tree's rows are not the served index's */
+                ix_unlock();
+                heap_caps_free(ents);
+                return true;
+            }
             moved = gal_merge(&gal_ix, &w, &pr) != 0;
             /* gal7-2: the selection rides the rebuild. The table just adopted
              * says which albums exist now; a selection that no longer names
@@ -4249,6 +4539,7 @@ static bool gal_pass_run(const char *only)
              * file, not once per pass, because a partial conversion leaves fragmentation
              * behind, and the disk reserve is asked in the same breath. */
             for (uint32_t i = 0; i < gal_ix.count; i++) {
+                if (gal_epoch_now() != e0) break;        /* §71: the index is another owner's now */
                 gal_row_t *row = gal_ix.rows + i;
                 uint8_t quality;
                 if (gal_row_due(row, &quality)) {
@@ -4297,6 +4588,8 @@ static bool gal_pass_run(const char *only)
      * IS a moved one (gal7 §2.2): the upgrade's whole promise is that the file
      * comes back v2 at the same generation, and this is the pass that made it
      * so — asked after every generation re-base, so it costs no gen. */
+    if (gal_epoch_now() != e0) return true;              /* §71: never save the switched index
+                                                            over this tree's own file */
     if (migrated) moved = true;
     if (moved && !gal_index_save()) moved = false;
     else if (!moved) ESP_LOGD(TAG, "nothing moved: index.bin stays as it is");
@@ -4304,6 +4597,7 @@ static bool gal_pass_run(const char *only)
              (unsigned long)gal_ix.count, (unsigned)moved, (unsigned long)gal_ix.generation);
     return true;
 }
+
 
 /* ==================================================================== */
 /* ---- the API (design §6): answers that do not need the worker, and jobs
@@ -4325,7 +4619,7 @@ esp_err_t orb_photo_request(const char *name)
      * The stat is the call's only card touch, and a name the card does not know is refused
      * rather than queued for a pass that would only find nothing. */
     char path[192];
-    if (snprintf(path, sizeof path, GAL_PHOTOS "/%s", name) <= 0) return ESP_ERR_INVALID_ARG;
+    if (snprintf(path, sizeof path, "%s/%s", gal_dir_orig, name) <= 0) return ESP_ERR_INVALID_ARG;
     struct stat st;
     bool reg = false;
     if (!card_hold()) return ESP_ERR_TIMEOUT;            /* the worker holds the card: ask again */
@@ -4496,21 +4790,6 @@ esp_err_t orb_photo_start(void)
     gal_stack_mem = stack;
     gal_task = (TaskHandle_t)gal_tcb;
 
-    /* §6's registration: the OS owns the walk, the deletion, and the cap a browser's list is
-     * bounded by, and the source says which files of Photos/ that listing may name — the
-     * camera's own extension.  The worker's pass is wider than that on purpose: §4.4's
-     * reason is that an unlisted photo is an index that lies, so the walk reads every regular
-     * file the directory holds and lets the row's reason say what a strange one turned out
-     * to be. */
-    static const orb_file_src_t photos_src = {
-        .id = "photos", .dir = GAL_PHOTOS, .ext = ".jpg", .max_entries = ORB_GAL_MAX_FILES,
-        .name_prefix = "",
-    };
-    const esp_err_t freg = orb_files_register("gallery", &photos_src);
-    if (freg != ESP_OK && freg != ESP_ERR_INVALID_STATE)
-        ESP_LOGW(TAG, "Photos/ is not ours to list (%s): the walk still runs",
-                 esp_err_to_name(freg));
-
     const esp_timer_create_args_t ra = { .callback = gal_room_cb, .name = "garoom" };
     esp_timer_create(&ra, &gal_room_timer);
     const esp_timer_create_args_t ta = { .callback = gal_timer_cb, .name = "gaphoto" };
@@ -4518,9 +4797,18 @@ esp_err_t orb_photo_start(void)
     if (gal_timer != NULL)
         esp_timer_start_periodic(gal_timer, (uint64_t)ORB_GAL_RESCAN_S * 1000000);
 
-    gal_job(GAL_JOB_ALL, 0);                              /* the pass the mount started */
-    ESP_LOGI(TAG, "the gallery: %d photos, the cache at %s", ORB_GAL_MAX_FILES,
-             orb_photo_cache_dir());
+    /* §71.1: the first installed app holding the photos permission owns the engine at boot;
+     * none, and the worker idles — no pass, no folder made — until a use or a claim. */
+    for (size_t i = 0; i < orb_app_rows(); i++) {
+        const orb_app_t *a = orb_app_row(i);
+        if (a == NULL || !a->installed || a->slug == NULL) continue;
+        if ((orb_svc_grants(a) & (1u << CAP_PHOTOS)) == 0) continue;
+        if (orb_photo_use(a->slug)) {
+            ESP_LOGI(TAG, "photo engine: %d photos, owner %s", ORB_GAL_MAX_FILES, a->slug);
+            return ESP_OK;
+        }
+    }
+    ESP_LOGI(TAG, "photo engine: no installed app holds the photos permission");
     return ESP_OK;
 }
 

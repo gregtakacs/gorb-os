@@ -719,7 +719,7 @@ def lint_migration(photo_src):
         return bad + ["no gal_pass_run() — the pass's save has no shape to check"]
     rs = "\n".join(run[1])
     i_force = rs.find("if (migrated) moved = true;")
-    i_load = rs.find("gal_index_load(&migrated)")
+    i_load = rs.find("gal_index_load(&migrated")          # §71 added the epoch argument
     i_save = rs.find("gal_index_save()")
     if i_load < 0 or i_force < 0 or i_save < 0 or not (i_load < i_force < i_save):
         bad.append("gal_pass_run does not force the save for a migrated cache between the "

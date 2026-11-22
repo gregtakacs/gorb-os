@@ -19,6 +19,7 @@ and these tests must fail. Nothing here needs a device, an IDF tree or the netwo
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,8 @@ FAILURES = []
 CHECKS = [0]
 
 CLASS_NAMES = ["open", "captive", "pairing", "wifi_setup", "wifi", "firmware", "never", "debug",
-               "pairadmin", "control", "files", "themes", "apps", "settings", "read", "reset"]
+               "pairadmin", "control", "files", "themes", "apps", "settings", "read", "reset",
+               "page", "pageopen"]
 
 
 def check(ok, msg):
@@ -75,10 +77,11 @@ DRIVER_C = r"""
 
 #include "orb_auth.h"
 
-#define CLASS_COUNT 16
+#define CLASS_COUNT 18
 static const char *const CLASS_NAMES[CLASS_COUNT] = {
     "open", "captive", "pairing", "wifi_setup", "wifi", "firmware", "never", "debug",
-    "pairadmin", "control", "files", "themes", "apps", "settings", "read", "reset" };
+    "pairadmin", "control", "files", "themes", "apps", "settings", "read", "reset",
+    "page", "pageopen" };
 
 static orb_auth_t A;
 static uint64_t CL;                       /* the suite's clock, ms; `clock <ms>` sets it */
@@ -245,11 +248,20 @@ static void v_chk(void)
     r.content_len = (size_t)LL();
     r.setup_boot = LL() != 0;
     r.now = LL();
+    /* page-auth §3.3: X-Orb-Page ("~" spells absent, so "-" can be the empty header), and the
+     * peer as 16 hex bytes with its readable flag. Absent from older lines: NULL, zeros, 0. */
+    {
+        const char *pt = T();
+        static char ptok[400];
+        if (*pt && strcmp(pt, "~") != 0) { txt(ptok, sizeof ptok, strcmp(pt, "-") ? pt : ""); r.page_tok = ptok; }
+        unhex(T(), r.peer, 16);
+        r.peer_ok = LL() != 0;
+    }
     orb_auth_check(&A, &r, &v);
     n = v.status ? orb_auth_refusal_json(&A, v.code, r.now, js, sizeof js) : 0;
-    snprintf(S1, sizeof S1, "%d;%s;%d;%s;%d;%d", v.status, v.code ? v.code : "", v.caller,
+    snprintf(S1, sizeof S1, "%d;%s;%d;%s;%d;%d;%d", v.status, v.code ? v.code : "", v.caller,
              v.cls >= 0 && v.cls < CLASS_COUNT ? CLASS_NAMES[v.cls] : "?",
-             v.bearer ? 1 : 0, v.body_armed ? 1 : 0);
+             v.bearer ? 1 : 0, v.body_armed ? 1 : 0, v.page);
     if (v.body_armed) tohex(v.body_want, 32, S2);
     else if (n > 0) snprintf(S2, sizeof S2, "%s", js);
     emit();
@@ -374,6 +386,56 @@ static void v_prm(void)
     snprintf(S1, sizeof S1, "%s", out);
     emit();
 }
+/* page-auth §3.1: the open verb, its body parser, the rows and the target parse. */
+static void v_popen(void)
+{
+    char slug[64], out[400];
+    uint8_t peer[16];
+    int ci = (int)LL(), st, ok;
+    txt(slug, sizeof slug, TK_());
+    memset(peer, 0, sizeof peer);
+    unhex(T(), peer, 16);
+    ok = (int)LL();
+    st = orb_auth_page_open(&A, ci, slug, peer, ok != 0, (int64_t)CL, out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", out);
+    emit();
+}
+static void v_ppar(void)
+{
+    char body[800], slug[ORB_AUTH_PAGE_SLUG_MAX];
+    const char *bad;
+    int ct = (int)LL();
+    txt(body, sizeof body, TK_());
+    bad = orb_auth_parse_page_open(ct != 0, body, strlen(body), slug, sizeof slug);
+    say("%s", bad ? bad : slug);
+}
+static void v_prows(void)
+{
+    char o[2400], slug[ORB_AUTH_PAGE_SLUG_MAX], tk[33], cid[17], pr[33];
+    int k;
+    size_t at = 0;
+    o[0] = 0;
+    for (k = 0; k < ORB_AUTH_PAGE_SESSIONS; k++) {
+        const orb_page_sess_t *x = &A.pages[k];
+        if (!orb_auth_page_row(&A, k, slug, tk)) continue;
+        tohex(x->caller, 8, cid);
+        tohex(x->peer, 16, pr);
+        at += (size_t)snprintf(o + at, sizeof o - at, "%s%d,%s,%s,%s,%s,%lld,%lld", at ? " " : "", k,
+                               slug, tk, cid, pr, (long long)x->born_ms, (long long)x->last_ms);
+    }
+    say("%s", o);
+}
+static void v_ptgt(void)
+{
+    char t[400], slug[ORB_AUTH_PAGE_SLUG_MAX], tk[33];
+    int k;
+    txt(t, sizeof t, TK_());
+    k = orb_auth_page_target(t, slug, tk);
+    say("%d;%s;%s", k, slug, tk);
+}
+
 static void v_knobp(void)
 {
     char body[700];
@@ -565,6 +627,18 @@ int main(void)
         else if (!strcmp(w, "paired")) v_paired();
         else if (!strcmp(w, "prm")) v_prm();
         else if (!strcmp(w, "knobp")) v_knobp();
+        else if (!strcmp(w, "popen")) v_popen();
+        else if (!strcmp(w, "ppar")) v_ppar();
+        else if (!strcmp(w, "prows")) v_prows();
+        else if (!strcmp(w, "ptgt")) v_ptgt();
+        else if (!strcmp(w, "pcount")) say("%d", orb_auth_page_count(&A, (int64_t)LL()));
+        else if (!strcmp(w, "pwipe")) { memset(A.pages, 0, sizeof A.pages); say("1"); }
+        else if (!strcmp(w, "pbytes")) {         /* any session byte left anywhere in pages[] */
+            const uint8_t *pb = (const uint8_t *)A.pages;
+            size_t pi, nz = 0;
+            for (pi = 0; pi < sizeof A.pages; pi++) nz += pb[pi] != 0;
+            say("%u", (unsigned)nz);
+        }
         else if (!strcmp(w, "showp")) v_showp();
         else if (!strcmp(w, "take")) v_take();
         else if (!strcmp(w, "arm")) v_arm();
@@ -657,7 +731,8 @@ def hx(b):
 
 class Verdict:
     def __init__(self, s0, s1, s2):
-        st, code, caller, cls, bearer, armed = s1.split(";")
+        st, code, caller, cls, bearer, armed, page = s1.split(";")
+        self.page = int(page)
         self.status = int(st)
         self.code = code
         self.caller = int(caller)
@@ -697,9 +772,14 @@ def next_nonce():
     return "%032x" % NN[0]
 
 
+def peer16(ip):
+    """An IPv4 address as the core keeps it: ::ffff:a.b.c.d, 16 bytes."""
+    return bytes(10) + b"\xff\xff" + bytes(int(x) for x in ip.split("."))
+
+
 def gate(method, path, query="", body=b"", cid=None, secret=None, t=None, nonce=None,
          boot_hex=BOOT, auth=None, clen=None, setup=False, host=MDNS, port=80, sig=None,
-         addrs=(STA, "", MDNS), now=EPOCH):
+         addrs=(STA, "", MDNS), now=EPOCH, page_tok=None, peer=None, peer_ok=None):
     """One request through orb_auth_check, signed by the SDK with the values as sent. The nonce
     comes from a counter, so two calls are two different requests unless one is asked for."""
     target = path + (("?" + query) if query else "")
@@ -712,7 +792,10 @@ def gate(method, path, query="", body=b"", cid=None, secret=None, t=None, nonce=
     ts = str(EPOCH if t is None else t)
     _, s1, s2 = P.v("chk", method, target, host, hx(auth or ""), hx(bodyh), hx(sig or ""),
                     hx(boot_hex), hx(cid or ""), hx(ts), hx(nonce), hx(addrs[0]), hx(addrs[1]),
-                    hx(addrs[2]), port, len(body) if clen is None else clen, 1 if setup else 0, now)
+                    hx(addrs[2]), port, len(body) if clen is None else clen, 1 if setup else 0, now,
+                    "~" if page_tok is None else (hx(page_tok) if page_tok else "-"),
+                    hx(peer16(peer) if peer else bytes(16)),
+                    (1 if peer else 0) if peer_ok is None else (1 if peer_ok else 0))
     return Verdict("", s1, s2)
 
 
@@ -836,6 +919,7 @@ CLASS_ROUTE = {
     "pairadmin": ("GET", "/api/v1/paired"), "wifi": ("POST", "/api/v1/wifi/mode"),
     "wifi_setup": ("GET", "/api/v1/wifi/scan"), "firmware": ("POST", "/api/v1/ota"),
     "debug": ("GET", "/api/v1/screen"), "reset": ("POST", "/api/v1/factory"),
+    "pageopen": ("POST", "/api/v1/pages/open"),
 }
 ALL_SCOPES = 31
 ROWS = {"manager": ("a1b2c3d4e5f60718", MGR_SEC),
@@ -857,6 +941,7 @@ MAY = {  # class -> the kinds §6 lets through, as K2b §1 amends it: a phone is
     "firmware": ["manager", "phone", "sdk"],
     "debug": ["manager", "phone", "sdk"],
     "reset": ["manager", "phone", "sdk"],
+    "pageopen": ["manager", "phone", "sdk"],      # page-auth owner Q3: persons only
 }
 
 
@@ -888,7 +973,8 @@ def t_rights():
     tok = o.bearer_header(ROWS["bearer"][0], ROWS["bearer"][1])
     v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', auth=tok)
     check(v.status == 0 and v.bearer and v.cls == "control", "a bearer key on control: %r" % v)
-    for cls in ["read", "settings", "pairadmin", "firmware", "debug", "themes", "apps", "reset"]:
+    for cls in ["read", "settings", "pairadmin", "firmware", "debug", "themes", "apps", "reset",
+                "pageopen"]:
         m, path = CLASS_ROUTE[cls]
         v = gate(m, path, auth=tok)
         check(v.status == 403 and v.code == "forbidden", "a bearer key on %s: %r" % (cls, v))
@@ -2156,7 +2242,7 @@ def t_vocab():
               "%s does not say the epoch and the boot: %r" % (code, j))
         check(j["epoch"] == 1234567890 and j["boot"] == BOOT, "%s's resync values: %r" % (code, j))
     # The state stays inside the promise the header makes (§2: one blob, no allocation).
-    check(int(P.v("size")[1]) < 8192, "orb_auth_t is %s bytes, the header says under 8 KB"
+    check(int(P.v("size")[1]) < 10240, "orb_auth_t is %s bytes, the header says under 10 KB"
           % P.v("size")[1])
     # K2b §3.2: the card's fields are appended, so everything K2 laid down keeps its offset.
     check(P.v("rfields")[1] == "1", "the reset fields are not at the end of orb_auth_t")
@@ -2210,11 +2296,397 @@ def t_boot():
     check(P.v("boothex")[1] != "", "the driver's init is not wired to the rng")
 
 
+# ------------------------------------------- page-auth-design §3, §5: the page sessions
+PH_IP, DK_IP, EVIL_IP = "192.168.1.20", "192.168.1.30", "192.168.1.99"
+IDLE_MS = 30 * 60 * 1000
+MAX_MS = 12 * 3600 * 1000
+CASES = os.path.join(ROOT, "tests", "fixtures", "page-auth-cases.json")
+SRC_TEXT = [None]                      # the orb_auth.c under test: a mutant's, or the file's
+
+
+def tk(i):
+    """A known 16-byte page token, as the rng hands it to the core, and its hex."""
+    return ("%02x" % (0xa0 + i)) * 16
+
+
+def page_list():
+    """The manager at slot 0, a phone at 1, an all-scopes signed key at 2, a bearer key at 3."""
+    clean_list()
+    P.v("setc", 1, ROWS["phone"][0], "Phone", "phone", 0, 31, hx(ROWS["phone"][1]), EPOCH, 0)
+    P.v("setc", 2, ROWS["key"][0], "Key", "key", 1, 31, hx(ROWS["key"][1]), EPOCH, 0)
+    P.v("setc", 3, ROWS["bearer"][0], "Bearer", "key", 2, 16, hx(ROWS["bearer"][1]), EPOCH, 0)
+    P.v("save")
+
+
+def popen(ci, slug, ip=PH_IP, tok=None, ok=True):
+    """orb_auth_page_open at the suite's clock; `tok` is what the rng hands it."""
+    if tok:
+        P.v("push", tok)
+    st, body = P.v("popen", ci, hx(slug) if slug else "", hx(peer16(ip)), 1 if ok else 0)[:2]
+    return int(st), body
+
+
+def prows():
+    out = []
+    for r in P.v("prows")[1].split():
+        k, slug, tok, cid, peer, born, last = r.split(",")
+        out.append({"row": int(k), "slug": slug, "tok": tok, "caller": cid, "peer": peer,
+                    "born": int(born), "last": int(last)})
+    return out
+
+
+def pg(method, target, tok=None, ip=PH_IP, **kw):
+    """An unsigned page request through the gate, from `ip`, X-Orb-Page `tok`."""
+    path, _, query = target.partition("?")
+    return gate(method, path, query=query, page_tok=tok, peer=ip, **kw)
+
+
+def phone_open(slug="gallery", ip=PH_IP, **kw):
+    return gate("POST", "/api/v1/pages/open", body=json.dumps({"slug": slug}).encode(),
+                cid=ROWS["phone"][0], secret=ROWS["phone"][1], peer=ip, **kw)
+
+
+def t_page_sessions():
+    """page-auth-design §5 cases 1-4, 6-15, 17, 18, 20, 21, 24, 25 against the core."""
+    page_list()
+    clock(T0)
+    # 1. the unsigned entry mints nothing: it passes as -1 for the page server's redirect.
+    for tgt in ["/apps/gallery/", "/apps/gallery"]:
+        v = pg("GET", tgt)
+        check(v.status == 0 and v.page == -1 and v.cls == "page", "1: unsigned %s: %r" % (tgt, v))
+    check(P.v("pcount", T0)[1] == "0", "1: the unsigned entry made a session row")
+    # 2./3. an app route with no token, or a token never issued (v1.9.0's shape).
+    for tok in [None, "", "0123456789abcdef0123456789abcdef", tk(0)]:
+        v = pg("POST", "/api/v1/apps/gallery/delete-all", tok)
+        check(v.status == 403 and v.code == "page_closed" and v.page == -1,
+              "2/3: delete-all with X-Orb-Page %r: %r" % (tok, v))
+    check(json.loads(pg("POST", "/api/v1/apps/gallery/delete-all").extra)["code"] == "page_closed",
+          "2: page_closed's body")
+    # 4. the open is signed: unsigned is unpaired, a GET is no route at all.
+    v = gate("POST", "/api/v1/pages/open", body=b'{"slug":"gallery"}', peer=PH_IP)
+    check(v.status == 401 and v.code == "unpaired" and v.cls == "pageopen", "4: unsigned open: %r" % v)
+    v = gate("GET", "/api/v1/pages/open", cid=ROWS["phone"][0], secret=ROWS["phone"][1])
+    check(v.status == 403 and v.code == "forbidden" and v.cls == "never", "4: GET open: %r" % v)
+    v = phone_open()
+    check(v.status == 0 and v.caller == 1 and v.cls == "pageopen" and v.page == -1 and v.armed,
+          "5: the phone's signed open does not pass the gate: %r" % v)
+    # 5. the open itself: the rng's token in the URL, and the row it made.
+    st, body = popen(1, "gallery", tok=tk(0))
+    check(st == 200 and json.loads(body) == {"url": "/apps/gallery/%s/" % tk(0), "idle_s": 1800,
+                                             "max_s": 43200}, "5: the open's answer: %s %s" % (st, body))
+    rows = prows()
+    check(len(rows) == 1 and rows[0]["slug"] == "gallery" and rows[0]["tok"] == tk(0) and
+          rows[0]["caller"] == ROWS["phone"][0] and rows[0]["peer"] == hx(peer16(PH_IP)) and
+          rows[0]["born"] == T0 and rows[0]["last"] == T0, "5: the row: %r" % rows)
+    for m, tgt, tok in [("GET", "/apps/gallery/%s/" % tk(0), None),
+                        ("GET", "/apps/gallery/%s/orb-page.js" % tk(0), None),
+                        ("GET", "/apps/gallery/%s/img/a.png?x=1" % tk(0), None),
+                        ("GET", "/apps/gallery/%s?x=1" % tk(0), None),
+                        ("GET", "/api/v1/apps/gallery/list", tk(0)),
+                        ("POST", "/api/v1/apps/gallery/add", tk(0))]:
+        v = pg(m, tgt, tok)
+        check(v.status == 0 and v.page == 0 and v.caller == -1, "5: %s %s: %r" % (m, tgt, v))
+    # 6. the token on another app, and under a slug it is a prefix of / that is a prefix of it.
+    for m, tgt, tok, want in [("POST", "/api/v1/apps/pagefix/echo", tk(0), 403),
+                              ("GET", "/api/v1/apps/gallery2/list", tk(0), 403),
+                              ("GET", "/api/v1/apps/galler/list", tk(0), 403),
+                              ("GET", "/apps/pagefix/%s/" % tk(0), None, 0),
+                              ("GET", "/apps/gallery2/%s/" % tk(0), None, 0)]:
+        v = pg(m, tgt, tok)
+        check(v.status == want and v.page == -1, "6: %s %s: %r" % (m, tgt, v))
+    # 7. the token is nothing on an OS route: unsigned is unpaired, as without it.
+    for m, tgt in [("POST", "/api/v1/apps/install"), ("POST", "/api/v1/sd/rm"),
+                   ("GET", "/api/v1/config"), ("POST", "/api/v1/pages/open")]:
+        v = pg(m, tgt, tk(0))
+        check(v.status == 401 and v.code == "unpaired", "7: X-Orb-Page on %s: %r" % (tgt, v))
+    # 8. the session URL from another address: files fall to the redirect, routes are refused.
+    v = pg("GET", "/apps/gallery/%s/" % tk(0), ip=EVIL_IP)
+    check(v.status == 0 and v.page == -1, "8: the file from another address: %r" % v)
+    v = pg("POST", "/api/v1/apps/gallery/list", tk(0), ip=EVIL_IP)
+    check(v.status == 403 and v.code == "page_closed", "8: the route from another address: %r" % v)
+    # 24. an unreadable peer: a page request fails closed, and so does the open.
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(0), peer_ok=False)
+    check(v.status == 403 and v.code == "page_closed", "24: peer unreadable on a route: %r" % v)
+    v = pg("GET", "/apps/gallery/%s/" % tk(0), peer_ok=False)
+    check(v.status == 0 and v.page == -1, "24: peer unreadable on a file: %r" % v)
+    st, body = popen(1, "gallery", ok=False)
+    check(st == 503 and json.loads(body)["code"] == "no_address", "24: open, peer unreadable: %s %s"
+          % (st, body))
+    # 20. X-Orb-Page of every wrong length and case; no overflow anywhere.
+    for nm, tok in [("33", tk(0) + "4"), ("31", tk(0)[:31]), ("upper", tk(0).upper()),
+                    ("200", "4" * 200), ("not hex", "g" * 32), ("space", " " + tk(0)[1:]),
+                    ("empty", "")]:
+        v = pg("GET", "/api/v1/apps/gallery/list", tok)
+        check(v.status == 403 and v.code == "page_closed", "20: X-Orb-Page %s: %r" % (nm, v))
+    v = pg("GET", "/apps/gallery/%s/" % tk(0).upper())
+    check(v.status == 0 and v.page == -1, "20: an upper-case path token admitted: %r" % v)
+    for tgt in ["/apps/gallery/", "/apps/gallery/x/index.html"]:
+        v = pg("GET", tgt, tk(0))
+        check(v.status == 0 and v.page == -1, "X-Orb-Page admitted the page file %s: %r" % (tgt, v))
+    # 21. a token in the query is never read.
+    v = pg("POST", "/api/v1/apps/gallery/list?X-Orb-Page=" + tk(0))
+    check(v.status == 403 and v.code == "page_closed", "21: ?X-Orb-Page=: %r" % v)
+    v = pg("GET", "/apps/gallery/?t=" + tk(0))
+    check(v.status == 0 and v.page == -1, "21: ?t=: %r" % v)
+    v = pg("GET", "/apps/gallery/?" + tk(0) + "/")
+    check(v.status == 0 and v.page == -1, "21: the token behind a ?: %r" % v)
+    # 23 (the core's half): the preflight has no token and passes as -1.
+    v = pg("OPTIONS", "/api/v1/apps/gallery/list")
+    check(v.status == 0 and v.page == -1, "23: the preflight: %r" % v)
+    # 18. a rebinding name: 421 before any session is looked at, on a page and on the open.
+    v = pg("GET", "/apps/gallery/%s/" % tk(0), host="evil.example")
+    check(v.status == 421 and v.code == "wrong_host", "18: a page under evil.example: %r" % v)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(0), host="evil.example")
+    check(v.status == 421 and v.code == "wrong_host", "18: a route under evil.example: %r" % v)
+    v = phone_open(host="evil.example")
+    check(v.status == 421 and v.code == "wrong_host", "18: the open under evil.example: %r" % v)
+    # K2 headers on a page request are ignored: a refusal there spends no nonce.
+    n = next_nonce()
+    v = gate("GET", "/api/v1/apps/gallery/list", cid=MGR_ID, secret=MGR_SEC, nonce=n, peer=PH_IP)
+    check(v.status == 403 and v.code == "page_closed", "a signed page request without a token: %r" % v)
+    v = gate("GET", "/api/v1/config", cid=MGR_ID, secret=MGR_SEC, nonce=n)
+    check(v.status == 0 and v.page == -1, "the page class spent a nonce, or an OS pass names a page "
+          "row: %r" % v)
+    # 17. keys never open a page: at the gate, and at the verb.
+    v = gate("POST", "/api/v1/pages/open", body=b'{"slug":"gallery"}', cid=ROWS["key"][0],
+             secret=ROWS["key"][1])
+    check(v.status == 403 and v.code == "forbidden", "17: a signed all-scopes key opened: %r" % v)
+    v = gate("POST", "/api/v1/pages/open", body=b'{"slug":"gallery"}',
+             auth=o.bearer_header(ROWS["bearer"][0], ROWS["bearer"][1]))
+    check(v.status == 403 and v.code == "forbidden", "17: a bearer key opened: %r" % v)
+    for ci in [2, 3, 5, -1, 8]:
+        st, body = popen(ci, "gallery", tok=tk(9))
+        check(st == 403 and json.loads(body)["code"] == "forbidden", "17: open by slot %d: %s" % (ci, st))
+    check(len(prows()) == 1, "17: a refused open left a row")
+    # 15. the open's body, and a bad slug at the verb.
+    for ct, body, want in [(1, '{"slug":"gallery"}', "gallery"), (1, '{"slug":"a_1"}', "a_1"),
+                           (1, '{"slug":"%s"}' % ("a" * 23), "a" * 23),
+                           (1, '{"slug":"%s"}' % ("a" * 24), "bad_request"),
+                           (1, '{"slug":"Gallery"}', "bad_request"), (1, '{"slug":""}', "bad_request"),
+                           (1, '{"slug":"gal/lery"}', "bad_request"), (1, '{"slug":5}', "bad_request"),
+                           (1, '{"slug":"gallery","x":1}', "bad_request"), (1, '{}', "bad_request"),
+                           (1, '[]', "bad_request"),
+                           (1, '', "bad_request"), (0, '{"slug":"gallery"}', "json_only"),
+                           (1, '{"slug":"gallery","pad":"%s"}' % ("p" * 600), "too_large")]:
+        got = P.v("ppar", ct, hx(body) if body else "")[1]
+        check(got == want, "15: open body %r: %s, wanted %s" % (body[:40], got, want))
+    for slug in ["Gallery", "", "a" * 24, "x/y"]:
+        st, body = popen(1, slug, tok=tk(9))
+        check(st == 400 and json.loads(body)["code"] == "bad_request", "15: open of %r: %s" % (slug, st))
+    # 14. the same caller, slug and address again: the same token, one row, the clock refreshed.
+    clock(T0 + 5000)
+    st, body = popen(1, "gallery", tok=tk(9))
+    check(st == 200 and json.loads(body)["url"] == "/apps/gallery/%s/" % tk(0), "14: a re-open "
+          "minted a new token: %s" % body)
+    rows = prows()
+    check(len(rows) == 1 and rows[0]["last"] == T0 + 5000 and rows[0]["born"] == T0,
+          "14: the re-open's row: %r" % rows)
+    # ... and each of the three changed is a row of its own.
+    for ci, slug, ip, t in [(1, "notes", PH_IP, tk(1)), (1, "gallery", DK_IP, tk(2)),
+                            (0, "gallery", PH_IP, tk(3))]:
+        st, body = popen(ci, slug, ip, tok=t)
+        check(st == 200 and json.loads(body)["url"] == "/apps/%s/%s/" % (slug, t),
+              "14: (%d, %s, %s) shared a row: %s" % (ci, slug, ip, body))
+    check(len(prows()) == 4, "14: four distinct opens are not four rows: %r" % prows())
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(3))
+    check(v.status == 0 and v.page == 3, "14: the manager's tab from the phone's address: %r" % v)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(2))
+    check(v.status == 403, "14: the desk-address row from the phone's address: %r" % v)
+    # 25. no session byte reaches the blob: the same list with its rows zeroed writes the same.
+    with_rows = P.v("blob", "w")[2]
+    check(P.v("pbytes")[1] != "0", "25: the rig has no sessions to leave out")
+    P.v("pwipe")
+    check(P.v("pbytes")[1] == "0", "25: the rig did not wipe the sessions")
+    check(P.v("blob", "w")[2] == with_rows and len(with_rows) == 2 * 738,
+          "25: the blob with four open pages differs from the blob with none")
+
+
+def t_page_lifecycle():
+    """page-auth-design §3.2's table: idle, max, LRU, the removal paths, the reset, the reboot."""
+    page_list()
+    clock(T0)
+    popen(1, "gallery", tok=tk(0))
+    # 12. idle: one ms short is admitted and refreshes; past the limit is dead and freed.
+    clock(T0 + IDLE_MS - 1)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(0))
+    check(v.status == 0 and v.page == 0, "12: IDLE - 1 ms: %r" % v)
+    check(prows()[0]["last"] == T0 + IDLE_MS - 1, "12: an admitted request did not refresh the row")
+    clock(T0 + 2 * IDLE_MS - 1)
+    v = pg("GET", "/apps/gallery/%s/x.js" % tk(0))
+    check(v.status == 0 and v.page == 0, "12: the refreshed row died at its first idle: %r" % v)
+    clock(T0 + 3 * IDLE_MS - 1)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(0))
+    check(v.status == 0 and v.page == 0, "12: idle exactly IDLE is still live: %r" % v)
+    clock(T0 + 4 * IDLE_MS + 1)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(0))
+    check(v.status == 403 and v.code == "page_closed", "12: idle past IDLE: %r" % v)
+    check(prows() == [], "12: a dead row was not freed at the look")
+    # 12. max: refreshed every 20 minutes, it still dies at 12 h.
+    t0 = T0 + 5 * IDLE_MS
+    clock(t0)
+    popen(1, "gallery", tok=tk(1))
+    t = t0
+    while t + 20 * 60 * 1000 <= t0 + MAX_MS:
+        t += 20 * 60 * 1000
+        clock(t)
+        v = pg("GET", "/api/v1/apps/gallery/list", tk(1))
+        if not check(v.status == 0, "12: refreshed at +%d ms: %r" % (t - t0, v)):
+            break
+    clock(t0 + MAX_MS)
+    check(pg("GET", "/api/v1/apps/gallery/list", tk(1)).status == 0, "12: at exactly MAX")
+    clock(t0 + MAX_MS + 1)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(1))
+    check(v.status == 403 and v.code == "page_closed", "12: born past MAX: %r" % v)
+    st, body = popen(1, "gallery", tok=tk(2))
+    check(st == 200 and tk(2) in body, "12: after MAX a re-open is a new token: %s" % body)
+    # 13. seventeen opens: never more than 16 rows, and the least recently USED goes.
+    page_list()
+    for i in range(16):
+        clock(T0 + i)
+        popen(i % 2, "s%d" % (i // 2), PH_IP if i % 2 else DK_IP, tok=tk(i))
+    check(len(prows()) == 16, "13: sixteen opens are not sixteen rows")
+    clock(T0 + 100)
+    check(pg("GET", "/api/v1/apps/s0/x", tk(0), ip=DK_IP).page == 0, "13: row 0 not admitted")
+    clock(T0 + 101)
+    st, body = popen(1, "s9", PH_IP, tok=tk(16))
+    rows = prows()
+    check(st == 200 and len(rows) == 16, "13: the 17th open: %s, %d rows" % (st, len(rows)))
+    check(pg("GET", "/api/v1/apps/s0/x", tk(0), ip=DK_IP).page == 0,
+          "13: the row used a moment ago was evicted (born-order, not use-order)")
+    v = pg("GET", "/api/v1/apps/s0/x", tk(1))
+    check(v.status == 403, "13: the least recently used row survived the 17th open: %r" % v)
+    check(pg("GET", "/api/v1/apps/s9/x", tk(16)).page == 1, "13: the 17th did not take row 1")
+    check(pg("GET", "/api/v1/apps/s7/x", tk(15)).page == 15, "13: the newest row was evicted")
+    for i in range(17, 40):
+        clock(T0 + 200 + i)
+        popen(0, "t%d" % i, DK_IP, tok=tk(i))
+    check(len(prows()) == 16 and P.v("pcount", T0 + 300)[1] == "16", "13: rows past 16")
+    # 9. the phone's pairing removed, by each path: next request refused, rows freed.
+    for how in ["rmidx", "prm", "clr"]:
+        page_list()
+        clock(T0)
+        popen(1, "gallery", tok=tk(0))
+        popen(1, "notes", tok=tk(1))
+        popen(0, "gallery", tok=tk(2))
+        if how == "rmidx":
+            check(P.v("rmidx", 1)[1] == "1", "9: remove_index refused")
+        elif how == "prm":
+            st = P.v("prm", 1, hx(json.dumps({"id": ROWS["phone"][0]}).encode()))[0]
+            check(st == "200", "9: paired/remove refused: %s" % st)
+        else:
+            P.v("clr", 1)                 # a removal path that forgets the hook
+        if how != "clr":
+            check([r["tok"] for r in prows()] == [tk(2)], "9 (%s): the phone's rows were not wiped "
+                  "at once: %r" % (how, prows()))
+        v = pg("GET", "/api/v1/apps/gallery/list", tk(0))
+        check(v.status == 403 and v.code == "page_closed", "9 (%s): the removed phone's tab: %r"
+              % (how, v))
+        v = pg("GET", "/apps/notes/%s/" % tk(1))
+        check(v.status == 0 and v.page == -1, "9 (%s): the removed phone's file: %r" % (how, v))
+        check(pg("GET", "/api/v1/apps/gallery/list", tk(2)).page == 2,
+              "9 (%s): the manager's tab went with the phone" % how)
+        check(P.v("pcount", T0)[1] == "1", "9 (%s): the phone's rows outlived the look" % how)
+    # 10. the factory reset: every row gone at once, and the old URL refused.
+    page_list()
+    clock(T0)
+    popen(1, "gallery", tok=tk(0))
+    P.v("clear")
+    check(P.v("pbytes")[1] == "0", "10: a session byte survived the factory reset")
+    P.v("setc", 1, ROWS["phone"][0], "Phone", "phone", 0, 31, hx(ROWS["phone"][1]), EPOCH, 0)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(0))
+    check(v.status == 403, "10: the old URL after a reset and a re-pair: %r" % v)
+    # 11. a reboot: init empties the table and draws a new boot id; open again, a new token.
+    page_list()
+    popen(1, "gallery", tok=tk(0))
+    old_boot = P.v("boothex")[1]
+    P.v("push", hx(bytes(range(16))))
+    P.v("init")
+    check(P.v("boothex")[1] != old_boot and P.v("pbytes")[1] == "0", "11: a reboot kept a session")
+    P.v("setc", 1, ROWS["phone"][0], "Phone", "phone", 0, 31, hx(ROWS["phone"][1]), EPOCH, 0)
+    check(pg("GET", "/api/v1/apps/gallery/list", tk(0)).status == 403, "11: the old URL after a reboot")
+    st, body = popen(1, "gallery", tok=tk(5))
+    check(st == 200 and tk(5) in body and tk(0) not in body, "11: the re-open: %s" % body)
+
+
+def t_page_target():
+    """The core's own read of a page target (the half host_page_test pins against gal5's)."""
+    for tgt, want in [("/apps/gallery/", "1;gallery;"), ("/apps/gallery", "1;gallery;"),
+                      ("/apps/gallery/%s/" % tk(0), "1;gallery;" + tk(0)),
+                      ("/apps/gallery/%s" % tk(0), "1;gallery;" + tk(0)),
+                      ("/apps/gallery/%s/a/b.js?x" % tk(0), "1;gallery;" + tk(0)),
+                      ("/apps/gallery/%s?x" % tk(0), "1;gallery;" + tk(0)),
+                      ("/apps/gallery/%s4/" % tk(0), "1;gallery;"),
+                      ("/apps/gallery/%s/" % tk(0).upper(), "1;gallery;"),
+                      ("/apps/gallery/?%s/" % tk(0), "1;gallery;"),
+                      ("/apps/Gallery/", "0;;"), ("/apps//x", "0;;"), ("/apps/", "0;;"),
+                      ("/apps/%s/" % ("a" * 24), "0;;"), ("/apps/%s/" % ("a" * 23), "1;%s;" % ("a" * 23)),
+                      ("/api/v1/apps/gallery/list", "2;gallery;"),
+                      ("/api/v1/apps/gallery/list?X-Orb-Page=" + tk(0), "2;gallery;"),
+                      ("/api/v1/apps/install", "0;;"), ("/api/v1/apps//x", "0;;"),
+                      ("/api/v1/apps/gal%2flery/x", "0;;"), ("/api/v1/apps/gallery?/x", "0;;"),
+                      ("/apps?/gallery/", "0;;"), ("/x/apps/gallery/", "0;;"), ("", "0;;")]:
+        got = P.v("ptgt", hx(tgt) if tgt else "")[1]
+        check(got == want, "page target %r: %s, wanted %s" % (tgt, got, want))
+
+
+def t_page_cases():
+    """tests/fixtures/page-auth-cases.json, the cases Go's orbauth.TestPageCases runs too."""
+    fx = json.load(open(CASES))
+    check(fx["idle_ms"] == IDLE_MS and fx["max_ms"] == MAX_MS and fx["rows"] == 16,
+          "the fixture's limits are not the core's")
+    check(len(fx["cases"]) >= 40, "the fixture lost its cases")
+    slot = {c["name"]: i for i, c in enumerate(fx["callers"])}
+    for case in fx["cases"]:
+        boot_from_rng()
+        for i, c in enumerate(fx["callers"]):
+            P.v("setc", i, c["id"], c["name"], c["kind"], 0, 31, hx(bytes([i + 7] * 32)), EPOCH, 0)
+        P.v("save")
+        for op in case["opens"]:
+            clock(op["at_ms"])
+            st, body = popen(slot[op["caller"]], op["slug"], op["peer"], tok=op["tok"] or None)
+            want_tok = op["tok"] or op["want_tok"]
+            check(st == 200 and json.loads(body)["url"] == "/apps/%s/%s/" % (op["slug"], want_tok),
+                  "%s: the open answered %s %s" % (case["name"], st, body[:80]))
+        for who in case.get("remove", []):
+            P.v("clr", slot[who])
+        clock(case["clock_ms"])
+        rq = case["request"]
+        v = pg(rq["method"], rq["target"], rq["page_tok"], ip=rq["peer"],
+               peer_ok=rq.get("peer_ok", True), host=rq.get("host", MDNS))
+        w = case["want"]
+        check((v.status, v.code, v.page) == (w["status"], w["code"], w["page"]),
+              "%s: %r, the fixture says %r" % (case["name"], v, w))
+        if "rows" in case:
+            check(P.v("pcount", case["clock_ms"])[1] == str(case["rows"]),
+                  "%s: %s rows" % (case["name"], P.v("pcount", case["clock_ms"])[1]))
+
+
+def t_page_lint():
+    """The token compare is orb_ct_eq and only orb_ct_eq, over every row (a timing harness is
+    out of reach on the host; this is the mutant §6 asks for, as a lint)."""
+    text = SRC_TEXT[0] if SRC_TEXT[0] is not None else open(SRC, encoding="utf-8").read()
+    m = re.search(r"static int sess_find\(.*?\n}\n", text, re.S)
+    check(m is not None, "sess_find is gone")
+    if not m:
+        return
+    body = m.group(0)
+    check(re.search(r"orb_ct_eq\(s->tok, t, sizeof t\)", body) is not None,
+          "sess_find does not compare the token with orb_ct_eq")
+    loop = body[body.find("for (k = 0;"):body.find("orb_wipe(t")]
+    check("break" not in loop and "return" not in loop, "sess_find's loop exits early")
+    check("&&" not in loop.split("orb_ct_eq")[0].split("{", 1)[-1],
+          "the token compare is skipped for some rows")
+    for line in text.splitlines():
+        if re.search(r"(->|\.)tok\b", line) and re.search(r"memcmp|strcmp|strncmp|==", line):
+            check(False, "a session token is compared outside orb_ct_eq: %s" % line.strip())
+
+
 # --------------------------------------------------------------------- the run
 TESTS = [t_vectors, t_host, t_portal, t_sdwipe, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
-         t_vocab, t_may, t_boot]
+         t_vocab, t_may, t_boot, t_page_sessions, t_page_lifecycle, t_page_target, t_page_cases,
+         t_page_lint]
 
 
 def run_all():
@@ -2407,6 +2879,113 @@ MUTATIONS = [
      'do, */\n    reset_prune(a, now);                    /* so an expired card is not held by a '
      'stale clock */',
      '    (void)now;'),
+    # page-auth-design §6: the page sessions' mutants.
+    ("page: the peer is not compared",
+     '        if (m && s->used && strcmp(s->slug, slug) == 0 && memcmp(s->peer, peer, 16) == 0)',
+     '        (void)peer;\n        if (m && s->used && strcmp(s->slug, slug) == 0)'),
+    ("page: the slug is not compared",
+     '        if (m && s->used && strcmp(s->slug, slug) == 0 && memcmp(s->peer, peer, 16) == 0)',
+     '        (void)slug;\n        if (m && s->used && memcmp(s->peer, peer, 16) == 0)'),
+    ("page: find_id is skipped at check time",
+     '    if (!s->used || find_id(a, s->caller) < 0) return false;',
+     '    (void)a;\n    if (!s->used) return false;'),
+    ("page: the token compare exits early (memcmp)",
+     '        const bool m = orb_ct_eq(s->tok, t, sizeof t);',
+     '        const bool m = memcmp(s->tok, t, sizeof t) == 0;'),
+    ("page: the token loop stops at the first match",
+     '            hit = (int)k;\n    }\n    orb_wipe(t, sizeof t);',
+     '            { hit = (int)k; break; }\n    }\n    orb_wipe(t, sizeof t);'),
+    ("page: an unreadable peer is not refused at check",
+     '    if (!tok || !peer_ok || !hex_field(tok, t, sizeof t)) return -1;',
+     '    (void)peer_ok;\n    if (!tok || !hex_field(tok, t, sizeof t)) return -1;'),
+    ("page: a session rides in the blob",
+     '        memcpy(r + BLOB_NAME, c->name, sizeof c->name);',
+     '        memcpy(r + BLOB_NAME, c->name, sizeof c->name);\n'
+     '        r[BLOB_NAME + 34] = a->pages[i].tok[0];'),
+    ("page: a session never idles out",
+     '    return now - s->last_ms <= ORB_AUTH_PAGE_IDLE_MS && now - s->born_ms <= ORB_AUTH_PAGE_MAX_MS;',
+     '    return now - s->born_ms <= ORB_AUTH_PAGE_MAX_MS;'),
+    ("page: a session never reaches its 12 h cap",
+     '    return now - s->last_ms <= ORB_AUTH_PAGE_IDLE_MS && now - s->born_ms <= ORB_AUTH_PAGE_MAX_MS;',
+     '    return now - s->last_ms <= ORB_AUTH_PAGE_IDLE_MS;'),
+    ("page: idle is measured off by one",
+     '    return now - s->last_ms <= ORB_AUTH_PAGE_IDLE_MS && now - s->born_ms <= ORB_AUTH_PAGE_MAX_MS;',
+     '    return now - s->last_ms < ORB_AUTH_PAGE_IDLE_MS && now - s->born_ms <= ORB_AUTH_PAGE_MAX_MS;'),
+    ("page: an admitted request does not refresh the idle clock",
+     '        a->pages[row].last_ms = now;\n        v->status = 0;\n        v->page = row;',
+     '        v->status = 0;\n        v->page = row;'),
+    ("page: the full table evicts the newest row",
+     '                if (a->pages[k].last_ms < s->last_ms) s = &a->pages[k];',
+     '                if (a->pages[k].last_ms > s->last_ms) s = &a->pages[k];'),
+    ("page: the full table evicts by birth, not by use",
+     '                if (a->pages[k].last_ms < s->last_ms) s = &a->pages[k];',
+     '                if (a->pages[k].born_ms < s->born_ms) s = &a->pages[k];'),
+    ("page: a token is read from the query",
+     '    if (kind == 2 && api) row = sess_find(a, slug, r->page_tok, r->peer, r->peer_ok, now);',
+     '    if (kind == 2 && api) row = sess_find(a, slug, r->page_tok ? r->page_tok : '
+     '(strstr(target, "X-Orb-Page=") ? strstr(target, "X-Orb-Page=") + 11 : NULL), r->peer, '
+     'r->peer_ok, now);'),
+    ("page: the query is part of the path token",
+     '    len = strcspn(target, "?");                       /* the query is never read (§3.3) */',
+     '    len = strlen(target);'),
+    ("page: an app route without a session passes",
+     '    if (api) return refuse(v, 403, "page_closed");',
+     '    if (0) return refuse(v, 403, "page_closed");'),
+    ("page: every method on an app route is the preflight",
+     '    if (api && r->method != ORB_AUTH_M_GET && r->method != ORB_AUTH_M_POST) {',
+     '    if (api) {'),
+    ("page: X-Orb-Page admits a page file",
+     '    if (kind == 1 && !api) row = sess_find(a, slug, seg[0] ? seg : NULL, r->peer, r->peer_ok, now);',
+     '    if (kind == 1 && !api) row = sess_find(a, slug, seg[0] ? seg : r->page_tok, r->peer, r->peer_ok, now);'),
+    ("page: an OS pass names page row 0",
+     '    v->caller = -1;\n    v->page = -1;\n    v->cls = orb_auth_route_class(target, plen, r->method);',
+     '    v->caller = -1;\n    v->cls = orb_auth_route_class(target, plen, r->method);'),
+    ("page: the open route is an open door",
+     '    { "/api/v1/pages/open",        ORB_AUTH_M_POST, ORB_AUTH_PAGEOPEN },   /* page-auth §3.1 */',
+     '    { "/api/v1/pages/open",        ORB_AUTH_M_POST, ORB_AUTH_OPEN },'),
+    ("page: a key may open a page at the verb",
+     '    if (c->kind == ORB_KIND_KEY)                      /* owner Q3: persons only */',
+     '    if (0)'),
+    ("page: the open ignores an unreadable peer",
+     '    if (!peer || !peer_ok) return deny(a, now, "no_address", out, cap);       /* fail closed */',
+     '    (void)peer_ok;\n    if (!peer) return deny(a, now, "no_address", out, cap);'),
+    ("page: a re-open mints a new row",
+     '            memcmp(x->peer, peer, 16) == 0) { s = x; break; }',
+     '            memcmp(x->peer, peer, 16) == 0 && 0) { s = x; break; }'),
+    ("page: a re-open from another address shares the row",
+     '        if (x->used && strcmp(x->slug, slug) == 0 && memcmp(x->caller, c->id, 8) == 0 &&\n'
+     '            memcmp(x->peer, peer, 16) == 0) { s = x; break; }',
+     '        if (x->used && strcmp(x->slug, slug) == 0 && memcmp(x->caller, c->id, 8) == 0)'
+     ' { s = x; break; }'),
+    ("page: a re-open by another caller shares the row",
+     '        if (x->used && strcmp(x->slug, slug) == 0 && memcmp(x->caller, c->id, 8) == 0 &&\n',
+     '        if (x->used && strcmp(x->slug, slug) == 0 &&\n'),
+    ("page: the open takes a bad slug",
+     '    if (!page_slug_ok(slug ? slug : "", l)) return deny(a, now, "bad_request", out, cap);',
+     '    if (!slug) return deny(a, now, "bad_request", out, cap);'),
+    ("page: the body parser takes any slug",
+     '    if (!page_slug_ok(f.s, l)) return "bad_request";\n    memcpy(slug, f.s, l + 1);',
+     '    if (l >= cap) return "bad_request";\n    memcpy(slug, f.s, l + 1);'),
+    ("page: remove_index leaves the caller's rows",
+     '    sess_wipe_caller(a, a->callers[i].id);          /* page-auth §3.2: its pages go too */',
+     ''),
+    ("page: paired/remove leaves the caller's rows",
+     '    sess_wipe_caller(a, id);                        /* page-auth §3.2: its pages go too */',
+     ''),
+    ("page: a factory reset leaves the rows",
+     '    orb_wipe(a->pages, sizeof a->pages);   /* page-auth §3.2: every open page with the list */',
+     ''),
+    ("page: a dead row found at the look is not freed",
+     '    if (!sess_live(a, &a->pages[hit], now)) { sess_drop(&a->pages[hit]); return -1; }',
+     '    if (!sess_live(a, &a->pages[hit], now)) return -1;'),
+    ("page: the target's slug rule takes upper case",
+     "        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;\n"
+     "    }\n    return true;\n}\n\nstatic void sess_drop",
+     "        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return false;\n"
+     "    }\n    return true;\n}\n\nstatic void sess_drop"),
+    ("page: the target's path token takes upper case",
+     "                          (target[k] >= 'a' && target[k] <= 'f'))) break;",
+     "                          (target[k] >= 'a' && target[k] <= 'f') || (target[k] >= 'A' && target[k] <= 'F'))) break;"),
 ]
 
 G_ZERO = "static const uint8_t g_zero32[32];\n"
@@ -2436,6 +3015,7 @@ def mutations():
         except SystemExit:
             caught += 1                       # it does not even build: caught
             continue
+        SRC_TEXT[0] = text                    # t_page_lint reads the mutant, not the file
         global P
         before = CHECKS[0], len(FAILURES)
         died = False
@@ -2449,6 +3029,7 @@ def mutations():
             if P:
                 P.close()
             P = None
+        SRC_TEXT[0] = None
         if died or len(FAILURES) > before[1]:
             caught += 1
         else:

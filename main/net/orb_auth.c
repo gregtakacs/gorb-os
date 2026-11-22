@@ -63,6 +63,12 @@ static const orb_msg_t MSGS[] = {
     { "pairing_on_glass",  409, "a pairing is waiting on the orb's screen" },
     { "not_app_on_glass",  409, "knob input goes to an app; show one first" },
     { "not_armed",         409, "a turn goes to an app that owns the knob; press first" },
+    /* page-auth-design §3.3. card_busy is §8's glass-card code above, so the SD card's 503 is
+     * sd_busy; no_address is the open's fail-closed answer when the peer cannot be read. */
+    { "page_closed",       403, "this page has closed: open the page from the orb's settings or from Orb Manager" },
+    { "no_page",           404, "this app has no page on this orb" },
+    { "sd_busy",           503, "the card is busy: try again in a moment" },
+    { "no_address",        503, "the orb could not read this request's address: try again" },
 };
 
 const char *orb_auth_sentence(const char *code)
@@ -262,6 +268,7 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/sd/bundle",         ORB_AUTH_M_POST, ORB_AUTH_THEMES },
     { "/api/v1/sd/delete",         ORB_AUTH_M_POST, ORB_AUTH_THEMES },
     { "/api/v1/sd/rescan",         ORB_AUTH_M_POST, ORB_AUTH_THEMES },
+    { "/api/v1/pages/open",        ORB_AUTH_M_POST, ORB_AUTH_PAGEOPEN },   /* page-auth §3.1 */
     { "/api/v1/apps/install",      ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/apps/face",         ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/apps/uninstall",    ORB_AUTH_M_POST, ORB_AUTH_APPS },
@@ -322,10 +329,9 @@ orb_auth_class_t orb_auth_route_class(const char *path, size_t len, int method)
      * so an OS door under /api/v1/apps/ keeps its own class. /apps/<anything> is a GET only
      * (the entry, the redirects and the page's files), and an app's own route is
      * /api/v1/apps/<slug>/<rest> with any method (GET, POST, and the preflight's OPTIONS) —
-     * the slash after the slug is what tells it from an OS door, whose word has none. The
-     * page server checks the Origin and the per-boot token itself; plan §69 rule 2 (a
-     * signed, paired caller at the entry) is not built yet, so until it is the class is
-     * the token alone, as v1.9.0 released it (§69 rule 3). */
+     * the slash after the slug is what tells it from an OS door, whose word has none. Plan
+     * §69 rule 2 (page-auth-design §3.3): the class admits a live page session for the slug
+     * from the caller's address and nothing else; orb_auth_check's page_gate decides. */
     if (len > 6 && memcmp(path, "/apps/", 6) == 0)
         return method == ORB_AUTH_M_GET ? ORB_AUTH_PAGE : ORB_AUTH_NEVER;
     if (len > 13 && memcmp(path, "/api/v1/apps/", 13) == 0 &&
@@ -471,6 +477,7 @@ void orb_auth_clear(orb_auth_t *a)
     size_t i;
     for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) orb_wipe(&a->callers[i], sizeof a->callers[i]);
     a->ncallers = 0;
+    orb_wipe(a->pages, sizeof a->pages);   /* page-auth §3.2: every open page with the list */
     pair_drop(a);
     reset_drop(a);                /* K2b §3.2: the card goes with the list */
     a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */
@@ -638,6 +645,134 @@ static void refuse(orb_auth_verdict_t *v, int status, const char *code)
     v->bearer = false;
     v->body_armed = false;
     memset(v->body_want, 0, sizeof v->body_want);
+    v->page = -1;
+}
+
+/* ---- page-auth-design §3.2/§3.3: the page sessions -------------------------------- */
+
+/* ^[a-z0-9_]{1,23}$, the manifest's slug rule (orb_page_slug_ok), on n bytes. */
+static bool page_slug_ok(const char *s, size_t n)
+{
+    size_t i;
+    if (n < 1 || n >= ORB_AUTH_PAGE_SLUG_MAX) return false;
+    for (i = 0; i < n; i++) {
+        const char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+
+static void sess_drop(orb_page_sess_t *s) { orb_wipe(s, sizeof *s); }
+
+/* Live: in use, its caller still on the list (the guarantee: whatever path removed the caller,
+ * and whether or not it wiped the rows), not idle past IDLE, not born past MAX, and a clock that
+ * has not run backwards from either stamp (a monotonic clock never does; fail closed if so). */
+static bool sess_live(const orb_auth_t *a, const orb_page_sess_t *s, int64_t now)
+{
+    if (!s->used || find_id(a, s->caller) < 0) return false;
+    if (now < s->last_ms || now < s->born_ms) return false;
+    return now - s->last_ms <= ORB_AUTH_PAGE_IDLE_MS && now - s->born_ms <= ORB_AUTH_PAGE_MAX_MS;
+}
+
+static void sess_prune(orb_auth_t *a, int64_t now)
+{
+    size_t k;
+    for (k = 0; k < ORB_AUTH_PAGE_SESSIONS; k++)
+        if (a->pages[k].used && !sess_live(a, &a->pages[k], now)) sess_drop(&a->pages[k]);
+}
+
+/* The removal paths' hygiene (§3.2's table): every row this caller id opened, at once. */
+static void sess_wipe_caller(orb_auth_t *a, const uint8_t id[8])
+{
+    size_t k;
+    for (k = 0; k < ORB_AUTH_PAGE_SESSIONS; k++)
+        if (a->pages[k].used && memcmp(a->pages[k].caller, id, 8) == 0) sess_drop(&a->pages[k]);
+}
+
+int orb_auth_page_target(const char *target, char slug[ORB_AUTH_PAGE_SLUG_MAX], char tok[33])
+{
+    size_t len, i, j, k;
+    if (slug) slug[0] = '\0';
+    if (tok) tok[0] = '\0';
+    if (!target || !slug || !tok) return 0;
+    len = strcspn(target, "?");                       /* the query is never read (§3.3) */
+    if (len > 6 && memcmp(target, "/apps/", 6) == 0) {
+        for (i = 6; i < len && target[i] != '/'; i++) {}
+        if (!page_slug_ok(target + 6, i - 6)) return 0;
+        memcpy(slug, target + 6, i - 6);
+        slug[i - 6] = '\0';
+        if (i < len) {                                /* the segment after the slug */
+            for (j = ++i; j < len && target[j] != '/'; j++) {}
+            if (j - i == 32) {
+                for (k = i; k < j; k++)
+                    if (!((target[k] >= '0' && target[k] <= '9') ||
+                          (target[k] >= 'a' && target[k] <= 'f'))) break;
+                if (k == j) { memcpy(tok, target + i, 32); tok[32] = '\0'; }
+            }
+        }
+        return 1;
+    }
+    if (len > 13 && memcmp(target, "/api/v1/apps/", 13) == 0) {
+        for (i = 13; i < len && target[i] != '/'; i++) {}
+        if (i == len || !page_slug_ok(target + 13, i - 13)) return 0;   /* no slash: an OS door */
+        memcpy(slug, target + 13, i - 13);
+        slug[i - 13] = '\0';
+        return 2;
+    }
+    return 0;
+}
+
+/* The row holding (slug, tok, peer), live, or -1. Every row's token is compared, in constant
+ * time, whatever matched before it, so the time taken does not say which row (or whether a
+ * row) holds the token; slug and peer are not secrets. A dead row that matched is freed. */
+static int sess_find(orb_auth_t *a, const char *slug, const char *tok, const uint8_t peer[16],
+                     bool peer_ok, int64_t now)
+{
+    uint8_t t[16];
+    int hit = -1;
+    size_t k;
+    if (!tok || !peer_ok || !hex_field(tok, t, sizeof t)) return -1;
+    for (k = 0; k < ORB_AUTH_PAGE_SESSIONS; k++) {
+        const orb_page_sess_t *s = &a->pages[k];
+        const bool m = orb_ct_eq(s->tok, t, sizeof t);
+        if (m && s->used && strcmp(s->slug, slug) == 0 && memcmp(s->peer, peer, 16) == 0)
+            hit = (int)k;
+    }
+    orb_wipe(t, sizeof t);
+    if (hit < 0) return -1;
+    if (!sess_live(a, &a->pages[hit], now)) { sess_drop(&a->pages[hit]); return -1; }
+    return hit;
+}
+
+/* §3.3's table. /apps/<slug>[/…] (GET only, by the class): a live session in the first segment
+ * is the row; none passes as -1 and the page server sends the browser to /#open=<slug>, serving
+ * no byte of the app. /api/v1/apps/<slug>/<rest>: the preflight (no token, browsers send none)
+ * passes as -1 and says only that the route exists; GET and POST need X-Orb-Page to be a live
+ * session, else 403 page_closed. An admitted request refreshes the row's idle clock. */
+static void page_gate(orb_auth_t *a, const orb_auth_req_t *r, const char *target,
+                      orb_auth_verdict_t *v)
+{
+    char slug[ORB_AUTH_PAGE_SLUG_MAX], seg[33];
+    const int kind = orb_auth_page_target(target, slug, seg);
+    const bool api = strncmp(target, "/api/v1/apps/", 13) == 0;
+    const int64_t now = r->now_ms;
+    int row = -1;
+
+    v->page = -1;
+    if (api && r->method != ORB_AUTH_M_GET && r->method != ORB_AUTH_M_POST) {
+        v->status = 0;                                /* the preflight: no data, no token */
+        return;
+    }
+    if (kind == 1 && !api) row = sess_find(a, slug, seg[0] ? seg : NULL, r->peer, r->peer_ok, now);
+    if (kind == 2 && api) row = sess_find(a, slug, r->page_tok, r->peer, r->peer_ok, now);
+    if (row >= 0) {
+        a->pages[row].last_ms = now;
+        v->status = 0;
+        v->page = row;
+        return;
+    }
+    if (api) return refuse(v, 403, "page_closed");
+    v->status = 0;                                    /* the entry's redirect, no byte served */
 }
 
 void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *v)
@@ -653,6 +788,7 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
 
     memset(v, 0, sizeof *v);
     v->caller = -1;
+    v->page = -1;
     v->cls = orb_auth_route_class(target, plen, r->method);
     knob = v->cls == ORB_AUTH_CONTROL && plen == 20 &&
            memcmp(target, "/api/v1/control/knob", 20) == 0;
@@ -680,8 +816,10 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     if (target[0] != '/') return refuse(v, 400, "bad_request");
     /* 3. the open doors, and set-up's Wi-Fi while the hotspot is the only way in */
     if (v->cls == ORB_AUTH_OPEN || v->cls == ORB_AUTH_CAPTIVE || v->cls == ORB_AUTH_PAIRING ||
-        v->cls == ORB_AUTH_PAGE ||   /* the page server's token gate answers (§69 rule 3) */
         (v->cls == ORB_AUTH_WIFI_SETUP && r->setup_boot)) { v->status = 0; return; }
+    /* 3b. an app's page: a live page session and nothing else (page-auth §3.3). K2 headers
+     * on this class are ignored, as they always were: no nonce is spent. */
+    if (v->cls == ORB_AUTH_PAGE) return page_gate(a, r, target, v);
     /* 4. the doors the network does not answer at all — and since K2b, the factory reset is
      * not one of them: it is a route with a card behind it (§3.1). */
     if (v->cls == ORB_AUTH_NEVER)
@@ -1286,6 +1424,7 @@ bool orb_auth_card_held(orb_auth_t *a, int64_t now)
 bool orb_auth_remove_index(orb_auth_t *a, int i)
 {
     if (i < 0 || i >= ORB_AUTH_MAX_CALLERS || !a->callers[i].used) return false;
+    sess_wipe_caller(a, a->callers[i].id);          /* page-auth §3.2: its pages go too */
     memset(&a->callers[i], 0, sizeof a->callers[i]);
     a->ncallers = count_callers(a);
     a->dirty = 1;
@@ -1482,6 +1621,7 @@ int orb_auth_paired_remove(orb_auth_t *a, bool json_ct, const char *body, size_t
         return deny(a, now, "bad_request", out, cap);
     i = find_id(a, id);
     if (i < 0) return deny(a, now, "no_such_caller", out, cap);
+    sess_wipe_caller(a, id);                        /* page-auth §3.2: its pages go too */
     memset(&a->callers[i], 0, sizeof a->callers[i]);
     a->ncallers = count_callers(a);
     a->dirty = 1;
@@ -1552,6 +1692,107 @@ const char *orb_auth_parse_show(bool json_ct, const char *body, size_t n, char *
     }
     memcpy(slug, f.s, l + 1);
     return NULL;
+}
+
+/* ---- page-auth §3.1: the open route ------------------------------------------------ */
+
+const char *orb_auth_parse_page_open(bool json_ct, const char *body, size_t n, char *slug,
+                                     size_t cap)
+{
+    static const char *const KEYS[] = { "slug" };
+    const char *bad = body_pre(json_ct, n);
+    fld_t f;
+    size_t l;
+
+    if (bad) return bad;
+    if (!slug || cap < ORB_AUTH_PAGE_SLUG_MAX) return "bad_request";
+    slug[0] = '\0';
+    if (!body_scan(body, n, KEYS, 1, &f)) return "bad_request";
+    if (f.type != ORB_JSON_STR || f.trunc) return "bad_request";
+    l = strlen(f.s);
+    if (!page_slug_ok(f.s, l)) return "bad_request";
+    memcpy(slug, f.s, l + 1);
+    return NULL;
+}
+
+int orb_auth_page_open(orb_auth_t *a, int caller, const char *slug, const uint8_t peer[16],
+                       bool peer_ok, int64_t now_ms, char *out, size_t cap)
+{
+    const int64_t now = 0;              /* none of these refusals says anything about the clock */
+    const orb_caller_t *c;
+    orb_page_sess_t *s = NULL;
+    size_t k, l;
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used)
+        return deny(a, now, "forbidden", out, cap);
+    c = &a->callers[caller];
+    if (c->kind == ORB_KIND_KEY)                      /* owner Q3: persons only */
+        return deny(a, now, "forbidden", out, cap);
+    l = slug ? strlen(slug) : 0;
+    if (!page_slug_ok(slug ? slug : "", l)) return deny(a, now, "bad_request", out, cap);
+    if (!peer || !peer_ok) return deny(a, now, "no_address", out, cap);       /* fail closed */
+    if (!a->rng) return deny(a, now, "bad_request", out, cap);
+    sess_prune(a, now_ms);
+    for (k = 0; k < ORB_AUTH_PAGE_SESSIONS; k++) {   /* this caller's tab, again: the same row */
+        orb_page_sess_t *x = &a->pages[k];
+        if (x->used && strcmp(x->slug, slug) == 0 && memcmp(x->caller, c->id, 8) == 0 &&
+            memcmp(x->peer, peer, 16) == 0) { s = x; break; }
+    }
+    if (s) {
+        s->last_ms = now_ms;
+    } else {
+        for (k = 0; k < ORB_AUTH_PAGE_SESSIONS && !s; k++)
+            if (!a->pages[k].used) s = &a->pages[k];
+        if (!s) {                                        /* full: the least recently used goes */
+            s = &a->pages[0];
+            for (k = 1; k < ORB_AUTH_PAGE_SESSIONS; k++)
+                if (a->pages[k].last_ms < s->last_ms) s = &a->pages[k];
+        }
+        sess_drop(s);
+        s->used = 1;
+        memcpy(s->slug, slug, l + 1);
+        memcpy(s->caller, c->id, 8);
+        memcpy(s->peer, peer, 16);
+        a->rng(s->tok, sizeof s->tok);
+        s->born_ms = s->last_ms = now_ms;
+    }
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"url\":\"/apps/");
+    sb_str(&b, s->slug);
+    sb_ch(&b, '/');
+    sb_hex(&b, s->tok, sizeof s->tok);
+    sb_str(&b, "/\",\"idle_s\":");
+    sb_num(&b, ORB_AUTH_PAGE_IDLE_MS / 1000);
+    sb_str(&b, ",\"max_s\":");
+    sb_num(&b, ORB_AUTH_PAGE_MAX_MS / 1000);
+    sb_ch(&b, '}');
+    if (sb_done(&b) == 0) return 413;
+    return 200;
+}
+
+bool orb_auth_page_row(const orb_auth_t *a, int row, char slug[ORB_AUTH_PAGE_SLUG_MAX],
+                       char tok_hex[33])
+{
+    if (slug) slug[0] = '\0';
+    if (tok_hex) tok_hex[0] = '\0';
+    if (!a || !slug || !tok_hex || row < 0 || row >= ORB_AUTH_PAGE_SESSIONS ||
+        !a->pages[row].used) return false;
+    memcpy(slug, a->pages[row].slug, ORB_AUTH_PAGE_SLUG_MAX);
+    slug[ORB_AUTH_PAGE_SLUG_MAX - 1] = '\0';
+    orb_hex_encode(a->pages[row].tok, sizeof a->pages[row].tok, tok_hex);
+    return true;
+}
+
+int orb_auth_page_count(orb_auth_t *a, int64_t now_ms)
+{
+    size_t k;
+    int n = 0;
+    if (!a) return 0;
+    sess_prune(a, now_ms);
+    for (k = 0; k < ORB_AUTH_PAGE_SESSIONS; k++) if (a->pages[k].used) n++;
+    return n;
 }
 
 /* Five tokens, one back every 250 ms: the burst of a hand turning the knob stays fluid and the

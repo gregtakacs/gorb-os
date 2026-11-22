@@ -1,0 +1,2153 @@
+{
+ "about": "page-auth-design \u00a75/\u00a76: the page sessions' gate, run by tools/host_auth_test.py (the C core) and orbauth.TestPageCases (Go). Each case starts from an empty boot with the callers below; each open is made by that caller at at_ms with the rng giving `tok` (\"\" = a re-open that must draw nothing and answer want_tok); `remove` takes callers off the list without the core's wipe hook; then the request is checked at clock_ms. status 0 is a pass; page is the admitted row or -1. host is the orb's own name unless the request says otherwise.",
+ "idle_ms": 1800000,
+ "max_ms": 43200000,
+ "rows": 16,
+ "callers": [
+  {
+   "name": "phone",
+   "id": "0a0b0c0d0e0f1011",
+   "kind": "phone"
+  },
+  {
+   "name": "desk",
+   "id": "1112131415161718",
+   "kind": "manager"
+  }
+ ],
+ "cases": [
+  {
+   "name": "1 unsigned entry, no session: passes to the page server's redirect",
+   "opens": [],
+   "clock_ms": 10000000,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "1 the entry without a slash",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000001,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "1 the entry from the session's own phone still mints nothing",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000001,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "2 an app route with no token",
+   "opens": [],
+   "clock_ms": 10000000,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/delete-all",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "2 an app route with no token, a session open",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000001,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/delete-all",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "3 a v1.9.0-style token never issued",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000001,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/delete-all",
+    "page_tok": "0123456789abcdef0123456789abcdef",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "3 a v1.9.0-style token, no session at all",
+   "opens": [],
+   "clock_ms": 10000000,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/0123456789abcdef0123456789abcdef/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "5 the session's directory",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "5 the session's file",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/orb-page.js",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "5 the session's route",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "5 the session's POST",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/delete",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "5 a desk's session in row 1",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "desk",
+     "slug": "gallery",
+     "peer": "192.168.1.30",
+     "at_ms": 10000001,
+     "tok": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "peer": "192.168.1.30"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 1
+   }
+  },
+  {
+   "name": "6 the token on another app's route",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/pagefix/echo",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "6 the token in another app's directory",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/pagefix/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "6 the token under a longer slug",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery2/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "6 the token under a shorter slug",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/galler/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "7 the token on an OS route, unsigned",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/install",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 401,
+    "code": "unpaired",
+    "page": -1
+   }
+  },
+  {
+   "name": "7 the token on sd/rm, unsigned",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/sd/rm",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 401,
+    "code": "unpaired",
+    "page": -1
+   }
+  },
+  {
+   "name": "8 the route replayed from another address",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.99"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "8 the file replayed from another address",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/index.html",
+    "page_tok": null,
+    "peer": "192.168.1.99"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "9 the phone removed by a path that skips the hook",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   },
+   "remove": [
+    "phone"
+   ]
+  },
+  {
+   "name": "9 the phone removed, its file",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   },
+   "remove": [
+    "phone"
+   ]
+  },
+  {
+   "name": "9 another caller removed leaves the phone's page",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   },
+   "remove": [
+    "desk"
+   ]
+  },
+  {
+   "name": "12 idle one ms short of the limit",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 11799999,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "12 idle exactly the limit",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 11800000,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "12 idle one ms past the limit",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 11800001,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "12 idle past the limit, its file",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 11800001,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "12 re-opened every 25 min, at the 12 h cap",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 11500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 13000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 14500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 16000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 17500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 19000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 20500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 22000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 23500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 25000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 26500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 28000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 29500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 31000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 32500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 34000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 35500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 37000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 38500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 40000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 41500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 43000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 44500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 46000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 47500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 49000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 50500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 52000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 53200000,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "12 re-opened every 25 min, one ms past 12 h",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 11500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 13000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 14500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 16000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 17500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 19000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 20500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 22000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 23500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 25000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 26500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 28000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 29500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 31000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 32500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 34000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 35500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 37000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 38500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 40000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 41500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 43000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 44500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 46000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 47500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 49000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 50500000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 52000000,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 53200001,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "13 seventeen opens: the oldest-used row is gone",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "s0",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "10101010101010101010101010101010"
+    },
+    {
+     "caller": "desk",
+     "slug": "s0",
+     "peer": "192.168.1.30",
+     "at_ms": 10000001,
+     "tok": "11111111111111111111111111111111"
+    },
+    {
+     "caller": "phone",
+     "slug": "s1",
+     "peer": "192.168.1.20",
+     "at_ms": 10000002,
+     "tok": "12121212121212121212121212121212"
+    },
+    {
+     "caller": "desk",
+     "slug": "s1",
+     "peer": "192.168.1.30",
+     "at_ms": 10000003,
+     "tok": "13131313131313131313131313131313"
+    },
+    {
+     "caller": "phone",
+     "slug": "s2",
+     "peer": "192.168.1.20",
+     "at_ms": 10000004,
+     "tok": "14141414141414141414141414141414"
+    },
+    {
+     "caller": "desk",
+     "slug": "s2",
+     "peer": "192.168.1.30",
+     "at_ms": 10000005,
+     "tok": "15151515151515151515151515151515"
+    },
+    {
+     "caller": "phone",
+     "slug": "s3",
+     "peer": "192.168.1.20",
+     "at_ms": 10000006,
+     "tok": "16161616161616161616161616161616"
+    },
+    {
+     "caller": "desk",
+     "slug": "s3",
+     "peer": "192.168.1.30",
+     "at_ms": 10000007,
+     "tok": "17171717171717171717171717171717"
+    },
+    {
+     "caller": "phone",
+     "slug": "s4",
+     "peer": "192.168.1.20",
+     "at_ms": 10000008,
+     "tok": "18181818181818181818181818181818"
+    },
+    {
+     "caller": "desk",
+     "slug": "s4",
+     "peer": "192.168.1.30",
+     "at_ms": 10000009,
+     "tok": "19191919191919191919191919191919"
+    },
+    {
+     "caller": "phone",
+     "slug": "s5",
+     "peer": "192.168.1.20",
+     "at_ms": 10000010,
+     "tok": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+    },
+    {
+     "caller": "desk",
+     "slug": "s5",
+     "peer": "192.168.1.30",
+     "at_ms": 10000011,
+     "tok": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+    },
+    {
+     "caller": "phone",
+     "slug": "s6",
+     "peer": "192.168.1.20",
+     "at_ms": 10000012,
+     "tok": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+    },
+    {
+     "caller": "desk",
+     "slug": "s6",
+     "peer": "192.168.1.30",
+     "at_ms": 10000013,
+     "tok": "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+    },
+    {
+     "caller": "phone",
+     "slug": "s7",
+     "peer": "192.168.1.20",
+     "at_ms": 10000014,
+     "tok": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+    },
+    {
+     "caller": "desk",
+     "slug": "s7",
+     "peer": "192.168.1.30",
+     "at_ms": 10000015,
+     "tok": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+    },
+    {
+     "caller": "phone",
+     "slug": "s8",
+     "peer": "192.168.1.20",
+     "at_ms": 10000016,
+     "tok": "20202020202020202020202020202020"
+    }
+   ],
+   "clock_ms": 10000020,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/s0/x",
+    "page_tok": "10101010101010101010101010101010",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "13 seventeen opens: the second oldest lives",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "s0",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "10101010101010101010101010101010"
+    },
+    {
+     "caller": "desk",
+     "slug": "s0",
+     "peer": "192.168.1.30",
+     "at_ms": 10000001,
+     "tok": "11111111111111111111111111111111"
+    },
+    {
+     "caller": "phone",
+     "slug": "s1",
+     "peer": "192.168.1.20",
+     "at_ms": 10000002,
+     "tok": "12121212121212121212121212121212"
+    },
+    {
+     "caller": "desk",
+     "slug": "s1",
+     "peer": "192.168.1.30",
+     "at_ms": 10000003,
+     "tok": "13131313131313131313131313131313"
+    },
+    {
+     "caller": "phone",
+     "slug": "s2",
+     "peer": "192.168.1.20",
+     "at_ms": 10000004,
+     "tok": "14141414141414141414141414141414"
+    },
+    {
+     "caller": "desk",
+     "slug": "s2",
+     "peer": "192.168.1.30",
+     "at_ms": 10000005,
+     "tok": "15151515151515151515151515151515"
+    },
+    {
+     "caller": "phone",
+     "slug": "s3",
+     "peer": "192.168.1.20",
+     "at_ms": 10000006,
+     "tok": "16161616161616161616161616161616"
+    },
+    {
+     "caller": "desk",
+     "slug": "s3",
+     "peer": "192.168.1.30",
+     "at_ms": 10000007,
+     "tok": "17171717171717171717171717171717"
+    },
+    {
+     "caller": "phone",
+     "slug": "s4",
+     "peer": "192.168.1.20",
+     "at_ms": 10000008,
+     "tok": "18181818181818181818181818181818"
+    },
+    {
+     "caller": "desk",
+     "slug": "s4",
+     "peer": "192.168.1.30",
+     "at_ms": 10000009,
+     "tok": "19191919191919191919191919191919"
+    },
+    {
+     "caller": "phone",
+     "slug": "s5",
+     "peer": "192.168.1.20",
+     "at_ms": 10000010,
+     "tok": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+    },
+    {
+     "caller": "desk",
+     "slug": "s5",
+     "peer": "192.168.1.30",
+     "at_ms": 10000011,
+     "tok": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+    },
+    {
+     "caller": "phone",
+     "slug": "s6",
+     "peer": "192.168.1.20",
+     "at_ms": 10000012,
+     "tok": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+    },
+    {
+     "caller": "desk",
+     "slug": "s6",
+     "peer": "192.168.1.30",
+     "at_ms": 10000013,
+     "tok": "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+    },
+    {
+     "caller": "phone",
+     "slug": "s7",
+     "peer": "192.168.1.20",
+     "at_ms": 10000014,
+     "tok": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+    },
+    {
+     "caller": "desk",
+     "slug": "s7",
+     "peer": "192.168.1.30",
+     "at_ms": 10000015,
+     "tok": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+    },
+    {
+     "caller": "phone",
+     "slug": "s8",
+     "peer": "192.168.1.20",
+     "at_ms": 10000016,
+     "tok": "20202020202020202020202020202020"
+    }
+   ],
+   "clock_ms": 10000020,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/s0/x",
+    "page_tok": "11111111111111111111111111111111",
+    "peer": "192.168.1.30"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 1
+   }
+  },
+  {
+   "name": "13 seventeen opens: the newest took row 0",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "s0",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "10101010101010101010101010101010"
+    },
+    {
+     "caller": "desk",
+     "slug": "s0",
+     "peer": "192.168.1.30",
+     "at_ms": 10000001,
+     "tok": "11111111111111111111111111111111"
+    },
+    {
+     "caller": "phone",
+     "slug": "s1",
+     "peer": "192.168.1.20",
+     "at_ms": 10000002,
+     "tok": "12121212121212121212121212121212"
+    },
+    {
+     "caller": "desk",
+     "slug": "s1",
+     "peer": "192.168.1.30",
+     "at_ms": 10000003,
+     "tok": "13131313131313131313131313131313"
+    },
+    {
+     "caller": "phone",
+     "slug": "s2",
+     "peer": "192.168.1.20",
+     "at_ms": 10000004,
+     "tok": "14141414141414141414141414141414"
+    },
+    {
+     "caller": "desk",
+     "slug": "s2",
+     "peer": "192.168.1.30",
+     "at_ms": 10000005,
+     "tok": "15151515151515151515151515151515"
+    },
+    {
+     "caller": "phone",
+     "slug": "s3",
+     "peer": "192.168.1.20",
+     "at_ms": 10000006,
+     "tok": "16161616161616161616161616161616"
+    },
+    {
+     "caller": "desk",
+     "slug": "s3",
+     "peer": "192.168.1.30",
+     "at_ms": 10000007,
+     "tok": "17171717171717171717171717171717"
+    },
+    {
+     "caller": "phone",
+     "slug": "s4",
+     "peer": "192.168.1.20",
+     "at_ms": 10000008,
+     "tok": "18181818181818181818181818181818"
+    },
+    {
+     "caller": "desk",
+     "slug": "s4",
+     "peer": "192.168.1.30",
+     "at_ms": 10000009,
+     "tok": "19191919191919191919191919191919"
+    },
+    {
+     "caller": "phone",
+     "slug": "s5",
+     "peer": "192.168.1.20",
+     "at_ms": 10000010,
+     "tok": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+    },
+    {
+     "caller": "desk",
+     "slug": "s5",
+     "peer": "192.168.1.30",
+     "at_ms": 10000011,
+     "tok": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+    },
+    {
+     "caller": "phone",
+     "slug": "s6",
+     "peer": "192.168.1.20",
+     "at_ms": 10000012,
+     "tok": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+    },
+    {
+     "caller": "desk",
+     "slug": "s6",
+     "peer": "192.168.1.30",
+     "at_ms": 10000013,
+     "tok": "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+    },
+    {
+     "caller": "phone",
+     "slug": "s7",
+     "peer": "192.168.1.20",
+     "at_ms": 10000014,
+     "tok": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+    },
+    {
+     "caller": "desk",
+     "slug": "s7",
+     "peer": "192.168.1.30",
+     "at_ms": 10000015,
+     "tok": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+    },
+    {
+     "caller": "phone",
+     "slug": "s8",
+     "peer": "192.168.1.20",
+     "at_ms": 10000016,
+     "tok": "20202020202020202020202020202020"
+    }
+   ],
+   "clock_ms": 10000020,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/s8/x",
+    "page_tok": "20202020202020202020202020202020",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  },
+  {
+   "name": "13 seventeen opens: rows only up to 16",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "s0",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "10101010101010101010101010101010"
+    },
+    {
+     "caller": "desk",
+     "slug": "s0",
+     "peer": "192.168.1.30",
+     "at_ms": 10000001,
+     "tok": "11111111111111111111111111111111"
+    },
+    {
+     "caller": "phone",
+     "slug": "s1",
+     "peer": "192.168.1.20",
+     "at_ms": 10000002,
+     "tok": "12121212121212121212121212121212"
+    },
+    {
+     "caller": "desk",
+     "slug": "s1",
+     "peer": "192.168.1.30",
+     "at_ms": 10000003,
+     "tok": "13131313131313131313131313131313"
+    },
+    {
+     "caller": "phone",
+     "slug": "s2",
+     "peer": "192.168.1.20",
+     "at_ms": 10000004,
+     "tok": "14141414141414141414141414141414"
+    },
+    {
+     "caller": "desk",
+     "slug": "s2",
+     "peer": "192.168.1.30",
+     "at_ms": 10000005,
+     "tok": "15151515151515151515151515151515"
+    },
+    {
+     "caller": "phone",
+     "slug": "s3",
+     "peer": "192.168.1.20",
+     "at_ms": 10000006,
+     "tok": "16161616161616161616161616161616"
+    },
+    {
+     "caller": "desk",
+     "slug": "s3",
+     "peer": "192.168.1.30",
+     "at_ms": 10000007,
+     "tok": "17171717171717171717171717171717"
+    },
+    {
+     "caller": "phone",
+     "slug": "s4",
+     "peer": "192.168.1.20",
+     "at_ms": 10000008,
+     "tok": "18181818181818181818181818181818"
+    },
+    {
+     "caller": "desk",
+     "slug": "s4",
+     "peer": "192.168.1.30",
+     "at_ms": 10000009,
+     "tok": "19191919191919191919191919191919"
+    },
+    {
+     "caller": "phone",
+     "slug": "s5",
+     "peer": "192.168.1.20",
+     "at_ms": 10000010,
+     "tok": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+    },
+    {
+     "caller": "desk",
+     "slug": "s5",
+     "peer": "192.168.1.30",
+     "at_ms": 10000011,
+     "tok": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+    },
+    {
+     "caller": "phone",
+     "slug": "s6",
+     "peer": "192.168.1.20",
+     "at_ms": 10000012,
+     "tok": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+    },
+    {
+     "caller": "desk",
+     "slug": "s6",
+     "peer": "192.168.1.30",
+     "at_ms": 10000013,
+     "tok": "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+    },
+    {
+     "caller": "phone",
+     "slug": "s7",
+     "peer": "192.168.1.20",
+     "at_ms": 10000014,
+     "tok": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+    },
+    {
+     "caller": "desk",
+     "slug": "s7",
+     "peer": "192.168.1.30",
+     "at_ms": 10000015,
+     "tok": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+    },
+    {
+     "caller": "phone",
+     "slug": "s8",
+     "peer": "192.168.1.20",
+     "at_ms": 10000016,
+     "tok": "20202020202020202020202020202020"
+    }
+   ],
+   "clock_ms": 10000020,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/s7/x",
+    "page_tok": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+    "peer": "192.168.1.30"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 15
+   }
+  },
+  {
+   "name": "14 re-open: the same token, one row",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000009,
+     "tok": "",
+     "want_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000010,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   },
+   "rows": 1
+  },
+  {
+   "name": "14 the same caller from another address: a second row",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.30",
+     "at_ms": 10000009,
+     "tok": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    }
+   ],
+   "clock_ms": 10000010,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "peer": "192.168.1.30"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 1
+   },
+   "rows": 2
+  },
+  {
+   "name": "18 a rebinding name on a page file",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+    "page_tok": null,
+    "peer": "192.168.1.20",
+    "host": "evil.example"
+   },
+   "want": {
+    "status": 421,
+    "code": "wrong_host",
+    "page": -1
+   }
+  },
+  {
+   "name": "18 a rebinding name on an app route",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20",
+    "host": "evil.example"
+   },
+   "want": {
+    "status": 421,
+    "code": "wrong_host",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 X-Orb-Page 33 chars",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 X-Orb-Page 31 chars",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 X-Orb-Page upper case",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 X-Orb-Page 200 chars",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 X-Orb-Page empty",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 X-Orb-Page not hex",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "gggggggggggggggggggggggggggggggg",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 X-Orb-Page spaces",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": " 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "20 an upper-case token in the path",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1/",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "21 the token in ?X-Orb-Page= only",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "POST",
+    "target": "/api/v1/apps/gallery/list?X-Orb-Page=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "21 the token in ?t= only",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/?t=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "23 the preflight carries no token",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "OPTIONS",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "24 the peer could not be read",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/api/v1/apps/gallery/list",
+    "page_tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "peer": "192.168.1.20",
+    "peer_ok": false
+   },
+   "want": {
+    "status": 403,
+    "code": "page_closed",
+    "page": -1
+   }
+  },
+  {
+   "name": "24 the peer could not be read, a file",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+    "page_tok": null,
+    "peer": "192.168.1.20",
+    "peer_ok": false
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": -1
+   }
+  },
+  {
+   "name": "the query does not hide the token's path",
+   "opens": [
+    {
+     "caller": "phone",
+     "slug": "gallery",
+     "peer": "192.168.1.20",
+     "at_ms": 10000000,
+     "tok": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    }
+   ],
+   "clock_ms": 10000005,
+   "request": {
+    "method": "GET",
+    "target": "/apps/gallery/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/?x=1",
+    "page_tok": null,
+    "peer": "192.168.1.20"
+   },
+   "want": {
+    "status": 0,
+    "code": "",
+    "page": 0
+   }
+  }
+ ]
+}

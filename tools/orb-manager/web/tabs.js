@@ -2480,6 +2480,19 @@ function pairRenderList(rows, own) {
     ul.appendChild(li);
     return;
   }
+  // Bench integration-9b note: re-pairing from a fresh config left the old caller listed
+  // beside the new one (two "Orb Manager on Legion7Pro", two "bench-laptop"). The rule: the orb
+  // keeps every pairing — a fresh config's pairing is a new caller with its own secret, and
+  // neither the orb nor this hub can prove the old row's secret is gone (a backup, a second
+  // checkout, another machine with the same name). The same device re-pairing from the config
+  // that holds its old row has it retired by the hub on the spot (retireCaller); from a fresh
+  // config the hub cannot know the old row, so this face names the pair of rows and the owner
+  // removes the stale one, which its last use tells apart.
+  const sameName = new Map();
+  for (const c of rows) {
+    const k = (c.kind || "") + "\u0000" + (c.name || "");
+    sameName.set(k, (sameName.get(k) || 0) + 1);
+  }
   for (const c of rows) {
     const li = document.createElement("li");
     const what = c.kind === "key" ? (c.type === "bearer" ? "bearer key" : "signed key") : c.kind;
@@ -2498,6 +2511,12 @@ function pairRenderList(rows, own) {
       tag.className = "tag";
       tag.textContent = "this hub";
       li.appendChild(tag);
+    } else if (c.name && sameName.get((c.kind || "") + "\u0000" + c.name) > 1) {
+      const dup = document.createElement("span");
+      dup.className = "hint";
+      dup.textContent = " \u00b7 another caller has this name: if this is an earlier pairing of the same " +
+        "device, Remove it";
+      li.appendChild(dup);
     }
     const off = document.createElement("button");
     off.type = "button";

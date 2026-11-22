@@ -1592,7 +1592,12 @@ static void ix_unlock(void) { xSemaphoreGive(gal_ix_m); }
 #endif
 
 #ifdef ORB_PHOTO_HOST_TEST
-static void ix_lock(void)   {}          /* one task, no contention: the shape still holds */
+/* One task, no contention: the shape still holds. What the host CAN see is a lock taken before
+ * the engine stood up — on the device that is xSemaphoreTake on a mutex not yet made, an assert
+ * at boot (Gold, 2026-11-22: a photo app's album_count from its start, before orb_photo_start) —
+ * so the fixture counts every one, and the suite requires none. */
+static int orb_fx_cold_locks;
+static void ix_lock(void)   { if (!orb_fx_started) orb_fx_cold_locks++; }
 static void ix_unlock(void) {}
 #endif
 
@@ -2301,6 +2306,8 @@ void orb_fx_owner_state(char *out, size_t n)
              orb_fx_conv_stop, orb_fx_tree_frees, orb_fx_tallies_resets);
 }
 
+int orb_fx_cold(void) { return orb_fx_cold_locks; }
+
 void orb_fx_plane_start(void)
 {
     orb_fx_started = 1;
@@ -2969,7 +2976,7 @@ bool orb_photo_use(const char *slug)
 
 bool orb_photo_owner_is(const char *slug)
 {
-    if (slug == NULL || !slug[0]) return false;
+    if (slug == NULL || !slug[0] || !started()) return false;   /* no engine: nobody's index */
     ix_lock();
     const bool is = gal_owner[0] && strcmp(gal_owner, slug) == 0;
     ix_unlock();
@@ -2978,6 +2985,7 @@ bool orb_photo_owner_is(const char *slug)
 
 bool orb_photo_owner(char out[ORB_PHOTO_SLUG_MAX])
 {
+    if (!started()) { out[0] = '\0'; return false; }
     ix_lock();
     snprintf(out, ORB_PHOTO_SLUG_MAX, "%s", gal_owner);
     ix_unlock();
@@ -2986,7 +2994,7 @@ bool orb_photo_owner(char out[ORB_PHOTO_SLUG_MAX])
 
 void orb_photo_forget(const char *slug)
 {
-    if (slug == NULL || !slug[0]) return;
+    if (slug == NULL || !slug[0] || !started()) return;   /* the start picks from what is installed */
     ix_lock();
     if (gal_deferred_set && strcmp(gal_deferred, slug) == 0) gal_deferred_set = false;
     const bool owner = strcmp(gal_owner, slug) == 0;
@@ -3025,6 +3033,7 @@ esp_err_t orb_photo_claim(const char *slug)
 
 void orb_photo_unclaim(void)
 {
+    if (!started()) return;                     /* no claim was ever granted */
     char next[ORB_PHOTO_SLUG_MAX] = "";
     ix_lock();
     gal_claimed[0] = '\0';

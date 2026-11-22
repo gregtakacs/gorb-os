@@ -4522,6 +4522,7 @@ int main(void)
     extern int orb_fx_stale(const gal_row_t *row, const uint8_t *hdr, int have_hdr,
                 const gal_crop_t *crop);
     extern void orb_fx_plane_start(void);
+    extern int orb_fx_cold(void);
     extern int orb_fx_ix_set(int gen, const char *spec);
     extern void orb_fx_ix_row(int i, char *out, size_t n);
     extern int orb_fx_ix_albums_set(const char *spec);          /* gal7-2 */
@@ -4837,6 +4838,8 @@ int main(void)
             const bool has = orb_photo_owner(o);
             printf("oisown %d %d %s\n", orb_photo_owner_is(sl[0] == '-' ? NULL : sl), has,
                    o[0] ? o : "-");
+        } else if (!strcmp(cmd, "ocold")) {
+            printf("ocold %d\n", orb_fx_cold());
         } else if (!strcmp(cmd, "ostate")) {
             char o[600];
             orb_fx_owner_state(o, sizeof o);
@@ -5520,6 +5523,23 @@ def ck_albums_os(ed):
           "a select of an album that is not there is NO_ALBUM and moves nothing: %s" % f)
     f = kv("sel -2")
     check(f["rc"] == "-1001", "and a negative id is the same refusal, not an underflow")
+
+
+def ck_owner_cold(exe, tmp):
+    """§71, Gold 2026-11-22: every owner door a photo app can reach before the engine stands up
+    (its start calls album_count) answers without the engine's lock — on the device that lock is
+    a mutex not yet made, and the boot asserted. A fresh driver is an engine never started."""
+    cold = EngineD(exe, tmp, os.path.join(tmp, "fx"))
+    try:
+        got = [cold.ask("oisown album_app"), cold.ask("ouse album_app"), cold.ask("oforget album_app"),
+               cold.ask("ounclaim"), cold.ask("oclaim album_app")]
+        n = cold.ask("ocold")
+    finally:
+        cold.close()
+    check(got[0] == "oisown 0 0 -" and got[1] == "ouse 0" and got[4] == "oclaim %d" % 0x101,
+          "§71: before the engine starts, nobody owns it, a use is refused and a claim is NO_MEM (%s)" % got)
+    check(n == "ocold 0",
+          "§71: and not one of the owner doors took the engine's lock before it existed (%s)" % n)
 
 
 def ck_owner(ed, tmp):
@@ -6685,6 +6705,18 @@ MUTATIONS = [
      "    if (!orb_photo_tree_dir(dir, sizeof dir, gal_applied, ORB_PHOTO_TREE_CACHED)) return false;", "photo"),
     ("§71: a use under another app's claim switches anyway",
      "    if (gal_claimed[0] && strcmp(gal_claimed, slug) != 0) {", "    if (0) {", "photo"),
+    # Gold, 2026-11-22: a photo app's start reached the owner doors before the engine stood up
+    ("§71: owner_is takes the lock of an engine that never started (the boot assert)",
+     "    if (slug == NULL || !slug[0] || !started()) return false;   /* no engine: nobody's index */",
+     "    if (slug == NULL || !slug[0]) return false;", "photo"),
+    ("§71: owner takes the lock of an engine that never started",
+     "    if (!started()) { out[0] = '\\0'; return false; }\n    ix_lock();", "    out[0] = '\\0';\n    ix_lock();",
+     "photo"),
+    ("§71: forget takes the lock of an engine that never started",
+     "    if (slug == NULL || !slug[0] || !started()) return;   /* the start picks from what is installed */",
+     "    if (slug == NULL || !slug[0]) return;", "photo"),
+    ("§71: unclaim takes the lock of an engine that never started",
+     "    if (!started()) return;                     /* no claim was ever granted */\n", "", "photo"),
     ("§71: a plane asked of the old tree is read after the switch",
      "    if (ep_ask != ep_now) {                              /* §71: asked of another owner's tree */",
      "    if (0) {                              /* §71: asked of another owner's tree */", "photo"),
@@ -7294,6 +7326,7 @@ def main():
                     ed = EngineD(exe, tmp, os.path.join(tmp, "fx"))
                     d0 = Driver(ref_exe, tmp)
                     try:
+                        ck_owner_cold(exe, tmp)
                         ck_worker_gates(None, ed)
                         ck_worker_policy(None, ed)
                         ck_engine(d0, ed, tmp)
@@ -7357,6 +7390,7 @@ def main():
             sys.exit("ENGINE COMPILE failed:\n" + err[-4000:])
         ed = EngineD(exe_e, tmp, os.path.join(tmp, "fx"))
         try:
+            ck_owner_cold(exe_e, tmp)
             ck_engine(d, ed, tmp)
             ck_worker_gates(d, ed)
             ck_worker_policy(d, ed)

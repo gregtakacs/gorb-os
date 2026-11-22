@@ -3795,6 +3795,20 @@ static esp_err_t h_maps_source_get(httpd_req_t *req)
     return httpd_resp_sendstr(req, b);
 }
 
+/* The body's tilejson, or why not. "" is the reset to the default, and json_str() reads an empty
+ * value as absent (it answers i > 0), so the empty string is told apart here first, as
+ * tz_body_value() does for "tz". Bench F25 (2026-11-22): without this the reset branch below was
+ * unreachable and clearing the field answered "no tilejson in body". */
+static const char *tiles_body_value(const char *body, size_t len, char *out, size_t out_sz)
+{
+    out[0] = '\0';
+    const char *v = json_find(body, len, "tilejson");
+    if (!v) return "no tilejson in body";
+    if (v + 1 < body + len && v[0] == '"' && v[1] == '"') return NULL;   /* "": the default */
+    if (!json_str(body, len, "tilejson", out, out_sz)) return "tilejson not a string, or too long";
+    return NULL;
+}
+
 static esp_err_t h_maps_source_post(httpd_req_t *req)
 {
     char body[NET_TILES_MAX + 64], u[NET_TILES_MAX + 1] = "";
@@ -3815,9 +3829,12 @@ static esp_err_t h_maps_source_post(httpd_req_t *req)
         got += r;
     }
     body[got] = '\0';
-    if (!json_str(body, (size_t)got, "tilejson", u, sizeof u)) {
+    const char *rej = tiles_body_value(body, (size_t)got, u, sizeof u);
+    if (rej) {
+        char eb[96];
+        snprintf(eb, sizeof eb, "{\"error\":\"%s\"}", rej);
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"no tilejson in body\"}");
+        return httpd_resp_sendstr(req, eb);
     }
     if (!u[0] || !strcmp(u, NET_TILES_DEFAULT)) {
         nvs_erase_key(s_nvs, NET_TILES_KEY);

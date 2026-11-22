@@ -38,8 +38,8 @@ a minute (a units cell) and a label recomposes once a minute.
 Bench steps:
 - **(1a)** `proto-digits-images` against `text-0-plain`, then `proto-digits-label` against
   `text-0-plain`.
-- **(1b)** Seconds: a design with `%H:%M:%S` and timeDigits (6 cells; the units cell flips
-  every second) against `text-a-seconds` (the glyph label written every second). This shows
+- **(1b)** Seconds: `proto-digits-seconds` (`%H:%M:%S` with timeDigits: 6 cells; the units cell
+  flips every second) against `text-a-seconds` (the glyph label written every second). This shows
   which vehicle a seconds display should use.
 
 ## 2. CRT screen lines

@@ -95,6 +95,8 @@ check-editor:
 	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js
 	@# the clock's formatter written down: the vectors tools/host_clock_text_test.py holds the app to
 	cd apps/clock/editor/_selftest && $(NODE) make_text_vectors.js --check
+	@# the orb bench steps' designs (docs/specs/clock-text-design.md, clock-bench-prototypes.md)
+	cd apps/clock/editor/_selftest && $(NODE) make_bench_designs.js --check
 	@# the .orbtheme suite runs the Python baker as its reference: any python3 with pillow + numpy
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) headless-test.js
 	@# the browser baker's moving-row rules against theme_schema's and the shipped orb_clock3.c (32 rows, picked frames)

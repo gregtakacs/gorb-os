@@ -8,6 +8,7 @@
 //   text-c-arcdate      + a date round the bottom (%A %-d %B), a glyph label written once a day
 //   proto-digits-images bench prototype 1: the time (%H:%M) as four digit images the clock picks
 //   proto-digits-label  the same time as a glyph label the clock writes once a minute
+//   proto-digits-seconds %H:%M:%S as six digit images (the units cell flips every second)
 //   proto-0-glass       Sectional with a domed glass (the glass row the orb already draws)
 //   proto-crt           + CRT screen lines in that glass
 //   proto-glare-light   + a photo's light as glare in that glass
@@ -77,6 +78,7 @@ const ARCDATE = { id: 'b2', type: 'flare', host: 'dial', angle: 180, dist: 150, 
   // bench prototype 1: the time as digits, as four digit images (timeDigits) and as a glyph label
   out['proto-digits-images'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS, { timeDigits: true })), 'Bench digits images');
   out['proto-digits-label'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS)), 'Bench digits label');
+  out['proto-digits-seconds'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS, { fmt: '%H:%M:%S', size: 12, timeDigits: true })), 'Bench digits seconds');
   // bench prototypes 2 and 3: against the same dial with its glass (a glass row the orb already draws)
   const GLASS = { glassStyle: 'domed' };
   out['proto-0-glass'] = await docOf('sectional', null, 'Bench glass', GLASS);

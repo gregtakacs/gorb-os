@@ -476,7 +476,9 @@ WIDTH = {"d": 11, "i": 11, "u": 10, "x": 8, "ld": 11, "lu": 10, "lld": 20, "llu"
 # The full frame's two spliced blobs, in the order they sit at its end: the panic record
 # (PANIC_JSON_BYTES - 1) and the app ledger (APPS_JSON_BYTES - 1). Neither has a key of
 # its own to attribute a width to, so they are named positionally.
-BLOBS = [("panic_json", 319), ("apps_json", 2047)]
+# The integration-9 merge adds the laptop line's photo object between them (a 384 B buffer,
+# its own "photo" key and object; 383 B at most).
+BLOBS = [("panic_json", 319), ("photo_json", 383), ("apps_json", 2047)]
 
 # Where each frame's format string starts, as the line that opens its snprintf.
 STATUS_ANCHORS = {"plain": "const int sn = snprintf(json, sizeof(json),",
@@ -553,10 +555,10 @@ def lint_status_dev_mode():
     t += 1; n += check(re.search(r'\\"dev_mode\\":%s\}"', body) is not None,
                        "the plain frame ends with dev_mode - it is in the frame the hub parses, "
                        "and no field after it can make the prefix parser work harder")
-    t += 1; n += check(re.search(r"EXT_RAM_BSS_ATTR static char json\[6144\]", body) is not None and
+    t += 1; n += check(re.search(r"EXT_RAM_BSS_ATTR static char json\[7168\]", body) is not None and
                        re.search(r"\(size_t\)sn >= sizeof\(json\)", body) is not None,
                        "the buffer and the reject bound the comment names are the shipped ones "
-                       "(6144 B in PSRAM, rejected at sizeof(json))")
+                       "(7168 B in PSRAM, rejected at sizeof(json))")
 
     # The frames lift out of the source at all: the pin every figure below is measured from.
     for frame in ("plain", "full"):
@@ -580,10 +582,10 @@ def lint_status_dev_mode():
                                "measures (%d B over %d conversions)"
                                % (frame, m.group(1 if frame == "plain" else 2), got[0], got[1]))
     if m and all(status_worst_case(f) for f in ("plain", "full")):
-        t += 1; n += check(int(m.group(3)) == 6144
-                           and status_worst_case("plain")[0] < 6144
-                           and status_worst_case("full")[0] < 6144,
-                           "both worst cases fit the bound the comment names (6144 B), so no field "
+        t += 1; n += check(int(m.group(3)) == 7168
+                           and status_worst_case("plain")[0] < 7168
+                           and status_worst_case("full")[0] < 7168,
+                           "both worst cases fit the bound the comment names (7168 B), so no field "
                            "this frame can carry truncates the body")
 
     # The hub's status double mirrors both frames. The hub's own contract test

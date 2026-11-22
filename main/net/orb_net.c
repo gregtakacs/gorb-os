@@ -2469,16 +2469,18 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1230 B, full 5851 B, against the
-     * 6144 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
+     * frame grows past what is claimed here. Plain 1230 B, full 6310 B, against the
+     * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
      * "boot" in both frames too; sdw's "wipe" and "wipe_card" in the full frame's sd object
      * took 113 B of it; i8 bench F23/F24's "question" and the plain frame's own
-     * "sd":{"wipe","wipe_card"} took the plain frame from 1054 to 1230 B): the plain frame
-     * keeps about 4.9 KB of headroom, the
-     * full frame about 293 B — enough, but the full frame is the one to size a new
-     * diagnostic against. Both fit with this buffer and the reject bound untouched. */
-    EXT_RAM_BSS_ATTR static char json[6144];
+     * "sd":{"wipe","wipe_card"} took the plain frame from 1054 to 1230 B; the integration-9
+     * merge put the laptop line's idle "moves" and "glass" and its 383 B photo object in the
+     * full frame beside all of that, 6310 B, past the old 6144 B bound, so the buffer is 7 KB:
+     * PSRAM, which httpd copies out of, so the KB costs no internal RAM): the plain frame
+     * keeps about 5.8 KB of headroom, the full frame about 858 B — the full frame is still
+     * the one to size a new diagnostic against. */
+    EXT_RAM_BSS_ATTR static char json[7168];
 
     /* Which A/B slot is running, and whether the bootloader still considers it
      * unproven. This is what makes an OTA observable: /api/v1/ota stages into the

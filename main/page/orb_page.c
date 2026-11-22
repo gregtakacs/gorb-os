@@ -377,22 +377,93 @@ typedef struct {
     size_t                  n;
 } regslot_t;
 
+/* §71 ruling 4: a route set served to every installed app holding one permission (cap). */
+typedef struct {
+    unsigned                cap;
+    const orb_page_route_t *routes;             /* the registrant's, kept like s_reg's */
+    size_t                  n;
+} capslot_t;
+
 EXT_RAM_BSS_ATTR static regslot_t s_reg[ORB_PAGE_APPS_MAX];
+EXT_RAM_BSS_ATTR static capslot_t s_capreg[ORB_PAGE_CAP_SETS];
+EXT_RAM_BSS_ATTR static size_t    s_capreg_n;
 EXT_RAM_BSS_ATTR static bool      s_sealed;
 EXT_RAM_BSS_ATTR static bool      s_init_done;
 
-static const orb_page_route_t *reg_find(const char *slug, const char *rest,
-                                        httpd_method_t method)
+/* The route slug a handler may ask for (orb_page_route_slug). httpd answers every route from
+ * its one task, so one file-static window is enough: it is set just before a handler runs and
+ * cleared when it returns, and a handler that blocks is still inside its own window. */
+EXT_RAM_BSS_ATTR static char s_route_slug[ORB_PAGE_SLUG_MAX];
+EXT_RAM_BSS_ATTR static bool s_in_route;
+
+static const orb_page_route_t *route_in(const orb_page_route_t *routes, size_t n,
+                                        const char *rest, httpd_method_t method)
 {
+    for (size_t k = 0; k < n; k++)
+        if (routes[k].method == method && strcmp(routes[k].path, rest) == 0) return &routes[k];
+    return NULL;
+}
+
+/* The route for (slug, rest, method), and in `who` the slug its handler serves: the
+ * registrant's own slug for a per-slug route, the installed ROW's slug for a cap route (an
+ * alias in the URI resolves to the row, §71 ruling 3) — never the URI's bytes for a cap route.
+ * A slug's per-slug table answers first; the cap sets are asked only when it has no match. */
+static const orb_page_route_t *reg_find(const char *slug, const char *rest,
+                                        httpd_method_t method, char who[ORB_PAGE_SLUG_MAX])
+{
+    who[0] = '\0';
     for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++) {
         if (s_reg[i].slug == NULL || strcmp(s_reg[i].slug, slug) != 0) continue;
-        for (size_t k = 0; k < s_reg[i].n; k++) {
-            const orb_page_route_t *r = &s_reg[i].routes[k];
-            if (r->method == method && strcmp(r->path, rest) == 0) return r;
+        const orb_page_route_t *r = route_in(s_reg[i].routes, s_reg[i].n, rest, method);
+        if (r != NULL) {
+            strlcpy(who, s_reg[i].slug, ORB_PAGE_SLUG_MAX);
+            return r;
         }
-        return NULL;                            /* the slug is registered; this route is not */
+        break;                                  /* the slug is registered; this route is not */
+    }
+    for (size_t c = 0; c < s_capreg_n; c++) {
+        const orb_page_route_t *r = route_in(s_capreg[c].routes, s_capreg[c].n, rest, method);
+        if (r == NULL) continue;
+        char row[ORB_PAGE_SLUG_MAX];
+        if (!orb_page_os_holds(slug, s_capreg[c].cap, row)) continue;   /* no permission: no route */
+        strlcpy(who, row, ORB_PAGE_SLUG_MAX);
+        return r;
     }
     return NULL;
+}
+
+/* The one way a route table is judged, for both kinds of registration. */
+static bool routes_ok(const orb_page_route_t *routes, size_t n)
+{
+    for (size_t a = 0; a < n; a++) {
+        const orb_page_route_t *r = &routes[a];
+        if (r->path == NULL || r->handler == NULL || !orb_page_rest_ok(r->path)) return false;
+        if (r->method != HTTP_GET && r->method != HTTP_POST) return false;
+        for (size_t b = 0; b < a; b++)                  /* two of one (path, method) is a table lie */
+            if (routes[b].method == r->method && strcmp(routes[b].path, r->path) == 0)
+                return false;
+    }
+    return true;
+}
+
+esp_err_t orb_page_routes_add_cap(unsigned cap, const orb_page_route_t *routes, size_t n)
+{
+    if (s_sealed) return ESP_ERR_INVALID_STATE;        /* the fence: boot-only, as below */
+    if (routes == NULL || n == 0 || cap >= 32) return ESP_ERR_INVALID_ARG;
+    if (!routes_ok(routes, n)) return ESP_ERR_INVALID_ARG;
+    for (size_t c = 0; c < s_capreg_n; c++)
+        if (s_capreg[c].cap == cap) return ESP_ERR_INVALID_ARG;   /* a permission registers once */
+    if (s_capreg_n >= ORB_PAGE_CAP_SETS) return ESP_ERR_NO_MEM;
+    s_capreg[s_capreg_n].cap = cap;
+    s_capreg[s_capreg_n].routes = routes;
+    s_capreg[s_capreg_n].n = n;
+    s_capreg_n++;
+    return ESP_OK;
+}
+
+const char *orb_page_route_slug(void)
+{
+    return s_in_route ? s_route_slug : NULL;
 }
 
 esp_err_t orb_page_routes_add(const char *slug, const orb_page_route_t *routes, size_t n)
@@ -611,7 +682,8 @@ esp_err_t orb_page_h_api(httpd_req_t *req)
     uint32_t crc = 0;
     if (!orb_page_os_app(slug, &crc))           /* the table's last row: installed and registered */
         return refuse_json(req, "404 Not Found", J_NOROUTE);
-    const orb_page_route_t *route = reg_find(slug, rest, req->method);
+    char who[ORB_PAGE_SLUG_MAX];
+    const orb_page_route_t *route = reg_find(slug, rest, req->method, who);
     if (route == NULL)
         return refuse_json(req, "404 Not Found", J_NOROUTE);
     orb_page_os_presence(slug, false);          /* §68: the page is in use */
@@ -619,7 +691,12 @@ esp_err_t orb_page_h_api(httpd_req_t *req)
         (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "null");
         (void)httpd_resp_set_hdr(req, "Vary", "Origin");
     }
-    return route->handler(req);
+    strlcpy(s_route_slug, who, sizeof s_route_slug);
+    s_in_route = true;
+    const esp_err_t e = route->handler(req);
+    s_in_route = false;                         /* whatever the handler answered */
+    s_route_slug[0] = '\0';
+    return e;
 }
 
 esp_err_t orb_page_h_preflight(httpd_req_t *req)
@@ -643,7 +720,8 @@ esp_err_t orb_page_h_preflight(httpd_req_t *req)
     uint32_t crc = 0;
     if (!orb_page_os_app(slug, &crc))
         return refuse_json(req, "404 Not Found", J_NOROUTE);
-    if (reg_find(slug, rest, method ? HTTP_POST : HTTP_GET) == NULL)
+    char who[ORB_PAGE_SLUG_MAX];               /* asked, never published: a preflight runs no handler */
+    if (reg_find(slug, rest, method ? HTTP_POST : HTTP_GET, who) == NULL)
         return refuse_json(req, "404 Not Found", J_NOROUTE);
     (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "null");
     (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "GET, POST");

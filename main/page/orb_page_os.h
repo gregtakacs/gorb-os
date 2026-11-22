@@ -15,6 +15,7 @@
 
 #include "esp_err.h"
 #include "esp_http_server.h"
+#include "orb_page_rules.h"     /* ORB_PAGE_SLUG_MAX */
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,13 @@ extern "C" {
  * later card read is checked against it, which is what "the card holds the installed
  * build" means. NULL slug or NULL out is false. */
 bool orb_page_os_app(const char *slug, uint32_t *editor_crc);
+
+/* §71 ruling 1: does the installed app `slug` (exact slug or its alias, as orb_page_os_app finds
+ * it) hold `cap` right now — the EFFECTIVE grant (declared and not closed by the owner), asked
+ * without counting a call. true copies the ROW's own slug (orb_app_t.slug, NUL-terminated) into
+ * row_slug. false (row_slug[0] = 0 when row_slug != NULL) for NULL slug, NULL row_slug, no
+ * installed row, cap >= 32, or the cap not held. */
+bool orb_page_os_holds(const char *slug, unsigned cap, char row_slug[ORB_PAGE_SLUG_MAX]);
 
 /* Whether the card may be read at all, in the order §3.3 step 3 asks it: the mount
  * fails → NONE; a store or a theme job holds it → BUSY. READY is the only state a

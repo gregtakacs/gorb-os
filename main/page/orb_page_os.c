@@ -12,6 +12,7 @@
 #include "orb_page_os.h"
 
 #include <errno.h>
+#include <string.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -20,6 +21,7 @@
 #include "orb_app.h"           /* orb_app_find_slug, orb_app_is_card, ORB_APP_CAP */
 #include "orb_app_install.h"   /* orb_app_region_pread, orb_app_upload_busy, ORB_APP_REGION_PIECE */
 #include "orb_jobs.h"          /* orb_jobs_busy */
+#include "orb_svc.h"           /* orb_svc_grants: §71's permission question, uncounted */
 #include "orb_sd.h"            /* orb_sd_ensure_mounted */
 #include "orb_photo.h"         /* ruling 28 revised: orb_photo_page_card */
 #include "input_router.h"      /* §68: a page in use holds the rotation and the idle app off */
@@ -47,6 +49,22 @@ bool orb_page_os_app(const char *slug, uint32_t *editor_crc)
     if (row->editor_crc == 0) return false;      /* no editor region: a compiled row's zeros,
                                                     or a card app that ships none (§3.3 step 2) */
     *editor_crc = row->editor_crc;
+    return true;
+}
+
+bool orb_page_os_holds(const char *slug, unsigned cap, char row_slug[ORB_PAGE_SLUG_MAX])
+{
+    if (row_slug) row_slug[0] = '\0';
+    if (!slug || !row_slug || cap >= 32) return false;
+    const orb_app_t *row = orb_app_find_slug(slug);
+    if (!row || !row->installed || !row->slug) return false;
+    /* orb_svc_grants, never orb_grant_ok: this is asked on every request, and the latter
+     * counts a call and logs a denial. */
+    if ((orb_svc_grants(row) & (1u << cap)) == 0) return false;
+    if (strlcpy(row_slug, row->slug, ORB_PAGE_SLUG_MAX) >= ORB_PAGE_SLUG_MAX) {
+        row_slug[0] = '\0';                      /* a row slug that does not fit is refused, not cut */
+        return false;
+    }
     return true;
 }
 

@@ -1718,8 +1718,15 @@ HTTP_FAKE_C = r"""
 #define MAXE 24
 typedef struct { char slug[32]; uint32_t crc; long size; uint8_t *data; int mode; } regent_t;
 static regent_t g_reg[MAXE]; static int g_nreg;
-typedef struct { char slug[32]; uint32_t crc; } appent_t;
+typedef struct { char slug[32]; uint32_t crc; uint32_t caps; char alias[32]; } appent_t;
 static appent_t g_app[MAXE]; static int g_napp;
+static appent_t *app_of(const char *slug)          /* the exact slug, then an alias: orb_app_find_slug */
+{
+    for (int i = 0; i < g_napp; i++) if (strcmp(g_app[i].slug, slug) == 0) return &g_app[i];
+    for (int i = 0; i < g_napp; i++)
+        if (g_app[i].alias[0] && strcmp(g_app[i].alias, slug) == 0) return &g_app[i];
+    return NULL;
+}
 static int g_card, g_nomem;
 static uint32_t g_seed = 1;
 static long g_preads, g_maxpiece, g_aborts, g_activity, g_pf_k; static int g_pf_code;
@@ -1727,9 +1734,19 @@ static long g_preads, g_maxpiece, g_aborts, g_activity, g_pf_k; static int g_pf_
 bool orb_page_os_app(const char *slug, uint32_t *crc)
 {
     if (!slug || !crc) return false;
-    for (int i = 0; i < g_napp; i++)
-        if (strcmp(g_app[i].slug, slug) == 0 && g_app[i].crc != 0) { *crc = g_app[i].crc; return true; }
+    const appent_t *e = app_of(slug);
+    if (e && e->crc != 0) { *crc = e->crc; return true; }
     return false;
+}
+bool orb_page_os_holds(const char *slug, unsigned cap, char row_slug[ORB_PAGE_SLUG_MAX])
+{
+    if (row_slug) row_slug[0] = '\0';
+    if (!slug || !row_slug || cap >= 32) return false;
+    const appent_t *e = app_of(slug);
+    if (!e || (e->caps & (1u << cap)) == 0) return false;
+    if (strlen(e->slug) >= ORB_PAGE_SLUG_MAX) return false;  /* refused, not cut, like the device */
+    memcpy(row_slug, e->slug, strlen(e->slug) + 1);          /* the ROW's slug, never the alias */
+    return true;
 }
 orb_page_card_t orb_page_os_card(void) { return (orb_page_card_t)g_card; }
 esp_err_t orb_page_os_pread(const char *slug, uint32_t editor_crc, uint32_t off, void *dst,
@@ -1853,9 +1870,11 @@ int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
 int httpd_req_to_sockfd(httpd_req_t *r) { (void)r; return 42; }
 
 /* ------------------------------------------------------------------ handlers -- */
+static char g_os_rslug[32] = "-";                  /* what orb_page_route_slug() said inside h_os */
 static esp_err_t h_os(httpd_req_t *r)
 {
     g_osran = 1;
+    snprintf(g_os_rslug, sizeof g_os_rslug, "%s", orb_page_route_slug() ? orb_page_route_slug() : "-");
     httpd_resp_set_type(r, "application/json");
     httpd_resp_set_status(r, "200 OK");
     httpd_resp_sendstr(r, "{\"ran\":\"os\"}");
@@ -1870,6 +1889,25 @@ static esp_err_t h_live(httpd_req_t *r)
     httpd_resp_sendstr(r, "{\"ran\":\"app\"}");
     return ESP_OK;
 }
+/* §71: a cap route's handler answers the slug the page server hands it, nothing else. */
+static esp_err_t h_slug(httpd_req_t *r)
+{
+    g_appran = 1;
+    const char *s = orb_page_route_slug();
+    char b[80];
+    snprintf(b, sizeof b, "{\"slug\":\"%s\"}", s ? s : "-");
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_set_status(r, "200 OK");
+    httpd_resp_sendstr(r, b);
+    return ESP_OK;
+}
+static esp_err_t h_slug_fail(httpd_req_t *r)
+{
+    (void)h_slug(r);
+    return ESP_FAIL;                                /* a failed handler still closes its window */
+}
+typedef struct { orb_page_route_t rt[8]; char path[8][64]; } capset_t;
+static capset_t g_cs[4]; static int g_ncs;
 static httpd_uri_t g_os_uri = { "/os", HTTP_POST, h_os, NULL };
 
 /* -------------------------------------------------------------------- driver -- */
@@ -2023,6 +2061,47 @@ int main(void)
             }
             const int r = load_region(a1, fp, (uint32_t)strtoul(crcs, NULL, 0), md ? atoi(md) : 0);
             printf(r == 0 ? "OK\n" : "ERR load %d\n", r);
+        }
+        else if (strcmp(cmd, "caps") == 0 && a1) {          /* caps <slug> <mask>: the app's grants */
+            appent_t *e = app_of(a1);
+            const char *ms = strtok_r(NULL, " \t\r\n", &save);
+            if (!e || !ms) { printf("ERR caps\n"); continue; }
+            e->caps = (uint32_t)strtoul(ms, NULL, 0);
+            printf("OK\n");
+        }
+        else if (strcmp(cmd, "alias") == 0 && a1) {         /* alias <slug> <alias> */
+            appent_t *e = app_of(a1);
+            const char *al = strtok_r(NULL, " \t\r\n", &save);
+            if (!e || !al) { printf("ERR alias\n"); continue; }
+            snprintf(e->alias, sizeof e->alias, "%s", al);
+            printf("OK\n");
+        }
+        else if (strcmp(cmd, "rslug") == 0) {               /* outside any handler, and inside h_os */
+            const char *s = orb_page_route_slug();
+            printf("RS now=%s os=%s\n", s ? s : "-", g_os_rslug);
+        }
+        else if (strcmp(cmd, "addcap") == 0 && a1) {        /* addcap <cap|-> path:method[:f|:h] ... */
+            capset_t *cs = &g_cs[g_ncs < 4 ? g_ncs : 3];
+            int n = 0;
+            char *spec;
+            while (n < 8 && (spec = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+                char *colon = strchr(spec, ':');
+                if (!colon) { n = -1; break; }
+                *colon = 0;
+                char *m = colon + 1, *fl = strchr(m, ':');
+                if (fl) *fl++ = 0;
+                snprintf(cs->path[n], sizeof cs->path[n], "%s", spec);
+                cs->rt[n].path = cs->path[n];
+                cs->rt[n].method = (httpd_method_t)method_of(m);
+                cs->rt[n].handler = (fl && *fl == 'h') ? NULL : (fl && *fl == 'f') ? h_slug_fail : h_slug;
+                n++;
+            }
+            if (n < 0) { printf("ERR spec\n"); continue; }
+            const esp_err_t rc = strcmp(a1, "-") == 0
+                ? orb_page_routes_add_cap(12, NULL, 0)
+                : orb_page_routes_add_cap((unsigned)strtoul(a1, NULL, 0), cs->rt, (size_t)n);
+            if (rc == ESP_OK && g_ncs < 4) g_ncs++;
+            printf("ADD rc=%d\n", (int)rc);
         }
         else if (strcmp(cmd, "init") == 0) { orb_page_init(); printf("OK\n"); }
         else if (strcmp(cmd, "seal") == 0) { orb_page_seal(); printf("OK\n"); }
@@ -2286,6 +2365,8 @@ def lint_page_text(text):
           "T-csp-everywhere: ORB_PAGE_CSP appears exactly once in orb_page.c (the helper)")
     check(code.count('"Content-Security-Policy"') == 1,
           "T-csp-everywhere: the header name is set in exactly one place")
+    check("orb_grant_ok" not in code,
+          "§71: orb_page.c never calls orb_grant_ok (it counts a call and logs a denial)")
     for word in ("malloc", "calloc", "free"):
         found = re.search(r"(^|[^_A-Za-z0-9])" + word + r"\s*\(", code)
         check(found is None, "ruling 13: no bare %s( in orb_page.c (%r)" % (word, code[max(
@@ -3256,6 +3337,33 @@ def http_says():
 # page_mutation_pass). A mutant whose anchor moved is reported, never skipped.
 
 PMUT = [
+    ('§71: the cap routes answer every app (the permission test skipped)',
+     '        if (!orb_page_os_holds(slug, s_capreg[c].cap, row)) continue;   /* no permission: no route */',
+     '        (void)orb_page_os_holds(slug, s_capreg[c].cap, row);', "page"),
+    ('§71: the permission test inverted',
+     '        if (!orb_page_os_holds(slug, s_capreg[c].cap, row)) continue;   /* no permission: no route */',
+     '        if (orb_page_os_holds(slug, s_capreg[c].cap, row)) continue;', "page"),
+    ("§71: the handler is told the URI's slug, not the row's",
+     '        strlcpy(who, row, ORB_PAGE_SLUG_MAX);',
+     '        strlcpy(who, slug, ORB_PAGE_SLUG_MAX);', "page"),
+    ('§71: the route slug outlives its handler',
+     '    s_in_route = false;                         /* whatever the handler answered */',
+     '    ;', "page"),
+    ('§71: a preflight answers a cap route without the permission',
+     '    if (reg_find(slug, rest, method ? HTTP_POST : HTTP_GET, who) == NULL)',
+     '    if (reg_find(slug, rest, method ? HTTP_POST : HTTP_GET, who) == NULL && 0)', "page"),
+    ("§71: the cap sets answer before the slug's own routes",
+     '    for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++) {\n        if (s_reg[i].slug == NULL || strcmp(s_reg[i].slug, slug) != 0) continue;\n        const orb_page_route_t *r = route_in(s_reg[i].routes, s_reg[i].n, rest, method);\n        if (r != NULL) {\n            strlcpy(who, s_reg[i].slug, ORB_PAGE_SLUG_MAX);\n            return r;\n        }\n        break;                                  /* the slug is registered; this route is not */\n    }\n    for (size_t c = 0; c < s_capreg_n; c++) {\n        const orb_page_route_t *r = route_in(s_capreg[c].routes, s_capreg[c].n, rest, method);\n        if (r == NULL) continue;\n        char row[ORB_PAGE_SLUG_MAX];\n        if (!orb_page_os_holds(slug, s_capreg[c].cap, row)) continue;   /* no permission: no route */\n        strlcpy(who, row, ORB_PAGE_SLUG_MAX);\n        return r;\n    }\n',
+     '    for (size_t c = 0; c < s_capreg_n; c++) {\n        const orb_page_route_t *r = route_in(s_capreg[c].routes, s_capreg[c].n, rest, method);\n        if (r == NULL) continue;\n        char row[ORB_PAGE_SLUG_MAX];\n        if (!orb_page_os_holds(slug, s_capreg[c].cap, row)) continue;   /* no permission: no route */\n        strlcpy(who, row, ORB_PAGE_SLUG_MAX);\n        return r;\n    }\n    for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++) {\n        if (s_reg[i].slug == NULL || strcmp(s_reg[i].slug, slug) != 0) continue;\n        const orb_page_route_t *r = route_in(s_reg[i].routes, s_reg[i].n, rest, method);\n        if (r != NULL) {\n            strlcpy(who, s_reg[i].slug, ORB_PAGE_SLUG_MAX);\n            return r;\n        }\n        break;                                  /* the slug is registered; this route is not */\n    }\n', "page"),
+    ('§71: one permission may register two sets',
+     '        if (s_capreg[c].cap == cap) return ESP_ERR_INVALID_ARG;   /* a permission registers once */',
+     '        ;', "page"),
+    ('§71: a cap set registers after the seal',
+     '    if (s_sealed) return ESP_ERR_INVALID_STATE;        /* the fence: boot-only, as below */',
+     '    ;', "page"),
+    ('§71: the counting grant call in the page server (lint)',
+     '    orb_page_os_activity();                     /* ruling 28 */\n    char slug[ORB_PAGE_SLUG_MAX], rest[ORB_PAGE_REST_MAX + 1];',
+     '    orb_page_os_activity();                     /* ruling 28 */\n    (void)orb_grant_ok;\n    char slug[ORB_PAGE_SLUG_MAX], rest[ORB_PAGE_REST_MAX + 1];', "lints"),
     ("§68: the entry stops reporting the page opened",
      "        orb_page_os_presence(u.slug, true);", "        ;", "page"),
     ("§68: a route call stops reporting the page in use",
@@ -3443,11 +3551,11 @@ PMUT = [
      '        return refuse_json(req, "403 Forbidden", orb_page_gate_body(ORB_PG_FOREIGN_ORIGIN));',
      "page"),
     ("T-b-calls-a: a registered slug answers every path it was never asked for",
-     '        return NULL;                            /* the slug is registered; this route is not */',
-     '        return &s_reg[i].routes[0];', "page"),
+     '        break;                                  /* the slug is registered; this route is not */',
+     '        { strlcpy(who, s_reg[i].slug, ORB_PAGE_SLUG_MAX); return &s_reg[i].routes[0]; }', "page"),
     ("T-echo: the method is part of a registration, not decoration",
-     '            if (r->method == method && strcmp(r->path, rest) == 0) return r;',
-     '            if (strcmp(r->path, rest) == 0) return r;', "page"),
+     '        if (routes[k].method == method && strcmp(routes[k].path, rest) == 0) return &routes[k];',
+     '        if (strcmp(routes[k].path, rest) == 0) return &routes[k];', "page"),
     ("T-echo: a cross-origin pass answers without saying who may read it",
      '    if (o == 1) {                               /* a null-Origin pass: the page may read the answer back */\n'
      '        (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "null");',
@@ -3473,7 +3581,7 @@ PMUT = [
     # is the 404 with no CORS header that the same call would get, in both directions, and the
     # pairs it did register still answer §3.4's five headers.
     ("T-preflight-scope: the requested method list is advisory",
-     '    if (reg_find(slug, rest, method ? HTTP_POST : HTTP_GET) == NULL)\n'
+     '    if (reg_find(slug, rest, method ? HTTP_POST : HTTP_GET, who) == NULL)\n'
      '        return refuse_json(req, "404 Not Found", J_NOROUTE);',
      '    if (0)\n        return refuse_json(req, "404 Not Found", J_NOROUTE);', "page"),
     ("T-preflight-scope: a preflight may carry the answer's body",
@@ -3581,7 +3689,7 @@ PMUT = [
      '#define ORB_PAGE_PIECE 32768u', '#define ORB_PAGE_PIECE 65536u', "lint-header"),
     # ---- T-registry: the boot-only table, its vetting and its bound ----
     ("T-registry: the seal fence is the first word",
-     '    if (s_sealed) return ESP_ERR_INVALID_STATE;',
+     '    if (s_sealed) return ESP_ERR_INVALID_STATE;        /* the fence: boot-only (§3.4) */',
      '    if (s_sealed && 0 == 1) return ESP_ERR_INVALID_STATE;', "page"),
     ("T-registry: a rejection leaves no hole — the ninth slot really is the ninth",
      '        if (s_reg[i].slug == NULL && at == ORB_PAGE_APPS_MAX) at = i;',
@@ -3706,6 +3814,76 @@ def http_section(tmp):
     http_says()
 
 
+def cap_checks(h, reg):
+    """§71 rulings 1, 3, 4: a route set for every installed app holding a permission, under that
+    app's own slug; absent for an app without it; the handler told the ROW's slug, never the
+    URI's. Its own boot of the fake: cap sets register before the seal."""
+    def addcap(spec):
+        return int(h.ask("addcap " + spec).split("=")[1])
+    h.ask("seed 3000")
+    h.ask("card 0")
+    for slug, crc in (("aa", 0xA101), ("bb", 0xB101), ("cc", 0xC101)):
+        h.ask("app %s %d" % (slug, crc))
+        check(h.ask("region %s %s %d 0" % (slug, reg["a"], crc)) == "OK",
+              "§71: the fake serves %s a page region" % slug)
+    check(h.ask("region oldcc %s %d 0" % (reg["a"], 0xC101)) == "OK",
+          "§71: the alias's page reads the row's region")
+    h.ask("caps aa 0x1000")                         # CAP_PHOTOS = 12
+    h.ask("caps cc 0x1000")
+    h.ask("alias cc oldcc")
+    check(h.ask("rslug") == "RS now=- os=-", "§71: the route slug is NULL before any request")
+    check(addcap("12 list:g add:p fail:g:f") == 0, "§71: a cap set registers")
+    check(addcap("12 x:g") == E_ARG, "§71: a permission registers one set, once")
+    check(addcap("32 x:g") == E_ARG, "§71: a cap past 31 is refused")
+    check(addcap("13 x:g x:g") == E_ARG, "§71: a duplicate (path, method) inside a set is refused")
+    check(addcap("13 x:g:h") == E_ARG, "§71: a NULL handler is refused")
+    check(addcap("-") == E_ARG, "§71: NULL routes / n 0 are refused")
+    check(addcap("13 y:g") == 0, "§71: a second permission gets its own set")
+    check(addcap("14 z:g") == E_NOMEM, "§71: past ORB_PAGE_CAP_SETS sets is NO_MEM")
+    check(int(h.ask("add aa list:g").split("=")[1]) == 0,
+          "§71: a per-slug route of the same path registers beside the cap set")
+    h.ask("seal")
+    check(addcap("15 w:g") == E_STATE, "§71: after the seal a cap set is INVALID_STATE")
+
+    tok = {}
+    for seed, slug in ((3001, "aa"), (3101, "bb"), (3201, "cc"), (3301, "oldcc")):
+        h.ask("seed %d" % seed)
+        r = http_req(h, GM, "/apps/%s/" % slug)
+        tok[slug] = tok_from_seed(seed)
+        check(r["st"] == "302 Found", "§71: %s's page issues a token" % slug)
+
+    r = http_req(h, GM, "/api/v1/apps/aa/list", o=b"null", x=tok["aa"].encode())
+    check(r["st"] == "200 OK" and r["bd"].decode() == '{"ran":"app"}',
+          "§71: the slug's own per-slug route answers before the cap set (got %r)" % r["bd"])
+    r = http_req(h, PM, "/api/v1/apps/aa/add", o=b"null", x=tok["aa"].encode())
+    check(r["st"] == "200 OK" and r["bd"].decode() == '{"slug":"aa"}',
+          "§71: an app holding the permission gets the cap route, told its own slug (got %r)" % r["bd"])
+    r = http_req(h, GM, "/api/v1/apps/bb/list", o=b"null", x=tok["bb"].encode())
+    check(r["st"] == "404 Not Found" and r["bd"].decode() == J_NOROUTE and r["apr"] == 0,
+          "§71: an app without the permission has no such route — the unknown-route 404")
+    r = http_req(h, PM, "/api/v1/apps/aa/add", o=b"null", x=tok["bb"].encode())
+    check(r["st"] == "403 Forbidden" and r["apr"] == 0,
+          "§71: another app's token never reaches a cap route (got %s)" % r["st"])
+    r = http_req(h, PM, "/api/v1/apps/oldcc/add", o=b"null", x=tok["oldcc"].encode())
+    check(r["st"] == "200 OK" and r["bd"].decode() == '{"slug":"cc"}',
+          "§71: an alias in the URI serves the ROW's slug, never the alias (got %r)" % r["bd"])
+    check(h.ask("rslug").startswith("RS now=- "), "§71: the route slug is NULL after a handler")
+    r = http_req(h, GM, "/api/v1/apps/aa/fail", o=b"null", x=tok["aa"].encode())
+    check(r["rc"] == -1 and h.ask("rslug").startswith("RS now=- "),
+          "§71: a handler that fails still leaves the route slug NULL afterwards")
+    r = http_req(h, PM, "/os", o=b"http://orb")
+    check(r["osr"] == 1 and h.ask("rslug") == "RS now=- os=-",
+          "§71: an OS route never sees a route slug")
+    r = http_req(h, OM, "/api/v1/apps/aa/add", o=b"null", m=b"POST")
+    check(r["st"] == "204 No Content", "§71: a cap route's preflight answers for a holder (got %s)" % r["st"])
+    r = http_req(h, OM, "/api/v1/apps/bb/add", o=b"null", m=b"POST")
+    check(r["st"] == "404 Not Found", "§71: and 404s for an app without the permission")
+    h.ask("caps aa 0")
+    r = http_req(h, PM, "/api/v1/apps/aa/add", o=b"null", x=tok["aa"].encode())
+    check(r["st"] == "404 Not Found" and r["apr"] == 0,
+          "§71: a permission closed between two requests takes the route away")
+
+
 def run_http_section(tmp, exe, lints=True):
     """One boot of the fake, the lints on the shipped texts, then the scripted run."""
     h = Http(exe, os.path.join(tmp, "httpdrv.err"))
@@ -3713,6 +3891,11 @@ def run_http_section(tmp, exe, lints=True):
         if lints:
             http_lints()
         http_checks(h, http_fixtures(tmp))
+    finally:
+        h.close()
+    h = Http(exe, os.path.join(tmp, "httpdrv_cap.err"))
+    try:
+        cap_checks(h, http_fixtures(tmp))
     finally:
         h.close()
 

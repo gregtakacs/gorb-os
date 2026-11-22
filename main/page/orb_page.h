@@ -46,6 +46,22 @@ void orb_page_init(void);
 /* The server is up: orb_page_routes_add answers ESP_ERR_INVALID_STATE from now. */
 void orb_page_seal(void);
 
+/* §71 ruling 4: a route set served to EVERY installed app holding `cap` (an orb_cap_t value,
+ * e.g. CAP_PHOTOS), under that app's own /api/v1/apps/<slug>/; an app without it has none of
+ * these routes (404, the same answer as an unknown route). Same rules as orb_page_routes_add:
+ * boot only (ESP_ERR_INVALID_STATE once sealed); routes and the array must outlive the program;
+ * ESP_ERR_INVALID_ARG for routes NULL, n 0, a bad path/method/NULL handler, a duplicate
+ * (path, method) inside the set, cap >= 32, or a cap that already has a set; ESP_ERR_NO_MEM past
+ * ORB_PAGE_CAP_SETS sets. A slug's own per-slug routes answer before any cap set. */
+#define ORB_PAGE_CAP_SETS 2u
+esp_err_t orb_page_routes_add_cap(unsigned cap, const orb_page_route_t *routes, size_t n);
+
+/* The slug of the app whose route is being served — the installed row's own slug
+ * (orb_app_t.slug), copied when the gate passed, never the bytes of the URI. Valid only inside
+ * a route handler, on the httpd task, for the duration of that handler; NULL anywhere else
+ * (before the gate, after the handler returns, on any OS route, in a preflight). */
+const char *orb_page_route_slug(void);
+
 /* Does this slug have a page? 1 yes, 0 no, -1 unknown (the card cannot answer right now,
  * nothing cached). §3.7: the settings row's Open button reads exactly this, cached per
  * slug and editor_crc in PSRAM. */

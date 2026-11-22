@@ -1285,7 +1285,13 @@ void orb_app_install_apply_code(void)
          * quarantined app must not cost its memory while it is quarantined. */
         if (orb_svc_faulted(row)) continue;
         char why[128] = "";
-        if (wasm_row_load(p, (orb_app_t *)row, why, sizeof why) != ESP_OK) {
+        /* F26: the reset record names this row while its code loads, so a load that ends
+         * the boot (a crash, or a hang the boot guard turns into one) marks this app
+         * failed for the next boot instead of ending every boot after it. */
+        orb_svc_boot_stamp(row);
+        const esp_err_t le = wasm_row_load(p, (orb_app_t *)row, why, sizeof why);
+        orb_svc_boot_stamp(NULL);
+        if (le != ESP_OK) {
             ESP_LOGW(TAG, "code app \"%s\" refused at load: %s", row->slug, why);
             orb_svc_note_refused(row, why);    /* the row says why, not only the log */
         } else {

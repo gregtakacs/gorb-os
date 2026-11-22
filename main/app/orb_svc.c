@@ -134,7 +134,13 @@ EXT_RAM_BSS_ATTR static char s_refused[ORB_SVC_ROWS][SVC_REFUSED_MAX];
 typedef struct { uint32_t magic; uint32_t slot; uint32_t booted; } orb_reset_rec_t;
 static orb_reset_rec_t s_rec __attribute__((section(".noinit"), aligned(4)));
 
-static void note_fault_slot(int slot, const char *why);   /* below, with C2 */
+static void note_fault_slot(int slot, const char *why, bool at_once);   /* below, with C2 */
+/* F26: what a code app whose load or build ended the boot is marked failed with — at
+ * once, since the same bytes would end the next boot the same way. Fits the 48 B field. */
+#define FAULT_WHY_BOOT "its code stopped the orb booting"
+/* The boot guard (main.c): armed when a stamp names an app, disarmed when it is cleared.
+ * PSRAM: F26 adds no internal RAM. */
+EXT_RAM_BSS_ATTR static void (*s_boot_watch)(bool stamped);
 
 /* The declared set, cleaned: what the manifest asked for at install, minus any
  * free bit a careless table entry tried to claim. This is the ceiling (D19) —
@@ -986,17 +992,27 @@ esp_err_t orb_svc_init(void)
         const int rr = (int)esp_reset_reason();
         char ptask[16];
         const bool have_task = rr == ESP_RST_PANIC && orb_panic_last_task(ptask, sizeof ptask);
+        /* F26: an ARM record that names a slot was stamped by the ladder itself
+         * (orb_svc_boot_stamp): the boot died while that app's code was being loaded or
+         * built, on the ladder's own task. That is the app's to answer for even though the
+         * task is main, and it answers at once — the same bytes would end the next boot
+         * the same way, and two strikes would cost the owner two dead boots. */
+        const bool in_ladder = s_rec.magic == FAULT_MAGIC_ARM && s_rec.booted == 0 && slot >= 0;
         if (!orb_reset_blames_code(rr)) {
             ESP_LOGW(TAG, "reset record live but the chip says reason %d — the "
                           "owner's hand, nothing billed", rr);
             if (slot >= 0) orb_svc_note_owner_reset(slot);
+        } else if (in_ladder && (!have_task || strcmp(ptask, "main") == 0)) {
+            ESP_LOGE(TAG, "the last boot ended (reason %d) while the ladder ran slot %d's "
+                          "code — booting without it", rr, slot);
+            note_fault_slot(slot, FAULT_WHY_BOOT, true);
         } else if (have_task && !orb_panic_task_is_app(ptask)) {
             /* 2026-11-20: the OS crashed in one of its own tasks (orbserial, at boot, as
              * Wi-Fi came up) and the clock — only the face on the glass — was billed twice
              * and quarantined. The panic record names the task now: a crash outside the
              * task app code runs on is the OS's, and the app keeps its seat. */
             ESP_LOGE(TAG, "the OS crashed in task \"%s\", not in an app — nothing billed", ptask);
-        } else if (slot >= 0) note_fault_slot(slot, "unexpected reset");
+        } else if (slot >= 0) note_fault_slot(slot, "unexpected reset", false);
         else ESP_LOGW(TAG, "unexpected reset with no app on the glass — nothing billed");
     }
     s_rec.magic  = FAULT_MAGIC_ARM;
@@ -1334,11 +1350,12 @@ void orb_svc_note_owner_reset(int slot)
     }
 }
 
-static void note_fault_slot(int slot, const char *why)
+static void note_fault_slot(int slot, const char *why, bool at_once)
 {
     svc_row_t *r = &s_row[slot];
     if (!r->faults_loaded) fault_load_row(r, slot);
     r->faults++;
+    if (at_once && r->faults < 2u) r->faults = 2u;     /* F26: one strike is the second */
     uint32_t v = r->faults;
     fault_word(slot, "c", &v, true);
     if (r->faults >= 2u) {
@@ -1364,7 +1381,7 @@ static void note_fault_slot(int slot, const char *why)
 void orb_svc_note_fault(const orb_app_t *a, const char *why)
 {
     const int slot = orb_app_index_of(a);
-    if (slot >= 0) note_fault_slot(slot, why);
+    if (slot >= 0) note_fault_slot(slot, why, false);
     /* §64.13: a faulted app loses its lent-press claim with the fault, so a trapped
      * service's unread presses die with it instead of reaching a later row (§3.4). */
     if (a) orb_press_drop(a->flash_slot);
@@ -1437,6 +1454,19 @@ void orb_svc_boot_done(void)
         const orb_app_t *c = orb_app_current();
         s_rec.slot = c ? (uint32_t)orb_app_index_of(c) : FAULT_SLOT_NONE;
     }
+}
+
+void orb_svc_boot_watch(void (*watch)(bool stamped))
+{
+    s_boot_watch = watch;
+}
+
+void orb_svc_boot_stamp(const orb_app_t *a)
+{
+    if (s_boot_watch) s_boot_watch(a != NULL);
+    if (s_rec.magic != FAULT_MAGIC_ARM || s_rec.booted) return;   /* the ladder only */
+    const int slot = a ? orb_app_index_of(a) : -1;
+    s_rec.slot = (slot >= 0 && slot < ORB_SVC_ROWS) ? (uint32_t)slot : FAULT_SLOT_NONE;
 }
 
 void orb_svc_current_note(const orb_app_t *a)

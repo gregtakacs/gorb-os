@@ -169,8 +169,15 @@ static const char *nm(const orb_app_t *a)
     return a->slug;
 }
 static bool is_(const orb_app_t *a, const char *n) { return !strcmp(nm(a), n); }
+/* F26: the boot stamp the card tier builds under. The stub keeps the row it names, and
+ * every wasm init checks it is the row being built: an init the stamp does not name is a
+ * build whose death the next boot would blame on nobody. */
+static const orb_app_t *g_stamp;
+static int g_stamps, g_init_unstamped;
+void orb_svc_boot_stamp(const orb_app_t *a) { g_stamp = a; g_stamps++; }
 static esp_err_t w_init(orb_app_t *a)
 {
+    if (g_stamp != a) g_init_unstamped++;
     T("%s_init", nm(a));
     return is_(a, "clock") ? g_rc_clock : is_(a, "picker") ? g_rc_picker : ESP_OK;
 }
@@ -672,6 +679,11 @@ int main(void)
     ck("the faulting HOME shell still boots — long press must land somewhere",
        !A("menu")->failed && orb_app_count() == 3);
     restore_table(); g_fault_slug = NULL;
+    g_stamps = 0; g_init_unstamped = 0;
+    orb_app_init_all();
+    ck("F26: every installed app's init runs under its own boot stamp, cleared after it",
+       g_stamps >= 4 && g_init_unstamped == 0 && g_stamp == NULL);
+    restore_table();
     orb_app_init_all(); TR(); orb_app_activate(A("color_picker"));
     ck("every activation stamps the reset record's slot", AT("cur_note:color_picker") != NULL);
     restore_table();

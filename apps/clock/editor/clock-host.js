@@ -331,7 +331,8 @@
     slug: 'clock', title: 'Clock', schema: 3,
     // the very functions the class's own session walks (clock-logic.js): the hub's editor and an
     // .orbdesign opened in the clock agree on what each step means (L0's sound files; hand-gen's
-    // identity step, schema 3 holding the hands' own colour, outline and shape)
+    // identity step, schema 3 holding the hands' own colour, outline and shape; schema 3 stays
+    // open until this round is in, see clock-logic.js above DESIGN_MIGRATE)
     migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen },
     check: function (d) { return d && d.design && Array.isArray(d.design.comps) && root.WatchEngine && (d.scratch || root.WatchEngine.template(d.dial)) ? null : 'that design has no watch in it'; },
     blank: { note: 'Nothing yet: no dial, hands, case or glass', make: scratchSnap },

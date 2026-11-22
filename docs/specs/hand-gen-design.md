@@ -113,6 +113,23 @@ schema-3 design in words. The fixtures `schema-1` and `schema-2` already exist; 
 needs no new one until schema 4. Step 0's `color`/`outline` land under schema 3 too (nothing is
 released between them).
 
+
+**Schema 3 stays open until this round is in (greg, 2026-11-22).** Schema 3 is needed for the
+new elements, but it is not locked yet: no `schema-3.orbdesign` fixture is saved and
+`migrateHandGen` is not frozen, so every addition of this round (the hand generator, the band,
+the text work) lands in schema 3 rather than forcing a schema 4 each. Until it is locked, a
+schema-3 design written by Z1 or the site may need writing again if a field changes, and
+nothing of schema 3 is released.
+
+**Locking schema 3** (when the round's features are in) means:
+1. saving the editor's current design as `apps/clock/editor/_fixtures/schema-3.orbdesign`
+   (`orbsdk.py check-migrations --save-current`) and committing it;
+2. freezing `migrateHandGen` (the 2 -> 3 step), never edited again;
+3. from then on, any change to what a design holds raises the schema to 4 with one pure step,
+   as `apps/README.md` says;
+4. releasing the clock with schema 3, so the site's migration check and Z1 can rely on the
+   fields from then on.
+
 ## The editor
 
 The hand pane's Look section: Style gains "Generated"; choosing it opens a **Shape** fold
@@ -150,3 +167,11 @@ and worth having. Every feature's bake cost (its hand row's plane against today'
 the same length) is reported, and anything that grows a plane or adds per-frame work is flagged.
 None of these features adds per-frame work on the orb: each is drawn into the hand's own plane
 at bake time, and the orb turns that plane exactly as it turns any hand row.
+
+## Bench steps (for a later kit's BENCH.md)
+
+- **Outlined small-dial hand (greg, 2026-11-22):** an outlined small-dial hand grows its row
+  (Skeleton's seconds 16x98 = 4,704 B -> 20x102 = 6,120 B with a 2.5 px outline). On the orb,
+  measure the dial's frame time (mean, p95, the fps it holds) with Skeleton's small-dial seconds
+  outlined against the same design without the outline, seconds sweeping, 60 s after a 10 s
+  settle. Acceptable if the fps holds and p95 moves less than 5%.

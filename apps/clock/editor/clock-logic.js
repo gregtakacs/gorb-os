@@ -3594,7 +3594,10 @@ class Component extends DCLogic {
   /* hand-gen (owner, 2026-11-21; docs/specs/hand-gen-design.md): schema 3 holds a drawn hand's
    * own colour, outline and generated shape. A schema-2 design means the same watch unchanged,
    * so its step is the identity; the schema moves so that an older editor refuses a design that
-   * carries them instead of drawing its template hands in their place. */
+   * carries them instead of drawing its template hands in their place.
+   * Schema 3 is OPEN (greg, 2026-11-22): this round's additions (hand generator, band, text) all
+   * land in it, no schema-3 fixture is saved and this step is not frozen until the round is in
+   * (docs/specs/hand-gen-design.md, "Schema 3 stays open"); nothing of schema 3 is released. */
   DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen };
   static migrateHandGen(doc) { return JSON.parse(JSON.stringify(doc)); }
   /* The ONE 1 → 2 step, shared by the class's session and the hub's host (clock-host.js

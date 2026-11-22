@@ -768,10 +768,11 @@ void orb_sd_space(uint64_t *out_total, uint64_t *out_free)
     if (out_total) *out_total = 0;
     if (out_free)  *out_free  = 0;
     if (!s_mounted) return;
-    /* Deliberately NOT under orb_sd_lock(). An upload holds that mutex for the
-     * seconds a 3.7 MB theme takes to land, and the theme page asks for free space
-     * while an upload is in flight — locking here turns a progress bar into a request
-     * that hangs until the upload finishes. Safe without it: FatFs is built with
+    /* Deliberately NOT under orb_sd_lock(). An upload used to hold that mutex for the
+     * seconds a 3.7 MB theme takes to land (one slice at a time since bench F27, but a
+     * slice is still a card write), and the theme page asks for free space while an
+     * upload is in flight — locking here would queue a progress bar behind the card's
+     * writers. Safe without it: FatFs is built with
      * FF_FS_REENTRANT=1 (ffconf.h:326), so the volume's own mutex covers a concurrent
      * f_statfs. The orb_sd_lock contract is for whole-file operations that must not
      * interleave, not for a metadata read. */

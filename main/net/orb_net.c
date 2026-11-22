@@ -3066,6 +3066,12 @@ EXT_RAM_BSS_ATTR static orb_auth_body_t s_gate_body;   /* reset per request; arm
                                                  * PSRAM (F2): fed by httpd_req_recv, read by the CPU */
 static int  s_gate_idx = -1;                      /* verdict's caller index, -1 = none */
 EXT_RAM_BSS_ATTR static char s_gate_nonce[80];    /* X-Orb-Nonce, as sent (keys echoes it); PSRAM (F2) */
+/* Bench integration-9b F27: the one upload whose body the bulk worker reads while httpd serves
+ * the rest (bulk_handoff, by the upload doors), and that request's own digest. h_gate resets
+ * s_gate_body for every request it sees, so a body read on the worker cannot share it: the
+ * handoff moves the context here and orb_gate_recv picks it by the request. PSRAM, as above. */
+EXT_RAM_BSS_ATTR static httpd_req_t *s_bulk_req;
+EXT_RAM_BSS_ATTR static orb_auth_body_t s_bulk_body;
 
 #define NET_GATE_AP_IP "192.168.4.1"               /* the SoftAP's fixed address, §4's host check */
 
@@ -3310,15 +3316,22 @@ static esp_err_t gate_send_json(httpd_req_t *req, int status, const char *json)
  * more than a body's worth; every read fails after a mismatch, which is each
  * handler's existing bad-request path.  One ESP_LOGW line per mismatch; after
  * it the stream is not trusted and nothing further is consumed from it. */
+/* F27: the bulk worker's request reads against its own digest, every other against the gate's. */
+static orb_auth_body_t *gate_body_for(const httpd_req_t *req)
+{
+    return (s_bulk_req != NULL && req == s_bulk_req) ? &s_bulk_body : &s_gate_body;
+}
+
 static int orb_gate_recv(httpd_req_t *req, char *buf, size_t len)
 {
-    if (!s_gate_body.armed) return (httpd_req_recv)(req, buf, len);
-    if (s_gate_body.bad) return HTTPD_SOCK_ERR_FAIL;
+    orb_auth_body_t *const b = gate_body_for(req);
+    if (!b->armed) return (httpd_req_recv)(req, buf, len);
+    if (b->bad) return HTTPD_SOCK_ERR_FAIL;
 
     const int r = (httpd_req_recv)(req, buf, len);
     if (r <= 0) return r;
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
-    const bool ok = orb_auth_body_feed(&s_gate_body, buf, (size_t)r);
+    const bool ok = orb_auth_body_feed(b, buf, (size_t)r);
     xSemaphoreGive(s_auth_mu);
     if (!ok) {
         /* One line, and the core's own `bad` flag is what keeps the rest of this
@@ -9526,83 +9539,160 @@ static void copy_quiet_end(void)
     s_copy_froze = false;
 }
 
-static esp_err_t h_app_upload(httpd_req_t *req)
+/* ---- Bench integration-9b F27: the bulk lane --------------------------------------------
+ *
+ * esp_http_server answers every session from ONE task, and an upload door used to read its whole
+ * body inside its handler: the Pair seed's 3.5 MB Skeleton held that task for 27.8 s (the link
+ * carries ~126 KB/s with this board's 2,880 B TCP window), so every other caller waited it out —
+ * the bench's 2 s poller saw three 8 s timeouts and 5-11 s reads, and a connect that waited in the
+ * backlog until its client gave up is the `httpd_accept_conn: error in accept (128)` line (128 is
+ * lwIP's ENOTCONN: the peer had gone, not a socket table run out). Both doors now hand the body to
+ * one worker task through httpd's async request (httpd_req_async_handler_begin): the handler does
+ * its quick checks and opens the scratch on the httpd task, the worker reads the body in 16 KB
+ * slices, files it and answers, and httpd goes back to select() for everyone else the moment the
+ * handler returns. The doors also hold the card lock one slice at a time now (orb_theme.c and
+ * orb_app_install.c), so a listing another caller asks for waits one ~16 KB card write (the blob
+ * store measures ~65 ms for one), not the upload.
+ *
+ * Memory: the worker's 8 KB stack (the theme door's FatFs chain is sized for 8192, see
+ * net_start_httpd) and its TCB are PSRAM's, made on the first upload and kept; the slice buffer is
+ * one 16 KB PSRAM block shared by both doors, which retires the theme door's 4 KB internal static.
+ * Nothing on the worker touches flash: the upload doors write and verify on the card only, and
+ * the theme store they end in is queued to orb_jobs, so a PSRAM stack is safe here (the reason
+ * orb_net's serial reader gives). The async copy itself is httpd's own heap ask, held for the
+ * upload's length; with no worker or no copy, the body is read on the httpd task as before.
+ *
+ * One body at a time: bulk_claim() is taken before a door opens its scratch and given back only
+ * after the worker has handed the socket back, so a theme and an app upload cannot interleave
+ * (copy_quiet's frozen-dial state is one). A claim waits up to 2 s, because the seed sends its
+ * app the moment its theme is answered and the worker gives the claim back a beat after it
+ * answered; past that the door says an upload is in progress, as its own busy gate does. */
+#define BULK_SLICE   (16u * 1024u)
+#define BULK_STACK   8192
+#define BULK_PRIO    3          /* under httpd (4): a status read preempts a slice */
+#define BULK_WAIT_MS 2000
+
+typedef esp_err_t (*bulk_body_fn)(httpd_req_t *req, const void *arg, bool *whole);
+
+EXT_RAM_BSS_ATTR static struct {
+    bulk_body_fn fn;
+    uint8_t      arg[32];       /* the door's own arguments, copied: the handler's frame is gone */
+} s_bulk;
+EXT_RAM_BSS_ATTR static StaticSemaphore_t s_bulk_free_buf;
+EXT_RAM_BSS_ATTR static SemaphoreHandle_t s_bulk_free;
+EXT_RAM_BSS_ATTR static TaskHandle_t s_bulk_task;
+EXT_RAM_BSS_ATTR static char *s_bulk_rx;
+
+/* One slice of the body: reads until `cap` bytes or the `left` the declaration still owes,
+ * whichever comes first, and never past it — the bytes after a body are the next request's. -1:
+ * the client stopped, or its bytes stopped matching their signature (orb_gate_recv). */
+static int bulk_recv_slice(httpd_req_t *req, char *rx, size_t cap, int left)
 {
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-
-    /* Only the overwrite flag is read; the destination is the header's own slug. */
-    char ow[4] = "";
-    const bool overwrite = q_param(req, "overwrite", ow, sizeof ow) && strcmp(ow, "1") == 0;
-
-    const int clen = (int)req->content_len;
-    if (clen <= 0) {
-        httpd_resp_set_status(req, "411 Length Required");
-        return httpd_resp_sendstr(req, "{\"error\":\"Content-Length required\"}");
+    const int want = left < (int)cap ? left : (int)cap;
+    int fill = 0;
+    while (fill < want) {
+        const int r = httpd_req_recv(req, rx + fill, (size_t)(want - fill));
+        if (r <= 0) return -1;
+        fill += r;
     }
-    if (clen > (int)ORB_APP_UPLOAD_MAX) {
-        /* Refused on the declared length before a byte reaches the card. */
-        httpd_resp_set_status(req, "413 Payload Too Large");
-        char b[112];
-        snprintf(b, sizeof b, "{\"error\":\"too large\",\"max\":%u}", (unsigned)ORB_APP_UPLOAD_MAX);
-        return httpd_resp_sendstr(req, b);
-    }
-    if (orb_app_upload_busy()) {
-        httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"an upload is already in progress\"}");
-    }
+    return fill;
+}
 
-    orb_app_up_t *up = NULL;
-    const esp_err_t be = orb_app_upload_begin(&up);
-    if (be != ESP_OK) {
-        /* no card (503), no room for the card read buffer (507), a card that would
-         * not open the file (500) — the page has to say which one it hit. */
-        httpd_resp_set_status(req, be == ESP_ERR_NOT_FOUND ? "503 Service Unavailable"
-                                       : be == ESP_ERR_NO_MEM ? "507 Insufficient Storage"
-                                                              : "500 Internal Server Error");
-        return httpd_resp_sendstr(req, be == ESP_ERR_NOT_FOUND
-            ? "{\"error\":\"no card in the socket\"}"
-            : be == ESP_ERR_NO_MEM
-                ? "{\"error\":\"out of memory for the card read buffer\"}"
-                : "{\"error\":\"could not open the app file on the card\"}");
+/* The lane is free, or becomes free within BULK_WAIT_MS. httpd task only (the doors). */
+static bool bulk_claim(void)
+{
+    if (!s_bulk_free) {
+        s_bulk_free = xSemaphoreCreateBinaryStatic(&s_bulk_free_buf);
+        if (!s_bulk_free) return false;
+        xSemaphoreGive(s_bulk_free);
     }
+    return xSemaphoreTake(s_bulk_free, pdMS_TO_TICKS(BULK_WAIT_MS)) == pdTRUE;
+}
 
-    /* The file is open: the copy shows as the system's edge arc over a running dial
-     * (owner, 2026-11-09: "an arch around the edge while copying not a full blown
-     * block"). The dial was parked for this from 2026-11-08: a card write under the
-     * Clock competed with the panel for internal DMA RAM and Gold refused a clock.orbapp
-     * twice with "card write failed (I/O error)". The card has its own DMA arena since
-     * 2026-11-09 (orb_sd_dma.c) and radar's parks write under a live sweep (radar-plan
-     * §7.7), so the park's reason is gone. */
-    copy_quiet_begin();
+static void bulk_release(void) { xSemaphoreGive(s_bulk_free); }
 
-    /* The receive buffer lives in PSRAM, not internal .bss. This file already
-     * carries the theme upload's static rx[4096] and the OTA chunk; a SECOND
-     * internal-static rx starved the httpd task's own stack on orb-A the day it
-     * shipped (ESP_ERR_HTTPD_TASK — the h_apps_list comment records it, and it bit
-     * again the moment this route added one). PSRAM has megabytes to spare, and the
-     * worker copies straight from here to the card, so it needs no DMA-capable
-     * memory. Allocated once, kept for the process's life (only one upload runs at a
-     * time, so this one buffer is never contended). */
-    /* A pointer, so its size is APP_RX and never sizeof rx: sizeof read the pointer's
-     * 8 B, and every upload crawled in by 8-byte recvs until a big app's connection was
-     * dropped mid-body (Bronze, 2026-11-04: clock.orbapp reset at 538-700 KB of 907 KB;
-     * the same bytes through /api/v1/sd/write landed whole). */
-    enum { APP_RX = 4096 };
-    static char *rx;
-    if (!rx) {
-        rx = heap_caps_malloc(APP_RX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!rx) {
-            orb_app_upload_cancel(&up);
-            copy_quiet_end();
-            httpd_resp_set_status(req, "503 Service Unavailable");
-            return httpd_resp_sendstr(req, "{\"error\":\"out of memory for the upload buffer\"}");
-        }
+/* The slice buffer, made once (both doors, one body at a time). */
+static char *bulk_rx(void)
+{
+    if (!s_bulk_rx) s_bulk_rx = heap_caps_malloc(BULK_SLICE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return s_bulk_rx;
+}
+
+/* The worker's one turn: answer the handed request, give its socket back, free the lane. The
+ * socket is closed when the body was not read whole (a refusal mid-body): httpd purges a short
+ * read itself only for a handler that returned on its own task, and the rest of that body must
+ * not be parsed as a request. */
+static void bulk_serve_one(void)
+{
+    httpd_req_t *const r = s_bulk_req;
+    if (!r) return;
+    bool whole = false;
+    (void)s_bulk.fn(r, s_bulk.arg, &whole);
+    if (!whole) httpd_sess_trigger_close(r->handle, httpd_req_to_sockfd(r));
+    s_bulk_req = NULL;                       /* orb_gate_recv: back to the gate's own digest */
+    memset(&s_bulk_body, 0, sizeof s_bulk_body);
+    httpd_req_async_handler_complete(r);
+    bulk_release();
+}
+
+static void bulk_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        bulk_serve_one();
     }
+}
+
+static bool bulk_up(void)
+{
+    if (s_bulk_task) return true;
+#if CONFIG_SPIRAM && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    if (xTaskCreateWithCaps(bulk_task, "httpbulk", BULK_STACK, NULL, BULK_PRIO, &s_bulk_task,
+                            MALLOC_CAP_SPIRAM) != pdPASS)
+        s_bulk_task = NULL;
+#endif
+    if (s_bulk_task)
+        ESP_LOGI(TAG, "bulk lane: worker up (%u B PSRAM stack); upload bodies leave the httpd task",
+                 (unsigned)BULK_STACK);
+    else
+        ESP_LOGW(TAG, "bulk lane: no worker; this upload's body is read on httpd");
+    return s_bulk_task != NULL;
+}
+
+/* Called by a door holding the claim, with its scratch open: the worker reads and answers, and
+ * httpd is free when this returns. With no worker or no async copy, fn runs here as before F27. */
+static esp_err_t bulk_handoff(httpd_req_t *req, bulk_body_fn fn, const void *arg, size_t n)
+{
+    httpd_req_t *a = NULL;
+    if (n <= sizeof s_bulk.arg && bulk_up() && httpd_req_async_handler_begin(req, &a) == ESP_OK) {
+        memcpy(s_bulk.arg, arg, n);
+        s_bulk.fn = fn;
+        s_bulk_body = s_gate_body;           /* the next request's h_gate resets the gate's */
+        s_bulk_req = a;
+        xTaskNotifyGive(s_bulk_task);
+        return ESP_OK;
+    }
+    bool whole = false;
+    const esp_err_t e = fn(req, arg, &whole);
+    bulk_release();
+    return e;
+}
+
+/* h_app_upload's body, read on the bulk worker (or inline, bulk_handoff): the scratch is open,
+ * the arc is up, and every path below ends them. */
+typedef struct { orb_app_up_t *up; int clen; bool overwrite; } app_up_arg_t;
+static esp_err_t app_upload_body(httpd_req_t *req, const void *argp, bool *whole)
+{
+    const app_up_arg_t *const a = argp;
+    orb_app_up_t *up = a->up;
+    const int clen = a->clen;
+    const bool overwrite = a->overwrite;
+    char *const rx = s_bulk_rx;
+    *whole = false;
     int got = 0;
     while (got < clen) {
-        const int room = clen - got;
-        const int r = httpd_req_recv(req, rx, (size_t)(room < APP_RX ? room : APP_RX));
+        const int r = bulk_recv_slice(req, rx, BULK_SLICE, clen - got);
         if (r <= 0) {
             /* Client vanished: cancel() deletes the .part, so nothing survives on the
              * card to be listed as an app and fail to load. */
@@ -9647,6 +9737,7 @@ static esp_err_t h_app_upload(httpd_req_t *req)
         got += r;
         orb_edge_arc_set((int)((int64_t)got * 1000 / clen));
     }
+    *whole = true;
 
     const char *why = NULL;
     const esp_err_t ee = orb_app_upload_end(&up, overwrite, &why);
@@ -9680,6 +9771,201 @@ static esp_err_t h_app_upload(httpd_req_t *req)
     }
     char b[192];
     snprintf(b, sizeof b, "{\"state\":\"stored\",\"bytes\":%d}", got);
+    return httpd_resp_sendstr(req, b);
+}
+
+static esp_err_t h_app_upload(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    /* Only the overwrite flag is read; the destination is the header's own slug. */
+    char ow[4] = "";
+    const bool overwrite = q_param(req, "overwrite", ow, sizeof ow) && strcmp(ow, "1") == 0;
+
+    const int clen = (int)req->content_len;
+    if (clen <= 0) {
+        httpd_resp_set_status(req, "411 Length Required");
+        return httpd_resp_sendstr(req, "{\"error\":\"Content-Length required\"}");
+    }
+    if (clen > (int)ORB_APP_UPLOAD_MAX) {
+        /* Refused on the declared length before a byte reaches the card. */
+        httpd_resp_set_status(req, "413 Payload Too Large");
+        char b[112];
+        snprintf(b, sizeof b, "{\"error\":\"too large\",\"max\":%u}", (unsigned)ORB_APP_UPLOAD_MAX);
+        return httpd_resp_sendstr(req, b);
+    }
+    if (orb_app_upload_busy() || !bulk_claim()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"error\":\"an upload is already in progress\"}");
+    }
+    /* The slice buffer lives in PSRAM, not internal .bss: a second internal-static rx starved
+     * the httpd task's own stack on orb-A the day this route shipped (ESP_ERR_HTTPD_TASK, the
+     * h_apps_list comment records it). Since F27 it is the bulk lane's, shared with the theme
+     * door, BULK_SLICE long. (Its size is BULK_SLICE and never sizeof of the pointer: sizeof
+     * read 8 B once, and every upload crawled in by 8-byte recvs until a big app's connection
+     * was dropped mid-body, Bronze 2026-11-04.) */
+    if (!bulk_rx()) {
+        bulk_release();
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "{\"error\":\"out of memory for the upload buffer\"}");
+    }
+
+    orb_app_up_t *up = NULL;
+    const esp_err_t be = orb_app_upload_begin(&up);
+    if (be != ESP_OK) {
+        bulk_release();
+        /* no card (503), no room for the card read buffer (507), a card that would
+         * not open the file (500) — the page has to say which one it hit. */
+        httpd_resp_set_status(req, be == ESP_ERR_NOT_FOUND ? "503 Service Unavailable"
+                                       : be == ESP_ERR_NO_MEM ? "507 Insufficient Storage"
+                                                              : "500 Internal Server Error");
+        return httpd_resp_sendstr(req, be == ESP_ERR_NOT_FOUND
+            ? "{\"error\":\"no card in the socket\"}"
+            : be == ESP_ERR_NO_MEM
+                ? "{\"error\":\"out of memory for the card read buffer\"}"
+                : "{\"error\":\"could not open the app file on the card\"}");
+    }
+
+    /* The file is open: the copy shows as the system's edge arc over a running dial
+     * (owner, 2026-11-09: "an arch around the edge while copying not a full blown
+     * block"). The dial was parked for this from 2026-11-08: a card write under the
+     * Clock competed with the panel for internal DMA RAM and Gold refused a clock.orbapp
+     * twice with "card write failed (I/O error)". The card has its own DMA arena since
+     * 2026-11-09 (orb_sd_dma.c) and radar's parks write under a live sweep (radar-plan
+     * §7.7), so the park's reason is gone. */
+    copy_quiet_begin();
+
+    const app_up_arg_t args = { .up = up, .clen = clen, .overwrite = overwrite };
+    return bulk_handoff(req, app_upload_body, &args, sizeof args);
+}
+
+/* h_theme_upload's body, read on the bulk worker (or inline, bulk_handoff): the scratch is open,
+ * the arc is up, and every path below ends them. */
+typedef struct { orb_theme_up_t *up; int clen; bool overwrite, keep; } theme_up_arg_t;
+static esp_err_t theme_upload_body(httpd_req_t *req, const void *argp, bool *whole)
+{
+    const theme_up_arg_t *const a = argp;
+    orb_theme_up_t *up = a->up;
+    const int clen = a->clen;
+    const bool overwrite = a->overwrite, keep = a->keep;
+    char *const rx = s_bulk_rx;
+    *whole = false;
+    int got = 0;
+    while (got < clen) {
+        const int r = bulk_recv_slice(req, rx, BULK_SLICE, clen - got);
+        if (r <= 0) {
+            /* Client vanished: cancel() deletes the .part, so nothing is left on the
+             * card that could later be listed as a theme and fail to load. */
+            orb_theme_upload_cancel(&up);
+            copy_quiet_end();
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "{\"error\":\"upload aborted by client\"}");
+        }
+        const esp_err_t de = orb_theme_upload_data(up, rx, (size_t)r);
+        if (de != ESP_OK) {
+            const int we = errno;          /* the write's own; the cancel's unlink may move it */
+            orb_theme_upload_cancel(&up);
+            copy_quiet_end();
+            if (de == ESP_ERR_INVALID_SIZE) {
+                httpd_resp_set_status(req, "413 Payload Too Large");
+                return httpd_resp_sendstr(req, "{\"error\":\"upload too large\"}");
+            }
+            if (de == ESP_ERR_INVALID_STATE) {
+                httpd_resp_set_status(req, "409 Conflict");
+                return httpd_resp_sendstr(req, "{\"error\":\"this upload is no longer current\"}");
+            }
+            /* Same rule as the app upload above: a refused write is not a size
+             * verdict. §17.6 reproduced this exact mis-map live — the dma_utils
+             * refusal and a 413 body in the same second. */
+            httpd_resp_set_status(req, de == ESP_ERR_NO_MEM ? "507 Insufficient Storage"
+                                                            : "500 Internal Server Error");
+            /* The card's own word and the internal DMA RAM at the refusal: an EIO here is
+             * as often the driver's DMA ask refused as the card itself (Gold, 2026-11-09,
+             * radar.orbapp refused once under a live dial and not in 13 tries after). */
+            char eb[160];
+            snprintf(eb, sizeof eb, "{\"error\":\"%s (%s)\",\"dma_free\":%u,\"dma_largest\":%u}",
+                     de == ESP_ERR_NO_MEM ? "out of memory for the card write buffer"
+                                          : "the card refused the write", strerror(we),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+            ESP_LOGW(TAG, "card upload refused: %s", eb);
+            return httpd_resp_sendstr(req, eb);
+        }
+        got += r;
+        orb_edge_arc_set((int)((int64_t)got * 1000 / clen));
+    }
+    *whole = true;
+
+    const char *why = NULL;
+    char committed[ORB_THEME_HANDLE_MAX + 1] = "";
+    const esp_err_t ee = orb_theme_upload_end(&up, overwrite, &why, committed);
+    if (ee == ORB_THEME_UPLOAD_E_DUP) {
+        /* A different theme already lives under that name. 409, not 422: nothing is
+         * wrong with the upload — the owner has to decide. The verified bytes STAY
+         * staged on the card (upload_end's DUP branch), and the body hands back the
+         * one-shot commit token that names them: the confirmed answer is an empty
+         * POST to this door with ?commit=<token>, not a second full crossing. The
+         * old contract — re-send the whole file with ?overwrite=1 — still works for
+         * any client too old or too new to know about the token. The upload armed
+         * the slot invalid before it ran, so this refusal leaves the dial base-faced
+         * until a store lands — the commit, the re-send, or a plain re-store. */
+        copy_quiet_end();
+        httpd_resp_set_status(req, "409 Conflict");
+        char db[256];
+        snprintf(db, sizeof db,
+            "{\"error\":\"a different theme with that name is already on the card\","
+            "\"overwrite\":false,\"reboot\":\"none\",\"commit\":\"%s\"}",
+            orb_theme_staged_commit());
+        return httpd_resp_sendstr(req, db);
+    }
+    /* ORB_THEME_UPLOAD_KEPT: the card already held exactly these bytes under that id, so
+     * nothing was written — a success all the same (the owner sent it to wear it, and the
+     * store below runs as for a fresh filing), told apart by "unchanged":true so the page
+     * and the hub learn no bytes moved. Only a byte-identical file gets here (bench F3's
+     * rule on this door): a same-identity file that differs is E_DUP above, or replaced. */
+    const bool unchanged = (ee == ORB_THEME_UPLOAD_KEPT);
+    if (ee != ESP_OK && !unchanged) {
+        /* The reason goes in the body and not only the status line: whoever is at this
+         * page has no serial cable and no reason to go and get one. The upload armed the
+         * slot invalid before it ran, so a rejected upload leaves the base face — recover
+         * by re-uploading or re-storing a good file. */
+        copy_quiet_end();
+        char b[256];
+        httpd_resp_set_status(req, "422 Unprocessable Entity");
+        snprintf(b, sizeof b, "{\"error\":\"rejected\",\"detail\":\"%s\",\"reboot\":\"none\"}",
+                 why ? why : "not a valid theme file");
+        return httpd_resp_sendstr(req, b);
+    }
+    /* The bytes are verified and on the card under `committed`. Queue the store door for
+     * that id: the same press the Store button and the dial make, so the upload door
+     * cannot hold a second opinion about what storing a theme does. The store chooses and
+     * does not reboot (2026-11-09); the app wears the new theme as its fill lands. */
+    copy_quiet_end();
+    char b[192];
+    if (keep && !orb_theme_chosen(committed)) {
+        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"%s}",
+                 committed, got, unchanged ? ",\"unchanged\":true" : "");
+        return httpd_resp_sendstr(req, b);
+    }
+    /* The one job worker may be busy (a boot's theme check, a fill): wait up to 10 s for its
+     * slot rather than refuse a store whose file is already on the card (owner, Gold,
+     * 2026-11-09: a setup's seed refused with ESP_ERR_INVALID_STATE). */
+    esp_err_t pe = orb_theme_post_bundle(committed);
+    for (int w = 0; pe == ESP_ERR_INVALID_STATE && w < 40; w++) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        pe = orb_theme_post_bundle(committed);
+    }
+    if (pe != ESP_OK) {
+        /* On the card but not queued. The slot stays armed invalid; the page says so and
+         * the owner re-presses Store. */
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        snprintf(b, sizeof b, "{\"error\":\"stored on the card, store job refused: %s\","
+                 "\"id\":\"%s\",\"reboot\":\"none\"}", esp_err_to_name(pe), committed);
+        return httpd_resp_sendstr(req, b);
+    }
+    snprintf(b, sizeof b, "{\"state\":\"stored\",\"id\":\"%s\",\"bytes\":%d,"
+             "\"reboot\":\"none\"%s}", committed, got, unchanged ? ",\"unchanged\":true" : "");
     return httpd_resp_sendstr(req, b);
 }
 
@@ -9766,14 +10052,22 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
         snprintf(b, sizeof b, "{\"error\":\"too large\",\"max\":%u}", (unsigned)ORB_THEME_UPLOAD_MAX);
         return httpd_resp_sendstr(req, b);
     }
-    if (orb_theme_upload_busy()) {
+    if (orb_theme_upload_busy() || !bulk_claim()) {
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_sendstr(req, "{\"error\":\"an upload is already in progress\"}");
+    }
+    /* F27: the bulk lane's PSRAM slice buffer, which retired this door's 4 KB internal static
+     * (it was static only because the httpd stack could not hold it). */
+    if (!bulk_rx()) {
+        bulk_release();
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "{\"error\":\"out of memory for the upload buffer\"}");
     }
 
     orb_theme_up_t *up = NULL;
     const esp_err_t be = orb_theme_upload_begin(&up);
     if (be != ESP_OK) {
+        bulk_release();
         /* Three distinct refusals, because the page has to say which one it hit: no
          * card, no 4 KB for the card read buffer (orb_theme_upload_begin() checks that
          * before the radio carries anything, so the owner can free the memory by
@@ -9795,126 +10089,8 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
      * live face exactly where it was. */
     copy_quiet_begin();
 
-    /* Static, never a local: HTTPD_DEFAULT_CONFIG() sizes this task's stack at 4096
-     * (esp_http_server.h:57), which is also why the OTA chunk buffer is static. */
-    static char rx[4096];
-    int got = 0;
-    while (got < clen) {
-        const int room = clen - got;
-        const int r = httpd_req_recv(req, rx,
-                                    (size_t)(room < (int)sizeof rx ? room : (int)sizeof rx));
-        if (r <= 0) {
-            /* Client vanished: cancel() deletes the .part, so nothing is left on the
-             * card that could later be listed as a theme and fail to load. */
-            orb_theme_upload_cancel(&up);
-            copy_quiet_end();
-            httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"upload aborted by client\"}");
-        }
-        const esp_err_t de = orb_theme_upload_data(up, rx, (size_t)r);
-        if (de != ESP_OK) {
-            const int we = errno;          /* the write's own; the cancel's unlink may move it */
-            orb_theme_upload_cancel(&up);
-            copy_quiet_end();
-            if (de == ESP_ERR_INVALID_SIZE) {
-                httpd_resp_set_status(req, "413 Payload Too Large");
-                return httpd_resp_sendstr(req, "{\"error\":\"upload too large\"}");
-            }
-            if (de == ESP_ERR_INVALID_STATE) {
-                httpd_resp_set_status(req, "409 Conflict");
-                return httpd_resp_sendstr(req, "{\"error\":\"this upload is no longer current\"}");
-            }
-            /* Same rule as the app upload above: a refused write is not a size
-             * verdict. §17.6 reproduced this exact mis-map live — the dma_utils
-             * refusal and a 413 body in the same second. */
-            httpd_resp_set_status(req, de == ESP_ERR_NO_MEM ? "507 Insufficient Storage"
-                                                            : "500 Internal Server Error");
-            /* The card's own word and the internal DMA RAM at the refusal: an EIO here is
-             * as often the driver's DMA ask refused as the card itself (Gold, 2026-11-09,
-             * radar.orbapp refused once under a live dial and not in 13 tries after). */
-            char eb[160];
-            snprintf(eb, sizeof eb, "{\"error\":\"%s (%s)\",\"dma_free\":%u,\"dma_largest\":%u}",
-                     de == ESP_ERR_NO_MEM ? "out of memory for the card write buffer"
-                                          : "the card refused the write", strerror(we),
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
-                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
-            ESP_LOGW(TAG, "card upload refused: %s", eb);
-            return httpd_resp_sendstr(req, eb);
-        }
-        got += r;
-        orb_edge_arc_set((int)((int64_t)got * 1000 / clen));
-    }
-
-    const char *why = NULL;
-    char committed[ORB_THEME_HANDLE_MAX + 1] = "";
-    const esp_err_t ee = orb_theme_upload_end(&up, overwrite, &why, committed);
-    if (ee == ORB_THEME_UPLOAD_E_DUP) {
-        /* A different theme already lives under that name. 409, not 422: nothing is
-         * wrong with the upload — the owner has to decide. The verified bytes STAY
-         * staged on the card (upload_end's DUP branch), and the body hands back the
-         * one-shot commit token that names them: the confirmed answer is an empty
-         * POST to this door with ?commit=<token>, not a second full crossing. The
-         * old contract — re-send the whole file with ?overwrite=1 — still works for
-         * any client too old or too new to know about the token. The upload armed
-         * the slot invalid before it ran, so this refusal leaves the dial base-faced
-         * until a store lands — the commit, the re-send, or a plain re-store. */
-        copy_quiet_end();
-        httpd_resp_set_status(req, "409 Conflict");
-        char db[256];
-        snprintf(db, sizeof db,
-            "{\"error\":\"a different theme with that name is already on the card\","
-            "\"overwrite\":false,\"reboot\":\"none\",\"commit\":\"%s\"}",
-            orb_theme_staged_commit());
-        return httpd_resp_sendstr(req, db);
-    }
-    /* ORB_THEME_UPLOAD_KEPT: the card already held exactly these bytes under that id, so
-     * nothing was written — a success all the same (the owner sent it to wear it, and the
-     * store below runs as for a fresh filing), told apart by "unchanged":true so the page
-     * and the hub learn no bytes moved. Only a byte-identical file gets here (bench F3's
-     * rule on this door): a same-identity file that differs is E_DUP above, or replaced. */
-    const bool unchanged = (ee == ORB_THEME_UPLOAD_KEPT);
-    if (ee != ESP_OK && !unchanged) {
-        /* The reason goes in the body and not only the status line: whoever is at this
-         * page has no serial cable and no reason to go and get one. The upload armed the
-         * slot invalid before it ran, so a rejected upload leaves the base face — recover
-         * by re-uploading or re-storing a good file. */
-        copy_quiet_end();
-        char b[256];
-        httpd_resp_set_status(req, "422 Unprocessable Entity");
-        snprintf(b, sizeof b, "{\"error\":\"rejected\",\"detail\":\"%s\",\"reboot\":\"none\"}",
-                 why ? why : "not a valid theme file");
-        return httpd_resp_sendstr(req, b);
-    }
-    /* The bytes are verified and on the card under `committed`. Queue the store door for
-     * that id: the same press the Store button and the dial make, so the upload door
-     * cannot hold a second opinion about what storing a theme does. The store chooses and
-     * does not reboot (2026-11-09); the app wears the new theme as its fill lands. */
-    copy_quiet_end();
-    char b[192];
-    if (keep && !orb_theme_chosen(committed)) {
-        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"%s}",
-                 committed, got, unchanged ? ",\"unchanged\":true" : "");
-        return httpd_resp_sendstr(req, b);
-    }
-    /* The one job worker may be busy (a boot's theme check, a fill): wait up to 10 s for its
-     * slot rather than refuse a store whose file is already on the card (owner, Gold,
-     * 2026-11-09: a setup's seed refused with ESP_ERR_INVALID_STATE). */
-    esp_err_t pe = orb_theme_post_bundle(committed);
-    for (int w = 0; pe == ESP_ERR_INVALID_STATE && w < 40; w++) {
-        vTaskDelay(pdMS_TO_TICKS(250));
-        pe = orb_theme_post_bundle(committed);
-    }
-    if (pe != ESP_OK) {
-        /* On the card but not queued. The slot stays armed invalid; the page says so and
-         * the owner re-presses Store. */
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        snprintf(b, sizeof b, "{\"error\":\"stored on the card, store job refused: %s\","
-                 "\"id\":\"%s\",\"reboot\":\"none\"}", esp_err_to_name(pe), committed);
-        return httpd_resp_sendstr(req, b);
-    }
-    snprintf(b, sizeof b, "{\"state\":\"stored\",\"id\":\"%s\",\"bytes\":%d,"
-             "\"reboot\":\"none\"%s}", committed, got, unchanged ? ",\"unchanged\":true" : "");
-    return httpd_resp_sendstr(req, b);
+    const theme_up_arg_t args = { .up = up, .clen = clen, .overwrite = overwrite, .keep = keep };
+    return bulk_handoff(req, theme_upload_body, &args, sizeof args);
 }
 
 static const char HTML_LANDING[] =

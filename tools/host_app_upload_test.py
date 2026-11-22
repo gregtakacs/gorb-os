@@ -46,6 +46,9 @@ re-reads the card after every refusal above to prove nothing moved):
   8 over-limit-refused        past ORB_APP_UPLOAD_MAX the data door refuses BEFORE the
                               write (the harness caps the max small for this)
   9 one-upload-at-a-time      a second BEGIN is ESP_ERR_INVALID_STATE; cancel frees it
+ 11 card-free-between-slices  bench integration-9b F27: after BEGIN and after every DATA
+                              the card lock is free (each slice is one hold), and the
+                              upload still files (after case 10's final look)
 
 After EVERY case the STATUS check asserts: the card lock is net-zero (every take was
 given back on that path), the heap counters are balanced (no leak on any branch, the
@@ -523,11 +526,16 @@ MUTANTS = {
     "old-tuple-rule": ("if (app_upload_bytes_identical(up->tmp, final)) {", "if (1) {"),
     # an overwrite that forgets to clear the slot, which f_rename never allows
     "overwrite-skips-unlink": ("if (replace) unlink(final);", "if (replace && 0) unlink(final);"),
+    # F27: the data door keeps the card past its slice (the pre-fix whole-body hold)
+    "data-holds-the-card": ("u->got += (uint32_t)w;\n    }\n    orb_sd_unlock();\n    return ESP_OK;",
+                            "u->got += (uint32_t)w;\n    }\n    return ESP_OK;"),
+    # F27: the begin keeps the card it opened the scratch under
+    "begin-keeps-the-card": ("    orb_sd_unlock();\n    s_up = u;", "    s_up = u;"),
     # the KEPT path frees its state and leaves the card locked: a hang, not a leak
     "kept-forgets-unlock": ("if (app_upload_bytes_identical(up->tmp, final)) {\n"
-                            "                    unlink(up->tmp); orb_sd_unlock(); free(up);",
+                            "                    unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);",
                             "if (app_upload_bytes_identical(up->tmp, final)) {\n"
-                            "                    unlink(up->tmp); free(up);"),
+                            "                    unlink(up->tmp); orb_sd_write_end(); free(up);"),
 }
 
 
@@ -663,6 +671,21 @@ class Runner:
         st = h.status()
         self.check("case10 card-untouched-by-the-refusals",
                    st["locks"] == 0 and st["inflight"] == 0 and self.card_is(signed), str(st))
+        # 11: bench integration-9b F27 -- the card is free between slices -----------
+        # The door used to take the card lock in BEGIN and give it back only in END or
+        # CANCEL, so a 3.5 MB body held the card for its whole crossing and every listing
+        # asked meanwhile waited it out. Now each DATA is one hold.
+        h.cmd("BEGIN")
+        held = [h.status()["locks"]]
+        for i in range(0, len(self.plain), 1024):
+            h.cmd("DATA " + self.plain[i:i + 1024].hex())
+            held.append(h.status()["locks"])
+        ee = int(h.cmd("END 1").split()[1])
+        self.check("case11 card-free-between-slices",
+                   ee in (E_OK, E_KEPT) and held == [0] * len(held) and self.card_is(self.plain),
+                   "locks after begin/each slice=%s end=0x%x" % (held, ee & 0xFFFFFFFF))
+        self.invariants("case11")
+
         h.stop()
         return self.failed
 

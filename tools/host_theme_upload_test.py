@@ -227,6 +227,7 @@ static int shim_fatfs_rename(const char *from, const char *to)
 HAR_POST = r"""
 static char g_card[64];
 static orb_file_src_t g_src;
+static int g_between;   /* F27: the most card locks held between two slices of a body */
 static int g_locks, g_allocs, g_frees, g_spi_calls, g_fail_spi = -1, g_tile_on = 1, g_tile_lends;
 static orb_theme_up_t *g_up;          /* the CALLER's pointer, as h_theme_upload holds it */
 
@@ -317,6 +318,7 @@ int main(void)
             orb_theme_up_t *const held = g_up;
             const esp_err_t ee = orb_theme_upload_begin(&g_up);
             if (ee != ESP_OK) g_up = held;
+            if (ee == ESP_OK && g_locks > g_between) g_between = g_locks;
             printf("BEGIN %d\n", ee);
         } else if (!strcmp(verb, "DATAF")) {
             /* "<path>": the body, fed in the 4 KB receive chunks h_theme_upload uses */
@@ -325,7 +327,10 @@ int main(void)
             static char rx[4096];
             size_t n;
             while (f && de == ESP_OK && (n = fread(rx, 1, sizeof rx, f)) > 0)
+            {
                 de = orb_theme_upload_data(g_up, rx, n);
+                if (g_locks > g_between) g_between = g_locks;
+            }
             if (f) fclose(f);
             printf("DATAF %d\n", de);
         } else if (!strcmp(verb, "END")) {
@@ -368,9 +373,9 @@ int main(void)
             for (int i = 0; i < 32; i++) printf("%02x", d[i]);
             printf("\n");
         } else if (!strcmp(verb, "STATUS")) {
-            printf("STATUS locks=%d inflight=%d busy=%d heapbal=%d tileout=%d lends=%d spi=%d\n",
+            printf("STATUS locks=%d inflight=%d busy=%d heapbal=%d tileout=%d lends=%d spi=%d between=%d\n",
                    g_locks, g_up ? 1 : 0, orb_theme_upload_busy() ? 1 : 0,
-                   g_allocs - g_frees - (s_chunk ? 1 : 0), g_tile_out, g_tile_lends, g_spi_calls);
+                   g_allocs - g_frees - (s_chunk ? 1 : 0), g_tile_out, g_tile_lends, g_spi_calls, g_between);
         } else {
             printf("ERR unknown %s\n", verb);
         }
@@ -441,10 +446,13 @@ MUTANTS = {
     "old-tuple-rule": ("if (theme_upload_bytes_identical(up->tmp, final)) {", "if (1) {"),
     "unreadable-as-absent": ("if (efd >= 0 || oe != ENOENT) {", "if (efd >= 0) { (void)oe;"),
     "overwrite-skips-unlink": ("if (replace) unlink(final);", "if (replace && 0) unlink(final);"),
-    "kept-forgets-unlock": ("unlink(up->tmp); orb_sd_unlock(); free(up);\n"
+    "kept-forgets-unlock": ("unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);\n"
                             "                    if (committed_id)",
-                            "unlink(up->tmp); free(up);\n"
+                            "unlink(up->tmp); orb_sd_write_end(); free(up);\n"
                             "                    if (committed_id)"),
+    # F27: the data door keeps the card past its slice (the pre-fix whole-body hold)
+    "data-holds-the-card": ("u->got += (uint32_t)w;\n    }\n    orb_sd_unlock();\n    return ESP_OK;",
+                            "u->got += (uint32_t)w;\n    }\n    return ESP_OK;"),
 }
 
 
@@ -593,6 +601,11 @@ class Runner:
                    ee == E_OK and self.id == want_id and self.card_is("A") and self.scratch_gone(),
                    "%s id=%s why=%s" % (rc(ee), self.id, why))
         self.invariants("case1")
+        # 1b: bench integration-9b F27 -- the card is free between slices. The door took the
+        # card lock in BEGIN and gave it back only in END/CANCEL, so a 3.5 MB body held the card
+        # for its whole 27.8 s crossing; each DATA is one hold now.
+        self.check("case1b card-free-between-slices", h.status()["between"] == 0,
+                   "most locks held after BEGIN or a DATA: %d (want 0)" % h.status()["between"])
 
         # 2: byte-identical is KEPT — over the tile path, the plain path, with overwrite
         lends0 = h.status()["lends"]

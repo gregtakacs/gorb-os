@@ -2371,6 +2371,12 @@ esp_err_t orb_app_upload_begin(orb_app_up_t **out)
      * path. */
     if (!orb_sd_write_begin()) { free(u); return ESP_ERR_NOT_FOUND; }
 
+    /* Bench integration-9b F27: the card lock is held per slice, not across the body. The
+     * open and each data() write take it and give it back, and end()/cancel() take it for
+     * the verify and the filing; between slices the card is free, so a listing another
+     * caller asks for while the body crosses waits one slice, not the whole upload. The
+     * scratch stays open in between: FatFs is FF_FS_REENTRANT (orb_sd_space's reasoning),
+     * and the scratch is no name any walk lists. */
     orb_sd_lock();
     u->fd = open(u->tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (u->fd < 0) {
@@ -2379,6 +2385,7 @@ esp_err_t orb_app_upload_begin(orb_app_up_t **out)
         ESP_LOGW(TAG, "app upload: create failed (%s)", strerror(e));
         return ESP_FAIL;
     }
+    orb_sd_unlock();
     s_up = u;
     *out = u;
     ESP_LOGI(TAG, "uploading an app to the card");
@@ -2393,11 +2400,16 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n)
         return ESP_ERR_INVALID_SIZE;
     }
     const uint8_t *p = buf;
+    /* F27: between slices the card is free, and another caller's mount probe may have found
+     * it gone and unmounted it; a write into that is a refusal, not a remount under us. */
+    if (orb_sd_ensure_mounted() != ESP_OK) return ESP_FAIL;
     orb_sd_note_write();
+    orb_sd_lock();                        /* F27: one slice's hold, given back below */
     while (n) {
         const ssize_t w = write(u->fd, p, n);
         if (w <= 0) {
             const int e = errno;
+            orb_sd_unlock();
             ESP_LOGW(TAG, "app upload: card write failed (%s)", strerror(e));
             /* ENOMEM is FatFS's FR_NOT_ENOUGH_CORE: the sdmmc driver could not get
              * its own internal scratch. A capacity verdict, never a size one —
@@ -2407,6 +2419,7 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n)
         }
         p += w; n -= (size_t)w; u->got += (uint32_t)w;
     }
+    orb_sd_unlock();
     return ESP_OK;
 }
 
@@ -2461,8 +2474,10 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
     *why = NULL;
     if (!up || up != s_up) { *why = "no upload is in progress"; return ESP_ERR_INVALID_STATE; }
 
+    (void)orb_sd_ensure_mounted();   /* F27: the card was free between slices; a gone one fails the open below */
+    orb_sd_lock();                   /* F27: the verify and the filing are one hold */
     close(up->fd);
-    s_up = NULL;                     /* the card is still locked; released below */
+    s_up = NULL;                     /* the card is locked; released below */
 
     /* Verify the file that is NOW on the card — not the bytes that passed through
      * this handler. A card that dropped a write, or a client that lied about the
@@ -2596,6 +2611,8 @@ void orb_app_upload_cancel(orb_app_up_t **u)
     if (!up) return;
     *u = NULL;
     if (up == s_up) {
+        (void)orb_sd_ensure_mounted();   /* F27: free between slices; the cleanup runs either way */
+        orb_sd_lock();               /* F27: the data door gave the card back per slice */
         close(up->fd);
         s_up = NULL;
         /* The partial file is always removed: a .part left here is a file with an

@@ -635,6 +635,11 @@ setTimeout(() => {
           ok(JSON.stringify(gk[0].glow) === JSON.stringify({ color: '#FFEEAA', blur: 8 }) && !('glow' in gk[1]), 'a date word\u2019s glow keeps its colour, its blur to 8 px, its strength unless the default; other words carry none', JSON.stringify(gk[0].glow));
           const f0 = E.dt.glyphFont({ icon: 'datetext', fmt: '%H', size: 9 }), f1 = E.dt.glyphFont({ icon: 'datetext', fmt: '%H', size: 9, glow: { color: '#ffffff', blur: 3 } }, '#88ff88');
           ok(f0.bpp === 1 && !f0.halo && f1.bpp === 3 && f1.halo === 6 && f1.w === f0.w + 12 && f1.h === f0.h + 12, 'a glowing font is colour cells with a halo (blur 3: 6 px) round the plain cell', [f0.w, f0.h, f1.w, f1.h, f1.halo].join(','));
+          // bench prototype 1: the time as digit images (timeDigits): %H:%M is four cells of 3, 10, 6 and 10
+          const td = E.dt.plan({ icon: 'datetext', fmt: '%H:%M', timeDigits: true }), tdI = E.dt.plan({ icon: 'datetext', fmt: '%I', timeDigits: true });
+          const tdn = td.mode === 'fixed' ? td.parts.filter((p) => p.cell).map((p) => p.cell.texts.length).join(',') : td.mode;
+          const at0 = new Date(2026, 0, 1, 0, 7, 0), i0 = tdI.parts.map((p) => E.dt.cellValue(p.cell, at0)).join('');
+          ok(tdn === '3,10,6,10' && pl('%H:%M').mode === 'glyph' && i0 === '12', 'with timeDigits the time is digit images (%H:%M: 3+10+6+10), without it a glyph label; 12-hour midnight reads 12', tdn + ' ' + i0);
           const dd = pl('DD').parts.map((p) => p.cell.texts.length).join(','), cv0 = E.dt.cellValue(pl('DD').parts[0].cell, new Date(2026, 0, 27)), cv1 = E.dt.cellValue(pl('DD').parts[1].cell, new Date(2026, 0, 27));
           ok(dd === '4,10' && cv0 === 2 && cv1 === 7, 'the day is 4 tens and 10 units images, not 31 (the 27th: tens 2, units 7)', dd + ' ' + cv0 + cv1);
         }

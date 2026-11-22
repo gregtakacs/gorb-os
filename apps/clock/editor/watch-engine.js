@@ -2524,7 +2524,17 @@
   const DT_WD = (cs, n) => Array.from({ length: 7 }, (_, v) => dtCase(n ? LDAYS[(v + 1) % 7].slice(0, n) : LDAYS[(v + 1) % 7], cs));
   const DT_MO = (cs, n) => Array.from({ length: 12 }, (_, v) => dtCase(n ? LMONTHS[v].slice(0, n) : LMONTHS[v], cs));
   const digits = (lo, hi, blank0) => Array.from({ length: hi - lo + 1 }, (_, i) => (blank0 && i + lo === 0 ? blank0 : String(i + lo)));
-  function dtCells(op, strip, cs) {
+  const digitsOf = (lo, hi) => digits(lo, hi, null), digits3 = (lo, hi, strip) => digits(lo, hi, strip ? '' : null);
+  function dtCells(op, strip, cs, timeDigits) {
+    /* the time as digit images (bench prototype 1, docs/specs/clock-bench-prototypes.md): with
+     * the flare's timeDigits on, hours, minutes and seconds are fixed sets of digit images too */
+    if (timeDigits) switch (op) {
+      case 0x15: return [{ src: 'hour24', digit: 'tens', vmin: 0, texts: digits3(0, 2, strip) }, { src: 'hour24', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      case 0x16: return [{ src: 'hour12', digit: 'tens', vmin: 0, texts: digits3(0, 1, strip) }, { src: 'hour12', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      case 0x17: return [{ src: 'minute', digit: 'tens', vmin: 0, texts: digitsOf(0, 5) }, { src: 'minute', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      case 0x18: return [{ src: 'second', digit: 'tens', vmin: 0, texts: digitsOf(0, 5) }, { src: 'second', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      default: break;
+    }
     switch (op) {
       case 0x0B: return [{ src: 'weekday', digit: 'whole', vmin: 0, texts: DT_WD(cs, 0) }];
       case 0x0C: return [{ src: 'weekday', digit: 'whole', vmin: 0, texts: DT_WD(cs, 3) }];
@@ -2541,21 +2551,23 @@
   }
   // a cell's value at d: the clock app's comp_value and digit_of (apps/clock/main.c)
   function dtCellValue(c, d) {
-    let v = c.src === 'weekday' ? (d.getDay() + 6) % 7 : c.src === 'month' ? d.getMonth() : d.getDate();
+    let v = c.src === 'weekday' ? (d.getDay() + 6) % 7 : c.src === 'month' ? d.getMonth() : c.src === 'hour24' ? d.getHours() : c.src === 'hour12' ? d.getHours() % 12
+      : c.src === 'minute' ? d.getMinutes() : c.src === 'second' ? d.getSeconds() : d.getDate();
     if (c.digit === 'whole') return v - c.vmin;
     if (c.src === 'month') v += 1;
+    if (c.src === 'hour12') v = v || 12;
     return (c.digit === 'units' ? v % 10 : Math.floor(v / 10) % 10) - c.vmin;
   }
   /* A datetext flare's words, planned: its program, and either its parts (literal runs and
    * cells, mode 'fixed') or 'glyph'. Cached on the flare object (the layout's own copy). */
   function dtPlan(f) {
-    const cs = f.fcase || 'upper', prog = dtCompile(f.fmt, cs), key = prog.join(',') + '|' + cs + (f.arc ? '|arc' : '');
+    const cs = f.fcase || 'upper', prog = dtCompile(f.fmt, cs), key = prog.join(',') + '|' + cs + (f.arc ? '|arc' : '') + (f.timeDigits === true ? '|td' : '');
     if (f.__dt && f.__dt.key === key) return f.__dt;
     const parts = [];
     let fixed = true;
     for (const b of prog) {
       if (b < 0x80) { const last = parts[parts.length - 1]; if (last && last.lit != null) last.lit += String.fromCharCode(b); else parts.push({ lit: String.fromCharCode(b) }); continue; }
-      const cells = dtCells(b & 0x3F, !!(b & 0x40), cs);
+      const cells = dtCells(b & 0x3F, !!(b & 0x40), cs, f.timeDigits === true);
       if (!cells) { fixed = false; break; }
       // round the dial, a name's images are bent and boxed whole: 7 weekdays or 12 months cost more
       // than the glyphs that write them (a bench of '%A %-d %B': 334 KB of images), so a curved line
@@ -5868,7 +5880,7 @@
         if (c.tex != null && (c.style === 'enamel' || !c.style)) delete c.tex;
         if (!(+c.open > 0)) c.open = 0;
       }
-      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale', 'bgR'].forEach((k) => delete c[k]); if (c.icon === 'arctext') ['bgShape', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.bgR != null && !(isFinite(+c.bgR) && +c.bgR >= 0)) delete c.bgR; else if (c.bgR != null) c.bgR = Math.min(40, Math.round(+c.bgR * 10) / 10); if (!['start', 'end'].includes(c.align) || !['text', 'datetext'].includes(c.icon)) delete c.align; if (c.icon !== 'datetext' || c.arc !== true) delete c.arc; if (c.arc) delete c.align; if (c.icon !== 'datetext' || !c.glow || typeof c.glow !== 'object' || !isHex(c.glow.color)) delete c.glow; else c.glow = Object.assign({ color: c.glow.color, blur: Math.round(Math.max(0.5, Math.min(8, +c.glow.blur || 3)) * 10) / 10 }, c.glow.opacity != null && +c.glow.opacity !== 0.8 ? { opacity: Math.round(Math.max(0.05, Math.min(1, +c.glow.opacity)) * 100) / 100 } : {}); if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
+      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale', 'bgR'].forEach((k) => delete c[k]); if (c.icon === 'arctext') ['bgShape', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.bgR != null && !(isFinite(+c.bgR) && +c.bgR >= 0)) delete c.bgR; else if (c.bgR != null) c.bgR = Math.min(40, Math.round(+c.bgR * 10) / 10); if (!['start', 'end'].includes(c.align) || !['text', 'datetext'].includes(c.icon)) delete c.align; if (c.icon !== 'datetext' || c.arc !== true) delete c.arc; if (c.arc) delete c.align; if (c.icon !== 'datetext' || c.timeDigits !== true) delete c.timeDigits; if (c.icon !== 'datetext' || !c.glow || typeof c.glow !== 'object' || !isHex(c.glow.color)) delete c.glow; else c.glow = Object.assign({ color: c.glow.color, blur: Math.round(Math.max(0.5, Math.min(8, +c.glow.blur || 3)) * 10) / 10 }, c.glow.opacity != null && +c.glow.opacity !== 0.8 ? { opacity: Math.round(Math.max(0.05, Math.min(1, +c.glow.opacity)) * 100) / 100 } : {}); if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
       if (c.type === 'window' && c.shows !== 'custom') { delete c.fmt; delete c.fcase; delete c.fit; }
       if (c.type === 'window' && c.fcase === 'upper') delete c.fcase; if (c.type === 'window') delete c.fit;
       if (c.type === 'window') ['discColor', 'textColor', 'wfont'].forEach((k) => { if (!c[k] || c[k] === 'auto' || c[k] === 'dial') delete c[k]; });

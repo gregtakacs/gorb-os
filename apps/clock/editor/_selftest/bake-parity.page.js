@@ -148,8 +148,10 @@
       }
       const tx = b.texts[e.slot];
       if (tx && tx.kind === 1) {                       // a fixed set's cell: the frame the clock picks
-        let v = tx.src === 'weekday' ? (when.getDay() + 6) % 7 : tx.src === 'month' ? when.getMonth() : when.getDate();
-        if (tx.digit !== 'whole') { if (tx.src === 'month') v += 1; v = tx.digit === 'units' ? v % 10 : Math.floor(v / 10) % 10; }
+        // the clock app's comp_value and digit_of (apps/clock/main.c)
+        let v = tx.src === 'weekday' ? (when.getDay() + 6) % 7 : tx.src === 'month' ? when.getMonth() : tx.src === 'hour24' ? when.getHours() : tx.src === 'hour12' ? when.getHours() % 12
+          : tx.src === 'minute' ? when.getMinutes() : tx.src === 'second' ? when.getSeconds() : when.getDate();
+        if (tx.digit !== 'whole') { if (tx.src === 'month') v += 1; if (tx.src === 'hour12') v = v || 12; v = tx.digit === 'units' ? v % 10 : Math.floor(v / 10) % 10; }
         return flat(e, b.sprite(e.frame0 + v - tx.vmin));
       }
       if (tx && tx.kind === 2) {                       // a label: the string the clock writes, as the stage composes it

@@ -38,6 +38,9 @@ global.fetch = async (url, o) => fh.fetch(url, o);
 const ON_HUB = '/editor/192.0.2.7/tint/';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(path.join(__dirname, '..', 'theme@1', 'session.js'));
 
 // the made-up app: two fields are its design; `sel` is view state that history ignores

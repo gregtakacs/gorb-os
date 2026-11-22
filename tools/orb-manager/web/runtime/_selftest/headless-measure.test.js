@@ -13,6 +13,9 @@ const ok = (c, n, x) => { checked++; if (!c || process.env.VERBOSE) console.log(
 
 global.window = globalThis;
 global.GorbBake = require(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'));
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(path.join(__dirname, '..', 'theme@1', 'measure.js'));
 const T = OrbTheme, W = 466, N = W * W;
 

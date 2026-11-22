@@ -180,6 +180,9 @@ const dft = (p, f) => { let re = 0, im = 0; for (let i = 0; i < p.length; i++) {
   global.React = { createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(Infinity).filter((k) => k != null && k !== false) }),
     useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}], useEffect: () => {}, useLayoutEffect: () => {}, Fragment: Symbol() };
   global.GorbBake = G;
+  // the words lookup and the kit's words, loaded first as host@1/page.html loads them
+  require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+  require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
   require(path.join(__dirname, '..', 'studio@1', 'studio.js'));
   const S = global.OrbStudio, Kit = S.fieldKit({});
   const pcm = G.synth(RECIPES.sonar);

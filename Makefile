@@ -126,6 +126,10 @@ check-editor:
 	@# the data files (words, templates, depth) are data: the strict shape, the keys, the limits,
 	@# and every hostile fixture refused for its reason (clock-bench-phase1-design §4.5)
 	$(NODE) tools/orb-manager/web/runtime/_selftest/data-lint.js
+	@# the words moved into files without changing a word: every text the kit's and the clock's
+	@# suites drew before the move (captured at 8ce86ca9's code) is drawn identically now
+	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check kit-text-before.json
+	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check $(CURDIR)/apps/clock/editor/_selftest/clock-text-before.json
 	@# the studio kit's own suite, node alone: the SVG rules' byte half, since node has no XML parser
 	cd tools/orb-manager/web/runtime/_selftest && $(NODE) headless-studio.test.js
 	@# and the same rules' full answer sheet, the shared vectors file, in a headless Chromium

@@ -41,6 +41,9 @@ const answer = (j) => { xhr.status = 200; xhr.responseText = JSON.stringify(j); 
 setTimeout(() => { console.log('FAIL timed out: a send waited on an answer the scenario never gives (' + checked + ' checks run)'); process.exit(1); }, 20000);
 const tick = async (n) => { for (let i = 0; i < (n || 4); i++) await new Promise((r) => setImmediate(r)); };
 
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(path.join(__dirname, '..', 'theme@1', 'send.js'));
 const mk = () => {
   const h = { status: '', dup: null, sending: null, orbSeen: undefined };

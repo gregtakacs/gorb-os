@@ -20,6 +20,9 @@ global.React = { Fragment: FRAG, createElement: (type, props, ...kids) => ({ typ
   useState: (v) => [STATE.next !== undefined ? STATE.next : v, (x) => { STATE.set = x; }] };
 const STATE = { next: undefined, set: undefined };
 global.GorbBake = require(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'));
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(path.join(__dirname, '..', 'theme@1', 'preview.js'));
 require(path.join(__dirname, '..', 'theme@1', 'measure.js'));
 require(path.join(__dirname, '..', 'studio@1', 'studio.js'));

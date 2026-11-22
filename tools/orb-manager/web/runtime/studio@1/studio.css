@@ -15,6 +15,10 @@ html,body{height:100%;overflow:hidden}
 .st-steps>button.on{color:var(--fg);border-bottom-color:var(--focus)}
 .st-fit{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12px;white-space:nowrap;cursor:default}
 .st-dot{width:8px;height:8px;border-radius:50%;flex:none}
+.st-fitw{position:relative}
+button.st-fit{background:none;border:0;padding:0;font:inherit;cursor:pointer}
+.st-fit-panel{position:absolute;right:0;top:calc(100% + 6px);z-index:20;display:grid;grid-template-columns:auto auto;gap:4px 12px;padding:8px 10px;background:var(--card);border:1px solid var(--line);border-radius:6px;font-size:12px;white-space:nowrap}
+.st-fit-row{display:contents}
 .st-sm{padding:3px 8px;font-size:12px}
 .st-side{background:var(--card);display:flex;flex-direction:column;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden}
 .st-left{border-right:1px solid var(--line)}

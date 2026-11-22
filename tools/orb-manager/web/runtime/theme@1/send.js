@@ -32,6 +32,10 @@
 (function (root) {
   'use strict';
   var OrbTheme = root.OrbTheme = root.OrbTheme || {};
+  /* the kit's words (clock-bench-phase1-design §4.2), from ui@1/words.js, which loads first; a
+   * refusal is an Error with a code and its vars, its message the English sentence */
+  var W = function (key, vars) { var S = root.OrbStudio; return S && S.words ? S.words('kit')(key, vars) : '\u2039' + key + '\u203a'; };
+  var refusal = function (code, vars, message) { var e = new Error(message); e.code = code; e.vars = vars || {}; return e; };
 
   // GorbHost: the page sets window.GorbHost before the editor loads; with no GorbHost, or
   // kind "hub", nothing changes (the Orb Manager default). Under kind "web" the hub's paths
@@ -131,7 +135,7 @@
     // the cancel checkpoint: a cancel pressed mid-bake lands here, before anything leaves
     api.cancelled = function () {
       if (!api.cancelRequested) return false;
-      say('Send cancelled — nothing was sent to the orb.');
+      say(W('send.send-cancelled-nothing-was-sent-to'));
       return true;
     };
 
@@ -160,7 +164,7 @@
     api.dismiss = function () {
       api.held = null;
       host.ask(null);
-      say('Send cancelled — the card keeps its current "' + (lastDup && lastDup.nm || 'theme') + '"');
+      say(W('send.send-cancelled-the-card-keeps-its', { lastdup: lastDup && lastDup.nm || 'theme' }));
     };
     var askDup = function (d) { lastDup = d; outcome = 'asked'; host.ask(d); };
 
@@ -172,7 +176,7 @@
         var ip = await orbIp();
         if (ip) {
           committed();
-          say('Replacing "' + a.nm + '" on ' + ip + ' from the copy already on the card — no second upload');
+          say(W('send.replacing-nm-on-ip-from-the-copy', { nm: a.nm, ip: ip }));
           try {
             var r = await fetch(OrbTheme.hostUrl('/theme/commit'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip, commit: a.commit }) });
             var j = await r.json().catch(function () { return null; });
@@ -180,12 +184,12 @@
               var stt = (j.data && j.data.state) || 'stored';
               var rebo = (j.data && j.data.reboot === 'automatic');
               outcome = 'ok';
-              say('Sent to ' + ip + ' as "' + a.nm + '" (' + a.stem + ') — the new build replaced the old copy on its card · ' + stt + (rebo ? ' — rebooting onto it' : ''));
+              say((rebo ? W('send.sent-to-ip-as-nm-stem-the-new-build', { ip: ip, nm: a.nm, stem: a.stem, stt: stt }) : W('send.sent-to-ip-as-nm-stem-the-new-build-2', { ip: ip, nm: a.nm, stem: a.stem, stt: stt })));
               return;
             }
-            say('The staged copy was refused (' + ((j && j.error) || ('HTTP ' + r.status)) + ') — sending the file itself');
+            say(W('send.the-staged-copy-was-refused-j', { j: (j && j.error) || (W('send.http-status', { status: r.status })) }));
           } catch (e) {
-            say('The commit could not be sent (' + (e && e.message ? e.message : String(e)) + ') — sending the file itself');
+            say(W('send.the-commit-could-not-be-sent-message', { message: e && e.message ? e.message : String(e) }));
           }
         }
       }
@@ -209,20 +213,20 @@
         var dn = host.download || OrbTheme.download;
         if (dn) {
           dn(new Blob([bytes], { type: 'application/octet-stream' }), file);
-          say('Downloaded "' + meta.name + '" as ' + file + ' — import it in Orb Manager to send it to an orb');
+          say(W('send.downloaded-name-as-file-import-it-in', { name: meta.name, file: file }));
         } else {
-          say('Not sent: this page cannot send to an orb, and it has no download');
+          say(W('send.not-sent-this-page-cannot-send-to-an'));
         }
         return;
       }
       var ip = await orbIp();
       if (!ip) {
-        say('Not sent: this hub is not talking to an orb — load one on the Manage card first, then press again. (The download still ships without a hub.)');
+        say(W('send.not-sent-this-hub-is-not-talking-to'));
         return;
       }
       var door = OrbTheme.hostUrl('/theme/upload') + '?ip=' + encodeURIComponent(ip);
       if (!overwrite) {
-        say('Asking ' + ip + ' whether "' + nm + '" is already on the card…');
+        say(W('send.asking-ip-whether-nm-is-already-on', { ip: ip, nm: nm }));
         var pre = null, preErr = '';
         try {
           var gsz = 0;
@@ -237,7 +241,7 @@
               // a body that is not the hub's JSON is still an answer: say which it was
               var snip = (txt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
               return { ok: false, status: pr.status,
-                error: 'the hub answered HTTP ' + pr.status + ' with something that was not its JSON' + (snip ? ': ' + snip : ' (an empty body)') };
+                error: (snip ? W('send.the-hub-answered-http-status-with', { status: pr.status, snip: snip }) : W('send.the-hub-answered-http-status-with-2', { status: pr.status })) };
             }
             j.status = pr.status;
             return j;
@@ -257,19 +261,19 @@
           }
           if (!pre && pre1) pre = pre1;
           // a fetch that threw is a transport fact: keep its message for the reason below
-          if (!pre && !preErr && pre1) preErr = pre1.error || ('the hub answered HTTP ' + pre1.status);
+          if (!pre && !preErr && pre1) preErr = pre1.error || (W('send.the-hub-answered-http-status', { status: pre1.status }));
           else if (!pre && !preErr && pre1Err) preErr = pre1Err;
         } catch (e) { pre = null; preErr = (e && e.message) ? String(e.message) : String(e); }
         if (pre && pre.ok && pre.data && pre.data.exact) {
           // §32.9: the card already holds this exact bake. Stop before the upload: a re-send
           // would re-arm an idempotent store and reboot the orb onto the face it is drawing.
           api.held = null; outcome = 'ok';   // the orb already draws these bytes: done, not a failure
-          say('"' + nm + '" is already on the card, byte for byte — nothing sent. To reboot onto it or re-store it, use its store button on the Manage card.');
+          say(W('send.nm-is-already-on-the-card-byte-for-2', { nm: nm }));
           return;
         }
         if (pre && pre.ok && pre.data && pre.data.duplicate) {
           api.held = hold();
-          askDup({ nm: nm, stem: stem, note: (pre.data.note || 'the card holds a different build of this name'), pre: true });
+          askDup({ nm: nm, stem: stem, note: (pre.data.note || W('send.the-card-holds-a-different-build-of')), pre: true });
           return;
         }
         // No clean answer (a dead fetch, an HTTP error, or "clear" with a note: the hub's
@@ -280,51 +284,48 @@
         if (!pre || !pre.ok || !pre.data || pre.data.note) {
           api.held = hold();
           var why = (pre && pre.error) || (pre && pre.data && pre.data.note)
-            || (pre && pre.status && pre.status !== 200 ? 'the hub answered HTTP ' + pre.status : '')
-            || preErr || (pre ? '' : 'the hub never answered');
-          say('Nothing sent: the hub could not get a clean read of "' + nm + '" on ' + ip +
-            (why ? ' — ' + why : '') +
-            ' — so it will not ship over a card it cannot check. Press Send again to replace it anyway.');
+            || ((pre && pre.status && pre.status !== 200 ? W('send.the-hub-answered-http-status', { status: pre.status }) : ''))
+            || preErr || ((pre ? '' : W('send.the-hub-never-answered')));
+          say((why ? W('send.nothing-sent-the-hub-could-not-get-a', { nm: nm, ip: ip, why: why }) : W('send.nothing-sent-the-hub-could-not-get-a-2', { nm: nm, ip: ip })));
           return;
         }
       }
       if (api.cancelled()) return;
-      say('Sending "' + nm + '" to ' + ip + (overwrite ? ' (replacing)' : '') + ' — 0%');
+      say((overwrite ? W('send.sending-nm-to-ip-replacing-0', { nm: nm, ip: ip }) : W('send.sending-nm-to-ip-0', { nm: nm, ip: ip })));
       var watch = watchSend(ip, nm);
       var code = 0, j = {};
       try {
         var up = await push(door + (overwrite ? '&overwrite=1' : ''), bytes,
-          function (sent, total) { say('Sending "' + nm + '" to ' + ip + ' — ' + Math.floor(sent * 100 / (total || 1)) + '% of ' + total + ' B to the hub'); });
+          function (sent, total) { say(W('send.sending-nm-to-ip-sent-of-total-b-to', { nm: nm, ip: ip, sent: Math.floor(sent * 100 / (total || 1)), total: total })); });
         code = up.status; j = up.j;
       } catch (e) {
         watch.stop();
         if (api.cancelled()) return;
-        say('Send failed: ' + (e && e.message ? e.message : String(e)));
+        say(W('send.send-failed-message', { message: e && e.message ? e.message : String(e) }));
         return;
       }
       watch.stop();
       if (code !== 200 || j.ok === false) {
-        var why2 = (j && j.error) || ('HTTP ' + code);
+        var why2 = (j && j.error) || (W('send.http-code', { code: code }));
         if (!overwrite && String(why2).indexOf('already on the card') >= 0) {
           // The device kept the bytes it just verified and named the keep with a commit
           // token, so Replace costs an empty POST; an old firmware sends no token.
           api.held = hold(String(j.commit || ''));
-          askDup({ nm: nm, stem: stem, note: String(why2) + (j.commit ? ' — the orb kept this upload; Replace files the copy already on its card.' : ''), pre: false });
+          askDup({ nm: nm, stem: stem, note: (j.commit ? W('send.why-the-orb-kept-this-upload-replace', { why: String(why2) }) : W('send.why', { why: String(why2) })), pre: false });
           return;
         }
-        say('Not sent: ' + why2);
+        say(W('send.not-sent-why', { why: why2 }));
         return;
       }
       var d = (j && j.data) || {};
       var storeLine = {
-        stored: d.back === false ? 'stored into the one slot, and the orb has not answered since its reboot — check the Manage card'
-          : 'stored into the one slot, and the orb is back drawing it',
-        torn: 'the copy tore before its header: the base face boots until one re-store' + (d.store_note ? ' (' + d.store_note + ')' : ''),
-        refused: 'the store refused: ' + (d.store_note || 'no reason from the orb'),
-        lost: 'filed on the card, and the store outcome stayed unreported past the wait — check the Manage card'
-      }[d.store] || 'stored on the card';
+        stored: (d.back === false ? W('send.stored-into-the-one-slot-and-the-orb') : W('send.stored-into-the-one-slot-and-the-orb-2')),
+        torn: (d.store_note ? W('send.the-copy-tore-before-its-header-the', { storenote: d.store_note }) : W('send.the-copy-tore-before-its-header-the-2')),
+        refused: W('send.the-store-refused-storenote', { storenote: d.store_note || W('send.no-reason-from-the-orb') }),
+        lost: W('send.filed-on-the-card-and-the-store')
+      }[d.store] || W('send.stored-on-the-card');
       outcome = d.store === 'torn' || d.store === 'refused' ? 'fail' : d.store === 'lost' || d.back === false ? 'warn' : 'ok';
-      say('Sent to ' + ip + ' as "' + (d.name || nm) + '" (' + (d.id || stem) + ') — ' + (summary ? summary + ' · ' : '') + storeLine);
+      say((summary ? W('send.sent-to-ip-as-name-id-summary', { ip: ip, name: d.name || nm, id: d.id || stem, summary: summary, storeline: storeLine }) : W('send.sent-to-ip-as-name-id-storeline', { ip: ip, name: d.name || nm, id: d.id || stem, storeline: storeLine })));
     };
 
     /* XHR for the one thing fetch will not tell a page: how many body bytes the browser
@@ -350,7 +351,7 @@
           try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON: the status line carries the code */ }
           resolve({ status: x.status, j: j });
         };
-        x.onerror = function () { reject(new Error('the hub closed the connection mid-send')); };
+        x.onerror = function () { reject(refusal('send.the-hub-closed-the-connection-mid', {  }, 'the hub closed the connection mid-send')); };
         x.onabort = function () { reject(new Error('cancelled')); };
         x.send(bytes);
       });
@@ -360,13 +361,13 @@
      * byte count and the store phases, relayed in words rather than an invented percent. */
     var watchSend = function (ip, nm) {
       var words = {
-        uploading: function (s) { return 'Sending "' + nm + '" — the hub is dialing the orb: ' + Math.floor((s.sent || 0) * 100 / ((s.total || 1))) + '% of ' + (s.total || 0) + ' B'; },
-        queued: function () { return '"' + nm + '" is on the orb, the store is armed — the copy comes next'; },
-        storing: function () { return '"' + nm + '" is storing into the slot — progress rides the orb glass; the orb reboots itself when the copy lands'; },
-        rebooting: function () { return '"' + nm + '" is stored — the orb is rebooting onto it; waiting for it to come back'; },
-        duplicate: function () { return 'the card holds a different "' + nm + '" — press Send to orb again to replace it'; },
-        exact: function () { return '"' + nm + '" is already on the card, byte for byte — nothing was sent'; },
-        rejected: function (s) { return 'the orb refused the upload' + (s.note ? ': ' + s.note : ''); }
+        uploading: function (s) { return W('send.sending-nm-the-hub-is-dialing-the', { nm: nm, sent: Math.floor((s.sent || 0) * 100 / ((s.total || 1))), total: s.total || 0 }); },
+        queued: function () { return W('send.nm-is-on-the-orb-the-store-is-armed', { nm: nm }); },
+        storing: function () { return W('send.nm-is-storing-into-the-slot-progress', { nm: nm }); },
+        rebooting: function () { return W('send.nm-is-stored-the-orb-is-rebooting', { nm: nm }); },
+        duplicate: function () { return W('send.the-card-holds-a-different-nm-press', { nm: nm }); },
+        exact: function () { return W('send.nm-is-already-on-the-card-byte-for', { nm: nm }); },
+        rejected: function (s) { return (s.note ? W('send.the-orb-refused-the-upload-note', { note: s.note }) : W('send.the-orb-refused-the-upload')); }
       };
       var dead = false;
       var timer = setInterval(async function () {

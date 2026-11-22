@@ -48,6 +48,9 @@ global.React = { createRef: () => ({ current: null }), createElement: (type, pro
   useCallback: (f) => f(), useReducer: (r, v) => [v, () => {}], forwardRef: (f) => f, Fragment: Symbol() };
 
 const G = global.GorbBake = require(path.join(RUNTIME, 'baker@1', 'orbtheme-baker.js'));
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(path.join(RUNTIME, 'theme@1', 'send.js'));
 require(path.join(RUNTIME, 'theme@1', 'session.js'));
 require(path.join(RUNTIME, 'theme@1', 'preview.js'));

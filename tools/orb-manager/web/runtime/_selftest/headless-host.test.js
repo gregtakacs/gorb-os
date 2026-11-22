@@ -87,6 +87,9 @@ const press = async (H, label) => { const b = button(H, label); if (!b) throw ne
 global.location = { origin: 'http://hub', search: '', pathname: '/editor/192.0.2.7/tint/' };
 global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 global.GorbBake = require(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'));
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 ['send.js', 'session.js', 'preview.js', 'measure.js'].forEach((f) => require(path.join(__dirname, '..', 'theme@1', f)));
 require(path.join(__dirname, '..', 'studio@1', 'studio.js'));
 require(path.join(__dirname, '..', 'host@1', 'host.js'));
@@ -165,7 +168,7 @@ const last = () => draws[draws.length - 1];
     ok(unchosenBakes === 0, 'and nothing is baked to measure it', unchosenBakes);
     app.bake = realBake;
     const top = by(H.tree, 'header')[0];
-    ok(!by(top, 'nav')[0].kids.length && !by(top, 'input').length && !button(H, 'Send to orb') && !by(top, 'div', 'st-fit').length &&
+    ok(!by(top, 'nav')[0].kids.length && !by(top, 'input').length && !button(H, 'Send to orb') && !all(top, (x) => String(x.props.className || '').split(' ').includes('st-fit')).length &&
        !by(H.tree, 'aside')[0].kids.length, 'before a choice: no steps, no name, no Send, no readout, no layers', text(top));
     await press(H, '▶').catch(() => {});
     await wait(60);
@@ -342,7 +345,8 @@ const last = () => draws[draws.length - 1];
     const big = by(H.tree, 'button', 'st-big').map((b) => text(by(b, 'b')[0]));
     ok(big.join(' / ') === 'Save to library / Send to orb / Export .orbtheme', 'Render: save, send, export (Check the bake is gone)', big.join(' / '));
     const sizeLine = () => text(by(H.tree, 'div', 'hs-size')[0]);
-    const fitText = () => text(by(H.tree, 'div', 'st-fit')[0]);
+    // the fit is a button now (its click shows the readings): found by its class, whatever the tag
+    const fitText = () => text(all(H.tree, (x) => String(x.props.className || '').split(' ').includes('st-fit'))[0]);
     ok(/Measuring its size when you pause/.test(sizeLine()) && /…$/.test(fitText()), 'before the pause it says it will measure', sizeLine() + ' / ' + fitText());
     await wait(350); await H.settle(10);
     ok(bakes === 1 && /^Size4 KB of the 8,320 KB an orb takes \(0%\) · baked in /.test(sizeLine()), 'after it, the size against what an orb takes', sizeLine());

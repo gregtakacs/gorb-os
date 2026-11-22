@@ -163,5 +163,43 @@ D['words:demo@pl'] = {
   ok(OrbStudio.words === S.words && typeof S.refusal === 'function', 'ui@1/words.js defines OrbStudio.words, the name the editors call it by');
 }
 
+// ---- the fit: a button whose click shows its readings (§3.4)
+{
+  const fit = { dot: '#3fb950', text: 'Fits · 6 fps · 3,413 KB', tip: 't', panel: [{ label: 'Live rows', text: '3 of 24 live rows' }, { label: 'Frame rate', text: '~6 of 8 fps' }, { label: 'Size', text: '3,413 KB' }] };
+  const shut = expand(S.TopBar({ crumb: 'Clock', fit }));
+  const btn = all(shut, (n) => n.type === 'button' && n.props.className === 'st-fit')[0];
+  ok(btn && text(btn) === 'Fits · 6 fps · 3,413 KB' && !all(shut, (n) => n.props && n.props.className === 'st-fit-panel').length, 'the fit is a button, its readings closed');
+  const us = React.useState; React.useState = () => [true, () => {}];
+  const open = expand(S.TopBar({ crumb: 'Clock', fit }));
+  React.useState = us;
+  const pan = all(open, (n) => n.props && n.props.className === 'st-fit-panel')[0];
+  ok(pan && pan.kids.map(text).join('|') === 'Live rows3 of 24 live rows|Frame rate~6 of 8 fps|Size3,413 KB', 'pressed, it shows the moving layers, the frame rate and the size', pan && pan.kids.map(text).join('|'));
+  const bare = expand(S.TopBar({ crumb: 'Clock', fit: { dot: '#fff', text: 'Fits', tip: '' } }));
+  ok(all(bare, (n) => n.type === 'div' && n.props.className === 'st-fit').length === 1, 'a fit with no readings is the dot and its words, as before');
+  // the verdict said from its numbers, in the words measure.js says them in
+  [{ rows: 3, cap: 24, want: 8, pace: 6 }, { rows: 30, cap: 24 }, { rows: 3, cap: 24 }, { rows: 3, cap: 24, want: 8, pace: 8 }, { rows: 3, cap: 24, want: 8, pace: 2 }].forEach((o) => {
+    const v = OrbTheme.fit(o), x = S.verdictWords(v);
+    ok(x.text === v.text && x.note === v.note && x.short === v.short, 'the verdict in words reads as measure.js’s English for ' + JSON.stringify(o), JSON.stringify(x));
+  });
+}
+// ---- every key the kit asks for is in words:kit@en
+{
+  const kit = window.OrbData['words:kit@en'];
+  const files = ['host@1/host.js', 'studio@1/studio.js', 'theme@1/session.js', 'theme@1/send.js', 'theme@1/preview.js', 'ui@1/words.js'];
+  const asked = new Set();
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    for (const m of src.matchAll(/\b(?:W|Wd|W\.rich|W\.label|W\.hint|refusal|S\.refusal)\('([a-z0-9]+(?:\.[a-z0-9-]+)+)'/g)) asked.add(m[1]);
+    for (const m of src.matchAll(/'(svg_[a-z0-9_]+)'/g)) asked.add('studio.' + m[1].replace(/_/g, '-'));
+  }
+  const lacking = [...asked].filter((k) => !kit[k]);
+  ok(asked.size > 300 && !lacking.length, 'every key the kit’s code asks for is in studio@1/words.en.js (' + asked.size + ')', lacking.join(', '));
+  const unused = Object.keys(kit).filter((k) => !asked.has(k) && !/^(kit\.error\.unknown$|fit\.)/.test(k));
+  if (unused.length) console.log('note keys no kit code names (Zion may write ahead): ' + unused.join(', '));
+  // a refusal said in words reads as its English message
+  const e = S.refusal('send.the-hub-closed-the-connection-mid', {}, 'the hub closed the connection mid-send');
+  ok(S.words('kit').error(e) === e.message, 'a kit refusal rendered by code reads as its message');
+}
+
 console.log(fails ? 'FAIL ' + fails + ' of ' + checked : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

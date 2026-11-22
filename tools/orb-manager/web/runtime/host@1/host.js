@@ -76,6 +76,9 @@
   'use strict';
   var R = root.React, h = R.createElement, S = root.OrbStudio, T = root.OrbTheme;
   var H = root.OrbHost = root.OrbHost || {};
+  // the kit's words (§4.2); the app being edited may override a kit key for itself
+  var W = S.words('kit');
+  var refusal = S.refusal;
   var G = 466;
   // the longest any app's bake may hold the bake queue (the clock's own waits give up sooner)
   H.BAKE_CAP_MS = 120000;
@@ -99,10 +102,10 @@
   H.PACE_BASE = 60; H.PACE_MS = 500; H.PACE_WARM_MS = 1000;
   /* a view's measured rate, said: '~12 of 20 fps', 'still', 'measuring…' */
   H.paceWords = function (p) {
-    if (!p || p.pending) return 'measuring…';
-    if (p.still) return 'still: nothing moves';
-    if (p.why) return 'not measured: ' + p.why;
-    return '~' + p.est + ' of ' + p.want + ' fps';
+    if (!p || p.pending) return W('host.measuring');
+    if (p.still) return W('host.still-nothing-moves');
+    if (p.why) return W('host.not-measured-why', { why: p.why });
+    return W('host.est-of-want-fps', { est: p.est, want: p.want });
   };
   // the live size, said (studio@1's, one wording for every editor)
   H.sizeWords = function (z, max) { return S.sizeWords(z, max); };
@@ -121,26 +124,26 @@
   // a view's options, fixed or of the design and what setup loaded
   var optsOf = function (w, d, env, geo) {
     if (w.kind === 'place') {
-      var ps = geo && geo.places && geo.places.length ? geo.places : w.home === false ? [] : [{ key: 'home', name: 'Home' }];
+      var ps = geo && geo.places && geo.places.length ? geo.places : w.home === false ? [] : [{ key: 'home', name: W('host.home') }];
       if (w.home === false) ps = ps.filter(function (p) { return p.key !== 'home'; });
-      return ps.map(function (p) { return [p.key, p.name, p.os ? 'Place ' + p.os + ': ' + p.name : 'Home']; });
+      return ps.map(function (p) { return [p.key, p.name, (p.os ? W('host.place-os-name', { os: p.os, name: p.name }) : W('host.home'))]; });
     }
     return typeof w.options === 'function' ? list(w.options(d, env || {}, geo || {})) : list(w.options);
   };
   /* the OS's places for an orb: home (named Home) and its set places, and its distance unit */
   H.places = async function (ip) {
-    var get = async function (path) { var r = await fetch('/orb/' + ip + '/api/v1/' + path); if (!r.ok) throw new Error(path + ' answered ' + r.status); return r.json(); };
+    var get = async function (path) { var r = await fetch('/orb/' + ip + '/api/v1/' + path); if (!r.ok) throw refusal('host.path-answered-status', { path: path, status: r.status }, path + ' answered ' + r.status); return r.json(); };
     var out = { places: [], unit: 'km' };
     var hm = await get('home');
     // each with its zone and its offset now (minutes east of UTC): home's the orb's own, a
     // place's its own zone's (OS v1.2.38; older firmware answers none, and the offset is null)
     var zoneOf = function (zone, off) { return { zone: zone || '', offset_min: typeof off === 'number' ? off : null }; };
-    if (hm && hm.home && hm.home.set) out.places.push(Object.assign({ key: 'home', name: 'Home', lat: +hm.home.lat, lon: +hm.home.lon, os: 0, place: hm.home.place || '' },
+    if (hm && hm.home && hm.home.set) out.places.push(Object.assign({ key: 'home', name: W('host.home'), lat: +hm.home.lat, lon: +hm.home.lon, os: 0, place: hm.home.place || '' },
       zoneOf(hm.home.zone || hm.zone_label, hm.tz_offset)));
     try {
       var pl = await get('places');
       list(pl && pl.places).forEach(function (p) {
-        if (p && p.set) out.places.push(Object.assign({ key: 'p' + (p.i + 1), name: p.name || 'Place ' + (p.i + 1), lat: +p.lat, lon: +p.lon, os: p.i + 1 }, zoneOf(p.zone, p.tz_offset)));
+        if (p && p.set) out.places.push(Object.assign({ key: 'p' + (p.i + 1), name: p.name || W('host.place-i', { i: p.i + 1 }), lat: +p.lat, lon: +p.lon, os: p.i + 1 }, zoneOf(p.zone, p.tz_offset)));
       });
     } catch (e) { /* home alone */ }
     try { var un = await get('units'); if (un && /^(km|mi|nm)$/.test(un.dist)) out.unit = un.dist; } catch (e) { /* km */ }
@@ -160,7 +163,7 @@
   function Editor(p) {
     var A = p.app;
     var u = function (v) { return R.useState(v); };
-    var STEPS = [['start', 'Start']].concat(list(A.steps)).concat([['render', 'Render']]);
+    var STEPS = [['start', W('host.start')]].concat(list(A.steps)).concat([['render', W('host.render')]]);
     var first = list(A.steps).length ? A.steps[0][0] : 'render';
     var dS = u(function () {
       var k = q('preset');
@@ -241,7 +244,7 @@
       content: async function (withArt) { return A.toDoc ? A.toDoc(stateRef.current.d, withArt) : { design: stateRef.current.d }; },
       apply: function (doc) {
         var dd = A.fromDoc ? A.fromDoc(doc) : doc.design;
-        var why = !dd ? 'that design carries no theme' : A.check(dd);
+        var why = !dd ? W('host.that-design-carries-no-theme') : A.check(dd);
         if (!why) {
           var nd = complete(dd);
           // Rebake all bakes straight after an open, before React draws again: the ref the bake
@@ -252,7 +255,7 @@
         return why;
       },
       // a failed bake throws its own reason, so Rebake all names it rather than a stale status line
-      bake: async function () { var r = await bakeNow(); if (!r) throw new Error(bakeWhy || 'the bake did not finish'); return r.bytes; },
+      bake: async function () { var r = await bakeNow(); if (!r) throw new Error(bakeWhy || W('host.the-bake-did-not-finish')); return r.bytes; },
     };
     var ses = R.useMemo(function () { return T.session(CFG); }, []);
     // the migration seam (design §6.5 point 4): check-migrations injects window.GorbRunner before
@@ -293,7 +296,7 @@
       // a site's editor (GorbHost web) has no orb behind it: no home or places to read
       if (!o.ip) { setGeo({ places: [], unit: 'km', read: true }); return; }
       H.places(o.ip).then(function (g) { setGeo(Object.assign({ read: true }, g)); },
-        function (e) { setGeo({ places: [], unit: 'km', read: true }); say('The orb’s home and places could not be read: ' + err(e)); });
+        function (e) { setGeo({ places: [], unit: 'km', read: true }); say(W('host.the-orb-s-home-and-places-could-not', { why: err(e) })); });
     }, []);
     R.useEffect(function () {
       if (A.setup) A.setup({ say: say, orb: ses.hubOrb(), env: function (x) { setEnv(function (o) { return Object.assign({}, o, x); }); } });
@@ -307,9 +310,9 @@
       // fresh: nothing until this key's own lands (a part another part is keyed by)
       e = parts[name] = { key: key, value: e && !(o && o.fresh) ? e.value : null };
       var v;
-      try { v = make(); } catch (x) { say('The preview could not draw: ' + err(x)); return e.value; }
+      try { v = make(); } catch (x) { say(W('host.the-preview-could-not-draw-why', { why: err(x) })); return e.value; }
       if (v && typeof v.then === 'function') {
-        v.then(function (r) { if (parts[name] === e) { e.value = r; redraw(); } }, function (x) { say('The preview could not draw: ' + err(x)); });
+        v.then(function (r) { if (parts[name] === e) { e.value = r; redraw(); } }, function (x) { say(W('host.the-preview-could-not-draw-why', { why: err(x) })); });
         return e.value;               // the last one stands until the new one lands
       }
       e.value = v;
@@ -334,7 +337,7 @@
           return ox.getImageData(0, 0, G, G).data;
         };
         T.panel(x, { under: off('under'), live: [{ px: off('live'), still: false }] }, { mode: L.rend, wipe: L.wipe });
-      } catch (e) { say('The preview could not be drawn: ' + err(e)); }
+      } catch (e) { say(W('host.the-preview-could-not-be-drawn-why', { why: err(e) })); }
     }
     R.useEffect(function () { drawNow(); });
     var playOn = !!(chosen && A.play && (!A.play.on || A.play.on(view, d)));
@@ -376,7 +379,7 @@
         return (async function () {
           var doc = new TextEncoder().encode(JSON.stringify(A.toDoc ? await ses.doc(true) : Object.assign(await ses.doc(true), { design: dd })));
           var cap, t0 = Date.now(), r = await Promise.race([A.bake(dd, { design: doc, say: sayIt || function () {} }),
-            new Promise(function (res, rej) { cap = setTimeout(function () { rej(new Error('the ' + (A.title || A.slug) + ' bake did not answer in ' + Math.round(H.BAKE_CAP_MS / 1000) + ' s')); }, H.BAKE_CAP_MS); })])
+            new Promise(function (res, rej) { cap = setTimeout(function () { rej(refusal('host.the-title-bake-did-not-answer-in', { title: A.title || A.slug, bakecapms: Math.round(H.BAKE_CAP_MS / 1000) }, 'the ' + (A.title || A.slug) + ' bake did not answer in ' + Math.round(H.BAKE_CAP_MS / 1000) + ' s')); }, H.BAKE_CAP_MS); })])
             .finally(function () { clearTimeout(cap); });
           baked.ms = Date.now() - t0; baked.key = k; baked.r = r;
           return r;
@@ -394,11 +397,11 @@
       var bn = ses.bakeName ? ses.bakeName(dd.name) : dd.name;
       if (bn !== dd.name) dd = Object.assign({}, dd, { name: bn });
       try {
-        if (!(baked.key === keyOf(dd) && baked.r)) say('Baking “' + dd.name + '”…');
+        if (!(baked.key === keyOf(dd) && baked.r)) say(W('host.baking-name', { name: dd.name }));
         var r = await bakeOf(dd, say);
-        say('Baked “' + dd.name + '”: ' + Math.round(r.bytes.length / 1024) + ' KB');
+        say(W('host.baked-name-bytes-kb', { name: dd.name, bytes: Math.round(r.bytes.length / 1024) }));
         return r;
-      } catch (e) { bakeWhy = err(e); say('Not baked: ' + bakeWhy); return null; }
+      } catch (e) { bakeWhy = err(e); say(W('host.not-baked-bakewhy', { bakewhy: bakeWhy })); return null; }
     }
     /* ---- the live size (E5): the design baked again a pause after the last edit. The pause
      * is twice the last bake (at least 1.2 s, at most 6 s), so a slow design is not baked at
@@ -447,7 +450,7 @@
     // the Render table: each paceBy view's options, each a view to measure ([label, view])
     var paceRows = function (dd) {
       var by = list(A.paceBy).map(function (x) { return typeof x === 'string' ? { key: x } : x; });
-      if (!by.length) return [{ label: null, rows: [['This view', view]] }];
+      if (!by.length) return [{ label: null, rows: [[W('host.this-view'), view]] }];
       return by.map(function (b) {
         var w = list(A.views).filter(function (x) { return x.key === b.key; })[0];
         if (!w) return { label: b.key, rows: [] };
@@ -504,7 +507,7 @@
         // the library keeps it first: a send the orb refuses still leaves the design on the hub
         await ses.saveDraft({ name: nm, doc: await ses.doc(true), thumb: await thumbOf(stateRef.current.d) }, true);
         var r = await bakeNow(); if (!r || sender.cancelled()) return;
-        await sender.post(r.bytes, { name: nm, stem: await stemOf(nm), summary: Math.round(r.bytes.length / 1024) + ' KB' });
+        await sender.post(r.bytes, { name: nm, stem: await stemOf(nm), summary: W('host.bytes-kb', { bytes: Math.round(r.bytes.length / 1024) }) });
         ses.libraryRefresh();
       });
     }
@@ -512,7 +515,7 @@
       var r = await bakeNow(); if (!r) return;
       var nm = ((await stemOf(d.name)) || A.slug + '-theme') + '.orbtheme';
       var w = await T.saveFile(new Blob([r.bytes], { type: 'application/octet-stream' }), nm);
-      say(w === 'saved' ? 'Exported “' + d.name + '” as ' + nm : w === 'downloaded' ? 'Exported “' + d.name + '” as ' + nm + ': your browser saved it, so look in its downloads' : 'Not exported');
+      say((w === 'saved' ? W('host.exported-name-as-nm', { name: d.name, nm: nm }) : (w === 'downloaded' ? W('host.exported-name-as-nm-your-browser', { name: d.name, nm: nm }) : W('host.not-exported'))));
     }
     async function saveLib() { await ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); }
     // import: into the library first, then open; a name already there asks before it is replaced
@@ -523,29 +526,33 @@
         confirm: function (nm) {
           return new Promise(function (res) {
             var done = function (v) { setAsk(null); res(v); };
-            setAsk({ title: '“' + nm + '” is already in the library', yes: 'Replace it',
-              body: 'Importing replaces the library’s “' + nm + '” with this file, its unsent changes included. No orb is touched.',
+            setAsk({ title: W('host.nm-is-already-in-the-library', { nm: nm }), yes: W('host.replace-it'),
+              body: W('host.importing-replaces-the-library-s-nm', { nm: nm }),
               on: function () { done(true); }, cancel: function () { done(false); } });
           });
         },
       });
     }
     // Reset: a second press within 4 s puts the design back to its start, its name kept, undoable
-    var baseName = d.base === 'blank' || !tmpl(A, d.base) ? 'Blank' : tmpl(A, d.base).name;
+    var baseName = d.base === 'blank' || !tmpl(A, d.base) ? W('host.blank') : tmpl(A, d.base).name;
     function reset() {
-      if (!resetArm) { setArm(Date.now()); say('Press Reset again to put “' + d.name + '” back to ' + baseName); return; }
+      if (!resetArm) { setArm(Date.now()); say(W('host.press-reset-again-to-put-name-back', { name: d.name, basename: baseName })); return; }
       setArm(0);
       setD(function (o) { var n = complete(baseOf(A, o)); n.name = o.name; return n; });
-      say('Reset to ' + baseName + ' — Undo brings your version back');
+      say(W('host.reset-to-basename-undo-brings-your', { basename: baseName }));
     }
 
     if (!ses.hubOrb()) return h('div', { className: 'st-sheet' }, h('div', { className: 'st-sheet-in' },
-      h('h2', null, A.title + ' theme editor'), h('div', { className: 'ui-mut' }, 'Open this editor from Orb Manager: its Themes tab has an Edit for each app.')));
+      h('h2', null, W('host.title-theme-editor', { title: A.title })), h('div', { className: 'ui-mut' }, W('host.open-this-editor-from-orb-manager'))));
 
     var paceNow = size.state === 'done' && size.key === keyOf(d) ? paces[paceKey(size.key, view)] : null;
     var verdict = T.fit(Object.assign({}, A.fit(d, view), paceNow && paceNow.done && paceNow.est ? { pace: paceNow.est, want: paceNow.want } : {}));
-    var sz = H.sizeWords(size, root.GorbBake && root.GorbBake.THEME_UPLOAD_MAX), fit = S.fitProps(verdict, verdict.note + ' · ' + sz.line);
-    fit = Object.assign({}, fit, { text: fit.text + ' · ' + sz.short }, sz.over ? { dot: '#f85149' } : {});
+    var vw0 = S.verdictWords(verdict), sz = H.sizeWords(size, root.GorbBake && root.GorbBake.THEME_UPLOAD_MAX), fit = S.fitProps(verdict, W('host.fit-tip', { note: vw0.note, size: sz.line }));
+    // the fit's click shows its three readings: the moving layers, the frame rate, the size
+    fit = Object.assign({}, fit, { text: W('host.fit-and-size', { fit: fit.text, size: sz.short }),
+      panel: [{ label: W('host.live-rows'), text: W('fit.note', { rows: verdict.rows, cap: verdict.cap }) },
+        { label: W('host.frame-rate'), text: size.state === 'done' ? H.paceWords(paceNow) : W('host.when-the-size-is-measured') },
+        { label: W('host.size'), text: sz.line }] }, sz.over ? { dot: '#f85149' } : {});
 
     /* ---- the right pane: the step's fields, the start's hint, or Render ---- */
     var K = S.fieldKit({ drafts: drafts, refresh: redraw, scope: function () { return step; } });
@@ -554,31 +561,30 @@
       h(S.RenderPanel, {
         // the live size and each paceBy view's rate lead the Render step, in every app
         blocks: [
-          { title: 'Size', body: h('span', null, sz.line), over: sz.over, tip: word('The theme baked again a moment after your last edit: what Send to orb and Export send.', 'The theme baked again a moment after your last edit: what Download .orbtheme and Export download.') },
-          { title: 'Frame rate', tip: 'What each view holds on the orb, estimated from what its preview moves, priced as the orb’s compositor paints it.',
+          { title: W('host.size'), body: h('span', null, sz.line), over: sz.over, tip: W('host.the-theme-baked-again-a-moment-after') },
+          { title: W('host.frame-rate'), tip: W('host.what-each-view-holds-on-the-orb'),
             body: paceRows(d).map(function (g, gi) {
               return h('div', { key: gi, className: 'hs-pace' }, g.label ? h('span', { className: 'ui-mut' }, g.label) : null,
                 g.rows.map(function (r, i) {
                   var pz = size.state === 'done' && size.key === keyOf(d) ? paces[paceKey(size.key, r[1])] : null;
-                  return h('span', { key: i }, h('i', null, r[0]), ' ', size.state === 'done' ? H.paceWords(pz) : 'when the size is measured');
+                  return h('span', { key: i }, h('i', null, r[0]), ' ', size.state === 'done' ? H.paceWords(pz) : W('host.when-the-size-is-measured'));
                 }));
             }) },
         ],
-        badge: S.badgeProps(verdict, verdict.note),
-        save: { on: saveLib, note: 'keep “' + d.name + '” in the library', tip: word('Keep this design in the hub library under its name, without baking or sending it. Under a theme’s name it is that theme’s unsent changes until Send to orb bakes them in.', 'Keep this design in your library under its name, without baking or sending it. Under a theme’s name it is that theme’s unsent changes until Download .orbtheme bakes them in.') },
-        send: { on: send, note: word('save “' + d.name + '”, bake it and store it on the orb', 'save “' + d.name + '”, bake it and download it'), tip: word('Save it to the hub library, bake it, then send it to the orb this editor was opened for.', 'Save it to your library, bake it, then download the .orbtheme: import it in Orb Manager to put it on an orb.') },
+        badge: S.badgeProps(verdict, vw0.note),
+        save: { on: saveLib, note: W('host.keep-name-in-the-library', { name: d.name }), tip: W('host.keep-this-design-in-the-hub-library') },
+        send: { on: send, note: W('host.save-name-bake-it-and-store-it-on', { name: d.name }), tip: W('host.save-it-to-the-hub-library-bake-it') },
         downloads: [
-          { label: 'Export .orbtheme', note: 'bake it and save the file where you choose', on: exportTheme, title: word('The same .orbtheme Send to orb bakes, saved as a file: ready for any orb’s Themes tab, with its design inside so the editor can open it again.', 'The same .orbtheme a bake produces, saved as a file: ready to import, with its design inside so the editor can open it again.') },
+          { label: W('host.export-orbtheme'), note: W('host.bake-it-and-save-the-file-where-you'), on: exportTheme, title: W('host.the-same-orbtheme-send-to-orb-bakes') },
         ],
       }));
     else if (step === 'start') right = h('div', { className: 'hs-list' }, h('div', { className: 'ui-mut' },
-      'Start new, from one of the app’s templates, from a design in your library, or from a file you import. The steps after it: ' +
-      list(A.steps).map(function (s) { return s[1]; }).join(', ') + ', and Render to save, send or export it.' + (A.startNote ? ' ' + A.startNote : '')));
+      (A.startNote ? W('host.start-new-from-one-of-the-app-s', { map: list(A.steps).map(function (s) { return s[1]; }).join(', '), startnote: A.startNote }) : W('host.start-new-from-one-of-the-app-s-2', { map: list(A.steps).map(function (s) { return s[1]; }).join(', ') }))));
     else {
       var fields = [];
       if (PN.right) right = PN.right(paneCtx());
       else try { fields = A.fields(step, Object.assign({ d: d, K: K, upd: upd, set: setD, base: base, say: say, getIn: getIn, view: view, env: env, ui: ui, setUi: setUi }, geoOf(geo, view))) || []; }
-      catch (e) { fields = [K.Nt('', 'This step could not be drawn: ' + err(e))]; }
+      catch (e) { fields = [K.Nt('', W('host.this-step-could-not-be-drawn-why', { why: err(e) }))]; }
       if (!PN.right) right = h('div', { className: 'hs-list' }, h(S.Fields, { fields: fields }));
     }
 
@@ -587,13 +593,13 @@
     var partOf = function (id) { return list(A.parts).filter(function (x) { return x.id === id; })[0] || {}; };
     var lit = (list(A.parts).filter(function (x) { return x.id === step || list(x.also).indexOf(step) >= 0; })[0] || {}).id || step;
     var eyes = A.eyes !== false;
-    var left = items.length ? h(S.Layers, { title: 'Parts', rows: S.layerRows(items, {
-      sel: lit, heads: { parts: 'Bottom to top' },
+    var left = items.length ? h(S.Layers, { title: W('host.parts'), rows: S.layerRows(items, {
+      sel: lit, heads: { parts: W('host.bottom-to-top') },
       icon: function (it) { return partOf(it.id).icon || ''; },
       note: function (it) { var n = partOf(it.id).note; try { return n ? n(d) : ''; } catch (e) { return ''; } },
-      hidden: function (it) { return eyes && !!hidden[it.id]; }, move: function () { return { ok: false, reason: 'these parts keep their order' }; },
+      hidden: function (it) { return eyes && !!hidden[it.id]; }, move: function () { return { ok: false, reason: W('host.these-parts-keep-their-order') }; },
       onMove: function () {}, pick: function (it) { if (STEPS.some(function (s) { return s[0] === it.id; })) setStep(it.id); },
-      eyeTip: function (it) { return !eyes ? '' : hidden[it.id] ? 'Show it in the preview' : 'Hide it in the preview (the bake keeps it)'; },
+      eyeTip: function (it) { return (!eyes ? '' : (hidden[it.id] ? W('host.show-it-in-the-preview') : W('host.hide-it-in-the-preview-the-bake'))); },
       toggleEye: function (it) { if (!eyes) return; var n = Object.assign({}, hidden); n[it.id] = !n[it.id]; setHidden(n); },
       drag: { start: function () {}, over: function () {}, drop: function () {}, end: function () {} },
     }) }) : null;
@@ -607,26 +613,24 @@
       if (!thumbs[tk]) thumbs[tk] = { p: A.picture(made(A, k), 192).then(function (im) { thumbs[tk].im = im; return im; }) };
       thumbs[tk].p.then(paint, function () { /* the tile stays dark */ });
     };
-    var pick = function (k, what) { setD(made(A, k)); ses.restart(); say('Starting from ' + what + ': Continue when you are ready'); };
+    var pick = function (k, what) { setD(made(A, k)); ses.restart(); say(W('host.starting-from-what-continue-when-you', { what: what })); };
     // the start (§8.10): four ways, one at a time; New goes straight to editing
     var sheet = step === 'start' ? h(S.StartFlow, {
-      title: 'Start a ' + A.title.toLowerCase() + ' theme',
+      title: W('host.start-a-title-theme', { title: A.title.toLowerCase() }),
       pick: startPick, setPick: setStartPick,
-      fresh: { note: (A.blank.note ? A.blank.note + ': ' : '') + 'a blank design, every part present',
-        on: function () { setD(made(A, 'blank')); ses.restart(); say('A new blank design'); setChosen(true); setStep(first); } },
+      fresh: { note: (A.blank.note ? W('host.note-a-blank-design-every-part', { note: A.blank.note }) : W('host.a-blank-design-every-part-present')),
+        on: function () { setD(made(A, 'blank')); ses.restart(); say(W('host.a-new-blank-design')); setChosen(true); setStep(first); } },
       tiles: list(A.templates).map(function (t) {
-        return { key: t.key, name: t.name, short: t.note, tip: 'Start from ' + t.name + ': ' + t.note,
+        return { key: t.key, name: t.name, short: t.note, tip: W('host.start-from-name-note', { name: t.name, note: t.note }),
           cls: d.base === t.key ? 'on' : '', draw: function (c) { drawThumb(t.key, c); }, on: function () { pick(t.key, t.name); } };
       }),
       library: {
         rows: S.libraryRows(ses.library(), { version: ses.version(), armed: mineDel, arm: setMineDel,
           meta: function (m) { var t = m.design && tmpl(A, m.design.base); return t ? t.name + ' · ' : ''; },
           open: function (nm) { ses.openEntry(nm); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),
-        empty: T && T.hostText ? T.hostText('Nothing saved yet. This list holds unsent work: a design you sent rides inside its theme, so open it from the Themes tab with Edit. Save to library on the Render step keeps a draft here; Import a file adds one.',
-          'Nothing saved yet. Save to library on the Render step keeps a design in your library; Download .orbtheme bakes it into a theme under the same name; Import a file adds one.')
-          : 'Nothing saved yet. This list holds unsent work: a design you sent rides inside its theme, so open it from the Themes tab with Edit. Save to library on the Render step keeps a draft here; Import a file adds one.' },
+        empty: W('host.nothing-saved-yet-this-list-holds') },
       importFile: { accept: '.orbtheme,.orbdesign,.json', on: function (e) { var fl = e.target.files[0]; e.target.value = ''; if (fl) importFile(fl); } },
-      foot: [{ label: 'Continue with ' + d.name, primary: true, on: function () { setChosen(true); setStep(first); } }],
+      foot: [{ label: W('host.continue-with-name', { name: d.name }), primary: true, on: function () { setChosen(true); setStep(first); } }],
     }) : null;
 
     /* ---- the stage's controls: the app's views, as it declares them ---- */
@@ -647,19 +651,19 @@
           }) }));
       return h('span', { key: w.key, className: 'hs-view' }, w.label ? h('span', { className: 'ui-mut st-lab' }, w.label) : null, ctl);
     });
-    var what = (A.play && A.play.what) || 'the preview';
+    var what = (A.play && A.play.what) || W('host.the-preview');
     var cursor = P && P.cursor ? P.cursor(pc()) : undefined;
 
     return h(S.Frame, null,
       h(S.TopBar, {
         back: function () { try { root.parent.postMessage({ type: 'theme.close' }, '*'); } catch (e) { /* not framed */ } },
-        backTip: 'Back to the Themes page', crumb: A.title,
-        name: chosen ? { value: d.name, placeholder: 'Theme name', title: 'The theme’s name on the orb', onChange: function (e) { upd('name', e.target.value); } } : null,
+        backTip: W('host.back-to-the-themes-page'), crumb: A.title,
+        name: chosen ? { value: d.name, placeholder: W('host.theme-name'), title: W('host.the-theme-s-name-on-the-orb'), onChange: function (e) { upd('name', e.target.value); } } : null,
         steps: chosen ? STEPS.map(function (s) { return { label: s[1], cls: s[0] === step ? 'on' : '', pick: function () { if (s[0] === 'start') setStartPick(''); setStep(s[0]); } }; }) : [],
-        undo: chosen ? { on: function () { ses.undo(); }, tip: 'Undo', op: ses.undoStack.length ? 1 : 0.35 } : null,
-        redo: chosen ? { on: function () { ses.redo(); }, tip: 'Redo', op: ses.redoStack.length ? 1 : 0.35 } : null,
-        extra: chosen && step !== 'start' ? [{ label: resetArm ? 'Press again to reset' : 'Reset to ' + baseName, title: 'Put this theme back to the start it came from, its name kept; Undo brings your version back', on: reset }] : [],
-        fit: chosen ? fit : null, primary: chosen ? { label: word('Send to orb', 'Download .orbtheme'), on: send, title: word('Bake and send this theme', 'Bake this theme and download it, to import in Orb Manager') } : null,
+        undo: chosen ? { on: function () { ses.undo(); }, tip: W('host.undo'), op: ses.undoStack.length ? 1 : 0.35 } : null,
+        redo: chosen ? { on: function () { ses.redo(); }, tip: W('host.redo'), op: ses.redoStack.length ? 1 : 0.35 } : null,
+        extra: chosen && step !== 'start' ? [{ label: (resetArm ? W('host.press-again-to-reset') : W('host.reset-to-basename', { basename: baseName })), title: W('host.put-this-theme-back-to-the-start-it'), on: reset }] : [],
+        fit: chosen ? fit : null, primary: chosen ? { label: W('host.send-to-orb'), on: send, title: W('host.bake-and-send-this-theme') } : null,
       }),
       h(S.Pane, { side: 'left' }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),
       h(S.Stage, null,
@@ -673,7 +677,7 @@
         // the upper row is what the preview shows: the frame clock and the app's views; it is
         // always there once an app plays, so the controls never move under the pointer
         A.play || viewCtl.some(Boolean) ? h(S.Toolbar, {
-          play: A.play ? { icon: playing && playOn ? '❚❚' : '▶', label: playOn ? (playing ? 'Pause ' : 'Play ') + what : (A.play.idle || what + ' does not move in this view'),
+          play: A.play ? { icon: playing && playOn ? '❚❚' : '▶', label: playOn ? (playing ? W('host.pause-what', { what: what }) : W('host.play-what', { what: what })) : (A.play.idle || W('host.what-does-not-move-in-this-view', { what: what })),
             on: function () { if (playOn) setPlaying(!playing); } } : null,
         }, viewCtl) : null,
         // the lower is how it is shown: the view of the glass, the render, this screen
@@ -693,6 +697,7 @@
   // the app's module calls this once; the page mounts the editor on it
   H.register = function (app) {
     H.app = app;
+    S.words.app = app && app.slug || '';
     var el = typeof document !== 'undefined' && document.getElementById('root');
     if (el && !H.mounted) { H.mounted = true; root.ReactDOM.createRoot(el).render(h(Editor, { app: app })); }
   };

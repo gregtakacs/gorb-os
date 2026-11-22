@@ -18,6 +18,9 @@ global.React = window.React = {
   useEffect: (f) => { f(); },
   Fragment: 'frag',
 };
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('./runtime-paths.js').WORDS);
+require(require('./runtime-paths.js').KIT_WORDS);
 require(require('./runtime-paths.js').STUDIO);   // the shell's parts (fieldKit, Layers) the panes hand the class's values to
 let app = null;
 window.OrbHost = { register: (a) => { app = a; } };

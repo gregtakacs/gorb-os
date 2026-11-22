@@ -53,10 +53,15 @@
   };
   var hostFiles = function () { return hostFlag('files', true); };
   var hostLibrary = function () { return hostFlag('library', false); };
+
   /* the words (ui@1/words.js, loaded first): a field's label may be a label object, and the
    * engine's own name rides beside a plain one as a grey tag */
   var labelOf = S.labelOf || function (l) { return { key: '', text: l == null ? '' : l, hint: '', tag: '' }; };
   var tagShown = S.tagShown || function () { return ''; };
+  // a refusal (code, vars, its English message): the site's asset page loads studio.js alone
+  var refusal = S.refusal || function (code, vars, message) { var e = new Error(message); e.code = code; e.vars = vars || {}; return e; };
+  // the kit's own sentences (studio@1/words.en.js); a page without the lookup shows the keys
+  var W = S.words ? S.words('kit') : Object.assign(function (k) { return '\u2039' + k + '\u203a'; }, { rich: function (k) { return ['\u2039' + k + '\u203a']; } });
 
   // a segmented control: [{label, tip, cls, pick}]
   function Seg(p) {
@@ -71,11 +76,24 @@
   /* back: fn or null · crumb · name: {value, placeholder, title, onChange} · steps: [{label, tip,
    * cls, pick}] · undo / redo: {on, tip, op} · extra: [{label, title, on}] · fit: {dot, text, tip}
    * · primary: {label, title, on} */
+  /* the fit (§3.4): a button whose click shows its readings ({label, text} each: the moving
+   * layers, the frame rate, the size); a fit with no readings is the dot and its words alone */
+  function FitButton(p) {
+    var fit = p.fit, openS = root.React.useState(false), open = openS[0], rows = list(fit.panel);
+    var dot = h('span', { className: 'st-dot', style: { background: fit.dot } });
+    if (!rows.length) return h('div', { className: 'st-fit', title: fit.tip || '' }, dot, fit.text);
+    return h('div', { className: 'st-fitw' },
+      h('button', { className: cx('st-fit', open ? 'on' : ''), title: fit.tip || '', onClick: function () { openS[1](!open); } }, dot, fit.text),
+      open ? h('div', { className: 'st-fit-panel' }, rows.map(function (r, i) {
+        return h('div', { key: i, className: 'st-fit-row' }, h('span', { className: 'ui-mut' }, r.label), h('span', null, r.text));
+      })) : null);
+  }
+  S.FitButton = FitButton;
   S.TopBar = function (p) {
     var nm = p.name || null, fit = p.fit || null, pr = p.primary || null;
     return h('header', { className: 'st-top' },
       h('div', { className: 'st-crumb' },
-        p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || 'Back' }, '←') : null,
+        p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || W('studio.back') }, '←') : null,
         h('span', { className: 'ui-mut' }, p.crumb || ''), nm ? h('span', { className: 'ui-mut' }, '/') : null,
         nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange }) : null),
       h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
@@ -84,7 +102,7 @@
       p.undo ? h('button', { className: 'ui-ghost st-sm', onClick: p.undo.on, title: p.undo.tip, style: { opacity: p.undo.op } }, '↶') : null,
       p.redo ? h('button', { className: 'ui-ghost st-sm', onClick: p.redo.on, title: p.redo.tip, style: { opacity: p.redo.op } }, '↷') : null,
       list(p.extra).map(function (x, i) { return h('button', { key: 'x' + i, className: 'ui-ghost st-sm', onClick: x.on, title: x.title || '' }, x.label); }),
-      fit ? h('div', { className: 'st-fit', title: fit.tip || '' }, h('span', { className: 'st-dot', style: { background: fit.dot } }), fit.text) : null,
+      fit ? h(FitButton, { fit: fit }) : null,
       pr ? h('button', { className: 'ui-primary', onClick: pr.on, title: pr.title || '' }, pr.label) : null);
   };
 
@@ -123,7 +141,7 @@
       p.zoomTag ? h('div', { className: 'st-ztag' }, p.zoomTag) : null,
       p.status ? (S.noteKind(p.status) === 'error'
         ? h('div', { className: 'st-toast st-err', title: p.status }, h('span', null, p.status),
-            p.onDismiss ? h('button', { className: 'st-x', onClick: p.onDismiss, title: 'Dismiss' }, '\u00d7') : null)
+            p.onDismiss ? h('button', { className: 'st-x', onClick: p.onDismiss, title: W('studio.dismiss') }, '\u00d7') : null)
         : h('div', { key: p.status, className: cx('st-toast', S.noteKind(p.status) === 'note' && 'st-fade'), title: p.status }, p.status)) : null);
   };
   /* A status note's kind (owner, 2026-11-09): an error stays until dismissed (its ×) or a new
@@ -144,14 +162,14 @@
     return h('div', { className: 'st-tool' },
       p.play ? h('button', { className: 'st-play', onClick: p.play.on, title: p.play.label }, p.play.icon) : null,
       p.time ? h(Seg, { opts: p.time }) : null,
-      p.view ? h('span', { className: 'ui-mut st-lab' }, 'View') : null,
+      p.view ? h('span', { className: 'ui-mut st-lab' }, W('studio.view')) : null,
       p.view ? h(Seg, { opts: p.view }) : null,
       p.zoom ? h(Seg, { opts: p.zoom }) : null,
-      p.render ? h('span', { className: 'ui-mut st-lab' }, 'Render') : null,
+      p.render ? h('span', { className: 'ui-mut st-lab' }, W('host.render')) : null,
       p.render ? h(Seg, { opts: p.render }) : null,
-      p.wipe ? h('input', { type: 'range', min: 0, max: 466, step: 1, value: p.wipe.value, onChange: p.wipe.on, title: 'Where the split sits: Panel on the left, Design on the right', style: { width: '120px' } }) : null,
+      p.wipe ? h('input', { type: 'range', min: 0, max: 466, step: 1, value: p.wipe.value, onChange: p.wipe.on, title: W('studio.where-the-split-sits-panel-on-the'), style: { width: '120px' } }) : null,
       p.children,
-      p.screen ? h('button', { className: cx('ui-ghost', p.screen.open ? 'on' : ''), onClick: p.screen.on, title: 'This screen: the true-size ruler and bank card, set once for every app on this browser' }, '⚙') : null);
+      p.screen ? h('button', { className: cx('ui-ghost', p.screen.open ? 'on' : ''), onClick: p.screen.on, title: W('studio.this-screen-the-true-size-ruler-and') }, '⚙') : null);
   };
 
   /* True size's two instruments (OrbTheme.screen): the ruler, its factor and what a real ruler
@@ -166,21 +184,21 @@
           list(r.ticks).map(function (t, i) { return h('div', { key: 't' + i, className: 'st-tick', style: { left: t.left + '%', opacity: t.op, height: t.h + 'px' } }); }),
           list(r.ticks).map(function (t, i) { return t.lab ? h('div', { key: 'l' + i, className: 'st-tlab', style: { left: t.left + '%' } }, t.lab) : null; })),
         h('div', { className: 'st-row' },
-          h('span', { className: 'ui-mut', title: 'Hold a real ruler against the bar: True size is only true once this matches' }, 'Screen ruler'),
-          h('button', { onClick: c.down, title: 'Nudge the calibration down' }, '−'),
+          h('span', { className: 'ui-mut', title: W('studio.hold-a-real-ruler-against-the-bar') }, W('studio.screen-ruler')),
+          h('button', { onClick: c.down, title: W('studio.nudge-the-calibration-down') }, '−'),
           h('input', { type: 'range', min: c.min, max: c.max, step: c.step, value: c.value, onChange: c.onChange, style: { width: '150px' } }),
-          h('button', { onClick: c.up, title: 'Nudge the calibration up' }, '+'),
+          h('button', { onClick: c.up, title: W('studio.nudge-the-calibration-up') }, '+'),
           h('span', { className: 'ui-mono' }, c.text)),
         h('div', { className: 'st-row' },
-          h('span', { className: 'ui-mut' }, 'It measures'),
-          h('input', { type: 'text', onChange: c.solve, placeholder: 'mm', title: 'Read the bar against a real ruler and type what it measures: this solves the calibration outright', style: { width: '56px', textAlign: 'right' } }),
+          h('span', { className: 'ui-mut' }, W('studio.it-measures')),
+          h('input', { type: 'text', onChange: c.solve, placeholder: 'mm', title: W('studio.read-the-bar-against-a-real-ruler'), style: { width: '56px', textAlign: 'right' } }),
           h('span', { className: 'ui-mut' }, 'mm'),
-          h('button', { onClick: c.reset, title: 'Back to the 96 px/in standard' }, 'Reset')),
-        card ? h('div', { className: 'st-card', title: 'Hold a bank card over the outline: if the edges match, True size is exact', style: { width: card.w + 'px', height: card.h + 'px', borderRadius: card.r + 'px' } }, 'bank card') : null,
+          h('button', { onClick: c.reset, title: W('studio.back-to-the-96-px-in-standard') }, W('studio.reset'))),
+        card ? h('div', { className: 'st-card', title: W('studio.hold-a-bank-card-over-the-outline-if'), style: { width: card.w + 'px', height: card.h + 'px', borderRadius: card.r + 'px' } }, W('studio.bank-card')) : null,
         card ? h('div', { className: 'st-row' },
-          h('span', { className: 'ui-mut' }, 'Or the card outline measures'),
-          h('input', { type: 'text', onChange: card.solve, placeholder: 'mm', title: 'Measure the outline above with a real card or ruler: a card is 85.6 mm wide', style: { width: '56px', textAlign: 'right' } }),
-          h('span', { className: 'ui-mut' }, 'mm wide (a card is 85.6)')) : null) : null,
+          h('span', { className: 'ui-mut' }, W('studio.or-the-card-outline-measures')),
+          h('input', { type: 'text', onChange: card.solve, placeholder: 'mm', title: W('studio.measure-the-outline-above-with-a'), style: { width: '56px', textAlign: 'right' } }),
+          h('span', { className: 'ui-mut' }, W('studio.mm-wide-a-card-is-85-6'))) : null) : null,
       p.children);
   };
 
@@ -208,16 +226,16 @@
       solveRuler: function (mm) {
         if (mm == null || String(mm).trim() === '') return;
         var c = scr.fromRuler(api.cal(), mm);
-        if (c == null) { say('Type what the ruler really measures, in mm — between 5 and 300'); return; }
-        api.setCal(c); say('Ruler matched at ' + (+mm) + ' mm · true size now draws the face ' + scr.PANEL_MM + ' mm across on this screen');
+        if (c == null) { say(W('studio.type-what-the-ruler-really-measures')); return; }
+        api.setCal(c); say(W('studio.ruler-matched-at-value-mm-true-size', { value: +mm, panelmm: scr.PANEL_MM }));
       },
       solveCard: function (mm) {
         if (mm == null || String(mm).trim() === '') return;
         var c = scr.fromCard(api.cal(), mm);
-        if (c == null) { say('Type how wide the card outline really measures, in mm — between 20 and 400'); return; }
-        api.setCal(c); say('Card matched at ' + (+mm) + ' mm · true size now draws the face ' + scr.PANEL_MM + ' mm across on this screen');
+        if (c == null) { say(W('studio.type-how-wide-the-card-outline')); return; }
+        api.setCal(c); say(W('studio.card-matched-at-value-mm-true-size', { value: +mm, panelmm: scr.PANEL_MM }));
       },
-      reset: function () { api.setCal(1); say('Screen calibration reset to the 96 px/in standard'); },
+      reset: function () { api.setCal(1); say(W('studio.screen-calibration-reset-to-the-96')); },
       onFit: function (px) { if (Math.abs(px - (+host.get().fitPx || 0)) >= 2) host.set({ fitPx: px }); },
       glass: function () { var V = api.view(); return { size: V.css, scrollRef: scrollRef, zoomTag: V.tag, onFit: api.onFit }; },
       tool: function () {
@@ -241,10 +259,10 @@
   S.ScreenPanel = function (p) {
     if (!p.open) return null;
     return h('div', { className: 'st-diag' },
-      h('div', { className: 'st-diag-h' }, h('span', { className: 'ui-label' }, 'This screen'),
-        p.close ? h('button', { className: 'ui-ghost st-sm', onClick: p.close, title: 'Close' }, '✕') : null),
+      h('div', { className: 'st-diag-h' }, h('span', { className: 'ui-label' }, W('studio.this-screen')),
+        p.close ? h('button', { className: 'ui-ghost st-sm', onClick: p.close, title: W('studio.close') }, '✕') : null),
       h(S.Calibrate, p.cal || {}),
-      p.cal && !p.cal.show ? h('div', { className: 'ui-mut st-cap' }, 'Pick True size to calibrate: the ruler and the bank card show there, and the calibration holds for every app’s editor on this browser.') : null,
+      p.cal && !p.cal.show ? h('div', { className: 'ui-mut st-cap' }, W('studio.pick-true-size-to-calibrate-the')) : null,
       p.children);
   };
 
@@ -265,11 +283,10 @@
     return h('div', { className: cx('st-gc', t.cls), onClick: t.on, title: t.tip || '' },
       h('canvas', { ref: ref, width: 192, height: 192 }), h('b', null, t.name), h('span', null, t.short || ''));
   }
-  var plural = function (n, one, many) { return n + ' ' + (n === 1 ? one : many); };
   S.StartFlow = function (p) {
     var fileRef = root.React.useRef(null), L = p.library || {}, I = p.importFile || {};
     var tiles = list(p.tiles), rows = list(L.rows), pick = p.pick || '';
-    var back = h('button', { className: 'ui-ghost st-sm st-back', onClick: function () { p.setPick(''); }, title: 'Back to the four ways to start' }, '← All ways to start');
+    var back = h('button', { className: 'ui-ghost st-sm st-back', onClick: function () { p.setPick(''); }, title: W('studio.back-to-the-four-ways-to-start') }, W('studio.all-ways-to-start'));
     var file = h('input', { ref: fileRef, type: 'file', accept: I.accept || '.orbtheme,.orbdesign', style: { display: 'none' }, onChange: I.on });
     var choice = function (key, icon, title, note, on, tip) {
       return h('button', { key: key, className: 'st-choice', onClick: on, title: tip || '' },
@@ -277,30 +294,30 @@
     };
     var body;
     if (pick === 'template') {
-      body = h(root.React.Fragment, null, back, h('h2', null, 'From a template'),
-        h('div', { className: 'ui-mut st-cap' }, 'Pick a look, then Continue: everything in it can be changed.'),
+      body = h(root.React.Fragment, null, back, h('h2', null, W('studio.from-a-template')),
+        h('div', { className: 'ui-mut st-cap' }, W('studio.pick-a-look-then-continue-everything')),
         h('div', { className: 'st-gal' }, tiles.map(function (t) { return h(Tile, { key: t.key, t: t }); })));
     } else if (pick === 'library') {
-      body = h(root.React.Fragment, null, back, h('h2', null, 'From my library'),
-        rows.length ? h('div', { className: 'ui-mut st-cap' }, hostText('Your drafts and themes on this hub: Open one to carry on with it.', 'Your drafts and themes in your library: Open one to carry on with it.')) : null,
-        rows.length ? null : h('div', { className: 'ui-mut st-lib-empty' }, L.empty || 'Nothing saved yet.'),
+      body = h(root.React.Fragment, null, back, h('h2', null, W('studio.from-my-library')),
+        rows.length ? h('div', { className: 'ui-mut st-cap' }, W('studio.your-drafts-and-themes-on-this-hub-2')) : null,
+        rows.length ? null : h('div', { className: 'ui-mut st-lib-empty' }, L.empty || W('studio.nothing-saved-yet-2')),
         rows.map(function (r) {
           return h('div', { key: r.name, className: 'st-lib-row' },
             r.thumb ? h('img', { className: 'st-lib-pv', src: r.thumb, alt: '' }) : null,
             h('b', null, r.name), h('span', { className: 'ui-mut', title: r.tagTip }, r.tag), h('span', { className: 'ui-mut ui-mono' }, r.meta),
-            h('button', { className: 'ui-ghost st-sm', onClick: r.load, title: r.loadTip }, 'Open'),
-            r.changed ? h('button', { className: 'ui-ghost st-sm', onClick: r.discard, title: 'Drop the unsent changes and keep the theme as it was baked' }, 'Discard changes') : null,
+            h('button', { className: 'ui-ghost st-sm', onClick: r.load, title: r.loadTip }, W('studio.open')),
+            r.changed ? h('button', { className: 'ui-ghost st-sm', onClick: r.discard, title: W('studio.drop-the-unsent-changes-and-keep-the') }, W('studio.discard-changes')) : null,
             h('button', { className: 'ui-ghost st-sm', onClick: r.del, title: r.delTip }, r.delLabel));
         }));
     } else {
       var fr = p.fresh || {};
-      body = h(root.React.Fragment, null, h('h2', null, p.title || 'Start a theme'),
-        h('div', { className: 'ui-mut st-cap' }, 'How do you want to start?'),
+      body = h(root.React.Fragment, null, h('h2', null, p.title || W('studio.start-a-theme')),
+        h('div', { className: 'ui-mut st-cap' }, W('studio.how-do-you-want-to-start')),
         h('div', { className: 'st-choices' },
-          choice('new', '＋', 'New', fr.note || 'A blank design, every part present', fr.on, 'Start from a blank design and go straight to editing'),
-          choice('template', '◐', 'From a template', tiles.length ? plural(tiles.length, 'look', 'looks') + ' to start from' : 'None for this app', function () { p.setPick('template'); }, 'See the app’s looks and pick one to start from'),
-          choice('library', '▤', 'From my library', rows.length ? plural(rows.length, 'saved design', 'saved designs') : 'Nothing saved yet', function () { p.setPick('library'); }, hostText('Your drafts and themes on this hub', 'Your drafts and themes in your library')),
-          choice('import', '⇪', 'Import a file', 'An .orbtheme or a design file: it goes into your library', function () { if (fileRef.current) fileRef.current.click(); }, 'Add a theme (.orbtheme) or a design file (.orbdesign) to the library, then open it')));
+          choice('new', '＋', W('studio.new'), fr.note || W('studio.a-blank-design-every-part-present'), fr.on, W('studio.start-from-a-blank-design-and-go')),
+          choice('template', '◐', W('studio.from-a-template'), tiles.length ? W('studio.looks-to-start-from', { n: tiles.length }) : W('studio.none-for-this-app'), function () { p.setPick('template'); }, W('studio.see-the-app-s-looks-and-pick-one-to')),
+          choice('library', '▤', W('studio.from-my-library'), rows.length ? W('studio.saved-designs', { n: rows.length }) : W('studio.nothing-saved-yet'), function () { p.setPick('library'); }, W('studio.your-drafts-and-themes-on-this-hub')),
+          choice('import', '⇪', W('studio.import-a-file'), W('studio.an-orbtheme-or-a-design-file-it-goes'), function () { if (fileRef.current) fileRef.current.click(); }, W('studio.add-a-theme-orbtheme-or-a-design'))));
     }
     return h('div', { className: 'st-sheet' },
       h('div', { className: 'st-sheet-in' }, body, file),
@@ -314,20 +331,17 @@
     return list(lib).map(function (m) {
       var th = m.theme || {}, armed = o.armed === m.name, v = o.version || 'dev';
       var older = th.made_with && v !== 'dev' && th.made_with.split('+')[0] !== v.split('+')[0] ? th.made_with : '';
-      var tag = th.stale ? 'theme · needs a rebake' : m.state === 'changed' ? 'theme · unsent changes' : m.state === 'theme' ? 'theme' : 'draft';
+      var tag = th.stale ? W('studio.theme-needs-a-rebake') : m.state === 'changed' ? W('studio.theme-unsent-changes') : m.state === 'theme' ? 'theme' : 'draft';
       var tb = typeof m.thumb === 'string' && /^data:image\/(jpeg|png);base64,/.test(m.thumb) ? m.thumb : null;
-      return { name: m.name, thumb: tb, tag: tag + (older ? ' · made with ' + older : ''),
-        tagTip: th.stale ? hostText('An orb on the current firmware would refuse this bake (' + th.stale + '). Rebake all on the Themes tab rebakes it from its design.',
-            'An orb on the current firmware would refuse this bake (' + th.stale + '). Open it and download it again: that rebakes it from its design.')
-          : m.state === 'draft' ? hostText('Saved, never baked: Send to orb makes it a theme', 'Saved, never baked: Download .orbtheme makes it a theme')
-          : m.state === 'changed' ? hostText('A baked theme with changes saved beside it: Open shows the changes, Send to orb bakes them in',
-            'A baked theme with changes saved beside it: Open shows the changes, Download .orbtheme bakes them in')
-          : hostText('Baked: on the hub shelf, ready to install', 'Baked: in your library, ready to download'),
+      return { name: m.name, thumb: tb, tag: (older ? W('studio.tag-made-with-older', { tag: tag, older: older }) : W('studio.tag', { tag: tag })),
+        tagTip: th.stale ? W('studio.an-orb-on-the-current-firmware-would', { stale: th.stale })
+          : m.state === 'draft' ? W('studio.saved-never-baked-send-to-orb-makes')
+          : m.state === 'changed' ? W('studio.a-baked-theme-with-changes-saved')
+          : W('studio.baked-on-the-hub-shelf-ready-to'),
         meta: (o.meta ? o.meta(m) : '') + new Date(+m.at || 0).toLocaleDateString(),
-        load: function () { o.open(m.name); }, loadTip: m.state === 'changed' ? 'Open it with its unsent changes' : 'Open it in the editor',
+        load: function () { o.open(m.name); }, loadTip: (m.state === 'changed' ? W('studio.open-it-with-its-unsent-changes') : W('studio.open-it-in-the-editor')),
         changed: m.state === 'changed', discard: function () { o.forget(m.name, 'draft'); },
-        delLabel: armed ? 'Press again' : 'Delete', delTip: hostText('Take it out of the hub’s library, baked theme and all (asks twice). No orb is touched.',
-          'Take it out of your library, baked theme and all (asks twice). Nothing already on an orb is touched.'),
+        delLabel: (armed ? W('studio.press-again') : W('studio.delete')), delTip: W('studio.take-it-out-of-the-hub-s-library'),
         del: function () { if (armed) { o.arm(null); o.forget(m.name, 'all'); } else o.arm(m.name); } };
     });
   };
@@ -338,30 +352,29 @@
     if (!p.line) return null;
     return h('div', { className: 'st-modal', style: { zIndex: 70, cursor: 'progress' } },
       h('div', null,
-        h('div', { className: 'st-mtitle' }, 'Opening a design'),
+        h('div', { className: 'st-mtitle' }, W('studio.opening-a-design')),
         h('div', { className: 'st-mbody' }, p.line),
-        h('div', { className: 'st-hint' }, hostText('A theme’s design comes with its art, and from an orb’s card that can take a while. The editor opens on the theme when it arrives.',
-          'A theme’s design comes with its art, which is why opening one takes a moment. The editor opens on the theme when it arrives.'))));
+        h('div', { className: 'st-hint' }, W('studio.a-theme-s-design-comes-with-its-art'))));
   };
   // open, line, hint, noCancel, cancelLabel, onCancel
   S.SendModal = function (p) {
     if (!p.open) return null;
     return h('div', { className: 'st-modal', style: { zIndex: 60 } },
       h('div', null,
-        h('div', { className: 'st-mtitle' }, p.title || hostText('Sending to the orb', 'Baking the theme')),
+        h('div', { className: 'st-mtitle' }, p.title || W('studio.sending-to-the-orb')),
         h('div', { className: 'st-mbody' }, p.line),
         p.hint ? h('div', { className: 'st-hint' }, p.hint) : null,
-        h('div', { className: 'st-mfoot' }, h('button', { className: p.primary ? 'primary' : '', onClick: p.onCancel, disabled: !!p.noCancel }, p.cancelLabel || 'Cancel'))));
+        h('div', { className: 'st-mfoot' }, h('button', { className: p.primary ? 'primary' : '', onClick: p.onCancel, disabled: !!p.noCancel }, p.cancelLabel || W('studio.cancel')))));
   };
   /* the live size (theme-editor-kit-plan §8.8), said for every editor: a short form for the top
    * bar and a line for Render. z: {state 'waiting'|'baking'|'done'|'error', bytes, ms, why} */
   S.sizeWords = function (z, max) {
-    var kb = function (n) { return Math.round(n / 1024).toLocaleString('en-US') + ' KB'; };
-    if (z.state === 'error') return { short: 'not baked', line: 'Not baked: ' + z.why, over: true };
-    if (z.state !== 'done') return { short: '…', line: z.state === 'baking' ? 'Baking it to measure its size…' : 'Measuring its size when you pause…', over: false };
+    var kb = function (n) { return W('studio.value-kb', { value: Math.round(n / 1024).toLocaleString('en-US') }); };
+    if (z.state === 'error') return { short: W('studio.not-baked'), line: W('studio.not-baked-why', { why: z.why }), over: true };
+    if (z.state !== 'done') return { short: '…', line: (z.state === 'baking' ? W('studio.baking-it-to-measure-its-size') : W('studio.measuring-its-size-when-you-pause')), over: false };
     var over = max && z.bytes > max;
     return { short: kb(z.bytes), over: !!over,
-      line: kb(z.bytes) + ' of the ' + kb(max) + ' an orb takes (' + Math.round(z.bytes / max * 100) + '%)' + (over ? ': an orb will refuse it' : '') + ' · baked in ' + (z.ms / 1000).toFixed(1) + ' s' };
+      line: (over ? W('studio.bytes-of-the-max-an-orb-takes-bytesx', { bytes: kb(z.bytes), max: kb(max), bytesx: Math.round(z.bytes / max * 100), value: (z.ms / 1000).toFixed(1) }) : W('studio.bytes-of-the-max-an-orb-takes-bytesx-2', { bytes: kb(z.bytes), max: kb(max), bytesx: Math.round(z.bytes / max * 100), value: (z.ms / 1000).toFixed(1) })) };
   };
   // open, title, body, yes, on, cancel: a question with two answers (the import's replace)
   S.Confirm = function (p) {
@@ -371,7 +384,7 @@
         h('div', { className: 'st-mtitle' }, p.title),
         h('div', { className: 'st-mbody' }, p.body),
         h('div', { className: 'st-mfoot' },
-          h('button', { onClick: p.cancel }, 'Cancel'),
+          h('button', { onClick: p.cancel }, W('studio.cancel')),
           h('button', { className: 'ui-primary', onClick: p.on }, p.yes))));
   };
   // open, name, stem, note, onReplace, onCancel: the bake is held; Replace ships these bytes
@@ -379,13 +392,13 @@
     if (!p.open) return null;
     return h('div', { className: 'st-modal', onClick: p.onCancel },
       h('div', { onClick: function (e) { e.stopPropagation(); } },
-        h('div', { className: 'st-mtitle' }, 'That name is already on the card'),
-        h('div', { className: 'st-mbody' }, 'A different theme already lives under ', h('span', { className: 'ui-mono', style: { color: 'var(--fg)' } }, p.name),
-          h('span', { className: 'ui-mono' }, ' (' + (p.stem || '') + ')'), '. ' + (p.note || '')),
-        h('div', { className: 'st-hint' }, 'Replace overwrites that theme with this bake: these exact bytes, no re-bake.'),
+        h('div', { className: 'st-mtitle' }, W('studio.that-name-is-already-on-the-card')),
+        h('div', { className: 'st-mbody' }, W.rich('studio.a-different-theme-already-lives-under', { name: h('span', { className: 'ui-mono', style: { color: 'var(--fg)' } }, p.name),
+          stem: h('span', { className: 'ui-mono' }, ' (' + (p.stem || '') + ')'), note: p.note || '' })),
+        h('div', { className: 'st-hint' }, W('studio.replace-overwrites-that-theme-with')),
         h('div', { className: 'st-mfoot' },
-          h('button', { onClick: p.onCancel }, 'Cancel'),
-          h('button', { className: 'ui-primary', onClick: p.onReplace }, 'Replace on the card'))));
+          h('button', { onClick: p.onCancel }, W('studio.cancel')),
+          h('button', { className: 'ui-primary', onClick: p.onReplace }, W('studio.replace-on-the-card')))));
   };
 
   /* ---- your library (l1-design §4.3, ruling 42): the modal a file row's "Your library…" button
@@ -399,13 +412,13 @@
   var libSize = function (a) {
     var n = Number(a && a.size);
     if (!isFinite(n) || n < 0) return '';
-    if (n < 1024) return '< 1 KB';
-    if (n < 1048576) return Math.round(n / 1024) + ' KB';
-    return (n / 1048576).toFixed(1) + ' MB';
+    if (n < 1024) return W('studio.1-kb');
+    if (n < 1048576) return W('studio.n-kb', { n: Math.round(n / 1024) });
+    return W('studio.value-mb', { value: (n / 1048576).toFixed(1) });
   };
   var libDim = function (a) {
     if (!a) return '';
-    if (a.kind === 'sound') return typeof a.seconds === 'number' && isFinite(a.seconds) ? (Math.round(a.seconds * 10) / 10).toFixed(1) + ' s' : '';
+    if (a.kind === 'sound') return (typeof a.seconds === 'number' && isFinite(a.seconds) ? W('studio.value-s', { value: (Math.round(a.seconds * 10) / 10).toFixed(1) }) : '');
     var w = Number(a.width), h = Number(a.height);
     return w > 0 && h > 0 ? Math.round(w) + ' × ' + Math.round(h) : '';
   };
@@ -414,7 +427,7 @@
     ds.forEach(function (d) { if (d && typeof d.name === 'string' && d.name && names.length < 3) names.push(d.name); });
     if (!names.length) return '';
     var more = ds.length - names.length;
-    return 'In ' + names.join(', ') + (more > 0 ? ' +' + more : '');
+    return (more > 0 ? W('studio.in-names-more', { names: names.join(', '), more: more }) : W('studio.in-names', { names: names.join(', ') }));
   };
   S.LibraryPicker = function (p) {
     var R = root.React;
@@ -425,7 +438,7 @@
     p = p || {};
     if (!p.open) return null;
     var LB = root.OrbTheme && root.OrbTheme.library;
-    var unreached = 'Your library could not be reached';
+    var unreached = W('studio.your-library-could-not-be-reached');
     var kind = p.kind === 'sound' ? 'sound' : 'picture';
     var want = String(p.accept || '').split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
 
@@ -495,18 +508,18 @@
         if (!r || !r.ok) { msgS[1]((r && typeof r.message === 'string' && r.message) || unreached); return; }
         var rd = null;
         try { rd = G.soundRead(r.url); } catch (e) { rd = null; }
-        if (!rd || !rd.pcm || !rd.pcm.length) { msgS[1]('That sound is not one the orb can play'); return; }
+        if (!rd || !rd.pcm || !rd.pcm.length) { msgS[1](W('studio.that-sound-is-not-one-the-orb-can')); return; }
         p.play(rd.pcm, r.name);
       }, function () { busy.current = false; msgS[1](unreached); });
     };
     var row = function (a, i) {
       var face = a.kind === 'sound'
-        ? (p.play ? h('button', { className: 'ui-ghost st-sm st-lib-play', title: 'Play it here first',
-            onClick: function (e) { if (e && e.stopPropagation) e.stopPropagation(); hear(a); } }, '▶ Play')
+        ? (p.play ? h('button', { className: 'ui-ghost st-sm st-lib-play', title: W('studio.play-it-here-first'),
+            onClick: function (e) { if (e && e.stopPropagation) e.stopPropagation(); hear(a); } }, W('studio.play-2'))
           : h('span', { className: 'st-lib-th' }))
         : (thumbs[a.sha256] ? h('img', { className: 'st-lib-th', src: thumbs[a.sha256], alt: '' }) : h('span', { className: 'st-lib-th' }));
       return h('div', { key: String(a.sha256 || i), className: 'st-lib-a', role: 'button', tabIndex: 0,
-        title: 'Use it as it is', onClick: function () { take(a); },
+        title: W('studio.use-it-as-it-is'), onClick: function () { take(a); },
         onKeyDown: function (e) { if (e && e.key === 'Enter') take(a); } },
         face, h('b', { className: 'st-lib-nm' }, String(a.name || '')),
         h('span', { className: 'st-lib-sz ui-mono' }, libSize(a)),
@@ -515,14 +528,14 @@
     };
     return h('div', { className: 'st-modal', style: { zIndex: 65 }, onClick: p.onClose },
       h('div', { className: 'st-lib', onClick: function (e) { if (e && e.stopPropagation) e.stopPropagation(); } },
-        h('div', { className: 'st-mtitle' }, 'Your library'),
-        !st ? h('div', { className: 'st-mbody' }, 'Opening your library…')
+        h('div', { className: 'st-mtitle' }, W('studio.your-library')),
+        !st ? h('div', { className: 'st-mbody' }, W('studio.opening-your-library'))
           : st.error ? h('div', { className: 'st-mbody' }, st.error)
-            : !shown.length ? h('div', { className: 'st-mbody' }, kind === 'sound' ? 'No sounds in your library yet.' : 'No pictures in your library yet.')
+            : !shown.length ? h('div', { className: 'st-mbody' }, (kind === 'sound' ? W('studio.no-sounds-in-your-library-yet') : W('studio.no-pictures-in-your-library-yet')))
               : h('div', { className: 'st-mbody st-lib-list' }, shown.map(row)),
-        st && !st.error && !shown.length ? h('div', { className: 'st-hint' }, 'Add them on orb-studio.net, under Assets.') : null,
+        st && !st.error && !shown.length ? h('div', { className: 'st-hint' }, W('studio.add-them-on-orb-studio-net-under')) : null,
         msg ? h('div', { className: 'st-hint st-warn' }, msg) : null,
-        h('div', { className: 'st-mfoot' }, h('button', { onClick: p.onClose }, 'Cancel'))));
+        h('div', { className: 'st-mfoot' }, h('button', { onClick: p.onClose }, W('studio.cancel')))));
   };
 
   /* blocks: [{title, body, tip, over}] first, each a titled box (the live size, the frame rate)
@@ -536,8 +549,8 @@
         return h('div', { key: 'b' + i, className: cx('hs-size', k.over ? 'hs-over' : ''), title: k.tip || '' }, h('b', null, k.title), k.body);
       }),
       b ? h('div', { className: 'st-badge', title: b.tip || '', style: { borderColor: b.border, background: b.background } }, h('b', { style: { color: b.color } }, b.text), h('span', null, b.note)) : null,
-      p.save ? h('button', { className: 'st-big', onClick: p.save.on, title: p.save.tip || '' }, h('b', null, 'Save to library'), h('span', null, p.save.note)) : null,
-      p.send ? h('button', { className: 'st-big ui-primary', onClick: p.send.on, title: p.send.tip || '' }, h('b', null, sendOff() ? 'Download .orbtheme' : 'Send to orb'), h('span', null, p.send.note)) : null,
+      p.save ? h('button', { className: 'st-big', onClick: p.save.on, title: p.save.tip || '' }, h('b', null, W('studio.save-to-library')), h('span', null, p.save.note)) : null,
+      p.send ? h('button', { className: 'st-big ui-primary', onClick: p.send.on, title: p.send.tip || '' }, h('b', null, (sendOff() ? W('studio.download-orbtheme') : W('studio.send-to-orb'))), h('span', null, p.send.note)) : null,
       list(p.downloads).map(function (d, i) { return h('button', { key: i, className: 'st-big', onClick: d.on, title: d.title || '' }, h('b', null, d.label), h('span', null, d.note)); }),
       p.note ? h('div', { className: 'st-hint ui-mono st-warn' }, p.note) : null);
   };
@@ -546,17 +559,17 @@
    * A field is one plain object; the kit's builders are the clock editor's own, moved, with
    * the two things that were the clock's made options: where a colour's typed draft is kept
    * (scope), and which choice of a select means "follow the source" (inherit). */
-  S.INKS = [['#f6f3ec', 'White'], ['#1a140c', 'Black'], ['#c9a25a', 'Gold'], ['#d7dbe0', 'Silver'], ['#cfe8b0', 'Lume green'], ['#9fd8ff', 'Lume blue'], ['#c8322a', 'Red'], ['#ff7a1a', 'Orange'], ['#2b59c3', 'Blue'], ['#ff2bd6', 'Magenta'], ['#22e6ff', 'Cyan'], ['#b6ff2e', 'Acid']];
+  S.INKS = [['#f6f3ec', W('studio.white')], ['#1a140c', W('studio.black')], ['#c9a25a', W('studio.gold')], ['#d7dbe0', W('studio.silver')], ['#cfe8b0', W('studio.lume-green')], ['#9fd8ff', W('studio.lume-blue')], ['#c8322a', W('studio.red')], ['#ff7a1a', W('studio.orange')], ['#2b59c3', W('studio.blue')], ['#ff2bd6', W('studio.magenta')], ['#22e6ff', W('studio.cyan')], ['#b6ff2e', W('studio.acid')]];
   /* the colour picker's palettes (owner, §12.5: one picker, served by the hub, the same in
    * every editor). Classic: the inks and period colours a dial or chart is printed in; Vivid:
    * the saturated ones an OLED shows off; Any: the system picker. Which one shows is one
    * choice per browser, made on any colour row, kept for every row and every app. */
   S.PALETTES = {
-    classic: S.INKS.concat([['#1d2b4a', 'Navy'], ['#5b6b3a', 'Olive'], ['#6e1f2b', 'Burgundy'], ['#efe6cf', 'Cream'], ['#5d6b78', 'Slate'], ['#a0703c', 'Bronze']]),
-    vivid: [['#ffffff', 'White'], ['#ff2d2d', 'Red'], ['#ff8a00', 'Orange'], ['#ffd400', 'Yellow'], ['#b6ff2e', 'Lime'], ['#39ff14', 'Phosphor'],
-      ['#00e5a0', 'Mint'], ['#22e6ff', 'Cyan'], ['#2f7bff', 'Blue'], ['#7a3cff', 'Violet'], ['#ff2bd6', 'Magenta'], ['#ff4f8b', 'Pink']],
+    classic: S.INKS.concat([['#1d2b4a', W('studio.navy')], ['#5b6b3a', W('studio.olive')], ['#6e1f2b', W('studio.burgundy')], ['#efe6cf', W('studio.cream')], ['#5d6b78', W('studio.slate')], ['#a0703c', W('studio.bronze')]]),
+    vivid: [['#ffffff', W('studio.white')], ['#ff2d2d', W('studio.red')], ['#ff8a00', W('studio.orange')], ['#ffd400', W('studio.yellow')], ['#b6ff2e', W('studio.lime')], ['#39ff14', W('studio.phosphor')],
+      ['#00e5a0', W('studio.mint')], ['#22e6ff', W('studio.cyan')], ['#2f7bff', W('studio.blue')], ['#7a3cff', W('studio.violet')], ['#ff2bd6', W('studio.magenta')], ['#ff4f8b', W('studio.pink')]],
   };
-  S.PALETTE_TABS = [['classic', 'Classic'], ['vivid', 'Vivid'], ['any', 'Any']];
+  S.PALETTE_TABS = [['classic', W('studio.classic')], ['vivid', W('studio.vivid')], ['any', W('studio.any')]];
   S.PALETTE_KEY = 'orb.colour.palette';
   S.palette = (function () { try { var v = root.localStorage.getItem(S.PALETTE_KEY); return v === 'vivid' || v === 'any' ? v : 'classic'; } catch (e) { return 'classic'; } })();
   S.setPalette = function (v) { S.palette = v; try { root.localStorage.setItem(S.PALETTE_KEY, v); } catch (e) { /* this page only */ } };
@@ -612,7 +625,11 @@
     if (rule === 'svg_root') return SVG_REFUSAL_NOT_SVG;
     return SVG_RULE_SENTENCE[rule] || '';
   };
-  var svgRefuse = function (rule, kb) { return { ok: false, rule: rule, message: svgMessage(rule, kb) }; };
+  /* a refusal as a code too (§4.2): its message stays the hub's English sentence, which the
+   * site reads with studio.js alone (no words file), and code/vars render it through the words */
+  var svgRefuse = function (rule, kb) {
+    return { ok: false, rule: rule, message: svgMessage(rule, kb), code: 'studio.' + rule.replace(/_/g, '-'), vars: rule === 'svg_too_big' ? { kb: kb } : {} };
+  };
 
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var SVG_XLINK_NS = 'http://www.w3.org/1999/xlink';
@@ -895,7 +912,7 @@
       var noPicture = function () {
         /* l1-hub 5, contract 3: a format refusal names the formats, and the dimension bound the
          * fit works to, in the sentence that refuses the file. */
-        bad(new Error('That file is not a picture this browser can read: a picture must be '
+        bad(refusal('studio.not-a-picture', { max: S.FIT_MAX }, 'That file is not a picture this browser can read: a picture must be '
           + 'PNG, JPEG, GIF, WebP or SVG that this browser can decode, at most '
           + S.FIT_MAX + ' \u00d7 ' + S.FIT_MAX + ' px (a bigger raster is scaled to fit)'));
       };
@@ -979,10 +996,11 @@
     /* Every refusal here names what a sound has to be (l1-hub 5, contract 3): the formats a
      * browser can decode, the one rate the orb plays, and the length the owner set on 2026-11-17.
      * The bound is read off the baker, whose SOUND_MAX_S is the one place it is written. */
+    var MAX_S = ((G && G.SOUND_MAX_S) || 20).toFixed(1);
     var MUST = 'a sound must be audio the browser can decode (WAV, MP3, OGG \u2026), at most '
-      + (((G && G.SOUND_MAX_S) || 20).toFixed(1)) + ' s once converted';
+      + MAX_S + ' s once converted';
     var noSound = function () {
-      return new Error('That file is not a sound this browser can read: ' + MUST);
+      return refusal('studio.not-a-sound', { max: MAX_S }, 'That file is not a sound this browser can read: ' + MUST);
     };
     if (!file || typeof FileReader === 'undefined' || !G || !G.soundRead || !G.soundFile) throw noSound();
     var bytes = await new Promise(function (ok, bad) {
@@ -1069,8 +1087,8 @@
       }
       if (!inh) return {};
       var linked = String(value) === String(inh.v);
-      return { hasLink: true, linkText: linked ? '⛓ ' + src : '↺ re-link', linkFg: linked ? '#8b98a5' : '#58a6ff', linkCursor: linked ? 'default' : 'pointer',
-        linkTip: linked ? 'Follows ' + src + '; choose another value to set it here' : 'Set here, not from ' + src + ' — click to follow ' + src + ' again',
+      return { hasLink: true, linkText: (linked ? W('studio.src', { src: src }) : W('studio.re-link')), linkFg: linked ? '#8b98a5' : '#58a6ff', linkCursor: linked ? 'default' : 'pointer',
+        linkTip: (linked ? W('studio.follows-src-choose-another-value-to', { src: src }) : W('studio.set-here-not-from-src-click-to', { src: src })),
         relink: linked ? function () {} : function () { onv(inh.v); } };
     };
     // anchor: the pane's scroll destination for a selection
@@ -1119,14 +1137,14 @@
       return mk({ label: label, isColor: true, value: hex || '#ffffff', on: function (e) { delete drafts[key]; onv(e.target.value); },
         picker: pal === 'any',
         palTabs: S.PALETTE_TABS.map(function (t) { return { label: t[1], on: t[0] === pal, pick: function () { S.setPalette(t[0]); refresh(); } }; }),
-        hexText: dr != null ? dr : hex || '', hexTitle: hex ? 'rgb ' + hexRGB(hex) : 'Type a hex code or r, g, b',
+        hexText: dr != null ? dr : hex || '', hexTitle: (hex ? W('studio.rgb-hexrgb', { hexrgb: hexRGB(hex) }) : W('studio.type-a-hex-code-or-r-g-b')),
         onHex: function (e) { var v = e.target.value, p = S.parseColor(v); if (p) { delete drafts[key]; onv(p); } else { drafts[key] = v; refresh(); } },
         onHexBlur: function () { if (drafts[key] != null) { delete drafts[key]; refresh(); } },
-        valText: value === 'none' ? 'None' : !value || value === 'auto' ? (X.noAuto ? 'None' : autoText || 'Auto') : value,
-        pre: pre ? { label: 'Back to the preset’s ' + pre, text: 'P', cls: 'st-sw-pre', bg: pre, bd: same(pre, value) ? '#e6edf3' : '#2b3540', pick: function () { delete drafts[key]; onv(pre); } } : null,
-        cur: { label: 'Choose a colour', text: value === 'none' ? '∅' : !hex ? 'A' : '', cls: 'st-sw-cur', bg: hex || '#1c2330', bd: '#8b98a5' },
-        opts: [].concat(X.none ? [{ label: 'None', text: '∅', bg: '#1c2330', bd: value === 'none' ? '#e6edf3' : '#2b3540', pick: function () { onv('none'); } }] : [])
-          .concat(X.noAuto ? [] : [{ label: autoText || 'Auto', text: 'A', bg: '#1c2330', bd: !value || value === 'auto' ? '#e6edf3' : '#2b3540', pick: function () { onv('auto'); } }])
+        valText: value === 'none' ? W('studio.none') : !value || value === 'auto' ? (X.noAuto ? W('studio.none') : autoText || W('studio.auto')) : value,
+        pre: pre ? { label: W('studio.back-to-the-preset-s-pre', { pre: pre }), text: 'P', cls: 'st-sw-pre', bg: pre, bd: same(pre, value) ? '#e6edf3' : '#2b3540', pick: function () { delete drafts[key]; onv(pre); } } : null,
+        cur: { label: W('studio.choose-a-colour'), text: value === 'none' ? '∅' : !hex ? 'A' : '', cls: 'st-sw-cur', bg: hex || '#1c2330', bd: '#8b98a5' },
+        opts: [].concat(X.none ? [{ label: W('studio.none'), text: '∅', bg: '#1c2330', bd: value === 'none' ? '#e6edf3' : '#2b3540', pick: function () { onv('none'); } }] : [])
+          .concat(X.noAuto ? [] : [{ label: autoText || W('studio.auto'), text: 'A', bg: '#1c2330', bd: !value || value === 'auto' ? '#e6edf3' : '#2b3540', pick: function () { onv('auto'); } }])
           .concat(ink.map(function (c) { return { label: c[1], text: '', bg: c[0], bd: same(c[0], value) ? '#e6edf3' : '#232c36', pick: function () { onv(c[0]); } }; })) });
     };
     // a sample: `text` as it will read, style {color, background, fontFamily, fontSize, border}
@@ -1153,7 +1171,7 @@
       if (rows.length <= keep) return rows;
       var hid = rows.length - keep;
       var chip = Object.assign({}, rows[0], { label: '', valText: '', isHead: false, isRow: true, anchor: null, isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
-        opts: [{ label: open ? 'Less' : 'More (' + hid + ')', bg: '#1c2330', bd: '#2b3540', fg: '#8b98a5', pick: toggle }] });
+        opts: [{ label: (open ? W('studio.less') : W('studio.more-hid', { hid: hid })), bg: '#1c2330', bd: '#2b3540', fg: '#8b98a5', pick: toggle }] });
       return (open ? rows : rows.slice(0, keep)).concat([chip]);
     };
     return { on: on, mark: mark, mk: mk, linkOf: linkOf, H: H, snapV: snapV, Rg: Rg, Sl: Sl, Ch: Ch, Nt: Nt, Sw: Sw, Co: Co, Sa: Sa, Tx: Tx, Fi: Fi, Cv: Cv, Rd: Rd, fold: fold };
@@ -1175,7 +1193,7 @@
     var capUnder = f.isRange && !echo ? said : '';
     var ctl =
       f.isRange ? h('div', { className: 'st-rng' }, h('input', { type: 'range', min: f.min, max: f.max, step: f.step, value: f.value, onChange: f.on }),
-        h('input', { className: 'st-num', type: 'number', min: f.min, max: f.max, step: f.step, value: f.value, onChange: f.onNum, title: said ? said + ' · type an exact value' : 'Type an exact value' }))
+        h('input', { className: 'st-num', type: 'number', min: f.min, max: f.max, step: f.step, value: f.value, onChange: f.onNum, title: (said ? W('studio.said-type-an-exact-value', { said: said }) : W('studio.type-an-exact-value')) }))
       : f.isSelect ? h('select', { onChange: f.on, value: String(f.value) }, list(f.opts).map(function (x, i) { return h('option', { key: i, value: x.v }, x.label); }))
       : f.isChips ? h('div', { className: 'ui-chips st-pills' }, list(f.opts).map(function (x, i) { return h('button', { key: i, onClick: x.pick, style: { background: x.bg, borderColor: x.bd, color: x.fg } }, x.label); }))
       : f.isSwatch ? h('div', { className: 'ui-chips' }, list(f.opts).map(sw))
@@ -1184,17 +1202,17 @@
           // palette), the hex; under it the palette: Classic, Vivid or Any's system picker
           h('div', { className: 'ui-chips', style: { alignItems: 'center', flexWrap: 'nowrap' } },
             f.pre ? sw(f.pre, 'pre') : null,
-            h('button', { className: cx('st-sw', f.cur.cls, open ? 'on' : ''), onClick: function () { openS[1](!open); }, title: open ? 'Close the palette' : f.cur.label, style: { background: f.cur.bg, borderColor: f.cur.bd } }, f.cur.text),
+            h('button', { className: cx('st-sw', f.cur.cls, open ? 'on' : ''), onClick: function () { openS[1](!open); }, title: open ? W('studio.close-the-palette') : f.cur.label, style: { background: f.cur.bg, borderColor: f.cur.bd } }, f.cur.text),
             h('input', { type: 'text', value: f.hexText, onChange: f.onHex, onBlur: f.onHexBlur, placeholder: '#rrggbb', title: f.hexTitle, style: { flex: '1 1 80px', fontFamily: 'var(--mono)' } }),
-            h('button', { className: 'ui-ghost st-pal-tog', onClick: function () { openS[1](!open); }, title: open ? 'Close the palette' : 'Open the palette' }, open ? '▴' : '▾')),
+            h('button', { className: 'ui-ghost st-pal-tog', onClick: function () { openS[1](!open); }, title: (open ? W('studio.close-the-palette') : W('studio.open-the-palette')) }, open ? '▴' : '▾')),
           open ? h('div', { className: 'st-pal-box' },
             h('div', { className: 'st-pal' }, list(f.palTabs).map(function (t, i) {
-              return h('button', { key: i, className: t.on ? 'on' : '', onClick: t.pick, title: 'Show the ' + t.label.toLowerCase() + ' colours, here and on every colour row after' }, t.label);
+              return h('button', { key: i, className: t.on ? 'on' : '', onClick: t.pick, title: W('studio.show-the-label-colours-here-and-on', { label: t.label.toLowerCase() }) }, t.label);
             })),
             h('div', { className: 'ui-chips', style: { alignItems: 'center' } }, list(f.opts).map(sw),
-              f.picker ? h('input', { type: 'color', value: f.value, onChange: f.on, title: 'Any colour' }) : null)) : null)
+              f.picker ? h('input', { type: 'color', value: f.value, onChange: f.on, title: W('studio.any-colour') }) : null)) : null)
       : f.isColor ? h('div', { className: 'ui-chips', style: { alignItems: 'center' } }, list(f.opts).map(sw),
-          h('input', { type: 'color', value: f.value, onChange: f.on, title: 'Custom colour' }),
+          h('input', { type: 'color', value: f.value, onChange: f.on, title: W('studio.custom-colour') }),
           h('input', { type: 'text', value: f.hexText, onChange: f.onHex, onBlur: f.onHexBlur, placeholder: '#rrggbb', title: f.hexTitle, style: { flex: '1 1 80px', fontFamily: 'var(--mono)' } }))
       : f.isSample ? h('div', { className: 'st-sample', style: f.style }, f.value)
       : f.isText ? h('input', { type: 'text', value: f.value, onChange: f.on })
@@ -1206,7 +1224,7 @@
           var kids = [];
           if (hostFiles()) kids.push(h('input', { type: 'file', accept: f.accept, onChange: f.on }));
           if (showLib) kids.push(h('button', { className: 'ui-ghost st-sm', onClick: function () { libS[1](true); },
-            title: (f.kind === 'sound' ? 'Pick a sound' : 'Pick a picture') + ' from your orb-studio.net library' }, 'Your library…'));
+            title: (f.kind === 'sound' ? W('studio.pick-a-sound-from-your-orb-studio') : W('studio.pick-a-picture-from-your-orb-studio')) }, W('studio.your-library-2')));
           return kids.length ? h.apply(null, [root.React.Fragment, null].concat(kids)) : null;
         })()
       : f.isCanvas ? h('canvas', { ref: f.ref, width: f.w, height: f.h, onMouseDown: f.onDown, onMouseMove: f.onMove, title: f.tip, className: 'st-cv', style: { width: f.css + 'px', height: f.css + 'px' } })
@@ -1270,10 +1288,10 @@
       rows.push({ id: it.id, parent: it.parent || null, isHead: false, isRow: true, label: it.label, num: call(o.num, it, ''), warn: warn ? ' ⚠' : '', icon: call(o.icon, it, '•'),
         cls: (on ? 'on' : '') + (it.parent ? ' child' : '') + (o.dragging === it.id ? ' dragging' : ''), indent: 14 * depth, tag: call(o.tag, it, ''), etag: tagShown(call(o.etag, it, ''), it.label),
         note: call(o.note, it, ''),
-        tip: it.movable ? 'Drag onto another layer, or use the arrows' : (o.move(it.id, 1).reason || ''),
+        tip: it.movable ? W('studio.drag-onto-another-layer-or-use-the') : (o.move(it.id, 1).reason || ''),
         pad: 6 + 16 * depth, weight: 400, op: hidden ? 0.45 : 1, bg: on ? '#1f3a5f' : 'transparent', edge: on ? '#58a6ff' : 'transparent',
         arrows: it.movable ? 'visible' : 'hidden',
-        upOp: up.ok ? 1 : 0.35, downOp: dn.ok ? 1 : 0.35, upTip: up.ok ? 'Up one' : up.reason, downTip: dn.ok ? 'Down one' : dn.reason,
+        upOp: up.ok ? 1 : 0.35, downOp: dn.ok ? 1 : 0.35, upTip: up.ok ? W('studio.up-one') : up.reason, downTip: dn.ok ? W('studio.down-one') : dn.reason,
         up: function (e) { e.stopPropagation(); o.onMove(it.id, -1); }, down: function (e) { e.stopPropagation(); o.onMove(it.id, 1); },
         drag: it.movable ? 'true' : 'false',
         dragStart: function (e) { o.drag.start(it, e); },
@@ -1299,7 +1317,7 @@
   S.Layers = function (p) {
     var cap = p.cap || {};
     return h(root.React.Fragment, null,
-      h('div', { className: 'st-ph' }, h('span', { className: 'ui-label' }, p.title || 'Layers'),
+      h('div', { className: 'st-ph' }, h('span', { className: 'ui-label' }, p.title || W('studio.layers')),
         cap.text ? h('span', { className: 'ui-mono', style: { fontSize: '11px', color: cap.color }, title: cap.tip || '' }, cap.text) : null),
       h('div', { className: 'st-list' },
         list(p.rows).map(function (r, i) {
@@ -1325,26 +1343,36 @@
     // the verdict: the send is over, the line says how, and one button closes it
     if (sending && sending.done) {
       var o = sending.outcome;
-      return { open: true, line: status || '', title: o === 'ok' ? 'Sent to the orb' : o === 'warn' ? 'Sent — check the orb' : 'Not sent',
-        hint: '', noCancel: false, cancelLabel: o === 'fail' ? 'Close' : 'Done', primary: o !== 'fail', onCancel: onCancel };
+      return { open: true, line: status || '', title: (o === 'ok' ? W('studio.sent-to-the-orb') : (o === 'warn' ? W('studio.sent-check-the-orb') : W('studio.not-sent'))),
+        hint: '', noCancel: false, cancelLabel: (o === 'fail' ? W('studio.close') : W('studio.done')), primary: o !== 'fail', onCancel: onCancel };
     }
     var off = sendOff();
-    return { open: !!sending, line: status || 'Building the theme…',
-      hint: !sending ? '' : off ? 'The .orbtheme downloads when the bake is done.'
-        : sending.cancelling ? 'Cancelling: the send stops before anything reaches the orb.'
-        : sending.canCancel ? 'Nothing has reached the orb yet, so Cancel stops it cleanly.'
-        : 'The orb is storing it and rebooting onto it. That cannot be stopped part way, so this waits until the orb is back.',
+    return { open: !!sending, line: status || W('studio.building-the-theme'),
+      hint: (!sending ? '' : (off ? W('studio.the-orbtheme-downloads-when-the-bake') : (sending.cancelling ? W('studio.cancelling-the-send-stops-before') : W('studio.value', { value: sending.canCancel ? 'Nothing has reached the orb yet, so Cancel stops it cleanly.'
+        : 'The orb is storing it and rebooting onto it. That cannot be stopped part way, so this waits until the orb is back.' })))),
       noCancel: !(sending && sending.canCancel),
       // past the commit the button is a promise of the verdict, not a Cancel it cannot keep
-      cancelLabel: !sending ? 'Cancel' : sending.cancelling ? 'Cancelling…' : sending.canCancel ? 'Cancel' : 'Waiting for the orb…', onCancel: onCancel };
+      cancelLabel: (!sending ? W('studio.cancel') : (sending.cancelling ? W('studio.cancelling') : (sending.canCancel ? W('studio.cancel') : W('studio.waiting-for-the-orb')))), onCancel: onCancel };
   };
   // the sender's duplicate question as DupModal's props
   S.dupProps = function (dup, onReplace, onCancel) {
     return { open: !!dup, name: dup ? dup.nm : '', stem: dup ? dup.stem : '', note: dup ? dup.note : '', onReplace: onReplace, onCancel: onCancel };
   };
   // an OrbTheme.fit verdict as the top bar's dot and the Render panel's badge
-  S.fitProps = function (V, tip) { return { dot: V.color, text: V.short, tip: tip || '' }; };
-  S.badgeProps = function (V, tip) { return { text: V.text, note: V.note, tip: tip || '', color: V.color, border: V.border, background: V.background }; };
+  /* a verdict in words (§3.4): theme@1/measure.js keeps its English for any other caller, and the
+   * editors say the verdict from its numbers */
+  S.verdictWords = function (V) {
+    V = V || {};
+    if (V.rows == null) return { text: V.text, note: V.note, short: V.short };
+    var n = { rows: V.rows, cap: V.cap, pace: V.pace, want: V.want };
+    return {
+      text: !V.fits ? W('fit.over') : V.full ? W('fit.full') : V.near ? W('fit.near') : W('fit.slow'),
+      note: V.known ? W('fit.note-paced', n) : W('fit.note', n),
+      short: !V.fits ? W('fit.short-over', n) : V.full ? (V.known ? W('fit.short-full-paced', n) : W('fit.short-full')) : (V.known ? W('fit.short-slow-paced', n) : W('fit.short-slow')),
+    };
+  };
+  S.fitProps = function (V, tip) { return { dot: V.color, text: S.verdictWords(V).short, tip: tip || '' }; };
+  S.badgeProps = function (V, tip) { var w = S.verdictWords(V); return { text: w.text, note: w.note, tip: tip || '', color: V.color, border: V.border, background: V.background }; };
   /* pomodoro-editor §64.8: the kit's sound pane, offered to any app's editor the way the
    * colour picker is. Per slot it builds the field rows: a heading, a pick of the app's own
    * generated recipes (plus `Yours · <file>` once an upload lands, plus `Silent` only where
@@ -1375,14 +1403,14 @@
       rows.push(Kit.H(sl.label, 'sound:' + key));
       // the pick: the app's generated recipes, this owner's upload, and silence where allowed
       var opts = recipes.map(function (r) { return { v: 'rec:' + r.name, label: r.label || r.name }; });
-      if (up) opts.push({ v: 'upload', label: 'Yours · ' + up.name });
-      if (sl.silent) opts.unshift({ v: 'silent', label: 'Silent' });
+      if (up) opts.push({ v: 'upload', label: W('studio.yours-name', { name: up.name }) });
+      if (sl.silent) opts.unshift({ v: 'silent', label: W('studio.silent') });
       var cur = sel.upload ? 'upload' : sel.rec ? 'rec:' + sel.rec : 'silent';
       var setSel = function (v) {
         if (!o.set) return;
         o.set(key, v === 'silent' ? null : v === 'upload' ? { upload: true } : { rec: String(v).slice(4) });
       };
-      rows.push(Kit.Sl('Chime', opts.some(function (x) { return x.v === cur; }) ? cur : (opts[0] && opts[0].v) || 'silent', opts, setSel));
+      rows.push(Kit.Sl(W('studio.chime'), opts.some(function (x) { return x.v === cur; }) ? cur : (opts[0] && opts[0].v) || 'silent', opts, setSel));
       // what is chosen for this slot, rendered to a pcm: the upload as it is, a recipe through the baker
       var recipeOf = function (nm) { return recipes.filter(function (r) { return r.name === nm; })[0] || null; };
       var pcm = null, nm = '';
@@ -1391,26 +1419,26 @@
         var rr = recipeOf(sel.rec); nm = (rr && (rr.label || rr.name)) || sel.rec;
         if (rr && G && G.synth) { try { pcm = G.synth(rr, { variant: sel.variant }); } catch (e) { pcm = null; } }
       }
-      rows.push(Kit.Ch('Play', '', [{ v: 'play', label: '▶ Play' }, { v: 'stop', label: '■ Stop' }], function (v) {
+      rows.push(Kit.Ch(W('studio.play'), '', [{ v: 'play', label: W('studio.play-2') }, { v: 'stop', label: W('studio.stop') }], function (v) {
         if (v === 'stop') stop();
         else if (v === 'play' && pcm) play(pcm, nm);
       }));
       // the owner's own upload, and (L1, l1-design §4.3) the same file from their library: the
       // pick arrives as the library holds it, so o.library is the only thing that knows where in
       // the design it belongs. With no o.library the row is today's upload row and nothing more.
-      rows.push(Kit.Fi('Your own', function (e) {
+      rows.push(Kit.Fi(W('studio.your-own'), function (e) {
         if (o.upload && e && e.target && e.target.files && e.target.files[0]) o.upload(key, e.target.files[0]);
-      }, up ? up.name + ' · ' + (up.pcm.length / SR).toFixed(1) + ' s' : '', 'audio/*',
+      }, (up ? W('studio.name-value-s', { name: up.name, value: (up.pcm.length / SR).toFixed(1) }) : ''), 'audio/*',
         typeof o.library === 'function' ? { pick: function (pk) { o.library(key, pk); }, play: o.play } : null));
       // the readout: seconds, samples, and the ADPCM bytes the theme will pay for them
-      var rd = 'None';
+      var rd = W('studio.none');
       if (pcm) {
         var secs = pcm.length / SR, by = bytesOf(pcm);
-        rd = secs.toFixed(1) + ' s · ' + pcm.length + ' samples' + (by == null ? '' : ' · ' + by + ' B in the theme');
+        rd = (by == null ? W('studio.value-s-pcms-samples', { value: secs.toFixed(1), pcms: pcm.length }) : W('studio.value-s-pcms-samples-by-b-in-the', { value: secs.toFixed(1), pcms: pcm.length, by: by }));
       }
-      rows.push(Kit.Rd('In the theme', rd, pcm ? 'The length this chime takes once encoded; a longer sound is room the art cannot use.' : 'Nothing chosen for this slot yet.'));
+      rows.push(Kit.Rd(W('studio.in-the-theme'), rd, (pcm ? W('studio.the-length-this-chime-takes-once') : W('studio.nothing-chosen-for-this-slot-yet'))));
       // an upload already at full scale cannot be lifted, only held: a call-out, never a block
-      if (up && peakPinned(up.pcm)) rows.push(Kit.Nt('Headroom', 'This recording reaches full scale: the pane holds it where it is rather than peak-normalising it, so the loudest passages may clip on the glass.'));
+      if (up && peakPinned(up.pcm)) rows.push(Kit.Nt(W('studio.headroom'), W('studio.this-recording-reaches-full-scale')));
     });
     return rows;
   };

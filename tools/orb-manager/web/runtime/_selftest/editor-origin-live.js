@@ -1051,10 +1051,14 @@ async function runFlows(G) {
   // editor's own switch turns the hub light (a theme.ui message up); the hub's switch turns
   // the open editor dark again (a theme.ui message down, to the origin it opened).
   if (want('theme-handoff')) {
+    // closing the pane points the frame at about:blank on the hub's own origin, which Chromium
+    // logs as a sandbox note; that is the close, not this flow, so it happens outside its window
+    await driver.evalIn(page, '(function(){closeThemeEditor();return 1})()').catch(() => null);
+    await sleep(500);
     flowWindows.push({ t0: Date.now(), t1: null });
     const themeOf = (sid) => driver.evalIn(sid, 'document.documentElement.getAttribute("data-theme") || "light"');
     try {
-      await driver.evalIn(page, '(function(){closeThemeEditor();OrbUI.theme.set("dark");return 1})()');
+      await driver.evalIn(page, '(function(){OrbUI.theme.set("dark");return 1})()');
       if (await themeOf(page) !== 'dark') throw new Error('the hub page did not go dark');
       const sid = await openEditorVia('(function(){var row=themeAppsRows.find(function(a){return a.slug==="clock"});' +
         'if(!row)return "no-row";openThemeEditor(row,{});return "clicked";})()', 'ui=dark');
@@ -1070,11 +1074,11 @@ async function runFlows(G) {
       await waitFor('the open editor follows the hub to dark', 15000, async () => (await themeOf(sid)) === 'dark' || null)
         .catch(async () => { throw new Error('the editor stayed ' + await themeOf(sid) + ' after the hub\'s switch'); });
       record('theme-handoff', true, 'hub dark opened the editor dark (?ui=dark); the editor\'s switch turned the hub light; the hub\'s turned the editor dark');
-      await driver.evalIn(page, '(function(){closeThemeEditor();OrbUI.theme.set("light");return 1})()');
     } catch (e) {
       record('theme-handoff', false, String((e && e.message) || e).slice(0, 700));
     }
     flowWindows[flowWindows.length - 1].t1 = Date.now();
+    await driver.evalIn(page, '(function(){OrbUI.theme.set("light");return 1})()').catch(() => null);
   }
 }
 

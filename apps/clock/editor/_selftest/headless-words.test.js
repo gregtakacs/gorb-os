@@ -80,6 +80,27 @@ const entryOf = (k) => D['words:clock@en'][k] || D['words:kit@en'][k] || {};
 const plain = keyed.filter((f) => !/\{[a-z]+\}/.test(JSON.stringify(entryOf(f.key).text || '')));
 const off = plain.filter((f) => W(f.key) !== f.label);
 ok(keyed.every((f) => W.has(f.key)) && !off.length, 'and each keyed row reads its key’s words', off.slice(0, 4).map((f) => f.key + '=' + JSON.stringify(f.label)).join(', '));
+// P1-4 (owner ruling Q8): every field the clock draws has a key, so a translation can reach it
+const unkeyed = [...new Set(A.fields.filter((f) => (f.isRow || f.isHead) && f.label && typeof f.label === 'string' && !f.key).map((f) => f.label))];
+ok(!unkeyed.length, 'every field the clock draws has a words key', unkeyed.length + ': ' + unkeyed.join(' | '));
+// P1-4: every refusal the clock builds carries a code its words file holds (the helper aside)
+{
+  const fs = require('fs'), path = require('path'), ED = path.join(__dirname, '..');
+  const files = ['clock-logic.js', 'clock-host.js', 'stack.js', 'sound-engine.js', 'watch-engine.js'];
+  const bare = [], codes = [];
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(ED, f), 'utf8');
+    src.split('\n').forEach((l, i) => { if (/new Error\(/.test(l) && !/clockRefusal = /.test(l) && !/^\s*: Object\.assign\(new Error\(message\)/.test(l)) bare.push(f + ':' + (i + 1)); });
+    for (const m of src.matchAll(/clockRefusal\('([a-z0-9.-]+)'/g)) codes.push(m[1]);
+  }
+  ok(!bare.length, 'the clock builds no Error but as a coded refusal', bare.join(', '));
+  ok(codes.length >= 8 && codes.every((k) => W.has(k)), 'every clock refusal’s code is in clock-words.en.js (' + codes.length + ')', codes.filter((k) => !W.has(k)).join(', '));
+  // and every key the clock's code names is held (a dynamic family key is checked as a family)
+  const asked = new Set();
+  for (const f of files) for (const m of fs.readFileSync(path.join(ED, f), 'utf8').matchAll(/\bCW(?:\.label|\.hint)?\('([a-z0-9]+(?:\.[a-z0-9-]+)+)'/g)) if (!/[-.]$/.test(m[1])) asked.add(m[1]);   // 'clock.slot-' + k: a family
+  const lacking = [...asked].filter((k) => !W.has(k));
+  ok(asked.size > 900 && !lacking.length, 'every key the clock’s code names is in its words (' + asked.size + ')', lacking.slice(0, 8).join(', '));
+}
 const sws = A.fields.filter((f) => f.isSwatch);
 ok(sws.length > 0, 'the walk meets swatch rows (' + sws.length + ', ' + sws.filter((f) => f.hasLink).length + ' linked)');
 const linked = new Set(A.fields.filter((f) => f.hasLink && f.key).map((f) => f.key + ':' + f.linkText));

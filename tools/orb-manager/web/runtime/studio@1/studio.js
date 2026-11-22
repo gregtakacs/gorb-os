@@ -1171,7 +1171,7 @@
     var fold = function (rows, keep, open, toggle) {
       if (rows.length <= keep) return rows;
       var hid = rows.length - keep;
-      var chip = Object.assign({}, rows[0], { label: '', valText: '', isHead: false, isRow: true, anchor: null, isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
+      var chip = Object.assign({}, rows[0], { key: '', tag: '', label: '', valText: '', isHead: false, isRow: true, anchor: null, isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
         opts: [{ label: (open ? W('studio.less') : W('studio.more-hid', { hid: hid })), bg: '#1c2330', bd: '#2b3540', fg: '#8b98a5', pick: toggle }] });
       return (open ? rows : rows.slice(0, keep)).concat([chip]);
     };

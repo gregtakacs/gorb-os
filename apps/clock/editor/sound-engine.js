@@ -19,6 +19,8 @@
  */
 (function (root) {
   'use strict';
+  // a refusal (§4.2): its code and vars render in words, its message stays the English sentence
+  var clockRefusal = function (code, vars, message) { var e = new Error(message); e.code = code; e.vars = vars || {}; return e; };
   var SR = 22050, TAU = 2 * Math.PI, HP = 350, LOOP_S = 8;
   var RATES = [1, 2, 4, 8];
 
@@ -463,7 +465,7 @@
 
   function renderLoop(id, rate, seed) {
     var v = VOICES[id];
-    if (!v) throw new Error('no tick voice ' + JSON.stringify(id));
+    if (!v) throw clockRefusal('clock.no-tick-voice-stringify', { stringify: JSON.stringify(id) }, 'no tick voice ' + JSON.stringify(id));
     R = Rng(seed === undefined ? 23 : seed);
     var n = LOOP_S * SR;
     if (id === 'geiger') {
@@ -471,7 +473,7 @@
       for (var g = 0; g < k; g++) ev.push([R.uniform(0, LOOP_S), scale(click(2800, 1.5, 1.0, 0.001), R.uniform(0.4, 1.0))]);
       return finishLoop(circ(ev, n));
     }
-    if (voiceRates(id).indexOf(rate) < 0) throw new Error('the ' + v[0] + ' voice has no ' + rate + '-per-second loop');
+    if (voiceRates(id).indexOf(rate) < 0) throw clockRefusal('clock.the-v-voice-has-no-rate-per-second', { v: v[0], rate: rate }, 'the ' + v[0] + ' voice has no ' + rate + '-per-second loop');
     var period = 1 / rate, nb = LOOP_S * rate, ph = R.uniform(0, TAU), evs = [];
     var be = v[2] / rate, jit = v[3], amp = v[4];
     for (var i = 0; i < nb; i++) {
@@ -718,7 +720,7 @@
 
   function renderSound(id, seed) {
     var c = CATALOG[id];
-    if (!c) throw new Error('no catalog sound ' + JSON.stringify(id));
+    if (!c) throw clockRefusal('clock.no-catalog-sound-stringify', { stringify: JSON.stringify(id) }, 'no catalog sound ' + JSON.stringify(id));
     R = Rng(seed === undefined ? 11 : seed);
     var x = c[3]();
     /* Morse symbols keep their exact length: the pattern's timing is their length. */

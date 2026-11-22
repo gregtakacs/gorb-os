@@ -24,8 +24,8 @@ curl -s -m 6 -X POST "http://$IP/api/v1/wifi/ap" -d '{}'; echo
 sleep 2
 echo '=== LAN status mid-AP: station must still be connected + synced ==='
 curl -s -m 6 "http://$IP/api/v1/status" | tr ',' '\n' | grep -E 'state|rssi|synced|assoc_fails|ap"|wifi_reason'
-echo '=== the 5 captive-portal probe endpoints must all 302 -> / ==='
-for u in /generate_204 /hotspot-detect.html /favicon.ico /gen_204 /connect/test.php; do
+echo '=== the 6 captive-portal probe endpoints must all 302 -> / (favicon.ico is the icon, 200 image/png) ==='
+for u in /generate_204 /hotspot-detect.html /gen_204 /connect/test.php /connecttest.txt /redirect; do
   printf '%-22s ' "$u"
   curl -s -m 4 -o /dev/null -w '%{http_code} loc=%{redirect_url}\n' "http://$IP$u"
 done

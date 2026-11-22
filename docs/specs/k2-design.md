@@ -193,7 +193,7 @@ before anything is committed. `Content-Length: 0` with a non-empty-string hash â
 | Class | Routes |
 |---|---|
 | `OPEN` | GET `/`, `/manifest.webmanifest`, `/icon.png`, `/maps.js`, `/api/v1/status`, `/api/v1/sd/preview` |
-| `CAPTIVE` | GET `/generate_204`, `/hotspot-detect.html`, `/favicon.ico`, `/gen_204`, `/connect/test.php` |
+| `CAPTIVE` | GET `/generate_204`, `/hotspot-detect.html`, `/favicon.ico`, `/gen_204`, `/connect/test.php`, `/connecttest.txt`, `/redirect` (Windows' NCSI pair, bench integration-9b note) |
 | `PAIRING` | POST `/api/v1/pair/begin`, `/api/v1/pair/reveal`, `/api/v1/pair/wait` |
 | `WIFI_SETUP` | GET `/api/v1/wifi/scan`, POST `/api/v1/wifi/join`, POST `/api/v1/wifi/ap` |
 | `WIFI` | POST `/api/v1/wifi/mode`, POST `/api/v1/reprov` |

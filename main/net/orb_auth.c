@@ -237,6 +237,8 @@ static const orb_route_t ROUTES[] = {
     { "/favicon.ico",              ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
     { "/gen_204",                  ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
     { "/connect/test.php",         ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
+    { "/connecttest.txt",          ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
+    { "/redirect",                 ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
     { "/api/v1/pair/begin",        ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
     { "/api/v1/pair/reveal",       ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
     { "/api/v1/pair/wait",         ORB_AUTH_M_POST, ORB_AUTH_PAIRING },

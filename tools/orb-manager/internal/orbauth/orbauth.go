@@ -720,6 +720,8 @@ var Routes = []Route{
 	{"/favicon.ico", http.MethodGet, ClassCaptive},
 	{"/gen_204", http.MethodGet, ClassCaptive},
 	{"/connect/test.php", http.MethodGet, ClassCaptive},
+	{"/connecttest.txt", http.MethodGet, ClassCaptive},
+	{"/redirect", http.MethodGet, ClassCaptive},
 	{"/api/v1/pair/begin", http.MethodPost, ClassPairing},
 	{"/api/v1/pair/reveal", http.MethodPost, ClassPairing},
 	{"/api/v1/pair/wait", http.MethodPost, ClassPairing},

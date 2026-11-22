@@ -10335,6 +10335,19 @@ static esp_err_t h_captive(httpd_req_t *req)
     return gate_send_portal(req, s_ap_up ? NET_GATE_AP_IP : "");
 }
 
+/* GET /favicon.ico: the orb's icon. It used to ride the captive probes' 302, so a browser on the
+ * setup hotspot followed it to / and got the 8,370 B setup page back as its icon, 200 (bench
+ * integration-9b note). A browser's own icon fetch is not a probe that decides a network; the
+ * PNG is what /icon.png serves (browsers take a PNG under this name). Still CAPTIVE in
+ * orb_auth.c's table: a phone asks it under whatever Host it guessed. */
+static esp_err_t h_favicon(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "image/png");
+    httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
+    return send_blob(req, "GET /favicon.ico", icon_png_start,
+                     (size_t)(icon_png_end - icon_png_start));
+}
+
 /* --------------------------------------------------------------------------
  * Bring-up
  * ------------------------------------------------------------------------ */
@@ -10552,7 +10565,7 @@ static esp_err_t net_start_httpd(void)
      * eight routes; with gal5 and §67.11 beside them (the integration-9 merge) the textual
      * count is 88, so the ceiling moves to 96, where the same one-quiet-404-away reasoning
      * has always put it. The clock bench's /api/v1/debug/frames (integration-9b) is the
-     * 89th, under it. */
+     * 89th, under it; Windows' two captive probes (/connecttest.txt, /redirect) make 91. */
     cfg.max_uri_handlers  = 96;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
@@ -10774,12 +10787,17 @@ static esp_err_t net_start_httpd(void)
         /* Android + iOS/macOS captive-portal probes (see h_captive). The last two
          * are Firefox's network-check and the old-Chromium/Kindle endpoint: a phone
          * that finds them covered pops its own "Sign in to network" notification,
-         * which is the whole point of the DNS responder above. */
+         * which is the whole point of the DNS responder above. Windows' NCSI asks
+         * /connecttest.txt and, once it has decided there is a portal, opens /redirect:
+         * both get the same 302 (bench integration-9b note: connecttest.txt was 404).
+         * /favicon.ico is the icon (h_favicon), not a probe. */
         { .uri = "/generate_204",      .method = HTTP_GET, .handler = h_captive },
         { .uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = h_captive },
-        { .uri = "/favicon.ico",       .method = HTTP_GET, .handler = h_captive },
+        { .uri = "/favicon.ico",       .method = HTTP_GET, .handler = h_favicon },
         { .uri = "/gen_204",           .method = HTTP_GET, .handler = h_captive },
         { .uri = "/connect/test.php",  .method = HTTP_GET, .handler = h_captive },
+        { .uri = "/connecttest.txt",   .method = HTTP_GET, .handler = h_captive },
+        { .uri = "/redirect",          .method = HTTP_GET, .handler = h_captive },
         /* K2 (k2-3): the pairing handshake, the PAIRED list, API keys and the two
          * control doors.  Their classes live in orb_auth.c's ROUTES table, next to
          * these rows in every honest reading of the pairing. */

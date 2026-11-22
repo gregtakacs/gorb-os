@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""host_vendored_shelf_test.py — vendored shelf apps, every refusal (docs/specs/vendored-shelf-design.md).
+
+Run:  python3 tools/host_vendored_shelf_test.py [--mutations]
+Exit 0 = every case ok. The suite stops at the first FAIL.
+
+A vendored shelf app is a built .orbapp committed under tools/orb-manager/apps/ with no source
+in this tree, held to its row in vendored.json. The app under test is a STAND-IN, never a real
+vendored app: tests/fixtures/pagefix (a page app, the gallery's shape) copied to a scratch
+directory, renamed `vendor_standin`, given an os_min, and packed by this tree's own SDK. Nothing
+the suite builds is written into this checkout.
+
+Each case builds a throw-away gorb-os root — the tools under test copied from tools/, the SDK
+from apps/sdk/, an empty shelf, a git history where ruling 39 needs one — and runs the real
+commands there as subprocesses: tools/vendor_app.py, tools/make_factory_apps.py --check (the
+check `make check-apps` runs) and tools/check_app_versions.py. The refusals: sha mismatch,
+stamp mismatch, serial mismatch, os_min mismatch, a shelf file with no row, a row with no file,
+a slug that collides with an in-tree app (in the helper and in the check), changed bytes under
+an unraised version (in the helper and against the last release tag), a signed input and a
+signed committed file, a damaged trailer, an unreadable file, a page member the orb cannot
+serve, a region stamp that names another app, and a malformed manifest.
+
+--mutations removes each guard in turn from a private copy of the tools and expects the suite
+to fail: an uncaught mutant is a rule nobody is enforcing.
+"""
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pagefix")
+TOOLS = ("vendored_apps.py", "vendor_app.py", "make_factory_apps.py", "check_app_versions.py",
+         "orbapp.py", "orbsign.py")
+SLUG = "vendor_standin"
+SHELF = os.path.join("tools", "orb-manager", "apps")
+MANIFEST = os.path.join(SHELF, "vendored.json")
+GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+D = tempfile.mkdtemp(prefix="vendored-shelf-")
+TOOLS_SRC = os.environ.get("VENDORED_TOOLS_SRC", HERE)    # --mutations points this at a mutant
+
+sys.path.insert(0, HERE)
+import orbapp                       # noqa: E402  (the writer, for the hand-made bad regions)
+
+
+def run(cmd, cwd, check=False):
+    r = subprocess.run(cmd, cwd=cwd, env=GIT_ENV, capture_output=True, text=True, timeout=120)
+    if check:
+        assert r.returncode == 0, "%s: %s%s" % (" ".join(cmd), r.stdout, r.stderr)
+    return r.returncode, r.stdout + r.stderr
+
+
+# ---- the stand-in ------------------------------------------------------------------------
+
+def standin(name, version, page_extra=b"", os_min="v1.9.0"):
+    """The stand-in container: pagefix renamed, re-versioned, packed by this tree's SDK."""
+    src = os.path.join(D, "src-" + name)
+    shutil.copytree(FIXTURE, src)
+    with open(os.path.join(src, "app.json")) as f:
+        m = json.load(f)
+    m.update(slug=SLUG, title="Vendor stand-in")
+    if os_min:
+        m["os_min"] = os_min
+    with open(os.path.join(src, "app.json"), "w") as f:
+        json.dump(m, f)
+    with open(os.path.join(src, "version.txt"), "w") as f:
+        f.write(version + "\n")
+    with open(os.path.join(src, "page", "index.html"), "ab") as f:
+        f.write(page_extra)
+    out = os.path.join(D, "out-" + name)
+    run([sys.executable, os.path.join(ROOT, "apps", "sdk", "orbsdk.py"), "pack", src, "-o", out], ROOT, check=True)
+    with open(os.path.join(out, SLUG + ".orbapp"), "rb") as f:
+        blob = f.read()
+    path = os.path.join(D, name + ".orbapp")       # an input not filed under its slug, on purpose
+    with open(path, "wb") as f:
+        f.write(blob)
+    return path, blob
+
+
+def handmade(name, members, version="v1.0.0"):
+    """A container with a hand-built region, through the tree's one writer: for the region
+    refusals the SDK would never write."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for n, data, ct in members:
+            info = zipfile.ZipInfo(n, date_time=(2026, 1, 1, 0, 0, 0))
+            zf.writestr(info, data, compress_type=ct)
+    td = os.path.join(D, "hand-" + name)
+    os.makedirs(td)
+    p = os.path.join(td, SLUG + ".orbapp")
+    orbapp.write_container(p, SLUG, "Vendor stand-in", editor=buf.getvalue(), version=version,
+                           serial=orbapp.serial_of_version(version))
+    return p
+
+
+def stamp(slug=SLUG, version="v1.0.0"):
+    return ("window.__ORB_APP = %s;\n" % json.dumps({"slug": slug, "version": version, "os_min": "v1.9.0"},
+                                                    sort_keys=True)).encode()
+
+
+# ---- a throw-away gorb-os root -------------------------------------------------------------
+
+N = [0]
+
+
+def make_root(in_tree=()):
+    """tools/ (the tools under test), apps/sdk/, an empty shelf with an empty manifest, and an
+    apps/<slug>/app.json for every slug in `in_tree` (no source: only the slug claim)."""
+    N[0] += 1
+    d = os.path.join(D, "root%d" % N[0])
+    os.makedirs(os.path.join(d, "tools"))
+    for t in TOOLS:
+        shutil.copyfile(os.path.join(TOOLS_SRC, t), os.path.join(d, "tools", t))
+    shutil.copytree(os.path.join(ROOT, "apps", "sdk"), os.path.join(d, "apps", "sdk"))
+    os.makedirs(os.path.join(d, SHELF))
+    with open(os.path.join(d, MANIFEST), "w") as f:
+        f.write('{"format": 1, "apps": []}\n')
+    for s in in_tree:
+        os.makedirs(os.path.join(d, "apps", s))
+        with open(os.path.join(d, "apps", s, "app.json"), "w") as f:
+            json.dump({"slug": s, "title": s, "shelf": False}, f)
+    return d
+
+
+def vendor(d, path, *extra):
+    return run([sys.executable, "tools/vendor_app.py", path, "--source", "test fixture build"] + list(extra), d)
+
+
+def check(d):
+    """make_factory_apps.py --check with no source app: the vendored verdict alone."""
+    return run([sys.executable, "tools/make_factory_apps.py", "--check"], d)
+
+
+def rows(d):
+    with open(os.path.join(d, MANIFEST)) as f:
+        return json.load(f)["apps"]
+
+
+def set_rows(d, rs):
+    with open(os.path.join(d, MANIFEST), "w") as f:
+        json.dump({"format": 1, "apps": rs}, f)
+
+
+def shelf_file(d):
+    return os.path.join(d, SHELF, SLUG + ".orbapp")
+
+
+def git(d, *args):
+    run(["git"] + list(args), d, check=True)
+
+
+def commit(d, msg, tag=None):
+    git(d, "add", "-A")
+    git(d, "commit", "-qm", msg)
+    if tag:
+        git(d, "tag", tag)
+
+
+class Suite:
+    def __init__(self):
+        self.n = 0
+
+    def ok(self, case, cond, detail=""):
+        if not cond:
+            print("FAIL  %s%s" % (case, (" — " + detail[-600:]) if detail else ""))
+            print("      (%d assertions passed before it)" % self.n)
+            sys.exit(1)
+        self.n += 1
+        print("ok    %s" % case)
+
+    def refused(self, case, rc_out, needle):
+        rc, out = rc_out
+        self.ok(case, rc != 0 and needle in out, "rc %d, wanted %r in:\n%s" % (rc, needle, out))
+
+    def passes(self, case, rc_out, needle=""):
+        rc, out = rc_out
+        self.ok(case, rc == 0 and needle in out, "rc %d:\n%s" % (rc, out))
+
+
+def p256_key(path):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    k = ec.generate_private_key(ec.SECP256R1())
+    with open(path, "wb") as f:
+        f.write(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption()))
+
+
+def cases(s):
+    a_path, a_blob = standin("a", "v1.0.0")
+    b_path, b_blob = standin("b", "v1.0.0", page_extra=b"<!-- other bytes -->\n")
+    c_path, c_blob = standin("c", "v1.0.1", page_extra=b"<!-- other bytes -->\n")
+    s.ok("the stand-ins differ in bytes", len({a_blob, b_blob, c_blob}) == 3)
+
+    # 1. the helper vendors the stand-in, and the check holds it
+    d = make_root()
+    s.passes("vendor_app.py vendors an unsigned page app", vendor(d, a_path), "vendored %s v1.0.0 (added)" % SLUG)
+    r = rows(d)
+    s.ok("one row, read from the container", len(r) == 1 and r[0] == {
+        "slug": SLUG, "version": "v1.0.0", "sha256": hashlib.sha256(a_blob).hexdigest(),
+        "source": "test fixture build", "licence": "proprietary, free to use with gorb-os",
+        "os_min": "v1.9.0"}, json.dumps(r))
+    s.ok("the bytes are copied in unchanged, under the slug", open(shelf_file(d), "rb").read() == a_blob)
+    s.passes("make_factory_apps.py --check holds the vendored row", check(d), "vendored 1: %s v1.0.0" % SLUG)
+    s.passes("re-vendoring the same bytes rewrites the row only", vendor(d, a_path, "--licence", "another licence"),
+             "row updated (same bytes)")
+    s.ok("the licence came from --licence", rows(d)[0]["licence"] == "another licence")
+    s.refused("new bytes under the same version are refused by the helper", vendor(d, b_path),
+              "new bytes under a version that is not higher")
+    s.ok("and nothing was written", open(shelf_file(d), "rb").read() == a_blob)
+    s.passes("a raised version replaces the row", vendor(d, c_path), "replaced v1.0.0")
+    s.passes("the check holds the replacement", check(d), "vendored 1: %s v1.0.1" % SLUG)
+
+    # 2. sha mismatch: other valid bytes under the row
+    d = make_root()
+    vendor(d, a_path)
+    with open(shelf_file(d), "wb") as f:
+        f.write(b_blob)
+    s.refused("sha mismatch", check(d), "the bytes moved — re-vendor it")
+
+    # 3. stamp mismatch: the row's version is not the header's, the sha still matches
+    d = make_root()
+    vendor(d, a_path)
+    r = rows(d)
+    r[0]["version"] = "v1.0.1"
+    set_rows(d, r)
+    s.refused("stamp mismatch", check(d), "is stamped v1.0.0+")
+
+    # 4. os_min mismatch
+    r[0]["version"], r[0]["os_min"] = "v1.0.0", None
+    set_rows(d, r)
+    s.refused("os_min mismatch", check(d), "region says os_min v1.9.0 and vendored.json says None")
+
+    # 5. a shelf file with no row
+    d = make_root()
+    vendor(d, a_path)
+    set_rows(d, [])
+    s.refused("a vendored file without a manifest row", check(d), "has no row in vendored.json")
+
+    # 6. a row with no file
+    d = make_root()
+    vendor(d, a_path)
+    os.remove(shelf_file(d))
+    s.refused("a row without its file", check(d), "and %s is missing" % os.path.join(SHELF, SLUG + ".orbapp"))
+
+    # 7. slug collision, in the helper and in the check
+    d = make_root(in_tree=(SLUG,))
+    s.refused("the helper refuses a slug that is an in-tree app", vendor(d, a_path), "is the slug of apps/%s/" % SLUG)
+    s.ok("and writes nothing", not os.path.exists(shelf_file(d)) and rows(d) == [])
+    d = make_root()
+    vendor(d, a_path)
+    os.makedirs(os.path.join(d, "apps", SLUG))
+    with open(os.path.join(d, "apps", SLUG, "app.json"), "w") as f:
+        json.dump({"slug": SLUG, "title": "x", "shelf": False}, f)
+    rc, out = run([sys.executable, "-c", "import sys; sys.path.insert(0, 'tools'); import vendored_apps as v; "
+                   "e = v.verify('.', set()); print('\\n'.join(e)); sys.exit(1 if e else 0)"], d)
+    s.refused("the check refuses a row whose slug is an in-tree app", (rc, out), "a source-built app is never vendored")
+
+    # 8. ruling 39: changed bytes under an unraised version, against the last release tag
+    d = make_root()
+    git(d, "init", "-q", "-b", "main")
+    git(d, "config", "user.name", "Vendored Test")
+    git(d, "config", "user.email", "vendored-test@example.invalid")
+    vendor(d, a_path)
+    commit(d, "v1.0.0", "v1.0.0")
+    s.passes("unchanged bytes pass ruling 39", run([sys.executable, "tools/check_app_versions.py"], d),
+             "app versions: 2 checked against v1.0.0")
+    with open(shelf_file(d), "wb") as f:
+        f.write(b_blob)
+    r = rows(d)
+    r[0]["sha256"] = hashlib.sha256(b_blob).hexdigest()
+    set_rows(d, r)
+    s.passes("the hand-made row is otherwise sound", check(d))
+    s.refused("changed bytes under the tag's version are refused",
+              run([sys.executable, "tools/check_app_versions.py"], d),
+              "%s (vendored) changed since v1.0.0 but its version is v1.0.0" % SLUG)
+    vendor(d, c_path)
+    s.passes("a raised row passes", run([sys.executable, "tools/check_app_versions.py"], d))
+    r = rows(d)
+    r[0]["version"] = "v0.9.9"
+    set_rows(d, r)
+    s.refused("a lowered row is refused", run([sys.executable, "tools/check_app_versions.py"], d),
+              "its version is v0.9.9, the same as or lower than v1.0.0")
+    set_rows(d, [{"slug": SLUG, "version": "v1", "sha256": "0" * 64, "source": "x", "licence": "x", "os_min": None}])
+    s.refused("ruling 39 refuses a malformed manifest", run([sys.executable, "tools/check_app_versions.py"], d),
+              "version 'v1' is not vX.Y.Z")
+
+    # 9. signed inputs: refused, stripped on request, a damaged trailer refused either way
+    key = os.path.join(D, "test-app-key.pem")
+    p256_key(key)
+    signed = os.path.join(D, "signed.orbapp")
+    run([sys.executable, os.path.join(ROOT, "tools", "orbsign.py"), "sign-app", "--key", key, a_path, signed], ROOT, check=True)
+    sblob = open(signed, "rb").read()
+    s.ok("the signed input carries a trailer", sblob.startswith(a_blob) and sblob.endswith(b"ORBSIG01"))
+    d = make_root()
+    s.refused("a signed input is refused", vendor(d, signed), "is signed: the shelf holds the UNSIGNED build")
+    s.ok("and writes nothing", not os.path.exists(shelf_file(d)))
+    s.passes("--strip-signature vendors the body", vendor(d, signed, "--strip-signature"), "(added)")
+    s.ok("the committed bytes are the unsigned build", open(shelf_file(d), "rb").read() == a_blob)
+    with open(shelf_file(d), "wb") as f:
+        f.write(sblob)
+    r = rows(d)
+    r[0]["sha256"] = hashlib.sha256(sblob).hexdigest()
+    set_rows(d, r)
+    s.refused("a signed committed file is refused by the check", check(d), "ends in a signature trailer")
+    damaged = os.path.join(D, "damaged.orbapp")
+    with open(damaged, "wb") as f:
+        f.write(sblob[:-12] + b"\0\0\0\0" + sblob[-8:])
+    d = make_root()
+    s.refused("a damaged trailer is refused even with --strip-signature", vendor(d, damaged, "--strip-signature"),
+              "the signature trailer is damaged")
+
+    # 10. unreadable inputs and regions the orb cannot serve
+    d = make_root()
+    torn = os.path.join(D, "torn.orbapp")
+    with open(torn, "wb") as f:
+        f.write(a_blob[:-100])
+    s.refused("a torn container is refused", vendor(d, torn), "does not read back with tools/orbapp.py")
+    junk = os.path.join(D, "junk.orbapp")
+    with open(junk, "wb") as f:
+        f.write(b"not a container at all" * 10)
+    s.refused("a non-container is refused", vendor(d, junk), "is not an app this tree reads")
+    stored = handmade("stored", [("orb-app.js", stamp(), zipfile.ZIP_STORED),
+                                 ("page/index.html", b"<p>hi</p>", zipfile.ZIP_STORED)])
+    s.refused("a stored page member is refused", vendor(d, stored), "is not deflated, the one kind the orb serves")
+    badpath = handmade("badpath", [("orb-app.js", stamp(), zipfile.ZIP_STORED),
+                                   ("page/.hidden", b"x", zipfile.ZIP_DEFLATED)])
+    s.refused("a page path the orb refuses is refused", vendor(d, badpath), "is not a path the orb serves")
+    other = handmade("other", [("orb-app.js", stamp(slug="gallery"), zipfile.ZIP_STORED),
+                               ("page/index.html", b"<p>hi</p>", zipfile.ZIP_DEFLATED)])
+    s.refused("a region stamp naming another app is refused", vendor(d, other), "region stamp names gallery v1.0.0")
+    nostamp = handmade("nostamp", [("page/index.html", b"<p>hi</p>", zipfile.ZIP_DEFLATED)])
+    s.refused("a region with no stamp is refused", vendor(d, nostamp), "carries no orb-app.js stamp")
+    good = handmade("good", [("orb-app.js", stamp(), zipfile.ZIP_STORED),
+                             ("page/index.html", b"<p>hi</p>", zipfile.ZIP_DEFLATED)])
+    s.passes("the same hand-made shape, done right, is accepted", vendor(d, good), "(added)")
+
+    # 11. a malformed manifest fails the check
+    d = make_root()
+    vendor(d, a_path)
+    base = rows(d)[0]
+    for what, bad, needle in (
+            ("an unknown key", [dict(base, extra=1)], "a row is exactly"),
+            ("a missing key", [{k: v for k, v in base.items() if k != "licence"}], "a row is exactly"),
+            ("a duplicate slug", [base, base], "the slug is listed twice"),
+            ("a bad version", [dict(base, version="1.0.0")], "is not vX.Y.Z"),
+            ("a bad sha", [dict(base, sha256="ABC")], "64 lower-case hex"),
+            ("an empty source", [dict(base, source=" ")], "source is empty"),
+            ("a bad os_min", [dict(base, os_min="1.9")], "neither null nor a release")):
+        set_rows(d, bad)
+        s.refused("a malformed manifest: " + what, check(d), needle)
+    with open(os.path.join(d, MANIFEST), "w") as f:
+        f.write('{"format": 2, "apps": []}')
+    s.refused("a manifest of another format", check(d), "this tree reads format 1")
+
+
+# ---- --mutations ---------------------------------------------------------------------------
+
+MUTANTS = [
+    ("vendored_apps.py", "sha mismatch", 'if got != row["sha256"]:', "if False:"),
+    ("vendored_apps.py", "stamp mismatch", 'if not stamped(info["stamp"], row["version"]):', "if False:"),
+    ("vendored_apps.py", "os_min mismatch", 'if info["os_min"] != row["os_min"]:', "if False:"),
+    ("vendored_apps.py", "row without file", "if not os.path.exists(path):\n            errs.append",
+     "if False:\n            errs.append"),
+    ("vendored_apps.py", "file without row", "if slug not in built and slug not in named:", "if False:"),
+    ("vendored_apps.py", "collision in the check", 'if r["slug"] in in_tree:', "if False:"),
+    ("vendored_apps.py", "signed committed file", "if has_trailer(data):", "if False:"),
+    ("vendored_apps.py", "deflated page", "if info.compress_type != zipfile.ZIP_DEFLATED:", "if False:"),
+    ("vendored_apps.py", "page path", "if not orbsdk.page_path_ok(", "if False and not orbsdk.page_path_ok("),
+    ("vendored_apps.py", "region stamp", 'if stamp.get("slug") != slug or stamp.get("version") != base:', "if False:"),
+    ("vendored_apps.py", "no stamp", "if stamp is None:\n        raise", "if False:\n        raise"),
+    ("vendored_apps.py", "duplicate slug", 'if r["slug"] in seen:', "if False:"),
+    ("vendored_apps.py", "row keys", "if set(r) != set(KEYS):", "if False:"),
+    ("vendored_apps.py", "manifest format", 'if doc["format"] != FORMAT:', "if False:"),
+    ("vendored_apps.py", "read_container", "h, _st, _g, _a = orbapp.read_container(path)",
+     'h = dict(h, editor=data[h["editor_off"]:h["editor_off"] + h["editor_size"]])'),
+    ("vendor_app.py", "collision in the helper", 'if slug in va.tree_slugs(root):', "if False:"),
+    ("vendor_app.py", "signed input", "        if not strip:\n", "        if False:\n"),
+    ("vendor_app.py", "same version new bytes", 'if old is not None and old["sha256"] != row["sha256"] and \\',
+     'if False and \\'),
+    ("vendor_app.py", "damaged trailer", "    except orbsign.Verdict as v:\n        raise",
+     "    except orbsign.Verdict as v:\n        return data\n        raise"),
+    ("check_app_versions.py", "vendored refs", "    for r in vendored_apps.load(ROOT):\n",
+     "    for r in []:\n"),
+    ("make_factory_apps.py", "the check runs the verdict", "bad = vendored_apps.verify(root, set(files) | set(held))",
+     "bad = []"),
+]
+
+
+def mutations():
+    caught = 0
+    for f, what, old, new in MUTANTS:
+        src = open(os.path.join(HERE, f)).read()
+        if src.count(old) != 1:
+            print("BAD MUTANT  %s: %r appears %d times in %s" % (what, old, src.count(old), f))
+            return 1
+        md = tempfile.mkdtemp(prefix="vendored-mut-")
+        for t in TOOLS:
+            shutil.copyfile(os.path.join(HERE, t), os.path.join(md, t))
+        with open(os.path.join(md, f), "w") as fh:
+            fh.write(src.replace(old, new))
+        r = subprocess.run([sys.executable, os.path.abspath(__file__)], capture_output=True, text=True,
+                           env=dict(os.environ, VENDORED_TOOLS_SRC=md), timeout=600)
+        shutil.rmtree(md, ignore_errors=True)
+        fails = [ln for ln in r.stdout.splitlines() if ln.startswith("FAIL")]
+        if r.returncode == 0:
+            print("SURVIVED  %s (%s)" % (what, f))
+            continue
+        caught += 1
+        print("caught    %s (%s): %s" % (what, f, fails[0] if fails else r.stdout[-200:]))
+    print("%d/%d mutants caught" % (caught, len(MUTANTS)))
+    return 0 if caught == len(MUTANTS) else 1
+
+
+def main():
+    if "--mutations" in sys.argv[1:]:
+        return mutations()
+    s = Suite()
+    try:
+        cases(s)
+    finally:
+        shutil.rmtree(D, ignore_errors=True)
+    print("%d assertions ok" % s.n)
+    print("ALL PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

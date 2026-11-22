@@ -46,6 +46,14 @@ _sdk = importlib.util.spec_from_file_location(
 orbsdk = importlib.util.module_from_spec(_sdk)
 _sdk.loader.exec_module(orbsdk)
 
+# Vendored shelf apps (docs/specs/vendored-shelf-design.md): built elsewhere, committed as
+# built containers beside the ones below, and held to tools/orb-manager/apps/vendored.json
+# instead of to a source this tree does not have. This file never writes one; --check runs
+# that module's verdict with its own.
+_va = importlib.util.spec_from_file_location("vendored_apps", os.path.join(HERE, "vendored_apps.py"))
+vendored_apps = importlib.util.module_from_spec(_va)
+_va.loader.exec_module(vendored_apps)
+
 APPS_DIR = os.path.normpath(os.path.join(HERE, os.pardir, "apps"))
 
 OUT_DIR = os.path.join(HERE, "..", "tools", "orb-manager", "apps")
@@ -137,9 +145,19 @@ def main():
             if have != blob:
                 sys.stderr.write("%s.orbapp is stale — run tools/make_factory_apps.py\n" % slug)
                 rc = 1
+        # the vendored half: every shelf file no source here builds needs its row, and every
+        # row its file, its sha256, its stamp and a clean read (held apps are refused above)
+        root = os.path.normpath(os.path.join(HERE, os.pardir))
+        bad = vendored_apps.verify(root, set(files) | set(held))
+        for b in bad:
+            sys.stderr.write("refused: %s\n" % b)
+            rc = 1
         if rc == 0:
-            print("seed containers fresh (%d containers: %s)"
-                  % (len(files), ", ".join("%s %d B" % (k, len(v)) for k, v in files.items())))
+            rows = vendored_apps.load(root)
+            print("seed containers fresh (%d containers: %s)%s"
+                  % (len(files), ", ".join("%s %d B" % (k, len(v)) for k, v in files.items()),
+                     "; vendored %d: %s" % (len(rows), ", ".join("%s %s" % (r["slug"], r["version"]) for r in rows))
+                     if rows else "; vendored none"))
         return rc
     os.makedirs(OUT_DIR, exist_ok=True)
     for slug, blob in files.items():

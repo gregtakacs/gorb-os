@@ -93,12 +93,27 @@ func TestExtractEditorsMatchesWhatTheHubServes(t *testing.T) {
 	want := []string{"clock.orbapp:ok", "color_picker.orbapp:no-editor",
 		"flights.orbapp:ok", "pomodoro.orbapp:ok",
 		"radar.orbapp:ok", "weather.orbapp:ok"}
+	// A vendored shelf app (apps/vendored.json, docs/specs/vendored-shelf-design.md) has no
+	// source here to pin a status by name: its row is "ok" when its region is an editor and
+	// "no-editor" when it ships a page (or nothing), which is what extract.go is for.
+	for _, r := range vendoredRows(t) {
+		want = append(want, r.Slug+".orbapp:"+vendoredStatus(t, r.Slug))
+	}
+	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("rows = %v, want %v", got, want)
 	}
 	for _, f := range want {
 		if strings.HasSuffix(f, ":ok") {
 			checkExtractedApp(t, out, rows[strings.TrimSuffix(f, ":ok")])
+		}
+	}
+	// a vendored page app keeps the hub's page handling: passed over as a page, not an archive
+	for _, r := range vendoredRows(t) {
+		row := rows[r.Slug+".orbapp"]
+		if row.Status == "no-editor" && row.Reason != "this app ships a page, not an editor" &&
+			row.Reason != "this app ships no editor" {
+			t.Errorf("the vendored %s row says %q", r.Slug, row.Reason)
 		}
 	}
 	// stdout is one line per app: the status, then the app or the reason. The clock's line is

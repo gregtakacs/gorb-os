@@ -46,6 +46,7 @@ _ck = importlib.util.spec_from_file_location(
 check_app_versions = importlib.util.module_from_spec(_ck)
 _ck.loader.exec_module(check_app_versions)
 parse_version = check_app_versions.parse_version
+vendored_apps = check_app_versions.vendored_apps
 
 _oa = importlib.util.spec_from_file_location(
     "orbapp", os.path.join(HERE, "orbapp.py"))
@@ -75,8 +76,16 @@ def git_text(root, *args):
     return None if raw is None else raw.decode("utf-8", "replace")
 
 
+def vendored_version(root, rev, slug):
+    """A vendored app's version in REV's vendored.json, or None (no manifest there, no row)."""
+    raw = git_show(root, rev, vendored_apps.MANIFEST_GIT)
+    return check_app_versions.vendored_version(None if raw is None else raw.decode("utf-8", "replace"), slug)
+
+
 def shelf_apps(root, tag):
-    """(slug, version, container bytes-or-None) for every shelf app in the tag's tree, by slug."""
+    """(slug, version, container bytes-or-None, vendored) for every shelf app in the tag's tree,
+    by slug: each "shelf": true app of apps/, and each row of the tag's vendored.json
+    (docs/specs/vendored-shelf-design.md), whose version is its row's."""
     out = []
     raw = git_bytes(root, "ls-tree", "--name-only", tag, "apps/") or b""
     for entry in raw.decode("utf-8", "replace").splitlines():
@@ -95,8 +104,21 @@ def shelf_apps(root, tag):
         ver = git_show(root, tag, "apps/%s/version.txt" % slug)
         ver = "absent" if ver is None else ver.decode("utf-8", "replace").strip()
         blob = git_show(root, tag, "%s/%s.orbapp" % (SHELF_DIR, slug))
-        out.append((slug, ver, blob))
-    return sorted(out)
+        out.append((slug, ver, blob, False))
+    raw = git_show(root, tag, vendored_apps.MANIFEST_GIT)
+    if raw is not None:
+        try:
+            rows = vendored_apps.parse_manifest(raw.decode("utf-8", "replace"))
+        except vendored_apps.VendorError as e:
+            # the tag's own manifest is broken: every row is unknown, so the release fails
+            rows = [{"slug": "vendored.json", "version": "absent", "error": str(e)}]
+        for r in rows:
+            if "error" in r:
+                out.append((r["slug"], r["version"], None, r["error"]))
+                continue
+            blob = git_show(root, tag, "%s/%s.orbapp" % (SHELF_DIR, r["slug"]))
+            out.append((r["slug"], r["version"], blob, True))
+    return sorted(out, key=lambda t: t[0])
 
 
 def previous_release(root, tag):
@@ -126,15 +148,23 @@ def stamped(hdr_v, ver):
     return hdr_v == ver or hdr_v.startswith(ver + "+")
 
 
-def judge(root, tag, prev, slug, ver, blob):
+def judge(root, tag, prev, slug, ver, blob, vendored=False):
     """The verdict for one app before any request: has its version gone up, and do its bytes
-    answer to that promise? Returns (header, None) for a raised app or (None, outcome line)."""
+    answer to that promise? Returns (header, None) for a raised app or (None, outcome line).
+    A vendored app's version, then and now, is its row's in vendored.json; a string in place of
+    `vendored` is the tag's manifest refusing to parse."""
+    if isinstance(vendored, str):
+        return None, "failed: %s" % vendored
     cur = parse_version(ver)
     if cur is None:
-        return None, "failed: version.txt says %s, which is not vX.Y.Z" % ver
+        return None, "failed: %s says %s, which is not vX.Y.Z" % (
+            "vendored.json" if vendored else "version.txt", ver)
     if prev:
-        at = git_show(root, prev, "apps/%s/version.txt" % slug)
-        at = None if at is None else at.decode("utf-8", "replace").strip()
+        if vendored:
+            at = vendored_version(root, prev, slug)
+        else:
+            at = git_show(root, prev, "apps/%s/version.txt" % slug)
+            at = None if at is None else at.decode("utf-8", "replace").strip()
         prev_k = parse_version(at or "")
         if at is not None and prev_k is not None:
             if cur == prev_k:
@@ -150,6 +180,9 @@ def judge(root, tag, prev, slug, ver, blob):
     except ValueError as e:
         return None, "failed: %s.orbapp: %s" % (slug, e)
     if hdr["slug"] != slug or not stamped(hdr.get("version") or "", ver):
+        if vendored:
+            return None, ("failed: the shelf container says %s %s, vendored.json says %s %s: "
+                          "re-vendor it (tools/vendor_app.py)" % (hdr["slug"], hdr.get("version") or "", slug, ver))
         return None, ("failed: the shelf container says %s %s, apps/%s/version.txt says %s: "
                       "run make apps" % (hdr["slug"], hdr.get("version") or "", slug, ver))
     return hdr, None
@@ -226,8 +259,8 @@ def main(argv=None):
     # failure and must not hide behind a site's silence
     rows = []                                    # [slug, version, outcome], slug order
     raised = []                                  # (row index, slug, container bytes)
-    for slug, ver, blob in shelf_apps(root, a.tag):
-        hdr, verdict = judge(root, a.tag, prev, slug, ver, blob)
+    for slug, ver, blob, vendored in shelf_apps(root, a.tag):
+        hdr, verdict = judge(root, a.tag, prev, slug, ver, blob, vendored)
         if verdict:
             rows.append([slug, ver, verdict])
         else:

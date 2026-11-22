@@ -2727,7 +2727,9 @@ class Component extends DCLogic {
       let c = document.createElement('canvas'); c.width = w; c.height = hh;
       if (K === 1) c.getContext('2d').drawImage(h.sp.c, 0, 0);
       else { const cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(h.sp.c, 0, 0, w, hh); }
-      if (h.art) { const t = this.trimArt3(c, px, py); c = t.c; w = t.w; hh = t.h; px = t.px; py = t.py; }
+      // a picture hand, and a drawn hand the generator or an outline drew (hand-gen step 3), ship
+      // trimmed; today's drawn hands keep their planes, so their bakes keep their bytes
+      if (h.art || h.trim) { const t = this.trimArt3(c, px, py); c = t.c; w = t.w; hh = t.h; px = t.px; py = t.py; }
       oth += w * hh * 3;
       /* The id is the hand's name in depthOrder: without it the baker could not find a slot
        * hand in the author's stack, and Skeleton's hour rode its seconds pointer's rung. */

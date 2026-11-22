@@ -3997,7 +3997,7 @@
         hc.outline || hc.color === 'none' || style === 'gen' ? { outline: hc.outline || null, hollow: hc.color === 'none', gen: style === 'gen' ? hc.gen || {} : null } : undefined));
       const base = baseTurn(k, hc);
       all[id] = { id, kind: k, host: s ? s.id : 'dial', x: g.x, y: g.y, rot: 0, sp, flat: pickFlat(hc), turn: base,
-        capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
+        capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, trim: !art && !marker && (style === 'gen' || !!hc.outline || hc.color === 'none'), artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
         scale: hc.scale && hc.scale.style && hc.scale.style !== 'none' ? hc.scale : null };
       // the hand's own direction (else the dial's) and its own zero; its path is its motion's
       const hd = all[id];

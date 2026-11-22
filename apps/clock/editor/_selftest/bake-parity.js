@@ -307,11 +307,12 @@ function compare(cases) {
         ok(Math.max(...rung('second')) < Math.min(...rung('hour12'), ...rung('minute')), s.name + ': and the bake puts its row under theirs',
           'second ' + rung('second') + ', hour ' + rung('hour12') + ', minute ' + rung('minute'));
       }
-      if (c && c.pictures) {
-        // the trim: a picture hand's plane is its ink at drawn size and a 1 px margin, no square
-        const pic = s.rows.filter((r) => r.src === 'hour12' || r.src === 'minute');
+      if (c && (c.pictures || c.gen || c.name === 'styled')) {
+        // the trim: a centre picture hand's or generated/outlined hand's plane is its ink at drawn
+        // size and a 1 px margin, no square (a sub-dial's pointer rows are the baker's own crop)
+        const pic = s.rows.filter((r) => (c.styled ? r.src === 'hour12' : r.src === 'hour12' || r.src === 'minute'));
         const loose = pic.filter((r) => !r.ink || r.ink[0] > 2 || r.ink[1] > 2 || r.w - r.ink[2] > 2 || r.h - r.ink[3] > 2 || (r.w === r.h && r.w >= 300));
-        ok(pic.length === 2 && !loose.length, s.name + ': each picture hand ships trimmed to its ink', pic.map((r) => r.src + ' ' + r.w + 'x' + r.h + ' ink ' + JSON.stringify(r.ink)).join('; '));
+        ok(pic.length === (c.styled ? 1 : 2) && !loose.length, s.name + ': each ' + (c.pictures ? 'picture' : 'drawn-from-numbers or outlined') + ' hand ships trimmed to its ink', pic.map((r) => r.src + ' ' + r.w + 'x' + r.h + ' ink ' + JSON.stringify(r.ink)).join('; '));
       }
     }
     console.log(fails ? 'RESULT: FAIL ' + fails + ' of ' + checked : 'RESULT: PASS  ' + checked + ' checks' + (OUT ? ' (sheets in ' + work + ')' : ''));

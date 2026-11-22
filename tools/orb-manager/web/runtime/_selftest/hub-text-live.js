@@ -17,7 +17,8 @@
 // hidden dialogs included), every textContent the code sets, and what alert/confirm/prompt are
 // given. Whitespace is collapsed as the browser draws it; the hub's and the fake orb's ports read
 // as <ctl>, <ed> and <orb>, and a release's build stamp (v1.8.4+45363e9) as v1.8.4+<build>: the
-// seeds and the built-in firmware are the tree's, and a repack changes the stamp, not a word.
+// seeds and the built-in firmware are the tree's, and a repack changes the stamp, not a word;
+// an age in seconds (a tile's "22s") reads as <n>s, since how long the tour took is not a word.
 // Exits 0 only when nothing was lost and nothing is new.
 'use strict';
 const fs = require('fs');
@@ -203,7 +204,7 @@ async function tour(bin, ports, dirs, n) {
     await ev('window.__hubTextWalk()');
     const text = await ev('Object.keys(window.__HUBTEXT)');
     const norm = (x) => x.split(String(ports.ctl)).join('<ctl>').split(String(ports.ed)).join('<ed>').split(String(ports.orb)).join('<orb>')
-      .replace(/(v\d+\.\d+\.\d+)\+[0-9a-f]{7,}/g, '$1+<build>');
+      .replace(/(v\d+\.\d+\.\d+)\+[0-9a-f]{7,}/g, '$1+<build>').replace(/(^|[\s·(])\d+s\b/g, '$1<n>s');
     return { text: new Set(text.map(norm)), steps };
   } finally {
     if (cdp) cdp.close();

@@ -12,7 +12,7 @@
   "1 orb(s) carry older firmware than this hub; the amber tag names them.",
   "1 theme",
   "10 minutes",
-  "127.0.0.1:0 · mac 02cafe00fa4e · fw v1.2.30 · 22s · CONNECTED",
+  "127.0.0.1:0 · mac 02cafe00fa4e · fw v1.2.30 · <n>s · CONNECTED",
   "15 minutes",
   "15 seconds",
   "192.168.2.x",

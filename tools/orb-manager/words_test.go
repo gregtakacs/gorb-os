@@ -147,7 +147,7 @@ func callEnd(src string, open int) int {
 }
 
 // wordsReads is a page file as it reads: every W("key", …) call in its code becomes the
-// key's English as a string literal, every data-w element holds its English (a slotted
+// key's English as a string literal (its vars kept beside it in a comment), every data-w element holds its English (a slotted
 // entry's text with the slots left out), every data-w-<attr> is the attribute in English.
 func wordsReads(t *testing.T, src string) string {
 	t.Helper()
@@ -206,6 +206,11 @@ func expandWords(words map[string]hubWord, src string) string {
 		out.WriteString(src[at:start])
 		out.WriteString(jsQuote(val))
 		at = callEnd(src, open)
+		// the call's vars stay beside the words, as a comment: a check that the code reads a
+		// field (chosen.mac, i.offset) still finds it where the sentence is drawn
+		if rest := strings.TrimSpace(src[m[1] : at-1]); rest != "" {
+			out.WriteString(" /*" + strings.TrimPrefix(rest, ",") + " */")
+		}
 	}
 	out.WriteString(src[at:])
 	s := out.String()
@@ -242,6 +247,16 @@ func pageAsRead(t *testing.T, name, src string) string {
 		}
 	}
 	return src
+}
+
+// readWebFileRaw is a page file as written, keys and all, for a check that counts keys.
+func readWebFileRaw(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("web", name))
+	if err != nil {
+		t.Fatalf("read web/%s: %v", name, err)
+	}
+	return string(b)
 }
 
 // hubPageFiles are the files whose words live in words:hub@en.

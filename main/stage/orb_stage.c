@@ -1375,6 +1375,7 @@ static void text_scan(void)
             f->w = e.w; f->h = e.h; f->n = e.n_frames;
             f->space = (uint8_t)e.pivot_x; f->track = (uint8_t)e.pivot_y;
             f->c0 = e.vmin; f->c1 = e.vmax;      /* a coverage font's colours (orb_label.h) */
+            f->halo = (uint8_t)(e.radius <= 16 ? e.radius : 0);   /* clock-text: a glowing font's halo */
             s_text->frame0[e.slot] = e.frame0;
             s_text->present[e.slot] = true;
         } else if (e.cls == ORB_ASSET_AUX && e.kind == CLK_SHAPE_TEXT) {
@@ -1430,8 +1431,14 @@ static void label_compose(uint16_t i)
         }
         f->sparse = n < f->n;
     }
-    orb_label_compose(st->tplane + LABEL_PLANE_OFF, r->spr.w, r->spr.h, panel, f, buf,
-                      s_text->pad[i], r->digit, r->end);
+    /* clock-text §5.2: a label with a radius (its span) writes its line along an arc about
+     * (dx, dy) of its plane, centred on its zero; composed only when its string changes */
+    if (r->span)
+        orb_label_compose_arc(st->tplane + LABEL_PLANE_OFF, r->spr.w, r->spr.h, panel, f, buf,
+                              r->dx, r->dy, r->span, r->zero);
+    else
+        orb_label_compose(st->tplane + LABEL_PLANE_OFF, r->spr.w, r->spr.h, panel, f, buf,
+                          s_text->pad[i], r->digit, r->end);
 }
 
 /* The per-tick pass. Every row's own pose first, then the poses it rides (a parent's,

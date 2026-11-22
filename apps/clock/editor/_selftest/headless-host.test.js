@@ -48,6 +48,16 @@ require('../clock-host.js');
   ok(!!ctl, 'the first pane makes the controller');
   await ctl.__mount;
   ok(ctl.ready, 'and it mounts');
+  // a picture's bytes decoding after the face was built rebuild it, hosted as on the composer's
+  // own page (Bronze, 2026-11-21: never bound hosted, so a bake shipped the fallback dial)
+  {
+    let builds = 0; const bm = ctl.buildMovement; ctl.buildMovement = function () { builds++; return bm.apply(this, arguments); };
+    ctl.face(); const had = Object.keys(ctl.faces).length;
+    if (typeof window.__assetDirty === 'function') window.__assetDirty('some-art');
+    ctl.buildMovement = bm;
+    ok(typeof window.__assetDirty === 'function' && had > 0 && Object.keys(ctl.faces).length === 0 && builds === 1,
+       'a picture finishing its decode drops the faces and rebuilds the movement', had + ' faces before, ' + Object.keys(ctl.faces).length + ' after, ' + builds + ' builds');
+  }
 
   const mod = window.ClockHost.templateSnap('modern');
   app.adopt(mod);
@@ -152,6 +162,22 @@ require('../clock-host.js');
     ok(calls >= 5 && !/stopped drawing/.test(why || ''), 'a bake drives the class\u2019s update itself, so a rebuild needs no pane to draw', calls + ' updates · ' + (why || 'baked'));
   }
   ok(window.ClockHost.ctl().REBAKE_SETTLE_MS === 30000, 'a re-timed bake waits 30 s for the rebuilt movement, not 2 minutes');
+  // a picture the design names that never loads is refused by name, never baked as the fallback
+  // dial or hands the stage shows for it (Bronze, 2026-11-21)
+  {
+    const keep = JSON.parse(JSON.stringify(window.ClockHost.snap()));
+    const bakeOf = async (patch) => {
+      const d = JSON.parse(JSON.stringify(keep)); patch(d.design);
+      let why = null, out = null;
+      try { out = await app.bake(d, {}); } catch (e) { why = e.message; }
+      return why || (out ? 'baked' : 'nothing');
+    };
+    const w1 = await bakeOf((dd) => { dd.wdArt = 'no-such-dial'; });
+    ok(/the dial picture ‘no-such-dial’ did not reach the bake/.test(w1), 'a whole-dial picture with no bytes refuses the bake by name', w1);
+    const w2 = await bakeOf((dd) => { const h = dd.comps.find((x) => x.type === 'hand' && x.shows === 'minute'); h.art = 'no-such-hand'; h.style = 'auto'; });
+    ok(/the picture of hand \S+ \(‘no-such-hand’\) did not reach the bake/.test(w2), 'and so does a picture hand', w2);
+    app.adopt(keep);
+  }
 
   // Escape deselects on the hosted page too (the composer bound it in a mount the host skips)
   {

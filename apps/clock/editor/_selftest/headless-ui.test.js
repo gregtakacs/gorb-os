@@ -148,7 +148,7 @@ setTimeout(async () => {
   ok(hourRow.isSec === false && hourRow.notSec === true, 'every other row keeps its style list', JSON.stringify([hourRow.isSec, hourRow.notSec]));
   // owner, 2026-11-06: an indicator (dot, jewel, star, flare) is a style, offered after the seconds shapes
   const nSec = Object.keys(E.SEC_STYLES).length, nMk = Object.keys(E.MARKERS).length - 1;
-  ok(secRow.secOpts.length === nSec + 1 + nMk && secRow.secOpts.slice(1, nSec + 1).every((o) => E.SEC_STYLES[o.v] === o.label) && secRow.secOpts.slice(nSec + 1).every((o) => E.MARKERS[o.v]), 'that slot is filled from the seconds list, then the indicators, not the hand-style list', JSON.stringify(secRow.secOpts.map((o) => o.v).slice(0, 5)));
+  ok(secRow.secOpts.length === nSec + 2 + nMk && secRow.secOpts.slice(1, nSec + 1).every((o) => E.SEC_STYLES[o.v] === o.label) && secRow.secOpts[nSec + 1].v === 'gen' && secRow.secOpts.slice(nSec + 2).every((o) => E.MARKERS[o.v]), 'that slot is filled from the seconds list, Generated (hand-gen), then the indicators, not the hand-style list', JSON.stringify(secRow.secOpts.map((o) => o.v).slice(0, 5)));
   ok(secRow.secOpts.filter((o) => o.sel).length === 1 && secRow.secOpts.find((o) => o.sel).v === 'auto', 'with the preset/default entry selected to begin with', JSON.stringify(secRow.secOpts.filter((o) => o.sel).map((o) => o.v)));
   ok(typeof secRow.onSec === 'function' && typeof secRow.onStyle === 'function', 'both handlers are still on the row, so either branch of the template has something to call');
   secRow.onSec({ target: { value: 'lollipop' } });

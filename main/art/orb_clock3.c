@@ -218,6 +218,7 @@ static const char *cadence_check(const orb_bundle_elem_t *e)
 
 #define TURN_10  3600
 #define PANEL_PX 466
+#define LABEL_ARC_MIN 8     /* theme_schema.LABEL_ARC_MIN */
 
 /* D42 §8, row-local: one moving row's columns. theme_schema.check_element's AUX
  * block, rule for rule. A still row (source none) names nothing about motion; a
@@ -231,10 +232,24 @@ static const char *label_check(const orb_bundle_elem_t *e, uint16_t slot)
     if (e->src != CLK_SRC_TEXT)
         return reject("row %u is a text row reading source %u: a text row draws the app's "
                       "string, so it reads source text", (unsigned)slot, (unsigned)e->src);
-    if (e->span || e->zero || e->vmin || e->vmax || e->dx || e->dy || e->cadence ||
+    /* clock-text §5.2: a label with a radius (its span, px; < 0 runs along the bottom) writes
+     * its line round an arc, centred on its zero (tenths) about (dx, dy) of its plane */
+    const bool arc = e->span != 0;
+    if ((!arc && (e->zero || e->dx || e->dy)) || e->vmin || e->vmax || e->cadence ||
         e->cad_arg || e->ease)
         return reject("row %u is a text row that names a motion: the app places a label",
                       (unsigned)slot);
+    if (arc && ((e->span < 0 ? -e->span : e->span) < LABEL_ARC_MIN ||
+                (e->span < 0 ? -e->span : e->span) > PANEL_PX))
+        return reject("row %u is a text row round an arc of radius %d: %d to %u px",
+                      (unsigned)slot, (int)(e->span < 0 ? -e->span : e->span), LABEL_ARC_MIN,
+                      (unsigned)PANEL_PX);
+    if (arc && (e->zero < 0 || e->zero >= TURN_10))
+        return reject("row %u is a text row round an arc centred at %d tenths: 0 to 3599",
+                      (unsigned)slot, (int)e->zero);
+    if (arc && (e->dx < -2 * PANEL_PX || e->dx > 2 * PANEL_PX || e->dy < -2 * PANEL_PX || e->dy > 2 * PANEL_PX))
+        return reject("row %u is a text row round an arc about (%d,%d): within %d px of its plane",
+                      (unsigned)slot, (int)e->dx, (int)e->dy, 2 * PANEL_PX);
     if (e->degrees)
         return reject("row %u carries degrees %u: a row's angle at rest is its zero",
                       (unsigned)slot, (unsigned)e->degrees);

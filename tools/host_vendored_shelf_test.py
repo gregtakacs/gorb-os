@@ -36,8 +36,11 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pagefix")
+# K1's signing tool: on a line without it (v1.9.0) no shelf file is ever signed, so the signed-input
+# cases (section 9) and their mutants have nothing to test and are skipped, said out loud.
+HAS_SIGN = os.path.exists(os.path.join(HERE, "orbsign.py"))
 TOOLS = ("vendored_apps.py", "vendor_app.py", "make_factory_apps.py", "check_app_versions.py",
-         "orbapp.py", "orbsign.py")
+         "orbapp.py") + (("orbsign.py",) if HAS_SIGN else ())
 SLUG = "vendor_standin"
 SHELF = os.path.join("tools", "orb-manager", "apps")
 MANIFEST = os.path.join(SHELF, "vendored.json")
@@ -192,6 +195,33 @@ def p256_key(path):
                                 serialization.NoEncryption()))
 
 
+
+def signed_cases(s, a_path, a_blob):
+    """Section 9, on a line with K1's signing tool."""
+    key = os.path.join(D, "test-app-key.pem")
+    p256_key(key)
+    signed = os.path.join(D, "signed.orbapp")
+    run([sys.executable, os.path.join(ROOT, "tools", "orbsign.py"), "sign-app", "--key", key, a_path, signed], ROOT, check=True)
+    sblob = open(signed, "rb").read()
+    s.ok("the signed input carries a trailer", sblob.startswith(a_blob) and sblob.endswith(b"ORBSIG01"))
+    d = make_root()
+    s.refused("a signed input is refused", vendor(d, signed), "is signed: the shelf holds the UNSIGNED build")
+    s.ok("and writes nothing", not os.path.exists(shelf_file(d)))
+    s.passes("--strip-signature vendors the body", vendor(d, signed, "--strip-signature"), "(added)")
+    s.ok("the committed bytes are the unsigned build", open(shelf_file(d), "rb").read() == a_blob)
+    with open(shelf_file(d), "wb") as f:
+        f.write(sblob)
+    r = rows(d)
+    r[0]["sha256"] = hashlib.sha256(sblob).hexdigest()
+    set_rows(d, r)
+    s.refused("a signed committed file is refused by the check", check(d), "ends in a signature trailer")
+    damaged = os.path.join(D, "damaged.orbapp")
+    with open(damaged, "wb") as f:
+        f.write(sblob[:-12] + b"\0\0\0\0" + sblob[-8:])
+    d = make_root()
+    s.refused("a damaged trailer is refused even with --strip-signature", vendor(d, damaged, "--strip-signature"),
+              "the signature trailer is damaged")
+
 def cases(s):
     a_path, a_blob = standin("a", "v1.0.0")
     b_path, b_blob = standin("b", "v1.0.0", page_extra=b"<!-- other bytes -->\n")
@@ -292,29 +322,10 @@ def cases(s):
               "version 'v1' is not vX.Y.Z")
 
     # 9. signed inputs: refused, stripped on request, a damaged trailer refused either way
-    key = os.path.join(D, "test-app-key.pem")
-    p256_key(key)
-    signed = os.path.join(D, "signed.orbapp")
-    run([sys.executable, os.path.join(ROOT, "tools", "orbsign.py"), "sign-app", "--key", key, a_path, signed], ROOT, check=True)
-    sblob = open(signed, "rb").read()
-    s.ok("the signed input carries a trailer", sblob.startswith(a_blob) and sblob.endswith(b"ORBSIG01"))
-    d = make_root()
-    s.refused("a signed input is refused", vendor(d, signed), "is signed: the shelf holds the UNSIGNED build")
-    s.ok("and writes nothing", not os.path.exists(shelf_file(d)))
-    s.passes("--strip-signature vendors the body", vendor(d, signed, "--strip-signature"), "(added)")
-    s.ok("the committed bytes are the unsigned build", open(shelf_file(d), "rb").read() == a_blob)
-    with open(shelf_file(d), "wb") as f:
-        f.write(sblob)
-    r = rows(d)
-    r[0]["sha256"] = hashlib.sha256(sblob).hexdigest()
-    set_rows(d, r)
-    s.refused("a signed committed file is refused by the check", check(d), "ends in a signature trailer")
-    damaged = os.path.join(D, "damaged.orbapp")
-    with open(damaged, "wb") as f:
-        f.write(sblob[:-12] + b"\0\0\0\0" + sblob[-8:])
-    d = make_root()
-    s.refused("a damaged trailer is refused even with --strip-signature", vendor(d, damaged, "--strip-signature"),
-              "the signature trailer is damaged")
+    if not HAS_SIGN:
+        print("skip section 9 (signed inputs): this line has no tools/orbsign.py, so nothing is signed")
+    else:
+        signed_cases(s, a_path, a_blob)
 
     # 10. unreadable inputs and regions the orb cannot serve
     d = make_root()
@@ -416,9 +427,15 @@ MUTANTS = [
 ]
 
 
+SIGN_MUTANTS = ("signed committed file", "signed input", "damaged trailer")   # only section 9 sees them
+
+
 def mutations():
     caught = 0
-    for f, what, old, new in MUTANTS:
+    muts = [m for m in MUTANTS if HAS_SIGN or m[1] not in SIGN_MUTANTS]
+    if len(muts) != len(MUTANTS):
+        print("skip %d signing mutants: this line has no tools/orbsign.py" % (len(MUTANTS) - len(muts)))
+    for f, what, old, new in muts:
         src = open(os.path.join(HERE, f)).read()
         if src.count(old) != 1:
             print("BAD MUTANT  %s: %r appears %d times in %s" % (what, old, src.count(old), f))
@@ -437,8 +454,8 @@ def mutations():
             continue
         caught += 1
         print("caught    %s (%s): %s" % (what, f, fails[0] if fails else r.stdout[-200:]))
-    print("%d/%d mutants caught" % (caught, len(MUTANTS)))
-    return 0 if caught == len(MUTANTS) else 1
+    print("%d/%d mutants caught" % (caught, len(muts)))
+    return 0 if caught == len(muts) else 1
 
 
 def main():

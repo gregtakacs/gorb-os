@@ -84,6 +84,10 @@ type Client struct {
 	// the hub keeps its files or whether they live on a disk at all, and a nil resolver is
 	// the honest "the hub holds no copies" rather than a scan that finds nothing.
 	Containers func(slug string) ([]byte, error)
+	// LibraryTheme answers whether this hub's library holds a theme for an app (bench
+	// integration-9b note: the Themes face offered only the clock's, though Pomodoro was
+	// installed and the shelf carries pomodoro-scope). nil is a client with no library.
+	LibraryTheme func(slug string) bool
 }
 
 // DefaultPort is the port an orb's own httpd listens on: CONFIG_ORB_NET_HTTPD_PORT,

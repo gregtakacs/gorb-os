@@ -249,3 +249,34 @@ func portOf(t *testing.T, srv *httptest.Server) string {
 	}
 	return url[i+1:]
 }
+
+// Bench integration-9b note: the theme upload offered only the clock's themes ("pomodoro app is
+// not installed") though /api/v1/apps listed Pomodoro v1.8.1. The card held no .orbapp copies,
+// so every row answered editor:false, and only the clock had themes filed to hold its pane up.
+// The hub's library carrying a theme for the app is now enough for a pane — the row the bench
+// listed, verbatim in its shape.
+func TestThemeAppsListsAnAppTheLibraryHasAThemeFor(t *testing.T) {
+	ip := "203.0.113.22"
+	pom := AppInstalledRow{Slug: "pomodoro", Title: "Pomodoro", Caps: "power, sound, ring, press",
+		Serial: 10801, EditorCRC: 1539133207, Editor: bp(false), Version: "v1.8.1+a426eba"}
+	apps := &AppList{Mounted: true, Installed: []AppInstalledRow{pom}}
+	for _, tc := range []struct {
+		what string
+		lib  func(string) bool
+		want bool
+	}{
+		{"no library", nil, false},
+		{"a library with no pomodoro theme", func(s string) bool { return s == "clock" }, false},
+		{"a library that carries pomodoro-scope", func(s string) bool { return s == "pomodoro" }, true},
+	} {
+		c := &Client{LibraryTheme: tc.lib}
+		out, err := c.ThemeAppsFrom(ip, apps, nil, &ThemeList{}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.what, err)
+		}
+		listed := len(out.Apps) == 1 && out.Apps[0].Slug == "pomodoro"
+		if listed != tc.want {
+			t.Errorf("%s: pomodoro listed=%v, want %v (%+v)", tc.what, listed, tc.want, out.Apps)
+		}
+	}
+}

@@ -193,8 +193,16 @@ func (c *Client) ThemeAppsFrom(ip string, apps *AppList, appErr error, list *The
 			// theme-aware-by-its-page — inventing a page row for a silent device would
 			// be the pane lying — while a board that answers without the page key says
 			// the ordinary no that keeps the row by the other three tests.
+			//
+			// A fifth (bench integration-9b note): the hub's library holds a theme for it. The
+			// device's editor answer needs the app's container on the card, and a card the setup
+			// erase emptied (or one that never held the copy) left every installed app but the
+			// clock — which had themes filed — with no pane, so the face offered no Pomodoro
+			// theme to send though the shelf carries one. Asked last: it is the hub's fact, and
+			// the device's own answers above outrank it.
 			page, pageAnswered := c.AppPageAt(ip, a.Slug)
-			if ed, answered := editorFromRow(a); !a.HasCap("themes") && !(answered && ed) && groups[a.Slug] == nil && !(pageAnswered && page != "") {
+			libTheme := c.LibraryTheme != nil && c.LibraryTheme(a.Slug)
+			if ed, answered := editorFromRow(a); !a.HasCap("themes") && !(answered && ed) && groups[a.Slug] == nil && !(pageAnswered && page != "") && !libTheme {
 				continue
 			}
 			g := groups[a.Slug]

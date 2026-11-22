@@ -28,7 +28,8 @@ package main
 // writer is refused 409 with the `jrev` that stands and a journal over a save made since 409
 // with the entry's `rev`. The hub alone also takes the art: `upload` inside the journal, the
 // bytes of the pictures and sounds it names by hash that the store does not hold yet (the
-// site has its assets door for that), kept beside the journal and never counted in its caps.
+// site takes none: a journal there names only art the owner's library already holds, ruling
+// 42), kept beside the journal and never counted in its caps.
 //
 // Routes (the editor origin registers the same handlers, scoped to its app):
 //

@@ -12,8 +12,9 @@
  *     explicit save, kept in the library's store (never this browser) and replayed onto that
  *     save after a reload, the replayed steps the undo stack — under a host whose GorbHost
  *     says `journal` (the hub's always does); elsewhere the top bar says to save. A host that
- *     takes no art bytes in a journal (the site) gets a step's new pictures and sounds through
- *     its assets door (GorbHost's assetUpload, else POST <api>/asset) before the journal names them;
+ *     takes no art bytes in a journal (the site) is written to only while every picture and
+ *     sound the journal names is already in the owner's library (ruling 42: a new one is added
+ *     on the site's Assets page first); the kit never uploads art there;
  *   - what the hub serves: whether this editor is newer than the app on the orb, said
  *     before a send, and a note when a design opened was made by an older editor;
  *   - the design document's envelope (format, schema, app, app version, made), the
@@ -77,7 +78,7 @@
       ? raw.api : (kind === 'web' ? '/studio-api' : '/api');
     var send = typeof raw.send === 'boolean' ? raw.send : kind === 'hub';
     var files = typeof raw.files === 'boolean' ? raw.files : kind === 'hub';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', assetUpload: typeof raw.assetUpload === 'string' && /^\/[A-Za-z0-9_~-][A-Za-z0-9._~\/-]*$/.test(raw.assetUpload) && raw.assetUpload.split('/').indexOf('..') < 0 ? raw.assetUpload : null });
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub' });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };
@@ -819,7 +820,7 @@
       notNext: 'it does not follow the step before it',
       noPath: 'it names a part of the design that is not there',
       noArt: 'a picture or sound it uses is not in the store',
-      noArtDoor: 'Save to library to keep your work: a new picture or sound is kept only by a save here',
+      notInLibrary: 'This design uses a picture or sound that isn’t in your library. Add it on the Assets page, then save.',
       notAfter: 'it did not come out as it was recorded',
       notStep: 'it is not a step',
     };
@@ -834,6 +835,7 @@
     var jslot = null;           // the unsaved slot as boot (or the last look) read it: {jrev, steps, at, anchor}
     var jpay = new Map();       // every picture and sound this page has seen: sha256 -> {prefix, size, pay}
     var artSeen = new Map();    // a data URL -> its {hex, prefix, size, pay}, or null: hashing one costs once
+    var jlib = new Set();       // the site: hashes the owner's asset library held when its listing was last read
 
     // the document's canonical text: keys sorted, what JSON drops dropped, the same in every browser
     var canon = function (v) {
@@ -1174,38 +1176,26 @@
       // an unsaved design's journal carries the design it started from, on every write
       if (!J.name) put.anchorDoc = J.anchorDoc || Object.assign({ format: 'wc-design', schema: J.schema, app: api.slug(), appVersion: J.appVersion }, J.base);
       if (OrbTheme.hostInfo().kind === 'hub' && Object.keys(upload).length) put.upload = upload;
-      return { text: JSON.stringify(put), uploaded: OrbTheme.hostInfo().kind === 'hub' ? Object.keys(upload) : [], used: Object.keys(art) };
+      // every hash the journal names: its art map and the refs in base, steps and anchorDoc
+      var named = refsIn(put.anchorDoc || null, new Set(used));
+      Object.keys(art).forEach(function (h) { named.add(h); });
+      return { text: JSON.stringify(put), uploaded: OrbTheme.hostInfo().kind === 'hub' ? Object.keys(upload) : [], named: Array.from(named) };
     };
-    /* a host that takes no art bytes in a journal (the site) holds a step's pictures and sounds in
-     * the owner's library, by hash: what it does not hold yet goes up through its assets door
-     * before the put names it — GorbHost's assetUpload, else POST <api>/asset — as {name, data}.
-     * The library's listing is read once per journal; an upload's answer is the hash it kept.
-     * Answers null when the art is all there, else {status, why} for the flush to act on. */
-    var jSiteArt = async function (J, used) {
-      var need = used.filter(function (h) { return !J.held.has(h); });
-      if (!need.length) return null;
-      if (!J.listed) {
-        var lr = await jcall(OrbTheme.hostUrl('/assets'), { cache: 'no-store' });
-        if (lr.status === 0) return { status: 0, why: lr.error };
-        J.listed = true;
-        var list = lr.ok && lr.data && Array.isArray(lr.data.assets) ? lr.data.assets : [];
-        list.forEach(function (a) { if (a && typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/.test(a.sha256)) J.held.add(a.sha256); });
-        need = need.filter(function (h) { return !J.held.has(h); });
-      }
-      var door = OrbTheme.hostInfo().assetUpload || OrbTheme.hostUrl('/asset');
-      for (var i = 0; i < need.length; i++) {
-        var h = need[i], a = jpay.get(h);
-        if (!a) return { status: 400, why: JW.noArt };
-        var r = null, j = null;
-        try { r = await fetch(door, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'unsaved-' + h.slice(0, 12), data: a.prefix + ',' + a.pay }) }); }
-        catch (e) { return { status: 0, why: err(e) }; }
-        try { j = await r.json(); } catch (e) { j = null; }
-        var kept = j && ((j.asset && j.asset.sha256) || (j.data && j.data.asset && j.data.asset.sha256));
-        if (r.ok && kept === h) { J.held.add(h); continue; }
-        if (r.ok) return { status: 400, why: JW.noArt };
-        return { status: r.status, why: (j && (j.message || j.error)) || OrbTheme.hostText('the hub answered ', 'the server answered ') + r.status };
-      }
-      return null;
+    /* a host that takes no art bytes in a journal (the site) refuses a journal naming a picture
+     * or sound the owner's library does not hold (400 missing-art), and an editor there only
+     * uses what the library holds: a new one is added on its Assets page first (ruling 42), so
+     * the kit uploads nothing. It reads the library's listing (GET <api>/assets) only when what
+     * it last read cannot vouch for every hash named: once a session, again after a missing-art
+     * refusal, and once more before it calls a hash missing (one added since in another tab).
+     * Answers {missing: [hashes]}, empty when all are held, or {r} when the listing is not read. */
+    var jLibraryMissing = async function (named) {
+      var miss = function () { return named.filter(function (h) { return !jlib.has(h); }); };
+      if (!miss().length) return { missing: [] };
+      var lr = await jcall(OrbTheme.hostUrl('/assets'), { cache: 'no-store' });
+      if (!lr.ok || !lr.data || !Array.isArray(lr.data.assets)) return { r: Object.assign({}, lr, { ok: false, code: '' }) };
+      jlib = new Set();
+      lr.data.assets.forEach(function (a) { if (a && typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/.test(a.sha256)) jlib.add(a.sha256); });
+      return { missing: miss() };
     };
     var jFlush = async function (now, J) {
       J = J || jn;
@@ -1215,12 +1205,12 @@
       if (now) { clearTimeout(J.retryT); J.retryT = 0; }
       clearTimeout(J.writeT);
       J.writing = true; jSay();
-      var ver = J.ver, b = jBody(J), r = null;
-      if (OrbTheme.hostInfo().kind !== 'hub') {
-        var art = await jSiteArt(J, b.used);
-        // no door to put a new picture through: the journal could never be restored, so it stops
-        if (art && (art.status === 404 || art.status === 405)) r = { status: 405, ok: false, error: JW.noArtDoor, j: {} };
-        else if (art) r = { status: art.status === 409 ? 413 : art.status, ok: false, error: art.why, j: {} };   // 409: the account is full
+      var ver = J.ver, b = jBody(J), r = null, site = OrbTheme.hostInfo().kind !== 'hub';
+      if (site) {
+        var lib = await jLibraryMissing(b.named);
+        // art the library does not hold: no journal is written that the site would refuse
+        if (lib.missing && lib.missing.length) r = { status: 400, ok: false, code: 'missing-art', error: JW.notInLibrary, j: {}, checked: true };
+        else if (lib.r) r = lib.r;
       }
       if (!r) r = await jcall(jurl('put', J.name, '&jrev=' + J.jrev), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b.text, keepalive: b.text.length < 60000 });
       J.writing = false;
@@ -1237,7 +1227,11 @@
         return;
       }
       J.again = false;
-      if (r.status === 400 && r.code === 'missing-art' && !J.missingRetry) { J.missingRetry = true; J.held.clear(); jFlush(true, J); return; }
+      if (r.status === 400 && r.code === 'missing-art') {
+        // the store's answer, once: what this page thought held is read again and the write tried again
+        if (!J.missingRetry && !r.checked) { J.missingRetry = true; if (site) jlib.clear(); else J.held.clear(); jFlush(true, J); return; }
+        if (site) { J.stopped = { text: JW.notInLibrary }; say(J.stopped.text); jSay(); return; }
+      }
       if (r.updated) { J.stopped = { text: JW.stale }; jSay(); return; }
       if (r.status === 409) {
         // told apart by what the refusal carries, as both hosts answer it: the jrev that stands
@@ -1245,7 +1239,6 @@
         J.stopped = own(r.j, 'jrev') ? { text: JW.other(J.name), tip: JW.otherTip } : own(r.j, 'rev') ? { text: JW.moved(J.name) } : { text: JW.gone(J.name) };
         say(J.stopped.text); jSay(); return;
       }
-      if (r.status === 405) { J.stopped = { text: JW.noArtDoor }; say(J.stopped.text); jSay(); return; }
       if (r.status === 413 || r.status === 403 || r.status === 400 || r.status === 401) {
         J.stopped = { text: JW.refused(r.error || OrbTheme.hostText('the hub answered ', 'the server answered ') + r.status) };
         if (r.status === 413) J.capped = true;

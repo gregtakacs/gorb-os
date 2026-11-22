@@ -34,7 +34,8 @@ const MUTANTS = {
   'a write onto another entry': [["jurl('put', J.name,", "jurl('put', '',"]],
   'journaling during Rebake all': [["!(q && q.get('rebake') === '1') &&", '']],
   'journaling under the migration runner': [["typeof root.GorbRunner !== 'function' &&", '']],
-  'the site’s art not put through its door first': [["if (OrbTheme.hostInfo().kind !== 'hub') {\n        var art = await jSiteArt", "if (false) {\n        var art = await jSiteArt"]],
+  'unheld art is journaled anyway': [['if (lib.missing && lib.missing.length) r =', 'if (false) r =']],
+  'the starting document’s art not checked': [['var named = refsIn(put.anchorDoc || null, new Set(used));', 'var named = new Set(used);']],
   'a patch path may name a prototype member': [["if (badSeg(u)) throw new Error(JW.noPath);", '']],
 };
 if (process.argv.includes('--mutations')) {
@@ -593,51 +594,101 @@ const quiet = () => advance(20000);
     global.GorbHost = undefined; global.fetch = async (url, o) => { if (down) throw new TypeError('Failed to fetch'); return fh.fetch(url, o); };
   }
 
-  // ---- the site: a picture added after the last save goes up through the assets door first
+  // ---- the site: a journal names only art the owner's library holds (ruling 42); the kit uploads none
   {
-    const site = (o) => {
-      fresh(); fh = fakeHub(Object.assign({ site: true }, o || {}));
+    const site = () => {
+      fresh(); fh = fakeHub({ site: true });
       global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true };
       location.pathname = '/v1.2.3/';
       const seen = [];
-      global.fetch = async (url, op) => { seen.push((op && op.method || 'GET') + ' ' + String(url)); return fh.fetch(String(url).replace('/studio-api/', '/api/'), op); };
+      global.fetch = async (url, op) => { seen.push((op && op.method || 'GET') + ' ' + String(url)); if (down) throw new TypeError('Failed to fetch'); return fh.fetch(String(url).replace('/studio-api/', '/api/'), op); };
       return seen;
     };
+    const crypto = require('crypto');
+    const hashOf = (u) => crypto.createHash('sha256').update(Buffer.from(u.slice(u.indexOf(',') + 1), 'base64')).digest('hex');
+    const hold = (u) => fh.assets.set(hashOf(u), { prefix: u.slice(0, u.indexOf(',')), bytes: new Uint8Array(Buffer.from(u.slice(u.indexOf(',') + 1), 'base64')), name: 'p.png' });
+    const NOT_HELD = 'This design uses a picture or sound that isn’t in your library. Add it on the Assets page, then save.';
+    const lists = (seen) => seen.filter((u) => u === 'GET /studio-api/assets').length;
+    const sitePuts = (seen) => seen.filter((u) => /^POST \/studio-api\/library\/journal\/put/.test(u)).length;
+    const uploads = (seen) => seen.filter((u) => /^POST \/studio-api\/assets?(\?|$)/.test(u)).length;
+    // the fake keeps the site's doors: no upload, the listing with no query
+    {
+      site();
+      const up = await fh.fetch('/api/asset', { method: 'POST', body: JSON.stringify({ name: 'p.png', data: PIC }) });
+      const q = await fh.fetch('/api/assets?app=tint');
+      ok(up.status === 405 && fh.assets.size === 0 && q.status === 400, 'the fake site has no art upload door (405) and lists the library with no query', up.status + ' ' + q.status);
+    }
+    // a picture the library holds: named by hash, the listing read once a session, nothing uploaded
     let seen = site();
+    hold(PIC);
     seed('Sectional', doc('teal'));
     const a = await boot('?entry=Sectional');
     ok(a.state.color === 'teal' && a.ses.journal() && a.ses.journal().name === 'Sectional', 'site: the entry opens with its journal anchored');
     await edits(a, 1, () => ({ pic: PIC })); await quiet();
-    const up = seen.findIndex((u) => u === 'POST /studio-api/asset'), put = seen.findIndex((u) => /^POST \/studio-api\/library\/journal\/put/.test(u));
-    ok(up >= 0 && put > up && fh.assets.size === 1 && body('Sectional') && body('Sectional').steps.length === 1, 'site: the new picture goes up through the assets door before the journal names it, and the journal is kept', seen.filter((u) => /asset|journal\/put/.test(u)).join(' '));
-    ok(!('upload' in body('Sectional')), 'site: no art bytes inside the journal');
-    const ups = seen.filter((u) => u === 'POST /studio-api/asset').length;
-    await edits(a, 1, () => ({ size: 9 })); await quiet();
-    ok(seen.filter((u) => u === 'POST /studio-api/asset').length === ups, 'site: a picture the library holds is not sent again');
-    // the reload: the art comes back by hash from the site's asset door
+    ok(body('Sectional') && body('Sectional').steps.length === 1 && body('Sectional').art[hashOf(PIC)] && !('upload' in body('Sectional')) && !uploads(seen),
+      'site: a picture the library holds is named by its hash in the journal, and no art bytes go anywhere', seen.filter((u) => /asset|journal\/put/.test(u)).join(' '));
+    await edits(a, 2, (i) => ({ size: 9 + i })); await quiet();
+    ok(body('Sectional').steps.length === 3 && lists(seen) === 1, 'site: the library’s listing is read once a session, not on every write', lists(seen) + ' listings');
+    // the reload: the art comes back by hash from the library
     const b = await boot('?entry=Sectional', {}, ['restore']);
-    ok(b.state.pic === PIC && b.state.size === 9, 'site: Restore brings the picture back from the library by its hash', String(b.state.pic).slice(0, 40));
-    // a picture the library already holds (the listing says so) is not uploaded
+    ok(b.state.pic === PIC && b.state.size === 10, 'site: Restore brings the picture back from the library by its hash', String(b.state.pic).slice(0, 40));
+    // a design with no art never reads the listing
     seen = site();
     seed('Sectional', doc('teal'));
-    fh.assets.set(require('crypto').createHash('sha256').update(Buffer.from('P'.repeat(900))).digest('hex'), { prefix: 'data:image/png;base64', bytes: new Uint8Array(Buffer.from('P'.repeat(900))), name: 'p.png' });
     const c = await boot('?entry=Sectional');
-    await edits(c, 1, () => ({ pic: PIC })); await quiet();
-    ok(!seen.includes('POST /studio-api/asset') && seen.some((u) => u === 'GET /studio-api/assets') && body('Sectional').steps.length === 1, 'site: a picture the library lists already is only named', seen.filter((u) => /asset/.test(u)).join(' '));
-    // a site with no upload door: journaling stops in words instead of a journal that cannot restore
-    seen = site({ assetDoor: false });
+    await edits(c, 2); await quiet();
+    ok(body('Sectional') && body('Sectional').steps.length === 2 && !lists(seen), 'site: a design with no art is journaled without reading the listing');
+    // a picture the library does not hold: no journal names it, nothing is uploaded, and it says what to do
+    seen = site();
     seed('Sectional', doc('teal'));
     const d = await boot('?entry=Sectional');
     await edits(d, 1, () => ({ pic: PIC })); await quiet();
-    ok(!body('Sectional') && /Save to library to keep your work/.test(d.ses.journalStatus().text) && d.ses.journalUnkept(), 'site: no upload door: no journal naming art it cannot keep, “Save to library to keep your work”, the leave question on', d.ses.journalStatus().text);
-    const n = seen.length; await edits(d, 1); await quiet();
-    ok(!seen.slice(n).some((u) => /journal\/put|POST \/studio-api\/asset/.test(u)), 'site: and it stops trying');
-    // the account full: said, and stopped
-    seen = site(); fh.assetsFull = true;
+    ok(!sitePuts(seen) && !uploads(seen) && !body('Sectional') && d.ses.journalStatus().text === NOT_HELD && d.ses.journalUnkept(),
+      'site: a picture not in the library stops the journal before a write: “Add it on the Assets page, then save”, nothing uploaded, the leave question on', d.ses.journalStatus().text + ' ' + seen.filter((u) => /asset|journal\/put/.test(u)).join(' '));
+    const n = seen.length; await edits(d, 2); await quiet();
+    ok(!seen.slice(n).some((u) => /journal\/put|asset/.test(u)) && d.ses.journalStatus().text === NOT_HELD, 'site: and it stops trying', seen.slice(n).join(' '));
+    // the listing gone stale one way: removed from the library since it was read, the site refuses 400 missing-art
+    seen = site();
+    hold(PIC);
     seed('Sectional', doc('teal'));
     const e = await boot('?entry=Sectional');
     await edits(e, 1, () => ({ pic: PIC })); await quiet();
-    ok(/your account is full/.test(e.ses.journalStatus().text) && !body('Sectional'), 'site: an upload refused for space stops the journal and says why', e.ses.journalStatus().text);
+    fh.assets.clear();
+    await edits(e, 1, () => ({ size: 33 })); await quiet();
+    ok(sitePuts(seen) === 2 && lists(seen) === 2 && body('Sectional').steps.length === 1 && e.ses.journalStatus().text === NOT_HELD && e.ses.journalUnkept(),
+      'site: a missing-art refusal reads the listing again, and a picture gone from the library stops the journal in the same words', sitePuts(seen) + ' puts, ' + lists(seen) + ' listings: ' + e.ses.journalStatus().text);
+    // and the other way: added on the Assets page (another tab) since it was read: checked again before it is called missing
+    seen = site();
+    hold(PIC2);
+    seed('Sectional', doc('teal'));
+    const g = await boot('?entry=Sectional');
+    await edits(g, 1, () => ({ pic: PIC2 })); await quiet();
+    hold(PIC);
+    await edits(g, 1, () => ({ pic: PIC })); await quiet();
+    ok(body('Sectional').steps.length === 2 && lists(seen) === 2 && !uploads(seen) && g.ses.journalStatus().text !== NOT_HELD,
+      'site: a picture added to the library after the listing was read is found by reading it again, and journaled', lists(seen) + ' listings, ' + g.ses.journalStatus().text);
+    // the listing out of reach (no network): the work stays on screen and the write is tried again
+    seen = site();
+    hold(PIC);
+    seed('Sectional', doc('teal'));
+    const k = await boot('?entry=Sectional');
+    down = true;
+    await edits(k, 1, () => ({ pic: PIC })); await advance(3000);
+    ok(lists(seen) === 1 && !sitePuts(seen) && /can’t be reached/.test(k.ses.journalStatus().text) && k.ses.journalUnkept(), 'site: the listing unreachable is the store down: said, and kept trying', k.ses.journalStatus().text);
+    down = false; await quiet();
+    ok(body('Sectional') && body('Sectional').steps.length === 1 && lists(seen) === 2, 'site: and once it answers, the journal is kept', lists(seen) + ' listings');
+    // the unsaved design's starting document counts too: a ref only in its anchorDoc is checked
+    seen = site();
+    const s0 = await boot('');
+    s0.ses.restart({ from: 'blank' }); s0.ses.track(); await advance(10);
+    await edits(s0, 2); await quiet();
+    ok(body('') && body('').steps.length === 2 && body('').anchorDoc, 'site: the unsaved design is journaled with its starting document');
+    body('').anchorDoc.pic = 'orb-asset:' + hashOf(PIC2);   // a start that names a picture the library does not hold
+    const before = sitePuts(seen);
+    const s1 = await boot('?unsaved=1', {}, ['restore']);
+    await edits(s1, 1, () => ({ size: 44 })); await quiet();
+    ok(s1.state.size === 44 && sitePuts(seen) === before && s1.ses.journalStatus().text === NOT_HELD && body('').steps.length === 2,
+      'site: a picture named only by the unsaved design’s starting document is checked too: no write, the same words', sitePuts(seen) - before + ' puts: ' + (s1.ses.journalStatus() || {}).text);
     // the site's 413 cap counts the whole body, base and the unsaved design's anchorDoc included
     seen = site();
     const f = await boot('');

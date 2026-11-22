@@ -4594,7 +4594,7 @@
       rot: +o.bgRot ? +o.bgRot * Math.PI / 180 : 0, finish: { style: o.bgSurface, tex: o.bgTexture, blend: o.bgFinishBlend, color: o.bgFinishColor, keyColor: o.bgFinishKey, keyTol: o.bgFinishKeyTol, seed: 11, weave: { ang: o.bgWeaveAngle, sc: o.bgWeaveScale } } });
     const hz = cv(S); hz.getContext('2d').globalCompositeOperation = 'lighter';
     _.sideWash(hz.getContext('2d'), 0.5, 200, '255,150,60', 0.55 * G, DR);
-    const haze = spun(hz, lr), rear = cv(S);
+    const haze = spun(hz, lr);
     const tp = (pts) => pts.map(([x, y]) => rotAbout(x, y, o.trainRot));
     const bw = rotAbout(_.BAL.x, _.BAL.y, lr);
     const cageAt = T.orbital ? [C, C] : T.cage ? bw : null, cageOff = T.orbital ? Math.atan2(bw[0] - C, -(bw[1] - C)) : 0;
@@ -4613,7 +4613,11 @@
       let ctx = out.getContext('2d'), cage = null;
       ctx.save(); ctx.beginPath(); ctx.arc(C, C, DR, 0, TAU); ctx.clip();
       if (_.REAR.length) {
-        const rx = rear.getContext('2d'); rx.globalCompositeOperation = 'source-over'; rx.clearRect(0, 0, S, S);
+        /* A fresh sheet for every frame (2026-11-22): one canvas kept across renders drew the first
+         * frame unlike every later one (Chromium rasters a canvas it has already blurred as a source
+         * differently), so a bank's bytes hung on which frame the ticker started the build at and
+         * on what was baked before it in the same page. A bake must be the design's alone. */
+        const rear = cv(S), rx = rear.getContext('2d');
         const rf = o.rearFinish && o.rearFinish !== 'train' ? o.rearFinish : T.rear || 'brass', rpal = rf === 'match' ? pal : rf === 'brass' ? _.BACK : _.FIN[rf] || _.BACK;
         _.REAR.forEach((gr) => _.drawGear(rx, gr, gr.p + gr.v * t, rpal, true, gold));
         rx.globalCompositeOperation = 'source-atop'; rx.fillStyle = rf === 'brass' ? 'rgba(14,7,2,.14)' : 'rgba(0,0,0,.3)'; rx.fillRect(0, 0, S, S);

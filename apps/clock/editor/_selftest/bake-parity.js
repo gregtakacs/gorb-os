@@ -280,6 +280,19 @@ function compare(cases) {
       ok(typeof r.bake === 'number' && fs.existsSync(f), c.name + ': the hosted editor bakes it', typeof r.bake === 'number' ? r.bake + ' B' : r.bake || b.log.slice(-300));
       if (fs.existsSync(f)) c.bake = f;
     }
+    /* A bake is the design's alone (2026-11-22: Skeleton baked after other designs in one session
+     * came out ~2 KB different from Skeleton baked alone): every case is baked again in one session
+     * in the reverse order (each after the cases it followed now before it), and alone (the first
+     * case of the first session, the last of the second), and its geometry and art regions must be
+     * byte for byte the first session's. The header's own time and serial words are not compared. */
+    if (!ONLY && !args('design').length) {
+      const again = cases.filter((c) => c.bake).reverse(), dir2 = path.join(tmp, 'bakes-again');
+      fs.mkdirSync(dir2, { recursive: true });
+      await bake(path.join(tmp, 'editor'), dir2, again.map((c) => c.file), path.join(tmp, 'runner2.json'));
+      const regions = (f) => { const b = fs.readFileSync(f), w = (i) => b.readUInt32LE(i * 4); return Buffer.concat([b.subarray(w(4), w(4) + w(5)), b.subarray(w(13), w(13) + w(7))]); };
+      const moved = again.filter((c) => { const f2 = path.join(dir2, c.name + '.orbtheme'); return !fs.existsSync(f2) || !regions(c.bake).equals(regions(f2)); }).map((c) => c.name);
+      ok(!moved.length, 'every bake is the same bytes baked alone, first or after the others in one session (' + again.length + ' designs, reverse order)', moved.join(', ') || 'all identical');
+    }
     const shown = await compare(cases.filter((c) => c.bake));
     for (const s of shown) {
       if (s.error) { ok(false, s.name + ': the page compared it', s.error.slice(0, 400)); continue; }

@@ -827,7 +827,11 @@ esp_err_t orb_app_init_all(void)
                      app->slug);
             continue;
         }
+        /* F26: an installed app's own init (a code app's orb_init) runs under the boot
+         * stamp, like its load did: a build that ends the boot marks the app, not the OS. */
+        orb_svc_boot_stamp(app);
         const esp_err_t err = app->iface->init(app);
+        orb_svc_boot_stamp(NULL);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "%s: init failed (%s) — dropped from the carousel",
                      app->slug, esp_err_to_name(err));

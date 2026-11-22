@@ -50,6 +50,7 @@
 #include "orb_edge_arc.h"
 #include "orb_ring.h"     /* the OS ring's service + boot init, beside the arc's (ring-design §8) */
 #include "orb_photo.h"    /* the gallery's pass: its queue, its card rules, its index (design §3) */
+#include "esp_task_wdt.h" /* F26: the boot guard turns a wedged code rung into a reset */
 
 static const char *TAG = "main";
 
@@ -76,6 +77,51 @@ static void lvgl_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(sleep_ms));
         display_bench_loop_add((uint32_t)(t_s - t_h), sleep_ms,
                                (uint32_t)(esp_timer_get_time() - t_s));
+    }
+}
+
+/* F26: the boot guard. The code rung and the card tier's builds run installed apps' code on
+ * this task, and the one boot that must never be lost is the next one: Bronze sat in the task
+ * watchdog's report every 5 s for six minutes, and in every boot after it, because the
+ * watchdog here only prints. While the ladder has an app's slot stamped (orb_svc_boot_stamp
+ * calls this with true, and with false once that app is done), and only then, the watchdog
+ * panics instead and main is on its list, so a load or a build that stops this task, or
+ * starves CPU 0, for ORB_BOOT_GUARD_MS becomes a reset with that slot in the reset record:
+ * the next boot marks the app failed and boots without it (orb_svc_init). The OS's own boot
+ * work between the stamps keeps sdkconfig's terms, so nothing that is not an app's code can
+ * turn into a reset this guard caused. */
+#ifndef ORB_BOOT_GUARD_MS
+#define ORB_BOOT_GUARD_MS 8000u   /* a guest init's 1 s budget plus its 2 s I/O slip, twice over */
+#endif
+
+static esp_task_wdt_config_t twdt_config(bool guard)
+{
+    esp_task_wdt_config_t c = {
+        .timeout_ms     = guard ? ORB_BOOT_GUARD_MS : CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000u,
+        .idle_core_mask = 0,
+        .trigger_panic  = guard,
+    };
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+    c.idle_core_mask |= 1u << 0;
+#endif
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+    c.idle_core_mask |= 1u << 1;
+#endif
+#if CONFIG_ESP_TASK_WDT_PANIC
+    if (!guard) c.trigger_panic = true;
+#endif
+    return c;
+}
+
+static void boot_guard(bool on)
+{
+    const esp_task_wdt_config_t c = twdt_config(on);
+    if (on) {
+        if (esp_task_wdt_reconfigure(&c) != ESP_OK || esp_task_wdt_add(NULL) != ESP_OK)
+            ESP_LOGW(TAG, "boot guard not armed: a wedged app load would hang this boot");
+    } else {
+        (void)esp_task_wdt_delete(NULL);
+        (void)esp_task_wdt_reconfigure(&c);
     }
 }
 
@@ -348,8 +394,10 @@ void app_main(void)
      * quarantined app must not cost its D27 memory) and before init_all asks each
      * module to build — the wasm module's init answers OK only once its slot
      * holds a runtime, so this rung is what makes an installed code app walkable. */
+    orb_svc_boot_watch(boot_guard);      /* F26: each stamped app runs under the guard */
     orb_app_install_apply_code();
     ESP_ERROR_CHECK(orb_app_init_all());
+    orb_svc_boot_watch(NULL);
 
     /* The carousel's name chip, on the top layer, built once here so no flick
      * ever allocates. Deliberately NOT an ESP_ERROR_CHECK: the chip is chrome,

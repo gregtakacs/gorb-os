@@ -1957,3 +1957,36 @@ correct.
   straight from `apps/clock/editor/` (there is no embedded copy to refresh), but the
   clock `.orbapp` still has to be rebuilt with `make_factory_apps.py` for a fix to reach
   the hub's shelf.
+
+## wasm3 compiles on the stack that asks — the F26 boot hang, 2026-11-22 (Bronze, bench 9b)
+
+- **What happened.** The clock-art clock (v1.8.4, 30,485 B of code) installed over v1.8.3
+  and every boot after it stopped 1.7 s in, right after `slot 0: wasm module resident`:
+  task_wdt every 5 s, CPU 0 = main spinning in `spi_flash_disable_interrupts_caches_and_
+  other_cpu` (waiting for CPU 1 to park; CPU 1 idle), the log tick frozen. Only a full flash
+  erase recovered it.
+- **Why.** `m3_FindFunction` compiles the export it resolves, and wasm3's compiler recurses
+  once per nested block (~240 B a level on xtensa: CompileBlockStatements ->
+  Compile_LoopOrBlock -> CompileBlock). `orb_wasm_load` resolved every export on its
+  caller's stack, and at boot that is main's 6 KB. The clock's `orb_tick` nests 43 deep
+  (clk_text's strftime-token switch, since 8d5229f9; before it, 17): ~10 KB, ~5 KB past the
+  bottom of main's stack, into whatever the heap held below it. Guest calls already ran on
+  the 64 KB PSRAM guest stack (the 2026-11-01 lesson); the load never did.
+- **The fix.** The engine half of every load (parse, load, link, resolve) runs on the guest
+  stack (`engine_run(xload_fn, &job)`); the validator caps nesting at d_m3ValCtrlDepth (64,
+  ~15 KB). `tools/host_code_boot_test.py` builds the vendored wasm3 for the host and boots
+  the shelf's code apps through the shipped install and load path, measuring each stack it
+  uses — run with `--root` on a pre-fix tree it fails exactly as Bronze did (rung 10,104 B
+  on a 5.6 KB budget), and v1.8.0's clock passes there, as it did on the bench. On the
+  v1.9.0 line (no clock-art clock, no seal) it replays the depth with a synthetic clock
+  nested 43 deep: 9,600 B on main's 5,632 B before the fix, 808 B after.
+- **One bad install can no longer brick.** The ladder stamps the reset record with the app
+  whose code it is loading or building (`orb_svc_boot_stamp`); while stamped the task
+  watchdog panics (main.c's boot guard, 8 s), and a reset that blames code while a slot is
+  stamped marks that app failed at once (`its code stopped the orb booting`). The next boot
+  skips it. The owner's EN/RTS reset still bills nothing, as before.
+- **Decode a bench backtrace against the kit's own ELF.** Kits keep `elf/` (make_kit.sh,
+  on integration-10; the v1.9.0 line has no make_kit.sh) since this one; a local build of the same commit decoded to an impossible chain because the
+  kit's passes rebuild with their own version.txt and key table. Rebuilding the pass
+  (`version.txt` = the pass's, `make_trusted_keys.py --keys-dir tests/fixtures/keys/trusted`,
+  a fresh clone, no sdkconfig) gives a byte-identical image apart from the app description.

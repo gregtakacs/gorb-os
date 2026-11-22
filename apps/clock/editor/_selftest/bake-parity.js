@@ -172,6 +172,14 @@ function makeCases(dir) {
       if (h.shows === 'minute') Object.assign(h, { style: 'gen', gen: { straight: true, tail: 24, tailW: 9, tipW: 5, round: 0, weight: { shape: 'round', r: 8, at: 140 } } });
       if (h.shows === 'second') Object.assign(h, { style: 'gen', gen: { tipW: 1, tail: 40, tailW: 2, weight: { shape: 'diamond', r: 6, at: -40 } } });
     }), 'Parity generated'), { gen: true });
+    /* an off-centre seconds as a small dial with its own hand (the Clock Bench list's answer for
+     * Orb Studio's moved hands, Aviator's small seconds): a transparent sub-dial at 300 deg, 70 px
+     * out, under the hour hand's path. Its hand must draw under the centre hands (2026-11-21) */
+    put('small-dial-seconds', await docOf('sectional', (d) => {
+      d.comps = d.comps.filter((c) => !(c.type === 'hand' && c.shows === 'second'));
+      d.comps.push({ id: 'sd1', type: 'subdial', host: 'dial', angle: 300, dist: 70, size: 34, style: 'transparent' },
+        { id: 'sh1', type: 'hand', host: 'sd1', shows: 'second', length: 30, width: 2.4 });
+    }, 'Parity small-dial seconds'), { under: 'sh1' });
     const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
     const skd = JSON.parse(Buffer.from(sk.design).toString('utf8'));
     put('skeleton', skd);
@@ -282,6 +290,16 @@ function compare(cases) {
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
       ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
+      if (c && c.under) {
+        // the small dial's hand under the centre's: below them in the engine's order and in the bake's rungs
+        const doc = JSON.parse(fs.readFileSync(c.file, 'utf8')), ids = {};
+        (doc.design.comps || []).filter((x) => x.type === 'hand' && (x.host || 'dial') === 'dial').forEach((x) => { ids[x.shows] = String(x.id); });
+        const ho = s.handOrder.map(String), at = ho.indexOf(c.under);
+        ok(at >= 0 && at < ho.indexOf(ids.hour) && at < ho.indexOf(ids.minute), s.name + ': the editor draws the small dial\u2019s hand under the centre hands', ho.join(' < '));
+        const rung = (src) => s.rows.filter((r) => r.src === src).map((r) => r.order);
+        ok(Math.max(...rung('second')) < Math.min(...rung('hour12'), ...rung('minute')), s.name + ': and the bake puts its row under theirs',
+          'second ' + rung('second') + ', hour ' + rung('hour12') + ', minute ' + rung('minute'));
+      }
       if (c && c.pictures) {
         // the trim: a picture hand's plane is its ink at drawn size and a 1 px margin, no square
         const pic = s.rows.filter((r) => r.src === 'hour12' || r.src === 'minute');

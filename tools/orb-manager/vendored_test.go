@@ -1,0 +1,153 @@
+package main
+
+// Vendored shelf apps (docs/specs/vendored-shelf-design.md): a built .orbapp committed in
+// apps/ whose source is not in this repository, held to its row in apps/vendored.json. The
+// hub has no code of its own for them — the embed, the seed, the library and extract-editors
+// all read the container — so these tests hold the shipped shelf to the manifest from the hub's
+// side: every embedded file is either built from apps/<slug>/ or has its row, every row's file
+// is embedded with the row's bytes and version, and the library lists it like any other app.
+// tools/vendored_apps.py is the full check (make check-apps); this is its Go mirror.
+
+import (
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
+)
+
+// vendoredRow is one row of apps/vendored.json.
+type vendoredRow struct {
+	Slug    string  `json:"slug"`
+	Version string  `json:"version"`
+	SHA256  string  `json:"sha256"`
+	Source  string  `json:"source"`
+	Licence string  `json:"licence"`
+	OSMin   *string `json:"os_min"`
+}
+
+// vendoredRows reads the shipped manifest. It must exist: the repo's NOTICE names it.
+func vendoredRows(t *testing.T) []vendoredRow {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(libAppsSubdir, "vendored.json"))
+	if err != nil {
+		t.Fatalf("apps/vendored.json: %v", err)
+	}
+	var doc struct {
+		Format int           `json:"format"`
+		Apps   []vendoredRow `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("apps/vendored.json does not parse: %v", err)
+	}
+	if doc.Format != 1 {
+		t.Fatalf("apps/vendored.json is format %d, want 1", doc.Format)
+	}
+	return doc.Apps
+}
+
+// vendoredStatus is the extract-editors status a vendored app's row must carry: "ok" for an
+// app whose region is an editor, "no-editor" for none or a page (extract.go says which).
+func vendoredStatus(t *testing.T, slug string) string {
+	t.Helper()
+	b, err := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, slug+".orbapp"))
+	if err != nil {
+		t.Fatalf("the vendored %s is not embedded: %v", slug, err)
+	}
+	c, err := orbnet.ParseApp(b)
+	if err != nil {
+		t.Fatalf("the vendored %s does not parse: %v", slug, err)
+	}
+	if c.HasEditor() {
+		return "ok"
+	}
+	return "no-editor"
+}
+
+func TestShippedShelfIsSourceBuiltOrVendored(t *testing.T) {
+	rows := vendoredRows(t)
+	vendored := map[string]vendoredRow{}
+	for _, r := range rows {
+		if _, dup := vendored[r.Slug]; dup {
+			t.Errorf("apps/vendored.json lists %s twice", r.Slug)
+		}
+		vendored[r.Slug] = r
+	}
+	ents, err := fs.ReadDir(shippedLib, libAppsSubdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded := map[string]bool{}
+	for _, e := range ents {
+		slug := strings.TrimSuffix(e.Name(), ".orbapp")
+		embedded[slug] = true
+		_, src := os.Stat(filepath.Join("..", "..", "apps", slug, "app.json"))
+		_, isVendored := vendored[slug]
+		switch {
+		case src == nil && isVendored:
+			t.Errorf("%s is built from apps/%s/ and also listed in vendored.json: one slug, one app", e.Name(), slug)
+		case src != nil && !isVendored:
+			t.Errorf("%s is built from no apps/%s/ and has no row in vendored.json", e.Name(), slug)
+		}
+	}
+	for _, r := range rows {
+		if !embedded[r.Slug] {
+			t.Errorf("vendored.json lists %s, and the hub embeds no apps/%s.orbapp", r.Slug, r.Slug)
+			continue
+		}
+		b, _ := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, r.Slug+".orbapp"))
+		if got := sha256Hex(b); got != r.SHA256 {
+			t.Errorf("the embedded %s.orbapp is sha256 %s and its row says %s", r.Slug, got, r.SHA256)
+		}
+		c, err := orbnet.ParseApp(b)
+		if err != nil {
+			t.Errorf("the embedded %s.orbapp does not parse: %v", r.Slug, err)
+			continue
+		}
+		if c.Slug != r.Slug || (c.Version != r.Version && !strings.HasPrefix(c.Version, r.Version+"+")) {
+			t.Errorf("the embedded %s.orbapp says %s %s, its row %s %s", r.Slug, c.Slug, c.Version, r.Slug, r.Version)
+		}
+		want := ""
+		if r.OSMin != nil {
+			want = *r.OSMin
+		}
+		if got := appOSMin(b); got != want {
+			t.Errorf("the embedded %s.orbapp's os_min is %q and its row says %q", r.Slug, got, want)
+		}
+	}
+}
+
+// TestVendoredAppsListLikeTheRest: the library the hub serves from the clone lists each
+// vendored file as an app row with its version, and refuses none of them.
+func TestVendoredAppsListLikeTheRest(t *testing.T) {
+	rows := vendoredRows(t)
+	repo := filepath.Join("..", "..")
+	lib := resolveLibrary("", "", "", filepath.Join(repo, "no-such-exe-dir"),
+		filepath.Join(repo, "no-such-config-dir"), repo)
+	out, err := (&Server{lib: lib}).h_library(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := out.(*LibraryPayload)
+	listed := map[string]LibraryFile{}
+	for _, a := range p.Apps {
+		listed[a.Slug] = a
+	}
+	for _, r := range rows {
+		a, ok := listed[r.Slug]
+		if !ok {
+			t.Errorf("the library lists no %s; refused: %+v", r.Slug, p.Refused)
+			continue
+		}
+		if !strings.HasPrefix(a.Version, r.Version) {
+			t.Errorf("the library lists %s at %q, its row says %s", r.Slug, a.Version, r.Version)
+		}
+	}
+	for _, f := range p.Refused {
+		t.Errorf("the shipped library refused %s: %s", f.File, f.Why)
+	}
+}

@@ -1,6 +1,7 @@
 /* orb_label.c — a label's pixels (docs/theme-text-plan.md §2.3). See orb_label.h. */
 #include "orb_label.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "orb_latin.h"
@@ -43,7 +44,9 @@ void orb_font_measure(orb_font_t *f)
         for (int x = f->w - 1; x >= 0 && right < 0; x--)
             for (int y = 0; y < f->h; y++)
                 if (a[(uint32_t)y * f->w + (uint32_t)x]) { right = x; break; }
-        const int adv = right < 0 ? f->space : right + 1 + f->track;
+        /* a glowing font's ink is inset by its halo on both sides: the glyph's own advance */
+        int adv = right < 0 ? f->space : right + 1 + f->track - 2 * f->halo;
+        if (adv < 1) adv = 1;
         f->adv[gi] = (uint8_t)(adv > 255 ? 255 : adv);
     }
     f->measured = true;
@@ -170,7 +173,7 @@ void orb_label_compose(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *pa
     const int x0 = pad, y0 = pad, x1 = (int)w - 1 - pad, y1 = (int)h - 1 - pad;
     int lines = 1;
     for (const char *p = text; *p; p++) lines += *p == '\n';
-    const int text_h = lines * f->h;
+    const int text_h = lines * (f->h - 2 * f->halo);
     int y = valign == 1 ? y0 + ((y1 - y0 + 1) - text_h) / 2
           : valign == 2 ? y1 + 1 - text_h : y0;
     for (const char *line = text; line; ) {
@@ -183,11 +186,77 @@ void orb_label_compose(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *pa
               : halign == 2 ? x1 + 1 - lw : x0;
         for (orb_glyph_rd_t r = { line, 0 }; x <= x1 && orb_glyph_read(&r, stop, f, &g, &m); ) {
             if (g < 0) { x += f->space; continue; }
-            blit(plane, w, h, f, g, x, y, x0, y0, x1, y1);
-            if (m >= 0) blit(plane, w, h, f, m, x + orb_mark_dx(f, g, m), y, x0, y0, x1, y1);
+            blit(plane, w, h, f, g, x - f->halo, y - f->halo, x0, y0, x1, y1);
+            if (m >= 0) blit(plane, w, h, f, m, x + orb_mark_dx(f, g, m) - f->halo, y - f->halo, x0, y0, x1, y1);
             x += f->adv[g];
         }
-        y += f->h;
+        y += f->h - 2 * f->halo;
         line = nl ? nl + 1 : NULL;
+    }
+}
+
+/* One glyph cell turned by `rot` (radians) with its point (hx, hy) on (px, py): every plane
+ * texel within the cell's reach reads the cell texel under it, nearest. */
+static void blit_turned(uint8_t *plane, uint32_t pw, uint32_t ph, const orb_font_t *f, int gi,
+                        double px, double py, double hx, double hy, double rot)
+{
+    const uint8_t *g = glyph(f, gi);
+    const bool cov = f->bpp == 1;
+    const uint16_t *gc = (const uint16_t *)g;
+    const uint8_t *ga = cov ? g : g + (uint32_t)f->w * f->h * 2u;
+    uint16_t *pc = (uint16_t *)plane;
+    uint8_t *pa = plane + pw * ph * 2u;
+    const double cs = cos(rot), sn = sin(rot);
+    const int rad = (int)ceil(sqrt((double)f->w * f->w + (double)f->h * f->h)) + 1;
+    for (int Y = (int)floor(py - rad); Y <= (int)ceil(py + rad); Y++) {
+        if (Y < 0 || Y >= (int)ph) continue;
+        for (int X = (int)floor(px - rad); X <= (int)ceil(px + rad); X++) {
+            if (X < 0 || X >= (int)pw) continue;
+            const double dx = X + 0.5 - px, dy = Y + 0.5 - py;
+            const int lx = (int)floor(cs * dx + sn * dy + hx), ly = (int)floor(-sn * dx + cs * dy + hy);
+            if (lx < 0 || ly < 0 || lx >= f->w || ly >= f->h) continue;
+            const uint32_t si = (uint32_t)ly * f->w + (uint32_t)lx;
+            const uint32_t a = ga[si];
+            if (!a) continue;
+            const uint32_t di = (uint32_t)Y * pw + (uint32_t)X;
+            const uint32_t da = pa[di];
+            const uint16_t c = cov ? row_colour(f, ly) : gc[si];
+            if (a == 255u || !da) { pc[di] = c; pa[di] = (uint8_t)a; continue; }
+            const uint32_t db = da * (255u - a) / 255u, oa = a + db;
+            const uint16_t d = pc[di];
+            const uint32_t rr = ((uint32_t)(c >> 11) * a + (uint32_t)(d >> 11) * db) / oa;
+            const uint32_t gg = ((uint32_t)((c >> 5) & 0x3Fu) * a + (uint32_t)((d >> 5) & 0x3Fu) * db) / oa;
+            const uint32_t b = ((uint32_t)(c & 0x1Fu) * a + (uint32_t)(d & 0x1Fu) * db) / oa;
+            pc[di] = (uint16_t)((rr << 11) | (gg << 5) | b);
+            pa[di] = (uint8_t)oa;
+        }
+    }
+}
+
+void orb_label_compose_arc(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *panel,
+                           orb_font_t *f, const char *text, int cx, int cy, int r, int zero10)
+{
+    if (panel) memcpy(plane, panel, (size_t)w * h * 3u);
+    else memset(plane, 0, (size_t)w * h * 3u);
+    if (!f || !f->glyphs || !text || !r) return;
+    if (!f->measured) orb_font_measure(f);
+    const char *nl = strchr(text, '\n');
+    const char *stop = nl ? nl : text + strlen(text);
+    const double R = r < 0 ? -r : r, a0 = zero10 * M_PI / 1800.0;
+    const bool low = r < 0;
+    int lw = 0, g, m;
+    for (orb_glyph_rd_t rd = { text, 0 }; orb_glyph_read(&rd, stop, f, &g, &m); )
+        lw += g < 0 ? f->space : f->adv[g];
+    double u = -lw / 2.0;
+    for (orb_glyph_rd_t rd = { text, 0 }; orb_glyph_read(&rd, stop, f, &g, &m); ) {
+        const int adv = g < 0 ? f->space : f->adv[g];
+        if (g >= 0) {
+            const double c = u + adv / 2.0, da = c / R, an = low ? a0 - da : a0 + da;
+            const double rot = an + (low ? M_PI : 0.0);
+            const double px = cx + sin(an) * R, py = cy - cos(an) * R;
+            blit_turned(plane, w, h, f, g, px, py, f->halo + adv / 2.0, f->h / 2.0, rot);
+            if (m >= 0) blit_turned(plane, w, h, f, m, px, py, f->halo + adv / 2.0 - orb_mark_dx(f, g, m), f->h / 2.0, rot);
+        }
+        u += adv;
     }
 }

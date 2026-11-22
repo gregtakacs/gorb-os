@@ -2653,10 +2653,18 @@
     var src = rec.src | 0;
     if (SOURCES[src] !== 'text')
       throw new Error(where + '.src: a text row draws the app\u2019s string, so it reads source text, not ' + q(SOURCES[src]));
+    // clock-text §5.2: a label with a radius (span) writes its line round an arc (theme_schema.check_label)
+    var arc = Math.trunc(rec.span | 0);
     LABEL_STILL_COLUMNS.forEach(function (c) {
+      if (arc && ['span', 'zero', 'dx', 'dy'].indexOf(c) >= 0) return;
       if (Math.trunc(rec[c] | 0))
         throw new Error(where + '.' + c + ': ' + rec[c] + ' on a text row \u2014 the app places a label, so it names no motion');
     });
+    if (arc) {
+      if (Math.abs(arc) < 8 || Math.abs(arc) > 466) throw new Error(where + '.span: a text row\u2019s arc of radius ' + Math.abs(arc) + ': 8 to 466 px');
+      if (!((rec.zero | 0) >= 0 && (rec.zero | 0) < 3600)) throw new Error(where + '.zero: a text row\u2019s arc is centred at ' + (rec.zero | 0) + ' tenths: 0 to 3599');
+      if (Math.abs(rec.dx | 0) > 932 || Math.abs(rec.dy | 0) > 932) throw new Error(where + ': a text row\u2019s arc about (' + (rec.dx | 0) + ',' + (rec.dy | 0) + '): within 932 px of its plane');
+    }
     var dg = rec.digit | 0, en = rec.end | 0;
     if (!(dg >= 0 && dg < ALIGNS.length) || !(en >= 0 && en < ALIGNS.length))
       throw new Error(where + ': a text row aligns by digit ' + dg + ' and end ' + en + ', each one of ' + ALIGNS.join('/'));

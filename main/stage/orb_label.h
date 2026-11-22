@@ -25,6 +25,7 @@ typedef struct {
     uint8_t  bpp;                    /* 1 (A8, coloured live) or 3 (RGB565A8) */
     uint16_t c0, c1;                 /* bpp 1: the top and foot colours, RGB565 */
     uint8_t  space, track;
+    uint8_t  halo;                   /* clock-text: px of glow round every cell; the ink sits inset by it */
     bool     sparse;                 /* rank[] addresses the cells; false: glyph g is cell g */
     uint8_t  rank[CLK_FONT_GLYPHS];  /* sparse: glyph g's cell, ORB_GLYPH_NONE where it has none */
     bool     measured;
@@ -63,3 +64,13 @@ int orb_mark_dx(const orb_font_t *f, int gi, int mark);
  *  been. */
 void orb_label_compose(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *panel,
                        orb_font_t *f, const char *text, int pad, int halign, int valign);
+
+/** The line along an arc (docs/specs/clock-text-design.md §5.2): `panel` first, then `text`
+ *  (one line) in `f`, centred on angle `zero10` (tenths of a degree, clockwise from 12) of the
+ *  circle of radius |r| about (cx, cy) in the plane: clockwise along the top for r > 0,
+ *  anticlockwise along the bottom for r < 0 so it reads upright. Each glyph's cell is centred
+ *  on its point of the circle (its advance's middle, the cell's middle row), turned to the
+ *  tangent and sampled nearest, over what is there in straight alpha, clipped to the plane.
+ *  The editor composes the same way (watch-engine.js labelComposeArc). */
+void orb_label_compose_arc(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *panel,
+                           orb_font_t *f, const char *text, int cx, int cy, int r, int zero10);

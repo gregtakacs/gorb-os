@@ -175,13 +175,15 @@ function makeCases(dir) {
         { id: 'b3', type: 'flare', host: 'dial', angle: 180, dist: 150, size: 8, icon: 'arctext', text: 'BOTTOM LINE', color: '#ffffff', bg: '#205a30', bgR: 0 });
     }, 'Parity band'));
     // the dial's words (clock-text §4-5): a fixed set along a line on a band (weekday, day as two
-    // digit cells, month), the day alone along the top on a band (Aviator's banner), and a
-    // digital clock with seconds as a glyph label the clock writes every second
+    // digit cells, month), the day alone along the top on a band (Aviator's banner), a digital
+    // clock with seconds as a glyph label the clock writes every second, and a glyph label round
+    // the bottom (the weekday and the year: the orb's arc composer)
     put('words', await docOf('sectional', (d) => {
       d.comps = d.comps.filter((c) => c.type === 'hand');
       d.comps.push({ id: 'w1', type: 'flare', host: 'dial', angle: 90, dist: 95, size: 8, icon: 'datetext', fmt: 'ddd DD MMM', color: '#ffffff', bg: '#203050', bgW: 4.2, bgH: 1.5, bgR: 5 },
         { id: 'w2', type: 'flare', host: 'dial', angle: 0, dist: 150, size: 9, icon: 'datetext', fmt: 'DD', arc: true, color: '#ffe9b0', bg: '#7a2020', bgR: 6 },
-        { id: 'w3', type: 'flare', host: 'dial', angle: 180, dist: 85, size: 9, icon: 'datetext', fmt: '%H:%M:%S', color: '#9ff2b6', bg: '#102018', bgW: 4.4, bgH: 1.5, bgR: 4 });
+        { id: 'w3', type: 'flare', host: 'dial', angle: 180, dist: 85, size: 9, icon: 'datetext', fmt: '%H:%M:%S', color: '#9ff2b6', bg: '#102018', bgW: 4.4, bgH: 1.5, bgR: 4 },
+        { id: 'w4', type: 'flare', host: 'dial', angle: 180, dist: 150, size: 8, icon: 'datetext', fmt: '%A YYYY', arc: true, color: '#ffffff', bg: '#203050', bgR: 6 });
     }, 'Parity words'), { words: true });
     // generated hands (hand-gen step 1): a hollow hour with a tail and a round weight, a straight
     // railway minute with a disc three quarters out, a seconds hand with a diamond weight

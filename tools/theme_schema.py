@@ -930,6 +930,8 @@ FONT_NONE = 0xF
 ALIGNS = ("start", "centre", "end")
 LABEL_PAD_MAX = 32
 LABEL_STILL_COLUMNS = ("span", "zero", "vmin", "vmax", "dx", "dy", "cadence", "cad_arg", "ease")
+LABEL_ARC_COLUMNS = ("span", "zero", "dx", "dy")   # clock-text §5.2: a label round an arc
+LABEL_ARC_MIN, PANEL_ARC_MAX = 8, 466
 
 
 def label_fonts(str_col):
@@ -943,10 +945,26 @@ def check_label(rec, where):
     if SOURCES[int(rec["src"])] != "text":
         raise ValueError("%s.src: a text row draws the app's string, so it reads source "
                          "text, not %r" % (where, SOURCES[int(rec["src"])]))
+    # clock-text §5.2: a label with a radius (span, px; < 0 runs along the bottom) writes its
+    # line round an arc: centred on zero (tenths, clockwise from 12) about (dx, dy) of its plane
+    arc = int(rec.get("span", 0))
     for c in LABEL_STILL_COLUMNS:
+        if arc and c in LABEL_ARC_COLUMNS:
+            continue
         if int(rec.get(c, 0)):
             raise ValueError("%s.%s: %d on a text row — the app places a label, so it "
                              "names no motion" % (where, c, int(rec[c])))
+    if arc:
+        if not LABEL_ARC_MIN <= abs(arc) <= PANEL_ARC_MAX:
+            raise ValueError("%s.span: a text row's arc of radius %d: %d to %d px"
+                             % (where, abs(arc), LABEL_ARC_MIN, PANEL_ARC_MAX))
+        if not 0 <= int(rec.get("zero", 0)) < 3600:
+            raise ValueError("%s.zero: a text row's arc is centred at %d tenths: 0 to 3599"
+                             % (where, int(rec.get("zero", 0))))
+        if not -2 * PANEL_ARC_MAX <= int(rec.get("dx", 0)) <= 2 * PANEL_ARC_MAX or \
+           not -2 * PANEL_ARC_MAX <= int(rec.get("dy", 0)) <= 2 * PANEL_ARC_MAX:
+            raise ValueError("%s: a text row's arc about (%d,%d): within %d px of its plane"
+                             % (where, int(rec.get("dx", 0)), int(rec.get("dy", 0)), 2 * PANEL_ARC_MAX))
     if not 0 <= int(rec.get("digit", 0)) < len(ALIGNS) or not 0 <= int(rec.get("end", 0)) < len(ALIGNS):
         raise ValueError("%s: a text row aligns by digit %d and end %d, each one of %s"
                          % (where, int(rec.get("digit", 0)), int(rec.get("end", 0)), "/".join(ALIGNS)))

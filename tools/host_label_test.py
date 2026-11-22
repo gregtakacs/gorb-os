@@ -274,7 +274,7 @@ def build_and_run(src_text):
     with open(h, "w") as f:
         f.write(HARNESS)
     exe = os.path.join(d, "t")
-    c = subprocess.run(["gcc", "-std=gnu11", "-O1", "-Wall", "-Werror"] + INC + [src, h, "-o", exe],
+    c = subprocess.run(["gcc", "-std=gnu11", "-O1", "-Wall", "-Werror"] + INC + [src, h, "-o", exe, "-lm"],
                        capture_output=True, text=True)
     if c.returncode:
         return None, c.stderr

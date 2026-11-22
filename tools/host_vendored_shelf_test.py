@@ -83,7 +83,7 @@ def standin(name, version, page_extra=b"", os_min="v1.9.0"):
     return path, blob
 
 
-def handmade(name, members, version="v1.0.0"):
+def handmade(name, members, version="v1.0.0", serial=None):
     """A container with a hand-built region, through the tree's one writer: for the region
     refusals the SDK would never write."""
     buf = io.BytesIO()
@@ -95,7 +95,7 @@ def handmade(name, members, version="v1.0.0"):
     os.makedirs(td)
     p = os.path.join(td, SLUG + ".orbapp")
     orbapp.write_container(p, SLUG, "Vendor stand-in", editor=buf.getvalue(), version=version,
-                           serial=orbapp.serial_of_version(version))
+                           serial=orbapp.serial_of_version(version) if serial is None else serial)
     return p
 
 
@@ -340,6 +340,10 @@ def cases(s):
     good = handmade("good", [("orb-app.js", stamp(), zipfile.ZIP_STORED),
                              ("page/index.html", b"<p>hi</p>", zipfile.ZIP_DEFLATED)])
     s.passes("the same hand-made shape, done right, is accepted", vendor(d, good), "(added)")
+    d = make_root()
+    serial = handmade("serial", [("orb-app.js", stamp(), zipfile.ZIP_STORED),
+                                 ("page/index.html", b"<p>hi</p>", zipfile.ZIP_DEFLATED)], serial=5)
+    s.refused("a serial that is not the version's is refused", vendor(d, serial), "serial 5 is not v1.0.0's")
 
     # 11. a malformed manifest fails the check
     d = make_root()
@@ -365,6 +369,7 @@ def cases(s):
 MUTANTS = [
     ("vendored_apps.py", "sha mismatch", 'if got != row["sha256"]:', "if False:"),
     ("vendored_apps.py", "stamp mismatch", 'if not stamped(info["stamp"], row["version"]):', "if False:"),
+    ("vendored_apps.py", "serial mismatch", 'if info["serial"] != orbapp.serial_of_version(row["version"]):', "if False:"),
     ("vendored_apps.py", "os_min mismatch", 'if info["os_min"] != row["os_min"]:', "if False:"),
     ("vendored_apps.py", "row without file", "if not os.path.exists(path):\n            errs.append",
      "if False:\n            errs.append"),

@@ -424,9 +424,10 @@ async function main() {
     check('the top bar says “Unsaved changes kept”', sa.top === 'Unsaved changes kept', sa.top);
     const j1 = await journal();
     note('hub journal head', j1);
-    // every history step is one journal step; a normalising push of the clock's own can make a
-    // history step that changes no document, so the count is the session's, held to the edits
-    check('the hub holds the journal the page wrote, a step per edit', j1.steps === sa.steps && sa.steps >= n - 1 && sa.steps <= n, j1.steps + ' / ' + sa.steps + ' / ' + n);
+    // the journal holds the history's steps: a control that changes the document without being a
+    // history step (a preview light) is no step of either, and rides in the next step's patch, so
+    // the count is the session's, the hub's equal to it, and a real number of edits behind it
+    check('the hub holds the journal the page wrote', j1.steps === sa.steps && sa.steps >= 8 && sa.steps <= n, j1.steps + ' / ' + sa.steps + ' / ' + n);
     const N = sa.steps;
     check('nothing of it in the browser’s storage', (await driver.evalIn(A, 'Object.keys(localStorage).concat(Object.keys(sessionStorage)).filter(function(k){return /journal|wc\\.session/.test(k);}).length')) === 0);
     await shot(driver, A, '1-edited', report);

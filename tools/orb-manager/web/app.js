@@ -576,6 +576,15 @@ $("#ff-go").onclick = async () => {
       await refreshBuild();
     }
     if (current.port) {
+      // Bench integration-9b note: with a RESET card up the Wi-Fi Update is refused (F18,
+      // "another question is on the orb's glass") while the cable would flash straight
+      // through it — the chip's bootloader answers no card. A cable is physical access, so
+      // the orb cannot gate it; the hub asks the orb first and says the same sentence. An
+      // orb that does not answer (hung, no Wi-Fi) is exactly what the cable is for: go on.
+      if (await ffGlassBusy()) {
+        throw new Error("Nothing was flashed, and nothing changed on the orb: another question " +
+          "is on the orb's glass (a reset or pairing card). Answer it with the knob, then press again.");
+      }
       // The cable hands off to the progress panel and then the join dialog, so the
       // modal steps out of the way before either appears.
       $("#ff-mask").hidden = true;
@@ -593,6 +602,16 @@ $("#ff-go").onclick = async () => {
   }
 };
 
+
+// ffGlassBusy: the orb's own word that a question card is on its glass (status `question`,
+// i8 F24). False whenever the orb cannot be asked: the cable then decides alone.
+async function ffGlassBusy() {
+  if (!current.ip) return false;
+  try {
+    const st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/status"));
+    return !!(st && st.question === true);
+  } catch (e) { return false; }
+}
 
 // ---- the streaming core ------------------------------------------------------
 // streamPost POSTs payload to url and feeds each newline-delimited JSON event

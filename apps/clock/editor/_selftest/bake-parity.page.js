@@ -169,7 +169,7 @@
       const r = b.sprite(e.frame0);
       let x0 = r.w, y0 = r.h, x1 = -1, y1 = -1;
       for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (r.alpha[y * r.w + x]) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-      return { src: G.SOURCES[e.src], w: r.w, h: r.h, pivot: [e.pivot_x, e.pivot_y], ink: x1 < 0 ? null : [x0, y0, x1 + 1, y1 + 1] };
+      return { src: G.SOURCES[e.src], w: r.w, h: r.h, order: e.order, pivot: [e.pivot_x, e.pivot_y], ink: x1 < 0 ? null : [x0, y0, x1 + 1, y1 + 1] };
     });
   }
 
@@ -185,7 +185,7 @@
     const fc = IT.face();
     const eng = pixOf(IT.frameCanvas(0, {}, when)), engNoHands = pixOf(IT.frameCanvas(0, { hands: 1 }, when));
     const b = decode(bytes), painted = paint(b, when), cmp = compare(eng, engNoHands, painted.codes);
-    return { name: c.name, stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
+    return { name: c.name, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
              rows: inkMargins(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }
 

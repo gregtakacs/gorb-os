@@ -172,6 +172,11 @@ function makeCases(dir) {
       if (h.shows === 'minute') Object.assign(h, { style: 'gen', gen: { straight: true, tail: 24, tailW: 9, tipW: 5, round: 0, weight: { shape: 'round', r: 8, at: 140 } } });
       if (h.shows === 'second') Object.assign(h, { style: 'gen', gen: { tipW: 1, tail: 40, tailW: 2, weight: { shape: 'diamond', r: 6, at: -40 } } });
     }), 'Parity generated'), { gen: true });
+    // a seconds hand on an arbour of its own over the hour hand's path (Aviator's small seconds,
+    // as Z1 writes it): it must draw under the centre hands (owner, 2026-11-21)
+    put('mounted-seconds', await docOf('sectional', (d) => handsOf(d).forEach((h) => {
+      if (h.shows === 'second') Object.assign(h, { angle: 300, dist: 70, length: 60, width: 3 });
+    }), 'Parity mounted seconds'), { under: 'second' });
     const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
     const skd = JSON.parse(Buffer.from(sk.design).toString('utf8'));
     put('skeleton', skd);
@@ -282,6 +287,14 @@ function compare(cases) {
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
       ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
+      if (c && c.under) {
+        // the mounted hand under the centre's: first in the engine's order, the lowest rung in the bake
+        const doc = JSON.parse(fs.readFileSync(c.file, 'utf8')), ids = {};
+        (doc.design.comps || []).filter((x) => x.type === 'hand').forEach((x) => { ids[x.shows] = String(x.id); });
+        const ho = s.handOrder.map(String), rung = (src) => (s.rows.find((r) => r.src === src) || {}).order;
+        ok(ho.indexOf(ids[c.under]) === 0 && ho.indexOf(ids.hour) > 0 && ho.indexOf(ids.minute) > 0, s.name + ': the editor draws the mounted hand under the centre hands', ho.join(' < '));
+        ok(rung('second') < rung('hour12') && rung('second') < rung('minute'), s.name + ': and the bake puts its row under theirs', 'second ' + rung('second') + ', hour ' + rung('hour12') + ', minute ' + rung('minute'));
+      }
       if (c && c.pictures) {
         // the trim: a picture hand's plane is its ink at drawn size and a 1 px margin, no square
         const pic = s.rows.filter((r) => r.src === 'hour12' || r.src === 'minute');

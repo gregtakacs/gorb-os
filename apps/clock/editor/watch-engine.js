@@ -3899,7 +3899,8 @@
    * face the author lifted among the dial's hands carries its own hands with it.
    * design.order names the live band only: the dial's own hands, and 'comp:<id>' for a
    * lifted face. Dial hands it does not name are appended on top, so a dial with no
-   * order draws its sub-dial hands first and then the dial's, in comps order. */
+   * order draws its sub-dial hands first, then the dial's hands on arbours of their own, then
+   * the centre's, each in comps order. */
   function liveSeq(lay, design) {
     const slots = handSlots(lay, design), subs = {}, own = {};
     lay.subs.forEach((s) => { subs[s.id] = 1; });
@@ -3917,7 +3918,13 @@
         seen[sid] = 1;
       }
     });
-    dialHands.forEach((id) => { if (!seen[id]) live.push({ kind: 'hand', id }); });
+    /* A dial hand on an arbour of its own (Distance off the centre: a seconds hand mounted where
+     * a sub-dial would be) draws under the hands on the centre arbour, as a sub-dial's hands do,
+     * unless the order names it (owner, 2026-11-21: Bronze drew Aviator's small seconds over its
+     * hour and minute). The centre hands keep their comps order on top. */
+    const offC = {}; handComps(design).forEach((c) => { if ((!c.host || c.host === 'dial') && +c.dist > 0) offC[c.id] = 1; });
+    dialHands.filter((id) => offC[id]).concat(dialHands.filter((id) => !offC[id]))
+      .forEach((id) => { if (!seen[id]) live.push({ kind: 'hand', id }); });
     /* A face the author left on the dial has no HAND below it -- the group of faces on the dial
      * rides under the whole live band -- but the dial's wheels lie under every face, and one
      * whose visible area reaches the ink lifts it. It ships at the bottom of the live band,

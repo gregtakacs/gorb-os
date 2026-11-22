@@ -1446,7 +1446,7 @@ func TestTables(t *testing.T) {
 	known := map[Class]bool{}
 	for _, c := range []Class{ClassOpen, ClassCaptive, ClassPairing, ClassWifiSetup, ClassWifi,
 		ClassFirmware, ClassPairAdmin, ClassControl, ClassFiles, ClassThemes, ClassApps,
-		ClassSettings, ClassRead, ClassDebug, ClassNever, ClassReset} {
+		ClassSettings, ClassRead, ClassDebug, ClassNever, ClassReset, ClassPageOpen} {
 		known[c] = true
 	}
 	seen := map[string]bool{}
@@ -1781,9 +1781,10 @@ func TestReset(t *testing.T) {
 		"busy", "slow_down",
 		"too_large", "bad_request", "json_only", "full", "pairing_busy", "no_pairing", "bad_commit",
 		"bad_key", "no_such_caller", "no_such_app", "not_walkable", "pairing_on_glass",
-		"not_app_on_glass", "not_armed"}
+		"not_app_on_glass", "not_armed",
+		"page_closed", "no_page", "sd_busy", "no_address"} // page-auth §3.3, appended
 	if len(Refusals) != len(order) {
-		t.Fatalf("the table has %d rows, K2b's amendment and ki-1's leave %d", len(Refusals), len(order))
+		t.Fatalf("the table has %d rows, K2b's, ki-1's and page-auth's leave %d", len(Refusals), len(order))
 	}
 	byName := map[string]Refusal{}
 	for i, r := range Refusals {

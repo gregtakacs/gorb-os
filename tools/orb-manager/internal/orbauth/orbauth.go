@@ -138,6 +138,11 @@ var Refusals = []Refusal{
 	{409, "pairing_on_glass", "a pairing is waiting on the orb's screen"},
 	{409, "not_app_on_glass", "knob input goes to an app; show one first"},
 	{409, "not_armed", "a turn goes to an app that owns the knob; press first"},
+	// page-auth-design §3.3, appended in the order MSGS[] appends them.
+	{403, "page_closed", "this page has closed: open the page from the orb's settings or from Orb Manager"},
+	{404, "no_page", "this app has no page on this orb"},
+	{503, "sd_busy", "the card is busy: try again in a moment"},
+	{503, "no_address", "the orb could not read this request's address: try again"},
 }
 
 // refusalOfStatus is the table plus §3 step 4's one special case, where `full` is a 410.
@@ -689,11 +694,14 @@ const (
 	ClassReset     Class = "RESET" // K2b §2: appended after READ, as in the C enum
 	ClassDebug     Class = "DEBUG"
 	ClassNever     Class = "NEVER"
-	// ClassPage is gal5's page server under K2 (the integration-9 merge): /apps/... for a GET and an
-	// app's own /api/v1/apps/<slug>/<rest> for any method, answered by the page server's Origin and
-	// token gate, not by a signature (app-platform-plan §69 rule 3). Appended after RESET, as in
-	// the C enum.
+	// ClassPage is gal5's page server under K2: /apps/... for a GET and an app's own
+	// /api/v1/apps/<slug>/<rest> for any method, admitted by a live page session for the slug from
+	// the caller's address and nothing else (page-auth-design §3.3, app-platform-plan §69 rule 2),
+	// never by a signature. Appended after RESET, as in the C enum.
 	ClassPage Class = "PAGE"
+	// ClassPageOpen is POST /api/v1/pages/open (page-auth §3.1): signed, persons only. Appended
+	// after PAGE, as in the C enum.
+	ClassPageOpen Class = "PAGEOPEN"
 )
 
 // A Route is one row of §6's table: the path, the method it serves, and the class it belongs to.
@@ -745,6 +753,7 @@ var Routes = []Route{
 	{"/api/v1/sd/bundle", http.MethodPost, ClassThemes},
 	{"/api/v1/sd/delete", http.MethodPost, ClassThemes},
 	{"/api/v1/sd/rescan", http.MethodPost, ClassThemes},
+	{"/api/v1/pages/open", http.MethodPost, ClassPageOpen}, // page-auth §3.1
 	{"/api/v1/apps/install", http.MethodPost, ClassApps},
 	{"/api/v1/apps/face", http.MethodPost, ClassApps},
 	{"/api/v1/apps/uninstall", http.MethodPost, ClassApps},
@@ -805,6 +814,7 @@ func ClassOf(target, method string) Class {
 	}
 	// gal5's page routes, after every exact row, the way orb_auth_route_class scans them: the
 	// slash after the slug is what tells an app's own route from an OS door under /api/v1/apps/.
+	// The session check is Gate's (pageGate), not this table's.
 	if strings.HasPrefix(path, "/apps/") && len(path) > len("/apps/") {
 		if m == http.MethodGet {
 			return ClassPage
@@ -1049,6 +1059,8 @@ type Session struct {
 	last     pairRecord              // the last pairing's code and name, which a test reads back
 	reset    *resetState             // K2b §3.2: the one reset card, RAM-only like the pairing
 	confirm  *confirmState           // ki-1 contract 1: K1's confirm card, the second card on the glass
+	pages    [PageSessions]pageSess  // page-auth §3.2: the open pages, RAM only (never in Save)
+	pageRand func([]byte) error      // the page tokens' source; crypto/rand unless a test says
 }
 
 // resetSt is K2b §3.2's three states. CONFIRMED is final for the boot: the card stays up, the
@@ -1831,6 +1843,7 @@ func (s *Session) Remove(id string) *Err {
 	for i, c := range s.callers {
 		if c.ID == id {
 			s.callers = append(s.callers[:i], s.callers[i+1:]...)
+			s.pageWipeCaller(id) // page-auth §3.2: its pages go too
 			return nil
 		}
 	}
@@ -1844,7 +1857,8 @@ func (s *Session) FactoryReset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.drop()
-	s.resetDrop() // K2b §3.2: the card goes with the list
+	s.resetDrop()                      // K2b §3.2: the card goes with the list
+	s.pages = [PageSessions]pageSess{} // page-auth §3.2: every open page with it
 	for _, c := range s.callers {
 		for i := range c.Secret {
 			c.Secret[i] = 0
@@ -1940,6 +1954,10 @@ type Request struct {
 	ContentLen  int64
 	SetupBoot   bool // the hotspot is the only way in, so WIFI_SETUP's doors are open
 	Debug       bool // CONFIG_ORB_DEBUG_HTTP: the three debug doors exist at all
+	// Peer is the client's address as the page sessions keep it (IPv4 as ::ffff:a.b.c.d), and
+	// PeerOK false when it could not be read: a page request then fails closed (page-auth §3.3).
+	Peer   [16]byte
+	PeerOK bool
 }
 
 // RequestOf flattens an http.Request for the gate, having read the body already. The reading is the
@@ -1958,9 +1976,10 @@ func RequestOf(r *http.Request, body []byte, setupBoot, debug bool) *Request {
 	if cl < 0 {
 		cl = 0
 	}
+	peer, peerOK := PeerOf(r.RemoteAddr)
 	return &Request{Method: r.Method, Target: t, Host: r.Host, Headers: r.Header, Body: body,
 		ContentType: r.Header.Get("Content-Type"), ContentLen: int64(cl),
-		SetupBoot: setupBoot, Debug: debug}
+		SetupBoot: setupBoot, Debug: debug, Peer: peer, PeerOK: peerOK}
 }
 
 // A Glass is what §7's two control routes need from the device the gate is bolted to: what is on the
@@ -1985,6 +2004,9 @@ type Verifier struct {
 	// Hotspot is the setup hotspot's address while it is up and "" otherwise — the firmware's
 	// ap_ip. It is one of the orb's own names, and (F16) where a setup boot's portal points.
 	Hotspot string
+	// Pages is orb_page_has for the open route (page-auth §3.1): 1 the slug has a page, 0 it has
+	// none (404 no_page), -1 the card cannot say now (503 sd_busy). Nil answers 0: no page.
+	Pages func(slug string) int
 }
 
 // NewVerifier makes the gate for one boot, with the boot id the caller generated.
@@ -2057,6 +2079,9 @@ type Verdict struct {
 	// Portal is set instead of Err when step 1a sends a setup boot's foreign-Host GET to the
 	// hotspot's own page (F16): the answer is a 302 to this URL, and no handler runs.
 	Portal string
+	// Page is the admitted page-session row on ClassPage, -1 for none (and for every other
+	// class): the C verdict's `page`.
+	Page int
 }
 
 // PortalURL is the setup hotspot's own page, "http://<ip>/" with ":<port>" when it is not 80, or ""
@@ -2077,7 +2102,7 @@ func PortalURL(hotspot string, port int) string {
 func (v *Verifier) Gate(r *Request) Verdict {
 	cls := ClassOf(r.Target, r.Method)
 	knob := cls == ClassControl && pathOf(r.Target) == "/api/v1/control/knob"
-	d := Verdict{Class: cls}
+	d := Verdict{Class: cls, Page: -1}
 
 	// 1a. F16: during a setup boot with the hotspot up, a GET under a Host that is not ours (a
 	// phone's sign-in browser, asking under the probe's own name) is sent to the hotspot's page
@@ -2101,8 +2126,13 @@ func (v *Verifier) Gate(r *Request) Verdict {
 	}
 	// 3. the open doors, and set-up's Wi-Fi while the hotspot is the only way in.
 	if cls == ClassOpen || cls == ClassCaptive || cls == ClassPairing ||
-		cls == ClassPage || // the page server's own token gate answers (§69 rule 3)
 		(cls == ClassWifiSetup && r.SetupBoot) {
+		return d
+	}
+	// 3b. an app's page: a live page session and nothing else (page-auth §3.3). K2 headers on
+	// this class are ignored, as they always were: no nonce is spent.
+	if cls == ClassPage {
+		v.S.pageGate(r, &d)
 		return d
 	}
 	// 4. the doors the network does not answer at all. K2b §2: since the factory reset grew a
@@ -2322,6 +2352,8 @@ func (v *Verifier) Respond(d Verdict, r *Request) (Answer, bool) {
 		return v.control(d, p, r), true
 	case ClassReset:
 		return v.reset(d.Caller, p, r), true
+	case ClassPageOpen:
+		return v.pageOpen(d.Caller, r), true
 	}
 	return Answer{}, false
 }

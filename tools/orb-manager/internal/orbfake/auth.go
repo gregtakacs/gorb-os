@@ -10,6 +10,8 @@
 package orbfake
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -88,6 +90,7 @@ func (o *Orb) Enforce(on bool) {
 	base := time.Now()
 	s.SetClock(func() int64 { return statusEpoch + int64(time.Since(base)/time.Second) })
 	k.v = &orbauth.Verifier{S: s, Debug: true, Glass: orbGlass{k: k, o: o}}
+	k.v.Pages = o.pageHas // page-auth §3.1: the open route's orb_page_has
 	// A boot takes the glass clean, and that includes a confirm card a gate with the auth down
 	// had left on it: the slot it belonged to is a new one.
 	o.confirmTitle, o.confirmBody = "", ""
@@ -409,6 +412,33 @@ func (k *k2) after(d orbauth.Verdict, path string, a orbauth.Answer) {
 	if d.Class == orbauth.ClassPairing || d.Class == orbauth.ClassPairAdmin {
 		k.save(false)
 	}
+}
+
+// pageHas is orb_page_has for the open route (page-auth-design §3.1): 1 when an installed card
+// row's editor region holds page/index.html, -1 while a job holds the card (the device's 503
+// sd_busy), 0 for anything else (404 no_page). The double serves no page files itself.
+func (o *Orb) pageHas(slug string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.JobBusy {
+		return -1
+	}
+	for _, row := range o.apps {
+		if row == nil || row.Slug != slug || !row.Installed || len(row.Editor) == 0 {
+			continue
+		}
+		z, err := zip.NewReader(bytes.NewReader(row.Editor), int64(len(row.Editor)))
+		if err != nil {
+			return 0
+		}
+		for _, f := range z.File {
+			if f.Name == "page/index.html" {
+				return 1
+			}
+		}
+		return 0
+	}
+	return 0
 }
 
 // setupBoot is the flag §8 step 3 reads: while the SoftAP is the only way onto this orb, the set-up's

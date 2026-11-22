@@ -222,7 +222,7 @@ function makeCases(dir) {
     const lost = JSON.parse(JSON.stringify(pic));
     lost.design.wdArt = 'pd-dial-lost';
     lost.assets = ASSETS.map((a) => (a.id === 'pd-dial' ? Object.assign({}, a, { id: 'pd-dial-lost', dataUrl: 'data:image/png;base64,AAAA' }) : a));
-    put('lost-picture', Object.assign(lost, { themeName: 'Parity lost' }), { refuse: /the dial picture ‘pd-dial-lost’ did not reach the bake/ });
+    put('lost-picture', Object.assign(lost, { themeName: 'Parity lost' }), { refuse: /^clock\.(not-baked-lost$|map-did-not-reach-the-bake-)/ });
     args('design').forEach((f) => { const n = path.basename(f).replace(/\.[^.]+$/, ''); const t = path.join(dir, n + '.orbdesign'); fs.copyFileSync(f, t); out.push({ name: n, file: t, own: true }); });
     return out.filter((c) => !ONLY || c.name === ONLY);
   })();
@@ -330,7 +330,7 @@ function compare(cases) {
     const bakeOf = (c) => res.find((r) => r.file === c.file) || {};
     for (const c of cases) {
       const r = bakeOf(c), f = path.join(work, 'bakes', c.name + '.orbtheme');
-      if (c.refuse) { ok(typeof r.bake === 'string' && c.refuse.test(r.bake) && !fs.existsSync(f), c.name + ': a picture that cannot be drawn refuses the bake in words', r.bake); continue; }
+      if (c.refuse) { ok(typeof r.bake === 'string' && c.refuse.test(r.bakeKey || '') && !fs.existsSync(f), c.name + ': a picture that cannot be drawn refuses the bake in words, by its entry (' + r.bakeKey + ')', r.bakeKey + ': ' + r.bake); continue; }
       ok(typeof r.bake === 'number' && fs.existsSync(f), c.name + ': the hosted editor bakes it', typeof r.bake === 'number' ? r.bake + ' B' : r.bake || b.log.slice(-300));
       if (fs.existsSync(f)) c.bake = f;
     }
@@ -371,7 +371,7 @@ function compare(cases) {
       const res3 = (sb.json && sb.json.results) || [];
       for (const c of cases) {
         const f3 = path.join(dir3, c.name + '.orbtheme'), r3 = res3.find((r) => r.file === c.file) || {};
-        if (c.refuse) { ok(typeof r3.bake === 'string' && !fs.existsSync(f3), c.name + ': with every word scrambled it still refuses', r3.bake); continue; }
+        if (c.refuse) { ok(typeof r3.bake === 'string' && c.refuse.test(r3.bakeKey || '') && !fs.existsSync(f3), c.name + ': with every word scrambled it still refuses, by its entry (' + r3.bakeKey + ')', r3.bakeKey + ': ' + r3.bake); continue; }
         if (!c.bake) continue;
         ok(fs.existsSync(f3) && regions(c.bake).equals(regions(f3)), c.name + ': scrambled words, the same geometry and art bytes', fs.existsSync(f3) ? regions(f3).length + ' B' : (r3.bake || sb.log.slice(-300)));
         if (fs.existsSync(f3)) {

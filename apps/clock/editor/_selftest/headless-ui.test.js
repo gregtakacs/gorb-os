@@ -29,7 +29,8 @@ const panel = (id) => { it.state.sel = id; it.state.selKind = 'hand'; it.state.s
 const LOOK = ['art', 'pivotX', 'pivotY', 'rot0', 'zoom', 'style', 'finish', 'len', 'wid', 'sec', 'lume', 'shade', 'motion'];
 const looks = (map) => { it.state.designs.calendar.comps.forEach((c) => { if (c.type !== 'hand') return; LOOK.forEach((k) => delete c[k]); Object.assign(c, (map || {})[c.id] || {}); }); };
 const looksOf = () => { const m = {}; it.state.designs.calendar.comps.forEach((c) => { if (c.type === 'hand') { const o = {}; LOOK.forEach((k) => { if (k in c) o[k] = c[k]; }); m[c.id] = o; } }); return m; };
-const byLabel = (fs, l) => fs.find((f) => f.label === l);
+// a field by its words key (clock-words.en.js), or by its text where it has no key yet
+const byLabel = (fs, l) => fs.find((f) => (f.key ? f.key === l : f.label === l));
 // D43 P5c: the plate backdrop is on the Movement tab, the dial-surface art on the Dial tab;
 // a check about both art slots reads the two together
 const artRows = () => labels('dial').concat(labels('insides'));
@@ -37,7 +38,7 @@ const artRows = () => labels('dial').concat(labels('insides'));
 const dial = labels('insides');   // owner, 2026-11-06: the plate is Movement's Clock insides sub-tab
 const bgHead = dial.find((f) => f.isHead && /Background art/.test(f.label));
 ok(!!bgHead, 'Movement\u2019s Clock insides has the plate\u2019s Background art section');
-const fi0 = byLabel(dial, 'Image');
+const fi0 = byLabel(dial, 'clock.image');
 ok(!!fi0 && fi0.isFile, 'the file input is offered before anything is chosen', JSON.stringify(!!fi0));
 ok(dial.some((f) => f.isNote && /No backdrop/.test(f.note || '')), 'and the row says the plate is procedural today');
 const after = labels('insides');
@@ -46,7 +47,7 @@ setTimeout(async () => {
   const h2 = labels('insides').find((f) => f.isNote && /one-time store|No bytes|re-export|fills a/.test(f.note || ''));
   ok(/one-time store|re-export/.test((h2 || {}).note || ''), 'the line prices the art or refuses it, with numbers', (h2 || {}).note);
   const held = labels('insides');
-  for (const l of ['Fit', 'Offset X', 'Offset Y', 'Size', 'Opacity']) ok(!!byLabel(held, l), 'held art reveals the ' + l + ' control');
+  for (const l of ['clock.fit', 'clock.offset-x', 'clock.offset-y', 'clock.size', 'clock.opacity']) ok(!!byLabel(held, l), 'held art reveals the ' + l + ' control');
   ok(held.some((f) => f.isChips && (f.opts || []).some((o) => /Remove this image/.test(o.label))), 'and a way back to the procedural plate');
   const rm = held.find((f) => f.isChips && (f.opts || []).some((o) => /Remove this image/.test(o.label)));
   rm.opts.find((o) => /Remove/.test(o.label)).pick();
@@ -65,7 +66,7 @@ setTimeout(async () => {
   it.state.designs.calendar.sfArt = 'ui-big';
   const heldSf = artRows();
   // four slots now (owner, 2026-11-05): the plate backdrop and the dial's painted surface, markings and whole dial
-  ok(heldSf.filter((f) => f.isFile && f.label === 'Image').length === 4, 'each backdrop slot keeps its own upload, so the images can be authored independently', heldSf.filter((f) => f.isFile && f.label === 'Image').length);
+  ok(heldSf.filter((f) => f.isFile && f.key === 'clock.image').length === 4, 'each backdrop slot keeps its own upload, so the images can be authored independently', heldSf.filter((f) => f.isFile && f.key === 'clock.image').length);
   const sfNote = heldSf.find((f) => f.isNote && /dial sprite/.test(f.note || ''));
   ok(!!sfNote, 'the surface line says the art ships inside the dial sprite, not as a new layer', sfNote && sfNote.note);
   const bgNote = heldSf.find((f) => f.isNote && /base frames/.test(f.note || ''));
@@ -85,7 +86,7 @@ setTimeout(async () => {
   ok(hands.length > 0, 'hands tab renders');
   // Two shadow switches, because they buy different things: the twin that turns
   // with the hand costs a re-blit, the relief baked in the art costs nothing.
-  const shCh = byLabel(hands, 'Cast shadows'), rlCh = byLabel(hands, 'Plate relief');
+  const shCh = byLabel(hands, 'clock.cast-shadows'), rlCh = byLabel(hands, 'clock.plate-relief');
   ok(!!shCh && !!shCh.isChips && !!rlCh && !!rlCh.isChips, 'the panel offers the moving and the static gate as two separate switches');
   shCh.opts.find((o) => o.label === 'Off').pick();
   ok(it.cfg().shMove === 0 && it.cfg().shOp === 1, 'Cast shadows off writes the moving gate and leaves the art strength alone', JSON.stringify([it.cfg().shMove, it.cfg().shOp]));
@@ -96,7 +97,7 @@ setTimeout(async () => {
   // A ticked second hand steps a whole beat and ships on a hard rung. The 8 / s option is
   // offered only when budget() can pay the 8 rung; the budget stub here carries fps 8, so
   // the rung is present, and a 4-fps stub must hide it while 1/2/4/sweep stay offered.
-  const mot = (b) => { const save = it.budget; it.budget = () => ({ fps: b, dev: { pace: b, cross: 0, cov: 0, why: '' } }); const r = byLabel(labels('timing'), 'Motion'); it.budget = save; return r; };
+  const mot = (b) => { const save = it.budget; it.budget = () => ({ fps: b, dev: { pace: b, cross: 0, cov: 0, why: '' } }); const r = byLabel(labels('timing'), 'clock.motion'); it.budget = save; return r; };
   const mOptLabels = (r) => r.opts.map((o) => o.label);
   ok(mOptLabels(mot(8)).includes('8 / s'), 'an 8-fps dial is offered the 8 / s tick rung');
   ok(!mOptLabels(mot(4)).includes('8 / s'), 'a 4-fps dial is not offered 8 / s it cannot drive');
@@ -108,8 +109,8 @@ setTimeout(async () => {
   const mVal = (b, t) => { const save = it.budget; it.budget = () => ({ fps: b, dev: { pace: b, cross: 0, cov: 0, why: '' } });
     const s = it.cfg().tick; it.setCfg('tick', t);
     // owner, 2026-11-05: the beat it ships is a reading on Dial \u203a Timing, beside the beat chosen
-    const r = byLabel(labels('timing'), 'Frame rate'); it.cfg().tick = s; it.budget = save; return r; };
-  const lastSend = () => byLabel(labels('timing'), 'Last send');
+    const r = byLabel(labels('timing'), 'clock.frame-rate'); it.cfg().tick = s; it.budget = save; return r; };
+  const lastSend = () => byLabel(labels('timing'), 'clock.last-send');
   ok(/ships 15 bps sweep/.test(mVal(15, 'sweep').valText), 'a sweep row says what it ships', mVal(15, 'sweep').valText);
   ok(/ships 4 ticks \/ s/.test(mVal(15, '4').valText), 'a tick row says what it ships', mVal(15, '4').valText);
   // The unified render path's slice 3: after a bake the row also names the bake's own price —
@@ -354,10 +355,10 @@ setTimeout(async () => {
   it.state.sel = null; it.state.selKind = null;
   // ---- the controls themselves -------------------------------------------------------
   const dialZ = artRows();
-  ok(!byLabel(dialZ, 'Zoom') && !!byLabel(dialZ, 'Size'), 'each art slot offers one Size: a Zoom only multiplied into the same box (owner, 2026-11-05)');
+  ok(!byLabel(dialZ, 'clock.zoom') && !!byLabel(dialZ, 'clock.size'), 'each art slot offers one Size: a Zoom only multiplied into the same box (owner, 2026-11-05)');
   it.state.caseStyle = 'none';
   const caseNone = labels('case');
-  ok(!!byLabel(caseNone, 'Opening radius'), 'no case exposes the opening that lighting, shadow and clipping then use');
+  ok(!!byLabel(caseNone, 'clock.opening-radius'), 'no case exposes the opening that lighting, shadow and clipping then use');
   // The slider has no pixel effect of its own any more, so the only thing it still owes the
   // author is the truth: a note that promised to clear or cut the content would describe the
   // black ring this option used to paint over their own baked-in case.
@@ -365,27 +366,27 @@ setTimeout(async () => {
   ok(!!openNote && !/clear|clip|cut|rescal/i.test(openNote.replace(/clips nothing|cuts nothing|rescales nothing|clipping/gi, '')),
     'the opening note says what the option does, and promises no cut, no clip and no rescale', JSON.stringify(openNote).slice(0, 150));
   it.state.caseStyle = 'polished';
-  ok(!byLabel(labels('case'), 'Opening radius'), 'a real case hides it again: its own rim owns that number');
+  ok(!byLabel(labels('case'), 'clock.opening-radius'), 'a real case hides it again: its own rim owns that number');
   // D43 P5d.3 made the presets' date, day and month windows wheels; a window is still a part
   // (a custom text, a display), so one is added to test its panel on
   if (!(it.state.designs.calendar.comps || []).some((c) => c.type === 'window'))
     it.state.designs.calendar.comps.push({ id: 'cw', type: 'window', host: 'dial', angle: 0, dist: 120, rot: 0, size: 1, style: 'frame', shows: 'custom', disc: 'auto' });
   const winC = (it.state.designs.calendar.comps || []).find((c) => c.type === 'window');
   ok(!!winC, 'the calendar preset has a window to test on');
-  if (winC) { winC.wshape = 'circle'; it.state.sel = winC.id; it.state.more = Object.assign({}, it.state.more, { shape: true }); const cw = labels('comps'); ok(!!byLabel(cw, 'Aperture'), 'a window offers an aperture shape'); const ap = byLabel(cw, 'Aperture'); ok(ap && (ap.opts || []).some((o) => /Round/.test(o.label)), 'with round among its choices', JSON.stringify((ap || {}).opts || []).slice(0, 80)); winC.wshape = 'rect'; }
+  if (winC) { winC.wshape = 'circle'; it.state.sel = winC.id; it.state.more = Object.assign({}, it.state.more, { shape: true }); const cw = labels('comps'); ok(!!byLabel(cw, 'clock.aperture'), 'a window offers an aperture shape'); const ap = byLabel(cw, 'clock.aperture'); ok(ap && (ap.opts || []).some((o) => /Round/.test(o.label)), 'with round among its choices', JSON.stringify((ap || {}).opts || []).slice(0, 80)); winC.wshape = 'rect'; }
   /* ---- the gilt frame is a choice now, not a constant ------------------------------
    * A cutout framed in steel is a different watch; the metal row appears exactly
    * when a style actually strikes a raised ring, and the pick lands on the comp. */
   if (winC) {
     it.state.sel = winC.id; it.state.selKind = 'comp';
     const winLive = () => it.state.designs.calendar.comps.find((c) => c.id === winC.id);
-    const fr0 = byLabel(labels('comps'), 'Frame colour');
+    const fr0 = byLabel(labels('comps'), 'clock.frame-colour');
     ok(!!fr0 && (fr0.isChips || fr0.isSelect) && (fr0.opts || []).some((o) => /Steel/.test(o.label || '')), 'a framed window offers the frame metal, steel among them', JSON.stringify(((fr0 || {}).opts || []).map((o) => o.label).slice(0, 8)));
     const stOpt = fr0 && fr0.opts.find((o) => /Steel/.test(o.label || ''));
     if (stOpt) stOpt.pick();
     ok(winLive().frameColor === 'steel', 'and picking Steel writes the metal on the window', JSON.stringify(winLive().frameColor));
     winLive().style = 'plain';
-    ok(!byLabel(labels('comps'), 'Frame colour'), 'a plain cut offers no frame: nothing there draws one');
+    ok(!byLabel(labels('comps'), 'clock.frame-colour'), 'a plain cut offers no frame: nothing there draws one');
     winLive().style = 'frame'; winLive().frameColor = 'gilt';
   }
   looks({ 'centre-hour': { art: 'ui-big' } });
@@ -588,52 +589,52 @@ setTimeout(async () => {
   // where a texture can be pressed through, and Width now belongs to drawn hands alone.
   it.state.designs.calendar.bgArt = 'ui-art'; it.state.designs.calendar.sfArt = 'ui-art';
   const nxRot = artRows();
-  ok(nxRot.filter((f) => f.label === 'Rotate').length === 2, 'both art blocks gained a Rotate slider', nxRot.filter((f) => f.label === 'Rotate').length);
-  const nxRf = nxRot.filter((f) => f.label === 'Rotate')[0];
+  ok(nxRot.filter((f) => f.key === 'clock.rotate').length === 2, 'both art blocks gained a Rotate slider', nxRot.filter((f) => f.key === 'clock.rotate').length);
+  const nxRf = nxRot.filter((f) => f.key === 'clock.rotate')[0];
   ok(nxRf.isRange && nxRf.min === 0 && nxRf.max === 359, 'and it walks the whole circle in degrees');
-  ok(!nxRot.some((f) => f.label === 'Finish blend'), 'over enamel there is no texture to blend, so the control withholds itself');
+  ok(!nxRot.some((f) => f.key === 'clock.finish-blend'), 'over enamel there is no texture to blend, so the control withholds itself');
   it.state.designs.calendar.surface = 'guilloche';
   const nxBl = artRows();
-  const nxChips = nxBl.filter((f) => f.label === 'Finish blend');
+  const nxChips = nxBl.filter((f) => f.key === 'clock.finish-blend');
   ok(nxChips.length === 2 && (nxChips[0].isChips || nxChips[0].isSelect), 'a textured surface offers the blend on both art slots', nxChips.length);
   const nxChipV = nxChips[0].opts.map((o) => o.label);
   ok(['Off', 'Multiply', 'Screen', 'Overlay'].every((w) => nxChipV.some((l) => l.indexOf(w) === 0)), 'the modes offered are off, multiply, screen and overlay', JSON.stringify(nxChipV));
   it.state.designs.calendar.bgFinishBlend = 'multiply';
-  const nxCo = artRows().filter((f) => f.label === 'Blend colour');
+  const nxCo = artRows().filter((f) => f.key === 'clock.blend-colour');
   ok(nxCo.length === 1 && nxCo[0].isColor, 'a live blend offers its target colour picker', nxCo.length);
   it.state.designs.calendar.bgFinishColor = '#223344';
-  ok(artRows().filter((f) => f.label === 'Blend colour')[0].value === '#223344', 'and the picker reports the colour it holds');
+  ok(artRows().filter((f) => f.key === 'clock.blend-colour')[0].value === '#223344', 'and the picker reports the colour it holds');
   // both carbon finishes were withheld on the theory that a palette cannot be tinted;
   // their weave and their flake field are geometry, so the control must appear for them
   it.state.designs.calendar.surface = 'carbon';
-  ok(artRows().filter((f) => f.label === 'Finish blend').length === 2, 'woven carbon offers the blend on both art slots, not just the engine-turned finishes');
+  ok(artRows().filter((f) => f.key === 'clock.finish-blend').length === 2, 'woven carbon offers the blend on both art slots, not just the engine-turned finishes');
   it.state.designs.calendar.surface = 'forged';
-  ok(artRows().filter((f) => f.label === 'Finish blend').length === 2, 'forged carbon offers it too');
+  ok(artRows().filter((f) => f.key === 'clock.finish-blend').length === 2, 'forged carbon offers it too');
   it.state.designs.calendar.surface = 'enamel';
-  ok(!artRows().some((f) => f.label === 'Finish blend'), 'and enamel still withholds it: there is genuinely nothing to press through');
+  ok(!artRows().some((f) => f.key === 'clock.finish-blend'), 'and enamel still withholds it: there is genuinely nothing to press through');
   it.state.designs.calendar.surface = 'forged';
   it.state.designs.calendar.bgFinishBlend = 'multiply';
-  ok(artRows().filter((f) => f.label === 'Blend colour').length === 1, 'with the blend live on a carbon dial the colour picker is there');
+  ok(artRows().filter((f) => f.key === 'clock.blend-colour').length === 1, 'with the blend live on a carbon dial the colour picker is there');
   // the colour key is a gate ON TOP of that blend: it appears beside it, and its
   // tolerance only exists while a key colour actually gates something
-  const nxKey0 = artRows().filter((f) => f.label === 'Key colour');
+  const nxKey0 = artRows().filter((f) => f.key === 'clock.key-colour');
   ok(nxKey0.length === 1 && nxKey0[0].isColor, 'a live blend offers the key colour beside the blend colour', nxKey0.length);
   ok(!nxKey0[0].opts.some((o) => /^Auto/.test(o.label)) && nxKey0[0].opts.some((o) => o.label === 'None'), 'the key starts at None and has no auto to fall back to', JSON.stringify(nxKey0[0].opts.map((o) => o.label).slice(0, 3)));
-  ok(!artRows().some((f) => f.label === 'Key tolerance'), 'no key colour, no tolerance slider');
+  ok(!artRows().some((f) => f.key === 'clock.key-tolerance'), 'no key colour, no tolerance slider');
   nxKey0[0].opts.find((o) => o.label === 'Red').pick();
   ok(it.state.designs.calendar.bgFinishKey === '#c8322a', 'a key chip writes the hex it names', it.state.designs.calendar.bgFinishKey);
-  const nxTol = artRows().filter((f) => f.label === 'Key tolerance');
+  const nxTol = artRows().filter((f) => f.key === 'clock.key-tolerance');
   ok(nxTol.length === 1 && nxTol[0].isRange && nxTol[0].min === 0 && nxTol[0].max === 128, 'and a live key gains the tolerance slider, 0 to 128', nxTol.length && [nxTol[0].min, nxTol[0].max]);
   nxTol[0].on({ target: { value: '7' } });
   ok(it.state.designs.calendar.bgFinishKeyTol === 7, 'the tolerance slider writes the design', it.state.designs.calendar.bgFinishKeyTol);
   nxKey0[0].opts.find((o) => o.label === 'None').pick();
   ok(it.state.designs.calendar.bgFinishKey === undefined, 'None takes the key off again — canonDesign drops it — without touching the blend');
   ok(it.state.designs.calendar.bgFinishBlend === 'multiply', 'and the whole-image blend the author had is still on');
-  ok(!artRows().some((f) => f.label === 'Key tolerance'), 'the tolerance slider goes away with the key it belonged to');
+  ok(!artRows().some((f) => f.key === 'clock.key-tolerance'), 'the tolerance slider goes away with the key it belonged to');
   it.state.designs.calendar.bgFinishKey = '#c8322a';
-  ok(artRows().some((f) => f.label === 'Key tolerance'), 'and it comes back with the key');
+  ok(artRows().some((f) => f.key === 'clock.key-tolerance'), 'and it comes back with the key');
   it.state.designs.calendar.bgFinishBlend = 'off';
-  ok(!artRows().some((f) => f.label === 'Key colour'), 'blend off and the key withholds itself too: there is no pass left to gate');
+  ok(!artRows().some((f) => f.key === 'clock.key-colour'), 'blend off and the key withholds itself too: there is no pass left to gate');
   it.state.designs.calendar.bgFinishBlend = 'multiply';
   delete it.state.designs.calendar.bgFinishKey; delete it.state.designs.calendar.bgFinishKeyTol;
   const kA = it.mvKey(1);
@@ -646,7 +647,7 @@ setTimeout(async () => {
   ok(it.mvKey(1) === kA, 'and dropping the key returns the movement to the signature it had before');
   it.state.designs.calendar.bgFinishKey = '#c8322a';
   it.state.designs.calendar.surface = 'enamel';
-  ok(!artRows().some((f) => f.label === 'Key colour'), 'enamel withholds all three: no texture means nothing to key');
+  ok(!artRows().some((f) => f.key === 'clock.key-colour'), 'enamel withholds all three: no texture means nothing to key');
   delete it.state.designs.calendar.bgFinishColor; delete it.state.designs.calendar.bgFinishBlend; delete it.state.designs.calendar.surface;
   delete it.state.designs.calendar.bgFinishKey; delete it.state.designs.calendar.bgFinishKeyTol;
   looks({ 'centre-hour': { art: 'ui-big' } });
@@ -663,17 +664,17 @@ setTimeout(async () => {
   ok(it.TABS.some((t) => t[0] === 'sound'), 'the composer has a Sound tab beside Export');
   const sndAt = (dial, cfg) => { it.state.dial = dial; it.state.cfg = cfg || {}; it.state.sounds = {}; return labels('sound'); };
   let sf = sndAt('station');
-  ok(byLabel(sf, 'Voice') && byLabel(sf, 'Voice').opts.find((o) => o.sel).v === '',
+  ok(byLabel(sf, 'clock.voice') && byLabel(sf, 'clock.voice').opts.find((o) => o.sel).v === '',
      'the station opens with no tick: its seconds hand waits for the minute');
-  ok(byLabel(sf, ':00') && byLabel(sf, ':00').opts.find((o) => o.sel).v === 'station_dingdong_3tone' &&
-     byLabel(sf, 'Each minute').opts.find((o) => o.sel).v === 'station_minute_clunk',
+  ok(byLabel(sf, 'clock.chime-hour') && byLabel(sf, 'clock.chime-hour').opts.find((o) => o.sel).v === 'station_dingdong_3tone' &&
+     byLabel(sf, 'clock.each-minute').opts.find((o) => o.sel).v === 'station_minute_clunk',
      'the station chimes its three-tone on the hour and clunks each minute');
   let sb = it.sndBake();
   ok(sb.sounds && sb.sounds.map((x) => x.slot).join() === 'chime_hour,jump_minute' && sb.soundPattern === 'none',
      'the station bake carries exactly the hour chime and the minute clunk', sb.sounds && sb.sounds.map((x) => x.slot).join());
   sf = sndAt('regulator', { tick: '2' });
-  ok(/steps 2 times a second/.test((byLabel(sf, 'Beat') || {}).valText || ''),
-     'the beat line names the hand\u2019s 2-per-second step', (byLabel(sf, 'Beat') || {}).valText);
+  ok(/steps 2 times a second/.test((byLabel(sf, 'clock.beat') || {}).valText || ''),
+     'the beat line names the hand\u2019s 2-per-second step', (byLabel(sf, 'clock.beat') || {}).valText);
   sb = it.sndBake();
   const tl = sb.sounds.find((x) => x.slot === 'tick_loop');
   ok(tl && tl.beat_chz === 200 && tl.pcm.length === 22050 * 8,
@@ -681,10 +682,10 @@ setTimeout(async () => {
   ok(sb.soundPattern === 'count' && sb.sounds.some((x) => x.slot === 'strike_hour'),
      'the regulator counts the hour on its low gong');
   sf = sndAt('diver', { tick: 'sweep', balance: '4' });
-  ok(/balance: 4 times/.test((byLabel(sf, 'Beat') || {}).valText || ''),
-     'under a sweep the loop beats with the balance', (byLabel(sf, 'Beat') || {}).valText);
+  ok(/balance: 4 times/.test((byLabel(sf, 'clock.beat') || {}).valText || ''),
+     'under a sweep the loop beats with the balance', (byLabel(sf, 'clock.beat') || {}).valText);
   ok(it.sndBake().soundPattern === 'ships_bells', 'the diver keeps ship\u2019s bells');
-  ok(!byLabel(sndAt('diver', { tick: '8' }), 'Voice').opts.some((o) => o.v === 'heartbeat'),
+  ok(!byLabel(sndAt('diver', { tick: '8' }), 'clock.voice').opts.some((o) => o.v === 'heartbeat'),
      'a voice that cannot beat 8 times a second is not offered to an 8-per-second hand');
   it.sndUpd((d) => { d.pattern = 'morse'; delete d.slots.strike_hour; });
   sf = labels('sound');
@@ -696,7 +697,7 @@ setTimeout(async () => {
   // §59 (owner, 2026-11-07): every sound row takes its own file and goes back to built-in alone,
   // and the budget is what the bake stores, with a warning as it grows.
   sf = sndAt('station');
-  const files = sf.filter((f) => f.isFile && f.label === 'Your own');
+  const files = sf.filter((f) => f.isFile && f.key === 'clock.your-own');
   ok(files.length === 1 + 4 + 3 && files.every((f) => f.accept === 'audio/*'),
      'every sound row carries its own file input: the tick, the four chimes, the three jumps', files.length);
   ok(!sf.some((f) => f.isChips && (f.opts || []).some((o) => /Back to built-in/.test(o.label))),
@@ -706,8 +707,8 @@ setTimeout(async () => {
   sf = labels('sound');
   const hourBack = sf.find((f) => f.isChips && (f.opts || []).some((o) => o.label === '\u25b6 chime hour'));
   ok(hourBack && hourBack.opts.some((o) => /Back to built-in/.test(o.label)) &&
-     byLabel(sf, ':00').opts.find((o) => o.sel).label === 'Yours \u00b7 gong.wav',
-     'a file of yours on :00 shows as yours, with its own way back', byLabel(sf, ':00').opts.find((o) => o.sel).label);
+     byLabel(sf, 'clock.chime-hour').opts.find((o) => o.sel).label === 'Yours \u00b7 gong.wav',
+     'a file of yours on :00 shows as yours, with its own way back', byLabel(sf, 'clock.chime-hour').opts.find((o) => o.sel).label);
   it.sndUnupload('chime_hour');
   ok(it.sndDesign().slots.chime_hour === 'station_dingdong_3tone' && !it.sndDesign().up.chime_hour,
      'Back to built-in puts the preset\u2019s own :00 back and drops your bytes from the design', it.sndDesign().slots.chime_hour);
@@ -717,8 +718,8 @@ setTimeout(async () => {
   ok(!Object.keys(it.sndDesign().up).length && it.sndDesign().slots.jump_hour !== 'upload' && it.sndDesign().slots.chime_q1 !== 'upload',
      'Remove all takes every file of yours out of the theme, each back to a built-in', JSON.stringify(it.sndDesign().slots));
   sf = labels('sound');
-  ok(/MB in the theme, of the/.test((byLabel(sf, 'Bytes') || {}).valText || '') && !sf.some((f) => f.isNote && /large|Excessive/.test(f.note || '')),
-     'the budget reads what the bake stores, and a preset\u2019s own sounds raise no warning', (byLabel(sf, 'Bytes') || {}).valText);
+  ok(/MB in the theme, of the/.test((byLabel(sf, 'clock.bytes') || {}).valText || '') && !sf.some((f) => f.isNote && /large|Excessive/.test(f.note || '')),
+     'the budget reads what the bake stores, and a preset\u2019s own sounds raise no warning', (byLabel(sf, 'clock.bytes') || {}).valText);
   // a minute of sound is ~680 KB compressed: past the 512 KB line, under the 2 MB one
   it.sndUpd((d) => { d.up.chime_hour = { name: 'long.wav', pcm: fake(60), loop: false }; d.slots.chime_hour = 'upload'; });
   sf = labels('sound');

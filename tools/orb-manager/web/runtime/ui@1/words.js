@@ -32,6 +32,14 @@
    * {one, other, …}, picked by Intl.PluralRules on vars.n. */
   var WORDS_LOCALE = 'en';
   var wordsMissing = {}, wordsFallback = {}, wordsFamilies = {};
+  // the sentences the lookup has answered, by their text, so code that is handed a status line
+  // can ask which entry said it (OrbStudio.words.keyOf) instead of reading its words
+  var wordsSaid = new Map(), WORDS_SAID_MAX = 2000;
+  var wordsRemember = function (text, key) {
+    if (wordsSaid.has(text)) wordsSaid.delete(text);
+    wordsSaid.set(text, key);
+    if (wordsSaid.size > WORDS_SAID_MAX) wordsSaid.delete(wordsSaid.keys().next().value);
+  };
   var wordsFile = function (app, locale) {
     var D = root.OrbData;
     var f = D && D['words:' + app + '@' + locale];
@@ -83,6 +91,7 @@
       if (!e) { wordsMissing[key] = (wordsMissing[key] || 0) + 1; return '‹' + key + '›'; }
       var text = wordsPick(e.text, loc, vars);
       if (e.web != null) text = hostText(text, wordsPick(e.web, loc, vars));
+      wordsRemember(text, key);
       return text;
     };
     W.has = function (key) { return !!entry(key); };
@@ -131,6 +140,8 @@
   S.words.fallbacks = function () { return Object.keys(wordsFallback).length; };
   S.words.families = function () { return Object.assign({}, wordsFamilies); };
   S.words.reset = function () { wordsMissing = {}; wordsFallback = {}; };
+  // the key of the entry that last answered this exact text ('' for text no entry answered)
+  S.words.keyOf = function (text) { return wordsSaid.get(String(text == null ? '' : text)) || ''; };
   /* a refusal with a code (§4.2): an Error whose message is today's English, so a caller that
    * prints only `message` still reads, and whose code and vars the page renders in words */
   S.refusal = function (code, vars, message) {

@@ -146,10 +146,72 @@
   };
   /* A status note's kind (owner, 2026-11-09): an error stays until dismissed (its ×) or a new
    * note replaces it; work in progress stays while it runs; anything else (a prompt, an
-   * acknowledgement) fades after S.NOTE_MS. Read off the words every service already uses. */
+   * acknowledgement) fades after S.NOTE_MS. A line the words said is classified by the entry
+   * that said it (OrbStudio.words.keyOf and the kit's and the clock's keys below), so a rewording
+   * or a translation keeps its kind; only a line no entry said (an app not yet in words, a
+   * server's own sentence) is still read off the English every service used to write. */
   S.NOTE_MS = 4000;
+  var NOTE_KIND = {};
+  [['error', [
+    'host.not-baked-bakewhy', 'host.the-title-bake-did-not-answer-in', 'studio.not-baked',
+    'studio.not-baked-why', 'studio.not-sent', 'session.could-not-open-that-theme-why',
+    'session.could-not-open-that-design-why', 'session.could-not-reopen-that-theme-why',
+    'session.could-not-open-that-design-whyw', 'session.could-not-open-nm-why',
+    'session.could-not-open-that-theme-that-is', 'session.could-not-open-that-design-that-is',
+    'session.could-not-reopen-that-theme-w', 'session.could-not-open-that-theme-se',
+    'session.could-not-fetch-an-image-of-this', 'session.could-not-open-that-theme-message',
+    'session.could-not-open-that-design-message', 'session.could-not-reopen-that-theme-message',
+    'session.could-not-open-that-design-we', 'session.could-not-open-that-design-se',
+    'send.not-sent-why', 'send.send-failed-message', 'send.the-orb-refused-the-upload-note',
+    'send.the-orb-refused-the-upload', 'send.the-store-refused-storenote',
+    'send.not-sent-this-page-cannot-send-to-an', 'send.the-staged-copy-was-refused-j',
+    'send.not-sent-this-hub-is-not-talking-to', 'send.nothing-sent-the-hub-could-not-get-a',
+    'send.nothing-sent-the-hub-could-not-get-a-2', 'baker.where-flags-unknown-flag-bits-0x',
+    'baker.the-baked-delta-bank-does-not', 'baker.where-parent-0-is-the-plate-s-own',
+    'baker.the-baked-delta-bank-does-not-2', 'clock.not-baked-msg', 'clock.not-baked-lost',
+    'clock.not-baked-refuse', 'clock.not-baked-sentence',
+    'clock.not-baked-this-dial-has-no-hand-at', 'clock.not-baked-bake-threw-message',
+    'clock.not-baked-the-movement-rebuilt', 'clock.not-baked-the-movement-has-not',
+    'clock.not-baked-refuses-the-orbtheme-note', 'clock.not-baked-the-motion-split-chose-the',
+    'clock.not-baked-nm-is-not-a-theme-name-the', 'clock.not-baked-the-motion-split-chose-the-2',
+    'clock.not-baked-the-loaded-watch-engine-js', 'clock.not-baked-the-walked-plate-came-back',
+    'clock.seam-check-n-px-differ-max-max', 'clock.the-movement-stopped-drawing-at-n-of']], ['busy', [
+    'host.measuring', 'host.baking-name', 'studio.your-library-2', 'studio.building-the-theme',
+    'studio.opening-your-library', 'studio.baking-it-to-measure-its-size',
+    'studio.measuring-its-size-when-you-pause', 'studio.cancelling', 'studio.waiting-for-the-orb',
+    'studio.bytes-of-the-max-an-orb-takes-bytesx', 'studio.bytes-of-the-max-an-orb-takes-bytesx-2',
+    'session.opening-the-design', 'session.rebaking-tag', 'session.opening-the-shared-design',
+    'session.opening-the-imported-theme', 'session.baking-want-for-download',
+    'session.baking-want-for-the-library', 'session.opening-nm-from-the-library',
+    'session.opening-get-from-the-library', 'session.not-saved-why-reopening-your-design',
+    'session.opening-name', 'session.opening-the-file', 'session.importing-name',
+    'session.importing-the-file', 'session.opening-the-theme-s-design-from-the',
+    'session.opening-the-theme-s-design-from-the-2', 'send.asking-ip-whether-nm-is-already-on',
+    'send.sending-nm-to-ip-replacing-0', 'send.sending-nm-to-ip-0',
+    'send.sending-nm-to-ip-sent-of-total-b-to', 'send.sending-nm-the-hub-is-dialing-the',
+    'clock.pricing', 'clock.add-a-part', 'clock.v-out', 'clock.v-of-the-disc', 'clock.pricing-2',
+    'clock.v', 'clock.pricing-the-plans', 'clock.room-for-ticks-auto', 'clock.rendering',
+    'clock.rendering-movement', 'clock.rendering-1-b', 'clock.rendering-k-b',
+    'clock.drawing-rows-turning-hands', 'clock.drawing-rows-turning-hand',
+    'clock.rendering-the-wheels-rows-discs-and', 'clock.rendering-the-wheels-rows-disc-and',
+    'clock.re-timing-the-gears-to-gears-fps-for', 'clock.png-or-svg-pointing-any-way-set',
+    'clock.measuring-plate-motion-across-the-b', 'clock.measuring-plate-motion-across-the-b-2',
+    'clock.drawing-rows-baked-parts-reduce', 'clock.drawing-rows-baked-part-reduce',
+    'clock.badge-repainted-on-liftcov-of-sweep', 'clock.baking-nm-as-a-format-3-carrier-with',
+    'clock.baking-nm-as-a-format-3-carrier-with-2', 'clock.baking-nm-as-a-format-3-carrier-with-3',
+    'clock.baking-nm-as-a-format-3-carrier-with-4', 'clock.baking-nm-as-a-format-3-carrier-with-5',
+    'clock.baking-nm-as-a-format-3-carrier-with-6', 'clock.baking-nm-as-a-format-3-carrier-and',
+    'clock.baking-nm-as-a-format-3-carrier', 'clock.tickn-ticks-a-second-cross-n-plates',
+    'clock.tickn-ticks-a-second-cross-n-plates-2', 'clock.tickn-ticks-a-second-cross-n-plate',
+    'clock.tickn-ticks-a-second-cross-n-plate-2', 'clock.sweep-crosses-n-plates-on-cov-of',
+    'clock.sweep-crosses-n-plates-on-cov-of-2', 'clock.sweep-crosses-n-plate-on-cov-of',
+    'clock.sweep-crosses-n-plate-on-cov-of-2', 'clock.waiting-for-the-movement-to-finish',
+    'clock.meter-art']]].forEach(function (g) { g[1].forEach(function (k) { NOTE_KIND[k] = g[0]; }); });
+  S.NOTE_KINDS = NOTE_KIND;
   S.noteKind = function (t) {
     t = String(t || '');
+    var key = S.words.keyOf(t);
+    if (key) return NOTE_KIND[key] || 'note';
     if (/^(Not baked|Not sent|Nothing sent|Could not|Couldn\u2019t|Send failed|Import failed)|refused|did not answer|stopped drawing|\u2717/i.test(t)) return 'error';
     if (/(\u2026|\.\.\.)\s*$|^Waiting for|\d+%/.test(t)) return 'busy';
     return 'note';

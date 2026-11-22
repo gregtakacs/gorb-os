@@ -32,6 +32,9 @@ global.sessionStorage = {
 };
 global.location = { origin: 'http://hub', search: '', pathname: '/', replace: (u) => { replaced.push(String(u)); } };
 let hub = null;
+// a status line by the entry that said it (clock-bench-phase1-design §4.2): the suite matches
+// keys, not words, so a rewording or a translation never breaks it
+const said = (line) => globalThis.OrbStudio.words.keyOf(line);
 const fakeHub = require(path.join(__dirname, 'fake-hub.js'));
 let fh = fakeHub({ rest: (url, o) => hub(url, o) });
 global.fetch = async (url, o) => fh.fetch(url, o);
@@ -74,17 +77,17 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     edit(a, { sel: 'x' });
     ok(a.ses.undoStack.length === 2, 'a change outside the named keys is not a step');
     a.ses.undo();
-    ok(a.state.size === 10 && a.state.color === 'blue' && a.state.status === 'Undone', 'undo puts the last step back', JSON.stringify(a.state));
+    ok(a.state.size === 10 && a.state.color === 'blue' && said(a.state.status) === 'session.undone', 'undo puts the last step back', JSON.stringify(a.state));
     a.ses.track();
     a.ses.undo();
-    ok(a.state.color === 'red' && /back to where this session started/.test(a.state.status), 'and says when it reaches the start', a.state.status);
+    ok(a.state.color === 'red' && said(a.state.status) === 'session.undone-back-to-where-this-session', 'and says when it reaches the start', a.state.status);
     a.ses.track();
     a.ses.redo(); a.ses.track();
     ok(a.state.color === 'blue' && a.ses.redoStack.length === 1, 'redo walks forward');
     edit(a, { size: 30 });
     ok(!a.ses.redoStack.length, 'a new edit drops the redo branch');
     a.ses.restart(); a.ses.undo();
-    ok(/Nothing to undo/.test(a.state.status), 'a restart empties the history', a.state.status);
+    ok(said(a.state.status) === 'session.nothing-to-undo', 'a restart empties the history', a.state.status);
     // a burst: edits inside the window are one step
     const b = mk({ burstMs: () => 60000 });
     b.ses.track(); edit(b, { size: 1 }); edit(b, { size: 2 }); edit(b, { size: 3 });
@@ -120,12 +123,12 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     const bake = (name, design) => G.writeBundle3({ name, design: design ? new TextEncoder().encode(JSON.stringify(design)) : undefined,
       sections: [{ slug: 'tint', elements: [], scalars: {}, sprites: [], art: new Uint8Array(16) }] }).bytes;
     const off = mk();
-    ok(!(await off.ses.saveDraft({ name: 'One', doc: { format: 'wc-design' } })) && /Not saved: the library is kept on the hub/.test(off.state.status), 'off the hub a save says where the library lives', off.state.status);
+    ok(!(await off.ses.saveDraft({ name: 'One', doc: { format: 'wc-design' } })) && said(off.state.status) === 'session.not-saved-offhub', 'off the hub a save says where the library lives', off.state.status);
     ok(!(await off.ses.boot()) && !off.ses.library().length, 'and boot reads nothing');
     location.pathname = ON_HUB;
     const doc = (color, ver) => ({ format: 'wc-design', schema: 1, app: 'tint', appVersion: ver || 'v1.3.0', color, size: 5, assets: [{ id: 'a1', dataUrl: 'data:,x' }] });
     const a = mk();
-    ok(await a.ses.saveDraft({ name: 'One', doc: doc('teal'), dial: 'round' }) && /Saved “One” to the library as a draft/.test(a.state.status), 'a design is saved to the library as a draft', a.state.status);
+    ok(await a.ses.saveDraft({ name: 'One', doc: doc('teal'), dial: 'round' }) && said(a.state.status) === 'session.saved-as-a-draft', 'a design is saved to the library as a draft', a.state.status);
     await a.ses.saveDraft({ name: 'Two', doc: doc('plum') });
     await a.ses.saveDraft({ name: 'One', doc: doc('gold'), dial: 'square' });
     const l = a.ses.library();
@@ -135,20 +138,20 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     fh.themes.get('tint').set('Reef', { design: doc('coral', 'v1.2.0+1111111'), at: 5 });
     await a.ses.saveDraft({ name: 'Reef', doc: doc('navy') });
     const reef = a.ses.libraryEntry('Reef');
-    ok(reef && reef.state === 'changed' && /as unsent changes to its theme/.test(a.state.status), 'a draft under a theme’s name is that theme’s unsent changes', a.state.status);
+    ok(reef && reef.state === 'changed' && said(a.state.status) === 'session.saved-as-unsent-changes', 'a draft under a theme’s name is that theme’s unsent changes', a.state.status);
     const b = mk(); await b.ses.boot();
     ok(b.ses.library().length === 3, 'another page of the same app sees the same library');
     b.ses.track(); edit(b, { size: 6 }); edit(b, { size: 7 });
     ok(await b.ses.openEntry('Reef') && b.state.color === 'navy' && b.applied[0] === 'the library' && !b.ses.undoStack.length && b.ses.snap === null, 'an entry opens at its newest design, its unsent changes, and its history starts there', b.state.color);
-    ok(await b.ses.forgetEntry('Reef', 'draft') && b.ses.libraryEntry('Reef').state === 'theme' && /Discarded the unsent changes to “Reef”/.test(b.state.status), 'Discard changes leaves the theme as it was baked', b.state.status);
+    ok(await b.ses.forgetEntry('Reef', 'draft') && b.ses.libraryEntry('Reef').state === 'theme' && said(b.state.status) === 'session.discarded-the-unsent-changes-to-nm', 'Discard changes leaves the theme as it was baked', b.state.status);
     window.__ORB_APP = { slug: 'tint', version: 'v1.3.0+6a5c661' };
-    ok(await b.ses.openEntry('Reef') && b.state.color === 'coral' && /made with tint v1\.2\.0\+1111111; saving or sending it updates it to v1\.3\.0\+6a5c661/.test(b.state.status), 'a theme an older editor made opens with the update note', b.state.status);
-    ok(await b.ses.openEntry('One') && /Opened “One” from the library/.test(b.state.status), 'and one this release made just says it opened', b.state.status);
-    ok(!(await b.ses.openEntry('Nope')) && /no “Nope” in the tint library/.test(b.state.status), 'a name the hub does not hold says so', b.state.status);
+    ok(await b.ses.openEntry('Reef') && b.state.color === 'coral' && said(b.state.status) === 'session.opened-what-made-with-slug-lastmade', 'a theme an older editor made opens with the update note', b.state.status);
+    ok(await b.ses.openEntry('One') && said(b.state.status) === 'session.opened-nm-from-the-library', 'and one this release made just says it opened', b.state.status);
+    ok(!(await b.ses.openEntry('Nope')) && said(b.state.status) === 'session.could-not-open-nm-why', 'a name the hub does not hold says so', b.state.status);
     await a.ses.forgetEntry('Two', 'all');
-    ok(!a.ses.libraryEntry('Two') && /Removed “Two” from the library/.test(a.state.status), 'Delete takes the entry out of the library');
+    ok(!a.ses.libraryEntry('Two') && said(a.state.status) === 'session.removed-nm-from-the-library', 'Delete takes the entry out of the library');
     fh.refuse = 'the hub has no writable library directory to keep designs in';
-    ok(!(await a.ses.saveDraft({ name: 'Three', doc: doc('red') })) && /Not saved: the hub has no writable library directory/.test(a.state.status), 'a refused save says so in the hub’s words', a.state.status);
+    ok(!(await a.ses.saveDraft({ name: 'Three', doc: doc('red') })) && said(a.state.status) === 'session.not-saved-why', 'a refused save says so in the hub’s words', a.state.status);
     fh.refuse = null;
     // ---- S3b: the hub's name rules, asked before the post so a bad name is a sentence,
     // not a failed save (sitelimits.go's checkThemeName, mirrored here).
@@ -165,7 +168,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
       ok(a.ses.checkName('Reef by @pilch') === null && a.ses.checkName('Reef by @A') !== null
         && a.ses.checkName('Reef by @A') === CHARS && a.ses.checkName(' by @pilch') === CHARS,
         'a shared name is its plain part plus a handle-shaped author', String(a.ses.checkName('Reef by @A')));
-      ok(!(await a.ses.saveDraft({ name: 'R\u00e9ef', doc: doc('rose') })) && a.state.status === 'Not saved: ' + CHARS,
+      ok(!(await a.ses.saveDraft({ name: 'R\u00e9ef', doc: doc('rose') })) && said(a.state.status) === 'session.not-saved-bad',
         'and such a name never reaches the hub', a.state.status);
       ok(a.ses.libraryEntry('R\u00e9ef') === null && fh.drafts.get('tint').has('One'),
         'the library is exactly what it was before that save', JSON.stringify(a.ses.library().map((e) => e.name)));
@@ -188,10 +191,10 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
       ok(p.ses.renameSuggest('a/b') === 'a b', 'a separator is a word boundary', p.ses.renameSuggest('a/b'));
       ok(p.ses.renameSuggest('\u2728 \u2728') === 'design', 'a name with nothing left falls back to the default', p.ses.renameSuggest('\u2728 \u2728'));
       ok(p.ses.renameSuggest('... x ...') === 'x', 'spaces and periods trim from both ends', p.ses.renameSuggest('... x ...'));
-      ok(!(await p.ses.saveDraft({ name: 'R\u00e9ef', doc: doc('rose') })) && p.state.status === 'Not saved: ' + CHARS,
+      ok(!(await p.ses.saveDraft({ name: 'R\u00e9ef', doc: doc('rose') })) && said(p.state.status) === 'session.not-saved-bad',
         'a bad name the library does not hold keeps the plain refusal', p.state.status);
       ok(nPrompt === 0, 'and no prompt stood behind it', nPrompt);
-      ok(await p.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('fern') }) && /Renamed to \u201ccafe 2\u201d and saved/.test(p.state.status),
+      ok(await p.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('fern') }) && said(p.state.status) === 'session.renamed-and-saved-as-a-draft',
         'the held bad name is offered the rename instead', p.state.status);
       ok(nPrompt === 1 && asked && asked.from === 'caf\u00e9 \u2728', 'the prompt was asked once, for the name it holds', JSON.stringify(asked));
       ok(fh.drafts.get('tint').get('cafe 2') && fh.drafts.get('tint').has('caf\u00e9 \u2728'),
@@ -200,13 +203,13 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
       const q = mk({ renamePrompt: () => Promise.resolve(null) });
       await q.ses.libraryRefresh();
       const nBefore = fh.drafts.get('tint').size;
-      ok(!(await q.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('x') })) && /Rename cancelled/.test(q.state.status),
+      ok(!(await q.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('x') })) && said(q.state.status) === 'session.rename-cancelled-nothing-saved',
         'cancelling saves nothing and says so without an error', q.state.status);
       ok(fh.drafts.get('tint').size === nBefore, 'and the hub did not hear about it', fh.drafts.get('tint').size);
       let cQuiet = 0;
       const s = mk({ renamePrompt: () => { cQuiet++; return Promise.resolve(null); } });
       await s.ses.libraryRefresh();
-      ok(!(await s.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('rose') }, true)) && cQuiet === 0 && !/Not saved/.test(s.state.status),
+      ok(!(await s.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('rose') }, true)) && cQuiet === 0 && !/^session\.not-saved-/.test(said(s.state.status)),
         'Send to orb\u2019s quiet step keeps the silent refusal: no modal mid-send', cQuiet);
       const r = mk({ renamePrompt: (o) => Promise.resolve(o.suggest + ' ') });
       await r.ses.libraryRefresh();
@@ -214,7 +217,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
         'an edited suggestion is trimmed and saved as typed', JSON.stringify([...fh.drafts.get('tint').keys()]));
       const g = mk({ renamePrompt: () => Promise.resolve('\u2728') });
       await g.ses.libraryRefresh();
-      ok(!(await g.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('moss') })) && g.state.status === 'Not saved: ' + CHARS,
+      ok(!(await g.ses.saveDraft({ name: 'caf\u00e9 \u2728', doc: doc('moss') })) && said(g.state.status) === 'session.not-saved-bad',
         'a prompt answered with a name the rule refuses is the old refusal', g.state.status);
     }
     // ?entry= opens that entry once the library is read
@@ -235,7 +238,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     // the hub's word on the orb's release
     fh.source = { source: 'orb', relation: 'newer', hub_version: 'v1.3.0+6a5c661', orb_version: 'v1.2.9+0000000' };
     const n = mk(); await n.ses.boot();
-    ok(/this is the orb’s own tint v1\.2\.9\+0000000 editor; the hub has v1\.3\.0\+6a5c661 — update the app on the orb to edit with it/.test(n.ses.orbNote) && /^Heads up: /.test(n.state.status), 'an orb behind the hub is edited with its own editor, and says the hub has a newer one', n.ses.orbNote);
+    ok(/this is the orb’s own tint v1\.2\.9\+0000000 editor; the hub has v1\.3\.0\+6a5c661 — update the app on the orb to edit with it/.test(n.ses.orbNote) && said(n.state.status) === 'session.heads-up-orbnote', 'an orb behind the hub is edited with its own editor, and says the hub has a newer one', n.ses.orbNote);
     fh.source = { source: 'library', relation: 'same', hub_version: 'v1.3.0+6a5c661', orb_version: 'v1.3.0+6a5c661' };
     const sm = mk(); await sm.ses.boot();
     ok(sm.ses.orbNote === '', 'and the same release says nothing');
@@ -253,9 +256,9 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     ok(out.failed.length === 1 && /Stale B \(it carries no design to rebake from\)/.test(out.failed[0]), 'and names the one it cannot', out.failed[0]);
     const sa = r.ses.libraryEntry('Stale A');
     ok(sa && sa.state === 'changed' && !sa.theme.stale && fh.drafts.get('tint').get('Stale A').color === 'unsent', 'the rebaked theme replaces the stale one and its unsent changes stand', JSON.stringify(sa && sa.theme));
-    ok(/Rebaked 1 of 2: Stale A · not rebaked: Stale B/.test(r.state.status), 'and the status says what happened', r.state.status);
-    ok((await r.ses.rebakeAll()).done.length === 0 && /not rebaked: Stale B/.test(r.state.status), 'a second press finds only what it cannot rebake', r.state.status);
-    const nb = mk(); ok((await nb.ses.rebakeAll()) === null && /cannot rebake/.test(nb.state.status), 'an editor with no bake says it cannot rebake');
+    ok(said(r.state.status) === 'session.rebaked-dones-of-todos-done-not', 'and the status says what happened', r.state.status);
+    ok((await r.ses.rebakeAll()).done.length === 0 && said(r.state.status) === 'session.rebaked-dones-of-todos-not-rebaked-2', 'a second press finds only what it cannot rebake', r.state.status);
+    const nb = mk(); ok((await nb.ses.rebakeAll()) === null && said(nb.state.status) === 'session.this-editor-cannot-rebake-its-themes', 'an editor with no bake says it cannot rebake');
     fh.themes.get('tint').set('Stale C', { design: doc('cyan', 'v1.1.0'), stale: 'bundle geometry v5', at: 9 });
     const w = mk({ bake: async () => bake('Another name', doc('cyan')) });
     const wo = await w.ses.rebakeAll();
@@ -324,7 +327,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     b.ses.track(); edit(b, { size: 5 });
     ok(await b.ses.openFile(await fileOf(body, 'Deep sea-1.orbdesign')) && b.state.color === 'navy' && b.applied[0] === 'Deep sea-1.orbdesign', 'a design file opens');
     ok(!b.ses.undoStack.length && b.ses.snap === null, 'and is where the history starts');
-    ok(!(await b.ses.openFile(await fileOf(enc.encode('nope'), 'x.txt'))) && /neither an \.orbtheme nor a design file/.test(b.state.status), 'a file that is neither is refused', b.state.status);
+    ok(!(await b.ses.openFile(await fileOf(enc.encode('nope'), 'x.txt'))) && said(b.state.status) === 'session.not-opened-that-is-neither-an', 'a file that is neither is refused', b.state.status);
     // an .orbtheme: its design region, read by the OS baker
     let read = null;
     window.GorbBake = { readDesign3: (bytes) => { read = bytes.length; return bytes[4] === 1 ? { design: body } : { design: null, why: 'that theme carries no design' }; } };
@@ -332,20 +335,20 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     const c = mk();
     ok(await c.ses.openFile(await fileOf(theme, 'reef.orbtheme')) && read === 8 && c.state.color === 'navy', 'an .orbtheme opens through its design region');
     theme[4] = 0;
-    ok(!(await c.ses.openFile(await fileOf(theme, 'bare.orbtheme'))) && /Not opened: that theme carries no design/.test(c.state.status), 'and one without a design says so', c.state.status);
+    ok(!(await c.ses.openFile(await fileOf(theme, 'bare.orbtheme'))) && said(c.state.status) === 'session.not-opened-why', 'and one without a design says so', c.state.status);
     // the hub's Edit door
     const asked = [];
     hub = async (url) => { asked.push(url); return /bad/.test(url) ? { ok: false, status: 404, json: async () => ({ error: 'no such theme on the card' }) } : { ok: true, status: 200, arrayBuffer: async () => body.buffer }; };
     location.search = '?theme=tint-reef-000000000000&orb=192.0.2.7';
     const d = mk();
     ok(await d.ses.openTheme() && asked[0] === '/api/theme/design?ip=192.0.2.7&id=tint-reef-000000000000' && d.applied[0] === 'the card', 'the Edit door opens a card theme through the hub', asked[0]);
-    ok(/^Opened the theme from the card/.test(d.state.status), 'and says it opened: the Opening line does not outlive the open (Gold, 2026-11-08)', d.state.status);
+    ok(said(d.state.status) === 'session.opened-the-theme-from-the-card', 'and says it opened: the Opening line does not outlive the open (Gold, 2026-11-08)', d.state.status);
     location.search = '?theme=tint-reef-000000000000&src=shelf';
     const e = mk(); await e.ses.openTheme();
     ok(asked[1] === '/api/theme/design?name=tint-reef-000000000000' && e.applied[0] === 'the hub’s shelf', 'and a shelf theme by name', asked[1]);
     location.search = '?theme=bad-000000000000&orb=192.0.2.7';
     const f = mk();
-    ok(!(await f.ses.openTheme()) && /Could not reopen that theme: no such theme on the card/.test(f.state.status), 'a theme the hub cannot find is said in the hub’s words', f.state.status);
+    ok(!(await f.ses.openTheme()) && said(f.state.status) === 'session.could-not-reopen-that-theme-w', 'a theme the hub cannot find is said in the hub’s words', f.state.status);
     location.search = '?theme=../../etc';
     ok(!(await mk().ses.openTheme()), 'a theme name that is not a card stem is not asked for');
     location.search = '';
@@ -373,7 +376,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     ok(await a.ses.importFile(fileOf(bake('Coral', dsn('Coral', 'coral')), 'coral.orbtheme'), o(true)), 'an .orbtheme imports');
     ok(keeps() === k0 + 1 && fh.themes.get('tint').has('Coral'), 'it is kept on the hub shelf, as a theme', String(keeps() - k0));
     ok(a.ses.libraryEntry('Coral') && a.ses.libraryEntry('Coral').state === 'theme', 'and is in the library before it opens');
-    ok(a.state.color === 'coral' && /Imported “Coral” into the library as a theme/.test(a.state.status), 'then it opens', a.state.status);
+    ok(a.state.color === 'coral' && said(a.state.status) === 'session.imported-name-into-the-library-as-a', 'then it opens', a.state.status);
     ok(!asks.length, 'a new name asks nothing');
     const b = mk(); await b.ses.boot();
     ok(await b.ses.importFile(fileOf(enc.encode(JSON.stringify(dsn('Kelp', 'green'))), 'Kelp.orbdesign'), o(true)) &&
@@ -384,19 +387,19 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     const c = mk(); await c.ses.boot(); c.set({ color: 'grey' }); c0 = c;
     ok(!(await c.ses.importFile(fileOf(bake('Coral', dsn('Coral', 'red')), 'coral2.orbtheme'), o(false))), 'a refused replace imports nothing');
     ok(asks[0] === 'Coral' && fh.themes.get('tint').get('Coral').design.color === 'coral' && c.state.color === 'grey', 'it asked, kept the library’s own and opened nothing', c.state.status);
-    ok(/is still the library’s own/.test(c.state.status), 'and says so', c.state.status);
+    ok(said(c.state.status) === 'session.not-imported-name-is-still-the', 'and says so', c.state.status);
     ok(coveredAsk === null, 'and asked with no opening cover over the question', String(coveredAsk));
     ok(await c.ses.importFile(fileOf(bake('Coral', dsn('Coral', 'red')), 'coral2.orbtheme'), o(true)) && fh.themes.get('tint').get('Coral').design.color === 'red', 'a yes replaces it');
     // refusals come before anything is kept
     const k1 = keeps();
     ok(!(await c.ses.importFile(fileOf(bake('Alien', dsn('Alien', 'blue', 'clock')), 'alien.orbtheme'), o(true))) && keeps() === k1 &&
-      /Not imported: that design is the clock app’s/.test(c.state.status), 'another app’s theme is refused, and not kept', c.state.status);
-    ok(!(await c.ses.importFile(fileOf(enc.encode('nope'), 'x.txt'), o(true))) && /neither an \.orbtheme nor a design file/.test(c.state.status), 'a file that is neither is refused');
-    ok(!(await c.ses.importFile(fileOf(enc.encode(JSON.stringify(dsn('', 'red'))), 'anon.orbdesign'), o(true))) && /names no theme/.test(c.state.status), 'a design with no name is refused', c.state.status);
+      said(c.state.status) === 'session.not-imported-why', 'another app’s theme is refused, and not kept', c.state.status);
+    ok(!(await c.ses.importFile(fileOf(enc.encode('nope'), 'x.txt'), o(true))) && said(c.state.status) === 'session.not-imported-that-is-neither-an', 'a file that is neither is refused');
+    ok(!(await c.ses.importFile(fileOf(enc.encode(JSON.stringify(dsn('', 'red'))), 'anon.orbdesign'), o(true))) && said(c.state.status) === 'session.not-imported-that-design-names-no', 'a design with no name is refused', c.state.status);
     // a theme with no design is kept (it installs) but does not open
     const d = mk(); await d.ses.boot(); d.set({ color: 'grey' });
     ok(await d.ses.importFile(fileOf(bake('Bare'), 'bare.orbtheme'), o(true)) && fh.themes.get('tint').has('Bare') && d.state.color === 'grey' &&
-      /carries no design, so it installs from the Themes tab but cannot be opened here/.test(d.state.status), 'a theme with no design is kept, not opened', d.state.status);
+      said(d.state.status) === 'session.imported-name-into-the-library-it', 'a theme with no design is kept, not opened', d.state.status);
     // B2: on a hub host (no GorbHost) the keep is asked for at the hub's own base
     ok(fh.calls.indexOf('/api/library/keep?app=tint') >= 0, 'on a hub host an .orbtheme import posts to /api/library/keep?app=tint', String(fh.calls[fh.calls.length - 1]));
     // B2: under a web host the same import posts to the site's base, like every other library call
@@ -611,12 +614,12 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     web(WEB); global.fetch = site({ status: 409, body: { ok: false, error: 'you already have a design called “One”' } });
     const n1 = mk(); await n1.ses.boot();
     ok(!(await n1.ses.saveDraft({ name: 'One', doc: dsg('teal') })) && !replaced.length && !sstore.size &&
-      n1.state.status === 'Not saved: you already have a design called “One”', 'a 409 naming no new version says only its sentence', n1.state.status);
+      said(n1.state.status) === 'session.not-saved-why', 'a 409 naming no new version says only its sentence', n1.state.status);
     global.fetch = site({ status: 400, body: { ok: false, error: 'that is not a design document' } });
     ok(!(await mk().ses.saveDraft({ name: 'One', doc: dsg('teal') })) && !replaced.length && !sstore.size, 'and so does a 400');
     global.fetch = site({ status: 409, body: { ok: false, error: 'the editor was updated', updated: { version: 'latest' } } });
     const n2 = mk();
-    ok(!(await n2.ses.saveDraft({ name: 'One', doc: dsg('teal') })) && !replaced.length && !sstore.size && n2.state.status === 'Not saved: the editor was updated',
+    ok(!(await n2.ses.saveDraft({ name: 'One', doc: dsg('teal') })) && !replaced.length && !sstore.size && said(n2.state.status) === 'session.not-saved-why',
       'an updated whose version is not one is no hand-off: the grammar is the whole of the trust', n2.state.status);
     global.fetch = site({ status: 409, body: { ok: false, error: 'the editor was updated', updated: 'v9.9.9' } });
     ok(!(await mk().ses.saveDraft({ name: 'One', doc: dsg('teal') })) && !replaced.length && !sstore.size,
@@ -662,7 +665,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     arm(of5());
     ok((await m6.ses.boot()) === true && !sstore.has(KEY) && !m6.applied.length,
       'a design it cannot read is dropped, and the boot goes on as if there were no stash');
-    ok(m6.state.status === 'Your design from v0.9.9 could not be reopened in v1.0.0: that design is schema 1 and this editor has no step from schema 1 to 2',
+    ok(said(m6.state.status) === 'session.your-design-from-from-could-not-be',
       'and check’s own sentence is said in full', m6.state.status);
     ok(m6.ses.opened === null, 'the page holds no design id, so the next Save asks for a new one');
     // 7. what is not this app's stash, in any of the ways
@@ -673,12 +676,12 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     }
     const e7b = mk(); arm(of5({ doc: null }));
     await e7b.ses.boot();
-    ok(e7b.state.status === 'Your design from v0.9.9 could not be reopened in v1.0.0: that design is not one this editor wrote',
+    ok(said(e7b.state.status) === 'session.your-design-from-from-could-not-be',
       'a stash with no document says why in the same line', e7b.state.status);
     const e7c = mk({ apply: (o, from) => { e7c.set({ color: o.color, size: o.size, name: o.name || '' }); return null; } });
     arm(of5({ opened: { id: 'too-short', name: 'One' } }));
     await e7c.ses.boot();
-    ok(e7c.state.color === 'teal' && e7c.ses.opened === null && /your design is back/.test(e7c.state.status),
+    ok(e7c.state.color === 'teal' && e7c.ses.opened === null && said(e7c.state.status) === 'session.slug-s-editor-was-updated-to-version',
       'an id that is not one is no design id: the design opens and the next Save makes a new one', JSON.stringify(e7c.ses.opened));
     // 8. a hub never reads or removes the key, in either of its two spellings
     const held8 = JSON.stringify(of5());

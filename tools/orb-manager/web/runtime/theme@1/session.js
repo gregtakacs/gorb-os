@@ -57,6 +57,8 @@
    * lookup and loads after this file. A refusal is an Error with a code and its vars, its
    * message the English sentence, so a caller that prints only the message still reads. */
   var W = function (key, vars) { var S = root.OrbStudio; return S && S.words ? S.words('kit')(key, vars) : '\u2039' + key + '\u203a'; };
+  // the key of the entry that said a line ('' when none did)
+  var keyOf = function (t) { var S = root.OrbStudio; return S && S.words && S.words.keyOf ? S.words.keyOf(t) : ''; };
   var refusal = function (code, vars, message) { var e = new Error(message); e.code = code; e.vars = vars || {}; return e; };
 
   // GorbHost: the page sets window.GorbHost before the editor loads; with no GorbHost, or
@@ -863,14 +865,22 @@
     api.openTheme = async function () {
       try { return await openTheme(); } finally { opening(null); }
     };
-    /* the bake an open hands over: `want` the name it must come out under, `mine` the status-line
-     * prefixes that are this session's own (so they are never quoted back as the editor's reason),
+    /* the bake an open hands over: `want` the name it must come out under, `mine` the status
+     * lines that are this session's own ({keys}: the entries that say them; {words}: the same
+     * lines' first words, for an editor whose lines are not words yet) (so they are never quoted back as the editor's reason),
      * and `line` the line said before the first bake. Answers {bytes} the bake made, or {why}: the
      * reason it did not, with no prefix on it, for the caller to say in its own sentence. */
     var bakeUnder = async function (want, mine, line) {
       if (!host.bake) return { why: W('session.this-editor-cannot-bake-here') };
+      // a line is the session's own when the entry that said it is one of `mine`'s (a key, or a
+      // key prefix ending in '-'); a line no entry said (an app not yet in words) by its words
       var ownLine = function (s) {
-        for (var i = 0; i < mine.length; i++) if (s.slice(0, mine[i].length) === mine[i]) return '';
+        var key = keyOf(s);
+        for (var i = 0; i < mine.keys.length; i++) {
+          var k = mine.keys[i];
+          if (key && (key === k || (k.slice(-1) === '-' && key.slice(0, k.length) === k))) return '';
+        }
+        if (!key) for (var j = 0; j < mine.words.length; j++) if (s.slice(0, mine.words[j].length) === mine.words[j]) return '';
         return s;
       };
       var was = ''; try { was = ownLine(String((host.state && host.state().status) || '')); } catch (e) { was = ''; }
@@ -914,7 +924,8 @@
       api.sayOpened(W('session.the-shared-design'));
       if (q.get('download') !== '1') return true;
       var want = api.bakeName(String((sd && (sd.themeName || sd.name || (sd.design && sd.design.name))) || 'design'));
-      var mine = ['Opening the shared', 'Baking', 'Downloaded', 'Not downloaded', 'Could not open'];
+      var mine = { keys: ['session.opening-the-shared-design', 'host.baking-', 'studio.baking-', 'session.baking-', 'clock.baking-', 'session.downloaded-', 'send.downloaded-', 'clock.downloaded-',
+        'session.not-downloaded-', 'session.could-not-open-'], words: ['Opening the shared', 'Baking', 'Downloaded', 'Not downloaded', 'Could not open'] };
       var made = await bakeUnder(want, mine, W('session.baking-want-for-download', { want: want }));
       if (made.why) { say(W('session.not-downloaded-why', { why: made.why })); return true; }
       download(new Blob([made.bytes], { type: 'application/octet-stream' }), String(want).replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_') + '.orbtheme');
@@ -945,7 +956,8 @@
       var sn = typeof bundle.sharedName === 'string' ? bundle.sharedName : '';
       var want = api.bakeName(String((sd && (sd.themeName || sd.name || (sd.design && sd.design.name))) || 'design'));
       if (want !== sn) { say(W('session.not-imported-the-design-does-not', { sn: sn })); return true; }
-      var mine = ['Opening the imported', 'Baking', 'Imported', 'Not imported', 'Could not open'];
+      var mine = { keys: ['session.opening-the-imported-theme', 'host.baking-', 'studio.baking-', 'session.baking-', 'clock.baking-', 'session.imported-',
+        'session.not-imported-', 'session.could-not-open-'], words: ['Opening the imported', 'Baking', 'Imported', 'Not imported', 'Could not open'] };
       var made = await bakeUnder(want, mine, W('session.baking-want-for-the-library', { want: want }));
       if (made.why) { say(W('session.not-imported-why', { why: made.why })); return true; }
       var data = null;

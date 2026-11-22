@@ -17,6 +17,39 @@ if (CW.family && window.WatchEngine) {
   CW.family('comp', window.WatchEngine.COMP_TYPES); CW.family('cadence', window.WatchEngine.CADENCES); CW.family('path', window.WatchEngine.MOTION_PATHS);
 }
 if (CW.family && window.OrbStack && window.OrbStack.FAMILIES) Object.keys(window.OrbStack.FAMILIES).forEach((f) => CW.family(f, window.OrbStack.FAMILIES[f]));
+/* The engines' option tables the editor shows (typefaces, styles, finishes, colours, the cases
+ * and glasses, the voices): an option's name is the words entry clock.opt.<table>.<option>, each
+ * table declared as a family so the walk finds every member. optName(table, k) is that name for a
+ * table the editor knows, else the engine's own (fallback) */
+const OPT_TABLES = [['typeface', 'TYPEFACES'], ['sec-style', 'SEC_STYLES'], ['hand-finish', 'HAND_FINISHES'],
+  ['wheel-tick', 'WHEEL_TICKS'], ['wheel-style', 'WHEEL_STYLES'], ['wheel-show', 'WHEEL_SHOWS'], ['wheel-rim', 'WHEEL_RIMS'],
+  ['wheel-form', 'WHEEL_FORMS'], ['wheel-finish', 'WHEEL_FINISHES'], ['tick-pos', 'TICK_POS'], ['surface', 'SURFACES'],
+  ['shape', 'SHAPES'], ['scale-style', 'SCALE_STYLES'], ['rim-pos', 'RIM_POS'], ['plate', 'PLATES'], ['openwork', 'OPENWORK'],
+  ['lens', 'LENSES'], ['index-style', 'INDEX_STYLES'], ['index-span', 'INDEX_SPANS'], ['hand-style', 'HAND_STYLES'],
+  ['frame-colour', 'FRAME_COLORS'], ['flare-icon', 'FLARE_ICONS'], ['figure', 'FIGURES'], ['cut-lie', 'CUT_LIES'],
+  ['colour', 'COLOR_NAMES'], ['case', 'CASE_STYLES'], ['glass', 'GLASS_STYLES'], ['gen-weight', 'GEN_WEIGHTS'], ['hand-show', 'HAND_SHOWS']];
+const optSlug = (k) => String(k).replace(/([A-Z])/g, '-$1').toLowerCase().replace(/[^a-z0-9-]/g, '-');
+let optFams = null;
+const optFamOf = (table) => {
+  if (!optFams) {
+    optFams = new Map();
+    const reg = (fam, t) => {
+      if (!t || typeof t !== 'object') return;
+      optFams.set(t, fam);
+      if (CW.family) CW.family('clock.opt.' + fam, Object.keys(t).reduce((o, k) => { o[optSlug(k)] = 1; return o; }, {}));
+    };
+    OPT_TABLES.forEach(([fam, name]) => reg(fam, window.WatchEngine && window.WatchEngine[name]));
+    reg('voice', window.SoundEngine && window.SoundEngine.VOICES);
+  }
+  return optFams.get(table) || '';
+};
+const optName = (table, k, fallback) => {
+  const fam = table ? optFamOf(table) : '';
+  if (fam && table && Object.prototype.hasOwnProperty.call(table, k)) return CW('clock.opt.' + fam + '.' + optSlug(k));
+  if (fallback != null) return fallback;
+  const v = table ? table[k] : undefined;
+  return v && typeof v === 'object' ? v.label : v;
+};
 // a refusal (§4.2): its code and vars render in words, its message stays the English sentence
 const clockRefusal = (code, vars, message) => (window.OrbStudio && window.OrbStudio.refusal ? window.OrbStudio.refusal(code, vars, message)
   : Object.assign(new Error(message), { code, vars: vars || {} }));
@@ -2427,7 +2460,7 @@ class Component extends DCLogic {
       Ch(CW.label('clock.taper'), g.straight ? 'straight' : 'pivot', [{ v: 'pivot', label: CW('clock.widest-at-the-pivot') }, { v: 'straight', label: CW('clock.one-straight-taper') }], (v) => this.setGen(id, { straight: v === 'straight' ? true : null })),
       Rg(CW.label('clock.round-ends'), n(g.round, 1), 0, 1, 0.05, put('round'), Math.round(n(g.round, 1) * 100) + '%'),
       Rg(CW.label('clock.hollow'), n(g.hollow, 0), 0, E.GEN_HOLLOW_MAX, 0.05, (v) => this.setGen(id, { hollow: +v > 0 ? +v : null }), n(g.hollow, 0) ? Math.round(n(g.hollow, 0) * 100) + '%' : 'solid'),
-      Sl(CW.label('clock.weight'), W ? W.shape || 'round' : 'none', [{ v: 'none', label: CW('clock.none') }, ...Object.entries(E.GEN_WEIGHTS).map(([v, label]) => ({ v, label }))],
+      Sl(CW.label('clock.weight'), W ? W.shape || 'round' : 'none', [{ v: 'none', label: CW('clock.none') }, ...Object.entries(E.GEN_WEIGHTS).map(([v, label]) => ({ v, label: optName(E.GEN_WEIGHTS, v, label) }))],
         (v) => this.setGen(id, { weight: v === 'none' ? null : Object.assign({}, ((this.handComp(id) || {}).gen || {}).weight || {}, { shape: v }) }))];
     if (W) {
       const r = n(W.r, 1.6 * w), at = n(W.at, -tail), wNow = () => ((this.handComp(id) || {}).gen || {}).weight || {}, wput = (k) => (v) => this.setGen(id, { weight: Object.assign({}, wNow(), { [k]: +v }) });
@@ -2519,7 +2552,7 @@ class Component extends DCLogic {
   }
   scaleFields(hc, K) {
     const E = WatchEngine, { H, Rg, Sl, Ch, Nt, Co } = K, id = hc.id, sc = hc.scale || {}, st = sc.style || 'none', put = (k) => (v) => this.setScale(id, { [k]: v });
-    const opt = (o) => Object.entries(o).map(([v, label]) => ({ v, label })), fam = E.scaleFamily(st), m = hc.motion || {};
+    const opt = (o) => Object.entries(o).map(([v, label]) => ({ v, label: optName(o, v, label) })), fam = E.scaleFamily(st), m = hc.motion || {};
     const track = m.path === 'retrograde' || m.path === 'slide';
     // a new look keeps the size, typeface, colour and figure size; the fields only one family reads go
     const pick = (v) => {
@@ -3989,7 +4022,7 @@ class Component extends DCLogic {
     // the selected complication: a hand is a comp too (D43 P5c), but it has its own panel
     const sel = s.selKind !== 'hand' && s.selKind !== 'dial' && s.selKind !== 'move' ? D.comps.find((c) => c.id === s.sel && c.type !== 'hand') : null;
     const feats = ready ? E.features(s.train) : [];
-    const opt = (obj) => Object.entries(obj).map(([v, label]) => ({ v, label }));
+    const opt = (obj) => Object.entries(obj).map(([v, label]) => ({ v, label: optName(obj, v, label) }));
     /* The inspector's field builders are the OS's (studio@1 fieldKit, theme-editor-kit-plan K7).
      * The clock says where a half-typed colour is kept (per selection), how to redraw, and which
      * choice of a select means "follow the source": the options marked k: 'match' follow the
@@ -4001,7 +4034,7 @@ class Component extends DCLogic {
     this._K = K;
     const isHexColor = (v) => /^#[0-9a-f]{6}$/i.test(String(v || ''));
     const Sw = (label, value, keys, onv, extra) => K.Sw(label, value,
-      keys.map((k) => ({ k, label: E.COLOR_NAMES[k], bg: 'linear-gradient(135deg,' + E.DIAL_COLORS[k][0] + ',' + E.DIAL_COLORS[k][1] + ')' })), onv,
+      keys.map((k) => ({ k, label: optName(E.COLOR_NAMES, k), bg: 'linear-gradient(135deg,' + E.DIAL_COLORS[k][0] + ',' + E.DIAL_COLORS[k][1] + ')' })), onv,
       extra, (o) => (o.k === 'match' ? 'match' : o.label));
     const T = ready ? E.TRAINS[s.train] : null;
 
@@ -4396,7 +4429,7 @@ class Component extends DCLogic {
         // slider label and the render cannot drift apart
         const tv = D[p + 'FinishKeyTol'] == null ? E.KEY_TOL_DEF : +D[p + 'FinishKeyTol'];
         if (bm !== 'off') out.push(Co(CW.label('clock.blend-colour'), D[p + 'FinishColor'], (v) => this.upd((d) => { d[p + 'FinishColor'] = v; }), (bm === 'screen' ? CW('clock.warm-white') : CW('clock.umber')), p),
-          Nt('', CW('clock.the-dial-s-surfaces-texture-lands-on', { surfaces: E.SURFACES[surf] || surf, bm: bm })),
+          Nt('', CW('clock.the-dial-s-surfaces-texture-lands-on', { surfaces: optName(E.SURFACES, surf) || surf, bm: bm })),
           /* A colour key narrows that pass to the part of the picture already wearing the
            * colour you point at: key a two-tone art to its red and only the red takes the
            * weave, while the other tone keeps the flat print. It is a gate ON TOP of the
@@ -4404,7 +4437,7 @@ class Component extends DCLogic {
            * Tolerance is the per-channel window the key matches inside; 0 asks for the
            * colour itself and nothing else, 128 lets most of the picture in. */
           Co(CW.label('clock.key-colour'), D[p + 'FinishKey'], (v) => this.upd((d) => { d[p + 'FinishKey'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p, { none: true, noAuto: true }),
-          Nt('', (isHexColor(D[p + 'FinishKey']) ? CW('clock.only-the-pixels-already-within-tv-of', { tv: tv, d: D[p + 'FinishKey'], surfaces: E.SURFACES[surf] || surf }) : CW('clock.optional-pick-a-colour-off-the-art'))));
+          Nt('', (isHexColor(D[p + 'FinishKey']) ? CW('clock.only-the-pixels-already-within-tv-of', { tv: tv, d: D[p + 'FinishKey'], surfaces: optName(E.SURFACES, surf) || surf }) : CW('clock.optional-pick-a-colour-off-the-art'))));
         if (isHexColor(D[p + 'FinishKey'])) out.push(Rg(CW.label('clock.key-tolerance'), tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
       }
       const line = !E.assetReady(id) ? CW('clock.no-bytes-for-id-in-this-browser-open', { id: id })
@@ -4635,7 +4668,7 @@ class Component extends DCLogic {
         return (rr.sweep && v === 'geiger') || r.indexOf(rr.rate) >= 0;
       });
       fields.push(H(CW.label('clock.tick')),
-        Sl(CW.label('clock.voice'), sd.tick || '', [{ v: '', label: CW('clock.silent') }].concat(voices.map((v) => ({ v, label: SE.VOICES[v].label })))
+        Sl(CW.label('clock.voice'), sd.tick || '', [{ v: '', label: CW('clock.silent') }].concat(voices.map((v) => ({ v, label: optName(SE.VOICES, v) })))
           .concat(sd.up.tick_loop ? [{ v: 'upload', label: CW('clock.yours-name', { name: sd.up.tick_loop.name }) }] : []),
           (v) => this.sndUpd((d) => { d.tick = v || null; })),
         K.Rd(CW.label('clock.beat'), (rr.sweep ? (rr.rate > 1 ? (rr.sweep ? CW('clock.the-seconds-hand-sweeps-so-the-loop', { rate: rr.rate }) : CW('clock.the-seconds-hand-sweeps-so-the-loop-2', { rate: rr.rate })) : (rr.sweep ? CW('clock.the-seconds-hand-sweeps-so-the-loop-3', { rate: rr.rate }) : CW('clock.the-seconds-hand-sweeps-so-the-loop-4', { rate: rr.rate }))) : (rr.rate > 1 ? (rr.sweep ? CW('clock.the-seconds-hand-steps-rate-times-a', { rate: rr.rate }) : CW('clock.the-seconds-hand-steps-rate-times-a-2', { rate: rr.rate })) : (rr.sweep ? CW('clock.the-seconds-hand-steps-rate-time-a', { rate: rr.rate }) : CW('clock.the-seconds-hand-steps-rate-time-a-2', { rate: rr.rate }))))),
@@ -4775,7 +4808,7 @@ class Component extends DCLogic {
       })),
       handOpts: ['auto', ...(ready ? Object.keys(E.HAND_STYLES) : [])].map((id) => ({
         ...on(id === s.hands), ref: this.cb('handEls', id, (i) => this.drawHandOpt(i)),
-        label: id === 'auto' ? CW('clock.preset') : E.HAND_STYLES[id], pick: () => this.setState({ hands: id }),
+        label: id === 'auto' ? CW('clock.preset') : optName(E.HAND_STYLES, id), pick: () => this.setState({ hands: id }),
       })),
       handRows: slots.map((id, i) => {
         const hc = this.handComp(id, D) || {}, isC = (hc.host || 'dial') === 'dial', k = hc.shows, hostFace = isC ? null : D.comps.find((c) => c.id === hc.host);
@@ -4791,7 +4824,7 @@ class Component extends DCLogic {
         const secHand = k === 'second';
         return {
           label: handLabel(id), defaultName: partName(Object.assign({}, hc, { name: '' })), meta: CW('clock.z-slots', { slots: slots.length - i }), op: 1, anchor: 'hand-' + id,
-          showsOpts: mark(Object.entries(E.HAND_SHOWS).map(([v, label]) => ({ v, label })), k),
+          showsOpts: mark(Object.entries(E.HAND_SHOWS).map(([v, label]) => ({ v, label: optName(E.HAND_SHOWS, v, label) })), k),
           onShows: (e) => this.setHand(id, { shows: e.target.value }),
           // owner, 2026-11-05: aligned to a centre (the dial's or a sub-dial's) for its arbour
           // and its layer, and placed about it like a wheel; aligning snaps it onto that centre
@@ -4821,7 +4854,7 @@ class Component extends DCLogic {
           })(),
           onOffset: (e) => this.setHand(id, { offset: +e.target.value || null }),
           showsNote: ringNote,
-          styleOpts: mark([{ v: 'auto', label: CW('clock.hand-set-handstyles', { handstyles: (E.HAND_STYLES[setStyle] || setStyle) || '' }) }, ...(ready ? opt(E.HAND_STYLES) : []), ...markerOpts], hc.style || 'auto'),
+          styleOpts: mark([{ v: 'auto', label: CW('clock.hand-set-handstyles', { handstyles: (optName(E.HAND_STYLES, setStyle) || setStyle) || '' }) }, ...(ready ? opt(E.HAND_STYLES) : []), ...markerOpts], hc.style || 'auto'),
           finOpts: mark([{ v: 'auto', label: CW('clock.hand-set-handfinishes', { handfinishes: (E.HAND_FINISHES[setFinish] || setFinish) || '' }) }, ...(ready ? opt(E.HAND_FINISHES) : [])], hc.finish || 'auto'),
           onStyle: (e) => this.setHand(id, { style: e.target.value }),
           onFinish: (e) => this.setHand(id, { finish: e.target.value }),
@@ -4898,8 +4931,8 @@ class Component extends DCLogic {
           onPivotCentre: () => { const a = E.assetGet(hc.art); if (a) this.setHand(id, { pivotX: Math.round(a.w / 2), pivotY: Math.round(a.h / 2) }); },
         };
       }),
-      caseOpts: ready ? Object.entries(E.CASE_STYLES).map(([id, label]) => ({ ...on(id === s.caseStyle), label, ref: this.cb('caseEls', id, (i) => this.drawCaseThumb('case', i)), pick: () => this.setState({ caseStyle: id }) })) : [],
-      glassOpts: ready ? Object.entries(E.GLASS_STYLES).map(([id, label]) => ({ ...on(id === s.glassStyle), label, ref: this.cb('glassEls', id, (i) => this.drawCaseThumb('glass', i)), pick: () => this.setState({ glassStyle: id }) })) : [],
+      caseOpts: ready ? Object.entries(E.CASE_STYLES).map(([id, label]) => ({ ...on(id === s.caseStyle), label: optName(E.CASE_STYLES, id, label), ref: this.cb('caseEls', id, (i) => this.drawCaseThumb('case', i)), pick: () => this.setState({ caseStyle: id }) })) : [],
+      glassOpts: ready ? Object.entries(E.GLASS_STYLES).map(([id, label]) => ({ ...on(id === s.glassStyle), label: optName(E.GLASS_STYLES, id, label), ref: this.cb('glassEls', id, (i) => this.drawCaseThumb('glass', i)), pick: () => this.setState({ glassStyle: id }) })) : [],
       ...this.stackVals(),
       layers: this.LAYERS.map(([id, n, name, note]) => ({
         ref: this.cb('layerEls', id, (i) => this.drawLayer(i)), num: n, name, note,

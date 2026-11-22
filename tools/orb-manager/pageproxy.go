@@ -59,10 +59,10 @@ const (
 	// cannot read at once is not coming through a hub.
 	orbPagePiece = 32768
 
-	// pageTokenTTL bounds the scraped token's memo. The token is stable for the orb's
-	// boot and rotates on reboot; the TTL is a cheap re-check, not a cache of truth —
-	// staleness is really signalled by the device's own answers, which force a re-scrape
-	// regardless of this clock.
+	// pageTokenTTL bounds the opened session's memo. The orb keeps a page session for 30
+	// minutes idle (page-auth-design §3.2) and every relayed call refreshes it, so the memo
+	// stays well below the idle expiry; staleness is really signalled by the device's own
+	// page_closed answer, which forces a re-open regardless of this clock.
 	pageTokenTTL = 5 * time.Minute
 
 	// pageGateTTL bounds the "installed, and it has a page" check. Fresh enough to be
@@ -79,10 +79,23 @@ const (
 	pageRelayReplayCap = 32768
 
 	// pageStaleSentence is the recognisable half of orb_page_gate_body's
-	// NO_TOKEN/BAD_TOKEN body (main/page/orb_page_rules.c): a token gone, wrong or
-	// borrowed. From the hub's chair a reboot looks exactly like this, and the fix is
-	// the same from both chairs — re-scrape and send again.
+	// NO_TOKEN/BAD_TOKEN body (main/page/orb_page_rules.c) and of the K2 core's page_closed
+	// sentence: a session gone, wrong or borrowed. From the hub's chair a reboot, an idle
+	// expiry and an eviction all look like this, and the fix is the same from both chairs —
+	// open again and send again.
 	pageStaleSentence = "open the page from the orb's settings"
+
+	// pageClosedCode is the K2 core's code for a page request with no live session
+	// (page-auth-design §3.3).
+	pageClosedCode = "page_closed"
+
+	// pageOpenPath is the signed open (page-auth-design §3.1): the only door that hands out
+	// a page session. The hub's device transport signs it with this hub's pairing.
+	pageOpenPath = "/api/v1/pages/open"
+
+	// pageOldOSSentence is the hub's answer to an orb that does not know the open route
+	// (owner, 2026-11-22: no fallback to the old scrape; a new hub ships with a new OS).
+	pageOldOSSentence = "this orb's OS must be updated to open its app pages from Orb Manager"
 
 	// pageDefaultSandbox is the sandbox clause served when a device answers no CSP at
 	// all: the OS's own (ORB_PAGE_CSP's first directive), so the hub's floor is the
@@ -161,7 +174,7 @@ func pageRestOK(r string) bool {
 	return true
 }
 
-// --- the scraped token ------------------------------------------------------------
+// --- the opened session ------------------------------------------------------------
 
 type pageTokenKey struct{ ip, slug string }
 
@@ -176,16 +189,15 @@ var pageTokens = struct {
 	at  time.Time
 }{}}
 
-// pageClients returns the two dial shapes this file needs, both riding the hub's
-// orb-tuned device transport: one that follows the entry's 302 chain to the tokened
-// directory (the chain IS the scrape), and one that does not, so a member fetch sees a
-// stale token as its own 302 — a fact to retry against — rather than a redirect chain
-// that ends at somebody else's document.
-func (s *Server) pageClients() (follow, noFollow *http.Client) {
-	follow = s.device.HTTP()
-	nf := *follow
+// pageClient is the one dial shape this file needs, riding the hub's orb-tuned device
+// transport (which signs with this hub's pairing): it does not follow redirects, so the
+// open's answer is read as the orb gave it, and a member fetch sees a closed session as
+// its own 302 — a fact to retry against — rather than a redirect chain that ends at the
+// orb's own page.
+func (s *Server) pageClient() *http.Client {
+	nf := *s.device.HTTP()
 	nf.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return follow, &nf
+	return &nf
 }
 
 // deviceURL spells one board's address on the hub's dial port, the way orbnet's client
@@ -202,11 +214,11 @@ func errPageGone(body string) error {
 	return fmt.Errorf("%w: %s", orbnet.ErrNoEditor, strings.TrimSpace(body))
 }
 
-// pageTokenFromURL is the read of the scrape: /apps/<slug>/<32 hex>/ and nothing else
-// answers. A seg that is not 32 lowercase hex is not a token — it is somebody's guess.
+// pageTokenFromURL reads the open's answer: /apps/<slug>/<32 hex>/ and nothing else
+// answers. A seg that is not 32 lowercase hex is not a session — it is somebody's guess.
 func pageTokenFromURL(path, slug string) string {
 	segs := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(segs) != 4 || segs[1] != "apps" || segs[2] != slug {
+	if len(segs) != 4 || segs[0] != "" || segs[1] != "apps" || segs[2] != slug {
 		return ""
 	}
 	tok := segs[3]
@@ -221,42 +233,65 @@ func pageTokenFromURL(path, slug string) string {
 	return tok
 }
 
-// pageDialEntry follows GET /apps/<slug>/ to wherever the device redirects it and reads
-// the boot token out of the URL the chain ended on — the scrape the settings page's Open
-// button does by hand. It returns the token and the final body (the entry IS the
-// document), so a document navigation pays one dial, not a scrape and then a fetch.
-func (s *Server) pageDialEntry(ctx context.Context, ip, slug string) (tok string, body []byte, resp *http.Response, err error) {
-	follow, _ := s.pageClients()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.deviceURL(ip, "/apps/"+slug+"/"), nil)
+// errPageOldOS is an orb that answered the open as a door it does not have: a K2 orb from
+// before page-auth answers 403 forbidden (an unknown route is NEVER there), an older one
+// httpd's 404. There is no fallback to the unsigned scrape (owner, 2026-11-22).
+var errPageOldOS = errors.New(pageOldOSSentence)
+
+// pageOpen is the signed open (page-auth-design §3.6): POST /api/v1/pages/open
+// {"slug":…} through the device client, which signs it with this hub's pairing, and the
+// session token read off the answer's url. The orb binds the session to this hub and to
+// the hub's address; the browser never sees it (the hub rewrites orb-page.js with its own
+// per-app credential). Every refusal is the orb's own sentence: an unpaired hub hears
+// "pair with this orb first", an app with no page is errPageGone's quiet 404, and an orb
+// that does not know the route is errPageOldOS.
+func (s *Server) pageOpen(ctx context.Context, ip, slug string) (string, error) {
+	noFollow := s.pageClient() // the open answers JSON; a redirect is an orb talking oddly
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.deviceURL(ip, pageOpenPath),
+		strings.NewReader(`{"slug":"`+slug+`"}`)) // slug is pageSlugOK: nothing to escape
 	if err != nil {
-		return "", nil, nil, err
+		return "", err
 	}
-	resp, err = follow.Do(req)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := noFollow.Do(req)
 	if err != nil {
-		return "", nil, nil, err
+		return "", err
 	}
 	defer resp.Body.Close()
-	body, err = io.ReadAll(io.LimitReader(resp.Body, orbPagePiece+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
-		return "", nil, resp, err
+		return "", err
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		return "", nil, resp, errPageGone(string(body))
+	var ans struct {
+		URL   string `json:"url"`
+		Code  string `json:"code"`
+		Error string `json:"error"`
 	}
-	if resp.StatusCode != http.StatusOK {
-		return "", nil, resp, fmt.Errorf("the orb answered its page door with %s: %s",
-			resp.Status, strings.TrimSpace(string(body)))
+	_ = json.Unmarshal(body, &ans)
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		tok := pageTokenFromURL(ans.URL, slug)
+		if tok == "" {
+			return "", fmt.Errorf("the orb opened %s's page with no session in its answer", slug)
+		}
+		return tok, nil
+	case resp.StatusCode == http.StatusNotFound && ans.Code == "no_page":
+		return "", errPageGone(ans.Error)
+	case resp.StatusCode == http.StatusNotFound,
+		resp.StatusCode == http.StatusForbidden && ans.Code == "forbidden",
+		resp.StatusCode == http.StatusMethodNotAllowed:
+		return "", errPageOldOS
 	}
-	tok = pageTokenFromURL(resp.Request.URL.Path, slug)
-	if tok == "" {
-		return "", nil, resp, fmt.Errorf("the orb ended the page chain at %s, which carries no boot token", resp.Request.URL.Path)
+	say := strings.TrimSpace(ans.Error)
+	if say == "" {
+		say = strings.TrimSpace(string(body))
 	}
-	return tok, body, resp, nil
+	return "", fmt.Errorf("the orb would not open %s's page (%s): %s", slug, resp.Status, say)
 }
 
-// pageToken returns this app's boot token as remembered, scraping on miss or when
-// forceFresh. The scrape's document body is discarded here — a member fetch wants its
-// own bytes, and a document navigation dials the entry itself.
+// pageToken returns this app's page session as remembered, opening one on miss or when
+// forceFresh. A re-open by this hub from this address is the same session on the orb
+// (page-auth §3.1), so a memo lost here costs one signed call, not a new row.
 func (s *Server) pageToken(ctx context.Context, ip, slug string, forceFresh bool) (string, error) {
 	k := pageTokenKey{ip, slug}
 	pageTokens.mu.Lock()
@@ -265,7 +300,7 @@ func (s *Server) pageToken(ctx context.Context, ip, slug string, forceFresh bool
 	if ok && !forceFresh && time.Since(sl.at) < pageTokenTTL {
 		return sl.tok, nil
 	}
-	tok, _, _, err := s.pageDialEntry(ctx, ip, slug)
+	tok, err := s.pageOpen(ctx, ip, slug)
 	if err != nil {
 		return "", err
 	}
@@ -278,7 +313,7 @@ func (s *Server) pageToken(ctx context.Context, ip, slug string, forceFresh bool
 	return tok, nil
 }
 
-// pageTokenStale retires a remembered token so the next pageToken re-scrapes.
+// pageTokenStale retires a remembered session so the next pageToken opens again.
 func pageTokenStale(ip, slug string) {
 	pageTokens.mu.Lock()
 	delete(pageTokens.slots, pageTokenKey{ip, slug})
@@ -368,9 +403,9 @@ func pageGateStatus(err error) int {
 	return http.StatusBadGateway
 }
 
-// pageForgetBoard retires everything this file remembers about one address: scraped
-// tokens and gate verdicts alike. A reboot, a forget or a rebinding can change all three
-// answers at once; the door's own stale-token retry is the fast path, this is the clean
+// pageForgetBoard retires everything this file remembers about one address: opened
+// sessions and gate verdicts alike. A reboot, a forget or a rebinding can change all three
+// answers at once; the door's own closed-page retry is the fast path, this is the clean
 // one.
 func pageForgetBoard(ip string) {
 	pageTokens.mu.Lock()
@@ -515,7 +550,7 @@ func pageJSHole(rest []byte, anchor string) (hole string, after []byte, ok bool)
 // pageTokenShape is what the token hole may legally hold: the firmware's own page
 // token — exactly 32 lowercase hex — or this hub's credential for this same app,
 // which is the device token's shape with the slug and a dot in front. Anything else
-// in that hole is a look-alike: the hole travels into a scraped URL and into a header,
+// in that hole is a look-alike: the hole travels into a session URL and into a header,
 // and it must not be able to hold a path.
 func pageTokenShape(slug, tok string) bool {
 	if h, ok := strings.CutPrefix(tok, slug+"."); ok {
@@ -703,26 +738,13 @@ func (s *Server) serveOrbPage(w http.ResponseWriter, r *http.Request) {
 	s.demandLane(ip) // a page read is the page dialing the orb: it owns the lane (proxyOrb's rule)
 	ctx = orbnet.WithPreempt(ctx)
 
-	var body []byte
-	var resp *http.Response
-	if member == "" {
-		// The entry chain serves the document itself; the scraped token rides along in
-		// the final URL and is what the rewrite would substitute if this file grew a
-		// use for it. Today the document needs no token — the page asks for its
-		// members, and they carry it in the path the hub owns, not in a byte.
-		_, b, rr, err := s.pageDialEntry(ctx, ip, slug)
-		if err != nil {
-			pageServeFail(w, r, err)
-			return
-		}
-		body, resp = b, rr
-	} else {
-		b, rr, err := s.pageMember(ctx, ip, slug, member)
-		if err != nil {
-			pageServeFail(w, r, err)
-			return
-		}
-		body, resp = b, rr
+	// The document is the session directory's own index (page-auth §3.6: open, then the
+	// document GET of the answered URL), and a member is a file under it; both ride the
+	// session in the path the hub owns, never in a byte the browser sees.
+	body, resp, err := s.pageMember(ctx, ip, slug, member)
+	if err != nil {
+		pageServeFail(w, r, err)
+		return
 	}
 	s.servePageBytes(w, r, resp, ip, slug, member, body)
 }
@@ -754,11 +776,11 @@ type pageForceStatus struct {
 
 func (p pageForceStatus) WriteHeader(int) { p.ResponseWriter.WriteHeader(p.code) }
 
-// pageMember fetches one member from the tokened directory, capped at the page server's
-// own ORB_PAGE_PIECE window and retried once through a fresh scrape. A 302 is what a
-// stale token looks like on a member (orb_page.c sends a wrong or gone token back to the
-// untokened entry): retire the memo, re-scrape, send again — and a second redirect is
-// reported, not looped on.
+// pageMember fetches one member ("" is the document) from the session directory, capped
+// at the page server's own ORB_PAGE_PIECE window and retried once through a fresh open. A
+// 302 is what a stale session looks like on a member (orb_page.c sends a closed session
+// back to the untokened entry): retire the memo, open again, send again — and a second
+// redirect is reported, not looped on.
 func (s *Server) pageMember(ctx context.Context, ip, slug, member string) ([]byte, *http.Response, error) {
 	tok, err := s.pageToken(ctx, ip, slug, false)
 	if err != nil {
@@ -797,7 +819,7 @@ func (s *Server) pageMember(ctx context.Context, ip, slug, member string) ([]byt
 // file that overflows the orb's own read window is refused, not buffered whole), on the
 // no-redirect transport so the caller can see a stale token for what it is.
 func (s *Server) dialMember(ctx context.Context, ip, slug, tok, member string) ([]byte, *http.Response, error) {
-	_, noFollow := s.pageClients()
+	noFollow := s.pageClient()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		s.deviceURL(ip, "/apps/"+slug+"/"+tok+"/"+member), nil)
 	if err != nil {
@@ -875,15 +897,16 @@ const (
 // the replay cap — add posts a JPEG, and the hub buffering a page's own upload twice is
 // how a hub OOMs at 3 a.m.); the answer's status, content type and body come back
 // verbatim. The headers the hub sends upstream are four and no more: Origin: null (what
-// a sandboxed page's fetch is), the scraped X-Orb-Page token, and the request's own
+// a sandboxed page's fetch is), the opened session's X-Orb-Page token, and the request's own
 // Content-Type and Accept. Everything else the browser brought — cookies, the control
 // token, Referer, the client's own X-Orb-Page — dies at this door, and pageproxy_test.go
 // proves it with the fake's own record of who asked for what.
 //
-// The stale-token sentence from an app route gets one re-scrape and one retry (a reboot
-// looks exactly like this from here); a second stale answer is a 502 with the device's
-// own sentence in the body and no retry loop. A streamed body cannot be replayed, so a
-// streamed upload that meets a stale token reports the first answer instead.
+// A closed page (page_closed, or the page server's stale sentence) from an app route gets
+// one re-open and one retry (a reboot, an idle expiry or an eviction all look like this from
+// here); a second stale answer is a 502 with the device's own sentence in the body and no
+// retry loop. A streamed body cannot be replayed, so a streamed upload that meets a closed
+// page reports the first answer instead.
 func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 	ip, slug, rest, ok := parsePagePath(r.URL.Path, "/pageapi/")
 	if !ok || !pageSlugOK(slug) || !isIPv4(ip) || !pageRestOK(rest) {
@@ -962,7 +985,7 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 		if ac := r.Header.Get("Accept"); ac != "" {
 			req.Header.Set("Accept", ac)
 		}
-		_, noFollow := s.pageClients()
+		noFollow := s.pageClient()
 		resp, err := noFollow.Do(req)
 		if err != nil {
 			return nil, nil, err
@@ -988,7 +1011,7 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 		pageTokenStale(ip, slug)
 		tok2, serr := s.pageToken(ctx, ip, slug, true)
 		if serr != nil {
-			pageReject(w, r, http.StatusBadGateway, "re-scrape after a stale token failed: %v", serr)
+			pageReject(w, r, http.StatusBadGateway, "re-opening the page after it closed failed: %v", serr)
 			return
 		}
 		resp, out, err = send(tok2)
@@ -1006,11 +1029,21 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 	pageServeRelay(w, resp, out, resp.StatusCode)
 }
 
-// pageAnswerStale reads the device's 403 for the sentence its gate body has when a
-// token is gone, wrong or borrowed — the one refusal whose fix is on the hub's side of
-// the dial, and the one reason the hub knows to re-scrape without waiting for a TTL.
+// pageAnswerStale reads the device's 403 for a page session that is gone, wrong or
+// borrowed: the K2 core's page_closed code, or the page server's own gate sentence — the
+// one refusal whose fix is on the hub's side of the dial, and the one reason the hub knows
+// to open again without waiting for a TTL.
 func pageAnswerStale(resp *http.Response, body []byte) bool {
-	return resp.StatusCode == http.StatusForbidden && bytes.Contains(body, []byte(pageStaleSentence))
+	if resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	var j struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &j) == nil && j.Code == pageClosedCode {
+		return true
+	}
+	return bytes.Contains(body, []byte(pageStaleSentence))
 }
 
 // pageServeRelay returns the device's answer as the device answered it: status, content

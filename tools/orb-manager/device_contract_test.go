@@ -507,7 +507,7 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 	// door that exists for a hosted page is /apps/ and /pageapi/ on the EDITOR listener
 	// (pageproxy.go) — scoped by the Host, by the app's own per-launch editor credential, and by
 	// the hub's fresh read of the device's /api/v1/apps/settings row — which dials the device's
-	// routes with the scraped boot token the browser never sees. It is not a relay of this prefix
+	// routes with the opened page session the browser never sees. It is not a relay of this prefix
 	// on this port: that prefix stays refused here, and TestDeviceContractControlPortStillRefusesPageDoor
 	// is the row that proves the refusal and the absence together.
 	refused := map[string]bool{"/api/v1/apps/*": true, "/api/v1/ota": true, "/generate_204": true,
@@ -531,7 +531,11 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		"/api/v1/factory/wait": true, "/api/v1/factory/cancel": true,
 		// sdw-design §2: the setup page's SD card erase ask lives on the orb's own hotspot,
 		// in a setup boot; the hub's setup path is the serial SDWIPE verb, so it never dials it.
-		"/api/v1/setup/sdwipe": true}
+		"/api/v1/setup/sdwipe": true,
+		// page-auth-design §3.6: the signed page open. The hub makes it itself (pageproxy.go's
+		// pageOpen) and keeps the session out of every byte the browser sees, so no page on the
+		// control port may relay it.
+		"/api/v1/pages/open": true}
 	checked := 0
 	for _, m := range found {
 		uri, method := m[1], strings.ToUpper(m[2])

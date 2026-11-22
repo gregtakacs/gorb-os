@@ -15,6 +15,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -29,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbauth"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
@@ -63,6 +67,15 @@ type pageFake struct {
 	noPages map[string]bool
 	bigOut  int              // bytes of big.bin the double managed to write
 	srv     *httptest.Server // the board's socket, set by pageHubWith
+	// page-auth-design §3.1: the signed open. opens counts the opens that were answered,
+	// openSeen the headers of the last one; oldOS answers the open the way an orb from before
+	// page-auth does (a 403 forbidden on a K2 orb, httpd's 404 on an older one), with
+	// entries that still scrape; entryHits counts GETs of the bare /apps/<slug>/.
+	opens     int
+	openSeen  http.Header
+	openBody  []byte
+	oldOS     int // 0 = new firmware; 403 or 404 = the old orb's answer to the open
+	entryHits int
 }
 
 // pageFake is the board at the other end: main/page/orb_page.c's shape, the settings
@@ -102,6 +115,8 @@ func (p *pageFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/v1/apps/settings" && r.Method == http.MethodGet:
 		p.settings(w, r)
+	case r.URL.Path == "/api/v1/pages/open":
+		p.open(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/v1/apps/") &&
 		(r.Method == http.MethodGet || r.Method == http.MethodPost):
 		p.appRoute(w, r)
@@ -131,8 +146,68 @@ func (p *pageFake) settings(w http.ResponseWriter, r *http.Request) {
 		slug, p.titles[slug], page)
 }
 
-// directory answers /apps/ the way orb_page.c does: the entry 302s to the tokened
-// directory, a wrong or missing token segment 302s back out to the entry, a member
+// pageFakeCaller is the pairing pageHubWith installs as the hub's signer: the double's
+// stand-in for the K2 core's caller check is that the open names this caller and is signed.
+const pageFakeCaller = "a1b2c3d4e5f60718"
+
+// open answers POST /api/v1/pages/open the way the firmware does (page-auth §3.1): unsigned
+// is 401 unpaired, a non-JSON or bad body is refused, a slug with no page is 404 no_page,
+// and a signed person gets its session URL. One session per boot is enough for the double
+// (the core's reuse rule: the same caller, slug and address get the same session back).
+func (p *pageFake) open(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	p.mu.Lock()
+	p.openSeen = r.Header.Clone()
+	p.openBody = body
+	old := p.oldOS
+	p.mu.Unlock()
+	answer := func(status int, b string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(b))
+	}
+	switch old {
+	case http.StatusForbidden:
+		answer(403, `{"error":"this caller is not allowed to do that","code":"forbidden"}`)
+		return
+	case http.StatusNotFound:
+		w.WriteHeader(http.StatusNotFound) // httpd: no such URI at all
+		_, _ = w.Write([]byte("Nothing matches the given URI"))
+		return
+	}
+	if r.Method != http.MethodPost {
+		answer(403, `{"error":"this caller is not allowed to do that","code":"forbidden"}`)
+		return
+	}
+	if r.Header.Get("X-Orb-Caller") != pageFakeCaller || r.Header.Get("X-Orb-Sig") == "" {
+		answer(401, `{"error":"pair with this orb first","code":"unpaired"}`)
+		return
+	}
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		answer(415, `{"error":"send this as application/json","code":"json_only"}`)
+		return
+	}
+	var req struct {
+		Slug string `json:"slug"`
+	}
+	if json.Unmarshal(body, &req) != nil || !pageSlugOK(req.Slug) {
+		answer(400, `{"error":"the request is not valid","code":"bad_request"}`)
+		return
+	}
+	if !p.pages[req.Slug] {
+		answer(404, `{"error":"this app has no page on this orb","code":"no_page"}`)
+		return
+	}
+	p.mu.Lock()
+	p.opens++
+	tok := p.token
+	p.mu.Unlock()
+	answer(200, `{"url":"/apps/`+req.Slug+`/`+tok+`/","idle_s":1800,"max_s":43200}`)
+}
+
+// directory answers /apps/ the way orb_page.c does: the entry 302s to the orb's own page
+// at /#open=<slug> (page-auth §3.4; an old OS still 302s to the tokened directory), a wrong or missing token segment 302s back out to the entry, a member
 // answers with the device's four headers, and an app with no page answers the 404
 // sentence. The CSP is the device's own, frame-ancestors 'none' included: rewriting it
 // is the hub's job, not the double's.
@@ -159,7 +234,15 @@ func (p *pageFake) directory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(segs) == 2 || (len(segs) == 3 && segs[2] == "") {
-		w.Header().Set("Location", "/apps/"+slug+"/"+p.token+"/")
+		p.mu.Lock()
+		p.entryHits++
+		old := p.oldOS
+		p.mu.Unlock()
+		if old != 0 {
+			w.Header().Set("Location", "/apps/"+slug+"/"+p.token+"/")
+		} else {
+			w.Header().Set("Location", "/#open="+slug)
+		}
 		w.WriteHeader(http.StatusFound)
 		return
 	}
@@ -245,12 +328,17 @@ func (p *pageFake) appRoute(w http.ResponseWriter, r *http.Request) {
 		refuse("an app's routes answer its own page only")
 		return
 	}
+	closed := func() { // the K2 core's answer to a request with no live session (page-auth §3.3)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"this page has closed: open the page from the orb's settings or from Orb Manager","code":"page_closed"}`))
+	}
 	if staleN > 0 {
-		refuse("this route answers its app's page only: open the page from the orb's settings")
+		closed()
 		return
 	}
 	if h.Get("X-Orb-Page") != p.token {
-		refuse("this route answers its app's page only: open the page from the orb's settings")
+		closed()
 		return
 	}
 	if !p.pages[slug] {
@@ -334,7 +422,7 @@ func pageFakeJS(t *testing.T, decl, slug, tok string) []byte {
 
 // pageHub wires a hub to a page double: the fake sits on the one address the hub has
 // learned (testOrbIP, like every proxy test's board), the device client dials its port,
-// and this file's process-global memos start empty so one test's scraped token and gate
+// and this file's process-global memos start empty so one test's opened session and gate
 // verdict cannot answer for another's dials.
 type pageHub struct {
 	s    *Server
@@ -364,6 +452,12 @@ func pageHubWith(t *testing.T, f *pageFake) *pageHub {
 	s.orb.DevicePort = port
 	s.grants.learn(host)
 	pageForgetBoard(ip.String())
+	// The hub is paired with the double (page-auth §3.6: the open is signed): every dial to
+	// it carries this pairing, the way main wires s.pairingFor.
+	orbnet.SetSigner(func(string) (orbauth.Pairing, bool) {
+		return orbauth.Pairing{CallerID: pageFakeCaller, Secret: bytes.Repeat([]byte{7}, 32)}, true
+	})
+	t.Cleanup(func() { orbnet.SetSigner(nil) })
 	return &pageHub{s: s, fake: f, ip: ip.String()}
 }
 
@@ -471,7 +565,7 @@ func (h *pageHub) pageAPI(method, slug, path, token string, body []byte, extra h
 }
 
 // reboot rotates the double's boot token, which is exactly what a board reboot does
-// to everything the hub scraped: the memo goes stale at the device, not the clock.
+// to every session the hub opened: the memo goes stale at the device, not the clock.
 func (p *pageFake) reboot() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -495,9 +589,8 @@ func pageFakeMime(path string) string {
 
 // --- the tests ---------------------------------------------------------------------------
 
-// Scenario 1 and 9: the document door scrapes the boot token off the device's own
-// redirect chain and serves the page it lands on, the CSP framing rewritten and the
-// sandbox kept; a second app on the same board gets the identical treatment with its
+// Scenario 1 and 9: the document door opens a session with the signed open and serves
+// the session directory's document, the CSP framing rewritten and the sandbox kept; a second app on the same board gets the identical treatment with its
 // own name in its own line; and a member that is neither rewritten nor shimed leaves
 // with the device's own bytes and the device's own content type.
 func TestPageProxyServeAndDown(t *testing.T) {
@@ -661,11 +754,11 @@ func TestPageProxyRefusals(t *testing.T) {
 
 // Scenario 3 and 6: the relay answers the page's own routes as the device answers
 // them, and what the device was asked is the assertion. The hub's upstream headers
-// are four and no more — Origin: null, the scraped boot token, and the request's own
+// are four and no more — Origin: null, the opened session's token, and the request's own
 // Content-Type and Accept — with the hub cookie, the control token, the client's own
 // X-Orb-Page and every browser habit a hostile page could bring dying at this door.
 // A token that went stale (the reboot shape: the device's own sentence at 403) buys
-// exactly one re-scrape and one retry; the second stale answer is reported at 502
+// exactly one re-open and one retry; the second stale answer is reported at 502
 // with the device's sentence in it, and the retry loop stops there.
 func TestPageProxyRelayPassThroughAndCap(t *testing.T) {
 	f := newPageFake(t)
@@ -717,8 +810,8 @@ func TestPageProxyRelayPassThroughAndCap(t *testing.T) {
 		t.Errorf("query %q, want the caller's own to ride", f.lastQuery("gallery"))
 	}
 
-	// The stale token: armed once, the first answer is the device's 403 sentence, and
-	// the hub pays one scrape and one retry to fix it.
+	// The closed page: armed once, the first answer is the core's 403 page_closed, and the
+	// hub pays one signed re-open and one resend to fix it (page-auth case 27).
 	f.mu.Lock()
 	f.stale["gallery"] = 1
 	f.mu.Unlock()
@@ -728,8 +821,8 @@ func TestPageProxyRelayPassThroughAndCap(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("a stale token should cost a retry, not the call: %d", rec.Code)
 	}
-	if got := h.dialCount() - before; got != 4 {
-		t.Errorf("the retry spent %d dials, want the first call, the gate's row, one re-scrape and one resend", got)
+	if got := h.dialCount() - before; got != 3 {
+		t.Errorf("the retry spent %d dials, want the first call, one re-open and one resend", got)
 	}
 
 	// Armed twice, the retry meets the same sentence: the answer that reaches the pane
@@ -743,8 +836,8 @@ func TestPageProxyRelayPassThroughAndCap(t *testing.T) {
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), pageStaleSentence) {
 		t.Fatalf("the second stale answer: %d body %.200s, want 502 with the device's sentence", rec.Code, rec.Body)
 	}
-	if got := h.dialCount() - before; got != 4 {
-		t.Errorf("a dead retry loop spent %d dials, want the same four the living one pays and no fifth", got)
+	if got := h.dialCount() - before; got != 3 {
+		t.Errorf("a dead retry loop spent %d dials, want the same three the living one pays and no fourth", got)
 	}
 
 	// PUT has no door, and the refusal is the hub's own before anyone is dialed.
@@ -847,9 +940,9 @@ func TestPageProxyJSRuleAndShims(t *testing.T) {
 }
 
 // The memos and their one expiry: the first member of a board pays the gate row and the
-// two-hop scrape along with itself, every later member pays exactly its own dial, and a
-// reboot — the device rotating its boot token under the hub's feet — costs one redirect,
-// one fresh scrape and one retry before the file arrives at 200. A member past the page
+// signed open along with itself, every later member pays exactly its own dial, and a
+// reboot — the device's sessions gone under the hub's feet — costs one redirect, one
+// fresh open and one retry before the file arrives at 200. A member past the page
 // server's own piece window is refused with the device's own 413, and the paths a slug
 // rule already refuses are refused here, in the door's own 404, unpaid for by any dial.
 func TestPageProxyMemosStaleRetryAndCap(t *testing.T) {
@@ -863,8 +956,8 @@ func TestPageProxyMemosStaleRetryAndCap(t *testing.T) {
 		t.Fatalf("the first member: %d body %.200s", rec.Code, rec.Body)
 	}
 	first := h.dialCount() - at
-	if first != 4 {
-		t.Errorf("the first member cost %d dials, want the gate row, the two-hop scrape and the member", first)
+	if first != 3 {
+		t.Errorf("the first member cost %d dials, want the gate row, the signed open and the member", first)
 	}
 	at = h.dialCount()
 	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/orb-page.js", docTok, false, nil, "")
@@ -875,16 +968,16 @@ func TestPageProxyMemosStaleRetryAndCap(t *testing.T) {
 		t.Errorf("the second member cost %d dials, want its own alone: token and gate are memorized", got)
 	}
 
-	// The reboot. Every scraped byte the hub holds is now wrong at the device, and a
-	// member fetch learns that as the device's own redirect back to the entry.
+	// The reboot. The session the hub holds is now dead at the device, and a member fetch
+	// learns that as the device's own redirect back to the entry.
 	f.reboot()
 	at = h.dialCount()
 	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/style.css", docTok, false, nil, "")
 	if rec.Code != http.StatusOK || rec.Body.String() != "body{color:#e8eaee}" {
 		t.Fatalf("the stale member after a reboot: %d body %.200s", rec.Code, rec.Body)
 	}
-	if got := h.dialCount() - at; got != 4 {
-		t.Errorf("the stale member cost %d dials, want the refused fetch, the two-hop re-scrape and the retry", got)
+	if got := h.dialCount() - at; got != 3 {
+		t.Errorf("the stale member cost %d dials, want the refused fetch, the signed re-open and the retry", got)
 	}
 	at = h.dialCount()
 	if rec := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/style.css", docTok, false, nil, ""); rec.Code != 200 {
@@ -931,6 +1024,131 @@ func TestPageProxyMemosStaleRetryAndCap(t *testing.T) {
 		}
 		if rec.Code != http.StatusNotFound && !isGuardRefusal(rec) {
 			t.Errorf("the %s path: %d, want the door's own refusal", bad.raw, rec.Code)
+		}
+	}
+}
+
+// page-auth-design §5 case 27: the hub opens a page with one signed POST /api/v1/pages/open
+// and never with the unsigned scrape; the open carries this hub's pairing and the slug, the
+// relay works on the answered session, a page_closed answer costs exactly one re-open and one
+// resend, and the session never reaches a byte the browser sees.
+func TestPageProxyOpensSignedAndNeverScrapes(t *testing.T) {
+	f := newPageFake(t)
+	h := pageHubWith(t, f)
+	docTok := h.s.editorToken("gallery")
+
+	rec := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/", docTok, false, nil, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "the orb's own gallery page") {
+		t.Fatalf("the document through the signed open: %d %.200s", rec.Code, rec.Body)
+	}
+	f.mu.Lock()
+	opens, entry, seen, body := f.opens, f.entryHits, f.openSeen, string(f.openBody)
+	f.mu.Unlock()
+	if opens != 1 || entry != 0 {
+		t.Errorf("the document cost %d opens and %d entry scrapes, want one open and no scrape", opens, entry)
+	}
+	if seen.Get("X-Orb-Caller") != pageFakeCaller || seen.Get("X-Orb-Sig") == "" ||
+		!strings.HasPrefix(seen.Get("Content-Type"), "application/json") || body != `{"slug":"gallery"}` {
+		t.Errorf("the open was not this hub's signed JSON open: caller %q sig %q ct %q body %q",
+			seen.Get("X-Orb-Caller"), seen.Get("X-Orb-Sig"), seen.Get("Content-Type"), body)
+	}
+	if strings.Contains(rec.Body.String(), f.token) {
+		t.Errorf("the orb's session reached the browser in the document")
+	}
+	js := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/orb-page.js", docTok, false, nil, "")
+	if js.Code != http.StatusOK || strings.Contains(js.Body.String(), f.token) {
+		t.Errorf("orb-page.js: %d, carries the orb's session: %v", js.Code, strings.Contains(js.Body.String(), f.token))
+	}
+	// The relay rides the same session, and a closed page is re-opened once.
+	tok := h.s.editorToken("gallery")
+	rec = h.pageAPI(http.MethodPost, "gallery", "settings", tok, []byte(`{}`),
+		http.Header{"Content-Type": {"application/json"}})
+	if rec.Code != http.StatusOK || f.seen["gallery"].Get("X-Orb-Page") != f.token {
+		t.Fatalf("the relay on the opened session: %d (X-Orb-Page %q)", rec.Code, f.seen["gallery"].Get("X-Orb-Page"))
+	}
+	if strings.Contains(rec.Body.String(), f.token) {
+		t.Errorf("the relay's answer carries the orb's session")
+	}
+	f.mu.Lock()
+	f.stale["gallery"] = 1
+	before := f.opens
+	f.mu.Unlock()
+	rec = h.pageAPI(http.MethodPost, "gallery", "settings", tok, []byte(`{"a":1}`),
+		http.Header{"Content-Type": {"application/json"}})
+	f.mu.Lock()
+	reopened, entry := f.opens-before, f.entryHits
+	f.mu.Unlock()
+	if rec.Code != http.StatusOK || reopened != 1 || entry != 0 || string(f.seenB["gallery"]) != `{"a":1}` {
+		t.Errorf("page_closed: %d after %d re-opens and %d scrapes, resent %q; want 200, one, none, the body",
+			rec.Code, reopened, entry, f.seenB["gallery"])
+	}
+}
+
+// Case 27's other half (owner, 2026-11-22, Q5): an orb from before page-auth answers the open
+// as a door it does not have — a K2 orb's 403 forbidden, an older orb's 404 — and the hub
+// refuses with the sentence that says the orb's OS must be updated. It does not fall back to
+// the unsigned scrape: the old orb's entry is never dialed. An unpaired hub hears the orb's
+// own "pair with this orb first", with no scrape either.
+func TestPageProxyOldOSIsRefusedWithoutAScrape(t *testing.T) {
+	for _, old := range []int{http.StatusForbidden, http.StatusNotFound} {
+		f := newPageFake(t)
+		f.oldOS = old
+		h := pageHubWith(t, f)
+		for _, path := range []string{"/apps/" + h.ip + "/gallery/", "/apps/" + h.ip + "/gallery/style.css"} {
+			rec := h.pageCall(http.MethodGet, "gallery", path, h.s.editorToken("gallery"), false, nil, "")
+			if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "OS must be updated") {
+				t.Errorf("old OS (%d) %s: %d %.300s, want editorRefused's 502 with the update sentence",
+					old, path, rec.Code, rec.Body)
+			}
+		}
+		rec := h.pageAPI(http.MethodGet, "gallery", "list", h.s.editorToken("gallery"), nil, nil)
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "OS must be updated") {
+			t.Errorf("old OS (%d) relay: %d %.300s", old, rec.Code, rec.Body)
+		}
+		f.mu.Lock()
+		entry, calls := f.entryHits, f.calls["gallery"]
+		f.mu.Unlock()
+		if entry != 0 || calls != 0 {
+			t.Errorf("old OS (%d): %d entry scrapes and %d app-route calls, want none", old, entry, calls)
+		}
+	}
+	// Unpaired: no signer, so the open goes out unsigned and the orb says so.
+	f := newPageFake(t)
+	h := pageHubWith(t, f)
+	orbnet.SetSigner(nil)
+	rec := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/", h.s.editorToken("gallery"), false, nil, "")
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "pair with this orb first") {
+		t.Errorf("an unpaired hub: %d %.300s, want editorRefused with the orb's sentence", rec.Code, rec.Body)
+	}
+	f.mu.Lock()
+	entry := f.entryHits
+	f.mu.Unlock()
+	if entry != 0 {
+		t.Errorf("an unpaired hub scraped the entry %d times", entry)
+	}
+	// An app the orb says has no page is the quiet 404, from the open's own no_page.
+	f2 := newPageFake(t)
+	h2 := pageHubWith(t, f2)
+	f2.mu.Lock()
+	f2.pages["pagefix"] = false
+	f2.mu.Unlock()
+	if err := func() error { _, err := h2.s.pageOpen(context.Background(), h2.ip, "pagefix"); return err }(); !errors.Is(err, orbnet.ErrNoEditor) {
+		t.Errorf("an open answered no_page: %v, want the quiet no-page error", err)
+	}
+}
+
+// pageTokenFromURL takes the open's answer apart: /apps/<slug>/<32 hex>/ for this slug and
+// nothing else.
+func TestPageTokenFromOpenURL(t *testing.T) {
+	tok := strings.Repeat("ab", 16)
+	for _, c := range []struct{ url, want string }{
+		{"/apps/gallery/" + tok + "/", tok}, {"/apps/gallery/" + tok, tok},
+		{"/apps/notes/" + tok + "/", ""}, {"/apps/gallery/" + strings.ToUpper(tok) + "/", ""},
+		{"/apps/gallery/" + tok + "0/", ""}, {"http://evil/apps/gallery/" + tok + "/", ""},
+		{"apps/gallery/" + tok + "/", ""}, {"/apps/gallery/" + tok + "/x/", ""}, {"", ""},
+	} {
+		if got := pageTokenFromURL(c.url, "gallery"); got != c.want {
+			t.Errorf("pageTokenFromURL(%q) = %q, want %q", c.url, got, c.want)
 		}
 	}
 }

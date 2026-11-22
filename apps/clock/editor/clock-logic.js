@@ -749,7 +749,7 @@ class Component extends DCLogic {
     if (tab === 'comps') { this.upd((d) => { d.comps = JSON.parse(JSON.stringify(P.design.comps || [])); if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; }); this.setState({ sel: null, selKind: null }); say('Parts'); }
     // the hands' shared look: the defaults, each hand's own look back to the preset's, and (owner,
     // P5d.3k) their depth in the stack; their place and what they show are Parts, and stay
-    if (tab === 'hands') { this.upd((d) => { if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say('Hand set'); }
+    if (tab === 'hands') { this.upd((d) => { if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'color', 'outline', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say('Hand set'); }
     if (tab === 'timing') { drop(['tick', 'favour', 'plan', 'balance']); this.upd((d) => { d.comps.forEach((h) => { if (h.type === 'hand' && h.shows === 'second' && h.motion) { delete h.motion.cadence; delete h.motion.steps; } }); }); say('Timing'); }
     if (tab === 'move') { drop(['rearFinish', 'spokes', 'etching', 'pinion', 'center', 'finish', 'trainAngle', 'orbD', 'orbTip', 'cageD']); this.setState({ train: P.train || 'classic' }); say('Geartrain'); }
     if (tab === 'insides') { drop(['plateAngle', 'plateScale', 'plate']); say('Clock insides'); }
@@ -2401,7 +2401,7 @@ class Component extends DCLogic {
    * its handlers take an event, so each kit row hands them one. Sections: what it shows, where
    * it stands, how it moves, how it looks, and its artwork. */
   handFields(r, K, hc) {
-    const { H, Rg, Sl, Ch, Nt, Tx, Fi, Cv, mk } = K, E = WatchEngine, ev = (f) => (v) => f({ target: { value: v } });
+    const { H, Rg, Sl, Ch, Nt, Tx, Fi, Cv, Co, mk } = K, E = WatchEngine, ev = (f) => (v) => f({ target: { value: v } });
     const opts = (list) => (list || []).map((o) => ({ v: o.v, label: o.label })), selOf = (list, d) => ((list || []).find((o) => o.sel) || { v: d }).v;
     const F = [];
     F.push(this.nameField(hc, r.defaultName, Tx));
@@ -2439,6 +2439,15 @@ class Component extends DCLogic {
     if (!r.isMarker && !r.hasArt) F.push(Rg('Cap', r.capPx, 0, 16, 0.1, r.onCapPx, r.capPx ? r.capPx + 'px' : 'none'));
     F.push(Sl('Finish', selOf(r.finOpts, 'auto'), opts(r.finOpts), ev(r.onFinish)), Sl('Shading', selOf(r.shadeOpts, 'auto'), opts(r.shadeOpts), ev(r.onShade)),
       Sl('Lume', selOf(r.lumeOpts, 'auto'), opts(r.lumeOpts), ev(r.onLume)));
+    /* owner, 2026-11-21: a drawn hand in any colour, with an outline, or as its outline alone
+     * (Colour: None) -- Orb Studio's hands. A picture hand is its picture: neither applies. */
+    if (!r.hasArt && Co && hc) {
+      const ol = hc.outline || null, ow = ol ? +ol.width || 0 : 0;
+      F.push(Co('Colour', hc.color, (v) => this.setHand(hc.id, { color: E.isHex(v) || v === 'none' ? v : null }), 'Finish', undefined, { none: true }),
+        Rg('Outline', ow, 0, 12, 0.5, (v) => this.setHand(hc.id, { outline: +v > 0 ? { width: +v, color: (ol && ol.color) || '#000000' } : null }), ow ? ow + 'px' : 'none'));
+      if (ow) F.push(Co('Outline colour', ol.color, (v) => this.setHand(hc.id, { outline: { width: ow, color: E.isHex(v) ? v : '#000000' } }), 'Black'));
+      if (hc.color === 'none') F.push(Nt('', 'Colour None draws the hand as its outline alone, in the outline\u2019s colour (or a 1.5 px line in the finish with no outline).'));
+    }
     F.push(H('Artwork'), Fi('Picture', r.onArtFile, r.artLabel, 'image/png,image/svg+xml', r.onArtLib), Nt('', r.artNote));
     if (r.hasArt) {
       F.push(Cv('Pivot', r.artRef, 112, 96, r.onArtDown, r.onArtMove, 'Click or drag to set the pivot: the point the orb turns this hand about'),
@@ -4610,7 +4619,7 @@ class Component extends DCLogic {
       seamText: s.seam, status: s.status,
       isDial: s.tab === 'dial', isComps: s.tab === 'comps', isHands: s.tab === 'hands', isMove: s.tab === 'move', isCase: s.tab === 'case', isExport: s.tab === 'export',
       fields, noSel: !sel,
-      resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
+      resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.color; delete hc.outline; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
       dials: (ready ? Object.keys(E.PRESETS) : []).map((id) => ({
         ...on(id === s.dial), ref: this.cb('dialEls', id, (i) => this.drawDialThumb(i)), id,
         // the start flow's tile hands its own canvas (§8.10)

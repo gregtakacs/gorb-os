@@ -18,8 +18,9 @@
 //      compares the two texel for texel.
 //
 // Cases: `pictures`, a whole-dial picture and two picture hands (drawn here, so the suite needs
-// no artwork); `drawn`, the same dial with its drawn hands; `skeleton`, the shelf's own theme
-// design; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
+// no artwork); `drawn`, the same dial with its drawn hands; `styled`, those hands in their own
+// colours, outlined and hollow; `skeleton`, the shelf's own theme design; `styled-sub`, Skeleton
+// with its sub-dial hand coloured and outlined; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
 // words instead of baking the fallback. --design adds a design file of your own as a case
 // (Brass and Steam, Bronze's design). --out keeps the bakes and writes one sheet per case
 // (editor on screen | baked, painted as the orb | difference). Needs Chromium and python3, like
@@ -157,8 +158,20 @@ function makeCases(dir) {
     if (!(pic.design.wdArt === 'pd-dial' && handsOf(pic.design).filter((h) => h.art).length === 2)) throw new Error('the pictures case lost its pictures: ' + JSON.stringify(handsOf(pic.design)));
     put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true });
     put('drawn', await docOf('sectional', null, 'Parity drawn'));
+    // drawn hands in their own colours and outlines (owner, 2026-11-21: Orb Studio's hands)
+    put('styled', await docOf('sectional', (d) => handsOf(d).forEach((h) => {
+      if (h.shows === 'hour') Object.assign(h, { color: '#e0c040', outline: { width: 4.5, color: '#8aa41c' } });
+      if (h.shows === 'minute') Object.assign(h, { color: 'none', outline: { width: 2, color: '#ffffff' } });
+      if (h.shows === 'second') Object.assign(h, { color: '#ff3300' });
+    }), 'Parity styled'), { styled: true });
     const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
-    put('skeleton', JSON.parse(Buffer.from(sk.design).toString('utf8')));
+    const skd = JSON.parse(Buffer.from(sk.design).toString('utf8'));
+    put('skeleton', skd);
+    // and a sub-dial's hand, which the bake turns as a pointer row
+    const sub = JSON.parse(JSON.stringify(skd)), subHand = (sub.design.comps || []).find((c) => c.type === 'hand' && (c.host || 'dial') !== 'dial');
+    if (!subHand) throw new Error('Skeleton has no sub-dial hand to style');
+    Object.assign(subHand, { color: '#19d6ec', outline: { width: 2.5, color: '#101010' } });
+    put('styled-sub', Object.assign(sub, { themeName: 'Parity styled sub' }), { styled: true });
     // its own id: the engine's picture store keeps an id it has met, so pd-dial would be the good one
     const lost = JSON.parse(JSON.stringify(pic));
     lost.design.wdArt = 'pd-dial-lost';

@@ -3320,6 +3320,15 @@
     }
     return { c, px: ext, py: ext };
   }
+  /* A free colour as a hand finish (owner, 2026-11-21): the colour itself is the body (what a
+   * flat hand fills with), its tint and shade the highlight and the low side of the shaded hand's
+   * gradient, and a deep shade its edge -- the same four stops every named finish carries. */
+  const HAND_OUTLINE_MAX = 12;
+  function colorFin(hex) {
+    const v = parseInt(hex.slice(1), 16), ch = [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+    const mix = (t, k) => '#' + ch.map((q) => Math.round(q + (t - q) * k).toString(16).padStart(2, '0')).join('');
+    return { a: mix(0, 0.45), m: hex.toLowerCase(), b: mix(255, 0.55), edge: 'rgba(' + ch.map((q) => Math.round(q * 0.2)).join(',') + ',.85)' };
+  }
   function handFin(k) {
     const F = L().FIN;
     return ({
@@ -3559,11 +3568,17 @@
     Pp.push(circ(0, 0, w * 0.95));
     return { Pp, cut, span, lumeFrom, lumeOnly, lumeIns };
   }
-  function handSprite(style, kind, len, w, fin, sec, lume, flat) {
+  /* deco (owner, 2026-11-21), absent for every hand before it: { outline: { width, color } } rings
+   * the drawn hand outside its edge, width px wide, under the hand; { hollow: true } draws the hand
+   * as its outline alone (a line along its edge and its cut-outs), in the outline's colour. The
+   * plane grows by the outline's width on every side, and by nothing without one. */
+  function handSprite(style, kind, len, w, fin, sec, lume, flat, deco) {
     const tail = kind === 'second' ? len * 0.26 : kind === 'sub' ? len * 0.2 : len * 0.16;
     const { Pp, cut, span, lumeFrom, lumeOnly, lumeIns } = handParts(style, kind, len, w, tail, sec);
     const xt = style === 'station' && kind !== 'sub' ? len * 0.24 - tail : kind === 'second' && sec === 'station' ? len * 0.33 - tail : 0;
-    const hw = Math.ceil(span + 3), top = 3, c = cv(hw * 2, Math.ceil(top + len + tail + Math.max(0, xt) + span + 4)), x = c.getContext('2d');
+    const ow = deco && deco.outline ? Math.max(0, Math.min(HAND_OUTLINE_MAX, +deco.outline.width || 0)) : 0, hollow = !!(deco && deco.hollow);
+    const P = Math.ceil(ow) + (hollow ? 1 : 0);
+    const hw = Math.ceil(span + 3) + P, top = 3 + P, c = cv(hw * 2, Math.ceil(top + len + tail + Math.max(0, xt) + span + 4) + P), x = c.getContext('2d');
     const px = hw, py = top + len;
     x.translate(px, py);
     const out = cv(c.width, c.height), ox = out.getContext('2d');
@@ -3593,8 +3608,25 @@
       if (!flat) { lx.globalCompositeOperation = 'source-atop'; } const lg = flat ? null : lx.createLinearGradient(-w, 0, w, 0); if (lg) { lg.addColorStop(0, 'rgba(255,255,255,.18)'); lg.addColorStop(0.5, 'rgba(255,255,255,0)'); lg.addColorStop(1, 'rgba(0,0,0,.16)'); lx.fillStyle = lg; lx.fillRect(-hw, -py, hw * 2, c.height); }
       x.globalCompositeOperation = 'source-over'; x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(lc, 0, 0); x.translate(px, py);
     }
+    // the outline and the hollow hand: drawn from the same outline paths as the body
+    const decorate = () => {
+      if (!ow && !hollow) return { c: out, px, py };
+      const r = cv(out.width, out.height), rx = r.getContext('2d'), oc = ow && isHex(deco.outline.color) ? deco.outline.color : ow ? '#000000' : fin.m;
+      rx.translate(px, py); rx.lineJoin = 'round'; rx.strokeStyle = rx.fillStyle = oc;
+      if (hollow) {
+        rx.lineWidth = Math.max(1.5, ow);
+        Pp.concat(cut).forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+        return { c: r, px, py };
+      }
+      rx.lineWidth = 2 * ow;
+      Pp.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); rx.stroke(); });
+      rx.globalCompositeOperation = 'destination-out'; cut.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); });
+      rx.globalCompositeOperation = 'source-over'; cut.forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+      rx.setTransform(1, 0, 0, 1, 0, 0); rx.drawImage(out, 0, 0);
+      return { c: r, px, py };
+    };
     // dark edge underneath so the hand reads on any dial colour
-    if (flat) { ox.drawImage(c, 0, 0); return { c: out, px, py }; }
+    if (flat) { ox.drawImage(c, 0, 0); return decorate(); }
     ox.translate(px, py); ox.fillStyle = ox.strokeStyle = fin.edge || '#000'; ox.lineWidth = 1.3; ox.lineJoin = 'round';
     Pp.forEach((p) => { ox.beginPath(); p(ox); ox.fill(); ox.stroke(); });
     ox.globalCompositeOperation = 'destination-out'; ox.lineWidth = 0;
@@ -3602,7 +3634,7 @@
     ox.globalCompositeOperation = 'source-over'; ox.strokeStyle = fin.edge || '#000'; ox.lineWidth = 1.3;
     cut.forEach((p) => { ox.beginPath(); p(ox); ox.stroke(); });
     ox.setTransform(1, 0, 0, 1, 0, 0); ox.drawImage(c, 0, 0);
-    return { c: out, px, py };
+    return decorate();
   }
   /* D41's ease, the same curves clock_view.c's ease_pose draws, read from the wall
    * clock instead of from state: how long since this row last stepped (the settle,
@@ -3875,7 +3907,7 @@
      * what older designs inherited onto each hand, once). */
     handSlots(lay, design).forEach((slot) => {
       const k = slot.kind, id = slot.id, hc = handComps(design).find((c) => c.id === id) || {};
-      const fin = handFin(pickF(hc)), g = (lay.G && lay.G[id]) || { x: C, y: C }, s = slot.sub ? subOf[slot.host] : null, num = (v) => v != null && v !== '' && isFinite(+v);
+      const fin = isHex(hc.color) ? colorFin(hc.color) : handFin(pickF(hc)), g = (lay.G && lay.G[id]) || { x: C, y: C }, s = slot.sub ? subOf[slot.host] : null, num = (v) => v != null && v !== '' && isFinite(+v);
       /* A hand's own px (owner, 2026-11-06): length to the tip, width, the arbour cap. A hand that
        * names none (one just added) takes the figures a hand of its kind was drawn at: a centre
        * hand's share of a 205 px reach, a calendar hand's, or one that fits the face it is on. */
@@ -3887,7 +3919,8 @@
       // a calendar hand's tip names its data by default (a small one takes the hand set's style)
       const calTip = cal && !small, style = pickS(hc, calTip ? CAL_DEF[k] : null), marker = MARKERS[style] && style !== 'hand' ? style : null;
       const art = marker ? null : artOf(hc, len), sprite = small ? 'sub' : sec ? 'second' : cal ? 'hour' : k;
-      const sp = art || (marker ? markerSprite(marker, len, w, fin) : handSprite(style, sprite, len, w, fin, calTip ? null : hc.sec || design.secStyle, pickL(hc), pickFlat(hc)));
+      const sp = art || (marker ? markerSprite(marker, len, w, fin) : handSprite(style, sprite, len, w, fin, calTip ? null : hc.sec || design.secStyle, pickL(hc), pickFlat(hc),
+        hc.outline || hc.color === 'none' ? { outline: hc.outline || null, hollow: hc.color === 'none' } : undefined));
       const base = baseTurn(k, hc);
       all[id] = { id, kind: k, host: s ? s.id : 'dial', x: g.x, y: g.y, rot: 0, sp, flat: pickFlat(hc), turn: base,
         capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
@@ -5236,6 +5269,11 @@
         canonScale(c);
         ['length', 'width', 'cap'].forEach((k) => { if (!numOk(c[k]) || +c[k] < 0) delete c[k]; else c[k] = +c[k]; });
         if (c.proportion !== 'small') delete c.proportion;
+        // a drawn hand's own colour (a hex, or 'none': hollow, its outline alone) and outline
+        // (owner, 2026-11-21: Orb Studio's hands); absent, the finish and no outline as before
+        if (!isHex(c.color) && c.color !== 'none') delete c.color;
+        if (!c.outline || typeof c.outline !== 'object' || !numOk(c.outline.width) || +c.outline.width <= 0) delete c.outline;
+        else c.outline = { width: Math.min(HAND_OUTLINE_MAX, Math.round(+c.outline.width * 10) / 10), color: isHex(c.outline.color) ? c.outline.color : '#000000' };
         // an art-backed hand keeps its reference plus the authored pivot, in source
         // pixels, so a re-render can rebuild the sprite without the file. The pivot is
         // allowed outside the ink (an arbour hidden under a subdial is a real case), so

@@ -587,6 +587,24 @@ setTimeout(() => {
           'and no cap is trailed at the seat any more — every hub has a plane that ships',
           'arcs on the hands tape: ' + JSON.stringify((subTape.geom || []).filter((e) => e.op === 'arc').map((e) => [Math.round(e.a[0]), Math.round(e.a[1]), +e.a[2].toFixed(1)])));
       }
+      // owner, 2026-11-21: a drawn hand's own colour and outline (Orb Studio's hands)
+      {
+        const hands = (extra) => [Object.assign({ id: 'h1', type: 'hand', host: 'dial', shows: 'hour' }, extra), { id: 'h2', type: 'hand', host: 'dial', shows: 'minute' }];
+        const cd = (extra) => E.canonDesign({ comps: hands(extra) });
+        const kept = cd({ color: '#8AA41C', outline: { width: 4.56, color: '#112233' } }).comps[0];
+        ok(kept.color === '#8AA41C' && kept.outline.width === 4.6 && kept.outline.color === '#112233', 'a hand keeps its own colour and outline', JSON.stringify(kept));
+        const bad = cd({ color: 'green', outline: { width: 0, color: '#112233' } }).comps[0];
+        ok(!('color' in bad) && !('outline' in bad), 'a colour that is no hex and an outline of no width are no fields', JSON.stringify(bad));
+        ok(cd({ outline: { width: 3, color: 'red' } }).comps[0].outline.color === '#000000' && cd({ outline: { width: 99 } }).comps[0].outline.width === 12 && cd({ color: 'none' }).comps[0].color === 'none',
+          'an outline colour defaults to black, its width stops at 12 px, and None (hollow) is a colour');
+        const fc = (extra) => E.face({ design: cd(extra), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1 });
+        const sp = (f) => f.hands.find((h) => h.id === 'h1').sp, plain = sp(fc({})), ringed = sp(fc({ outline: { width: 4, color: '#8aa41c' } }));
+        ok(ringed.c.width === plain.c.width + 8 && ringed.c.height === plain.c.height + 8 && ringed.px === plain.px + 4 && ringed.py === plain.py + 4,
+          'an outline grows the hand\u2019s plane by its width on every side, the pivot with it', [plain.c.width, plain.c.height, ringed.c.width, ringed.c.height].join(','));
+        const coloured = fc({ color: '#8aa41c' }), named = fc({ finish: 'blued' });
+        ok(sp(coloured).c.width === plain.c.width && coloured.hands.find((h) => h.id === 'h1').fin.m === '#8aa41c' && named.hands.find((h) => h.id === 'h1').fin.m !== '#8aa41c',
+          'a colour is the hand\u2019s body and leaves its plane as it was');
+      }
       if (checked < 72) { fails++; console.log('FAIL only ' + checked + ' checks ran'); }
   console.log(fails ? '\n' + fails + ' FAILED' : '\nall green (' + checked + ' checks)');
     process.exit(fails ? 1 : 0);

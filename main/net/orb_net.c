@@ -2471,7 +2471,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1230 B, full 6310 B, against the
+     * frame grows past what is claimed here. Plain 1284 B, full 6364 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
      * "boot" in both frames too; sdw's "wipe" and "wipe_card" in the full frame's sd object
@@ -2479,9 +2479,10 @@ static esp_err_t h_status(httpd_req_t *req)
      * "sd":{"wipe","wipe_card"} took the plain frame from 1054 to 1230 B; the integration-9
      * merge put the laptop line's idle "moves" and "glass" and its 383 B photo object in the
      * full frame beside all of that, 6310 B, past the old 6144 B bound, so the buffer is 7 KB:
-     * PSRAM, which httpd copies out of, so the KB costs no internal RAM): the plain frame
-     * keeps about 5.8 KB of headroom, the full frame about 858 B — the full frame is still
-     * the one to size a new diagnostic against. */
+     * PSRAM, which httpd copies out of, so the KB costs no internal RAM); the setup page's
+     * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B: the plain
+     * frame keeps about 5.8 KB of headroom, the full frame about 804 B — the full frame is
+     * still the one to size a new diagnostic against. */
     EXT_RAM_BSS_ATTR static char json[7168];
 
     /* Which A/B slot is running, and whether the bootloader still considers it
@@ -2609,7 +2610,9 @@ static esp_err_t h_status(httpd_req_t *req)
     gate_boot_hex(boot32);
     if (!full) {
         const int sn = snprintf(json, sizeof(json),
-            "{\"state\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\","
+            /* host: the .local name mDNS answers to ("" while the responder is down or
+             * built out), so the setup page can show it beside the new ip after a join. */
+            "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\","
             "\"idf\":\"%s\",\"art_ready\":%s,\"art_bytes\":%u,\"slot\":\"%s\",\"img\":\"%s\","
             "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\","
             "\"ap\":%s,\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
@@ -2628,7 +2631,7 @@ static esp_err_t h_status(httpd_req_t *req)
             s_sta_up      ? "connected"    :
             s_joining     ? "joining"      :
             s_provisioning ? "provisioning" : "down",
-            s_ip, mac_str, rssi, app->version, app->idf_ver,
+            s_ip, orb_mdns_hostname(), mac_str, rssi, app->version, app->idf_ver,
             art_bank_ready() ? "true" : "false", (unsigned)art_bank_bytes(),
             (slot ? slot->label : "?"), img_str,
             s_time_synced ? "true" : "false", (long long)now,
@@ -2796,7 +2799,7 @@ static esp_err_t h_status(httpd_req_t *req)
     uint32_t cv_fails = 0, cv_rec = 0;
     orb_bg_canvas_state(&cv_state, &cv_fails, &cv_rec);
     const int n = snprintf(json, sizeof(json),
-        "{\"state\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\",\"idf\":\"%s\","
+        "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\",\"idf\":\"%s\","
         "\"heap_internal\":%u,\"heap_internal_largest\":%u,\"heap_psram\":%u,"
         /* F4: seconds since power-on, so a hub can tell a young boot from an old one
          * without reading a boot log. */
@@ -2902,7 +2905,7 @@ static esp_err_t h_status(httpd_req_t *req)
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
         s_provisioning ? "provisioning" : "down",
-        s_ip, mac_str, rssi, app->version, app->idf_ver,
+        s_ip, orb_mdns_hostname(), mac_str, rssi, app->version, app->idf_ver,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -9900,60 +9903,148 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
     return httpd_resp_sendstr(req, b);
 }
 
+/* The setup boot's page (§66), served from flash by h_index on the orb's own hotspot and
+ * mostly read inside a phone's captive sign-in sheet. It wears the settings page's look
+ * (main/net/settings.html: Orb Studio's paper and ink, light / dark / the system's, the same
+ * "orblook" choice) with system fonts only: the hotspot has no internet to fetch any from.
+ * Owner, 2026-11-22 bench: once the join lands, the network list and the rejoin controls
+ * go (they cannot work any more), and so does "open in a new tab" (an Android sign-in
+ * sheet stays bound to the hotspot and never reaches the home network). The page shows the
+ * orb's new address and its .local name, each with a copy button, and asks for the real
+ * browser. tools/host_setup_page_test.py drives the script; host_tz_test.py pins it. */
 static const char HTML_LANDING[] =
-"<!doctype html><html><head><meta charset=utf-8>"
+"<!doctype html><html lang=en><head><meta charset=utf-8>"
 "<meta name=viewport content='width=device-width,initial-scale=1'>"
-"<title>orb setup</title><style>"
-"body{font:16px system-ui;margin:0;padding:1.2rem;background:#111;color:#eee;max-width:32rem}"
-"h1{font-size:1.2rem}#state{padding:.4rem .6rem;border-radius:.4rem;background:#222;margin:.5rem 0}"
-"#state.ok{background:#14421f}#state.bad{background:#4a1414}"
-"li{list-style:none;padding:.55rem .2rem;border-bottom:1px solid #2a2a2a}"
-"button{background:#1d3f6e;color:#fff;border:0;border-radius:.35rem;padding:.5rem .7rem;font:inherit}"
-"input{font:inherit;padding:.5rem;width:100%;box-sizing:border-box;background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:.35rem}"
-".row{display:flex;gap:.5rem;align-items:center;margin:.5rem 0}"
-"select{font:inherit;padding:.5rem;background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:.35rem;max-width:100%}"
-"#sdw{margin-top:1.4rem;border-top:1px solid #2a2a2a;padding-top:.6rem}#sdwt.ok{color:#8d8}#sdwt.bad{color:#f99}"
-"button:disabled{opacity:.45}"
-"</style></head><body>"
-"<h1>orb setup</h1>"
-"<div id=state>loading&hellip;</div>"
-"<div id=done hidden></div>"
-"<div id=pick hidden><label>Network password</label>"
-"<div class=row><input id=pass type=password placeholder='leave empty for open' autocomplete=off autocapitalize=none style='flex:1;min-width:0'><button id=eye>show</button></div>"
-"<div class=row><button id=go>Connect</button><button id=rs>Rescan</button></div></div>"
-"<ul id=ns></ul>"
+"<meta name=color-scheme content='light dark'>"
+"<meta name=theme-color content='#f5f5f4' media='(prefers-color-scheme: light)'>"
+"<meta name=theme-color content='#141210' media='(prefers-color-scheme: dark)'>"
+"<title>Orb setup</title>"
+/* The colours before the page draws, as settings.html does: the system's unless this
+   browser chose. A captive sheet may refuse storage; the system's look is the answer then. */
+"<script data-early>try{var lk=localStorage.getItem('orblook');"
+"if(lk=='light'||lk=='dark')document.documentElement.setAttribute('data-theme',lk)}catch(e){}</script>"
+"<style>"
+":root{--bg:#f5f5f4;--card:#fff;--well:#ebebea;--line:#e0e0df;--line-2:#cfcfce;--fg:#2a2622;--dim:#5c5a57;"
+"--acc:#a65e3f;--on-acc:#fff;--hi:#f1e3d9;--good:#3d7a4f;--bad:#a3392a;"
+"--shadow:0 1px 0 rgba(42,38,34,.04),0 8px 24px -16px rgba(42,38,34,.25);color-scheme:light}"
+"@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141210;--card:#1e1a15;--well:#1a1714;"
+"--line:#332c22;--line-2:#453c2f;--fg:#f2ede3;--dim:#a39683;--acc:#cba36a;--on-acc:#1a1409;--hi:#3a2f22;"
+"--good:#8cc29a;--bad:#e58a78;--shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);color-scheme:dark}}"
+":root[data-theme=dark]{--bg:#141210;--card:#1e1a15;--well:#1a1714;"
+"--line:#332c22;--line-2:#453c2f;--fg:#f2ede3;--dim:#a39683;--acc:#cba36a;--on-acc:#1a1409;--hi:#3a2f22;"
+"--good:#8cc29a;--bad:#e58a78;--shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);color-scheme:dark}"
+"*{box-sizing:border-box}[hidden]{display:none!important}"
+"body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
+"main{max-width:560px;margin:0 auto;padding:16px 16px 40px}"
+"header{padding:8px 0 14px}h1{font-size:26px;line-height:1.25;font-weight:600;margin:0 0 4px}"
+".sub,.help{color:var(--dim);font-size:14px}"
+".hrow{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}"
+".card{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 14px;padding:2px 16px 16px}"
+"h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:14px 0 10px;font-weight:600}"
+"p{margin:0 0 10px}"
+"#state{padding:10px 12px;border-radius:3px;background:var(--well);border:1px solid var(--line);font-size:15px}"
+"#state.ok,#sdwt.ok{color:var(--good)}#state.bad,#sdwt.bad{color:var(--bad)}#state.bad{border-color:var(--bad)}"
+".hits{list-style:none;margin:8px 0 0;padding:0}"
+".hits button{display:flex;width:100%;min-height:48px;align-items:center;justify-content:space-between;gap:12px;"
+"text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;color:var(--fg);padding:10px 6px}"
+".hits b{font-weight:500;min-width:0;overflow-wrap:anywhere}.hits span{color:var(--dim);font-size:13px;white-space:nowrap}"
+".hits button.on{background:var(--hi)}"
+"label{display:block;margin:14px 0 6px;font-size:15px}"
+"input{background:var(--well);color:var(--fg);border:1px solid var(--line-2);border-radius:3px;padding:10px;font:inherit;width:100%;min-width:0}"
+".prow{display:flex;gap:8px}.btns{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}"
+"button{font:inherit;cursor:pointer;border-radius:3px}button:disabled{opacity:.4;cursor:default}"
+".pri{background:var(--acc);color:var(--on-acc);border:1px solid var(--acc);padding:10px 18px;font-weight:600}"
+".quiet{background:transparent;color:var(--dim);border:1px solid var(--line-2);padding:8px 14px}"
+".act{background:transparent;color:var(--bad);border:1px solid var(--bad);padding:8px 14px}"
+":focus-visible{outline:2px solid var(--acc);outline-offset:2px}"
+".seg{display:inline-flex;border:1px solid var(--line-2);border-radius:3px;overflow:hidden}"
+".seg button{background:transparent;color:var(--dim);border:0;border-radius:0;padding:5px 11px;font-size:13px}"
+".seg button+button{border-left:1px solid var(--line)}.seg button:focus-visible{outline-offset:-3px}"
+".seg button[aria-pressed=true]{background:var(--acc);color:var(--on-acc)}"
+".addr{display:flex;gap:8px;margin:0 0 10px}"
+".addr input{font:600 18px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:12px 10px}"
+".addr button{flex:none;min-width:6.2em}#hrow input{font-size:15px;font-weight:500}"
+"ol{margin:4px 0 12px;padding-left:1.4em}li{margin:6px 0}"
+"#tip,#bye{margin:0 0 12px;font-size:15px;color:var(--good)}#bye{margin:12px 0 0}#tip.bad{color:var(--bad)}"
+"#tip:empty,#bye:empty{margin:0}"
+"</style></head><body><main>"
+"<header><h1>Set up your orb</h1>"
+"<div class=hrow><div class=sub>Connect it to your Wi-Fi</div>"
+"<div class='seg' id=look role=group aria-label='Page colours'>"
+"<button type=button data-v=system>System</button><button type=button data-v=light>Light</button>"
+"<button type=button data-v=dark>Dark</button></div></div></header>"
+"<section class=card id=wifi><h2>Your Wi-Fi</h2>"
+"<div id=state role=status aria-live=polite>loading&hellip;</div>"
+"<ul id=ns class=hits aria-label='Wi-Fi networks'></ul>"
+"<div id=pick hidden><label for=pass>Password for <b id=pnm></b></label>"
+"<div class=prow><input id=pass type=password placeholder='Leave empty if open' autocomplete=off autocapitalize=none>"
+"<button type=button class=quiet id=eye aria-controls=pass>Show</button></div>"
+"<div class=btns><button type=button class=pri id=go>Connect</button></div></div>"
+"<div class=btns><button type=button class=quiet id=rs>Scan again</button></div></section>"
+/* The joined card. Its addresses are filled from the plain status frame (ip, host). */
+"<section class=card id=done hidden><h2>Connected</h2>"
+"<p>Your orb is on <b id=dnet></b>. Its page is at:</p>"
+"<div class=addr><input id=addr readonly aria-label='The orb\\'s address'>"
+"<button type=button class=pri id=cpa>Copy</button></div>"
+"<div id=hrow hidden><p class=help>or by name, on most computers and iPhones:</p>"
+"<div class=addr><input id=hst readonly aria-label='The orb\\'s name on your network'>"
+"<button type=button class=quiet id=cph>Copy</button></div></div>"
+"<div id=tip role=status aria-live=polite></div>"
+"<ol><li>Copy the address.</li>"
+"<li>Tap <b>Done</b>. The orb finishes setting up and restarts, and your phone goes back to your Wi-Fi.</li>"
+"<li>Open your browser (Chrome, Safari&hellip;) and paste the address there. This sign-in window can&rsquo;t open it.</li></ol>"
+"<button type=button class=pri id=fin>Done</button>"
+"<div id=bye role=status aria-live=polite></div></section>"
 /* sdw-design §2: the SD card erase ask. The button only raises a card on the orb's glass:
    the knob decides, and the erase runs when the orb restarts after joining. */
-"<div id=sdw><b>SD card</b>"
+"<section class=card id=sdw><h2>SD card</h2>"
 "<p id=sdwt>Erase everything on the orb's SD card, including files from other firmware. Apps you've installed stay.</p>"
-"<button id=sdwb>Erase SD card</button></div>"
-"<script>"
-"var sel=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false,joined=false,sdwTmr=0;"
-"function say(t,c){var e=document.getElementById('state');e.textContent=t;e.className=c||''}"
+"<button type=button class=act id=sdwb>Erase SD card</button></section>"
+"</main><script>"
+"var sel=null,selB=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false,joined=false,sdwTmr=0,sdwAsked=false;"
+"function $(i){return document.getElementById(i)}"
+"function say(t,c){var e=$('state');e.textContent=t;e.className=c||''}"
 "async function j(u,o){var r=await fetch(u,o);if(!r.ok)throw new Error((await r.json()).error||r.status);return r.json()}"
+/* The page's colours, as settings.html's header switch: System (nothing stored), Light, Dark. */
+"function lookMark(v){[].forEach.call(document.querySelectorAll('#look button'),function(b){"
+"b.setAttribute('aria-pressed',b.getAttribute('data-v')==v?'true':'false')})}"
+"function look(v){var h=document.documentElement;if(v=='system')h.removeAttribute('data-theme');else h.setAttribute('data-theme',v);"
+"try{if(v=='system')localStorage.removeItem('orblook');else localStorage.setItem('orblook',v)}catch(e){}lookMark(v)}"
+"try{var lt=document.documentElement.getAttribute('data-theme');lookMark(lt=='light'||lt=='dark'?lt:'system');"
+"[].forEach.call(document.querySelectorAll('#look button'),function(b){b.onclick=function(){look(b.getAttribute('data-v'))}})}catch(e){}"
 "async function status(){if(done)return;try{var d=await j('/api/v1/status');fails=0;"
 "if(d.state=='connected'){success(d);return}"
-"if(scanning)return;say(d.state+(sel?' \\u2014 connecting to '+sel:'')"
-"+(d.assoc_fails?' (attempt '+d.assoc_fails+(d.wifi_reason_name?', '+d.wifi_reason_name:'')+')':'')"
-"+(d.wifi_reason&&!d.assoc_fails?' (last reason '+d.wifi_reason+')':''));}"
-"catch(e){if(++fails<3){say('waiting for the orb \\u2026');return}say('device unreachable','bad')}}"
+"if(scanning)return;"
+"if(d.state=='joining'&&sel){if(d.assoc_fails){say('Can\\u2019t join '+sel+' yet (attempt '+d.assoc_fails"
+"+(d.wifi_reason_name?', '+d.wifi_reason_name:'')+'). Check the password and tap Connect again, or pick another network.','bad');return}"
+"say('Connecting to '+sel+'\\u2026');return}"
+"if(!sel)say('Pick your Wi-Fi network.'+(d.wifi_reason&&!d.assoc_fails?' (last reason '+d.wifi_reason+')':''))}"
+"catch(e){if(++fails<3){say('Waiting for the orb\\u2026');return}say('Can\\u2019t reach the orb. Is this phone still on its setup network?','bad')}}"
 "var scanTmr=0;"
 "function scanStop(){clearTimeout(scanTmr);scanTmr=0}"
-"async function scan1(force){var ns=document.getElementById('ns');scanning=1;"
-"say('scanning\\u2026');ns.innerHTML='';"
+"function sig(r){return r>-60?'strong':r>-72?'good':'weak'}"
+"async function scan1(force){var ns=$('ns');scanning=1;"
+"say('Looking for networks\\u2026');ns.innerHTML='';"
 "try{var d=await j('/api/v1/wifi/scan'+(force?'?fresh=1':''));"
 "if(d.status=='scanning'){scanStop();scanTmr=setTimeout(function(){scan1(false)},1200);return}"
-"scanStop();scanning=0;var list=d.networks||[];"
-"if(!list.length){say('no networks found \\u2014 try Rescan','bad');return}"
-"list.forEach(function(n){var li=document.createElement('li');var b=document.createElement('button');"
-"b.textContent=n.ssid+'  ('+n.rssi+' dBm, ch '+n.ch+(n.open?', open)':' )');"
-"b.onclick=function(){sel=n.ssid;document.getElementById('pick').hidden=false;say('selected '+n.ssid);document.getElementById('pass').focus()};"
-"li.appendChild(b);ns.appendChild(li)});say('pick your network from the list');}catch(e){scanStop();scanning=0;say('scan failed: '+e.message,'bad')}}"
+"scanStop();scanning=0;var list=d.networks||[],seen={};"
+"if(!list.length){say('No networks found. Tap Scan again.','bad');return}"
+/* One row a name: a mesh answers from several radios under one SSID. SSIDs are the air's,
+   so they go in as text, never as markup. */
+"list.forEach(function(n){if(!n.ssid||seen[n.ssid])return;seen[n.ssid]=1;"
+"var li=document.createElement('li');var b=document.createElement('button');b.type='button';"
+"var t=document.createElement('b');t.textContent=n.ssid;var m=document.createElement('span');"
+"m.textContent=sig(n.rssi)+(n.open?' \\u00b7 open':' \\u00b7 locked');b.appendChild(t);b.appendChild(m);"
+"b.onclick=function(){sel=n.ssid;if(selB)selB.className='';selB=b;b.className='on';"
+"$('pnm').textContent=n.ssid;$('pick').hidden=false;"
+"say('Enter the password for '+n.ssid+' and tap Connect.');$('pass').focus()};"
+"li.appendChild(b);ns.appendChild(li)});if(!sel)say('Pick your Wi-Fi network.')}"
+"catch(e){scanStop();scanning=0;say('Couldn\\u2019t scan: '+e.message,'bad')}}"
 "function scan(force){scanStop();scan1(!!force)}"
-"async function join(){if(!sel){say('pick a network first','bad');return}"
+"async function join(){if(!sel){say('Pick a network first.','bad');return}"
 "joined=true;sdwBtn(false);"
-"var p=document.getElementById('pass').value;"
-"say('joining '+sel+'\\u2026');"
+"var p=$('pass').value;"
+"say('Connecting to '+sel+'\\u2026');"
 "try{await j('/api/v1/wifi/join',{method:'POST',headers:{'Content-Type':'application/json'},"
 "body:JSON.stringify({ssid:sel,pass:p})});}"
 "catch(e){var m=''+((e&&e.message)||'');"
@@ -9961,62 +10052,56 @@ static const char HTML_LANDING[] =
 "   this very connection to try the new credentials, so the answer is often"
 "   lost on the way back. Only call it a rejection when an answer came"
 "   back with a reason in it. */"
-"if(/tz|ssid|body|content|large/i.test(m)){say('join rejected: '+m,'bad');return}"
-"say('sent \\u2014 orb is reconnecting\\u2026')}"
+"if(/tz|ssid|body|content|large/i.test(m)){say('join rejected: '+m,'bad');return}}"
 "clearInterval(timer);timer=setInterval(status,1500);status()}"
 /* The provisioning handoff. Deliberately NOT automatic: Android binds its
 captive-portal webview to the AP it just joined, so the instant the SoftAP goes
-away the webview is torn down with it -- closing the AP as soon as this page
+away the webview is torn down with it, and closing the AP as soon as this page
 rendered the confirmation yanked the page away before anyone could read the
-orb's new address (first live phone test). The AP comes down only on a
-deliberate tap here; CONFIG_ORB_NET_AP_HOLD_S from the lease stays the backstop
-for a page nobody acknowledged. no-cors keeps this a simple request, because
-the phone may already be back on the home network when the retry fires and the
-absolute-IP fallback has to survive being cross-origin without a preflight the
-orb does not answer. */
-"var lanip='',tip=null,addr=null;"
+orb's new address (first live phone test). The AP comes down only on Done here
+(which ends the setup boot with a reboot into the dial); CONFIG_ORB_NET_AP_HOLD_S
+from the lease stays the backstop for a page nobody acknowledged. A copy no
+longer closes it: there are two addresses to copy now, and the steps ask for Done.
+no-cors keeps this a simple request, because the phone may already be back on the
+home network when the retry fires and the absolute-IP fallback has to survive
+being cross-origin without a preflight the orb does not answer. */
+"var lanip='',addr=null;"
 "function apkill(){var b=JSON.stringify({on:'off'});"
 "fetch('/api/v1/wifi/ap',{method:'POST',mode:'no-cors',body:b}).catch(function(){"
 "if(lanip)fetch('http://'+lanip+'/api/v1/wifi/ap',{method:'POST',mode:'no-cors',body:b})});}"
-"function tiptxt(t){if(tip)tip.textContent=t}"
+"function tiptxt(t,c){var e=$('tip');e.textContent=t;e.className=c||''}"
 "function ack(t){if(apSent)return;apSent=true;clearInterval(timer);clearInterval(mainTmr);"
-"document.getElementById('pick').hidden=true;document.getElementById('ns').innerHTML='';"
-"tiptxt(t);apkill()}"
-/* Two copy paths, both needed: navigator.clipboard is undefined on an insecure
-   origin, and the provisioning page IS http://192.168.4.1 -- the API a modern
-   example would use cannot exist here. execCommand is the one that answers on
-   a phone, and its boolean is what lets the AP close only on a copy we know
-   landed, instead of taking the page down having done nothing. */
-"function cp(u){var ok=false;"
-"try{var ta=document.createElement('textarea');ta.value=u;ta.style.position='fixed';ta.style.left='-2000px';"
-"document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,u.length);"
-"ok=document.execCommand('copy');document.body.removeChild(ta)}catch(e){ok=false}"
-"if(!ok&&navigator.clipboard){try{navigator.clipboard.writeText(u);ok=true}catch(e){}}"
-"if(ok){ack('copied - switch back to your wifi and paste it anywhere');return}"
-"tiptxt('browser blocked the copy - select the address above and copy it yourself');"
-"if(addr)addr.select()}"
-"function success(d){if(done)return;done=true;lanip=d.ip;clearInterval(timer);clearInterval(mainTmr);"
-"var u='http://'+d.ip+'/';say('orb is on your network','ok');"
-"var e=document.getElementById('done');e.innerHTML='';e.hidden=false;"
-"var p=document.createElement('div');"
-"p.textContent='Setup is done. Switch your phone back to your own wifi, then use this address. '"
-"+'The setup network closes when you tap one of these, or by itself shortly after.';"
-"e.appendChild(p);"
-"addr=document.createElement('input');addr.value=u;addr.readOnly=true;"
-"addr.onclick=function(){addr.select()};e.appendChild(addr);addr.select();"
-"var r=document.createElement('div');r.className='row';"
-"var c=document.createElement('button');c.textContent='Copy address';"
-"c.onclick=function(){cp(u)};"
-"var f=document.createElement('button');f.textContent='Done - close setup network';"
-"f.onclick=function(){ack('closing the setup network - you can close this page')};"
-"r.appendChild(c);r.appendChild(f);e.appendChild(r);"
-"var a=document.createElement('a');a.href=u;a.target='_blank';a.rel='noopener';a.style.color='#9cf';"
-"a.textContent='Open the orb\\'s settings in a new tab';"
-"a.onclick=function(){ack('opening the orb page - you can close this one')};e.appendChild(a);"
-"tip=document.createElement('div');tip.style.color='#9cf';tip.style.marginTop='.4rem';"
-"e.appendChild(tip)}"
-"function sdwSay(t,c){var e=document.getElementById('sdwt');e.textContent=t;e.className=c||''}"
-"function sdwBtn(on){document.getElementById('sdwb').disabled=!on||joined}"
+"$('fin').disabled=true;$('bye').textContent=t;apkill()}"
+/* Three copy paths. navigator.clipboard first when it exists, but it is undefined on an
+   insecure origin and this page IS http://192.168.4.1, so on a phone the answer is
+   execCommand on a hidden read-only textarea (no keyboard), whose boolean says whether the
+   copy landed. When neither does, the address box itself is selected and the page says so:
+   a long press copies it on every phone. */
+"function cpx(u){try{var t=document.createElement('textarea');t.value=u;t.setAttribute('readonly','');"
+"t.style.cssText='position:fixed;top:0;left:0;opacity:0;font-size:16px';document.body.appendChild(t);"
+"t.focus();t.select();t.setSelectionRange(0,u.length);var ok=document.execCommand('copy');"
+"document.body.removeChild(t);return ok}catch(e){return false}}"
+"function cp(u,box,btn){function res(ok){if(ok){btn.textContent='Copied';"
+"setTimeout(function(){btn.textContent='Copy'},2500);"
+"tiptxt(apSent?'Copied.':'Copied. Now tap Done, then paste it in your browser.');return}"
+"try{box.focus();box.select();box.setSelectionRange(0,box.value.length)}catch(e){}"
+"tiptxt('This window blocked the copy. The address is selected: press and hold it to copy it, or write it down.','bad')}"
+"if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).then(function(){res(true)},"
+"function(){res(cpx(u))});return}res(cpx(u))}"
+"function success(d){if(done)return;done=true;lanip=d.ip;clearInterval(timer);clearInterval(mainTmr);scanStop();"
+"var u='http://'+d.ip;say('Connected','ok');"
+"$('wifi').hidden=true;$('ns').innerHTML='';$('done').hidden=false;"
+"$('dnet').textContent=sel||'your Wi-Fi';"
+"addr=$('addr');addr.readOnly=true;addr.value=d.ip;addr.onclick=function(){addr.select()};"
+"$('cpa').onclick=function(){cp(u,addr,this)};"
+"if(d.host){var h=$('hst');h.value=d.host;h.onclick=function(){h.select()};$('hrow').hidden=false;"
+"$('cph').onclick=function(){cp('http://'+d.host,h,this)}}"
+"$('fin').onclick=function(){ack('Closing the setup network. The orb restarts on your Wi-Fi; open the address in your browser.')};"
+/* The erase ask is off for good once Connect is pressed (sdw-design §2); a card nobody
+   asked for goes, one that was asked keeps saying its answer. */
+"if(sdwAsked)$('sdwb').hidden=true;else $('sdw').hidden=true}"
+"function sdwSay(t,c){var e=$('sdwt');e.textContent=t;e.className=c||''}"
+"function sdwBtn(on){$('sdwb').disabled=!on||joined}"
 "function sdwEnd(){clearInterval(sdwTmr);sdwTmr=0}"
 "var SDW_SET='The card will be erased when the orb restarts.';"
 "async function sdwPoll(){try{var d=await j('/api/v1/status');var w=d.sd&&d.sd.wipe_card;"
@@ -10026,19 +10111,19 @@ orb does not answer. */
 "if(w=='failed'){sdwEnd();sdwSay('Couldn\\'t save the erase: nothing will be erased.','bad');sdwBtn(true)}}catch(e){}}"
 "async function sdwAsk(){sdwBtn(false);"
 "try{var d=await j('/api/v1/setup/sdwipe',{method:'POST',headers:{'Content-Type':'application/json'},"
-"body:JSON.stringify({confirm:'ERASE'})});"
+"body:JSON.stringify({confirm:'ERASE'})});sdwAsked=true;"
 "if(d.state=='confirmed'){sdwSay(SDW_SET,'ok');return}"
 "sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
 "sdwEnd();sdwTmr=setInterval(sdwPoll,1500)}"
-"catch(e){if(e.message=='busy'){sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
+"catch(e){if(e.message=='busy'){sdwAsked=true;sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
 "sdwEnd();sdwTmr=setInterval(sdwPoll,1500);return}"
 "sdwSay('could not ask the orb: '+e.message,'bad');sdwBtn(true)}}"
-"document.getElementById('sdwb').onclick=sdwAsk;"
-"document.getElementById('go').onclick=join;"
-"document.getElementById('rs').onclick=function(){scan(true)};"
-"document.getElementById('pass').onkeydown=function(e){if(e.key=='Enter')join()};"
-"document.getElementById('eye').onclick=function(){var p=document.getElementById('pass');"
-"var s=p.type=='password';p.type=s?'text':'password';this.textContent=s?'hide':'show';"
+"$('sdwb').onclick=sdwAsk;"
+"$('go').onclick=join;"
+"$('rs').onclick=function(){scan(true)};"
+"$('pass').onkeydown=function(e){if(e.key=='Enter')join()};"
+"$('eye').onclick=function(){var p=$('pass');"
+"var s=p.type=='password';p.type=s?'text':'password';this.textContent=s?'Hide':'Show';"
 "p.focus();};"
 "status();scan();mainTmr=setInterval(function(){if(!sel&&!done)status()},3000);"
 "</script></body></html>";

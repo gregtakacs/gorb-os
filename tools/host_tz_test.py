@@ -872,22 +872,30 @@ def landing_page_js():
         if k not in ljs:
             print(f'FAIL landing page: missing {k!r} — {why}'); rc = 1
     for k, why in {'id=eye': 'password show/hide toggle button',
-                   'id=done': 'confirmation block polling cannot clobber'}.items():
+                   'id=done': 'confirmation block polling cannot clobber',
+                   'Open your browser': 'the ask to open the address in the real browser',
+                   'id=addr readonly': 'the address box a long press can copy from'}.items():
         if k not in lpage:
             print(f'FAIL landing page: missing {k!r} — {why}'); rc = 1
-    for k, why in {"createElement('a')": 'the open-in-new-tab link',
-                   "a.target='_blank'": 'that link opens a new tab, not over this page',
-                   "settings in a new tab": 'the link to the orb\'s settings page',
-                   'Copy address': 'the copy button',
-                   'close setup network': 'the explicit user ack that closes the AP',
-                   'Switch your phone back to your own wifi': 'instructions to leave the AP',
+    # Owner, 2026-11-22 bench: an Android sign-in sheet stays bound to the hotspot, so a
+    # link that opens the orb's page from it can never load. The joined page shows the
+    # address to copy into the real browser instead, and nothing that rejoins.
+    for k, why in {"createElement('a')": 'an open-in-a-new-tab link (cannot load in a sign-in sheet)',
+                   "target='_blank'": 'a new-tab link (cannot load in a sign-in sheet)',
+                   "href=": 'a link out of the sign-in sheet'}.items():
+        if k in lpage:
+            print(f'FAIL landing page: contains {k!r} — {why}'); rc = 1
+    for k, why in {"$('wifi').hidden=true": 'the joined page drops the network list and the rejoin controls',
+                   "$('cpa').onclick": 'the copy button for the address',
+                   "$('fin').onclick=function(){ack(": 'Done is the explicit user ack that closes the AP',
+                   "d.host": 'the .local name from the status frame',
                    'addr.readOnly=true': 'a selectable address box for manual copy',
                    "JSON.stringify({ssid:sel,pass:p})": 'join sends only the network choice',
                    "document.execCommand('copy')": 'the copy path that works on http',
                    'navigator.clipboard': 'the modern copy path, tried when present',
                    'clearInterval(mainTmr)': 'status polling stops on success',
-                   "getElementById('eye')": "the toggle's click wiring",
-                   "'hide':'show'": "the toggle's own label flips",
+                   "$('eye').onclick": "the toggle's click wiring",
+                   "'Hide':'Show'": "the toggle's own label flips",
                    'if(scanning)return;': 'status() cannot overwrite the scan UX',
                    'fails<3': 'transient fetch loss is tolerated, not unreachable',
                    'wifi_reason_name': 'the 802.11 reason shown as a word'}.items():

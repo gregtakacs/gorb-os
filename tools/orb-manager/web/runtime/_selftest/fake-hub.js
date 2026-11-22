@@ -15,11 +15,18 @@
 // save (409 {rev}), the caps 413, the unsaved slot's starting document on every write, art the
 // store does not hold refused, a save / keep / clear ending a journal and moving jrev on,
 // forget removing it. opts.journal === false answers the routes as a host without them.
+//
+// opts.site: the site's half (orb-os-net site-journal) instead of the hub's: no art bytes in a
+// journal (an `upload` member is refused), every hash a journal names must already be in the
+// owner's library (hub.assets), the body capped whole at 4 MB of changes plus 1 MB of anchor
+// (base and anchorDoc count), and the assets doors: GET /assets (the library's listing), GET
+// /asset?sha256= (bytes), and POST /asset {name, data: dataUrl} (opts.assetDoor === false
+// answers it 405, as a site with no upload door on the studio origin would).
 'use strict';
 const crypto = require('crypto');
 module.exports = function fakeHub(opts) {
   opts = opts || {};
-  const drafts = new Map(), themes = new Map(), journals = new Map(), calls = [];
+  const drafts = new Map(), themes = new Map(), journals = new Map(), calls = [], assets = new Map();
   const res = (status, body) => ({ ok: status < 300, status, json: async () => JSON.parse(JSON.stringify(body)), arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer });
   const env = (data) => res(200, { ok: true, data });
   const no = (error) => res(400, { ok: false, error });
@@ -82,7 +89,7 @@ module.exports = function fakeHub(opts) {
     return { name, design, bytes: u.length };
   };
   const hub = {
-    drafts, themes, journals, calls, readTheme, sha, servedOf,
+    drafts, themes, journals, calls, readTheme, sha, servedOf, assets, site: !!opts.site,
     journalStore: opts.journal !== false,   // false: a host with no journal routes (the site before its half)
     source: opts.source || { source: 'library', relation: 'same' },
     refuse: null,                       // a sentence: every save and keep answers with it
@@ -103,6 +110,21 @@ module.exports = function fakeHub(opts) {
       calls.push(url);
       const u = new URL(url, 'http://hub'), app = u.searchParams.get('app'), name = u.searchParams.get('name');
       if (u.pathname === '/api/editor/source') return env(hub.source);
+      if (hub.site && u.pathname === '/api/assets') return env({ assets: [...assets.entries()].map(([h, a]) => ({ sha256: h, kind: 'picture', prefix: a.prefix, size: a.bytes.length, name: a.name })) });
+      if (hub.site && u.pathname === '/api/asset' && (!o || !o.method || o.method === 'GET')) {
+        const a = assets.get(u.searchParams.get('sha256') || '');
+        return a ? { ok: true, status: 200, arrayBuffer: async () => a.bytes.buffer.slice(a.bytes.byteOffset, a.bytes.byteOffset + a.bytes.length), json: async () => ({}) } : refuse(404, 'no such image');
+      }
+      if (hub.site && u.pathname === '/api/asset') {
+        if (opts.assetDoor === false) return refuse(405, 'GET only');
+        let b; try { b = JSON.parse(o.body); } catch (e) { return refuse(400, 'that file could not be read'); }
+        const m = /^(data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64),([A-Za-z0-9+/=]+)$/.exec(String(b && b.data));
+        if (!m || typeof b.name !== 'string') return refuse(400, 'that file could not be read');
+        if (hub.assetsFull) return refuse(409, 'your account is full');
+        const bytes = new Uint8Array(Buffer.from(m[2], 'base64')), h = sha(bytes), added = !assets.has(h);
+        assets.set(h, { prefix: m[1], bytes, name: b.name });
+        return res(added ? 201 : 200, { asset: { sha256: h, name: b.name }, added });
+      }
       if (!u.pathname.startsWith('/api/design/') && !u.pathname.startsWith('/api/library/')) return opts.rest ? opts.rest(url, o) : no('no route ' + u.pathname);
       if (!/^[a-z0-9_-]{1,32}$/.test(app || '')) return no('expected ?app=<slug>');
       const ds = of(drafts, app), ts = of(themes, app);
@@ -152,29 +174,32 @@ module.exports = function fakeHub(opts) {
             const served = slot ? servedOf(app, slot) : null;
             const b = J.body;
             return env({ store: 'journal@1', design: null, name: slot, jrev: J.jrev, steps: b && Array.isArray(b.steps) ? b.steps.length : 0, bytes: b ? JSON.stringify(b).length : 0, at: b ? b.at : null,
-              anchor: served ? { n: 0, rev: revOf(app, slot), docHash: sha(served) } : null,
+              anchor: served ? Object.assign({ n: 0, rev: revOf(app, slot) }, hub.site ? {} : { docHash: sha(served) }) : null,
               journal: b && u.searchParams.get('head') !== '1' ? b : null,
-              art: b && u.searchParams.get('head') !== '1' ? Object.fromEntries(J.art) : undefined });
+              art: b && u.searchParams.get('head') !== '1' && !hub.site ? Object.fromEntries(J.art) : undefined });
           }
           if (u.pathname === '/api/library/journal/clear') { end(app, slot); return env({ jrev: slotOf(app, slot).jrev }); }
           if (hub.journalRefuse) return refuse(hub.journalRefuse.status, hub.journalRefuse.error, hub.journalRefuse.extra);
           const seen = u.searchParams.get('jrev');
           if (!/^[0-9]{1,15}$/.test(seen || '')) return no('expected jrev=<the journal\'s revision>');
+          if (hub.site && o.body.length > 5 << 20) return refuse(413, 'that journal holds more than the 4 MB of changes one may keep: save to library');
           let j; try { j = JSON.parse(o.body); } catch (e) { return no('that is not a journal'); }
+          if (hub.site && j && 'upload' in j) return no('a journal carries no art: upload it through the library first');
+          if (hub.site && j && j.art && Object.keys(j.art).some((h) => !assets.has(h))) return no('that journal names a picture or sound your library does not hold');
           const bad = checkJournal(j, app, slot);
           if (bad) return refuse(bad[0], bad[1], { code: bad[0] === 413 ? 'cap' : 'bad' });
           if (+seen !== J.jrev) return refuse(409, 'these changes are being kept by another window', { jrev: J.jrev, code: 'jrev' });
           if (slot) {
             const served = servedOf(app, slot);
             if (served === null) return refuse(409, '“' + slot + '” is no longer in the ' + app + ' library on this hub', { code: 'gone' });
-            if (j.anchor.rev !== revOf(app, slot) || j.anchor.docHash !== sha(served)) return refuse(409, '“' + slot + '” was saved elsewhere after these changes were made', { rev: revOf(app, slot), code: 'saved-elsewhere' });
+            if (j.anchor.rev !== revOf(app, slot) || (!hub.site && j.anchor.docHash !== sha(served))) return refuse(409, '“' + slot + '” was saved elsewhere after these changes were made', { rev: revOf(app, slot), code: 'saved-elsewhere' });
           }
           const art = new Map(J.art);
           for (const [h, b64] of Object.entries(j.upload || {})) {
             if (!j.art || !j.art[h] || sha(Buffer.from(b64, 'base64')) !== h) return no('a picture or sound arrived as other bytes than its hash');
             art.set(h, b64);
           }
-          for (const h of Object.keys(j.art || {})) if (!art.has(h)) return refuse(400, 'the hub does not hold a picture or sound these changes use', { code: 'missing-art', missing: h });
+          for (const h of Object.keys(j.art || {})) if (!hub.site && !art.has(h)) return refuse(400, 'the hub does not hold a picture or sound these changes use', { code: 'missing-art', missing: h });
           for (const h of [...art.keys()]) if (!(j.art || {})[h]) art.delete(h);
           delete j.upload;
           J.jrev++; j.jrev = J.jrev; J.body = j; J.art = art;

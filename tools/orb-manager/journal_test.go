@@ -276,7 +276,7 @@ func TestJournalCapsAreRefused413(t *testing.T) {
 		m["ops"] = append(m["ops"].([]any), map[string]any{"op": "add", "path": "/note", "value": big},
 			map[string]any{"op": "replace", "path": "/note", "value": big})
 	}
-	if code, env := putJournal(t, s, "", 2, journalBody(t, j, false, true)); code != http.StatusRequestEntityTooLarge {
+	if code, env := putJournal(t, s, "", 1, journalBody(t, j, false, true)); code != http.StatusRequestEntityTooLarge {
 		t.Errorf("6 MB of patches = %d %v, want 413", code, env)
 	}
 	huge := bytes.Repeat([]byte(" "), journalMaxBody+10)

@@ -11,7 +11,9 @@
  *   - the autosave journal (clock-bench-phase1-design §3.6): the undo steps since the last
  *     explicit save, kept in the library's store (never this browser) and replayed onto that
  *     save after a reload, the replayed steps the undo stack — under a host whose GorbHost
- *     says `journal` (the hub's always does); elsewhere the top bar says to save;
+ *     says `journal` (the hub's always does); elsewhere the top bar says to save. A host that
+ *     takes no art bytes in a journal (the site) gets a step's new pictures and sounds through
+ *     its assets door (GorbHost's assetUpload, else POST <api>/asset) before the journal names them;
  *   - what the hub serves: whether this editor is newer than the app on the orb, said
  *     before a send, and a note when a design opened was made by an older editor;
  *   - the design document's envelope (format, schema, app, app version, made), the
@@ -75,7 +77,7 @@
       ? raw.api : (kind === 'web' ? '/studio-api' : '/api');
     var send = typeof raw.send === 'boolean' ? raw.send : kind === 'hub';
     var files = typeof raw.files === 'boolean' ? raw.files : kind === 'hub';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub' });
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', assetUpload: typeof raw.assetUpload === 'string' && /^\/[A-Za-z0-9_~-][A-Za-z0-9._~\/-]*$/.test(raw.assetUpload) && raw.assetUpload.split('/').indexOf('..') < 0 ? raw.assetUpload : null });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };
@@ -817,6 +819,7 @@
       notNext: 'it does not follow the step before it',
       noPath: 'it names a part of the design that is not there',
       noArt: 'a picture or sound it uses is not in the store',
+      noArtDoor: 'Save to library to keep your work: a new picture or sound is kept only by a save here',
       notAfter: 'it did not come out as it was recorded',
       notStep: 'it is not a step',
     };
@@ -925,7 +928,8 @@
       // a change that touches most of the document is one replace of it
       return ops.length > 2000 ? [{ op: 'replace', path: '', value: jclone(b) }] : ops;
     };
-    var BAD_SEG = { '__proto__': 1, 'constructor': 1, 'prototype': 1 };
+    // compared as strings: an object literal's "__proto__" key would set its prototype, not a key
+    var badSeg = function (u) { return u === '__proto__' || u === 'constructor' || u === 'prototype'; };
     var segsOf = function (p) {
       if (p === '') return [];
       if (typeof p !== 'string' || p.charAt(0) !== '/' || p.length > 20000) throw new Error(JW.noPath);
@@ -934,7 +938,7 @@
       return segs.map(function (s) {
         if (/~(?![01])/.test(s)) throw new Error(JW.noPath);
         var u = s.replace(/~1/g, '/').replace(/~0/g, '~');
-        if (own(BAD_SEG, u)) throw new Error(JW.noPath);
+        if (badSeg(u)) throw new Error(JW.noPath);
         return u;
       });
     };
@@ -1170,7 +1174,38 @@
       // an unsaved design's journal carries the design it started from, on every write
       if (!J.name) put.anchorDoc = J.anchorDoc || Object.assign({ format: 'wc-design', schema: J.schema, app: api.slug(), appVersion: J.appVersion }, J.base);
       if (OrbTheme.hostInfo().kind === 'hub' && Object.keys(upload).length) put.upload = upload;
-      return { text: JSON.stringify(put), uploaded: OrbTheme.hostInfo().kind === 'hub' ? Object.keys(upload) : [] };
+      return { text: JSON.stringify(put), uploaded: OrbTheme.hostInfo().kind === 'hub' ? Object.keys(upload) : [], used: Object.keys(art) };
+    };
+    /* a host that takes no art bytes in a journal (the site) holds a step's pictures and sounds in
+     * the owner's library, by hash: what it does not hold yet goes up through its assets door
+     * before the put names it — GorbHost's assetUpload, else POST <api>/asset — as {name, data}.
+     * The library's listing is read once per journal; an upload's answer is the hash it kept.
+     * Answers null when the art is all there, else {status, why} for the flush to act on. */
+    var jSiteArt = async function (J, used) {
+      var need = used.filter(function (h) { return !J.held.has(h); });
+      if (!need.length) return null;
+      if (!J.listed) {
+        var lr = await jcall(OrbTheme.hostUrl('/assets'), { cache: 'no-store' });
+        if (lr.status === 0) return { status: 0, why: lr.error };
+        J.listed = true;
+        var list = lr.ok && lr.data && Array.isArray(lr.data.assets) ? lr.data.assets : [];
+        list.forEach(function (a) { if (a && typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/.test(a.sha256)) J.held.add(a.sha256); });
+        need = need.filter(function (h) { return !J.held.has(h); });
+      }
+      var door = OrbTheme.hostInfo().assetUpload || OrbTheme.hostUrl('/asset');
+      for (var i = 0; i < need.length; i++) {
+        var h = need[i], a = jpay.get(h);
+        if (!a) return { status: 400, why: JW.noArt };
+        var r = null, j = null;
+        try { r = await fetch(door, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'unsaved-' + h.slice(0, 12), data: a.prefix + ',' + a.pay }) }); }
+        catch (e) { return { status: 0, why: err(e) }; }
+        try { j = await r.json(); } catch (e) { j = null; }
+        var kept = j && ((j.asset && j.asset.sha256) || (j.data && j.data.asset && j.data.asset.sha256));
+        if (r.ok && kept === h) { J.held.add(h); continue; }
+        if (r.ok) return { status: 400, why: JW.noArt };
+        return { status: r.status, why: (j && (j.message || j.error)) || OrbTheme.hostText('the hub answered ', 'the server answered ') + r.status };
+      }
+      return null;
     };
     var jFlush = async function (now, J) {
       J = J || jn;
@@ -1180,8 +1215,14 @@
       if (now) { clearTimeout(J.retryT); J.retryT = 0; }
       clearTimeout(J.writeT);
       J.writing = true; jSay();
-      var ver = J.ver, b = jBody(J);
-      var r = await jcall(jurl('put', J.name, '&jrev=' + J.jrev), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b.text, keepalive: b.text.length < 60000 });
+      var ver = J.ver, b = jBody(J), r = null;
+      if (OrbTheme.hostInfo().kind !== 'hub') {
+        var art = await jSiteArt(J, b.used);
+        // no door to put a new picture through: the journal could never be restored, so it stops
+        if (art && (art.status === 404 || art.status === 405)) r = { status: 405, ok: false, error: JW.noArtDoor, j: {} };
+        else if (art) r = { status: art.status === 409 ? 413 : art.status, ok: false, error: art.why, j: {} };   // 409: the account is full
+      }
+      if (!r) r = await jcall(jurl('put', J.name, '&jrev=' + J.jrev), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b.text, keepalive: b.text.length < 60000 });
       J.writing = false;
       if (J.dead) return;
       if (r.ok && r.data && Number.isInteger(r.data.jrev)) {
@@ -1204,6 +1245,7 @@
         J.stopped = own(r.j, 'jrev') ? { text: JW.other(J.name), tip: JW.otherTip } : own(r.j, 'rev') ? { text: JW.moved(J.name) } : { text: JW.gone(J.name) };
         say(J.stopped.text); jSay(); return;
       }
+      if (r.status === 405) { J.stopped = { text: JW.noArtDoor }; say(J.stopped.text); jSay(); return; }
       if (r.status === 413 || r.status === 403 || r.status === 400 || r.status === 401) {
         J.stopped = { text: JW.refused(r.error || OrbTheme.hostText('the hub answered ', 'the server answered ') + r.status) };
         if (r.status === 413) J.capped = true;
@@ -1275,6 +1317,13 @@
         var need = Array.from(refsIn(v, new Set()));
         for (var i = 0; i < need.length; i++) {
           var a = jpay.get(need[i]);
+          if (!a && OrbTheme.hostInfo().kind !== 'hub') {
+            // the site keeps it in the owner's library: fetched by hash, checked below
+            var x = J.art && J.art[need[i]];
+            if (x && typeof x.prefix === 'string' && x.prefix.slice(-7) === ';base64') {
+              try { var fb = await assetBytes(need[i], null); jpay.set(need[i], { prefix: x.prefix, size: fb.length, pay: b64(fb), check: true }); a = jpay.get(need[i]); } catch (e) { a = null; }
+            }
+          }
           if (!a) return false;
           if (a.check) { var bytes; try { bytes = unb64(a.pay); } catch (e) { jpay.delete(need[i]); return false; } if (await shaHex(bytes) !== need[i]) { jpay.delete(need[i]); return false; } a.check = false; }
         }

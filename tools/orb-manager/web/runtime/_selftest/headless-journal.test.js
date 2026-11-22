@@ -8,13 +8,55 @@
 // newer schema, an editor updated in between — with storage spies proving nothing reaches
 // localStorage or sessionStorage.
 //
-//   node headless-journal.test.js
+//   node headless-journal.test.js [--mutations]
 'use strict';
 const path = require('path');
 let fails = 0, checked = 0;
 const ok = (c, n, x) => { checked++; if (!c || process.env.VERBOSE) console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  [' + x + ']' : '')); if (!c) fails++; };
 const realSetTimeout = setTimeout, realSetImmediate = setImmediate;
 realSetTimeout(() => { console.log('FAIL timed out (' + checked + ' checks run)'); process.exit(1); }, 120000).unref();
+
+/* ---- --mutations: each mutant is session.js with one rule taken out; the suite, run against it
+ * in a child, must fail. `mutants caught N/N` and no SURVIVED is the pass (the repo's style). */
+const MUTANTS = {
+  'no debounce': [['var quiet = J.headSize > J_BIG ? J_QUIET_BIG : J_QUIET;', 'var quiet = 0;']],
+  'no 15 s bound': [['(J.firstAt || Date.now()) + J_MAX_WAIT', 'Infinity']],
+  'no cap': [['if (J.steps.length >= J_STEPS || J.patch >= J_PATCH) { J.capped = true; jSay(); return; }', ''],
+    ['if (J.steps.length + 1 > J_STEPS || J.patch + size > J_PATCH) { J.capped = true; jSay(); return; }', '']],
+  'the undo cap truncates the journal': [['J.sizes.push(size); J.patch += size;\n        J.head = c.doc;', 'J.sizes.push(size); J.patch += size;\n        while (J.steps.length > undoMax()) { J.steps.shift(); J.sizes.shift(); }\n        J.head = c.doc;']],
+  'a 409 (another window) not respected': [['if (r.status === 409) {', 'if (r.status === 409 && false) {']],
+  'no anchor check': [['var matches = A.rev === rev && A.docHash === docHash && stored === docHash;', 'var matches = true;']],
+  'replay onto a mismatched base': [['await hashText(canon(base)) !== J.anchor.baseHash', 'false']],
+  'replay a step that does not follow': [['if (st.before !== prev) { out.why = JW.notNext; break; }', '']],
+  'replay without checking a step’s result': [['if (await hashText(canon(next)) !== st.after) { out.why = JW.notAfter; break; }', '']],
+  'art hash not verified': [['if (await shaHex(bytes) !== need[i]) { jpay.delete(need[i]); return false; }', '']],
+  'a browser storage write': [['J.writing = true; jSay();', 'J.writing = true; jSay(); try { root.localStorage.setItem(\'orb.journal.\' + api.slug(), \'1\'); } catch (e) { /* none */ }']],
+  'a write onto another entry': [["jurl('put', J.name,", "jurl('put', '',"]],
+  'journaling during Rebake all': [["!(q && q.get('rebake') === '1') &&", '']],
+  'journaling under the migration runner': [["typeof root.GorbRunner !== 'function' &&", '']],
+  'the site’s art not put through its door first': [["if (OrbTheme.hostInfo().kind !== 'hub') {\n        var art = await jSiteArt", "if (false) {\n        var art = await jSiteArt"]],
+  'a patch path may name a prototype member': [["if (badSeg(u)) throw new Error(JW.noPath);", '']],
+};
+if (process.argv.includes('--mutations')) {
+  const fs = require('fs'), os = require('os'), { spawnSync } = require('child_process');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'theme@1', 'session.js'), 'utf8');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-mutants-'));
+  let caught = 0; const names = Object.keys(MUTANTS);
+  for (const name of names) {
+    let m = src, anchored = true;
+    for (const [from, to] of MUTANTS[name]) { if (m.split(from).length !== 2) { anchored = false; break; } m = m.replace(from, to); }
+    if (!anchored) { console.log('mutant ' + name + ': anchor not found once — FAIL'); continue; }
+    const file = path.join(dir, 'session.js'); fs.writeFileSync(file, m);
+    const r = spawnSync(process.execPath, [__filename], { env: Object.assign({}, process.env, { JOURNAL_SESSION: file }), encoding: 'utf8', timeout: 180000 });
+    const bit = r.status !== 0;
+    if (bit) caught++;
+    const first = String(r.stdout || '').split('\n').filter((l) => /^FAIL /.test(l))[0] || '';
+    console.log('mutant ' + name + ': ' + (bit ? 'CAUGHT  ' + first.slice(0, 120) : 'SURVIVED'));
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  console.log('mutants caught ' + caught + '/' + names.length);
+  process.exit(caught === names.length ? 0 : 1);
+}
 
 /* ---- a fake clock: the session's timers and Date.now run on it; crypto and promises run real */
 let NOW = 1_700_000_000_000, timers = [], tid = 0;
@@ -57,7 +99,7 @@ global.fetch = async (url, o) => {
   if (down) throw new TypeError('Failed to fetch');
   return fh.fetch(url, o);
 };
-require(path.join(__dirname, '..', 'theme@1', 'session.js'));
+require(process.env.JOURNAL_SESSION || path.join(__dirname, '..', 'theme@1', 'session.js'));
 const ON_HUB = '/editor/192.0.2.7/tint/';
 
 // a picture the design carries: a data URL the art-by-hash rule takes (over 512 bytes)
@@ -134,6 +176,8 @@ const quiet = () => advance(20000);
     for (const p of ['/__proto__/x', '/constructor/prototype/x', '/a/~2', 'a', '/list/01', '/list/9']) {
       try { P.apply({ a: { b: 1 }, list: [1] }, [{ op: 'replace', path: p, value: 1 }]); } catch (e) { threw++; }
     }
+    let proto = null; try { proto = P.apply({ a: 1 }, [{ op: 'add', path: '/__proto__', value: { polluted: true } }]); } catch (e) { proto = 'threw'; }
+    ok(proto === 'threw', 'an add of a document’s own __proto__ throws: nothing reaches an object’s prototype', JSON.stringify(proto && proto.polluted));
     ok(threw === 6 && ({}).x === undefined, 'a patch naming a prototype member, a bad escape, a relative path or an index that is not there throws, and pollutes nothing', threw);
   }
 
@@ -322,6 +366,17 @@ const quiet = () => advance(20000);
       if (good) ok(b.state.color === 'c' + (good - 1) && b.ses.journal().steps.length === good, what + ': Restore gives the ' + good + ' good steps', b.state.color);
       else ok(!o.buttons.some((x) => x.value === 'restore') && b.state.color === 'teal', what + ': nothing good to restore, the saved entry stands');
     }
+    // a base that is not the one the journal recorded: refused for that, before any step
+    {
+      fresh();
+      seed('Sectional', doc('teal'));
+      const t0 = await boot('?entry=Sectional');
+      await edits(t0, 2, (i) => ({ color: 'c' + i }));
+      await quiet();
+      body('Sectional').base.size = 999;
+      const t1 = await boot('?entry=Sectional', {}, ['restore']);
+      ok(/Step 1 of 2 could not be replayed: the design it starts from is not the one recorded/.test((t1.offers[0] || {}).body) && t1.state.color === 'teal', 'a tampered base: never replayed onto, and said so', (t1.offers[0] || {}).body);
+    }
     // a step whose picture is not in the store
     fresh();
     seed('Sectional', doc('teal'));
@@ -332,6 +387,10 @@ const quiet = () => advance(20000);
     slot('Sectional').art.delete(h2);
     const b = await boot('?entry=Sectional', {}, ['restore']);
     ok(/Step 2 of 3 could not be replayed: a picture or sound it uses is not in the store/.test((b.offers[0] || {}).body) && b.state.pic === PIC && b.state.size === 0, 'a step whose picture the store lost: stopped at the step before it, naming the picture', (b.offers[0] || {}).body);
+    // a picture the store hands back as other bytes than its hash: not taken, stopped there too
+    slot('Sectional').art.set(h2, Buffer.from('R'.repeat(900)).toString('base64'));
+    const b2 = await boot('?entry=Sectional', {}, ['restore']);
+    ok(/Step 2 of 3 could not be replayed: a picture or sound it uses is not in the store/.test((b2.offers[0] || {}).body) && b2.state.pic === PIC, 'a picture that came back as other bytes than its hash is refused, stopping the replay before it', (b2.offers[0] || {}).body);
     // a damaged file (the hub says so): Discard or Not now
     fresh();
     seed('Sectional', doc('teal'));
@@ -532,6 +591,64 @@ const quiet = () => advance(20000);
     await edits(w2, 1); await quiet();
     ok(/This editor was updated/.test(w2.ses.journalStatus().text) && !replaced.length, 'a stale-editor refusal stops journaling and reloads nothing', w2.ses.journalStatus().text + ' ' + replaced.join());
     global.GorbHost = undefined; global.fetch = async (url, o) => { if (down) throw new TypeError('Failed to fetch'); return fh.fetch(url, o); };
+  }
+
+  // ---- the site: a picture added after the last save goes up through the assets door first
+  {
+    const site = (o) => {
+      fresh(); fh = fakeHub(Object.assign({ site: true }, o || {}));
+      global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true };
+      location.pathname = '/v1.2.3/';
+      const seen = [];
+      global.fetch = async (url, op) => { seen.push((op && op.method || 'GET') + ' ' + String(url)); return fh.fetch(String(url).replace('/studio-api/', '/api/'), op); };
+      return seen;
+    };
+    let seen = site();
+    seed('Sectional', doc('teal'));
+    const a = await boot('?entry=Sectional');
+    ok(a.state.color === 'teal' && a.ses.journal() && a.ses.journal().name === 'Sectional', 'site: the entry opens with its journal anchored');
+    await edits(a, 1, () => ({ pic: PIC })); await quiet();
+    const up = seen.findIndex((u) => u === 'POST /studio-api/asset'), put = seen.findIndex((u) => /^POST \/studio-api\/library\/journal\/put/.test(u));
+    ok(up >= 0 && put > up && fh.assets.size === 1 && body('Sectional') && body('Sectional').steps.length === 1, 'site: the new picture goes up through the assets door before the journal names it, and the journal is kept', seen.filter((u) => /asset|journal\/put/.test(u)).join(' '));
+    ok(!('upload' in body('Sectional')), 'site: no art bytes inside the journal');
+    const ups = seen.filter((u) => u === 'POST /studio-api/asset').length;
+    await edits(a, 1, () => ({ size: 9 })); await quiet();
+    ok(seen.filter((u) => u === 'POST /studio-api/asset').length === ups, 'site: a picture the library holds is not sent again');
+    // the reload: the art comes back by hash from the site's asset door
+    const b = await boot('?entry=Sectional', {}, ['restore']);
+    ok(b.state.pic === PIC && b.state.size === 9, 'site: Restore brings the picture back from the library by its hash', String(b.state.pic).slice(0, 40));
+    // a picture the library already holds (the listing says so) is not uploaded
+    seen = site();
+    seed('Sectional', doc('teal'));
+    fh.assets.set(require('crypto').createHash('sha256').update(Buffer.from('P'.repeat(900))).digest('hex'), { prefix: 'data:image/png;base64', bytes: new Uint8Array(Buffer.from('P'.repeat(900))), name: 'p.png' });
+    const c = await boot('?entry=Sectional');
+    await edits(c, 1, () => ({ pic: PIC })); await quiet();
+    ok(!seen.includes('POST /studio-api/asset') && seen.some((u) => u === 'GET /studio-api/assets') && body('Sectional').steps.length === 1, 'site: a picture the library lists already is only named', seen.filter((u) => /asset/.test(u)).join(' '));
+    // a site with no upload door: journaling stops in words instead of a journal that cannot restore
+    seen = site({ assetDoor: false });
+    seed('Sectional', doc('teal'));
+    const d = await boot('?entry=Sectional');
+    await edits(d, 1, () => ({ pic: PIC })); await quiet();
+    ok(!body('Sectional') && /Save to library to keep your work/.test(d.ses.journalStatus().text) && d.ses.journalUnkept(), 'site: no upload door: no journal naming art it cannot keep, “Save to library to keep your work”, the leave question on', d.ses.journalStatus().text);
+    const n = seen.length; await edits(d, 1); await quiet();
+    ok(!seen.slice(n).some((u) => /journal\/put|POST \/studio-api\/asset/.test(u)), 'site: and it stops trying');
+    // the account full: said, and stopped
+    seen = site(); fh.assetsFull = true;
+    seed('Sectional', doc('teal'));
+    const e = await boot('?entry=Sectional');
+    await edits(e, 1, () => ({ pic: PIC })); await quiet();
+    ok(/your account is full/.test(e.ses.journalStatus().text) && !body('Sectional'), 'site: an upload refused for space stops the journal and says why', e.ses.journalStatus().text);
+    // the site's 413 cap counts the whole body, base and the unsaved design's anchorDoc included
+    seen = site();
+    const f = await boot('');
+    edit(f, { name: 'B'.repeat(1.5 * 1024 * 1024) });   // a big start: base and anchorDoc both carry it
+    f.ses.restart({ from: 'blank' }); f.ses.track(); await advance(10);
+    for (let i = 0; i < 3; i++) { edit(f, { name: i + 'C'.repeat(1.3 * 1024 * 1024) }); await advance(100); }
+    await quiet();
+    ok(f.ses.journal().patch < 4 << 20 && /Unsaved changes not kept: that journal holds more than the 4 MB/.test(f.ses.journalStatus().text) && f.ses.journalUnkept(),
+      'site: a body over the site’s cap (patches under 4 MB, base and anchorDoc over it) is refused 413: stopped and said', f.ses.journalStatus().text + ' patch ' + f.ses.journal().patch);
+    global.GorbHost = undefined; location.pathname = ON_HUB;
+    global.fetch = async (url, o) => { if (down) throw new TypeError('Failed to fetch'); return fh.fetch(url, o); };
   }
 
   // ---- the library listing marks an entry with a journal

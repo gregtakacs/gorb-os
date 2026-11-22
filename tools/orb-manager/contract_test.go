@@ -575,7 +575,10 @@ var hostUrlCall = regexp.MustCompile(`OrbTheme\.hostUrl\('(/[^'?]+)`)
 // which a hosted editor never has (design §6.3), and is exempt; so are the site-only
 // doors a hosted editor calls under GorbHost's assets flag (an image by hash, a shared
 // design's bundle), which the hub never serves and its editors never ask.
-var siteOnly = map[string]bool{"/asset": true, "/shared/bundle": true}
+// P1-8b: the journal reads the owner's library listing (/assets) only on a host that takes no art
+// bytes in a journal (the site), to put a new picture through its assets door first; the hub
+// takes the bytes in the journal itself and never asks it.
+var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true}
 
 // hubOnly is the mirror case (H1 step h1-2): the hub's own import doors, which only the
 // hub serves and only an import page asks. A scenario cannot record them — the ticket one

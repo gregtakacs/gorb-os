@@ -1,0 +1,167 @@
+#!/usr/bin/env node
+// The words plumbing (clock-bench-phase1-design §4.2, P1-1): OrbStudio.words, its locales and
+// plurals, the label objects fieldKit takes, the engine's grey tag, inherit links by value, and
+// coded refusals. Rendered through the same recording stand-in for React headless-studio uses.
+//
+//   node headless-words.test.js
+'use strict';
+const path = require('path');
+const fs = require('fs');
+let fails = 0, checked = 0;
+const ok = (c, n, x) => { checked++; if (!c || process.env.VERBOSE) console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  [' + x + ']' : '')); if (!c) fails++; };
+
+global.window = globalThis;
+const FRAG = Symbol('fragment');
+global.React = { Fragment: FRAG, createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false) }),
+  useRef: (v) => ({ current: v }), useLayoutEffect: () => {}, useEffect: () => {}, useState: (v) => [v, () => {}] };
+// the page's order (host@1/page.html): the lookup and the kit's words first
+require(path.join(__dirname, '..', 'ui@1', 'words.js'));
+require(path.join(__dirname, '..', 'studio@1', 'words.en.js'));
+global.GorbBake = require(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'));
+require(path.join(__dirname, '..', 'theme@1', 'preview.js'));
+require(path.join(__dirname, '..', 'theme@1', 'measure.js'));
+require(path.join(__dirname, '..', 'studio@1', 'studio.js'));
+const S = OrbStudio;
+const expand = (n) => {
+  if (n == null || typeof n !== 'object') return n;
+  if (typeof n.type === 'function') return expand(n.type(Object.assign({}, n.props, n.kids.length ? { children: n.kids.length === 1 ? n.kids[0] : n.kids } : {})));
+  return { type: n.type, props: n.props, kids: n.kids.map(expand).filter((k) => k !== null && k !== undefined) };
+};
+const all = (n, f, out) => { out = out || []; if (n && typeof n === 'object') { if (f(n)) out.push(n); (n.kids || []).forEach((k) => all(k, f, out)); } return out; };
+const text = (n) => (n == null ? '' : typeof n !== 'object' ? String(n) : (n.kids || []).map(text).join(''));
+
+// a test app's words, and a test locale with three plural forms (Polish: one, few, many)
+const D = window.OrbData;
+D['words:demo@en'] = {
+  'demo.hello': { text: 'Hello, {name}.' },
+  'demo.two': { text: 'From {a} to {b}' },
+  'demo.parts': { text: { one: '{n} part', other: '{n} parts' } },
+  'demo.label': { text: 'Logo or words', hint: 'Printed or applied text, a logo or a mark' },
+  'demo.only-en': { text: 'Only in English' },
+  'demo.site': { text: 'On the hub', web: 'On the site' },
+  'kit.error.unknown': { text: 'Oops: {why}' },
+};
+D['words:demo@pl'] = {
+  'demo.hello': { text: 'Cześć, {name}.' },
+  'demo.parts': { text: { one: '{n} część', few: '{n} części', many: '{n} częściów', other: '{n} części*' } },
+};
+
+// ---- the lookup
+{
+  S.words.reset();
+  const W = S.words('demo');
+  ok(W('demo.hello', { name: 'Zion' }) === 'Hello, Zion.', 'a key answers its text with the placeholders filled');
+  ok(W('demo.two', { a: 1 }) === 'From 1 to ', 'a placeholder the call does not pass renders as nothing, never as {b}');
+  const miss = W('demo.nope');
+  ok(miss === '‹demo.nope›', 'a missing key answers the key in angle quotes', miss);
+  let threw = false; try { W(''); W(null); } catch (e) { threw = true; }
+  ok(!threw, 'a missing or empty key never throws');
+  ok(S.words.missing().includes('demo.nope'), 'and is counted, so the walk fails on it');
+  ok(W.has('demo.hello') && !W.has('demo.nope'), 'has() tells a held key from a missing one');
+  ok(W('demo.parts', { n: 1 }) === '1 part' && W('demo.parts', { n: 3 }) === '3 parts' && W('demo.parts', { n: 0 }) === '0 parts', 'en plurals: one, other');
+  ok(W.hint('demo.label') === 'Printed or applied text, a logo or a mark' && W.hint('demo.hello') === '', 'hint() is the entry’s hint, or nothing');
+}
+// ---- a locale: three forms, and the key-by-key fallback to en, counted
+{
+  S.words.reset();
+  const P = S.words('demo', 'pl');
+  ok(P('demo.parts', { n: 1 }) === '1 część' && P('demo.parts', { n: 3 }) === '3 części' && P('demo.parts', { n: 5 }) === '5 częściów', 'a three-form locale picks one, few and many by Intl.PluralRules');
+  ok(P('demo.hello', { name: 'Zion' }) === 'Cześć, Zion.', 'a translated key answers the translation');
+  ok(S.words.fallbacks() === 0, 'nothing has fallen back yet');
+  ok(P('demo.only-en') === 'Only in English', 'a key the translation lacks falls back to en, key by key');
+  ok(S.words.fallbacks() === 1, 'and the fallback is counted, so a translation’s gaps are visible');
+  ok(P('demo.nowhere') === '‹demo.nowhere›', 'a key in neither is still missing, not a hidden English copy');
+}
+// ---- the kit's words and an app's override
+{
+  const K = S.words('kit');
+  ok(K('kit.error.unknown', { why: 'x' }) === 'Something went wrong: x', 'the kit’s own file is loaded');
+  S.words.app = 'demo';
+  ok(K('kit.error.unknown', { why: 'x' }) === 'Oops: x', 'the app the kit draws for may override a kit key');
+  ok(S.words('demo')('kit.error.unknown', { why: 'y' }) === 'Oops: y', 'and its own lookup reads the override too');
+  S.words.app = '';
+  ok(K('kit.error.unknown', { why: 'x' }) === 'Something went wrong: x', 'with no app, the kit’s own words');
+  ok(S.words('other')('demo.hello') === '‹demo.hello›', 'one app’s file is not another’s');
+}
+// ---- the site's variant
+{
+  const W = S.words('demo');
+  ok(W('demo.site') === 'On the hub', 'with no host, the hub’s sentence');
+  const T0 = window.OrbTheme;
+  window.OrbTheme = { hostText: (hub, web) => web };
+  ok(W('demo.site') === 'On the site', 'under the site, the entry’s web variant');
+  window.OrbTheme = T0;
+}
+// ---- refusals as codes
+{
+  const W = S.words('demo');
+  D['words:demo@en']['demo.refused'] = { text: 'The picture “{name}” has not loaded.' };
+  const e = S.refusal('demo.refused', { name: 'dial.png' }, 'The picture "dial.png" has not loaded.');
+  ok(e instanceof Error && e.code === 'demo.refused' && e.vars.name === 'dial.png' && /dial\.png/.test(e.message), 'a refusal is an Error with a code, vars, and its English message');
+  ok(W.error(e) === 'The picture “dial.png” has not loaded.', 'W.error renders a coded refusal through the words');
+  ok(W.error(new Error('fetch failed')) === 'Oops: fetch failed', 'one without a code is its message inside "Something went wrong"');
+  ok(W.why(new Error('fetch failed')) === 'fetch failed' && W.why(e) === W.error(e), 'W.why is the refusal’s own sentence');
+  ok(W.error({ code: 'demo.unheard', message: 'raw' }) === 'Oops: raw', 'a code no file holds falls back to its message');
+}
+// ---- label objects in fieldKit, the grey tag drawn and not drawn
+{
+  const W = S.words('demo');
+  const K = S.fieldKit();
+  const L = W.label('demo.label', { tag: 'Flare' });
+  ok(L.key === 'demo.label' && L.text === 'Logo or words' && L.hint && L.tag === 'Flare', 'W.label answers {key, text, hint, tag}');
+  const f = K.Sl(L, 'a', [{ v: 'a', label: 'A' }], () => {});
+  ok(f.key === 'demo.label' && f.label === 'Logo or words' && f.tip === L.hint && f.tag === 'Flare', 'a builder given a label object carries key, text, hint as tip, and tag');
+  const g = K.Sl('Plain', 'a', [{ v: 'a', label: 'A' }], () => {});
+  ok(g.label === 'Plain' && g.key === '' && g.tag === '', 'a string label works as it always did');
+  const rows = [K.H(W.label('demo.label', { tag: 'Flare' })), f, K.Rg(W.label('demo.label', { tag: 'logo OR WORDS' }), 1, 0, 2, 1, () => {}), g];
+  const tree = expand(S.Fields({ fields: rows }));
+  const tags = all(tree, (n) => n.type === 'small' && n.props.className === 'st-etag').map(text);
+  ok(tags.length === 2 && tags.every((t) => t === 'Flare'), 'the engine tag is drawn beside a differing label and its section head', tags.join());
+  ok(!all(tree, (n) => n.type === 'small' && text(n) === 'logo OR WORDS').length, 'a tag equal to the label (case-insensitive) is not drawn');
+  const Co = K.Co(W.label('demo.label'), '#ff0000', () => {});
+  ok(Co.label === 'Logo or words', 'a colour row takes a label object too');
+  // the layer rows: etag beside the row's label, the "above the hands" tag kept
+  const lr = S.layerRows([{ id: 'f1', band: 'b', label: 'Logo or words', movable: false }, { id: 'f2', band: 'b', label: 'Flare', movable: false }],
+    { move: () => ({ ok: false, reason: '' }), etag: () => 'Flare', tag: () => 'above the hands' });
+  ok(lr[1].etag === 'Flare' && lr[2].etag === '' && lr[1].tag === 'above the hands', 'layerRows: etag when the engine name differs, none when it is the label');
+  const lt = expand(S.Layers({ rows: lr }));
+  ok(all(lt, (n) => n.type === 'small' && n.props.className === 'st-etag').map(text).join() === 'Flare', 'Layers draws the etag grey, once');
+}
+// ---- inherit by value: rewording an option keeps the link
+{
+  const K = S.fieldKit({ inherit: [{ v: ['same', 'match'], src: 'the dial' }, { v: 'default', src: 'the defaults' }] });
+  const opts = [{ v: 'same', label: 'Zxq qqq' }, { v: 'red', label: 'Red' }];
+  const linked = K.Sl('Colour', 'same', opts, () => {});
+  ok(linked.hasLink && /the dial/.test(linked.linkText), 'a reworded "Same as dial" still links to the dial, by value', linked.linkText);
+  let got = null;
+  const over = K.Sl('Colour', 'red', opts, (v) => { got = v; });
+  over.relink();
+  ok(over.hasLink && got === 'same', 'and re-linking picks the follow option by value');
+  const byK = K.Sl('Disc', 'x', [{ v: 'x', k: 'match', label: 'Nonsense' }], () => {});
+  ok(byK.hasLink, 'an option’s k matches too');
+  const old = S.fieldKit({ inherit: [{ re: /^Same as dial/, src: 'the dial' }] });
+  ok(old.Sl('Colour', 'same', [{ v: 'same', label: 'Same as dial' }], () => {}).hasLink, 'a caller that passes only re (flights, weather) still matches the label');
+  ok(!S.fieldKit().Sl('Colour', 'a', [{ v: 'a', label: 'Defaulted' }], () => {}).hasLink && S.fieldKit().Sl('C', 'a', [{ v: 'a', label: 'Default (x)' }], () => {}).hasLink, 'the kit’s default rule is unchanged');
+}
+// ---- a hostile string is drawn as text
+{
+  const K = S.fieldKit();
+  const evil = '<img src=x onerror="window.__pwned=1">';
+  const tree = expand(S.Fields({ fields: [K.Sl(evil, 'a', [{ v: 'a', label: evil }], () => {})] }));
+  const strs = []; all(tree, (n) => { (n.kids || []).forEach((k) => { if (typeof k === 'string') strs.push(k); }); return false; });
+  ok(strs.includes(evil) && !window.__pwned, 'a value with markup is a text child, never markup');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'studio@1', 'studio.js'), 'utf8') + fs.readFileSync(path.join(__dirname, '..', 'host@1', 'host.js'), 'utf8');
+  ok(!/dangerouslySetInnerHTML|innerHTML\s*=/.test(src), 'and the kit never writes HTML from a string');
+}
+// ---- the data files load as data
+{
+  ok(window.OrbData && window.OrbData['words:kit@en'] && typeof window.OrbData['words:kit@en'] === 'object', 'studio@1/words.en.js registers words:kit@en');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'host@1', 'page.html'), 'utf8');
+  const at = (f) => page.indexOf('/runtime/' + f);
+  ok(at('ui@1/words.js') > 0 && at('ui@1/words.js') < at('studio@1/words.en.js') && at('studio@1/words.en.js') < at('theme@1/send.js') && at('theme@1/send.js') < at('studio@1/studio.js'),
+    'the editor page loads the lookup and the kit\u2019s words before theme@1 and studio@1, so their tables can be words');
+  ok(OrbStudio.words === S.words && typeof S.refusal === 'function', 'ui@1/words.js defines OrbStudio.words, the name the editors call it by');
+}
+
+console.log(fails ? 'FAIL ' + fails + ' of ' + checked : 'all green (' + checked + ' checks)');
+process.exit(fails ? 1 : 0);

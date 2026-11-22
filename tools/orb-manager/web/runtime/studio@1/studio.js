@@ -53,6 +53,10 @@
   };
   var hostFiles = function () { return hostFlag('files', true); };
   var hostLibrary = function () { return hostFlag('library', false); };
+  /* the words (ui@1/words.js, loaded first): a field's label may be a label object, and the
+   * engine's own name rides beside a plain one as a grey tag */
+  var labelOf = S.labelOf || function (l) { return { key: '', text: l == null ? '' : l, hint: '', tag: '' }; };
+  var tagShown = S.tagShown || function () { return ''; };
 
   // a segmented control: [{label, tip, cls, pick}]
   function Seg(p) {
@@ -1029,23 +1033,38 @@
 
   /* o: drafts (an object the app keeps, so a half-typed hex survives a render), refresh() (redraw
    * after a draft changes), scope() (the draft key's prefix, e.g. the selected part), inherit:
-   * [{re, src}] (a select's option whose label matches re is "follow src"; first rule first) */
+   * [{v, src}] (a select's option whose value or k is one of v is "follow src"; first rule first;
+   * {re, src} matches the option's label instead, for an app not yet in words) */
   S.fieldKit = function (o) {
     o = o || {};
     var drafts = o.drafts || {}, refresh = o.refresh || function () {}, scopeOf = o.scope || function () { return ''; };
     var inherit = o.inherit || [{ re: /^Default\b/, src: 'the defaults' }];
     var on = function (b) { return { cls: b ? 'on' : '', bg: b ? '#1f3a5f' : '#1c2330', bd: b ? '#58a6ff' : '#2b3540', fg: b ? '#e6edf3' : '#e6edf3' }; };
     var mark = function (list, v) { return list.map(function (x) { return Object.assign({}, x, { sel: String(x.v) === String(v) }); }); };
+    /* a builder's label is a string (as every app passed until words) or a label object from
+     * W.label: the field then carries its key, the text, the hint as its tip, the engine tag */
     var mk = function (f) {
-      return Object.assign({ label: '', isHead: false, isRow: true, isRange: false, isSelect: false, isChips: false, isNote: false, isColor: false, isText: false, isFile: false, min: 0, max: 1, step: 1, value: '', on: null, opts: [], valText: '', note: '', anchor: null,
-        hasLink: false, linkText: '', linkTip: '', linkFg: '', linkCursor: 'default', relink: null }, f);
+      var L = labelOf(f.label), lab = f.label && typeof f.label === 'object' ? { key: L.key, label: L.text, tag: L.tag } : {};
+      if (L.key && L.hint && f.tip == null) lab.tip = L.hint;
+      return Object.assign({ label: '', key: '', tag: '', isHead: false, isRow: true, isRange: false, isSelect: false, isChips: false, isNote: false, isColor: false, isText: false, isFile: false, min: 0, max: 1, step: 1, value: '', on: null, opts: [], valText: '', note: '', anchor: null,
+        hasLink: false, linkText: '', linkTip: '', linkFg: '', linkCursor: 'default', relink: null }, f, lab);
     };
     /* D43 §2.3: a property that can follow a source says which it is doing. Linked: it follows,
      * and changing it here unlinks it. Overridden: one click re-links it. */
     var linkOf = function (opts, value, onv) {
       var inh = null, src = '';
+      /* a rule names the option it follows by value ({v: [...]}, matched against the option's v
+       * or k), so rewording an option never breaks a link; a rule with only `re` (the apps that
+       * have not had their words pass) still matches the label text */
+      var hit = function (rule, x) {
+        if (rule.v != null) {
+          var vs = [].concat(rule.v).map(String);
+          return (x.v != null && vs.indexOf(String(x.v)) >= 0) || (x.k != null && vs.indexOf(String(x.k)) >= 0);
+        }
+        return !!rule.re && rule.re.test(String(labelOf(x.label).text || ''));
+      };
       for (var i = 0; i < inherit.length && !inh; i++) {
-        inh = opts.find(function (x) { return inherit[i].re.test(String(x.label || '')); }) || null;
+        inh = opts.find(function (x) { return hit(inherit[i], x); }) || null;
         if (inh) src = inherit[i].src;
       }
       if (!inh) return {};
@@ -1094,7 +1113,7 @@
      * preset: the value the design's preset gives this colour, offered first} */
     var Co = function (label, value, onv, autoText, scope, X) {
       X = X || {};
-      var key = (scope || scopeOf()) + ':' + label, hex = value && /^#[0-9a-f]{6}$/i.test(value) ? value : null, dr = drafts[key];
+      var key = (scope || scopeOf()) + ':' + (labelOf(label).key || labelOf(label).text), hex = value && /^#[0-9a-f]{6}$/i.test(value) ? value : null, dr = drafts[key];
       var pal = S.palette, ink = pal === 'any' ? [] : S.PALETTES[pal] || S.INKS, pre = X.preset && /^#[0-9a-f]{6}$/i.test(X.preset) ? X.preset : null;
       var same = function (a, b) { return !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase(); };
       return mk({ label: label, isColor: true, value: hex || '#ffffff', on: function (e) { delete drafts[key]; onv(e.target.value); },
@@ -1193,7 +1212,8 @@
       : f.isCanvas ? h('canvas', { ref: f.ref, width: f.w, height: f.h, onMouseDown: f.onDown, onMouseMove: f.onMove, title: f.tip, className: 'st-cv', style: { width: f.css + 'px', height: f.css + 'px' } })
       : f.isNote ? h('span', { className: 'st-tip', title: f.note }, 'ⓘ') : null;
     return h('div', { className: cx('st-row', f.rowCls), 'data-a': f.anchor },
-      h('label', { title: f.tip || f.label }, f.label, f.tip ? h('span', { className: 'st-tip' }, 'ⓘ') : null,
+      h('label', { title: f.tip || f.label }, f.label, tagShown(f.tag, f.label) ? h('small', { className: 'st-etag' }, tagShown(f.tag, f.label)) : null,
+        f.tip ? h('span', { className: 'st-tip' }, 'ⓘ') : null,
         f.hasLink ? h('span', { onClick: f.relink, title: f.linkTip, style: { color: f.linkFg, cursor: f.linkCursor } }, f.linkText) : null),
       h('div', { style: { minWidth: 0 } }, ctl, h('div', { className: 'st-cname' }, f.isRange ? capUnder : f.isColor && f.valText === f.hexText ? '' : f.valText)),
       h('div', { className: 'st-val', title: f.valText }, f.valText),
@@ -1219,7 +1239,8 @@
     return h('div', { className: 'st-fields' }, out.map(function (f, i) {
       if (f.isHead) shut = !!(f.fold && !f.fold.open);
       if (f.isHead) return h('div', { key: i, className: cx('st-sec', f.fold ? 'st-fold' : '', f.fold && !f.fold.open ? 'shut' : ''), 'data-a': f.anchor, title: f.tip || '',
-        onClick: f.fold ? f.fold.toggle : undefined }, f.fold ? h('i', null, f.fold.open ? '▾' : '▸') : null, f.label, f.tip ? h('span', { className: 'st-tip' }, 'ⓘ') : null);
+        onClick: f.fold ? f.fold.toggle : undefined }, f.fold ? h('i', null, f.fold.open ? '▾' : '▸') : null, f.label,
+        tagShown(f.tag, f.label) ? h('small', { className: 'st-etag' }, tagShown(f.tag, f.label)) : null, f.tip ? h('span', { className: 'st-tip' }, 'ⓘ') : null);
       if (shut) return null;
       if (!f.isRow) return null;
       return h(FieldRow, { key: i, f: Object.assign({}, f, { rowCls: f.isRange ? 'rng' : f.rowCls != null ? f.rowCls : 'wide' }) });
@@ -1231,7 +1252,8 @@
    * parent, the selection, the arrows, the eye, the row's explanation as its tooltip.
    * items: [{id, parent, band, label, movable}] in display order. o:
    *   sel (the selected row id), heads ({band: label}), dragging (the dragged row id),
-   *   icon(it), note(it), tag(it), warn(it), num(it) -> text (num: the part's '#n', as the
+   *   icon(it), note(it), tag(it), etag(it), warn(it), num(it) -> text (etag: the engine's own
+   *   name for the row's kind, drawn grey when it differs from the label; num: the part's '#n', as the
    *   inspector's pickers name it, printed before the label), hidden(it) -> bool,
    *   move(id, dir) -> {ok, reason}, onMove(id, dir), pick(it), eyeTip(it), toggleEye(it),
    *   drag: {start(it, e), over(e, it), drop(it, e), end()} */
@@ -1246,7 +1268,7 @@
       var up = it.movable ? o.move(it.id, -1) : none, dn = it.movable ? o.move(it.id, 1) : none;
       var hidden = !!call(o.hidden, it, false), on = o.sel === it.id, warn = call(o.warn, it, ''), depth = depthOf(it);
       rows.push({ id: it.id, parent: it.parent || null, isHead: false, isRow: true, label: it.label, num: call(o.num, it, ''), warn: warn ? ' ⚠' : '', icon: call(o.icon, it, '•'),
-        cls: (on ? 'on' : '') + (it.parent ? ' child' : '') + (o.dragging === it.id ? ' dragging' : ''), indent: 14 * depth, tag: call(o.tag, it, ''),
+        cls: (on ? 'on' : '') + (it.parent ? ' child' : '') + (o.dragging === it.id ? ' dragging' : ''), indent: 14 * depth, tag: call(o.tag, it, ''), etag: tagShown(call(o.etag, it, ''), it.label),
         note: call(o.note, it, ''),
         tip: it.movable ? 'Drag onto another layer, or use the arrows' : (o.move(it.id, 1).reason || ''),
         pad: 6 + 16 * depth, weight: 400, op: hidden ? 0.45 : 1, bg: on ? '#1f3a5f' : 'transparent', edge: on ? '#58a6ff' : 'transparent',
@@ -1286,7 +1308,7 @@
           if (!r.isRow) return null;
           return h('div', { key: r.id || i, className: cx('st-lr', r.cls), draggable: r.drag, onDragStart: r.dragStart, onDragOver: r.dragOver, onDrop: r.drop, onDragEnd: r.dragEnd, onClick: r.pick, title: r.title, style: { marginLeft: r.indent + 'px', opacity: r.op } },
             h('span', { className: 'st-ic' }, r.icon),
-            h('span', { className: 'st-nm', style: { fontWeight: r.weight } }, r.num ? h('b', { className: 'st-lnum' }, r.num) : null, r.label, h('span', { className: 'st-warn' }, r.warn), h('small', null, r.tag)),
+            h('span', { className: 'st-nm', style: { fontWeight: r.weight } }, r.num ? h('b', { className: 'st-lnum' }, r.num) : null, r.label, r.etag ? h('small', { className: 'st-etag' }, r.etag) : null, h('span', { className: 'st-warn' }, r.warn), h('small', null, r.tag)),
             h('span', { className: 'st-acts' },
               h('button', { className: 'st-mini', onClick: r.up, title: r.upTip, style: { opacity: r.upOp, visibility: r.arrows } }, '↑'),
               h('button', { className: 'st-mini', onClick: r.down, title: r.downTip, style: { opacity: r.downOp, visibility: r.arrows } }, '↓'),

@@ -123,6 +123,9 @@ check-editor:
 	$(PYTHON) tools/host_weather_fx_test.py
 	@# the hub's map tool (maps@1) against tools/orbmap.py's bytes and orb_map_raster.c's pixels
 	$(PYTHON) tools/host_orbmap_js_test.py
+	@# the data files (words, templates, depth) are data: the strict shape, the keys, the limits,
+	@# and every hostile fixture refused for its reason (clock-bench-phase1-design §4.5)
+	$(NODE) tools/orb-manager/web/runtime/_selftest/data-lint.js
 	@# the studio kit's own suite, node alone: the SVG rules' byte half, since node has no XML parser
 	cd tools/orb-manager/web/runtime/_selftest && $(NODE) headless-studio.test.js
 	@# and the same rules' full answer sheet, the shared vectors file, in a headless Chromium

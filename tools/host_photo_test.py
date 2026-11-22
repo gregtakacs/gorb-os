@@ -41,6 +41,11 @@ for _p in (FMT_C, FMT_H, JSON_C, SD_C):
         sys.exit("missing " + _p + " — the checks below have no fallback")
 
 INC = [P("main", "gallery"), P("main", "art"), P("main", "app"), P("main", "sd")]
+# §71 ruling 2: orb_photo.c asks orb_photo_tree.h which directory entries are the engine's own, so
+# the engine build carries the builder and the slug rule it judges with. main/page is on the path
+# for that header alone.
+PAGE_INC, TREE_C, RULES_C = P("main", "page"), P("main", "gallery", "orb_photo_tree.c"), \
+    P("main", "page", "orb_page_rules.c")
 
 fails = 0
 checks = 0
@@ -5312,8 +5317,11 @@ def ck_albums_os(ed):
         return ed.kv(ed.ask(cmd))
 
     # ---- the descent's one rule (dirkind): ALBUM 1, SKIP 2, OTHER 3 -------------------
-    for nm, want in ((".", 2), ("..", 2), ("Beach", 1), ("IMG 1.jpg", 1),
-                     ("._Beach", 3), ("Bad*Name", 3), ("..x", 3), ("a.jpg.tmp", 1)):
+    # §71 ruling 2: the tree's own two dot folders are the engine's, so they join "."
+    # and ".." in silence rather than landing in folders_bad.
+    for nm, want in ((".", 2), ("..", 2), (".cache", 2), (".up", 2), ("Beach", 1),
+                     ("IMG 1.jpg", 1), ("._Beach", 3), ("Bad*Name", 3), ("..x", 3),
+                     ("a.jpg.tmp", 1)):
         got = ed.ask("dirkind %s" % nm).split(" ")[1]
         check(int(got) == want, "dirkind %s is %d: %s" % (nm, want,
               "a folder the descent opens" if want == 1 else
@@ -6985,10 +6993,10 @@ def build_engine(tmp, exe, csrc=None):
     with open(os.path.join(stub, "esp_err.h"), "w") as f:
         f.write(ESP_FIX)
     args = ["gcc", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE",
-            "-DORB_PHOTO_HOST_TEST", "-fsanitize=address"]
+            "-DORB_PHOTO_HOST_TEST", "-fsanitize=address", "-I", PAGE_INC]
     for i in INC:
         args += ["-I", i]
-    r = subprocess.run(args + ["-I", stub, drv, csrc or PHOTO_C, FMT_C, JSON_C,
+    r = subprocess.run(args + ["-I", stub, drv, csrc or PHOTO_C, TREE_C, RULES_C, FMT_C, JSON_C,
                                "-lm", "-o", exe],
                        capture_output=True, text=True)
     return r.stderr if r.returncode else ""

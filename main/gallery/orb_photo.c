@@ -20,6 +20,7 @@
 #include "orb_photo.h"
 
 #include "orb_disc.h"            /* gal2 §4.5: a read plane expands in place */
+#include "orb_photo_tree.h"      /* §71 ruling 2: the engine's own two folders, by their one name */
 
 /* Whether the encoder's own allocations keep their internal preference: G0's encmem=int
  * knob, and the one thing the wrap pair below reads. Both worlds define it. */
@@ -759,11 +760,16 @@ int orb_fx_walk_name(const char *name, int is_dir)
  * ORB_GAL_DIR_ALBUM: descend one level. ORB_GAL_DIR_SKIP: "." and "..", silence.
  * ORB_GAL_DIR_OTHER: not an album — skipped, tallied in folders_bad, and no
  * second rule is invented: the name passes or fails gal_photo_name_ok exactly
- * as a photo's name does, so "." ".." and every hidden or mangled name fails it. */
+ * as a photo's name does, so "." ".." and every hidden or mangled name fails it.
+ * §71 ruling 2: a photo app's tree carries two folders of the engine's own under
+ * its slug, the cache and the upload staging; the walk skips those in the same
+ * silence as "." and ".." — never an album, and never one of the bad folders the
+ * page is told about. */
 int orb_fx_walk_dir_kind(const char *name)
 {
     if (name == NULL || name[0] == '\0') return ORB_GAL_DIR_OTHER;
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return ORB_GAL_DIR_SKIP;
+    if (orb_photo_tree_engine_dir(name)) return ORB_GAL_DIR_SKIP;
     if (!gal_photo_name_ok(name)) return ORB_GAL_DIR_OTHER;
     return ORB_GAL_DIR_ALBUM;
 }

@@ -125,6 +125,8 @@ idf_component_register(
         # card's formats and the merge. No IDF include in it, so tools/host_photo_test.py compiles
         # it as it stands; nothing calls it until gal1-3 and gal1-4.
         "gallery/orb_photo_fmt.c"
+        # §71 ruling 2: the slug-to-folder builder, pure; host_photo_tree_test.py compiles it
+        "gallery/orb_photo_tree.c"
         # gal3-design §5: the route parsing — the query, the name and part rules, the body gate,
         # the crop body, the list's row. No IDF include either, so tools/host_photo_http_test.py
         # compiles it as it stands; nothing calls it until gal3-4 and gal3-5's handlers.

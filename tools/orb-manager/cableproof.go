@@ -277,6 +277,12 @@ func (s *Server) proveCables(ctx context.Context) {
 	if s.prover == nil || s.prover.ping == nil || s.cables == nil {
 		return
 	}
+	// The PING opens the lead, and on USB-Serial-JTAG the open is a DTR/RTS edge the
+	// ROM's auto-reset reads: free to the hub, not to the board. -probe-cables=false
+	// refuses it with the rest of the unasked opens.
+	if !s.mayTouchCablesUnasked() {
+		return
+	}
 	seen, cerr := s.cables.refresh(time.Now())
 	// A sweep that could not enumerate is a bench nobody re-read. Working from the
 	// last known set would ping a cable that may already carry another board.
@@ -320,6 +326,11 @@ func (s *Server) proveCables(ctx context.Context) {
 // this a few log-free returns; the ten-second probe folds the same stamp anyway.
 func (s *Server) rereadCableAfterUpdate(mac string) {
 	if mac == "" || s.cables == nil || s.prover == nil || s.prover.ping == nil {
+		return
+	}
+	// The update went over Wi-Fi; nobody asked for the cable. With -probe-cables=false
+	// the ten-second status probe reads the new stamp instead.
+	if !s.mayTouchCablesUnasked() {
 		return
 	}
 	if s.lonely != nil && s.lonely.has(mac) {

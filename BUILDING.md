@@ -71,6 +71,7 @@ make hub                                  # tools/orb-manager/bin/orb-manager
 make -C tools/orb-manager run             # build and open the app window
 make -C tools/orb-manager run ARGS=--no-window   # serve on 127.0.0.1:3779, no window
 make web                                  # tools/orb-manager/bin/web/orb-web-<version>.tar.gz
+make runtimes                             # tools/orb-manager/bin/runtimes/orb-runtimes-<version>.zip
 make check-web                            # that file's editors, in headless Chromium
 ```
 
@@ -135,6 +136,34 @@ make -C tools/orb-manager firmware        # build/ -> internal/firmware/bundle/o
 The hub suite refuses a bundle that disagrees with a `build/` directory beside it, so a
 stale bundle cannot slip past `make check` on a machine that has built the firmware.
 
+A published release ships the same artifact as the asset `orb-firmware-<version>.zip`.
+`orbpack` adds the `flash.json` plan member when both paths under `-images` and
+`-storage` are given — the pair is what makes a plan honest, so one flag without the
+other is a refusal, not a warning — and the reader-side contract for the file lives in
+[docs/firmware-release-file.md](docs/firmware-release-file.md).
+
+### Signing on the bench
+
+Tests sign with the fixture keys, and a bench build can too. Point the trusted list at
+the fixture dir and sign an image the same way CI does — never committing the result of
+the first line, and never putting a test key under `keys/`:
+
+```sh
+python3 tools/make_trusted_keys.py --keys-dir tests/fixtures/keys/trusted \
+  --out main/sign/orb_trusted_keys.c          # generated list: do not commit this
+python3 tools/orbsign.py sign-image \
+  --key tests/fixtures/keys/private/TEST-ONLY-release-a.pem \
+  build/gorb-os.bin /tmp/bench-signed.bin
+python3 tools/orbsign.py verify-image /tmp/bench-signed.bin \
+  --keys-dir tests/fixtures/keys/trusted      # ok release <id>
+git checkout -- main/sign/orb_trusted_keys.c  # back to the real pinned list
+```
+
+Bench signing of whole bundles and shelf apps works the same way with `sign-bundle` and
+`sign-app`; `verify-bundle` refuses an unsigned file (exit 3) and a key that is not in
+the directory it is given (`untrusted`), which is the tool telling the truth about a
+toy key. Production keys, their secrets and their rotation: RELEASING.md, "Signing (K1)".
+
 ## The default theme
 
 The theme every new orb receives is `tools/orb-manager/themes/skeleton.orbtheme`, baked
@@ -174,9 +203,12 @@ Two workflows live in `.github/workflows/`:
 ## Cutting a release
 
 A release is the hub executable for three platforms, with the current firmware, the shelf
-apps and the default theme built in, plus `orb-sdk-<version>.tar.gz` for app developers
-and `orb-web-<version>.tar.gz` (the runtime, the shelf and the editor API fixtures, loose)
-for a site hosting the editors.
+apps and the default theme built in, plus `orb-sdk-<version>.tar.gz` for app developers,
+`orb-firmware-<version>.zip` for flashing a board over USB, and
+`orb-runtimes-<version>.zip` (every editor runtime the hub serves, the migration runner and
+the editor API contract) for a site hosting the editors. `orb-web-<version>.tar.gz` is built
+by the same run and kept as its `web-release` artifact, not attached: see
+[RELEASING.md](RELEASING.md).
 
 1. **Firmware.** If `main/` changed since the last release, bump `version.txt`, run
    `idf.py reconfigure && idf.py build`, check it on a board, then run

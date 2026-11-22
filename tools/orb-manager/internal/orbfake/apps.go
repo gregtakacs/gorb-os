@@ -9,6 +9,7 @@
 package orbfake
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 )
 
 // Header words the double reads, mirrored from orb_app_manifest.h's enum and spelled once
@@ -136,6 +139,42 @@ type CardApp struct {
 	// lets the hub answer "is the copy on this dial the copy on my shelf" without shipping
 	// either file anywhere, and the whole of the Apps face's update wording.
 	Version string
+	// InstalledVersion is the stamp the SLOT carries — what the installed row reports
+	// as its `version`, and the left side of K1's order. A card row's Version is the
+	// container on the card, which an upload may replace at any moment without the
+	// dial installing a thing; the two only coincide the instant an install lands. An
+	// install records them together, and a fixture that seeds an installed row by hand
+	// leaves this empty to mean "the row's stamp is the file's stamp", which is what
+	// every pre-K1 fixture believed.
+	InstalledVersion string
+	// Sig, SigRole and Held are the slot's seal as K1-3 records it: the check's word
+	// at install time ("signed", "dev", "legacy", "held"), the verifying key's role for
+	// a signed row ("release" or "app"), and the load rule's sentence for a row it
+	// would not start. The double cannot run the checker, so it holds what the install
+	// earned and what a fixture files, and derives the one word the boot rule owns: a
+	// dev-sealed row on a boot with developer mode off reads `held`, because that is
+	// what the boot rule does to it. Empty Sig on a card row means a container this orb
+	// sealed before K1, which is `legacy`.
+	Sig     string
+	SigRole string
+	Held    string
+
+	// sha is the SHA-256 of the exact container bytes last stored for this row — the
+	// double's stand-in for the firmware's byte comparison (orb_app_install.c's
+	// app_upload_bytes_identical). Unexported on purpose: it is not part of any JSON
+	// the double serves, only the rule the upload door decides on. A row this field is
+	// zero on (a hand-seeded fixture, or anything before an upload) reads as "different"
+	// from any real container, so a first upload over it still needs overwrite.
+	sha [sha256.Size]byte
+}
+
+// slotVersion is the installed row's declared stamp: what the slot was built from, not
+// what the card currently holds. See InstalledVersion.
+func (a *CardApp) slotVersion() string {
+	if a.InstalledVersion != "" {
+		return a.InstalledVersion
+	}
+	return a.Version
 }
 
 // builtInSlugs is the device's own inside-the-firmware set. Since D36 (v1.1.20)
@@ -381,7 +420,12 @@ func (o *Orb) serveApps(w http.ResponseWriter) {
 		for _, s := range o.Owed {
 			q = append(q, strconv.Quote(s))
 		}
-		owed = `,"restart_owed":[` + strings.Join(q, ",") + `],"try_stem":"","try_why":""`
+		// The install witness, not the theme one: h_apps_list names the slug, the
+		// sentence and (i6-1) the refusal's code right after it, and GET /api/v1/sd keeps
+		// its own pair untouched by this.
+		owed = `,"restart_owed":[` + strings.Join(q, ",") + `],"try_stem":` +
+			strconv.Quote(o.tryStem) + `,"try_why":` + strconv.Quote(o.tryStemWhy) +
+			`,"try_error":` + strconv.Quote(o.tryStemCode)
 	}
 	writeJSON(w, 200, fmt.Sprintf(
 		`{"mounted":true,"card":%q,"count":%d,"apps":[%s],"installed":[%s]%s%s}`,
@@ -456,14 +500,16 @@ func (o *Orb) installedJSONLocked() string {
 			ids = append(ids, strconv.Quote(id))
 		}
 		slices.Sort(ids)
-		tail := built + "}"
+		sig, sigRole, held := o.sealWordsLocked(a)
+		tail := built + sig + sigRole + held + "}"
 		if a.Builtin {
-			tail = built + fmt.Sprintf(`,"compiled":true,"reason":"%s"}`, jsonSafe(a.Why))
+			tail = built + fmt.Sprintf(`,"compiled":true,"reason":"%s"%s}`, jsonSafe(a.Why), sig)
 		} else {
 			tail = built + fmt.Sprintf(`,"geom_crc":%d,"code_crc":%d,"code_size":%d,"serial":%d,`+
-				`"editor_crc":%d,"version":"%s","secrets":[%s]}`,
-				a.GeomCRC, a.CodeCRC, a.CodeSize, a.Serial, editorCRC(a.Editor), jsonSafe(a.Version),
-				strings.Join(ids, ","))
+				`"editor_crc":%d,"version":"%s","secrets":[%s]%s%s%s}`,
+				a.GeomCRC, a.CodeCRC, a.CodeSize, a.Serial, editorCRC(a.Editor),
+				jsonSafe(a.slotVersion()),
+				strings.Join(ids, ","), sig, sigRole, held)
 		}
 		rows = append(rows, fmt.Sprintf(
 			`{"slug":%q,"title":%q,"slot":%d,"caps":%q,"period_ms":%d,"n_settings":%d,`+
@@ -533,12 +579,160 @@ func quotedList(csv string) string {
 	return strings.Join(out, ",")
 }
 
-// serveAppInstall mirrors h_apps_install. A bad or missing id is a 400 and a running card
+// sealWordsLocked formats K1-3's three seal cells for one row exactly as
+// apps_send_installed does: `sig` always, `sig_role` for a signed row alone, and `held`
+// only for a row the load rule would not start. A built-in was never a container, so its
+// word is the fixed "builtin" and it can be neither signed nor held.
+//
+// Two derivations are the device's own rather than a fixture's, and both are the point of
+// carrying the words at all: a sealed row whose seal the boot rule does not allow to run
+// reports `held` with that rule's sentence, and a card row with no recorded seal reports
+// `legacy` — the state every orb this double stood in for before K1 was actually in.
+func (o *Orb) sealWordsLocked(a *CardApp) (sig, role, held string) {
+	word, why := a.Sig, a.Held
+	if a.Builtin {
+		return `,"sig":"builtin"`, "", ""
+	}
+	if word == "" {
+		word = "legacy"
+	}
+	if word == "dev" && !o.deviceLocked().DevMode {
+		// orb_app_install_resolve_boot's ORB_LOAD_HELD_DEV: the row registers, the
+		// module never starts, and the reason is the sentence below.
+		word, why = "held", "needs developer mode"
+	}
+	if word == "signed" {
+		r := a.SigRole
+		if r != "release" {
+			r = "app"
+		}
+		role = `,"sig_role":"` + r + `"`
+	}
+	if word == "held" {
+		if why == "" {
+			why = "no recorded signature check"
+		}
+		held = `,"held":"` + jsonSafe(why) + `"`
+	}
+	return `,"sig":"` + word + `"`, role, held
+}
+
+// AppInstallCodes is every code word orb_app_install.c records for a refused install
+// (i6-1 §2), with the status h_apps_install answers when the refusal is decided before the
+// copy. A 0 marks a kind decided only after the door has answered — the knob's outcome, a
+// flash failure — which reaches a caller in the apps list's try_error and never in a reply.
+// no_room is both: install_decide refuses before the copy (507), a full registry after it.
+// confirm_busy is both too (F14): another card on the glass is refused before the knob card is
+// promised (409, the OTA door's word); a card that beats the ask by a moment reaches try_error.
+//
+// The double answers every refusal through this table (installRefusalLocked), so the set
+// here is the set it can answer; firmware_contract_test.go holds it equal to the C source.
+// The double has no partition, no allocator and no flash, so it never reaches the
+// no_app_storage, no_memory, bad_file, install_failed and flash arms by itself: they are
+// listed because a test may file one with SetInstallRefusal and the reply must then be the
+// firmware's shape.
+var AppInstallCodes = map[string]int{
+	"no_app_storage":          503,
+	"not_found":               404,
+	"bad_file":                422,
+	"no_memory":               503,
+	"same_version":            409,
+	"signature":               403,
+	"no_room":                 507,
+	"install_failed":          500,
+	"confirm_busy":            409,
+	"downgrade_not_confirmed": 0,
+	"changed_while_asking":    0, // F13: the file or the row moved while the knob was asked
+	"flash":                   0,
+}
+
+// installRefusal is a refusal a test filed with SetInstallRefusal: the code word and the
+// ladder's sentence. The zero value files nothing.
+type installRefusal struct {
+	code, why string
+}
+
+// installVerdict is one run of the K1 ladder over a card row: the refusal it reached
+// before the copy (code and sentence, plus the verdict or the incoming stamp the reply
+// carries beside them), or the knob card it raised and that card's outcome, or the seal an
+// accepted install earns.
+type installVerdict struct {
+	code, why string // a refusal before the copy; "" when none
+	verdict   string // code "signature": unsigned | damaged | tampered
+	version   string // code "same_version": the incoming stamp
+
+	ask      bool   // the knob card went up: the door answers confirming
+	from, to string // the installed stamp and the incoming one, when ask
+	// lateCode and lateWhy are a refusal reached after the door's decision: the knob card's
+	// outcome (cancelled, timed out), or a filed refusal behind the card or behind the
+	// copy. They reach the caller only through try_*: the door has already answered.
+	lateCode, lateWhy string
+
+	seal string // the seal an accepted install records
+}
+
+// jsonStr is one JSON string literal, escaped the way the firmware's json_put escapes its
+// values (quote, backslash, control characters) and nothing more: a title with an accent
+// travels as itself.
+func jsonStr(s string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// installRefusalLocked files a refusal where the firmware files it — try_stem, try_why and
+// try_error, the pair the hub reads off the next listing and the code beside it — and
+// returns the reply h_apps_install sends for it, or status 0 for a kind only try_error
+// carries. The body is orb_app_answer_reply's: error, stem, the one extra key the code
+// carries (version for same_version, verdict for signature), then detail.
+func (o *Orb) installRefusalLocked(stem, slug, code, why, extraKey, extraVal string) (int, string) {
+	o.tryStem, o.tryStemWhy = slug, why
+	o.tryStemCode = code
+	status := AppInstallCodes[code]
+	if status == 0 {
+		return 0, ""
+	}
+	extra := ""
+	if extraKey != "" {
+		extra = `,"` + extraKey + `":` + jsonStr(extraVal)
+	}
+	return status, `{"error":` + jsonStr(code) + `,"stem":` + jsonStr(stem) + extra +
+		`,"detail":` + jsonStr(why) + `}`
+}
+
+// SetInstallRefusal files a refusal every install reaches once the version order, the
+// seal and the knob have passed, for the kinds the double cannot reach by itself (a
+// settings table that would not unpack, a full dial, a flash write that failed): code is
+// one of AppInstallCodes, why the ladder's sentence, and "" clears it. Where it lands is
+// where the firmware's checks after the seal land: with no knob card it is the door's
+// answer when its kind has a status (507 no_room, 422 bad_file, …); behind a knob card,
+// or for a kind with no status (flash), the door has already answered and the refusal is
+// in try_* only. An unknown code files install_failed, the firmware's default kind.
+// same_version and signature are not filed here: the double reaches them from the row's
+// stamps and from SetRefuseSignature, with the version or verdict each reply carries.
+func (o *Orb) SetInstallRefusal(code, why string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, ok := AppInstallCodes[code]; code != "" && !ok {
+		code = "install_failed"
+	}
+	o.installRefuse = installRefusal{code: code, why: why}
+}
+
+// serveAppInstall mirrors h_apps_install after F7 (i6-1): the door posts the job and
+// answers with the job's first decision. A bad or missing id is a 400 and a running card
 // job is a 409 rather than a 422 — the app may be perfectly installable and the answer is
-// to wait for the first copy and reload. The interesting case is a well-formed stem that
-// names no container: orb_app_install_post only validates the name and queues the job, so
-// the device genuinely does not yet know it will fail and answers 200 installing. The
-// double reproduces that; the failure shows up on the next listing instead of here.
+// to wait for the first copy and reload. A refusal decided before the copy is the
+// refusal's own status and code with the ladder's sentence (§4 of the i6-1 spec); the
+// knob card going up is 200 confirming, and its outcome lands in try_* only, because the
+// door has already answered; every check passed is 200 installing with "checked":true.
+// The double decides at once, so it never answers the firmware's "checked":false (a job
+// slower than the door's 3 s wait).
+//
+// Every post clears the last outcome first, as orb_app_install_post does before it queues
+// — the busy answer included, since the firmware clears before orb_jobs_post refuses.
 func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 	stem := r.URL.Query().Get("id")
 	if !sdNameOK(stem) {
@@ -546,8 +740,10 @@ func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.tryStem, o.tryStemWhy = "", ""
+	o.tryStemCode = ""
 	if o.Busy {
-		o.mu.Unlock()
 		writeJSON(w, 409, `{"error":"a card job is already running"}`)
 		return
 	}
@@ -558,13 +754,66 @@ func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	o.mu.Unlock()
-	writeJSON(w, 200, fmt.Sprintf(`{"state":"installing","stem":%q}`, jsonSafe(stem)))
 	if row == nil {
-		return // queued; the job that runs after this reply is what learns the truth
+		// open_verified_stem's walk found nothing by that name: nothing erased, and the
+		// try pair names the stem the caller asked for, because there is no row to name.
+		code, body := o.installRefusalLocked(stem, stem, "not_found", "no such app on the card", "", "")
+		writeJSON(w, code, body)
+		return
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	// K1-3's ladder, in the firmware's order: an identical version is refused BEFORE any
+	// signature work (a reinstall of what the dial runs earns no check), the check comes
+	// next, and the knob last — the owner decides with the seal known, and a refusal
+	// costs no erase.
+	v := o.installGateLocked(row)
+	if v.code != "" {
+		key, val := "", ""
+		switch v.code {
+		case "same_version":
+			key, val = "version", v.version
+		case "signature":
+			key, val = "verdict", v.verdict
+		}
+		code, body := o.installRefusalLocked(stem, row.Slug, v.code, v.why, key, val)
+		writeJSON(w, code, body)
+		return
+	}
+	if v.ask {
+		// The decision the door answers with is the card going up; what the hand did with
+		// it is the job's to record. The double's hand answered inside the gate, so the
+		// outcome is filed before the reply is written, which is the order a caller that
+		// polls after the reply sees on the device too.
+		reply := `{"state":"confirming","stem":` + jsonStr(stem) + `,"from":` + jsonStr(v.from) +
+			`,"to":` + jsonStr(v.to) + `}`
+		if v.lateCode != "" {
+			o.installRefusalLocked(stem, row.Slug, v.lateCode, v.lateWhy, "", "")
+		} else {
+			o.landInstallLocked(row, stem, v.seal, r.URL.Query().Get("defer") == "1")
+		}
+		writeJSON(w, 200, reply)
+		return
+	}
+	if v.lateCode != "" {
+		// Every check passed and the copy began, so the door said installing; what failed
+		// after that is the ledger's to say.
+		o.installRefusalLocked(stem, row.Slug, v.lateCode, v.lateWhy, "", "")
+	} else {
+		o.landInstallLocked(row, stem, v.seal, r.URL.Query().Get("defer") == "1")
+	}
+	writeJSON(w, 200, `{"state":"installing","stem":`+jsonStr(stem)+`,"checked":true}`)
+}
+
+// landInstallLocked is the copy an accepted install makes: the seal and the slot's stamp,
+// and the row's place in the live-landing and deferred-restart rules. The try pair stays
+// empty — the post cleared it, and a success writes nothing there.
+func (o *Orb) landInstallLocked(row *CardApp, stem, seal string, deferred bool) {
+	if seal != "" {
+		// The seal this install earned, and the slot's stamp, which moves with the copy
+		// that went into it. Without the second half an installed row and the file on
+		// the card could never disagree, which is the one state K1's order needs to see.
+		row.Sig, row.SigRole = seal, "app"
+		row.InstalledVersion = row.Version
+	}
 	// §63 on a step C double: the row this call replaces decides the whole answer. No row, or
 	// a row that was not built, is a NEW app — it lands live, owes nothing even under
 	// ?defer=1, and its load is what BuiltPolls keeps in flight. A row already built is an
@@ -582,9 +831,106 @@ func (o *Orb) serveAppInstall(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if r.URL.Query().Get("defer") == "1" && !o.NoDefer && !row.Failed && !slices.Contains(o.Owed, stem) {
+	if deferred && !o.NoDefer && !row.Failed && !slices.Contains(o.Owed, stem) {
 		o.Owed = append(o.Owed, stem)
 	}
+}
+
+// installGateLocked is orb_app_install's K1 ladder for one card row, in the firmware's
+// order and in its words: the version order first (an identical reinstall costs no
+// check), the seal check next, the knob next, so the owner answers the downgrade knowing the signature, and the
+// checks a test filed with SetInstallRefusal last. The sentences are orb_app_install.c's verbatim — a hub test that reads one out of a reply
+// or the ledger is testing the device's copywriting, and it breaks when this file invents
+// its own.
+//
+// The double cannot run k1-1's checker, so the seal it records for an accepted install
+// is the word the checker would have written for the fixture in front of it, and
+// `RefuseSignature` is the verdict a test files for the one it wants refused. The app
+// checker has three refusing verdicts (ORB_SIG_UNSIGNED, _DAMAGED, _TAMPERED): a key the
+// orb does not trust is ORB_SIG_UNSIGNED to it, so "untrusted" and any word the double does
+// not know read as unsigned. An unsigned trailer under developer mode is the interesting
+// pair: the install is allowed and the row comes back `dev`, which is the seal the next
+// boot holds when the mode is off again.
+func (o *Orb) installGateLocked(a *CardApp) installVerdict {
+	d := o.deviceLocked()
+	var v installVerdict
+	if a.Installed {
+		// The left side is the SEAL's stamp: a K1 install records InstalledVersion when it
+		// writes the seal, and a row without one is a pre-K1 install — a device that never
+		// ran this gate is modelled by skipping it, not by comparing the row against the
+		// file the same press just uploaded, which would refuse every pre-K1 reinstall as
+		// identical to bytes it did not order.
+		if installed, incoming := a.InstalledVersion, a.Version; installed != "" && incoming != "" {
+			switch firmware.Order(installed, incoming) {
+			case firmware.OrderIdentical:
+				title := a.Title
+				if title == "" {
+					title = a.Slug
+				}
+				return installVerdict{code: "same_version", version: incoming,
+					why: title + " " + incoming + " is already installed"}
+			case firmware.OrderAsk:
+				v.ask, v.from, v.to = true, installed, incoming // the knob answers below, after the check
+			}
+		}
+	}
+	switch d.RefuseSignature {
+	case "":
+		v.seal = "signed"
+	case "damaged":
+		return installVerdict{code: "signature", verdict: "damaged",
+			why: "the app's signature block is damaged: the trailer's checksum does not match its bytes"}
+	case "tampered":
+		return installVerdict{code: "signature", verdict: "tampered",
+			why: "the app's signature does not match it: the file changed after it was signed"}
+	default: // "unsigned", "untrusted", and any other word: ORB_SIG_UNSIGNED
+		if !d.DevMode {
+			return installVerdict{code: "signature", verdict: "unsigned",
+				why: "this app is not signed by a key this orb trusts; " +
+					"turn on developer mode in Settings to install it"}
+		}
+		v.seal = "dev"
+	}
+	// The downgrade, if the order asked for one. A press allows it and logs it before
+	// the act; a turn, a long press, and nobody at the glass all refuse.
+	if v.ask {
+		// The install ask is the same card K1's OTA route raises, and the slot says whether it can
+		// go up at all: any card already on the glass — a held OTA, a pairing, a reset, or this
+		// fixture filing "busy" — is refused BEFORE the door promises a card (F14), 409
+		// confirm_busy with the firmware's sentence, as orb_confirm_would_busy refuses it there.
+		// The firmware's narrow race (a card arriving between that probe and the ask: 200
+		// confirming, then try_error confirm_busy) is not modelled: this gate holds o.mu
+		// throughout, so no card can arrive in between. "hold" is the OTA route's own answer,
+		// and this gate cannot wait for a knob it would wait under o.mu: the card is up for the
+		// length of this call, and the answer is the one an orb with nobody standing at it
+		// gives. ki-2 names this the omission.
+		busy := installVerdict{code: "confirm_busy", why: "another question is on the orb's glass; try again"}
+		if d.KnobAnswer == "busy" {
+			return busy
+		}
+		title, body := appConfirmWords(a.InstalledVersion, a.Version,
+			confirmKind(a.InstalledVersion, a.Version))
+		if !o.confirmBeginLocked(title, body) {
+			return busy
+		}
+		o.confirmEndLocked()
+		switch d.KnobAnswer {
+		case "press":
+			d.Downlog = append(d.Downlog,
+				"app "+a.Slug+" "+a.slotVersion()+" -> "+a.Version)
+		default:
+			v.lateCode, v.lateWhy = "downgrade_not_confirmed", "the older version was not allowed on the orb"
+			return v
+		}
+	}
+	if f := o.installRefuse; f.code != "" {
+		if v.ask || AppInstallCodes[f.code] == 0 {
+			v.lateCode, v.lateWhy = f.code, f.why
+			return v
+		}
+		return installVerdict{code: f.code, why: f.why}
+	}
+	return v
 }
 
 // serveAppFace mirrors h_app_face, the glass door. The gates run in the firmware's
@@ -853,9 +1199,12 @@ func (o *Orb) serveAppUninstall(w http.ResponseWriter, r *http.Request) {
 // serveAppUpload mirrors h_app_upload: 411 with no declared length, 413 refused on the
 // declared length before a byte is read, 409 against a concurrent upload, and the
 // destination taken from the container's own header rather than any caller-supplied name.
-// A theme container is named rather than miscalled — the two magics differ on purpose.
-// The double reads the header words it needs and stops there: it does not check the
-// geometry CRC, so a test that needs a CRC refusal needs a real orb.
+// A duplicate on the same slug follows the firmware's byte-identical rule (bench F3): an
+// identical re-send answers 200 unchanged with nothing written, a differing file is refused
+// 409 without ?overwrite=1 and replaces with it. A theme container is named rather than
+// miscalled — the two magics differ on purpose. The double reads the header words it needs
+// and stops there: it does not check the geometry CRC, so a test that needs a CRC refusal
+// needs a real orb.
 func (o *Orb) serveAppUpload(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength < 0 {
 		writeJSON(w, 411, `{"error":"Content-Length required"}`)
@@ -898,16 +1247,39 @@ func (o *Orb) serveAppUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prev := o.apps[slug]
-	if prev != nil && prev.Stem != "" && r.URL.Query().Get("overwrite") != "1" {
-		writeJSON(w, 409, `{"error":"a different app with that name is already on the card",`+
-			`"overwrite":false}`)
-		return
+	// The upload door's byte-identical rule, following the firmware (bench F3): a
+	// container already on the card is "unchanged" only when its bytes match to the
+	// bit, not when its header merely shares a stamp. The double cannot read the card,
+	// so it keeps the SHA-256 of the bytes last stored under this slug and compares
+	// that. An identical re-send is accepted with no overwrite — exactly the firmware's
+	// ORB_APP_UPLOAD_KEPT — while a differing same-slug file is refused without
+	// overwrite and replaces with it. (Today's firmware never refused an identical
+	// re-send; this double used to, so this also closes that divergence.)
+	sum := sha256.Sum256(body)
+	if prev != nil && prev.Stem != "" {
+		if prev.sha == sum {
+			writeJSON(w, 200, fmt.Sprintf(`{"state":"stored","bytes":%d,"unchanged":true}`, len(body)))
+			return
+		}
+		if r.URL.Query().Get("overwrite") != "1" {
+			writeJSON(w, 409, `{"error":"a different app with that name is already on the card",`+
+				`"overwrite":false}`)
+			return
+		}
 	}
 	up := CardApp{Stem: slug, Slug: slug, Title: headerField(body, wTitle, titleBytes),
 		AppID: hdr[wAppID], Caps: hdr[wCaps], Serial: hdr[wSerial], Period: hdr[wPeriodMs],
 		NSet: hdr[wNSettings], ArtSz: hdr[wArtSize], Bytes: uint32(len(body)),
-		Version: headerField(body, wVersion, versionBytes), Editor: uploadedEditor(body)}
+		Version: headerField(body, wVersion, versionBytes), Editor: uploadedEditor(body),
+		sha: sum}
 	if prev != nil {
+		// A card write replaces the FILE and leaves the slot alone: the dial keeps
+		// running what it installed, which is the whole reason K1's order has two sides
+		// to read. An upload that silently uninstalled its own app would make the
+		// identical version unrefusable through the door that installs it.
+		up.Installed, up.InstalledVersion, up.Built = prev.Installed, prev.InstalledVersion, prev.Built
+		up.Failed, up.OnGlass = prev.Failed, prev.OnGlass
+		up.Sig, up.SigRole, up.Held = prev.Sig, prev.SigRole, prev.Held
 		*prev = up
 	} else {
 		o.apps[slug] = &up

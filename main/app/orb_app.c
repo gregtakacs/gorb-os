@@ -1330,6 +1330,26 @@ bool orb_app_share_gate(bool press)
     return menu_view_share_gate(press);
 }
 
+/* K1-2: the confirm card's answer, installed by the menu screen at its own
+ * init (menu_view_init) rather than named here — the registry links without
+ * naming the view's gate, and a boot whose menu screen failed to build simply
+ * has no card to spend the knob on. */
+static bool (*s_confirm_gate)(int32_t delta, bool press, bool lpress);
+
+bool orb_app_confirm_gate(int32_t delta, bool press, bool lpress)
+{
+    /* K1-2: the confirm card's claim on the knob, the share gate's shape one
+     * tier narrower — the card is the shell's, not the current screen's, so
+     * the router asks the registry and the answer is the view's. False on
+     * every poll that holds no ask, which is every ordinary poll. */
+    return s_confirm_gate ? s_confirm_gate(delta, press, lpress) : false;
+}
+
+void orb_app_install_confirm_gate(bool (*gate)(int32_t, bool, bool))
+{
+    s_confirm_gate = gate;
+}
+
 bool orb_app_has_options(const orb_app_t *app)
 {
     /* Whether an app OFFERS a page is decided by what it declares, not by the

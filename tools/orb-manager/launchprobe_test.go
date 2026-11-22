@@ -316,7 +316,10 @@ func TestAnExpiredOrbAnswerBuysNoImmunity(t *testing.T) {
 // switchable off, because it costs every wired board a reboot at hub start.
 func TestTheLaunchIdentifyIsWiredAndSwitchable(t *testing.T) {
 	src := readFile(t, "main.go")
-	if !strings.Contains(src, `flag.BoolVar(&probeCablesOnLaunch, "probe-cables", true`) {
+	// SA1 step 3 moved every registration out of main's body into newFlagSet, on the FlagSet the
+	// caller hands it, so a test can build the same set and prove a flag is NOT in it. The pin is
+	// the same one this test has always held: the sweep has a flag, and it is on by default.
+	if !strings.Contains(src, `fs.BoolVar(&v.probeCablesOnLaunch, "probe-cables", true`) {
 		t.Error("the launch identify lost its flag or its default-on")
 	}
 	i := strings.Index(src, "if probeCablesOnLaunch {")

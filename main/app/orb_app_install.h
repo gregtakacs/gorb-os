@@ -112,12 +112,53 @@ esp_err_t orb_app_install(const char *stem, char *why, size_t whysz);
  *  half-valid. Returns the number of apps resolved. */
 int orb_app_install_resolve_boot(void);
 
-/* Queue an install onto the worker. ESP_ERR_INVALID_STATE when one is
- * outstanding; ESP_ERR_NO_MEM when the queue refused. defer holds back the reboot a
+/* ==ANSWER-HDR-BEGIN== i6-1 F7: the install door waits a bounded moment for the
+ * job's FIRST decision and answers with it. tools/host_app_install_answer_test.py
+ * lifts this block verbatim between the markers and rewrites the bound to a
+ * test-sized wait. */
+
+/* What the job had decided by the time the door's wait ended. */
+typedef enum {
+    ORB_APP_ANS_PENDING = 0,  /* no decision inside the wait: the job runs on */
+    ORB_APP_ANS_COPYING,      /* every check passed; the slot copy is about to start */
+    ORB_APP_ANS_CONFIRMING,   /* the knob card is going up (K1-3's LAN downgrade ask) */
+    ORB_APP_ANS_REFUSED,      /* refused before anything was erased */
+} orb_app_ans_state_t;
+
+typedef struct {
+    orb_app_ans_state_t state;
+    const char *code;                 /* REFUSED: a static code word (table below); else NULL */
+    int         http;                 /* REFUSED: the status number (403, 404, …) */
+    char        why[128];             /* REFUSED: the ladder's sentence, verbatim (s_try_why's text) */
+    char        version[ORBAPP_VERSION_MAX]; /* same_version: the incoming stamp; CONFIRMING: "to" */
+    char        from[ORBAPP_VERSION_MAX];    /* CONFIRMING: the installed stamp */
+    char        verdict[12];          /* code "signature": "unsigned" | "damaged" | "tampered" */
+} orb_app_answer_t;
+
+#define ORB_APP_ANSWER_WAIT_MS 3000   /* the door's bound; see the spec's Notes */
+
+/* Queue an install onto the worker and wait up to wait_ms for its first decision,
+ * written into *ans (state PENDING when none came). ESP_ERR_INVALID_STATE when one
+ * job is outstanding; ESP_ERR_NO_MEM when the queue refused; ESP_ERR_INVALID_ARG
+ * for a bad stem — ans is untouched on all three. defer holds back the reboot a
  * code install ends in: the stem joins the restart-owed list instead, so a hub
  * updating several apps copies them all and restarts the orb once (owner,
- * 2026-11-09). An install that does not defer reboots when anything is owed. */
-esp_err_t orb_app_install_post(const char *stem, bool defer);
+ * 2026-11-09). An install that does not defer reboots when anything is owed.
+ * ans may be NULL (post and go). */
+esp_err_t orb_app_install_post(const char *stem, bool defer,
+                               orb_app_answer_t *ans, uint32_t wait_ms);
+
+/* The code word of the last failed install (empty after a success or a fresh
+ * post), beside orb_app_install_try_stem()/_try_why(). */
+const char *orb_app_install_try_error(void);
+
+/* Render an answer as h_apps_install's reply: writes the full status line (e.g.
+ * "403 Forbidden") into status and the JSON body into body. Pure: no globals,
+ * host-testable. Returns the body length, or -1 when bodysz is too small (the
+ * caller then answers a fixed 500 body). */
+int orb_app_answer_reply(const orb_app_answer_t *a, const char *stem,
+                         char *status, size_t statussz, char *body, size_t bodysz);
+/* ==ANSWER-HDR-END== */
 
 /* The stems installed with defer since this boot, waiting on a restart to load:
  * up to `max` of them into `out`, and the count owed. A reboot clears the list. */
@@ -199,10 +240,16 @@ void orb_app_install_apply_code(void);
  * (already validated by orbapp_check_header to be FATFS-safe and equal the stem),
  * so no ?name= reaches a path. ?overwrite=1 is the only client decision, and it
  * only governs whether a verified file replaces a DIFFERENT app already filed
- * under the same slug. Duplicate policy matches the theme path byte-for-byte:
- * same slug + same geom_crc/art_crc/serial is accepted idempotently; a different
- * set of bytes under an existing slug is refused with ORB_APP_UPLOAD_E_DUP unless
- * overwrite.
+ * under the same slug. Duplicate policy: an existing file is "unchanged" only when it is
+ * BYTE-IDENTICAL to the one that arrived — same size and every byte — and then the scratch
+ * is dropped and orb_app_upload_end returns ORB_APP_UPLOAD_KEPT (nothing was written; the
+ * card already holds exactly these bytes). The header's identity tuple is a cheap first
+ * test only: a mismatch is already "different" without reading the old bytes, but a match
+ * must still pass the byte comparison, because the tuple cannot see a K1 signature trailer
+ * or any byte the region CRCs do not cover (bench F3: an unsigned container and its signed
+ * twin of the same stamp compared equal and the signed bytes were silently dropped). A
+ * DIFFERENT file under an existing slug is refused with ORB_APP_UPLOAD_E_DUP unless
+ * overwrite=1 replaces it.
  *
  * One upload at a time, holding the one card lock for its whole duration — so
  * orb_app_scan() reports busy instead of blocking the httpd task behind a
@@ -263,8 +310,13 @@ esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t o
  * writer's own worst-case layout. Measured rather than guessed: the writer emits
  * the region at editor_offset(code_off, code_size), so at most one sector of
  * padding separates the two, and the region's cap is ORBAPP_EDITOR_MAX. */
+/* K1-3 grew this by the largest signature trailer a signed container can carry:
+ * TRAILER_MAX (docs/signing.md §3) — a 4-record RSA block, 1700 B, the same
+ * bound orb_sig.c and tools/orbsign.py price. The trailer sits after the editor
+ * region and never installs, so it raises the largest legal FILE exactly as the
+ * editor region did, and the slot's bill is untouched. */
 #define ORB_APP_UPLOAD_MAX  (ORBAPP_GEOM_BYTES_MAX + 0x20000u + \
-                             ORBAPP_EDITOR_MAX + 0x1000u)
+                             ORBAPP_EDITOR_MAX + 0x1000u + 1700u)
 
 esp_err_t orb_app_upload_begin(orb_app_up_t **out);
 esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n);
@@ -273,6 +325,14 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n);
  * Chosen above the ESP common-error range so it cannot collide with an esp_err_t
  * the transport already assigns a meaning to (orb_theme.h:353's rule). */
 #define ORB_APP_UPLOAD_E_DUP  ((esp_err_t)0x0101F3)
+/* The card already holds EXACTLY these bytes under that name (same size, every byte
+ * equal): nothing was written and the scratch was dropped. A success, not a refusal —
+ * the owner's re-send of an unchanged file is idempotent — but distinct from ESP_OK so
+ * h_app_upload can say "unchanged":true and the caller learns no bytes moved. Bench F3
+ * (2026-11-19): an unsigned container and its signed twin share a header, so the old
+ * identity-tuple test called the pair identical and kept the old file; "unchanged" now
+ * means byte-identical, and only this code returns it. */
+#define ORB_APP_UPLOAD_KEPT   ((esp_err_t)0x0101F4)
 esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why);
 void      orb_app_upload_cancel(orb_app_up_t **u);
 

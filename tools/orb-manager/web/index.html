@@ -42,39 +42,13 @@
   when the hub asked it runs no orb: give it one with the New Orb button. Add an orb by its
   address if the hub cannot hear it announce.</p>
 
-  <!-- Orb Manager's own shelf of themes, and the only door onto orb-studio.net (design
-       ruling 32). Both belong to the home view rather than to an orb because neither
-       needs one: the library is the hub's own directory, and an import is baked by the
-       hub's own copy of an app's editor. A theme gets onto a board from that board's
-       Themes tab, which is where Install still lives. -->
+  <!-- Orb Manager's own shelf of themes. It belongs to the home view rather than
+       to an orb because the library is the hub's own directory. A theme gets onto a
+       board from that board's Themes tab, which is where Install still lives. -->
   <section id="mn-libthemes" class="fleet">
     <h3>Theme library</h3>
     <div class="row toolbar">
-      <button id="mn-site-btn" class="ghost" type="button" hidden
-              title="Paste the link of a theme on orb-studio.net. Orb Manager fetches its design, bakes it with its own editor for that app under its shared name (“name by @creator”), and keeps it here. No orb and no sign-in are needed.">Import from orb-studio.net</button>
-      <button id="mn-lib-upload" class="ghost" type="button" hidden
-              title="Send a design from this hub's library to your orb-studio.net account. It lands in your library there under the same name; nothing on the site is changed.">Upload to orb-studio.net</button>
-      <!-- H4: a link minted before designs:write reads designs only, and the one sentence
-           that says so is drawn beside this button rather than in the connect row, because
-           the fact belongs where the refused act was pressed. -->
-      <button id="mn-lib-reconnect" class="ghost" type="button" hidden
-              title="Link this Orb Manager to your orb-studio.net account again, and approve the two scopes">Reconnect</button>
       <span id="mn-lib-state" class="hint"></span>
-    </div>
-    <div class="row" id="mn-site-row" hidden>
-      <input type="url" id="mn-site-link" placeholder="https://orb-studio.net/t/…" spellcheck="false" autocomplete="off" size="44">
-      <button id="mn-site-go" type="button">Import</button>
-      <span id="mn-site-state" class="hint"></span>
-      <span id="mn-site-connect-block" hidden>
-        <button id="mn-site-connect" class="ghost" type="button"
-                title="Link this Orb Manager to your orb-studio.net account so it can read your designs. The hub opens your browser to sign in; nothing here uploads or changes anything on the site.">Connect to orb-studio.net</button>
-        <span id="mn-site-conn" class="hint"></span>
-      </span>
-      <span id="mn-site-designs-block" hidden>
-        <h4 class="hint">My orb-studio.net <span id="mn-site-linked" class="mut"></span></h4>
-        <button id="mn-site-disconnect" class="ghost" type="button">Disconnect</button>
-        <ul id="mn-site-designs" class="themelist"></ul>
-      </span>
     </div>
     <ul id="mn-lib-list" class="themelist"></ul>
     <p class="hint">The themes Orb Manager keeps. Open an orb and its Themes tab to put one on it.</p>
@@ -82,24 +56,8 @@
          differs. The owner had looked for an export in the wrong folder with no answer. -->
     <p class="hint" id="mn-lib-where"></p>
   </section>
-
-  <!-- One Updates list (design §7.6, ruling 26): every update this hub knows about in one
-       place, with a count, whether or not a board is in hand — the Orb Manager row needs
-       no orb at all. It is a catalog, not a second way to act: the per-tab amber buttons
-       stay. Skip this version and Keep my version are the two refusals wired here, and
-       both are remembered in the hub's own state file. Applying a theme update from the
-       site is the next release, so its button is shown disabled rather than missing. -->
-  <section id="mn-updates" class="fleet" hidden>
-    <h3>Updates <span id="mn-updates-count" class="count"></span></h3>
-    <ul id="mn-updates-list" class="themelist"></ul>
-    <span id="mn-updates-state" class="hint"></span>
-    <p class="hint">What this hub could put on an orb, and what the site has newer than what
-    you imported. Skipping hides one version and offers the next one; keeping a theme from
-    orb-studio.net stops Orb Manager ever checking it again, and leaves the theme itself exactly
-    as it is, name included.</p>
-  </section>
 </main>
-
+ 
 <!-- The New Orb dialog: the one decision a blank chip gets, taken without
      leaving the fleet list. Ports enumerate themselves on their own, so there
      is no refresh door here. One board: a line of text names it — a dropdown
@@ -164,15 +122,6 @@
   <button class="back" data-view="manage">&#8592; Orbs</button>
   <h2 id="mn-orbname">Orb</h2>
   <div class="row"><span class="hint" id="mn-orbident"></span></div>
-  <!-- Update everything (owner, 2026-11-08): one press brings this orb level with the hub,
-       the firmware first and then every app the library holds newer, in one progress panel.
-       Shown only while something is behind; the apps count once the Apps tab has read the
-       orb's ledger, and the run reads it again before it starts. -->
-  <div class="row updall" id="mn-updall" hidden>
-    <span class="tag upd">Updates available</span>
-    <span class="hint" id="mn-updall-what"></span>
-    <button id="mn-updall-go" class="upd">Update everything</button>
-  </div>
 
   <!-- The tabs are the orb's five faces, and they are DORMANT until opened: a
        tab makes its first request the first time it is shown, never before.
@@ -188,7 +137,19 @@
     <button class="tab" data-tab="fw" role="tab">Firmware</button>
     <button class="tab" data-tab="apps" role="tab">Apps</button>
     <button class="tab" data-tab="themes" role="tab">Themes</button>
+    <button class="tab" data-tab="pair" role="tab">Pairing</button>
   </nav>
+
+  <!-- K2 (ruling 55): the switch-over bar. It says one thing — this orb now refuses an
+       unpaired hub — and offers one press that fixes it. It appears when a status read
+       says the firmware enforces pairing and Orb Manager has no pairing for this orb, and
+       again when any hub operation comes back with the orb's own
+       "pair with this orb first". Hidden by every answer that says otherwise. -->
+  <div class="row pairbar" id="mn-pairbar" hidden>
+    <span class="tag">Pairing needed</span>
+    <span class="hint" id="mn-pairbar-what">This orb now asks Orb Manager to pair before it changes anything.</span>
+    <button id="mn-pairbar-go" type="button">Pair now</button>
+  </div>
 
   <article class="card tabpane" data-tab="fw" id="mn-fwcard">
     <h3>Firmware</h3>
@@ -198,7 +159,6 @@
          identity stay one click away under Technical details. -->
     <div class="row">
       <b id="mn-curfw" class="fw-cur">no orb loaded</b>
-      <span class="tag upd" id="mn-updatebadge" hidden>update available</span>
     </div>
     <div class="row"><span class="hint" id="mn-hubfw"></span></div>
     <!-- One door, not six rows. Everything about changing what this board runs
@@ -222,6 +182,61 @@
     </details>
     <input type="file" id="ob-fwfile" accept=".zip,.bin" hidden>
     <span id="ob-fwstate" class="hint" hidden></span>
+  </article>
+
+  <article class="card tabpane" data-tab="pair" id="mn-paircard">
+    <h3>Pairing</h3>
+    <!-- K2 (ruling 55): this hub's standing with this one orb. Every write the page or
+         an Orb Manager operation sends is signed with the secret below, so this card is
+         the answer to "who is allowed to change this orb" — the orb's own list, read
+         from the orb, plus the two presses that change it. The secret itself never
+         comes here: the list carries names, kinds and last use, and nothing else. -->
+    <div class="row"><span class="hint" id="pr-state">pairing loads with this tab</span></div>
+    <div class="row">
+      <button id="pr-pair" class="ghost" type="button" title="Pair over the LAN: the orb shows a code, press its knob">Pair</button>
+      <button id="pr-cable" class="ghost" type="button" hidden title="Pair over the USB cable this hub holds: no knob press">Pair over the cable</button>
+      <button id="pr-newkey" class="ghost" type="button" title="Mint an API key this orb will accept">New API key</button>
+    </div>
+    <!-- The handshake's one visible moment: six digits the orb prints too, and the
+         instruction that makes the press mean yes. -->
+    <div class="row paircode" id="pr-code" hidden>
+      <span id="pr-code-what"></span>
+      <span class="hint" id="pr-code-state"></span>
+    </div>
+    <div class="row"><span class="hint" id="pr-msg"></span></div>
+    <!-- The orb's paired callers, and the row that is this hub. -->
+    <ul class="pairlist" id="pr-list" aria-live="polite"></ul>
+    <!-- A key's secret is on this page exactly once: the orb answers it wrapped, this
+         hub unwraps it, and nothing writes it down anywhere. -->
+    <div class="pairkey" id="pr-key" hidden>
+      <div class="row"><b id="pr-key-name"></b> <span class="hint" id="pr-key-kind"></span></div>
+      <pre id="pr-key-value" class="log" aria-live="polite"></pre>
+      <div class="row"><span class="hint">Copy it now: the orb never shows it again.</span>
+        <button id="pr-key-done" class="ghost" type="button">Done</button></div>
+    </div>
+    <!-- The mint form, opened by New API key and closed by Done or by a refusal that
+         names what it did not like. -->
+    <div class="pairform" id="pr-form" hidden>
+      <div class="row">
+        <label class="inline">Name <input id="pk-name" size="18" maxlength="32" autocomplete="off"></label>
+        <label class="inline">Type <select id="pk-type">
+          <option value="signed">signed</option>
+          <option value="bearer">bearer</option></select></label>
+      </div>
+      <div class="row" id="pk-scopes">
+        <label class="check inline"><input type="checkbox" value="read"> read</label>
+        <label class="check inline"><input type="checkbox" value="settings"> settings</label>
+        <label class="check inline"><input type="checkbox" value="themes"> themes</label>
+        <label class="check inline"><input type="checkbox" value="apps"> apps</label>
+        <label class="check inline"><input type="checkbox" value="control"> control</label>
+      </div>
+      <div class="row"><span class="hint" id="pk-note">a bearer key is fixed to <code>control</code>: it is replayable on the LAN, so it reaches only the two control doors</span></div>
+      <div class="row">
+        <button id="pk-go" class="primary" type="button">Create key</button>
+        <button id="pk-cancel" class="ghost" type="button">Cancel</button>
+        <span class="hint" id="pk-msg"></span>
+      </div>
+    </div>
   </article>
 
         <article class="card tabpane" data-tab="wifi" id="mn-wificard">
@@ -340,13 +355,6 @@
          its interval; while it is on, each app on the dial has a checkbox for whether the
          rotation stops on it. The rotation is also on the dial (APPS > Rotate apps). -->
     <div id="mn-apps-rot"></div>
-    <!-- A1 §7.4: ruling 18's one alarm, and one banner is all it is. It shows only when
-         the dial runs a version the store lists withdrawn, names the host off the
-         site-sourced row that supplied those bytes, and carries the row's own Update
-         press when a live version exists (no press and "No other version is offered."
-         when it does not). It removes nothing, ever, and hides with the shelf when the
-         store says nothing. -->
-    <div id="mn-site-withdrawn" hidden></div>
     <div id="mn-apps-body"></div>
     <!-- D38: there is no "Hub library" section on this face. The shelf's files are rows
          in the list above, wearing their "in the hub library" chip and their row's own
@@ -376,18 +384,6 @@
       <button id="lib-restore" class="ghost" type="button" disabled>Restore bundled apps</button>
       <span class="hint" id="lib-import-state"></span>
     </div>
-    <!-- A1 §7.4: Get apps from orb-studio.net, under the import row and behind the same
-         door as every other site surface: the face reads GET /api/site/apps once the
-         library says the site is open, and a shut door, a refusal or an empty store
-         keeps this whole section away. One row per store app the shelf does not hold,
-         its caps in plain words BEFORE the press (ruling 18), and Add to library is
-         the hub's add door — the app lands as an ordinary shelf row whose own Install
-         is still the only thing that moves bytes onto a board. -->
-    <section id="mn-site-apps" hidden>
-      <h4>Get apps from orb-studio.net</h4>
-      <p class="hint" id="mn-site-apps-state" hidden></p>
-      <div id="mn-site-apps-list"></div>
-    </section>
     <pre id="lib-install-log" class="hint" hidden></pre>
   </article>
 
@@ -554,16 +550,21 @@
     <div id="rt-choices">
       <label class="check"><input type="checkbox" id="rt-settings" checked>
         <span>Settings — Wi-Fi password, time zone, name. The orb keeps its firmware.</span></label>
-      <label class="check"><input type="checkbox" id="rt-firmware">
-        <span>Firmware — erase the software as well. The orb stops being an orb and waits to be set up again.</span></label>
+      <!-- The firmware erase's state, read by every arm of the press. Its one
+           visible row is #rt-firmwarew below, shown only while a cable is held. -->
+      <input type="checkbox" id="rt-firmware" hidden>
     </div>
-    <!-- The settings scope reached v1.1.18 boards over the LAN too: the orb's
-         own /api/v1/factory door, the twin of serial RESET ALL. Typing ALL is
-         what the serial verb demands and what this box repeats — the board
-         will come back unnamed, unnetworked, asking to be set up. -->
+    <!-- Only v1.1.18 boards take the settings wipe over the LAN on a typed word:
+         their door reads the query, has no card, and never asks the orb. Paired
+         K2 boards ask first and the knob answers, so this box stays put away
+         for them — typing ALL here settles nothing on a board with a glass. -->
     <div class="row" id="rt-wordrow" hidden>
       <label class="inline">Type <b>ALL</b> to confirm <input id="rt-word" size="6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
     </div>
+    <!-- The firmware erase is a whole reflash decision, not a checkbox under
+         the choices: cable-only, and it gates the press by itself. -->
+    <label class="check" id="rt-firmwarew" hidden><input type="checkbox" id="rt-firmwarew-box">
+      <span>Firmware — erase the software as well. This goes over the cable; the orb stops being an orb until it is flashed again.</span></label>
     <p class="hint" id="rt-state"></p>
     <div class="row">
       <button id="rt-go" class="danger" disabled>Reset</button>
@@ -716,52 +717,6 @@
     <div class="row">
       <button id="cf-ok" class="danger">Confirm</button>
       <button id="cf-no" class="ghost">Cancel</button>
-    </div>
-  </div>
-</div>
-
-<!-- The upload dialog (H4 §6): one design off this hub's shelf, one visibility, one press.
-     Nothing is dialed before the press. A name clash is a choice of three answers rather
-     than a yes/no ask, which is why it lives here and not in the confirmation modal, and
-     Replace says what it does — a new version, the visibility kept, the old one restorable —
-     before any byte moves, because it is the one answer that changes something already on
-     the site. Markup only: app.js fills the two selects and draws every answer. -->
-<div class="mask" id="up-mask" hidden>
-  <div class="uppanel" id="up-panel" role="dialog" aria-modal="true" aria-labelledby="up-title">
-    <h3 id="up-title">Upload to orb-studio.net</h3>
-    <div class="row">
-      <label class="inline">App <select id="up-app"></select></label>
-      <label class="inline">Design <select id="up-name"></select></label>
-    </div>
-    <div class="row">
-      <span class="inline">Visibility</span>
-      <label class="inline"><input type="radio" name="up-vis" value="private" checked> Private</label>
-      <label class="inline"><input type="radio" name="up-vis" value="unlisted"> Unlisted</label>
-      <label class="inline"><input type="radio" name="up-vis" value="public"> Public</label>
-    </div>
-    <!-- The clash: the site already has this name, so the human picks between three
-         answers. It stands hidden until a name_taken answer unhides it. -->
-    <div class="row" id="up-clash" hidden>
-      <span class="hint" id="up-clash-line"></span>
-      <button id="up-replace" class="danger" type="button" title="Add a new version of the design already on orb-studio.net under this name. It asks first what that does.">Replace</button>
-      <button id="up-new" class="ghost" type="button" title="Keep this hub's design and upload it under a name you type.">Upload as a new design</button>
-      <button id="up-cancel" class="ghost" type="button" title="Send nothing. The dialog stays open and the library on this hub is untouched.">Cancel</button>
-      <!-- Replace's second ask: what pressing Replace again will cost. -->
-      <div class="row upask" id="up-replace-ask" hidden>
-        <span class="hint" id="up-replace-line"></span>
-        <button id="up-replace-yes" class="danger" type="button">Replace</button>
-        <button id="up-replace-no" class="ghost" type="button">Cancel</button>
-      </div>
-    </div>
-    <!-- Shown by “Upload as a new design”: the name this upload will go out under, prefilled
-         with what was first chosen and editable. maxlength is the hub's own 64-character name
-         bound, so the field cannot type a name the door would refuse for length. -->
-    <input type="text" id="up-newname" maxlength="64" hidden placeholder="upload under this name"
-           aria-label="Upload under this name" title="The name this design goes to orb-studio.net under." spellcheck="false" autocomplete="off">
-    <p class="hint" id="up-state" aria-live="polite"></p>
-    <div class="row">
-      <button id="up-go" class="primary" type="button" title="Send this design to your orb-studio.net library. Nothing on the site's existing designs changes.">Upload</button>
-      <button id="up-close" class="ghost" type="button" title="Close without sending anything.">Close</button>
     </div>
   </div>
 </div>

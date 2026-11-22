@@ -44,6 +44,29 @@ func TestAppArgsCarriesAppModeFlags(t *testing.T) {
 	}
 }
 
+// SA1b (ruling 58, as the owner clarified it): the app window runs Chromium's own
+// background networking. SA1-4 had turned it off as part of cutting the hub off from the
+// internet, and that part of the cut is undone — the rule the hub keeps is that it never
+// contacts the design site, which is a rule about this binary's own dials, not about what
+// the browser the operator already has does on its own account. Pinned as a set going the
+// other way, for the same reason the set was pinned coming: a flag list is exactly the kind
+// of thing that silently grows back. This is the app window only — the plain-tab "browser"
+// mode opens the operator's own browser and speaks for neither.
+func TestAppArgsLeaveTheBrowserSOwnNetworkingAlone(t *testing.T) {
+	args := appArgs("http://127.0.0.1:3779", "/cfg/orb-manager/browser-profile")
+	for _, w := range []string{
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-domain-reliability",
+		"--disable-client-side-phishing-detection",
+		"--no-pings",
+	} {
+		if containsString(args, w) {
+			t.Errorf("appArgs carries %q: the hub's rule is the design site, not the internet", w)
+		}
+	}
+}
+
 func TestAppArgsOmitsEmptyProfile(t *testing.T) {
 	if got := appArgs("http://x", ""); hasPrefixIn(got, "--user-data-dir") {
 		t.Errorf("empty profile must omit the flag, got %v", got)

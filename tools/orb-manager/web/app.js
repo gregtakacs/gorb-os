@@ -61,6 +61,10 @@ async function readDeviceJSON(r) {
   if (d === null || typeof d !== "object") {
     throw new Error((text.trim() || ("HTTP " + r.status)));
   }
+  // K2's switch-over sentence, caught once at the one choke every proxied call
+  // passes: any orb answer that says pair-first puts the bar up, wherever it
+  // came from. The tabs face owns what the bar does; this only lifts it.
+  if (!r.ok && typeof d.error === "string" && typeof pairNoticed === "function") pairNoticed(d.error);
   if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   return d;
 }
@@ -82,15 +86,10 @@ function show(view) {
   if (view && !document.getElementById(view)) return false;
   $$(".view").forEach((v) => (v.hidden = v.id !== view));
   if (view) location.hash = view;
-  // The connect wait lives on the manage view only: leaving it stops the poll, so a hub
-  // is never left dialing link-status for a page nobody is looking at.
-  if (view && view !== "manage") stopSiteLinkPoll();
-  // The home view's Theme library is the hub's own directory, and an import, an orb's
-  // Install or a keep from a Themes tab can all have changed the shelf since the last
-  // look, so the view that shows it re-reads it on the way in. The Updates list is read
-  // beside it for the same reason and because Keep my version changes what this very
-  // section draws: the two are one look at the hub's own shelf and the site above it.
-  if (view === "manage") { loadLibThemes(); loadUpdates(); loadSiteInbox(); }
+  // The home view's Theme library is the hub's own directory, and an orb's Install
+  // or a keep from a Themes tab can both have changed the shelf since the last
+  // look, so the view that shows it re-reads it on the way in.
+  if (view === "manage") loadLibThemes();
   return true;
 }
 
@@ -479,13 +478,10 @@ function gateFwButtons() {
   // An update reads the way the Apps and Themes faces read one: amber chip, amber press,
   // a count on the tab. Without one the press is a plain door to the flash dialog.
   const update = fwUpdateDue();
-  const badge = $("#mn-updatebadge");
-  if (badge) badge.hidden = !update;
   btn.textContent = update ? "Update firmware" : "Flash firmware\u2026";
   btn.classList.toggle("upd", update);
   btn.title = update ? "Install this hub's newer firmware on this orb" : "Flash this orb";
   if (typeof tabBadge === "function") tabBadge("fw", update ? 1 : 0, "a firmware update is available");
-  if (typeof paintUpdateAll === "function") paintUpdateAll();
   const hub = $("#mn-hubfw");
   if (hub) {
     const mine = fwRelease(hubFirmware && hubFirmware.version);
@@ -674,6 +670,7 @@ async function streamFlash(url, payload, ui) {
   log.textContent = ""; bar.style.width = "0%"; bar.title = ""; opEl.textContent = "";
   let mac = null;
   let ok = false;
+  let ask = null;      // the hub's question before a same-version cable flash (F11)
   const port = payload.port || "";
   const loneling = url === "/api/lonely";
   ui.doing.textContent = loneling ? "freeing " + port : "flashing " + port;
@@ -694,6 +691,7 @@ async function streamFlash(url, payload, ui) {
       else if (ev.error) log.textContent += "\n\u2717 " + ev.error + "\n";
       else if (ev.done) { log.textContent += "\n\u2713 " + ev.done + "\n"; ok = true; }
       else if (ev.mac) mac = ev.mac;
+      else if (ev.confirm) ask = ev;
       else if (ev.progress) {
         const p = JSON.parse(ev.progress);
         const pct = Number.isFinite(p.pct) ? p.pct
@@ -709,7 +707,7 @@ async function streamFlash(url, payload, ui) {
     clearInterval(tick);
     cancelBtn.hidden = true;
   }
-  return { mac, ok };
+  return { mac, ok, ask };
 }
 
 // The manage view's own flash frame: a dialog centered on the page mask for as
@@ -771,7 +769,7 @@ async function showLiveOp(port, el) {
 // is on if any, the address the hub dials if it has one. Everything the manage
 // view writes is keyed on the MAC — the address is a lease, and a name write
 // that trusted one would rename whoever holds it tomorrow.
-let current = { mac: "", ip: "", port: "", name: "", row: null, fw: "" };
+let current = { mac: "", ip: "", port: "", name: "", row: null, fw: "", auth: false };
 
 // paintOrbHead draws the card's headline: the name the board answers to, and only
 // while nothing has said it, the most specific address on hand. It exists as a
@@ -893,6 +891,10 @@ async function loadOrb(returned) {
     // No tz paint here: the zone display is the Orb face's picker's own read
     // (its /api/v1/config fetch carries the truth), and the join form sends
     // no zone, so a status tick has nothing on this page it needs to draw.
+    // K2 (ruling 55): the auth line is the board's own word on whether it now
+    // demands a paired caller. The switch-over bar and the reset dialog's LAN
+    // arm both read it off `current`, and the tab's gate decides the bar.
+    current.auth = st.auth === 1;
     gateFwButtons();
     // The themes are the Apps face's clock sub-tab now: no face prefetches them.
     // What a fresh status does instead is hand the stamp to the tab gate and let
@@ -962,16 +964,26 @@ async function loadOrb(returned) {
 // cableFlash is the one cable write, for the hub's own firmware and for a file from
 // disk alike. The ROM conversation does not care which bytes it is carrying, and the
 // UI should not either: both converge on the join dialog a fresh flash converges on,
-// so every successful flash ends the same way. It writes the whole manifest, which is
-// why no version comparison is consulted here: bootloader, partition table, otadata
-// and both app slots are rewritten whatever the board ran before, so a downgrade over
-// a cable is not a special case and needs no confirmation of its own.
+// so every successful flash ends the same way. It writes the whole manifest, so the
+// cable may put any version on a board (ruling 53) — but a board that already runs
+// this firmware, or a newer one, is asked about first (F11): the hub refuses that
+// flash until the request carries confirm, and its stream says what to ask. No
+// flashes nothing; yes sends the same flash again with confirm.
 async function cableFlash(wipe) {
   const port = current.port;
   if (!port) return;
   fpOpen();
-  const { mac, ok } = await streamFlash("/api/flash",
+  let { mac, ok, ask } = await streamFlash("/api/flash",
     { port, mode: "full", wipe: !!wipe }, fpUI());
+  if (ask) {
+    fpClose();                          // the question stands alone, not under the panel
+    const yes = await askConfirm({ title: "Flash this orb again?", body: ask.confirm,
+      yes: "Flash over the cable", no: "Cancel" });
+    if (!yes) return;                   // nothing was written: the hub refused before the cable
+    fpOpen();
+    ({ mac, ok } = await streamFlash("/api/flash",
+      { port, mode: "full", wipe: !!wipe, confirm: true }, fpUI()));
+  }
   if (ok) {
     // The card's headline names the channel this stamp arrived on, until the
     // board's own next answer overwrites it with the truth of the boot.
@@ -1014,13 +1026,17 @@ async function flashJoinedAgain(port, mac) {
   return true;
 }
 
-// wifiUpdate is the OTA door, and the one place a version verdict is acted on.
-// A downgrade is offered rather than refused: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
-// means the bootloader reverts an image that never marks itself valid, so the
-// hardware holds the safety a page cannot infer from a stamp. The confirm exists so
-// stepping backwards is a deliberate press rather than a second click on an upgrade.
-// ffForced is set only by a downgrade refusal from the hub, and cleared every
-// time the modal opens, so a press that forces an upgrade can never leak into the
+// wifiUpdate is the OTA door, and the one place a version verdict is acted on. A push
+// that is not provably newer is offered rather than refused: CONFIG_BOOTLOADER_APP_
+// ROLLBACK_ENABLE=y means the bootloader reverts an image that never marks itself valid,
+// so the hardware holds the safety a page cannot infer from a stamp. The confirm exists
+// so stepping backwards is a deliberate press rather than a second click on an upgrade —
+// and since K1 it is not the last press: the orb paints its own card and waits for the
+// knob, which is what the button and the state line now say. An identical build has no
+// press at all, offered or otherwise: the hub refuses it with or without force, because a
+// rebuild of what a board runs reboots it to change nothing.
+// ffForced is set only by a refusal the hub marked overridable, and cleared every
+// time the modal opens, so a press that forces a downgrade can never leak into the
 // next board opened in the same page.
 let ffForced = false;
 
@@ -1053,6 +1069,7 @@ function ffWatchStart(ip) {
       const kb = (n) => Math.round((n || 0) / 1024);
       const line = p.phase === "uploading"
         ? "sending " + kb(p.sent) + " of " + kb(p.total) + " KB \u2014 " + p.pct + "%"
+        : p.phase === "confirm on the orb" ? "waiting for the knob: press it on the orb, and it takes this build"
         : p.phase === "staged" ? "staged in the spare slot; asking the orb to reboot\u2026"
         : p.phase === "confirming" ? "the reboot answer died on the wire; waiting for the orb to come back on the new stamp"
         : p.phase === "staged, no reboot ack" ? "staged, but the orb never answered the reboot; it boots the new image at its next restart"
@@ -1077,18 +1094,22 @@ async function wifiUpdate() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) {
-      // A downgrade refusal is not an error to display, it is a second click
-      // waiting to happen. The hub named the verdict, so the button changes and
-      // says what the extra press costs; the rollback flag in the bootloader is
-      // what makes the press recoverable rather than hopeful.
-      if (j.overridable && (j.verdict === "downgrade" || j.verdict === "same-version") && !ffForced) {
+      // A refusal the hub marks overridable is not an error to display, it is a second
+      // click waiting to happen — and, since K1, a click that only opens the orb's own
+      // card. The hub named the verdict, so the button changes and says what the extra
+      // press costs and where the hand has to go next; the rollback flag in the
+      // bootloader is what makes the press recoverable rather than hopeful.
+      if (j.overridable && !ffForced) {
         ffForced = true;
-        go.textContent = j.verdict === "downgrade" ? "Flash anyway over Wi-Fi" : "Flash this hub's build over Wi-Fi";
+        go.textContent = "Push it anyway (press the knob on the orb when it asks)";
         go.disabled = false;
         $("#ff-bar").hidden = true;
-        state.textContent = j.error + " The bootloader rolls back if the new image never boots.";
+        state.textContent = j.error + " The orb asks for a press of its knob before it takes this build.";
         return;
       }
+      // Everything else, the identical version included, is the hub's last word: no
+      // second press exists for it, so the button stays where it was and the sentence
+      // the hub wrote is what the operator reads.
       throw new Error(j.error || ("HTTP " + r.status));
     }
     const d = j.data || {};
@@ -1114,97 +1135,6 @@ async function wifiUpdate() {
 
 
 
-// ---- Update everything (owner, 2026-11-08) ---------------------------------------------
-// One press brings the orb in hand level with this hub: the firmware first when the hub
-// carries a newer release, then every app the hub library holds newer. One panel, one plan:
-// the firmware's bytes, the restart onto it, then each app's own run spliced in where its
-// placeholder stood, so the head reads Step x of n across the whole thing. The apps are
-// re-read after the firmware lands, because the new firmware is what lifts their floors.
-let updAllBusy = false;
-
-function updAllApps() {
-  return appList && typeof appRows === "function" ? appRows().filter((e) => updateGate(e)) : [];
-}
-
-function paintUpdateAll() {
-  const box = $("#mn-updall");
-  if (!box) return;
-  if (updAllBusy) { box.hidden = false; return; }
-  const fw = !!current.ip && fwUpdateDue();
-  const apps = current.ip ? updAllApps() : [];
-  const themes = current.ip && themeDue.ip === current.ip ? themeDue.list : [];
-  box.hidden = !(fw || apps.length || themes.length);
-  const what = [];
-  if (fw) what.push("firmware " + (fwRelease(hubFirmware && hubFirmware.version) || "update"));
-  for (const e of apps) what.push(e.title || e.slug);
-  if (themes.length) what.push(themes.length === 1 ? themes[0].name + " theme" : themes.length + " themes");
-  $("#mn-updall-what").textContent = what.join(" · ");
-  $("#mn-updall-go").disabled = false;
-}
-
-// updAllFirmware is wifiUpdate without its dialog: the hub's blocking upload, with the
-// byte counter it keeps polled into the step's bar.
-async function updAllFirmware(ip, sl, log) {
-  const tm = setInterval(async () => {
-    try {
-      const r = await hubFetch("/api/orb/update/progress?ip=" + encodeURIComponent(ip));
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j || j.ok !== true) return;
-      const p = j.data || {};
-      if (p.phase === "uploading") sl.bytes(Math.round((p.sent || 0) / 1024) + " of " + Math.round((p.total || 0) / 1024) + " KB");
-      else if (p.phase && p.phase !== "idle") sl.note(p.phase);
-    } catch (e) { /* the POST's own outcome decides */ }
-  }, 700);
-  try {
-    const r = await hubFetch("/api/orb/update", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ip, force: false }),
-    });
-    const j = await r.json().catch(() => ({}));
-    // A retry after a cut that landed anyway finds the orb already on this release.
-    if ((!r.ok || j.ok === false) && j.verdict === "same-version") {
-      log("firmware: the orb already runs this release");
-      return;
-    }
-    if (!r.ok || j.ok === false) throw new Error("firmware: " + (j.error || ("HTTP " + r.status)));
-    const d = j.data || {};
-    log("firmware: staged " + (d.from || "?") + " → " + (d.to || "?") + ", the orb restarts into it");
-  } finally {
-    clearInterval(tm);
-  }
-}
-
-// updAllWaitStamp waits for the orb to answer on the release it was sent. Until it reboots
-// it still answers on the old one, so an answer alone proves nothing.
-async function updAllWaitStamp(ip, want, log) {
-  const until = Date.now() + 240000;
-  while (Date.now() < until) {
-    await new Promise((res) => setTimeout(res, 3000));
-    try {
-      const st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/status"));
-      if (fwRelease(st.fw) === want) { log("firmware: the orb is back on " + st.fw); return; }
-    } catch (e) { /* mid-reboot */ }
-  }
-  throw new Error("the orb did not come back on firmware " + want + " within 4 minutes");
-}
-
-// updAllFirmwareRetry: a Wi-Fi upload into an orb short of memory can be cut mid-stream
-// ("connection reset by peer", twice on Gold before a third press took, owner 2026-11-08).
-// The image is staged in the spare slot and the orb only boots it after a whole, verified
-// upload, so sending it again is safe; the run does that twice before it gives up.
-async function updAllFirmwareRetry(ip, sl, log) {
-  for (let n = 1; ; n++) {
-    try { return await updAllFirmware(ip, sl, log); }
-    catch (e) {
-      const msg = (e && e.message) || String(e);
-      if (n >= 3 || !/reset by peer|broken pipe|EOF|connection (was )?(closed|reset|refused)|timeout/i.test(msg)) throw e;
-      log("firmware: the upload was cut (" + msg + "); nothing was staged, sending it again (try " + (n + 1) + " of 3)");
-      sl.note("the upload was cut; sending it again (try " + (n + 1) + " of 3)");
-      await new Promise((res) => setTimeout(res, 5000));
-    }
-  }
-}
-
 // The rotation moves the dial between apps on its own clock, and each move takes and gives
 // back memory while the run is sending the orb its largest files. The run turns it off
 // first and puts it back as it was at the end, whatever the end. A board older than the
@@ -1220,119 +1150,6 @@ async function updAllRotation(ip, form) {
   } catch (e) { return null; }
 }
 
-async function updateEverything() {
-  const ip = current.ip;
-  if (!ip || updAllBusy) return;
-  updAllBusy = true;
-  $("#mn-updall-go").disabled = true;
-  fpOpen();
-  fpLock(true);
-  const ui = fpUI();
-  ui.log.textContent = ""; ui.bar.style.width = "0%"; ui.bar.title = ""; ui.op.textContent = "";
-  ui.live.textContent = "";
-  ui.doing.textContent = "Checking what " + (current.name || ip) + " needs…";
-  const sl = stepList({ list: ui.steps, head: ui.doing, bar: ui.bar, op: ui.op });
-  const log = (t) => { ui.log.textContent += (ui.log.textContent ? "\n" : "") + t; ui.log.scrollTop = ui.log.scrollHeight; };
-  let ok = false, why = "", none = false;
-  let rotWas = null;          // the rotation as it was, while the run holds it off
-  try {
-    // The ledger as it stands now, not as a face last drew it.
-    try { await loadApps(); } catch (e) { log("the app ledger did not answer: " + e.message); }
-    const fw = fwUpdateDue();
-    const target = fwRelease(hubFirmware && hubFirmware.version);
-    const apps = updAllApps();
-    const plan = [];
-    if (fw) plan.push({ id: "fw", label: "Sending firmware " + target + " to the orb", kind: "bytes" },
-      { id: "fwboot", label: "Restarting on firmware " + target, kind: "wait", budget: 240 });
-    // every app in one run: the orb copies them all and restarts once (owner, 2026-11-09)
-    if (apps.length)
-      plan.push({ id: "apps", label: "Updating " + apps.map((e) => (e.title || e.slug) + " to " + e.lib.version).join(", "), kind: "wait" });
-    // the themes a later hub bake updates, each its own push after the apps
-    let themes = [];
-    try { themes = await updAllThemes(ip); } catch (e) { log("the card's themes did not answer: " + e.message); }
-    themes.forEach((t, k) => plan.push({ id: "theme" + k, label: "Updating the " + t.name + " theme", kind: "wait" }));
-    if (!plan.length) { none = true; ok = true; return; }
-    sl.set(plan);
-    const car = await updAllRotation(ip);
-    if (car && car.rotate && car.rotate.on && await updAllRotation(ip, { rotate: "0" })) {
-      rotWas = car.rotate;
-      log("rotation paused for the run (every " + rotWas.every_s + " s); it comes back at the end");
-    }
-    if (fw) {
-      sl.enter("fw");
-      await updAllFirmwareRetry(ip, sl, log);
-      sl.enter("fwboot");
-      await updAllWaitStamp(ip, target, log);
-      await loadOrb(true);
-      try { await loadApps(); } catch (e) { log("the app ledger did not answer after the restart: " + e.message); }
-    }
-    if (apps.length) {
-      // re-read after the firmware: what it lifted may already be level
-      const due = updAllApps().filter((e) => apps.some((a) => a.slug === e.slug));
-      if (!due.length) { sl.enter("apps"); sl.skip("already up to date"); }
-      else {
-        // The run plans its own stages (check, send and install per app, one restart,
-        // the themes): prefixed so they stay apart from this plan's, and its finish closes
-        // its own stages, not the whole plan.
-        const pre = "apps:";
-        const inner = Object.create(sl);
-        inner.splice = (pid, steps) => sl.splice(pid, steps.map((p) => Object.assign({}, p, { id: pre + p.id })));
-        inner.enter = (pid) => sl.enter(pre + pid);
-        inner.finish = (good) => {
-          const st = sl.plan[sl.at];
-          if (st && st.state === "active") sl.mark(st, good ? "done" : "failed", "");
-        };
-        const frame = { list: inner, splice: "apps", log: ui.log, doing: ui.doing, bar: ui.bar, op: ui.op };
-        if (!await streamInstall(current.ip, due.map((e) => e.slug).join(","), false, frame, true, false))
-          throw new Error(due.map((e) => e.title || e.slug).join(", ") + ": " + (gLastRefusal || "the update was refused"));
-      }
-    }
-    for (let k = 0; k < themes.length; k++) {
-      const t = themes[k], pre = "theme" + k + ":";
-      const inner = Object.create(sl);
-      inner.splice = (pid, steps) => sl.splice(pid, steps.map((p) => Object.assign({}, p, { id: pre + p.id })));
-      inner.enter = (pid) => sl.enter(pre + pid);
-      inner.finish = (good) => {
-        const st = sl.plan[sl.at];
-        if (st && st.state === "active") sl.mark(st, good ? "done" : "failed", "");
-      };
-      const frame = { list: inner, splice: "theme" + k, log: ui.log, doing: ui.doing, bar: ui.bar, op: ui.op };
-      if (!await streamSteps("/api/library/push?kind=theme&name=" + encodeURIComponent(t.file.replace(/\.orbtheme$/i, ""))
-          + "&ip=" + encodeURIComponent(ip) + "&overwrite=1" + (t.worn ? "" : "&keep=1"), frame, ip))
-        throw new Error("the " + t.name + " theme: " + (gLastRefusal || "the update was refused"));
-    }
-    ok = true;
-  } catch (e) {
-    why = (e && e.message) || String(e);
-    log("✗ " + why);
-  } finally {
-    sl.finish(ok);
-    ui.doing.textContent = none ? "Nothing to update: this orb is level with the hub"
-      : ok ? "Done · " + (current.name || "the orb") + " is up to date" : "Stopped: " + why;
-    if (rotWas) {
-      const back = await updAllRotation(current.ip || ip, { rotate: "1", every_s: String(rotWas.every_s) });
-      log(back ? "rotation back on, every " + rotWas.every_s + " s"
-        : "\u2717 the rotation could not be turned back on: set it again on the Apps tab");
-    }
-    fpLock(false);
-    updAllBusy = false;
-    try { await loadApps(); } catch (e) { /* the face says so itself */ }
-    try { await themeBadgePass(current.ip || ip); } catch (e) { /* the face reads it when opened */ }
-    pullFound();
-    paintUpdateAll();
-  }
-}
-$("#mn-updall-go").onclick = updateEverything;
-
-// updAllThemes reads the card and the hub library afresh: the themes a run would update.
-async function updAllThemes(ip) {
-  const d = await themeListWithRetry(ip);
-  if (!d || !d.mounted) return [];
-  const rows = Array.isArray(d.themes) ? d.themes : [];
-  const due = themeDueFrom(rows, await themeLibFor(new Set(rows.map((t) => t.app || "clock"))));
-  themeDue = { ip, list: due };
-  return due;
-}
 
 
 
@@ -1410,9 +1227,20 @@ $("#ob-go").onclick = async () => {
 // returns the board to its provisioning AP; firmware alone also happens to clear
 // settings, because the base image is what re-provisions, so the two boxes are not
 // four states and the modal says so rather than pretending they are. tabs.js owns the
-// opener, the gate and the press (it adds the LAN arm); only the dismissals live here.
-$("#rt-cancel").onclick = () => { $("#rt-mask").hidden = true; };
-$("#rt-mask").addEventListener("click", (e) => { if (e.target === $("#rt-mask")) $("#rt-mask").hidden = true; });
+// opener, the gate and the press (it adds the LAN arm); only the dismissals live
+// here, and both of them hand the card back to tabs.js's rtClose: a factory card
+// waiting on its knob must be put down, and its watch stopped, before this page
+// lets the human walk. rtClose is declared by tabs.js, which classic scripts
+// publish on the global object; the guard is for a page served half-migrated.
+$("#rt-cancel").onclick = () => rtDismissed();
+$("#rt-mask").addEventListener("click", (e) => { if (e.target === $("#rt-mask")) rtDismissed(); });
+function rtDismissed() {
+  if (typeof window.rtClose === "function") {
+    window.rtClose();
+    return;
+  }
+  $("#rt-mask").hidden = true;
+}
 
 
 
@@ -3249,16 +3077,6 @@ let themeSub = "";
 let themeRowsAll = [];
 let themeAppsRows = [];
 let themeAppsErr = "";
-// siteImportPending is this face's word that an orb-studio.net import owns the door: it
-// stands from the moment Import fetches the bundle until the editor reports the bake
-// (theme.imported) or the pane closes without one. It is what keeps a second press
-// out, and what closeThemeEditor reads to decide whether it owes a sentence.
-let siteImportPending = false;
-// applyPending is an Update press waiting on the other half of its bake: the hub held the
-// design (needBake), the editor is open on it, and this is the {key, app, name} needed to
-// press the apply door again once the bake is kept. It stands for exactly as long as that
-// editor pane does: theme.imported spends it, closeThemeEditor drops it.
-let applyPending = null;
 function themeFaceReset() {
   themeSub = ""; themeRowsAll = []; themeAppsRows = []; themeAppsErr = "";
   // A different board means a different card and a different set of containers, so
@@ -3752,22 +3570,6 @@ function themeUpdateCounts(rows, libByApp) {
   return { ups, rebakes };
 }
 
-// themeDueFrom is the card rows a later hub bake of the same name would update, with the
-// library file that bake is: what Update everything sends (owner, 2026-11-09: after the run
-// "the themes never lose their amber update warnings"). The same newer rule as the counts.
-function themeDueFrom(rows, libByApp) {
-  const due = [];
-  for (const t of rows) {
-    if (!t.ok) continue;
-    const name = String(t.name || "").toLowerCase();
-    const e = name && (libByApp[t.app || "clock"] || []).find((x) => String(x.name || "").toLowerCase() === name);
-    const th = e && e.theme;
-    if (th && !th.stale && t.serial > 0 && th.serial && th.serial !== t.serial &&
-        th.baked > 0 && t.baked > 0 && th.baked > t.baked)
-      due.push({ app: t.app || "clock", name: e.name, file: String(th.file || th.stem + ".orbtheme"), worn: !!t.chosen });
-  }
-  return due;
-}
 
 // themeLibFor reads each named app's hub library (local, no orb dial).
 async function themeLibFor(apps) {
@@ -3781,16 +3583,12 @@ async function themeLibFor(apps) {
   return lib;
 }
 
-// the themes Update everything would send, for the orb they were read from
-let themeDue = { ip: "", list: [] };
 
 // themeBadgeFrom puts the Themes tab's count up from a card listing, reading each app's
 // hub library (local, no orb dial) so the tab is right before the face is ever opened.
 async function themeBadgeFrom(ip, rows) {
   const lib = await themeLibFor(new Set(rows.map((t) => t.app || "clock")));
   if (ip !== current.ip || typeof tabBadge !== "function") return;
-  themeDue = { ip, list: themeDueFrom(rows, lib) };
-  paintUpdateAll();
   const { ups, rebakes } = themeUpdateCounts(rows, lib);
   themeUpsByApp = {};
   for (const a of Object.keys(lib)) themeUpsByApp[a] = themeUpdateCounts(rows.filter((t) => (t.app || "clock") === a), lib);
@@ -4195,48 +3993,6 @@ async function openThemePage(row) {
   frame.src = opened.src;
   state.textContent = app + "'s page, served by the orb and hosted by the hub.";
 }
-
-// openLibraryEditor opens the same pane on Orb Manager's OWN copy of an app's editor
-// (design ruling 32): /editor/hub/<app>/ is served out of the hub's app library, so the
-// import needs no board in hand, no address, and no card to read an archive off. Since S2
-// that door sits on the app's own origin, so the path is handed to editorFrameSrc like any
-// other editor URL. The ticket is the one the hub answered the site's bundle with, and the
-// editor bakes from it and reports back through the same bridge — with nothing to send to,
-// which is what the hub half of themeBridge enforces.
-async function openLibraryEditor(slug, ticket) {
-  const pane = $("#mn-theme-editor"), frame = $("#mn-theme-editor-frame");
-  const title = $("#mn-theme-editor-title"), state = $("#mn-theme-editor-state");
-  if (!pane || !frame) return;
-  const app = libAppTitle(slug);
-  // The veil says what is loading without asking editorVeilSource, which reads an
-  // orb's card and would name a board this import never dialed. The hub serves its
-  // own bytes, so the wait is short and the sentence is plain.
-  const veil = $("#mn-theme-editor .edveil");
-  if (veil) veil.textContent = "Opening Orb Manager\u2019s " + app + " editor\u2026";
-  pane.classList.add("loading");
-  const path = "/editor/hub/" + encodeURIComponent(slug) + "/?app=" + encodeURIComponent(slug) +
-    "&import=" + encodeURIComponent(ticket);
-  title.textContent = app + " theme editor";
-  state.textContent = "";
-  themeEditorFrom = "hub";
-  themeEditorApp = slug;
-  pane.hidden = false;
-  document.body.classList.add("editing");
-  const gen = ++editorOpenGen;
-  let opened = null;
-  try { opened = await editorFrameSrc(slug, path); }
-  catch (e) {
-    editorOpenRefused(gen, pane, state, e);
-    if (gen !== editorOpenGen) return;
-    // The import door owns a sentence of its own and a button to re-press: this is the
-    // ending for an editor that never answered, which is what siteImportClosed words.
-    siteImportClosed();
-    return;
-  }
-  if (gen !== editorOpenGen) return;   // a newer open, or a close, outranks this answer
-  themeEditorOrigin = opened.origin;
-  frame.src = opened.src;
-}
 // editorVeilSource says on the veil which editor is loading and why. The hub serves its own
 // copy for the orb's release and reads the orb's off the card otherwise (editor.go,
 // editorFromLibrary); /api/editor/source is the same rule's answer, so the sentence is the
@@ -4292,10 +4048,10 @@ let themeEditorApp = "";
 // own origin since S2, never this page's. The bridge answers nothing from an origin it did
 // not name, so the empty string between opens means "no frame is trusted here".
 let themeEditorOrigin = "";
-// themeEditorFrom says whose editor the open frame is: "orb" for the board in hand's own
-// copy, "hub" for Orb Manager's copy opened from the home view's Theme library. The bridge
-// and the close both ask it, because a hub editor has no orb to send a bake to and no card
-// list to repaint when it closes.
+// themeEditorFrom says whose editor the open frame is: "orb" for the board in
+// hand's own copy. The home view's hub copy went out with SA1's import door, so
+// every frame this page opens now belongs to a board; the bridge and the close
+// still ask it, so a stranger's message can never answer for an open editor.
 let themeEditorFrom = "orb";
 let themeSayTimer = 0;
 // themeEditorBusy is the editor's own word (theme.busy) that a send is under way. The
@@ -4314,8 +4070,6 @@ function closeThemeEditor() {
   if (!pane) return;
   if (themeEditorBusy) return;
   const wasOpen = !pane.hidden;
-  const wasImport = siteImportPending;
-  siteImportPending = false;
   pane.hidden = true;
   pane.classList.remove("loading");
   document.body.classList.remove("editing");
@@ -4332,10 +4086,8 @@ function closeThemeEditor() {
   // Closing re-reads it, so a theme sent from the editor is on the list the owner returns
   // to (owner report, 2026-11-03). An editor opened from the home view's Theme library
   // wrote the hub's library instead of a card, and that is the list it returns to.
-  if (wasOpen && themeEditorFrom === "hub") loadLibThemes();
+  if (wasOpen && themeIP) loadThemes(themeIP);
   else if (wasOpen && themeIP) loadThemes(themeIP);
-  if (wasImport) siteImportClosed();
-  applyClosed();
 }
 
 // themeBridge is the hub page's half of the editor contract (§7.1). It is eight
@@ -4367,17 +4119,6 @@ async function themeBridge(ev) {
   const back = (payload) => {
     try { ev.source.postMessage(Object.assign({ type: "theme.status" }, payload), ev.origin); } catch (e) {}
   };
-  // H1b ruling 32: this frame is Orb Manager's own editor, opened from the home view's
-  // Theme library. It may report itself ready, close, say it is busy, and say a bake
-  // landed in the library — the four things that need no board — and it may not ask for
-  // the two that do: there is no orb here to update, and no card to send to.
-  if (themeEditorFrom === "hub") {
-    if (m.type === "theme.update") return;
-    if (m.type === "theme.save") {
-      back({ state: "error", message: "this editor has no orb: open an orb\u2019s Themes tab to send a theme" });
-      return;
-    }
-  }
   // gal7-5: a hosted page's document is the app author's bytes exactly as an editor's
   // are, but it is not an editor. It may say it is ready, say it is busy, and ask the
   // pane away; save, update and import are claims it has no standing to make, because
@@ -4392,20 +4133,6 @@ async function themeBridge(ev) {
   if (m.type === "theme.ready") { back({ state: "ok" }); return; }
   if (m.type === "theme.close") { closeThemeEditor(); return; }
   if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
-  // H1-3: an orb-studio.net import's own word that the bake landed in the hub's library.
-  // The message is the editor's half of the door; the Theme library's link field is the
-  // other, and this is the only place the two meet. An import for an app this frame
-  // did not open is not this frame's news, so it is dropped like any other stranger.
-  if (m.type === "theme.imported") {
-    if (!themeEditorApp || m.app !== themeEditorApp) return;
-    const kept = typeof m.name === "string" ? m.name : "";
-    // An Update press holding this frame's bake finishes through that press rather than as a
-    // plain import: the orbs and the removals are the hub's remaining steps, not this page's.
-    if (applyPending) applyLanded(kept);
-    else siteImportLanded(kept);
-    say("imported " + (kept || "the theme"));
-    return;
-  }
   // D43: the editor's refusal page found the orb running an older release of this app
   // than the hub's shelf carries and offers the fix. It is the Apps face's own Update
   // (the same streamed, forced install), run for the one app this pane opened, with its
@@ -4803,14 +4530,6 @@ function themeLibraryRows(app, deviceRows, state, entries) {
     else if (th.stale) tag("needs a rebake", "warn", "An orb on the current firmware would refuse this bake: " + th.stale);
     else tag(e.state === "changed" ? "theme \u00b7 unsent changes" : "theme", e.state === "changed" ? "warn" : "",
       e.state === "changed" ? "Changes saved in the editor that have not been baked: Edit opens them, Send to orb there bakes them in" : "Baked, in the hub library");
-    // H1-3: a theme the hub fetched off a site wears where it came from, beside what
-    // it is. The tag names the host; the tooltip carries the design's own address and
-    // the version that was baked, which is the pair an owner asks for next.
-    if (th && th.origin) {
-      tag("from " + siteHostOf(th.origin.site), "mut",
-        "Imported from " + th.origin.site + "/t/" + th.origin.designId +
-        " (version " + th.origin.version + ")");
-    }
     if (th && th.made_with) tag("made with " + th.made_with, "mut", "The editor release that made this design; opening it in a newer editor updates it when saved or sent");
     const card = onCard[e.name.toLowerCase()], cardSerial = card ? card.serial : 0;
     const orbLabel = current.name || themeIP || "this orb";
@@ -5201,10 +4920,10 @@ $("#mn-up-btn").onclick = () => {
 //
 // Orb Manager's own shelf of themes, listed under the fleet (orb-os-net design ruling
 // 32). The shelf belongs to the hub rather than to a board, so this is the one place
-// themes are read with no orb in hand — which is also why the door onto orb-studio.net
-// lives here and not in an orb's Themes tab: an import is fetched by the hub, baked by
-// the hub's own copy of the app's editor, and kept on the hub's shelf, and none of that
-// ever asks a board. Getting one ONTO a board stays that board's Themes tab's Install.
+// themes are read with no orb in hand. The shelf is filled by an orb's Install press
+// and by keeping one from a board's Themes tab, and none of that ever needed a
+// network: getting a theme ONTO a board stays that board's Themes tab's Install,
+// and every byte the shelf holds was baked by the hub's own copy of the app's editor.
 //
 // libApps is the same listing's app rows, kept for two answers this view needs and has
 // no orb to ask: what an app is called, and whether Orb Manager carries an editor for it.
@@ -5245,13 +4964,6 @@ async function loadLibThemes() {
   }
   libApps = Array.isArray(data.apps) ? data.apps : [];
   libWhere($("#mn-lib-where"), data, "themes");
-  // the door onto orb-studio.net shows only on a hub that has it open (-site)
-  const site = data.site === true;
-  for (const id of ["#mn-site-btn", "#mn-lib-upload"]) { const b = $(id); if (b) b.hidden = !site; }
-  if (!site && $("#mn-site-row")) $("#mn-site-row").hidden = true;
-  // The site is open on this hub, so the manage view's render also reads the link: which
-  // of the four states it is in, and — linked — the account's designs beside the shelf.
-  if (site) loadSiteLink();
   const themes = (Array.isArray(data.themes) ? data.themes.slice() : []).sort((a, b) => {
     // App first, then theme, both case-insensitive: the shelf is scanned for a name
     // inside an app, and a shelf of one app must still read alphabetically.
@@ -5266,8 +4978,7 @@ async function loadLibThemes() {
     if (!themes.length) {
       const li = document.createElement("li");
       li.className = "hint";
-      li.textContent = site ? "No themes yet. Import one from orb-studio.net, or keep one from an orb\u2019s Themes tab."
-        : "No themes yet. Keep one from an orb\u2019s Themes tab.";
+      li.textContent = "No themes yet. Keep one from an orb\u2019s Themes tab.";
       list.appendChild(li);
     }
     for (const t of themes) {
@@ -5291,13 +5002,6 @@ async function loadLibThemes() {
         tags.appendChild(el);
       };
       tag(libAppTitle(t.app), "mut", "A theme for the " + libAppTitle(t.app) + " app");
-      // An imported theme wears where it came from, exactly as it does on an orb's
-      // Themes tab: the tag names the host, the tooltip carries the address and the
-      // version that was baked.
-      if (t.origin) {
-        tag("from " + siteHostOf(t.origin.site), "mut",
-          "Imported from " + t.origin.site + "/t/" + t.origin.designId + " (version " + t.origin.version + ")");
-      }
       info.append(name, tags);
       li.appendChild(info);
       list.appendChild(li);
@@ -5309,1583 +5013,6 @@ async function loadLibThemes() {
   }
 }
 
-// ---- Updates ------------------------------------------------------------------
-//
-// The one Updates list (orb-os-net design §7.6, ruling 26). It gathers every kind of
-// update on the home view because the hub knows about them whether or not a board is in
-// hand: the Orb Manager row comes from g3-1's cached release verdict and needs no orb, the
-// firmware and app rows restate the reads the tabs already make, and the theme rows are the
-// site's own answer about each imported design. It is a catalog — the amber buttons on a
-// board's own tabs still do the acting.
-//
-// The rows go in through the DOM and never as markup: a shared name is bytes off a site,
-// and a list that interpolated them would let a design's name write this page.
-async function loadUpdates() {
-  const list = $("#mn-updates-list"), state = $("#mn-updates-state"), count = $("#mn-updates-count");
-  const section = $("#mn-updates");
-  let data = null;
-  try {
-    const r = await hubFetch("/api/updates");
-    // The Updates list asks the site, so it lives behind the same door as Import (-site):
-    // with the door shut the hub has no /api/updates, and the section stays hidden rather
-    // than telling everyone a list they were never offered could not be read.
-    if (r.status === 404) { if (section) section.hidden = true; return; }
-    if (section) section.hidden = false;
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
-    data = j.data || {};
-  } catch (e) {
-    // A failed read leaves the rows standing and says so beside them: they were the truth
-    // a moment ago, and an empty list would be a claim the hub never made.
-    if (state) state.textContent = "the update list could not be read: " + e.message;
-    return;
-  }
-  const items = Array.isArray(data.items) ? data.items : [];
-  if (state) state.textContent = "";
-  if (count) count.textContent = String(items.length);
-  if (!list) return;
-  list.textContent = "";
-  if (!items.length) {
-    const li = document.createElement("li");
-    li.className = "hint";
-    li.textContent = "Nothing to update.";
-    list.appendChild(li);
-    return;
-  }
-  for (const it of items) list.appendChild(updateRow(it, data));
-}
-
-// The four kinds the §7.6 table names, in the words an operator reads rather than the
-// token the endpoint carries. An unknown kind is drawn with its own token: a hub that
-// grows a fifth row should show it rather than drop it.
-const UPDATE_KIND_WORDS = { manager: "Orb Manager", firmware: "Firmware", app: "App", theme: "Theme" };
-
-// updateRow is one offer: what it is, from what to what, and its choices at the row's end.
-// The builder is the Theme library's own shape, for the reason the spec gives: same page,
-// same list, same box around a row.
-function updateRow(it, data) {
-  const li = document.createElement("li");
-  li.className = "trow";
-  li.dataset.kind = String(it.kind || "");
-  li.dataset.key = String(it.key || "");
-  const info = document.createElement("div");
-  info.className = "tinfo";
-  const name = document.createElement("b");
-  name.textContent = it.title || String(it.key || "");
-  const tags = document.createElement("div");
-  tags.className = "ttags";
-  const kind = document.createElement("span");
-  kind.className = "tag mut";
-  kind.textContent = UPDATE_KIND_WORDS[it.kind] || String(it.kind || "update");
-  tags.appendChild(kind);
-  info.append(name, tags);
-  li.appendChild(info);
-  const acts = document.createElement("div");
-  acts.className = "acts";
-  li.appendChild(acts);
-  updateRowLine(it, tags);
-  updateRowActions(it, data, acts);
-  return li;
-}
-
-// updateRowLine writes what a row states about itself besides its name: the version it is
-// offered at, the rename it carries, or why it has no button at all.
-function updateRowLine(it, tags) {
-  const say = (text, cls, tip) => {
-    const el = document.createElement("span");
-    el.className = "tag" + (cls ? " " + cls : "");
-    el.textContent = text;
-    if (tip) el.title = tip;
-    tags.appendChild(el);
-  };
-  if (it.gone === true) {
-    // §7.4's sentence, with the theme's own name in it: the site has nothing to say about
-    // the design any more, and the theme is not therefore a problem. One OK retires the
-    // origin, which is the keep the operator would have pressed anyway.
-    const n = document.createElement("span");
-    n.className = "upnote";
-    n.textContent = (it.title || "This theme") + " is no longer shared on orb-studio.net; the theme stays, and Orb Manager will stop checking it.";
-    tags.appendChild(n);
-    return;
-  }
-  if (it.renamed === true) say("renamed", "warn", "The design was renamed since this theme was imported.");
-  if (it.from && it.to) {
-    const both = document.createElement("span");
-    both.className = "upfrom";
-    both.textContent = it.from + " \u2192 " + it.to;
-    tags.appendChild(both);
-  }
-  if (it.note) {
-    const n = document.createElement("span");
-    n.className = "upnote";
-    n.textContent = it.note;
-    tags.appendChild(n);
-  }
-}
-
-// updateRowActions draws the buttons the endpoint offered. A choice the hub did not name
-// gets no button, and an empty actions cell is the row saying "nothing to press here",
-// which is a true answer rather than a broken one.
-function updateRowActions(it, data, acts) {
-  const choices = Array.isArray(it.choices) ? it.choices : [];
-  const btn = (label, cls) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = cls || "ghost";
-    b.textContent = label;
-    acts.appendChild(b);
-    return b;
-  };
-  for (const c of choices) {
-    if (c === "download") {
-      const b = btn("Download");
-      b.title = "Opens the site\u2019s download page in a new tab. Orb Manager never replaces its own running binary.";
-      b.onclick = () => {
-        const url = data && data.downloadUrl;
-        if (url) window.open(url, "_blank", "noopener");
-      };
-    } else if (c === "skip") {
-      const b = btn("Skip this version");
-      b.title = "Hide this one version. The next newer one is offered again.";
-      b.onclick = () => skipUpdate(it, b);
-    } else if (c === "keep") {
-      const b = btn("Keep my version");
-      b.title = "Keep this copy exactly as it is, name included, and stop checking it for updates for good.";
-      b.onclick = () => keepUpdate(it, b);
-    } else if (c === "update") {
-      // g3-3 wired this: the press bakes the newer version, installs it where the old one
-      // was worn, and removes the old one last. A rename says so ON the button, because the
-      // word that changes on an orb's face is the one thing no operator should learn from a
-      // note read afterwards.
-      const to = String(it.to || ""), from = String(it.title || "");
-      const renamed = Boolean(to) && (it.renamed === true || to !== from);
-      const u = btn(renamed ? "Update (renames to \u201c" + to + "\u201d)" : "Update", "primary");
-      u.id = "upd-" + String(it.kind || "") + "-" + String(it.key || "");
-      u.dataset.kind = String(it.kind || "");
-      u.dataset.key = String(it.key || "");
-      u.title = renamed
-        ? "Bake the newer version as \u201c" + to + "\u201d, put it on every orb wearing \u201c" + from + "\u201d, and remove \u201c" + from + "\u201d only once they all have it."
-        : "Bake the newer version and put it on every orb already wearing this one.";
-      u.onclick = () => applyUpdate(it, u, "");
-    }
-  }
-  if (it.gone === true) {
-    const b = btn("OK");
-    b.title = "Understood. Orb Manager stops checking this theme.";
-    b.onclick = () => keepUpdate(it, b);
-  }
-}
-
-async function skipUpdate(it, b) {
-  await postUpdate("/api/updates/skip", { kind: it.kind, key: it.key, version: it.version || 0 }, b);
-}
-
-// keepUpdate also re-reads the shelf: the theme loses its "from <site>" tag the moment its
-// origin is gone, and a library row still wearing it would be a lie the page kept.
-async function keepUpdate(it, b) {
-  await postUpdate("/api/updates/keep", { kind: it.kind, key: it.key }, b);
-  loadLibThemes();
-}
-
-// postUpdate presses one refusal and repaints on the way back. The press is disabled while
-// it is in flight, because a list that repainted twice under an operator who pressed once
-// looks like a hub that did not listen.
-async function postUpdate(url, body, b) {
-  const state = $("#mn-updates-state");
-  if (b) b.disabled = true;
-  try {
-    const r = await hubFetch(url, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
-    if (state) state.textContent = "";
-  } catch (e) {
-    if (state) state.textContent = "that answer was not recorded: " + e.message;
-    if (b) b.disabled = false;
-    return;
-  }
-  await loadUpdates();
-}
-
-// applyUpdate presses one Update (§7.4, §7.6). The hub does the three steps in its own order
-// and answers either their result or the bake it still needs: a hub whose baker is a browser
-// answers needBake, and the editor door this page already uses for a pasted link does that
-// half — this file remembers what was pressed, and the frame's own "imported" word finishes it.
-// The button is disabled for the length of the press, which is the only moment the press owns
-// it: a refusal hands it back, and a row that no longer offers the update is gone on the repaint.
-async function applyUpdate(it, u, baked) {
-  const state = $("#mn-updates-state");
-  if (u) u.disabled = true;
-  if (state) state.textContent = "applying \u201c" + (it.title || "this theme") + "\u201d\u2026";
-  const body = { kind: it.kind, key: it.key };
-  if (baked) body.baked = baked;
-  let data = null, refusal = "";
-  try {
-    const r = await hubFetch("/api/updates/apply", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) refusal = (j && j.error) || ("HTTP " + r.status);
-    else data = j.data;
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (refusal) {
-    if (state) state.textContent = "\u2717 " + refusal;
-    if (u) u.disabled = false;
-    return;
-  }
-  if (data && data.needBake) {
-    applyStart(it, data);
-    return;
-  }
-  await loadUpdates();
-  loadLibThemes();
-  updateApplied(data, state);
-}
-
-// applyStart hands the held design to Orb Manager's own editor, in the words the import door
-// uses for the same two refusals: an app this hub does not carry, or carries without an
-// editor, cannot bake anything, and the update is still on the row to be pressed another way.
-function applyStart(it, data) {
-  const state = $("#mn-updates-state");
-  const shared = data.newName || "the theme";
-  if (!libApps.length) loadLibThemes();
-  const app = libApps.find((a) => a.slug === data.app);
-  if (!app) {
-    applyRefused("\u201c" + shared + "\u201d is a theme for the " + libAppTitle(data.app) +
-      " app, which Orb Manager doesn\u2019t carry");
-    return;
-  }
-  if (!app.has_editor) {
-    applyRefused("\u201c" + shared + "\u201d needs the " + libAppTitle(data.app) +
-      " editor, and Orb Manager\u2019s copy of " + libAppTitle(data.app) + " has none");
-    return;
-  }
-  applyPending = { key: String(it.key || ""), app: data.app, name: shared };
-  if (state) state.textContent = "baking \u201c" + shared + "\u201d in Orb Manager\u2019s " +
-    libAppTitle(data.app) + " editor\u2026";
-  openLibraryEditor(data.app, data.ticket);
-}
-
-// applyRefused says why an update that was offered could not be applied here, and repaints so
-// the row is not left holding a press that will not land.
-function applyRefused(why) {
-  applyPending = null;
-  const state = $("#mn-updates-state");
-  if (state) state.textContent = "\u2717 " + why;
-  loadUpdates();
-}
-
-// updateApplied words the outcome the hub actually reported, including the half-landed case:
-// the note is the old copy still standing somewhere, and it is read rather than smoothed over.
-function updateApplied(data, state) {
-  applyPending = null;
-  if (!state || !data) return;
-  const n = Array.isArray(data.installedOn) ? data.installedOn.length : 0;
-  let line = data.renamed
-    ? "\u2713 \u201c" + data.oldName + "\u201d is now \u201c" + data.newName + "\u201d"
-    : "\u2713 \u201c" + (data.newName || "the theme") + "\u201d is updated";
-  line += n ? " on " + n + (n === 1 ? " orb" : " orbs") : " in the theme library";
-  if (data.note) line += " \u2014 " + data.note;
-  state.textContent = line;
-}
-
-// applyLanded is the second half of a needBake apply: the editor kept the newer bake, so this
-// presses the apply door again with its name and lets the hub finish the orbs and the removals.
-function applyLanded(name) {
-  const p = applyPending;
-  if (!p) return;
-  applyPending = null;
-  applyUpdate({ kind: "theme", key: p.key, title: p.name }, null, name || p.name);
-}
-
-// applyClosed ends an apply whose editor went away without keeping a bake. The row is re-read
-// rather than left mid-sentence: the update is still offered, and the next press starts over.
-function applyClosed() {
-  if (!applyPending) return;
-  applyPending = null;
-  const state = $("#mn-updates-state");
-  if (state) state.textContent = "the editor closed without baking the update: press Update again";
-  loadUpdates();
-}
-
-// ---- Import from orb-studio.net ------------------------------------------------------
-//
-// The Theme library's door onto the site (orb-os-net design §7.1, slices H1 and H1b).
-// The hub does the fetching (h1-1's POST /api/site/import): it dials GET
-// <site>/api/hub/theme/<id>, checks the bundle, and holds it under a one-time ticket.
-// This page never speaks to the site — it hands the ticket to Orb Manager's OWN copy of
-// the editor for the app the design names (h1b-1's /editor/hub/<app>/), and that editor
-// bakes it under the shared name and keeps it in the library (h1b-2). What is left here
-// is the part only the page can do: say which app the design turned out to be for, say
-// whether Orb Manager can bake it at all, and say what came of it.
-
-// siteHostOf names the site a library row came from off its origin record. An
-// unparsable site is still a site: the row says where it came from in kind, and the
-// tooltip carries the raw string for whoever wants the exact bytes.
-function siteHostOf(site) {
-  try {
-    return new URL(String(site || "")).host || "a site";
-  } catch (e) {
-    return "a site";
-  }
-}
-
-$("#mn-site-btn").onclick = () => {
-  const row = $("#mn-site-row"), link = $("#mn-site-link");
-  if (!row) return;
-  row.hidden = !row.hidden;
-  if (!row.hidden && link) link.focus();
-  // Opening the door brings the My orb-studio.net section on screen with it: read its state so
-  // a linked hub shows the list and an in-flight attempt resumes waiting.
-  if (!row.hidden) loadSiteLink();
-};
-$("#mn-site-go").onclick = () => { siteImportPress(); };
-$("#mn-site-link").onkeydown = (e) => { if (e.key === "Enter") siteImportPress(); };
-
-// H3 §7.1 hub step 2: the "From orb-studio.net" tray, built here rather than in index.html
-// so the Updates section keeps its markup of record and the block appears beside it at the
-// first look. Rows come from /api/site/inbox, which reads the hub's disk and never the
-// network, so the block opens on a plane's wifi. It refreshes with the tab's own idiom —
-// loadSiteInbox runs where loadUpdates runs — and adds no polling of its own: the hub
-// loop's minute is the poll. A hub whose doors are not there at all answers 404, and the
-// section stays hidden rather than reporting a block nobody was offered.
-async function loadSiteInbox() {
-  const section = siteInboxSection();
-  const list = document.getElementById("mn-inbox-list"), state = document.getElementById("mn-inbox-state"), count = document.getElementById("mn-inbox-count");
-  let data = null;
-  try {
-    const r = await hubFetch("/api/site/inbox");
-    if (r.status === 404) {
-      if (section) section.hidden = true;
-      const wrap = document.getElementById("mn-orbonly");
-      if (wrap) wrap.hidden = true;
-      return;
-    }
-    if (section) section.hidden = false;
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
-    data = j.data || {};
-  } catch (e) {
-    // A failed read leaves the rows standing, as the Updates list does: they were the
-    // truth a moment ago, and an empty tray would be a claim the hub never made.
-    if (state) state.textContent = "the inbox could not be read: " + e.message;
-    return;
-  }
-  const items = Array.isArray(data.items) ? data.items : [];
-  // §7.3: the block's refresh is the enumeration's cadence too — the walk dials orbs and the
-  // site, so it happens on the tab's own idiom and never on a timer of its own.
-  loadOrbOnlyThemes();
-  if (state) state.textContent = "";
-  if (count) count.textContent = String(items.length);
-  if (!list) return;
-  list.textContent = "";
-  if (!items.length) {
-    const li = document.createElement("li");
-    li.className = "hint";
-    li.textContent = "Nothing waiting.";
-    list.appendChild(li);
-    return;
-  }
-  for (const it of items) list.appendChild(siteInboxRow(it, data));
-}
-
-// siteInboxSection is the block's own little build-once, mirroring #mn-updates' shape:
-// an h3 with a count, a themelist ul, a state span. It rides in beside the Updates
-// section, which index.html owns untouched.
-function siteInboxSection() {
-  const existing = document.getElementById("mn-inbox");
-  if (existing) return existing;
-  const anchor = $("#mn-updates");
-  if (!anchor || !anchor.parentNode) return null;
-  const section = document.createElement("section");
-  section.id = "mn-inbox";
-  section.className = "fleet";
-  section.hidden = true;
-  const h = document.createElement("h3");
-  h.textContent = "From orb-studio.net ";
-  const c = document.createElement("span");
-  c.id = "mn-inbox-count";
-  c.className = "count";
-  h.appendChild(c);
-  const ul = document.createElement("ul");
-  ul.id = "mn-inbox-list";
-  ul.className = "themelist";
-  const st = document.createElement("span");
-  st.id = "mn-inbox-state";
-  st.className = "hint";
-  // §7.3 hub step 4: the orb-only sub-block rides inside this section rather than beside it,
-  // because it is the same news about the same site — only the shelf is missing. It is built
-  // hidden: a hub that cannot answer the door hides the sub-block and not the tray.
-  const wrap = document.createElement("div");
-  wrap.id = "mn-orbonly";
-  wrap.hidden = true;
-  const oh = document.createElement("h4");
-  oh.textContent = "Themes on orbs only";
-  const ol = document.createElement("ul");
-  ol.id = "mn-orbonly-list";
-  ol.className = "themelist";
-  const ost = document.createElement("span");
-  ost.id = "mn-orbonly-state";
-  ost.className = "hint";
-  wrap.append(oh, ol, ost);
-  section.append(h, ul, st, wrap);
-  anchor.parentNode.insertBefore(section, anchor);
-  return section;
-}
-
-// loadOrbOnlyThemes reads §7.3's enumeration into the sub-block. The door dials the operator's
-// orbs and asks the site about the names the shelf does not carry, so this runs when the block
-// refreshes and not on a timer; a failed read leaves the rows standing, same rule as the tray —
-// they were the truth a moment ago and an empty list would be a claim the hub never made.
-async function loadOrbOnlyThemes() {
-  const wrap = document.getElementById("mn-orbonly");
-  const list = document.getElementById("mn-orbonly-list"), state = document.getElementById("mn-orbonly-state");
-  if (!wrap || !list) return;
-  let rows = null;
-  try {
-    const r = await hubFetch("/api/site/orb-themes");
-    if (r.status === 404) { wrap.hidden = true; return; }
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
-    rows = j.data && Array.isArray(j.data.themes) ? j.data.themes : [];
-  } catch (e) {
-    // A door that exists and cannot answer shows its heading and its sentence rather than
-    // hiding: an unreadable enumeration is news, and hiding the block would be a claim.
-    wrap.hidden = false;
-    if (state) state.textContent = "the orbs\u2019 cards could not be read: " + e.message;
-    return;
-  }
-  wrap.hidden = false;
-  if (state) state.textContent = "";
-  list.textContent = "";
-  if (!rows.length) {
-    const li = document.createElement("li");
-    li.className = "hint";
-    li.textContent = "Nothing untracked.";
-    list.appendChild(li);
-    return;
-  }
-  for (const t of rows) list.appendChild(orbOnlyRow(t));
-}
-
-// orbOnlyRow is one enumeration row: name · app · the orbs wearing it, and the one button that
-// does anything about it — or, for a gone answer, the sentence and nothing to press, because a
-// name the site retired is news rather than an offer.
-function orbOnlyRow(t) {
-  const li = document.createElement("li");
-  li.className = "trow";
-  const name = String(t.name || "theme");
-  const info = document.createElement("div");
-  info.className = "tinfo";
-  const b = document.createElement("b");
-  b.textContent = name;
-  const line = document.createElement("div");
-  line.className = "ttags";
-  const tag = document.createElement("span");
-  tag.className = "tag mut";
-  if (t.gone) {
-    tag.textContent = name + " is gone from the site.";
-    info.append(b, line);
-    line.appendChild(tag);
-    li.appendChild(info);
-    return li;
-  }
-  const orbs = Array.isArray(t.orbs) ? t.orbs.map(String) : [];
-  tag.textContent = name + " \u00b7 " + String(t.app || "?") + " \u00b7 on " + (orbs.length ? orbs.join(", ") : "an orb");
-  line.appendChild(tag);
-  info.append(b, line);
-  li.appendChild(info);
-  const acts = document.createElement("div");
-  acts.className = "acts";
-  const go = document.createElement("button");
-  go.type = "button";
-  go.textContent = "Track this theme";
-  go.addEventListener("click", () => { orbOnlyAdopt(t, go); });
-  acts.appendChild(go);
-  li.appendChild(acts);
-  return li;
-}
-
-// orbOnlyAdopt is the Track this theme press. The hub's answer is the apply door's own payload,
-// so the outcome is said exactly the way an update row's apply result is said — and a needBake
-// answer goes to the same editor door an update press opens, holding the theme NAME as its key:
-// that is the key the settle press must arrive with, and the only one this row knows.
-async function orbOnlyAdopt(t, go) {
-  const state = document.getElementById("mn-orbonly-state");
-  if (go) go.disabled = true;
-  if (state) state.textContent = "asking orb-studio.net about \u201c" + String(t.name || "") + "\u201d\u2026";
-  let data = null, refusal = "";
-  try {
-    const r = await hubFetch("/api/site/orb-themes/adopt", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: t.name }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) refusal = (j && j.error) || ("HTTP " + r.status);
-    else data = j.data;
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (refusal) {
-    if (state) state.textContent = "\u2717 " + refusal;
-    if (go) go.disabled = false;
-    return;
-  }
-  if (data && data.needBake) {
-    applyStart({ kind: "theme", key: String(t.name || "") }, data);
-    return;
-  }
-  updateApplied(data, state);
-  loadSiteInbox();
-  loadUpdates();
-  loadLibThemes();
-}
-
-async function siteImportPress() {
-  const link = $("#mn-site-link"), go = $("#mn-site-go"), st = $("#mn-site-state");
-  if (!link || !go || !st) return;
-  if (siteImportPending) return;
-  const text = String(link.value || "").trim();
-  if (!text) { st.textContent = "paste a theme\u2019s link from orb-studio.net first"; return; }
-  siteImportPending = true;
-  go.disabled = true;
-  st.textContent = "fetching the theme\u2026";
-  let data = null, refusal = "";
-  try {
-    const r = await hubFetch("/api/site/import", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ link: text }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) refusal = j.error || ("HTTP " + r.status);
-    else data = j.data;
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (refusal) {
-    st.textContent = "\u2717 " + refusal;
-    siteImportEnded();
-    return;
-  }
-  await finishSiteImport(data);
-}
-
-// siteInboxRow is one hold: §8's wording — `<name> · from <site> · waiting` or `… ·
-// delivered <relative time>` — with the row's two acts. Rows are built from nodes, not
-// markup, exactly as updateRow builds. The relative time is the send's: the tray knows
-// when the item was sent, and a delivered row's age is the send's age.
-function siteInboxRow(it, data) {
-  const li = document.createElement("li");
-  li.className = "trow";
-  const info = document.createElement("div");
-  info.className = "tinfo";
-  const name = document.createElement("b");
-  name.textContent = String(it.name || it.designId || it.itemId || "theme");
-  const line = document.createElement("div");
-  line.className = "ttags";
-  const tag = document.createElement("span");
-  tag.className = "tag mut";
-  const siteName = data && data.site ? siteHostWords(String(data.site)) : "orb-studio.net";
-  tag.textContent = String(it.name || "theme") + " \u00b7 from " + siteName
-    + (it.claimed ? " \u00b7 delivered " + siteInboxAgo(it.sentAt) : " \u00b7 waiting");
-  line.appendChild(tag);
-  info.append(name, line);
-  li.appendChild(info);
-  const acts = document.createElement("div");
-  acts.className = "acts";
-  const add = document.createElement("button");
-  add.type = "button";
-  add.textContent = "Add to library";
-  const bye = document.createElement("button");
-  bye.type = "button";
-  bye.className = "ghost";
-  bye.textContent = "Dismiss";
-  add.addEventListener("click", () => { siteInboxAdd(it, add, bye); });
-  bye.addEventListener("click", () => { siteInboxDismiss(it, li); });
-  acts.append(add, bye);
-  li.appendChild(acts);
-  return li;
-}
-
-// siteInboxAgo words an ISO instant the way a person reads a tray: minutes, hours, days.
-function siteInboxAgo(iso) {
-  const t = Date.parse(String(iso || ""));
-  if (!isFinite(t)) return "\u2014";
-  const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
-  if (s < 60) return "just now";
-  if (s < 3600) return Math.floor(s / 60) + "m ago";
-  if (s < 86400) return Math.floor(s / 3600) + "h ago";
-  if (s < 86400 * 30) return Math.floor(s / 86400) + "d ago";
-  return "a while ago";
-}
-
-// siteHostWords is the hub's site minus its scheme: the name §8's "from <site>" prints.
-function siteHostWords(base) {
-  return String(base).replace(/^https?:\/\//, "").replace(/\/+$/, "");
-}
-
-// siteInboxAdd hands the held bytes to the hub, and the hub's answer to the paste
-// import's own tail: one editor path, one judgement about the app and its version. The
-// row's buttons sit out of the way while the import is in flight.
-async function siteInboxAdd(it, add, bye) {
-  add.disabled = true;
-  bye.disabled = true;
-  let data = null, refusal = "";
-  try {
-    const r = await hubFetch("/api/site/inbox/add", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ itemId: it.itemId }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) refusal = j.error || ("HTTP " + r.status);
-    else data = j.data;
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (refusal) {
-    const st = document.getElementById("mn-inbox-state");
-    if (st) st.textContent = "\u2717 " + refusal;
-    add.disabled = false;
-    bye.disabled = false;
-    return;
-  }
-  await finishSiteImport(data);
-  const st = document.getElementById("mn-inbox-state"), pst = $("#mn-site-state");
-  if (st && pst && pst.textContent) st.textContent = pst.textContent;
-  loadSiteInbox();
-}
-
-// siteInboxDismiss deletes the hold and leaves §8's "Dismissed." in the row's place until
-// the repaint takes it; the re-read that follows is the repaint.
-async function siteInboxDismiss(it, li) {
-  let refusal = "";
-  try {
-    const r = await hubFetch("/api/site/inbox/dismiss", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ itemId: it.itemId }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) refusal = j.error || ("HTTP " + r.status);
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (refusal) {
-    const st = document.getElementById("mn-inbox-state");
-    if (st) st.textContent = "\u2717 " + refusal;
-    return;
-  }
-  if (li) {
-    li.textContent = "";
-    const span = document.createElement("span");
-    span.className = "hint";
-    span.textContent = "Dismissed.";
-    li.appendChild(span);
-  }
-  loadSiteInbox();
-}
-
-// finishSiteImport is the shared tail of an orb-studio.net import: the hub has fetched a
-// bundle and held it under a ticket, and this decides whether Orb Manager can bake it and,
-// if so, opens the hub's own copy of the app's editor on that ticket. It is reached from
-// both doors H2 §7.2 opened — the pasted link (siteImportPress) and a signed-in owner's own
-// design (siteDesignImport) — so the two share one copy of this judgement. It answers into
-// #mn-site-state and frees the door itself on every refusal.
-async function finishSiteImport(data) {
-  const st = $("#mn-site-state");
-  if (!st) return;
-  const shared = (data && data.sharedName) || "the theme";
-  // The two answers this needs are the library's, not any orb's, so the shelf is read
-  // first when this page has not read it yet — which is exactly the state a home view
-  // that has never left the fleet is in.
-  if (!libApps.length) await loadLibThemes();
-  const title = libAppTitle(data.app);
-  const app = libApps.find((a) => a.slug === data.app);
-  // A1 §7.5: the version the theme needs is the store's first live version that reads its
-  // schema (ruling 21), never the version that saved it; null with no store or no schema.
-  const need = await siteThemeNeeds(data);
-  if (app && need && app.version && verCompare(app.version, need.version) < 0) {
-    st.textContent = "\u2717 \u201c" + shared + "\u201d is for " + need.title + " " + need.version
-      + " or later, and Orb Manager has " + app.version;
-    const offer = await siteThemeGetApp(data);
-    if (offer && st.parentNode) st.parentNode.insertBefore(offer, st.nextSibling);
-    siteImportEnded();
-    return;
-  }
-  if (!app) {
-    st.textContent = need
-      ? "\u2717 \u201c" + shared + "\u201d is for " + need.title + " " + need.version + " or later, which Orb Manager doesn\u2019t carry"
-      : "\u2717 \u201c" + shared + "\u201d is a theme for the " + title + " app, which Orb Manager doesn\u2019t carry";
-    // A1 §7.5: the sentence always implied an offer, and on a hub whose store is open
-    // the offer now stands beside it — Get <Title> (the catalogue's title, never the
-    // slug), the add door at newest live, and then this same tail runs again so the
-    // bake proceeds. No catalogue, no door, no entry, no live version: null, and this
-    // line is exactly what H1b wrote, with no ghost of a button.
-    const offer = await siteThemeGetApp(data);
-    if (offer && st.parentNode) st.parentNode.insertBefore(offer, st.nextSibling);
-    siteImportEnded();
-    return;
-  }
-  if (!app.has_editor) {
-    st.textContent = "\u2717 \u201c" + shared + "\u201d needs the " + title + " editor, and Orb Manager\u2019s copy of " + title + " has none";
-    siteImportEnded();
-    return;
-  }
-  st.textContent = "baking \u201c" + shared + "\u201d in Orb Manager\u2019s " + title + " editor\u2026";
-  openLibraryEditor(data.app, data.ticket);
-}
-
-// siteThemeNeeds answers {title, version}: the store's first live version of the theme's
-// app whose editor reads the theme's schema (the catalogue's readers map), or null when the
-// store is shut, unread, lacks the app, or the bundle named no schema.
-async function siteThemeNeeds(data) {
-  if (typeof siteApps !== "function" || siteAppsDoorShut || !data || !data.schema) return null;
-  let cat = siteAppsCache;
-  if (!cat) {
-    try { cat = await siteApps(false); } catch (e) { return null; }
-  }
-  const ent = ((cat && cat.apps) || []).find((a) => a && a.slug === data.app);
-  const v = ent && ent.readers && ent.readers[String(data.schema)];
-  return v ? { title: ent.title || ent.slug, version: v } : null;
-}
-
-// siteThemeGetApp builds the §7.5 press for a theme whose app the shelf lacks, or
-// returns null when there is nothing to offer. It reads the catalogue through the
-// same face-level reader as the Apps tab — never dialing the site, and never asking a
-// hub whose /api/site/apps is shut — and takes the entry's title for the button's
-// words. The press is siteAppAdd (newest live, the door's own six checks) followed by
-// a fresh shelf read and the ordinary import tail: add, bake, and only then the row's
-// own Install, which this never touches.
-async function siteThemeGetApp(data) {
-  if (typeof siteApps !== "function" || siteAppsDoorShut) return null;
-  let cat = siteAppsCache;
-  if (!cat) {
-    try { cat = await siteApps(false); } catch (e) { return null; }
-  }
-  const ent = ((cat && cat.apps) || []).find((a) => a && a.slug === data.app);
-  if (!ent || !ent.version) return null;
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "ghost";
-  btn.textContent = "Get " + (ent.title || ent.slug);
-  btn.title = "Fetch " + (ent.title || ent.slug) + " " + ent.version
-    + " from the store into the hub library and carry on with this import.";
-  btn.onclick = async () => {
-    const st = $("#mn-site-state");
-    btn.disabled = true;
-    if (st) st.textContent = "fetching " + (ent.title || ent.slug) + " " + ent.version + "\u2026";
-    const got = await siteAppAdd(ent.slug, ent.version);
-    if (!got.ok) {
-      if (st) st.textContent = "\u2717 " + got.error;
-      btn.disabled = false;
-      return;
-    }
-    await loadLibThemes();   // the shelf now holds the app this theme was baked for
-    await finishSiteImport(data);
-  };
-  return btn;
-}
-
-// siteImportEnded frees the door after a fetch that never reached an editor. The
-// link keeps what was typed: the operator is about to read why it failed, and a
-// field they can fix is worth more than a clean one.
-function siteImportEnded() {
-  siteImportPending = false;
-  const go = $("#mn-site-go");
-  if (go) go.disabled = false;
-}
-
-// siteImportLanded is the import's own success line, posted by the editor through
-// themeBridge once the hub has kept the bake. The theme is in Orb Manager's library and
-// not on any board yet, which is what the sentence says: opening that board's Themes tab
-// and pressing Install is still its own step. The shelf is re-read so the new row is
-// there before the operator looks for it.
-function siteImportLanded(name) {
-  siteImportPending = false;
-  const st = $("#mn-site-state"), link = $("#mn-site-link"), go = $("#mn-site-go");
-  if (st) st.textContent = "\u2713 \u201c" + (name || "?") + "\u201d is in the theme library. Open an orb\u2019s Themes tab to put it on the orb; Close the editor to see it in the list.";
-  if (link) link.value = "";
-  if (go) go.disabled = false;
-  loadLibThemes();
-}
-
-// siteImportClosed words the ending the page cannot explain. The editor refused, or
-// the operator closed it mid-bake, and the only account of why is the line the
-// editor itself was painting when it went away — so this says whose sentence to read
-// rather than inventing one. A ✓ already standing is the import's own answer and
-// stays up.
-function siteImportClosed() {
-  const st = $("#mn-site-state");
-  siteImportEnded();
-  if (!st || String(st.textContent).indexOf("\u2713") === 0) return;
-  st.textContent = "the editor closed without importing: its status line said why";
-}
-
-// ---- My orb-studio.net (H2 §7.2, hub step 3) ---------------------------------------------
-//
-// The human half of the site link. The hub owns the PKCE client, the token and every
-// request that leaves the machine (steps 1 and 2); this page only reads /api/site/link-status
-// to learn which of four states the link is in, draws the matching block, drives a Connect
-// press and a Disconnect press through the hub's own doors, and — once linked — lists the
-// account's designs with an Import that rides step 2's designId door. It never speaks to the
-// site itself. Every name drawn here is foreign bytes off the site, so it goes in through
-// textContent and createElement, exactly like the shelf rows beside it.
-
-// The one poll is cheap and dumb on purpose: link-status reads one small file, and a
-// websocket for one boolean is how projects die. Both the interval and the deadline live
-// here, and every way the wait can end goes through stopSiteLinkPoll — a hub left polling
-// forever after the view moved on is a leak no UI test can see.
-const SITE_LINK_POLL_MS = 2000;
-const SITE_LINK_POLL_MAX_MS = 10 * 60 * 1000;
-let siteLinkPollTimer = null;
-let siteLinkPollStart = 0;
-// The URL a Connect press got back, kept so a redraw while the attempt is open can still
-// offer it as the fallback link the lead review asks for. It is cleared the moment the
-// attempt is no longer the state on screen.
-let siteConnectUrl = "";
-
-// stopSiteLinkPoll is the poll's only exit. A linked flip, the view leaving Manage, and the
-// deadline all call it; calling it while nothing polls is a no-op.
-function stopSiteLinkPoll() {
-  if (siteLinkPollTimer) { clearInterval(siteLinkPollTimer); siteLinkPollTimer = null; }
-  siteLinkPollStart = 0;
-}
-
-// startSiteLinkPoll begins the wait, timing the ten-minute deadline from this first call.
-// A second call while one is running is ignored, so the draw and the press can both ask.
-function startSiteLinkPoll() {
-  if (siteLinkPollTimer) return;
-  siteLinkPollStart = Date.now();
-  siteLinkPollTimer = setInterval(siteLinkPollTick, SITE_LINK_POLL_MS);
-}
-
-// siteLinkOnScreen is the connect block being somewhere a person can actually see it: on
-// the manage view, with the site row open and the connect block itself not hidden. The tick
-// asks this and stops the instant it goes false, so a wait never outlives the view it was
-// started on — which is the exit a UI test cannot observe and a reviewer will not forgive.
-function siteLinkOnScreen() {
-  const row = $("#mn-site-row"), blk = $("#mn-site-connect-block"), manage = $("#manage");
-  return !!(row && blk && manage && !row.hidden && !blk.hidden && !manage.hidden);
-}
-
-async function siteLinkPollTick() {
-  if (!siteLinkOnScreen()) { stopSiteLinkPoll(); return; }
-  if (siteLinkPollStart && Date.now() - siteLinkPollStart >= SITE_LINK_POLL_MAX_MS) { stopSiteLinkPoll(); return; }
-  await loadSiteLink();   // redraws; a linked draw stops the poll itself
-}
-
-// loadSiteLink asks the hub which state the link is in and draws it. A linked hub then
-// reads the design list too; any other state puts the list away, and an open attempt starts
-// the wait. A read that fails falls back to the connect block — the safest thing to offer a
-// person when the truth about their link did not come back.
-async function loadSiteLink() {
-  let data = { state: "none" };
-  try {
-    const r = await hubFetch("/api/site/link-status");
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
-    data = j.data || { state: "none" };
-  } catch (e) {
-    // The library said the site door is open but this read did not come back; keep the
-    // connect block up rather than freeze the section on a half-truth.
-  }
-  drawSiteLink(data);
-  if (data.state === "linked") { stopSiteLinkPoll(); await loadSiteDesigns(); }
-}
-
-// siteAppsCache holds the store the hub read through GET /api/site/apps: the answer the
-// hub's last successful read produced, so the Apps face can open without the page dialing
-// the site (the hub already caches it for five minutes). It is face-level memory only: a
-// reload, like a hub restart, forgets it and asks again. The zero value — null — is "never
-// read", which is what makes the first open a real read rather than an empty state.
-let siteAppsCache = null;
-
-// siteAppsDoorShut records that this build has no /api/site/apps at all (a hub started
-// without -site). Step 1 draws no Apps face of its own, so the shut door is remembered in a
-// flag for step 3 to read rather than hidden on a section that is not in the page yet.
-let siteAppsDoorShut = false;
-
-// siteApps returns the catalogue, from the cache unless force is set, in which case it
-// asks the hub to re-read the site (?refresh=1). It follows the same door rule as
-// loadUpdates: a shut door (404, this build has no /api/site/apps) is not an error to
-// report for a face the hub never offered — it sets siteAppsDoorShut and returns null. A
-// refusal the hub did answer with (ok:false) throws so the caller can surface why, and
-// clears the cache so the next open asks again. The caller is step 3's Apps face.
-async function siteApps(force) {
-  if (siteAppsCache && !force) return siteAppsCache;
-  try {
-    const r = await hubFetch("/api/site/apps" + (force ? "?refresh=1" : ""));
-    if (r.status === 404) { siteAppsDoorShut = true; return null; }
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
-    siteAppsCache = j.data || { apps: [], stale: false };
-    return siteAppsCache;
-  } catch (e) {
-    siteAppsCache = null;
-    throw e;
-  }
-}
-
-// siteAppAdd is the one press every Get-apps verb takes: POST /api/site/apps/add with
-// {slug, version}, and the hub's sentence verbatim — the door owns the six checks of
-// A1 §7.2 (newest live only, sha agreed, sidecar guard), and the face owns no check of
-// its own. It answers {ok, error} or {ok, data} rather than throwing, because it is
-// called from three presses on two faces and each stops with the same sentence on its
-// own line. A success clears the catalogue cache: the shelf moved, so the store's rows
-// the face prints have moved with it.
-// A library copy that did not come from this store (a hand import, a bundled app) is not
-// replaced silently: the hub answers held, this asks the owner in the hub's own dialog, and a
-// yes is the same press again with replace (owner, 2026-11-11).
-async function siteAppAdd(slug, version, replace) {
-  try {
-    const r = await hubFetch("/api/site/apps/add", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(replace ? { slug: slug, version: version, replace: true } : { slug: slug, version: version }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!replace && j && j.held === true) {
-      const yes = await askConfirm({
-        title: "Replace " + slug + "?",
-        body: "Orb Manager's library already holds " + slug + " from somewhere else (imported by hand or bundled), not from orb-studio.net. Replace it with " + version + " from orb-studio.net?",
-        yes: "Replace",
-      });
-      if (!yes) return { ok: false, error: "kept the library's own " + slug + "; nothing was replaced" };
-      return siteAppAdd(slug, version, true);
-    }
-    if (!r.ok || j.ok !== true) return { ok: false, error: (j && j.error) || ("HTTP " + r.status) };
-    siteAppsCache = null;
-    return { ok: true, data: j.data || {} };
-  } catch (e) {
-    return { ok: false, error: "the hub did not answer: " + (e && e.message || e) };
-  }
-}
-
-// drawSiteLink shows exactly one of the two blocks for the state it was handed — the connect
-// block for none / pending / disconnected, the designs block for linked — and words the
-// unlinked button and line with the four sentences the lead review bound. Nothing about the
-// state is invented here that the hub's answer did not say.
-function drawSiteLink(data) {
-  const connect = $("#mn-site-connect"), conn = $("#mn-site-conn");
-  const connectBlock = $("#mn-site-connect-block"), designsBlock = $("#mn-site-designs-block");
-  const linked = $("#mn-site-linked");
-  const state = (data && data.state) || "none";
-  const isLinked = state === "linked";
-  // H4: the scopes are part of the linked answer, and the upload door's life follows them.
-  // Every draw recomputes this — the poll's included — so a relink that came back read-only
-  // cannot leave a live Upload button standing, and a link that never names the write scope
-  // never gets one. The site's own answer decides, not what this hub asked for.
-  siteWritable = isLinked && Array.isArray(data.scopes) && data.scopes.indexOf("designs:write") >= 0;
-  siteLinkHandle = (isLinked && data.handle) ? String(data.handle) : "";
-  siteLinkSite = (isLinked && data.site) ? String(data.site) : "";
-  if (connectBlock) connectBlock.hidden = isLinked;
-  if (designsBlock) designsBlock.hidden = !isLinked;
-  siteUploadLinkLine(isLinked && !siteWritable);
-  if (isLinked) {
-    siteConnectUrl = "";
-    const handle = data.handle ? String(data.handle) : "";
-    if (linked) linked.textContent = handle ? ("\u2014 Connected as @" + handle) : "\u2014 Connected to orb-studio.net";
-    return;
-  }
-  if (connect) connect.textContent = state === "disconnected" ? "Reconnect" : "Connect to orb-studio.net";
-  if (state === "pending") {
-    if (conn) {
-      conn.textContent = "Waiting for orb-studio.net\u2026";
-      if (siteConnectUrl) appendSiteFallback(conn, siteConnectUrl);
-    }
-    startSiteLinkPoll();
-  } else if (state === "disconnected") {
-    siteConnectUrl = "";
-    if (conn) conn.textContent = "Disconnected from orb-studio.net";
-    stopSiteLinkPoll();
-  } else {
-    siteConnectUrl = "";
-    if (conn) conn.textContent = "";
-    stopSiteLinkPoll();
-  }
-}
-
-// appendSiteFallback puts the connect URL a press got back under the waiting line as a
-// clickable link. The bytes are the hub's own, built from siteReleaseBase, and they go in as
-// an anchor's href property and text — never as markup.
-function appendSiteFallback(conn, url) {
-  const a = document.createElement("a");
-  a.className = "site-fallback";
-  a.href = url;
-  a.textContent = url;
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  conn.appendChild(document.createTextNode(" "));
-  conn.appendChild(a);
-}
-
-// The two presses the section answers to. Connect starts an attempt (the hub opens the
-// browser; this shows the URL and waits) and is named so the toolbar's Reconnect for a
-// read-only link presses the very same door rather than a copy of it (H4); Disconnect ends the
-// link and redraws unlinked.
-function siteLinkWire() {
-  const connect = $("#mn-site-connect"), disc = $("#mn-site-disconnect");
-  if (connect) connect.onclick = siteLinkReconnectPress;
-  if (disc) disc.onclick = siteDisconnectPress;
-}
-
-// siteDesignsSeq keeps the list honest under two asks in flight: boot reads a linked hub's
-// designs and opening the row reads them again, and if the first reply lands after the second
-// has already drawn, that stale list must not append a second copy of the truth beneath the
-// fresh one. Each call takes the next number; a reply that is no longer the newest draws nothing.
-let siteDesignsSeq = 0;
-
-// loadSiteDesigns reads the account's designs through the hub (GET /api/site/designs,
-// which proxies the site's list with the stored bearer) and draws them. Nothing is cached:
-// the list is the page's claim about what is on the account right now, so an Import that
-// the site has since refused should not still be offered. An answer saying the link is gone
-// — "disconnected from orb-studio.net", the token already cleared hub-side — flips the whole
-// section to the connect block with that sentence, because there is no state to invent: the
-// hub has already forgotten the credential.
-async function loadSiteDesigns() {
-  const ul = $("#mn-site-designs");
-  if (!ul) return;
-  ul.textContent = "";
-  const seq = ++siteDesignsSeq;
-  let data = null, refusal = "";
-  try {
-    const r = await hubFetch("/api/site/designs");
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok === false) refusal = (j && j.error) || ("HTTP " + r.status);
-    else data = j.data;
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  // A newer read is already drawing this same list; this reply is the past.
-  if (seq !== siteDesignsSeq) return;
-  if (refusal) {
-    if (refusal === "disconnected from orb-studio.net") {
-      drawSiteLink({ state: "disconnected" });
-      const conn = $("#mn-site-conn");
-      if (conn) conn.textContent = "disconnected from orb-studio.net";
-      return;
-    }
-    const li = document.createElement("li");
-    li.className = "hint";
-    li.textContent = "\u2717 the designs could not be read: " + refusal;
-    ul.appendChild(li);
-    return;
-  }
-  const designs = (data && Array.isArray(data.designs)) ? data.designs : [];
-  if (!designs.length) {
-    const li = document.createElement("li");
-    li.className = "hint";
-    li.textContent = "Nothing saved on orb-studio.net yet.";
-    ul.appendChild(li);
-    return;
-  }
-  for (const d of designs) ul.appendChild(siteDesignRow(d));
-}
-
-// siteDesignRow builds one row of the My orb-studio.net list through the DOM, the way the shelf
-// rows are built: the design's name is bytes off the site and only ever lands in textContent,
-// never in markup. Each row names the app and version it is, carries a private/unlisted hint
-// word so a person sees why it is not public, and offers an Import button.
-function siteDesignRow(d) {
-  const li = document.createElement("li");
-  li.className = "trow";
-  const info = document.createElement("div");
-  info.className = "tinfo";
-  const name = document.createElement("b");
-  name.textContent = (d && d.name) ? String(d.name) : "(untitled)";
-  const tags = document.createElement("div");
-  tags.className = "ttags";
-  const tag = (text, cls, tip) => {
-    const el = document.createElement("span");
-    el.className = "tag" + (cls ? " " + cls : "");
-    el.textContent = text;
-    if (tip) el.title = tip;
-    tags.appendChild(el);
-  };
-  const app = (d && d.app) ? String(d.app) : "";
-  const ver = (d && d.version != null) ? ("v" + d.version) : "";
-  // The site's row is a design's app and version; either can be absent, and the two join
-  // with a separator rather than a run-on, so a clock at seven and a timer with no version
-  // never collide into "timerunknown". A design with neither word reads just "unknown".
-  let label, note;
-  if (app && ver) { label = app + " \u00b7 " + ver; note = "A " + app + " design at " + ver; }
-  else if (app) { label = app + " \u00b7 no version"; note = "A " + app + " design"; }
-  else if (ver) { label = "no app \u00b7 " + ver; note = "A design at " + ver; }
-  else { label = "unknown"; note = "A design whose app is not named"; }
-  tag(label, "mut", note);
-  const vis = (d && d.visibility) ? String(d.visibility) : "";
-  if (vis === "private" || vis === "unlisted") tag(vis, "mut", "Only you" + (vis === "unlisted" ? " (anyone with the link)" : "") + " can see this design on orb-studio.net");
-  info.append(name, tags);
-  li.appendChild(info);
-  const actions = document.createElement("div");
-  actions.className = "acts";
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "ghost";
-  btn.textContent = "Import";
-  btn.onclick = () => { siteDesignImport(btn, String((d && d.id) || "")); };
-  actions.appendChild(btn);
-  li.appendChild(actions);
-  return li;
-}
-
-// siteDesignImport presses the designId door for one row. It is the same siteImportPending
-// claim the paste door uses (one import owns the hub at a time), the same fetch against
-// /api/site/import — this time carrying {designId} instead of {link} — and the same tail
-// (finishSiteImport) that decides whether the app can be baked and opens the editor. The
-// button disables itself on press so a second click cannot fetch a second ticket.
-async function siteDesignImport(btn, designId) {
-  if (siteImportPending) return;
-  if (!designId) return;
-  siteImportPending = true;
-  btn.disabled = true;
-  const st = $("#mn-site-state");
-  if (st) st.textContent = "fetching the theme\u2026";
-  let data = null, refusal = "";
-  try {
-    const r = await hubFetch("/api/site/import", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ designId: designId }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) refusal = j.error || ("HTTP " + r.status);
-    else data = j.data;
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (refusal) {
-    if (st) st.textContent = "\u2717 " + refusal;
-    siteImportPending = false;
-    btn.disabled = false;
-    return;
-  }
-  await finishSiteImport(data);
-  // finishSiteImport frees the door itself on any refusal; if it opened the editor the
-  // import is in flight and the row is replaced on the next redraw, so only a spent door
-  // puts this button back up.
-  if (!siteImportPending) btn.disabled = false;
-}
-
-// siteConnectPress asks the hub to start a connect. The hub opens the browser and hands back
-// the same URL; this shows it as the fallback link the lead review asks for (a browser that
-// stayed shut is not this press's failure) and starts the wait. The hub's own printed link,
-// if any, is what the person is told to open.
-async function siteConnectPress() {
-  const st = $("#mn-site-conn");
-  let url = "", refusal = "";
-  try {
-    const r = await hubFetch("/api/site/connect", { method: "POST" });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok === false) refusal = (j && j.error) || ("HTTP " + r.status);
-    else url = (j.data && j.data.url) ? String(j.data.url) : "";
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (refusal) {
-    if (st) st.textContent = "\u2717 " + refusal;
-    return;
-  }
-  siteConnectUrl = url;
-  if (st) {
-    st.textContent = "open the link the hub printed if your browser stayed shut";
-    appendSiteFallback(st, url);
-  }
-  startSiteLinkPoll();
-}
-
-// siteDisconnectPress ends the link through the hub's disconnect door and redraws the
-// section unlinked. The hub tells the site first (best effort) and then forgets the token,
-// so after this press the page must not keep a linked view standing for one more second.
-async function siteDisconnectPress() {
-  const disc = $("#mn-site-disconnect"), st = $("#mn-site-state");
-  if (disc) disc.disabled = true;
-  let refusal = "";
-  try {
-    const r = await hubFetch("/api/site/disconnect", { method: "POST" });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok === false) refusal = (j && j.error) || ("HTTP " + r.status);
-  } catch (e) {
-    refusal = "the hub did not answer: " + orbWaitWords(e);
-  }
-  if (disc) disc.disabled = false;
-  if (refusal) {
-    if (st) st.textContent = "\u2717 could not disconnect: " + refusal;
-    return;
-  }
-  stopSiteLinkPoll();
-  if (st) st.textContent = "disconnected from orb-studio.net";
-  loadSiteLink();
-}
-
-// ---- Upload to orb-studio.net (H4 §6, hub step 3) ---------------------------------------
-//
-// The dialog the H2 UI left disabled: one design off this hub's shelf, one visibility, one
-// press, one answer. It reads its picker from the hub (GET /api/site/local-designs) and
-// dials through the hub (POST /api/site/upload) — this page still never speaks to the site,
-// and nothing here dials before a human presses Upload. A name clash is three answers rather
-// than the page's yes/no ask, and Replace asks a second time about what it costs, because it
-// is the one answer that changes something already on the site.
-//
-// siteWritable is written only by drawSiteLink, so the scopes the site answered — not the
-// scopes this hub asked for — decide whether the button is live. siteLinkHandle and
-// siteLinkSite carry the same answer's two other upload facts: whether the account can hold
-// a shared design at all, and where its /me page lives.
-let siteWritable = false;
-let siteLinkHandle = "";
-let siteLinkSite = "";
-let upDesigns = [];
-let nameTaken = null;
-
-// siteUploadLinkLine is the toolbar's one sentence about the upload door, and the only place
-// upload is mentioned to a hub that cannot upload: a read-only link says the ruling's line and
-// offers the Reconnect that fixes it. Every other state leaves #mn-lib-state as it found it —
-// a library read that failed keeps its own sentence, and a writable link leaves the line empty
-// rather than decorating it.
-function siteUploadLinkLine(readOnly) {
-  const btn = $("#mn-lib-upload"), again = $("#mn-lib-reconnect"), st = $("#mn-lib-state");
-  if (btn) btn.disabled = !siteWritable;
-  if (again) again.hidden = !readOnly;
-  if (!st) return;
-  if (readOnly) { st.textContent = "Reconnect to allow uploads"; return; }
-  if (st.textContent === "Reconnect to allow uploads") st.textContent = "";
-}
-
-// siteLinkReconnectPress is what both Reconnect doors press: the connect block's own Connect
-// and the toolbar's, for a link that reads designs only. One named handler, so the two can
-// never grow two connect flows. The row opens first because the waiting line lives inside it:
-// a press that showed nothing would read as a button that did not work.
-function siteLinkReconnectPress() {
-  const row = $("#mn-site-row");
-  if (row) row.hidden = false;
-  siteConnectPress();
-}
-
-// siteUploadOpen reads the picker fresh on every open rather than caching it: a design saved
-// from an editor a minute ago should be uploadable without restarting the hub, and the read is
-// small. A second open while one stands is a no-op, as askConfirm's rule is, so the page never
-// holds two dialogs of the same kind.
-async function siteUploadOpen() {
-  const mask = $("#up-mask"), app = $("#up-app"), name = $("#up-name"), go = $("#up-go");
-  if (!mask || !app || !name) return;
-  if (!mask.hidden) return;
-  mask.hidden = false;
-  siteUploadClashAway();
-  const nn = $("#up-newname");
-  if (nn) { nn.hidden = true; nn.value = ""; }
-  const st = $("#up-state");
-  if (st) st.textContent = "";
-  if (go) go.disabled = false;
-  siteUploadVisSet("private");
-  let rows = [];
-  try {
-    const r = await hubFetch("/api/site/local-designs");
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
-    rows = Array.isArray((j.data || {}).designs) ? j.data.designs : [];
-  } catch (e) {
-    // The dialog stands open with empty selects and the hub's own reason in its line: the
-    // human closes it or retries, and the shelf beside it is untouched either way.
-    upDesigns = [];
-    siteUploadFillApps();
-    siteUploadFillNames();
-    if (st) st.textContent = "the library could not be read: " + e.message;
-    if (go) go.disabled = true;
-    return;
-  }
-  upDesigns = rows;
-  siteUploadFillApps();
-  siteUploadFillNames();
-  if (!upDesigns.length) {
-    if (st) st.textContent = "This hub has no designs to upload.";
-    if (go) go.disabled = true;
-  }
-}
-
-function siteUploadClose() {
-  const mask = $("#up-mask");
-  if (mask) mask.hidden = true;
-}
-
-// siteUploadFillApps draws the app select: one option per app the picker named, in the
-// picker's own newest-first order, labelled with the app's title the way the shelf labels it.
-function siteUploadFillApps() {
-  const app = $("#up-app");
-  if (!app) return;
-  app.textContent = "";
-  const seen = [];
-  for (const d of upDesigns) {
-    const a = String((d && d.app) || "");
-    if (a && seen.indexOf(a) < 0) seen.push(a);
-  }
-  for (const a of seen) {
-    const o = document.createElement("option");
-    o.value = a;
-    o.textContent = libAppTitle(a);
-    app.appendChild(o);
-  }
-}
-
-// siteUploadFillNames filters the name select to the app chosen above it, so the pair can only
-// ever name one entry of one app — the pair the hub's door takes as {app, name}. The row's own
-// size rides as the option's tooltip: the human sees how big the bytes are before sending them.
-function siteUploadFillNames() {
-  const app = $("#up-app"), name = $("#up-name");
-  if (!app || !name) return;
-  name.textContent = "";
-  for (const d of upDesigns) {
-    if (String((d && d.app) || "") !== String(app.value)) continue;
-    const o = document.createElement("option");
-    o.value = String((d && d.name) || "");
-    o.textContent = o.value;
-    if (d && d.bytes) o.title = Math.ceil(Number(d.bytes) / 1024) + " KB";
-    name.appendChild(o);
-  }
-}
-
-// siteUploadVis reads the three radios; siteUploadVisSet answers one of them, which is how an
-// open returns the dialog to its default rather than leaving last time's Public standing.
-function siteUploadVis() {
-  const on = document.querySelector("input[name=\"up-vis\"]:checked");
-  return on && on.value ? String(on.value) : "private";
-}
-
-function siteUploadVisSet(v) {
-  for (const r of document.querySelectorAll("input[name=\"up-vis\"]")) r.checked = String(r.value) === String(v);
-}
-
-// siteUploadVisCheck is the visibility change's whole answer, and the guard the send path runs
-// through first: the page learned from link-status whether this account has a handle at all, so
-// an unlisted or public upload that §5 refuses before writing a byte is answered here rather
-// than after a round trip. It returns true when the upload must not be dialed. The site's own
-// no_handle refusal is still drawn when it arrives — another browser can take or set a handle
-// between the two reads — so this shortcut is not the rule, and the anchor it draws is the same
-// answer's site plus /me, the one page where a handle is set.
-function siteUploadVisCheck() {
-  const v = siteUploadVis();
-  if (v !== "unlisted" && v !== "public") return false;
-  if (siteLinkHandle) return false;
-  const st = $("#up-state");
-  if (st) {
-    st.textContent = "Unlisted and public designs need a handle: set one on ";
-    if (siteLinkSite) {
-      const a = document.createElement("a");
-      a.className = "site-fallback";
-      a.href = siteLinkSite + "/me";
-      a.textContent = siteLinkSite;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      st.appendChild(a);
-    }
-  }
-  return true;
-}
-
-// siteUploadEntryName is the library entry this upload reads: the picker's own choice, always,
-// however the name was typed over it. It is the one name the hub looks a file up with, so it
-// never takes the typed field — that field names the site's copy, not this hub's.
-function siteUploadEntryName() {
-  const sel = $("#up-name");
-  return sel ? String(sel.value) : "";
-}
-
-// siteUploadSiteName is the name the site is asked for: the clash answer's stored spelling when
-// a Replace confirmed one, the typed field when it is standing, and null when the human chose
-// neither and the entry's own name stands. The null is as load-bearing as the string — it is
-// what keeps a plain upload's body at the two fields §6 names, so the design lands under the
-// name the library already calls it. The field is read here rather than remembered, so editing
-// it twice before pressing sends what the human can see.
-function siteUploadSiteName(replaceName) {
-  if (replaceName) return String(replaceName);
-  const nn = $("#up-newname");
-  if (nn && !nn.hidden) return String(nn.value);
-  return null;
-}
-
-// siteUploadGo is the plain press: the picker's pair, no Replace, no stored name.
-function siteUploadGo() { siteUploadSend("", ""); }
-
-// siteUploadSend dials the hub's upload door once. One attempt, never a retry: a retry would
-// turn one confirmed Replace into two versions. The body carries the picker's entry as `name`
-// whatever the human typed, and the typed or confirmed name as `siteName` only when one was
-// chosen — so "Upload as a new design" reads the entry the picker holds and posts it under the
-// new name, instead of asking the hub for a file the typing never wrote. visibility is sent only
-// when the answer is not the default, and replaceId only when a Replace confirmed it, so an
-// ordinary private upload carries the two fields §6 calls for and nothing else. The button comes
-// back on every ending, a stall included — a send that never answers must not leave a dead
-// button over an open dialog.
-async function siteUploadSend(replaceId, replaceName) {
-  const go = $("#up-go"), st = $("#up-state"), app = $("#up-app");
-  if (!app) return;
-  if (siteUploadVisCheck()) return;
-  const entry = siteUploadEntryName();
-  const siteName = siteUploadSiteName(replaceName);
-  const name = siteName === null ? entry : siteName;
-  const body = { app: String(app.value), name: entry };
-  if (siteName !== null) body.siteName = siteName;
-  const vis = siteUploadVis();
-  if (vis !== "private") body.visibility = vis;
-  if (replaceId) body.replaceId = String(replaceId);
-  siteUploadClashAway();
-  if (go) go.disabled = true;
-  if (st) st.textContent = "Uploading " + name + "\u2026";
-  let j = null;
-  try {
-    const r = await hubFetch("/api/site/upload", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    j = await r.json().catch(() => ({}));
-  } catch (e) {
-    // The door shut between the draw and the press, or the hub went away: either way this is
-    // the hub not answering, said in the words every other door on this page uses.
-    j = { ok: false, error: "the hub did not answer: " + orbWaitWords(e) };
-  }
-  if (go) go.disabled = false;
-  siteUploadAnswer(j || {});
-}
-
-// siteUploadAnswer is the one fork over the hub's envelope. ok draws what the site answered;
-// name_taken hands the clash to the three answers; every other error is the hub's sentence
-// verbatim — including the "Reconnect to allow uploads" a scope refusal and the "not connected
-// to orb-studio.net" a door that closed — and the dialog stays open on all of them, because none of
-// them is a reason to take away what the human was looking at.
-function siteUploadAnswer(j) {
-  if (j && j.ok === true) { siteUploadSuccess(j.data || {}); return; }
-  if (j && j.error === "name_taken") { siteUploadClash(j); return; }
-  siteUploadSay(String((j && (j.error || j.message)) || "orb-studio.net did not answer"));
-}
-
-function siteUploadSay(line) {
-  const st = $("#up-state");
-  if (st) st.textContent = line;
-}
-
-// siteUploadSuccess reports the site's answer, not the form's: the visibility word is the one
-// the site sent (a Replace's 201 says public whatever the radio said, and the line must not
-// contradict the site), and the link names the design as the site now answers to it rather than
-// as this hub's folder calls it. A shareRefused is not a refusal — the design is on the site and
-// only its share failed — so the same line says both facts with the site's sentence on the end.
-// Foreign bytes reach textContent and an href property and never become markup: a site naming a
-// design "<img src=x onerror=alert(1)>" gets that string as a label and nothing else.
-function siteUploadSuccess(data) {
-  const st = $("#up-state");
-  const refused = data ? data.shareRefused : null;
-  const vis = refused ? "private" : String((data && data.visibility) || "private");
-  const line = refused
-    ? "Uploaded to orb-studio.net as private: " + String(refused.message || "")
-    : "Uploaded to orb-studio.net as " + vis;
-  if (st) st.textContent = line;
-  const url = (data && data.url) ? String(data.url) : "";
-  if (!st || !url) return;
-  const a = document.createElement("a");
-  a.className = "site-fallback";
-  a.href = url;
-  a.textContent = "Open " + String((data && data.name) || "") + " on orb-studio.net";
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  st.appendChild(document.createTextNode(" "));
-  st.appendChild(a);
-}
-
-// siteUploadClash keeps the clash answer and offers the three: Replace, Upload as a new design,
-// Cancel. A clash with no existing object — the race §3.2 names, the answer the site gives
-// inside its own lock — names no design to Replace against, so it is the sentence alone, in the
-// site's words, and the dialog stands open with nothing added to it.
-function siteUploadClash(j) {
-  const existing = j ? j.nameTaken : null;
-  if (!existing || !existing.id) {
-    siteUploadSay(String((j && j.message) || "orb-studio.net did not answer"));
-    return;
-  }
-  nameTaken = existing;
-  const line = $("#up-clash-line");
-  if (line) line.textContent = "orb-studio.net already has a design called \u201c" + String(existing.name) + "\u201d.";
-  siteUploadAskAway();
-  const st = $("#up-state");
-  if (st) st.textContent = "";
-  const row = $("#up-clash");
-  if (row) row.hidden = false;
-}
-
-// siteUploadReplaceAsk is Replace's first press, and it sends nothing: a Replace is the one
-// clash answer that changes something already on the site, so the human reads what it does — a
-// new version, the visibility kept, the version now on the site restorable — before the bytes
-// move. Both names are the clash answer's own: the stored spelling, because §4's
-// replace_mismatch compares the query's name with the stored one and a case-only difference
-// here would refuse the confirmation the human just gave.
-function siteUploadReplaceAsk() {
-  const existing = nameTaken;
-  if (!existing || !existing.id) return;
-  const line = $("#up-replace-line");
-  if (line) {
-    line.textContent = "Replace adds a new version of \u201c" + String(existing.name) + "\u201d on orb-studio.net. "
-      + "It stays " + String(existing.visibility) + " and keeps its link, and the current version can be restored on the site.";
-  }
-  const ask = $("#up-replace-ask");
-  if (ask) ask.hidden = false;
-}
-
-// siteUploadReplaceYes is the second press, and the only door through which a Replace is ever
-// dialed: the clash answer's id as the replace id, and the clash answer's stored name as the
-// name, never this hub's spelling of it.
-function siteUploadReplaceYes() {
-  const existing = nameTaken;
-  if (!existing || !existing.id) return;
-  siteUploadSend(existing.id, existing.name);
-}
-
-// siteUploadReplaceNo takes the ask back and leaves the question standing: the clash is still
-// unanswered, the design is still only on this hub, and the other two answers are still there.
-function siteUploadReplaceNo() { siteUploadAskAway(); }
-
-// siteUploadNewDesign is the second answer: the same design going out under a name the human
-// types, prefilled with what they first chose so the edit starts from where they were. The
-// clash row goes with the choice, and the field takes focus, being the thing to act on now.
-function siteUploadNewDesign() {
-  const nn = $("#up-newname"), sel = $("#up-name");
-  if (!nn) return;
-  if (nn.hidden) nn.value = sel ? String(sel.value) : "";
-  nn.hidden = false;
-  nameTaken = null;
-  siteUploadClashAway();
-  const st = $("#up-state");
-  if (st) st.textContent = "";
-  nn.focus();
-}
-
-// siteUploadCancel hides the clash and leaves the dialog open: the hub's design is untouched,
-// the site's design is untouched, and the human is still where they were.
-function siteUploadCancel() {
-  nameTaken = null;
-  siteUploadClashAway();
-}
-
-// siteUploadClashAway and siteUploadAskAway are the two put-aways, one named each, so no door
-// can hide half of the confirm and leave a Replace button over no question.
-function siteUploadClashAway() {
-  const row = $("#up-clash");
-  if (row) row.hidden = true;
-  siteUploadAskAway();
-}
-
-function siteUploadAskAway() {
-  const ask = $("#up-replace-ask");
-  if (ask) ask.hidden = true;
-}
-
-// The dialog's wiring: one door each. The mask owns the scrim and Escape owns the dismiss, as
-// the Add-by-IP dialog's wiring does, and pressing Upload is the only way anything in here
-// leaves this machine — every handler above either draws or asks, and none of them fetches.
-$("#mn-lib-upload").onclick = siteUploadOpen;
-$("#up-close").onclick = siteUploadClose;
-$("#up-app").onchange = siteUploadFillNames;
-$("#up-go").onclick = siteUploadGo;
-$("#up-replace").onclick = siteUploadReplaceAsk;
-$("#up-replace-yes").onclick = siteUploadReplaceYes;
-$("#up-replace-no").onclick = siteUploadReplaceNo;
-$("#up-new").onclick = siteUploadNewDesign;
-$("#up-cancel").onclick = siteUploadCancel;
-$("#mn-lib-reconnect").onclick = siteLinkReconnectPress;
-for (const r of document.querySelectorAll("input[name=\"up-vis\"]")) r.onchange = siteUploadVisCheck;
-$("#up-mask").addEventListener("click", (e) => { if (e.target === $("#up-mask")) siteUploadClose(); });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#up-mask").hidden) siteUploadClose();
-});
 
 function watchSendState(ip, st, f) {
   stopSendWatch();
@@ -7043,6 +5170,8 @@ function startPolling(ip) {
     if (!row) return; // the card was cleared; stop rather than dial unbidden
     try {
       const st = await readDeviceJSON(await hubFetch("/orb/" + ip + "/api/v1/status"));
+      current.auth = st.auth === 1;
+      if (typeof pairAuthSeen === "function") pairAuthSeen(current.auth);
       // A stamp that moved is a board that rebooted into other firmware (an update this
       // page started, or one from anywhere else). Every face drawn against the old stamp
       // is stale, the Apps face's "needs firmware" chips first among them: re-read the
@@ -7240,7 +5369,6 @@ refreshPorts();
 refreshBuild();
 watchOrbs();
 loadLibThemes();
-siteLinkWire();
 setInterval(() => { refreshPorts(); }, 5000);
 
 // The Close button is the frame's only chrome. An editor that wants to be dismissed

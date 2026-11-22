@@ -500,6 +500,9 @@ func (c *Client) ThemeUploadProgress(ip string, body []byte, overwrite bool, pro
 	if overwrite {
 		route += "?overwrite=1"
 	}
+	if err := c.GlassBusyBefore(ip, "/api/v1/sd/theme"); err != nil {
+		return nil, err
+	}
 	return c.devicePostCounted(ip, route, body, "application/octet-stream", progress)
 }
 
@@ -515,6 +518,9 @@ func (c *Client) ThemeUpgradeProgress(ip string, body []byte, progress func(int6
 		return nil, fmt.Errorf("orbnet: theme file is %d B, over the device's %d B ceiling", len(body), MaxThemeUpload)
 	}
 	if _, err := ContainerName(body); err != nil {
+		return nil, err
+	}
+	if err := c.GlassBusyBefore(ip, "/api/v1/sd/theme"); err != nil {
 		return nil, err
 	}
 	return c.devicePostCounted(ip, "/api/v1/sd/theme?overwrite=1&keep=1", body, "application/octet-stream", progress)

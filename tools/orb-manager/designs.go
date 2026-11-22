@@ -50,7 +50,7 @@ func (l *Library) designsDir(app string) string {
 // designName checks a design's name the way the doors that read one need it: what the
 // author typed, trimmed, not empty, at most 64 characters. It says nothing about which
 // characters a NEW name may hold — that is checkThemeName, asked at the doors that write
-// (handleDesignSave, handleLibKeep, an import's shared name) — because a design an older
+// (handleDesignSave and handleLibKeep; themename.go) — because a design an older
 // hub accepted must still open, list and forget.
 func designName(raw string) (string, error) {
 	n := strings.TrimSpace(raw)

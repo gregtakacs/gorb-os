@@ -24,6 +24,8 @@
 
 #include "knob.h"
 #include "orb_net.h"
+#include "orb_sdw.h"        /* sdw-design §4.1: the SD card erase card */
+#include "orb_sdw_core.h"   /* ORB_SDW_WAITING / CONFIRMED */
 
 static const char *TAG = "setup";
 
@@ -42,6 +44,11 @@ static char      s_ssid[33];
 static bool      s_url_mode;           /* false: the join code; true: the address  */
 static bool      s_blank;
 static int64_t   s_last_touch_us;
+/* PSRAM: the erase card adds no internal RAM (sdw-design §4.3). LVGL task only. */
+EXT_RAM_BSS_ATTR static uint8_t s_sdw_shown;     /* 0 the QR, 1 the erase card asking, 2 its yes */
+EXT_RAM_BSS_ATTR static int64_t s_sdw_until_us;  /* when the yes gives the glass back to the QR  */
+
+#define SDW_YES_SHOWN_MS 4000
 
 /* Encode text into the plane and point the image at it. False only if the text does
  * not fit a version-4 code, which neither payload comes near. */
@@ -95,6 +102,35 @@ static void show_mode(void)
     }
 }
 
+/* sdw-design §4.1: the erase card borrows the screen's own three labels and hides the QR,
+ * so it adds no LVGL object. 1 asks, 2 says the yes is stored, 0 gives the QR back. */
+static void sdw_show(uint8_t what)
+{
+    s_sdw_shown = what;
+    if (what == 0) {
+        lv_obj_remove_flag(s_img, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_long_mode(s_hint, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(s_hint, LV_SIZE_CONTENT);
+        lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 142);
+        show_mode();
+        return;
+    }
+    lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_hint, 330);
+    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 0);
+    if (what == 1) {
+        lv_label_set_text(s_title, "Erase SD card?");
+        lv_label_set_text(s_hint, "Press to erase everything on the card. Turn to keep it.");
+        lv_label_set_text(s_alt, "apps you installed stay");
+    } else {
+        lv_label_set_text(s_title, "Card erase set");
+        lv_label_set_text(s_hint, "The card will be erased when the orb restarts.");
+        lv_label_set_text(s_alt, "");
+    }
+    lv_obj_invalidate(s_scr);
+}
+
 static void set_blank(bool blank)
 {
     if (blank == s_blank) return;
@@ -118,6 +154,23 @@ static void poll_cb(lv_timer_t *t)
     (void)knob_take_push_delta();
     (void)knob_take_push_end();
     const int64_t now = esp_timer_get_time();
+
+    /* The erase card owns the knob while it asks. It wakes a dark glass when it arrives, so
+     * the press that answers it is a press on a lit card, and the core's own 1.5 s arm makes
+     * a press already under way when the ask landed neither a yes nor a no. */
+    const int sdw = orb_sdw_glass_poll();
+    if (sdw == ORB_SDW_WAITING) {
+        if (s_sdw_shown != 1) { set_blank(false); sdw_show(1); }
+        s_last_touch_us = now;
+        if (press) {
+            if (orb_sdw_glass_answer(true)) { sdw_show(2); s_sdw_until_us = now + SDW_YES_SHOWN_MS * 1000LL; }
+        } else if (turn || hold) {
+            orb_sdw_glass_answer(false);
+        }
+        return;
+    }
+    if (s_sdw_shown == 1 || (s_sdw_shown == 2 && now >= s_sdw_until_us)) sdw_show(0);
+
     if (turn || press || hold) {
         s_last_touch_us = now;
         if (s_blank) { set_blank(false); return; }

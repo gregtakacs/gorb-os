@@ -1,0 +1,145 @@
+{
+ "format": 1,
+ "cases": [
+  {
+   "installed": "v1.2.3",
+   "incoming": "v1.2.4",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.2.3",
+   "incoming": "v1.2.3",
+   "want": "identical"
+  },
+  {
+   "installed": "",
+   "incoming": "",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.2.3",
+   "incoming": "",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.2.3+a",
+   "incoming": "v1.2.3+b",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.3.0-rc.1",
+   "incoming": "v1.3.0",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.3.0",
+   "incoming": "v1.3.0-rc.1",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.0.0-rc.1",
+   "incoming": "v1.0.0-rc.2",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0-rc.2",
+   "incoming": "v1.0.0-rc.10",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0-1",
+   "incoming": "v1.0.0-a",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0-alpha",
+   "incoming": "v1.0.0-alpha.1",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0-alpha.1",
+   "incoming": "v1.0.0-alpha.beta",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0-beta",
+   "incoming": "v1.0.0-beta.2",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0-beta.2",
+   "incoming": "v1.0.0-beta.11",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0-alpha.1",
+   "incoming": "v1.0.0-alpha",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.0.0-beta.11",
+   "incoming": "v1.0.0-beta.2",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.0.0-alpha.beta",
+   "incoming": "v1.0.0-alpha.1",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.0.0-rc.1",
+   "incoming": "v1.0.0",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.0.0",
+   "incoming": "v1.0.0-rc.1",
+   "want": "ask"
+  },
+  {
+   "installed": "1.2.3",
+   "incoming": "v1.2.3",
+   "want": "ask"
+  },
+  {
+   "installed": "v01.2.3",
+   "incoming": "v1.2.3",
+   "want": "ask"
+  },
+  {
+   "installed": "v1111111111111111111111111111111",
+   "incoming": "v2.0.0",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.9.0",
+   "incoming": "v1.10.0",
+   "want": "newer"
+  },
+  {
+   "installed": "v2.0.0",
+   "incoming": "v1.99.99",
+   "want": "ask"
+  },
+  {
+   "installed": "v1.2.3-dirty",
+   "incoming": "v1.2.3-dirty.1",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.2.3+abc-dirty",
+   "incoming": "v1.2.4",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.2.3-dirty",
+   "incoming": "v1.2.3",
+   "want": "newer"
+  },
+  {
+   "installed": "v1.2.3",
+   "incoming": "v1.2.3-dirty",
+   "want": "ask"
+  }
+ ]
+}

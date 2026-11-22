@@ -12,6 +12,10 @@ refused here rather than on the dial.
     orbsdk.py pack [<appdir>] [-o DIR]           build, then write DIR/<slug>.orbapp
     orbsdk.py install <appdir|file.orbapp> --orb HOST
                                                  pack, upload to the orb's card, install
+    orbsdk.py pair <host> [--name NAME] [--store PATH]
+                                                 K2 §3 pairing: press the knob when it asks
+    orbsdk.py paired <host> [--store PATH]       the orb's own list of paired callers (§9)
+    orbsdk.py unpair <host> <id> [--store PATH]  remove a caller and forget the stored key
     orbsdk.py publish --site HOST <file.orbapp>  post a built container to an orb-studio.net site
     orbsdk.py inspect <file.orbapp>              read a container back
     orbsdk.py binds [--write]                    in a gorb-os clone: check (or rewrite)
@@ -39,8 +43,10 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 import zlib
 import tempfile
 import urllib.error
@@ -48,6 +54,28 @@ import urllib.parse
 import urllib.request
 
 SDK = os.path.dirname(os.path.abspath(__file__))
+# orbauth.py sits beside this file — in the clone and in the tarball alike — and carries the
+# K2 §3-§5 wire protocol: X25519, the canonical string, the HMAC, the pairing handshake. It
+# is loaded by the commands that sign rather than at import, because tools read this file on
+# its own: host_sdk_editor_test.py execs a copy of it in a directory with nothing else in it,
+# and building an app's editor region has no more to do with pairing than packing does.
+orbauth = None
+
+
+def _orbauth():
+    """The protocol module, the first time a command actually needs it."""
+    global orbauth
+    if orbauth is None:
+        if SDK not in sys.path:
+            sys.path.insert(0, SDK)
+        try:
+            import orbauth as protocol
+        except ImportError:
+            fail("no orbauth.py beside orbsdk.py: pair, paired and unpair need it")
+        orbauth = protocol
+    return orbauth
+
+
 # In a clone the SDK is apps/sdk, two levels under the root; in a tarball there is no root.
 ROOT = os.path.normpath(os.path.join(SDK, os.pardir, os.pardir))
 IN_TREE = os.path.isfile(os.path.join(ROOT, "main", "app", "orb_app_wasm.c"))
@@ -847,13 +875,66 @@ def container(appdir, editor=b""):
     return write(v + "+" + hashlib.sha256(write(v)).hexdigest()[:7])
 
 
+# ---- pairing ------------------------------------------------------------------------
+
+# The store (§10): mac -> {id, secret, host, name}. The mac is the key because it is what
+# status says even when the host was spelled differently at pair time; the secret is hex.
+def default_store():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "gorb", "pairings.json")
+
+
+def store_path(cli):
+    return os.path.abspath(os.path.expanduser(cli)) if cli else default_store()
+
+
+def load_store(path):
+    try:
+        with open(path, "rb") as f:
+            data = json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        fail("%s is not readable as a pairing store" % path)
+    except OSError as e:
+        fail("cannot read %s: %s" % (path, e))
+    if not isinstance(data, dict):
+        fail("%s is not a pairing store" % path)
+    return data
+
+
+def save_store(path, data):
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)          # makedirs' mode is umask-filtered and skipped when it exists
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.chmod(tmp, 0o600)        # the secret rides in here; set it before the file has a name
+    os.replace(tmp, path)
+
+
+# POSTs the route table lets anyone make (§8: wifi/join and wifi/mode are the setup
+# door and stay open so an unpaired orb can still be pointed at a network).
+PUBLIC_POSTS = ("/api/v1/wifi/join", "/api/v1/wifi/mode")
+
+
+def _j(obj):
+    return json.dumps(obj).encode("utf-8")
+
+
 # ---- the orb ------------------------------------------------------------------------
 
-def _post(host, path, body):
+def _request(method, host, path, body=None, headers=()):
+    """One plain http call to an orb. The signed path and the unsigned path are this same
+    call with or without the X-Orb-* headers, so what the tests see is what install does."""
     url = "http://%s%s" % (host, path)
-    req = urllib.request.Request(url, data=body, method="POST")
-    if body:
+    req = urllib.request.Request(url, data=body, method=method)
+    if body and not any(k.lower() == "content-type" for k, _ in headers):
         req.add_header("Content-Type", "application/octet-stream")
+    for k, v in headers:
+        req.add_header(k, v)
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, r.read().decode("utf-8", "replace")
@@ -863,13 +944,97 @@ def _post(host, path, body):
         fail("could not reach %s: %s" % (host, e))
 
 
-def install(blob, host):
+def _status(host):
+    """GET /api/v1/status parsed. Public on every orb, enforcing or not, and it is where
+    the auth flag, the boot id, the epoch and the mac all come from in one read."""
+    st, txt = _request("GET", host, "/api/v1/status")
+    try:
+        obj = json.loads(txt)
+    except ValueError:
+        obj = {}
+    return st, (obj if isinstance(obj, dict) else {})
+
+
+def _refusal_code(txt):
+    try:
+        c = json.loads(txt).get("code")
+        return c if isinstance(c, str) else None
+    except (ValueError, AttributeError):
+        return None
+
+
+def _signed(method, host, path, body, rec, obj, ct=None):
+    """Send with the §4 headers, and once only, re-sync and resend after stale_time or
+    stale_boot (§4's retry rule: the clock or the boot id moved, so the second try is a
+    fresh nonce at the corrected time, not the same request again)."""
+    orbauth = _orbauth()
+    clock = orbauth.Clock()
+    clock.sync(obj)
+    for attempt in (0, 1):
+        secret = bytes.fromhex(rec["secret"])
+        hdrs = list(orbauth.sign(secret, method, path, body or b"", clock.now(),
+                                 os.urandom(16).hex(), clock.boot, rec["id"]).items())
+        # No Authorization here on purpose: the bearer is §5's control-route fallback for a
+        # minted bearer key, and the gate refuses to see one on a signed person request.
+        if ct:
+            hdrs.append(("Content-Type", ct))
+        st, txt = _request(method, host, path, body, hdrs)
+        if (attempt == 0 and st == 401
+                and _refusal_code(txt) in ("stale_time", "stale_boot")):
+            clock.sync(_status(host)[1])
+            continue
+        return st, txt
+
+
+def _pairing_for(store, mac, host):
+    data = load_store(store_path(store))
+    rec = data.get(mac)
+    if rec is None:                       # paired by one name, dialed by another
+        for row in data.values():
+            if isinstance(row, dict) and row.get("host") == host:
+                return row
+    return rec if isinstance(rec, dict) else None
+
+
+def _post(host, path, body, store=None, ct=None):
+    """POST to an orb, signing it when the orb requires it (§10).
+
+    One status read first says whether this orb enforces K2 at all and names the mac the
+    store is keyed by. An enforcing orb with no stored pairing fails here, before a byte
+    of the write goes out: a 401 body tells the user nothing they can act on, this tells
+    them the one command that helps. Non-enforcing orbs see exactly the call they saw
+    before K2 existed. ct is for the routes that demand application/json (§8's step 3) —
+    uploads stay octet-stream, which the write class takes either way."""
+    st, obj = _status(host)
+    if not obj.get("auth") or path in PUBLIC_POSTS:
+        return _request("POST", host, path, body,
+                        [("Content-Type", ct)] if ct else ())
+    rec = _pairing_for(store, str(obj.get("mac") or ""), host)
+    if not rec or not rec.get("id") or not rec.get("secret"):
+        fail("%s needs pairing first: orbsdk.py pair %s" % (host, host))
+    return _signed("POST", host, path, body, rec, obj, ct)
+
+
+def _get(host, path, store=None):
+    """GET from an orb, signing it when the orb requires it. A read answers with the
+    orb's refusal rather than the needs-pairing-first line: only writes fail early,
+    because only a write can hurt somebody (§11)."""
+    if path in ("/api/v1/status", "/api/v1/clock"):
+        return _request("GET", host, path)
+    st, obj = _status(host)
+    rec = _pairing_for(store, str(obj.get("mac") or ""), host) if obj.get("auth") else None
+    if obj.get("auth") and rec:
+        return _signed("GET", host, path, None, rec, obj)
+    return _request("GET", host, path)
+
+
+def install(blob, host, store=None):
     """Upload to the orb's card, then queue the card-to-slot install (it reboots)."""
     slug = orbapp.parse_header(blob)["slug"]
-    st, txt = _post(host, "/api/v1/sd/app?overwrite=1", blob)
+    st, txt = _post(host, "/api/v1/sd/app?overwrite=1", blob, store)
     if st != 200:
         fail("%s refused the upload (%d): %s" % (host, st, txt.strip()))
-    st, txt = _post(host, "/api/v1/apps/install?id=" + urllib.parse.quote(slug), b"")
+    st, txt = _post(host, "/api/v1/apps/install?id=" + urllib.parse.quote(slug), b"", store)
     if st != 200:
         fail("%s refused the install (%d): %s" % (host, st, txt.strip()))
     return slug
@@ -980,12 +1145,108 @@ def cmd_pack(a):
     print("wrote %s (%d B, %s)" % (path, len(blob), version(d)))
 
 
+def cmd_pair(a):
+    """§3 in full: begin, reveal, read the code off the orb's screen, wait for the press.
+
+    The code is computed, not received — that is the point of the handshake: the orb
+    shows the same six digits because it holds its own half of the key agreement. The
+    wait polls once a second, which is what the firmware's RevealS window is sized for."""
+    orbauth = _orbauth()
+    host = a.host
+    name = (a.name or socket.gethostname() or "sdk")[:32]
+    st, obj = _status(host)
+    if st != 200:
+        fail("could not read %s's status (%d)" % (host, st))
+    sk, pk = orbauth.keypair()
+    st, txt = _request("POST", host, "/api/v1/pair/begin",
+                       _j({"name": name, "kind": "sdk", "commit": orbauth.commit(pk)}),
+                       [("Content-Type", "application/json")])
+    if st != 200:
+        fail("pair begin refused (%d): %s" % (st, txt.strip()))
+    o = json.loads(txt)
+    pair_id, orb_pub = o.get("pair"), o.get("orb_pub")
+    if not pair_id or not orb_pub:
+        fail("pair begin answered %s" % txt.strip())
+    st, txt = _request("POST", host, "/api/v1/pair/reveal",
+                       _j({"pair": pair_id, "pub": pk.hex()}),
+                       [("Content-Type", "application/json")])
+    if st != 200 or json.loads(txt).get("state") != "confirm":
+        fail("pair reveal refused (%d): %s" % (st, txt.strip()))
+    shared = orbauth.x25519(sk, bytes.fromhex(orb_pub))
+    secret = orbauth.pair_secret(shared, pk, bytes.fromhex(orb_pub))
+    c = orbauth.code(pk, bytes.fromhex(orb_pub))
+    print("Check the orb shows %s %s, then press its knob." % (c[:3], c[3:]))
+    sys.stdout.flush()
+    deadline = time.time() + int(o.get("expires") or 120) + 10
+    while True:
+        st, txt = _request("POST", host, "/api/v1/pair/wait", _j({"pair": pair_id}),
+                           [("Content-Type", "application/json")])
+        if st == 200:
+            w = json.loads(txt)
+            if w.get("state") == "paired":
+                break
+            st = 410
+        else:
+            w = {}
+        code = _refusal_code(txt)
+        if code == "pairing_busy":
+            fail("another pairing is waiting at the orb; try again in a moment")
+        if code in ("no_pairing", "full", "cancelled"):
+            fail({"no_pairing": "nobody answered at the orb within the window",
+                  "full": "this orb already has eight paired callers",
+                  "cancelled": "the pairing was cancelled at the orb"}[code])
+        if time.time() > deadline:
+            fail("the pairing window closed at the orb")
+        time.sleep(1)
+    cid = w.get("id") or ""
+    if len(cid) != 16 or any(c not in "0123456789abcdef" for c in cid):
+        fail("pair wait answered id %r, which is not 16 hex" % cid)
+    mac = str(obj.get("mac") or "")
+    path = store_path(a.store)
+    data = load_store(path)
+    data[mac] = {"id": cid, "secret": secret.hex(), "host": host, "name": name}
+    save_store(path, data)
+    print('paired "%s" on %s as %s (written to %s)' % (name, host, cid, path))
+
+
+def cmd_paired(a):
+    """§9's list, as the orb itself answers it — so it shows every caller, not just ours."""
+    st, txt = _get(a.host, "/api/v1/paired", a.store)
+    if st != 200:
+        fail("%s answered %d: %s" % (a.host, st, txt.strip()))
+    o = json.loads(txt)
+    for row in o.get("callers", []):
+        extra = (" " + row["type"] if row.get("type") else "")
+        scopes = ",".join(row.get("scopes") or [])
+        print("%s  %-32s %-6s%s%s  used %s" % (
+            row.get("id"), row.get("name"), row.get("kind"), extra,
+            (" " + scopes) if scopes else "", row.get("last_use")))
+
+
+def cmd_unpair(a):
+    """Remove a caller at the orb (§9) and forget the stored key here, whichever address
+    it was paired under."""
+    st, txt = _post(a.host, "/api/v1/paired/remove", _j({"id": a.id}), a.store,
+                    ct="application/json")
+    if st != 200:
+        fail("%s refused the removal (%d): %s" % (a.host, st, txt.strip()))
+    path = store_path(a.store)
+    data = load_store(path)
+    gone = [m for m, v in data.items() if isinstance(v, dict) and v.get("id") == a.id]
+    for m in gone:
+        del data[m]
+    if gone:
+        save_store(path, data)
+    print("unpaired %s from %s%s" % (a.id, a.host,
+                                     "" if not gone else " (and from %s)" % path))
+
+
 def cmd_install(a):
     if os.path.isdir(a.target):
         blob = container(a.target)
     else:
         blob = open(a.target, "rb").read()
-    slug = install(blob, a.orb)
+    slug = install(blob, a.orb, getattr(a, "store", None))
     print("installed %s on %s; the orb reboots to load it" % (slug, a.orb))
 
 
@@ -1151,7 +1412,7 @@ def cmd_check_migrations(a):
 # What an SDK tarball carries, relative to this directory (plus orbapp.py, VERSION,
 # README.md, LICENSE and the editor runtime as runtime/, from the clone). Everything
 # else here is the clone's own.
-DIST_FILES = ("orbsdk.py", "binds.json", "orb.h", "orb_stage.h", "orb_dial.h", "clk_types.h", "orb_rt.c")
+DIST_FILES = ("orbsdk.py", "orbauth.py", "binds.json", "orb.h", "orb_stage.h", "orb_dial.h", "clk_types.h", "orb_rt.c")
 DIST_DIRS = ("libc", "template")
 
 
@@ -1220,7 +1481,28 @@ def main(argv=None):
     s.set_defaults(fn=cmd_pack)
     s = sub.add_parser("install", help="pack, upload to an orb, install")
     s.add_argument("target"); s.add_argument("--orb", required=True, help="the orb's IP or name")
+    s.add_argument("--store", help="pairing store to sign with (default $XDG_CONFIG_HOME/gorb/pairings.json)")
     s.set_defaults(fn=cmd_install)
+    # The three §10 pairing commands, as one block of data. They are one thing — a caller,
+    # an orb, and the file the key lives in — so they take their arguments from one shape
+    # rather than three copies of it: `pair` adds the name the glass shows, `unpair` the id
+    # to forget, and all three share --store.
+    for name, help_, fn, positionals, optionals in (
+        ("pair", "pair with an orb over the LAN: press the knob when it asks", cmd_pair, (),
+         (("--name", "the name the orb shows for this caller (default: hostname)"),)),
+        ("paired", "list an orb's paired callers, as the orb sees them", cmd_paired, (), ()),
+        ("unpair", "remove a caller from an orb and forget the stored key", cmd_unpair,
+         (("id", "the 16-hex caller id, from `paired`"),), ()),
+    ):
+        s = sub.add_parser(name, help=help_)
+        s.add_argument("host", help="the orb's IP or name")
+        for flag, phelp in positionals:
+            s.add_argument(flag, help=phelp)
+        s.add_argument("--store",
+                       help="the pairing store (default $XDG_CONFIG_HOME/gorb/pairings.json)")
+        for flag, phelp in optionals:
+            s.add_argument(flag, help=phelp)
+        s.set_defaults(fn=fn)
     s = sub.add_parser("publish", help="publish a built .orbapp to an orb-studio.net site")
     s.add_argument("file"); s.add_argument("--site", required=True,
                                            help="the site's host (or host:port); https, "

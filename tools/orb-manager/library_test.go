@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbfake"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
@@ -1406,5 +1407,123 @@ func TestLibraryPayloadSaysWhereItIsAndWhereItWrites(t *testing.T) {
 	}
 	if p.WritableThemesDir != themes || p.WritableAppsDir != dir {
 		t.Errorf("writable dirs = %q, %q; a writable resolved directory is where the hub writes", p.WritableThemesDir, p.WritableAppsDir)
+	}
+}
+
+// TestALegacyAppSidecarIsNoRowAndGoesWithItsApp proves the two halves of step 2's cleanup on an
+// EXISTING library: a `.orbapp.origin.json` left beside a real app by an older site import is
+// neither a listing row nor a refusal, and deleting the app takes the sidecar with it, so the
+// removed provenance does not linger in a library the operator carries forward.
+func TestALegacyAppSidecarIsNoRowAndGoesWithItsApp(t *testing.T) {
+	dir := t.TempDir()
+	app := cloneFixture(t, dir, "plain") // the header names itself "plain"
+	sidecar := app + ".origin.json"
+	if err := os.WriteFile(sidecar, []byte(`{"site":"bench.example","designId":"x"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Listing: exactly one app row (plain), and the sidecar is neither a row nor refused.
+	s := &Server{lib: &Library{AppsDir: dir}}
+	out, err := s.h_library(nil)
+	if err != nil {
+		t.Fatalf("a sidecar beside an app must not fail the listing: %v", err)
+	}
+	p := out.(*LibraryPayload)
+	if len(p.Apps) != 1 || p.Apps[0].Slug != "plain" {
+		t.Fatalf("the listing was %+v, want exactly the plain app", p.Apps)
+	}
+	for _, r := range p.Refused {
+		if r.File == filepath.Base(sidecar) || filepath.Ext(r.File) == ".json" {
+			t.Errorf("the sidecar was refused as %q (%s); it is not a library file at all", r.File, r.Why)
+		}
+	}
+
+	// Drop: removing the app through the library's own door must also remove its legacy sidecar.
+	if _, err := s.library().Drop("app", "plain"); err != nil {
+		t.Fatalf("dropping the app: %v", err)
+	}
+	if _, err := os.Stat(app); !os.IsNotExist(err) {
+		t.Errorf("the app file survived the drop: %v", err)
+	}
+	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
+		t.Errorf("the legacy sidecar was orphaned at %s: %v", sidecar, err)
+	}
+}
+
+// TestALegacyThemeSidecarGoesOnReplaceAndDelete is the theme sibling of
+// TestALegacyAppSidecarIsNoRowAndGoesWithItsApp, and it is the half SA1 step 3 adds: the hub stopped
+// reading `<stem>.orbtheme.origin.json` when the theme provenance went out, and a library an
+// operator carries forward from an older hub may still hold those files beside real themes. The
+// listing must not be disturbed by one, and both of the ways a theme's content changes in this hub
+// must take the stale record with it — a keep that writes the same theme again, and a delete.
+func TestALegacyThemeSidecarGoesOnReplaceAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	themes := filepath.Join(dir, "themes")
+	if err := os.MkdirAll(themes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := &Library{AppsDir: filepath.Join(dir, "apps"), ThemesDir: themes}
+	srv := &Server{lib: l}
+
+	// One theme on the shelf, written by the hub's own keep.
+	dest, err := l.keepTheme(orbfake.Container("Sunny"), false)
+	if err != nil {
+		t.Fatalf("the first keep: %v", err)
+	}
+	sidecar := dest + ".origin.json"
+	seed := func() {
+		t.Helper()
+		if err := os.WriteFile(sidecar, []byte(`{"site":"https://bench.example","designId":"7","version":3}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed()
+
+	// Listing: one theme row, and the sidecar is neither a row nor a refusal.
+	out, err := srv.h_library(nil)
+	if err != nil {
+		t.Fatalf("a sidecar beside a theme must not fail the listing: %v", err)
+	}
+	p := out.(*LibraryPayload)
+	if len(p.Themes) != 1 || filepath.Base(p.Themes[0].File) != filepath.Base(dest) {
+		t.Fatalf("the listing was %+v, want exactly the theme kept above", p.Themes)
+	}
+	for _, r := range p.Refused {
+		if r.File == filepath.Base(sidecar) || filepath.Ext(r.File) == ".json" {
+			t.Errorf("the sidecar was refused as %q (%s); it is not a library file at all", r.File, r.Why)
+		}
+	}
+	// The row's own type is the pin for provenance here: LibraryFile has no origin field to
+	// fill, and the JSON a browser sees is marshalled from that struct (the wire half of the
+	// same promise is TestLibraryCarriesNoOriginRowsAndNoSiteField, which reads the answer).
+
+	// Replace: the same name baked again clears the record an older hub wrote beside it.
+	if _, err := l.keepTheme(orbfake.Container("Sunny"), false); err != nil {
+		t.Fatalf("the second keep: %v", err)
+	}
+	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
+		t.Errorf("a keep left a legacy theme sidecar standing at %s: %v", sidecar, err)
+	}
+
+	// Delete: and so does the theme going away, which is the case that would otherwise leave the
+	// file standing beside nothing.
+	if _, err := srv.library().Drop("theme", strings.TrimSuffix(filepath.Base(dest), ".orbtheme")); err != nil {
+		t.Fatalf("dropping the theme: %v", err)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Errorf("the theme file survived the drop: %v", err)
+	}
+	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
+		t.Errorf("a dropped theme orphaned its legacy sidecar at %s: %v", sidecar, err)
+	}
+
+	// And an ordinary keep with nothing to remove — every theme this hub writes from here on —
+	// must not fail and must not invent a file: the cleanup is not allowed to become a step that
+	// can refuse a keep, and it is not a writer.
+	if _, err := l.keepTheme(orbfake.Container("Sunny"), false); err != nil {
+		t.Fatalf("a keep with no legacy sidecar beside it: %v", err)
+	}
+	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
+		t.Errorf("a keep wrote a sidecar at %s: %v", sidecar, err)
 	}
 }

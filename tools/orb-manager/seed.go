@@ -118,14 +118,15 @@ func seedUserLibrary(src fs.FS, userLib string, kinds []string) ([]string, error
 				did = append(did, fmt.Sprintf("skipped %s: %v", key, err))
 				continue
 			}
-			// A1 §7.3, the third writer of a `<slug>.orbapp`: a seeded app is a shipped app and so
-			// is never site-sourced. A record the store left beside a slug this seed overwrote
-			// would describe bytes the site did not send, so it comes down. Recorded as a refusal
-			// rather than aborting the seed, the way the unreadable ledger is: the bytes are right
-			// and only their provenance note is left standing.
-			if kind == libAppsSubdir && strings.EqualFold(filepath.Ext(e.Name()), ".orbapp") {
-				if err := removeAppOrigin(to); err != nil {
-					did = append(did, fmt.Sprintf("seeded %s with an origin record standing beside it: %v", key, err))
+			// SA1 step 2, seeded apps, and step 3 for what sits beside a seeded THEME: a seeded
+			// entry is a shipped entry and so is never site-sourced. A legacy `.origin.json` the
+			// store or an import left beside a slug or a file this seed overwrote would describe
+			// bytes the site did not send, so it comes down. Recorded as a refusal rather than
+			// aborting the seed, the way the unreadable ledger is: the bytes are right and only
+			// their stale provenance note is left standing.
+			if ext := strings.ToLower(filepath.Ext(e.Name())); ext == ".orbapp" || ext == ".orbtheme" {
+				if err := removeLegacySidecar(to); err != nil {
+					did = append(did, fmt.Sprintf("seeded %s with a legacy provenance file standing beside it: %v", key, err))
 				}
 			}
 			led[key], changed = sha256Hex(body), true
@@ -238,11 +239,12 @@ func restoreShippedApps(src fs.FS, lib *Library, ledgerRoot string) ([]string, e
 		if err != nil {
 			return restored, err
 		}
-		// A1 §7.3: a bundled app is never site-sourced. A record the store left beside a slug this
-		// restore just wrote would describe bytes the site did not send, so it comes down with
-		// them — and having no record to remove, which is every bundled app's case, is success.
-		if err := removeAppOrigin(dest); err != nil {
-			return restored, fmt.Errorf("%s was restored with a site record standing beside it: %w", dest, err)
+		// SA1 step 2: a bundled app is never site-sourced. A legacy `.orbapp.origin.json` the
+		// store left beside a slug this restore just wrote would describe bytes the site did not
+		// send, so it comes down with them — and having none to remove, which is every bundled
+		// app's case, is success.
+		if err := removeLegacySidecar(dest); err != nil {
+			return restored, fmt.Errorf("%s was restored with a legacy provenance file standing beside it: %w", dest, err)
 		}
 		restored = append(restored, c.Slug)
 		if led != nil {

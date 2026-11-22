@@ -28,6 +28,7 @@
 
 #include "orb_jobs.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -37,6 +38,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "orb_svc.h"        /* orb_svc_note_clean_reboot: an owned reboot bills nobody */
+#include "orb_restart.h"    /* F8: the reboot names its reason in RTC memory first */
 
 static const char *TAG = "jobs";
 
@@ -136,6 +138,10 @@ bool orb_jobs_busy(void)
  * not simply restart inline either.
  */
 
+/* The reason the last orb_jobs_reboot_soon was given, for the restart note the timer
+ * writes. Every caller passes a string literal, so the pointer outlives the timer. */
+static const char *s_reboot_why;
+
 static void reboot_fire(void *arg)
 {
     (void)arg;
@@ -144,6 +150,9 @@ static void reboot_fire(void *arg)
      * restarts after a theme install must not hand the clock a fault. */
     orb_svc_note_clean_reboot();
     ESP_LOGW(TAG, "rebooting");
+    char why[48];
+    snprintf(why, sizeof why, "orb_jobs: %s", s_reboot_why ? s_reboot_why : "unnamed");
+    orb_restart_note(why);
     esp_restart();
 }
 
@@ -157,6 +166,7 @@ esp_err_t orb_jobs_reboot_soon(const char *why)
             return ESP_FAIL;
         }
     }
+    s_reboot_why = why;
     if (esp_timer_start_once(rt, 750 * 1000) != ESP_OK) {
         ESP_LOGE(TAG, "reboot could not be armed%s%s", why ? ": " : "", why ? why : "");
         return ESP_FAIL;

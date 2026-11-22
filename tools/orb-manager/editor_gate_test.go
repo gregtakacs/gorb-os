@@ -121,7 +121,9 @@ const (
 )
 
 // gateControlRoutes is every route registered with requireControl in routes() and the routesX
-// functions it calls — as of this writing 55 of them, counted by
+// functions it calls — as of this writing 47 of them (SA1 step 2 took away the store read, the
+// Updates list and its three refusals, and the release check's verdict door; SA1 step 3 took the
+// three design-site routes), counted by
 //
 //	grep -rh 'mux.Handle("[^"]*", s.requireControl' *.go | wc -l
 //
@@ -163,10 +165,6 @@ func gateControlRoutes(t *testing.T, ip string) []gateRoute {
 		{http.MethodGet, "/api/orb/update/progress", gateNoPattern},
 		{http.MethodGet, "/api/orb/where", gateNoPattern},
 		{http.MethodPost, "/api/provision", gateNoPattern},
-		{http.MethodGet, "/api/release/latest", gateNoPattern},
-		{http.MethodGet, "/api/site/bundle", gateAnswered},
-		{http.MethodPost, "/api/site/import", gateNoPattern},
-		{http.MethodPost, "/api/site/keep", gateAnswered},
 		{http.MethodGet, "/api/theme/apps", gateNoPattern},
 		{http.MethodPost, "/api/theme/commit", gateAnswered},
 		{http.MethodPost, "/api/theme/delete", gateNoPattern},
@@ -181,17 +179,13 @@ func gateControlRoutes(t *testing.T, ip string) []gateRoute {
 		{http.MethodGet, "/api/theme/upload-status", gateAnswered},
 		{http.MethodPost, "/api/theme/warm", gateNoPattern},
 		{http.MethodGet, "/api/theme/warm-status", gateNoPattern},
-		{http.MethodGet, "/api/updates", gateNoPattern},
-		{http.MethodPost, "/api/updates/apply", gateNoPattern},
-		{http.MethodPost, "/api/updates/keep", gateNoPattern},
-		{http.MethodPost, "/api/updates/skip", gateNoPattern},
 		{http.MethodGet, "/api/watch?ip=" + ip, gateNoPattern},
 		{http.MethodGet, "/orb/" + ip + "/api/v1/status", http.StatusNotFound},
 		{http.MethodPost, "/orb/" + ip + "/api/v1/sd/delete", http.StatusMethodNotAllowed},
 		{http.MethodGet, "/runtime/maps@1/orbmap.js", gateAnswered},
 	}
-	if len(routes) != 56 {
-		t.Fatalf("this table has %d rows for the hub's 55 control routes, want 56 (55 patterns, /orb/ sent twice): %s",
+	if len(routes) != 48 {
+		t.Fatalf("this table has %d rows for the hub's 47 control routes, want 48 (47 patterns, /orb/ sent twice): %s",
 			len(routes), `grep -rh 'mux.Handle("[^"]*", s.requireControl' *.go | wc -l`)
 	}
 	return routes
@@ -372,8 +366,8 @@ func TestEditorListenerServesNoControlRoute(t *testing.T) {
 				c.method, c.path, rec.Code, rec.Body, want)
 		}
 	}
-	if asked != 40 || answered != 16 {
-		t.Errorf("this walk covered %d control routes and passed over %d the port answers itself, want 40 and 16",
+	if asked != 34 || answered != 14 {
+		t.Errorf("this walk covered %d control routes and passed over %d the port answers itself, want 34 and 14",
 			asked, answered)
 	}
 	// The rest of what this port must not answer: the hub page's own files and a device read
@@ -413,7 +407,6 @@ func TestEditorListenerServesNoControlRoute(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{http.MethodGet, "/api/editor/origin?app=clock"},
 		{http.MethodGet, "/api/theme/list?ip=" + ip},
-		{http.MethodGet, "/api/updates"},
 		{http.MethodGet, "/api/library/entries?app=clock"},
 	} {
 		if rec := controlGet(t, s, c.method, c.path, true, nil); isControlRefusal(rec) {
@@ -565,27 +558,10 @@ func TestEditorAPIScopeIsItsApp(t *testing.T) {
 		http.StatusForbidden, flippedMsg,
 		"weather's editor asking for a clock stem")
 
-	// An import is scoped by the store's own record of which app it was fetched for, so a bake
-	// cannot land in the app that did not import it.
-	ticket, err := s.tickets().add(&siteTicket{site: "https://example.dev", app: other,
-		name: "Meadow", sharedName: "Meadow", raw: []byte(`{"site":"https://example.dev"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateRefused(t, gateEditorCall(t, s, own, http.MethodGet, "/api/site/bundle?ticket="+ticket, nil, nil),
-		http.StatusForbidden, "that import is for the weather app", "clock's editor reading weather's bundle")
-	gateRefused(t, gateEditorCall(t, s, own, http.MethodPost, "/api/site/keep?ticket="+ticket,
-		orbfake.Container("Meadow"), nil),
-		http.StatusForbidden, "that import is for the weather app", "clock's editor keeping weather's bake")
-	bundle := gateEditorCall(t, s, other, http.MethodGet, "/api/site/bundle?ticket="+ticket, nil, nil)
-	if bundle.Code != http.StatusOK || !bytes.Contains(bundle.Body.Bytes(), []byte("example.dev")) {
-		t.Errorf("the bundle read as its own app: status %d body %.200s", bundle.Code, bundle.Body)
-	}
-	// A ticket that does not exist is the handler's sentence to give, not a scope refusal.
-	gone := gateEditorCall(t, s, own, http.MethodGet, "/api/site/bundle?ticket=00000000000000000000000000000000", nil, nil)
-	if gone.Code == http.StatusForbidden && strings.Contains(gone.Body.String(), "import is for") {
-		t.Errorf("a ticket that does not exist was refused as another app's: %.200s", gone.Body)
-	}
+	// SA1 step 3: the site import pair used to close this test — an import was scoped by the
+	// store's record of which app it was fetched for, so a bake could not land in the app that
+	// did not import it. There is no import to scope, and the paths answer 404 on both ports,
+	// which sa1_removed_test.go pins.
 }
 
 // 5. The control port answers as the names a loopback hub is reached on, and as nothing else.

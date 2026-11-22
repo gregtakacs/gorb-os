@@ -10,13 +10,19 @@ background frames at bake time would save). The clock must be on the glass.
 
 Usage: tools/bench/dial_spans.py [--ip <orb>] [--ms 6000] [--json out.json]
                                 [--matrix spans|shadow|multirate|speed]
+The door is signed since K2: pair once with `python3 apps/sdk/orbsdk.py pair <ip>`,
+or name another pairing store with --store PATH (k2b-design §9).
 Leaves every knob reset when it exits, whatever happens.
 """
 import argparse
 import json
 import os
 import sys
-import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import orbsign
+
+STORE = None          # --store, once main() has read it; None is the SDK's own default
 
 ARMS = [
     # label,                         freeze spin rate glass
@@ -71,22 +77,36 @@ SPEED_ARMS = [
 
 
 def call(ip, **q):
+    """One signed dial-bench read (k2b §9): the query is part of the signature, so it
+    is built here and nowhere else."""
     qs = "&".join("%s=%s" % kv for kv in q.items())
-    with urllib.request.urlopen("http://%s/api/v1/debug/dial?%s" % (ip, qs), timeout=40) as r:
-        return json.loads(r.read())
+    st, raw, _h = orbsign.request(ip, "GET", "/api/v1/debug/dial?" + qs,
+                                  timeout=40, store=STORE)
+    if st != 200:
+        raise RuntimeError("/api/v1/debug/dial answered %d: %s"
+                           % (st, raw[:120].decode("utf-8", "replace")))
+    return json.loads(raw)
 
 
 def main():
+    global STORE
     ap = argparse.ArgumentParser()
     ap.add_argument("--ip", help="the orb to bench (default: this clone's bound orb, .orb-target)")
     ap.add_argument("--ms", type=int, default=6000)
     ap.add_argument("--json")
     ap.add_argument("--matrix", choices=("spans", "shadow", "multirate", "speed"), default="spans")
+    ap.add_argument("--store", help="pairing store (default: the SDK's)")
     a = ap.parse_args()
     if not a.ip:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
         import orb_bind
         a.ip = orb_bind.gate_ip(orb_bind.load())
+    STORE = a.store
+    try:
+        orbsign.ensure(a.ip, a.store)     # K2 (k2b §9): pair first, or say so now
+    except orbsign.NotPaired as e:
+        sys.stderr.write("%s\n" % e)
+        sys.exit(2)
     rows = []
     if a.matrix == "speed":
         try:

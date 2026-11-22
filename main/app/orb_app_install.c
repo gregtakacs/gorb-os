@@ -181,6 +181,7 @@ bool install_decide(const orbapp_hdr_t *h, const orbapp_install_slots_t *sl,
 #include <fcntl.h>
 #include <stdlib.h>          /* calloc/free for the upload state */
 #include <unistd.h>
+#include <sys/stat.h>        /* K1-3: fstat — the card file's full length for the checker */
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -192,6 +193,14 @@ bool install_decide(const orbapp_hdr_t *h, const orbapp_install_slots_t *sl,
 #include "orb_jobs.h"           /* orb_app_install_post's worker posting */
 #include "sd/orb_files.h"       /* the OS owns the walk; this interprets it */
 #include "sd/orb_sd.h"          /* lock/unlock, mounted, name_ok, path */
+#include "app/orb_app_seal.h"   /* K1-3: the seal's pack/parse and the boot rule */
+#include "orb_sig.h"            /* K1-3: the install-time signature check */
+#include "orb_tls_mem.h"        /* F2: the scoped PSRAM switch around that check */
+#include "orb_sigstore.h"       /* K1-3: developer mode, the legacy list, the downlog */
+#include "orb_version.h"        /* K1-3: the one version order */
+#include "orb_confirm.h"        /* K1-3: the knob's ask on a LAN downgrade */
+#include "mbedtls/sha256.h"     /* K1-3: the code region's hash, stored in the seal */
+#include "app/orb_svc.h"        /* orb_svc_note_refused: a held row says why */
 #if __has_include("esp_attr.h")
 #include "esp_attr.h"
 #endif
@@ -215,6 +224,19 @@ static void try_note(const char *stem, const char *why)
     snprintf(s_try_stem, sizeof s_try_stem, "%s", stem ? stem : "");
     snprintf(s_try_why, sizeof s_try_why, "%s", why ? why : "");
 }
+
+/* i6-1 F7: the machine code word beside the sentence, for the /apps row. */
+static char s_try_code[32];
+
+const char *orb_app_install_try_error(void) { return s_try_code; }
+
+static void try_code_note(const char *code)
+{
+    snprintf(s_try_code, sizeof s_try_code, "%s", code ? code : "");
+}
+
+/* defined with the rendezvous below (the ==ANSWER-BEGIN== block). */
+static void ans_refuse(const char *code, int http);
 
 /* The 4 KB stream buffer, INTERNAL because it is the source/sink of the flash
  * driver's own DMA and (on the card side) the SDMMC one — the exact reason
@@ -240,6 +262,20 @@ static esp_err_t ensure_chunk(void)
         if (s_chunk) { s_chunk_bytes = n; return ESP_OK; }
     }
     return ESP_ERR_NO_MEM;
+}
+
+/* Give the buffer back. Bench F8 item 3: the first install used to keep up to 4 KB of
+ * internal RAM for the rest of the boot (only the boot resolver ever freed it), on a
+ * board whose steady state measured 6-8 KB internal free with a 3.3-3.8 KB largest
+ * block — half of what lwIP and the K2 gate allocate from. Every card install ends in
+ * install_close(), which calls this before it gives the card lock back (every s_chunk
+ * user holds that lock, so no reader is mid-chunk); the memory front calls it itself.
+ * The next ensure_chunk() climbs the same 4 KB / 2 KB / 1 KB ladder again. */
+static void chunk_release(void)
+{
+    if (s_chunk) heap_caps_free(s_chunk);
+    s_chunk = NULL;
+    s_chunk_bytes = 0;
 }
 
 /* The apps partition found by label — the sibling of art_bank_partition(), but
@@ -296,6 +332,27 @@ static ssize_t src_read(const appsrc_t *s, size_t pos, uint8_t *dst, size_t n)
     if (pos + n > s->mem_len) n = s->mem_len - pos;
     memcpy(dst, s->mem + pos, n);
     return (ssize_t)n;
+}
+
+/* The whole length of a source: the file's size off the open fd (the card lock
+ * the copy already holds covers it, docs/specs/k1-3-app-install.md), or the
+ * bytes a memory source was handed. The signature checker bounds every offset
+ * against this before it reads. */
+static size_t src_len(const appsrc_t *s)
+{
+    if (s->fd >= 0) {
+        struct stat st;
+        if (fstat(s->fd, &st) != 0 || st.st_size < 0) return 0;
+        return (size_t)st.st_size;
+    }
+    return s->mem_len;
+}
+
+/* The checker's reader over either source: its contract is 0 for a full read,
+ * which is src_read's byte count seen through that lens. */
+static int sig_src_read(void *ctx, size_t off, void *dst, size_t n)
+{
+    return src_read((const appsrc_t *)ctx, off, (uint8_t *)dst, n) == (ssize_t)n ? 0 : -1;
 }
 
 /* D36 (§0.11): the in-image factory containers are gone. The firmware ships no
@@ -475,20 +532,20 @@ static int open_verified_stem(const orbapp_hdr_t **h_out, orbapp_hdr_t *h_storag
     *why = NULL;
     *h_out = NULL;
     const orb_file_src_t *src = orb_files_src(ORB_APP_SCAN_SLUG, ORB_APP_SCAN_ID);
-    if (!src) { *why = "no \"apps\" file source declared"; return -1; }
+    if (!src) { ans_refuse("not_found", 404); *why = "no \"apps\" file source declared"; return -1; }
     /* The mount check goes HERE, before the lock, exactly as orb_theme.c:947
      * learns it the hard way: orb_sd_ensure_mounted() takes the same non-recursive
      * mutex the walk and this open then need, so calling it inside the lock dead-
      * locks the one httpd worker with the dial still ticking. */
-    if (orb_sd_ensure_mounted() != ESP_OK) { *why = orb_sd_why(); return -1; }
-    if (!orb_sd_name_ok(stem))            { *why = "that is not a usable app name"; return -1; }
+    if (orb_sd_ensure_mounted() != ESP_OK) { ans_refuse("not_found", 404); *why = orb_sd_why(); return -1; }
+    if (!orb_sd_name_ok(stem))            { ans_refuse("not_found", 404); *why = "that is not a usable app name"; return -1; }
 
     /* Pass one: the walk proves the file exists and passes the header ladder. It
      * takes the lock itself, so it runs OUTSIDE ours. */
     resolve_t r = { .want = stem, .found = false, .verified = false };
-    if (orb_files_walk(src, resolve_entry, &r, NULL) < 0) { *why = "no card in the socket"; return -1; }
-    if (!r.found)    { *why = "no such app on the card"; return -1; }
-    if (!r.verified) { *why = "that file failed the app reader — see the /apps row"; return -1; }
+    if (orb_files_walk(src, resolve_entry, &r, NULL) < 0) { ans_refuse("not_found", 404); *why = "no card in the socket"; return -1; }
+    if (!r.found)    { ans_refuse("not_found", 404); *why = "no such app on the card"; return -1; }
+    if (!r.verified) { ans_refuse("bad_file", 422); *why = "that file failed the app reader — see the /apps row"; return -1; }
 
     /* Pass two: open by the validated path under our own lock and re-run the
      * header ladder, so the bytes the copy reads are the bytes that passed. */
@@ -500,12 +557,13 @@ static int open_verified_stem(const orbapp_hdr_t **h_out, orbapp_hdr_t *h_storag
     const int fd = open(path, O_RDONLY);
     if (fd < 0) {
         orb_sd_unlock();
+        if (errno == ENOENT) ans_refuse("not_found", 404);
         *why = errno == ENOENT ? "no such app on the card" : "cannot open the app file";
         return -1;
     }
     const appsrc_t hsrc = { .fd = fd, .locked = true };   /* the fd carries the lock */
     const char *bad = read_and_check_header(&hsrc, h_storage, stem, raw_out);
-    if (bad) { close(fd); orb_sd_unlock(); *why = bad; return -1; }
+    if (bad) { close(fd); orb_sd_unlock(); ans_refuse("bad_file", 422); *why = bad; return -1; }
     *h_out = h_storage;
     return fd;
 }
@@ -515,7 +573,65 @@ static int open_verified_stem(const orbapp_hdr_t **h_out, orbapp_hdr_t *h_storag
 static void install_close(int fd)
 {
     if (fd >= 0) close(fd);
+    chunk_release();            /* F8: the read buffer is the install's, not the boot's */
     orb_sd_unlock();
+}
+
+/* ---- F13: the card comes off for the knob ask ------------------------------
+ *
+ * A LAN downgrade waits up to a minute on the knob. Holding the card lock through that
+ * wait stalled the one httpd task on the first request that needed the card (Bronze,
+ * 2026-11-20: every request timed out for the whole ask). So the ladder parks the card
+ * before the ask and resumes it after, and the decisive check runs inside the second
+ * hold: the same name opens to the same length and the same SHA-256 the first hold
+ * hashed, which makes it the very bytes every check above passed. The read buffer
+ * (s_chunk) stays allocated across the park: its only users run on this same orb_jobs
+ * worker, which is the task waiting on the knob. No heap, no static: a digest and a
+ * hash context on this worker's stack, the digest through the existing read buffer. */
+static esp_err_t src_digest(const appsrc_t *s, size_t len, uint8_t out[32])
+{
+    if (ensure_chunk() != ESP_OK) return ESP_ERR_NO_MEM;
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    esp_err_t e = (mbedtls_sha256_starts(&sha, 0) == 0) ? ESP_OK : ESP_FAIL;
+    for (size_t off = 0; e == ESP_OK && off < len; ) {
+        const size_t want = (len - off > s_chunk_bytes) ? s_chunk_bytes : len - off;
+        if (src_read(s, off, s_chunk, want) != (ssize_t)want ||
+            mbedtls_sha256_update(&sha, s_chunk, want) != 0)
+            e = ESP_FAIL;
+        off += want;
+    }
+    if (e == ESP_OK && mbedtls_sha256_finish(&sha, out) != 0) e = ESP_FAIL;
+    mbedtls_sha256_free(&sha);
+    return e;
+}
+
+/* Give the card back for the ask: the fd closes first (another task may rename an upload
+ * over this very file while we wait, and a FATFS handle must not outlive its entry),
+ * then the lock. */
+static void card_park(appsrc_t *s)
+{
+    close(s->fd);
+    s->fd = -1;
+    orb_sd_unlock();
+}
+
+/* Take the card back and reopen the same name. NULL when it holds the same bytes the
+ * first hold hashed (len0, dig0); otherwise what moved. The lock is held on return
+ * whatever the answer, so install_close's one unlock stays balanced. */
+static const char *card_resume(appsrc_t *s, const char *stem, size_t len0, const uint8_t dig0[32])
+{
+    orb_sd_lock();
+    const orb_file_src_t *fs = orb_files_src(ORB_APP_SCAN_SLUG, ORB_APP_SCAN_ID);
+    char path[ORB_SD_PATH_MAX];
+    if (!fs || !orb_files_path(fs, stem, path, sizeof path)) return "its name no longer resolves";
+    s->fd = open(path, O_RDONLY);
+    if (s->fd < 0) return "the file is gone";
+    if (src_len(s) != len0) return "its length changed";
+    uint8_t dig[32];
+    if (src_digest(s, len0, dig) != ESP_OK) return "it could not be read back";
+    if (memcmp(dig, dig0, sizeof dig) != 0) return "its bytes changed";
+    return NULL;
 }
 
 /* ---- the slot ledger read + the flash copy --------------------------------- *
@@ -649,6 +765,352 @@ static esp_err_t write_slot_header(const esp_partition_t *p, int slot,
     return e;
 }
 
+/* ==ANSWER-BEGIN== i6-1 F7: the install door's bounded first-decision rendezvous.
+ *
+ * The door (h_apps_install) posts the job and waits, bounded, for the worker's
+ * FIRST decision — the checks stay on the worker in their current order, and the
+ * refusal kind is recorded right where the ladder refuses, one line before the
+ * existing install_failed/return so every pinned sentence stays byte-identical.
+ * State: one PSRAM answer + volatile sequence words (F2: no new internal .bss
+ * beyond a few words). The worker publishes fields, then a barrier, then
+ * `decided`; the first publication of a job wins and later outcomes live only
+ * in try_*. Only the LAN job sets s_ans_job, so the menu's and the image's
+ * fronts never write the answer. tools/host_app_install_answer_test.py lifts
+ * this block verbatim between the markers. */
+
+EXT_RAM_BSS_ATTR static orb_app_answer_t s_ans;
+static volatile uint32_t s_ans_posted;    /* seq carried by the last accepted post */
+static volatile uint32_t s_ans_decided;   /* this seq's first decision is published */
+static volatile uint32_t s_ans_job;       /* the running LAN job's seq; 0 for other fronts */
+static char s_ans_kind[32];               /* the refusal kind the ladder recorded */
+static int  s_ans_http;                   /* its status number */
+
+/* Every record/publish call is a no-op at job seq 0 — orb_app_install() (menu)
+ * and orb_app_install_image() behave exactly as they did before this file grew
+ * an answer. */
+static void ans_refuse(const char *code, int http)
+{
+    if (!s_ans_job) return;
+    strlcpy(s_ans_kind, code, sizeof s_ans_kind);
+    s_ans_http = http;
+}
+
+/* the kind of a refusal that names the rejected stamp (same_version). */
+static void ans_refuse_ver(const char *code, int http, const char *ver)
+{
+    if (!s_ans_job) return;
+    ans_refuse(code, http);
+    strlcpy(s_ans.version, ver ? ver : "", sizeof s_ans.version);
+}
+
+/* the kind of an outcome AFTER the published decision — try_error's word only. */
+static void ans_kind(const char *code)
+{
+    if (!s_ans_job) return;
+    strlcpy(s_ans_kind, code, sizeof s_ans_kind);
+}
+
+/* sig_gate calls this right after the check so the ladder's one kind call can
+ * tell signature refusals (which carry a verdict word) from the checker's own
+ * read/hash failures. Clears first: a stale word must never ride a new verdict. */
+static void ans_sig_capture(const orb_sig_verdict_t *v)
+{
+    if (!s_ans_job) return;
+    s_ans.verdict[0] = '\0';
+    if (v->result == ORB_SIG_UNSIGNED) strlcpy(s_ans.verdict, "unsigned", sizeof s_ans.verdict);
+    else if (v->result == ORB_SIG_DAMAGED) strlcpy(s_ans.verdict, "damaged", sizeof s_ans.verdict);
+    else if (v->result == ORB_SIG_TAMPERED) strlcpy(s_ans.verdict, "tampered", sizeof s_ans.verdict);
+}
+
+/* the ladder's single kind call after sig_gate refused: the checker ran out of
+ * memory, refused on a verdict word, or could not read/hash the file. */
+static void ans_kind_sig(const esp_err_t sg)
+{
+    if (!s_ans_job) return;
+    if (sg == ESP_ERR_NO_MEM) { ans_refuse("no_memory", 503); return; }
+    if (s_ans.verdict[0])     { ans_refuse("signature", 403); return; }
+    ans_refuse("bad_file", 422);
+}
+
+/* The answer's code word for a job that refused: the ladder's recorded kind, or
+ * the shape of the esp_err_t where no kind was recorded (an out-of-memory
+ * refusal is no_memory/503, anything else the generic install_failed/500). */
+static const char *ans_kind_word(esp_err_t e_hint)
+{
+    if (s_ans_kind[0]) return s_ans_kind;
+    return e_hint == ESP_ERR_NO_MEM ? "no_memory" : "install_failed";
+}
+
+/* Publish this job's first decision (fields, barrier, seq). A REFUSED answer
+ * fills EVERY rendered field so a copier never reads a stale word: the code
+ * defaults to install_failed/500 when the ladder recorded no kind, and the
+ * version/verdict extras are kept only for the kinds that render them. */
+static void ans_publish(orb_app_ans_state_t st, const char *why_text, esp_err_t e_hint)
+{
+    if (!s_ans_job || s_ans_decided == s_ans_job) return;   /* first decision wins */
+    s_ans.state = st;
+    if (st == ORB_APP_ANS_REFUSED) {
+        s_ans.code = ans_kind_word(e_hint);
+        s_ans.http = s_ans_http ? s_ans_http
+                                : (e_hint == ESP_ERR_NO_MEM ? 503 : 500);
+        snprintf(s_ans.why, sizeof s_ans.why, "%s", why_text ? why_text : "the install failed");
+        if (strcmp(s_ans.code, "signature") != 0)    s_ans.verdict[0] = '\0';
+        if (strcmp(s_ans.code, "same_version") != 0) s_ans.version[0] = '\0';
+    } else {
+        s_ans.code = NULL;
+        s_ans.http = 0;
+        s_ans.why[0] = '\0';
+    }
+    __sync_synchronize();
+    s_ans_decided = s_ans_job;
+}
+
+/* the ladder rung that goes up the knob: the stamps ride the answer. */
+static void ans_publish_confirming(const char *from, const char *to)
+{
+    if (!s_ans_job) return;
+    strlcpy(s_ans.from, from ? from : "", sizeof s_ans.from);
+    strlcpy(s_ans.version, to ? to : "", sizeof s_ans.version);
+    ans_publish(ORB_APP_ANS_CONFIRMING, NULL, ESP_OK);
+}
+
+/* The worker's own seq bookkeeping, around install_from_stem in install_job. */
+static void ans_job_begin(uint32_t seq)
+{
+    s_ans_kind[0] = '\0';
+    s_ans_http = 0;
+    s_ans.verdict[0] = '\0';
+    s_ans.version[0] = '\0';
+    s_ans.from[0] = '\0';
+    s_ans_job = seq;
+}
+
+/* ---- the pure renderer (spec §4) ------------------------------------------
+ * The escape copies json_put's rule from orb_net.c verbatim: every string here
+ * came from a filename or a card header somebody else wrote. */
+static void ans_escape(char *dst, size_t dsz, const char *src)
+{
+    size_t o = 0;
+    for (const char *p = src ? src : ""; *p && o + 2 < dsz; p++) {
+        const unsigned char c = (unsigned char)*p;
+        if (c == '"' || c == '\\')  { dst[o++] = '\\'; dst[o++] = (char)c; }
+        else if (c == '\n')         { dst[o++] = '\\'; dst[o++] = 'n'; }
+        else if (c == '\r')         { dst[o++] = '\\'; dst[o++] = 'r'; }
+        else if (c == '\t')         { dst[o++] = '\\'; dst[o++] = 't'; }
+        else if (c < 0x20)          { dst[o++] = '?'; }
+        else                        { dst[o++] = (char)c; }
+    }
+    dst[o] = '\0';
+}
+
+static const char *ans_status_line(int http)
+{
+    switch (http) {
+        case 403: return "403 Forbidden";
+        case 404: return "404 Not Found";
+        case 409: return "409 Conflict";
+        case 422: return "422 Unprocessable Entity";
+        case 503: return "503 Service Unavailable";
+        case 507: return "507 Insufficient Storage";
+        case 200: return "200 OK";
+        default:  return "500 Internal Server Error";
+    }
+}
+
+int orb_app_answer_reply(const orb_app_answer_t *a, const char *stem,
+                         char *status, size_t statussz, char *body, size_t bodysz)
+{
+    if (!a || !stem || !status || !body || bodysz < 2) {
+        if (status && statussz) strlcpy(status, "500 Internal Server Error", statussz);
+        return -1;
+    }
+    char e_stem[2 * (ORB_SD_NAME_MAX + 1) + 2], e_code[64], e_extra[128], e_why[2 * 128 + 2],
+         e_ver[2 * ORBAPP_VERSION_MAX + 2], e_from[2 * ORBAPP_VERSION_MAX + 2];
+    ans_escape(e_stem, sizeof e_stem, stem);
+    int n;
+    if (a->state == ORB_APP_ANS_REFUSED) {
+        ans_escape(e_code, sizeof e_code, a->code ? a->code : "install_failed");
+        ans_escape(e_why, sizeof e_why, a->why);
+        e_extra[0] = '\0';
+        if (strcmp(e_code, "same_version") == 0) {
+            ans_escape(e_ver, sizeof e_ver, a->version);
+            snprintf(e_extra, sizeof e_extra, ",\"version\":\"%s\"", e_ver);
+        } else if (strcmp(e_code, "signature") == 0) {
+            ans_escape(e_from, sizeof e_from, a->verdict);
+            snprintf(e_extra, sizeof e_extra, ",\"verdict\":\"%s\"", e_from);
+        }
+        strlcpy(status, ans_status_line(a->http ? a->http : 500), statussz);
+        n = snprintf(body, bodysz, "{\"error\":\"%s\",\"stem\":\"%s\"%s,\"detail\":\"%s\"}",
+                     e_code, e_stem, e_extra, e_why);
+    } else if (a->state == ORB_APP_ANS_CONFIRMING) {
+        ans_escape(e_from, sizeof e_from, a->from);
+        ans_escape(e_ver, sizeof e_ver, a->version);
+        strlcpy(status, "200 OK", statussz);
+        n = snprintf(body, bodysz, "{\"state\":\"confirming\",\"stem\":\"%s\",\"from\":\"%s\",\"to\":\"%s\"}",
+                     e_stem, e_from, e_ver);
+    } else {
+        strlcpy(status, "200 OK", statussz);
+        n = snprintf(body, bodysz, "{\"state\":\"installing\",\"stem\":\"%s\",\"checked\":%s}",
+                     e_stem, a->state == ORB_APP_ANS_COPYING ? "true" : "false");
+    }
+    if (n < 0 || (size_t)n >= bodysz) return -1;
+    return n;
+}
+/* ==ANSWER-END== */
+
+/* ---- K1-3: the install-time signature check, and the seal it earns ---------
+ *
+ * The contract (docs/specs/k1-3-app-install.md §The check): every source, this
+ * one place in the shared ladder, after the header ladder accepted the body and
+ * before anything is erased. The verdict becomes this slot's seal; the refusal
+ * sentences are the contract's verbatim, so the page, the log and the hub all
+ * say the same thing. The code region hashes during this same pass — the seal
+ * stores the digest and the boot's load rung compares the module against it.
+ * A refusal here erases nothing: it returns before copy_prefix ever runs. */
+static esp_err_t sig_gate(const appsrc_t *src, const orbapp_hdr_t *h, orb_seal_t *seal,
+                          char *msg, size_t msgsz)
+{
+    orb_sig_verdict_t v;
+    memset(&v, 0, sizeof v);
+    orb_tls_mem_psram_begin();   /* F2: the verify's mbedTLS working set goes to PSRAM; the
+                                  * install worker holds no scope outside this call, and a PSRAM
+                                  * exhaustion here falls back to internal, as today */
+    orb_sig_app_check(sig_src_read, (void *)src, src_len(src), h->slug, h->version,
+                      orb_trusted_keys, orb_trusted_keys_n, &v);
+    ans_sig_capture(&v);         /* i6-1: which verdict this check earned, for the answer */
+    orb_tls_mem_psram_end();     /* every switch below reads the captured verdict only */
+    memset(seal, 0, sizeof *seal);
+    switch (v.result) {
+        case ORB_SIG_OK:
+            seal->state = ORB_SEAL_SIGNED;
+            seal->role  = (uint32_t)v.role;
+            memcpy(seal->key_id, v.key_id, sizeof seal->key_id);
+            break;
+        case ORB_SIG_UNSIGNED:
+            /* The next-key case arrives here too: a trailer from a key this orb
+             * does not trust is indistinguishable from no trusted record, and
+             * the rule is the same one the unsigned case pays. */
+            if (!orb_sigstore_devmode()) {
+                snprintf(msg, msgsz, "this app is not signed by a key this orb trusts; "
+                                     "turn on developer mode in Settings to install it");
+                return ESP_FAIL;
+            }
+            seal->state = ORB_SEAL_UNSIGNED_DEV;   /* role 0, key_id zero by contract */
+            break;
+        case ORB_SIG_DAMAGED:
+            snprintf(msg, msgsz, "the app's signature block is damaged: %s", v.why);
+            return ESP_FAIL;
+        case ORB_SIG_TAMPERED:
+            snprintf(msg, msgsz, "the app's signature does not match it: %s", v.why);
+            return ESP_FAIL;
+        default:
+            /* IO and NOMEM: the checker's own read-failure sentence, which is
+             * the file's existing one — a source that cannot deliver bytes is
+             * refused like every other unreadable source on this ladder. */
+            snprintf(msg, msgsz, "%s", v.why[0] ? v.why
+                                                : "the app file ended before its declared geometry — re-copy it");
+            return ESP_FAIL;
+    }
+
+    if (h->code_size) {
+        if (ensure_chunk() != ESP_OK) {
+            snprintf(msg, msgsz, "out of memory for the card read buffer");
+            return ESP_ERR_NO_MEM;
+        }
+        mbedtls_sha256_context sha;
+        mbedtls_sha256_init(&sha);
+        esp_err_t e = ESP_FAIL;
+        const char *bad = NULL;
+        if (mbedtls_sha256_starts(&sha, 0) == 0) {
+            e = ESP_OK;
+            for (uint32_t off = 0; off < h->code_size; ) {
+                const uint32_t want = (h->code_size - off > s_chunk_bytes)
+                                          ? s_chunk_bytes : h->code_size - off;
+                if (src_read(src, h->code_off + off, s_chunk, want) != (ssize_t)want) {
+                    bad = "the app file ended before its declared geometry — re-copy it";
+                    e = ESP_ERR_INVALID_SIZE;
+                    break;
+                }
+                if (mbedtls_sha256_update(&sha, s_chunk, want) != 0) {
+                    bad = "the app's code could not be hashed";
+                    e = ESP_FAIL;
+                    break;
+                }
+                off += want;
+            }
+            if (e == ESP_OK && mbedtls_sha256_finish(&sha, seal->code_sha256) != 0) {
+                bad = "the app's code could not be hashed";
+                e = ESP_FAIL;
+            }
+        }
+        mbedtls_sha256_free(&sha);
+        if (e != ESP_OK) {
+            memset(seal->code_sha256, 0, 32);
+            snprintf(msg, msgsz, "%s", bad);
+            return e;
+        }
+    }
+    return ESP_OK;
+}
+
+/* K1-3's ask card, the same three wordings k1-2's OTA handler paints — with
+ * `app` where the firmware's sentence says `firmware`, and OLDER/SAME/unknown
+ * split by the same test (a downgrade, a rebuild of one release, no order).
+ * Stamps clamped to 20 chars exactly as ota_confirm_words does, so the body
+ * fits the card's 160 bytes at the field's worst. */
+static void app_confirm_words(const char *from, const char *to, int which,
+                              char title[16], char body[161])
+{
+    char fc[21], tc[21];
+    const size_t lf = strlen(from), lt = strlen(to);
+    memcpy(fc, from, lf < 20 ? lf : 20); fc[lf < 20 ? lf : 20] = '\0';
+    memcpy(tc, to,   lt < 20 ? lt : 20); tc[lt < 20 ? lt : 20] = '\0';
+    switch (which) {
+        case 0:
+            snprintf(title, 16, "%s", "OLDER APP");
+            snprintf(body, 161, "Install app %s over %s? Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+        case 1:
+            snprintf(title, 16, "%s", "SAME RELEASE");
+            snprintf(body, 161, "Install another build of %s over %s? Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+        default:
+            snprintf(title, 16, "%s", "APP");
+            snprintf(body, 161, "Install app %s? This orb can't tell if it is newer than %s. Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+    }
+}
+
+/* esp_rom_crc32_le's length is a uint32_t; the seal API takes the host-
+ * friendly size_t shape it is tested under, so the two meet here. */
+static uint32_t seal_crc(uint32_t crc, const uint8_t *p, size_t n)
+{
+    return esp_rom_crc32_le(crc, p, (uint32_t)n);
+}
+
+/* Write the seal into the slot's header sector at ORB_SEAL_OFF and read it
+ * back before the header goes live — the same read-back discipline the geometry
+ * pays, over 92 bytes instead of 100 KB. The seal's hdr_crc is the raw header
+ * word this very install validated, which is what binds the two: a slot whose
+ * header is replaced under a seal reads HELD_STALE at boot by design. */
+static esp_err_t write_slot_seal(const esp_partition_t *p, int slot, const orb_seal_t *seal,
+                                 const char **why)
+{
+    uint8_t buf[ORB_SEAL_BYTES], rb[ORB_SEAL_BYTES];
+    orb_seal_pack(seal, buf, seal_crc);
+    const esp_err_t e = esp_partition_write(p, slot_base(slot) + ORB_SEAL_OFF, buf, sizeof buf);
+    if (e != ESP_OK) { *why = "could not write the app's seal"; return e; }
+    if (esp_partition_read(p, slot_base(slot) + ORB_SEAL_OFF, rb, sizeof rb) != ESP_OK ||
+        memcmp(rb, buf, sizeof buf) != 0) {
+        *why = "the app's seal did not read back intact";
+        return ESP_ERR_INVALID_CRC;
+    }
+    return ESP_OK;
+}
+
 
 /* =========================================================================== *
  * orb_app_install — the ladder, and orb_app_install_post — its worker gate.
@@ -672,9 +1134,9 @@ static esp_err_t write_slot_header(const esp_partition_t *p, int slot,
  * of either caller, and the ladder keeps that rule for both sources. */
 static bool s_installed_code;            /* the last install carried a wasm module */
 
-static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
+static esp_err_t install_ladder(const esp_partition_t *p, appsrc_t *src,
                                 const orbapp_hdr_t *h, const uint32_t *raw,
-                                const char *stem, char *why, size_t whysz)
+                                const char *stem, bool lan, char *why, size_t whysz)
 {
     const int64_t t0 = esp_timer_get_time();
     uint8_t *scratch = heap_caps_malloc(ORBAPP_SETTINGS_MAX * ORBAPP_SETTINGS_WORDS * 4u +
@@ -688,13 +1150,125 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
                                         ORBAPP_SETTINGS_MAX * ORBAPP_SETTINGS_WORDS * 4u);
     esp_err_t ret = ESP_OK;
     char *sch = NULL;                     /* §57: the verified schema, for the row */
+    orb_seal_t seal;                      /* K1-3: what the check this install earns */
+    bool lan_ask = false;                 /* K1-3: a downgrade the knob has not answered yet */
+    char installed_v[ORBAPP_VERSION_MAX] = "";
+    memset(&seal, 0, sizeof seal);
 
     /* The WHOLE payload checksums off the card before any erase. Both CRCs, over
      * the full geometry and the full art range, exactly as orb_theme.c verifies a
      * container — the half-copy D9 prices is caught here, on a page that still
      * lists the card, not after a reboot into a slot that will not draw. */
     const char *vv = verify_payload(src, h);
+    if (vv) ans_refuse("bad_file", 422);   /* i6-1: the kind of this refusal, beside the return */
     if (vv) { ret = install_failed(ESP_ERR_INVALID_CRC, vv, why, whysz); goto out; }
+
+    /* K1-3: a LAN install naming a slug this dial already runs is ordered
+     * against the installed slot's OWN stamp before any signature work — an
+     * identical reinstall costs no check, no card read and no erase (the
+     * contract's edge case). The menu's reinstall never pays this: the owner
+     * holding the card is the authority, and the knob asks for a stranger. */
+    if (lan) {
+        const orb_app_t *cur = orb_app_find_slug(h->slug);
+        if (cur && cur->installed && cur->version && cur->version[0]) {
+            strlcpy(installed_v, cur->version, sizeof installed_v);
+            const orb_ver_order_t vord = orb_version_order(installed_v, h->version);
+            if (vord == ORB_VER_IDENTICAL) {
+                char m[112];
+                snprintf(m, sizeof m, "%s %s is already installed", h->title, h->version);
+                ans_refuse_ver("same_version", 409, h->version);
+                ret = install_failed(ESP_ERR_INVALID_STATE, m, why, whysz);
+                goto out;
+            }
+            lan_ask = (vord == ORB_VER_ASK);
+        }
+    }
+
+    /* K1-3: the signature check, for every source and in this one place — the
+     * seal the verdict earns is written with the slot below, and every refusal
+     * sentence here is the contract's. Nothing has erased yet: a bad trailer
+     * costs a sentence, exactly as a bad geometry CRC does. */
+    char bad[160];
+    const esp_err_t sg = sig_gate(src, h, &seal, bad, sizeof bad);
+    ans_kind_sig(sg);   /* i6-1: signature 403, checker OOM 503, read/hash 422 */
+    if (sg != ESP_OK) { ret = install_failed(sg, bad, why, whysz); goto out; }
+
+    /* The knob answers a LAN downgrade AFTER the check (the owner decides with
+     * the signature known) and BEFORE the erase (a refusal costs no slot). */
+    if (lan_ask) {
+        int cmp = 1;
+        const bool parses = (orb_version_cmp(installed_v, h->version, &cmp) == 0);
+        const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
+        char title[16], body[161];
+        app_confirm_words(installed_v, h->version, which, title, body);
+        /* F14: the door's reply is this job's first decision, so a card that cannot go up
+         * (a pairing or reset card holds the glass, or another ask is out) is refused HERE,
+         * 409 confirm_busy as the OTA door answers, before confirming is promised. A card
+         * that arrives between this probe and the ask is the BUSY branch below: the reply
+         * already said confirming, and try_error still records confirm_busy. */
+        if (orb_confirm_would_busy()) {
+            ans_refuse("confirm_busy", 409);
+            ret = install_failed(ESP_ERR_INVALID_STATE,
+                                 "another question is on the orb's glass; try again",
+                                 why, whysz);
+            goto out;
+        }
+        /* F13: the identity the second hold must find — hashed here, inside the first. */
+        const bool park = src->fd >= 0 && src->locked && stem;
+        size_t len0 = 0;
+        uint8_t dig0[32];
+        if (park) {
+            len0 = src_len(src);
+            const esp_err_t de = src_digest(src, len0, dig0);
+            if (de != ESP_OK) {
+                if (de == ESP_ERR_NO_MEM) ans_refuse("no_memory", 503);
+                else ans_refuse("bad_file", 422);
+                ret = install_failed(de, de == ESP_ERR_NO_MEM
+                                             ? "out of memory for the card read buffer"
+                                             : "the app file could not be read — re-copy it",
+                                     why, whysz);
+                goto out;
+            }
+        }
+        ans_publish_confirming(installed_v, h->version);   /* the door answers confirming */
+        if (park) card_park(src);                           /* F13: the card is free for the ask */
+        const orb_confirm_t ans = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+        const char *moved = park ? card_resume(src, stem, len0, dig0) : NULL;
+        if (ans == ORB_CONFIRM_YES && !moved) {
+            /* the row the order was decided against must still be the one installed */
+            const orb_app_t *now = orb_app_find_slug(h->slug);
+            if (!now || !now->installed || !now->version || strcmp(now->version, installed_v) != 0)
+                moved = "the installed app changed";
+        }
+        if (ans == ORB_CONFIRM_YES && moved) {
+            ESP_LOGW(TAG, "install: \"%s\" changed while the orb was asking (%s); nothing installed",
+                     stem, moved);
+            ans_kind("changed_while_asking");
+            ret = install_failed(ESP_ERR_INVALID_STATE,
+                                 "the app changed while the orb was asking; nothing was installed — "
+                                 "install it again",
+                                 why, whysz);
+            goto out;
+        }
+        if (ans == ORB_CONFIRM_YES) {
+            char f[64], t[64];
+            snprintf(f, sizeof f, "%s %s", h->slug, installed_v);
+            snprintf(t, sizeof t, "%s %s", h->slug, h->version);
+            orb_sigstore_downlog("app", f, t);   /* the audit trail before the act, as k1-2's */
+        } else if (ans == ORB_CONFIRM_BUSY) {
+            ans_kind("confirm_busy");
+            ret = install_failed(ESP_ERR_INVALID_STATE,
+                                 "another question is on the orb's glass; try again",
+                                 why, whysz);
+            goto out;
+        } else {
+            ans_kind("downgrade_not_confirmed");
+            ret = install_failed(ESP_ERR_INVALID_STATE,
+                                 "the older version was not allowed on the orb",
+                                 why, whysz);
+            goto out;
+        }
+    }
 
     /* Unpack the declared settings — needed twice over: the quota prices them and
      * the resident record carries them (only these ids may reach NVS, §4.2). The
@@ -703,6 +1277,7 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
     if (h->n_settings > 0) {
         const size_t need = (size_t)h->n_settings * ORBAPP_SETTINGS_WORDS * 4u;
         if (src_read(src, h->setting_off, (uint8_t *)sw, need) != (ssize_t)need) {
+            ans_refuse("bad_file", 422);
             ret = install_failed(ESP_ERR_INVALID_SIZE,
                                  "the app file ended inside its settings table — re-copy it",
                                  why, whysz);
@@ -712,7 +1287,7 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
         const char *r = orbapp_unpack_settings(sw,
                                                (size_t)h->n_settings * ORBAPP_SETTINGS_WORDS,
                                                h->n_settings, settings, rwhy, sizeof rwhy);
-        if (r) { ret = install_failed(ESP_ERR_INVALID_ARG, r, why, whysz); goto out; }
+        if (r) { ans_refuse("bad_file", 422); ret = install_failed(ESP_ERR_INVALID_ARG, r, why, whysz); goto out; }
         n_settings = (int)h->n_settings;
     }
     /* §57: the settings schema checks out before anything is erased, so an app whose
@@ -725,6 +1300,7 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
                                    (ssize_t)h->schema_size &&
                         esp_rom_crc32_le(0, (const uint8_t *)sch, h->schema_size) == h->schema_crc;
         if (!ok) {
+            ans_refuse("bad_file", 422);
             ret = install_failed(ESP_ERR_INVALID_CRC,
                                  "settings schema checksum mismatch — the copy on the card is damaged",
                                  why, whysz);
@@ -742,6 +1318,7 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
 
     orbapp_install_verdict_t v;
     if (!install_decide(h, &sl, &v)) {
+        ans_refuse("no_room", 507);   /* i6-1: size, wasm bound, quota, cap, slot range */
         ret = install_failed(ESP_FAIL, v.why[0] ? v.why : "the app was refused",
                              why, whysz);
         goto out;
@@ -765,10 +1342,19 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
      * came back intact (orb_theme.c:1494's ordering — a slot never goes live on
      * bytes nobody read back). The card lock comes off with install_close. */
     const char *fw = NULL;
+    ans_publish(ORB_APP_ANS_COPYING, NULL, ESP_OK);   /* the door answers installing checked:true */
     esp_err_t e = copy_prefix(p, src, h, v.slot, &fw);
     if (e == ESP_OK) e = verify_slot_geom(p, h, v.slot, &fw);
+    if (e == ESP_OK) {
+        /* K1-3: the seal goes between the geometry's read-back and the header —
+         * D9 still holds: until write_slot_header lands, the slot reads as no
+         * app, seal included. Its hdr_crc is the word of the header about to
+         * go live, which is what makes a later swap of either detectable. */
+        seal.hdr_crc = raw[ORBAPP_W_HDR_CRC];
+        e = write_slot_seal(p, v.slot, &seal, &fw);
+    }
     if (e == ESP_OK) e = write_slot_header(p, v.slot, raw, &fw);
-    if (e != ESP_OK) { ret = install_failed(e, fw, why, whysz); goto out; }
+    if (e != ESP_OK) { ans_kind("flash"); ret = install_failed(e, fw, why, whysz); goto out; }
 
 
     /* Commit to the registry LAST, from the manifest — D19: caps come from the
@@ -806,7 +1392,14 @@ static esp_err_t install_ladder(const esp_partition_t *p, const appsrc_t *src,
      * same header. It is the only member with an order, and the only one an operator
      * reads as words: the hub prints it on the Apps face. */
     row.version    = h->version;
+    /* K1-3: the seal this install earned rides onto the row with the slot, so
+     * the listing answers its sig words before the next reboot re-reads the
+     * seal from flash and agrees. */
+    row.sig_state  = (seal.state == ORB_SEAL_SIGNED) ? ORB_APP_SIG_SIGNED
+                                                     : ORB_APP_SIG_DEV;
+    row.sig_role   = (uint8_t)seal.role;
     if (orb_app_card_upsert(&row) < 0) {
+        ans_kind("no_room");
         ret = install_failed(ESP_ERR_NO_MEM,
                              "it reached flash but the app registry is full — uninstall one",
                              why, whysz);
@@ -828,13 +1421,19 @@ out:
     return ret;
 }
 
-esp_err_t orb_app_install(const char *stem, char *why, size_t whysz)
+/* The card source's shared front: open, re-verify, and walk the ladder. `lan`
+ * marks the installs that arrived over the wire — the version order and its
+ * knob ask below belong to those alone (docs/specs/k1-3-app-install.md): a hub
+ * is a stranger with opinions about versions, the menu is an owner with a card. */
+static esp_err_t install_from_stem(const char *stem, bool lan, char *why, size_t whysz)
 {
     if (why && whysz) why[0] = '\0';
     const esp_partition_t *p = apps_partition();
-    if (!p)
+    if (!p) {
+        ans_refuse("no_app_storage", 503);
         return install_failed(ESP_ERR_NOT_FOUND, "this board has no app storage",
                               why, whysz);
+    }
     if (!stem || !stem[0])
         return install_failed(ESP_ERR_INVALID_ARG, "no app was named", why, whysz);
 
@@ -850,10 +1449,15 @@ esp_err_t orb_app_install(const char *stem, char *why, size_t whysz)
     const int fd = open_verified_stem(&h, &h_store, raw, stem, &cw);
     if (fd < 0) return install_failed(ESP_FAIL, cw, why, whysz);
 
-    const appsrc_t src = { .fd = fd, .locked = true };
-    const esp_err_t ret = install_ladder(p, &src, h, raw, stem, why, whysz);
-    install_close(fd);
+    appsrc_t src = { .fd = fd, .locked = true };   /* F13: the ladder may reopen it */
+    const esp_err_t ret = install_ladder(p, &src, h, raw, stem, lan, why, whysz);
+    install_close(src.fd);
     return ret;
+}
+
+esp_err_t orb_app_install(const char *stem, char *why, size_t whysz)
+{
+    return install_from_stem(stem, false, why, whysz);
 }
 
 /* The memory-source front (kept generic since D36 retired its only shipped
@@ -870,19 +1474,21 @@ esp_err_t orb_app_install_image(const uint8_t *img, size_t len, char *why, size_
         return install_failed(ESP_ERR_NOT_FOUND, "this board has no app storage",
                               why, whysz);
 
-    const appsrc_t src = { .fd = -1, .mem = img, .mem_len = len, .locked = false };
+    appsrc_t src = { .fd = -1, .mem = img, .mem_len = len, .locked = false };
     orbapp_hdr_t h;
     uint32_t raw[ORBAPP_HDR_WORDS];
     const char *bad = read_and_check_header(&src, &h, NULL, raw);
     if (bad) return install_failed(ESP_FAIL, bad, why, whysz);
-    return install_ladder(p, &src, &h, raw, NULL, why, whysz);
+    const esp_err_t ret = install_ladder(p, &src, &h, raw, NULL, false, why, whysz);
+    chunk_release();            /* F8: as install_close() does for the card front */
+    return ret;
 }
 
 
 /* The worker's request: the stem, nothing else — small enough the queue owns it
  * outright and the httpd caller's stack may vanish on return (orb_theme.c's
  * install_req_t, same shape). */
-typedef struct { char stem[ORB_SD_NAME_MAX + 1]; bool defer; } install_req_t;
+typedef struct { char stem[ORB_SD_NAME_MAX + 1]; bool defer; uint32_t seq; } install_req_t;
 
 /* The installs that held their reboot back (defer), in install order. Written only on
  * the worker; the /apps listing reads it from httpd, and a stem is complete before
@@ -990,8 +1596,19 @@ static void install_job(void *arg)
      * ARRIVAL and lands live. The stem is the slug by the reader's identity triple
      * (the file is <slug>.orbapp or the ladder refuses it), so one word serves both. */
     const bool arrival = !orb_app_card_has(r->stem);
-    const esp_err_t e = orb_app_install(r->stem, why, sizeof why);
+    /* K1-3: this job is the LAN door's — the only caller of orb_app_install_post.
+     * Install it through the card front with the LAN flag set: the version order
+     * and its knob ask belong to this path alone. */
+    ans_job_begin(r->seq);                              /* i6-1: this seq may publish */
+    const esp_err_t e = install_from_stem(r->stem, true, why, sizeof why);
+    /* i6-1: the job's first REFUSED, published with the ladder's kind and the
+     * same sentence try_note carries; a CONFIRMING/COPYING already published
+     * wins and this outcome lands only in try_*. */
+    if (e != ESP_OK)
+        ans_publish(ORB_APP_ANS_REFUSED, why[0] ? why : "the install failed", e);
     try_note(r->stem, (e == ESP_OK) ? NULL : (why[0] ? why : "the install failed"));
+    try_code_note((e == ESP_OK) ? NULL : ans_kind_word(e));
+    s_ans_job = 0;
     if (e != ESP_OK) return;
     if (arrival && land_post(r->stem)) {
         /* §63's added row: installed, loaded and on the glass at once. Nothing is owed,
@@ -1014,17 +1631,42 @@ static void install_job(void *arg)
  * can answer it directly; the worker re-validates against the card anyway.
  * ESP_ERR_INVALID_STATE when one install is already outstanding — orb_jobs keeps
  * the single-job gate — so a double-tap on Load cannot queue two copies. */
-esp_err_t orb_app_install_post(const char *stem, bool defer)
+esp_err_t orb_app_install_post(const char *stem, bool defer, orb_app_answer_t *ans, uint32_t wait_ms)
 {
     if (!stem || !orb_sd_name_ok(stem)) return ESP_ERR_INVALID_ARG;
     install_req_t r;
     memset(&r, 0, sizeof r);
     snprintf(r.stem, sizeof r.stem, "%s", stem);
     r.defer = defer;
+    /* i6-1 F7: the job carries the next sequence number; the answer is copied
+     * out only under that exact number, so the second install's reply can never
+     * carry the first one's answer. */
+    r.seq = s_ans_posted + 1;
     /* a fresh attempt clears the last one's sentence, so a poll that lands before
      * the worker starts never reads an earlier failure as this one's */
     try_note(stem, NULL);
-    return orb_jobs_post(install_job, &r, sizeof r);
+    try_code_note(NULL);
+    const esp_err_t e = orb_jobs_post(install_job, &r, sizeof r);
+    if (e != ESP_OK) return e;   /* ans untouched: the job was never queued */
+    s_ans_posted = r.seq;
+    if (!ans) return ESP_OK;
+    ans->state = ORB_APP_ANS_PENDING;
+    ans->code = NULL;
+    ans->http = 0;
+    if (wait_ms) {
+        for (uint32_t waited = 0; waited < wait_ms; waited += 20) {
+            if (s_ans_decided == r.seq) break;
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        /* copy out only this job's decision; a PENDING answer says "on the card
+         * still", and the outcome will land in try_* as today. */
+        if (s_ans_decided == r.seq) {
+            __sync_synchronize();   /* pairs with ans_publish's: the fields before the seq */
+            *ans = s_ans;
+        }
+        else ans->state = ORB_APP_ANS_PENDING;
+    }
+    return ESP_OK;
 }
 
 /* Rebuild the card table from the apps partition at boot — the read-half of D9.
@@ -1069,6 +1711,21 @@ int orb_app_install_resolve_boot(void)
     /* §57: the settings schema, read beside the table and handed to the registry,
      * which copies it into the row's own block */
     char *schema = scratch ? (char *)(settings + ORBAPP_SETTINGS_MAX) : NULL;
+
+    /* K1-3: the boot rule's inputs, read once for the whole walk. Developer
+     * mode decides an UNSIGNED_DEV slot's fate; the legacy list is the first
+     * boot's photograph of the apps that predate seals. That photograph is
+     * taken on this very walk — a seal-less slot whose header parses is the
+     * app's own, recorded with its header's word so a later byte of change
+     * un-licenses it — and the `legdone` marker makes it a once-ever event:
+     * a second boot that finds a new seal-less slot does not add it, exactly
+     * as the contract demands (an app appearing after K1-3 is an install,
+     * and installs seal). */
+    const bool devmode = orb_sigstore_devmode();
+    const bool legacy_new = !orb_sigstore_legacy_done();
+    uint8_t  leg_slot[8];
+    uint32_t leg_crc[8];
+    int      n_leg = legacy_new ? 0 : orb_sigstore_legacy_load(leg_slot, leg_crc);
 
     int resolved = 0;
     for (int slot = 0; slot < APPS_N_SLOTS; slot++) {
@@ -1131,6 +1788,34 @@ int orb_app_install_resolve_boot(void)
             schema_len = h.schema_size;
         }
 
+        /* K1-3: the seal and the load rule. The slot header this rung already
+         * checksummed is the one the seal is bound to, so the rule reads both:
+         * state and role from the seal, staleness against the header's own
+         * word, developer mode and the legacy photo for the two ways a slot
+         * can be licensed without a signature. A held row still registers —
+         * the owner must SEE what the dial refused to run and why — but it
+         * registers failed, so no walk, no beat, no module load reaches it. */
+        uint8_t    sealbuf[ORB_SEAL_BYTES];
+        orb_seal_t seal;
+        memset(&seal, 0, sizeof seal);
+        orb_seal_state_t sst = ORB_SEAL_DAMAGED;   /* an unreadable region is not an absent one */
+        if (esp_partition_read(p, base + ORB_SEAL_OFF, sealbuf, sizeof sealbuf) == ESP_OK)
+            sst = orb_seal_parse(sealbuf, &seal, seal_crc);
+        bool on_legacy = false;
+        if (sst == ORB_SEAL_NONE) {
+            for (int k = 0; k < n_leg; k++)
+                if (leg_slot[k] == (uint8_t)slot && leg_crc[k] == hdr[ORBAPP_W_HDR_CRC])
+                    on_legacy = true;
+            if (!on_legacy && legacy_new && n_leg < (int)(sizeof leg_slot / sizeof leg_slot[0])) {
+                leg_slot[n_leg] = (uint8_t)slot;
+                leg_crc[n_leg]  = hdr[ORBAPP_W_HDR_CRC];
+                n_leg++;
+                on_legacy = true;                  /* the photo licenses this boot's walk too */
+            }
+        }
+        const orb_load_rule_t rule = orb_seal_load_rule(sst, &seal, hdr[ORBAPP_W_HDR_CRC],
+                                                        devmode, on_legacy);
+
         orb_app_t row;
         memset(&row, 0, sizeof row);
         row.slug       = h.slug;
@@ -1160,8 +1845,36 @@ int orb_app_install_resolve_boot(void)
          * just checksummed — so a swapped card reports its own versions and not the
          * ones the hub remembers shipping. */
         row.version    = h.version;
+        /* K1-3: the seal's shadow on the row, so the listing answers "signed",
+         * "dev" or "legacy" without opening the slot again; a held row says
+         * HELD and keeps its reason in the refused word beside it. */
+        row.sig_role   = (sst == ORB_SEAL_SIGNED) ? (uint8_t)seal.role : 0;
+        const char *held_why = NULL;
+        if (rule == ORB_LOAD_YES) {
+            row.sig_state = (sst == ORB_SEAL_SIGNED)     ? ORB_APP_SIG_SIGNED :
+                            (sst == ORB_SEAL_UNSIGNED_DEV) ? ORB_APP_SIG_DEV
+                                                           : ORB_APP_SIG_LEGACY;
+        } else {
+            row.sig_state = ORB_APP_SIG_HELD;
+            row.failed    = true;                  /* listed, never run: the walk skips it */
+            held_why = orb_seal_held_reason(rule);
+        }
         if (orb_app_card_upsert(&row) < 0) {
             ESP_LOGW(TAG, "app slot %d: registry refused it", slot);
+            continue;
+        }
+        if (held_why) {
+            /* The existing refused-at-boot mechanism, not a parallel one: the
+             * page already prints what orb_svc_note_refused recorded, and the
+             * owner's clear-faults door stays the single "try it again" path.
+             * The row is NOT counted resolved: it is not on the dial. */
+            const orb_app_t *held = orb_app_row(ORB_APP_BASE + slot);
+            if (held) {
+                char hw[64];
+                snprintf(hw, sizeof hw, "held: %s", held_why);
+                orb_svc_note_refused(held, hw);
+            }
+            ESP_LOGW(TAG, "app slot %d (\"%s\"): held — %s", slot, h.slug, held_why);
             continue;
         }
         resolved++;
@@ -1170,8 +1883,14 @@ int orb_app_install_resolve_boot(void)
     /* Release the transient buffers this resolver reserved, so it leaves no
      * internal or PSRAM block behind for the display or the knob. A later install
      * reserves the read buffer again through ensure_chunk(). */
-    if (s_chunk) { heap_caps_free(s_chunk); s_chunk = NULL; }
+    chunk_release();
     if (scratch) heap_caps_free(scratch);
+
+    /* K1-3: the first boot's photograph becomes a fact once the walk is done —
+     * recorded (even when it came out empty) and marked done in the same call,
+     * so no second boot ever adds another app to it. */
+    if (legacy_new)
+        orb_sigstore_legacy_capture(leg_slot, leg_crc, n_leg);
 
     ESP_LOGI(TAG, "resolved %d installed app%s from the \"" APPS_PARTITION_NAME "\" partition",
              resolved, resolved == 1 ? "" : "s");
@@ -1236,6 +1955,43 @@ static esp_err_t wasm_row_load(const esp_partition_t *p, orb_app_t *row,
             break;
         }
         off += want;
+    }
+    /* K1-3: the seal's other half, BEFORE the read-back CRC and the load. The
+     * CRC says the flash never rotted; only the install-time hash says these
+     * are the bytes the check signed, so a sealed row verifies both and the
+     * engine never sees a module the seal does not vouch for. A slot whose
+     * header no longer matches its seal is the torn-upgrade case the seal
+     * exists for. Legacy rows (no seal word) load exactly as they always did,
+     * CRC first and unchanged. */
+    if (e == ESP_OK && (row->sig_state == ORB_APP_SIG_SIGNED ||
+                       row->sig_state == ORB_APP_SIG_DEV)) {
+        uint8_t    sealbuf[ORB_SEAL_BYTES];
+        orb_seal_t seal;
+        memset(&seal, 0, sizeof seal);
+        const orb_seal_state_t want = (row->sig_state == ORB_APP_SIG_SIGNED)
+                                          ? ORB_SEAL_SIGNED : ORB_SEAL_UNSIGNED_DEV;
+        const bool sealed =
+            esp_partition_read(p, slot_base(slot) + ORB_SEAL_OFF, sealbuf, sizeof sealbuf) == ESP_OK &&
+            orb_seal_parse(sealbuf, &seal, seal_crc) == want &&
+            seal.hdr_crc == hdr[ORBAPP_W_HDR_CRC];
+        if (!sealed) {
+            snprintf(why, whysz, "%s", orb_seal_held_reason(ORB_LOAD_HELD_STALE));
+            e = ESP_ERR_INVALID_CRC;
+        } else {
+            bool hashed = false;
+            for (int k = 0; k < 32; k++)
+                if (seal.code_sha256[k]) { hashed = true; break; }
+            if (hashed) {
+                static uint8_t code_hash[32];   /* this rung is serial: one boot walk,
+                                                 * one worker, one landing at a time */
+                mbedtls_sha256(buf, h.code_size, code_hash, 0);
+                if (memcmp(code_hash, seal.code_sha256, sizeof code_hash) != 0) {
+                    snprintf(why, whysz, "%s",
+                             "the app's code on the card changed since it was installed");
+                    e = ESP_ERR_INVALID_CRC;
+                }
+            }
+        }
     }
     if (e == ESP_OK && esp_rom_crc32_le(0, buf, h.code_size) != h.code_crc) {
         snprintf(why, whysz, "the module did not read back intact");
@@ -1488,6 +2244,12 @@ esp_err_t orb_app_uninstall(const char *slug, char *why, size_t whysz)
         ESP_LOGW(TAG, "uninstall \"%s\": no flash slot found for it — clearing the "
                       "registry and the owner words only", slug);
     }
+    /* K1-3: a legacy licence dies with the slot it licensed — the entry is
+     * (slot, header) by construction, so a reinstalled app in the same slot is
+     * an install with a seal, not a photograph. A no-op when the list never
+     * named this slot, which every non-legacy uninstall is. */
+    if (fslot >= 0)
+        orb_sigstore_legacy_drop((uint8_t)fslot);
 
     /* Erase first, then the words, then the row: every power cut between the
      * three leaves the app already dead (D9) and at worst stale words on a
@@ -1648,6 +2410,51 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n)
     return ESP_OK;
 }
 
+/* Byte-for-byte compare two card files. Sizes first (stat), then the bytes in
+ * chunks. Used only when the header identity tuple already matched, so "identical"
+ * here means the two files really are the same bytes — not merely the same stamp.
+ * A tuple match cannot see a K1 signature trailer or any byte the region CRCs do
+ * not cover (bench F3), and only this comparison may call a re-upload unchanged.
+ *
+ * Returns true only when the two files are the same length AND every byte agrees.
+ * A stat/open/read failure is "different" (never identical — the door fails safe
+ * toward replacing or refusing, and a card read that died must not be filed as a
+ * quiet re-send). The two 512-byte read buffers live in PSRAM, not the httpd task's
+ * 8 KB stack and not internal RAM: this runs under the card lock on the httpd task,
+ * and the FatFs chain already spends most of that stack (orb_app_upload_end's own
+ * comment). A single heap_caps_malloc backs both halves; freed on every path. */
+enum { APP_CMP_CHUNK = 512 };
+static bool app_upload_bytes_identical(const char *path_new, const char *path_old)
+{
+    struct stat sn, so;
+    if (stat(path_new, &sn) != 0 || stat(path_old, &so) != 0)
+        return false;                              /* unreadable: not identical */
+    if (sn.st_size != so.st_size)
+        return false;                              /* different sizes are different */
+
+    const int f_new = open(path_new, O_RDONLY);
+    if (f_new < 0) return false;
+    const int f_old = open(path_old, O_RDONLY);
+    if (f_old < 0) { close(f_new); return false; }
+
+    uint8_t *buf = heap_caps_malloc(2 * APP_CMP_CHUNK, MALLOC_CAP_SPIRAM);
+    if (!buf) buf = malloc(2 * APP_CMP_CHUNK);     /* only when PSRAM gave none */
+    bool same = (buf != NULL);
+    size_t npos = 0, opos = 0;
+    while (same && npos < (size_t)sn.st_size) {
+        size_t want = (size_t)sn.st_size - npos;
+        if (want > APP_CMP_CHUNK) want = APP_CMP_CHUNK;
+        if (rd_at(f_new, &npos, buf, want) != (ssize_t)want) same = false;
+        else if (rd_at(f_old, &opos, buf + APP_CMP_CHUNK, want) != (ssize_t)want) same = false;
+        else if (memcmp(buf, buf + APP_CMP_CHUNK, want) != 0) same = false;
+    }
+    if (buf) heap_caps_free(buf);                   /* plain malloc pairs with this too */
+    close(f_new); close(f_old);
+    if (!same)
+        ESP_LOGI(TAG, "app upload: \"%s\" shares its header but not its bytes", path_old);
+    return same;
+}
+
 esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
 {
     orb_app_up_t *const up = *u;
@@ -1723,9 +2530,19 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
                  * about which release sat in the slot. The art words on both sides are
                  * zero because
                  * app_hdr_validate just refused any file that carried art (D21). */
-                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
-                ESP_LOGI(TAG, "app upload of \"%s\" is unchanged — kept as is", h.slug);
-                return ESP_OK;
+                /* A tuple match is only a cheap first test, never the verdict. The
+                 * tuple cannot see the K1 trailer the signer appends after every CRC'd
+                 * region, nor any byte the header's CRCs leave uncovered — so an
+                 * unsigned container and its signed twin of one stamp compared equal
+                 * and the signed bytes were dropped while the reply said "stored"
+                 * (bench F3, integration-16cdceba). A file is unchanged ONLY when it
+                 * is byte-identical; a same-stamp file that differs falls through to
+                 * the refuse/replace decision below. */
+                if (app_upload_bytes_identical(up->tmp, final)) {
+                    unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
+                    ESP_LOGI(TAG, "app upload of \"%s\" is byte-identical — kept as is", h.slug);
+                    return ORB_APP_UPLOAD_KEPT;
+                }
             }
             if (!overwrite) {
                 unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);

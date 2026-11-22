@@ -28,6 +28,13 @@ import (
 func (s *Server) forgetWipedOrb(port, mac string) {
 	s.identities.forget(port)
 	s.unMakeOrb(mac)
+	// The erase took the orb's half of the pairing with its NVS, so the hub's half
+	// signs for nothing: drop it, and dial nothing — the board was just blanked. This
+	// is here and not in unMakeOrb because endProvenNotOrb shares that helper, and a
+	// probe that reads another firmware proves nothing about the NVS the secret is in.
+	if mac != "" {
+		s.dropPairing(macBare(mac), "", "its firmware was erased")
+	}
 }
 
 // unMakeOrb drops every fact this hub held about the CHIP behind a MAC: the

@@ -21,9 +21,15 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import orb_bind  # noqa: E402  refuses an unbound clone and a crossed LAN entry
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import orbsign   # noqa: E402  k2b-design §9: the signed way to dial this orb
+
+STORE = None            # orb_watch has no argparse; $XDG_CONFIG_HOME names the store
+_not_paired_said = False
 
 RESET_WHY = {
     "usb": "the USB-Serial-JTAG peripheral pulsed the chip into reset. The hub's own "
@@ -42,13 +48,22 @@ RESET_WHY = {
 
 
 def get(base, path, timeout=2.0):
-    import urllib.error
-    import urllib.request
+    """One read through the signing helper (k2b §9): status is OPEN and goes out exactly
+    as it used to, /api/v1/sd carries the §4 headers. None for no answer, as the watch
+    has always reported an unreachable board — a refusal is no answer either. It says
+    the not-paired sentence once on stderr rather than shouting it per poll."""
+    global _not_paired_said
     try:
-        with urllib.request.urlopen(base + path, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
+        st, raw, _h = orbsign.request(base.split("://", 1)[1], "GET", path,
+                                      timeout=timeout, store=STORE)
+    except orbsign.NotPaired as e:
+        if not _not_paired_said:
+            sys.stderr.write("%s\n" % e)
+            _not_paired_said = True
+        return None
     except (urllib.error.URLError, OSError, ValueError):
         return None
+    return json.loads(raw.decode("utf-8", "replace")) if st == 200 else None
 
 
 def port_holder(port_path):

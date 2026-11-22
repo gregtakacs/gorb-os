@@ -341,6 +341,84 @@ def lint(text):
     return fails
 
 
+# ---- the boot rung, run -------------------------------------------------------
+# orb_app_install_apply_code lifted from the install text it is handed (so the seam
+# mutants reach it), compiled against stubs that keep the real signatures, and run
+# over three code rows: healthy, faulted, healthy. The faulted row must never reach
+# wasm_row_load; both healthy ones must, once each.
+APPLY_CODE_RE = r"void orb_app_install_apply_code\(void\)\n\{.*?\n\}\n"
+
+BOOT_RUNG_C = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+typedef struct { int unused; } esp_partition_t;
+enum { ORB_BEHAVIOUR_WASM = 2 };
+#define ORB_APP_BASE 1
+typedef struct {
+    const char *slug;
+    bool installed, failed;
+    int behaviour_kind;
+    bool faulted;      /* the stub's orb_svc_faulted answer */
+    int loads;         /* how many times the rung handed this row to the engine */
+} orb_app_t;
+#define ESP_LOGW(tag, ...) ((void)(tag))
+static const char *TAG = "boot-rung";
+static esp_partition_t s_part;
+static orb_app_t s_rows[4];
+static const esp_partition_t *apps_partition(void) { return &s_part; }
+size_t orb_app_rows(void) { return 4; }
+const orb_app_t *orb_app_row(size_t i) { return i < 4 ? &s_rows[i] : NULL; }
+bool orb_svc_faulted(const orb_app_t *a) { return a->faulted; }
+void orb_svc_note_refused(const orb_app_t *a, const char *why) { (void)a; (void)why; }
+static esp_err_t wasm_row_load(const esp_partition_t *p, orb_app_t *row, char *why, size_t whysz)
+{
+    (void)p; (void)why; (void)whysz;
+    row->loads++;
+    return ESP_OK;
+}
+void orb_app_install_apply_code(void);
+@APPLY@
+int main(void)
+{
+    s_rows[1] = (orb_app_t){ "healthy",  true, false, ORB_BEHAVIOUR_WASM, false, 0 };
+    s_rows[2] = (orb_app_t){ "faulted",  true, false, ORB_BEHAVIOUR_WASM, true,  0 };
+    s_rows[3] = (orb_app_t){ "healthy2", true, false, ORB_BEHAVIOUR_WASM, false, 0 };
+    orb_app_install_apply_code();
+    for (int i = 1; i < 4; i++) printf("%s %d\n", s_rows[i].slug, s_rows[i].loads);
+    return 0;
+}
+"""
+
+
+def boot_rung_check(inst):
+    m = re.search(APPLY_CODE_RE, inst, re.S)
+    if not m:
+        return ["  seam lint: orb_app_install_apply_code is gone from orb_app_install.c"]
+    tmp = tempfile.mkdtemp(prefix="bootrung")
+    c = os.path.join(tmp, "rung.c")
+    open(c, "w").write(BOOT_RUNG_C.replace("@APPLY@", m.group(0)))
+    binp = os.path.join(tmp, "rung")
+    cc = subprocess.run(["gcc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",
+                         "-o", binp, c], capture_output=True, text=True)
+    if cc.returncode:
+        return ["  seam boot rung: the lifted orb_app_install_apply_code would not build "
+                "against its stubs:" + NL + cc.stderr[-1500:]]
+    r = subprocess.run([binp], capture_output=True, text=True)
+    loads = dict(l.split() for l in r.stdout.split(NL) if l.strip())
+    fails = []
+    if loads.get("faulted") != "0":
+        fails.append("  seam boot rung: a C2-quarantined code row was loaded at boot "
+                     "(%s loads) — it must stay cold" % loads.get("faulted"))
+    for ok_row in ("healthy", "healthy2"):
+        if loads.get(ok_row) != "1":
+            fails.append("  seam boot rung: healthy code row %s was loaded %s times, want 1"
+                         % (ok_row, loads.get(ok_row)))
+    return fails
+
+
 # ---- the P7.4 seam lint ------------------------------------------------------
 # orb_wasm_load has no caller a board could forget: the load rung in
 # orb_app_install.c is the engine's ONLY door besides the enable door, and both
@@ -374,9 +452,14 @@ def lint_seam(inst, mn):
           "orb_wasm_load", "orb_wasm_bind_app",
           "the row pointer only ever names a live instance", inst)
     # The boot rung skips C2-quarantined rows: a failed app must not hold its memory.
+    # Read inside the rung's own body: the file has other orb_svc_faulted(row) calls
+    # ahead of it, and one of those satisfied a file-wide order with the skip deleted.
+    rung = re.search(APPLY_CODE_RE, inst, re.S)
     order(r"orb_svc_faulted\(row\)", r"wasm_row_load\(p,",
           "orb_svc_faulted skip", "wasm_row_load",
-          "quarantined code apps stay cold", inst)
+          "quarantined code apps stay cold", rung.group(0) if rung else "")
+    # And in behaviour: the rung itself, run over a faulted row between two healthy ones.
+    fails += boot_rung_check(inst)
     # main.c's ladder: the broker's words (grants, faults), then code, then init. There
     # is no enable rung (§43.3); a code app installed live reboots into its module.
     order(r"orb_svc_init\s*\(\s*\)",
@@ -402,10 +485,16 @@ def lint_seam(inst, mn):
 # (name, kind, rewrite). kind picks which lifted text is rewritten; each must turn at
 # least one vector (plan) or table row (entries) red. An uncaught mutant means the
 # vectors do not pin what they claim.
+class StaleAnchor(Exception):
+    """A mutation's anchor no longer matches the text it rewrites. Not a SystemExit
+    on purpose: the plan/entries loop counts a harness that will not compile as a
+    catch, and a stale anchor plants no defect at all, so it must fail the run."""
+
+
 def _sub(old, new):
     def fn(t):
         if old not in t:
-            raise SystemExit("mutation anchor absent — code moved: %r" % old[:60])
+            raise StaleAnchor("mutation anchor absent — code moved: %r" % old[:60])
         return t.replace(old, new, 1)
     return fn
 
@@ -414,7 +503,7 @@ def _rex(pat, repl):
     def fn(t):
         out, n = re.subn(pat, repl, t, count=1)
         if n != 1:
-            raise SystemExit("mutation regex matched nothing — code moved: %r" % pat)
+            raise StaleAnchor("mutation regex matched nothing — code moved: %r" % pat)
         return out
     return fn
 
@@ -448,7 +537,7 @@ MUTATIONS = [
     # lint: links attach before the module is in the runtime — the exact shape the
     # bench caught (m3_bind.c:134, 2026-10-21): the loader must never go back to it.
     ("link before the runtime holds the module", "lint",
-     _rex(r"(r = m3_LoadModule\(s->rt, s->mod\);[\s\S]*?return ESP_FAIL; \})\n\n"
+     _rex(r"(    r = m3_LoadModule\(s->rt, s->mod\);[^\n]*\n    if \(r\) \{[\s\S]*?\n    \})\n\n"
           r"(    /\* Link AFTER Load[\s\S]*?\*/\n    M3Result br = bind_imports\(s->mod\);)",
           r"\2\n\n\1")),
     # seam: the read-back becomes a size nod instead of a CRC — a rotted slot would
@@ -497,6 +586,7 @@ def run_mutations(tmp):
             # A shipped-text rewrite: its lint must go red on the mutant. An
             # absent anchor is a MISS, not a catch: the code moved and the
             # mutant silently stopped mutating anything.
+            noted = False
             try:
                 if kind == "lint":
                     red = bool(lint(fn(src)))
@@ -504,16 +594,22 @@ def run_mutations(tmp):
                     red = bool(lint_seam(
                         fn(read(INSTALL_C)) if kind == "seam" else read(INSTALL_C),
                         fn(read(MAIN_C)) if kind == "seam_main" else read(MAIN_C)))
+            except StaleAnchor as e:
+                red, noted = False, True
+                missed.append("stale anchor: %s (%s)" % (name, e))
             except SystemExit:
-                red = False
+                red, noted = False, True
                 missed.append(name + " (anchor moved)")
             if red:
                 caught += 1
-            elif not missed or not missed[-1].startswith(name + " ("):
+            elif not noted:
                 missed.append(name)
             continue
         try:
             binp = compile_harness(tmp, mutate=(kind, fn))
+        except StaleAnchor as e:
+            missed.append("stale anchor: %s (%s)" % (name, e))
+            continue
         except SystemExit:
             caught += 1   # a mutation that stops the harness compiling is still caught
             continue

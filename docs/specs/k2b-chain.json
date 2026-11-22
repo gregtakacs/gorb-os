@@ -1,0 +1,84 @@
+{
+  "name": "k2b-gorb",
+  "repo": "../..",
+  "base": "k2b-lead",
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "k2b-1-core",
+      "spec": "docs/specs/k2b-1-core.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_auth.h",
+        "main/net/orb_auth.c",
+        "main/net/orb_net.c",
+        "main/net/orb_net.h",
+        "tools/host_auth_test.py",
+        "tools/host_auth_gate_test.py"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && python3 tools/host_auth_test.py | tail -1 | grep -qE 'host_auth_test: ([0-9]+)/\\1 passed' && python3 tools/host_auth_test.py --mutations | tail -1 | grep -qE 'mutations: ([0-9]+)/\\1 caught' && python3 tools/host_auth_gate_test.py >/dev/null && python3 tools/host_auth_gate_test.py --mutations | tail -1 | grep -qE 'mutations: ([0-9]+)/\\1 caught' && ! grep -E '#include *[<\"](esp_|freertos|nvs)' main/net/orb_auth.c main/net/orb_auth.h && ! grep -rn not_over_lan main/ tools/host_auth_test.py tools/host_auth_gate_test.py && grep -q 'h_factory_wait' main/net/orb_net.c && grep -q 'orb_net_page_url' main/net/orb_net.h && ( . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && idf.py build >/tmp/k2b-idf.log 2>&1 || { grep -E 'error:|undefined reference' /tmp/k2b-idf.log | head -30; exit 1; } ) && for t in tools/host_*_test.py; do case $t in *host_boot_overlay_test*|*host_json_test*|*host_mdns_test*) continue;; esac; python3 $t >/tmp/k2b-h.log 2>&1 || { echo FAIL $t; tail -30 /tmp/k2b-h.log; exit 1; }; done && test -z \"$(git diff --name-only k2b-lead -- main/menu main/input main/net/settings.html tools/orb-manager apps tests/fixtures tools/bench tools/fbgrab.py)\""
+    },
+    {
+      "name": "k2b-2-go",
+      "spec": "docs/specs/k2b-2-go.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/internal/orbauth/orbauth.go",
+        "tools/orb-manager/internal/orbauth/orbauth_test.go",
+        "tools/orb-manager/internal/orbfake/auth.go",
+        "tools/orb-manager/internal/orbfake/auth_test.go",
+        "tools/orb-manager/internal/orbfake/orbfake.go",
+        "tools/orb-manager/internal/orbfake/fm.go",
+        "tools/orb-manager/cmd/orbfake/main.go",
+        "tools/orb-manager/device_contract_test.go",
+        "tools/orb-manager/internal/orbfake/orbfake_test.go",
+        "tools/orb-manager/internal/orbfake/door_bodies_test.go",
+        "tools/orb-manager/internal/orbnet/sign_test.go",
+        "tools/orb-manager/pairing_test.go"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && R=$PWD && cd tools/orb-manager && go vet ./... && go test ./internal/orbauth/ ./internal/orbfake/ && cd $R && sh docs/specs/s3-gotest.sh && python3 tools/host_orbsdk_pair_test.py | tail -1 && ! python3 tools/host_orbsdk_pair_test.py | grep -q SKIP && ! grep -rn not_over_lan tools/orb-manager/internal tools/orb-manager/cmd && grep -q 'ClassReset' tools/orb-manager/internal/orbauth/orbauth.go && ! grep -q 'PhoneOK' tools/orb-manager/internal/orbauth/orbauth.go && make check-sandbox && test -z \"$(git diff --name-only delegate/k2b-1-core -- main apps tools/orb-manager/web tools/orb-manager/security.go tools/bench tools/fbgrab.py tests/fixtures)\""
+    },
+    {
+      "name": "k2b-3-glass",
+      "spec": "docs/specs/k2b-3-glass.md",
+      "hard": true,
+      "scope": [
+        "main/menu/menu_view.c",
+        "main/menu/menu_view.h",
+        "main/input/input_router.c",
+        "main/net/orb_net.c",
+        "main/net/orb_net.h",
+        "tools/host_menu_test.py",
+        "tools/host_auth_gate_test.py"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && python3 tools/host_menu_test.py | tail -2 && python3 tools/host_auth_gate_test.py >/dev/null && python3 tools/host_auth_gate_test.py --mutations | tail -1 | grep -qE 'mutations: ([0-9]+)/\\1 caught' && python3 tools/host_auth_test.py >/dev/null && ! grep -rn orb_net_local_url main/ tools/host_menu_test.py tools/host_auth_gate_test.py && test \"$(grep -c 'menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)' main/input/input_router.c)\" = 1 && grep -q 'PG_RESET' main/menu/menu_view.c && make check-sandbox && test -z \"$(git diff --name-only delegate/k2b-2-go -- main/net/orb_auth.c main/net/orb_auth.h main/net/settings.html tools/orb-manager apps tools/bench tools/fbgrab.py tools/host_auth_test.py tests/fixtures)\""
+    },
+    {
+      "name": "k2b-4-page",
+      "spec": "docs/specs/k2b-4-page.md",
+      "hard": true,
+      "scope": [
+        "main/net/settings.html",
+        "tools/host_settings_page_test.py",
+        "tools/host_page_reset_test.py"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && command -v node && python3 tools/host_page_reset_test.py | tail -2 && ! python3 tools/host_page_reset_test.py | grep -q SKIP && python3 tools/host_settings_page_test.py >/dev/null && python3 tools/host_page_auth_test.py >/dev/null && grep -q 'id=\"resetSec\"' main/net/settings.html && grep -q '/api/v1/factory/wait' main/net/settings.html && ! grep -nE 'orb-.*\\.local' main/net/settings.html && make check-sandbox && test -z \"$(git diff --name-only delegate/k2b-3-glass -- main/net/orb_net.c main/net/orb_net.h main/net/orb_auth.c main/net/orb_auth.h main/menu main/input tools/orb-manager apps tools/bench tools/fbgrab.py)\""
+    },
+    {
+      "name": "k2b-5-manager",
+      "spec": "docs/specs/k2b-5-manager.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/index.html",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/security.go",
+        "tools/orb-manager/webui_test.go",
+        "tools/orb-manager/fm_proxy_test.go",
+        "tools/orb-manager/reset_lan_test.go"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && R=$PWD && cd tools/orb-manager && go vet ./... && go test -run 'Reset|WebUI|PageScript|JS|Proxy|Security|Pair' ./ && cd $R && test -f tools/orb-manager/reset_lan_test.go && sh docs/specs/s3-gotest.sh && make check-hub && ! grep -rn 'not_over_lan\\|done on the orb itself or over the USB cable' tools/orb-manager/ && grep -q '/api/v1/factory/wait' tools/orb-manager/web/tabs.js && make check-sandbox && test -z \"$(git diff --name-only delegate/k2b-4-page -- main apps tools/bench tools/fbgrab.py tools/orb-manager/internal tools/orb-manager/cmd)\""
+    }
+  ]
+}

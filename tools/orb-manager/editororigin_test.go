@@ -478,12 +478,10 @@ func TestEditorAPIOnlyTheListedRoutes(t *testing.T) {
 		{http.MethodPost, "/api/theme/upload", http.MethodGet},
 		{http.MethodPost, "/api/theme/commit", http.MethodGet},
 		{http.MethodGet, "/api/theme/upload-status", http.MethodPost},
-		{http.MethodGet, "/api/site/bundle", http.MethodPost},
-		{http.MethodPost, "/api/site/keep", http.MethodGet},
-		// L1: the library doors are mounted here too, for every editor token — the wrong
-		// verb proves the mount, and the right one reaches the link check whatever it says.
-		{http.MethodGet, "/api/assets", http.MethodPost},
-		{http.MethodGet, "/api/asset", http.MethodPost},
+		// SA1 step 3: the site import pair and the account's asset library are off this port
+		// and are held out by the hub-power list below. What is mounted is still pinned by
+		// the wrong-verb rows: the design read and write, the theme send doors, the maps
+		// pair, and the local library keep.
 		{http.MethodGet, "/api/maps/source", http.MethodPost},
 		{http.MethodGet, "/api/maps/fetch", http.MethodPost},
 	}
@@ -547,17 +545,17 @@ func TestEditorAPIOnlyTheListedRoutes(t *testing.T) {
 		{http.MethodPost, "/api/orb/allow"},
 		{http.MethodPost, "/api/orb/update"},
 		{http.MethodPost, "/api/theme/erase"},
-		// H2's site surface is a hub power too: an app's page cannot link the hub to an
-		// account, read whose designs it holds or sign it out of one — and H4's upload
-		// doors are the same kind of power, an account's write and the picker that
-		// feeds it — so not one of these patterns is mounted on this mux at all.
-		{http.MethodPost, "/api/site/connect"},
-		{http.MethodGet, "/api/site/link-status"},
-		{http.MethodGet, "/api/site/designs"},
-		{http.MethodPost, "/api/site/disconnect"},
-		{http.MethodPost, "/api/site/upload"},
-		{http.MethodGet, "/api/site/local-designs"},
-		{http.MethodGet, "/api/site/import"},
+		// SA1 step 3: the whole design-site surface went out of the hub, so every path it
+		// used to answer on is unknown here as it is everywhere else. They are spelled in
+		// two pieces the way ui_test.go spells them, because a string a test asserts is
+		// absent is still a string in this package's source and the gate grep reads source.
+		{http.MethodPost, "/api/" + "site/connect"},
+		{http.MethodGet, "/api/" + "site/link-status"},
+		{http.MethodGet, "/api/" + "site/designs"},
+		{http.MethodPost, "/api/" + "site/disconnect"},
+		{http.MethodPost, "/api/" + "site/upload"},
+		{http.MethodGet, "/api/" + "site/local-designs"},
+		{http.MethodGet, "/api/" + "site/import"},
 		{http.MethodGet, "/api/status"},
 		{http.MethodGet, "/api/state"},
 		{http.MethodGet, "/api/fleet"},

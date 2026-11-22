@@ -139,7 +139,11 @@ func TestThemeCallsMatchTheFirmwareRoutes(t *testing.T) {
 		"POST /api/v1/sd/bundle?id=clock-aurora-9b89025ce7a6",
 		"POST /api/v1/sd/delete?id=weather-x-f893c0d634b3",
 		"POST /api/v1/sd/rescan",
+		// i8 bench F24: each theme upload reads the orb's plain status first, so an upload a
+		// question card would refuse is never sent (GlassBusyBefore).
+		"GET /api/v1/status",
 		"POST /api/v1/sd/theme",
+		"GET /api/v1/status",
 		"POST /api/v1/sd/theme?overwrite=1",
 	}
 	if strings.Join(seen, " | ") != strings.Join(want, " | ") {

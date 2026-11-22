@@ -29,13 +29,20 @@ Usage: bench_menu_walk.py <tag> [expected-stamp]
 The optional second argument is the git stamp the board must be carrying; the
 walk refuses to score an image that is not the one it is about.
 """
-import json, os, re, sys, threading, time, urllib.request
+import json, os, re, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import orb_bind, serial
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench"))
+import orbsign
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "walk"
 CFG = orb_bind.load(); PORT = orb_bind.resolve_port(CFG)
 orb_bind.gate_mac(CFG, PORT); BASE = "http://%s" % orb_bind.gate_ip(CFG)
+HOST = BASE.split("://", 1)[1]
+try:
+    orbsign.ensure(HOST)        # K2 (k2b §9): pair once, or say so before the walk starts
+except orbsign.NotPaired as _e:
+    sys.stderr.write("%s\n" % _e); sys.exit(2)
 
 lines, lk = [], threading.Lock()
 def reader(s):
@@ -93,8 +100,11 @@ def http(path, tries=30):
     last = None
     for _ in range(tries):
         try:
-            with urllib.request.urlopen(BASE + path, timeout=8) as r:
-                return json.loads(r.read())
+            st, raw, _h = orbsign.request(HOST, "GET", path, timeout=8)
+            if st != 200: raise RuntimeError("%s answered %d %s" % (path, st, raw[:60]))
+            return json.loads(raw)
+        except orbsign.NotPaired as e:
+            sys.stderr.write("%s\n" % e); sys.exit(2)   # the pairing went away mid-walk
         except Exception as e: last = e; time.sleep(0.4)
     abort("httpd refused %s (%s) — the radio, not the firmware" % (path, last))
 def record(kind, r):

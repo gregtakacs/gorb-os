@@ -73,10 +73,16 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_net.h"
 #include "input_router.h"
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
+#include "orb_sig.h"        /* K1-2: POST /api/v1/ota accepts signed images only */
+#include "orb_tls_mem.h"    /* F2: the scoped PSRAM switch around the signature checks, and tls_live in /status */
+#include "orb_version.h"    /* K1-2: the one version order (docs/signing.md §5) */
+#include "orb_sigstore.h"   /* K1-2: the downgrade the owner allowed gets logged */
+#include "orb_confirm.h"    /* K1-2: the knob card behind a downgrade */
 #include "orb_app_wasm.h"   /* orb_wasm_stack_peak: the guest stack depth, in /api/v1/status */
 #include "knob.h"     /* h_screen injection; h_status reads the raw/detent pair */
 #include "art_bank.h"
 #include "orb_io_window.h"  /* h_ota brackets itself for the wasm time budget */
+#include "orb_restart.h"    /* F8: every restart's reason and the OTA stage, kept in RTC */
 #include "display.h"        /* h_fb: the one-shot frame capture over the panel mirror */
 #include "orb_edge_arc.h"   /* the card uploads' progress round the rim */
 #include "orb_fx.h"         /* h_debug_fx: the shell-transition bench */
@@ -86,6 +92,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "board_config.h"   /* h_fb: SCREEN_WIDTH/HEIGHT, the row scratch's size */
 #include "orb_sd.h"
 #include "orb_sd_dma.h"
+#include "orb_sdw.h"       /* sdw: the setup erase (sd.wipe, the setup door, SDWIPE) */
 #include "orb_theme.h"
 #if CONFIG_ORB_USB_MTP || CONFIG_ORB_USB_MSC
 #include "orb_usb_mtp.h"   /* §13.3: the share window has no console, so status is its only witness */
@@ -99,6 +106,40 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "idle_dim.h" /* h_status: the dim's countdown and its motion high-water */
 #include "orb_sound.h"  /* D39: /api/v1/sound, the owner's level and quiet hours */
 #include "orb_mdns.h"  /* the _orb._tcp advertisement the hub browses for */
+#include "orb_auth.h"  /* K2 (ruling 55): every decision about a LAN request lives there; this file is the gate */
+
+/* K2: the authentication gate (docs/specs/k2-design.md §4).  Every URI in the
+ * registration table below is served through h_gate, which calls
+ * orb_auth_check() on a copy of the request before the real handler runs; the
+ * table keeps the real handler names (the structural lint in
+ * tools/host_tz_test.py reads them, and they stay the source of truth for what
+ * each route is) and the registration loop pastes h_gate into the copy it hands
+ * the httpd.  A route missing from the core's ROUTES table cannot get past
+ * h_gate at all, and one missing from the table below cannot be registered:
+ * neither failure is silent.
+ *
+ * The one HTTP fact the HMAC signature cannot cover is the body's bytes — the
+ * signature is over headers and route, not over what was uploaded — so every
+ * read below goes through the wrapper declared here: httpd_req_recv() is a
+ * macro into orb_gate_recv(), which feeds bytes to the declared-hash digest and
+ * fails the read (the handler's own partial-read loop ends in its existing
+ * error path, and its write never happens) when the digest does not match the
+ * signature.  The section implements §4's audit of every handler in this file —
+ * what a failed last read leaves on disk.  The wrapper calls the real function
+ * through parentheses, which is what keeps the macro from recursing. */
+#define httpd_req_recv(r, b, n) orb_gate_recv((r), (b), (n))
+
+static const char *gate_reason(int status);
+static esp_err_t gate_refuse(httpd_req_t *req, const char *code);
+static esp_err_t gate_answer_refusal(httpd_req_t *req, int status, const char *json);
+static esp_err_t gate_send_json(httpd_req_t *req, int status, const char *json);
+static bool gate_is_json(httpd_req_t *req);
+static esp_err_t gate_body(httpd_req_t *req, char *buf, size_t *n);
+static void gate_log_refusal(const orb_auth_req_t *rq, const char *code);
+static int orb_gate_recv(httpd_req_t *req, char *buf, size_t len);
+static esp_err_t h_gate(httpd_req_t *req);
+static void gate_boot_hex(char out[33]);   /* §10: both status bodies say which boot */
+static void gate_auth_clear_locked(void);  /* factory reset takes the list with it */
 #include "orb_map_raster.h" /* /api/v1/debug/map_bench, radar-plan R0 */
 #include "orb_glass.h"      /* /status: the glass region (§6.21) */
 #include "orb_ring.h"       /* /status: the OS ring's owner, fraction, effect, on_glass (§64.1) */
@@ -210,6 +251,8 @@ static volatile bool s_provisioning;   /* booted with no credentials at all */
  * device the AP is the only door there is, and rebooting returns to the same
  * branch. Latched once where the boot branch reads NVS, never re-read after. */
 static volatile bool s_prov_recovery_session;
+/* The boot's own JOIN is queued behind esp_wifi_start: STA_START must not connect first. */
+static volatile bool s_boot_join;
 
 /* ── D2: the reboot-to-provisioning intent flag ────────────────────────────
  * One word of RTC NOINIT memory, and nothing else. Chosen over NVS because its
@@ -1146,6 +1189,15 @@ static esp_err_t net_factory_reset(void)
     const esp_err_t e_def = nvs_flash_erase();                    /* default nvs: the driver's copy */
     if (e_def != ESP_OK) ESP_LOGE(TAG, "reset: default nvs NOT erased (%s)", esp_err_to_name(e_def));
 
+    /* K2: the paired list goes with the rest of it.  The erase takes the
+     * `orb.pair` namespace with the partition, and this clears the RAM copy the
+     * gate has been deciding from — both halves or neither, because a list that
+     * survives only in RAM would keep signing its callers in after the board
+     * that paired them says it never met anyone.  No store write: the namespace
+     * it would land in was just erased, and the dirty flag riding along is the
+     * belt to the partition's braces. */
+    gate_auth_clear_locked();
+
     /* Scrubbed whether or not the erases worked: if `storage` went, the mirrors are
      * already a lie; if nothing went, the reboot below restores them from flash. */
     s_nvs = 0;                          /* closed by the erase; never used again */
@@ -1200,7 +1252,39 @@ static esp_err_t net_factory_reset(void)
  * shot: an erase that fails mid-way does not boot-loop, and the boot after a
  * failed wipe continues half-wiped and logging, exactly as the inline door did. */
 #define RESET_ALL_INTENT_MAGIC 0x52455331u   /* "RES1" on purpose: a garbage RTC word must not wipe a board */
+#define RESET_KNOB_INTENT_MAGIC 0x5245534Bu  /* "RESK": the same wipe, confirmed on the knob (net_reset_confirmed) */
 RTC_NOINIT_ATTR static uint32_t s_reset_all_intent;
+
+/* Which door armed the wipe, for the boot that applies it (F20: a knob reset used to log
+ * "serial RESET ALL was acked" because both doors wrote one word). NULL: not an intent. */
+static const char *reset_intent_door(uint32_t w)
+{
+    if (w == RESET_ALL_INTENT_MAGIC)  return "serial RESET ALL";
+    if (w == RESET_KNOB_INTENT_MAGIC) return "a factory reset confirmed on the knob";
+    return NULL;
+}
+
+/* F20 (bench integration-7): nvs_flash_erase() DEINITIALISES the default partition before
+ * it erases it (IDF nvs_api.cpp, nvs_flash_erase_partition: "if the partition is
+ * initialized, uninitialize it first"). The inline door never noticed, because it
+ * rebooted straight after; the deferred wipe runs AFTER main.c's nvs_flash_init and the
+ * boot carries on, so esp_wifi_init's nvs_open("nvs.net80211") found no partition
+ * (osi_nvs_open fail ret=4367, ESP_ERR_NVS_PART_NOT_FOUND) and the setup boot drew a join
+ * code with no radio behind it. Both doors (serial and knob) hit it; the next plain reset
+ * was fine because its nvs_flash_init met the erased partition. So the wipe hands the
+ * default partition back initialised, the way main.c had it, with main.c's own recovery
+ * for a partition that will not mount. */
+static esp_err_t reset_default_nvs_reinit(void)
+{
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        if (nvs_flash_erase() == ESP_OK) e = nvs_flash_init();
+    }
+    if (e != ESP_OK)
+        ESP_LOGE(TAG, "deferred factory reset: default nvs not re-initialised (%s) — "
+                 "Wi-Fi will not start this boot", esp_err_to_name(e));
+    return e;
+}
 
 static esp_err_t s_reset_apply_rc;
 static SemaphoreHandle_t s_reset_apply_done;
@@ -1232,16 +1316,20 @@ static void reset_apply_task(void *arg)
             nvs_close(h);
         }
     }
+    /* Whatever the wipe came back with: the erase (or its attempt) left the default
+     * partition closed, and esp_wifi_init is a few hundred ms away. */
+    (void)reset_default_nvs_reinit();          /* logs its own failure */
     xSemaphoreGive(s_reset_apply_done);
     vTaskDelete(NULL);
 }
 
 esp_err_t orb_net_apply_pending_factory_reset(void)
 {
-    if (s_reset_all_intent != RESET_ALL_INTENT_MAGIC)
+    const char *door = reset_intent_door(s_reset_all_intent);
+    if (!door)
         return ESP_OK;                       /* the overwhelming common case */
     s_reset_all_intent = 0;                  /* one shot, taken before the work starts */
-    ESP_LOGW(TAG, "deferred factory reset: serial RESET ALL was acked last boot; erasing now");
+    ESP_LOGW(TAG, "deferred factory reset: %s was acked last boot; erasing now", door);
     s_reset_apply_done = xSemaphoreCreateBinary();
     if (!s_reset_apply_done) {
         ESP_LOGE(TAG, "deferred factory reset: no semaphore — board boots unchanged");
@@ -1380,6 +1468,7 @@ static void ap_close(const char *why)
         ESP_LOGW(TAG, "setup done (%s): rebooting into the dial", why);
         vTaskDelay(pdMS_TO_TICKS(300));      /* the page's close request gets its reply */
         orb_svc_note_clean_reboot();
+        orb_restart_note("setup done");
         esp_restart();
     }
 }
@@ -1757,6 +1846,7 @@ static void net_task_loop(void *arg)
                           "setup", (unsigned)s_assoc_fails);
             if (orb_net_request_provisioning()) {
                 orb_svc_note_clean_reboot();
+                orb_restart_note("rescue: the stored network refused");
                 esp_restart();
             }
             break;
@@ -1797,6 +1887,7 @@ static void net_task_loop(void *arg)
                               "lease; rebooting to retry the stored network",
                          CONFIG_ORB_NET_PROV_SOJOURN_S);
                 orb_svc_note_clean_reboot();
+                orb_restart_note("provisioning sojourn expired");
                 esp_restart();
             }
             else if (!s_provisioning) {
@@ -1960,6 +2051,13 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         /* During provisioning there is no station profile to associate with yet,
          * so do not fire a connect() that can only fail — the user has not
          * submitted credentials. The join endpoint starts it instead. */
+        /* Except on the boot that is about to push the stored profile (s_boot_join): a
+         * connect here runs on the driver's own cached copy in nvs.net80211, and the boot
+         * JOIN's set_config then met "sta is connecting, cannot set config" —
+         * ESP_ERR_WIFI_STATE on every boot (bench integration-7, console-01 08:01:57), with
+         * the station associating on whatever the cache held rather than on `storage`'s
+         * pair. The JOIN connects itself; this start only spends the flag. */
+        if (s_boot_join) { s_boot_join = false; break; }
         if (!s_provisioning) esp_wifi_connect();
         break;
 
@@ -2357,12 +2455,29 @@ static esp_err_t h_status(httpd_req_t *req)
      * task was already most of the stack. D19's second name list per row pushed it
      * past the point where a glance at the size is a gamble. Handlers run serially
      * on the single httpd task, so one instance is safe, and .bss is the honest
-     * place for a buffer this size. Nothing on the host checks this one. The
-     * /api/v1/config buffer has host_tz_test.py recomputing its worst case from the
-     * zone table, and this has no equivalent.
+     * place for a buffer this size. The /api/v1/config buffer has host_tz_test.py
+     * recomputing its worst case from the zone table; as of K1-4 this one has the
+     * same, from its own format strings (below).
      * §43: PSRAM, and 6 KB. Five installed apps' records (wasm apps carry more of them)
      * overflowed 2048 B on orb-A ("status body overflow (2090 B)"), and 2 KB of internal
-     * .bss is worth more elsewhere; httpd copies out of it, so PSRAM costs nothing. */
+     * .bss is worth more elsewhere; httpd copies out of it, so PSRAM costs nothing.
+     *
+     * K1-4 (2026-11-19): "dev_mode" joined BOTH frames — 12 B of key (`,"dev_mode":`) plus
+     * 4 or 5 B of value, true or false. Re-measured off hardware is still the bench's job
+     * (the curl recipe above); the worst case is measured off the format, not summed by
+     * hand: tools/host_dev_mode_test.py lifts both snprintf format strings out of this
+     * file as the compiler folds them, swaps every conversion for the widest value its
+     * field can carry (integers at their type's maximum, strings at 40 B, the panic and
+     * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
+     * frame grows past what is claimed here. Plain 1230 B, full 5851 B, against the
+     * 6144 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
+     * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
+     * "boot" in both frames too; sdw's "wipe" and "wipe_card" in the full frame's sd object
+     * took 113 B of it; i8 bench F23/F24's "question" and the plain frame's own
+     * "sd":{"wipe","wipe_card"} took the plain frame from 1054 to 1230 B): the plain frame
+     * keeps about 4.9 KB of headroom, the
+     * full frame about 293 B — enough, but the full frame is the one to size a new
+     * diagnostic against. Both fit with this buffer and the reject bound untouched. */
     EXT_RAM_BSS_ATTR static char json[6144];
 
     /* Which A/B slot is running, and whether the bootloader still considers it
@@ -2477,13 +2592,35 @@ static esp_err_t h_status(httpd_req_t *req)
         full = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
                httpd_query_key_value(q, "full", v, sizeof v) == ESP_OK && v[0] == '1';
     }
+    /* i8 bench F22: a setup boot answers the plain frame only. The full frame reads the
+     * dial, the theme bank, the scheduler and the card's subsystems, none of which a setup
+     * boot starts, and its door is open to anyone on the hotspot: one of those reads
+     * (orb_bg_canvas_state through a NULL theme) panicked the orb on every ?full=1. The
+     * plain frame carries everything setup needs, the erase card's word included. */
+    if (s_setup_boot) full = false;
+    /* §10: this orb is a gated orb from here on — auth:1 says every door has a
+     * guard, and boot lets a caller with a warm signature know which boot the
+     * guard is on before it hears stale_boot. */
+    char boot32[33];
+    gate_boot_hex(boot32);
     if (!full) {
         const int sn = snprintf(json, sizeof(json),
             "{\"state\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\","
             "\"idf\":\"%s\",\"art_ready\":%s,\"art_bytes\":%u,\"slot\":\"%s\",\"img\":\"%s\","
             "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\","
             "\"ap\":%s,\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
-            "\"rst\":%d,\"rst_name\":\"%s\"}",
+            "\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\","
+            /* i8 bench F24: a question card on the glass. Every door that changes what the
+             * orb runs answers 409 confirm_busy while it is up (F18), and a client that reads
+             * this first never starts a megabyte upload the orb would have to drain. */
+            "\"question\":%s,"
+            /* i8 bench F23: the setup page polls this plain frame for the erase card's
+             * word; it lived only in the full frame, so the page never saw an answer. */
+            "\"sd\":{\"wipe\":\"%s\",\"wipe_card\":\"%s\"},"
+            /* K1-4: what this boot enforces. The hub reads it; nothing on the LAN
+             * can write it — orb_sigstore_set_devmode has one caller, the knob's
+             * DEVELOPER row (docs/specs/k1-4-dev-mode.md). */
+            "\"dev_mode\":%s}",
             s_sta_up      ? "connected"    :
             s_joining     ? "joining"      :
             s_provisioning ? "provisioning" : "down",
@@ -2493,7 +2630,10 @@ static esp_err_t h_status(httpd_req_t *req)
             s_time_synced ? "true" : "false", (long long)now,
             s_tz[0] ? s_tz : "UTC", tz_offset_min(now), s_name,
             s_ap_up ? "true" : "false", (unsigned)s_assoc_fails,
-            (unsigned)s_last_reason, rname, rst, rst_nm);
+            (unsigned)s_last_reason, rname, rst, rst_nm, boot32,
+            orb_confirm_would_busy() ? "true" : "false",
+            orb_sdw_result(), orb_sdw_card_word_now(),
+            orb_sigstore_devmode() ? "true" : "false");
         if (sn < 0 || (size_t)sn >= sizeof(json)) {
             httpd_resp_set_status(req, "500 Internal Server Error");
             return httpd_resp_sendstr(req, "{\"error\":\"status too large\"}");
@@ -2654,8 +2794,15 @@ static esp_err_t h_status(httpd_req_t *req)
     const int n = snprintf(json, sizeof(json),
         "{\"state\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\",\"idf\":\"%s\","
         "\"heap_internal\":%u,\"heap_internal_largest\":%u,\"heap_psram\":%u,"
+        /* F4: seconds since power-on, so a hub can tell a young boot from an old one
+         * without reading a boot log. */
+        "\"uptime_s\":%llu,"
         "\"internal\":{\"min_free\":%u,\"free_blocks\":%u,\"dma_free\":%u,"
-        "\"dma_largest\":%u,\"dma_min_free\":%u},"
+        "\"dma_largest\":%u,\"dma_min_free\":%u,"
+        /* F4: mbedTLS allocations the PSRAM scope is holding right now, clamped at 0:
+         * the number the hub needs when a signature check fails and the heap lines
+         * look fine — nonzero here says the working set is on internal after all. */
+        "\"tls_live\":%d},"
         /* radar-plan §6.21: free is not enough. A big ask needs one block, and PSRAM
          * cut into pieces refuses it with plenty free (Gold, 2026-11-08: 919 KB free,
          * a 312 KB map refused) */
@@ -2701,7 +2848,7 @@ static esp_err_t h_status(httpd_req_t *req)
          * is the answer to "why will a rescan refuse right now". Both are cache
          * reads (orb_sd.c:255, :290), so the few-Hz poll costs no flash traffic. */
         "\"sd\":{\"mounted\":%s,\"share\":%s,\"card\":\"%s\",\"why\":\"%s\",\"tried\":\"%s\","
-        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u},"
+        "\"dma_free\":%u,\"dma_min\":%u,\"dma_falls\":%u,\"wipe\":\"%s\",\"wipe_card\":\"%s\"},"
         "\"art_ready\":%s,\"art_bytes\":%u,\"art_pages\":%u,\"art_banks\":%u,\"art_refusals\":%u,\"slot\":\"%s\",\"img\":\"%s\","
         "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\",\"ap\":%s,"
         "\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
@@ -2746,8 +2893,8 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"lit_pct\":%u,\"dim_pct\":%u,\"wakes\":%u,\"worst_mg\":%d,"
         "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u,"
         "\"moves\":%u,\"glass\":\"%s\"},"
-        "\"rst\":%d,\"rst_name\":\"%s\",%s%s"
-        "\"apps\":%s}",
+        "\"rst\":%d,\"rst_name\":\"%s\",\"dev_mode\":%s,%s%s"
+        "\"auth\":1,\"boot\":\"%s\",\"apps\":%s}",
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
         s_provisioning ? "provisioning" : "down",
@@ -2755,9 +2902,11 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+        (unsigned long long)(esp_timer_get_time() / 1000000LL),
         (unsigned)in_info.minimum_free_bytes, (unsigned)in_info.free_blocks,
         (unsigned)dma_info.total_free_bytes, (unsigned)dma_info.largest_free_block,
         (unsigned)dma_info.minimum_free_bytes,
+        (int)(orb_tls_mem_internal_live() < 0 ? 0 : orb_tls_mem_internal_live()),
         (unsigned)ps_info.largest_free_block, (unsigned)ps_info.free_blocks,
         (unsigned)ps_info.allocated_blocks, (unsigned)ps_info.minimum_free_bytes,
         (unsigned)gl.size, (unsigned)gl.free, (unsigned)gl.largest, (unsigned)gl.fallbacks,
@@ -2777,6 +2926,8 @@ static esp_err_t h_status(httpd_req_t *req)
         orb_sd_mounted() ? "true" : "false", orb_sd_share_held() ? "true" : "false",
         orb_sd_card_id(), orb_sd_why(), orb_sd_tried(),
         (unsigned)sd_dma_free, (unsigned)sd_dma_min, (unsigned)sd_dma_falls,
+        orb_sdw_result(),   /* sdw-design §3.1: how this boot's card erase ended, "" none */
+        orb_sdw_card_word_now(),   /* §4.1: the setup screen's erase card, for the page */
         art_bank_ready() ? "true" : "false", (unsigned)art_bank_bytes(),
         (unsigned)art_bank_mmu_pages(), (unsigned)orb_art_resident_count(),
         (unsigned)orb_art_refusals(),
@@ -2810,7 +2961,9 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)idle_dim_level_write_fail_count(),
         (unsigned)idle_dim_moves(),                   /* §68: pick-ups under the idle app */
         (orb_app_current() && orb_app_current()->slug) ? orb_app_current()->slug : "",
-        rst, rst_nm, panic_json ? panic_json : "", photo_json ? photo_json : "",
+        rst, rst_nm, orb_sigstore_devmode() ? "true" : "false", panic_json ? panic_json : "",
+        photo_json ? photo_json : "",
+        boot32,
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 
     if (n < 0 || (size_t)n >= sizeof(json)) {
@@ -2883,6 +3036,658 @@ fail:
     ESP_LOGE(TAG, "config body overflow (%d B)", off);
     httpd_resp_set_status(req, "500 Internal Server Error");
     return httpd_resp_sendstr(req, "{\"error\":\"config too large\"}");
+}
+
+/* ── K2 gate core (docs/specs/k2-design.md §4, §8, §9) ── the state, the store,
+ * and h_gate.  Nothing here decides anything: orb_auth_check answers, this
+ * relays.  What it does own is the body digest — §4: every byte read after a
+ * passed check must hash to what the signature committed to, or the read fails
+ * and the handler's existing error path answers instead of its write. */
+
+/* The paired list plus the running pairing, in PSRAM (the core is under 8 KB,
+ * mostly the nonce ring; k2-3's contract is one static here).  s_auth_mu is
+ * recursive because the recv wrapper locks around feed while a caller that
+ * already holds it — h_gate across the check, the glass across the pairing card,
+ * the route handlers across the core's body verbs — keeps holding it. */
+EXT_RAM_BSS_ATTR static orb_auth_t s_auth;
+static SemaphoreHandle_t s_auth_mu;
+
+/* The request currently inside h_gate: the digest context the core's verdict
+ * armed, plus the two verdict facts a handler cannot re-derive — which caller
+ * passed (its index, for the routes that answer about the list) and the nonce it
+ * signed with (`/api/v1/keys` echoes that header per §5). One request at a time
+ * is the honest posture here: the httpd runs one task, and every body buffer in
+ * this file is a shared static already, uploads excepted. */
+EXT_RAM_BSS_ATTR static orb_auth_body_t s_gate_body;   /* reset per request; armed = digest live;
+                                                 * PSRAM (F2): fed by httpd_req_recv, read by the CPU */
+static int  s_gate_idx = -1;                      /* verdict's caller index, -1 = none */
+EXT_RAM_BSS_ATTR static char s_gate_nonce[80];    /* X-Orb-Nonce, as sent (keys echoes it); PSRAM (F2) */
+
+#define NET_GATE_AP_IP "192.168.4.1"               /* the SoftAP's fixed address, §4's host check */
+
+static void net_auth_rng(uint8_t *out, size_t n) { esp_fill_random(out, n); }
+
+/* §10: the boot id is public in status by design — it is what an honest clock
+ * re-syncs its signatures against after an orb restart (§4's stale_boot). */
+static void gate_boot_hex(char out[33])
+{
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    orb_auth_boot_hex(&s_auth, out);
+    xSemaphoreGive(s_auth_mu);
+}
+
+/* The list is written the moment it changes; a caller's last_use rides along at
+ * most once an hour (§2) — which is why the dirty question needs the clock, and
+ * why it is asked once per authenticated request rather than per decision. */
+static void gate_store_save_locked(void)
+{
+    uint8_t blob[ORB_AUTH_BLOB_MAX];
+    const size_t n = orb_auth_blob_write(&s_auth, blob, sizeof blob);
+    nvs_handle_t h;
+    if (n == 0) return;                            /* the core says nothing changed */
+    if (nvs_open_from_partition(NET_NVS_PARTITION, "orb.pair", NVS_READWRITE, &h) != ESP_OK)
+        return;                                    /* store gone: RAM stays authoritative */
+    if (nvs_set_blob(h, "callers", blob, n) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+    orb_auth_saved(&s_auth);
+}
+
+static void gate_store_dirty_locked(void)
+{
+    if (orb_auth_dirty(&s_auth, time(NULL))) gate_store_save_locked();
+}
+
+/* Factory reset: empty the RAM list under the lock.  Called before or during
+ * the partition erase, so the dirty flag it sets never gets a write back —
+ * the namespace it would land in is on its way to gone, and the next boot
+ * loads nothing.  Safe before gate_auth_init: with no mutex there is no live
+ * list, and a virgin orb has nothing to clear. */
+static void gate_auth_clear_locked(void)
+{
+    if (s_auth_mu == NULL) return;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    orb_auth_clear(&s_auth);
+    xSemaphoreGive(s_auth_mu);
+}
+
+/* §2's rule that a bad blob loads as empty, never as half. */
+static void gate_store_load_locked(void)
+{
+    nvs_handle_t h;
+    uint8_t blob[ORB_AUTH_BLOB_MAX];
+    size_t n = 0;
+    if (nvs_open_from_partition(NET_NVS_PARTITION, "orb.pair", NVS_READONLY, &h) != ESP_OK)
+        return;                                    /* first boot: nothing paired yet */
+    if (nvs_get_blob(h, "callers", NULL, &n) == ESP_OK && n <= sizeof blob &&
+        nvs_get_blob(h, "callers", blob, &n) == ESP_OK && orb_auth_blob_read(&s_auth, blob, n))
+        goto done;
+    ESP_LOGW(TAG, "auth: stored list unreadable; starting unpaired");
+done:
+    nvs_close(h);
+}
+
+/* ki-1: the guard K1's confirm ask runs before it may arm (orb_confirm_install_guard): is a
+ * pairing or a reset card on the glass?  enter takes s_auth_mu and asks the core — the one
+ * lock order, s_auth_mu then the confirm lock, is orb_confirm's ask side, which calls this
+ * before it takes its own mutex; give is its own function because the ask must not hold
+ * s_auth_mu through the knob wait.  s_auth_mu is the recursive mutex gate_auth_init just made. */
+static bool net_confirm_guard_enter(void)
+{
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    return orb_auth_card_held(&s_auth, esp_timer_get_time() / 1000);
+}
+
+static void net_confirm_guard_leave(void)
+{
+    xSemaphoreGive(s_auth_mu);
+}
+
+/* §9: init the core, open its store, and tell the truth if either fails — the
+ * caller leaves the httpd down on false, because an orb that cannot record its
+ * decisions must not accept requests at all. */
+static bool gate_auth_init(void)
+{
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) == 0) return false;  /* s_auth lives there */
+    s_auth_mu = xSemaphoreCreateRecursiveMutex();
+    if (s_auth_mu == NULL) return false;
+    orb_confirm_install_guard(net_confirm_guard_enter, net_confirm_guard_leave);  /* ki-1 */
+    orb_auth_init(&s_auth, net_auth_rng);
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    gate_store_load_locked();
+    xSemaphoreGive(s_auth_mu);
+    return true;
+}
+
+/* Copy the request into what the core decides on.  A header longer than its
+ * buffer counts as absent: a caller that cannot be read is refused, never read
+ * partially.  req->uri is the request-target exactly as sent, query included
+ * (httpd_parse.c copies the whole line and records the query's offset into it,
+ * so the signed string and the route lookup see the same bytes the wire carried). */
+static bool gate_hdr(httpd_req_t *req, const char *name, char *buf, size_t cap)
+{
+    const int l = httpd_req_get_hdr_value_len(req, name);
+    if (l <= 0 || (size_t)l >= cap) { buf[0] = '\0'; return false; }
+    return httpd_req_get_hdr_value_str(req, name, buf, (size_t)l + 1) == ESP_OK;
+}
+
+static void gate_collect(httpd_req_t *req, orb_auth_req_t *rq)
+{
+    /* Bench F2 (i4-4): these header copies and the request-target are pure CPU
+     * scratch — filled by httpd_req_get_hdr_value_str, read by the auth core —
+     * so they live in PSRAM and cost the internal pool nothing.
+     *
+     * The guard belongs HERE, inside the function, not at file scope:
+     * host_auth_names_test.py lifts this whole body verbatim into a host driver,
+     * so the lift carries its own empty spelling of the macro. On the device the
+     * definition above (esp_attr.h) is already there and #ifndef skips it. */
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
+    EXT_RAM_BSS_ATTR static char host[80], boot[40], tstamp[24], nonce[80], caller[41], auth[160], sha[80], sig[128];
+    EXT_RAM_BSS_ATTR static char target[CONFIG_HTTPD_MAX_URI_LEN + 1];
+
+    memset(rq, 0, sizeof *rq);
+    rq->method = req->method == HTTP_GET ? ORB_AUTH_M_GET :
+                 req->method == HTTP_POST ? ORB_AUTH_M_POST : ORB_AUTH_M_OTHER;
+    rq->method_str = req->method == HTTP_GET ? "GET" :
+                     req->method == HTTP_POST ? "POST" : "OTHER";
+    /* The request-target exactly as sent: httpd hands the path in req->uri and the
+     * query in a separate index, and the core splits at '?' itself — the signed
+     * string and the route lookup have to see the same bytes. */
+    {
+        size_t plen = strcspn(req->uri, "?");
+        if (plen > sizeof target - 1) plen = sizeof target - 1;
+        memcpy(target, req->uri, plen);
+        target[plen] = '\0';
+        const char *q = strchr(req->uri, '?');
+        if (q) {
+            size_t ql = strlen(q);
+            if (plen + ql > sizeof target - 1) ql = sizeof target - 1 - plen;
+            memcpy(target + plen, q, ql);
+            target[plen + ql] = '\0';
+        }
+    }
+    rq->target = target;
+    host[0] = boot[0] = tstamp[0] = nonce[0] = caller[0] = auth[0] = sha[0] = sig[0] = '\0';
+    rq->host  = gate_hdr(req, "Host", host, sizeof host) ? host : NULL;
+    rq->boot  = gate_hdr(req, "X-Orb-Boot", boot, sizeof boot) ? boot : NULL;
+    rq->time  = gate_hdr(req, "X-Orb-Time", tstamp, sizeof tstamp) ? tstamp : NULL;
+    rq->nonce = gate_hdr(req, "X-Orb-Nonce", nonce, sizeof nonce) ? nonce : NULL;
+    strlcpy(s_gate_nonce, nonce, sizeof s_gate_nonce);
+    rq->caller = gate_hdr(req, "X-Orb-Caller", caller, sizeof caller) ? caller : NULL;
+    rq->authorization = gate_hdr(req, "Authorization", auth, sizeof auth) ? auth : NULL;
+    rq->body = gate_hdr(req, "X-Orb-Body", sha, sizeof sha) ? sha : NULL;
+    rq->sig  = gate_hdr(req, "X-Orb-Sig", sig, sizeof sig) ? sig : NULL;
+    rq->content_len = req->content_len > 0 ? (size_t)req->content_len : 0;
+    rq->setup_boot = s_setup_boot;
+    /* The addresses this orb actually serves on and the name mDNS advertises;
+     * "" for whichever does not exist right now — orb_auth_host_ok never matches
+     * an empty one, so a request cannot sneak in through an address the orb
+     * does not have. */
+    rq->sta_ip = s_ip;
+    rq->ap_ip = s_ap_up ? NET_GATE_AP_IP : "";
+    rq->mdns_host = orb_mdns_hostname();
+    rq->port = CONFIG_ORB_NET_HTTPD_PORT;
+    rq->now = time(NULL);
+    rq->now_ms = esp_timer_get_time() / 1000;
+}
+/* The status line text for a number the core answered with — the httpd wants the
+ * pair, and 410/413/415/421/429 have no constant of their own. */
+static const char *gate_reason(int status)
+{
+    switch (status) {
+    case 200: return "OK";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 409: return "Conflict";
+    case 410: return "Gone";
+    case 413: return "Payload Too Large";
+    case 415: return "Unsupported Media Type";
+    case 421: return "Misdirected Request";
+    case 429: return "Too Many Requests";
+    case 500: return "Internal Server Error";
+    default:  return "Service Unavailable";
+    }
+}
+
+/* Answer a refusal with the core's own §8 body for the code — which carries the
+ * epoch and boot on the two staleness codes and is byte-pinned by the host
+ * suite — its status from the same table, and Retry-After wherever §7's bucket
+ * is the reason.  The one place any refusal is written out. */
+static esp_err_t gate_refuse(httpd_req_t *req, const char *code)
+{
+    char out[ORB_AUTH_REFUSAL_MAX], line[32];
+    int status = orb_auth_status_of(code);
+    int n = 0;
+
+    if (status < 400) status = 403;                 /* a code with no status is refused anyway */
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    n = orb_auth_refusal_json(&s_auth, code, time(NULL), out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    if (n <= 0) snprintf(out, sizeof out, "{\"error\":\"refused\",\"code\":\"forbidden\"}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (strcmp(code, "slow_down") == 0)
+        httpd_resp_set_hdr(req, "Retry-After", "1");   /* §7: one second refills four tokens */
+    snprintf(line, sizeof line, "%d %s", status, gate_reason(status));
+    httpd_resp_set_status(req, line);
+    return httpd_resp_sendstr(req, out);
+}
+
+/* A refusal the core itself answered, relayed verbatim: status and body from the
+ * route verb that built them, §8's shape already inside. */
+static esp_err_t gate_answer_refusal(httpd_req_t *req, int status, const char *json)
+{
+    char line[32];
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (json && strstr(json, "\"code\":\"slow_down\""))
+        httpd_resp_set_hdr(req, "Retry-After", "1");
+    snprintf(line, sizeof line, "%d %s", status, gate_reason(status));
+    httpd_resp_set_status(req, line);
+    return httpd_resp_sendstr(req, json && json[0] ? json : "{\"error\":\"refused\"}");
+}
+
+/* A small JSON answer with the status the caller chose (200 and the core's body
+ * for the pairing verbs). */
+static esp_err_t gate_send_json(httpd_req_t *req, int status, const char *json)
+{
+    return gate_answer_refusal(req, status, json);
+}
+
+/* Every body read of every armed request passes here and only here (§4): the
+ * core digests the bytes, reports the mismatch at the last declared byte — or
+ * when bytes arrive past the declaration — and the failed read lands in each
+ * handler's existing partial-read error path, so the write never happens.  The
+ * core itself answers a declared length over the cap with 413 before any read
+ * (orb_auth_check step 9b), so an armed request that gets here never declares
+ * more than a body's worth; every read fails after a mismatch, which is each
+ * handler's existing bad-request path.  One ESP_LOGW line per mismatch; after
+ * it the stream is not trusted and nothing further is consumed from it. */
+static int orb_gate_recv(httpd_req_t *req, char *buf, size_t len)
+{
+    if (!s_gate_body.armed) return (httpd_req_recv)(req, buf, len);
+    if (s_gate_body.bad) return HTTPD_SOCK_ERR_FAIL;
+
+    const int r = (httpd_req_recv)(req, buf, len);
+    if (r <= 0) return r;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool ok = orb_auth_body_feed(&s_gate_body, buf, (size_t)r);
+    xSemaphoreGive(s_auth_mu);
+    if (!ok) {
+        /* One line, and the core's own `bad` flag is what keeps the rest of this
+         * request's reads from being trusted: after a mismatch the stream has
+         * proved it does not match its signature, and every further read fails. */
+        ESP_LOGW(TAG, "gate: body does not match its signature");
+        return HTTPD_SOCK_ERR_FAIL;
+    }
+    return r;
+}
+
+/* One line per refused request — and never the token, key or signature (§10: the
+ * secret must not reach the serial log, and anyone with the cable reads this).
+ * The path is the request-target up to '?', capped so garbage cannot spray. */
+static void gate_log_refusal(const orb_auth_req_t *rq, const char *code)
+{
+    const size_t plen = strcspn(rq->target, "?");
+    if (rq->caller && rq->caller[0])
+        ESP_LOGI(TAG, "auth: refused %s %.*s %s (caller %s)", rq->method_str, (int)plen,
+                 rq->target, code ? code : "forbidden", rq->caller);
+    else if (code && strcmp(code, "wrong_host") == 0)
+        /* F16: which name was refused is the whole diagnosis of a wrong_host — the bench
+         * could not tell a captive browser's probe host from a rebinding from no Host at all. */
+        ESP_LOGI(TAG, "auth: refused %s %.*s %s (host %.40s)", rq->method_str, (int)plen,
+                 rq->target, code, rq->host ? rq->host : "-");
+    else
+        ESP_LOGI(TAG, "auth: refused %s %.*s %s", rq->method_str, (int)plen, rq->target,
+                 code ? code : "forbidden");
+}
+
+/* F16: a 302 to the setup hotspot's own page. The captive probes send every phone here, and
+ * so does the gate's portal verdict, so both say the same absolute address: a relative "/"
+ * is resolved by the phone against the probe's host (connectivitycheck.gstatic.com/), which
+ * is a Host the gate rightly refuses outside this one answer. No hotspot (no URL) falls back
+ * to the relative form, which is all a station-side probe ever got. */
+static esp_err_t gate_send_portal(httpd_req_t *req, const char *ap_ip)
+{
+    char url[40];
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Location",
+                       orb_auth_portal_url(ap_ip, CONFIG_ORB_NET_HTTPD_PORT, url, sizeof url) > 0
+                           ? url : "/");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+/* The one handler every URI in the table below is registered as.  user_ctx is
+ * the table entry itself, whose handler field is the real one: the gate decides,
+ * then calls that handler with its own row as its ctx, and nothing else in this
+ * file is reached by a request at all. */
+static esp_err_t h_gate(httpd_req_t *req)
+{
+    const httpd_uri_t *entry = (const httpd_uri_t *)req->user_ctx;
+    orb_auth_verdict_t v;
+    orb_auth_req_t rq;
+    esp_err_t e;
+
+    memset(&s_gate_body, 0, sizeof s_gate_body);   /* §4: a fresh body context per request */
+    s_gate_idx = -1;
+    s_gate_nonce[0] = '\0';
+
+    if (entry == NULL || entry->handler == NULL || s_auth_mu == NULL) {
+        /* No entry means the registration loop bypassed the gate (it does not).
+         * No mutex means gate_auth_init failed, and §9's answer is a closed
+         * door: an orb that cannot record its decisions serves nothing. */
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        return httpd_resp_sendstr(req, "{\"error\":\"refused\",\"code\":\"forbidden\"}");
+    }
+
+    gate_collect(req, &rq);
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    orb_auth_check(&s_auth, &rq, &v);
+    if (v.status == 302) {
+        /* F16: a setup boot's GET under someone else's Host — sent to the page, not served */
+        const size_t plen = strcspn(rq.target, "?");
+        ESP_LOGI(TAG, "auth: portal %s %.*s (host %.40s)", rq.method_str, (int)plen, rq.target,
+                 rq.host ? rq.host : "-");
+        xSemaphoreGive(s_auth_mu);
+        return gate_send_portal(req, rq.ap_ip);
+    }
+    if (v.status != 0) {
+        char out[ORB_AUTH_REFUSAL_MAX];
+        const int n = orb_auth_refusal_json(&s_auth, v.code ? v.code : "forbidden", rq.now,
+                                            out, sizeof out);
+        gate_log_refusal(&rq, v.code);
+        xSemaphoreGive(s_auth_mu);
+        return gate_answer_refusal(req, v.status, n > 0 ? out : NULL);
+    }
+    /* The verdict's facts a handler cannot re-derive: which caller passed, and
+     * whether the body must now hash to what the signature committed. Whether it
+     * was a person or a bearer key, and what class the route is, are the core's
+     * own answers and stay its own — the handlers below never need them. */
+    s_gate_idx = v.caller;
+    if (v.body_armed && rq.content_len > 0)
+        orb_auth_body_arm(&s_gate_body, v.body_want, rq.content_len);
+    xSemaphoreGive(s_auth_mu);
+
+    /* F18 (owner ruling 2026-11-21): a question on the glass — a reset or pairing card,
+     * or K1's ask — closes every door that changes what the orb runs, before its handler
+     * reads a byte. Asked after the auth lock is given back: the probe takes it itself
+     * (the other cards' guard), in the ask's own lock order. */
+    if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {
+        /* PSRAM, not h_gate's frame: every route runs on top of this frame */
+        EXT_RAM_BSS_ATTR static char out[160];
+        const int n = orb_auth_glass_busy_json(rq.target, out, sizeof out);
+        const size_t plen = strcspn(rq.target, "?");
+        ESP_LOGW(TAG, "glass: refused %s %.*s confirm_busy — a question is on the glass",
+                 rq.method_str, (int)plen, rq.target);
+        return gate_answer_refusal(req, 409, n > 0 ? out : NULL);
+    }
+
+    /* The handler runs with the ctx its row carries, not the gate's copy of that
+     * row: nothing in this file reads user_ctx today, and a handler that ever
+     * does should read the row it was written for. Restored after the call, so a
+     * keep-alive connection on this socket still sees what the httpd gave it. */
+    /* gal5-design §2 behind K2 (the integration-9 merge): a sandboxed page's Origin is
+     * `null` whichever app it belongs to, and orb_page_os_gate refuses it on every OS
+     * route, so every row but the page server's own three goes through that gate after
+     * this one; the page server answers its own Origins and reads its token itself.
+     * orb_page_os_gate reads the row from req->user_ctx, which is the entry by then. */
+    const bool page_row = entry->handler == orb_page_h_page || entry->handler == orb_page_h_api ||
+                          entry->handler == orb_page_h_preflight;
+    void *saved_ctx = req->user_ctx;
+    req->user_ctx = (void *)entry;
+    e = page_row ? entry->handler(req) : orb_page_os_gate(req);
+    req->user_ctx = saved_ctx;
+
+    /* §2's persistence from the firmware side: a list that changed gets written
+     * the moment the request that changed it is done with it. */
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    gate_store_dirty_locked();
+    xSemaphoreGive(s_auth_mu);
+    return e;
+}
+/* ── The K2 routes ── eight handlers, each one line of work: read the small
+ * body (or none), hand it to the core, answer with what the core said.  Every
+ * decision — JSON or not, size, shape, state machine, rights — is orb_auth's;
+ * re-implementing any of it here would be a second answer to give. */
+
+/* Content-Type begins application/json (§5's json_ct), the only media type a
+ * body route accepts; the core answers 415 json_only for anything else. */
+static bool gate_is_json(httpd_req_t *req)
+{
+    char ct[64];
+    /* esp_http_server has no content_type member: the header is fetched like
+     * any other, and an absent or unreadable one is simply not JSON. */
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct) != ESP_OK) return false;
+    return strncmp(ct, "application/json", 16) == 0 &&
+           (ct[16] == '\0' || ct[16] == ';' || ct[16] == ' ');
+}
+
+/* A body route's first lines, in the order §4's contract fixes: declared
+ * oversize is refused without reading a byte, and what is read is complete or
+ * the answer is a refusal — never a half-parsed body. Returns anything but
+ * ESP_OK with the answer already sent, for the caller to pass straight back. */
+static esp_err_t gate_body(httpd_req_t *req, char *buf, size_t *n)
+{
+    const int clen = (int)req->content_len;
+
+    if (clen < 0) return gate_refuse(req, "bad_request");
+    if (clen > ORB_AUTH_BODY_MAX) return gate_refuse(req, "too_large");
+    size_t got = 0;
+    while (got < (size_t)clen) {
+        const int r = httpd_req_recv(req, buf + got, (size_t)clen - got);
+        if (r <= 0) {
+            /* A body that stops arriving is a body whose declared hash can
+             * never be checked — refused, never parsed half. */
+            return gate_refuse(req, "bad_request");
+        }
+        got += (size_t)r;
+    }
+    buf[got] = '\0';
+    *n = got;
+    return ESP_OK;
+}
+
+/* POST /api/v1/pair/{begin,reveal,wait} — the PAIRING class: host-checked, not
+ * signed (§3's opening handshake has no key to sign with, and the digest of an
+ * unsigned request's body guards nothing — the wrapper does not arm here). The
+ * core runs the whole state machine, including which of the three is legal
+ * right now; its answer body goes out verbatim at its answer status. The `now`
+ * the core takes is the monotonic millisecond clock: the pairing's 30 s and
+ * 120 s are measured, not told, so a caller whose wall clock is wrong cannot
+ * stretch them. */
+static esp_err_t gate_pair_verb(httpd_req_t *req,
+                                int (*verb)(orb_auth_t *, bool, const char *, size_t, int64_t,
+                                            char *, size_t))
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    EXT_RAM_BSS_ATTR static char out[1024];   /* PSRAM (F2) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    s_auth.ext_card = orb_confirm_busy();      /* ki-1: K1's ask counts as a card, §9's input */
+    const int st = verb(&s_auth, gate_is_json(req), body, n, esp_timer_get_time() / 1000,
+                        out, sizeof out);
+    s_auth.ext_card = false;                   /* the core reads it and is done; not stored */
+    xSemaphoreGive(s_auth_mu);
+    return st >= 400 ? gate_answer_refusal(req, st, out) : gate_send_json(req, st, out);
+}
+
+static esp_err_t h_pair_begin(httpd_req_t *req)
+{
+    return gate_pair_verb(req, orb_auth_pair_begin);
+}
+
+static esp_err_t h_pair_reveal(httpd_req_t *req)
+{
+    return gate_pair_verb(req, orb_auth_pair_reveal);
+}
+
+static esp_err_t h_pair_wait(httpd_req_t *req)
+{
+    return gate_pair_verb(req, orb_auth_pair_wait);
+}
+
+/* GET /api/v1/paired — design §9's list, at the full PAIRADMIN rights the route
+ * class already enforced (a read-only key never reaches this handler: §6's
+ * may() says no, and the gate answered it before the handler was named). 413
+ * from the core means the list outgrew the answer buffer, which eight records
+ * cannot do in 2 KB; if it ever claims it, the honest answer is 500. */
+static esp_err_t h_paired_get(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char out[2048];   /* PSRAM (F2) */
+    int st;
+
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    st = orb_auth_paired_json(&s_auth, s_gate_idx, out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    if (st == 413) return gate_answer_refusal(req, 500, NULL);
+    return gate_send_json(req, st, out);
+}
+/* POST /api/v1/paired/remove {"id":"<16 hex>"} — §9: RAM and NVS at once. The
+ * NVS half is h_gate's exit route: the core sets dirty, the store write happens
+ * on the way out of the gate, so the removed caller's very next request is
+ * refused even if this answer is still on the wire. */
+static esp_err_t h_paired_remove(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    EXT_RAM_BSS_ATTR static char out[256];   /* PSRAM (F2) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_paired_remove(&s_auth, gate_is_json(req), body, n, out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    if (st == 200) ESP_LOGI(TAG, "auth: unpaired a caller over the LAN");  /* the id is in the body */
+    return st >= 400 ? gate_answer_refusal(req, st, out) : gate_send_json(req, st, out);
+}
+
+/* POST /api/v1/keys — §5.  The creator is the verdict's caller index (a person
+ * caller with PAIRADMIN, never a key — the core re-checks), the nonce is this
+ * request's own X-Orb-Nonce exactly as sent (the wrap is good for one request),
+ * and the `now` is the wall clock because `created` is an epoch.  The secret
+ * leaves once, in this answer body, under the creator's wrap; no log line ever
+ * sees it. */
+static esp_err_t h_keys_create(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    EXT_RAM_BSS_ATTR static char out[1024];   /* PSRAM (F2) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_keys_create(&s_auth, s_gate_idx, s_gate_nonce, gate_is_json(req),
+                                        body, n, time(NULL), out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    if (st != 200) return gate_answer_refusal(req, st, out);
+    httpd_resp_set_hdr(req, "X-Orb-Nonce", s_gate_nonce);   /* §5: the wrap, echoed per request */
+    return gate_send_json(req, 200, out);
+}
+
+/* Pairing on the glass, §7's precondition for both control routes: the card is
+ * the one thing a knob event must never answer to, and "on the glass" means
+ * what the state machine says, not what a screen happens to render. */
+static bool gate_pairing_on_glass(void)
+{
+    char code[7], name[ORB_AUTH_NAME_MAX + 1];
+    uint8_t kind;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool glass = orb_auth_pair_on_glass(&s_auth, esp_timer_get_time() / 1000,
+                                              code, name, &kind);
+    xSemaphoreGive(s_auth_mu);
+    return glass;
+}
+
+/* K2b §3.1 and §3.5: a reset card is the other owner of the glass, and the control
+ * routes refuse it for the same reason they refuse a pairing — an app that cannot
+ * be seen must not be steered, and a dial that answers while somebody's erase
+ * waits turns a gesture into a wipe nobody was watching.  Whether the card is up
+ * is the core's answer, pruned against its own TTL by the same clock the routes
+ * stamped it with: a page two minutes late sees no card, and neither do these. */
+static bool gate_reset_on_glass(void)
+{
+    char name[ORB_AUTH_NAME_MAX + 1];
+    uint8_t kind;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool glass = orb_auth_reset_on_glass(&s_auth, esp_timer_get_time() / 1000,
+                                              name, &kind) != ORB_RESET_NONE;
+    xSemaphoreGive(s_auth_mu);
+    return glass;
+}
+
+/* POST /api/v1/control/show {"slug":"…"} — design §7's order, with K2b §3.1's line
+ * added: parse (400/413/415), the glass (409 pairing_on_glass, 409
+ * reset_on_glass), registry (404), walkability (409), and only then the router's
+ * own switch: input_router_request, applied on the LVGL task by the
+ * same set_screen the rotation's show uses, with no reboot and nothing stored. */
+static esp_err_t h_control_show(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    char slug[40];
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const char *bad = orb_auth_parse_show(gate_is_json(req), body, n, slug, sizeof slug);
+    xSemaphoreGive(s_auth_mu);
+    if (bad) return gate_refuse(req, bad);
+    if (gate_pairing_on_glass()) return gate_refuse(req, "pairing_on_glass");
+    if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");
+    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");
+
+    const orb_app_t *app = orb_app_find_slug(slug);
+    if (!app) return gate_refuse(req, "no_such_app");
+    if (app->kind != ORB_APP_KIND_APP) return gate_refuse(req, "not_walkable");
+
+    ESP_LOGI(TAG, "control: show %s", slug);
+    input_router_request(app);
+    char out[112];
+    const int w = snprintf(out, sizeof out, "{\"state\":\"accepted\",\"slug\":\"%s\"}", slug);
+    if (w < 0 || (size_t)w >= sizeof out) return gate_answer_refusal(req, 500, NULL);
+    return gate_send_json(req, 200, out);
+}
+
+/* POST /api/v1/control/knob — one of {"turn":n} {"press":true} {"hold":true},
+ * §7's refusals in its order, and K2b §3.1's reset card beside the pairing card
+ * the moment §7's parse clears.  The bucket is spent inside orb_auth_check's step
+ * 10b for exactly this route, so an empty bucket has already been answered 429
+ * and this handler must not take a second token; the 409s that follow still
+ * cost one, which §7's "each accepted request costs" is happy with — refusing
+ * an event is still answering it.  The event goes to input_router_control's own
+ * channel, applied by the poll only while an app actually holds the glass. */
+static esp_err_t h_control_knob(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    orb_knob_t k;
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const char *bad = orb_auth_parse_knob(gate_is_json(req), body, n, &k);
+    xSemaphoreGive(s_auth_mu);
+    if (bad) return gate_refuse(req, bad);
+    if (gate_pairing_on_glass()) return gate_refuse(req, "pairing_on_glass");
+    if (gate_reset_on_glass()) return gate_refuse(req, "reset_on_glass");
+    if (orb_confirm_pending(NULL, NULL, NULL)) return gate_refuse(req, "confirm_on_glass");
+
+    const orb_app_t *cur = input_router_current();
+    if (cur == NULL || cur->kind != ORB_APP_KIND_APP)
+        return gate_refuse(req, "not_app_on_glass");
+    if (k.turn != 0 && !input_router_armed()) return gate_refuse(req, "not_armed");
+
+    input_router_control(k.turn, k.press, k.hold);
+    return gate_send_json(req, 200, "{\"state\":\"accepted\"}");
 }
 
 /* POST /api/v1/config {"tz":"US/Eastern"} — or any raw POSIX rule.
@@ -3776,6 +4581,9 @@ static bool scan_on_air(void)
  * data at once. Only a stalled send arms it, never a normal close, so a client that asked
  * for Connection: close still gets the end of its reply. */
 extern int httpd_default_send(httpd_handle_t hd, int sockfd, const char *buf, size_t buf_len, int flags);
+/* The session table's size (net_start_httpd says why 5); net_sock_open's readout compares
+ * against it. */
+#define NET_HTTPD_MAX_SOCKETS 5
 static volatile uint32_t s_send_stalls;
 static int net_send(httpd_handle_t hd, int fd, const char *buf, size_t len, int flags)
 {
@@ -3784,11 +4592,42 @@ static int net_send(httpd_handle_t hd, int fd, const char *buf, size_t len, int 
         const struct linger lg = { .l_onoff = 1, .l_linger = 0 };
         (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
         s_send_stalls++;
+        /* F8: name each one, so a reset the bench sees lines up with a console line */
+        ESP_LOGW(TAG, "httpd: a send on fd %d timed out; its close resets the peer (%u so far)",
+                 fd, (unsigned)s_send_stalls);
     }
     return r;
 }
+/* F8 item 3's readout (/api/v1/log's "# net:" line): how full the session table has been.
+ * With lru_purge_enable, a connection that arrives to a full table makes httpd close the
+ * least recently used session, and lwIP answers the close of a session whose request was
+ * never read with an RST (tcp_close_shutdown's "not all data received"). So "the table was
+ * full" is the precondition of one kind of connection reset this firmware causes, and a
+ * stalled send (s_send_stalls, abort-on-close above) is the other. Counted here, on the
+ * httpd task, at every accept: the new session is already in the table. */
+static uint32_t s_sess_opens;          /* sessions accepted since boot */
+static uint8_t  s_sess_peak;           /* most sessions open at once */
+static uint32_t s_sess_full;           /* accepts that left the table full: the next one purges */
+static int64_t  s_sess_full_logged_us; /* the full-table line, at most every 10 s */
+
 static esp_err_t net_sock_open(httpd_handle_t hd, int fd)
 {
+    int    fds[8];
+    size_t n = sizeof fds / sizeof fds[0];
+    s_sess_opens++;
+    if (httpd_get_client_list(hd, &n, fds) == ESP_OK) {
+        if (n > s_sess_peak) s_sess_peak = (uint8_t)n;
+        if (n >= NET_HTTPD_MAX_SOCKETS) {
+            s_sess_full++;
+            const int64_t now = esp_timer_get_time();
+            if (!s_sess_full_logged_us || now - s_sess_full_logged_us > 10000000) {
+                s_sess_full_logged_us = now;
+                ESP_LOGW(TAG, "httpd: %u of %u sessions open — the next connection closes the "
+                              "least recently used one (%u full-table accepts so far)",
+                         (unsigned)n, (unsigned)NET_HTTPD_MAX_SOCKETS, (unsigned)s_sess_full);
+            }
+        }
+    }
     return httpd_sess_set_send_override(hd, fd, net_send);
 }
 
@@ -3929,6 +4768,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         ESP_LOGI(TAG, "MODE-ACK rebooting into %s", s_mode[0] ? "AP-isolated" : "station");
         orb_svc_note_clean_reboot();            /* a commanded reboot, not a crash */
         vTaskDelay(pdMS_TO_TICKS(300));         /* let the ack reach the host first */
+        orb_restart_note("serial MODE");
         esp_restart();
         return true;                            /* unreachable */
     }
@@ -3962,8 +4802,18 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
         orb_svc_note_clean_reboot();
         vTaskDelay(pdMS_TO_TICKS(300));
+        orb_restart_note("serial RESET ALL");
         esp_restart();
         return true;                            /* unreachable */
+    }
+
+    if (vlen == 6 && !memcmp(line, "SDWIPE", 6)) {
+        /* sdw-design §2: the site's /setup and Orb Manager's erase ask, over the cable. The
+         * same card as the setup page's button, and only in a setup boot; the cable alone
+         * is not enough (ruling 6), so the answer here is WAIT and the knob decides — the
+         * glass prints SDWIPE-ACK confirmed / SDWIPE-NAK declined|expired when it does. */
+        ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));
+        return true;
     }
 
     if (vlen == 4 && !memcmp(line, "PING", 4)) {
@@ -4021,6 +4871,44 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
             const esp_err_t e = net_apply_sta_config(ssid, pass);
             if (e != ESP_OK) ESP_LOGE(TAG, "prov: join(%s) failed: %s", ssid, esp_err_to_name(e));
         }
+        return true;
+    }
+
+    if (vlen == 4 && !memcmp(line, "PAIR", 4)) {
+        /* K2 (design §3, ruling 53): the cable is the proof. No code, no knob
+         * press, no glass — the board that accepts a line on its own console has
+         * a person holding it, and that person's new caller goes straight into
+         * the list the next request is checked against. Every buffer static:
+         * this runs on the serial reader's small stack. */
+        EXT_RAM_BSS_ATTR static char pname[ORB_AUTH_NAME_MAX + 1];   /* PSRAM (F2): CPU-only */
+        EXT_RAM_BSS_ATTR static char pid[17], psec[65];
+        if (prov_hex(operand, strlen(operand), pname, sizeof(pname)) < 0) {
+            ESP_LOGW(TAG, "pair: rejected (bad hex)");
+            ESP_LOGI(TAG, "PAIR-NAK bad-hex");
+            return true;
+        }
+        if (s_auth_mu == NULL) {          /* §9: no core, no pairing — the door says which */
+            ESP_LOGI(TAG, "PAIR-NAK unready");
+            return true;
+        }
+        xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+        const char *nak = orb_auth_cable_pair(&s_auth, pname,
+                                              esp_timer_get_time() / 1000, pid, psec);
+        if (!nak) gate_store_dirty_locked();     /* §3: the cable pair persists at once */
+        xSemaphoreGive(s_auth_mu);
+        if (nak) {
+            ESP_LOGW(TAG, "pair: refused (%s)", nak);
+            ESP_LOGI(TAG, "PAIR-NAK %s", nak);
+            return true;
+        }
+        /* The one channel allowed to carry the secret is the console it was made
+         * for; printf, not ESP_LOG — the log layer would buffer, timestamp and
+         * eventually flash it, and §10 forbids the secret a log line. */
+        printf("PAIR-ACK %s %s\n", pid, psec);
+        fflush(stdout);
+        memset(psec, 0, sizeof psec);              /* RAM holds it no longer than stdout did */
+        memset(pid, 0, sizeof pid);
+        pname[0] = '\0';
         return true;
     }
 
@@ -4639,6 +5527,7 @@ static esp_err_t ota_reject(httpd_req_t *req, esp_ota_handle_t *h,
         esp_ota_abort(*h);      /* frees the ops entry; slot left uncommitted */
         *h = 0;
     }
+    if (s_ota_busy) orb_restart_ota_mark("refused");   /* F8: the door's last stage */
     s_ota_busy = false;
     if (logged != ESP_OK) ESP_LOGE(TAG, "ota: %s (%s)", msg, esp_err_to_name(logged));
     else                  ESP_LOGE(TAG, "ota: %s", msg);
@@ -4654,6 +5543,100 @@ static esp_err_t ota_reject(httpd_req_t *req, esp_ota_handle_t *h,
     if (n < 0 || (size_t)n >= sizeof(body))
         return httpd_resp_sendstr(req, "{\"error\":\"update rejected\"}");
     return httpd_resp_sendstr(req, body);
+}
+
+/* ---- K1-2: the signed-only order (docs/specs/k1-2-ota.md) ----------------------
+ *
+ * The flow the contract dictates: receive before erasing, read the version
+ * before the first erase, let the knob answer a downgrade, and only trust the
+ * bytes once a compiled-in release key has signed exactly clen of them. */
+
+/* A reader on a memory block (the buffered first chunk) for the orb_sig core,
+ * which bounds every read by file_len before calling — but the bound is
+ * re-checked here, because this reader is the promise itself. */
+typedef struct { const uint8_t *b; size_t n; } ota_mem_t;
+
+static int ota_mem_read(void *ctx, size_t off, void *dst, size_t n)
+{
+    const ota_mem_t *m = (const ota_mem_t *)ctx;
+    if (n == 0 || off > m->n || n > m->n - off) return -1;
+    memcpy(dst, m->b + off, n);
+    return 0;
+}
+
+/* A reader on the staged slot for the post-write signature check: the file is
+ * exactly the clen bytes written at the slot's start, so a signature sector
+ * that claims more than the upload delivered fails as damaged, not as a read
+ * past the partition. */
+static int ota_part_read(void *ctx, size_t off, void *dst, size_t n)
+{
+    const esp_partition_t *p = (const esp_partition_t *)ctx;
+    if (n == 0 || off > p->size || n > p->size - off) return -1;
+    return esp_partition_read(p, off, dst, n) == ESP_OK ? 0 : -1;
+}
+
+/* Client-named bytes enter a JSON body only through here. orb_sig_fw_version
+ * already refuses non-printables in a version, and the running stamp comes
+ * from the image descriptor, but the handler escapes '"' and '\' and dots
+ * anything outside printable ASCII anyway — an echo is an echo. */
+static void ota_json_esc(char *dst, size_t dstsz, const char *src)
+{
+    size_t o = 0;
+    for (const char *p = src; *p && o + 1 < dstsz; p++) {
+        const unsigned char c = (const unsigned char)*p;
+        if (c == '"' || c == '\\') {
+            if (o + 2 >= dstsz) break;
+            dst[o++] = '\\'; dst[o++] = (char)c;
+        } else if (c < 0x20 || c > 0x7E) {
+            dst[o++] = '.';
+        } else {
+            dst[o++] = (char)c;
+        }
+    }
+    dst[o] = '\0';
+}
+
+/* Refuse before anything is staged and before the glass is parked: release
+ * the flag, name the refusal once (an ESP_LOGW line per refusal, the contract's
+ * tally), and send the caller-built JSON body. */
+static esp_err_t ota_refuse(httpd_req_t *req, const char *status, const char *json)
+{
+    orb_restart_ota_mark("refused");   /* F8: every caller holds the door */
+    s_ota_busy = false;
+    ESP_LOGW(TAG, "ota: refused: %s", json);
+    httpd_resp_set_status(req, status);
+    return httpd_resp_sendstr(req, json);
+}
+
+/* The card's words. which: 0 = an older install, 1 = a differently-built
+ * same release, 2 = no provable order (a stamp that does not parse). Stamps
+ * reach the label clamped to 20 chars — the contract's sentences fit the
+ * card's 160 bytes against that bound (the longest is 144), and a dropped
+ * build-metadata tail hides nothing the owner decides on. */
+static void ota_confirm_words(const char *from, const char *to, int which,
+                              char title[16], char body[161])
+{
+    char fc[21], tc[21];
+    const size_t lf = strlen(from), lt = strlen(to);
+    memcpy(fc, from, lf < 20 ? lf : 20); fc[lf < 20 ? lf : 20] = '\0';
+    memcpy(tc, to,   lt < 20 ? lt : 20); tc[lt < 20 ? lt : 20] = '\0';
+    switch (which) {
+        case 0:
+            snprintf(title, 16, "%s", "OLDER FIRMWARE");
+            snprintf(body, 161, "Install firmware %s over %s? Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+        case 1:
+            snprintf(title, 16, "%s", "SAME RELEASE");
+            snprintf(body, 161, "Install another build of %s over %s? Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+        default:
+            snprintf(title, 16, "%s", "FIRMWARE");
+            snprintf(body, 161, "Install firmware %s? This orb can't tell if it is newer than %s. Press the knob to allow. Turn it to cancel.",
+                     tc, fc);
+            break;
+    }
 }
 
 static esp_err_t h_ota_body(httpd_req_t *req)
@@ -4707,8 +5690,82 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     }
 
     s_ota_busy = true;
+    orb_restart_ota_stage("receiving", 0, (uint32_t)clen);   /* F8: stages kept in RTC memory */
     ESP_LOGW(TAG, "ota: staging %d B into %s (0x%x)",
              clen, target->label, (unsigned)target->address);
+
+    /* K1-2, in this order: the first chunk, then the version, then the knob —
+     * and only then the glass and the flash. The image header and app
+     * descriptor live in the first 80 bytes, so one chunk already says whether
+     * this is an image at all and what stamp it carries; a refusal below costs
+     * no erase and no parked clock, and the upload's remaining bytes wait in
+     * TCP while the owner reads the card (the contract's edge case, stated). */
+    const int first = clen < OTA_CHUNK ? clen : OTA_CHUNK;
+    const int first_got = httpd_req_recv(req, s_ota_buf, (size_t)first);
+    if (first_got <= 0) {
+        const esp_err_t rv = ota_reject(req, NULL, "400 Bad Request", "upload aborted by client", ESP_OK);
+        orb_restart_ota_mark("aborted");
+        return rv;
+    }
+
+    ota_mem_t mr = { .b = (const uint8_t *)s_ota_buf, .n = (size_t)first_got };
+    char incoming[32];
+    int vrc;
+    orb_tls_mem_psram_begin();   /* F2: whatever the checker's mbedTLS working set wants, PSRAM first */
+    vrc = orb_sig_fw_version(ota_mem_read, &mr, (size_t)first_got, incoming);
+    orb_tls_mem_psram_end();     /* the scope ends at the call: every refusal below costs no mbedTLS */
+    if (vrc != 0) {
+        /* No descriptor where an app image must have one: garbage, a text
+         * file, or a chunk too short. A constant detail — the bytes stay in
+         * the buffer, and the answer names only the rule that failed. */
+        return ota_refuse(req, "400 Bad Request",
+                          "{\"error\":\"not_an_image\",\"detail\":\"no app descriptor in the first bytes\"}");
+    }
+
+    /* The one version order (docs/signing.md §5) against the running stamp. */
+    const char *running_v = esp_app_get_description()->version;
+    char esc_from[80], esc_to[80];
+    ota_json_esc(esc_from, sizeof esc_from, running_v);
+    ota_json_esc(esc_to, sizeof esc_to, incoming);
+
+    const orb_ver_order_t ord = orb_version_order(running_v, incoming);
+    if (ord == ORB_VER_IDENTICAL) {
+        EXT_RAM_BSS_ATTR static char js[160];   /* PSRAM (F2) */
+        snprintf(js, sizeof js, "{\"error\":\"same_version\",\"version\":\"%s\"}", esc_to);
+        return ota_refuse(req, "409 Conflict", js);
+    }
+    if (ord == ORB_VER_ASK) {
+        /* The card's wording splits three ways: a real downgrade says OLDER;
+         * two stamps that parse and sit equal are a rebuild of the same
+         * release; a stamp that does not parse cannot be placed at all. */
+        int cmp = 1;
+        const bool parses = (orb_version_cmp(running_v, incoming, &cmp) == 0);
+        const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
+        char title[16], body[161];
+        ota_confirm_words(running_v, incoming, which, title, body);
+        orb_restart_ota_mark("asking");
+        const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+        if (a == ORB_CONFIRM_YES) {
+            ESP_LOGW(TAG, "ota: owner allowed %s over the knob: %s -> %s",
+                     which == 0 ? "downgrade" : which == 1 ? "same-release rebuild" : "unprovable install",
+                     running_v, incoming);
+            orb_sigstore_downlog("firmware", running_v, incoming);   /* the audit trail before the act */
+        } else if (a == ORB_CONFIRM_BUSY) {
+            /* F18: the same body the glass gate answers (the door has no stem) */
+            EXT_RAM_BSS_ATTR static char busy_js[160];   /* PSRAM (F2) */
+            if (orb_auth_glass_busy_json("", busy_js, sizeof busy_js) < 0)
+                strlcpy(busy_js, "{\"error\":\"confirm_busy\"}", sizeof busy_js);
+            return ota_refuse(req, "409 Conflict", busy_js);
+        } else {   /* NO or TIMEOUT — turned away, or nobody home */
+            EXT_RAM_BSS_ATTR static char js[256];   /* PSRAM (F2) */
+            snprintf(js, sizeof js,
+                     "{\"error\":\"downgrade_not_confirmed\",\"from\":\"%s\",\"to\":\"%s\"}",
+                     esc_from, esc_to);
+            return ota_refuse(req, "409 Conflict", js);
+        }
+    }
+
+    /* ORB_VER_NEWER, or an ask the knob blessed: stage it. */
 
     /* The same courtesy the card upload pays: the handler owns the one httpd
      * task for the whole body, so the board answers no HTTP at all while this
@@ -4721,6 +5778,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
     bool parked = orb_theme_upload_park((uint32_t)clen, "updating");
 
     esp_ota_handle_t h = 0;
+    orb_restart_ota_stage("erasing", 0, (uint32_t)clen);
     esp_err_t e = esp_ota_begin(target, (size_t)clen, &h);
     if (e != ESP_OK) {
         /* ESP_ERR_OTA_ROLLBACK_INVALID_STATE lands here: rollback is compiled in
@@ -4733,7 +5791,17 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, &h, "500 Internal Server Error", "ota_begin failed", e);
     }
 
+    /* The first chunk was read off the wire before the erase and goes into the
+     * slot first — what the version check saw is exactly what gets written. */
     int got = 0;
+    e = esp_ota_write(h, s_ota_buf, (size_t)first_got);
+    if (e != ESP_OK) {
+        if (parked) orb_theme_upload_unpark();
+        return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
+    }
+    got = first_got;
+    orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
+    if (parked) orb_theme_upload_progress((uint32_t)got, (uint32_t)clen);
     while (got < clen) {
         const int want = clen - got;
         const int r = httpd_req_recv(req, s_ota_buf,
@@ -4743,7 +5811,9 @@ static esp_err_t h_ota_body(httpd_req_t *req)
              * boot partition still points at the working image — this failure
              * mode is the whole reason staging and rebooting are two requests. */
             if (parked) orb_theme_upload_unpark();
-            return ota_reject(req, &h, "400 Bad Request", "upload aborted by client", ESP_OK);
+            const esp_err_t rv = ota_reject(req, &h, "400 Bad Request", "upload aborted by client", ESP_OK);
+            orb_restart_ota_mark("aborted");
+            return rv;
         }
         e = esp_ota_write(h, s_ota_buf, (size_t)r);
         if (e != ESP_OK) {
@@ -4751,6 +5821,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
             return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
         }
         got += r;
+        orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
         /* The overlay's own 10 Hz throttle keeps this per-chunk call cheap;
          * every 4 KB the glass says how far the flash has actually come, which
          * is the figure the erase-stalled dial could not otherwise show. */
@@ -4761,6 +5832,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * and validates via esp_image_verify() — so h must not be aborted after it.
      * This validation is the reason to be here at all: a truncated or garbage
      * upload fails and the boot partition is left pointing at the working image. */
+    orb_restart_ota_mark("verifying");
     e = esp_ota_end(h);
     h = 0;
     if (e == ESP_ERR_OTA_VALIDATE_FAILED) {
@@ -4773,6 +5845,44 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, NULL, "500 Internal Server Error", "ota_end failed", e);
     }
 
+    /* K1-2, the gate the whole step exists for: nothing is bootable until a
+     * compiled-in release key has signed exactly these clen bytes (docs/
+     * signing.md §2). The check reads the SLOT, not the upload — the verdict
+     * belongs to what would actually boot. On any non-OK the first sector is
+     * erased so the bootloader's own image check refuses the slot even if
+     * otadata were ever pointed at it by hand; the running image and otadata
+     * are untouched either way, so the orb stands exactly where it stood. */
+    orb_sig_verdict_t sv;
+    orb_tls_mem_psram_begin();   /* F2: the verify's RSA/ECDSA working set goes to PSRAM; the
+                                  * flight feed's sessions already live there per task, and a
+                                  * PSRAM exhaustion here falls back to internal, as today */
+    orb_sig_fw_check(ota_part_read, (void *)target, (size_t)clen,
+                     orb_trusted_keys, orb_trusted_keys_n, &sv);
+    orb_tls_mem_psram_end();
+    if (sv.result != ORB_SIG_OK) {
+        (void)esp_partition_erase_range(target, 0, 4096);
+        if (parked) orb_theme_upload_unpark();
+        /* A build that trusts no release key says so plainly — the owner did
+         * nothing wrong and the fix is a cable, not a different file. */
+        bool have_release = false;
+        for (size_t i = 0; i < orb_trusted_keys_n; i++)
+            if (orb_trusted_keys[i].role == ORB_KEY_RELEASE) { have_release = true; break; }
+        char esc_why[224];
+        ota_json_esc(esc_why, sizeof esc_why, sv.why);
+        const char *detail = (!have_release && sv.result == ORB_SIG_UNTRUSTED)
+            ? "this build trusts no release key: update it over the USB cable"
+            : esc_why;
+        EXT_RAM_BSS_ATTR static char js[384];   /* PSRAM (F2) */
+        snprintf(js, sizeof js, "{\"error\":\"signature\",\"verdict\":\"%s\",\"detail\":\"%s\"}",
+                 orb_sig_result_name(sv.result), detail);
+        orb_restart_ota_mark("refused");
+        s_ota_busy = false;
+        ESP_LOGW(TAG, "ota: signature refused the staged image: %s (%s)",
+                 orb_sig_result_name(sv.result), detail);
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_sendstr(req, js);
+    }
+
     /* Commits the slot as next-to-boot (and re-validates independently). */
     e = esp_ota_set_boot_partition(target);
     if (e != ESP_OK) {
@@ -4780,6 +5890,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
         return ota_reject(req, NULL, "500 Internal Server Error", "set_boot_partition failed", e);
     }
 
+    orb_restart_ota_mark("staged");
     s_ota_busy = false;
     ESP_LOGW(TAG, "ota: staged %d B; boot slot -> %s, reboot to activate", clen, target->label);
 
@@ -4817,6 +5928,7 @@ static void reboot_timer_cb(void *arg)
      * the owner talking, so the next boot bills no app. */
     orb_svc_note_clean_reboot();
     ESP_LOGW(TAG, "rebooting on request (POST /api/v1/reboot)");
+    orb_restart_note("reboot requested (POST /api/v1/reboot)");
     esp_restart();
 }
 
@@ -4871,6 +5983,7 @@ static void reprov_timer_cb(void *arg)
      * bills no app for it. */
     orb_svc_note_clean_reboot();
     ESP_LOGW(TAG, "rebooting into provisioning on request (POST /api/v1/reprov)");
+    orb_restart_note("reprovision requested (POST /api/v1/reprov)");
     esp_restart();
 }
 
@@ -4916,69 +6029,144 @@ static esp_err_t h_reprov(httpd_req_t *req)
 static bool q_param(httpd_req_t *req, const char *key, char *out, size_t outsz);
 static bool q_param_path(httpd_req_t *req, const char *key, char *out, size_t outsz);
 
-/* POST /api/v1/factory?confirm=ALL — the network twin of the serial `RESET ALL`
- * verb, for the one shape the serial door cannot reach: a board on a wall with
- * no cable at it. It runs the same net_factory_reset(), so "reset the settings,
- * not the flash" means
- * here exactly what it means on the console: credentials, tz, name, mode, grants
- * words go; the apps partition, the theme slot, and everything on the card stay.
- * Installed apps come back installed with default settings and no secrets. The
- * board comes back unconfigured — a
- * factory-boot SoftAP named
- * "The Orb" — so this is the one LAN verb that can make the caller's own orb
- * unreachable, which is why it demands the same literal ALL the serial door
- * refuses anything else for, and why a hub must show a typed confirmation
- * before it ever sends it.
- *
- * Like the serial branch, a partial wipe still reboots: one namespace erased and
- * one intact is neither configured nor clean, and only the next boot re-derives
- * every RAM mirror from what survived. The body says which case happened. */
-static void factory_timer_cb(void *arg)
+/* One confirmation, one reboot, no erase here (§3.4).  The order is the serial
+ * `RESET ALL` verb's (this file's own handler for it, a few hundred lines above):
+ * the intent word first, so a power cut lands on the boot-top apply rather than on
+ * a configured orb with a half-written settings blob; then the two lines a cable
+ * operator would see for a serial reset, so the log tells the same story whichever
+ * way the reset came; then C2's courtesy note, so the factory boot does not bill an
+ * app for a reboot the owner asked for.  The reboot goes out on a one-shot timer —
+ * the card stays on the glass for two seconds and the caller's poll sees
+ * `resetting` before the chip goes down — and if the timer cannot be armed the
+ * reboot happens there and then, because a card that was confirmed must not be left
+ * wondering.  Nothing here touches a partition: the only eraser is the boot-top
+ * apply, which is the same one the serial verb defers to. */
+static void factory_restart_cb(void *arg)
 {
     (void)arg;
+    orb_restart_note("factory reset (knob)");
     esp_restart();
 }
 
-static esp_err_t h_factory(httpd_req_t *req)
+static void net_reset_confirmed(void)
 {
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-
-    char confirm[8] = "";
-    if (!q_param(req, "confirm", confirm, sizeof confirm) ||
-        strcmp(confirm, "ALL") != 0) {
-        ESP_LOGW(TAG, "factory: refused (say confirm=ALL to erase)");
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"confirm must be ALL\"}");
-    }
-
-    const esp_err_t reset_e = net_factory_reset();
-    if (reset_e != ESP_OK)
-        ESP_LOGE(TAG, "factory: incomplete (%s) — rebooting anyway", esp_err_to_name(reset_e));
-    ESP_LOGI(TAG, "%s", reset_e == ESP_OK ? "RESET-ACK rebooting unconfigured"
-                                          : "RESET-PART rebooting unconfigured");
+    s_reset_all_intent = RESET_KNOB_INTENT_MAGIC;   /* the same wipe; the boot names this door */
+    ESP_LOGW(TAG, "factory: confirmed on the knob — erasing at the next boot");
+    ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
     orb_svc_note_clean_reboot();
 
-    static esp_timer_handle_t s_factory_timer;
-    if (!s_factory_timer) {
-        const esp_timer_create_args_t ta = { .callback = factory_timer_cb };
-        if (esp_timer_create(&ta, &s_factory_timer) != ESP_OK) {
-            ESP_LOGE(TAG, "factory: could not create reboot timer");
-            httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "{\"error\":\"reboot timer\"}");
+    static esp_timer_handle_t s_reset_timer;
+    if (!s_reset_timer) {
+        const esp_timer_create_args_t ta = { .callback = factory_restart_cb };
+        if (esp_timer_create(&ta, &s_reset_timer) != ESP_OK) {
+            ESP_LOGE(TAG, "factory: no reboot timer — erasing at once");
+            orb_restart_note("factory reset (knob), no timer");
+            esp_restart();
         }
     }
-    if (esp_timer_start_once(s_factory_timer, 750 * 1000) != ESP_OK) {
-        ESP_LOGE(TAG, "factory: could not arm reboot timer");
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"reboot schedule\"}");
+    if (esp_timer_start_once(s_reset_timer, 2000 * 1000) != ESP_OK) {
+        ESP_LOGE(TAG, "factory: reboot not scheduled — erasing at once");
+        orb_restart_note("factory reset (knob), timer not armed");
+        esp_restart();
     }
-    ESP_LOGW(TAG, "factory: settings wiped, rebooting unconfigured in 750 ms");
-    return httpd_resp_sendstr(req,
-        reset_e == ESP_OK ? "{\"state\":\"reset\",\"wipe\":\"ok\",\"reboot_in_ms\":750}"
-                          : "{\"state\":\"reset\",\"wipe\":\"partial\",\"reboot_in_ms\":750}");
 }
 
+/* POST /api/v1/factory — K2 (design §6) closed this door, and for two releases the
+ * reason held: the network twin of `RESET ALL` destroyed the very trust the caller
+ * list records.  K2b (§3.1, §3.4) reopens it as a card rather than a command — a
+ * person on the LAN may ask, and the ask buys a card on the glass that only a
+ * press on the orb settles, so the LAN still cannot erase anything and the answer
+ * below never says `erasing`.  `confirm=ALL`, the caller check and the 120 s are
+ * the core's business (orb_auth_reset_request), timed on the monotonic clock for
+ * the same reason the pairing windows are.  One warning per card, per §3.4: the
+ * log is the operator's only hint that a card they did not see is up. */
+static esp_err_t h_factory(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    char out[192];
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    char who[ORB_AUTH_NAME_MAX + 1] = "";
+    uint8_t wk = 0;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int64_t ms = esp_timer_get_time() / 1000;
+    s_auth.ext_card = orb_confirm_busy();      /* ki-1: K1's ask counts as a card, §9's input */
+    const int st = orb_auth_reset_request(&s_auth, s_gate_idx, gate_is_json(req), body, n,
+                                         ms, out, sizeof out);
+    s_auth.ext_card = false;                   /* the core reads it and is done; not stored */
+    /* One warning per card, and it names who asked: §3.4 wants the log to be enough
+     * for a cable operator to know which paired caller to go and look for. */
+    if (st == 200) orb_auth_reset_on_glass(&s_auth, ms, who, &wk);
+    xSemaphoreGive(s_auth_mu);
+    if (st >= 400) return gate_answer_refusal(req, st, out);
+    if (who[0])
+        ESP_LOGW(TAG, "factory: %s (%s) asks — a reset card is up, the knob decides",
+                 who, orb_auth_kind_name(wk));
+    return gate_send_json(req, st, out);
+}
+
+/* POST /api/v1/setup/sdwipe — sdw-design §2, §4: the setup page's "Erase SD card". Class
+ * WIFI_SETUP, so the gate opens it unsigned only in a setup boot and only under our own Host
+ * (a foreign Host is step 1's 421; the F16 portal redirect is for GETs and runs no handler).
+ * The answer is orb_sdw_core's whole decision — 409 not_setup outside a setup boot, whoever
+ * signed; 415 json_only; 400 without {"confirm":"ERASE"}; 409 busy — and a 200 only raises
+ * the card on the setup screen. Nothing here can erase: the orb's own knob decides, and the
+ * erase itself runs at the next normal boot (orb_sdw_boot). */
+static esp_err_t h_setup_sdwipe(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    const char *ans = NULL;
+    const int st = orb_sdw_door_answer(s_setup_boot, gate_is_json(req), body, n, &ans);
+    if (st == 200 && strstr(ans, "waiting"))
+        ESP_LOGW(TAG, "sdw: an SD card erase was asked for — a card is up, the knob decides");
+    return st >= 400 ? gate_answer_refusal(req, st, ans) : gate_send_json(req, st, ans);
+}
+
+/* POST /api/v1/factory/wait — the caller's long poll, answered at once: the core
+ * says waiting/confirm/resetting/cancelled from state, never by holding the socket
+ * open.  §3.1's 9500 ms is how long the *caller* sits between asks and how long its
+ * own read may take, so what this side owes is an answer well inside it — and a
+ * read of eight slots is nowhere near send_wait_timeout's 2 s.  The body is the
+ * reset id, so it goes through the same gate wrapper as every other POST; the
+ * mirror refresh is what keeps the glass's card and this answer about one card. */
+static esp_err_t h_factory_wait(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    char out[96];
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_reset_wait(&s_auth, s_gate_idx, gate_is_json(req), body, n,
+                                       esp_timer_get_time() / 1000, out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    return st >= 400 ? gate_answer_refusal(req, st, out) : gate_send_json(req, st, out);
+}
+
+/* POST /api/v1/factory/cancel — the asker takes its own card back.  A card the
+ * knob already confirmed answers 409 too_late; that is the core's answer, not one
+ * this gate invents, and it is the only way the caller learns to wipe its chip. */
+static esp_err_t h_factory_cancel(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    char out[96];
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_reset_cancel(&s_auth, s_gate_idx, gate_is_json(req), body, n,
+                                        esp_timer_get_time() / 1000, out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    return st >= 400 ? gate_answer_refusal(req, st, out) : gate_send_json(req, st, out);
+}
 
 /* Landing page for the first-boot SoftAP, when there is no PWA loaded yet (the
  * `www` partition is Phase 4). This is the whole provisioning UX, so it has to
@@ -6136,20 +7324,69 @@ static esp_err_t h_debug_units_forget(httpd_req_t *req)
  * than the ring's full 2 KB: the caller wants the newest lines, and six trace
  * lines answer "what did Windows ask for" — the older ones are the boot ladder,
  * which the boot log already showed whoever was holding the cable. */
+/* Bench F8: what the ring cannot keep, as header lines above its tail. The downgrade
+ * history is printed once at boot and the ring rolls that print out within seconds, so
+ * it is read from NVS on every request; the last restart's line (orb_restart.h) is kept
+ * for the whole boot; and the "# net:" line is the readout F8 item 3 asks the bench to
+ * take while signed reads are being reset: the session table (a full one purges its
+ * least recently used session, an RST when that request was never read), the sends that
+ * timed out (each one's close is an RST), the internal heap and the card lock. Writes at
+ * most cap bytes, always terminated; a part that does not fit is left out whole. */
+static size_t log_door_head(httpd_handle_t hd, char *out, size_t cap)
+{
+    if (!cap) return 0;
+    out[0] = '\0';
+    size_t o = 0;
+    EXT_RAM_BSS_ATTR static char s_dl[512];   /* PSRAM (F2): four entries fit in ~420 B */
+    const size_t dn = orb_sigstore_downlog_text(s_dl, sizeof s_dl);
+    if (dn) {
+        const int w = snprintf(out + o, cap - o, "# kept in NVS (orb.sig/downlog), newest first:\n%s", s_dl);
+        if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+        else out[o] = '\0';
+    }
+    const char *last = orb_restart_last();
+    if (last && last[0]) {
+        const int w = snprintf(out + o, cap - o, "# %s\n", last);
+        if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+        else out[o] = '\0';
+    }
+    int    fds[8];
+    size_t ns = sizeof fds / sizeof fds[0];
+    if (!hd || httpd_get_client_list(hd, &ns, fds) != ESP_OK) ns = 0;
+    char who[12];
+    const uint32_t lock_max = orb_sd_lock_max_take(who, sizeof who);   /* F13: since the last read */
+    const int w = snprintf(out + o, cap - o,
+                           "# net: %u session(s) open (peak %u of %u, %u full-table accepts, %u accepted), "
+                           "%u send(s) timed out; internal %u B free, largest %u B, min %u B; "
+                           "card lock longest hold %u ms (%s) since the last read\n",
+                           (unsigned)ns, (unsigned)s_sess_peak, (unsigned)NET_HTTPD_MAX_SOCKETS,
+                           (unsigned)s_sess_full, (unsigned)s_sess_opens, (unsigned)s_send_stalls,
+                           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                           (unsigned)lock_max, who);
+    if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
+    else out[o] = '\0';
+    return o;
+}
+
 static esp_err_t h_log(httpd_req_t *req)
 {
     static char s_txt[1024];
+    EXT_RAM_BSS_ATTR static char s_head[1024];   /* PSRAM (F2): no new internal .bss */
 
     const size_t n  = orb_log_tail(s_txt, sizeof s_txt);
     char         hd[96];
     const int    hn = snprintf(hd, sizeof hd,
                                "# log ring: %u B shown of a %d B window, %u B rolled past\n",
                                (unsigned)n, ORB_LOG_BYTES, (unsigned)orb_log_dropped());
+    const size_t headn = log_door_head(req->handle, s_head, sizeof s_head);
 
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     if (hn > 0 && (size_t)hn < sizeof hd) {
         (void)httpd_resp_send_chunk(req, hd, (size_t)hn);
     }
+    if (headn) (void)httpd_resp_send_chunk(req, s_head, headn);
     if (httpd_resp_send_chunk(req, s_txt, n) != ESP_OK) {
         return ESP_FAIL;   /* client hung up mid-tail; nothing to undo */
     }
@@ -7008,7 +8245,18 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * moved with it: the card row's total is 1083 B and the scratch still carries it.
  * gal46 put a sixth word on the INSTALLED tier: "editor" costs its row at most 15 B
  * (comma, the 10-byte key, and `false`), the installed row stays under the card row,
- * and the scratch does not move. */
+ * and the scratch does not move.
+ *
+ * K1-3 measured the installed tier again, as this comment always asked, and grew the
+ * scratch: eight installed rows at the longest fields, by term — slug/title/version
+ * doubled 48 + 64 + 62 B, caps 40, reason 162, secrets 259, the five identity words
+ * (10 digits + key, quotes and comma each) 134, the five bools 99, slot/n_settings
+ * 30, skeleton (leading comma, braces, literal words) ~314 — a card row at 1050 B.
+ * K1-3's three cells worst-case 71 B more (sig 16: worst "builtin"; sig_role 23:
+ * worst "release"; held 55: key, quotes, comma, and the cell's own %.44s cap on the
+ * sentence, which admits no escapable character). 1050 + 71 = 1121 < 1152: the row
+ * bound was re-measured and does not move. The integration-9 merge puts both words on the
+ * row: gal46's "editor" (at most 15 B) beside K1-3's 71 B, 1050 + 71 + 15 = 1136 < 1152. */
 #define APPS_ROW_MAX 1152
 
 /* P4a's installed tier — streamed by h_apps_list on every response, card or
@@ -7026,6 +8274,15 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
      * both escape-free, so the doubled width is arithmetic headroom and not a
      * expectation — the same reason the row bound below is a bound. */
     char e_version[2 * ORB_APP_VERSION_MAX];
+    /* K1-3's signature cells answer from the row's own words: `sig` is one of five
+     * fixed lowercase keys (worst word "builtin": 2 + 7 + 6 + 1 = 16 B), `sig_role`
+     * one of two (worst "release": 2 + 11 + 9 + 1 = 23 B), and `held` carries the
+     * load rule's sentence — none of which contains a character JSON escapes, so the
+     * literal bound is the sentence's length, and the cell's %.44s precision caps it
+     * however it arrived. Worst case added to a row: sig + held = 16 + 55 = 71 B;
+     * the row bound below carries it, rounded. */
+    char sig[8], sig_role[24];
+    char held[56];
     int seen = 0;
     /* The compiled tier first (indices 0..ORB_APP_BASE-1). P4a streamed only
      * cards; a built-in that C2 quarantined at boot is exactly the row an owner
@@ -7042,17 +8299,25 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             caps[0] = '\0';
         char e_reason[2 * 96];
         json_put(e_reason, sizeof e_reason, orb_svc_fault_reason(a));
+        /* K1-3: a compiled row was never a container and never checked — the
+         * word says so rather than leaving the key off, because the Manager's
+         * Apps face sorts on it and silence would read as damage. */
+        snprintf(sig, sizeof sig, "%s", "builtin");
+        sig_role[0] = '\0';
+        held[0] = '\0';
         const int w = snprintf(row, rowsz,
             "%s{\"slug\":\"%s\",\"title\":\"%s\",\"slot\":%d,\"caps\":\"%s\","
             "\"period_ms\":%" PRIu32 ",\"n_settings\":%d,"
             "\"failed\":%s,\"walkable\":%s,\"on_glass\":%s,"
-            "\"built\":%s,\"compiled\":true,\"reason\":\"%s\"}",
+            "\"built\":%s,\"compiled\":true,\"reason\":\"%s\""
+            ",\"sig\":\"%s\"%s%s}",
             seen++ ? "," : "", e_slug, e_title, (int)i, caps,
             a->period_ms, a->n_settings,
             orb_app_failed_live(a) ? "true" : "false",
             a->iface ? "true" : "false",
             (a == orb_app_current() || a->active) ? "true" : "false",
-            a->init_done ? "true" : "false", e_reason);
+            a->init_done ? "true" : "false", e_reason,
+            sig, sig_role, held);
         if (w < 0 || (size_t)w >= rowsz) {
             ESP_LOGE(TAG, "compiled app row exceeded %d B", (int)rowsz);
             httpd_resp_send_chunk(req, "{}", HTTPD_RESP_USE_STRLEN);
@@ -7105,6 +8370,30 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
         const int ed_has = orb_page_editor_has(a->slug);
         const char *ed_word = (ed_has == 1 || (ed_has < 0 && a->editor_crc != 0))
                                   ? "true" : "false";
+        /* K1-3: the seal's answer for this row. `sig` names what the install-time
+         * check recorded — signed, dev, legacy, or held (a seal the load rule did
+         * not allow to run, whose sentence then rides in `held`); `sig_role` is
+         * the verifying key's role and belongs to signed rows alone. */
+        switch (a->sig_state) {
+            case ORB_APP_SIG_SIGNED:  snprintf(sig, sizeof sig, "%s", "signed"); break;
+            case ORB_APP_SIG_DEV:     snprintf(sig, sizeof sig, "%s", "dev"); break;
+            case ORB_APP_SIG_LEGACY:  snprintf(sig, sizeof sig, "%s", "legacy"); break;
+            case ORB_APP_SIG_HELD:    snprintf(sig, sizeof sig, "%s", "held"); break;
+            default:                  snprintf(sig, sizeof sig, "%s", "builtin"); break;
+        }
+        if (a->sig_state == ORB_APP_SIG_SIGNED)
+            snprintf(sig_role, sizeof sig_role,
+                     ",\"sig_role\":\"%s\"", a->sig_role == 1 ? "release" : "app");
+        else
+            sig_role[0] = '\0';
+        if (a->sig_state == ORB_APP_SIG_HELD && a->failed) {
+            /* the held sentence, straight off the load rule — the refused word
+             * carries it prefixed with "held: "; the cell carries the fact */
+            const char *r = orb_svc_fault_reason(a);
+            const char *p = !strncmp(r, "held: ", 6) ? r + 6 : r;
+            snprintf(held, sizeof held, ",\"held\":\"%.44s\"", p);
+        } else
+            held[0] = '\0';
         const int w = snprintf(row, rowsz,
             "%s{\"slug\":\"%s\",\"title\":\"%s\",\"slot\":%d,\"caps\":\"%s\","
             "\"period_ms\":%" PRIu32 ",\"n_settings\":%d,"
@@ -7112,7 +8401,7 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             "\"geom_crc\":%" PRIu32 ",\"code_crc\":%" PRIu32 ","
             "\"code_size\":%" PRIu32 ",\"serial\":%" PRIu32 ","
             "\"editor_crc\":%" PRIu32 ",\"editor\":%s,\"version\":\"%s\",\"secrets\":%s,"
-            "\"reason\":\"%s\"}",
+            "\"reason\":\"%s\",\"sig\":\"%s\"%s%s}",
             seen++ ? "," : "", e_slug, e_title, (int)(i - ORB_APP_BASE), caps,
             a->period_ms, a->n_settings,
             orb_app_failed_live(a) ? "true" : "false",
@@ -7120,7 +8409,7 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             (a == orb_app_current() || a->active) ? "true" : "false",
             a->init_done ? "true" : "false",
             a->geom_crc, a->code_crc, a->code_size, a->serial, a->editor_crc,
-            ed_word, e_version, secrets, e_why);
+            ed_word, e_version, secrets, e_why, sig, sig_role, held);
         if (w < 0 || (size_t)w >= rowsz) {        /* cannot: bounds are arithmetic;
                                                   * a placeholder keeps the body valid */
             ESP_LOGE(TAG, "installed app row exceeded %d B", (int)rowsz);
@@ -7378,10 +8667,12 @@ static esp_err_t h_apps_list(httpd_req_t *req)
         }
         /* and the last install that failed, so a deferred one that will never be
          * owed is named rather than waited on */
-        char t_stem[ORB_SD_NAME_MAX + 1], t_why[160];
+        char t_stem[ORB_SD_NAME_MAX + 1], t_why[160], t_err[40];
         json_put(t_stem, sizeof t_stem, orb_app_install_try_stem());
         json_put(t_why, sizeof t_why, orb_app_install_try_why());
-        snprintf(row, APPS_ROW_MAX, "],\"try_stem\":\"%s\",\"try_why\":\"%s", t_stem, t_why);
+        json_put(t_err, sizeof t_err, orb_app_install_try_error());
+        snprintf(row, APPS_ROW_MAX, "],\"try_stem\":\"%s\",\"try_why\":\"%s\",\"try_error\":\"%s",
+                 t_stem, t_why, t_err);
         httpd_resp_send_chunk(req, row, HTTPD_RESP_USE_STRLEN);
         snprintf(closer, sizeof closer, "\"}");
     }
@@ -7399,8 +8690,15 @@ static esp_err_t h_apps_list(httpd_req_t *req)
  * so a crafted id can only ever select a real .orbapp in the drop zone. The route
  * itself only validates the stem is a legal FATFS name (orb_sd_name_ok) and queues
  * the job; the multi-second card-to-flash copy is the worker's, exactly as a theme
- * install's is. A 202-style "installing" reply means the job was accepted, not that
- * it finished — the owner reloads /apps to see the row and any refusal it earned. */
+ * install's is. i6-1 F7: the reply now waits up to ORB_APP_ANSWER_WAIT_MS for the
+ * job's FIRST decision and carries it — a refusal answers with its real status and
+ * the ladder's sentence, the knob with confirming, and a passed ladder with
+ * installing checked:true. A job that has not decided inside the bound answers
+ * installing checked:false, exactly as the 202-style reply did: the outcome is in
+ * the /apps row's try_* words when the poll lands. */
+EXT_RAM_BSS_ATTR static orb_app_answer_t s_ans_door;   /* httpd is one task (spec §4) */
+EXT_RAM_BSS_ATTR static char s_ans_body[768];
+static char s_ans_status[40];
 static esp_err_t h_apps_install(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "application/json");
@@ -7414,8 +8712,26 @@ static esp_err_t h_apps_install(httpd_req_t *req)
      * one /api/v1/reboot, or with an install that does not defer) */
     char dv[4] = "";
     const bool defer = q_param(req, "defer", dv, sizeof dv) && dv[0] == '1';
-    const esp_err_t e = orb_app_install_post(stem, defer);
+    const esp_err_t e = orb_app_install_post(stem, defer, &s_ans_door, ORB_APP_ANSWER_WAIT_MS);
     if (e == ESP_ERR_INVALID_STATE) {
+        /* F19 (bench integration-7): the job that holds the worker is often an older
+         * install waiting on its knob ask — a question on the glass. That answer is
+         * F14's, byte for byte (orb_app_answer_reply over a confirm_busy refusal), so
+         * Orb Manager and the SDK say the same sentence whichever door met the card. */
+        const bool on_glass = orb_confirm_would_busy();
+        if (on_glass) {
+            memset(&s_ans_door, 0, sizeof s_ans_door);
+            s_ans_door.state = ORB_APP_ANS_REFUSED;
+            s_ans_door.code = "confirm_busy";
+            s_ans_door.http = 409;
+            strlcpy(s_ans_door.why, "another question is on the orb's glass; try again",
+                    sizeof s_ans_door.why);
+            if (orb_app_answer_reply(&s_ans_door, stem, s_ans_status, sizeof s_ans_status,
+                                     s_ans_body, sizeof s_ans_body) >= 0) {
+                httpd_resp_set_status(req, s_ans_status);
+                return httpd_resp_sendstr(req, s_ans_body);
+            }
+        }
         /* One job at a time (orb_jobs' gate): a second press while a copy runs is
          * 409, not 422 — the app may be perfectly installable and the answer is to
          * wait for the first to finish and reload. */
@@ -7432,10 +8748,16 @@ static esp_err_t h_apps_install(httpd_req_t *req)
         snprintf(b, sizeof b, "{\"error\":\"job refused: %s\"}", esp_err_to_name(e));
         return httpd_resp_sendstr(req, b);
     }
-    char b[192];
-    const int n = snprintf(b, sizeof b, "{\"state\":\"installing\",\"stem\":\"%s\"}", stem);
-    if (n < 0 || (size_t)n >= sizeof b) return httpd_resp_sendstr(req, "{\"error\":\"stem too long\"}");
-    return httpd_resp_sendstr(req, b);
+    /* i6-1: the answer is s_ans_door's — rendered pure, so the host test can
+     * re-render the same struct and see the same bytes. */
+    const int n = orb_app_answer_reply(&s_ans_door, stem, s_ans_status, sizeof s_ans_status,
+                                       s_ans_body, sizeof s_ans_body);
+    if (n < 0) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "{\"error\":\"the install answer does not fit\"}");
+    }
+    httpd_resp_set_status(req, s_ans_status);
+    return httpd_resp_sendstr(req, s_ans_body);
 }
 
 /* ---- P4a's owner doors: /api/v1/apps/uninstall and /apps/clear ---------------
@@ -7593,8 +8915,16 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
         }
         int got = 0;
         while (got < clen) {
+            /* K2's commit audit: a body that stops arriving is a body whose declared hash can
+             * never be checked, and what lands here goes into the credential store. This used to
+             * break with a short buffer and parse the prefix; the other fourteen readers refuse,
+             * and a SETTINGS caller's signed digest is what says whether to write anything. */
             const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
-            if (r <= 0) break;
+            if (r <= 0) {
+                memset(body, 0, sizeof body);
+                httpd_resp_set_status(req, "400 Bad Request");
+                return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            }
             got += r;
         }
         body[got] = 0;
@@ -8273,6 +9603,15 @@ static esp_err_t h_app_upload(httpd_req_t *req)
             "{\"error\":\"a different app with that name is already on the card\","
             "\"overwrite\":false}");
     }
+    if (ee == ORB_APP_UPLOAD_KEPT) {
+        /* The card already held exactly these bytes under that name — "stored" is
+         * true (they are on the card), and "unchanged":true tells the page no bytes
+         * moved, so an owner re-sending a file they already pushed sees a quiet 200
+         * instead of a 409 it would have to explain away. */
+        char b[192];
+        snprintf(b, sizeof b, "{\"state\":\"stored\",\"bytes\":%d,\"unchanged\":true}", got);
+        return httpd_resp_sendstr(req, b);
+    }
     if (ee != ESP_OK) {
         /* The reason goes in the body, not only the status line: whoever is at this
          * page has no serial cable and no reason to go and get one. */
@@ -8471,7 +9810,13 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
             orb_theme_staged_commit());
         return httpd_resp_sendstr(req, db);
     }
-    if (ee != ESP_OK) {
+    /* ORB_THEME_UPLOAD_KEPT: the card already held exactly these bytes under that id, so
+     * nothing was written — a success all the same (the owner sent it to wear it, and the
+     * store below runs as for a fresh filing), told apart by "unchanged":true so the page
+     * and the hub learn no bytes moved. Only a byte-identical file gets here (bench F3's
+     * rule on this door): a same-identity file that differs is E_DUP above, or replaced. */
+    const bool unchanged = (ee == ORB_THEME_UPLOAD_KEPT);
+    if (ee != ESP_OK && !unchanged) {
         /* The reason goes in the body and not only the status line: whoever is at this
          * page has no serial cable and no reason to go and get one. The upload armed the
          * slot invalid before it ran, so a rejected upload leaves the base face — recover
@@ -8490,8 +9835,8 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
     copy_quiet_end();
     char b[192];
     if (keep && !orb_theme_chosen(committed)) {
-        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"}",
-                 committed, got);
+        snprintf(b, sizeof b, "{\"state\":\"filed\",\"id\":\"%s\",\"bytes\":%d,\"reboot\":\"none\"%s}",
+                 committed, got, unchanged ? ",\"unchanged\":true" : "");
         return httpd_resp_sendstr(req, b);
     }
     /* The one job worker may be busy (a boot's theme check, a fill): wait up to 10 s for its
@@ -8511,7 +9856,7 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
         return httpd_resp_sendstr(req, b);
     }
     snprintf(b, sizeof b, "{\"state\":\"stored\",\"id\":\"%s\",\"bytes\":%d,"
-             "\"reboot\":\"none\"}", committed, got);
+             "\"reboot\":\"none\"%s}", committed, got, unchanged ? ",\"unchanged\":true" : "");
     return httpd_resp_sendstr(req, b);
 }
 
@@ -8527,6 +9872,8 @@ static const char HTML_LANDING[] =
 "input{font:inherit;padding:.5rem;width:100%;box-sizing:border-box;background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:.35rem}"
 ".row{display:flex;gap:.5rem;align-items:center;margin:.5rem 0}"
 "select{font:inherit;padding:.5rem;background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:.35rem;max-width:100%}"
+"#sdw{margin-top:1.4rem;border-top:1px solid #2a2a2a;padding-top:.6rem}#sdwt.ok{color:#8d8}#sdwt.bad{color:#f99}"
+"button:disabled{opacity:.45}"
 "</style></head><body>"
 "<h1>orb setup</h1>"
 "<div id=state>loading&hellip;</div>"
@@ -8535,8 +9882,13 @@ static const char HTML_LANDING[] =
 "<div class=row><input id=pass type=password placeholder='leave empty for open' autocomplete=off autocapitalize=none style='flex:1;min-width:0'><button id=eye>show</button></div>"
 "<div class=row><button id=go>Connect</button><button id=rs>Rescan</button></div></div>"
 "<ul id=ns></ul>"
+/* sdw-design §2: the SD card erase ask. The button only raises a card on the orb's glass:
+   the knob decides, and the erase runs when the orb restarts after joining. */
+"<div id=sdw><b>SD card</b>"
+"<p id=sdwt>Erase everything on the orb's SD card, including files from other firmware. Apps you've installed stay.</p>"
+"<button id=sdwb>Erase SD card</button></div>"
 "<script>"
-"var sel=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false;"
+"var sel=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false,joined=false,sdwTmr=0;"
 "function say(t,c){var e=document.getElementById('state');e.textContent=t;e.className=c||''}"
 "async function j(u,o){var r=await fetch(u,o);if(!r.ok)throw new Error((await r.json()).error||r.status);return r.json()}"
 "async function status(){if(done)return;try{var d=await j('/api/v1/status');fails=0;"
@@ -8559,6 +9911,7 @@ static const char HTML_LANDING[] =
 "li.appendChild(b);ns.appendChild(li)});say('pick your network from the list');}catch(e){scanStop();scanning=0;say('scan failed: '+e.message,'bad')}}"
 "function scan(force){scanStop();scan1(!!force)}"
 "async function join(){if(!sel){say('pick a network first','bad');return}"
+"joined=true;sdwBtn(false);"
 "var p=document.getElementById('pass').value;"
 "say('joining '+sel+'\\u2026');"
 "try{await j('/api/v1/wifi/join',{method:'POST',headers:{'Content-Type':'application/json'},"
@@ -8622,6 +9975,25 @@ orb does not answer. */
 "a.onclick=function(){ack('opening the orb page - you can close this one')};e.appendChild(a);"
 "tip=document.createElement('div');tip.style.color='#9cf';tip.style.marginTop='.4rem';"
 "e.appendChild(tip)}"
+"function sdwSay(t,c){var e=document.getElementById('sdwt');e.textContent=t;e.className=c||''}"
+"function sdwBtn(on){document.getElementById('sdwb').disabled=!on||joined}"
+"function sdwEnd(){clearInterval(sdwTmr);sdwTmr=0}"
+"var SDW_SET='The card will be erased when the orb restarts.';"
+"async function sdwPoll(){try{var d=await j('/api/v1/status');var w=d.sd&&d.sd.wipe_card;"
+"if(w=='confirmed'){sdwEnd();sdwSay(SDW_SET,'ok');return}"
+"if(w=='declined'){sdwEnd();sdwSay('Kept: the card will not be erased.');sdwBtn(true);return}"
+"if(w=='expired'){sdwEnd();sdwSay('No answer on the orb: the card will not be erased.');sdwBtn(true);return}"
+"if(w=='failed'){sdwEnd();sdwSay('Couldn\\'t save the erase: nothing will be erased.','bad');sdwBtn(true)}}catch(e){}}"
+"async function sdwAsk(){sdwBtn(false);"
+"try{var d=await j('/api/v1/setup/sdwipe',{method:'POST',headers:{'Content-Type':'application/json'},"
+"body:JSON.stringify({confirm:'ERASE'})});"
+"if(d.state=='confirmed'){sdwSay(SDW_SET,'ok');return}"
+"sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
+"sdwEnd();sdwTmr=setInterval(sdwPoll,1500)}"
+"catch(e){if(e.message=='busy'){sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
+"sdwEnd();sdwTmr=setInterval(sdwPoll,1500);return}"
+"sdwSay('could not ask the orb: '+e.message,'bad');sdwBtn(true)}}"
+"document.getElementById('sdwb').onclick=sdwAsk;"
 "document.getElementById('go').onclick=join;"
 "document.getElementById('rs').onclick=function(){scan(true)};"
 "document.getElementById('pass').onkeydown=function(e){if(e.key=='Enter')join()};"
@@ -8657,6 +10029,29 @@ static esp_err_t h_manifest(httpd_req_t *req)
     return httpd_resp_sendstr(req, out);
 }
 
+/* F3: the three flash blobs the browser refetches wholesale — the settings page,
+ * the map kit, the icon — go out one segment per write (send_paced), not one
+ * httpd_resp_send of the whole file. One write makes lwIP chain pbufs out of the
+ * fragmented internal heap, and the chain is what dies under load; one segment
+ * asks for one buffer. A short body is a truncated page, so the socket is
+ * aborted rather than left for the client to cache half a file. */
+static esp_err_t send_blob(httpd_req_t *req, const char *route, const void *blob, size_t len)
+{
+    size_t left = 0;
+    bool budgeted = false;
+    const esp_err_t r = send_paced(req, blob, len, &left, &budgeted);
+    if (left) {
+        ESP_LOGW(TAG, "%s: %s after %u of %u B (internal free %u B, largest %u B)",
+                 route, budgeted ? "out of budget" : "socket refused more",
+                 (unsigned)(len - left), (unsigned)len,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        sock_abort_on_close(req);
+        return ESP_FAIL;
+    }
+    return r;
+}
+
 extern const uint8_t orbmap_js_gz_start[] asm("_binary_orbmap_js_gz_start");
 extern const uint8_t orbmap_js_gz_end[]   asm("_binary_orbmap_js_gz_end");
 
@@ -8666,14 +10061,16 @@ static esp_err_t h_maps_js(httpd_req_t *req)
     httpd_resp_set_type(req, "application/javascript");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return httpd_resp_send(req, (const char *)orbmap_js_gz_start, orbmap_js_gz_end - orbmap_js_gz_start);
+    return send_blob(req, "GET /orbmap.js", orbmap_js_gz_start,
+                     (size_t)(orbmap_js_gz_end - orbmap_js_gz_start));
 }
 
 static esp_err_t h_icon(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "image/png");
     httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
-    return httpd_resp_send(req, (const char *)icon_png_start, icon_png_end - icon_png_start);
+    return send_blob(req, "GET /icon.png", icon_png_start,
+                     (size_t)(icon_png_end - icon_png_start));
 }
 
 /* §67: one address, two pages. A setup boot (no working network, §66) serves the
@@ -8687,8 +10084,8 @@ static esp_err_t h_index(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (s_setup_boot) return httpd_resp_send(req, HTML_LANDING, HTTPD_RESP_USE_STRLEN);
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return httpd_resp_send(req, (const char *)settings_html_gz_start,
-                           settings_html_gz_end - settings_html_gz_start);
+    return send_blob(req, "GET / settings", settings_html_gz_start,
+                     (size_t)(settings_html_gz_end - settings_html_gz_start));
 }
 
 
@@ -8701,9 +10098,8 @@ static esp_err_t h_index(httpd_req_t *req)
  * Redirect rather than return 204: the point is to land them on the page. */
 static esp_err_t h_captive(httpd_req_t *req)
 {
-    httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "/");
-    return httpd_resp_send(req, NULL, 0);
+    /* Absolute, the hotspot's own address (F16): see gate_send_portal. */
+    return gate_send_portal(req, s_ap_up ? NET_GATE_AP_IP : "");
 }
 
 /* --------------------------------------------------------------------------
@@ -8829,6 +10225,11 @@ static void httpd_retry_cb(void *arg)
 static void httpd_retry_task(void *arg)
 {
     (void)arg;
+    if (s_auth_mu == NULL) {           /* §9: the gate is not up, so the door stays shut */
+        ESP_LOGE(TAG, "httpd retry skipped: auth core not ready");
+        vTaskDelete(NULL);
+        return;
+    }
     if (net_start_httpd() == ESP_OK) {
         ESP_LOGW(TAG, "httpd up on retry %u — the orb has its head back",
                  (unsigned)s_httpd_retries);
@@ -8858,7 +10259,7 @@ static esp_err_t net_start_httpd(void)
      * CONFIG_LWIP_MAX_SOCKETS must stay >= max_open_sockets + 3 (httpd_main.c
      * asserts it); lwIP is 16 here since the 2026-10-26 headless-boot fix, so 5
      * clears that floor (8) with room left for the SoftAP and mDNS sockets. */
-    cfg.max_open_sockets = 5;
+    cfg.max_open_sockets = NET_HTTPD_MAX_SOCKETS;
     cfg.lru_purge_enable = true;
     cfg.open_fn = net_sock_open;          /* §67.10: a stalled send frees its RAM on close */
     /* HTTPD_DEFAULT_CONFIG() ships max_uri_handlers at 8 (httpd_config.h:61), and
@@ -8913,8 +10314,12 @@ static esp_err_t net_start_httpd(void)
      * routes (apps/ star, api/v1/apps/ star, as GET, GET, POST and OPTIONS) bring the
      * textual count to 77 — the 73 registered today, one over the figure design §1
      * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. §67.11's
-     * /api/v1/maps/source pair (2026-11-21) brings the textual count to 80, under it. */
-    cfg.max_uri_handlers  = 84;
+     * /api/v1/maps/source pair (2026-11-21) brings the textual count to 80, under it. K2
+     * (k2-3) adds the pairing trio, the paired pair, the keys door and the control pair —
+     * eight routes; with gal5 and §67.11 beside them (the integration-9 merge) the textual
+     * count is 88, so the ceiling moves to 96, where the same one-quiet-404-away reasoning
+     * has always put it. */
+    cfg.max_uri_handlers  = 96;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
      * template here carries no trailing star or question mark, and
@@ -9067,11 +10472,17 @@ static esp_err_t net_start_httpd(void)
          * that reboots a wall clock already needs the arm/disarm care plan 5.1 decision
          * 1 pins for /api/v1/menu. */
         { .uri = "/api/v1/reprov",  .method = HTTP_POST, .handler = h_reprov },
-        /* The LAN twin of serial RESET ALL: settings to factory, flash and card
-         * untouched. Separated from net_factory_reset's serial caller on purpose —
-         * a caller has to be able to say "forget my Wi-Fi" (reprov) without
-         * saying "forget everything" (factory). */
+        /* K2b §3.1: a factory reset asked for over the LAN, through the gate like
+         * every other v1 route — so the host check, the class and the caller all
+         * come from orb_auth_classify and orb_auth_check rather than from this
+         * table, and a person's signed ask buys a card rather than an erase.
+         * `wait` is how the manager learns the knob answered; `cancel` is how it
+         * takes the card back when the person at the wall changed their mind. */
         { .uri = "/api/v1/factory", .method = HTTP_POST, .handler = h_factory },
+        { .uri = "/api/v1/factory/wait", .method = HTTP_POST, .handler = h_factory_wait },
+        { .uri = "/api/v1/factory/cancel", .method = HTTP_POST, .handler = h_factory_cancel },
+        /* sdw-design §2: the setup page's SD card erase ask; a card, never an erase. */
+        { .uri = "/api/v1/setup/sdwipe", .method = HTTP_POST, .handler = h_setup_sdwipe },
         /* v1.1.18's file manager: one read door, three mutations. /ls answers
          * "what is on my card" for the whole volume, and the mutations reach the
          * whole volume too (orb_sd_fm_path): a row the page lists is a row it can
@@ -9134,9 +10545,21 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/favicon.ico",       .method = HTTP_GET, .handler = h_captive },
         { .uri = "/gen_204",           .method = HTTP_GET, .handler = h_captive },
         { .uri = "/connect/test.php",  .method = HTTP_GET, .handler = h_captive },
+        /* K2 (k2-3): the pairing handshake, the PAIRED list, API keys and the two
+         * control doors.  Their classes live in orb_auth.c's ROUTES table, next to
+         * these rows in every honest reading of the pairing. */
+        { .uri = "/api/v1/pair/begin",     .method = HTTP_POST, .handler = h_pair_begin },
+        { .uri = "/api/v1/pair/reveal",    .method = HTTP_POST, .handler = h_pair_reveal },
+        { .uri = "/api/v1/pair/wait",      .method = HTTP_POST, .handler = h_pair_wait },
+        { .uri = "/api/v1/paired",         .method = HTTP_GET,  .handler = h_paired_get },
+        { .uri = "/api/v1/paired/remove",  .method = HTTP_POST, .handler = h_paired_remove },
+        { .uri = "/api/v1/keys",           .method = HTTP_POST, .handler = h_keys_create },
+        { .uri = "/api/v1/control/show",   .method = HTTP_POST, .handler = h_control_show },
+        { .uri = "/api/v1/control/knob",   .method = HTTP_POST, .handler = h_control_knob },
         /* gal5 (gallery-plan §2.8, gal5-design §3): app pages and their own routes. Prefix
          * routes, so they stay LAST: httpd answers the first match, and every exact route
-         * above must win over them. Only these four are not wrapped by orb_page_os_gate.
+         * above must win over them. Only these four are not wrapped by orb_page_os_gate (h_gate
+         * dispatches every other row through it). K2 classes them ORB_AUTH_PAGE.
          * Two known side effects are accepted: a GET to a POST-only /api/v1/apps/<word>
          * route now answers the page dispatcher's 404 rather than httpd's 405, and an
          * OPTIONS to one of them answers 404 rather than 405 — the wildcard route stands
@@ -9153,22 +10576,20 @@ static esp_err_t net_start_httpd(void)
     orb_page_init();
     orb_photo_http_init();
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
-        /* gal5-design §2: a sandboxed page's Origin is `null` whichever app it belongs to,
-         * and that Origin reaches every OS route a page can script toward. The gate refuses
-         * it there — every entry goes out wrapped except the page server's own three, which
-         * answer their own Origins and read the token themselves. The wrapped copy carries
-         * &uris[i] in user_ctx; the table is static const, so the pointer outlives the
-         * server, and the gate dispatches the real handler for every request it lets by. */
-        httpd_uri_t u = uris[i];
-        if (u.handler != orb_page_h_page && u.handler != orb_page_h_api &&
-            u.handler != orb_page_h_preflight) {
-            u.handler = orb_page_os_gate;
-            u.user_ctx = (void *)&uris[i];
-        }
+        /* Every URI registers as the gate, not as itself: the copy handed to the
+         * httpd carries h_gate and this table entry as its context, and h_gate
+         * calls the row's real handler with that same entry as its ctx, once
+         * orb_auth_check has passed.  That is what makes "one door, one guard" a
+         * property of the registration rather than a habit of the table: a
+         * handler cannot be reached by a route nobody registered, and a
+         * registered route cannot skip the gate. */
+        httpd_uri_t gated = uris[i];
+        gated.handler  = h_gate;
+        gated.user_ctx = (void *)&uris[i];         /* static: the httpd keeps this copy */
         /* Checked, not ignored: past max_uri_handlers this returns
          * ESP_ERR_NO_MEM and the endpoint simply 404s forever with nothing in the
          * log — which is how a nine-route server silently loses its ninth route. */
-        const esp_err_t re = httpd_register_uri_handler(s_server, &u);
+        const esp_err_t re = httpd_register_uri_handler(s_server, &gated);
         if (re != ESP_OK)
             ESP_LOGE(TAG, "uri %s: %s (raise max_uri_handlers)", uris[i].uri, esp_err_to_name(re));
     }
@@ -9191,6 +10612,15 @@ esp_err_t orb_net_start(void)
     }
 
     ESP_RETURN_ON_ERROR(net_open_storage(), TAG, "open storage");
+
+    /* K2: the auth core and its store come up after NVS is mounted and before
+     * the httpd could accept a byte — §9's ordering, and the reason h_gate can
+     * answer 503 instead of guessing: an orb whose gate could not initialise
+     * leaves the server down (he below fails the same door shut) rather than
+     * serving an unguarded API. */
+    const bool auth_up = gate_auth_init();
+    if (!auth_up)
+        ESP_LOGE(TAG, "auth core not ready: no PSRAM or no mutex — refusing to serve");
 
     /* Zone before radio: the dial's first frames compose while the association is
      * still in flight, so loading + applying TZ here (rather than in on_ip()) is
@@ -9251,7 +10681,7 @@ esp_err_t orb_net_start(void)
      * 7424 where an 8192 free had just been handed back). Here, pre-wifi_init,
      * there is no radio churn to race, nothing to leak into, and bind() needs
      * no association — lwIP accepts it with every netif down. */
-    const esp_err_t he = net_start_httpd();
+    const esp_err_t he = auth_up ? net_start_httpd() : ESP_FAIL;
     if (he != ESP_OK)
         ESP_LOGE(TAG, "httpd down (%s) — the orb is a clock with no web door; serial door open, retry armed",
                  esp_err_to_name(he));
@@ -9438,6 +10868,7 @@ esp_err_t orb_net_start(void)
      * meanwhile and the page is re-sent on the return. Return the ring before the
      * error check: a stranded loan would freeze the dial for the whole boot. */
     const size_t ring_lease = s_provisioning ? display_dma_borrow() : 0;
+    s_boot_join = !s_provisioning && s_net_q != NULL;   /* the JOIN below connects, not STA_START */
     const esp_err_t ws_err = esp_wifi_start();
     if (ring_lease) display_dma_return();
     ESP_RETURN_ON_ERROR(ws_err, TAG, "wifi_start");
@@ -9456,6 +10887,7 @@ esp_err_t orb_net_start(void)
     if (!s_provisioning && !net_post_join(ssid, pass)) {
         /* Queue missing (bring-up OOM): apply here so a correctly-configured
          * orb still reaches its network on first boot. */
+        s_boot_join = false;
         const esp_err_t je = net_apply_sta_config(ssid, pass);
         if (je != ESP_OK) ESP_LOGW(TAG, "initial join failed: %s (will retry)",
                                    esp_err_to_name(je));
@@ -9601,6 +11033,173 @@ bool orb_net_time_synced(void)
     return s_time_synced;
 }
 
+/* ---- K2 accessors (k2-4's pages) — every one goes through the gate's own lock,
+ * and none of them decides anything: they read the core's list and answer the
+ * core's state machine. */
+
+bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind)
+{
+    if (s_auth_mu == NULL) {          /* the httpd never came up: no card, nothing read */
+        if (code) code[0] = '\0';
+        if (name) name[0] = '\0';
+        if (kind) *kind = "";
+        return false;
+    }
+    uint8_t k = 0;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool up = orb_auth_pair_on_glass(&s_auth, esp_timer_get_time() / 1000,
+                                           code, name, &k);
+    if (kind) *kind = up ? orb_auth_kind_name(k) : "";
+    xSemaphoreGive(s_auth_mu);
+    /* The core fills both fields only on true (§its own doc): a page that asks on
+     * no card gets the empty pair, not whatever the last card left in the buffer. */
+    if (!up) {
+        if (code) code[0] = '\0';
+        if (name) name[0] = '\0';
+    }
+    return up;
+}
+
+void orb_net_pair_answer(bool yes)
+{
+    if (s_auth_mu == NULL) return;                 /* §9: no card can be on any glass */
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    orb_auth_pair_answer(&s_auth, yes, esp_timer_get_time() / 1000);
+    gate_store_dirty_locked();                     /* a full list at the cap ends it: that lands */
+    xSemaphoreGive(s_auth_mu);
+}
+
+int orb_net_paired_count(void)
+{
+    if (s_auth_mu == NULL) return 0;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int n = s_auth.ncallers;
+    xSemaphoreGive(s_auth_mu);
+    return n;
+}
+
+/* Row i means the i-th used slot, in slot order — the same walk paired_json does,
+ * so the page and the LAN list cannot disagree about what row 3 is.  Caller
+ * holds s_auth_mu. */
+static int paired_slot_locked(int i)
+{
+    if (i < 0) return -1;
+    for (int slot = 0, seen = 0; slot < ORB_AUTH_MAX_CALLERS; slot++) {
+        if (!s_auth.callers[slot].used) continue;
+        if (seen++ == i) return slot;
+    }
+    return -1;
+}
+
+bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind, uint32_t *last_use)
+{
+    if (name == NULL || cap == 0) return false;
+    name[0] = '\0';
+    if (kind) *kind = "";
+    if (last_use) *last_use = 0;
+    if (s_auth_mu == NULL) return false;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int slot = paired_slot_locked(i);
+    if (slot >= 0) {
+        strlcpy(name, s_auth.callers[slot].name, cap);
+        if (kind) *kind = orb_auth_kind_name(s_auth.callers[slot].kind);
+        if (last_use) *last_use = s_auth.callers[slot].last_use;
+    }
+    xSemaphoreGive(s_auth_mu);
+    return slot >= 0;
+}
+
+bool orb_net_paired_remove_row(int i)
+{
+    if (s_auth_mu == NULL) return false;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int slot = paired_slot_locked(i);
+    const bool gone = slot >= 0 && orb_auth_remove_index(&s_auth, slot);
+    if (gone) gate_store_dirty_locked();           /* "removes and stores at once" */
+    xSemaphoreGive(s_auth_mu);
+    return gone;
+}
+
+/* ---- K2b's reset accessors (§3.4): the card's twin of the pairing one.  None of
+ * them decides anything — the core's state machine does, and the only action here
+ * is the one a confirmed press is allowed to have. */
+
+/* Whether a factory reset is waiting on the glass, and whose card it is.  Both
+ * facts are the core's: it records the requester's name and kind when the card
+ * goes up, and it prunes the card against `now` before answering — so a card whose
+ * 120 s ran out between two screens is off the glass here and unreachable over the
+ * LAN in the same instant, and no page can keep offering an erase nobody can still
+ * confirm.  A caller that left the list left the card too, which is why a name here
+ * cannot go stale. */
+bool orb_net_reset_on_glass(char name[33], const char **kind)
+{
+    if (name) name[0] = '\0';
+    if (kind) *kind = "";
+    if (s_auth_mu == NULL) return false;             /* the httpd never came up: no card */
+    char who[ORB_AUTH_NAME_MAX + 1];
+    uint8_t k = 0;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool up = orb_auth_reset_on_glass(&s_auth, esp_timer_get_time() / 1000,
+                                           who, &k) != ORB_RESET_NONE;
+    xSemaphoreGive(s_auth_mu);
+    /* The core fills both fields only on a card, as the pairing accessor beside it
+     * does: a page that asked on no glass gets the empty pair, not the last card's
+     * leftovers. */
+    if (up) {
+        if (name) strlcpy(name, who, 33);
+        if (kind) *kind = orb_auth_kind_name(k);
+    }
+    return up;
+}
+
+/* The knob's answer, posted from the poll task.  The core decides whether this
+ * press is the one that counts; this is the only place allowed to take a
+ * confirmed card to net_reset_confirmed(), and the reset route that put the card
+ * up never reaches that far — that is §3.4's wall, and it holds because the two
+ * are separate functions with nothing in common but the word `reset`.  The lock
+ * goes back before the intent is recorded: that path logs, notes the clean reboot
+ * and arms a timer, with the glass waiting on the same lock. */
+bool orb_net_reset_answer(bool yes)
+{
+    if (s_auth_mu == NULL) return false;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool confirmed = orb_auth_reset_answer(&s_auth, yes, esp_timer_get_time() / 1000) == 1;
+    xSemaphoreGive(s_auth_mu);
+    if (confirmed) net_reset_confirmed();
+    return confirmed;
+}
+
+/* Either card is a card: the poll's cheap question before it asks which one, so
+ * the knob stops meaning "next row" for as long as a card owns the glass.  One
+ * lock, both questions — the same two answers the accessors give separately. */
+bool orb_net_card_on_glass(void)
+{
+    char code[7], who[ORB_AUTH_NAME_MAX + 1];
+    uint8_t kind;
+    bool glass = false;
+
+    if (s_auth_mu == NULL) return false;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int64_t ms = esp_timer_get_time() / 1000;
+    if (orb_auth_pair_on_glass(&s_auth, ms, code, who, &kind) ||
+        orb_auth_reset_on_glass(&s_auth, ms, who, &kind) != ORB_RESET_NONE)
+        glass = true;
+    xSemaphoreGive(s_auth_mu);
+    return glass;
+}
+
+/* The address to type when mDNS is not on the path: the station IP once there is
+ * one, the setup AP's fixed address while it broadcasts, and nothing while the orb
+ * is on no network at all — an empty string, so a caller prints no URL rather than
+ * a confident wrong one (§3.4).  A static buffer, like the accessor above it. */
+const char *orb_net_page_url(void)
+{
+    EXT_RAM_BSS_ATTR static char url[48];   /* PSRAM (F2): a printed string, CPU-only */
+    if (s_ip[0] == '\0' && !s_ap_up) return "";
+    snprintf(url, sizeof url, "http://%s/", s_ip[0] != '\0' ? s_ip : NET_GATE_AP_IP);
+    return url;
+}
+
 #else /* !CONFIG_ORB_NET_ENABLE */
 
 esp_err_t orb_net_start(void)
@@ -9654,5 +11253,40 @@ esp_err_t orb_net_tz_offset(time_t when, int32_t *offset_min)
 const char *orb_net_name(void) { return ""; }
 int orb_net_name_max(void) { return 32; }
 esp_err_t orb_net_name_set(const char *name) { return name ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG; }
+
+/* K2 accessors, disabled build: nothing is paired on a board that cannot answer
+ * for itself, and the pages that ask get the honest zero — an empty list, no
+ * card, no URL. Same shapes so k2-4 compiles either way. */
+bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind)
+{
+    if (code) code[0] = '\0';
+    if (name) name[0] = '\0';
+    if (kind) *kind = "";
+    return false;
+}
+void orb_net_pair_answer(bool yes) { (void)yes; }
+int orb_net_paired_count(void) { return 0; }
+bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind, uint32_t *last_use)
+{
+    (void)i;
+    if (name && cap) name[0] = '\0';
+    if (kind) *kind = "";
+    if (last_use) *last_use = 0;
+    return false;
+}
+bool orb_net_paired_remove_row(int i) { (void)i; return false; }
+
+/* K2b's reset accessors, disabled build: no card is on a glass this build can put
+ * one there, nothing answers, and there is no address to print.  Same shapes, so
+ * the menu compiles either way — which is the whole point of the guards. */
+bool orb_net_reset_on_glass(char name[33], const char **kind)
+{
+    if (name) name[0] = '\0';
+    if (kind) *kind = "";
+    return false;
+}
+bool orb_net_reset_answer(bool yes) { (void)yes; return false; }
+bool orb_net_card_on_glass(void) { return false; }
+const char *orb_net_page_url(void) { return ""; }
 
 #endif /* CONFIG_ORB_NET_ENABLE */

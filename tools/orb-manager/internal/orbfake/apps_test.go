@@ -1,6 +1,7 @@
 package orbfake
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -150,20 +151,30 @@ func TestAppVerbRefusals(t *testing.T) {
 		t.Errorf("busy orb, unknown id -> %d %s, want 409 job-busy", code, body)
 	}
 	o.JobBusy = false
-	// The one answer that looks wrong and is not: a well-formed stem naming nothing is
-	// accepted, because h_apps_install queues before it looks. The failure surfaces on
-	// the next listing rather than as a refusal here.
+	// A well-formed stem naming nothing: since F7 (i6-1) h_apps_install waits for the job's
+	// first decision, and open_verified_stem's walk is it — 404 not_found with the
+	// ladder's sentence, and the same pair (with its code) on the next listing. Before F7
+	// this was a 200 installing and the listing was the only place the refusal showed.
 	code, body := appDo(t, srv, http.MethodPost, "/api/v1/apps/install?id=notthere", []byte("{}"))
-	if code != 200 || !strings.Contains(body, `"installing"`) {
-		t.Errorf("install of an unknown but valid stem -> %d %s, want 200 installing", code, body)
+	if code != 404 || body != `{"error":"not_found","stem":"notthere","detail":"no such app on the card"}` {
+		t.Errorf("install of an unknown but valid stem -> %d %s, want 404 not_found", code, body)
+	}
+	_, body = appDo(t, srv, http.MethodGet, "/api/v1/apps", nil)
+	if !strings.Contains(body, `"try_stem":"notthere","try_why":"no such app on the card","try_error":"not_found"`) {
+		t.Errorf("the listing after a missing stem does not name it with its code: %s", body)
 	}
 	// And a real install flips the tiers.
-	if code, _ = appDo(t, srv, http.MethodPost, "/api/v1/apps/install?id=hue", []byte("{}")); code != 200 {
-		t.Fatalf("install hue -> %d", code)
+	if code, body = appDo(t, srv, http.MethodPost, "/api/v1/apps/install?id=hue", []byte("{}")); code != 200 ||
+		body != `{"state":"installing","stem":"hue","checked":true}` {
+		t.Fatalf("install hue -> %d %s, want 200 installing checked", code, body)
 	}
 	_, body = appDo(t, srv, http.MethodGet, "/api/v1/apps", nil)
 	if !strings.Contains(body, `"installed":[{`) {
 		t.Errorf("installed tier stayed empty after a real install: %s", body)
+	}
+	// The post cleared the missing stem's refusal, and a success writes nothing there.
+	if !strings.Contains(body, `"try_stem":"","try_why":"","try_error":""`) {
+		t.Errorf("an accepted install left the last refusal in the listing: %s", body)
 	}
 	if o.apps["hue"].Installed != true {
 		t.Error("the row did not flip installed")
@@ -363,5 +374,93 @@ func TestAppSecretRoundTrip(t *testing.T) {
 	appDo(t, srv, http.MethodPost, "/api/v1/apps/install?id=flights", []byte("{}"))
 	if _, body := appDo(t, srv, http.MethodGet, cfg, nil); !strings.Contains(body, `"set":false`) {
 		t.Errorf("a reinstall kept the uninstalled app's secret: %s", body)
+	}
+}
+
+// sdAppSize reads /api/v1/sd/ls?path=apps and returns the size the double reports for
+// apps/<name>.orbapp, or ok=false when no such file is listed.
+func sdAppSize(t *testing.T, srv *httptest.Server, name string) (int64, bool) {
+	t.Helper()
+	_, body := appDo(t, srv, http.MethodGet, "/api/v1/sd/ls?path=apps", nil)
+	var got struct {
+		Entries []struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("sd/ls body is not JSON: %s", body)
+	}
+	for _, e := range got.Entries {
+		if e.Name == name+".orbapp" {
+			return e.Size, true
+		}
+	}
+	return 0, false
+}
+
+// TestAppUploadKeptWhenByteIdentical pins the double's follow of the firmware's byte-
+// identical rule (bench F3): re-sending the exact bytes already on the card answers 200
+// with "unchanged":true and writes nothing — and, unlike the old double, needs no
+// ?overwrite=1 to be accepted.
+func TestAppUploadKeptWhenByteIdentical(t *testing.T) {
+	o := New()
+	srv := httptest.NewServer(o)
+	defer srv.Close()
+
+	base := BuildAppContainer("dup", "Dup", 0x2, 1000, 42)
+	if code, body := appDo(t, srv, http.MethodPost, "/api/v1/sd/app", base); code != 200 ||
+		strings.Contains(body, "unchanged") {
+		t.Fatalf("first upload -> %d %s, want plain stored", code, body)
+	}
+	want, _ := sdAppSize(t, srv, "dup")
+
+	// The same bytes again: kept, nothing written, no overwrite required.
+	if code, body := appDo(t, srv, http.MethodPost, "/api/v1/sd/app", base); code != 200 ||
+		!strings.Contains(body, `"unchanged":true`) {
+		t.Errorf("identical re-send -> %d %s, want 200 unchanged:true", code, body)
+	}
+	if o.apps["dup"].sha != sha256.Sum256(base) {
+		t.Error("row lost the hash of the bytes it holds")
+	}
+	if got, ok := sdAppSize(t, srv, "dup"); !ok || got != want {
+		t.Errorf("an unchanged re-send altered the card file: %d %v want %d", got, ok, want)
+	}
+}
+
+// TestAppUploadDuplicateNeedsOverwrite is the bench case at the double: the same slug at
+// the same version but DIFFERENT bytes (a longer container, like unsigned vs signed) is
+// refused without overwrite and replaced with it, and sd/ls then reports the new size.
+func TestAppUploadDuplicateNeedsOverwrite(t *testing.T) {
+	o := New()
+	srv := httptest.NewServer(o)
+	defer srv.Close()
+
+	base := BuildAppContainer("dup", "Dup", 0x2, 1000, 42)
+	diff := append(append([]byte{}, base...), make([]byte, 300)...) // same header, more bytes
+	if code, body := appDo(t, srv, http.MethodPost, "/api/v1/sd/app", base); code != 200 {
+		t.Fatalf("first upload -> %d %s", code, body)
+	}
+	old, _ := sdAppSize(t, srv, "dup")
+
+	// Different bytes, no overwrite: refused, and the card file is untouched.
+	if code, body := appDo(t, srv, http.MethodPost, "/api/v1/sd/app", diff); code != 409 ||
+		!strings.Contains(body, "already on the card") {
+		t.Errorf("differing same-slug upload -> %d %s, want 409", code, body)
+	}
+	if got, _ := sdAppSize(t, srv, "dup"); got != old {
+		t.Errorf("a refused duplicate changed the card file: %d, want %d", got, old)
+	}
+
+	// Different bytes, overwrite=1: replaced, and sd/ls shows the new size.
+	if code, body := appDo(t, srv, http.MethodPost, "/api/v1/sd/app?overwrite=1", diff); code != 200 ||
+		strings.Contains(body, "unchanged") {
+		t.Errorf("overwrite upload -> %d %s, want 200 stored", code, body)
+	}
+	if got, ok := sdAppSize(t, srv, "dup"); !ok || got != int64(len(diff)) {
+		t.Errorf("after an overwrite sd/ls shows %d %v, want %d", got, ok, len(diff))
+	}
+	if o.apps["dup"].sha != sha256.Sum256(diff) {
+		t.Error("the replaced row does not hold the hash of the new bytes")
 	}
 }

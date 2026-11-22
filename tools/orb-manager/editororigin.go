@@ -210,31 +210,20 @@ func editorShim(token string) []byte {
 		"return XS.apply(s,arguments);};})();</script>")
 }
 
-// gorbHostHubScript is the second line an editor document gets, right after the shim,
-// while the hub holds a live site link: theme@1's hostInfo() reads window.GorbHost and
-// the library flag is what makes "Your library" appear in studio@1's file rows
-// (l1-design.md §4.1, §4.5). It is a constant — no request value goes into it — and it
-// rides only where the shim rides, because the documents that may ask for the library
-// are exactly the documents that can sign the ask. With no live link the insertion is
-// the shim alone and the document is byte-for-byte the unlinked one.
-var gorbHostHubScript = []byte(`<script>window.GorbHost={"kind":"hub","library":true}</script>`)
-
 // editorDoc hands an HTML document the editor listener serves the bytes it goes out as:
-// itself, with the shim first in its head, and — while a live site link exists — the
-// GorbHost line naming this hub and its library right after the shim. The template files
-// are NOT edited — host@1/page.html ships to orbs and to the migration runner, which
-// refuses a template action it does not know — so the insertion happens in the rendered
-// bytes. An empty slug means a request the guard never scoped, which is no document to
-// sign.
+// itself, with the shim first in its head — and nothing else. SA1 step 3 took out the second
+// script that used to ride here: the window.GorbHost line naming this hub and its library,
+// which the hub inserted only while it held a live site link. There is no link, so every
+// document is the one an unlinked hub served: the shim, which is what lets the page sign its
+// own requests, is the whole of the insertion. The template files are NOT edited — host@1's
+// page.html ships to orbs and to the migration runner, which refuses a template action it does
+// not know — so the insertion happens in the rendered bytes. An empty slug means a request the
+// guard never scoped, which is no document to sign.
 func (s *Server) editorDoc(slug string, body []byte) []byte {
 	if slug == "" {
 		return body
 	}
-	scripts := editorShim(s.editorToken(slug))
-	if s.liveSiteLink() != nil {
-		scripts = append(scripts, gorbHostHubScript...)
-	}
-	return insertEditorShim(body, scripts)
+	return insertEditorShim(body, editorShim(s.editorToken(slug)))
 }
 
 // insertEditorShim puts the script after the first <head ...> tag, after the doctype
@@ -615,14 +604,10 @@ func (s *Server) routesEditorListener(mux *http.ServeMux) {
 	mux.Handle("/api/theme/commit", editorMethod(http.MethodPost, s.editorScopeCommit(s.handleThemeCommit)))
 	mux.Handle("/api/theme/upload-status", editorMethod(http.MethodGet, s.editorScopeSendStatus(s.handleThemeSendStatus)))
 	mux.Handle("/api/orb/known", editorMethod(http.MethodGet, s.handleRememberedIP))
-	// The site bundle an imported design bakes from, and the keep that files the bake.
-	mux.Handle("/api/site/bundle", editorMethod(http.MethodGet, s.editorScopeTicket(s.handleSiteBundle)))
-	mux.Handle("/api/site/keep", editorMethod(http.MethodPost, s.editorScopeTicket(s.handleSiteKeep)))
-	// The account's asset library (L1 §4.5): the list and one file's bytes, read through
-	// to the linked site's bearer doors. No app scope — the library is the account's, not
-	// an app's, and every editor token may open it (design §6's owner question 1).
-	mux.Handle("/api/assets", editorMethod(http.MethodGet, s.handleSiteAssets))
-	mux.Handle("/api/asset", editorMethod(http.MethodGet, s.handleSiteAsset))
+	// SA1 step 3: no design-site door is mounted on this port. The bundle-and-bake import
+	// pair and the account's asset library are gone, and so is the scope wrapper the import
+	// pair needed: what is left here is the design, the send and the map reads an editor
+	// drives itself.
 	// The map tool's source read and its tile relay. Setting the source stays a control
 	// act: an editor may fetch tiles, not point the hub at a tile server of its own.
 	mux.Handle("/api/maps/source", editorMethod(http.MethodGet, s.handleMapsSource))
@@ -815,6 +800,18 @@ func (s *Server) editorScopeDesignSave(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
+// editorJSONString is the "app" of a JSON document read as a string: unquoted and true when
+// the member is one, false for a number, an object, a null or no member at all. It moved here
+// from the site import's bundle reader when SA1 step 3 deleted that file — the scope check
+// below is the only reader left in the hub.
+func editorJSONString(r json.RawMessage) (string, bool) {
+	var s string
+	if len(r) == 0 || json.Unmarshal(r, &s) != nil {
+		return "", false
+	}
+	return s, true
+}
+
 // editorJSONTopApp is the "app" of a JSON object, when it is a string. ok is false for a
 // body that is not an object or does not name an app, which is a passthrough rather than a
 // refusal: whose schema a broken document carries is the parser's answer to give.
@@ -826,7 +823,7 @@ func editorJSONTopApp(body []byte) (string, bool) {
 	if json.Unmarshal(body, &doc) != nil {
 		return "", false
 	}
-	return siteJSONString(doc["app"])
+	return editorJSONString(doc["app"])
 }
 
 // editorScopeDesignAnswer scopes the one editor route whose answer is another app's bytes:
@@ -920,17 +917,6 @@ func (s *Server) editorScopeSlugDefault(next http.HandlerFunc) http.HandlerFunc 
 	}
 }
 
-// editorScopeTicket scopes the two doors an import is read through, off the ticket store's
-// own record of which app the bundle was fetched for. An unknown ticket is left to the
-// handler, whose sentence is the one an editor reload is shown.
-func (s *Server) editorScopeTicket(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope := editorScopeOf(r)
-		if t, ok := s.tickets().get(r.URL.Query().Get("ticket")); ok && t.app != scope {
-			reject(w, r, http.StatusForbidden,
-				"this editor is the %s app's: that import is for the %s app", scope, t.app)
-			return
-		}
-		next(w, r)
-	}
-}
+// SA1 step 3 removed the wrapper that scoped the two import doors off a bundle ticket's app:
+// the doors and the ticket store are gone, and every scope check left on this port names an
+// app, a container, a design or a send rather than a one-time import.

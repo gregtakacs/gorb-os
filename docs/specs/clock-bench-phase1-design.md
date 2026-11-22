@@ -26,7 +26,7 @@ reopens that draft; in the shared kit** (§3.6).
   K10's draft.
 - **§8.1** (2026-11-08): Orb Manager owns the editor page; an app cannot replace the start step,
   the Render step, the stage or the readouts. Ruling 4 fixes the start's order (fresh, template,
-  library, import); §3.2 proposes an opt-in amendment (Owner question 2).
+  library, import); amended by the owner on 2026-11-22 for an app that opts in, the clock first (§3.2).
 - **The runtime is versioned per id** (kit plan §0.1): files may be added to `studio@1`, nothing
   an existing editor reads changes meaning.
 - **Features must be meaningful, cost the glass nothing, and be worth having.** Nothing here
@@ -34,7 +34,10 @@ reopens that draft; in the shared kit** (§3.6).
 - **The split** (Clock Bench, "How I'd like us to split it"): Zion owns the kit's tokens, the
   label table, the depth table and the template list; greg owns the engine, the design format,
   baking and the Orb's limits. "None of these files can break a bake." The test suites are the
-  gate for both.
+  gate for both, and **greg approves every change to the repository, Zion's files included**
+  (owner, 2026-11-22, Q9).
+- **The owner's answers of 2026-11-22** to this spec's first questions are in §10; three remain
+  open (§11).
 
 ## 1. What is true today (cited)
 
@@ -93,12 +96,12 @@ watch lives in `apps/clock/editor/`.
 
 | Change | Kit (`studio@1`, `host@1`, `theme@1`) | Clock (`apps/clock/editor/`) |
 |---|---|---|
-| Words plumbing (§4.1) | the lookup `OrbStudio.words`, the data-file convention, the lint, label objects in `fieldKit`, the grey engine tag in `FieldRow` and `layerRows` | `clock-words.js` and its families |
-| 1 Start with a clock that tells the time | `recommend` in the host contract and the start's new layout (§3.2) | the `plain` template, `clock-templates.js`, `start: 'plain'` |
+| Words plumbing (§4.1, §4.2) | the lookup `OrbStudio.words` with locales (English the default), the data-file convention, the lint, label objects in `fieldKit`, the grey engine tag in `FieldRow` and `layerRows`, refusals as codes (`baker@1`, `theme@1`) | `clock-words.en.js` and its families; the engine's refusals as codes |
+| 1 Start with a clock that tells the time | `recommend` in the host contract and the prototype's start sheet (§3.2), opted into by the clock first | the `plain` template, `clock-templates.en.js` (names and notes), `start: 'plain'` |
 | 2 One reset per part, Start over… | "Start over…" in the top bar, "Keep what I have", a template picked from it is one undo step, the unsaved-changes question | `resetPart` and the inspector's Reset |
 | 3 Work survives a refresh | the autosave in `theme@1/session.js`, "Saved just now" in the top bar, the address naming the entry; the hub's `rev` check on a draft save (`tools/orb-manager`) | nothing: the clock's document is already `toDoc` (`clock-host.js:350-354`) |
-| 4 Owner words | the kit's own words (`studio@1/words.js`), the fit as "✓ Fits on your Orb" with its numbers on a click | the clock's words, its R6/R8 sentences, the engine names as tags |
-| 5 The look through tokens | `studio@1/tokens.css`, the literal colours moved to tokens, the radius tokens, Inter, the dark-mode switch | the clock's own literals (`on()`, `stepOpts`, `clock-host.js` CSS) moved to tokens |
+| 4 Owner words | the kit's own words (`studio@1/words.en.js`), the fit as "✓ Fits on your Orb" with its numbers on a click | the clock's words, its R6/R8 sentences, the engine names as tags |
+| 5 The look through tokens | `ui@1/tokens.css`, one token set for the editors **and Orb Manager's own pages**, light and dark; the literal colours moved to tokens, the radius tokens, the dark-mode switch; Inter and Geist Mono as shared `fonts@1` assets | the clock's own literals (`on()`, `stepOpts`, `clock-host.js` CSS) moved to tokens |
 | 6 Three depths | the depth grouping in `Fields`, the data convention, the lint | `clock-depth.js` |
 | 7 The list navigates | `nav: 'list'` in the host contract (steps become shortcuts) | the "For the whole watch" section under Layers, the selection driving the inspector |
 
@@ -116,33 +119,53 @@ atomic").
   the default enamel colour, the twelve hours in arabic numerals printed by the hour hand's scale,
   baton hour and minute hands and a sweeping seconds hand, the polished case and domed glass,
   no complications. It is greg's (a design is engine data); its name and note are Zion's
-  (`clock-templates.js`, §4.4). `sound-engine.js:746` `PRESETS` gains `plain` (a mantel tick,
+  (`clock-templates.en.js`, §4.4). `sound-engine.js:746` `PRESETS` gains `plain` (a mantel tick,
   no chime), and `headless-sound.test.js:121-122` (which counts seventeen) follows.
 - **The clock opens on it:** `clock-host.js:345` `start: 'plain'`.
-- **The start screen** (kit, §3.2) shows the recommended template first, then the library and
-  "Open a file", then the other templates as a gallery, and the empty case last under "For
-  experts".
+- **The start screen** (kit, §3.2) is the Clock Bench prototype's start sheet.
 - **The blank's note** stops contradicting itself: `host.js:615` drops the appended "a blank
-  design, every part present"; the note is the app's word for its blank (the clock's: "No dial and
+  design, every part present"; the note is the app's word for its blank (the clock's: "no dial and
   no hands, just the movement. You add every part yourself."). Every app's blank gets the same
   fix: flights', weather's and radar's notes read as a whole sentence on their own.
 
-### 3.2 The start, laid out (kit)
+### 3.2 The start, laid out (kit): the prototype's start sheet
 
-`OrbHost.register` gains an optional `recommend` (a template key). With it, `StartFlow` draws:
+Owner ruling (2026-11-22, Q2): the clock first, the other apps later; the start must follow the
+Clock Bench prototype's sheet. That sheet (the page's `.sheet` / `.starts` / `.tpls` / `.expert`
+markup and its `openSheet`) reads, top to bottom:
 
-1. **Recommended:** that template's tile, large, with its note; one press starts from it and goes
-   straight to editing (as "New" does today, `host.js:616`).
-2. **From my designs:** the library (hub: "your drafts and themes on this hub"; site: "your
-   designs on orb-studio.net"), via `hostText` (`studio.js:34`).
-3. **Open a file:** the import, unchanged (§8.1 ruling 5: it lands in the library first).
-4. **Or start from a finished watch:** the gallery of the other templates, in the template
-   table's order.
-5. **For experts:** the blank, as a plain link with the app's note.
+- an eyebrow "New clock", the heading "What should we start from?", and the line "Every choice
+  gives you a clock that already tells the time. Change anything afterwards.";
+- **`.starts`, three cards in a row** (`1.25fr 1fr 1fr`): **Recommended · A plain clock** (its
+  thumbnail, "A dial, the twelve hours and three hands. The quickest way to a clock that's
+  yours."), **From my designs** ("Open a clock you saved on orb-studio.net, or one already on your
+  Orb."; on the hub, the hub's library), **Open a file** ("A theme or design file someone gave
+  you. It's added to your designs too.");
+- **"Or start from a finished watch"**, then **`.tpls`**: a grid of template tiles (thumbnail,
+  name, note), one press starts from that template;
+- **`.expert`**: "For experts: **Start with an empty case** no dial and no hands, just the
+  movement. You add every part yourself." and, at the right, **Keep what I have**.
 
-Without `recommend` the start is today's (ruling 4's order), so flights, weather, radar and
-pomodoro do not change until each gets its pass. This amends ruling 4 for an app that opts in
-(Owner question 2).
+`OrbHost.register` gains an optional `recommend` (a template key). With it, `StartFlow` draws that
+sheet in place of today's four choices:
+
+1. The recommended card is the `recommend` template; one press starts from it and goes straight
+   to editing (as "New" does today, `host.js:616`). The prototype names a design started from the
+   plain clock "Untitled clock", not the template's name; the words file carries that default
+   name.
+2. From my designs opens the library list (today's `pick === 'library'` panel, `studio.js:278-292`),
+   worded through `hostText` (`studio.js:34`).
+3. Open a file is today's import (§8.1 ruling 5: it lands in the library first).
+4. **The gallery shows the app's templates other than the recommended one, in a random order**,
+   shuffled each time the sheet opens: every current preset (about 18 for the clock, however many
+   there are). My reading of "picked at random from the current presets" is "all of them, shuffled";
+   if greg meant a random handful, it is one number in the host (`gallery: n`).
+5. The empty case is a quiet button in the experts line; Keep what I have closes the sheet (§3.3;
+   on the very first start, before any design was chosen, it is not drawn).
+
+The shuffle is the host's (`Math.random`, not stored); a suite seeds it. Without `recommend` the
+start is today's (ruling 4's order), so flights, weather, radar and pomodoro do not change until
+each gets its pass. Ruling 8.1.4 is amended for an app that opts in (owner, 2026-11-22).
 
 ### 3.3 Change 2: one reset per part, and Start over…
 
@@ -151,8 +174,9 @@ the start screen over the current design and changes nothing until a choice is m
 
 - The host keeps the design it had (`before`) and the start screen gains **"Keep what I have"**,
   which closes it and puts `before` back with no history step.
-- Picking the recommended template or a gallery tile from Start over… is **one undo step**, the
-  theme's name kept (Owner question 10). It does not call `ses.restart()`: Undo brings the
+- Picking the recommended template or a gallery tile from Start over… is **one undo step** (the
+  prototype says "Started from <template>. Undo brings back what you had."). Whether the theme's
+  name is kept is **open** (Owner question Q10). It does not call `ses.restart()`: Undo brings the
   previous design back. (A tile press on the first start, before any design was chosen, keeps
   today's behaviour.)
 - Opening a library entry or importing a file switches documents, as today. A dirty design is
@@ -210,7 +234,7 @@ from the verdict's numbers.
 **Counting truthfully.** The cap counts live rows, and a hand that casts a shadow is two (its twin,
 `stack.js:434`). "24 moving parts" would be wrong for any watch with shadows (three shadowed hands
 read 6 of 24), so the words say **moving layers** and the counter's tip says a shadow is a layer
-of its own (Owner question 3).
+of its own (owner ruling, 2026-11-22: "moving layers").
 
 **Engine names as grey tags.** A field or a layer row whose plain name differs from the engine's
 shows the engine's name beside it in grey (`ui-mut`, smaller). The tag never comes from Zion's
@@ -221,10 +245,17 @@ is not drawn.
 
 ### 3.5 Change 5: the look through tokens
 
-- **`studio@1/tokens.css`** (Zion's) holds the editor's tokens, light and dark. The hosted page
-  loads it after `ui@1/ui.css` (`page.html`), so it overrides `ui@1`'s tokens on the editor page
-  only. The hub's own page keeps `web/app.css`, and `runtime_test.go:314` keeps holding `ui@1`
-  equal to it (Owner question 4).
+- **One token set for the editors and Orb Manager** (owner ruling, 2026-11-22, Q4): Zion's tokens
+  restyle the hub's own pages too, light and dark, with the same look and feel as the editor.
+  **`ui@1/tokens.css`** (Zion's) is the one file that defines them. The editor page
+  (`host@1/page.html`) and the hub's page (`web/index.html:7`, before `app.css`) both link
+  `/runtime/ui@1/tokens.css`; the `:root` token blocks in `ui@1/ui.css:5-7` and `web/app.css:1`
+  are removed, so there is one definition and nothing to drift.
+- **The test that holds them equal stays, in a stronger form.** `runtime_test.go:298-322` (`TestUISheetTokensAreTheHubsOwn`) today holds
+  `app.css`'s nine tokens equal to `ui.css`'s. It becomes: both pages link `tokens.css`; no other
+  sheet of either page (`app.css`, `ui.css`, `studio.css`, `page.html`'s inline style) defines a
+  kit token in a `:root` block; and every `var(--x)` either page reads is defined in `tokens.css`
+  for both themes.
 - **First values: the prototype's.** Light: paper `#f5f5f4`, paper-2 `#ebebea`, card `#ffffff`,
   ink `#2a2622`, ink-2 `#5c5a57`, ink-3 `#8a8885`, line `#e0e0df`, line-2 `#cfcfce`, accent
   (terracotta) `#a65e3f`, accent-ink `#9a330a`, good `#3d7a4f`, warn `#a8741a`, bad `#a3392a`,
@@ -240,17 +271,26 @@ is not drawn.
   --good-bg --warn-bg --bad-bg --r --r-pill --shadow --display`.
 - **The literals go** (greg's code, Zion's values): `studio.css`'s 22 literal colours, `studio.js`'s
   16, `host.js`'s one, `clock-host.js`'s CSS literals, `clock-logic.js`'s `on()` and `stepOpts`
-  colours become tokens or classes (`.on` rather than `bg:'#1f3a5f'`). Exceptions, kept literal and
+  colours become tokens or classes (`.on` rather than `bg:'#1f3a5f'`); on the hub's pages,
+  `web/app.css`'s 68 literal colours, and any inline colour in `app.js`/`tabs.js` and
+  `index.html`, the same way (the hub's pages have been dark only; they gain the light theme). Exceptions, kept literal and
   listed in the lint's allowlist: design colours (the palettes `S.INKS`/`S.PALETTES`,
   `studio.js:545-555`; dial swatches), and the glass's black (the orb is black whatever the page).
 - **Radii** become `var(--r)` (and `--r-pill` for chips and the switch), so "square corners" is
   one value.
-- **Inter** (and the prototype's Geist Mono) are vendored into `fonts@1` (`runtime/vendor/fonts/`,
-  `fonts.css`, `MANIFEST.json`), OFL 1.1; the hub carries them, the orb never does (Owner
-  question 6).
-- **Dark mode** follows `prefers-color-scheme`; the top bar's "Dark mode" switch sets
-  `data-theme` on the page root and remembers it per browser (`orb.ui.theme`), guarded like the
-  palette key (`studio.js:556-558`), so a browser without storage just follows the system.
+- **The faces are shared kit assets** (owner ruling, 2026-11-22, Q6): Inter and Geist Mono (OFL
+  1.1) are vendored into `fonts@1` (`runtime/vendor/fonts/`, `fonts.css`, `MANIFEST.json`) as the
+  UI faces every theme editor and Orb Manager's pages can rely on, named by the tokens (`--sans`,
+  `--display` = Inter, `--mono` = Geist Mono). They are the kit's, not the clock's; the hub carries
+  them, the orb never does. The design typefaces (`fonts.css`'s 107 faces) are unchanged.
+- **Dark mode.** The prototype is light unless you choose dark (its `setTheme`); the kit does the
+  same. The switch ("Dark mode" / "Light mode") sets `data-theme` on the page root and is
+  remembered per browser (`orb.ui.theme`), guarded like the palette key (`studio.js:556-558`), so
+  a browser without storage shows light. The hub and its editors live on different origins (the
+  editor's own origin, `editororigin.go`), so one origin's storage does not reach the other: the
+  hub passes its choice to the editor it opens (`?ui=dark` in the editor's address, and a
+  `theme.ui` message to an editor already framed), and the editor's switch tells the hub back the
+  same way, so it is one switch.
 
 ### 3.6 Change 3: work survives a refresh (autosave as a library draft, kit)
 
@@ -274,16 +314,20 @@ theme's name), and the Edit door (`?theme=`, the card theme's name). It is never
 template or the blank. So autosave never writes onto an entry this window did not open or make:
 
 - **A fresh start** (template, recommended, blank) writes nothing until its first change (the
-  design's key differs from the key it started with). The first autosave then picks a **free
-  name**: the design's own name when the library holds no entry under it, else the next free
-  "<name> 2", "<name> 3" (the rule `api.renameSuggest`, `session.js:490`, already makes); the
-  title bar's name becomes it, the status says once "Kept as “A plain clock 2” in your library",
-  and `api.entry` is set. A theme named "A plain clock" from last month is never overwritten by a
-  new plain clock.
+  design's key differs from the key it started with). **What it writes then is OPEN** (Owner
+  question Q1b). The constraint is ruled: **autosave never accumulates entries** (greg: "absolutely
+  not … Save the last state only and maybe the undo side cart. We want the actions to be saved
+  not the state that can be replayed."). The free-name draft this spec first proposed (a new
+  "<name> 2" entry per fresh start) is withdrawn. Whatever answers Q1b must keep, at most, the last
+  state per window's work, perhaps with its undo history ("the actions"), and must never overwrite
+  an entry this window did not open (a theme named "A plain clock" from last month is never
+  overwritten by a new plain clock). Until Q1b rules, a fresh start's work is autosaved only once
+  the owner gives it a library entry (Save to library, or Send), and the indicator reads "Not saved
+  yet — Save to library to keep it".
 - **A rename in the title bar** while `api.entry` is set: after the name pauses, the draft is
   saved under the new name. If the old entry was a pure draft that this window's autosave
   created, it is forgotten (`/api/library/forget?what=draft`): a rename of my own new draft is a
-  move. If the old entry was a theme, or a draft that existed before this window opened it, it is
+  move (pending Q1b: a move must not leave a second entry behind). If the old entry was a theme, or a draft that existed before this window opened it, it is
   left as it was, and the new name is a new entry (a Save As, as `saveEntry`'s rename path does
   today, `session.js:584-591`). A new name that is already another entry is not written: the
   status says so and autosave waits for a free name.
@@ -339,7 +383,7 @@ gains an optional `rev` (the draft's `at`, which `/api/library/entries` already 
 entry's `draft`, `designs.go:93-100`, `libentries.go:46-51`; a save answers its new `at`): a save whose `rev` is older than the draft on disk is refused 409. Autosave
 sends the `rev` it last read or wrote; on a 409 it stops and asks: "“Sectional” was changed in
 another window. Open that version / Keep mine as a copy (“Sectional 2”)". An explicit Save keeps
-today's overwrite. The site needs the same check (Owner question 1).
+today's overwrite. The site needs the same check (owner ruling Q1a: asked of orb-os-net now).
 
 **The site.** The site keeps every version of a design (pruned to the last 10 plus pins,
 `docs/specs/h3-design.md:308`). An autosave every few seconds as a version would flush named and
@@ -348,7 +392,7 @@ design's **working draft in place**: the session passes `&autosave=1` and the si
 current version rather than adding one; an explicit Save, a Send and a named version (item 19)
 add versions as today. That is orb-os-net work, outside this repository: this spec fixes the
 contract, and until the site answers `autosave=1` the session autosaves only on the hub (`kind
-hub`) and the site shows "Save to keep your work" (Owner question 1).
+hub`) and the site shows "Save to keep your work" (owner ruling Q1a: both asked of orb-os-net now, one small slice, so the site gets autosave in the same release as the hub).
 
 **Named versions (item 19, `clock-yes-items-design.md`).** Autosave writes only the working
 draft; it never writes, renames or deletes a named version, and a named version is never a
@@ -362,57 +406,82 @@ from then on autosave writes the draft, never the version.
 | | Hub (`kind hub`) | Site (`kind web`) |
 |---|---|---|
 | store | `<library root>/designs/<app>/` (K9), one file per name | the site's design store |
-| route | `POST /api/design/save?app=&name=&rev=` | `POST /studio-api/design/save?…&id=&autosave=1` |
+| route | `POST /api/design/save?app=&name=&rev=&autosave=1` (the flag tells an autosave from an explicit Save, which makes a version once item 19 lands; until then the hub ignores it) | `POST /studio-api/design/save?…&id=&autosave=1` |
 | art | inline | by hash, uploaded once |
 | reload | `?entry=<name>` | the design's id |
-| conflict | `rev` refused 409 (this spec) | the site's own check (Owner question 1) |
-| versions | none on the hub today | autosave updates the current version in place |
+| conflict | `rev` refused 409 (this spec) | the site's own check (asked of orb-os-net, Q1a) |
+| versions | none today; with item 19, 10 per entry in total, pins included, made by explicit saves and sends, never by autosave | autosave updates the current version in place |
 
 ## 4. The files Zion owns, and the plumbing
 
-### 4.1 Data files: one strict shape
+### 4.1 Data files: their form is OPEN (Owner question Q5)
 
-Each of Zion's files is a `.js` file of exactly this shape, so `editor.go:744` loads it as a
-module and the hub, the site and the migration runner need no change:
+greg wants to understand the data files before ruling their form. What is fixed whatever the form:
+each of Zion's files holds data only (no code), one file per kind, app and locale; the hub, the site
+and the migration runner must load it before the editor's first draw; the lint (§4.5) refuses
+anything that is not that data; and the steps below are written so only P1-1's loader depends on
+the form. The two forms, side by side:
 
-```
-(window.OrbData = window.OrbData || {})["<kind>:<app>"] = { …JSON… };
-```
+| | (a) a strict `.js` data file | (b) a `.json` file |
+|---|---|---|
+| what it looks like | `(window.OrbData = window.OrbData \|\| {})["words:clock@en"] = { …JSON… };` and nothing else but `//` comment lines | the JSON object alone |
+| how it loads | listed in `editor.json`'s `module` before `clock-logic.js`; `editor.go:744` already loads a plain `.js` module, so the hub, the site and the runner need no change | the host fetches it before mounting (async boot); `editor.go:744-748` would need to accept a data member, and the site's and the runner's serving of a non-module member is not verified from this repository |
+| can it run code? | a browser would run it, so the lint refusing any other shape (the part between `= ` and the final `;` must be one `JSON.parse`-able object) is what makes it data, and the lint gates every release | no: a fetch never runs it |
+| editing it | JSON inside one fixed line of wrapper | plain JSON |
 
-- `<kind>` is `words`, `depth` or `templates`; `<app>` the slug (`clock`, or `kit` for the kit's
-  own words). The part between `= ` and the final `;` must be one JSON object (`JSON.parse`
-  takes it); the file holds nothing else but `//` comment lines above it. The lint (§4.5)
-  refuses any other shape, so the file is data even though a browser runs it.
-- Why not `.json` fetched: a `.json` member is not a module (`editor.go:744`), a fetch is async
-  (the host would wait before its first draw), and the site's and the runner's serving of a
-  non-module member is unverified. Owner question 5.
-- The clock's files are listed in `editor.json`'s `module` **before** `clock-logic.js`. The kit's
-  words file is a fixed `<script>` in `page.html` after `studio.js`, and `runtime_test.go:33`'s
-  file list gains it and `tokens.css`.
+The kit's own files are fixed `<script>` (a) or fetched (b) from `page.html`, and
+`runtime_test.go:33`'s file list gains them and `ui@1/tokens.css`. Below, file names are written
+as `.js` for (a); under (b) each is the same name with `.json`.
 
-### 4.2 The words file
+### 4.2 The words files: keys now, one file per language, English the default
 
-`apps/clock/editor/clock-words.js` (`words:clock`) and
-`tools/orb-manager/web/runtime/studio@1/words.js` (`words:kit`):
+Owner ruling (2026-11-22, Q7): **every user-facing string** of the editors moves into the words
+files now, including the engine's and the baker's refusals and `theme@1/session.js`'s messages,
+structured for internationalisation: keys, one locale file per language, English the default, no
+translation now.
+
+- **Files:** `apps/clock/editor/clock-words.en.js` (`words:clock@en`) and
+  `tools/orb-manager/web/runtime/studio@1/words.en.js` (`words:kit@en`, the kit's own: `host@1`,
+  `studio@1`, `theme@1`, `baker@1`'s refusals). A later `clock-words.de.js` is a translation: the
+  lookup takes a locale (`OrbStudio.words(app, locale)`, default `en`) and falls back key by key to
+  `en`, counting each fallback so a translation's gaps are visible. Which locale a page uses (the
+  browser's, a setting) is not decided now: every page is `en`.
+- **Entries:**
 
 ```
 { "comp.flare":   { "text": "Logo or words", "hint": "Printed or applied text, a logo or a mark" },
   "fit.r6":       { "text": "Your Orb can animate {cap} moving layers. This would make {next}." },
-  "lib.empty":    { "text": "Nothing saved yet. …", "web": "Nothing saved yet. …" } }
+  "lib.saved":    { "text": { "one": "{n} saved design", "other": "{n} saved designs" } },
+  "lib.empty":    { "text": "Nothing saved yet. …", "web": "Nothing saved yet. …" },
+  "bake.art-lost":{ "text": "The picture “{name}” has not loaded, so this design cannot be baked yet." } }
 ```
 
 - **Keys** are `[a-z0-9]+(\.[a-z0-9-]+)+`, greg's (code names them); **values** are Zion's.
   `hint` becomes the tooltip; `web` is the site's variant (`hostText`, `studio.js:34`).
+- **Whole sentences, never fragments.** A sentence assembled in code (`'Reset ' + name`,
+  `'Press Reset again to put “' + d.name + '” back to ' + baseName`, `host.js:536`) becomes one
+  entry with placeholders, because word order differs between languages. Plurals are entries
+  with `one`/`other` (and whatever forms a language needs), chosen with `Intl.PluralRules` for the
+  locale; numbers, sizes and times are formatted with `Intl` for the locale (`sizeWords` today
+  writes `toLocaleString('en-US')`, `studio.js:355`).
 - **Placeholders** `{name}` are filled from the call's values; a placeholder the call did not
-  pass is a lint failure in the walk (§4.5) and renders as nothing at runtime, never as `{name}`.
+  pass is a failure in the walk (§4.5) and renders as nothing at runtime, never as `{name}`.
 - **Families:** a key built from an engine table (`comp.<type>` for each `COMP_TYPES` key,
   `cadence.<k>` for `CADENCES`, `path.<k>` for `MOTION_PATHS`, `layer.<kind>` for `stack.js`'s
-  kinds) is declared by the code with the table it walks (`W.family('comp', E.COMP_TYPES)`), so
-  the suite knows every member it must find, and a new engine type with no words fails the
-  suite.
-- **What stays out:** design content (a template's own words, a new flare's default text, the
-  engine's bake refusals in `watch-engine.js`), which is engine data or engine messages (Owner
-  question 7). Template names are Zion's but live in the template table (§4.4).
+  kinds, `style.<k>` for `HAND_STYLES`) is declared by the code with the table it walks
+  (`W.family('comp', E.COMP_TYPES)`), so the suite knows every member it must find, and a new
+  engine type with no words fails the suite.
+- **Refusals become codes.** Today the baker refuses with English in `throw new Error(…)` (300
+  sites in `baker@1/orbtheme-baker.js`), the session with English in `say(…)` and `Error`s (73
+  `say(` calls and 9 throws in `theme@1/session.js`), and the clock with English status lines.
+  Each refusal becomes `{code, vars}` (an `Error` whose `code` is a words key and `vars` its
+  values; its `message` stays the English text, so a caller that only prints `message` still
+  reads), and the page renders it through the words. The suites match **codes**, not text, so a
+  rewording or a translation never breaks a suite. The Python mirrors (`theme_schema.py`) keep
+  their own messages: they are not user-facing in an editor.
+- **Design content stays out:** a template's own design (its flare texts, the `LUNA` on a dial), a
+  new flare's default words, and anything else the bake prints are the design's, not the UI's.
+  Template names and notes are Zion's and live in the template table (§4.4).
 
 **The lookup (kit, `studio.js`).** `OrbStudio.words(app)` returns `W`:
 
@@ -420,8 +489,10 @@ module and the hub, the site and the migration runner need no change:
   `{key, text, hint, tag}`;
 - a **missing key** answers the key in angle quotes (`‹comp.flare›`), never throws and never
   falls back to a hidden English copy, and is counted (`W.missing()`), so the walk fails on it;
-- the kit's own sentences look up `words:kit`; an app's `words:<slug>` may override a kit key
-  for that app (the clock's start-screen wording), and nothing else.
+- the kit's own sentences look up `words:kit@<locale>`; an app's `words:<slug>@<locale>` may
+  override a kit key for that app (the clock's start-screen wording), and nothing else;
+- `W.error(e)` renders a refusal `{code, vars}` (§4.2), and an error without a code (a browser's
+  own, a network failure) as its message inside the kit's "Something went wrong: {why}".
 
 **fieldKit takes label objects.** Every builder (`Rg`, `Sl`, `Co`, …; `studio.js:1039-1140`)
 accepts a string (today's apps, unchanged) or a label object; `mk` then sets `field.key`,
@@ -436,7 +507,7 @@ swatches still behave.
 
 ### 4.3 The depth table
 
-`apps/clock/editor/clock-depth.js` (`depth:clock`):
+`apps/clock/editor/clock-depth.js` (`depth:clock`; not per locale):
 
 ```
 { "hand":    { "look": ["hand.style", "hand.colour", "hand.length"],
@@ -457,23 +528,29 @@ swatches still behave.
 
 ### 4.4 The template table
 
-`apps/clock/editor/clock-templates.js` (`templates:clock`):
+`apps/clock/editor/clock-templates.en.js` (`templates:clock@en`; names and notes are words, so
+they are per locale):
 
 ```
 { "recommend": "plain",
-  "show": [ { "key": "plain",   "name": "A plain clock", "note": "A dial, the twelve hours and three hands." },
-            { "key": "station", "name": "Station",       "note": "Railway clock · stops at 12" } ] }
+  "names": { "plain":   { "name": "A plain clock", "note": "A dial, the twelve hours and three hands. The quickest way to a clock that's yours.", "untitled": "Untitled clock" },
+             "station": { "name": "Station",       "note": "Railway clock · stops at 12" } } }
 ```
 
-- It chooses which engine presets the start shows, in what order, under what name and note. It
-  cannot add a design (a key must be a `PRESETS` key) and hiding a preset deletes nothing: a
-  design whose base is a hidden template still opens, resets and rebakes, because `check`
-  (`clock-host.js:337`) and `baseOf` (`host.js:120`) read `E.template`, never the table.
-- `clock-host.js`'s `templates` getter (`:339-344`) walks `show` instead of `PRESETS`;
+- It names the recommended template and gives every template its name and note. **The gallery's
+  order is random** (owner, 2026-11-22, §3.2), so the table orders nothing, and it hides nothing:
+  the gallery shows every current preset but the recommended one. It cannot add a design (a key
+  must be a `PRESETS` key).
+- A preset with no entry shows the engine's own `name` and `blurb` (`watch-engine.js:988-…`) and
+  the walk fails, so a new preset gets its words in the same change.
+- A design's base is read through `E.template`, never the table: `check` (`clock-host.js:337`)
+  and `baseOf` (`host.js:120`).
+- `clock-host.js`'s `templates` getter (`:339-344`) takes names and notes from the table;
   `recommend` feeds the host's `recommend` (§3.2).
 - A template's name is also the default theme name of a design started from it (`host.js:114-117`
-  builds `d.name` from the template). That is intended: a renamed template names new designs
-  differently, and the same design still bakes the same bytes (§8).
+  builds `d.name` from the template), except where the entry gives an `untitled` name (the plain
+  clock's "Untitled clock", as the prototype names it). A renamed template names new designs
+  differently; the same design still bakes the same bytes (§8).
 
 ### 4.5 The proofs: a words, depth, token or template edit cannot break a bake
 
@@ -486,23 +563,24 @@ Three layers, each a command in `make check-editor`:
    text, `studio.js` has no `dangerouslySetInnerHTML`, and the suite also renders a hostile
    `<img onerror>` string and finds it as text); depth tags only `look`/`fine`; no key in two
    depths; a `look` of at most 5; template keys that exist in `PRESETS`, no duplicates, a
-   `recommend` among `show`; for `tokens.css`: only `:root`, `:root[data-theme=dark]` and
-   `@media (prefers-color-scheme: dark)` blocks, only custom properties, every kit token present in
+   `recommend` that is a `PRESETS` key; a locale file for every kind that has words (`en` at least),
+   no key in a translation that `en` lacks; for `ui@1/tokens.css`: only a `:root` and a `:root[data-theme=dark]` block (the
+   theme is the switch's, light by default), only custom properties, every kit token present in
    both themes, every colour token parsing as a colour, no `url(`, `@import` or `expression`,
    and text against background contrast at least 4.5:1 (fg/bg, mut/bg, fg/card, the primary
    button's text on `--prim`).
 2. **The walk** (`apps/clock/editor/_selftest/headless-words.test.js`, node): drives the clock
    through every step, tab, part kind, selection and fold (the walker `headless-flow` already
    has) and checks: no `‹missing›` key drawn, no `{placeholder}` left, every family member
-   found, every depth-table key is a field that exists in its pane, every field has a key (Owner
-   question 8), and every engine-named entity shows its engine tag. It then **rewords
+   found, every depth-table key is a field that exists in its pane, every field has a key (owner
+   ruling Q8, needed for translation), every refusal the walk provokes carries a code, and every engine-named entity shows its engine tag. It then **rewords
    everything** (every value replaced by a different lint-valid string) and checks the same walk
    still passes and every inherit link and swatch still behaves.
 3. **The bake** (`bake-parity.js --scramble`, Chromium): packs the editor as today
    (`bake-parity.js:235-238`), bakes every case, then replaces the region's words, depth,
    template and token files with hostile but lint-valid ones (every string a long right-to-left
-   and emoji mix, every field in Look, then every field in Watchmaker, the templates reversed with
-   only one shown, the dark tokens in the light block), bakes every case again, and asserts **the
+   and emoji mix, a second locale file with every key, every field in Look, then every field in
+   Watchmaker, another recommended template, the dark tokens in the light block), bakes every case again, and asserts **the
    geometry and art regions byte for byte** (the comparison `bake-parity.js` already makes between
    its two runs, commit `bcdc6d77`) and the design region's JSON equal once its `made` timestamp
    (`session.js:757`) is removed.
@@ -560,22 +638,25 @@ orb-studio.net loads editors only from gorb-os releases (Bench page, "One road t
 | An **unknown depth tag** (`"advanced"`) | its keys draw in Watchmaker | the lint fails |
 | A depth key that **names no field**, or one key in two depths | ignored / the shallower wins | the walk fails / the lint fails |
 | A **Look of six** | drawn | the lint fails (at most 5) |
-| A **field with no key** (a new engine field with a plain string label) | drawn in Watchmaker | the walk fails (Owner question 8) |
+| A **field with no key** (a new engine field with a plain string label) | drawn in Watchmaker | the walk fails (owner ruling Q8) |
 | A **token with an invalid colour** (`--accent: #12345z`) | the browser drops the declaration; the kit token from `ui@1` shows | the lint fails naming the token |
 | A **missing token** in the dark block | the light value shows in dark | the lint fails |
 | A token pair **below 4.5:1** contrast | drawn | the lint fails naming the pair |
 | A tokens file with a **selector** (`.st-lr{display:none}`) or `url(` | could hide a control / fetch | the lint fails |
-| A **template list naming a missing template** | the tile is left out | the lint fails naming the key |
-| A `recommend` that is **not shown**, or an empty `show` | the first shown / every preset in key order | the lint fails |
-| A design whose base is a **hidden template** | opens, resets, rebakes as before | the walk opens one |
+| A **template table naming a missing template** (in `names` or as `recommend`) | the entry is ignored; a missing `recommend` falls back to today's four choices | the lint fails naming the key |
+| A **preset with no entry** in the table | the engine's own name and blurb | the walk fails naming the preset |
+| The gallery's **shuffle** | every preset but the recommended once, in a new order each open | `headless-host` with a seeded random: all present, none twice, order changes |
+| A **translation** missing keys, or with a key `en` lacks | the `en` text per missing key, counted / ignored | the lint lists the gaps / fails |
+| A **sentence built from fragments** in code | reads wrong in another language | review; the walk's reword pass shows a fragment as two separate words entries |
+| A **refusal without a code** | its English message inside "Something went wrong: …" | the walk fails naming the refusal |
 | **Reset** of a part whose id the template uses for **another type** | the type's defaults | `headless-reset` case |
 | **Reset** after starting from the **empty case** | the defaults the part was added with | `headless-reset` case |
 | **Start over… then Keep what I have** after previewing tiles | the design as it was, no history step | `headless-host` case |
 | **Start over… then a library entry** with unsaved changes | asks first | `headless-host` case |
 | Rewording **"Same as dial"** | the link still follows the dial | the walk's reword pass |
-| **Dark mode** with no browser storage | follows the system | `headless-studio` case with a throwing `localStorage` |
+| **Dark mode** with no browser storage | light, the default; the hub's choice still reaches the editor by its address | `headless-studio` case with a throwing `localStorage` |
 | Autosave: a **fresh template start, never edited** | nothing written | `headless-session` case |
-| Autosave: a fresh start whose **name is already an entry** (a theme) | a free name ("… 2"), the theme untouched | `headless-session` case against `fake-hub.js` |
+| Autosave: a **fresh start** with changes and no library entry | nothing written until it has an entry (Q1b open); never a new entry of autosave's own; a theme of the same name untouched | `headless-session` case against `fake-hub.js` counts entries before and after |
 | Autosave: **rename** of a draft this window made / of a theme | a move / a new entry, the theme left | `headless-session` cases |
 | Autosave: **rename onto another entry's name** | not written, said | `headless-session` case |
 | Autosave: a **refused name** (`NAME_CHARS`) | not written, "Not saved: …", no sheet | `headless-session` case |
@@ -600,28 +681,47 @@ above the last release tag). Steps touching `page.html`, `runtime_test.go`'s lis
 fonts also run `make check-hub` and `make check-web` (the site's smoke over the release's
 editors).
 
-**P1-1 Words plumbing (kit).** `OrbStudio.words`, the data shape, label objects in `fieldKit`,
-the grey tag in `FieldRow` and `layerRows`, inherit by value, `data-lint.js`, an empty
-`studio@1/words.js` loaded by `page.html`, `runtime_test.go`'s list.
+**What waits on an open question.** P1-1's loader waits on Q5 (the data files' form); every
+later step reads words through the lookup and does not care. P1-8b's fresh-start rule waits on
+Q1b; the rest of P1-8b does not. Q10 (the name on Start over…) is one line of P1-7.
+
+**P1-1 Words plumbing (kit).** `OrbStudio.words(app, locale)` with the `en` fallback and plural
+forms, the data form Q5 rules, label objects in `fieldKit`, the grey tag in `FieldRow` and
+`layerRows`, inherit by value, `W.error` for coded refusals, `data-lint.js`, an empty
+`studio@1/words.en.js` loaded by `page.html`, `runtime_test.go`'s list.
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-words.test.js` (new: lookup,
-  missing key, placeholders, kit/app override, label objects, tags drawn and not drawn, inherit by
-  value with reworded labels, a hostile string drawn as text)
+  missing key, placeholders, plurals for `en` and for a test locale with three forms, the
+  key-by-key fallback and its count, kit/app override, label objects, tags drawn and not drawn,
+  inherit by value with reworded labels, a coded refusal rendered, a hostile string drawn as text)
 - `node tools/orb-manager/web/runtime/_selftest/data-lint.js` (passes on the tree; and on each
   hostile fixture in `_selftest/data-lint-fixtures/` it fails with the named reason)
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-studio.test.js` (unchanged
   checks green: string labels still work)
 - `make check-hub`, `make check-editor`
 
-**P1-2 The kit's own words.** Every sentence of `host.js`, `studio.js`'s `StartFlow`,
-`libraryRows`, modals and `RenderPanel` moved into `words:kit` **unchanged** (English as it is);
-the fit becomes the click-through panel (code), still in today's words.
+**P1-2 The kit's own words.** Every sentence of `host.js`, `studio.js` (`StartFlow`,
+`libraryRows`, modals, `RenderPanel`, the pickers' messages) and `theme@1/session.js` (its 73
+`say` lines and 9 throws, as codes) moved into `words:kit@en` **unchanged** (English as it is),
+fragments joined into whole sentences; the fit becomes the click-through panel (code), still in
+today's words.
 - `node headless-words.test.js` gains a snapshot: every text the kit drew before the step (a
   list captured from `8ce86ca9` and committed as `_selftest/kit-text-before.json`) is drawn
   identically after it
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-host.test.js`,
-  `node headless-studio.test.js`, `make check-editor`, `make check-web`
+  `node headless-session.test.js` (its message checks now by code), `node headless-studio.test.js`,
+  `make check-editor`, `make check-web`
 
-**P1-3 The clock's words, part 1, and the suites by key.** `clock-words.js` for the Dial, Parts
+**P1-2b The baker's refusals as codes.** `baker@1/orbtheme-baker.js`'s 300 `throw new Error(…)`
+become coded refusals (`code`, `vars`, the English `message` kept) with their entries in
+`words:kit@en`; the runtime and clock suites that match a refusal's text match its code.
+- `cd tools/orb-manager/web/runtime/_selftest && node headless-test.js` (all runtime suites,
+  refusals by code; a check that every `throw` in the baker carries a code that `words:kit@en`
+  has)
+- `python3 tools/verify_js_bake.py --rows` (the baker's rows unchanged against the shipped reader)
+- `cd apps/clock/editor/_selftest && PY=python3 node bake-parity.js` (the refusal case, "a design
+  whose dial picture cannot decode", refuses by code), `make check-editor`, `make check-web`
+
+**P1-3 The clock's words, part 1, and the suites by key.** `clock-words.en.js` for the Dial, Parts
 and hand panes, the catalogue, `stack.js`'s labels and the families (`comp`, `cadence`, `path`,
 `layer`); the suites' `label === '…'` lookups become key lookups; `bake-parity.js --scramble`.
 Text unchanged (snapshot as P1-2).
@@ -632,13 +732,15 @@ Text unchanged (snapshot as P1-2).
 - `make check-editor`, `make_factory_apps.py`, `make check-apps`
 
 **P1-4 The clock's words, part 2.** Movement, Finish (light, case, sound), Render, the Mechanical
-switch, the R-messages and the clock's status lines; the walk's "every field has a key" turns on.
+switch, the R-messages, the clock's status lines and the clock engine's own user-facing sentences
+(`watch-engine.js`, `stack.js`'s move refusals R1–R7, `sound-engine.js`), as codes where they are
+refusals; the walk's "every field has a key" and "every refusal has a code" turn on.
 - `node headless-test.js`, `node headless-words.test.js`, `node bake-parity.js --scramble`,
   `make check-editor`, `make check-apps`
 
-**P1-5 Owner words (Zion's first change: data only).** §3.4's table applied to `clock-words.js`
-and `studio@1/words.js`.
-- `git diff --stat 8ce86ca9.. -- . ':!apps/clock/editor/clock-words.js' ':!tools/orb-manager/web/runtime/studio@1/words.js' ':!apps/clock/clock.orbapp' ':!apps/clock/version.txt' ':!tools/orb-manager/apps'`
+**P1-5 Owner words (Zion's first change: data only).** §3.4's table applied to
+`clock-words.en.js` and `studio@1/words.en.js`.
+- `git diff --stat 8ce86ca9.. -- . ':!apps/clock/editor/clock-words.en.js' ':!tools/orb-manager/web/runtime/studio@1/words.en.js' ':!apps/clock/clock.orbapp' ':!apps/clock/version.txt' ':!tools/orb-manager/apps'`
   over this step's own commit range is empty (the step changes only words and the repack)
 - `node headless-words.test.js` (the R6 sentence draws "{cap} … {next}" filled; the engine
   tags R6, R8, Flare, Opening, Subdial, Wheel, Cutout, Index, Rendered display, Stop-to-go,
@@ -646,11 +748,13 @@ and `studio@1/words.js`.
 - `node bake-parity.js --scramble`, `make check-editor`, `make check-apps`
 
 **P1-6 Start with a clock that tells the time.** `PRESETS.plain` and its sound mapping,
-`clock-templates.js`, the templates getter, `start: 'plain'`, the host's `recommend` and the new
-start layout, the blank note fixed in every app.
-- `cd apps/clock/editor/_selftest && node headless-test.js host` (the start offers plain first;
-  a press starts editing a design with three hands, the hour print and a fit verdict; the empty
-  case under For experts; a hidden template's design opens)
+`clock-templates.en.js`, the templates getter, `start: 'plain'`, the host's `recommend` and the
+prototype's start sheet (§3.2: the three cards, the shuffled gallery of every other preset, the
+experts line with Keep what I have), the blank note fixed in every app.
+- `cd apps/clock/editor/_selftest && node headless-test.js host` (the sheet's order and words as
+  the prototype's; a press on A plain clock starts editing "Untitled clock" with three hands, the
+  hour print and a fit verdict; the gallery holds every preset but plain once each, shuffled by a
+  seeded random; the empty case in the experts line)
 - `node headless-test.js sound` (eighteen presets mapped)
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-host.test.js` (an app with no
   `recommend` draws today's four choices in ruling 4's order)
@@ -677,15 +781,17 @@ commit) is the reference.
   older one is refused and the file is untouched)
 - `make check-hub`
 
-**P1-8b Autosave as a library draft (kit).** `api.entry`, the free-name rule, the debounce and
-bound, one write in flight, the leave flush and the leave question, the retry ladder, the 409
+**P1-8b Autosave as a library draft (kit).** `api.entry`, the debounce (2 s) and bound (15 s;
+5 s for a document over 2 MB, measured on the hub first: owner ruling Q1c), the fresh-start rule
+as Q1b rules it (never an entry of autosave's own), one write in flight, the leave flush and the leave question, the retry ladder, the 409
 question, the `saved` slot in `TopBar`, the address naming the entry, the start screen's "Carry
 on", every never-case; the site path behind its `autosave=1` contract (off until the site
 answers it).
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-session.test.js` (every autosave
   row of §6 against `fake-hub.js` with a fake clock; storage spies prove no `localStorage` or
-  `sessionStorage` write in any of them; mutants: no debounce, no bound, a write onto a theme on a
-  fresh start, a retry that writes to storage, autosave during Rebake all — each caught)
+  `sessionStorage` write in any of them; the library's entry count never grows from autosave alone;
+  mutants: no debounce, no bound, a write onto a theme on a fresh start, a new entry made by
+  autosave, a retry that writes to storage, autosave during Rebake all — each caught)
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-host.test.js` (the indicator's
   states; the address carries `?entry=` after the first write; a reload with it reopens the draft)
 - `cd apps/clock/editor/_selftest && node headless-test.js` (the clock's suites unchanged: the
@@ -694,15 +800,30 @@ answers it).
   live gate `make check-rename-live` extended with: edit a seeded design, wait, reload, find the
   edit (a real hub, a real Chromium)
 
-**P1-9 The look through tokens.** `tokens.css` with the prototype's values, the literals moved,
-radius tokens, Inter and Geist Mono vendored, the dark-mode switch, the token lint.
+**P1-9 The look through tokens: the editors.** `ui@1/tokens.css` with the prototype's values
+(light and dark), `ui.css`'s `:root` block gone, the editor-side literals moved, radius tokens,
+Inter and Geist Mono vendored into `fonts@1` as shared assets, the dark-mode switch (light by
+default), the token lint.
 - `node data-lint.js` (tokens: both themes complete, colours parse, contrast ≥ 4.5:1)
 - a literal-colour lint in `headless-studio.test.js`: no hex or `rgb(` in `studio.css`,
   `studio.js`, `host.js`, `clock-host.js` or `clock-logic.js` outside the allowlist
-- `make check-hub` (the vendored-runtime manifest; `runtime_test.go:314` unchanged and green)
+- `make check-hub` (the vendored-runtime manifest; `runtime_test.go`'s token test in its new
+  form, §3.5, holding the hub page still on its own copy until P1-10)
 - `node bake-parity.js --scramble` (tokens swapped), `make check-editor`, `make check-web`
 - a headless screenshot of the editor at 1280×720 in light and in dark from `editors-smoke.js`
   (the step adds the two shots to its output) for the owner to look at
+
+**P1-10 Orb Manager wears the same tokens.** `web/index.html` links `ui@1/tokens.css`,
+`web/app.css`'s `:root` block goes and its 68 literal colours (and any inline colour in `app.js`,
+`tabs.js` and `index.html`) become tokens, the hub's pages gain the light theme and the same
+switch, the choice handed to and from the editors (`?ui=`, `theme.ui`), and `runtime_test.go`'s
+token test in its final form: one definition, both pages linking it.
+- `cd tools/orb-manager && go test ./...` (all of it; in particular `runtime_test.go`'s `TestUISheetTokensAreTheHubsOwn` in its new form,
+  `ui_test.go`, `jscheck_test.go`: the token test, the classes every dialog uses still matched,
+  `app.css` with no literal colour outside the allowlist)
+- `make check-hub`, `make check-web`, `make check-editor-origin` (the editor opened from the hub
+  in dark shows dark, and its switch turns the hub light)
+- headless screenshots of the Orbs, Themes and Apps tabs in light and dark for the owner to look at
 
 **P2-1 Depth plumbing.** `Fields` with Look, Fine-tune and Watchmaker; `clock-depth.js` with
 every field in Watchmaker except the prototype's Look per pane; the depth lint and the walk's
@@ -730,9 +851,9 @@ driving the right pane, the Watchmaker group in Add a part, the moving counter.
 editor from the Themes tab: the start offers A plain clock first; one press gives a clock telling
 the time; Start over… then Keep what I have leaves it as it was; Reset on the minute hand of
 Skeleton puts back Skeleton's minute hand only; the fit reads "✓ Fits on your Orb" and its panel
-shows three readings; change the plain clock's dial colour, see "Saved just now", reload the
-window and find the colour still changed (and the library holding "A plain clock" as a draft);
-switch Dark mode; a Send of the plain clock reaches the orb and shows the
+shows three readings; open a library design, change its dial colour, see "Saved just now", reload
+the window and find the colour still changed, with no new entry in the library; switch Dark mode
+in the hub and find the editor dark too; a Send of the plain clock reaches the orb and shows the
 time.
 
 ## 8. What this spec costs the orb
@@ -747,56 +868,61 @@ geometry and art bytes fixed through every step.
 ## 9. Named omissions
 
 - **The site's half of autosave** (`autosave=1` in place, its conflict check): orb-os-net work,
-  contract only here (Owner question 1).
-- **Undo history across a reload:** not kept (it never was); the draft is.
+  contract only here (owner ruling Q1a: asked of orb-os-net now).
+- **Undo history across a reload:** not kept today; whether autosave keeps "the actions" (the
+  undo side cart) is part of open Q1b.
 - **Named versions** and the rest of the yes items: `clock-yes-items-design.md`.
 - **Other apps' words, depth and recommend:** the kit carries them; flights, weather, radar and
   pomodoro get their passes later, one app at a time.
-- **Translations:** the words files make them possible (a `words:clock@de` file) but none is
-  asked for.
-- **The engine's bake refusals and the session's status lines** (`theme@1/session.js`) stay in
-  code for now (Owner question 7).
+- **Translations:** the words files are structured for them (keys, one file per locale, `en` the
+  default) but none is made, and no page picks a locale other than `en` yet.
+- **Orb Manager's own pages' words** (`web/app.js`, `tabs.js`, `index.html`): restyled by P1-10,
+  but their strings are not moved into words files by this spec (Owner question Q11).
 
-## 10. Owner questions
+## 10. Owner rulings (greg, 2026-11-22)
 
-1. **Autosave on the site, and its sub-questions** (the ruling itself is taken, §3.6). (a) The
-   site needs `autosave=1` (update the working version in place, no new version) and a conflict
-   check like the hub's `rev`; until it has them the site page says "Save to keep your work".
-   **Recommended:** ask for both in orb-os-net now, as one small slice, so the site gets autosave
-   in the same release as the hub. (b) Drafts that autosave made from a fresh start and the owner
-   never named or reopened will collect in the library. **Recommended:** keep them (deleting work
-   on the owner's behalf is worse than clutter) and tag them "autosaved" in the library row until
-   the owner saves, sends or renames them, so they are easy to spot and delete. (c) The debounce:
-   **recommended** 2 s after the last change, at most 15 s while editing, 5 s for a document over
-   2 MB, measured on the hub in P1-8b before it is fixed.
-2. **The start's order.** Ruling 8.1.4 fixes fresh, template, library, import. The Bench start
-   puts a recommended template first and the blank last. **Recommended:** amend 8.1.4 for any
-   app that declares `recommend` (the clock now), and leave the others on today's order until each
-   gets its pass.
-3. **"Moving parts" against what the Orb counts.** The cap counts live rows, and a hand with a
-   shadow is two. **Recommended:** say "moving layers", count what the Orb counts, and say in the
-   counter's tip that a shadow is a layer of its own, rather than counting parts and adding
-   "(with their shadows: 6 of 24)".
-4. **Whose page the tokens restyle.** **Recommended:** the editor page only (`studio@1/tokens.css`
-   loaded by `page.html`); the hub's Themes page keeps its look and `runtime_test.go` keeps ui@1
-   equal to it. Restyling the hub too would be a later decision for greg's pages.
-5. **Data files as strict `.js` or as `.json`.** **Recommended:** strict `.js` (§4.1): no hub,
-   site or runner change, loaded before the first draw, and the lint makes it data. `.json`
-   would need the hub to load a non-module member, an async boot, and a check of the site's and
-   the runner's serving.
-6. **The UI faces.** **Recommended:** vendor Inter and Geist Mono (OFL 1.1) into `fonts@1`, with
-   the display face Inter too, since Inter Tight adds a family for a small difference. The hub
-   carries them; the orb never does.
-7. **How far the words go now.** **Recommended:** every label, hint, catalogue entry, layer name
-   and the clock's status lines (P1-3, P1-4); the engine's bake refusals (`watch-engine.js`'s
-   `compPlan3` sentences and friends) and `theme@1/session.js`'s messages later, in one pass of
-   their own, because they name engine rules and greg owns their truth.
-8. **A field with no key.** **Recommended:** fail the suite, so every new engine field gets a
-   deliberate word and depth in the same change, rather than landing silently in Watchmaker.
-9. **Review routing for Zion's files.** **Recommended:** a pull request that changes only
-   `clock-words.js`, `clock-depth.js`, `clock-templates.js`, `studio@1/words.js` and
-   `studio@1/tokens.css` (plus the repack the gate regenerates) merges on Zion's approval with the
-   suites green; anything else needs greg's. A CI check that lists the changed paths makes the
-   line a tool, not good intentions.
-10. **Start over… into a template: the name.** **Recommended:** keep the theme's name, as today's
-    Reset does, so the work stays one library entry; a new name is one edit in the title bar.
+- **Change 3, autosave:** autosave as a draft entry in the library, on the hub's disk (K9/K10) or
+  the site's design store, never browser storage; a reload reopens that draft; in the shared kit
+  (`theme@1/session.js`) so every app's editor gets it (§3.6; the kit plan's K9 carries the dated
+  note).
+- **Q1a, the site's half:** as recommended: ask orb-os-net now for `autosave=1` (the working
+  version updated in place) and a conflict check like the hub's `rev`, as one small slice, so the
+  site gets autosave in the same release as the hub.
+- **Q1c, the debounce:** as recommended: 2 s after the last change, at most 15 s while editing,
+  5 s for a document over 2 MB, measured on the hub in P1-8b before it is fixed.
+- **Q2, the start:** the clock first, the other apps later; the start follows the Clock Bench
+  prototype's start sheet (§3.2), with the gallery drawn at random from the current presets.
+- **Q3:** "moving layers", counting what the Orb counts.
+- **Q4, the tokens (changed):** Zion's tokens restyle Orb Manager's own pages too, light and dark,
+  the same look as the editor; one token set (`ui@1/tokens.css`) shared by the hub and the editors,
+  with a test holding them equal (§3.5, P1-10).
+- **Q6:** Inter and Geist Mono, vendored as shared `fonts@1` assets every theme editor can rely on
+  (kit level, not the clock's).
+- **Q7, the words (changed):** every user-facing string moves into the words files now, the
+  engine's and the baker's refusals and `theme@1/session.js`'s messages included, structured for
+  internationalisation: keys, one locale file per language, English the default, no translation
+  now (§4.2, P1-2, P1-2b, P1-4).
+- **Q8:** a field with no key fails the suite (needed for translation).
+- **Q9, review (changed):** greg approves every change to the repository, Zion's files included.
+  There is no Zion-only merge path. A CI check listing which changed paths are Zion's files may
+  stay as information, never as an approval rule. To be revisited later.
+
+## 11. Owner questions (open)
+
+- **Q1b. What autosave writes before the owner has given the work a library entry. OPEN.** greg:
+  "absolutely not [keeping a pile of autosaved drafts]. Save the last state only and maybe the
+  undo side cart. We want the actions to be saved not the state that can be replayed." Being
+  confirmed with him. Ruled so far: no accumulating autosaved entries. §3.6 withdraws the
+  free-name draft and, until this rules, autosaves only work that already has an entry.
+- **Q5. The data files' form. OPEN.** greg wants to understand the data files first. §4.1 sets
+  the two forms side by side; only P1-1's loader depends on the answer.
+- **Q10. Start over… into a template: is the theme's name kept? OPEN.** greg wants more context.
+  The context: today's "Reset to <base>" keeps the name (`host.js:537-538`), so the reworked
+  design stays the same library entry, and with autosave it keeps writing that entry's draft. A
+  new name (the template's, or "Untitled clock") would make Start over… begin a different piece of
+  work, which, once it has an entry, is a new library entry beside the old one. My recommendation
+  stands: keep the name; a new name is one edit in the title bar.
+- **Q11. Orb Manager's own pages' words.** Q7 rules every user-facing string of the editors. The
+  hub's pages (`app.js`, `tabs.js`, `index.html`) are restyled by Q4 but are not editors.
+  **Recommended:** move them into a `words:hub@en` file in their own later slice, with the same
+  lookup and lint, so the whole product can be translated; not in this spec's steps.

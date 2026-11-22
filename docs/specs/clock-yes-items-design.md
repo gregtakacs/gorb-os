@@ -1,4 +1,4 @@
-# Clock Bench yes items: named versions, glow behind the print, picture adjustments, a preview tuned to the orb, my colours in every picker (2026-11-22)
+# Clock Bench yes items: named versions, glow behind the print, picture adjustments, your colours in every picker (2026-11-22)
 
 **Status: spec for review. Nothing here is built yet.** It follows
 `clock-bench-phase1-design.md` (greg's order, 2026-11-21/22: import fidelity → bench prototypes
@@ -9,9 +9,10 @@ and the proof that it adds nothing per frame.
 
 - **The items** (the Clock Bench gaps list, marked yes): named versions (19), glow behind the dial
   print — marks, numbers, ring — baked, reusing the glyph glow work (20), picture adjustments:
-  darken, blur, colourise, a two-colour gradient, applied before the bake (21), the preview tuned
-  to the orb: Zion's vividness, brightness, contrast, highlights and tint on the Panel view (23),
-  the theme-kit colours offered in every colour picker (24).
+  darken, blur, colourise, a two-colour gradient, applied before the bake (21), and the theme-kit
+  colours offered in every colour picker (24). **Item 23 (the preview tuned to the orb) is
+  dropped** (owner, 2026-11-22): the existing Panel view in the orb's colour depth stays as it is,
+  with no sliders.
 - **Not here:** ticking from a real clock (the slicer) is **shelved**; glow around the hands is
   **not promised** (bigger hand images turned every frame; `hand-gen-design.md` §3).
 - **Meaningful, no cost to the glass, worth having.** Anything that adds per-frame work on the orb
@@ -22,7 +23,7 @@ and the proof that it adds nothing per frame.
   never a named version. Item 19 builds on that.
 - **Schema 3 stays open until this round is in** (greg, 2026-11-22, `hand-gen-design.md`
   "Schema"): a design field whose absence is the old behaviour lands in schema 3 while it is
-  open. Items 20 and 21 add such fields (Owner question 5).
+  open. Items 20 and 21 add such fields, and land in schema 3 (owner, 2026-11-22, Q15).
 - **Kit or clock:** said per item, with why.
 
 ## 1. The proofs every item uses
@@ -49,18 +50,27 @@ only when it is sent.
 **Why the kit.** History of a design is every app's need, and the library is already the kit's
 (`theme@1/session.js` K9/K10, `host.js`'s start and Render). The clock adds nothing.
 
-**What it is.** A library entry (K10: one name, one entry) keeps a list of **named versions**:
-snapshots of its design the owner chose to keep, each with a label ("before the blue dial"), a
-time, and the release that made it. They hang under the entry; they are never entries
-themselves, so K10's one-name-one-entry holds and the Themes tab is unchanged.
+**What it is: the site's rule, on the hub too** (owner, 2026-11-22, Q11). A library entry (K10:
+one name, one entry) keeps **at most 10 versions in total, pinned ones included**. They hang under
+the entry and are never entries themselves, so K10's one-name-one-entry holds and the Themes tab
+is unchanged. Two things make a version:
 
-- **Save this version** (under the stage, the prototype's "Versions · Save this version"): flushes
-  a dirty design through autosave first (phase-1 §3.6), then snapshots the entry's draft as a new
-  version with the label typed (default: the time).
+- **An explicit Save to library or a Send** keeps the design as it was then as an unnamed
+  version (time, release). **Autosave never makes a version** (phase-1 §3.6): it writes only the
+  working draft.
+- **Save this version** (under the stage, the prototype's "Versions · Save this version") makes a
+  **named** version: the label typed (default "Version n"), **pinned**. It flushes a dirty design
+  through autosave first, so the version is what is on screen.
+
+When an eleventh would be made, the **oldest unpinned** version is dropped. When all ten are
+pinned, Save to library and Send still save and send but make no version (the status says "Every
+version is pinned: unpin one to keep more"), and Save this version is refused in those words.
+
 - **Open** a version: it becomes the working draft, one undo step; the draft it replaces was
   already saved by autosave, so nothing is lost. From then on autosave writes the draft, never the
   version.
-- **Rename**, **Delete** (asks twice, like the library's Delete, `studio.js:325`).
+- **Rename** (a label; naming an unnamed version pins it), **Unpin**, **Delete** (asks twice, like
+  the library's Delete, `studio.js:325`).
 - **Save over** a version: replaces its design with the current one, keeping its label (asks).
 - **Choose which installs:** "Send this version" opens it as the draft and runs Send (the theme on
   the shelf, and on the orb, is then that version). There is no second "installed" pointer: what
@@ -70,27 +80,32 @@ themselves, so K10's one-name-one-entry holds and the Themes tab is unchanged.
 
 **The hub.** Store: `<library root>/designs/<app>/<stem>.versions/` (beside the entry's draft file,
 `designs.go`), one `<n>.orbdesign` per version (art inline, as drafts are, K9) and an
-`index.json` of `{n, label, at, appVersion}`. Routes, each registered on the hub's mux and on the
-editor origin with the design scope beside `/api/design/save` (`designs.go:120`,
-`editororigin.go:595`):
+`index.json` of `{n, label, pinned, at, appVersion, by: save|send|named}`. Routes, each
+registered on the hub's mux and on the editor origin with the design scope beside
+`/api/design/save` (`designs.go:120`, `editororigin.go:595`):
 
 | Route | Does |
 |---|---|
 | `GET /api/library/versions?app=&name=` | the index, newest first |
-| `POST /api/library/version/save?app=&name=&label=` | snapshot the entry's current draft (or its theme's design when it has no draft) as version n+1 |
+| `POST /api/library/version/save?app=&name=&label=` | snapshot the entry's current draft (or its theme's design when it has no draft) as a named, pinned version |
 | `GET /api/library/version/get?app=&name=&n=` | one version's design |
-| `POST /api/library/version/label?app=&name=&n=&label=` | rename |
+| `POST /api/library/version/label?app=&name=&n=&label=&pinned=` | rename, pin, unpin |
 | `POST /api/library/version/put?app=&name=&n=` | save over (body: the design) |
 | `POST /api/library/version/delete?app=&name=&n=` | delete |
 
-Numbers are never reused within an entry. A cap of 30 versions per entry: the 31st save is
-refused in words ("delete one first") rather than dropping the oldest silently (Owner question 1).
+`/api/design/save` (an explicit save, not an autosave: the session marks autosaves
+`&autosave=1`, as on the site) and `/api/library/keep` (a send) add an unnamed version under the
+same rule. Numbers are never reused within an entry; the prune and the allocation run under the
+store's lock.
 
-**The site.** The site already keeps every version (pruned to the last 10 plus pins,
-`h3-design.md:308`). A named version on the site is a label on one of those versions plus a pin
-against the prune. The session calls the same route names under `/studio-api`; answering them is
-orb-os-net work (Owner question 2). Until the site answers, the Versions panel on the site says
-"Versions are kept on orb-studio.net's design page" and offers nothing.
+**The site** (owner, 2026-11-22, Q12). A named version on the site is a label plus a pin on one
+of the site's own versions, answered under the same route names under `/studio-api` by orb-os-net.
+`h3-design.md:308` describes the site's prune as "the last 10 versions plus every version an
+undelivered inbox item points at" (pins on top of 10); the ruling is **10 in total, pins
+included**, so that orb-os-net slice reconciles its prune with this rule (inbox pins counting
+among the ten, or kept outside the owner's ten: theirs to settle and say). Until the site answers
+these routes, the Versions panel on the site says "Versions are kept on orb-studio.net's design
+page" and offers nothing.
 
 **The session.** `api.versions(name)`, `api.saveVersion(label)`, `api.openVersion(n)`,
 `api.labelVersion(n, label)`, `api.putVersion(n)`, `api.deleteVersion(n)`; every open goes through
@@ -101,7 +116,8 @@ by an older editor opens with the "made with" note and one made by a newer schem
 **Hostile and edge cases.** A version saved while the store is down (refused, said; the design
 stays on screen); a version of an entry with no draft and no design (refused: nothing to keep); a
 label with `/`, control characters or 200 characters (cleaned to the library's `NAME_CHARS` rule,
-capped at 60); a version made by a newer schema (listed, refused on open in words); a version
+capped at 60); ten pinned versions and an eleventh save (no version made, said; the save itself
+succeeds); an autosave never adding a version (counted); a version made by a newer schema (listed, refused on open in words); a version
 file deleted by hand (`index.json` names it: listed as missing, delete offered); two windows
 saving versions at once (numbers allocated under the store's lock, both kept); an autosave
 rename-move of an entry that has versions (phase-1 §3.6: the move is not made, the old entry is
@@ -152,8 +168,8 @@ pixels; no row, no plane, no per-frame work (row-table and pace parity, §1). Th
 only by compression.
 
 **Why the clock.** The four art slots are the watch engine's; the kit's picture fitter
-(`studio.js:884` `fitPicture`) stays the same for every app. If flights or weather want the same
-adjustments later, the pixel functions move to the kit then (Owner question 6).
+(`studio.js:884` `fitPicture`) stays the same for every app. **Dial art only** (owner, 2026-11-22,
+Q16): the four slots below; not picture hands, not other apps.
 
 **The one seam.** Every static art slot draws through `artInDial` (`watch-engine.js:440-469`): the
 whole dial (`wd`, `:2963`), the painted surface (`sf`, `:3004`, `:3037`), the markings (`mk`,
@@ -163,7 +179,7 @@ whole dial (`wd`, `:2963`), the painted surface (`sf`, `:3004`, `:3037`), the ma
 <p>Adj: { darken: 0..1,                      // multiply toward black
           blur: 0..8,                        // px, colour only: the alpha is kept
           tint: { color, amount: 0..1 },     // colourise: luminance carried in the colour
-          grad: { from, to, angle, amount: 0..1 } }   // a two-colour wash over the picture
+          grad: { from, to, angle, amount: 0..1 } }   // a two-colour wash over the picture (Q17: a wash, not a duotone)
 ```
 
 **Order, on the slot's own layer** (`artInDial` already draws on a layer when a see-through key is
@@ -187,83 +203,85 @@ adjusted, said); blur at 8 px on a keyed picture (the alpha is the keyed alpha, 
 test); determinism (two bakes, the same bytes); an older editor opening an adjusted design while
 schema 3 is open (the round's rule: nothing of schema 3 is released before it locks).
 
-**Named omission:** picture hands (`art` on a hand comp) are rows of their own; adjusting them
-would keep their planes (alpha kept) but is not asked for (Owner question 6).
+**Out, by ruling (Q16):** picture hands (`art` on a hand comp) and other apps' pictures.
 
-## 5. Item 23: the preview tuned to my orb (kit)
+## 5. Item 24: your colours in every picker (kit)
 
-**Orb cost: nothing.** It changes how this browser shows the Panel view, never the design or the
-bake (the bake untouched, §1).
-
-**Why the kit.** The Panel view, the glass and the screen panel are the kit's
-(`theme@1/preview.js` `OrbTheme.panel`; `studio.js:191-256` `S.viewer`, `ScreenPanel`), shared by
-every app, and the monitor beside an orb is the same whatever app is open.
-
-**What it is.** Five settings describing *this monitor against an orb*: vividness (0–2), brightness
-(0.5–1.5), contrast (0.5–1.5), highlights (−1…1) and tint (cool −1 … warm 1), neutral by default.
-Like the true-size calibration (§0.1 ruling 2, `preview.js:22-60`) they describe the monitor, so
-they are **kept per browser** (`orb.screen.tone`, guarded like `screen.load`/`save`), and losing
-them costs only the tuning (Owner question 3).
-
-**How it is applied.** `S.Glass` sets `filter: url(#orb-tone)` on the glass's canvas when the view
-is Panel (and on the Panel half of Split); the page carries one inline SVG filter built from the
-five numbers (`feColorMatrix` for vividness and tint, `feComponentTransfer` for brightness,
-contrast and a highlights curve on the upper range). The browser composites it: **no script runs
-per frame**, and the canvas's own pixels are untouched (what `getImageData` reads, and what the
-bake and the size readout use, are unchanged). The clock draws its own stage (`clock-host.js:264`
-`Stage`) and its own render modes (`clock-host.js:287`); the host contract gains an optional
-`panelOn()` so the host knows when the clock's view is Panel.
-
-**The panel.** `ScreenPanel` (`studio.js:237`) gains the five sliders (Zion's labels and ranges,
-through the words file) and "Back to neutral"; the view's caption shows "Tuned" while any is off
-neutral, so nobody mistakes a tuned Panel for the bake's own colours.
-
-**Hostile and edge cases.** Storage that throws (neutral, the panel still works for this page); a
-stored value out of range or not a number (clamped, then neutral); tone set in Design view (not
-applied: Design view is the author's colours); a page with no Panel view (the sliders say so);
-the canvas readback with tone at every extreme equal to neutral (the proof it never reaches the
-bake).
-
-## 6. Item 24: my colours in every picker (kit)
-
-**Orb cost: nothing.** A palette is an editor convenience; picking from it writes the same hex any
-picker writes (the bake untouched by the palette itself, §1).
+**Orb cost: nothing.** The palette and its links are editor data; every colour field still holds a
+plain hex, so the bake and the engine see exactly what they see today and resolve nothing (the
+bake untouched by the palette, §1).
 
 **Why the kit.** Every app's colour rows are the kit's `Co` (`studio.js:1095-1112`), and "the
 theme's own colours offered everywhere" is the same need in flights and weather.
 
-**What it is.** A design carries up to five named colours, **My colours**. Every colour picker
-shows them first, above the Classic/Vivid/Any palettes (`studio.js:545-558`), with "Edit my
-colours…". Picking one copies its hex into that field (Owner question 4).
+**What it is** (owner, 2026-11-22, Q14). A design may carry up to five named colours, **Your
+colours**. The feature is **off by default** and can be switched off entirely.
 
-- **Where it lives:** in the design document's envelope, written by the session beside `format,
-  schema, app, appVersion, made` (`session.js:757`) as `palette: [{name, hex}]`, read back into
-  the host on open and handed to `fieldKit({palette})`. It is not the app's content, so no app's
-  schema moves and no bake reads it. The step checks what today's session does with an unknown
-  envelope key on open and save (the K9 "extras" rule its suite pins) and keeps that behaviour for
-  older editors: an older editor drops the palette, nothing else.
-- **Seeded** on first use from the app's suggestion (optional `A.paletteSeed(d)`; the clock's: the
-  dial colour, the print colour, the hand colour, the accent `E.overlayOf(D)`, the lume), editable
-  from then on.
-- Undo covers palette edits (they are part of the design).
+- **Off** (the default): pickers are today's. Nothing of the palette is drawn.
+- **Turning it on** shows "Your colours" first in every colour picker, above Classic/Vivid/Any
+  (`studio.js:545-558`), with "Edit your colours…". Turning it on **changes no colour** the design
+  already has: no field follows anything until the owner picks it from a slot.
+- **Picking a slot** writes that slot's hex into the field **and links the field to the slot**.
+  The field is still a plain hex.
+- **Changing a slot's colour** updates, in one undo step, every field linked to it, editor-side:
+  each linked field is written its new hex through the app's own setter. Fields not linked are
+  never touched.
+- **Editing a linked field any other way** (another swatch, the hex box, the system picker, a
+  part's Reset) unlinks it; it keeps the hex it was given.
+- **Turning it off** freezes every field at its current hex and drops the links; turning it back
+  on later starts with no links, so it again changes nothing by itself.
 
-**Hostile and edge cases.** A palette of more than five (the first five kept), a non-hex entry
-(dropped), a duplicate (kept: names differ), an empty name (shown as its hex), a palette in a
-design opened by an app without `paletteSeed` (shown, editable), a field that offers None or Auto
-(those stay first, then My colours).
+**Where it lives.** In the design document's envelope, written by the session beside `format,
+schema, app, appVersion, made` (`session.js:757`):
 
-## 7. Steps
+```
+palette: { on: true,
+           slots: [ { name: "Paper", hex: "#f3efe6" }, … up to five ],
+           links: { "<field address>": <slot index>, … } }
+```
+
+It is not the app's content, so no app's schema moves and no bake reads it. The host keeps it
+**beside** the app's design in its history entries, not inside the app's object, because the
+clock rebuilds its own snapshot (`clock-host.js:80-86` `snap`) and would drop a field it does not
+know; undo and redo carry the palette with the design.
+
+**Field addresses.** A link needs a field's stable address that does not depend on the pane being
+open. Each colour row the app offers declares one (`Co(label, value, onv, …, {addr})`): the clock's
+are its design paths by part id (`comp:h2/color`, `dial/dialColor`, `cfg/shColor`, `overlay`); a
+host-drawn app's are the paths it already hands `c.upd(path, v)` (`host.js` contract, line 24).
+The app implements `A.colourAt(d, addr)` and `A.setColour(d, addr, hex)` (the clock over its
+design; the host does it for host-drawn apps through `upd`), so a slot change can update fields
+whose panes are closed.
+
+**Seeding.** When turned on with no slots yet, the slots are seeded from the app's suggestion
+(optional `A.paletteSeed(d)`; the clock's: the dial colour, the print colour, the hand colour, the
+accent `E.overlayOf(D)`, the lume), and seeding links nothing.
+
+**Hostile and edge cases.** More than five slots (the first five kept); a non-hex slot (dropped
+with its links); a link to an address that no longer resolves (a part deleted: the link is
+dropped; undo of the delete brings back the part and the link together, because both are in the
+history entry); a link to a slot index that does not exist (dropped); two fields linked to one
+slot and one of them edited by hand (that one unlinks, the other follows); a slot change while a
+linked field's pane is closed (updated through `setColour`, checked by reading `colourAt`); an older
+editor opening a design with a palette (it drops the envelope key, per the session's extras rule
+the step pins: the fields keep their hexes, only the links and slots are lost); Reset of a part
+(unlinks its fields); a palette in a design opened by an app without `paletteSeed` (shown,
+editable); a field that offers None or Auto (those stay first, then Your colours).
+
+## 6. Steps
 
 Every step's gate includes `make check-editor`, and for a step changing a shipped file
 `python3 tools/make_factory_apps.py` then `make check-apps`; steps touching hub Go run
 `make check-hub`; steps touching the kit's page run `make check-web`.
 
-**Y1a Versions on the hub.** The store and the six routes, the editor-origin scope, the cap, the
-forget cascade. ~700 lines.
-- `cd tools/orb-manager && go test -run 'TestVersions' ./...` (new: save, list, get, label, put,
-  delete; numbers never reused; the cap refused in words; forget all removes them, Discard changes
-  keeps them; a hand-deleted file listed as missing; the editor origin's scope refuses a foreign
-  app)
+**Y1a Versions on the hub.** The store and the six routes, the editor-origin scope, an unnamed
+version on an explicit save and on a keep (never on `autosave=1`), the ten-in-total rule with the
+oldest unpinned pruned, the forget cascade. ~800 lines.
+- `cd tools/orb-manager && go test -run 'TestVersions' ./...` (new: save, list, get, label, pin,
+  unpin, put, delete; numbers never reused; an eleventh version prunes the oldest unpinned; ten
+  pinned refuse a named version in words and let a save through with no version; an autosave adds
+  none; forget all removes them, Discard changes keeps them; a hand-deleted file listed as
+  missing; the editor origin's scope refuses a foreign app)
 - `make check-hub`, `make check-editor-origin`
 
 **Y1b Versions in the session and the page.** The session API, `fake-hub.js`'s routes, the
@@ -293,50 +311,52 @@ Versions panel under the stage, Send this version, autosave's flush before a ver
   identical, sizes reported
 - `make check-editor`, `make check-apps`
 
-**Y4 The preview tuned to the orb.** `screen.tone`, the SVG filter, `Glass`, `ScreenPanel`,
-`panelOn()`. ~400 lines.
-- `cd tools/orb-manager/web/runtime/_selftest && node headless-preview.test.js` (load, save,
-  clamp, a throwing storage) and `node headless-studio.test.js` (the filter only in Panel, the
-  "Tuned" caption, the sliders)
-- in a headless Chromium (`editors-smoke.js` gains the check): the glass canvas's `getImageData`
-  equal with tone neutral and at every extreme
-- `make check-editor`, `make check-web`
-
-**Y5 My colours.** The envelope's `palette`, `fieldKit({palette})`, `Co`'s first row, the editor,
-the clock's seed. ~500 lines.
-- `node headless-session.test.js` (the palette round-trips through save and open; an older
-  session's handling of the key as pinned), `node headless-studio.test.js` (the first row, None
-  and Auto first, the cap of five, non-hex dropped)
-- `cd apps/clock/editor/_selftest && node headless-test.js forms` (every clock colour row offers
-  My colours; picking writes the hex)
-- `node bake-parity.js --scramble` (a design with and without a palette bakes the same geometry
-  and art regions), `make check-editor`, `make check-apps`
+**Y4 Your colours.** The envelope's `palette` (on, slots, links) kept beside the app's design in
+the host's history, `fieldKit({palette})`, `Co`'s first row and its link, field addresses with
+`colourAt`/`setColour`, the slot editor, on/off, the clock's seed. ~800 lines.
+- `cd tools/orb-manager/web/runtime/_selftest && node headless-session.test.js` (the palette
+  round-trips through save, open and undo; an older session's handling of the key, pinned) and
+  `node headless-studio.test.js` (off by default draws today's picker; on draws Your colours
+  first, None and Auto before it; turning on changes no field; a pick links; a slot change updates
+  every linked field and no other in one undo step; a hand edit unlinks; off freezes and drops
+  the links; five at most; non-hex dropped)
+- `cd apps/clock/editor/_selftest && node headless-test.js forms` (every clock colour row has an
+  address; a slot change reaches a hand whose pane is closed; a deleted part's link dropped and
+  restored with Undo)
+- `node bake-parity.js --scramble` (a design with a palette and links bakes the same geometry and
+  art regions as the same hexes without one), `make check-editor`, `make check-apps`
 
 **Bench (owner, on Gold).** Y2 and Y3 change plate pixels only, so the bench is a look, not a
 measurement: Sectional with its chapter glowing and the whole-dial picture adjusted, sent to Gold,
 judged on the round glass; the fps reading the editor shows equal to the same design without them.
-Y1, Y4 and Y5 never reach the orb.
+Y1 and Y4 never reach the orb.
 
-## 8. Owner questions
+## 7. Owner rulings (greg, 2026-11-22)
 
-1. **How many versions an entry keeps on the hub.** **Recommended:** 30, refusing the 31st in words
-   rather than dropping the oldest silently; each carries its art, so the Versions panel shows the
-   entry's total size.
-2. **Versions on the site.** The site keeps the last 10 versions plus pins. **Recommended:** a named
-   version on the site is a label plus a pin on one of those versions, answered under the same
-   route names in orb-os-net (one small slice there, with the autosave contract from phase 1).
-3. **Where the preview tuning is kept.** **Recommended:** per browser, like the true-size
-   calibration: it describes the monitor, not the design, and it never travels with a design or
-   reaches the orb.
-4. **My colours: copy or link.** **Recommended:** copy the hex. A link (fields that follow a palette
-   colour when it changes) would make every colour field of every app resolve references in the
-   engine and the bake, which is engine work for a small gain; a later "recolour everything using
-   this colour" action can give most of it without changing the format.
-5. **Schema for items 20 and 21.** **Recommended:** land both in schema 3 while it is still open
-   (greg's 2026-11-22 ruling), before it is locked; if schema 3 is locked first, raise to schema 4
-   with one pure identity step, as `apps/README.md` says.
-6. **How far picture adjustments reach.** **Recommended:** the four dial and plate slots now; picture
-   hands and other apps later, and only if asked, when the pixel functions would move into the kit.
-7. **The gradient.** The gaps list says "a two-colour gradient". **Recommended:** a two-colour wash
-   laid over the picture at an angle and a strength (as above), not a duotone that maps the
-   picture's shades onto the two colours; colourise already gives a one-colour duotone.
+- **Q11, how many versions:** the same as the site: **10 in total, pinned ones included**, on the
+  hub too (§2: explicit saves and sends make unnamed versions, Save this version a named, pinned
+  one; the oldest unpinned is dropped beyond ten).
+- **Q12, versions on the site:** as recommended: a named version is a label plus a pin on one of
+  the site's versions, answered under the same route names by orb-os-net. Its prune is reconciled
+  with "10 in total" there (§2).
+- **Q13, the preview tuned to the orb (item 23): dropped.** The existing Panel view in the orb's
+  colour depth stays as it is; no sliders, no stored tuning.
+- **Q14, your colours (changed):** copy the hex, but **live**: a field picked from a slot
+  remembers the slot, and a slot's change updates every field that follows it, editor-side, so the
+  bake still sees plain hex and the engine resolves nothing. Off by default, and can be switched off
+  entirely; turning it on never overwrites a colour already set (only fields explicitly picked from
+  a slot follow it); turning it off freezes the fields at their current hex (§5).
+- **Q15, schema:** as recommended: items 20 and 21 land in schema 3 while it is open; schema 4 with
+  one pure identity step only if schema 3 locks first.
+- **Q16, picture adjustments' reach:** dial art only, the four slots `wd`, `sf`, `mk`, `bg`; not
+  picture hands, not other apps.
+- **Q17, the gradient:** as recommended: a two-colour wash over the picture at an angle and a
+  strength, not a duotone.
+
+## 8. Owner questions (open)
+
+- **Turning Your colours off and on again.** The ruling says off freezes the fields. This spec
+  reads it as: off also forgets which fields followed which slot, so a later on again links
+  nothing (it can then never surprise anyone). **Recommended:** that reading. The other one, keeping
+  the links dormant and following again when switched back on, would change colours the owner may
+  have set since, against "turning it on must never overwrite colours the user already set".

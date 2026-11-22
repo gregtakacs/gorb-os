@@ -17,7 +17,7 @@ import (
 // hubIndexHTML is the embedded front page, as the hub serves it before the token.
 func hubIndexHTML(t *testing.T) string {
 	t.Helper()
-	raw, err := webFS.ReadFile("web/index.html")
+	raw, err := readPageFS("web/index.html")
 	if err != nil {
 		t.Fatalf("read embedded index.html: %v", err)
 	}

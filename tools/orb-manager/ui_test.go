@@ -20,7 +20,7 @@ func readWebFile(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatalf("read web/%s: %v", name, err)
 	}
-	return string(b)
+	return pageAsRead(t, "web/"+name, string(b))
 }
 
 var (
@@ -1345,7 +1345,7 @@ func TestLibraryInstallRefetchesTheLedgerItJustChanged(t *testing.T) {
 		}
 	}
 	// A row the ledger lists says so wherever it is drawn, not only after a press.
-	if !strings.Contains(tabs, "on the dial\"") {
+	if !strings.Contains(tabs, `"hub.apps.n-apps-on-the-dial"`) || !strings.Contains(strings.Join(hubForms(t, "hub.apps.n-apps-on-the-dial"), "|"), " on the dial") {
 		t.Error("library rows no longer mark the containers the ledger says are installed")
 	}
 }

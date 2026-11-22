@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -130,7 +129,7 @@ func TestCableFlashSameVersionNeedsConfirm(t *testing.T) {
 
 // The page asks and resends with confirm; it never sends confirm unasked.
 func TestCableFlashPagePrompts(t *testing.T) {
-	b, err := os.ReadFile("web/app.js")
+	b, err := readPage("web/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}

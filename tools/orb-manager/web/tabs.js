@@ -221,14 +221,13 @@ function tzHm(m) {
   m = Math.abs(m);
   return "GMT" + s + String("0" + Math.floor(m / 60)).slice(-2) + ":" + String("0" + (m % 60)).slice(-2);
 }
-const homeZone = (zone, off) => zone + " (" + tzHm(off) + " now)";
+const homeZone = (zone, off) => W("hub.loc.zone-tzhm-now", { zone: zone, tzhm: tzHm(off) });
 const homeAt = (lat, lon) => (+lat).toFixed(6) + ", " + (+lon).toFixed(6);
 
 function homeLine(d) {
   const h = d && d.home;
-  if (!h || !h.set) return "No location set. The clock shows " + homeZone(d && d.zone_label || "UTC", d && d.tz_offset);
-  return h.place + " · " + homeAt(h.lat, h.lon) + " · " + homeZone(d.zone_label || d.tz, d.tz_offset) +
-    (h.follows ? "" : " — set apart from the location; Set location again to make it follow");
+  if (!h || !h.set) return W("hub.loc.no-location-set-the-clock-shows", { homezone: homeZone(d && d.zone_label || "UTC", d && d.tz_offset) });
+  return (h.follows ? W("hub.loc.place-homeat-homezone", { place: h.place, homeat: homeAt(h.lat, h.lon), homezone: homeZone(d.zone_label || d.tz, d.tz_offset) }) : W("hub.loc.place-homeat-homezone-set-apart-from", { place: h.place, homeat: homeAt(h.lat, h.lon), homezone: homeZone(d.zone_label || d.tz, d.tz_offset) }));
 }
 
 // The home read can die the way every slow read of a booting board dies: the
@@ -262,8 +261,7 @@ async function loadHome(retry) {
   } catch (e) {
     // Name the failure, re-dial on the boot's clock, and re-throw so lazyTab
     // drops its mark and a press works even mid-ladder.
-    cur.textContent = "the location did not load: " + (e && e.message ? e.message : String(e)) +
-      " — the orb may be mid-boot; re-reading it every 5 s";
+    cur.textContent = W("hub.loc.the-location-did-not-load-message", { message: e && e.message ? e.message : String(e) });
     const tok = current.mac || current.ip;
     if (tok !== homeWakeTok) { homeWakeTok = tok; homeWakeN = 0; }   // a different card resets the wait
     if (homeWakeN < HOME_WAKE_MAX && !homeWakeTmr) {
@@ -271,7 +269,7 @@ async function loadHome(retry) {
         homeWakeTmr = 0;
         if ((current.mac || current.ip) !== homeWakeTok) return;     // a different card is open now
         if (++homeWakeN > HOME_WAKE_MAX) {
-          cur.textContent = "the location stopped re-reading — press the Orb face when the board answers";
+          cur.textContent = W("hub.loc.the-location-stopped-re-reading");
           return;
         }
         loadHome(true).catch(() => {});
@@ -293,7 +291,7 @@ function homeLeaflet() {
     const js = document.createElement("script");
     js.src = "/web/vendor/leaflet/leaflet.js";
     js.onload = () => ok(window.L);
-    js.onerror = () => bad(new Error("the map library did not load"));
+    js.onerror = () => bad(new Error(W("hub.loc.the-map-library-did-not-load")));
     document.head.appendChild(js);
   });
 }
@@ -309,7 +307,7 @@ async function homeMapReady() {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(homeMap);
   homeMap.on("click", (ev) => homePropose("?lat=" + (+ev.latlng.lat.toFixed(6)) +
-    "&lon=" + (+(((ev.latlng.lng + 540) % 360) - 180).toFixed(6)), "the pin", false));
+    "&lon=" + (+(((ev.latlng.lng + 540) % 360) - 180).toFixed(6)), W("hub.loc.the-pin"), false));
   return homeMap;
 }
 
@@ -347,22 +345,20 @@ function homeClearPend() {
 async function homePropose(query, what, recentre, name) {
   const ask = ++homeAsk;
   const msg = $("#home-msg");
-  msg.textContent = "asking the orb about " + what + "…";
+  msg.textContent = W("hub.loc.asking-the-orb-about-what", { what: what });
   try {
     const d = await readDeviceJSON(await hubFetch(homeURL(query)));
     if (ask !== homeAsk) return;   // a newer proposal won
     const p = d && d.proposal;
-    if (!p) throw new Error("the orb sent no preview");
+    if (!p) throw new Error(W("hub.loc.the-orb-sent-no-preview"));
     if (name) { p.place = fitUtf8(String(name).replace(/["\\]/g, ""), 39); p.named = true; }
     homePend = p;
     await homePin(p.lat, p.lon, recentre);
-    $("#home-pend").textContent = p.place + " · " + homeAt(p.lat, p.lon) + " · zone " +
-      homeZone(p.zone, tzOffAt(p.zone, Date.now())) +
-      (p.exact ? "" : " · the orb only approximates this zone's clock changes");
+    $("#home-pend").textContent = (p.exact ? W("hub.loc.place-homeat-zone-homezone", { place: p.place, homeat: homeAt(p.lat, p.lon), homezone: homeZone(p.zone, tzOffAt(p.zone, Date.now())) }) : W("hub.loc.place-homeat-zone-homezone-the-orb", { place: p.place, homeat: homeAt(p.lat, p.lon), homezone: homeZone(p.zone, tzOffAt(p.zone, Date.now())) }));
     $("#home-next").hidden = false;
     msg.textContent = "";
   } catch (e) {
-    if (ask === homeAsk) msg.textContent = "the orb could not place " + what + ": " + e.message;
+    if (ask === homeAsk) msg.textContent = W("hub.loc.the-orb-could-not-place-what-message", { what: what, message: e.message });
   }
 }
 
@@ -371,7 +367,7 @@ $("#home-set").onclick = async () => {
   const p = homePend;
   if (!p) return;
   const msg = $("#home-msg");
-  msg.textContent = "setting " + p.place + "…";
+  msg.textContent = W("hub.loc.setting-place", { place: p.place });
   try {
     const d = await readDeviceJSON(await hubFetch(homeURL(), {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -380,12 +376,12 @@ $("#home-set").onclick = async () => {
     homeClearPend();
     $("#home-cur").textContent = homeLine(d);
     homeShow(d);
-    msg.textContent = "location set: " + d.home.place + ", clock on " + homeZone(d.zone_label || d.tz, d.tz_offset);
+    msg.textContent = W("hub.loc.location-set-place-clock-on-homezone", { place: d.home.place, homezone: homeZone(d.zone_label || d.tz, d.tz_offset) });
     pullFound();
     mapsFailed = "";
     autoMaps();                                   /* its new maps are made now, the old ones go */
   } catch (e) {
-    msg.textContent = "the orb refused it: " + e.message;
+    msg.textContent = W("hub.apps.the-orb-refused-it-message", { message: e.message });
   }
 };
 
@@ -398,25 +394,24 @@ $("#home-clear").onclick = async () => {
     homeClearPend();
     $("#home-cur").textContent = homeLine(d);
     homeShow(d);
-    msg.textContent = "location forgotten; the clock keeps its zone";
+    msg.textContent = W("hub.loc.location-forgotten-the-clock-keeps");
     autoMaps();
   } catch (e) {
-    msg.textContent = "the orb refused it: " + e.message;
+    msg.textContent = W("hub.apps.the-orb-refused-it-message", { message: e.message });
   }
 };
 
 $("#home-loc").onclick = () => {
   const msg = $("#home-msg");
   if (!navigator.geolocation || !window.isSecureContext) {
-    msg.textContent = "this browser will only share its location with a page on localhost or https " +
-      "— open the hub at http://localhost, or search or pin the map instead";
+    msg.textContent = W("hub.loc.this-browser-will-only-share-its");
     return;
   }
-  msg.textContent = "asking this browser where it is…";
+  msg.textContent = W("hub.loc.asking-this-browser-where-it-is");
   navigator.geolocation.getCurrentPosition(
     (p) => homePropose("?lat=" + (+p.coords.latitude.toFixed(6)) + "&lon=" + (+p.coords.longitude.toFixed(6)),
-      "this browser's location", true),
-    (e) => { msg.textContent = "the browser did not say (" + (e.message || "denied") + ") — search or pin the map instead"; },
+      W("hub.loc.this-browser-s-location"), true),
+    (e) => { msg.textContent = W("hub.loc.the-browser-did-not-say-message-2", { message: e.message || "denied" }); },
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
 };
 
@@ -433,7 +428,7 @@ function fitUtf8(s, max) {
 const PLACE_MAX = 31;
 function placeValue(name, lat, lon) {
   const c = "|" + (+lat).toFixed(2) + "," + (+lon).toFixed(2);
-  const nm = String(name || "").replace(/[|"\\]/g, "").trim() || "Place";
+  const nm = String(name || "").replace(/[|"\\]/g, "").trim() || W("hub.loc.place");
   return fitUtf8(nm, Math.max(1, PLACE_MAX - c.length)) + c;
 }
 // Typing lists the matching cities at once; Enter takes the first, or reads coordinates,
@@ -445,7 +440,7 @@ function placeSearch(app, id, help, write, msg, encode) {
   const side = document.createElement("div");
   side.className = "locside";
   const q = document.createElement("input");
-  q.placeholder = "a city, or 33.4484, -112.074";
+  q.placeholder = W("hub.page.a-city-or-33-4484-112-074");
   q.autocomplete = "off";
   q.setAttribute("aria-label", (app.title || app.slug) + " " + (help.label || id) + ": find a city, or type coordinates");
   const hits = document.createElement("div");
@@ -455,16 +450,16 @@ function placeSearch(app, id, help, write, msg, encode) {
   const here = document.createElement("button"), clr = document.createElement("button");
   here.type = clr.type = "button";
   here.className = clr.className = "ghost";
-  here.textContent = "Use this browser's location"; here.title = "Ask this browser where it is";
-  clr.textContent = "Clear"; clr.title = "Forget this place";
+  here.textContent = W("hub.page.use-this-browser-s-location"); here.title = W("hub.page.ask-this-browser-where-it-is");
+  clr.textContent = W("hub.loc.clear"); clr.title = W("hub.loc.forget-this-place");
   btns.append(here, clr);
   const next = document.createElement("div");
   next.className = "locnext"; next.hidden = true;
   const pendAt = document.createElement("span"), nm = document.createElement("input"), save = document.createElement("button");
   nm.size = 16; nm.autocomplete = "off"; nm.style.width = "12em";
   nm.setAttribute("aria-label", "The name the orb shows for this place");
-  nm.title = "The name the orb shows. The orb keeps " + PLACE_MAX + " characters with the position, so a long name is cut.";
-  save.type = "button"; save.className = "primary"; save.textContent = "Save";
+  nm.title = W("hub.loc.the-name-the-orb-shows-the-orb-keeps", { placemax: PLACE_MAX });
+  save.type = "button"; save.className = "primary"; save.textContent = W("hub.page.save");
   next.append(nm, pendAt, save);
   side.append(q, hits, btns, next, msg);
   let pend = null, ask = 0;
@@ -490,15 +485,15 @@ function placeSearch(app, id, help, write, msg, encode) {
   // coordinates: the orb's proposal names the point ("near Lansing")
   const ask_orb = async (query, what) => {
     const my = ++ask;
-    msg.textContent = "asking the orb about " + what + "\u2026";
+    msg.textContent = W("hub.loc.asking-the-orb-about-what", { what: what });
     try {
       const d = await readDeviceJSON(await hubFetch(homeURL(query)));
       if (my !== ask) return;
       const p = d && d.proposal;
-      if (!p) throw new Error("the orb sent no preview");
+      if (!p) throw new Error(W("hub.loc.the-orb-sent-no-preview"));
       propose(p.lat, p.lon, p.place);
     } catch (e) {
-      if (my === ask) msg.textContent = "the orb could not place " + what + ": " + e.message;
+      if (my === ask) msg.textContent = W("hub.loc.the-orb-could-not-place-what-message", { what: what, message: e.message });
     }
   };
   q.addEventListener("input", async function () {
@@ -517,19 +512,19 @@ function placeSearch(app, id, help, write, msg, encode) {
     if (m) { show([]); ask_orb("?lat=" + encodeURIComponent(m[1]) + "&lon=" + encodeURIComponent(m[2]), v); return; }
     const first = hits.firstChild;
     if (first) first.click();
-    else msg.textContent = "no city by that name in the orb's list: try a bigger one nearby, or type its coordinates";
+    else msg.textContent = W("hub.loc.no-city-by-that-name-in-the-orb-s-2");
   });
   here.onclick = () => {
-    if (!navigator.geolocation) { msg.textContent = "this browser cannot say where it is"; return; }
-    msg.textContent = "asking this browser where it is\u2026";
+    if (!navigator.geolocation) { msg.textContent = W("hub.loc.this-browser-cannot-say-where-it-is"); return; }
+    msg.textContent = W("hub.loc.asking-this-browser-where-it-is");
     navigator.geolocation.getCurrentPosition(
-      (pos) => ask_orb("?lat=" + pos.coords.latitude.toFixed(5) + "&lon=" + pos.coords.longitude.toFixed(5), "this browser's location"),
-      (e) => { msg.textContent = "the browser did not say: " + e.message; },
+      (pos) => ask_orb("?lat=" + pos.coords.latitude.toFixed(5) + "&lon=" + pos.coords.longitude.toFixed(5), W("hub.loc.this-browser-s-location")),
+      (e) => { msg.textContent = W("hub.loc.the-browser-did-not-say-message", { message: e.message }); },
       { timeout: 15000 });
   };
   save.onclick = () => {
     if (!pend) return;
-    write(encode(nm.value.trim() || "Place", pend.lat, pend.lon), "saving").then((ok) => {
+    write(encode(nm.value.trim() || W("hub.loc.place"), pend.lat, pend.lon), "saving").then((ok) => {
       if (ok) { pend = null; next.hidden = true; q.value = ""; }
     });
   };
@@ -544,8 +539,8 @@ const placesURL = () => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/plac
 // a set place, its position and its zone (OS v1.2.38 answers each place's zone: the one
 // named, else its nearest city's), the zone marked when the orb's rule only approximates it
 function placesLine(p) {
-  if (!p || !p.set) return "not set";
-  const zone = p.zone ? " · " + p.zone + (p.exact === false ? " (approximate)" : "") : "";
+  if (!p || !p.set) return W("hub.loc.not-set");
+  const zone = (p.zone ? (p.exact === false ? (" · " + W("hub.loc.zone-approximate", { zone: p.zone })) : (" · " + W("hub.loc.zone", { zone: p.zone }))) : "");
   return p.name + " (" + (+p.lat).toFixed(2) + ", " + (+p.lon).toFixed(2) + ")" + zone;
 }
 async function loadPlaces() {
@@ -559,7 +554,7 @@ async function loadPlaces() {
     const head = document.createElement("div"), name = document.createElement("strong"), cur = document.createElement("span"), msg = document.createElement("span");
     head.className = "apshead";
     cur.className = msg.className = "hint";
-    name.textContent = "Place " + (p.i + 1);
+    name.textContent = W("hub.maps.place-i", { i: p.i + 1 });
     cur.textContent = placesLine(p);
     head.append(name, cur);
     row.appendChild(head);
@@ -570,18 +565,18 @@ async function loadPlaces() {
         const r = await readDeviceJSON(await hubFetch(placesURL(), {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
         cur.textContent = placesLine((r.places || [])[p.i]);
-        msg.textContent = v ? "saved; every app reads it at once" : "cleared";
+        msg.textContent = (v ? W("hub.loc.saved-every-app-reads-it-at-once") : W("hub.loc.cleared"));
         mapsFailed = "";
         autoMaps();                                 /* a moved place gets its maps now */
         return true;
       } catch (e) {
-        msg.textContent = "the orb refused it: " + e.message;
+        msg.textContent = W("hub.apps.the-orb-refused-it-message", { message: e.message });
         return false;
       }
     };
-    const encode = (nm, lat, lon) => ({ name: fitUtf8(String(nm).replace(/["\\]/g, "").trim(), 39) || "Place",
+    const encode = (nm, lat, lon) => ({ name: fitUtf8(String(nm).replace(/["\\]/g, "").trim(), 39) || W("hub.loc.place"),
                                         lat: +(+lat).toFixed(4), lon: +(+lon).toFixed(4) });
-    row.appendChild(placeSearch({ title: "Place " + (p.i + 1), slug: "orb" }, "place" + p.i, { label: "Place " + (p.i + 1) },
+    row.appendChild(placeSearch({ title: W("hub.maps.place-i", { i: p.i + 1 }), slug: "orb" }, "place" + p.i, { label: W("hub.maps.place-i", { i: p.i + 1 }) },
                                 write, msg, encode));
     box.appendChild(row);
   }
@@ -599,14 +594,15 @@ const MAPS_CACHE = "gorb-maps-tiles-v1";
 let mapsKit = null;
 let mapsBusy = false;
 let mapsState = null;
+let mapsRemovedSaid = "";   // the removal note the card last said, kept until something else is said
 function loadMapsKit() {
   if (mapsKit) return mapsKit;
   mapsKit = new Promise((ok, no) => {
     if (window.GorbMaps) return ok(window.GorbMaps);
     const el = document.createElement("script");
     el.src = "/runtime/maps@1/orbmap.js";
-    el.onload = () => (window.GorbMaps ? ok(window.GorbMaps) : no(new Error("the map kit did not load")));
-    el.onerror = () => { mapsKit = null; no(new Error("the hub did not serve the map kit")); };
+    el.onload = () => (window.GorbMaps ? ok(window.GorbMaps) : no(new Error(W("hub.maps.the-map-kit-did-not-load"))));
+    el.onerror = () => { mapsKit = null; no(new Error(W("hub.maps.the-hub-did-not-serve-the-map-kit"))); };
     document.head.appendChild(el);
   });
   return mapsKit;
@@ -615,7 +611,7 @@ const orbURL = (path, ip) => "/orb/" + encodeURIComponent(ip || current.ip) + pa
 async function hubData(url, opts) {
   const r = await hubFetch(url, opts);
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error || ("the hub refused " + url));
+  if (!j.ok) throw new Error(j.error || (W("hub.maps.the-hub-refused-url", { url: url })));
   return j.data;
 }
 // Home and the places as the OS names their maps: [{place, label, latE6, lonE6}] (set ones).
@@ -624,9 +620,9 @@ async function mapsPlaces(ip) {
                                     readDeviceJSON(await hubFetch(orbURL("/api/v1/places", ip)))]);
   const out = [];
   const e6 = (v) => Math.round(+v * 1e6);
-  if (h.home && h.home.set) out.push({ place: 0, label: "Home", latE6: e6(h.home.lat), lonE6: e6(h.home.lon) });
+  if (h.home && h.home.set) out.push({ place: 0, label: W("hub.maps.home"), latE6: e6(h.home.lat), lonE6: e6(h.home.lon) });
   for (const q of p.places || [])
-    if (q.set) out.push({ place: q.i + 1, label: q.name || "Place " + (q.i + 1), latE6: e6(q.lat), lonE6: e6(q.lon) });
+    if (q.set) out.push({ place: q.i + 1, label: q.name || W("hub.maps.place-i", { i: q.i + 1 }), latE6: e6(q.lat), lonE6: e6(q.lon) });
   return out;
 }
 async function mapsListing(ip) {
@@ -634,7 +630,7 @@ async function mapsListing(ip) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (/no such directory/.test(d.error || "")) return {};
-    throw new Error(d.error || ("the orb's card answered " + r.status));
+    throw new Error(d.error || (W("hub.maps.the-orb-s-card-answered-status", { status: r.status })));
   }
   const files = {};
   for (const e of d.entries || []) if (!e.dir) files[e.name] = e.size;
@@ -661,7 +657,7 @@ async function loadMaps() {
     mapsState = await mapsCompute();
   } catch (e) {
     rows.innerHTML = "";
-    msg.textContent = "the maps could not be read: " + e.message;
+    msg.textContent = W("hub.maps.the-maps-could-not-be-read-message", { message: e.message });
     return;
   }
   const st = mapsState;
@@ -672,10 +668,10 @@ async function loadMaps() {
       for (const name of st.stale)
         await readDeviceJSON(await hubFetch(orbURL("/api/v1/sd/rm?path=" + encodeURIComponent(MAPS_DIR + "/" + name)), { method: "POST" }));
       await readDeviceJSON(await hubFetch(orbURL("/api/v1/places/maps"), { method: "POST" }));
-      msg.textContent = st.stale.length + " old map file" + (st.stale.length === 1 ? "" : "s") + " no place uses removed";
+      msg.textContent = mapsRemovedSaid = W("hub.maps.n-old-map-files-removed", { n: st.stale.length });
       st.stale = [];
     } catch (e) {
-      msg.textContent = "old maps could not be removed: " + e.message;
+      msg.textContent = W("hub.maps.old-maps-could-not-be-removed", { message: e.message });
     }
   }
   rows.innerHTML = "";
@@ -687,22 +683,21 @@ async function loadMaps() {
     row.className = "maprow";
     where.className = "hint";
     name.textContent = pl.label;
-    where.textContent = (pl.latE6 / 1e6).toFixed(4) + ", " + (pl.lonE6 / 1e6).toFixed(4) +
-      (pl.have ? " · " + Math.round(pl.bytes / 1024) + " KB on the card" : "");
+    where.textContent = (pl.have ? W("hub.maps.value-valuex-bytes-kb-on-the-card", { value: (pl.latE6 / 1e6).toFixed(4), valuex: (pl.lonE6 / 1e6).toFixed(4), bytes: Math.round(pl.bytes / 1024) }) : W("hub.maps.value-valuex", { value: (pl.latE6 / 1e6).toFixed(4), valuex: (pl.lonE6 / 1e6).toFixed(4) }));
     const done = pl.have === pl.names.length;
     tag.className = "tag " + (done ? "on" : "upd");
-    tag.textContent = done ? "maps made" : pl.have ? "maps out of date" : "no maps yet";
+    tag.textContent = (done ? W("hub.maps.maps-made-2") : (pl.have ? W("hub.maps.maps-out-of-date") : W("hub.maps.no-maps-yet")));
     row.append(name, where, tag);
     rows.appendChild(row);
   }
-  if (!st.places.length) rows.innerHTML = '<div class="hint">set home on the Location card to make maps</div>';
+  if (!st.places.length) { rows.innerHTML = '<div class="hint"></div>'; rows.firstChild.textContent = W("hub.maps.set-home-to-make-maps"); }
   const out = st.need.length > 0;
   make.className = out ? "upd" : "";
   make.disabled = mapsBusy || !st.places.length;
   if (out && !mapsBusy && mapsFailed !== current.ip) setTimeout(autoMaps, 0);   /* missing: made now */
-  tabBadge("orb", st.need.length, st.need.length + " place" + (st.need.length === 1 ? "" : "s") + " without maps");
-  if (!mapsBusy && !st.stale.length && !/removed$/.test(msg.textContent))
-    msg.textContent = st.need.length ? "" : "every place has its maps";
+  tabBadge("orb", st.need.length, W("hub.maps.n-places-without-maps", { n: st.need.length }));
+  if (!mapsBusy && !st.stale.length && (!mapsRemovedSaid || msg.textContent !== mapsRemovedSaid))
+    msg.textContent = (st.need.length ? "" : W("hub.maps.every-place-has-its-maps"));
   const sel = $("#maps-place"), keep = sel.value;
   sel.innerHTML = "";
   for (const pl of st.places) {
@@ -726,7 +721,7 @@ async function mapsTile(url) {
   if (!r) {
     r = await hubFetch("/api/maps/fetch?u=" + encodeURIComponent(url));
     if (r.status === 204 || r.status === 404) return null;
-    if (!r.ok) throw new Error((await r.text()).trim() || "the tile host answered " + r.status);
+    if (!r.ok) throw new Error((await r.text()).trim() || W("hub.maps.the-tile-host-answered-status", { status: r.status }));
     if (cache) await cache.put(url, r.clone()).catch(() => {});
   }
   let b = new Uint8Array(await r.arrayBuffer());
@@ -737,15 +732,15 @@ async function mapsTile(url) {
 async function mapsTemplate() {
   const src = (await hubData("/api/maps/source")).tilejson;
   const r = await hubFetch("/api/maps/fetch?u=" + encodeURIComponent(src));
-  if (!r.ok) throw new Error((await r.text()).trim() || "the Map tiles source answered " + r.status);
+  if (!r.ok) throw new Error((await r.text()).trim() || W("hub.maps.the-map-tiles-source-answered-status", { status: r.status }));
   const tj = await r.json();
-  if (!tj.tiles || !tj.tiles.length) throw new Error("the Map tiles source names no tiles (is it a TileJSON?)");
+  if (!tj.tiles || !tj.tiles.length) throw new Error(W("hub.maps.the-map-tiles-source-names-no-tiles"));
   return { url: tj.tiles[0], maxzoom: tj.maxzoom === undefined ? 14 : +tj.maxzoom };
 }
 // One level of one place: its tiles, four at a time, then the builder.
 async function mapsLevel(G, tmpl, pl, z, onTile) {
   const lat = pl.latE6 / 1e6, lon = pl.lonE6 / 1e6;
-  if (z > tmpl.maxzoom) throw new Error("the Map tiles source stops at z" + tmpl.maxzoom + "; the maps need z11");
+  if (z > tmpl.maxzoom) throw new Error(W("hub.maps.the-map-tiles-source-stops-at-z", { maxzoom: tmpl.maxzoom }));
   const want = G.tilesFor(lat, lon, z), tiles = [];
   let next = 0;
   const worker = async () => {
@@ -773,17 +768,17 @@ async function buildPlaceMaps(ip, say, all, auto) {
   const todo = auto ? st.need : (all || !st.need.length ? st.places : st.need);
   const n = todo.length * G.ZOOMS.length;
   let step = 0, tiles = 0;
-  say(todo.length ? "reading the Map tiles source…" : "removing the old maps…");
+  say((todo.length ? W("hub.maps.reading-the-map-tiles-source") : W("hub.maps.removing-the-old-maps")));
   const tmpl = todo.length ? await mapsTemplate() : null;
   await readDeviceJSON(await hubFetch(orbURL("/api/v1/sd/mkdir?path=" + encodeURIComponent(MAPS_DIR), ip), { method: "POST" }));
   for (const pl of todo) {
     for (const z of G.ZOOMS) {
       step++;
-      const tell = () => say("Step " + step + " of " + n + ": " + pl.label + ", level z" + z + " (" + tiles + " tiles fetched)");
+      const tell = () => say(W("hub.maps.step-step-of-n-label-level-z-z-tiles", { step: step, n: n, label: pl.label, z: z, tiles: tiles }), { step: step, n: n });
       tell();
       const bytes = await mapsLevel(G, tmpl, pl, z, () => { tiles++; tell(); });
       const name = G.mapName(pl.place, pl.latE6, pl.lonE6, z);
-      say("Step " + step + " of " + n + ": writing " + name + " (" + Math.round(bytes.length / 1024) + " KB)");
+      say(W("hub.maps.step-step-of-n-writing-name-bytes-kb", { step: step, n: n, name: name, bytes: Math.round(bytes.length / 1024) }), { step: step, n: n, writing: true });
       await readDeviceJSON(await hubFetch(orbURL("/api/v1/sd/write?overwrite=1&path=" +
         encodeURIComponent(MAPS_DIR + "/" + name), ip), { method: "POST", body: bytes }));
     }
@@ -801,7 +796,7 @@ const MAPS_PREVIEW_PAL = [0xff0b2a3c, 0xff1b2228, 0xff2c3138, 0xff123a52, 0xff2f
 // The radar's six zooms (apps/radar/radar.c rd_radius_m, rd_scale), named as on the dial and
 // each with the scale bar's round length in the orb's own unit, so the preview and the orb
 // agree (owner, 2026-11-08: the list was always km, and its radii were not the app's).
-const MAPS_ZOOMS = ["Wide", "Region", "Local", "Area", "City", "Close"];
+const MAPS_ZOOMS = [W("hub.zoom.wide"), W("hub.zoom.region"), W("hub.zoom.local"), W("hub.zoom.area"), W("hub.zoom.city"), W("hub.zoom.close")];
 const MAPS_UNIT_M = { km: 1000, mi: 1609.344, nm: 1852 };
 const mapsRadius = (step, latE6) => Math.floor(156543.03392 * Math.cos(latE6 / 1e6 * Math.PI / 180) / Math.pow(2, 6 + step) * 233 + 0.5);
 function mapsScale(radiusM, unit, maxPx) {
@@ -830,11 +825,11 @@ $("#maps-place").addEventListener("change", () => { mapsZooms().catch(() => {});
 async function mapsPreview() {
   const pm = $("#maps-prevmsg");
   const pl = mapsState && mapsState.places.find((q) => String(q.place) === $("#maps-place").value);
-  if (!pl) { pm.textContent = "set home or a place first"; return; }
+  if (!pl) { pm.textContent = W("hub.maps.set-home-or-a-place-first"); return; }
   try {
     const G = await loadMapsKit();
     const step = +$("#maps-radius").value || 0, radius = mapsRadius(step, pl.latE6), lv = G.pickLevel(pl.latE6, radius);
-    pm.textContent = "fetching level z" + lv.z + "…";
+    pm.textContent = W("hub.maps.fetching-level-z-z", { z: lv.z });
     const tmpl = await mapsTemplate();
     const bytes = await mapsLevel(G, tmpl, pl, lv.z, () => {});
     const st = { scale: lv.scale, rot_rad: 0, role_on: 0xffff, mark_on: 0x0b,
@@ -850,10 +845,9 @@ async function mapsPreview() {
     ctx.font = "26px 'IBM Plex Sans', sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.lineWidth = 4; ctx.strokeStyle = "#05090d"; ctx.strokeText(sc.len + " " + mapsDist, 233, 414);
     ctx.fillText(sc.len + " " + mapsDist, 233, 414);
-    pm.textContent = pl.label + " at " + MAPS_ZOOMS[step] + " (scale bar " + sc.len + " " + mapsDist + "): level z" + lv.z +
-      " drawn at " + lv.scale.toFixed(2) + "x, " + Math.round(bytes.length / 1024) + " KB, " + r.marks.length + " landmarks";
+    pm.textContent = W("hub.maps.label-at-mapszooms-scale-bar-len", { label: pl.label, mapszooms: MAPS_ZOOMS[step], len: sc.len, mapsdist: mapsDist, z: lv.z, value: lv.scale.toFixed(2), bytes: Math.round(bytes.length / 1024), marks: r.marks.length });
   } catch (e) {
-    pm.textContent = "no preview: " + e.message;
+    pm.textContent = W("hub.maps.no-preview-message", { message: e.message });
   }
 }
 $("#maps-make").onclick = () => { mapsFailed = ""; autoMaps(); };
@@ -873,34 +867,31 @@ async function autoMaps() {
   if (!st.need.length && !st.stale.length) return;
   mapsBusy = true;
   const bar = $("#mm-bar").firstElementChild, step = $("#mm-step");
-  $("#mm-title").textContent = "Making maps";
+  $("#mm-title").textContent = W("hub.page.making-maps");
   $("#mm-btns").hidden = true;
   bar.style.width = "0%";
   step.textContent = "";
   $("#maps-mask").hidden = false;
-  window.onbeforeunload = () => "The maps are still being made.";
+  window.onbeforeunload = () => W("hub.maps.the-maps-are-still-being-made");
   let ok = false;
   try {
-    const r = await buildPlaceMaps(ip, (t) => {
+    const r = await buildPlaceMaps(ip, (t, at) => {
       step.textContent = t;
-      const m = /^Step (\d+) of (\d+): (writing)?/.exec(t);
-      if (m) bar.style.width = Math.round(100 * (+m[1] - (m[3] ? 0.5 : 1)) / +m[2]) + "%";
+      if (at) bar.style.width = Math.round(100 * (at.step - (at.writing ? 0.5 : 1)) / at.n) + "%";
     }, false, true);
     bar.style.width = "100%";
-    step.textContent = r && r.levels ? "DONE: " + r.places + " place" + (r.places === 1 ? "" : "s") + ", " + r.levels +
-      " levels, " + r.tiles + " tiles" + (r.removed ? "; " + r.removed + " old file" + (r.removed === 1 ? "" : "s") + " removed" : "") +
-      ". Apps redraw their maps now." : "DONE: the old maps are removed.";
+    step.textContent = (r && r.levels ? W(r.removed ? "hub.maps.done-removed" : "hub.maps.done", { places: W("hub.maps.n-places", { n: r.places }), levels: r.levels, tiles: r.tiles, removed: W("hub.maps.n-old-files", { n: r.removed }) }) : W("hub.maps.done-the-old-maps-are-removed"));
     ok = true;
     mapsFailed = "";
   } catch (e) {
-    step.textContent = "The maps were not made: " + e.message;
+    step.textContent = W("hub.maps.the-maps-were-not-made-message", { message: e.message });
     mapsFailed = ip;
   } finally {
     window.onbeforeunload = null;
     mapsBusy = false;
-    $("#mm-title").textContent = ok ? "Maps made" : "Maps not made";
+    $("#mm-title").textContent = (ok ? W("hub.maps.maps-made") : W("hub.maps.maps-not-made"));
     $("#mm-retry").hidden = ok;
-    $("#mm-ok").textContent = ok ? "OK" : "Close";
+    $("#mm-ok").textContent = (ok ? W("hub.page.ok") : W("hub.page.close"));
     $("#mm-btns").hidden = false;
     $("#maps-make").hidden = ok;
     (ok ? $("#mm-ok") : $("#mm-retry")).focus();
@@ -919,7 +910,7 @@ $("#maps-src-save").onclick = async () => {
     const d = await hubData("/api/maps/source", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tilejson: $("#maps-src").value.trim() }) });
     $("#maps-src").value = d.tilejson;
-    m.textContent = d.tilejson === d.default ? "OpenFreeMap's planet (the default)" : "saved; Make maps uses it";
+    m.textContent = (d.tilejson === d.default ? W("hub.maps.openfreemap-s-planet-the-default") : W("hub.maps.saved-make-maps-uses-it"));
   } catch (e) { m.textContent = e.message; }
 };
 // ---- the search box: a city or coordinates ----
@@ -928,7 +919,7 @@ const HOME_COORDS = /^\s*([-+]?\d*\.?\d+)\s*[, ]\s*([-+]?\d*\.?\d+)\s*$/;
 async function homeCityList() {
   if (homeCities) return homeCities;
   const r = await fetch("/web/cities.json");
-  if (!r.ok) throw new Error("the city list did not load (" + r.status + ")");
+  if (!r.ok) throw new Error(W("hub.loc.the-city-list-did-not-load-status", { status: r.status }));
   homeCities = (await r.json()).cities;
   return homeCities;
 }
@@ -991,7 +982,7 @@ $("#home-q").addEventListener("keydown", function (ev) {
   if (m) { homeHits([]); homePropose("?lat=" + encodeURIComponent(m[1]) + "&lon=" + encodeURIComponent(m[2]), v, true); return; }
   const first = $("#home-hits").firstChild;
   if (first) first.click();
-  else $("#home-msg").textContent = "no city by that name in the orb's list — try a bigger one nearby, or pin the map";
+  else $("#home-msg").textContent = W("hub.loc.no-city-by-that-name-in-the-orb-s");
 });
 
 // ---- face: Apps — one sub-tab per app the LEDGER carries --------------------
@@ -1053,10 +1044,10 @@ function capSentence(caps) {
 
 async function loadApps() {
   const state = $("#mn-appstate");
-  if (!current.ip) { state.textContent = "no address to read"; return; }
-  state.textContent = "reading the app ledger\u2026";
+  if (!current.ip) { state.textContent = W("hub.apps.no-address-to-read"); return; }
+  state.textContent = W("hub.apps.reading-the-app-ledger");
   const d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/apps"));
-  if (!d || d.error) throw new Error((d && d.error) || "the app list did not answer");
+  if (!d || d.error) throw new Error((d && d.error) || W("hub.apps.the-app-list-did-not-answer"));
   appData = d;
   // §7: the shell leaves the button matrix. D35 left ONE compiled row and it is always on,
   // never togglable and never uninstallable, so a sub-tab for it could only ever hold the
@@ -1069,8 +1060,7 @@ async function loadApps() {
   // The one honest sentence the header gets: what the dial runs and what the
   // card holds. Built-ins are not counted, directories are not named, and the
   // hub's shelf inventory has no business being half of a status line.
-  state.textContent = appList.length + " app" + (appList.length === 1 ? "" : "s")
-    + " on the dial" + (cardApps.length ? ", " + cardApps.length + " on the card" : "");
+  state.textContent = W(cardApps.length ? "hub.apps.n-apps-on-the-dial-and-card" : "hub.apps.n-apps-on-the-dial", { n: appList.length, card: cardApps.length });
   // The shelf is read BEFORE the rows are built, not after. renderAppsTab merges
   // libCache into the row set, and a cache that is still null on the first paint
   // drops every "in the hub library" row -- the face showed a shelf it had not
@@ -1094,7 +1084,7 @@ async function appPost(path) {
   const d = await readDeviceJSON(r);
   // F18: a question card on the orb's glass refuses with its own sentence; show that, not the code
   if (d && d.error === "confirm_busy" && d.detail) throw new Error(d.detail);
-  if (!d || d.error) throw new Error((d && d.error) || ("HTTP " + r.status));
+  if (!d || d.error) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
   return d;
 }
 
@@ -1107,8 +1097,8 @@ async function appPost(path) {
 // rotation stops on it. The order is set only here (owner, 2026-11-07); the rotation is
 // also on the dial. Every change posts and redraws from the orb's answer, so the face
 // never shows an order the orb did not take.
-const ROT_CHOICES = [[15, "15 seconds"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"],
-  [300, "5 minutes"], [600, "10 minutes"], [900, "15 minutes"], [1800, "30 minutes"], [3600, "1 hour"]];
+const ROT_CHOICES = [[15, W("hub.apps.15-seconds")], [30, W("hub.apps.30-seconds")], [60, W("hub.apps.1-minute")], [120, W("hub.apps.2-minutes")],
+  [300, W("hub.apps.5-minutes")], [600, W("hub.apps.10-minutes")], [900, W("hub.apps.15-minutes")], [1800, W("hub.apps.30-minutes")], [3600, W("hub.apps.1-hour")]];
 let carData = null;
 let carFocus = "";          // the slug whose grip keeps the keyboard's focus across a redraw
 
@@ -1122,7 +1112,7 @@ async function loadCarousel() {
 
 async function carouselPost(form, say) {
   const state = $("#mn-rot-state");
-  if (state) state.textContent = "saving…";
+  if (state) state.textContent = W("hub.apps.saving");
   let msg;
   try {
     const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/carousel", {
@@ -1134,11 +1124,11 @@ async function carouselPost(form, say) {
       body: Object.entries(form).map(([k, v]) => k + "=" + v).join("&"),
     });
     const d = await readDeviceJSON(r);
-    if (!d || d.error) throw new Error((d && d.error) || ("HTTP " + r.status));
+    if (!d || d.error) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
     carData = d;
     msg = say || "saved";
   } catch (e) {
-    msg = "the orb refused: " + (e && e.message || e);
+    msg = W("hub.apps.the-orb-refused-e", { e: e && e.message || e });
   }
   // A refusal redraws too: the rows go back to the order the orb still holds.
   renderAppsTab();
@@ -1157,11 +1147,11 @@ function renderRotation() {
   if (!appList) return;
   const hint = (t) => { const p = document.createElement("p"); p.className = "hint"; p.textContent = t; box.appendChild(p); };
   if (fwBelow("v1.2.20")) {
-    hint("Putting the apps in your own order and rotating them needs firmware v1.2.20 or later: update this orb on the Firmware tab.");
+    hint(W("hub.apps.putting-the-apps-in-your-own-order"));
     return;
   }
   if (!carApps()) {
-    hint("The orb did not answer its app order" + (carData && carData.error ? ": " + carData.error : "") + ".");
+    hint((carData && carData.error ? W("hub.apps.the-orb-did-not-answer-its-app-order", { error: carData.error }) : W("hub.apps.the-orb-did-not-answer-its-app-order-2")));
     return;
   }
   const rot = carData.rotate || { on: false, every_s: 60 };
@@ -1171,29 +1161,27 @@ function renderRotation() {
   on.className = "check inline";
   const cb = document.createElement("input");
   cb.type = "checkbox"; cb.id = "mn-rot-on"; cb.checked = !!rot.on;
-  on.append(cb, document.createTextNode("Rotate apps"));
+  on.append(cb, document.createTextNode(W("hub.apps.rotate-apps")));
   const every = document.createElement("label");
   every.className = "inline";
   const sel = document.createElement("select");
   sel.id = "mn-rot-every";
   sel.disabled = !rot.on;
   const choices = ROT_CHOICES.slice();
-  if (!choices.some(([s]) => s === rot.every_s)) choices.push([rot.every_s, rot.every_s + " seconds"]);
+  if (!choices.some(([s]) => s === rot.every_s)) choices.push([rot.every_s, W("hub.apps.everys-seconds", { everys: rot.every_s })]);
   for (const [s, t] of choices) {
     const o = document.createElement("option");
     o.value = String(s); o.textContent = t; o.selected = s === rot.every_s;
     sel.appendChild(o);
   }
-  every.append(document.createTextNode("every "), sel);
+  every.append(...W.rich("hub.apps.every-interval", { interval: sel }));
   cb.onchange = () => carouselPost(cb.checked ? { rotate: "1", every_s: sel.value } : { rotate: "0" },
-    cb.checked ? "rotation on: tick the apps it stops on" : "rotation off");
+    (cb.checked ? W("hub.apps.rotation-on-tick-the-apps-it-stops") : W("hub.apps.rotation-off")));
   sel.onchange = () => carouselPost({ rotate: "1", every_s: sel.value },
-    "the dial moves on after " + sel.options[sel.selectedIndex].textContent + " left alone");
+    W("hub.apps.the-dial-moves-on-after-textcontent", { textcontent: sel.options[sel.selectedIndex].textContent }));
   const state = document.createElement("span");
   state.className = "hint"; state.id = "mn-rot-state";
-  state.textContent = rot.on
-    ? "Drag \u283f to order the apps. Rotation stops on the ticked ones, once the knob is left alone for the whole interval."
-    : "Drag \u283f to set the order the knob and the carousel walk the apps in.";
+  state.textContent = (rot.on ? W("hub.apps.drag-to-order-the-apps-rotation") : W("hub.apps.drag-to-set-the-order-the-knob-and"));
   bar.append(on, every, state);
   box.appendChild(bar);
 }
@@ -1313,8 +1301,7 @@ function renderAppsTab() {
   if (!rows.length) {
     const p = document.createElement("p");
     p.className = "hint";
-    p.textContent = "nothing to install — the dial has no apps, its card holds none, "
-      + "and the hub's shelf is empty. Import one below.";
+    p.textContent = W("hub.apps.nothing-to-install-the-dial-has-no");
     body.appendChild(p);
   }
   // The dial's apps in the carousel's order, then everything else by name.
@@ -1333,7 +1320,7 @@ function renderAppsTab() {
   if (onDial.length && rest.length) {
     const sep = document.createElement("p");
     sep.className = "hint sep";
-    sep.textContent = "Not on this orb";
+    sep.textContent = W("hub.apps.not-on-this-orb");
     list.appendChild(sep);
   }
   for (const e of rest) list.appendChild(appRow(e, { sort: false, rotOn }));
@@ -1341,7 +1328,7 @@ function renderAppsTab() {
   if (onDial.length > 1) {
     sortable(list, (order, slug) => {
       const t = (onDial.find((e) => e.slug === slug) || {}).title || slug;
-      carouselPost({ order }, t + " is now number " + (order.split(",").indexOf(slug) + 1) + " in the carousel");
+      carouselPost({ order }, W("hub.apps.t-is-now-number-indexof-in-the", { t: t, indexof: order.split(",").indexOf(slug) + 1 }));
     });
   }
   if (carFocus) {
@@ -1350,7 +1337,7 @@ function renderAppsTab() {
     carFocus = "";
   }
   const ups = rows.filter((e) => updateGate(e)).length;
-  tabBadge("apps", ups, ups + " app update" + (ups === 1 ? "" : "s") + " in the hub library");
+  tabBadge("apps", ups, W("hub.apps.n-app-updates-in-the-hub-library", { n: ups }));
   const st = $("#mn-appstate");
   // The list redraws on every carousel change: one chip, replaced, never one per redraw.
   if (st) st.querySelectorAll(".tag.upd").forEach((t) => t.remove());
@@ -1358,7 +1345,7 @@ function renderAppsTab() {
     const u = document.createElement("span");
     u.className = "tag upd";
     u.style.marginLeft = "8px";
-    u.textContent = ups + " update" + (ups === 1 ? "" : "s") + " available";
+    u.textContent = W("hub.apps.n-updates-available", { n: ups });
     st.appendChild(u);
   }
   // Refused shelf files and the resolved directory lines print under the list:
@@ -1411,23 +1398,21 @@ function appStateSentence(e) {
   const a = e.installed, c = e.card, f = e.lib;
   let t = (e.title || e.slug) + " \u00b7 " + e.slug;
   if (a) {
-    if (a.compiled) t += a.failed ? " \u00b7 built in, quarantined at boot" : " \u00b7 built into the firmware";
-    else if (a.failed) t += " \u00b7 failed: " + (a.reason || a.status || "the dial did not say why");
+    if (a.compiled) t += (a.failed ? (" · " + W("hub.apps.built-in-quarantined-at-boot-2")) : (" · " + W("hub.apps.built-into-the-firmware")));
+    else if (a.failed) t += (" · " + W("hub.apps.failed-reason", { reason: a.reason || a.status || W("hub.apps.the-dial-did-not-say-why") }));
     // A slot the dial holds is an INSTALLED app — on the rolodex, pressable.
     // The ledger's enabled word is the dial's own switch and not a hub state:
     // this face stopped offering a switch in D38, so nothing here turns a row
     // off, and a row that reads off on a board is a row this press will fix.
-    else t += " \u00b7 installed" + (a.version ? " at " + a.version + libUpdateSuffix(a) : " at an unstamped release");
-    if (!a.compiled && a.caps) t += " \u00b7 may use: " + a.caps;
+    else t += (a.version ? (" · " + W("hub.apps.installed-at-version-libupdatesuffix", { version: a.version, libupdatesuffix: libUpdateSuffix(a) })) : (" · " + W("hub.apps.installed-at-an-unstamped-release")));
+    if (!a.compiled && a.caps) t += (" · " + W("hub.apps.may-use-caps", { caps: a.caps }));
   }
-  if (c) t += c.ok
-    ? " \u00b7 on the card" + (c.version ? " at " + c.version : "")
-    : " \u00b7 the card refuses it: " + (c.why || "no reason given");
-  if (f) t += " \u00b7 in the hub library at " + (f.version || "no stamp");
+  if (c) t += (c.ok ? (c.version ? (" · " + W("hub.apps.on-the-card-at-version", { version: c.version })) : (" · " + W("hub.apps.on-the-card"))) : (" · " + W("hub.apps.the-card-refuses-it-why", { why: c.why || W("hub.apps.no-reason-given") })));
+  if (f) t += (" · " + W("hub.apps.in-the-hub-library-at-version", { version: f.version || W("hub.apps.no-stamp") }));
   if (updateGate(e)) {
     // an installed row's own line already names another build (libUpdateSuffix)
-    if (!sameRelease(a ? a.version : c && c.version, f.version)) t += " \u00b7 update available (" + f.version + ")";
-    else if (!a) t += " \u00b7 the hub library has another build (" + f.version + ")";
+    if (!sameRelease(a ? a.version : c && c.version, f.version)) t += (" · " + W("hub.apps.update-available-version", { version: f.version }));
+    else if (!a) t += (" · " + W("hub.apps.the-hub-library-has-another-build", { version: f.version }));
   }
   return t;
 }
@@ -1450,7 +1435,7 @@ function appRow(e, opt) {
   if (opt.sort) {
     row.dataset.sort = "1";
     grip.type = "button";
-    grip.title = "Drag to move " + (e.title || e.slug) + " in the carousel (or focus it and use the arrow keys)";
+    grip.title = W("hub.apps.drag-to-move-title-in-the-carousel", { title: e.title || e.slug });
     grip.setAttribute("aria-label", "Move " + (e.title || e.slug));
   }
   const rc = document.createElement("span");
@@ -1458,11 +1443,11 @@ function appRow(e, opt) {
   if (opt.rotOn && e.car) {
     const cb = document.createElement("input");
     cb.type = "checkbox"; cb.checked = !!e.car.rotate;
-    cb.title = "Rotation stops on " + (e.title || e.slug);
+    cb.title = W("hub.apps.rotation-stops-on-title", { title: e.title || e.slug });
     cb.setAttribute("aria-label", cb.title);
     cb.onchange = () => {
       const inn = carApps().filter((x) => (x.slug === e.slug ? cb.checked : x.rotate)).map((x) => x.slug);
-      carouselPost({ apps: inn.join(",") }, (e.title || e.slug) + (cb.checked ? " is in the rotation" : " is out of the rotation"));
+      carouselPost({ apps: inn.join(",") }, (cb.checked ? W("hub.apps.title-is-in-the-rotation", { title: e.title || e.slug }) : W("hub.apps.title-is-out-of-the-rotation", { title: e.title || e.slug })));
     };
     rc.appendChild(cb);
   }
@@ -1485,30 +1470,28 @@ function appRow(e, opt) {
     chips.appendChild(t);
   };
   if (a) {
-    if (a.compiled) chip(a.failed ? "built in \u00b7 quarantined at boot" : "built in", a.failed ? "err" : "mut");
-    else if (a.failed) chip("failed: " + (a.reason || a.status || "the dial did not say why"), "err");
-    else chip("installed " + (a.version || "(unstamped)"), "on");
+    if (a.compiled) chip((a.failed ? W("hub.apps.built-in-quarantined-at-boot") : W("hub.apps.built-in")), a.failed ? "err" : "mut");
+    else if (a.failed) chip(W("hub.apps.failed-reason", { reason: a.reason || a.status || W("hub.apps.the-dial-did-not-say-why") }), "err");
+    else chip(W("hub.apps.installed-version", { version: a.version || "(unstamped)" }), "on");
   }
   // the amber "for older firmware" chip below already says it when the card copy is the only
   // thing behind and the dial runs the library's own release
   const staleOnly = !!(c && !c.ok && /^app format /.test(c.why || "") && f && a && a.version === f.version);
   if (updateGate(e) && !staleOnly) {
     const have = a ? a.version : c && c.version;
-    chip(sameRelease(have, f.version) ? "another build in the hub library" : "update available \u2192 " + f.version, "upd",
-      "The hub library holds " + f.version + "; Update puts it on this orb");
-  } else if (a && !a.compiled && f && verCompare(a.version, f.version) > 0) chip("ahead of the hub library", "mut");
+    chip((sameRelease(have, f.version) ? W("hub.apps.another-build-in-the-hub-library") : W("hub.apps.update-available-version-2", { version: f.version })), "upd",
+      W("hub.apps.the-hub-library-holds-version-update", { version: f.version }));
+  } else if (a && !a.compiled && f && verCompare(a.version, f.version) > 0) chip(W("hub.apps.ahead-of-the-hub-library"), "mut");
   // A card copy refused only for its FORMAT is an older release the firmware moved past,
   // not damage: amber, and Update (the library's bytes over it) is the fix (owner, 2026-11-08).
   const stale = !!(c && !c.ok && /^app format /.test(c.why || ""));
-  if (c) chip(c.ok ? "on the card" + (c.version && !a ? " " + c.version : "")
-    : stale ? "for older firmware \u00b7 " + (f ? "Update replaces it" : "the hub library has no newer copy")
-    : "the card refuses it: " + (c.why || "no reason given"), c.ok ? "mut" : stale ? "upd" : "err", c.ok ? "" : c.why);
-  if (f) chip("in the hub library" + (a || c ? "" : " " + (f.version || "")), "mut");
-  if (a && !a.compiled && a.caps) chip("uses " + a.caps, "mut");
+  if (c) chip((c.ok ? (c.version && !a ? W("hub.apps.on-the-card-version", { version: c.version }) : W("hub.apps.on-the-card")) : (stale ? (f ? W("hub.apps.for-older-firmware-update-replaces") : W("hub.apps.for-older-firmware-the-hub-library")) : W("hub.apps.the-card-refuses-it-why", { why: c.why || W("hub.apps.no-reason-given") }))), c.ok ? "mut" : stale ? "upd" : "err", c.ok ? "" : c.why);
+  if (f) chip((a || c ? W("hub.apps.in-the-hub-library") : W("hub.apps.in-the-hub-library-version", { version: f.version || "" })), "mut");
+  if (a && !a.compiled && a.caps) chip(W("hub.apps.uses-caps", { caps: a.caps }), "mut");
   // the app's own floor (app.json os_min): an older OS loads it as a failed row, so say so
   const tooOld = !!(f && f.os_min && fwBelow(f.os_min));
-  if (tooOld) chip("needs firmware " + f.os_min + " \u2014 this orb runs " + (fwStamp.split("+")[0] || "older"), "err",
-    "Update this orb's firmware on the Firmware tab first; the hub refuses the install until then");
+  if (tooOld) chip(W("hub.apps.needs-firmware-osmin-this-orb-runs", { osmin: f.os_min, split: fwStamp.split("+")[0] || "older" }), "err",
+    W("hub.apps.update-this-orb-s-firmware-on-the"));
   const txt = document.createElement("div");
   txt.className = "hint";
   const line = document.createElement("div");
@@ -1534,9 +1517,9 @@ function appRow(e, opt) {
   // per fact, never two buttons for one question. Columns: [Install | Update |
   // Clear fault] [Uninstall] [Add to card | Remove from card] [Remove from hub library].
   if (!a && (f || (c && c.ok)) && !updateGate(e))
-    slots[0] = installButton(e, txt, "Install", false);
+    slots[0] = installButton(e, txt, W("hub.apps.install"), false);
   if (updateGate(e)) {
-    slots[0] = installButton(e, txt, "Update", true);
+    slots[0] = installButton(e, txt, W("hub.apps.update"), true);
     slots[0].className = "upd";
   }
   if (tooOld && slots[0]) slots[0].disabled = true;
@@ -1581,9 +1564,7 @@ function installButton(e, txt, name, force) {
   btn.type = "button";
   btn.className = "ghost";
   btn.textContent = name;
-  btn.title = force
-    ? "Push the hub's newer release onto the orb in hand, over the copies the card and the dial hold."
-    : "Put this app on the orb in hand, through the device's own doors.";
+  btn.title = (force ? W("hub.apps.push-the-hub-s-newer-release-onto") : W("hub.apps.put-this-app-on-the-orb-in-hand"));
   btn.onclick = () => installRun(e, btn, txt, name, force);
   return btn;
 }
@@ -1594,12 +1575,12 @@ function installButton(e, txt, name, force) {
 // it gains a step — which is the whole shape of ruling 18's "the site adds no install
 // path of its own".
 async function installRun(e, btn, txt, name, force) {
-  if (!orbIP) { txt.textContent = "no orb in hand \u2014 connect one first."; return false; }
+  if (!orbIP) { txt.textContent = W("hub.apps.no-orb-in-hand-connect-one-first"); return false; }
   btn.disabled = true;
   const was = btn.textContent;
   fpOpen();
   const ui = fpUI();
-  ui.doing.textContent = name.toLowerCase() + "ing " + (e.title || e.slug) + " on " + orbIP;
+  ui.doing.textContent = W(force ? "hub.apps.updating-title-on-orbip" : "hub.apps.installing-title-on-orbip", { title: e.title || e.slug, orbip: orbIP });
   ui.log.textContent = ""; ui.bar.style.width = "0%"; ui.bar.title = ""; ui.op.textContent = "";
   ui.live.textContent = "";
   const fromCard = !force && !!(e.card && e.card.ok);
@@ -1607,9 +1588,7 @@ async function installRun(e, btn, txt, name, force) {
   btn.disabled = false;
   btn.textContent = ok ? name + "ed" : was;
   if (ok) fpClose();
-  libVerdict = { slug: e.slug, text: ok
-    ? (e.title || e.slug) + " \u00b7 " + (force ? "updated" : "installed") + " on the orb in hand"
-    : (e.title || e.slug) + " \u00b7 " + name.toLowerCase() + " refused \u2014 read the progress panel" };
+  libVerdict = { slug: e.slug, text: (ok ? (force ? W("hub.apps.title-updated-on-the-orb-in-hand", { title: e.title || e.slug }) : W("hub.apps.title-installed-on-the-orb-in-hand", { title: e.title || e.slug })) : W(force ? "hub.apps.title-update-refused" : "hub.apps.title-install-refused", { title: e.title || e.slug })) };
   // Re-read the ledger NOW: the run moved the state this face prints, and a
   // row that still shows the pre-press truth is a row whose buttons lie.
   try { await loadApps(); }
@@ -1619,11 +1598,11 @@ async function installRun(e, btn, txt, name, force) {
     // read once more before printing a failure over an installed app (bench,
     // 2026-10-29 PM: "would not re-read" over a board that answered a minute later).
     const st = $("#mn-appstate");
-    if (st) st.textContent = libVerdict.text + " \u2014 the board is not answering the ledger re-read; trying once more as it comes back";
+    if (st) st.textContent = W("hub.apps.text-the-board-is-not-answering-the", { text: libVerdict.text });
     setTimeout(async () => {
       try { await loadApps(); }
       catch (e2) {
-        if (st) st.textContent = libVerdict.text + " \u2014 but the ledger would not re-read: " + e2.message;
+        if (st) st.textContent = W("hub.apps.text-but-the-ledger-would-not-re", { text: libVerdict.text, message: e2.message });
       }
     }, 20000);
   }
@@ -1638,26 +1617,23 @@ function uninstallButton(e, txt) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Uninstall";
-  btn.title = "Erase the app's slot on the orb in hand. Its card file stays.";
+  btn.textContent = W("hub.apps.uninstall");
+  btn.title = W("hub.apps.erase-the-app-s-slot-on-the-orb-in");
   btn.onclick = async () => {
     if (!await askConfirm({
-      title: "Uninstall this app?",
-      body: (e.installed && e.installed.on_glass)
-        ? (e.title || e.slug) + " is on the glass \u2014 the dial will return to its menu and erase the slot."
-        : "The dial erases " + (e.title || e.slug) + "'s slot and forgets the permissions it was granted.",
-      detail: "The .orbapp stays on your card, so Install can bring it back. Remove from card "
-            + "erases that too.",
-      yes: "Uninstall",
+      title: W("hub.apps.uninstall-this-app"),
+      body: (e.installed && e.installed.on_glass ? W("hub.apps.title-is-on-the-glass-the-dial-will", { title: e.title || e.slug }) : W("hub.apps.the-dial-erases-title-s-slot-and", { title: e.title || e.slug })),
+      detail: W("hub.apps.the-orbapp-stays-on-your-card-so"),
+      yes: W("hub.apps.uninstall"),
     })) return;
     btn.disabled = true;
-    txt.textContent = (e.title || e.slug) + " \u00b7 uninstalling\u2026";
+    txt.textContent = W("hub.apps.title-uninstalling", { title: e.title || e.slug });
     try {
       await appPost("/api/v1/apps/uninstall?id=" + encodeURIComponent(e.slug));
       libVerdict = null;   // this row is about to change homes: do not remember it
       await loadApps();
     } catch (err) {
-      txt.textContent = (e.title || e.slug) + " \u00b7 the orb refused it: " + err.message;
+      txt.textContent = W("hub.apps.title-the-orb-refused-it-message", { title: e.title || e.slug, message: err.message });
       btn.disabled = false;
     }
   };
@@ -1668,20 +1644,19 @@ function clearFaultButton(e, txt) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Clear fault";
+  btn.textContent = W("hub.apps.clear-fault");
   btn.onclick = async () => {
     if (!await askConfirm({
-      title: "Clear the fault record?",
-      body: "The hub forgets why " + (e.title || e.slug) + " was quarantined.",
-      detail: "A reboot tries the same load and brings the record straight back. "
-            + "Wi-Fi, the card and the app's files are untouched.",
-      yes: "Clear the record",
+      title: W("hub.apps.clear-the-fault-record"),
+      body: W("hub.apps.the-hub-forgets-why-title-was", { title: e.title || e.slug }),
+      detail: W("hub.apps.a-reboot-tries-the-same-load-and"),
+      yes: W("hub.apps.clear-the-record"),
       safe: true,
     })) return;
     btn.disabled = true;
-    txt.textContent = (e.title || e.slug) + " \u00b7 clearing\u2026";
-    try { await appPost("/api/v1/apps/clear?id=" + encodeURIComponent(e.slug)); txt.textContent = (e.title || e.slug) + " \u00b7 fault cleared \u2014 reboot the dial to rebuild it"; await loadApps(); }
-    catch (err) { txt.textContent = "the orb refused it: " + err.message; btn.disabled = false; }
+    txt.textContent = W("hub.apps.title-clearing", { title: e.title || e.slug });
+    try { await appPost("/api/v1/apps/clear?id=" + encodeURIComponent(e.slug)); txt.textContent = W("hub.apps.title-fault-cleared-reboot-the-dial", { title: e.title || e.slug }); await loadApps(); }
+    catch (err) { txt.textContent = W("hub.apps.the-orb-refused-it-message", { message: err.message }); btn.disabled = false; }
   };
   return btn;
 }
@@ -1693,10 +1668,10 @@ function addToCardButton(e, txt) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Add to card";
-  btn.title = "Write the hub library's " + e.slug + ".orbapp to the orb in hand's card. Nothing is installed.";
+  btn.textContent = W("hub.apps.add-to-card");
+  btn.title = W("hub.apps.write-the-hub-library-s-slug-orbapp", { slug: e.slug });
   btn.onclick = async () => {
-    if (!orbIP) { txt.textContent = "no orb in hand \u2014 connect one first."; return; }
+    if (!orbIP) { txt.textContent = W("hub.apps.no-orb-in-hand-connect-one-first"); return; }
     btn.disabled = true;
     // The push is a real transfer over the room Wi-Fi — a 660 KB container runs
     // seconds — so it gets the same progress panel an install gets, driven by
@@ -1704,7 +1679,7 @@ function addToCardButton(e, txt) {
     // behind it.
     fpOpen();
     const ui = fpUI();
-    ui.doing.textContent = "adding " + (e.title || e.slug) + " to the card on " + orbIP;
+    ui.doing.textContent = W("hub.apps.adding-title-to-the-card-on-orbip", { title: e.title || e.slug, orbip: orbIP });
     ui.log.textContent = ""; ui.bar.style.width = "0%"; ui.bar.title = ""; ui.op.textContent = "";
     ui.live.textContent = "";
     const ok = await streamSteps("/api/library/push?kind=app&name="
@@ -1712,10 +1687,10 @@ function addToCardButton(e, txt) {
     btn.disabled = false;
     if (ok) {
       fpClose();
-      txt.textContent = (e.title || e.slug) + " \u00b7 added to the card";
+      txt.textContent = W("hub.apps.title-added-to-the-card", { title: e.title || e.slug });
       await loadApps();
     } else {
-      txt.textContent = (e.title || e.slug) + " \u00b7 the hub refused it \u2014 read the progress panel";
+      txt.textContent = W("hub.apps.title-the-hub-refused-it-read-the", { title: e.title || e.slug });
     }
   };
   return btn;
@@ -1729,15 +1704,14 @@ function removeFromLibraryButton(a, txt) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Remove from hub library";
-  btn.title = "Delete " + a.file + " from this hub's library. No orb and no SD card is touched.";
+  btn.textContent = W("hub.apps.remove-from-hub-library");
+  btn.title = W("hub.apps.delete-file-from-this-hub-s-library", { file: a.file });
   btn.onclick = async () => {
     if (!await askConfirm({
-      title: "Delete it from the hub library?",
-      body: (a.title || a.slug) + " is removed from " + ((libCache && libCache.appsDir) || "the library") + ".",
-      detail: "A dial already running it keeps running it, and a copy still on a card stays "
-            + "installable from there. This removes only the hub's copy.",
-      yes: "Delete from library",
+      title: W("hub.apps.delete-it-from-the-hub-library"),
+      body: W("hub.apps.title-is-removed-from-libcache", { title: a.title || a.slug, libcache: (libCache && libCache.appsDir) || W("hub.apps.the-library") }),
+      detail: W("hub.apps.a-dial-already-running-it-keeps"),
+      yes: W("hub.apps.delete-from-library"),
     })) return;
     btn.disabled = true;
     const r = await hubFetch("/api/library/rm?kind=app&name=" + encodeURIComponent(a.slug),
@@ -1745,11 +1719,10 @@ function removeFromLibraryButton(a, txt) {
     const d = await r.json().catch(() => null);
     if (!d || !d.ok) {
       btn.disabled = false;
-      txt.textContent = (a.title || a.slug) + " \u00b7 the hub refused: "
-        + ((d && d.error) || ("HTTP " + r.status));
+      txt.textContent = W("hub.apps.title-the-hub-refused-d", { title: a.title || a.slug, d: (d && d.error) || (W("hub.pair.http-status", { status: r.status })) });
       return;
     }
-    txt.textContent = (a.title || a.slug) + " \u00b7 removed from the hub library";
+    txt.textContent = W("hub.apps.title-removed-from-the-hub-library", { title: a.title || a.slug });
     // Re-render both halves: the shelf row is gone, and the row above has lost
     // its Update/Install verdict. renderAppsTab re-reads libCache, which just
     // changed, and the ledger, which did not.
@@ -1771,21 +1744,19 @@ function eraseCardButton(e, note) {
   btn.type = "button";
   btn.className = "ghost";
   const stem = (e.card && e.card.stem) || e.slug;
-  btn.textContent = "Remove from card";
-  btn.title = "Delete apps/" + stem + ".orbapp from the card. If the app is installed, this uninstalls it first.";
+  btn.textContent = W("hub.apps.remove-from-card");
+  btn.title = W("hub.apps.delete-apps-stem-orbapp-from-the", { stem: stem });
   btn.onclick = async () => {
     const installed = !!e.installed && !e.installed.compiled;
     const named = e.title || e.slug;
     if (!await askConfirm({
-      title: installed ? "Uninstall and erase from the card?" : "Erase it from the card?",
-      body: installed
-        ? named + " is uninstalled from the dial and its file is deleted from the card."
-        : "The .orbapp for " + named + " is deleted from the card.",
-      detail: "Nothing in the hub library is touched, so the app stays installable from there.",
-      yes: "Remove from card",
+      title: (installed ? W("hub.apps.uninstall-and-erase-from-the-card") : W("hub.apps.erase-it-from-the-card")),
+      body: (installed ? W("hub.apps.named-is-uninstalled-from-the-dial", { named: named }) : W("hub.apps.the-orbapp-for-named-is-deleted-from", { named: named })),
+      detail: W("hub.apps.nothing-in-the-hub-library-is"),
+      yes: W("hub.apps.remove-from-card"),
     })) return;
     btn.disabled = true;
-    note.textContent = named + " \u00b7 " + (installed ? "uninstalling\u2026" : "erasing\u2026");
+    note.textContent = (installed ? W("hub.apps.named-uninstalling", { named: named }) : W("hub.apps.named-erasing", { named: named }));
     try {
       if (installed) {
         await appPost("/api/v1/apps/uninstall?id=" + encodeURIComponent(e.slug));
@@ -1795,7 +1766,7 @@ function eraseCardButton(e, note) {
       cardChanged();       // the Themes face drew the same card this press just changed
       await loadApps();
     } catch (err) {
-      note.textContent = named + " \u00b7 the orb refused it: " + err.message;
+      note.textContent = W("hub.apps.named-the-orb-refused-it-message", { named: named, message: err.message });
       btn.disabled = false;
     }
   };
@@ -1814,8 +1785,7 @@ async function renderLibrary() {
     libCache = await getJSON("/api/library");
   } catch (e) {
     state.hidden = false;
-    state.textContent = "the hub would not answer for its library: "
-      + (e && e.message ? e.message : e);
+    state.textContent = W("hub.apps.the-hub-would-not-answer-for-its", { message: e && e.message ? e.message : e });
     list.innerHTML = "";
     return;
   }
@@ -1835,8 +1805,7 @@ async function renderLibrary() {
   syncRestoreButton();
   if (refused.length) {
     state.hidden = false;
-    state.textContent = refused.length + " file" + (refused.length === 1 ? "" : "s")
-      + " the shelf would not read.";
+    state.textContent = W("hub.apps.n-files-the-shelf-would-not-read", { n: refused.length });
   } else {
     state.hidden = true;
     state.textContent = "";
@@ -1903,11 +1872,11 @@ function sameRelease(a, b) {
 function libUpdateSuffix(a) {
   const f = libEntry(a.slug);
   if (!f) return "";
-  if (sameRelease(a.version, f.version)) return " \u00b7 the hub library has another build (" + f.version + ")";
+  if (sameRelease(a.version, f.version)) return (" · " + W("hub.apps.the-hub-library-has-another-build", { version: f.version }));
   const cmp = verCompare(a.version, f.version);
   if (cmp === null) return "";
-  if (cmp < 0) return " \u00b7 update available (" + f.version + ")";
-  if (cmp > 0) return " \u00b7 ahead of the hub library";
+  if (cmp < 0) return (" · " + W("hub.apps.update-available-version", { version: f.version }));
+  if (cmp > 0) return (" · " + W("hub.apps.ahead-of-the-hub-library"));
   return "";
 }
 
@@ -1920,14 +1889,11 @@ function syncRestoreButton() {
   if (!btn) return;
   const want = (libCache && libCache.restorable) || [];
   btn.disabled = want.length === 0;
-  btn.title = want.length
-    ? "Put back into the hub library: " + want.map(restoreLabel).join(", ")
-      + ". Nothing on an orb or a card is touched."
-    : "Every app that ships with this hub is in its library.";
+  btn.title = (want.length ? W("hub.apps.put-back-into-the-hub-library-map", { map: want.map(restoreLabel).join(", ") }) : W("hub.apps.every-app-that-ships-with-this-hub"));
 }
 
 function restoreLabel(r) {
-  return (r.title || r.slug) + " " + r.version + (r.have ? " (the library has " + r.have + ")" : "");
+  return (r.have ? W("hub.apps.title-version-the-library-has-have", { title: r.title || r.slug, version: r.version, have: r.have }) : W("hub.apps.title-version", { title: r.title || r.slug, version: r.version }));
 }
 
 function wireLibraryRestore() {
@@ -1937,27 +1903,25 @@ function wireLibraryRestore() {
     const want = (libCache && libCache.restorable) || [];
     if (!want.length) return;
     if (!await askConfirm({
-      title: "Restore the bundled apps?",
-      body: want.map(restoreLabel).join(", ") + (want.length === 1 ? " goes" : " go")
-        + " back into the hub library.",
-      detail: "Only missing or older copies are replaced. No orb and no SD card is touched: "
-            + "use a row's Install to put an app on a board.",
-      yes: "Restore",
+      title: W("hub.apps.restore-the-bundled-apps"),
+      body: W("hub.apps.map-go-back-into-the-hub-library", { n: want.length, map: want.map(restoreLabel).join(", ") }),
+      detail: W("hub.apps.only-missing-or-older-copies-are"),
+      yes: W("hub.apps.restore"),
       safe: true,
     })) return;
     btn.disabled = true;
-    state.textContent = "restoring\u2026";
+    state.textContent = W("hub.apps.restoring");
     let d = null, r;
     try {
       r = await hubFetch("/api/library/restore", { method: "POST" });
       d = await r.json().catch(() => null);
     } catch (e) {
-      state.textContent = "the hub did not answer: " + (e && e.message ? e.message : e);
+      state.textContent = W("hub.apps.the-hub-did-not-answer-message", { message: e && e.message ? e.message : e });
       syncRestoreButton();
       return;
     }
     if (!d || !d.ok) {
-      state.textContent = "\u2717 the hub refused: " + ((d && d.error) || ("HTTP " + (r && r.status)));
+      state.textContent = W("hub.apps.the-hub-refused-d", { d: (d && d.error) || (W("hub.apps.http-r", { r: r && r.status })) });
       syncRestoreButton();
       return;
     }
@@ -1966,9 +1930,7 @@ function wireLibraryRestore() {
       const w = want.find((x) => x.slug === slug);
       return w ? (w.title || slug) + " " + w.version : slug;
     });
-    state.textContent = got.length
-      ? "\u2713 restored " + named.join(", ") + " to the hub library"
-      : "nothing needed restoring";
+    state.textContent = (got.length ? W("hub.apps.restored-named-to-the-hub-library", { named: named.join(", ") }) : W("hub.apps.nothing-needed-restoring"));
     await renderLibrary();
     if (appList) await loadApps();
   };
@@ -1986,14 +1948,14 @@ function wireLibraryImport() {
   file.onchange = async () => {
     const f = file.files && file.files[0];
     if (!f) return;
-    const bad = pickedAs(f, [".orbapp"], "an app");
+    const bad = pickedAs(f, [".orbapp"], W("hub.apps.an-app"));
     if (bad) { state.textContent = bad; file.value = ""; return; }
     pick.disabled = true;
-    state.textContent = "reading " + f.name + "\u2026";
+    state.textContent = W("hub.apps.reading-name", { name: f.name });
     let body;
     try { body = await f.arrayBuffer(); }
     catch (e) {
-      state.textContent = "the file could not be read: " + (e && e.message ? e.message : e);
+      state.textContent = W("hub.apps.the-file-could-not-be-read-message", { message: e && e.message ? e.message : e });
       pick.disabled = false; file.value = ""; return;
     }
     let r;
@@ -2001,21 +1963,18 @@ function wireLibraryImport() {
       r = await hubFetch("/api/apps/import?keep=1",
         { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: body });
     } catch (e) {
-      state.textContent = "the hub did not answer: " + (e && e.message ? e.message : e);
+      state.textContent = W("hub.apps.the-hub-did-not-answer-message", { message: e && e.message ? e.message : e });
       pick.disabled = false; file.value = ""; return;
     }
     let j = null;
     try { j = await r.json(); } catch (e) { /* a non-JSON error body is the sentence below */ }
     const msg = j && (j.error || (j.data && j.data.keep_refused));
     if (!j || !j.ok) {
-      state.textContent = "\u2717 " + f.name + " \u2014 " + (msg || ("HTTP " + r.status));
+      state.textContent = "\u2717 " + f.name + " \u2014 " + (msg || (W("hub.pair.http-status", { status: r.status })));
       pick.disabled = false; file.value = ""; return;
     }
     const d = j.data;
-    state.textContent = "\u2713 " + (d.title || d.slug) + " \u00b7 " + (d.version || "unstamped")
-      + " \u2014 in the library" + (d.kept ? " at " + d.kept : "")
-      + (d.overwrote ? " (replaced the copy already there)" : "")
-      + (d.keep_refused ? " but the hub refused it: " + d.keep_refused : "");
+    state.textContent = (d.kept ? (d.overwrote ? (d.keep_refused ? W("hub.apps.title-version-in-the-library-at-kept", { title: d.title || d.slug, version: d.version || "unstamped", kept: d.kept, keeprefused: d.keep_refused }) : W("hub.apps.title-version-in-the-library-at-kept-2", { title: d.title || d.slug, version: d.version || "unstamped", kept: d.kept })) : (d.keep_refused ? W("hub.apps.title-version-in-the-library-at-kept-3", { title: d.title || d.slug, version: d.version || "unstamped", kept: d.kept, keeprefused: d.keep_refused }) : W("hub.apps.title-version-in-the-library-at-kept-4", { title: d.title || d.slug, version: d.version || "unstamped", kept: d.kept }))) : (d.overwrote ? (d.keep_refused ? W("hub.apps.title-version-in-the-library", { title: d.title || d.slug, version: d.version || "unstamped", keeprefused: d.keep_refused }) : W("hub.apps.title-version-in-the-library-2", { title: d.title || d.slug, version: d.version || "unstamped" })) : (d.keep_refused ? W("hub.apps.title-version-in-the-library-but-the", { title: d.title || d.slug, version: d.version || "unstamped", keeprefused: d.keep_refused }) : W("hub.apps.title-version-in-the-library-3", { title: d.title || d.slug, version: d.version || "unstamped" }))));
     file.value = "";
     pick.disabled = false;
     // The listing re-reads rather than appending what this function assumed: the hub
@@ -2113,24 +2072,18 @@ var rtOpenSeq = 0;           // which open that answer belongs to
 function rtSay() {
   const p = rtPlan || { path: "none" };
   const sub = $("#rt-sub");
-  const why = { unpaired: " The LAN reset needs Orb Manager paired with this orb first.",
-    unreachable: " The orb does not answer over the LAN." }[p.why] || "";
+  const why = { unpaired: (" " + W("hub.reset.the-lan-reset-needs-orb-manager")),
+    unreachable: (" " + W("hub.reset.the-orb-does-not-answer-over-the-lan")) }[p.why] || "";
   if ($("#rt-firmware").checked && p.firmware) {
-    sub.textContent = "Over the cable " + p.port
-      + ": erases the firmware and every setting. No knob press.";
+    sub.textContent = W("hub.reset.over-the-cable-port-erases-the", { port: p.port });
   } else if (p.path === "lan") {
-    sub.textContent = "Over the LAN at " + p.ip
-      + ": erases Wi-Fi, settings and pairings; apps stay. Then the orb asks for a press of its knob."
-      + (p.firmware ? " To erase the firmware too, tick Firmware: that goes over the cable." : "");
+    sub.textContent = (p.firmware ? W("hub.reset.over-the-lan-at-ip-erases-wi-fi", { ip: p.ip }) : W("hub.reset.over-the-lan-at-ip-erases-wi-fi-2", { ip: p.ip }));
   } else if (p.path === "lan-old") {
-    sub.textContent = "Over the LAN at " + p.ip
-      + ": erases Wi-Fi and settings. Erasing the firmware needs the USB cable.";
+    sub.textContent = W("hub.reset.over-the-lan-at-ip-erases-wi-fi-and", { ip: p.ip });
   } else if (p.path === "cable") {
-    sub.textContent = "Over the cable " + p.port
-      + ": erases Wi-Fi, settings and pairings; apps stay. No knob press." + why;
+    sub.textContent = W("hub.reset.over-the-cable-port-erases-wi-fi", { port: p.port }) + why;
   } else {
-    sub.textContent = "plug in the USB cable, then reload this page"
-      + (p.ip ? " \u2014 this board's firmware has no LAN reset door yet" : "");
+    sub.textContent = (p.ip ? W("hub.reset.plug-in-the-usb-cable-then-reload") : W("hub.reset.plug-in-the-usb-cable-then-reload-2"));
   }
 }
 
@@ -2157,7 +2110,7 @@ $("#mn-resetbtn").onclick = async () => {
   rtPutAway(row, true);
   rtPutAway($("#rt-wordrow"), true);
   rtPlan = null;
-  $("#rt-sub").textContent = "checking how to reach the orb\u2026";
+  $("#rt-sub").textContent = W("hub.reset.checking-how-to-reach-the-orb");
   $("#rt-mask").hidden = false;
   const open = ++rtOpenSeq;
   let plan = null;
@@ -2211,22 +2164,22 @@ $("#rt-go").onclick = async () => {
     } else if (lan === "ask") {
       await rtAsk(go, state);   // the factory flow; it owns the button meanwhile
     } else if (lan === "old") {
-      state.textContent = "clearing settings over the LAN\u2026";
+      state.textContent = W("hub.reset.clearing-settings-over-the-lan");
       const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/factory?confirm=ALL",
         { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const d = await r.json().catch(() => null);
-      if (!r.ok || (d && d.error)) throw new Error((d && d.error) || ("HTTP " + r.status));
-      state.textContent = "settings cleared \u2014 the orb rebooted as its own setup AP; reach it there to set it up again";
+      if (!r.ok || (d && d.error)) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
+      state.textContent = W("hub.reset.settings-cleared-the-orb-rebooted-as");
       pullFound();
     } else {
-      state.textContent = "clearing settings\u2026";
+      state.textContent = W("hub.reset.clearing-settings");
       const r = await hubFetch("/api/orb/cmd", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ port, mac: current.mac, command: "reset", operand: "ALL" }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
-      state.textContent = "settings cleared \u2014 the orb is ready to set up again";
+      if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
+      state.textContent = W("hub.reset.settings-cleared-the-orb-is-ready-to");
       pullFound();
     }
   } catch (e) {
@@ -2293,25 +2246,25 @@ $("#rt-cancel").onclick = () => rtClose();
 
 async function rtAsk(btn, state) {
   const gen = rtGen;
-  state.textContent = "asking the orb\u2026";
+  state.textContent = W("hub.reset.asking-the-orb");
   let r, d = null;
   try {
     r = await rtOrbPost("/api/v1/factory", { confirm: "ALL" });
     d = await r.json().catch(() => null);
   } catch (e) {
-    state.textContent = "the orb did not answer";
+    state.textContent = W("hub.reset.the-orb-did-not-answer");
     btn.disabled = false;
     return;
   }
   if (gen !== rtGen) return;             // the card was dismissed while asking
   if (!r.ok || (d && d.error)) {
     // Any refusal speaks the orb's own sentence — the busy door included.
-    state.textContent = (d && d.error) || ("HTTP " + r.status);
+    state.textContent = (d && d.error) || (W("hub.pair.http-status", { status: r.status }));
     btn.disabled = false;
     return;
   }
   rtWaitId = typeof d.reset === "string" ? d.reset : "";
-  state.textContent = "Press the knob on the orb to erase it. Turn the knob to cancel.";
+  state.textContent = W("hub.reset.press-the-knob-on-the-orb-to-erase");
   btn.disabled = true;
   rtWatch(gen, state, btn);
 }
@@ -2326,7 +2279,7 @@ function rtWatch(gen, state, btn) {
       d = await r.json().catch(() => null);
     } catch (e) {
       if (gen !== rtGen) return;
-      state.textContent = "The orb stopped answering. If you pressed its knob, it is erasing itself.";
+      state.textContent = W("hub.reset.the-orb-stopped-answering-if-you");
       return;
     }
     if (gen !== rtGen) return;
@@ -2341,11 +2294,11 @@ function rtWatch(gen, state, btn) {
     }
     rtWaitId = "";                       // settled: a dismissal now owes no cancel
     if (st === "resetting") {
-      state.textContent = "The orb is erasing itself and restarting as its own setup hotspot.";
+      state.textContent = W("hub.reset.the-orb-is-erasing-itself-and");
       pullFound();                       // the row must stop claiming its hub
       return;
     }
-    state.textContent = "Cancelled on the orb, or no answer in two minutes. Nothing was erased.";
+    state.textContent = W("hub.reset.cancelled-on-the-orb-or-no-answer-in");
     btn.disabled = false;
   }, 1000);
 }
@@ -2403,7 +2356,7 @@ async function pairDoor(method, path, payload) {
   const r = await hubFetch(path, opts);
   let d = null;
   try { d = await r.json(); } catch (e) { d = null; }
-  if (!r.ok) throw new Error((d && d.error) || ("HTTP " + r.status));
+  if (!r.ok) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
   return d || {};
 }
 
@@ -2417,15 +2370,13 @@ async function pairReadList() {
     const say = String(e.message || e);
     pairNoticed(say);
     state.textContent = /pair with this orb first/.test(say)
-      ? "Orb Manager is not paired with this orb" : say;
+      ? W("hub.pair.orb-manager-is-not-paired-with-this") : say;
     pairRenderList(null, "");
     return;
   }
   const own = d.hub || d.you || "";
   const mine = (d.callers || []).find((c) => c.id === own);
-  state.textContent = mine ? "paired as \u201c" + mine.name + "\u201d"
-    : (own ? "this hub has a caller id here, but the orb does not list it"
-           : "Orb Manager is not paired with this orb");
+  state.textContent = (mine ? W("hub.pair.paired-as-name", { name: mine.name }) : (own ? W("hub.pair.this-hub-has-a-caller-id-here-but") : W("hub.pair.orb-manager-is-not-paired-with-this")));
   pairKnownFor = own ? current.ip : "";
   pairRenderList(d.callers || [], own);
   stopPairPoll();
@@ -2440,19 +2391,19 @@ function pairRenderList(rows, own) {
   if (!rows.length) {
     const li = document.createElement("li");
     li.className = "hint";
-    li.textContent = "the orb lists no callers";
+    li.textContent = W("hub.pair.the-orb-lists-no-callers");
     ul.appendChild(li);
     return;
   }
   for (const c of rows) {
     const li = document.createElement("li");
-    const what = c.kind === "key" ? (c.type === "bearer" ? "bearer key" : "signed key") : c.kind;
+    const what = c.kind === "key" ? ((c.type === "bearer" ? W("hub.pair.bearer-key") : W("hub.pair.signed-key"))) : c.kind;
     const label = document.createElement("b");
     label.textContent = c.name || c.id;
     li.appendChild(label);
     const bits = [what];
     if (c.kind === "key" && Array.isArray(c.scopes) && c.scopes.length) bits.push(c.scopes.join(" "));
-    bits.push(c.last_use ? "used " + pairAgo(c.last_use) : "never used");
+    bits.push((c.last_use ? W("hub.pair.used-pairago", { pairago: pairAgo(c.last_use) }) : W("hub.pair.never-used")));
     const span = document.createElement("span");
     span.className = "hint";
     span.textContent = " \u00b7 " + bits.join(" \u00b7 ");
@@ -2460,20 +2411,20 @@ function pairRenderList(rows, own) {
     if (own && c.id === own) {
       const tag = document.createElement("span");
       tag.className = "tag";
-      tag.textContent = "this hub";
+      tag.textContent = W("hub.pair.this-hub");
       li.appendChild(tag);
     }
     const off = document.createElement("button");
     off.type = "button";
     off.className = "ghost";
-    off.textContent = "Remove";
+    off.textContent = W("hub.pair.remove");
     off.onclick = async () => {
-      const who = own && c.id === own ? "this hub's own pair" : "\u201c" + (c.name || c.id) + "\u201d";
+      const who = (own && c.id === own ? W("hub.pair.this-hub-s-own-pair") : W("hub.pair.name", { name: c.name || c.id }));
       const gone = await askConfirm({
-        title: "Remove this caller?",
-        body: "Remove " + who + " from this orb.",
-        detail: "Writes made with it stop working at once. Pairing again takes a fresh handshake.",
-        yes: "Remove",
+        title: W("hub.pair.remove-this-caller"),
+        body: W("hub.pair.remove-who-from-this-orb", { who: who }),
+        detail: W("hub.pair.writes-made-with-it-stop-working-at"),
+        yes: W("hub.pair.remove"),
       });
       if (!gone) return;
       try {
@@ -2493,10 +2444,10 @@ function pairRenderList(rows, own) {
 
 function pairAgo(sec) {
   const s = Math.max(0, Math.floor(Date.now() / 1000) - Number(sec || 0));
-  if (s < 45) return "just now";
-  if (s < 5400) return Math.round(s / 60) + "m ago";
-  if (s < 172800) return Math.round(s / 3600) + "h ago";
-  return Math.round(s / 86400) + "d ago";
+  if (s < 45) return W("hub.pair.just-now");
+  if (s < 5400) return W("hub.pair.s-m-ago", { s: Math.round(s / 60) });
+  if (s < 172800) return W("hub.pair.s-h-ago", { s: Math.round(s / 3600) });
+  return W("hub.pair.s-d-ago", { s: Math.round(s / 86400) });
 }
 
 // pairStart is the LAN handshake: Pair on the face, Pair now on the bar. The
@@ -2527,9 +2478,11 @@ function pairShowCode(code) {
   const six = String(code || "").replace(/\D/g, "");
   const half = Math.ceil(six.length / 2);
   const digits = esc(six.slice(0, half)) + " " + esc(six.slice(half));
-  $("#pr-code-what").innerHTML = "Check the orb shows <b>" + digits + "</b>, then press its knob.";
+  const bold = document.createElement("b");
+  bold.textContent = digits;
+  $("#pr-code-what").replaceChildren(...W.rich("hub.pair.check-the-orb-shows-code", { code: bold }));
   $("#pr-code").hidden = false;
-  $("#pr-code-state").textContent = "waiting for the press";
+  $("#pr-code-state").textContent = W("hub.pair.waiting-for-the-press");
 }
 
 // pairWatch follows a handshake already in flight — a face opened mid-pair, or
@@ -2589,13 +2542,11 @@ async function pairSeedWiped(ip) {
   if (!st || !st.sd || st.sd.wipe !== "erased") return;
   pairSeeded.add(ip);
   const msg = $("#pr-msg");
-  msg.textContent = "The SD card was just erased: putting the clock and its Skeleton face back\u2026";
+  msg.textContent = W("hub.pair.the-sd-card-was-just-erased-putting");
   let ok = false;
   try { ok = await streamInstall(ip, "clock", true, null, false, false); }
   catch (e) { ok = false; }
-  msg.textContent = ok
-    ? "The clock and its Skeleton face are back on the orb."
-    : "The clock didn't go back on: press Install on Clock on the Apps tab.";
+  msg.textContent = (ok ? W("hub.pair.the-clock-and-its-skeleton-face-are") : W("hub.pair.the-clock-didn-t-go-back-on-press"));
 }
 
 async function pairCablePress() {
@@ -2605,7 +2556,7 @@ async function pairCablePress() {
     const d = await pairDoor("POST", "/api/orb/pair",
       { ip: current.ip, cable: true, port: current.port });
     await pairLanded();
-    msg.textContent = "paired over the cable as \u201c" + (d.name || "Orb Manager") + "\u201d";
+    msg.textContent = W("hub.pair.paired-over-the-cable-as-name", { name: d.name || W("hub.page.orb-manager") });
   } catch (e) {
     msg.textContent = String(e.message || e);
     pairNoticed(msg.textContent);
@@ -2640,10 +2591,10 @@ async function pairMint() {
   const msg = $("#pk-msg");
   msg.textContent = "";
   const name = $("#pk-name").value.trim();
-  if (!name) { msg.textContent = "the key needs a name"; return; }
+  if (!name) { msg.textContent = W("hub.pair.the-key-needs-a-name"); return; }
   const type = $("#pk-type").value;
   const scopes = $$("#pk-scopes input").filter((b) => b.checked).map((b) => b.value);
-  if (!scopes.length) { msg.textContent = "pick at least one scope"; return; }
+  if (!scopes.length) { msg.textContent = W("hub.pair.pick-at-least-one-scope"); return; }
   let d;
   try {
     d = await pairDoor("POST", "/api/orb/keys", { ip: current.ip, name, type, scopes });
@@ -2654,12 +2605,10 @@ async function pairMint() {
   $("#pr-form").hidden = true;
   $("#pr-key").hidden = false;
   $("#pr-key-name").textContent = d.name || name;
-  $("#pr-key-kind").textContent = d.type === "bearer"
-    ? "bearer key \u00b7 " + (d.scopes || []).join(" ") + " \u00b7 sent as the Authorization header"
-    : "signed key \u00b7 " + (d.scopes || []).join(" ") + " \u00b7 id and secret for the caller's own signing";
+  $("#pr-key-kind").textContent = (d.type === "bearer" ? W("hub.pair.bearer-key-scopes-sent-as-the", { scopes: (d.scopes || []).join(" ") }) : W("hub.pair.signed-key-scopes-id-and-secret-for", { scopes: (d.scopes || []).join(" ") }));
   $("#pr-key-value").textContent = d.type === "bearer"
     ? (d.bearer || "")
-    : "id     " + d.id + "\nsecret " + (d.secret || "");
+    : W("hub.pair.id-id-secret-secret", { id: d.id, secret: d.secret || "" });
   pairReadList().catch(() => {});
 }
 

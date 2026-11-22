@@ -15,6 +15,28 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
+// Orb Manager's words (clock-bench-phase1-design §4.2, P1-11). Every sentence the page shows is a
+// keyed entry of web/words.en.js (words:hub@en), looked up through ui@1/words.js, the lookup the
+// editors share: W(key, vars) is the text, a key no file holds draws as ‹key›. The page's own
+// words are attributes: data-w names the entry an element's text is, data-w-title (and
+// -placeholder, -aria-label, -alt) the entry an attribute is; a paragraph of several sentences
+// names their keys in order, space-separated. An element with children names
+// each one data-w-slot="<name>", and the entry places it as {name}, so a label and its control
+// stay one sentence. fillWords runs before anything else reads the page.
+const W = OrbStudio.words("hub");
+function fillWords(root) {
+  for (const el of root.querySelectorAll("[data-w]")) {
+    const slots = {};
+    for (const c of el.children) if (c.dataset.wSlot) slots[c.dataset.wSlot] = c;
+    if (Object.keys(slots).length) el.replaceChildren(...W.rich(el.dataset.w, slots));
+    else el.textContent = el.dataset.w.split(" ").map((k) => W(k)).join(" ");
+  }
+  for (const a of ["title", "placeholder", "aria-label", "alt"]) {
+    for (const el of root.querySelectorAll("[data-w-" + a + "]")) el.setAttribute(a, W(el.getAttribute("data-w-" + a)));
+  }
+}
+fillWords(document);
+
 // ORB_TOKEN arrives inlined into index.html by the hub at serve time, one value per
 // launch. The hub demands it on every request that changes anything, alongside the
 // HttpOnly cookie the browser attaches by itself: the cookie stops a cross-site form

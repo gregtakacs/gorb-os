@@ -1131,7 +1131,7 @@ func TestAdoptionOutranksTheOwnersShelfGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installflow.go: %v", err)
 	}
-	page, err := os.ReadFile("web/app.js")
+	page, err := readPage("web/app.js")
 	if err != nil {
 		t.Fatalf("web/app.js: %v", err)
 	}

@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orb Manager</title>
+<title data-w="hub.page.orb-manager"></title>
 <link rel="stylesheet" href="/web/app.css">
 </head>
 <body>
 <header>
-  <h1>Orb Manager</h1>
-  <div id="meta" class="meta">loading…</div>
+  <h1 data-w="hub.page.orb-manager"></h1>
+  <div id="meta" class="meta" data-w="hub.page.loading"></div>
   <nav>
-    <button id="ad-open" class="ghost" title="Add an orb the hub cannot hear: type its address, and the hub adopts it only if an orb answers there.">Add by IP…</button>
-    <button id="mn-add" class="primary" hidden title="A blank ESP32-S3 is on a cable: flash it and it becomes an orb.">+ New Orb</button>
+    <button id="ad-open" class="ghost" data-w-title="hub.page.add-an-orb-the-hub-cannot-hear-type" data-w="hub.page.add-by-ip"></button>
+    <button id="mn-add" class="primary" hidden data-w-title="hub.page.a-blank-esp32-s3-is-on-a-cable-flash" data-w="hub.page.new-orb"></button>
   </nav>
 </header>
 
@@ -24,34 +24,25 @@
      the door, so the tile is what lights up under the cursor. -->
 <main id="manage" class="view">
   <section id="mn-findcard" class="fleet">
-    <h3>Orbs</h3>
-    <p class="hint" id="mn-find-state">Loading…</p>
+    <h3 data-w="hub.page.orbs"></h3>
+    <p class="hint" id="mn-find-state" data-w="hub.page.loading-2"></p>
     <ul id="mn-find" class="orbgrid"></ul>
     <div class="row"><span class="hint" id="mn-find-note"></span></div>
-    <p class="hint">Every board the hub has met as an orb gets one tile, keyed on its MAC and
-    followed through address changes. A board on a cable is asked what it is the moment the
-    hub notices it, over the same lead, at no cost to the board: one that answers is a tile.
-    A chip that answers nothing runs no orb and is not listed at all &mdash; it is the New Orb
-    button. A tile turns amber when this hub carries newer firmware than that orb runs, and
-    opens that orb when you click it anywhere on the tile.
-    Forget appears only on a board that is not answering, not announcing, and not on a
-    cable; a board you can still reach will re-list itself.</p>
+    <p class="hint" data-w="hub.page.fleet-note-tile hub.page.fleet-note-cable hub.page.fleet-note-blank hub.page.fleet-note-amber hub.page.fleet-note-forget"></p>
   </section>
 
-  <p class="hint" id="mn-empty" hidden>No orbs yet. A board on a cable that stayed silent
-  when the hub asked it runs no orb: give it one with the New Orb button. Add an orb by its
-  address if the hub cannot hear it announce.</p>
+  <p class="hint" id="mn-empty" hidden data-w="hub.page.no-orbs-yet-a-board-on-a-cable-that"></p>
 
   <!-- Orb Manager's own shelf of themes. It belongs to the home view rather than
        to an orb because the library is the hub's own directory. A theme gets onto a
        board from that board's Themes tab, which is where Install still lives. -->
   <section id="mn-libthemes" class="fleet">
-    <h3>Theme library</h3>
+    <h3 data-w="hub.page.theme-library"></h3>
     <div class="row toolbar">
       <span id="mn-lib-state" class="hint"></span>
     </div>
     <ul id="mn-lib-list" class="themelist"></ul>
-    <p class="hint">The themes Orb Manager keeps. Open an orb and its Themes tab to put one on it.</p>
+    <p class="hint" data-w="hub.page.the-themes-orb-manager-keeps-open-an"></p>
     <!-- #21: where the theme library is (startup's own line), and where it writes when that
          differs. The owner had looked for an export in the wrong folder with no answer. -->
     <p class="hint" id="mn-lib-where"></p>
@@ -72,55 +63,54 @@
      Try again and Close. -->
 <div id="maps-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mm-title">
-    <h3 id="mm-title">Making maps</h3>
-    <p class="hint">Radar, Flights and Weather need a map around each location. Keep this window open; it takes about a minute.</p>
+    <h3 id="mm-title" data-w="hub.page.making-maps"></h3>
+    <p class="hint" data-w="hub.page.radar-flights-and-weather-need-a-map"></p>
     <div id="mm-bar" class="bar"><div></div></div>
     <p id="mm-step"></p>
     <div class="row" id="mm-btns" hidden>
-      <button id="mm-retry" type="button" hidden>Try again</button>
-      <button id="mm-ok" type="button">OK</button>
+      <button id="mm-retry" type="button" hidden data-w="hub.page.try-again"></button>
+      <button id="mm-ok" type="button" data-w="hub.page.ok"></button>
     </div>
   </div>
 </div>
 <div id="no-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="no-title">
-    <h3 id="no-title">New orb</h3>
+    <h3 id="no-title" data-w="hub.page.new-orb-2"></h3>
     <div id="nf-form">
       <div class="grid">
         <p class="hint" id="ob-blankone" hidden></p>
-        <label id="ob-blankpick" hidden>Which board
-          <select id="ob-port"></select>
+        <label id="ob-blankpick" hidden data-w="hub.page.which-board">
+          <select data-w-slot="field" id="ob-port"></select>
         </label>
-        <label>Name the orb
-          <input id="ob-name" size="18" maxlength="32" placeholder="kitchen" autocomplete="off">
+        <label data-w="hub.page.name-the-orb">
+          <input data-w-slot="field" id="ob-name" size="18" maxlength="32" data-w-placeholder="hub.page.kitchen" autocomplete="off">
         </label>
       </div>
-      <p class="hint" id="ob-blanknone" hidden>No orb is plugged in. Plug an ESP32-S3 into a USB
-      port and it shows up here on its own.</p>
+      <p class="hint" id="ob-blanknone" hidden data-w="hub.page.no-orb-is-plugged-in-plug-an-esp32"></p>
     </div>
     <div id="nf-run" hidden>
       <div class="row">
-        <b id="nf-doing">flashing&#8230;</b>
+        <b id="nf-doing" data-w="hub.page.flashing"></b>
         <span id="nf-liveop" class="fp-liveop hint"></span>
         <span id="nf-op" class="fp-pct hint"></span>
-        <button id="nf-cancel" class="ghost" hidden title="Stop the flash at its next block boundary. The orb stays in its bootloader, not running a partial image.">Cancel</button>
+        <button id="nf-cancel" class="ghost" hidden data-w-title="hub.page.stop-the-flash-at-its-next-block" data-w="hub.page.cancel"></button>
       </div>
       <div id="nf-bar" class="bar"><div></div></div>
       <ol id="nf-steps" class="fp-steps" hidden></ol>
-      <details class="hint"><summary>the bytes behind the bar</summary>
+      <details class="hint"><summary data-w="hub.page.the-bytes-behind-the-bar"></summary>
         <pre id="nf-log" class="log" aria-live="polite"></pre></details>
     </div>
     <p class="hint" id="ob-blankstate"></p>
     <div class="row" id="no-foot">
-      <button id="ob-go" class="primary" disabled title="A name is required: the orb must be able to say who it is.">Flash this orb</button>
-      <button id="no-close" class="ghost">Cancel</button>
+      <button id="ob-go" class="primary" disabled data-w-title="hub.page.a-name-is-required-the-orb-must-be" data-w="hub.page.flash-this-orb"></button>
+      <button id="no-close" class="ghost" data-w="hub.page.cancel"></button>
     </div>
   </div>
 </div>
 
 <section id="orb" class="view" hidden>
-  <button class="back" data-view="manage">&#8592; Orbs</button>
-  <h2 id="mn-orbname">Orb</h2>
+  <button class="back" data-view="manage" data-w="hub.page.orbs-2"></button>
+  <h2 id="mn-orbname" data-w="hub.page.orb"></h2>
   <div class="row"><span class="hint" id="mn-orbident"></span></div>
 
   <!-- The tabs are the orb's five faces, and they are DORMANT until opened: a
@@ -132,12 +122,12 @@
        to a board with an address: a cable-only board is provisioned from the
        New Orb flow over the lead, and a dead picker is not a face. -->
   <nav class="tabs" id="orb-tabs" role="tablist">
-    <button class="tab on" data-tab="orb" role="tab" title="The orb's location and places; its other settings are on the orb's own page">Location</button>
-    <button class="tab" data-tab="wifi" role="tab">Wi-Fi</button>
-    <button class="tab" data-tab="fw" role="tab">Firmware</button>
-    <button class="tab" data-tab="apps" role="tab">Apps</button>
-    <button class="tab" data-tab="themes" role="tab">Themes</button>
-    <button class="tab" data-tab="pair" role="tab">Pairing</button>
+    <button class="tab on" data-tab="orb" role="tab" data-w-title="hub.page.the-orb-s-location-and-places-its" data-w="hub.page.location"></button>
+    <button class="tab" data-tab="wifi" role="tab" data-w="hub.page.wi-fi"></button>
+    <button class="tab" data-tab="fw" role="tab" data-w="hub.page.firmware"></button>
+    <button class="tab" data-tab="apps" role="tab" data-w="hub.page.apps"></button>
+    <button class="tab" data-tab="themes" role="tab" data-w="hub.page.themes"></button>
+    <button class="tab" data-tab="pair" role="tab" data-w="hub.page.pairing"></button>
   </nav>
 
   <!-- K2 (ruling 55): the switch-over bar. It says one thing — this orb now refuses an
@@ -146,29 +136,29 @@
        again when any hub operation comes back with the orb's own
        "pair with this orb first". Hidden by every answer that says otherwise. -->
   <div class="row pairbar" id="mn-pairbar" hidden>
-    <span class="tag">Pairing needed</span>
-    <span class="hint" id="mn-pairbar-what">This orb now asks Orb Manager to pair before it changes anything.</span>
-    <button id="mn-pairbar-go" type="button">Pair now</button>
+    <span class="tag" data-w="hub.page.pairing-needed"></span>
+    <span class="hint" id="mn-pairbar-what" data-w="hub.page.this-orb-now-asks-orb-manager-to"></span>
+    <button id="mn-pairbar-go" type="button" data-w="hub.page.pair-now"></button>
   </div>
 
   <article class="card tabpane" data-tab="fw" id="mn-fwcard">
-    <h3>Firmware</h3>
+    <h3 data-w="hub.page.firmware"></h3>
     <!-- What an owner needs, in two lines: what the orb runs, and what this hub could put on
          it. An update gets the Apps and Themes faces' amber: a filled chip, a filled press,
          and a count on the tab (owner, 2026-11-06). The image map, hashes and the cable
          identity stay one click away under Technical details. -->
     <div class="row">
-      <b id="mn-curfw" class="fw-cur">no orb loaded</b>
+      <b id="mn-curfw" class="fw-cur" data-w="hub.page.no-orb-loaded"></b>
     </div>
     <div class="row"><span class="hint" id="mn-hubfw"></span></div>
     <!-- One door, not six rows. Everything about changing what this board runs
          lives inside the modal this button opens, where the choices can be
          filtered by how the board is actually connected. -->
     <div class="row" id="mn-fwrow">
-      <button id="mn-flashbtn" class="ghost" disabled title="Flash this orb">Flash firmware&#8230;</button>
-      <button id="mn-resetbtn" class="ghost" disabled title="Reset firmware or settings">Reset this orb&#8230;</button>
+      <button id="mn-flashbtn" class="ghost" disabled data-w-title="hub.page.flash-this-orb" data-w="hub.page.flash-firmware"></button>
+      <button id="mn-resetbtn" class="ghost" disabled data-w-title="hub.page.reset-firmware-or-settings" data-w="hub.page.reset-this-orb"></button>
     </div>
-    <details class="hint fw-tech" id="mn-fwdetails"><summary>Technical details</summary>
+    <details class="hint fw-tech" id="mn-fwdetails"><summary data-w="hub.page.technical-details"></summary>
       <div class="row"><span id="mn-fwtech"></span> <span class="verdict" id="mn-verdict"></span></div>
       <div id="ob-build" class="buildlist"></div>
       <!-- No button here, and deliberately so. The hub pays for this answer itself, at
@@ -176,7 +166,7 @@
            on a lead stops answering the door it used to answer. All that is left to show is
            when it last asked, so a card can be read as current or merely recent. -->
       <div class="row" id="ob-identify" hidden>
-        <span id="ob-idstate" class="hint">the hub reboots this board to read what it runs, about 10 seconds, and asks again on its own</span>
+        <span id="ob-idstate" class="hint" data-w="hub.page.the-hub-reboots-this-board-to-read"></span>
       </div>
       <div id="ob-idcard" class="idcard" hidden></div>
     </details>
@@ -185,17 +175,17 @@
   </article>
 
   <article class="card tabpane" data-tab="pair" id="mn-paircard">
-    <h3>Pairing</h3>
+    <h3 data-w="hub.page.pairing"></h3>
     <!-- K2 (ruling 55): this hub's standing with this one orb. Every write the page or
          an Orb Manager operation sends is signed with the secret below, so this card is
          the answer to "who is allowed to change this orb" — the orb's own list, read
          from the orb, plus the two presses that change it. The secret itself never
          comes here: the list carries names, kinds and last use, and nothing else. -->
-    <div class="row"><span class="hint" id="pr-state">pairing loads with this tab</span></div>
+    <div class="row"><span class="hint" id="pr-state" data-w="hub.page.pairing-loads-with-this-tab"></span></div>
     <div class="row">
-      <button id="pr-pair" class="ghost" type="button" title="Pair over the LAN: the orb shows a code, press its knob">Pair</button>
-      <button id="pr-cable" class="ghost" type="button" hidden title="Pair over the USB cable this hub holds: no knob press">Pair over the cable</button>
-      <button id="pr-newkey" class="ghost" type="button" title="Mint an API key this orb will accept">New API key</button>
+      <button id="pr-pair" class="ghost" type="button" data-w-title="hub.page.pair-over-the-lan-the-orb-shows-a" data-w="hub.page.pair"></button>
+      <button id="pr-cable" class="ghost" type="button" hidden data-w-title="hub.page.pair-over-the-usb-cable-this-hub" data-w="hub.page.pair-over-the-cable"></button>
+      <button id="pr-newkey" class="ghost" type="button" data-w-title="hub.page.mint-an-api-key-this-orb-will-accept" data-w="hub.page.new-api-key"></button>
     </div>
     <!-- The handshake's one visible moment: six digits the orb prints too, and the
          instruction that makes the press mean yes. -->
@@ -211,36 +201,36 @@
     <div class="pairkey" id="pr-key" hidden>
       <div class="row"><b id="pr-key-name"></b> <span class="hint" id="pr-key-kind"></span></div>
       <pre id="pr-key-value" class="log" aria-live="polite"></pre>
-      <div class="row"><span class="hint">Copy it now: the orb never shows it again.</span>
-        <button id="pr-key-done" class="ghost" type="button">Done</button></div>
+      <div class="row"><span class="hint" data-w="hub.page.copy-it-now-the-orb-never-shows-it"></span>
+        <button id="pr-key-done" class="ghost" type="button" data-w="hub.page.done"></button></div>
     </div>
     <!-- The mint form, opened by New API key and closed by Done or by a refusal that
          names what it did not like. -->
     <div class="pairform" id="pr-form" hidden>
       <div class="row">
-        <label class="inline">Name <input id="pk-name" size="18" maxlength="32" autocomplete="off"></label>
-        <label class="inline">Type <select id="pk-type">
-          <option value="signed">signed</option>
-          <option value="bearer">bearer</option></select></label>
+        <label class="inline" data-w="hub.page.name-field"><input data-w-slot="field" id="pk-name" size="18" maxlength="32" autocomplete="off"></label>
+        <label class="inline" data-w="hub.page.type-field"><select data-w-slot="field" id="pk-type">
+          <option value="signed" data-w="hub.page.signed"></option>
+          <option value="bearer" data-w="hub.page.bearer"></option></select></label>
       </div>
       <div class="row" id="pk-scopes">
-        <label class="check inline"><input type="checkbox" value="read"> read</label>
-        <label class="check inline"><input type="checkbox" value="settings"> settings</label>
-        <label class="check inline"><input type="checkbox" value="themes"> themes</label>
-        <label class="check inline"><input type="checkbox" value="apps"> apps</label>
-        <label class="check inline"><input type="checkbox" value="control"> control</label>
+        <label class="check inline" data-w="hub.scope.read"><input data-w-slot="box" type="checkbox" value="read"></label>
+        <label class="check inline" data-w="hub.scope.settings"><input data-w-slot="box" type="checkbox" value="settings"></label>
+        <label class="check inline" data-w="hub.scope.themes"><input data-w-slot="box" type="checkbox" value="themes"></label>
+        <label class="check inline" data-w="hub.scope.apps"><input data-w-slot="box" type="checkbox" value="apps"></label>
+        <label class="check inline" data-w="hub.scope.control"><input data-w-slot="box" type="checkbox" value="control"></label>
       </div>
-      <div class="row"><span class="hint" id="pk-note">a bearer key is fixed to <code>control</code>: it is replayable on the LAN, so it reaches only the two control doors</span></div>
+      <div class="row"><span class="hint" id="pk-note" data-w="hub.page.a-bearer-key-is-fixed-to-control"><code data-w-slot="scope" data-w="hub.page.control"></code></span></div>
       <div class="row">
-        <button id="pk-go" class="primary" type="button">Create key</button>
-        <button id="pk-cancel" class="ghost" type="button">Cancel</button>
+        <button id="pk-go" class="primary" type="button" data-w="hub.page.create-key"></button>
+        <button id="pk-cancel" class="ghost" type="button" data-w="hub.page.cancel"></button>
         <span class="hint" id="pk-msg"></span>
       </div>
     </div>
   </article>
 
         <article class="card tabpane" data-tab="wifi" id="mn-wificard">
-    <h3>Wi-Fi</h3>
+    <h3 data-w="hub.page.wi-fi"></h3>
     <!-- Its first read lands when this face is first opened, and it is the
          board's cached scan rather than a fresh one: the radio already swept
          the air at boot and holds the table until someone re-arms it. The
@@ -251,28 +241,27 @@
          hidden network has. The time zone lives on the Orb face's picker;
          this form sends ssid and pass only, and the board keeps its zone. -->
     <div class="grid">
-      <label>Network (SSID)
-        <span class="ssidline">
+      <label data-w="hub.page.network-ssid">
+        <span data-w-slot="field" class="ssidline">
           <select id="j-ssid"></select>
-          <input id="j-manual" hidden placeholder="network name" autocomplete="off">
-          <button id="j-rescan" class="ghost">Rescan</button>
+          <input id="j-manual" hidden data-w-placeholder="hub.page.network-name" autocomplete="off">
+          <button id="j-rescan" class="ghost" data-w="hub.page.rescan"></button>
         </span>
       </label>
-      <label class="passrow">Password
-        <span class="passfield">
+      <label class="passrow" data-w="hub.page.password">
+        <span data-w-slot="field" class="passfield">
           <input id="j-pass" type="password" autocomplete="off">
-          <button id="j-pass-show" class="ghost pw-toggle" type="button" aria-label="Show the password">show</button>
+          <button id="j-pass-show" class="ghost pw-toggle" type="button" data-w-aria-label="hub.page.show-the-password" data-w="hub.page.show"></button>
         </span>
       </label>
     </div>
-    <div class="row"><button id="j-go" class="primary">Join network</button></div>
+    <div class="row"><button id="j-go" class="primary" data-w="hub.page.join-network"></button></div>
     <pre id="j-log" class="log" aria-live="polite"></pre>
-    <p class="hint">Scans come from the orb's own radio. A board on a cable with no address yet is
-    provisioned from the New Orb flow instead, over the USB link.</p>
+    <p class="hint" data-w="hub.page.scans-come-from-the-orb-s-own-radio"></p>
   </article>
 
   <article class="card tabpane" data-tab="orb">
-    <h3>Location</h3>
+    <h3 data-w="hub.page.location"></h3>
     <!-- The OS home location (flight-tracker-design §6.4): where the orb is. It
          sets the time zone and every app that needs a position reads it. Two
          steps (owner ruling 2026-11-01): any source — a city from the orb's own
@@ -283,72 +272,68 @@
          beside the map, not over a page-wide one (owner, 2026-11-04). -->
     <div class="locgrid">
       <div class="locside">
-        <div class="hint" id="home-cur">the location loads with this tab</div>
-        <input id="home-q" placeholder="a city, or 33.4484, -112.074" autocomplete="off"
-               aria-label="Find a city, or type coordinates" aria-controls="home-hits">
+        <div class="hint" id="home-cur" data-w="hub.page.the-location-loads-with-this-tab"></div>
+        <input id="home-q" data-w-placeholder="hub.page.a-city-or-33-4484-112-074" autocomplete="off"
+               data-w-aria-label="hub.page.find-a-city-or-type-coordinates" aria-controls="home-hits">
         <div id="home-hits" class="tzlist" role="listbox" hidden></div>
         <div class="locbtns">
-          <button id="home-loc" class="ghost" type="button" title="Ask this browser where it is">Use this browser's location</button>
-          <button id="home-clear" class="ghost" type="button" title="Forget the location; the clock keeps its zone">Forget location</button>
+          <button id="home-loc" class="ghost" type="button" data-w-title="hub.page.ask-this-browser-where-it-is" data-w="hub.page.use-this-browser-s-location"></button>
+          <button id="home-clear" class="ghost" type="button" data-w-title="hub.page.forget-the-location-the-clock-keeps" data-w="hub.page.forget-location"></button>
         </div>
         <div class="locnext" id="home-next" hidden>
           <span id="home-pend"></span>
-          <button id="home-set" class="primary" type="button">Set location</button>
+          <button id="home-set" class="primary" type="button" data-w="hub.page.set-location"></button>
         </div>
         <div class="hint" id="home-msg"></div>
-        <p class="hint">Search, use this browser, or click the map: the orb previews the place and its
-          time zone, and Set location stores both.</p>
+        <p class="hint" data-w="hub.page.search-use-this-browser-or-click-the"></p>
       </div>
       <div id="home-map" class="homemap"></div>
     </div>
   </article>
 
   <article class="card tabpane" data-tab="orb">
-    <h3>Places</h3>
+    <h3 data-w="hub.page.places"></h3>
     <!-- radar-plan §2.1 (owner, 2026-11-07): up to three places beside home, one OS
          setting every app reads (Weather steps through them, the radar maps them). Each
          row is the Location card's searcher without its map: a city, coordinates, a plus
          code or this browser's location proposes a point, its name stays editable, and
          Save stores it on the orb. A slot keeps its number when another is cleared. -->
-    <div id="places" class="placesgrid"><div class="hint">the places load with this tab</div></div>
+    <div id="places" class="placesgrid"><div class="hint" data-w="hub.page.the-places-load-with-this-tab"></div></div>
     <!-- radar-plan §2.4 (R4): the OS maps. Home and each place get six levels of map on
          the orb's card (/System/Maps), made here from OpenMapTiles vector tiles the hub
          fetches as gorb-os (the Map tiles row). No map data ships with anything: this is
          the tool, and it runs in this page. Apps draw the maps on the orb (the radar now,
          flights later). Out of date — a place with no maps, or moved since — is amber,
          with a badge on this tab. -->
-    <h4 class="sub">Maps</h4>
-    <div class="mapsrows" id="maps-rows"><div class="hint">the maps load with this tab</div></div>
+    <h4 class="sub" data-w="hub.page.maps"></h4>
+    <div class="mapsrows" id="maps-rows"><div class="hint" data-w="hub.page.the-maps-load-with-this-tab"></div></div>
     <div class="mapsbar">
-      <button id="maps-make" type="button" hidden>Try again</button>
+      <button id="maps-make" type="button" hidden data-w="hub.page.try-again"></button>
       <span class="hint" id="maps-msg"></span>
     </div>
     <div class="mapsprev">
-      <canvas id="maps-canvas" width="466" height="466" aria-label="map preview"></canvas>
+      <canvas id="maps-canvas" width="466" height="466" data-w-aria-label="hub.page.map-preview"></canvas>
       <div class="mapsprevctl">
-        <label>Place <select id="maps-place"></select></label>
-        <label>Zoom <select id="maps-radius">
-          <option value="0">Wide</option><option value="1">Region</option><option value="2">Local</option>
-          <option value="3" selected>Area</option><option value="4">City</option><option value="5">Close</option></select></label>
-        <button id="maps-preview" type="button">Preview</button>
-        <p class="hint" id="maps-prevmsg">What the orb draws at that radius, in a plain palette: the
-          app's theme picks the real colours.</p>
+        <label data-w="hub.page.place-field"><select data-w-slot="field" id="maps-place"></select></label>
+        <label data-w="hub.page.zoom-field"><select data-w-slot="field" id="maps-radius">
+          <option value="0" data-w="hub.zoom.wide"></option><option value="1" data-w="hub.zoom.region"></option><option value="2" data-w="hub.zoom.local"></option>
+          <option value="3" selected data-w="hub.zoom.area"></option><option value="4" data-w="hub.zoom.city"></option><option value="5" data-w="hub.zoom.close"></option></select></label>
+        <button id="maps-preview" type="button" data-w="hub.page.preview"></button>
+        <p class="hint" id="maps-prevmsg" data-w="hub.page.what-the-orb-draws-at-that-radius-in"></p>
       </div>
     </div>
     <div class="row mapsrc">
-      <label for="maps-src">Map tiles</label>
+      <label for="maps-src" data-w="hub.page.map-tiles"></label>
       <input id="maps-src" type="url" spellcheck="false" autocomplete="off">
-      <button id="maps-src-save" type="button">Save</button>
+      <button id="maps-src-save" type="button" data-w="hub.page.save"></button>
       <span class="hint" id="maps-srcmsg"></span>
     </div>
-    <p class="hint">Map data &copy; OpenStreetMap contributors, through OpenMapTiles. The Map tiles
-      row takes any OpenMapTiles TileJSON; OpenFreeMap's planet is the default, and a planet you
-      host yourself works the same way. The hub fetches as gorb-os, at most four tiles at a time.</p>
+    <p class="hint" data-w="hub.page.map-data-openstreetmap-contributors"></p>
   </article>
 
     <article class="card tabpane" data-tab="apps" id="mn-appscard">
-    <h3>Apps on this orb</h3>
-    <p class="hint" id="mn-appstate">The app list loads when this tab first opens.</p>
+    <h3 data-w="hub.page.apps-on-this-orb"></h3>
+    <p class="hint" id="mn-appstate" data-w="hub.page.the-app-list-loads-when-this-tab"></p>
     <nav class="subtabs" id="mn-apps-tabs"></nav>
     <!-- §59: the list below IS the carousel (owner, 2026-11-08): the dial's apps in the
          order the knob walks them, dragged by their grips. Rotation is this one switch and
@@ -377,48 +362,47 @@
     <div class="row">
       <input type="file" id="lib-file" accept=".orbapp" hidden>
       <button id="lib-pick" class="ghost" type="button"
-              title="Import an .orbapp from this computer into the hub's library. It lands on the shelf, not on the orb: use the row's Install to move it onto a board.">Import an app</button>
+              data-w-title="hub.page.import-an-orbapp-from-this-computer" data-w="hub.page.import-an-app"></button>
       <!-- The way back from a library delete (seed.go): files the apps that ship inside
            this hub into its library again, when one is missing or older there. Like
            Import, it fills the shelf only; each row's Install still moves it onto a board. -->
-      <button id="lib-restore" class="ghost" type="button" disabled>Restore bundled apps</button>
+      <button id="lib-restore" class="ghost" type="button" disabled data-w="hub.page.restore-bundled-apps"></button>
       <span class="hint" id="lib-import-state"></span>
     </div>
     <pre id="lib-install-log" class="hint" hidden></pre>
   </article>
 
   <article class="card tabpane" data-tab="themes" id="mn-themecard" hidden>
-    <h3>Themes on this orb</h3>
+    <h3 data-w="hub.page.themes-on-this-orb"></h3>
     <!-- The app whose themes these are is the pane's headline (owner, 2026-11-04): a big
          switch with the chosen app filled, its name over the list, and the pane's three
          presses in one toolbar above the rows rather than trailing under them. -->
     <nav class="subtabs appswitch" id="mn-themes-tabs"></nav>
     <div class="apphead"><span class="appname" id="mn-themes-app"></span>
-      <span class="hint" id="mn-themestate">Themes load when this tab first opens.</span></div>
+      <span class="hint" id="mn-themestate" data-w="hub.page.themes-load-when-this-tab-first"></span></div>
     <div class="row toolbar">
-      <button id="mn-rescan" class="ghost" title="Ask the orb to re-read its SD card and repaint this pane. Nothing reboots and nothing is written.">Refresh from Orb</button>
+      <button id="mn-rescan" class="ghost" data-w-title="hub.page.ask-the-orb-to-re-read-its-sd-card" data-w="hub.page.refresh-from-orb"></button>
       <!-- D37 §6.2: the editor is app-specific, so its door lives in the Themes
            pane beside the app it edits, never as a global control. loadThemes fills
            this slot with the authoring door when the app in context ships an editor. -->
       <span id="mn-theme-editrow"></span>
       <input type="file" id="mn-fw-file" accept=".orbtheme" hidden>
-      <button id="mn-up-btn" class="ghost" title="Choose a .orbtheme and put it on this orb's card, with the hub keeping a copy on its shelf. The theme's name is baked inside the file by the Theme Editor; the orb files it under that name and no other.">Import a theme</button>
+      <button id="mn-up-btn" class="ghost" data-w-title="hub.page.choose-a-orbtheme-and-put-it-on-this" data-w="hub.page.import-a-theme"></button>
       <span id="mn-up-state" class="hint"></span>
     </div>
     <ul id="mn-themes" class="themelist"></ul>
-    <p class="hint">A theme's name lives inside its file, and the orb files it under that name. The card filename is the hash of it, which is what these buttons send.</p>
+    <p class="hint" data-w="hub.page.a-theme-s-name-lives-inside-its-file"></p>
   </article>
 
     <article class="card tabpane" data-tab="fw" id="mn-consolecard">
-    <h3>USB console (read-only)</h3>
-    <p class="hint">Nothing is sent to the orb and it is not restarted: the port is opened, read for a few seconds, and closed.
-      IDF only emits console output while a host holds the port, so this is also how you see a running orb talk.</p>
+    <h3 data-w="hub.page.usb-console-read-only"></h3>
+    <p class="hint" data-w="hub.page.nothing-is-sent-to-the-orb-and-it-is"></p>
     <div class="row">
-      <label class="inline">Port
-        <select id="mn-con-port" class="portlist"></select>
+      <label class="inline" data-w="hub.page.port">
+        <select data-w-slot="field" id="mn-con-port" class="portlist"></select>
       </label>
-      <button id="mn-con-go" class="ghost">Read console</button>
-      <button id="mn-con-stop" class="ghost" hidden>Stop</button>
+      <button id="mn-con-go" class="ghost" data-w="hub.page.read-console"></button>
+      <button id="mn-con-stop" class="ghost" hidden data-w="hub.page.stop"></button>
       <span id="mn-con-state" class="hint"></span>
     </div>
     <pre id="mn-con-log" class="log" aria-live="polite"></pre>
@@ -437,13 +421,13 @@
      inside the hidden #orb view could not show there. -->
 <section id="mn-theme-editor" class="themee" hidden>
   <div class="row ehead">
-    <b id="mn-theme-editor-title">Theme editor</b>
+    <b id="mn-theme-editor-title" data-w="hub.page.theme-editor"></b>
     <button id="mn-theme-editor-close" class="ghost" type="button"
-            title="Put the editor away. The orb keeps what it has.">Close</button>
+            data-w-title="hub.page.put-the-editor-away-the-orb-keeps" data-w="hub.page.close"></button>
   </div>
   <div class="edwrap">
-    <iframe id="mn-theme-editor-frame" title="Theme editor" sandbox="allow-scripts allow-same-origin"></iframe>
-    <div class="edveil" aria-live="polite">Opening the editor…</div>
+    <iframe id="mn-theme-editor-frame" data-w-title="hub.page.theme-editor" sandbox="allow-scripts allow-same-origin"></iframe>
+    <div class="edveil" aria-live="polite" data-w="hub.page.opening-the-editor"></div>
   </div>
   <p class="hint" id="mn-theme-editor-state"></p>
 </section>
@@ -472,23 +456,23 @@
      the hub now allows, so the endings never outlive the lead they name. -->
 <div id="fj-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="fj-title">
-    <h3 id="fj-title">Forget</h3>
+    <h3 id="fj-title" data-w="hub.page.forget"></h3>
     <p class="hint" id="fj-who"></p>
     <div id="fj-cable" hidden>
-      <p class="hint">This orb is plugged in, so hiding it won't stick — it comes right back. Choose what to do instead:</p>
+      <p class="hint" data-w="hub.page.this-orb-is-plugged-in-so-hiding-it"></p>
       <div class="row">
-        <button id="fj-reset" class="danger" title="Clear its Wi-Fi password, time zone and name. The orb keeps its current software and comes back ready to set up again.">Reset settings</button>
-        <button id="fj-lonely" class="danger" title="Wipe the orb clean, including its software. It stops acting as an orb and waits to be set up again later.">Erase flash completely</button>
+        <button id="fj-reset" class="danger" data-w-title="hub.page.clear-its-wi-fi-password-time-zone" data-w="hub.page.reset-settings"></button>
+        <button id="fj-lonely" class="danger" data-w-title="hub.page.wipe-the-orb-clean-including-its" data-w="hub.page.erase-flash-completely"></button>
       </div>
     </div>
     <div id="fj-gone" hidden>
       <p class="hint" id="fj-gone-what"></p>
-      <div class="row"><button id="fj-forget" class="danger" title="Take this orb off the list. Nothing is sent to it, so it keeps its software, name and settings, and shows up again the next time you plug it in or it comes online.">Forget this orb</button></div>
+      <div class="row"><button id="fj-forget" class="danger" data-w-title="hub.page.take-this-orb-off-the-list-nothing" data-w="hub.page.forget-this-orb"></button></div>
     </div>
     <p class="hint" id="fj-wait" hidden></p>
     <p class="hint" id="fj-note"></p>
     <pre id="fj-log" class="log" aria-live="polite" hidden></pre>
-    <div class="row"><button id="fj-cancel" class="ghost">Cancel</button></div>
+    <div class="row"><button id="fj-cancel" class="ghost" data-w="hub.page.cancel"></button></div>
   </div>
 </div>
 
@@ -512,29 +496,29 @@
     disk", and the hub decides what it is by reading it, not by its suffix. -->
 <div id="ff-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ff-title">
-    <h3 id="ff-title">Flash firmware</h3>
+    <h3 id="ff-title" data-w="hub.page.flash-firmware-2"></h3>
     <p class="hint" id="ff-sub"></p>
     <div id="ff-none" hidden>
       <p class="hint" id="ff-none-msg"></p>
     </div>
     <div id="ff-choices" hidden>
       <label class="check"><input type="radio" name="ff-src" value="hub" checked>
-        <span id="ff-hub-label">This hub&#8217;s firmware</span></label>
+        <span id="ff-hub-label" data-w="hub.page.this-hub-s-firmware"></span></label>
       <label class="check" id="ff-disk-row"><input type="radio" name="ff-src" value="disk">
-        <span id="ff-disk-label">A file from this computer</span></label>
+        <span id="ff-disk-label" data-w="hub.page.a-file-from-this-computer"></span></label>
       <div class="row" id="ff-filebox" hidden>
-        <button id="ff-pick" class="ghost">Choose file&#8230;</button>
+        <button id="ff-pick" class="ghost" data-w="hub.page.choose-file"></button>
         <span class="hint" id="ff-file"></span>
       </div>
       <p class="hint" id="ff-note"></p>
       <label class="check" id="ff-wipe-row"><input type="checkbox" id="ff-wipe">
-        <span>Factory reset: forget this orb&#8217;s Wi-Fi password and time zone too</span></label>
+        <span data-w="hub.page.factory-reset-forget-this-orb-s-wi"></span></label>
     </div>
     <p class="hint" id="ff-state"></p>
     <div class="bar" id="ff-bar" hidden><div></div></div>
     <div class="row">
-      <button id="ff-go" class="primary" disabled>Flash</button>
-      <button id="ff-cancel" class="ghost" title="Dismiss this dialog. It stops nothing: a Wi-Fi update already in flight runs to its end.">Cancel</button>
+      <button id="ff-go" class="primary" disabled data-w="hub.page.flash"></button>
+      <button id="ff-cancel" class="ghost" data-w-title="hub.page.dismiss-this-dialog-it-stops-nothing" data-w="hub.page.cancel"></button>
     </div>
   </div>
 </div>
@@ -545,11 +529,11 @@
      with no lead the hub has no way to reach a board it cannot command. -->
 <div id="rt-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rt-title">
-    <h3 id="rt-title">Reset this orb</h3>
+    <h3 id="rt-title" data-w="hub.page.reset-this-orb-2"></h3>
     <p class="hint" id="rt-sub"></p>
     <div id="rt-choices">
       <label class="check"><input type="checkbox" id="rt-settings" checked>
-        <span>Settings — Wi-Fi password, time zone, name. The orb keeps its firmware.</span></label>
+        <span data-w="hub.page.settings-wi-fi-password-time-zone"></span></label>
       <!-- The firmware erase's state, read by every arm of the press. Its one
            visible row is #rt-firmwarew below, shown only while a cable is held. -->
       <input type="checkbox" id="rt-firmware" hidden>
@@ -559,16 +543,16 @@
          K2 boards ask first and the knob answers, so this box stays put away
          for them — typing ALL here settles nothing on a board with a glass. -->
     <div class="row" id="rt-wordrow" hidden>
-      <label class="inline">Type <b>ALL</b> to confirm <input id="rt-word" size="6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <label class="inline" data-w="hub.page.type-all-to-confirm"><b data-w-slot="word" data-w="hub.page.all"></b><input data-w-slot="field" id="rt-word" size="6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
     </div>
     <!-- The firmware erase is a whole reflash decision, not a checkbox under
          the choices: cable-only, and it gates the press by itself. -->
     <label class="check" id="rt-firmwarew" hidden><input type="checkbox" id="rt-firmwarew-box">
-      <span>Firmware — erase the software as well. This goes over the cable; the orb stops being an orb until it is flashed again.</span></label>
+      <span data-w="hub.page.firmware-erase-the-software-as-well"></span></label>
     <p class="hint" id="rt-state"></p>
     <div class="row">
-      <button id="rt-go" class="danger" disabled>Reset</button>
-      <button id="rt-cancel" class="ghost">Cancel</button>
+      <button id="rt-go" class="danger" disabled data-w="hub.page.reset"></button>
+      <button id="rt-cancel" class="ghost" data-w="hub.page.cancel"></button>
     </div>
   </div>
 </div>
@@ -583,11 +567,11 @@
 <div class="mask" id="ob-flashmask" hidden>
   <div class="flashpanel" id="ob-flashpanel" role="dialog" aria-modal="true" aria-labelledby="ob-doing">
   <div class="row">
-    <b id="ob-doing">working&#8230;</b>
+    <b id="ob-doing" data-w="hub.page.working"></b>
     <span id="ob-liveop" class="fp-liveop hint"></span>
     <span id="ob-op" class="fp-pct hint"></span>
-    <button id="ob-cancel" class="ghost" hidden title="Stop the flash at its next block boundary. The orb stays in its bootloader, not running a partial image.">Cancel</button>
-    <button id="fp-close" class="ghost" title="Hide this panel. A running flash keeps going; Cancel is what stops it.">Close</button>
+    <button id="ob-cancel" class="ghost" hidden data-w-title="hub.page.stop-the-flash-at-its-next-block" data-w="hub.page.cancel"></button>
+    <button id="fp-close" class="ghost" data-w-title="hub.page.hide-this-panel-a-running-flash" data-w="hub.page.close"></button>
   </div>
   <div id="ob-bar" class="bar"><div></div></div>
   <!-- An install's plan, one line per stage, filled from the hub's first line: what is
@@ -595,7 +579,7 @@
        what is left. A cable flash has no plan and keeps the list hidden. -->
   <ol id="ob-steps" class="fp-steps" hidden></ol>
   <details id="ob-logdetails">
-    <summary class="hint">the bytes behind the bar</summary>
+    <summary class="hint" data-w="hub.page.the-bytes-behind-the-bar"></summary>
     <pre id="ob-log" class="log" aria-live="polite"></pre>
   </details>
   </div>
@@ -613,7 +597,7 @@
      end. -->
 <div id="wj-mask" class="mask" hidden>
   <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="wj-title">
-    <h3 id="wj-title">Setting up your orb</h3>
+    <h3 id="wj-title" data-w="hub.page.setting-up-your-orb"></h3>
     <!-- The New Orb journey, flash to clock: one row per stage, the same list the install
          panel draws, so "step 7 of 11" means the same thing in both. The hub's seed plan
          replaces its last placeholder row when it arrives. -->
@@ -621,84 +605,80 @@
     <div id="wj-bar" class="bar" hidden><div></div></div>
     <ol id="wj-steps" class="fp-steps" hidden></ol>
     <div id="wj-ready" class="wj-ready" hidden>
-      <span class="wj-ready-mark" aria-hidden="true">&#10003;</span>
-      <div><b>Your orb is ready</b><div class="hint" id="wj-ready-msg"></div></div>
+      <span class="wj-ready-mark" aria-hidden="true" data-w="hub.page.text"></span>
+      <div><b data-w="hub.page.your-orb-is-ready"></b><div class="hint" id="wj-ready-msg"></div></div>
     </div>
-    <div id="ob-watch" class="hint">waiting for the orb to boot&#8230;</div>
+    <div id="ob-watch" class="hint" data-w="hub.page.waiting-for-the-orb-to-boot"></div>
 
     <div id="wj-lock" class="wjlock">
       <div class="spinner" aria-hidden="true"></div>
-      <p class="hint" id="wj-lock-msg">The orb is rebooting into its new firmware. Its first
-        network scan starts when it comes up and takes a few seconds — the form opens
-        on its own the moment the scan is in.</p>
+      <p class="hint" id="wj-lock-msg" data-w="hub.page.the-orb-is-rebooting-into-its-new"></p>
     </div>
 
     <div id="ob-join" hidden>
-      <p class="hint">Select the Wi-Fi you want the Orb to live on.</p>
+      <p class="hint" data-w="hub.page.select-the-wi-fi-you-want-the-orb-to"></p>
       <div class="grid">
-        <label id="wj-ssidpick">Network (SSID)
-          <span class="ssidline">
+        <label id="wj-ssidpick" data-w="hub.page.network-ssid">
+          <span data-w-slot="field" class="ssidline">
             <select id="sp-ssid"></select>
-            <input id="sp-manual" hidden placeholder="network name" autocomplete="off">
+            <input id="sp-manual" hidden data-w-placeholder="hub.page.network-name" autocomplete="off">
             <span id="sp-scanspin" class="spinner mini" hidden aria-hidden="true"></span>
-            <button id="sp-rescan" class="ghost" type="button" title="Ask the orb to scan its radio again over the cable. Takes a few seconds.">Rescan</button>
+            <button id="sp-rescan" class="ghost" type="button" data-w-title="hub.page.ask-the-orb-to-scan-its-radio-again" data-w="hub.page.rescan"></button>
           </span>
         </label>
-        <label class="passrow">Passphrase
-          <span class="passfield">
+        <label class="passrow" data-w="hub.page.passphrase">
+          <span data-w-slot="field" class="passfield">
             <input id="sp-pass" type="password" autocomplete="off">
-            <button id="sp-pass-show" class="ghost pw-toggle" type="button" aria-label="Show the passphrase">show</button>
+            <button id="sp-pass-show" class="ghost pw-toggle" type="button" data-w-aria-label="hub.page.show-the-passphrase" data-w="hub.page.show"></button>
           </span>
         </label>
         <!-- Where the orb lives: its home location, which sets the clock's zone and
              every app that needs a position. There is no zone picker (owner ruling
              2026-11-01): the hub sets the home over the LAN once the orb has joined
              (setJoinHome), before the seed, and the zone comes with it. -->
-        <label id="sp-whererow" hidden>Where is this orb?
-          <span class="whereline">
-            <input id="sp-where" placeholder="a city, or 33.4484, -112.074" autocomplete="off"
-                   aria-label="Find a city, or type coordinates" aria-controls="sp-hits">
-            <button id="sp-loc" class="ghost" type="button" title="Ask this browser where it is">Use my location</button>
+        <label id="sp-whererow" hidden data-w="hub.page.where-is-this-orb">
+          <span data-w-slot="field" class="whereline">
+            <input id="sp-where" data-w-placeholder="hub.page.a-city-or-33-4484-112-074" autocomplete="off"
+                   data-w-aria-label="hub.page.find-a-city-or-type-coordinates" aria-controls="sp-hits">
+            <button id="sp-loc" class="ghost" type="button" data-w-title="hub.page.ask-this-browser-where-it-is" data-w="hub.page.use-my-location"></button>
           </span>
         </label>
       </div>
       <div id="sp-hits" class="tzlist" role="listbox" hidden></div>
-      <div class="row"><span id="sp-wherestate" class="hint">The clock's time zone comes from this.</span></div>
+      <div class="row"><span id="sp-wherestate" class="hint" data-w="hub.page.the-clock-s-time-zone-comes-from"></span></div>
       <p class="hint" id="wj-apmsg" hidden></p>
       <pre id="sp-log" class="log" hidden aria-live="polite"></pre>
       <div class="row">
-        <button id="sp-go" class="primary">Connect</button>
-        <button id="wj-cancel" class="ghost">Cancel</button>
+        <button id="sp-go" class="primary" data-w="hub.page.connect"></button>
+        <button id="wj-cancel" class="ghost" data-w="hub.page.cancel"></button>
       </div>
     </div>
 
     <div id="ob-done" hidden>
       <p class="hint" id="ob-done-msg"></p>
       <div class="row">
-        <button id="ob-manage" class="primary">Open this orb</button>
-        <button id="ob-rejoin" class="ghost">Change network</button>
-        <button id="ob-close" class="ghost" title="Finish here and stay on the hub. The orb keeps the firmware and the network it just got.">Done</button>
+        <button id="ob-manage" class="primary" data-w="hub.page.open-this-orb"></button>
+        <button id="ob-rejoin" class="ghost" data-w="hub.page.change-network"></button>
+        <button id="ob-close" class="ghost" data-w-title="hub.page.finish-here-and-stay-on-the-hub-the" data-w="hub.page.done"></button>
       </div>
     </div>
 
-    <details class="hint" id="wj-consoledetails" hidden><summary>the orb's console</summary>
+    <details class="hint" id="wj-consoledetails" hidden><summary data-w="hub.page.the-orb-s-console"></summary>
       <pre id="ob-console" class="log" aria-live="polite"></pre></details>
   </div>
 </div>
 
 <div id="ad-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ad-title">
-    <h3 id="ad-title">Add an orb by its address</h3>
-    <p class="hint">For the orb the hub cannot hear &#8212; a network that blocks its broadcasts, a board
-    that took a new lease. The hub asks that address who it is, and only an orb answering earns a
-    row. Nothing changes if you cancel.</p>
+    <h3 id="ad-title" data-w="hub.page.add-an-orb-by-its-address"></h3>
+    <p class="hint" data-w="hub.page.for-the-orb-the-hub-cannot-hear-a"></p>
     <div class="row">
-      <label class="inline">Orb IP <input id="ad-ip" size="16" placeholder="192.168.2.x" autocomplete="off"></label>
+      <label class="inline" data-w="hub.page.orb-ip-field"><input data-w-slot="field" id="ad-ip" size="16" data-w-placeholder="hub.page.192-168-2-x" autocomplete="off"></label>
     </div>
     <p class="hint err" id="ad-err" hidden></p>
     <div class="row">
-      <button id="ad-check" class="primary">Check and add</button>
-      <button id="ad-cancel" class="ghost">Cancel</button>
+      <button id="ad-check" class="primary" data-w="hub.page.check-and-add"></button>
+      <button id="ad-cancel" class="ghost" data-w="hub.page.cancel"></button>
     </div>
   </div>
 </div>
@@ -711,12 +691,12 @@
      that erases it. Markup only: app.js owns the promise and the wiring. -->
 <div id="cf-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="cf-title">
-    <h3 id="cf-title">Are you sure?</h3>
+    <h3 id="cf-title" data-w="hub.page.are-you-sure"></h3>
     <p id="cf-body"></p>
     <p class="hint" id="cf-detail" hidden></p>
     <div class="row">
-      <button id="cf-ok" class="danger">Confirm</button>
-      <button id="cf-no" class="ghost">Cancel</button>
+      <button id="cf-ok" class="danger" data-w="hub.page.confirm"></button>
+      <button id="cf-no" class="ghost" data-w="hub.page.cancel"></button>
     </div>
   </div>
 </div>
@@ -724,6 +704,8 @@
 <input id="mn-ip" size="18" hidden>
 
 <script>window.__ORB_TOKEN__ = "__ORB_TOKEN__";</script>
+<script src="/runtime/ui@1/words.js"></script>
+<script src="/web/words.en.js"></script>
 <script src="/web/app.js"></script>
 <script src="/web/tabs.js"></script>
 </body>

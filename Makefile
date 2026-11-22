@@ -169,6 +169,9 @@ check-pictures:
 check-web: web
 	$(MAKE) check-pictures
 	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
+	@# Orb Manager's own words moved into web/words.en.js without changing a word: every text the
+	@# hub's page drew live before the move (captured at 8ce86ca9's code) is drawn identically now
+	$(NODE) tools/orb-manager/web/runtime/_selftest/hub-text-live.js --check tools/orb-manager/web/runtime/_selftest/hub-text-before.json
 	@tmp=$$(mktemp -d); \
 	  tar -xzf "$$(ls tools/orb-manager/bin/web/orb-web-*.tar.gz | head -1)" -C "$$tmp"; \
 	  root=$$(find "$$tmp" -mindepth 1 -maxdepth 1 -type d | head -1); \

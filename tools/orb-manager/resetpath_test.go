@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 )
@@ -133,7 +132,7 @@ func TestResetPathOnACabledDeadAddressIsTheCable(t *testing.T) {
 // one Firmware row. On 4d62736b every pin below fails.
 func TestResetDialogSaysOnePath(t *testing.T) {
 	js := readTabsJS(t)
-	page, err := os.ReadFile("web/index.html")
+	page, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}

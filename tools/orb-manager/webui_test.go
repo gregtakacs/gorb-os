@@ -14,11 +14,11 @@ import (
 // joinLock() throw, and the dialog then opens locked open forever.
 
 func TestPageScriptIdsAllExistInTheMarkup(t *testing.T) {
-	js, err := os.ReadFile("web/app.js")
+	js, err := readPage("web/app.js")
 	if err != nil {
 		t.Fatalf("app.js: %v", err)
 	}
-	html, err := os.ReadFile("web/index.html")
+	html, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatalf("index.html: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestPageScriptIdsAllExistInTheMarkup(t *testing.T) {
 // the form it replaces, and the exits (Cancel, backdrop, Escape) that must
 // stay live through both. Pin the ones a partial rewrite once left unhooked.
 func TestJoinDialogBootPhaseIsWired(t *testing.T) {
-	js, err := os.ReadFile("web/app.js")
+	js, err := readPage("web/app.js")
 	if err != nil {
 		t.Fatalf("app.js: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestJoinDialogBootPhaseIsWired(t *testing.T) {
 		}
 	}
 	// No zone picker, no zone on the wire: the zone comes from the home.
-	page, err := os.ReadFile("web/index.html")
+	page, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatalf("index.html: %v", err)
 	}
@@ -85,12 +85,12 @@ func TestJoinDialogBootPhaseIsWired(t *testing.T) {
 // names leaves the bench. Pin the three bodies, the repaint hook, and the two things that
 // must stay gone: the browser popup, and the frozen port a stale dialog once flashed on.
 func TestForgetDialogFollowsTheRowItCameFrom(t *testing.T) {
-	js, err := os.ReadFile("web/app.js")
+	js, err := readPage("web/app.js")
 	if err != nil {
 		t.Fatalf("app.js: %v", err)
 	}
 	src := string(js)
-	page, err := os.ReadFile("web/index.html")
+	page, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatalf("index.html: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestTheFleetHeaderSaysWhatHappenedOnTheCable(t *testing.T) {
 		t.Error("the silent-cable sentence is no longer chosen before the no-cable fallback")
 	}
 	// The promise the card makes in prose has to match the code above it.
-	page, err := os.ReadFile("web/index.html")
+	page, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatalf("index.html: %v", err)
 	}
@@ -236,14 +236,14 @@ func TestACableAnswerIsLabelledAsWhatItCost(t *testing.T) {
 // once, in tabs.js: the first fix went into a second binding in app.js that tabs.js
 // replaced, so it never ran, and this test read that dead copy.
 func TestResetEraseClosesItsProgressPanel(t *testing.T) {
-	app, err := os.ReadFile("web/app.js")
+	app, err := readPage("web/app.js")
 	if err != nil {
 		t.Fatalf("app.js: %v", err)
 	}
 	if strings.Contains(string(app), `$("#rt-go").onclick`) {
 		t.Error("app.js binds the reset press again; tabs.js's binding replaces it, so it is dead code")
 	}
-	js, err := os.ReadFile("web/tabs.js")
+	js, err := readPage("web/tabs.js")
 	if err != nil {
 		t.Fatalf("tabs.js: %v", err)
 	}
@@ -326,11 +326,11 @@ func TestTheEditorPaneHoldsASendAndRereadsTheCardOnClose(t *testing.T) {
 // The Places card (radar-plan §2.1) is the Orb tab's: the OS's three places, posted to
 // /api/v1/places with the searcher the App settings page built, never as an app setting.
 func TestPlacesCardIsTheOrbs(t *testing.T) {
-	js, err := os.ReadFile("web/tabs.js")
+	js, err := readPage("web/tabs.js")
 	if err != nil {
 		t.Fatalf("tabs.js: %v", err)
 	}
-	page, err := os.ReadFile("web/index.html")
+	page, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatalf("index.html: %v", err)
 	}
@@ -353,15 +353,15 @@ func TestPlacesCardIsTheOrbs(t *testing.T) {
 // code touches must exist in the markup, the router must load the face, and the
 // switch-over bar must ship hidden — the status read decides whether it is true.
 func TestPairingFaceIdsAreAllInTheMarkupAndTheRouterLoadsThem(t *testing.T) {
-	js, err := os.ReadFile("web/tabs.js")
+	js, err := readPage("web/tabs.js")
 	if err != nil {
 		t.Fatalf("tabs.js: %v", err)
 	}
-	app, err := os.ReadFile("web/app.js")
+	app, err := readPage("web/app.js")
 	if err != nil {
 		t.Fatalf("app.js: %v", err)
 	}
-	page, err := os.ReadFile("web/index.html")
+	page, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatalf("index.html: %v", err)
 	}
@@ -459,7 +459,7 @@ func TestPairingFaceIdsAreAllInTheMarkupAndTheRouterLoadsThem(t *testing.T) {
 func TestLanResetDialogPins(t *testing.T) {
 	js := readTabsJS(t)
 	app := readAppJS(t)
-	page, err := os.ReadFile("web/index.html")
+	page, err := readPage("web/index.html")
 	if err != nil {
 		t.Fatalf("index.html: %v", err)
 	}

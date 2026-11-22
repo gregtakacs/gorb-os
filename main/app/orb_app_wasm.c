@@ -266,7 +266,6 @@ static void slot_release(wasm_slot_t *s)
 
 static uint8_t          *s_xstack;
 static SemaphoreHandle_t s_xlock;
-static bool              s_on_xstack;
 static struct {
     IM3Function  f;
     uint32_t     argc;
@@ -366,10 +365,22 @@ extern void esp_shared_stack_invoke_function(void);
 
 static portMUX_TYPE s_xmux = portMUX_INITIALIZER_UNLOCKED;
 static void        *s_own_stack;            /* the task's pxStack while the guest runs */
+/* The task on the guest stack, NULL when nobody is. Set and cleared under s_xlock, so "am I
+ * already on it" is a question about this task, not about the board: another task's load
+ * must wait for the lock, never run on its own stack because someone else is on this one.
+ * PSRAM, so F26 costs the boot's internal RAM nothing. */
+EXT_RAM_BSS_ATTR static TaskHandle_t s_xowner;
+/* What the function on the guest stack works on, handed over under the lock: two tasks' loads
+ * must never share one record. */
+EXT_RAM_BSS_ATTR static void *s_xarg;
 
-static void xstack_run(shared_stack_function fn)
+static bool on_xstack(void) { return s_xowner != NULL && s_xowner == xTaskGetCurrentTaskHandle(); }
+
+static void xstack_run(shared_stack_function fn, void *arg)
 {
     xSemaphoreTake(s_xlock, portMAX_DELAY);
+    s_xowner = xTaskGetCurrentTaskHandle();
+    s_xarg = arg;
     portENTER_CRITICAL(&s_xmux);
     xtensa_shared_stack_function_done = false;
     StaticTask_t *cur = (StaticTask_t *)xTaskGetCurrentTaskHandle();
@@ -386,22 +397,60 @@ static void xstack_run(shared_stack_function fn)
     portENTER_CRITICAL(&s_xmux);
     ((StaticTask_t *)xTaskGetCurrentTaskHandle())->pxDummy6 = s_own_stack;
     portEXIT_CRITICAL(&s_xmux);
+    s_xarg = NULL;
+    s_xowner = NULL;
     xSemaphoreGive(s_xlock);
+}
+
+/* The guest stack and its lock, made on first use. NULL once both are there. */
+static const char *xstack_ready(void)
+{
+    if (!s_xlock) s_xlock = xSemaphoreCreateMutex();
+    if (!s_xstack) {
+        s_xstack = heap_caps_malloc(ORB_WASM_NATIVE_STACK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_xstack) memset(s_xstack, XSTACK_FILL, ORB_WASM_NATIVE_STACK);
+    }
+    return (s_xstack && s_xlock) ? NULL : "no native stack for the guest";
+}
+
+/* F26: ENGINE work (a load, not a guest call: no budget, no settings sync) runs on the guest
+ * stack too. wasm3 compiles a function on the native stack of whoever asks for it, and its
+ * compiler recurses once per nested block: ~240 B a level on this build (CompileBlock-
+ * Statements -> Compile_LoopOrBlock -> CompileBlock, from the xtensa .su). m3_FindFunction
+ * compiles every export it resolves, so orb_wasm_load compiled them all on its caller's
+ * stack. At boot that caller is main: 6 KB, ~1.3 KB of it the ladder's. The clock-art
+ * clock's orb_tick nests 43 blocks deep, ~10 KB, so the load ran ~5 KB past the bottom of
+ * main's stack into whatever the heap kept below it, and the next flash read waited forever
+ * for the other core to park (Bronze, F26: task_wdt every 5 s, CPU 0 spinning in
+ * spi_flash_disable_interrupts_caches_and_other_cpu, CPU 1 idle, the tick frozen). The
+ * validator bounds nesting at d_m3ValCtrlDepth (64 here, ~15 KB), which the 64 KB guest stack
+ * holds beside the interpreter's own frames. Parse, load, link and compile touch no flash, so
+ * the PSRAM stack's one rule holds. Already on it (the same task, inside a guest call): run in
+ * place. */
+static const char *engine_run(shared_stack_function fn, void *arg)
+{
+    if (on_xstack()) {
+        void *const outer = s_xarg;
+        s_xarg = arg;
+        fn();
+        s_xarg = outer;
+        return NULL;
+    }
+    const char *e = xstack_ready();
+    if (e) return e;
+    xstack_run(fn, arg);
+    return NULL;
 }
 
 static M3Result guest_call(IM3Function f, uint32_t argc, const void *argv[])
 {
-    if (s_on_xstack) return m3_Call(f, argc, argv);   /* nested: already on it */
+    if (on_xstack()) return m3_Call(f, argc, argv);   /* nested: already on it */
     if (!s_budget) {
         const esp_timer_create_args_t a = { .callback = budget_fire, .name = "wasmbudget" };
         if (esp_timer_create(&a, &s_budget) != ESP_OK) s_budget = NULL;
     }
-    if (!s_xstack) {
-        s_xlock = xSemaphoreCreateMutex();
-        s_xstack = heap_caps_malloc(ORB_WASM_NATIVE_STACK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_xstack || !s_xlock) return "no native stack for the guest";
-        memset(s_xstack, XSTACK_FILL, ORB_WASM_NATIVE_STACK);
-    }
+    const char *nostack = xstack_ready();
+    if (nostack) return nostack;
     s_xcall.f = f;
     s_xcall.argc = argc;
     s_xcall.argv = argv;
@@ -409,9 +458,7 @@ static M3Result guest_call(IM3Function f, uint32_t argc, const void *argv[])
     s_slip_ms = 0;
     s_call_gen = orb_io_heavy_gen();
     if (s_budget) esp_timer_start_once(s_budget, (uint64_t)s_budget_ms * 1000u);
-    s_on_xstack = true;
-    xstack_run(xcall_fn);
-    s_on_xstack = false;
+    xstack_run(xcall_fn, NULL);
     if (s_budget) esp_timer_stop(s_budget);
     s_overrun = false;
     return s_xcall.r;
@@ -3020,6 +3067,23 @@ const orb_app_iface_t orb_wasm_iface = {
 
 /* ---- lifecycle ----------------------------------------------------------- */
 
+/* F26: the engine half of a load, handed to the guest stack (engine_run). The record is the
+ * caller's (its own stack); xload_fn reaches it through s_xarg and writes back where it
+ * stopped, and orb_wasm_load cleans up on its own stack from that. */
+enum {
+    XL_OK = 0, XL_PARSE, XL_RUNTIME, XL_LIMIT, XL_LOAD, XL_BIND,
+    XL_EXPORT_MISSING, XL_EXPORT_BROKEN,
+};
+typedef struct {
+    wasm_slot_t *s;
+    uint32_t     len;
+    uint32_t     mem_cap;
+    int          stage;
+    int          fn_i;       /* the export a stage names */
+    M3Result     r;
+} xload_t;
+static void xload_fn(void);
+
 esp_err_t orb_wasm_load(int slot, const orbapp_hdr_t *hdr,
                         const uint8_t *bytes, uint32_t len)
 {
@@ -3046,56 +3110,52 @@ esp_err_t orb_wasm_load(int slot, const orbapp_hdr_t *hdr,
     s->env = m3_NewEnvironment();
     if (!s->env) { slot_release(s); return ESP_ERR_NO_MEM; }
 
-    M3Result r = m3_ParseModule(s->env, &s->mod, s->code, len);
-    if (r) {
+    /* F26: everything from the parse to the last export runs on the guest stack
+     * (engine_run); this task's own stack only reads the answer and cleans up. */
+    xload_t job = { .s = s, .len = len, .mem_cap = plan.mem_cap, .stage = XL_PARSE,
+                    .fn_i = -1, .r = m3Err_none };
+    const char *nostack = engine_run(xload_fn, &job);
+    if (nostack) {
+        ESP_LOGW(TAG, "slot %d: %s", slot, nostack);
+        snprintf(s_load_why, sizeof s_load_why, "%s", nostack);
+        m3_FreeEnvironment(s->env); s->env = NULL;
+        slot_release(s); return ESP_ERR_NO_MEM;
+    }
+    const M3Result r = job.r;
+    switch (job.stage) {
+    case XL_PARSE:
         ESP_LOGW(TAG, "slot %d: module would not parse: %s", slot, r);
         m3_FreeEnvironment(s->env); s->env = NULL; s->mod = NULL;
         slot_release(s); return ESP_FAIL;
-    }
-
-    s->rt = m3_NewRuntime(s->env, ORB_WASM_STACK_BYTES, s);   /* userdata = this slot */
-    if (!s->rt) { m3_FreeModule(s->mod); s->mod = NULL; slot_release(s); return ESP_ERR_NO_MEM; }
-
-    /* D27 at the engine: arm the ceiling BEFORE LoadModule instantiates memory, so a
-     * module that would grow past what the manifest declared (and past what this dial
-     * allows) fails to load rather than allocating past the owner's consent. */
-    if (m3_SetResourceLimit(s->rt, c_m3Limit_MemoryBytes, plan.mem_cap)) {
+    case XL_RUNTIME:
+        m3_FreeModule(s->mod); s->mod = NULL; slot_release(s); return ESP_ERR_NO_MEM;
+    case XL_LIMIT:
         slot_release(s); return ESP_ERR_INVALID_SIZE;
-    }
-
-    r = m3_LoadModule(s->rt, s->mod);          /* takes s->mod either way */
-    if (r) {
+    case XL_LOAD:
         ESP_LOGW(TAG, "slot %d: module would not load: %s", slot, r);
         snprintf(s_load_why, sizeof s_load_why, "the engine would not load its code: %s", r);
         slot_release(s); return ESP_FAIL;
-    }
-
-    /* Link AFTER Load: m3_LinkRawFunction throws moduleNotLinked on a module whose
-     * runtime pointer is still NULL (m3_bind.c:134 — caught on the bench 2026-10-21,
-     * where the pre-load bind refused every module). The pointer is valid to use here;
-     * it is the runtime's from this line, and slot_release frees it as part of the
-     * runtime, so it is NULLed the moment the link lands. */
-    M3Result br = bind_imports(s->mod);
-    s->mod = NULL;                             /* now owned by the runtime */
-    if (br) { ESP_LOGW(TAG, "slot %d: import bind failed: %s", slot, br); slot_release(s); return ESP_FAIL; }
-
-    /* Resolve the entry points. A missing required export (the tick) or a lookup
-     * failure on a required one releases the whole instance: a half-resolved module
-     * misbehaves on the first beat, which is worse than one that never ran. */
-    for (int i = 0; i < W_COUNT; i++) {
-        IM3Function f = NULL;
-        M3Result fr = m3_FindFunction(&f, s->rt, s_entries[i].export_name);
-        if (fr || !f) {
-            if (s_entries[i].required) {
-                ESP_LOGW(TAG, "slot %d: required export \"%s\" missing",
-                         slot, s_entries[i].export_name);
-                snprintf(s_load_why, sizeof s_load_why, "its code has no %s entry point",
-                         s_entries[i].export_name);
-                slot_release(s); return ESP_FAIL;
-            }
-            continue;
-        }
-        s->fn[i] = f;
+    case XL_BIND:
+        ESP_LOGW(TAG, "slot %d: import bind failed: %s", slot, r);
+        slot_release(s); return ESP_FAIL;
+    case XL_EXPORT_MISSING:
+        ESP_LOGW(TAG, "slot %d: required export \"%s\" missing",
+                 slot, s_entries[job.fn_i].export_name);
+        snprintf(s_load_why, sizeof s_load_why, "its code has no %s entry point",
+                 s_entries[job.fn_i].export_name);
+        slot_release(s); return ESP_FAIL;
+    case XL_EXPORT_BROKEN:
+        /* An export that is there and will not compile — past the validator's nesting
+         * bound, say — refuses the whole module, required or not: skipping it would load
+         * an app that silently never ticks. */
+        ESP_LOGW(TAG, "slot %d: export \"%s\" would not compile: %s",
+                 slot, s_entries[job.fn_i].export_name, r);
+        snprintf(s_load_why, sizeof s_load_why, "its %s would not compile: %s",
+                 s_entries[job.fn_i].export_name, r);
+        slot_release(s); return ESP_FAIL;
+    case XL_OK:
+    default:
+        break;
     }
     /* The restart's own copy of what made this instance: the header it was given and the
      * length of the code, so a reload needs no flash read (the image is already here). */
@@ -3104,6 +3164,59 @@ esp_err_t orb_wasm_load(int slot, const orbapp_hdr_t *hdr,
     ESP_LOGI(TAG, "slot %d: wasm module resident (%u B code, cap %u B mem)",
              slot, (unsigned)len, (unsigned)plan.mem_cap);
     return ESP_OK;
+}
+
+/* The engine half of orb_wasm_load, on the guest stack. Only m3 calls and the import table
+ * live here: no flash, no NVS, no slot_release (that is the caller's, on its own stack). */
+static void xload_fn(void)
+{
+    xload_t *const job = s_xarg;
+    wasm_slot_t *s = job->s;
+    job->stage = XL_PARSE;
+    M3Result r = m3_ParseModule(s->env, &s->mod, s->code, job->len);
+    if (r) { job->r = r; return; }
+
+    job->stage = XL_RUNTIME;
+    s->rt = m3_NewRuntime(s->env, ORB_WASM_STACK_BYTES, s);   /* userdata = this slot */
+    if (!s->rt) return;
+
+    /* D27 at the engine: arm the ceiling BEFORE LoadModule instantiates memory, so a
+     * module that would grow past what the manifest declared (and past what this dial
+     * allows) fails to load rather than allocating past the owner's consent. */
+    job->stage = XL_LIMIT;
+    if (m3_SetResourceLimit(s->rt, c_m3Limit_MemoryBytes, job->mem_cap)) return;
+
+    job->stage = XL_LOAD;
+    r = m3_LoadModule(s->rt, s->mod);          /* takes s->mod either way */
+    if (r) { job->r = r; return; }
+
+    /* Link AFTER Load: m3_LinkRawFunction throws moduleNotLinked on a module whose
+     * runtime pointer is still NULL (m3_bind.c:134 — caught on the bench 2026-10-21,
+     * where the pre-load bind refused every module). The pointer is valid to use here;
+     * it is the runtime's from this line, and slot_release frees it as part of the
+     * runtime, so it is NULLed the moment the link lands. */
+    job->stage = XL_BIND;
+    M3Result br = bind_imports(s->mod);
+    s->mod = NULL;                             /* now owned by the runtime */
+    if (br) { job->r = br; return; }
+
+    /* Resolve the entry points, which is where wasm3 compiles them. A missing required
+     * export (the init), or an export that will not compile, releases the whole instance:
+     * a half-resolved module misbehaves on the first beat, which is worse than one that
+     * never ran. */
+    for (int i = 0; i < W_COUNT; i++) {
+        IM3Function f = NULL;
+        M3Result fr = m3_FindFunction(&f, s->rt, s_entries[i].export_name);
+        if (fr || !f) {
+            job->fn_i = i;
+            job->r = fr;
+            if (fr && fr != m3Err_functionLookupFailed) { job->stage = XL_EXPORT_BROKEN; return; }
+            if (s_entries[i].required) { job->stage = XL_EXPORT_MISSING; return; }
+            continue;
+        }
+        s->fn[i] = f;
+    }
+    job->stage = XL_OK;
 }
 
 void orb_wasm_unload(int slot)

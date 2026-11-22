@@ -45,7 +45,13 @@ What is under test
                   separately observable
   status          what an app printed is what the OS pages will read
 
-Run:  python3 tools/host_svc_test.py
+  boot stamp (F26) a death while the ladder names an app's code marks that app
+                  failed at once; an OS task's panic, the owner's hand, a cleared
+                  stamp and a stamp past boot_done bill nothing; a stamp arms the
+                  boot guard and clearing it disarms it
+
+Run:      python3 tools/host_svc_test.py
+Mutants:  python3 tools/host_svc_test.py --mutations   (the F26 guards; each must go red)
 """
 
 import os, re, subprocess, sys, tempfile
@@ -328,6 +334,9 @@ int64_t esp_timer_get_time(void) { return g_timer_us; }
  * whatever this process happened to survive. */
 int g_rst;
 esp_reset_reason_t esp_reset_reason(void) { return (esp_reset_reason_t)g_rst; }
+/* F26: the boot guard, counted (main.c's arms the panicking watchdog on true) */
+static int g_guard_on, g_guard_off;
+static void boot_guard(bool stamped) { if (stamped) g_guard_on++; else g_guard_off++; }
 /* the panic record's task (orb_panic.c): NULL is "this boot did not come out of a panic" */
 const char *g_panic_task;
 bool orb_panic_last_task(char *out, size_t cap)
@@ -981,6 +990,79 @@ int main(int argc, char **argv)
         orb_svc_clear_faults(B);
         orb_svc_init();
     }
+    {   /* F26: the ladder's boot stamp. Bronze hung in the code rung loading the clock, and
+         * every boot after it did the same: nothing was on the glass, so nothing was billed.
+         * A death while the ladder names an app's code is that app's, at once. */
+        extern const char *g_panic_task;
+        orb_svc_clear_faults(A); orb_svc_clear_faults(B);
+        g_rst = 0; g_panic_task = NULL;
+        orb_svc_init();                                   /* arms the record */
+        orb_svc_boot_stamp(B);                            /* the rung is loading beta */
+        g_rst = ESP_RST_TASK_WDT;                         /* the boot guard's panic */
+        orb_svc_init();
+        CK("F26: a boot that dies while the ladder loads beta marks beta failed at once",
+           orb_svc_faulted(B) && orb_svc_fault_count(B) >= 2 &&
+           !strcmp(orb_svc_fault_reason(B), "its code stopped the orb booting"));
+        {
+            ent *x1 = find_ent("orb.fault", "x1");
+            ent *r1 = find_ent("orb.fault", "r1");
+            CK("F26: and the mark is in NVS, so the boot after it skips the app too",
+               x1 && x1->u32 == 1 && r1 && !strcmp(r1->s, "its code stopped the orb booting"));
+        }
+        orb_svc_note_owner_reset(1);
+        CK("F26: an owner's reset later does not lift it: only a reinstall does",
+           orb_svc_faulted(B));
+        orb_svc_clear_faults(B);
+        g_rst = 0; orb_svc_init();
+        orb_svc_boot_stamp(B);
+        g_rst = ESP_RST_PANIC; g_panic_task = "main";
+        orb_svc_init();
+        CK("F26: a panic on the ladder's own task while beta is stamped is beta's",
+           orb_svc_faulted(B));
+        orb_svc_clear_faults(B);
+        g_rst = 0; g_panic_task = NULL; orb_svc_init();
+        orb_svc_boot_stamp(B);
+        g_rst = ESP_RST_PANIC; g_panic_task = "orbserial";
+        orb_svc_init();
+        CK("F26: an OS task's panic during the ladder bills the stamped app nothing",
+           orb_svc_fault_count(B) == 0 && !orb_svc_faulted(B));
+        g_rst = 0; g_panic_task = NULL; orb_svc_init();
+        orb_svc_boot_stamp(B);
+        g_rst = ESP_RST_POWERON;
+        orb_svc_init();
+        CK("F26: the owner's hand during the ladder bills nothing, as ever",
+           orb_svc_fault_count(B) == 0 && !orb_svc_faulted(B));
+        g_rst = 0; orb_svc_init();
+        orb_svc_boot_stamp(B);
+        orb_svc_boot_stamp(NULL);                         /* beta's load is done */
+        g_rst = ESP_RST_TASK_WDT;
+        orb_svc_init();
+        CK("F26: a death after the stamp was cleared bills nobody",
+           orb_svc_fault_count(B) == 0 && !orb_svc_faulted(B));
+        g_rst = 0; orb_svc_init();
+        orb_svc_boot_done();
+        orb_svc_current_note(A);                          /* alpha is the face */
+        orb_svc_boot_stamp(B);                            /* inert past boot_done */
+        g_rst = ESP_RST_PANIC; g_panic_task = "lvgl";
+        orb_svc_init();
+        CK("F26: past boot_done the stamp is inert: the face on the glass pays, as before",
+           orb_svc_fault_count(B) == 0 && orb_svc_fault_count(A) == 1);
+        orb_svc_clear_faults(A);
+        g_rst = 0; g_panic_task = NULL; orb_svc_init();
+        g_guard_on = g_guard_off = 0;
+        orb_svc_boot_watch(boot_guard);
+        orb_svc_boot_stamp(B);
+        CK("F26: a stamp that names an app arms the boot guard",
+           g_guard_on == 1 && g_guard_off == 0);
+        orb_svc_boot_stamp(NULL);
+        CK("F26: and clearing it disarms the guard: OS work between apps keeps the plain watchdog",
+           g_guard_on == 1 && g_guard_off == 1);
+        orb_svc_boot_watch(NULL);
+        orb_svc_boot_stamp(B); orb_svc_boot_stamp(NULL);
+        CK("F26: no guard is told anything once the ladder stops watching",
+           g_guard_on == 1 && g_guard_off == 1);
+        orb_svc_init();
+    }
     orb_svc_note_fault(B, "unexpected reset");
     orb_svc_note_fault(B, "unexpected reset");
     CK("setup: failed on the reset cause alone", orb_svc_faulted(B) &&
@@ -1167,8 +1249,8 @@ HDRS = {
 }
 
 
-def build_run(td, tag, extra_cflags, arg):
-    """Compile the SHIPPED orb_svc.c with the harness; run it."""
+def build_run(td, tag, extra_cflags, arg, svc_c=SVC_C):
+    """Compile the SHIPPED orb_svc.c (or a mutant of it) with the harness; run it."""
     cpath = os.path.join(td, "svc_harness_%s.c" % tag)
     with open(cpath, "w") as f:
         f.write(STUBS)
@@ -1179,7 +1261,7 @@ def build_run(td, tag, extra_cflags, arg):
               "-I", P("assets"), "-I", P("net"),
               "-I", P("power"), "-I", P("audio"), "-I", P("display"), "-I", P("input"),
               "-I", os.path.join(ROOT, "assets")]  # real project headers
-           + extra_cflags + [SVC_C, P("app", "orb_wake.c"), cpath, "-lm", "-o", exe])
+           + extra_cflags + [svc_c, P("app", "orb_wake.c"), cpath, "-lm", "-o", exe])
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         return None, "COMPILE FAILED\n" + r.stdout + r.stderr
@@ -1188,11 +1270,59 @@ def build_run(td, tag, extra_cflags, arg):
     return run.returncode, run.stdout + run.stderr
 
 
+# F26's guards, each rewritten out of a private copy of orb_svc.c: the default build must
+# go red (or stop compiling) on every one. An anchor that no longer matches is a miss.
+MUTATIONS = [
+    ("a ladder death is billed as one plain strike",
+     'note_fault_slot(slot, FAULT_WHY_BOOT, true);', 'note_fault_slot(slot, FAULT_WHY_BOOT, false);'),
+    ("at_once is ignored",
+     '    if (at_once && r->faults < 2u) r->faults = 2u;', ''),
+    ("the stamp is never written",
+     's_rec.slot = (slot >= 0 && slot < ORB_SVC_ROWS) ? (uint32_t)slot : FAULT_SLOT_NONE;', '(void)slot;'),
+    ("the stamp ignores the ARM gate",
+     '    if (s_rec.magic != FAULT_MAGIC_ARM || s_rec.booted) return;   /* the ladder only */', ''),
+    ("the ladder verdict ignores the panic task",
+     'in_ladder && (!have_task || strcmp(ptask, "main") == 0)', 'in_ladder'),
+    ("the stamp does not tell the guard",
+     '    if (s_boot_watch) s_boot_watch(a != NULL);', ''),
+    ("the guard is armed for a cleared stamp too",
+     's_boot_watch(a != NULL);', 's_boot_watch(true);'),
+]
+
+
+def run_mutations(td):
+    text = open(SVC_C, encoding="utf-8").read()
+    mdir = os.path.join(td, "mut")
+    os.makedirs(os.path.join(mdir, "app"), exist_ok=True)
+    gal = os.path.join(mdir, "gallery")   # orb_svc.c includes "../gallery/orb_photos.h"
+    if not os.path.exists(gal):
+        os.symlink(P("gallery"), gal)
+    missed = []
+    for i, (name, old, new) in enumerate(MUTATIONS):
+        if text.count(old) != 1:
+            missed.append("stale anchor: %s" % name)
+            continue
+        mc = os.path.join(mdir, "app", "orb_svc.c")
+        with open(mc, "w") as f:
+            f.write(text.replace(old, new))
+        rc, _ = build_run(td, "mut%d" % i, [], None, svc_c=mc)
+        if rc == 0:
+            missed.append(name)
+    return len(MUTATIONS) - len(missed), missed
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         for n, body in HDRS.items():
             with open(os.path.join(td, n), "w") as f:
                 f.write(body)
+        if "--mutations" in sys.argv:
+            caught, missed = run_mutations(td)
+            print("%d/%d mutants caught" % (caught, len(MUTATIONS)))
+            for m in missed:
+                print("FAIL UNCAUGHT MUTANT: " + m)
+            if missed:
+                sys.exit(1)
         rc, out = build_run(td, "std", [], None)
         print("== default build (shipped quota) ==")
         print(out)

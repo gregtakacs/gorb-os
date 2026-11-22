@@ -339,6 +339,13 @@ esp_err_t    orb_svc_clear_faults(orb_app_t *a);       /* P4's reinstall path */
 /* Boot ladder: orb_svc_init arms, boot completion RUNs, activation stamps
  * the slot, and every OS-owned reboot disarms. */
 void         orb_svc_boot_done(void);
+/** F26: the ladder names the installed app whose code it is loading or building, and
+ *  NULL when that app is done. Only while the record is ARM (before boot_done): a reset
+ *  that blames code while a slot is stamped marks that app failed at once, so one bad
+ *  install costs one boot, never every boot after it. Each stamp also tells the boot
+ *  guard orb_svc_boot_watch registered (NULL: none) whether an app is now stamped. */
+void         orb_svc_boot_stamp(const orb_app_t *a);
+void         orb_svc_boot_watch(void (*watch)(bool stamped));
 void         orb_svc_current_note(const orb_app_t *a);
 void         orb_svc_note_clean_reboot(void);
 

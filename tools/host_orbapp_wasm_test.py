@@ -322,9 +322,9 @@ def lint(text):
                      "app freezes the dial")
     # The call-site arm, spelled with its guard: budget_fire re-arms the same timer for
     # an I/O slip (orb_io_window.h), and that re-arm is not the call's own deadline.
-    order(r"if \(s_budget\) esp_timer_start_once\(s_budget", r"xstack_run\(xcall_fn\)",
+    order(r"if \(s_budget\) esp_timer_start_once\(s_budget", r"xstack_run\(xcall_fn, NULL\)",
           "budget armed", "the guest call", "the deadline must run while the guest does")
-    order(r"xstack_run\(xcall_fn\)", r"esp_timer_stop\(s_budget\)",
+    order(r"xstack_run\(xcall_fn, NULL\)", r"esp_timer_stop\(s_budget\)",
           "the guest call", "budget stopped", "a finished call must not trip the next one")
     # The stack switch fills the guest stack once, at allocation. ESP-IDF's own switch
     # refilled all 64 KB of it on every call with interrupts off, ~1.8 ms a call and
@@ -335,6 +335,46 @@ def lint(text):
     elif "memset" in m.group(1) or "esp_execute_shared_stack_function" in text.split("static void xstack_run", 1)[1]:
         fails.append("  device lint: the guest stack is refilled per call again — 64 KB of PSRAM "
                      "with interrupts off on every guest entry")
+    # F26: the engine's compile runs on the guest stack, never on its caller's. wasm3
+    # compiles each export where it is resolved, recursing once per nested block; on
+    # main's 6 KB the clock-art clock's orb_tick (43 deep) overran into the heap and the
+    # next flash read hung the boot. Every engine entry that parses, loads or compiles
+    # lives in xload_fn, the one function orb_wasm_load hands to engine_run.
+    xl = re.search(r"static void xload_fn\(void\)\s*\{(.*?)\n\}", text, re.S)
+    if not xl:
+        fails.append("  device lint: xload_fn is gone — the load no longer has a guest-stack half")
+    else:
+        code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        body = re.sub(r"/\*.*?\*/", "", xl.group(1), flags=re.S)
+        for call in ("m3_ParseModule", "m3_LoadModule", "m3_FindFunction", "m3_CompileModule",
+                     "m3_GetTableFunction", "m3_FindFunctionIn"):
+            n_all = len(re.findall(r"\b%s\s*\(" % call, code))
+            n_in = len(re.findall(r"\b%s\s*\(" % call, body))
+            if n_all != n_in:
+                fails.append("  device lint: %s is called outside xload_fn (%d of %d) — it "
+                             "compiles on whatever stack calls it" % (call, n_all - n_in, n_all))
+        if not re.search(r"fr\s*&&\s*fr\s*!=\s*m3Err_functionLookupFailed\s*\)\s*\{\s*"
+                         r"job->stage\s*=\s*XL_EXPORT_BROKEN", body):
+            fails.append("  device lint: an export that will not compile no longer refuses "
+                         "the module — an app past the nesting bound would load without it")
+    ld = re.search(r"esp_err_t orb_wasm_load\(int slot[^)]*\)\s*\{(.*?)\n\}", text, re.S)
+    if not ld or not re.search(r"=\s*engine_run\(\s*xload_fn\s*,", ld.group(1)):
+        fails.append("  device lint: orb_wasm_load does not hand its engine half to "
+                     "engine_run(xload_fn, ...) — the compile is back on the caller's stack")
+    er = re.search(r"static const char \*engine_run\([^)]*\)\s*\{(.*?)\n\}", text, re.S)
+    if not er or "xstack_run(fn, arg);" not in er.group(1):
+        fails.append("  device lint: engine_run does not switch onto the guest stack")
+    # "Already on it" is a question about this task: a load on the worker while the LVGL
+    # task is inside a guest call must wait for the lock, not compile on its own stack.
+    if not re.search(r"static bool on_xstack\(void\)\s*\{\s*return s_xowner != NULL && "
+                     r"s_xowner == xTaskGetCurrentTaskHandle\(\);", text):
+        fails.append("  device lint: on_xstack no longer asks about the calling task")
+    order(r"xSemaphoreTake\(s_xlock", r"s_xowner = xTaskGetCurrentTaskHandle\(\)",
+          "the guest-stack lock", "the owner set",
+          "only the lock holder may say it is on the guest stack")
+    order(r"s_xowner = NULL;", r"xSemaphoreGive\(s_xlock\)",
+          "the owner cleared", "the lock given",
+          "the next holder must not inherit the last one's claim")
     order(r"orb_svc_faulted\s*\(", r"orb_wasm_unload\s*\(",
           "orb_svc_faulted check", "orb_wasm_unload",
           "the engine is released only at the second strike, not the first")
@@ -373,9 +413,15 @@ size_t orb_app_rows(void) { return 4; }
 const orb_app_t *orb_app_row(size_t i) { return i < 4 ? &s_rows[i] : NULL; }
 bool orb_svc_faulted(const orb_app_t *a) { return a->faulted; }
 void orb_svc_note_refused(const orb_app_t *a, const char *why) { (void)a; (void)why; }
+/* F26: the reset record's stamp. A load the stamp does not name is one whose death the
+ * next boot would bill to nobody, and the boot after it would die the same way. */
+static const orb_app_t *g_stamp;
+static int g_unstamped;
+void orb_svc_boot_stamp(const orb_app_t *a) { g_stamp = a; }
 static esp_err_t wasm_row_load(const esp_partition_t *p, orb_app_t *row, char *why, size_t whysz)
 {
     (void)p; (void)why; (void)whysz;
+    if (g_stamp != row) g_unstamped++;
     row->loads++;
     return ESP_OK;
 }
@@ -388,6 +434,8 @@ int main(void)
     s_rows[3] = (orb_app_t){ "healthy2", true, false, ORB_BEHAVIOUR_WASM, false, 0 };
     orb_app_install_apply_code();
     for (int i = 1; i < 4; i++) printf("%s %d\n", s_rows[i].slug, s_rows[i].loads);
+    printf("unstamped %d\n", g_unstamped);
+    printf("left_stamped %d\n", g_stamp != NULL);
     return 0;
 }
 """
@@ -416,6 +464,15 @@ def boot_rung_check(inst):
         if loads.get(ok_row) != "1":
             fails.append("  seam boot rung: healthy code row %s was loaded %s times, want 1"
                          % (ok_row, loads.get(ok_row)))
+    # F26: each load runs under the reset record's stamp for its own row, and the rung
+    # leaves no stamp behind it (a later crash would be billed to the last app loaded).
+    if loads.get("unstamped") != "0":
+        fails.append("  seam boot rung: %s code row load(s) ran without the boot stamp naming "
+                     "the row — a load that ends the boot would end every boot after it"
+                     % loads.get("unstamped"))
+    if loads.get("left_stamped") != "0":
+        fails.append("  seam boot rung: the rung left a row stamped after its load — the next "
+                     "crash anywhere in the boot would be billed to it")
     return fails
 
 
@@ -458,8 +515,31 @@ def lint_seam(inst, mn):
     order(r"orb_svc_faulted\(row\)", r"wasm_row_load\(p,",
           "orb_svc_faulted skip", "wasm_row_load",
           "quarantined code apps stay cold", rung.group(0) if rung else "")
+    # F26: the load runs under the stamp naming its row, cleared right after.
+    order(r"orb_svc_boot_stamp\(row\);", r"wasm_row_load\(p,",
+          "the boot stamp", "wasm_row_load",
+          "a load that ends the boot must be billed to its app", rung.group(0) if rung else "")
+    order(r"wasm_row_load\(p,", r"orb_svc_boot_stamp\(NULL\);",
+          "wasm_row_load", "the stamp cleared",
+          "a later death must not be billed to the last app loaded", rung.group(0) if rung else "")
     # And in behaviour: the rung itself, run over a faulted row between two healthy ones.
     fails += boot_rung_check(inst)
+    # F26: the boot guard watches the stamps from before apply_code to after init_all
+    # (the card tier's builds run app code too), and while an app is stamped the
+    # watchdog panics and main is on its list.
+    order(r"orb_svc_boot_watch\(boot_guard\);", r"orb_app_install_apply_code\s*\(\s*\)\s*;",
+          "the boot guard registered", "apply_code",
+          "a wedged load must end in a reset the next boot can bill", mn)
+    order(r"ESP_ERROR_CHECK\(orb_app_init_all\(\)\);", r"orb_svc_boot_watch\(NULL\);",
+          "orb_app_init_all", "the boot guard unregistered",
+          "the builds run app code too", mn)
+    if not re.search(r"\.trigger_panic\s*=\s*guard,", mn):
+        fails.append("  seam lint: the boot guard does not panic while armed — a wedged rung "
+                     "prints every 5 s forever, the F26 hang")
+    if not re.search(r"if \(on\) \{\s*if \(esp_task_wdt_reconfigure\(&c\) != ESP_OK \|\| "
+                     r"esp_task_wdt_add\(NULL\) != ESP_OK\)", mn):
+        fails.append("  seam lint: arming the boot guard does not put main on the watchdog's list — "
+                     "a load that blocks without starving CPU 0 would never trip it")
     # main.c's ladder: the broker's words (grants, faults), then code, then init. There
     # is no enable rung (§43.3); a code app installed live reboots into its module.
     order(r"orb_svc_init\s*\(\s*\)",
@@ -537,9 +617,56 @@ MUTATIONS = [
     # lint: links attach before the module is in the runtime — the exact shape the
     # bench caught (m3_bind.c:134, 2026-10-21): the loader must never go back to it.
     ("link before the runtime holds the module", "lint",
-     _rex(r"(    r = m3_LoadModule\(s->rt, s->mod\);[^\n]*\n    if \(r\) \{[\s\S]*?\n    \})\n\n"
-          r"(    /\* Link AFTER Load[\s\S]*?\*/\n    M3Result br = bind_imports\(s->mod\);)",
+     _rex(r"(    r = m3_LoadModule\(s->rt, s->mod\);[^\n]*\n    if \(r\) \{[^\n]*\})\n\n"
+          r"(    /\* Link AFTER Load[\s\S]*?\*/\n    job->stage = XL_BIND;\n"
+          r"    M3Result br = bind_imports\(s->mod\);)",
           r"\2\n\n\1")),
+    # F26 lint: the load runs its engine half in place — the compile is back on main's
+    # 6 KB at boot, the exact overrun Bronze hung on.
+    ("load compiles on the caller's stack", "lint",
+     _sub("const char *nostack = engine_run(xload_fn, &job);",
+          "s_xarg = &job; xload_fn(); const char *nostack = NULL;")),
+    # F26 lint: engine_run forgets to switch stacks.
+    ("engine_run stays on its own stack", "lint",
+     _rex(r"(static const char \*engine_run\([^)]*\)\s*\{[\s\S]*?)xstack_run\(fn, arg\);",
+          r"\1s_xarg = arg; fn();")),
+    # F26 lint: a FindFunction outside the guest-stack half (a lookup "just to check").
+    ("an export resolved on the caller's stack", "lint",
+     _sub("    s->hdr = *hdr;\n    s->code_len = len;",
+          "    { IM3Function f0; (void)m3_FindFunction(&f0, s->rt, \"orb_init\"); }\n"
+          "    s->hdr = *hdr;\n    s->code_len = len;")),
+    # F26 lint: "already on it" asked of the board, not the task.
+    ("on_xstack asks the board", "lint",
+     _sub("return s_xowner != NULL && s_xowner == xTaskGetCurrentTaskHandle();",
+          "return s_xowner != NULL;")),
+    # F26 lint: the owner claim outlives the lock.
+    ("owner cleared after the lock", "lint",
+     _sub("    s_xowner = NULL;\n    xSemaphoreGive(s_xlock);",
+          "    xSemaphoreGive(s_xlock);\n    s_xowner = NULL;")),
+    # F26 lint: an optional export that will not compile is skipped, not refused.
+    ("broken export skipped", "lint",
+     _sub("if (fr && fr != m3Err_functionLookupFailed) { job->stage = XL_EXPORT_BROKEN; return; }",
+          "")),
+    # F26 seam: the rung loads without naming the row in the reset record.
+    ("load without the boot stamp", "seam",
+     _sub("        orb_svc_boot_stamp(row);\n", "")),
+    # F26 seam: the stamp is never cleared after the load.
+    ("boot stamp left on", "seam",
+     _sub("        orb_svc_boot_stamp(NULL);\n        if (le != ESP_OK) {",
+          "        if (le != ESP_OK) {")),
+    # F26 seam_main: no boot guard — a wedged rung hangs every boot, as on Bronze.
+    ("no boot guard", "seam_main",
+     _sub("    orb_svc_boot_watch(boot_guard);      /* F26: each stamped app runs under the guard */\n", "")),
+    # F26 seam_main: the guard is armed but only prints, as the watchdog always did.
+    ("boot guard never panics", "seam_main",
+     _sub(".trigger_panic  = guard,", ".trigger_panic  = false,")),
+    # F26 seam_main: the guard goes off before the builds, which run app code too.
+    ("boot guard off before init_all", "seam_main",
+     _rex(r"(    orb_app_install_apply_code\(\);\n)(    ESP_ERROR_CHECK\(orb_app_init_all\(\)\);\n)"
+          r"    orb_svc_boot_watch\(NULL\);\n", r"\1    orb_svc_boot_watch(NULL);\n\2")),
+    # F26 seam_main: main never joins the guard's list.
+    ("main not watched", "seam_main",
+     _sub("esp_task_wdt_add(NULL) != ESP_OK", "0")),
     # seam: the read-back becomes a size nod instead of a CRC — a rotted slot would
     # reach the engine, the exact thing verify_slot_geom refuses for geometry.
     ("drop code read-back CRC", "seam",
@@ -647,7 +774,7 @@ def main():
     if mutate:
         tail = ", all %d mutants caught" % len(MUTATIONS)
     print("all host checks pass (%d plan vectors, %d table rows, %d lint rules%s)" % (
-        len(vecs_plan()), len(EXPECT_ENTRIES), 8 + 7, tail))
+        len(vecs_plan()), len(EXPECT_ENTRIES), 8 + 7 + 13, tail))
 
 
 if __name__ == "__main__":

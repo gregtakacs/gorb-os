@@ -3423,6 +3423,34 @@
   const GLASS_STYLES = { domed: 'Domed', flat: 'Flat sapphire', box: 'Box acrylic', none: 'No glass' };
 
   // all glass and case art is authored for light from the upper left, then turned to the outer-light direction
+  /* Bench prototypes 2 and 3 (docs/specs/clock-bench-prototypes.md): what lies in the glass,
+   * the layer the orb already draws over everything. CRT screen lines (design.crt: strength
+   * 0-1, spacing 2-8 px, line weight 0.5-3 px), dark lines across the dial; and glare from a
+   * photo (design.glare: art, mode 'light' -- the photo's brightness as light, white with its
+   * luminance for alpha -- or 'asis', the photo itself; opacity), the picture cover-fitted to the
+   * dial. Both are pixels of the glass plane: a dial with a glass or case pays nothing more per
+   * frame; one with neither gains the glass row. */
+  function glassExtras(g, D) {
+    const crt = D.crt, gl = D.glare;
+    if (!crt && !(gl && gl.art)) return;
+    const x = g.getContext('2d');
+    x.save(); x.beginPath(); x.arc(C, C, DR + 1, 0, TAU); x.clip();
+    if (gl && gl.art && assetReady(gl.art)) {
+      const a = assetGet(gl.art), w = a.w, h = a.h, k = Math.max((2 * DR) / w, (2 * DR) / h), dw = w * k, dh = h * k, op = gl.opacity == null ? 0.5 : +gl.opacity;
+      const t = cv(S), tx = t.getContext('2d'); tx.imageSmoothingQuality = 'high'; tx.drawImage(a.el, C - dw / 2, C - dh / 2, dw, dh);
+      if (gl.mode === 'asis') { x.globalAlpha = op; x.drawImage(t, 0, 0); x.globalAlpha = 1; }
+      else {
+        let id = null; try { id = tx.getImageData(0, 0, S, S); } catch (e) { id = null; }
+        if (id) { const d = id.data; for (let i = 0; i < d.length; i += 4) { const l = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255; d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = Math.round(d[i + 3] * l * op); } tx.putImageData(id, 0, 0); x.drawImage(t, 0, 0); }
+      }
+    }
+    if (crt) {
+      const sp = Math.max(2, Math.min(8, +crt.spacing || 3)), lw = Math.max(0.5, Math.min(3, +crt.weight || 1)), st = Math.max(0, Math.min(1, crt.strength == null ? 0.35 : +crt.strength));
+      x.fillStyle = 'rgba(0,0,0,' + st + ')';
+      for (let y = C - DR - 1; y < C + DR + 1; y += sp) x.fillRect(C - DR - 1, y, 2 * DR + 2, lw);
+    }
+    x.restore();
+  }
   function buildGlass(k, style) {
     const c = cv(S), ctx = c.getContext('2d');
     if (style === 'none') return c;
@@ -5128,6 +5156,7 @@
     }
     const hcs = handComps(design);
     F.hands.forEach((h) => { const hc = hcs.find((c) => c.id === h.id) || {}; if (hc.art && !h.art && !h.marker) F.artLost.push({ slot: 'hand', hand: h.id, id: hc.art }); });
+    if (design.glare && design.glare.art && !assetReady(design.glare.art)) F.artLost.push({ slot: 'glare', id: design.glare.art });
 
     /* The plate-slot backdrop under "no case" is NOT baked into the plate: the base frames
      * are banked once per movement and the opening can move while they are cached, and the
@@ -5182,6 +5211,7 @@
     const OK = LIGHT.outerK;
     _.setTemp(o.outerTemp || o.temp || 2200, o.outerHue, o.outerSat);
     F.glass = buildGlass(OK, o.glassStyle); F.outer = buildOuter(OK, o.caseStyle, caseMetal(o), caseOpenR(o), design.bezelInk);
+    glassExtras(F.glass, design);
     // The dial's crown cap is baked into the crystal here rather than trailed after its
     // hand at draw time — see drawCaps. One paint, on the one plane every export path and
     // the device already stack above the hands. Lower arbours' caps stay in the hand stack.
@@ -5701,6 +5731,9 @@
     if (!d.secStyle || d.secStyle === 'classic') delete d.secStyle;
     if (d.noDial !== true) delete d.noDial;   // the dial removed (a part like any other); kept only when true
     if (d.dir !== 'ccw') delete d.dir;   // the dial's direction: clockwise is no field at all
+    // bench prototypes (docs/specs/clock-bench-prototypes.md): CRT lines and photo glare in the glass
+    if (d.crt && typeof d.crt === 'object') { const c0 = d.crt; d.crt = { strength: Math.round(Math.max(0, Math.min(1, c0.strength == null ? 0.35 : +c0.strength || 0)) * 100) / 100, spacing: Math.max(2, Math.min(8, Math.round(+c0.spacing || 3))), weight: Math.round(Math.max(0.5, Math.min(3, +c0.weight || 1)) * 10) / 10 }; } else delete d.crt;
+    if (d.glare && typeof d.glare === 'object' && typeof d.glare.art === 'string' && d.glare.art) d.glare = Object.assign({ art: d.glare.art, mode: d.glare.mode === 'asis' ? 'asis' : 'light' }, d.glare.opacity != null ? { opacity: Math.round(Math.max(0.05, Math.min(1, +d.glare.opacity || 0.5)) * 100) / 100 } : {}); else delete d.glare;
     /* Uploaded art is REFERENCED here, never embedded: a design carries the asset id
      * (and the placed geometry), the bytes live in the browser's asset store, and the
      * design document (in a theme or a design file) carries them. Every default is

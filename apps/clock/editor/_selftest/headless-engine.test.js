@@ -640,6 +640,12 @@ setTimeout(() => {
           const tdn = td.mode === 'fixed' ? td.parts.filter((p) => p.cell).map((p) => p.cell.texts.length).join(',') : td.mode;
           const at0 = new Date(2026, 0, 1, 0, 7, 0), i0 = tdI.parts.map((p) => E.dt.cellValue(p.cell, at0)).join('');
           ok(tdn === '3,10,6,10' && pl('%H:%M').mode === 'glyph' && i0 === '12', 'with timeDigits the time is digit images (%H:%M: 3+10+6+10), without it a glyph label; 12-hour midnight reads 12', tdn + ' ' + i0);
+          // bench prototypes 2 and 3: CRT lines and photo glare in the glass, kept to their ranges
+          const cg = E.canonDesign({ comps: [], crt: { strength: 2, spacing: 1, weight: 9 }, glare: { art: 'p1', mode: 'odd', opacity: 0.333 } }), cn = E.canonDesign({ comps: [], crt: 'x', glare: { mode: 'light' } });
+          ok(JSON.stringify(cg.crt) === JSON.stringify({ strength: 1, spacing: 2, weight: 3 }) && JSON.stringify(cg.glare) === JSON.stringify({ art: 'p1', mode: 'light', opacity: 0.33 }) && !('crt' in cn) && !('glare' in cn),
+            'CRT lines keep strength 0-1, spacing 2-8 px, weight 0.5-3 px; glare keeps its picture, light or as-is, and its strength; nonsense is no field', JSON.stringify([cg.crt, cg.glare]));
+          const fcg = E.face({ design: E.canonDesign({ comps: [], glare: { art: 'not-here', mode: 'light' } }), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1 });
+          ok(fcg.artLost.some((l) => l.slot === 'glare' && l.id === 'not-here'), 'a glare photo that is not loaded is a lost picture the bake refuses by name');
           const dd = pl('DD').parts.map((p) => p.cell.texts.length).join(','), cv0 = E.dt.cellValue(pl('DD').parts[0].cell, new Date(2026, 0, 27)), cv1 = E.dt.cellValue(pl('DD').parts[1].cell, new Date(2026, 0, 27));
           ok(dd === '4,10' && cv0 === 2 && cv1 === 7, 'the day is 4 tens and 10 units images, not 31 (the 27th: tens 2, units 7)', dd + ' ' + cv0 + cv1);
         }

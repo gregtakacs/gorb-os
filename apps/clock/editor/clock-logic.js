@@ -668,6 +668,7 @@ class Component extends DCLogic {
     if (d.sfArt) out.push({ id: d.sfArt, usedBy: 'painted surface', slot: 'sf' });
     if (d.mkArt) out.push({ id: d.mkArt, usedBy: 'dial markings', slot: 'mk' });
     if (d.wdArt) out.push({ id: d.wdArt, usedBy: 'whole dial', slot: 'wd' });
+    if (d.glare && d.glare.art) out.push({ id: d.glare.art, usedBy: 'glare in the glass', slot: 'glare' });
     (d.comps || []).forEach((h) => { if (h.type === 'hand' && h.art) out.push({ id: h.art, usedBy: 'hand ' + h.id, slot: 'hand:' + h.id }); });
     (d.comps || []).forEach((c) => { if (c.icon === 'image' && c.img) out.push({ id: c.img, usedBy: c.type + ' #' + c.id, slot: 'comp:' + c.id }); });
     return out;
@@ -2162,7 +2163,7 @@ class Component extends DCLogic {
   artLost3(fc) {
     const lost = (fc && fc.artLost) || [];
     if (!lost.length) return null;
-    const what = { wd: 'the dial picture', sf: 'the dial surface picture', mk: 'the dial markings picture' };
+    const what = { wd: 'the dial picture', sf: 'the dial surface picture', mk: 'the dial markings picture', glare: 'the glare picture' };
     const one = (l) => (l.slot === 'hand' ? 'the picture of hand ' + l.hand + ' (\u2018' + l.id + '\u2019)' : what[l.slot] + ' \u2018' + l.id + '\u2019');
     return lost.map(one).join(', ') + ' did not reach the bake: ' + (lost.length > 1 ? 'their images are' : 'its image is')
       + ' not loaded in this editor \u2014 reopen the design with its pictures, or remove ' + (lost.length > 1 ? 'them' : 'it');
@@ -4700,6 +4701,21 @@ class Component extends DCLogic {
       fields.push(H('Case metal'), Ch('Metal', s.caseMetal, ['auto', 'brass', 'copper', 'gunmetal', 'steel', 'rose', 'green'].map((id) => ({ v: id, label: id === 'auto' ? 'Match movement' : cap(id) })), (v) => this.setState({ caseMetal: v })));
       // every bezel and the enamel insert take an insert colour; black unless the design says
       if (E.BEZEL[s.caseStyle] || s.caseStyle === 'insert') { const D2 = this.design() || {}; fields.push(H('Bezel insert'), Co('Insert colour', D2.bezelInk, (v) => this.upd((d) => { d.bezelInk = v; }), 'Black')); }
+      /* Bench prototypes 2 and 3 (docs/specs/clock-bench-prototypes.md): in the glass the orb
+       * already draws over everything, screen lines and a photo's glare. A dial with no glass and
+       * no case gains the glass row for them, which is per-frame work the bench measures. */
+      {
+        const D3 = this.design() || {}, crt = D3.crt || null, gl = D3.glare || null, putC = (p) => this.upd((d) => { d.crt = p === null ? undefined : Object.assign({ strength: 0.35, spacing: 3, weight: 1 }, d.crt || {}, p); });
+        const putG = (p) => this.upd((d) => { d.glare = p === null ? undefined : Object.assign({ mode: 'light' }, d.glare || {}, p); });
+        fields.push(H('In the glass'), Ch('Screen lines', crt ? 'on' : 'off', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'CRT lines' }], (v) => putC(v === 'on' ? {} : null)));
+        if (crt) fields.push(Rg('Line strength', +crt.strength, 0, 1, 0.05, (v) => putC({ strength: +v }), Math.round(+crt.strength * 100) + '%'),
+          Rg('Line spacing', +crt.spacing, 2, 8, 1, (v) => putC({ spacing: +v }), crt.spacing + ' px'), Rg('Line weight', +crt.weight, 0.5, 3, 0.5, (v) => putC({ weight: +v }), crt.weight + ' px'));
+        fields.push(Fi('Glare photo', (e) => { const file = e.target.files && e.target.files[0]; if (!file) return; this.pickArt(file, 'glare', (id) => putG({ art: id })); }, gl && gl.art ? (E.assetReady(gl.art) ? 'loaded' : 'missing') : '', 'image/png,image/jpeg'));
+        if (gl && gl.art) fields.push(Ch('Glare', gl.mode === 'asis' ? 'asis' : 'light', [{ v: 'light', label: 'Light only' }, { v: 'asis', label: 'As it is' }], (v) => putG({ mode: v })),
+          Rg('Glare strength', gl.opacity == null ? 0.5 : +gl.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gl.opacity == null ? 0.5 : +gl.opacity) * 100) + '%'),
+          mk({ label: ' ', isChips: true, opts: [{ label: 'Remove the glare', bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => putG(null) }] }));
+        if ((crt || gl) && s.glassStyle === 'none' && s.caseStyle === 'none') fields.push(Nt('', 'This dial has no glass or case: the lines and the glare add the glass row the orb draws over everything every frame.'));
+      }
       /* The opening is only authorable under "no case": every other style owns its own rim
        * geometry, and a slider that changed nothing (or fought the bezel) would be a lie.
        * Under "none" it is a measurement the author declares about the hardware, and it

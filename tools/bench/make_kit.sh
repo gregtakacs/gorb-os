@@ -279,6 +279,18 @@ done
   && make release "VERSION=$OM_VERSION" "RELEASE_DIR=$OUT_DIR/orb-manager" \
        "LDFLAGS=-s -w -X main.version=$OM_VERSION" >/dev/null )
 
+# --- Orb Manager's library ----------------------------------------------------
+# Bench integration-9b F29: the embedded shelf above is TEST-signed, but the bench ran Orb
+# Manager with -library on a copy of a checkout's tools/orb-manager/{apps,themes}, which is the
+# UNSIGNED shelf, and the hub's own seed never replaces a same-version library copy it did not
+# place (seed.go). The Pair seed then sent an unsigned clock to a TEST-key orb with developer
+# mode off. The kit now carries the library to point -library at: the same signed apps the
+# release embeds, and the shelf's themes. (After `make release`, which empties its own dir.)
+echo "==> orb-manager library (TEST app-a signed shelf)"
+mkdir -p "$OUT_DIR/orb-manager-library/apps" "$OUT_DIR/orb-manager-library/themes"
+cp "$CLONE"/tools/orb-manager/apps/*.orbapp "$OUT_DIR/orb-manager-library/apps/"
+cp "$CLONE"/tools/orb-manager/themes/*.orbtheme "$OUT_DIR/orb-manager-library/themes/"
+
 # --- manifests ----------------------------------------------------------------
 echo "==> sha256sums.txt"
 ( cd "$OUT_DIR" && find . -type f ! -name sha256sums.txt ! -name BUILD.txt -print0 \
@@ -341,6 +353,15 @@ for n in clock-v1.8.3-app-a clock-v1.8.1-app-a clock-v1.8.0-app-a; do
 done
 expect 3 "unsigned" python3 tools/orbsign.py verify-app \
   "$OUT_DIR/apps/clock-$SHIPPED_CLOCK-unsigned.orbapp" --keys-dir "$TD"
+# The library -library points at: every app TEST-signed (F29), the clock among them, and
+# the shelf's Skeleton beside it for the Pair seed.
+[ -f "$OUT_DIR/orb-manager-library/apps/clock.orbapp" ] \
+  || { echo "CHECK FAILED: orb-manager-library/apps/clock.orbapp missing"; exit 1; }
+[ -f "$OUT_DIR/orb-manager-library/themes/skeleton.orbtheme" ] \
+  || { echo "CHECK FAILED: orb-manager-library/themes/skeleton.orbtheme missing"; exit 1; }
+for f in "$OUT_DIR"/orb-manager-library/apps/*.orbapp; do
+  expect 0 "ok app $KEY_APP" python3 tools/orbsign.py verify-app "$f" --keys-dir "$TD"
+done
 
 for f in "$OUT_DIR"/wifi/*.bin; do
   n=$(LC_ALL=C grep -a -c 'X-Orb-Sig' "$f" || true)

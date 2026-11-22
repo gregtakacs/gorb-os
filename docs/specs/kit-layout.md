@@ -29,6 +29,7 @@ the last two hand-built kits were built on 5.4 and their stamps say so.
 | `apps/clock-v1.8.1-app-a.orbapp` | the same clock code re-versioned v1.8.1, signed TEST app-a |
 | `apps/clock-v1.8.0-app-a.orbapp` | the clock as of the `v1.8.0` tag, signed TEST app-a |
 | `orb-manager/orb-manager-{linux-amd64,darwin-arm64,darwin-amd64,windows-amd64}/orb-manager[.exe]` | Orb Manager, version `bench-<short sha>`, with the embedded firmware bundle = the v1.8.5 release-a zip, and the embedded shelf apps signed TEST release-a |
+| `orb-manager-library/{apps,themes}/` | the library to run that Orb Manager with (`-library <kit>/orb-manager-library`): the same TEST app-a signed shelf apps it embeds, and the shelf's themes (Skeleton among them). A library copied from a checkout holds the unsigned shelf, which a TEST-key orb with developer mode off refuses (bench integration-9b F29) |
 | `orb-manager/sha256sums.txt`, `sha256sums.txt` | checksums of the Orb Manager binaries, and of every file in the kit |
 | `BUILD.txt` | the source commit, the IDF version (`idf.py --version`), the date, and every image's version stamp |
 

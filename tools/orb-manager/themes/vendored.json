@@ -1,4 +1,13 @@
 {
   "format": 1,
-  "themes": []
+  "themes": [
+    {
+      "file": "radar-scope.orbtheme",
+      "app": "radar",
+      "app_version": "v1.9.0",
+      "sha256": "26bc23fd48181f7d5da293a1fe3119942f51f478813ff9f21769194f059b927d",
+      "source": "gregtakacs/orb-apps radar-v1.9.0 (36ce9b3)",
+      "licence": "proprietary, free to use with gorb-os"
+    }
+  ]
 }

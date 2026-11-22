@@ -2,12 +2,28 @@
   "format": 1,
   "apps": [
     {
+      "slug": "color_picker",
+      "version": "v1.9.0",
+      "sha256": "d3c563609283e35c62930f025494b72f57beca82748144a1dab4da144d68bfd5",
+      "source": "gregtakacs/orb-apps color_picker-v1.9.0 (36ce9b3)",
+      "licence": "proprietary, free to use with gorb-os",
+      "os_min": null
+    },
+    {
       "slug": "gallery",
       "version": "v1.0.0",
       "sha256": "5faabf101603b10c1a515d4752d7c1d2659b2a874831d77a95b88820dd809b5a",
       "source": "gregtakacs/orb-apps gallery-v1.0.0 (dc983ad)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
+    },
+    {
+      "slug": "radar",
+      "version": "v1.9.0",
+      "sha256": "a89d785db3453f2944142b0a59ad0bb6ebcfc216b77288f3814697d9e432be2a",
+      "source": "gregtakacs/orb-apps radar-v1.9.0 (36ce9b3)",
+      "licence": "proprietary, free to use with gorb-os",
+      "os_min": "v1.6.1"
     }
   ]
 }

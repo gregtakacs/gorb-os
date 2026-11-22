@@ -4,3 +4,4 @@
 # tools/orb-manager/apps/vendored.json, in the working tree and in every pushed commit
 # (docs/specs/apps-split-design.md §4.4). The gallery has no such path; each app that moves to
 # orb-apps adds its own here in the commit that deletes them.
+tools/host_radar_test.py

@@ -88,11 +88,9 @@ func TestExtractEditorsMatchesWhatTheHubServes(t *testing.T) {
 		rows[r.File] = r
 	}
 	// The source-built shelf apps are pinned by name: both ship an editor. Until each moved
-	// app is vendored (apps-split-design G4 to G6) it is pinned here too; color_picker is the
-	// one shelf app whose header names no editor region at all, so its truthful status is
-	// "no-editor".
+	// app is vendored (apps-split-design G4 to G6) it is pinned here too.
 	want := []string{"clock.orbapp:ok", "flights.orbapp:ok",
-		"color_picker.orbapp:no-editor", "pomodoro.orbapp:ok", "radar.orbapp:ok", "weather.orbapp:ok"}
+		"pomodoro.orbapp:ok", "weather.orbapp:ok"}
 	// A vendored shelf app (apps/vendored.json, docs/specs/vendored-shelf-design.md) has no
 	// source here to pin a status by name: its row is "ok" when its region is an editor and
 	// "no-editor" when it ships a page (or nothing), which is what extract.go is for.

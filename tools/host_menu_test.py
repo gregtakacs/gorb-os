@@ -2806,8 +2806,6 @@ def main():
     check("main.c builds the apps through the registry, not by name",
           "orb_app_init_all()" in open(P("main", "main.c")).read()
           and "stage_init()" not in _code_only(open(P("main", "main.c")).read()))
-    check("the picker app keeps the two-level gate (apps/color_picker)",
-          "if (!s_armed) return;" in open(P("apps", "color_picker", "main.c")).read())
 
     # ---- P5.2: the table's shape, read as text --------------------------------
     # The harness above proves the table DRIVES the real dispatcher; these prove

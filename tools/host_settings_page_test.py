@@ -10,6 +10,8 @@
             (esprima cannot see a dropped definition; the phone's dead button can)
   doors     the page reaches every setting through the orb's own /api/v1 doors, and
             each of those doors is registered in orb_net.c's URI table
+  open    an app with a page gets a button.act Open that window.open()s the answer's
+            d.page in a noopener new tab (gal5-design §3.7); without d.page, no button
   served    h_index serves it on a connected orb and the provisioning page in a
             setup boot, and the build embeds it
   gone      no route or link to the pages §67 retired (/timezone, /themes, /apps),
@@ -23,7 +25,7 @@ NET = os.path.join(ROOT, "main", "net", "orb_net.c")
 CMAKE = os.path.join(ROOT, "main", "CMakeLists.txt")
 
 BUILTINS = {"fetch", "if", "else", "for", "while", "switch", "return", "typeof", "function", "throw",
-            "catch", "parseInt", "isFinite", "isNaN", "confirm", "setTimeout",
+            "catch", "parseInt", "isFinite", "isNaN", "confirm", "setTimeout", "clearTimeout",
             "encodeURIComponent", "String", "Error", "Math", "JSON"}
 
 
@@ -67,6 +69,17 @@ def main():
     undef = sorted(used - defs - BUILTINS)
     check(not undef, "the script calls undefined functions: %s" % undef)
 
+    # one name, one function: a second top-level declaration silently replaces the first in the
+    # page's one script scope (2026-11-20: a brightness helper named level() shadowed the map
+    # tiler's, and the Display section never loaded)
+    tops = re.findall(r"(?m)^function ([A-Za-z_$][\w$]*)\s*\(", code)
+    dup = sorted({n for n in tops if tops.count(n) > 1})
+    check(not dup, "the script declares these functions twice (the later one wins): %s" % dup)
+    # .hidden must beat every display rule: the maps modal's buttons are a .btns row, which
+    # showed through a plain .hidden and let the modal be closed mid-build (Gold, 2026-11-21)
+    check(re.search(r"\.hidden\{display:none!important\}", page) is not None,
+          "the page's .hidden is not display:none!important, so a styled element shows through it")
+
     # doors: what the page talks to, and that each is a registered route
     doors = sorted(set(re.findall(r'"(/api/v1/[a-z/]+)', js)))
     want = ["/api/v1/apps", "/api/v1/apps/cfg", "/api/v1/apps/settings", "/api/v1/display",
@@ -103,6 +116,106 @@ def main():
     # card's list, so a changed or removed theme never draws a stale picture
     check('t.serial + ":" + t.baked' in js and "prevPrune(themes)" in js,
           "the preview cache must key on serial:baked and prune to the card's themes")
+    # gal5-3 §3.7: the Open row. window.open is known to the calls check as a method of
+    # window and as nothing else — a bare open( is not a browser function; the row rides
+    # the answer's page field, and it opens the new tab with the noopener feature.
+    check(re.search(r"(?<![.\w$])open\s*\(", code) is None and "window.open(" in js,
+          "the page must call window.open as a method of window; a bare open() is not a call")
+    # gal5-3 §3.7, moved 2026-11-21 (owner): an app's own page opens from its pane in the theme
+    # carousel, not from its settings. The URL rides the settings answer's page field, and only
+    # an /apps/ one; the box opens it in a new tab with the noopener feature.
+    po = js[js.index("function pageOf"):js.index("function loadThemes")] if "function pageOf" in js else ""
+    check("d.page" in po and '"/apps/"' in po, "pageOf takes the page from d.page, and only an /apps/ one")
+    pb = js[js.index("function pageBox"):js.index("(function ()", js.index("function pageBox"))] \
+        if "function pageBox" in js else ""
+    check('window.open(lk === "system" ? url : url + "#look=" + lk, "_blank", "noopener")' in pb,
+          "the page box opens the page in a new tab, noopener, with this page's colours")
+    check("if (url) pageBox(p, url)" in js, "no page, no box")
+    oa = js[js.index("function openApp"):js.index("function loadApps")] \
+        if "function openApp" in js and "function loadApps" in js else "?"
+    check("window.open" not in oa and "d.page" not in oa, "the app settings no longer open the app's page")
+
+    # 2026-11-21 (owner: "all the settings in a collapsed accordion or on tabs, the themes on a
+    # carousel, one app at a time"): two tabs; every settings section a fold, shut at load; the
+    # Themes tab one pane an app
+    check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
+          "the page has its two tabs, Themes and Settings")
+    secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
+    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Storage", "Orb"],
+          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Storage, Orb: %r" % [t for _, t in secs])
+
+    # 2026-11-21 (owner): Orb Manager's sound test, restart, theme removal and app install,
+    # uninstall and delete, here; every destructive one asks first
+    def fn(name):
+        i = js.find("function " + name)
+        return js[i:js.find("\nfunction ", i + 1)] if i >= 0 else ""
+    check('postJSON("/api/v1/sound/test", { sound: "ding" })' in js, "the sound test plays the orb's own chime")
+    dq = fn("drawQuiet")
+    check('postJSON("/api/v1/sound", { quiet_on: i })' in dq and "quiet_from_m: (a & 1) * 30" in dq
+          and "s.quiet_last_from" in dq,
+          "quiet hours: on and off, the ends in half hours, and off shows the hours it comes back with")
+    rbh = js[js.index('$("rb").onclick'):js.index("// ---- Wi-Fi")] if '$("rb").onclick' in js else ""
+    check("confirm(" in rbh and rbh.find("confirm(") < rbh.find('postJSON("/api/v1/reboot"'),
+          "Restart asks before it restarts")
+    rt = fn("removeTheme")
+    check("confirm(" in rt and rt.find("confirm(") < rt.find('"/api/v1/sd/delete?id="'),
+          "a theme is removed only after it asks")
+    un = fn("uninstallRow")
+    check("confirm(" in un and un.find("confirm(") < un.find('"/api/v1/apps/uninstall?id="'),
+          "an app is uninstalled only after it asks")
+    ca = fn("drawCardApps")
+    check("confirm(" in ca and ca.find("confirm(") < ca.find('"/api/v1/sd/rm?path="')
+          and 'encodeURIComponent("apps/" + c.stem + ".orbapp")' in ca,
+          "an app's package is deleted from the card only after it asks, and only its own .orbapp")
+    cr = fn("clearRow")
+    check("confirm(" in cr and cr.find("confirm(") < cr.find('"/api/v1/apps/clear?id="') and "restartOrb(" in cr,
+          "a failed app's fault is cleared only after it asks, and the orb restarts to build it")
+    check('postJSON("/api/v1/home", { clear: true })' in js and '"Forget"' in js,
+          "Home can be forgotten (Orb Manager's Forget location), asked first")
+    check('postJSON("/api/v1/maps/source", { tilejson: q.value.trim() })' in js and "fetch(TILES)" in js
+          and "loadTiles().then(loadMaps)" in js,
+          "the maps' tile source is the orb's (Orb Manager's Places card), read before any map is made")
+    check('$("storage").addEventListener("toggle"' in js and "st.total_mb" in js and '"System/Maps"' in js
+          and '"Photos"' in js and '"themes"' in js,
+          "Storage: the card's total and free, and what takes it, counted when the fold opens")
+    dr = fn("dragRow")
+    check('document.addEventListener("pointerup", up)' in dr and "moveApp(slug, to - from)" in dr,
+          "a row dragged by its handle is saved on the let-go, heard on the document (moving the row "
+          "drops the handle's capture)")
+    check("!have[c.slug]" in ca, "Install and Delete are offered for the card's apps that are not installed")
+    check('"/api/v1/apps/install?id=" + encodeURIComponent(c.stem)' in fn("installApp"),
+          "Install names the card package by its stem")
+    check(all("open" not in attrs for attrs, _ in secs), "every settings fold is shut at load")
+    check("<section" not in page, "no settings section stands outside a fold")
+    check('id="pager"' in page and "scroll-snap-type:x mandatory" in page and ".pane{flex:0 0 100%" in page,
+          "the themes are panes a whole width wide, snapped one at a time")
+    check("prevQ = p.jobs.concat(prevQ)" in js, "a pane's previews are asked for when it is shown, before the rest")
+
+    # 2026-11-21 (owner): Orb Studio's paper and ink, light and dark; the system's unless the
+    # header's switch chose, the choice set before the page draws
+    style = page[page.index("<style>"):page.index("</style>")]
+    check("--accent:#a65e3f" in style and "--accent:#cba36a" in style and "--paper:#f5f5f4" in style
+          and "--paper:#141210" in style, "the page's colours are the Studio's, light and dark")
+    check(re.search(r"@media \(prefers-color-scheme:dark\)\{:root:not\(\[data-theme=light\]\)\{", style)
+          is not None and ":root[data-theme=dark]{" in style,
+          "dark follows the system unless Light was chosen, and Dark can be chosen")
+    check(re.search(r"#(?:0f1115|1a1205|17191e|0d0e11|16181d)\b", style) is None,
+          "no colour of the old palette is left in the styles")
+    early = re.search(r"<script data-early>(.*?)</script>", page, re.S)
+    check(early is not None and page.index("<script data-early>") < page.index("<body>")
+          and 'setAttribute("data-theme"' in early.group(1),
+          "the chosen colours are set in the head, before the page draws")
+    # the dial's app order on the page (owner, 2026-11-21: Orb Manager's capability, here too)
+    mv = js[js.index("function moveApp"):js.index("function sortApps")] if "function moveApp" in js else ""
+    check('postForm("/api/v1/carousel", { order: o.join(",") })' in mv,
+          "a move saves the whole order through the carousel door, as Orb Manager does")
+    pf = js[js.index("function postForm"):js.index("function idleMode")] if "function postForm" in js else ""
+    check('.replace(/%2C/gi, ",")' in pf,
+          "a form's commas go as they are: the orb does not read %2C, so a list never matched an app")
+    check('id="arr"' in page and 'id="order"' in page and "slugs.sort(byDial)" in js,
+          "the Apps fold arranges the order, and the theme panes follow it")
+    check('seg(["System", "Light", "Dark"]' in js and 'localStorage.removeItem("orblook")' in js,
+          "the switch is System, Light, Dark, and System stores nothing")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
     check("/timezone" not in net.split("static const char HTML_LANDING")[1].split(";\n")[0],

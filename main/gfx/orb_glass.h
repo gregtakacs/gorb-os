@@ -23,6 +23,12 @@
 
 void *orb_glass_alloc(size_t n);       /* the glass region, else the general PSRAM heap */
 void *orb_glass_alloc_only(size_t n);  /* the glass region alone, or NULL */
+/* The glass region alone, `align`-aligned (a power of two), or NULL — and never the reclaim:
+ * this is for a worker borrowing room off the glass (the gallery's converter), which must take
+ * only what is free and never make what is on the glass give anything back. And only while
+ * `keep_free` bytes of the region stay free after it (owner, 2026-11-20): what is on the glass
+ * — radar changing its zoom mid-conversion — must find room without falling back. */
+void *orb_glass_borrow(size_t n, size_t align, size_t keep_free);
 void  orb_glass_free(void *p);         /* either heap's; NULL is fine */
 bool  orb_glass_owns(const void *p);
 

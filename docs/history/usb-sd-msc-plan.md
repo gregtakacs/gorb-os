@@ -703,3 +703,34 @@ at idle after boot. It fits, with less margin than the number suggests, and
 task rather than buying a second stack.
 
 MTP.
+
+## 15. D38 revised (2026-11-19): the press arms, the boot moves
+
+Three owner rulings on the disk mode's press, closing the live-handover door for
+good (task `gorb-os-2-gal48`):
+
+1. **The dial press arms and reboots; it never hands the card over live.** The
+   row reads *"Restart as card reader"*; the press writes the one-shot claim word
+   (`orb_usb_msc_set_armed(true)`, on the worker, behind the same open-writes
+   refusal of §usb-write-lock) and starts the 750 ms reboot timer. Between the
+   press and the glass going dark the row reads *restarting*. A press that finds
+   a copy landing is still refused synchronously with *"card busy: copying"*,
+   arming nothing and rebooting nothing.
+2. **Only the claimed boot opens the MSC window.** `orb_usb_msc_boot_claim()`
+   marks its boot (`s_claimed`), `orb_usb_msc_request_start()` routes a press on
+   any other boot to the arm, and `orb_usb_msc_start()` refuses a call that did
+   not come from the claim. The live handover stays deleted rather than sleeping:
+   the window's whole safety story is that nothing on the old boot ever holds the
+   card again, and only a boot can promise that.
+3. **The network-side "the card is the computer's" answers are dead code and are
+   gone.** The claimed boot starts no network (lint_boot pins that order), so no
+   gallery 503 (`GAL_USB_503`), no page `ORB_PAGE_CARD_SHARED` sentence, no
+   region-pread USB gate, no fetch stand-down, and no gallery-page *card: usb*
+   note can ever be reached. `orb_sd_write_begin()` refusing the claimed card is
+   the one mechanism that survives; the guards read by the dial, the worker and
+   the blob park stay, because those readers exist on boots that can still open a
+   window's successor — the reboot.
+
+The exit keeps D38 as the board run found it: a press on the card-reader boot
+reboots, and the reboot is the only way back. `h_debug_usb` (`/api/v1/debug/usb`)
+follows the press semantics automatically: its `usb=1` now arms and restarts.

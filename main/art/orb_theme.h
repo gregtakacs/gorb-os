@@ -66,7 +66,8 @@
  * the composer ships 17 presets, so a full shelf hid themes from both. Every copy
  * of the list lives in PSRAM, so the ceiling costs no internal RAM. A listing
  * opens each file's header: 17 rows answered /api/v1/sd in 0.3 s on orb-B
- * (2026-11-01). The walk's max_entries is a uint8_t, which bounds this at 255. */
+ * (2026-11-01). max_entries is now uint16_t (§0 ruling 8); orb_theme.c's
+ * _Static_assert bounds this at 255. */
 #define ORB_THEME_LIST_MAX   128
 
 /* Partition offsets inside `assets`. One slot at the head of the partition: a 4 KB

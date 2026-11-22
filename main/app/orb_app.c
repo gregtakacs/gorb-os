@@ -918,6 +918,8 @@ void orb_app_cover(bool on)
     else if (app->iface->activate) app->iface->activate(app);
 }
 
+bool orb_app_covered(const orb_app_t *app) { return s_covered && app && app == s_current; }
+
 esp_err_t orb_app_activate(const orb_app_t *app_cp)
 {
     /* The table is this module's own storage, so the const on the way in is a

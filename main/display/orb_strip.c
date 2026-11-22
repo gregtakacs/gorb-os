@@ -22,6 +22,7 @@
 #include "orb_jobs.h"
 #include "orb_sd.h"
 #include "orb_theme.h"
+#include "orb_glass.h"
 #include "orb_inflate.h"     /* a thumbnail shrunk as it streams */
 #include "orb_disc.h"
 #include "orb_ui_icons.h"   /* §61: the drawn Settings card */
@@ -110,7 +111,8 @@ static uint32_t  s_thumb_seen;
 EXT_RAM_BSS_ATTR static StaticSemaphore_t s_pv_mx_buf;
 static SemaphoreHandle_t s_pv_mx;   /* a thumbnail's publish against the close's free */
 static bool      s_in_wait;     /* IN: waiting (0.4 s at most) for the centre's full picture */
-static uint16_t *s_names;       /* MAX_ITEMS name planes, back to back */
+static uint16_t *s_names;       /* one name plane: the centred item's, drawn when it settles */
+static int       s_name_i = -1; /* the item s_names shows, -1 none */
 
 static item_t    s_it[MAX_ITEMS];
 static int       s_n;
@@ -143,18 +145,29 @@ static inline uint16_t wire(uint16_t c) { return (uint16_t)((c << 8) | (c >> 8))
 
 static void box_down(const uint16_t *src, int sw, uint16_t *dst, int dw);
 
+/* §70: a deflated disc inflated at its own side into the glass region (the general heap only
+ * when the region is short, counted there), or NULL. Every carousel picture is a glass block,
+ * given back at close: the general heap never carries the strip's planes between opens. */
+static uint8_t *inflate_glass(const uint8_t *z, uint32_t n, uint16_t side)
+{
+    const size_t cap = (size_t)side * side * 2u;
+    uint8_t *sq = (z && n && side) ? orb_glass_alloc(cap) : NULL;
+    if (sq && !orb_preview_inflate_into(z, n, side, sq, cap)) { orb_glass_free(sq); sq = NULL; }
+    return sq;
+}
+
 /* §61: a deflated disc (a drawn card, or an app's icon) as a PV square in wire order, or
  * NULL. Inflated at its own side, then boxed down to the strip's. */
 static uint16_t *card_plane(const uint8_t *z, uint32_t n, uint16_t side)
 {
     if (!z || !n || !side || side > W) return NULL;
-    uint16_t *full = (uint16_t *)orb_preview_inflate(z, n, side);
+    uint16_t *full = (uint16_t *)inflate_glass(z, n, side);
     if (!full) return NULL;
     uint16_t *out = full;
     if (side != PV) {
-        out = heap_caps_malloc((size_t)PV * PV * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        out = orb_glass_alloc((size_t)PV * PV * 2);
         if (out) box_down(full, side, out, PV);
-        heap_caps_free(full);
+        orb_glass_free(full);
         if (!out) return NULL;
     }
     for (int k = 0; k < PV * PV; k++) out[k] = wire(out[k]);
@@ -167,7 +180,7 @@ static void make_gear(void)
      * inflate. */
     s_gear = card_plane(orb_ui_icon_settings_z, orb_ui_icon_settings_n, orb_ui_icon_settings_side);
     if (s_gear) return;
-    s_gear = heap_caps_malloc((size_t)PV * PV * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_gear = orb_glass_alloc((size_t)PV * PV * 2);
     if (!s_gear) return;
     const uint16_t ground = wire(0x2104);     /* #202020 */
     const uint16_t metal  = wire(0xC638);     /* #c0c4c0 */
@@ -221,19 +234,20 @@ static uint16_t *pv_read(const char *stem, uint16_t *w_out, const char *slug)
         return NULL;
     }
     const size_t cap = (size_t)w * h * 2;
-    uint16_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint16_t *buf = orb_glass_alloc(cap);
     if (!buf) return NULL;
     if (orb_theme_preview_read(stem, (uint8_t *)buf, cap, &w, &h, why, sizeof why) != ORB_ASSET_OK) {
         ESP_LOGW(TAG, "preview %s (%s) did not read: %s", slug, stem, why);
-        heap_caps_free(buf);
+        orb_glass_free(buf);
         return NULL;
     }
     *w_out = w;
     return buf;
 }
 
-/* §61: an app with no theme to show wears the icon it handed over (orb.icon), drawn
- * once per boot on the first open that sees it. */
+/* §61: an app with no theme to show wears the icon it handed over (orb.icon), drawn on the
+ * first frame of an open that sees it and given back at close (§70: kept all boot, seven of
+ * them held 735 KB of the general heap under every app). */
 static struct { const orb_app_t *app; uint16_t *px; } s_icon[MAX_ITEMS];
 static const uint16_t *icon_for(const orb_app_t *a)
 {
@@ -263,7 +277,7 @@ static const pv_t *pv_for(const orb_app_t *a)
 static bool raw_sq(uint32_t n, uint16_t side) { return n == (uint32_t)side * side * 2u; }
 static uint16_t *raw_copy(const uint8_t *z, uint32_t n)
 {
-    uint16_t *b = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint16_t *b = orb_glass_alloc(n);
     if (b) memcpy(b, z, n);
     return b;
 }
@@ -277,7 +291,7 @@ static uint16_t *pv_inflate(const char *slug, uint16_t *w_out)
     uint16_t side = 0;
     const uint8_t *z = orb_theme_preview_hold(slug, &n, &side);
     if (z) {
-        uint16_t *full = raw_sq(n, side) ? raw_copy(z, n) : (uint16_t *)orb_preview_inflate(z, n, side);
+        uint16_t *full = raw_sq(n, side) ? raw_copy(z, n) : (uint16_t *)inflate_glass(z, n, side);
         orb_theme_preview_release();
         *w_out = side;
         return full;
@@ -287,8 +301,8 @@ static uint16_t *pv_inflate(const char *slug, uint16_t *w_out)
     while (orb_jobs_busy() || orb_theme_upload_busy()) vTaskDelay(pdMS_TO_TICKS(500));
     uint8_t *zc = orb_theme_preview_zcopy(stem, &n, &side, why, sizeof why);
     if (zc) {
-        uint16_t *full = (uint16_t *)orb_preview_inflate(zc, n, side);
-        heap_caps_free(zc);
+        uint16_t *full = (uint16_t *)inflate_glass(zc, n, side);
+        orb_glass_free(zc);
         *w_out = side;
         return full;
     }
@@ -353,7 +367,7 @@ static uint16_t *shrink_disc(const uint8_t *z, uint32_t n, uint16_t side)
 {
     if (side < PV || side > W) return NULL;
     shrink_t *k = heap_caps_calloc(1, sizeof *k, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    uint16_t *dst = heap_caps_malloc((size_t)PV * PV * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint16_t *dst = orb_glass_alloc((size_t)PV * PV * 2);
     bool ok = false;
     if (k && dst) {
         k->side = side;
@@ -371,7 +385,7 @@ static uint16_t *shrink_disc(const uint8_t *z, uint32_t n, uint16_t side)
         ok = orb_inflate_stream(z, n, orb_disc_px(side) * 2u, shrink_sink, k) && k->dy == PV;
     }
     heap_caps_free(k);
-    if (!ok) { heap_caps_free(dst); return NULL; }
+    if (!ok) { orb_glass_free(dst); return NULL; }
     return dst;
 }
 
@@ -388,11 +402,11 @@ static uint16_t *pv_thumb(const char *slug)
             if (raw_sq(n, side)) {                       /* an older bake's square */
                 uint16_t *sq = raw_copy(z, n);
                 if (sq && side > PV) {
-                    t = heap_caps_malloc((size_t)PV * PV * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                    t = orb_glass_alloc((size_t)PV * PV * 2);
                     if (t) box_down(sq, side, t, PV);
-                    heap_caps_free(sq);
+                    orb_glass_free(sq);
                 } else if (side == PV) t = sq;
-                else heap_caps_free(sq);
+                else orb_glass_free(sq);
                 if (t) for (size_t k = 0; k < (size_t)PV * PV; k++) t[k] = wire(t[k]);
             } else if (side >= PV) t = shrink_disc(z, n, side);
             orb_theme_preview_release();
@@ -410,7 +424,7 @@ static uint16_t *pv_thumb(const char *slug)
             uint16_t side = 0;
             uint8_t *zc = orb_theme_preview_zcopy(stem, &n, &side, why, sizeof why);
             uint16_t *t = (zc && side >= PV) ? shrink_disc(zc, n, side) : NULL;
-            heap_caps_free(zc);
+            orb_glass_free(zc);
             if (t) {
                 ESP_LOGI(TAG, "thumbnail %s: %d ms (card, streamed)", slug,
                          (int)((esp_timer_get_time() - t0) / 1000));
@@ -421,13 +435,13 @@ static uint16_t *pv_thumb(const char *slug)
     uint16_t w = 0;
     uint16_t *buf = pv_inflate(slug, &w);
     if (buf && w > PV) {
-        uint16_t *sm = heap_caps_malloc((size_t)PV * PV * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint16_t *sm = orb_glass_alloc((size_t)PV * PV * 2);
         if (sm) box_down(buf, w, sm, PV);
-        heap_caps_free(buf);
+        orb_glass_free(buf);
         buf = sm;
         w = PV;
     }
-    if (!buf || w != PV) { heap_caps_free(buf); return NULL; }
+    if (!buf || w != PV) { orb_glass_free(buf); return NULL; }
     for (size_t k = 0; k < (size_t)PV * PV; k++) buf[k] = wire(buf[k]);
     ESP_LOGI(TAG, "thumbnail %s: %d ms", slug, (int)((esp_timer_get_time() - t0) / 1000));
     return buf;
@@ -501,7 +515,7 @@ static void thumbs_build(void)
                 built = true;
             }
             xSemaphoreGive(s_pv_mx);
-            heap_caps_free(px);                          /* left the window, or shut: not kept */
+            orb_glass_free(px);                          /* left the window, or shut: not kept */
         }
         if (!built) break;                               /* the window is whole */
     }
@@ -533,7 +547,7 @@ static void pv_task(void *arg)
             uint16_t *old = s_hi;
             s_hi = NULL;
             s_hi_slug[0] = '\0';
-            heap_caps_free(old);
+            orb_glass_free(old);
         }
         char want[sizeof s_hi_want];
         memcpy(want, s_hi_want, sizeof want);
@@ -543,14 +557,14 @@ static void pv_task(void *arg)
         const int64_t t0 = esp_timer_get_time();
         uint16_t w = 0;
         uint16_t *buf = pv_inflate(want, &w);
-        if (buf && w != W) { heap_caps_free(buf); buf = NULL; }   /* a full-glass preview only */
+        if (buf && w != W) { orb_glass_free(buf); buf = NULL; }   /* a full-glass preview only */
         if (buf) {
         for (size_t k = 0; k < (size_t)W * W; k++) buf[k] = wire(buf[k]);
         uint16_t *old = s_hi;
         s_hi = buf;
         memcpy(s_hi_slug, want, sizeof s_hi_slug);
         s_hi_ready = true;
-        if (old) heap_caps_free(old);
+        if (old) orb_glass_free(old);
         ESP_LOGI(TAG, "full preview %s: %d ms (from flash)", want,
                  (int)((esp_timer_get_time() - t0) / 1000));
         }
@@ -580,46 +594,55 @@ void orb_strip_init(void)
 
 /* LVGL draws each name once into a canvas that never reaches a screen; the frames copy
  * the plane. On the LVGL task, at open. */
-static void make_names(void)
+/* The centred item's name, drawn into the one plane when the strip settles on it (owner,
+ * 2026-11-21: the carousel's memory is the app's): a plane for every item at each open was
+ * ~210 KB, and over an app holding most of the glass region it fell back into the general
+ * heap at every open (Gold). One plane, 24 KB, redrawn when the centre changes. LVGL task. */
+static const uint16_t *name_of(int i)
 {
-    heap_caps_free(s_names);            /* this open's places only, freed at close too */
-    s_names = heap_caps_malloc((size_t)s_n * NAME_W * NAME_H * 2,
-                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_name_i == i && s_names) return s_names;
+    if (!s_names) s_names = orb_glass_alloc((size_t)NAME_W * NAME_H * 2);
+    if (!s_names) return NULL;
     lv_draw_buf_t *db = lv_draw_buf_create(NAME_W, NAME_H, LV_COLOR_FORMAT_RGB565, 0);
     lv_obj_t *cv = db ? lv_canvas_create(lv_layer_sys()) : NULL;
-    for (int i = 0; i < s_n; i++) s_it[i].name = NULL;
-    if (!s_names || !cv) {
-        if (cv) lv_obj_delete(cv);
+    if (!cv) {
         if (db) lv_draw_buf_destroy(db);
-        return;
+        return NULL;
     }
     lv_obj_add_flag(cv, LV_OBJ_FLAG_HIDDEN);
     lv_canvas_set_draw_buf(cv, db);
-    for (int i = 0; i < s_n; i++) {
-        const orb_app_t *a = s_it[i].app;
-        const char *txt = a ? (a->title ? a->title : a->slug) :
-                          s_it[i].kind == IT_PHONE ? "Phone" : "Settings";
-        lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_COVER);
-        lv_layer_t layer;
-        lv_canvas_init_layer(cv, &layer);
-        lv_draw_label_dsc_t d;
-        lv_draw_label_dsc_init(&d);
-        d.color = lv_color_white();
-        d.font  = &lv_font_montserrat_28;
-        d.align = LV_TEXT_ALIGN_CENTER;
-        d.text  = txt;
-        lv_area_t ar = { 0, 4, NAME_W - 1, NAME_H - 1 };
-        lv_draw_label(&layer, &d, &ar);
-        lv_canvas_finish_layer(cv, &layer);
-        uint16_t *dst = s_names + (size_t)i * NAME_W * NAME_H;
-        for (int y = 0; y < NAME_H; y++) {
-            const uint16_t *src = (const uint16_t *)(db->data + (size_t)y * db->header.stride);
-            for (int x = 0; x < NAME_W; x++) dst[y * NAME_W + x] = wire(src[x]);
-        }
-        s_it[i].name = dst;
+    const orb_app_t *a = s_it[i].app;
+    const char *txt = a ? (a->title ? a->title : a->slug) :
+                      s_it[i].kind == IT_PHONE ? "Phone" : "Settings";
+    lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_COVER);
+    lv_layer_t layer;
+    lv_canvas_init_layer(cv, &layer);
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.color = lv_color_white();
+    d.font  = &lv_font_montserrat_28;
+    d.align = LV_TEXT_ALIGN_CENTER;
+    d.text  = txt;
+    lv_area_t ar = { 0, 4, NAME_W - 1, NAME_H - 1 };
+    lv_draw_label(&layer, &d, &ar);
+    lv_canvas_finish_layer(cv, &layer);
+    for (int y = 0; y < NAME_H; y++) {
+        const uint16_t *src = (const uint16_t *)(db->data + (size_t)y * db->header.stride);
+        for (int x = 0; x < NAME_W; x++) s_names[y * NAME_W + x] = wire(src[x]);
     }
     lv_obj_delete(cv);
     lv_draw_buf_destroy(db);
+    s_name_i = i;
+    return s_names;
+}
+
+/* At open: this open's items may differ from the last one's, so no name is drawn yet. */
+static void make_names(void)
+{
+    orb_glass_free(s_names);
+    s_names = NULL;
+    s_name_i = -1;
+    for (int i = 0; i < s_n; i++) s_it[i].name = NULL;
 }
 
 /* ---- composing ----------------------------------------------------------------- */
@@ -816,7 +839,7 @@ static void layout(float pos, float z, float k)
         }
     }
     const float frac = fabsf(pos - (float)c);
-    s_label = (frac < 0.02f && z <= 0.0f) ? s_it[wrap(c)].name : NULL;
+    s_label = (frac < 0.02f && z <= 0.0f) ? name_of(wrap(c)) : NULL;
 }
 
 /* One open's figures, logged at its close: where a slow turn went. */
@@ -834,20 +857,22 @@ static struct {
  * the preview task's to free (it may be writing it): asked here, freed there. */
 static void strip_give_back(void)
 {
-    /* the thumbnails and the Settings card: the carousel keeps nothing while it is shut */
+    /* the thumbnails, the cards and the icons: the carousel keeps nothing while it is shut */
     s_thumbs_want = false;
     if (s_pv_mx) xSemaphoreTake(s_pv_mx, portMAX_DELAY);
     s_thumb_list_n = 0;
-    for (int i = 0; i < s_pv_n; i++) { heap_caps_free(s_pv[i].px); s_pv[i].px = NULL; }
+    for (int i = 0; i < s_pv_n; i++) { orb_glass_free(s_pv[i].px); s_pv[i].px = NULL; }
     if (s_pv_mx) xSemaphoreGive(s_pv_mx);
     for (int i = 0; i < MAX_ITEMS; i++) s_it[i].px = NULL;
-    heap_caps_free(s_gear);
+    orb_glass_free(s_gear);
     s_gear = NULL;
-    heap_caps_free(s_phone);
+    orb_glass_free(s_phone);
     s_phone = NULL;
     for (int i = 0; i < MAX_ITEMS; i++) s_it[i].name = NULL;
-    heap_caps_free(s_names);
+    orb_glass_free(s_names);
     s_names = NULL;
+    s_name_i = -1;
+    for (int i = 0; i < MAX_ITEMS; i++) { orb_glass_free(s_icon[i].px); s_icon[i].px = NULL; s_icon[i].app = NULL; }
     s_hi_ready = false;
     s_hi_want[0] = '\0';                /* or the wake would inflate the last one again */
     s_hi_drop = true;
@@ -957,10 +982,53 @@ bool orb_strip_open(const orb_app_t *from, int step)
     return true;
 }
 
+/* The app is chosen, so the display's memory is the app's (owner, 2026-11-21): everything
+ * the carousel holds but the one picture its close still draws goes now, before the app is
+ * switched in and opens its layers, not after the fade. That picture is the disc the zoom
+ * ended on (the largest): the fade blends it toward the mirror, and the face (FILL, GROW)
+ * draws the same app's. Kept, the rest made the clock's 636 KB layer fall back into the
+ * general heap for as long as the clock stayed up (soak, Gold 2026-11-21). It goes with the
+ * rest at release. LVGL task. */
+static void strip_trim(void)
+{
+    int c = -1;
+    for (int i = 0; i < s_draw_n; i++)
+        if (s_draw[i].px && (c < 0 || s_draw[i].d > s_draw[c].d)) c = i;
+    const uint16_t *kp = c >= 0 ? s_draw[c].px : NULL;
+    if (c >= 0) { s_draw[0] = s_draw[c]; s_draw_n = 1; } else s_draw_n = 0;
+    s_label = NULL;
+    s_thumbs_want = false;
+    uint32_t freed = 0;
+    if (s_pv_mx) xSemaphoreTake(s_pv_mx, portMAX_DELAY);
+    s_thumb_list_n = 0;
+    for (int i = 0; i < s_pv_n; i++)
+        if (s_pv[i].px && s_pv[i].px != kp) { orb_glass_free(s_pv[i].px); s_pv[i].px = NULL; freed++; }
+    if (s_pv_mx) xSemaphoreGive(s_pv_mx);
+    for (int i = 0; i < MAX_ITEMS; i++) {
+        if (s_icon[i].px && s_icon[i].px != kp) { orb_glass_free(s_icon[i].px); s_icon[i].px = NULL; s_icon[i].app = NULL; freed++; }
+        if (s_it[i].px != kp) s_it[i].px = NULL;
+        s_it[i].name = NULL;
+    }
+    if (s_gear && s_gear != kp) { orb_glass_free(s_gear); s_gear = NULL; freed++; }
+    if (s_phone && s_phone != kp) { orb_glass_free(s_phone); s_phone = NULL; freed++; }
+    orb_glass_free(s_names);
+    s_names = NULL;
+    s_name_i = -1;
+    if (kp != s_hi) {                    /* the full plane is the preview task's to free */
+        s_hi_ready = false;
+        s_hi_want[0] = '\0';
+        s_hi_drop = true;
+        if (s_pv_th) xTaskNotifyGive(s_pv_th);
+    }
+    ESP_LOGI(TAG, "trim at the open: %u pictures freed, one kept (%s)", (unsigned)freed,
+             kp == s_hi && kp ? "the full plane" : kp ? "its disc" : "none");
+}
+
 /* The zoom out has landed: switch the app in under the still-held glass, and wait for
  * it to draw before fading to it (step_once's SETTLE and FADE). */
 static void finish(int64_t now)
 {
+    strip_trim();
     const item_t *it = &s_it[wrap(s_open_i)];
     const bool same = wrap(s_open_i) == s_from_i;
     s_frames0 = display_held_frames();
@@ -1085,7 +1153,7 @@ static void thumbs_window(int centre)
             if (s_it[t].px == old) { item_face(&s_it[t]); s_dirty = true; }
         for (int d = 0; d < s_draw_n; d++)
             if (s_draw[d].px == old) { s_draw[d] = s_draw[--s_draw_n]; d--; }
-        heap_caps_free(old);
+        orb_glass_free(old);
     }
     xSemaphoreGive(s_pv_mx);
     s_thumbs_want = true;
@@ -1303,7 +1371,7 @@ void orb_strip_drop_full(void)
             if (p) { s_draw[i].px = p->px; s_draw[i].side = p->side; }
             else   { s_draw[i] = s_draw[--s_draw_n]; i--; }
         }
-    heap_caps_free(s_hi);
+    orb_glass_free(s_hi);
     s_hi = NULL;
     s_hi_slug[0] = '\0';
 }

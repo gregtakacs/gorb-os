@@ -59,12 +59,8 @@ function showTab(name) {
   }
   if (name === "apps") lazyTab("apps", loadApps);
   else if (name === "themes") lazyTab("themes", themeOpen);
-  else if (name === "files") lazyTab("files", fmOpen);
   else if (name === "wifi") lazyTab("wifi", wifiOpen);
   else if (name === "orb") lazyTab("home", () => {
-    loadSecrets().catch(() => {});
-    loadSound().catch(() => {});
-    loadUnits().catch(() => {});
     loadPlaces().catch(() => {});
     loadMaps().catch(() => {});
     return loadHome();
@@ -132,7 +128,6 @@ function orbTabsReset() {
   homeClearPend();                // nor is a point proposed to it
   themeFaceReset();
   appList = null; appsSub = "clock"; cardApps = []; appData = null;
-  fmPath = "";
   fwStamp = "";
   tabNow = "orb";
   // A typed SSID from the last board is that board's intent, not this one's.
@@ -168,178 +163,6 @@ function warmBadges() {
 document.querySelectorAll("#orb-tabs .tab").forEach((b) => {
   b.onclick = () => showTab(b.dataset.tab);
 });
-
-// ---- face: Orb — the board's name, writable here now ---------------------------
-$("#mn-name-go").onclick = async () => {
-  const note = $("#mn-name-note"), btn = $("#mn-name-go");
-  const name = $("#mn-name").value.trim();
-  if (!current.ip) { note.textContent = "no address to write to"; return; }
-  if (!name) { note.textContent = "the board will not carry an empty name"; return; }
-  btn.disabled = true;
-  note.textContent = "writing to the board\u2026";
-  try {
-    const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/name", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    const d = await readDeviceJSON(r);
-    if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status));
-    orbAdoptName(d.name || name);
-    paintOrbHead();   // the headline follows the write, not just the field below it
-    note.textContent = "saved \u2014 the board answers to " + current.name;
-    pullFound();
-  } catch (e) {
-    note.textContent = "the board refused it: " + e.message;
-  } finally {
-    btn.disabled = false;
-  }
-};
-
-// ---- face: Orb — sound: the level and quiet hours (docs/knob-edit-plan.md) ----
-// The orb's /api/v1/sound, through the hub's allowlisted door. Quiet hours off is
-// quiet_on false; the hours then show the ones they come back with (quiet_last_*),
-// and the pickers are disabled so Save cannot pretend to set them.
-const soundURL = () => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/sound";
-// Times in half-hour steps (owner, 2026-11-04): a picker's value is the minute of the day,
-// and the orb takes the hour and its half (quiet_from + quiet_from_m). A board older than
-// the half hours reads only the hour, and the line after a save shows what it kept.
-const hh = (h, m) => String("0" + h).slice(-2) + ":" + (m >= 30 ? "30" : "00");
-
-(function soundPickers() {
-  for (const id of ["#snd-qfrom", "#snd-qto"]) {
-    const sel = $(id);
-    for (let t = 0; t < 1440; t += 30) sel.add(new Option(hh(t / 60 | 0, t % 60), String(t)));
-  }
-})();
-
-function soundLine(d) {
-  if (!d.ready) return "this board has no speaker";
-  const lvl = d.volume ? "volume " + d.volume : "volume off";
-  return lvl + " · " + (d.quiet_on ? "quiet " + hh(d.quiet_from, d.quiet_from_m) + "–" + hh(d.quiet_to, d.quiet_to_m)
-                                   : "quiet hours off (" + hh(d.quiet_last_from, d.quiet_last_from_m) + "–" + hh(d.quiet_last_to, d.quiet_last_to_m) + " when on)");
-}
-
-function soundShow(d) {
-  $("#snd-cur").textContent = soundLine(d);
-  $("#snd-vol").value = String(d.volume);
-  $("#snd-volv").textContent = d.volume ? String(d.volume) : "off";
-  $("#snd-quiet").checked = !!d.quiet_on;
-  const at = (h, m) => String(h * 60 + (m >= 30 ? 30 : 0));
-  $("#snd-qfrom").value = d.quiet_on ? at(d.quiet_from, d.quiet_from_m) : at(d.quiet_last_from, d.quiet_last_from_m);
-  $("#snd-qto").value = d.quiet_on ? at(d.quiet_to, d.quiet_to_m) : at(d.quiet_last_to, d.quiet_last_to_m);
-  soundPickersOn();
-}
-
-function soundPickersOn() {
-  const on = $("#snd-quiet").checked;
-  $("#snd-qfrom").disabled = !on;
-  $("#snd-qto").disabled = !on;
-}
-
-async function loadSound() {
-  if (!current.ip) return;
-  try {
-    soundShow(await readDeviceJSON(await hubFetch(soundURL())));
-  } catch (e) {
-    $("#snd-cur").textContent = "sound did not load: " + (e && e.message ? e.message : String(e));
-    throw e;
-  }
-}
-
-$("#snd-vol").oninput = () => {
-  const v = +$("#snd-vol").value;
-  $("#snd-volv").textContent = v ? String(v) : "off";
-};
-$("#snd-quiet").onchange = soundPickersOn;
-
-$("#snd-go").onclick = async () => {
-  const msg = $("#snd-msg"), btn = $("#snd-go");
-  if (!current.ip) { msg.textContent = "no address to write to"; return; }
-  const on = $("#snd-quiet").checked;
-  const from = +$("#snd-qfrom").value, to = +$("#snd-qto").value;
-  if (on && from === to) { msg.textContent = "quiet hours need two different times"; return; }
-  const body = { volume: +$("#snd-vol").value, quiet_on: on };
-  if (on) {
-    body.quiet_from = from / 60 | 0; body.quiet_from_m = from % 60;
-    body.quiet_to = to / 60 | 0; body.quiet_to_m = to % 60;
-  }
-  btn.disabled = true;
-  msg.textContent = "writing to the board\u2026";
-  try {
-    const r = await hubFetch(soundURL(), {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    const d = await readDeviceJSON(r);
-    if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status));
-    soundShow(d);
-    msg.textContent = "saved";
-  } catch (e) {
-    msg.textContent = "the board refused it: " + e.message;
-  } finally {
-    btn.disabled = false;
-  }
-};
-
-// ---- face: Orb — units: temperature, speed, distance (weather-plan §2.1) ----
-// The orb's /api/v1/units, through the hub's allowlisted door. A board older than the
-// units (OS v1.2.10) answers 404, and the card says so rather than offering a save.
-const unitsURL = () => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/units";
-const UNIT_TEXT = { c: "\u00b0C", f: "\u00b0F", kmh: "km/h", mph: "mph", kn: "knots", km: "km", mi: "miles", nm: "nautical miles",
-  "24h": "24-hour", "12h": "12-hour", hpa: "hPa", inhg: "inHg", mmhg: "mmHg" };
-
-// The time format joined the units in OS v1.2.16 and pressure in v1.2.17: an older board
-// names none, and the choice is hidden rather than offered to a board that would not keep it.
-function unitsShow(d) {
-  $("#un-cur").textContent = [d.temp, d.speed, d.dist, d.time, d.pressure].filter(Boolean).map((k) => UNIT_TEXT[k] || k).join(" \u00b7 ");
-  $("#un-temp").value = d.temp;
-  $("#un-speed").value = d.speed;
-  $("#un-dist").value = d.dist;
-  $("#un-time-l").hidden = !d.time;
-  if (d.time) $("#un-time").value = d.time;
-  $("#un-pressure-l").hidden = !d.pressure;
-  if (d.pressure) $("#un-pressure").value = d.pressure;
-  $("#un-go").disabled = false;
-}
-
-async function loadUnits() {
-  if (!current.ip) return;
-  try {
-    const r = await hubFetch(unitsURL());
-    if (r.status === 404) {
-      $("#un-cur").textContent = "this firmware has no units setting: update it to v1.2.10 or later";
-      $("#un-go").disabled = true;
-      return;
-    }
-    unitsShow(await readDeviceJSON(r));
-  } catch (e) {
-    $("#un-cur").textContent = "units did not load: " + (e && e.message ? e.message : String(e));
-    throw e;
-  }
-}
-
-$("#un-go").onclick = async () => {
-  const msg = $("#un-msg"), btn = $("#un-go");
-  if (!current.ip) { msg.textContent = "no address to write to"; return; }
-  const body = { temp: $("#un-temp").value, speed: $("#un-speed").value, dist: $("#un-dist").value };
-  if (!$("#un-time-l").hidden) body.time = $("#un-time").value;
-  if (!$("#un-pressure-l").hidden) body.pressure = $("#un-pressure").value;
-  btn.disabled = true;
-  msg.textContent = "writing to the board\u2026";
-  try {
-    const r = await hubFetch(unitsURL(), {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    const d = await readDeviceJSON(r);
-    if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status));
-    unitsShow(d);
-    msg.textContent = "saved";
-    mapsZooms().catch(() => {});                  /* the preview's scales are in the orb's unit */
-  } catch (e) {
-    msg.textContent = "the board refused it: " + e.message;
-  } finally {
-    btn.disabled = false;
-  }
-};
 
 // ---- face: Orb — the home location (flight-tracker-design §6.4) --------------
 // One OS setting: where the orb is. It sets the zone, and every app that needs a
@@ -550,7 +373,8 @@ $("#home-set").onclick = async () => {
     homeShow(d);
     msg.textContent = "location set: " + d.home.place + ", clock on " + homeZone(d.zone_label || d.tz, d.tz_offset);
     pullFound();
-    loadMaps().catch(() => {});                   /* home's old maps go; its new ones are owed */
+    mapsFailed = "";
+    autoMaps();                                   /* its new maps are made now, the old ones go */
   } catch (e) {
     msg.textContent = "the orb refused it: " + e.message;
   }
@@ -566,7 +390,7 @@ $("#home-clear").onclick = async () => {
     $("#home-cur").textContent = homeLine(d);
     homeShow(d);
     msg.textContent = "location forgotten; the clock keeps its zone";
-    loadMaps().catch(() => {});
+    autoMaps();
   } catch (e) {
     msg.textContent = "the orb refused it: " + e.message;
   }
@@ -587,96 +411,6 @@ $("#home-loc").onclick = () => {
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
 };
 
-// ---- app settings: one page per installed app (owner, 2026-11-04) --------------
-// The app declares its settings in app.json and the orb answers them whole: GET
-// /api/v1/apps/settings?id=<slug> is the schema (each setting's type, label, help, links,
-// where it shows, its range, step, unit, decimals and choices) and every value now
-// (app-platform-plan §57). This page draws each setting shown on the hub from that answer
-// alone, in the manifest's order, and names no app and no service itself: a number field
-// and slider, a dropdown, on/off buttons, checkboxes, a line of text, the place picker, the
-// secret row. Writes go through POST /api/v1/apps/cfg, the orb's one settings door.
-// A place is stored "Name|lat,lon" (two decimals, the 31 characters a string setting
-// holds), picked from the hub's city list or typed as coordinates. A secret answers its
-// host, whether it is set, its header and its last four characters, never its value;
-// POST {"value","header"} writes it and an empty value clears it.
-const cfgURL = (slug, id) => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/apps/cfg?id=" +
-  encodeURIComponent(slug) + "&key=" + encodeURIComponent(id);
-let apsApps = [];     // the installed apps, in title order
-let apsSub = "";      // the app whose page is open
-function secretLine(d) {
-  return d && d.set ? "set (\u2026" + d.tail + ", sent as " + d.header + " to " + d.host + ")"
-                    : "not set: sent only to " + (d && d.host ? d.host : "the host the app declared");
-}
-function secretRow(app, id, help) {
-  const box = document.createElement("div");
-  box.className = "apsset";
-  const cur = document.createElement("span"), msg = document.createElement("span");
-  cur.className = msg.className = "hint";
-  const name = document.createElement("strong");
-  name.textContent = help.label || id;
-  const head = document.createElement("div");
-  head.className = "apshead";
-  head.append(name, cur);
-  box.appendChild(head);
-  if (help.help) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = help.help;
-    box.appendChild(p);
-  }
-  const links = Array.isArray(help.links) ? help.links.filter((l) => l && /^https:\/\//.test(l.href || "")) : [];
-  if (links.length) {
-    const p = document.createElement("p");
-    p.className = "apslinks";
-    for (const l of links) {
-      const a = document.createElement("a");
-      a.href = l.href; a.target = "_blank"; a.rel = "noopener noreferrer";
-      a.textContent = (l.text || l.href) + " \u2197";
-      p.appendChild(a);
-    }
-    box.appendChild(p);
-  }
-  const form = document.createElement("div");
-  form.className = "row";
-  const key = document.createElement("input"), hdr = document.createElement("input");
-  key.type = "password"; key.size = 34; key.autocomplete = "off"; key.placeholder = "paste the " + (help.label || id);
-  key.setAttribute("aria-label", (app.title || app.slug) + " " + (help.label || id));
-  hdr.size = 14; hdr.autocomplete = "off"; hdr.placeholder = help.header || "x-api-key";
-  hdr.setAttribute("aria-label", "Header the value is sent in");
-  hdr.title = "The HTTP header the service wants the value in. Leave empty for " + (help.header || "x-api-key") + ".";
-  const set = document.createElement("button"), clr = document.createElement("button");
-  set.className = "primary"; clr.className = "ghost";
-  set.type = clr.type = "button";
-  set.textContent = "Save"; clr.textContent = "Remove";
-  form.append(key, hdr, set, clr, msg);
-  box.appendChild(form);
-  const url = cfgURL(app.slug, id);
-  const post = async (body, what) => {
-    msg.textContent = what + "\u2026";
-    try {
-      await readDeviceJSON(await hubFetch(url, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      }));
-      const d = await readDeviceJSON(await hubFetch(url));
-      cur.textContent = secretLine(d);
-      key.value = "";
-      msg.textContent = d.set ? "saved; the orb sends it on the app's next request" : "removed";
-    } catch (e) {
-      msg.textContent = "the orb refused it: " + e.message;
-    }
-  };
-  set.onclick = () => {
-    const v = key.value.trim(), h = hdr.value.trim() || help.header || "";
-    if (!v) { msg.textContent = "paste the value first"; return; }
-    post(h ? { value: v, header: h } : { value: v }, "saving");
-  };
-  clr.onclick = () => post({ value: "" }, "removing");
-  hubFetch(url).then(readDeviceJSON).then((d) => { cur.textContent = secretLine(d); })
-    .catch((e) => { cur.textContent = "unreadable: " + e.message; });
-  return box;
-}
-// A name cut to fit `max` bytes of UTF-8 without splitting a letter: the orb keeps bytes,
-// and Győr's ő is two of them (radar-plan §6.22: names in their own letters, OS v1.2.37)
 function fitUtf8(s, max) {
   const enc = new TextEncoder();
   let out = "";
@@ -693,68 +427,6 @@ function placeValue(name, lat, lon) {
   const nm = String(name || "").replace(/[|"\\]/g, "").trim() || "Place";
   return fitUtf8(nm, Math.max(1, PLACE_MAX - c.length)) + c;
 }
-function placeParse(v) {
-  const m = /^([^|]+)\|(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(v || "");
-  return m ? { name: m[1], lat: +m[2], lon: +m[3] } : null;
-}
-function placeLine(v) {
-  const p = placeParse(v);
-  return p ? p.name + " (" + p.lat.toFixed(2) + ", " + p.lon.toFixed(2) + ")" : "not set";
-}
-// one string setting: a place, or a line of text
-function stringRow(app, id, help) {
-  const box = document.createElement("div");
-  box.className = "apsset";
-  const cur = document.createElement("span"), msg = document.createElement("span");
-  cur.className = msg.className = "hint";
-  const name = document.createElement("strong");
-  name.textContent = help.label || id;
-  const head = document.createElement("div");
-  head.className = "apshead";
-  head.append(name, cur);
-  box.appendChild(head);
-  if (help.help) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = help.help;
-    box.appendChild(p);
-  }
-  const place = help.kind === "place";
-  const url = cfgURL(app.slug, id);
-  const show = (v) => { cur.textContent = place ? placeLine(v) : (v ? "\u201c" + v + "\u201d" : "not set"); };
-  const write = async (v, what) => {
-    msg.textContent = what + "\u2026";
-    try {
-      await readDeviceJSON(await hubFetch(url + "&value=" + encodeURIComponent(v), { method: "POST" }));
-      const d = await readDeviceJSON(await hubFetch(url));
-      show(d.value);
-      msg.textContent = v ? "saved; the app reads it at once" : "cleared";
-      return true;
-    } catch (e) {
-      msg.textContent = "the orb refused it: " + e.message;
-      return false;
-    }
-  };
-  if (place) box.appendChild(placeSearch(app, id, help, write, msg));
-  else {
-    const form = document.createElement("div");
-    form.className = "row";
-    const q = document.createElement("input"), save = document.createElement("button"), clr = document.createElement("button");
-    q.size = 30; q.autocomplete = "off"; q.placeholder = help.placeholder || "";
-    q.setAttribute("aria-label", (app.title || app.slug) + " " + (help.label || id));
-    save.type = clr.type = "button";
-    save.className = "primary"; clr.className = "ghost";
-    save.textContent = "Save"; clr.textContent = "Clear";
-    form.append(q, save, clr, msg);
-    save.onclick = () => write(q.value.trim(), "saving").then((ok) => { if (ok) q.value = ""; });
-    clr.onclick = () => write("", "clearing");
-    box.appendChild(form);
-  }
-  hubFetch(url).then(readDeviceJSON).then((d) => show(d.value))
-    .catch((e) => { cur.textContent = "unreadable: " + e.message; });
-  return box;
-}
-// A place setting's search: the Home card's searcher without its map (owner, 2026-11-06).
 // Typing lists the matching cities at once; Enter takes the first, or reads coordinates,
 // which the orb names the way it names a home (GET /api/v1/home's
 // proposal, which stores nothing); this browser's location works the same. A pick waits
@@ -890,7 +562,8 @@ async function loadPlaces() {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
         cur.textContent = placesLine((r.places || [])[p.i]);
         msg.textContent = v ? "saved; every app reads it at once" : "cleared";
-        loadMaps().catch(() => {});                 /* a moved place needs new maps */
+        mapsFailed = "";
+        autoMaps();                                 /* a moved place gets its maps now */
         return true;
       } catch (e) {
         msg.textContent = "the orb refused it: " + e.message;
@@ -1016,8 +689,8 @@ async function loadMaps() {
   if (!st.places.length) rows.innerHTML = '<div class="hint">set home on the Location card to make maps</div>';
   const out = st.need.length > 0;
   make.className = out ? "upd" : "";
-  make.textContent = out ? "Maps out of date — Make maps" : "Make maps again";
   make.disabled = mapsBusy || !st.places.length;
+  if (out && !mapsBusy && mapsFailed !== current.ip) setTimeout(autoMaps, 0);   /* missing: made now */
   tabBadge("orb", st.need.length, st.need.length + " place" + (st.need.length === 1 ? "" : "s") + " without maps");
   if (!mapsBusy && !st.stale.length && !/removed$/.test(msg.textContent))
     msg.textContent = st.need.length ? "" : "every place has its maps";
@@ -1083,15 +756,16 @@ async function mapsLevel(G, tmpl, pl, z, onTile) {
 // tells the OS. say(text) hears each step. It answers null when the orb has no home or place
 // set, else what it did. The Orb face's Make maps and the setup journey both run it (owner,
 // 2026-11-09: "the initial install should also make the home maps").
-async function buildPlaceMaps(ip, say, all) {
+async function buildPlaceMaps(ip, say, all, auto) {
   const G = await loadMapsKit();
   const st = await mapsCompute(ip);
-  if (!st.places.length) return null;
-  const todo = all || !st.need.length ? st.places : st.need;   /* nothing missing: remake all */
+  if (!st.places.length && !st.stale.length) return null;
+  /* auto (a location changed): only what is missing; by hand, everything when nothing is */
+  const todo = auto ? st.need : (all || !st.need.length ? st.places : st.need);
   const n = todo.length * G.ZOOMS.length;
   let step = 0, tiles = 0;
-  say("reading the Map tiles source…");
-  const tmpl = await mapsTemplate();
+  say(todo.length ? "reading the Map tiles source…" : "removing the old maps…");
+  const tmpl = todo.length ? await mapsTemplate() : null;
   await readDeviceJSON(await hubFetch(orbURL("/api/v1/sd/mkdir?path=" + encodeURIComponent(MAPS_DIR), ip), { method: "POST" }));
   for (const pl of todo) {
     for (const z of G.ZOOMS) {
@@ -1110,22 +784,6 @@ async function buildPlaceMaps(ip, say, all) {
   await readDeviceJSON(await hubFetch(orbURL("/api/v1/places/maps", ip), { method: "POST" }));
   return { places: todo.length, levels: n, tiles, removed: st.stale.length };
 }
-async function makeMaps() {
-  if (mapsBusy || !mapsState) return;
-  const msg = $("#maps-msg"), make = $("#maps-make");
-  mapsBusy = true; make.disabled = true;
-  try {
-    const r = await buildPlaceMaps(current.ip, (t) => { msg.textContent = t; });
-    if (r) msg.textContent = "DONE: " + r.places + " place" + (r.places === 1 ? "" : "s") + ", " + r.levels + " levels, " + r.tiles +
-      " tiles" + (r.removed ? "; " + r.removed + " old file" + (r.removed === 1 ? "" : "s") + " removed" : "") +
-      ". Apps redraw their maps now.";
-  } catch (e) {
-    msg.textContent = "the maps were not made: " + e.message;
-  } finally {
-    mapsBusy = false;
-    await loadMaps().catch(() => {});
-  }
-}
 // The preview draws the level the orb would use at the chosen radius, built from the
 // tiles (this browser's cache first), so it never reads the card.
 // by role (FORMAT 2): primary road 5, motorway 6, secondary 13, tertiary 14
@@ -1143,6 +801,8 @@ function mapsScale(radiusM, unit, maxPx) {
   for (const n of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000]) if (n * u / mpp <= maxPx) best = n;
   return { len: best, px: Math.floor(best * u / mpp + 0.5) };
 }
+// the orb's distance unit, for the preview's scale (the Units card is the orb page's now)
+const unitsURL = () => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/units";
 let mapsDist = "km";
 async function mapsZooms() {
   try { mapsDist = (await readDeviceJSON(await hubFetch(unitsURL()))).dist || "km"; } catch (e) { /* km */ }
@@ -1187,7 +847,62 @@ async function mapsPreview() {
     pm.textContent = "no preview: " + e.message;
   }
 }
-$("#maps-make").onclick = () => { makeMaps(); };
+$("#maps-make").onclick = () => { mapsFailed = ""; autoMaps(); };
+
+// The maps follow the locations (owner, 2026-11-21: "there is no reason to ask the user to do it
+// ever, it's a requirement ... make it modal"): every location save, and the Orb tab finding a
+// place without maps, runs this. It shows the maps modal while it works; a change made meanwhile
+// queues one more run; a failure stops the automatic runs for that orb until Try again.
+let autoMapsAgain = false;
+let mapsFailed = "";
+async function autoMaps() {
+  if (!current || !current.ip) return;
+  if (mapsBusy) { autoMapsAgain = true; return; }
+  const ip = current.ip;
+  let st = null;
+  try { st = await mapsCompute(ip); } catch (e) { return; }
+  if (!st.need.length && !st.stale.length) return;
+  mapsBusy = true;
+  const bar = $("#mm-bar").firstElementChild, step = $("#mm-step");
+  $("#mm-title").textContent = "Making maps";
+  $("#mm-btns").hidden = true;
+  bar.style.width = "0%";
+  step.textContent = "";
+  $("#maps-mask").hidden = false;
+  window.onbeforeunload = () => "The maps are still being made.";
+  let ok = false;
+  try {
+    const r = await buildPlaceMaps(ip, (t) => {
+      step.textContent = t;
+      const m = /^Step (\d+) of (\d+): (writing)?/.exec(t);
+      if (m) bar.style.width = Math.round(100 * (+m[1] - (m[3] ? 0.5 : 1)) / +m[2]) + "%";
+    }, false, true);
+    bar.style.width = "100%";
+    step.textContent = r && r.levels ? "DONE: " + r.places + " place" + (r.places === 1 ? "" : "s") + ", " + r.levels +
+      " levels, " + r.tiles + " tiles" + (r.removed ? "; " + r.removed + " old file" + (r.removed === 1 ? "" : "s") + " removed" : "") +
+      ". Apps redraw their maps now." : "DONE: the old maps are removed.";
+    ok = true;
+    mapsFailed = "";
+  } catch (e) {
+    step.textContent = "The maps were not made: " + e.message;
+    mapsFailed = ip;
+  } finally {
+    window.onbeforeunload = null;
+    mapsBusy = false;
+    $("#mm-title").textContent = ok ? "Maps made" : "Maps not made";
+    $("#mm-retry").hidden = ok;
+    $("#mm-ok").textContent = ok ? "OK" : "Close";
+    $("#mm-btns").hidden = false;
+    $("#maps-make").hidden = ok;
+    (ok ? $("#mm-ok") : $("#mm-retry")).focus();
+  }
+}
+$("#mm-ok").onclick = async () => {
+  $("#maps-mask").hidden = true;
+  if (autoMapsAgain) { autoMapsAgain = false; await autoMaps(); }
+  await loadMaps().catch(() => {});
+};
+$("#mm-retry").onclick = async () => { $("#maps-mask").hidden = true; mapsFailed = ""; await autoMaps(); };
 $("#maps-preview").onclick = () => { mapsPreview(); };
 $("#maps-src-save").onclick = async () => {
   const m = $("#maps-srcmsg");
@@ -1198,240 +913,6 @@ $("#maps-src-save").onclick = async () => {
     m.textContent = d.tilejson === d.default ? "OpenFreeMap's planet (the default)" : "saved; Make maps uses it";
   } catch (e) { m.textContent = e.message; }
 };
-// The parts every row shares: its name, what it is now, its help and its links.
-function setHead(box, label, help) {
-  const cur = document.createElement("span"), name = document.createElement("strong");
-  cur.className = "hint";
-  name.textContent = label;
-  const head = document.createElement("div");
-  head.className = "apshead";
-  head.append(name, cur);
-  box.appendChild(head);
-  if (help && help.help) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = help.help;
-    box.appendChild(p);
-  }
-  const links = help && Array.isArray(help.links) ? help.links.filter((l) => l && /^https?:\/\//.test(l.href || "")) : [];
-  if (links.length) {
-    const p = document.createElement("p");
-    p.className = "apslinks";
-    for (const l of links) {
-      const a = document.createElement("a");
-      a.href = l.href; a.target = "_blank"; a.rel = "noopener noreferrer";
-      a.textContent = (l.text || l.href) + " ↗";
-      p.appendChild(a);
-    }
-    box.appendChild(p);
-  }
-  return cur;
-}
-// a choice's label in the orb's distance unit, when it gives one per unit
-const choiceText = (c, dist) => (c && typeof c === "object" ? c[dist] || c.km : String(c));
-// a stored number as the owner reads it: its decimals and its unit, as the dial draws it
-function numText(s, v) {
-  const d = s.decimals || 0, u = s.unit || "";
-  const sp = u && u !== "%" && u !== "°" ? " " : "";
-  return (d ? (v / Math.pow(10, d)).toFixed(d) : String(v)) + sp + u;
-}
-// §64.2: the dial's twelve colours, copied name-for-name and value-for-value from the
-// one table in main/app/orb_setui.c (host_setui_test.py pins the two against each other).
-// The hub's picker is NOT palette-restricted — the chip only says what a stored colour
-// is: one of these names, one of the app's own specials, or "custom".
-const APS_PALETTE = [["Ruby", 0xd62828], ["Ember", 0xf77f00], ["Amber", 0xffc300],
-  ["Lime", 0x80b918], ["Emerald", 0x0fa36b], ["Teal", 0x0fbfb1], ["Sky", 0x2e93e4],
-  ["Sapphire", 0x2d5bd0], ["Indigo", 0x5b4bff], ["Violet", 0x9b43e0],
-  ["Magenta", 0xd93b8e], ["Pearl", 0xededf3]];
-const pad6 = (v) => Math.max(0, Math.min(0xffffff, v | 0)).toString(16).padStart(6, "0");
-// a special is stored -1 for the first name the app declared, -2 for the second
-const colorSpecial = (s, v) => ((s && s.specials) || []).slice(0, 4)[-v - 1] || "custom";
-const colorName = (s, v) => (v < 0 ? colorSpecial(s, v)
-  : (APS_PALETTE.filter((p) => p[1] === v)[0] || ["custom"])[0]);
-function valueText(s, v, dist) {
-  if (s.type === "int" || s.type === "number") return numText(s, v);
-  if (s.type === "color") return v < 0 ? colorSpecial(s, v) : "#" + pad6(v);
-  if (s.type === "enum" || s.type === "toggle") return choiceText((s.choices || [])[v], dist) || String(v);
-  if (s.type === "multi") {
-    const on = (s.choices || []).filter((_c, i) => (v >> i) & 1).map((c) => choiceText(c, dist));
-    return on.length ? on.join(", ") : "none";
-  }
-  return String(v);
-}
-// One setting the knob also edits (int, number, enum, multi, toggle), drawn for a page.
-function valueRow(app, s, value, dist) {
-  const box = document.createElement("div");
-  box.className = "apsset";
-  const cur = setHead(box, s.label || s.id, s);
-  const msg = document.createElement("span");
-  msg.className = "hint";
-  const url = cfgURL(app.slug, s.id);
-  let now = value;
-  const show = () => { cur.textContent = valueText(s, now, dist); };
-  const write = async (v) => {
-    msg.textContent = "saving…";
-    try {
-      await readDeviceJSON(await hubFetch(url + "&value=" + encodeURIComponent(String(v)), { method: "POST" }));
-      now = v; show();
-      msg.textContent = "saved; the app reads it at once";
-    } catch (e) {
-      msg.textContent = "the orb refused it: " + e.message;
-    }
-  };
-  const form = document.createElement("div");
-  form.className = "row";
-  if (s.type === "int" || s.type === "number") {
-    const k = Math.pow(10, s.decimals || 0), step = (s.step || 1) / k;
-    const range = document.createElement("input"), num = document.createElement("input");
-    range.type = "range";
-    num.type = "number";
-    for (const el of [range, num]) { el.min = s.min / k; el.max = s.max / k; el.step = step; el.value = now / k; }
-    range.style.width = "14em"; num.style.width = "6em";
-    range.setAttribute("aria-label", s.label); num.setAttribute("aria-label", s.label);
-    range.oninput = () => { num.value = range.value; };
-    num.oninput = () => { range.value = num.value; };
-    const commit = (el) => {
-      const v = Math.round(+el.value * k);
-      if (!isFinite(v) || v < s.min || v > s.max) { msg.textContent = "between " + numText(s, s.min) + " and " + numText(s, s.max); return; }
-      if (v !== now) write(v);
-    };
-    range.onchange = () => commit(range);
-    num.onchange = () => commit(num);
-    const unit = document.createElement("span");
-    unit.className = "hint"; unit.textContent = s.unit || "";
-    form.append(range, num, unit, msg);
-  } else if (s.type === "enum") {
-    const sel = document.createElement("select");
-    sel.setAttribute("aria-label", s.label);
-    (s.choices || []).forEach((c, i) => {
-      const o = document.createElement("option");
-      o.value = String(i); o.textContent = choiceText(c, dist);
-      sel.appendChild(o);
-    });
-    sel.value = String(now);
-    sel.onchange = () => write(+sel.value);
-    form.append(sel, msg);
-  } else if (s.type === "toggle") {
-    const seg = document.createElement("span");
-    seg.className = "seg";
-    const btns = (s.choices || ["off", "on"]).map((c, i) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "ghost"; b.textContent = choiceText(c, dist);
-      b.onclick = () => { if (i !== now) write(i).then(mark); };
-      seg.appendChild(b);
-      return b;
-    });
-    const mark = () => btns.forEach((b, i) => b.classList.toggle("on", i === now));
-    mark();
-    form.append(seg, msg);
-  } else if (s.type === "multi") {
-    (s.choices || []).forEach((c, i) => {
-      const lab = document.createElement("label"), cb = document.createElement("input");
-      lab.className = "inline";
-      cb.type = "checkbox"; cb.checked = !!((now >> i) & 1);
-      cb.onchange = () => write(cb.checked ? now | (1 << i) : now & ~(1 << i));
-      lab.append(cb, " " + choiceText(c, dist));
-      form.appendChild(lab);
-    });
-    form.appendChild(msg);
-  } else if (s.type === "color") {
-    // the whole 24 bits are the owner's to pick; the dial's palette is a chip, not a cage
-    const pick = document.createElement("input");
-    pick.type = "color";
-    pick.setAttribute("aria-label", s.label);
-    pick.title = "Pick any colour; the dial steps its palette and shows \"custom\" for one off it";
-    pick.style.width = "3.6em";
-    pick.style.height = "2.1em";
-    pick.style.padding = "2px";
-    const chip = document.createElement("span");
-    chip.className = "hint";
-    const seg = document.createElement("span");
-    seg.className = "seg";
-    const btns = (Array.isArray(s.specials) ? s.specials.slice(0, 4) : []).map((c, i) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "ghost"; b.textContent = String(c);
-      b.onclick = () => { if (now !== -(i + 1)) write(-(i + 1)).then(mark); };
-      seg.appendChild(b);
-      return b;
-    });
-    const mark = () => {
-      pick.value = "#" + pad6(now);
-      chip.textContent = colorName(s, now);
-      btns.forEach((b, i) => b.classList.toggle("on", now === -(i + 1)));
-    };
-    pick.onchange = () => {
-      const v = parseInt(pick.value.substring(1), 16);
-      if (!isFinite(v) || v < 0 || v > 0xffffff) { mark(); return; }
-      write(v).then(mark);
-    };
-    mark();
-    form.append(pick, seg, chip, msg);
-  }
-  box.appendChild(form);
-  show();
-  return box;
-}
-function apsTabs() {
-  const nav = $("#aps-tabs");
-  nav.innerHTML = "";
-  for (const a of apsApps) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "tab sub" + (a.slug === apsSub ? " on" : "");
-    b.textContent = a.title || a.slug;
-    b.onclick = () => { apsSub = a.slug; apsTabs(); apsPage().catch(() => {}); };
-    nav.appendChild(b);
-  }
-}
-async function apsPage() {
-  const box = $("#secrets"), app = apsApps.find((a) => a.slug === apsSub);
-  box.innerHTML = "";
-  if (!app) return;
-  let d;
-  try {
-    d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip) +
-                                            "/api/v1/apps/settings?id=" + encodeURIComponent(app.slug)));
-  } catch (e) {
-    box.innerHTML = '<p class="hint"></p>';
-    box.firstChild.textContent = "the orb did not answer " + (app.title || app.slug) + "'s settings: " + e.message +
-      ". An orb older than v1.2.19 cannot describe them; update its firmware.";
-    return;
-  }
-  if (app.slug !== apsSub) return;   // another tab was pressed while the page was read
-  box.innerHTML = "";
-  const shown = (d.settings || []).filter((s) => s.show === "hub" || s.show === "both");
-  if (!shown.length) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = (app.title || app.slug) + " has no settings to change here." +
-      ((d.settings || []).length ? " Its choices live on the orb's own menu." : "");
-    box.appendChild(p);
-    return;
-  }
-  const values = d.values || {};
-  for (const s of shown) {
-    if (s.type === "secret") box.appendChild(secretRow(app, s.id, { label: s.label, help: s.help, links: s.links, header: s.header }));
-    else if (s.type === "text" || s.type === "place")
-      box.appendChild(stringRow(app, s.id, { kind: s.type, label: s.label, help: s.help }));
-    else box.appendChild(valueRow(app, s, values[s.id], d.dist || "km"));
-  }
-}
-async function loadSecrets() {
-  if (!current.ip) return;
-  const d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/apps"));
-  apsApps = (d.installed || []).filter((a) => !a.compiled)
-    .map((a) => Object.assign({}, a, { title: a.title || APP_TITLES[a.slug] || a.slug }))
-    .sort((x, y) => String(x.title).localeCompare(String(y.title)));
-  if (!apsApps.some((a) => a.slug === apsSub))
-    apsSub = (apsApps.find((a) => (a.secrets || []).length || a.n_settings) || apsApps[0] || {}).slug || "";
-  apsTabs();
-  if (!apsApps.length) {
-    $("#secrets").innerHTML = '<p class="hint">no apps installed on this orb</p>';
-    return;
-  }
-  await apsPage();
-}
-
 // ---- the search box: a city or coordinates ----
 const HOME_COORDS = /^\s*([-+]?\d*\.?\d+)\s*[, ]\s*([-+]?\d*\.?\d+)\s*$/;
 
@@ -2776,205 +2257,6 @@ function wireLibraryImport() {
     if (appList) await loadApps();
   };
 }
-
-// ---- face: Files — the card as the owner's volume ------------------------------
-// Every verb here is the device's own (sd/ls, sd/mkdir, sd/rm, sd/write); this
-// face only renders and asks. Deletions confirm once, and a directory that
-// refuses as not empty comes back as a SECOND, explicitly-worded press rather
-// than a silent recursive retry — "delete with contents" is a decision, so the
-// page makes it cost a decision. Upload names are sanitized toward the board's
-// own rules here (strange characters become '_'), and the board's refusal
-// still says the final word.
-let fmPath = "";
-
-async function fmOpen() {
-  if (!current.ip) return;
-  await fmList(fmPath);
-  try {
-    const d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/sd"));
-    if (d && d.total_mb)
-      $("#fm-space").textContent = d.card + " \u00b7 " + d.free_mb + " of " + d.total_mb + " MB free";
-  } catch (e) { $("#fm-space").textContent = ""; }
-}
-
-function fmSentence(d, fallback) {
-  return (d && d.error) || fallback;
-}
-
-async function fmList(rel) {
-  const state = $("#fm-state"), list = $("#fm-list");
-  state.hidden = false;
-  state.textContent = "reading /" + rel + "\u2026";
-  try {
-    const d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip)
-      + "/api/v1/sd/ls?path=" + encodeURIComponent(rel)));
-    if (!d || d.error) throw new Error(fmSentence(d, "the orb refused the listing"));
-    fmPath = d.path || "";
-    $("#fm-path").textContent = "/" + fmPath;
-    $("#fm-up-dir").disabled = fmPath === "";
-    list.innerHTML = "";
-    const entries = d.entries || [];
-    entries.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
-    for (const e of entries) list.appendChild(fmRow(e));
-    state.textContent = entries.length + " item(s)" + (d.truncated ? " (listing truncated at 128)" : "");
-  } catch (e) {
-    list.innerHTML = "";
-    state.textContent = "/ " + rel + ": " + e.message;
-  }
-}
-
-function fmSize(n) {
-  if (n < 1024) return n + " B";
-  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
-  return (n / 1048576).toFixed(2) + " MB";
-}
-
-function fmRow(e) {
-  const li = document.createElement("li");
-  li.className = "filerow" + (e.dir ? " dir" : "");
-  const nm = document.createElement("button");
-  nm.type = "button";
-  nm.className = "linkish";
-  nm.textContent = e.dir ? e.name + "/" : e.name;
-  nm.onclick = () => fmList(fmPath ? fmPath + "/" + e.name : e.name);
-  const size = document.createElement("span");
-  size.className = "hint";
-  size.textContent = e.dir ? "directory" : fmSize(e.size);
-  const del = document.createElement("button");
-  del.type = "button";
-  del.className = "ghost small";
-  del.textContent = "Delete";
-  del.onclick = () => fmDelete(e, del);
-  li.appendChild(nm);
-  li.appendChild(size);
-  li.appendChild(del);
-  return li;
-}
-
-async function fmRm(rel, recursive) {
-  const r = await hubFetch("/orb/" + encodeURIComponent(current.ip)
-    + "/api/v1/sd/rm?path=" + encodeURIComponent(rel) + (recursive ? "&recursive=1" : ""),
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-  return { status: r.status, body: await r.json().catch(() => null) };
-}
-
-async function fmDelete(e, btn) {
-  const rel = fmPath ? fmPath + "/" + e.name : e.name;
-  const where = "/" + rel;
-  if (e.dir) {
-    if (!await askConfirm({
-      title: "Delete this directory?",
-      body: "The orb erases " + where + " from the card.",
-      detail: "Everything inside it goes with it. The dial keeps drawing a "
-            + "installed theme until another is loaded; nothing else on the "
-            + "board changes, and the card stays mounted.",
-      yes: "Delete the directory",
-    })) return;
-  } else if (!await askConfirm({
-      title: "Delete this file?",
-      body: "The orb erases " + where + " from the card.",
-      detail: "This cannot be undone from the page. A USB host can still copy "
-            + "what is left, and the dial is untouched.",
-      yes: "Delete the file",
-    })) return;
-  btn.disabled = true;
-  const st = $("#fm-state");
-  st.hidden = false;
-  try {
-    let r = await fmRm(rel, false);
-    if (r.status === 409 && r.body && /not empty/.test(r.body.error || "")) {
-      // A second, separately-worded ask rather than a silent recursive retry:
-      // taking a directory's contents is its own decision and costs its own press.
-      if (!await askConfirm({
-        title: "That directory is not empty",
-        body: where + " still holds files. Delete it WITH everything inside it?",
-        detail: "Every file and subdirectory under it is erased. This is the "
-              + "point of no return for the whole tree.",
-        yes: "Delete with contents",
-      })) { btn.disabled = false; return; }
-      r = await fmRm(rel, true);
-    }
-    if (r.status !== 200 || !r.body || r.body.error)
-      throw new Error(fmSentence(r.body, "HTTP " + r.status));
-    st.textContent = "deleted /" + rel + (r.body.removed > 1 ? " (" + r.body.removed + " items)" : "");
-    cardChanged();   // the listing below proves it gone; Apps and Themes owe themselves the same fresh read
-    await fmList(fmPath);
-  } catch (e2) {
-    // A dial that died mid-request during the run's own reboots is not a refusal:
-    // the erase may well have landed while the answer was in flight. Wait out the
-    // tail of the boot, re-read the listing, and let it report the verdict (bench,
-    // 2026-10-29 PM: "i/o timeout" printed over an apps/ directory that was gone).
-    if (/unreachable|timeout|network/i.test(e2.message)) {
-      st.textContent = "the orb went silent mid-erase — re-reading the card as it comes back";
-      cardChanged();   // the erase may well have landed; both card faces read the truth on the next press
-      setTimeout(async () => {
-        try {
-          await fmList(fmPath);
-          st.textContent = "the orb is answering again — the listing above is the verdict on /" + rel;
-        } catch (e3) {
-          st.textContent = "the orb is still not answering: " + e3.message;
-        }
-      }, 15000);
-    } else {
-      st.textContent = e2.message;
-    }
-  }
-  btn.disabled = false;
-}
-
-$("#fm-refresh").onclick = () => fmList(fmPath);
-$("#fm-up-dir").onclick = () => {
-  const cut = fmPath.lastIndexOf("/");
-  fmList(cut < 0 ? "" : fmPath.slice(0, cut));
-};
-$("#fm-mkdir-btn").onclick = () => {
-  $("#fm-mkdir").hidden = false;
-  $("#fm-mkdir-go").hidden = false;
-  $("#fm-mkdir-btn").hidden = true;
-  $("#fm-mkdir").focus();
-};
-$("#fm-mkdir-go").onclick = async () => {
-  const name = $("#fm-mkdir").value.trim();
-  const st = $("#fm-state");
-  st.hidden = false;
-  const hide = () => {
-    $("#fm-mkdir").hidden = true; $("#fm-mkdir-go").hidden = true; $("#fm-mkdir-btn").hidden = false;
-  };
-  if (!name) { hide(); return; }
-  st.textContent = "creating\u2026";
-  const r = await hubFetch("/orb/" + encodeURIComponent(current.ip)
-    + "/api/v1/sd/mkdir?path=" + encodeURIComponent(fmPath ? fmPath + "/" + name : name),
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-  const d = await r.json().catch(() => null);
-  st.textContent = r.status === 200 ? "created /" + (fmPath ? fmPath + "/" : "") + name
-                                    : fmSentence(d, "HTTP " + r.status);
-  hide();
-  if (r.status === 200) await fmList(fmPath);
-};
-$("#fm-upload-btn").onclick = () => $("#fm-file").click();
-$("#fm-file").addEventListener("change", async () => {
-  const files = Array.from($("#fm-file").files || []);
-  $("#fm-file").value = "";
-  const st = $("#fm-up-state");
-  for (const f of files) {
-    const name = f.name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "upload.bin";
-    st.textContent = "sending " + name + " (" + fmSize(f.size) + ")\u2026";
-    try {
-      const r = await hubFetch("/orb/" + encodeURIComponent(current.ip)
-        + "/api/v1/sd/write?path=" + encodeURIComponent(fmPath ? fmPath + "/" + name : name)
-        + ($("#fm-overwrite").checked ? "&overwrite=1" : ""),
-        { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
-      const d = await r.json().catch(() => null);
-      if (r.status !== 200 || !d || d.error) throw new Error(fmSentence(d, "HTTP " + r.status));
-      st.textContent = "wrote " + name + " \u00b7 " + fmSize(d.bytes) + " landed";
-    } catch (e) {
-      st.textContent = name + ": " + e.message;
-      break;
-    }
-  }
-  cardChanged();   // whatever landed, the Apps and Themes faces last read a card without it
-  await fmList(fmPath);
-});
 
 // ---- the Firmware face's reset button, LAN arm included ------------------------
 // The reset modal's opener, gate and press, all of them: app.js keeps only the

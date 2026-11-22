@@ -192,8 +192,8 @@ BEAT_MAX_MS = 86400000         # a day; past this the app means "never", and 0
 # this tuple's order ever disagrees: a silent renumber would move every installed
 # app's D19 consent onto a different permission.
 CAP_FREE  = ("time", "config", "ui", "art")     # declarable NEVER
-CAP_OWNER = ("power", "net", "sd_read", "themes", "sound", "location", "ring", "press")   # sound: D39, location: flights §6.4, ring: §64.1, press: §64.13; appended
-CAP_BITS  = len(CAP_FREE) + len(CAP_OWNER)      # 12 == CAP_N
+CAP_OWNER = ("power", "net", "sd_read", "themes", "sound", "location", "ring", "press", "photos")   # sound: D39, location: flights §6.4, ring: §64.1, press: §64.13; photos: gallery-plan §2.3; appended
+CAP_BITS  = len(CAP_FREE) + len(CAP_OWNER)      # 13 == CAP_N
 
 # C9's settings types, frozen, in orb_svc.h's orb_set_type_t order: the WIRE types, the
 # gate's. §57's schema types (what the dial and the hub draw) map onto them: number and

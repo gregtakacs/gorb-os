@@ -48,8 +48,12 @@ int orb_blob_state(int app_slot, int i);
 /* What the card worker finished, adopted on the LVGL task: once a service pass. */
 void orb_blob_service(int app_slot);
 void orb_blob_free_all(int app_slot);
+/* §70: every body in PSRAM to the card (each one's PSRAM goes once written); false with no
+ * card, when the caller keeps today's rule (free them). LVGL task. */
+bool orb_blob_shed(int app_slot);
 uint32_t orb_blob_used(int app_slot);
 
-/* The app's glass state, once a service pass: frees every blob after ORB_BLOB_LINGER_S
- * off the glass. */
+/* The app's glass state, once a service pass (on_glass: on the glass or under the app carousel):
+ * the first pass off it sends its bodies to the card (§70), where they stay; with no card they
+ * are freed after ORB_BLOB_LINGER_S. */
 void orb_blob_note_glass(int app_slot, bool on_glass, int64_t now_us);

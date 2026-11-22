@@ -8505,3 +8505,183 @@ it needs peers that stop acking, which phones do when they lock.
 
 After: the same six stalled connections held for 30 s, 1400 B pings 0 % lost throughout, the
 status door back within ~12 s (six stalls at 2 s each) and answering from then on.
+
+### 67.11 Two tabs, one app at a time (owner, 2026-11-21)
+
+The owner: "all the settings in a collapsed accordion or on tabs, and the themes on a carousel,
+one app at a time. Otherwise things are just stupid busy" — and the gallery's page "under the
+same theme section, outside of the settings area, since managing the photos is kind of its theme".
+
+- **Two tabs under the orb's name: Themes and Settings.** Themes opens first; the open one rides
+  the address (`#settings`), so nothing new is kept in the browser.
+- **Themes is a carousel of apps, one pane an app**, swiped on a phone, stepped with the arrows,
+  the dots or the arrow keys, opening on the app on the dial. A pane is the app's themes as a
+  grid of discs (tap to wear, as before), its title saying what it wears and whether it is on
+  the dial. Its previews are asked for when its pane is shown, ahead of the rest.
+- **An app's own page opens from its pane**, not from its settings: an app with no theme on the
+  card has a pane only for its page. The gallery's says its photos are its look, with Manage
+  photos; the Settings tab's app folds keep only settings.
+- **Settings is one accordion, every fold shut at load:** Display, Units, Sound, Locations, Apps
+  (each app a fold inside, as before), Wi-Fi.
+
+Bench (headless Chromium, 390 px and 1100 px, against Gold): the page 845 px tall where it was
+3,626, no sideways scroll, no console errors; swipe, arrows and keys move the pane and the dots,
+a redraw keeps the pane in view, the gallery's pane opens its page. host_settings_page_test pins
+the tabs, the shut folds, the panes and the page box (77 checks, each new one seen to fail).
+
+Later the same day (owner):
+
+- **Orb Studio's colours, light and dark** (the Clock Bench tokens: paper `#f5f5f4`, ink
+  `#2a2622`, terracotta `#a65e3f`; dark paper `#141210`, ink `#f2ede3`, brass `#cba36a`), its
+  3 px controls and soft shadow. **The page follows the system**; a System / Light / Dark switch
+  in the header overrides it for this browser (stored only when not System, set in the head so
+  the page never draws in the other scheme first).
+- **The dial's app order is on the page** (Orb Manager's drag list, §59): Settings, Apps, Order,
+  Arrange, a step up or down at a tap, saved at each step. The app folds and the theme panes
+  follow the dial's order.
+- **A form's commas go as they are.** The page spelled `order=` and the rotation's `apps=` lists
+  with `%2C`, which the orb's form reader does not decode, so neither list ever matched an app
+  from this page (the rotation's apps since §68). `postForm` now sends commas whole.
+- **No "use my location"**: a browser gives a position only to a secure page, and the orb's is
+  plain http on the LAN (on a PC too: refused, "Only secure origins are allowed"). Orb Manager can
+  because it is localhost. Search and the map stand for it (owner: "map and city address will
+  suffice").
+- **The gallery's page wears the same colours** (owner: "the gallery app's page also match the
+  same look"). Sandboxed, it has no storage of its own, so it follows the system unless the orb's
+  page opened it with its choice (`#look=light|dark`, added by the page box's Manage photos).
+- **Orb Manager's orb controls move here** (owner: "migrate into the PWA"): a sound test (the
+  orb's own chime) in Sound; Restart in a new Orb fold; Remove a theme in each app's pane; in
+  Apps, Uninstall in each installed app's fold and an "On the card, not installed" list with
+  Install and Delete. Restart, Remove, Uninstall and Delete ask first. Uninstall and Install
+  watch the apps list until the orb has done it (the uninstall's answer comes as the dial moves
+  off the app, the row goes a moment later). Delete erases `apps/<stem>.orbapp` and only for an
+  app that is not installed.
+- **The parity audit** (owner: "check the parity between what you migrated and what you
+  haven't"), every control of Orb Manager's orb view against this page, 2026-11-21:
+
+  | Orb Manager | Here | |
+  |---|---|---|
+  | Name | header | moved |
+  | Sound: volume, quiet hours (on/off, from, until) | Sound | moved (quiet hours were missed at first) |
+  | Units (five) | Units | moved |
+  | Location: find a city or coordinates, set | Locations, Home: Change | moved |
+  | Location: use this browser's location | — | cannot (an http page gets no position) |
+  | Location: forget | Locations, Home: Forget | moved |
+  | Places: set, name, clear | Locations, Place n | moved |
+  | Maps: made, Try again | Locations, Maps (by itself) | moved |
+  | Maps: preview a place at a radius | — | not moved (a bench view) |
+  | Maps: tile source URL | — | not moved: this page uses OpenFreeMap |
+  | App settings | Apps, each app | moved |
+  | Apps: order, rotation's apps and interval, idle app | Apps: Order; Display | moved |
+  | Apps: Uninstall; Clear fault | Apps, each app | moved |
+  | Apps: Install from the card; Remove from card | Apps, On the card | moved |
+  | Apps: Install or Update from the hub library, Add to card, Remove from hub library, Import an app, Restore bundled apps, Open page | — | the hub's library (stays) |
+  | Themes: wear | Themes | moved |
+  | Themes: remove | Themes, Remove a theme | moved |
+  | Themes: import, edit, rebake, track, refresh from orb | — | the hub's library and editor (stays) |
+  | Wi-Fi: scan, join | Wi-Fi: Set up again | different route; owner to decide |
+  | Files: browse, new folder, upload, delete | — | owner to decide |
+  | Firmware: flash, update, update everything, reset this orb, technical details | — | needs the cable or the hub (stays) |
+  | USB console | — | needs the cable (stays) |
+  | Orbs: find, add by address, identify, forget an orb | — | the hub's own (stays) |
+  | — | Display: brightness, idle modes, dim, levels | this page's own |
+  | — | Sound test, Restart | from the hub's bench and update runs |
+
+## 68. When idle: dim, rotate, or one idle app — 2026-11-20 (owner, Gold)
+
+The owner, 2026-11-20: "have the clock/radar whatever we want on then swap to gallery when idle
+and swap back to the other app immediately when moved … make this an OS level setting for idle
+app choice … combine this with the app rotation. You either rotate apps, or you have a single
+idle app … settable/adjustable from the PWA page, all of it." The rulings:
+
+1. **One setting, three modes: Dim, Rotate apps, Show an app.** Dim is today's behaviour (the
+   glass dims after the idle timeout). Rotate apps is §59.1's rotation, unchanged in how it picks
+   and when it moves. Show an app names one installed app. The modes exclude each other: an idle
+   app and the rotation are never both on.
+2. **The idle app comes up when the orb has been idle the idle timeout** (the same timeout the
+   dimming uses), from whatever app was up. **The dim stays the owner's switch in every mode**
+   (owner, 2026-11-20, amending the first reading that an idle app is never dimmed): with it on,
+   the idle app shows a whole idle period from its arrival and then dims; with it off, it stays
+   lit. A touch or a pick-up goes back from either.
+   *Amended 2026-11-21 (owner: "idle app should come up at the idle brightness, swapping to it
+   should not constitute an action"):* the swap is not a touch. With the dim on, the idle app
+   comes up once the glass has dimmed, at the idle level, and stays there; with it off, it comes
+   up lit. A stored theme is a touch (it brings its app up and restarts the idle clock), so the
+   idle app does not take the glass back from it.
+3. **The knob or moving the orb switches back** to the app that was up before (a turn, a press,
+   or the IMU's motion detector — the one that already wakes a dimmed orb). **That touch only
+   switches back**; it does not also act in the app it returns to.
+4. **An idle app that is uninstalled leaves the setting at Dim.** Nothing names a missing app.
+5. **Opening an app's phone page puts that app on the glass** (gallery first; any app with a
+   page), and the rotation and the idle switch hold off while the page is in use — until about
+   a minute after its last request. **A closed page leaves the glass where it is**; the normal
+   rules resume from there.
+6. **The orb's own settings page carries all of it**: the mode, the idle app, the rotation's
+   interval and its apps, beside the idle timeout. The dial menu's Rotate apps rows and Orb
+   Manager's carousel keep working on the same store.
+
+## 69. App pages under the paired auth, still sandboxed — 2026-11-20 (owner)
+
+Ruled ahead of the security merge (docker-boy's integration-6: the K2 gate, pairing, signed
+apps). The owner: "this is the same situation we ran into on orb-studio.net where we ended up
+sandboxing every app's theme editor to their own slug.orb-studio.net domain for the very same
+reason. So sandboxing and no cache is probably the way to go while retaining the paired phone
+auth to the app as well."
+
+1. **An app's page stays sandboxed, for every app, signed or not.** Its script runs in an
+   opaque origin, never the orb's own, so it can never reach the pairing keys the orb's
+   settings page holds or sign anything as the owner. The trust is in the isolation, not in
+   who signed the app — the orb-studio.net rule (each app's editor on its own
+   `<slug>.orb-studio.net`), applied on the orb. The browser cannot cache an opaque origin's
+   files, and that is accepted; speed comes from the orb (the gallery's thumbnails in one
+   file), not from a cache.
+2. **The page sits under the paired auth.** Only a signed, paired caller (a paired phone or
+   Orb Manager) may open `/apps/<slug>/`, which is what issues the page's token; an unpaired
+   caller is refused at the entry. The token is then a key scoped to that one app's routes
+   (`/api/v1/apps/<slug>/…`): the K2 gate gets a page class that admits a request carrying the
+   slug's live token and nothing else, and `orb_page_owner_ok()` (gal5-design §3.6, true until
+   now) becomes that check. A token never reaches another app's routes or any OS route.
+3. **Until the merge,** the gallery's routes keep the token alone, as released in v1.9.0.
+
+## 70. Memory that does not fragment — 2026-11-21 (owner, Gold)
+
+The owner, after the radar lost its map and its zoom pill to a carved-up heap ("we really need
+way better app memory management and allocation that defragments or does not let the memory
+fragment over time"), and then the ruling (2026-11-21): "any PSRAM an app needs while in the
+background should be stashed to SD card and loaded in when the app comes to the front. The
+performance hit of being in SD card while off-screen is a non-issue for radar and such. This
+means when the radar comes back or when the carousel is displayed it's a quick-ish read back
+from SD card and not re-fetch the whole thing from the internet."
+
+What was measured (step 1: main/util/orb_bigalloc.c, GET /api/v1/debug/heap, an hour's soak on
+Gold with home moved into rain): the general PSRAM heap is shared by everything — Wi-Fi, every
+app's runtime, downloads, fallbacks — with lifetimes from milliseconds to the whole boot, and
+the big short-lived blocks freed between long-lived small ones carve it up until a 222 KB map no
+longer fits (526 KB free, largest 217 KB). Named so far: the app carousel kept a 105 KB picture
+per app icon (735 KB) for the rest of the boot from its first open, and cycled 100-180 KB preview
+blocks through the heap on every open; the glass region fell back into the general heap when it
+was full (five times in one boot).
+
+The rulings:
+
+1. **Background is the card's.** Whatever an app holds in PSRAM while it is off the glass — its
+   kept bodies (radar's frames), its rendered maps, anything it would otherwise download or
+   compute again — is written to the card when it leaves the glass and freed, and read back when
+   it returns. Nothing is fetched from the internet again because the owner looked at another
+   app. Without a card, today's rules stand (free and fetch again).
+2. **The carousel reads the card.** Its pictures (previews, app icons, the gear and phone cards)
+   live on the card in their drawn form and are read when the carousel opens and freed when it
+   closes; nothing of the carousel stays in PSRAM between opens.
+3. **No big short-lived block in the general heap.** Screen-lifetime buffers live in the glass
+   region; background jobs' working sets in a work area set aside once at boot and emptied after
+   each job; a large block from the general heap is a bug the build check and a runtime counter
+   both report.
+4. **It is watched.** /api/v1/debug/heap keeps the general heap's worst moment and every big
+   block's owner; a soak on the bench guards a floor for its largest free block.
+5. **Leaving is the moment; the carousel is not leaving** (owner, 2026-11-21). An app under the
+   app carousel keeps its kept bodies in PSRAM (only the glass region running short parks them);
+   a switch to another app or into Settings sends them to the card at once, with no wait. Its
+   ready map views stay under the carousel too, raster and all (owner: "fix the maps while in
+   carousel too"); one still rendering goes, so nothing reads the card under the carousel, and
+   radar, weather and flights keep a view that still answers ready on their return. Radar, back after a long absence, shows nothing old: frames a fresh list no
+   longer carries go, the rest wait unshown, and the rain returns with the new list.

@@ -41,12 +41,13 @@ my_app/
 |---|---|
 | `slug` | the app's id: lowercase a–z, digits and `_`, at most 23 characters. It names the card file, the settings namespace and the slot |
 | `title` | what the dial shows |
-| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner can revoke any of them on the dial |
+| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`, `photos`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner can revoke any of them on the dial |
 | `settings` | up to 18, each with a type and a label; the OS draws them on the dial and in Orb Manager ([Settings](#settings)) |
 | `period_ms` | the fastest beat the app may ask for, at least 1000. Leave it out and the app never ticks |
 | `memory_kb` | the module's linear memory, 64 (default) or 128 |
 | `shelf` | in this repo only: `true` puts the app on the hub's shelf; `false` builds and checks it but keeps it off |
 | `editor` | the app's theme editor: names a folder of the app (`"editor": "editor"`) holding `editor.json` (`entry`, the `runtime` ids it needs, and `schema` — the design schema the editor reads, required when it lists `theme@1` — and optionally `minSchema`, the lowest design schema it still reads, which lifts the fixture floor) and the editor's files. `orbsdk.py` packs that folder into the container's editor region, which Orb Manager opens from the Themes page (the clock's region is built by `tools/make_clock_region.py`) |
+| `page` | the app's own web page: names `<folder>/index.html`, a folder of the app; `orbsdk.py` packs the folder's files, deflated, into the editor region, and the orb serves them at `http://<orb>/apps/<slug>/`, sandboxed, with an Open button on its settings page. The page calls its app's own routes through `orbPage.fetch(path, init)` from the `orb-page.js` the orb serves beside it (`<script src="orb-page.js"></script>`); it can reach no other route, has no storage, and cannot be framed |
 
 Kind, serial and the header's version all come from the SDK and `version.txt`, so
 there is nothing else to declare.
@@ -209,7 +210,7 @@ hub alike, however the app arrived (hub, or a file copied over USB and installed
 menu); older firmware refuses the same way but says only "failed". An app that needs a newer OS than its
 imports alone show (the flight tracker needs v1.2.8's theme pool and app-picked frames)
 names the oldest release in `app.json`: `"os_min": "v1.2.8"`. The SDK writes it into the
-stamp in the app's editor region, so it needs an `"editor"`, and Orb Manager refuses to
+stamp in the app's editor region, so it needs an `"editor"` or a `"page"`, and Orb Manager refuses to
 install the app on older firmware, saying to update the firmware first.
 
 ## Folding an app into gorb-os
@@ -373,6 +374,7 @@ ORB_EXPORT("orb_push") void orb_push(int32_t delta)
 | location | `orb_home`, `orb_home_gen` | `location` |
 | the ring | `orb_ring_set`, `orb_ring_clear` ([sdk/orb.h](sdk/orb.h), "The ring") | `ring` |
 | the lent press | `orb_press_claim`, `orb_press_lent` ([sdk/orb.h](sdk/orb.h), "The lent press") | `press` |
+| the gallery's photos | `orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_swap`, `orb_photo_ready`, `orb_photo_nudge`, `orb_album_count`, `orb_album_name`, `orb_album_photos`, `orb_album_select` ([sdk/orb.h](sdk/orb.h), "The gallery's photos") | `photos`; with no card `count` answers `ORB_PHOTOS_NOCARD` — draw "the photos are on the computer" — and `ORB_PHOTOS_NOROOM` is a retry, not an error; `orb_photo_glance(i)` is the quick way in: the photo's own fast answer at once and the sharp one behind it, the window the OS keeps; `orb_photo_swap(i, kind, ms)` is `show(i)` whose promotion animates — four kinds, 80–1500 ms, and a transition is not a state: `ready()` answers the new index mid-animation; the four `orb_album_*` calls are the same card one folder deeper: album 0 is the root and its name is `""` — the word "Gallery" is yours, not the OS's — and one selection filters the numbering `count`/`show` speak for every app at once |
 | units | `orb_units`, `orb_units_gen`, and the `orb_*_from_*` and `orb_*_label` helpers | free (OS v1.2.10) |
 | power | `orb_power_request`, `orb_wake` ([sdk/orb.h](sdk/orb.h), "Waking the glass") | `power` |
 | stage | `orb_stage_*` ([sdk/orb_stage.h](sdk/orb_stage.h)) | free; draws only for the theme's own app |
@@ -417,7 +419,9 @@ Best practice, which the shipped apps follow:
 - **Open no maps off the glass.** From OS v1.6.1, `orb_map_open` answers
   `ORB_MAP_OFF_GLASS` to an app off the glass. Treat that as "not now", not as a
   failure: open the view again in `orb_resume`. The OS also frees an app's map
-  views when it leaves the glass.
+  views when it leaves the glass. Under the app carousel (OS v1.9) a ready view stays:
+  in `orb_resume`, keep a view whose `orb_map_ready` still answers 1 and draw from it;
+  any other answer means it went, so open a new one.
 - **Fetch only what the background needs.** Data for a notification, an alarm or a
   chime keeps flowing (`orb_net_*` from `orb_service`). Data only the screen shows
   (a radar frame, a picture) waits until the app is back. The radar app's
@@ -560,6 +564,80 @@ own / now, integrating the angle rather than computing it from the clock, so a c
 never makes it jump: it then moves as far a frame as at the theme's pace, which looks
 smoother and leaves less of the glass to repaint.
 
+### The gallery's photos
+
+`orb_photo_count`, `orb_photo_gen`, `orb_photo_show`, `orb_photo_glance`, `orb_photo_swap`,
+`orb_photo_ready`, `orb_photo_nudge` and the four `orb_album_*` calls (cap `photos`) show the
+card's photos the way the OS has them: the gallery's own worker converts what the card holds
+into the cache the viewer reads, and an
+app never touches a file. What the OS shows is a full-screen image on **your** page, behind
+your widgets — the plane is the OS's image, so draw words over it and never into it.
+
+```c
+int32_t n = orb_photo_count();      // 0..N ready, ORB_PHOTOS_NOCARD with no card
+if (n > 0) orb_photo_glance(i);     // quick look now, sharp behind it; answers at once
+int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
+```
+
+- **The declaration is the consent, and the owner revokes it per app.** `photos` goes in
+  `app.json`'s `caps`. Every call without it answers `ORB_PHOTOS_DENIED` (`-1`) — and the
+  refusal takes your plane pair with it, exactly as the dial's toggle does, so a revoked
+  gallery never leaves a photo standing on the glass.
+- **`count` and `show` speak the same numbering**: the READY rows of the served index, in
+  walk order, judged live at the call. A photo still converting is not addressable; a row
+  that stopped being READY between the two calls answers `ORB_PHOTOS_RANGE`. `orb_photo_gen`
+  is the cheap "the list moved, re-read your count" signal — it never refuses for card state.
+- **`orb_photo_glance(i)` is the quick way in (OS v1.9.0+).** It answers what `show` answers and
+  does something `show` cannot: the photo's own quick look goes on the glass as soon as the OS
+  has it, and the OS posts the sharp read of the same photo itself a moment later
+  (`ORB_PHOTO_SETTLE_MS`, 300 ms — the window is the OS's, and an app that guesses it is asking
+  for a second read nobody ordered). So a slideshow calls `orb_photo_glance` on its beat, once
+  per photo, and never sets a timer to second-guess it: re-glancing the same photo is a no-op,
+  and `orb_photo_ready()` answers that photo's index the whole way through, quick or sharp. A
+  photo the gallery has never quick-looked costs the glance exactly what a `show` costs — the
+  call is never refused for wanting a quick look the cache does not have.
+- **`orb_photo_swap(i, kind, ms)` animates the promotion (OS v1.9.0+).** It is `orb_photo_show(i)`
+  in every gate, every answer and every side-effect, and one thing more: when the pixels land, the
+  new photo comes in over the old one with `kind` over `ms` instead of snapping. The kinds are the
+  OS's offer — `ORB_PHOTO_TRANS_NONE` (the cut, as today), `_BLEND`, `_SLIDE_L`, `_SLIDE_R`,
+  `_ZOOM` — and `ms` is clamped into `ORB_PHOTO_TRANS_MS_MIN`..`_MS_MAX` (80..1500; a `0` is a cut
+  whatever kind says). The transition belongs to the pull it was posted with: the ask records it,
+  the promotion draws it, so a newer request replaces it, a read that fails promotes nothing, and
+  the OS never fades on its own — a plain `show` or `glance` is always the hard cut. It is one
+  decode like `show`, never two: the cliff is the pair (868 KB, `ORB_PHOTOS_NOROOM` is a retry),
+  and an animated promotion costs no plane and no second read. And a transition is **not a state**:
+  `orb_photo_ready()` answers the new index the moment the promotion is decided, mid-animation or
+  not — polling for the animation to end is not a thing your app has to do.
+- **No card, say so**: with the card down (or in the USB window) `orb_photo_count` answers
+  `ORB_PHOTOS_NOCARD`, which is the state to draw as *"the photos are on the computer"*.
+  A photo already on the glass stays there and `orb_photo_ready` keeps answering its index —
+  the card's absence is `count`'s to tell, and recovery is yours: re-`show` once `count`
+  stops answering `-2` (the OS replays nothing, because the window may have replaced the photo).
+- **`ORB_PHOTOS_NOROOM` is retryable, not an error**: the two planes (868 KB) wanted room
+  the glass pool would not give. Ask again on the next beat — the pair is allocated
+  two-or-zero, so a refusal leaves nothing half-held, and freeing your canvases may be what
+  makes room.
+- **Off the glass, `show` and `ready` answer `ORB_PHOTOS_HIDDEN`** and read nothing, allocate
+  nothing and queue nothing (a slideshow nobody can see costs a card read); `count` and `gen`
+  still answer, so your service beat can keep the list warm and show at the next resume.
+  `orb_photo_nudge(dx, dy)` drifts the photo up to 2 px from centre each way against burn-in;
+  the OS keeps the offset across photos, and a release resets it.
+- **Albums are folders, one level deep (OS v1.9.0+).** `orb_album_count()` answers how many
+  albums the card holds now — 1..16, album 0 always among them — `orb_album_name(i, buf, cap)`
+  copies album i's folder name (the bytes as the card has them; **album 0's name is `""`**, which
+  you spell *"Gallery"*: the OS knows a folder, the app knows an album), and
+  `orb_album_photos(i)` counts the READY rows inside album i. `orb_album_select(i)` points the
+  card at one album: `count`/`show`/`glance`/`ready` then speak that album's numbering — the
+  same walk order, filtered — and `orb_photo_gen` moves on the selection as it moves on the
+  list, so your existing change detector sees both. One selection serves the whole card and
+  every app on it: an album plays at a time, and the select that follows an abandoned read
+  leaves your frozen frame standing until you re-`show`. A select of the album already selected
+  answers OK and moves nothing, `gen` included; a bad index answers `ORB_PHOTOS_RANGE`; the
+  selection falls back to album 0 when a rebuild drops the album or the card moves. An app that
+  never calls these sees exactly what it saw before albums existed, and `name` refusing a cap
+  under the name+1 refuses the bytes whole — never a cut name. A folder whose name the photo
+  rule refuses is not an album: the gallery skips it, tallies it, and its files stay unseen.
+
 ### Kept bodies on the card (OS v1.6.1)
 
 `orb_net_keep(slot)` moves a landed body into one of 24 OS-owned slots, 768 KB of PSRAM
@@ -585,8 +663,12 @@ Best practice:
 - **Expect parks to be slow**. A park is the card's last priority: it stands aside while a
   carousel is open, an app is switching, a theme copies, or an upload runs, and a 200 KB
   write takes about a second. Nothing on the glass depends on it.
-- **Bodies are cache, not storage**. They go 15 minutes after the app leaves the glass, at
-  uninstall, and at every boot, card copies included.
+- **Off the glass, they wait on the card** (OS v1.9, plan §70). When the app is left (another
+  app or Settings opened; the app carousel over it is not leaving), the OS parks every body it
+  holds in PSRAM at once, so the next app has the memory. When the app comes back, its bodies answer `_CARD`: load them as above, with no new
+  fetch. With no usable card they stay in PSRAM and go 15 minutes after the app left.
+- **Bodies are cache, not storage**. They go at uninstall and at every boot, card copies
+  included.
 
 ## Rules the OS enforces
 

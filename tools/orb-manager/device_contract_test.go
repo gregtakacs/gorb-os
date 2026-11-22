@@ -499,7 +499,17 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 	// so is the USB disk row's press from the bench host (debug/usb, the same section), and
 	// the card's frame-file timing (debug/card_bench, radar frames on the card), and the
 	// swap-band trial (debug/swap_band).
-	refused := map[string]bool{"/api/v1/ota": true, "/generate_204": true,
+	// /api/v1/apps/* is the app-route prefix gal5 added (gallery-plan §2.8, docs/specs/gal5-design.md
+	// §2): those routes answer an app's own sandboxed page alone, through the per-boot token in
+	// that page's X-Orb-Page header, so a hub relay could never pass their gate — and must not try.
+	// Since gal7-5 the hub does not try, and the sentence names the shape it chose instead: the
+	// door that exists for a hosted page is /apps/ and /pageapi/ on the EDITOR listener
+	// (pageproxy.go) — scoped by the Host, by the app's own per-launch editor credential, and by
+	// the hub's fresh read of the device's /api/v1/apps/settings row — which dials the device's
+	// routes with the scraped boot token the browser never sees. It is not a relay of this prefix
+	// on this port: that prefix stays refused here, and TestDeviceContractControlPortStillRefusesPageDoor
+	// is the row that proves the refusal and the absence together.
+	refused := map[string]bool{"/api/v1/apps/*": true, "/api/v1/ota": true, "/generate_204": true,
 		"/hotspot-detect.html": true, "/connect/test.php": true,
 		"/api/v1/debug/panic": true, "/api/v1/debug/flights": true,
 		"/api/v1/debug/fx": true, "/api/v1/debug/dial": true,
@@ -507,7 +517,7 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		"/api/v1/debug/map_view": true, "/api/v1/debug/png_bench": true,
 		"/api/v1/debug/live": true, "/api/v1/debug/fill": true, "/api/v1/debug/time": true,
 		"/api/v1/debug/usb": true, "/api/v1/debug/card_bench": true,
-		"/api/v1/debug/swap_band": true}
+		"/api/v1/debug/swap_band": true, "/api/v1/debug/heap": true} // heap: the memory plan's bench reader
 	checked := 0
 	for _, m := range found {
 		uri, method := m[1], strings.ToUpper(m[2])
@@ -953,5 +963,38 @@ func TestFakeInstalledRowsCarryTheIdentityTuple(t *testing.T) {
 	// nothing" and not a refusal.
 	if plain := bySlug["plain"]; plain.EditorCRC != 0 {
 		t.Errorf("an app with no editor reported editor_crc %d, want 0", plain.EditorCRC)
+	}
+}
+
+// 9. The control mux is unchanged. gal7-5 added a door for an app's hosted page, and this
+// is the row that keeps it on the other port: /api/v1/apps/* stays refused by the proxy's
+// allowlist (the refusal named in the table above), a /pageapi/ shape is not something the
+// proxy even parses, and the editor port's two new families answer 404 here — handleIndex,
+// which owns every path the control mux does not claim. The witness that says all of that
+// happened without touching the board is the double's call list: empty by the end.
+func TestDeviceContractControlPortStillRefusesPageDoor(t *testing.T) {
+	s, ip, _, orb := fakeOrbHubWith(t, orbfake.New())
+	before := len(orb.Calls())
+	cases := []struct {
+		what, method, path string
+		want               int
+		say                string
+	}{
+		{"app routes stay refused on the proxy", http.MethodGet, "/orb/" + ip + "/api/v1/apps/gallery/list",
+			http.StatusForbidden, "not one the hub forwards"},
+		{"the page relay is not a proxy shape", http.MethodGet, "/orb/" + ip + "/pageapi/gallery/settings",
+			http.StatusBadRequest, "expected /orb/"},
+		{"the page door is not a control path", http.MethodGet, "/apps/gallery/",
+			http.StatusNotFound, "404"},
+		{"the page relay is not a control path", http.MethodPost, "/pageapi/gallery/settings",
+			http.StatusNotFound, "404"},
+	}
+	for _, c := range cases {
+		rec := gateControlCall(t, s, c.method, c.path, nil, map[string]string{tokenHeader: s.token})
+		gateRefused(t, rec, c.want, c.say, c.what)
+	}
+	if after := len(orb.Calls()); after != before {
+		t.Errorf("the orb saw %d calls across the refused page-door paths, want none: %v",
+			after-before, orb.Calls()[before:])
 	}
 }

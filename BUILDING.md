@@ -51,7 +51,8 @@ first. CI runs the same targets on every pull request. Each piece runs on its ow
 too: `make check-host`, `check-apps`, `check-hub`, `check-editor`.
 
 **In a delegate worker's sandbox, run `make check-sandbox`** (the image is
-`tools/delegate/worker.Dockerfile`: clang 21, Go, ESP-IDF v5.5.6, tzdata). It builds the
+`.delegate/Dockerfile`, built on the host with `delegate build --repo .` and chosen for every
+task on this repo by delegate 0.8.6+: clang 21, Go, ESP-IDF v5.5.6, tzdata). It builds the
 firmware first, then runs everything `check` runs except the suites named in the
 Makefile's `SANDBOX_SKIP`, each printed as SKIP with its reason (an older glibc, a WSL2
 sanitizer flake). Nothing is weakened: `make check` stays the full gate, run on the host

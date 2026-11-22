@@ -1,6 +1,8 @@
 package orbnet
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -145,8 +147,9 @@ const (
 	AppCapLocation = 1 << 9 // flight-tracker §6.4: the OS home location
 	AppCapRing     = 1 << 10 // §64.1 / ring-design: the OS ring any app may set (CAP_RING = 10)
 	AppCapPress    = 1 << 11 // §64.13 / alerts-design: a plain press the OS lends (CAP_PRESS = 11)
+	AppCapPhotos   = 1 << 12 // gallery-plan §2.3: the gallery's photos, the way the app sees them (CAP_PHOTOS = 12)
 
-	appCapOwnerAll = AppCapPower | AppCapNet | AppCapSDRead | AppCapThemes | AppCapSound | AppCapLocation | AppCapRing | AppCapPress
+	appCapOwnerAll = AppCapPower | AppCapNet | AppCapSDRead | AppCapThemes | AppCapSound | AppCapLocation | AppCapRing | AppCapPress | AppCapPhotos
 )
 
 // AppCapNames is orbapp.CAP_OWNER in orb_cap_t order, so a caps value names itself the
@@ -163,6 +166,7 @@ var AppCapNames = []struct {
 	{AppCapLocation, "location"},
 	{AppCapRing, "ring"},
 	{AppCapPress, "press"},
+	{AppCapPhotos, "photos"},
 }
 
 // AppContainer is one .orbapp's identity: what the hub shows an operator, and the fields
@@ -196,10 +200,14 @@ type AppContainer struct {
 	Version string `json:"version,omitempty"`
 
 	// EditorSize is the region's byte count, and 0 is the honest answer for an app that
-	// ships no editor. Presence is what the Themes face asks. The hub serves the region
-	// and the dial never installs it, so a container can legitimately carry an editor
-	// this dial would not know what to do with.
+	// ships no region at all. Presence is what the Themes face asks, and since gal46 a
+	// region's size is only half of that question: G5 put a page in the same region, so
+	// an app can carry bytes and still have nothing to edit. editorHeld is the whole
+	// answer, worked once in ParseApp from the region's own member names; HasEditor reads
+	// it back. The hub serves the region and the dial never installs it, so a container
+	// can legitimately carry an editor this dial would not know what to do with.
 	EditorSize uint32 `json:"editor_size"`
+	editorHeld bool
 	// EditorOff is the region's byte offset inside the file — the header's own
 	// word, exposed so a host caller can slice the region out of a container it
 	// has already parsed. ParseApp refuses a range that runs past the file.
@@ -217,8 +225,38 @@ type AppContainer struct {
 // is to make that app's themes (D48: one app per theme).
 func (a *AppContainer) HasThemes() bool { return a.Caps&AppCapThemes != 0 || a.HasEditor() }
 
-// HasEditor reports whether the container carries an authoring payload.
-func (a *AppContainer) HasEditor() bool { return a.EditorSize > 0 }
+// HasEditor reports whether the container carries an authoring payload — and, since gal46,
+// whether that payload is one at all. A region's size is not the answer any more: G5 put an
+// app's web page in the same region, so Gallery ships 14,711 B of page and nothing to edit.
+// The rule is the hub's own serveEditor rule, stated once here and mirrored by the dial's
+// orb_page_editor_has: the region is an editor when it carries an editor entry.
+func (a *AppContainer) HasEditor() bool { return a.editorHeld }
+
+// RegionHasEditor is that one rule, exported for the callers that hold a region's bytes
+// rather than a parsed container: the extractor, which files a page-only region `no-editor`
+// with a different sentence than it files an empty one, and the dial's own mirror of this
+// answer. The region is a zip; the entry that makes it an editor is a root `editor.json`, or
+// a root `index.html` with no manifest at all — exactly what serveEditor opens, and NOT
+// `page/index.html`, which is a page. An empty or unreadable region has no editor.
+func RegionHasEditor(region []byte) bool {
+	if len(region) == 0 {
+		return false
+	}
+	zr, err := zip.NewReader(bytes.NewReader(region), int64(len(region)))
+	if err != nil {
+		return false
+	}
+	manifest, page := false, false
+	for _, f := range zr.File {
+		switch f.Name {
+		case "editor.json":
+			manifest = true
+		case "index.html":
+			page = true
+		}
+	}
+	return manifest || page
+}
 
 // CapNames lists the declared owner caps in orb_cap_t order, as the device's own
 // disclosure string lists them.
@@ -330,7 +368,7 @@ func ParseApp(body []byte) (*AppContainer, error) {
 	}
 	caps := w(appWCaps)
 	if caps&^appCapOwnerAll != 0 {
-		return nil, fmt.Errorf("orbnet: header caps 0x%X are not a legal declaration — owner caps only (power, net, sd_read, themes, sound, location, ring, press), and nothing at or above CAP_N",
+		return nil, fmt.Errorf("orbnet: header caps 0x%X are not a legal declaration — owner caps only (power, net, sd_read, themes, sound, location, ring, press, photos), and nothing at or above CAP_N",
 			caps)
 	}
 	// app_id is sha256(slug)'s first four bytes big-endian, and the one cheap defence
@@ -353,16 +391,22 @@ func ParseApp(body []byte) (*AppContainer, error) {
 	// A declared region has to actually be in the file. This is the check the dial performs
 	// by streaming and the hub can perform for free off a length it already holds, and it
 	// is the one that separates "truncated in transit" from "authored wrong".
-	if off := w(appWEditOff); edSize > 0 && int64(off)+int64(edSize) > int64(len(body)) {
+	edOff := w(appWEditOff)
+	if edSize > 0 && int64(edOff)+int64(edSize) > int64(len(body)) {
 		return nil, fmt.Errorf("orbnet: header names a %d B editor region at %d and the file ends at %d B — re-copy it",
-			edSize, off, len(body))
+			edSize, edOff, len(body))
 	}
+	// gal46: the region's bytes answer a question its size cannot — whether what it holds is
+	// an editor or a page. Worked here, once, and the range check above is what makes this
+	// slice safe. The region's own checksum is AppEditorRegion's and the door's business, not
+	// this one: presence is a fact about the header's named bytes either way.
+	edHeld := edSize > 0 && RegionHasEditor(body[edOff:int(edOff)+int(edSize)])
 	return &AppContainer{
 		Slug: slug, Title: title, Caps: caps,
 		Serial: w(appWSerial), Baked: w(appWBakedMs),
 		ABI: abi, ABIMin: lo, ABIMax: hi, Format: w(appWFormat), AppID: w(appWAppID),
 		GeomCRC: w(appWGeomCRC), CodeCRC: w(appWCodeCRC), CodeSize: w(appWCodeSize),
-		EditorCRC: w(appWEditCRC), EditorSize: edSize,
+		EditorCRC: w(appWEditCRC), EditorSize: edSize, editorHeld: edHeld,
 		Version: version,
 		// EditorOff mirrors the firmware's header word so a host caller (the
 		// library-freshness test) can slice the region out of a file without

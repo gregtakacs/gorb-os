@@ -16,13 +16,23 @@
 
 #include "esp_attr.h"   /* RTC_NOINIT_ATTR */
 #include "esp_cpu_utils.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_memory_utils.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_debug_helpers.h"
+#include "esp_private/freertos_debug.h"   /* uxTaskGetSnapshotAll: every task at the panic */
 #include "esp_private/panic_internal.h"
 #include "xtensa_context.h"
 
-#define PANIC_MAGIC 0x4f524250u   /* "ORBP" */
+#define PANIC_MAGIC 0x4f524251u   /* "ORBQ": the record grew (2026-11-20), an old one reads as none */
 #define BOOT_MAGIC  0x4f524242u   /* "ORBB" */
 #define PANIC_BT    12            /* frames kept; ~11 B each in the status reply */
+#define PANIC_CODE  12            /* code-looking words found on the faulting stack */
+#define PANIC_SCAN  256           /* words of that stack looked at, from sp up */
+#define PANIC_TASKS 28            /* every task at the panic: name, stack start, end, saved sp */
 
 typedef struct {
     uint32_t magic;
@@ -35,8 +45,26 @@ typedef struct {
     char     reason[32];          /* IDF's own words: "abort() was called", "StoreProhibited" */
     uint32_t n_bt;
     uint32_t bt[PANIC_BT];
+    /* 2026-11-20 (Gold crash-looping ~4 s after boot, PC and A0 both garbage, the backtrace
+     * "CORRUPTED" after one frame): what names the culprit when the walk cannot — the task
+     * that was running, where its stack starts, the raw return address and stack pointer, the
+     * code addresses still lying on its stack, and the last memory sample before the fault. */
+    char     task[16];
+    uint32_t stk_start;           /* pxTaskGetStackStart: sp below it is an overflow */
+    uint32_t a0, sp;
+    uint32_t n_code;
+    uint32_t code[PANIC_CODE];
+    uint32_t heap_free, heap_min, heap_largest, heap_at_ms;   /* internal RAM, last sample */
+    /* Every task: two stacks that overlap, or a frame of one task inside another's stack, is
+     * the shape a use-after-free of a stack takes (2026-11-20: SD driver frames on orbserial's). */
+    uint32_t n_tasks;
+    struct { char name[12]; uint32_t start, end, top; } tasks[PANIC_TASKS];
     uint32_t sum;
 } panic_rec_t;
+
+/* The last internal-RAM sample, written by orb_panic_note_heap() (a once-a-minute timer and
+ * whoever else samples), read by the hook. Plain words: a torn read costs one stale number. */
+static volatile uint32_t s_hfree, s_hmin, s_hlargest, s_hat_ms;
 
 typedef struct {
     uint32_t magic;
@@ -89,9 +117,64 @@ void __wrap_esp_panic_handler(panic_info_t *info)
         r->bt[r->n_bt++] = esp_cpu_process_stack_pc(f.pc);
         while (r->n_bt < PANIC_BT && f.next_pc != 0 && esp_backtrace_get_next_frame(&f))
             r->bt[r->n_bt++] = esp_cpu_process_stack_pc(f.pc);
+        r->a0 = (uint32_t)xt->a0;
+        r->sp = (uint32_t)xt->a1;
+    } else {
+        r->a0 = r->sp = 0;
+    }
+    /* The task, by its name; its stack's start, so an sp below it reads as an overflow. */
+    r->task[0] = '\0';
+    r->stk_start = 0;
+    TaskHandle_t t = xTaskGetCurrentTaskHandleForCore((BaseType_t)info->core);
+    if (t) {
+        const char *nm = pcTaskGetName(t);
+        size_t j = 0;
+        if (nm) for (; j < sizeof r->task - 1 && nm[j]; j++) r->task[j] = nm[j];
+        r->task[j] = '\0';
+        r->stk_start = (uint32_t)(uintptr_t)pxTaskGetStackStart(t);
+    }
+    /* The code addresses still on the stack, from sp up: when the frame chain is smashed these
+     * are the callers that were there, newest first. Only a word-aligned sp in RAM is read. */
+    r->n_code = 0;
+    const uint32_t *w = (const uint32_t *)(uintptr_t)r->sp;
+    if (r->sp && !(r->sp & 3u) && (esp_ptr_internal(w) || esp_ptr_external_ram(w))) {
+        for (uint32_t k = 0; k < PANIC_SCAN && r->n_code < PANIC_CODE; k++) {
+            if (!(esp_ptr_internal(w + k) || esp_ptr_external_ram(w + k))) break;
+            const uint32_t v = esp_cpu_process_stack_pc(w[k]);
+            /* code only: IRAM or flash text, never a PSRAM data pointer */
+            if ((v >= 0x40370000u && v < 0x403E0000u) || (v >= 0x42000000u && v < 0x44000000u))
+                r->code[r->n_code++] = v;
+        }
+    }
+    r->heap_free = s_hfree; r->heap_min = s_hmin; r->heap_largest = s_hlargest; r->heap_at_ms = s_hat_ms;
+    TaskSnapshot_t snap[PANIC_TASKS];
+    UBaseType_t tcbsz = 0;
+    const UBaseType_t nt = uxTaskGetSnapshotAll(snap, PANIC_TASKS, &tcbsz);
+    r->n_tasks = 0;
+    for (UBaseType_t q = 0; q < nt && q < PANIC_TASKS; q++) {
+        TaskHandle_t h = (TaskHandle_t)snap[q].pxTCB;
+        const char *nm = h ? pcTaskGetName(h) : NULL;
+        size_t j = 0;
+        if (nm) for (; j < sizeof r->tasks[0].name - 1 && nm[j]; j++) r->tasks[r->n_tasks].name[j] = nm[j];
+        r->tasks[r->n_tasks].name[j] = '\0';
+        r->tasks[r->n_tasks].start = h ? (uint32_t)(uintptr_t)pxTaskGetStackStart(h) : 0;
+        r->tasks[r->n_tasks].end   = (uint32_t)(uintptr_t)snap[q].pxEndOfStack;
+        r->tasks[r->n_tasks].top   = (uint32_t)(uintptr_t)snap[q].pxTopOfStack;
+        r->n_tasks++;
     }
     r->sum = rec_sum(r);
     __real_esp_panic_handler(info);
+}
+
+/* Once a minute: the internal-RAM line a slow leak shows up in, and the sample a panic keeps. */
+static void heap_tick(void *arg)
+{
+    (void)arg;
+    orb_panic_note_heap();
+    ESP_LOGI("heapmin", "internal free %lu min %lu largest %lu | psram free %lu largest %lu",
+             (unsigned long)s_hfree, (unsigned long)s_hmin, (unsigned long)s_hlargest,
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
 }
 
 void orb_panic_boot(void)
@@ -101,8 +184,33 @@ void orb_panic_boot(void)
         s_boot.count = 0;
     }
     s_boot.count++;
-    s_rec_ok = s_rec.magic == PANIC_MAGIC && s_rec.n_bt <= PANIC_BT &&
+    s_rec_ok = s_rec.magic == PANIC_MAGIC && s_rec.n_bt <= PANIC_BT && s_rec.n_code <= PANIC_CODE && s_rec.n_tasks <= PANIC_TASKS &&
                s_rec.sum == rec_sum(&s_rec) && s_rec.boot < s_boot.count;
+    orb_panic_note_heap();
+    static esp_timer_handle_t tm;
+    const esp_timer_create_args_t a = { .callback = heap_tick, .name = "heapmin" };
+    if (!tm && esp_timer_create(&a, &tm) == ESP_OK) esp_timer_start_periodic(tm, 60ull * 1000 * 1000);
+}
+
+/* The task the panic that ended the LAST boot happened in, or false when this boot did not
+ * come out of a recorded panic (no record, or an older one the record outlived). */
+bool orb_panic_last_task(char *out, size_t cap)
+{
+    if (!cap) return false;
+    out[0] = '\0';
+    if (!s_rec_ok || s_boot.count - s_rec.boot != 1) return false;
+    size_t j = 0;
+    for (; j < cap - 1 && j < sizeof s_rec.task && s_rec.task[j]; j++) out[j] = s_rec.task[j];
+    out[j] = '\0';
+    return j > 0;
+}
+
+void orb_panic_note_heap(void)
+{
+    s_hfree    = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_hmin     = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_hlargest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_hat_ms   = (uint32_t)(esp_timer_get_time() / 1000);
 }
 
 static const char *kind_name(uint32_t k)
@@ -142,6 +250,35 @@ int orb_panic_json(char *out, size_t cap)
                      (unsigned)s_rec.vaddr);
     for (uint32_t i = 0; i < s_rec.n_bt && n > 0 && (size_t)n < cap; i++)
         n += snprintf(out + n, cap - (size_t)n, i ? " 0x%08x" : "0x%08x", (unsigned)s_rec.bt[i]);
+    char task[sizeof s_rec.task];
+    k = 0;
+    for (size_t i = 0; i < sizeof s_rec.task && s_rec.task[i]; i++) {
+        const char c = s_rec.task[i];
+        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') task[k++] = c;
+    }
+    task[k] = '\0';
+    if (n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n,
+                      "\",\"task\":\"%s\",\"stk_start\":\"0x%08x\",\"a0\":\"0x%08x\",\"sp\":\"0x%08x\","
+                      "\"overflow\":%s,\"heap\":{\"free\":%u,\"min\":%u,\"largest\":%u,\"at_ms\":%u},\"code\":\"",
+                      task, (unsigned)s_rec.stk_start, (unsigned)s_rec.a0, (unsigned)s_rec.sp,
+                      (s_rec.stk_start && s_rec.sp && s_rec.sp < s_rec.stk_start) ? "true" : "false",
+                      (unsigned)s_rec.heap_free, (unsigned)s_rec.heap_min, (unsigned)s_rec.heap_largest,
+                      (unsigned)s_rec.heap_at_ms);
+    for (uint32_t i = 0; i < s_rec.n_code && n > 0 && (size_t)n < cap; i++)
+        n += snprintf(out + n, cap - (size_t)n, i ? " 0x%08x" : "0x%08x", (unsigned)s_rec.code[i]);
+    if (n > 0 && (size_t)n < cap) n += snprintf(out + n, cap - (size_t)n, "\",\"tasks\":\"");
+    for (uint32_t i = 0; i < s_rec.n_tasks && n > 0 && (size_t)n < cap; i++) {
+        char tn[sizeof s_rec.tasks[0].name];
+        size_t m = 0;
+        for (size_t c = 0; c < sizeof tn - 1 && s_rec.tasks[i].name[c]; c++) {
+            const char ch = s_rec.tasks[i].name[c];
+            if (ch > 0x20 && ch < 0x7f && ch != '"' && ch != '\\') tn[m++] = ch;
+        }
+        tn[m] = '\0';
+        n += snprintf(out + n, cap - (size_t)n, "%s%s:%x-%x@%x", i ? " " : "", tn,
+                      (unsigned)s_rec.tasks[i].start, (unsigned)s_rec.tasks[i].end, (unsigned)s_rec.tasks[i].top);
+    }
     if (n > 0 && (size_t)n < cap) n += snprintf(out + n, cap - (size_t)n, "\"},");
     if (n < 0 || (size_t)n >= cap) {
         out[0] = '\0';

@@ -59,7 +59,8 @@ int32_t  orb_map_mark(int app_slot, int32_t h, int i, orb_map_markrec_t *out);
 int32_t  orb_map_project(int app_slot, int32_t h, int32_t lat_e6, int32_t lon_e6, int32_t *x, int32_t *y);
 void     orb_map_close(int app_slot, int32_t h);
 void     orb_map_release_app(int app_slot);
-void     orb_map_note_glass(int app_slot, bool on_glass, int64_t now_us);
+/* covered: under the app carousel, where a READY view keeps its raster (owner, 2026-11-21) */
+void     orb_map_note_glass(int app_slot, bool on_glass, bool covered, int64_t now_us);
 /* Everything the app holds here, now (orb_app_want_room): its views close, its files go. */
 void     orb_map_drop(int app_slot);
 

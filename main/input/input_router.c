@@ -52,6 +52,17 @@ static lv_timer_t      *s_poll_timer;
  * stable, so a posted pointer cannot go stale under the poll. */
 static volatile const orb_app_t *s_requested;
 
+/* §68 (owner, 2026-11-20): the idle app. s_idle_up while the OS put it on the glass, with the
+ * app it came from to go back to; the motion count it was put up at; s_idle_switching marks the
+ * idle machinery's own switches, so any other switch ends the idle state. s_page_ms is the last
+ * phone-page request (httpd task, a 32-bit store): the rotation and the idle app hold off
+ * PAGE_HOLD_MS after it. */
+static const orb_app_t *s_idle_from;
+static bool             s_idle_up, s_idle_switching;
+static uint32_t         s_idle_moves;
+static volatile uint32_t s_page_ms;
+#define PAGE_HOLD_MS    60000u
+
 /* Synthetic knob events queued by input_router_inject() -- see the header for
  * why. Merged into the real detent/press streams below rather than handled
  * separately, so an injected gesture travels the identical code path a finger
@@ -264,6 +275,11 @@ static esp_err_t set_screen(const orb_app_t *app, bool load)
     }
     const orb_app_t *previous = s_current;
     s_current = app;
+    if (s_idle_up && !s_idle_switching) {           /* §68: any other switch ends the idle state */
+        s_idle_up = false;
+        s_idle_from = NULL;
+        idle_dim_watch_motion(false);
+    }
 
     /* M1 of the app platform plan (docs/app-platform-plan.md §8): what it costs to
      * point the compositor at a different already-resident view decides whether app
@@ -428,11 +444,66 @@ static bool tap_gate(bool pressed, int64_t press_us, int32_t delta, int32_t push
 /* Runs on the LVGL task (created via lv_timer), so widget calls are legal here. */
 /* §59: the rotation. Quiet means no knob event and no screen switch since s_quiet_from;
  * the decision is orb_rotation_pick's, over the carousel's own walk. */
+static uint32_t ms_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+/* §68: a phone page in use holds the rotation and the idle app off (and the stamp is never 0) */
+static bool page_held(void)
+{
+    const uint32_t p = s_page_ms;
+    return p != 0 && (uint32_t)(ms_now() - p) < PAGE_HOLD_MS;
+}
+
+void input_router_page_activity(const char *slug, bool entry)
+{
+    const uint32_t now = ms_now();
+    s_page_ms = now ? now : 1;
+    idle_dim_activity("page");                      /* a dimmed glass wakes for its user */
+    if (!entry || !slug) return;
+    const orb_app_t *a = orb_app_find_slug(slug);
+    if (a && a->installed && a->kind == ORB_APP_KIND_APP && a != s_current)
+        input_router_request(a);                    /* §68 rule 5: the page's app on the glass */
+}
+
+/* §68: the idle app's half of the poll. The switch up happens once the orb has been idle the
+ * timeout, from an app, with no page in use. It is not a touch (owner, 2026-11-21: "idle app
+ * should come up at the idle brightness, swapping to it should not constitute an action"): with
+ * the dim on, it waits for the glass to have dimmed and arrives at the idle level; with the dim
+ * off (the owner's switch) it arrives lit. The switch back is the knob's or motion's, dimmed or
+ * not, in poll_timer_cb, and that one is a touch. */
+static void idle_poll(void)
+{
+    orb_rotation_t r;
+    orb_rotation_get(&r);
+    const orb_app_t *idle = r.idle[0] ? orb_app_find_slug(r.idle) : NULL;
+    if (idle && (!idle->installed || idle->kind != ORB_APP_KIND_APP)) idle = NULL;   /* rule 4 */
+    if (!idle || s_idle_up || !s_current || s_current->kind != ORB_APP_KIND_APP) return;
+    uint32_t to = idle_dim_timeout_s() * 1000u;
+    if (to == 0) to = 600000u;                      /* the dim compiled out: the Kconfig default */
+    if (!orb_rotation_idle_due(idle->slug, s_current->slug, idle_dim_ms_since_touch(), to,
+                               page_held()))
+        return;
+    /* the dim falls due at the same timeout and lands at the dimmer's 1 Hz tick: wait for it, so
+     * the idle app never shows lit first */
+    if (idle_dim_enabled() && !idle_dim_dimmed()) return;
+    const orb_app_t *from = s_current;
+    s_idle_switching = true;
+    const esp_err_t e = input_router_show(idle);
+    s_idle_switching = false;
+    if (e != ESP_OK) return;                        /* refused (a theme store): next poll asks again */
+    s_idle_from = from;
+    s_idle_up = true;
+    s_idle_moves = idle_dim_moves();
+    idle_dim_watch_motion(true);                    /* not a touch: the glass stays at the idle level */
+    ESP_LOGI(TAG, "idle: %s -> %s (the idle app, %s)", from->slug, idle->slug,
+             idle_dim_dimmed() ? "dimmed" : "lit: the dim is off");
+}
+
 static void rotation_poll(int64_t now)
 {
     orb_rotation_t r;
     orb_rotation_get(&r);
     if (!r.on || !s_current || s_current->kind != ORB_APP_KIND_APP) return;
+    if (page_held()) { s_quiet_from = now; return; }    /* §68: a page in use holds it off */
     const char *walk[ORB_ROTATION_MAX + 4];
     const orb_app_t *row[ORB_ROTATION_MAX + 4];
     int n = 0, cur = -1;
@@ -521,6 +592,30 @@ static void poll_timer_cb(lv_timer_t *timer)
      * file, knows whose view the card is (C6). */
     if (orb_app_share_gate(pressed || lpress)) return;
 
+    /* §68: the idle app is up and the knob or a pick-up says somebody is here: back to the app
+     * it came from, and that touch is spent on the switch alone (rule 3) — this poll's knob
+     * events are dropped with it. */
+    if (s_idle_up && (delta || pressed || lpress || push || push_end || idle_dim_moves() != s_idle_moves)) {
+        const orb_app_t *back = s_idle_from;
+        s_idle_up = false;
+        s_idle_from = NULL;
+        idle_dim_watch_motion(false);
+        /* The switch back is a touch, whatever caused it: a knob event already told the dimmer,
+         * but a pick-up under the lit glass does not stamp it, and the orb still read idle the
+         * whole timeout — the next poll put the idle app straight back up (owner, Gold
+         * 2026-11-20: "flips back to the clock but immediately blanks and goes back"). */
+        idle_dim_activity("back from the idle app");
+        if (back && back->installed && back != s_current) {
+            orb_carousel_cancel();
+            disarm_all();
+            s_idle_switching = true;
+            (void)input_router_show(back);
+            s_idle_switching = false;
+            ESP_LOGI(TAG, "idle: back to %s", back->slug);
+        }
+        return;
+    }
+
 #if CONFIG_ORB_DEBUG_HTTP
     /* The transition bench (/api/v1/debug/fx) borrows the glass for one run and
      * hands it back verbatim; it runs here because the frames must come from
@@ -554,7 +649,10 @@ static void poll_timer_cb(lv_timer_t *timer)
      * carousel shut. */
     theme_strip_service();
     orb_theme_service();                 /* theme-cache-plan ruling 7: a card that came (back) */
-    if (!delta && !pressed && !lpress && !orb_strip_active() && !theme_strip_active()) rotation_poll(now);
+    if (!delta && !pressed && !lpress && !orb_strip_active() && !theme_strip_active()) {
+        rotation_poll(now);
+        idle_poll();                         /* §68: the idle app, the rotation's other mode */
+    }
 
     /* §61: the theme carousel, likewise: the knob is its own while it is up. */
     if (theme_strip_active()) {

@@ -234,8 +234,8 @@ static bool stream_down(const uint8_t *z, uint32_t zn, const uint16_t *sq, int s
             ok = true;
         }
     }
-    heap_caps_free(acc);
-    heap_caps_free(row);
+    orb_glass_free(acc);
+    orb_glass_free(row);
     return ok;
 }
 
@@ -254,7 +254,7 @@ static bool read_preview(job_t *j, uint16_t *thumb, uint16_t *hi, bool *gone, bo
     if (!z && !keep_reading(j, 0, 0)) { *gone = true; return false; }
     if (z) {
         const bool ok = zs <= W && stream_down(z, zn, NULL, zs, thumb, hi);
-        heap_caps_free(z);
+        orb_glass_free(z);
         if (!ok) { ESP_LOGW(TAG, "%s: %u B did not stream down", j->id, (unsigned)zn); *mem = true; }
         return ok;
     }
@@ -621,7 +621,7 @@ static bool frame(void)
 static void free_all(void)
 {
     for (int i = 0; s_it && i < s_n; i++) orb_glass_free(s_it[i].thumb);
-    heap_caps_free(s_it);
+    orb_glass_free(s_it);
     s_it = NULL;
     s_n = 0;
     /* The loader may still be inflating into these: then they wait for it. */
@@ -635,7 +635,7 @@ static void free_all(void)
     s_hi_failed = -1;
     orb_glass_free(s_back);
     s_back = NULL;
-    for (int k = 0; k < NAMES; k++) { heap_caps_free(s_names[k].a); s_names[k].a = NULL; }
+    for (int k = 0; k < NAMES; k++) { orb_glass_free(s_names[k].a); s_names[k].a = NULL; }
 }
 
 bool theme_strip_active(void) { return s_open; }

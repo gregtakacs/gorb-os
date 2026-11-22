@@ -1,0 +1,70 @@
+{
+  "name": "gal5",
+  "repo": "../..",
+  "base": "gal5",
+  "retries": 2,
+  "steps": [
+    {
+      "name": "gal5-1-rules-and-zip",
+      "spec": "docs/specs/gal5-1-rules-and-zip.md",
+      "hard": true,
+      "scope": [
+        "main/page/orb_page_rules.h",
+        "main/page/orb_page_rules.c",
+        "main/page/orb_page_zip.h",
+        "main/page/orb_page_zip.c",
+        "tools/host_page_test.py",
+        "main/CMakeLists.txt"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_page_test.py > /tmp/gal5_1h.log 2>&1 && p=$(grep -oE '[0-9]+ passed, 0 failed' /tmp/gal5_1h.log | tail -1 | cut -d' ' -f1) && [ \"${p:-0}\" -ge 250 ] && python3 tools/host_page_test.py --mutations > /tmp/gal5_1m.log 2>&1 && ! grep -q MISSED /tmp/gal5_1m.log && grep -oE 'mutants caught [0-9]+/[0-9]+' /tmp/gal5_1m.log | tail -1 | awk -F'[ /]' '{exit !($3==$4 && $4>=30)}' && ( for t in T-traversal T-zip-lies T-token-shape; do grep -q \"$t\" /tmp/gal5_1h.log || { echo \"missing $t\"; exit 1; }; done ) && grep -q 'page/orb_page_zip.c' main/CMakeLists.txt && grep -q 'page/orb_page_rules.c' main/CMakeLists.txt && git diff --exit-code gal5 -- main/net main/app apps tools/orb-manager && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal5_1b0.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_1b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/gal5_1c.log 2>&1 && idf.py -B /tmp/gal5-build -D SDKCONFIG=/tmp/gal5-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal5_1b.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_1b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal5-2-page-server",
+      "spec": "docs/specs/gal5-2-page-server.md",
+      "hard": true,
+      "read": [
+        "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-internal-ram-under-clock.md"
+      ],
+      "scope": [
+        "main/page/orb_page.h",
+        "main/page/orb_page.c",
+        "main/page/orb_page_os.h",
+        "main/page/orb_page_os.c",
+        "main/app/orb_app_install.h",
+        "main/app/orb_app_install.c",
+        "main/CMakeLists.txt",
+        "tools/host_page_test.py",
+        "tools/host_orbapp_install_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_page_test.py > /tmp/gal5_2h.log 2>&1 && p=$(grep -oE '[0-9]+ passed, 0 failed' /tmp/gal5_2h.log | tail -1 | cut -d' ' -f1) && [ \"${p:-0}\" -ge 400 ] && python3 tools/host_page_test.py --mutations > /tmp/gal5_2m.log 2>&1 && ! grep -q MISSED /tmp/gal5_2m.log && grep -oE 'mutants caught [0-9]+/[0-9]+' /tmp/gal5_2m.log | tail -1 | awk -F'[ /]' '{exit !($3==$4 && $4>=60)}' && ( for t in T-b-calls-a T-no-token T-foreign-origin T-token-shape T-os-null-origin T-os-unchanged T-preflight-scope T-csp-everywhere T-redirect-opaque T-traversal T-other-app T-zip-lies T-card-503 T-not-installed T-stale-token T-big-body T-pieces T-gzip T-registry T-echo; do grep -q \"$t\" /tmp/gal5_2h.log || { echo \"missing $t\"; exit 1; }; done ) && grep -q 'orb_app_region_pread' main/app/orb_app_install.h && grep -q 'page/orb_page.c' main/CMakeLists.txt && grep -q 'page/orb_page_os.c' main/CMakeLists.txt && git diff --exit-code delegate/gal5-1-rules-and-zip -- main/net apps tools/orb-manager && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal5_2b0.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_2b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/gal5_2c.log 2>&1 && idf.py -B /tmp/gal5-build -D SDKCONFIG=/tmp/gal5-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal5_2b.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_2b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal5-3-wire-httpd",
+      "spec": "docs/specs/gal5-3-wire-httpd.md",
+      "hard": true,
+      "read": [
+        "/home/greg/.claude/projects/-home-greg-docker-Projects/memory/gorb-os-orb-page-is-settings.md"
+      ],
+      "scope": [
+        "main/net/orb_net.c",
+        "main/net/settings.html",
+        "tools/host_page_test.py",
+        "tools/host_settings_page_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_page_test.py > /tmp/gal5_3h.log 2>&1 && p=$(grep -oE '[0-9]+ passed, 0 failed' /tmp/gal5_3h.log | tail -1 | cut -d' ' -f1) && [ \"${p:-0}\" -ge 400 ] && python3 tools/host_page_test.py --mutations > /tmp/gal5_3m.log 2>&1 && ! grep -q MISSED /tmp/gal5_3m.log && grep -oE 'mutants caught [0-9]+/[0-9]+' /tmp/gal5_3m.log | tail -1 | awk -F'[ /]' '{exit !($3==$4 && $4>=68)}' && ( for t in T-b-calls-a T-no-token T-foreign-origin T-token-shape T-os-null-origin T-os-unchanged T-preflight-scope T-csp-everywhere T-redirect-opaque T-traversal T-other-app T-zip-lies T-card-503 T-not-installed T-stale-token T-big-body T-pieces T-gzip T-registry T-echo W-matcher W-last-four W-gate-all W-init-seal W-ceiling W-no-cors-in-net W-page-key W-open-button; do grep -q \"$t\" /tmp/gal5_3h.log || { echo \"missing $t\"; exit 1; }; done ) && python3 tools/host_settings_page_test.py > /tmp/gal5_3s.log 2>&1 && python3 tools/host_tz_test.py > /tmp/gal5_3t.log 2>&1 && grep -q 'httpd_uri_match_wildcard' main/net/orb_net.c && ! grep -q 'Access-Control-' main/net/orb_net.c && git diff --exit-code delegate/gal5-2-page-server -- main/page main/app apps tools/orb-manager && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal5_3b0.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_3b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/gal5_3c.log 2>&1 && idf.py -B /tmp/gal5-build -D SDKCONFIG=/tmp/gal5-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal5_3b.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_3b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    },
+    {
+      "name": "gal5-4-sdk-page",
+      "spec": "docs/specs/gal5-4-sdk-page.md",
+      "hard": false,
+      "scope": [
+        "apps/sdk/orbsdk.py",
+        "apps/README.md",
+        "tests/fixtures/pagefix/**",
+        "tools/host_sdk_page_test.py",
+        "tools/host_page_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_sdk_page_test.py > /tmp/gal5_4sh.log 2>&1 && p=$(grep -oE '[0-9]+ passed, 0 failed' /tmp/gal5_4sh.log | tail -1 | cut -d' ' -f1) && [ \"${p:-0}\" -ge 1 ] && python3 tools/host_sdk_page_test.py --mutations > /tmp/gal5_4sm.log 2>&1 && ! grep -q MISSED /tmp/gal5_4sm.log && grep -oE 'mutants caught [0-9]+/[0-9]+' /tmp/gal5_4sm.log | tail -1 | awk -F'[ /]' '{exit !($3==$4 && $4>=15)}' && python3 tools/host_page_test.py > /tmp/gal5_4h.log 2>&1 && p=$(grep -oE '[0-9]+ passed, 0 failed' /tmp/gal5_4h.log | tail -1 | cut -d' ' -f1) && [ \"${p:-0}\" -ge 400 ] && python3 tools/host_page_test.py --mutations > /tmp/gal5_4m.log 2>&1 && ! grep -q MISSED /tmp/gal5_4m.log && grep -oE 'mutants caught [0-9]+/[0-9]+' /tmp/gal5_4m.log | tail -1 | awk -F'[ /]' '{exit !($3==$4 && $4>=68)}' && grep -q T-sdk-region /tmp/gal5_4h.log && rm -rf /tmp/pagefix-out && python3 apps/sdk/orbsdk.py pack tests/fixtures/pagefix -o /tmp/pagefix-out > /tmp/gal5_4p.log 2>&1 && test -s /tmp/pagefix-out/pagefix.orbapp && python3 apps/sdk/orbsdk.py inspect /tmp/pagefix-out/pagefix.orbapp > /tmp/gal5_4i.log 2>&1 && python3 tools/make_factory_apps.py --check > /tmp/gal5_4f.log 2>&1 && python3 tools/host_sdk_editor_test.py > /tmp/gal5_4e.log 2>&1 && git diff --exit-code delegate/gal5-3-wire-httpd -- main tools/orb-manager tools/make_factory_apps.py apps/clock apps/flights apps/weather apps/pomodoro apps/radar apps/color_picker && { . /opt/esp/esp-idf/export.sh >/dev/null 2>&1; mkdir -p /tmp/idf-tools && for f in /opt/esp/tools/*; do ln -sfn \"$f\" /tmp/idf-tools/; done; export IDF_TOOLS_PATH=/tmp/idf-tools; idf.py build > /tmp/gal5_4b0.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_4b0.log && make check-host PYTHON=/usr/bin/python3 > /tmp/gal5_4c.log 2>&1 && idf.py -B /tmp/gal5-build -D SDKCONFIG=/tmp/gal5-build/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults build > /tmp/gal5_4b.log 2>&1 && grep -q 'Project build complete' /tmp/gal5_4b.log && (git diff --quiet dependencies.lock || git checkout -- dependencies.lock) && test -z \"$(git status --porcelain -- dependencies.lock)\"; }"
+    }
+  ]
+}

@@ -948,7 +948,9 @@ func TestOrbHeadlinePaintsFromOneDoor(t *testing.T) {
 			t.Errorf("%s changes what the headline shows without repainting it", sig)
 		}
 	}
-	if !strings.Contains(tabs, "paintOrbHead()") {
+	// The orb's page names the orb now (plan §67.11); a rename from tabs.js, should one come
+	// back, still repaints the headline.
+	if strings.Contains(tabs, `"/api/v1/name"`) && !strings.Contains(tabs, "paintOrbHead()") {
 		t.Error("tabs.js renames the board without repainting the headline")
 	}
 	if strings.Contains(tabs, sel) {

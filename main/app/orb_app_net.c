@@ -10,6 +10,7 @@
  * queue (the measurement the feed's own init recorded).
  */
 #include "orb_app_net.h"
+#include "orb_glass.h"        /* §70: a body the general heap cannot hold */
 
 #include <stdio.h>
 #include <stdlib.h>          /* strtoul: the sweep reads its own key names */
@@ -33,7 +34,6 @@
 #include "orb_net.h"
 #include "orb_sd.h"
 #include "orb_tls_mem.h"
-#include "orb_usb_msc.h"
 
 static const char *TAG = "appnet";
 
@@ -49,6 +49,12 @@ static const char *TAG = "appnet";
 #define NET_MIN_LARGEST   1536
 /* How long a request waits on the gate before it fails as "not now". */
 #define NET_GATE_WAIT_MS  20000
+/* A kept connection unused this long is closed: its client and TLS records sit in internal
+ * RAM (~3 KB an app, under CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL), and three of them idle for
+ * minutes were most of what radar's downloads took from the pool Wi-Fi sends from (Gold,
+ * 2026-11-21: internal free 4.6 KB at its worst, replies over 1.4 KB failing). A server
+ * drops an idle one within a minute anyway; a feed polling faster keeps its own. */
+#define NET_KEEP_IDLE_MS  20000
 
 typedef struct {
     volatile int32_t state;          /* ORB_NET_*; written by both sides, see below */
@@ -77,6 +83,7 @@ typedef struct {
     int32_t  status, err;
     uint32_t retry_after_s, total_ms;
     orb_https_t *cli;                /* kept between requests to the same origin */
+    int64_t  cli_used_us;            /* its last request's end; closed NET_KEEP_IDLE_MS on */
     char     cli_origin[72];
     char     cli_hdr[ORB_APP_CRED_HDR_MAX + ORB_APP_CRED_MAX + 2];
 } net_slot_t;
@@ -93,7 +100,7 @@ static net_slot_t  *s_reap[ORB_APP_CAP * 2];
 static void net_free(net_slot_t *n)
 {
     if (n->cli) orb_https_free(n->cli);
-    heap_caps_free(n->body);
+    orb_glass_free(n->body);
     heap_caps_free(n->jbuf);
     heap_caps_free(n->req_body);
     heap_caps_free(n);
@@ -140,14 +147,36 @@ static const char *gate(void)
 
 /* ---- the worker ---------------------------------------------------------------- */
 
+/* The body's room to `want` bytes, what it holds kept: the general heap first, and when that
+ * has no block so big (a fragmented day's 70 KB, Gold 2026-11-21: radar's frames failed after
+ * a 200 and backed off ten minutes, so it showed only "now"), the glass region (§70). A body
+ * in the region is never realloc'd; every body is freed with orb_glass_free, which takes
+ * either heap's. */
+static bool body_room(net_slot_t *n, uint32_t want)
+{
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    uint8_t *nb = NULL;
+    if (!n->body || !orb_glass_owns(n->body)) {
+        nb = heap_caps_realloc(n->body, want, caps);       /* a failure leaves the body as it was */
+    } else if ((nb = heap_caps_malloc(want, caps)) != NULL) {
+        memcpy(nb, n->body, n->len);
+        orb_glass_free(n->body);
+    }
+    if (!nb && (nb = orb_glass_alloc_only(want)) != NULL) {
+        if (n->len) memcpy(nb, n->body, n->len);
+        orb_glass_free(n->body);
+    }
+    if (!nb) return false;
+    n->body = nb;
+    n->cap = want;
+    return true;
+}
+
 static bool sink(const char *buf, size_t len, void *ctx)
 {
     net_slot_t *n = ctx;
     if (!buf) {                       /* the length, told first (§6.21): one block that size */
-        if (len <= ORB_APP_NET_BODY_MAX && len > n->cap) {
-            uint8_t *nb = heap_caps_realloc(n->body, len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (nb) { n->body = nb; n->cap = (uint32_t)len; }
-        }
+        if (len <= ORB_APP_NET_BODY_MAX && len > n->cap) (void)body_room(n, (uint32_t)len);
         return true;                  /* a refusal here is the doubling's to meet */
     }
     if (n->len + len > ORB_APP_NET_BODY_MAX) { n->over = true; return false; }
@@ -155,10 +184,7 @@ static bool sink(const char *buf, size_t len, void *ctx)
         uint32_t want = n->cap ? n->cap : 16384u;
         while (want < n->len + len) want *= 2;
         if (want > ORB_APP_NET_BODY_MAX) want = ORB_APP_NET_BODY_MAX;
-        uint8_t *nb = heap_caps_realloc(n->body, want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!nb) { n->over = true; return false; }
-        n->body = nb;
-        n->cap = want;
+        if (!body_room(n, want)) { n->over = true; return false; }
     }
     memcpy(n->body + n->len, buf, len);
     n->len += (uint32_t)len;
@@ -167,16 +193,9 @@ static bool sink(const char *buf, size_t len, void *ctx)
 
 static void fetch(net_slot_t *n)
 {
-    /* A USB disk window: the owner has handed the card to a computer and can do
-     * nothing else with the orb until the reboot that ends it (owner, 2026-11-09), so
-     * the apps' fetches stand down and their kept connections close, which gives
-     * their TLS sessions' memory back for the window. The app sees a failure, as it
-     * would with no network. */
-    if (orb_usb_msc_window_open()) {
-        if (n->cli) { orb_https_free(n->cli); n->cli = NULL; }
-        n->err = ESP_ERR_INVALID_STATE;
-        return;
-    }
+    /* No USB stand-down here any more (owner ruling 2026-11-19): the card in the
+     * computer's hands is a rebooted, networkless card-reader boot, and a boot with
+     * no network runs no fetch at all — the window never shares this code's air. */
     const int64_t t0 = esp_timer_get_time();
     const char *why;
     while ((why = gate()) != NULL) {
@@ -247,8 +266,31 @@ static void fetch(net_slot_t *n)
         orb_https_free(n->cli);
         n->cli = NULL;
     }
+    n->cli_used_us = esp_timer_get_time();
     ESP_LOGI(TAG, "%s: GET %s%s -> %d %s, %u B in %u ms", n->slug, n->origin, n->path,
              r.status, esp_err_to_name(n->err), (unsigned)n->len, (unsigned)r.total_ms);
+}
+
+/* Close the kept connections idle NET_KEEP_IDLE_MS; the time until the next one is due (ms),
+ * or -1 with none kept. Worker only: it alone uses a slot's client, and a released slot is
+ * freed here too (the reap list), so none is freed under this loop. */
+static int32_t net_sweep(void)
+{
+    const int64_t now = esp_timer_get_time();
+    int32_t next = -1;
+    for (int i = 0; i < ORB_APP_CAP; i++) {
+        net_slot_t *n = __atomic_load_n(&s_net[i], __ATOMIC_ACQUIRE);
+        if (!n || !n->cli || n->queued) continue;
+        const int64_t left_ms = (n->cli_used_us - now) / 1000 + NET_KEEP_IDLE_MS;
+        if (left_ms <= 0) {
+            orb_https_free(n->cli);
+            n->cli = NULL;
+            ESP_LOGI(TAG, "%s: kept connection closed, %d s unused", n->slug, NET_KEEP_IDLE_MS / 1000);
+        } else if (next < 0 || left_ms < next) {
+            next = (int32_t)left_ms;
+        }
+    }
+    return next;
 }
 
 static void net_task(void *arg)
@@ -273,7 +315,8 @@ static void net_task(void *arg)
             __atomic_store_n(&n->state, ok ? ORB_NET_DONE : ORB_NET_FAILED, __ATOMIC_RELEASE);
         }
         net_reap();                            /* released while queued, or just after its fetch */
-        if (!any) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const int32_t due_ms = net_sweep();
+        if (!any) ulTaskNotifyTake(pdTRUE, due_ms < 0 ? portMAX_DELAY : pdMS_TO_TICKS(due_ms + 20));
     }
 }
 
@@ -448,7 +491,7 @@ void orb_app_net_free(int slot)
 {
     net_slot_t *n = slot_get(slot, false);
     if (!n || __atomic_load_n(&n->state, __ATOMIC_ACQUIRE) == ORB_NET_BUSY) return;
-    heap_caps_free(n->body);
+    orb_glass_free(n->body);
     n->body = NULL;
     n->len = n->cap = 0;
     if (!n->jbuf) orb_json_begin(&n->json, "", 0);   /* a reader over the body ends here */
@@ -462,7 +505,7 @@ uint8_t *orb_app_net_take(int slot, uint32_t *len)
     if (!n || __atomic_load_n(&n->state, __ATOMIC_ACQUIRE) != ORB_NET_DONE || !n->body || !n->len || n->over)
         return NULL;
     uint8_t *b = n->body;
-    if (n->cap > n->len) {                       /* give back the doubling's slack */
+    if (n->cap > n->len && !orb_glass_owns(b)) {   /* give back the doubling's slack */
         uint8_t *t = heap_caps_realloc(b, n->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (t) b = t;
     }
@@ -498,7 +541,15 @@ void orb_app_net_release(int slot)
         ESP_LOGW(TAG, "release: reap list full, a queued request may leak");
         return;
     }
-    net_free(n);
+    /* idle: the worker frees it too, so its idle sweep never meets a freed slot */
+    for (int i = 0; s_task && i < (int)(sizeof s_reap / sizeof s_reap[0]); i++) {
+        net_slot_t *empty = NULL;
+        if (__atomic_compare_exchange_n(&s_reap[i], &empty, n, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            xTaskNotifyGive(s_task);
+            return;
+        }
+    }
+    net_free(n);                               /* no worker yet: nothing else holds it */
 }
 
 /* ---- credentials (§43: an app's declared secrets) ----------------------------------

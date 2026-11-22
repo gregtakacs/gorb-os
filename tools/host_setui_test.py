@@ -30,17 +30,19 @@ sys.path.insert(0, HERE)
 import orbapp  # noqa: E402
 
 ORB_SETUI_PALETTE = 12                       # orb_setui.h: the dial's twelve colours
-HUB_TABS = os.path.join(ROOT, "tools", "orb-manager", "web", "tabs.js")
+# The palette the owner picks from in a browser: the orb's own page (its App settings, which
+# Orb Manager's face moved to on 2026-11-21, plan §67.11).
+HUB_PAGE = os.path.join(ROOT, "main", "net", "settings.html")
 PALETTE_RE = re.compile(r'\["([A-Za-z]+)", 0x([0-9a-fA-F]{6})\]')
 
 
 def hub_palette():
-    """The hub's copy of the dial's palette, read out of the shipped tabs.js."""
-    with open(HUB_TABS, encoding="utf-8") as f:
+    """The browser's copy of the dial's palette, read out of the orb's own page."""
+    with open(HUB_PAGE, encoding="utf-8") as f:
         src = f.read()
-    m = re.search(r"const APS_PALETTE = (\[[\s\S]*?\]);", src)
+    m = re.search(r"var PALETTE = (\[[\s\S]*?\]);", src)
     if not m:
-        raise SystemExit("tabs.js carries no APS_PALETTE to mirror: the hub stopped naming the "
+        raise SystemExit("settings.html carries no PALETTE to mirror: the page stopped naming the "
                          "dial's colours, or the table was renamed and this lint must move")
     return [(name, int(hexs, 16)) for name, hexs in PALETTE_RE.findall(m.group(1))]
 

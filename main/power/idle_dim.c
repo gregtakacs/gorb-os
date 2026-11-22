@@ -191,6 +191,12 @@ static const char *TAG = "idle_dim";
 static volatile uint32_t s_last_ms;           /* last touch, from any source     */
 static volatile uint32_t s_user_pct = 100;    /* where the dial sits while awake */
 static volatile bool     s_dimmed;
+/* §68 (owner, 2026-11-20): the idle app. While it is up the motion detector watches the glass —
+ * lit at the dark rate, or dimmed as always — and counts each pick-up for the router, which
+ * switches back on it. The dim itself is the owner's switch in every mode. */
+static volatile bool     s_watch;
+static volatile bool     s_rebase;              /* the watch just began: re-seed the rest vector */
+static volatile uint32_t s_moves;               /* motion one-shots counted while watching */
 /* The wake task's handle, so a knob touch on the LVGL task can pull it off its
  * dark-tick sleep and restore the face now (ulTaskNotifyTake below) rather than
  * after the remaining 50 ms. Written once in idle_dim_init before the task can
@@ -229,10 +235,17 @@ static volatile uint32_t s_level_writes_failed; /* brightness writes the panel d
 #define DIM_NVS_NAMESPACE "orb.idle"
 #define DIM_NVS_KEY_EN    "en"      /* u32: 0/1; absent = CONFIG default       */
 #define DIM_NVS_KEY_TO    "to"      /* u32: timeout seconds; absent = CONFIG   */
+#define DIM_NVS_KEY_LP    "lp"      /* u32: the lit level, %; absent = 100     */
+#define DIM_NVS_KEY_DP    "dp"      /* u32: the dimmed level, %; absent = CONFIG */
 
 static nvs_handle_t  s_nvs;                   /* 0 = open failed; see settings_nvs() */
 static volatile bool     s_enabled;           /* the switch, as last set            */
 static volatile uint32_t s_timeout_ms;        /* timeout * 1000, pre-multiplied     */
+/* The owner's two levels (2026-11-20: "a brightness setting for both on and idle modes"): the
+ * dimmed one replaces the compile-time CONFIG_ORB_IDLE_DIM_PCT as the level a dim writes, and a
+ * change to either asks the task to rewrite the panel now (s_relevel), not at the next dim. */
+static volatile uint32_t s_dim_pct = CONFIG_ORB_IDLE_DIM_PCT;
+static volatile bool     s_relevel;
 
 /* The app voice (§4.2): the live hold flag, the far edge of the last timeout
  * request, and who asked. Every field is a single volatile word read by the
@@ -440,10 +453,20 @@ static void idle_task(void *arg)
          * zero exactly when it is needed. Awake this costs one 6-byte burst read a
          * second, on a bus the frame flush dwarfs. */
 #if CONFIG_ORB_IDLE_MOTION_ENABLE
+        if (s_rebase) {                     /* §68: the watch measures from where it began */
+            s_rebase = false;
+            motion.have_base = false;
+            wake.run = 0;
+        }
         int16_t a[3];
         if (imu_read_accel(a) == ESP_OK) {
             const bool trip = idle_motion_decide(&motion, a, thresh);
-            if (idle_motion_wake_decide(&wake, trip, need) && s_dimmed) {
+            const bool fired = idle_motion_wake_decide(&wake, trip, need);
+            if (fired && s_watch) {
+                s_moves++;                      /* §68: a pick-up under the idle app */
+                ESP_LOGI(TAG, "motion under the idle app: x %d y %d z %d", a[0], a[1], a[2]);
+            }
+            if (fired && s_dimmed) {
                 /* The log the whole diagnosis needs: a motion wake that nobody
                  * caused is the failure the owner sees as "it never stays dimmed",
                  * and from the outside it is indistinguishable from a timer that
@@ -485,6 +508,11 @@ static void idle_task(void *arg)
          * moment, so both are read per tick, not cached across the loop; the
          * decision itself is the host-pinned idle_dim_app_decide, which folds
          * the app's third voice around the elapsed test. */
+        if (s_relevel) {                    /* a level changed: the panel shows it now */
+            s_relevel = false;
+            if (!apply_level((uint8_t)(s_dimmed ? s_dim_pct : s_user_pct), "level set"))
+                s_relevel = true;           /* refused: the next tick tries again */
+        }
         const bool want = idle_dim_app_decide(now, s_last_ms,
                                               s_timeout_ms, s_enabled,
                                               s_app_hold, s_app_until_ms);
@@ -494,7 +522,7 @@ static void idle_task(void *arg)
              * how one refused transaction leaves a dark dial for ten minutes. See
              * idle_dim_level_apply_decide for the whole argument. */
             const bool wrote = apply_level(
-                (uint8_t)(want ? CONFIG_ORB_IDLE_DIM_PCT : s_user_pct),
+                (uint8_t)(want ? s_dim_pct : s_user_pct),
                 want ? "idle dim" : "touch, back to the user's level");
             if (wrote && want) {
                 s_dim_at_ms = now;            /* stamped only once the glass is
@@ -514,7 +542,7 @@ static void idle_task(void *arg)
             }
             s_dimmed = idle_dim_level_apply_decide(want, s_dimmed, wrote);
         }
-        per = pdMS_TO_TICKS(s_dimmed ? TICK_MS_DARK : TICK_MS_LIGHT);
+        per = pdMS_TO_TICKS((s_dimmed || s_watch) ? TICK_MS_DARK : TICK_MS_LIGHT);
     }
 }
 
@@ -547,6 +575,12 @@ static void settings_load(void)
     uint32_t v = 0;
     if (nvs_get_u32(h, DIM_NVS_KEY_EN, &v) == ESP_OK)
         s_enabled = (v != 0);
+    if (nvs_get_u32(h, DIM_NVS_KEY_LP, &v) == ESP_OK && v >= IDLE_DIM_LIT_MIN && v <= 100) {
+        s_user_pct = v;
+        s_relevel = true;                   /* the panel came up at full: give it the owner's */
+    }
+    if (nvs_get_u32(h, DIM_NVS_KEY_DP, &v) == ESP_OK && v <= 100)
+        s_dim_pct = v;
     if (nvs_get_u32(h, DIM_NVS_KEY_TO, &v) == ESP_OK)
         s_timeout_ms = idle_dim_clamp_timeout_s(v) * 1000u;   /* clamp on READ,
                                                               * too: a hand-
@@ -638,11 +672,26 @@ uint32_t idle_dim_level_write_fail_count(void)
 void idle_dim_set_user_level(uint8_t percent)
 {
     if (percent > 100) percent = 100;
+    if (percent < IDLE_DIM_LIT_MIN) percent = IDLE_DIM_LIT_MIN;   /* never a black glass */
     s_user_pct = percent;
     /* Asking for a level IS touching the orb, and it must be answered even from
      * the dark -- otherwise the control looks dead for ten minutes. */
     s_last_ms = now_ms();
+    s_relevel = true;
+    if (s_idle_task) xTaskNotifyGive(s_idle_task);
+    (void)settings_persist(DIM_NVS_KEY_LP, percent);
 }
+
+esp_err_t idle_dim_set_dim_level(uint8_t percent)
+{
+    if (percent > 100) percent = 100;
+    s_dim_pct = percent;
+    s_relevel = true;                       /* shown now if the glass is dimmed */
+    if (s_idle_task) xTaskNotifyGive(s_idle_task);
+    return settings_persist(DIM_NVS_KEY_DP, percent);
+}
+
+uint8_t idle_dim_dim_level(void) { return (uint8_t)s_dim_pct; }
 
 /* ---- the DISPLAY menu's settings ------------------------------------------
  * Contract with menu_view.c: getters only read RAM (safe on the LVGL task,
@@ -770,6 +819,15 @@ uint8_t idle_dim_user_level(void)
     return (uint8_t)s_user_pct;
 }
 
+void idle_dim_watch_motion(bool on)
+{
+    if (on && !s_watch) s_rebase = true;
+    s_watch = on;
+    if (s_idle_task) xTaskNotifyGive(s_idle_task); /* to the fast poll now, not in a second */
+}
+
+uint32_t idle_dim_moves(void) { return s_moves; }
+
 uint32_t idle_dim_ms_since_touch(void)
 {
     /* One subtraction of the same unsigned clock the task compares, so the
@@ -814,6 +872,8 @@ uint32_t idle_dim_activity_count(void)        { return 0; }
  * rather than failing to link: no dim, no brightness write, no lost one. */
 uint32_t idle_dim_level_write_fail_count(void) { return 0; }
 void    idle_dim_set_user_level(uint8_t p)    { (void)p; }
+esp_err_t idle_dim_set_dim_level(uint8_t p)   { (void)p; return ESP_ERR_NOT_SUPPORTED; }
+uint8_t idle_dim_dim_level(void)              { return 0; }
 bool    idle_dim_dimmed(void)                 { return false; }
 /* The settings API answers too, rather than failing to link: the DISPLAY menu
  * is built whatever Kconfig says, and it reads these getters to paint its
@@ -829,6 +889,8 @@ esp_err_t idle_dim_set_timeout_s(uint32_t s)  { (void)s; return ESP_ERR_NOT_SUPP
  * that can report that it is not dimmed. */
 uint32_t idle_dim_ms_since_touch(void)         { return 0; }
 uint32_t idle_dim_motion_wakes(void)           { return 0; }
+void     idle_dim_watch_motion(bool on)        { (void)on; }
+uint32_t idle_dim_moves(void)                  { return 0; }
 int      idle_dim_worst_mg(void)               { return 0; }
 int      idle_dim_worst_dark_mg(void)          { return 0; }
 /* 100, not 0: with the dim compiled out the panel keeps the 0xFF its own init

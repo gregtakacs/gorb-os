@@ -34,6 +34,7 @@
 #include "orb_app_wasm.h"
 #include "orb_app_net.h"   /* orb_app_cred_forget: uninstall erases the app's secrets (§43) */  /* P7.4: orb_wasm_loaded/_load/_bind_app for the load rung */
 #include "input_router.h"  /* D38: input_router_request — the task-safe home switch */
+#include "orb_rotation.h"  /* §68: an uninstalled idle app leaves the setting at Dim */
 #include "lvgl.h"          /* §63: lv_async_call — a landed install builds its face on the LVGL task */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -1504,6 +1505,7 @@ esp_err_t orb_app_uninstall(const char *slug, char *why, size_t whysz)
     /* §43: the app's secrets are owner words too — an API key must not outlive the
      * app it was entered for. Erased while the row still names what it declared. */
     orb_app_cred_forget(orb_app_find_slug(slug));
+    orb_rotation_forget(slug);         /* §68 rule 4: an idle app that was this one: back to Dim */
     if (orb_svc_forget_row(slot) != ESP_OK)
         ESP_LOGW(TAG, "uninstall \"%s\": some owner words could not be erased — "
                       "reinstalling will wipe them again", slug);
@@ -1600,11 +1602,18 @@ esp_err_t orb_app_upload_begin(orb_app_up_t **out)
     const int n = snprintf(u->tmp, sizeof u->tmp, "%s/%s", src->dir, APPS_SCRATCH);
     if (n < 0 || (size_t)n >= sizeof u->tmp) { free(u); return ESP_ERR_INVALID_SIZE; }
 
+    /* Ruling 2026-11-18, the theme upload's rule verbatim: the scratch lives open from
+     * here to upload_end's close across function returns, so USB disk mode is locked out
+     * for the window (orb_sd.h). Refused begin = the door's existing no-card answer
+     * (ESP_ERR_NOT_FOUND → 503); the claim ends in upload_end and upload_cancel, every
+     * path. */
+    if (!orb_sd_write_begin()) { free(u); return ESP_ERR_NOT_FOUND; }
+
     orb_sd_lock();
     u->fd = open(u->tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (u->fd < 0) {
         const int e = errno;
-        orb_sd_unlock(); free(u);
+        orb_sd_unlock(); orb_sd_write_end(); free(u);
         ESP_LOGW(TAG, "app upload: create failed (%s)", strerror(e));
         return ESP_FAIL;
     }
@@ -1654,7 +1663,7 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
     const int fd = open(up->tmp, O_RDONLY);
     if (fd < 0) {
         *why = "the uploaded file is not on the card";
-        unlink(up->tmp); orb_sd_unlock(); free(up);
+        unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
         return ESP_FAIL;
     }
     orbapp_hdr_t h;
@@ -1714,12 +1723,12 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
                  * about which release sat in the slot. The art words on both sides are
                  * zero because
                  * app_hdr_validate just refused any file that carried art (D21). */
-                unlink(up->tmp); orb_sd_unlock(); free(up);
+                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
                 ESP_LOGI(TAG, "app upload of \"%s\" is unchanged — kept as is", h.slug);
                 return ESP_OK;
             }
             if (!overwrite) {
-                unlink(up->tmp); orb_sd_unlock(); free(up);
+                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
                 *why = "a different app with that name is already on the card";
                 ESP_LOGW(TAG, "app upload \"%s\" collides with a different file of that name", h.slug);
                 return ORB_APP_UPLOAD_E_DUP;
@@ -1733,6 +1742,7 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
          * in the list as an unloadable entry (orb_theme.c:1996). */
         unlink(up->tmp);
         orb_sd_unlock();
+        orb_sd_write_end();
         static char whybuf[128];
         strlcpy(whybuf, r, sizeof whybuf);
         free(up);
@@ -1749,6 +1759,7 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
     const int rr = rename(up->tmp, final);
     const int re = errno;
     orb_sd_unlock();
+    orb_sd_write_end();
     free(up);
     if (rr != 0) {
         static char whybuf2[64];
@@ -1775,6 +1786,7 @@ void orb_app_upload_cancel(orb_app_up_t **u)
          * corruption months later (orb_theme.c:2039). */
         unlink(up->tmp);
         orb_sd_unlock();
+        orb_sd_write_end();
     }
     free(up);
 }
@@ -1876,5 +1888,116 @@ esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, vo
     heap_caps_free(buf);
     install_close(fd);
     if (why_out) *why_out = why;
+    return r;
+}
+
+/* G5 (gal5-design §3.3): one bounded piece of an installed build's editor region.
+ *
+ * This is the card door the page server reads through, and it is deliberately NOT a
+ * second orb_app_editor_read: that door streams a WHOLE region and its contract holds
+ * the card lock across the caller's sends, which is exactly what a page must not do
+ * (gal5-design §0 item on the card, ruling 16). Here the lock covers open, the header
+ * ladder, one pread of at most ORB_APP_REGION_PIECE bytes, and close — never a byte of
+ * network. The caller (orb_page.c) asks for one piece per lock and sends between them.
+ *
+ * The path comes from orb_files_path on the validated ("orb","apps") source, the same
+ * pass-two shape open_verified_stem uses without its walk: a page request may not run
+ * a directory listing while it holds the httpd task, and the slug rule plus
+ * orb_sd_name_ok plus the header's own stem cross-check between them say the file this
+ * open found IS the app named. Re-running read_and_check_header per piece is the price
+ * of that honesty — one 148 B pread and a parse, off the same lock the piece needs.
+ * The editor_crc comparison is the one that turns "a file with this name" into "the
+ * build that was installed", and every piece pays it. */
+esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t off, void *dst,
+                               uint32_t n, uint32_t *region_size, const char **why)
+{
+    if (region_size) *region_size = 0;
+    if (why) *why = NULL;
+    if (!slug || !*slug || editor_crc == 0 || n > ORB_APP_REGION_PIECE || (n > 0 && !dst))
+        return ESP_ERR_INVALID_ARG;
+
+    /* The two state gates, in this order and all BEFORE the lock — the shape
+     * open_verified_stem puts the mount check in because orb_sd_ensure_mounted takes
+     * the same non-recursive mutex the open then needs, and an httpd task that calls
+     * it inside the lock dead-locks the one worker with the dial still ticking. The
+     * upload refusal rides the same rule as the editor door's: a card held by
+     * somebody else answers now instead of queueing the httpd task behind the hold.
+     * There is no USB gate (owner ruling 2026-11-19): this caller is the page server,
+     * and the card-reader boot it might have named has no page server at all. */
+    if (orb_app_upload_busy()) {
+        if (why) *why = "an upload holds the card";
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (orb_sd_ensure_mounted() != ESP_OK) {
+        if (why) *why = orb_sd_why();
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* A name the SD layer refuses is not an app on this card, and a card answer never
+     * blames the asker: NOT_FOUND is what the page turns into its plain 404. */
+    if (!orb_sd_name_ok(slug)) {
+        if (why) *why = "that is not a usable app name";
+        return ESP_ERR_NOT_FOUND;
+    }
+    const orb_file_src_t *src = orb_files_src(ORB_APP_SCAN_SLUG, ORB_APP_SCAN_ID);
+    if (!src) {
+        if (why) *why = "no \"apps\" file source declared";
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    char path[ORB_SD_PATH_MAX];
+    orbapp_hdr_t h;
+    esp_err_t r;
+    orb_sd_lock();
+    if (!orb_files_path(src, slug, path, sizeof path)) {
+        orb_sd_unlock();
+        if (why) *why = "that is not a usable app name";
+        return ESP_ERR_NOT_FOUND;
+    }
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        orb_sd_unlock();
+        if (why) *why = errno == ENOENT ? "no such app on the card" : "cannot open the app file";
+        return ESP_ERR_NOT_FOUND;
+    }
+    const appsrc_t s = { .fd = fd, .locked = true };   /* the fd carries the lock */
+    const char *bad = read_and_check_header(&s, &h, slug, NULL);
+    if (bad) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = bad;
+        return ESP_ERR_NOT_FOUND;                  /* the header ladder refused the file */
+    }
+    if (region_size) *region_size = h.editor_size; /* the header read: its size is the answer */
+    if (h.editor_size == 0) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = "this app ships no editor";
+        return ESP_ERR_NOT_FOUND;                  /* an app with no region has no page */
+    }
+    if (h.editor_crc != editor_crc) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = "the card holds a different build of this app than the one installed";
+        return ESP_ERR_INVALID_VERSION;
+    }
+    /* The bound is checked in 64 bits: off + n is what the pread claims, and a region
+     * whose last piece starts one byte before its end is legal. */
+    if ((uint64_t)off + (uint64_t)n > (uint64_t)h.editor_size) {
+        close(fd);
+        orb_sd_unlock();
+        if (why) *why = "that read runs past the editor region";
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (n == 0) {
+        close(fd);
+        orb_sd_unlock();
+        return ESP_OK;                             /* a size report, and nothing else */
+    }
+    size_t pos = (size_t)h.editor_off + (size_t)off;
+    r = (rd_at(fd, &pos, dst, n) == (ssize_t)n) ? ESP_OK : ESP_FAIL;
+    if (r != ESP_OK && why) *why = "the file is shorter than its editor claims — re-copy it";
+    close(fd);
+    orb_sd_unlock();
     return r;
 }

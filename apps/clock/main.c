@@ -863,7 +863,11 @@ static int32_t stage_read(void)
     return ORB_OK;
 }
 
-ORB_EXPORT("orb_init") int32_t orb_init(void) { return stage_read(); }
+ORB_EXPORT("orb_init") int32_t orb_init(void)
+{
+    (void)ORB_ICON();                    /* §61: the carousel's picture when no theme preview is there */
+    return stage_read();
+}
 
 /* The stage calls this every frame it composes; the base face gets the one-second
  * beat instead. */

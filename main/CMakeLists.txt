@@ -121,6 +121,31 @@ idf_component_register(
         "net/orb_cities.c"
         "net/orb_tls_mem.c"   # mbedTLS allocator: PSRAM for the task that asks
         "net/orb_mdns.c"      # _orb._tcp advertiser (docs/history/orb-manager-plan.md §5 item 4)
+        # gal1-design §2/§4: the gallery's pure half — the key, the sniff, the geometry, the
+        # card's formats and the merge. No IDF include in it, so tools/host_photo_test.py compiles
+        # it as it stands; nothing calls it until gal1-3 and gal1-4.
+        "gallery/orb_photo_fmt.c"
+        # gal3-design §5: the route parsing — the query, the name and part rules, the body gate,
+        # the crop body, the list's row. No IDF include either, so tools/host_photo_http_test.py
+        # compiles it as it stands; nothing calls it until gal3-4 and gal3-5's handlers.
+        "gallery/orb_photo_req.c"
+        "gallery/orb_photo_http.c"   # gal3-design §6: the four GET routes, registered by orb_net.c
+        "gallery/orb_photo.c"
+        # gal5-design §3.1: the page server's pure half — the URI and gate rules, and the bounded
+        # zip reader over the editor region. Neither has an IDF include, so
+        # tools/host_page_test.py compiles both as they stand; orb_page.c (gal5-2) is the first
+        # caller.
+        "page/orb_page_rules.c"
+        "page/orb_page_zip.c"
+        # gal5-2: the handlers, gate, token, registry, presence cache and owner seam, plus the
+        # OS-fact seam they stand behind (orb_page_os.c is the only main/page/ file that
+        # includes the OS headers, and the host suite fakes it).
+        "page/orb_page.c"
+        "page/orb_page_os.c"
+        # gal2-3: the two-plane photo viewer — per-slot plane pairs, the swap
+        # service, the card-leave rules. Host coverage is tools/host_photos_test.py,
+        # which compiles this file verbatim under faked glass/LVGL/card headers.
+        "gallery/orb_photos.c"
         "sd/orb_sd.c"
         "sd/orb_sd_dma.c"     # the card's own DMA arena (heap_caps wraps below)
         "sd/orb_files.c"
@@ -136,6 +161,8 @@ idf_component_register(
         # The last panic, recorded in RTC memory by a wrap of esp_panic_handler (below)
         # and reported by /api/v1/status after the reset (2026-10-31).
         "util/orb_panic.c"
+        "util/orb_bigalloc.c"
+        "util/orb_flash_read.c"
         "util/orb_layout_carry.c"
         "util/orb_io_window.c"
     INCLUDE_DIRS
@@ -158,6 +185,12 @@ idf_component_register(
         "assets"
         "net"
         "setup"
+        # gal1-design §2: main/gallery is on the path so the worker's two halves, and gal1-4's
+        # boot-ladder call, name each other by header alone.
+        "gallery"
+        # gal5-design §3.1: main/page is on the path so the page server's two pure halves, and
+        # gal5-2/-3's callers, name each other by header alone.
+        "page"
         "sd"
         "usb"
         "util"
@@ -203,6 +236,14 @@ idf_component_register(
 # orb_panic.c records every panic before ESP-IDF's handler prints and resets: the
 # wrap is the only hook that sees faults, abort() and both watchdogs alike.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+# A flash read into PSRAM in 2 KB pieces (main/util/orb_flash_read.c): IDF's bounce buffer is
+# the largest free internal block, which left the radio nothing at a theme read. -u pulls the
+# object in for IDF's own callers too.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_partition_read"
+                      "-u __wrap_esp_partition_read")
+# gallery-plan G0 bench: esp_new_jpeg's "internal first" allocations go to PSRAM (orb_net.c)
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=jpeg_calloc_inner" "-Wl,--wrap=jpeg_calloc_align_inner")
 
 # The card's own DMA arena (main/sd/orb_sd_dma.c): the SD stack's small internal-DMA
 # asks, made by the card lock's holder, come from a private multi_heap instead of the
@@ -236,3 +277,9 @@ foreach(src "${CMAKE_CURRENT_SOURCE_DIR}/net/settings.html"
     add_dependencies(${COMPONENT_LIB} "gz_${nm}")
     target_add_binary_data(${COMPONENT_LIB} "${gz}" BINARY)
 endforeach()
+
+# 2026-11-20: every function's stack frame, measured by the compiler (.su next to each .o),
+# for tools/stack_budget.py. gal7-2 grew gal_walk_photos' frame to 11,632 B on the photo
+# worker's 8 KB stack; it ran into orbserial's stack below and Gold crash-looped at boot.
+# Nothing on the host could see it; the compiler always could.
+target_compile_options(${COMPONENT_LIB} PRIVATE "-fstack-usage")

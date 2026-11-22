@@ -30,6 +30,7 @@ typedef struct {
     uint32_t every_s;
     int      n;                                        /* apps taking part */
     char     apps[ORB_ROTATION_MAX][ORB_ROTATION_SLUG];
+    char     idle[ORB_ROTATION_SLUG];                  /* §68: the idle app, "" = none */
 } orb_rotation_t;
 
 /** Load what NVS holds (or the defaults: no order, rotation off, 60 s, no apps). */
@@ -46,6 +47,20 @@ void orb_rotation_get(orb_rotation_t *out);
 /** Replace the rotation. NULL = accepted; else why not (an interval out of range). */
 const char *orb_rotation_set(bool on, uint32_t every_s, const char *apps_csv);
 bool orb_rotation_takes_part(const char *slug);
+
+/* §68 (owner, 2026-11-20): when idle — dim, rotate apps, or one idle app. The rotation and
+ * the idle app exclude each other by construction: turning the rotation on clears the idle
+ * app, and naming an idle app turns the rotation off. */
+/** Name the idle app (NULL or "" = none). The caller has checked the slug is an installed app. */
+void orb_rotation_set_idle(const char *slug);
+/** An app was uninstalled: an idle app that was it falls back to none (§68 rule 4). */
+void orb_rotation_forget(const char *slug);
+/** The pure decision: is the idle app due now? idle: the idle app's slug ("" = none);
+ *  cur: the app on the glass; idle_ms: how long since the last touch; held: a phone page in use
+ *  or a strip open. Due when there is an idle app, it is not already up, nothing holds it off,
+ *  and the orb has been idle the timeout. */
+bool orb_rotation_idle_due(const char *idle, const char *cur, uint32_t idle_ms,
+                           uint32_t timeout_ms, bool held);
 
 /** The pure decision. walk: the carousel's slugs in order; cur: the one on the glass
  *  (-1 = not an app); quiet_us: how long the knob and the glass have been left alone.

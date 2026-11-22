@@ -168,6 +168,25 @@ bool orb_sd_usb_owned(void);
 esp_err_t orb_sd_hand_to_usb(orb_sd_raw_card_t *out_card);
 void      orb_sd_hand_back(void);
 
+/** A write that holds a file open across card-lock holds declares itself: begin before the
+ *  open, end after the close (or the abort's unlink), on EVERY path. begin answers false —
+ *  and the caller must not open — when the card is handed to USB or being handed: the
+ *  caller answers as it does for orb_sd_usb_owned() today.
+ *
+ *  This is the lock-out the owner ruled on 2026-11-18: USB disk mode is refused while data
+ *  is being written onto the card. FATFS_FS_LOCK is 0, so an unmount under an open writer
+ *  loses the clusters its temp file already took — the host sees lost chains, the writer's
+ *  next write answers EBADF, and its cleanup unlink does nothing. The card mutex does not
+ *  cover this: these writers open under one hold and write piece by piece under later ones,
+ *  and the mutex is free between the pieces. The count and the "being handed" decision are
+ *  one atomic section (a portMUX, never the card mutex: writers call begin with or without
+ *  it held, and a critical section cannot deadlock against a mutex it may itself be taken
+ *  under). The writers that declare: the file manager's door trio below, the theme upload,
+ *  the app upload, an app's kept-body park, and the gallery worker's cache writes. */
+bool orb_sd_write_begin(void);
+void orb_sd_write_end(void);
+int  orb_sd_writes_open(void);    /* for /status and the tests */
+
 /**
  * Is `name` safe to use as a single FATFS path segment?
  *

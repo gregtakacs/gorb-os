@@ -82,6 +82,15 @@ type AppInstalledRow struct {
 	CodeSize  uint32 `json:"code_size,omitempty"`
 	Serial    uint32 `json:"serial,omitempty"`
 	EditorCRC uint32 `json:"editor_crc,omitempty"`
+	// Editor is gal46's second word of the same sentence editor_crc says: not "does this
+	// container carry a region" but "does that region carry an editor". G5 put an app's web
+	// page in the region, so the two came apart — Gallery's dial reports a nonzero
+	// editor_crc and editor=false, and a hub that read the crc alone would offer a Themes
+	// pane, a Compose button and an Edit link that opens nothing. The dial answers it by
+	// probing its own card (orb_page_editor_has), so this is a device answer like the five
+	// words above and not the hub's opinion. Nil means the firmware predates the key, and
+	// the caller falls back to editor_crc alone: the older, coarser truth.
+	Editor *bool `json:"editor,omitempty"`
 	// Version is S6's seventh tuple word, and the only member that is words. The device
 	// omits the key for a compiled row exactly as it omits the six above, so "" here
 	// means both "not on the card" and "card row, no stamp" — CarriesIdentity already

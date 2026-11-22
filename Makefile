@@ -26,7 +26,7 @@ NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
 
-## check-sandbox: the gate a delegate worker runs, in tools/delegate/worker.Dockerfile's image.
+## check-sandbox: the gate a delegate worker runs, in .delegate/Dockerfile's image.
 ## Everything `check` runs, with the firmware built first when ESP-IDF is there (a .c file left
 ## out of main/CMakeLists.txt then fails here, not on the bench), minus only the suites named in
 ## SANDBOX_SKIP, each printed as SKIP with its reason. `make check`, the full gate, is what the
@@ -42,6 +42,7 @@ check-sandbox:
 	  echo "firmware: idf.py build"; \
 	  if . "$$IDF_PATH/export.sh" >/dev/null 2>&1 && idf.py build >$(SANDBOX_LOG) 2>&1; then echo "ok   firmware builds"; \
 	  else grep -E 'error:|undefined reference|ninja: build stopped' $(SANDBOX_LOG) | head -30; exit 1; fi; \
+	  $(PYTHON) tools/stack_budget.py build || exit 1; \
 	else echo "SKIP firmware build: no ESP-IDF (IDF_PATH unset)"; fi
 	@fail=0; for t in tools/host_*_test.py; do b=$${t#tools/}; \
 	  case " $(SANDBOX_SKIP) " in *" $$b "*) echo "SKIP $$t: $$($(MAKE) -s --no-print-directory sandbox-why-$$b)"; continue;; esac; \

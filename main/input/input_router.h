@@ -118,6 +118,11 @@ bool input_router_switching(void);
  */
 void input_router_request(const orb_app_t *app);
 
+/** §68 (owner, 2026-11-20): a phone page for app `slug` is in use (any task). entry: just opened,
+ *  which puts its app on the glass; every call holds the rotation and the idle app off for a
+ *  minute after it and counts as a touch for the dim. */
+void input_router_page_activity(const char *slug, bool entry);
+
 /**
  * Write the resume record for a slug without touching the glass — for the task
  * that cannot load a screen but knows what the next boot should show. The theme

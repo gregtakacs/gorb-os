@@ -465,17 +465,22 @@ func TestPageNeverOffersChipEraseAndTheNameIsEditable(t *testing.T) {
 			t.Errorf("%s is back on the manager page — the hub offers lonely, never a chip erase", gone)
 		}
 	}
-	if !strings.Contains(page, `id="mn-name" size="18" maxlength="32"`) {
-		t.Error("the manage page's name field is not the editable one (no readonly, maxlength 32)")
+	// The orb's name, sound, units and app settings are the orb's own page's (owner,
+	// 2026-11-21; plan §67.11): the manager keeps no second copy to drift from it.
+	for _, gone := range []string{`id="mn-name-go"`, `id="snd-go"`, `id="un-go"`, `id="aps-tabs"`, `data-tab="files"`} {
+		if strings.Contains(page, gone) {
+			t.Errorf("index.html carries %s again; it is the orb's page's now", gone)
+		}
 	}
-	if strings.Contains(page, `id="mn-name" size="18" maxlength="32" readonly`) {
-		t.Error("the name field went readonly again — naming is editable from the manager now")
+	if strings.Contains(tabs, `"/api/v1/name"`) {
+		t.Error("tabs.js posts /api/v1/name again; the orb's page names the orb")
 	}
-	if !strings.Contains(page, `id="mn-name-go"`) {
-		t.Error("index.html lost the save-name button")
+	b, err := os.ReadFile(filepath.Join("..", "..", "main", "net", "settings.html"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(tabs, "/api/v1/name") {
-		t.Error("tabs.js never posts /api/v1/name — the save button has no door")
+	if !strings.Contains(string(b), `postJSON("/api/v1/name"`) {
+		t.Error("the orb's page no longer names the orb, so nothing does")
 	}
 	if strings.Contains(src, `"/api/fleet/set"`) || strings.Contains(tabs, `"/api/fleet/set"`) {
 		t.Error("the page posts /api/fleet/set again; renames go to the board, not the hub's cache")
@@ -2825,28 +2830,32 @@ func TestSafariIsWarnedAboutEditors(t *testing.T) {
 // same text gate the rest of this suite uses for a face: the branch, its save path, and
 // the palette copied name-for-name from orb_setui.c — which host_setui_test.py mirrors.
 func TestAppSettingsColourPickerIsWiredInTheFace(t *testing.T) {
-	tabs := readWebFile(t, "tabs.js")
-	// The branch, its two writes (a colour and a special), the hex it prints, the chip it
-	// names, the four-special cap, and the palette's first and last entry in that order.
+	// The App settings face is the orb's own page now (owner, 2026-11-21; plan §67.11): its
+	// colour row is held there, and the hub keeps no copy of it.
+	b, err := os.ReadFile(filepath.Join("..", "..", "main", "net", "settings.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(b)
 	for _, want := range []string{
 		`s.type === "color"`,
-		`return v < 0 ? colorSpecial(s, v) : "#" + pad6(v)`,
 		`pick.type = "color"`,
-		`pick.value = "#" + pad6(now)`,
-		`write(v).then(mark)`,
+		`pick.value = "#" + pad6(now < 0 ? 0 : now)`,
 		`write(-(i + 1)).then(mark)`,
-		`chip.textContent = colorName(s, now)`,
-		`s.specials.slice(0, 4)`,
+		`(s.specials || []).slice(0, 4)`,
 		`["Ruby", 0xd62828]`,
 		`["Pearl", 0xededf3]`,
 		`"custom"`,
 	} {
-		if !strings.Contains(tabs, want) {
-			t.Errorf(`tabs.js lost %q: the App settings face no longer draws a colour row`, want)
+		if !strings.Contains(page, want) {
+			t.Errorf(`the orb's page lost %q: its App settings no longer draw a colour row`, want)
 		}
 	}
-	if n := strings.Count(tabs, `", 0x`); n != 12 {
-		t.Errorf("the hub copies %d palette colours and the dial steps 12 (ring-design §9.1)", n)
+	if n := strings.Count(page, `", 0x`); n != 12 {
+		t.Errorf("the orb's page copies %d palette colours and the dial steps 12 (ring-design §9.1)", n)
+	}
+	if tabs := readWebFile(t, "tabs.js"); strings.Contains(tabs, `s.type === "color"`) {
+		t.Error("tabs.js draws app settings again; they are the orb's page's (plan §67.11)")
 	}
 }
 

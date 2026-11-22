@@ -64,6 +64,9 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_places.h"  /* /api/v1/places, radar-plan §2.1 */
 #include "orb_map.h"     /* POST /api/v1/places/maps, radar-plan §2.4 */
 #include "orb_app_blob.h"   /* /status: an app's kept bodies (§6.21) */
+#include "orb_photo.h"   /* /api/v1/debug/card_bench op=jpeg: the gallery engine's door */
+#include "orb_photos.h"  /* /status: the plane pair an app's photo viewer holds (§6.21) */
+#include "orb_photo_http.h"   /* the gallery's routes, up on the page registry (gal3 §6, gal5 §3.4) */
 #include "orb_png8.h"    /* /api/v1/debug/png_bench, radar-plan R3 */
 #include "orb_rotation.h"   /* §59: /api/v1/carousel */
 #include "orb_units.h"   /* /api/v1/home: the OS home location (flight-tracker-design §6.4) */
@@ -91,6 +94,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_app_scan.h"   /* /api/v1/apps: the /sd/apps listing and its disclosures */
 #include "orb_app_install.h" /* h_apps_install: the POST that queues a card-to-flash copy */
 #include "orb_jobs.h"     /* h_sd: the job-busy witness the themes page polls after a press */
+#include "orb_bigalloc.h"   /* memory plan step 1: /api/v1/debug/heap */
 #include "orb_log.h"      /* /api/v1/log + the status line's SD witness (§13.3) */
 #include "idle_dim.h" /* h_status: the dim's countdown and its motion high-water */
 #include "orb_sound.h"  /* D39: /api/v1/sound, the owner's level and quiet hours */
@@ -98,6 +102,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_map_raster.h" /* /api/v1/debug/map_bench, radar-plan R0 */
 #include "orb_glass.h"      /* /status: the glass region (§6.21) */
 #include "orb_ring.h"       /* /status: the OS ring's owner, fraction, effect, on_glass (§64.1) */
+#include "orb_page.h"       /* gal5: the page server's handlers, its gate on every other route */
 
 static const char *TAG = "orb_net";
 
@@ -140,6 +145,11 @@ static const char *TAG = "orb_net";
  * on which surface you looked at last. */
 #define NET_NAME_MAX     32     /* == orbfleet.MaxName; keep them equal */
 #define NET_NAME_KEY     "name" /* NVS; absent means "unnamed" */
+/* The maps' tile source (plan §67.11, owner 2026-11-21): the TileJSON the orb's page makes the
+ * maps from, the orb's so every phone uses the same one. NVS; absent means the default. */
+#define NET_TILES_KEY     "map_tiles"
+#define NET_TILES_MAX     200
+#define NET_TILES_DEFAULT "https://tiles.openfreemap.org/planet"
 #define NET_NAME_DEFAULT "The Orb" /* the word a factory reset leaves behind; see net_factory_reset */
 /* {"name":"…"} for 32 printable bytes is 41 B. Same 128 B frame as config: this
  * endpoint carries one key and nothing else, so the sizing argument from
@@ -2277,7 +2287,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
  * URI-match table is sized at compile time from HTTPD_URI_CONTAINS-style
  * defaults, so the only runtime cost here is the handlers themselves.
  * ------------------------------------------------------------------------ */
-#define PANIC_JSON_BYTES 320
+#define PANIC_JSON_BYTES 2048  /* task snapshot, stack, code words, heap (orb_panic.c) */
 
 static esp_err_t h_status(httpd_req_t *req)
 {
@@ -2422,6 +2432,20 @@ static esp_err_t h_status(httpd_req_t *req)
     static char *panic_json;
     if (!panic_json) panic_json = heap_caps_malloc(PANIC_JSON_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (panic_json) (void)orb_panic_json(panic_json, PANIC_JSON_BYTES);
+    /* The gallery's viewer and worker (PSRAM, like the panic record): the one way to see a
+     * plane that never lands without a serial cable. gal8-1's two yield fields widened the
+     * worker object's worst case past 320, so the record holds 384 and the view's own door
+     * moved with it. */
+    static char *photo_json;
+    if (!photo_json) photo_json = heap_caps_malloc(384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (photo_json) {
+        int k = snprintf(photo_json, 384, "\"photo\":{");
+        k += orb_photo_debug(photo_json + k, 384 - (size_t)k);
+        if (k < 360) k += snprintf(photo_json + k, 384 - (size_t)k, ",\"view\":\"");
+        if (k < 360) k += orb_photos_debug(photo_json + k, 360 - (size_t)k);
+        if (k < 380) snprintf(photo_json + k, 384 - (size_t)k, "\"},");
+        else photo_json[0] = 0;                 /* never a broken object */
+    }
 
     /* The chip's BASE MAC, not the SoftAP one. esp_read_mac(ESP_MAC_WIFI_SOFTAP)
      * returns base+1 on this target (mac_addr.c:366-387 derives it as memcpy(base)
@@ -2494,7 +2518,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * runtime and the number here must be what the dial is actually counting
      * against, not what Kconfig once said. */
     const unsigned idle_timeout_s = (unsigned)idle_dim_timeout_s();
-    const unsigned idle_dim_pct   = (unsigned)CONFIG_ORB_IDLE_DIM_PCT;
+    const unsigned idle_dim_pct   = (unsigned)idle_dim_dim_level();
 #else
     /* ORB_IDLE_DIM_TIMEOUT_S and _PCT do not exist in this build — they are
      * depends-on children of the option that is off — so the only honest values
@@ -2546,7 +2570,8 @@ static esp_err_t h_status(httpd_req_t *req)
             int doff = 0;
             declared[0] = '\0';
             static const orb_cap_t OC[] = { CAP_POWER, CAP_NET, CAP_SD_READ,
-                                            CAP_THEMES, CAP_SOUND, CAP_LOCATION, CAP_RING, CAP_PRESS };
+                                            CAP_THEMES, CAP_SOUND, CAP_LOCATION, CAP_RING, CAP_PRESS,
+                                            CAP_PHOTOS };
             _Static_assert(sizeof OC / sizeof OC[0] == CAP_N - CAP_POWER,
                            "the ledger names every owner cap");
             const uint32_t gm = orb_svc_grants(a);
@@ -2575,7 +2600,7 @@ static esp_err_t h_status(httpd_req_t *req)
                 "%s{\"slug\":\"%s\",\"grants\":[%s],\"declared\":[%s],\"calls\":%u,"
                 "\"denials\":%u,\"denied_mask\":%u,\"beat_ms\":%u,\"cfg_used\":%u,"
                 "\"faults\":%u,\"layers\":[%d,%u],\"failed\":%s,\"status\":\"%s\","
-                "\"reason\":\"%s\",\"psram\":{\"kept\":%u,\"maps\":%u}}",
+                "\"reason\":\"%s\",\"psram\":{\"kept\":%u,\"maps\":%u,\"photos\":%u}}",
                 i ? "," : "", a->slug, grants, declared,
                 (unsigned)orb_svc_calls(a),
                 (unsigned)orb_svc_denials(a), (unsigned)orb_svc_denied_mask(a),
@@ -2585,9 +2610,13 @@ static esp_err_t h_status(httpd_req_t *req)
                 orb_app_failed_live(a) ? "true" : "false", orb_svc_last_status(a),
                 orb_svc_fault_reason(a),
                 /* radar-plan §6.21: what the app holds in PSRAM through the OS (its own
-                 * module and canvases are its slot's) */
+                 * module and canvases are its slot's). The photos field is gal2-4's: the
+                 * plane pair the viewer holds, charged while held — including an orphan the
+                 * worker may still be writing, which is the honest number until it lands.
+                 * Chrome rows (flash_slot < 0) answer 0, like kept and maps. */
                 (unsigned)(a->flash_slot >= 0 ? orb_blob_used(a->flash_slot) : 0),
-                (unsigned)(a->flash_slot >= 0 ? orb_map_app_bytes(a->flash_slot) : 0));
+                (unsigned)(a->flash_slot >= 0 ? orb_map_app_bytes(a->flash_slot) : 0),
+                (unsigned)(a->flash_slot >= 0 ? orb_photos_app_bytes(a->flash_slot) : 0));
             if (w < 0 || (size_t)w >= APPS_JSON_BYTES - (size_t)off) break;
             off += w;
         }
@@ -2715,8 +2744,9 @@ static esp_err_t h_status(httpd_req_t *req)
          * dimmed stuck true is the whole diagnosis of "it will not wake". */
         "\"idle\":{\"on\":%s,\"dimmed\":%s,\"since_s\":%u,\"timeout_s\":%u,"
         "\"lit_pct\":%u,\"dim_pct\":%u,\"wakes\":%u,\"worst_mg\":%d,"
-        "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u},"
-        "\"rst\":%d,\"rst_name\":\"%s\",%s"
+        "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u,"
+        "\"moves\":%u,\"glass\":\"%s\"},"
+        "\"rst\":%d,\"rst_name\":\"%s\",%s%s"
         "\"apps\":%s}",
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
@@ -2778,7 +2808,9 @@ static esp_err_t h_status(httpd_req_t *req)
         idle_lit_pct, idle_dim_pct, idle_wakes, idle_worst_mg, idle_worst_dk,
         (unsigned)idle_dim_activity_count(),
         (unsigned)idle_dim_level_write_fail_count(),
-        rst, rst_nm, panic_json ? panic_json : "",
+        (unsigned)idle_dim_moves(),                   /* §68: pick-ups under the idle app */
+        (orb_app_current() && orb_app_current()->slug) ? orb_app_current()->slug : "",
+        rst, rst_nm, panic_json ? panic_json : "", photo_json ? photo_json : "",
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 
     if (n < 0 || (size_t)n >= sizeof(json)) {
@@ -2921,6 +2953,74 @@ static esp_err_t h_config_post(httpd_req_t *req)
     if (n < 0 || (size_t)n >= sizeof(resp))
         return httpd_resp_sendstr(req, "{\"state\":\"zoned\"}");
     return httpd_resp_sendstr(req, resp);
+}
+
+/* GET /api/v1/maps/source -> {"tilejson":URL,"default":URL}; POST {"tilejson":URL} sets it, and
+ * "" goes back to the default (Orb Manager's /api/maps/source, on the orb: plan §67.11). A source
+ * is an http(s) URL with a host, printable, no quote and no backslash, so it is echoed as is. */
+static bool tiles_ok(const char *u)
+{
+    const size_t n = strlen(u);
+    if (n == 0 || n > NET_TILES_MAX) return false;
+    const char *h = !strncmp(u, "https://", 8) ? u + 8 : !strncmp(u, "http://", 7) ? u + 7 : NULL;
+    if (!h || !*h || *h == '/') return false;
+    for (size_t i = 0; i < n; i++)
+        if (u[i] < 0x21 || u[i] > 0x7e || u[i] == '"' || u[i] == '\\') return false;
+    return true;
+}
+
+static void tiles_get(char *out, size_t cap)
+{
+    size_t sz = cap;
+    if (nvs_get_str(s_nvs, NET_TILES_KEY, out, &sz) != ESP_OK || !tiles_ok(out))
+        snprintf(out, cap, "%s", NET_TILES_DEFAULT);
+}
+
+static esp_err_t h_maps_source_get(httpd_req_t *req)
+{
+    char u[NET_TILES_MAX + 1], b[2 * NET_TILES_MAX + 64];
+    tiles_get(u, sizeof u);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    snprintf(b, sizeof b, "{\"tilejson\":\"%s\",\"default\":\"%s\"}", u, NET_TILES_DEFAULT);
+    return httpd_resp_sendstr(req, b);
+}
+
+static esp_err_t h_maps_source_post(httpd_req_t *req)
+{
+    char body[NET_TILES_MAX + 64], u[NET_TILES_MAX + 1] = "";
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    const int clen = (int)req->content_len;
+    if (clen <= 0 || clen >= (int)sizeof body) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"a body {\\\"tilejson\\\":URL} is required\"}");
+    }
+    int got = 0;
+    while (got < clen) {
+        const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
+        if (r <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+        }
+        got += r;
+    }
+    body[got] = '\0';
+    if (!json_str(body, (size_t)got, "tilejson", u, sizeof u)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"no tilejson in body\"}");
+    }
+    if (!u[0] || !strcmp(u, NET_TILES_DEFAULT)) {
+        nvs_erase_key(s_nvs, NET_TILES_KEY);
+    } else if (!tiles_ok(u)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"a map tiles source is an http(s) URL with a host\"}");
+    } else if (nvs_set_str(s_nvs, NET_TILES_KEY, u) != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "{\"error\":\"not stored (nvs)\"}");
+    }
+    if (nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "map tiles: commit failed (kept until reboot)");
+    return h_maps_source_get(req);
 }
 
 /* --------------------------------------------------------------------------
@@ -3495,9 +3595,10 @@ static esp_err_t h_units_post(httpd_req_t *req)
  * ------------------------------------------------------------------------ */
 static esp_err_t display_reply(httpd_req_t *req)
 {
-    char out[64];
-    snprintf(out, sizeof out, "{\"dim\":%d,\"timeout_s\":%lu}",
-             idle_dim_enabled() ? 1 : 0, (unsigned long)idle_dim_timeout_s());
+    char out[96];
+    snprintf(out, sizeof out, "{\"dim\":%d,\"timeout_s\":%lu,\"lit_pct\":%u,\"dim_pct\":%u}",
+             idle_dim_enabled() ? 1 : 0, (unsigned long)idle_dim_timeout_s(),
+             (unsigned)idle_dim_user_level(), (unsigned)idle_dim_dim_level());
     return httpd_resp_sendstr(req, out);
 }
 
@@ -3516,12 +3617,19 @@ static esp_err_t h_display_post(httpd_req_t *req)
     if (!body) return sound_refuse(req, "no memory");
     const int len = sound_body(req, body, NET_SOUND_BODY_MAX);
     if (len < 0) { heap_caps_free(body); return ESP_OK; }
-    long dim = -1, to = -1;
+    long dim = -1, to = -1, lp = -1, dp = -1;
     const bool has_dim = json_int(body, (size_t)len, "dim", &dim);
     const bool has_to  = json_int(body, (size_t)len, "timeout_s", &to);
+    const bool has_lp  = json_int(body, (size_t)len, "lit_pct", &lp);   /* the owner's two levels */
+    const bool has_dp  = json_int(body, (size_t)len, "dim_pct", &dp);
     heap_caps_free(body);
-    if (!has_dim && !has_to) return sound_refuse(req, "no display setting in body");
+    if (!has_dim && !has_to && !has_lp && !has_dp) return sound_refuse(req, "no display setting in body");
     if (has_to && to <= 0) return sound_refuse(req, "timeout_s must be positive");
+    if (has_lp && (lp < (long)IDLE_DIM_LIT_MIN || lp > 100))
+        return sound_refuse(req, "lit_pct runs 5 to 100");
+    if (has_dp && (dp < 0 || dp > 100)) return sound_refuse(req, "dim_pct runs 0 to 100");
+    if (has_lp) idle_dim_set_user_level((uint8_t)lp);
+    if (has_dp) idle_dim_set_dim_level((uint8_t)dp);
     if (has_dim) idle_dim_set_enabled(dim != 0);
     if (has_to)  idle_dim_set_timeout_s(idle_dim_clamp_timeout_s((uint32_t)to));
     return display_reply(req);
@@ -5487,6 +5595,32 @@ static int png_bench_row(void *ctx, int y, const uint8_t *idx, int w)
  * S3 for an indexed PNG on the card (a LibreWXR frame), and its echo pixels. */
 /* GET /api/v1/debug/time?warp=<seconds> — every wall-clock reading moved by `seconds` (0 ends
  * it), so a bench reaches the hour's chime without waiting for it. */
+/* Memory plan step 1 (owner, 2026-11-21): the general PSRAM heap's big blocks — who holds what
+ * now, the last ones freed and how long they lived, and the heap's worst moment (orb_bigalloc.h). */
+static esp_err_t h_debug_heap(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char v[4];
+    const bool with_int = q_param(req, "int", v, sizeof v) && v[0] == '1';
+    const size_t cap = with_int ? 80 * 1024 : 12 * 1024;   /* the table twice: now and at the low */
+    char *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!b) return httpd_resp_sendstr(req, "{\"error\":\"no memory\"}");
+    const int n = orb_bigalloc_json(b, cap, with_int);
+    if (n <= 0 || (size_t)n >= cap) {
+        heap_caps_free(b);
+        return httpd_resp_sendstr(req, "{\"error\":\"too large\"}");
+    }
+    /* small pieces: this is read when internal RAM is short, and one big send needs whole
+     * segments' worth of lwIP buffers at once */
+    esp_err_t e = ESP_OK;
+    for (int at = 0; e == ESP_OK && at < n; at += 512)
+        e = httpd_resp_send_chunk(req, b + at, n - at < 512 ? n - at : 512);
+    if (e == ESP_OK) e = httpd_resp_send_chunk(req, NULL, 0);
+    heap_caps_free(b);
+    return e;
+}
+
 static esp_err_t h_debug_time(httpd_req_t *req)
 {
     char v[16];
@@ -5578,12 +5712,60 @@ static esp_err_t h_debug_png_bench(httpd_req_t *req)
  * /sd/radar-bench, or read them in turn as a loop would, pace ms apart, each into PSRAM, either
  * straight (FatFs bounces every sector) or through a lent display tile (multi-block reads). Each
  * file under the card lock, as an app's read would be; min/avg/max per file. */
+/* ---- gallery-plan gal1: the bench door measures the engine (op=jpeg) ---------------------
+ * The conversion is main/gallery/orb_photo.c's now — everything that knows a JPEG library
+ * lives behind that seam, the wrap pair with it. This is the door: parse the query, refuse
+ * what must not be asked, call the bench, answer, and log the line G0 logged. */
+static esp_err_t jb_door_sink(const void *p, size_t n, void *arg)
+{
+    return httpd_resp_send_chunk((httpd_req_t *)arg, (const char *)p, n) == ESP_OK;
+}
+
+static esp_err_t jb_door(httpd_req_t *req)
+{
+    char rel[96] = "", v[8];
+    if (!q_param(req, "path", rel, sizeof rel) || strstr(rel, ".."))
+        return httpd_resp_sendstr(req, "{\"error\":\"path\"}");
+    orb_photo_bench_opts_t o = { .scale = -1, .chunk_kb = 32, .write = 1, .prev = 1 };
+    if (q_param(req, "scale", v, sizeof v)) o.scale = atoi(v);
+    o.chunk_kb = q_param(req, "chunk", v, sizeof v) ? atoi(v) : 32;
+    o.tile = q_param(req, "tile", v, sizeof v) && v[0] == '1';
+    o.write = !q_param(req, "write", v, sizeof v) || v[0] != '0';
+    o.send = q_param(req, "send", v, sizeof v) ? atoi(v) : 0;
+    o.ws_int = q_param(req, "ws", v, sizeof v) && !strcmp(v, "int");
+    o.enc_int = q_param(req, "encmem", v, sizeof v) && !strcmp(v, "int");
+    o.prev = !q_param(req, "prev", v, sizeof v) || v[0] != '0';
+    o.quality = q_param(req, "q", v, sizeof v) ? atoi(v) : 0;   /* 0 = the shipped 75 */
+    if (o.chunk_kb < 4 || o.chunk_kb > 256)
+        return httpd_resp_sendstr(req, "{\"error\":\"chunk 4-256\"}");
+    if (orb_sd_ensure_mounted() != ESP_OK)
+        return httpd_resp_sendstr(req, "{\"error\":\"no card\"}");
+
+    char full[128];
+    snprintf(full, sizeof full, ORB_SD_BASE "/%s", rel);
+    o.path = full;
+    EXT_RAM_BSS_ATTR static char out[1408];        /* PSRAM: the httpd stack is 8 KB */
+    if (o.send == 1 || o.send == 2) {              /* the echoes G0 sent, as chunks now */
+        httpd_resp_set_type(req, o.send == 2 ? "image/jpeg" : "application/octet-stream");
+        o.sink = jb_door_sink;
+        o.sink_arg = req;
+    }
+    const int err = orb_photo_bench(&o, out, sizeof out);
+    ESP_LOGI(TAG, "jpeg_bench %s: %s", rel, out);
+    if (o.sink && err == 0) {
+        httpd_resp_send_chunk(req, NULL, 0);
+        return ESP_OK;
+    }
+    if (o.sink) httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, out);
+}
 static esp_err_t h_debug_card_bench(httpd_req_t *req)
 {
     char op[8] = "", v[8];
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_type(req, "application/json");
     (void)q_param(req, "op", op, sizeof op);
+    if (!strcmp(op, "jpeg")) return jb_door(req);
     const int n = q_param(req, "n", v, sizeof v) ? atoi(v) : 18;
     const int kb = q_param(req, "kb", v, sizeof v) ? atoi(v) : 200;
     const int pace = q_param(req, "pace", v, sizeof v) ? atoi(v) : 250;
@@ -5668,7 +5850,8 @@ static esp_err_t h_debug_card_bench(httpd_req_t *req)
 }
 
 /* GET /api/v1/debug/usb?do=share|stop — the dial's USB disk row, pressed from the bench: share
- * hands the card to the host now, stop reboots out of the window (orb_usb_msc.c). */
+ * arms the claim and restarts this boot into the reader (owner, 2026-11-19: never a live
+ * handover), stop reboots out of an open window (orb_usb_msc.c). */
 static esp_err_t h_debug_usb(httpd_req_t *req)
 {
     char v[8] = "";
@@ -6822,7 +7005,10 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * sentinel recomputes that one from the shipped headers. D38 gave the CARD tier that
  * same word — the Update button answers "is the card copy older than the shelf", and
  * only the device can read a container header on the card — and the sentinel term
- * moved with it: the card row's total is 1083 B and the scratch still carries it. */
+ * moved with it: the card row's total is 1083 B and the scratch still carries it.
+ * gal46 put a sixth word on the INSTALLED tier: "editor" costs its row at most 15 B
+ * (comma, the 10-byte key, and `false`), the installed row stays under the card row,
+ * and the scratch does not move. */
 #define APPS_ROW_MAX 1152
 
 /* P4a's installed tier — streamed by h_apps_list on every response, card or
@@ -6907,14 +7093,26 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
          * compiled row was never a container, so its five words are zero, and printing
          * that zero would tell an operator reading the field on the hub that their clock
          * ships no editor — an answer about a file that does not exist. Omitting the
-         * keys says the true thing: there is nothing here to compare. */
+         * keys says the true thing: there is nothing here to compare.
+         *
+         * gal46 adds the word beside the checksum that says what the checksum cannot: the
+         * region's bytes hold an EDITOR. G5 put an app's web page in this same region, so a
+         * shipped app verifies 14 KB of page and has nothing to author, and a hub reading the
+         * checksum alone would offer it a Themes pane, a Compose button and an Edit link that
+         * opens nothing. orb_page_editor_has answers 1, 0 or -1; a -1 — the card is the
+         * computer's disk, or busy, or gone — prints the OLD answer, because a card that
+         * cannot say now must never be the reason an app loses a pane it plainly has. */
+        const int ed_has = orb_page_editor_has(a->slug);
+        const char *ed_word = (ed_has == 1 || (ed_has < 0 && a->editor_crc != 0))
+                                  ? "true" : "false";
         const int w = snprintf(row, rowsz,
             "%s{\"slug\":\"%s\",\"title\":\"%s\",\"slot\":%d,\"caps\":\"%s\","
             "\"period_ms\":%" PRIu32 ",\"n_settings\":%d,"
             "\"failed\":%s,\"walkable\":%s,\"on_glass\":%s,\"built\":%s,"
             "\"geom_crc\":%" PRIu32 ",\"code_crc\":%" PRIu32 ","
             "\"code_size\":%" PRIu32 ",\"serial\":%" PRIu32 ","
-            "\"editor_crc\":%" PRIu32 ",\"version\":\"%s\",\"secrets\":%s,\"reason\":\"%s\"}",
+            "\"editor_crc\":%" PRIu32 ",\"editor\":%s,\"version\":\"%s\",\"secrets\":%s,"
+            "\"reason\":\"%s\"}",
             seen++ ? "," : "", e_slug, e_title, (int)(i - ORB_APP_BASE), caps,
             a->period_ms, a->n_settings,
             orb_app_failed_live(a) ? "true" : "false",
@@ -6922,7 +7120,7 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             (a == orb_app_current() || a->active) ? "true" : "false",
             a->init_done ? "true" : "false",
             a->geom_crc, a->code_crc, a->code_size, a->serial, a->editor_crc,
-            e_version, secrets, e_why);
+            ed_word, e_version, secrets, e_why);
         if (w < 0 || (size_t)w >= rowsz) {        /* cannot: bounds are arithmetic;
                                                   * a placeholder keeps the body valid */
             ESP_LOGE(TAG, "installed app row exceeded %d B", (int)rowsz);
@@ -7473,9 +7671,10 @@ static esp_err_t carousel_send(httpd_req_t *req)
         httpd_resp_send_chunk(req, b, HTTPD_RESP_USE_STRLEN);
         first = false;
     }
-    char t[96];
-    snprintf(t, sizeof t, "],\"rotate\":{\"on\":%s,\"every_s\":%lu}}", r.on ? "true" : "false",
-             (unsigned long)r.every_s);
+    char t[96 + 2 * ORB_ROTATION_SLUG], e_idle[2 * ORB_ROTATION_SLUG];
+    json_put(e_idle, sizeof e_idle, r.idle);                 /* §68: the idle app, "" = none */
+    snprintf(t, sizeof t, "],\"rotate\":{\"on\":%s,\"every_s\":%lu},\"idle\":\"%s\"}",
+             r.on ? "true" : "false", (unsigned long)r.every_s, e_idle);
     httpd_resp_send_chunk(req, t, HTTPD_RESP_USE_STRLEN);
     return httpd_resp_send_chunk(req, NULL, 0);
 }
@@ -7491,7 +7690,11 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    char body[640];
+    /* PSRAM statics, not the httpd task's stack (stack_budget.py, 2 KB a frame): the server runs
+     * every handler on its one task, one request at a time, so one set serves them all. */
+    EXT_RAM_BSS_ATTR static char body[640];
+    EXT_RAM_BSS_ATTR static char v[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
+    EXT_RAM_BSS_ATTR static char apps[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
     if (req->content_len >= sizeof body) {
         httpd_resp_set_status(req, "413 Payload Too Large");
         return httpd_resp_sendstr(req, "{\"error\":\"the form is too long\"}");
@@ -7504,7 +7707,6 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
         got += r;
     }
     body[got] = '\0';
-    char v[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
     const char *why = NULL;
     if (httpd_query_key_value(body, "order", v, sizeof v) == ESP_OK)
         why = orb_rotation_set_order(v);
@@ -7512,13 +7714,23 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
     orb_rotation_get(&r);
     bool touched = false, on = r.on;
     uint32_t every = r.every_s;
-    char apps[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
     /* "apps=" with nothing after it is a real answer: no app takes part. */
     const bool have_apps = strncmp(body, "apps=", 5) == 0 || strstr(body, "&apps=") != NULL;
     if (have_apps && httpd_query_key_value(body, "apps", apps, sizeof apps) != ESP_OK) apps[0] = '\0';
     if (httpd_query_key_value(body, "rotate", v, sizeof v) == ESP_OK) { on = v[0] == '1'; touched = true; }
     if (httpd_query_key_value(body, "every_s", v, sizeof v) == ESP_OK) { every = (uint32_t)strtoul(v, NULL, 10); touched = true; }
     if (!why && (touched || have_apps)) why = orb_rotation_set(on, every, have_apps ? apps : NULL);
+    /* §68: idle=<slug> names the idle app (it turns the rotation off), idle= clears it. A slug
+     * must be an installed app: the setting never names one that is not there. */
+    const bool have_idle = strncmp(body, "idle=", 5) == 0 || strstr(body, "&idle=") != NULL;
+    if (!why && have_idle) {
+        if (httpd_query_key_value(body, "idle", v, sizeof v) != ESP_OK) v[0] = '\0';
+        const orb_app_t *ia = v[0] ? orb_app_find_slug(v) : NULL;
+        if (v[0] && (!ia || !ia->installed || ia->kind != ORB_APP_KIND_APP))
+            why = "the idle app is not an installed app";
+        else
+            orb_rotation_set_idle(v);
+    }
     if (why) {
         char b[160], e[120];
         json_put(e, sizeof e, why);
@@ -7551,10 +7763,18 @@ static esp_err_t h_app_settings(httpd_req_t *req)
     char b[256], e_slug[2 * ORB_APP_SLUG_MAX], e_title[2 * 40];
     json_put(e_slug, sizeof e_slug, a->slug);
     json_put(e_title, sizeof e_title, a->title ? a->title : "");
+    /* gal5-design §3.7: an app whose card region holds page/index.html gets a page key the
+     * settings page draws an Open button from. orb_page_has answers 1, 0 or -1 (the card
+     * cannot say); only 1 adds the key, and the path is the entry URL — the 302 to the
+     * tokened directory is the page server's, not this route's. Worst case the line below
+     * carries is fixed(43) + slug(47) + title(80) + page(65) + dist(12) = 247, inside b. */
+    char pg[ORB_APP_SLUG_MAX * 2 + 24] = "";
+    if (orb_page_has(a->slug) == 1)
+        snprintf(pg, sizeof pg, ",\"page\":\"/apps/%s/\"", e_slug);
     orb_units_t u;
     orb_units_get(&u);
-    snprintf(b, sizeof b, "{\"slug\":\"%s\",\"title\":\"%s\",\"dist\":\"%s\",\"settings\":", e_slug,
-             e_title, orb_units_key(ORB_UNITS_DIST, u.dist));
+    snprintf(b, sizeof b, "{\"slug\":\"%s\",\"title\":\"%s\"%s,\"dist\":\"%s\",\"settings\":", e_slug,
+             e_title, pg, orb_units_key(ORB_UNITS_DIST, u.dist));
     httpd_resp_send_chunk(req, b, HTTPD_RESP_USE_STRLEN);
     if (a->schema && a->schema_len) httpd_resp_send_chunk(req, a->schema, (ssize_t)a->schema_len);
     else httpd_resp_send_chunk(req, "[]", 2);
@@ -8461,6 +8681,8 @@ static esp_err_t h_icon(httpd_req_t *req)
  * orb serves its settings page: the dial's SETTINGS menu and every app's settings. */
 static esp_err_t h_index(httpd_req_t *req)
 {
+    /* gal8-1: no card lease here. The settings document is flash's, not the card's, and the
+     * gallery yields the card to the page's card pieces, not to this one. */
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (s_setup_boot) return httpd_resp_send(req, HTML_LANDING, HTTPD_RESP_USE_STRLEN);
@@ -8562,6 +8784,16 @@ esp_err_t orb_net_reserve_httpd_stack(void)
     ESP_LOGI(TAG, "httpd stack shielded: %u B internal held until the ladder",
              (unsigned)HTTPD_STACK_TOP);
     return ESP_OK;
+}
+
+/* A disk-mode boot never starts the network (main.c), so the ladder never comes
+ * for this block: give it back to the window instead of holding it to the reboot. */
+void orb_net_release_httpd_stack(void)
+{
+    if (!s_httpd_stack_reserve) return;
+    heap_caps_free(s_httpd_stack_reserve);
+    s_httpd_stack_reserve = NULL;
+    ESP_LOGI(TAG, "shield released unused: no network this boot");
 }
 
 /* The ladder's last-resort healer. A boot that still finds no block after the
@@ -8677,8 +8909,19 @@ static esp_err_t net_start_httpd(void)
      * places, maps and bench doors (radar-plan R1-R3c) and §59's /api/v1/carousel the merged
      * table is 65 textual, so the ceiling moves to 72. §66/§67 (v1.8.2) retired three
      * pages and added the display pair, the manifest and the icon: 72 textual, so the
-     * ceiling moves to 76 (a slot is one pointer in httpd's table). */
-    cfg.max_uri_handlers  = 76;
+     * ceiling moves to 76 (a slot is one pointer in httpd's table). gal5's four page
+     * routes (apps/ star, api/v1/apps/ star, as GET, GET, POST and OPTIONS) bring the
+     * textual count to 77 — the 73 registered today, one over the figure design §1
+     * quoted, counted the way host_tz_test.py counts — so the ceiling moves to 84. §67.11's
+     * /api/v1/maps/source pair (2026-11-21) brings the textual count to 80, under it. */
+    cfg.max_uri_handlers  = 84;
+    /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
+     * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
+     * template here carries no trailing star or question mark, and
+     * httpd_uri_match_wildcard matches such a template exactly, so the routes above match
+     * as they always did. httpd answers the FIRST match in registration order, so the
+     * wildcards stay the table's last entries. */
+    cfg.uri_match_fn       = httpd_uri_match_wildcard;
     /* 8192, not the 4096 HTTPD_DEFAULT_CONFIG() ships (esp_http_server.h:57). The
      * theme routes put a FATFS file operation on this task: f_open/f_write walk the
      * FAT with their own buffers, and the OTA chunk and upload receive buffers are
@@ -8801,6 +9044,8 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/wifi/mode", .method = HTTP_POST, .handler = h_wifi_mode },
         { .uri = "/api/v1/config",   .method = HTTP_GET,  .handler = h_config_get },
         { .uri = "/api/v1/config",   .method = HTTP_POST, .handler = h_config_post },
+        { .uri = "/api/v1/maps/source", .method = HTTP_GET,  .handler = h_maps_source_get },
+        { .uri = "/api/v1/maps/source", .method = HTTP_POST, .handler = h_maps_source_post },
         { .uri = "/api/v1/name",     .method = HTTP_POST, .handler = h_name_post },
         { .uri = "/api/v1/home",     .method = HTTP_GET,  .handler = h_home_get },
         { .uri = "/api/v1/places",   .method = HTTP_GET,  .handler = h_places_get },
@@ -8850,6 +9095,7 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/debug/png_bench", .method = HTTP_GET, .handler = h_debug_png_bench },
         { .uri = "/api/v1/debug/fill", .method = HTTP_GET, .handler = h_debug_fill },
         { .uri = "/api/v1/debug/time", .method = HTTP_GET, .handler = h_debug_time },
+        { .uri = "/api/v1/debug/heap", .method = HTTP_GET, .handler = h_debug_heap },
         { .uri = "/api/v1/debug/usb",  .method = HTTP_GET,  .handler = h_debug_usb },
         { .uri = "/api/v1/debug/card_bench", .method = HTTP_GET, .handler = h_debug_card_bench },
         { .uri = "/api/v1/debug/swap_band", .method = HTTP_GET, .handler = h_debug_swap_band },
@@ -8888,15 +9134,45 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/favicon.ico",       .method = HTTP_GET, .handler = h_captive },
         { .uri = "/gen_204",           .method = HTTP_GET, .handler = h_captive },
         { .uri = "/connect/test.php",  .method = HTTP_GET, .handler = h_captive },
+        /* gal5 (gallery-plan §2.8, gal5-design §3): app pages and their own routes. Prefix
+         * routes, so they stay LAST: httpd answers the first match, and every exact route
+         * above must win over them. Only these four are not wrapped by orb_page_os_gate.
+         * Two known side effects are accepted: a GET to a POST-only /api/v1/apps/<word>
+         * route now answers the page dispatcher's 404 rather than httpd's 405, and an
+         * OPTIONS to one of them answers 404 rather than 405 — the wildcard route stands
+         * in front, and it is the dispatcher that says no. */
+        { .uri = "/apps/*",        .method = HTTP_GET,     .handler = orb_page_h_page },
+        { .uri = "/api/v1/apps/*", .method = HTTP_GET,     .handler = orb_page_h_api },
+        { .uri = "/api/v1/apps/*", .method = HTTP_POST,    .handler = orb_page_h_api },
+        { .uri = "/api/v1/apps/*", .method = HTTP_OPTIONS, .handler = orb_page_h_preflight },
     };
+    /* Boot the page server's own tables first (tokens, routes, presence), register the
+     * whole table through the gate, then seal the registry: nothing adds a route once the
+     * server is answering (gal5-design §3.4). The gallery's routes go up between those two,
+     * while the registry is still open (gal3-design §6 as ported by gal3-6). */
+    orb_page_init();
+    orb_photo_http_init();
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        /* gal5-design §2: a sandboxed page's Origin is `null` whichever app it belongs to,
+         * and that Origin reaches every OS route a page can script toward. The gate refuses
+         * it there — every entry goes out wrapped except the page server's own three, which
+         * answer their own Origins and read the token themselves. The wrapped copy carries
+         * &uris[i] in user_ctx; the table is static const, so the pointer outlives the
+         * server, and the gate dispatches the real handler for every request it lets by. */
+        httpd_uri_t u = uris[i];
+        if (u.handler != orb_page_h_page && u.handler != orb_page_h_api &&
+            u.handler != orb_page_h_preflight) {
+            u.handler = orb_page_os_gate;
+            u.user_ctx = (void *)&uris[i];
+        }
         /* Checked, not ignored: past max_uri_handlers this returns
          * ESP_ERR_NO_MEM and the endpoint simply 404s forever with nothing in the
          * log — which is how a nine-route server silently loses its ninth route. */
-        const esp_err_t re = httpd_register_uri_handler(s_server, &uris[i]);
+        const esp_err_t re = httpd_register_uri_handler(s_server, &u);
         if (re != ESP_OK)
             ESP_LOGE(TAG, "uri %s: %s (raise max_uri_handlers)", uris[i].uri, esp_err_to_name(re));
     }
+    orb_page_seal();
 
     return ESP_OK;
 }

@@ -7,7 +7,12 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
-<meta name="theme-color" content="#0d0e11">
+<meta name="theme-color" content="#f5f5f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
+<script data-early>
+/* the page's colours before it draws (owner, 2026-11-21): the system's, unless this browser chose */
+try { var lk = localStorage.getItem("orblook"); if (lk === "light" || lk === "dark") document.documentElement.setAttribute("data-theme", lk); } catch (e) { }
+</script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -19,7 +24,28 @@
      Orb Manager uses; nothing is cached and nothing is stored in the browser.
      tools/host_settings_page_test.py parses the script and pins its doors. -->
 <style>
-:root{color-scheme:dark;--bg:#0d0e11;--card:#16181d;--line:#262a31;--fg:#e8e9ec;--dim:#8d929b;--acc:#f0a63a;--bad:#ff7a6b}
+/* Orb Studio's paper and ink (owner, 2026-11-21: the page in the Studio's design language, light
+   and dark, following the system unless the header's switch says otherwise). The tokens are the
+   Studio's (Clock Bench); the page's own names alias them. */
+:root{
+  --paper:#f5f5f4;--paper-2:#ebebea;--card:#ffffff;--line:#e0e0df;--line-2:#cfcfce;
+  --ink:#2a2622;--ink-2:#5c5a57;--ink-3:#8a8885;--accent:#a65e3f;--accent-ink:#9a330a;--hi:#f1e3d9;
+  --good:#3d7a4f;--warn:#a8741a;--bad:#a3392a;
+  --shadow:0 1px 0 rgba(42,38,34,.04),0 8px 24px -16px rgba(42,38,34,.25);--r:3px;
+  --bg:var(--paper);--fg:var(--ink);--dim:var(--ink-2);--acc:var(--accent);--on-acc:#ffffff;
+  --well:var(--paper-2);--scrim:rgba(42,38,34,.45);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+  --paper:#141210;--paper-2:#1a1714;--card:#1e1a15;--line:#332c22;--line-2:#453c2f;
+  --ink:#f2ede3;--ink-2:#c4baa8;--ink-3:#a39683;--accent:#cba36a;--accent-ink:#d9b47c;--hi:#3a2f22;
+  --good:#8cc29a;--warn:#e0b25c;--bad:#e58a78;
+  --shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);
+  --dim:var(--ink-3);--on-acc:#1a1409;--scrim:rgba(0,0,0,.7);color-scheme:dark}}
+:root[data-theme=dark]{
+  --paper:#141210;--paper-2:#1a1714;--card:#1e1a15;--line:#332c22;--line-2:#453c2f;
+  --ink:#f2ede3;--ink-2:#c4baa8;--ink-3:#a39683;--accent:#cba36a;--accent-ink:#d9b47c;--hi:#3a2f22;
+  --good:#8cc29a;--warn:#e0b25c;--bad:#e58a78;
+  --shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);
+  --dim:var(--ink-3);--on-acc:#1a1409;--scrim:rgba(0,0,0,.7);color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:640px;margin:0 auto;padding:16px 16px 48px}
@@ -27,29 +53,38 @@ header{padding:8px 0 14px}
 #nm{font:600 26px/1.25 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:transparent;border:0;border-bottom:1px solid transparent;color:var(--fg);width:100%;padding:2px 0}
 #nm:focus{outline:none;border-bottom-color:var(--acc)}
 .sub{color:var(--dim);font-size:14px}
-section{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:0 0 14px;padding:2px 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 14px;padding:2px 16px}
 h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:14px 0 2px;font-weight:600}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px 14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}
 h2+.row,h2+div>.row:first-child{border-top:0}
 .lab{flex:1 1 170px;min-width:0}
 .help{color:var(--dim);font-size:13px;margin-top:2px}
 .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-select,input[type=number],input[type=text],input[type=password]{background:#0f1115;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;max-width:100%}
+select,input[type=number],input[type=text],input[type=password]{background:var(--well);color:var(--fg);border:1px solid var(--line-2);border-radius:var(--r);padding:8px 10px;font:inherit;max-width:100%}
 input[type=number]{width:5.5em}
 input[type=range]{width:150px;accent-color:var(--acc)}
-input[type=color]{width:3.2em;height:2.3em;padding:2px;background:#0f1115;border:1px solid var(--line);border-radius:8px}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+input[type=color]{width:3.2em;height:2.3em;padding:2px;background:var(--well);border:1px solid var(--line-2);border-radius:var(--r)}
+.hidden{display:none!important}
+.mask{position:fixed;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.dlg{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);padding:20px 18px;width:100%;max-width:380px}
+.dlg h3{margin:0 0 6px;font-size:18px}
+.bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:14px 0 6px}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.dlg .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+input[type=range]{accent-color:var(--acc);width:180px;max-width:100%}
+.pct{min-width:3.2em;text-align:right}
+.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:var(--r);overflow:hidden}
 .seg button{background:transparent;color:var(--dim);border:0;padding:8px 14px;font:inherit;cursor:pointer}
 .seg button+button{border-left:1px solid var(--line)}
-.seg button.on{background:var(--acc);color:#1a1205}
-button.act{background:transparent;color:var(--acc);border:1px solid var(--acc);border-radius:9px;padding:8px 14px;font:inherit;cursor:pointer}
+.seg button.on{background:var(--acc);color:var(--on-acc)}
+button.act{background:transparent;color:var(--acc);border:1px solid var(--acc);border-radius:var(--r);padding:8px 14px;font:inherit;cursor:pointer}
 details{border-top:1px solid var(--line)}
 h2+div>details:first-child{border-top:0}
 summary{list-style:none;cursor:pointer;padding:14px 0;display:flex;align-items:center;gap:10px}
 summary::-webkit-details-marker{display:none}
 summary .t{flex:1}
 summary::after{content:"\203A";color:var(--dim);font-size:22px;line-height:1;transition:transform .15s}
-details[open] summary::after{transform:rotate(90deg)}
+details[open]>summary::after{transform:rotate(90deg)}
 details .body{padding:0 0 6px}
 details .body .row:first-child{border-top:0}
 .msg{font-size:13px;color:var(--dim);flex-basis:100%}
@@ -62,91 +97,267 @@ a{color:var(--acc)}
 .hits{display:flex;flex-direction:column;margin-top:6px}
 .hits button{text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--fg);padding:9px 2px;font:inherit;cursor:pointer}
 .hits button span{color:var(--dim);font-size:13px}
-.map{height:260px;border-radius:10px;margin-top:10px;background:#0f1115;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:13px;overflow:hidden}
+.map{height:260px;border-radius:var(--r);margin-top:10px;background:var(--well);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:13px;overflow:hidden}
 .prop{margin-top:10px}
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
-button.pri{background:var(--acc);color:#1a1205;border:1px solid var(--acc);border-radius:9px;padding:8px 16px;font:inherit;cursor:pointer}
+button.pri{background:var(--acc);color:var(--on-acc);border:1px solid var(--acc);border-radius:var(--r);padding:8px 16px;font:inherit;cursor:pointer}
 button.pri:disabled{opacity:.4;cursor:default}
 .app{padding:10px 0 4px;border-top:1px solid var(--line)}
 h2+div>.app:first-child{border-top:0}
-.car{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:8px 2px 10px;-webkit-overflow-scrolling:touch}
 .th{flex:0 0 auto;width:118px;scroll-snap-align:start;background:transparent;border:0;color:var(--fg);font:inherit;padding:0;cursor:pointer;text-align:center}
 .th .disc{width:110px;height:110px;margin:0 auto;border-radius:50%;background:#000;border:2px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px}
 .th.on .disc{border-color:var(--acc)}
 .th img{width:100%;height:100%;display:block}
 .th .nm{font-size:13px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .th .st{font-size:12px;color:var(--acc);min-height:1.2em}
+/* two tabs, Themes and Settings (owner, 2026-11-21: "stupid busy" as one long page) */
+.tabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:var(--bg);padding:4px 0 12px}
+.tabs button{flex:1;background:var(--card);color:var(--dim);border:1px solid var(--line);border-radius:var(--r);padding:10px;font:600 15px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
+/* Settings: one fold a section, all shut at load */
+details.sec{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 10px;padding:0 16px}
+details.sec>summary{padding:15px 0;font-size:17px;font-weight:600}
+details.sec>.body{border-top:1px solid var(--line);padding:0 0 4px}
+details.sec>.body>.row:first-child,details.sec>.body>div:first-child>.row:first-child,
+details.sec>.body>div:first-child>details:first-child{border-top:0}
+/* Themes: one app at a time, swiped or stepped, the dots saying where */
+.cbar{display:flex;align-items:center;gap:10px;padding:2px 0}
+.cbar .nav{flex:0 0 44px;height:44px;border-radius:50%;background:var(--card);border:1px solid var(--line-2);color:var(--fg);font-size:26px;line-height:1;cursor:pointer;padding:0 0 3px}
+.cbar .nav:disabled{opacity:.3;cursor:default}
+.ctitle{flex:1;min-width:0;text-align:center}
+#cnote{min-height:1.3em}
+#ctitle{font-size:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dots{display:flex;justify-content:center;flex-wrap:wrap;padding:4px 0}
+.dots button{width:24px;height:24px;background:transparent;border:0;padding:0;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.dots button::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--line-2)}
+.dots button.on::before{background:var(--acc)}
+.pager{display:flex;align-items:flex-start;transition:height .2s;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.pager::-webkit-scrollbar{display:none}
+.pane{flex:0 0 100%;min-width:0;scroll-snap-align:start;scroll-snap-stop:always}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:16px 10px;padding:12px 0 4px}
+.grid .th{width:auto}
+.grid .th .disc{width:136px;height:136px}
+.pagebox{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);padding:18px 16px;margin:12px 0 4px;text-align:center}
+.pagebox .help{margin:0 0 12px}
+.tc{text-align:center;margin:10px 0 0}
+.hrow{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.seg.sm button{padding:4px 10px;font-size:13px}
+/* the dial's app order (owner, 2026-11-21: Orb Manager's drag list, as steps a phone can tap) */
+.order{list-style:none;margin:0 0 10px;padding:0;border:1px solid var(--line);border-radius:var(--r)}
+.order li{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border-top:1px solid var(--line)}
+.order li:first-child{border-top:0}
+.order .n{color:var(--dim);font-size:13px;min-width:1.4em}
+.order .t{flex:1;min-width:0}
+.order button{width:36px;height:32px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--well);color:var(--fg);font:inherit;cursor:pointer}
+.order button:disabled{opacity:.3;cursor:default}
+/* the drag handle: a finger or a mouse carries the row (pointer events, so phones too) */
+.order .grip{cursor:grab;touch-action:none;color:var(--dim);font-size:18px;line-height:1;padding:4px 2px;user-select:none}
+.order li.drag{background:var(--hi);box-shadow:var(--shadow);position:relative;z-index:2}
+.order.dragging{user-select:none}
+/* the Apps fold: an app's name line is a heading, and its options sit inside its own panel */
+#apps>details>summary{font-weight:600;font-size:16px}
+#apps>details>summary .sub{font-weight:400}
+#apps>details[open]{background:var(--well);border-radius:var(--r);margin:4px -8px 8px;padding:0 8px;border-top-color:transparent}
+#apps>details[open]+details{border-top-color:transparent}
+#apps>details>.body{border-left:2px solid var(--acc);padding:0 0 8px 12px;margin:0 0 4px 2px}
+/* the destructive buttons (owner, 2026-11-21: each asks first) */
+button.act.bad{color:var(--bad);border-color:var(--bad)}
+.row.dimmed{opacity:.55}
+/* the card's storage, a bar and its legend (owner, 2026-11-21) */
+.sbar{display:flex;height:14px;border-radius:var(--r);overflow:hidden;background:var(--well);border:1px solid var(--line);margin:4px 0 10px}
+.sbar i{display:block;height:100%}
+.slist{list-style:none;margin:0 0 8px;padding:0}
+.slist li{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
+.slist li:first-child{border-top:0}
+.slist .sw{width:12px;height:12px;border-radius:2px;flex:none}
+.slist .n{flex:1}
+.slist .v{color:var(--dim);font-variant-numeric:tabular-nums}
+button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line-2);border-radius:var(--r);padding:6px 12px;font:inherit;font-size:14px;cursor:pointer}
+.tw{display:flex;flex-direction:column;align-items:center;min-width:0}
+.tw .rmb{display:none;margin-top:6px;padding:4px 10px;font-size:13px}
+.pane.rm .tw .rmb{display:inline-block}
+.rmrow{display:flex;justify-content:center;padding:4px 0 2px}
+.capp{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
+.capp .lab{flex:1 1 160px}
 </style>
 </head>
 <body>
 <main>
 <header>
   <input id="nm" maxlength="32" placeholder="Name this orb" aria-label="Orb name" autocomplete="off">
-  <div class="sub" id="sub">loading&#8230;</div>
+  <div class="hrow"><div class="sub" id="sub">loading&#8230;</div><div class="seg sm" id="look"></div></div>
   <div class="msg" id="nmmsg"></div>
 </header>
 
-<section>
-  <h2>Display</h2>
-  <div class="row">
-    <div class="lab">Dim when idle<div class="help">The dial dims after the timeout; turning or pressing the knob wakes it.</div></div>
-    <div class="ctl" id="dim"></div>
+<nav class="tabs" role="tablist" aria-label="Orb page">
+  <button type="button" role="tab" id="t-themes" aria-controls="p-themes">Themes</button>
+  <button type="button" role="tab" id="t-settings" aria-controls="p-settings">Settings</button>
+</nav>
+
+<div id="p-themes" role="tabpanel" aria-labelledby="t-themes">
+  <div class="cbar">
+    <button type="button" class="nav" id="cprev" aria-label="Previous app">&#8249;</button>
+    <div class="ctitle"><div id="ctitle">&#8230;</div><div class="sub" id="cnote"></div></div>
+    <button type="button" class="nav" id="cnext" aria-label="Next app">&#8250;</button>
   </div>
-  <div class="row">
-    <div class="lab">Timeout</div>
-    <div class="ctl"><input type="number" id="to" min="1" max="120" step="1" aria-label="Timeout in minutes"><span class="sub">min</span></div>
+  <div class="dots" id="cdots"></div>
+  <div class="pager" id="pager"><div class="pane"><div class="row sub">loading&#8230;</div></div></div>
+  <p class="help tc">Tap a theme to wear it. Making and editing themes is Orb Manager&#8217;s.</p>
+</div>
+
+<div id="p-settings" role="tabpanel" aria-labelledby="t-settings" class="hidden">
+<details class="sec">
+  <summary><span class="t">Display</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Brightness</div>
+      <div class="ctl"><input type="range" id="lit" min="5" max="100" step="5" aria-label="Brightness"><span class="sub pct" id="litv"></span></div>
+    </div>
+    <div class="row">
+      <div class="lab">When idle<div class="help" id="idlehelp"></div></div>
+      <div class="ctl" id="mode"></div>
+    </div>
+    <div class="row hidden" id="rotrow">
+      <div class="lab">Every</div>
+      <div class="ctl"><select id="every" aria-label="Rotate every"></select></div>
+    </div>
+    <div class="row hidden" id="rotapps">
+      <div class="lab">Apps in the rotation</div>
+      <div class="ctl" id="rapps"></div>
+    </div>
+    <div class="row hidden" id="idlerow">
+      <div class="lab">Idle app<div class="help">Comes up when the orb is idle; a turn, a press or picking it up goes back.</div></div>
+      <div class="ctl"><select id="idleapp" aria-label="Idle app"></select></div>
+    </div>
+    <div class="row">
+      <div class="lab">Idle after</div>
+      <div class="ctl"><input type="number" id="to" min="1" max="120" step="1" aria-label="Idle after, in minutes"><span class="sub">min</span></div>
+    </div>
+    <div class="row" id="dimrow">
+      <div class="lab">Dim when idle<div class="help" id="dimhelp">The dial dims when it goes idle; turning or pressing the knob wakes it.</div></div>
+      <div class="ctl" id="dim"></div>
+    </div>
+    <div class="row" id="dimlvl">
+      <div class="lab">Dimmed to<div class="help">0 % turns the glass dark until it wakes.</div></div>
+      <div class="ctl"><input type="range" id="dimp" min="0" max="100" step="5" aria-label="Dimmed brightness"><span class="sub pct" id="dimv"></span></div>
+    </div>
     <div class="msg" id="dmsg"></div>
   </div>
-</section>
+</details>
 
-<section>
-  <h2>Units</h2>
-  <div id="units"></div>
-</section>
-
-<section>
-  <h2>Sound</h2>
-  <div class="row">
-    <div class="lab">Volume</div>
-    <div class="ctl"><input type="range" id="vol" min="0" max="100" step="5" aria-label="Volume"><span class="sub" id="volv"></span></div>
-    <div class="msg" id="smsg"></div>
+<details class="sec">
+  <summary><span class="t">Units</span></summary>
+  <div class="body">
+    <div id="units"></div>
   </div>
-</section>
+</details>
 
-<section>
-  <h2>Locations</h2>
-  <div id="locs"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
-  <div class="row">
-    <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them on this phone or computer from OpenFreeMap and sends them to the orb.</div></div>
-    <button class="act" id="mk" type="button">Make maps</button>
-    <div class="msg" id="mkmsg"></div>
+<details class="sec">
+  <summary><span class="t">Sound</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Volume</div>
+      <div class="ctl"><input type="range" id="vol" min="0" max="100" step="5" aria-label="Volume"><span class="sub" id="volv"></span></div>
+      <div class="msg" id="smsg"></div>
+    </div>
+    <div class="row">
+      <div class="lab">Quiet hours<div class="help">No sound between these times; the dial still lights.</div></div>
+      <div class="ctl" id="quiet"></div>
+    </div>
+    <div class="row" id="qrow">
+      <div class="lab">From</div>
+      <div class="ctl"><select id="qfrom" aria-label="Quiet hours from"></select><span class="sub">until</span><select id="qto" aria-label="Quiet hours until"></select></div>
+      <div class="msg" id="qmsg"></div>
+    </div>
+    <div class="row">
+      <div class="lab">Test<div class="help">The orb plays its own chime at this volume.</div></div>
+      <button class="act" id="ding" type="button">Play a test sound</button>
+      <div class="msg" id="dingmsg"></div>
+    </div>
   </div>
-  <div class="row"><div class="lab help">Home sets the orb's time zone.</div></div>
-</section>
+</details>
 
-<section>
-  <h2>Themes</h2>
-  <div id="themes"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
-  <div class="row"><div class="lab help">Tap a theme to wear it. Making and editing themes is Orb Manager's.</div></div>
-</section>
-
-<section>
-  <h2>Apps</h2>
-  <div id="apps"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
-</section>
-
-<section>
-  <h2>Wi-Fi</h2>
-  <div class="row">
-    <div class="lab"><span id="wifi">&#8230;</span><div class="help">To move the orb to another network, set it up again: it restarts as its own hotspot and shows a code to scan.</div></div>
-    <button class="act" id="rp" type="button">Set up again</button>
-    <div class="msg" id="wmsg"></div>
+<details class="sec">
+  <summary><span class="t">Locations</span></summary>
+  <div class="body">
+    <div id="locs"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
+    <div class="row">
+      <div class="lab">Maps<div class="help" id="mapst">Radar, Flights and Weather draw a map around each location. This page makes them and sends them to the orb by itself whenever a location changes.</div></div>
+      <button class="act hidden" id="mk" type="button">Try again</button>
+      <div class="msg" id="mkmsg"></div>
+    </div>
+    <div class="row" id="tilerow">
+      <div class="lab">Map tiles<div class="help" id="tilest">&#8230;</div></div>
+      <button class="act" id="tilech" type="button">Change</button>
+      <div class="msg" id="tilemsg"></div>
+    </div>
+    <div class="row"><div class="lab help">Home sets the orb's time zone.</div></div>
   </div>
-</section>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Apps</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Order<div class="help">The order the knob and the carousel walk the apps in.</div></div>
+      <button class="act" id="arr" type="button" aria-expanded="false">Arrange</button>
+      <div class="msg" id="ordmsg"></div>
+    </div>
+    <ol class="order hidden" id="order"></ol>
+    <div id="apps"><div class="row"><div class="lab sub">loading&#8230;</div></div></div>
+    <div id="cardapps"></div>
+  </div>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Wi-Fi</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab"><span id="wifi">&#8230;</span><div class="help">To move the orb to another network, set it up again: it restarts as its own hotspot and shows a code to scan.</div></div>
+      <button class="act" id="rp" type="button">Set up again</button>
+      <div class="msg" id="wmsg"></div>
+    </div>
+  </div>
+</details>
+
+<details class="sec" id="storage">
+  <summary><span class="t">Storage</span></summary>
+  <div class="body">
+    <div class="row"><div class="lab"><span id="sttot">&#8230;</span><div class="help">The orb's card. Apps, themes and photos are removed in their own places: Apps, Themes, and the gallery's page.</div></div></div>
+    <div class="sbar" id="sbar" role="img" aria-label="What the card holds"></div>
+    <ul class="slist" id="slist"></ul>
+    <div class="msg" id="stmsg"></div>
+  </div>
+</details>
+
+<details class="sec">
+  <summary><span class="t">Orb</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Restart<div class="help">The orb starts again and comes back to the app it was showing; this page reconnects by itself.</div></div>
+      <button class="act" id="rb" type="button">Restart</button>
+      <div class="msg" id="rbmsg"></div>
+    </div>
+  </div>
+</details>
+
+</div>
 
 <p class="foot" id="home"></p>
 <p class="foot">Installing apps and making themes are in Orb Manager.</p>
 </main>
+<div class="mask hidden" id="mapsmask" role="dialog" aria-modal="true" aria-labelledby="mapsh">
+  <div class="dlg">
+    <h3 id="mapsh">Making maps</h3>
+    <div class="sub" id="mapsline">Radar, Flights and Weather need a map around each location. Keep this page open; it takes about a minute.</div>
+    <div class="bar"><i id="mapsbar"></i></div>
+    <div class="msg" id="mapsstep"></div>
+    <div class="btns hidden" id="mapsbtns">
+      <button class="act hidden" id="mapsretry" type="button">Try again</button>
+      <button class="act" id="mapsok" type="button">OK</button>
+    </div>
+  </div>
+</div>
 <script>
 "use strict";
 var $ = function (id) { return document.getElementById(id); };
@@ -257,15 +468,114 @@ $("nm").onchange = function () {
   }, function () { $("nm").value = NAME; });
 };
 
+// ---- when idle (§68): stay, rotate apps, or one idle app — the carousel route's store ----
+var ROT_EVERY = [[10, "10 s"], [30, "30 s"], [60, "1 min"], [300, "5 min"], [900, "15 min"], [3600, "1 hour"]];
+var IDLE_HELP = ["The app on the glass stays.", "The dial moves along the apps below while nobody touches it.",
+                 "The idle app comes up when the orb is idle; a turn, a press or picking it up goes back."];
+var CAR = null;
+function postForm(url, kv) {
+  /* commas as they are: URLSearchParams spells them %2C, and the orb's form reader takes a value
+   * as sent, so a list of apps - the rotation, the dial order - never matched one */
+  return call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                     body: new URLSearchParams(kv).toString().replace(/%2C/gi, ",") });
+}
+function idleMode(c) { return c.idle ? 2 : c.rotate.on ? 1 : 0; }
+function loadIdle() {
+  return call("/api/v1/carousel").then(function (c) {
+    CAR = c;
+    var box = $("mode"), m = idleMode(c);
+    box.innerHTML = "";
+    var s = seg(["Stay", "Rotate apps", "Show an app"], m, function (i) {
+      var kv = i === 0 ? { rotate: "0", idle: "" }
+             : i === 1 ? { rotate: "1" }
+             : { idle: c.idle || pickIdle(c) };
+      if (i === 2 && !kv.idle) { say($("dmsg"), "there is no app to show", true); return; }
+      saving($("dmsg"), postForm("/api/v1/carousel", kv)).then(loadIdle);
+    });
+    box.appendChild(s);
+    drawIdle(c);
+  });
+}
+function pickIdle(c) {                         /* the gallery when there is one, else the first */
+  var g = c.apps.filter(function (a) { return a.slug === "gallery"; })[0] || c.apps[0];
+  return g ? g.slug : "";
+}
+function drawIdle(c) {
+  var m = idleMode(c);
+  $("idlehelp").textContent = IDLE_HELP[m];
+  $("rotrow").classList.toggle("hidden", m !== 1);
+  $("rotapps").classList.toggle("hidden", m !== 1);
+  $("idlerow").classList.toggle("hidden", m !== 2);
+  $("dimhelp").textContent = m === 2
+    ? "The idle app dims one idle period after it comes up; a turn, a press or picking it up goes back."
+    : "The dial dims when it goes idle; turning or pressing the knob wakes it.";
+  var ev = $("every");
+  ev.innerHTML = "";
+  var known = ROT_EVERY.some(function (e) { return e[0] === c.rotate.every_s; });
+  (known ? ROT_EVERY : ROT_EVERY.concat([[c.rotate.every_s, c.rotate.every_s + " s"]])).forEach(function (e) {
+    var o = el("option", "", e[1]); o.value = String(e[0]); ev.appendChild(o);
+  });
+  ev.value = String(c.rotate.every_s);
+  ev.onchange = function () {
+    saving($("dmsg"), postForm("/api/v1/carousel", { rotate: "1", every_s: ev.value })).then(loadIdle, loadIdle);
+  };
+  var ra = $("rapps");
+  ra.innerHTML = "";
+  c.apps.forEach(function (a) {
+    var l = el("label"), cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = !!a.rotate;
+    cb.onchange = function () {
+      a.rotate = cb.checked;
+      var on = c.apps.filter(function (x) { return x.rotate; }).map(function (x) { return x.slug; });
+      saving($("dmsg"), postForm("/api/v1/carousel", { rotate: "1", apps: on.join(",") })).then(loadIdle, loadIdle);
+    };
+    l.appendChild(cb);
+    l.appendChild(document.createTextNode(" " + a.title));
+    ra.appendChild(l);
+  });
+  var ia = $("idleapp");
+  ia.innerHTML = "";
+  c.apps.forEach(function (a) { var o = el("option", "", a.title); o.value = a.slug; ia.appendChild(o); });
+  ia.value = c.idle || pickIdle(c);
+  ia.onchange = function () {
+    saving($("dmsg"), postForm("/api/v1/carousel", { idle: ia.value })).then(loadIdle, loadIdle);
+  };
+}
+
+// The two brightness levels: the glass follows the slider (a quarter second after it stops), so
+// the level is chosen by looking at the orb, and the orb's answer is what the slider settles on.
+function brightLevel(inp, out, now, key) {
+  var t = 0;
+  inp.value = now;
+  out.textContent = now + " %";
+  inp.oninput = function () {
+    out.textContent = inp.value + " %";
+    clearTimeout(t);
+    t = setTimeout(function () {
+      var b = {}; b[key] = +inp.value;
+      saving($("dmsg"), postJSON("/api/v1/display", b)).then(function (j) {
+        inp.value = j[key]; out.textContent = j[key] + " %";
+      });
+    }, 250);
+  };
+}
+
 // ---- display: the dial's DISPLAY page ----
 function loadDisplay() {
   return call("/api/v1/display").then(function (d) {
     var box = $("dim");
     box.innerHTML = "";
     var s = seg(["Off", "On"], d.dim ? 1 : 0, function (i) {
-      saving($("dmsg"), postJSON("/api/v1/display", { dim: i })).then(function (j) { s.mark(j.dim ? 1 : 0); });
+      saving($("dmsg"), postJSON("/api/v1/display", { dim: i })).then(function (j) {
+        s.mark(j.dim ? 1 : 0);
+        $("dimlvl").classList.toggle("hidden", !j.dim);
+      });
     });
     box.appendChild(s);
+    $("dimlvl").classList.toggle("hidden", !d.dim);
+    brightLevel($("lit"), $("litv"), d.lit_pct, "lit_pct");
+    brightLevel($("dimp"), $("dimv"), d.dim_pct, "dim_pct");
     $("to").value = Math.max(1, Math.round(d.timeout_s / 60));
   });
 }
@@ -312,10 +622,41 @@ function loadUnits() {
 }
 
 // ---- sound ----
+// Quiet hours (docs/knob-edit-plan.md §1.3, Orb Manager's Sound card, here 2026-11-21): on or
+// off, and the two ends in half hours. Off keeps the hours it comes back with, so the pickers
+// show those; a change to either end is one write with the switch's state beside it.
+function hm(h, m) { return (h < 10 ? "0" : "") + h + ":" + (m ? "30" : "00"); }
+function drawQuiet(s) {
+  var on = !!s.quiet_on;
+  var f = on ? [s.quiet_from, s.quiet_from_m] : [s.quiet_last_from, s.quiet_last_from_m];
+  var t = on ? [s.quiet_to, s.quiet_to_m] : [s.quiet_last_to, s.quiet_last_to_m];
+  var box = $("quiet");
+  box.innerHTML = "";
+  box.appendChild(seg(["Off", "On"], on ? 1 : 0, function (i) {
+    saving($("qmsg"), postJSON("/api/v1/sound", { quiet_on: i })).then(drawQuiet);
+  }));
+  ["qfrom", "qto"].forEach(function (id, k) {
+    var sel = $(id), cur = k ? t : f;
+    sel.innerHTML = "";
+    for (var i = 0; i < 48; i++) {
+      var o = el("option", "", hm(i >> 1, i & 1));
+      o.value = String(i);
+      sel.appendChild(o);
+    }
+    sel.value = String(((cur[0] | 0) << 1) | ((cur[1] | 0) === 30 ? 1 : 0));
+    sel.onchange = function () {
+      var a = +$("qfrom").value, b = +$("qto").value;
+      saving($("qmsg"), postJSON("/api/v1/sound", { quiet_on: 1, quiet_from: a >> 1, quiet_from_m: (a & 1) * 30,
+                                                     quiet_to: b >> 1, quiet_to_m: (b & 1) * 30 })).then(drawQuiet);
+    };
+  });
+  $("qrow").classList.toggle("dimmed", !on);
+}
 function loadSound() {
   return call("/api/v1/sound").then(function (s) {
     $("vol").value = s.volume;
     $("volv").textContent = s.volume ? s.volume + "%" : "silent";
+    drawQuiet(s);
   });
 }
 $("vol").oninput = function () { var v = +$("vol").value; $("volv").textContent = v ? v + "%" : "silent"; };
@@ -416,7 +757,7 @@ function editor(row, title, cur, isPlace, store) {
   set.onclick = function () {
     if (!pick) return;
     set.disabled = true;
-    saving(msg, store(pick, nm.value.trim()), "set").then(function () { editing && editing(); loadLocs(); loadMaps(); },
+    saving(msg, store(pick, nm.value.trim()), "set").then(function () { editing && editing(); loadLocs(); makeMaps(true); },
                                                        function () { set.disabled = false; });
   };
   loadLeaflet().then(function (L) {
@@ -441,11 +782,12 @@ function locRow(box, title, rec, isPlace, store, clear) {
   ch.onclick = function () { editor(row, title, rec, isPlace, store); };
   ctl.appendChild(ch);
   if (clear && rec && rec.set) {
-    var rm = el("button", "act", "Remove");
+    var rm = el("button", "act", isPlace ? "Remove" : "Forget");
     rm.type = "button";
     rm.onclick = function () {
-      if (!confirm("Remove " + (rec.name || title) + "?")) return;
-      saving(msg, clear(), "removed").then(function () { loadLocs(); loadMaps(); });
+      if (!confirm(isPlace ? "Remove " + (rec.name || title) + "?"
+                           : "Forget the orb's home?\n\nThe clock keeps its time zone; Radar, Flights and Weather lose their home until it is set again.")) return;
+      saving(msg, clear(), "removed").then(function () { loadLocs(); makeMaps(true); });
     };
     ctl.appendChild(rm);
   }
@@ -460,7 +802,8 @@ function loadLocs() {
     box.innerHTML = "";
     var home = h.home || {};
     if (home.set && !home.zone) home.zone = h.zone_label;
-    locRow(box, "Home", home, false, function (p) { return postJSON("/api/v1/home", { lat: p.lat, lon: p.lon }); });
+    locRow(box, "Home", home, false, function (p) { return postJSON("/api/v1/home", { lat: p.lat, lon: p.lon }); },
+           function () { return postJSON("/api/v1/home", { clear: true }); });
     (r[1].places || []).forEach(function (pl, i) {
       locRow(box, "Place " + (i + 1) + (pl.set && pl.name ? ": " + pl.name : ""), pl, true,
              function (p, name) {
@@ -479,7 +822,7 @@ function loadLocs() {
 // each level is built as the hub builds it, and the files go onto the orb's card through its
 // file doors. Six levels (z6-z11) per location, named for its position, so a moved location
 // misses and its old files are removed; then the OS is told (POST /api/v1/places/maps).
-var MAPS_DIR = "System/Maps", TILES = "https://tiles.openfreemap.org/planet";
+var MAPS_DIR = "System/Maps", TILES = "https://tiles.openfreemap.org/planet", TILES_DEFAULT = TILES;
 var kitP = null, mapsBusy = false;
 function loadKit() {
   if (kitP) return kitP;
@@ -543,11 +886,12 @@ function tile(url) {
   });
 }
 function tileTemplate() {
+  var who = TILES === TILES_DEFAULT ? "OpenFreeMap" : "the map tiles source";
   return fetch(TILES).then(function (r) {
-    if (!r.ok) throw new Error("OpenFreeMap answered " + r.status);
+    if (!r.ok) throw new Error(who + " answered " + r.status);
     return r.json();
   }).then(function (tj) {
-    if (!tj.tiles || !tj.tiles.length) throw new Error("OpenFreeMap named no tiles");
+    if (!tj.tiles || !tj.tiles.length) throw new Error(who + " named no tiles");
     return { url: tj.tiles[0], maxzoom: tj.maxzoom === undefined ? 14 : +tj.maxzoom };
   });
 }
@@ -580,36 +924,55 @@ function cardPost(url, body, tries) {
 }
 function mapsShow(st) {
   var need = st.need.length;
-  $("mk").textContent = need ? "Make maps" : "Make maps again";
   $("mapst").textContent = !st.places.length ? "Set a location first." :
     need ? need + " location" + (need === 1 ? " has" : "s have") + " no maps yet: " + st.need.map(function (p) { return p.label; }).join(", ") + "." :
     "Every location has its maps.";
 }
+// On every visit too (owner, 2026-11-21: "there is no reason to ask the user to do it ever, it's
+// a requirement"): a location set elsewhere (Orb Manager, setup) gets its maps the first time
+// this page sees it missing them.
 function loadMaps() {
-  return mapsCompute().then(mapsShow, function (e) { $("mapst").textContent = "the maps could not be read: " + e.message; });
+  return mapsCompute().then(function (st) {
+    mapsShow(st);
+    if (st.need.length || st.stale.length) makeMaps(true);
+  }, function (e) { $("mapst").textContent = "the maps could not be read: " + e.message; });
 }
-$("mk").onclick = function () {
-  if (mapsBusy) return;
+// The maps follow the locations (owner, 2026-11-21: "auto generates all the maps for the
+// locations and evicts all previous ones"): a location set, added or removed runs this with
+// auto, which builds only the locations that lack their maps and removes every map no location
+// wants; the button runs it by hand and, when nothing is missing, makes every location's again.
+// A change made while a run is going queues one more run after it.
+var mapsAgain = false;
+function makeMaps(auto) {
+  if (mapsBusy) { if (auto) mapsAgain = true; return; }
   mapsBusy = true;
-  var btn = $("mk"), m = $("mkmsg");
+  var btn = $("mk"), m = $("mkmsg"), shown = false;
   btn.disabled = true;
-  var keep = function (t) { say(m, t); };
+  var keep = function (t, frac) {
+    say(m, t);
+    if (!shown) return;
+    $("mapsstep").textContent = t;
+    if (frac !== undefined) $("mapsbar").style.width = Math.round(100 * frac) + "%";
+  };
   mapsCompute().then(function (st) {
-    if (!st.places.length) throw new Error("set a location first");
-    var todo = st.need.length ? st.need : st.places, G = st.G, n = todo.length * G.ZOOMS.length, step = 0, tiles = 0;
-    keep("reading OpenFreeMap…");
-    return tileTemplate().then(function (tmpl) {
+    if (!st.places.length && !st.stale.length) throw new Error("set a location first");
+    var todo = st.need.length || auto ? st.need : st.places, G = st.G, n = todo.length * G.ZOOMS.length, step = 0, tiles = 0;
+    if (!todo.length && !st.stale.length) return;             /* auto, and nothing owed */
+    mapsModal(true);                                          /* owner, 2026-11-21: modal, with its steps */
+    shown = true;
+    keep(todo.length ? "reading OpenFreeMap…" : "removing the old maps…", 0);
+    return (todo.length ? tileTemplate() : Promise.resolve(null)).then(function (tmpl) {
       return cardPost("/api/v1/sd/mkdir?path=" + encodeURIComponent(MAPS_DIR)).then(null, function () { }).then(function () {
         var chain = Promise.resolve();
         todo.forEach(function (pl) {
           G.ZOOMS.forEach(function (z) {
             chain = chain.then(function () {
               step++;
-              var tell = function () { keep("Step " + step + " of " + n + ": " + pl.label + ", level " + z + " (" + tiles + " tiles)"); };
+              var tell = function () { keep("Step " + step + " of " + n + ": " + pl.label + ", level " + z + " (" + tiles + " tiles)", (step - 1) / n); };
               tell();
               return level(G, tmpl, pl, z, function () { tiles++; tell(); }).then(function (bytes) {
                 var name = G.mapName(pl.place, pl.latE6, pl.lonE6, z);
-                keep("Step " + step + " of " + n + ": sending " + pl.label + " level " + z + " (" + Math.round(bytes.length / 1024) + " KB)");
+                keep("Step " + step + " of " + n + ": sending " + pl.label + " level " + z + " (" + Math.round(bytes.length / 1024) + " KB)", (step - 0.5) / n);
                 return cardPost("/api/v1/sd/write?overwrite=1&path=" + encodeURIComponent(MAPS_DIR + "/" + name), bytes);
               });
             });
@@ -622,14 +985,97 @@ $("mk").onclick = function () {
           });
           return rm;
         }).then(function () { return call("/api/v1/places/maps", { method: "POST" }); }).then(function () {
-          keep("Done: " + todo.map(function (p) { return p.label; }).join(", ") + " — " + n + " levels from " + tiles + " tiles" +
-               (st.stale.length ? ", " + st.stale.length + " old file" + (st.stale.length === 1 ? "" : "s") + " removed" : "") + ".");
+          var old = st.stale.length ? st.stale.length + " old map file" + (st.stale.length === 1 ? "" : "s") + " removed" : "";
+          keep(todo.length ? "DONE: " + todo.map(function (p) { return p.label; }).join(", ") + " — " + n + " levels from " +
+                             tiles + " tiles" + (old ? ", " + old : "") + ". Apps redraw their maps now." : "DONE: " + old + ".", 1);
+          if (shown) mapsModalEnd(true);
         });
       });
     });
-  }).then(null, function (e) { say(m, "Maps stopped: " + e.message, true); })
-    .then(function () { mapsBusy = false; btn.disabled = false; loadMaps(); });
+  }).then(function () { btn.classList.add("hidden"); },
+          function (e) {
+            say(m, "Maps stopped: " + e.message, true);
+            btn.classList.remove("hidden");
+            if (shown) { $("mapsstep").textContent = "The maps were not made: " + e.message; mapsModalEnd(false); }
+          })
+    .then(function () {
+      mapsBusy = false;
+      btn.disabled = false;
+      if (mapsAgain) { mapsAgain = false; makeMaps(true); }
+      else mapsCompute().then(mapsShow, function () { });   /* the line, not another run */
+    });
+}
+$("mk").onclick = function () { makeMaps(true); };
+
+// ---- the maps' tile source (Orb Manager's Places card, on the orb: plan §67.11). The orb keeps
+// it, so every phone makes the maps from the same one; "" goes back to OpenFreeMap's planet. ----
+function tileLine() {
+  $("tilest").textContent = TILES === TILES_DEFAULT ? "OpenFreeMap's planet (the default)" : TILES;
+}
+function loadTiles() {
+  return call("/api/v1/maps/source").then(function (d) {
+    TILES_DEFAULT = d.default || TILES_DEFAULT;
+    TILES = d.tilejson || TILES_DEFAULT;
+    tileLine();
+  }, function () { tileLine(); });
+}
+$("tilech").onclick = function () {
+  var row = $("tilerow");
+  if (row.nextSibling && row.nextSibling.className === "ed") return;
+  var ed = el("div", "ed"), q = el("input"), btns = el("div", "btns");
+  q.type = "text";
+  q.value = TILES === TILES_DEFAULT ? "" : TILES;
+  q.placeholder = TILES_DEFAULT;
+  q.setAttribute("aria-label", "TileJSON address");
+  ed.appendChild(el("div", "help", "A TileJSON address, like a self-hosted planet. Empty is OpenFreeMap's."));
+  ed.appendChild(q);
+  var save = el("button", "pri", "Save"), cancel = el("button", "act", "Cancel");
+  save.type = cancel.type = "button";
+  btns.appendChild(save);
+  btns.appendChild(cancel);
+  ed.appendChild(btns);
+  row.parentNode.insertBefore(ed, row.nextSibling);
+  q.focus();
+  cancel.onclick = function () { ed.parentNode.removeChild(ed); };
+  save.onclick = function () {
+    var was = TILES;
+    save.disabled = true;
+    saving($("tilemsg"), postJSON("/api/v1/maps/source", { tilejson: q.value.trim() }), "saved").then(function (d) {
+      TILES = d.tilejson || TILES_DEFAULT;
+      tileLine();
+      ed.parentNode.removeChild(ed);
+      if (TILES !== was && confirm("Make every map again from this source now?\n\nThe maps on the orb are replaced; it takes about a minute a location."))
+        remakeMaps();
+    }, function () { save.disabled = false; });
+  };
 };
+function remakeMaps() {                      /* the old maps go, then the usual run makes them all */
+  mapsListing().then(function (files) {
+    var rm = Promise.resolve();
+    Object.keys(files).filter(function (n) { return /\.orbmap$/.test(n); }).forEach(function (n) {
+      rm = rm.then(function () { return cardPost("/api/v1/sd/rm?path=" + encodeURIComponent(MAPS_DIR + "/" + n)); });
+    });
+    return rm;
+  }).then(function () { makeMaps(true); }, function (e) { say($("tilemsg"), "the old maps could not be removed: " + e.message, true); });
+}          /* only ever shown after a failure */
+// The modal: nothing on the page can be reached while maps are made, and leaving asks first.
+function mapsModal(on) {
+  $("mapsmask").classList.toggle("hidden", !on);
+  $("mapsbtns").classList.add("hidden");
+  $("mapsh").textContent = "Making maps";
+  $("mapsbar").style.width = "0%";
+  window.onbeforeunload = on ? function () { return "The maps are still being made."; } : null;
+}
+function mapsModalEnd(ok) {
+  window.onbeforeunload = null;
+  $("mapsh").textContent = ok ? "Maps made" : "Maps not made";
+  $("mapsretry").classList.toggle("hidden", ok);
+  $("mapsok").textContent = ok ? "OK" : "Close";
+  $("mapsbtns").classList.remove("hidden");
+  $(ok ? "mapsok" : "mapsretry").focus();
+}
+$("mapsok").onclick = function () { mapsModal(false); };
+$("mapsretry").onclick = function () { mapsModal(false); makeMaps(true); };
 
 // ---- themes: a carousel per app, previews cached in this browser (app-platform-plan §67) ----
 // The orb sends each preview paced so its radio keeps up, seconds each, one at a time.
@@ -677,7 +1123,7 @@ function previewImg(t) {
     return c.toDataURL("image/jpeg", 0.85);
   });
 }
-var prevQ = [], prevBusy = false, prevGo = false;
+var prevQ = [], prevBusy = false, prevGo = false;   /* prevGo: the Themes tab has been shown */
 function prevNext() {
   if (!prevGo || prevBusy || !prevQ.length) return;
   prevBusy = true;
@@ -690,7 +1136,24 @@ function prevNext() {
   }).then(function () { prevBusy = false; prevNext(); });
 }
 var TITLES = {};
-function wear(t, card, box) {
+// A theme off the card (POST /api/v1/sd/delete, §63): asked first. A worn one goes too, and the
+// orb dresses its app in the card's newest other theme for it, or its own face when none is left.
+function removeTheme(t, slug, btn) {
+  var title = TITLES[slug] || slug;
+  if (!confirm("Remove the theme \u201c" + t.name + "\u201d from the orb?\n\nIt is deleted from the orb's card." +
+               (t.chosen ? " " + title + " is wearing it: it puts on another of its themes, or its own face if none is left." : "")))
+    return;
+  btn.disabled = true;
+  btn.textContent = "removing\u2026";
+  call("/api/v1/sd/delete?id=" + encodeURIComponent(t.id), { method: "POST" }).then(function () {
+    return loadThemes();
+  }, function (e) {
+    btn.disabled = false;
+    btn.textContent = "Remove";
+    window.alert("The orb did not remove it: " + e.message);
+  });
+}
+function wear(t, card) {
   var st = card.querySelector(".st");
   st.textContent = "putting it on…";
   call("/api/v1/sd/bundle?id=" + encodeURIComponent(t.id), { method: "POST" }).then(function () {
@@ -707,21 +1170,56 @@ function wear(t, card, box) {
     poll();
   }, function (e) { st.textContent = "refused: " + e.message; });
 }
+// One app at a time (owner, 2026-11-21): a pane an app, swiped on a phone or stepped with the
+// arrows and the dots, opening on the app on the dial. An app with no theme on the card has a
+// pane only when it has a page of its own (the gallery: its photos are its look).
+var PANES = [], PANE = 0, PANE_SLUG = null, APPS = [], APP_BY = {}, PAGE = {};
+function pageOf(slug) {                       /* its page's entry URL, "" for none; once a visit */
+  if (slug in PAGE) return Promise.resolve(PAGE[slug]);
+  return call("/api/v1/apps/settings?id=" + encodeURIComponent(slug)).then(function (d) {
+    return (PAGE[slug] = typeof d.page === "string" && d.page.slice(0, 6) === "/apps/" ? d.page : "");
+  }, function () { return ""; });              /* not kept: asked again at the next draw */
+}
 function loadThemes() {
   return call("/api/v1/sd").then(function (d) {
-    var box = $("themes"), themes = (d.themes || []).filter(function (t) { return t.ok; });
+    var themes = (d.themes || []).filter(function (t) { return t.ok; });
     prevPrune(themes);
-    box.innerHTML = "";
-    if (!d.mounted) { box.appendChild(el("div", "row sub", "No card in the orb, so no themes to choose.")); return; }
+    if (!d.mounted) { drawPanes([], {}, "No card in the orb, so no themes to choose."); return; }
     var by = {};
     themes.forEach(function (t) { (by[t.app] = by[t.app] || []).push(t); });
-    var apps = Object.keys(by).sort(function (x, y) { return String(TITLES[x] || x).localeCompare(String(TITLES[y] || y)); });
-    if (!apps.length) { box.appendChild(el("div", "row sub", "No themes on the card.")); return; }
-    apps.forEach(function (slug) {
-      var sec = el("div", "app"), car = el("div", "car");
-      sec.appendChild(el("div", "", TITLES[slug] || slug));
-      by[slug].sort(function (x, y) { return (y.chosen ? 1 : 0) - (x.chosen ? 1 : 0) || String(x.name).localeCompare(String(y.name)); });
-      by[slug].forEach(function (t) {
+    var bare = APPS.filter(function (a) { return !by[a.slug]; });
+    return Promise.all(bare.map(function (a) { return pageOf(a.slug); })).then(function (pages) {
+      var slugs = Object.keys(by);
+      bare.forEach(function (a, i) { if (pages[i]) slugs.push(a.slug); });
+      slugs.sort(byDial);                   /* the dial's order, as the carousel walks them */
+      drawPanes(slugs, by, "No themes on the card.");
+    });
+  });
+}
+function drawPanes(slugs, by, empty) {
+  var pager = $("pager"), dots = $("cdots");
+  pager.innerHTML = "";
+  pager.style.height = "";
+  dots.innerHTML = "";
+  PANES = [];
+  if (!slugs.length) {
+    var only = el("div", "pane");
+    only.appendChild(el("div", "row sub", empty));
+    pager.appendChild(only);
+    $("ctitle").textContent = "Themes";
+    $("cnote").textContent = "";
+    $("cprev").disabled = $("cnext").disabled = true;
+    return;
+  }
+  slugs.forEach(function (slug, i) {
+    var pane = el("div", "pane"), list = by[slug] || [], jobs = [], worn = null;
+    pane.setAttribute("role", "group");
+    pane.setAttribute("aria-label", TITLES[slug] || slug);
+    if (list.length) {
+      var grid = el("div", "grid");
+      list.sort(function (x, y) { return (y.chosen ? 1 : 0) - (x.chosen ? 1 : 0) || String(x.name).localeCompare(String(y.name)); });
+      list.forEach(function (t) {
+        if (t.chosen) worn = t.name;
         var card = el("button", "th" + (t.chosen ? " on" : "")), disc = el("div", "disc", "…");
         card.type = "button";
         card.appendChild(disc);
@@ -730,23 +1228,153 @@ function loadThemes() {
         card.setAttribute("aria-label", (TITLES[slug] || slug) + " theme " + t.name + (t.chosen ? ", wearing" : ""));
         var show = function (img) {
           disc.textContent = "";
-          if (img) { var i = el("img"); i.src = img; i.alt = ""; disc.appendChild(i); } else disc.textContent = "no preview";
+          if (img) { var im = el("img"); im.src = img; im.alt = ""; disc.appendChild(im); } else disc.textContent = "no preview";
         };
         var cached = prevGet(t);
-        if (cached) show(cached); else { prevQ.push({ t: t, show: show }); }
-        card.onclick = function () { if (!t.chosen) wear(t, card, box); };
-        car.appendChild(card);
+        if (cached) show(cached); else jobs.push({ t: t, show: show });
+        card.onclick = function () { if (!t.chosen) wear(t, card); };
+        var tw = el("div", "tw"), rmb = el("button", "act bad rmb", "Remove");
+        rmb.type = "button";
+        rmb.setAttribute("aria-label", "Remove " + (TITLES[slug] || slug) + " theme " + t.name + " from the orb");
+        rmb.onclick = function () { removeTheme(t, slug, rmb); };
+        tw.appendChild(card);
+        tw.appendChild(rmb);
+        grid.appendChild(tw);
       });
-      sec.appendChild(car);
-      box.appendChild(sec);
-    });
-    // previews only once the Themes section is on screen: a visit that never scrolls there
-    // costs the orb nothing
-    var go = function () { prevGo = true; prevNext(); };
-    if (prevGo || !window.IntersectionObserver) go();
-    else new IntersectionObserver(function (es, ob) { if (es[0].isIntersecting) { ob.disconnect(); go(); } }).observe(box);
+      pane.appendChild(grid);
+      var rr = el("div", "rmrow"), rs = el("button", "quiet", "Remove a theme\u2026");
+      rs.type = "button";
+      rs.setAttribute("aria-pressed", "false");
+      rs.onclick = function () {
+        var on = pane.classList.toggle("rm");
+        rs.textContent = on ? "Done" : "Remove a theme\u2026";
+        rs.setAttribute("aria-pressed", String(on));
+        fit();
+      };
+      rr.appendChild(rs);
+      pane.appendChild(rr);
+    }
+    PANES.push({ slug: slug, pane: pane, jobs: jobs, worn: worn, asked: false, paged: false });
+    pager.appendChild(pane);
+    var dot = el("button");
+    dot.type = "button";
+    dot.setAttribute("aria-label", TITLES[slug] || slug);
+    dot.onclick = function () { go(i, true); };
+    dots.appendChild(dot);
+  });
+  // the pane in view stays across a redraw (a theme worn); the first opens on the app on the dial
+  var at = -1;
+  PANES.forEach(function (p, i) { if (p.slug === PANE_SLUG) at = i; });
+  if (at < 0) PANES.forEach(function (p, i) { if (at < 0 && APP_BY[p.slug] && APP_BY[p.slug].on_glass) at = i; });
+  go(at < 0 ? 0 : at, false);
+}
+function go(i, smooth) {
+  if (!PANES.length) return;
+  PANE = Math.max(0, Math.min(PANES.length - 1, i));
+  PANE_SLUG = PANES[PANE].slug;
+  var pager = $("pager");
+  pager.scrollTo({ left: PANE * pager.clientWidth, behavior: smooth ? "smooth" : "auto" });
+  shown();
+}
+function fit() {                              /* the strip as tall as the pane in view, not the tallest */
+  var p = PANES[PANE];
+  if (p) $("pager").style.height = p.pane.offsetHeight + "px";
+}
+function shown() {                            /* the bar, the dots, the pane's previews and page */
+  var p = PANES[PANE];
+  if (!p) return;
+  fit();
+  var a = APP_BY[p.slug], note = [];
+  $("ctitle").textContent = TITLES[p.slug] || p.slug;
+  if (p.worn) note.push("wearing " + p.worn);
+  if (a && a.on_glass) note.push("on the dial");
+  $("cnote").textContent = note.join(" · ");
+  $("cprev").disabled = PANE === 0;
+  $("cnext").disabled = PANE === PANES.length - 1;
+  Array.prototype.forEach.call($("cdots").children, function (d, i) {
+    d.className = i === PANE ? "on" : "";
+    d.setAttribute("aria-current", i === PANE ? "true" : "false");
+  });
+  if (prevGo && !p.asked) {                   /* this pane's previews first, the orb's one at a time */
+    p.asked = true;
+    prevQ = p.jobs.concat(prevQ);
+    prevNext();
+  }
+  if (!p.paged) {
+    p.paged = true;
+    pageOf(p.slug).then(function (url) { if (url) pageBox(p, url); });
+  }
+}
+// gal5-design §3.7, moved here (owner, 2026-11-21): an app's own page sits with its looks, the
+// gallery's photos being the gallery's. window.open, never a bare open().
+function pageBox(p, url) {
+  var box = el("div", "pagebox"), title = TITLES[p.slug] || p.slug;
+  box.appendChild(el("div", "help", p.slug === "gallery" ? "The gallery's look is its photos: add them, crop them for the round glass and sort them into albums on its own page."
+                                                         : title + " has a page of its own."));
+  var ob = el("button", "pri", p.slug === "gallery" ? "Manage photos" : "Open " + title + "'s page");
+  ob.type = "button";
+  /* the page's colours go with it: the app's page is sandboxed and keeps nothing of its own */
+  ob.onclick = function () { var lk = lookNow(); window.open(lk === "system" ? url : url + "#look=" + lk, "_blank", "noopener"); };
+  box.appendChild(ob);
+  p.pane.insertBefore(box, p.pane.firstChild);
+  if (PANES[PANE] === p) fit();
+}
+(function () {
+  var t = null;
+  $("pager").addEventListener("scroll", function () {
+    clearTimeout(t);
+    t = setTimeout(function () {
+      var w = $("pager").clientWidth, i = w ? Math.round($("pager").scrollLeft / w) : 0;
+      if (i !== PANE && PANES[i]) { PANE = i; PANE_SLUG = PANES[i].slug; shown(); }
+    }, 90);
+  });
+  $("cprev").onclick = function () { go(PANE - 1, true); };
+  $("cnext").onclick = function () { go(PANE + 1, true); };
+  window.addEventListener("resize", function () { go(PANE, false); });
+  document.addEventListener("keydown", function (e) {
+    if ($("p-themes").classList.contains("hidden") || /^(INPUT|SELECT|TEXTAREA)$/.test((e.target || {}).tagName || "")) return;
+    if (e.key === "ArrowLeft") go(PANE - 1, true);
+    else if (e.key === "ArrowRight") go(PANE + 1, true);
+  });
+})();
+
+// ---- the page's colours: System (the default: nothing stored), Light or Dark, this browser's ----
+var LOOKS = ["system", "light", "dark"];
+function lookNow() { var t = document.documentElement.getAttribute("data-theme"); return t === "light" || t === "dark" ? t : "system"; }
+function lookSet(v) {
+  if (v === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", v);
+  try { if (v === "system") localStorage.removeItem("orblook"); else localStorage.setItem("orblook", v); } catch (e) { }
+  var dark = v === "dark" || (v === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  Array.prototype.forEach.call(document.querySelectorAll('meta[name="theme-color"]'), function (m) {
+    if (v === "system") m.content = /dark/.test(m.media) ? "#141210" : "#f5f5f4";
+    else m.content = dark ? "#141210" : "#f5f5f4";
   });
 }
+(function () {
+  var box = seg(["System", "Light", "Dark"], LOOKS.indexOf(lookNow()), function (i) { lookSet(LOOKS[i]); box.mark(i); });
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Page colours");
+  $("look").replaceWith(box);
+  box.id = "look";
+  box.className = "seg sm";
+  lookSet(lookNow());
+})();
+
+// ---- tabs: Themes and Settings; the open one rides the address (#settings), nothing stored ----
+function showTab(which) {
+  var set = which === "settings";
+  $("p-themes").classList.toggle("hidden", set);
+  $("p-settings").classList.toggle("hidden", !set);
+  $("t-themes").setAttribute("aria-selected", String(!set));
+  $("t-settings").setAttribute("aria-selected", String(set));
+  if (!set) {                                 /* previews only once the themes are looked at */
+    prevGo = true;
+    go(PANE, false);
+  }
+}
+$("t-themes").onclick = function () { history.replaceState(null, "", "#themes"); showTab("themes"); };
+$("t-settings").onclick = function () { history.replaceState(null, "", "#settings"); showTab("settings"); };
 
 // ---- apps: each installed app's declared settings (app-platform-plan §57) ----
 // The orb answers the schema and the values; this page draws what is shown off the
@@ -884,12 +1512,11 @@ function openApp(app, body) {
     body.innerHTML = "";
     if (d.dist) DIST = d.dist;
     var shown = (d.settings || []).filter(function (s) { return s.show === "hub" || s.show === "both"; });
-    if (!shown.length) {
-      body.appendChild(el("div", "row sub", "No settings to change here."));
-      return;
-    }
+    if (!shown.length) body.appendChild(el("div", "row sub", "No settings to change here."));
     var vals = d.values || {};
     shown.forEach(function (s) { body.appendChild(settingRow(app, s, vals[s.id])); });
+    if (app.failed) body.appendChild(clearRow(app));
+    body.appendChild(uninstallRow(app));
   }, function (e) {
     body.innerHTML = "";
     body.appendChild(el("div", "row bad", "The orb did not answer: " + e.message));
@@ -899,12 +1526,16 @@ function loadApps() {
   return call("/api/v1/apps").then(function (d) {
     (d.installed || []).forEach(function (a) { TITLES[a.slug] = a.title || a.slug; });
     var apps = (d.installed || []).filter(function (a) { return !a.compiled; });
+    APPS = apps;
+    apps.forEach(function (a) { APP_BY[a.slug] = a; });
     apps.sort(function (x, y) { return String(x.title || x.slug).localeCompare(String(y.title || y.slug)); });
     var box = $("apps");
     box.innerHTML = "";
+    drawCardApps(d);
     if (!apps.length) { box.appendChild(el("div", "row sub", "No apps installed.")); return; }
     apps.forEach(function (a) {
       var det = el("details"), sum = el("summary"), body = el("div", "body");
+      det.dataset.slug = a.slug;
       sum.appendChild(el("span", "t", a.title || a.slug));
       if (a.failed) sum.appendChild(el("span", "sub bad", "failed: " + (a.reason || "unknown")));
       else if (a.on_glass) sum.appendChild(el("span", "sub", "on the dial"));
@@ -914,6 +1545,295 @@ function loadApps() {
       box.appendChild(det);
     });
   });
+}
+
+// ---- apps on and off the dial (owner, 2026-11-21: Orb Manager's, here too). Install puts a card
+// .orbapp on the dial (live since §63: no restart); Uninstall takes one off, its settings and
+// secrets with it; Delete takes a package that is not installed off the card. The last two ask.
+// A failed app (quarantined at boot): its fault record cleared, and the orb restarted to build it
+// again (POST /api/v1/apps/clear; Orb Manager's Clear fault, here 2026-11-21). Asked first.
+function clearRow(app) {
+  var row = el("div", "row"), t = app.title || app.slug, msg = el("div", "msg");
+  var lab = el("div", "lab", "Failed: " + (app.reason || "unknown"));
+  lab.className = "lab bad";
+  lab.appendChild(el("div", "help", "Clear the fault and the orb restarts to load " + t + " again. If it fails the same way, the fault comes back."));
+  var b = el("button", "act", "Clear fault");
+  b.type = "button";
+  b.onclick = function () {
+    if (!confirm("Clear " + t + "'s fault and restart the orb?")) return;
+    b.disabled = true;
+    saving(msg, call("/api/v1/apps/clear?id=" + encodeURIComponent(app.slug), { method: "POST" }), "cleared")
+      .then(function () { restartOrb(msg, null); }, function () { b.disabled = false; });
+  };
+  row.appendChild(lab);
+  row.appendChild(b);
+  row.appendChild(msg);
+  return row;
+}
+function uninstallRow(app) {
+  var row = el("div", "row"), t = app.title || app.slug, msg = el("div", "msg");
+  var lab = el("div", "lab", "Uninstall");
+  lab.appendChild(el("div", "help", "Takes " + t + " off the dial. Its package stays on the card, so it can be installed again."));
+  var b = el("button", "act bad", "Uninstall");
+  b.type = "button";
+  b.onclick = function () {
+    if (!confirm("Uninstall " + t + "?\n\nIts settings on the orb are wiped; installing it again starts fresh." +
+                 (app.slug === "gallery" ? " The photos stay on the card." : ""))) return;
+    b.disabled = true;
+    say(msg, "uninstalling\u2026");
+    call("/api/v1/apps/uninstall?id=" + encodeURIComponent(app.slug), { method: "POST" }).then(function () {
+      /* the answer comes as the dial moves off it; the row goes a moment later: watch for that */
+      var t0 = Date.now();
+      var poll = function () {
+        call("/api/v1/apps").then(function (d) {
+          if (!(d.installed || []).some(function (a) { return a.slug === app.slug; }) || Date.now() - t0 > 30000) { appsChanged(); return; }
+          setTimeout(poll, 1500);
+        }, function () { setTimeout(poll, 2000); });
+      };
+      poll();
+    }, function (e) { say(msg, "the orb refused it: " + e.message, true); b.disabled = false; });
+  };
+  row.appendChild(lab);
+  row.appendChild(b);
+  row.appendChild(msg);
+  return row;
+}
+function drawCardApps(d) {
+  var box = $("cardapps"), have = {};
+  box.innerHTML = "";
+  (d.installed || []).forEach(function (a) { have[a.slug] = 1; });
+  var off = (d.apps || []).filter(function (c) { return !have[c.slug]; });
+  if (!d.mounted || !off.length) return;
+  var head = el("div", "row"), hl = el("div", "lab", "On the card, not installed");
+  hl.appendChild(el("div", "help", "Apps copied onto the orb's card. Install puts one on the dial; Delete removes its package from the card."));
+  head.appendChild(hl);
+  box.appendChild(head);
+  off.forEach(function (c) {
+    var row = el("div", "capp"), t = c.title || c.slug, msg = el("div", "msg");
+    var lab = el("div", "lab", t);
+    lab.appendChild(el("div", "help", c.ok ? (c.version || "") : "cannot be installed: " + (c.why || "unknown")));
+    var ib = el("button", "act", "Install"), db = el("button", "act bad", "Delete");
+    ib.type = db.type = "button";
+    ib.disabled = !c.ok;
+    ib.onclick = function () { installApp(c, ib, db, msg); };
+    db.onclick = function () {
+      if (!confirm("Delete " + t + " from the orb's card?\n\nIts package is erased; it can only come back from Orb Manager.")) return;
+      ib.disabled = db.disabled = true;
+      saving(msg, call("/api/v1/sd/rm?path=" + encodeURIComponent("apps/" + c.stem + ".orbapp"), { method: "POST" }), "deleted")
+        .then(appsChanged, function () { ib.disabled = !c.ok; db.disabled = false; });
+    };
+    row.appendChild(lab);
+    row.appendChild(ib);
+    row.appendChild(db);
+    row.appendChild(msg);
+    box.appendChild(row);
+  });
+}
+function installApp(c, ib, db, msg) {
+  ib.disabled = db.disabled = true;
+  say(msg, "installing\u2026");
+  call("/api/v1/apps/install?id=" + encodeURIComponent(c.stem), { method: "POST" }).then(function () {
+    var t0 = Date.now();
+    var poll = function () {                  /* the copy is the orb's job: watch the list for it */
+      call("/api/v1/apps").then(function (d) {
+        if ((d.installed || []).some(function (a) { return a.slug === c.slug; })) { say(msg, "installed"); appsChanged(); return; }
+        if (d.try_stem === c.stem && d.try_why) { say(msg, "the orb refused it: " + d.try_why, true); ib.disabled = db.disabled = false; return; }
+        if (Date.now() - t0 > 180000) { say(msg, "still installing; check the dial", true); return; }
+        setTimeout(poll, 2000);
+      }, function () { setTimeout(poll, 3000); });   /* busy or restarting: ask again */
+    };
+    setTimeout(poll, 1500);
+  }, function (e) { say(msg, "the orb refused it: " + e.message, true); ib.disabled = !c.ok; db.disabled = false; });
+}
+function appsChanged() {                      /* the lists, the order and the panes all move with it */
+  return loadApps().then(function () { return loadIdle(); }).then(function () { sortApps(); drawOrder(); return loadThemes(); }).then(null, fail);
+}
+
+// ---- the dial's app order (plan §59, on this page 2026-11-21): the carousel's own list, moved a
+// step at a time and saved at each step, as Orb Manager's drag list does ----
+function dialOrder() {                        /* the installed apps' slugs, in the dial's order */
+  var have = {}, out = [];
+  APPS.forEach(function (a) { have[a.slug] = 1; });
+  ((CAR && CAR.apps) || []).forEach(function (a) { if (have[a.slug]) { out.push(a.slug); delete have[a.slug]; } });
+  APPS.forEach(function (a) { if (have[a.slug]) out.push(a.slug); });   /* one the carousel did not name */
+  return out;
+}
+function byDial(x, y) {
+  var o = dialOrder(), i = o.indexOf(x), j = o.indexOf(y);
+  if (i < 0 || j < 0) return String(TITLES[x] || x).localeCompare(String(TITLES[y] || y));
+  return i - j;
+}
+function drawOrder() {
+  var ol = $("order"), o = dialOrder();
+  ol.innerHTML = "";
+  o.forEach(function (slug, i) {
+    var li = el("li"), t = TITLES[slug] || slug;
+    var grip = el("span", "grip", "\u283f");
+    grip.setAttribute("aria-hidden", "true");                 /* the arrows are the keyboard's way */
+    grip.addEventListener("pointerdown", function (e) { dragRow(e, li, slug); });
+    li.appendChild(grip);
+    li.appendChild(el("span", "n", String(i + 1)));
+    li.appendChild(el("span", "t", t));
+    var up = el("button", "", "\u2191"), dn = el("button", "", "\u2193");
+    up.type = dn.type = "button";
+    up.setAttribute("aria-label", "Move " + t + " earlier");
+    dn.setAttribute("aria-label", "Move " + t + " later");
+    up.disabled = i === 0;
+    dn.disabled = i === o.length - 1;
+    up.onclick = function () { moveApp(slug, -1); };
+    dn.onclick = function () { moveApp(slug, 1); };
+    li.appendChild(up);
+    li.appendChild(dn);
+    ol.appendChild(li);
+  });
+}
+// A row carried by its handle: it follows the pointer through the list, the others make room,
+// and the new place is saved on the let-go, the way a step of the arrows is.
+function dragRow(e, li, slug) {
+  e.preventDefault();
+  var ol = $("order"), from = Array.prototype.indexOf.call(ol.children, li);
+  li.classList.add("drag");
+  ol.classList.add("dragging");
+  var move = function (ev) {
+    var rows = Array.prototype.slice.call(ol.children), y = ev.clientY;
+    for (var k = 0; k < rows.length; k++) {
+      var r = rows[k];
+      if (r === li) continue;
+      var b = r.getBoundingClientRect();
+      if (y < b.top + b.height / 2) { if (r.previousSibling !== li) ol.insertBefore(li, r); return; }
+    }
+    if (ol.lastChild !== li) ol.appendChild(li);
+  };
+  /* on the document, not the handle: moving the row in the list drops the handle's pointer
+   * capture, and the let-go then lands on whatever is under the finger */
+  var up = function () {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    document.removeEventListener("pointercancel", up);
+    li.classList.remove("drag");
+    ol.classList.remove("dragging");
+    var to = Array.prototype.indexOf.call(ol.children, li);
+    if (to !== from) moveApp(slug, to - from); else drawOrder();
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", up);
+  document.addEventListener("pointercancel", up);
+}
+function moveApp(slug, by) {
+  var o = dialOrder(), i = o.indexOf(slug), j = i + by;
+  if (i < 0 || j < 0 || j >= o.length) return;
+  o.splice(i, 1);
+  o.splice(j, 0, slug);
+  Array.prototype.forEach.call($("order").querySelectorAll("button"), function (b) { b.disabled = true; });
+  saving($("ordmsg"), postForm("/api/v1/carousel", { order: o.join(",") }),
+         (TITLES[slug] || slug) + " is now number " + (j + 1))
+    .then(null, function () { }).then(function () {
+      return loadIdle().then(function () { drawOrder(); sortApps(); loadThemes(); });
+    });
+}
+function sortApps() {                         /* the settings folds in the dial's order too */
+  var box = $("apps"), dets = Array.prototype.slice.call(box.children).filter(function (d) { return d.dataset && d.dataset.slug; });
+  dets.sort(function (a, b) { return byDial(a.dataset.slug, b.dataset.slug); });
+  dets.forEach(function (d) { box.appendChild(d); });
+}
+$("arr").onclick = function () {
+  var open = $("order").classList.toggle("hidden") === false;
+  $("arr").textContent = open ? "Done" : "Arrange";
+  $("arr").setAttribute("aria-expanded", String(open));
+  if (open) drawOrder();
+};
+
+// ---- the card's storage (owner, 2026-11-21: "how much storage is taken up by what"; Orb Manager's
+// Files tab goes): the total and the free from the orb, the rest by walking the card's own folders
+// once the fold opens (one listing a folder, through the page's one-at-a-time lane) ----
+var STORE = [
+  { n: "Themes", c: "var(--accent)", d: ["themes"] },
+  { n: "Photos", c: "var(--good)", d: ["Photos", "apps/gallery"] },
+  { n: "Apps", c: "var(--ink)", d: ["apps"], top: true },        /* the packages, not the apps' folders */
+  { n: "Maps", c: "var(--ink-3)", d: ["System/Maps"] },
+  { n: "App data", c: "var(--line-2)", d: ["System/blobs"] }
+];
+function sdList(path) {
+  return queued(function () { return fetch("/api/v1/sd/ls?path=" + encodeURIComponent(path)); }).then(function (r) {
+    return r.json().then(function (d) {
+      if (!r.ok) { if (/no such directory/.test(d.error || "")) return { entries: [] }; throw new Error(d.error || "the card answered " + r.status); }
+      return d;
+    });
+  });
+}
+function sdSize(path, filesOnly, cut) {         /* bytes under a folder; cut: a listing was truncated */
+  return sdList(path).then(function (d) {
+    if (d.truncated) cut.at = true;
+    var sum = 0, sub = Promise.resolve();
+    (d.entries || []).forEach(function (e) {
+      if (!e.dir) sum += e.size;
+      else if (!filesOnly) sub = sub.then(function () { return sdSize(path + "/" + e.name, false, cut).then(function (n) { sum += n; }); });
+    });
+    return sub.then(function () { return sum; });
+  });
+}
+function mb(b) { return b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + " MB" : Math.round(b / 1e3) + " KB"; }
+function loadStorage() {
+  $("stmsg").textContent = "counting\u2026";
+  return call("/api/v1/sd").then(function (st) {
+    if (!st.mounted) { $("sttot").textContent = "No card in the orb"; $("stmsg").textContent = ""; return; }
+    var total = st.total_mb * 1048576, free = st.free_mb * 1048576, cut = { at: false };
+    $("sttot").textContent = mb(total - free) + " used of " + mb(total) + " \u00b7 " + mb(free) + " free";
+    var sizes = [], run = Promise.resolve();
+    STORE.forEach(function (k, i) {
+      run = run.then(function () {
+        return k.d.reduce(function (p, dir) {
+          return p.then(function (acc) { return sdSize(dir, !!k.top, cut).then(function (n) { return acc + n; }); });
+        }, Promise.resolve(0)).then(function (n) { sizes[i] = n; });
+      });
+    });
+    return run.then(function () {
+      var known = sizes.reduce(function (a, b) { return a + b; }, 0), other = Math.max(0, total - free - known);
+      var rows = STORE.map(function (k, i) { return { n: k.n, c: k.c, v: sizes[i] }; })
+        .concat([{ n: "Other", c: "repeating-linear-gradient(45deg,var(--ink-3) 0 2px,transparent 2px 5px)", v: other }, { n: "Free", c: "var(--well)", v: free }]);
+      var bar = $("sbar"), list = $("slist");
+      bar.innerHTML = "";
+      list.innerHTML = "";
+      var used = Math.max(1, total - free);   /* the bar is what the used part is made of: a card
+                                                 a few percent full would show a sliver of the whole */
+      rows.forEach(function (r) {
+        if (r.n !== "Free" && r.v > 0) { var seg = el("i"); seg.style.width = (100 * r.v / used) + "%"; seg.style.background = r.c; bar.appendChild(seg); }
+        var li = el("li"), sw = el("span", "sw");
+        sw.style.background = r.c;
+        if (r.n === "Free") sw.style.border = "1px solid var(--line-2)";
+        li.appendChild(sw);
+        var nm = el("span", "n", r.n);
+        if (r.n === "Other") nm.appendChild(el("div", "help", "The card's own bookkeeping, and each small file rounded up to a whole block"));
+        li.appendChild(nm);
+        li.appendChild(el("span", "v", mb(r.v)));
+        list.appendChild(li);
+      });
+      bar.setAttribute("aria-label", "What the used space holds: " + rows.map(function (r) { return r.n + " " + mb(r.v); }).join(", "));
+      $("stmsg").textContent = cut.at ? "Some folders hold more files than one listing shows; their share is at least this." : "";
+    });
+  }).then(null, function (e) { say($("stmsg"), "the card could not be read: " + e.message, true); });
+}
+$("storage").addEventListener("toggle", function () { if ($("storage").open) loadStorage(); });
+
+// ---- the sound test (the orb's own chime, no theme needed) and a restart ----
+$("ding").onclick = function () {
+  saving($("dingmsg"), postJSON("/api/v1/sound/test", { sound: "ding" }), "played");
+};
+$("rb").onclick = function () {
+  if (!confirm("Restart the orb?\n\nIt is back in about half a minute, on the app it was showing.")) return;
+  restartOrb($("rbmsg"), $("rb"));
+};
+function restartOrb(msg, btn) {
+  if (btn) btn.disabled = true;
+  saving(msg, postJSON("/api/v1/reboot", {}), "restarting\u2026 this page reconnects by itself").then(function () {
+    var t0 = Date.now();
+    var back = function () {                  /* gone first, then answering again: reload */
+      fetch("/api/v1/status", { cache: "no-store" }).then(function (r) {
+        if (r.ok && Date.now() - t0 > 8000) location.reload(); else setTimeout(back, 2000);
+      }, function () { setTimeout(back, 2000); });
+    };
+    setTimeout(back, 5000);
+  }, function () { if (btn) btn.disabled = false; });
 }
 
 // ---- Wi-Fi: set up again (a setup boot, §66) ----
@@ -926,9 +1846,12 @@ $("rp").onclick = function () {
 
 function fail(e) { $("sub").textContent = "could not reach the orb: " + e.message; }
 [loadStatus, loadDisplay, loadUnits, loadSound, loadLocs].forEach(function (f) { f().then(null, fail); });
-loadMaps();
-// the theme rows want the apps' titles, so the apps answer first
-loadApps().then(loadThemes, function (e) { fail(e); return loadThemes(); }).then(null, fail);
+loadTiles().then(loadMaps);
+// the theme panes want the apps' titles and the dial's order, so both answer first
+var idleP = loadIdle().then(null, fail);
+loadApps().then(function () { return idleP; }, function (e) { fail(e); return idleP; })
+  .then(function () { sortApps(); return loadThemes(); }).then(null, fail);
+showTab(location.hash === "#settings" ? "settings" : "themes");
 </script>
 </body>
 </html>

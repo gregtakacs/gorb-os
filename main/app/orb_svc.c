@@ -38,6 +38,7 @@
 #include "orb_wake.h"         /* §64.6: the pure one-shot-wake decision */
 #include "orb_ring.h"         /* §64.1: revoking the ring cap drops the app's record */
 #include "orb_press.h"        /* §64.13: revoking the press cap, and a fault, drop the lent-press claim */
+#include "../gallery/orb_photos.h"   /* gal2-4: revoking the photos cap drops the plane pair */
 #include "orb_layers.h"       /* P5.5: the layer table the four entries drive */
 #include "orb_sound.h"        /* D39: the engine the sound entries hand off to */
 
@@ -52,6 +53,7 @@
 #include "esp_heap_caps.h"    /* the layer planes: PSRAM, off the frame path */
 #include "esp_attr.h"         /* EXT_RAM_BSS_ATTR: the theme list copy lives in PSRAM */
 #include "nvs.h"
+#include "orb_panic.h"        /* orb_panic_last_task: which task the last panic hit */
 #include "nvs_flash.h"        /* nvs_flash_init_partition("storage") — the
                               * same idempotent call idle_dim.c makes before
                               * opening its namespace */
@@ -880,7 +882,7 @@ const char *orb_svc_cap_name(orb_cap_t cap)
      * a NULL that /status's ledger handed snprintf("%s") and the httpd faulted on. */
     static const char *const N[] = {
         "time", "config", "ui", "art", "power", "net", "sd_read", "themes", "sound", "location",
-        "ring", "press"
+        "ring", "press", "photos"
     };
     _Static_assert(sizeof N / sizeof N[0] == CAP_N, "every cap has a name");
     return (unsigned)cap < CAP_N ? N[cap] : "?";
@@ -981,10 +983,18 @@ esp_err_t orb_svc_init(void)
     if (orb_svc_reset_verdict(s_rec.magic, s_rec.booted)) {
         const int slot = (s_rec.slot < ORB_SVC_ROWS) ? (int)s_rec.slot : -1;
         const int rr = (int)esp_reset_reason();
+        char ptask[16];
+        const bool have_task = rr == ESP_RST_PANIC && orb_panic_last_task(ptask, sizeof ptask);
         if (!orb_reset_blames_code(rr)) {
             ESP_LOGW(TAG, "reset record live but the chip says reason %d — the "
                           "owner's hand, nothing billed", rr);
             if (slot >= 0) orb_svc_note_owner_reset(slot);
+        } else if (have_task && !orb_panic_task_is_app(ptask)) {
+            /* 2026-11-20: the OS crashed in one of its own tasks (orbserial, at boot, as
+             * Wi-Fi came up) and the clock — only the face on the glass — was billed twice
+             * and quarantined. The panic record names the task now: a crash outside the
+             * task app code runs on is the OS's, and the app keeps its seat. */
+            ESP_LOGE(TAG, "the OS crashed in task \"%s\", not in an app — nothing billed", ptask);
         } else if (slot >= 0) note_fault_slot(slot, "unexpected reset");
         else ESP_LOGW(TAG, "unexpected reset with no app on the glass — nothing billed");
     }
@@ -1081,6 +1091,11 @@ esp_err_t orb_svc_set_grant(const orb_app_t *a, orb_cap_t cap, bool on)
          * to actually take the lend away, or the owner's kill switch is a label — same
          * door as the ring's. Keyed by the flash slot; a card row's -1 is a no-op. */
         if (!on && cap == CAP_PRESS) orb_press_drop(a->flash_slot);
+        /* gal2-4 (design §2, ruling 19/D19): revoking the photos cap while the app holds a
+         * plane pair has to actually take 868 KB off the glass, or the owner's kill switch
+         * is a label — the third time this rule is written here. Keyed by the flash slot,
+         * the same key the imports release on; a card row's -1 is a no-op. */
+        if (!on && cap == CAP_PHOTOS) orb_photos_release(a->flash_slot);
         /* P5.5 notes what it does NOT do here: no layer wipe rides a revoke,
          * because CAP_UI is free (never stored, never revoked), so there is no
          * owner door that closes an app's ink. The rows end at suspend and at
@@ -1238,6 +1253,13 @@ bool orb_reset_blames_code(int rr)
                                * owner or the supply moved the board.          */
         return false;
     }
+}
+
+/* The task app code runs on: every wasm guest call is made on the LVGL task (its PSRAM guest
+ * stack rides on it). A panic there may be the app's; a panic anywhere else is the OS's own. */
+bool orb_panic_task_is_app(const char *task)
+{
+    return task != NULL && strcmp(task, "lvgl") == 0;
 }
 
 static esp_err_t fault_word(int slot, const char *prefix, uint32_t *rw, bool write)

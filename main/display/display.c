@@ -24,6 +24,7 @@
 #include "board_config.h"
 #include "orb_edge_arc.h"     /* the system arc, stamped into the tiles */
 #include "orb_ring.h"         /* the OS ring, the arc's twin on the rim (ring-design §8) */
+#include "orb_glass.h"        /* §70: the bench hold copy is a glass block */
 
 #include <stdlib.h>
 #include <string.h>
@@ -2259,16 +2260,18 @@ void display_glass_hold(bool on)
 {
     if (s_glass_held == on) return;
 #if CONFIG_ORB_DEBUG_HTTP
+    /* §70: the glass region or nothing. It is a bench aid (a grab of the carousel's frames), and
+     * over an app holding most of the region it was 424 KB of the general heap at every open
+     * (Gold, 2026-11-21); without it a grab shows the mirror, the app under the carousel. */
     if (on && !s_fx_shadow)
-        s_fx_shadow = heap_caps_malloc((size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2,
-                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_fx_shadow = orb_glass_alloc_only((size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2);
 #endif
     s_glass_held = on;
 #if CONFIG_ORB_DEBUG_HTTP
     /* the bench's copy of the held frames goes with the hold: kept, it was 434 KB of PSRAM
      * for every boot after the carousel's first open (owner, 2026-11-09). Its readers and
      * writers run on this task, while the glass is held. */
-    if (!on && s_fx_shadow) { heap_caps_free(s_fx_shadow); s_fx_shadow = NULL; }
+    if (!on && s_fx_shadow) { orb_glass_free(s_fx_shadow); s_fx_shadow = NULL; }
 #endif
     if (!on) {
         memset(s_push_row, 1, sizeof(s_push_row));

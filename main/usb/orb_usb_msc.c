@@ -17,6 +17,10 @@
  *    worker, and the dial's own card readers are all shut out by the mount
  *    refusal rather than by the card mutex, since they have no business reading
  *    a volume the host owns.
+ * 4. The window has exactly one door: the boot claim. A press on an ordinary
+ *    orb arms the one-shot promise and reboots (owner ruling 2026-11-19,
+ *    usb-write-lock §7); the card moves only across a boot, never live, so no
+ *    task is ever left holding a volume the host already owns.
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -57,8 +61,9 @@ static const char *TAG = "orb_usb_msc";
  * on the strength of a press that meant something else. */
 #define MSC_NVS_KEY       "usb_disk"
 
-/* PENDING is the press's word, not the mode's: the press landed and the worker
- * owns the job, but the card has not moved yet, so the row can say "starting".
+/* PENDING is the claim boot's word, not the press's: this boot was made to hand
+ * over, the worker owns the job, and the card has not moved yet, so the row can
+ * say "starting". The press on an ordinary boot arms instead (s_arming).
  * (Until 2026-11-09 the window froze the glass, its whole tile ring lent away; it
  * now keeps drawing on one tile while the class holds the other.) */
 enum { MSC_OFF, MSC_PENDING, MSC_ACTIVE };
@@ -66,6 +71,8 @@ enum { MSC_OFF, MSC_PENDING, MSC_ACTIVE };
 static volatile int                 s_state;
 static volatile bool                s_host_up;     /* set by the ATTACHED event */
 static volatile bool                s_stopping;    /* the door was pressed; the reboot timer is running */
+static bool                         s_claimed;     /* this boot woke as the card reader: boot_claim's mark */
+static volatile bool                s_arming;      /* a press promised this boot; the reboot is on its way */
 static sdmmc_card_t                *s_card;       /* the raw card, the host's for the window */
 static uint8_t                     *s_buf;        /* the class's endpoint buffer */
 static uint32_t                     s_buf_size;
@@ -129,6 +136,10 @@ bool orb_usb_msc_boot_claim(void)
      * of the storage ladder: this boot must NOT mount /sd, and by the time the
      * ladder asks it has to already know not to. */
     if (set) {
+        /* The mark this file judges every window-open by: the press that armed the
+         * promise died to make this boot, and the claim is the only thing that can
+         * open a window from here (owner ruling 2026-11-19). */
+        s_claimed = true;
         orb_sd_usb_claim();
         ESP_LOGW(TAG, "disk boot claimed — /sd will not mount");
     }
@@ -319,6 +330,7 @@ static void buffer_give(void)
 
 esp_err_t orb_usb_msc_start(void)
 {
+    if (!s_claimed) return ESP_ERR_INVALID_STATE;   /* the window only for claimed boots */
     if (s_state == MSC_ACTIVE) return ESP_OK;
     s_reason[0] = '\0';
 
@@ -330,10 +342,16 @@ esp_err_t orb_usb_msc_start(void)
     const esp_err_t he = orb_sd_hand_to_usb(&card);
     if (he != ESP_OK) {
         s_state = MSC_OFF;
+        /* INVALID_STATE here has one source (ruling 2026-11-18): the open-writes
+         * count refused the hand-over. A claim boot cannot normally produce it —
+         * /sd never mounted, so nothing writes — but the hand-over's own refusal
+         * is the guard that never trusts its caller, and if it ever fires the
+         * row's %.20s window has room for the owner's sentence. */
         snprintf(s_reason, sizeof s_reason, "%s",
-                 he == ESP_ERR_NOT_FOUND ? "no card in the socket" : esp_err_to_name(he));
-        ESP_LOGE(TAG, "nothing to hand over: the card did not attach (%s)",
-                 esp_err_to_name(he));
+                 he == ESP_ERR_NOT_FOUND ? "no card in the socket"
+                                         : he == ESP_ERR_INVALID_STATE ? "card busy: copying"
+                                                                       : esp_err_to_name(he));
+        ESP_LOGE(TAG, "nothing to hand over (%s)", esp_err_to_name(he));
         return he;
     }
     if (!buffer_take()) {
@@ -401,14 +419,28 @@ static void job_start(void *arg)
      * give that frame time to reach the glass before the console goes. */
     vTaskDelay(pdMS_TO_TICKS(150));
     if (s_state != MSC_PENDING) return;   /* withdrawn while the job queued */
-    (void)orb_usb_msc_start();
+    (void)orb_usb_msc_start();            /* start() itself refuses an unclaimed boot */
 }
 static void job_stop(void *arg)  { (void)arg; orb_usb_msc_stop(); }
 static void job_arm(void *arg)
 {
     (void)arg;
+    /* Arming disk mode is a promise to hand the card over at the next boot, and that
+     * boot kills whatever write is under way as surely as a runtime unmount would.
+     * The same lock-out covers it (ruling 2026-11-18): refused while a write holds a
+     * file open, with the runtime press's own reason, arming nothing and rebooting
+     * nothing. Nothing waits: the owner presses again. The press may have set the
+     * arm flag already, so a refusal here takes it back down — the row must not go
+     * on promising a reboot that was never armed. */
+    if (orb_sd_writes_open() > 0) {
+        s_arming = false;
+        snprintf(s_reason, sizeof s_reason, "%s", "card busy: copying");
+        ESP_LOGW(TAG, "arm refused: %d write(s) open on the card — not armed, no reboot",
+                 orb_sd_writes_open());
+        return;
+    }
     const esp_err_t e = orb_usb_msc_set_armed(true);
-    if (e != ESP_OK) return;
+    if (e != ESP_OK) { s_arming = false; return; }
     orb_jobs_reboot_soon("USB disk mode armed");
 }
 
@@ -422,28 +454,52 @@ static esp_err_t post(orb_job_fn job)
     return e;
 }
 
-/* A press means "become the disk now" unless the next boot is already armed, in
- * which case the same press cancels that instead — one row, one gesture, and the
- * label always names the thing it does. */
+/* A press means "restart me as the card reader", and the reboot is the mode. The
+ * card has not moved on a boot like this, its glass is still drawing, its worker
+ * is still landing copies, and a live handover would take the volume out from
+ * under all of it while the owner's finger was still on the wheel — so the press
+ * writes the promise and lets the boot do the moving. The claim stays the one
+ * door to the window itself (owner ruling 2026-11-19, usb-write-lock §7; the
+ * window's exit press lives on the card-reader boot, where D38 is honoured).
+ * Armed is the promise's own word: a press while armed cancels it instead, which
+ * usb_opt_sel routes to the disarm. */
 esp_err_t orb_usb_msc_request_start(void)
 {
     if (s_state == MSC_ACTIVE) return ESP_OK;
-    /* Armed means the next boot is already promised to the disk; a press on the
-     * row cancels that instead (usb_opt_sel routes armed to disarm), so this
-     * arm path only runs from the boot claim, where NVS was already consumed. */
-    if (orb_usb_msc_armed()) return post(job_arm);
-    /* The state flips here, synchronously, on the press's own task — before the
-     * repaint act_app takes one call later can read it. That ordering is the
-     * whole point: it puts the true label on the last frame the glass gets. */
-    if (s_state == MSC_OFF) s_state = MSC_PENDING;
-    const esp_err_t e = post(job_start);
-    if (e != ESP_OK) s_state = MSC_OFF;   /* the worker refused: nothing pending */
+    if (s_claimed) {
+        /* The boot that woke as the card reader keeps its own promise here and
+         * only here. The state flips synchronously, on the press's own task, so
+         * the last frame before the console goes reads the true label. */
+        if (s_state == MSC_OFF) s_state = MSC_PENDING;
+        const esp_err_t e = post(job_start);
+        if (e != ESP_OK) s_state = MSC_OFF;   /* the worker refused: nothing pending */
+        return e;
+    }
+    /* A copy is landing (usb-write-lock): refuse at the press, before anything is
+     * armed and before any reboot is promised. Refused here, the menu stays and the
+     * row reads "failed: card busy: copying"; an accepted press answers the same
+     * promise the boot ladder answers, one NVS word and a restart. */
+    if (orb_sd_writes_open() > 0) {
+        snprintf(s_reason, sizeof s_reason, "card busy: copying");
+        ESP_LOGW(TAG, "USB disk refused at the press: %d write(s) open on the card",
+                 orb_sd_writes_open());
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_arming = true;
+    s_reason[0] = '\0';
+    const esp_err_t e = post(job_arm);
+    if (e != ESP_OK) s_arming = false;        /* the worker refused: no promise, no reboot */
     return e;
 }
 
 esp_err_t orb_usb_msc_request_stop(void) { return post(job_stop); }
 
-static void job_disarm(void *arg) { (void)arg; (void)orb_usb_msc_set_armed(false); }
+static void job_disarm(void *arg)
+{
+    (void)arg;
+    s_arming = false;                        /* a cancel outranks the press's own flag */
+    (void)orb_usb_msc_set_armed(false);
+}
 
 esp_err_t orb_usb_msc_request_disarm(void)
 {
@@ -466,6 +522,9 @@ const char *orb_usb_msc_state(void)
     if (s_stopping)            return "stopping";
     if (s_state == MSC_ACTIVE)   return s_host_up ? "host connected" : "disk up, no host";
     if (s_state == MSC_PENDING)  return "starting";
+    /* Between the press and the reboot this boot has promised everything the
+     * mode will do; the card moves with the boot, and the row says so. */
+    if (s_arming)                return "restarting";
     if (orb_usb_msc_armed())     return "next boot: disk";
     if (s_reason[0])             return "failed";
     return "off";
@@ -487,12 +546,14 @@ post. */
  * entry. The shell has no inert-row kind (D12), so the fact lives in the action
  * row's own value instead — one line, where it reads as part of the door rather
  * than as a door that does not open. */
-#define USB_ROW_ACTION  0        /* press: hand the card over, or take it back    */
+#define USB_ROW_ACTION  0        /* press: restart as the reader, or take the card back */
 #define USB_ROW_N       1
 
-/* A press shares the card NOW; the mode has never restarted anything to get
- * there. The armed path is the boot promise, not this press. */
-static const char *const s_act_off   = "Share the disk now";
+/* A press promises the card to the computer and restarts this boot to keep the
+ * promise: the mode has never been live, and never will be (owner ruling
+ * 2026-11-19) — the label says the whole truth because a restart is the whole
+ * transaction. The armed row state is the stale promise's cancel, not this press. */
+static const char *const s_act_off   = "Restart as card reader";
 static const char *const s_act_armed = "Cancel the next boot";
 /* The only way out, and the honest label: stopping means a reboot, because the
  * console this mode gave up comes back no other way and because the card must

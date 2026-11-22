@@ -1,0 +1,936 @@
+package main
+
+// gal7-5 (ruling 27): the hub hosts an app's own page. These tests drive the editor
+// listener's two new families the way editororigin_test.go drives the rest of that port —
+// s.editorHandler() directly, Host named by hand, because the Host and the credential are
+// the whole grant — against a page double that answers the way main/page/orb_page.c does:
+// the entry's 302, the tokened directory, the generated orb-page.js built from the C's OWN
+// format string (pageFakeJS parses it out of orb_page_rules.c, so neither side can drift
+// quietly), and /api/v1/apps/* behind the gate's own rule: a body with the token, an
+// Origin of null, and a refusal for everything else.
+//
+// The double counts every dial. Half the assertions below are about an orb that was NOT
+// asked — the same witness editor_gate_test.go uses — because most of the claims here are
+// claims about refusals, and a refusal that dials first is not a refusal.
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
+)
+
+type testHelper interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Fatal(args ...any)
+}
+
+// --- the page double ---------------------------------------------------------------------
+
+// pageFake is the board at the other end: main/page/orb_page.c's shape, the settings
+// row that names which apps carry a page, and the app-route gate with its refusal body.
+
+type pageFake struct {
+	mu            sync.Mutex
+	dials         int // every request the hub made to this board
+	calls         map[string]int
+	lastQ         map[string]string
+	directoryHits int // requests answered by the page door itself
+	boot          int
+	token         string
+	stale         map[string]int // slug: answer the next N route calls with the stale sentence
+	pages         map[string]bool
+	titles        map[string]string
+	seen          map[string]http.Header // slug -> headers of the last /api/v1/apps/ call
+	seenB         map[string][]byte      // slug -> body of the same call
+	member        map[string][]byte      // "<slug>/<path>" -> bytes the tokened directory carries
+	jsT           *testing.T             // the fake's own T, for reboot-time fixture rebuilds
+	// noPages answers the settings row for the named slugs without the page key:
+	// firmware that knows the app and not the door.
+	noPages map[string]bool
+	bigOut  int              // bytes of big.bin the double managed to write
+	srv     *httptest.Server // the board's socket, set by pageHubWith
+}
+
+// pageFake is the board at the other end: main/page/orb_page.c's shape, the settings
+// row that names which apps carry a page, and the app-route gate with its refusal body.
+
+func newPageFake(t *testing.T) *pageFake {
+	t.Helper()
+	t.Helper()
+	p := &pageFake{
+		token: "0123456789abcdef0123456789abcdef",
+		stale: map[string]int{},
+		calls: map[string]int{},
+
+		lastQ:   map[string]string{},
+		pages:   map[string]bool{"gallery": true, "pagefix": true},
+		titles:  map[string]string{"gallery": "Gallery", "pagefix": "Page fixture", "clock": "Clock", "nope": "Nope"},
+		noPages: map[string]bool{},
+		seen:    map[string]http.Header{},
+		seenB:   map[string][]byte{},
+		member:  map[string][]byte{},
+	}
+	p.jsT = t
+	p.member["gallery/orb-page.js"] = pageFakeJS(t, galleryJSRules(t), "gallery", p.token)
+	p.member["pagefix/orb-page.js"] = pageFakeJS(t, galleryJSRules(t), "pagefix", p.token)
+	p.member["gallery/index.html"] = []byte("<!doctype html><html><head><title>Gallery</title></head>" +
+		"<body>the orb's own gallery page</body></html>")
+	p.member["pagefix/index.html"] = []byte("<!doctype html><html><head><title>Page fixture</title></head>" +
+		"<body>fixture self-test</body></html>")
+	p.member["gallery/style.css"] = []byte("body{color:#e8eaee}")
+	return p
+}
+
+func (p *pageFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	p.dials++
+	p.mu.Unlock()
+	switch {
+	case r.URL.Path == "/api/v1/apps/settings" && r.Method == http.MethodGet:
+		p.settings(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/v1/apps/") &&
+		(r.Method == http.MethodGet || r.Method == http.MethodPost):
+		p.appRoute(w, r)
+	case strings.HasPrefix(r.URL.Path, "/apps/"):
+		p.directory(w, r)
+	default:
+		http.NotFound(w, r) // a made-up path is what an orb says to a made-up path
+	}
+}
+
+// settings answers GET /api/v1/apps/settings?id=<slug> the way h_app_settings does: an
+// installed app's row, plus the page key for exactly the apps whose region holds a page.
+func (p *pageFake) settings(w http.ResponseWriter, r *http.Request) {
+	slug := r.URL.Query().Get("id")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if _, known := p.titles[slug]; !known {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no such app"}`))
+		return
+	}
+	page := ""
+	if p.pages[slug] && !p.noPages[slug] {
+		page = `,"page":"/apps/` + slug + `/"`
+	}
+	_, _ = fmt.Fprintf(w, `{"slug":%q,"title":%q%s,"dist":"km","settings":[],"values":{}}`,
+		slug, p.titles[slug], page)
+}
+
+// directory answers /apps/ the way orb_page.c does: the entry 302s to the tokened
+// directory, a wrong or missing token segment 302s back out to the entry, a member
+// answers with the device's four headers, and an app with no page answers the 404
+// sentence. The CSP is the device's own, frame-ancestors 'none' included: rewriting it
+// is the hub's job, not the double's.
+func (p *pageFake) directory(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	p.directoryHits++
+	p.mu.Unlock()
+	segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // apps, slug, seg, …
+	if len(segs) < 2 || segs[0] != "apps" {
+		http.NotFound(w, r)
+		return
+	}
+	slug := segs[1]
+	hdrs := func(status int) {
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+	}
+	if !p.pages[slug] {
+		hdrs(http.StatusNotFound)
+		_, _ = w.Write([]byte("no page for this app"))
+		return
+	}
+	if len(segs) == 2 || (len(segs) == 3 && segs[2] == "") {
+		w.Header().Set("Location", "/apps/"+slug+"/"+p.token+"/")
+		w.WriteHeader(http.StatusFound)
+		return
+	}
+	if segs[2] != p.token {
+		w.Header().Set("Location", "/apps/"+slug+"/")
+		w.WriteHeader(http.StatusFound)
+		return
+	}
+	path := strings.Join(segs[3:], "/")
+	if path == "" {
+		path = "index.html"
+	}
+	p.memberOut(w, hdrs, slug, path)
+}
+
+func (p *pageFake) memberOut(w http.ResponseWriter, hdrs func(int), slug, path string) {
+	body := p.memberBytes(slug, path)
+	if body == nil {
+		hdrs(http.StatusNotFound)
+		_, _ = w.Write([]byte("not found"))
+		return
+	}
+	if path == "big.bin" {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		hdrs(http.StatusOK)
+		n, _ := w.Write(body)
+		p.mu.Lock()
+		p.bigOut = n
+		p.mu.Unlock()
+		return
+	}
+	w.Header().Set("Content-Type", pageFakeMime(path))
+	hdrs(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+func (p *pageFake) memberBytes(slug, path string) []byte {
+	if path == "big.bin" {
+		return bytes.Repeat([]byte("B"), 40960)
+	}
+	return p.member[slug+"/"+path]
+}
+
+// Close takes the board away: the socket goes, the hub has no choice but to find
+// the orb silent, and a test can watch what that looks like from the pane.
+func (p *pageFake) Close() {
+	if p.srv != nil {
+		p.srv.Close()
+	}
+}
+
+// lastQuery reads back the query string of the last route call for one slug.
+func (p *pageFake) lastQuery(slug string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastQ[slug]
+}
+
+// appRoute is /api/v1/apps/<slug>/<rest> behind the gate's own rule: Origin absent or
+// null, X-Orb-Page carrying the boot token, and a refusal with one of the device's two
+// bodies otherwise. stale[n] arms n refusals with the NO_TOKEN sentence — the reboot
+// shape — before the token check, so a correctly-dressed hub call still meets it.
+func (p *pageFake) appRoute(w http.ResponseWriter, r *http.Request) {
+	slug, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/apps/"), "/")
+	body, _ := io.ReadAll(r.Body)
+	p.mu.Lock()
+	h := r.Header.Clone()
+	p.seen[slug] = h
+	p.seenB[slug] = body
+	p.calls[slug]++
+	p.lastQ[slug] = r.URL.RawQuery
+	staleN := p.stale[slug]
+	if staleN > 0 {
+		p.stale[slug] = staleN - 1
+	}
+	p.mu.Unlock()
+	refuse := func(msg string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"error":%q}`, msg)
+	}
+	if o := h.Get("Origin"); o != "" && o != "null" {
+		refuse("an app's routes answer its own page only")
+		return
+	}
+	if staleN > 0 {
+		refuse("this route answers its app's page only: open the page from the orb's settings")
+		return
+	}
+	if h.Get("X-Orb-Page") != p.token {
+		refuse("this route answers its app's page only: open the page from the orb's settings")
+		return
+	}
+	if !p.pages[slug] {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no such route"}`))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Access-Control-Allow-Origin", "null")
+	w.Header().Set("Vary", "Origin")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, `{"slug":%q,"rest":%q,"ok":true}`, slug, rest)
+}
+
+// --- the fixture, built from the C's own words --------------------------------------------
+
+// galleryJSRules reads main/page/orb_page_rules.c — the one home of the generated line.
+func galleryJSRules(t *testing.T) string {
+	t.Helper()
+	src := firmwareFile(t, "main/page/orb_page_rules.c")
+	i := strings.Index(src, "static const char JS_TEXT[] =")
+	if i < 0 {
+		t.Fatalf("orb_page_rules.c has no JS_TEXT literal — the generated line moved or changed shape, and this fixture is blind without it")
+	}
+	rest := src[i:]
+	end := strings.Index(rest, "\";\n") // the terminator of the literal, not a semicolon inside it
+	if end < 0 {
+		t.Fatal("JS_TEXT never terminates")
+	}
+	return rest[:end+1]
+}
+
+// pageFakeJS fills the C's format string's four holes: the slug three times, the token
+// once. The literals are lifted from the source (adjacent C strings concatenated, escapes
+// resolved) rather than retyped, so the fixture is the firmware's text by construction.
+func pageFakeJS(t *testing.T, decl, slug, tok string) []byte {
+	t.Helper()
+	lits := regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`).FindAllStringSubmatch(decl, -1)
+	if len(lits) == 0 {
+		t.Fatal("no string literal in the JS_TEXT declaration")
+	}
+	var fmtStr strings.Builder
+	for _, m := range lits {
+		s := m[1]
+		// One left-to-right pass: C escape sequences resolve against the raw text,
+		// so \\/ folds to \/ (escape-backslash then slash), not to a bare slash.
+		var b strings.Builder
+		for i := 0; i < len(s); {
+			if s[i] == '\\' && i+1 < len(s) {
+				switch s[i+1] {
+				case '"':
+					b.WriteByte('"')
+				case '\\':
+					b.WriteByte('\\')
+				case '/':
+					b.WriteString(`\/`)
+				case 'n':
+					b.WriteByte('\n')
+				default:
+					b.WriteByte('\\')
+					b.WriteByte(s[i+1])
+				}
+				i += 2
+				continue
+			}
+			b.WriteByte(s[i])
+			i++
+		}
+		fmtStr.WriteString(b.String())
+	}
+	f := fmtStr.String()
+	if n := strings.Count(f, "%s"); n != 4 {
+		t.Fatalf("the generated line has %d holes, want the four the design names", n)
+	}
+	return []byte(fmt.Sprintf(f, slug, slug, tok, slug))
+}
+
+// --- the hub side ------------------------------------------------------------------------
+
+// pageHub wires a hub to a page double: the fake sits on the one address the hub has
+// learned (testOrbIP, like every proxy test's board), the device client dials its port,
+// and this file's process-global memos start empty so one test's scraped token and gate
+// verdict cannot answer for another's dials.
+type pageHub struct {
+	s    *Server
+	fake *pageFake
+	ip   string
+}
+
+// pageHubWith starts the double and points one hub at it: the fake is the board at
+// testOrbIP, the device client dials the fake's port, the grant cache has seen the
+// address (learn, the same call discovery's acceptance makes), and this file's
+// process-global memos start empty for every test.
+func pageHubWith(t *testing.T, f *pageFake) *pageHub {
+	t.Helper()
+	f.srv = httptest.NewServer(f)
+	t.Cleanup(f.srv.Close)
+	s := newHub()
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(f.srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		t.Fatalf("httptest handed us %q, which is not an address", host)
+	}
+	s.device.DevicePort = port
+	s.orb = orbnet.NewClient(5 * time.Second)
+	s.orb.DevicePort = port
+	s.grants.learn(host)
+	pageForgetBoard(ip.String())
+	return &pageHub{s: s, fake: f, ip: ip.String()}
+}
+
+// editorGET and pageAPIGET hit the editor listener's mux directly, the way the
+// browser's frame does: Host names the app, the header or the query carries the
+// credential, and the same-origin markers say where the call came from.
+func (h *pageHub) editorGET(t *testing.T, slug, path string, tokenInQuery, headerToken, crossOrigin bool) *httptest.ResponseRecorder {
+	t.Helper()
+	if tokenInQuery {
+		path += "?et=" + h.s.editorToken(slug)
+	}
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Host = editorHostLabel(slug) + ".localhost:" + strconv.Itoa(h.s.editorPort)
+	if headerToken {
+		req.Header.Set(editorTokenHeader, h.s.editorToken(slug))
+	}
+	if crossOrigin {
+		req.Header.Set("Origin", "null")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "cross-origin")
+	} else {
+		req.Header.Set("Origin", h.s.editorOrigin(slug))
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
+	rec := httptest.NewRecorder()
+	h.s.editorHandler().ServeHTTP(rec, req)
+	return rec
+}
+
+// relayPageAPI is the pane's fetch: POST or GET to /pageapi with the app's editor
+// token in the header and nothing else a sandboxed frame could not send.
+func (h *pageHub) relayPageAPI(t *testing.T, method, slug, rest, token string, body []byte, dropHeader bool) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, "/pageapi/127.0.0.1/"+slug+"/"+rest, bytes.NewReader(body))
+	req.Host = editorHostLabel(slug) + ".localhost:" + strconv.Itoa(h.s.editorPort)
+	if !dropHeader {
+		req.Header.Set("X-Orb-Page-Token", token)
+	}
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.s.editorHandler().ServeHTTP(rec, req)
+	return rec
+}
+
+func (h *pageHub) dialCount() int {
+	h.fake.mu.Lock()
+	defer h.fake.mu.Unlock()
+	return h.fake.dials
+}
+
+// pageCall drives one document-or-member navigation: the app's Host, a browser-ish
+// Accept, and the credential wherever the caller means to carry it.
+func (h *pageHub) pageCall(method, slug, path, token string, headerTok bool, body []byte, cookies string) *httptest.ResponseRecorder {
+	if !headerTok && token != "" {
+		if strings.Contains(path, "?") {
+			path += "&et=" + token
+		} else {
+			path += "?et=" + token
+		}
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Host = editorHostLabel(slug) + ".localhost:" + strconv.Itoa(h.s.editorPort)
+	if headerTok && token != "" {
+		req.Header.Set(editorTokenHeader, token)
+	}
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+	if cookies != "" {
+		req.Header.Set("Cookie", cookies)
+	}
+	if token != "" && strings.HasPrefix(token, slug+".") {
+		// what the served document's own relative loads look like: same origin,
+		// and a Referer the guard's own rule accepts. A token that names another
+		// app rides no referer: that load is not this page's own.
+		req.Header.Set("Referer", "http://"+editorHostLabel(slug)+".localhost:"+strconv.Itoa(h.s.editorPort)+"/apps/"+h.ip+"/"+slug+"/")
+	}
+	rec := httptest.NewRecorder()
+	h.s.editorHandler().ServeHTTP(rec, req)
+	return rec
+}
+
+// pageAPI is the pane's own fetch to the relay, dressed the way a sandboxed page's
+// fetch is: Origin: null, the app's credential in the header, and — when the caller
+// passes them — the cookies and borrowed headers a hostile page might try to bring.
+func (h *pageHub) pageAPI(method, slug, path, token string, body []byte, extra http.Header) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, "/pageapi/"+h.ip+"/"+slug+"/"+path, bytes.NewReader(body))
+	req.Host = editorHostLabel(slug) + ".localhost:" + strconv.Itoa(h.s.editorPort)
+	if token != "" {
+		req.Header.Set(editorTokenHeader, token)
+	}
+	req.Header.Set("Origin", "null")
+	// The header pair belongs to the caller's dress, not the helper's default: the
+	// tests below are the ones asserting what the relay forwards upstream.
+	for k, vs := range extra {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.s.editorHandler().ServeHTTP(rec, req)
+	return rec
+}
+
+// reboot rotates the double's boot token, which is exactly what a board reboot does
+// to everything the hub scraped: the memo goes stale at the device, not the clock.
+func (p *pageFake) reboot() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.boot++
+	p.token = fmt.Sprintf("%032x", 0x10+p.boot*0x111111117)
+	p.member["gallery/orb-page.js"] = pageFakeJS(p.jsT, galleryJSRules(p.jsT), "gallery", p.token)
+}
+
+func pageFakeMime(path string) string {
+	switch {
+	case strings.HasSuffix(path, ".js"):
+		return "text/javascript"
+	case strings.HasSuffix(path, ".html"):
+		return "text/html"
+	case strings.HasSuffix(path, ".css"):
+		return "text/css"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// --- the tests ---------------------------------------------------------------------------
+
+// Scenario 1 and 9: the document door scrapes the boot token off the device's own
+// redirect chain and serves the page it lands on, the CSP framing rewritten and the
+// sandbox kept; a second app on the same board gets the identical treatment with its
+// own name in its own line; and a member that is neither rewritten nor shimed leaves
+// with the device's own bytes and the device's own content type.
+func TestPageProxyServeAndDown(t *testing.T) {
+	f := newPageFake(t)
+	h := pageHubWith(t, f)
+	docTok := h.s.editorToken("gallery")
+
+	rec := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/", docTok, false, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the document door answered %d body %.300s", rec.Code, rec.Body)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "the orb's own gallery page") {
+		t.Error("the frame is not wearing the orb's own document")
+	}
+	if strings.Contains(body, f.token) {
+		t.Error("the orb's boot token leaked into the served document")
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "sandbox allow-scripts allow-forms") || !strings.HasSuffix(csp, "frame-ancestors 'self'") {
+		t.Errorf("CSP = %q, want the device's sandbox clause kept and the framing clause replaced", csp)
+	}
+	if strings.Contains(csp, "'none'") {
+		t.Errorf("CSP = %q, the device's framing clause survived into the hub's answer", csp)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, the device's own header must ride along", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, the hub pins no-store whatever the orb said", got)
+	}
+	if !strings.Contains(body, docTok) {
+		t.Error("the served document carries no fetch shim for this app's hub credential")
+	}
+
+	// The generated line, rewritten (scenario 2): the relay base this door owns and the
+	// hub's credential in the token's place — and not one digit of the boot token.
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/orb-page.js", docTok, false, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("orb-page.js: %d", rec.Code)
+	}
+	js := rec.Body.String()
+	slug, tok, ok := parseGeneratedPageJS([]byte(js))
+	if !ok {
+		t.Fatalf("the served orb-page.js does not parse as the generated line: %.200s", js)
+	}
+	if slug != "gallery" || tok != docTok {
+		t.Errorf("rewritten line carries slug %q token %q, want gallery/%q", slug, tok, docTok)
+	}
+	if !strings.Contains(js, `api:"/pageapi/`+h.ip+`/gallery/"`) {
+		t.Errorf("the api base was not aimed at the relay: %.300s", js)
+	}
+	if strings.Contains(js, f.token) {
+		t.Error("the orb's boot token survived the rewrite")
+	}
+
+	// The second page app: same door, same rules, its own name and its own credential.
+	fixTok := h.s.editorToken("pagefix")
+	rec = h.pageCall(http.MethodGet, "pagefix", "/apps/"+h.ip+"/pagefix/", fixTok, false, nil, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fixture self-test") {
+		t.Fatalf("the second page app: %d body %.200s", rec.Code, rec.Body)
+	}
+	rec = h.pageCall(http.MethodGet, "pagefix", "/apps/"+h.ip+"/pagefix/orb-page.js", fixTok, false, nil, "")
+	if slug, tok, ok := parseGeneratedPageJS(rec.Body.Bytes()); !ok || slug != "pagefix" || tok != fixTok {
+		t.Errorf("pagefix's line rewrote to slug=%q ok=%v, want its own name and credential", slug, ok)
+	}
+
+	// A plain member: the device's bytes verbatim and the device's content type.
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/style.css", docTok, false, nil, "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "body{color:#e8eaee}" {
+		t.Fatalf("style.css: %d body %q", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/css") {
+		t.Errorf("content type = %q, want the device's own", ct)
+	}
+
+	// Down is down: the board unreachable wears the failure screen at 502, in the
+	// document's shape for a navigation and the JSON pair's shape for a member fetch.
+	f.Close()
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/", docTok, false, nil, "")
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("a board that will not answer: %d %q, want the screen at 502", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(rec.Body.String(), "did not load") {
+		t.Error("the failure frame is not wearing the pane's existing screen")
+	}
+}
+
+// The dial witness, in the same shape editor_gate_test.go uses: every refusal the
+// shape rules, the slug rule, the grant rule and the board's own no-page answer can
+// produce happens before the hub knocks on the orb, and the page directory saw none
+// of it. The board's no — the gate's settings row answering without a page key, and
+// the firmware answering /apps/<clock>/ with its 404 — is the one refusal that is the
+// orb's own word, so the settings door is allowed one call and the page door is not.
+func TestPageProxyRefusals(t *testing.T) {
+	f := newPageFake(t)
+	f.pages["clock"] = false // installed, known to the settings row, and pageless
+	f.noPages["clock"] = true
+	h := pageHubWith(t, f)
+	tok := h.s.editorToken("gallery")
+	for _, c := range []struct{ path, why string }{
+		{"/apps/127.0.0.1/Gallery/", "an uppercase slug is not what the OS rule answers"},
+		{"/apps/127.0.0.1/tooooooooooooooooooooooooooolong/", "twenty-four bytes is past the OS's own cap"},
+		{"/apps/10.9.8.7/gallery/", "a board this hub was never granted is no board at all"},
+		{"/apps/127.0.0.1/gallery/%2e%2e/x", "a dot-dot encoded is still a dot-dot"},
+	} {
+		before := h.dialCount()
+		rec := h.pageCall(http.MethodGet, "gallery", c.path, tok, false, nil, "")
+		if !isGuardRefusal(rec) {
+			t.Errorf("%s: status %d, want a refusal before any dial", c.why, rec.Code)
+		}
+		if got := h.dialCount() - before; got != 0 {
+			t.Errorf("%s: the orb saw %d dials, want the zero that makes it a refusal", c.why, got)
+		}
+	}
+
+	// The board's no: the gate reads the settings row (one call, the device's own
+	// answer) and the page door is left dark. A clock navigation gets the 404 screen,
+	// the same quiet sentence an editorless app wears.
+	before := h.dialCount()
+	beforeDir := f.directoryHits
+	rec := h.pageCall(http.MethodGet, "clock", "/apps/"+h.ip+"/clock/", h.s.editorToken("clock"), false, nil, "")
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("an app the board says has no page: %d, want 404", rec.Code)
+	}
+	if got := f.directoryHits - beforeDir; got != 0 {
+		t.Errorf("the page directory was dialed %d times for a pageless app, want none", got)
+	}
+	if h.dialCount()-before != 1 {
+		t.Errorf("the gate spent %d calls on a pageless row, want the one settings read", h.dialCount()-before)
+	}
+
+	// A borrowed credential: pagefix's token may not open gallery, and the guard
+	// refuses before the handler could ask anybody. Raw here, no referer: a page's
+	// own loads wear that app's own token, and this request is the borrowed token
+	// and nothing else.
+	brw := httptest.NewRequest(http.MethodGet, "/apps/"+h.ip+"/gallery/", nil)
+	brw.Host = "gallery.localhost:" + strconv.Itoa(h.s.editorPort)
+	brw.Header.Set(editorTokenHeader, h.s.editorToken("pagefix"))
+	before = h.dialCount()
+	rec = httptest.NewRecorder()
+	h.s.editorHandler().ServeHTTP(rec, brw)
+	if !isGuardRefusal(rec) {
+		t.Errorf("a borrowed token: status %d, want a refusal", rec.Code)
+	}
+	if got := h.dialCount() - before; got != 0 {
+		t.Errorf("a borrowed token dialed the orb %d times, want none", got)
+	}
+
+	// No credential at all, from an iframe-shaped load with no Sec-Fetch markers a
+	// same-origin friend could offer: the guard's own refusal, undialed.
+	before = h.dialCount()
+	req := httptest.NewRequest(http.MethodGet, "/apps/"+h.ip+"/gallery/", nil)
+	req.Host = editorHostLabel("gallery") + ".localhost:" + strconv.Itoa(h.s.editorPort)
+	rec = httptest.NewRecorder()
+	h.s.editorHandler().ServeHTTP(rec, req)
+	if !isGuardRefusal(rec) || h.dialCount() != before {
+		t.Errorf("a credentialless page load: %d with %d dials, want a refusal paid for by nobody", rec.Code, h.dialCount()-before)
+	}
+}
+
+// Scenario 3 and 6: the relay answers the page's own routes as the device answers
+// them, and what the device was asked is the assertion. The hub's upstream headers
+// are four and no more — Origin: null, the scraped boot token, and the request's own
+// Content-Type and Accept — with the hub cookie, the control token, the client's own
+// X-Orb-Page and every browser habit a hostile page could bring dying at this door.
+// A token that went stale (the reboot shape: the device's own sentence at 403) buys
+// exactly one re-scrape and one retry; the second stale answer is reported at 502
+// with the device's sentence in it, and the retry loop stops there.
+func TestPageProxyRelayPassThroughAndCap(t *testing.T) {
+	f := newPageFake(t)
+	h := pageHubWith(t, f)
+	tok := h.s.editorToken("gallery")
+	extra := http.Header{"Cookie": {"orb_session=stolen"}, tokenHeader: {h.s.token}, "X-Orb-Page": {"beef0000000000000000000000deadbeef"}, "Referer": {"https://elsewhere.test/"}, "Content-Type": {"application/json"}, "Accept": {"text/plain"}}
+	rec := h.pageAPI(http.MethodPost, "gallery", "settings", tok, []byte(`{"paused":true}`), extra)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the relay answered its own app route with %d body %.200s", rec.Code, rec.Body)
+	}
+	f.mu.Lock()
+	seen := f.seen["gallery"]
+	sent := string(f.seenB["gallery"])
+	calls := f.calls["gallery"]
+	f.mu.Unlock()
+	if sent != `{"paused":true}` {
+		t.Errorf("the body that arrived was %q, want the caller's own bytes", sent)
+	}
+	want := map[string]string{"Origin": "null", "X-Orb-Page": f.token, "Content-Type": "application/json"}
+	for k, at := range want {
+		if got := seen.Get(k); got != at {
+			t.Errorf("upstream %s = %q, want %q", k, got, at)
+		}
+	}
+	for _, leak := range []string{"Cookie", "Referer", tokenHeader} {
+		if seen.Get(leak) != "" {
+			t.Errorf("the relay carried %s to the orb: the hub's own credential must not travel to a device route", leak)
+		}
+	}
+	if seen.Get("Accept") == "" || calls != 1 {
+		t.Errorf("Accept = %q over %d recorded calls, want the caller's own and one", seen.Get("Accept"), calls)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "null" {
+		t.Errorf("the answer's CORS pair for a sandboxed page = %q, want the device's own pair to ride back", got)
+	}
+
+	// A GET carries no body and no content type of its own, and the query rides along.
+	rec = h.pageAPI(http.MethodGet, "gallery", "state?n=1", tok, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the page's own GET: %d", rec.Code)
+	}
+	f.mu.Lock()
+	seen = f.seen["gallery"]
+	f.mu.Unlock()
+	if seen.Get("Content-Type") != "" {
+		t.Errorf("a bodiless GET arrived with Content-Type %q, want the header unworn", seen.Get("Content-Type"))
+	}
+	if !strings.Contains(f.lastQuery("gallery"), "n=1") {
+		t.Errorf("query %q, want the caller's own to ride", f.lastQuery("gallery"))
+	}
+
+	// The stale token: armed once, the first answer is the device's 403 sentence, and
+	// the hub pays one scrape and one retry to fix it.
+	f.mu.Lock()
+	f.stale["gallery"] = 1
+	f.mu.Unlock()
+	before := h.dialCount()
+	rec = h.pageAPI(http.MethodPost, "gallery", "settings", tok, []byte(`{}`),
+		http.Header{"Content-Type": {"application/json"}, "Accept": {"application/json"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a stale token should cost a retry, not the call: %d", rec.Code)
+	}
+	if got := h.dialCount() - before; got != 4 {
+		t.Errorf("the retry spent %d dials, want the first call, the gate's row, one re-scrape and one resend", got)
+	}
+
+	// Armed twice, the retry meets the same sentence: the answer that reaches the pane
+	// is a 502 carrying the device's own words, and nothing was tried a third time.
+	f.mu.Lock()
+	f.stale["gallery"] = 2
+	f.mu.Unlock()
+	before = h.dialCount()
+	rec = h.pageAPI(http.MethodPost, "gallery", "settings", tok, []byte(`{}`),
+		http.Header{"Content-Type": {"application/json"}, "Accept": {"application/json"}})
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), pageStaleSentence) {
+		t.Fatalf("the second stale answer: %d body %.200s, want 502 with the device's sentence", rec.Code, rec.Body)
+	}
+	if got := h.dialCount() - before; got != 4 {
+		t.Errorf("a dead retry loop spent %d dials, want the same four the living one pays and no fifth", got)
+	}
+
+	// PUT has no door, and the refusal is the hub's own before anyone is dialed.
+	before = h.dialCount()
+	rec = h.pageAPI(http.MethodPut, "gallery", "settings", tok, nil, nil)
+	if rec.Code != http.StatusMethodNotAllowed || h.dialCount() != before {
+		t.Errorf("PUT: %d over %d dials, want 405 paid for by nobody", rec.Code, h.dialCount()-before)
+	}
+
+	// A body past the replay cap streams, not buffers: 40 KB of add's JPEG arrives at
+	// the orb whole, and the hub never held it twice.
+	pagefixTok := h.s.editorToken("pagefix")
+	jpeg := bytes.Repeat([]byte("J"), 40*1024)
+	rec = h.pageAPI(http.MethodPost, "pagefix", "add", pagefixTok, jpeg, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the streamed upload: %d", rec.Code)
+	}
+	f.mu.Lock()
+	gotBody := len(f.seenB["pagefix"])
+	f.mu.Unlock()
+	if gotBody != len(jpeg) {
+		t.Errorf("the orb received %d B of a %d B upload", gotBody, len(jpeg))
+	}
+
+	f.Close()
+	rec = h.pageAPI(http.MethodPost, "gallery", "settings", tok, []byte(`{}`), nil)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("a relay to a dark board: %d, want 502", rec.Code)
+	}
+}
+
+// Scenarios 2 and 8's other half: the parse against the firmware's own format string
+// (a fixture built from orb_page_rules.c by the same function that builds the double's
+// bodies, so the C and the Go anchors can only agree by both being right), a body that
+// is NOT the line passing through untouched with one log line for it, and the doc shim
+// holding the hub credential and never the orb's.
+func TestPageProxyJSRuleAndShims(t *testing.T) {
+	rules := galleryJSRules(t)
+	body := pageFakeJS(t, rules, "gallery", "0123456789abcdef0123456789abcdef")
+	slug, tok, ok := parseGeneratedPageJS(body)
+	if !ok || slug != "gallery" || tok != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("the firmware's own generated line does not parse: ok=%v slug=%q\nline: %q", ok, slug, string(body))
+	}
+	if _, _, ok := parseGeneratedPageJS(append(body, ';')); ok {
+		t.Error("a generated line with a semicolon added is not the generated line")
+	}
+	tampered := append([]byte(nil), body...)
+	tampered[len(tampered)-3] = 'x'
+	if _, _, ok := parseGeneratedPageJS(tampered); ok {
+		t.Error("a generated line with its tail corrupted parsed anyway")
+	}
+	cred := "gallery." + strings.Repeat("a", 32) // the hub credential's real shape for this app
+	out, got, matched := rewritePageJS(body, pageAPICBase("203.0.113.7", "gallery"), cred)
+	if !matched || got != "gallery" {
+		t.Fatal("the rewrite refused what the parse accepted")
+	}
+	if s2, t2, ok2 := parseGeneratedPageJS(out); !ok2 || s2 != "gallery" || t2 != cred {
+		t.Error("the rewritten line is not the generated line any more")
+	}
+	if !strings.Contains(string(out), "/pageapi/203.0.113.7/gallery") || strings.Contains(string(out), "0123456789abcdef0123456789abcdef") {
+		t.Error("the rewritten line names the wrong base or keeps the boot token")
+	}
+
+	// Pass-through with its log line: an app that ships its own orb-page.js sees the
+	// bytes the orb served and one sentence in the hub's log, not a swallowed pane.
+	f := newPageFake(t)
+	f.member["gallery/orb-page.js"] = []byte("window.orbPage={app:'handwritten'};\n")
+	h := pageHubWith(t, f)
+	var logs strings.Builder
+	log.SetOutput(&logs)
+	rec := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/orb-page.js", h.s.editorToken("gallery"), false, nil, "")
+	log.SetOutput(os.Stderr)
+	if rec.Code != http.StatusOK || rec.Body.String() != "window.orbPage={app:'handwritten'};\n" {
+		t.Fatalf("the pass-through page: %d body %.200s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(logs.String(), "not the generated line") {
+		t.Errorf("the hub passed a page's script through without saying so: %q", logs.String())
+	}
+
+	// The doc shim compares against the page's OWN origin read out of location.href —
+	// a sandboxed document's location.origin is the string null, and a shim that
+	// trusted it would sign every call an opaque frame could dream up. And the CSP the
+	// hub answers wears the device's sandbox clause plus this file's one framing rule.
+	shim := string(pageDocShim("tok-for-gallery"))
+	if !strings.Contains(shim, "location.href") || strings.Contains(shim, "location.origin") {
+		t.Error("the page shim reads location.origin, which is the string null inside a sandbox")
+	}
+	if !strings.Contains(shim, editorTokenHeader) {
+		t.Error("the page shim does not sign with the hub's editor credential")
+	}
+	if !strings.HasSuffix(pageCSP("sandbox allow-scripts allow-forms; frame-ancestors 'none'"), pageFrameAncestors) {
+		t.Error("pageCSP did not replace the device's framing clause")
+	}
+	if pageCSP("") != pageDefaultSandbox+"; "+pageFrameAncestors {
+		t.Error("a device with no CSP must still get the OS's own sandbox floor")
+	}
+	if pageCSP("sandbox allow-scripts allow-modals; frame-ancestors 'none'") != "sandbox allow-scripts allow-modals; "+pageFrameAncestors {
+		t.Error("a device that tightens its sandbox must tighten the pane, not be retyped over")
+	}
+}
+
+// The memos and their one expiry: the first member of a board pays the gate row and the
+// two-hop scrape along with itself, every later member pays exactly its own dial, and a
+// reboot — the device rotating its boot token under the hub's feet — costs one redirect,
+// one fresh scrape and one retry before the file arrives at 200. A member past the page
+// server's own piece window is refused with the device's own 413, and the paths a slug
+// rule already refuses are refused here, in the door's own 404, unpaid for by any dial.
+func TestPageProxyMemosStaleRetryAndCap(t *testing.T) {
+	f := newPageFake(t)
+	h := pageHubWith(t, f)
+	docTok := h.s.editorToken("gallery")
+
+	at := h.dialCount()
+	rec := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/style.css", docTok, false, nil, "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "body{color:#e8eaee}" {
+		t.Fatalf("the first member: %d body %.200s", rec.Code, rec.Body)
+	}
+	first := h.dialCount() - at
+	if first != 4 {
+		t.Errorf("the first member cost %d dials, want the gate row, the two-hop scrape and the member", first)
+	}
+	at = h.dialCount()
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/orb-page.js", docTok, false, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the second member: %d", rec.Code)
+	}
+	if got := h.dialCount() - at; got != 1 {
+		t.Errorf("the second member cost %d dials, want its own alone: token and gate are memorized", got)
+	}
+
+	// The reboot. Every scraped byte the hub holds is now wrong at the device, and a
+	// member fetch learns that as the device's own redirect back to the entry.
+	f.reboot()
+	at = h.dialCount()
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/style.css", docTok, false, nil, "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "body{color:#e8eaee}" {
+		t.Fatalf("the stale member after a reboot: %d body %.200s", rec.Code, rec.Body)
+	}
+	if got := h.dialCount() - at; got != 4 {
+		t.Errorf("the stale member cost %d dials, want the refused fetch, the two-hop re-scrape and the retry", got)
+	}
+	at = h.dialCount()
+	if rec := h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/style.css", docTok, false, nil, ""); rec.Code != 200 {
+		t.Fatalf("the member after the retry: %d", rec.Code)
+	}
+	if got := h.dialCount() - at; got != 1 {
+		t.Errorf("after recovering the hub paid %d dials for a member, want the memo's one", got)
+	}
+
+	// The piece cap: the device has the whole 40 KB, the page server's window is the
+	// device's own ORB_PAGE_PIECE, and a member past it is the device's 413 sentence,
+	// not the hub's failure screen.
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/big.bin", docTok, false, nil, "")
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a member past the piece window: %d, want 413", rec.Code)
+	}
+	f.mu.Lock()
+	wrote := f.bigOut
+	f.mu.Unlock()
+	if wrote == 0 {
+		t.Error("the 413 arrived without the hub ever dialing the member")
+	}
+
+	// The slug rules, in the door's own voice: uppercase, too long, empty, and the
+	// traversal whose decoded spelling contains the dot-dot the path never earned.
+	// None of them reaches a handler, so none of them dials.
+	long := "t" + strings.Repeat("o", 30) + "ng"
+	for _, bad := range []struct{ raw, path string }{
+		{"uppercase", "/apps/" + h.ip + "/Gallery/"},
+		{"too long", "/apps/" + h.ip + "/" + long + "/"},
+		{"empty", "/apps/" + h.ip + "//"},
+		{"traversal", "/apps/" + h.ip + "/gallery/%2e%2e/style.css"},
+	} {
+		at = h.dialCount()
+		rec = h.pageCall(http.MethodGet, "gallery", bad.path, docTok, false, nil, "")
+		if rec.Code == http.StatusOK {
+			t.Errorf("the %s path was served: %d", bad.raw, rec.Code)
+		}
+		if got := h.dialCount() - at; got != 0 {
+			t.Errorf("the %s path dialed the orb %d times, want none", bad.raw, got)
+		}
+		if rec.Code == http.StatusTemporaryRedirect {
+			continue // the mux's own path-clean redirect: a refusal the route never earned
+		}
+		if rec.Code != http.StatusNotFound && !isGuardRefusal(rec) {
+			t.Errorf("the %s path: %d, want the door's own refusal", bad.raw, rec.Code)
+		}
+	}
+}

@@ -125,6 +125,7 @@ A few things are true of every gesture:
 | **Radar** | the rain now (left alone, the recent past plays as a loop) | ahead of now: the forecast | back from now: the past | the next place | zoom: clockwise closer, anticlockwise wider |
 | **Flights** | the radar | aircraft, nearest first, each with its details | aircraft, farthest first | the next place | zoom: clockwise closer, anticlockwise wider |
 | **Pomodoro** | the phase now | a minute more | a minute less | start, pause, resume; when a phase is over, the next one | move between phases (and **Reset**) |
+| **Gallery** | the photo you left on | the next photo | the previous photo | start or stop the slideshow | — (acts as a turn) |
 
 Weather keeps your hour or day when you press for the next place, so you can compare the same
 afternoon in two places. In Radar and Flights the zoom lands when you let go, and the level
@@ -163,6 +164,28 @@ The flash and the breathing are drawn solid on a black band so they show over an
 running ring uses the opacity you set. Its colour comes from the look, or one you pick for
 when you are in the app and another for when you are not; its direction and starting point
 are settings too.
+
+### Gallery
+
+Gallery shows the photographs on the microSD card, one at a time and filling the glass.
+Turning the knob steps from photo to photo, and it stops at the ends; a press starts a
+slideshow that turns the photos for you, and stops it again. What each one waits, which way
+the list goes, and whether to start where you left off are Gallery's settings.
+
+The photos come from Gallery's own page: press **Open** on its row in the orb's settings
+page, at the address on **ABOUT**, and that is where you add photos, frame each one for the
+round glass, and delete the ones you do not want any more. Nothing else about a photo needs
+doing — the orb keeps the copies it needs and hands one over when the app asks for it.
+
+- **A photo you leave up drifts.** After three minutes on one photo it moves by a pixel, a
+  little more every three minutes after that, out to two pixels and slowly back to where it
+  was. It is there to stop a still picture burning itself into the display, and it is small
+  enough that you never see it happening. A new photo restarts the three minutes.
+- **Resume remembers the place in the list, not the photo.** The orb knows a photo by its
+  number in the list, so when photos have been added or removed since you left, that number
+  can name the photo next along, or the nearest one still there if some went missing. It
+  shows that one and says nothing, because it cannot tell which of the two happened. With
+  Resume off, every visit starts at the first photo.
 
 ### The double press
 
@@ -210,6 +233,15 @@ hold to go back where you were. The last row, **settings**, opens the orb's own 
   A removal takes two presses. An app that was refused something leaves a `*` on APPS,
   on its own row and on its Permissions row;
 - the USB drive and sound pages.
+
+The USB drive page shares the card with a computer. Its one row says **Restart as card
+reader**: press it and the orb restarts into a card reader — the whole card appears on
+the computer as one ordinary drive you can read and write, and the orb is off the
+network, a dial with a share card on the glass, until you press the knob again. That
+press restarts it back into an orb. Nothing is formatted: what the computer leaves on
+the card is what the orb comes back to. A press refuses politely while the orb is
+copying photos onto the card (the row says *card busy: copying*); press again once the
+copy has landed. Between a press and the restart, the same row can cancel it instead.
 
 APPS also carries **Rotate apps**: off, or every 15 seconds up to every hour. While it is
 on, each app's page has an **In rotation** row, and the orb moves on to the next app in

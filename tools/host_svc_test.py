@@ -194,9 +194,9 @@ const char *esp_err_to_name(esp_err_t e)
  * stub must honour.
  *
  * The caps are what make this suite test the ruling rather than the plumbing:
- * alpha declares power|net and NOT themes, so every theme call on alpha is a
- * divergence, while beta declares themes alone and must work off a board that
- * has never stored a grant word at all. gamma declares nothing — the ceiling's
+ * alpha declares power|net|photos and NOT themes, so every theme call on alpha
+ * is a divergence, while beta declares themes alone and must work off a board
+ * that has never stored a grant word at all. gamma declares nothing — the ceiling's
  * control case. */
 static orb_setting_desc_t A_SET[] = {
     { "bright", ORB_SET_INT,    0, 100, 50, ""     },
@@ -206,7 +206,7 @@ static orb_setting_desc_t A_SET[] = {
     { "nick",   ORB_SET_STRING, 0,   0,  0, ""     },
     { "bio",    ORB_SET_STRING, 0,   0,  0, ""     },
 };
-#define DECL_A (1u << CAP_POWER | 1u << CAP_NET)
+#define DECL_A (1u << CAP_POWER | 1u << CAP_NET | 1u << CAP_PHOTOS)
 #define DECL_B (1u << CAP_THEMES)
 #define DECL_D (1u << CAP_SOUND)               /* D39: delta makes sound, and nothing else */
 static orb_app_t TBL[4];
@@ -216,6 +216,8 @@ static void mk_tbl(void)
 {
     memset(TBL, 0, sizeof TBL);
     TBL[0].slug = "alpha"; TBL[0].period_ms = 67; TBL[0].art_slot = -1;
+    TBL[0].flash_slot = 2;            /* its card slot: NOT its ledger index, so a drop
+                                       * keyed on the index instead is observable below */
     TBL[0].settings = A_SET; TBL[0].n_settings = 6;
     TBL[0].caps = DECL_A;
     TBL[1].slug = "beta";  TBL[1].period_ms = 0;  TBL[1].art_slot = -1;
@@ -326,6 +328,14 @@ int64_t esp_timer_get_time(void) { return g_timer_us; }
  * whatever this process happened to survive. */
 int g_rst;
 esp_reset_reason_t esp_reset_reason(void) { return (esp_reset_reason_t)g_rst; }
+/* the panic record's task (orb_panic.c): NULL is "this boot did not come out of a panic" */
+const char *g_panic_task;
+bool orb_panic_last_task(char *out, size_t cap)
+{
+    if (!g_panic_task || !cap) { if (cap) out[0] = 0; return false; }
+    snprintf(out, cap, "%s", g_panic_task);
+    return out[0] != 0;
+}
 time_t  g_real;               /* the time() half — scripted, never the host RTC */
 time_t time(time_t *tloc) { if (tloc) *tloc = g_real; return g_real; }
 bool    g_sync;
@@ -409,6 +419,12 @@ void orb_ring_drop(int slot) { g_ring_drop_slot = slot; }
  * the shipped state machine lives in main/input/orb_press.c, so the broker reaches it as a stub. */
 int g_press_drop_slot = -999;
 void orb_press_drop(int slot) { g_press_drop_slot = slot; }
+/* Revoking the photos cap drops that slot's plane pair (gal2-4, design §2); the shipped
+ * viewer lives in main/gallery/orb_photos.c, so the broker reaches it as a stub. It records
+ * the slot it was given, which is alpha's flash_slot — the row's stable card id, and the
+ * same key the imports and the uninstall wipe use. */
+int g_photos_release_slot = -999;
+void orb_photos_release(int s) { g_photos_release_slot = s; }
 
 /* ---- the theme leaves: the shipped package manager, scripted ---------------- */
 int g_tscan_calls;
@@ -549,8 +565,8 @@ int main(int argc, char **argv)
         CK("home: undeclared app refused, record never read",
            S->home(A, &h) == ESP_ERR_NOT_ALLOWED && S->home(G, &h) == ESP_ERR_NOT_ALLOWED &&
            g_home_reads == 0 && (orb_svc_denied_mask(A) & (1u << CAP_LOCATION)) != 0);
-         CK("home: location is an owner cap, not a free one (CAP_N grew to 12 with press)",
-            !(CAP_FREE_MASK & (1u << CAP_LOCATION)) && CAP_N == 12);
+         CK("home: location is an owner cap, not a free one (CAP_N grew to 13 with photos)",
+            !(CAP_FREE_MASK & (1u << CAP_LOCATION)) && CAP_N == 13);
         g_place_reads = 0;
         CK("place: undeclared app refused, record never read",
            S->place(A, 1, &h) == ESP_ERR_NOT_ALLOWED && S->place(G, 1, &h) == ESP_ERR_NOT_ALLOWED &&
@@ -675,9 +691,20 @@ int main(int argc, char **argv)
     CK("owner revoke of a declared cap is accepted",
        orb_svc_set_grant(A, CAP_POWER, false) == ESP_OK);
     CK("the word on flash is the rest of the declared set",
-       u32_at("orb.grants", "g0") == (1u << CAP_NET));
+       u32_at("orb.grants", "g0") == (1u << CAP_NET | 1u << CAP_PHOTOS));
     CK("revoking power released the hold with it",
        g_rel_calls == rel0 + 1 && !strcmp(g_rel_slug, "alpha"));
+    /* gal2-4 (design §2): the same rule for the gallery's planes. Revoking `photos` has to
+     * take the pair off the glass at that moment, keyed by the row's flash_slot — the same
+     * key orb_app_wasm.c's PHOTO_GATE and slot_release drop on, and the reason the stub here
+     * records its argument: alpha's flash_slot is 2 while its ledger index is 0. */
+    CK("revoking the photos cap released the plane pair with the flash slot",
+       orb_svc_set_grant(A, CAP_PHOTOS, false) == ESP_OK &&
+       g_photos_release_slot == 2);
+    g_photos_release_slot = -999;
+    CK("and re-granting it released nothing (a grant opens a door, it does not clear one)",
+       orb_svc_set_grant(A, CAP_PHOTOS, true) == ESP_OK &&
+       g_photos_release_slot == -999);
     CK("power refused after the revoke",
        S->power_request(A, 5, true) == ESP_ERR_NOT_ALLOWED);
     CK("leaf untouched behind the closed gate, refusal counted and marked",
@@ -919,6 +946,41 @@ int main(int argc, char **argv)
        !orb_reset_blames_code(ESP_RST_JTAG) && !orb_reset_blames_code(ESP_RST_SDIO) &&
        !orb_reset_blames_code(ESP_RST_DEEPSLEEP) && !orb_reset_blames_code(ESP_RST_BROWNOUT) &&
        !orb_reset_blames_code(ESP_RST_PWR_GLITCH) && !orb_reset_blames_code(ESP_RST_EFUSE));
+    /* 2026-11-20: a panic in an OS task (orbserial, at boot) billed the clock twice and
+     * quarantined it. Only the task app code runs on implicates the app. */
+    CK("a panic on the LVGL task (where app code runs) is the app's to answer for",
+       orb_panic_task_is_app("lvgl"));
+    CK("a panic in an OS task is not an app's: orbserial, wifi, httpd, gaphoto, none",
+       !orb_panic_task_is_app("orbserial") && !orb_panic_task_is_app("wifi") &&
+       !orb_panic_task_is_app("httpd") && !orb_panic_task_is_app("gaphoto") &&
+       !orb_panic_task_is_app("") && !orb_panic_task_is_app(NULL) &&
+       !orb_panic_task_is_app("lvgl2"));
+    {   /* the whole verdict, end to end: beta on the glass, the boot ends in a panic */
+        extern const char *g_panic_task;
+        orb_svc_clear_faults(B);
+        orb_svc_init();                                   /* arms the record */
+        orb_svc_boot_done();
+        orb_svc_current_note(B);                          /* beta is the face */
+        g_rst = ESP_RST_PANIC; g_panic_task = "orbserial";
+        orb_svc_init();                                   /* the boot after the panic */
+        CK("a panic in orbserial with beta on the glass bills beta nothing",
+           orb_svc_fault_count(B) == 0 && !orb_svc_faulted(B));
+        orb_svc_boot_done();
+        orb_svc_current_note(B);
+        g_rst = ESP_RST_PANIC; g_panic_task = "lvgl";
+        orb_svc_init();
+        CK("a panic on the LVGL task with beta on the glass bills beta",
+           orb_svc_fault_count(B) == 1);
+        orb_svc_boot_done();
+        orb_svc_current_note(B);
+        g_rst = ESP_RST_PANIC; g_panic_task = NULL;
+        orb_svc_init();
+        CK("a panic with no record of its task still bills, as before",
+           orb_svc_fault_count(B) == 2 && orb_svc_faulted(B));
+        g_rst = 0; g_panic_task = NULL;
+        orb_svc_clear_faults(B);
+        orb_svc_init();
+    }
     orb_svc_note_fault(B, "unexpected reset");
     orb_svc_note_fault(B, "unexpected reset");
     CK("setup: failed on the reset cause alone", orb_svc_faulted(B) &&
@@ -1082,6 +1144,8 @@ HDRS = {
                     "esp_reset_reason_t esp_reset_reason(void);\n",
     "esp_partition.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"
                        "typedef struct esp_partition esp_partition_t;\n",
+    "orb_panic.h": "#pragma once\n#include <stdbool.h>\n#include <stddef.h>\n"
+                   "bool orb_panic_last_task(char *out, size_t cap);\n",
     "nvs_flash.h": "#pragma once\n#include \"esp_err.h\"\n"
                    "esp_err_t nvs_flash_init_partition(const char *);\n",
     "nvs.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"

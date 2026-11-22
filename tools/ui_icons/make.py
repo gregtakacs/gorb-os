@@ -24,6 +24,9 @@ import theme_schema  # noqa: E402
 
 C_OUT = os.path.join(ROOT, "main", "assets", "orb_ui_icons.c")
 ICON_OUT = os.path.join(ROOT, "apps", "color_picker", "icon.png")
+APP_ICONS = (("hsb", ICON_OUT),) + tuple(
+    (slug, os.path.join(ROOT, "apps", slug, "icon.png"))
+    for slug in ("clock", "flights", "weather", "radar", "pomodoro"))
 CARDS = (("settings", 466), ("back", 300), ("phone", 300))
 
 
@@ -60,25 +63,30 @@ def main():
             parts.append("const uint32_t orb_ui_icon_%s_n = %d;\nconst uint16_t orb_ui_icon_%s_side = %d;\n\n"
                          % (name, len(z), name, side))
         c_text = "".join(parts)
-        icon = Image.open(os.path.join(td, "hsb.png")).convert("RGB").resize((232, 232), Image.BOX)
-        icon_path = os.path.join(td, "icon.png")
-        icon.save(icon_path, optimize=False)
-        icon_bytes = open(icon_path, "rb").read()
+        icons = {}
+        for name, dest in APP_ICONS:
+            icon = Image.open(os.path.join(td, name + ".png")).convert("RGB").resize((232, 232), Image.BOX)
+            icon_path = os.path.join(td, name + "-icon.png")
+            icon.save(icon_path, optimize=False)
+            icons[dest] = open(icon_path, "rb").read()
     if check:
         bad = []
         if not os.path.exists(C_OUT) or open(C_OUT).read() != c_text:
             bad.append(C_OUT)
-        if not os.path.exists(ICON_OUT) or open(ICON_OUT, "rb").read() != icon_bytes:
-            bad.append(ICON_OUT)
+        for dest, data in icons.items():
+            if not os.path.exists(dest) or open(dest, "rb").read() != data:
+                bad.append(dest)
         if bad:
             sys.exit("drawn cards out of date (run tools/ui_icons/make.py): " + ", ".join(bad))
         print("drawn cards current")
         return
     with open(C_OUT, "w") as f:
         f.write(c_text)
-    with open(ICON_OUT, "wb") as f:
-        f.write(icon_bytes)
-    print("wrote", os.path.relpath(C_OUT, ROOT), "and", os.path.relpath(ICON_OUT, ROOT))
+    for dest, data in icons.items():
+        with open(dest, "wb") as f:
+            f.write(data)
+    print("wrote", os.path.relpath(C_OUT, ROOT), "and",
+          ", ".join(os.path.relpath(d, ROOT) for d in icons))
 
 
 if __name__ == "__main__":

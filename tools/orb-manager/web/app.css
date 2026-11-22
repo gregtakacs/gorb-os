@@ -277,6 +277,8 @@ body:has(.mask:not([hidden])){overflow:hidden}
    a wrong address returns to the same box, Cancel returns to the fleet. */
 .mask{position:fixed;inset:0;background:#000a;display:flex;align-items:center;justify-content:center;z-index:50}
 .mask[hidden]{display:none}
+/* the maps dialog: its buttons wait for the end (.row would show them while it works) */
+#maps-mask [hidden]{display:none}
 .dialog{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;width:min(430px,calc(100vw - 40px));max-height:calc(100vh - 40px);overflow:auto}
 .dialog.wide{width:min(640px,calc(100vw - 40px))}
 @media (max-width:640px){.grid{grid-template-columns:minmax(0,1fr)}}

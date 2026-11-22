@@ -71,6 +71,9 @@ static bool s_bus_up;
 /* Set when the USB host owns the raw volume (MSC mode). Declared up here because
  * mount_now() reads it and the hand-over that sets it is further down. */
 static bool s_usb_owns;
+/* A handover is decided but not done: mount_now() must not put the volume back up
+ * under it. Defined with the open-writes count below the hand-over section. */
+static bool wr_being_handed(void);
 static bool s_share_held;   /* defined with its story below (the share window) */
 
 /* Each rung's answer at the last mount try, for the status page: on an owner's board
@@ -173,7 +176,7 @@ static esp_err_t mount_now(void)
      * throttle above is left untouched, because "the host has it" does not go
      * away on a timer and must not cost a bus attempt every time the theme page
      * asks. */
-    if (s_usb_owns) return ESP_ERR_INVALID_STATE;
+    if (s_usb_owns || wr_being_handed()) return ESP_ERR_INVALID_STATE;
 
     /* The speed ladder is the Arduino original's (orb-os/src/sdcard.cpp), which
      * lost a day on the bench to exactly the card it saves: 20 MHz is what a
@@ -342,6 +345,98 @@ static sdmmc_card_t      *s_raw_card;
 static sdspi_dev_handle_t s_raw_dev = -1;
 static bool               s_raw_host_inited;
 
+/* ---- open writes: the count that locks USB disk mode out (ruling 2026-11-18) ---------
+ *
+ * The card mutex serialises operations, not lifetimes: the writers this device runs
+ * (the file manager's door, the two uploads, the blob park, the gallery's cache
+ * writes) open under one hold and write piece by piece under later ones, letting the
+ * mutex go between pieces so the dial and the pages can breathe. FATFS_FS_LOCK is 0,
+ * so an unmount that lands in one of those gaps loses the clusters the temp file
+ * already took. The handover therefore asks this count first, and every begin from
+ * the moment a handover is decided onward answers false — one portMUX section covers
+ * the count and the "being handed" mark, because a writer calling begin while it
+ * holds the card mutex (the fm door does) must never be able to deadlock the thing
+ * it is declaring itself to, and a critical section cannot wait on a mutex.
+ *
+ * end below zero is a wiring bug, not a state: clamp at 0 and say it once, so a
+ * stray end cannot mask a still-open writer.
+ */
+static portMUX_TYPE s_wr_mx = portMUX_INITIALIZER_UNLOCKED;
+static int          s_writes_open;          /* under s_wr_mx */
+static bool         s_being_handed;         /* under s_wr_mx: decided, unmount not done */
+static bool         s_wr_underflow_logged;  /* under s_wr_mx */
+
+bool orb_sd_write_begin(void)
+{
+    bool ok;
+    portENTER_CRITICAL(&s_wr_mx);
+    ok = !s_usb_owns && !s_being_handed;
+    if (ok) s_writes_open++;
+    portEXIT_CRITICAL(&s_wr_mx);
+    return ok;
+}
+
+void orb_sd_write_end(void)
+{
+    bool underflow = false;
+    portENTER_CRITICAL(&s_wr_mx);
+    if (s_writes_open > 0) {
+        s_writes_open--;
+    } else if (!s_wr_underflow_logged) {
+        s_wr_underflow_logged = true;
+        underflow = true;
+    }
+    portEXIT_CRITICAL(&s_wr_mx);
+    if (underflow)
+        ESP_LOGE(TAG, "orb_sd_write_end with no write open — clamped at 0; a writer ended "
+                      "twice or forgot its begin, and every refusal it justified is gone");
+}
+
+int orb_sd_writes_open(void)
+{
+    portENTER_CRITICAL(&s_wr_mx);
+    const int n = s_writes_open;
+    portEXIT_CRITICAL(&s_wr_mx);
+    return n;
+}
+
+static bool wr_being_handed(void)
+{
+    portENTER_CRITICAL(&s_wr_mx);
+    const bool b = s_being_handed;
+    portEXIT_CRITICAL(&s_wr_mx);
+    return b;
+}
+
+/* The handover's whole decision, in one atomic section: refuse while any write is
+ * open, and otherwise mark the card as being handed before this call returns, so no
+ * writer can join the volume this unmount is about to take down. A second decision
+ * while one is in flight is the same refusal — nothing waits, the press simply did
+ * not happen. */
+static esp_err_t hand_take_decision(void)
+{
+    esp_err_t e;
+    portENTER_CRITICAL(&s_wr_mx);
+    if (s_writes_open > 0 || s_being_handed) {
+        e = ESP_ERR_INVALID_STATE;
+    } else {
+        s_being_handed = true;
+        e = ESP_OK;
+    }
+    portEXIT_CRITICAL(&s_wr_mx);
+    return e;
+}
+
+/* The decision came to naught (the unmount failed, the ladder found no card, the
+ * MSC window could not be built): the card stays with, or returns to, the dial, and
+ * writers must be able to begin again. Success never calls this. */
+static void hand_undo(void)
+{
+    portENTER_CRITICAL(&s_wr_mx);
+    s_being_handed = false;
+    portEXIT_CRITICAL(&s_wr_mx);
+}
+
 void orb_sd_usb_claim(void) { s_usb_owns = true; }
 bool orb_sd_usb_owned(void) { return s_usb_owns; }
 
@@ -421,15 +516,33 @@ static esp_err_t raw_attach_at_khz(uint32_t khz, sdmmc_card_t **out)
 
 esp_err_t orb_sd_hand_to_usb(orb_sd_raw_card_t *out_card)
 {
+    /* Ruling 2026-11-18: a press that lands while data is being written onto the card is
+     * refused, not queued and not waited out — the owner presses again when the copy has
+     * landed. The refusal and the "being handed" mark are one atomic section (see the count's
+     * story above), and they happen BEFORE the card mutex: an upload holds that mutex across
+     * its whole transfer, and a press behind it would read as a hung mode, not as a refusal.
+     * Once decided, every later begin answers false, so the unmount below can never land
+     * under a writer that opened after the press. */
+    const esp_err_t d = hand_take_decision();
+    if (d != ESP_OK) {
+        ESP_LOGW(TAG, "handover refused: %d write(s) open on the card — /sd stays mounted",
+                 orb_sd_writes_open());
+        return d;
+    }
+
     orb_sd_lock();
 
     /* The volume may be mounted when the press comes at runtime rather than at
-     * boot. Coming down is the same call the rescan route makes and is safe for
-     * the same reason: nothing else holds the card open, because every reader
-     * goes through this mutex. */
+     * boot. Coming down is the same call the rescan route makes, and it is safe
+     * now for a stronger reason than the old comment's: not "every reader goes
+     * through this mutex" (false for every writer that holds a file open across
+     * holds — the mutex is free between its pieces) but this function's own
+     * decision, which refused the press unless the open-writes count was zero and
+     * has shut the door to every begin since. */
     if (s_mounted) {
         const esp_err_t ue = esp_vfs_fat_sdcard_unmount(ORB_SD_BASE, s_card);
         if (ue != ESP_OK) {
+            hand_undo();
             orb_sd_unlock();
             ESP_LOGE(TAG, "cannot hand the card to USB: unmount said %s",
                      esp_err_to_name(ue));
@@ -452,6 +565,7 @@ esp_err_t orb_sd_hand_to_usb(orb_sd_raw_card_t *out_card)
     }
     if (e != ESP_OK) {
         s_usb_owns = false;
+        hand_undo();
         s_last_err = e;
         orb_sd_unlock();
         ESP_LOGE(TAG, "no card to hand over (%s)", esp_err_to_name(e));
@@ -477,6 +591,7 @@ void orb_sd_hand_back(void)
     if (s_raw_dev >= 0) { (void)sdspi_host_remove_device(s_raw_dev); s_raw_dev = -1; }
     if (s_raw_host_inited) { (void)sdspi_host_deinit(); s_raw_host_inited = false; }
     s_usb_owns = false;
+    hand_undo();   /* the volume returned to the dial: writers may declare themselves again */
     orb_sd_unlock();
 }
 
@@ -490,7 +605,7 @@ esp_err_t orb_sd_remount(void)
      * an unmount looks safe to the code asking for it. A rescan issued over WiFi
      * mid-copy would take the FATFS mount out from under open MTP file handles,
      * and the host's next read lands on a card re-enumerated underneath it. */
-    if (s_share_held || s_usb_owns) return ESP_ERR_INVALID_STATE;
+    if (s_share_held || s_usb_owns || wr_being_handed()) return ESP_ERR_INVALID_STATE;
     orb_sd_lock();
 
     if (s_mounted) {
@@ -983,6 +1098,14 @@ esp_err_t orb_sd_fm_write_open(const char *rel, bool overwrite, size_t declared,
      * push that follows a cleanup lands instead of dying as FR_NO_PATH. Cheap and
      * idempotent — two mkdirs the helper already makes at mount. */
     orb_sd_ensure_store_dirs();
+    /* Ruling 2026-11-18: this door is the chunked writer the handover cannot see from the
+     * mutex — the file lives open from here to write_close and the lock is free between
+     * chunks — so it declares itself before the open. A refused begin answers exactly like
+     * the USB-owned check above: the card is with the host, or on its way there, and the
+     * owner's upload can retry once the disk window closes. The claim ends in
+     * orb_sd_fm_write_close, on every path that took a handle; every refusal below this
+     * line ends it here. */
+    if (!orb_sd_write_begin()) return ESP_ERR_INVALID_STATE;
 
     orb_sd_lock();
     struct stat st;
@@ -1005,7 +1128,10 @@ esp_err_t orb_sd_fm_write_open(const char *rel, bool overwrite, size_t declared,
         }
     }
     orb_sd_unlock();
-    if (e != ESP_OK) return e;
+    if (e != ESP_OK) {
+        orb_sd_write_end();                    /* no handle was issued: the claim dies here */
+        return e;
+    }
     snprintf(w->path, sizeof w->path, "%s", abs);
     w->f = f; w->written = 0; w->cap = declared;
     *h = w;
@@ -1029,7 +1155,7 @@ esp_err_t orb_sd_fm_write_data(void *h, const char *buf, size_t len)
 esp_err_t orb_sd_fm_write_close(void *h, bool commit)
 {
     fm_write_t *w = h;
-    if (!w) return ESP_ERR_INVALID_ARG;
+    if (!w) return ESP_ERR_INVALID_ARG;   /* never opened: there is no claim to end */
     esp_err_t e = ESP_OK;
     if (w->f) {
         orb_sd_lock();
@@ -1057,6 +1183,8 @@ esp_err_t orb_sd_fm_write_close(void *h, bool commit)
         orb_sd_unlock();
     }
     free(w);
+    orb_sd_write_end();   /* landed, cancelled, or a corpse left beside the target: the
+                             file is not open any more and USB disk mode may be pressed */
     return e;
 }
 
@@ -1087,6 +1215,12 @@ esp_err_t orb_sd_hand_to_usb(orb_sd_raw_card_t *out_card)
     return ESP_ERR_NOT_SUPPORTED;
 }
 void      orb_sd_hand_back(void)    { }
+/* No socket, so no write can ever be open on one — and begin answers false, the same
+ * honest no a stubbed handover gives: declaring a write on a card that is not there
+ * would let a caller open a file that cannot exist. */
+bool      orb_sd_write_begin(void)  { return false; }
+void      orb_sd_write_end(void)    { }
+int       orb_sd_writes_open(void)  { return 0; }
 const char *orb_sd_card_id(void)      { return ""; }
 void      orb_sd_space(uint64_t *t, uint64_t *f) { if (t) *t = 0; if (f) *f = 0; }
 void      orb_sd_lock(void)   { }
@@ -1131,7 +1265,6 @@ esp_err_t orb_sd_fm_write_close(void *h, bool commit)
     (void)h; (void)commit; return ESP_ERR_NOT_SUPPORTED;
 }
 
-bool orb_sd_name_ok(const char *name)
 bool orb_sd_name_ok(const char *name)
 {
     /* Alive even with the card off, and deliberately not `return true`: the

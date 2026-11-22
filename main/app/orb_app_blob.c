@@ -68,6 +68,7 @@ typedef struct {
     ent_t    e[ORB_BLOB_N];
     uint32_t used;                /* PSRAM bytes, a load counted from when it is asked */
     int64_t  off_since_us;        /* 0 while on the glass or empty */
+    bool     shed;                /* §70: this time off the glass, its bodies were sent to the card */
     bool     wipe;                /* blobio: the app's card files go */
 } app_blobs_t;
 
@@ -321,16 +322,59 @@ void orb_blob_service(int app_slot)
     }
 }
 
+/* §70 (owner, 2026-11-21): an app off the glass keeps its bodies on the card, not in PSRAM:
+ * every body in PSRAM is parked (a copy already there frees its PSRAM at once, the rest when
+ * blobio has written them). false with no card to take them: today's rule then stands. */
+bool orb_blob_shed(int app_slot)
+{
+    app_blobs_t *b = of(app_slot);
+    if (!b) return true;
+    for (int i = 0; i < ORB_BLOB_N; i++)               /* a park answers NOT_SUPPORTED with no card */
+        if (b->e[i].buf && orb_blob_park(app_slot, i) == ESP_ERR_NOT_SUPPORTED) return false;
+    return true;
+}
+
+/* Back on the glass before a park began: it is called off, so the body the app is about to
+ * draw is not written and then read straight back. A park already writing finishes. */
+static void unpark_pending(app_blobs_t *b)
+{
+    lock();
+    for (int i = 0; i < ORB_BLOB_N; i++) {
+        ent_t *e = &b->e[i];
+        if (e->job != J_WRITE || e->running || e->orphan || e->jgen != e->gen) continue;
+        e->job = J_NONE;
+        e->done = D_NONE;
+        e->jbuf = NULL;
+    }
+    unlock();
+}
+
 void orb_blob_note_glass(int app_slot, bool on_glass, int64_t now_us)
 {
     app_blobs_t *b = of(app_slot);
     if (!b) return;
     bool any = b->used != 0;
     for (int i = 0; !any && i < ORB_BLOB_N; i++) any = b->e[i].card;
-    if (!any) { b->off_since_us = 0; return; }
-    if (on_glass) { b->off_since_us = 0; return; }
-    if (!b->off_since_us) { b->off_since_us = now_us; return; }
-    if (now_us - b->off_since_us >= (int64_t)ORB_BLOB_LINGER_S * 1000000) {
+    if (!any) { b->off_since_us = 0; b->shed = false; return; }
+    if (on_glass) {
+        if (b->off_since_us) unpark_pending(b);
+        b->off_since_us = 0;
+        b->shed = false;
+        return;
+    }
+    if (!b->off_since_us) b->off_since_us = now_us;
+    const int64_t off = now_us - b->off_since_us;
+    /* Leaving the app is the moment (owner, 2026-11-21): its bodies go to the card at once. The
+     * app carousel over it is not leaving, so the caller says on the glass while it covers. */
+    if (!b->shed && b->used) {
+        const uint32_t was = b->used;
+        b->shed = orb_blob_shed(app_slot);
+        if (b->shed) ESP_LOGI(TAG, "slot %d: %u B of bodies to the card, off the glass", app_slot, (unsigned)was);
+    }
+    /* With the card the copies stay there (they hold no PSRAM) until the app frees them; what
+     * is still in PSRAM after the linger (no card, or one that would not take a park) goes as
+     * before. */
+    if (b->used && off >= (int64_t)ORB_BLOB_LINGER_S * 1000000) {
         ESP_LOGI(TAG, "slot %d: %u B freed, and its card copies, after %d min off the glass", app_slot,
                  (unsigned)b->used, ORB_BLOB_LINGER_S / 60);
         orb_blob_free_all(app_slot);
@@ -381,29 +425,40 @@ static bool run_job(int a, int i)
     path_of(path, sizeof path, a, i);
     const int64_t t0 = esp_timer_get_time();
     bool ok = false, said = false;
+    bool claimed = false;
     if (job == J_WRITE) {
-        orb_sd_lock();
-        mkdir(ORB_SD_BASE "/System", 0777);
-        mkdir(BLOB_DIR, 0777);
-        const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-        orb_sd_unlock();
+        /* Ruling 2026-11-18: a park opens the body's file, lets the lock go between pieces
+         * (and between the 100 ms stands-asides), and lives across all of it — exactly the
+         * writer the hand-over cannot see from the mutex. The claim spans open to close;
+         * its end is the one guarded call at the bottom of this function. A refused begin
+         * answers the way a card that went unusable mid-job already does: the job fails,
+         * the body stays in PSRAM, the next service retries it. */
+        claimed = orb_sd_write_begin();
+        int fd = -1;
         uint32_t off = 0;
-        while (fd >= 0 && off < len) {
-            for (const char *w; (w = write_waits_for()) != NULL && still(b, i, gen);) {
-                if (!said) { ESP_LOGI(TAG, "a park stands aside for %s", w); said = true; }
-                vTaskDelay(pdMS_TO_TICKS(100));
-            }
-            if (!still(b, i, gen) || !card_usable()) break;
-            const uint32_t n = len - off < PIECE ? len - off : PIECE;
+        if (claimed) {
             orb_sd_lock();
-            const ssize_t r = write(fd, jb + off, n);
+            mkdir(ORB_SD_BASE "/System", 0777);
+            mkdir(BLOB_DIR, 0777);
+            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
             orb_sd_unlock();
-            if (r != (ssize_t)n) break;
-            off += n;
-            vTaskDelay(pdMS_TO_TICKS(5));               /* the card's other users get in */
+            while (fd >= 0 && off < len) {
+                for (const char *w; (w = write_waits_for()) != NULL && still(b, i, gen);) {
+                    if (!said) { ESP_LOGI(TAG, "a park stands aside for %s", w); said = true; }
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                }
+                if (!still(b, i, gen) || !card_usable()) break;
+                const uint32_t n = len - off < PIECE ? len - off : PIECE;
+                orb_sd_lock();
+                const ssize_t r = write(fd, jb + off, n);
+                orb_sd_unlock();
+                if (r != (ssize_t)n) break;
+                off += n;
+                vTaskDelay(pdMS_TO_TICKS(5));               /* the card's other users get in */
+            }
+            if (fd >= 0) { orb_sd_lock(); ok = close(fd) == 0 && off == len; orb_sd_unlock(); }
+            if (!ok && fd >= 0) { orb_sd_lock(); unlink(path); orb_sd_unlock(); }
         }
-        if (fd >= 0) { orb_sd_lock(); ok = close(fd) == 0 && off == len; orb_sd_unlock(); }
-        if (!ok && fd >= 0) { orb_sd_lock(); unlink(path); orb_sd_unlock(); }
     } else {
         orb_sd_lock();
         const int fd = open(path, O_RDONLY);
@@ -428,6 +483,8 @@ static bool run_job(int a, int i)
         if (fd >= 0) { orb_sd_lock(); close(fd); orb_sd_unlock(); }
         ok = off == len;
     }
+    if (claimed) orb_sd_write_end();   /* the park's file is closed, unlinked or never opened:
+                                          USB disk mode may be pressed from here on */
     lock();
     e->running = false;
     e->done = ok ? D_OK : D_FAIL;

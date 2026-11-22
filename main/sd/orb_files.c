@@ -256,7 +256,7 @@ int orb_files_walk(const orb_file_src_t *src, orb_file_each_fn cb, void *arg,
                      src->dir, de->d_name, src->name_prefix);
             continue;
         }
-        if (kept >= (int)src->max_entries) continue;
+        if (kept >= (unsigned)src->max_entries) continue;
 
         char path[ORB_SD_PATH_MAX];
         if (!orb_files_path(src, rec.name, path, sizeof path)) continue;

@@ -40,6 +40,7 @@
 #include "nvs_flash.h"
 
 #include "orb_theme.h"
+#include "orb_glass.h"
 #include "orb_bundle.h"
 #include "orb_pool.h"
 #include "orb_pagemap.h"
@@ -55,6 +56,7 @@
 #include "art_bank.h"
 #include "orb_sched.h"          /* store_park_dial: the tick's park gate is the task-safe half of §6.3 */
 #include "orb_app.h"            /* orb_app_home(): the row the store hands the glass to */
+#include "idle_dim.h"           /* a stored theme is somebody at the orb: the idle clock restarts */
 #include "orb_app_wasm.h"       /* theme-cache-plan §2.4: orb_wasm_theme_landed */
 #include "lvgl.h"               /* theme-cache-plan §2.4: lv_async_call, a landed fill rebinds on the LVGL task */
 #include "orb_io_window.h"      /* theme-cache-plan §2.4: the fill is heavy I/O to a guest's budget */
@@ -1750,7 +1752,7 @@ uint8_t *orb_theme_preview_zcopy_ex(const char *handle, uint32_t *n, uint16_t *s
                    == ORB_ELEMS_OK &&
         !e.masked && e.plane_w && e.plane_w == e.plane_h &&
         e.size >= 6u && e.size < orb_disc_px(e.plane_w) * 2u)
-        buf = heap_caps_malloc(e.size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        buf = orb_glass_alloc(e.size);       /* §70: a picture for the glass, not the general heap */
     bool lost = false;                       /* the card was given back and not retaken */
     if (buf) {
         size_t pos = sec->art_off + e.off;
@@ -1774,7 +1776,7 @@ uint8_t *orb_theme_preview_zcopy_ex(const char *handle, uint32_t *n, uint16_t *s
         }
         if (done != e.size || !orb_inflate_head_ok(buf, e.size)) {
             if (!lost && why && whysz) strlcpy(why, "the preview's compressed plane could not be read", whysz);
-            heap_caps_free(buf);
+            orb_glass_free(buf);
             buf = NULL;
         } else {
             *n = e.size;
@@ -2439,7 +2441,7 @@ static esp_err_t preview_store(const char *slug, const char *stem, uint32_t file
     int r = orb_pool_reserve(&s_pool_io, s_pool, &s_pool_which, slug, ORB_POOL_PREVIEW, total,
                              ord, nord, keep, pg, NULL, NULL);
     if (r == ORB_POOL_ERR_FULL) {                    /* a preview takes only free room */
-        heap_caps_free(z);
+        orb_glass_free(z);
         ESP_LOGI(TAG, "%s's preview: no free room in flash, so it stays on the card", slug);
         return ESP_ERR_NO_MEM;
     }
@@ -2448,7 +2450,7 @@ static esp_err_t preview_store(const char *slug, const char *stem, uint32_t file
     if (e == ESP_OK) e = pg_erase(pg, 0, orb_pool_round(total));
     if (e == ESP_OK) e = pg_write(pg, 0, head, sizeof head);
     if (e == ESP_OK) e = pg_write(pg, 16, z, zn);
-    heap_caps_free(z);
+    orb_glass_free(z);
     orb_pool_entry_t pe;
     memset(&pe, 0, sizeof pe);
     strlcpy(pe.slug, slug, sizeof pe.slug);
@@ -2640,10 +2642,10 @@ static esp_err_t store_choose(const char *slug, const char *id, const char *name
     else
         voice_add(slug);
     s_hide_slug[0] = '\0';
-    strlcpy(s_refill_slug, slug, sizeof s_refill_slug);   /* on the glass: it fills there */
+    strlcpy(s_refill_slug, slug, sizeof s_refill_slug);   /* its app comes up and fills */
     staged_clear();
-    ESP_LOGI(TAG, "stored \"%s\" (%s) for %s: chosen, no reboot; it fills from the card when "
-                  "%s is on the glass", name, id, slug, slug);
+    ESP_LOGI(TAG, "stored \"%s\" (%s) for %s: chosen, no reboot; %s comes up and fills from the "
+                  "card", name, id, slug, slug);
     return ESP_OK;
 }
 
@@ -4092,11 +4094,18 @@ bool orb_theme_chosen(const char *stem)
 void orb_theme_service(void)
 {
     if (s_fill_changed) { s_fill_changed = false; s_reconciled_gen--; }   /* due again */
-    /* a theme chosen for the app on the glass fills there, once the store's job is done */
+    /* A theme just stored puts its app on the glass (owner, 2026-11-21: "changing themes in the
+     * background seems silly"), once the store's job is done: on the glass already, it fills
+     * there; anywhere else the switch brings it up, and its activation posts the fill. */
     if (s_refill_slug[0] && !orb_jobs_busy()) {
         orb_app_t *app = (orb_app_t *)orb_app_find_slug(s_refill_slug);
         s_refill_slug[0] = '\0';
+        /* Somebody sent it: that is a touch (owner, 2026-11-21). Without it the idle clock still
+         * read the hour the orb had sat alone, so the idle app took the glass back from the app
+         * the moment it came up, and a dimmed glass stayed dark over the new theme. */
+        idle_dim_activity("theme stored");
         if (app && input_router_current() == app) orb_wasm_theme_changed(app);
+        else if (app && app->installed && app->kind == ORB_APP_KIND_APP) input_router_request(app);
     }
     /* after the boot has settled (the first app bound, the carousel's previews read), with
      * the worker free and no upload in flight; a refused post tries again next poll */
@@ -4415,7 +4424,7 @@ static bool scan_entry(void *arg, const orb_file_rec_t *rec, int fd)
  * never a table write, so the httpd task can take it without racing a worker's
  * walk — the law orb_files.h writes the whole registration API under.
  * =========================================================================== */
-_Static_assert(ORB_THEME_LIST_MAX <= 255, "orb_file_src_t.max_entries is a uint8_t");
+_Static_assert(ORB_THEME_LIST_MAX <= 255, "the theme pool sizes its listing arrays for 255; the uint8_t was never the reason");
 /* theme-pool-plan P5: every app's themes, the OS's own read of the shared directory.
  * No prefix: a row's app is its stem's slug, which the doors split and check. A static
  * const, never registered, so any task may read it (orb_files.h's threading rule). */
@@ -4595,11 +4604,19 @@ esp_err_t orb_theme_upload_begin(orb_theme_up_t **out)
     const int n = snprintf(u->tmp, sizeof u->tmp, "%s/%s", src->dir, THEME_SCRATCH);
     if (n < 0 || (size_t)n >= sizeof u->tmp) { free(u); return ESP_ERR_INVALID_SIZE; }
 
+    /* Ruling 2026-11-18: the scratch lives open from here to upload_end's close, across
+     * this function's return and every chunk in between, so USB disk mode is locked out
+     * for the window (orb_sd.h). A refused begin is the card-being-handed answer and
+     * takes the door's existing no-card road: ESP_ERR_NOT_FOUND, which h_theme_upload
+     * already answers 503 "no card in the socket" — the owner retries when the disk
+     * window closes. The claim ends in upload_end and upload_cancel, on every path. */
+    if (!orb_sd_write_begin()) { free(u); return ESP_ERR_NOT_FOUND; }
+
     orb_sd_lock();
     u->fd = open(u->tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (u->fd < 0) {
         const int e = errno;
-        orb_sd_unlock(); free(u);
+        orb_sd_unlock(); orb_sd_write_end(); free(u);
         ESP_LOGW(TAG, "upload: create failed (%s)", strerror(e));
         return ESP_FAIL;
     }
@@ -4658,7 +4675,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
     const int fd = open(up->tmp, O_RDONLY);
     if (fd < 0) {
         *why = "the uploaded file is not on the card";
-        unlink(up->tmp); orb_sd_unlock(); free(up);
+        unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
         return ESP_FAIL;
     }
     orb_bundle3_hdr_t b3;
@@ -4704,7 +4721,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
                 /* Idempotent: identical bundle, discard the scratch, nothing changed.
                  * The id is still reported so the caller re-stores the one it already
                  * has — an upload armed the slot, so the only way out is a store. */
-                unlink(up->tmp); orb_sd_unlock(); free(up);
+                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
                 if (committed_id) strlcpy(committed_id, id, ORB_THEME_HANDLE_MAX + 1);
                 stage_forget();
                 ESP_LOGI(TAG, "upload of \"%s\" (%s) is unchanged — kept as is", b3.name, id);
@@ -4720,6 +4737,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
                  * keeps its fixed non-.orbtheme name so the list never shows it, and
                  * the next upload_begin() truncates whatever a refusal left behind. */
                 orb_sd_unlock();
+                orb_sd_write_end();   /* the scratch is closed: the lock-out lifts, token stands */
                 const uint32_t rnd[2] = { esp_random(), esp_random() };
                 static const char hx[] = "0123456789abcdef";
                 for (int i = 0; i < 8; i++) {
@@ -4743,6 +4761,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
          * uploaded it or somebody else did. */
         unlink(up->tmp);
         orb_sd_unlock();
+        orb_sd_write_end();
         stage_forget();
         *why = r;
         ESP_LOGW(TAG, "upload rejected: %s", r);
@@ -4762,6 +4781,7 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
     const int rr = rename(up->tmp, final);
     const int re = errno;
     orb_sd_unlock();
+    orb_sd_write_end();
     free(up);
     if (rr != 0) {
         *why = "could not put the uploaded theme in place";
@@ -4878,6 +4898,7 @@ void orb_theme_upload_cancel(orb_theme_up_t **u)
         unlink(up->tmp);
         stage_forget();
         orb_sd_unlock();
+        orb_sd_write_end();
     }
     free(up);
 }

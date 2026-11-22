@@ -338,3 +338,8 @@ CONFIG_LV_DRAW_SW_ASM_CUSTOM_INCLUDE="orb_lv_blend.h"
 # ("A stack overflow in task main", orb-A 2026-11-01). app_main returns at the end of
 # the boot ladder, so this is boot-time internal RAM only, and it is freed after.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+
+# Memory plan step 1 (owner, 2026-11-21): the heap's allocation and free hooks, so
+# main/util/orb_bigalloc.c can name who takes the general PSRAM heap's big blocks
+# (/api/v1/debug/heap). The hooks return on their first line for every small block.
+CONFIG_HEAP_USE_HOOKS=y

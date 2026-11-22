@@ -61,6 +61,8 @@
 #include "orb_press.h"          /* §64.13 / alerts-design: the OS lends a plain press, imp_press_claim/_lent */
 #include "orb_map_credit.h"     /* radar-plan §2.4: the first map drawn shows the credit */
 #include "orb_map_raster.h"     /* ORB_MAP_W: a view's raster, drawn onto the live layer */
+#include "../gallery/orb_photos.h"  /* gal2-3: the two-plane photo viewer, the photo_* imports */
+#include "../gallery/orb_photo.h"   /* gal2-4: orb_photo_gen(), the one import served from the engine */
 #include "esp_timer.h"
 #include <setjmp.h>
 #include "esp_expression_with_stack.h"   /* the guest's own native stack, below */
@@ -219,6 +221,7 @@ static void slot_release(wasm_slot_t *s)
     orb_app_net_release(slot_index(s));
     orb_blob_free_all(slot_index(s));
     orb_map_release_app(slot_index(s));
+    orb_photos_release(slot_index(s));            /* gal2-3: forget the card, free the pair */
     orb_ring_drop(slot_index(s));   /* the OS ring: an uninstalled app's record goes with it */
     orb_press_drop(slot_index(s));  /* §64.13: its lent-press claim, and queued presses, go too */
     /* §64.6: no explicit wake drop — the memset below zeroes s->wake_ms, so an app that
@@ -1307,7 +1310,7 @@ m3ApiRawFunction(imp_net_keep)                /* i32 net_keep(u32 slot) */
     if (!b) m3ApiReturn(ESP_ERR_INVALID_STATE);
     /* §6.21: kept in the glass region (bodies that come and go every few minutes, in the
      * sizes radar frames are, cut the general heap up); the network's copy goes at once */
-    uint8_t *g = orb_glass_alloc_only(len);
+    uint8_t *g = orb_glass_owns(b) ? NULL : orb_glass_alloc_only(len);   /* landed there: kept */
     if (g) { memcpy(g, b, len); heap_caps_free(b); b = g; }
     const esp_err_t e = orb_blob_put(slot_index(s), (int)i, b, len);
     if (e != ESP_OK) orb_glass_free(b);
@@ -1429,6 +1432,14 @@ m3ApiRawFunction(imp_cv_png8)
 
 #define MAP_GATE(fail) if (!orb_grant_ok(s->app, CAP_LOCATION)) m3ApiReturn(fail)
 
+/* gal2-4 (gallery-plan G2, design §6): the photos gate. MAP_GATE's shape plus the ring's
+ * rule (imp_ring_set below): a refusal drops the standing thing, so an app whose `photos`
+ * the owner revoked cannot leave a plane pair holding 868 KB of the glass. The braces are
+ * why it is not a one-statement macro — it carries the drop AND the return. Release on a
+ * slot with no pair is a no-op, so this is safe as the first line of every photo import. */
+#define PHOTO_GATE(fail) if (!orb_grant_ok(s->app, CAP_PHOTOS)) { \
+    orb_photos_release(slot_index(s)); m3ApiReturn(fail); }
+
 m3ApiRawFunction(imp_map_open)                /* i32 map_open(u32 place, const orb_map_view_t *v) — 44 B */
 {
     m3ApiReturnType(int32_t);
@@ -1535,6 +1546,125 @@ m3ApiRawFunction(imp_maps_gen)                /* u32 maps_gen(void) */
     m3ApiReturnType(uint32_t);
     CALLER();
     m3ApiReturn(orb_maps_gen());
+}
+
+/* ---- gal2-4 (gallery-plan G2, design §3/§6): the gallery's photos, cap photos -------
+ * Seven imports (gal6 adds photo_glance, gal7 photo_swap), i32s across the boundary and nothing else — at most
+ * two arguments in (`nudge`), three for `swap`, one answer out, no m3ApiGetArgMem, no m3ApiCopyMemcpy, nothing
+ * written back into the guest's memory: the whole linear-memory audit surface of this block is
+ * the integers themselves, so a wild app pointer cannot reach the card. Each one is CALLER(),
+ * PHOTO_GATE (which drops the app's planes on a refusal, like the ring), and ONE service
+ * call: the answers, the bounds and the states are orb_photos.c's, never clamped or
+ * translated here. photo_gen is the one call served straight from the G1 engine (design
+ * §2: the name clash resolves without renaming either side). */
+
+m3ApiRawFunction(imp_photo_count)             /* i32 photo_count(void) — ready to show, or <0 */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_count(slot_index(s)));
+}
+
+m3ApiRawFunction(imp_photo_gen)               /* i32 photo_gen(void) — moves when the list moves */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn((int32_t)orb_photo_gen());
+}
+
+m3ApiRawFunction(imp_photo_show)              /* i32 photo_show(i32 i) — queue ready-photo i */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_show(slot_index(s), i));
+}
+
+m3ApiRawFunction(imp_photo_glance)            /* i32 photo_glance(i32 i) — quick look, sharp behind it */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_glance(slot_index(s), i));
+}
+
+m3ApiRawFunction(imp_photo_swap)              /* i32 orb_photo_swap(i32 i, i32 kind, i32 ms) — the named transition (gal7 ruling 24) */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    m3ApiGetArg(int32_t, kind);
+    m3ApiGetArg(int32_t, ms);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_swap(slot_index(s), i, kind, ms));
+}
+
+m3ApiRawFunction(imp_photo_ready)             /* i32 photo_ready(void) — the index on the glass */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_ready(slot_index(s)));
+}
+
+m3ApiRawFunction(imp_photo_nudge)             /* i32 photo_nudge(i32 dx, i32 dy) — the drift (design §13.2) */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, dx);
+    m3ApiGetArg(int32_t, dy);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_nudge(slot_index(s), dx, dy));
+}
+
+/* gal7-2 §2.3: the four album imports, same gate and same one-call shape. The
+ * names are the card's facts served through the one shared selection; like the
+ * photo thunks these clamp nothing and translate nothing — the answers, the
+ * bounds and the states are orb_photos.c's. album_name copies through the
+ * guest buffer under m3ApiCheckMem, and a cap under the name+1 is refused
+ * there, before the name is ever looked up. */
+
+m3ApiRawFunction(imp_album_count)             /* i32 album_count(void) — 1..16, or <0 */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_album_count(slot_index(s)));
+}
+
+m3ApiRawFunction(imp_album_name)              /* i32 album_name(i32 i, char *buf, i32 cap) */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    m3ApiGetArgMem(char *, buf);
+    m3ApiGetArg(int32_t, cap);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    if (cap < 1) m3ApiReturn(ESP_ERR_INVALID_SIZE);
+    m3ApiCheckMem(buf, (uint32_t)cap);
+    m3ApiReturn(orb_photos_album_name(slot_index(s), i, buf, cap));
+}
+
+m3ApiRawFunction(imp_album_photos)            /* i32 album_photos(i32 i) — READY rows in album i */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_album_photos(slot_index(s), i));
+}
+
+m3ApiRawFunction(imp_album_select)            /* i32 album_select(i32 i) — browse album i */
+{
+    m3ApiReturnType(int32_t);
+    CALLER();
+    m3ApiGetArg(int32_t, i);
+    PHOTO_GATE(ORB_PHOTOS_DENIED);
+    m3ApiReturn(orb_photos_album_select(slot_index(s), i));
 }
 
 m3ApiRawFunction(imp_net_cred)       /* i32 net_cred(const char *id): 1 when that secret is set */
@@ -2028,6 +2158,17 @@ static const wasm_bind_t s_binds[] = {
     { "orb", "map_project",   "i(iiiii)",  imp_map_project },
     { "orb", "map_close",     "v(i)",      imp_map_close },
     { "orb", "maps_gen",      "i()",       imp_maps_gen },
+    { "orb", "photo_count",   "i()",       imp_photo_count },   /* gal2-4: the gallery, cap photos */
+    { "orb", "photo_gen",     "i()",       imp_photo_gen },
+    { "orb", "photo_show",    "i(i)",      imp_photo_show },
+    { "orb", "photo_glance",  "i(i)",      imp_photo_glance },  /* gal6 §3: the quick look */
+    { "orb", "photo_swap",    "i(iii)",    imp_photo_swap },   /* gal7 ruling 24: the app names the transition */
+    { "orb", "photo_ready",   "i()",       imp_photo_ready },
+    { "orb", "photo_nudge",   "i(ii)",     imp_photo_nudge },   /* design §13.2: the burn-in drift */
+    { "orb", "album_count",   "i()",       imp_album_count },   /* gal7-2 ruling 25: the albums,  */
+    { "orb", "album_name",    "i(iii)",    imp_album_name },    /* cap photos, one shared         */
+    { "orb", "album_photos",  "i(i)",      imp_album_photos },  /* selection the whole card       */
+    { "orb", "album_select",  "i(i)",      imp_album_select },  /* sees through to the album wall */
     { "orb", "units",         "i(i)",      imp_units },
     { "orb", "units_gen",     "i()",       imp_units_gen },
     { "orb", "units_pressure", "i()",      imp_units_pressure },
@@ -2411,6 +2552,7 @@ static esp_err_t wasm_restart(orb_app_t *app, const char *why)
      * would answer "already bound" to the new init and keep pointers into the page released
      * below: let it go while the page still stands. */
     stage_unbind(app);
+    orb_photos_unbind(slot);                      /* gal2-3: the page dies below; drop the viewer with it */
     if (on) {
         lv_obj_t *ph = restart_placeholder();
         if (!ph) ESP_LOGW(TAG, "\"%s\": restart: no placeholder page — its own stays until the dial moves",
@@ -2571,14 +2713,24 @@ static int64_t s_room_us;
 void orb_app_want_room(void) { s_room_us = esp_timer_get_time(); }
 
 /* §6.21: the glass region runs short: every app off the glass gives back its lingering
- * kept bodies and maps now. LVGL task (orb_glass_set_reclaim's caller). */
+ * kept bodies (to the card, §70) and maps now. LVGL task (orb_glass_set_reclaim's caller). */
 static void glass_reclaim(void)
 {
     for (int i = 0; i < WASM_N_SLOTS; i++) {
         if (!s_slot[i].rt || s_slot[i].on_glass) continue;
-        if (orb_blob_used(i)) orb_blob_free_all(i);
+        /* §70: to the card, read back on the return (no fetch); freed only with no card */
+        if (orb_blob_used(i) && !orb_blob_shed(i)) orb_blob_free_all(i);
         orb_map_drop(i);
     }
+}
+
+/* gal2-3: the photo viewer's glass seam. The firmware's answer is the page's
+ * own on_glass flag — the same truth orb_photos_note_glass is driven from two
+ * lines below; the host suite scripts this symbol instead. */
+bool orb_photos_on_glass(int slot)
+{
+    if (slot < 0 || slot >= WASM_N_SLOTS) return false;
+    return s_slot[slot].on_glass;
 }
 
 static void wasm_service(orb_app_t *app)
@@ -2590,13 +2742,21 @@ static void wasm_service(orb_app_t *app)
     if (s) {
         /* radar-plan §2.3/§2.4: an app's kept bodies and maps go 15 min off the glass. */
         const int64_t now = esp_timer_get_time();
-        if (!s->on_glass && s_room_us && now - s_room_us < ROOM_HOLD_US) {
-            if (orb_blob_used(slot_index(s))) orb_blob_free_all(slot_index(s));
+        /* the app carousel over it is not leaving (owner, 2026-11-21): it keeps its kept bodies
+         * and its ready map views there, unless the glass region runs short (glass_reclaim) */
+        const bool covered = !s->on_glass && orb_app_covered(app);
+        if (!s->on_glass && !covered && s_room_us && now - s_room_us < ROOM_HOLD_US) {
+            if (orb_blob_used(slot_index(s)) && !orb_blob_shed(slot_index(s))) orb_blob_free_all(slot_index(s));
             orb_map_drop(slot_index(s));
         }
         orb_blob_service(slot_index(s));             /* §7: what the card worker finished */
-        orb_blob_note_glass(slot_index(s), s->on_glass, now);
-        orb_map_note_glass(slot_index(s), s->on_glass, now);
+        orb_blob_note_glass(slot_index(s), s->on_glass || covered, now);
+        orb_map_note_glass(slot_index(s), s->on_glass, covered, now);
+        /* gal2-3: the photo viewer follows the glass like the blob/map trio;
+         * the per-slot poll pass is what swaps planes (the seam never
+         * swaps on its own). */
+        orb_photos_service(slot_index(s));
+        orb_photos_note_glass(slot_index(s), s->on_glass);
     }
 }
 

@@ -79,7 +79,8 @@ typedef enum {
     CAP_LOCATION = 9, /* owner: the OS home location (flight-tracker §6.4) */
     CAP_RING = 10,    /* owner: the OS ring any app may set (§64.1, ring-design) */
     CAP_PRESS = 11,   /* owner: a plain press the OS lends, read from orb_service (§64.13) */
-    CAP_N             /* 12                                             */
+    CAP_PHOTOS = 12,  /* owner: the gallery's photos, the way the app sees them (gallery-plan §2.3) */
+    CAP_N             /* 13                                             */
 } orb_cap_t;
 
 /* TIME|CONFIG|UI|ART: never stored, never revoked — §4.2's "free, always on"
@@ -320,6 +321,8 @@ int          orb_svc_reset_verdict(uint32_t magic, uint32_t booted); /* pure, ho
  *  argument is an esp_reset_reason_t widened to int: the frozen app header
  *  stays out of esp_system.h, so an app TU never sees esp_restart() in scope. */
 bool         orb_reset_blames_code(int rr);
+/* True for the task app code runs on (the LVGL task): only a panic there bills the app. */
+bool         orb_panic_task_is_app(const char *task);
 /** C2's owner half: an unbilled reset (the chip says EN, power, USB, an
  *  esptool RTS pulse) breaks the two-consecutive chain and heals a mark that
  *  chain set from a reset alone. A fault with a real reason stands. */

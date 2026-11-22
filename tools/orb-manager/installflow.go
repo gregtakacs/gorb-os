@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"path"
 	"slices"
@@ -2032,10 +2033,28 @@ func cardWriteRefused(err error) bool {
 		strings.Contains(s, "out of memory for the card write buffer")
 }
 
+// isTimeout says whether err is a wait that ran out, by its type first (net.Error's Timeout,
+// a context deadline) and by Go's wording when a wrapper flattened it to text. The wording
+// varies with where the wait ran out: "request canceled while waiting for connection
+// (Client.Timeout exceeded while awaiting headers)" is the dial's, and it slipped past the
+// text-only test into the operator's sentence.
+func isTimeout(err error) bool {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	s := err.Error()
+	return strings.Contains(s, "deadline exceeded") || strings.Contains(s, "timeout awaiting") ||
+		strings.Contains(s, "Client.Timeout")
+}
+
 func plainDeviceErr(err error, sent int) error {
 	s := err.Error()
 	switch {
-	case strings.Contains(s, "deadline exceeded"), strings.Contains(s, "timeout awaiting"):
+	case isTimeout(err):
 		if sent > 0 {
 			return fmt.Errorf("the orb stopped answering after %d KB of the upload — a card write "+
 				"this size can outrun the hub's wait and often finishes anyway; check the app list "+

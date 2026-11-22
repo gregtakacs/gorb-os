@@ -8,6 +8,15 @@
  * the host owns for every app (the start, the library, history, the Render step, Send, the
  * live size) is the host's, and clock-host.js sets the class's own copies aside. */
 window.ClockLogic = function (DCLogic) {
+/* the clock's words (clock-words.en.js, clock-bench-phase1-design §4.2): CW(key, vars) the text,
+ * CW.label(key, {vars, tag}) a field's label object; the kit's lookup is ui@1/words.js */
+const CW = window.OrbStudio && window.OrbStudio.words ? window.OrbStudio.words('clock')
+  : Object.assign((k) => '\u2039' + k + '\u203a', { label: (k) => ({ key: k, text: '\u2039' + k + '\u203a', hint: '', tag: '' }), has: () => false });
+// the families (§4.2): every member of these engine tables needs its words, and the walk checks it
+if (CW.family && window.WatchEngine) {
+  CW.family('comp', window.WatchEngine.COMP_TYPES); CW.family('cadence', window.WatchEngine.CADENCES); CW.family('path', window.WatchEngine.MOTION_PATHS);
+}
+if (CW.family && window.OrbStack && window.OrbStack.FAMILIES) Object.keys(window.OrbStack.FAMILIES).forEach((f) => CW.family(f, window.OrbStack.FAMILIES[f]));
 class Component extends DCLogic {
   DEF = { tick: 'sweep', favour: 'sweep', plan: '', shSmooth: 0, balance: '1', plate: 'train', spokes: 'train', etching: 'none', pinion: 'on', center: 'jewel', finish: 'train', glow: 1, temp: 2200, innerAngle: 90, outerLight: 1, outerAngle: 315, outerTemp: 2200, trainAngle: 0, plateAngle: 0, plateScale: 1, hue: 30, hueSat: 0, outerHue: 210, outerSat: 0, wb: 6500, orbD: 128, orbTip: 194, cageD: 107, rearFinish: 'train', shAngle: -1, shDist: 1, shBlur: 1, shOp: 1, shMove: 1, shRelief: 1 };
   state = { frame: 0, playing: true, slow: false, seam: 'Rendering…', status: '', seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, dial: 'skeleton', designs: {}, sel: null, selKind: null, themeName: '', artSlot: null, pickKey: null, guide: 'auto', hands: 'auto', handFinish: 'auto', hidden: {}, timeMode: 'live', caseStyle: 'polished', caseMetal: 'auto', caseOpen: 221.5, glassStyle: 'domed', train: 'classic', tab: 'start', cfg: {}, addOpen: false, sounds: {}, sndSim: true, sndCut: true, sndMsg: '', render: 'design', wipe: 233, step: 'start', diag: false, more: {} };
@@ -1429,6 +1438,8 @@ class Component extends DCLogic {
       sel: selId, dragging: s.dragging, heads: HEAD,
       icon: (it) => ICON[it.kind] || '•',
       tag: (it) => (it.lifted ? 'above the hands' : ''),
+      // the engine's own name, grey, once the comp family's word for it differs (§3.4)
+      etag: (it) => { const T = window.WatchEngine && window.WatchEngine.COMP_TYPES; return T && T[it.kind] && CW('comp.' + it.kind) !== T[it.kind] ? T[it.kind] : ''; },
       warn: (it) => warnOf[it.id] || '',
       note: (it) => it.badge + (it.kind === 'hand' || it.kind === 'pointer' ? (it.shadow ? ' · casts a shadow' : '') : '')
         + (it.lifted && liftCov ? (liftCov[it.ref] ? ' · repainted on ~' + Math.round(liftCov[it.ref] * 100) + '% of sweep ticks' : ' · clear of the sweep') : '')
@@ -2411,21 +2422,21 @@ class Component extends DCLogic {
   genFields(hc, K, len, w) {
     const { H, Rg, Sl, Ch, Nt } = K, E = WatchEngine, g = hc.gen || {}, id = hc.id, put = (k) => (v) => this.setGen(id, { [k]: +v });
     const n = (v, d) => (v != null && v !== '' && isFinite(+v) ? +v : d), tipW = n(g.tipW, 0.4 * w), tail = n(g.tail, 0.16 * len), W = g.weight || null;
-    const F = [H('Shape'),
-      Rg('Tip width', +tipW.toFixed(1), 0.5, 30, 0.5, put('tipW'), tipW.toFixed(1) + 'px'),
-      Rg('Tail', +tail.toFixed(1), 0, 160, 1, put('tail'), tail ? tail.toFixed(0) + 'px' : 'none'),
-      Rg('Tail end width', +n(g.tailW, tipW).toFixed(1), 0.5, 30, 0.5, put('tailW'), n(g.tailW, tipW).toFixed(1) + 'px'),
-      Ch('Taper', g.straight ? 'straight' : 'pivot', [{ v: 'pivot', label: 'Widest at the pivot' }, { v: 'straight', label: 'One straight taper' }], (v) => this.setGen(id, { straight: v === 'straight' ? true : null })),
-      Rg('Round ends', n(g.round, 1), 0, 1, 0.05, put('round'), Math.round(n(g.round, 1) * 100) + '%'),
-      Rg('Hollow', n(g.hollow, 0), 0, E.GEN_HOLLOW_MAX, 0.05, (v) => this.setGen(id, { hollow: +v > 0 ? +v : null }), n(g.hollow, 0) ? Math.round(n(g.hollow, 0) * 100) + '%' : 'solid'),
-      Sl('Weight', W ? W.shape || 'round' : 'none', [{ v: 'none', label: 'None' }, ...Object.entries(E.GEN_WEIGHTS).map(([v, label]) => ({ v, label }))],
+    const F = [H(CW.label('clock.shape')),
+      Rg(CW.label('clock.tip-width'), +tipW.toFixed(1), 0.5, 30, 0.5, put('tipW'), tipW.toFixed(1) + 'px'),
+      Rg(CW.label('clock.tail'), +tail.toFixed(1), 0, 160, 1, put('tail'), tail ? tail.toFixed(0) + 'px' : 'none'),
+      Rg(CW.label('clock.tail-end-width'), +n(g.tailW, tipW).toFixed(1), 0.5, 30, 0.5, put('tailW'), n(g.tailW, tipW).toFixed(1) + 'px'),
+      Ch(CW.label('clock.taper'), g.straight ? 'straight' : 'pivot', [{ v: 'pivot', label: CW('clock.widest-at-the-pivot') }, { v: 'straight', label: CW('clock.one-straight-taper') }], (v) => this.setGen(id, { straight: v === 'straight' ? true : null })),
+      Rg(CW.label('clock.round-ends'), n(g.round, 1), 0, 1, 0.05, put('round'), Math.round(n(g.round, 1) * 100) + '%'),
+      Rg(CW.label('clock.hollow'), n(g.hollow, 0), 0, E.GEN_HOLLOW_MAX, 0.05, (v) => this.setGen(id, { hollow: +v > 0 ? +v : null }), n(g.hollow, 0) ? Math.round(n(g.hollow, 0) * 100) + '%' : 'solid'),
+      Sl(CW.label('clock.weight'), W ? W.shape || 'round' : 'none', [{ v: 'none', label: CW('clock.none') }, ...Object.entries(E.GEN_WEIGHTS).map(([v, label]) => ({ v, label }))],
         (v) => this.setGen(id, { weight: v === 'none' ? null : Object.assign({}, ((this.handComp(id) || {}).gen || {}).weight || {}, { shape: v }) }))];
     if (W) {
       const r = n(W.r, 1.6 * w), at = n(W.at, -tail), wNow = () => ((this.handComp(id) || {}).gen || {}).weight || {}, wput = (k) => (v) => this.setGen(id, { weight: Object.assign({}, wNow(), { [k]: +v }) });
-      F.push(Rg('Weight size', +r.toFixed(1), 0.5, 40, 0.5, wput('r'), r.toFixed(1) + 'px'),
-        Rg('Weight at', +at.toFixed(0), -160, 240, 1, wput('at'), at > 0 ? at.toFixed(0) + 'px toward the tip' : at < 0 ? (-at).toFixed(0) + 'px along the tail' : 'on the pivot'));
+      F.push(Rg(CW.label('clock.weight-size'), +r.toFixed(1), 0.5, 40, 0.5, wput('r'), r.toFixed(1) + 'px'),
+        Rg(CW.label('clock.weight-at'), +at.toFixed(0), -160, 240, 1, wput('at'), (at > 0 ? CW('clock.value-px-toward-the-tip', { value: at.toFixed(0) }) : (at < 0 ? CW('clock.value-px-along-the-tail', { value: (-at).toFixed(0) }) : CW('clock.on-the-pivot')))));
     }
-    F.push(Nt('', 'Drawn in the editor into the same hand image the orb already turns: the numbers cost the orb nothing more than the hand\u2019s own size.'));
+    F.push(Nt('', CW('clock.drawn-in-the-editor-into-the-same')));
     return F;
   }
   handFields(r, K, hc) {
@@ -2433,57 +2444,57 @@ class Component extends DCLogic {
     const opts = (list) => (list || []).map((o) => ({ v: o.v, label: o.label })), selOf = (list, d) => ((list || []).find((o) => o.sel) || { v: d }).v;
     const F = [];
     F.push(this.nameField(hc, r.defaultName, Tx));
-    F.push(H('Reading'), Sl('Shows', selOf(r.showsOpts), opts(r.showsOpts), ev(r.onShows)));
-    if (r.isGmt) F.push(Rg('Zone offset', r.offset, -12, 14, 1, (v) => r.onOffset({ target: { value: v } }), r.offsetText));
+    F.push(H(CW.label('clock.reading')), Sl(CW.label('clock.shows'), selOf(r.showsOpts), opts(r.showsOpts), ev(r.onShows)));
+    if (r.isGmt) F.push(Rg(CW.label('clock.zone-offset'), r.offset, -12, 14, 1, (v) => r.onOffset({ target: { value: v } }), r.offsetText));
     if (r.showsNote) F.push(Nt('', r.showsNote));
-    F.push(H('Placement'), Sl('Aligned to', selOf(r.hostOpts, 'dial'), opts(r.hostOpts), ev(r.onHost)),
-      Nt('', 'The centre this hand stands about, and the layer it sits in: the dial\u2019s, or a sub-dial\u2019s. Aligning snaps it onto that centre; Angle and Distance move it off.'),
-      Rg('Angle', r.posAngle, 0, 359, 1, r.onAngle, r.posAngle + '\u00b0'), Rg('Distance', r.posDist, 0, 220, 0.5, r.onDist, r.posDist + 'px'));
+    F.push(H(CW.label('clock.placement')), Sl(CW.label('clock.aligned-to'), selOf(r.hostOpts, 'dial'), opts(r.hostOpts), ev(r.onHost)),
+      Nt('', CW('clock.the-centre-this-hand-stands-about')),
+      Rg(CW.label('clock.angle'), r.posAngle, 0, 359, 1, r.onAngle, r.posAngle + '\u00b0'), Rg(CW.label('clock.distance'), r.posDist, 0, 220, 0.5, r.onDist, r.posDist + 'px'));
     if (r.canFit) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.fitLabel, bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: r.onFit }] }),
-      Nt('', 'Copies the face\u2019s arc, track or zero onto this hand once; the hand keeps them as its own.'));
+      Nt('', CW('clock.copies-the-face-s-arc-track-or-zero')));
     if (r.canMove) {
-      F.push(H('Motion'), Sl('Path', selOf(r.pathOpts, 'rotate'), opts(r.pathOpts), ev(r.onPath)));
-      if (!r.isRetro && !r.isSlide) F.push(Sl('Direction', selOf(r.dirOpts, 'auto'), opts(r.dirOpts), ev(r.onDir)));
-      if (r.showStart) F.push(Rg(r.isDisc ? 'Index at' : 'Zero', r.startVal, -180, 359, 1, (v) => r.onStart({ target: { value: v } }), r.startVal + '\u00b0'));
-      if (r.isRetro) F.push(Rg('Start', r.aVal, 0, 359, 1, (v) => r.onA({ target: { value: v } }), r.aVal + '\u00b0'), Rg('Sweep', r.bVal, -330, 330, 1, (v) => r.onB({ target: { value: v } }), r.bVal < 0 ? (-r.bVal) + '\u00b0 anticlockwise' : r.bVal + '\u00b0'));
-      if (r.isSlide) F.push(Rg('Track angle', r.trackAngle, 0, 359, 1, (v) => r.onTrackAngle({ target: { value: v } }), r.trackAngle + '\u00b0'),
-        Rg('From', r.aVal, -220, 220, 1, (v) => r.onA({ target: { value: v } }), r.aVal + 'px'), Rg('Travel', r.bVal, -440, 440, 1, (v) => r.onB({ target: { value: v } }), r.bVal < 0 ? (-r.bVal) + 'px back' : r.bVal + 'px'));
-      F.push(Sl('Cadence', selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
-      if (!r.stepsOff) F.push(Rg('Steps', r.steps, 1, 8, 1, (v) => r.onSteps({ target: { value: v } }), r.steps + ' a unit'));
-      if (!r.easeOff) F.push(Rg(r.isRetro || r.isSlide ? 'Flyback' : 'Settle', r.ease, 0, 1000, 10, (v) => r.onEase({ target: { value: v } }), r.ease ? r.ease + ' ms' : 'none'), Nt('', r.easeTip));
+      F.push(H(CW.label('clock.motion')), Sl(CW.label('clock.path'), selOf(r.pathOpts, 'rotate'), opts(r.pathOpts), ev(r.onPath)));
+      if (!r.isRetro && !r.isSlide) F.push(Sl(CW.label('clock.direction'), selOf(r.dirOpts, 'auto'), opts(r.dirOpts), ev(r.onDir)));
+      if (r.showStart) F.push(Rg((r.isDisc ? CW.label('clock.index-at') : CW.label('clock.zero')), r.startVal, -180, 359, 1, (v) => r.onStart({ target: { value: v } }), r.startVal + '\u00b0'));
+      if (r.isRetro) F.push(Rg(CW.label('clock.start'), r.aVal, 0, 359, 1, (v) => r.onA({ target: { value: v } }), r.aVal + '\u00b0'), Rg(CW.label('clock.sweep'), r.bVal, -330, 330, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-anticlockwise', { value: -r.bVal }) : CW('clock.bval', { bval: r.bVal }))));
+      if (r.isSlide) F.push(Rg(CW.label('clock.track-angle'), r.trackAngle, 0, 359, 1, (v) => r.onTrackAngle({ target: { value: v } }), r.trackAngle + '\u00b0'),
+        Rg(CW.label('clock.from'), r.aVal, -220, 220, 1, (v) => r.onA({ target: { value: v } }), r.aVal + 'px'), Rg(CW.label('clock.travel'), r.bVal, -440, 440, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-px-back', { value: -r.bVal }) : CW('clock.bval-px', { bval: r.bVal }))));
+      F.push(Sl(CW.label('clock.cadence'), selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
+      if (!r.stepsOff) F.push(Rg(CW.label('clock.steps'), r.steps, 1, 8, 1, (v) => r.onSteps({ target: { value: v } }), CW('clock.steps-a-unit', { steps: r.steps })));
+      if (!r.easeOff) F.push(Rg((r.isRetro || r.isSlide ? CW.label('clock.flyback') : CW.label('clock.settle')), r.ease, 0, 1000, 10, (v) => r.onEase({ target: { value: v } }), (r.ease ? CW('clock.ease-ms', { ease: r.ease }) : CW('clock.none-2'))), Nt('', r.easeTip));
       if (r.showCalib) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.calibLabel, bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: r.onCalib }] }),
-        Nt('', 'Set from the art: click where the scale reads zero, then a later mark, about this hand\u2019s own arbour.'));
+        Nt('', CW('clock.set-from-the-art-click-where-the')));
     }
     F.push(...this.scaleFields(hc, K));
-    F.push(H('Look'), mk({ label: ' ', isChips: true, opts: [{ label: 'Edit the hand set', bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' }) }] }),
-      Nt('', 'The hand set is the style every hand starts from; a choice here sets this hand alone.'));
-    if (r.isSec) F.push(Sl('Seconds style', selOf(r.secOpts, 'auto'), opts(r.secOpts), ev(r.onSec)));
-    else F.push(Sl('Style', selOf(r.styleOpts, 'auto'), opts(r.styleOpts), ev(r.onStyle)));
+    F.push(H(CW.label('clock.look')), mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.edit-the-hand-set'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' }) }] }),
+      Nt('', CW('clock.the-hand-set-is-the-style-every-hand')));
+    if (r.isSec) F.push(Sl(CW.label('clock.seconds-style'), selOf(r.secOpts, 'auto'), opts(r.secOpts), ev(r.onSec)));
+    else F.push(Sl(CW.label('clock.style'), selOf(r.styleOpts, 'auto'), opts(r.styleOpts), ev(r.onStyle)));
     // owner, 2026-11-06: px, the same wherever the hand is aligned; an indicator's length is how
     // far out from the arbour it sits, its width its size
-    F.push(Rg(r.isMarker ? 'Distance' : 'Length', r.lenPx, 0, 240, 0.5, r.onLenPx, r.lenPx + 'px'),
-      Nt('', r.isMarker ? 'How far from the arbour the indicator sits.' : 'Arbour to tip. An uploaded picture is fitted so its tip lands here.'));
-    if (r.showWid) F.push(Rg(r.isMarker ? 'Size' : 'Width', r.widPx, 0.3, r.isMarker ? 30 : 24, 0.1, r.onWidPx, r.widPx + 'px'));
-    if (!r.isMarker && !r.hasArt) F.push(Rg('Cap', r.capPx, 0, 16, 0.1, r.onCapPx, r.capPx ? r.capPx + 'px' : 'none'));
+    F.push(Rg((r.isMarker ? CW.label('clock.distance') : CW.label('clock.length')), r.lenPx, 0, 240, 0.5, r.onLenPx, r.lenPx + 'px'),
+      Nt('', (r.isMarker ? CW('clock.how-far-from-the-arbour-the') : CW('clock.arbour-to-tip-an-uploaded-picture-is'))));
+    if (r.showWid) F.push(Rg((r.isMarker ? CW.label('clock.size') : CW.label('clock.width')), r.widPx, 0.3, r.isMarker ? 30 : 24, 0.1, r.onWidPx, r.widPx + 'px'));
+    if (!r.isMarker && !r.hasArt) F.push(Rg(CW.label('clock.cap'), r.capPx, 0, 16, 0.1, r.onCapPx, r.capPx ? r.capPx + 'px' : 'none'));
     if (hc && hc.style === 'gen' && !r.hasArt) F.push(...this.genFields(hc, K, +r.lenPx || 100, +r.widPx || 6));
-    F.push(Sl('Finish', selOf(r.finOpts, 'auto'), opts(r.finOpts), ev(r.onFinish)), Sl('Shading', selOf(r.shadeOpts, 'auto'), opts(r.shadeOpts), ev(r.onShade)),
-      Sl('Lume', selOf(r.lumeOpts, 'auto'), opts(r.lumeOpts), ev(r.onLume)));
+    F.push(Sl(CW.label('clock.finish'), selOf(r.finOpts, 'auto'), opts(r.finOpts), ev(r.onFinish)), Sl(CW.label('clock.shading'), selOf(r.shadeOpts, 'auto'), opts(r.shadeOpts), ev(r.onShade)),
+      Sl(CW.label('clock.lume'), selOf(r.lumeOpts, 'auto'), opts(r.lumeOpts), ev(r.onLume)));
     /* owner, 2026-11-21: a drawn hand in any colour, with an outline, or as its outline alone
      * (Colour: None) -- Orb Studio's hands. A picture hand is its picture: neither applies. */
     if (!r.hasArt && Co && hc) {
       const ol = hc.outline || null, ow = ol ? +ol.width || 0 : 0;
-      F.push(Co('Colour', hc.color, (v) => this.setHand(hc.id, { color: E.isHex(v) || v === 'none' ? v : null }), 'Finish', undefined, { none: true }),
-        Rg('Outline', ow, 0, 12, 0.5, (v) => this.setHand(hc.id, { outline: +v > 0 ? Object.assign({}, ol || {}, { width: +v, color: (ol && ol.color) || '#000000' }) : null }), ow ? ow + 'px' : 'none'));
-      if (ow) F.push(Co('Outline colour', ol.color, (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { color: E.isHex(v) ? v : '#000000' }) }), 'Black'),
-        Ch('Outline sits', ol.at === 'out' ? 'out' : 'mid', [{ v: 'mid', label: 'On the edge' }, { v: 'out', label: 'Outside it' }], (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { at: v === 'out' ? 'out' : undefined }) })));
-      if (hc.color === 'none') F.push(Nt('', 'Colour None draws the hand as its outline alone, in the outline\u2019s colour (or a 1.5 px line in the finish with no outline).'));
+      F.push(Co(CW.label('clock.colour'), hc.color, (v) => this.setHand(hc.id, { color: E.isHex(v) || v === 'none' ? v : null }), CW('clock.finish'), undefined, { none: true }),
+        Rg(CW.label('clock.outline'), ow, 0, 12, 0.5, (v) => this.setHand(hc.id, { outline: +v > 0 ? Object.assign({}, ol || {}, { width: +v, color: (ol && ol.color) || '#000000' }) : null }), ow ? ow + 'px' : 'none'));
+      if (ow) F.push(Co(CW.label('clock.outline-colour'), ol.color, (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { color: E.isHex(v) ? v : '#000000' }) }), CW('clock.black')),
+        Ch(CW.label('clock.outline-sits'), ol.at === 'out' ? 'out' : 'mid', [{ v: 'mid', label: CW('clock.on-the-edge') }, { v: 'out', label: CW('clock.outside-it') }], (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { at: v === 'out' ? 'out' : undefined }) })));
+      if (hc.color === 'none') F.push(Nt('', CW('clock.colour-none-draws-the-hand-as-its')));
     }
-    F.push(H('Artwork'), Fi('Picture', r.onArtFile, r.artLabel, 'image/png,image/svg+xml', r.onArtLib), Nt('', r.artNote));
+    F.push(H(CW.label('clock.artwork')), Fi(CW.label('clock.picture'), r.onArtFile, r.artLabel, 'image/png,image/svg+xml', r.onArtLib), Nt('', r.artNote));
     if (r.hasArt) {
-      F.push(Cv('Pivot', r.artRef, 112, 96, r.onArtDown, r.onArtMove, 'Click or drag to set the pivot: the point the orb turns this hand about'),
-        Rg('Facing', r.rot0, 0, 359, 1, (v) => r.onRot0({ target: { value: v } }), r.rot0 + '\u00b0'),
-        Rg('Zoom', r.zoom, 0.05, 4, 0.05, (v) => r.onZoom({ target: { value: v } }), r.zoom.toFixed(2) + '\u00d7'),
-        mk({ label: ' ', isChips: true, opts: [['\u221215\u00b0', r.onFacingDown], ['+15\u00b0', r.onFacingUp], ['Facing to 12', r.onFacingReset], ['Pivot on the hub ink', r.onPivotHub], ['Pivot at the centre', r.onPivotCentre], ['Back to the drawn hand', r.onArtClear]]
+      F.push(Cv(CW.label('clock.pivot'), r.artRef, 112, 96, r.onArtDown, r.onArtMove, CW('clock.click-or-drag-to-set-the-pivot-the')),
+        Rg(CW.label('clock.facing'), r.rot0, 0, 359, 1, (v) => r.onRot0({ target: { value: v } }), r.rot0 + '\u00b0'),
+        Rg(CW.label('clock.zoom'), r.zoom, 0.05, 4, 0.05, (v) => r.onZoom({ target: { value: v } }), r.zoom.toFixed(2) + '\u00d7'),
+        mk({ label: ' ', isChips: true, opts: [['\u221215\u00b0', r.onFacingDown], ['+15\u00b0', r.onFacingUp], [CW('clock.facing-to-12'), r.onFacingReset], [CW('clock.pivot-on-the-hub-ink'), r.onPivotHub], [CW('clock.pivot-at-the-centre'), r.onPivotCentre], [CW('clock.back-to-the-drawn-hand'), r.onArtClear]]
           .map(([label, pick]) => ({ label, bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick })) }));
     }
     return F;
@@ -2521,61 +2532,61 @@ class Component extends DCLogic {
       if (keep.orient && E.scaleFamily(v) !== fam) delete keep.orient;
       this.setHand(id, { scale: Object.assign(keep, { style: v }) });
     };
-    const F = [H('Scale'), Sl('Look', st, opt(E.SCALE_STYLES), pick),
-      Nt('', 'Printed by this hand, in its units, round its own arbour from its zero, the way it runs' + (track ? ', along its ' + (m.path === 'slide' ? 'track' : 'arc') : '') + '. Hands stack: each prints its own, or none.')];
+    const F = [H(CW.label('clock.scale')), Sl(CW.label('clock.look'), st, opt(E.SCALE_STYLES), pick),
+      Nt('', (track ? (m.path === 'slide' ? CW('clock.printed-by-this-hand-in-its-units') : CW('clock.printed-by-this-hand-in-its-units-2')) : CW('clock.printed-by-this-hand-in-its-units-3')))];
     if (st === 'none' || !fam) return F;
     const hd = ((this.face() || {}).hands || []).find((h) => h.id === id), len = hd ? +hd.len || 0 : +hc.length || 0;
     const R = Math.round(E.scaleRadius(sc, { len }) * 10) / 10, fixed = sc.at === 'fixed', gap = sc.gap != null ? +sc.gap : E.SCALE_GAP[fam];
-    F.push(Ch('Size from', fixed ? 'fixed' : 'tip', [{ v: 'tip', label: 'The hand’s tip' }, { v: 'fixed', label: 'A set radius' }],
+    F.push(Ch(CW.label('clock.size-from'), fixed ? 'fixed' : 'tip', [{ v: 'tip', label: CW('clock.the-hand-s-tip') }, { v: 'fixed', label: CW('clock.a-set-radius') }],
       (v) => this.setScale(id, v === 'fixed' ? { at: 'fixed', radius: R, gap: null } : { at: null, radius: null, gap: Math.round((R - len) * 10) / 10 })));
-    if (fixed) F.push(Rg('Radius', R, 8, 240, 0.5, put('radius'), R + ' px'));
-    else F.push(Rg('Gap', gap, -60, 160, 0.5, put('gap'), (gap > 0 ? '+' : '') + gap + ' px → ' + R + ' px'));
-    F.push(Nt('', fixed ? 'The scale stands at this radius whatever the hand’s length.' : 'The scale stands this far past the hand’s tip, and follows the hand when its length changes.'));
-    const faces = [{ v: '', label: 'The look’s own' }].concat(opt(E.TYPEFACES)), sz = (q) => (sc[q] == null ? 1 : +sc[q]);
+    if (fixed) F.push(Rg(CW.label('clock.radius'), R, 8, 240, 0.5, put('radius'), CW('clock.r-px', { r: R })));
+    else F.push(Rg(CW.label('clock.gap'), gap, -60, 160, 0.5, put('gap'), (gap > 0 ? CW('clock.gap-px-r-px', { gap: gap, r: R }) : CW('clock.gap-px-r-px-2', { gap: gap, r: R }))));
+    F.push(Nt('', (fixed ? CW('clock.the-scale-stands-at-this-radius') : CW('clock.the-scale-stands-this-far-past-the'))));
+    const faces = [{ v: '', label: CW('clock.the-look-s-own') }].concat(opt(E.TYPEFACES)), sz = (q) => (sc[q] == null ? 1 : +sc[q]);
     const figs = fam !== 'chapter' || !['batons', 'sticks', 'station', 'plots', 'framed', 'noir'].includes(st), ticksOnly = st === 'ticks';   // Fine ticks alone prints no figures
     if (fam === 'chapter') {
-      F.push(Sl('Figures', sc.figures || 'all', opt(E.FIGURES), put('figures')));
-      if (figs && sc.figures !== 'none') F.push(Ch('Orientation', sc.orient || (st === 'roman' ? 'radial' : 'upright'), [{ v: 'upright', label: 'Upright' }, { v: 'radial', label: 'Radial' }], put('orient')),
-        Sl('Typeface', sc.font || '', faces, put('font')));
+      F.push(Sl(CW.label('clock.figures'), sc.figures || 'all', opt(E.FIGURES), put('figures')));
+      if (figs && sc.figures !== 'none') F.push(Ch(CW.label('clock.orientation'), sc.orient || (st === 'roman' ? 'radial' : 'upright'), [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
+        Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')));
       if (sc.figures !== 'none') {
         const plots = st === 'plots' || st === 'framed' || st === 'noir';
-        if (st !== 'batons') F.push(Co(plots ? 'Plot colour' : 'Colour', sc.color, put('color'), plots ? 'Lume' : 'Ink'));
-        if (plots) F.push(Co('Plot rim', sc.rim, put('rim'), 'Silver'));
-        F.push(Rg(plots ? 'Plot size' : figs ? 'Figure size' : 'Marker size', sz('size'), 0.5, 2, 0.05, put('size'), sz('size').toFixed(2) + '×'));
-        if (st !== 'batons') F.push(Sl('Finish', sc.finish || 'print', opt(E.COMP_STYLES.flare), put('finish')));
-        const sm = [{ v: '', label: 'Same' }].concat(opt(E.TYPEFACES));
-        if (figs) F.push(Sl('12 typeface', sc.font12 || '', sm, put('font12')), Sl('Quarters typeface', sc.fontQ || '', sm, put('fontQ')));
-        if (st !== 'batons') F.push(Co('12 colour', sc.color12, put('color12'), 'Same'), Co('Quarters colour', sc.colorQ, put('colorQ'), 'Same'));
-        F.push(Rg('12 size', sz('size12'), 0.5, 2, 0.05, put('size12'), sz('size12').toFixed(2) + '×'), Rg('Quarters size', sz('sizeQ'), 0.5, 2, 0.05, put('sizeQ'), sz('sizeQ').toFixed(2) + '×'));
+        if (st !== 'batons') F.push(Co((plots ? CW.label('clock.plot-colour') : CW.label('clock.colour')), sc.color, put('color'), (plots ? CW('clock.lume') : CW('clock.ink'))));
+        if (plots) F.push(Co(CW.label('clock.plot-rim'), sc.rim, put('rim'), CW('clock.silver')));
+        F.push(Rg((plots ? CW.label('clock.plot-size') : (figs ? CW.label('clock.figure-size') : CW.label('clock.marker-size'))), sz('size'), 0.5, 2, 0.05, put('size'), sz('size').toFixed(2) + '×'));
+        if (st !== 'batons') F.push(Sl(CW.label('clock.finish'), sc.finish || 'print', opt(E.COMP_STYLES.flare), put('finish')));
+        const sm = [{ v: '', label: CW('clock.same') }].concat(opt(E.TYPEFACES));
+        if (figs) F.push(Sl(CW.label('clock.12-typeface'), sc.font12 || '', sm, put('font12')), Sl(CW.label('clock.quarters-typeface'), sc.fontQ || '', sm, put('fontQ')));
+        if (st !== 'batons') F.push(Co(CW.label('clock.12-colour'), sc.color12, put('color12'), CW('clock.same')), Co(CW.label('clock.quarters-colour'), sc.colorQ, put('colorQ'), CW('clock.same')));
+        F.push(Rg(CW.label('clock.12-size'), sz('size12'), 0.5, 2, 0.05, put('size12'), sz('size12').toFixed(2) + '×'), Rg(CW.label('clock.quarters-size'), sz('sizeQ'), 0.5, 2, 0.05, put('sizeQ'), sz('sizeQ').toFixed(2) + '×'));
       }
     } else if (fam === 'face') {
-      if (!ticksOnly) F.push(Sl('Typeface', sc.font || '', faces, put('font')), Ch('Weight', sc.weight || 'bold', [{ v: 'bold', label: 'Bold' }, { v: 'regular', label: 'Regular' }, { v: 'italic', label: 'Italic' }], (v) => this.setScale(id, { weight: v === 'bold' ? null : v })),
-        Ch('Orientation', sc.orient || 'upright', [{ v: 'upright', label: 'Upright' }, { v: 'radial', label: 'Radial' }], put('orient')),
-        Rg('Figure size', sz('size'), 0.6, 1.6, 0.05, put('size'), Math.round(sz('size') * 100) + '%'));
-      F.push(Co('Colour', sc.color, put('color'), 'Ink'));
+      if (!ticksOnly) F.push(Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')), Ch(CW.label('clock.weight'), sc.weight || 'bold', [{ v: 'bold', label: CW('clock.bold') }, { v: 'regular', label: CW('clock.regular') }, { v: 'italic', label: CW('clock.italic') }], (v) => this.setScale(id, { weight: v === 'bold' ? null : v })),
+        Ch(CW.label('clock.orientation'), sc.orient || 'upright', [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
+        Rg(CW.label('clock.figure-size'), sz('size'), 0.6, 1.6, 0.05, put('size'), Math.round(sz('size') * 100) + '%'));
+      F.push(Co(CW.label('clock.colour'), sc.color, put('color'), CW('clock.ink')));
     } else {
-      F.push(Co('Colour', sc.color, put('color'), 'Ink'), Sl('Typeface', sc.font || '', faces, put('font')),
-        Ch('Orientation', sc.orient || 'upright', [{ v: 'upright', label: 'Upright' }, { v: 'radial', label: 'Radial' }], put('orient')),
-        Rg('Label size', sz('size'), 0.6, 2.6, 0.05, put('size'), sz('size').toFixed(2) + '×'),
-        Ch('Labels', sc.between ? 'between' : 'ontick', [{ v: 'ontick', label: 'On the lines' }, { v: 'between', label: 'Between the lines' }], (v) => this.setScale(id, { between: v === 'between' ? true : null })));
+      F.push(Co(CW.label('clock.colour'), sc.color, put('color'), CW('clock.ink')), Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')),
+        Ch(CW.label('clock.orientation'), sc.orient || 'upright', [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
+        Rg(CW.label('clock.label-size'), sz('size'), 0.6, 2.6, 0.05, put('size'), sz('size').toFixed(2) + '×'),
+        Ch(CW.label('clock.labels'), sc.between ? 'between' : 'ontick', [{ v: 'ontick', label: CW('clock.on-the-lines') }, { v: 'between', label: CW('clock.between-the-lines') }], (v) => this.setScale(id, { between: v === 'between' ? true : null })));
     }
-    if (track && fam !== 'face') F.push(Nt('', 'Along an arc or a track this look draws as the nearest sub-dial display (' + (E.SCALE_STYLES[E.TRACK_OF[st]] || 'Classic') + ').'));
+    if (track && fam !== 'face') F.push(Nt('', CW('clock.along-an-arc-or-a-track-this-look', { scalestyles: E.SCALE_STYLES[E.TRACK_OF[st]] || CW('clock.classic') })));
     return F;
   }
   /* A part's Name row: it shows the name the part goes by; typing sets it, and clearing it
    * (or typing the default back) returns the part to its default name. */
   nameField(c, dflt, Tx) {
-    const f = Tx('Name', c.name || dflt, (v) => { const t = String(v || '').trim(); this.setComp(c.id, { name: t && t !== dflt ? t : null }); });
-    return Object.assign(f, { tip: 'What this part is called in Layers and in every list that offers it. Clear it to go back to "' + dflt + '".' });
+    const f = Tx(CW.label('clock.name'), c.name || dflt, (v) => { const t = String(v || '').trim(); this.setComp(c.id, { name: t && t !== dflt ? t : null }); });
+    return Object.assign(f, { tip: CW('clock.what-this-part-is-called-in-layers', { dflt: dflt }) });
   }
   motionProps(id, hc, kind, ready, mark) {
     const E = WatchEngine;
     if (!ready || !kind || !E.MOTION_PATHS) return { canMove: false };
     // owner, 2026-11-05: every path is every hand's, wherever it stands; a face only draws
     const m = hc.motion || {}, path = m.path || 'rotate', cad = m.cadence || 'inherit';
-    const paths = Object.entries(E.MOTION_PATHS).map(([v, label]) => ({ v, label }));
+    const paths = Object.keys(E.MOTION_PATHS).map((v) => ({ v, label: CW('path.' + v) }));
     const cads = Object.entries(E.CADENCES).filter(([v]) => v !== 'stop-to-go' || kind === 'second')
-      .map(([v, label]) => ({ v, label: v === 'inherit' ? (kind === 'second' ? 'The dial\u2019s beat' : 'Sweep (the default)') : label }));
+      .map(([v]) => ({ v, label: v === 'inherit' ? (kind === 'second' ? CW('clock.the-dial-s-beat') : CW('clock.sweep-the-default')) : CW('cadence.' + v) }));
     const retro = path === 'retrograde', slide = path === 'slide', disc = path === 'disc';
     const g = slide ? E.slideGeom(m) : null;
     const note = (E.MOTION_PATHS[path] || path).split(' \u00b7 ')[0] + ' \u00b7 ' + (cad === 'inherit' ? (kind === 'second' ? 'the dial\u2019s beat' : 'sweep') : (E.CADENCES[cad] || cad).toLowerCase()) + (cad === 'step' ? ' ' + (+m.steps || 1) + '/unit' : '');
@@ -3820,29 +3831,29 @@ class Component extends DCLogic {
       isStart: step === 'start',
       hasTabReset: step === 'start' ? false : v.hasTabReset,   // Start's gallery carries its own Reset everything
       isComps: step === 'parts' && (v.isComps || (v.isHands && !(s.selKind === 'hand' && s.sel != null))), isHands: v.isHands && step === 'parts' && s.selKind === 'hand' && s.sel != null,
-      diagOpen: !!s.diag, diagLabel: s.diag ? 'Hide diagnostics' : 'Diagnostics', toggleDiag: () => this.setState((x) => ({ diag: !x.diag })), diagCls: s.diag ? 'on' : '',
+      diagOpen: !!s.diag, diagLabel: (s.diag ? CW('clock.hide-diagnostics') : CW('clock.diagnostics')), toggleDiag: () => this.setState((x) => ({ diag: !x.diag })), diagCls: s.diag ? 'on' : '',
       // D43 §4.2: the studio's chrome
       playIcon: s.playing ? '\u275a\u275a' : '\u25b6',
-      addLabel: '\uff0b Add a part\u2026', toggleAdd: () => this.setState({ sel: null, selKind: null, step: 'parts', tab: 'comps' }),
+      addLabel: CW('clock.add-a-part'), toggleAdd: () => this.setState({ sel: null, selKind: null, step: 'parts', tab: 'comps' }),
       fitShort: '', fitDot: '#5d6b78',
       fromScratch: () => this.fromScratch(),
     };
     const short = (t, n) => String(t || '').split(/ · |[.;:\u2014]/).slice(0, n).join(' · ').trim();
     out.dials = (v.dials || []).map((d) => Object.assign({}, d, { short: short(d.blurb, 2) }));
     out.trainOpts = (v.trainOpts || []).map((t) => Object.assign({}, t, { short: short(t.blurb, 1) }));
-    out.timeOpts = (v.timeOpts || []).map((c, i) => Object.assign({}, c, { label: ['Live', '10:09', 'Dates'][i] || c.label, tip: ['The time now', 'The classic 10:09 pose', 'Step through dates to check every window and disc'][i] || '' }));
+    out.timeOpts = (v.timeOpts || []).map((c, i) => Object.assign({}, c, { label: [CW('clock.live'), '10:09', CW('clock.dates')][i] || c.label, tip: [CW('clock.the-time-now'), CW('clock.the-classic-10-09-pose'), CW('clock.step-through-dates-to-check-every')][i] || '' }));
     // Start shows the gallery alone; the dial's own fields belong to the Dial step
     let fields = v.fields;   // the Start view has no builder of its own: the gallery is its whole pane
     // Parts: the add catalogue, with what the dial can and cannot take, and why
     if (ready) {
       const inp = this.stackInput(), rc = inp && window.OrbStack ? window.OrbStack.rowCount(inp) : { rows: 0, cap: 24 };
       const sel0 = (d.comps || []).find((c) => c.id === s.sel), sel = sel0 && sel0.type === 'hand' && sel0.host !== 'dial' ? (d.comps || []).find((c) => c.id === sel0.host) : sel0, onSub = sel && sel.type === 'subdial';
-      const BLURB = { wheel: 'A printed disc under the dial or a sub-dial, for any measure or one digit of it, read through its cutouts', cutout: 'Another window onto the selected wheel: a window, round, arc or slot, joinable into one frame', index: 'A reading line on the glass at the selected wheel\u2019s reading point: a line, a laser, a laser lens, pips or a frame, across that wheel or every ring sharing its centre', hand: 'A pointer on the dial or a sub-dial: hour, minute, seconds, 24-hour, GMT, day, date or month', subdial: 'A small dial of its own: seconds, hours, date, day or month', window: 'A line of text redrawn for each value, in any date format (ddd DD MMM) \u2014 a date, day or month that turns is a Wheel',
-        moon: 'The moon redrawn for each phase \u2014 a realistic sphere, a graphic or neon terminator. A turning moon disc is a Wheel (Shows: Moon phase)', flare: 'Printed or applied text, a logo or a mark', opening: 'A cut through the dial that shows the movement' };
+      const BLURB = { wheel: CW('clock.a-printed-disc-under-the-dial-or-a'), cutout: CW('clock.another-window-onto-the-selected'), index: CW('clock.a-reading-line-on-the-glass-at-the'), hand: CW('clock.a-pointer-on-the-dial-or-a-sub-dial'), subdial: CW('clock.a-small-dial-of-its-own-seconds'), window: CW('clock.a-line-of-text-redrawn-for-each'),
+        moon: CW('clock.the-moon-redrawn-for-each-phase-a'), flare: CW('clock.printed-or-applied-text-a-logo-or-a'), opening: CW('clock.a-cut-through-the-dial-that-shows') };
       const LIVE = { window: 1, moon: 1, hand: 1, wheel: 1 };
-      out.catOpts = (d.noDial ? [{ label: '+ Dial', blurb: 'The dial itself: its surface, colour and art, over the movement', tip: 'Put the dial back', op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat([['hand', 'Hand']].concat(Object.entries(E.COMP_TYPES)).map(([t, label]) => {
-        const why = LIVE[t] && rc.rows + 1 > rc.cap ? 'R6: one more live row would pass the dial\u2019s ' + rc.cap : '';
-        return { label: '+ ' + label + (onSub && t !== 'subdial' && t !== 'opening' ? ' on this sub-dial' : ''), blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
+      out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat([['hand', CW('clock.hand')]].concat(Object.entries(E.COMP_TYPES)).map(([t, label]) => {
+        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap }) : '');
+        return { label: (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: label }) : CW('clock.label', { label: label })), blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
           op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => this.addComp(t) };
       }));
       // Render: does it fit the orb (the verdict is the OS's, theme@1/measure; the pace is
@@ -3851,9 +3862,9 @@ class Component extends DCLogic {
       const V = window.OrbTheme.fit({ rows: rc.rows, cap: rc.cap, want, pace });
       out.badgeText = V.text;
       out.badgeNote = V.note;
-      out.badgeTip = 'The device-pace model\u2019s estimate for this design (the frame rate the orb can paint it at) and the live rows it ships against the dial\u2019s cap. A lifted layer or a large sweeping disc costs pace.';
+      out.badgeTip = CW('clock.the-device-pace-model-s-estimate-for');
       // a sweep's plans still being priced: the rate in hand is a placeholder, not the answer
-      out.fitShort = b && b.pricing ? 'Pricing\u2026' : V.short;
+      out.fitShort = b && b.pricing ? CW('clock.pricing') : V.short;
       out.fitDot = V.color;
       out.badgeFg = V.color; out.badgeBd = V.border; out.badgeBg = V.background;
     }
@@ -3862,9 +3873,9 @@ class Component extends DCLogic {
       const c = this.cfg(), keys = ['glow', 'temp', 'hue', 'hueSat', 'outerLight', 'outerTemp', 'outerHue', 'outerSat', 'wb'];
       const isMood = (vals) => keys.every((k) => +c[k] === +(vals[k] !== undefined ? vals[k] : this.DEF[k]));
       const proto = fields.find((f) => f.isRow) || {};
-      const moodRow = Object.assign({}, proto, { label: 'Mood', valText: '', isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
+      const moodRow = Object.assign({}, proto, { label: CW('clock.mood'), valText: '', isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
         opts: this.MOODS.map(([id, label, vals]) => ({ label, bg: isMood(vals) ? '#1f3a5f' : '#1c2330', bd: isMood(vals) ? '#58a6ff' : '#2b3540', fg: isMood(vals) ? '#e6edf3' : '#e6edf3', pick: () => this.setMood(vals) })) });
-      const moodHead = Object.assign({}, fields.find(head) || proto, { label: 'Lighting', isHead: true, isRow: false });
+      const moodHead = Object.assign({}, fields.find(head) || proto, { label: CW('clock.lighting'), isHead: true, isRow: false });
       fields = [moodHead, moodRow].concat(this.foldRows(fields, 'light', 0));
     }
     // Parts / Arrange: a complication's fields grouped by part — Placement, Shape, Paint
@@ -3875,7 +3886,7 @@ class Component extends DCLogic {
       const PLACE = /^(Host|Angle|Distance|Rotation|Radius|Width|Height|Size|Place it|Offset|Position)\b/;
       const PAINT = /(colou?r|Texture|Vivid|Custom|Shading|Lume|Finish)/i;
       const proto = fields.find((f) => f.isRow) || {};
-      const H = (label) => Object.assign({}, proto, { label, isHead: true, isRow: false });
+      const H = (label) => Object.assign({}, proto, label && typeof label === 'object' ? { label: label.text, key: label.key, tag: label.tag || '' } : { label }, { isHead: true, isRow: false });
       // D43 P5d.2: a face's form and the geometry its hands ride stand in a group of their own, unfolded
       const FORM = /^(Form|Direction|Track angle|Track length|Slot frame|Slot width|Slot shows|Start|Sweep)$/;
       const isForm = (f) => FORM.test(f.label) || (f.isChips && (f.opts || []).some((o) => /Set from the art|Click on the dial/.test(o.label))) || (f.isNote && /^Set from the art/.test(f.note || ''));
@@ -3884,21 +3895,21 @@ class Component extends DCLogic {
         // D43 P5d.3c: a wheel and a cutout lay out their own sections (Form, Figures, Motion), unfolded,
         // under the placement every part shares
         const pl = fields.filter((f) => !f.isHead && /^(Host|Angle|Distance)$/.test(f.label)), rest = fields.filter((f) => pl.indexOf(f) < 0);
-        fields = (pl.length ? [H('Placement')].concat(pl) : []).concat(rest[0] && rest[0].isHead ? [] : [H(selC.type === 'wheel' ? 'Wheel' : selC.type === 'index' ? 'Index' : 'Cutout')]).concat(rest);
+        fields = (pl.length ? [H(CW.label('clock.placement'))].concat(pl) : []).concat(rest[0] && rest[0].isHead ? [] : [H((selC.type === 'wheel' ? CW.label('clock.wheel') : (selC.type === 'index' ? CW.label('clock.index') : CW.label('clock.cutout'))))]).concat(rest);
       } else {
       const form = [], place = [], shape = [], paint = [];
       fields.forEach((f) => { if (f.isHead) shape.push(f); else if (isForm(f)) form.push(f); else if (PLACE.test(f.label)) place.push(f); else if (PAINT.test(f.label)) paint.push(f); else shape.push(f); });
-      fields = [].concat(form.length ? [H('Form')].concat(form) : [],
-                         place.length ? [H('Placement')].concat(place) : [],
-                         shape.length ? [H('Shape')].concat(shape) : [],
-                         paint.length ? [H('Paint')].concat(paint) : []);
+      fields = [].concat(form.length ? [H(CW.label('clock.form'))].concat(form) : [],
+                         place.length ? [H(CW.label('clock.placement'))].concat(place) : [],
+                         shape.length ? [H(CW.label('clock.shape'))].concat(shape) : [],
+                         paint.length ? [H(CW.label('clock.paint'))].concat(paint) : []);
       }
       if (nameRow) fields = [nameRow].concat(fields);
     }
     // Hands: each panel reads Shape, Paint, Motion; the artwork upload folds behind its own toggle
     if (Array.isArray(v.handRows)) out.handRows = v.handRows.map((h) => {
       const key = 'art:' + h.anchor, open = !!(s.more || {})[key] || !!h.hasArt;
-      return Object.assign({}, h, { artOpen: open, artToggleLabel: open ? 'Hide artwork' : 'Artwork \u00b7 use your own PNG or SVG',
+      return Object.assign({}, h, { artOpen: open, artToggleLabel: (open ? CW('clock.hide-artwork') : CW('clock.artwork-use-your-own-png-or-svg')),
         toggleArt: () => this.setState((x) => ({ more: { ...(x.more || {}), [key]: !open } })) });
     });
     // D43 §4.2: the inspector names what it shows — the selection, or the step's view
@@ -3912,15 +3923,15 @@ class Component extends DCLogic {
     // kind of part, so a sub-dial opens where the last sub-dial was left)
     if ((selHand && step === 'parts') || (selComp && s.tab === 'comps')) fields = this.foldSections(fields, selHand ? 'hand' : selComp.type);
     out.hasSelAny = s.sel != null || s.selKind != null;
-    if (s.selKind === 'comp' && selComp) { out.inspKind = (E.COMP_TYPES && E.COMP_TYPES[selComp.type]) || 'Complication'; out.inspTitle = v.selTitle || out.inspKind; }
-    else if (selHand) { out.inspKind = 'Hand'; out.inspTitle = selHand.label; }
-    else if (s.selKind === 'dial') { out.inspKind = 'Dial'; out.inspTitle = out.dialName || 'Dial'; }
-    else if (s.selKind === 'move' && (s.tab === 'move' || s.tab === 'insides')) { out.inspKind = 'Movement'; out.inspTitle = s.sel === 'movement' ? 'Clock insides' : 'Geartrain'; }
-    else { out.inspKind = st[1]; out.inspTitle = step === 'start' ? 'Start a theme' : step === 'render' ? 'Render' : (this.SUBLABEL[s.tab] || st[1]); }
+    if (s.selKind === 'comp' && selComp) { out.inspKind = (E.COMP_TYPES && E.COMP_TYPES[selComp.type] ? CW('comp.' + selComp.type) : '') || CW('clock.complication'); out.inspTitle = v.selTitle || out.inspKind; }
+    else if (selHand) { out.inspKind = CW('clock.hand'); out.inspTitle = selHand.label; }
+    else if (s.selKind === 'dial') { out.inspKind = CW('clock.dial'); out.inspTitle = out.dialName || CW('clock.dial'); }
+    else if (s.selKind === 'move' && (s.tab === 'move' || s.tab === 'insides')) { out.inspKind = CW('clock.movement'); out.inspTitle = (s.sel === 'movement' ? CW('clock.clock-insides') : CW('clock.geartrain')); }
+    else { out.inspKind = st[1]; out.inspTitle = step === 'start' ? CW('clock.start-a-theme') : step === 'render' ? CW('clock.render') : (this.SUBLABEL[s.tab] || st[1]); }
     // owner, 2026-11-06: the dial is a part too, and may go (the movement then shows whole)
     const selDial = s.selKind === 'dial' && ready && !d.noDial;
     out.hasDel = !!((s.selKind === 'comp' && selComp) || selHand || selDial);
-    out.delLabel = selComp ? ((E.COMP_TYPES && E.COMP_TYPES[selComp.type]) || 'part').toLowerCase() : selHand ? 'hand' : selDial ? 'the dial' : '';
+    out.delLabel = selComp ? ((E.COMP_TYPES && E.COMP_TYPES[selComp.type] ? CW('comp.' + selComp.type) : '') || CW('clock.part')).toLowerCase() : (selHand ? CW('clock.hand-2') : (selDial ? CW('clock.the-dial') : ''));
     out.delSel = () => { if (selComp) this.delComp(selComp.id); else if (selHand) this.delComp(s.sel); else if (selDial) this.setDial(false); };
     out.fields = fields.map((f) => (f && f.isRow ? Object.assign({}, f, { rowCls: f.isRange ? '' : 'wide' }) : f));
     const R = Object.assign(v, out);
@@ -3946,9 +3957,9 @@ class Component extends DCLogic {
     return {
       studioTool: { play: { icon: R.playIcon, label: R.playLabel, on: R.toggle }, time: R.timeOpts,
         render: R.renderOpts, wipe: R.isCompare ? { value: R.wipeVal, on: R.setWipe } : null },
-      studioLayers: { title: 'Layers', rows: R.stackRows, warnings: R.stackWarns,
-        cap: { text: R.stackCapShort, color: R.stackCapFg, tip: 'R6: the live rows the bake ships (hands and their shadow twins, the discs\u2019 value rows, the carriage) against the dial\u2019s cap' },
-        add: { label: R.addLabel, on: R.toggleAdd, tip: 'Open the parts catalogue on the right: hands, sub-dials, windows, a moon, openings, flares' } },
+      studioLayers: { title: CW('clock.layers'), rows: R.stackRows, warnings: R.stackWarns,
+        cap: { text: R.stackCapShort, color: R.stackCapFg, tip: CW('clock.r6-the-live-rows-the-bake-ships') },
+        add: { label: R.addLabel, on: R.toggleAdd, tip: CW('clock.open-the-parts-catalogue-on-the') } },
       studioFields: { fields: R.fields },
     };
   }
@@ -3961,9 +3972,8 @@ class Component extends DCLogic {
      * the appendix, because the frame stepper really does cycle bank samples. */
     const s = this.state, HB = this.budget(), F = HB.fps, DEV = HB.dev.pace, B = this.B, pad = (n) => String(n).padStart(2, '0'), c0 = this.cfg();
     // the rate a label quotes: a plan's hands and gears, else the pace against the bank's tempo
-    const rateTxt = HB.dev.planned ? DEV + ' fps' + (HB.dev.gears && HB.dev.gears !== DEV ? ' \u00b7 gears ' + HB.dev.gears : '')
-      : (DEV < F ? '~' + DEV + ' fps \u00b7 bank ' + F : F + ' fps');
-    const PRC = HB.pricing ? ' \u00b7 pricing\u2026' : '';   // until the live plans land, the rate is a placeholder
+    const rateTxt = (HB.dev.planned ? (HB.dev.gears && HB.dev.gears !== DEV ? CW('clock.dev-fps-gears-gears', { dev: DEV, gears: HB.dev.gears }) : CW('clock.dev-fps', { dev: DEV })) : (DEV < F ? CW('clock.dev-fps-bank-f', { dev: DEV, f: F }) : CW('clock.f-fps', { f: F })));
+    const PRC = (HB.pricing ? CW('clock.pricing-2') : '');   // until the live plans land, the rate is a placeholder
     const stop = (fn) => () => this.setState((st) => ({ playing: false, frame: fn(st.frame) }));
     const E = window.WatchEngine, ready = !!(this.ready && E);
     const PR = ready ? this.preset() : null, D = ready ? this.design() : { comps: [], centre: {} };
@@ -3973,28 +3983,28 @@ class Component extends DCLogic {
     const subs = D.comps.filter((c) => c.type === 'subdial');
     // a part's number: its place among the parts, hands left out, as the Parts list counts them
     const num = (cid) => D.comps.filter((c) => c.type !== 'hand').findIndex((c) => c.id === cid) + 1;
-    const compTitle = (c) => !ready ? '' : c.type === 'wheel' || c.type === 'cutout' || c.type === 'index' ? (window.OrbStack ? window.OrbStack.compTitle(c, E) : c.type) : c.type === 'subdial' ? (c.form === 'slider' ? 'Subdial · slider' : 'Subdial') : c.type === 'window' ? E.SHOWS[c.shows] + ' window' : c.type === 'moon' ? 'Moon phase' : c.type === 'flare' ? 'Flare · ' + (E.FLARE_ICONS[c.icon] || '') : c.show === 'balance' ? 'Escapement opening' : 'Opening';
+    const compTitle = (c) => !ready ? '' : c.type === 'wheel' || c.type === 'cutout' || c.type === 'index' ? (window.OrbStack ? window.OrbStack.compTitle(c, E) : c.type) : (c.type === 'subdial' ? (c.form === 'slider' ? CW('clock.subdial-slider') : CW('clock.subdial')) : (c.type === 'window' ? CW('clock.shows-window', { shows: E.SHOWS[c.shows] }) : (c.type === 'moon' ? CW('clock.moon-phase') : (c.type === 'flare' ? CW('clock.flare-icon', { icon: E.FLARE_ICONS[c.icon] || '' }) : c.show === 'balance' ? CW('clock.escapement-opening') : CW('clock.opening')))));
     // a part's name: the author's own, else a default unique on the dial (stack.js partName)
     const partName = (c) => (!c ? '' : window.OrbStack ? window.OrbStack.partName(c, D.comps, E) : compTitle(c));
     const nameOf = (cid) => partName(D.comps.find((c) => c.id === cid));
-    const hostName = (h) => (!h || h === 'dial' ? 'dial' : h === 'plate' ? 'movement plate' : nameOf(h));
+    const hostName = (h) => (!h || h === 'dial' ? 'dial' : h === 'plate' ? CW('clock.movement-plate') : nameOf(h));
     // the selected complication: a hand is a comp too (D43 P5c), but it has its own panel
     const sel = s.selKind !== 'hand' && s.selKind !== 'dial' && s.selKind !== 'move' ? D.comps.find((c) => c.id === s.sel && c.type !== 'hand') : null;
     const feats = ready ? E.features(s.train) : [];
     const opt = (obj) => Object.entries(obj).map(([v, label]) => ({ v, label }));
     /* The inspector's field builders are the OS's (studio@1 fieldKit, theme-editor-kit-plan K7).
      * The clock says where a half-typed colour is kept (per selection), how to redraw, and which
-     * choice of a select means "follow the source": "Same as dial" / "Match dial" follow the
+     * choice of a select means "follow the source": the options marked k: 'match' follow the
      * dial, "Default…" the hand defaults. Its swatches are its own dial colours. */
     this._drafts = this._drafts || {};
     const K = window.OrbStudio.fieldKit({ drafts: this._drafts, refresh: () => this.forceUpdate(), scope: () => s.sel || 'dial',
-      inherit: [{ re: /^(Same as dial|Match dial)/, src: 'the dial' }, { re: /^Default\b/, src: 'the defaults' }] });
+      inherit: [{ k: ['match'], src: CW('clock.the-dial') }, { k: ['default'], src: CW('clock.the-defaults') }] });
     const { mark, mk, linkOf, H, Rg, Sl, Ch, Nt, Co, Tx, Fi } = K;
     this._K = K;
     const isHexColor = (v) => /^#[0-9a-f]{6}$/i.test(String(v || ''));
     const Sw = (label, value, keys, onv, extra) => K.Sw(label, value,
       keys.map((k) => ({ k, label: E.COLOR_NAMES[k], bg: 'linear-gradient(135deg,' + E.DIAL_COLORS[k][0] + ',' + E.DIAL_COLORS[k][1] + ')' })), onv,
-      extra, (o) => (/Match dial/.test(o.label) ? 'match' : o.label));
+      extra, (o) => (o.k === 'match' ? 'match' : o.label));
     const T = ready ? E.TRAINS[s.train] : null;
 
     const selFields = [];
@@ -4010,324 +4020,313 @@ class Component extends DCLogic {
       if (isIx) {
         const wheels = D.comps.filter((c) => c.type === 'wheel' && c.shows !== 'moon' && c.form !== 'barrel'), hw = D.comps.find((c) => c.id === sel.host) || {};
         const li = ((fc && fc.lay && fc.lay.indexes) || []).find((q) => String(q.id) === String(sel.id));
-        Sx('Wheel', 'host', wheels.map((c) => ({ v: c.id, label: partName(c) })));
-        Cx('Style', 'istyle', opt(E.INDEX_STYLES), 'laser');
-        Cx('Spans', 'span', opt(E.INDEX_SPANS), 'all');
-        selFields.push(Co('Colour', sel.color, set('color'), 'Wheel accent'));
-        R('Thickness', 'thick', 0.5, 6, 0.1, (v) => v + ' px', 2);
+        Sx(CW.label('clock.wheel'), 'host', wheels.map((c) => ({ v: c.id, label: partName(c) })));
+        Cx(CW.label('clock.style'), 'istyle', opt(E.INDEX_STYLES), 'laser');
+        Cx(CW.label('clock.spans'), 'span', opt(E.INDEX_SPANS), 'all');
+        selFields.push(Co(CW.label('clock.colour'), sel.color, set('color'), CW('clock.wheel-accent')));
+        R(CW.label('clock.thickness'), 'thick', 0.5, 6, 0.1, (v) => CW('clock.v-px', { v: v }), 2);
         const st = sel.istyle || 'laser';
-        R('Glow', 'glow', 0, 1, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'none'), st === 'line' || st === 'frame' ? 0 : 1);
-        if (st === 'lens' || st === 'frame') R('Width', 'iw', 2, 40, 0.5, (v) => v * 2 + ' px across', li ? Math.round(Math.max(10, (li.r1 - li.r0) * 0.07) * 2) / 2 : 10);
-        R('Overrun', 'over', 0, 30, 0.5, (v) => v + ' px past the rings', 4);
-        selFields.push(Nt('', 'Stands where ' + (partName(hw) || 'its wheel') + ' reads (' + (hw.read != null ? +hw.read : 90) + '°): turn the wheel’s Reads at to move it, and every ring it spans with it. Painted on the glass, it is part of the one still crystal layer on the orb: no cost per frame.'));
+        R(CW.label('clock.glow'), 'glow', 0, 1, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'none'), st === 'line' || st === 'frame' ? 0 : 1);
+        if (st === 'lens' || st === 'frame') R(CW.label('clock.width'), 'iw', 2, 40, 0.5, (v) => CW('clock.v-px-across', { v: v * 2 }), li ? Math.round(Math.max(10, (li.r1 - li.r0) * 0.07) * 2) / 2 : 10);
+        R(CW.label('clock.overrun'), 'over', 0, 30, 0.5, (v) => CW('clock.v-px-past-the-rings', { v: v }), 4);
+        selFields.push(Nt('', CW('clock.stands-where-partname-reads-value', { partname: partName(hw) || CW('clock.its-wheel'), value: hw.read != null ? +hw.read : 90 })));
       } else if (cut) {
         const wheels = D.comps.filter((c) => c.type === 'wheel'), mates = D.comps.filter((c) => c.type === 'cutout' && c.id !== sel.id);
-        Sx('Wheel', 'host', wheels.map((c) => ({ v: c.id, label: partName(c) })));
+        Sx(CW.label('clock.wheel'), 'host', wheels.map((c) => ({ v: c.id, label: partName(c) })));
         const hw = D.comps.find((c) => c.id === sel.host) || {};
         /* P5d.3h: a moon wheel's cutout is locked to its disc -- the wheel's size, its moons and its
          * Opening faces place and turn it -- so it offers only how wide it opens and its frame */
         if (hw.shows === 'moon') {
-          Sx('Frame', 'style', opt(E.COMP_STYLES.cutout));
-          selFields.push(Nt('', 'Locked to its moon disc, its opening the disc itself: size the disc and its moons, and turn where it opens, on the moon wheel.'));
+          Sx(CW.label('clock.frame'), 'style', opt(E.COMP_STYLES.cutout));
+          selFields.push(Nt('', CW('clock.locked-to-its-moon-disc-its-opening')));
         } else {
-        if (hw.form !== 'barrel') R('Along the figures at', 'at', 0, 359, 1, (v) => v + '\u00b0', hw.read != null ? +hw.read : 90);
-        R('Move across', 'dx', -120, 120, 0.5, (v) => v + ' px', 0);
-        R('Move down', 'dy', -120, 120, 0.5, (v) => v + ' px', 0);
-        if (hw.form !== 'barrel') Cx('Lies', 'lie', opt(E.CUT_LIES), 'auto');
-        R('Turn', 'rot', -180, 180, 1, (v) => (v ? v + '\u00b0 more' : 'none more'), 0);
+        if (hw.form !== 'barrel') R(CW.label('clock.along-the-figures-at'), 'at', 0, 359, 1, (v) => v + '\u00b0', hw.read != null ? +hw.read : 90);
+        R(CW.label('clock.move-across'), 'dx', -120, 120, 0.5, (v) => CW('clock.v-px', { v: v }), 0);
+        R(CW.label('clock.move-down'), 'dy', -120, 120, 0.5, (v) => CW('clock.v-px', { v: v }), 0);
+        if (hw.form !== 'barrel') Cx(CW.label('clock.lies'), 'lie', opt(E.CUT_LIES), 'auto');
+        R(CW.label('clock.turn'), 'rot', -180, 180, 1, (v) => ((v ? CW('clock.v-more', { v: v }) : CW('clock.none-more'))), 0);
         // P5d.3e: a cutout the wheel does not back all the way round opens onto the movement
         const lw = ((fc && fc.lay && fc.lay.wheels) || []).find((q) => String(q.id) === String(sel.host));
         const lh = lw ? lw.holes[lw.cut.findIndex((q) => String(q.id) === String(sel.id))] : null;
         // always a row, so a warning arriving mid-drag never moves the slider out from under the pointer
-        if (lh) selFields.push(Nt('', lh.uncovered ? '\u26a0 This cutout runs past its ' + (lw.form === 'ring' ? 'ring\u2019s band' : 'disc') + ': the movement shows through the part the wheel does not cover. Shrink it, move it back onto the figures, or grow the wheel.' : 'Backed by its wheel all the way round.'));
+        if (lh) selFields.push(Nt('', (lh.uncovered ? (lw.form === 'ring' ? CW('clock.this-cutout-runs-past-its-ring-s') : CW('clock.this-cutout-runs-past-its-disc-the')) : CW('clock.backed-by-its-wheel-all-the-way'))));
         const aligned = (sel.at == null || +sel.at === (hw.read != null ? +hw.read : 90)) && !(+sel.dx) && !(+sel.dy) && !(+sel.rot) && (!sel.lie || sel.lie === 'auto');
-        selFields.push(Ch('Align', aligned ? 'on' : '', [{ v: 'on', label: aligned ? 'On the figures' : 'Align to the figures' }], () => this.setComp(sel.id, { at: hw.read != null ? +hw.read : 90, dx: 0, dy: 0, rot: 0, lie: 'auto' })));
+        selFields.push(Ch(CW.label('clock.align'), aligned ? 'on' : '', [{ v: 'on', label: (aligned ? CW('clock.on-the-figures') : CW('clock.align-to-the-figures')) }], () => this.setComp(sel.id, { at: hw.read != null ? +hw.read : 90, dx: 0, dy: 0, rot: 0, lie: 'auto' })));
         // the moon shape is a moon wheel's, given automatically; a window, round, arc or slot here
-        Cx('Shape', 'shape', [{ v: 'window', label: 'Window' }, { v: 'round', label: 'Round' }, { v: 'arc', label: 'Arc' }, { v: 'slot', label: 'Slot' }], 'window');
-        if (sel.shape === 'arc') R('Arc', 'span', 6, 180, 1, (v) => v + '\u00b0', 36);
-        else R('Width', 'w', 0, 120, 0.5, (v) => (v ? v + 'px' : 'auto'), 0);   // an arc's width is its sweep
-        R('Height', 'h', 0, 80, 0.5, (v) => (v ? v + 'px' : 'auto'), 0);
-        Sx('Frame', 'style', opt(E.COMP_STYLES.cutout));
-        if (!sel.shape || sel.shape === 'window' || sel.shape === 'round') Cx('Magnifier', 'lens', opt(E.LENSES), 'none');
-        selFields.push(Sl('Join with', sel.join || '', [{ v: '', label: 'Nothing \u00b7 its own frame' }].concat(mates.map((c) => ({ v: c.id, label: partName(c) + ' on ' + nameOf(c.host) }))), (v) => this.setComp(sel.id, { join: v || undefined })));
-        if (sel.join) Cx('Centre bar', 'bar', [{ v: true, label: 'Bar between' }, { v: false, label: 'No bar' }], true);
+        Cx(CW.label('clock.shape'), 'shape', [{ v: 'window', label: CW('clock.window') }, { v: 'round', label: CW('clock.round') }, { v: 'arc', label: CW('clock.arc') }, { v: 'slot', label: CW('clock.slot') }], 'window');
+        if (sel.shape === 'arc') R(CW.label('clock.arc'), 'span', 6, 180, 1, (v) => v + '\u00b0', 36);
+        else R(CW.label('clock.width'), 'w', 0, 120, 0.5, (v) => (v ? v + 'px' : 'auto'), 0);   // an arc's width is its sweep
+        R(CW.label('clock.height'), 'h', 0, 80, 0.5, (v) => (v ? v + 'px' : 'auto'), 0);
+        Sx(CW.label('clock.frame'), 'style', opt(E.COMP_STYLES.cutout));
+        if (!sel.shape || sel.shape === 'window' || sel.shape === 'round') Cx(CW.label('clock.magnifier'), 'lens', opt(E.LENSES), 'none');
+        selFields.push(Sl(CW.label('clock.join-with'), sel.join || '', [{ v: '', label: CW('clock.nothing-its-own-frame') }].concat(mates.map((c) => ({ v: c.id, label: CW('clock.partname-on-nameof', { partname: partName(c), nameof: nameOf(c.host) }) }))), (v) => this.setComp(sel.id, { join: v || undefined })));
+        if (sel.join) Cx(CW.label('clock.centre-bar'), 'bar', [{ v: true, label: CW('clock.bar-between') }, { v: false, label: CW('clock.no-bar') }], true);
         }
       }
-      if (sel.type !== 'subdial' && !follow && !cut) Sx('Host', 'host', [{ v: 'dial', label: 'Main dial' }, ...(sel.type === 'flare' ? [{ v: 'plate', label: 'Movement plate · seen through openings' }] : []), ...subs.map((q) => ({ v: q.id, label: partName(q) }))]);
-      if (follow && tr.by && tr.by !== sel.id) selFields.push(K.Rd('Angle', 'Riding on the balance — the train is aimed by ' + nameOf(tr.by)));
-      else if (!cut) R(follow ? 'Angle · train' : 'Angle', 'angle', 0, 359, 1, (v) => v + '°');
-      if (!follow && !cut) R('Distance', 'dist', 0, 220, 0.5, (v) => v + 'px');
-      if (sel.type === 'opening') Sx('Shape', 'shape', opt(E.SHAPES));
+      if (sel.type !== 'subdial' && !follow && !cut) Sx(CW.label('clock.host'), 'host', [{ v: 'dial', label: CW('clock.main-dial') }, ...(sel.type === 'flare' ? [{ v: 'plate', label: CW('clock.movement-plate-seen-through-openings') }] : []), ...subs.map((q) => ({ v: q.id, label: partName(q) }))]);
+      if (follow && tr.by && tr.by !== sel.id) selFields.push(K.Rd(CW.label('clock.angle'), CW('clock.riding-on-the-balance-the-train-is', { nameof: nameOf(tr.by) })));
+      else if (!cut) R((follow ? CW.label('clock.angle-train') : CW.label('clock.angle')), 'angle', 0, 359, 1, (v) => v + '°');
+      if (!follow && !cut) R(CW.label('clock.distance'), 'dist', 0, 220, 0.5, (v) => v + 'px');
+      if (sel.type === 'opening') Sx(CW.label('clock.shape'), 'shape', opt(E.SHAPES));
       if (sel.type === 'flare') {
-        selFields.push(Sl('Kind', String(sel.icon ?? ''), opt(E.FLARE_ICONS), (v) => this.setComp(sel.id, v === 'datetext' && sel.icon !== 'datetext' ? { icon: v, size: Math.min(+sel.size || 16, 8) } : { icon: v })));
+        selFields.push(Sl(CW.label('clock.kind'), String(sel.icon ?? ''), opt(E.FLARE_ICONS), (v) => this.setComp(sel.id, v === 'datetext' && sel.icon !== 'datetext' ? { icon: v, size: Math.min(+sel.size || 16, 8) } : { icon: v })));
         if (sel.icon === 'datetext') {
-          selFields.push(Tx('Format', sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
-          Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
+          selFields.push(Tx(CW.label('clock.format'), sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
+          Cx(CW.label('clock.case'), 'fcase', [{ v: 'upper', label: CW('clock.upper') }, { v: 'asis', label: CW('clock.as-written') }, { v: 'lower', label: 'lower' }], 'upper');
           // clock-text: along a line or round the dial, and how the orb gets the words
-          selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          selFields.push(Ch(CW.label('clock.line'), sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: CW('clock.straight') }, { v: 'arc', label: CW('clock.round-the-dial') }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
           // a glow baked into the words' images (clock-text ruling 5): colour, softness, strength
           {
             const gw = sel.glow || null, putG = (patch) => this.setComp(sel.id, { glow: patch === null ? undefined : Object.assign({ color: (gw && gw.color) || '#fff6c8', blur: (gw && gw.blur) || 3 }, gw || {}, patch) });
-            selFields.push(Co('Glow', gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), 'None', null, { none: true, noAuto: true }));
-            if (gw) selFields.push(Rg('Glow softness', +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), (+gw.blur || 3) + ' px'),
-              Rg('Glow strength', gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
-              Nt('', 'Baked into the words\u2019 images: the orb draws no glow, the images are larger (see the bake\u2019s size).'));
+            selFields.push(Co(CW.label('clock.glow'), gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), CW('clock.none'), null, { none: true, noAuto: true }));
+            if (gw) selFields.push(Rg(CW.label('clock.glow-softness'), +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), CW('clock.value-px', { value: +gw.blur || 3 })),
+              Rg(CW.label('clock.glow-strength'), gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+              Nt('', CW('clock.baked-into-the-words-images-the-orb')));
           }
           {
             const P = E.dt.plan(Object.assign({}, sel));
             const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
-            selFields.push(Nt('', P.mode === 'fixed'
-              ? 'Baked as ' + n + ' small images, one per value (numbers by digit); the orb shows the right one when the day changes.'
-              : 'Written by the orb from its own glyphs when the line changes' + (P.secs ? ' (every second)' : P.time ? ' (every minute)' : ' (once a day)') + '; letters outside A-Z, a-z, 0-9 and common punctuation show as ?.'));
+            selFields.push(Nt('', (P.mode === 'fixed' ? CW('clock.baked-as-n-small-images-one-per', { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
           }
-          selFields.push(K.Rd('Preview', E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt('Tokens', 'YYYY YY · MMMM MMM MM M · DD D Do · DDDD DDD (day of year) · dddd ddd dd · d E (weekday no.) · WW W (ISO week) · Q · strftime: %Y %y %B %b %m %d %-d %e %j %A %a %u %V %U · [text] stays literal'));
+          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')));
         }
         if (sel.icon === 'text' || sel.icon === 'arctext' || sel.icon === 'datetext') {
-          if (sel.icon !== 'datetext') selFields.push(Tx('Text', sel.text, set('text')));
-          selFields.push(Sl('Typeface', sel.font || 'dial', [{ v: 'dial', label: 'Default' }, ...opt(E.TYPEFACES)], (v) => this.setComp(sel.id, { font: v === 'dial' ? undefined : v })));
-          Cx('Weight', 'weight', [{ v: 'bold', label: 'Bold' }, { v: 'regular', label: 'Regular' }, { v: 'italic', label: 'Italic' }], 'bold');
-          R('Letter spacing', 'spacing', 0, 1, 0.02, (v) => v.toFixed(2), 0);
+          if (sel.icon !== 'datetext') selFields.push(Tx(CW.label('clock.text'), sel.text, set('text')));
+          selFields.push(Sl(CW.label('clock.typeface'), sel.font || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], (v) => this.setComp(sel.id, { font: v === 'dial' ? undefined : v })));
+          Cx(CW.label('clock.weight'), 'weight', [{ v: 'bold', label: CW('clock.bold') }, { v: 'regular', label: CW('clock.regular') }, { v: 'italic', label: CW('clock.italic') }], 'bold');
+          R(CW.label('clock.letter-spacing'), 'spacing', 0, 1, 0.02, (v) => v.toFixed(2), 0);
         }
         if (sel.icon === 'image') {
-          selFields.push(Fi('Image', (e) => {
+          selFields.push(Fi(CW.label('clock.image'), (e) => {
             const file = e.target.files && e.target.files[0]; if (!file) return;
-            this.pickArt(file, partName(sel) + ' art', (id) => this.setComp(sel.id, { img: id }));
+            this.pickArt(file, CW('clock.partname-art', { partname: partName(sel) }), (id) => this.setComp(sel.id, { img: id }));
           }, sel.img && E.assetReady(sel.img) ? 'loaded' : sel.img ? 'missing' : '', 'image/png,image/svg+xml',
-            (pk) => this.pickLibraryArt(pk, partName(sel) + ' art', (id) => this.setComp(sel.id, { img: id }))));
+            (pk) => this.pickLibraryArt(pk, CW('clock.partname-art', { partname: partName(sel) }), (id) => this.setComp(sel.id, { img: id }))));
           const fa = sel.img && E.assetGet(sel.img);
           // the old wording promised the upload was gone at reload; it persists now, so
           // the line states what actually governs: the asset store, and the bundle
-          selFields.push(Nt('', fa
-            ? fa.name + ' · ' + fa.kind + ' · ' + fa.w + '×' + fa.h + ' source · ' + Math.round(fa.dataUrl.length / 1024) + ' KB · held in this browser and shipped in sources/ with the kit'
-            : sel.img ? 'That reference has no bytes in this browser — open the library entry or theme that carries it.'
-              : 'PNG or SVG. Colour Auto keeps the image’s own colours. The image travels in the library entry and inside every theme baked from this watch. The device reads a PNG rotated without antialiasing, so author it at final size.'));
-          if (fa) selFields.push(mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'x', label: 'Remove image', bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.setComp(sel.id, { img: undefined }) }] }));
+          selFields.push(Nt('', (fa ? CW('clock.name-kind-w-h-source-dataurls-kb', { name: fa.name, kind: fa.kind, w: fa.w, h: fa.h, dataurls: Math.round(fa.dataUrl.length / 1024) }) : (sel.img ? CW('clock.that-reference-has-no-bytes-in-this') : CW('clock.png-or-svg-colour-auto-keeps-the')))));
+          if (fa) selFields.push(mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'x', label: CW('clock.remove-image'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.setComp(sel.id, { img: undefined }) }] }));
         }
       }
-      if (!cut && sel.type !== 'wheel' && (sel.type !== 'opening' && !(sel.type === 'flare' && sel.icon === 'arctext') || (sel.shape && sel.shape !== 'circle'))) R('Rotation', 'rot', -180, 180, 1, (v) => v + '°');
+      if (!cut && sel.type !== 'wheel' && (sel.type !== 'opening' && !(sel.type === 'flare' && sel.icon === 'arctext') || (sel.shape && sel.shape !== 'circle'))) R(CW.label('clock.rotation'), 'rot', -180, 180, 1, (v) => v + '°');
       const sr = E.SIZE_RANGE[sel.type];
-      if (!cut && sel.type !== 'wheel') R(sel.type === 'window' ? 'Text size' : sel.type === 'flare' ? (sel.bg && sel.bg !== 'none' ? 'Overall size' : 'Size') : 'Radius', 'size', sr[0], sr[1], sr[2], (v) => (sel.type === 'window' ? v.toFixed(2) + '×' : v + 'px'));
-      if (sel.type === 'window') { R('Width', 'ww', 0.5, 3, 0.05, (v) => v.toFixed(2) + '×', 1); R('Height', 'wh', 0.5, 3, 0.05, (v) => v.toFixed(2) + '×', 1);
-        if (sel.wshape === 'circle') selFields.push(Nt('', 'At equal Width and Height the round aperture takes the longer side as its diameter. Pull the two apart and the round opening becomes a true ellipse: half of each is a radius, so the aperture can stand taller than wide.')); }
+      if (!cut && sel.type !== 'wheel') R((sel.type === 'window' ? CW('clock.text-size') : (sel.type === 'flare' ? (sel.bg && sel.bg !== 'none' ? CW('clock.overall-size') : CW('clock.size')) : CW('clock.radius'))), 'size', sr[0], sr[1], sr[2], (v) => (sel.type === 'window' ? v.toFixed(2) + '×' : v + 'px'));
+      if (sel.type === 'window') { R(CW.label('clock.width'), 'ww', 0.5, 3, 0.05, (v) => v.toFixed(2) + '×', 1); R(CW.label('clock.height'), 'wh', 0.5, 3, 0.05, (v) => v.toFixed(2) + '×', 1);
+        if (sel.wshape === 'circle') selFields.push(Nt('', CW('clock.at-equal-width-and-height-the-round'))); }
       // a rendered moon offers the moons that are drawn per phase; the turning disc is the moon wheel's
-      if (!cut && sel.type !== 'wheel') Sx('Style', 'style', sel.type === 'moon' ? opt(E.COMP_STYLES.moon).filter((o) => ['sphere', 'graphic', 'neon'].includes(o.v)) : opt(E.COMP_STYLES[sel.type]));
+      if (!cut && sel.type !== 'wheel') Sx(CW.label('clock.style'), 'style', sel.type === 'moon' ? opt(E.COMP_STYLES.moon).filter((o) => ['sphere', 'graphic', 'neon'].includes(o.v)) : opt(E.COMP_STYLES[sel.type]));
       /* D43 P5d.3: a wheel -- what it shows (or one digit of it), how it turns, how it looks */
       if (sel.type === 'wheel') {
         const sh = sel.shows || 'date', moon = sh === 'moon', numeric = ['date', 'month', 'hour', 'hours24', 'minute', 'second', 'year'].includes(sh);
         const fw = ((fc && fc.lay && fc.lay.wheels) || []).find((q) => String(q.id) === String(sel.id));
-        const mmOf = (px) => ' \u00b7 ' + E.pxMm(px).toFixed(1) + ' mm';
+        const mmOf = (px) => CW('clock.value-mm', { value: E.pxMm(px).toFixed(1) });
         /* P2 (D43 §5.3, ruling 3): a turning wheel ships as a row, undithered unless it asks; auto
          * asks for a gradient face (gradient or sunray finish, the moon). A snapping wheel ships
          * still plates, dithered like the dial, so it has nothing to choose. */
         const ditherRow = () => {
           const G = window.GorbBake; if (!G || !G.wheelTurns3) return;
-          if (!G.wheelTurns3(sel)) { selFields.push(Nt('Dither', 'Snaps between figures, so it ships still plates: dithered like the dial, nothing to set.')); return; }
+          if (!G.wheelTurns3(sel)) { selFields.push(Nt(CW.label('clock.dither'), CW('clock.snaps-between-figures-so-it-ships'))); return; }
           const auto = G.wheelDither3(Object.assign({}, sel, { dither: 'auto' }));
-          Cx('Dither', 'dither', [{ v: 'auto', label: 'Auto \u00b7 ' + (auto ? 'on' : 'off') }, { v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], 'auto');
-          selFields.push(Nt('', 'It turns as a row: dithered, its gradients hold on the glass but the grain turns with it; plain, a gradient bands. Check it in Render \u2192 Panel.'));
+          Cx(CW.label('clock.dither'), 'dither', [{ v: 'auto', label: (auto ? CW('clock.auto-on') : CW('clock.auto-off')) }, { v: 'on', label: CW('clock.on') }, { v: 'off', label: CW('clock.off') }], 'auto');
+          selFields.push(Nt('', CW('clock.it-turns-as-a-row-dithered-its')));
         };
-        Sx('Shows', 'shows', opt(E.WHEEL_SHOWS));
+        Sx(CW.label('clock.shows'), 'shows', opt(E.WHEEL_SHOWS));
         // a year reads by digit (its four rings); the other numbers whole, or their tens or units
-        if (numeric) Cx('Digit', 'digit', (sh === 'year' ? [] : [{ v: 'whole', label: 'Whole' }]).concat(sh === 'year' ? [{ v: 'thousands', label: 'Thousands' }, { v: 'hundreds', label: 'Hundreds' }] : [])
-          .concat([{ v: 'tens', label: 'Tens' }, { v: 'units', label: 'Units' }]), sh === 'year' ? 'units' : 'whole');
-        if (sel.digit === 'tens') Cx('Zero', 'blank0', [{ v: false, label: 'Print 0' }, { v: true, label: 'Leave blank' }], false);
+        if (numeric) Cx(CW.label('clock.digit'), 'digit', (sh === 'year' ? [] : [{ v: 'whole', label: CW('clock.whole') }]).concat(sh === 'year' ? [{ v: 'thousands', label: CW('clock.thousands') }, { v: 'hundreds', label: CW('clock.hundreds') }] : [])
+          .concat([{ v: 'tens', label: CW('clock.tens') }, { v: 'units', label: CW('clock.units') }]), sh === 'year' ? 'units' : 'whole');
+        if (sel.digit === 'tens') Cx(CW.label('clock.zero'), 'blank0', [{ v: false, label: CW('clock.print-0') }, { v: true, label: CW('clock.leave-blank') }], false);
         if (!moon) {
-          selFields.push(Object.assign(Nt('', ''), { label: 'Form', isHead: true, isNote: false, isRow: false }));
-          Cx('Form', 'form', opt(E.WHEEL_FORMS), 'disc');
+          selFields.push(Object.assign(Nt('', ''), { label: CW('clock.form'), isHead: true, isNote: false, isRow: false }));
+          Cx(CW.label('clock.form'), 'form', opt(E.WHEEL_FORMS), 'disc');
           const form = sel.form || 'disc', r = fw ? fw.r : +sel.size || 40;
-          R(form === 'barrel' ? 'Drum radius' : 'Outer diameter', 'size', 10, 230, 0.5, (v) => (form === 'barrel' ? v + ' px' + mmOf(v) : (2 * v) + ' px' + mmOf(2 * v)), 40);
-          if (form === 'ring') R('Inner diameter', 'inner', 4, Math.max(8, r - 4), 0.5, (v) => (2 * v) + ' px' + mmOf(2 * v), fw ? fw.ri : r * 0.62);
-          if (form === 'barrel') R('Drum length', 'len', 8, 200, 0.5, (v) => v + ' px' + mmOf(v), fw ? fw.len : 40);
+          R((form === 'barrel' ? CW.label('clock.drum-radius') : CW.label('clock.outer-diameter')), 'size', 10, 230, 0.5, (v) => ((form === 'barrel' ? CW('clock.v-px-mmof', { v: v, mmof: mmOf(v) }) : CW('clock.value-px-mmof', { value: 2 * v, mmof: mmOf(2 * v) }))), 40);
+          if (form === 'ring') R(CW.label('clock.inner-diameter'), 'inner', 4, Math.max(8, r - 4), 0.5, (v) => CW('clock.value-px-mmof', { value: 2 * v, mmof: mmOf(2 * v) }), fw ? fw.ri : r * 0.62);
+          if (form === 'barrel') R(CW.label('clock.drum-length'), 'len', 8, 200, 0.5, (v) => CW('clock.v-px-mmof', { v: v, mmof: mmOf(v) }), fw ? fw.len : 40);
           else {
-            R('Figures at radius', 'trad', fw ? Math.ceil(fw.ri + 1) : 2, Math.max(4, Math.floor(r - 1)), 0.5, (v) => v + ' px', fw ? Math.round(fw.lr * 2) / 2 : r * 0.7);
-            R('Reads at', 'read', 0, 359, 1, (v) => v + '\u00b0 (where the value stands, and the cutouts align)', 90);
+            R(CW.label('clock.figures-at-radius'), 'trad', fw ? Math.ceil(fw.ri + 1) : 2, Math.max(4, Math.floor(r - 1)), 0.5, (v) => CW('clock.v-px', { v: v }), fw ? Math.round(fw.lr * 2) / 2 : r * 0.7);
+            R(CW.label('clock.reads-at'), 'read', 0, 359, 1, (v) => CW('clock.v-where-the-value-stands-and-the', { v: v }), 90);
           }
-          R('Edge curvature', 'edge', 0, 1, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'flat cut'), 0.15);
-          selFields.push(Object.assign(Nt('', ''), { label: 'Figures', isHead: true, isNote: false, isRow: false }));
-          R('Figure size', 'fpx', E.LEGIBLE_PX, 72, 0.5, (v) => v + ' px \u00b7 ' + E.pxMm(v * E.LEGIBLE.capEm).toFixed(2) + ' mm tall', fw ? fw.fs : E.LEGIBLE_PX);
-          selFields.push(Sl('Typeface', sel.wfont || 'dial', [{ v: 'dial', label: 'Default' }, ...opt(E.TYPEFACES)], set('wfont')));
-          Cx('Style', 'fstyle', opt(E.WHEEL_STYLES), 'bold');
+          R(CW.label('clock.edge-curvature'), 'edge', 0, 1, 0.05, (v) => ((v ? CW('clock.v', { v: Math.round(v * 100) }) : CW('clock.flat-cut'))), 0.15);
+          selFields.push(Object.assign(Nt('', ''), { label: CW('clock.figures'), isHead: true, isNote: false, isRow: false }));
+          R(CW.label('clock.figure-size'), 'fpx', E.LEGIBLE_PX, 72, 0.5, (v) => CW('clock.v-px-value-mm-tall', { v: v, value: E.pxMm(v * E.LEGIBLE.capEm).toFixed(2) }), fw ? fw.fs : E.LEGIBLE_PX);
+          selFields.push(Sl(CW.label('clock.typeface'), sel.wfont || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], set('wfont')));
+          Cx(CW.label('clock.style'), 'fstyle', opt(E.WHEEL_STYLES), 'bold');
           if (form !== 'barrel') {
             /* P5d.3g: one angle to the ring, any value, snapping (within 4 deg) to level where the wheel
              * reads, tops out, the two tangents and tops in; the chips jump straight to each. Its cutouts
              * lie with the figures unless told otherwise. */
             const rd = sel.read != null ? +sel.read : 90, lvl = E.normDeg(-rd), level = sel.face !== 'ring' && sel.face !== 'out' && sel.face !== 'in';
             const cur = level ? lvl : E.normDeg(sel.face === 'in' ? 180 : sel.face === 'out' ? 0 : +sel.fang || 0);
-            const snaps = [['Level', lvl, true]].concat(E.FACE_SNAPS.map(([l, v]) => [l, v, false]));
+            const snaps = [[CW('clock.level'), lvl, true]].concat(E.FACE_SNAPS.map(([l, v]) => [l, v, false]));
             const put = (v, isLevel) => this.setComp(sel.id, isLevel ? { face: 'up', fang: undefined, trot: undefined } : { face: 'ring', fang: E.normDeg(v), trot: undefined });
             const named = (v) => { const hit = snaps.find(([, sv]) => Math.abs(E.normDeg(v - sv)) < 0.5); return hit ? hit[0] : ''; };
-            selFields.push(Rg('Figures face', cur, -180, 180, 1, (raw) => {
+            selFields.push(Rg(CW.label('clock.figures-face'), cur, -180, 180, 1, (raw) => {
               const v = +raw, near = snaps.find(([, sv]) => Math.abs(E.normDeg(v - sv)) <= 4);
               if (near) put(near[1], near[2]); else put(v, false);
-            }, (level ? 'Level where it reads' : (named(cur) || cur + '\u00b0') + ' to the ring')));
-            selFields.push(Ch('Snap to', level ? 'Level' : named(cur), snaps.map(([l]) => ({ v: l, label: l })), (l) => { const sn = snaps.find(([x]) => x === l); put(sn[1], sn[2]); }));
-          } else R('Drum turn', 'trot', -180, 180, 1, (v) => v + '\u00b0', 0);
-          selFields.push(Co('Disc colour', sel.wbg, set('wbg'), 'Auto'), Co('Figures', sel.wink, set('wink'), 'Auto'));
-          selFields.push(Object.assign(Nt('', ''), { label: 'Look', isHead: true, isNote: false, isRow: false }));
-          Cx('Seen', 'exposed', [{ v: false, label: 'Through its cutouts' }, { v: true, label: 'Whole, over its face' }], false);
+            }, ((level ? CW('clock.level-where-it-reads') : CW('clock.named-to-the-ring', { named: named(cur) || cur + '\u00b0' })))));
+            selFields.push(Ch(CW.label('clock.snap-to'), level ? CW('clock.level') : named(cur), snaps.map(([l]) => ({ v: l, label: l })), (l) => { const sn = snaps.find(([x]) => x === l); put(sn[1], sn[2]); }));
+          } else R(CW.label('clock.drum-turn'), 'trot', -180, 180, 1, (v) => v + '\u00b0', 0);
+          selFields.push(Co(CW.label('clock.disc-colour'), sel.wbg, set('wbg'), CW('clock.auto')), Co(CW.label('clock.figures'), sel.wink, set('wink'), CW('clock.auto')));
+          selFields.push(Object.assign(Nt('', ''), { label: CW('clock.look'), isHead: true, isNote: false, isRow: false }));
+          Cx(CW.label('clock.seen'), 'exposed', [{ v: false, label: CW('clock.through-its-cutouts') }, { v: true, label: CW('clock.whole-over-its-face') }], false);
           // P5d.3n: the index it is read at is a part of its own, on the glass
           if (form !== 'barrel') {
             const ixs = D.comps.filter((c) => c.type === 'index' && c.host === sel.id);
             const across = ((fc && fc.lay && fc.lay.indexes) || []).filter((q) => q.wheel !== sel.id && fw && q.x === fw.x && q.y === fw.y && Math.abs(q.a - fw.read) < 0.01);
-            selFields.push(Ch('Index', '', (ixs.length ? ixs.map((c) => ({ v: c.id, label: 'Select ' + partName(c) })) : []).concat(ixs.length ? [] : [{ v: '+', label: '+ Add an index on the glass' }]),
+            selFields.push(Ch(CW.label('clock.index'), '', (ixs.length ? ixs.map((c) => ({ v: c.id, label: CW('clock.select-partname', { partname: partName(c) }) })) : []).concat(ixs.length ? [] : [{ v: '+', label: CW('clock.add-an-index-on-the-glass') }]),
               (v) => (v === '+' ? this.addComp('index') : this.setState({ sel: v, selKind: 'comp' }))));
-            if (!ixs.length && across.length) selFields.push(Nt('', 'Already crossed by ' + partName(across[0]) + ', the index of another ring read here.'));
+            if (!ixs.length && across.length) selFields.push(Nt('', CW('clock.already-crossed-by-partname-the', { partname: partName(across[0]) })));
           }
-          Cx('Finish', 'wfinish', opt(E.WHEEL_FINISHES), 'flat');
+          Cx(CW.label('clock.finish'), 'wfinish', opt(E.WHEEL_FINISHES), 'flat');
           ditherRow();
-          R('Label every', 'every', 1, 12, 1, (v) => (+v > 1 ? 'every ' + v + ' figures' : 'every figure'), 1);
-          selFields.push(Co('Accent', sel.accent, set('accent'), 'Figures'));
+          R(CW.label('clock.label-every'), 'every', 1, 12, 1, (v) => ((+v > 1 ? CW('clock.every-v-figures', { v: v }) : CW('clock.every-figure'))), 1);
+          selFields.push(Co(CW.label('clock.accent'), sel.accent, set('accent'), CW('clock.figures')));
           /* P5d.3n: the markers. Ticks at the figures and/or between them, from an edge (or both) or
            * centred on the figures, their length fitted to the room left by the figures unless set;
            * rim lines on either edge, in from it by a margin. */
           if (form !== 'barrel') {
-            selFields.push(Object.assign(Nt('', ''), { label: 'Markers', isHead: true, isNote: false, isRow: false }));
-            Cx('Ticks', 'ticks', opt(E.WHEEL_TICKS), 'none');
+            selFields.push(Object.assign(Nt('', ''), { label: CW('clock.markers'), isHead: true, isNote: false, isRow: false }));
+            Cx(CW.label('clock.ticks'), 'ticks', opt(E.WHEEL_TICKS), 'none');
             if (sel.ticks && sel.ticks !== 'none') {
-              Cx('Ticks stand', 'tpos', opt(E.TICK_POS).filter((o) => form === 'ring' || o.v === 'outer' || o.v === 'centre'), 'outer');
-              R('Tick length', 'tlen', 0, 40, 0.5, (v) => (+v ? v + ' px' : 'fits to the figures'), 0);
-              R('Tick thickness', 'tw', 0.3, 6, 0.1, (v) => v + ' px (between ticks half)', 1.6);
-              if (sel.tpos !== 'centre') R('Tick margin', 'tm', 0, 20, 0.5, (v) => v + ' px in from the edge', 1.5);
+              Cx(CW.label('clock.ticks-stand'), 'tpos', opt(E.TICK_POS).filter((o) => form === 'ring' || o.v === 'outer' || o.v === 'centre'), 'outer');
+              R(CW.label('clock.tick-length'), 'tlen', 0, 40, 0.5, (v) => ((+v ? CW('clock.v-px', { v: v }) : CW('clock.fits-to-the-figures'))), 0);
+              R(CW.label('clock.tick-thickness'), 'tw', 0.3, 6, 0.1, (v) => CW('clock.v-px-between-ticks-half', { v: v }), 1.6);
+              if (sel.tpos !== 'centre') R(CW.label('clock.tick-margin'), 'tm', 0, 20, 0.5, (v) => CW('clock.v-px-in-from-the-edge', { v: v }), 1.5);
               const tk = fw && E.wheelTicks ? E.wheelTicks(fw) : null;
-              if (tk) selFields.push(Nt('', sel.tpos === 'centre' ? 'Centred on the figures’ radius: at the figures they cross them, between figures they fall in the gaps.'
-                : tk.room < 3 ? '⚠ No room between the edge and the figures (' + Math.max(0, tk.room).toFixed(1) + ' px): the ticks run into them. Move the figures (Figures at radius), shrink them, or stand the ticks on the other edge.'
-                : +sel.tlen > tk.room ? '⚠ Ticks ' + sel.tlen + ' px long run into the figures: there are ' + tk.room.toFixed(1) + ' px between the edge and them.'
-                : 'Room for ticks up to ' + tk.room.toFixed(1) + ' px before the figures' + (+sel.tlen ? '.' : ' (auto takes 80% of it).')));
+              if (tk) selFields.push(Nt('', (sel.tpos === 'centre' ? CW('clock.centred-on-the-figures-radius-at-the') : (tk.room < 3 ? CW('clock.no-room-between-the-edge-and-the', { value: Math.max(0, tk.room).toFixed(1) }) : (+sel.tlen > tk.room ? CW('clock.ticks-tlen-px-long-run-into-the', { tlen: sel.tlen, value: tk.room.toFixed(1) }) : (+sel.tlen ? CW('clock.room-for-ticks', { value: tk.room.toFixed(1) }) : CW('clock.room-for-ticks-auto', { value: tk.room.toFixed(1) })))))));
             }
-            Cx('Rim', 'rim', opt(E.WHEEL_RIMS), 'none');
+            Cx(CW.label('clock.rim'), 'rim', opt(E.WHEEL_RIMS), 'none');
             if (sel.rim && sel.rim !== 'none') {
-              if (form === 'ring') Cx('Rim on', 'rpos', opt(E.RIM_POS), 'both');
-              R('Rim thickness', 'rw', 0.3, 6, 0.1, (v) => v + ' px', 1.2);
-              R('Rim margin', 'rm', 0, 20, 0.5, (v) => v + ' px in from the edge', 0.2);
-              if (sel.rim === 'double') R('Line spacing', 'rgap', 1, 12, 0.5, (v) => v + ' px', 3);
+              if (form === 'ring') Cx(CW.label('clock.rim-on'), 'rpos', opt(E.RIM_POS), 'both');
+              R(CW.label('clock.rim-thickness'), 'rw', 0.3, 6, 0.1, (v) => CW('clock.v-px', { v: v }), 1.2);
+              R(CW.label('clock.rim-margin'), 'rm', 0, 20, 0.5, (v) => CW('clock.v-px-in-from-the-edge', { v: v }), 0.2);
+              if (sel.rim === 'double') R(CW.label('clock.line-spacing'), 'rgap', 1, 12, 0.5, (v) => CW('clock.v-px', { v: v }), 3);
             }
           }
           // the figures must not run into each other round the ring
           if (fw && form !== 'barrel') {
             const pitch = (2 * Math.PI * fw.lr) / fw.spec.n, wide = fw.fs * (0.62 * fw.longest + 0.1);
-            selFields.push(Nt('', pitch >= wide ? 'Figures clear each other: ' + pitch.toFixed(1) + ' px each round the ring.' : '\u26a0 The figures overlap: ' + fw.spec.n + ' of them round a ' + Math.round(fw.lr) + ' px radius leave ' + pitch.toFixed(1) + ' px each, and one is ~' + Math.round(wide) + ' px wide. Move them out, grow the wheel, or read a digit instead.'));
+            selFields.push(Nt('', (pitch >= wide ? CW('clock.figures-clear-each-other-value-px', { value: pitch.toFixed(1) }) : CW('clock.the-figures-overlap-n-of-them-round', { n: fw.spec.n, lr: Math.round(fw.lr), value: pitch.toFixed(1), wide: Math.round(wide) }))));
           }
         } else {
           ditherRow();
           // the moon disc: its size, its moons' size and how far out they ride, its sky
-          R('Outer diameter', 'size', 10, 230, 0.5, (v) => (2 * v) + ' px' + mmOf(2 * v), 32);
-          R('Moon size', 'msize', 0.12, 0.48, 0.01, (v) => Math.round(v * 200) + '% of the disc', 0.33);
-          R('Moons at', 'mpos', 0.2, 0.8, 0.01, (v) => Math.round(v * 100) + '% out', 0.5);
-          R('Opening faces', 'read', 0, 359, 1, (v) => v + '\u00b0 (its cutout turns with it)', 0);
-          selFields.push(Sl('Sky', sel.mstyle || 'classic', [{ v: 'classic', label: 'Navy & gold' }, { v: 'silver', label: 'Silver night' }, { v: 'black', label: 'Black sky' }], set('mstyle')));
+          R(CW.label('clock.outer-diameter'), 'size', 10, 230, 0.5, (v) => CW('clock.value-px-mmof', { value: 2 * v, mmof: mmOf(2 * v) }), 32);
+          R(CW.label('clock.moon-size'), 'msize', 0.12, 0.48, 0.01, (v) => CW('clock.v-of-the-disc', { v: Math.round(v * 200) }), 0.33);
+          R(CW.label('clock.moons-at'), 'mpos', 0.2, 0.8, 0.01, (v) => CW('clock.v-out', { v: Math.round(v * 100) }), 0.5);
+          R(CW.label('clock.opening-faces'), 'read', 0, 359, 1, (v) => CW('clock.v-its-cutout-turns-with-it', { v: v }), 0);
+          selFields.push(Sl(CW.label('clock.sky'), sel.mstyle || 'classic', [{ v: 'classic', label: CW('clock.navy-gold') }, { v: 'silver', label: CW('clock.silver-night') }, { v: 'black', label: CW('clock.black-sky') }], set('mstyle')));
         }
-        selFields.push(Object.assign(Nt('', ''), { label: 'Motion', isHead: true, isNote: false, isRow: false }));
-        Cx('Direction', 'dir', [{ v: 'cw', label: 'Clockwise' }, { v: 'ccw', label: 'Anticlockwise' }], 'cw');
-        Cx('Motion', 'cadence', [{ v: 'jump', label: 'Jumps' }, { v: 'smooth', label: 'Smooth' }], 'jump');
-        if (sel.cadence !== 'smooth' && sh !== 'second') R('Ease', 'ease', 0, 1000, 10, (v) => (v ? v + ' ms' : 'snaps'), 0);
-        if (sel.host && sel.host !== 'dial') Cx('Overhang', 'overhang', [{ v: 'hidden', label: 'Hidden \u00b7 inside its face' }, { v: 'shown', label: 'Shown \u00b7 lies on the dial' }], 'hidden');
+        selFields.push(Object.assign(Nt('', ''), { label: CW('clock.motion'), isHead: true, isNote: false, isRow: false }));
+        Cx(CW.label('clock.direction'), 'dir', [{ v: 'cw', label: CW('clock.clockwise') }, { v: 'ccw', label: CW('clock.anticlockwise') }], 'cw');
+        Cx(CW.label('clock.motion'), 'cadence', [{ v: 'jump', label: CW('clock.jumps') }, { v: 'smooth', label: CW('clock.smooth') }], 'jump');
+        if (sel.cadence !== 'smooth' && sh !== 'second') R(CW.label('clock.ease'), 'ease', 0, 1000, 10, (v) => ((v ? CW('clock.v-ms', { v: v }) : CW('clock.snaps'))), 0);
+        if (sel.host && sel.host !== 'dial') Cx(CW.label('clock.overhang'), 'overhang', [{ v: 'hidden', label: CW('clock.hidden-inside-its-face') }, { v: 'shown', label: CW('clock.shown-lies-on-the-dial') }], 'hidden');
         const nc = D.comps.filter((c) => c.type === 'cutout' && c.host === sel.id).length;
-        selFields.push(Nt('', (nc ? nc + ' cutout' + (nc > 1 ? 's read' : ' reads') + ' it' : 'No cutout reads it yet: add one from Parts while this wheel is selected') +
-          '. ' + ((sel.form === 'barrel' && window.GorbBake && window.GorbBake.wheelTurns3 && window.GorbBake.wheelTurns3(sel))
-            ? 'Rolling, it ships as a drum: one strip of its figures the orb rolls through the window, foreshortened line by line, with the shading on the face above it. Each roll repaints only the window, so a drum is cheap. Keep its Drum turn at 0 and give it a cutout.'
-            : (window.GorbBake && window.GorbBake.wheelTurns3 && window.GorbBake.wheelTurns3(sel))
-            ? 'Moving between figures, it turns on the orb as its own row under the face: every tick of a sweep across it repaints the disc turned, so each such wheel costs the dial frame rate.'
-            : 'Snapping, it ships a picture per figure at its cutouts, as a window did: no frame-rate cost.') + (moon ? ' Give it a Moon cutout to read the phase through the humps.' : '')));
+        // three sentences, each whole: who reads the wheel, how it ships, and the moon's cutout
+        const turns = !!(window.GorbBake && window.GorbBake.wheelTurns3 && window.GorbBake.wheelTurns3(sel));
+        selFields.push(Nt('', [nc ? CW('clock.wheel-read-by', { n: nc }) : CW('clock.wheel-read-by-none'),
+          sel.form === 'barrel' && turns ? CW('clock.wheel-ships-as-a-drum') : turns ? CW('clock.wheel-turns-as-a-row') : CW('clock.wheel-snaps'),
+          moon ? CW('clock.wheel-give-it-a-moon-cutout') : ''].filter(Boolean).join(' ')));
       }
       // The raised ring only exists when the style draws it: the choice appears with the
       // style that uses it, and Gilt is the movement's own metal -- nothing was decided
       // until a different one is picked, so the design of an untouched dial is unchanged.
       if ((sel.type === 'window' && (!sel.style || sel.style === 'frame')) || (sel.type === 'opening' && (sel.style === 'frame' || sel.style === 'lip')))
-        Cx('Frame colour', 'frameColor', opt(E.FRAME_COLORS), 'gilt');
+        Cx(CW.label('clock.frame-colour'), 'frameColor', opt(E.FRAME_COLORS), 'gilt');
       if (sel.type === 'moon' && (sel.style === 'graphic' || sel.style === 'neon')) {
         const neon = sel.style === 'neon';
-        selFields.push(Co(neon ? 'Glow colour' : 'Moon colour', sel.moonColor, set('moonColor'), neon ? 'Magenta' : 'Dial ink'));
-        selFields.push(Co(neon ? 'Fade colour' : 'Ring colour', sel.moonColor2, set('moonColor2'), neon ? 'Cyan' : 'Same'));
-        selFields.push(Co('Background', sel.moonBg, set('moonBg'), neon ? 'Night' : 'Dial'));
+        selFields.push(Co((neon ? CW.label('clock.glow-colour') : CW.label('clock.moon-colour')), sel.moonColor, set('moonColor'), (neon ? CW('clock.magenta') : CW('clock.dial-ink'))));
+        selFields.push(Co((neon ? CW.label('clock.fade-colour') : CW.label('clock.ring-colour')), sel.moonColor2, set('moonColor2'), (neon ? CW('clock.cyan') : CW('clock.same'))));
+        selFields.push(Co(CW.label('clock.background'), sel.moonBg, set('moonBg'), (neon ? CW('clock.night') : CW('clock.dial'))));
       }
       if (sel.type === 'flare') {
-        selFields.push(Co(sel.icon === 'arctext' ? 'Colour' : 'Foreground', sel.color, set('color'), sel.style === 'applied' ? 'Metal' : 'Dial ink', null, { none: true }));
+        selFields.push(Co((sel.icon === 'arctext' ? CW.label('clock.colour') : CW.label('clock.foreground')), sel.color, set('color'), (sel.style === 'applied' ? CW('clock.metal') : CW('clock.dial-ink')), null, { none: true }));
         // words on a band (owner, 2026-11-21): straight words and icons keep their plate; curved
         // words take a band bent along their arc. Corners in px, and a straight line's alignment
         const arc = sel.icon === 'arctext', words = sel.icon === 'text' || sel.icon === 'datetext';
-        selFields.push(Co(arc ? 'Band' : 'Background', sel.bg || 'none', (v) => this.setComp(sel.id, { bg: v }), 'None', null, { none: true, noAuto: true }));
-        if (!sel.bg || sel.bg === 'none') selFields.push(Nt('', arc ? 'Pick a colour to lay a band behind the words, bent along their arc.' : 'Pick a background colour to add a plate behind the icon; plate shape, size, offset and icon size appear here.'));
+        selFields.push(Co((arc ? CW.label('clock.band') : CW.label('clock.background')), sel.bg || 'none', (v) => this.setComp(sel.id, { bg: v }), CW('clock.none'), null, { none: true, noAuto: true }));
+        if (!sel.bg || sel.bg === 'none') selFields.push(Nt('', (arc ? CW('clock.pick-a-colour-to-lay-a-band-behind') : CW('clock.pick-a-background-colour-to-add-a'))));
         else {
-          if (!arc && sel.color !== 'none') R('Icon size', 'fgScale', 0.2, 2, 0.02, (v) => Math.round(v * 100) + '%', 1);
-          if (!arc) Cx('Plate', 'bgShape', [{ v: 'rect', label: 'Square' }, { v: 'rounded', label: 'Rounded' }, { v: 'pill', label: 'Pill' }, { v: 'circle', label: 'Circle' }], 'rect');
-          R(arc ? 'Band margin' : 'Plate width', 'bgW', 0.6, 8, 0.05, (v) => v.toFixed(2) + '×', 1.6);
-          R(arc ? 'Band height' : 'Plate height', 'bgH', 0.4, 4, 0.05, (v) => v.toFixed(2) + '×', 1);
-          if (sel.bgShape !== 'circle' || arc) R('Corners', 'bgR', 0, 40, 0.5, (v) => (v ? v + 'px' : 'square'), 0);
-          if (!arc) { R('Plate offset ←→', 'bgX', -6, 6, 0.05, (v) => v.toFixed(2), 0); R('Plate offset ↑↓', 'bgY', -4, 4, 0.05, (v) => v.toFixed(2), 0); }
+          if (!arc && sel.color !== 'none') R(CW.label('clock.icon-size'), 'fgScale', 0.2, 2, 0.02, (v) => Math.round(v * 100) + '%', 1);
+          if (!arc) Cx(CW.label('clock.plate'), 'bgShape', [{ v: 'rect', label: CW('clock.square') }, { v: 'rounded', label: CW('clock.rounded') }, { v: 'pill', label: CW('clock.pill') }, { v: 'circle', label: CW('clock.circle') }], 'rect');
+          R((arc ? CW.label('clock.band-margin') : CW.label('clock.plate-width')), 'bgW', 0.6, 8, 0.05, (v) => v.toFixed(2) + '×', 1.6);
+          R((arc ? CW.label('clock.band-height') : CW.label('clock.plate-height')), 'bgH', 0.4, 4, 0.05, (v) => v.toFixed(2) + '×', 1);
+          if (sel.bgShape !== 'circle' || arc) R(CW.label('clock.corners'), 'bgR', 0, 40, 0.5, (v) => (v ? v + 'px' : 'square'), 0);
+          if (!arc) { R(CW.label('clock.plate-offset-2'), 'bgX', -6, 6, 0.05, (v) => v.toFixed(2), 0); R(CW.label('clock.plate-offset'), 'bgY', -4, 4, 0.05, (v) => v.toFixed(2), 0); }
         }
-        if (words) Cx('Align', 'align', [{ v: 'start', label: 'Start' }, { v: 'centre', label: 'Centre' }, { v: 'end', label: 'End' }], 'centre');
-        R('Height', 'height', -2, 3, 0.05, (v) => (v < 0 ? 'sunk ' + (-v).toFixed(2) : v === 0 ? 'flush' : 'raised ' + v.toFixed(2)), 0);
-        R('Opacity', 'opacity', 0.1, 1, 0.05, (v) => Math.round(v * 100) + '%', 1);
+        if (words) Cx(CW.label('clock.align'), 'align', [{ v: 'start', label: CW('clock.start') }, { v: 'centre', label: CW('clock.centre') }, { v: 'end', label: CW('clock.end') }], 'centre');
+        R(CW.label('clock.height'), 'height', -2, 3, 0.05, (v) => ((v < 0 ? CW('clock.sunk-value', { value: (-v).toFixed(2) }) : (v === 0 ? CW('clock.flush') : CW('clock.raised-value', { value: v.toFixed(2) })))), 0);
+        R(CW.label('clock.opacity'), 'opacity', 0.1, 1, 0.05, (v) => Math.round(v * 100) + '%', 1);
       }
       if (sel.type === 'subdial') {
         /* owner, 2026-11-06: a sub-dial is a face -- a plate, its texture, its colour, and a slot if
          * it is a slider -- and prints no scale: the hand aligned to it prints its own (its Scale) */
         const form = sel.form === 'slider' ? 'slider' : 'round', subG = fc && fc.lay && fc.lay.subs.find((q) => q.id === sel.id);
-        selFields.push(Ch('Form', form, [{ v: 'round', label: 'Round' }, { v: 'slider', label: 'Slider \u00b7 a slot' }], (v) => this.setComp(sel.id, { form: v === 'round' ? null : v })));
+        selFields.push(Ch(CW.label('clock.form'), form, [{ v: 'round', label: CW('clock.round') }, { v: 'slider', label: CW('clock.slider-a-slot') }], (v) => this.setComp(sel.id, { form: v === 'round' ? null : v })));
         if (form === 'slider') {
           const ang = sel.slideAngle == null ? 0 : +sel.slideAngle;
-          selFields.push(Ch('Direction', [0, 180, 90, 270].includes(ang) ? String(ang) : '', [{ v: '0', label: 'Left \u2192 right' }, { v: '180', label: 'Right \u2192 left' }, { v: '90', label: 'Top \u2192 bottom' }, { v: '270', label: 'Bottom \u2192 top' }], (v) => this.setComp(sel.id, { slideAngle: +v })));
-          R('Track angle', 'slideAngle', 0, 359, 1, (v) => v + '\u00b0', 0);
-          R('Track length', 'slideLen', 40, 400, 1, (v) => v + 'px', subG && subG.slide ? subG.slide.len : Math.round((+sel.size || 52) * 2));
-          Cx('Slot frame', 'slotStyle', [{ v: 'bevel', label: 'Bevelled' }, { v: 'frame', label: 'Framed' }, { v: 'lip', label: 'Lit lip' }, { v: 'plain', label: 'Plain cut' }], 'bevel');
-          R('Slot width', 'slotW', 5, 30, 0.5, (v) => (+v).toFixed(1) + 'px', subG && subG.slide ? +subG.slide.sw.toFixed(1) : 8);
-          Cx('Slot shows', 'slotFloor', [{ v: 'dial', label: 'The dial below' }, { v: 'movement', label: 'The movement' }], 'dial');
+          selFields.push(Ch(CW.label('clock.direction'), [0, 180, 90, 270].includes(ang) ? String(ang) : '', [{ v: '0', label: CW('clock.left-right') }, { v: '180', label: CW('clock.right-left') }, { v: '90', label: CW('clock.top-bottom') }, { v: '270', label: CW('clock.bottom-top') }], (v) => this.setComp(sel.id, { slideAngle: +v })));
+          R(CW.label('clock.track-angle'), 'slideAngle', 0, 359, 1, (v) => v + '\u00b0', 0);
+          R(CW.label('clock.track-length'), 'slideLen', 40, 400, 1, (v) => v + 'px', subG && subG.slide ? subG.slide.len : Math.round((+sel.size || 52) * 2));
+          Cx(CW.label('clock.slot-frame'), 'slotStyle', [{ v: 'bevel', label: CW('clock.bevelled') }, { v: 'frame', label: CW('clock.framed') }, { v: 'lip', label: CW('clock.lit-lip') }, { v: 'plain', label: CW('clock.plain-cut') }], 'bevel');
+          R(CW.label('clock.slot-width'), 'slotW', 5, 30, 0.5, (v) => (+v).toFixed(1) + 'px', subG && subG.slide ? +subG.slide.sw.toFixed(1) : 8);
+          Cx(CW.label('clock.slot-shows'), 'slotFloor', [{ v: 'dial', label: CW('clock.the-dial-below') }, { v: 'movement', label: CW('clock.the-movement') }], 'dial');
         }
-        selFields.push(Ch('Rim', sel.rim ? 'on' : 'off', [{ v: 'off', label: 'None' }, { v: 'on', label: 'Hairline' }], (v) => this.setComp(sel.id, { rim: v === 'on' ? 1 : null })));
+        selFields.push(Ch(CW.label('clock.rim'), sel.rim ? 'on' : 'off', [{ v: 'off', label: CW('clock.none') }, { v: 'on', label: CW('clock.hairline') }], (v) => this.setComp(sel.id, { rim: v === 'on' ? 1 : null })));
         // D34: a pointer-capable subdial defaults to the pointer — a bare hand needs
         // no per-tick bank. Plates stays selectable, and a HOSTED subdial defaults to
         // plates: the punch belongs to the host tile and a pointer row carries none.
         // The chip shows the baker's own predicate, so the default is never display-only.
-        if (form === 'round') R('Open centre', 'open', 0, 0.8, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'closed'));
-        R('Height', 'height', -1.5, 2, 0.05, (v) => (v < 0 ? 'sunk ' + (-v).toFixed(2) : v === 0 ? 'flush' : 'raised ' + v.toFixed(2)), 1);
-        if (sel.style === 'carbon') R('Weave angle', 'weaveAngle', 0, 90, 1, (v) => v + '°', +D.weaveAngle || 0);
-        if (sel.style === 'carbon' || sel.style === 'forged') R(sel.style === 'carbon' ? 'Weave size' : 'Flake size', 'weaveScale', 0.4, 3, 0.05, (v) => v.toFixed(2) + '×', D.weaveScale == null ? 1 : +D.weaveScale);
-        if (sel.style && sel.style !== 'enamel') R('Texture', 'tex', 0, 2.5, 0.05, (v) => v.toFixed(2) + '×', D.texture == null ? 1 : +D.texture);
+        if (form === 'round') R(CW.label('clock.open-centre'), 'open', 0, 0.8, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'closed'));
+        R(CW.label('clock.height'), 'height', -1.5, 2, 0.05, (v) => ((v < 0 ? CW('clock.sunk-value', { value: (-v).toFixed(2) }) : (v === 0 ? CW('clock.flush') : CW('clock.raised-value', { value: v.toFixed(2) })))), 1);
+        if (sel.style === 'carbon') R(CW.label('clock.weave-angle'), 'weaveAngle', 0, 90, 1, (v) => v + '°', +D.weaveAngle || 0);
+        if (sel.style === 'carbon' || sel.style === 'forged') R((sel.style === 'carbon' ? CW.label('clock.weave-size') : CW.label('clock.flake-size')), 'weaveScale', 0.4, 3, 0.05, (v) => v.toFixed(2) + '×', D.weaveScale == null ? 1 : +D.weaveScale);
+        if (sel.style && sel.style !== 'enamel') R(CW.label('clock.texture'), 'tex', 0, 2.5, 0.05, (v) => v.toFixed(2) + '×', D.texture == null ? 1 : +D.texture);
         const cv = sel.color || 'match', setC = set('color');
-        selFields.push(Sw('Colour', cv, E.COLOR_GROUPS.classic, setC, [{ label: 'Match dial', text: '=', bg: '#1c2330', bd: cv === 'match' ? '#e6edf3' : '#2b3540', pick: () => setC('match') }]));
-        selFields.push(Sw('Vivid', cv, E.COLOR_GROUPS.vivid, setC));
-        selFields.push(Co('Custom', E.isHex(cv) ? cv : null, (v) => setC(v === 'auto' ? 'match' : v), 'Preset'));
+        selFields.push(Sw(CW.label('clock.colour'), cv, E.COLOR_GROUPS.classic, setC, [{ k: 'match', label: CW('clock.match-dial'), text: '=', bg: '#1c2330', bd: cv === 'match' ? '#e6edf3' : '#2b3540', pick: () => setC('match') }]));
+        selFields.push(Sw(CW.label('clock.vivid'), cv, E.COLOR_GROUPS.vivid, setC));
+        selFields.push(Co(CW.label('clock.custom'), E.isHex(cv) ? cv : null, (v) => setC(v === 'auto' ? 'match' : v), CW('clock.preset')));
       }
       if (sel.type === 'window') {
         // D43 P5d.3d: a rendered display of text -- the date, day and month read on wheels now
         {
-          selFields.push(Tx('Format', sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
-          Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
+          selFields.push(Tx(CW.label('clock.format'), sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
+          Cx(CW.label('clock.case'), 'fcase', [{ v: 'upper', label: CW('clock.upper') }, { v: 'asis', label: CW('clock.as-written') }, { v: 'lower', label: 'lower' }], 'upper');
           // clock-text: along a line or round the dial, and how the orb gets the words
-          selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          selFields.push(Ch(CW.label('clock.line'), sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: CW('clock.straight') }, { v: 'arc', label: CW('clock.round-the-dial') }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
           // a glow baked into the words' images (clock-text ruling 5): colour, softness, strength
           {
             const gw = sel.glow || null, putG = (patch) => this.setComp(sel.id, { glow: patch === null ? undefined : Object.assign({ color: (gw && gw.color) || '#fff6c8', blur: (gw && gw.blur) || 3 }, gw || {}, patch) });
-            selFields.push(Co('Glow', gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), 'None', null, { none: true, noAuto: true }));
-            if (gw) selFields.push(Rg('Glow softness', +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), (+gw.blur || 3) + ' px'),
-              Rg('Glow strength', gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
-              Nt('', 'Baked into the words\u2019 images: the orb draws no glow, the images are larger (see the bake\u2019s size).'));
+            selFields.push(Co(CW.label('clock.glow'), gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), CW('clock.none'), null, { none: true, noAuto: true }));
+            if (gw) selFields.push(Rg(CW.label('clock.glow-softness'), +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), CW('clock.value-px', { value: +gw.blur || 3 })),
+              Rg(CW.label('clock.glow-strength'), gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+              Nt('', CW('clock.baked-into-the-words-images-the-orb')));
           }
           {
             const P = E.dt.plan(Object.assign({}, sel));
             const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
-            selFields.push(Nt('', P.mode === 'fixed'
-              ? 'Baked as ' + n + ' small images, one per value (numbers by digit); the orb shows the right one when the day changes.'
-              : 'Written by the orb from its own glyphs when the line changes' + (P.secs ? ' (every second)' : P.time ? ' (every minute)' : ' (once a day)') + '; letters outside A-Z, a-z, 0-9 and common punctuation show as ?.'));
+            selFields.push(Nt('', (P.mode === 'fixed' ? CW('clock.baked-as-n-small-images-one-per', { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
           }
-          selFields.push(K.Rd('Preview', E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'));
-          selFields.push(Nt('Tokens', 'YYYY YY · MMMM MMM MM M · DD D Do · DDDD DDD (day of year) · dddd ddd dd · d E (weekday no.) · WW W (ISO week) · Q · strftime: %Y %y %B %b %m %d %-d %e %j %A %a %u %V %U · [text] stays literal'));
+          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'));
+          selFields.push(Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')));
         }
         /* The aperture is the author's, not a consequence of the data: a cyclops over a
          * domed crystal and a single numeral punched through an enamel dial are both
          * round windows. Round takes the LONGER side as its diameter, so flipping a
          * square window to round keeps the glyph it already framed instead of cropping
          * it to the short axis. */
-        Sx('Aperture', 'wshape', [{ v: 'rect', label: 'Square aperture' }, { v: 'circle', label: 'Round aperture' }]);
-        Sx('Disc', 'disc', [{ v: 'auto', label: 'Match dial' }, { v: 'light', label: 'Light' }, { v: 'dark', label: 'Dark' }]);
-        selFields.push(Co('Background', sel.discColor, set('discColor'), 'Disc'), Co('Text colour', sel.textColor, set('textColor'), 'Auto'));
-        selFields.push(Sl('Typeface', sel.wfont || 'dial', [{ v: 'dial', label: 'Default' }, ...opt(E.TYPEFACES)], set('wfont')));
+        Sx(CW.label('clock.aperture'), 'wshape', [{ v: 'rect', label: CW('clock.square-aperture') }, { v: 'circle', label: CW('clock.round-aperture') }]);
+        Sx(CW.label('clock.disc'), 'disc', [{ v: 'auto', k: 'match', label: CW('clock.match-dial') }, { v: 'light', label: CW('clock.light') }, { v: 'dark', label: CW('clock.dark') }]);
+        selFields.push(Co(CW.label('clock.background'), sel.discColor, set('discColor'), CW('clock.disc')), Co(CW.label('clock.text-colour'), sel.textColor, set('textColor'), CW('clock.auto')));
+        selFields.push(Sl(CW.label('clock.typeface'), sel.wfont || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], set('wfont')));
       }
       if (sel.type === 'opening') {
-        Sx('Through it', 'show', [{ v: 'free', label: 'Whatever is there' }, { v: 'balance', label: 'Follow the balance (escapement)' }, ...feats.filter((f) => f.id !== 'balance').map((f) => ({ v: f.id, label: 'Aim train at ' + f.name.toLowerCase() }))]);
+        Sx(CW.label('clock.through-it'), 'show', [{ v: 'free', label: CW('clock.whatever-is-there') }, { v: 'balance', label: CW('clock.follow-the-balance-escapement') }, ...feats.filter((f) => f.id !== 'balance').map((f) => ({ v: f.id, label: CW('clock.aim-train-at-name', { name: f.name.toLowerCase() }) }))]);
         const g = fc && fc.lay.G[sel.id];
-        if (sel.show !== 'free' && sel.show !== 'balance' && g && Math.hypot(g.x - 233, g.y - 233) < 4) Sx('Place it', 'hour', Array.from({ length: 12 }, (_, k) => ({ v: String(k + 1), label: 'at ' + (k + 1) + ' o’clock' })), true);
-        if (sel.show !== 'free' && sel.show !== 'balance' && tr.by && tr.by !== sel.id) selFields.push(Nt('Note', 'Only the first aimed opening (' + nameOf(tr.by) + ') turns the train'));
+        if (sel.show !== 'free' && sel.show !== 'balance' && g && Math.hypot(g.x - 233, g.y - 233) < 4) Sx(CW.label('clock.place-it'), 'hour', Array.from({ length: 12 }, (_, k) => ({ v: String(k + 1), label: CW('clock.at-k-o-clock', { k: k + 1 }) })), true);
+        if (sel.show !== 'free' && sel.show !== 'balance' && tr.by && tr.by !== sel.id) selFields.push(Nt(CW.label('clock.note'), CW('clock.only-the-first-aimed-opening-nameof', { nameof: nameOf(tr.by) })));
       }
     }
 
@@ -4345,7 +4344,7 @@ class Component extends DCLogic {
       const fits = id ? E.assetFits(id, box, box, D[p + 'Fit'] || 'cover', 1) : null;
       const drop = () => { this.upd((d) => { [p + 'Art', p + 'Fit', p + 'Zoom', p + 'X', p + 'Y', p + 'Size', p + 'Opacity', p + 'Rot', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge'].forEach((k) => delete d[k]); }); if (this.state.artSlot === p || this.state.pickKey === p) this.setState({ artSlot: null, pickKey: null }); };
       const out = [H(title, 'art-' + p),
-        Fi('Image', (e) => {
+        Fi(CW.label('clock.image'), (e) => {
           const file = e.target.files && e.target.files[0]; if (!file) return;
           // an image whose paint sits inside transparent margins (an SVG on a bigger canvas)
           // snaps to the dial as it lands; a full-bleed picture keeps the cover fit
@@ -4354,25 +4353,25 @@ class Component extends DCLogic {
             const r = E.artSnap(aid, d[p + 'Fit'] || 'cover', null, d[p + 'Rot']);
             if (r && r.margin) { d[p + 'Size'] = r.size; d[p + 'X'] = r.x; d[p + 'Y'] = r.y; }
           }));
-        }, id ? (E.assetReady(id) ? 'loaded' : 'missing') : 'none yet', 'image/png,image/svg+xml',
+        }, id ? (E.assetReady(id) ? 'loaded' : 'missing') : CW('clock.none-yet'), 'image/png,image/svg+xml',
           (pk) => this.pickLibraryArt(pk, title.split(' · ')[0].toLowerCase(), (aid) => this.upd((d) => {
             d[p + 'Art'] = aid;
             const r = E.artSnap(aid, d[p + 'Fit'] || 'cover', null, d[p + 'Rot']);
             if (r && r.margin) { d[p + 'Size'] = r.size; d[p + 'X'] = r.x; d[p + 'Y'] = r.y; }
           })))];
       if (!id) { out.push(Nt('', blurb)); return out; }
-      out.push(Sl('Fit', D[p + 'Fit'] || 'cover', [{ v: 'cover', label: 'Cover · fill the dial, crop the overflow' }, { v: 'contain', label: 'Contain · whole image inside the dial' }, { v: 'stretch', label: 'Stretch · ignore the aspect' }], ud(p + 'Fit')),
-        Rg('Offset X', +D[p + 'X'] || 0, -220, 220, 1, ud(p + 'X'), (+D[p + 'X'] || 0) + 'px'),
-        Rg('Offset Y', +D[p + 'Y'] || 0, -220, 220, 1, ud(p + 'Y'), (+D[p + 'Y'] || 0) + 'px'),
+      out.push(Sl(CW.label('clock.fit'), D[p + 'Fit'] || 'cover', [{ v: 'cover', label: CW('clock.cover-fill-the-dial-crop-the') }, { v: 'contain', label: CW('clock.contain-whole-image-inside-the-dial') }, { v: 'stretch', label: CW('clock.stretch-ignore-the-aspect') }], ud(p + 'Fit')),
+        Rg(CW.label('clock.offset-x'), +D[p + 'X'] || 0, -220, 220, 1, ud(p + 'X'), (+D[p + 'X'] || 0) + 'px'),
+        Rg(CW.label('clock.offset-y'), +D[p + 'Y'] || 0, -220, 220, 1, ud(p + 'Y'), (+D[p + 'Y'] || 0) + 'px'),
         // one scale: the box the Fit works in. A separate Zoom multiplied into the same box and
         // did nothing Size could not (owner, 2026-11-05); canonDesign folds an old one in here
-        Rg('Size', box, 60, 1880, 1, ud(p + 'Size'), box + 'px'),
+        Rg(CW.label('clock.size'), box, 60, 1880, 1, ud(p + 'Size'), box + 'px'),
         // Rotation turns the picture about its own centre, the same point the pan
         // offsets carry: aim an artwork that was scanned crooked without touching
         // Size or Offset, and the guide's dashed frame turns with it.
-        Rg('Rotate', rot, 0, 359, 1, ud(p + 'Rot'), rot + '\u00b0'),
-        Rg('Opacity', D[p + 'Opacity'] == null ? 1 : +D[p + 'Opacity'], 0, 1, 0.01, ud(p + 'Opacity'), Math.round((D[p + 'Opacity'] == null ? 1 : +D[p + 'Opacity']) * 100) + '%'));
-      if (rot) out.push(Nt('', 'A rotated cover image can bring its edge inside the dial: raise Size until the corners are covered again.'));
+        Rg(CW.label('clock.rotate'), rot, 0, 359, 1, ud(p + 'Rot'), rot + '\u00b0'),
+        Rg(CW.label('clock.opacity'), D[p + 'Opacity'] == null ? 1 : +D[p + 'Opacity'], 0, 1, 0.01, ud(p + 'Opacity'), Math.round((D[p + 'Opacity'] == null ? 1 : +D[p + 'Opacity']) * 100) + '%'));
+      if (rot) out.push(Nt('', CW('clock.a-rotated-cover-image-can-bring-its')));
       /* The see-through colour: the art's pixels near it go clear, so a markings image on a
        * white sheet lets the dial show through, or a whole dial opens onto the movement. Two
        * absolute distances from the colour, neither moving the other: Clear within is the
@@ -4381,12 +4380,10 @@ class Component extends DCLogic {
       if (p !== 'bg') {
         const kt = D[p + 'KeyTol'] == null ? E.SEE_TOL_DEF : +D[p + 'KeyTol'], ke = D[p + 'KeyEdge'] == null ? E.SEE_EDGE_DEF : +D[p + 'KeyEdge'];
         const picking = this.state.pickKey === p;
-        out.push(Co('See-through colour', D[p + 'Key'], (v) => this.upd((d) => { d[p + 'Key'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p + 'see', { none: true, noAuto: true }),
-          mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'pick', label: picking ? 'Click the image on the dial \u00b7 press to cancel' : 'Pick from the dial', bg: '#1c2330', bd: picking ? '#58a6ff' : '#2b3540', fg: '#e6edf3', pick: () => this.setState({ pickKey: picking ? null : p }) }] }),
-          Nt('', isHexColor(D[p + 'Key'])
-            ? 'Within ' + kt + ' of ' + D[p + 'Key'] + ' is clear, from ' + ke + ' out is solid, and between them the edge is antialiased, so ' + (p === 'wd' ? 'the movement shows through.' : p === 'mk' ? 'the dial under the markings shows through.' : 'the dial\u2019s own surface shows through.')
-            : 'Optional. Pick the colour of the image\u2019s background (white for a printed sheet) off the dial, or set it here, to make it see-through.'));
-        if (isHexColor(D[p + 'Key'])) out.push(Rg('Clear within', kt, 0, 255, 1, ud(p + 'KeyTol'), kt + ' / 255'), Rg('Solid beyond', ke, 0, 255, 1, ud(p + 'KeyEdge'), ke <= kt ? ke + ' / 255 \u00b7 hard edge' : ke + ' / 255'));
+        out.push(Co(CW.label('clock.see-through-colour'), D[p + 'Key'], (v) => this.upd((d) => { d[p + 'Key'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p + 'see', { none: true, noAuto: true }),
+          mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'pick', label: (picking ? CW('clock.click-the-image-on-the-dial-press-to') : CW('clock.pick-from-the-dial')), bg: '#1c2330', bd: picking ? '#58a6ff' : '#2b3540', fg: '#e6edf3', pick: () => this.setState({ pickKey: picking ? null : p }) }] }),
+          Nt('', (isHexColor(D[p + 'Key']) ? (p === 'wd' ? CW('clock.within-kt-of-d-is-clear-from-ke-out', { kt: kt, d: D[p + 'Key'], ke: ke }) : (p === 'mk' ? CW('clock.within-kt-of-d-is-clear-from-ke-out-2', { kt: kt, d: D[p + 'Key'], ke: ke }) : CW('clock.within-kt-of-d-is-clear-from-ke-out-3', { kt: kt, d: D[p + 'Key'], ke: ke }))) : CW('clock.optional-pick-the-colour-of-the'))));
+        if (isHexColor(D[p + 'Key'])) out.push(Rg(CW.label('clock.clear-within'), kt, 0, 255, 1, ud(p + 'KeyTol'), kt + ' / 255'), Rg(CW.label('clock.solid-beyond'), ke, 0, 255, 1, ud(p + 'KeyEdge'), (ke <= kt ? CW('clock.ke-255-hard-edge', { ke: ke }) : CW('clock.ke-255', { ke: ke }))));
       }
       /* The surface finish the dial would wear with no art (Surface, under Colour) is
        * drawn UNDER the picture, so an opaque image buries it. This lays the texture
@@ -4396,67 +4393,65 @@ class Component extends DCLogic {
        * the four engine-turned ones and both carbons, whose weave/flake relief and
        * sheen are replayed as the mask instead of their own greyscale. */
       if ((p === 'sf' || p === 'bg') && ['guilloche', 'azure', 'metal', 'matte', 'carbon', 'forged'].indexOf(surf) >= 0) {
-        out.push(Ch('Finish blend', bm, [{ v: 'off', label: 'Off \u00b7 art lies flat' }, { v: 'multiply', label: 'Multiply \u00b7 texture pressed in' }, { v: 'screen', label: 'Screen \u00b7 texture brushed on' }, { v: 'overlay', label: 'Overlay \u00b7 both' }], ud(p + 'FinishBlend')));
+        out.push(Ch(CW.label('clock.finish-blend'), bm, [{ v: 'off', label: CW('clock.off-art-lies-flat') }, { v: 'multiply', label: CW('clock.multiply-texture-pressed-in') }, { v: 'screen', label: CW('clock.screen-texture-brushed-on') }, { v: 'overlay', label: CW('clock.overlay-both') }], ud(p + 'FinishBlend')));
         // the number the engine itself falls back to, read off the engine, so the
         // slider label and the render cannot drift apart
         const tv = D[p + 'FinishKeyTol'] == null ? E.KEY_TOL_DEF : +D[p + 'FinishKeyTol'];
-        if (bm !== 'off') out.push(Co('Blend colour', D[p + 'FinishColor'], (v) => this.upd((d) => { d[p + 'FinishColor'] = v; }), bm === 'screen' ? 'Warm white' : 'Umber', p),
-          Nt('', 'The dial\u2019s ' + (E.SURFACES[surf] || surf) + ' texture lands on the whole image in this colour under the ' + bm + ' blend. The texture\u2019s own alpha is the mask, so only the raised and shadowed strokes tint \u2014 the flat picture stays untouched.'),
+        if (bm !== 'off') out.push(Co(CW.label('clock.blend-colour'), D[p + 'FinishColor'], (v) => this.upd((d) => { d[p + 'FinishColor'] = v; }), (bm === 'screen' ? CW('clock.warm-white') : CW('clock.umber')), p),
+          Nt('', CW('clock.the-dial-s-surfaces-texture-lands-on', { surfaces: E.SURFACES[surf] || surf, bm: bm })),
           /* A colour key narrows that pass to the part of the picture already wearing the
            * colour you point at: key a two-tone art to its red and only the red takes the
            * weave, while the other tone keeps the flat print. It is a gate ON TOP of the
            * blend -- leaving it on None keeps the whole-image blend exactly as it was.
            * Tolerance is the per-channel window the key matches inside; 0 asks for the
            * colour itself and nothing else, 128 lets most of the picture in. */
-          Co('Key colour', D[p + 'FinishKey'], (v) => this.upd((d) => { d[p + 'FinishKey'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p, { none: true, noAuto: true }),
-          Nt('', isHexColor(D[p + 'FinishKey'])
-            ? 'Only the pixels already within ' + tv + ' of ' + D[p + 'FinishKey'] + ' receive the ' + (E.SURFACES[surf] || surf) + ' texture; the rest of the image keeps the flat print. Nothing in range and the blend paints nothing \u2014 widen the tolerance or pick the colour off the art.'
-            : 'Optional. Pick a colour off the art to confine the texture to that region; leave it on None to blend the whole image.'));
-        if (isHexColor(D[p + 'FinishKey'])) out.push(Rg('Key tolerance', tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
+          Co(CW.label('clock.key-colour'), D[p + 'FinishKey'], (v) => this.upd((d) => { d[p + 'FinishKey'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p, { none: true, noAuto: true }),
+          Nt('', (isHexColor(D[p + 'FinishKey']) ? CW('clock.only-the-pixels-already-within-tv-of', { tv: tv, d: D[p + 'FinishKey'], surfaces: E.SURFACES[surf] || surf }) : CW('clock.optional-pick-a-colour-off-the-art'))));
+        if (isHexColor(D[p + 'FinishKey'])) out.push(Rg(CW.label('clock.key-tolerance'), tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
       }
-      const line = !E.assetReady(id) ? 'No bytes for ' + id + ' in this browser — open the library entry or theme that carries the art.'
+      const line = !E.assetReady(id) ? CW('clock.no-bytes-for-id-in-this-browser-open', { id: id })
         : fits && fits.ok ? price : fits.why;
-      out.push(Nt('', a ? a.name + ' · ' + a.kind + ' · ' + a.w + '×' + a.h + ' source into a ' + box + '×' + box + ' box · ' + Math.round(a.dataUrl.length / 1024) + ' KB · ' + line : line),
-        mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'snap', label: 'Snap to dial', bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.snapArt(p) }, { v: 'drag', label: (this.state.artSlot === p ? 'Dragging the dial pans this image \u00b7 press to stop' : 'Drag the dial to pan this image'), bg: '#1c2330', bd: this.state.artSlot === p ? '#58a6ff' : '#2b3540', fg: '#e6edf3', pick: () => this.setState(this.state.artSlot === p ? { artSlot: null } : { artSlot: p, guide: 'on' }) }, { v: 'x', label: 'Remove this image', bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: drop }] }));
+      out.push(Nt('', a ? CW('clock.name-kind-w-h-source-into-a-box-box', { name: a.name, kind: a.kind, w: a.w, h: a.h, box: box, dataurls: Math.round(a.dataUrl.length / 1024), line: line }) : line),
+        mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'snap', label: CW('clock.snap-to-dial'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.snapArt(p) }, { v: 'drag', label: ((this.state.artSlot === p ? CW('clock.dragging-the-dial-pans-this-image') : CW('clock.drag-the-dial-to-pan-this-image'))), bg: '#1c2330', bd: this.state.artSlot === p ? '#58a6ff' : '#2b3540', fg: '#e6edf3', pick: () => this.setState(this.state.artSlot === p ? { artSlot: null } : { artSlot: p, guide: 'on' }) }, { v: 'x', label: CW('clock.remove-this-image'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: drop }] }));
       return out;
     };
     if (ready && s.tab === 'dial' && D.noDial) {
-      fields.push(H('Dial'), K.Rd('Dial', 'removed', 'The movement shows whole. What stands on the dial (its hands\u2019 scales, its flares) still draws.'),
-        Ch('', 'off', [{ v: 'off', label: 'No dial' }, { v: 'on', label: 'Put the dial back' }], (v) => { if (v === 'on') this.setDial(true); }));
+      fields.push(H(CW.label('clock.dial')), K.Rd(CW.label('clock.dial'), 'removed', CW('clock.the-movement-shows-whole-what-stands')),
+        Ch('', 'off', [{ v: 'off', label: CW('clock.no-dial') }, { v: 'on', label: CW('clock.put-the-dial-back') }], (v) => { if (v === 'on') this.setDial(true); }));
     } else if (ready && s.tab === 'dial') {
       const ud = (k) => (v) => this.upd((d) => { d[k] = v; });
       const col = D.color || 'cream', surf = D.surface || 'enamel';
       // the whole-dial slot draws the face itself, so say so above the controls it overrides
-      if (D.wdArt && E.assetReady(D.wdArt)) fields.push(Nt('', 'A whole-dial image is on (Whole dial, below): the colour, surface, print, numerals, markers and the painted surface and markings slots are not drawn while it is; wear still lies over it. Remove that image to bring them back.'));
-      fields.push(H('Face'),
+      if (D.wdArt && E.assetReady(D.wdArt)) fields.push(Nt('', CW('clock.a-whole-dial-image-is-on-whole-dial')));
+      fields.push(H(CW.label('clock.face')),
         // D43 P5d.2: the dial's own direction -- its chapter and ring print mirrored, its hands following
-        Ch('Direction', D.dir === 'ccw' ? 'ccw' : 'cw', [{ v: 'cw', label: 'Clockwise' }, { v: 'ccw', label: 'Anticlockwise' }], (v) => this.upd((d) => { if (v === 'ccw') d.dir = 'ccw'; else delete d.dir; })),
-        Nt('', 'The way a hand runs unless it is set to run its own way; its scale runs with it.'));
+        Ch(CW.label('clock.direction'), D.dir === 'ccw' ? 'ccw' : 'cw', [{ v: 'cw', label: CW('clock.clockwise') }, { v: 'ccw', label: CW('clock.anticlockwise') }], (v) => this.upd((d) => { if (v === 'ccw') d.dir = 'ccw'; else delete d.dir; })),
+        Nt('', CW('clock.the-way-a-hand-runs-unless-it-is-set')));
       // owner, 2026-11-06: the dial prints no scale; each hand prints its own (its pane, Scale)
       const printers = D.comps.filter((c) => c.type === 'hand' && c.scale && c.scale.style);
-      fields.push(K.Rd('Scales', printers.length ? printers.length + ' printed by hands' : 'none',
-        'A scale is drawn by the hand that reads it: select a hand, then Scale. Hands stack, so each can print its own at its own distance, or none.'));
+      fields.push(K.Rd(CW.label('clock.scales'), (printers.length ? CW('clock.printers-printed-by-hands', { printers: printers.length }) : CW('clock.none-2')),
+        CW('clock.a-scale-is-drawn-by-the-hand-that')));
       const ow = D.openwork || 'none', ov = (k, d) => (D[k] == null ? d : +D[k]);
-      fields.push(H('Openwork'), Sl('Skeleton', ow, opt(E.OPENWORK), ud('openwork')));
+      fields.push(H(CW.label('clock.openwork')), Sl(CW.label('clock.skeleton'), ow, opt(E.OPENWORK), ud('openwork')));
       if (ow !== 'none') fields.push(
-        Rg('Bar width', ov('owBar', 20), 8, 40, 1, ud('owBar'), ov('owBar', 20) + 'px'),
-        Rg('Chapter ring', ov('owRing', 168), 120, 205, 1, ud('owRing'), 'from ' + ov('owRing', 168) + 'px'),
-        ...(ow !== 'ring' ? [Rg('Hub', ov('owHub', 36), 18, 80, 1, ud('owHub'), ov('owHub', 36) + 'px')] : []),
-        Rg('Rim around openings', ov('owRim', 10), 3, 24, 1, ud('owRim'), ov('owRim', 10) + 'px'),
-        Rg('Depth', ov('owDepth', 1), 0, 2.5, 0.05, ud('owDepth'), ov('owDepth', 1).toFixed(2) + '×'),
-        ...(ow !== 'ring' ? [Ch('Inlay', +D.owInlay ? 'on' : 'off', [{ v: 'off', label: 'Plain bars' }, { v: 'on', label: 'Sparkle inlay' }], (v) => this.upd((d) => { d.owInlay = v === 'on' ? 1 : 0; }))] : []),
-        Nt('', 'Openings and subdials get a rim of dial left around them automatically.'));
-      fields.push(H('Colour'), Sw('Classic', col, E.COLOR_GROUPS.classic, ud('color')), Sw('Vivid', col, E.COLOR_GROUPS.vivid, ud('color')),
-        Co('Custom', E.isHex(col) ? col : null, (v) => ud('color')(v === 'auto' ? 'cream' : v), 'Preset', 'dial'),
-        H('Surface'), Sl('Finish', surf, opt(E.SURFACES), ud('surface')));
-      if (surf === 'carbon') fields.push(Rg('Weave angle', +D.weaveAngle || 0, 0, 90, 1, ud('weaveAngle'), (+D.weaveAngle || 0) + '°'));
-      if (surf === 'carbon' || surf === 'forged') { const wsv = D.weaveScale == null ? 1 : +D.weaveScale; fields.push(Rg(surf === 'carbon' ? 'Weave size' : 'Flake size', wsv, 0.4, 3, 0.05, ud('weaveScale'), wsv.toFixed(2) + '×')); }
-      if (surf !== 'enamel') fields.push(Rg('Texture', D.texture == null ? 1 : +D.texture, 0, 2.5, 0.05, ud('texture'), (D.texture == null ? 1 : +D.texture).toFixed(2) + '×'));
+        Rg(CW.label('clock.bar-width'), ov('owBar', 20), 8, 40, 1, ud('owBar'), ov('owBar', 20) + 'px'),
+        Rg(CW.label('clock.chapter-ring'), ov('owRing', 168), 120, 205, 1, ud('owRing'), CW('clock.from-ov-px', { ov: ov('owRing', 168) })),
+        ...(ow !== 'ring' ? [Rg(CW.label('clock.hub'), ov('owHub', 36), 18, 80, 1, ud('owHub'), ov('owHub', 36) + 'px')] : []),
+        Rg(CW.label('clock.rim-around-openings'), ov('owRim', 10), 3, 24, 1, ud('owRim'), ov('owRim', 10) + 'px'),
+        Rg(CW.label('clock.depth'), ov('owDepth', 1), 0, 2.5, 0.05, ud('owDepth'), ov('owDepth', 1).toFixed(2) + '×'),
+        ...(ow !== 'ring' ? [Ch(CW.label('clock.inlay'), +D.owInlay ? 'on' : 'off', [{ v: 'off', label: CW('clock.plain-bars') }, { v: 'on', label: CW('clock.sparkle-inlay') }], (v) => this.upd((d) => { d.owInlay = v === 'on' ? 1 : 0; }))] : []),
+        Nt('', CW('clock.openings-and-subdials-get-a-rim-of')));
+      fields.push(H(CW.label('clock.colour')), Sw(CW.label('clock.classic'), col, E.COLOR_GROUPS.classic, ud('color')), Sw(CW.label('clock.vivid'), col, E.COLOR_GROUPS.vivid, ud('color')),
+        Co(CW.label('clock.custom'), E.isHex(col) ? col : null, (v) => ud('color')(v === 'auto' ? 'cream' : v), CW('clock.preset'), 'dial'),
+        H(CW.label('clock.surface')), Sl(CW.label('clock.finish'), surf, opt(E.SURFACES), ud('surface')));
+      if (surf === 'carbon') fields.push(Rg(CW.label('clock.weave-angle'), +D.weaveAngle || 0, 0, 90, 1, ud('weaveAngle'), (+D.weaveAngle || 0) + '°'));
+      if (surf === 'carbon' || surf === 'forged') { const wsv = D.weaveScale == null ? 1 : +D.weaveScale; fields.push(Rg((surf === 'carbon' ? CW.label('clock.weave-size') : CW.label('clock.flake-size')), wsv, 0.4, 3, 0.05, ud('weaveScale'), wsv.toFixed(2) + '×')); }
+      if (surf !== 'enamel') fields.push(Rg(CW.label('clock.texture'), D.texture == null ? 1 : +D.texture, 0, 2.5, 0.05, ud('texture'), (D.texture == null ? 1 : +D.texture).toFixed(2) + '×'));
       // the colour the OS draws its own overlays in over this watch (§64.9): its accent by default
       { const oq = Object.assign({}, D); delete oq.overlay; const oacc = E.overlayOf(oq);
-        fields.push(H("The OS's overlay"),
-          Co('Colour', E.overlayOf(D), ud('overlay'), null, 'dial', { noAuto: true, preset: oacc }),
-          Nt('', 'The colour the orb’s own overlays — the ring, the battery, the notices — are drawn in over this watch. It starts as the dial’s accent (its first exposed wheel, else the lume); set it to something else to make the OS’s marks stand apart.'));
+        fields.push(H(CW.label('clock.the-os-s-overlay')),
+          Co(CW.label('clock.colour'), E.overlayOf(D), ud('overlay'), null, 'dial', { noAuto: true, preset: oacc }),
+          Nt('', CW('clock.the-colour-the-orb-s-own-overlays')));
       }
       /* Two backdrop slots, one control set each.
        *   bg -- painted at the plate slot, under the geartrain, so it reads through an
@@ -4476,24 +4471,24 @@ class Component extends DCLogic {
        *         usually on a sheet whose colour goes see-through.
        *   wd -- Whole dial: the finished face. The dial draws nothing of its own under it.
        * All three bake into the one dial sprite the device already blends every tick. */
-      const free = 'Baked into the dial sprite: that layer is already blended every tick, so the art is free.';
-      fields.push.apply(fields, artBlock('sf', 'Painted surface · the dial\u2019s material, under everything',
-        'No painted surface: the procedural surface is drawn. A PNG or SVG becomes the dial\u2019s material, under the markings, the chapter ring, numerals and applied markers. With a textured Surface (sunburst, metal, carbon\u2026) its finish can be blended back over the picture.',
+      const free = CW('clock.baked-into-the-dial-sprite-that');
+      fields.push.apply(fields, artBlock('sf', CW('clock.painted-surface-the-dial-s-material'),
+        CW('clock.no-painted-surface-the-procedural'),
         free));
-      fields.push.apply(fields, artBlock('mk', 'Markings · printed over the surface, under the dial\u2019s own print',
-        'No markings image. A PNG or SVG of ticks, numerals or a logo prints over the surface (and any painted surface). Pick its background colour as the See-through colour to let the dial show through. Set Print to None on this tab to use your markings alone, or keep both.',
+      fields.push.apply(fields, artBlock('mk', CW('clock.markings-printed-over-the-surface'),
+        CW('clock.no-markings-image-a-png-or-svg-of'),
         free));
-      fields.push.apply(fields, artBlock('wd', 'Whole dial · the finished face',
-        'No whole-dial image. A finished dial face replaces everything the dial draws itself: the surface and the two slots above, the chapter print, numerals, applied markers and the perimeter ring. Wear still lies over it, and openings, sub-dials, windows, flares and hands still go on top, and a See-through colour opens the dial onto the movement.',
+      fields.push.apply(fields, artBlock('wd', CW('clock.whole-dial-the-finished-face'),
+        CW.hint('clock.no-whole-dial-image-a-finished-dial'),
         free));
       const W = { aging: D.aging == null ? 1 : +D.aging, stains: D.stains == null ? 1 : +D.stains, dust: D.dust == null ? 1 : +D.dust };
       const wp = { New: [0, 0, 0], Light: [0.3, 0.15, 0.4], Vintage: [1, 1, 1], Relic: [1.5, 1.5, 1.5] };
       const cur = Object.keys(wp).find((k) => wp[k][0] === W.aging && wp[k][1] === W.stains && wp[k][2] === W.dust) || '';
-      fields.push(H('Wear · dial and subdials'),
-        Ch('Quick set', cur, Object.keys(wp).map((k) => ({ v: k, label: k })), (k) => this.upd((d) => { [d.aging, d.stains, d.dust] = wp[k]; })),
-        Rg('Ageing', W.aging, 0, 1.5, 0.05, ud('aging'), Math.round(W.aging * 100) + '%'),
-        Rg('Stains', W.stains, 0, 1.5, 0.05, ud('stains'), Math.round(W.stains * 100) + '%'),
-        Rg('Dust & scratches', W.dust, 0, 1.5, 0.05, ud('dust'), Math.round(W.dust * 100) + '%'));
+      fields.push(H(CW.label('clock.wear-dial-and-subdials')),
+        Ch(CW.label('clock.quick-set'), cur, Object.keys(wp).map((k) => ({ v: k, label: k })), (k) => this.upd((d) => { [d.aging, d.stains, d.dust] = wp[k]; })),
+        Rg(CW.label('clock.ageing'), W.aging, 0, 1.5, 0.05, ud('aging'), Math.round(W.aging * 100) + '%'),
+        Rg(CW.label('clock.stains'), W.stains, 0, 1.5, 0.05, ud('stains'), Math.round(W.stains * 100) + '%'),
+        Rg(CW.label('clock.dust-scratches'), W.dust, 0, 1.5, 0.05, ud('dust'), Math.round(W.dust * 100) + '%'));
     }
     if (ready && (s.tab === 'hands' || s.tab === 'timing')) {
       const HB = this.budget();
@@ -4506,10 +4501,10 @@ class Component extends DCLogic {
        * sealed carrier has no bank to push, so its ticks pay a live
        * re-composite the row ladder cannot price, and the cast-shadow twin
        * doubles that bill -- see _devPace. */
-      const tickOpts = [{ v: '1', label: '1 tick / s' }, { v: '2', label: '2 / s' }, { v: '4', label: '4 / s' },
+      const tickOpts = [{ v: '1', label: CW('clock.1-tick-s') }, { v: '2', label: '2 / s' }, { v: '4', label: '4 / s' },
         ...(HB.fps >= 8 ? [{ v: '8', label: '8 / s' }] : []),
         ...(HB.fps >= 12 ? [{ v: '12', label: '12 / s' }] : []),
-        { v: 'sweep', label: 'Sweep' }];
+        { v: 'sweep', label: CW('clock.sweep') }];
       /* The cadence this bake will CARRY, in the same words the boot line prints.
        * A tick choice is the rung picked; a sweep is the rate the preview is
        * sampling at (devFps — the tier where nothing else binds it, the device
@@ -4517,24 +4512,23 @@ class Component extends DCLogic {
        * ships this figure instead of bakeClock3's 1 Hz floor, which is the fix for
        * the Station report: the Motion row read 'Sweep', the glass beat once a
        * second, and the only way to find out was the log. */
-      const beat = c0.tick === 'sweep' ? Math.min(255, Math.max(1, (HB.dev.planned ? HB.dev.pace : Math.min(HB.fps, HB.dev.pace)) | 0)) + ' bps sweep'
-                                       : (Math.max(1, +c0.tick | 0) + ' ticks / s' + (HB.dev.pace && HB.dev.need && HB.dev.pace < HB.dev.need ? ' (the device holds ~' + HB.dev.pace + ')' : ''));
-      if (s.tab === 'timing') fields.push(H('On the orb'), K.Rd('Frame rate', HB.pricing ? 'pricing the plans\u2026' : (HB.dev.planned ? rateTxt + (HB.dev.prepaint ? ' \u00b7 pre-painted' : '') : F + ' fps' + (DEV < F ? ' \u00b7 the orb holds ~' + DEV : '')) + ' \u00b7 ships ' + beat,
-          HB.dev.why || 'Available frame rates depend on how much of the dial opening is visible.'),
-        ...(this._est3 ? [K.Rd('Last send', 'about ' + this._est3.est_fps + ' fps on the orb', 'What the last bake\u2019s own bytes price at on the orb.')] : []),
-        H('Second hand'), Ch('Motion', c0.tick, tickOpts, cf('tick')),
+      const beat = (c0.tick === 'sweep' ? CW('clock.value-bps-sweep', { value: Math.min(255, Math.max(1, (HB.dev.planned ? HB.dev.pace : Math.min(HB.fps, HB.dev.pace)) | 0)) }) : (HB.dev.pace && HB.dev.need && HB.dev.pace < HB.dev.need ? CW('clock.value-ticks-s-the-device-holds-pace', { value: Math.max(1, +c0.tick | 0), pace: HB.dev.pace }) : CW('clock.value-ticks-s', { value: Math.max(1, +c0.tick | 0) })));
+      if (s.tab === 'timing') fields.push(H(CW.label('clock.on-the-orb')), K.Rd(CW.label('clock.frame-rate'), (HB.pricing ? CW('clock.pricing-the-plans') : (HB.dev.planned ? (HB.dev.prepaint ? CW('clock.ratetxt-pre-painted-ships-beat', { ratetxt: rateTxt, beat: beat }) : CW('clock.ratetxt-ships-beat', { ratetxt: rateTxt, beat: beat })) : (DEV < F ? CW('clock.f-fps-the-orb-holds-dev-ships-beat', { f: F, dev: DEV, beat: beat }) : CW('clock.f-fps-ships-beat', { f: F, beat: beat })))),
+          HB.dev.why || CW('clock.available-frame-rates-depend-on-how')),
+        ...(this._est3 ? [K.Rd(CW.label('clock.last-send'), CW('clock.about-estfps-fps-on-the-orb', { estfps: this._est3.est_fps }), CW('clock.what-the-last-bake-s-own-bytes-price'))] : []),
+        H(CW.label('clock.second-hand')), Ch(CW.label('clock.motion'), c0.tick, tickOpts, cf('tick')),
         /* §49.15: the plans the last bake's bytes can hold (gears on hands, none beaten on both),
          * and the Favour that picks one. A ticking hand moves on its beats whatever the grid,
          * so there the fastest gears are the one plan and nothing is offered. */
         ...(() => {
-          const P = HB.plans, G4 = window.GorbBake, nm = (x) => (x.gears ? x.gears + ' fps gears · ' : '') + x.fps + ' fps hands' + (x.prepaint ? ' · pre-painted' : '');
+          const P = HB.plans, G4 = window.GorbBake, nm = (x) => (x.gears ? (x.prepaint ? CW('clock.gears-fps-gears-fps-fps-hands-pre', { gears: x.gears, fps: x.fps }) : CW('clock.gears-fps-gears-fps-fps-hands', { gears: x.gears, fps: x.fps })) : (x.prepaint ? CW('clock.fps-fps-hands-pre-painted', { fps: x.fps }) : CW('clock.fps-fps-hands', { fps: x.fps })));
           if (c0.tick !== 'sweep' || !G4 || !G4.planKey4) return [];
-          if (!P) return [K.Rd('Plan', 'Pricing every gears-and-sweep plan the orb can hold for this dial\u2026 (once the movement settles)')];
-          if (P.length < 2) return [K.Rd('Plan', nm(P[0] || HB.plan) + ' — the only plan this dial fits, so there is nothing to favour.')];
+          if (!P) return [K.Rd(CW.label('clock.plan'), CW('clock.pricing-every-gears-and-sweep-plan'))];
+          if (P.length < 2) return [K.Rd(CW.label('clock.plan'), CW('clock.nm-the-only-plan-this-dial-fits-so', { nm: nm(P[0] || HB.plan) }))];
           const auto = this.planOf4(this._plan4, Object.assign({}, c0, { plan: '' }));
-          return [Ch('Favour', c0.favour || 'sweep', [{ v: 'sweep', label: 'Smooth sweep' }, { v: 'balanced', label: 'Balanced' }, { v: 'gears', label: 'Smooth gears' }], cf('favour')),
-            Sl('Plan', c0.plan && P.some((x) => G4.planKey4(x) === c0.plan) ? c0.plan : '', [{ v: '', label: 'By favour · ' + nm(auto) }].concat(P.map((x) => ({ v: G4.planKey4(x), label: nm(x) }))), cf('plan')),
-            Nt('', 'Every plan here fits the orb. Smooth sweep runs the seconds hand as fast as it can and the gears on every Nth frame; smooth gears runs the movement as fast as it can; balanced takes the plan nearest the best of both. The gear loop is baked at the plan\u2019s rate, so a change re-bakes on the next send.')];
+          return [Ch(CW.label('clock.favour'), c0.favour || 'sweep', [{ v: 'sweep', label: CW('clock.smooth-sweep') }, { v: 'balanced', label: CW('clock.balanced') }, { v: 'gears', label: CW('clock.smooth-gears') }], cf('favour')),
+            Sl(CW.label('clock.plan'), c0.plan && P.some((x) => G4.planKey4(x) === c0.plan) ? c0.plan : '', [{ v: '', label: CW('clock.by-favour-nm', { nm: nm(auto) }) }].concat(P.map((x) => ({ v: G4.planKey4(x), label: nm(x) }))), cf('plan')),
+            Nt('', CW('clock.every-plan-here-fits-the-orb-smooth'))];
         })(),
         /* P5d.3l: each seconds hand's own rhythm, here where the dial's is set. It writes the hand's
          * own cadence (its panel's Motion), which the preview, the bake and the dial honour per row:
@@ -4545,29 +4539,29 @@ class Component extends DCLogic {
           const val = (c) => { const m = c.motion || {}, cd = m.cadence || 'inherit'; return cd === 'step' ? 's' + (+m.steps || 1) : cd === 'jump' ? 's1' : cd; };
           const put = (c) => (v) => this.setMotion(c.id, v === 'inherit' ? { cadence: 'inherit', steps: undefined } : v === 'sweep' ? { cadence: 'sweep', steps: undefined }
             : v === 's1' ? { cadence: 'jump', steps: undefined } : { cadence: 'step', steps: +v.slice(1) });
-          const rows = secs.map((c) => Ch(partName(c) + (c.host && c.host !== 'dial' ? ' on ' + nameOf(c.host) : ' · centre'), val(c),
-            [{ v: 'inherit', label: 'Dial' }, { v: 'sweep', label: 'Sweep' }, { v: 's1', label: '1/s' }, { v: 's2', label: '2/s' }, { v: 's4', label: '4/s' }, { v: 's8', label: '8/s' }], put(c)));
+          const rows = secs.map((c) => Ch((c.host && c.host !== 'dial' ? CW.label('clock.partname-on-nameof', { vars: { partname: partName(c), nameof: nameOf(c.host) } }) : CW.label('clock.partname-centre', { vars: { partname: partName(c) } })), val(c),
+            [{ v: 'inherit', label: CW('clock.dial') }, { v: 'sweep', label: CW('clock.sweep') }, { v: 's1', label: '1/s' }, { v: 's2', label: '2/s' }, { v: 's4', label: '4/s' }, { v: 's8', label: '8/s' }], put(c)));
           const rates = secs.map(val).filter((v) => /^s[2-9]/.test(v));
-          return [H('Each seconds hand')].concat(rows, new Set(rates).size > 1 ? [Nt('', 'Two seconds hands step at different rates: the dial keeps one stepping rate, so the bake refuses this. Let one sweep, tick once a second, or step at the other\u2019s rate.')] : []);
+          return [H(CW.label('clock.each-seconds-hand'))].concat(rows, new Set(rates).size > 1 ? [Nt('', CW('clock.two-seconds-hands-step-at-different'))] : []);
         })(),
-        H('Balance'), Ch('Balance beats', String(HB.fps < 12 && +c0.balance > 2 ? 2 : c0.balance), [{ v: '1', label: '1 / s' }, { v: '2', label: '2 / s' }].concat(HB.fps >= 12 ? [{ v: '4', label: '4 / s' }] : []), cf('balance')));
+        H(CW.label('clock.balance')), Ch(CW.label('clock.balance-beats'), String(HB.fps < 12 && +c0.balance > 2 ? 2 : c0.balance), [{ v: '1', label: '1 / s' }, { v: '2', label: '2 / s' }].concat(HB.fps >= 12 ? [{ v: '4', label: '4 / s' }] : []), cf('balance')));
       if (s.tab === 'hands') fields.push(
-        H('Drop shadow · hand twins and plate relief'),
-        Ch('Cast shadows', (+c0.shMove > 0.01 && +c0.shOp > 0.01) ? 'on' : 'off', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], (v) => this.castShadowsOn(v === 'on')),
+        H(CW.label('clock.drop-shadow-hand-twins-and-plate')),
+        Ch(CW.label('clock.cast-shadows'), (+c0.shMove > 0.01 && +c0.shOp > 0.01) ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.castShadowsOn(v === 'on')),
         /* §49.15: the seconds hand is always smoothed on the glass; its shadow turns every frame
          * too, and filtering it is the dearest smoothing on the dial (Station: ~12 ms a frame), so
          * it is the author's choice and the plan list prices it */
-        ...((+c0.shMove > 0.01 && +c0.shOp > 0.01) ? [Ch('Smooth seconds shadow', +c0.shSmooth === 1 ? 'on' : 'off', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], (v) => this.setCfg('shSmooth', v === 'on' ? 1 : 0))] : []),
-        Ch('Plate relief', +c0.shRelief === 0 ? 'off' : 'on', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], (v) => this.staticShadowsOn(v === 'on')),
-        Nt('', 'Cast shadows are the dark twins that turn with the hands: the watch repaints them every tick a hand moves, so switching them off buys pace. Plate relief is a sub-dial\u2019s own drop, baked into the art: it adds no row, and on a face in the plate it costs nothing per tick. A face lifted above the hands carries its drop in its own still row, so the device repaints that halo with it whenever a hand moves under it, and the pace estimate prices it. The two switches are independent; Opacity below scales both.'),
-        Ch('Direction', +c0.shAngle >= 0 ? 'fixed' : 'auto', [{ v: 'auto', label: 'Follow outer light' }, { v: 'fixed', label: 'Set angle' }], (v) => this.setCfg('shAngle', v === 'auto' ? -1 : fc ? fc.shadow.deg : 135)),
-        ...(+c0.shAngle >= 0 ? [Rg('Angle', +c0.shAngle, 0, 359, 1, cf('shAngle'), c0.shAngle + '°')] : [K.Rd('Angle', (fc ? fc.shadow.deg : 0) + '° — away from the outer light (Light tab)')]),
-        Rg('Distance', +c0.shDist, 0, 3, 0.05, cf('shDist'), (+c0.shDist).toFixed(2) + '×'),
-        Rg('Softness', +c0.shBlur, 0, 3, 0.05, cf('shBlur'), (+c0.shBlur).toFixed(2) + '×'),
-        Rg('Opacity', +c0.shOp, 0, 2, 0.05, cf('shOp'), Math.round(+c0.shOp * 100) + '%'),
+        ...((+c0.shMove > 0.01 && +c0.shOp > 0.01) ? [Ch(CW.label('clock.smooth-seconds-shadow'), +c0.shSmooth === 1 ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.setCfg('shSmooth', v === 'on' ? 1 : 0))] : []),
+        Ch(CW.label('clock.plate-relief'), +c0.shRelief === 0 ? 'off' : 'on', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.staticShadowsOn(v === 'on')),
+        Nt('', CW.hint('clock.cast-shadows-note') + ' ' + CW.hint('clock.cast-shadows-note-lifted')),
+        Ch(CW.label('clock.direction'), +c0.shAngle >= 0 ? 'fixed' : 'auto', [{ v: 'auto', label: CW('clock.follow-outer-light') }, { v: 'fixed', label: CW('clock.set-angle') }], (v) => this.setCfg('shAngle', v === 'auto' ? -1 : fc ? fc.shadow.deg : 135)),
+        ...(+c0.shAngle >= 0 ? [Rg(CW.label('clock.angle'), +c0.shAngle, 0, 359, 1, cf('shAngle'), c0.shAngle + '°')] : [K.Rd(CW.label('clock.angle'), CW('clock.deg-away-from-the-outer-light-light', { deg: fc ? fc.shadow.deg : 0 }))]),
+        Rg(CW.label('clock.distance'), +c0.shDist, 0, 3, 0.05, cf('shDist'), (+c0.shDist).toFixed(2) + '×'),
+        Rg(CW.label('clock.softness'), +c0.shBlur, 0, 3, 0.05, cf('shBlur'), (+c0.shBlur).toFixed(2) + '×'),
+        Rg(CW.label('clock.opacity'), +c0.shOp, 0, 2, 0.05, cf('shOp'), Math.round(+c0.shOp * 100) + '%'),
         // the dial's one shadow colour (owner, 2026-11-21): the same twin rows, recoloured
-        K.Co('Colour', c0.shColor, (v) => this.setCfg('shColor', E.isHex(v) ? v : undefined), 'Black'),
-        H('Defaults'), Ch('Shading', D.handShade || '3d', [{ v: '3d', label: '3D · bevelled' }, { v: 'flat', label: 'Flat' }], (v) => this.upd((d) => { d.handShade = v; })), Co('Lume', D.handLume, (v) => this.upd((d) => { d.handLume = v; }), 'None'), Sl('Seconds style', D.secStyle || 'classic', opt(E.SEC_STYLES), (v) => this.upd((d) => { d.secStyle = v; })), Sl('Finish', s.handFinish, [{ v: 'auto', label: 'Preset · ' + E.HAND_FINISHES[PR.handFinish] }, ...opt(E.HAND_FINISHES)], (v) => this.setState({ handFinish: v })));
+        K.Co(CW.label('clock.colour'), c0.shColor, (v) => this.setCfg('shColor', E.isHex(v) ? v : undefined), CW('clock.black')),
+        H(CW.label('clock.defaults')), Ch(CW.label('clock.shading'), D.handShade || '3d', [{ v: '3d', label: CW('clock.3d-bevelled') }, { v: 'flat', label: CW('clock.flat') }], (v) => this.upd((d) => { d.handShade = v; })), Co(CW.label('clock.lume'), D.handLume, (v) => this.upd((d) => { d.handLume = v; }), CW('clock.none')), Sl(CW.label('clock.seconds-style'), D.secStyle || 'classic', opt(E.SEC_STYLES), (v) => this.upd((d) => { d.secStyle = v; })), Sl(CW.label('clock.finish'), s.handFinish, [{ v: 'auto', label: CW('clock.preset-handfinishes', { handfinishes: E.HAND_FINISHES[PR.handFinish] }) }, ...opt(E.HAND_FINISHES)], (v) => this.setState({ handFinish: v })));
     }
     if (ready && s.tab === 'move') {
       const fins = [{ v: 'train', label: 'Movement default · ' + (T.finish || 'brass') }, { v: 'brass', label: 'Brass' }, { v: 'copper', label: 'Copper' }, { v: 'gunmetal', label: 'Gunmetal' }, { v: 'rhodium', label: 'Rhodium' }, { v: 'random', label: 'Random per wheel' }];

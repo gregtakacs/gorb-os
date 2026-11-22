@@ -157,6 +157,7 @@ require(require('./runtime-paths.js').BAKER);
 // the words lookup and the kit's words, loaded first as host@1/page.html loads them
 require(require('./runtime-paths.js').WORDS);
 require(require('./runtime-paths.js').KIT_WORDS);
+require(path.join(DIR, 'clock-words.en.js'));   // the clock's words, first in editor.json's modules
 require(require('./runtime-paths.js').SEND);
 require(require('./runtime-paths.js').SESSION);
 require(require('./runtime-paths.js').PREVIEW);

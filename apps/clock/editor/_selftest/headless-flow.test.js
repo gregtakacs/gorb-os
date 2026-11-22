@@ -317,16 +317,18 @@ const stepOf = (it) => it.stepNow()[0];
   {
     const it = mount('modern'), h = it.design().comps.find((c) => c.type === 'hand' && c.shows === 'hour');
     it.setHand(h.id, { style: 'gen' });
-    const rows = [], K = { H: (l) => rows.push({ head: l }), Nt: () => ({}), Rg: (l, v, a, b, st, on) => ({ l, v, on }), Sl: (l, v, o, on) => ({ l, v, on }), Ch: (l, v, o, on) => ({ l, v, on }) };
+    // a stand-in kit: each row keeps its label's key (the clock's labels are words, clock-words.en.js)
+    const kk = (l) => (l && typeof l === 'object' ? l.key : l);
+    const rows = [], K = { H: (l) => rows.push({ head: kk(l) }), Nt: () => ({}), Rg: (l, v, a, b, st, on) => ({ l: kk(l), v, on }), Sl: (l, v, o, on) => ({ l: kk(l), v, on }), Ch: (l, v, o, on) => ({ l: kk(l), v, on }) };
     const F = it.genFields(it.handComp(h.id), K, 120, 8).filter((f) => f && f.l), by = (l) => F.find((f) => f.l === l);
-    ok(['Tip width', 'Tail', 'Tail end width', 'Taper', 'Round ends', 'Hollow', 'Weight'].every((l) => by(l)), 'the Shape fold offers every number of a generated hand', F.map((f) => f.l).join(','));
-    by('Tail').on(40); by('Taper').on('straight'); by('Hollow').on(0.5); by('Weight').on('diamond');
+    ok(['clock.tip-width', 'clock.tail', 'clock.tail-end-width', 'clock.taper', 'clock.round-ends', 'clock.hollow', 'clock.weight'].every((l) => by(l)), 'the Shape fold offers every number of a generated hand', F.map((f) => f.l).join(','));
+    by('clock.tail').on(40); by('clock.taper').on('straight'); by('clock.hollow').on(0.5); by('clock.weight').on('diamond');
     const F2 = it.genFields(it.handComp(h.id), K, 120, 8).filter((f) => f && f.l), by2 = (l) => F2.find((f) => f.l === l);
-    by2('Weight at').on(90); by2('Weight size').on(7);
+    by2('clock.weight-at').on(90); by2('clock.weight-size').on(7);
     const g = it.handComp(h.id).gen;
     ok(g.tail === 40 && g.straight === true && g.hollow === 0.5 && g.weight.shape === 'diamond' && g.weight.at === 90 && g.weight.r === 7,
       'and each row sets its number on the hand', JSON.stringify(g));
-    by2('Weight').on('none'); by2('Hollow').on(0); by2('Taper').on('pivot');
+    by2('clock.weight').on('none'); by2('clock.hollow').on(0); by2('clock.taper').on('pivot');
     const g2 = it.handComp(h.id).gen;
     ok(!('weight' in g2) && !('hollow' in g2) && !('straight' in g2) && g2.tail === 40, 'and taking one back leaves no field behind', JSON.stringify(g2));
     ok(E.canonDesign(JSON.parse(JSON.stringify(it.design()))).comps.find((c) => c.id === h.id).gen.tail === 40, 'what the pane wrote survives canon');

@@ -1075,6 +1075,7 @@
        * or k), so rewording an option never breaks a link; a rule with only `re` (the apps that
        * have not had their words pass) still matches the label text */
       var hit = function (rule, x) {
+        if (rule.k != null) return x.k != null && [].concat(rule.k).map(String).indexOf(String(x.k)) >= 0;   // the option's key alone
         if (rule.v != null) {
           var vs = [].concat(rule.v).map(String);
           return (x.v != null && vs.indexOf(String(x.v)) >= 0) || (x.k != null && vs.indexOf(String(x.k)) >= 0);
@@ -1123,7 +1124,7 @@
       var named = swatches.find(function (w) { return w.k === value; });
       return mk(Object.assign({ label: label, isSwatch: true, valText: named ? named.label : '',
         opts: (extra || []).concat(swatches.map(function (w) { return { label: w.label, text: '', bg: w.bg, bd: w.k === value ? '#e6edf3' : '#232c36', pick: function () { onv(w.k); } }; })) },
-        linkOf((extra || []).map(function (x) { return { v: vOf ? vOf(x) : x.v != null ? x.v : x.label, label: x.label }; }), value, onv)));
+        linkOf((extra || []).map(function (x) { return { v: vOf ? vOf(x) : x.v != null ? x.v : x.label, k: x.k, label: x.label }; }), value, onv)));
     };
     var hexRGB = function (v) { var n = parseInt(v.slice(1), 16); return (n >> 16) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255); };
     /* a colour: the preset's own, a palette (Classic, Vivid, or Any's picker), and a hex box

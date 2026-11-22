@@ -43,19 +43,27 @@
   var ROW_CAP = 24;
   // Turns per day, for coaxial order: a slower hand belongs lower on a shared arbor.
   var SPEED = { second: 1440, minute: 24, hour: 2, hours24: 1, gmt: 1, day: 1 / 7, date: 1 / 30.4, month: 1 / 365 };
-  var HAND_NAME = { hour: 'Hour hand', minute: 'Minute hand', second: 'Seconds hand',
-                    hours24: '24-hour hand', gmt: 'GMT hand', day: 'Day hand', date: 'Date hand', month: 'Month hand' };
+  /* the clock's words (clock-words.en.js, loaded before this file): a hand's name by what it
+   * shows (the `hand` family) and the fixed layers' by their kind (the `layer` family) */
+  var CW = function (k, v) { var S = root.OrbStudio; return S && S.words ? S.words('clock')(k, v) : '\u2039' + k + '\u203a'; };
+  var HAND_SHOWS = { hour: 1, minute: 1, second: 1, hours24: 1, gmt: 1, day: 1, date: 1, month: 1 };
+  var LAYER_KINDS = { case: 1, glass: 1, dial: 1, geartrain: 1, carriage: 1, movement: 1 };
+  var handName = function (shows) { return HAND_SHOWS[shows] ? CW('hand.' + shows) : ''; };
+
+  /* the families the walk holds the words file to (§4.2): every hand a part can show, every fixed
+   * layer kind */
+  var FAMILIES = { hand: HAND_SHOWS, layer: LAYER_KINDS };
 
   function compTitle(c, E) {
-    if (c.type === 'wheel') return ((E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || 'Date') + (c.digit === 'tens' ? ' tens' : c.digit === 'units' ? ' units' : '') + ' wheel';
-    if (c.type === 'cutout') return 'Cutout' + (c.shape && c.shape !== 'window' ? ' · ' + c.shape : '');
-    if (c.type === 'index') return 'Index · ' + ((E && E.INDEX_STYLES && E.INDEX_STYLES[c.istyle]) || 'Laser');
-    if (c.type === 'subdial') return 'Sub-dial';
-    if (c.type === 'window') return ((E && E.SHOWS && E.SHOWS[c.shows]) || 'Date') + ' window';
-    if (c.type === 'moon') return 'Moon phase';
-    if (c.type === 'flare') return 'Flare' + (E && E.FLARE_ICONS && E.FLARE_ICONS[c.icon] ? ' · ' + E.FLARE_ICONS[c.icon] : '');
-    if (c.show === 'balance') return 'Escapement opening';
-    return 'Opening';
+    if (c.type === 'wheel') return (c.digit === 'tens' ? CW('clock.e-tens-wheel', { e: (E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || CW('clock.date') }) : (c.digit === 'units' ? CW('clock.e-units-wheel', { e: (E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || CW('clock.date') }) : CW('clock.e-wheel', { e: (E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || CW('clock.date') })));
+    if (c.type === 'cutout') return (c.shape && c.shape !== 'window' ? CW('clock.cutout-shape', { shape: c.shape }) : CW('clock.cutout'));
+    if (c.type === 'index') return CW('clock.index-e', { e: (E && E.INDEX_STYLES && E.INDEX_STYLES[c.istyle]) || CW('clock.laser') });
+    if (c.type === 'subdial') return CW('clock.sub-dial');
+    if (c.type === 'window') return CW('clock.e-window', { e: (E && E.SHOWS && E.SHOWS[c.shows]) || CW('clock.date') });
+    if (c.type === 'moon') return CW('clock.moon-phase');
+    if (c.type === 'flare') return (E && E.FLARE_ICONS && E.FLARE_ICONS[c.icon] ? CW('clock.flare-flareicons', { flareicons: E.FLARE_ICONS[c.icon] }) : CW('clock.flare'));
+    if (c.show === 'balance') return CW('clock.escapement-opening');
+    return CW('clock.opening');
   }
 
   /* A part's name: the author's own (owner, 2026-11-05: every part has one, editable), else a
@@ -64,7 +72,7 @@
   function partName(c, comps, E) {
     if (!c) return '';
     if (c.name && String(c.name).trim()) return String(c.name).trim();
-    var base = function (x) { return x.type === 'hand' ? (HAND_NAME[x.shows] || 'Hand') : compTitle(x, E); };
+    var base = function (x) { return x.type === 'hand' ? (handName(x.shows) || CW('clock.hand')) : compTitle(x, E); };
     // counted in design order, the dial's own hands before the hands aligned to a face: the
     // centre seconds hand is "Seconds hand", a sub-dial's is "Seconds hand 2"
     var rank = function (x) { return x.type === 'hand' && x.host && x.host !== 'dial' ? 1 : 0; };
@@ -101,20 +109,20 @@
       comps.forEach(function (c) {
         if (c.type === 'cutout' && c.host === w.id)
           push({ id: 'comp:' + c.id, ref: c.id, kind: 'cutout', band: 'rows', label: partName(c, comps, E), parent: 'comp:' + w.id, host: hostKey,
-                 hide: 'complications', sel: { kind: 'comp', id: c.id }, badge: 'cut through ' + (hostKey === 'dial' ? 'the dial' : 'its face'), movable: true, group: 'cuts:' + w.id });
+                 hide: 'complications', sel: { kind: 'comp', id: c.id }, badge: (hostKey === 'dial' ? CW('clock.cut-through-the-dial') : CW('clock.cut-through-its-face')), movable: true, group: 'cuts:' + w.id });
       });
     };
     var hostOf = function (c) { return c.host && c.host !== 'dial' && byId[c.host] ? c.host : (c.host === 'plate' ? 'plate' : 'dial'); };
     var items = [];
     var push = function (it) { items.push(it); return it; };
 
-    push({ id: 'outer', kind: 'case', label: 'Case & outer shine', band: 'crystal', hide: 'outer', badge: 'crystal overlay', movable: false });
-    push({ id: 'glass', kind: 'glass', label: 'Glass', band: 'crystal', hide: 'glass', badge: 'crystal overlay', movable: false });
+    push({ id: 'outer', kind: 'case', label: CW('layer.case'), band: 'crystal', hide: 'outer', badge: CW('clock.crystal-overlay'), movable: false });
+    push({ id: 'glass', kind: 'glass', label: CW('layer.glass'), band: 'crystal', hide: 'glass', badge: CW('clock.crystal-overlay'), movable: false });
     // P5d.3n: an index is painted on the crystal, over the wheel it reads
     comps.forEach(function (c) {
       if (c.type !== 'index' || !byId[c.host]) return;
-      push({ id: 'comp:' + c.id, ref: c.id, kind: 'index', band: 'crystal', label: partName(c, comps, E) + ' · reads ' + partName(byId[c.host], comps, E).toLowerCase(), parent: 'glass',
-             hide: 'glass', sel: { kind: 'comp', id: c.id }, badge: 'on the glass', movable: false });
+      push({ id: 'comp:' + c.id, ref: c.id, kind: 'index', band: 'crystal', label: CW('clock.partname-reads-partnamex', { partname: partName(c, comps, E), partnamex: partName(byId[c.host], comps, E).toLowerCase() }), parent: 'glass',
+             hide: 'glass', sel: { kind: 'comp', id: c.id }, badge: CW('clock.on-the-glass'), movable: false });
     });
 
     var order = liveKeys(input);
@@ -129,7 +137,7 @@
       var fold = !!foldIn[sb.id];
       push({ id: 'comp:' + sb.id, ref: sb.id, kind: 'subdial', group: live ? 'live' : 'subdials', band: 'rows', label: partName(sb, comps, E),
              host: 'dial', hide: 'subdials', sel: { kind: 'comp', id: sb.id }, lifted: !!live,
-             badge: fold ? 'baked in · nothing passes under it' : live ? 'above the hands · drawn once' : (sb.transparent ? 'baked in · open' : 'baked in'), movable: true });
+             badge: (fold ? CW('clock.baked-in-nothing-passes-under-it') : (live ? CW('clock.above-the-hands-drawn-once') : (sb.transparent ? CW('clock.baked-in-open') : CW('clock.baked-in')))), movable: true });
       // its hands, top first: they turn above its face and ride it wherever it goes
       for (var q = hands.length - 1; q >= 0; q--) {
         var ph = hands[q];
@@ -141,13 +149,13 @@
       comps.forEach(function (c) {
         if (c.type === 'flare' && hostOf(c) === sb.id)
           push({ id: 'comp:' + c.id, ref: c.id, kind: 'flare', band: 'rows', label: partName(c, comps, E), parent: 'comp:' + sb.id,
-                 host: 'comp:' + sb.id, hide: 'subdials', sel: { kind: 'comp', id: c.id }, badge: 'printed on it', movable: false });
+                 host: 'comp:' + sb.id, hide: 'subdials', sel: { kind: 'comp', id: c.id }, badge: CW('clock.printed-on-it'), movable: false });
       });
       comps.forEach(function (c) {
         if (isDisc(c) && hostOf(c) === sb.id)
           push({ id: 'comp:' + c.id, ref: c.id, kind: 'disc', group: 'discs:' + sb.id, band: 'rows', label: partName(c, comps, E),
                  parent: 'comp:' + sb.id, host: 'comp:' + sb.id, hide: 'complications', sel: { kind: 'comp', id: c.id },
-                 badge: 'live · value plate', movable: true });
+                 badge: CW('clock.live-value-plate'), movable: true });
         if (c.type === 'wheel' && hostOf(c) === sb.id) cutoutsOf(c, 'comp:' + sb.id);
       });
     };
@@ -165,31 +173,31 @@
     // the sub-dial faces still on the dial, top first, each with what it prints and frames
     for (var s2 = subs.length - 1; s2 >= 0; s2--) if (!lifted[subs[s2].id]) subBlock(subs[s2], false);
     // the dial: what is printed on it and cut through it rides it
-    push({ id: 'dial', kind: 'dial', band: 'rows', label: 'Dial', hide: 'dial', sel: { kind: 'dial', id: 'dial' },
-           badge: 'baked in', movable: false });
+    push({ id: 'dial', kind: 'dial', band: 'rows', label: CW('layer.dial'), hide: 'dial', sel: { kind: 'dial', id: 'dial' },
+           badge: CW('clock.baked-in'), movable: false });
     comps.forEach(function (c) {
       if (c.type === 'flare' && hostOf(c) === 'dial')
         push({ id: 'comp:' + c.id, ref: c.id, kind: 'flare', band: 'rows', label: partName(c, comps, E), parent: 'dial', host: 'dial',
-               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: 'printed on it', movable: false });
+               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: CW('clock.printed-on-it'), movable: false });
       if (c.type === 'opening')
         push({ id: 'comp:' + c.id, ref: c.id, kind: 'opening', band: 'rows', label: partName(c, comps, E), parent: 'dial', host: 'dial',
-               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: 'cut through it', movable: false });
+               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: CW('clock.cut-through-it'), movable: false });
     });
     // the discs the dial frames, top first
     var dDiscs = comps.filter(function (c) { return isDisc(c) && hostOf(c) === 'dial'; });
     for (var k = dDiscs.length - 1; k >= 0; k--) {
       var dc = dDiscs[k];
       push({ id: 'comp:' + dc.id, ref: dc.id, kind: 'disc', group: 'discs:dial', band: 'rows', label: partName(dc, comps, E), parent: 'dial',
-             host: 'dial', hide: 'complications', sel: { kind: 'comp', id: dc.id }, badge: 'live · value plate', movable: true });
+             host: 'dial', hide: 'complications', sel: { kind: 'comp', id: dc.id }, badge: CW('clock.live-value-plate'), movable: true });
       if (dc.type === 'wheel') cutoutsOf(dc, 'dial');
     }
-    push({ id: 'geartrain', kind: 'geartrain', band: 'plate', label: input.carriage ? 'Geartrain & carriage' : 'Geartrain',
-           hide: 'geartrain', sel: { kind: 'move', id: 'geartrain' }, badge: input.carriage ? 'plate bank · carriage live' : 'plate bank', movable: false });
-    push({ id: 'movement', kind: 'movement', band: 'plate', label: 'Clock insides', hide: 'movement', sel: { kind: 'move', id: 'movement' }, badge: 'plate', movable: false });
+    push({ id: 'geartrain', kind: 'geartrain', band: 'plate', label: input.carriage ? CW('layer.carriage') : CW('layer.geartrain'),
+           hide: 'geartrain', sel: { kind: 'move', id: 'geartrain' }, badge: (input.carriage ? CW('clock.plate-bank-carriage-live') : CW('clock.plate-bank')), movable: false });
+    push({ id: 'movement', kind: 'movement', band: 'plate', label: CW('layer.movement'), hide: 'movement', sel: { kind: 'move', id: 'movement' }, badge: 'plate', movable: false });
     comps.forEach(function (c) {
       if (c.type === 'flare' && hostOf(c) === 'plate')
         push({ id: 'comp:' + c.id, ref: c.id, kind: 'flare', band: 'plate', label: partName(c, comps, E), parent: 'movement', host: 'movement',
-               hide: 'movement', sel: { kind: 'comp', id: c.id }, badge: 'printed on the plate', movable: false });
+               hide: 'movement', sel: { kind: 'comp', id: c.id }, badge: CW('clock.printed-on-the-plate'), movable: false });
     });
     return items;
   }
@@ -421,11 +429,11 @@
         var a = hands[lo], b = hands[hi];          // a is drawn below b
         var same = Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1;
         if (same && (SPEED[a.kind] || 0) > (SPEED[b.kind] || 0))
-          out.push({ rule: 'R8', id: 'hand:' + b.id, text: 'Coaxial order: the ' + (HAND_NAME[b.kind] || b.kind).toLowerCase() + ' sits above the faster ' +
-                     (HAND_NAME[a.kind] || a.kind).toLowerCase() + ' on one arbor; a tube-in-tube movement stacks the slower hand lower' });
+          out.push({ rule: 'R8', id: 'hand:' + b.id, text: 'Coaxial order: the ' + (handName(b.kind) || b.kind).toLowerCase() + ' sits above the faster ' +
+                     (handName(a.kind) || a.kind).toLowerCase() + ' on one arbor; a tube-in-tube movement stacks the slower hand lower' });
         if (!same && a.len && Math.hypot(a.x - b.x, a.y - b.y) < a.len)
-          out.push({ rule: 'R8', id: 'hand:' + a.id, text: 'Through an arbor: the ' + (HAND_NAME[a.kind] || a.kind).toLowerCase() + ' sweeps through the arbor of the ' +
-                     (HAND_NAME[b.kind] || b.kind).toLowerCase() + ' stacked above it' });
+          out.push({ rule: 'R8', id: 'hand:' + a.id, text: 'Through an arbor: the ' + (handName(a.kind) || a.kind).toLowerCase() + ' sweeps through the arbor of the ' +
+                     (handName(b.kind) || b.kind).toLowerCase() + ' stacked above it' });
       }
     }
     return out;
@@ -445,7 +453,7 @@
     return { rows: n, cap: ROW_CAP, over: n > ROW_CAP };
   }
 
-  var api = { compTitle: compTitle, partName: partName, build: build, move: move, moveTo: moveTo, place: place, liveKeys: liveKeys, warnings: warnings, rowCount: rowCount, ROW_CAP: ROW_CAP };
+  var api = { FAMILIES: FAMILIES, compTitle: compTitle, partName: partName, build: build, move: move, moveTo: moveTo, place: place, liveKeys: liveKeys, warnings: warnings, rowCount: rowCount, ROW_CAP: ROW_CAP };
   root.OrbStack = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

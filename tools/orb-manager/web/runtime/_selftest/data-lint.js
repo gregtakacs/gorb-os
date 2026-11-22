@@ -92,7 +92,8 @@ function lintWords(f, why) {
   for (const [k, e] of Object.entries(f.data)) {
     if (!KEY.test(k)) { why.push(f.id + ': key "' + k + '" is not a words key'); continue; }
     if (!e || typeof e !== 'object' || Array.isArray(e)) { why.push(f.id + ' ' + k + ': an entry is an object'); continue; }
-    if (!('text' in e)) why.push(f.id + ' ' + k + ': no text');
+    // a label or a sentence has text; a note drawn only as a row's hover may be a hint alone
+    if (!('text' in e) && !('hint' in e)) why.push(f.id + ' ' + k + ': no text');
     for (const field of Object.keys(e)) {
       if (!ENTRY_FIELDS.includes(field)) { why.push(f.id + ' ' + k + ': unknown field "' + field + '"'); continue; }
       value(f.id + ' ' + k + '.' + field, e[field], LIMIT[field], why);

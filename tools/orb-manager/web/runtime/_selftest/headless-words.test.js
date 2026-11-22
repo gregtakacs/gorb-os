@@ -139,6 +139,11 @@ D['words:demo@pl'] = {
   ok(over.hasLink && got === 'same', 'and re-linking picks the follow option by value');
   const byK = K.Sl('Disc', 'x', [{ v: 'x', k: 'match', label: 'Nonsense' }], () => {});
   ok(byK.hasLink, 'an option’s k matches too');
+  const kOnly = S.fieldKit({ inherit: [{ k: ['match'], src: 'the dial' }] });
+  ok(kOnly.Sl('Rear', 'x', [{ v: 'match', label: 'Match wheels' }], () => {}).hasLink === false && kOnly.Sl('Disc', 'x', [{ v: 'auto', k: 'match', label: 'Zz' }], () => {}).hasLink,
+    'a rule by k follows only the options marked so, never one whose value happens to be the same word');
+  const sw = kOnly.Sw('Colour', 'match', [{ k: 'red', label: 'Red', bg: '#f00' }], () => {}, [{ k: 'match', label: 'Qqq', text: '=' }], (o) => (o.k === 'match' ? 'match' : o.label));
+  ok(sw.hasLink && /the dial/.test(sw.linkText), 'a swatch’s extra option keeps its k, so a reworded Match dial still follows the dial');
   const old = S.fieldKit({ inherit: [{ re: /^Same as dial/, src: 'the dial' }] });
   ok(old.Sl('Colour', 'same', [{ v: 'same', label: 'Same as dial' }], () => {}).hasLink, 'a caller that passes only re (flights, weather) still matches the label');
   ok(!S.fieldKit().Sl('Colour', 'a', [{ v: 'a', label: 'Defaulted' }], () => {}).hasLink && S.fieldKit().Sl('C', 'a', [{ v: 'a', label: 'Default (x)' }], () => {}).hasLink, 'the kit’s default rule is unchanged');

@@ -107,7 +107,7 @@ check-editor:
 	@# the bake as the orb shows it, against the editor's own picture: the hosted editor bakes
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
-	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js
+	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js --scramble
 	@# the clock's formatter written down: the vectors tools/host_clock_text_test.py holds the app to
 	cd apps/clock/editor/_selftest && $(NODE) make_text_vectors.js --check
 	@# the orb bench steps' designs (docs/specs/clock-text-design.md, clock-bench-prototypes.md)

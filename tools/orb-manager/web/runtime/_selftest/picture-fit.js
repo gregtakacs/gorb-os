@@ -25,10 +25,13 @@ const RUNTIME = path.join(HERE, '..');                                    // web
 const ROOT = path.join(RUNTIME, '..', '..', '..', '..');                  // the repo root
 const arg = (n, f) => { const i = process.argv.indexOf('--' + n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : f; };
 
-// the four scripts the page loads, served from the tree rather than a copy of it, so what is
+// the scripts the page loads, served from the tree rather than a copy of it, so what is
 // checked is the file that ships
 const FILES = {
   '/react.production.min.js': path.join(RUNTIME, 'vendor', 'react.production.min.js'),
+  '/words.js': path.join(RUNTIME, 'ui@1', 'words.js'),
+  '/kit-words.en.js': path.join(RUNTIME, 'studio@1', 'words.en.js'),
+  '/clock-words.en.js': path.join(ROOT, 'apps', 'clock', 'editor', 'clock-words.en.js'),
   '/studio.js': path.join(RUNTIME, 'studio@1', 'studio.js'),
   '/dial-renderer.js': path.join(ROOT, 'apps', 'clock', 'editor', 'dial-renderer.js'),
   '/watch-engine.js': path.join(ROOT, 'apps', 'clock', 'editor', 'watch-engine.js'),
@@ -242,6 +245,8 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const typeOf = (f) => TYPES[path.extname(f).toLowerCase()] || 'application/octet-stream';
 const PAGE = '<!doctype html>\n<html><head><meta charset="utf-8"><title>picture-fit</title></head><body>\n'
   + '<pre id="out">running</pre>\n'
+  // the words first, as host@1/page.html and the clock's editor.json load them
+  + '<script src="/words.js"></script>\n<script src="/kit-words.en.js"></script>\n<script src="/clock-words.en.js"></script>\n'
   + '<script src="/react.production.min.js"></script>\n<script src="/studio.js"></script>\n'
   + '<script src="/dial-renderer.js"></script>\n<script src="/watch-engine.js"></script>\n'
   + '<script>\n' + PROBE + '\n</script>\n</body></html>\n';

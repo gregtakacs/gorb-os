@@ -2738,10 +2738,12 @@ class Component extends DCLogic {
         }
       } else {
         if (out.fonts.length >= 15) return { refuse: 'the dial\u2019s words need more than 15 type faces and sizes' };
-        const L = E.dt.label(f, K), F = L.F, fi = out.fonts.length, col = fc.wordColour(f);
-        const planes = F.cells.map((cov) => { if (!cov) return null; const o = new Uint8Array(F.w * F.h * 4); for (let i = 0; i < cov.length; i++) { o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = 255; o[i * 4 + 3] = cov[i]; } return { rgba: o, w: F.w, h: F.h }; });
+        const col = fc.wordColour(f), L = E.dt.label(f, K, col), F = L.F, fi = out.fonts.length;
+        // a glowing font's cells carry their colours (balanced like every plane); a plain one is coverage
+        const planes = F.cells.map((cell) => { if (!cell) return null; if (F.bpp === 3) return { rgba: this.wbPix(new Uint8Array(cell)), w: F.w, h: F.h };
+          const o = new Uint8Array(F.w * F.h * 4); for (let i = 0; i < cell.length; i++) { o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = 255; o[i * 4 + 3] = cell[i]; } return { rgba: o, w: F.w, h: F.h }; });
         const c6 = /^#[0-9a-f]{6}$/i.test(col) ? col : '#ffffff', wb = this.wbPix(new Uint8Array([parseInt(c6.slice(1, 3), 16), parseInt(c6.slice(3, 5), 16), parseInt(c6.slice(5, 7), 16), 255]));   // balanced as every plane is
-        out.fonts.push({ w: F.w, h: F.h, space: F.space, track: F.track, colour: '#' + [wb[0], wb[1], wb[2]].map((v) => v.toString(16).padStart(2, '0')).join(''), planes });
+        out.fonts.push({ w: F.w, h: F.h, space: F.space, track: F.track, colour: '#' + [wb[0], wb[1], wb[2]].map((v) => v.toString(16).padStart(2, '0')).join(''), planes, halo: F.halo | 0, colourCells: F.bpp === 3 });
         if (L.x < 0 || L.y < 0 || L.x + L.w > W || L.y + L.h > W) return { refuse: 'the words \u201c' + f.id + '\u201d run off the glass: their widest line needs ' + L.w + ' px from x ' + L.x };
         out.labels.push({ x: L.x, y: L.y, w: L.w, h: L.h, panel: { rgba: new Uint8Array(L.w * L.h * 4), w: L.w, h: L.h }, font: fi, pad: L.pad, halign: L.halign | 0, valign: L.valign | 0,
           arc: L.arc, prog: P.prog, cs: P.cs === 'asis' ? 1 : P.cs === 'lower' ? 2 : 0 });
@@ -4062,6 +4064,14 @@ class Component extends DCLogic {
           Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
           // clock-text: along a line or round the dial, and how the orb gets the words
           selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          // a glow baked into the words' images (clock-text ruling 5): colour, softness, strength
+          {
+            const gw = sel.glow || null, putG = (patch) => this.setComp(sel.id, { glow: patch === null ? undefined : Object.assign({ color: (gw && gw.color) || '#fff6c8', blur: (gw && gw.blur) || 3 }, gw || {}, patch) });
+            selFields.push(Co('Glow', gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), 'None', null, { none: true, noAuto: true }));
+            if (gw) selFields.push(Rg('Glow softness', +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), (+gw.blur || 3) + ' px'),
+              Rg('Glow strength', gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+              Nt('', 'Baked into the words\u2019 images: the orb draws no glow, the images are larger (see the bake\u2019s size).'));
+          }
           {
             const P = E.dt.plan(Object.assign({}, sel));
             const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
@@ -4284,6 +4294,14 @@ class Component extends DCLogic {
           Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
           // clock-text: along a line or round the dial, and how the orb gets the words
           selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          // a glow baked into the words' images (clock-text ruling 5): colour, softness, strength
+          {
+            const gw = sel.glow || null, putG = (patch) => this.setComp(sel.id, { glow: patch === null ? undefined : Object.assign({ color: (gw && gw.color) || '#fff6c8', blur: (gw && gw.blur) || 3 }, gw || {}, patch) });
+            selFields.push(Co('Glow', gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), 'None', null, { none: true, noAuto: true }));
+            if (gw) selFields.push(Rg('Glow softness', +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), (+gw.blur || 3) + ' px'),
+              Rg('Glow strength', gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+              Nt('', 'Baked into the words\u2019 images: the orb draws no glow, the images are larger (see the bake\u2019s size).'));
+          }
           {
             const P = E.dt.plan(Object.assign({}, sel));
             const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;

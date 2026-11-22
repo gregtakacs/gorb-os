@@ -185,6 +185,16 @@ function makeCases(dir) {
         { id: 'w3', type: 'flare', host: 'dial', angle: 180, dist: 85, size: 9, icon: 'datetext', fmt: '%H:%M:%S', color: '#9ff2b6', bg: '#102018', bgW: 4.4, bgH: 1.5, bgR: 4 },
         { id: 'w4', type: 'flare', host: 'dial', angle: 180, dist: 150, size: 8, icon: 'datetext', fmt: '%A YYYY', arc: true, color: '#ffffff', bg: '#203050', bgR: 6 });
     }, 'Parity words'), { words: true });
+    // the same words with a glow baked in (clock-text ruling 5): into the fixed sets' images and
+    // into the glyph cells (colour cells, the body inset by a halo); the orb does no glow work
+    const GL = { color: '#fff6c8', blur: 3, opacity: 0.85 };
+    put('glow', await docOf('sectional', (d) => {
+      d.comps = d.comps.filter((c) => c.type === 'hand');
+      d.comps.push({ id: 'w1', type: 'flare', host: 'dial', angle: 90, dist: 95, size: 8, icon: 'datetext', fmt: 'ddd DD MMM', color: '#ffffff', bg: '#203050', bgW: 1.6, bgH: 1.6, bgR: 5, glow: GL },
+        { id: 'w2', type: 'flare', host: 'dial', angle: 0, dist: 150, size: 9, icon: 'datetext', fmt: 'DD', arc: true, color: '#ffe9b0', bg: '#7a2020', bgR: 6, glow: GL },
+        { id: 'w3', type: 'flare', host: 'dial', angle: 180, dist: 85, size: 9, icon: 'datetext', fmt: '%H:%M:%S', color: '#9ff2b6', bg: '#102018', bgW: 1.6, bgH: 1.8, bgR: 4, glow: Object.assign({}, GL, { color: '#9ff2b6' }) },
+        { id: 'w4', type: 'flare', host: 'dial', angle: 180, dist: 150, size: 8, icon: 'datetext', fmt: '%A YYYY', arc: true, color: '#ffffff', bg: '#203050', bgR: 6, glow: GL });
+    }, 'Parity glow'), { words: true });
     // generated hands (hand-gen step 1): a hollow hour with a tail and a round weight, a straight
     // railway minute with a disc three quarters out, a seconds hand with a diamond weight
     put('gen', await docOf('sectional', (d) => handsOf(d).forEach((h) => {
@@ -320,6 +330,7 @@ function compare(cases) {
       console.log('     ' + s.name + ': ' + tag + (s.unposed.length ? ', rows not posed: ' + s.unposed.join(',') : ''));
       // what each hand costs the orb: its row's plane (the bake cost greg's rule asks for)
       console.log('       hand rows: ' + s.rows.map((r) => r.src + ' ' + r.w + 'x' + r.h + ' (' + (r.w * r.h * 3) + ' B)').join(', '));
+      if (c && c.words) console.log('       words: fonts ' + s.words.fonts.join('; ') + ' | fixed-set cells ' + s.words.picks.join('; ') + ' | labels ' + s.words.labels.join('; '));
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
       ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);

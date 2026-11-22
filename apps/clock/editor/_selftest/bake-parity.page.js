@@ -73,10 +73,21 @@
     // a font (a TEXT row): its coverage cells by glyph, its advances as orb_font_measure takes them
     const fonts = {};
     els.filter((e) => CLS(e) === 0).forEach((e) => {
-      const cells = [];
-      for (let g = 0; g < e.n_frames; g++) { const sp = spr[e.frame0 + g]; cells.push(sp.size ? art.subarray(sp.off, sp.off + sp.size) : null); }
-      const F = { w: e.w, h: e.h, cells, space: e.pivot_x, track: e.pivot_y, c: e.vmin };
-      F.adv = cells.map((cov) => { if (!cov) return F.space; let right = -1; for (let x = F.w - 1; x >= 0 && right < 0; x--) for (let y = 0; y < F.h; y++) if (cov[y * F.w + x]) { right = x; break; } return Math.min(255, right < 0 ? F.space : right + 1 + F.track); });
+      const cells = [], n = e.w * e.h;
+      let bpp = 1, bytes = 0;
+      for (let g = 0; g < e.n_frames; g++) {
+        const sp = spr[e.frame0 + g]; bytes += sp.size;
+        if (!sp.size) { cells.push(null); continue; }
+        const raw = art.subarray(sp.off, sp.off + sp.size);
+        if (sp.size === n) { cells.push(raw); continue; }
+        bpp = 3;                                       // a glowing font: colour cells, RGB565 then alpha
+        const o = new Uint8Array(n * 4);
+        for (let i = 0; i < n; i++) { const v = raw[2 * i] | (raw[2 * i + 1] << 8), c = rgbOf(v); o[i * 4] = c[0]; o[i * 4 + 1] = c[1]; o[i * 4 + 2] = c[2]; o[i * 4 + 3] = raw[2 * n + i]; }
+        cells.push(o);
+      }
+      const F = { w: e.w, h: e.h, cells, bpp, halo: e.radius | 0, space: e.pivot_x, track: e.pivot_y, c: e.vmin, bytes };
+      const alphaAt = (cell, i) => (bpp === 1 ? cell[i] : cell[i * 4 + 3]);
+      F.adv = cells.map((cell) => { if (!cell) return F.space; let right = -1; for (let x = F.w - 1; x >= 0 && right < 0; x--) for (let y = 0; y < F.h; y++) if (alphaAt(cell, y * F.w + x)) { right = x; break; } return Math.max(1, Math.min(255, right < 0 ? F.space : right + 1 + F.track - 2 * F.halo)); });
       fonts[e.slot] = F;
     });
     return { els, spr, sprite, artSize: s.art.length, texts, fonts };
@@ -220,7 +231,11 @@
     const fc = IT.face();
     const eng = pixOf(IT.frameCanvas(0, {}, when)), engNoHands = pixOf(IT.frameCanvas(0, { hands: 1 }, when));
     const b = decode(bytes), painted = paint(b, when), cmp = compare(eng, engNoHands, painted.codes);
-    return { name: c.name, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
+    // what the words cost the theme: their fonts, the fixed sets' images, the labels' panels
+    const wsz = { fonts: Object.values(b.fonts).map((F) => F.w + 'x' + F.h + (F.bpp === 3 ? ' colour, halo ' + F.halo : ' coverage') + ': ' + F.bytes + ' B'),
+      picks: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 1).map((e) => e.n_frames + 'x' + e.w + 'x' + e.h + ': ' + Array.from({ length: e.n_frames }, (_, k) => b.spr[e.frame0 + k].size).reduce((p, q) => p + q, 0) + ' B'),
+      labels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => e.w + 'x' + e.h + (e.span ? ' arc' : '') + ': panel ' + b.spr[e.frame0].size + ' B + plane ' + e.w * e.h * 3 + ' B') };
+    return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
              rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }
 

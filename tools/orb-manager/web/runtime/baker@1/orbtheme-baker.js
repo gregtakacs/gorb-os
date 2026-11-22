@@ -2807,9 +2807,10 @@
           'its own ' + w + 'x' + h + ' plate, so it would turn about a point off the glass');
       }
     }
-    if ((cls === CLASS_TEXT || cls === CLASS_STATUS) && (rec.radius | 0)) {
+    // clock-text ruling 5: a font's radius is its glyphs' halo (a glow round an inset body), at most 16 px
+    if ((cls === CLASS_STATUS && (rec.radius | 0)) || (cls === CLASS_TEXT && ((rec.radius | 0) < 0 || (rec.radius | 0) > 16))) {
       throw new Error(where + ': class ' + q(CLASS_NAMES[cls]) + ' places glyphs and has no ' +
-        'radius to give it; a non-zero one means a row written for another class');
+        'radius to give it beyond a font\u2019s halo of 0 to 16; a larger one means a row written for another class');
     }
     var s16 = Math.trunc(rec.scale16 | 0);
     if (s16 && s16 < 16) {
@@ -3977,11 +3978,24 @@
      * stored as an empty frame (0x0, 0 B), so a font keeps only the glyphs its labels draw
      * (a temperature's digits, say); it carries at least one, all one cell. */
     var fontSets = [];
-    function font(e, planes, top, foot) {
+    function font(e, planes, top, foot, colourCells) {
       var rec = blankElement();
       for (var f in e) rec[f] = e[f];
       var cell = planes.filter(function (p) { return p && p.w && p.h; })[0];
       if (!cell) throw new Error('font' + (e.slot | 0) + ' carries no glyph: every plane is empty');
+      /* clock-text ruling 5: a glowing font's cells carry their own colours (the body over its
+       * glow), RGB565 then alpha, which the stage reads by size (orb_stage.c: bpp 3) */
+      if (colourCells) {
+        rec.frame0 = bank.sprites.length;
+        for (var gc = 0; gc < planes.length; gc++) {
+          var pc = planes[gc];
+          if (pc && pc.w && pc.h) put(concat([rgb565Plane(pc.rgba, pc.w, pc.h), alphaPlane(pc.rgba, pc.w, pc.h)]), pc.w, pc.h);
+          else put(new Uint8Array(0), 0, 0);
+        }
+        rec.n_frames = planes.length; rec.vmin = rgb565(top); rec.vmax = rgb565(foot || top);
+        elems.push(rec);
+        return rec;
+      }
       var cov = planes.map(function (p) {
         if (!p || !p.w || !p.h) return null;
         var a = new Uint8Array(p.w * p.h);
@@ -4858,8 +4872,9 @@
       var tbl = [], fontsN = (ct.fonts || []).length;
       if (fontsN > FONT_SLOTS) throw new Error('the dial\u2019s words need ' + fontsN + ' fonts and a theme carries ' + FONT_SLOTS);
       (ct.fonts || []).forEach(function (fo, fi) {
-        B.font({ n: B.id(), 'class': CLASS_TEXT, slot: fi, x: 0, y: 0, w: fo.w, h: fo.h, order: 0, alpha: 255,
-                 pivot_x: Math.min(fo.space | 0, fo.w), pivot_y: fo.track | 0 }, fo.planes, fo.colour, fo.foot);
+        if ((fo.halo | 0) < 0 || (fo.halo | 0) > 16) throw new Error('the words\u2019 font ' + fi + ' glows ' + (fo.halo | 0) + ' px round: 0 to 16');
+        B.font({ n: B.id(), 'class': CLASS_TEXT, slot: fi, x: 0, y: 0, w: fo.w, h: fo.h, order: 0, alpha: 255, radius: fo.halo | 0,
+                 pivot_x: Math.min(fo.space | 0, fo.w), pivot_y: fo.track | 0 }, fo.planes, fo.colour, fo.foot, !!fo.colourCells);
       });
       (ct.picks || []).forEach(function (pk, k) {
         if (!pk.planes || pk.planes.length < 2 || pk.planes.length > CLK_PICK_MAX)

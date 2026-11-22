@@ -631,6 +631,10 @@ setTimeout(() => {
           const pl = (fm) => E.dt.plan({ icon: 'datetext', fmt: fm });
           ok(pl('ddd DD MMM').mode === 'fixed' && pl('DD').parts.length === 2 && pl('%H:%M:%S').mode === 'glyph' && pl('%H:%M:%S').secs && pl('dddd D MMMM YYYY').mode === 'glyph',
             'weekday, day and month names and numbers are fixed sets (a day as tens and units); the time, a year are glyph labels');
+          const gk = E.canonDesign({ comps: [{ id: 'g1', type: 'flare', host: 'dial', icon: 'datetext', fmt: 'DD', glow: { color: '#FFEEAA', blur: 30, opacity: 0.8 } }, { id: 'g2', type: 'flare', host: 'dial', icon: 'text', glow: { color: '#ffffff' } }] }).comps;
+          ok(JSON.stringify(gk[0].glow) === JSON.stringify({ color: '#FFEEAA', blur: 8 }) && !('glow' in gk[1]), 'a date word\u2019s glow keeps its colour, its blur to 8 px, its strength unless the default; other words carry none', JSON.stringify(gk[0].glow));
+          const f0 = E.dt.glyphFont({ icon: 'datetext', fmt: '%H', size: 9 }), f1 = E.dt.glyphFont({ icon: 'datetext', fmt: '%H', size: 9, glow: { color: '#ffffff', blur: 3 } }, '#88ff88');
+          ok(f0.bpp === 1 && !f0.halo && f1.bpp === 3 && f1.halo === 6 && f1.w === f0.w + 12 && f1.h === f0.h + 12, 'a glowing font is colour cells with a halo (blur 3: 6 px) round the plain cell', [f0.w, f0.h, f1.w, f1.h, f1.halo].join(','));
           const dd = pl('DD').parts.map((p) => p.cell.texts.length).join(','), cv0 = E.dt.cellValue(pl('DD').parts[0].cell, new Date(2026, 0, 27)), cv1 = E.dt.cellValue(pl('DD').parts[1].cell, new Date(2026, 0, 27));
           ok(dd === '4,10' && cv0 === 2 && cv1 === 7, 'the day is 4 tens and 10 units images, not 31 (the 27th: tens 2, units 7)', dd + ' ' + cv0 + cv1);
         }

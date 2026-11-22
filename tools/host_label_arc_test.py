@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
     if (argc > 9 && !strcmp(argv[9], "adv")) { orb_font_measure(&f); printf("ADV %d %d\n", f.adv['A' - 0x20], f.adv['B' - 0x20]); return 0; }
     if (argc > 9 && !strcmp(argv[9], "line")) {
         size_t nn = (size_t)pw * ph * 3; uint8_t *pl = calloc(nn, 1);
-        orb_label_compose(pl, pw, ph, NULL, &f, text, 0, 1, 1);   /* centred: room for the glow either side */
+        orb_label_compose(pl, pw, ph, NULL, &f, text, 3, 0, 1);   /* start-aligned in a 3 px pad: the glow reaches past it */
         for (int y = 0; y < ph; y++) for (int x = 0; x < pw; x++) { int a = pl[(size_t)pw * ph * 2 + (size_t)y * pw + x]; if (a) printf("%d %d %d\n", x, y, a); }
         printf("END\n"); return 0;
     }
@@ -165,7 +165,7 @@ def check(src_path):
         b0, _ = line(0)
         b2, g2 = line(2)
         ok(b0 and sorted(p[:2] for p in b0) == sorted(p[:2] for p in b2), "the bodies land on the same texels, halo or not")
-        ok(g2 and min(p[0] for p in g2) < min(p[0] for p in b2), "and the glow lies round them (left of the first body too)")
+        ok(g2 and min(p[0] for p in g2) < min(p[0] for p in b2) and min(p[0] for p in b2) == 3, "and the glow lies round them, past the padded box at the line's start", str(min(p[0] for p in g2) if g2 else None))
         off = ink(exe, 40, 20, 300, 300, 40, 0, "ABAB")
         ok(off == [], "a line wholly off the plane writes nothing, and nothing past it", repr(off)[:80])
         edge = ink(exe, 30, 30, 15, 40, 30, 0, "BBBBBBBB")
@@ -180,7 +180,8 @@ MUTATIONS = [
     ("if (Y < 0 || Y >= (int)ph) continue;", "if (Y < 0) continue;"),
     ("double u = -lw / 2.0;", "double u = 0;"),
     ("int adv = right < 0 ? f->space : right + 1 + f->track - 2 * f->halo;", "int adv = right < 0 ? f->space : right + 1 + f->track;"),
-    ("blit(plane, w, h, f, g, x - f->halo, y - f->halo, x0, y0, x1, y1);", "blit(plane, w, h, f, g, x, y, x0, y0, x1, y1);"),
+    ("blit(plane, w, h, f, g, x - f->halo, y - f->halo, cx0, cy0, cx1, cy1);", "blit(plane, w, h, f, g, x, y, cx0, cy0, cx1, cy1);"),
+    ("const int cx0 = x0 - hl < 0 ? 0 : x0 - hl", "const int cx0 = x0"),
 ]
 
 

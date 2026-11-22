@@ -932,6 +932,7 @@ LABEL_PAD_MAX = 32
 LABEL_STILL_COLUMNS = ("span", "zero", "vmin", "vmax", "dx", "dy", "cadence", "cad_arg", "ease")
 LABEL_ARC_COLUMNS = ("span", "zero", "dx", "dy")   # clock-text §5.2: a label round an arc
 LABEL_ARC_MIN, PANEL_ARC_MAX = 8, 466
+FONT_HALO_MAX = 16   # clock-text: a glowing font's halo (its TEXT row's radius)
 
 
 def label_fonts(str_col):
@@ -1196,10 +1197,11 @@ def check_element(rec, where="elem"):
             raise ValueError("%s: a HAND's pivot (%d,%d) sits outside its own %dx%d "
                              "plate, so it would turn about a point off the glass"
                              % (where, px, py, w, h))
-    if cls in (CLASS_TEXT, CLASS_STATUS) and int(rec["radius"]):
-        raise ValueError("%s: class %r places glyphs and has no radius to give it; a "
-                         "non-zero one means a row written for another class"
-                         % (where, CLASS_NAMES[cls]))
+    # clock-text ruling 5: a font's radius is its glyphs' halo (a glow round an inset body), 0-16
+    if (cls == CLASS_STATUS and int(rec["radius"])) or (cls == CLASS_TEXT and not 0 <= int(rec["radius"]) <= FONT_HALO_MAX):
+        raise ValueError("%s: class %r places glyphs and has no radius to give it beyond a "
+                         "font's halo of 0 to %d; a larger one means a row written for another class"
+                         % (where, CLASS_NAMES[cls], FONT_HALO_MAX))
     if int(rec["scale16"]) and int(rec["scale16"]) < 16:
         raise ValueError("%s.scale16: %d scales the element below one sixteenth of its "
                          "art, which no bake produces by intent" % (where, int(rec["scale16"])))

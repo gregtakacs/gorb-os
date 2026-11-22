@@ -2638,26 +2638,42 @@
     set.delete(' ');
     return [...set].filter((ch) => ch.charCodeAt(0) > 0x20 && ch.charCodeAt(0) < 0x7F).sort();
   }
-  function dtGlyphFont(f) {
-    const P = dtPlan(f), { s, font, sp } = dtFont(f);
-    const key = 'gf|' + P.key + '|' + font + '|' + sp;
+  /* A word's glow (clock-text ruling 5): a light-coloured shadow all round, no offset, baked
+   * into the word's images so the orb does no glow work: blur px (0.5-8) and opacity. */
+  const wordGlow = (f) => (f.glow && isHex(f.glow.color) ? { color: f.glow.color, blur: Math.max(0.5, Math.min(8, +f.glow.blur || 3)), op: f.glow.opacity == null ? 0.8 : Math.max(0.05, Math.min(1, +f.glow.opacity)) } : null);
+  const haloOf = (g) => (g ? Math.min(16, Math.ceil(g.blur * 1.5) + 1) : 0);
+  /* The glyph cells: coverage (coloured on the orb by the label's colour), or with a glow,
+   * colour cells (the body in colour over its glow) with the body inset by the halo; the
+   * advances orb_font_measure takes (the ink's right edge + 1 + tracking, less the halo twice). */
+  function dtGlyphFont(f, colour) {
+    const P = dtPlan(f), { s, font, sp } = dtFont(f), G = wordGlow(f), H = haloOf(G);
+    const key = 'gf|' + P.key + '|' + font + '|' + sp + (G ? '|' + JSON.stringify(G) + '|' + colour : '');
     if (f.__gf && f.__gf.key === key) return f.__gf;
     const mx = cv(4).getContext('2d'); mx.font = font;
     const chars = dtCharset(P), wMax = Math.max(1, ...chars.map((c) => mx.measureText(c).width));
-    const w = Math.ceil(wMax) + 3, h = Math.ceil(s * 2 * 1.32), base = Math.round(s * 2 * 1.0);
-    const cells = new Array(FONT_ASCII_N).fill(null);
+    const w0 = Math.ceil(wMax) + 3, h0 = Math.ceil(s * 2 * 1.32), base = Math.round(s * 2 * 1.0), w = w0 + 2 * H, h = h0 + 2 * H;
+    const cells = new Array(FONT_ASCII_N).fill(null), col = hexRgb(isHex(colour) ? colour : '#ffffff');
     chars.forEach((ch) => {
-      const c = cv(w, h), x = c.getContext('2d'); x.font = font; x.fillStyle = '#fff'; x.textBaseline = 'alphabetic'; x.fillText(ch, 1, base);
-      const a = x.getImageData(0, 0, w, h).data, cov = new Uint8Array(w * h);
-      for (let i = 0; i < cov.length; i++) cov[i] = a[i * 4 + 3];
-      cells[ch.charCodeAt(0) - 0x20] = cov;
+      const c = cv(w, h), x = c.getContext('2d'); x.font = font; x.textBaseline = 'alphabetic';
+      if (!G) {
+        x.fillStyle = '#fff'; x.fillText(ch, 1, base);
+        const a = x.getImageData(0, 0, w, h).data, cov = new Uint8Array(w * h);
+        for (let i = 0; i < cov.length; i++) cov[i] = a[i * 4 + 3];
+        cells[ch.charCodeAt(0) - 0x20] = cov;
+        return;
+      }
+      const sil = cv(w, h), sx = sil.getContext('2d'); sx.font = font; sx.textBaseline = 'alphabetic'; sx.fillStyle = G.color; sx.fillText(ch, H + 1, H + base);
+      x.save(); x.filter = 'blur(' + G.blur + 'px)'; x.globalAlpha = G.op; x.drawImage(sil, 0, 0); x.restore();
+      x.fillStyle = 'rgb(' + col.join(',') + ')'; x.fillText(ch, H + 1, H + base);
+      cells[ch.charCodeAt(0) - 0x20] = new Uint8Array(x.getImageData(0, 0, w, h).data);
     });
-    const font0 = { w, h, n: FONT_ASCII_N, cells, space: Math.max(1, Math.round(mx.measureText(' ').width)), track: Math.max(0, Math.round(sp)) };
-    font0.adv = cells.map((cov) => {
-      if (!cov) return font0.space;
+    const font0 = { w, h, n: FONT_ASCII_N, cells, bpp: G ? 3 : 1, halo: H, space: Math.max(1, Math.round(mx.measureText(' ').width)), track: Math.max(0, Math.round(sp)) };
+    const alphaAt = (cell, i) => (font0.bpp === 1 ? cell[i] : cell[i * 4 + 3]);
+    font0.adv = cells.map((cell) => {
+      if (!cell) return font0.space;
       let right = -1;
-      for (let xx = w - 1; xx >= 0 && right < 0; xx--) for (let y = 0; y < h; y++) if (cov[y * w + xx]) { right = xx; break; }
-      return Math.min(255, right < 0 ? font0.space : right + 1 + font0.track);
+      for (let xx = w - 1; xx >= 0 && right < 0; xx--) for (let y = 0; y < h; y++) if (alphaAt(cell, y * w + xx)) { right = xx; break; }
+      return Math.max(1, Math.min(255, right < 0 ? font0.space : right + 1 + font0.track - 2 * H));
     });
     f.__gf = Object.assign(font0, { key });
     return f.__gf;
@@ -2677,16 +2693,18 @@
   /* orb_label_compose (straight): the plane w x h, the string aligned in the padded box. */
   function labelCompose(F, txt, w, h, pad, halign, valign, rgb) {
     const pl = new Uint8ClampedArray(w * h * 4), x0 = pad, y0 = pad, x1 = w - 1 - pad, y1 = h - 1 - pad;
-    const lw = lineWidth(F, txt);
-    let y = valign === 1 ? y0 + Math.floor(((y1 - y0 + 1) - F.h) / 2) : valign === 2 ? y1 + 1 - F.h : y0;
+    const lw = lineWidth(F, txt), H = F.halo || 0, th = F.h - 2 * H;
+    const cx0 = Math.max(0, x0 - H), cy0 = Math.max(0, y0 - H), cx1 = Math.min(w - 1, x1 + H), cy1 = Math.min(h - 1, y1 + H);
+    let y = valign === 1 ? y0 + Math.floor(((y1 - y0 + 1) - th) / 2) : valign === 2 ? y1 + 1 - th : y0;
     let x = halign === 1 ? x0 + Math.floor(((x1 - x0 + 1) - lw) / 2) : halign === 2 ? x1 + 1 - lw : x0;
     for (const ch of txt) {
       if (x > x1) break;
       const g = glyphOf(F, ch);
       if (g < 0) { x += F.space; continue; }
-      const cov = F.cells[g];
-      for (let yy = 0; yy < F.h; yy++) { const py = y + yy; if (py < y0 || py > y1) continue;
-        for (let xx = 0; xx < F.w; xx++) { const px = x + xx; if (px < x0 || px > x1) continue; over(pl, (py * w + px) * 4, cov[yy * F.w + xx], rgb); } }
+      const cell = F.cells[g];
+      for (let yy = 0; yy < F.h; yy++) { const py = y - H + yy; if (py < cy0 || py > cy1) continue;
+        for (let xx = 0; xx < F.w; xx++) { const px = x - H + xx; if (px < cx0 || px > cx1) continue; const si = yy * F.w + xx;
+          if (F.bpp === 3) over(pl, (py * w + px) * 4, cell[si * 4 + 3], [cell[si * 4], cell[si * 4 + 1], cell[si * 4 + 2]]); else over(pl, (py * w + px) * 4, cell[si], rgb); } }
       x += F.adv[g];
     }
     return pl;
@@ -2702,13 +2720,14 @@
       const g = glyphOf(F, ch), adv = g < 0 ? F.space : F.adv[g];
       if (g >= 0) {
         const c = u + adv / 2, da = c / R, an = low ? a0 - da : a0 + da, rot = an + (low ? Math.PI : 0);
-        const px = cx + Math.sin(an) * R, py = cy - Math.cos(an) * R, cs = Math.cos(rot), sn = Math.sin(rot), hx = adv / 2, hy = F.h / 2;
+        const px = cx + Math.sin(an) * R, py = cy - Math.cos(an) * R, cs = Math.cos(rot), sn = Math.sin(rot), hx = (F.halo || 0) + adv / 2, hy = F.h / 2;
         const rad = Math.ceil(Math.hypot(F.w, F.h)) + 1, cov = F.cells[g];
         for (let Y = Math.floor(py - rad); Y <= Math.ceil(py + rad); Y++) { if (Y < 0 || Y >= h) continue;
           for (let X = Math.floor(px - rad); X <= Math.ceil(px + rad); X++) { if (X < 0 || X >= w) continue;
             const dx = X + 0.5 - px, dy = Y + 0.5 - py, lx = Math.floor(cs * dx + sn * dy + hx), ly = Math.floor(-sn * dx + cs * dy + hy);
             if (lx < 0 || ly < 0 || lx >= F.w || ly >= F.h) continue;
-            over(pl, (Y * w + X) * 4, cov[ly * F.w + lx], rgb); } }
+            const si = ly * F.w + lx;
+            if (F.bpp === 3) over(pl, (Y * w + X) * 4, cov[si * 4 + 3], [cov[si * 4], cov[si * 4 + 1], cov[si * 4 + 2]]); else over(pl, (Y * w + X) * 4, cov[si], rgb); } }
       }
       u += adv;
     }
@@ -2733,7 +2752,7 @@
   }
   /* K: the dial's lens (the case's inset x the opening's zoom), through which compose draws the
    * dial: a label is composed at the size and place it lands on the glass, never resampled. */
-  function dtLabel(f, K) {
+  function dtLabel(f, K, colour) {
     K = K || 1;
     let lf = f;
     if (K !== 1) {
@@ -2741,21 +2760,21 @@
       if (!(f.__lk && f.__lk.key === key)) f.__lk = { key, lf: Object.assign({}, f, { size: Math.max(+f.size || 16, LEGIBLE_PX / 2) * K, x: C + (f.x - C) * K, y: C + (f.y - C) * K, hx: C + (f.hx - C) * K, hy: C + (f.hy - C) * K, __gf: null, __dt: null, __lk: null }) };
       lf = f.__lk.lf;
     }
-    const P = dtPlan(lf), F = dtGlyphFont(lf), pad = 1, W = dtWidest(F, P);
+    const P = dtPlan(lf), F = dtGlyphFont(lf, colour), H = F.halo || 0, pad = 1 + H, W = dtWidest(F, P);
     f = lf;
     if (f.arc) {
-      const { R, a0, low } = arcPlace(f), half = (W / 2 + 2) / R + 0.02, hh = F.h / 2 + 2;
+      const { R, a0, low } = arcPlace(f), half = (W / 2 + 2 + H) / R + 0.02, hh = F.h / 2 + 2;
       let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
       for (let k = 0; k <= 32; k++) { const an = a0 - half + (2 * half * k) / 32; [R - hh, R + hh].forEach((rr) => { const X = f.hx + Math.sin(an) * rr, Y = f.hy - Math.cos(an) * rr; x0 = Math.min(x0, X); y0 = Math.min(y0, Y); x1 = Math.max(x1, X); y1 = Math.max(y1, Y); }); }
       const bx = Math.max(0, Math.floor(x0) - 1), by = Math.max(0, Math.floor(y0) - 1), bw = Math.min(S, Math.ceil(x1) + 2) - bx, bh = Math.min(S, Math.ceil(y1) + 2) - by;
       return { P, F, x: bx, y: by, w: bw, h: bh, pad: 0, arc: { r: low ? -Math.round(R) : Math.round(R), zero: ((Math.round(a0 * 1800 / Math.PI) % 3600) + 3600) % 3600, cx: Math.round(f.hx) - bx, cy: Math.round(f.hy) - by } };
     }
-    const w = W + 2 * pad + 2, h = F.h + 2 * pad, al = f.align === 'start' ? 0 : f.align === 'end' ? 2 : 1;
+    const w = W + 2 * pad + 2, h = F.h - 2 * H + 2 * pad, al = f.align === 'start' ? 0 : f.align === 'end' ? 2 : 1;
     const x = Math.round(al === 0 ? f.x - pad - 1 : al === 2 ? f.x - w + pad + 1 : f.x - w / 2), y = Math.round(f.y - h / 2);
     return { P, F, x, y, w, h, pad, halign: al, valign: 1, arc: null };
   }
   function dtLabelPlane(f, d, L, colour, K) {
-    L = L || dtLabel(f, K);
+    L = L || dtLabel(f, K, colour);
     const txt = dtRun(L.P.prog, d, L.P.cs), rgb = hexRgb(colour || (isHex(f.color) ? f.color : '#ffffff'));
     const pl = L.arc ? labelComposeArc(L.F, txt, L.w, L.h, L.arc.cx, L.arc.cy, L.arc.r, L.arc.zero, rgb)
       : labelCompose(L.F, txt, L.w, L.h, L.pad, L.halign, L.valign, rgb);
@@ -2845,6 +2864,11 @@
         ctx.drawImage(lp.canvas, lp.L.x, lp.L.y); ctx.restore();
         return;
       }
+      // a fixed set's glow: the words' silhouette in the glow's colour, blurred all round, under
+      // them -- in the plate and in every value's image alike (clock-text ruling 5)
+      const GW = f.icon === 'datetext' ? wordGlow(f) : null;
+      if (GW) { const gl = cv(S), gx = gl.getContext('2d'); gx.drawImage(m, 0, 0); gx.globalCompositeOperation = 'source-in'; gx.fillStyle = GW.color; gx.fillRect(0, 0, S, S);
+        ctx.save(); ctx.filter = 'blur(' + GW.blur + 'px)'; ctx.globalAlpha = GW.op * (f.opacity == null ? 1 : +f.opacity); ctx.drawImage(gl, 0, 0); ctx.restore(); }
       finishMask(ctx, m, st, { height: f.bg && f.bg !== 'none' ? 0 : ht, fill: own ? null : st === 'applied' && auto ? _.grad(ctx, f.x, f.y, s * 1.2, pal) : col, glow: col, op: f.opacity == null ? 1 : +f.opacity });
     });
   }
@@ -5840,7 +5864,7 @@
         if (c.tex != null && (c.style === 'enamel' || !c.style)) delete c.tex;
         if (!(+c.open > 0)) c.open = 0;
       }
-      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale', 'bgR'].forEach((k) => delete c[k]); if (c.icon === 'arctext') ['bgShape', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.bgR != null && !(isFinite(+c.bgR) && +c.bgR >= 0)) delete c.bgR; else if (c.bgR != null) c.bgR = Math.min(40, Math.round(+c.bgR * 10) / 10); if (!['start', 'end'].includes(c.align) || !['text', 'datetext'].includes(c.icon)) delete c.align; if (c.icon !== 'datetext' || c.arc !== true) delete c.arc; if (c.arc) delete c.align; if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
+      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale', 'bgR'].forEach((k) => delete c[k]); if (c.icon === 'arctext') ['bgShape', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.bgR != null && !(isFinite(+c.bgR) && +c.bgR >= 0)) delete c.bgR; else if (c.bgR != null) c.bgR = Math.min(40, Math.round(+c.bgR * 10) / 10); if (!['start', 'end'].includes(c.align) || !['text', 'datetext'].includes(c.icon)) delete c.align; if (c.icon !== 'datetext' || c.arc !== true) delete c.arc; if (c.arc) delete c.align; if (c.icon !== 'datetext' || !c.glow || typeof c.glow !== 'object' || !isHex(c.glow.color)) delete c.glow; else c.glow = Object.assign({ color: c.glow.color, blur: Math.round(Math.max(0.5, Math.min(8, +c.glow.blur || 3)) * 10) / 10 }, c.glow.opacity != null && +c.glow.opacity !== 0.8 ? { opacity: Math.round(Math.max(0.05, Math.min(1, +c.glow.opacity)) * 100) / 100 } : {}); if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
       if (c.type === 'window' && c.shows !== 'custom') { delete c.fmt; delete c.fcase; delete c.fit; }
       if (c.type === 'window' && c.fcase === 'upper') delete c.fcase; if (c.type === 'window') delete c.fit;
       if (c.type === 'window') ['discColor', 'textColor', 'wfont'].forEach((k) => { if (!c[k] || c[k] === 'auto' || c[k] === 'dial') delete c[k]; });

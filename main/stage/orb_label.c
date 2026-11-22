@@ -171,6 +171,10 @@ void orb_label_compose(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *pa
     if (!f || !f->glyphs || !text) return;
     if (!f->measured) orb_font_measure(f);
     const int x0 = pad, y0 = pad, x1 = (int)w - 1 - pad, y1 = (int)h - 1 - pad;
+    /* a glowing font's glow may reach its halo past the padded box (never past the plane) */
+    const int hl = f->halo;
+    const int cx0 = x0 - hl < 0 ? 0 : x0 - hl, cy0 = y0 - hl < 0 ? 0 : y0 - hl;
+    const int cx1 = x1 + hl > (int)w - 1 ? (int)w - 1 : x1 + hl, cy1 = y1 + hl > (int)h - 1 ? (int)h - 1 : y1 + hl;
     int lines = 1;
     for (const char *p = text; *p; p++) lines += *p == '\n';
     const int text_h = lines * (f->h - 2 * f->halo);
@@ -186,8 +190,8 @@ void orb_label_compose(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *pa
               : halign == 2 ? x1 + 1 - lw : x0;
         for (orb_glyph_rd_t r = { line, 0 }; x <= x1 && orb_glyph_read(&r, stop, f, &g, &m); ) {
             if (g < 0) { x += f->space; continue; }
-            blit(plane, w, h, f, g, x - f->halo, y - f->halo, x0, y0, x1, y1);
-            if (m >= 0) blit(plane, w, h, f, m, x + orb_mark_dx(f, g, m) - f->halo, y - f->halo, x0, y0, x1, y1);
+            blit(plane, w, h, f, g, x - f->halo, y - f->halo, cx0, cy0, cx1, cy1);
+            if (m >= 0) blit(plane, w, h, f, m, x + orb_mark_dx(f, g, m) - f->halo, y - f->halo, cx0, cy0, cx1, cy1);
             x += f->adv[g];
         }
         y += f->h - 2 * f->halo;

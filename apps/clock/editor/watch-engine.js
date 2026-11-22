@@ -3627,17 +3627,20 @@
     if (W && typeof W === 'object') { const r = Math.max(0.5, num(W.r, 1.6 * w)), at = num(W.at, -tail); up = Math.max(up, at + r); down = Math.max(down, -at + r); }
     return { Pp, cut, over, span: span + 1.5, tail, up, down };
   }
-  /* deco (owner, 2026-11-21), absent for every hand before it: { outline: { width, color } } rings
-   * the drawn hand outside its edge, width px wide, under the hand; { hollow: true } draws the hand
+  /* deco (owner, 2026-11-21), absent for every hand before it: { outline: { width, color, at } }
+   * strokes the drawn hand's edge width px wide, centred on it (as Orb Studio draws its edge), or
+   * with at 'out' rings it outside the edge, under the hand; { hollow: true } draws the hand
    * as its outline alone (a line along its edge and its cut-outs), in the outline's colour. The
-   * plane grows by the outline's width on every side, and by nothing without one. */
+   * plane grows by what of the outline lies outside the edge (half its width centred, all of it
+   * 'out') on every side, and by nothing without one. */
   function handSprite(style, kind, len, w, fin, sec, lume, flat, deco) {
     const G0 = style === 'gen' ? genParts(deco && deco.gen, len, w) : null;
     const tail = G0 ? G0.tail : kind === 'second' ? len * 0.26 : kind === 'sub' ? len * 0.2 : len * 0.16;
     const { Pp, cut, span, lumeFrom, lumeOnly, lumeIns } = G0 || handParts(style, kind, len, w, tail, sec), over = (G0 && G0.over) || [];
     const xt = style === 'station' && kind !== 'sub' ? len * 0.24 - tail : kind === 'second' && sec === 'station' ? len * 0.33 - tail : 0;
     const ow = deco && deco.outline ? Math.max(0, Math.min(HAND_OUTLINE_MAX, +deco.outline.width || 0)) : 0, hollow = !!(deco && deco.hollow);
-    const P = Math.ceil(ow) + (hollow ? 1 : 0);
+    const outside = ow > 0 && deco.outline.at === 'out';                 // owner, 2026-11-21: centred unless asked
+    const P = Math.ceil(outside ? ow : ow / 2) + (hollow ? 1 : 0);
     const above = G0 ? Math.ceil(Math.max(0, G0.up - len)) : 0, below = G0 ? Math.ceil(Math.max(0, G0.down - tail)) : 0;   // a weight past either end
     const hw = Math.ceil(span + 3) + P, top = 3 + P + above, c = cv(hw * 2, Math.ceil(top + len + tail + Math.max(0, xt) + span + 4) + P + below), x = c.getContext('2d');
     const px = hw, py = top + len;
@@ -3677,6 +3680,13 @@
       rx.translate(px, py); rx.lineJoin = 'round'; rx.strokeStyle = rx.fillStyle = oc;
       if (hollow) {
         rx.lineWidth = Math.max(1.5, ow);
+        Pp.concat(cut, over).forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+        return { c: r, px, py };
+      }
+      if (!outside) {
+        // centred (Orb Studio's edge): half over the body, half outside it, along the edge and every cut-out
+        rx.setTransform(1, 0, 0, 1, 0, 0); rx.drawImage(out, 0, 0); rx.translate(px, py);
+        rx.lineWidth = ow;
         Pp.concat(cut, over).forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
         return { c: r, px, py };
       }
@@ -4050,9 +4060,11 @@
    * sealed plate, which is why "Cast shadows off" must reach this one and only
    * this one. shOp 0 flattens the art as well, and that is the author's other
    * choice, not the same one. */
+  // the dial's shadow colour (owner, 2026-11-21: cfg.shColor), as r,g,b for an rgba(); black unset
+  const shadowRgb = (hex) => (isHex(hex) ? [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(',') : '0,0,0');
   function shadowCfg(o, Lt) {
     const auto = !(+o.shAngle >= 0), a = auto ? Lt.outer + Math.PI : rad(+o.shAngle - 90);
-    return { dir: [Math.cos(a), Math.sin(a)], deg: Math.round((((a * 180) / Math.PI + 90) % 360 + 360) % 360), auto, dist: o.shDist == null ? 1 : +o.shDist, blur: o.shBlur == null ? 1 : +o.shBlur, op: o.shOp == null ? 1 : +o.shOp, rel: o.shRelief == null ? 1 : +o.shRelief, mv: o.shMove == null ? 1 : +o.shMove, kk: Math.min(1.5, Lt.outerK) };
+    return { col: shadowRgb(o.shColor), dir: [Math.cos(a), Math.sin(a)], deg: Math.round((((a * 180) / Math.PI + 90) % 360 + 360) % 360), auto, dist: o.shDist == null ? 1 : +o.shDist, blur: o.shBlur == null ? 1 : +o.shBlur, op: o.shOp == null ? 1 : +o.shOp, rel: o.shRelief == null ? 1 : +o.shRelief, mv: o.shMove == null ? 1 : +o.shMove, kk: Math.min(1.5, Lt.outerK) };
   }
   /* Canvas casts shadows in DEVICE space: shadowOffsetX/Y and shadowBlur ignore the CTM.
    * compose eases the "no case" opening through one scale about the centre and the chapter
@@ -4077,7 +4089,7 @@
       t.translate(hx, hy); t.rotate(handAngle(hd, date)); t.drawImage(hd.sp.c, -hd.sp.px, -hd.sp.py);
       const h = hd.h;
       if (mv > 0.01 && !hd.noShadow) [[ax * 1.6 * h * dm, ay * 1.6 * h * dm, 1.4 * h * bm, Math.min(1, 0.5 * kk * om)], [ax * 0.4 * h * dm, (ay * 0.4 * h + 0.3 * h) * dm, 0.6 * h * bm, Math.min(1, 0.35 * om)]].forEach(([ox, oy, b, a]) => {
-        ctx.save(); ctx.shadowColor = `rgba(0,0,0,${a})`; ctx.shadowBlur = b * sk; ctx.shadowOffsetX = (OFF + ox) * sk; ctx.shadowOffsetY = oy * sk;
+        ctx.save(); ctx.shadowColor = `rgba(${SH.col || '0,0,0'},${a})`; ctx.shadowBlur = b * sk; ctx.shadowOffsetX = (OFF + ox) * sk; ctx.shadowOffsetY = oy * sk;
         ctx.drawImage(HT.c, -OFF, 0); ctx.restore();
       });
       ctx.drawImage(HT.c, 0, 0);
@@ -4851,7 +4863,7 @@
     // The twin's own strength. The moving gate reads through it, so a bake asked
     // for no moving shadows ships no twin row at all: the FORMAT 2 kit export, the
     // FORMAT 3 aux twin and the in-browser bake all gate on this alpha alone.
-    F.handShadow = (hd) => ({ dx: SH.dir[0] * 1.6 * hd.h * SH.dist, dy: SH.dir[1] * 1.6 * hd.h * SH.dist, blur: 1.4 * hd.h * SH.blur, alpha: (SH.mv == null ? 1 : SH.mv) > 0.01 ? Math.min(1, 0.5 * SH.kk * SH.op) : 0 });
+    F.handShadow = (hd) => ({ color: 'rgb(' + (SH.col || '0,0,0') + ')', dx: SH.dir[0] * 1.6 * hd.h * SH.dist, dy: SH.dir[1] * 1.6 * hd.h * SH.dist, blur: 1.4 * hd.h * SH.blur, alpha: (SH.mv == null ? 1 : SH.mv) > 0.01 ? Math.min(1, 0.5 * SH.kk * SH.op) : 0 });
     F.hit = (x, y) => { for (let i = lay.hits.length - 1; i >= 0; i--) { const h = lay.hits[i]; if (Math.hypot(x - h.x, y - h.y) <= h.r) return h.id; } return null; };
     /* What sits under this pixel, top of the stack first -- the drawing order read
      * backwards: the hand sprites are the last thing before the glass, so a hand is
@@ -5338,7 +5350,8 @@
         if (!isHex(c.color) && c.color !== 'none') delete c.color;
         if (c.style !== 'gen' || !c.gen || typeof c.gen !== 'object') delete c.gen; else c.gen = canonGen(c.gen);
         if (!c.outline || typeof c.outline !== 'object' || !numOk(c.outline.width) || +c.outline.width <= 0) delete c.outline;
-        else c.outline = { width: Math.min(HAND_OUTLINE_MAX, Math.round(+c.outline.width * 10) / 10), color: isHex(c.outline.color) ? c.outline.color : '#000000' };
+        else c.outline = Object.assign({ width: Math.min(HAND_OUTLINE_MAX, Math.round(+c.outline.width * 10) / 10), color: isHex(c.outline.color) ? c.outline.color : '#000000' },
+          c.outline.at === 'out' ? { at: 'out' } : {});   // centred is no field (owner, 2026-11-21: as Orb Studio draws its edge)
         // an art-backed hand keeps its reference plus the authored pivot, in source
         // pixels, so a re-render can rebuild the sprite without the file. The pivot is
         // allowed outside the ink (an arbour hidden under a subdial is a real case), so

@@ -392,7 +392,7 @@ class Component extends DCLogic {
     // the finish blended onto the plate-slot art is the DIAL's, so the surface that owns
     // the texture has to travel with it: changing Surface re-bakes these base frames
     if (bg.bgFinishBlend && bg.bgFinishBlend !== 'off') { bg.bgSurface = dsg.surface || 'enamel'; if (dsg.texture != null) bg.bgTexture = dsg.texture; if (dsg.weaveAngle != null) bg.bgWeaveAngle = dsg.weaveAngle; if (dsg.weaveScale != null) bg.bgWeaveScale = dsg.weaveScale; }
-    return Object.assign({ finish: c.finish, plate: c.plate, tick: c.tick, glow: +c.glow, beats: +c.balance, spokes: c.spokes, etching: c.etching, pinion: c.pinion, center: c.center, temp: +c.temp, innerAngle: +c.innerAngle, outerLight: +c.outerLight, outerAngle: +c.outerAngle, outerTemp: +c.outerTemp, hue: +c.hue, hueSat: +c.hueSat, outerHue: +c.outerHue, outerSat: +c.outerSat, plateAngle: +c.plateAngle, plateScale: +c.plateScale, orbD: +c.orbD, orbTip: +c.orbTip, cageD: +c.cageD, rearFinish: c.rearFinish, shAngle: +c.shAngle, shDist: +c.shDist, shBlur: +c.shBlur, shOp: +c.shOp, shMove: +c.shMove, shRelief: c.shRelief == null ? 1 : +c.shRelief, trainAngle: this.ready ? this.train(id).deg : 0, caseStyle: s.caseStyle, caseMetal: s.caseMetal, caseOpen: +s.caseOpen, glassStyle: s.glassStyle, train: s.train, seeds: s.seeds, frames: noframes ? 0 : this.B, tempo: noframes ? 0 : this.F }, bg);
+    return Object.assign({ finish: c.finish, plate: c.plate, tick: c.tick, glow: +c.glow, beats: +c.balance, spokes: c.spokes, etching: c.etching, pinion: c.pinion, center: c.center, temp: +c.temp, innerAngle: +c.innerAngle, outerLight: +c.outerLight, outerAngle: +c.outerAngle, outerTemp: +c.outerTemp, hue: +c.hue, hueSat: +c.hueSat, outerHue: +c.outerHue, outerSat: +c.outerSat, plateAngle: +c.plateAngle, plateScale: +c.plateScale, orbD: +c.orbD, orbTip: +c.orbTip, cageD: +c.cageD, rearFinish: c.rearFinish, shAngle: +c.shAngle, shDist: +c.shDist, shBlur: +c.shBlur, shOp: +c.shOp, shMove: +c.shMove, shRelief: c.shRelief == null ? 1 : +c.shRelief, ...(WatchEngine.isHex(c.shColor) ? { shColor: c.shColor } : {}), trainAngle: this.ready ? this.train(id).deg : 0, caseStyle: s.caseStyle, caseMetal: s.caseMetal, caseOpen: +s.caseOpen, glassStyle: s.glassStyle, train: s.train, seeds: s.seeds, frames: noframes ? 0 : this.B, tempo: noframes ? 0 : this.F }, bg);
   }
   mvKey(noframes) { const o = this.opts(null, noframes); ['tick', 'outerLight', 'outerAngle', 'outerTemp', 'outerHue', 'outerSat', 'shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'caseStyle', 'caseMetal', 'caseOpen', 'glassStyle'].forEach((k) => delete o[k]); // under "no case" the plate-slot backdrop is built by the FACE, not baked into these frames -- the opening must be able to move without resampling it -- so the bank depends on which side of that option it was priced for
     o.noCase = this.state.caseStyle === 'none' ? 1 : 0; if (noframes) delete o.frames; return JSON.stringify(o); }
@@ -2756,7 +2756,7 @@ class Component extends DCLogic {
       if (sh.alpha > 0.01) {
         const sil = document.createElement('canvas'); sil.width = w; sil.height = hh;
         const sx = sil.getContext('2d'); sx.drawImage(c, 0, 0);
-        sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#000'; sx.fillRect(0, 0, w, hh);
+        sx.globalCompositeOperation = 'source-in'; sx.fillStyle = sh.color || '#000'; sx.fillRect(0, 0, w, hh);
         const mc = document.createElement('canvas'); mc.width = w + 2 * pd; mc.height = hh + 2 * pd;
         const mx = mc.getContext('2d'); mx.globalAlpha = sh.alpha;
         if (bl > 0.1) mx.filter = 'blur(' + (bl / 2).toFixed(2) + 'px)';
@@ -3524,7 +3524,7 @@ class Component extends DCLogic {
           const sil = document.createElement('canvas'); sil.width = w; sil.height = h;
           const ix = sil.getContext('2d');
           ix.putImageData(new ImageData(new Uint8ClampedArray(o.buffer, 0, o.length), w, h), 0, 0);
-          ix.globalCompositeOperation = 'source-in'; ix.fillStyle = '#000'; ix.fillRect(0, 0, w, h);
+          ix.globalCompositeOperation = 'source-in'; ix.fillStyle = sh.color || '#000'; ix.fillRect(0, 0, w, h);
           const tw = w + 2 * pd, th = h + 2 * pd, tx0 = bx - pd + dx, ty0 = by - pd + dy;
           const tc = document.createElement('canvas'); tc.width = tw; tc.height = th;
           const txc = tc.getContext('2d'); txc.globalAlpha = sh.alpha;

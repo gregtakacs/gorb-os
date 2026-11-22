@@ -599,8 +599,14 @@ setTimeout(() => {
           'an outline colour defaults to black, its width stops at 12 px, and None (hollow) is a colour');
         const fc = (extra) => E.face({ design: cd(extra), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1 });
         const sp = (f) => f.hands.find((h) => h.id === 'h1').sp, plain = sp(fc({})), ringed = sp(fc({ outline: { width: 4, color: '#8aa41c' } }));
-        ok(ringed.c.width === plain.c.width + 8 && ringed.c.height === plain.c.height + 8 && ringed.px === plain.px + 4 && ringed.py === plain.py + 4,
-          'an outline grows the hand\u2019s plane by its width on every side, the pivot with it', [plain.c.width, plain.c.height, ringed.c.width, ringed.c.height].join(','));
+        const outer = sp(fc({ outline: { width: 4, color: '#8aa41c', at: 'out' } }));
+        ok(ringed.c.width === plain.c.width + 4 && ringed.c.height === plain.c.height + 4 && ringed.px === plain.px + 2 && ringed.py === plain.py + 2,
+          'a centred outline (the default, as Orb Studio draws its edge) grows the plane by half its width on every side, the pivot with it', [plain.c.width, plain.c.height, ringed.c.width, ringed.c.height].join(','));
+        ok(outer.c.width === plain.c.width + 8 && outer.py === plain.py + 4 && cd({ outline: { width: 4, at: 'out' } }).comps[0].outline.at === 'out' && !('at' in cd({ outline: { width: 4, at: 'mid' } }).comps[0].outline),
+          'an outside outline grows it by its whole width, and only "out" is a field', [outer.c.width, outer.c.height].join(','));
+        const shF = (c) => E.face({ design: cd({}), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1, shColor: c });
+        ok(shF('#802040').handShadow(shF().hands[0]).color === 'rgb(128,32,64)' && shF().handShadow(shF().hands[0]).color === 'rgb(0,0,0)' && shF('red').handShadow(shF().hands[0]).color === 'rgb(0,0,0)',
+          'the dial\u2019s shadow colour reaches every hand\u2019s shadow, black unset or unreadable');
         const coloured = fc({ color: '#8aa41c' }), named = fc({ finish: 'blued' });
         ok(sp(coloured).c.width === plain.c.width && coloured.hands.find((h) => h.id === 'h1').fin.m === '#8aa41c' && named.hands.find((h) => h.id === 'h1').fin.m !== '#8aa41c',
           'a colour is the hand\u2019s body and leaves its plane as it was');

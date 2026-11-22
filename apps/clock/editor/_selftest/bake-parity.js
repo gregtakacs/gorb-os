@@ -125,10 +125,10 @@ function makeCases(dir) {
   DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
   const Comp = global.ClockLogic(DCLogic);
   const ej = JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8'));
-  const docOf = async (key, edit, name) => {
+  const docOf = async (key, edit, name, cfg) => {
     const P = E.PRESETS[key], it = new Comp({});
     it.ready = true; it.rendering = false;
-    Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}) }, train: P.train || 'classic',
+    Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}), ...(cfg || {}) }, train: P.train || 'classic',
       caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name });
     const d = JSON.parse(JSON.stringify(P.design)); if (edit) edit(d);
     it.state.designs = { [key]: E.canonDesign(d) };
@@ -159,6 +159,8 @@ function makeCases(dir) {
     if (!(pic.design.wdArt === 'pd-dial' && handsOf(pic.design).filter((h) => h.art).length === 2)) throw new Error('the pictures case lost its pictures: ' + JSON.stringify(handsOf(pic.design)));
     put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true });
     put('drawn', await docOf('sectional', null, 'Parity drawn'));
+    // the dial's shadow colour: the same twin rows as drawn's, recoloured (owner, 2026-11-21)
+    put('shadow-colour', await docOf('sectional', null, 'Parity shadow colour', { shColor: '#802040' }), { sameShadowsAs: 'drawn' });
     // drawn hands in their own colours and outlines (owner, 2026-11-21: Orb Studio's hands)
     put('styled', await docOf('sectional', (d) => handsOf(d).forEach((h) => {
       if (h.shows === 'hour') Object.assign(h, { color: '#e0c040', outline: { width: 4.5, color: '#8aa41c' } });
@@ -290,6 +292,11 @@ function compare(cases) {
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
       ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
+      if (c && c.sameShadowsAs) {
+        const o = shown.find((x) => x.name === c.sameShadowsAs);
+        ok(!!o && s.shadows.length > 0 && JSON.stringify(s.shadows) === JSON.stringify(o.shadows), s.name + ': its shadow rows are ' + c.sameShadowsAs + '\u2019s, sizes and bytes, recoloured',
+          JSON.stringify(s.shadows) + ' vs ' + JSON.stringify(o && o.shadows));
+      }
       if (c && c.under) {
         // the small dial's hand under the centre's: below them in the engine's order and in the bake's rungs
         const doc = JSON.parse(fs.readFileSync(c.file, 'utf8')), ids = {};

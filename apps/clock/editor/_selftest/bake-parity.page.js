@@ -164,6 +164,9 @@
     return c.toDataURL('image/png');
   }
   // a picture hand's plane against its own ink: the trim's promise (the margin it keeps)
+  function shadowRows(b) {
+    return b.els.filter((e) => CLS(e) === 8 && (e.flags & SHADOW)).map((e) => { const sp = b.spr[e.frame0]; return [sp.w, sp.h, sp.size]; });
+  }
   function inkMargins(b) {
     return b.els.filter((e) => CLS(e) === 8 && !(e.flags & SHADOW) && e.src).map((e) => {
       const r = b.sprite(e.frame0);
@@ -186,7 +189,7 @@
     const eng = pixOf(IT.frameCanvas(0, {}, when)), engNoHands = pixOf(IT.frameCanvas(0, { hands: 1 }, when));
     const b = decode(bytes), painted = paint(b, when), cmp = compare(eng, engNoHands, painted.codes);
     return { name: c.name, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
-             rows: inkMargins(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
+             rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }
 
   (async () => {

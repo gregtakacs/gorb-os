@@ -12,7 +12,7 @@ shelf app is one whose BUILT container is committed here while its source never 
 signs, publishes and installs exactly like the others; only the rebuild-from-source check
 cannot apply to it, so it is held to a manifest row instead.
 
-## 2. How the shelf works today (before this change)
+## 2. How the shelf works today (before this change; lines at integration-9b 4b670ad0)
 
 - `tools/make_factory_apps.py:70-82` — every `apps/<slug>/app.json` is an app;
   `containers()` (`:101-105`) builds each through `apps/sdk/orbsdk.py container`, and
@@ -34,7 +34,7 @@ cannot apply to it, so it is held to a manifest row instead.
 - `tools/bench/make_kit.sh:274-277` signs every `tools/orb-manager/apps/*.orbapp` of its clone
   with the TEST app key before `make release`.
 - Orb Manager: `tools/orb-manager/seed.go:43` embeds `apps/*.orbapp`; the library
-  (`library.go:300-322`) lists each file from its own header (`HasThemes`, `HasEditor`,
+  (`library.go:292-322`) lists each file from its own header (`HasThemes`, `HasEditor`,
   `appOSMin`); `extract.go:284-291` answers "this app ships a page, not an editor" for a
   region that holds a page. All of it reads the container, never `apps/<slug>/`, so a vendored
   file is already a first-class shelf app there. The one place that pinned the folder's
@@ -135,15 +135,21 @@ It never commits.
 - `make_kit.sh`: unchanged; it signs every file in its clone's shelf folder with the test key.
 - Orb Manager: no code change. `extract_test.go` now derives the expected rows for vendored
   files from `vendored.json` (a page app's row is `no-editor`, "ships a page, not an editor"),
-  and a new test holds every row to the embedded shelf: the file is embedded, its sha256 is the
-  row's, the library lists it with the row's version and no refusal.
+  and `vendored_test.go` holds the embedded shelf to the manifest: every embedded file is built
+  from `apps/<slug>/` or has a row, every row's file is embedded with the row's sha256 (over the
+  body under any signature trailer, because the release's build job runs the Go suite over the
+  embeds its sign job just signed), version and os_min, and the library lists it with no
+  refusal.
 
 ## 8. Licence
 
 `NOTICE` at the root says files listed in `tools/orb-manager/apps/vendored.json` are not
 covered by the MIT `LICENSE` and carry the licence named in their row. README § Licence and
-CONTRIBUTING § Licence point at it; `dist.sh` ships it beside `LICENSE.txt` in every hub
-package, because every hub binary embeds the vendored files.
+CONTRIBUTING § Licence point at it. Every hub binary embeds the vendored files and a package
+carries no `vendored.json`, so `dist.sh` writes `NOTICE.txt` beside `LICENSE.txt` on every
+platform from `python3 tools/vendored_apps.py --notice`: NOTICE plus one line per embedded
+vendored app (slug, version, source, licence). The packages' README.txt name it. There is no
+separate licence-check tool in the tree; `host_vendored_shelf_test.py` asserts these pointers.
 
 ## 9. Vendoring gallery-v1.0.0 (the steps)
 

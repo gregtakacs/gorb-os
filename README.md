@@ -114,7 +114,11 @@ version, and its Orb Manager carries that firmware.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). gorb-os began as a rewrite of the Arduino
+MIT. See [LICENSE](LICENSE), with one exception: the vendored shelf apps listed in
+`tools/orb-manager/apps/vendored.json` (built apps whose source is not in this repository, such
+as the gallery) are not covered by it and carry the licence named in their row — see
+[NOTICE](NOTICE) and [docs/specs/vendored-shelf-design.md](docs/specs/vendored-shelf-design.md).
+gorb-os began as a rewrite of the Arduino
 [Orb OS](https://github.com/gregtakacs/orb-os) (also MIT) onto ESP-IDF. Comments that
 cite `orb-os/src/...` point at that upstream. Third-party licences for what Orb Manager
 ships are in `tools/orb-manager/packaging/THIRD_PARTY_NOTICES.txt`.

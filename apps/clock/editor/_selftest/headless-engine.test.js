@@ -619,6 +619,21 @@ setTimeout(() => {
         const g0 = gsp({}), gLong = gsp({ tail: 60 }), gNone = gsp({ tail: 0 }), gW = gsp({ tail: 0, weight: { r: 10, at: 150 } });
         ok(g0.c && g0.c.height > 0 && gLong.c.height - g0.c.height >= 60 - 0.16 * 120 - 1 && gNone.c.height < g0.c.height,
           'Generated with no numbers is a hand, and its tail sets how far the plane runs past the pivot', [g0.c.height, gLong.c.height, gNone.c.height].join(','));
+        // clock text (clock-text §4-5): a format compiles to the program the orb runs, and runs to
+        // what the editor's own formatter writes, for every day of a year and every case
+        {
+          const fmts = ['ddd DD MMM', 'DD', 'dddd D MMMM YYYY', '[Day] DDD - Do', '%a %d %b', '%-d/%-m/%y', '%j W WW Q E d', 'MMM.YY', 'dd D'], bad = [];
+          ['upper', 'lower', 'asis'].forEach((cs) => fmts.forEach((fm) => { for (let t = new Date(2026, 0, 1); t.getFullYear() === 2026; t.setDate(t.getDate() + 3)) { const a = E.dt.run(E.dt.compile(fm, cs), t, cs), b = E.fmtDate(fm, t, cs); if (a !== b && bad.length < 4) bad.push(fm + ' ' + cs + ' ' + t.toDateString() + ': ' + a + ' / ' + b); } }));
+          ok(!bad.length, 'a compiled format writes what fmtDate writes, every case, a year of days', bad.join(' | '));
+          ok(E.dt.run(E.dt.compile('DD \u00b7 MMM', 'upper'), new Date(2026, 0, 2), 'upper') === '02 ? JAN', 'a letter outside the orb\u2019s alphabet is written as ?, on the stage as on the orb');
+          const tm = new Date(2026, 10, 22, 7, 5, 9);
+          ok(E.dt.run(E.dt.compile('%H:%M:%S %I%p %-I', 'upper'), tm, 'upper') === '07:05:09 07AM 7' && E.fmtDate('%H:%M:%S', tm) === '07:05:09', 'and the time: hours, minutes, seconds, AM/PM', E.dt.run(E.dt.compile('%H:%M:%S %I%p %-I', 'upper'), tm, 'upper'));
+          const pl = (fm) => E.dt.plan({ icon: 'datetext', fmt: fm });
+          ok(pl('ddd DD MMM').mode === 'fixed' && pl('DD').parts.length === 2 && pl('%H:%M:%S').mode === 'glyph' && pl('%H:%M:%S').secs && pl('dddd D MMMM YYYY').mode === 'glyph',
+            'weekday, day and month names and numbers are fixed sets (a day as tens and units); the time, a year are glyph labels');
+          const dd = pl('DD').parts.map((p) => p.cell.texts.length).join(','), cv0 = E.dt.cellValue(pl('DD').parts[0].cell, new Date(2026, 0, 27)), cv1 = E.dt.cellValue(pl('DD').parts[1].cell, new Date(2026, 0, 27));
+          ok(dd === '4,10' && cv0 === 2 && cv1 === 7, 'the day is 4 tens and 10 units images, not 31 (the 27th: tens 2, units 7)', dd + ' ' + cv0 + cv1);
+        }
         // words on a band (clock-text §3): corners and alignment kept when they say something, a curved
         // line keeps its band
         const fl = (c) => E.canonDesign({ comps: [Object.assign({ id: 'f1', type: 'flare', host: 'dial', icon: 'text', text: 'X' }, c)] }).comps[0];

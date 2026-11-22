@@ -4838,6 +4838,48 @@
      * checkTable's class:slot uniqueness, not this block. A row's x/y is the caller's
      * picker-slot placement; the shell may scale and place the pixels wherever its
      * card wants, so the pair is authoring metadata the compiled dial ignores. */
+    /* The dial's words (docs/specs/clock-text-design.md): the clock app writes them, so they are
+     * rows the clock knows by the text table this bake writes into the theme's values (layout 1,
+     * apps/clock/clk_text.h). o.clockText = { fonts: [{w, h, space, track, colour, planes}],
+     * picks: [{x, y, w, h, planes, src, digit, vmin, order}] -- a fixed set's cell, one frame per
+     * value, the frame the clock picks -- and labels: [{x, y, w, h, panel, font, pad, halign,
+     * valign, arc, prog, cs, order}] -- a string the clock writes from its program (arc: {r, zero,
+     * cx, cy}: the line along a circle of the plane) }. */
+    var ct = o.clockText;
+    if (ct) {
+      var tbl = [], fontsN = (ct.fonts || []).length;
+      if (fontsN > FONT_SLOTS) throw new Error('the dial\u2019s words need ' + fontsN + ' fonts and a theme carries ' + FONT_SLOTS);
+      (ct.fonts || []).forEach(function (fo, fi) {
+        B.font({ n: B.id(), 'class': CLASS_TEXT, slot: fi, x: 0, y: 0, w: fo.w, h: fo.h, order: 0, alpha: 255,
+                 pivot_x: Math.min(fo.space | 0, fo.w), pivot_y: fo.track | 0 }, fo.planes, fo.colour, fo.foot);
+      });
+      (ct.picks || []).forEach(function (pk, k) {
+        if (!pk.planes || pk.planes.length < 2 || pk.planes.length > CLK_PICK_MAX)
+          throw new Error('the words\u2019 cell ' + k + ' carries ' + (pk.planes ? pk.planes.length : 0) + ' values: a cell holds 2 to ' + CLK_PICK_MAX);
+        var slotP = nextSlot('the words\u2019 cell ' + k);
+        B.rowFrames({ n: B.id(), 'class': CLASS_AUX, slot: slotP, kind: SHAPE_ARM, src: SOURCES.indexOf('none'),
+                      x: pk.x | 0, y: pk.y | 0, w: pk.w, h: pk.h, pivot_x: pk.w >> 1, pivot_y: pk.h >> 1,
+                      order: pk.order | 0, alpha: 255, n_frames: pk.planes.length }, pk.planes, true, false);
+        tbl.push([slotP, 1, SOURCES.indexOf(String(pk.src)), DIGITS.indexOf(String(pk.digit || 'whole')), pk.vmin | 0]);
+      });
+      (ct.labels || []).forEach(function (lb, k) {
+        if (!(lb.font >= 0 && lb.font < fontsN)) throw new Error('the words\u2019 label ' + k + ' names font ' + lb.font + ' of ' + fontsN);
+        if (!lb.prog || !lb.prog.length || lb.prog.length > 255) throw new Error('the words\u2019 label ' + k + ' carries a format of ' + (lb.prog ? lb.prog.length : 0) + ' bytes: 1 to 255');
+        var slotL = nextSlot('the words\u2019 label ' + k), arc = lb.arc;
+        row({ n: B.id(), 'class': CLASS_AUX, slot: slotL, kind: SHAPES.indexOf('text'), src: SOURCES.indexOf('text'),
+              x: lb.x | 0, y: lb.y | 0, w: lb.w, h: lb.h, pivot_x: lb.w >> 1, pivot_y: lb.h >> 1,
+              order: lb.order | 0, alpha: 255, n_frames: 1, str: (0xFFF0 | (lb.font & 0xF)), radius: lb.pad | 0,
+              digit: arc ? 1 : lb.halign | 0, end: arc ? 1 : lb.valign | 0,
+              span: arc ? arc.r | 0 : 0, zero: arc ? arc.zero | 0 : 0, dx: arc ? arc.cx | 0 : 0, dy: arc ? arc.cy | 0 : 0 }, lb.panel, true, false);
+        tbl.push([slotL, 2, lb.cs | 0, lb.prog.length].concat(Array.prototype.slice.call(lb.prog)));
+      });
+      if (tbl.length) {
+        if (tbl.length > 24) throw new Error('the dial\u2019s words need ' + tbl.length + ' rows and the clock reads 24');
+        var vb = [tbl.length];
+        tbl.forEach(function (t) { vb = vb.concat(t); });
+        B.values(new Uint8Array(vb), 1);
+      }
+    }
     if (o.preview) prevB = B.preview(o.preview);
 
     /* D39: the sound rows, last in the table (elems[0] stays the plate the delta
@@ -5705,7 +5747,7 @@
       if (c.type === 'opening') return false;
       if (c.type === 'index') return false;                  // D43 P5d.3n: crystal paint, still
       if (c.type === 'window') return c.shows !== 'custom';
-      if (c.type === 'flare') return c.icon === 'datetext';
+      if (c.type === 'flare') return false;                             // date words ride o.clockText, not the comp table
       if (c.type === 'subdial') return false;                          // D43 P5e: a sub-dial is face paint; its hands are hands
       return true;
     });
@@ -5807,11 +5849,7 @@
         rows.push({ id: id, type: 'wheel', src: wsrc, count: wdom[1], valueMin: wdom[0], host: c.host || 'dial' });
         return;
       }
-      if (c.type === 'flare') {
-        if (c.icon !== 'datetext') return;                               // engraving
-        refuses.push('the flare \u201c' + id + '\u201d prints the date, and printing it needs the glyph fields no element row holds');
-        return;
-      }
+      if (c.type === 'flare') return;   // engraving; date words are the clock's own rows (o.clockText, clock-text-design)
       if (c.type === 'window') {
         if (c.shows === 'custom') return;                                // uploaded art is plate content
         src = COMP3_SHOW_SRC[c.shows];

@@ -93,6 +93,8 @@ check-editor:
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
 	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js
+	@# the clock's formatter written down: the vectors tools/host_clock_text_test.py holds the app to
+	cd apps/clock/editor/_selftest && $(NODE) make_text_vectors.js --check
 	@# the .orbtheme suite runs the Python baker as its reference: any python3 with pillow + numpy
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) headless-test.js
 	@# the browser baker's moving-row rules against theme_schema's and the shipped orb_clock3.c (32 rows, picked frames)

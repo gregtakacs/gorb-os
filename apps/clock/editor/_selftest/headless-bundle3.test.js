@@ -833,8 +833,8 @@ ok(pAux.carrier === 'bank' && pAux.keyframes < pThin.keyframes,
 // own opening a "live complication" while its note had promised the bake.
 ok(B.liveComps3([{ type: 'opening' }, { type: 'flare', icon: 'star' }, { type: 'window', shows: 'custom' }]).length === 0,
    'openings, engraved flares and custom art windows are not live: the baked plate carries them');
-ok(B.liveComps3([{ type: 'window', shows: 'date' }, { type: 'moon' }, { id: 's', type: 'subdial' }, { type: 'hand', host: 's', shows: 'second' }, { type: 'flare', icon: 'datetext' }]).filter((c) => c.type !== 'hand').length === 3,
-   'calendar windows, moons and date-printing flares are live: the comp table drives them');
+ok(B.liveComps3([{ type: 'window', shows: 'date' }, { type: 'moon' }, { id: 's', type: 'subdial' }, { type: 'hand', host: 's', shows: 'second' }, { type: 'flare', icon: 'datetext' }]).filter((c) => c.type !== 'hand').length === 2,
+   'calendar windows and moons are live in the comp table; date words are the clock\u2019s own rows (clockText), not comps');
 ok(B.liveComps3([{ type: 'subdial', scale: 'none' }]).length === 0 && B.liveComps3([{ id: 's', type: 'subdial' }]).length === 0
    && B.liveComps3([{ id: 's', type: 'subdial', scale: 'date' }, { type: 'hand', host: 's', shows: 'date' }]).length === 1,
    'a sub-dial is never live, whatever it reads or hosts (D43 P5e): it is face paint, and its hands are hands');
@@ -870,9 +870,8 @@ const cpPhase = B.compPlan3([{ id: 'c1', type: 'subdial', scale: 'none' },
 ok(cpPhase.rows.length === 1 && cpPhase.rows[0].src === 'moon_age' && !cpPhase.rows[0].hosted,
    'a moon over an engraved no-hand subdial is one plain row: the static plate rides in the bank');
 const cpFlare = B.compPlan3([{ id: 'c9', type: 'flare', icon: 'datetext' }]);
-ok(cpFlare.rows.length === 0 && /glyph/.test(cpFlare.refuses[0] || ''),
-   'a date-printing flare refuses in the dial\u2019s own words: no element row holds glyph fields',
-   cpFlare.refuses[0]);
+ok(cpFlare.rows.length === 0 && !cpFlare.refuses.length,
+   'a date-printing flare plans no comp and refuses nothing: its words bake as the clock\u2019s rows (clock-text-design)');
 const cpUnk = B.compPlan3([{ id: 'z1', type: 'astrolabe' }]);
 ok(cpUnk.rows.length === 0 && /astrolabe/.test(cpUnk.refuses[0] || ''),
    'an unknown comp type refuses rather than freezes silently');
@@ -1141,6 +1140,25 @@ if (!hasGcc) {
   refuses(() => B.writeBundle3(Object.assign({}, model, { design: new Uint8Array(B.THEME_UPLOAD_MAX) })), 'more than the', 'a design that would push the file past the upload cap is refused at the writer');
   const capC = fs.readFileSync(path.join(ROOT, 'main', 'art', 'orb_theme.h'), 'utf8').match(/#define ORB_THEME_UPLOAD_MAX\s+\(0x([0-9a-f]+)u \+ 0x([0-9a-f]+)u\)/i);
   ok(capC && parseInt(capC[1], 16) + parseInt(capC[2], 16) === B.THEME_UPLOAD_MAX, 'the browser\u2019s cap is the firmware\u2019s ORB_THEME_UPLOAD_MAX', capC && capC[0]);
+}
+
+// clock-text (docs/specs/clock-text-design.md): the dial's words as rows and the clock's text table
+{
+  const cov = (w, h) => { const r = new Uint8Array(w * h * 4); for (let i = 0; i < w * h; i++) { r[i * 4] = r[i * 4 + 1] = r[i * 4 + 2] = 255; r[i * 4 + 3] = i % 3 ? 255 : 0; } return r; };
+  const glyphs = Array.from({ length: 95 }, (_, g) => (g >= 16 && g <= 26 ? { rgba: cov(8, 12), w: 8, h: 12 } : null));
+  const ctB = B.bakeClock3({ name: 'Words', plate: PL, clockText: {
+    fonts: [{ w: 8, h: 12, space: 4, track: 1, colour: '#88ff88', planes: glyphs }],
+    picks: [{ x: 200, y: 100, w: 10, h: 14, planes: Array.from({ length: 4 }, () => ({ rgba: mkPlane(10, 14, 200), w: 10, h: 14 })), src: 'date', digit: 'tens', vmin: 0 }],
+    labels: [{ x: 150, y: 300, w: 100, h: 16, panel: { rgba: new Uint8Array(100 * 16 * 4), w: 100, h: 16 }, font: 0, pad: 1, halign: 1, valign: 1, prog: [0x95, 58, 0x97, 58, 0x98], cs: 0 }] } });
+  const wk = B.verifyBundle3(ctB.bytes).sections[0], els = wk.blob.elements;
+  const vals = els.find((e) => e['class'] === B.CLASS_VALUES), vsp = wk.blob.sprites[vals.frame0], vb = Array.from(wk.art.subarray(vsp.off, vsp.off + vsp.size));
+  const pick = els.find((e) => e['class'] === 8 && e.n_frames === 4), lab = els.find((e) => e['class'] === 8 && e.kind === 2), font = els.find((e) => e['class'] === 0);
+  ok(vals.src === 1 && vb[0] === 2 && vb[1] === pick.slot && vb[2] === 1 && vb[3] === B.SOURCES.indexOf('date') && vb[4] === B.DIGITS.indexOf('tens') && vb[6] === lab.slot && vb[7] === 2 && vb[8] === 0 && vb[9] === 5 && vb[10] === 0x95,
+    'the words bake a picked cell, a label and the clock\u2019s text table (layout 1) naming their slots', JSON.stringify(vb));
+  ok(font && font.n_frames === 95 && lab.src === B.SOURCES.indexOf('text') && (lab.str & 0xF) === 0 && lab.digit === 1 && lab.end === 1 && pick.src === 0,
+    'a coverage font of the glyphs the format writes, the label naming it for its normal tone, the cell a still row of frames');
+  refuses(() => B.bakeClock3({ name: 'x', plate: PL, clockText: { fonts: [], labels: [{ x: 0, y: 0, w: 10, h: 10, panel: { rgba: new Uint8Array(400), w: 10, h: 10 }, font: 0, prog: [65] }] } }),
+    'names font 0 of 0', 'a label naming a font the words do not carry is refused');
 }
 
 console.log(fails ? fails + ' FAILED of ' + checked : 'RESULT: PASS  ' + checked + ' checks');

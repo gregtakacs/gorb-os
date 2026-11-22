@@ -2286,7 +2286,7 @@ class Component extends DCLogic {
     const m3 = { frames: B, fps, unionPx: 0, bboxW: 0, bboxH: 0, otherB: 0, hasCage: !!M.cageAt, orbital: !!M.orbital };
     // the plate ships under its value rows and wheels, so it is walked with the sealed dial (D43 P5d.3)
     const rowsOff = compRows.length || wheelRows.length;
-    const pxs = this.measureFrames3((f) => this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined), m3);
+    const pxs = this.measureFrames3((f) => this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, liveWords: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined), m3);
     if (m3.hasCage) {
       const cb = this.measureCarriage3(gt, m3.frames);
       if (cb) { m3.carriageW = cb[0]; m3.carriageH = cb[1]; }
@@ -2710,6 +2710,45 @@ class Component extends DCLogic {
     const buf = new Uint8Array(len); let at = 0; for (const p of parts) { buf.set(p, at); at += p.length; }
     return G.crc32(buf) >>> 0;
   }
+  /* The dial's words as rows (docs/specs/clock-text-design.md §4-5). A fixed set (weekday and
+   * month names, the day and the month as numbers) bakes each cell as one frame per value, cut to
+   * the box all its values share, at the place and through the lens compose draws them; the clock
+   * picks the frame when the value changes. Any other format bakes the glyphs it can write (a
+   * coverage font in the word's colour) and a label the clock writes its string into. */
+  textPass3(fc, pixOf) {
+    const E = WatchEngine, W = 466, C = 233;
+    const flares = ((fc.lay && fc.lay.flares) || []).filter((f) => f.icon === 'datetext' && f.host !== 'plate' && f.color !== 'none');
+    if (!flares.length) return null;
+    const K = (fc.inset || 1) * (fc.dynK || 1);
+    const lensed = (src) => { if (K === 1) return src; const c = document.createElement('canvas'); c.width = c.height = W; const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.translate(C, C); x.scale(K, K); x.translate(-C, -C); x.drawImage(src, 0, 0); return c; };
+    const out = { fonts: [], picks: [], labels: [] };
+    for (const f of flares) {
+      const P = E.dt.plan(f);
+      if (P.mode === 'fixed') {
+        const runs = E.dt.fixedMask(f, new Date(2026, 0, 1), 'static').runs;
+        for (let ri = 0; ri < runs.length; ri++) {
+          const cell = runs[ri].cell; if (!cell) continue;
+          const reads = cell.texts.map((_, v) => pixOf(lensed(fc.wordTile(f, { cell: ri, value: v }))));
+          let x0 = W, y0 = W, x1 = -1, y1 = -1;
+          reads.forEach((px) => { for (let p = 0; p < W * W; p++) if (px[p * 4 + 3]) { const x = p % W, y = (p / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } });
+          if (x1 < 0) continue;                                 // a cell that never draws anything (all blank)
+          const w = x1 - x0 + 1, h = y1 - y0 + 1;
+          const planes = reads.map((px) => { const o = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) o.set(px.subarray(((y0 + y) * W + x0) * 4, ((y0 + y) * W + x0 + w) * 4), y * w * 4); return { rgba: o, w, h }; });
+          out.picks.push({ x: x0, y: y0, w, h, planes, src: cell.src, digit: cell.digit, vmin: cell.vmin });
+        }
+      } else {
+        if (out.fonts.length >= 15) return { refuse: 'the dial\u2019s words need more than 15 type faces and sizes' };
+        const L = E.dt.label(f, K), F = L.F, fi = out.fonts.length, col = fc.wordColour(f);
+        const planes = F.cells.map((cov) => { if (!cov) return null; const o = new Uint8Array(F.w * F.h * 4); for (let i = 0; i < cov.length; i++) { o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = 255; o[i * 4 + 3] = cov[i]; } return { rgba: o, w: F.w, h: F.h }; });
+        const c6 = /^#[0-9a-f]{6}$/i.test(col) ? col : '#ffffff', wb = this.wbPix(new Uint8Array([parseInt(c6.slice(1, 3), 16), parseInt(c6.slice(3, 5), 16), parseInt(c6.slice(5, 7), 16), 255]));   // balanced as every plane is
+        out.fonts.push({ w: F.w, h: F.h, space: F.space, track: F.track, colour: '#' + [wb[0], wb[1], wb[2]].map((v) => v.toString(16).padStart(2, '0')).join(''), planes });
+        if (L.x < 0 || L.y < 0 || L.x + L.w > W || L.y + L.h > W) return { refuse: 'the words \u201c' + f.id + '\u201d run off the glass: their widest line needs ' + L.w + ' px from x ' + L.x };
+        out.labels.push({ x: L.x, y: L.y, w: L.w, h: L.h, panel: { rgba: new Uint8Array(L.w * L.h * 4), w: L.w, h: L.h }, font: fi, pad: L.pad, halign: L.halign | 0, valign: L.valign | 0,
+          arc: L.arc, prog: P.prog, cs: P.cs === 'asis' ? 1 : P.cs === 'lower' ? 2 : 0 });
+      }
+    }
+    return out.picks.length || out.labels.length ? out : null;
+  }
   /* A picture hand's plane, trimmed to what it shows. handSpriteAsset draws the whole upload at
    * the scale its tip needs (a 1024 px square, mostly transparent round a hand in the middle,
    * lands as a 300-400 px square), and every texel of a row is theme data the orb holds in
@@ -2831,7 +2870,7 @@ class Component extends DCLogic {
       const T = G.DELTA_TOL || 16, rects = [], walked = [];
       let canvas = null, first = null;
       for (let f = 0; f <= B; f++) {
-        const cur = f < B ? pixOf(this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined)) : first;
+        const cur = f < B ? pixOf(this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, liveWords: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined)) : first;
         if (f < B) walked.push(cur);
         if (!first) { first = cur; canvas = cur.slice(); }
         else {
@@ -3170,6 +3209,13 @@ class Component extends DCLogic {
      * and the hub's Theme card all paint this plane, and a theme without one reads
      * as an unfinished export rather than a smaller theme. Keyframe 0 at the
      * design pose, so this line cannot drift the serial the next fold computes. */
+    /* The dial's words (docs/specs/clock-text-design.md): the plate walked above carries their
+     * bands and a fixed set's literals (hidden.liveWords); what changes is rows the clock drives. */
+    {
+      const ct = this.textPass3(fc, pixOf);
+      if (ct && ct.refuse) { this.setState({ status: 'Not baked: ' + ct.refuse }); return; }
+      if (ct) opts.clockText = ct;
+    }
     opts.preview = { plane: this.previewPlane3(), x: 0, y: 0 };
     /* D39: the Sound tab's slots ride the same bake, at the head of the bank. */
     Object.assign(opts, this.sndBake());
@@ -3261,7 +3307,7 @@ class Component extends DCLogic {
       hour12: (v) => new Date(2026, 0, 1, v, 0, 0),
       hour24: (v) => new Date(2026, 0, 1, v, 0, 0)
     };
-    const base = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1 }, null, onlyBase));
+    const base = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1 }, null, onlyBase));
     const kids = {};
     plan.rows.forEach((r) => { if (r.hosted) (kids[r.hosted] = kids[r.hosted] || []).push(r.id); });
     // D43 P5e: no hand rides a comp tile any more — every hand is its own pointer row
@@ -3276,7 +3322,7 @@ class Component extends DCLogic {
       let bx = W, by = W, bx2 = -1, by2 = -1;
       const rends = [];
       for (let v = 0; v < r.count; v++) {
-        const px = pixOf(this.frameCanvas(0, { glass: 1, outer: 1 }, DATE3[r.src](v), only, ptrIds || []));
+        const px = pixOf(this.frameCanvas(0, { glass: 1, outer: 1, liveWords: 1 }, DATE3[r.src](v), only, ptrIds || []));
         rends.push(px);
         for (let p = 0, i = 0; p < PANEL; p++, i += 4) {
           if (px[i] !== base[i] || px[i + 1] !== base[i + 1] || px[i + 2] !== base[i + 2]) {
@@ -3485,8 +3531,8 @@ class Component extends DCLogic {
       } else {
       let hand, bare;
       try {
-        hand = pixOf(this.frameCanvas(0, { glass: 1, outer: 1 }, pose, [String(r.id)], null, 1));   // no cast shadow: the twin carries it
-        bare = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1 }, pose, [String(r.id)]));
+        hand = pixOf(this.frameCanvas(0, { glass: 1, outer: 1, liveWords: 1 }, pose, [String(r.id)], null, 1));   // no cast shadow: the twin carries it
+        bare = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1 }, pose, [String(r.id)]));
       } finally { if (fz) delete fz.freeze; }
       bx = W; by = W; let bx2 = -1, by2 = -1;
       for (let p = 0, i = 0; p < PANEL; p++, i += 4) {
@@ -4014,6 +4060,15 @@ class Component extends DCLogic {
         if (sel.icon === 'datetext') {
           selFields.push(Tx('Format', sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
           Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
+          // clock-text: along a line or round the dial, and how the orb gets the words
+          selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          {
+            const P = E.dt.plan(Object.assign({}, sel));
+            const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
+            selFields.push(Nt('', P.mode === 'fixed'
+              ? 'Baked as ' + n + ' small images, one per value (numbers by digit); the orb shows the right one when the day changes.'
+              : 'Written by the orb from its own glyphs when the line changes' + (P.secs ? ' (every second)' : P.time ? ' (every minute)' : ' (once a day)') + '; letters outside A-Z, a-z, 0-9 and common punctuation show as ?.'));
+          }
           selFields.push(K.Rd('Preview', E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt('Tokens', 'YYYY YY · MMMM MMM MM M · DD D Do · DDDD DDD (day of year) · dddd ddd dd · d E (weekday no.) · WW W (ISO week) · Q · strftime: %Y %y %B %b %m %d %-d %e %j %A %a %u %V %U · [text] stays literal'));
         }
         if (sel.icon === 'text' || sel.icon === 'arctext' || sel.icon === 'datetext') {
@@ -4227,6 +4282,15 @@ class Component extends DCLogic {
         {
           selFields.push(Tx('Format', sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
           Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
+          // clock-text: along a line or round the dial, and how the orb gets the words
+          selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          {
+            const P = E.dt.plan(Object.assign({}, sel));
+            const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
+            selFields.push(Nt('', P.mode === 'fixed'
+              ? 'Baked as ' + n + ' small images, one per value (numbers by digit); the orb shows the right one when the day changes.'
+              : 'Written by the orb from its own glyphs when the line changes' + (P.secs ? ' (every second)' : P.time ? ' (every minute)' : ' (once a day)') + '; letters outside A-Z, a-z, 0-9 and common punctuation show as ?.'));
+          }
           selFields.push(K.Rd('Preview', E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'));
           selFields.push(Nt('Tokens', 'YYYY YY · MMMM MMM MM M · DD D Do · DDDD DDD (day of year) · dddd ddd dd · d E (weekday no.) · WW W (ISO week) · Q · strftime: %Y %y %B %b %m %d %-d %e %j %A %a %u %V %U · [text] stays literal'));
         }

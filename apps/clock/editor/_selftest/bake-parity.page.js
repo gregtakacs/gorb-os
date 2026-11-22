@@ -59,7 +59,27 @@
       }
       return { w: sp.w, h: sp.h, codes, alpha };
     };
-    return { els, spr, sprite, artSize: s.art.length };
+    // the clock's text table (clk_text.h), off the values row, keyed by row slot
+    const texts = {}, vals = els.find((e) => CLS(e) === 11);
+    if (vals) {
+      const sp = spr[vals.frame0], v = art.subarray(sp.off, sp.off + sp.size);
+      let at = 1;
+      for (let k = 0; k < v[0]; k++) {
+        const tag = v[at], kind = v[at + 1]; at += 2;
+        if (kind === 1) { texts[tag] = { kind, src: G.SOURCES[v[at]], digit: G.DIGITS[v[at + 1]], vmin: v[at + 2] }; at += 3; }
+        else { const len = v[at + 1]; texts[tag] = { kind, cs: ['upper', 'asis', 'lower'][v[at]], prog: Array.from(v.subarray(at + 2, at + 2 + len)) }; at += 2 + len; }
+      }
+    }
+    // a font (a TEXT row): its coverage cells by glyph, its advances as orb_font_measure takes them
+    const fonts = {};
+    els.filter((e) => CLS(e) === 0).forEach((e) => {
+      const cells = [];
+      for (let g = 0; g < e.n_frames; g++) { const sp = spr[e.frame0 + g]; cells.push(sp.size ? art.subarray(sp.off, sp.off + sp.size) : null); }
+      const F = { w: e.w, h: e.h, cells, space: e.pivot_x, track: e.pivot_y, c: e.vmin };
+      F.adv = cells.map((cov) => { if (!cov) return F.space; let right = -1; for (let x = F.w - 1; x >= 0 && right < 0; x--) for (let y = 0; y < F.h; y++) if (cov[y * F.w + x]) { right = x; break; } return Math.min(255, right < 0 ? F.space : right + 1 + F.track); });
+      fonts[e.slot] = F;
+    });
+    return { els, spr, sprite, artSize: s.art.length, texts, fonts };
   }
   /* A row's angle in tenths at `when`, for the time sources: the clock app's drive (main.c
    * drive_units: the unit's value plus the cadence's share of the finer one; drive_t; row_pose). */
@@ -114,6 +134,18 @@
       if (CLS(e) === 5) {
         const f = G.SOURCES[e.src] === 'date' && (e.n_frames | 0) === 31 ? when.getDate() - 1 : 0;
         return flat(e, b.sprite((e.frame0 | 0) + f));
+      }
+      const tx = b.texts[e.slot];
+      if (tx && tx.kind === 1) {                       // a fixed set's cell: the frame the clock picks
+        let v = tx.src === 'weekday' ? (when.getDay() + 6) % 7 : tx.src === 'month' ? when.getMonth() : when.getDate();
+        if (tx.digit !== 'whole') { if (tx.src === 'month') v += 1; v = tx.digit === 'units' ? v % 10 : Math.floor(v / 10) % 10; }
+        return flat(e, b.sprite(e.frame0 + v - tx.vmin));
+      }
+      if (tx && tx.kind === 2) {                       // a label: the string the clock writes, as the stage composes it
+        const F = b.fonts[e.str & 0xF], rgb = rgbOf(F.c), txt = E.dt.run(tx.prog, when, tx.cs);
+        const pl = e.span ? E.dt.composeArc(F, txt, e.w, e.h, e.dx, e.dy, e.span, e.zero, rgb) : E.dt.compose(F, txt, e.w, e.h, e.radius, e.digit, e.end, rgb);
+        for (let y = 0; y < e.h; y++) for (let x = 0; x < e.w; x++) { const i4 = (y * e.w + x) * 4; blend(e.x + x, e.y + y, to565(pl[i4], pl[i4 + 1], pl[i4 + 2]), pl[i4 + 3]); }
+        return;
       }
       const of = (e.flags & SHADOW) ? b.els[i - 1] : e;
       const a = of && of.src ? poseOf(of, when) : 0;

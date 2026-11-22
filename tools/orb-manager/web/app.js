@@ -2669,7 +2669,7 @@ function applyFound(d) {
   const unproven = raw.filter((o) => isBlankRow(o) && o && o.onCable).length;
   $("#mn-empty").hidden = orbs.length !== 0;
   const fresh = orbs.filter((o) => o.update === true).length;
-  if (fresh) $("#mn-find-note").textContent = fresh + " orb(s) carry older firmware than this hub; the amber tag names them.";
+  if (fresh) $("#mn-find-note").textContent = W("hub.fleet.fresh-orb-s-carry-older-firmware", { fresh: fresh });
   const live = new Set();
   for (const o of orbs) {
     // Keyed on the roster key, not the mac: a cable the host cannot attribute has no
@@ -2700,23 +2700,17 @@ function applyFound(d) {
   // The header describes what the list is a view of. A deaf mDNS listener no longer
   // empties it: rows on cables are as real as rows from packets, and the old card that
   // cleared itself on a bind failure is the bug the merge exists to fix.
-  const beat = "check-ins every " + (d.checkinS || 60) + " s";
+  const beat = W("hub.fleet.check-ins-every-checkins-s", { checkins: d.checkinS || 60 });
   const onCable = orbs.filter((o) => o.onCable).length;
   const lanN = orbs.filter((o) => (o.via || []).indexOf("lan") >= 0).length;
   const parts = [];
-  if (lanN) parts.push(lanN + " by LAN");
-  if (onCable) parts.push(onCable + " on cable");
-  state.textContent = (!d.listening
-    ? "\u2717 no LAN listener: " + (d.error || "unknown reason")
-    : orbs.length
-      ? orbs.length + " orb" + (orbs.length === 1 ? "" : "s") + " \u2014 " + parts.join(" + ") + " (" + beat + ")"
-      : unproven
-        // On the lead and silent, so not a card: the chip did not answer the one
-        // question that costs it nothing. The line under the empty list names the
-        // door that fits a board running no orb, which is the New Orb flash.
-        ? unproven + " board" + (unproven === 1 ? "" : "s") + " on a cable, silent when asked: none announced, and none proven an orb"
-        : "no orb seen: none announced, and none on a cable")
-    + (d.cableError ? "  \u00b7  port list failed: " + d.cableError : "");
+  if (lanN) parts.push(W("hub.fleet.lann-by-lan", { lann: lanN }));
+  if (onCable) parts.push(W("hub.fleet.oncable-on-cable", { oncable: onCable }));
+  const head = !d.listening ? W("hub.fleet.no-lan-listener-error", { error: d.error || W("hub.fleet.unknown-reason") })
+    : orbs.length ? W("hub.fleet.n-orbs-parts-beat", { n: orbs.length, parts: parts.join(" + "), beat: beat })
+    : unproven ? W("hub.fleet.n-boards-on-a-cable-silent", { n: unproven })
+    : W("hub.fleet.no-orb-seen-none-announced-and-none");
+  state.textContent = head + (d.cableError ? "  \u00b7  " + W("hub.fleet.port-list-failed-error", { error: d.cableError }) : "");
 }
 
 // drawRefused replaces the refused tail, and only when its content moved. Those lines are the
@@ -2730,7 +2724,7 @@ function drawRefused(list, tail) {
   for (const f of tail) {
     const li = document.createElement("li");
     li.className = "found refused";
-    li.textContent = "refused " + (f.name || "a packet") + ": " + f.reason;
+    li.textContent = W("hub.fleet.refused-name-reason", { name: f.name || W("hub.fleet.a-packet"), reason: f.reason });
     list.appendChild(li);
   }
 }
@@ -2743,7 +2737,7 @@ async function pullFound() {
   try {
     applyFound(await getJSON("/api/orbs"));
   } catch (e) {
-    state.textContent = "\u2717 discovery unread: " + e.message;
+    state.textContent = W("hub.fleet.discovery-unread-message", { message: e.message });
   }
 }
 
@@ -2761,7 +2755,7 @@ async function watchOrbs() {
     const r = await fetch("/api/orbs/stream", {
       signal: ctrl.signal, headers: { Accept: "application/x-ndjson" },
     });
-    if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
+    if (!r.ok || !r.body) throw new Error(W("hub.pair.http-status", { status: r.status }));
     const rd = r.body.getReader(), dec = new TextDecoder();
     let buf = "";
     for (;;) {
@@ -2776,7 +2770,7 @@ async function watchOrbs() {
         if (!line || line.charAt(0) === ":") continue;
         let j;
         try { j = JSON.parse(line); } catch (e) { continue; }
-        if (!j.ok) { state.textContent = "\u2717 " + (j.error || "the hub refused the stream"); continue; }
+        if (!j.ok) { state.textContent = "\u2717 " + (j.error || W("hub.fleet.the-hub-refused-the-stream")); continue; }
         applyFound(j.data);
       }
     }
@@ -2792,7 +2786,7 @@ async function watchOrbs() {
       // dialog is acting on. A dialog over a fleet it can no longer see is a button with
       // no hub behind it, so it goes with the rows.
       closeForgetDialog();
-      state.textContent = "\u2717 discovery stream lost: " + e.message;
+      state.textContent = W("hub.fleet.discovery-stream-lost-message", { message: e.message });
     }
   }
   if (orbAbort === ctrl) {
@@ -2807,7 +2801,7 @@ async function watchOrbs() {
 setInterval(() => {
   if (!orbAbort || !orbBytesAt) return;
   if (Date.now() - orbBytesAt < 90000) return;
-  $("#mn-find-state").textContent = "\u2717 discovery stream went quiet \u2014 reopening";
+  $("#mn-find-state").textContent = W("hub.fleet.discovery-stream-went-quiet");
   orbAbort.abort();
 }, 10000);
 
@@ -2831,7 +2825,7 @@ function foundRow(o) {
   title.className = "found-name";
   const upd = document.createElement("span");
   upd.className = "tag update"; upd.textContent = "update"; upd.hidden = true;
-  upd.title = "this hub carries newer firmware than this orb runs — open it to load";
+  upd.title = W("hub.fleet.this-hub-carries-newer-firmware-than");
   label.append(title, upd);
 
   // What the board is, in one muted line under the name: where to reach it, its mac,
@@ -2863,7 +2857,7 @@ function foundRow(o) {
   });
 
   const forget = document.createElement("button");
-  forget.className = "ghost"; forget.textContent = "Forget";
+  forget.className = "ghost"; forget.textContent = W("hub.page.forget");
   // Forget is the one removal this list offers: the hub remembers every board it has
   // seen and never needs a press to add one. The press never answers with a browser
   // popup — it opens the page's own forget dialog, which says what the hub will accept
@@ -2879,8 +2873,8 @@ function foundRow(o) {
   // action that changes that is the probe: it costs a reboot, so the hub offers it here
   // and pays for it on the Onboard card, where the port is already the thing under test.
   const identify = document.createElement("button");
-  identify.className = "ghost"; identify.textContent = "Identify"; identify.hidden = true;
-  identify.title = "open this board and read the chip once; costs a reboot";
+  identify.className = "ghost"; identify.textContent = W("hub.fleet.identify"); identify.hidden = true;
+  identify.title = W("hub.fleet.open-this-board-and-read-the-chip");
   identify.onclick = () => {
     openOrbByIP(o.ip || "", o.mac, o);
   };
@@ -2911,13 +2905,13 @@ function statusBadge(o) {
   if (o.connected !== true) {
     if (o.onCable) {
       const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
-      return "on cable" + where;
+      return W("hub.fleet.on-cable-where", { where: where });
     }
     return o.reachable === "unknown" ? "asking" : "disconnected";
   }
   if (o.onCable && (!Array.isArray(o.via) || o.via.indexOf("lan") < 0)) {
     const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
-    return "on cable" + where;
+    return W("hub.fleet.on-cable-where", { where: where });
   }
   return "connected";
 }
@@ -2952,7 +2946,7 @@ function paintFound(li, o) {
   }
   const softAP = !!o.provisioning && String(o.ip).indexOf("192.168.4.") === 0;
   const shown = o.name || o.instance || o.mac || o.key || "?";
-  const addr = o.ip ? o.ip + ":" + o.port : "no address";
+  const addr = (o.ip ? W("hub.fleet.ip-port", { ip: o.ip, port: o.port }) : W("hub.fleet.no-address"));
   li.dataset.mac = o.mac || "";
   li._port = (o.ports && o.ports.length) ? o.ports[0] : "";
   // Every text write on this row is conditional. The frame arrives on whichever packet
@@ -2964,7 +2958,7 @@ function paintFound(li, o) {
     li._shown = shown;
     li._title.textContent = shown;
   }
-  const detailText = [addr, o.mac ? "mac " + o.mac : "no mac", o.fw ? "fw " + o.fw : "",
+  const detailText = [addr, (o.mac ? W("hub.orb.mac-mac", { mac: o.mac }) : W("hub.fleet.no-mac")), (o.fw ? W("hub.fleet.fw-fw", { fw: o.fw }) : ""),
     typeof o.ageS === "number" ? o.ageS + "s" : "",
     // Only the exceptions ride this line. The orb's own TXT state is "normal" whenever it
     // is not provisioning (main/net/orb_mdns.c sends one or the other), so a token every
@@ -2974,8 +2968,8 @@ function paintFound(li, o) {
     // on the tile anywhere: it is the hub's accounting, and the operator's one question
     // is answered by the status badge above it.
     o.state && o.state !== "normal" ? o.state.toUpperCase() : "",
-    o.contended ? "CONTESTED" : "",
-    o.shared ? "shared name" : ""].filter(Boolean).join("  \u00b7  ");
+    (o.contended ? W("hub.fleet.contested") : ""),
+    (o.shared ? W("hub.fleet.shared-name") : "")].filter(Boolean).join("  \u00b7  ");
   if (li._detailText !== detailText) {
     li._detailText = detailText;
     li._detail.textContent = detailText;
@@ -2996,11 +2990,10 @@ function paintFound(li, o) {
   label.disabled = !!o.contended;   // a cable row opens too: its cable doors are the manage state
   // The tile is the click target, so the row itself carries whether a press does anything.
   li.classList.toggle("noclick", !!o.contended);
-  label.title = !o.ip ? (o.refusal || "opens over the cable it is on")
-    : softAP ? "reachable only from its own network; the hub cannot dial a SoftAP address"
-    : o.contended ? "two boards both announce this address, so the hub will not dial either"
-    : (o.refusal || (o.dialable ? "already an address this hub dials"
-      : "fills the Orb IP box; the hub dials it only once you load it"));
+  label.title = !o.ip ? (o.refusal || W("hub.fleet.opens-over-the-cable-it-is-on"))
+    : softAP ? W("hub.fleet.reachable-only-from-its-own-network")
+    : o.contended ? W("hub.fleet.two-boards-both-announce-this")
+    : (o.refusal || ((o.dialable ? W("hub.fleet.already-an-address-this-hub-dials") : W("hub.fleet.fills-the-orb-ip-box-the-hub-dials"))));
   // The frame carries the address, so the row's door is rewritten with it: a handler left
   // on the snapshot the row was built from dials whatever lease the board held then.
   li._open = () => { openOrbByIP(o.ip || "", o.mac, o); };
@@ -3029,20 +3022,18 @@ function paintFound(li, o) {
   // body that says why. Only a row with neither — no mac, or a hub that sent no verdict
   // at all — is a dead button, and it says that too.
   forget.disabled = !(forgettable || liveForget);
-  forget.title = !nameable ? "Nothing to remove yet — this orb hasn't finished setting up."
-    : forgettable ? "Remove this orb from the list. Nothing is sent to it."
-    : liveForget ? (li._livePort
-        ? "This orb is plugged in, so choose Reset settings or Erase flash completely."
-        : "This orb is still connected, so it can't be removed yet. Open Forget to see why.")
-    : (why || "This orb can't be removed right now.");
+  forget.title = !nameable ? W("hub.fleet.nothing-to-remove-yet-this-orb-hasn")
+    : forgettable ? W("hub.fleet.remove-this-orb-from-the-list")
+    : liveForget ? ((li._livePort ? W("hub.fleet.this-orb-is-plugged-in-so-choose") : W("hub.fleet.this-orb-is-still-connected-so-it")))
+    : (why || W("hub.fleet.this-orb-can-t-be-removed-right-now"));
   // The reason goes on the row as well as in the title. A greyed button with no text is a
   // fault to diagnose rather than a rule to learn, and the operator should not have to
   // hover every row to find out which of the three facts is holding the button back.
   const fwhy = li._fwhy;
   fwhy.hidden = forgettable || liveForget || !nameable;
-  fwhy.textContent = !nameable ? "Nothing to remove yet — this orb hasn't finished setting up."
+  fwhy.textContent = !nameable ? W("hub.fleet.nothing-to-remove-yet-this-orb-hasn")
     : (forgettable || liveForget) ? ""
-    : (why || "This orb can't be removed right now. Reload the page.");
+    : (why || W("hub.fleet.this-orb-can-t-be-removed-right-now-2"));
   li._identify.hidden = o.identity !== "unknown";
   li._ip = o.ip;
   // The dialog reads its row, so the row's new verdict is the dialog's new body. This is
@@ -3127,7 +3118,7 @@ function waitRanOut(e) {
 // that sentence is what the operator should read.
 function orbWaitWords(e) {
   if (waitRanOut(e)) {
-    return "the hub was still waiting on the orb when this page's own wait ran out; the card walk is slow, not lost";
+    return W("hub.themes.the-hub-was-still-waiting-on-the-orb");
   }
   return String((e && e.message) || e);
 }
@@ -3143,7 +3134,7 @@ async function themeGet(path, timeoutMs) {
   if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) opts.signal = AbortSignal.timeout(timeoutMs || 20000);
   const r = await hubFetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+  if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
   return j.data;
 }
 
@@ -3162,7 +3153,7 @@ function renderThemeTabs() {
   const apps = themeAppsRows.slice();
   if (head) {
     const sc = apps.length ? themeFaceScope() : "";
-    head.textContent = sc ? themeAppTitle(sc) + " themes" : "";
+    head.textContent = (sc ? W("hub.themes.themeapptitle-themes", { themeapptitle: themeAppTitle(sc) }) : "");
   }
   if (!apps.length) return;
   apps.sort((x, y) => (x.slug < y.slug ? -1 : 1));
@@ -3186,9 +3177,8 @@ function renderThemeTabs() {
     const n = apps[0].count | 0;
     const lab = document.createElement("span");
     lab.className = "tablabel";
-    lab.textContent = themeAppTitle(apps[0].slug) + " themes"
-      + (n ? " (" + n + ")" : " (none)");
-    lab.title = "This orb's only theme-capable app. Compose new theme in the toolbar draws one.";
+    lab.textContent = (n ? W("hub.themes.themeapptitle-themes-n", { themeapptitle: themeAppTitle(apps[0].slug), n: n }) : W("hub.themes.themeapptitle-themes-none", { themeapptitle: themeAppTitle(apps[0].slug) }));
+    lab.title = W("hub.themes.this-orb-s-only-theme-capable-app");
     lab.dataset.slug = apps[0].slug;
     nav.appendChild(lab);
     paintThemeSubBadges();
@@ -3203,7 +3193,7 @@ function renderThemeTabs() {
   const scope = themeFaceScope();
   for (const a of apps) {
     const n = a.count | 0;
-    mk(a.slug, themeAppTitle(a.slug) + (n ? " (" + n + ")" : " (none)"), scope === a.slug);
+    mk(a.slug, (n ? W("hub.themes.themeapptitle-n", { themeapptitle: themeAppTitle(a.slug), n: n }) : W("hub.themes.themeapptitle-none", { themeapptitle: themeAppTitle(a.slug) })), scope === a.slug);
   }
   paintThemeSubBadges();
   paintThemeEvalNotice(nav, apps);
@@ -3225,8 +3215,8 @@ function paintThemeEvalNotice(nav, apps) {
   if (!row || !row.has_editor || !row.editor_eval) return;
   const s = document.createElement("span");
   s.className = "edeval on";
-  s.textContent = "This app's editor may run eval (it uses babel@7.29.0 or support@1).";
-  s.title = "Its editor.json lists a runtime that compiles code in the browser, so this hub serves its editor, on its own origin only, with 'unsafe-eval'. Every other app's editor runs without it.";
+  s.textContent = W("hub.themes.this-app-s-editor-may-run-eval-it");
+  s.title = W("hub.themes.its-editor-json-lists-a-runtime-that");
   nav.appendChild(s);
 }
 
@@ -3243,8 +3233,8 @@ function paintThemeSubBadges() {
     if (!n) { if (b) b.remove(); return; }
     if (!b) { b = document.createElement("span"); b.className = "badge"; t.appendChild(b); }
     b.textContent = String(n);
-    b.title = [c.ups ? c.ups + " theme update" + (c.ups === 1 ? "" : "s") : "",
-      c.rebakes ? c.rebakes + " theme" + (c.rebakes === 1 ? "" : "s") + " needing a rebake" : ""].filter(Boolean).join(", ");
+    b.title = [(c.ups ? W("hub.themes.ups-theme-updates", { n: c.ups }) : ""),
+      (c.rebakes ? W("hub.themes.rebakes-themes-needing-a-rebake", { n: c.rebakes }) : "")].filter(Boolean).join(", ");
   });
 }
 
@@ -3291,7 +3281,7 @@ async function themePost(path, payload, timeoutMs) {
   if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) opts.signal = AbortSignal.timeout(timeoutMs || 20000);
   const r = await hubFetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+  if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
   return j.data;
 }
 
@@ -3310,7 +3300,7 @@ async function themePreviewPlane(el, t, mark) {
     if (!mark) return;
     mark.className = "pvq";            /* stop the spinner: this read ended */
     mark.textContent = "?";
-    mark.title = why + " \u2014 click to try again";
+    mark.title = W("hub.themes.why-click-to-try-again", { why: why });
     mark.hidden = false;
     // The chip is the retry: a dial that timed out once usually lands on the
     // second try, and the hub's ten-minute cache makes a retried GOOD plane
@@ -3341,27 +3331,27 @@ async function themePreviewPlane(el, t, mark) {
       const why = await r.json().catch(() => ({}));
       const msg = (why && why.error) ? String(why.error) : "";
       if (msg && !/carries no preview/i.test(msg)) {
-        return fail("preview read failed: " + msg);
+        return fail(W("hub.themes.preview-read-failed-msg", { msg: msg }));
       }
       if (mark) { mark.hidden = true; mark.onclick = null; }
       return;
     }
     if (!r.ok) {
-      let why = "HTTP " + r.status;
+      let why = W("hub.pair.http-status", { status: r.status });
       try { const j = await r.json(); if (j && j.error) why = j.error; } catch (e) {}
-      return fail("preview read failed: " + why);
+      return fail(W("hub.themes.preview-read-failed-why", { why: why }));
     }
     b = await r.arrayBuffer().catch(() => null);
   } catch (e) {
     if (e && e.name === "AbortError") return;   // the page moved on; this read no longer belongs to anyone
-    return fail("preview read failed: " + (e && e.message ? e.message : String(e)));
+    return fail(W("hub.themes.preview-read-failed-message", { message: e && e.message ? e.message : String(e) }));
   } finally {
     if (previewCtrl === ctrl) previewCtrl = null;
   }
-  if (!b || b.byteLength < 4) return fail("preview came back empty");
+  if (!b || b.byteLength < 4) return fail(W("hub.themes.preview-came-back-empty"));
   const bad = drawPlane(el, b);
   if (bad) return fail(bad);
-  el.title = "how this bake poses its dial";
+  el.title = W("hub.themes.how-this-bake-poses-its-dial");
   el.hidden = false;
   if (mark) { mark.hidden = true; mark.onclick = null; }
 }
@@ -3375,8 +3365,8 @@ async function themePreviewPlane(el, t, mark) {
 function drawPlane(el, b) {
   const dv = new DataView(b);
   const w = dv.getUint16(0, true), h = dv.getUint16(2, true);
-  if (w < 1 || h < 1) return "preview named no plane";
-  if (dv.byteLength < 4 + w * h * 2) return "preview came short: " + dv.byteLength + " of " + (4 + w * h * 2) + " B";
+  if (w < 1 || h < 1) return W("hub.themes.preview-named-no-plane");
+  if (dv.byteLength < 4 + w * h * 2) return W("hub.themes.preview-came-short-bytelength-of", { bytelength: dv.byteLength, value: 4 + w * h * 2 });
   el.width = w;
   el.height = h;
   const cx = el.getContext("2d");
@@ -3405,34 +3395,34 @@ async function shelfPreviewPlane(el, mark, name) {
     if (!mark) return;
     mark.className = "pvq";
     mark.textContent = "?";
-    mark.title = why + " \u2014 click to try again";
+    mark.title = W("hub.themes.why-click-to-try-again", { why: why });
     mark.hidden = false;
     mark.onclick = () => { mark.onclick = null; shelfPreviewPlane(el, mark, name); };
   };
-  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = "reading this plane"; mark.hidden = false; }
+  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = W("hub.themes.reading-this-plane"); mark.hidden = false; }
   let r, b;
   try {
     r = await hubFetch("/api/theme/shelf-preview?name=" + encodeURIComponent(name));
     if (r.status === 404) {
       const why = await r.json().catch(() => ({}));
       const msg = (why && why.error) ? String(why.error) : "";
-      if (msg && !/carries no preview/i.test(msg)) return fail("preview read failed: " + msg);
+      if (msg && !/carries no preview/i.test(msg)) return fail(W("hub.themes.preview-read-failed-msg", { msg: msg }));
       if (mark) { mark.hidden = true; mark.onclick = null; }
       return;
     }
     if (!r.ok) {
-      let why = "HTTP " + r.status;
+      let why = W("hub.pair.http-status", { status: r.status });
       try { const j = await r.json(); if (j && j.error) why = j.error; } catch (e) {}
-      return fail("preview read failed: " + why);
+      return fail(W("hub.themes.preview-read-failed-why", { why: why }));
     }
     b = await r.arrayBuffer().catch(() => null);
   } catch (e) {
-    return fail("preview read failed: " + (e && e.message ? e.message : String(e)));
+    return fail(W("hub.themes.preview-read-failed-message", { message: e && e.message ? e.message : String(e) }));
   }
-  if (!b || b.byteLength < 4) return fail("preview came back empty");
+  if (!b || b.byteLength < 4) return fail(W("hub.themes.preview-came-back-empty"));
   const bad = drawPlane(el, b);
   if (bad) return fail(bad);
-  el.title = "how this bake poses its dial";
+  el.title = W("hub.themes.how-this-bake-poses-its-dial");
   el.hidden = false;
   if (mark) { mark.hidden = true; mark.onclick = null; }
 }
@@ -3455,7 +3445,7 @@ const previewQueue = [];
 
 function queuePreview(el, t, mark) {
   const gen = previewGen;
-  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = "waiting its turn for the card"; mark.hidden = false; }
+  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = W("hub.themes.waiting-its-turn-for-the-card"); mark.hidden = false; }
   previewQueue.push({ el, t, mark, gen });
   if (!previewRunning) runPreviewQueue();
 }
@@ -3480,7 +3470,7 @@ function runPreviewQueue() {
       job = null;
     }
     if (!job) { previewRunning = false; return; }
-    if (job.mark) { job.mark.className = "pvq spin"; job.mark.textContent = ""; job.mark.title = "reading this plane"; }
+    if (job.mark) { job.mark.className = "pvq spin"; job.mark.textContent = ""; job.mark.title = W("hub.themes.reading-this-plane"); }
     const done = () => next();
     Promise.resolve(themePreviewPlane(job.el, job.t, job.mark)).then(done, done);
   };
@@ -3587,7 +3577,7 @@ async function themeBadgeFrom(ip, rows) {
   themeUpsByApp = {};
   for (const a of Object.keys(lib)) themeUpsByApp[a] = themeUpdateCounts(rows.filter((t) => (t.app || "clock") === a), lib);
   paintThemeSubBadges();
-  tabBadge("themes", ups + rebakes, [ups ? ups + " theme update" + (ups === 1 ? "" : "s") : "", rebakes ? rebakes + " theme" + (rebakes === 1 ? "" : "s") + " needing a rebake" : ""].filter(Boolean).join(", ") + " for this orb");
+  tabBadge("themes", ups + rebakes, W("hub.themes.filter-for-this-orb", { filter: [(ups ? W("hub.themes.ups-theme-updates", { n: ups }) : ""), (rebakes ? W("hub.themes.rebakes-themes-needing-a-rebake", { n: rebakes }) : "")].filter(Boolean).join(", ") }));
 }
 
 // themeBadgePass is the unopened face's read: the card listing, then the count.
@@ -3603,7 +3593,7 @@ async function loadThemes(ip) {
   if (!ip) { orbThemeListHidden(); return; }
   themeIP = ip;
   orbThemeListShown();          // the sub-tab owns the reveal, not this fetch
-  state.textContent = "reading which apps on this orb can take themes\u2026";
+  state.textContent = W("hub.themes.reading-which-apps-on-this-orb-can");
   state.classList.add("spin-wait");
   list.innerHTML = "";
   renderThemeEditRow("");   // a stale door from the last read edits the last card
@@ -3622,8 +3612,7 @@ async function loadThemes(ip) {
   } catch (e) {
     if (gen !== themeLoadGen) return;   // the words belong to a read already retired
     state.classList.remove("spin-wait");
-    state.textContent = "no theme list from " + ip + ": " + orbWaitWords(e)
-      + (themeAppsErr ? " (and no app enumeration: " + themeAppsErr + ")" : "");
+    state.textContent = (themeAppsErr ? W("hub.themes.no-theme-list-from-ip-orbwaitwords", { ip: ip, orbwaitwords: orbWaitWords(e), themeappserr: themeAppsErr }) : W("hub.themes.no-theme-list-from-ip-orbwaitwords-2", { ip: ip, orbwaitwords: orbWaitWords(e) }));
     return;
   }
   if (gen !== themeLoadGen) return;   // superseded mid-walk: the newer read paints
@@ -3632,8 +3621,7 @@ async function loadThemes(ip) {
   themeRowsAll = rows;
   renderThemeTabs();
   if (!d.mounted) {
-    state.textContent = "no SD card mounted on this orb — themes live on the card"
-      + (themeAppsErr ? "; " + themeAppsErr : "");
+    state.textContent = (themeAppsErr ? W("hub.themes.no-sd-card-mounted-on-this-orb", { themeappserr: themeAppsErr }) : W("hub.themes.no-sd-card-mounted-on-this-orb-2"));
     themeEmptyPane(list, null);
     return;
   }
@@ -3646,19 +3634,21 @@ async function loadThemes(ip) {
   // the listing's one OS-wide `active` name is only the fallback for a face with no app
   const scopeRow = scope ? themeAppsRows.find((a) => a.slug === scope) : null;
   const wears = scopeRow ? (scopeRow.wearing || (shown.find((t) => t.chosen) || shown.find((t) => t.stored) || {}).name || "") : "";
-  state.textContent = shown.length + " theme" + (shown.length === 1 ? "" : "s")
-    + (scope ? " for " + themeAppTitle(scope) + (themeAppsRows.length === 1 ? " \u2014 the only theme-capable app on this orb" : "")
-             : (themeAppsRows.length > 1 ? " for any app on this orb" : ""))
-    + " on " + (d.card || "the card") +
-    (scope ? (wears ? ", " + themeAppTitle(scope) + " wears \"" + wears + "\"" : ", " + themeAppTitle(scope) + " wears no theme yet")
-           : ", drawing \"" + (d.active || "?") + "\"")
-    + (d.free_mb ? ", " + d.free_mb + " MB free" : "")
+  // the card's line: whole clauses (how many themes, for which app, on which card; what the face
+  // wears; the room left), joined as a list
+  const app = scope ? themeAppTitle(scope) : "";
+  const onCard = d.card || W("hub.themes.the-card");
+  const count = W(scope ? (themeAppsRows.length === 1 ? "hub.themes.n-themes-for-the-only-app" : "hub.themes.n-themes-for-app")
+    : (themeAppsRows.length > 1 ? "hub.themes.n-themes-for-any-app" : "hub.themes.n-themes-on-card"), { n: shown.length, app, card: onCard });
+  const wearing = scope ? (wears ? W("hub.themes.app-wears-name", { app, name: wears }) : W("hub.themes.app-wears-no-theme-yet", { app }))
+    : W("hub.themes.drawing-name", { name: d.active || "?" });
+  state.textContent = [count, wearing, d.free_mb ? W("hub.themes.n-mb-free", { n: d.free_mb }) : ""].filter(Boolean).join(", ")
     + (themeAppsErr ? " (" + themeAppsErr + ")" : "");
   // theme-cache-plan: why this app's theme is missing, in the orb's own sentence
   const absent = scope && Array.isArray(d.absent) ? d.absent.find((a) => a.app === scope) : null;
   if (absent && absent.why) state.textContent += " \u00b7 " + absent.why;
   // K10: the face is two lists, what this orb's card holds and what the hub's library holds
-  if (shown.length) list.appendChild(themeSection("On " + (current.name || ip), null));
+  if (shown.length) list.appendChild(themeSection(W("hub.themes.on-name", { name: current.name || ip }), null));
   for (const t of shown) list.appendChild(themeRow(t, state, d));
   // K10: the app's library on the hub — every draft and every shelf theme, one entry per
   // name — is the face's second list. A theme in it and not on the card offers Install,
@@ -3673,7 +3663,7 @@ async function loadThemes(ip) {
   if (gen !== themeLoadGen) return;   // the newer read draws its own library rows
   libThemeCount = lib.length;
   // the count joins the line once this read has it (it used to print the last read's)
-  if (libThemeCount) state.textContent += " \u00b7 " + libThemeCount + " in the hub library";
+  if (libThemeCount) state.textContent += (" · " + W("hub.themes.libthemecount-in-the-hub-library", { libthemecount: libThemeCount }));
   const shelfN = themeLibraryRows(libApp, rows, state, lib);
   // updates: card rows with a newer shelf bake, or a card copy newer than the drawing
   const ups = Array.from(list.querySelectorAll("li.trow[data-name]:not([data-rebake])")).filter((r) => r.querySelector(".tag.upd")).length;
@@ -3682,8 +3672,8 @@ async function loadThemes(ip) {
   const rebakes = list.querySelectorAll("li.trow[data-rebake]").length;
   // the tab counts every app's themes, not just this sub-tab's (themeBadgeFrom)
   themeBadgeFrom(ip, rows).catch(() => {});
-  if (ups) state.textContent += " \u00b7 " + ups + " update" + (ups === 1 ? "" : "s") + " in the hub library";
-  if (rebakes) state.textContent += " \u00b7 " + rebakes + " need" + (rebakes === 1 ? "s" : "") + " a rebake for this firmware";
+  if (ups) state.textContent += W("hub.themes.ups-updates-in-the-hub-library", { n: ups });
+  if (rebakes) state.textContent += W("hub.themes.rebakes-need-a-rebake-for-this", { n: rebakes });
   if (!shown.length && !shelfN) themeEmptyPane(list, scope);
   renderThemeEditRow(scope);
   if (d.mounted) warmOrbCard(ip);   // the face is painted; the hub can read the rest ahead
@@ -3719,7 +3709,7 @@ function warmOrbCard(ip) {
     if (!state) return;
     if (st.phase === "planes" || st.phase === "regions" || st.phase === "listing") {
       if (!state.dataset.base) state.dataset.base = state.textContent;
-      state.textContent = state.dataset.base + " \u00b7 reading ahead " + st.done + " of " + st.total + "\u2026";
+      state.textContent = W("hub.themes.base-reading-ahead-done-of-total", { base: state.dataset.base, done: st.done, total: st.total });
       setTimeout(tick, 1500);
     } else if (state.dataset.base) {
       // The pass's closing words are the honest end of the line it started: a
@@ -3749,12 +3739,7 @@ function themeEmptyPane(list, sub) {
   // The app is named in the sentence even when there is only one of them and no tab was
   // pressed: an operator reading a bare "this app" cannot tell whether the face knows
   // which app it is standing on.
-  li.textContent = row
-    ? themeAppTitle(slug) + " takes themes and this orb has none for it yet."
-      + (row.has_page ? " Its own page is the pane: press Open page to see it hosted."
-        : row.has_editor ? " Use Compose new theme above to draw the first one."
-                        : " Its container ships no editor, so themes for it arrive as .orbtheme files.")
-    : (slug ? "the card holds no themes for " + slug + " yet" : "the card holds no themes yet");
+  li.textContent = (row ? (row.has_page ? W("hub.themes.themeapptitle-takes-themes-and-this", { themeapptitle: themeAppTitle(slug) }) : (row.has_editor ? W("hub.themes.themeapptitle-takes-themes-and-this-2", { themeapptitle: themeAppTitle(slug) }) : W("hub.themes.themeapptitle-takes-themes-and-this-3", { themeapptitle: themeAppTitle(slug) }))) : (slug ? W("hub.themes.the-card-holds-no-themes-for-slug", { slug: slug }) : W("hub.themes.the-card-holds-no-themes-yet")));
   list.appendChild(li);
 }
 
@@ -3777,8 +3762,8 @@ function themeEditButton(sub) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Compose new theme";
-  btn.title = "Draw a new theme in the " + themeAppTitle(slug) + " editor. It lands on the hub's shelf; Install puts it on this orb.";
+  btn.textContent = W("hub.themes.compose-new-theme");
+  btn.title = W("hub.themes.draw-a-new-theme-in-the", { themeapptitle: themeAppTitle(slug) });
   btn.onclick = () => openThemeEditor(row);
   return btn;
 }
@@ -3812,7 +3797,7 @@ function showSafariNotice() {
   n.id = "mn-safari-note";
   n.setAttribute("role", "status");
   n.style.cssText = "position:sticky;top:0;z-index:50;padding:8px 14px;background:#5c4a12;color:#fff3c4;font:14px system-ui,sans-serif";
-  n.textContent = "Theme editors don't open in Safari. Use Chrome, Edge or Firefox to edit, import or rebake themes; everything else works here.";
+  n.textContent = W("hub.themes.theme-editors-don-t-open-in-safari");
   document.body.prepend(n);
 }
 document.addEventListener("DOMContentLoaded", showSafariNotice);
@@ -3826,7 +3811,7 @@ async function editorFrameSrc(slug, pathAndQuery) {
   const r = await hubFetch("/api/editor/origin?app=" + encodeURIComponent(slug));
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
-    throw new Error((j && j.error) || ("HTTP " + r.status));
+    throw new Error((j && j.error) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
   return { origin: origin, src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token) };
@@ -3843,7 +3828,7 @@ function editorOpenRefused(gen, pane, state, e) {
   if (gen !== editorOpenGen) return;
   themeEditorBusy = false;
   if (pane) pane.classList.remove("loading");
-  const why = "The editor could not be opened: " + ((e && e.message) || String(e));
+  const why = W("hub.themes.the-editor-could-not-be-opened-e", { e: (e && e.message) || String(e) });
   const veil = $("#mn-theme-editor .edveil");
   if (veil) veil.textContent = why;
   if (state) state.textContent = why;
@@ -3864,8 +3849,8 @@ function themeReopenButton(slug, theme) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Edit";
-  btn.title = "Open this theme again in the " + themeAppTitle(row.slug) + " editor, from the design it carries. Send then replaces it on the card.";
+  btn.textContent = W("hub.editor.edit");
+  btn.title = W("hub.themes.open-this-theme-again-in-the", { themeapptitle: themeAppTitle(row.slug) });
   btn.onclick = () => openThemeEditor(row, theme);
   return btn;
 }
@@ -3896,7 +3881,7 @@ async function openThemeEditor(row, theme) {
     (orbName ? "&label=" + encodeURIComponent(orbName) : "") +
     (theme && theme.id ? "&theme=" + encodeURIComponent(theme.id) + (theme.src === "shelf" ? "&src=shelf" : "") : "") +
     (theme && theme.entry ? "&entry=" + encodeURIComponent(theme.entry) : "") + (theme && theme.rebake ? "&rebake=1" : "");
-  title.textContent = themeAppTitle(row.slug) + " theme editor";
+  title.textContent = W("hub.themes.themeapptitle-theme-editor", { themeapptitle: themeAppTitle(row.slug) });
   state.textContent = "";
   themeEditorFrom = "orb";
   themeEditorApp = row.slug;
@@ -3932,8 +3917,8 @@ function themePageButton(sub) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Open page";
-  btn.title = "See the " + themeAppTitle(slug) + " page as the orb serves it, hosted by the hub. The page keeps its own sandbox; the hub only relays what it asks for.";
+  btn.textContent = W("hub.editor.open-page");
+  btn.title = W("hub.editor.see-the-themeapptitle-page-as-the", { themeapptitle: themeAppTitle(slug) });
   btn.onclick = () => openThemePage(row);
   return btn;
 }
@@ -3947,7 +3932,7 @@ async function pageFrameSrc(slug, pathAndQuery) {
   const r = await hubFetch("/api/editor/origin?app=" + encodeURIComponent(slug) + "&ip=" + encodeURIComponent(themeIP));
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
-    throw new Error((j && j.error) || ("HTTP " + r.status));
+    throw new Error((j && j.error) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
   return {
@@ -3966,8 +3951,8 @@ async function openThemePage(row) {
   if (!pane || !frame || !row.page_url) return;
   const app = themeAppTitle(row.slug);
   const veil = $("#mn-theme-editor .edveil");
-  if (veil) veil.textContent = "Opening the " + app + " page\u2026";
-  title.textContent = app + "'s page";
+  if (veil) veil.textContent = W("hub.editor.opening-the-app-page", { app: app });
+  title.textContent = W("hub.editor.app-s-page", { app: app });
   frame.setAttribute("title", app + "'s page");
   state.textContent = "";
   pane.hidden = false;
@@ -3980,12 +3965,12 @@ async function openThemePage(row) {
   catch (e) { editorOpenRefused(gen, pane, state, e); return; }
   if (gen !== editorOpenGen) return;
   if (!opened.hosted) {
-    editorOpenRefused(gen, pane, state, new Error("this orb does not host " + app + "'s page right now"));
+    editorOpenRefused(gen, pane, state, new Error(W("hub.editor.this-orb-does-not-host-app-s-page", { app: app })));
     return;
   }
   themeEditorOrigin = opened.origin;
   frame.src = opened.src;
-  state.textContent = app + "'s page, served by the orb and hosted by the hub.";
+  state.textContent = W("hub.editor.app-s-page-served-by-the-orb-and", { app: app });
 }
 // editorVeilSource says on the veil which editor is loading and why. The hub serves its own
 // copy for the orb's release and reads the orb's off the card otherwise (editor.go,
@@ -3995,8 +3980,8 @@ let editorVeilGen = 0;
 async function editorVeilSource(slug) {
   const veil = $("#mn-theme-editor .edveil");
   if (!veil) return;
-  const gen = ++editorVeilGen, app = themeAppTitle(slug), orb = current.name || themeIP || "the orb";
-  veil.textContent = "Opening the " + app + " editor\u2026";
+  const gen = ++editorVeilGen, app = themeAppTitle(slug), orb = current.name || themeIP || W("hub.editor.the-orb");
+  veil.textContent = W("hub.editor.opening-the-app-editor", { app: app });
   let d = null;
   try {
     const r = await hubFetch("/api/editor/source?ip=" + encodeURIComponent(themeIP) + "&slug=" + encodeURIComponent(slug));
@@ -4004,11 +3989,10 @@ async function editorVeilSource(slug) {
     if (j && j.ok) d = j.data;
   } catch (e) { /* the plain sentence stands */ }
   if (gen !== editorVeilGen || !d) return;
-  if (d.source === "library") veil.textContent = "Opening the " + app + " editor " + (d.hub_version || "") + " from the hub\u2026";
+  if (d.source === "library") veil.textContent = W("hub.editor.opening-the-app-editor-hubversion", { app: app, hubversion: d.hub_version || "" });
   else if (d.relation === "newer" && d.orb_version && d.hub_version)
-    veil.textContent = "Reading the " + app + " editor off " + orb + "'s card. It runs " + d.orb_version + " and the hub has " + d.hub_version +
-      ", so its own editor opens until the app is updated on it. This takes a few seconds over Wi-Fi.";
-  else veil.textContent = "Reading the " + app + " editor off " + orb + "'s card" + (d.orb_version ? " (" + d.orb_version + ")" : "") + ". This takes a few seconds over Wi-Fi.";
+    veil.textContent = W("hub.editor.reading-the-app-editor-off-orb-s-3", { app: app, orb: orb, orbversion: d.orb_version, hubversion: d.hub_version });
+  else veil.textContent = (d.orb_version ? W("hub.editor.reading-the-app-editor-off-orb-s", { app: app, orb: orb, orbversion: d.orb_version }) : W("hub.editor.reading-the-app-editor-off-orb-s-2", { app: app, orb: orb }));
 }
 
 // The veil's one release. A load event means a document arrived — but which one:
@@ -4121,7 +4105,7 @@ async function themeBridge(ev) {
     if (m.type === "theme.ready") { back({ state: "ok" }); return; }
     if (m.type === "theme.close") { closeThemeEditor(); return; }
     if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
-    back({ state: "error", message: "this frame is a hosted page, not an editor: it does not get the hub\u2019s send" });
+    back({ state: "error", message: W("hub.editor.this-frame-is-a-hosted-page-not-an") });
     return;
   }
   if (m.type === "theme.ready") { back({ state: "ok" }); return; }
@@ -4139,28 +4123,28 @@ async function themeBridge(ev) {
     // which is the one voice this page may ask in (jscheck_test.go), and which falls back
     // to a plain confirm when its markup is not on the page.
     if (!await askConfirm({
-      title: "Update the " + m.app + " app?",
-      body: "Update the " + m.app + " app on " + (current.name || themeIP) + " now?",
-      detail: "The editor asked for it. Orb Manager installs its own copy of the app.",
-      yes: "Update", safe: true,
-    })) { say("update not started"); return; }
-    say("updating " + m.app + " on " + themeIP + "\u2026");
+      title: W("hub.editor.update-the-app-app", { app: m.app }),
+      body: W("hub.editor.update-the-app-app-on-name-now", { app: m.app, name: current.name || themeIP }),
+      detail: W("hub.editor.the-editor-asked-for-it-orb-manager"),
+      yes: W("hub.apps.update"), safe: true,
+    })) { say(W("hub.editor.update-not-started")); return; }
+    say(W("hub.editor.updating-app-on-themeip", { app: m.app, themeip: themeIP }));
     let ok = false;
     try {
       ok = await streamInstall(themeIP, m.app, false, null, true, false, (j, t) => { if (t) say(t); });
-    } catch (e) { say("update refused: " + e.message); return; }
-    if (!ok) { say("the update did not finish \u2014 the Apps page shows why"); return; }
-    say("updated " + m.app + "; reopening the editor\u2026");
+    } catch (e) { say(W("hub.editor.update-refused-message", { message: e.message })); return; }
+    if (!ok) { say(W("hub.editor.the-update-did-not-finish-the-apps")); return; }
+    say(W("hub.editor.updated-app-reopening-the-editor", { app: m.app }));
     if (pane) pane.classList.add("loading");
     frame.src = frame.src;   // a cross-origin frame cannot be reloaded from here (S2)
     return;
   }
   if (m.type !== "theme.save") return;
   if (!m.container || typeof m.container !== "string") {
-    back({ state: "error", message: "the editor sent no container" }); return;
+    back({ state: "error", message: W("hub.editor.the-editor-sent-no-container") }); return;
   }
   const name = typeof m.name === "string" ? m.name : "";
-  say("storing " + name + "\u2026");
+  say(W("hub.editor.storing-name", { name: name }));
   try {
     // The bytes go to the SAME door the "Import a theme" button uses — the whole point
     // of the bridge: an app's editor buys nothing at the firmware boundary, and
@@ -4172,19 +4156,19 @@ async function themeBridge(ev) {
     // asked for NDJSON; the last line names the id the theme was filed under.
     fpOpen();
     const ui = fpUI();
-    ui.doing.textContent = "sending " + (name || "the theme") + " to " + themeIP;
+    ui.doing.textContent = W("hub.editor.sending-name-to-themeip", { name: name || W("hub.editor.the-theme"), themeip: themeIP });
     ui.log.textContent = ""; ui.bar.style.width = "0%"; ui.bar.title = ""; ui.op.textContent = "";
     ui.live.textContent = "";
     let id = "";
     const ok = await streamSteps("/api/theme/upload?ip=" + encodeURIComponent(themeIP) + "&overwrite=1",
       ui, themeIP, (j) => { if (j.action === "done") id = j.step || ""; }, body);
-    if (!ok) throw new Error(gLastRefusal || "the orb did not take it \u2014 the progress panel says why");
+    if (!ok) throw new Error(gLastRefusal || W("hub.editor.the-orb-did-not-take-it-the-progress"));
     fpClose();
-    say("stored \u201c" + (name || "?") + "\u201d (" + (id || "?") + ")");
+    say(W("hub.editor.stored-name-id", { name: name || "?", id: id || "?" }));
     back({ state: "stored", themeId: id });
     await loadThemes(themeIP);
   } catch (e) {
-    say("refused: " + e.message);
+    say(W("hub.editor.refused-message", { message: e.message }));
     back({ state: "error", message: e.message });
   }
 }
@@ -4232,7 +4216,7 @@ function themeRow(t, state, list) {
   const id = document.createElement("span");
   id.className = "tag id";
   id.textContent = t.id;
-  id.title = "the orb files this theme under sha256(name)[:12]; install and delete name it this way";
+  id.title = W("hub.editor.the-orb-files-this-theme-under");
   li.appendChild(id);
   if (t.active) {
     const tag = document.createElement("span");
@@ -4245,10 +4229,8 @@ function themeRow(t, state, list) {
   if (t.chosen) {
     const pool = document.createElement("span");
     pool.className = "tag " + (t.stored ? "on" : "mut");
-    pool.textContent = t.stored ? "in the pool" : "on the card only";
-    pool.title = t.stored
-      ? "This app's theme has a copy in the orb's theme memory: it opens at once."
-      : "This app's theme was moved out of the orb's theme memory to make room for another app's. It is copied back from the card, with its preview on the glass, the next time the app opens.";
+    pool.textContent = (t.stored ? W("hub.editor.in-the-pool") : W("hub.editor.on-the-card-only"));
+    pool.title = (t.stored ? W("hub.editor.this-app-s-theme-has-a-copy-in-the") : W("hub.editor.this-app-s-theme-was-moved-out-of"));
     li.appendChild(pool);
   }
   // An overwrite leaves the name, and so the id, alone: the row can read active while
@@ -4257,8 +4239,8 @@ function themeRow(t, state, list) {
   if (t.changed) {
     const stale = document.createElement("span");
     stale.className = "tag upd";
-    stale.textContent = "update ready \u2014 Activate to draw the card's newer copy";
-    stale.title = "the installed slot holds an older copy of this theme; use it again to draw this one";
+    stale.textContent = W("hub.editor.update-ready-activate-to-draw-the");
+    stale.title = W("hub.editor.the-installed-slot-holds-an-older");
     li.appendChild(stale);
   }
   if (!t.ok) {
@@ -4270,9 +4252,9 @@ function themeRow(t, state, list) {
     const rebake = /re-bake/i.test(t.why || "");
     const bad = document.createElement("span");
     bad.className = "tag " + (rebake ? "warn" : "err");
-    bad.textContent = rebake ? "needs a rebake" : "not loadable: " + (t.why || "unknown");
+    bad.textContent = (rebake ? W("hub.editor.needs-a-rebake") : W("hub.editor.not-loadable-why", { why: t.why || "unknown" }));
     if (rebake) {
-      bad.title = "This orb's firmware refuses this bake: " + t.why + ". Rebake it from the hub library's copy, or make it again in the editor.";
+      bad.title = W("hub.editor.this-orb-s-firmware-refuses-this", { why: t.why });
       li.dataset.rebake = "1";
     }
     li.appendChild(bad);
@@ -4285,7 +4267,7 @@ function themeRow(t, state, list) {
   if (list && list.try_id === t.id && list.try_why && !t.chosen) {
     const why = document.createElement("span");
     why.className = "tag err";
-    why.textContent = "last try failed: " + list.try_why;
+    why.textContent = W("hub.editor.last-try-failed-trywhy", { trywhy: list.try_why });
     li.appendChild(why);
   }
   // Migration 1's torn-store witness, keyed by id. In owner words this is ONE
@@ -4298,7 +4280,7 @@ function themeRow(t, state, list) {
   if (list && list.staged_id === t.id && list.staged_why) {
     const why = document.createElement("span");
     why.className = "tag warn";
-    why.textContent = "last store did not finish \u2014 press Activate again";
+    why.textContent = W("hub.editor.last-store-did-not-finish-press");
     why.title = list.staged_why;
     li.appendChild(why);
   }
@@ -4308,7 +4290,7 @@ function themeRow(t, state, list) {
   // press — the store of a card file into the slot, and the reboot that draws
   // it — but the row is answering "put this on the wall", which is what
   // activate says and Store, beside an Install button, did not.
-  use.textContent = "Activate";
+  use.textContent = W("hub.editor.activate");
   use.disabled = !t.ok || (t.active && !t.changed);   // a changed active row redraws on a press
   if (t.changed && t.ok) use.className = "upd";
   // Migration 1 made this the ONE press: the door answers once the copy is queued and
@@ -4317,7 +4299,7 @@ function themeRow(t, state, list) {
   // says rebooting, stored, or refused — never a silent no-op.
   use.onclick = async () => {
     use.disabled = true;
-    state.textContent = "storing " + t.name + " \u2014 queued; the copy takes a few seconds";
+    state.textContent = W("hub.editor.storing-name-queued-the-copy-takes-a", { name: t.name });
     // The POST carries the hub's whole wait: the queue ahead of the dial, the copy
     // of up to 8 MB, and the reboot witness — theme.go gives that 150 s, so the
     // page gives it 165. The order is the invariant (see the same rule on
@@ -4333,7 +4315,7 @@ function themeRow(t, state, list) {
       if (!waitRanOut(e)) {
         // The hub answered with its own refusal sentence — no lead held, the dial
         // unreachable at the dial. That sentence is the verdict; show it.
-        state.textContent = "store refused: " + orbWaitWords(e);
+        state.textContent = W("hub.editor.store-refused-orbwaitwords", { orbwaitwords: orbWaitWords(e) });
         use.disabled = false;
         return;
       }
@@ -4341,7 +4323,7 @@ function themeRow(t, state, list) {
     }
     // Out of a wait that ran out there is no verdict yet, and the job is the orb's
     // own: follow it to its witness like every other path of this press does.
-    if (postRanOut) state.textContent = "storing " + t.name + " \u2014 still following the job";
+    if (postRanOut) state.textContent = W("hub.editor.storing-name-still-following-the-job", { name: t.name });
     await watchThemeJob(state, t);
     use.disabled = false;
   };
@@ -4360,7 +4342,7 @@ function themeRow(t, state, list) {
   // two rows can share a name across a re-bake and never share an id.
   const del = document.createElement("button");
   del.className = "ghost";
-  del.textContent = "Remove from card";
+  del.textContent = W("hub.apps.remove-from-card");
   // D38 gives the active row's press a second consequence: removing the theme
   // its app wears lets it go (orb_theme_delete's clear tail), and the app draws
   // its base face (a reboot before v1.6.4). The ask says so BEFORE the press,
@@ -4373,23 +4355,19 @@ function themeRow(t, state, list) {
   del.onclick = async () => {
     const activeNow = !!t.active;
     if (!await askConfirm({
-      title: "Remove from card?",
-      body: "\u201c" + t.name + "\u201d (" + t.id + ") comes off " + (t.ip || themeIP || "this orb") + "'s card.",
-      detail: "The firmware's delete is a plain unlink, so there is no undo from here."
-        + (activeNow
-          ? " It is the theme its app wears: the app goes back to its no-theme face "
-            + "and stays there until a theme is stored again."
-          : ""),
-      yes: "Remove from card",
+      title: W("hub.editor.remove-from-card"),
+      body: W("hub.editor.name-id-comes-off-ip-s-card", { name: t.name, id: t.id, ip: t.ip || themeIP || W("hub.forget.this-orb") }),
+      detail: (activeNow ? W("hub.editor.the-firmware-s-delete-is-a-plain") : W("hub.editor.the-firmware-s-delete-is-a-plain-2")),
+      yes: W("hub.apps.remove-from-card"),
     })) return;
     del.disabled = true;
-    state.textContent = "removing " + t.name + "\u2026";
+    state.textContent = W("hub.editor.removing-name", { name: t.name });
     try {
       const d = await themePost("/api/theme/delete", { ip: themeIP, id: t.id });
       // Firmware from v1.6.4 lets a worn theme go without a restart; the hub says
       // which (restarts), and only an older orb is waited for.
       if (d && d.deactivated && d.restarts !== false) {
-        state.textContent = "removed " + t.name + " \u2014 the dial is rebooting onto its base face";
+        state.textContent = W("hub.editor.removed-name-the-dial-is-rebooting", { name: t.name });
         await themeWaitBack(state, t.name);
       }
       // Un-load the card faces BEFORE the re-read, the order the Apps face's own
@@ -4399,7 +4377,7 @@ function themeRow(t, state, list) {
       // twice. A later un-load costs nothing: the poll re-fires on the next tick.
       cardChanged();   // the Apps face draws the same card: its file listing is now this theme's shorter
       await loadThemes(themeIP);
-    } catch (e) { state.textContent = "remove refused: " + e.message; del.disabled = false; }
+    } catch (e) { state.textContent = W("hub.editor.remove-refused-message", { message: e.message }); del.disabled = false; }
   };
   li.appendChild(del);
   tidyRow(li, [use, ed, null, del]);
@@ -4463,21 +4441,21 @@ function themeLibraryRows(app, deviceRows, state, entries) {
   if (stale.length && canEdit) {
     rb = document.createElement("button");
     rb.className = "ghost";
-    rb.textContent = "Rebake all (" + stale.length + ")";
-    rb.title = "Open the " + themeAppTitle(app) + " editor and rebake every theme an orb on the current firmware would refuse, from the design each carries. The new bakes replace the old ones in the hub library; nothing is sent to an orb.";
+    rb.textContent = W("hub.editor.rebake-all-stales", { stales: stale.length });
+    rb.title = W("hub.editor.open-the-themeapptitle-editor-and", { themeapptitle: themeAppTitle(app) });
     rb.onclick = () => openThemeEditor(edRow, { rebake: true });
   }
-  list.appendChild(themeSection("In the hub library", rb));
+  list.appendChild(themeSection(W("hub.editor.in-the-hub-library"), rb));
   const forget = async (e, what, btn) => {
     btn.disabled = true;
     try {
       const r = await hubFetch("/api/library/forget?app=" + encodeURIComponent(app) + "&name=" + encodeURIComponent(e.name) + "&what=" + what, { method: "POST" });
       const d = await r.json().catch(() => null);
-      if (!d || !d.ok) throw new Error((d && d.error) || ("HTTP " + r.status));
-      state.textContent = what === "draft" ? "discarded the unsent changes to " + e.name : e.name + " \u00b7 removed from the hub library";
+      if (!d || !d.ok) throw new Error((d && d.error) || (W("hub.pair.http-status", { status: r.status })));
+      state.textContent = (what === "draft" ? W("hub.editor.discarded-the-unsent-changes-to-name", { name: e.name }) : W("hub.editor.name-removed-from-the-hub-library", { name: e.name }));
       loadThemes(themeIP);
     } catch (x) {
-      state.textContent = "the hub refused it: " + x.message;
+      state.textContent = W("hub.editor.the-hub-refused-it-message", { message: x.message });
       btn.disabled = false;
     }
   };
@@ -4520,13 +4498,13 @@ function themeLibraryRows(app, deviceRows, state, entries) {
       if (tip) t.title = tip;
       li.appendChild(t);
     };
-    if (!th) tag("draft", "mut", "Saved in the editor, never baked: Edit opens it, and Send to orb there bakes it into a theme");
-    else if (th.stale) tag("needs a rebake", "warn", "An orb on the current firmware would refuse this bake: " + th.stale);
-    else tag(e.state === "changed" ? "theme \u00b7 unsent changes" : "theme", e.state === "changed" ? "warn" : "",
-      e.state === "changed" ? "Changes saved in the editor that have not been baked: Edit opens them, Send to orb there bakes them in" : "Baked, in the hub library");
-    if (th && th.made_with) tag("made with " + th.made_with, "mut", "The editor release that made this design; opening it in a newer editor updates it when saved or sent");
+    if (!th) tag("draft", "mut", W("hub.editor.saved-in-the-editor-never-baked-edit"));
+    else if (th.stale) tag(W("hub.editor.needs-a-rebake"), "warn", W("hub.editor.an-orb-on-the-current-firmware-would", { stale: th.stale }));
+    else tag((e.state === "changed" ? W("hub.editor.theme-unsent-changes") : W("hub.editor.theme")), e.state === "changed" ? "warn" : "",
+      (e.state === "changed" ? W("hub.editor.changes-saved-in-the-editor-that") : W("hub.editor.baked-in-the-hub-library")));
+    if (th && th.made_with) tag(W("hub.editor.made-with-madewith", { madewith: th.made_with }), "mut", W("hub.editor.the-editor-release-that-made-this"));
     const card = onCard[e.name.toLowerCase()], cardSerial = card ? card.serial : 0;
-    const orbLabel = current.name || themeIP || "this orb";
+    const orbLabel = current.name || themeIP || W("hub.forget.this-orb");
     // A different serial is a different bake, not a newer one: a flights serial is its
     // content's hash. Which bake is newer is the header's bake time (word 10), which the orb
     // reports on each card row; Update is offered only when both carry one and the library's
@@ -4544,27 +4522,27 @@ function themeLibraryRows(app, deviceRows, state, entries) {
     // Update belongs to the card's row (owner, 2026-11-04): that is the copy being updated,
     // from this one. The library row only says it is the newer of the two.
     const cardLi = refusedLi || (newer || unsure ? list.querySelector('li.trow[data-name="' + CSS.escape(e.name.toLowerCase()) + '"]') : null);
-    if (refusedLi && !fixes) tag("needs a rebake for " + orbLabel, "warn", "This orb's firmware refuses its copy, and this bake too would be refused: Rebake on the card's row bakes it again from its design");
-    else if (older) tag("older than " + orbLabel + "'s copy", "mut", "This orb's card holds a later bake of this theme than the hub library does");
-    else if (unsure) tag("differs from " + orbLabel + "'s copy", "mut", "The two are different bakes, and one carries no bake time, so the hub cannot say which is newer; the card row above can replace the orb's copy with this one");
+    if (refusedLi && !fixes) tag(W("hub.editor.needs-a-rebake-for-orblabel", { orblabel: orbLabel }), "warn", W("hub.editor.this-orb-s-firmware-refuses-its-copy"));
+    else if (older) tag(W("hub.editor.older-than-orblabel-s-copy", { orblabel: orbLabel }), "mut", W("hub.editor.this-orb-s-card-holds-a-later-bake"));
+    else if (unsure) tag(W("hub.editor.differs-from-orblabel-s-copy", { orblabel: orbLabel }), "mut", W("hub.editor.the-two-are-different-bakes-and-one"));
     else if (newer) {
-      tag("newer than " + orbLabel + "'s copy", "mut", "This orb's card holds an older bake of this theme; its row above has Update");
+      tag(W("hub.editor.newer-than-orblabel-s-copy", { orblabel: orbLabel }), "mut", W("hub.editor.this-orb-s-card-holds-an-older-bake"));
       if (cardLi) {
         const u = document.createElement("span");
         u.className = "tag upd";
-        u.textContent = "update available";
-        u.title = "The hub library holds a newer bake of this theme: Update sends it over this copy";
+        u.textContent = W("hub.editor.update-available");
+        u.title = W("hub.editor.the-hub-library-holds-a-newer-bake");
         cardLi.querySelector(".ttags").appendChild(u);
       }
-    } else if (th && cardSerial) tag("on " + (current.name || themeIP || "this orb"), "mut", "This orb's card holds a theme by this name");
-    if (th) tag(Math.round((th.bytes || 0) / 1024) + " KB", "mut");
+    } else if (th && cardSerial) tag(W("hub.editor.on-name", { name: current.name || themeIP || W("hub.forget.this-orb") }), "mut", W("hub.editor.this-orb-s-card-holds-a-theme-by"));
+    if (th) tag(W("hub.editor.bytes-kb", { bytes: Math.round((th.bytes || 0) / 1024) }), "mut");
     let ed = null, dc = null;
     if (canEdit && (e.draft || (th && th.can_reopen))) {
       ed = document.createElement("button");
       ed.type = "button";
       ed.className = "ghost";
-      ed.textContent = "Edit";
-      ed.title = "Open it in the " + themeAppTitle(app) + " editor" + (e.state === "changed" ? ", with its unsent changes" : "") + ". Send to orb there bakes it under the same name.";
+      ed.textContent = W("hub.editor.edit");
+      ed.title = (e.state === "changed" ? W("hub.editor.open-it-in-the-themeapptitle-editor-2", { themeapptitle: themeAppTitle(app) }) : W("hub.editor.open-it-in-the-themeapptitle-editor-3", { themeapptitle: themeAppTitle(app) }));
       ed.onclick = () => openThemeEditor(edRow, { entry: e.name });
       li.appendChild(ed);
       // the refused card copy's own fix when this bake will not do: bake it again in the editor
@@ -4573,8 +4551,8 @@ function themeLibraryRows(app, deviceRows, state, entries) {
         const rb2 = document.createElement("button");
         rb2.type = "button";
         rb2.className = "upd";
-        rb2.textContent = "Rebake";
-        rb2.title = "Open it in the " + themeAppTitle(app) + " editor from the hub library's design. Send to orb there bakes it for this firmware and replaces the refused copy.";
+        rb2.textContent = W("hub.editor.rebake");
+        rb2.title = W("hub.editor.open-it-in-the-themeapptitle-editor", { themeapptitle: themeAppTitle(app) });
         rb2.onclick = () => openThemeEditor(edRow, { entry: e.name });
         cardActs.replaceChild(rb2, cardActs.children[1]);
       }
@@ -4588,32 +4566,27 @@ function themeLibraryRows(app, deviceRows, state, entries) {
       // and a handler reading `inst` then threw on its first line after the confirm (owner, 2026-11-05)
       const btn = inst = document.createElement("button");
       inst.className = newer ? "upd" : "ghost";
-      inst.textContent = newer ? "Update" : unsure ? "Replace" : "Install";
+      inst.textContent = newer ? W("hub.apps.update") : unsure ? W("hub.editor.replace") : W("hub.apps.install");
       // OS v1.6.0+: a store chooses the theme and the app wears it, no restart; an upgrade of
       // a theme its app does not wear (keep) only replaces the card's copy
-      const wears = keep ? " Its app keeps the theme it wears." : " " + themeAppTitle(app) + " wears it, with no restart.";
-      inst.title = newer ? "Replace this orb's copy with the hub library's newer bake." + wears
-        : unsure ? "Send the hub library's bake over this orb's copy. One of the two carries no bake time, so the hub cannot tell which is newer." + wears
-        : "Send this theme to the orb in hand. The orb stores it the moment it verifies." + wears;
+      const wears = (keep ? (" " + W("hub.editor.its-app-keeps-the-theme-it-wears")) : (" " + W("hub.editor.themeapptitle-wears-it-with-no", { themeapptitle: themeAppTitle(app) })));
+      inst.title = (newer ? W("hub.editor.replace-this-orb-s-copy-with-the-hub", { wears: wears }) : (unsure ? W("hub.editor.send-the-hub-library-s-bake-over", { wears: wears }) : W("hub.editor.send-this-theme-to-the-orb-in-hand", { wears: wears })));
       inst.onclick = async () => {
-        if (!themeIP) { state.textContent = "no orb in hand \u2014 connect one first."; return; }
+        if (!themeIP) { state.textContent = W("hub.apps.no-orb-in-hand-connect-one-first"); return; }
         const orbName = current.name || themeIP;
         if (typeof askConfirm === "function" && !await askConfirm({
-          title: (newer ? "Update " : unsure ? "Replace " : "Install ") + (f.title || f.file) + "?",
-          body: keep ? orbName + "'s card gets the newer " + (f.title || f.file) + "; " + themeAppTitle(app) + " keeps the theme it wears."
-            : newer ? orbName + " gets the newer " + (f.title || f.file) + "; " + themeAppTitle(app) + " wears it."
-            : unsure ? orbName + "'s copy of " + (f.title || f.file) + " is replaced with the hub's; " + themeAppTitle(app) + " wears it."
-            : orbName + " gets " + (f.title || f.file) + "; " + themeAppTitle(app) + " wears it.",
-          detail: "No restart: the app changes its look the next time it is on the dial, at once if it is there now.",
-          yes: newer ? "Update" : unsure ? "Replace" : "Install",
+          title: (newer ? W("hub.editor.update-title", { title: f.title || f.file }) : (unsure ? W("hub.editor.replace-title", { title: f.title || f.file }) : W("hub.editor.install-title", { title: f.title || f.file }))),
+          body: (keep ? W("hub.editor.orbname-s-card-gets-the-newer-title", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : (newer ? W("hub.editor.orbname-gets-the-newer-title", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : (unsure ? W("hub.editor.orbname-s-copy-of-title-is-replaced", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : W("hub.editor.orbname-gets-title-themeapptitle", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) })))),
+          detail: W("hub.editor.no-restart-the-app-changes-its-look"),
+          yes: (newer ? W("hub.apps.update") : (unsure ? W("hub.editor.replace") : W("hub.apps.install"))),
         })) return;
         btn.disabled = true;
         fpOpen();
         const ui = fpUI();
-        ui.doing.textContent = "installing " + (f.title || f.file) + " on " + themeIP;
+        ui.doing.textContent = W("hub.editor.installing-title-on-themeip", { title: f.title || f.file, themeip: themeIP });
         ui.log.textContent = ""; ui.bar.style.width = "0%"; ui.bar.title = "";
         ui.op.textContent = "pushing"; ui.live.textContent = "";
-        state.textContent = "installing " + (f.title || f.file) + " \u2014 the file is crossing";
+        state.textContent = W("hub.editor.installing-title-the-file-is", { title: f.title || f.file });
         // The push streams its steps exactly like an app install: the bar moves
         // with the bytes, and the panel is the single place a refusal is read.
         // §63: a theme whose app is not on this orb files and chooses for later, and the
@@ -4625,21 +4598,21 @@ function themeLibraryRows(app, deviceRows, state, entries) {
           + "&ip=" + encodeURIComponent(themeIP) + (over ? "&overwrite=1" : "") + (keep ? "&keep=1" : ""),
           ui, themeIP, (j) => { if (j.app_missing) appMissing = j.app_missing; });
         if (!okPush) {
-          state.textContent = "install refused \u2014 read the progress panel";
+          state.textContent = W("hub.editor.install-refused-read-the-progress");
           btn.disabled = false;
           return;
         }
         try {
           // The push answers done only once the orb has stored the theme and come back from
           // its reboot, so this wait is a belt: it returns on the first answer.
-          state.textContent = (f.title || f.file) + " is stored and the orb is back \u2014 re-reading the card";
+          state.textContent = W("hub.editor.title-is-stored-and-the-orb-is-back", { title: f.title || f.file });
           await themeWaitBack(state, f.title || f.file);
           fpClose();
           await loadThemes(themeIP);
         } catch (e) {
-          ui.doing.textContent = "theme install refused";
+          ui.doing.textContent = W("hub.editor.theme-install-refused");
           ui.log.textContent = "\u2717 " + e.message;   // the panel stays open with its reason
-          state.textContent = "install refused: " + e.message;
+          state.textContent = W("hub.editor.install-refused-message", { message: e.message });
           btn.disabled = false;
         }
         if (appMissing) {
@@ -4649,19 +4622,19 @@ function themeLibraryRows(app, deviceRows, state, entries) {
           const a = ((libCache && libCache.apps) || []).find((x) => x.slug === appMissing);
           const aTitle = (a && a.title) || appMissing;
           if (a && typeof askConfirm === "function" && await askConfirm({
-            title: "Install " + aTitle + "?",
-            body: (f.title || f.file) + " is on " + orbName + "'s card, but " + aTitle + " isn't installed on it.",
-            detail: "Installing it puts " + aTitle + " on the dial wearing this theme.",
-            yes: "Install " + aTitle,
+            title: W("hub.editor.install-atitle-2", { atitle: aTitle }),
+            body: W("hub.editor.title-is-on-orbname-s-card-but", { title: f.title || f.file, orbname: orbName, atitle: aTitle }),
+            detail: W("hub.editor.installing-it-puts-atitle-on-the", { atitle: aTitle }),
+            yes: W("hub.editor.install-atitle", { atitle: aTitle }),
           })) {
-            state.textContent = "installing " + aTitle + " on " + themeIP + "\u2026";
+            state.textContent = W("hub.editor.installing-atitle-on-themeip", { atitle: aTitle, themeip: themeIP });
             let okApp = false;
             try {
               okApp = await streamInstall(themeIP, appMissing, false, null, true, false,
                 (j, t) => { if (t) state.textContent = t; });
-            } catch (e) { state.textContent = aTitle + " install refused: " + e.message; }
-            if (!okApp) { state.textContent = aTitle + " did not install \u2014 the Apps face says why"; return; }
-            state.textContent = aTitle + " installed; re-reading the card";
+            } catch (e) { state.textContent = W("hub.editor.atitle-install-refused-message", { atitle: aTitle, message: e.message }); }
+            if (!okApp) { state.textContent = W("hub.editor.atitle-did-not-install-the-apps-face", { atitle: aTitle }); return; }
+            state.textContent = W("hub.editor.atitle-installed-re-reading-the-card", { atitle: aTitle });
             await loadThemes(themeIP);
             try { await loadApps(); } catch (e) { /* the Apps face re-reads itself */ }
           }
@@ -4676,21 +4649,21 @@ function themeLibraryRows(app, deviceRows, state, entries) {
     if (e.state === "changed") {
       dc = document.createElement("button");
       dc.className = "ghost";
-      dc.textContent = "Discard changes";
-      dc.title = "Drop the unsent changes and keep the theme as it was baked";
+      dc.textContent = W("hub.editor.discard-changes");
+      dc.title = W("hub.editor.drop-the-unsent-changes-and-keep-the");
       dc.onclick = () => forget(e, "draft", dc);
       li.appendChild(dc);
     }
     const rm = document.createElement("button");
     rm.className = "ghost";
-    rm.textContent = "Remove from hub library";
-    rm.title = "Take " + e.name + " out of this hub's library" + (th ? ", baked theme and all" : "") + ". No orb and no SD card is touched.";
+    rm.textContent = W("hub.apps.remove-from-hub-library");
+    rm.title = (th ? W("hub.editor.take-name-out-of-this-hub-s-library", { name: e.name }) : W("hub.editor.take-name-out-of-this-hub-s-library-2", { name: e.name }));
     rm.onclick = async () => {
       if (typeof askConfirm === "function" && !await askConfirm({
-        title: "Remove it from the hub library?",
-        body: e.name + (th ? " and its baked theme are" : " is") + " removed from the hub.",
-        detail: "An orb already drawing it keeps drawing it. This removes only the hub's copy.",
-        yes: "Remove from library",
+        title: W("hub.editor.remove-it-from-the-hub-library"),
+        body: (th ? W("hub.editor.name-and-its-baked-theme-are-removed", { name: e.name }) : W("hub.editor.name-is-removed-from-the-hub", { name: e.name })),
+        detail: W("hub.editor.an-orb-already-drawing-it-keeps"),
+        yes: W("hub.editor.remove-from-library"),
       })) return;
       forget(e, "all", rm);
     };
@@ -4709,7 +4682,7 @@ async function themeWaitBack(state, name) {
   for (let n = 0; n < 100; n++) {
     await new Promise((res) => setTimeout(res, 1500));
     try { await themePost("/api/theme/list", { ip: themeIP }, 45000); return; }
-    catch (e) { state.textContent = name + " is away \u2014 the orb is rebooting (" + (n * 1.5 | 0) + " s)"; }
+    catch (e) { state.textContent = W("hub.editor.name-is-away-the-orb-is-rebooting-n", { name: name, n: n * 1.5 | 0 }); }
   }
 }
 
@@ -4729,10 +4702,10 @@ async function watchThemeJob(state, t) {
     // walk (hub budget 30 s on a cold FatFs cache), and at the old 20 s default a
     // slow walk on a live board read as the mid-reboot miss one line below.
     try { d = await themePost("/api/theme/list", { ip: themeIP }, 45000); }
-    catch (e) { state.textContent = "storing " + t.name + " \u2014 the orb is mid-reboot; waiting"; continue; }
-    if (d.job_busy) { state.textContent = "storing " + t.name + " \u2014 the copy is running, " + n + " s"; continue; }
+    catch (e) { state.textContent = W("hub.editor.storing-name-the-orb-is-mid-reboot", { name: t.name }); continue; }
+    if (d.job_busy) { state.textContent = W("hub.editor.storing-name-the-copy-is-running-n-s", { name: t.name, n: n }); continue; }
     if (d.try_id === t.id && d.try_why) {
-      state.textContent = "could not store " + t.name + ": " + d.try_why;
+      state.textContent = W("hub.editor.could-not-store-name-trywhy", { name: t.name, trywhy: d.try_why });
       // Re-read the rows: since §31 the orb marks an undrawable bundle not-loadable
       // at the list itself, so a refusal is very likely already a greyed Store button
       // and a reason tag on this row. An operator who watches only the state line
@@ -4741,29 +4714,29 @@ async function watchThemeJob(state, t) {
       return;
     }
     if (d.staged_id === t.id) {
-      state.textContent = "the last store of " + t.name + " did not finish \u2014 press Activate again to complete it";
+      state.textContent = W("hub.editor.the-last-store-of-name-did-not", { name: t.name });
       return;
     }
     if (d.active === t.name) {
-      state.textContent = "the dial is drawing " + t.name;
+      state.textContent = W("hub.editor.the-dial-is-drawing-name", { name: t.name });
       await loadThemes(themeIP);
       return;
     }
     const row = (d.themes || []).find((x) => x.id === t.id);
     if (row && row.chosen) {            // OS v1.6.0+: chosen, no restart
-      state.textContent = t.name + " is chosen \u2014 its app wears it";
+      state.textContent = W("hub.editor.name-is-chosen-its-app-wears-it", { name: t.name });
       await loadThemes(themeIP);
       return;
     }
     if (row && row.stored) {            // older firmware: the store reboots onto it
-      state.textContent = "stored " + t.name + " \u2014 the orb is rebooting onto it";
+      state.textContent = W("hub.editor.stored-name-the-orb-is-rebooting", { name: t.name });
       continue;
     }
-    state.textContent = "storing " + t.name + " finished without its witness \u2014 the rows were re-read";
+    state.textContent = W("hub.editor.storing-name-finished-without-its", { name: t.name });
     await loadThemes(themeIP);
     return;
   }
-  state.textContent = "storing " + t.name + " still going after two minutes \u2014 re-read the card";
+  state.textContent = W("hub.editor.storing-name-still-going-after-two", { name: t.name });
 }
 
 // The preview overlay: a thumbnail is 44 px and a bake is judged on a dial.
@@ -4821,15 +4794,12 @@ function showOverlay(i) {
     ovCanvas.height = r.canvas.height;
     ovCanvas.getContext("2d").drawImage(r.canvas, 0, 0);
   }
-  const why = r.t.active ? "the dial is already drawing it"
-            : !r.t.ok ? "not loadable \u2014 nothing to store"
-            : failed ? "this read failed \u2014 retry it on the row"
-            : "scroll = previous / next theme \u00b7 click = store it on the dial";
+  const why = (r.t.active ? W("hub.editor.the-dial-is-already-drawing-it") : (!r.t.ok ? W("hub.editor.not-loadable-nothing-to-store") : (failed ? W("hub.editor.this-read-failed-retry-it-on-the-row") : W("hub.editor.scroll-previous-next-theme-click"))));
   ovCap.textContent = "";
   const b = document.createElement("b");
   b.textContent = r.t.name;
   const hint = document.createElement("span");
-  hint.textContent = (ovIdx + 1) + " of " + ovRows.length + " \u2014 " + why;
+  hint.textContent = W("hub.editor.ovidx-of-ovrows-why", { ovidx: ovIdx + 1, ovrows: ovRows.length, why: why });
   ovCap.appendChild(b);
   ovCap.appendChild(hint);
 }
@@ -4854,7 +4824,7 @@ function hoverOverlay(row) {
 $("#mn-rescan").onclick = async () => {
   if (!themeIP) return;
   const state = $("#mn-themestate");
-  state.textContent = "asking the orb to re-read its card\u2026";
+  state.textContent = W("hub.editor.asking-the-orb-to-re-read-its-card");
   // The hub's rescan now rides a lane held by its own streams, and the 45 s
   // window below prices that ride. The outer retry is the belt for the shape
   // the hub cannot wait out: a board that refused the press outright.
@@ -4865,10 +4835,10 @@ $("#mn-rescan").onclick = async () => {
     } catch (e) {
       const why = e && e.message ? e.message : String(e);
       if (tries >= 2 || why.indexOf("orb busy") < 0) {
-        state.textContent = "refused: " + why;
+        state.textContent = W("hub.editor.refused-why", { why: why });
         return;
       }
-      state.textContent = "the card is mid-transfer \u2014 waiting to ask again\u2026";
+      state.textContent = W("hub.editor.the-card-is-mid-transfer-waiting-to");
       await new Promise((r) => setTimeout(r, 2300));
     }
   }
@@ -4940,7 +4910,7 @@ function libWhere(el, data, kind) {
   const line = (Array.isArray(data.status) ? data.status : []).find((l) => l.indexOf(kind + " =") >= 0 || l.indexOf("no " + kind + " directory") >= 0) || "";
   const dir = kind === "themes" ? data.themesDir : data.appsDir;
   const writes = kind === "themes" ? data.writableThemesDir : data.writableAppsDir;
-  el.textContent = line.replace(/^library: /, "") + (writes && writes !== dir ? " \u00b7 writes to " + writes : "");
+  el.textContent = (writes && writes !== dir ? W("hub.library.replace-writes-to-writes", { replace: line.replace(/^library: /, ""), writes: writes }) : W("hub.library.replace", { replace: line.replace(/^library: /, "") }));
   el.hidden = !el.textContent;
 }
 
@@ -4950,10 +4920,10 @@ async function loadLibThemes() {
   try {
     const r = await hubFetch("/api/library");
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
+    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || (W("hub.pair.http-status", { status: r.status })));
     data = j.data || {};
   } catch (e) {
-    if (state) state.textContent = "the library could not be read: " + e.message;
+    if (state) state.textContent = W("hub.library.the-library-could-not-be-read", { message: e.message });
     return;
   }
   libApps = Array.isArray(data.apps) ? data.apps : [];
@@ -4972,7 +4942,7 @@ async function loadLibThemes() {
     if (!themes.length) {
       const li = document.createElement("li");
       li.className = "hint";
-      li.textContent = "No themes yet. Keep one from an orb\u2019s Themes tab.";
+      li.textContent = W("hub.library.no-themes-yet-keep-one-from-an-orb-s");
       list.appendChild(li);
     }
     for (const t of themes) {
@@ -4995,7 +4965,7 @@ async function loadLibThemes() {
         if (tip) el.title = tip;
         tags.appendChild(el);
       };
-      tag(libAppTitle(t.app), "mut", "A theme for the " + libAppTitle(t.app) + " app");
+      tag(libAppTitle(t.app), "mut", W("hub.library.a-theme-for-the-libapptitle-app", { libapptitle: libAppTitle(t.app) }));
       info.append(name, tags);
       li.appendChild(info);
       list.appendChild(li);
@@ -5003,7 +4973,7 @@ async function loadLibThemes() {
   }
   if (state) {
     const n = themes.length;
-    state.textContent = `${n} theme${n === 1 ? "" : "s"}`;
+    state.textContent = W("hub.library.n-themes", { n: n });
   }
 }
 
@@ -5011,12 +4981,11 @@ async function loadLibThemes() {
 function watchSendState(ip, st, f) {
   stopSendWatch();
   const words = {
-    uploading: (d) => "sending to the orb: " + Math.floor((d.sent || 0) * 100 / (d.total || 1)) +
-      "% of " + (d.total || 0) + " B",
-    queued: () => "on the orb \u2014 store armed, copy next",
-    storing: () => "storing \u2014 its app puts it on the dial when the copy lands",
-    duplicate: () => "the card holds a different \u201c" + (f && f.name) + "\u201d \u2014 press Upload again to replace",
-    rejected: (d) => "the orb refused the upload" + (d.note ? ": " + d.note : "")
+    uploading: (d) => W("hub.library.sending-to-the-orb-sent-of-total-b", { sent: Math.floor((d.sent || 0) * 100 / (d.total || 1)), total: d.total || 0 }),
+    queued: () => W("hub.library.on-the-orb-store-armed-copy-next"),
+    storing: () => W("hub.library.storing-its-app-puts-it-on-the-dial"),
+    duplicate: () => W("hub.library.the-card-holds-a-different-f-press", { f: f && f.name }),
+    rejected: (d) => (d.note ? W("hub.library.the-orb-refused-the-upload-note", { note: d.note }) : W("hub.orb.the-orb-refused-the-upload"))
   };
   sendWatchTimer = setInterval(async () => {
     try {
@@ -5034,33 +5003,32 @@ function watchSendState(ip, st, f) {
 function stopSendWatch() { if (sendWatchTimer) { clearInterval(sendWatchTimer); sendWatchTimer = null; } }
 function storeVerdictSentence(d, f) {
   if (d.store === "torn")
-    return "the copy tore before its header \u2014 the base face boots until one re-store";
-  if (d.store === "refused") return "the store refused: " + (d.store_note || "no reason from the orb");
-  if (d.store === "lost") return "filed on the card; the store outcome stayed unreported \u2014 re-read the rows";
-  return "stored \u2014 its app wears it";
+    return W("hub.library.the-copy-tore-before-its-header-the");
+  if (d.store === "refused") return W("hub.library.the-store-refused-storenote", { storenote: d.store_note || W("hub.library.no-reason-from-the-orb") });
+  if (d.store === "lost") return W("hub.library.filed-on-the-card-the-store-outcome");
+  return W("hub.library.stored-its-app-wears-it");
 }
 $("#mn-fw-file").onchange = async (e) => {
   const f = e.target.files && e.target.files[0];
   const st = $("#mn-up-state");
   e.target.value = "";
   if (!f) return;
-  const bad = pickedAs(f, [".orbtheme"], "a theme");
+  const bad = pickedAs(f, [".orbtheme"], W("hub.library.a-theme"));
   if (bad) { st.textContent = bad; return; }
-  if (!themeIP) { st.textContent = "load an orb first"; return; }
+  if (!themeIP) { st.textContent = W("hub.library.load-an-orb-first"); return; }
   pendingReplace = null;
-  st.textContent = "asking the orb about \u201c" + f.name + "\u201d\u2026";
+  st.textContent = W("hub.library.asking-the-orb-about-name", { name: f.name });
   try {
     const pre = await hubFetch("/api/theme/upload?ip=" + encodeURIComponent(themeIP) + "&precheck=1",
       { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
     const pj = await pre.json().catch(() => ({}));
     if (pre.ok && pj.ok && pj.data && pj.data.duplicate) {
       pendingReplace = { f };
-      st.textContent = "\u201c" + (pj.data.name || f.name) + "\u201d is already on the card as a different dial" +
-        (pj.data.note ? " (" + pj.data.note + ")" : "") + " \u2014 press Import a theme again to replace it";
+      st.textContent = (pj.data.note ? W("hub.library.name-is-already-on-the-card-as-a", { name: pj.data.name || f.name, note: pj.data.note }) : W("hub.library.name-is-already-on-the-card-as-a-2", { name: pj.data.name || f.name }));
       return;
     }
   } catch (err) { /* a hub that cannot answer the question does not veto the send; the device still decides */ }
-  st.textContent = "sending " + f.size + " B\u2026";
+  st.textContent = W("hub.library.sending-size-b", { size: f.size });
   watchSendState(themeIP, st, f);
   try {
     const r = await hubFetch("/api/theme/upload?ip=" + encodeURIComponent(themeIP),
@@ -5075,37 +5043,36 @@ $("#mn-fw-file").onchange = async (e) => {
       // the copy on its card, and offers to file the keep for an empty POST.
       // The token lives on the hold so the second press can take the short road;
       // a refusal without one (older firmware) keeps the re-upload it always was.
-      const why = j.error || ("HTTP " + r.status);
+      const why = j.error || (W("hub.pair.http-status", { status: r.status }));
       if (why.indexOf("already on the card") >= 0) {
         pendingReplace = { f, commit: j.commit || "" };
-        st.textContent = "the orb refused: " + why + " \u2014 press Import a theme again to " +
-          (j.commit ? "file the copy already on its card" : "replace it");
+        st.textContent = (j.commit ? W("hub.library.the-orb-refused-why-press-import-a", { why: why }) : W("hub.library.the-orb-refused-why-press-import-a-2", { why: why }));
         return;
       }
       throw new Error(why);
     }
     const d = j.data || {};
-    st.textContent = "stored \u201c" + (d.name || "?") + "\u201d (" + (d.id || "?") + ") \u2014 " + storeVerdictSentence(d, f);
+    st.textContent = W("hub.library.stored-name-id-storeverdictsentence", { name: d.name || "?", id: d.id || "?", storeverdictsentence: storeVerdictSentence(d, f) });
     await loadThemes(themeIP);
-  } catch (err) { stopSendWatch(); st.textContent = "upload failed: " + err.message; }
+  } catch (err) { stopSendWatch(); st.textContent = W("hub.library.upload-failed-message", { message: err.message }); }
 };
 
 // uploadTheme pushes the file, with the firmware's ?overwrite=1 set only on the second
 // press of the inline replace prompt above. It watches the same status witness the
 // button's first press armed, and reports the hub's store verdict, not a hope.
 async function uploadTheme(f, overwrite, st) {
-  st.textContent = "replacing " + f.size + " B\u2026";
+  st.textContent = W("hub.library.replacing-size-b", { size: f.size });
   watchSendState(themeIP, st, f);
   try {
     const r = await hubFetch("/api/theme/upload?ip=" + encodeURIComponent(themeIP) + (overwrite ? "&overwrite=1" : ""),
       { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
     const j = await r.json().catch(() => ({}));
     stopSendWatch();
-    if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+    if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
-    st.textContent = "replaced \u201c" + (d.name || "?") + "\u201d (" + (d.id || "?") + ") \u2014 " + storeVerdictSentence(d, f);
+    st.textContent = W("hub.library.replaced-name-id", { name: d.name || "?", id: d.id || "?", storeverdictsentence: storeVerdictSentence(d, f) });
     await loadThemes(themeIP);
-  } catch (err) { stopSendWatch(); st.textContent = "upload failed: " + err.message; }
+  } catch (err) { stopSendWatch(); st.textContent = W("hub.library.upload-failed-message", { message: err.message }); }
 }
 
 // commitTheme spends a duplicate refusal's one-shot token: POST /api/theme/commit
@@ -5115,20 +5082,19 @@ async function uploadTheme(f, overwrite, st) {
 // swap, another upload since), the file ships the long way instead — the operator
 // confirmed the replacement, and a dead token must not quietly cancel it.
 async function commitTheme(f, tok, st) {
-  st.textContent = "filing the copy already on the orb\u2026";
+  st.textContent = W("hub.library.filing-the-copy-already-on-the-orb");
   try {
     const r = await hubFetch("/api/theme/commit", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ip: themeIP, commit: tok })
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+    if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
-    st.textContent = "replaced \u201c" + f.name + "\u201d (" + (d.id || "?") + ") from the copy on the card \u2014 " +
-      (d.reboot === "automatic" ? "the orb is rebooting onto it" : "chosen: the app wears it the next time it opens");
+    st.textContent = (d.reboot === "automatic" ? W("hub.library.replaced-name-id-from-the-copy-on", { name: f.name, id: d.id || "?" }) : W("hub.library.replaced-name-id-from-the-copy-on-2", { name: f.name, id: d.id || "?" }));
     await loadThemes(themeIP);
   } catch (err) {
-    st.textContent = "commit refused (" + err.message + ") \u2014 sending the file again\u2026";
+    st.textContent = W("hub.library.commit-refused-message-sending-the", { message: err.message });
     uploadTheme(f, true, st);
   }
 }
@@ -5171,7 +5137,7 @@ function startPolling(ip) {
       // is stale, the Apps face's "needs firmware" chips first among them: re-read the
       // board as a return, which re-arms the faces, and let loadOrb restart this poll.
       if (st.fw && current.ip === ip && st.fw !== current.fw) { loadOrb(true); pullFound(); return; }
-      row.textContent = "This orb runs " + (fwRelease(st.fw) || "an unknown version");
+      row.textContent = W("hub.orb.this-orb-runs-fwrelease", { fwrelease: fwRelease(st.fw) || W("hub.orb.an-unknown-version") });
       pollDelay = 15000;
     } catch (e) {
       pollDelay = Math.min(pollDelay * 2, 240000);
@@ -5190,9 +5156,9 @@ let consoleLive = false;
 async function readConsole() {
   const port = $("#mn-con-port").value;
   const log = $("#mn-con-log"), state = $("#mn-con-state");
-  if (!port || port.startsWith("(")) { state.textContent = "no port selected"; return; }
+  if (!port || port.startsWith("(")) { state.textContent = W("hub.console.no-port-selected"); return; }
   log.textContent = "";
-  state.textContent = "listening on " + port + "\u2026";
+  state.textContent = W("hub.console.listening-on-port", { port: port });
   $("#mn-con-go").disabled = true;
   $("#mn-con-stop").hidden = false;
   consoleLive = true;
@@ -5269,7 +5235,7 @@ document.addEventListener("keydown", (e) => {
 });
 $("#ad-check").onclick = async () => {
   const ip = $("#ad-ip").value.trim(), err = $("#ad-err"), go = $("#ad-check");
-  if (!ip) { err.textContent = "type the address the orb is answering at"; err.hidden = false; return; }
+  if (!ip) { err.textContent = W("hub.dialog.type-the-address-the-orb-is"); err.hidden = false; return; }
   go.disabled = true;
   err.hidden = true;
   err.textContent = "";
@@ -5278,16 +5244,16 @@ $("#ad-check").onclick = async () => {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip }),
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+    if (!r.ok || j.ok === false) throw new Error(j.error || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
     closeDialog();
-    $("#mn-find-note").textContent = "added " + (d.name || d.mac || "") + " at " + ip + " — the hub dials it as an orb.";
+    $("#mn-find-note").textContent = W("hub.dialog.added-name-at-ip-the-hub-dials-it-as", { name: d.name || d.mac || "", ip: ip });
     await pullFound();
     openOrbByIP(ip, d.mac, null);
   } catch (e) {
     // The refusal stays in the dialog, which is where the typing happened: the
     // operator either corrects the address or cancels. Nothing else moved.
-    err.textContent = (e.message || String(e)) + " — nothing was added. Try another address, or Cancel.";
+    err.textContent = W("hub.dialog.message-nothing-was-added-try", { message: e.message || String(e) });
     err.hidden = false;
     go.disabled = false;
     return;
@@ -5318,14 +5284,14 @@ function askConfirm(spec) {
   if (!mask || !ok || !no) return Promise.resolve(window.confirm(spec.body));
   return new Promise((done) => {
     const back = document.activeElement;
-    $("#cf-title").textContent = spec.title || "Are you sure?";
+    $("#cf-title").textContent = spec.title || W("hub.page.are-you-sure");
     $("#cf-body").textContent = spec.body;
     const detail = $("#cf-detail");
     detail.textContent = spec.detail || "";
     detail.hidden = !spec.detail;
-    ok.textContent = spec.yes || "Confirm";
+    ok.textContent = spec.yes || W("hub.page.confirm");
     ok.className = spec.safe ? "primary" : "danger";
-    no.textContent = spec.no || "Cancel";
+    no.textContent = spec.no || W("hub.page.cancel");
     const settle = (v) => {
       mask.hidden = true;
       document.removeEventListener("keydown", onKey, true);

@@ -107,10 +107,11 @@ func hubForms(t *testing.T, key string) []string {
 }
 
 var (
-	wCallRe  = regexp.MustCompile(`(^|[^A-Za-z0-9_$.])W(\.rich|\.hint|\.label)?\("([a-z0-9]+(?:\.[a-z0-9-]+)+)"`)
-	dataWRe  = regexp.MustCompile(`\sdata-w="([a-z0-9]+(?:\.[a-z0-9-]+)+(?: [a-z0-9]+(?:\.[a-z0-9-]+)+)*)"`)
-	dataWARe = regexp.MustCompile(`\sdata-w-(title|placeholder|aria-label|alt)="([a-z0-9]+(?:\.[a-z0-9-]+)+)"`)
-	slotRe   = regexp.MustCompile(`\{[a-z]+\}`)
+	wCallRe   = regexp.MustCompile(`(^|[^A-Za-z0-9_$.])W(\.rich|\.hint|\.label)?\("([a-z0-9]+(?:\.[a-z0-9-]+)+)"`)
+	dataWRe   = regexp.MustCompile(`\sdata-w="([a-z0-9]+(?:\.[a-z0-9-]+)+(?: [a-z0-9]+(?:\.[a-z0-9-]+)+)*)"`)
+	dataWARe  = regexp.MustCompile(`\sdata-w-(title|placeholder|aria-label|alt)="([a-z0-9]+(?:\.[a-z0-9-]+)+)"`)
+	slotRe    = regexp.MustCompile(`\{[a-z]+\}`)
+	varNameRe = regexp.MustCompile(`([{,]\s*)[a-z]+: `)
 )
 
 // jsQuote is a JS string literal of s, as the code would have written it before the move.
@@ -206,10 +207,11 @@ func expandWords(words map[string]hubWord, src string) string {
 		out.WriteString(src[at:start])
 		out.WriteString(jsQuote(val))
 		at = callEnd(src, open)
-		// the call's vars stay beside the words, as a comment: a check that the code reads a
-		// field (chosen.mac, i.offset) still finds it where the sentence is drawn
+		// the call's values stay beside the words, as a comment: a check that the code reads a
+		// field (chosen.mac, i.offset) still finds it where the sentence is drawn. The
+		// placeholders' names are left out, so a value is never read as a request's field
 		if rest := strings.TrimSpace(src[m[1] : at-1]); rest != "" {
-			out.WriteString(" /*" + strings.TrimPrefix(rest, ",") + " */")
+			out.WriteString(" /*" + varNameRe.ReplaceAllString(strings.TrimPrefix(rest, ","), "$1") + " */")
 		}
 	}
 	out.WriteString(src[at:])

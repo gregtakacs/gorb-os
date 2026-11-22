@@ -21,7 +21,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 // POST (SameSite=Strict withholds it), and this header is the half a scripted agent
 // can supply and a cross-site page cannot forge. A page that never loaded from this
 // hub has neither.
-const ORB_TOKEN = (window.__ORB_TOKEN__ === "__ORB_TOKEN__" || !window.__ORB_TOKEN__)
+let ORB_TOKEN = (window.__ORB_TOKEN__ === "__ORB_TOKEN__" || !window.__ORB_TOKEN__)
   ? "" : String(window.__ORB_TOKEN__);
 
 // A picker's accept list is a hint the dialog's "All files" escapes, so every import
@@ -36,10 +36,63 @@ function pickedAs(f, exts, what) {
 // hubFetch is fetch() with the launch token attached, for every call that can alter
 // something — a flash, a provision, a device route. GETs of /api/ports and the like
 // use plain fetch, so a read never carries the credential it does not need.
+//
+// Bench integration-9b note: a tab left open across a hub restart kept sending the old launch's
+// token, and every press and proxied read met "missing or wrong X-Orb-Token" until somebody
+// reloaded it. The hub's refusal is recognised here, once per request: the page asks its own
+// origin for this launch's page (what a reload would do: same origin, so only this page can
+// read it), takes the token out of it and sends the request again. A hub that cannot be asked
+// puts a line on the page that says to reload, rather than failing every press in silence.
 async function hubFetch(url, opts = {}) {
-  const h = Object.assign({}, opts.headers || {});
-  if (ORB_TOKEN) h["X-Orb-Token"] = ORB_TOKEN;
-  return fetch(url, Object.assign({}, opts, { headers: h }));
+  const send = () => {
+    const h = Object.assign({}, opts.headers || {});
+    if (ORB_TOKEN) h["X-Orb-Token"] = ORB_TOKEN;
+    return fetch(url, Object.assign({}, opts, { headers: h }));
+  };
+  const r = await send();
+  if (r.status !== 403) return r;
+  const why = await r.clone().text().catch(() => "");
+  if (!hubTokenRefused(why)) return r;
+  if (await hubTokenRenew()) return send();
+  hubTokenStale();
+  return r;
+}
+
+// hubTokenRefused: the hub's own sentence for a request that carried no token or another
+// launch's (security.go requireControl), and nothing else that says 403.
+function hubTokenRefused(text) {
+  return /missing or wrong X-Orb-Token/.test(String(text || ""));
+}
+
+// hubTokenRenew reads this launch's token out of this launch's page, once for any number of
+// refused requests in flight together. True when the page carried a token, now ORB_TOKEN.
+let hubTokenAsk = null;
+function hubTokenRenew() {
+  if (!hubTokenAsk) {
+    hubTokenAsk = (async () => {
+      try {
+        const r = await fetch("/", { cache: "no-store", credentials: "same-origin" });
+        if (!r.ok) return false;
+        const m = /window\.__ORB_TOKEN__ = "([^"]+)"/.exec(await r.text());
+        if (!m || m[1] === "__ORB_TOKEN__" || m[1] === ORB_TOKEN) return false;
+        ORB_TOKEN = m[1];
+        return true;
+      } catch (e) { return false; }
+    })().finally(() => { setTimeout(() => { hubTokenAsk = null; }, 2000); });
+  }
+  return hubTokenAsk;
+}
+
+// hubTokenStale: the one line that says what a reload fixes, put on the page once.
+function hubTokenStale() {
+  if (document.getElementById("hub-stale")) return;
+  const d = document.createElement("div");
+  d.id = "hub-stale";
+  d.className = "row pairbar";
+  d.setAttribute("role", "alert");
+  d.textContent = "Orb Manager restarted since this page loaded, and this page could not pick up " +
+    "its new launch: reload the page.";
+  document.body.insertBefore(d, document.body.firstChild);
 }
 
 async function getJSON(url) {

@@ -1,11 +1,11 @@
 /* orb_page.h — the page server's door onto httpd (gal5-design §3.3, §3.4). Three handlers,
- * the gate that wraps every other route, the per-page token, the route registry G3 plugs
- * into, the page-presence answer the settings page reads, and the owner-auth seam.
+ * the gate that wraps every other route, the pass the K2 core hands it, the route registry G3
+ * plugs into, the page-presence answer the settings page reads, and the owner-auth seam.
  *
  * The decisions themselves are pure and live in orb_page_rules.c; the OS facts live behind
  * orb_page_os.h. What is here is the wiring that cannot be pure — httpd calls, PSRAM
- * tables, the stream — and the one security rule it adds of its own: a token table in
- * PSRAM, one slug's token per boot, never written to any store (§0: no flash, no NVS). */
+ * tables, the stream. The page server mints no token (page-auth-design §3.4): the K2 core
+ * holds the page sessions, decides each page request, and passes the admitted one here. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -61,15 +61,18 @@ int orb_page_has(const char *slug);
  * most one card probe for the other. */
 int orb_page_editor_has(const char *slug);
 
-/* THE owner-auth seam (gal5-design §3.6). Owner, 2026-11-18: "don't worry about the auth
- * check for now. We'll have it designed." When that design lands it lands HERE: this is
- * called on every OS route (through orb_page_os_gate) and every app route (through
- * orb_page_h_api) before anything else a stranger could be refused for. It will also
- * decide #27's non-browser clients (a script, Home Assistant) being admitted to an app's
- * routes, which today answer the page alone; a Host check against DNS rebinding; and a
- * cross-site POST check for the OS routes, which today answer the LAN as always.
- * It returns true today. */
-bool orb_page_owner_ok(httpd_req_t *req);
+/* page-auth-design §3.4: h_gate's hand-off before every page row. The admitted session's
+ * slug and 32-hex token, or (NULL, NULL) for a request the core passed with no session (the
+ * entry, a stale file URL, the preflight). Anything that is not a slug and a lower-case token
+ * clears the pass. One httpd task: h_gate sets it, the handler reads it, h_gate clears it. */
+void orb_page_set_pass(const char *slug, const char *tok);
+
+/* THE owner-auth seam (gal5-design §3.6), as page-auth-design §3.4 builds it (plan §69
+ * rule 2): true only when a pass is set and its slug is `slug` — the K2 core admitted a live
+ * page session, opened by a signed, paired person, for this app from this address. Called by
+ * orb_page_h_api before anything else a stranger could be refused for. OS routes do not ask
+ * it: their K2 signature already judged them. */
+bool orb_page_owner_ok(const char *slug);
 
 esp_err_t orb_page_h_page(httpd_req_t *req);        /* GET      "/apps/..."        */
 esp_err_t orb_page_h_api(httpd_req_t *req);         /* GET+POST "/api/v1/apps/..." */

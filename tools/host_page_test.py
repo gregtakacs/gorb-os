@@ -1711,8 +1711,10 @@ HTTP_FAKE_C = r"""
 #include <strings.h>
 
 #include "esp_http_server.h"
+#include "orb_auth.h"
 #include "orb_page.h"
 #include "orb_page_os.h"
+#include "orb_page_rules.h"
 
 /* ------------------------------------------------------------------ os fake --- */
 #define MAXE 24
@@ -1757,11 +1759,14 @@ esp_err_t orb_page_os_pread(const char *slug, uint32_t editor_crc, uint32_t off,
     memcpy(dst, e->data + off, n);
     return ESP_OK;
 }
-void orb_page_os_random(void *dst, size_t n)
-{
-    uint8_t *p = (uint8_t *)dst;
-    for (size_t i = 0; i < n; i++) p[i] = (uint8_t)(g_seed++);
-}
+/* page-auth §3.3/§3.4: the K2 core's verdict, as h_gate hands it over. `sess` adds a live
+ * session (slug, token) and the driver reads each request the way the core does —
+ * orb_auth_page_target over the URI, the token from the path's first segment or X-Orb-Page —
+ * so the pass a handler sees is exactly the one the core would admit (peer and clocks are the
+ * core's own suite's business, host_auth_test.py). `pass` forces the next request's pass. */
+typedef struct { char slug[32]; char tok[40]; } fsess_t;
+static fsess_t g_sess[32]; static int g_nsess;
+static int g_force; static char g_fslug[64], g_ftok[64];
 void *orb_page_os_alloc(size_t n) { if (g_nomem) return NULL; return malloc(n); }
 void orb_page_os_free(void *p) { free(p); }
 void orb_page_os_abort(httpd_req_t *req) { (void)req; g_aborts++; }
@@ -2073,6 +2078,36 @@ int main(void)
             }
             printf("ADD rc=%d\n", (int)rc);
         }
+        else if (strcmp(cmd, "sess") == 0 && a1) {
+            const char *tk = strtok_r(NULL, " \t\r\n", &save);
+            if (g_nsess < 32 && tk) {
+                snprintf(g_sess[g_nsess].slug, sizeof g_sess[g_nsess].slug, "%s", a1);
+                snprintf(g_sess[g_nsess].tok, sizeof g_sess[g_nsess].tok, "%s", tk);
+                g_nsess++;
+            }
+            printf("OK\n");
+        }
+        else if (strcmp(cmd, "unsess") == 0) { g_nsess = 0; printf("OK\n"); }
+        else if (strcmp(cmd, "pass") == 0 && a1) {       /* pass <slug|-> <tok|->: the next req's */
+            const char *tk = strtok_r(NULL, " \t\r\n", &save);
+            g_force = 1;
+            snprintf(g_fslug, sizeof g_fslug, "%s", a1);
+            snprintf(g_ftok, sizeof g_ftok, "%s", tk ? tk : "-");
+            printf("OK\n");
+        }
+        else if (strcmp(cmd, "agree") == 0 && a1) {      /* case 26: the core's read vs gal5's */
+            static char au[600];
+            const size_t k = unhex(a1, argbuf, sizeof argbuf);
+            snprintf(au, sizeof au, "%.*s", (int)k, (const char *)argbuf);
+            char cs[ORB_AUTH_PAGE_SLUG_MAX], ct[33], as[ORB_PAGE_SLUG_MAX], ar[ORB_PAGE_REST_MAX + 1];
+            const int ck = orb_auth_page_target(au, cs, ct);
+            orb_page_uri_t u;
+            orb_page_parse_uri(au, &u);
+            const bool api = orb_page_parse_api(au, as, ar);
+            printf("AGREE ck=%d cs=%s ct=%s uk=%d us=%s useg=%s api=%d as=%s\n", ck,
+                   cs[0] ? cs : "-", ct[0] ? ct : "-", (int)u.kind, u.slug[0] ? u.slug : "-",
+                   u.seg[0] ? u.seg : "-", api ? 1 : 0, as[0] ? as : "-");
+        }
         else if (strcmp(cmd, "has") == 0 && a1) {
             counters_reset();
             const int v = orb_page_has(a1);
@@ -2126,6 +2161,25 @@ int main(void)
             esp_err_t rc;
             const int second_slash = (strncmp(uribuf, "/api/v1/apps/", 13) == 0)
                                    && strchr(uribuf + 13, '/') != NULL;
+            {   /* the pass h_gate would hand over for this request */
+                char ps[ORB_AUTH_PAGE_SLUG_MAX], pt[33];
+                const char *want = NULL;
+                const int pk = orb_auth_page_target(uribuf, ps, pt);
+                if (pk == 1) want = pt[0] ? pt : NULL;
+                if (pk == 2 && strncmp(uribuf, "/api/v1/apps/", 13) == 0 &&
+                    (m == HTTP_GET || m == HTTP_POST))
+                    for (int i = 0; i < ni; i++)
+                        if (strcasecmp(hk[i], "X-Orb-Page") == 0) want = hv[i];
+                int hit = -1;
+                for (int i = 0; want && i < g_nsess; i++)
+                    if (strcmp(g_sess[i].slug, ps) == 0 && strcmp(g_sess[i].tok, want) == 0) hit = i;
+                if (g_force)
+                    orb_page_set_pass(strcmp(g_fslug, "-") ? g_fslug : NULL,
+                                      strcmp(g_ftok, "-") ? g_ftok : NULL);
+                else if (hit >= 0) orb_page_set_pass(g_sess[hit].slug, g_sess[hit].tok);
+                else orb_page_set_pass(NULL, NULL);
+                g_force = 0;
+            }
             if (strncmp(uribuf, "/apps/", 6) == 0 && m == HTTP_GET)
                 rc = orb_page_h_page(&req);
             else if (m == HTTP_OPTIONS && strncmp(uribuf, "/api/v1/apps/", 13) == 0)
@@ -2136,8 +2190,10 @@ int main(void)
                 g_os_uri.method = (httpd_method_t)m;
                 g_os_uri.uri = uribuf;
                 req.user_ctx = &g_os_uri;
+                orb_page_set_pass(NULL, NULL);       /* h_gate: no pass on an OS row */
                 rc = orb_page_os_gate(&req);
             }
+            orb_page_set_pass(NULL, NULL);           /* and h_gate clears it after every row */
             say_req((int)rc);
         }
         else printf("ERR cmd %s\n", cmd);
@@ -2173,7 +2229,6 @@ SENT_VERSION = (b"the card holds a different build of this app than the one inst
                 b"install it again")
 SENT_DAMAGED = b"this app's page is damaged on the card: install the app again"
 SENT_NOMEM = b"the orb is short of memory: reload in a moment"
-SENT_TOOMANY = b"too many app pages are open: reload in a moment"
 
 
 def tok_from_seed(seed):
@@ -2192,9 +2247,11 @@ def build_http(tmp, page_c=None):
     open(fake_c, "w").write(HTTP_FAKE_C)
     page_src = PAGE_C if page_c is None else page_c
     args = ["gcc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address",
-            "-I", shim, "-I", P("main", "page")]
-    r = subprocess.run(args + [page_src, RULES_C, ZIP_C, fake_c, "-o",
-                               os.path.join(tmp, "httpdrv")], capture_output=True, text=True)
+            "-I", shim, "-I", P("main", "page"), "-I", P("main", "net"), "-I", P("main", "app")]
+    core = [P("main", "net", "orb_auth.c"), P("main", "net", "orb_crypto.c"),
+            P("main", "app", "orb_json.c")]          # page-auth: the core's verdict and parse
+    r = subprocess.run(args + [page_src, RULES_C, ZIP_C, fake_c] + core +
+                       ["-o", os.path.join(tmp, "httpdrv")], capture_output=True, text=True)
     return r.stderr if r.returncode else ""
 
 
@@ -2320,10 +2377,17 @@ def lint_page_text(text):
     gate = _fn_body(text, "esp_err_t orb_page_os_gate(httpd_req_t *req)")
     api = _fn_body(text, "esp_err_t orb_page_h_api(httpd_req_t *req)")
     check(gate is not None and api is not None, "the gate and the dispatcher are where the lint looks")
-    check(gate is not None and "orb_page_owner_ok(req)" in gate,
-          "the owner seam is called in orb_page_os_gate")
-    check(api is not None and "orb_page_owner_ok(req)" in api,
-          "the owner seam is called in orb_page_h_api")
+    check(gate is not None and "orb_page_owner_ok" not in gate,
+          "page-auth §3.4: orb_page_os_gate does not ask the page seam (K2 judged the OS route)")
+    check(api is not None and "orb_page_owner_ok(slug)" in api,
+          "the owner seam is called in orb_page_h_api, on the slug it parsed")
+    # page-auth §3.4: the token table is gone and the page server mints nothing
+    for word in ("tok_need", "tok_peek", "s_tok", "tokslot_t", "orb_page_os_random"):
+        check(re.search(r"\b" + word + r"\b", code) is None,
+              "page-auth §3.4: %s is gone from orb_page.c — the page server mints nothing" % word)
+    check(re.search(r"EXT_RAM_BSS_ATTR static char s_pass_slug\[", text) is not None and
+          re.search(r"EXT_RAM_BSS_ATTR static char s_pass_tok\[", text) is not None,
+          "page-auth §3.4: the pass is two PSRAM statics")
     # the four page headers are set before every status: one helper, called first in h_page
     hp = _fn_body(text, "esp_err_t orb_page_h_page(httpd_req_t *req)")
     check(hp is not None and hp.find("page_hdrs(req)") < hp.find("page_send(")
@@ -2338,7 +2402,7 @@ def lint_os_text(text):
     bad = []
     code = _code_of(text)
     for inc in ('"orb_app.h"', '"orb_sd.h"', '"orb_jobs.h"', '"orb_app_install.h"',
-                '"esp_random.h"', '"lwip/sockets.h"'):
+                '"lwip/sockets.h"'):
         check(inc in text, "orb_page_os.c includes %s — the OS facts live here" % inc)
     check("orb_sd_lock" not in code, "orb_page_os.c takes no card lock either")
     check(re.search(r"_Static_assert\s*\(\s*ORB_PAGE_APPS_MAX\s*>=\s*ORB_APP_CAP", code) is not None,
@@ -2573,32 +2637,34 @@ def http_checks(h, reg):
           "DECISION: the seal answers before the argument vetting")
 
     # ------------------------------------------------------------ T-token-shape --
-    h.ask("seed 34")
+    # page-auth-design §3.4: the page server mints nothing. The entry is a 302 to the orb's own
+    # page, /#open=<slug>, whatever sessions are live; the tokens below are the K2 core's (its
+    # signed open made them), handed to the page server as h_gate hands them: `sess`.
+    TOK_A, TOK_B, TOK_F = tok_from_seed(34), tok_from_seed(100), tok_from_seed(200)
+    for slug, tok in (("pagea", TOK_A), ("pageb", TOK_B), ("pagefix", TOK_F)):
+        check(h.ask("sess %s %s" % (slug, tok)) == "OK", "the core holds a session for " + slug)
+    for uri in ("/apps/pagea/", "/apps/pagea"):
+        r = http_req(h, GM, uri)
+        check(r["st"] == "302 Found" and r["hd"].get("Location") == "/#open=pagea"
+              and r["bd"] == b"",
+              "T-token-shape: %s 302s to /#open=pagea and carries no token (got %r)"
+              % (uri, r["hd"].get("Location")))
+        check(r["prs"] == 0 and r["pre"] == 0,
+              "§68: the entry opens nothing now — the signed open reports the page (prs=%d)"
+              % r["prs"])
+        note_page("entry 302", r, "/apps/pagea/")
+        note_redir("entry", r, "/apps/pagea/")
+    h.ask("pass pagea " + TOK_A)
     r = http_req(h, GM, "/apps/pagea/")
-    TOK_A = tok_from_seed(34)
-    check(r["st"] == "302 Found" and r["hd"].get("Location") == "/apps/pagea/" + TOK_A + "/",
-          "T-token-shape: the entry 302s to /apps/pagea/<tok>/ — the token is the seeded 16 "
-          "bytes in hex (got %r)" % r["hd"].get("Location"))
-    check(re.fullmatch(r"[0-9a-f]{32}", TOK_A) is not None, "T-token-shape: 32 lowercase hex")
-    check(r["prs"] == 1 and r["pre"] == 1,
-          "§68: the entry reports the page opened (presence, entry) — its app comes up on the glass")
-    note_page("entry 302", r, "/apps/pagea/")
-    note_redir("entry", r, "/apps/pagea/")
-    r = http_req(h, GM, "/apps/pagea")
-    check(r["hd"].get("Location") == "/apps/pagea/" + TOK_A + "/",
-          "T-token-shape: /apps/<slug> (no slash) is the entry too")
-    h.ask("seed 60")
-    r = http_req(h, GM, "/apps/pagea/")
-    check(r["hd"].get("Location") == "/apps/pagea/" + TOK_A + "/",
-          "T-token-shape: the token is stable within the boot — a second entry keeps it")
-    h.ask("seed 100")
-    r = http_req(h, GM, "/apps/pageb/")
-    TOK_B = tok_from_seed(100)
-    h.ask("seed 200")
+    check(r["st"] == "302 Found" and r["hd"].get("Location") == "/#open=pagea",
+          "T-token-shape: even with the core's pass for pagea the entry mints nothing")
     r = http_req(h, GM, "/apps/pagefix/")
-    TOK_F = tok_from_seed(200)
-    check(r["st"] == "302 Found" and r["hd"].get("Location") == "/apps/pagefix/" + TOK_F + "/",
-          "T-echo: the fixture page redirects too (init registered it)")
+    check(r["st"] == "302 Found" and r["hd"].get("Location") == "/#open=pagefix",
+          "T-echo: the fixture page's entry is the same 302 (init registered it)")
+    r = http_req(h, GM, "/apps/pagec/")
+    check(r["st"] == "404 Not Found" and r["bd"] == SENT_NOPAGE,
+          "T-not-installed: the entry of an app with no page is still its 404, not a 302")
+    check(re.fullmatch(r"[0-9a-f]{32}", TOK_A) is not None, "T-token-shape: 32 lowercase hex")
     check(len({TOK_A, TOK_B, TOK_F}) == 3, "T-token-shape: three slugs, three different tokens")
 
     # ----------------------------------------------------------- T-stale-token ---
@@ -2618,6 +2684,23 @@ def http_checks(h, reg):
     r = http_req(h, GM, "/apps/pagea/%s" % TOK_A)
     check(r["st"] == "302 Found" and r["hd"].get("Location") == "/apps/pagea/" + TOK_A + "/",
           "§3.2: /apps/<slug>/<token> (no slash) 302s to the tokened directory")
+    # page-auth §3.4: a pass for another slug, or with another token, is no pass for this file.
+    for ps, pt, what in (("pageb", TOK_A, "a pass for pageb carrying pagea's token"),
+                         ("pagea", TOK_B, "pagea's pass with another token"),
+                         ("-", "-", "no pass at all")):
+        h.ask("pass %s %s" % (ps, pt))
+        r = http_req(h, GM, "/apps/pagea/%s/index.html" % TOK_A)
+        check(r["st"] == "302 Found" and r["hd"].get("Location") == "/apps/pagea/" and r["pn"] == 0,
+              "T-stale-token: %s: the file redirects to the entry and reads no card (st=%r loc=%r)"
+              % (what, r["st"], r["hd"].get("Location")))
+        h.ask("pass %s %s" % (ps, pt))
+        r = http_req(h, GM, "/apps/pagea/%s" % TOK_A)
+        check(r["st"] == "302 Found" and r["hd"].get("Location") == "/apps/pagea/",
+              "T-stale-token: %s: the directory falls back to the entry" % what)
+    h.ask("pass pagea " + TOK_A)
+    r = http_req(h, GM, "/apps/pagea/%s/orb-page.js" % TOK_B)
+    check(r["st"] == "302 Found" and r["hd"].get("Location") == "/apps/pagea/",
+          "T-stale-token: the pass's token must be the path's: a pass alone opens no file")
     # ------------------------------------------------------- T-gzip and the 200s --
     def member(path):
         return http_req(h, GM, "/apps/pagea/%s/%s" % (TOK_A, path))
@@ -2652,6 +2735,9 @@ def http_checks(h, reg):
           and "Content-Encoding" not in r["hd"] and r["bd"] == want_js[1] and r["rc"] == E_OK,
           "T-gzip: orb-page.js is generated text with no Content-Encoding (bd=%r)" % r["bd"][:60])
     check(r["pn"] == 0, "the generated file reads no card at all")
+    h.ask("pass pagea " + TOK_A)
+    r = member("orb-page.js")
+    check(r["bd"] == want_js[1], "page-auth §3.4: orb-page.js is generated with the pass's token")
     note_page("200 js", r, "/apps/pagea/")
     r = http_req(h, GM, "/apps/pagea/%s/orb-page.js" % TOK_A, o=b"null")
     check(r["hd"].get("Access-Control-Allow-Origin") == "null",
@@ -3006,13 +3092,24 @@ def http_checks(h, reg):
     # -------------------------------------------------------- T-b-calls-a --------
     for meth, nm in ((GM, "GET"), (PM, "POST")):
         r = http_req(h, meth, "/api/v1/apps/pagea/ping", o=b"null", x=TOK_B.encode())
+        check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED and r["apr"] == 0
+              and not any(k.lower().startswith("access-control") for k in r["hd"]),
+              "T-b-calls-a: pageb's token on pagea's %s route admits no session for pagea: the "
+              "owner seam's 403 with no CORS, and the handler never ran (st=%r hd=%r)"
+              % (nm, r["st"], r["hd"]))
+        h.ask("pass pageb " + TOK_B)
+        r = http_req(h, meth, "/api/v1/apps/pagea/ping", o=b"null", x=TOK_B.encode())
+        check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED and r["apr"] == 0,
+              "T-b-calls-a: a pass for pageb is refused by pagea's seam even if it reached it")
+        h.ask("pass pagea " + TOK_A)
+        r = http_req(h, meth, "/api/v1/apps/pagea/ping", o=b"null", x=TOK_B.encode())
         check(r["st"] == "403 Forbidden" and r["bd"].decode() == GATE_TOKEN and r["apr"] == 0
               and not any(k.lower().startswith("access-control") for k in r["hd"]),
               "T-b-calls-a: pageb's token on pagea's %s route is the gate's 403 with no CORS, "
               "and the handler never ran (st=%r hd=%r)" % (nm, r["st"], r["hd"]))
         check(r["pn"] == 0, "T-b-calls-a: the refusal reads no card — the gate is tables only")
     r = http_req(h, GM, "/api/v1/apps/pageb/ping", o=b"null", x=TOK_A.encode())
-    check(r["st"] == "403 Forbidden" and r["bd"].decode() == GATE_TOKEN and r["apr"] == 0,
+    check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED and r["apr"] == 0,
           "T-b-calls-a: pagea's token on pageb's route is the same 403, in the other direction")
     check(r["prs"] == 0, "§68: a refused call is no presence: a stranger cannot hold the rotation off")
     check(r["act"] == 1,
@@ -3071,13 +3168,48 @@ def http_checks(h, reg):
                    (b"z" * 32, "32 characters that are not hex"), (b"0" * 33, "33 hex digits"),
                    (b"x" * 64, "a header too long to read")):
         r = http_req(h, GM, "/api/v1/apps/pagea/ping", o=b"null", x=x)
-        check(r["st"] == "403 Forbidden" and r["bd"].decode() == GATE_TOKEN and r["apr"] == 0
+        check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED and r["apr"] == 0
               and not any(k.lower().startswith("access-control") for k in r["hd"]),
-              "T-no-token: %s is the gate's 403, with no CORS and no handler (%r)" % (why, r["st"]))
+              "T-no-token: %s admits no session: the seam's 403, with no CORS and no handler (%r)"
+              % (why, r["st"]))
         check(r["pn"] == 0, "T-no-token: %s reads no card" % why)
+        # Defence in depth (page-auth §3.4): even handed the core's pass for pagea, the page
+        # server's own compare refuses a header that is not the pass's token.
+        h.ask("pass pagea " + TOK_A)
+        r = http_req(h, GM, "/api/v1/apps/pagea/ping", o=b"null", x=x)
+        check(r["st"] == "403 Forbidden" and r["bd"].decode() == GATE_TOKEN and r["apr"] == 0,
+              "T-no-token: %s under pagea's pass is the token gate's own 403 (%r)" % (why, r["bd"]))
     r = http_req(h, GM, "/api/v1/apps/pg9/ping", o=b"null", x=b"0" * 32)
-    check(r["st"] == "403 Forbidden" and r["bd"].decode() == GATE_TOKEN,
-          "T-no-token: a slug no page ever opened has no token to match, and says so first")
+    check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED,
+          "T-no-token: a slug no page ever opened has no session to match, and says so first")
+    h.ask("pass pagea zz")
+    r = http_req(h, GM, "/api/v1/apps/pagea/ping", o=b"null", x=b"zz")
+    check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED,
+          "T-no-token: a pass that is not a token is no pass (orb_page_set_pass refuses it)")
+    h.ask("pass Pagea " + TOK_A)
+    r = http_req(h, GM, "/api/v1/apps/pagea/ping", o=b"null", x=TOK_A.encode())
+    check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED,
+          "T-no-token: a pass whose slug is not a slug is no pass")
+    h.ask("pass pagea " + "Z" * 32)
+    r = http_req(h, GM, "/api/v1/apps/pagea/ping", o=b"null", x=b"Z" * 32)
+    check(r["st"] == "403 Forbidden" and r["bd"].decode() == J_NOTALLOWED,
+          "T-no-token: a pass whose token is not lower-case hex is no pass")
+    # A pass one byte too long must not be cut down to something that looks right.
+    long_slug = "a" * 23
+    h.ask("app %s 43521" % long_slug)
+    check(h.ask("region %s %s 43521 0" % (long_slug, reg["a"])) == "OK", "a 23-byte slug's region")
+    h.ask("pass %s %s" % (long_slug + "a", TOK_A))
+    r = http_req(h, GM, "/apps/%s/%s/" % (long_slug, TOK_A))
+    check(r["st"] == "302 Found" and r["pn"] == 0,
+          "T-stale-token: a pass for a 24-byte slug is no pass for its 23-byte prefix (st=%r)" % r["st"])
+    h.ask("pass pagea " + TOK_A + "a")
+    r = http_req(h, GM, "/apps/pagea/%s/" % TOK_A)
+    check(r["st"] == "302 Found" and r["pn"] == 0,
+          "T-stale-token: a 33-character pass is no pass for its first 32 (st=%r)" % r["st"])
+    h.ask("pass %s %s" % (long_slug, TOK_A))
+    r = http_req(h, GM, "/apps/%s/%s/" % (long_slug, TOK_A))
+    check(r["st"] == "200 OK", "and the 23-byte slug's own pass serves its page (st=%r)" % r["st"])
+    h.ask("noapp " + long_slug)
 
     # ----------------------------------------------------- T-foreign-origin ------
     for o in (b"http://orb.lan", b"https://elsewhere.test", b"nullx", b"NULLX", b"http://null",
@@ -3110,28 +3242,45 @@ def http_checks(h, reg):
           "T-echo: the CONFIG_ORB_DEBUG_HTTP fixture route answers its own token, and only its "
           "own body (%r)" % r["bd"])
 
-    # ------------------------------------------------ §3.3: the token table full --
-    for i in range(1, 7):
-        h.ask("app sl%d 43521" % i)
-        check(h.ask("region sl%d %s 43521 0" % (i, reg["a"])) == "OK",
-              "sl%d rides pagea's region, so its entry really mints a token" % i)
-    h.ask("seed 700")
-    for s in ("paged", "sl1", "sl2", "sl3", "sl4"):          # pagea, pageb, pagefix rode already
-        r = http_req(h, GM, "/apps/%s/" % s)
-        check(r["st"] == "302 Found", "the entry to %s still mints a token (st=%r)" % (s, r["st"]))
-    r = http_req(h, GM, "/apps/sl5/")
-    check(r["st"] == "503 Service Unavailable" and r["bd"] == SENT_TOOMANY
-          and r["hd"].get("Retry-After") == "5" and r["nch"] == 0,
-          "T-registry: a ninth page in the token table is the 503 sentence, and nothing is "
-          "evicted to make room (st=%r)" % r["st"])
-    note_page("503 too-many", r, "/apps/sl5/")
+    # ------------------- page-auth case 26: the core's read of a target is gal5's --
+    t32 = b"0123456789abcdef" * 2
+    corpus = [u for u in uri_corpus() if u] + [
+        b"/api/v1/apps/gallery/" + r for r in rest_corpus() if r] + [
+        b"/api/v1/apps/gallery", b"/api/v1/apps/gallery/", b"/api/v1/apps//list",
+        b"/api/v1/apps/Gallery/list", b"/api/v1/apps/" + b"a" * 23 + b"/x",
+        b"/api/v1/apps/" + b"a" * 24 + b"/x", b"/api/v1/apps/gallery/list?X-Orb-Page=" + t32,
+        b"/api/v1/apps/gallery?/list", b"/apps/gallery/" + t32.upper() + b"/",
+        b"/apps/gallery/" + t32 + b"0/", b"/apps/gallery/" + t32 + b"?q", b"/apps/gallery?/" + t32]
+    n_agree = 0
+    for u in corpus:
+        line = h.ask("agree " + hexarg(u))
+        kv = dict(tok.partition("=")[::2] for tok in line.split(" ")[1:])
+        ck, uk, api = int(kv["ck"]), int(kv["uk"]), kv["api"] == "1"
+        if uk != 0:
+            want_t = kv["useg"] if re.fullmatch(r"[0-9a-f]{32}", kv["useg"]) else "-"
+            ok = ck == 1 and kv["cs"] == kv["us"] and kv["ct"] == want_t
+        else:
+            ok = ck != 1
+        if api:
+            ok = ok and ck == 2 and kv["cs"] == kv["as"]
+        elif ck == 2:
+            ok = ok and u.startswith(b"/api/v1/apps/")   # looser on rest only: the page 404s
+        check(ok, "page-auth case 26: the core and gal5 read %r alike (%s)" % (u[:60], line))
+        n_agree += 1
+    check(n_agree >= 150, "page-auth case 26: the agreement ran over the whole corpus (%d)" % n_agree)
+
+    # --------------------------------- page-auth §3.4: no token table to fill --
+    for k in range(1, 7):
+        h.ask("app sl%d 43521" % k)
+        check(h.ask("region sl%d %s 43521 0" % (k, reg["a"])) == "OK", "sl%d rides pagea's region" % k)
+    for k in range(1, 7):
+        r = http_req(h, GM, "/apps/sl%d/" % k)
+        check(r["st"] == "302 Found" and r["hd"].get("Location") == "/#open=sl%d" % k,
+              "T-registry: the entry to sl%d is the open's 302 however many pages are open "
+              "(st=%r)" % (k, r["st"]))
     r = member("")
     check(r["st"] == "200 OK" and gzip.decompress(r["bd"]) == SRC_A,
-          "T-registry: the refusal evicted nobody — every page already open still works")
-    h.ask("noapp sl2")
-    r = http_req(h, GM, "/apps/sl5/")
-    check(r["st"] == "302 Found",
-          "T-registry: the slot of a slug that stopped being installed is reused, not refused")
+          "T-registry: every page already open still works")
 
     # ------------------------------------------------------------ T-big-body -----
     r = member("big.bin")
@@ -3256,13 +3405,36 @@ def http_says():
 # page_mutation_pass). A mutant whose anchor moved is reported, never skipped.
 
 PMUT = [
-    ("§68: the entry stops reporting the page opened",
-     "        orb_page_os_presence(u.slug, true);", "        ;", "page"),
+    ("page-auth §3.4: the entry reports the page opened again (the signed open does now)",
+     "        return page_redirect_open(req, u.slug);",
+     "        orb_page_os_presence(u.slug, true);\n        return page_redirect_open(req, u.slug);",
+     "page"),
+    ("page-auth §3.4: the entry goes back to the tokened directory",
+     "        return page_redirect_open(req, u.slug);",
+     "        return page_redirect(req, u.slug, \"00000000000000000000000000000000\");", "page"),
+    ("page-auth §3.4: the entry's Location is not the orb's open hash",
+     '    snprintf(loc, sizeof loc, "/#open=%s", slug);',
+     '    snprintf(loc, sizeof loc, "/#%s", slug);', "page"),
+    ("page-auth §3.4: the pass takes any slug",
+     "    if (slug == NULL || tok == NULL || !orb_page_slug_ok(slug) || strlen(tok) != ORB_PAGE_TOKEN_LEN)",
+     "    if (slug == NULL || tok == NULL || strlen(tok) != ORB_PAGE_TOKEN_LEN)", "page"),
+    ("page-auth §3.4: the pass takes a token of any shape",
+     "    if (slug == NULL || tok == NULL || !orb_page_slug_ok(slug) || strlen(tok) != ORB_PAGE_TOKEN_LEN)",
+     "    if (slug == NULL || tok == NULL || !orb_page_slug_ok(slug))", "page"),
+    ("page-auth §3.4: the pass is any slug's",
+     "    if (s_pass_slug[0] == '\\0' || slug == NULL || strcmp(s_pass_slug, slug) != 0) return NULL;",
+     "    if (s_pass_slug[0] == '\\0' || slug == NULL) return NULL;", "page"),
+    ("page-auth §3.4: the seam admits any pass",
+     "    return slug != NULL && s_pass_slug[0] != '\\0' && strcmp(s_pass_slug, slug) == 0;",
+     "    return slug != NULL && s_pass_slug[0] != '\\0';", "page"),
+    ("page-auth §3.4: the seam admits no pass at all",
+     "    return slug != NULL && s_pass_slug[0] != '\\0' && strcmp(s_pass_slug, slug) == 0;",
+     "    return slug != NULL;", "page"),
     ("§68: a route call stops reporting the page in use",
      "    orb_page_os_presence(slug, false);          /* §68: the page is in use */", "    ;", "page"),
     ("§68: presence is reported before the token gate, so a stranger holds the rotation off",
-     "    if (!orb_page_owner_ok(req))                /* the seam (§3.6): true today */",
-     "    orb_page_os_presence(slug, false);\n    if (!orb_page_owner_ok(req))                /* the seam (§3.6): true today */", "page"),
+     "    if (!orb_page_owner_ok(slug))               /* the seam (§3.6): the core admitted this slug */",
+     "    orb_page_os_presence(slug, false);\n    if (!orb_page_owner_ok(slug))               /* the seam (§3.6): the core admitted this slug */", "page"),
     ("ruling 28: the page files stop marking the page in use",
      "esp_err_t orb_page_h_page(httpd_req_t *req)\n{\n    orb_page_os_activity();",
      "esp_err_t orb_page_h_page(httpd_req_t *req)\n{\n    ;", "lints"),
@@ -3302,10 +3474,6 @@ PMUT = [
     ("T-token-shape: the tokened directory is /apps/<slug>/<tok>",
      '    if (tok != NULL) snprintf(loc, sizeof loc, "/apps/%s/%s/", slug, tok);',
      '    if (tok != NULL) snprintf(loc, sizeof loc, "/apps/%s/%s", slug, tok);', "page"),
-    ("T-token-shape: a token is made once per boot per app",
-     '    const char *have = tok_peek(slug);\n    if (have != NULL) return have;',
-     '    const char *have = tok_peek(slug);\n    if (have != NULL && have[0] == \'z\') return have;',
-     "page"),
     ("T-stale-token: a wrong token is answered by the entry, not the file",
      '    if (!seg_is_tok)                            /* a stale, wrong or borrowed token: the */\n'
      '        return page_redirect(req, u.slug, NULL);/* untokened URL re-issues everything    */',
@@ -3425,9 +3593,17 @@ PMUT = [
     ("T-no-token: the token header is not read at all",
      '    const int x = hdr_opt(req, "X-Orb-Page", tok, sizeof tok);',
      '    const int x = 0; (void)tok;', "page"),
-    ("T-no-token: an app with no token minted is callable by anyone",
-     '                                            tok_peek(slug));',
-     '                                            tok_peek(slug) ? tok_peek(slug) : tok);', "page"),
+    ("T-no-token: the token gate compares the header with itself, not with the pass",
+     '                                            pass_tok(slug));',
+     '                                            x == 1 ? tok : NULL);', "page"),
+    ("page-auth §3.4: the pass takes a token that is not lower-case hex",
+     "        if (!((tok[i] >= '0' && tok[i] <= '9') || (tok[i] >= 'a' && tok[i] <= 'f'))) return;",
+     "        ;", "page"),
+    ("page-auth §3.4: the open's 302 tells the whole world where the page lives",
+     '    httpd_resp_set_status(req, "302 Found");\n    (void)httpd_resp_set_hdr(req, "Location", loc);',
+     '    httpd_resp_set_status(req, "302 Found");\n'
+     '    (void)httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");\n'
+     '    (void)httpd_resp_set_hdr(req, "Location", loc);', "page"),
     ("T-b-calls-a: the gate's answer is not the end of the story",
      '    if (g != ORB_PG_ALLOW)\n        return refuse_json(req, "403 Forbidden", orb_page_gate_body(g));',
      '    if (g == ORB_PG_ALLOW) { }\n    else if (0)\n        return refuse_json(req, "403 Forbidden",'
@@ -3463,8 +3639,8 @@ PMUT = [
      '    if (crc == 0xFFFFu) /* mutant: the row is not consulted */\n'
      '        return refuse_json(req, "404 Not Found", J_NOROUTE);', "page"),
     ("T-echo: the owner decides who may call an app's routes",
-     '    if (!orb_page_owner_ok(req))                /* the seam (§3.6): true today */',
-     '    if (orb_page_owner_ok(req))                 /* mutant: inverted seam */', "page"),
+     '    if (!orb_page_owner_ok(slug))               /* the seam (§3.6): the core admitted this slug */',
+     '    if (orb_page_owner_ok(slug))                /* mutant: inverted seam */', "page"),
     # ---- T-preflight-scope: OPTIONS ----
     ("T-preflight-scope: the Origin is not the door",
      '    const orb_page_pf_t pf = orb_page_preflight(o == 0 ? NULL : (o == 2 ? "--" : org),',
@@ -3506,10 +3682,10 @@ PMUT = [
     # every OS route then answers the seam's refusal and its handler goes unsaid, and the pair of
     # T-os-unchanged assertions that names that refusal is what fails. lint_page_text still holds
     # the call present in both doors, so the seam cannot be dropped from either one quietly.
-    ("T-os-unchanged: the gate wraps the owner seam too",
-     '    if (!orb_page_owner_ok(req))                /* the seam, on every OS route too (§3.6) */',
-     '    if (orb_page_owner_ok(req))                 /* mutant: this door answers for the seam */',
-     "page"),
+    ("T-os-unchanged: the OS gate asks the page seam, so a signed OS call with no page is refused",
+     '    const httpd_uri_t *inner = (const httpd_uri_t *)req->user_ctx;',
+     '    if (!orb_page_owner_ok("os"))\n        return refuse_json(req, "403 Forbidden", J_NOTALLOWED);\n'
+     '    const httpd_uri_t *inner = (const httpd_uri_t *)req->user_ctx;', "page"),
     ("T-echo: the fixture answers without its own token",
      '#if CONFIG_ORB_DEBUG_HTTP\n\nstatic esp_err_t h_fixture_echo(httpd_req_t *req)',
      '#if !CONFIG_ORB_DEBUG_HTTP\n\nstatic esp_err_t h_fixture_echo(httpd_req_t *req)',
@@ -3530,21 +3706,19 @@ PMUT = [
      'static void page_hdrs(httpd_req_t *req)\n{\n',
      'static void page_hdrs(httpd_req_t *req)\n{\n    orb_sd_lock();\n', "lints"),
     ("lint: purity — a file-scope table lives in PSRAM, and says so",
-     'EXT_RAM_BSS_ATTR static tokslot_t s_tok[ORB_PAGE_APPS_MAX];',
-     'static tokslot_t s_tok[ORB_PAGE_APPS_MAX];', "lints"),
+     'EXT_RAM_BSS_ATTR static char s_pass_tok[ORB_PAGE_TOKEN_LEN + 1];',
+     'static char s_pass_tok[ORB_PAGE_TOKEN_LEN + 1];', "lints"),
     ("lint: purity — a handler's frame is 160 bytes of stack, no more",
      '    char loc[66];                               /* "/apps/" + 23 + "/" + 32 + "/" + NUL */',
      '    char loc[512];', "lints"),
     ("lint: purity — the owner seam is called by the dispatcher that answers for an app",
-     '    if (!orb_page_owner_ok(req))                /* the seam (§3.6): true today */\n'
+     '    if (!orb_page_owner_ok(slug))               /* the seam (§3.6): the core admitted this slug */\n'
      '        return refuse_json(req, "403 Forbidden", J_NOTALLOWED);',
      '    /* mutant: no seam call on this path at all */', "lints"),
     ("lint: purity — the four headers are set before any status, in one place",
      '    page_hdrs(req);                             /* §3.3 step 1: before the status, everything */',
      '    /* mutant: the frame is not set here at all */', "lints"),
     # ---- lint: the OS seam (lint_os_text) ----
-    ("lint: orb_page_os.c — the randomness comes from the OS, and includes it",
-     '#include "esp_random.h"', '/* mutant: esp_random.h is not included */', "lint-os"),
     ("lint: orb_page_os.c — the wrapper asks for PSRAM, 8-bit addressable",
      'MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT', 'MALLOC_CAP_SPIRAM', "lint-os"),
     ("lint: orb_page_os.c — the lock stays in orb_sd.c",
@@ -3617,7 +3791,10 @@ PMUT = [
     ("lint: main/page purity — the server itself includes no OS header",
      '#include "orb_page_os.h"', '#include "orb_page_os.h"\n#include "orb_app.h"', "lints"),
     ("lint: the header — the owner seam is declared where §3.6 names it",
-     'bool orb_page_owner_ok(httpd_req_t *req);', '/* mutant: the seam is not declared */',
+     'bool orb_page_owner_ok(const char *slug);', '/* mutant: the seam is not declared */',
+     "lint-header"),
+    ("lint: the header — the pass is declared beside the seam",
+     'void orb_page_set_pass(const char *slug, const char *tok);', '/* mutant: no pass */',
      "lint-header"),
     ("lint: the region door is declared in orb_app_install.h",
      'esp_err_t orb_app_region_pread(const char *slug,', '/* mutant: the door is not declared */',
@@ -3761,8 +3938,10 @@ def lint_header_text(text):
           "the header pins the piece at 32768 (ORB_PAGE_PIECE)")
     check(re.search(r"#define\s+ORB_PAGE_CSP\b", text) is None,
           "T-csp-everywhere: orb_page.h does not re-spell the CSP: the rules header owns it")
-    check(re.search(r"bool orb_page_owner_ok\(httpd_req_t \*req\);", text) is not None,
+    check(re.search(r"bool orb_page_owner_ok\(const char \*slug\);", text) is not None,
           "the owner seam is declared for the one place §3.6 names")
+    check(re.search(r"void orb_page_set_pass\(const char \*slug, const char \*tok\);", text)
+          is not None, "page-auth §3.4: the pass h_gate hands over is declared")
 
 
 # =======================================================================================

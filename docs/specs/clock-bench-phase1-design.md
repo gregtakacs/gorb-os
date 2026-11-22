@@ -7,9 +7,9 @@ bakes do not move (§8 proves it).
 The Clock Bench page (greg for Zion, 2026-11-21) agreed a plan in its "changes" view. This spec
 turns its Phase 1 (changes 1 to 5), its Phase 2 (changes 6, 7) and "How I'd like us to split
 it" into steps grounded in the code at `integration-10` @ `8ce86ca9`. Change 3 ("Never lose
-work") was on hold under K9 and is now ruled (greg, 2026-11-22): **autosave as a draft entry in
-the library, on the hub's disk or the site's design store, never browser storage; a reload
-reopens that draft; in the shared kit** (§3.6).
+work") was on hold under K9 and is now ruled (greg, 2026-11-22): **a journal of the steps since
+the last save, kept in the library's store (the hub's disk or the site's design store), never in
+the browser, replayed on top of that save when the owner comes back; in the shared kit** (§3.6).
 
 ## 0. Rulings that bind
 
@@ -17,13 +17,14 @@ reopens that draft; in the shared kit** (§3.6).
   **this spec** → the remaining yes items (`clock-yes-items-design.md`).
 - **K9** (`docs/theme-editor-kit-plan.md` §K9, 2026-11-04): "browser storage is not something an
   editor should depend on … Autosave is gone." Amended by the owner, 2026-11-22: **autosave
-  returns as a library draft** (the hub's disk, or the site's design store), so K9's principle
-  holds and only its "autosave is gone" line changes (the kit plan carries the dated note).
+  returns as a journal of steps in the library's store** (the hub's disk, or the site's design
+  store), so K9's principle holds and only its "autosave is gone" line changes (the kit plan
+  carries the dated note).
   Nothing here keeps work in the browser. The only per-browser values added are viewer
   conveniences of the kind already there (the palette tab, `studio.js:556-558`; the calibration,
   §0.1 ruling 2): the dark-mode choice.
-- **K10**: one library entry per name. Nothing here adds an entry kind: the autosaved draft *is*
-  K10's draft.
+- **K10**: one library entry per name. Nothing here adds an entry kind: a journal hangs beside an
+  entry (or in one unsaved slot per app) and is never an entry.
 - **§8.1** (2026-11-08): Orb Manager owns the editor page; an app cannot replace the start step,
   the Render step, the stage or the readouts. Ruling 4 fixes the start's order (fresh, template,
   library, import); amended by the owner on 2026-11-22 for an app that opts in, the clock first (§3.2).
@@ -99,7 +100,7 @@ watch lives in `apps/clock/editor/`.
 | Words plumbing (§4.1, §4.2) | the lookup `OrbStudio.words` with locales (English the default), the data-file convention, the lint, label objects in `fieldKit`, the grey engine tag in `FieldRow` and `layerRows`, refusals as codes (`baker@1`, `theme@1`) | `clock-words.en.js` and its families; the engine's refusals as codes |
 | 1 Start with a clock that tells the time | `recommend` in the host contract and the prototype's start sheet (§3.2), opted into by the clock first | the `plain` template, `clock-templates.en.js` (names and notes), `start: 'plain'` |
 | 2 One reset per part, Start over… | "Start over…" in the top bar, "Keep what I have", a template picked from it is one undo step, the unsaved-changes question | `resetPart` and the inspector's Reset |
-| 3 Work survives a refresh | the autosave in `theme@1/session.js`, "Saved just now" in the top bar, the address naming the entry; the hub's `rev` check on a draft save (`tools/orb-manager`) | nothing: the clock's document is already `toDoc` (`clock-host.js:350-354`) |
+| 3 Work survives a refresh | the journal in `theme@1/session.js` (steps as document patches, the anchor, the replay), the `saved` slot in the top bar, the address naming the entry; the hub's journal store and routes and the `rev` check on a save (`tools/orb-manager`) | nothing new: the clock's document is already `toDoc` (`clock-host.js:350-354`); its upload handles resolve to hashes |
 | 4 Owner words | the kit's own words (`studio@1/words.en.js`), the fit as "✓ Fits on your Orb" with its numbers on a click | the clock's words, its R6/R8 sentences, the engine names as tags |
 | 5 The look through tokens | `ui@1/tokens.css`, one token set for the editors **and Orb Manager's own pages**, light and dark; the literal colours moved to tokens, the radius tokens, the dark-mode switch; Inter and Geist Mono as shared `fonts@1` assets | the clock's own literals (`on()`, `stepOpts`, `clock-host.js` CSS) moved to tokens |
 | 6 Three depths | the depth grouping in `Fields`, the data convention, the lint | `clock-depth.js` |
@@ -172,19 +173,22 @@ each gets its pass. Ruling 8.1.4 is amended for an app that opts in (owner, 2026
 **The title bar** loses "Reset to <base>" (`host.js:661`) and gains **"Start over…"**, which opens
 the start screen over the current design and changes nothing until a choice is made:
 
-- The host keeps the design it had (`before`) and the start screen gains **"Keep what I have"**,
-  which closes it and puts `before` back with no history step.
-- Picking the recommended template or a gallery tile from Start over… is **one undo step** (the
-  prototype says "Started from <template>. Undo brings back what you had."). Whether the theme's
-  name is kept is **open** (Owner question Q10). It does not call `ses.restart()`: Undo brings the
-  previous design back. (A tile press on the first start, before any design was chosen, keeps
-  today's behaviour.)
-- Opening a library entry or importing a file switches documents, as today. A dirty design is
-  autosaved first (§3.6) and the switch waits for that write. Only when it cannot be written (the
-  store unreachable, a refused name, a 409) does the host ask: "Your changes to “Sectional” are
-  not saved. Try again / Open without saving / Cancel". The host knows what is saved: it keeps the
-  key (`keyOf`, as `clock-host.js:107-110` does for the clock) of the design at its last successful
-  write, open or send, and compares.
+- The start screen gains **"Keep what I have"**, which closes it and changes nothing.
+- Picking the recommended template, a gallery tile or the empty case from Start over… starts **a
+  new design** (owner, 2026-11-22, Q10): the design being edited is left exactly as it was (its
+  entry untouched, its journal written first, §3.6), and the new one is a fresh design in the
+  app's unsaved slot until it is saved, when it becomes a new library entry. Its name is the
+  prototype's: "Untitled clock" for the plain clock, the template's name for any other (the
+  prototype's `startFrom`). The session's history restarts for the new design, as an open does
+  (`ses.restart()`, `session.js:366`); the status says "Started a new clock from Station.
+  “Sectional” is as you left it in your library." (The prototype's "Undo brings back what you had"
+  is replaced by that line: the old design is not undone into, it is still there.)
+- When the design being left is itself an unsaved new design with steps, the slot would be
+  replaced, so the host asks first (§3.6).
+- Opening a library entry or importing a file switches documents, as today. The design being left
+  has its journal written first (§3.6) and the switch waits for that write. Only when it cannot be
+  written (the store unreachable, a 409) does the host ask: "Your changes to “Sectional” are not
+  kept. Try again / Open without keeping them / Cancel".
 
 **Each part's Reset** (clock) puts back that part alone, the way the design's template had it:
 
@@ -292,146 +296,178 @@ is not drawn.
   `theme.ui` message to an editor already framed), and the editor's switch tells the hub back the
   same way, so it is one switch.
 
-### 3.6 Change 3: work survives a refresh (autosave as a library draft, kit)
+### 3.6 Change 3: work survives a refresh (a journal of steps, replayed on the last save, kit)
 
-Owner ruling, 2026-11-22: autosave as a draft entry in the library, on the hub's disk (K9/K10)
-or the site's design store, never browser storage; a reload reopens that draft; it lives in
-`theme@1/session.js`, so every app's editor gets it. What follows is that ruling made exact.
+Owner rulings, 2026-11-22: autosave lives in the library's store (the hub's disk or the site's
+design store), never in the browser, and in the shared kit (`theme@1/session.js`); it never
+accumulates entries ("save the last state only"); and it is **not a saved state but the steps**:
+"save the steps so it can be replayed on top of the last save when the user comes back". So
+autosave writes a **journal**: the undo steps made since the entry's last explicit save, anchored
+to that save, and a reload replays them onto it.
 
-**What it writes.** Exactly what "Save to library" writes today: `ses.saveDraft({name, doc,
-thumb})` (`host.js:517`, `session.js:399-411`, `:596`) through `POST /api/design/save`
-(`designs.go:120`, `:166-168`; on the site the same route under `/studio-api`,
-`session.js:65-78`), quiet (no status sentence, no rename sheet). The autosaved design is
-**K10's draft**, not a new kind of entry: on a name with no theme it is the entry ("draft"); on a
-theme's name it is that theme's unsent changes ("theme · unsent changes"); Send folds it into the
-theme as today (`/api/library/keep`). The library, the Themes tab and Rebake all need no change
-to read it.
+**What is saved, and what is not.** An explicit **Save to library** or **Send** writes the design
+as today (`ses.saveDraft`, `session.js:399-411`, `:596`; `/api/library/keep`) and is the only thing
+that changes an entry, makes a version (item 19) or reaches an orb. The journal is none of those:
+it is not an entry, not a draft, not a version, and the library, the Themes tab and Rebake all read
+entries exactly as before. An entry with a journal is listed as it always was, with a mark
+("unsaved changes waiting, 12 steps").
 
-**Which entry it writes to: only the one this window is editing.** The session gains
-`api.entry` (a name, or null), set by: opening an entry (`openEntry`, `session.js:629-640`), a
-Save or Save As (the name saved), an import (it lands in the library, §8.1 ruling 5), a Send (the
-theme's name), and the Edit door (`?theme=`, the card theme's name). It is never set by a
-template or the blank. So autosave never writes onto an entry this window did not open or make:
+**The anchor: what a replay starts from.** A journal names the document it continues:
 
-- **A fresh start** (template, recommended, blank) writes nothing until its first change (the
-  design's key differs from the key it started with). **What it writes then is OPEN** (Owner
-  question Q1b). The constraint is ruled: **autosave never accumulates entries** (greg: "absolutely
-  not … Save the last state only and maybe the undo side cart. We want the actions to be saved
-  not the state that can be replayed."). The free-name draft this spec first proposed (a new
-  "<name> 2" entry per fresh start) is withdrawn. Whatever answers Q1b must keep, at most, the last
-  state per window's work, perhaps with its undo history ("the actions"), and must never overwrite
-  an entry this window did not open (a theme named "A plain clock" from last month is never
-  overwritten by a new plain clock). Until Q1b rules, a fresh start's work is autosaved only once
-  the owner gives it a library entry (Save to library, or Send), and the indicator reads "Not saved
-  yet — Save to library to keep it".
-- **A rename in the title bar** while `api.entry` is set: after the name pauses, the draft is
-  saved under the new name. If the old entry was a pure draft that this window's autosave
-  created, it is forgotten (`/api/library/forget?what=draft`): a rename of my own new draft is a
-  move (pending Q1b: a move must not leave a second entry behind). If the old entry was a theme, or a draft that existed before this window opened it, it is
-  left as it was, and the new name is a new entry (a Save As, as `saveEntry`'s rename path does
-  today, `session.js:584-591`). A new name that is already another entry is not written: the
-  status says so and autosave waits for a free name.
-- A name the library refuses (`NAME_CHARS`, `session.js:580`) is not written; the indicator
-  reads "Not saved: <the reason>", and an explicit Save opens the rename sheet as today.
+```
+anchor: { name,                       // the entry ("" for the unsaved-new-design slot)
+          rev,                        // the entry's save stamp (its draft's or theme's `at`, P1-8a)
+          docHash,                    // sha256 of the stored document's canonical JSON
+          from: "draft" | "theme" | "template:<key>" | "blank",
+          appVersion, schema,         // the editor that recorded the steps
+          baseHash }                  // sha256 of the document the first step applies to: the
+                                      // anchor as that editor opened it (after its migrations)
+```
 
-**When it writes.** On the host's design (`d`) changing, by its key (`keyOf`):
+`rev` and `docHash` together say "this exact save": `rev` catches a newer save, `docHash` catches
+a file replaced with the same stamp (a copy from another hub, a restore from backup). `baseHash`
+is the anchor after the recording editor's migration walk, which is what the steps were made
+against. The store keeps **a copy of the anchor document** beside the journal until the journal is
+cleared, so a journal can always be rebuilt on its own base even after the entry moves on.
 
-- **Debounced:** 2 s after the last change. A slider drag or typing is one burst (the session's
-  600 ms burst, `session.js:188`, already merges it into one undo step) and one write.
-- **Bounded:** at most 15 s from the first unsaved change, even while edits continue, so a long
-  drag session never sits unsaved for minutes.
-- **One write in flight.** A change during a write marks the design dirty again; the next write
-  starts when the current one ends. Writes are never queued in parallel and never reordered.
-- **Skipped when nothing changed** since the last successful write (same key), so an open or an
-  undo back to the saved state writes nothing.
-- **On leaving:** `pagehide`/`visibilitychange` (hidden) starts a write at once when the design is
-  dirty. A closing page may not finish it, so while the design is dirty or a write is failing the
-  page asks the browser's own "Leave this page?" (`beforeunload`); with everything saved it does
-  not.
-- **Never** during Rebake all (`?rebake=1`), a shared link's bake-and-download
-  (`?shared=…&download=1`, which saves nothing by design, `session.js:22-23`), the migration
-  runner, or a page with no library (`api.hubOrb()` false, `session.js:393`; off the hub it says
-  the library needs the hub, as today).
-- **Art.** The draft carries its art as "Save to library" does: inline on the hub (a disk has no
-  quota, K9), by hash on the site (`assets`, `session.js:401-403`), so a picture uploads to the
-  site once, not every 2 s. On the hub an art-heavy design is rewritten whole on every save; the
-  step measures it (the shelf's Brass and Steam, a whole-dial picture) and reports the time a
-  write takes, and the debounce grows to 5 s for a document over 2 MB.
+**A step.** Each step is one history step as `session.js` already makes it (`api.track`,
+`session.js:351-364`: a burst of edits within 600 ms is one step), recorded as a **pure patch over
+the design document**, not over the app's in-memory snapshot and not as UI events:
 
-**What the owner sees.** The top bar (`TopBar`, `studio.js:70-85`) gains a `saved` slot beside the
-name: "Saving…", "Saved just now" (then "Saved 2 min ago"), "Not saved yet" (a fresh start before
-its first change), and in the warning colour "Not saved: the hub can't be reached — keep this page
-open" or "Not saved: <reason>". Pressing it on a failure retries at once.
+- when a step closes (its burst ends), the session asks the app for its document without art
+  (`content(false)`, the session's existing hook, `session.js:46`, `host.js:241`) and diffs it,
+  as canonical JSON (sorted keys), against the previous step's document;
+- the step is `{n, at, before, after, ops}`: `before`/`after` the two documents' sha256, `ops` a
+  minimal JSON-patch list (`add`, `remove`, `replace` at paths), deterministic to apply;
+- art and sounds are by hash: a picture or a sound an op references by content hash (the site's
+  `orb-asset:` refs, `session.js:330-344`) is uploaded with the journal write when the store does
+  not have it; an app's in-memory upload handles (the clock's `sounds.upRef`, `clock-host.js`) are
+  resolved to the bytes' hash before the step is recorded;
+- the document, not the snapshot, because the document is what the schema governs and what the
+  migration walk transforms, so a journal recorded by one release can be replayed by the next.
 
-**What a reload opens.** Once `api.entry` is set, the host writes it into the address with
-`history.replaceState` (`?entry=<name>`, the K10 boot door, `session.js:214`; on the site with
-`designIds`, the entry's id as it already opens a design). A reload then boots straight into that
-entry, and K10 opens an entry at its newest state, the draft. The address is not storage: it is
-the page saying which library entry it shows, and it survives a reload because the browser keeps
-the URL. Undo history does not survive a reload (it never did); the status says "Reopened
-“Sectional” as you left it". Without an entry in the address (a closed tab, a new window) the
-start screen's library lists the most recently autosaved entry first, with "Carry on".
+**Which steps the journal holds.** The line from the anchor to what is on screen: an undo removes
+the last step from the journal, a redo puts it back, and an edit after an undo drops the steps
+undone (as the redo stack is dropped today, `session.js:361`). It is independent of the undo
+stack's 100-step cap (`undoMax`, `session.js:189`): the journal keeps every step since the
+anchor, up to its own cap.
 
-**The store unreachable.** A failed write (network, hub restarting, site 5xx) keeps the design in
-the page, shows the failure in the indicator, and retries after 5 s, 15 s, then every 60 s, and on
-every further change; the first success says "Saved again". Nothing is written to the browser as
-a fallback (K9). A refusal that will not change on retry (403 scope, 413 too large, a refused
-name) stops retrying and says why.
+**One journal per entry, and one unsaved slot per app.** A journal is the entry's, replaced on
+every write, never appended to a pile: "the last state only". A design with no entry yet (a
+template, the recommended clock, the empty case, Start over…, §3.3) journals into **one slot per
+app**, "unsaved new design", anchored to the start it came from (`from: "template:<key>"` or
+`"blank"`) with **the starting document itself stored as the anchor copy** (a template's document
+is small and carries no art), so a preset changed by a newer release cannot shift the base. The
+slot is replaced by the next fresh design, never accumulated; starting a fresh design while the
+slot holds steps asks first ("Your unsaved new design (14 steps) will be replaced. Save it to the
+library / Replace it / Cancel"). Saving the fresh design makes an entry, and its journal ends.
 
-**Two windows on one entry.** Today the last writer wins silently. The hub's `/api/design/save`
-gains an optional `rev` (the draft's `at`, which `/api/library/entries` already answers in each
-entry's `draft`, `designs.go:93-100`, `libentries.go:46-51`; a save answers its new `at`): a save whose `rev` is older than the draft on disk is refused 409. Autosave
-sends the `rev` it last read or wrote; on a 409 it stops and asks: "“Sectional” was changed in
-another window. Open that version / Keep mine as a copy (“Sectional 2”)". An explicit Save keeps
-today's overwrite. The site needs the same check (owner ruling Q1a: asked of orb-os-net now).
+**When it writes.** The journal is written debounced: 2 s after the last step closes, at most 15 s
+from the first unwritten step while edits continue, 5 s for a document over 2 MB (owner, Q1c),
+one write in flight at a time, the whole journal each time (it is small: patches without art),
+skipped when nothing changed since the last write. On `pagehide` or a hidden tab a dirty journal
+is written at once; while a write is pending or failing the page asks the browser's own "Leave
+this page?" (`beforeunload`), and not otherwise. Never during Rebake all (`?rebake=1`), a shared
+link's bake-and-download (`?shared=…&download=1`), the migration runner, or a page with no library
+(`api.hubOrb()` false, `session.js:393`).
 
-**The site.** The site keeps every version of a design (pruned to the last 10 plus pins,
-`docs/specs/h3-design.md:308`). An autosave every few seconds as a version would flush named and
-older versions out of that window in a minute of editing, so on the site autosave writes the
-design's **working draft in place**: the session passes `&autosave=1` and the site updates the
-current version rather than adding one; an explicit Save, a Send and a named version (item 19)
-add versions as today. That is orb-os-net work, outside this repository: this spec fixes the
-contract, and until the site answers `autosave=1` the session autosaves only on the hub (`kind
-hub`) and the site shows "Save to keep your work" (owner ruling Q1a: both asked of orb-os-net now, one small slice, so the site gets autosave in the same release as the hub).
+**An explicit save or send clears it.** The store clears the entry's journal in the same request
+that saves the document (`/api/design/save`, `/api/library/keep`), and answers the new `rev`: the
+next step starts a new journal on the new anchor. If the clear were lost, the anchor check below
+still refuses to replay a journal onto the newer save.
 
-**Named versions (item 19, `clock-yes-items-design.md`).** Autosave writes only the working
-draft; it never writes, renames or deletes a named version, and a named version is never a
-target of autosave. "Save this version" snapshots the draft as it stands (autosave first flushes
-a dirty design so the version is what is on screen). Opening a named version makes it the working
-draft (one undo step; the draft it replaces is autosaved first as it was, so nothing is lost);
-from then on autosave writes the draft, never the version.
+**Coming back.** A reload carries the entry in the address (`?entry=<name>` via
+`history.replaceState`, the K10 boot door, `session.js:214`; on the site the design's id), so it
+reopens the entry; a fresh design's address carries `?unsaved=1`. On open the session reads the
+entry's journal:
 
-**Hub and site, side by side.**
+- **Anchor matches** (the entry's current `rev` and `docHash` equal the journal's): the page offers
+  "Restore your unsaved changes (12 steps, last at 14:32)". Restore replays the steps onto the
+  anchor, checking each step's `before` hash, and **the replayed steps become the undo stack**: Undo
+  after a reload walks back through them (an undo to a replayed step opens that step's document
+  through `fromDoc`, which for the clock rebuilds the movement, so it is slower than an in-session
+  undo; the status says "Undoing a restored step…"). Declining opens the saved entry and keeps the
+  journal until the first edit replaces it, so a mistaken "No" is recoverable by a reload.
+- **Anchor differs** (the entry was saved since: another window, the site, another device): the
+  steps are **never replayed onto a different base**. The page says "“Sectional” was saved
+  elsewhere after these 12 steps were made" and offers **Open them as a new design** (the journal
+  replayed onto its own anchor copy, opened as a fresh design with the unsaved slot's journal, named
+  "<name> (unsaved changes)") or **Discard them**.
+- **The editor was updated since the steps were recorded** (`appVersion` or `schema` differ): the
+  anchor copy is migrated to the journal's recording schema and checked against `baseHash`, the
+  steps are applied in that schema, and the result is migrated once through the normal migration
+  walk to this editor's schema (composer-stack-plan ruling 12, as every open is). A journal from a
+  **newer** schema than this editor reads is not replayed (the editor says so, as it refuses a
+  newer design) and is kept.
+- **A step that fails to apply** (its `before` hash does not match, an op's path does not exist, a
+  picture it references is not in the store) stops the replay **at the last good step**; the page
+  says which step and why, and offers that partial result as above (restore it, open it as a new
+  design, or discard), never silently.
+- The start screen lists the unsaved slot first when it holds steps: "Carry on with your unsaved new
+  design (14 steps, Station, 14:32)".
+
+**What the owner sees.** The top bar's `saved` slot (`TopBar`, `studio.js:70-85`): "Saved" (no steps
+since the anchor), "Unsaved changes kept" (the journal is written), "Keeping your changes…",
+"Unsaved changes not kept: the hub can't be reached — keep this page open" (warning colour,
+pressing it retries), "Too many unsaved changes to keep: Save to library" (the cap, below).
+
+**The store unreachable.** A failed journal write keeps the work on screen, retries after 5 s,
+15 s, then every 60 s and on every new step, and says "Kept again" on the first success. Nothing is
+written to the browser as a fallback (K9). A refusal that will not change on retry (403, 413)
+stops retrying and says why.
+
+**Two windows on one entry: one writer.** A journal write carries the journal's own revision
+(`jrev`, answered by every write); a write over a newer journal is refused 409, and that window
+says "“Sectional” is being changed in another window" and stops journaling (its work stays on
+screen; Save as a copy is offered). Explicit saves keep P1-8a's `rev` check.
+
+**Caps.** A journal holds at most 2,000 steps and 4 MB of patches (art is stored by hash beside
+it and not counted). At 80 % the indicator says "Save soon: many unsaved changes"; at the cap
+journaling stops, the work stays on screen with the leave question on, and the indicator asks to
+save (Owner question Q12).
+
+**Hub and site.**
 
 | | Hub (`kind hub`) | Site (`kind web`) |
 |---|---|---|
-| store | `<library root>/designs/<app>/` (K9), one file per name | the site's design store |
-| route | `POST /api/design/save?app=&name=&rev=&autosave=1` (the flag tells an autosave from an explicit Save, which makes a version once item 19 lands; until then the hub ignores it) | `POST /studio-api/design/save?…&id=&autosave=1` |
-| art | inline | by hash, uploaded once |
-| reload | `?entry=<name>` | the design's id |
-| conflict | `rev` refused 409 (this spec) | the site's own check (asked of orb-os-net, Q1a) |
-| versions | none today; with item 19, 10 per entry in total, pins included, made by explicit saves and sends, never by autosave | autosave updates the current version in place |
+| store | `<library root>/designs/<app>/<stem>.journal/`: `journal.json`, `anchor.orbdesign`, `art/<sha256>`; the unsaved slot `designs/<app>/.unsaved.journal/` | the site's design store (orb-os-net) |
+| routes | `GET /api/library/journal?app=&name=` (no `name`: the unsaved slot), `POST /api/library/journal/put?app=&name=&jrev=`, `POST /api/library/journal/clear?app=&name=`; registered on the editor origin beside `/api/design/save` (`designs.go:120`, `editororigin.go:595`) | the same names under `/studio-api` |
+| anchor copy | a copy of the saved file, taken at the journal's first write | the anchor version, pinned until the journal is cleared (Owner question Q13) |
+| art | `art/<sha256>` beside the journal, moved into the document on save | the site's assets by hash, uploaded once |
+| cleared | by `/api/design/save` and `/api/library/keep` in the same request; by `/api/library/forget` (the entry's journal goes with it) | the site's save, the same rule |
+| reload | `?entry=<name>` / `?unsaved=1` | the design's id / `?unsaved=1` |
+
+The site's half is orb-os-net work: this spec fixes the contract and asks for it now (owner, Q1a),
+and until the site answers the routes the site page says "Save to keep your work".
+
+**Named versions (item 19).** A version is made only by an explicit save or send, or by "Save this
+version"; the journal never makes, writes or deletes one. "Save this version" is an explicit save
+(it clears the journal and starts a new anchor). Opening a version is one journal step (a
+whole-document patch from what was on screen to the version), so it is undoable and kept like any
+other edit until saved.
 
 ## 4. The files Zion owns, and the plumbing
 
-### 4.1 Data files: their form is OPEN (Owner question Q5)
+### 4.1 Data files: strict `.js` (owner, 2026-11-22, Q5)
 
-greg wants to understand the data files before ruling their form. What is fixed whatever the form:
-each of Zion's files holds data only (no code), one file per kind, app and locale; the hub, the site
-and the migration runner must load it before the editor's first draw; the lint (§4.5) refuses
-anything that is not that data; and the steps below are written so only P1-1's loader depends on
-the form. The two forms, side by side:
+Each of Zion's files is a `.js` file of exactly this shape, so `editor.go:744` loads it as a
+module and the hub, the site and the migration runner need no change:
 
-| | (a) a strict `.js` data file | (b) a `.json` file |
-|---|---|---|
-| what it looks like | `(window.OrbData = window.OrbData \|\| {})["words:clock@en"] = { …JSON… };` and nothing else but `//` comment lines | the JSON object alone |
-| how it loads | listed in `editor.json`'s `module` before `clock-logic.js`; `editor.go:744` already loads a plain `.js` module, so the hub, the site and the runner need no change | the host fetches it before mounting (async boot); `editor.go:744-748` would need to accept a data member, and the site's and the runner's serving of a non-module member is not verified from this repository |
-| can it run code? | a browser would run it, so the lint refusing any other shape (the part between `= ` and the final `;` must be one `JSON.parse`-able object) is what makes it data, and the lint gates every release | no: a fetch never runs it |
-| editing it | JSON inside one fixed line of wrapper | plain JSON |
+```
+(window.OrbData = window.OrbData || {})["<kind>:<app>@<locale>"] = { …JSON… };
+```
 
-The kit's own files are fixed `<script>` (a) or fetched (b) from `page.html`, and
-`runtime_test.go:33`'s file list gains them and `ui@1/tokens.css`. Below, file names are written
-as `.js` for (a); under (b) each is the same name with `.json`.
+- `<kind>` is `words`, `templates` (per locale) or `depth` (written `depth:<app>`, no locale);
+  `<app>` the slug (`clock`, or `kit` for the kit's own words). The part between `= ` and the final
+  `;` must be one JSON object (`JSON.parse` takes it); the file holds nothing else but `//` comment
+  lines above it. A browser runs the file, so the lint (§4.5) refusing any other shape is what
+  makes it data, and the lint gates every release (`make check-editor`).
+- Why not `.json`: a `.json` member is not a module (`editor.go:744-748`), a fetch would make the
+  host's boot async, and the site's and the runner's serving of a non-module member is not
+  verified from this repository.
+- The clock's files are listed in `editor.json`'s `module` **before** `clock-logic.js`. The kit's
+  files are fixed `<script>` tags in `page.html` after `studio.js`, and `runtime_test.go:33`'s file
+  list gains them and `ui@1/tokens.css`.
 
 ### 4.2 The words files: keys now, one file per language, English the default
 
@@ -651,24 +687,34 @@ orb-studio.net loads editors only from gorb-os releases (Bench page, "One road t
 | A **refusal without a code** | its English message inside "Something went wrong: …" | the walk fails naming the refusal |
 | **Reset** of a part whose id the template uses for **another type** | the type's defaults | `headless-reset` case |
 | **Reset** after starting from the **empty case** | the defaults the part was added with | `headless-reset` case |
-| **Start over… then Keep what I have** after previewing tiles | the design as it was, no history step | `headless-host` case |
-| **Start over… then a library entry** with unsaved changes | asks first | `headless-host` case |
+| **Start over… then Keep what I have** | the design as it was, nothing written, no history step | `headless-host` case |
+| **Start over… then a library entry** while the journal cannot be written | asks first | `headless-host` case |
 | Rewording **"Same as dial"** | the link still follows the dial | the walk's reword pass |
 | **Dark mode** with no browser storage | light, the default; the hub's choice still reaches the editor by its address | `headless-studio` case with a throwing `localStorage` |
-| Autosave: a **fresh template start, never edited** | nothing written | `headless-session` case |
-| Autosave: a **fresh start** with changes and no library entry | nothing written until it has an entry (Q1b open); never a new entry of autosave's own; a theme of the same name untouched | `headless-session` case against `fake-hub.js` counts entries before and after |
-| Autosave: **rename** of a draft this window made / of a theme | a move / a new entry, the theme left | `headless-session` cases |
-| Autosave: **rename onto another entry's name** | not written, said | `headless-session` case |
-| Autosave: a **refused name** (`NAME_CHARS`) | not written, "Not saved: …", no sheet | `headless-session` case |
-| Autosave: **hub down** mid-edit, then back | retries 5 s / 15 s / 60 s, "Saved again", nothing in `localStorage` or `sessionStorage` | `headless-session` with a failing then healthy fake hub, storage spies asserting no write |
-| Autosave: a **413 / 403** refusal | stops retrying, says why | `headless-session` case |
-| Autosave: **two windows** on one entry | the second writer is refused 409 and asked | Go `TestDesignSaveRefusesAnOlderRev`; `headless-session` case |
-| Autosave: **typing a name, slider drags** | one write per pause, at most one per 15 s | `headless-session` with a fake clock counts writes |
-| Autosave during **Rebake all**, a **shared link**, the **runner**, **off the hub** | nothing written | `headless-session` cases; `make check-runner` |
-| A **reload** after an autosave | the draft reopens, at its newest state | `headless-session` boot with `?entry=`; `rename-live.js`-style live check |
-| **Undo to the saved state** | no write | `headless-session` case |
-| Site **stale-editor refusal** (`updated`) during an autosave | autosave stops; no reload behind the owner's back; an explicit Save does the hand-off as today (`session.js:597-603`) | `headless-session` case |
-| A **named version opened** while the draft is dirty | the draft is written first, then the version becomes the draft | `clock-yes-items-design.md` Y2 suite |
+| Journal: a **fresh template start, never edited** | nothing written | `headless-session` case |
+| Journal: a **fresh design** with steps, then **another fresh start** | asks before replacing the unsaved slot; never a second slot, never an entry | `headless-session` counts slots and entries |
+| Journal: **slider drags, typing** | one step per burst; one write per pause, at most one per 15 s | `headless-session` with a fake clock counts steps and writes |
+| Journal: **undo, then a new edit** | the undone steps leave the journal | `headless-session` case |
+| Journal: more than **100 steps** (the undo cap) | every step since the anchor kept; after a reload the last 100 are the undo stack | `headless-session` case |
+| Reload with a **matching anchor** | "Restore your unsaved changes (N steps…)"; restored, and Undo walks back through them | `headless-session` boot with `?entry=`; the live gate |
+| Reload, **declined**, then a reload | offered again (kept until the first edit) | `headless-session` case |
+| Reload after the entry was **saved elsewhere** (rev or hash differ) | never replayed onto it; "open them as a new design" from the anchor copy, or discard | `headless-session` with the fake hub's entry re-saved |
+| The entry's file **replaced with the same `rev`** | `docHash` differs: treated as saved elsewhere | `headless-session` case |
+| Journal for a **deleted entry** | on the hub, `forget` deletes it with the entry; on the site, offered as a new design from the anchor copy | Go `TestForgetTakesTheJournal`; `headless-session` case |
+| **Truncated or corrupt** journal (bad JSON, a broken hash chain) | replay stops at the last good step, says so, offers that result or discard | `headless-session` with cut and flipped journals |
+| A patch naming an **unknown path** | stops at the last good step | `headless-session` case |
+| A step whose **picture or sound hash** is not in the store | stops at the step before it, naming the picture | `headless-session` case |
+| Editor **updated** since recording | anchor migrated to the recording schema, `baseHash` checked, steps applied, result migrated once | `headless-session` with a two-schema fake app; `make check-migrations` |
+| Journal from a **newer schema** than this editor | not replayed, kept, said | `headless-session` case |
+| **Two windows** journaling one entry | the second writer refused 409 (`jrev`), stops journaling, offers a copy | Go `TestJournalHasOneWriter`; `headless-session` case |
+| **Oversized** journal (2,000 steps or 4 MB) | journaling stops at the cap, the work stays on screen, the leave question on, "Save to library" asked | `headless-session` case |
+| **Hub down** mid-edit, then back | retries 5 s / 15 s / 60 s, "Kept again", nothing in `localStorage` or `sessionStorage` | `headless-session` with a failing then healthy fake hub and storage spies |
+| A **413 / 403** refusal | stops retrying, says why | `headless-session` case |
+| An explicit **save or send** | the journal cleared in the same request; the next step starts on the new anchor | Go `TestSaveClearsTheJournal`; `headless-session` case |
+| Journaling during **Rebake all**, a **shared link**, the **runner**, **off the hub** | nothing written | `headless-session` cases; `make check-runner` |
+| **Undo back to the anchor** | an empty journal written ("Saved") | `headless-session` case |
+| Site **stale-editor refusal** (`updated`) on a journal write | journaling stops; no reload behind the owner's back; an explicit Save does the hand-off as today (`session.js:597-603`) | `headless-session` case |
+| **Start over…** into a template | a new fresh design; the edited design's entry untouched and its journal written first | `headless-host` case |
 
 ## 7. Steps
 
@@ -681,12 +727,11 @@ above the last release tag). Steps touching `page.html`, `runtime_test.go`'s lis
 fonts also run `make check-hub` and `make check-web` (the site's smoke over the release's
 editors).
 
-**What waits on an open question.** P1-1's loader waits on Q5 (the data files' form); every
-later step reads words through the lookup and does not care. P1-8b's fresh-start rule waits on
-Q1b; the rest of P1-8b does not. Q10 (the name on Start over…) is one line of P1-7.
+**What waits on an open question.** Only the journal's numbers (Q12's caps) and the site's
+anchor pin (Q13); both are constants or the site's, so no step waits on them.
 
 **P1-1 Words plumbing (kit).** `OrbStudio.words(app, locale)` with the `en` fallback and plural
-forms, the data form Q5 rules, label objects in `fieldKit`, the grey tag in `FieldRow` and
+forms, the strict `.js` data form (§4.1), label objects in `fieldKit`, the grey tag in `FieldRow` and
 `layerRows`, inherit by value, `W.error` for coded refusals, `data-lint.js`, an empty
 `studio@1/words.en.js` loaded by `page.html`, `runtime_test.go`'s list.
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-words.test.js` (new: lookup,
@@ -761,44 +806,62 @@ experts line with Keep what I have), the blank note fixed in every app.
 - `node bake-parity.js --design <plain>` passes its parity tolerances; `make check-editor`,
   `make check-apps`, `make check-web`
 
-**P1-7 Start over… and one reset per part.** The top bar, `before` and Keep what I have, a
-template from Start over as one undo step, the unsaved-changes question, `compDefault`,
+**P1-7 Start over… and one reset per part.** The top bar, Keep what I have, a template from
+Start over as a new design (the prototype's names; the edited design left as it was), the question
+before replacing an unsaved new design or switching when the journal cannot be written, `compDefault`,
 `resetPart`, the inspector's Reset, the dead `resetDesign` deleted.
 - `cd apps/clock/editor/_selftest && node headless-reset.test.js` (new: every part kind reset
   from Skeleton, Station and the empty case; a reused id of another type; a sub-dial resets its
   face only; the hand set leaves `order`; one undo step each)
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-host.test.js` (Start over, Keep
-  what I have, Undo after a template, the question before a library open with unsaved changes,
-  none without)
+  what I have, a template from Start over as a new design named "Untitled clock" or the
+  template's name with the edited design's document untouched (compared by hash), the history
+  restarted; once P1-8 lands, the question before replacing an unsaved new design)
 - `make check-editor`, `make check-apps`
 
-**P1-8a The hub's `rev` on a draft save.** `handleDesignSave` (`designs.go:166`) takes an
-optional `rev` and refuses an older one 409 with the newer `at`; the answer carries the saved
-`at`; `fake-hub.js` keeps the same rule; the kit plan's K9 note (already amended by this spec's
-commit) is the reference.
-- `cd tools/orb-manager && go test -run 'TestDesignSave|TestDraftsAreFilesOnTheHubOnePerName|TestLibraryIsOneEntryPerName' ./...`
-  (new `TestDesignSaveRefusesAnOlderRev`: no `rev` overwrites as today; an equal `rev` saves; an
-  older one is refused and the file is untouched)
-- `make check-hub`
+**P1-8a The hub's journal store and the `rev` check.** `handleDesignSave` (`designs.go:166`)
+takes an optional `rev` and refuses an older one 409 with the newer `at`, and answers the saved
+`at`; the journal routes and store (§3.6's table): get, put with `jrev` (one writer), clear; the
+anchor copy taken at the first write; art by hash beside it; the unsaved slot per app; the
+journal cleared by `/api/design/save` and `/api/library/keep` in the same request and removed by
+`/api/library/forget`; the editor-origin scope for each route; `fake-hub.js` keeps the same rules.
+~900 lines.
+- `cd tools/orb-manager && go test -run 'TestDesignSave|TestJournal|TestSaveClearsTheJournal|TestForgetTakesTheJournal|TestDraftsAreFilesOnTheHubOnePerName|TestLibraryIsOneEntryPerName' ./...`
+  (new: an older `rev` refused and the file untouched; a journal put, read back, replaced, never a
+  second one per entry; one unsaved slot per app; the 409 for an older `jrev`; the caps refused
+  413; a save and a keep clear it atomically; forget removes it; a journal is never listed as an
+  entry, and an entry with one carries its step count)
+- `make check-hub`, `make check-editor-origin`
 
-**P1-8b Autosave as a library draft (kit).** `api.entry`, the debounce (2 s) and bound (15 s;
-5 s for a document over 2 MB, measured on the hub first: owner ruling Q1c), the fresh-start rule
-as Q1b rules it (never an entry of autosave's own), one write in flight, the leave flush and the leave question, the retry ladder, the 409
-question, the `saved` slot in `TopBar`, the address naming the entry, the start screen's "Carry
-on", every never-case; the site path behind its `autosave=1` contract (off until the site
-answers it).
-- `cd tools/orb-manager/web/runtime/_selftest && node headless-session.test.js` (every autosave
-  row of §6 against `fake-hub.js` with a fake clock; storage spies prove no `localStorage` or
-  `sessionStorage` write in any of them; the library's entry count never grows from autosave alone;
-  mutants: no debounce, no bound, a write onto a theme on a fresh start, a new entry made by
-  autosave, a retry that writes to storage, autosave during Rebake all — each caught)
-- `cd tools/orb-manager/web/runtime/_selftest && node headless-host.test.js` (the indicator's
-  states; the address carries `?entry=` after the first write; a reload with it reopens the draft)
-- `cd apps/clock/editor/_selftest && node headless-test.js` (the clock's suites unchanged: the
-  clock's document is the same `toDoc`)
-- `make check-editor`, `make check-runner` (the runner never autosaves), `make check-web`, and the
-  live gate `make check-rename-live` extended with: edit a seeded design, wait, reload, find the
-  edit (a real hub, a real Chromium)
+**P1-8b The journal in the session (kit).** Steps as document patches when a burst closes, the
+line from the anchor (undo removes, redo restores, an edit after undo drops), the anchor and
+`baseHash`, upload handles resolved to hashes, the debounced writes (2 s / 15 s / 5 s over 2 MB,
+owner Q1c), one write in flight, the leave flush and question, the retry ladder, the `jrev` 409,
+the caps, the `saved` slot in `TopBar`, the address naming the entry (`?entry=`, `?unsaved=1`),
+the unsaved slot and its question, every never-case. ~1,200 lines.
+- `cd tools/orb-manager/web/runtime/_selftest && node headless-session.test.js` (every journal
+  row of §6 against `fake-hub.js` with a fake clock; a patch round trip: applying each step's ops
+  to its `before` document gives its `after`, by hash, over a random walk of 500 edits; storage
+  spies prove no `localStorage` or `sessionStorage` write; the library's entry count never grows
+  from journaling; mutants: no debounce, no bound, the undo cap truncating the journal, a write
+  onto another entry, a second unsaved slot, journaling during Rebake all — each caught)
+- `make check-editor`
+
+**P1-8c Coming back: restore and replay (kit).** The open-time check (anchor matches, differs, a
+newer editor, an older one with the migration walk), the replay with the per-step hash check and
+the stop at the last good step, "Restore your unsaved changes", the replayed steps as the undo
+stack (an undo to a replayed step opens its document through `fromDoc`), "Open them as a new
+design" from the anchor copy, Discard, the start screen's "Carry on with your unsaved new
+design". ~800 lines.
+- `cd tools/orb-manager/web/runtime/_selftest && node headless-session.test.js` (restore,
+  decline, mismatch, corrupt, unknown path, missing art, newer schema, a two-schema migration)
+  and `node headless-host.test.js` (the offers' words and buttons; Undo after a restore)
+- `cd apps/clock/editor/_selftest && node headless-test.js` (the clock's suites unchanged; a
+  clock journal of 30 edits across hands, dial, sound uploads and a picture replays to the same
+  `toDoc` document)
+- `make check-editor`, `make check-runner` (the runner never journals), `make check-web`, and the
+  live gate `make check-rename-live` extended with: edit a seeded design, wait, reload, restore,
+  find the edits, undo one (a real hub, a real Chromium)
 
 **P1-9 The look through tokens: the editors.** `ui@1/tokens.css` with the prototype's values
 (light and dark), `ui.css`'s `:root` block gone, the editor-side literals moved, radius tokens,
@@ -851,26 +914,28 @@ driving the right pane, the Watchmaker group in Add a part, the moving counter.
 editor from the Themes tab: the start offers A plain clock first; one press gives a clock telling
 the time; Start over… then Keep what I have leaves it as it was; Reset on the minute hand of
 Skeleton puts back Skeleton's minute hand only; the fit reads "✓ Fits on your Orb" and its panel
-shows three readings; open a library design, change its dial colour, see "Saved just now", reload
-the window and find the colour still changed, with no new entry in the library; switch Dark mode
+shows three readings; open a library design, change its dial colour and two hands, see "Unsaved
+changes kept", reload the window, press Restore and find the edits back, press Undo and see the
+last one go, with no new entry in the library; Start over… into Station and find the library
+design untouched; switch Dark mode
 in the hub and find the editor dark too; a Send of the plain clock reaches the orb and shows the
 time.
 
 ## 8. What this spec costs the orb
 
-Nothing. No engine drawing, no design field, no row, no plane, no firmware. The autosaved
-draft lives on the hub's disk or the site's store, never on an orb; it reaches an orb only when
-the owner sends it, as today. The only engine
+Nothing. No engine drawing, no design field, no row, no plane, no firmware. The journal lives
+on the hub's disk or the site's store, never on an orb; work reaches an orb only when the owner
+sends it, as today. The only engine
 change is the `plain` preset, which is a design like the other 23. `editor.json` keeps `schema:
 3`, `make check-migrations` is unaffected, and §4.5's bake comparison holds every existing case's
 geometry and art bytes fixed through every step.
 
 ## 9. Named omissions
 
-- **The site's half of autosave** (`autosave=1` in place, its conflict check): orb-os-net work,
-  contract only here (owner ruling Q1a: asked of orb-os-net now).
-- **Undo history across a reload:** not kept today; whether autosave keeps "the actions" (the
-  undo side cart) is part of open Q1b.
+- **The site's half of the journal** (its routes, its `jrev` check, the anchor pin): orb-os-net
+  work, contract only here (owner ruling Q1a: asked of orb-os-net now).
+- **Redo across a reload:** the journal keeps the line from the anchor to what was on screen, so
+  Undo survives a reload; steps that were undone and not redone are not kept.
 - **Named versions** and the rest of the yes items: `clock-yes-items-design.md`.
 - **Other apps' words, depth and recommend:** the kit carries them; flights, weather, radar and
   pomodoro get their passes later, one app at a time.
@@ -881,21 +946,26 @@ geometry and art bytes fixed through every step.
 
 ## 10. Owner rulings (greg, 2026-11-22)
 
-- **Change 3, autosave:** autosave as a draft entry in the library, on the hub's disk (K9/K10) or
-  the site's design store, never browser storage; a reload reopens that draft; in the shared kit
-  (`theme@1/session.js`) so every app's editor gets it (§3.6; the kit plan's K9 carries the dated
-  note).
-- **Q1a, the site's half:** as recommended: ask orb-os-net now for `autosave=1` (the working
-  version updated in place) and a conflict check like the hub's `rev`, as one small slice, so the
-  site gets autosave in the same release as the hub.
-- **Q1c, the debounce:** as recommended: 2 s after the last change, at most 15 s while editing,
-  5 s for a document over 2 MB, measured on the hub in P1-8b before it is fixed.
+- **Change 3, autosave (revised, Q1b):** not a saved state but **a journal of the steps** since the
+  last explicit save, replayed on top of that save when the owner comes back ("save the steps so
+  it can be replayed on top of the last save"); in the library's store (the hub's disk or the
+  site's), never in the browser, never a version, never accumulating ("the last state only": one
+  journal per entry, one unsaved slot per app); in the shared kit (§3.6; the kit plan's K9 carries
+  the dated note). The anchor is the coordinator's proposal at greg's question "what do we anchor
+  it to for a replay?", refined in §3.6: the entry's `rev` and document hash, the recording
+  editor's version and schema, and the migrated base's hash.
+- **Q1a, the site's half:** as recommended: ask orb-os-net now for its half (now the journal
+  routes, `jrev` and the anchor pin), one small slice, so the site gets it in the same release as
+  the hub.
+- **Q1c, the debounce:** 2 s after the last step, at most 15 s while editing, 5 s for a document
+  over 2 MB, measured on the hub before it is fixed.
 - **Q2, the start:** the clock first, the other apps later; the start follows the Clock Bench
   prototype's start sheet (§3.2), with the gallery drawn at random from the current presets.
 - **Q3:** "moving layers", counting what the Orb counts.
 - **Q4, the tokens (changed):** Zion's tokens restyle Orb Manager's own pages too, light and dark,
   the same look as the editor; one token set (`ui@1/tokens.css`) shared by the hub and the editors,
   with a test holding them equal (§3.5, P1-10).
+- **Q5, the data files:** strict `.js` (§4.1).
 - **Q6:** Inter and Geist Mono, vendored as shared `fonts@1` assets every theme editor can rely on
   (kit level, not the clock's).
 - **Q7, the words (changed):** every user-facing string moves into the words files now, the
@@ -906,23 +976,24 @@ geometry and art bytes fixed through every step.
 - **Q9, review (changed):** greg approves every change to the repository, Zion's files included.
   There is no Zion-only merge path. A CI check listing which changed paths are Zion's files may
   stay as information, never as an approval rule. To be revisited later.
+- **Q10, Start over… into a template:** it starts **a new design** (a new library entry once
+  saved), named as the prototype names it ("Untitled clock" for the plain clock, else the
+  template's name); the design being edited is left exactly as it was (§3.3).
 
 ## 11. Owner questions (open)
 
-- **Q1b. What autosave writes before the owner has given the work a library entry. OPEN.** greg:
-  "absolutely not [keeping a pile of autosaved drafts]. Save the last state only and maybe the
-  undo side cart. We want the actions to be saved not the state that can be replayed." Being
-  confirmed with him. Ruled so far: no accumulating autosaved entries. §3.6 withdraws the
-  free-name draft and, until this rules, autosaves only work that already has an entry.
-- **Q5. The data files' form. OPEN.** greg wants to understand the data files first. §4.1 sets
-  the two forms side by side; only P1-1's loader depends on the answer.
-- **Q10. Start over… into a template: is the theme's name kept? OPEN.** greg wants more context.
-  The context: today's "Reset to <base>" keeps the name (`host.js:537-538`), so the reworked
-  design stays the same library entry, and with autosave it keeps writing that entry's draft. A
-  new name (the template's, or "Untitled clock") would make Start over… begin a different piece of
-  work, which, once it has an entry, is a new library entry beside the old one. My recommendation
-  stands: keep the name; a new name is one edit in the title bar.
 - **Q11. Orb Manager's own pages' words.** Q7 rules every user-facing string of the editors. The
   hub's pages (`app.js`, `tabs.js`, `index.html`) are restyled by Q4 but are not editors.
   **Recommended:** move them into a `words:hub@en` file in their own later slice, with the same
   lookup and lint, so the whole product can be translated; not in this spec's steps.
+- **Q12. The journal's caps.** **Recommended:** 2,000 steps and 4 MB of patches (art stored by hash
+  beside it, not counted), with "Save soon" at 80 % and journaling stopping at the cap with the work
+  still on screen; a typical session (a few hundred steps) is far below it, and a cap keeps a
+  forgotten tab from growing a journal without end.
+- **Q13. The site's anchor pin and the ten versions.** On the site the journal's anchor is a
+  version, which must survive the prune until the journal is cleared. **Recommended:** that pin does
+  not count among the owner's ten (it is the system's, held only while unsaved changes wait, and is
+  released by the next save), so a long-unsaved journal never costs the owner a named version.
+- **Q14. What "Restore" offers when the owner declines.** **Recommended:** keep the journal until
+  the first edit replaces it (§3.6), so a mistaken "No" is undone by a reload; the alternative,
+  discarding on "No", is simpler but loses work to one wrong press.

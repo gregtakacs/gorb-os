@@ -221,8 +221,10 @@ T-big-body; `gate_answer_refusal`, `orb_net.c:3283`, does not abort): in `h_gate
   existing stale retry (`pageMember`, `pageproxy.go:762`) calls `pageOpen` where it re-scraped.
 - The hub's session is bound to the hub's address; the browser never sees it (gal7-5 §3, the hub
   rewrites `orb-page.js` with its own per-app credential — unchanged).
-- **Old firmware:** an open answered 403 `forbidden` (an unknown route is `NEVER` on a K2 orb) or
-  404 → fall back to the old scrape (Owner question 5).
+- **Old firmware: no fallback** (owner, 2026-11-22: new firmware comes with a new Orb Manager).
+  An open answered 403 `forbidden` (an unknown route is `NEVER` on a K2 orb) or 404 is refused
+  like any other refusal: the pane shows `editorRefused` with a sentence saying the orb's OS must
+  be updated to open its app pages. The scrape (`pageDialEntry`) is deleted, not kept.
 - An unpaired hub (no `Pairing` for that orb) cannot open: the pane shows `editorRefused`
   (`editor.go:607`) with the orb's sentence. It does not fall back to the scrape.
 
@@ -286,7 +288,7 @@ H = `pageproxy_test.go`, B = the bench on Gold.
 | 24 | peer address unreadable (`peer_ok = false`) | open 503, page requests refused: fail closed | C, G |
 | 25 | `orb_auth_blob_write` after opens | byte-identical to the blob with no opens | C |
 | 26 | core's slug/token parse vs `orb_page_parse_uri`/`_api` over gal5's URI corpus | agree on every URI | P |
-| 27 | hub: open signed, relay works, `page_closed` → one re-open and resend; old firmware → scrape | as stated; the orb's token never in a browser byte | H |
+| 27 | hub: open signed, relay works, `page_closed` → one re-open and resend; old firmware → refused with the update sentence, no scrape | as stated; the orb's token never in a browser byte | H |
 | 28 | orb page: Open button → one signed POST, window navigated; refusal → window closed, sentence shown; `#open=` paired → page; unpaired → pairing line | as stated | S |
 | 29 | DIRAM of the image | not above edd63467's 223379 B (`idf.py size`) | B |
 
@@ -351,7 +353,8 @@ dated line naming this design. Nothing in `apps/`, `apps/sdk/` or any `.orbapp` 
 - **The orb's page** ships inside the firmware, so it always matches.
 - **Orb Manager:** a pre-pa-5 hub against new firmware gets a 302 to `/#open=` from its scrape and
   shows `editorRefused` ("carries no boot token", `pageproxy.go:252`) until it is updated; a pa-5
-  hub against old firmware falls back to the scrape (§3.6). Release the hub with or before the OS.
+  hub against old firmware refuses app pages and says to update the OS (§3.6, no fallback). The hub
+  and the OS ship together in one release.
 - **Third-party scripts** that scraped the entry (none known; #27 is undesigned) stop working by
   design; a signed caller can open a session and use `X-Orb-Page` with no Origin.
 
@@ -362,7 +365,16 @@ dated line naming this design. Nothing in `apps/`, `apps/sdk/` or any `.orbapp` 
 - A per-page "close" button or a list of open sessions in Settings PAIRED.
 - `connect-src` for pages (gal5 §3.6's exfiltration row) is unchanged.
 
-## Owner questions
+## Owner rulings (greg, 2026-11-22)
+
+- **This blocks the release that ships K2 pairing** (the release after v1.9.0).
+- Q1 lifetime: **30 min idle, 12 h max.** Q2 bind to client IP: **yes.** Q3 API keys: **no, persons
+  only.** Q4 bare `/apps/<slug>/`: **302 to `/#open=<slug>`.** Q6 no pairings: **closed.** Q7 table:
+  **16, LRU.**
+- Q5 hub fallback to the scrape: **no.** New firmware comes with a new Orb Manager; the scrape is
+  deleted (§3.6, §9).
+
+## Owner questions (as asked; answered above)
 
 1. **How long does an open page live?** Recommended: **30 min idle, 12 h at most**, both on the
    monotonic clock; every request refreshes idle. A photo session rarely idles 30 minutes; a tab

@@ -29,8 +29,10 @@ the last two hand-built kits were built on 5.4 and their stamps say so.
 | `apps/clock-v1.8.1-app-a.orbapp` | the same clock code re-versioned v1.8.1, signed TEST app-a |
 | `apps/clock-v1.8.0-app-a.orbapp` | the clock as of the `v1.8.0` tag, signed TEST app-a |
 | `orb-manager/orb-manager-{linux-amd64,darwin-arm64,darwin-amd64,windows-amd64}/orb-manager[.exe]` | Orb Manager, version `bench-<short sha>`, with the embedded firmware bundle = the v1.8.5 release-a zip, and the embedded shelf apps signed TEST release-a |
+| `elf/firmware-cable.{elf,map}`, `elf/firmware-cable-a-only.{elf,map}` | the ELF and linker map each cable image was linked from (pass 1's also decodes `wifi/older-v1.8.4-release-a`): `xtensa-esp32s3-elf-addr2line -pfiaC -e elf/firmware-cable.elf <pcs>` turns a bench backtrace into the exact source lines (F26: the 9b kit had no ELF, and a local rebuild decoded to an impossible chain) |
+| `elf/v1.8.5.elf`, `elf/v1.8.6.elf` | the ELF of passes 2 and 3: every `wifi/` image and Orb Manager's embedded bundle. The kit's checks hold each image's `app_elf_sha256` (the `ELF file SHA256` an orb prints at boot) to the sha256 of a file here |
 | `orb-manager/sha256sums.txt`, `sha256sums.txt` | checksums of the Orb Manager binaries, and of every file in the kit |
-| `BUILD.txt` | the source commit, the IDF version (`idf.py --version`), the date, and every image's version stamp |
+| `BUILD.txt` | the source commit, the IDF version (`idf.py --version`), the date, every image's version stamp, and every ELF's sha256 |
 
 ## How a row is made
 

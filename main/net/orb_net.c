@@ -141,6 +141,8 @@ static esp_err_t h_gate(httpd_req_t *req);
 static void gate_boot_hex(char out[33]);   /* §10: both status bodies say which boot */
 static void gate_auth_clear_locked(void);  /* factory reset takes the list with it */
 #include "orb_map_raster.h" /* /api/v1/debug/map_bench, radar-plan R0 */
+#include "orb_frames.h"      /* /api/v1/debug/frames: the clock bench steps' readout */
+#include "orb_frames_core.h"
 #include "orb_glass.h"      /* /status: the glass region (§6.21) */
 #include "orb_ring.h"       /* /status: the OS ring's owner, fraction, effect, on_glass (§64.1) */
 #include "orb_page.h"       /* gal5: the page server's handlers, its gate on every other route */
@@ -7039,6 +7041,42 @@ static esp_err_t h_debug_card_bench(httpd_req_t *req)
     return httpd_resp_sendstr(req, b);
 }
 
+/* GET /api/v1/debug/frames?ms=N — the clock bench steps' readout (docs/specs/
+ * clock-bench-prototypes.md: "the fps holds and p95 moves under 5 %, 60 s after a 10 s
+ * settle"). With ms (1..60000; more is capped to 60000 and the answer says "capped":true)
+ * it opens a window over the frames the display sends to the panel and answers 202 at
+ * once; a window already open answers 409 busy. Without ms it polls: running (left_ms),
+ * done (frames, fps, mean/p50/p95/max frame interval in us, PSRAM free and largest block
+ * after the samples are freed), or idle. The httpd task never sleeps out the window
+ * (card_bench?op=idle does, which is why it stops at 20 s): the caller polls after
+ * poll_after_ms. The samples are a PSRAM block, allocated at the start and freed by the
+ * poll that closes the window (orb_frames.c). */
+static esp_err_t h_debug_frames(httpd_req_t *req)
+{
+    char v[16] = "";
+    EXT_RAM_BSS_ATTR static char b[448];   /* PSRAM: the answer, as the other bench doors */
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "application/json");
+    uint32_t ms = 0;
+    bool capped = false;
+    const int pr = orb_frames_parse_ms(q_param(req, "ms", v, sizeof v) ? v : NULL, &ms, &capped);
+    if (pr == -2) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"ms 1-60000\"}");
+    }
+    if (pr == -1) {
+        orb_frames_poll(b, sizeof b);
+        return httpd_resp_sendstr(req, b);
+    }
+    switch (orb_frames_start(ms, capped, b, sizeof b)) {
+    case ORB_FRAMES_STARTED: httpd_resp_set_status(req, "202 Accepted"); break;
+    case ORB_FRAMES_BUSY:    httpd_resp_set_status(req, "409 Conflict"); break;
+    default:                 httpd_resp_set_status(req, "503 Service Unavailable"); break;
+    }
+    ESP_LOGI(TAG, "debug/frames ms=%u: %s", (unsigned)ms, b);
+    return httpd_resp_sendstr(req, b);
+}
+
 /* GET /api/v1/debug/usb?do=share|stop — the dial's USB disk row, pressed from the bench: share
  * arms the claim and restarts this boot into the reader (owner, 2026-11-19: never a live
  * handover), stop reboots out of an open window (orb_usb_msc.c). */
@@ -10320,7 +10358,8 @@ static esp_err_t net_start_httpd(void)
      * (k2-3) adds the pairing trio, the paired pair, the keys door and the control pair —
      * eight routes; with gal5 and §67.11 beside them (the integration-9 merge) the textual
      * count is 88, so the ceiling moves to 96, where the same one-quiet-404-away reasoning
-     * has always put it. */
+     * has always put it. The clock bench's /api/v1/debug/frames (integration-9b) is the
+     * 89th, under it. */
     cfg.max_uri_handlers  = 96;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
@@ -10511,6 +10550,7 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/debug/heap", .method = HTTP_GET, .handler = h_debug_heap },
         { .uri = "/api/v1/debug/usb",  .method = HTTP_GET,  .handler = h_debug_usb },
         { .uri = "/api/v1/debug/card_bench", .method = HTTP_GET, .handler = h_debug_card_bench },
+        { .uri = "/api/v1/debug/frames", .method = HTTP_GET, .handler = h_debug_frames },
         { .uri = "/api/v1/debug/swap_band", .method = HTTP_GET, .handler = h_debug_swap_band },
 #endif
         /* microSD + themes: the routes under /api/v1/sd are Orb Manager's (the orb's own

@@ -498,7 +498,8 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 	// clock warp the chime tests run under are bench doors too (theme-cache-plan §6), and
 	// so is the USB disk row's press from the bench host (debug/usb, the same section), and
 	// the card's frame-file timing (debug/card_bench, radar frames on the card), and the
-	// swap-band trial (debug/swap_band).
+	// swap-band trial (debug/swap_band), and the clock bench steps' frame-interval window
+	// (debug/frames).
 	// /api/v1/apps/* is the app-route prefix gal5 added (gallery-plan §2.8, docs/specs/gal5-design.md
 	// §2): those routes answer an app's own sandboxed page alone, through the per-boot token in
 	// that page's X-Orb-Page header, so a hub relay could never pass their gate — and must not try.
@@ -518,6 +519,7 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		"/api/v1/debug/live": true, "/api/v1/debug/fill": true, "/api/v1/debug/time": true,
 		"/api/v1/debug/usb": true, "/api/v1/debug/card_bench": true,
 		"/api/v1/debug/swap_band": true, "/api/v1/debug/heap": true, // heap: the memory plan's bench reader
+		"/api/v1/debug/frames": true, // the clock bench steps' frame-interval window
 		// K2's pairing handshake and key creation: the hub runs them itself (pairing.go),
 		// so the key agreement and the key unwrap never pass through a page.
 		"/api/v1/pair/begin": true, "/api/v1/pair/reveal": true, "/api/v1/pair/wait": true,

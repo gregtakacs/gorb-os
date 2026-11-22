@@ -51,6 +51,8 @@ idf_component_register(
         # host-tested by tools/host_wake_test.py, driven by the thin entry in orb_svc.c.
         "app/orb_wake.c"
         "display/display.c"
+        "display/orb_frames_core.c"  # /api/v1/debug/frames, pure (tools/host_frames_test.py)
+        "display/orb_frames.c"       # its window: PSRAM samples, the stamp/close handoff
         # C2 (theme-delta plan §6.2): the boot/install overlay — the one painter
         # that runs with LVGL unarmed, on esp_lcd_panel_draw_bitmap alone.
         "display/orb_boot_overlay.c"

@@ -97,14 +97,35 @@ registered on the hub's mux and on the editor origin with the design scope besid
 `/api/library/keep` (a send) add an unnamed version under the same rule. Numbers are never reused within an entry; the prune and the allocation run under the
 store's lock.
 
-**The site** (owner, 2026-11-22, Q12). A named version on the site is a label plus a pin on one
-of the site's own versions, answered under the same route names under `/studio-api` by orb-os-net.
-`h3-design.md:308` describes the site's prune as "the last 10 versions plus every version an
-undelivered inbox item points at" (pins on top of 10); the ruling is **10 in total, pins
-included**, so that orb-os-net slice reconciles its prune with this rule (inbox pins counting
-among the ten, or kept outside the owner's ten: theirs to settle and say). Until the site answers
-these routes, the Versions panel on the site says "Versions are kept on orb-studio.net's design
-page" and offers nothing.
+**The site must change too** (owner, 2026-11-22: "10 in total, pinned ones included, everywhere
+… I don't want possibly unlimited pins"). orb-os-net today keeps the last 10 versions **plus**
+every pinned one (`h3-design.md:308`: "the last 10 versions plus every version an undelivered
+`InboxItem` points at"; the constant is `src/lib/limits.ts` `VERSIONS_KEPT`, in orb-os-net, as the
+coordinator reports it; not read from this repository). The orb-os-net slice this work already
+asks for (the journal routes and `jrev`, phase-1 §3.6) therefore **also, as a required part**:
+
+- answers the version routes under `/studio-api` with the hub's names (§2's table): a named version
+  is a label plus a pin on one of the site's versions (Q12);
+- prunes to **10 in total, pinned ones included**: a new version drops the oldest unpinned one;
+  when no unpinned one is left, the new version is refused in words ("Every version is pinned:
+  unpin or delete one to keep more") and the save itself still succeeds, as on the hub;
+- counts **every** pin among the ten, the owner's and the system's: a version an undelivered inbox
+  item points at is pinned while it waits (h3's promise, unchanged) and takes one of the ten; a send
+  that would need an eleventh pinned version keeps the design's newest save as the item's version
+  (it is one of the ten already, being the newest);
+- the journal's anchor needs no pin of its own: it is the last save, always the newest version
+  (phase-1 §3.6).
+
+**An existing site design with more than ten versions, pins included,** is left exactly as it is on
+upgrade: **nothing is deleted**. From then on, each new version is made only if, after dropping
+the oldest unpinned ones, the count is ten or fewer; otherwise it is refused in words until the
+owner unpins or deletes down to ten, and the Versions panel says how many are over ("12 versions
+kept, 10 allowed: unpin or delete 2 to keep new ones"). The unpinned extras are pruned by the
+normal rule as new versions arrive, so only a design whose pins alone pass ten ever sees the
+refusal (Owner question 1).
+
+Until the site answers these routes, the Versions panel on the site says "Versions are kept on
+orb-studio.net's design page" and offers nothing.
 
 **The session.** `api.versions(name)`, `api.saveVersion(label)`, `api.openVersion(n)`,
 `api.labelVersion(n, label)`, `api.putVersion(n)`, `api.deleteVersion(n)`; every open goes through
@@ -378,12 +399,14 @@ Y1 and Y4's palette never reach the orb (a recoloured design bakes its new hexes
 
 ## 7. Owner rulings (greg, 2026-11-22)
 
-- **Q11, how many versions:** the same as the site: **10 in total, pinned ones included**, on the
-  hub too (§2: explicit saves and sends make unnamed versions, Save this version a named, pinned
-  one; the oldest unpinned is dropped beyond ten).
+- **Q11, how many versions (final):** **10 in total, pinned ones included, everywhere**, the hub and
+  the site ("I don't want possibly unlimited pins"). On the hub as specced (§2: explicit saves and
+  sends make unnamed versions, Save this version a named, pinned one; the oldest unpinned is
+  dropped beyond ten). The site's prune (last 10 plus pins today) changes to the same rule, as a
+  required part of the orb-os-net slice; an existing design over ten keeps everything and refuses
+  new versions in words until it is back to ten (§2).
 - **Q12, versions on the site:** as recommended: a named version is a label plus a pin on one of
-  the site's versions, answered under the same route names by orb-os-net. Its prune is reconciled
-  with "10 in total" there (§2).
+  the site's versions, answered under the same route names by orb-os-net.
 - **Q13, the preview tuned to the orb (item 23): dropped.** The existing Panel view in the orb's
   colour depth stays as it is; no sliders, no stored tuning.
 - **Q14, your colours (changed):** copy the hex, but **live**: a field picked from a slot
@@ -404,11 +427,15 @@ Y1 and Y4's palette never reach the orb (a recoloured design bakes its new hexes
 - **Q17, the gradient:** as recommended: a two-colour wash over the picture at an angle and a
   strength, not a duotone.
 
+- **Recolour's first ticks and the clock's roles:** as recommended: every field of a role a slot
+  names is ticked, except a field "set on its own" (its colour differs from its role's most common
+  one), which starts unticked; the clock's six roles are dial, print, hands, accent, lume and case
+  (Zion may rename them in the words file).
+
 ## 8. Owner questions (open)
 
-- **Which fields Recolour ticks at first.** **Recommended:** every field of a role a slot names,
-  except a field whose colour differs from the most common colour of its role, which is listed as
-  "set on its own" and left unticked (§5). The alternative, ticking everything, is simpler but
-  relies on the owner reading a long list to protect a colour set by hand.
-- **The clock's six roles** (dial, print, hands, accent, lume, case). **Recommended:** these six, so
-  five slots can cover a design with one role left as it is; Zion may rename them in the words file.
+1. **A site design already over ten versions.** **Recommended:** nothing is deleted on upgrade; the
+   unpinned extras fall away by the normal prune as new versions arrive, and a design whose pins
+   alone pass ten refuses new versions in words until the owner unpins or deletes down to ten (§2).
+   I see no better answer: deleting pinned versions on upgrade would remove what the owner asked to
+   keep, and unpinning them silently would do the same a little later.

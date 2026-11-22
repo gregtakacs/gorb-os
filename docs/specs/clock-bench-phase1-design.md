@@ -103,6 +103,7 @@ watch lives in `apps/clock/editor/`.
 | 3 Work survives a refresh | the journal in `theme@1/session.js` (steps as document patches, the anchor, the replay), the `saved` slot in the top bar, the address naming the entry; the hub's journal store and routes and the `rev` check on a save (`tools/orb-manager`) | nothing new: the clock's document is already `toDoc` (`clock-host.js:350-354`); its upload handles resolve to hashes |
 | 4 Owner words | the kit's own words (`studio@1/words.en.js`), the fit as "✓ Fits on your Orb" with its numbers on a click | the clock's words, its R6/R8 sentences, the engine names as tags |
 | 5 The look through tokens | `ui@1/tokens.css`, one token set for the editors **and Orb Manager's own pages**, light and dark; the literal colours moved to tokens, the radius tokens, the dark-mode switch; Inter and Geist Mono as shared `fonts@1` assets | the clock's own literals (`on()`, `stepOpts`, `clock-host.js` CSS) moved to tokens |
+| Orb Manager's words (Q11) | the lookup moved to `ui@1/words.js`, shared by the hub's page and the editors | — (the hub's own `web/words.en.js`, P1-11) |
 | 6 Three depths | the depth grouping in `Fields`, the data convention, the lint | `clock-depth.js` |
 | 7 The list navigates | `nav: 'list'` in the host contract (steps become shortcuts) | the "For the whole watch" section under Layers, the selection driving the inspector |
 
@@ -157,10 +158,11 @@ sheet in place of today's four choices:
 2. From my designs opens the library list (today's `pick === 'library'` panel, `studio.js:278-292`),
    worded through `hostText` (`studio.js:34`).
 3. Open a file is today's import (§8.1 ruling 5: it lands in the library first).
-4. **The gallery shows the app's templates other than the recommended one, in a random order**,
-   shuffled each time the sheet opens: every current preset (about 18 for the clock, however many
-   there are). My reading of "picked at random from the current presets" is "all of them, shuffled";
-   if greg meant a random handful, it is one number in the host (`gallery: n`).
+4. **The gallery shows a random handful** (owner, 2026-11-22): each time the sheet opens, the
+   host shuffles every current preset other than the recommended one (about 18 for the clock,
+   however many there are) and shows the first **6**, one constant in the host
+   (`START_GALLERY = 6`, the prototype's grid: `.tpls`, `minmax(130px, 1fr)` across its 980 px
+   sheet, about six to a row). An app with six or fewer shows them all, still shuffled.
 5. The empty case is a quiet button in the experts line; Keep what I have closes the sheet (§3.3;
    on the very first start, before any design was chosen, it is not drawn).
 
@@ -424,7 +426,7 @@ screen; Save as a copy is offered). Explicit saves keep P1-8a's `rev` check.
 **Caps.** A journal holds at most 2,000 steps and 4 MB of patches (art is stored by hash beside
 it and not counted). At 80 % the indicator says "Save soon: many unsaved changes"; at the cap
 journaling stops, the work stays on screen with the leave question on, and the indicator asks to
-save (Owner question Q12).
+save (owner, 2026-11-22: as recommended).
 
 **Hub and site.**
 
@@ -432,7 +434,7 @@ save (Owner question Q12).
 |---|---|---|
 | store | `<library root>/designs/<app>/<stem>.journal/`: `journal.json`, `anchor.orbdesign`, `art/<sha256>`; the unsaved slot `designs/<app>/.unsaved.journal/` | the site's design store (orb-os-net) |
 | routes | `GET /api/library/journal?app=&name=` (no `name`: the unsaved slot), `POST /api/library/journal/put?app=&name=&jrev=`, `POST /api/library/journal/clear?app=&name=`; registered on the editor origin beside `/api/design/save` (`designs.go:120`, `editororigin.go:595`) | the same names under `/studio-api` |
-| anchor copy | a copy of the saved file, taken at the journal's first write | the anchor version, pinned until the journal is cleared (Owner question Q13) |
+| anchor copy | a copy of the saved file, taken at the journal's first write | the anchor version: the entry's newest version, which is always within its ten (no version is made without a save, and a save clears the journal); deleting it while a journal waits asks to discard the unsaved changes too |
 | art | `art/<sha256>` beside the journal, moved into the document on save | the site's assets by hash, uploaded once |
 | cleared | by `/api/design/save` and `/api/library/keep` in the same request; by `/api/library/forget` (the entry's journal goes with it) | the site's save, the same rule |
 | reload | `?entry=<name>` / `?unsaved=1` | the design's id / `?unsaved=1` |
@@ -681,7 +683,7 @@ orb-studio.net loads editors only from gorb-os releases (Bench page, "One road t
 | A tokens file with a **selector** (`.st-lr{display:none}`) or `url(` | could hide a control / fetch | the lint fails |
 | A **template table naming a missing template** (in `names` or as `recommend`) | the entry is ignored; a missing `recommend` falls back to today's four choices | the lint fails naming the key |
 | A **preset with no entry** in the table | the engine's own name and blurb | the walk fails naming the preset |
-| The gallery's **shuffle** | every preset but the recommended once, in a new order each open | `headless-host` with a seeded random: all present, none twice, order changes |
+| The gallery's **random handful** | six of the presets other than the recommended, none twice, a new draw each open; all of them when there are six or fewer | `headless-host` with a seeded random: six shown, none twice, none the recommended, the draw changes |
 | A **translation** missing keys, or with a key `en` lacks | the `en` text per missing key, counted / ignored | the lint lists the gaps / fails |
 | A **sentence built from fragments** in code | reads wrong in another language | review; the walk's reword pass shows a fragment as two separate words entries |
 | A **refusal without a code** | its English message inside "Something went wrong: …" | the walk fails naming the refusal |
@@ -727,8 +729,7 @@ above the last release tag). Steps touching `page.html`, `runtime_test.go`'s lis
 fonts also run `make check-hub` and `make check-web` (the site's smoke over the release's
 editors).
 
-**What waits on an open question.** Only the journal's numbers (Q12's caps) and the site's
-anchor pin (Q13); both are constants or the site's, so no step waits on them.
+**What waits on an open question.** Nothing: every question is ruled (§10).
 
 **P1-1 Words plumbing (kit).** `OrbStudio.words(app, locale)` with the `en` fallback and plural
 forms, the strict `.js` data form (§4.1), label objects in `fieldKit`, the grey tag in `FieldRow` and
@@ -794,12 +795,12 @@ refusals; the walk's "every field has a key" and "every refusal has a code" turn
 
 **P1-6 Start with a clock that tells the time.** `PRESETS.plain` and its sound mapping,
 `clock-templates.en.js`, the templates getter, `start: 'plain'`, the host's `recommend` and the
-prototype's start sheet (§3.2: the three cards, the shuffled gallery of every other preset, the
+prototype's start sheet (§3.2: the three cards, the gallery of six presets drawn at random, the
 experts line with Keep what I have), the blank note fixed in every app.
 - `cd apps/clock/editor/_selftest && node headless-test.js host` (the sheet's order and words as
   the prototype's; a press on A plain clock starts editing "Untitled clock" with three hands, the
-  hour print and a fit verdict; the gallery holds every preset but plain once each, shuffled by a
-  seeded random; the empty case in the experts line)
+  hour print and a fit verdict; the gallery holds six presets, never plain, none twice, drawn by a
+  seeded random, and every preset appears across enough draws; the empty case in the experts line)
 - `node headless-test.js sound` (eighteen presets mapped)
 - `cd tools/orb-manager/web/runtime/_selftest && node headless-host.test.js` (an app with no
   `recommend` draws today's four choices in ruling 4's order)
@@ -888,6 +889,42 @@ token test in its final form: one definition, both pages linking it.
   in dark shows dark, and its switch turns the hub light)
 - headless screenshots of the Orbs, Themes and Apps tabs in light and dark for the owner to look at
 
+**P1-11a Orb Manager's words: the plumbing and `index.html`, `tabs.js`** (owner, 2026-11-22,
+Q11). The lookup moves out of `studio.js` into `ui@1/words.js` (kit, no React), which both the
+editor page and the hub's page load (`OrbStudio.words` stays as its alias, so P1-1's callers do
+not change); the hub's own words file `tools/orb-manager/web/words.en.js` (`words:hub@en`, the
+strict shape of §4.1, Zion's to edit like the others) loads in `web/index.html` before `app.js`
+(`index.html:727`); every user-facing string of `index.html` (its static labels and headings,
+given keys in `data-w` attributes the lookup fills at load) and of `tabs.js` moves into it, English
+unchanged, whole sentences, plurals and `Intl` numbers as §4.2 says. The hub's Go tests that read
+the page's prose (`ui_test.go`, `jscheck_test.go`: the captions, the dialogs' words, the prose
+rule) read it through the words file by key.
+- `cd tools/orb-manager && go test ./...` (all of it; the page-prose tests by key; a test that
+  every `data-w` key and every key `tabs.js` asks for is in `words.en.js`)
+- `node tools/orb-manager/web/runtime/_selftest/data-lint.js` (the hub's file passes the same lint)
+- a snapshot as P1-2's: every text the hub's Orbs, Themes and Apps tabs drew before the step,
+  captured from `8ce86ca9` in a headless Chromium (`editors-smoke.js`'s browser), is drawn
+  identically after it
+- `make check-hub`, `make check-web`
+
+**P1-11b Orb Manager's words: `app.js`.** The 5,384-line client's strings moved the same way,
+fragments joined into sentences with placeholders, its status and error lines included; in two
+halves if the diff passes ~1,500 lines (the orb and flash faces, then the themes, apps, Wi-Fi and
+console faces).
+- `cd tools/orb-manager && go test ./...` (including `TestAppJSProseStaysInComments`,
+  `TestThemeCardCaptionsSayWhatTheyDo` and the other prose checks, now by key)
+- the P1-11a snapshot, extended to every face; `make check-hub`, `make check-web`
+
+**P1-11c The hub's answers as codes.** The hub's JSON refusals that the pages show (the `error`
+sentences of `api.go`, `editor.go`, `adopt.go`, `designs.go`, `libentries.go` and the journal and
+version routes) keep their English `error` and gain a `code` and `vars`; the pages render them
+through `words:hub@en`, the same pattern as the baker's refusals (§4.2). Go's plain-text error pages
+(`http.Error`, e.g. `editor.go`'s "…’s editor cannot open: …") stay English for now: they are
+read by people opening a broken link, not by the pages (named, not moved).
+- `cd tools/orb-manager && go test ./...` (a test that every `code` the handlers answer is a key in
+  `words.en.js`; `device_contract_test.go`'s answers unchanged but for the added fields)
+- `make check-hub`, `make check-web`, `make check-editor-origin`
+
 **P2-1 Depth plumbing.** `Fields` with Look, Fine-tune and Watchmaker; `clock-depth.js` with
 every field in Watchmaker except the prototype's Look per pane; the depth lint and the walk's
 depth checks.
@@ -941,8 +978,6 @@ geometry and art bytes fixed through every step.
   pomodoro get their passes later, one app at a time.
 - **Translations:** the words files are structured for them (keys, one file per locale, `en` the
   default) but none is made, and no page picks a locale other than `en` yet.
-- **Orb Manager's own pages' words** (`web/app.js`, `tabs.js`, `index.html`): restyled by P1-10,
-  but their strings are not moved into words files by this spec (Owner question Q11).
 
 ## 10. Owner rulings (greg, 2026-11-22)
 
@@ -980,20 +1015,20 @@ geometry and art bytes fixed through every step.
   saved), named as the prototype names it ("Untitled clock" for the plain clock, else the
   template's name); the design being edited is left exactly as it was (§3.3).
 
+- **Q2, the gallery (refined):** shuffle all the presets and show a random handful each time the
+  sheet opens: six, one constant in the host (§3.2).
+- **Q11, Orb Manager's own wording:** moved into words files now, in this work, in the same
+  structure (keys, a `words:hub@en` locale file, English the default), so it can be adjusted later
+  (P1-11a to P1-11c).
+- **Q12, the journal's caps:** as recommended: 2,000 steps and 4 MB of patches, "Save soon" at 80 %,
+  journaling stopping at the cap with the work still on screen.
+- **Q13, the site's anchor and the ten versions:** as recommended, and simpler than first written:
+  the anchor is the entry's last explicit save, which is always its newest version and so always
+  within the ten (no version is made without a save, and every save clears the journal); no extra
+  pin is needed, and deleting that version while a journal waits asks to discard the unsaved
+  changes too.
+- **Q14, declining Restore:** as recommended: the journal is kept until the first edit replaces it.
+
 ## 11. Owner questions (open)
 
-- **Q11. Orb Manager's own pages' words.** Q7 rules every user-facing string of the editors. The
-  hub's pages (`app.js`, `tabs.js`, `index.html`) are restyled by Q4 but are not editors.
-  **Recommended:** move them into a `words:hub@en` file in their own later slice, with the same
-  lookup and lint, so the whole product can be translated; not in this spec's steps.
-- **Q12. The journal's caps.** **Recommended:** 2,000 steps and 4 MB of patches (art stored by hash
-  beside it, not counted), with "Save soon" at 80 % and journaling stopping at the cap with the work
-  still on screen; a typical session (a few hundred steps) is far below it, and a cap keeps a
-  forgotten tab from growing a journal without end.
-- **Q13. The site's anchor pin and the ten versions.** On the site the journal's anchor is a
-  version, which must survive the prune until the journal is cleared. **Recommended:** that pin does
-  not count among the owner's ten (it is the system's, held only while unsaved changes wait, and is
-  released by the next save), so a long-unsaved journal never costs the owner a named version.
-- **Q14. What "Restore" offers when the owner declines.** **Recommended:** keep the journal until
-  the first edit replaces it (§3.6), so a mistaken "No" is undone by a reload; the alternative,
-  discarding on "No", is simpler but loses work to one wrong press.
+None. Every question this spec raised is ruled in §10.

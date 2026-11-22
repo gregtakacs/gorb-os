@@ -167,6 +167,13 @@ function makeCases(dir) {
       if (h.shows === 'minute') Object.assign(h, { color: 'none', outline: { width: 2, color: '#ffffff' } });
       if (h.shows === 'second') Object.assign(h, { color: '#ff3300' });
     }), 'Parity styled'), { styled: true });
+    // words on a band (clock-text §3): straight words with a cornered plate, aligned to their
+    // start; curved words along the top and the bottom on bands bent along their arcs
+    put('band', await docOf('sectional', (d) => {
+      d.comps.push({ id: 'b1', type: 'flare', host: 'dial', angle: 270, dist: 90, size: 9, icon: 'text', text: 'GORB 21', color: '#ffffff', bg: '#203050', bgW: 3.2, bgH: 1.4, bgR: 6, align: 'start' },
+        { id: 'b2', type: 'flare', host: 'dial', angle: 0, dist: 150, size: 8, icon: 'arctext', text: 'CHRONOMETER', color: '#ffe9b0', bg: '#7a2020', bgR: 7 },
+        { id: 'b3', type: 'flare', host: 'dial', angle: 180, dist: 150, size: 8, icon: 'arctext', text: 'BOTTOM LINE', color: '#ffffff', bg: '#205a30', bgR: 0 });
+    }, 'Parity band'));
     // generated hands (hand-gen step 1): a hollow hour with a tail and a round weight, a straight
     // railway minute with a disc three quarters out, a seconds hand with a diamond weight
     put('gen', await docOf('sectional', (d) => handsOf(d).forEach((h) => {

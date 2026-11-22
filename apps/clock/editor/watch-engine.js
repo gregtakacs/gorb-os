@@ -2399,7 +2399,7 @@
     const fam = (FONTS[f.font] && FONTS[f.font][1]) || SANS, font = (FW[f.weight] || '700') + ' ' + (s * 2).toFixed(1) + 'px ' + fam;
     x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
     if (f.icon === 'arctext') {
-      const R = Math.max(10, Math.hypot(f.x - f.hx, f.y - f.hy)), a0 = Math.atan2(f.x - f.hx, -(f.y - f.hy)), low = Math.cos(a0) < -0.01, sp = (+f.spacing || 0) * s;
+      const { R, a0, low } = arcPlace(f), sp = (+f.spacing || 0) * s;
       x.font = font;
       const ch = [...txt], ws = ch.map((c) => x.measureText(c).width + sp), tot = ws.reduce((a, b) => a + b, 0) - sp;
       let u = -tot / 2;
@@ -2411,7 +2411,7 @@
       return m;
     }
     x.translate(f.x, f.y); x.rotate(f.rot || 0);
-    if (f.icon === 'text' || f.icon === 'datetext') { x.font = font; if (sp0(f)) x.letterSpacing = sp0(f) * s + 'px'; x.fillText(txt, 0, 0); }
+    if (f.icon === 'text' || f.icon === 'datetext') { x.font = font; x.textAlign = ALIGN_CSS[f.align] || 'center'; if (sp0(f)) x.letterSpacing = sp0(f) * s + 'px'; x.fillText(txt, 0, 0); }
     else if (f.icon === 'image') {
       const im = IMAGES[f.img];
       if (im && im.width) { const k = (2 * s) / Math.max(im.width, im.height); x.drawImage(im, (-im.width * k) / 2, (-im.height * k) / 2, im.width * k, im.height * k); }
@@ -2423,6 +2423,42 @@
     return m;
   }
   const sp0 = (f) => +f.spacing || 0;
+  /* Words on a band (owner, 2026-11-21, docs/specs/clock-text-design.md §3). A curved line's
+   * circle: its radius about the centre it bends round, where it sits (clockwise from 12) and
+   * whether it runs along the bottom (anticlockwise, read upright). A straight line's alignment
+   * about its point. The arc line's length is measured as flareMask sets it. */
+  const ALIGN_CSS = { start: 'left', end: 'right', centre: 'center' };
+  const arcPlace = (f) => { const R = Math.max(10, Math.hypot(f.x - f.hx, f.y - f.hy)), a0 = Math.atan2(f.x - f.hx, -(f.y - f.hy)); return { R, a0, low: Math.cos(a0) < -0.01 }; };
+  function arcLength(f, txt) {
+    const s0 = +f.size || 16, s = Math.max(s0, LEGIBLE_PX / 2), fam = (FONTS[f.font] && FONTS[f.font][1]) || SANS, x = cv(4).getContext('2d'), sp = (+f.spacing || 0) * s;
+    x.font = (FW[f.weight] || '700') + ' ' + (s * 2).toFixed(1) + 'px ' + fam;
+    const ws = [...txt].map((c) => x.measureText(c).width + sp);
+    return { tot: ws.reduce((a, b) => a + b, 0) - sp, s };
+  }
+  /* The band's outline, filled white into bx (a canvas the size of the dial). A straight band
+   * is the plate behind the words: its shape, or a rectangle with corners of bgR px when that
+   * is set, moved by the alignment so it stays under the line. A curved band is an annulus
+   * sector behind the arc line: as tall as a straight band, the line's length plus the band's
+   * width margin, its ends rounded by bgR. */
+  function bandPath(bx, f, s) {
+    const w = 2 * s * (+f.bgW || 1.6), hh = 2 * s * (+f.bgH || 1), sh = f.bgShape || 'rect', rr0 = f.bgR == null ? null : Math.max(0, +f.bgR || 0);
+    if (f.icon === 'arctext') {
+      const { R, a0 } = arcPlace(f), { tot } = arcLength(f, String(f.text == null ? 'BRAND' : f.text)), half = (tot / 2 + (w - 2 * s) / 2 + s * 0.5) / R;
+      const bh = hh / 2, r = Math.min(rr0 == null ? 0 : rr0, bh - 0.5, half * R), ri = R - bh + r, ro = R + bh - r, h2 = half - r / R;
+      const ang = (t) => t - Math.PI / 2;            // clockwise from 12 to canvas angle
+      bx.beginPath(); bx.arc(f.hx, f.hy, ro, ang(a0 - h2), ang(a0 + h2)); bx.arc(f.hx, f.hy, Math.max(0.5, ri), ang(a0 + h2), ang(a0 - h2), true); bx.closePath();
+      bx.fill();
+      if (r > 0) { bx.lineJoin = 'round'; bx.lineWidth = 2 * r; bx.strokeStyle = '#fff'; bx.stroke(); }
+      return;
+    }
+    const dx = f.align === 'start' ? w / 2 - s : f.align === 'end' ? -(w / 2 - s) : 0;
+    bx.translate(f.x + (+f.bgX || 0) * s, f.y + (+f.bgY || 0) * s); bx.rotate(f.rot || 0); bx.beginPath();
+    if (rr0 != null && sh !== 'circle') bx.roundRect(dx - w / 2, -hh / 2, w, hh, Math.min(rr0, w / 2, hh / 2));
+    else if (sh === 'circle') bx.arc(dx, 0, Math.max(w, hh) / 2, 0, TAU);
+    else if (sh === 'pill' || sh === 'rounded') { const rr = sh === 'pill' ? Math.min(w, hh) / 2 : Math.min(w, hh) * 0.18; bx.roundRect(dx - w / 2, -hh / 2, w, hh, rr); }
+    else bx.rect(dx - w / 2, -hh / 2, w, hh);
+    bx.fill();
+  }
   function finishMask(ctx, m, st, o) {
     const t = cv(S), tx = t.getContext('2d'); tx.drawImage(m, 0, 0);
     if (o.fill) { tx.globalCompositeOperation = 'source-in'; tx.fillStyle = o.fill; tx.fillRect(0, 0, S, S); }
@@ -2466,13 +2502,9 @@
       const m = f.color === 'none' ? null : flareMask(f, date), st = f.style || 'print', s = +f.size || 16, ht = f.height == null ? 0 : +f.height;
       const auto = !f.color || f.color === 'auto', own = f.icon === 'image' && auto && IMAGES[f.img];
       const col = !auto ? f.color : st === 'lume' ? '#e8f4cf' : en.ink;
-      if (f.bg && f.bg !== 'none' && f.icon !== 'arctext') {
-        const bm = cv(S), bx = bm.getContext('2d'), w = 2 * s * (+f.bgW || 1.6), hh = 2 * s * (+f.bgH || 1), sh = f.bgShape || 'rect';
-        bx.translate(f.x + (+f.bgX || 0) * s, f.y + (+f.bgY || 0) * s); bx.rotate(f.rot || 0); bx.fillStyle = '#fff'; bx.beginPath();
-        if (sh === 'circle') bx.arc(0, 0, Math.max(w, hh) / 2, 0, TAU);
-        else if (sh === 'pill' || sh === 'rounded') { const rr = sh === 'pill' ? Math.min(w, hh) / 2 : Math.min(w, hh) * 0.18; bx.roundRect(-w / 2, -hh / 2, w, hh, rr); }
-        else bx.rect(-w / 2, -hh / 2, w, hh);
-        bx.fill();
+      if (f.bg && f.bg !== 'none') {
+        const bm = cv(S), bx = bm.getContext('2d');
+        bx.fillStyle = '#fff'; bandPath(bx, f, s);
         finishMask(ctx, bm, st === 'applied' || st === 'engraved' ? st : 'print', { fill: f.bg, op: f.opacity == null ? 1 : +f.opacity, height: ht });
       }
       if (f.color === 'none') return;
@@ -5464,7 +5496,7 @@
         if (c.tex != null && (c.style === 'enamel' || !c.style)) delete c.tex;
         if (!(+c.open > 0)) c.open = 0;
       }
-      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none' || c.icon === 'arctext') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
+      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale', 'bgR'].forEach((k) => delete c[k]); if (c.icon === 'arctext') ['bgShape', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.bgR != null && !(isFinite(+c.bgR) && +c.bgR >= 0)) delete c.bgR; else if (c.bgR != null) c.bgR = Math.min(40, Math.round(+c.bgR * 10) / 10); if (!['start', 'end'].includes(c.align) || !['text', 'datetext'].includes(c.icon)) delete c.align; if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
       if (c.type === 'window' && c.shows !== 'custom') { delete c.fmt; delete c.fcase; delete c.fit; }
       if (c.type === 'window' && c.fcase === 'upper') delete c.fcase; if (c.type === 'window') delete c.fit;
       if (c.type === 'window') ['discColor', 'textColor', 'wfont'].forEach((k) => { if (!c[k] || c[k] === 'auto' || c[k] === 'dial') delete c[k]; });

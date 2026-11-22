@@ -619,6 +619,12 @@ setTimeout(() => {
         const g0 = gsp({}), gLong = gsp({ tail: 60 }), gNone = gsp({ tail: 0 }), gW = gsp({ tail: 0, weight: { r: 10, at: 150 } });
         ok(g0.c && g0.c.height > 0 && gLong.c.height - g0.c.height >= 60 - 0.16 * 120 - 1 && gNone.c.height < g0.c.height,
           'Generated with no numbers is a hand, and its tail sets how far the plane runs past the pivot', [g0.c.height, gLong.c.height, gNone.c.height].join(','));
+        // words on a band (clock-text §3): corners and alignment kept when they say something, a curved
+        // line keeps its band
+        const fl = (c) => E.canonDesign({ comps: [Object.assign({ id: 'f1', type: 'flare', host: 'dial', icon: 'text', text: 'X' }, c)] }).comps[0];
+        const b1 = fl({ bg: '#102030', bgR: 55.55, align: 'start' }), b2 = fl({ icon: 'arctext', bg: '#102030', bgR: 4, bgShape: 'pill', align: 'end' }), b3 = fl({ bgR: 4, align: 'centre' });
+        ok(b1.bgR === 40 && b1.align === 'start' && b2.bg === '#102030' && b2.bgR === 4 && !('bgShape' in b2) && !('align' in b2) && !('bgR' in b3) && !('align' in b3),
+          'a band keeps its corners (to 40 px) and a straight line its alignment; a curved line keeps its band, not a plate shape', JSON.stringify([b1, b2, b3]));
         // hollow h cuts out the blade at (1 - h) of its width: 0.4 on a 10 px hand leaves a 6 px cut-out
         const pts = (path) => { const P = []; const x = { moveTo: (a, b) => P.push([a, b]), lineTo: (a, b) => P.push([a, b]), ellipse() {}, closePath() {} }; path(x); return P; };
         const gp = E.genParts({ hollow: 0.4, tail: 30 }, 120, 10), cutAtPivot = Math.max(...pts(gp.cut[0]).filter((q) => Math.abs(q[1]) < 1e-9).map((q) => Math.abs(q[0])));

@@ -4176,18 +4176,20 @@ class Component extends DCLogic {
       }
       if (sel.type === 'flare') {
         selFields.push(Co(sel.icon === 'arctext' ? 'Colour' : 'Foreground', sel.color, set('color'), sel.style === 'applied' ? 'Metal' : 'Dial ink', null, { none: true }));
-        if (sel.icon !== 'arctext') {
-          selFields.push(Co('Background', sel.bg || 'none', (v) => this.setComp(sel.id, { bg: v }), 'None', null, { none: true, noAuto: true }));
-          if (!sel.bg || sel.bg === 'none') selFields.push(Nt('', 'Pick a background colour to add a plate behind the icon; plate shape, size, offset and icon size appear here.'));
-          else {
-            if (sel.color !== 'none') R('Icon size', 'fgScale', 0.2, 2, 0.02, (v) => Math.round(v * 100) + '%', 1);
-            Cx('Plate', 'bgShape', [{ v: 'rect', label: 'Square' }, { v: 'rounded', label: 'Rounded' }, { v: 'pill', label: 'Pill' }, { v: 'circle', label: 'Circle' }], 'rect');
-            R('Plate width', 'bgW', 0.6, 8, 0.05, (v) => v.toFixed(2) + '×', 1.6);
-            R('Plate height', 'bgH', 0.4, 4, 0.05, (v) => v.toFixed(2) + '×', 1);
-            R('Plate offset ←→', 'bgX', -6, 6, 0.05, (v) => v.toFixed(2), 0);
-            R('Plate offset ↑↓', 'bgY', -4, 4, 0.05, (v) => v.toFixed(2), 0);
-          }
+        // words on a band (owner, 2026-11-21): straight words and icons keep their plate; curved
+        // words take a band bent along their arc. Corners in px, and a straight line's alignment
+        const arc = sel.icon === 'arctext', words = sel.icon === 'text' || sel.icon === 'datetext';
+        selFields.push(Co(arc ? 'Band' : 'Background', sel.bg || 'none', (v) => this.setComp(sel.id, { bg: v }), 'None', null, { none: true, noAuto: true }));
+        if (!sel.bg || sel.bg === 'none') selFields.push(Nt('', arc ? 'Pick a colour to lay a band behind the words, bent along their arc.' : 'Pick a background colour to add a plate behind the icon; plate shape, size, offset and icon size appear here.'));
+        else {
+          if (!arc && sel.color !== 'none') R('Icon size', 'fgScale', 0.2, 2, 0.02, (v) => Math.round(v * 100) + '%', 1);
+          if (!arc) Cx('Plate', 'bgShape', [{ v: 'rect', label: 'Square' }, { v: 'rounded', label: 'Rounded' }, { v: 'pill', label: 'Pill' }, { v: 'circle', label: 'Circle' }], 'rect');
+          R(arc ? 'Band margin' : 'Plate width', 'bgW', 0.6, 8, 0.05, (v) => v.toFixed(2) + '×', 1.6);
+          R(arc ? 'Band height' : 'Plate height', 'bgH', 0.4, 4, 0.05, (v) => v.toFixed(2) + '×', 1);
+          if (sel.bgShape !== 'circle' || arc) R('Corners', 'bgR', 0, 40, 0.5, (v) => (v ? v + 'px' : 'square'), 0);
+          if (!arc) { R('Plate offset ←→', 'bgX', -6, 6, 0.05, (v) => v.toFixed(2), 0); R('Plate offset ↑↓', 'bgY', -4, 4, 0.05, (v) => v.toFixed(2), 0); }
         }
+        if (words) Cx('Align', 'align', [{ v: 'start', label: 'Start' }, { v: 'centre', label: 'Centre' }, { v: 'end', label: 'End' }], 'centre');
         R('Height', 'height', -2, 3, 0.05, (v) => (v < 0 ? 'sunk ' + (-v).toFixed(2) : v === 0 ? 'flush' : 'raised ' + v.toFixed(2)), 0);
         R('Opacity', 'opacity', 0.1, 1, 0.05, (v) => Math.round(v * 100) + '%', 1);
       }

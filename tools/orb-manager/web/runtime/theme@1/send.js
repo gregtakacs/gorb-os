@@ -51,7 +51,7 @@
       ? raw.api : (kind === 'web' ? '/studio-api' : '/api');
     var send = typeof raw.send === 'boolean' ? raw.send : kind === 'hub';
     var files = typeof raw.files === 'boolean' ? raw.files : kind === 'hub';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true });
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub' });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };

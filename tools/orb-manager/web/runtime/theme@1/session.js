@@ -7,8 +7,11 @@
  *   - the library (K10): the app's entries on the hub, one per name — a draft, a theme,
  *     or a theme with unsent changes — saved, opened at their newest design, discarded or
  *     forgotten, and Rebake all for themes baked in a format the orb no longer reads. The
- *     hub's disk is the store (K9): nothing depends on this browser, there is no autosave,
- *     and a reload starts from a preset or a library entry;
+ *     hub's disk is the store (K9): nothing depends on this browser;
+ *   - the autosave journal (clock-bench-phase1-design §3.6): the undo steps since the last
+ *     explicit save, kept in the library's store (never this browser) and replayed onto that
+ *     save after a reload, the replayed steps the undo stack — under a host whose GorbHost
+ *     says `journal` (the hub's always does); elsewhere the top bar says to save;
  *   - what the hub serves: whether this editor is newer than the app on the orb, said
  *     before a send, and a note when a design opened was made by an older editor;
  *   - the design document's envelope (format, schema, app, app version, made), the
@@ -72,7 +75,7 @@
       ? raw.api : (kind === 'web' ? '/studio-api' : '/api');
     var send = typeof raw.send === 'boolean' ? raw.send : kind === 'hub';
     var files = typeof raw.files === 'boolean' ? raw.files : kind === 'hub';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true });
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub' });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };
@@ -249,6 +252,7 @@
       try { j = await r.json(); } catch (e) { j = null; }
       if (!r.ok || !j || j.ok === false) {
         var x = new Error((j && j.error) || OrbTheme.hostText('the hub answered ' + r.status, 'the server answered ' + r.status));
+        x.status = r.status; x.refusal = j && typeof j === 'object' ? j : {};
         if (j && j.updated && typeof j.updated === 'object' && !Array.isArray(j.updated) &&
           typeof j.updated.version === 'string' && VER.test(j.updated.version)) x.updated = { version: j.updated.version };
         throw x;
@@ -352,9 +356,15 @@
     api.track = function () {
       if (!host.ready()) return;
       var cur = api.snapOf(host.state());
-      if (!api.snap) { api.snap = cur; return; }
+      if (!api.snap) {
+        api.snap = cur;
+        // the design just put on screen is the journal's base: taken once the app holds it
+        if (jn && !jn.base) { var J = jn; clearTimeout(J.baseT); J.baseT = setTimeout(function () { jTakeBase(J); }, 0); jTouch(); }
+        return;
+      }
       if (api.snapSame(cur, api.snap)) return;
       var now = Date.now();
+      jTouch(api.restoring ? null : 'edit');
       if (api.restoring) api.restoring = false;
       else {
         if (now - api.snapAt > burstMs() || !api.undoStack.length) { api.undoStack.push(api.snap); if (api.undoStack.length > undoMax()) api.undoStack.shift(); }
@@ -363,17 +373,29 @@
       api.snap = cur; api.snapAt = now;
     };
     // a design opened or picked up is where the session's history starts (the first update adopts it)
-    api.restart = function () { api.snap = null; api.undoStack = []; api.redoStack = []; };
-    var restore = function (snap, text) { api.restoring = true; api.snapAt = 0; host.restore(snap, text); };
+    // o: {from: 'template:<key>' | 'blank'} for a fresh design, whose journal is the app's unsaved
+    // slot; without it the design opened keeps no journal until its opener anchors one
+    api.restart = function (o) {
+      api.snap = null; api.undoStack = []; api.redoStack = [];
+      if (o && typeof o.from === 'string') jBegin({ from: /^(blank|template:[A-Za-z0-9_.-]{1,64})$/.test(o.from) ? o.from : 'blank' });
+      else jDrop();
+    };
+    // a replayed step's document is opened through the app's own apply (P1-8c), a snapshot restored
+    var restore = function (snap, text) {
+      if (snap && snap[J_MARK]) { restoreMarked(snap, text); return; }
+      api.restoring = true; api.snapAt = 0; host.restore(snap, text);
+    };
     api.undo = function () {
       if (!api.undoStack.length) { say('Nothing to undo'); return; }
       var prev = api.undoStack.pop(); api.redoStack.push(api.snap || api.snapOf(host.state()));
       restore(prev, 'Undone' + (api.undoStack.length ? '' : ' — back to where this session started'));
+      jTouch('undo');
     };
     api.redo = function () {
       if (!api.redoStack.length) { say('Nothing to redo'); return; }
       var next = api.redoStack.pop(); api.undoStack.push(api.snap || api.snapOf(host.state()));
       restore(next, 'Redone');
+      jTouch('redo');
     };
 
     /* ---- the library (K10): the app's entries on the hub, one per name. The list is fetched
@@ -403,6 +425,12 @@
       if (flags.assets) { body = JSON.parse(JSON.stringify(body)); fresh = await refify(body); }
       var u = OrbTheme.hostUrl('/design/save') + app() + '&name=' + encodeURIComponent(name);
       if (flags.designIds) u += asNew || !api.opened || !api.opened.id ? '&saveAs=1' : '&id=' + encodeURIComponent(api.opened.id);
+      // P1-8a: a save over the entry this design continues names its stamp, so a save made
+      // elsewhere since is refused rather than overwritten; a save of the unsaved new design
+      // ends the unsaved slot's journal in the same request
+      var keeps = jn && !jn.dead && jallowed && jstore === 'yes', saveAs = asNew || (flags.designIds && (!api.opened || !api.opened.id));
+      if (keeps && jn.name === name && jn.rev && !saveAs) u += '&rev=' + jn.rev;
+      if (keeps && !jn.name) u += '&unsaved=1';
       var data = await hubJson(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       // the site answers a renamed Save as a Save As: from now on this is that design
       if (flags.designIds && data && typeof data.design === 'string' && data.design) api.opened = { id: data.design, name: name };
@@ -593,8 +621,13 @@
         return true;
       }
       if (bad) { if (!quiet) say('Not saved: ' + bad); return false; }
-      try { await saveDraft(entry.name, entry.doc, extrasOf(entry), asNew); }
+      var saved, wasSlot = !!jn && !jn.dead && !jn.name;
+      try { saved = await saveDraft(entry.name, entry.doc, extrasOf(entry), asNew); }
       catch (e) {
+        if (e && e.status === 409 && e.refusal && Object.prototype.hasOwnProperty.call(e.refusal, 'at')) {
+          say('Not saved: \u201c' + entry.name + '\u201d was saved elsewhere since you opened it — save it under another name to keep yours, or open it again from the library');
+          return false;
+        }
         // a site's stale refusal is the one that costs nothing: hand the design to the new editor
         var to = OrbTheme.hostInfo().kind === 'web' && e && e.updated ? e.updated.version : null;
         if (!to) { say('Not saved: ' + err(e)); return false; }
@@ -604,6 +637,7 @@
         return false;
       }
       await api.libraryRefresh();
+      await jSaved(entry.name, saved, wasSlot);
       if (quiet) return true;
       var e = api.libraryEntry(entry.name);
       say('Saved “' + entry.name + '” to the library' + (e && e.state === 'changed'
@@ -617,14 +651,28 @@
     var designOf = async function (nm, from) {
       var u = OrbTheme.hostUrl('/library/design') + app() + '&name=' + encodeURIComponent(nm) + (from ? '&from=' + from : '') + (OrbTheme.hostInfo().assets ? '&refs=1' : '');
       var r = await fetch(u);
-      var o = null; try { o = await r.json(); } catch (e) { o = null; }
+      var o = null;
+      lastDesignHash = '';
+      if (typeof r.arrayBuffer === 'function') {
+        try {
+          var raw = new Uint8Array(await r.arrayBuffer());
+          lastDesignHash = await shaHex(raw);
+          o = JSON.parse(new TextDecoder().decode(raw));
+        } catch (e) { o = null; }
+      } else { try { o = await r.json(); } catch (e) { o = null; } }
       if (!r.ok || !o || o.format !== 'wc-design') throw new Error((o && o.error) || OrbTheme.hostText('the hub has no design for “' + nm + '”', 'the server has no design for “' + nm + '”'));
       if (OrbTheme.hostInfo().assets) o = await inflate(o, null);
       return o;
     };
+    // the sha256 of the bytes the last design read came as: the journal's docHash for that entry
+    var lastDesignHash = '';
     api.openEntry = async function (nm) {
       opening('Opening “' + nm + '” from the library…');
-      try { return await openEntry(nm); } finally { opening(null); }
+      var r;
+      try { r = await openEntry(nm); } finally { opening(null); }
+      // the journal's offer comes once the cover is down: it is a question to answer
+      if (r) await jEntryOpened(nm, lastDesignHash);
+      return r;
     };
     var openEntry = async function (nm) {
       if (!api.hubOrb()) { say(offHub); return false; }
@@ -701,7 +749,793 @@
       var o = stash.opened;
       api.opened = o && typeof o === 'object' && typeof o.id === 'string' && /^[A-Za-z0-9_-]{22}$/.test(o.id) && typeof o.name === 'string' ? o : null;
       say(api.slug() + "'s editor was updated to " + api.version() + ': your design is back as you left it. Save it again to keep it');
+      if (jallowed && jstore !== 'yes') jBegin({ from: 'blank' });   // the top bar: Save to keep your work
       return true;
+    };
+
+    /* ---- the journal (clock-bench-phase1-design §3.6, P1-8b and P1-8c): work survives a
+     * refresh. The undo steps made since the design's last explicit save, each recorded as a
+     * pure patch over the design document (canonical JSON, art by hash), anchored to that save
+     * and kept in the library's store — the hub's disk, or the site's design store — never in
+     * this browser (K9 as amended 2026-11-22). One journal per entry, one "unsaved new design"
+     * slot per app. A reload reads it back and offers to replay the steps onto the save; the
+     * replayed steps become the undo stack. Nothing here is a save: only Save to library and
+     * Send make an entry, a version or a bake, and each of them clears the journal.
+     *
+     * A step's document is what the app's content(true) answers, every picture and sound in it
+     * (a base64 data URL the art-by-hash rule accepts) replaced by `orb-asset:<sha256>`, so the
+     * patches carry no art and the bytes go to the store once, by hash. Steps are found by
+     * comparing documents when a burst settles, so the journal is right about what is on screen
+     * whatever the app's history did; an undo or redo walks the journal's own line back and
+     * forward when it lands on a document the line holds. */
+
+    // every sentence the journal says, in one place (the words files take them over, P1-2)
+    var JW = {
+      saved: 'Saved',
+      kept: 'Unsaved changes kept',
+      keeping: 'Keeping your changes…',
+      failing: OrbTheme.hostText('Unsaved changes not kept: the hub can’t be reached — keep this page open',
+        'Unsaved changes not kept: the site can’t be reached — keep this page open'),
+      failingTip: 'Press to try again now',
+      keptAgain: 'Kept again',
+      soon: 'Save soon: many unsaved changes',
+      cap: 'Too many unsaved changes to keep: Save to library',
+      noStore: 'Save to keep your work',
+      noStoreTip: 'This page cannot keep unsaved changes: Save to library keeps your design',
+      other: function (n) { return n ? '“' + n + '” is being changed in another window' : 'Your unsaved new design is being changed in another window'; },
+      otherTip: 'Your changes stay on this page: Save to library under another name keeps a copy',
+      gone: function (n) { return '“' + n + '” is no longer in the library: Save to library to keep your work'; },
+      moved: function (n) { return '“' + n + '” was saved elsewhere: Save to library under another name to keep your changes'; },
+      refused: function (why) { return 'Unsaved changes not kept: ' + why; },
+      stale: 'This editor was updated: Save to library to keep your work',
+      steps: function (n) { return n + ' step' + (n === 1 ? '' : 's'); },
+      clock: function (at) { var d = new Date(at); return (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); },
+      restoreTitle: 'Restore your unsaved changes?',
+      restoreBody: function (n, at) { return 'Restore your unsaved changes (' + JW.steps(n) + ', last at ' + JW.clock(at) + ')'; },
+      restore: 'Restore', notNow: 'Not now',
+      partialBody: function (k, n, why) { return 'Step ' + (k + 1) + ' of ' + n + ' could not be replayed: ' + why + '. The ' + JW.steps(k) + ' before it can be restored.'; },
+      restoreSome: function (k) { return 'Restore ' + JW.steps(k); },
+      elsewhereTitle: 'Saved elsewhere',
+      elsewhereBody: function (n, k) { return '“' + n + '” was saved elsewhere after these ' + JW.steps(k) + ' were made'; },
+      asNew: 'Open them as a new design', discard: 'Discard them',
+      newerTitle: 'Made by a newer editor',
+      newer: function (s, mine) { return 'Your unsaved changes were made by a newer editor (design schema ' + s + '); this editor reads schema ' + mine + ' — update the app to restore them. They are kept.'; },
+      damagedTitle: 'Unsaved changes',
+      damaged: function (why) { return 'Your unsaved changes could not be read (' + why + ')'; },
+      replaceTitle: 'Replace your unsaved new design?',
+      replaceBody: function (n) { return 'Your unsaved new design (' + JW.steps(n) + ') will be replaced.'; },
+      saveIt: 'Save it to the library', replaceIt: 'Replace it', cancel: 'Cancel',
+      restored: function (n) { return 'Restored your unsaved changes (' + JW.steps(n) + '): Undo walks back through them'; },
+      restoredNew: function (n) { return 'Opened your unsaved changes (' + JW.steps(n) + ') as a new design'; },
+      discarded: 'Discarded the unsaved changes',
+      undoRestored: 'Undoing a restored step…',
+      undoneRestored: 'Undone',
+      copyName: function (n) { return n + ' (unsaved changes)'; },
+      carry: function (n, from, at) { return 'Carry on with your unsaved new design (' + JW.steps(n) + (from ? ', ' + from : '') + ', ' + JW.clock(at) + ')'; },
+      fromJournal: 'your unsaved changes',
+      noBase: 'the design it starts from is not the one recorded',
+      notNext: 'it does not follow the step before it',
+      noPath: 'it names a part of the design that is not there',
+      noArt: 'a picture or sound it uses is not in the store',
+      notAfter: 'it did not come out as it was recorded',
+      notStep: 'it is not a step',
+    };
+
+    var J_STEPS = 2000, J_PATCH = 4 << 20, J_SOON = 0.8, J_BIG = 2 << 20;
+    var J_QUIET = 2000, J_QUIET_BIG = 5000, J_MAX_WAIT = 15000, J_RETRY = [5000, 15000, 60000];
+    var J_MARK = '__orbJournalDoc';
+    var REF = /^orb-asset:([0-9a-f]{64})$/;
+    var jn = null;              // the journal of the design on screen, or null: this design keeps none
+    var jallowed = false;       // boot decided this page keeps journals at all
+    var jstore = 'unknown';     // 'yes' (the host has the store), 'none' (it does not answer it), 'unknown'
+    var jslot = null;           // the unsaved slot as boot (or the last look) read it: {jrev, steps, at, anchor}
+    var jpay = new Map();       // every picture and sound this page has seen: sha256 -> {prefix, size, pay}
+    var artSeen = new Map();    // a data URL -> its {hex, prefix, size, pay}, or null: hashing one costs once
+
+    // the document's canonical text: keys sorted, what JSON drops dropped, the same in every browser
+    var canon = function (v) {
+      if (v === null || typeof v !== 'object') return JSON.stringify(v);
+      if (Array.isArray(v)) return '[' + v.map(function (x) { return x === undefined || typeof x === 'function' ? 'null' : canon(x); }).join(',') + ']';
+      var ks = Object.keys(v).filter(function (k) { return v[k] !== undefined && typeof v[k] !== 'function'; }).sort();
+      return '{' + ks.map(function (k) { return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';
+    };
+    var hashText = async function (t) { return shaHex(new TextEncoder().encode(t)); };
+    var jclone = function (v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); };
+    var own = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
+    var deepEq = function (a, b) {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+      var ka = Object.keys(a), kb = Object.keys(b);
+      if (ka.length !== kb.length) return false;
+      for (var i = 0; i < ka.length; i++) if (!own(b, ka[i]) || !deepEq(a[ka[i]], b[ka[i]])) return false;
+      return true;
+    };
+    // the strings of a JSON value, each with where it sits, for the art walks
+    var eachString = function (v, fn) {
+      if (Array.isArray(v)) { for (var i = 0; i < v.length; i++) { if (typeof v[i] === 'string') fn(v, i, v[i]); else eachString(v[i], fn); } }
+      else if (v && typeof v === 'object') { for (var k in v) { if (!own(v, k)) continue; if (typeof v[k] === 'string') fn(v, k, v[k]); else eachString(v[k], fn); } }
+    };
+    var refsIn = function (v, into) {
+      var take = function (s) { var m = REF.exec(s); if (m) into.add(m[1]); };
+      if (typeof v === 'string') take(v); else eachString(v, function (o, k, s) { take(s); });
+      return into;
+    };
+    // the art in a document out, by hash: in place; the hashes it used come back
+    var unart = async function (doc) {
+      var found = [];
+      eachString(doc, function (o, k, s) { if (s.length > 600 && s.slice(0, 5) === 'data:') found.push([o, k, s]); });
+      for (var i = 0; i < found.length; i++) {
+        var s = found[i][2], r;
+        if (artSeen.has(s)) r = artSeen.get(s);
+        else {
+          var a = assetOf(s);
+          r = a ? { hex: await shaHex(a.bytes), prefix: a.prefix, size: a.bytes.length, pay: s.slice(s.indexOf(',') + 1) } : null;
+          if (artSeen.size >= 64) artSeen.delete(artSeen.keys().next().value);
+          artSeen.set(s, r);
+        }
+        if (!r) continue;
+        if (!jpay.has(r.hex)) jpay.set(r.hex, { prefix: r.prefix, size: r.size, pay: r.pay });
+        found[i][0][found[i][1]] = 'orb-asset:' + r.hex;
+      }
+      return doc;
+    };
+    // and back in: a ref to art this page does not hold throws, naming it
+    var reart = function (doc) {
+      var d = jclone(doc);
+      eachString(d, function (o, k, s) {
+        var m = REF.exec(s); if (!m) return;
+        var a = jpay.get(m[1]);
+        if (!a) throw new Error(JW.noArt);
+        o[k] = a.prefix + ',' + a.pay;
+      });
+      return d;
+    };
+    // what is on screen, as a journal document: {doc, text, hash}
+    var capture = async function () {
+      var doc = await unart(jclone(await host.content(true)) || {});
+      var text = canon(doc);
+      return { doc: doc, text: text, hash: await hashText(text) };
+    };
+
+    /* the patches: JSON pointers (RFC 6901), add / remove / replace, deterministic both ways */
+    var ptr = function (k) { return '/' + String(k).replace(/~/g, '~0').replace(/\//g, '~1'); };
+    var diff = function (a, b, p, out) {
+      if (deepEq(a, b)) return out;
+      var ao = !!a && typeof a === 'object', bo = !!b && typeof b === 'object';
+      if (ao && bo && Array.isArray(a) === Array.isArray(b)) {
+        if (Array.isArray(a)) {
+          var n = Math.min(a.length, b.length), i;
+          for (i = 0; i < n; i++) diff(a[i], b[i], p + '/' + i, out);
+          for (i = a.length - 1; i >= n; i--) out.push({ op: 'remove', path: p + '/' + i });
+          for (i = n; i < b.length; i++) out.push({ op: 'add', path: p + '/' + i, value: jclone(b[i]) });
+          return out;
+        }
+        Object.keys(a).sort().forEach(function (k) { if (!own(b, k)) out.push({ op: 'remove', path: p + ptr(k) }); });
+        Object.keys(b).sort().forEach(function (k) {
+          if (!own(a, k)) out.push({ op: 'add', path: p + ptr(k), value: jclone(b[k]) });
+          else diff(a[k], b[k], p + ptr(k), out);
+        });
+        return out;
+      }
+      out.push({ op: 'replace', path: p, value: jclone(b) });
+      return out;
+    };
+    var patchOf = function (a, b) {
+      var ops = diff(a, b, '', []);
+      // a change that touches most of the document is one replace of it
+      return ops.length > 2000 ? [{ op: 'replace', path: '', value: jclone(b) }] : ops;
+    };
+    var BAD_SEG = { '__proto__': 1, 'constructor': 1, 'prototype': 1 };
+    var segsOf = function (p) {
+      if (p === '') return [];
+      if (typeof p !== 'string' || p.charAt(0) !== '/' || p.length > 20000) throw new Error(JW.noPath);
+      var segs = p.slice(1).split('/');
+      if (segs.length > 64) throw new Error(JW.noPath);
+      return segs.map(function (s) {
+        if (/~(?![01])/.test(s)) throw new Error(JW.noPath);
+        var u = s.replace(/~1/g, '/').replace(/~0/g, '~');
+        if (own(BAD_SEG, u)) throw new Error(JW.noPath);
+        return u;
+      });
+    };
+    // a step's ops onto a document: a new document, or a throw naming why it does not apply
+    var applyOps = function (doc, ops) {
+      if (!Array.isArray(ops) || !ops.length) throw new Error(JW.notStep);
+      var d = jclone(doc);
+      for (var i = 0; i < ops.length; i++) {
+        var op = ops[i];
+        if (!op || typeof op !== 'object' || (op.op !== 'add' && op.op !== 'remove' && op.op !== 'replace')) throw new Error(JW.notStep);
+        if (op.op !== 'remove' && !own(op, 'value')) throw new Error(JW.notStep);
+        var s = segsOf(op.path);
+        if (!s.length) { if (op.op !== 'replace') throw new Error(JW.noPath); d = jclone(op.value); continue; }
+        var parent = d;
+        for (var j = 0; j < s.length - 1; j++) {
+          var k = s[j];
+          if (Array.isArray(parent)) { if (!/^(0|[1-9][0-9]*)$/.test(k) || +k >= parent.length) throw new Error(JW.noPath); parent = parent[+k]; }
+          else if (parent && typeof parent === 'object' && own(parent, k)) parent = parent[k];
+          else throw new Error(JW.noPath);
+          if (!parent || typeof parent !== 'object') throw new Error(JW.noPath);
+        }
+        var last = s[s.length - 1];
+        if (Array.isArray(parent)) {
+          if (!/^(0|[1-9][0-9]*)$/.test(last)) throw new Error(JW.noPath);
+          var ix = +last;
+          if (op.op === 'add') { if (ix > parent.length) throw new Error(JW.noPath); parent.splice(ix, 0, jclone(op.value)); }
+          else { if (ix >= parent.length) throw new Error(JW.noPath); if (op.op === 'remove') parent.splice(ix, 1); else parent[ix] = jclone(op.value); }
+        } else if (parent && typeof parent === 'object') {
+          var has = own(parent, last);
+          if (op.op === 'add' ? has : !has) throw new Error(JW.noPath);
+          if (op.op === 'remove') delete parent[last]; else parent[last] = jclone(op.value);
+        } else throw new Error(JW.noPath);
+      }
+      return d;
+    };
+    api.journalPatch = { canon: canon, diff: patchOf, apply: applyOps };
+
+    /* the store's doors: {status, data, error, code, extra} and never a throw */
+    var jurl = function (op, name, extra) {
+      return OrbTheme.hostUrl('/library/journal' + (op ? '/' + op : '')) + app() + (name ? '&name=' + encodeURIComponent(name) : '') + (extra || '');
+    };
+    var jcall = async function (u, opts) {
+      var r = null, j = null;
+      try { r = await fetch(u, opts); } catch (e) { return { status: 0, error: err(e) }; }
+      try { j = await r.json(); } catch (e) { j = null; }
+      var out = { status: r.status, ok: !!r.ok && !!j && j.ok === true, data: j && j.data, error: (j && j.error) || '', code: (j && j.code) || '', j: j || {} };
+      if (j && j.updated && typeof j.updated === 'object' && typeof j.updated.version === 'string' && VER.test(j.updated.version)) out.updated = j.updated.version;
+      return out;
+    };
+    var jget = function (name, head) { return jcall(jurl('', name, head ? '&head=1' : ''), { cache: 'no-store' }); };
+    var jclear = function (name) { return jcall(jurl('clear', name), { method: 'POST' }); };
+    // a slot as the store answers it (the site's shape, the hub's too): {jrev, steps, at, from}
+    // or null when the answer is not one; `from` is the journal's start, when it came along
+    var headOf = function (d) {
+      if (!d || typeof d !== 'object' || !Number.isInteger(d.jrev) || d.jrev < 0) return null;
+      var jj = d.journal && typeof d.journal === 'object' ? d.journal : null;
+      var steps = Number.isInteger(d.steps) && d.steps >= 0 ? d.steps : jj && Array.isArray(jj.steps) ? jj.steps.length : 0;
+      return { jrev: d.jrev, steps: steps, at: +d.at || (jj && +jj.at) || 0, from: jj && jj.anchor && typeof jj.anchor.from === 'string' ? jj.anchor.from : '' };
+    };
+    api.unsavedSlot = function () { return jallowed && jstore === 'yes' && jslot && jslot.steps > 0 ? jslot : null; };
+    // the start screen's line for it; `from` the name of the start it came from, when the app knows one
+    api.carryLabel = function (from) { var s = api.unsavedSlot(); return s ? JW.carry(s.steps, from, s.at) : ''; };
+
+    /* ---- the journal of the design on screen */
+    var jNew = function (o) {
+      return { name: o.name || '', from: o.from, rev: o.rev || 0, docHash: o.docHash || '', jrev: o.jrev || 0,
+        appVersion: o.appVersion || api.version(), schema: o.schema || host.schema(),
+        base: null, baseHash: '', head: null, headHash: '', headSize: 0, steps: [], sizes: [], redo: [], patch: 0,
+        held: new Set(), ver: 0, written: 0, firstAt: 0, writeT: 0, settleT: 0, baseT: 0, retryT: 0, writing: false, again: false,
+        failing: 0, stopped: null, pend: [], chain: Promise.resolve(), pristine: true, truncated: false, nostore: jstore === 'none',
+        anchorDoc: o.anchorDoc || null, addressed: false, clearAfter: o.clearAfter || null, lastAt: 0, missingRetry: false };
+    };
+    var jDrop = function () {
+      if (!jn) return;
+      clearTimeout(jn.writeT); clearTimeout(jn.settleT); clearTimeout(jn.baseT); clearTimeout(jn.retryT);
+      jn.dead = true; jn = null;
+    };
+    // a new journal for the design just put on screen: an entry's ({name, rev, docHash, from}) or
+    // the unsaved slot's ({from: 'template:<key>' | 'blank'}: the starts both stores take)
+    var jBegin = function (o) {
+      jDrop();
+      if (!jallowed) { host.set({}); return null; }
+      jn = jNew(o);
+      if (!jn.name && jslot && !o.jrev) jn.jrev = jslot.jrev;   // its first write replaces the slot (asked first)
+      host.set({});
+      return jn;
+    };
+    api.journal = function () { return jn; };
+    // the slot's state for the top bar: {text, tip, warn, on} or null when this design keeps none
+    api.journalStatus = function () {
+      var J = jn;
+      if (!J || J.dead) return null;
+      if (J.nostore) return { text: JW.noStore, tip: JW.noStoreTip, warn: false };
+      if (J.stopped) return { text: J.stopped.text, tip: J.stopped.tip || '', warn: true };
+      if (J.capped) return { text: JW.cap, tip: '', warn: true };
+      if (J.failing) return { text: JW.failing, tip: JW.failingTip, warn: true, on: function () { jFlush(true); } };
+      if (J.steps.length >= J_STEPS * J_SOON || J.patch >= J_PATCH * J_SOON) return { text: JW.soon, tip: JW.steps(J.steps.length), warn: true };
+      if (J.writing || J.ver !== J.written) return { text: JW.keeping, tip: '' };
+      if (!J.steps.length) return { text: JW.saved, tip: '' };
+      return { text: J.keptAgain ? JW.keptAgain : JW.kept, tip: JW.steps(J.steps.length) };
+    };
+    // the leave question: while a write is pending or failing, or the work is past what is kept
+    api.journalUnkept = function () {
+      var J = jn;
+      return !!J && !J.dead && !J.nostore && (J.ver !== J.written || J.writing || !!J.failing || !!J.capped || !!J.stopped);
+    };
+    var jSay = function () { host.set({}); };
+    var jQueue = function (J, fn) {
+      J.chain = J.chain.then(function () { if (!J.dead && jn === J) return fn(); }).catch(function (e) { /* a capture that failed waits for the next */ });
+      return J.chain;
+    };
+    // the design the journal starts on: the first capture after it is put on screen
+    var jTakeBase = function (J) {
+      return jQueue(J, async function () {
+        if (J.base) return;
+        var c = await capture();
+        if (J.base) return;
+        J.base = c.doc; J.baseHash = c.hash; J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length;
+      });
+    };
+    var hashAt = function (J, p) { return p === 0 ? J.baseHash : J.steps[p - 1].after; };
+    var jDirty = function (J) {
+      J.ver++;
+      if (!J.firstAt) J.firstAt = Date.now();
+      J.keptAgain = false;
+      jSchedule(J);
+      jSay();
+    };
+    // one settle: what is on screen against the journal's head, after a burst closed or an undo
+    var jSettle = function (J) {
+      return jQueue(J, async function () {
+        var pend = J.pend; J.pend = [];
+        var c = await capture();
+        if (!J.base) { J.base = c.doc; J.baseHash = c.hash; J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length; return; }
+        // the restore's own settle, unless the owner already moved on (then it is a step like any)
+        if (pend.length && pend.every(function (x) { return x === 'amend'; })) {
+          // a restore landed: the app may hold the replayed document in its own words
+          if (c.hash === J.headHash) return;
+          if (J.steps.length) {
+            var st = J.steps[J.steps.length - 1];
+            st.ops = patchOf(J.prevDoc || J.base, c.doc); st.after = c.hash;
+            if (!st.ops.length) st.ops = [{ op: 'replace', path: '', value: jclone(c.doc) }];
+            var sz = JSON.stringify(st.ops).length;
+            J.patch += sz - J.sizes[J.sizes.length - 1]; J.sizes[J.sizes.length - 1] = sz;
+          } else { J.base = c.doc; J.baseHash = c.hash; }
+          J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length;
+          jDirty(J);
+          return;
+        }
+        if (c.hash === J.headHash) return;
+        // no step since the design was put on screen: the app settled it, and that is the base
+        if (!api.undoStack.length && J.pristine && !J.steps.length) {
+          J.base = c.doc; J.baseHash = c.hash; J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length;
+          return;
+        }
+        var edited = pend.indexOf('edit') >= 0;
+        if (!edited && pend.indexOf('undo') >= 0) {
+          for (var p = J.steps.length - 1; p >= 0; p--) {
+            if (hashAt(J, p) !== c.hash) continue;
+            var cut = J.steps.splice(p), cs = J.sizes.splice(p);
+            J.redo = J.redo.concat(cut.reverse().map(function (s, i) { return { st: s, size: cs[cs.length - 1 - i] }; }));
+            J.patch = J.sizes.reduce(function (a, b) { return a + b; }, 0);
+            J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length;
+            jDirty(J);
+            return;
+          }
+        }
+        if (!edited && pend.indexOf('redo') >= 0 && J.redo.length) {
+          var walk = [], h = J.headHash;
+          for (var q = J.redo.length - 1; q >= 0; q--) {
+            var r = J.redo[q];
+            if (r.st.before !== h) break;
+            walk.push(r); h = r.st.after;
+            if (h === c.hash) {
+              J.redo.length = q;
+              walk.forEach(function (w) { J.steps.push(w.st); J.sizes.push(w.size); J.patch += w.size; });
+              J.steps.forEach(function (s, i) { s.n = i + 1; });
+              J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length;
+              jDirty(J);
+              return;
+            }
+          }
+        }
+        // a new step: the line from the anchor grows, and what was undone off it goes
+        J.pristine = false;
+        if (J.steps.length >= J_STEPS || J.patch >= J_PATCH) { J.capped = true; jSay(); return; }
+        var ops = patchOf(J.head, c.doc);
+        if (!ops.length) return;
+        var size = JSON.stringify(ops).length;
+        if (J.steps.length + 1 > J_STEPS || J.patch + size > J_PATCH) { J.capped = true; jSay(); return; }
+        J.redo = [];
+        J.prevDoc = J.head;
+        J.steps.push({ n: J.steps.length + 1, at: Date.now(), before: J.headHash, after: c.hash, ops: ops });
+        J.sizes.push(size); J.patch += size;
+        J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length; J.lastAt = Date.now();
+        J.capped = false;
+        jAddress(J);
+        jDirty(J);
+      });
+    };
+    // called by track, undo and redo: a settle once the burst is over
+    var jTouch = function (what) {
+      var J = jn;
+      if (!J || J.dead) return;
+      if (what) J.pend.push(what);
+      clearTimeout(J.settleT);
+      J.settleT = setTimeout(function () { jSettle(J); }, Math.max(0, burstMs()) + 60);
+    };
+
+    /* ---- writes: debounced, one in flight, the whole journal each time */
+    var jSchedule = function (J) {
+      if (J.nostore || J.stopped || J.dead) return;
+      clearTimeout(J.writeT);
+      // a new step while a write is failing tries again at once (the ladder goes on if it fails)
+      if (J.failing && J.retryT) { clearTimeout(J.retryT); J.retryT = 0; J.writeT = setTimeout(function () { jFlush(false, J); }, 0); return; }
+      var quiet = J.headSize > J_BIG ? J_QUIET_BIG : J_QUIET;
+      var due = Math.min(Date.now() + quiet, (J.firstAt || Date.now()) + J_MAX_WAIT);
+      J.writeT = setTimeout(function () { jFlush(false); }, Math.max(0, due - Date.now()));
+    };
+    var jBody = function (J) {
+      var used = refsIn(J.base, new Set());
+      J.steps.forEach(function (s) { s.ops.forEach(function (o) { if (own(o, 'value')) refsIn(o.value, used); }); });
+      var art = {}, upload = {};
+      used.forEach(function (h) {
+        var a = jpay.get(h); if (!a) return;
+        art[h] = { prefix: a.prefix, size: a.size };
+        if (!J.held.has(h)) upload[h] = a.pay;
+      });
+      // the body is the journal (the site's shape); the hub alone takes art bytes, as `upload`
+      var put = { format: 'orb-journal', v: 1, app: api.slug(),
+        anchor: { name: J.name, rev: J.rev, docHash: J.docHash, from: J.from, appVersion: J.appVersion, schema: J.schema, baseHash: J.baseHash },
+        base: J.base, steps: J.steps, art: art, at: J.lastAt || Date.now() };
+      // an unsaved design's journal carries the design it started from, on every write
+      if (!J.name) put.anchorDoc = J.anchorDoc || Object.assign({ format: 'wc-design', schema: J.schema, app: api.slug(), appVersion: J.appVersion }, J.base);
+      if (OrbTheme.hostInfo().kind === 'hub' && Object.keys(upload).length) put.upload = upload;
+      return { text: JSON.stringify(put), uploaded: OrbTheme.hostInfo().kind === 'hub' ? Object.keys(upload) : [] };
+    };
+    var jFlush = async function (now, J) {
+      J = J || jn;
+      if (!J || J.dead || J.nostore || J.stopped || !J.base) return;
+      if (J.writing) { J.again = true; return; }
+      if (J.ver === J.written) return;
+      if (now) { clearTimeout(J.retryT); J.retryT = 0; }
+      clearTimeout(J.writeT);
+      J.writing = true; jSay();
+      var ver = J.ver, b = jBody(J);
+      var r = await jcall(jurl('put', J.name, '&jrev=' + J.jrev), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b.text, keepalive: b.text.length < 60000 });
+      J.writing = false;
+      if (J.dead) return;
+      if (r.ok && r.data && Number.isInteger(r.data.jrev)) {
+        J.jrev = r.data.jrev; J.written = ver; J.firstAt = J.ver === ver ? 0 : Date.now();
+        b.uploaded.forEach(function (h) { J.held.add(h); });
+        if (J.failing) { J.keptAgain = true; say(JW.keptAgain); }
+        J.failing = 0; clearTimeout(J.retryT); J.retryT = 0; J.missingRetry = false;
+        if (!J.name) jslot = { jrev: J.jrev, steps: J.steps.length, at: J.lastAt, from: J.from };
+        if (J.clearAfter) { var nm = J.clearAfter; J.clearAfter = null; jclear(nm); }
+        if (J.again || J.ver !== J.written) { J.again = false; jSchedule(J); }
+        jSay();
+        return;
+      }
+      J.again = false;
+      if (r.status === 400 && r.code === 'missing-art' && !J.missingRetry) { J.missingRetry = true; J.held.clear(); jFlush(true, J); return; }
+      if (r.updated) { J.stopped = { text: JW.stale }; jSay(); return; }
+      if (r.status === 409) {
+        // told apart by what the refusal carries, as both hosts answer it: the jrev that stands
+        // (another window), the entry's rev (a save made since), else the entry is gone
+        J.stopped = own(r.j, 'jrev') ? { text: JW.other(J.name), tip: JW.otherTip } : own(r.j, 'rev') ? { text: JW.moved(J.name) } : { text: JW.gone(J.name) };
+        say(J.stopped.text); jSay(); return;
+      }
+      if (r.status === 413 || r.status === 403 || r.status === 400 || r.status === 401) {
+        J.stopped = { text: JW.refused(r.error || OrbTheme.hostText('the hub answered ', 'the server answered ') + r.status) };
+        if (r.status === 413) J.capped = true;
+        say(J.stopped.text); jSay(); return;
+      }
+      // no answer, or one that may change: keep the work on screen and try again
+      J.failing++;
+      var wait = J_RETRY[Math.min(J.failing - 1, J_RETRY.length - 1)];
+      clearTimeout(J.retryT);
+      J.retryT = setTimeout(function () { J.retryT = 0; jFlush(false, J); }, wait);
+      jSay();
+    };
+    api.journalFlush = function () { return jFlush(true); };
+
+    // the address names what a reload reopens (K10's boot door): ?entry=<name>, or ?unsaved=1
+    var jAddress = function (J) {
+      if (J.addressed || OrbTheme.hostInfo().kind !== 'hub') return;
+      var h = root.history, L = root.location;
+      if (!h || typeof h.replaceState !== 'function' || !L) return;
+      try {
+        var q = new URLSearchParams(L.search);
+        ['entry', 'unsaved', 'theme', 'src', 'orb'].forEach(function (k) { q.delete(k); });
+        if (J.name) q.set('entry', J.name); else q.set('unsaved', '1');
+        h.replaceState(h.state, '', L.pathname + '?' + q.toString());
+        J.addressed = true;
+      } catch (e) { /* an address this page cannot set */ }
+    };
+
+    /* ---- the offers: the host's sheet when it has one, else the session's own */
+    api.offer = function (o) {
+      if (typeof host.offer === 'function') return Promise.resolve(host.offer(o));
+      return domOffer(o);
+    };
+    function domOffer(o) {
+      return new Promise(function (res) {
+        var d = root && root.document;
+        if (!d || typeof d.createElement !== 'function' || typeof d.addEventListener !== 'function' || !d.body) { res(null); return; }
+        var box = d.createElement('div'), card = d.createElement('div'), title = d.createElement('div'), body = d.createElement('div'), foot = d.createElement('div');
+        var done = function (v) { d.removeEventListener('keydown', onKey, true); if (box.parentNode) box.parentNode.removeChild(box); res(v); };
+        var onKey = function (ev) { if (ev.key === 'Escape') { ev.preventDefault(); done(null); } };
+        box.className = 'st-modal st-journal'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', o.title || '');
+        title.className = 'st-mtitle'; title.textContent = o.title || '';
+        body.className = 'st-mbody'; body.textContent = o.body || '';
+        foot.className = 'st-mfoot';
+        (o.buttons || []).forEach(function (b) {
+          var el = d.createElement('button');
+          if (b.primary) el.className = 'ui-primary';
+          el.textContent = b.label; el.setAttribute('data-offer', b.value);
+          el.onclick = function () { done(b.value); };
+          foot.appendChild(el);
+        });
+        card.appendChild(title); card.appendChild(body); card.appendChild(foot); box.appendChild(card);
+        d.addEventListener('keydown', onKey, true);
+        d.body.appendChild(box);
+      });
+    }
+
+    /* ---- the replay (P1-8c): base and steps, each step's hashes checked, stopped at the last good */
+    // a stored journal's starting document, when it carries one that is a design
+    var jAnchorDocOf = function (Jd) { var a = Jd && Jd.anchorDoc; return a && typeof a === 'object' && !Array.isArray(a) && a.format === 'wc-design' ? a : null; };
+    var jReplay = async function (J, art) {
+      var out = { docs: [], good: 0, total: Array.isArray(J.steps) ? J.steps.length : 0, why: null, art: art || {} };
+      Object.keys(art || {}).forEach(function (h) {
+        var x = J.art && J.art[h];
+        if (!/^[0-9a-f]{64}$/.test(h) || !x || typeof x.prefix !== 'string' || typeof art[h] !== 'string') return;
+        if (!jpay.has(h)) jpay.set(h, { prefix: x.prefix, size: x.size, pay: art[h], check: true });
+      });
+      var held = async function (v) {
+        var need = Array.from(refsIn(v, new Set()));
+        for (var i = 0; i < need.length; i++) {
+          var a = jpay.get(need[i]);
+          if (!a) return false;
+          if (a.check) { var bytes; try { bytes = unb64(a.pay); } catch (e) { jpay.delete(need[i]); return false; } if (await shaHex(bytes) !== need[i]) { jpay.delete(need[i]); return false; } a.check = false; }
+        }
+        return true;
+      };
+      var base = J.base;
+      if (!base || typeof base !== 'object' || Array.isArray(base) || await hashText(canon(base)) !== J.anchor.baseHash) { out.why = JW.noBase; return out; }
+      if (!await held(base)) { out.why = JW.noArt; return out; }
+      out.docs.push(base);
+      var cur = base, prev = J.anchor.baseHash;
+      for (var i = 0; i < out.total; i++) {
+        var st = J.steps[i];
+        if (!st || typeof st !== 'object' || st.n !== i + 1 || typeof st.before !== 'string' || typeof st.after !== 'string') { out.why = JW.notStep; break; }
+        if (st.before !== prev) { out.why = JW.notNext; break; }
+        var next;
+        try { next = applyOps(cur, st.ops); } catch (e) { out.why = e && e.message ? e.message : JW.noPath; break; }
+        if (!next || typeof next !== 'object' || Array.isArray(next)) { out.why = JW.notStep; break; }
+        var vals = st.ops.filter(function (o) { return own(o, 'value'); }).map(function (o) { return o.value; });
+        if (!await held(vals)) { out.why = JW.noArt; break; }
+        if (await hashText(canon(next)) !== st.after) { out.why = JW.notAfter; break; }
+        out.docs.push(next); out.good = i + 1; cur = next; prev = st.after;
+      }
+      return out;
+    };
+    // a journal document into the editor, in the schema it was recorded in: the session's own
+    // check and migration walk take it to this editor's (ruling 12)
+    var jOpenDoc = function (doc, schema, appVersion) {
+      var full;
+      try { full = reart(doc); } catch (e) { return err(e); }
+      return api.apply(Object.assign({ format: 'wc-design', schema: schema, app: api.slug(), appVersion: appVersion }, full), JW.fromJournal);
+    };
+    // a replayed document in this editor's schema, as the journal records documents
+    var ENV = ['format', 'schema', 'app', 'appVersion', 'made', 'saved'];
+    var jMigrated = function (doc, schema, appVersion) {
+      if (schema === host.schema()) return doc;
+      var m = api.migrate(Object.assign({ format: 'wc-design', schema: schema, app: api.slug(), appVersion: appVersion }, jclone(doc)));
+      if (!m.doc) throw new Error(m.why);
+      var d = jclone(m.doc); ENV.forEach(function (k) { delete d[k]; });
+      return d;
+    };
+    /* the replayed steps put on screen and made this design's journal and its undo stack:
+     * `o` is {name, rev, docHash, from, jrev, clearAfter} for the journal they continue */
+    var jRestore = async function (Jd, rep, upto, o) {
+      var docs = rep.docs.slice(0, upto + 1), sch = Jd.anchor.schema, ver = Jd.anchor.appVersion;
+      try { docs = docs.map(function (d) { return jMigrated(d, sch, ver); }); } catch (e) { say('Could not restore your unsaved changes: ' + err(e)); return false; }
+      var why = jOpenDoc(docs[docs.length - 1], host.schema(), api.version());
+      if (why) { say('Could not restore your unsaved changes: ' + why); return false; }
+      api.restart();
+      var J = jBegin(o);
+      if (!J) return true;
+      var hashes = [];
+      for (var i = 0; i < docs.length; i++) hashes.push(await hashText(canon(docs[i])));
+      J.base = docs[0]; J.baseHash = hashes[0];
+      for (var k = 1; k < docs.length; k++) {
+        var ops = sch === host.schema() && k <= Jd.steps.length ? Jd.steps[k - 1].ops : patchOf(docs[k - 1], docs[k]);
+        if (!ops.length) ops = [{ op: 'replace', path: '', value: jclone(docs[k]) }];
+        var size = JSON.stringify(ops).length;
+        J.steps.push({ n: k, at: Jd.steps[k - 1] && +Jd.steps[k - 1].at || Date.now(), before: hashes[k - 1], after: hashes[k], ops: ops });
+        J.sizes.push(size); J.patch += size;
+      }
+      J.head = docs[docs.length - 1]; J.headHash = hashes[hashes.length - 1]; J.headSize = canon(J.head).length;
+      J.prevDoc = docs.length > 1 ? docs[docs.length - 2] : null;
+      J.lastAt = +Jd.at || Date.now();
+      J.pristine = false;
+      J.truncated = upto > undoMax();
+      // the held art is the store's: what it handed back, under the journal this continues
+      if (o.name === Jd.anchor.name && !o.fresh) Object.keys(rep.art || {}).forEach(function (h) { J.held.add(h); });
+      // what changed in the replay (a migration, a shortened journal, another slot) is written
+      var same = o.name === Jd.anchor.name && !o.fresh && upto === rep.total && sch === host.schema() && ver === api.version();
+      J.appVersion = api.version(); J.schema = host.schema();
+      if (!same) jDirty(J);
+      // the undo stack: the replayed documents, newest last, the oldest beyond the cap dropped
+      api.undoStack = docs.slice(Math.max(0, docs.length - 1 - undoMax()), docs.length - 1).map(function (d) { var m = {}; m[J_MARK] = d; return m; });
+      api.redoStack = [];
+      J.pend.push('amend');
+      jTouch();
+      jAddress(J);
+      return true;
+    };
+    // an undo or redo onto a replayed step's document: opened through the app's own apply
+    var restoreMarked = function (m, text) {
+      say(JW.undoRestored);
+      api.restoring = true; api.snapAt = 0;
+      var why = jOpenDoc(m[J_MARK], host.schema(), api.version());
+      if (why) { api.restoring = false; say('Could not undo: ' + why); return false; }
+      say(text);
+      return true;
+    };
+
+    /* ---- coming back: what the store holds for the design just opened, and the offer */
+    var jRead = async function (name) {
+      var g = await jget(name, false);
+      var head = g.ok ? headOf(g.data) : null;
+      if (!head) return { none: true, g: g };
+      var an = g.data.anchor && typeof g.data.anchor === 'object' ? g.data.anchor : null;
+      if (g.data.damaged) return { damaged: String(g.data.damaged), head: head };
+      var raw = g.data.journal;
+      if (!raw) return { empty: true, head: head, entry: an };
+      if (typeof raw !== 'object' || raw.format !== 'orb-journal' || raw.v !== 1 || raw.app !== api.slug() || !raw.anchor || typeof raw.anchor !== 'object' ||
+        !Array.isArray(raw.steps) || !Number.isInteger(raw.anchor.schema)) return { damaged: JW.notStep, head: head };
+      return { journal: raw, art: g.data.art && typeof g.data.art === 'object' ? g.data.art : {}, head: head, entry: an };
+    };
+    // whether a fresh start has a question to ask: the unsaved slot held steps when last read
+    api.freshNeedsAsk = function () { return jallowed && jstore === 'yes' && !!jslot && jslot.steps > 0; };
+    // before a fresh design replaces the unsaved slot's steps: true to go on
+    api.beforeFresh = async function (o) {
+      if (!jallowed || jstore !== 'yes') return true;
+      var g = await jget('', true);
+      if (g.ok && g.data) jslot = headOf(g.data);
+      if (!jslot || !jslot.steps) return true;
+      var onScreen = jn && !jn.name && !jn.dead && jn.jrev === jslot.jrev;
+      var b = [{ label: JW.cancel, value: 'cancel' }, { label: JW.replaceIt, value: 'replace', primary: !onScreen }];
+      if (onScreen && o && typeof o.save === 'function') b.splice(1, 0, { label: JW.saveIt, value: 'save', primary: true });
+      var v = await api.offer({ title: JW.replaceTitle, body: JW.replaceBody(jslot.steps), buttons: b });
+      if (v === 'save') return !!(await o.save());
+      return v === 'replace';
+    };
+    // ?unsaved=1, and the start screen's Carry on: the slot's steps replayed as the design on screen
+    api.carryOn = async function (ask) {
+      if (!jallowed || jstore !== 'yes') return false;
+      var rd = await jRead('');
+      if (rd.none || rd.empty) return false;
+      if (rd.damaged) { await jDamaged('', rd.damaged); return false; }
+      if (rd.head) jslot = rd.head;
+      var Jd = rd.journal;
+      if (Jd.anchor.schema > host.schema()) { await api.offer({ title: JW.newerTitle, body: JW.newer(Jd.anchor.schema, host.schema()), buttons: [{ label: 'OK', value: 'ok', primary: true }] }); say(JW.newer(Jd.anchor.schema, host.schema())); return false; }
+      var rep = await jReplay(Jd, rd.art);
+      if (ask) {
+        var v = await api.offer(rep.why
+          ? { title: JW.restoreTitle, body: JW.partialBody(rep.good, rep.total, rep.why), buttons: [{ label: JW.discard, value: 'discard' }, { label: JW.notNow, value: 'no' }].concat(rep.good ? [{ label: JW.restoreSome(rep.good), value: 'restore', primary: true }] : []) }
+          : { title: JW.restoreTitle, body: JW.restoreBody(rep.total, Jd.at || rd.head.at), buttons: [{ label: JW.notNow, value: 'no' }, { label: JW.restore, value: 'restore', primary: true }] });
+        if (v === 'discard') { var cl = await jclear(''); jslot = cl.ok && cl.data && Number.isInteger(cl.data.jrev) ? { jrev: cl.data.jrev, steps: 0, at: 0, from: '' } : null; say(JW.discarded); return false; }
+        if (v !== 'restore') {
+          // declined: the start it came from, the steps kept until the first edit replaces them
+          if (rep.docs.length && !jOpenDoc(rep.docs[0], Jd.anchor.schema, Jd.anchor.appVersion)) { api.restart(); jBegin({ from: Jd.anchor.from, jrev: rd.head.jrev, anchorDoc: jAnchorDocOf(Jd) }); return true; }
+          return false;
+        }
+      }
+      if (!rep.good && rep.why) { say('Could not restore your unsaved changes: step 1 ' + rep.why); return false; }
+      var okd = await jRestore(Jd, rep, rep.good, { from: Jd.anchor.from, jrev: rd.head.jrev, anchorDoc: jAnchorDocOf(Jd) });
+      if (okd) say(JW.restored(rep.good));
+      return okd;
+    };
+    var jDamaged = async function (name, why) {
+      var v = await api.offer({ title: JW.damagedTitle, body: JW.damaged(why), buttons: [{ label: JW.notNow, value: 'no' }, { label: JW.discard, value: 'discard', primary: true }] });
+      if (v === 'discard') {
+        var cl = await jclear(name), nj = cl.ok && cl.data && Number.isInteger(cl.data.jrev) ? cl.data.jrev : 0;
+        if (!name) jslot = { jrev: nj, steps: 0, at: 0, from: '' };
+        if (jn && jn.name === name) jn.jrev = nj;
+        say(JW.discarded);
+      }
+      else say(JW.damaged(why));
+      return v;
+    };
+    // after an entry opens: anchor its journal, and offer what the store kept for it
+    var jEntryOpened = async function (nm, docHash) {
+      if (!jallowed) return;
+      var ent = api.libraryEntry(nm);
+      var rev = ent ? (ent.draft ? +ent.draft.at : ent.theme ? +ent.theme.at : +ent.at) || 0 : 0;
+      var from = ent && ent.state === 'theme' ? 'theme' : 'draft';
+      var mine = { name: nm, rev: rev, docHash: docHash || '', from: from };
+      if (jstore !== 'yes' || !rev || !docHash) { jBegin(mine); return; }
+      var rd = await jRead(nm);
+      if (rd.none) { jBegin(mine); return; }
+      if (rd.damaged) { jBegin(Object.assign(mine, { jrev: rd.head.jrev })); await jDamaged(nm, rd.damaged); return; }
+      if (rd.empty) { jBegin(Object.assign(mine, { jrev: rd.head.jrev })); return; }
+      var Jd = rd.journal, A = Jd.anchor;
+      mine.jrev = rd.head.jrev;
+      if (!rd.head.steps || !Jd.steps.length) { jBegin(mine); return; }
+      if (A.schema > host.schema()) {
+        // kept and said: this page does not write over it
+        var J0 = jBegin(mine); if (J0) J0.stopped = { text: JW.newer(A.schema, host.schema()) };
+        say(JW.newer(A.schema, host.schema())); jSay();
+        return;
+      }
+      var rep = await jReplay(Jd, rd.art);
+      // the anchor: this exact save — its stamp, and (where the store says it) its bytes' hash
+      var stored = rd.entry && typeof rd.entry.docHash === 'string' ? rd.entry.docHash : docHash;
+      var matches = A.rev === rev && A.docHash === docHash && stored === docHash;
+      var b, body;
+      if (matches) {
+        body = rep.why ? JW.partialBody(rep.good, rep.total, rep.why) : JW.restoreBody(rep.total, Jd.at || rd.head.at);
+        b = [{ label: JW.notNow, value: 'no' }];
+        if (rep.why) b.unshift({ label: JW.discard, value: 'discard' });
+        if (rep.why && rep.good) b.push({ label: JW.asNew, value: 'new' });
+        if (rep.good) b.push({ label: rep.why ? JW.restoreSome(rep.good) : JW.restore, value: 'restore', primary: true });
+      } else {
+        body = JW.elsewhereBody(nm, rep.total) + (rep.why ? '. ' + JW.partialBody(rep.good, rep.total, rep.why) : '');
+        b = [{ label: JW.notNow, value: 'no' }, { label: JW.discard, value: 'discard' }];
+        if (rep.good) b.push({ label: JW.asNew, value: 'new', primary: true });
+      }
+      jBegin(mine);
+      var v = await api.offer({ title: matches ? JW.restoreTitle : JW.elsewhereTitle, body: body, buttons: b });
+      if (v === 'restore' && matches && rep.good) {
+        if (await jRestore(Jd, rep, rep.good, mine)) say(JW.restored(rep.good));
+      } else if (v === 'new' && rep.good) {
+        if (!await api.beforeFresh()) return;
+        var okd = await jRestore(Jd, rep, rep.good, { from: 'blank', fresh: true, jrev: jslot ? jslot.jrev : 0, clearAfter: nm });
+        if (okd) {
+          if (typeof host.rename === 'function') host.rename(JW.copyName(nm));
+          say(JW.restoredNew(rep.good));
+        }
+      } else if (v === 'discard') {
+        var cl = await jclear(nm);
+        if (jn && jn.name === nm) jn.jrev = cl.ok && cl.data && Number.isInteger(cl.data.jrev) ? cl.data.jrev : jn.jrev + 1;
+        say(JW.discarded);
+      }
+      // declined: the saved entry on screen, its journal kept until the first edit replaces it
+    };
+    // an explicit save (or a send's first step) made the design this entry's newest save
+    // (the save door ended its journal, and the unsaved slot's when it said unsaved=1)
+    var jSaved = async function (name, data, wasSlot) {
+      if (!jallowed) return;
+      var J = jBegin({ name: name, rev: data && Number.isInteger(data.rev) ? data.rev : 0, docHash: data && typeof data.docHash === 'string' ? data.docHash : '', from: 'draft' });
+      if (!J) return;
+      J.pristine = false;
+      jTakeBase(J);
+      if (wasSlot) jslot = jslot ? { jrev: jslot.jrev + 1, steps: 0, at: 0, from: '' } : null;
+      if (J.nostore) return;
+      // the jrev the ended journal moved on to, and (on a host that says it) the saved bytes' hash
+      var g = await jget(name, true);
+      if (J.dead) return;
+      var h = g.ok ? headOf(g.data) : null, an = g.ok && g.data && g.data.anchor;
+      if (h) J.jrev = h.jrev;
+      if (an && typeof an.docHash === 'string' && HEXRE.test(an.docHash) && (!J.rev || an.rev === J.rev)) J.docHash = an.docHash;
+      if (an && Number.isInteger(an.rev) && !J.rev) J.rev = an.rev;
+      if (!J.rev || !HEXRE.test(J.docHash)) J.nostore = true;   // an anchor this page cannot name: Save to keep your work
+      jSay();
+    };
+    var HEXRE = /^[0-9a-f]{64}$/;
+    // after a send: the theme the hub kept folded the draft, so the entry stands at a new save
+    api.reanchor = async function () {
+      var J = jn;
+      if (!J || J.dead || !J.name || jstore !== 'yes') return false;
+      var g = await jget(J.name, true);
+      if (J.dead || !g.ok || !g.data || !g.data.anchor) return false;
+      var e = g.data.anchor;
+      if (!Number.isInteger(e.rev) || e.rev === J.rev) return false;
+      J.rev = e.rev; J.from = 'theme';
+      if (typeof e.docHash === 'string' && HEXRE.test(e.docHash)) J.docHash = e.docHash;
+      var h = headOf(g.data); J.jrev = h ? h.jrev : J.jrev; J.held.clear();
+      if (J.steps.length) jDirty(J); else { J.written = J.ver; }
+      jSay();
+      return true;
+    };
+    // boot: does this page keep journals, and does its host have the store
+    var jBoot = async function (q) {
+      jallowed = !!api.hubOrb() && !sharedOf(q) && !importOf(q) && !(q && q.get('rebake') === '1') &&
+        typeof root.GorbRunner !== 'function' && host.journal !== false;
+      if (!jallowed) return;
+      // the host says whether it keeps journals (GorbHost's journal flag; the hub always does)
+      jstore = OrbTheme.hostInfo().journal ? 'yes' : 'none';
+      if (jstore !== 'yes') return;
+      var g = await jget('', false);
+      if (g.ok) jslot = headOf(g.data);
+      if (typeof root.addEventListener === 'function') {
+        root.addEventListener('beforeunload', function (e) { if (api.journalUnkept()) { e.preventDefault(); e.returnValue = ''; return ''; } });
+        root.addEventListener('pagehide', function () { if (jn && jn.ver !== jn.written) jFlush(true); });
+      }
+      var d = root.document;
+      if (d && typeof d.addEventListener === 'function') d.addEventListener('visibilitychange', function () { if (d.visibilityState === 'hidden' && jn && jn.ver !== jn.written) jFlush(true); });
     };
 
     /* ---- boot: drop the browser's old autosave; under the hub, move any My designs this
@@ -730,6 +1564,7 @@
         if (moved === left.length) { try { root.localStorage.removeItem(api.mineKey()); } catch (e) { /* no storage */ } }
       }
       await api.libraryRefresh();
+      await jBoot(qs);
       if (OrbTheme.hostInfo().kind !== 'web') try {
         var src = await hubJson(OrbTheme.hostUrl('/editor/source') + '?ip=' + encodeURIComponent(hub.ip) + '&slug=' + encodeURIComponent(hub.slug));
         // an orb behind the hub keeps its own editor, so its bakes are ones its app reads
@@ -746,6 +1581,8 @@
         var entry = q && q.get('entry');
         if (entry) await api.openEntry(entry);
         else if (q && q.get('rebake') === '1') await api.rebakeAll();
+        // ?unsaved=1: the app's unsaved new design, its steps offered back
+        else if (q && q.get('unsaved') === '1' && !q.get('theme')) await api.carryOn(true);
       }
       return true;
     };
@@ -824,8 +1661,18 @@
      * design file is saved as a draft, as it came. o: {nameOf(doc), thumb(doc), confirm(name)}:
      * the theme's name in a design, its picture, and whether to replace an entry of that name. */
     // the opening cover goes up only after the replace question: over it, the question cannot be answered
+    var jImported = null;
     api.importFile = async function (file, o) {
-      try { return await importFile(file, o || {}); } finally { opening(null); }
+      var r;
+      jImported = null;
+      try { r = await importFile(file, o || {}); } finally { opening(null); }
+      // the journal of the entry the import filed: its anchor is what the library now serves
+      if (r && jImported && jallowed) {
+        var nm = jImported, g = jstore === 'yes' ? await jget(nm, true) : null, an = g && g.ok && g.data && g.data.anchor;
+        if (an && Number.isInteger(an.rev) && typeof an.docHash === 'string') jBegin({ name: nm, rev: an.rev, docHash: an.docHash, from: 'draft', jrev: headOf(g.data) ? headOf(g.data).jrev : 0 });
+        else { jBegin({ name: nm, from: 'draft' }); if (jn) jn.nostore = true; }
+      }
+      return r;
     };
     var importFile = async function (file, o) {
       var G = root.GorbBake, bytes, text = null, theme = false;
@@ -858,11 +1705,22 @@
       api.restart();
       say('Imported “' + name + '” into the library' + (theme ? ' as a theme' : ' as a draft'));
       api.sayOpened('“' + name + '”');
+      jImported = name;
       return true;
     };
     // ?theme=<card stem> (the hub's Edit door): the design comes through the hub, off the card or the shelf
+    var jOpenedTheme = null;
     api.openTheme = async function () {
-      try { return await openTheme(); } finally { opening(null); }
+      var r;
+      jOpenedTheme = null;
+      try { r = await openTheme(); } finally { opening(null); }
+      if (r && jOpenedTheme && jallowed) {
+        var t = jOpenedTheme;
+        if (t.entry) await jEntryOpened(t.entry, t.hash);
+        // a card or shelf theme has no entry yet: it journals into the unsaved slot, asked first
+        else if (await api.beforeFresh()) jBegin({ from: 'blank' });
+      }
+      return r;
     };
     /* the bake an open hands over: `want` the name it must come out under, `mine` the status-line
      * prefixes that are this session's own (so they are never quoted back as the editor's reason),
@@ -974,7 +1832,8 @@
         try {
           var rw = await fetch(OrbTheme.hostUrl('/theme/design?id=' + encodeURIComponent(id)) + (OrbTheme.hostInfo().assets ? '&refs=1' : ''));
           if (!rw.ok) { var we = ''; try { we = (await rw.json()).error || ''; } catch (e) { we = ''; } say('Could not open that design: ' + (we || 'the server answered ' + rw.status)); return false; }
-          var ow = JSON.parse(new TextDecoder().decode(new Uint8Array(await rw.arrayBuffer())));
+          var owb = new Uint8Array(await rw.arrayBuffer()), owh = await shaHex(owb);
+          var ow = JSON.parse(new TextDecoder().decode(owb));
           if (OrbTheme.hostInfo().assets) ow = await inflate(ow, null);
           var whyw = api.apply(ow, 'the design');
           if (whyw) { say('Could not open that design: ' + whyw); return false; }
@@ -984,6 +1843,7 @@
             var ent = lib.filter(function (e) { return e.design === id; })[0];
             api.opened = ent ? { id: id, name: ent.name } : null;
           }
+          jOpenedTheme = api.opened ? { entry: api.opened.name, hash: owh } : {};
           api.sayOpened('the design');
           return true;
         } catch (e) { say('Could not open that design: ' + (e && e.message ? e.message : String(e))); return false; }
@@ -999,6 +1859,7 @@
         api.restart();
         // as the library's open does: the "Opening…" line must not outlive the open
         if (!api.lastMade) say('Opened the theme from the ' + (src === 'shelf' ? 'hub’s shelf' : 'card'));
+        jOpenedTheme = {};
         api.sayOpened('the theme from the ' + (src === 'shelf' ? 'hub’s shelf' : 'card'));
         return true;
       } catch (e) { say('Could not reopen that theme: ' + (e && e.message ? e.message : String(e))); return false; }

@@ -65,7 +65,8 @@
   S.Frame = function (p) { return h('div', { className: 'st' }, p.children); };
 
   /* back: fn or null · crumb · name: {value, placeholder, title, onChange} · steps: [{label, tip,
-   * cls, pick}] · undo / redo: {on, tip, op} · extra: [{label, title, on}] · fit: {dot, text, tip}
+   * cls, pick}] · undo / redo: {on, tip, op} · extra: [{label, title, on}] · saved: {text, tip, warn, on}
+   * (the journal's slot) · fit: {dot, text, tip}
    * · primary: {label, title, on} */
   S.TopBar = function (p) {
     var nm = p.name || null, fit = p.fit || null, pr = p.primary || null;
@@ -80,6 +81,9 @@
       p.undo ? h('button', { className: 'ui-ghost st-sm', onClick: p.undo.on, title: p.undo.tip, style: { opacity: p.undo.op } }, '↶') : null,
       p.redo ? h('button', { className: 'ui-ghost st-sm', onClick: p.redo.on, title: p.redo.tip, style: { opacity: p.redo.op } }, '↷') : null,
       list(p.extra).map(function (x, i) { return h('button', { key: 'x' + i, className: 'ui-ghost st-sm', onClick: x.on, title: x.title || '' }, x.label); }),
+      // the journal's word on unsaved work (clock-bench-phase1 §3.6): pressing a failing one retries
+      p.saved ? h('button', { className: 'ui-ghost st-sm st-saved', onClick: p.saved.on || undefined, title: p.saved.text + (p.saved.tip ? ' — ' + p.saved.tip : ''), 'aria-live': 'polite',
+        style: { color: p.saved.warn ? 'var(--warn)' : 'var(--mut)', maxWidth: '24em', overflow: 'hidden', textOverflow: 'ellipsis' } }, p.saved.text) : null,
       fit ? h('div', { className: 'st-fit', title: fit.tip || '' }, h('span', { className: 'st-dot', style: { background: fit.dot } }), fit.text) : null,
       pr ? h('button', { className: 'ui-primary', onClick: pr.on, title: pr.title || '' }, pr.label) : null);
   };

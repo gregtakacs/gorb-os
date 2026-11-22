@@ -16,13 +16,14 @@
 #   make check-pictures the studio kit's picture fitter in headless Chromium: needs Node, Chromium
 #   make check-svg-live  the SVG rules' live gate, in headless Chromium: needs Node, Chromium
 #   make check-rename-live  fu2-4's rename prompt, live in the clock editor in headless Chromium: needs Go, Node, Chromium
+#   make check-journal-live the autosave journal, live in the clock editor in headless Chromium: needs Go, Node, Chromium
 #   make check-runner   the migration runner against a scratch editor: needs Chromium
 #   make check-migrations  each app's schema fixtures, opened in its packed editor: needs Node and Chromium
 
 PYTHON ?= python3
 NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-gorb/bin/node 2>/dev/null)
 
-.PHONY: check check-sandbox check-host check-apps check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations trusted-keys trusted-keys-check vectors rebake firmware apps hub sdk dist web runtimes
+.PHONY: check check-sandbox check-host check-apps check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-migrations trusted-keys trusted-keys-check vectors rebake firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -142,6 +143,13 @@ check-svg-live:
 check-rename-live:
 	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
 	$(NODE) tools/orb-manager/web/runtime/_selftest/rename-live.js
+
+## check-journal-live: the autosave journal live (clock-bench-phase1 §3.6): a hub from this tree,
+## a seeded clock design, two windows in headless Chromium — edit, reload, Restore, Undo, a save
+## from the second window, the anchor check. Like check-rename-live it needs Go, Node and Chromium.
+check-journal-live:
+	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
+	$(NODE) tools/orb-manager/web/runtime/_selftest/journal-live.js
 
 ## check-pictures: the studio kit's two fitters, run in a headless Chromium: a picked
 ## picture is scaled to fit 1024 x 1024 and an SVG rasterised before an editor stores it,

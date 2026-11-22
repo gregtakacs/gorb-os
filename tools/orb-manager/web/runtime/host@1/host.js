@@ -251,6 +251,8 @@
         }
         return why;
       },
+      // "Open them as a new design" (P1-8c): the copy's name, as the top bar's name field takes it
+      rename: function (n) { setD(function (o) { return Object.assign({}, o, { name: n }); }); },
       // a failed bake throws its own reason, so Rebake all names it rather than a stale status line
       bake: async function () { var r = await bakeNow(); if (!r) throw new Error(bakeWhy || 'the bake did not finish'); return r.bytes; },
     };
@@ -261,9 +263,9 @@
       if (typeof root.GorbRunner === 'function') root.GorbRunner(ses, CFG);
     }, []);
     var sender = R.useMemo(function () {
-      return T.sender({ say: say, ask: function (x) { setDup(x); }, sending: function (x) { setSending(x); } });
+      // a send that ends may have kept the theme, folding the draft: the journal follows the entry
+      return T.sender({ say: say, ask: function (x) { setDup(x); }, sending: function (x) { setSending(x); if (!x && ses.reanchor) ses.reanchor(); } });
     }, []);
-    R.useEffect(function () { ses.track(); }, [d]);
     // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (⌘ on a Mac): the design's undo and redo, every app's, as
     // the clock's own page had them; a text box keeps its own (owner review, 2026-11-09)
     R.useEffect(function () {
@@ -287,6 +289,8 @@
       if (fromApp.current) { fromApp.current = false; return; }
       if (A.adopt) A.adopt(d);
     }, [d]);
+    // history after the app was handed the design: the journal reads the app's own document
+    R.useEffect(function () { ses.track(); }, [d]);
     R.useEffect(function () { ses.boot().catch(function () {}).then(function () { return ses.openTheme(); }).catch(function () {}); }, []);
     R.useEffect(function () {
       var o = ses.hubOrb(); if (!o) return;
@@ -607,26 +611,37 @@
       if (!thumbs[tk]) thumbs[tk] = { p: A.picture(made(A, k), 192).then(function (im) { thumbs[tk].im = im; return im; }) };
       thumbs[tk].p.then(paint, function () { /* the tile stays dark */ });
     };
-    var pick = function (k, what) { setD(made(A, k)); ses.restart(); say('Starting from ' + what + ': Continue when you are ready'); };
+    // a fresh start replaces the app's unsaved new design: asked first when it holds steps (§3.6)
+    var fresh = function (go) {
+      if (!ses.freshNeedsAsk || !ses.freshNeedsAsk()) { go(); return; }
+      ses.beforeFresh({ save: async function () { return ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); } })
+        .then(function (yes) { if (yes) go(); });
+    };
+    var pick = function (k, what) { fresh(function () { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say('Starting from ' + what + ': Continue when you are ready'); }); };
     // the start (§8.10): four ways, one at a time; New goes straight to editing
     var sheet = step === 'start' ? h(S.StartFlow, {
       title: 'Start a ' + A.title.toLowerCase() + ' theme',
       pick: startPick, setPick: setStartPick,
       fresh: { note: (A.blank.note ? A.blank.note + ': ' : '') + 'a blank design, every part present',
-        on: function () { setD(made(A, 'blank')); ses.restart(); say('A new blank design'); setChosen(true); setStep(first); } },
+        on: function () { fresh(function () { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say('A new blank design'); setChosen(true); setStep(first); }); } },
       tiles: list(A.templates).map(function (t) {
         return { key: t.key, name: t.name, short: t.note, tip: 'Start from ' + t.name + ': ' + t.note,
           cls: d.base === t.key ? 'on' : '', draw: function (c) { drawThumb(t.key, c); }, on: function () { pick(t.key, t.name); } };
       }),
       library: {
         rows: S.libraryRows(ses.library(), { version: ses.version(), armed: mineDel, arm: setMineDel,
-          meta: function (m) { var t = m.design && tmpl(A, m.design.base); return t ? t.name + ' · ' : ''; },
+          meta: function (m) {
+            var t = m.design && tmpl(A, m.design.base), jl = m.journal && m.journal.steps ? 'unsaved changes waiting, ' + m.journal.steps + ' step' + (m.journal.steps === 1 ? '' : 's') + ' · ' : '';
+            return (t ? t.name + ' · ' : '') + jl;
+          },
           open: function (nm) { ses.openEntry(nm); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),
         empty: T && T.hostText ? T.hostText('Nothing saved yet. This list holds unsent work: a design you sent rides inside its theme, so open it from the Themes tab with Edit. Save to library on the Render step keeps a draft here; Import a file adds one.',
           'Nothing saved yet. Save to library on the Render step keeps a design in your library; Download .orbtheme bakes it into a theme under the same name; Import a file adds one.')
           : 'Nothing saved yet. This list holds unsent work: a design you sent rides inside its theme, so open it from the Themes tab with Edit. Save to library on the Render step keeps a draft here; Import a file adds one.' },
       importFile: { accept: '.orbtheme,.orbdesign,.json', on: function (e) { var fl = e.target.files[0]; e.target.value = ''; if (fl) importFile(fl); } },
-      foot: [{ label: 'Continue with ' + d.name, primary: true, on: function () { setChosen(true); setStep(first); } }],
+      foot: (ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)),
+        on: function () { ses.carryOn(false).then(function (okd) { if (okd) { setChosen(true); setStep(first); } }); } }] : [])
+        .concat([{ label: 'Continue with ' + d.name, primary: true, on: function () { setChosen(true); setStep(first); } }]),
     }) : null;
 
     /* ---- the stage's controls: the app's views, as it declares them ---- */
@@ -659,6 +674,7 @@
         undo: chosen ? { on: function () { ses.undo(); }, tip: 'Undo', op: ses.undoStack.length ? 1 : 0.35 } : null,
         redo: chosen ? { on: function () { ses.redo(); }, tip: 'Redo', op: ses.redoStack.length ? 1 : 0.35 } : null,
         extra: chosen && step !== 'start' ? [{ label: resetArm ? 'Press again to reset' : 'Reset to ' + baseName, title: 'Put this theme back to the start it came from, its name kept; Undo brings your version back', on: reset }] : [],
+        saved: chosen && ses.journalStatus ? ses.journalStatus() : null,
         fit: chosen ? fit : null, primary: chosen ? { label: word('Send to orb', 'Download .orbtheme'), on: send, title: word('Bake and send this theme', 'Bake this theme and download it, to import in Orb Manager') } : null,
       }),
       h(S.Pane, { side: 'left' }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),

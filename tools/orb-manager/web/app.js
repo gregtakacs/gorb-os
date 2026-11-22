@@ -1636,6 +1636,14 @@ function onWatchResult(res) {
         " — the cable is still a door; Rescan re-reads its network list and the form writes over the wire.";
       populateSerialNetworks([]);
       serialRescan(true);
+      // F28: the pair needs only the cable, so it is not left for later. The seed needs the
+      // address and runs when the join sees the orb on the LAN (joinDone, which finds it paired).
+      joinPair("").then((why) => {
+        if ($("#wj-mask").hidden) return;
+        watch.textContent += why
+          ? " Orb Manager could not pair with it over the cable: " + why + "."
+          : " Orb Manager paired with it over the cable; its clock goes on once the orb is on the LAN.";
+      });
     } else {
       watch.textContent = "orb did not announce itself: " +
         (res.reason || "it is flashed and holding — add it by address once you know where it lives") + ".";
@@ -1717,12 +1725,54 @@ function joinDone(ip, st) {
   // gate (firmware floor, mounted card, port claim, and now the post-write verify); this call is
   // the moment, not the decision. The home goes first, so the seed's reboot brings the
   // clock up on the orb's own zone.
-  $("#ob-watch").textContent = "connected — setting its home\u2026";
-  setJoinHome(ip).then((line) => {
-    $("#ob-done-msg").textContent += " " + line[0].toUpperCase() + line.slice(1) + ".";
-    autoInstall(ip);
+  // F28 (owner ruling, 2026-11-22): a board this session flashed and put on Wi-Fi is paired
+  // over the cable before anything signed goes to it — the erase took its pairing with it, so
+  // the home and the seed both met 401 and the seed never ran (bench integration-9b). Then
+  // the seed runs, every time: the clock and its Skeleton, a no-op the hub says out loud when
+  // they are already there. A pair that does not land says why and how to pair by hand, and
+  // releases the window; it is never a silent wait.
+  $("#ob-watch").textContent = "connected — pairing Orb Manager over the cable\u2026";
+  joinPair(ip).then((why) => {
+    if (why) {
+      seedVerdict = "not paired: " + why;
+      installTried.set(ip, seedVerdict);
+      releaseSeed($("#ob-watch"), "Orb Manager could not pair with the orb over the cable: " + why +
+        ". Open the orb, press Pair on its Pairing face and confirm with the knob, then press " +
+        "Install on Clock on the Apps tab.");
+      return;
+    }
+    $("#ob-watch").textContent = "paired over the cable — setting its home\u2026";
+    setJoinHome(ip).then((line) => {
+      $("#ob-done-msg").textContent += " " + line[0].toUpperCase() + line.slice(1) + ".";
+      autoInstall(ip);
+    });
   });
   pullFound();
+}
+
+// joinPair is F28's step between the Wi-Fi and the seed: "" once this hub signs for the orb at
+// ip, else the sentence why not. A hub the orb already lists is left as it is (a second cable
+// pair would only add a caller row); otherwise the cable verb pairs with no knob press, over the
+// port this session flashed. No cable left is said, not waited on.
+async function joinPair(ip) {
+  if (ip) {
+    try {
+      const r = await hubFetch("/api/orb/paired?ip=" + encodeURIComponent(ip));
+      if (r.ok) return "";
+    } catch (e) { /* the pair below is the answer */ }
+  }
+  if (!provPort) return "the cable is no longer connected";
+  try {
+    const r = await hubFetch("/api/orb/pair", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip, cable: true, port: provPort }),
+    });
+    const d = await r.json().catch(() => null);
+    if (r.ok && d && d.state === "paired") return "";
+    return (d && d.error) || ("HTTP " + r.status);
+  } catch (e) {
+    return String((e && e.message) || e);
+  }
 }
 
 // seedGateButtons opens or shuts the three done-panel exits together. On (true) the window is

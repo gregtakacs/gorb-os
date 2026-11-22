@@ -26,3 +26,11 @@ tools/orb-manager/orb-manager
 apps/*/build/
 # check-rename-live screenshots and report.json, written under the repo root
 .rename-shots/
+# The vendored (closed) shelf apps are built in gregtakacs/orb-apps; their source never belongs
+# here (tools/check_closed_paths.py, docs/specs/apps-split-design.md §4.4), so a stray copy never
+# shows up in `git add .`
+apps/gallery/
+apps/radar/
+apps/weather/
+apps/pomodoro/
+apps/color_picker/

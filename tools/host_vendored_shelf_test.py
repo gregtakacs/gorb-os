@@ -20,10 +20,15 @@ an unraised version (in the helper and against the last release tag), a signed i
 signed committed file, a damaged trailer, an unreadable file, a page member the orb cannot
 serve, a region stamp that names another app, and a malformed manifest.
 
-The apps split (docs/specs/apps-split-design.md) adds vendored default themes (§3):
+The apps split (docs/specs/apps-split-design.md) adds three. Vendored default themes (§3):
 tools/vendor_app.py --theme and every refusal of rebake_shelf.py --check against
 themes/vendored.json, a stand-in theme written by tools/orbbundle.py beside the tree's real
-source defaults.
+source defaults. Ruling 39 across a move (§5.3): an app source-built at the tag and vendored
+since is measured against its version.txt there.
+The closed-path guard (§4.4): tools/check_closed_paths.py over a working tree, over every commit
+of a range (a commit in the middle that adds closed source, a path only a middle commit lists,
+source already public at the base passing unchanged and refused once changed), --unpushed,
+tools/git-hooks/pre-push, make hooks, and the wiring in the Makefile, CI and .gitignore.
 
 --mutations removes each guard in turn from a private copy of the tools and expects the suite
 to fail: an uncaught mutant is a rule nobody is enforcing.
@@ -46,7 +51,7 @@ FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pagefix")
 HAS_SIGN = os.path.exists(os.path.join(HERE, "orbsign.py"))
 TOOLS = ("vendored_apps.py", "vendor_app.py", "make_factory_apps.py", "check_app_versions.py",
          "orbapp.py", "rebake_shelf.py", "orbbundle.py", "orbtheme.py", "theme_schema.py",
-         "latin_marks.py", "orbchrome.py") + (("orbsign.py",) if HAS_SIGN else ())
+         "latin_marks.py", "orbchrome.py", "check_closed_paths.py") + (("orbsign.py",) if HAS_SIGN else ())
 SLUG = "vendor_standin"
 SHELF = os.path.join("tools", "orb-manager", "apps")
 MANIFEST = os.path.join(SHELF, "vendored.json")
@@ -332,6 +337,32 @@ def cases(s):
     s.refused("ruling 39 refuses a malformed manifest", run([sys.executable, "tools/check_app_versions.py"], d),
               "version 'v1' is not vX.Y.Z")
 
+    # 8b. ruling 39 across the move (apps-split-design §5.3): source-built at the tag, vendored
+    #     since. The tag's manifest has no row, so its version is apps/<slug>/version.txt there.
+    d = make_root()
+    git(d, "init", "-q", "-b", "main")
+    git(d, "config", "user.name", "Vendored Test")
+    git(d, "config", "user.email", "vendored-test@example.invalid")
+    os.makedirs(os.path.join(d, "apps", SLUG))
+    with open(os.path.join(d, "apps", SLUG, "app.json"), "w") as f:
+        json.dump({"slug": SLUG, "title": "x", "shelf": False}, f)
+    with open(os.path.join(d, "apps", SLUG, "version.txt"), "w") as f:
+        f.write("v1.0.0\n")
+    with open(shelf_file(d), "wb") as f:
+        f.write(b_blob)
+    commit(d, "v1.0.0, the app source-built", "v1.0.0")
+    shutil.rmtree(os.path.join(d, "apps", SLUG))
+    os.remove(shelf_file(d))
+    s.passes("the moved app vendors once its source is gone", vendor(d, a_path), "(added)")
+    s.refused("moved, changed bytes at the version.txt the tag had are refused",
+              run([sys.executable, "tools/check_app_versions.py"], d),
+              "%s (vendored) changed since v1.0.0 but its version is v1.0.0, the same as or lower than v1.0.0" % SLUG)
+    os.remove(shelf_file(d))
+    set_rows(d, [])
+    vendor(d, c_path)
+    s.passes("moved, changed bytes at a raised version pass (the tag's version.txt is the reference)",
+             run([sys.executable, "tools/check_app_versions.py"], d), "checked against v1.0.0")
+
     # 9. signed inputs: refused, stripped on request, a damaged trailer refused either way
     if not HAS_SIGN:
         print("skip section 9 (signed inputs): this line has no tools/orbsign.py, so nothing is signed")
@@ -404,6 +435,7 @@ def cases(s):
              "  %s v1.0.0 — test fixture build; licence: proprietary, free to use with gorb-os\n" % SLUG)
 
     theme_cases(s, a_path, c_path)
+    guard_cases(s, a_path)
 
 
 # ---- vendored default themes (docs/specs/apps-split-design.md §3) --------------------------
@@ -609,6 +641,152 @@ def theme_cases(s, a_path, c_path):
              "proprietary, free to use with gorb-os\n" % (TFILE, SLUG))
 
 
+# ---- the closed-path guard (apps-split-design §4.4) ------------------------------------------
+
+def guard(d, *args):
+    return run([sys.executable, "tools/check_closed_paths.py"] + list(args), d)
+
+
+def put(d, rel, data):
+    p = os.path.join(d, *rel.split("/"))
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+
+
+def git_root(d):
+    git(d, "init", "-q", "-b", "main")
+    git(d, "config", "user.name", "Vendored Test")
+    git(d, "config", "user.email", "vendored-test@example.invalid")
+    git(d, "config", "core.hooksPath", "/dev/null")
+
+
+def head(d):
+    return run(["git", "rev-parse", "HEAD"], d, check=True)[1].strip()
+
+
+def guard_cases(s, a_path):
+    # an editor-carrying stand-in, so the editor.json rule has a module to find
+    ed = handmade("editor", [("orb-app.js", stamp(), zipfile.ZIP_STORED),
+                             ("editor.json", b'{"editor": 1, "module": ["standin-bake.js"]}', zipfile.ZIP_DEFLATED),
+                             ("standin-bake.js", b"// the closed editor\n", zipfile.ZIP_DEFLATED)])
+
+    # 20. the working tree
+    d = make_root()
+    git_root(d)
+    vendor(d, ed)
+    s.passes("the guard passes a tree that holds the vendored app as bytes only", guard(d),
+             "closed paths: the working tree clean (vendored: %s; 0 listed paths)" % SLUG)
+    put(d, "apps/%s/main.c" % SLUG, "int main;\n")
+    s.refused("a file under apps/<vendored slug>/", guard(d), "apps/%s/main.c: apps/%s/ is the vendored app" % (SLUG, SLUG))
+    os.remove(os.path.join(d, "apps", SLUG, "main.c"))
+    put(d, "apps/rdr/app.json", json.dumps({"slug": SLUG, "title": "renamed"}))
+    s.refused("an app.json carrying a vendored slug under another name", guard(d), "apps/rdr/app.json: its slug %r" % SLUG)
+    shutil.rmtree(os.path.join(d, "apps", "rdr"))
+    put(d, "apps/other/editor/editor.json", json.dumps({"editor": 1, "module": ["other.js", "standin-bake.js"]}))
+    s.refused("an editor.json naming a vendored editor's module", guard(d),
+              "apps/other/editor/editor.json: it names standin-bake.js, a module of the vendored %s" % SLUG)
+    shutil.rmtree(os.path.join(d, "apps", "other"))
+    put(d, "tools/closed_paths.txt", "# moved\ntools/host_standin_test.py\n")
+    put(d, "tools/host_standin_test.py", "print('the closed suite')\n")
+    s.refused("a path listed in tools/closed_paths.txt", guard(d),
+              "tools/host_standin_test.py: it is listed in tools/closed_paths.txt")
+    os.remove(os.path.join(d, "tools", "host_standin_test.py"))
+    s.passes("and a clean tree again", guard(d), "1 listed path")
+
+    # 21. history: every commit's tree, not only the tip
+    d = make_root()
+    git_root(d)
+    vendor(d, a_path)
+    commit(d, "base", "base")
+    put(d, "apps/%s/main.c" % SLUG, "int closed;\n")
+    commit(d, "adds the closed source")
+    added = head(d)
+    shutil.rmtree(os.path.join(d, "apps", SLUG))
+    commit(d, "and deletes it")
+    s.passes("the tip alone is clean", guard(d))
+    s.refused("--range refuses a commit in the middle that added closed source, though the tip deleted it",
+              guard(d, "--range", "base..HEAD"), "%s apps/%s/main.c" % (added[:12], SLUG))
+    git(d, "update-ref", "refs/remotes/origin/main", "base")
+    s.refused("--unpushed measures from what the remote already has", guard(d, "--unpushed", "HEAD"),
+              "%s apps/%s/main.c" % (added[:12], SLUG))
+    git(d, "update-ref", "refs/remotes/origin/main", "HEAD")
+    s.passes("and passes when the remote has it all", guard(d, "--unpushed", "HEAD"), "0 commits of HEAD not on origin")
+
+    # 22. a listed path that only the middle commits list (the union over every commit)
+    d = make_root()
+    git_root(d)
+    vendor(d, a_path)
+    commit(d, "base", "base")
+    put(d, "tools/closed_paths.txt", "tools/host_standin_test.py\n")
+    put(d, "tools/host_standin_test.py", "print('closed')\n")
+    commit(d, "lists and adds a closed suite")
+    os.remove(os.path.join(d, "tools", "closed_paths.txt"))
+    os.remove(os.path.join(d, "tools", "host_standin_test.py"))
+    commit(d, "and drops both")
+    s.refused("a path closed by a middle commit's own list is refused", guard(d, "--range", "base..HEAD"),
+              "tools/host_standin_test.py: it is listed in tools/closed_paths.txt")
+
+    # 23. the move itself: source published before the move is not new, a change to it is
+    d = make_root()
+    git_root(d)
+    put(d, "apps/%s/main.c" % SLUG, "int published_mit;\n")
+    put(d, "apps/%s/notes.txt" % SLUG, "published\n")
+    commit(d, "the app's MIT source, already public", "public")
+    vendor(d, a_path)
+    commit(d, "vendored, the published source still in the tree")
+    s.passes("a commit that still carries the published source unchanged passes",
+             guard(d, "--range", "public..HEAD"), "1 commit of public..HEAD clean")
+    put(d, "apps/%s/main.c" % SLUG, "int published_mit; int newer_closed;\n")
+    commit(d, "changes it")
+    changed = head(d)
+    shutil.rmtree(os.path.join(d, "apps", SLUG))
+    commit(d, "deletes it (the move)")
+    s.refused("a change to it before the delete is new closed source", guard(d, "--range", "public..HEAD"),
+              "%s apps/%s/main.c" % (changed[:12], SLUG))
+    s.ok("and only the changed file is named",
+         "notes.txt" not in guard(d, "--range", "public..HEAD")[1])
+    s.refused("--range wants two revisions", (lambda r: (r[0] if r[0] == 2 else 0, r[1]))(guard(d, "--range", "HEAD")),
+              "--range wants A..B")
+
+    # 24. the pre-push hook runs the same over what a push sends
+    hook = os.path.join(D, "pre-push")
+    shutil.copyfile(os.path.join(ROOT, "tools", "git-hooks", "pre-push"), hook)
+    z = "0" * 40
+
+    def push(d, line):
+        r = subprocess.run(["sh", hook, "origin", "https://example.invalid/x.git"], cwd=d, env=GIT_ENV,
+                           input=line + "\n", capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout + r.stderr
+
+    tip = head(d)
+    pub = run(["git", "rev-parse", "public"], d, check=True)[1].strip()
+    s.refused("pre-push refuses a push whose range adds closed source",
+              push(d, "refs/heads/main %s refs/heads/main %s" % (tip, pub)), "pre-push: refused; nothing was pushed")
+    git(d, "update-ref", "refs/remotes/origin/main", "public")
+    s.refused("pre-push measures a new branch from what the remote has",
+              push(d, "refs/heads/new %s refs/heads/new %s" % (tip, z)), "%s apps/%s/main.c" % (changed[:12], SLUG))
+    s.passes("pre-push lets a deletion through", push(d, "(delete) %s refs/heads/old %s" % (z, pub)))
+    s.passes("pre-push passes a clean range", push(d, "refs/heads/main %s refs/heads/main %s" % (pub, pub)))
+
+    # 25. the wiring: make check-apps runs the guard, CI runs --range, make hooks enables the
+    #     hook, and .gitignore keeps a stray copy of a closed app out of `git add .`
+    mk = open(os.path.join(ROOT, "Makefile")).read()
+    s.ok("make check-apps runs make check-closed", "\ncheck-apps: check-closed\n" in mk and
+         "\ncheck-closed:\n\t$(PYTHON) tools/check_closed_paths.py\n" in mk)
+    ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml")).read()
+    s.ok("CI runs the guard over every commit of a pull request and a push",
+         '--range "$PR_BASE..$PR_HEAD"' in ci and '--range "$BEFORE..$AFTER"' in ci)
+    d = make_root()
+    git_root(d)
+    s.passes("make hooks points this clone at tools/git-hooks",
+             run(["make", "-s", "-f", os.path.join(ROOT, "Makefile"), "hooks"], d), "core.hooksPath is tools/git-hooks")
+    s.ok("and git reads it", run(["git", "config", "core.hooksPath"], d)[1].strip() == "tools/git-hooks")
+    ign = open(os.path.join(ROOT, ".gitignore")).read().split("\n")
+    s.ok(".gitignore keeps every closed app's directory out",
+         all("apps/%s/" % x in ign for x in ("gallery", "radar", "weather", "pomodoro", "color_picker")))
+
+
 # ---- --mutations ---------------------------------------------------------------------------
 
 MUTANTS = [
@@ -640,6 +818,22 @@ MUTANTS = [
      "    for r in []:\n"),
     ("make_factory_apps.py", "the check runs the verdict", "bad = vendored_apps.verify(root, set(files) | set(held))",
      "bad = []"),
+    ("check_app_versions.py", "the version.txt fallback across the move", "        if tag_v is None:\n",
+     "        if False:\n"),
+    # the closed-path guard (apps-split-design §4.4)
+    ("check_closed_paths.py", "guard: apps/<vendored slug>/",
+     'if len(top) >= 3 and top[0] == "apps" and top[1] in self.slugs:', "if False:"),
+    ("check_closed_paths.py", "guard: listed paths", "if path in self.paths:", "if False:"),
+    ("check_closed_paths.py", "guard: app.json slug", 'if base == "app.json" and doc.get("slug") in self.slugs:', "if False:"),
+    ("check_closed_paths.py", "guard: editor.json modules",
+     "if isinstance(mod, str) and posixpath.basename(mod) in self.modules:", "if False:"),
+    ("check_closed_paths.py", "guard: every commit, not the tip", "for c in reversed(commits):", "for c in commits[:1]:"),
+    ("check_closed_paths.py", "guard: each commit's own closed set", "    for c in commits:\n        closed.add_tree(",
+     "    for c in commits[:1]:\n        closed.add_tree("),
+    ("check_closed_paths.py", "guard: published means path and bytes", "if (path, oid) in published or",
+     "if path in {p for p, _ in published} or"),
+    ("check_closed_paths.py", "guard: published content is not new", "if (path, oid) in published or", "if False or"),
+    ("check_closed_paths.py", "guard: --unpushed measures from the remote", '"--not", "--remotes=%s" % a.remote', '"--not"'),
     # vendored default themes (apps-split-design §3)
     ("vendored_apps.py", "theme sha mismatch", 'if tgot != row["sha256"]:', "if False:"),
     ("vendored_apps.py", "theme unreadable", 'raise VendorError("%s is not a theme this tree reads: %s" % (name, e))',

@@ -1,0 +1,25 @@
+#!/bin/sh
+# pre-push: refuse a push that would publish a closed app's source (docs/specs/apps-split-design.md
+# §4.4). CI checks the same thing, but on a public repository CI runs after the bytes are public,
+# so this runs first, over every commit the push sends. Enable it per clone with `make hooks`
+# (git config core.hooksPath tools/git-hooks).
+#
+# git hands a pre-push hook the remote's name and url as arguments and one line per ref on stdin:
+#   <local ref> <local sha> <remote ref> <remote sha>
+remote="${1:-origin}"
+top=$(git rev-parse --show-toplevel) || exit 1
+guard="$top/tools/check_closed_paths.py"
+[ -f "$guard" ] || { echo "pre-push: $guard is missing; not pushing unchecked" >&2; exit 1; }
+zero=0000000000000000000000000000000000000000
+rc=0
+while read -r lref lsha rref rsha; do
+  [ -n "$lsha" ] || continue
+  [ "$lsha" = "$zero" ] && continue                         # a deletion sends no content
+  if [ "$rsha" != "$zero" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    python3 "$guard" --root "$top" --range "$rsha..$lsha" || rc=1
+  else                                                      # a new ref, or a remote tip we lack
+    python3 "$guard" --root "$top" --unpushed "$lsha" --remote "$remote" || rc=1
+  fi
+done
+[ $rc -eq 0 ] || echo "pre-push: refused; nothing was pushed" >&2
+exit $rc

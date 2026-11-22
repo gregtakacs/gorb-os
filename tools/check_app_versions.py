@@ -106,13 +106,19 @@ def vendored_version(text, slug):
 
 
 def versions(tag, version_rel):
-    """(working-tree version, version at the tag) for one reference, either absent as None."""
+    """(working-tree version, version at the tag) for one reference, either absent as None. A
+    vendored app with no row in the tag's manifest takes apps/<slug>/version.txt at the tag."""
     if isinstance(version_rel, tuple):
         slug = version_rel[1]
         work = os.path.join(ROOT, vendored_apps.MANIFEST_REL)
         cur = vendored_version(open(work, encoding="utf-8").read() if os.path.exists(work) else None, slug)
         at = git_show(tag, vendored_apps.MANIFEST_GIT)
-        return cur, vendored_version(None if at is None else at.decode("utf-8", "replace"), slug)
+        tag_v = vendored_version(None if at is None else at.decode("utf-8", "replace"), slug)
+        if tag_v is None:
+            # an app that was source-built at the tag and is vendored since (the apps split,
+            # docs/specs/apps-split-design.md §5.3): its version there is its version.txt
+            tag_v = (git_show(tag, "apps/%s/version.txt" % slug) or b"").decode("utf-8", "replace").strip() or None
+        return cur, tag_v
     work = os.path.join(ROOT, version_rel)
     cur = open(work).read().strip() if os.path.exists(work) else None
     return cur, (git_show(tag, version_rel) or b"").decode("utf-8", "replace").strip() or None

@@ -32,6 +32,25 @@ jobs:
           sudo apt-get install -y lld-21
           echo "ORB_CLANG=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
       - run: make check-apps
+      # check-apps holds the tip; this holds every commit the event brings, since a commit that
+      # adds a closed app's file and a later one that deletes it still publish it (apps-split
+      # design §4.4). tools/git-hooks/pre-push runs the same before a push leaves a clone.
+      - name: Closed-path guard over every commit
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            python3 tools/check_closed_paths.py --range "$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            python3 tools/check_closed_paths.py --range "$BEFORE..$AFTER"
+          else
+            echo "no earlier commit to measure from ($EVENT): the tip only"
+            python3 tools/check_closed_paths.py
+          fi
       - name: SDK tarball builds a fresh app
         run: |
           make sdk

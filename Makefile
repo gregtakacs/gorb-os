@@ -17,11 +17,12 @@
 #   make check-rename-live  fu2-4's rename prompt, live in the clock editor in headless Chromium: needs Go, Node, Chromium
 #   make check-runner   the migration runner against a scratch editor: needs Chromium
 #   make check-migrations  each app's schema fixtures, opened in its packed editor: needs Node and Chromium
+#   make hooks          enable tools/git-hooks in this clone (pre-push: the closed-path guard)
 
 PYTHON ?= python3
 NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-gorb/bin/node 2>/dev/null)
 
-.PHONY: check check-sandbox check-host check-apps check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations rebake firmware apps hub sdk dist web
+.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations rebake firmware apps hub sdk dist web
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -71,13 +72,26 @@ check-host:
 	done; rm -f /tmp/gorb-host-$$$$.log; exit $$fail
 	tools/orb_version.sh --self-test
 
-## check-apps: the SDK matches the firmware, every app builds, the shelf is fresh
-check-apps:
+## check-apps: the SDK matches the firmware, every app builds, the shelf is fresh, and no
+## closed app's source is in the tree
+check-apps: check-closed
 	$(PYTHON) apps/sdk/orbsdk.py binds
 	$(PYTHON) tools/make_factory_apps.py --check
 	$(PYTHON) tools/make_default_theme.py --check
 	$(PYTHON) tools/rebake_shelf.py --check
 	$(PYTHON) tools/check_app_versions.py
+
+## check-closed: no source of a vendored (closed) app in the working tree (apps-split-design
+## §4.4). CI also runs it over every commit of a push or pull request (--range), and
+## `make hooks` runs that before a push leaves this clone.
+check-closed:
+	$(PYTHON) tools/check_closed_paths.py
+
+## hooks: enable this repository's git hooks in this clone (tools/git-hooks/pre-push runs the
+## closed-path guard over every commit a push sends)
+hooks:
+	git config core.hooksPath tools/git-hooks
+	@echo 'hooks: core.hooksPath is tools/git-hooks (pre-push runs tools/check_closed_paths.py)'
 
 ## check-hub: the hub's Go suite, vet, every release platform, the vendored runtime
 check-hub:

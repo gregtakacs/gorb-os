@@ -619,6 +619,10 @@ setTimeout(() => {
         const g0 = gsp({}), gLong = gsp({ tail: 60 }), gNone = gsp({ tail: 0 }), gW = gsp({ tail: 0, weight: { r: 10, at: 150 } });
         ok(g0.c && g0.c.height > 0 && gLong.c.height - g0.c.height >= 60 - 0.16 * 120 - 1 && gNone.c.height < g0.c.height,
           'Generated with no numbers is a hand, and its tail sets how far the plane runs past the pivot', [g0.c.height, gLong.c.height, gNone.c.height].join(','));
+        // hollow h cuts out the blade at (1 - h) of its width: 0.4 on a 10 px hand leaves a 6 px cut-out
+        const pts = (path) => { const P = []; const x = { moveTo: (a, b) => P.push([a, b]), lineTo: (a, b) => P.push([a, b]), ellipse() {}, closePath() {} }; path(x); return P; };
+        const gp = E.genParts({ hollow: 0.4, tail: 30 }, 120, 10), cutAtPivot = Math.max(...pts(gp.cut[0]).filter((q) => Math.abs(q[1]) < 1e-9).map((q) => Math.abs(q[0])));
+        ok(gp.cut.length === 1 && Math.abs(cutAtPivot - 3) < 1e-9, 'a hollow of 0.4 cuts out 60% of the blade\u2019s width (Orb Studio\u2019s meaning)', 'cut half-width at the pivot ' + cutAtPivot);
         ok(gW.py - gNone.py >= 150 + 10 - 120 - 1 && gW.c.width >= 2 * 10, 'a weight placed past the point grows the plane to hold it', [gNone.py, gW.py, gW.c.width].join(','));
 
       }

@@ -1,116 +1,181 @@
-# clock-text — words on a band, and the date in words (owner, 2026-11-21)
+# clock-text: words on a band, the date in words, and any date format (owner, 2026-11-21/22)
 
-**Status: spec for review. Nothing here is built yet.** Scope is the Clock Bench list's
-"Words on a band": a coloured backing with corners and alignment behind the clock's words,
-baked into the dial (a little storage). It includes a check of whether Aviator's curved date
-banner (Orb Studio's curved date text) can be written with what the clock already has.
-"The time as digits" is a later bench prototype ("if a test passes": four digit windows on the
-existing glyph work, no new font system) and is not designed here. greg's rule applies: only
-meaningful features that do not disrupt performance and are worth having.
+**Status: spec for review, revised on greg's ruling of 2026-11-22. Nothing here is built yet.**
 
-## Orb Studio's text, as reference (read only, nothing copied)
+The clock's words have two paths, chosen per text by what it shows:
+
+- **Fixed sets** (Aviator's date banner, a weekday, a month) use **per-value images**, baked
+  once, decomposed into digits where that shrinks them.
+- **Arbitrary date formats** (Orb Studio's strftime-style formatter, any string a theme
+  builds) use **glyphs**: the bake ships a glyph set and the orb composes the string when its
+  value changes, straight or along an arc.
+
+Both sit on **a band**: a coloured backing with corners and alignment (the Clock Bench list's
+"Words on a band"). Neither path does work per frame on the orb. greg's rule holds: only
+meaningful features, not disruptive to performance, worth having.
+
+## 1. Orb Studio's text, as reference (read only, nothing copied)
 
 Every Studio text control (banner, credit, titles) carries the same fields:
 
-- **What it shows:** a strftime format, so the time, date, weekday, month, year or any custom
-  static words. The orb's firmware formats the string and redraws it at runtime.
-- **Look:** a typeface converted per theme, weight, size, colour, an optional glow with its own
-  colour, ALL CAPS, and alignment (left, centre or right).
-- **Backing ("pill"):** a colour, its opacity, and a corner radius in px. It is **straight only**:
-  Studio refuses a backing on curved text, because the firmware has no bent rounded rectangle.
-- **Curve:** on/off, a radius and an angle (clockwise from 12). The baseline bends round the
-  dial's centre.
+- **What it shows:** a strftime format, so the time, date, weekday, month, year, AM/PM or any
+  static words. Studio's firmware formats the string and draws it at runtime.
+- **Look:** a converted typeface, weight, size, colour, an optional glow, ALL CAPS, and
+  alignment (left, centre or right).
+- **Backing:** a colour, its opacity and a corner radius. It is straight only.
+- **Curve:** a radius and an angle clockwise from 12.
 
-## What the clock already has (`watch-engine.js` flares)
+## 2. What gorb-os already has
 
-| Studio | clock today | baked? |
-|---|---|---|
-| static words, straight | flare `icon: 'text'` (font, weight, spacing, colour, finish) | yes, plate paint |
-| static words, curved | flare `icon: 'arctext'` | yes, plate paint |
-| date/weekday/month in words | flare `icon: 'datetext'` (`fmt`, e.g. `ddd DD MMM`) | **no: the bake refuses it** ("prints the date, and printing it needs the glyph fields no element row holds", `compPlan3`) |
-| date/weekday/month as figures | `window` comps (`shows: date/day/month`) | yes, one plate per value (31/7/12) |
-| backing, straight | flare `bg`, `bgShape` (rect, rounded, pill, circle), `bgW/bgH` (x size), `bgX/bgY` | yes (plate paint) |
-| backing, curved | none: canon deletes `bg` on `arctext` | — |
-| corner radius as a number | none (rounded = 18% of the short side, pill = half) | — |
-| alignment | none (centred on its point) | — |
+- **Clock editor flares** (`watch-engine.js`):
+  - `text` and `arctext` (static words, baked into the plate).
+  - `datetext` (date words with a format, e.g. `ddd DD MMM`): drawn on screen, but **the bake
+    refuses it** (`compPlan3`: "printing it needs the glyph fields no element row holds").
+  - A straight backing (`bg`, `bgShape` rect/rounded/pill/circle, `bgW/bgH`, `bgX/bgY`), with
+    no free corner radius and no alignment; none on `arctext`.
+- **Value rows:** a `window` comp shows the date (31 plates), weekday (7) or month (12), one
+  image per value, chosen by the orb when the value changes.
+  - Rows already read a **digit** of a value (`digit` column: units, tens, hundreds; the clock
+    app's `digit_of`), as wheels do.
+- **Theme text** (`docs/theme-text-plan.md`, OS since 2026-11-04):
+  - A **font** is a TEXT row whose frames are its glyph cells (A8, coloured live, sparse
+    sets allowed).
+  - A **label** is an AUX row of shape and source `text`, with its own panel (fill, border,
+    corner), padding and alignment.
+  - The stage composes a label into a row-owned **PSRAM** plane only when its string or tone
+    changes (`orb_stage_text` from the app; `orb_label_compose`, host-tested by
+    `host_label_test.py`).
+  - Labels are **straight**, and the app supplies the string. The E4 "string table" (a
+    format the app reads from the theme) was planned and not built.
 
-**The answer to the Aviator check: it cannot be expressed today.** Curved date words do not
-exist (`datetext` is straight only), and straight date words do not bake at all. The editor
-shows them, so a converted theme looks right in the editor and the bake refuses it. That is the
-loud refusal working, but the banner is still lost.
+**Aviator check:** its curved date banner cannot be expressed today. There are no curved date
+words, and straight date words do not bake.
 
-## What is proposed
+## 3. The band (every text; plate paint, no orb cost)
 
-### 1. The band (all words; plate paint, no orb cost)
-- **On `text` and `datetext`:** add `bgR` (corner radius in px, 0..40) and `align`
-  (`start` / `centre` / `end`, about the flare's point). The existing `bgShape` values stay as
-  presets.
-- **On `arctext` (and curved date words, below):** an **arc band**, an annulus sector behind
-  the line. Its inner and outer radii are the glyph band plus a pad. Its span is the text's arc
-  plus a pad. Its ends are rounded by `bgR`, which on an arc means rounded corners on a bent
-  band. The clock draws this in the browser into the plate, so the firmware needs no bent shape
-  (which is why Studio could not offer one).
-- **Cost for static words:** nothing per frame. The band is plate pixels and the plate is
-  already stored.
+- **Straight words** (`text`, `datetext`, and a label's panel): add `bgR` (corner radius,
+  0..40 px) and `align` (start, centre, end about the flare's point).
+- **Curved words:** an **arc band**, an annulus sector behind the line. Its radii are the glyph
+  band plus a pad, its span is the line's arc plus a pad, and `bgR` rounds its ends.
+  - The editor draws it into the plate for static words and per-value tiles.
+  - For a glyph label it is the label's panel, baked as the label row's art.
+- **Orb cost:** none per frame. The band is pixels of a plane that already exists (the plate,
+  or the label's panel).
 
-### 2. Date words that bake (needed for Aviator)
-The words change once a day, so the band and words become **one window row per value**,
-exactly what a date window already is:
+## 4. Fixed sets: per-value images, digits where they shrink
 
-- **Rows:** `datetext` with a format whose fields are weekday, date and month is split into one
-  value row per field present (weekday 7 plates, date 31, month 12). Each row is a tile of its
-  own glyphs at its own place on the line. On an arc, each field's tile is drawn already bent
-  along the arc. The band and the static parts of the format are plate paint underneath.
-- **Orb cost:** the existing window rows, chosen once a day; no per-frame work and no
-  firmware change.
-- **PSRAM (estimated from the sizes below, not measured):** one tile per value at 3 bytes a texel. For Aviator's banner at about 14 px type on
-  an arc, a weekday tile is about 48x22 and a date tile about 30x22. A month tile is about 40x22.
+A text whose every token comes from a small fixed domain bakes as value rows, one tile per
+value, posed by the orb when the value changes.
 
-| Field | Values | Tile | Bytes |
+- **Digit decomposition:** a numeric token whose places change separately bakes per digit:
+  - the date: tens 0-3 (4 tiles) plus units 0-9 (10 tiles) = 14, not 31;
+  - the minute: tens 0-5 plus units 0-9 = 16, not 60;
+  - the hour: 2 + 10 = 12, the same as a whole value (either way).
+- **Word tokens** stay whole: weekday 7 tiles, month 12, AM/PM 2.
+- **On an arc**, each tile is drawn already bent along the arc at its own place, and the band
+  is plate paint under them.
+- **When this path applies:** only when the line's layout cannot shift. Either every variable
+  token has a fixed advance (digits in a tabular/monospaced setting, or a word drawn in a
+  fixed-width cell), or the variable token is the line's last in a start-aligned line. A
+  proportional weekday in the middle of a centred line moves everything after it, so it takes
+  the glyph path.
+- **Cost (PSRAM, estimated, not measured):** at 14 px type on Aviator's arc, a digit tile is
+  about 14x22 = ~0.9 KB.
+  - Aviator's date by digits: 14 tiles, about 13 KB (against about 61 KB for 31 whole dates).
+  - Weekday whole: 7 tiles at about 48x22, about 22 KB.
+  - No firmware change (window rows and digit columns exist); the orb poses a tile only when
+    its value changes.
+
+## 5. Any format: glyphs, composed when the value changes
+
+A text whose format is arbitrary (Studio's strftime-style formatter) ships **glyphs**: the
+theme's font (only the glyphs the format can produce) and a **label row** whose string the
+clock app builds from the format whenever the value changes.
+
+### 5.1 Format tokens
+
+| token | shows | domain | changes |
 |---|---|---|---|
-| weekday | 7 | 48x22 | about 22 KB |
-| date | 31 | 30x22 | about 61 KB |
-| month | 12 | 40x22 | about 32 KB |
+| `%a` / `%A` | weekday short / full | 7 | daily |
+| `%b` / `%B` | month short / full | 12 | monthly |
+| `%d` / `%e` | day of month, zero-padded / not | 1-31 | daily |
+| `%m` | month number | 1-12 | monthly |
+| `%y` / `%Y` | year, 2 / 4 digits | open | yearly |
+| `%j` | day of the year | 1-366 | daily |
+| `%H` / `%I` | hour 24 / 12 | 24 / 12 | hourly |
+| `%M` | minute | 60 | each minute |
+| `%p` | AM / PM | 2 | twice a day |
+| `%%`, literals | as written | fixed | never |
+| `%S` | second | 60 | **each second (see Q4)** |
 
-  That is about 115 KB in all if a design uses all three fields. Aviator's banner shows the
-  date only: 31 tiles, about 61 KB.
-- **Alternative: the orb draws the text at runtime along an arc.** The OS already composes
-  straight text labels for apps (`orb_label_compose`, text rows with font slots). Curving them
-  would be new firmware:
-  - glyph placement per character on the arc and a rotated glyph blit, redrawn once a day;
-  - the theme would carry a font: some tens of KB of PSRAM for a subset, against the 61-115 KB
-    of tiles;
-  - per update it costs some ms of CPU, but only once a day;
-  - the per-glyph rotation code and its scratch buffers must not grow internal RAM; scratch in
-    PSRAM costs speed only.
-- **Recommendation:** rows per value. Zero firmware, zero internal RAM, and the PSRAM is close
-  to a font's. Runtime arc text is worth it only if themes need free-form strings
-  (custom strftime, years), which the Clock Bench list does not promise.
+- **Which path a format takes:** a format of only fixed-domain tokens, with a layout that
+  cannot shift (§4), takes the **per-value path**. Anything else (`%Y`, a proportional
+  weekday mid-line, mixed tokens) takes the **glyph path**.
+- **The glyph set:** the bake renders only the glyphs the format's tokens and literals can
+  produce. The weekday and month names come from the design's language (English unless
+  otherwise set); digits are 0-9 plus the literals.
+  - A typical date-and-weekday set is about 30 glyphs. At 14x22 A8 that is about 9 KB
+    (estimated).
+  - It reuses theme-text's sparse fonts and the baker's existing font bake
+    (`glyphText`, `FONT_MORE`).
 
-## The shapes Z1 should write
+### 5.2 Orb-side work and cost
 
-- **Orb Studio's off-centre seconds hand is a small dial with its own hand** (item A). Its hand
-  draws under the centre hands already, which `bake-parity.js` small-dial-seconds proves:
-  - `{ id: 'sd1', type: 'subdial', host: 'dial', angle: <deg>, dist: <px>, size: <radius px>, style: 'transparent' }`
-  - `{ id: 'sh1', type: 'hand', host: 'sd1', shows: 'second', length: <px>, width: <px>, ... }`
-  - `angle` is clockwise from 12 and `dist` is in px from the dial centre on the 466 px dial:
-    `dist = hypot(mx-233, my-233)`, `angle = atan2(mx-233, -(my-233))` in degrees, modulo 360.
-    The case opening's lens (inset x the opening scale) scales positions about the centre, so a
-    theme with a narrowed opening needs Studio's mount point divided by that factor.
-  - `size` is the face's radius. `style: 'transparent'` paints no plate (the dial's art shows
-    through). The hand's motion is the seconds' (`motion: { cadence: 'step' }` for a ticking
-    hand).
-- **Aviator's curved date banner:** not expressible until 2 is built. Once it is, the shape is:
-  - `{ type: 'flare', host: 'dial', icon: 'datetext', fmt: 'DD', arc: { r: <px>, at: <deg> }, font, color, bg: <hex>, bgR: <px>, align: 'centre' }`
-  - Here `arc` makes date words curved, and 2 bakes them as one window row per value.
-  - Until then, Z1 should keep reporting it as dropped.
+- **When it runs:** only when the formatted string changes. That is once a day for dates,
+  once a minute at most for times (once a second only if Q4 allows `%S`), and **never per
+  frame**.
+  - The stage's label compose already recomposes only on a changed string, and the composed
+  plane is a PSRAM row the frame compositor blits like any other.
+- **Internal RAM:** no growth. Planes and the string table live in PSRAM. Composing on the
+  stage task needs no new static buffers. The per-glyph rotation for an arc works in the
+  label's own plane, with at most one glyph cell of scratch, allocated in PSRAM.
+- **Firmware work needed:**
+  1. **The string table (E4's plan, built):** each glyph label carries its format string in
+     the clock section, through the clock section's values row (CLASS_VALUES, already read
+     by `orb_clock3.c` into `out_values_*`) or a small string row. The reader gains
+     `theme_schema` parity and its refusals (unknown token, over-long format).
+  2. **The clock app** (`apps/clock/main.c`, wasm): formats each label's string with the
+     shipped tokens only (no libc `strftime`, a small token formatter of its own), and calls
+     `orb_stage_text(row, str, len, tone)` when the string changes.
+  3. **Arc labels:** `orb_label_compose` gains an arc mode. Each glyph is placed by its
+     advance along a circle of the row's radius from its start angle, turned by its
+     tangent's angle, and blitted nearest into the label plane.
+     - The row's `span` and `zero` columns, refused on a text row today, carry the radius
+       and the start angle.
+     - Direction: clockwise along the top, or anticlockwise along the bottom so the text
+       reads upright.
+     - `host_label_test.py` pins its pixels.
+  4. **Reader and baker parity** for the new columns (`orb_clock3.c`, `theme_schema.py`,
+     `orbtheme-baker.js`), each with refusal vectors.
+- **CPU per update (estimated):** a 20-glyph arc line is under 20 x (14x22) rotated texel
+  reads, well under a millisecond on the S3, once per change. A straight label is the
+  existing path.
 
-## Owner questions
+## 6. Shapes for Z1
 
-1. Build 2 (date words as rows per value, curved or straight) now, so Aviator's banner
-   survives? Proposed yes, and only with the fields the clock's windows already know (weekday,
-   date, month). No years and no free strftime.
-2. Runtime arc text in the firmware: not proposed (firmware work for a once-a-day string the
-   rows already cover).
-3. On straight words, does `align` mean the flare's point is the line's start/centre/end (as
-   Studio does), or the band's edge? Proposed: the line's, as Studio does.
+- **Orb Studio's off-centre seconds hand:** a small dial with its own hand (item A; its hand
+  already draws under the centre hands, proved by `bake-parity.js` small-dial-seconds).
+  - The dial: `{ id, type: 'subdial', host: 'dial', angle, dist, size: <radius px>, style: 'transparent' }`
+  - Its hand: `{ type: 'hand', host: <that id>, shows: 'second', length, width, motion: { cadence: 'step' } }`
+  - `angle = atan2(mx-233, -(my-233))` in degrees modulo 360; `dist = hypot(mx-233, my-233)`.
+    Divide by the case opening's inset if the opening is narrowed.
+- **Aviator's curved date banner (after §3-§4 are built):**
+  `{ type: 'flare', icon: 'datetext', fmt: 'DD', arc: { r, at }, font, color, bg, bgR, align }`,
+  baked by the per-value path as tens plus units.
+  - A Studio banner whose format is anything else becomes a glyph label (§5) with its format
+    as Studio wrote it.
+  - Until then Z1 keeps reporting it as dropped.
+
+## 7. Owner questions
+
+1. **Order:** build §3 (band) and §4 (fixed sets, digits) first, since they need no firmware
+   and carry Aviator's banner. Then §5 (glyph path, firmware). Agreed?
+2. **Glyph-path tokens:** limit them to §5.1's table (no locale-dependent `%c`/`%x`, no time
+   zones), with weekday and month names in English unless the design names a language?
+3. **Arc text direction:** offer clockwise-on-top and anticlockwise-on-bottom only (both read
+   upright)?
+4. **Seconds in a glyph label (`%S`):** refuse (the seconds hand and the digit windows cover
+   it), or allow at 1 Hz (one small recompose a second, not per frame)? Proposed: refuse.
+5. **Glow behind words:** the Clock Bench list's "glow behind the print (baked)" is static. On
+   a glyph label it would be baked into the glyph cells (bigger cells), so it is proposed for
+   plate and per-value text only.

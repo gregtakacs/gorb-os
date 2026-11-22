@@ -20,6 +20,11 @@ an unraised version (in the helper and against the last release tag), a signed i
 signed committed file, a damaged trailer, an unreadable file, a page member the orb cannot
 serve, a region stamp that names another app, and a malformed manifest.
 
+The apps split (docs/specs/apps-split-design.md) adds vendored default themes (§3):
+tools/vendor_app.py --theme and every refusal of rebake_shelf.py --check against
+themes/vendored.json, a stand-in theme written by tools/orbbundle.py beside the tree's real
+source defaults.
+
 --mutations removes each guard in turn from a private copy of the tools and expects the suite
 to fail: an uncaught mutant is a rule nobody is enforcing.
 """
@@ -40,7 +45,8 @@ FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pagefix")
 # cases (section 9) and their mutants have nothing to test and are skipped, said out loud.
 HAS_SIGN = os.path.exists(os.path.join(HERE, "orbsign.py"))
 TOOLS = ("vendored_apps.py", "vendor_app.py", "make_factory_apps.py", "check_app_versions.py",
-         "orbapp.py") + (("orbsign.py",) if HAS_SIGN else ())
+         "orbapp.py", "rebake_shelf.py", "orbbundle.py", "orbtheme.py", "theme_schema.py",
+         "latin_marks.py", "orbchrome.py") + (("orbsign.py",) if HAS_SIGN else ())
 SLUG = "vendor_standin"
 SHELF = os.path.join("tools", "orb-manager", "apps")
 MANIFEST = os.path.join(SHELF, "vendored.json")
@@ -50,6 +56,11 @@ TOOLS_SRC = os.environ.get("VENDORED_TOOLS_SRC", HERE)    # --mutations points t
 
 sys.path.insert(0, HERE)
 import orbapp                       # noqa: E402  (the writer, for the hand-made bad regions)
+import orbbundle                    # noqa: E402  (the theme writer, for the stand-in themes)
+import rebake_shelf                 # noqa: E402  (DEFAULTS: the source apps' defaults, read live)
+THEMES = os.path.join("tools", "orb-manager", "themes")
+TMANIFEST = os.path.join(THEMES, "vendored.json")
+TFILE = "standin-scope.orbtheme"
 
 
 def run(cmd, cwd, check=False):
@@ -131,8 +142,8 @@ def make_root(in_tree=()):
     return d
 
 
-def vendor(d, path, *extra):
-    return run([sys.executable, "tools/vendor_app.py", path, "--source", "test fixture build"] + list(extra), d)
+def vendor(d, *args):
+    return run([sys.executable, "tools/vendor_app.py"] + list(args) + ["--source", "test fixture build"], d)
 
 
 def check(d):
@@ -392,6 +403,211 @@ def cases(s):
              run([sys.executable, "tools/vendored_apps.py", "--notice"], d),
              "  %s v1.0.0 — test fixture build; licence: proprietary, free to use with gorb-os\n" % SLUG)
 
+    theme_cases(s, a_path, c_path)
+
+
+# ---- vendored default themes (docs/specs/apps-split-design.md §3) --------------------------
+
+def theme(name, app=SLUG, version="v1.0.0", section=None, design=True, art=b"\x01"):
+    """A stand-in default theme through the tree's own writer: one section (`section`, the
+    app's slug by default) and a design naming `app` at `version` (+ a build tail, as the
+    editors stamp it), or no design at all."""
+    path = os.path.join(D, "theme-" + name, TFILE)
+    os.makedirs(os.path.dirname(path))
+    d = json.dumps({"format": 1, "schema": 1, "app": app, "appVersion": version + "+0123abcd",
+                    "design": {"name": name}}).encode() if design else b""
+    orbbundle.write_bundle(path, "Stand-in " + name, [{"slug": section or app, "art": art * 64}], design=d)
+    with open(path, "rb") as f:
+        return path, f.read()
+
+
+def theme_root(in_tree=()):
+    """make_root plus the theme shelf: an empty themes/vendored.json, and every source app's
+    real default with its real version.txt, so rebake_shelf.py --check judges the source half
+    exactly as it does in this tree and the stand-in is the only thing that can fail it."""
+    d = make_root(in_tree)
+    os.makedirs(os.path.join(d, THEMES))
+    with open(os.path.join(d, TMANIFEST), "w") as f:
+        f.write('{"format": 1, "themes": []}\n')
+    for slug, f in rebake_shelf.DEFAULTS.items():
+        shutil.copyfile(os.path.join(ROOT, THEMES, f), os.path.join(d, THEMES, f))
+        os.makedirs(os.path.join(d, "apps", slug), exist_ok=True)
+        shutil.copyfile(os.path.join(ROOT, "apps", slug, "version.txt"), os.path.join(d, "apps", slug, "version.txt"))
+    return d
+
+
+def rebake_check(d):
+    return run([sys.executable, "tools/rebake_shelf.py", "--check"], d)
+
+
+def trows(d):
+    with open(os.path.join(d, TMANIFEST)) as f:
+        return json.load(f)["themes"]
+
+
+def set_trows(d, rs):
+    with open(os.path.join(d, TMANIFEST), "w") as f:
+        json.dump({"format": 1, "themes": rs}, f)
+
+
+def theme_file(d, name=TFILE):
+    return os.path.join(d, THEMES, name)
+
+
+def theme_cases(s, a_path, c_path):
+    t_path, t_blob = theme("a")
+    o_path, o_blob = theme("other-bytes", art=b"\x02")
+    n_path, n_blob = theme("newer", version="v1.0.1")
+    s.ok("the stand-in themes differ in bytes", len({t_blob, o_blob, n_blob}) == 3)
+
+    # 13. the helper vendors an app and its default in one run, and --check holds both
+    d = theme_root()
+    s.passes("vendor_app.py --theme vendors the app and its default", vendor(d, a_path, "--theme", t_path),
+             "vendored theme %s for %s v1.0.0 (added)" % (TFILE, SLUG))
+    s.ok("one theme row, read from the design", trows(d) == [{
+        "file": TFILE, "app": SLUG, "app_version": "v1.0.0", "sha256": hashlib.sha256(t_blob).hexdigest(),
+        "source": "test fixture build", "licence": "proprietary, free to use with gorb-os"}], json.dumps(trows(d)))
+    s.ok("the theme is copied in unchanged, under its own name", open(theme_file(d), "rb").read() == t_blob)
+    s.passes("rebake_shelf.py --check holds the source defaults and the vendored one", rebake_check(d),
+             "; vendored 1: %s v1.0.0" % TFILE)
+    s.passes("make_factory_apps.py --check still holds the app", check(d), "vendored 1: %s v1.0.0" % SLUG)
+    s.passes("re-vendoring the same theme rewrites the row only",
+             vendor(d, "--theme", t_path, "--licence", "another licence"), "(row updated (same bytes))")
+    s.ok("the theme's licence came from --licence", trows(d)[0]["licence"] == "another licence")
+    rc, out = run([sys.executable, "tools/rebake_shelf.py", SLUG], d)
+    s.ok("rebake_shelf.py <a vendored app> sends you to orb-apps (exit 2)",
+         rc == 2 and "%s's default is vendored: re-bake it in gregtakacs/orb-apps" % SLUG in out, out)
+
+    # 14. made with another editor: the app moves on and its default does not
+    s.refused("an app re-vendored past its default leaves the shelf failing", vendor(d, c_path),
+              "was made with another editor: %s v1.0.0, and the shelf's %s is v1.0.1" % (SLUG, SLUG))
+    s.refused("and rebake_shelf.py --check refuses it", rebake_check(d), "was made with another editor")
+    s.passes("the default re-baked with that release, vendored alone, mends it", vendor(d, "--theme", n_path),
+             "vendored theme %s for %s v1.0.1 (replaced %s (v1.0.0))" % (TFILE, SLUG, TFILE))
+    s.passes("and --check holds it", rebake_check(d), "vendored 1: %s v1.0.1" % TFILE)
+    s.refused("the helper refuses a default made with an older editor", vendor(d, "--theme", t_path),
+              "was made with another editor")
+    s.ok("and writes nothing", open(theme_file(d), "rb").read() == n_blob and trows(d)[0]["app_version"] == "v1.0.1")
+    d = theme_root()
+    s.refused("an app and a default made with another of its releases, in one run", vendor(d, a_path, "--theme", n_path),
+              "was made with another editor: %s v1.0.1, and the shelf's %s is v1.0.0" % (SLUG, SLUG))
+    s.ok("and writes neither", rows(d) == [] and trows(d) == [] and not os.path.exists(shelf_file(d)))
+
+    # 15. the committed theme against its row
+    def vendored_root():
+        d = theme_root()
+        vendor(d, a_path, "--theme", t_path)
+        return d
+
+    d = vendored_root()
+    with open(theme_file(d), "wb") as f:
+        f.write(o_blob)
+    s.refused("theme sha mismatch", rebake_check(d), "the bytes moved — re-vendor it with tools/vendor_app.py --theme")
+
+    def hand_row(d, blob, **kw):
+        with open(theme_file(d, kw.pop("file", TFILE)), "wb") as f:
+            f.write(blob)
+        r = dict(trows(d)[0], sha256=hashlib.sha256(blob).hexdigest())
+        r.update(kw)
+        set_trows(d, [r])
+
+    d = vendored_root()
+    hand_row(d, t_blob[:-200])
+    s.refused("an unreadable theme", rebake_check(d), "is not a theme this tree reads")
+    d = vendored_root()
+    hand_row(d, theme("section", section="other_app")[1])
+    s.refused("a theme whose one section is another app's", rebake_check(d), "themes app 'other_app' and its row says")
+    d = vendored_root()
+    hand_row(d, theme("nodesign", design=False)[1])
+    s.refused("a theme with no design", rebake_check(d), "carries no design to say which editor made it")
+    d = vendored_root()
+    hand_row(d, theme("designapp", app="other_app", section=SLUG)[1])
+    s.refused("a theme whose design names another app", rebake_check(d), "design names app 'other_app'")
+    d = vendored_root()
+    hand_row(d, t_blob, app_version="v1.0.1")
+    s.refused("a row whose app_version is not the design's", rebake_check(d),
+              "design was made with %s v1.0.0 and its row says v1.0.1" % SLUG)
+    d = vendored_root()
+    os.remove(shelf_file(d))
+    set_rows(d, [])
+    s.refused("a vendored theme for an app that is not vendored", rebake_check(d),
+              "which has no row in apps/vendored.json")
+    d = vendored_root()
+    os.remove(theme_file(d))
+    s.refused("a theme row without its file", rebake_check(d), "and %s is missing" % os.path.join(THEMES, TFILE))
+
+    # 16. one slug, one home; one file, one home; no orphan theme
+    src = next(k for k in sorted(rebake_shelf.DEFAULTS) if k != "clock")   # the clock writes ABI 6 only
+    d = vendored_root()
+    hand_row(d, t_blob, app=src)
+    s.refused("a vendored theme for a source app's slug (DEFAULTS)", rebake_check(d),
+              "lists %s for %s, which is a source app of this tree" % (TFILE, src))
+    d = vendored_root()
+    os.makedirs(os.path.join(d, "apps", SLUG))
+    with open(os.path.join(d, "apps", SLUG, "app.json"), "w") as f:
+        json.dump({"slug": SLUG, "title": "x", "shelf": False}, f)
+    s.refused("a vendored theme for an in-tree app (apps/<app>/app.json)", rebake_check(d),
+              "which is a source app of this tree")
+    d = vendored_root()
+    srcfile = rebake_shelf.DEFAULTS[src]
+    r = dict(trows(d)[0], file=srcfile)
+    os.remove(theme_file(d))
+    set_trows(d, [r])
+    s.refused("a vendored row over a source app's default file", rebake_check(d),
+              "lists %s, a source app's default: one file, one home" % srcfile)
+    d = vendored_root()
+    shutil.copyfile(t_path, theme_file(d, "stray.orbtheme"))
+    s.refused("an orphan theme on the shelf", rebake_check(d),
+              "stray.orbtheme is no source app's default and has no row in themes/vendored.json")
+
+    # 17. the helper's refusals write nothing
+    d = theme_root()
+    s.refused("--theme for an app that is not vendored", vendor(d, "--theme", t_path),
+              "which has no row in apps/vendored.json")
+    s.ok("and writes nothing", not os.path.exists(theme_file(d)) and trows(d) == [])
+    s.refused("an app run whose --theme is refused writes neither", vendor(d, a_path, "--theme", o_path, "--theme", t_path),
+              "--theme names two defaults")
+    s.ok("no app, no theme", not os.path.exists(shelf_file(d)) and rows(d) == [] and not os.path.exists(theme_file(d)))
+    clock_path = theme("source-app", app=src)[0]
+    s.refused("--theme for a source app is refused", vendor(d, a_path, "--theme", clock_path),
+              "a source app of this tree: its default is baked here")
+    s.ok("and writes nothing", rows(d) == [] and trows(d) == [])
+    bad_name = os.path.join(D, "Bad Name.orbtheme")
+    shutil.copyfile(t_path, bad_name)
+    s.refused("a theme file name the shelf cannot carry", vendor(d, a_path, "--theme", bad_name), "is not a shelf theme's name")
+    torn = os.path.join(D, "torn-scope.orbtheme")
+    with open(torn, "wb") as f:
+        f.write(t_blob[:-300])
+    s.refused("a torn theme is refused by the helper", vendor(d, a_path, "--theme", torn), "is not a theme this tree reads")
+    s.ok("and writes nothing", rows(d) == [] and trows(d) == [])
+
+    # 18. a malformed theme manifest fails the check
+    d = vendored_root()
+    base = trows(d)[0]
+    for what, bad, needle in (
+            ("an unknown key", [dict(base, extra=1)], "a row is exactly"),
+            ("a missing key", [{k: v for k, v in base.items() if k != "licence"}], "a row is exactly"),
+            ("a path for a file", [dict(base, file="../" + TFILE)], "is not a bare name"),
+            ("a duplicate file", [base, dict(base, app="another")], "the file is listed twice"),
+            ("two defaults for one app", [base, dict(base, file="second.orbtheme")], "already has a vendored default"),
+            ("a bad app slug", [dict(base, app="Bad Slug")], "app 'Bad Slug'"),
+            ("a bad app_version", [dict(base, app_version="1.0.0")], "is not vX.Y.Z"),
+            ("a bad sha", [dict(base, sha256="ABC")], "64 lower-case hex"),
+            ("an empty licence", [dict(base, licence="")], "licence is empty")):
+        set_trows(d, bad)
+        s.refused("a malformed theme manifest: " + what, rebake_check(d), needle)
+    with open(os.path.join(d, TMANIFEST), "w") as f:
+        f.write('{"format": 2, "themes": []}')
+    s.refused("a theme manifest of another format", rebake_check(d), "this tree reads format 1")
+
+    # 19. the notice names each vendored theme with its licence
+    d = vendored_root()
+    shutil.copyfile(os.path.join(ROOT, "NOTICE"), os.path.join(d, "NOTICE"))
+    s.passes("the notice names a vendored theme, its app's release, its source and its licence",
+             run([sys.executable, "tools/vendored_apps.py", "--notice"], d),
+             "default themes embedded in this build:\n  %s (%s v1.0.0) — test fixture build; licence: "
+             "proprietary, free to use with gorb-os\n" % (TFILE, SLUG))
+
 
 # ---- --mutations ---------------------------------------------------------------------------
 
@@ -400,8 +616,8 @@ MUTANTS = [
     ("vendored_apps.py", "stamp mismatch", 'if not stamped(info["stamp"], row["version"]):', "if False:"),
     ("vendored_apps.py", "serial mismatch", 'if info["serial"] != orbapp.serial_of_version(row["version"]):', "if False:"),
     ("vendored_apps.py", "os_min mismatch", 'if info["os_min"] != row["os_min"]:', "if False:"),
-    ("vendored_apps.py", "row without file", "if not os.path.exists(path):\n            errs.append",
-     "if False:\n            errs.append"),
+    ("vendored_apps.py", "row without file", 'if not os.path.exists(path):\n            errs.append("vendored.json lists',
+     'if False:\n            errs.append("vendored.json lists'),
     ("vendored_apps.py", "file without row", "if slug not in built and slug not in named:", "if False:"),
     ("vendored_apps.py", "collision in the check", 'if r["slug"] in in_tree:', "if False:"),
     ("vendored_apps.py", "signed committed file", "if has_trailer(data):", "if False:"),
@@ -424,6 +640,39 @@ MUTANTS = [
      "    for r in []:\n"),
     ("make_factory_apps.py", "the check runs the verdict", "bad = vendored_apps.verify(root, set(files) | set(held))",
      "bad = []"),
+    # vendored default themes (apps-split-design §3)
+    ("vendored_apps.py", "theme sha mismatch", 'if tgot != row["sha256"]:', "if False:"),
+    ("vendored_apps.py", "theme unreadable", 'raise VendorError("%s is not a theme this tree reads: %s" % (name, e))',
+     'secs = [{"blob": {"slug": None}}]'),
+    ("vendored_apps.py", "theme section slug", 'if slug != row["app"]:', "if False:"),
+    ("vendored_apps.py", "theme no design", "if d is None:\n        raise VendorError(\"%s carries no design",
+     "if False:\n        raise VendorError(\"%s carries no design"),
+    ("vendored_apps.py", "theme design app", 'if app != row["app"]:', "if False:"),
+    ("vendored_apps.py", "theme stamp mismatch", 'if made != row["app_version"]:', "if False:"),
+    ("vendored_apps.py", "theme for a non-vendored app", "if a is None:\n        raise", "if False:\n        raise"),
+    ("vendored_apps.py", "theme made with another editor", 'if a["version"] != row["app_version"]:', "if False:"),
+    ("vendored_apps.py", "theme slug home", 'if r["app"] in in_tree or r["app"] in source_defaults:', "if False:"),
+    ("vendored_apps.py", "theme file home", 'if r["file"] in source_defaults.values():', "if False:"),
+    ("vendored_apps.py", "theme row without file", 'if not os.path.exists(path):\n            errs.append("themes/',
+     'if False:\n            errs.append("themes/'),
+    ("vendored_apps.py", "orphan theme", "if f not in named and f not in source_defaults.values():", "if False:"),
+    ("vendored_apps.py", "theme row keys", "if set(r) != set(THEME_KEYS):", "if False:"),
+    ("vendored_apps.py", "theme file name", 'if not isinstance(r["file"], str) or not THEME_FILE_RE.match(r["file"]):',
+     "if False:"),
+    ("vendored_apps.py", "theme file twice", 'if r["file"] in files:', "if False:"),
+    ("vendored_apps.py", "one default per app", 'if r["app"] in apps:', "if False:"),
+    ("vendored_apps.py", "theme app slug", 'orbapp.check_slug(r["app"])', "pass"),
+    ("vendored_apps.py", "theme app_version", 'if not isinstance(r["app_version"], str) or not VERSION_RE.match(r["app_version"]):',
+     "if False:"),
+    ("vendored_apps.py", "theme manifest format", 'if tdoc["format"] != FORMAT:', "if False:"),
+    ("vendored_apps.py", "notice lists themes", "    for r in ts:\n", "    for r in []:\n"),
+    ("rebake_shelf.py", "--check runs the theme verdict", "vbad = va.verify_themes(ROOT, DEFAULTS)", "vbad = []"),
+    ("rebake_shelf.py", "a vendored app is not re-baked here", "if a in vendored and a not in DEFAULTS:", "if False:"),
+    ("vendor_app.py", "--theme for a source app", "if app in va.tree_slugs(root) or app in defaults:", "if False:"),
+    ("vendor_app.py", "--theme checks its row", "va.check_theme_row(row, data, fname, app_rows)", "pass"),
+    ("vendor_app.py", "--theme file name", "if not va.THEME_FILE_RE.match(fname):", "if False:"),
+    ("vendor_app.py", "--theme two defaults", 'if any(p[0]["app"] == row["app"]', 'if False and any(p[0]["app"] == row["app"]'),
+    ("vendor_app.py", "the helper judges the themes", " + va.verify_themes(root, source_defaults())", ""),
 ]
 
 

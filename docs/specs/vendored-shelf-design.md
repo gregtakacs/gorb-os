@@ -86,9 +86,11 @@ file it refuses:
 | `os_min` ≠ the region stamp's | os_min mismatch |
 
 `make_factory_apps.py` without `--check` never writes or deletes a vendored file.
-`rebake_shelf.py` needs no change: it re-bakes default themes for `DEFAULTS` only, and a
-vendored app has no source to bake a theme with; a vendored app that wants a shelf default
-theme ships it as a built `.orbtheme` the same way (not part of this change).
+`rebake_shelf.py` re-bakes default themes for `DEFAULTS` only: a vendored app has no source
+to bake a theme with. A vendored app that wants a shelf default ships it as a built `.orbtheme`
+the same way, held to its row in the sibling manifest `tools/orb-manager/themes/vendored.json`
+(`vendor_app.py --theme`, checked by `rebake_shelf.py --check`); that came later, with the apps
+split (`docs/specs/apps-split-design.md` §3).
 
 `check_app_versions.py` adds one reference per row, with the version read from the manifest
 in the working tree and from `git show <tag>:tools/orb-manager/apps/vendored.json` at the

@@ -169,3 +169,111 @@ func TestVendoredAppsListLikeTheRest(t *testing.T) {
 		t.Errorf("the shipped library refused %s: %s", f.File, f.Why)
 	}
 }
+
+// vendoredThemeRow is one row of themes/vendored.json (docs/specs/apps-split-design.md §3): a
+// vendored app's default theme, baked in the app's own repository by the editor its container
+// carries.
+type vendoredThemeRow struct {
+	File       string `json:"file"`
+	App        string `json:"app"`
+	AppVersion string `json:"app_version"`
+	SHA256     string `json:"sha256"`
+	Source     string `json:"source"`
+	Licence    string `json:"licence"`
+}
+
+func vendoredThemeRows(t *testing.T) []vendoredThemeRow {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(libThemesSubdir, "vendored.json"))
+	if err != nil {
+		t.Fatalf("themes/vendored.json: %v", err)
+	}
+	var doc struct {
+		Format int                `json:"format"`
+		Themes []vendoredThemeRow `json:"themes"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("themes/vendored.json does not parse: %v", err)
+	}
+	if doc.Format != 1 {
+		t.Fatalf("themes/vendored.json is format %d, want 1", doc.Format)
+	}
+	return doc.Themes
+}
+
+// TestShippedThemesAreBakedHereOrVendored: every embedded default theme is either baked here
+// (its design names an app with apps/<app>/app.json in the tree) or has its row in
+// themes/vendored.json, with the row's bytes, the row's app as its one section and its design's
+// app, and the row's app_version as the design's release, which is the vendored app's own row's
+// version (made with the shelf app's editor). Every row's file is embedded.
+// tools/vendored_apps.py verify_themes is the full check (make check-apps); this is its mirror.
+func TestShippedThemesAreBakedHereOrVendored(t *testing.T) {
+	rows := vendoredThemeRows(t)
+	apps := map[string]vendoredRow{}
+	for _, r := range vendoredRows(t) {
+		apps[r.Slug] = r
+	}
+	byFile := map[string]vendoredThemeRow{}
+	for _, r := range rows {
+		if _, dup := byFile[r.File]; dup {
+			t.Errorf("themes/vendored.json lists %s twice", r.File)
+		}
+		byFile[r.File] = r
+	}
+	ents, err := fs.ReadDir(shippedLib, libThemesSubdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded := map[string]bool{}
+	for _, e := range ents {
+		embedded[e.Name()] = true
+		b, _ := fs.ReadFile(shippedLib, path.Join(libThemesSubdir, e.Name()))
+		c, err := orbnet.ContainerName(b)
+		if err != nil {
+			t.Errorf("the embedded %s does not read: %v", e.Name(), err)
+			continue
+		}
+		d, err := orbnet.ContainerDesign(b)
+		if err != nil {
+			t.Errorf("the embedded %s carries no design to say which app made it: %v", e.Name(), err)
+			continue
+		}
+		var design struct {
+			App        string `json:"app"`
+			AppVersion string `json:"appVersion"`
+		}
+		if err := json.Unmarshal(d, &design); err != nil {
+			t.Errorf("the embedded %s's design is not JSON: %v", e.Name(), err)
+			continue
+		}
+		made, _, _ := strings.Cut(design.AppVersion, "+")
+		r, isVendored := byFile[e.Name()]
+		_, src := os.Stat(filepath.Join("..", "..", "apps", design.App, "app.json"))
+		switch {
+		case isVendored && src == nil:
+			t.Errorf("%s is vendored for %s, which is also apps/%s/ in the tree: one slug, one home", e.Name(), r.App, design.App)
+		case !isVendored && src != nil:
+			t.Errorf("%s themes %s, which has no apps/%s/ and no row in themes/vendored.json", e.Name(), design.App, design.App)
+		case isVendored:
+			if got := sha256Hex(b); got != r.SHA256 {
+				t.Errorf("the embedded %s is sha256 %s and its row says %s", e.Name(), got, r.SHA256)
+			}
+			if len(c.Sections) != 1 || c.Sections[0] != r.App || design.App != r.App {
+				t.Errorf("the embedded %s themes %v (design: %s) and its row says %s", e.Name(), c.Sections, design.App, r.App)
+			}
+			if made != r.AppVersion {
+				t.Errorf("the embedded %s was made with %s %s and its row says %s", e.Name(), r.App, made, r.AppVersion)
+			}
+			if a, ok := apps[r.App]; !ok {
+				t.Errorf("%s is the vendored default of %s, which has no row in apps/vendored.json", e.Name(), r.App)
+			} else if a.Version != r.AppVersion {
+				t.Errorf("%s was made with %s %s and the shelf's %s is %s", e.Name(), r.App, r.AppVersion, r.App, a.Version)
+			}
+		}
+	}
+	for _, r := range rows {
+		if !embedded[r.File] {
+			t.Errorf("themes/vendored.json lists %s, and the hub embeds no themes/%s", r.File, r.File)
+		}
+	}
+}

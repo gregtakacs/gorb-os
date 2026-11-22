@@ -15,6 +15,10 @@ tools/vendor_app.py writes rows with inspect() and render(). It reads containers
 own reader (tools/orbapp.py, every CRC) and judges a page region by the SDK's own page rules
 (apps/sdk/orbsdk.py), so a vendored file is accepted by exactly what accepts the others.
 
+A vendored app's default theme is held the same way to its row in the sibling manifest
+tools/orb-manager/themes/vendored.json (docs/specs/apps-split-design.md §3): verify_themes(),
+run by rebake_shelf.py --check, and vendor_app.py --theme writes those rows.
+
 The tree holds the UNSIGNED build (§5 of the spec): the release's sign job signs every shelf file
 once, so a committed file that already ends in a signature trailer is refused.
 """
@@ -24,6 +28,8 @@ import io
 import json
 import os
 import re
+import struct
+import sys
 import tempfile
 import zipfile
 
@@ -280,11 +286,200 @@ def verify(root, built):
     return errs
 
 
+# ---- vendored default themes -----------------------------------------------------------------
+#
+# A vendored app's shelf default theme is a BUILT .orbtheme committed under
+# tools/orb-manager/themes/, baked in the app's own repository by the editor inside the vendored
+# container, and held to its row in the sibling manifest tools/orb-manager/themes/vendored.json
+# (docs/specs/apps-split-design.md §3):
+#
+#     {"format": 1, "themes": [{"file", "app", "app_version", "sha256", "source", "licence"}]}
+#
+# A sibling, not a second format of apps/vendored.json, so every app check above is untouched;
+# not an .orbtheme, so the hub's //go:embed never carries it.
+
+THEMES_REL = os.path.join("tools", "orb-manager", "themes")
+THEMES_MANIFEST_REL = os.path.join(THEMES_REL, "vendored.json")
+THEME_KEYS = ("file", "app", "app_version", "sha256", "source", "licence")
+THEME_EXT = ".orbtheme"
+THEME_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\.orbtheme$")
+_ORBBUNDLE = []
+
+
+def orbbundle():
+    """tools/orbbundle.py, loaded on first use: only the theme checks need it (it imports
+    orbtheme and theme_schema from beside it)."""
+    if not _ORBBUNDLE:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import orbbundle as ob          # noqa: E402
+        _ORBBUNDLE.append(ob)
+    return _ORBBUNDLE[0]
+
+
+def parse_themes(text, where=THEMES_MANIFEST_REL):
+    """The rows of a theme manifest's text, each checked on its own; VendorError names the
+    first problem."""
+    try:
+        tdoc = json.loads(text)
+    except ValueError as e:
+        raise VendorError("%s is not JSON: %s" % (where, e))
+    if not isinstance(tdoc, dict) or set(tdoc) != {"format", "themes"}:
+        raise VendorError('%s must be {"format": %d, "themes": [...]}' % (where, FORMAT))
+    if tdoc["format"] != FORMAT:
+        raise VendorError("%s is format %r; this tree reads format %d" % (where, tdoc["format"], FORMAT))
+    if not isinstance(tdoc["themes"], list):
+        raise VendorError("%s's themes is not a list" % where)
+    rows, files, apps = [], set(), set()
+    for i, r in enumerate(tdoc["themes"]):
+        at = "%s row %d" % (where, i + 1)
+        if not isinstance(r, dict):
+            raise VendorError("%s is not an object" % at)
+        if set(r) != set(THEME_KEYS):
+            raise VendorError("%s carries %s; a row is exactly %s"
+                              % (at, ", ".join(sorted(r)), ", ".join(THEME_KEYS)))
+        if not isinstance(r["file"], str) or not THEME_FILE_RE.match(r["file"]):
+            raise VendorError("%s: file %r is not a bare name like weather-scope.orbtheme" % (at, r["file"]))
+        at = "%s (%s)" % (at, r["file"])
+        if r["file"] in files:
+            raise VendorError("%s: the file is listed twice" % at)
+        files.add(r["file"])
+        try:
+            orbapp.check_slug(r["app"])
+        except (ValueError, TypeError) as e:
+            raise VendorError("%s: app %r: %s" % (at, r["app"], e))
+        if r["app"] in apps:
+            raise VendorError("%s: %s already has a vendored default, and the shelf has one default "
+                              "per app" % (at, r["app"]))
+        apps.add(r["app"])
+        if not isinstance(r["app_version"], str) or not VERSION_RE.match(r["app_version"]):
+            raise VendorError("%s: app_version %r is not vX.Y.Z" % (at, r["app_version"]))
+        if not isinstance(r["sha256"], str) or not SHA_RE.match(r["sha256"]):
+            raise VendorError("%s: sha256 is not 64 lower-case hex digits" % at)
+        for k in ("source", "licence"):
+            if not isinstance(r[k], str) or not r[k].strip():
+                raise VendorError("%s: %s is empty; say where the build came from and under what licence"
+                                  % (at, k))
+        rows.append(dict(r))
+    return rows
+
+
+def load_themes(root):
+    """The working tree's theme rows; no theme manifest is no vendored themes."""
+    path = os.path.join(root, THEMES_MANIFEST_REL)
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return parse_themes(f.read())
+
+
+def render_themes(rows):
+    """The theme manifest's canonical text: rows by file, keys in THEME_KEYS order."""
+    out = {"format": FORMAT,
+           "themes": [{k: r[k] for k in THEME_KEYS} for r in sorted(rows, key=lambda r: r["file"])]}
+    return json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+
+
+def inspect_theme(data, name="the theme"):
+    """(section slug, the design's app, the design's appVersion without its +build tail) read
+    out of a theme's bytes by the tree's own reader: every header, region, blob and bank CRC,
+    exactly one section. VendorError for a file it refuses and for one with no readable design
+    (without one, nothing says which editor made it)."""
+    ob = orbbundle()
+    with tempfile.TemporaryDirectory(prefix="vendored.") as td:
+        path = os.path.join(td, "t" + THEME_EXT)
+        with open(path, "wb") as f:
+            f.write(data)
+        try:
+            _h, secs = ob.read_bundle(path, theme=True)
+        except (ValueError, KeyError, IndexError, struct.error) as e:
+            raise VendorError("%s is not a theme this tree reads: %s" % (name, e))
+    slug = secs[0]["blob"]["slug"]
+    d, why = ob.read_design(data)
+    if d is None:
+        raise VendorError("%s carries no design to say which editor made it: %s" % (name, why))
+    try:
+        design = json.loads(d.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        design = None
+    if not isinstance(design, dict):
+        raise VendorError("%s's design is not a JSON object" % name)
+    v = design.get("appVersion")
+    return slug, design.get("app"), (str(v).split("+")[0] if v else None)
+
+
+def check_theme_row(row, data, name, app_rows):
+    """Every refusal a committed vendored theme can earn against its own row and against the
+    vendored app it themes (`app_rows`: apps/vendored.json's rows)."""
+    tgot = sha256_hex(data)
+    if tgot != row["sha256"]:
+        raise VendorError("%s's sha256 is %s and themes/vendored.json says %s: the bytes moved — "
+                          "re-vendor it with tools/vendor_app.py --theme" % (name, tgot, row["sha256"]))
+    slug, app, made = inspect_theme(data, name)
+    if slug != row["app"]:
+        raise VendorError("%s themes app %r and its row says %r" % (name, slug, row["app"]))
+    if app != row["app"]:
+        raise VendorError("%s's design names app %r and its row says %r" % (name, app, row["app"]))
+    if made != row["app_version"]:
+        raise VendorError("%s's design was made with %s %s and its row says %s"
+                          % (name, row["app"], made or "no release", row["app_version"]))
+    a = next((r for r in app_rows if r["slug"] == row["app"]), None)
+    if a is None:
+        raise VendorError("themes/vendored.json lists %s for %s, which has no row in apps/vendored.json: "
+                          "a vendored default themes a vendored app" % (row["file"], row["app"]))
+    if a["version"] != row["app_version"]:
+        raise VendorError("%s was made with another editor: %s %s, and the shelf's %s is %s — re-bake it "
+                          "with that release and vendor the two together"
+                          % (row["file"], row["app"], row["app_version"], row["app"], a["version"]))
+    return slug
+
+
+def verify_themes(root, source_defaults):
+    """Every refusal for the vendored half of the shelf's default themes, as sentences (empty
+    when it holds). `source_defaults` maps each source-built app to its default's file
+    (rebake_shelf.DEFAULTS), which rebake_shelf judges against the app's version.txt."""
+    try:
+        rows = load_themes(root)
+        app_rows = load(root)
+    except VendorError as e:
+        return [str(e)]
+    errs = []
+    in_tree = tree_slugs(root)
+    named = {r["file"] for r in rows}
+    shelf = os.path.join(root, THEMES_REL)
+    files = sorted(f for f in (os.listdir(shelf) if os.path.isdir(shelf) else []) if f.endswith(THEME_EXT))
+    for f in files:
+        if f not in named and f not in source_defaults.values():
+            errs.append("%s/%s is no source app's default and has no row in themes/vendored.json: "
+                        "vendor it with tools/vendor_app.py --theme, or delete it" % (THEMES_REL, f))
+    for r in rows:
+        name = "%s/%s" % (THEMES_REL, r["file"])
+        if r["app"] in in_tree or r["app"] in source_defaults:
+            errs.append("themes/vendored.json lists %s for %s, which is a source app of this tree: one "
+                        "slug, one home — its default is baked here (rebake_shelf.py)" % (r["file"], r["app"]))
+            continue
+        if r["file"] in source_defaults.values():
+            errs.append("themes/vendored.json lists %s, a source app's default: one file, one home" % r["file"])
+            continue
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            errs.append("themes/vendored.json lists %s, and %s is missing" % (r["file"], name))
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read()
+        try:
+            check_theme_row(r, data, name, app_rows)
+        except VendorError as e:
+            errs.append(str(e))
+    return errs
+
+
 # ---- the notice a hub package carries --------------------------------------------------------
 
 def notice(root):
-    """NOTICE, then the vendored apps this tree's Orb Manager embeds, one per line: a package
-    carries no vendored.json, so the licences it names travel in NOTICE.txt (packaging/dist.sh)."""
+    """NOTICE, then the vendored apps and the vendored default themes this tree's Orb Manager
+    embeds, one per line: a package carries neither vendored.json, so the licences they name
+    travel in NOTICE.txt (packaging/dist.sh)."""
     with open(os.path.join(root, "NOTICE"), encoding="utf-8") as f:
         text = f.read().rstrip("\n") + "\n"
     rs = load(root)
@@ -293,6 +488,13 @@ def notice(root):
         text += "  none\n"
     for r in rs:
         text += "  %s %s — %s; licence: %s\n" % (r["slug"], r["version"], r["source"], r["licence"])
+    ts = load_themes(root)
+    text += "\nVendored default themes embedded in this build:\n"
+    if not ts:
+        text += "  none\n"
+    for r in ts:
+        text += "  %s (%s %s) — %s; licence: %s\n" % (r["file"], r["app"], r["app_version"],
+                                                     r["source"], r["licence"])
     return text
 
 

@@ -10,12 +10,18 @@ beside flights v1.2.6 and offered an Update that changed nothing.
     python3 tools/rebake_shelf.py            # re-bake every stale default (any Chrome/Chromium)
     python3 tools/rebake_shelf.py clock      # re-bake one app's default, stale or not
     python3 tools/rebake_shelf.py --check    # no browser: each default's design names the
-                                             # release in its app's version.txt
+                                             # release in its app's version.txt, and every
+                                             # vendored default holds to its row
 
 The bakes are the apps' own headless drivers, so a shelf theme is the bytes the editor's
 Send would make: the clock's through _selftest/bank3-drive.html (with the editor's sound
 engine, D39), flights' through _selftest/bake_check.py. Each new copy passes its gate before
 it replaces the old one: make_default_theme.py's for Skeleton, bake_check.py's for flights.
+
+A vendored app (tools/orb-manager/apps/vendored.json) is baked in its own repository by the editor
+inside its container, and its default ships as a vendored theme held to
+tools/orb-manager/themes/vendored.json (docs/specs/apps-split-design.md §3): --check runs those
+checks too (vendored_apps.verify_themes), and this tool never re-bakes one.
 """
 import base64
 import json
@@ -31,6 +37,7 @@ ROOT = os.path.abspath(os.path.join(HERE, os.pardir))
 sys.path.insert(0, HERE)
 import orbbundle as ob          # noqa: E402
 import orbchrome as oc          # noqa: E402
+import vendored_apps as va       # noqa: E402
 
 SHELF = os.path.join(ROOT, "tools", "orb-manager", "themes")
 BAKE_TIMEOUT_S = 180
@@ -186,9 +193,28 @@ def main():
         bad = [s for s in (stale(slug) for slug in DEFAULTS) if s]
         for b in bad:
             sys.stderr.write("refused: %s — python3 tools/rebake_shelf.py re-bakes it\n" % b)
-        if not bad:
-            print("shelf defaults current — " + ", ".join("%s %s" % (DEFAULTS[s], app_version(s)) for s in DEFAULTS))
-        return 1 if bad else 0
+        vbad = va.verify_themes(ROOT, DEFAULTS)
+        for b in vbad:
+            sys.stderr.write("refused: %s\n" % b)
+        if not bad and not vbad:
+            rows = va.load_themes(ROOT)
+            print("shelf defaults current — " + ", ".join("%s %s" % (DEFAULTS[s], app_version(s)) for s in DEFAULTS)
+                  + "; vendored %d%s" % (len(rows), ": " * bool(rows) + ", ".join(
+                      "%s %s" % (r["file"], r["app_version"]) for r in rows)))
+        return 1 if bad or vbad else 0
+    try:
+        themed = {r["app"] for r in va.load_themes(ROOT)}
+        vendored = {r["slug"] for r in va.load(ROOT)} | themed
+    except va.VendorError as e:
+        sys.stderr.write("refused: %s\n" % e)
+        return 1
+    for a in args:
+        if a in vendored and a not in DEFAULTS:
+            sys.stderr.write(("%s's default is vendored" if a in themed else
+                              "%s is a vendored app with no default on the shelf") % a +
+                             ": re-bake it in gregtakacs/orb-apps (make rebake APP=%s) and re-vendor it "
+                             "with tools/vendor_app.py --theme\n" % a)
+            return 2
     unknown = [a for a in args if a not in DEFAULTS]
     if unknown:
         sys.stderr.write("usage: rebake_shelf.py [--check | %s ...]\n" % " | ".join(DEFAULTS))

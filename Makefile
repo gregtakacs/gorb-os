@@ -110,8 +110,6 @@ check-editor:
 	@# OS v1.2.12's sound and disc rules, the baker's half included (the host job has no node)
 	$(PYTHON) tools/host_adpcm_test.py
 	$(PYTHON) tools/host_disc_test.py
-	@# the weather editor's particles against fx.c, to the bit
-	$(PYTHON) tools/host_weather_fx_test.py
 	@# the hub's map tool (maps@1) against tools/orbmap.py's bytes and orb_map_raster.c's pixels
 	$(PYTHON) tools/host_orbmap_js_test.py
 	@# the studio kit's own suite, node alone: the SVG rules' byte half, since node has no XML parser

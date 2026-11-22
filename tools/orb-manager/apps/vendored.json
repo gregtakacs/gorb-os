@@ -24,6 +24,14 @@
       "source": "gregtakacs/orb-apps radar-v1.9.0 (36ce9b3)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.6.1"
+    },
+    {
+      "slug": "weather",
+      "version": "v1.9.0",
+      "sha256": "8d44d4e12a1736da04c11f00bd20f35922520e8a42cea9999a913a81ad5cc460",
+      "source": "gregtakacs/orb-apps weather-v1.9.0 (36ce9b3)",
+      "licence": "proprietary, free to use with gorb-os",
+      "os_min": "v1.2.38"
     }
   ]
 }

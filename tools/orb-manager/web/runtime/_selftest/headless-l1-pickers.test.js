@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// L1 hub step 3 (§4.4, ruling 42): flights, weather and pomodoro take the owner's library
+// L1 hub step 3 (§4.4, ruling 42): flights and pomodoro take the owner's library
 // pick verbatim.
 //
 // Step 1 gave studio@1's file row a `lib` side door; step 3 wired one behind every picture
@@ -142,24 +142,6 @@ let canvases = 0;
   ok(said, 'the flights custom-plane pick says what the upload says');
   ok(seen.length === 3 && seen.every(([w, f]) => typeof f.lib === 'function'),
     'every flights file row has a library pick', seen.map(([w]) => w).join(', ') + ' (scope keeps the kit default accept)');
-}
-
-/* ---- weather: the plate's picture row, the file path's own status line ----------------- */
-{
-  const A = 'apps/weather/editor/';
-  ['weather-bake.js', 'fx.js', 'ground.js', 'wx-map.js', 'weather-editor.js'].forEach((f) => require(path.join(ROOT, A + f)));
-  const E = globalThis.WeatherEditor;
-  const design = JSON.parse(fs.readFileSync(path.join(ROOT, A, '_fixtures', 'schema-1.orbdesign'), 'utf8')).design;
-  design.plate.img = null;
-  const c = session(design);
-  const fi = fileRows(E.app.fields('ground', c))[0];
-  const cv0 = canvases, e0 = enc.file + enc.url + enc.encode;
-  fi.lib(picturePick('wx-vane.png'));
-  ok(c.d.plate.img === PNG_URL && c.d.plate.imgScale === 1 && c.d.plate.imgX === 0 && c.d.plate.imgY === 0
-    && canvases === cv0 && enc.file + enc.url + enc.encode === e0,
-    'a weather library picture lands verbatim', 'reset to scale 1 at the centre, ' + (canvases - cv0) + ' canvases');
-  ok(fi && typeof fi.lib === 'function' && /The picture is the ground/.test(c.msgs.join(' ')),
-    'every weather file row has a library pick', 'and the pick says the file path\u2019s line');
 }
 
 /* ---- pomodoro: the kit's sound rows, the pick through takeLibrary ---------------------- */

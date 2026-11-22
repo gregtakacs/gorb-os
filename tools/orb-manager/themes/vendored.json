@@ -8,6 +8,14 @@
       "sha256": "26bc23fd48181f7d5da293a1fe3119942f51f478813ff9f21769194f059b927d",
       "source": "gregtakacs/orb-apps radar-v1.9.0 (36ce9b3)",
       "licence": "proprietary, free to use with gorb-os"
+    },
+    {
+      "file": "weather-scope.orbtheme",
+      "app": "weather",
+      "app_version": "v1.9.0",
+      "sha256": "300d8efc9d445719ba57955743a0b8b8c724ee380a919aeb9dfff11716b7b06a",
+      "source": "gregtakacs/orb-apps weather-v1.9.0 (36ce9b3)",
+      "licence": "proprietary, free to use with gorb-os"
     }
   ]
 }

@@ -1029,6 +1029,12 @@ geometry and art bytes fixed through every step.
   changes too.
 - **Q14, declining Restore:** as recommended: the journal is kept until the first edit replaces it.
 
+- **Confirmed (greg, 2026-11-22, later):** the journal's caps of 2,000 steps / 4 MB with "Save soon" at 80%;
+  declining Restore keeps the journal until the next edit; Recolour's "set on its own" fields start unticked.
+  The undo stack stays 100 steps (`theme@1/session.js:189`); 600 is the burst window in ms (`:188`), not a depth.
+- **The unsaved journal is the "11th":** an entry's journal sits beside its 10 versions and never counts among
+  them, on the hub and on the site.
+
 ## 11. Owner questions (open)
 
 None. Every question this spec raised is ruled in §10.

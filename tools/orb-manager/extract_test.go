@@ -87,12 +87,12 @@ func TestExtractEditorsMatchesWhatTheHubServes(t *testing.T) {
 		got = append(got, r.File+":"+r.Status)
 		rows[r.File] = r
 	}
-	// color_picker is the one shelf app whose header names no editor region at all, so the
-	// truthful status today is "no-editor". A release that gives it an editor turns this
-	// line into the thing that says so, rather than a mystery in the site's listing.
-	want := []string{"clock.orbapp:ok", "color_picker.orbapp:no-editor",
-		"flights.orbapp:ok", "pomodoro.orbapp:ok",
-		"radar.orbapp:ok", "weather.orbapp:ok"}
+	// The source-built shelf apps are pinned by name: both ship an editor. Until each moved
+	// app is vendored (apps-split-design G4 to G6) it is pinned here too; color_picker is the
+	// one shelf app whose header names no editor region at all, so its truthful status is
+	// "no-editor".
+	want := []string{"clock.orbapp:ok", "flights.orbapp:ok",
+		"color_picker.orbapp:no-editor", "pomodoro.orbapp:ok", "radar.orbapp:ok", "weather.orbapp:ok"}
 	// A vendored shelf app (apps/vendored.json, docs/specs/vendored-shelf-design.md) has no
 	// source here to pin a status by name: its row is "ok" when its region is an editor and
 	// "no-editor" when it ships a page (or nothing), which is what extract.go is for.
@@ -130,8 +130,15 @@ func TestExtractEditorsMatchesWhatTheHubServes(t *testing.T) {
 	if clock.Editor == nil {
 		t.Fatalf("the clock row has no editor: %+v", clock)
 	}
-	for _, line := range []string{fmt.Sprintf("ok         %s %s (%d files)", clock.Slug, clock.Version, len(clock.Editor.Files)),
-		"no-editor  color_picker.orbapp: this app ships no editor"} {
+	lines := []string{fmt.Sprintf("ok         %s %s (%d files)", clock.Slug, clock.Version, len(clock.Editor.Files))}
+	// a no-editor row's line is its file and its reason, whichever app it is
+	for _, f := range want {
+		if strings.HasSuffix(f, ":no-editor") {
+			name := strings.TrimSuffix(f, ":no-editor")
+			lines = append(lines, fmt.Sprintf("no-editor  %s: %s", name, rows[name].Reason))
+		}
+	}
+	for _, line := range lines {
 		if !strings.Contains(stdout, line) {
 			t.Errorf("stdout lacks %q:\n%s", line, stdout)
 		}
@@ -728,14 +735,14 @@ func TestExtractEditorsExitCodes(t *testing.T) {
 	empty := t.TempDir()
 	out := filepath.Join(t.TempDir(), "editors")
 	t.Run("one file as input", func(t *testing.T) {
-		code, stdout, stderr := runCommand(t, "extract-editors", filepath.Join("apps", "radar.orbapp"), out)
+		code, stdout, stderr := runCommand(t, "extract-editors", filepath.Join("apps", "flights.orbapp"), out)
 		if code != 0 {
 			t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
 		}
 		var rep extractReport
 		readReport(t, filepath.Join(out, "editors.json"), &rep)
-		if len(rep.Apps) != 1 || rep.Apps[0].Slug != "radar" || rep.Apps[0].Status != "ok" {
-			t.Errorf("rows = %+v, want the one radar row", rep.Apps)
+		if len(rep.Apps) != 1 || rep.Apps[0].Slug != "flights" || rep.Apps[0].Status != "ok" {
+			t.Errorf("rows = %+v, want the one flights row", rep.Apps)
 		}
 	})
 	t.Run("an out directory that is not fresh", func(t *testing.T) {

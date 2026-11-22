@@ -84,8 +84,8 @@ static int scale_cap_px(void);          /* the theme's scale, in the values read
 static void scale_pos(int step, int *x, int *y);        /* where the figure's length stands */
 static void scale_draw(int32_t tgt, int step);          /* the figure itself, ring or bar */
 static void scale_label(int32_t cv, int step);          /* its words, the no-theme path */
-/* The scale's round length at a reach, radar's rule (apps/radar/radar.c rd_scale) copied and not
- * linked: the largest ladder length that still fits max_px, and its size on the glass in `*px`.
+/* The scale's round length at a reach, the rule the radar app uses, copied and not linked: the
+ * largest ladder length that still fits max_px, and its size on the glass in `*px`.
  * Flights' ring stands at RING_R and not at the glass's edge, so a pixel is `radius_m / RING_R`
  * metres and the round length lands on the ring itself at the step. */
 static int fl_scale(double radius_m, int unit, int max_px, int *px)
@@ -1064,7 +1064,7 @@ static __attribute__((noinline)) void read_values(void)
 /* ---- the scale on the glass (fscale-design) -------------------------------------- *
  * The theme says ring or bar and how it looks; the app draws the figure itself, because the
  * round length moves with the step, the place's latitude and the owner's unit, so no baked row
- * could stand where it belongs. The drawing mirrors the radar's (apps/radar/main.c draw_scale),
+ * could stand where it belongs. The drawing mirrors the radar app's scale,
  * copied and not linked: flights' ring stands at RING_R, its bar above the footer. */
 #define SCALE_Y    420                 /* the bar's top: the footer sits at 433..456 */
 #define SCALE_LBL  400                 /* and its length, centred above the bar */

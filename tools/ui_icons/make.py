@@ -6,7 +6,8 @@
 Draws the three cards (draw.py) and writes:
   main/assets/orb_ui_icons.c   Settings at 466 px and Back at 300 px, each an RGB565 disc
                                (theme_schema.disc_pack) deflated, for orb_inflate
-  apps/color_picker/icon.png   HSB's icon at 232 px, which orbsdk compiles into its module
+  apps/<clock|flights>/icon.png  each source app's icon at 232 px, which orbsdk compiles into
+                               its module (the vendored apps' icons are their own repository's)
 
 --check compares instead of writing, for make check-host."""
 import os
@@ -23,10 +24,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import theme_schema  # noqa: E402
 
 C_OUT = os.path.join(ROOT, "main", "assets", "orb_ui_icons.c")
-ICON_OUT = os.path.join(ROOT, "apps", "color_picker", "icon.png")
-APP_ICONS = (("hsb", ICON_OUT),) + tuple(
-    (slug, os.path.join(ROOT, "apps", slug, "icon.png"))
-    for slug in ("clock", "flights", "weather", "radar", "pomodoro"))
+APP_ICONS = tuple((slug, os.path.join(ROOT, "apps", slug, "icon.png")) for slug in ("clock", "flights"))
 CARDS = (("settings", 466), ("back", 300), ("phone", 300))
 
 

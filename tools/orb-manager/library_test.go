@@ -500,7 +500,7 @@ func TestInstallFloorNamesTheReleaseThatReadsFormat3(t *testing.T) {
 	headFmt := appFormatFrom(t, headHdr)
 
 	// What every shipped artifact actually is, from its own header word rather than its name.
-	for _, p := range []string{"apps/clock.orbapp", "apps/color_picker.orbapp"} {
+	for _, p := range []string{"apps/clock.orbapp", "apps/flights.orbapp"} {
 		b, err := os.ReadFile(filepath.Join(p))
 		if err != nil {
 			t.Fatalf("read %s: %v", p, err)

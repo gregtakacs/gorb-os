@@ -394,13 +394,13 @@ func TestEditorDoorRefusesFixtures(t *testing.T) {
 	// The hub door, on the shelf's own g4-1 container: same shared gate, same answer, and
 	// the fixture it refuses is a real member of the region behind the door.
 	hs, dir, dialed := hubShelfHub(t)
-	body, err := os.ReadFile(filepath.Join(dir, "weather.orbapp"))
+	body, err := os.ReadFile(filepath.Join(dir, "flights.orbapp"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	shipped := regionMember(t, body, "_fixtures/schema-1.orbdesign")
 	for _, file := range []string{"_fixtures", "_fixtures/schema-1.orbdesign"} {
-		rec := editorGet(t, hs, "/editor/hub/weather/"+file, true)
+		rec := editorGet(t, hs, "/editor/hub/flights/"+file, true)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("hub door %s: status = %d body %.200s, want 404", file, rec.Code, rec.Body)
 			continue
@@ -412,7 +412,7 @@ func TestEditorDoorRefusesFixtures(t *testing.T) {
 			t.Errorf("hub door %s: the refusal carried the shelf's fixture bytes", file)
 		}
 	}
-	if rec := editorGet(t, hs, "/editor/hub/weather/", true); rec.Code != http.StatusOK {
+	if rec := editorGet(t, hs, "/editor/hub/flights/", true); rec.Code != http.StatusOK {
 		t.Errorf("the hub door's own entry page: status %d body %.200s, want it still served", rec.Code, rec.Body)
 	}
 	if n := atomic.LoadInt32(dialed); n != 0 {

@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* The colour picker's speed model (apps/color_picker/main.c): detents a second, smoothed,
+/* The colour picker app's speed model, kept here as the OS's own: detents a second, smoothed,
  * 1 per detent when slow and up to the row's largest step when fast, slow again after a
  * pause. */
 #define KNOB_EDIT_SLOW_DPS 6.0f

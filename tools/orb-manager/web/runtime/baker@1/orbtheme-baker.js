@@ -2486,7 +2486,7 @@
   /* pomodoro-editor §64.8: GorbBake.synth — a pure, deterministic renderer from a recipe
    * table to an Int16Array at SOUND_RATE. No Math.random, no Web Audio, no Date: a chime
    * is design content, and a bake that drifts re-ships themes nobody changed. The recipe is
-   * the app's own data (built by apps/pomodoro in step 2, not here); this is only the
+   * the app's own data (built by the pomodoro's editor, not here); this is only the
    * primitives. The speaker's floor (350 Hz) is enforced here: every generated chime is
    * high-passed (2nd-order Butterworth, forward then backward — a one-shot, so the clock's
    * circular seam rule does not apply) and peak-normalised. Ported from the clock's own

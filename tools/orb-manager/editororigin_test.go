@@ -782,11 +782,11 @@ func TestLegacyEditorDocumentGetsTheShim(t *testing.T) {
 	// The hosted page — the hub's own template, which no template file was edited for —
 	// gets the same treatment on the same door.
 	shelf, _, _ := hubShelfHub(t)
-	hub := editorListenerGet(t, shelf, "/editor/hub/weather/", true, nil)
+	hub := editorListenerGet(t, shelf, "/editor/hub/flights/", true, nil)
 	if hub.Code != http.StatusOK {
 		t.Fatalf("the hosted door: status %d body %.200s", hub.Code, hub.Body)
 	}
-	if !strings.Contains(hub.Body.String(), string(editorShim(shelf.editorToken("weather")))) {
+	if !strings.Contains(hub.Body.String(), string(editorShim(shelf.editorToken("flights")))) {
 		t.Error("the hosted editor page was served without the fetch shim")
 	}
 }

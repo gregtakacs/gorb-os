@@ -789,7 +789,7 @@ async function buildPlaceMaps(ip, say, all, auto) {
 // by role (FORMAT 2): primary road 5, motorway 6, secondary 13, tertiary 14
 const MAPS_PREVIEW_PAL = [0xff0b2a3c, 0xff1b2228, 0xff2c3138, 0xff123a52, 0xff2f6f99, 0xff8a929c, 0xffc9ced6,
   0xff8a7fb0, 0xffd0d0d0, 0xff3d7fa8, 0xffffffff, 0xffffc040, 0xffe0e0e0, 0xff5f6771, 0xff4a5059, 0];
-// The radar's six zooms (apps/radar/radar.c rd_radius_m, rd_scale), named as on the dial and
+// The radar app's six zooms (its rd_radius_m and rd_scale), named as on the dial and
 // each with the scale bar's round length in the orb's own unit, so the preview and the orb
 // agree (owner, 2026-11-08: the list was always km, and its radii were not the app's).
 const MAPS_ZOOMS = ["Wide", "Region", "Local", "Area", "City", "Close"];

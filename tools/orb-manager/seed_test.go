@@ -13,13 +13,14 @@ import (
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
-// Two shipped containers stand in for two releases of one app: the clock's and the
-// picker's stamps, ordered by the stamps themselves (whichever app last bumped is the
-// newer), and the seed compares only their version stamps.
+// Two shipped containers stand in for two releases of one app: the clock's and flights'
+// stamps, ordered by the stamps themselves (whichever app last bumped is the newer), and the
+// seed compares only their version stamps. Both are built from source here, so a re-vendored
+// app never moves this test.
 func seedApps(t *testing.T) (newer, older []byte) {
 	t.Helper()
 	a, err1 := os.ReadFile(filepath.Join("apps", "clock.orbapp"))
-	b, err2 := os.ReadFile(filepath.Join("apps", "color_picker.orbapp"))
+	b, err2 := os.ReadFile(filepath.Join("apps", "flights.orbapp"))
 	if err1 != nil || err2 != nil {
 		t.Skipf("no shipped apps to seed from: %v %v", err1, err2)
 	}
@@ -29,8 +30,8 @@ func seedApps(t *testing.T) (newer, older []byte) {
 		t.Fatalf("shipped apps do not parse: %v %v", errA, errB)
 	}
 	if c, ok := orbnet.AppVersionCompare(ca.Version, cb.Version); !ok || c == 0 {
-		// Every shipped app at one release (v1.6.0): the older one is the color picker as
-		// it shipped before, kept in testdata for exactly this.
+		// Both at one release (every app ships as v1.9.0): the older one is the color picker
+		// as it shipped in v1.3.1, kept in testdata for exactly this.
 		b, err2 = os.ReadFile(filepath.Join("testdata", "color_picker-v1.3.1.orbapp"))
 		if err2 != nil {
 			t.Fatalf("the older app fixture: %v", err2)
@@ -41,7 +42,7 @@ func seedApps(t *testing.T) (newer, older []byte) {
 	}
 	switch c, ok := orbnet.AppVersionCompare(ca.Version, cb.Version); {
 	case !ok || c == 0:
-		t.Fatalf("clock %q and color_picker %q do not order", ca.Version, cb.Version)
+		t.Fatalf("clock %q and the other app %q do not order", ca.Version, cb.Version)
 	case c < 0:
 		return b, a
 	}

@@ -29,7 +29,7 @@ import (
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
-// hubShelfHub is a hub with a library and no orbs: the shipped weather app and the sentinel
+// hubShelfHub is a hub with a library and no orbs: the shipped flights app and the sentinel
 // fixture on its shelf, a token of its own, and every orb client pointed at a server that
 // counts requests, so a dial this door has no business making is counted rather than assumed.
 func hubShelfHub(t *testing.T) (*Server, string, *int32) {
@@ -38,7 +38,7 @@ func hubShelfHub(t *testing.T) (*Server, string, *int32) {
 	t.Cleanup(editorInvalidate)
 	dir := t.TempDir()
 	for _, src := range []string{
-		filepath.Join("apps", "weather.orbapp"),
+		filepath.Join("apps", "flights.orbapp"),
 		filepath.Join("..", "..", "tests", "fixtures", "sentinel.orbapp"),
 	} {
 		body, err := os.ReadFile(src)
@@ -114,28 +114,28 @@ func regionMember(t *testing.T, body []byte, name string) []byte {
 	return member
 }
 
-// The door works with no orb on the network: the hosted page for the shipped weather app,
+// The door works with no orb on the network: the hosted page for the shipped flights app,
 // with the launch token on the document and not on its modules, and the sentinel fixture's
 // own entry page served byte for byte out of the region.
 func TestHubEditorServesTheLibrarysEditorWithNoOrb(t *testing.T) {
 	s, dir, dialed := hubShelfHub(t)
 
-	rec := editorGet(t, s, "/editor/hub/weather/", true)
+	rec := editorGet(t, s, "/editor/hub/flights/", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("Content-Type = %q, want the hosted page as HTML", ct)
 	}
-	editorAssertDocCredential(t, s, rec, "weather")
+	editorAssertDocCredential(t, s, rec, "flights")
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
-	if body := rec.Body.String(); !strings.Contains(body, `src="weather-editor.js"`) {
+	if body := rec.Body.String(); !strings.Contains(body, `src="flights-editor.js"`) {
 		t.Errorf("the page does not name the app's module:\n%.400s", body)
 	}
 
-	js := editorGet(t, s, "/editor/hub/weather/weather-editor.js", true)
+	js := editorGet(t, s, "/editor/hub/flights/flights-editor.js", true)
 	if js.Code != http.StatusOK || !strings.Contains(js.Body.String(), "OrbHost.register") {
 		t.Errorf("the module file: status %d", js.Code)
 	}
@@ -162,8 +162,8 @@ func TestHubEditorServesTheLibrarysEditorWithNoOrb(t *testing.T) {
 	// A runtime refusal names the two releases it is comparing, and for this door there is
 	// no orb release to name: an ip that is no board must not read a ledger.
 	for _, ip := range []string{hubEditorIP, ""} {
-		if v := s.editorVersions(ip, "weather"); v.orb != "" || v.hub == "" {
-			t.Errorf("editorVersions(%q, weather) = %+v, want the shelf's release alone", ip, v)
+		if v := s.editorVersions(ip, "flights"); v.orb != "" || v.hub == "" {
+			t.Errorf("editorVersions(%q, flights) = %+v, want the shelf's release alone", ip, v)
 		}
 	}
 	if n := atomic.LoadInt32(dialed); n != 0 {
@@ -198,8 +198,8 @@ func TestHubEditorRefusesWhatItDoesNotCarry(t *testing.T) {
 	// The traversal check is the handler's own: a mux that cleans a raw `..` out of the
 	// path before the door sees it is fine, and %2e%2e is the shape that reaches it.
 	for _, p := range []string{"/editor/hub/Bad%20Name/", "/editor/hub/%2e%2e/",
-		"/editor/hub/weather/../../x", "/editor/hub/weather/%2e%2e/x",
-		"/editor/hub/weather/a/../../etc/passwd"} {
+		"/editor/hub/flights/../../x", "/editor/hub/flights/%2e%2e/x",
+		"/editor/hub/flights/a/../../etc/passwd"} {
 		if got := editorGet(t, s, p, true); got.Code == http.StatusOK {
 			t.Errorf("%s served a document", p)
 		}
@@ -209,7 +209,7 @@ func TestHubEditorRefusesWhatItDoesNotCarry(t *testing.T) {
 			t.Errorf("%s: status %d, want 404 for a request that names no app", p, got.Code)
 		}
 	}
-	if got := editorGet(t, s, "/editor/hub/weather/", false); got.Code == http.StatusOK {
+	if got := editorGet(t, s, "/editor/hub/flights/", false); got.Code == http.StatusOK {
 		t.Error("the door served a document to a request with no token")
 	}
 	// an app on the shelf that ships no editor is refused in the hub's own words, and one
@@ -273,12 +273,12 @@ func TestHubEditorLetsGoWhenTheFileChanges(t *testing.T) {
 		t.Error("a slot older than the fetch window was reused")
 	}
 
-	weather, err := os.ReadFile(filepath.Join(dir, "weather.orbapp"))
+	flights, err := os.ReadFile(filepath.Join(dir, "flights.orbapp"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "sentinel.orbapp")
-	if err := os.WriteFile(path, weather, 0o644); err != nil {
+	if err := os.WriteFile(path, flights, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	later := time.Now().Add(2 * time.Second)
@@ -292,7 +292,7 @@ func TestHubEditorLetsGoWhenTheFileChanges(t *testing.T) {
 	if bytes.Equal(next.Body.Bytes(), first.Body.Bytes()) {
 		t.Error("a rewritten .orbapp was still served from the memo")
 	}
-	if !strings.Contains(next.Body.String(), "weather-editor.js") {
+	if !strings.Contains(next.Body.String(), "flights-editor.js") {
 		t.Errorf("the new bytes were not served:\n%.300s", next.Body)
 	}
 	if n := atomic.LoadInt32(dialed); n != 0 {

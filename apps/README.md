@@ -1,9 +1,8 @@
 # Writing a gorb-os app
 
 An app is a wasm32 module that runs inside the OS's wasm3 interpreter. It ships in
-the code region of an `.orbapp` container. The clock, the HSB editor and the flight
-tracker in this directory are all built this way, and the firmware holds none of
-their code. The full design record is
+the code region of an `.orbapp` container. The clock and the flight tracker in this
+directory are both built this way, and the firmware holds none of their code. The full design record is
 [docs/app-platform-plan.md](../docs/app-platform-plan.md) §43.
 
 An app does not have to live in this repo. The SDK builds the same container from any
@@ -359,7 +358,7 @@ older OS refuses an app that calls it. The template (`orbsdk.py new`) starts as 
 knob is held down, one by one and unaccelerated, instead of to `orb_input`; exporting it is
 the opt-in, with no manifest key. Show the choice as it moves and land it on the let-go,
 `orb_push(0)` (from OS v1.2.27, 400 ms after the knob comes up). A press or a plain turn
-while choosing lands it too. `apps/radar/main.c` (`orb_push`, `zoom_step`) is the model.
+while choosing lands it too. `apps/flights/main.c` (`orb_push`, `range_step`) is the model.
 
 ```c
 ORB_EXPORT("orb_push") void orb_push(int32_t delta)
@@ -440,8 +439,8 @@ Best practice, which the shipped apps follow:
   any other answer means it went, so open a new one.
 - **Fetch only what the background needs.** Data for a notification, an alarm or a
   chime keeps flowing (`orb_net_*` from `orb_service`). Data only the screen shows
-  (a radar frame, a picture) waits until the app is back. The radar app's
-  `net_step(s_visible)` is the model.
+  (a radar frame, a picture) waits until the app is back. The flight tracker's
+  `feed_enabled()` and `next_wait_ms()` (`s_visible`, its background poll) are the model.
 - **Keep sounds and alerts in `orb_service`.** `orb_tick` runs only on the glass. A
   chime, a strike or an `orb_attention` that must happen whatever the owner is looking
   at belongs in `orb_service`, with the on-glass path in `orb_tick` (the clock does

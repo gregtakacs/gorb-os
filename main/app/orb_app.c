@@ -460,7 +460,9 @@ void orb_app_card_reset(void)
 
 /* ---- the uninstall door (P4a) ------------------------------------------------
  * An app is installed or it is not (owner ruling, §43.3): there is no enable state.
- * card_remove runs only on the worker or the boot ladder and touches no widget. */
+ * card_remove runs only on the LVGL task (the uninstall door posts it there:
+ * orb_app_install.c card_remove_on_lvgl) and touches no widget: the task that walks
+ * the rows is the one task that may zero one. */
 
 bool orb_app_is_card(const orb_app_t *app)
 {

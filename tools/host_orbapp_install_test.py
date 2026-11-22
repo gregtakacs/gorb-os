@@ -561,7 +561,7 @@ def lint(src):
         ub = src[ulo2:uhi2]
         ierase, ifork, irem = (ub.find("esp_partition_erase_range("),
                                ub.find("orb_svc_forget_row("),
-                               ub.find("orb_app_card_remove("))
+                               ub.find("card_remove_on_lvgl("))
         if ierase < 0 or ifork < 0 or irem < 0 or not (ierase < ifork < irem):
             bad.append("P4a: uninstall must erase the header, then forget the words,")
         if "APPS_SLOT_HDR_BYTES)" not in ub:
@@ -589,6 +589,19 @@ def lint(src):
         i_ev = ub.find("evict_post(fslot)")
         if i_ev < 0 or irem > i_ev:
             bad.append("§63: uninstall must post its engine release after the row is gone")
+        # The row is zeroed on the LVGL task: a memset from httpd under
+        # orb_app_service_all's gather read iface NULL (Gold, 2026-11-21, orb_app.c:1085).
+        if "orb_app_card_remove(" in ub:
+            bad.append("uninstall must not zero the registry row from its own task")
+        rlo = src.find("static void remove_landed(")
+        rhi = src.find("esp_err_t orb_app_uninstall(", rlo if rlo >= 0 else 0)
+        rb = src[rlo:rhi] if rlo >= 0 and rhi >= 0 else ""
+        if src.count("orb_app_card_remove(") != 1 or "orb_app_card_remove(" not in rb:
+            bad.append("the registry row may be removed only in remove_landed")
+        if "lv_async_call(remove_landed" not in rb or "UNHOME_WAIT_MS" not in rb:
+            bad.append("the removal must be posted to the LVGL task and waited for, bounded")
+        if "if (s_rm.pending) return false;" not in rb:
+            bad.append("a removal that never ran must refuse the next one")
     # §43.3: there is no enable door — an app is installed or it is not — and an
     #       uninstall erases the app's secrets with its other owner words.
     if "esp_err_t orb_app_enable(" in src or "orb_app_install_apply_enable" in src:
@@ -825,6 +838,13 @@ MUTATIONS = [
         "const esp_err_t e = ESP_OK; (void)slot_base;")),
     ("P4a: uninstall keeps the owner words (revokes outlive their app)", "device",
      _m("if (orb_svc_forget_row(slot) != ESP_OK)", "if ((slot) != ESP_OK)")),
+    ("uninstall zeroes the registry row from httpd again", "device",
+     _m("    if (!card_remove_on_lvgl(slug))", "    if (!orb_app_card_remove(slug))")),
+    ("the removal is not waited for", "device",
+     _m("    for (int waited = 0; s_rm.pending && waited < UNHOME_WAIT_MS; waited += 20)\n"
+        "        vTaskDelay(pdMS_TO_TICKS(20));\n", "")),
+    ("a never-run removal is overwritten by the next", "device",
+     _m("    if (s_rm.pending) return false;\n", "")),
     ("§43.3: uninstall leaves the app's secrets behind", "device",
      _m("    orb_app_cred_forget(orb_app_find_slug(slug));\n", "")),
     ("P4a: fresh install inherits a dirty slot stale words", "device",

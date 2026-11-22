@@ -1416,6 +1416,43 @@ static void evict_post(int slot)
     lv_async_call(evict_landed, NULL);
 }
 
+/* The registry row is dropped ON THE LVGL TASK, never from this door's own task.
+ * The door runs on httpd or the worker, and the LVGL task walks the rows:
+ * orb_app_service_all gathers the walkable list, then calls each iface->service. A
+ * memset landing between the two read iface NULL and the dial faulted at NULL+0x24,
+ * service's offset (Gold, 2026-11-21, v1.8.3+3b107ad: LoadProhibited in task lvgl,
+ * orb_app.c:1085). It also freed the schema a settings page on the glass may be
+ * reading. orb_app_card_upsert holds the same rule from the other side: it never
+ * rewrites a built row off that task. Like the D38 wait, this needs a polling dial,
+ * and the door is never called from the LVGL task itself (its callers are the httpd
+ * route and the menu's worker jobs), so the wait cannot be waiting on itself. One
+ * removal at a time: the door is serialized by the card-job gate, and a removal
+ * that never ran keeps s_rm pending, so the next one refuses rather than reuse it. */
+static struct {
+    char          slug[ORBAPP_SLUG_MAX];
+    volatile bool pending;
+    volatile bool ok;
+} s_rm;
+
+static void remove_landed(void *arg)
+{
+    (void)arg;
+    s_rm.ok = orb_app_card_remove(s_rm.slug);
+    s_rm.pending = false;
+}
+
+static bool card_remove_on_lvgl(const char *slug)
+{
+    if (s_rm.pending) return false;
+    strlcpy(s_rm.slug, slug, sizeof s_rm.slug);
+    s_rm.ok = false;
+    s_rm.pending = true;
+    lv_async_call(remove_landed, NULL);
+    for (int waited = 0; s_rm.pending && waited < UNHOME_WAIT_MS; waited += 20)
+        vTaskDelay(pdMS_TO_TICKS(20));
+    return !s_rm.pending && s_rm.ok;
+}
+
 esp_err_t orb_app_uninstall(const char *slug, char *why, size_t whysz)
 {
     if (why && whysz) why[0] = '\0';
@@ -1509,7 +1546,7 @@ esp_err_t orb_app_uninstall(const char *slug, char *why, size_t whysz)
     if (orb_svc_forget_row(slot) != ESP_OK)
         ESP_LOGW(TAG, "uninstall \"%s\": some owner words could not be erased — "
                       "reinstalling will wipe them again", slug);
-    if (!orb_app_card_remove(slug))
+    if (!card_remove_on_lvgl(slug))
         return door_refuse(ESP_ERR_INVALID_STATE,
                            "it came off the flash but the registry still holds it",
                            why, whysz);

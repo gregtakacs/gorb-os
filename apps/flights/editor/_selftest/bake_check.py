@@ -158,6 +158,8 @@ def check(name, raw, exe, card, period, mapped):
     rc, out, err = H3.run(exe, "--dump3f", path, "flights")
     if rc != 0:
         bad.append("orb_clock3.c refused it: %s" % (out or err).strip()[:200])
+    else:   # a clear label ships the empty frame, flagged by the reader; a drawn one whole
+        bad += H3.label_panel_faults(sec, out)
     return bad, len(raw), ov
 
 

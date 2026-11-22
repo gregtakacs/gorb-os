@@ -488,7 +488,7 @@ defaults to proprietary. `vendor_app.py` refuses a same-version re-vendor with d
 
 ### 7.3 Docs
 
-`docs/radar-plan.md`, `docs/weather-plan.md`, `docs/specs/pomodoro-*.md`, `looks-1-weather-packs.md`
+the radar plan, the weather plan, the pomodoro specs, `looks-1-weather-packs.md`
 and the other specs that mention the moved apps stay where they are. They are MIT history, they
 describe the shipped MIT versions, and most of them also specify OS seams that stay (`radar-plan`
 names `main/` 19 times; `pomodoro-0-wake.md` is `orb_wake`, which is OS). Each app-only plan gets a

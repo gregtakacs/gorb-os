@@ -5,7 +5,7 @@
 The dots row under the time always draws twelve cells, so "3 of 4" shows three filled and nine
 hollow, and every break shows none filled. The row must show exactly N cells for a cycle of N
 focuses, filled for the focuses done, so a 4-focus cycle reads as four dots. This is a design
-correction by the orchestrator to `docs/specs/pomodoro-looks.md` / pomodoro-design §10.1's row 13
+correction by the orchestrator to the pomodoro's looks spec / pomodoro-design §10.1's row 13 (both now in orb-apps (private))
 ("thirteen frames, f filled for f = 0..12"), which was wrong. The dot art per look is unchanged:
 only how many cells a frame draws, and which frame the app picks, change.
 

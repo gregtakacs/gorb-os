@@ -93,7 +93,9 @@ the same PR.
 ## Licence
 
 gorb-os is MIT licensed ([LICENSE](LICENSE)). By contributing you agree that your
-contribution is released under the same licence. The vendored shelf apps listed in
-`tools/orb-manager/apps/vendored.json` are the exception ([NOTICE](NOTICE)): they are built
-elsewhere, carry their own licence, and are changed only by re-vendoring a new build with
-`tools/vendor_app.py`, never by editing the file.
+contribution is released under the same licence. The vendored shelf apps and default themes listed in
+`tools/orb-manager/apps/vendored.json` and `tools/orb-manager/themes/vendored.json` are the
+exception ([NOTICE](NOTICE)): they are built elsewhere, carry their own licence, and are changed
+only by re-vendoring a new build with `tools/vendor_app.py`, never by editing the file. Their
+source never enters this repository: `make check-apps` and CI refuse it (`tools/check_closed_paths.py`),
+and `make hooks` runs the same check before every push.

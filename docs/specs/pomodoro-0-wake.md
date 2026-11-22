@@ -1,6 +1,6 @@
 # pomodoro-0: `orb_wake`, a one-shot wake an app may ask for from its service
 
-> Read first: `docs/specs/pomodoro-design.md`, "Orchestrator amendments" (round 1, item 2) and
+> Read first: the pomodoro design (now in orb-apps (private)), "Orchestrator amendments" (round 1, item 2) and
 > "round 2". Plan §64.6 is the ruling.
 
 ## Goal

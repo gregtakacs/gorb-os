@@ -18,7 +18,7 @@ owed a measurement before the slice that depends on it (§4).
    is.
 2. **Home and the three places are OS settings.** They live in the OS config beside home,
    and every app that wants them reads them there; no app holds another app's places.
-   This supersedes weather-plan.md §0 ruling 8 *for the places* (an app's own settings
+   This supersedes the weather plan's §0 ruling 8 (that plan is now in orb-apps (private)) *for the places* (an app's own settings
    still belong on its App settings page).
 3. **The map belongs to the location, not to the radar.** The OS serves each place's map
    with the rest of its location facts, to any app. Flights is the next reader: the map as

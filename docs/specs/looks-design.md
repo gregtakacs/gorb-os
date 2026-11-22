@@ -238,7 +238,7 @@ bake files.
 
 ## 8. Steps (the chain: `docs/specs/looks-chain.json`, base `issue-11`)
 
-1. `looks-1-weather-packs.md` — add Guilloché + Charted packs, point Silver/Sectional at them, fix
+1. `looks-1-weather-packs.md` (now in orb-apps (private)) — add Guilloché + Charted packs, point Silver/Sectional at them, fix
    Scope's `match`, bump weather `v1.7.2`, re-bake weather shelf, rebuild weather `.orbapp`.
 2. `looks-2-flights-families.md` — add Station + Sectional families in `make_art.py`, regenerate the
    art, point `station()`/`sectional()` at them, add to `PRESETS`, keep flights at `v1.7.2`, re-bake

@@ -293,7 +293,7 @@ which is what `tools/rebake_shelf.py` gates on.
 - **The pomodoro's own overlay colour.** §64.9 lists the pomodoro among the themed apps, and the
   container field is ready for it the day the app has an editor: it is one `overlayOf` and one
   `Co` field in the `pomodoro-editor` slice (pomodoro-design amendment I), whose default is the
-  look's own accent from `docs/specs/pomodoro-looks.md`. This slice does not touch
+  look's own accent from the pomodoro's looks spec (now in orb-apps (private)). This slice does not touch
   `apps/pomodoro/`, which does not exist on the base yet.
 - **The copy arc and §55's blips reading the colour.** §64.9 says they *may* use it. The accessor
   in §4 is the whole contract they need; each surface decides later whether to take it, and the

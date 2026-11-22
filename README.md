@@ -114,10 +114,14 @@ version, and its Orb Manager carries that firmware.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE), with one exception: the vendored shelf apps listed in
-`tools/orb-manager/apps/vendored.json` (built apps whose source is not in this repository, such
-as the gallery) are not covered by it and carry the licence named in their row — see
-[NOTICE](NOTICE) and [docs/specs/vendored-shelf-design.md](docs/specs/vendored-shelf-design.md).
+MIT. See [LICENSE](LICENSE), with one exception: the vendored shelf apps and default themes
+listed in `tools/orb-manager/apps/vendored.json` and `tools/orb-manager/themes/vendored.json`
+(built files whose source is not in this repository) are not covered by it and carry the licence
+named in their row — see [NOTICE](NOTICE) and
+[docs/specs/vendored-shelf-design.md](docs/specs/vendored-shelf-design.md). The clock and the
+flight tracker, the OS, the SDK and Orb Manager are MIT. The gallery, radar, weather, pomodoro
+and HSB apps are proprietary, free to use with gorb-os; the radar, weather, pomodoro and HSB
+versions released before v1.9.0 were MIT, and their source is in this repository's history.
 gorb-os began as a rewrite of the Arduino
 [Orb OS](https://github.com/gregtakacs/orb-os) (also MIT) onto ESP-IDF. Comments that
 cite `orb-os/src/...` point at that upstream. Third-party licences for what Orb Manager

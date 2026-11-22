@@ -154,7 +154,7 @@ gorb-os (`l0-hub-chain.json`, run from gorb-os `docs/specs/`):
    back with `adpcmDecode`; the baker takes stored bytes as they are; the bounds at 10 s / 1 MB.
 3. `l0-hub-3-clock` — clock schema 2: migration step, the file kept verbatim, the bake from the
    stored bytes, the 10 s upload bound, `schema-2` fixture.
-4. `l0-hub-4-pomodoro` — the pomodoro the same way, and the full gate with the browser gates.
+4. `l0-hub-4-pomodoro` (now in orb-apps (private)) — the pomodoro the same way, and the full gate with the browser gates.
 
 orb-os-net (`l0-site-chain.json`):
 

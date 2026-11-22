@@ -258,7 +258,7 @@ Final slice gate is the harness command in the task and a diff check that only `
    changed before the more invasive OS lending exists.
 2. `alerts-2-lent-press.md` — §64.13 OS surface only. It includes settings cap raise because step 3
    would otherwise fail packing. It does not touch pomodoro.
-3. `alerts-3-pomodoro-press.md` — app adoption only: cap, setting, claim/release in service, consume
+3. `alerts-3-pomodoro-press.md` (now in orb-apps (private)) — app adoption only: cap, setting, claim/release in service, consume
    lent presses, version bump. It depends on both ring backing and OS press availability.
 
 `alerts-chain.json` lists these three steps in order. The dependency is real: step 3 needs step 1's

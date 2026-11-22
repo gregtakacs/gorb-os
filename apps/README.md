@@ -241,8 +241,9 @@ bench install.
 
 ### Vendored shelf apps (built elsewhere)
 
-An app whose source cannot live in this public, MIT repository (the gallery, built in a
-private repo) ships on the shelf as its BUILT, UNSIGNED container instead
+An app whose source cannot live in this public, MIT repository (the apps built in the private
+gregtakacs/orb-apps: the gallery, radar, weather, pomodoro and HSB) ships on the shelf as its
+BUILT, UNSIGNED container instead
 ([docs/specs/vendored-shelf-design.md](../docs/specs/vendored-shelf-design.md)):
 
     python3 tools/vendor_app.py path/to/gallery.orbapp --source "gregtakacs/orb-apps gallery-v1.0.0"
@@ -253,7 +254,11 @@ no `apps/<slug>/`, so `make_factory_apps.py --check` holds it to its row instead
 `check_app_versions.py` reads its version from the row, and the release signs and publishes it
 like every other shelf app. Its licence is its row's, not this repo's ([NOTICE](../NOTICE)).
 Never commit its source here, and never hand-edit the file: a new build is re-vendored with a
-raised version.
+raised version. A vendored app's default theme is baked in its own repository with the editor
+of that same release and vendored with it, `--theme path/to/<slug>-scope.orbtheme` (its row is
+in `tools/orb-manager/themes/vendored.json`; `rebake_shelf.py --check` holds it to the app's
+version). `tools/check_closed_paths.py` (in `make check-apps`) refuses a vendored app's source
+anywhere in the tree, and `make hooks` runs it over every commit a push sends.
 
 Each app carries its own release in `version.txt`. The tree's root `version.txt`
 stamps the firmware only: an OS release leaves every app's stamp alone, and an app

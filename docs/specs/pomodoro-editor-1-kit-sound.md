@@ -6,11 +6,11 @@ Give the editor kit a sound pane, so an app's editor can offer generated chimes 
 the way it already offers a colour (`studio@1`'s `Co`). Three pieces: a pure recipe synthesiser in the
 format layer, a generic sound-row write path on `stage3`, and the pane that puts them in front of an
 author. The pomodoro (step 2) is its first user. Slice **pomodoro-editor** of
-`docs/specs/pomodoro-editor-design.md` §3–§4; the owner's ruling is `docs/app-platform-plan.md` §64.8.
+the pomodoro-editor design (now in orb-apps (private)) §3–§4; the owner's ruling is `docs/app-platform-plan.md` §64.8.
 
 ## Read first
 
-- `docs/specs/pomodoro-editor-design.md` §3 (slots 1, 2, 3 and `plate_off`, with the refusals quoted) and
+- the pomodoro-editor design (now in orb-apps (private)) §3 (slots 1, 2, 3 and `plate_off`, with the refusals quoted) and
   §4 (who owns which half). Those two sections are this step's contract.
 - `tools/orb-manager/web/runtime/baker@1/orbtheme-baker.js` — `soundEncode`/`soundBytes` (:2209-2217), the
   ADPCM constants (:2178) and `ADPCM_MIN_SNR_DB` (:2186), `stage3` (:3491) and what it returns (:3821), the

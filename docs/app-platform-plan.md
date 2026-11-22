@@ -6889,7 +6889,7 @@ radar-plan.md §2.10 (OS v1.2.18 built the knob half).
 if touch comes, tap = press and tap-a-target (an aircraft) are the candidates, and swipes
 are not.
 
-**How the apps map** (weather-plan.md §2.4, flight-tracker-design.md "Knob"):
+**How the apps map** (the weather plan §2.4, now in orb-apps (private); flight-tracker-design.md "Knob"):
 
 | app | anticlockwise of home | home | clockwise of home | press |
 |---|---|---|---|---|
@@ -8030,7 +8030,7 @@ opposite ends. The rule for every app is in app-design-rules: clockwise is close
 
 ### 64.6 The pomodoro's owner answers — 2026-11-11
 
-On the pomodoro design's owner questions (`docs/specs/pomodoro-design.md`):
+On the pomodoro design's owner questions (the pomodoro design, now in orb-apps (private)):
 
 - **A chime volume, as a share of the master.** A setting `0..100 %` of the OS volume: the
   chime can only be quieter than the master, never louder.
@@ -8102,7 +8102,7 @@ On the pomodoro design's owner questions (`docs/specs/pomodoro-design.md`):
   app**: the clock, radar, weather, flights and the pomodoro. A theme without one (baked before
   this) falls back to the overlay's own colour.
 - **Visuals are decided, so implementation is delegated** (owner).
-  `docs/specs/pomodoro-looks.md` and its working sketch `docs/specs/pomodoro-looks-preview.html`
+  The pomodoro's looks spec and its working sketch (both now in orb-apps (private))
   (the furniture drawn in canvas, the chime recipes in WebAudio) are the reference the editor and
   the kit sound pane are built to.
 

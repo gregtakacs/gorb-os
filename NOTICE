@@ -4,12 +4,20 @@ The source code and the files of this repository are licensed under the MIT
 License in LICENSE, with one exception.
 
 The files listed in tools/orb-manager/apps/vendored.json ("vendored shelf
-apps") are not covered by the MIT License. Each is a built app package
-(.orbapp) made outside this repository from source that is not part of it, and
-each carries the licence named in its own row of that file ("licence"), from
-the source named in the same row ("source"). The MIT License grants no right
-in them, and this repository grants none beyond what each row's licence says.
+apps") and in tools/orb-manager/themes/vendored.json ("vendored default
+themes") are not covered by the MIT License. Each is a built app package
+(.orbapp) or theme (.orbtheme) made outside this repository from source that is
+not part of it, and each carries the licence named in its own row of its file
+("licence"), from the source named in the same row ("source"). The MIT License
+grants no right in them, and this repository grants none beyond what each row's
+licence says.
 
-Orb Manager embeds every shelf app, so each Orb Manager build carries the
-vendored shelf apps listed for the commit it was built from. The MIT License
-covers Orb Manager itself and not those embedded files.
+The Radar, Weather, Pomodoro and HSB (colour picker) apps were built in this
+repository under the MIT License up to the versions released before v1.9.0, and
+that source stays in this repository's history under that licence. From v1.9.0
+on they are built elsewhere and ship here as vendored shelf apps, with their
+default themes, under the exception above.
+
+Orb Manager embeds every shelf app and default theme, so each Orb Manager build
+carries the vendored files listed for the commit it was built from. The MIT
+License covers Orb Manager itself and not those embedded files.

@@ -1977,16 +1977,16 @@ correct.
   ~15 KB). `tools/host_code_boot_test.py` builds the vendored wasm3 for the host and boots
   the shelf's code apps through the shipped install and load path, measuring each stack it
   uses — run with `--root` on a pre-fix tree it fails exactly as Bronze did (rung 10,104 B
-  on a 5.6 KB budget), and v1.8.0's clock passes there, as it did on the bench. On the
-  v1.9.0 line (no clock-art clock, no seal) it replays the depth with a synthetic clock
-  nested 43 deep: 9,600 B on main's 5,632 B before the fix, 808 B after.
+  on a 5.6 KB budget), and v1.8.0's clock passes there, as it did on the bench. Its `deep`
+  case (from the v1.9.0 port) also installs a synthetic clock nested 43 deep, so the suite
+  keeps pinning the depth whatever the shelf clock nests to.
 - **One bad install can no longer brick.** The ladder stamps the reset record with the app
   whose code it is loading or building (`orb_svc_boot_stamp`); while stamped the task
   watchdog panics (main.c's boot guard, 8 s), and a reset that blames code while a slot is
   stamped marks that app failed at once (`its code stopped the orb booting`). The next boot
   skips it. The owner's EN/RTS reset still bills nothing, as before.
-- **Decode a bench backtrace against the kit's own ELF.** Kits keep `elf/` (make_kit.sh,
-  on integration-10; the v1.9.0 line has no make_kit.sh) since this one; a local build of the same commit decoded to an impossible chain because the
+- **Decode a bench backtrace against the kit's own ELF.** Kits keep `elf/` (make_kit.sh)
+  since this one; a local build of the same commit decoded to an impossible chain because the
   kit's passes rebuild with their own version.txt and key table. Rebuilding the pass
   (`version.txt` = the pass's, `make_trusted_keys.py --keys-dir tests/fixtures/keys/trusted`,
   a fresh clone, no sdkconfig) gives a byte-identical image apart from the app description.

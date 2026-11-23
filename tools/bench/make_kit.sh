@@ -31,6 +31,9 @@
 #      bench-<short-sha>) after embedding the signed v1.8.5 release-a bundle.
 #   8. Assemble <out_dir> exactly as docs/specs/kit-layout.md lays it out,
 #      write sha256sums.txt and BUILD.txt, and run the kit's in-script checks.
+#      elf/ keeps every firmware pass's ELF (and the cable images' maps), so a
+#      bench backtrace decodes against the exact image it came from (F26: the
+#      9b kit had none, and a local rebuild decoded to an impossible chain).
 #
 # The in-script checks are part of the build: the command fails if a kit
 # artifact is not what the table says it is (verify-image/bundle/app verdicts,
@@ -249,6 +252,19 @@ put_cable() {
 put_cable p184a firmware-cable          # pass 1: v1.8.4 trusting a+b
 put_cable p184b firmware-cable-a-only   # pass 4: the same v1.8.4 trusting only release-a / app-a
 
+# put_elf <pass> <name> [map]: the pass's ELF (and its linker map) under elf/, named for the
+# image it decodes. Pass 1's ELF also decodes wifi/older-v1.8.4-release-a (the same build).
+mkdir -p "$OUT_DIR/elf"
+put_elf() {
+  local b="$SHELF/passes/$1/build"
+  cp -a "$b/gorb-os.elf" "$OUT_DIR/elf/$2.elf"
+  if [ "${3:-}" = map ]; then cp -a "$b/gorb-os.map" "$OUT_DIR/elf/$2.map"; fi
+}
+put_elf p184a firmware-cable map
+put_elf p184b firmware-cable-a-only map
+put_elf p185a v1.8.5     # wifi/v1.8.5-release-a and Orb Manager's embedded bundle
+put_elf p186a v1.8.6     # the three v1.8.6 wifi rows
+
 mkdir -p "$OUT_DIR/wifi"
 put_wifi() {  # <shelf-zip> <kit basename>
   cp "$1" "$OUT_DIR/wifi/$2.zip"
@@ -296,6 +312,11 @@ echo "==> BUILD.txt"
   for f in "$OUT_DIR"/firmware-cable/gorb-os.bin "$OUT_DIR"/firmware-cable-a-only/gorb-os.bin "$OUT_DIR"/wifi/*.bin; do
     printf '  %-46s %s\n' "$(basename "$f")" \
       "$(python3 tools/orbsign.py image-version "$f")"
+  done
+  echo ""
+  echo "elf (sha256, the 'ELF file SHA256' an orb prints at boot):"
+  for f in "$OUT_DIR"/elf/*.elf; do
+    printf '  %-46s %s\n' "elf/$(basename "$f")" "$(sha256sum "$f" | cut -c1-64)"
   done
   echo ""
   echo "apps:"
@@ -382,6 +403,33 @@ for d in firmware-cable firmware-cable-a-only; do   # write_flash @flash_args mu
   done
 done
 echo "  ok  every file flash_args names is in both cable folders"
+
+# Every image in the kit names the ELF it was linked from (esp_app_desc_t.app_elf_sha256, the
+# "ELF file SHA256" an orb prints at boot); that ELF must be in elf/, byte for byte.
+elf_of() {  # <image.bin>: the app_elf_sha256 its app description carries
+  python3 - "$1" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read(0x100)
+# esp_image_header_t (24 B) + the first segment header (8 B), then esp_app_desc_t:
+# magic, secure_version, reserv1[2], version[32], project_name[32], time[16], date[16],
+# idf_ver[32] (0x90 B), then app_elf_sha256[32].
+if struct.unpack_from("<I", d, 0x20)[0] != 0xABCD5432:
+    sys.exit("no esp_app_desc_t at 0x20 in " + sys.argv[1])
+print(d[0x20 + 0x90:0x20 + 0x90 + 32].hex())
+PY
+}
+elf_shas=$(for e in "$OUT_DIR"/elf/*.elf; do sha256sum "$e" | cut -c1-64; done)
+for f in "$OUT_DIR"/firmware-cable/gorb-os.bin "$OUT_DIR"/firmware-cable-a-only/gorb-os.bin "$OUT_DIR"/wifi/*.bin; do
+  want=$(elf_of "$f") || { echo "CHECK FAILED: $f has no app description"; exit 1; }
+  case "$elf_shas" in
+    *"$want"*) : ;;
+    *) echo "CHECK FAILED: ${f#"$OUT_DIR"/} was linked from ELF $want, which is not in elf/"; exit 1 ;;
+  esac
+done
+for d in firmware-cable firmware-cable-a-only; do
+  [ -s "$OUT_DIR/elf/$d.map" ] || { echo "CHECK FAILED: elf/$d.map missing"; exit 1; }
+done
+echo "  ok  every kit image's ELF is in elf/ (sha256 = its app_elf_sha256), the cable maps beside them"
 
 [ -s "$OUT_DIR/sha256sums.txt" ] || { echo "CHECK FAILED: sha256sums.txt missing"; exit 1; }
 [ -s "$OUT_DIR/BUILD.txt" ] || { echo "CHECK FAILED: BUILD.txt missing"; exit 1; }

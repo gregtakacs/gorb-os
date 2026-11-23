@@ -12,11 +12,6 @@ its compiler recurses once per nested block. The clock's orb_tick nests 43 block
 the heap below it, and the next flash read never came back. Nothing on the host ever ran
 the engine, so nothing saw it: every suite stopped at the header.
 
-On the v1.9.0 line (this port) the shelf's clock is still v1.8.3, which nests shallowly,
-and there is no app seal (K1): the install writes the header and the prefix only, and every
-installed row is loadable. The clock-art clock is not on this line, so its depth is replayed
-with a synthetic clock nested 43 blocks deep, installed over the shelf's clock.
-
 What it does
 ------------
 It builds the vendored wasm3 (components/wasm3/source) for the host with the dial's own
@@ -24,10 +19,11 @@ configuration branch (-DESP32: the 256-slot compiler, the validator's 64-deep co
 stack), and runs the SHIPPED boot path over a RAM apps partition:
 
   install   the shipped reader (orb_app_manifest.c), read_slots, install_decide,
-            copy_prefix, verify_slot_geom and write_slot_header, lifted from orb_app_install.c, put each
-            container in its slot the way the worker does (no seal on this line);
+            copy_prefix, verify_slot_geom, write_slot_seal (a developer-mode seal with the
+            code's sha256) and write_slot_header, lifted from orb_app_install.c, put each
+            container in its slot the way the worker does;
   boot      orb_app_install_apply_code and wasm_row_load, lifted, read every slot back,
-            check the CRC, and hand the bytes to the engine; the
+            check the seal, the hash and the CRC, and hand the bytes to the engine; the
             engine half is orb_app_wasm.c's sequence (parse, the D27 ceiling, load, link
             against the lifted import table, resolve every lifted entry point).
 
@@ -37,17 +33,16 @@ engine_run (read from the source), the guest stack's. Each is held to the stack 
 gives it: main's CONFIG_ESP_MAIN_TASK_STACK_SIZE less what app_main and main_task hold
 above the rung, and half of ORB_WASM_NATIVE_STACK (host frames are a model of the
 xtensa ones: ~244 B a nesting level here against 240 B in the device .su; the half is the
-slack). Run against the pre-fix tree (--root), the 43-deep clock's load runs on main
-and the case fails, as Bronze did (~9.6 KB on main here); the shelf's own v1.8.3 clock passes there.
+slack). Run against the pre-fix tree (--root), the clock's load is ~9 KB on main and the
+case fails, as Bronze did; v1.8.0's clock (17 deep) would have passed, as it did.
 
 Cases
 -----
-  shelf       slot 0 an older clock stand-in (same slug, a small module), slots 1-5 the
+  bronze      slot 0 a v1.8.3 clock stand-in (same slug, a small module), slots 1-5 the
               shelf's other five apps; then the shelf clock installed over slot 0 as a
               code app; the boot loads all six, every export resolved, within both stacks.
-  bronze      the same, then a v1.8.4 clock stand-in nested 43 deep (the clock-art clock's
-              orb_tick) installed over the shelf clock: all six still load, within both
-              stacks. This is the case that fails on the pre-fix tree.
+  deep        the same, then a clock stand-in nested 43 deep (Bronze's v1.8.4 orb_tick)
+              installed over the shelf clock: all six still load, within both stacks.
   bound       a module nested to the validator's limit loads within the guest stack; one
               level deeper is refused at load with its reason, and the six beside it
               still load: one bad install fails, logs, and the boot goes on.
@@ -100,11 +95,13 @@ LIFTS = NL.join([
     lift(inst, r"static uint32_t slot_base\(int slot\) \{[^\n]*\}", INSTALL_C),
     lift(inst, r"typedef struct \{\s*\n\s*int\s+fd;[\s\S]*?\} appsrc_t;", INSTALL_C),
     lift(inst, r"static ssize_t src_read\(const appsrc_t \*s[\s\S]*?\n\}", INSTALL_C),
+    lift(inst, r"static uint32_t seal_crc\([\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"static void read_slots\(const esp_partition_t \*p[\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"bool install_decide\(const orbapp_hdr_t \*h[\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"static esp_err_t copy_prefix\([\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"static esp_err_t verify_slot_geom\([\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"static esp_err_t write_slot_header\([\s\S]*?\n\}", INSTALL_C),
+    lift(inst, r"static esp_err_t write_slot_seal\([\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"static esp_err_t wasm_row_load\(const esp_partition_t \*p, orb_app_t \*row,"
                r"[\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"void orb_app_install_apply_code\(void\)\n\{.*?\n\}\n", INSTALL_C),
@@ -165,6 +162,7 @@ HARNESS = r'''
 #include "esp_rom_crc.h"
 #include "mbedtls/sha256.h"
 #include "orb_app_manifest.h"
+#include "orb_app_seal.h"
 #include "wasm3.h"
 
 /* ---- the leaves the lifted code reaches ---------------------------------- */
@@ -201,7 +199,7 @@ static uint32_t s_chunk_bytes = sizeof s_chunk_buf;
 static esp_err_t ensure_chunk(void) { return ESP_OK; }
 static ssize_t rd_at(int fd, size_t *pos, uint8_t *dst, size_t n) { (void)fd; (void)pos; (void)dst; (void)n; return -1; }
 
-/* ---- SHA-256, for the reader's slug digest (orb_app_manifest.c) ---------- */
+/* ---- SHA-256, so the seal's code hash is checked for real ---------------- */
 static const uint32_t K[64] = {
  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -255,8 +253,10 @@ enum { ORB_BEHAVIOUR_WASM = 2 };
 struct orb_app {                 /* orb_svc.h's orb_app_t, the fields the rung reads */
     const char *slug;
     bool installed, failed;
-    int behaviour_kind, flash_slot;
+    int behaviour_kind, flash_slot, sig_state;
 };
+enum { ORB_APP_SIG_BUILTIN = 0, ORB_APP_SIG_SIGNED = 1, ORB_APP_SIG_DEV = 2,
+       ORB_APP_SIG_LEGACY = 3, ORB_APP_SIG_HELD = 4 };
 static orb_app_t s_rows[NROWS];
 static char s_slugs[NROWS][ORBAPP_SLUG_MAX];
 static size_t orb_app_rows(void) { return NROWS; }
@@ -381,8 +381,13 @@ static int install(const char *path)
     if (!install_decide(&h, &sl, &v)) { printf("install-refused %s %s\n", h.slug, v.why); return -1; }
     const appsrc_t src = { .fd = -1, .mem = buf, .mem_len = (size_t)n, .locked = false };
     const char *w = "";
+    orb_seal_t seal; memset(&seal, 0, sizeof seal);
+    seal.state = ORB_SEAL_UNSIGNED_DEV;              /* the bench's case: developer mode, unsigned */
+    if (h.code_size) mbedtls_sha256(buf + h.code_off, h.code_size, seal.code_sha256, 0);
+    seal.hdr_crc = raw[ORBAPP_W_HDR_CRC];
     if (copy_prefix(&s_part, &src, &h, v.slot, &w) != ESP_OK ||
         verify_slot_geom(&s_part, &h, v.slot, &w) != ESP_OK ||
+        write_slot_seal(&s_part, v.slot, &seal, &w) != ESP_OK ||
         write_slot_header(&s_part, v.slot, raw, &w) != ESP_OK) {
         printf("install-failed %s %s\n", h.slug, w);
         return -1;
@@ -406,11 +411,16 @@ int main(int argc, char **argv)
         uint32_t raw[ORBAPP_HDR_WORDS]; orbapp_hdr_t h; char why[128];
         esp_partition_read(&s_part, slot_base(slot), raw, sizeof raw);
         if (orbapp_parse_header(raw, &h, why, sizeof why)) continue;
+        uint8_t sb[ORB_SEAL_BYTES]; orb_seal_t seal;
+        esp_partition_read(&s_part, slot_base(slot) + ORB_SEAL_OFF, sb, sizeof sb);
+        const orb_seal_state_t st = orb_seal_parse(sb, &seal, seal_crc);
+        const orb_load_rule_t rule = orb_seal_load_rule(st, &seal, raw[ORBAPP_W_HDR_CRC], true, false);
         orb_app_t *r = &s_rows[ORB_APP_BASE + slot];
         snprintf(s_slugs[ORB_APP_BASE + slot], ORBAPP_SLUG_MAX, "%s", h.slug);
         *r = (orb_app_t){ .slug = s_slugs[ORB_APP_BASE + slot], .installed = true,
-                          .failed = false, .behaviour_kind = h.behaviour_kind,
-                          .flash_slot = slot };
+                          .failed = rule != ORB_LOAD_YES, .behaviour_kind = h.behaviour_kind,
+                          .flash_slot = slot,
+                          .sig_state = rule == ORB_LOAD_YES ? ORB_APP_SIG_DEV : ORB_APP_SIG_HELD };
     }
     const unsigned main_peak = on_stack(rung);
     printf("main-peak %u\n", main_peak);
@@ -453,7 +463,7 @@ def build(tmp):
                         "-DENGINE_ON_GUEST=%d" % ENGINE_ON_GUEST,
                         "-I", shim, "-I", M(), "-I", M("app"), "-I", M("assets"), "-I", os.path.join(ROOT, "assets"),
                         "-I", M("art"), "-I", W3, hc, M("app", "orb_app_manifest.c"),
-                        M("assets", "orb_assets.c")] + objs +
+                        M("assets", "orb_assets.c"), M("app", "orb_app_seal.c")] + objs +
                        ["-lpthread", "-lm", "-o", exe], capture_output=True, text=True)
     if r.returncode:
         sys.exit("COMPILE FAILED (harness)\n" + r.stderr[-3000:])
@@ -537,7 +547,7 @@ def main():
         # card held before the clock-art clock arrived (19,301 B of code on Bronze).
         old = container(tmp, "clock", "v1.8.3", nested_module(4), clock_hdr["serial"] - 1)
 
-        # ---- shelf: the shelf as this line ships it, installed and booted -------------
+        # ---- bronze: the bench's install, replayed ----------------------------------
         rows, main_peak, installed = run(exe, [old] + others + [shelf_clock])
         for line in installed:
             print("      " + line)
@@ -564,9 +574,10 @@ def main():
         ck("each engine load fits the guest stack (%d B deep at most, %d B held to)"
            % (worst, guest_budget), worst <= guest_budget)
 
-        # ---- bronze: the bench's install, replayed ----------------------------------
-        # The clock-art clock is not on this line; its depth is (43 nested blocks, the
-        # clk_text token switch), on the clock's slug and serial line, over the shelf's.
+        # ---- deep: the depth itself, whatever the shelf clock nests to today ----------
+        # (from the v1.9.0 port: Bronze's 43 nested blocks, the clk_text token switch, on
+        # the clock's slug and serial line, over the shelf's, so a shallower clock later
+        # cannot make this suite stop pinning F26)
         art = container(tmp, "clock", "v1.8.4", nested_module(43), clock_hdr["serial"] + 1)
         rows_a, mp_a, inst_a = run(exe, [old] + others + [shelf_clock, art])
         ck("a clock nested 43 deep (Bronze's v1.8.4) installs over the shelf clock, into its slot",
@@ -575,9 +586,6 @@ def main():
         ck("the boot loads all six code apps, the deep clock among them",
            len(rows_a) == 6 and all(r["state"] == "resident" for r in rows_a.values()),
            str({k: (v["state"], v["why"]) for k, v in rows_a.items()}))
-        print("      the deep clock: engine %d B on the %s stack, the rung on main: %d B"
-              % (rows_a.get("clock", {}).get("peak", 0) if ENGINE_ON_GUEST else 0,
-                 "guest" if ENGINE_ON_GUEST else "ladder's", mp_a))
         ck("the rung fits main's stack with the deep clock (%d B deep, %d B to spend)"
            % (mp_a, main_budget), mp_a <= main_budget,
            "the boot ladder would run %d B past the bottom of main's stack — F26's hang"

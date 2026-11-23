@@ -10,6 +10,7 @@
  * the state machine.
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -82,3 +83,27 @@ void orb_claim_reset_content(void);
 /** The site answered 401: the token is dead. Erase the record (radio task: internal stack,
  *  flash ok); the orb keeps everything it holds and is "not linked" until a new claim. */
 void orb_claim_unlink_on_radio(void);
+
+/* ---- WL: Settings -> LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md) ----------------- */
+
+/** The page's press (LVGL task). `physical` is input_router_press_physical() at the press:
+ *  only a hand starts a link; any press stops a running one (an injected press included). */
+void orb_claim_link_press(bool physical);
+
+/** The page or the menu was left (LVGL task): a running link stops, its code leaves the glass. */
+void orb_claim_link_leave(void);
+
+/** ORB_LINK_IDLE … ORB_LINK_CLAIMING (orb_link_core.h). */
+int  orb_claim_link_state(void);
+
+/** While a code is up (SHOWING): the QR's text, the user code, and the line under the QR (the
+ *  address to type and the hardware id's tail). True when there is a code; every buffer ""
+ *  otherwise. The device code is never handed out. */
+bool orb_claim_link_glass(char *qr, size_t qrcap, char *user, size_t usercap, char *typed, size_t typedcap);
+
+/** Row 0's words: the state, the code (`qr_rested`: the QR gave way to the rows), or the last
+ *  result. */
+void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested);
+
+/** Row 1's words: linked to the stored origin's host, or which host a link would go to. */
+void orb_claim_link_site(char *out, unsigned outsz);

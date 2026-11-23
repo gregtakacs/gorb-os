@@ -177,6 +177,29 @@ bool orb_claim_core_start(orb_claim_sm_t *sm, bool leased, int64_t now_us)
     return true;
 }
 
+/* WL (docs/specs/wl-wifi-link-firmware.md §3): the Wi-Fi link's setup code, accepted after a
+ * physical press on the link's card. The same grammar as the cable's (the code, the origin);
+ * it goes straight to CALLING because the link already holds a lease, and a claim machine that
+ * is doing anything else refuses it whole. */
+bool orb_claim_core_take(orb_claim_sm_t *sm, const char *code, const char *origin, bool allow_http,
+                         int64_t now_us)
+{
+    if (sm->state != ORB_CLAIM_IDLE || !code || strlen(code) != ORB_CLAIM_CODE_LEN ||
+        !code_ok(code, ORB_CLAIM_CODE_LEN) || !origin || !orb_claim_origin_ok(origin, allow_http))
+        return false;
+    memcpy(sm->code, code, ORB_CLAIM_CODE_LEN + 1);
+    snprintf(sm->origin, sizeof sm->origin, "%s", origin);
+    for (char *p = sm->origin; *p; p++)
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+    sm->held_us = sm->call_us = now_us;
+    sm->connect_retries = sm->busy_retries = 0;
+    sm->offered = false;                            /* a fresh call: no offer, no takeover yet */
+    sm->takeover = false;
+    sm->reset = false;
+    sm->state = ORB_CLAIM_CALLING;
+    return true;
+}
+
 bool orb_claim_core_expire(orb_claim_sm_t *sm, int64_t now_us)
 {
     if (sm->state != ORB_CLAIM_HELD || now_us - sm->held_us < ORB_CLAIM_HELD_US) return false;

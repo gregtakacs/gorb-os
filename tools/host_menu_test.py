@@ -640,6 +640,34 @@ static bool orb_studio_telemetry_enabled(void) { return g_st_tel; }
 static void orb_studio_set_telemetry(bool on) { g_st_tel = on; }
 static void orb_studio_notice(char *out, unsigned outsz) { snprintf(out, outsz, "%s", g_st_notice); }
 
+/* WL LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §5): the link's doors, kept as the
+ * module keeps them — a press that starts only for a hand and stops for any press, a leave that
+ * stops, a state, the glass's code — so the walk below drives the page's every row. */
+#include "orb_claim_words.h"
+#include "orb_link_core.h"
+static int  g_lk_state, g_lk_starts, g_lk_stops, g_lk_leaves;
+static void orb_claim_link_press(bool physical)
+{
+    if (g_lk_state != ORB_LINK_IDLE) { g_lk_state = ORB_LINK_IDLE; g_lk_stops++; }
+    else if (physical) { g_lk_state = ORB_LINK_STARTING; g_lk_starts++; }
+}
+static void orb_claim_link_leave(void) { if (g_lk_state != ORB_LINK_IDLE) g_lk_stops++; g_lk_state = ORB_LINK_IDLE; g_lk_leaves++; }
+static int  orb_claim_link_state(void) { return g_lk_state; }
+static bool orb_claim_link_glass(char *qr, size_t qrcap, char *user, size_t usercap, char *typed, size_t typedcap)
+{
+    const bool on = g_lk_state == ORB_LINK_SHOWING;
+    if (qr && qrcap) snprintf(qr, qrcap, "%s", on ? "https://theorb.studio/link?c=BCDF-GHJK" : "");
+    if (user && usercap) snprintf(user, usercap, "%s", on ? "BCDF-GHJK" : "");
+    if (typed && typedcap) snprintf(typed, typedcap, "%s", on ? "theorb.studio/link   id ee:ff" : "");
+    return on;
+}
+static void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested)
+{
+    snprintf(out, outsz, "%s", g_lk_state == ORB_LINK_SHOWING ? (qr_rested ? "code BCDF-GHJK - turn to show it" : "BCDF-GHJK - press to stop")
+                              : g_lk_state == ORB_LINK_STARTING ? "getting a code..." : "press for a code");
+}
+static void orb_claim_link_site(char *out, unsigned outsz) { snprintf(out, outsz, "not linked - links to theorb.studio"); }
+
 /* FreeRTOS semaphore calls inside menu_view_service(): the lifted code must keep
  * its publish/take pair, so these are recorded rather than dropped — deleting the
  * mutex from the lift would silently test a different function. */
@@ -1174,14 +1202,15 @@ int main(void)
      * wolf at a legitimate new row is a suite someone turns off. */
     const int OSN = top_os_rows(), EXIT = OSN;
     /* O3 appended STUDIO MODE after SET UP OVER USB, last, so again no back_cur moved. */
-    ck("top page is the OS's eight rows, then exit — an app with options adds none",
-       OSN == 8 && page_rows() == 9);
-    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/SET UP OVER USB/STUDIO MODE/exit",
+    /* WL appended LINK TO ACCOUNT after STUDIO MODE, last, so again no back_cur moved. */
+    ck("top page is the OS's nine rows, then exit — an app with options adds none",
+       OSN == 9 && page_rows() == 10);
+    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/SET UP OVER USB/STUDIO MODE/LINK TO ACCOUNT/exit",
        !strcmp(rowline(0),"PAIRED") && !strcmp(rowline(1),"ABOUT") &&
        !strcmp(rowline(2),"DISPLAY") && !strcmp(rowline(3),"UNITS") &&
        !strcmp(rowline(4),"APPS") && !strcmp(rowline(5),"DEVELOPER") &&
        !strcmp(rowline(6),"SET UP OVER USB") && !strcmp(rowline(7),"STUDIO MODE") &&
-       !strcmp(rowline(EXIT),"exit"));
+       !strcmp(rowline(8),"LINK TO ACCOUNT") && !strcmp(rowline(EXIT),"exit"));
     /* UNITS (weather-plan §2.1): four knob-edited rows and back, each naming the
      * choice in force, and an edit's range is that quantity's choices. */
     { const page_t *spg = NULL; (void)spg;
@@ -1497,6 +1526,44 @@ int main(void)
     s_cur = 4; menu_view_apply_input(0, true);
     ck("back from STUDIO MODE lands on its top row", s_pg == &s_pages[PG_TOP] && s_cur == 7);
     g_st_linked = true; g_st_notice[0] = 0;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
+
+    /* ---- WL LINK TO ACCOUNT: the press, the code, the QR's rest, the leave -----------------
+     * docs/specs/wl-wifi-link-firmware.md §1, §5: only a hand starts a link; any press stops
+     * one; the code is the title while the QR is up; leaving the page stops it. */
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 8; s_busy = false; g_phys = true;
+    g_lk_state = ORB_LINK_IDLE; g_lk_starts = g_lk_stops = g_lk_leaves = 0; s_link_qr_until = 0;
+    menu_view_apply_input(0, true);
+    ck("the LINK TO ACCOUNT row opens its page at the link row", s_pg == &s_pages[PG_LINK] && s_cur == 0);
+    ck("the page is the link, where it goes, and back",
+       page_rows() == 3 && !strcmp(rowline(0), "press for a code") &&
+       !strcmp(rowline(1), "not linked - links to theorb.studio") && !strcmp(rowline(2), "<- back"));
+    ck("the page names itself from the words file", !strcmp(title_link(), ORB_LINK_W_PAGE) &&
+       !strcmp(page_hint(), ORB_LINK_W_HINT));
+    g_phys = false; menu_view_apply_input(0, true);
+    ck("an injected press never starts a link", g_lk_state == ORB_LINK_IDLE && g_lk_starts == 0);
+    g_phys = true; menu_view_apply_input(0, true);
+    ck("a hand starts one", g_lk_state == ORB_LINK_STARTING && g_lk_starts == 1 && !strcmp(rowline(0), "getting a code..."));
+    g_lk_state = ORB_LINK_SHOWING; s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
+    ck("with the code up the QR takes the row's place", link_qr_on());
+    ck("the code is the title, the hint says where", !strcmp(title_link(), "BCDF-GHJK") && !strcmp(page_hint(), ORB_LINK_W_HINT_CODE));
+    s_link_qr_until = esp_timer_get_time() - 1;
+    ck("after its two minutes the QR rests and the row names the code",
+       !link_qr_on() && !strcmp(rowline(0), "code BCDF-GHJK - turn to show it") && !strcmp(title_link(), ORB_LINK_W_PAGE));
+    s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
+    s_cur = 1;
+    ck("off its row the QR is down", !link_qr_on());
+    s_cur = 0; g_phys = false; menu_view_apply_input(0, true);
+    ck("an injected press stops a running link", g_lk_state == ORB_LINK_IDLE && g_lk_stops == 1);
+    g_phys = true; menu_view_apply_input(0, true);
+    ck("a hand starts again", g_lk_state == ORB_LINK_STARTING && g_lk_starts == 2);
+    menu_view_apply_input(0, true);
+    ck("a second press stops it", g_lk_state == ORB_LINK_IDLE && g_lk_stops == 2);
+    menu_view_apply_input(0, true);
+    s_cur = 2; menu_view_apply_input(0, true);
+    ck("back from LINK TO ACCOUNT lands on its top row and stops the link",
+       s_pg == &s_pages[PG_TOP] && s_cur == 8 && g_lk_state == ORB_LINK_IDLE && g_lk_leaves >= 1);
+    g_lk_state = ORB_LINK_IDLE;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
 
     /* ---- D19 and the themes, as an app's two sub-menus (2026-11-07) ----
@@ -3362,7 +3429,7 @@ MUTATIONS = [
     # while every older page still passes, which is what a new page needs red
     # before it reaches a dial.
     ("a status line draws over the fifth row again",
-     "    return (s_ui.status[0] && !about_qr_on()) ? ROW_MAX - 1 : ROW_MAX;",
+     "    return (s_ui.status[0] && !about_qr_on() && !link_qr_on()) ? ROW_MAX - 1 : ROW_MAX;",
      "    return ROW_MAX;"),
     ("a note row presses the app instead of showing its sentence",
      "    if (note) { strlcpy(s_note, note, sizeof s_note); repaint(); return; }",
@@ -4032,8 +4099,8 @@ def main():
           sorted(entry_ids) == sorted(["LANDING", "TOP", "APP", "DISPLAY", "CAPS",
                                        "APPS", "APPACT",
                                        "ABOUT", "SHARE", "UNITS", "GO", "PHONE",
-                                       "PAIR", "PAIRED", "RESET", "DEV", "USB", "STUDIO"])
-          and len(entry_ids) == 18, ",".join(entry_ids))
+                                       "PAIR", "PAIRED", "RESET", "DEV", "USB", "STUDIO", "LINK"])
+          and len(entry_ids) == 19, ",".join(entry_ids))
     # The ids land after PHONE and before the count, so every page number stored
     # before K2 keeps its meaning (the same rule the retired rows obey).
     enum_ids = re.findall(r"(PG_\w+)[, ]*\n",
@@ -4048,10 +4115,11 @@ def main():
     # card and DEVELOPER page after it, ahead of only the count.
     # O1-claim appends SET UP OVER USB after DEV, ahead of only the count, for the same reason.
     # O3 appends STUDIO MODE after USB, ahead of only the count, for the same reason.
-    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, O1's USB, O3's STUDIO, then the count",
-          enum_ids[-6:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_USB", "PG_STUDIO", "PG_N"]
-          and enum_ids[-7] == "PG_PAIRED",
-          ",".join(enum_ids[-7:]))
+    # WL appends LINK TO ACCOUNT after STUDIO, ahead of only the count, for the same reason.
+    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, O1's USB, O3's STUDIO, WL's LINK, then the count",
+          enum_ids[-7:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_USB", "PG_STUDIO", "PG_LINK", "PG_N"]
+          and enum_ids[-8] == "PG_PAIRED",
+          ",".join(enum_ids[-8:]))
     # A stored position into a card is a cursor into an ask that ended while the orb
     # was off the shelf, so neither card may be restored into.
     check("neither card is a page a stored position can restore into",
@@ -4132,7 +4200,9 @@ def main():
           "PG_PAIRED is not wired the way the pages with state are")
     check("the top page's last row is exit", ".back_to = MENU_GO_EXIT" in entry("TOP"))
     top_rows = re.search(r"menu_row_t s_top\[\] = \{([\s\S]*?)\n\};", menu_src)
-    labels = re.findall(r'\{\s*"([^"]+)"', top_rows.group(1)) if top_rows else []
+    # WL's row names its label from the words file; resolve such a macro to its text.
+    _words = dict(re.findall(r'#define (ORB_\w+)\s+"([^"]*)"', open(P("main", "net", "orb_claim_words.h")).read()))
+    labels = [q or _words.get(m, m) for q, m in re.findall(r'\{\s*(?:"([^"]+)"|(ORB_\w+)),', top_rows.group(1))] if top_rows else []
     # The order IS the glass: the owner walks this sequence, and an inserted
     # row silently retargets every back_cur literal in the table. PERMISSIONS
     # keeps row 3, so PG_PERMS's back_cur stayed valid when APPS/ABOUT landed.
@@ -4141,8 +4211,9 @@ def main():
     # its row: it opens on a QR code for the orb's own page.
     # 2026-11-07: PERMISSIONS went into APPS (one page per app), and UNITS moved
     # above it, so every back_cur below was re-read against this order.
-    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, SET UP OVER USB, STUDIO MODE",
-          labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER", "SET UP OVER USB", "STUDIO MODE"],
+    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, SET UP OVER USB, STUDIO MODE, LINK TO ACCOUNT",
+          labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER", "SET UP OVER USB", "STUDIO MODE",
+                     "LINK TO ACCOUNT"],
           ",".join(labels))
     # K1-4: DEVELOPER is the last row of the OS run, after APPS, and its page
     # says its own parent row. It is deliberately absent from pos_restorable:

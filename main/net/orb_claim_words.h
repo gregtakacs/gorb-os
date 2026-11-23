@@ -12,3 +12,50 @@
 #define ORB_CLAIM_W_TAKEOVER_BODY \
     "It belongs to another account. Press to move it to the account setting it up over USB; " \
     "its themes, places and home are removed. Turn to keep it."
+
+/* ---- WL: Settings -> LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §1, §4, §5) ------
+ * The two cards keep K1's limits for the longest values the site can send: an account of 25
+ * ("@" + a 24-character handle) and an origin of 63 bytes ({h} is its host and port). {a} and
+ * {h} are filled by orb_link_core_card, never by printf. */
+
+/* The card that names the account before anything is claimed: a press links, a turn refuses. */
+#define ORB_LINK_W_ASK_TITLE "Link this orb?"
+#define ORB_LINK_W_ASK_BODY  "To {a} on {h}. Press to link it; turn to refuse."
+#define ORB_LINK_W_NOHANDLE  "the account that entered the code"
+
+/* O4's card on this road (an orb another account owns): the account, not "over USB". */
+#define ORB_LINK_W_TAKEOVER_BODY \
+    "It belongs to another account. Press to move it to {a}; its themes, places and home are " \
+    "removed. Turn to keep it."
+
+/* The page. */
+#define ORB_LINK_W_PAGE      "LINK TO ACCOUNT"
+#define ORB_LINK_W_HINT      "push: link this orb to your account"
+#define ORB_LINK_W_HINT_CODE "enter the code on the site"
+#define ORB_LINK_W_IDLE      "press for a code"
+#define ORB_LINK_W_STARTING  "getting a code..."
+#define ORB_LINK_W_SHOWING   "%s - press to stop"            /* the code */
+#define ORB_LINK_W_SHOWING_HID "code %s - turn to show it"   /* the QR rested (burn-in) */
+#define ORB_LINK_W_ASKING    "confirm on the card"
+#define ORB_LINK_W_CLAIMING  "linking..."
+#define ORB_LINK_W_LINKED_TO "linked to %s"                  /* the host */
+#define ORB_LINK_W_LINKS_TO  "not linked - links to %s"      /* the host */
+#define ORB_LINK_W_NO_SITE   "no site is set in this build"
+#define ORB_LINK_W_TYPE      "%s   id %s"                    /* the address to type, the id's tail */
+
+/* The last result, by the link's (or the claim's) word. */
+#define ORB_LINK_W_R_OK            "linked"
+#define ORB_LINK_W_R_NO_WIFI       "not on Wi-Fi: join a network first"
+#define ORB_LINK_W_R_NO_INTERNET   "can't reach the site"
+#define ORB_LINK_W_R_TLS           "the site's certificate was refused"
+#define ORB_LINK_W_R_SERVER        "the site gave a broken answer"
+#define ORB_LINK_W_R_REFUSED       "the site refused the request"
+#define ORB_LINK_W_R_BUSY          "the site is busy; try again soon"
+#define ORB_LINK_W_R_EXPIRED       "the code expired; press for a new one"
+#define ORB_LINK_W_R_DECLINED      "declined on the site"
+#define ORB_LINK_W_R_NOT_CONFIRMED "not confirmed on the orb"
+#define ORB_LINK_W_R_OWNED         "belongs to another account"
+#define ORB_LINK_W_R_LIMIT         "that account holds 20 orbs"
+#define ORB_LINK_W_R_ORB_ERROR     "the orb couldn't finish; restart it"
+#define ORB_LINK_W_R_STOPPED       "stopped"
+#define ORB_LINK_W_R_OTHER         "didn't link (%s)"            /* any other claim word */

@@ -72,6 +72,12 @@ const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool wi
 /** HELD and leased: the call begins (CALLING). True when it did. */
 bool orb_claim_core_start(orb_claim_sm_t *sm, bool leased, int64_t now_us);
 
+/** WL: the Wi-Fi link's setup code for `origin` (docs/specs/wl-wifi-link-firmware.md §3):
+ *  IDLE -> CALLING, the code and the origin checked by the cable's grammar. False (nothing
+ *  changed) for a bad code or origin, or a claim machine that is not IDLE. */
+bool orb_claim_core_take(orb_claim_sm_t *sm, const char *code, const char *origin, bool allow_http,
+                         int64_t now_us);
+
 /** HELD for ORB_CLAIM_HELD_US with no call: dropped (IDLE). True when it was, and the
  *  glue prints CLAIM-FAIL expired. */
 bool orb_claim_core_expire(orb_claim_sm_t *sm, int64_t now_us);

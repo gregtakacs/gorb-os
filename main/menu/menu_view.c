@@ -46,6 +46,8 @@
 
 #include "orb_net.h"
 #include "orb_claim.h"           /* O1-claim: SET UP OVER USB opens the cable CLAIM window */
+#include "orb_claim_words.h"     /* WL: LINK TO ACCOUNT's words */
+#include "orb_link_core.h"       /* WL: the link's states, the QR text's size */
 #include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates, telemetry */
 #include "orb_sd.h"
 #include "orb_app.h"
@@ -126,6 +128,9 @@ typedef enum {
     PG_STUDIO,        /* O3: STUDIO MODE — the site's delivery session on or off, the daily
                        * check for updates, telemetry, and the check-in's notice
                        * (docs/specs/o3-delivery-firmware.md). Appended just before PG_N. */
+    PG_LINK,          /* WL: LINK TO ACCOUNT — a physical press gets a code from the site and
+                       * shows it with a QR (docs/specs/wl-wifi-link-firmware.md §5).
+                       * Appended just before PG_N, for the stored page numbers' sake. */
     PG_N
 } page_t;
 
@@ -229,6 +234,9 @@ static void act_usb(int);        static void leave_usb(void);
 static int  rows_studio(void);   static void label_studio(int, char *, size_t, bool *);
 static const char *title_studio(void); static const char *hint_studio(void);
 static void act_studio(int);
+static int  rows_link(void);     static void label_link(int, char *, size_t, bool *);
+static const char *title_link(void);   static const char *hint_link(void);
+static void act_link(int);       static void leave_link(void);
 static int  rows_share(void);    static void label_share(int, char *, size_t, bool *);
 static const char *title_share(void);  static const char *hint_share(void);
 /* K2 §9: the pairing card's four answers, same shape as the share card's — its
@@ -682,6 +690,9 @@ static const menu_row_t s_top[] = {
     /* O3 (docs/specs/o3-delivery-firmware.md): the site's road to this orb. Last in the run,
      * so no back_cur above moves. */
     { "STUDIO MODE", PG_STUDIO,      NULL },
+    /* WL (docs/specs/wl-wifi-link-firmware.md §5): an orb set up without the site joins an
+     * account over Wi-Fi. Last in the run, so no back_cur above moves. */
+    { ORB_LINK_W_PAGE, PG_LINK,      NULL },
 };
 
 /* §58: a row that is a sentence rather than an action ("More on Orb Manager") shows
@@ -1094,6 +1105,61 @@ static void act_studio(int row)
     }
     repaint();
 }
+
+/* ---- WL: LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §5) ----------------------
+ *
+ * The first row is the link: a PHYSICAL press asks the site for a code (the DEVELOPER page's
+ * latch, read at the press: an injected press never starts one), any press stops one that
+ * runs. While the code is up and the cursor is on that row, the list gives way to a QR for
+ * <site>/link?c=<code>, the code itself is the title, and the line under the QR is the address
+ * to type and the hardware id's tail (the site's confirm page names the same tail). After
+ * LINK_QR_REST_US the QR gives way to the rows (an AMOLED left on a code burns, setup_view's
+ * rule); a turn back to the row shows it again. The second row says where a link goes. Leaving
+ * the page or the menu stops the link: the code is no longer on the glass. */
+#define LINK_QR_REST_US (120LL * 1000000)
+static int64_t s_link_qr_until;                  /* the QR shows until then; 0 = not yet armed */
+
+static bool link_qr_on(void)
+{
+    return s_armed && s_pg == P(PG_LINK) && s_cur == 0 &&
+           orb_claim_link_state() == ORB_LINK_SHOWING && esp_timer_get_time() < s_link_qr_until;
+}
+
+static int rows_link(void) { return 3; }                        /* the link, where it goes, back */
+
+static void label_link(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    if (sel_hi) *sel_hi = false;
+    if (row == 0) {
+        if (sel_hi) *sel_hi = orb_claim_link_state() != ORB_LINK_IDLE;
+        orb_claim_link_row(out, (unsigned)outsz, !link_qr_on());
+        return;
+    }
+    if (row == 1) {
+        orb_claim_link_site(out, (unsigned)outsz);
+        return;
+    }
+    snprintf(out, outsz, "<- back");
+}
+
+static const char *title_link(void)
+{
+    static char code[ORB_LINK_USER_LEN + 1];
+    if (link_qr_on() && orb_claim_link_glass(NULL, 0, code, sizeof code, NULL, 0)) return code;
+    return ORB_LINK_W_PAGE;
+}
+
+static const char *hint_link(void) { return link_qr_on() ? ORB_LINK_W_HINT_CODE : ORB_LINK_W_HINT; }
+
+static void act_link(int row)
+{
+    if (row != 0) return;                          /* the words row is inert; back is central */
+    s_link_qr_until = 0;                           /* a new code arms its own two minutes */
+    orb_claim_link_press(input_router_press_physical());   /* WL §1: a hand, never an injection */
+    repaint();
+}
+
+static void leave_link(void) { orb_claim_link_leave(); }
 /* ---- P5.3: APPS, its doors, and ABOUT (plan §7 items 2 and 4) --------------
  *
  * The catalog is the registry's installed tier (perm_rows/perm_row), because `orb_app_at()` hides the
@@ -2723,13 +2789,13 @@ static const void *app_preview(uint16_t *w, uint16_t *h, uint32_t *stamp)
  * quiet zone, because the glass around it is black and a scanner needs the
  * light border to find the code. "http://255.255.255.255/" is 23 bytes:
  * version 2 at ECC medium, so version 4 is headroom, not a limit in use. */
-#define QR_VER_MAX 4
+#define QR_VER_MAX 5   /* WL: a 63-byte origin + /link?c=XXXX-XXXX is 80 bytes: v5 at ECC M */
 #define QR_QUIET   4
 #define QR_SIDE_MAX (QR_VER_MAX * 4 + 17 + 2 * QR_QUIET)
 #define QR_GLASS_PX 232                       /* the code's side on the glass, at most */
 EXT_RAM_BSS_ATTR static uint16_t s_qr_px[QR_SIDE_MAX * QR_SIDE_MAX];
 static lv_image_dsc_t s_qr_dsc;
-static char s_qr_url[32];                     /* what s_qr_px encodes, "" = nothing */
+static char s_qr_url[ORB_LINK_QR_MAX + 1];    /* what s_qr_px encodes, "" = nothing */
 static int  s_qr_side;                        /* modules per side, quiet zone in    */
 
 static void qr_url(char *out, size_t outsz)
@@ -2746,6 +2812,10 @@ static void qr_url(char *out, size_t outsz)
      * is the honest answer, and qr_build() encodes nothing and the painter shows
      * rows instead of a code. At 48 bytes this buffer holds the longest form,
      * `http://255.255.255.255/`, inside a version-4 code's 62. */
+    if (link_qr_on()) {                            /* WL: <site>/link?c=<code> while it is up */
+        (void)orb_claim_link_glass(out, outsz, NULL, 0, NULL, 0);
+        return;
+    }
     const char *page = orb_net_page_url();
     snprintf(out, outsz, "%s", (page && page[0]) ? page : "");
 }
@@ -2805,7 +2875,7 @@ static void paint_qr(void)
 
 static void paint_preview(void)
 {
-    if (about_qr_on()) { paint_qr(); return; }
+    if (about_qr_on() || link_qr_on()) { paint_qr(); return; }
     if (s_pg == P(PG_APP) && s_app) {
         const int rows = orb_app_opt_count(s_app);
         const int ar = vis_to_row(rows, s_cur);
@@ -3026,7 +3096,7 @@ static void repaint(void)
 
     char buf[64];
     char gl[96];                                   /* fold scratch: status is 72 B */
-    const bool qr = about_qr_on();                 /* the code takes the list's place */
+    const bool qr = about_qr_on() || link_qr_on(); /* the code takes the list's place */
     for (int i = 0; i < ROW_MAX; i++) {
         const int r = win + i;
         if (rows == 0 || r >= rows || qr || i >= vis || s_note[0]) {   /* the box stands alone */
@@ -3060,7 +3130,8 @@ static void repaint(void)
         lv_label_set_text(s_status, "");
     } else {
         char head[64];
-        lv_obj_set_style_text_font(s_title, &lv_font_montserrat_14, 0);
+        /* WL: the code the owner types is the title while the QR is up, at the cards' 28 px. */
+        lv_obj_set_style_text_font(s_title, link_qr_on() ? &lv_font_montserrat_28 : &lv_font_montserrat_14, 0);
         title_line(head, sizeof head);
         dial_text(gl, sizeof gl, head);
         lv_label_set_text(s_title, gl);
@@ -3068,7 +3139,8 @@ static void repaint(void)
         lv_label_set_text(s_hint, gl);
         char url[sizeof s_qr_url];
         url[0] = '\0';                             /* k2b-3: no address, no line under the code */
-        if (qr) qr_url(url, sizeof url);
+        if (qr && link_qr_on()) (void)orb_claim_link_glass(NULL, 0, NULL, 0, url, sizeof url);
+        else if (qr) qr_url(url, sizeof url);
         dial_text(gl, sizeof gl, qr ? url : s_ui.status);
         lv_label_set_text(s_status, gl);
         /* The URL sits under the code, centred like it; status lines elsewhere
@@ -3366,6 +3438,7 @@ void menu_view_set_armed(bool armed)
 
     if (!armed) edit_end();
     if (!armed) orb_claim_usb_window(false);   /* O1-claim: the menu put away closes the door */
+    if (!armed) orb_claim_link_leave();        /* WL: the code leaves the glass with the menu */
     s_armed = armed;
     if (armed) {
         /* Re-enter on the remembered page, letting the page's own enter() hook
@@ -3655,6 +3728,10 @@ const menu_page_t s_pages[PG_N] = {
     [PG_STUDIO]  = { .rows = rows_studio, .label = label_studio, .title = title_studio,
                      .hint = hint_studio, .act = act_studio,
                      .back_to = PG_TOP, .back_cur = 7 },
+    /* WL: LINK TO ACCOUNT, the ninth of the service run; back lands on its row. */
+    [PG_LINK]    = { .rows = rows_link, .label = label_link, .title = title_link,
+                     .hint = hint_link, .act = act_link, .leave = leave_link,
+                     .back_to = PG_TOP, .back_cur = 8 },
 };
 
 /* ---- docs/knob-edit-plan.md §1.1: the edit mode --------------------------------------
@@ -3830,7 +3907,7 @@ static const char *page_title(void) { return s_pg->title ? s_pg->title() : "SETT
  * every time. ABOUT's QR takes the list's place and the line's, so it keeps five. */
 static int rows_on_glass(void)
 {
-    return (s_ui.status[0] && !about_qr_on()) ? ROW_MAX - 1 : ROW_MAX;
+    return (s_ui.status[0] && !about_qr_on() && !link_qr_on()) ? ROW_MAX - 1 : ROW_MAX;
 }
 
 static void title_line(char *out, size_t outsz)
@@ -4007,6 +4084,27 @@ void menu_view_service(void)
         if (left != s_usb_left || strcmp(said, s_usb_said)) {
             s_usb_left = left;
             memcpy(s_usb_said, said, sizeof said);
+            repaint();
+        }
+    }
+    /* WL: LINK TO ACCOUNT shows the link's words as they move; a code arriving, or the cursor
+     * coming back to its row, arms the QR's two minutes; the QR resting repaints too. */
+    if (s_armed && s_pg == P(PG_LINK)) {
+        static char s_link_said[48];
+        static int  s_link_prev_st = -1, s_link_prev_cur = -1;
+        static bool s_link_prev_qr;
+        char said[sizeof s_link_said];
+        const int st = orb_claim_link_state();
+        if (st == ORB_LINK_SHOWING && s_cur == 0 &&
+            (s_link_prev_st != ORB_LINK_SHOWING || s_link_prev_cur != 0 || s_link_qr_until == 0))
+            s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
+        s_link_prev_st = st;
+        s_link_prev_cur = s_cur;
+        const bool qr = link_qr_on();
+        orb_claim_link_row(said, sizeof said, !qr);
+        if (qr != s_link_prev_qr || strcmp(said, s_link_said)) {
+            s_link_prev_qr = qr;
+            memcpy(s_link_said, said, sizeof said);
             repaint();
         }
     }

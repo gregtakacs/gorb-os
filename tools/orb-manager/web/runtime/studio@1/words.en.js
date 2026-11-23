@@ -253,6 +253,7 @@
   "studio.a-different-theme-already-lives-under": { "text": "A different theme already lives under {name}{stem}. {note}" },
   "studio.not-a-picture": { "text": "That file is not a picture this browser can read: a picture must be PNG, JPEG, GIF, WebP or SVG that this browser can decode, at most {max} × {max} px (a bigger raster is scaled to fit)" },
   "studio.not-a-sound": { "text": "That file is not a sound this browser can read: a sound must be audio the browser can decode (WAV, MP3, OGG …), at most {max} s once converted" },
+  "studio.not-m4a": { "text": "That file is an MPEG-4 audio file (m4a), which is not taken: use a WAV or an MP3" },
   "studio.svg-too-big": { "text": "an SVG in it is {kb} KB, and a design's SVGs can be at most 256 KB" },
   "studio.svg-not-utf8": { "text": "an SVG in it can't be read as text" },
   "studio.svg-root": { "text": "an image in it says it is an SVG but isn't one" },

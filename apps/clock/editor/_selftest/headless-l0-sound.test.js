@@ -98,7 +98,7 @@ function fileOf(n) {
  * render resample the result to the voice rate — so a fake of the two contexts, answering
  * with `secs` seconds of the clip the click named, is the same walk to the sample count
  * the bound is set on. The upload's own file is a stub: no suite here is testing codecs. */
-async function upload(i, slot, secs, hz) {
+async function upload(i, slot, secs, hz, file) {
   const SR = SE.SR, n = Math.round(secs * SR), x = new Float32Array(n);
   for (let k = 0; k < n; k++) x[k] = 0.6 * Math.sin(2 * Math.PI * (hz || 330) * k / SR);
   const dec = { duration: n / SR, numberOfChannels: 1, sampleRate: SR, length: n, getChannelData: () => x };
@@ -112,7 +112,7 @@ async function upload(i, slot, secs, hz) {
   };
   i.state.sndCut = false;
   try {
-    await i.sndUpload({ target: { files: [{ name: 'marche.wav', arrayBuffer: async () => new Uint8Array(44).buffer }] } }, slot);
+    await i.sndUpload({ target: { files: [file || { name: 'marche.wav', arrayBuffer: async () => new Uint8Array(44).buffer }] } }, slot);
   } finally { i.sndCtx = prev.ctx; global.OfflineAudioContext = prev.off; i.state.sndCut = prev.cut; }
   return i.state.sndMsg;
 }
@@ -252,21 +252,60 @@ async function upload(i, slot, secs, hz) {
       'and saving it again writes the name with nothing to read back');
   }
 
-  // ---- 9. the door §2 sets, at the owner's answer: 20.1 seconds is refused in words, 19.9 goes in
+  // ---- 9. the door §2 sets, at the owner's answer of 2026-11-23: 60.1 seconds is refused in
+  //         words, 59.9 goes in — a 60 s chime is the orb's ADPCM, well inside the 1 MB file bound
   {
     const i = mkSession();
     const before = JSON.stringify(i.state.sounds.skeleton || null);
     const e0 = enc.file + enc.url + enc.encode;
-    const msg = await upload(i, 'chime_q1', 20.1, 220);
-    ok(msg === 'marche.wav is 20.1 s: a sound can be at most 20.0 s, so it was not taken'
+    const msg = await upload(i, 'chime_q1', 60.1, 220);
+    ok(msg === 'marche.wav is 60.1 s: a sound can be at most 60.0 s, so it was not taken'
       && JSON.stringify(i.state.sounds.skeleton || null) === before && enc.file + enc.url + enc.encode === e0,
-      'a 20.1 s upload is refused with its length', msg);
-    const msg2 = await upload(i, 'chime_q1', 19.9, 220);
+      'a 60.1 s upload is refused with its length', msg);
+    const msg2 = await upload(i, 'chime_q1', 59.9, 220);
     const u = i.state.sounds.skeleton.up.chime_q1;
     const rd = G.soundRead(u.wav);
-    ok(/chime q1 \(19\.90 s, \d+ KB in the theme\)/.test(msg2) && u && u.loop === false && u.name === 'marche.wav'
-      && rd && rd.pcm.length === u.pcm.length && decibels(rd.pcm, u.pcm) === 0,
-      'a 19.9 s upload is taken', msg2);
+    ok(/chime q1 \(59\.90 s, \d+ KB in the theme\)/.test(msg2) && u && u.loop === false && u.name === 'marche.wav'
+      && rd && rd.enc === 1 && rd.pcm.length === u.pcm.length && decibels(rd.pcm, u.pcm) === 0,
+      'a 59.9 s upload is taken, as the orb\'s ADPCM', msg2);
+  }
+  // ---- 9b. the owner's rulings of 2026-11-23 at the clock's door: an m4a is refused by its
+  //          bytes (renamed .mp3 too), an MP3 that only says `ftyp` further in is decoded as any
+  //          MP3, an empty file is no sound, and a converted file over 1 MB is refused by its size
+  {
+    const asFile = (name, bytes) => ({ name, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+    const box = new Uint8Array(48); box.set([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]);
+    const i = mkSession();
+    const before = JSON.stringify(i.state.sounds.skeleton || null);
+    let decoded = 0;
+    const was = i.sndCtx;
+    i.sndCtx = () => ({ decodeAudioData: async () => { decoded++; throw new Error('the test decoder was asked'); } });
+    await i.sndUpload({ target: { files: [asFile('westminster.mp3', box)] } }, 'chime_hour');
+    const m1 = i.state.sndMsg;
+    await i.sndUpload({ target: { files: [asFile('westminster.m4a', box)] } }, 'chime_hour');
+    const m2 = i.state.sndMsg;
+    await i.sndUpload({ target: { files: [asFile('empty.mp3', new Uint8Array(0))] } }, 'chime_hour');
+    const m3 = i.state.sndMsg;
+    i.sndCtx = was;
+    ok(m1 === 'westminster.mp3 is an MPEG-4 audio file (m4a), which is not taken: use a WAV or an MP3'
+      && m2 === 'westminster.m4a is an MPEG-4 audio file (m4a), which is not taken: use a WAV or an MP3'
+      && decoded === 0 && JSON.stringify(i.state.sounds.skeleton || null) === before,
+      'an m4a is refused by its bytes, whatever its name, before any decode', m1);
+    ok(m3 === "Not used: that sound can't be read" && decoded === 0 && JSON.stringify(i.state.sounds.skeleton || null) === before,
+      'an empty file is no sound', m3);
+    const late = new Uint8Array(64); late.set([0x49, 0x44, 0x33]); late.set([0x66, 0x74, 0x79, 0x70], 40);
+    const m4 = await upload(i, 'chime_hour', 2, 330, asFile('late.mp3', late));
+    ok(/^late\.mp3 → chime hour \(2\.00 s, \d+ KB in the theme\)$/.test(m4) && i.state.sounds.skeleton.up.chime_hour.name === 'late.mp3',
+      'an MP3 with ftyp only further in is decoded and taken', m4);
+    // over 1 MB once converted: a clip the ADPCM floor sends to PCM16, longer than 23.8 s
+    const j = mkSession(), sf = G.soundFile;
+    const b4 = JSON.stringify(j.state.sounds.skeleton || null);
+    G.soundFile = (pcm) => { const f = sf(pcm); return Object.assign({}, f, { bytes: new Uint8Array(44 + 2 * pcm.length) }); };
+    let m5;
+    try { m5 = await upload(j, 'chime_hour', 30, 220); } finally { G.soundFile = sf; }
+    ok(m5 === 'marche.wav is 1.3 MB once converted: a sound can be at most 1 MB, so it was not taken'
+      && JSON.stringify(j.state.sounds.skeleton || null) === b4,
+      'a converted file over 1 MB is refused with its size', m5);
   }
 
   // ---- 10. the theme a pre-L0 design baked is the theme this one bakes ----------------

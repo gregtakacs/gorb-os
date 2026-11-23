@@ -9,7 +9,6 @@
 "headless-measure.test.js",
 "headless-orbtheme.test.js",
 "headless-panel.test.js",
-"headless-pomodoro-sound.test.js",
 "headless-preview.test.js",
 "headless-send.test.js",
 "headless-session.test.js",

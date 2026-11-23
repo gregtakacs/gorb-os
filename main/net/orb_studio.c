@@ -998,6 +998,7 @@ bool orb_studio_step(int *x, int *n)
 void orb_studio_describe(char *out, unsigned outsz)
 {
     if (!out || !outsz) return;
+    if (!s_mu || s_setup) { snprintf(out, outsz, "off - no network yet"); return; }
     int x = 0, n = 0;
     if (orb_studio_step(&x, &n)) { snprintf(out, outsz, "updating: step %d of %d", x, n); return; }
     if (orb_studio_on()) {

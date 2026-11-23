@@ -314,7 +314,9 @@ def lint_badge_widget():
     # The keep-out kind exists, and sits before GFX_KO_N: after the count it would be
     # unallocated, and inserted earlier it renumbers ids the host harnesses pin.
     kinds = re.findall(r"GFX_KO_(\w+)", re.search(r"enum \{ GFX_KO_[^}]*\};", GFX_H).group(0))
-    t += 1; n += check("DEV" in kinds and kinds.index("DEV") == len(kinds) - 2,
+    # O3 appended LINK (Studio Mode's mark) after DEV, so DEV keeps its id, 2, ahead of the count.
+    t += 1; n += check("DEV" in kinds and kinds[:3] == ["CHIP", "CREDIT", "DEV"] and
+                       kinds.index("DEV") < kinds.index("N") and kinds[-1] == "N",
                        f"GFX_KO_DEV is a gfx_keepout_kind_t placed before GFX_KO_N: {kinds}")
 
     # Built, and reachable only through the paths the spec allows.

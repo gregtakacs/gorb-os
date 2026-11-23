@@ -10,8 +10,10 @@
             (esprima cannot see a dropped definition; the phone's dead button can)
   doors     the page reaches every setting through the orb's own /api/v1 doors, and
             each of those doors is registered in orb_net.c's URI table
-  open    an app with a page gets a button.act Open that window.open()s the answer's
-            d.page in a noopener new tab (gal5-design §3.7); without d.page, no button
+  open    an app with a page gets an Open button (gal5-design §3.7); without d.page, no
+            button. page-auth §3.5: the click opens an empty window with no opener, makes the
+            signed POST /api/v1/pages/open and sends the window to the answered session URL;
+            /#open=<slug> is read once, cleared, and opens the page (paired) or asks to pair
   served    h_index serves it on a connected orb and the provisioning page in a
             setup boot, and the build embeds it
   gone      no route or link to the pages §67 retired (/timezone, /themes, /apps),
@@ -84,7 +86,8 @@ def main():
     doors = sorted(set(re.findall(r'"(/api/v1/[a-z/]+)', js)))
     want = ["/api/v1/apps", "/api/v1/apps/cfg", "/api/v1/apps/settings", "/api/v1/display",
             "/api/v1/factory", "/api/v1/factory/cancel", "/api/v1/factory/wait",
-            "/api/v1/home", "/api/v1/name", "/api/v1/places", "/api/v1/reprov", "/api/v1/sd",
+            "/api/v1/home", "/api/v1/name", "/api/v1/pages/open", "/api/v1/places",
+            "/api/v1/reprov", "/api/v1/sd",
             "/api/v1/sd/bundle", "/api/v1/sd/preview", "/api/v1/sound", "/api/v1/status",
             "/api/v1/units"]
     for d in ("/manifest.webmanifest", "/icon.png"):
@@ -135,8 +138,17 @@ def main():
     check("d.page" in po and '"/apps/"' in po, "pageOf takes the page from d.page, and only an /apps/ one")
     pb = js[js.index("function pageBox"):js.index("(function ()", js.index("function pageBox"))] \
         if "function pageBox" in js else ""
-    check('window.open(lk === "system" ? url : url + "#look=" + lk, "_blank", "noopener")' in pb,
-          "the page box opens the page in a new tab, noopener, with this page's colours")
+    check('var w = window.open("", "_blank");' in pb and "if (w) w.opener = null;" in pb
+          and "pageOpen(p.slug)" in pb and "w.location.replace(withLook(u))" in pb
+          and "window.open(url" not in pb,
+          "the page box opens an empty, opener-less window and sends it to the signed open's URL")
+    pg = js[js.index("function pageOpen"):js.index("function withLook")] if "function pageOpen" in js else ""
+    check('call("/api/v1/pages/open"' in pg and '"POST"' in pg and "JSON.stringify({ slug: slug })" in pg,
+          "page-auth §3.5: the open is one signed POST of {slug} through call()")
+    check("[0-9a-f]{32}" in pg, "page-auth §3.5: the answer's URL is held to /apps/<slug>/<32 hex>/")
+    check("location.replace(withLook(u))" in js and "openAskOf(location.hash)" in js
+          and 'history.replaceState(null, "", location.pathname + location.search)' in js,
+          "page-auth §3.5: #open= is read once, cleared, and opens the page in this tab")
     check("if (url) pageBox(p, url)" in js, "no page, no box")
     oa = js[js.index("function openApp"):js.index("function loadApps")] \
         if "function openApp" in js and "function loadApps" in js else "?"

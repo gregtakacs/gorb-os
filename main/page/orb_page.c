@@ -39,7 +39,6 @@ static const char S_BUSY[]     = "the card is busy: reload in a moment";
 static const char S_VERSION[]  = "the card holds a different build of this app than the one installed: install it again";
 static const char S_DAMAGED[]  = "this app's page is damaged on the card: install the app again";
 static const char S_NOMEM[]    = "the orb is short of memory: reload in a moment";
-static const char S_TOOMANY[]  = "too many app pages are open: reload in a moment";
 static const char S_RETRY5[]   = "5";
 
 /* §3.4's JSON bodies. The two token/Origin sentences come from orb_page_gate_body, not a
@@ -71,6 +70,17 @@ static esp_err_t page_send(httpd_req_t *req, const char *status, const char *bod
     if (retry != NULL) (void)httpd_resp_set_hdr(req, "Retry-After", retry);
     httpd_resp_set_status(req, status);
     return httpd_resp_sendstr(req, body);
+}
+
+/* page-auth-design §3.4: the entry's 302 to the orb's own page, /#open=<slug>, which makes the
+ * signed open (paired) or leads to the pairing (unpaired). Same frame rule as page_redirect. */
+static esp_err_t page_redirect_open(httpd_req_t *req, const char *slug)
+{
+    char loc[32];                               /* "/#open=" + 23 + NUL */
+    snprintf(loc, sizeof loc, "/#open=%s", slug);
+    httpd_resp_set_status(req, "302 Found");
+    (void)httpd_resp_set_hdr(req, "Location", loc);
+    return httpd_resp_sendstr(req, "");         /* no CORS header on a 302, ever */
 }
 
 /* A 302 to /apps/<slug>/ or /apps/<slug>/<tok>/. The Location value is built in a buffer
@@ -114,53 +124,39 @@ static esp_err_t refuse_json(httpd_req_t *req, const char *status, const char *b
     return sent;
 }
 
-/* ---------------------------------------------------------------- token table -- */
+/* ------------------------------------------------------------------- the pass -- */
 
-typedef struct {
-    char slug[ORB_PAGE_SLUG_MAX];               /* "" = a free slot */
-    char tok[ORB_PAGE_TOKEN_LEN + 1];           /* made once, kept for the boot */
-} tokslot_t;
+/* page-auth-design §3.4: the page server mints nothing. The K2 core decides whether a page
+ * request carries a live session for its slug from its address, and h_gate hands that verdict
+ * here before it calls a page row: the admitted session's slug and token, or nothing. The httpd
+ * is one task (the posture of orb_net.c's s_gate_idx), so two PSRAM statics are the whole of it;
+ * h_gate clears them again after the handler. */
+EXT_RAM_BSS_ATTR static char s_pass_slug[ORB_PAGE_SLUG_MAX];
+EXT_RAM_BSS_ATTR static char s_pass_tok[ORB_PAGE_TOKEN_LEN + 1];
 
-EXT_RAM_BSS_ATTR static tokslot_t s_tok[ORB_PAGE_APPS_MAX];
+void orb_page_set_pass(const char *slug, const char *tok)
+{
+    s_pass_slug[0] = '\0';
+    s_pass_tok[0] = '\0';
+    if (slug == NULL || tok == NULL || !orb_page_slug_ok(slug) || strlen(tok) != ORB_PAGE_TOKEN_LEN)
+        return;                                 /* anything else is no pass at all */
+    for (unsigned i = 0; i < ORB_PAGE_TOKEN_LEN; i++)
+        if (!((tok[i] >= '0' && tok[i] <= '9') || (tok[i] >= 'a' && tok[i] <= 'f'))) return;
+    snprintf(s_pass_slug, sizeof s_pass_slug, "%s", slug);
+    snprintf(s_pass_tok, sizeof s_pass_tok, "%s", tok);
+}
+
+/* The pass's token when the pass is for this slug, else NULL. */
+static const char *pass_tok(const char *slug)
+{
+    if (s_pass_slug[0] == '\0' || slug == NULL || strcmp(s_pass_slug, slug) != 0) return NULL;
+    return s_pass_tok;
+}
 
 /* A token header that is present but too long to read is present-and-wrong (§3.4), and the
  * rules' compare reads ORB_PAGE_TOKEN_LEN bytes and the NUL after them with no early exit —
  * so the stand-in is a whole token's length of a character no token can hold. */
 static const char TOK_TRUNC[ORB_PAGE_TOKEN_LEN + 2] = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
-
-static const char *tok_peek(const char *slug)
-{
-    for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++)
-        if (s_tok[i].slug[0] && strcmp(s_tok[i].slug, slug) == 0)
-            return s_tok[i].tok;
-    return NULL;
-}
-
-/* The entry request's token: made on first need. A full table reclaims the slot of a slug
- * that is no longer installed (its page is gone; its token is worthless), and if every
- * slot is an installed slug's, the ninth page gets the 503 rather than evicting a live
- * tab's token under its feet (§3.3, the token-table contract). */
-static const char *tok_need(const char *slug)
-{
-    const char *have = tok_peek(slug);
-    if (have != NULL) return have;
-    unsigned at = ORB_PAGE_APPS_MAX;
-    for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++) {
-        if (!s_tok[i].slug[0]) { at = i; break; }
-    }
-    if (at == ORB_PAGE_APPS_MAX) {
-        for (unsigned i = 0; i < ORB_PAGE_APPS_MAX; i++) {
-            uint32_t crc = 0;
-            if (!orb_page_os_app(s_tok[i].slug, &crc)) { at = i; break; }
-        }
-        if (at == ORB_PAGE_APPS_MAX) return NULL;
-    }
-    uint8_t raw[16];                            /* ORB_PAGE_TOKEN_LEN hex digits */
-    orb_page_os_random(raw, sizeof raw);
-    orb_page_tok_hex(raw, s_tok[at].tok);
-    snprintf(s_tok[at].slug, sizeof s_tok[at].slug, "%s", slug);
-    return s_tok[at].tok;
-}
 
 /* ------------------------------------------------------------ presence cache --- */
 
@@ -634,18 +630,15 @@ esp_err_t orb_page_h_page(httpd_req_t *req)
     const bool anon = (o == 1 && orb_page_origin_is_null(org));   /* a sandboxed page's fetch */
 
     if (u.kind == ORB_PU_ENTRY) {
-        /* The entry needs the page to exist before a token is spent on redirecting to it:
-         * /apps/<slug>/ answers 404 for an app whose region holds no page/index.html. */
+        /* /apps/<slug>/ answers 404 for an app whose region holds no page/index.html; else it
+         * mints nothing and sends the browser to the orb's own page (page-auth §3.4), whose
+         * signed POST /api/v1/pages/open is the only door that opens a page. */
         if (orb_page_has(u.slug) != 1)
             return page_send(req, "404 Not Found", S_NOPAGE, NULL);
-        const char *tok = tok_need(u.slug);
-        if (tok == NULL)
-            return page_send(req, "503 Service Unavailable", S_TOOMANY, S_RETRY5);
-        orb_page_os_presence(u.slug, true);     /* §68: the page opened — its app on the glass */
-        return page_redirect(req, u.slug, tok);
+        return page_redirect_open(req, u.slug);
     }
 
-    const char *want = tok_peek(u.slug);
+    const char *want = pass_tok(u.slug);        /* the core's admitted session, for this slug */
     const bool seg_is_tok = (want != NULL && u.seg[0] != '\0' && orb_page_tok_eq(u.seg, want));
     if (u.kind == ORB_PU_DIR)
         return page_redirect(req, u.slug, seg_is_tok ? want : NULL);
@@ -669,13 +662,13 @@ esp_err_t orb_page_h_api(httpd_req_t *req)
     const int o = hdr_opt(req, "Origin", org, sizeof org);
     if (o != 0 && (o == 2 || !orb_page_origin_is_null(org)))     /* §3.4 row 2, before all else */
         return refuse_json(req, "403 Forbidden", orb_page_gate_body(ORB_PG_FOREIGN_ORIGIN));
-    if (!orb_page_owner_ok(req))                /* the seam (§3.6): true today */
+    if (!orb_page_owner_ok(slug))               /* the seam (§3.6): the core admitted this slug */
         return refuse_json(req, "403 Forbidden", J_NOTALLOWED);
 
     const int x = hdr_opt(req, "X-Orb-Page", tok, sizeof tok);
     const orb_page_gate_t g = orb_page_gate(o == 0 ? NULL : "null",   /* o == 1 passed row 2: it is null */
                                             x == 1 ? tok : (x == 2 ? TOK_TRUNC : NULL),
-                                            tok_peek(slug));
+                                            pass_tok(slug));
     if (g != ORB_PG_ALLOW)
         return refuse_json(req, "403 Forbidden", orb_page_gate_body(g));
 
@@ -742,18 +735,18 @@ esp_err_t orb_page_os_gate(httpd_req_t *req)
      * while meaning null, so too long reads as null and is refused. */
     if (o != 0 && (o == 2 || orb_page_origin_is_null(org)))
         return refuse_json(req, "403 Forbidden", J_OSGATE);
-    if (!orb_page_owner_ok(req))                /* the seam, on every OS route too (§3.6) */
-        return refuse_json(req, "403 Forbidden", J_NOTALLOWED);
+    /* No owner seam here (page-auth §3.4): the K2 signature already judged every OS route,
+     * and a page session is never an OS route's credential. */
     const httpd_uri_t *inner = (const httpd_uri_t *)req->user_ctx;
     if (inner == NULL || inner->handler == NULL)
         return refuse_json(req, "404 Not Found", J_NOROUTE);
     return inner->handler(req);                 /* a pass adds no header of this gate's own */
 }
 
-bool orb_page_owner_ok(httpd_req_t *req)
+bool orb_page_owner_ok(const char *slug)
 {
-    (void)req;
-    return true;                                /* the owner, 2026-11-18: "we'll have it designed" */
+    /* page-auth §3.4: a pass is set (the core admitted a live session) and it is this slug's */
+    return slug != NULL && s_pass_slug[0] != '\0' && strcmp(s_pass_slug, slug) == 0;
 }
 
 /* ------------------------------------------------------ the debug fixture (§3.4) -- */

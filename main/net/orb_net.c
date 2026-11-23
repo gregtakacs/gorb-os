@@ -148,6 +148,7 @@ static void gate_auth_clear_locked(void);  /* factory reset takes the list with 
 #include "orb_glass.h"      /* /status: the glass region (§6.21) */
 #include "orb_ring.h"       /* /status: the OS ring's owner, fraction, effect, on_glass (§64.1) */
 #include "orb_page.h"       /* gal5: the page server's handlers, its gate on every other route */
+#include "orb_page_os.h"    /* page-auth: orb_page_os_abort for a refused page body, presence on open */
 
 static const char *TAG = "orb_net";
 
@@ -3068,6 +3069,12 @@ EXT_RAM_BSS_ATTR static orb_auth_body_t s_gate_body;   /* reset per request; arm
                                                  * PSRAM (F2): fed by httpd_req_recv, read by the CPU */
 static int  s_gate_idx = -1;                      /* verdict's caller index, -1 = none */
 EXT_RAM_BSS_ATTR static char s_gate_nonce[80];    /* X-Orb-Nonce, as sent (keys echoes it); PSRAM (F2) */
+/* page-auth-design §3.1/§3.4: the request's peer, for the open route, and the admitted page
+ * session's slug and token, for orb_page_set_pass. PSRAM, one request at a time like the rest. */
+EXT_RAM_BSS_ATTR static uint8_t s_gate_peer[16];
+EXT_RAM_BSS_ATTR static bool s_gate_peer_ok;
+EXT_RAM_BSS_ATTR static char s_gate_pslug[ORB_AUTH_PAGE_SLUG_MAX];
+EXT_RAM_BSS_ATTR static char s_gate_ptok[33];
 
 #define NET_GATE_AP_IP "192.168.4.1"               /* the SoftAP's fixed address, §4's host check */
 
@@ -3191,6 +3198,7 @@ static void gate_collect(httpd_req_t *req, orb_auth_req_t *rq)
 #endif
     EXT_RAM_BSS_ATTR static char host[80], boot[40], tstamp[24], nonce[80], caller[41], auth[160], sha[80], sig[128];
     EXT_RAM_BSS_ATTR static char target[CONFIG_HTTPD_MAX_URI_LEN + 1];
+    EXT_RAM_BSS_ATTR static char pagetok[40];   /* X-Orb-Page: 32 hex; longer reads as absent */
 
     memset(rq, 0, sizeof *rq);
     rq->method = req->method == HTTP_GET ? ORB_AUTH_M_GET :
@@ -3224,6 +3232,8 @@ static void gate_collect(httpd_req_t *req, orb_auth_req_t *rq)
     rq->authorization = gate_hdr(req, "Authorization", auth, sizeof auth) ? auth : NULL;
     rq->body = gate_hdr(req, "X-Orb-Body", sha, sizeof sha) ? sha : NULL;
     rq->sig  = gate_hdr(req, "X-Orb-Sig", sig, sizeof sig) ? sig : NULL;
+    pagetok[0] = '\0';
+    rq->page_tok = gate_hdr(req, "X-Orb-Page", pagetok, sizeof pagetok) ? pagetok : NULL;
     rq->content_len = req->content_len > 0 ? (size_t)req->content_len : 0;
     rq->setup_boot = s_setup_boot;
     /* The addresses this orb actually serves on and the name mDNS advertises;
@@ -3237,6 +3247,35 @@ static void gate_collect(httpd_req_t *req, orb_auth_req_t *rq)
     rq->now = time(NULL);
     rq->now_ms = esp_timer_get_time() / 1000;
 }
+/* page-auth-design §3.3: the socket's remote address, as the page sessions key it — IPv4 as
+ * ::ffff:a.b.c.d, IPv6 as itself. peer_ok stays false when it cannot be read, and the core then
+ * fails closed (no page request admitted, no page opened). */
+static void gate_peer(httpd_req_t *req, orb_auth_req_t *rq)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof ss;
+    const int fd = httpd_req_to_sockfd(req);
+
+    memset(rq->peer, 0, sizeof rq->peer);
+    rq->peer_ok = false;
+    memset(&ss, 0, sizeof ss);
+    if (fd < 0 || getpeername(fd, (struct sockaddr *)&ss, &sl) != 0) return;
+    if (ss.ss_family == AF_INET && sl >= (socklen_t)sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in *in = (const struct sockaddr_in *)&ss;
+        rq->peer[10] = 0xff;
+        rq->peer[11] = 0xff;
+        memcpy(rq->peer + 12, &in->sin_addr.s_addr, 4);
+        rq->peer_ok = true;
+    }
+#if CONFIG_LWIP_IPV6
+    else if (ss.ss_family == AF_INET6 && sl >= (socklen_t)sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)&ss;
+        memcpy(rq->peer, &in6->sin6_addr, 16);
+        rq->peer_ok = true;
+    }
+#endif
+}
+
 /* The status line text for a number the core answered with — the httpd wants the
  * pair, and 410/413/415/421/429 have no constant of their own. */
 static const char *gate_reason(int status)
@@ -3381,6 +3420,9 @@ static esp_err_t h_gate(httpd_req_t *req)
     memset(&s_gate_body, 0, sizeof s_gate_body);   /* §4: a fresh body context per request */
     s_gate_idx = -1;
     s_gate_nonce[0] = '\0';
+    s_gate_peer_ok = false;
+    memset(s_gate_peer, 0, sizeof s_gate_peer);
+    s_gate_pslug[0] = s_gate_ptok[0] = '\0';
 
     if (entry == NULL || entry->handler == NULL || s_auth_mu == NULL) {
         /* No entry means the registration loop bypassed the gate (it does not).
@@ -3393,6 +3435,7 @@ static esp_err_t h_gate(httpd_req_t *req)
     }
 
     gate_collect(req, &rq);
+    gate_peer(req, &rq);
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
     orb_auth_check(&s_auth, &rq, &v);
     if (v.status == 302) {
@@ -3409,15 +3452,27 @@ static esp_err_t h_gate(httpd_req_t *req)
                                             out, sizeof out);
         gate_log_refusal(&rq, v.code);
         xSemaphoreGive(s_auth_mu);
-        return gate_answer_refusal(req, v.status, n > 0 ? out : NULL);
+        e = gate_answer_refusal(req, v.status, n > 0 ? out : NULL);
+        /* page-auth §3.3 (gal5's T-big-body): a refused page request with a body still to
+         * come is reset, never drained — a 600 KB add from a closed page costs no read. */
+        if (v.cls == ORB_AUTH_PAGE && rq.content_len > 0) {
+            orb_page_os_abort(req);
+            return ESP_FAIL;
+        }
+        return e;
     }
     /* The verdict's facts a handler cannot re-derive: which caller passed, and
      * whether the body must now hash to what the signature committed. Whether it
      * was a person or a bearer key, and what class the route is, are the core's
      * own answers and stay its own — the handlers below never need them. */
     s_gate_idx = v.caller;
+    memcpy(s_gate_peer, rq.peer, sizeof s_gate_peer);
+    s_gate_peer_ok = rq.peer_ok;
     if (v.body_armed && rq.content_len > 0)
         orb_auth_body_arm(&s_gate_body, v.body_want, rq.content_len);
+    /* page-auth §3.4: the admitted page session (v.page), read under the lock it lives behind */
+    if (!orb_auth_page_row(&s_auth, v.page, s_gate_pslug, s_gate_ptok))
+        s_gate_pslug[0] = s_gate_ptok[0] = '\0';
     xSemaphoreGive(s_auth_mu);
 
     /* F18 (owner ruling 2026-11-21): a question on the glass — a reset or pairing card,
@@ -3445,9 +3500,14 @@ static esp_err_t h_gate(httpd_req_t *req)
      * orb_page_os_gate reads the row from req->user_ctx, which is the entry by then. */
     const bool page_row = entry->handler == orb_page_h_page || entry->handler == orb_page_h_api ||
                           entry->handler == orb_page_h_preflight;
+    /* page-auth §3.4: the page server is handed the core's verdict before a page row runs —
+     * the admitted session, or none — and every other row runs with no pass at all. */
+    if (page_row && s_gate_pslug[0] != '\0') orb_page_set_pass(s_gate_pslug, s_gate_ptok);
+    else orb_page_set_pass(NULL, NULL);
     void *saved_ctx = req->user_ctx;
     req->user_ctx = (void *)entry;
     e = page_row ? entry->handler(req) : orb_page_os_gate(req);
+    orb_page_set_pass(NULL, NULL);
     req->user_ctx = saved_ctx;
 
     /* §2's persistence from the firmware side: a list that changed gets written
@@ -3596,6 +3656,38 @@ static esp_err_t h_keys_create(httpd_req_t *req)
     xSemaphoreGive(s_auth_mu);
     if (st != 200) return gate_answer_refusal(req, st, out);
     httpd_resp_set_hdr(req, "X-Orb-Nonce", s_gate_nonce);   /* §5: the wrap, echoed per request */
+    return gate_send_json(req, 200, out);
+}
+
+/* POST /api/v1/pages/open {"slug":"<slug>"} — page-auth-design §3.1. The gate already held it
+ * to a signed person (PAGEOPEN: a key is 403 there). The body is the core's to judge (415, 413,
+ * 400); then whether the slug has a page at all (404 no_page, or 503 sd_busy while the card
+ * cannot say); then the core's session for this caller and this peer. On 200 the app comes up
+ * on the glass (§68: the page opened), which the entry used to do when it minted a token. */
+static esp_err_t h_pages_open(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char body[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (F2) */
+    EXT_RAM_BSS_ATTR static char out[ORB_AUTH_REFUSAL_MAX];       /* PSRAM (F2); fits the URL too */
+    EXT_RAM_BSS_ATTR static char slug[ORB_AUTH_PAGE_SLUG_MAX];  /* PSRAM (F2) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, body, &n);
+    if (rd != ESP_OK) return rd;
+    const char *bad = orb_auth_parse_page_open(gate_is_json(req), body, n, slug, sizeof slug);
+    if (bad) return gate_refuse(req, bad);
+    const int has = orb_page_has(slug);
+    if (has == 0) return gate_refuse(req, "no_page");
+    if (has < 0) {
+        httpd_resp_set_hdr(req, "Retry-After", "5");
+        return gate_refuse(req, "sd_busy");
+    }
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_page_open(&s_auth, s_gate_idx, slug, s_gate_peer, s_gate_peer_ok,
+                                      esp_timer_get_time() / 1000, out, sizeof out);
+    xSemaphoreGive(s_auth_mu);
+    if (st != 200) return gate_answer_refusal(req, st, out);
+    ESP_LOGI(TAG, "page: opened %s for caller %d", slug, s_gate_idx);   /* never the token */
+    orb_page_os_presence(slug, true);
     return gate_send_json(req, 200, out);
 }
 
@@ -10417,7 +10509,8 @@ static esp_err_t net_start_httpd(void)
      * eight routes; with gal5 and §67.11 beside them (the integration-9 merge) the textual
      * count is 88, so the ceiling moves to 96, where the same one-quiet-404-away reasoning
      * has always put it. The clock bench's /api/v1/debug/frames (integration-9b) is the
-     * 89th, and §71.6's /api/v1/images/delete (v1.9.0) the 90th, both under it. */
+     * 89th, §71.6's /api/v1/images/delete (v1.9.0) the 90th and page-auth's /api/v1/pages/open
+     * the 91st, all under it. */
     cfg.max_uri_handlers  = 96;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
@@ -10657,6 +10750,8 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/keys",           .method = HTTP_POST, .handler = h_keys_create },
         { .uri = "/api/v1/control/show",   .method = HTTP_POST, .handler = h_control_show },
         { .uri = "/api/v1/control/knob",   .method = HTTP_POST, .handler = h_control_knob },
+        /* page-auth-design §3.1: the signed open, the only door that opens an app's page */
+        { .uri = "/api/v1/pages/open",     .method = HTTP_POST, .handler = h_pages_open },
         /* gal5 (gallery-plan §2.8, gal5-design §3): app pages and their own routes. Prefix
          * routes, so they stay LAST: httpd answers the first match, and every exact route
          * above must win over them. Only these four are not wrapped by orb_page_os_gate (h_gate

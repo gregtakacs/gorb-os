@@ -16,9 +16,9 @@
  * orb_crypto.h (k2-1); body parsing comes from orb_json.h (D51) — a truncated value is a
  * refusal, never a shortened name.
  *
- * Nothing allocates: the caller holds an orb_auth_t (under 8 KB, mostly the nonce store), so
- * the whole core is testable at a fixed address and the firmware keeps its list in one static
- * (orb_net.c's s_auth, EXT_RAM_BSS_ATTR: PSRAM, not internal RAM).
+ * Nothing allocates: the caller holds an orb_auth_t (under 10 KB: the nonce store, then the page
+ * sessions), so the whole core is testable at a fixed address and the firmware keeps its list in
+ * one static (orb_net.c's s_auth, EXT_RAM_BSS_ATTR: PSRAM, not internal RAM).
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -47,6 +47,13 @@ extern "C" {
 /* v1 + count + 8 records of 88 B + the trailing SHA-256. */
 #define ORB_AUTH_BLOB_MAX      738
 
+/* page-auth-design §3.2: the page sessions. A row is (slug, a 128-bit token, the caller's id,
+ * the client's address), idle-expiring and capped, in s_auth (PSRAM), never in the blob. */
+#define ORB_AUTH_PAGE_SESSIONS 16                       /* rows; the least recently used goes */
+#define ORB_AUTH_PAGE_IDLE_MS  (30LL * 60 * 1000)       /* owner Q1: 30 min idle */
+#define ORB_AUTH_PAGE_MAX_MS   (12LL * 3600 * 1000)     /* owner Q1: 12 h at most */
+#define ORB_AUTH_PAGE_SLUG_MAX 24                       /* == ORB_PAGE_SLUG_MAX, NUL included */
+
 /** Every refusal's JSON fits this, epoch and boot id included. */
 #define ORB_AUTH_REFUSAL_MAX   192
 
@@ -68,8 +75,10 @@ typedef enum {
     ORB_AUTH_SETTINGS,
     ORB_AUTH_READ,
     ORB_AUTH_RESET,      /* K2b §3: the three factory routes, behind a card on the glass */
-    ORB_AUTH_PAGE        /* gal5 under K2: /apps/... and /api/v1/apps/<slug>/...; the page
-                          * server's own token gate (plan §69 rule 3, as released in v1.9.0) */
+    ORB_AUTH_PAGE,       /* gal5 under K2: /apps/... and /api/v1/apps/<slug>/...; admitted by
+                          * a live page session for the slug from the caller's address
+                          * (page-auth-design §3.3, plan §69 rule 2) */
+    ORB_AUTH_PAGEOPEN    /* POST /api/v1/pages/open: signed, persons only (page-auth §3.1) */
 } orb_auth_class_t;
 
 enum { ORB_AUTH_M_GET = 1, ORB_AUTH_M_POST = 2, ORB_AUTH_M_OTHER = 3 };
@@ -92,6 +101,17 @@ typedef struct {
     int64_t  floor;
     struct { uint8_t n[16]; int64_t t; } e[ORB_AUTH_NONCE_SLOTS];
 } orb_replay_t;
+
+/* One open page (§3.2). The monotonic clock, as the pairing's 30 s and 120 s; keyed by the
+ * caller's id, never its slot index, because a slot is reused by the next pairing. */
+typedef struct {
+    int64_t  born_ms, last_ms;
+    uint8_t  used;
+    char     slug[ORB_AUTH_PAGE_SLUG_MAX];
+    uint8_t  tok[16];                        /* through a->rng (esp_fill_random) */
+    uint8_t  caller[8];                      /* the caller's id */
+    uint8_t  peer[16];                       /* IPv4 as ::ffff:a.b.c.d (owner Q2) */
+} orb_page_sess_t;
 
 typedef struct {
     uint8_t  used, kind, type, scopes;
@@ -130,6 +150,9 @@ typedef struct orb_auth {
      * orb_net under s_auth_mu immediately before orb_auth_pair_begin / orb_auth_reset_request and
      * cleared right after; never in the blob, never set by the core itself. */
     bool     ext_card;
+    /* page-auth §3.2: the open pages. RAM only — never in the blob, so a reboot starts with
+     * none; wiped with the caller that opened them and with the whole list. */
+    orb_page_sess_t pages[ORB_AUTH_PAGE_SESSIONS];
 } orb_auth_t;
 
 /* ---- state ---- */
@@ -185,7 +208,12 @@ typedef struct {
     const char *sta_ip, *ap_ip, *mdns_host;   /* "" when that address does not exist */
     unsigned port;
     int64_t now;                         /* the orb's time(NULL) */
-    int64_t now_ms;                      /* the monotonic millisecond clock, for §7's bucket */
+    int64_t now_ms;                      /* the monotonic millisecond clock, for §7's bucket
+                                          * and the page sessions' clocks */
+    const char *page_tok;                /* X-Orb-Page as sent, NULL when absent (page-auth
+                                          * §3.3); read on the PAGE class and nowhere else */
+    uint8_t peer[16];                    /* the socket's remote address, IPv4 v4-mapped */
+    bool peer_ok;                        /* false: the glue could not read it (fail closed) */
 } orb_auth_req_t;
 
 typedef struct {
@@ -198,6 +226,7 @@ typedef struct {
     bool bearer;                /* passed on a bearer key */
     bool body_armed;            /* the handler's body reads must hash to body_want */
     uint8_t body_want[32];
+    int page;                   /* PAGE class: the admitted session row, -1 for none */
 } orb_auth_verdict_t;
 
 /** design §8's steps 1–12, in that order, one early return per step. */
@@ -234,6 +263,33 @@ int orb_auth_keys_create(orb_auth_t *a, int creator, const char *nonce_hex, bool
 int orb_auth_paired_json(const orb_auth_t *a, int you, char *out, size_t cap);
 int orb_auth_paired_remove(orb_auth_t *a, bool json_ct, const char *body, size_t n,
                            char *out, size_t cap);
+
+/* ---- page sessions (page-auth-design §3.1-§3.3) ---- */
+
+/** The open route's body, {"slug":"<slug>"}: NULL with slug filled (cap at least
+ *  ORB_AUTH_PAGE_SLUG_MAX), else the code — json_only, too_large or bad_request. */
+const char *orb_auth_parse_page_open(bool json_ct, const char *body, size_t n, char *slug,
+                                     size_t cap);
+/** A session for (slug, the caller at index `caller`, peer): the live one this caller already
+ *  holds for that slug from that address (its idle clock refreshed), else a new row — a free
+ *  one, or the least recently used. 200 and {"url":"/apps/<slug>/<tok>/","idle_s":…,"max_s":…}
+ *  in out; else the refusal's status and body: forbidden for no caller or a key, no_address
+ *  when the peer could not be read, bad_request for a bad slug. `now_ms` is the monotonic ms
+ *  clock. The slug's page existing is the glue's question (orb_page_has), asked first. */
+int orb_auth_page_open(orb_auth_t *a, int caller, const char *slug, const uint8_t peer[16],
+                       bool peer_ok, int64_t now_ms, char *out, size_t cap);
+/** The PAGE class's target, as the core reads it (§3.3): 1 for /apps/<slug>[/<seg>…] with the
+ *  slug and the first segment after it (tok "" unless exactly 32 lower-case hex), 2 for
+ *  /api/v1/apps/<slug>/<rest> with the slug (tok untouched ""), 0 for anything else or a slug
+ *  that fails [a-z0-9_]{1,23}. The query is never read. host_page_test pins it against
+ *  orb_page_parse_uri / orb_page_parse_api. */
+int orb_auth_page_target(const char *target, char slug[ORB_AUTH_PAGE_SLUG_MAX], char tok[33]);
+/** The admitted row's slug and token hex, for the page server's pass; false for a row that is
+ *  not in use. */
+bool orb_auth_page_row(const orb_auth_t *a, int row, char slug[ORB_AUTH_PAGE_SLUG_MAX],
+                       char tok_hex[33]);
+/** Live rows (pruned against now_ms first): the suite's and the glue's count. */
+int orb_auth_page_count(orb_auth_t *a, int64_t now_ms);
 
 /* ---- the factory reset card (K2b §3) ---- */
 

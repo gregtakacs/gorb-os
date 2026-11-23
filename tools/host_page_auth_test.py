@@ -134,6 +134,191 @@ MUTATIONS = [
 ]
 
 
+# ---- page-auth-design §5 case 28: the Open button and /#open=, run under node --------------
+OPEN_FNS = ["pageOpen", "withLook", "pageBox", "openAskOf", "openAsked", "pairOk", "loadStatus"]
+
+
+def js_fn(js, name):
+    """One top-level function's text out of the page's script, by brace matching."""
+    i = js.find("function %s(" % name)
+    if i < 0:
+        return None
+    k = js.find("{", i)
+    depth = 0
+    for j in range(k, len(js)):
+        if js[j] == "{":
+            depth += 1
+        elif js[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return js[i:j + 1]
+    return None
+
+
+OPEN_DRIVER = r"""
+var LOG = [], ANS = null, LOOK = "dark", WIN = null, BLOCK_POPUP = false, PAIRED = null;
+function rec(x) { LOG.push(x); }
+var location = { hash: "", pathname: "/", search: "", replace: function (u) { rec(["replace", u]); },
+                 assign: function (u) { rec(["assign", u]); } };
+var history = { replaceState: function (a, b, u) { rec(["replaceState", u]); } };
+var window = { open: function (u, t) {
+  rec(["open", u, t, LOG.filter(function (e) { return e[0] === "call"; }).length]);
+  if (BLOCK_POPUP) return null;
+  WIN = { opener: "the orb page", closed: false, location: { replace: function (u2) { rec(["w.replace", u2]); } },
+          close: function () { WIN.closed = true; rec(["w.close"]); } };
+  return WIN; } };
+var document = { title: "", documentElement: { getAttribute: function () { return LOOK; } } };
+function lookNow() { return LOOK === "light" || LOOK === "dark" ? LOOK : "system"; }
+function call(url, opt) { rec(["call", url, opt && opt.method, opt && opt.headers && opt.headers["Content-Type"],
+                               opt && opt.body]); return ANS(url); }
+function el(tag, cls, text) { return { tag: tag, cls: cls, textContent: text || "", kids: [],
+  appendChild: function (c) { this.kids.push(c); }, insertBefore: function (c) { this.kids.unshift(c); } }; }
+function say(m, text, bad) { if (m) { m.textContent = text; m.bad = !!bad; } rec(["say", text, !!bad]); }
+var TITLES = { gallery: "Gallery" }, PANES = [], PANE = 0;
+function fit() { }
+function fail(e) { rec(["fail", e.message]); }
+function pairedRun() { rec(["pairedRun"]); return Promise.resolve(null); }
+function authView(m) { rec(["authView", m]); }
+function pairStore(p) { rec(["pairStore"]); }
+function pairBack() { }
+function homeTip() { }
+function clockSync() { }
+function pairRecall() { return PAIRED; }
+var pairMsg = el("div"), pairFlow = 0, CUR = null, ORB_NEEDS = false, STATUS_MAC = "aa", NAME = "";
+function $(id) { return el("div"); }
+var OPEN_ASK = null;
+__FNS__
+var URL_OK = "/apps/gallery/0123456789abcdef0123456789abcdef/";
+function ok(v) { return function () { return Promise.resolve(v); }; }
+function no(msg) { return function () { var e = new Error(msg); e.orbCode = "page_closed"; return Promise.reject(e); }; }
+function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
+function fresh() { LOG = []; WIN = null; BLOCK_POPUP = false; LOOK = "dark"; }
+function clickOpen() { var p = { slug: "gallery", pane: el("div") }; pageBox(p, "/apps/gallery/");
+  var box = p.pane.kids[0]; var btn = box.kids.filter(function (k) { return k.tag === "button"; })[0];
+  var msg = box.kids.filter(function (k) { return k.cls === "msg"; })[0]; btn.onclick(); return msg; }
+var R = {};
+(async function () {
+  fresh(); ANS = ok({ url: URL_OK, idle_s: 1800, max_s: 43200 });
+  clickOpen(); R.sync = LOG.slice(); await tick(); await tick(); R.ok = LOG.slice(); R.opener = WIN.opener;
+  fresh(); LOOK = "system"; ANS = ok({ url: URL_OK }); clickOpen(); await tick(); await tick(); R.system = LOG.slice();
+  fresh(); ANS = no("this page has closed: open the page from the orb's settings or from Orb Manager");
+  var m = clickOpen(); await tick(); await tick(); R.refused = LOG.slice(); R.refusedMsg = m.textContent; R.closed = WIN.closed;
+  fresh(); ANS = ok({ url: "/apps/notes/0123456789abcdef0123456789abcdef/" }); m = clickOpen(); await tick(); await tick();
+  R.wrongSlug = LOG.slice(); R.wrongSlugClosed = WIN.closed;
+  fresh(); ANS = ok({ url: "/apps/gallery/0123/" }); clickOpen(); await tick(); await tick(); R.badUrl = LOG.slice();
+  fresh(); ANS = ok({ url: "https://evil.example/apps/gallery/0123456789abcdef0123456789abcdef/" }); clickOpen();
+  await tick(); await tick(); R.foreign = LOG.slice();
+  fresh(); BLOCK_POPUP = true; ANS = ok({ url: URL_OK }); clickOpen(); await tick(); await tick(); R.blocked = LOG.slice();
+  R.ask = ["#open=gallery", "#open=Gallery", "#open=a/b", "#open=" + "a".repeat(24), "#open=" + "a".repeat(23),
+           "#open=gallery&x=1", "#opengallery", "", "#themes"].map(openAskOf);
+  fresh(); OPEN_ASK = "gallery"; ANS = ok({ url: URL_OK }); await openAsked(); R.askedPaired = LOG.slice(); R.askLeft = OPEN_ASK;
+  fresh(); OPEN_ASK = "gallery"; ANS = no("this app has no page on this orb"); await openAsked(); R.askedRefused = LOG.slice();
+  fresh(); OPEN_ASK = "gallery"; PAIRED = null; ORB_NEEDS = false;
+  ANS = function (u) { return u === "/api/v1/status" ? Promise.resolve({ auth: 1, mac: "aa", epoch: 1, boot: "b" })
+                                                   : Promise.resolve({ url: URL_OK }); };
+  await loadStatus(); R.unpaired = LOG.slice(); R.unpairedMsg = pairMsg.textContent;
+  fresh(); pairOk({ secret: new Uint8Array(32) }, "0011223344556677"); await tick(); await tick(); R.pairedThen = LOG.slice();
+  fresh(); OPEN_ASK = null; pairOk({ secret: new Uint8Array(32) }, "0011223344556677"); await tick(); R.pairedPlain = LOG.slice();
+  fresh(); OPEN_ASK = "gallery"; PAIRED = { id: "x" }; await loadStatus(); await tick(); R.pairedLoad = LOG.slice();
+  console.log("OPENRES " + JSON.stringify(R));
+})().catch(function (e) { console.log("DRIVER " + e.stack); process.exit(1); });
+"""
+
+
+def open_run(js):
+    fns = []
+    for n in OPEN_FNS:
+        t = js_fn(js, n)
+        if t is None:
+            return None, "no function %s in the page" % n
+        fns.append(t)
+    oa = "var OA = { hex: function (u) { return Array.prototype.map.call(u, function (b) { " \
+         "return (b < 16 ? '0' : '') + b.toString(16); }).join(''); } };\n"
+    text = oa + OPEN_DRIVER.replace("__FNS__", "\n".join(fns))
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(text)
+        path = f.name
+    try:
+        p = subprocess.run(["node", path], capture_output=True, text=True, timeout=60)
+    finally:
+        os.unlink(path)
+    out = p.stdout + p.stderr
+    if "OPENRES " not in out:
+        return None, out[-600:]
+    return json.loads(out[out.index("OPENRES ") + 8:].splitlines()[0]), ""
+
+
+def open_checks(js, quiet=False):
+    """Case 28's outcomes; the count of failed ones (quiet: for the mutants)."""
+    R, why = open_run(js)
+    bad = []
+
+    def want(cond, name):
+        if not cond:
+            bad.append(name)
+        if not quiet:
+            ok(bool(cond), name)
+    if R is None:
+        want(False, "case 28: the Open driver ran under node (%s)" % why.strip()[:300])
+        return len(bad)
+    u = "/apps/gallery/0123456789abcdef0123456789abcdef/"
+    calls = lambda log: [e for e in log if e[0] == "call"]
+    want(R["sync"][:1] == [["open", "", "_blank", 0]],
+         "case 28: the click opens an empty _blank window first, before any request (iOS)")
+    want(R["opener"] is None, "case 28: the new window's opener is cut")
+    c = calls(R["ok"])
+    want(len(c) == 1 and c[0][1:] == ["/api/v1/pages/open", "POST", "application/json", '{"slug":"gallery"}'],
+         "case 28: one signed POST /api/v1/pages/open {\"slug\":\"gallery\"} through call()")
+    want(["w.replace", u + "#look=dark"] in R["ok"] and not any(e[0] in ("replace", "assign") for e in R["ok"]),
+         "case 28: the window is sent to the session URL, with this page's colours")
+    want(["w.replace", u] in R["system"], "case 28: a system look adds no #look")
+    want(R["closed"] and R["refusedMsg"].startswith("this page has closed") and
+         not any(e[0] == "w.replace" for e in R["refused"]),
+         "case 28: a refusal closes the window and shows the orb's sentence in the row")
+    for k in ("wrongSlug", "badUrl", "foreign"):
+        want(["w.close"] in R[k] and not any(e[0] in ("w.replace", "replace", "assign") for e in R[k]),
+             "case 28: an answer that is not this app's session URL (%s) is refused, window closed" % k)
+    want(["assign", u + "#look=dark"] in R["blocked"],
+         "case 28: a blocked popup sends this tab instead")
+    want(R["ask"] == ["gallery", None, None, None, "a" * 23, None, None, None, None],
+         "case 28: #open= takes exactly [a-z0-9_]{1,23} (%r)" % (R["ask"],))
+    want(["replace", u + "#look=dark"] in R["askedPaired"] and R["askLeft"] is None and
+         not any(e[0] == "open" for e in R["askedPaired"]) and len(calls(R["askedPaired"])) == 1,
+         "case 28: #open= on a paired phone: one signed open, then this tab (no popup), asked once")
+    want(any(e[0] == "fail" for e in R["askedRefused"]) and ["pairedRun"] in R["askedRefused"] and
+         not any(e[0] == "replace" for e in R["askedRefused"]),
+         "case 28: a refused #open= says so and the orb's page loads as usual")
+    want(["authView", "unpaired"] in R["unpaired"] and R["unpairedMsg"] == "Pair this phone to open gallery's page."
+         and not any(e[0] == "call" and e[1] == "/api/v1/pages/open" for e in R["unpaired"]),
+         "case 28: #open= unpaired: the pairing screen with its one line, and no open")
+    want(["replace", u + "#look=dark"] in R["pairedThen"] and ["pairedRun"] not in R["pairedThen"],
+         "case 28: after the pairing it goes on to the page it came for")
+    want(["pairedRun"] in R["pairedPlain"] and not any(e[0] == "replace" for e in R["pairedPlain"]),
+         "case 28: a pairing with no #open= loads the orb's page as before")
+    want(["replace", u + "#look=dark"] in R["pairedLoad"] and ["pairedRun"] not in R["pairedLoad"],
+         "case 28: a paired load with #open= goes straight to the page")
+    return len(bad)
+
+
+# Each breaks one promise of case 28; open_checks must notice every one.
+OPEN_MUTATIONS = [
+    ("the window keeps its opener", "    if (w) w.opener = null;\n", ""),
+    ("the window opens after the request", '    var w = window.open("", "_blank");\n    if (w) w.opener = null;\n    say(om, "");\n    pageOpen(p.slug).then(function (u) {',
+     '    var w = null;\n    say(om, "");\n    pageOpen(p.slug).then(function (u) {\n      w = window.open("", "_blank");'),
+    ("a refusal leaves the window open", "      if (w) w.close();\n", ""),
+    ("any answer's url is taken", '    if (!/^\\/apps\\/[a-z0-9_]{1,23}\\/[0-9a-f]{32}\\/$/.test(u) || u.split("/")[2] !== slug)',
+     "    if (!u)"),
+    ("another app's session is taken", ' || u.split("/")[2] !== slug)', ")"),
+    ("#open= takes any word", "var m = /^#open=([a-z0-9_]{1,23})$/.exec(h || \"\");", "var m = /^#open=(.+)$/.exec(h || \"\");"),
+    ("the unpaired phone is not told why", '    if (OPEN_ASK) say(pairMsg, "Pair this phone to open " + OPEN_ASK + "\'s page.");\n', ""),
+    ("a paired load ignores #open=", "    if (CUR) return OPEN_ASK ? openAsked() : pairedRun();", "    if (CUR) return pairedRun();"),
+    ("the pairing forgets where it was going", "  if (OPEN_ASK) openAsked();", "  if (0) openAsked();"),
+    ("#open= opens a popup", "  return pageOpen(slug).then(function (u) { location.replace(withLook(u)); }",
+     '  return pageOpen(slug).then(function (u) { window.open(withLook(u), "_blank"); }'),
+    ("a refused #open= leaves the page blank", "    fail(e);\n    return pairedRun();", "    fail(e);\n    return null;"),
+]
+
+
 def vectors_rc():
     return node(VECTOR_DRIVER, {"OA_VECTORS": str(ROOT / "tests/fixtures/k2-auth-vectors.json")})
 
@@ -187,9 +372,18 @@ def main():
         ok(not bad, "100 X25519 cases match the SDK's own ladder")
 
     page_checks()
+    open_checks(JS)
 
     if "--mutations" in sys.argv[1:]:
         caught = 0
+        for name, old, new in OPEN_MUTATIONS:      # case 28: each must fail open_checks
+            if JS.count(old) != 1:
+                ok(False, "open mutation target is not unique (%d): %s" % (JS.count(old), name))
+                continue
+            if open_checks(JS.replace(old, new, 1), quiet=True) == 0:
+                ok(False, "case 28 missed: " + name)
+            else:
+                caught += 1
         for name, old, new in MUTATIONS:
             if old not in BLOCK.group(0):
                 ok(False, "mutation target vanished: " + name)
@@ -203,10 +397,11 @@ def main():
                 ok(False, "the vectors missed a broken " + name)
             else:
                 caught += 1
-        if fails or caught != len(MUTATIONS):
+        total = len(MUTATIONS) + len(OPEN_MUTATIONS)
+        if fails or caught != total:
             print("FAIL %d checks" % len(fails))
             sys.exit(1)
-        print("mutations: %d/%d caught" % (caught, len(MUTATIONS)))   # last line, by contract
+        print("mutations: %d/%d caught" % (caught, total))   # last line, by contract
         sys.exit(0)
     finish()
 

@@ -1,8 +1,8 @@
 /* orb_page_os.c — the device answers behind orb_page_os.h (gal5-design §3.1).
  *
  * This is the ONLY file in main/page/ that reaches the OS: the app registry, the card,
- * the installer's region door, the random source, PSRAM, a socket. That is a lint, not
- * style (tools/host_page_test.py): the suite stands in all seven of these answers and
+ * the installer's region door, PSRAM, a socket. That is a lint, not
+ * style (tools/host_page_test.py): the suite stands in every one of these answers and
  * drives every refusal of §3.6 with them, and a page rule that leaks past this file is a
  * page rule the suite can neither see nor steer.
  *
@@ -16,7 +16,6 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_random.h"
 
 #include "orb_app.h"           /* orb_app_find_slug, orb_app_is_card, ORB_APP_CAP */
 #include "orb_app_install.h"   /* orb_app_region_pread, orb_app_upload_busy, ORB_APP_REGION_PIECE */
@@ -89,11 +88,6 @@ esp_err_t orb_page_os_pread(const char *slug, uint32_t editor_crc, uint32_t off,
         ESP_LOGD(TAG, "piece %s off %u n %u: %s", slug ? slug : "-", (unsigned)off,
                  (unsigned)n, why ? why : esp_err_to_name(e));
     return e;
-}
-
-void orb_page_os_random(void *dst, size_t n)
-{
-    esp_fill_random(dst, n);
 }
 
 void *orb_page_os_alloc(size_t n)

@@ -1,7 +1,7 @@
 /* orb_page_os.h — the facts orb_page.c takes from the OS, in one seam
  * (gal5-design §3.1, §3.3). The page server decides everything it can without them; what
  * it cannot decide alone — is the app installed, may the card be read, one piece of the
- * region, random, PSRAM, a torn-stream socket — is asked here and nowhere else.
+ * region, PSRAM, a torn-stream socket — is asked here and nowhere else.
  * tools/host_page_test.py compiles a fake of THIS header's contract instead of the device
  * file, which is how every refusal of §3.6 gets driven request by request on the host;
  * the device answers live in main/page/orb_page_os.c.
@@ -63,9 +63,6 @@ void orb_page_os_presence(const char *slug, bool entry);
  * card is held by somebody else; anything else means the bytes refused. */
 esp_err_t orb_page_os_pread(const char *slug, uint32_t editor_crc, uint32_t off, void *dst,
                             uint32_t n, uint32_t *region_size);
-
-/* 16 bytes of boot entropy for a page token (esp_fill_random). */
-void orb_page_os_random(void *dst, size_t n);
 
 /* One PSRAM buffer (heap_caps_malloc SPIRAM|8BIT) — ruling 13 puts every byte this
  * slice adds in PSRAM — and its paired free. NULL on failure, never a trap. */

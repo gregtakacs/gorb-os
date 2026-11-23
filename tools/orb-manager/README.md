@@ -159,8 +159,8 @@ size a Flash button under its own click. Editors need a browser that resolves `*
 itself — Chromium, Edge, Firefox; the app window is Chromium.
 
 Since gal7-5 the same port hosts an app's own page: `/apps/<orb-ip>/<app>/` serves the
-device's page directory (entry 302s scraped for the boot token, members fetched through the
-token, the token never in a body that leaves this machine), and `/pageapi/<orb-ip>/<app>/…`
+device's page directory (the session opened with a signed `POST /api/v1/pages/open`, members
+fetched through it, the session never in a body that leaves this machine), and `/pageapi/<orb-ip>/<app>/…`
 relays the page's own `fetch()` calls to the device's app route with exactly four upstream
 headers. The gate is the device's answer — the `page` key of its
 `GET /api/v1/apps/settings?id=<app>` row, the same read the orb's own settings screen draws
@@ -170,6 +170,15 @@ one edit, `frame-ancestors 'self'`, because it is this page that frames it; the 
 of the generated `orb-page.js` points its two API holes at `/pageapi/` and swaps the boot
 token for the launch's own. `GET /api/editor/origin` answers `hosted` beside the origin and
 token when the call names an `ip`, and that is the whole control-side change.
+
+Since page-auth (docs/specs/page-auth-design.md §3.6) only a signed, paired caller opens a
+page: the hub asks `POST /api/v1/pages/open {"slug":…}` through its signed device client and
+reads the session out of the answered `/apps/<app>/<session>/`; the orb binds that session to
+this hub and its address and closes it after 30 idle minutes, a reboot or the hub's removal,
+and a `page_closed` answer costs one re-open and one resend. An unpaired hub shows the orb's
+"pair with this orb first". There is no fallback to the old unsigned scrape of the entry: an
+orb that answers the open `403 forbidden` or `404` runs an OS from before the change, and the
+pane says the orb's OS must be updated (the hub and the OS ship together).
 
 ## Run it
 

@@ -85,7 +85,7 @@ POST /api/v1/pages/open        signed (K2 §4), Content-Type: application/json, 
   `too_large`, missing or non-string `slug`, or a slug failing `[a-z0-9_]{1,23}`, 400
   `bad_request`.
 - Glue (`orb_net.c`, a new `h_pages_open` in the route table): `orb_page_has(slug)` 0 → 404
-  `no_page`; -1 → 503 `card_busy` with `Retry-After: 5`; 1 → take `s_auth_mu`,
+  `no_page`; -1 → 503 `sd_busy` with `Retry-After: 5`; 1 → take `s_auth_mu`,
   `orb_auth_page_open(&s_auth, s_gate_idx, slug, peer, now_ms, tok_out)`, give, answer. On 200 the
   glue calls `orb_page_os_presence(slug, true)` (§68's "the page opened", moved here from the
   entry at `orb_page.c:573`).
@@ -158,11 +158,17 @@ read for a token. K2 headers sent on a page request (the hub's transport signs e
 
 New codes (K2 §8's table, `orb_auth_sentence` at `orb_auth.c:68`, Go `refusal`):
 
-| code | status | sentence |
+| code | status | error |
 |---|---|---|
-| `page_closed` | 403 | "this page has closed: open the page from the orb's settings or from Orb Manager" |
-| `no_page` | 404 | "this app has no page on this orb" |
-| `card_busy` | 503 | "the card is busy: try again in a moment" |
+| `page_closed` | 403 | `this page has closed: open the page from the orb's settings or from Orb Manager` |
+| `no_page` | 404 | `this app has no page on this orb` |
+| `sd_busy` | 503 | `the card is busy: try again in a moment` |
+| `no_address` | 503 | `the orb could not read this request's address: try again` |
+
+As built (pa-1): the SD card's busy answer is `sd_busy`, not `card_busy` — §8 already names
+`card_busy` (409, a card on the glass) and one code cannot carry two statuses; `no_address` is
+case 24's fail-closed open when the glue cannot read the peer. Both tables (MSGS[], Go's
+`Refusals`) append these four rows in this order, and the Go parity test reads them from here.
 
 `page_closed`'s sentence keeps the phrase "open the page from the orb's settings", the hub's
 existing stale marker (`tools/orb-manager/pageproxy.go:82`, matched at `:1013`).
@@ -277,7 +283,7 @@ H = `pageproxy_test.go`, B = the bench on Gold.
 | 13 | 17 opens by distinct (caller, slug, IP) | the oldest-used row is replaced; never more than 16 rows | C, Go |
 | 14 | re-open by the same caller, slug, IP | the same token, `last_ms` refreshed, one row | C, Go |
 | 15 | open with bad slug / missing slug / non-JSON / 600 B body | 400 / 400 / 415 / 413 | C, Go |
-| 16 | open for an installed app with no page; card busy | 404 `no_page`; 503 `card_busy`, `Retry-After: 5` | P (glue), Go |
+| 16 | open for an installed app with no page; card busy | 404 `no_page`; 503 `sd_busy`, `Retry-After: 5` | P (glue), Go |
 | 17 | open by a signed API key with every scope; by a bearer key | 403 `forbidden` | C, Go |
 | 18 | `Host: evil.example` on `/apps/...` and on open | 421 `wrong_host` | C, Go |
 | 19 | `Origin: https://evil.example` with a live token on an app route | 403 (page server, unchanged) | P |

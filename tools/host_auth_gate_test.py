@@ -60,6 +60,8 @@ AUDIT = {
     # sdw-design §2: the setup page's SD card erase ask reads through gate_body too, and a 200
     # only raises a card in RAM; the request is stored by the knob, never by this handler.
     "h_setup_sdwipe": None,
+    # page-auth §3.1: the open reads through gate_body; a 200 only writes a row in RAM.
+    "h_pages_open": None,
     # The four streaming routes open their destination before the bytes arrive, which is what
     # streaming is; what §4 asks of them is that a failed read closes it discarding the write.
     "h_ota_body": r"ota_reject\(", "h_sd_write": r"orb_sd_fm_write_close\(w, false\)",
@@ -69,7 +71,8 @@ AUDIT = {
 # The K2 routes that read a body: each one through gate_body, none of them through the socket.
 GATE_BODY_ROUTES = ["h_pair_begin", "h_pair_reveal", "h_pair_wait", "h_paired_remove",
                     "h_keys_create", "h_control_show", "h_control_knob",
-                    "h_factory", "h_factory_wait", "h_factory_cancel", "h_setup_sdwipe"]
+                    "h_factory", "h_factory_wait", "h_factory_cancel", "h_setup_sdwipe",
+                    "h_pages_open"]
 # The three pairing verbs are one function three times over, so the audit walks the shared helper
 # and the table that names it.
 PAIR_VERB = "gate_pair_verb"
@@ -119,7 +122,7 @@ def uncomment(text):
 
 def fn_body(text, name):
     """One function's text, definition only, or "" when the file has no such definition."""
-    for sig in ("static esp_err_t %s(" % name, "static int %s(" % name):
+    for sig in ("static esp_err_t %s(" % name, "static int %s(" % name, "static void %s(" % name):
         try:
             return func(text, sig, name)
         except (ValueError, AssertionError):
@@ -246,7 +249,8 @@ K2B_ROUTES = [("/api/v1/factory", "POST"), ("/api/v1/factory/wait", "POST"),
               ("/api/v1/factory/cancel", "POST")]
 
 CLASS_NAMES = ["OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI", "FIRMWARE", "NEVER", "DEBUG",
-               "PAIRADMIN", "CONTROL", "FILES", "THEMES", "APPS", "SETTINGS", "READ", "RESET"]
+               "PAIRADMIN", "CONTROL", "FILES", "THEMES", "APPS", "SETTINGS", "READ", "RESET",
+               "PAGE", "PAGEOPEN"]
 
 # K2b's three, added to the doc's parse rather than to GATE_ROUTES: k2-design.md predates them, so
 # §6's table cannot list them, and the rows must not be scored against a `settings` default.
@@ -256,7 +260,9 @@ ROUTES_EXT = {("POST", "/api/v1/factory"): "RESET",
               # sdw-design §4.2: the setup page's SD card erase ask, opened like the Wi-Fi
               # set-up doors (unsigned only in a setup boot, signed otherwise; the handler
               # then refuses 409 not_setup outside one).
-              ("POST", "/api/v1/setup/sdwipe"): "WIFI_SETUP"}
+              ("POST", "/api/v1/setup/sdwipe"): "WIFI_SETUP",
+              # page-auth-design §3.1: the signed open, persons only, its own class.
+              ("POST", "/api/v1/pages/open"): "PAGEOPEN"}
 
 # Every route the gate registers, with the class it must be: parsed out of docs/specs/k2-design.md
 # §6's own table, not transcribed here. A transcription would be a second opinion of my own
@@ -419,7 +425,7 @@ static void bchk(int ok, const char *what)
 static const char *const CLASS_NAMES[] = { "OPEN", "CAPTIVE", "PAIRING", "WIFI_SETUP", "WIFI",
                                            "FIRMWARE", "NEVER", "DEBUG", "PAIRADMIN", "CONTROL",
                                            "FILES", "THEMES", "APPS", "SETTINGS", "READ",
-                                           "RESET", "PAGE" };
+                                           "RESET", "PAGE", "PAGEOPEN" };
 
 static void t(const char *path, int method, const char *want)
 {
@@ -632,6 +638,38 @@ def compile_probe(root, rows):
 # ── the mutations ── each is one line weakened in a copy of the tree, and the suite above must
 # notice. The pair is (name, file, old line, new line).
 MUTATIONS = [
+    # page-auth-design §6: the wiring's mutants.
+    ("page-tok-not-read", "main/net/orb_net.c",
+     '    rq->page_tok = gate_hdr(req, "X-Orb-Page", pagetok, sizeof pagetok) ? pagetok : NULL;',
+     '    rq->page_tok = NULL; (void)pagetok;'),
+    ("page-peer-not-read", "main/net/orb_net.c",
+     "    gate_peer(req, &rq);\n", ""),
+    ("page-peer-always-ok", "main/net/orb_net.c",
+     "    rq->peer_ok = false;\n    memset(&ss, 0, sizeof ss);",
+     "    rq->peer_ok = true;\n    memset(&ss, 0, sizeof ss);"),
+    ("page-body-drained", "main/net/orb_net.c",
+     "        if (v.cls == ORB_AUTH_PAGE && rq.content_len > 0) {",
+     "        if (0 && v.cls == ORB_AUTH_PAGE && rq.content_len > 0) {"),
+    ("page-pass-never-set", "main/net/orb_net.c",
+     "    if (page_row && s_gate_pslug[0] != '\\0') orb_page_set_pass(s_gate_pslug, s_gate_ptok);",
+     "    if (0) orb_page_set_pass(s_gate_pslug, s_gate_ptok);"),
+    ("page-pass-on-os-rows", "main/net/orb_net.c",
+     "    if (page_row && s_gate_pslug[0] != '\\0') orb_page_set_pass(s_gate_pslug, s_gate_ptok);",
+     "    if (s_gate_pslug[0] != '\\0') orb_page_set_pass(s_gate_pslug, s_gate_ptok);"),
+    ("page-pass-not-cleared", "main/net/orb_net.c",
+     "    e = page_row ? entry->handler(req) : orb_page_os_gate(req);\n    orb_page_set_pass(NULL, NULL);",
+     "    e = page_row ? entry->handler(req) : orb_page_os_gate(req);"),
+    ("page-row-not-read", "main/net/orb_net.c",
+     "    if (!orb_auth_page_row(&s_auth, v.page, s_gate_pslug, s_gate_ptok))",
+     "    if (1)"),
+    ("page-open-unregistered", "main/net/orb_net.c",
+     '        { .uri = "/api/v1/pages/open",     .method = HTTP_POST, .handler = h_pages_open },\n',
+     ''),
+    ("page-open-skips-has", "main/net/orb_net.c",
+     "    const int has = orb_page_has(slug);", "    const int has = 1;"),
+    ("page-open-class-open", "main/net/orb_auth.c",
+     '    { "/api/v1/pages/open",        ORB_AUTH_M_POST, ORB_AUTH_PAGEOPEN },   /* page-auth §3.1 */',
+     '    { "/api/v1/pages/open",        ORB_AUTH_M_POST, ORB_AUTH_OPEN },'),
     ("glass-gate-skipped", "main/net/orb_net.c",
      "    if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {",
      "    if (0 && orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {"),
@@ -1151,6 +1189,63 @@ def extra_checks(net, auth):
               "core table says %s is %s; design §6 says %s" % (path, cls, design_class(method, path)))
 
 
+def page_wiring(net):
+    """page-auth-design §6's wiring rows: gate_collect reads X-Orb-Page into a PSRAM buffer and
+    gate_peer the socket's peer, before the check; h_gate hands orb_page_set_pass the admitted
+    row before a page row (and nothing on any other row), clears it after; a refused page request
+    with a body is answered and then reset; the open is a gated row with its own handler."""
+    col = fn_body(net, "gate_collect") or ""
+    check(re.search(r"EXT_RAM_BSS_ATTR static char pagetok\[\d+\]", col) is not None,
+          "page-auth: gate_collect's X-Orb-Page buffer is a PSRAM static")
+    check(re.search(r'rq->page_tok = gate_hdr\(req, "X-Orb-Page", pagetok, sizeof pagetok\) \? '
+                    r'pagetok : NULL;', col) is not None,
+          "page-auth: gate_collect reads X-Orb-Page into rq->page_tok (absent or too long: NULL)")
+    peer = fn_body(net, "gate_peer") or ""
+    check("getpeername(fd" in peer and "httpd_req_to_sockfd(req)" in peer and
+          "rq->peer_ok = false;" in peer and peer.count("rq->peer_ok = true;") == 2,
+          "page-auth: gate_peer reads the socket's peer, false unless getpeername answered")
+    check("rq->peer[10] = 0xff;" in peer and "rq->peer[11] = 0xff;" in peer,
+          "page-auth: gate_peer keeps IPv4 as ::ffff:a.b.c.d")
+    gate = fn_body(net, "h_gate") or ""
+    i_col, i_peer, i_chk = (gate.find("gate_collect(req, &rq);"), gate.find("gate_peer(req, &rq);"),
+                            gate.find("orb_auth_check(&s_auth, &rq, &v);"))
+    check(0 <= i_col < i_peer < i_chk, "page-auth: h_gate collects the peer before the check")
+    check(re.search(r"if \(v\.cls == ORB_AUTH_PAGE && rq\.content_len > 0\) \{\s*"
+                    r"orb_page_os_abort\(req\);\s*return ESP_FAIL;", gate) is not None,
+          "page-auth: a refused page request with a body is reset, not drained")
+    i_ref = gate.find("gate_answer_refusal(req, v.status")
+    i_ab = gate.find("orb_page_os_abort(req);")
+    check(0 <= i_ref < i_ab, "page-auth: the refusal is answered before the reset")
+    check("orb_auth_page_row(&s_auth, v.page, s_gate_pslug, s_gate_ptok)" in gate,
+          "page-auth: h_gate reads the admitted row's slug and token from the core")
+    i_set = gate.find("if (page_row && s_gate_pslug[0] != '\\0') orb_page_set_pass(s_gate_pslug, s_gate_ptok);")
+    i_clr = gate.find("else orb_page_set_pass(NULL, NULL);")
+    i_run = gate.find("e = page_row ? entry->handler(req) : orb_page_os_gate(req);")
+    i_after = gate.find("orb_page_set_pass(NULL, NULL);", i_run)
+    check(0 <= i_set < i_clr < i_run < i_after,
+          "page-auth: the pass is set for a page row with a session, cleared for every other "
+          "row and after the handler")
+    check("s_gate_pslug[0] = s_gate_ptok[0] = '\\0';" in gate,
+          "page-auth: h_gate starts every request with no pass")
+    m = re.search(r"EXT_RAM_BSS_ATTR static char s_gate_pslug\[ORB_AUTH_PAGE_SLUG_MAX\];", net)
+    check(m is not None and "EXT_RAM_BSS_ATTR static char s_gate_ptok[33];" in net and
+          "EXT_RAM_BSS_ATTR static uint8_t s_gate_peer[16];" in net,
+          "page-auth: the pass and the peer h_gate keeps are PSRAM statics")
+    op = fn_body(net, "h_pages_open") or ""
+    order = [op.find(x) for x in ("gate_body(req, body, &n)", "orb_auth_parse_page_open(",
+                                  "orb_page_has(slug)", "orb_auth_page_open(&s_auth, s_gate_idx, slug, s_gate_peer, s_gate_peer_ok,",
+                                  "orb_page_os_presence(slug, true);")]
+    check(all(x >= 0 for x in order) and order == sorted(order),
+          "page-auth: the open reads, parses, asks orb_page_has, opens, then reports the page")
+    check('gate_refuse(req, "no_page")' in op and 'gate_refuse(req, "sd_busy")' in op and
+          '"Retry-After", "5"' in op, "page-auth: the open's 404 no_page and 503 sd_busy (Retry-After: 5)")
+    check(re.search(r"EXT_RAM_BSS_ATTR static char (body|out|slug)\[", op) is not None and
+          len(re.findall(r"EXT_RAM_BSS_ATTR static char", op)) == 3,
+          "page-auth: the open's buffers are PSRAM statics")
+    check("orb_page_os_presence" not in (fn_body(net, "h_gate") or ""),
+          "page-auth: presence is the open's, not the gate's")
+
+
 def stage():
     """A copy of the files the gate owns, in a temp tree the mutations can weaken."""
     d = tempfile.mkdtemp(prefix="orbgate-")
@@ -1179,6 +1274,7 @@ def run_all(root):
                t["main/net/orb_mdns.c"], t["main/net/orb_mdns.h"],
                t["main/input/input_router.c"], t["main/input/input_router.h"])
     extra_checks(t["main/net/orb_net.c"], t["main/net/orb_auth.c"])
+    page_wiring(t["main/net/orb_net.c"])
     audit(t["main/net/orb_net.c"], bool(AUDIT_VERBOSE[0]))
     ok, out = compile_probe(root, net_table(t["main/net/orb_net.c"]))
     if ok is None:

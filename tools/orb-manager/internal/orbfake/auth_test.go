@@ -1758,6 +1758,12 @@ func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
 			rows = append(rows, amended...)
 		}
 	}
+	// page-auth-design §3.3 appends its own rows after everything above, in its table's order.
+	pa, err := os.ReadFile(filepath.Join(filepath.Dir(designSpec(t)), "page-auth-design.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = append(rows, designRowsOf(t, pa)...)
 	if len(rows) != len(orbauth.Refusals) {
 		t.Fatalf("the amended design table has %d rows, the Go table has %d", len(rows), len(orbauth.Refusals))
 	}

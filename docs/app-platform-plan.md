@@ -8642,6 +8642,9 @@ auth to the app as well."
    slug's live token and nothing else, and `orb_page_owner_ok()` (gal5-design §3.6, true until
    now) becomes that check. A token never reaches another app's routes or any OS route.
 3. **Until the merge,** the gallery's routes keep the token alone, as released in v1.9.0.
+   2026-11-22: rule 2 is built (docs/specs/page-auth-design.md, steps pa-1 to pa-5): a page
+   opens only through a signed `POST /api/v1/pages/open`, the session is the K2 core's and is
+   bound to the caller and the client's address, and the bare entry redirects to `/#open=<slug>`.
 
 ## 70. Memory that does not fragment — 2026-11-21 (owner, Gold)
 

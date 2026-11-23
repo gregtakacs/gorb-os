@@ -2234,16 +2234,29 @@
    * bytes the voice bank holds and the bake needs no second encode. One encoder, always.
    * The bytes are canonical on purpose: the same samples always give the same file, so the same
    * sound is stored once across designs, remixes and re-saves. The bounds are §2's numbers — the
-   * OS caps neither a sound's length nor its bytes, so L0 sets them here — 20.0 s and 1 MiB, the
-   * owner's answer of 2026-11-17 to the length being the longest clip rule an editor states (it
-   * first took the clock's 10 s "long sound" line; see §5 question 1) — and the site
-   * and an editor's upload door enforce them. soundRead deliberately does not: an editor opens the
-   * design it was given, however long the chime its owner recorded in 2025 turns out to be. */
+   * OS caps neither a sound's length nor its bytes, so L0 sets them here — 60.0 s and 1 MiB. The
+   * length was the clock's 10 s "long sound" line, then 20.0 s (owner, 2026-11-17), and is 60.0 s
+   * since the owner's sound rulings of 2026-11-23 (l0-design §5 question 1), so Orb Studio's long
+   * chimes come over whole — and the site and an editor's upload door enforce them. soundRead
+   * deliberately does not: an editor opens the design it was given, however long the chime its
+   * owner recorded in 2025 turns out to be. */
   var SOUND_WAV_PREFIX = 'data:audio/wav;base64';
-  var SOUND_MAX_S = 20, SOUND_MAX_SAMPLES = SOUND_MAX_S * SOUND_RATE, SOUND_MAX_BYTES = 1048576;
+  var SOUND_MAX_S = 60, SOUND_MAX_SAMPLES = SOUND_MAX_S * SOUND_RATE, SOUND_MAX_BYTES = 1048576;
+  /* 2026-11-23 (owner): an MPEG-4 audio file (m4a, AAC in an ISO-BMFF box) is not taken at any
+   * sound door, whatever its name or type says: an ISO base media file says `ftyp` at byte 4, and
+   * that is what is asked — four bytes, never the name, never the MIME, never a decode. A WAV or an
+   * MP3 that only carries those letters further in is not one. MP3, WAV, OGG and the rest the
+   * browser decodes are still taken, and stored as the orb's own file like every sound. */
+  function soundIsMp4(bytes) {
+    var b = bytes instanceof Uint8Array ? bytes : (bytes && bytes.byteLength !== undefined ? new Uint8Array(bytes) : null);
+    return !!b && b.length >= 8 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70;
+  }
   /* The owner's answer to L0's question 2 (docs/specs/l0-design.md §5, 2026-11-17) is the other
-   * half of the 20 s line: 1 MB stays, so one clip of any allowed length still fits an app's voice
-   * bank — but three long chimes do not. The orb refuses that at install (main/art/orb_theme.c:
+   * half of the length line: 1 MB stays, so one clip of any allowed length still fits an app's
+   * voice bank as the orb's ADPCM (60.0 s is 5,168 blocks, 682,176 B) — but two long chimes do
+   * not, and a 60 s clip leaves 366,344 B of the bank for every other sound. A clip whose ADPCM
+   * round trip falls under the SNR floor is carried as PCM16, and PCM16 past 524,266 samples
+   * (23.8 s) is more than the 1 MB file bound: the upload doors refuse that file with its size. The orb refuses that at install (main/art/orb_theme.c:
    * "this theme's sounds are more than an app's voice bank holds (1 MB)"), and a theme the bake
    * knows it cannot say yes to should hear it at the bake, with its numbers. The sum below is the
    * orb's own sum: main/art/orb_voice.h's 32-byte head, its 24-byte record a sound, and every
@@ -6062,7 +6075,7 @@
     // form a design carries its samples in, and the bounds L0 sets — enforced by the site and by an
     // upload door, never by the reader.
     SOUND_WAV_PREFIX: SOUND_WAV_PREFIX, SOUND_MAX_S: SOUND_MAX_S, SOUND_MAX_SAMPLES: SOUND_MAX_SAMPLES,
-    SOUND_MAX_BYTES: SOUND_MAX_BYTES, soundFile: soundFile, soundFileUrl: soundFileUrl,
+    SOUND_MAX_BYTES: SOUND_MAX_BYTES, soundFile: soundFile, soundFileUrl: soundFileUrl, soundIsMp4: soundIsMp4,
     soundRead: soundRead, soundPcm: soundPcm,
     // l1-hub 5: the same answer's other half — an app's voice bank, sized the way orb_voice.c sizes
     // it, and the bake's refusal when a theme's sounds are more than it holds.

@@ -59,8 +59,9 @@ sum, pinned by `tools/host_adpcm_test.py`). An app's voice bank holds at most 1 
 |---|---|---|
 | format | RIFF/WAVE holding either PCM16 (format tag 1, 16 bits, block align 2) or the orb's ADPCM (tag 0x11, 4 bits, block align 132, 256 samples a block, a `fact` sample count), 1 channel | the two encodings the orb plays |
 | sample rate | exactly 22,050 Hz | `ORB_SOUND_RATE`, the engine's one rate |
-| length | at most 20.0 s = 441,000 samples | **answered (owner, 2026-11-17)** — the longer line §5 question 1 offered; the editors' own clip rules (the clock's 8 s loops, the pomodoro's 4 s fit) stay inside it |
+| length | at most 60.0 s = 1,323,000 samples | **answered (owner, 2026-11-17: 20.0 s; raised 2026-11-23: 60.0 s)** — so Orb Studio's long chimes come over; the editors' own clip rules (the clock's 8 s loops, the pomodoro's 4 s fit) stay inside it |
 | byte size | at most 1 MB = 1,048,576 bytes (the whole file) | `ORB_VOICE_CAP`: one sound can never be bigger than the bank that has to hold it |
+| format at the door | an MPEG-4 audio file (m4a / AAC in ISO-BMFF: `ftyp` at byte 4) is refused by its bytes, whatever its name or type says; MP3, WAV and anything else the browser decodes is converted to the orb's file | **owner, 2026-11-23** (§5 question 6) |
 
 ## 3. The contract both repos share
 
@@ -176,6 +177,21 @@ orb-os-net (`l0-site-chain.json`):
    **Answered (owner, 2026-11-17):** 20.0 s. The site's bound, the editors' upload doors and the
    baker's `SOUND_MAX_S` are all 20.0 s = 441,000 samples. The editors' own clip rules — the
    clock's 8 s loops and the pomodoro's 4.0 s fit — stay where they are, inside the new line.
+
+   **Raised (owner, 2026-11-23): 60.0 s.** The site's bound, the editors' upload doors (the clock's
+   refusal) and the baker's `SOUND_MAX_S` are all 60.0 s = 1,323,000 samples, so Orb Studio's
+   chimes come over whole (the importer fades the one 106 s chime out to end at 60.0 s). The 1 MB
+   file bound and the 1,024 KB voice bank stay. The arithmetic: at the orb's ADPCM — 22,050 Hz
+   mono, 4 bits, 132-byte blocks of 256 samples, 11.4 KB/s — 60.0 s is 5,168 blocks = 682,176 B
+   of body (682,236 B of file, ~666 KB), so one 60 s chime fits a file, but in a theme's bank it
+   takes 32 + 24 + 682,176 B and leaves 366,344 B (357.8 KB; the owner's round figure was
+   ~340 KB) for every other sound, and two 60 s chimes come to 1,333 KB and are refused at the
+   bake with `this theme's sounds come to 1,333 KB: an app's voice bank holds at most 1,024 KB,
+   so it is 309 KB over`. PCM16 — the form a clip takes when its ADPCM round trip falls under
+   the 20 dB floor — is 2,646,044 B at 60 s and passes the 1 MB file bound at 524,266 samples
+   (23.8 s): the clock's upload door now refuses such a file with its size (`<file> is 1.3 MB
+   once converted: a sound can be at most 1 MB, so it was not taken`) instead of letting the
+   site refuse the save.
 2. **Largest sound file: 1 MB**, the voice bank's cap (`ORB_VOICE_CAP`). At 10 s no sound gets near
    it (PCM16 is 441 KB, ADPCM 114 KB); it stops a file padded with extra chunks.
 
@@ -183,7 +199,7 @@ orb-os-net (`l0-site-chain.json`):
    (PCM16 is 882 KB, ADPCM 227 KB), but two long clips together can overrun the bank the orb
    plays them from, so the bake now weighs the whole voice bank as `orb_voice.c` sizes it — head,
    records, even-padded planes — and refuses a theme over 1,024 KB with its numbers (§2's byte
-   bound was always one file; this is the bank).
+   bound was always one file; this is the bank). Unchanged at 60.0 s (2026-11-23): question 1's raise gives the numbers.
 3. **The ADPCM file is the orb's block layout under a standard-looking header** (tag 0x11 with
    `samplesPerBlock` 256, where a standard IMA-WAV block of 132 bytes holds 257). A desktop player
    that honours `samplesPerBlock` plays it with one stray sample per block; one that assumes 257
@@ -197,3 +213,11 @@ orb-os-net (`l0-site-chain.json`):
    at 20 s. On the owner's steer the stored file is the orb's own encoding (§3.1); hub step 1's
    PCM-only writer and site step 1's PCM-only reader are amended by a step each rather than
    redone, and their 20 s bound becomes 10 s.
+6. **MPEG-4 audio at the door (owner, 2026-11-23).** MP3 stays accepted: the clock decodes an
+   upload with the browser's `decodeAudioData`, resamples it offline to 22,050 Hz and stores only
+   the orb's file (`sndUpload` → `sndAdopt` → `sndTake`), so no MP3 byte is ever kept. An m4a
+   (AAC in an ISO-BMFF box) is not accepted: every sound door refuses it by its bytes —
+   `GorbBake.soundIsMp4`, `ftyp` at byte 4, never the name or the MIME — before any decode: the
+   clock's upload (`clock.name-is-an-mp4-audio-file-m4a`), the studio's `fitSound`
+   (`studio.not-m4a`, which the site's Assets page calls) and the site's own server check. A WAV
+   or an MP3 that only carries those letters further in is not one; an empty file is no sound.

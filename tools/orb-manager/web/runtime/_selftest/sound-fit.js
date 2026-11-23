@@ -140,7 +140,26 @@ try {
       let msg = 'no rejection at all';
       try { await F(new TextEncoder().encode('hello'), 'hello.bin'); }
       catch (e) { msg = String((e && e.message) || e); }
-      note(msg === 'That file is not a sound this browser can read: a sound must be audio the browser can decode (WAV, MP3, OGG …), at most 20.0 s once converted', "fitSound's refusal names what a sound must be", msg);
+      note(msg === 'That file is not a sound this browser can read: a sound must be audio the browser can decode (WAV, MP3, OGG …), at most 60.0 s once converted', "fitSound's refusal names what a sound must be", msg);
+    }
+    // 6. the owner's ruling of 2026-11-23: an m4a is refused by its bytes, whatever its name and
+    //    type say; a WAV that only carries the letters ftyp further in is a WAV; an empty file
+    //    is no sound. The m4a's box is the ISO-BMFF header (size, ftyp, brand M4A); its body is
+    //    never decoded, so no codec matters here.
+    {
+      const M4A = 'That file is an MPEG-4 audio file (m4a), which is not taken: use a WAV or an MP3';
+      const box = new Uint8Array(64);
+      box.set([0, 0, 0, 32, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]);
+      const why = async (bytes, name, type) => { try { await F(bytes, name, type); return 'taken'; } catch (e) { return String((e && e.message) || e); } };
+      const a = await why(box, 'chime.mp3', 'audio/mpeg'), b = await why(box, 'chime.m4a', 'audio/x-m4a'), c = await why(box, 'chime.wav', 'audio/wav');
+      note(a === M4A && b === M4A && c === M4A, 'fitSound refuses an m4a by its bytes, renamed .mp3 or .wav as well', a + ' | ' + b + ' | ' + c);
+      const w = wav(tone(22050, 440, 22050), 22050, 1), late = new Uint8Array(w.length + 8);
+      late.set(w); late.set([0x66, 0x74, 0x79, 0x70], 100);            // ftyp inside the samples, not at byte 4
+      let r = null, lmsg = '';
+      try { r = await F(late.subarray(0, w.length), 'late.wav', 'audio/wav'); } catch (e) { lmsg = String((e && e.message) || e); }
+      note(!!r && r.samples > 0 && !lmsg, 'a WAV with ftyp further in is still a sound', lmsg || ('samples=' + (r && r.samples)));
+      const e0 = await why(new Uint8Array(0), 'empty.mp3', 'audio/mpeg');
+      note(e0.indexOf('That file is not a sound this browser can read') === 0, 'an empty file is no sound', e0);
     }
   }
 } catch (e) { note(false, 'the suite threw', String((e && e.stack) || e).slice(0, 400)); }

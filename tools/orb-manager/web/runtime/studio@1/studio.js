@@ -1077,7 +1077,7 @@
     /* Every refusal here names what a sound has to be (l1-hub 5, contract 3): the formats a
      * browser can decode, the one rate the orb plays, and the length the owner set on 2026-11-17.
      * The bound is read off the baker, whose SOUND_MAX_S is the one place it is written. */
-    var MAX_S = ((G && G.SOUND_MAX_S) || 20).toFixed(1);
+    var MAX_S = ((G && G.SOUND_MAX_S) || 60).toFixed(1);
     var MUST = 'a sound must be audio the browser can decode (WAV, MP3, OGG \u2026), at most '
       + MAX_S + ' s once converted';
     var noSound = function () {
@@ -1091,6 +1091,9 @@
       rd.readAsArrayBuffer(file);
     });
     if (!bytes || bytes.length < 12) throw noSound();   // no header in it: no orb can play it
+    // the owner's ruling of 2026-11-23: an MPEG-4 audio file (m4a) is not taken, judged by its
+    // bytes alone — `ftyp` at byte 4 — whatever the file's name or type says
+    if (G.soundIsMp4 && G.soundIsMp4(bytes)) throw refusal('studio.not-m4a', {}, 'That file is an MPEG-4 audio file (m4a), which is not taken: use a WAV or an MP3');
     var asIs = 'data:audio/wav;base64,' + b64of(bytes), rd = null;
     try { rd = G.soundRead(asIs); } catch (e) { rd = null; }
     if (rd && rd.pcm && rd.pcm.length)

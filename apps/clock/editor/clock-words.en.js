@@ -925,6 +925,8 @@
   "clock.the-wheel-id-is-read-through-no": { "text": "the wheel “{id}” is read through no cutout the dial shows — give it a cutout over its figures, or remove it" },
   "clock.not-baked-the-motion-split-chose-the": { "text": "Not baked: the motion split chose the carriage, but this dial’s cage frames are not one extent — bake the still or change the design" },
   "clock.name-is-value-s-a-sound-can-be-at": { "text": "{name} is {value} s: a sound can be at most {valuex} s, so it was not taken" },
+  "clock.name-is-an-mp4-audio-file-m4a": { "text": "{name} is an MPEG-4 audio file (m4a), which is not taken: use a WAV or an MP3" },
+  "clock.name-is-value-mb-once-converted-a": { "text": "{name} is {value} MB once converted: a sound can be at most 1 MB, so it was not taken" },
   "clock.the-recording-beats-rate-times-a": { "text": "the recording beats {rate} times a second and the seconds hand steps {ratex} — the sound would walk off the hand" },
   "clock.add-what-the-dial-shows-hands-sub": { "text": "Add what the dial shows: hands, sub-dials, windows, a moon, openings, flares. Each follows the dial’s style until you set it otherwise." },
   "clock.not-baked-nm-is-not-a-theme-name-the": { "text": "Not baked: \"{nm}\" is not a theme name — the header holds {namemax} bytes of it and this one measures {namebytes}" },

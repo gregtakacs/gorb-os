@@ -951,9 +951,18 @@ class Component extends DCLogic {
    * baker's writer there is no file to hold, and the design keeps the samples as they came. */
   sndTake(pcm) {
     const G = window.GorbBake;
-    if (!G || !G.soundFile) return { wav: null, pcm: pcm, bytes: pcm.length * 2 };
+    if (!G || !G.soundFile) return { wav: null, pcm: pcm, bytes: pcm.length * 2, file: pcm.length * 2 + 44 };
     const f = G.soundFile(pcm), rd = G.soundRead ? G.soundRead(f.bytes) : null;
-    return { wav: f.url, pcm: rd ? rd.pcm : pcm, bytes: f.body.length };
+    return { wav: f.url, pcm: rd ? rd.pcm : pcm, bytes: f.body.length, file: f.bytes.length };
+  }
+  /* L0 §2's other bound, at the upload door (owner, 2026-11-23): at 60 s a clip the ADPCM floor
+   * sends to PCM16 can be a file over 1 MB (PCM16 past 23.8 s is), which the site would refuse at
+   * the save; the door refuses it here first with its size, and the slot keeps what it had. */
+  sndTooBig(file, name) {
+    const GB = window.GorbBake;
+    if (!GB || !GB.SOUND_MAX_BYTES || !(file.file > GB.SOUND_MAX_BYTES)) return false;
+    this.setState({ sndMsg: CW('clock.name-is-value-mb-once-converted-a', { name: name, value: (Math.ceil(file.file * 10 / 1048576) / 10).toFixed(1) }) });
+    return true;
   }
   sndCtx() {
     if (!this._actx) this._actx = new (window.AudioContext || window.webkitAudioContext)();
@@ -1011,6 +1020,15 @@ class Component extends DCLogic {
     const slot = slotArg || 'tick_loop', SR = window.SoundEngine.SR;
     try {
       const raw = await f.arrayBuffer();
+      /* The owner's rulings of 2026-11-23: an empty file is no sound, and an MPEG-4 audio file
+       * (m4a) is refused by its bytes — `ftyp` at byte 4, whatever the name or type says
+       * (GorbBake.soundIsMp4) — before anything is decoded. MP3, WAV and the rest still go in. */
+      const GB = window.GorbBake;
+      if (!raw || !raw.byteLength) { this.setState({ sndMsg: CW('clock.not-used-that-sound-can-t-be-read') }); return; }
+      if (GB && GB.soundIsMp4 && GB.soundIsMp4(new Uint8Array(raw))) {
+        this.setState({ sndMsg: CW('clock.name-is-an-mp4-audio-file-m4a', { name: f.name }) });
+        return;
+      }
       const dec = await this.sndCtx().decodeAudioData(raw.slice(0));
       const n = Math.max(1, Math.ceil(dec.duration * SR));
       const off = new OfflineAudioContext(1, n, SR), src = off.createBufferSource();
@@ -1056,11 +1074,13 @@ class Component extends DCLogic {
       first = first % Math.round(SR / rate);
       pcm = SE.finishLoop(lp);                          // a loop always takes the circular floor
       const file = this.sndTake(pcm); pcm = file.pcm;
+      if (this.sndTooBig(file, name)) return;
       this.sndUpd((d) => { d.tick = 'upload'; d.up.tick_loop = Object.assign({ name, pcm, loop: true, rate, first }, file.wav ? { wav: file.wav } : {}); });
       kb = file.bytes;
     } else {
       pcm = this.state.sndCut ? SE.finish(x) : SE.finish(x, { raw: true });
       const file = this.sndTake(pcm); pcm = file.pcm;
+      if (this.sndTooBig(file, name)) return;
       this.sndUpd((d) => {
         d.up[slot] = Object.assign({ name, pcm, loop: false }, file.wav ? { wav: file.wav } : {});
         if (slot === 'tick_loop') d.tick = 'upload'; else d.slots[slot] = 'upload';

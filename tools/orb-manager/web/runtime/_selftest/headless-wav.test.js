@@ -234,13 +234,19 @@ const AD = (o) => {                                                   // the orb
 
 // ---- the bounds (§2): the numbers, and who is allowed to enforce them ----------------------------
 {
-  ok(G.SOUND_MAX_S === 20 && G.SOUND_MAX_SAMPLES === 441000 && G.SOUND_MAX_BYTES === 1048576
+  ok(G.SOUND_MAX_S === 60 && G.SOUND_MAX_SAMPLES === 1323000 && G.SOUND_MAX_BYTES === 1048576
     && G.SOUND_WAV_PREFIX === 'data:audio/wav;base64',
     "the bounds are the design's numbers",
     G.SOUND_MAX_S + ' s · ' + G.SOUND_MAX_SAMPLES + ' samples · ' + G.SOUND_MAX_BYTES + ' B · ' + G.SOUND_WAV_PREFIX);
-  ok(G.SOUND_MAX_SAMPLES === G.SOUND_MAX_S * SR && G.SOUND_MAX_BYTES > G.SOUND_MAX_S * 2 * SR,
-    'the sample bound is the second bound at the one rate, and the byte bound never bites inside it',
-    G.SOUND_MAX_S + ' s × ' + SR + ' Hz; the worst ' + G.SOUND_MAX_SAMPLES + ' samples are ' + (44 + 2 * G.SOUND_MAX_SAMPLES) + ' B');
+  /* 2026-11-23 (owner): 60.0 s. As the orb's ADPCM the longest clip is 5,168 blocks of 132 bytes
+   * (682,176 B of body, 682,236 B of file), inside the 1 MB file bound; as PCM16 — a clip under the
+   * ADPCM floor — the bound bites at 524,266 samples (23.8 s), so the byte bound is a real door now. */
+  const adpcm60 = Math.ceil(G.SOUND_MAX_SAMPLES / 256) * 132, pcmFit = (G.SOUND_MAX_BYTES - 44) / 2;
+  ok(G.SOUND_MAX_SAMPLES === G.SOUND_MAX_S * SR && adpcm60 === 682176 && 60 + adpcm60 < G.SOUND_MAX_BYTES
+    && G.soundBytes(1, G.SOUND_MAX_SAMPLES) === adpcm60 && pcmFit === 524266 && 44 + 2 * G.SOUND_MAX_SAMPLES > G.SOUND_MAX_BYTES,
+    'the sample bound is the second bound at the one rate; as ADPCM the longest clip fits the byte bound, as PCM16 only 23.8 s does',
+    G.SOUND_MAX_S + ' s × ' + SR + ' Hz; ADPCM ' + (60 + adpcm60) + ' B, PCM16 ' + (44 + 2 * G.SOUND_MAX_SAMPLES) + ' B; PCM16 fits to '
+    + pcmFit + ' samples (' + (pcmFit / SR).toFixed(2) + ' s)');
   // the doors enforce; soundRead never does, so an old recording still opens
   const long = new Int16Array(G.SOUND_MAX_SAMPLES + 2);
   for (let i = 0; i < long.length; i++) long[i] = ((i * 37) % 65536) - 32768;
@@ -252,6 +258,19 @@ const AD = (o) => {                                                   // the orb
     ' samples in ' + (44 + 2 * 600000) + ' B, past both');
   ok(G.soundRead(G.soundFile(long).url).n === long.length,
     'a file the site would refuse at the door still round-trips through the reader that opens a design');
+}
+
+// ---- the m4a door (owner, 2026-11-23): an ISO-BMFF file says `ftyp` at byte 4, and that alone ---------
+{
+  const ascii = (t) => Array.from(t).map((c) => c.charCodeAt(0));
+  const m4a = new Uint8Array(40); m4a.set([0, 0, 0, 0x20].concat(ascii('ftypM4A ')));
+  const mp3 = new Uint8Array(64); mp3.set(ascii('ID3')); mp3.set(ascii('ftyp'), 40);   // the letters, later
+  const wavLate = G.soundFile(SINE).bytes.slice(); wavLate.set(ascii('ftyp'), 64);
+  const cases = [[m4a, true, 'm4a'], [m4a.buffer, true, 'm4a as an ArrayBuffer'], [mp3, false, 'an MP3 with ftyp at 40'],
+    [wavLate, false, 'a WAV with ftyp at 64'], [new Uint8Array(0), false, 'empty'], [m4a.subarray(0, 7), false, 'seven bytes'],
+    [null, false, 'null'], ['ftyp', false, 'a string']];
+  const bad = cases.filter(([b, want]) => G.soundIsMp4(b) !== want).map((c) => c[2]);
+  ok(!bad.length, 'soundIsMp4 asks byte 4 and nothing else', bad.join(', ') || cases.map((c) => c[2] + '=' + c[1]).join(' · '));
 }
 
 // ---- the voice bank at the bake (owner, 2026-11-17: l0-design §5's answer 2) ----------------------
@@ -272,19 +291,23 @@ const AD = (o) => {                                                   // the orb
   ok(G.VOICE_BANK_MAX === CAP, 'the bound is ORB_VOICE_CAP, the orb’s own bank ceiling',
     G.VOICE_BANK_MAX + ' B');
 
-  /* The smallest set that overruns: two clips of exactly SOUND_MAX_S samples carried as PCM16,
-   * which is what a bright, short-noise-free chime encodes to (882,044 B of file each, inside the
-   * 1 MB file bound — §2's numbers say one clip fits, two do not). They ride in as stored bytes, so
-   * the bake pays for exactly what the arithmetic says, with no encoder in the way. */
-  const n20 = G.SOUND_MAX_SAMPLES;
-  const pcm20 = () => ({ pcm: new Int16Array(n20), coded: { enc: 0, body: new Uint8Array(n20 * 2) } });
-  const over = G.voiceBankBytes([{ enc: 0, n: n20 }, { enc: 0, n: n20 }]);
+  /* The smallest set of longest clips that overruns: two clips of exactly SOUND_MAX_S samples as
+   * the orb's ADPCM (682,176 B of body each, inside the 1 MB file bound — §2's numbers say one 60 s
+   * chime fits a bank, two do not). They ride in as stored bytes, so the bake pays for exactly what
+   * the arithmetic says, with no encoder in the way. */
+  const n60 = G.SOUND_MAX_SAMPLES, b60 = Math.ceil(n60 / 256) * 132;
+  const clip60 = () => ({ pcm: new Int16Array(n60), coded: { enc: 1, body: new Uint8Array(b60) } });
+  const over = G.voiceBankBytes([{ enc: 1, n: n60 }, { enc: 1, n: n60 }]);
   const want = 'this theme\'s sounds come to ' + Math.ceil(over / 1024).toLocaleString('en-US')
     + ' KB: an app\'s voice bank holds at most 1,024 KB, so it is '
     + Math.ceil((over - CAP) / 1024).toLocaleString('en-US') + ' KB over';
-  ok(over === CAP + 715504 && G.voiceBankRefusal(over) === want,
+  const one = G.voiceBankBytes([{ enc: 1, n: n60 }]);
+  ok(one === HEAD + REC + b60 && CAP - one === 366344,
+    'one 60 s chime fits a bank and leaves 366,344 B (357.8 KB) for every other sound',
+    one + ' B of ' + CAP + ' B');
+  ok(over === CAP + 315856 && G.voiceBankRefusal(over) === want,
     'the refusal states both numbers, rounded up in kilobytes', want);
-  const tooMany = [{ slot: 1, ...pcm20() }, { slot: 2, ...pcm20() }];
+  const tooMany = [{ slot: 1, ...clip60() }, { slot: 2, ...clip60() }];
   let why = 'accepted';
   try { G.stage3({}).sounds(tooMany, { pattern: 'none' }); } catch (e) { why = e.message; }
   ok(why === want, 'the bake refuses a voice bank over 1 MB with its numbers', why);

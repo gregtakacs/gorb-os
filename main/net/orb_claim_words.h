@@ -11,4 +11,4 @@
 #define ORB_CLAIM_W_TAKEOVER_TITLE "Move this orb?"
 #define ORB_CLAIM_W_TAKEOVER_BODY \
     "It belongs to another account. Press to move it to the account setting it up over USB; " \
-    "its themes are removed. Turn to keep it."
+    "its themes, places and home are removed. Turn to keep it."

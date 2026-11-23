@@ -318,6 +318,15 @@
         return;
       }
       var d = (j && j.data) || {};
+      // B28: a host that sends to several orbs (the site's studio) says what each did; the
+      // verdict then counts them. Orb Manager's hub sends none of this: there the bytes ARE on
+      // the card, and the store words below keep meaning exactly that.
+      var orbsLine = orbsVerdict(d.orbs);
+      if (orbsLine) {
+        say((summary ? W('send.sent-nm-to-your-orbs-summary', { nm: d.name || nm, summary: summary, orbs: orbsLine.text }) : W('send.sent-nm-to-your-orbs', { nm: d.name || nm, orbs: orbsLine.text })));
+        outcome = orbsLine.outcome;
+        return;
+      }
       var storeLine = {
         stored: (d.back === false ? W('send.stored-into-the-one-slot-and-the-orb') : W('send.stored-into-the-one-slot-and-the-orb-2')),
         torn: (d.store_note ? W('send.the-copy-tore-before-its-header-the', { storenote: d.store_note }) : W('send.the-copy-tore-before-its-header-the-2')),
@@ -326,6 +335,29 @@
       }[d.store] || W('send.stored-on-the-card');
       outcome = d.store === 'torn' || d.store === 'refused' ? 'fail' : d.store === 'lost' || d.back === false ? 'warn' : 'ok';
       say((summary ? W('send.sent-to-ip-as-name-id-summary', { ip: ip, name: d.name || nm, id: d.id || stem, summary: summary, storeline: storeLine }) : W('send.sent-to-ip-as-name-id-storeline', { ip: ip, name: d.name || nm, id: d.id || stem, storeline: storeLine })));
+    };
+
+    /* B28 (gorb-os docs/specs/o3-extras-firmware.md §5): the host's per-orb counts —
+     * {installed, queued, arriving, refused, refusals:[{orb, sentence}]} — as one line and an
+     * outcome, or null when the host sent none (or nothing countable). */
+    var orbsVerdict = function (o) {
+      if (!o || typeof o !== 'object') return null;
+      var n = function (v) { return typeof v === 'number' && isFinite(v) && v > 0 ? Math.floor(v) : 0; };
+      var ins = n(o.installed), q = n(o.queued), ar = n(o.arriving), rf = n(o.refused);
+      if (!ins && !q && !ar && !rf) return null;
+      var parts = [];
+      if (ins) parts.push(ins === 1 ? W('send.orbs.installed-on-one-orb') : W('send.orbs.installed-on-n-orbs', { n: ins }));
+      if (q) parts.push(q === 1 ? W('send.orbs.queued-for-one-orb') : W('send.orbs.queued-for-n-orbs', { n: q }));
+      if (ar) parts.push(ar === 1 ? W('send.orbs.arriving-on-one-orb') : W('send.orbs.arriving-on-n-orbs', { n: ar }));
+      if (rf) {
+        var first = (Array.isArray(o.refusals) && o.refusals[0] && typeof o.refusals[0] === 'object') ? o.refusals[0] : null;
+        var who = first && typeof first.orb === 'string' ? first.orb : '';
+        var why = (first && typeof first.sentence === 'string' && first.sentence) || W('send.no-reason-from-the-orb');
+        if (!who) parts.push(rf === 1 ? W('send.orbs.refused-by-one-orb') : W('send.orbs.refused-by-n-orbs', { n: rf }));
+        else parts.push(rf === 1 ? W('send.orbs.refused-by-one-orb-who-why', { orb: who, why: why })
+                                 : W('send.orbs.refused-by-n-orbs-who-why', { n: rf, orb: who, why: why }));
+      }
+      return { text: parts.join(' · '), outcome: rf ? (ins ? 'warn' : 'fail') : (q || ar) ? 'warn' : 'ok' };
     };
 
     /* XHR for the one thing fetch will not tell a page: how many body bytes the browser

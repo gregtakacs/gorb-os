@@ -216,6 +216,12 @@ int orb_net_name_max(void);
  */
 esp_err_t orb_net_name_set(const char *name);
 
+/** B12 (docs/specs/o3-extras-firmware.md §3): the new owner's move asked the orb to forget its
+ *  network (the handover's forgetWifi). Erases the stored network, nothing else; the caller
+ *  restarts, and the boot after finds no network and opens setup. Radio task only (the same
+ *  handle every credential write uses). */
+void orb_net_forget_network_on_radio(void);
+
 /* ---- K2: the paired list and the pairing, for the on-device UI (k2-4) ------
  *
  * The settings pages read the auth state through these and nothing else: the

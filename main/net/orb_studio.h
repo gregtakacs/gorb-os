@@ -36,6 +36,10 @@ void orb_studio_nvs_on_radio(void);
  *  into its session after the restart. */
 void orb_studio_owe_session(void);
 
+/** B11: a claim, takeover or handover linked the orb anew: the site's name applies again at
+ *  the next answer that carries it (docs/specs/o3-extras-firmware.md §2). Any task. */
+void orb_studio_link_changed(void);
+
 /** Studio Mode on (the menu row, the claim, a notice's Update with ask). False when this orb
  *  is not linked or a session already runs. */
 bool orb_studio_start(bool ask);

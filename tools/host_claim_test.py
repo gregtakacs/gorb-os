@@ -125,6 +125,16 @@ int main(void)
             if (w) printf("FAIL %s|%d|%d\n", w, retry, link.token[0] == 0 || (unsigned char)link.token[0] == 0x5a);
             else if (retry) printf("RETRY %u\n", retry);
             else printf("OK %s|%s|%s\n", link.id, link.token, link.origin);
+        } else if (op == 'H') {                           /* H <status> <over> <hex body> (B12) */
+            int status = 0, over = 0; char hx[8192];
+            if (sscanf(a, "%d %d %8191s", &status, &over, hx) != 3) { puts("BAD"); continue; }
+            int n = unhexb(hx, buf, sizeof buf - 1); if (n < 0) { puts("BAD"); continue; }
+            orb_claim_link_t link; memset(&link, 0x5a, sizeof link);
+            bool rs = true, fg = true;
+            const char *w = orb_claim_core_handover(status, (const char *)buf, (size_t)n, over, &link, &rs, &fg);
+            const bool zeroed = link.token[0] == 0 && link.id[0] == 0;
+            if (w) printf("HFAIL %s|%d|%d|%d\n", w, zeroed, rs, fg);
+            else printf("HOK %s|%s|%d|%d\n", link.id, link.token, rs, fg);
         } else if (op == 'W') {                           /* W <origin> <id> <token> */
             orb_claim_link_t l; memset(&l, 0, sizeof l);
             if (sscanf(a, "%63s %64s %48s", l.origin, l.id, l.token) != 3) { puts("BAD"); continue; }
@@ -468,6 +478,35 @@ def core_checks(exe):
         c.op("F")
         ck("T7 finish forgets the takeover and the reset", c.op("M") == "SM 0 0 0 0")
         ck("T2 IDLE never asks", c.op("Q %s 0" % hx(ORIGIN)) == "ASK 0 0")
+
+        # B12: the handover door's answer (orb-os-net o4 §3.3), judged by the claim's own reader.
+        def ho(st, body, over=0):
+            return c.op("H %d %d %s" % (st, over, hx(body)))
+        ck("H1 a handover's 200 gives the new link, no flags",
+           ho(200, OKBODY) == "HOK cm3x9k2l40000abcd|%s|0|0" % TOKEN)
+        ck("H1 resetContent and forgetWifi are read",
+           ho(200, OKBODY[:-1] + ',"resetContent":true,"forgetWifi":true}') == "HOK cm3x9k2l40000abcd|%s|1|1" % TOKEN)
+        ck("H1 false flags are no flags",
+           ho(200, OKBODY[:-1] + ',"resetContent":false,"forgetWifi":false}') == "HOK cm3x9k2l40000abcd|%s|0|0" % TOKEN)
+        for name, body in [('"true"', OKBODY[:-1] + ',"forgetWifi":"true"}'), ("1", OKBODY[:-1] + ',"forgetWifi":1}'),
+                           ("nested", '{"orb":{"id":"cm3x9k2l40000abcd","forgetWifi":true},"token":"%s"}' % TOKEN),
+                           ("twice", OKBODY[:-1] + ',"forgetWifi":true,"forgetWifi":true}')]:
+            ck("H1 forgetWifi %s is no forget" % name, ho(200, body).endswith("|0"))
+        ck("H2 a replayed or spent handover (401 not_linked) is unlinked, nothing kept",
+           ho(401, '{"error":"not_linked","message":"x"}') == "HFAIL unlinked|1|0|0")
+        ck("H2 a handover after release (401) is unlinked", ho(401, "") == "HFAIL unlinked|1|0|0")
+        for st in (403, 404, 409, 429, 500, 503, 302, 0):
+            ck("H2 a %d is unlinked" % st, ho(st, OKBODY) == "HFAIL unlinked|1|0|0")
+        for name, body in [("not JSON", "token"), ("an array", "[" + OKBODY + "]"), ("trailing bytes", OKBODY + "x"),
+                           ("a second token", OKBODY[:-1] + ',"token":"%s"}' % TOKEN),
+                           ("a short token", OKBODY.replace(TOKEN, TOKEN[:-1])),
+                           ("no orb id", '{"token":"%s"}' % TOKEN), ("no token", '{"orb":{"id":"cm3x9k2l40000abcd"}}'),
+                           ("a NUL escape", OKBODY.replace("Kitchen", "Kit\\u0000chen")),
+                           ("over 1 KiB", OKBODY[:-1] + ',"pad":"%s"}' % ("x" * 1100))]:
+            ck("H3 a 200 with %s is unlinked, its token not kept" % name, ho(200, body) == "HFAIL unlinked|1|0|0")
+        ck("H3 a 200 the read cap cut is unlinked", ho(200, OKBODY, over=1) == "HFAIL unlinked|1|0|0")
+        ck("H3 a refused answer's flags are not read",
+           ho(500, OKBODY[:-1] + ',"resetContent":true,"forgetWifi":true}') == "HFAIL unlinked|1|0|0")
         ck("T4 IDLE never answers", c.op("Y 1 1") == "ANSWERED 0 0 0 0")
         fresh()
         ck("T7 a plain claim's 200 carries resetContent too", judge(0, 200, '{"resetContent":true,' + OKBODY[1:]).startswith("OK ") and c.op("M") == "SM 2 0 0 1")
@@ -641,7 +680,8 @@ def lint_checks(files):
        re.search(r'if \(word && !strcmp\(word, "owned"\)\) word = takeover\(word, blen, ua\);', rb2) is not None)
     ck("O4 the reset is taken only from a committed record, and posted after the result line",
        re.search(r'ESP_LOGI\(TAG, "CLAIM-OK %s", s_link->id\);\s*reset = s_sm\.reset;', rb2) is not None and
-       re.search(r"finish\(word\);\s*if \(reset\) \{[^}]*post_reset\(\);", rb2) is not None)
+       re.search(r"finish\(word\);\s*if \(reset\) orb_claim_reset_content\(\);", rb2) is not None and
+       re.search(r"void orb_claim_reset_content\(void\)\s*\{\s*s_reset_tries = 0;\s*post_reset\(\);\s*\}", glue) is not None)
     ck("O4 the setup boot is latched for the claim", "orb_claim_set_setup_boot(s_setup_boot);" in net)
     ck("O4 the ask is given the stored record's origin and the setup boot",
        "orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot)" in glue)
@@ -657,6 +697,18 @@ def lint_checks(files):
     ck("O4 the reset deletes each file without posting a clear, then clears each app inline",
        "orb_theme_delete(ent[i].id, NULL, NULL)" in rab and "clear_job(&r);" in rab and "orb_jobs_post" not in rab)
     ck("O4 the reset is one job", re.search(r"esp_err_t orb_theme_post_reset_all\(void\)\s*\{\s*return orb_jobs_post\(reset_all_job, NULL, 0\);", theme) is not None)
+    # B15: the same job empties the three places and the home location, after the themes.
+    pi = rab.find("orb_places_clear(i)")
+    ck("B15 the reset clears every place slot", re.search(r"for \(int i = 0; i < ORB_PLACES_N; i\+\+\)", rab) is not None and pi > 0)
+    ck("B15 the reset clears the home location", "orb_home_clear()" in rab)
+    ck("B15 places and home go after the themes and the apps, in the same job",
+       0 < rab.find("clear_job(&r);") < pi < rab.find("orb_home_clear()"))
+    ck("B15 the takeover card says places and home go too", "its themes, places and home are removed" in body)
+    # B12: the handover's caller (orb_studio.c) keeps its new link through the claim module only.
+    ck("B12 the relink is one blob, one commit", re.search(
+        r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link\)\n\{[\s\S]*?nvs_set_blob\(h, CLAIM_NVS_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);[\s\S]*?s_cur = \*link;", glue) is not None)
+    ck("B12 the RAM copy changes only after the commit", re.search(
+        r"wipe\(rec, sizeof rec\);\s*if \(e == ESP_OK\) \{\s*if \(s_mu\) xSemaphoreTake\(s_mu, portMAX_DELAY\);\s*s_cur = \*link;", glue) is not None)
     return fails
 
 
@@ -738,6 +790,16 @@ MUTANTS = [
     ("the bearer kept after the call", "main/net/orb_claim.c", "    const char *w = call_site(TAKEOVER_PATH, s_bearer, blen, ua);\n    wipe(s_bearer, sizeof s_bearer);",
      "    const char *w = call_site(TAKEOVER_PATH, s_bearer, blen, ua);"),
     ("the reset posts a clear per file", "main/art/orb_theme.c", "orb_theme_delete(ent[i].id, NULL, NULL)", "orb_theme_delete(ent[i].id, NULL, &(bool){false})"),
+    # B12 / B15
+    ("a handover of any status taken", CORE, "    if (status != 200 || orb_claim_core_answer(200, body, len, over, link) != NULL) {",
+     "    if (orb_claim_core_answer(200, body, len, over, link) != NULL) {"),
+    ("a handover's refused body kept", CORE, "        memset(link, 0, sizeof *link);\n        return \"unlinked\";", "        return \"unlinked\";"),
+    ("forgetWifi any value", CORE, '    *forget = orb_claim_core_flag(body, len, "forgetWifi");', '    *forget = true;'),
+    ("resetContent never read on a handover", CORE, '    *reset = orb_claim_core_flag(body, len, "resetContent");', '    *reset = false;'),
+    ("the reset leaves the places", "main/art/orb_theme.c", "        if (orb_places_clear(i) == NULL) places++;", "        places++;"),
+    ("the reset leaves home", "main/art/orb_theme.c", "had_home && orb_home_clear() == NULL", "had_home"),
+    ("the relink before the commit", "main/net/orb_claim.c", "    wipe(rec, sizeof rec);\n    if (e == ESP_OK) {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; ",
+     "    wipe(rec, sizeof rec);\n    {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; "),
 ]
 
 

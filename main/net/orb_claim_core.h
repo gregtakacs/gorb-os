@@ -132,6 +132,15 @@ typedef struct {
 const char *orb_claim_core_answer(int status, const char *body, size_t len, bool over,
                                   orb_claim_link_t *link);
 
+/** B12 (gorb-os docs/specs/o3-extras-firmware.md §3): the handover door's answer (orb-os-net
+ *  o4 §3.3). NULL for a 200 that passes the claim's own reader (link->id and link->token
+ *  filled; the caller names the origin), with *reset and *forget the answer's top-level
+ *  resetContent / forgetWifi (only JSON true); else "unlinked", link zeroed and both flags
+ *  false: a 401 (a released orb, a replayed or spent handover), any other status, a body the
+ *  reader refuses. Nothing of a refused answer is kept. */
+const char *orb_claim_core_handover(int status, const char *body, size_t len, bool over,
+                                    orb_claim_link_t *link, bool *reset, bool *forget);
+
 /** One attempt, judged with the call's retry budget. Answers NULL with *retry_ms 0 for a
  *  success (link filled, its origin the held one), NULL with *retry_ms > 0 to try again
  *  after that long, or the CLAIM-FAIL word. */

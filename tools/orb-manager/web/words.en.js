@@ -601,7 +601,6 @@
   "hub.join.the-orb-s-own-scan-read-nets": { "text": {"one": "the orb's own scan read {n} network over the cable.", "other": "the orb's own scan read {n} networks over the cable."} },
   "hub.join.connected-at-ip-rssi-dbm-fw-fw": { "text": "connected at {ip} — {rssi} dBm, fw {fw}." },
   "hub.join.connected-seeding-the-clock-and-its": { "text": "connected — seeding the clock and its face, keep this window open…" },
-  "hub.join.connected-setting-its-home": { "text": "connected — setting its home…" },
   "hub.join.the-cable-is-no-longer-connected": { "text": "the cable is no longer connected" },
   "hub.join.connected-pairing-orb-manager-over-the": { "text": "connected — pairing Orb Manager over the cable…" },
   "hub.join.not-paired-why": { "text": "not paired: {why}" },

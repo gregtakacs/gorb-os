@@ -299,9 +299,10 @@ func TestThemeStepIsPerApp(t *testing.T) {
 // its ticks and chimes at the owner's two levels through stage_snd_play_v (§59). The weather
 // needs v1.2.30: it reads the orb's places (orb_place, radar-plan §2.1), merged in that release.
 // Weather and flights need v1.2.37: their themes' fonts carry the accent marks (radar-plan
-// §6.22), 129 glyphs, which an earlier reader refuses.
+// §6.22), 129 glyphs, which an earlier reader refuses. Clock and flights need v1.9.0: their
+// themes ship a clear label panel as an empty frame, which only v1.9.0's reader takes.
 func TestShelfAppsCarryTheirOSFloor(t *testing.T) {
-	for slug, want := range map[string]string{"flights": "v1.2.38", "weather": "v1.2.38", "clock": "v1.2.20"} {
+	for slug, want := range map[string]string{"flights": "v1.9.0", "weather": "v1.2.38", "clock": "v1.9.0"} {
 		body, err := os.ReadFile(filepath.Join("apps", slug+".orbapp"))
 		if err != nil {
 			t.Fatalf("%s: %v", slug, err)
@@ -606,7 +607,7 @@ func TestABatchRestartsTheOrbOnce(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/api/v1/status":
-				w.Write([]byte(`{"state":"connected","ip":"127.0.0.1","fw":"v1.6.1+aaaaaaa"}`))
+				w.Write([]byte(`{"state":"connected","ip":"127.0.0.1","fw":"v1.9.0+aaaaaaa"}`))
 			case "/api/v1/sd/app":
 				io.Copy(io.Discard, r.Body)
 				w.Write([]byte(`{"state":"stored"}`))
@@ -848,7 +849,7 @@ func TestANewAppsSeedFollowsItsInstall(t *testing.T) {
 		// now sits in front of it — so a clock the shelf has no face for is refused there, and
 		// the install it stands in front of still goes in (the same refusal the old ordering
 		// took after the apps had landed)
-		{"v1.6.4+aaaaaaa", true, "clock"},
+		{"v1.9.0+aaaaaaa", true, "clock"}, // at or above the clock's floor (v1.9.0)
 	} {
 		dir := t.TempDir()
 		for _, src := range []string{
@@ -1222,7 +1223,7 @@ func TestALiveBatchRestartsNothing(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/status":
-			w.Write([]byte(`{"state":"connected","fw":"v1.6.4+aaaaaaa"}`))
+			w.Write([]byte(`{"state":"connected","fw":"v1.9.0+aaaaaaa"}`))
 		case "/api/v1/theme/list":
 			w.Write([]byte(`{"themes":[],"card_count":1}`))
 		case "/api/v1/sd/app":

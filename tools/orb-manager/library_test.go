@@ -1350,7 +1350,7 @@ func TestAnOlderFormatLibraryCopyIsNotSent(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/status":
-			w.Write([]byte(`{"state":"connected","ip":"127.0.0.1","fw":"v1.2.32+66aa4bc"}`))
+			w.Write([]byte(`{"state":"connected","ip":"127.0.0.1","fw":"v1.9.0+66aa4bc"}`))
 		case "/api/v1/sd/app":
 			got, _ = io.ReadAll(r.Body)
 			w.Write([]byte(`{"state":"stored"}`))

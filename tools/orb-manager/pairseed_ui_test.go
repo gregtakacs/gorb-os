@@ -41,7 +41,9 @@ func TestPairSeedsAWipedCardWithTheClockOnly(t *testing.T) {
 	}
 	// Bench integration-9b F29: a seed that did not go on says the run's own reason, in
 	// words, not only "press Install on Clock".
-	if !strings.Contains(seed, "why = gLastRefusal") || !strings.Contains(seed, `(why ? ": " + why : "")`) {
+	// the sentence is a words key carrying the reason (P1-11): read the file as written
+	raw := readWebFileRaw(t, "tabs.js")
+	if !strings.Contains(seed, "why = gLastRefusal") || !strings.Contains(raw, `W("hub.pair.the-clock-didn-t-go-back-on-why", { why })`) {
 		t.Error("a failed Pair seed does not say why: it must show the run's refusal (gLastRefusal)")
 	}
 }

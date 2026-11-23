@@ -455,6 +455,15 @@
       Q([[860, 9, 0.5], [1650, 12, 0.8], [3250, 18, 1.0], [4600, 22, 0.3], [5400, 22, 0.25]], 14, 0.6, 840, 0.5, 0.14, 0.35, [[0, 0.45, 0.5], [1.6, 1.0, 0.7]]),
       Q([[3300, 20, 1.0], [5000, 24, 0.4], [1700, 12, 0.5], [900, 8, 0.4]], 10, 0.6, 900, 0.35, 0.12, 0.3, [[0, 1.0, 0.5]], 0.42)),
       0, 0.1, 0.6],
+    /* Vintage pocket watch (owner, 2026-11-23: Orb Studio's most used tick, 481 users). The
+     * recording is a fast 18,000 bph movement (5 beats a second) with a ~7.5 ms beat error, very
+     * bright (most energy above 7 kHz, peaks near 3.7 and 7.9 kHz), ringing ~20-30 ms to -20 dB in
+     * a small case. Offered at 4 and 8 a second (the clock's rates); the beat error is kept:
+     * v[2] is milliseconds at one beat a second, so 30 gives 7.5 ms at 4 a second. */
+    pocket_vintage: ['Vintage pocket watch', pair(
+      Q([[3700, 22, 0.6], [7950, 30, 1.0], [9450, 32, 0.6], [5600, 24, 0.25]], 14, 0.5, 2600, 0.15, 0.08, 0.25, POCKET_CLICKS),
+      Q([[3650, 22, 0.55], [7900, 30, 1.0], [9400, 32, 0.65], [5500, 24, 0.25]], 14, 0.5, 2550, 0.15, 0.08, 0.25, POCKET_CLICKS, 0.8)),
+      30, 0.3, 1.2, [4, 8]],
     tourbillon: ['Tourbillon', function (i, nb) {
       var sw = 1 + 0.03 * Math.sin(TAU * i / nb);
       return scale(beat([[3400 * sw, 22, 1.0], [5600 * sw, 28, 0.5], [2200 * sw, 14, 0.4]], 7, POCKET_CLICKS, 0.05, 0, 0),

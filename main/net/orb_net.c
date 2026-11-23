@@ -74,6 +74,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_units.h"   /* /api/v1/home: the OS home location (flight-tracker-design §6.4) */
 #include "orb_net.h"
 #include "orb_claim.h"   /* O1-claim: CLAIM / FLASHING on the serial door, the device token */
+#include "orb_studio.h"  /* O3: Studio Mode, the check-in; its NVS writes run on this task */
 #include "orb_claim_core.h"   /* O1-claim §1.1: the door's line guard */
 #include "input_router.h"
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
@@ -238,7 +239,8 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
                                    here, on this internal stack — the reader's PSRAM
                                    stack cannot host their NVS writes (bench 2026-10-27) */
        NET_CMD_CLAIM_STORE,     /* O1-claim: the site's answer passed; write the link record */
-       NET_CMD_CLAIM_DONE };    /* O1-claim: a claim ended; a setup boot's held reboot may go */
+       NET_CMD_CLAIM_DONE,      /* O1-claim: a claim ended; a setup boot's held reboot may go */
+       NET_CMD_STUDIO_NVS };    /* O3: Studio Mode's NVS work (the 401 unlink, the reset count) */
 static QueueHandle_t      s_net_q;
 static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
@@ -1770,6 +1772,23 @@ static bool claim_post_store(void)
 
 static void claim_post_done(void) { net_post(NET_CMD_CLAIM_DONE, 0); }
 
+/* O3: CLAIM-OK opens one Studio Mode session. A setup boot reboots into the dial as soon as the
+ * claim ends, which would end a session opened here, so the setup boot hands it to the dial's
+ * boot instead (RTC memory, never flash: orb_studio_owe_session). */
+static void claim_linked(void)
+{
+    if (s_setup_boot) orb_studio_owe_session();
+    else (void)orb_studio_start(false);
+}
+
+static bool studio_post_nvs(void)
+{
+    if (!s_net_q) return false;
+    return xQueueSend(s_net_q, &(net_msg_t){ .cmd = NET_CMD_STUDIO_NVS },
+                      pdMS_TO_TICKS(200)) == pdTRUE;
+}
+static bool studio_leased(void) { return s_sta_up; }
+
 /* Arm the mailbox before the reader spawns: a door that cannot buffer a line
  * does not open, and says so, rather than swallowing commands forever. */
 static bool serial_mailbox_alloc(void)
@@ -1983,6 +2002,10 @@ static void net_task_loop(void *arg)
 
         case NET_CMD_CLAIM_STORE:
             orb_claim_store_on_radio();   /* flash from this internal stack, never the claim's */
+            break;
+
+        case NET_CMD_STUDIO_NVS:
+            orb_studio_nvs_on_radio();    /* flash from this internal stack, never the studio task's */
             break;
 
         case NET_CMD_CLAIM_DONE:
@@ -2432,6 +2455,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     /* O1-claim: a code the cable handed over before the join can be traded now. Only a
      * task notify here — this is the default event loop. */
     orb_claim_on_lease();
+    orb_studio_on_lease();          /* O3: an owed session or a due check-in may go now */
 }
 
 /* --------------------------------------------------------------------------
@@ -9783,6 +9807,13 @@ static void copy_quiet_end(void)
     if (s_copy_froze) orb_sched_set_running(true);
     s_copy_froze = false;
 }
+/* O3: Studio Mode's download holds the bulk lane (orb_net_bulk_take), which is what keeps this
+ * one-copy-at-a-time rule for it too. */
+void orb_net_copy_quiet(bool on)
+{
+    if (on) copy_quiet_begin();
+    else copy_quiet_end();
+}
 
 /* ---- Bench integration-9b F27: the bulk lane --------------------------------------------
  *
@@ -9855,6 +9886,18 @@ static bool bulk_claim(void)
 }
 
 static void bulk_release(void) { xSemaphoreGive(s_bulk_free); }
+
+/* O3: the same lane for Studio Mode's downloads (orb_net.h). */
+bool orb_net_bulk_take(uint32_t wait_ms)
+{
+    if (!s_bulk_free) {
+        s_bulk_free = xSemaphoreCreateBinaryStatic(&s_bulk_free_buf);
+        if (!s_bulk_free) return false;
+        xSemaphoreGive(s_bulk_free);
+    }
+    return xSemaphoreTake(s_bulk_free, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
+}
+void orb_net_bulk_give(void) { if (s_bulk_free) xSemaphoreGive(s_bulk_free); }
 
 /* The slice buffer, made once (both doors, one body at a time). */
 static char *bulk_rx(void)
@@ -11525,8 +11568,15 @@ esp_err_t orb_net_start(void)
     /* O1-claim: the claim's state and its stored link, before the door can hand it a line. */
     static const orb_claim_hooks_t claim_hooks = {
         .leased = claim_leased, .post_store = claim_post_store, .post_done = claim_post_done,
+        .linked = claim_linked,
     };
     orb_claim_init(&claim_hooks);
+    /* O3: Studio Mode and the check-in, after the link is loaded. A setup boot has no dial and
+     * reboots soon: nothing calls the site from it but the claim. */
+    static const orb_studio_hooks_t studio_hooks = {
+        .leased = studio_leased, .post_nvs = studio_post_nvs,
+    };
+    orb_studio_init(&studio_hooks, s_setup_boot);
 #if CONFIG_SPIRAM && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
     const bool reader_up = serial_mailbox_alloc() &&
         xTaskCreateWithCaps(prov_reader_task, "orbserial", 4096, NULL, 3, NULL,

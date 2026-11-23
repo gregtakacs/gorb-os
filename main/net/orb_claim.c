@@ -72,6 +72,9 @@ static size_t                    s_resp_n;
 static bool                      s_resp_over;
 /* The page's words: the stored link's origin (never its token), and the last result. */
 EXT_RAM_BSS_ATTR static char     s_linked_origin[ORB_CLAIM_ORIGIN_MAX + 1];
+/* O3: the stored link whole, for Studio Mode's calls (orb_claim_link_get); s_mu guards it. */
+EXT_RAM_BSS_ATTR static orb_claim_link_t s_cur;
+static bool                      s_cur_ok;
 static char                      s_last[16];
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
@@ -93,9 +96,11 @@ static void load_link(void)
     s_linked_origin[0] = '\0';
     if (nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK)
         return;                                    /* never claimed: nothing stored */
-    if (nvs_get_blob(h, CLAIM_NVS_KEY, rec, &n) == ESP_OK && orb_claim_rec_read(rec, n, &l))
+    if (nvs_get_blob(h, CLAIM_NVS_KEY, rec, &n) == ESP_OK && orb_claim_rec_read(rec, n, &l)) {
         snprintf(s_linked_origin, sizeof s_linked_origin, "%s", l.origin);
-    else
+        s_cur = l;
+        s_cur_ok = true;
+    } else
         ESP_LOGW(TAG, "site link: no readable record; this orb is not linked");
     nvs_close(h);
     wipe(&l, sizeof l);
@@ -227,6 +232,11 @@ static void run_call(void)
         if (got && s_store_rc == ESP_OK) {
             snprintf(s_linked_origin, sizeof s_linked_origin, "%s", s_link->origin);
             ESP_LOGI(TAG, "CLAIM-OK %s", s_link->id);
+            xSemaphoreTake(s_mu, portMAX_DELAY);
+            s_cur = *s_link;                       /* O3: the new link replaces the old whole */
+            s_cur_ok = true;
+            xSemaphoreGive(s_mu);
+            if (s_hooks.linked) s_hooks.linked();  /* O3: the one session a claim opens */
         } else {
             ESP_LOGW(TAG, "claim: the site answered, but the link could not be saved (%s)",
                      esp_err_to_name(got ? s_store_rc : ESP_ERR_TIMEOUT));
@@ -366,6 +376,38 @@ void orb_claim_describe(char *out, unsigned outsz)
     else                           snprintf(out, outsz, "not linked to a site");
 }
 
+/* ---- O3: the link's reader and eraser ------------------------------------------------------- */
+
+bool orb_claim_link_get(orb_claim_link_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    if (!s_mu) return false;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool ok = s_cur_ok;
+    if (ok) *out = s_cur;
+    xSemaphoreGive(s_mu);
+    return ok;
+}
+
+void orb_claim_unlink_on_radio(void)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_erase_key(h, CLAIM_NVS_KEY);
+        if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+    wipe(&s_cur, sizeof s_cur);
+    s_cur_ok = false;
+    s_linked_origin[0] = '\0';
+    if (s_mu) xSemaphoreGive(s_mu);
+    ESP_LOGW(TAG, "site link: the site refused this orb's token; the record is erased (%s)",
+             esp_err_to_name(e));
+}
+
 /* ---- FLASHING (§6) ------------------------------------------------------------------------ */
 
 static bool               s_parked;
@@ -421,5 +463,7 @@ void orb_claim_store_on_radio(void) {}
 void orb_claim_usb_window(bool open) { (void)open; }
 int  orb_claim_usb_window_left_s(void) { return 0; }
 void orb_claim_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
+bool orb_claim_link_get(orb_claim_link_t *out) { if (out) memset(out, 0, sizeof *out); return false; }
+void orb_claim_unlink_on_radio(void) {}
 
 #endif

@@ -64,6 +64,10 @@ esp_err_t orb_https_request(orb_https_t *h, orb_https_method_t method, const cha
                             const void *body, size_t body_len,
                             orb_https_sink_fn sink, void *ctx, orb_https_result_t *res);
 const char *orb_https_resp_headers(const orb_https_t *h);
+/* O3: the status of the response being read, for a sink that must keep a refusal's body
+ * away from the card (orb_studio.c streams only a 200 into the store door). Valid from the
+ * sink's first call, which comes after the headers; 0 before any status line. */
+int orb_https_status(const orb_https_t *h);
 
 /* Connections opened since orb_https_new (each one a handshake). */
 uint32_t orb_https_opens(const orb_https_t *h);

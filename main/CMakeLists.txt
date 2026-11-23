@@ -35,6 +35,7 @@ idf_component_register(
         # K1-4: the DEV badge of developer mode - top-layer pill, boot-gated on the
         # sigstore's flag, its box claimed in the keep-out registry.
         "app/orb_dev_badge.c"
+        "app/orb_link_badge.c"   # O3: Studio Mode's link mark on the glass
         "app/orb_jobs.c"
         # §43: the HTTPS service a wasm app fetches through (the flight feed's gate
         # and TLS discipline, with no idea what a flight is) and the per-app
@@ -140,6 +141,10 @@ idf_component_register(
         # token; the core is pure C, compiled verbatim by tools/host_claim_test.py.
         "net/orb_claim_core.c"
         "net/orb_claim.c"
+        # O3 delivery (docs/specs/o3-delivery-firmware.md): Studio Mode, the work poll, the
+        # report, the check-in; the core is pure C, compiled verbatim by tools/host_studio_test.py.
+        "net/orb_studio_core.c"
+        "net/orb_studio.c"
         "setup/setup_view.c"
         "net/orb_home.c"
         # radar-plan §2.1: the three places beside home, one OS setting.

@@ -1,0 +1,252 @@
+#pragma once
+/**
+ * orb_studio_core — every decision of Studio Mode, the site's delivery road to an orb
+ * (orb-os-net docs/specs/o3-delivery-design.md §3 and §9; as built in
+ * docs/specs/o3-delivery-firmware.md). No IDF include, and the clock and the randomness
+ * are always passed in, so tools/host_studio_test.py compiles this file verbatim and drives
+ * each hostile case (F1-F7) without a radio:
+ *
+ *   - the judgement of every answer the site gives (a status, Retry-After, the failure run);
+ *   - the session answer (§3.1), the work answer (§3.2) and the check-in answer (§3.6),
+ *     each read as at most 8 KiB, one JSON object, nothing after it, a known key at most once;
+ *   - the session's state machine: the 15 s poll and its jitter, the 15-minute idle timer
+ *     (restarted by a delivery, paused during an update), and how a session ends (§9.2);
+ *   - the waits: Retry-After capped at 300 s, 15 s when absent, x (1 + 0-20 %) (§9.3);
+ *   - a download's length and hash verdict, and the one retry of a broken fetch (§9.3, §9.4);
+ *   - the bodies the orb sends: session, report and check-in, exactly §3's keys, JSON-escaped;
+ *   - the check-in's schedule (§9.1) and the words the prompt and the notice show (§9.5, §9.6).
+ *
+ * The glue (orb_studio.c) owns the task, the HTTPS client, the card, NVS and the log; it
+ * holds its mutex around every call that takes an orb_studio_sm_t.
+ */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define ORB_STUDIO_ANSWER_MAX   8192    /* every answer the site gives (§3)                */
+#define ORB_STUDIO_BODY_MAX     4096    /* every body the orb sends (§3: else 413)         */
+#define ORB_STUDIO_DELIV_MAX    4       /* deliveries in one work answer                   */
+#define ORB_STUDIO_UPD_MAX      16      /* app updates in one session answer               */
+#define ORB_STUDIO_APPS_MAX     32      /* apps the orb reports                            */
+#define ORB_STUDIO_THEMES_MAX   64      /* themes the orb reports in holds                 */
+#define ORB_STUDIO_ID_MAX       64      /* a delivery or release id [A-Za-z0-9_-]          */
+#define ORB_STUDIO_SLUG_MAX     32      /* an app slug [a-z0-9_-]                          */
+#define ORB_STUDIO_VER_MAX      16      /* "v" + three numbers of up to 4 digits           */
+#define ORB_STUDIO_FW_MAX       31      /* the O2 stamp grammar's bound                    */
+#define ORB_STUDIO_KIND_MAX     16
+#define ORB_STUDIO_SENTENCE_MAX 120
+#define ORB_STUDIO_FREEKB_MAX   16777215u
+
+#define ORB_STUDIO_POLL_MS      15000u  /* the work poll                                   */
+#define ORB_STUDIO_JITTER_MS    1000u   /* + 0..1 s on every poll                          */
+#define ORB_STUDIO_IDLE_US      (15LL * 60 * 1000000)   /* the idle timer                  */
+#define ORB_STUDIO_RA_CAP_S     300u    /* a Retry-After is waited at most this long       */
+#define ORB_STUDIO_RA_DEFAULT_S 15u     /* a 429/503 that named none                       */
+#define ORB_STUDIO_FAILS_END    3       /* transport failures in a row that end a session  */
+
+/* ---- the judgement of one call (§9.2, §9.3) --------------------------------------------- */
+
+enum {
+    ORB_STUDIO_V_ANSWER = 0,    /* a status the caller reads (200, 204, 404, 4xx ...)      */
+    ORB_STUDIO_V_AGAIN,         /* wait *wait_ms, then make the same call again            */
+    ORB_STUDIO_V_END,           /* the session ends: three failures in a row               */
+    ORB_STUDIO_V_UNLINK,        /* 401: the token is dead; erase the record, "not linked"  */
+};
+
+/* The session's state. */
+enum { ORB_STUDIO_OFF = 0, ORB_STUDIO_OPENING, ORB_STUDIO_POLLING };
+
+/* Why a session ended (orb_studio_sm_t.why), for the menu's words and the log. */
+enum {
+    ORB_STUDIO_END_NONE = 0, ORB_STUDIO_END_IDLE, ORB_STUDIO_END_MENU, ORB_STUDIO_END_SITE,
+    ORB_STUDIO_END_UNLINKED, ORB_STUDIO_END_NETWORK, ORB_STUDIO_END_REFUSED,
+};
+
+typedef struct {
+    int     state;
+    int     why;                /* ORB_STUDIO_END_*, the last end                          */
+    bool    ask;                /* the open asks for updates whatever was declined (§3.1)  */
+    bool    updating;           /* an update runs: the idle timer is paused                */
+    int     fails;              /* transport failures in a row                             */
+    int64_t idle_from_us;       /* the idle timer's start (moved on by a pause)            */
+    int64_t paused_us;          /* when the pause began                                    */
+    int64_t next_us;            /* when the next poll is due                               */
+    /* one retry of a fetch that broke mid-body, per delivery id (§9.3) */
+    char    broken[ORB_STUDIO_DELIV_MAX][ORB_STUDIO_ID_MAX + 1];
+} orb_studio_sm_t;
+
+void orb_studio_sm_init(orb_studio_sm_t *sm);
+/** Studio Mode on: OPENING, the open due now, the idle timer from now. False when a
+ *  session already runs (an ask then still raises the next open's ask: no-op here). */
+bool orb_studio_sm_start(orb_studio_sm_t *sm, bool ask, int64_t now_us);
+/** Studio Mode off, for `why`. */
+void orb_studio_sm_stop(orb_studio_sm_t *sm, int why);
+/** The session answer came: POLLING, the first poll one interval on. */
+void orb_studio_sm_opened(orb_studio_sm_t *sm, int64_t now_us, uint32_t rnd);
+/** A poll was answered: the next one interval on (15 s + 0-1 s of jitter). */
+void orb_studio_sm_polled(orb_studio_sm_t *sm, int64_t now_us, uint32_t rnd);
+/** A delivery arrived: the idle timer starts again. */
+void orb_studio_sm_delivery(orb_studio_sm_t *sm, int64_t now_us);
+/** An update begins / ends: the idle timer does not run in between. */
+void orb_studio_sm_pause(orb_studio_sm_t *sm, int64_t now_us);
+void orb_studio_sm_resume(orb_studio_sm_t *sm, int64_t now_us);
+/** The idle timer ran out: the session ends (true) with why IDLE. */
+bool orb_studio_sm_expire(orb_studio_sm_t *sm, int64_t now_us);
+/** Seconds left on the idle timer (the menu's "14:59 left"), 0 when off. */
+int  orb_studio_sm_left_s(const orb_studio_sm_t *sm, int64_t now_us);
+/** Milliseconds until the next poll is due (0 = now). */
+uint32_t orb_studio_sm_wait_ms(const orb_studio_sm_t *sm, int64_t now_us);
+
+/** The wait a 429/503 earns: Retry-After (0 = absent) capped at 300 s, 15 s when absent,
+ *  x (1 + rnd's 0-20 %), in milliseconds. */
+uint32_t orb_studio_core_retry_ms(uint32_t retry_after_s, uint32_t rnd);
+
+/** One call's outcome. transport_ok: a status line arrived (status then holds it).
+ *  Answers ORB_STUDIO_V_*; *wait_ms is set for AGAIN. A status the caller reads resets the
+ *  failure run; 429 and 503 wait and never count; a missing status line, a 3xx and a 5xx
+ *  other than 503 count, waiting 30 s then 60 s, and the third in a row is END. */
+int orb_studio_core_judge(orb_studio_sm_t *sm, bool transport_ok, int status,
+                          uint32_t retry_after_s, uint32_t rnd, uint32_t *wait_ms);
+
+/** A fetch broke mid-body (§9.3): true the first time for this id (fetch again at the
+ *  next poll), false the second (report it failed). */
+bool orb_studio_core_fetch_broke(orb_studio_sm_t *sm, const char *id);
+/** The delivery was reported: forget its retry. */
+void orb_studio_core_fetch_done(orb_studio_sm_t *sm, const char *id);
+
+/* ---- the answers (§3.1, §3.2, §3.6) ------------------------------------------------------- */
+
+enum { ORB_STUDIO_A_BAD = -1, ORB_STUDIO_A_NONE = 0, ORB_STUDIO_A_END, ORB_STUDIO_A_WORK };
+
+typedef struct {
+    char     id[ORB_STUDIO_ID_MAX + 1];
+    char     kind[ORB_STUDIO_KIND_MAX + 1];
+    uint32_t size;
+    char     sha256[65];        /* 64 lowercase hex                                        */
+    bool     overwrite;
+    bool     takeable;          /* kind "theme" (the one kind this orb takes)              */
+} orb_studio_delivery_t;
+
+typedef struct {
+    int                   n;
+    orb_studio_delivery_t d[ORB_STUDIO_DELIV_MAX];
+} orb_studio_work_t;
+
+/** The work answer (a 200's body): A_END for end:true, A_WORK with w filled (n may be 0),
+ *  or A_BAD for anything that breaks a rule — ignored whole, nothing fetched. theme_max is
+ *  the store door's ceiling (ORB_THEME_UPLOAD_MAX). over: the body passed the read cap. */
+int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme_max,
+                         orb_studio_work_t *w);
+
+typedef struct {
+    char     id[ORB_STUDIO_ID_MAX + 1];
+    char     slug[ORB_STUDIO_SLUG_MAX + 1];
+    char     version[ORB_STUDIO_VER_MAX + 1];
+    uint32_t size;
+    char     sha256[65];
+} orb_studio_app_upd_t;
+
+typedef struct {
+    bool                 fw;                    /* a firmware is announced                  */
+    bool                 fw_cable;              /* ... and needs the cable (always, in O3)  */
+    char                 fw_version[ORB_STUDIO_FW_MAX + 1];
+    int                  n;
+    orb_studio_app_upd_t a[ORB_STUDIO_UPD_MAX];
+} orb_studio_updates_t;
+
+/** The session answer: A_WORK with u filled (u->n may be 0), or A_BAD (the session goes
+ *  on with no prompt). app_max is the app door's ceiling (ORB_APP_UPLOAD_MAX). */
+int orb_studio_core_session(const char *body, size_t len, bool over, uint32_t app_max,
+                            orb_studio_updates_t *u);
+
+/** The check-in answer: A_WORK with u filled (no ids, sizes or hashes: notices only), or
+ *  A_BAD. */
+int orb_studio_core_checkin(const char *body, size_t len, bool over, orb_studio_updates_t *u);
+
+/* ---- a download (§9.4 step 3) ---------------------------------------------------------------- */
+
+typedef struct {
+    uint32_t want;              /* the size the work answer named                          */
+    uint32_t got;
+    bool     over;              /* more bytes than that came (or were declared)            */
+} orb_studio_dl_t;
+
+void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want);
+/** The declared Content-Length (-1 = none): false when it is not exactly `want`. */
+bool orb_studio_dl_declared(orb_studio_dl_t *dl, int64_t content_len);
+/** n more bytes arrived: false (stop, the file is deleted) when they pass `want`. */
+bool orb_studio_dl_feed(orb_studio_dl_t *dl, size_t n);
+/** The whole verdict: NULL when exactly `want` bytes came whose sha256 (the 32 raw bytes
+ *  the glue's running hash gave) is `sha_hex`; else the report's sentence. */
+const char *orb_studio_dl_verdict(const orb_studio_dl_t *dl, const uint8_t digest[32],
+                                  const char *sha_hex);
+
+/* ---- the bodies (§3.1, §3.5, §3.6) -------------------------------------------------------- */
+
+typedef struct { const char *slug; const char *version; } orb_studio_app_t;
+typedef struct { const char *id; uint32_t serial; } orb_studio_theme_t;
+
+typedef struct {
+    const char              *firmware;
+    const orb_studio_app_t  *apps;   int n_apps;
+    const orb_studio_theme_t *themes; int n_themes;
+    uint32_t                 free_kb;
+} orb_studio_holds_t;
+
+/** {"firmware","apps","freeKb","ask"}: its length, or -1 when it does not fit cap. Apps whose
+ *  slug or version break §3's grammar are left out, at most 32 go. */
+int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t *h, bool ask);
+
+typedef struct {
+    /* delivery: id NULL = absent */
+    const char *dl_id;      bool dl_ok;   const char *dl_sentence;
+    /* app: slug NULL = absent */
+    const char *app_slug;   const char *app_version; bool app_ok; const char *app_sentence;
+    /* step: has_step false = absent; n 0 = null (clears it) */
+    bool        has_step;   int step_x;  int step_n;
+    /* declined: has_declined false = absent */
+    bool        has_declined;
+    const char *declined_fw;                         /* NULL = no firmware declined         */
+    const orb_studio_app_upd_t *declined_apps;  int n_declined;
+    /* holds: NULL = absent */
+    const orb_studio_holds_t *holds;
+} orb_studio_report_t;
+
+/** The report body: only the parts present, in §3.5's order; its length, or -1 when the
+ *  parts asked for cannot be written. Themes are cut to what fits in cap (the site reads
+ *  at most 4 KiB); a sentence is cut to 120 bytes with control and non-ASCII bytes
+ *  replaced. */
+int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t *r);
+
+typedef struct {
+    bool        on;                 /* the owner turned telemetry on (default off)          */
+    uint32_t    uptime_s;
+    uint32_t    resets;             /* since the last check-in, capped at 255               */
+    const char *last_reset;         /* poweron panic brownout wdt sw other                  */
+    uint32_t    heap_min_kb;        /* capped at 65535                                      */
+} orb_studio_telemetry_t;
+
+/** {"firmware","apps","freeKb","telemetry"}: telemetry false, or exactly §3.6's four fields. */
+int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t *h,
+                                 const orb_studio_telemetry_t *t);
+
+/* ---- the schedule and the words ----------------------------------------------------------------- */
+
+/** The first check-in: boot + 1 h + rnd's 0-24 h (§9.1). */
+int64_t orb_studio_core_checkin_first(int64_t boot_us, uint32_t rnd);
+/** The next: now + 24 h +/- 30 min. */
+int64_t orb_studio_core_checkin_next(int64_t now_us, uint32_t rnd);
+
+/** The prompt's body (§9.5), ASCII, at most cap - 1: "weather v1.9.1, pomodoro v1.9.2.
+ *  firmware v1.9.1 needs the cable (/setup). push: update now  turn: not now". */
+void orb_studio_core_prompt(const orb_studio_updates_t *u, char *out, size_t cap);
+/** The check-in's notice (§9.6): "weather v1.9.1 available" (+ "and 2 more"), the
+ *  firmware's line when only it is new, "" when nothing is. */
+void orb_studio_core_notice(const orb_studio_updates_t *u, char *out, size_t cap);
+
+/* ---- grammar ---------------------------------------------------------------------------------------- */
+
+bool orb_studio_id_ok(const char *s);         /* [A-Za-z0-9_-]{1,64}                        */
+bool orb_studio_slug_ok(const char *s);       /* [a-z0-9_-]{1,32}                           */
+bool orb_studio_version_ok(const char *s);    /* v?<maj>.<min>.<patch>, at most 16 bytes     */
+bool orb_studio_theme_id_ok(const char *s);   /* [a-z0-9_-]{1,64}                           */

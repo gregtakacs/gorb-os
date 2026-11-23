@@ -1,0 +1,1067 @@
+/* Studio Mode's glue — contract in orb_studio.h, design in orb-os-net
+ * docs/specs/o3-delivery-design.md §9, as built in docs/specs/o3-delivery-firmware.md.
+ * Every decision is orb_studio_core's; this file owns the task, the client, the card writes,
+ * the prompt, NVS and the log. */
+#include "orb_studio.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "sdkconfig.h"
+
+#if CONFIG_ORB_NET_ENABLE
+
+#include "esp_app_desc.h"
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "mbedtls/sha256.h"
+#include "nvs.h"
+
+#include "input_router.h"      /* the carousel held still while an update runs */
+#include "orb_app.h"
+#include "orb_app_install.h"   /* the app door and the installer (K1-3's signature check) */
+#include "orb_claim.h"         /* the link: its one reader and its one eraser */
+#include "orb_confirm.h"       /* the update prompt: the knob's own yes/no card */
+#include "orb_https.h"
+#include "orb_jobs.h"
+#include "orb_net.h"           /* the bulk lane and the copy arc the LAN doors use */
+#include "orb_sd.h"
+#include "orb_studio_core.h"
+#include "orb_theme.h"         /* the store door */
+#include "orb_tls_mem.h"
+
+static const char *TAG = "orb_studio";
+
+#define ST_NVS_PARTITION "storage"     /* beside the link record (orb_claim.c) */
+#define ST_NVS_NAMESPACE "orb.site"
+#define ST_KEY_CHECKIN   "checkin"     /* u8: "Check for updates", default 1 */
+#define ST_KEY_TELEMETRY "telemetry"   /* u8: "Telemetry", default 0 */
+#define ST_KEY_RESETS    "resets"      /* u8: boots since the last check-in */
+
+#define P_SESSION  "/api/orb/v1/session"
+#define P_WORK     "/api/orb/v1/work"
+#define P_DELIVERY "/api/orb/v1/delivery/"
+#define P_APP      "/api/orb/v1/app/"
+#define P_REPORT   "/api/orb/v1/report"
+#define P_CHECKIN  "/api/orb/v1/checkin"
+
+#define ST_TIMEOUT_MS   10000
+#define ST_STACK        12288       /* TLS handshake + the prompt + the body builders; PSRAM */
+#define ST_PRIO         2           /* the claim's and appnet's: below the radio and lvgl */
+#define ST_MIN_LARGEST  1536        /* the claim's room test before a handshake */
+#define ST_JOB_WAIT_MS  120000      /* a store or an install job, at most */
+#define ST_CARD_SPARE   (64u * 1024u)   /* free card space kept beyond a download */
+#define ST_OWED_MAGIC   0x53545544u /* "STUD": RTC memory says a session is owed */
+#define ST_CHECKIN_RETRY_US (10LL * 60 * 1000000)  /* no lease or no link at the moment */
+
+static orb_studio_hooks_t s_hooks;
+static SemaphoreHandle_t  s_mu;
+static StaticSemaphore_t  s_mu_buf;
+static TaskHandle_t       s_task;
+static bool               s_setup;
+static volatile bool      s_owed;          /* open one session at the next lease */
+static volatile bool      s_pend_unlink;   /* the radio task erases the link */
+static volatile bool      s_pend_resets;   /* the radio task zeroes the reset count */
+static bool               s_checkin_on = true;
+static bool               s_telemetry_on;
+static uint8_t            s_resets;        /* boots since the last check-in, this one included */
+static int64_t            s_checkin_at;    /* the next check-in, uptime us; 0 = none planned */
+static volatile int       s_step_x, s_step_n;
+static bool               s_bad_logged;    /* a malformed answer is logged once a session */
+
+RTC_NOINIT_ATTR static uint32_t s_rtc_owed;
+
+/* PSRAM: the CPU alone reads these, never with the cache off. */
+EXT_RAM_BSS_ATTR static orb_studio_sm_t s_sm;
+EXT_RAM_BSS_ATTR static orb_studio_sm_t s_csm;          /* the check-in's failure run */
+EXT_RAM_BSS_ATTR static orb_claim_link_t s_link;        /* this session's copy, wiped at its end */
+EXT_RAM_BSS_ATTR static char     s_resp[ORB_STUDIO_ANSWER_MAX];
+static size_t                    s_resp_n;
+static bool                      s_resp_over;
+EXT_RAM_BSS_ATTR static char     s_body[ORB_STUDIO_BODY_MAX];
+EXT_RAM_BSS_ATTR static char     s_auth[8 + ORB_CLAIM_TOKEN_LEN + 1];
+EXT_RAM_BSS_ATTR static orb_studio_work_t    s_work;
+EXT_RAM_BSS_ATTR static orb_studio_updates_t s_upd;
+EXT_RAM_BSS_ATTR static orb_studio_updates_t s_cupd;    /* the last check-in's notices */
+EXT_RAM_BSS_ATTR static char     s_notice[96];
+EXT_RAM_BSS_ATTR static char     s_unlinked[ORB_CLAIM_ORIGIN_MAX + 1];
+EXT_RAM_BSS_ATTR static mbedtls_sha256_context s_sha;
+/* what the orb holds, gathered for a body */
+EXT_RAM_BSS_ATTR static char     s_app_slug[ORB_STUDIO_APPS_MAX][ORB_STUDIO_SLUG_MAX + 1];
+EXT_RAM_BSS_ATTR static char     s_app_ver[ORB_STUDIO_APPS_MAX][ORB_STUDIO_VER_MAX + 1];
+EXT_RAM_BSS_ATTR static orb_studio_app_t   s_apps[ORB_STUDIO_APPS_MAX];
+EXT_RAM_BSS_ATTR static char     s_theme_id[ORB_STUDIO_THEMES_MAX][ORB_THEME_HANDLE_MAX + 1];
+EXT_RAM_BSS_ATTR static orb_studio_theme_t s_themes[ORB_STUDIO_THEMES_MAX];
+
+static orb_https_t *s_cli;                 /* the session's one kept-open client */
+
+static int64_t now_us(void) { return esp_timer_get_time(); }
+
+static void wipe(volatile void *p, size_t n)
+{
+    volatile unsigned char *b = p;
+    while (n--) *b++ = 0;
+}
+
+static void lock(void)   { xSemaphoreTake(s_mu, portMAX_DELAY); }
+static void unlock(void) { xSemaphoreGive(s_mu); }
+
+static bool session_on(void)
+{
+    lock();
+    const bool on = s_sm.state != ORB_STUDIO_OFF;
+    unlock();
+    return on;
+}
+
+/* Sleep up to ms, waking early when the session is stopped (a notify). False when it was. */
+static bool nap(uint32_t ms)
+{
+    const int64_t until = now_us() + (int64_t)ms * 1000;
+    for (;;) {
+        if (!session_on()) return false;
+        const int64_t left = until - now_us();
+        if (left <= 0) return true;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(left / 1000 + 1));
+    }
+}
+
+/* ---- the link ------------------------------------------------------------------------------- */
+
+bool orb_studio_linked(void)
+{
+    orb_claim_link_t l;
+    const bool ok = orb_claim_link_get(&l);
+    wipe(&l, sizeof l);
+    return ok;
+}
+
+static void host_of(const char *origin, char *out, size_t cap)
+{
+    const char *h = strstr(origin, "://");
+    snprintf(out, cap, "%s", h ? h + 3 : origin);
+}
+
+/* 401 on any call: the token is dead. The record goes on the radio task; the orb keeps
+ * everything it holds and says "not linked to <host>" until a new claim. */
+static void unlink_now(void)
+{
+    host_of(s_link.origin, s_unlinked, sizeof s_unlinked);
+    ESP_LOGW(TAG, "the site answered 401: this orb is no longer linked to %s", s_unlinked);
+    s_pend_unlink = true;
+    if (!s_hooks.post_nvs || !s_hooks.post_nvs())
+        ESP_LOGW(TAG, "the link could not be erased now; it is erased at the next chance");
+}
+
+/* ---- what the orb holds --------------------------------------------------------------------- */
+
+static uint32_t free_kb(void)
+{
+    uint64_t fr = 0;
+    orb_sd_space(NULL, &fr);
+    return (uint32_t)(fr / 1024u > ORB_STUDIO_FREEKB_MAX ? ORB_STUDIO_FREEKB_MAX : fr / 1024u);
+}
+
+static int gather_apps(void)
+{
+    int n = 0;
+    for (size_t i = 0; i < orb_app_rows() && n < ORB_STUDIO_APPS_MAX; i++) {
+        const orb_app_t *a = orb_app_row(i);
+        if (!a || !a->installed || !orb_app_is_card(a) || !a->slug || !a->version) continue;
+        snprintf(s_app_slug[n], sizeof s_app_slug[n], "%s", a->slug);
+        snprintf(s_app_ver[n], sizeof s_app_ver[n], "%s", a->version);
+        s_apps[n].slug = s_app_slug[n];
+        s_apps[n].version = s_app_ver[n];
+        n++;
+    }
+    return n;
+}
+
+/* The card's themes, or -1 when the card cannot be listed now (a store or an upload holds it):
+ * the report then carries no holds rather than an empty list the site would believe. */
+static int gather_themes(void)
+{
+    orb_theme_entry_t *e = heap_caps_calloc(ORB_STUDIO_THEMES_MAX, sizeof *e,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!e) return -1;
+    const int got = orb_theme_scan(e, ORB_STUDIO_THEMES_MAX);
+    int n = 0;
+    for (int i = 0; i < got && n < ORB_STUDIO_THEMES_MAX; i++) {
+        if (e[i].err != ESP_OK || !orb_studio_theme_id_ok(e[i].id)) continue;
+        snprintf(s_theme_id[n], sizeof s_theme_id[n], "%s", e[i].id);
+        s_themes[n].id = s_theme_id[n];
+        s_themes[n].serial = e[i].serial;
+        n++;
+    }
+    heap_caps_free(e);
+    return got < 0 ? -1 : n;
+}
+
+static void holds_of(orb_studio_holds_t *h, bool themes)
+{
+    memset(h, 0, sizeof *h);
+    h->firmware = esp_app_get_description()->version;
+    h->apps = s_apps;
+    h->n_apps = gather_apps();
+    h->free_kb = free_kb();
+    if (themes) {
+        h->themes = s_themes;
+        h->n_themes = gather_themes();
+    }
+}
+
+/* ---- one call ------------------------------------------------------------------------------- */
+
+static bool json_sink(const char *buf, size_t len, void *ctx)
+{
+    (void)ctx;
+    if (!buf) {
+        if (len > ORB_STUDIO_ANSWER_MAX) { s_resp_over = true; return false; }
+        return true;
+    }
+    if (s_resp_n + len > ORB_STUDIO_ANSWER_MAX) { s_resp_over = true; return false; }
+    memcpy(s_resp + s_resp_n, buf, len);
+    s_resp_n += len;
+    return true;
+}
+
+static bool internal_room(void)
+{
+    const int64_t t0 = now_us();
+    while (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < ST_MIN_LARGEST) {
+        if (now_us() - t0 > 20LL * 1000000) return false;
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    return true;
+}
+
+/* A client for the link's origin, with the token in one header. keep: a session's client is
+ * kept open across polls; the check-in's is not. */
+static orb_https_t *client_new(bool keep)
+{
+    char ua[64];
+    snprintf(ua, sizeof ua, "gorb-os/%s (studio)", esp_app_get_description()->version);
+    if (!internal_room()) return NULL;
+    orb_https_t *h = orb_https_new(s_link.origin, ua, keep, ST_TIMEOUT_MS);
+    if (!h) return NULL;
+    snprintf(s_auth, sizeof s_auth, "Bearer %s", s_link.token);
+    const esp_err_t e = orb_https_set_header(h, "Authorization", s_auth);
+    wipe(s_auth, sizeof s_auth);
+    if (e != ESP_OK || orb_https_set_header(h, "Content-Type", "application/json") != ESP_OK) {
+        orb_https_free(h);
+        return NULL;
+    }
+    return h;
+}
+
+typedef struct { bool ok; int status; uint32_t ra; } call_t;
+
+/* One request; a JSON answer lands in s_resp. */
+static call_t call(orb_https_t *h, orb_https_method_t m, const char *path, const char *body,
+                   int blen, orb_https_sink_fn sink, void *ctx)
+{
+    call_t c = { 0 };
+    orb_https_result_t r;
+    memset(&r, 0, sizeof r);
+    s_resp_n = 0;
+    s_resp_over = false;
+    const esp_err_t e = orb_https_request(h, m, path, body, body ? (size_t)blen : 0,
+                                          sink ? sink : json_sink, ctx, &r);
+    c.status = r.status;
+    c.ok = r.status > 0;
+    c.ra = r.retry_after_s;
+    ESP_LOGI(TAG, "%s %s: %d (%s), %u B in %u ms%s", m == ORB_HTTPS_POST ? "POST" : "GET", path,
+             r.status, esp_err_to_name(e), (unsigned)r.bytes, (unsigned)r.total_ms,
+             r.reused ? ", kept connection" : "");
+    return c;
+}
+
+/* A session call, judged, waited and made again until it answers, the session ends, or the
+ * site unlinks the orb. ANSWER: *c holds the status. */
+static int session_call(orb_https_method_t m, const char *path, const char *body, int blen,
+                        orb_https_sink_fn sink, void *ctx, call_t *c)
+{
+    for (;;) {
+        if (!session_on()) return ORB_STUDIO_V_END;
+        *c = call(s_cli, m, path, body, blen, sink, ctx);
+        uint32_t wait = 0;
+        lock();
+        const int v = orb_studio_core_judge(&s_sm, c->ok, c->status, c->ra, esp_random(), &wait);
+        unlock();
+        if (v == ORB_STUDIO_V_UNLINK) unlink_now();
+        if (v != ORB_STUDIO_V_AGAIN) return v;
+        ESP_LOGI(TAG, "%s: waiting %u ms", path, (unsigned)wait);
+        if (!nap(wait)) return ORB_STUDIO_V_END;
+    }
+}
+
+/* POST /report. The answer is 204 (or 404 for a report the site already has: nothing to do). */
+static int report(const orb_studio_report_t *r)
+{
+    const int n = orb_studio_core_report_body(s_body, sizeof s_body, r);
+    if (n < 0) {
+        ESP_LOGW(TAG, "report: the body does not fit; not sent");
+        return ORB_STUDIO_V_ANSWER;
+    }
+    call_t c;
+    return session_call(ORB_HTTPS_POST, P_REPORT, s_body, n, NULL, NULL, &c);
+}
+
+/* ---- a download into the card (§9.4 step 3) ------------------------------------------------- */
+
+enum { DL_OK = 0, DL_DAMAGED, DL_BROKE, DL_GONE, DL_CARD, DL_END };
+
+typedef struct {
+    orb_https_t     *h;
+    bool             theme;          /* the store door; else the app door */
+    orb_theme_up_t  *tup;
+    orb_app_up_t    *aup;
+    orb_studio_dl_t  dl;
+    bool             is200, checked, card_err, declared_bad;
+    size_t           other;          /* a refusal's body bytes, read and dropped */
+} dl_ctx_t;
+
+static bool dl_sink(const char *buf, size_t len, void *ctx)
+{
+    dl_ctx_t *d = ctx;
+    if (!d->checked) {
+        d->checked = true;
+        d->is200 = orb_https_status(d->h) == 200;
+    }
+    if (!d->is200) {                     /* a refusal's body never reaches the card */
+        if (!buf) return true;
+        d->other += len;
+        return d->other <= ORB_STUDIO_ANSWER_MAX;
+    }
+    if (!buf) {
+        /* Not stopped here: a stop before any byte would make the client ask again. */
+        if (!orb_studio_dl_declared(&d->dl, (int64_t)len)) d->declared_bad = true;
+        return true;
+    }
+    if (d->declared_bad || !orb_studio_dl_feed(&d->dl, len)) return false;   /* more than size */
+    mbedtls_sha256_update(&s_sha, (const unsigned char *)buf, len);
+    const esp_err_t e = d->theme ? orb_theme_upload_data(d->tup, buf, len)
+                                 : orb_app_upload_data(d->aup, buf, len);
+    if (e != ESP_OK) { d->card_err = true; return false; }
+    return true;
+}
+
+static void dl_release(void)
+{
+    orb_net_copy_quiet(false);
+    orb_net_bulk_give();
+}
+
+/* The scratch deleted (nothing of it can be listed or loaded), the lane and the arc given back. */
+static void dl_cancel(dl_ctx_t *d)
+{
+    if (d->tup) orb_theme_upload_cancel(&d->tup);
+    if (d->aup) orb_app_upload_cancel(&d->aup);
+    dl_release();
+}
+
+/* GET path into the store door's or the app door's scratch, hashed as it lands. DL_OK: the
+ * whole file came and its hash is sha_hex, and the scratch is still open (the caller files it,
+ * then gives back the bulk lane and the copy arc with dl_release); anything else: the scratch is
+ * gone, nothing was filed, and the lane and the arc are already given back. Each try holds the
+ * lane (one body on the card at a time, the LAN doors' rule) and the arc only for its own
+ * transfer: a Retry-After wait never freezes the dial or shuts the LAN doors. */
+static int download(const char *path, uint32_t size, const char *sha_hex, bool theme, dl_ctx_t *d,
+                    const char **why)
+{
+    *why = NULL;
+    for (;;) {
+        memset(d, 0, sizeof *d);
+        d->h = s_cli;
+        d->theme = theme;
+        orb_studio_dl_begin(&d->dl, size);
+        if (!orb_net_bulk_take(5000)) {
+            *why = "the card is taken by an upload";
+            return DL_CARD;
+        }
+        const esp_err_t be = theme ? orb_theme_upload_begin(&d->tup) : orb_app_upload_begin(&d->aup);
+        if (be != ESP_OK) {
+            orb_net_bulk_give();
+            *why = be == ESP_ERR_NOT_FOUND ? "there is no card in the orb" : "the card is busy";
+            return DL_CARD;
+        }
+        orb_net_copy_quiet(true);
+        mbedtls_sha256_init(&s_sha);
+        mbedtls_sha256_starts(&s_sha, 0);
+        if (!session_on()) { mbedtls_sha256_free(&s_sha); dl_cancel(d); return DL_END; }
+        const call_t c = call(s_cli, ORB_HTTPS_GET, path, NULL, 0, dl_sink, d);
+        uint8_t digest[32];
+        mbedtls_sha256_finish(&s_sha, digest);
+        mbedtls_sha256_free(&s_sha);
+        uint32_t wait = 0;
+        lock();
+        const int v = orb_studio_core_judge(&s_sm, c.ok, c.status, c.ra, esp_random(), &wait);
+        unlock();
+        if (v != ORB_STUDIO_V_ANSWER) dl_cancel(d);    /* nothing of a refusal stays on the card */
+        if (v == ORB_STUDIO_V_UNLINK) unlink_now();
+        if (v == ORB_STUDIO_V_AGAIN) {
+            ESP_LOGI(TAG, "%s: waiting %u ms", path, (unsigned)wait);
+            if (nap(wait)) continue;                   /* the same call again, from the start */
+        }
+        if (v != ORB_STUDIO_V_ANSWER) return DL_END;
+        if (c.status == 404) { dl_cancel(d); return DL_GONE; }
+        if (c.status != 200) { dl_cancel(d); *why = "the site refused the download"; return DL_DAMAGED; }
+        if (d->card_err) { dl_cancel(d); *why = "the card refused the write"; return DL_DAMAGED; }
+        if (d->dl.over || d->declared_bad) { dl_cancel(d); *why = "the download was damaged"; return DL_DAMAGED; }
+        if (d->dl.got < size) {
+            /* fewer bytes: a body that broke off (the connection) — the caller retries once */
+            dl_cancel(d);
+            *why = "the download was damaged";
+            return DL_BROKE;
+        }
+        *why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);
+        if (*why) { dl_cancel(d); return DL_DAMAGED; }
+        return DL_OK;
+    }
+}
+
+/* Wait for the one worker to finish what was just posted. */
+static void job_wait(void)
+{
+    const int64_t t0 = now_us();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    while (orb_jobs_busy() && now_us() - t0 < (int64_t)ST_JOB_WAIT_MS * 1000)
+        vTaskDelay(pdMS_TO_TICKS(250));
+}
+
+/* ---- a delivery (§9.4) ----------------------------------------------------------------------- */
+
+static void delivered(const orb_studio_delivery_t *dv, const char *why)
+{
+    orb_studio_holds_t h;
+    holds_of(&h, true);
+    const orb_studio_report_t r = {
+        .dl_id = dv->id, .dl_ok = why == NULL, .dl_sentence = why,
+        .holds = h.n_themes >= 0 ? &h : NULL,
+    };
+    if (why) ESP_LOGW(TAG, "delivery %s failed: %s", dv->id, why);
+    else ESP_LOGI(TAG, "delivery %s installed", dv->id);
+    lock();
+    orb_studio_core_fetch_done(&s_sm, dv->id);
+    unlock();
+    (void)report(&r);
+}
+
+/* One delivery: false when the session ended under it. */
+static bool take_delivery(const orb_studio_delivery_t *dv)
+{
+    lock();
+    orb_studio_sm_delivery(&s_sm, now_us());        /* a delivery restarts the idle timer */
+    unlock();
+    if (!dv->takeable) { delivered(dv, "this orb can't take that kind of delivery"); return session_on(); }
+    uint64_t total = 0;
+    orb_sd_space(&total, NULL);
+    if (total == 0) {
+        delivered(dv, "there is no card in the orb");
+        return session_on();
+    }
+    if ((uint64_t)free_kb() * 1024u < (uint64_t)dv->size + ST_CARD_SPARE) {
+        delivered(dv, "not enough room on the card");
+        return session_on();
+    }
+    char path[sizeof P_DELIVERY + ORB_STUDIO_ID_MAX];
+    snprintf(path, sizeof path, "%s%s", P_DELIVERY, dv->id);
+    dl_ctx_t d;
+    const char *why = NULL;
+    const int got = download(path, dv->size, dv->sha256, true, &d, &why);
+    if (got != DL_OK) {
+        if (got == DL_END) return false;
+        if (got == DL_GONE) {                       /* not ours any more: nothing to report */
+            lock();
+            orb_studio_core_fetch_done(&s_sm, dv->id);
+            unlock();
+            return true;
+        }
+        if (got == DL_CARD) {
+            ESP_LOGI(TAG, "delivery %s: %s; at the next poll", dv->id, why);
+            return true;
+        }
+        if (got == DL_BROKE) {
+            lock();
+            const bool again = orb_studio_core_fetch_broke(&s_sm, dv->id);
+            unlock();
+            if (again) {
+                ESP_LOGW(TAG, "delivery %s broke off; fetched again at the next poll", dv->id);
+                return true;
+            }
+        }
+        delivered(dv, why);
+        return session_on();
+    }
+    /* The hash matched: now, and only now, the store door files and stores it, exactly as a
+     * hub send (the header and budget checks, the one-section rule, overwrite, the store job). */
+    const char *door = NULL;
+    char committed[ORB_THEME_HANDLE_MAX + 1] = "";
+    const esp_err_t ee = orb_theme_upload_end(&d.tup, dv->overwrite, &door, committed);
+    dl_release();
+    if (ee == ORB_THEME_UPLOAD_E_DUP) {
+        delivered(dv, "a different theme with that name is already on this orb");
+        return session_on();
+    }
+    if (ee != ESP_OK && ee != ORB_THEME_UPLOAD_KEPT) {
+        delivered(dv, door ? door : "not a valid theme file");
+        return session_on();
+    }
+    esp_err_t pe = orb_theme_post_bundle(committed);
+    for (int w = 0; pe == ESP_ERR_INVALID_STATE && w < 40; w++) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        pe = orb_theme_post_bundle(committed);
+    }
+    if (pe != ESP_OK) {
+        delivered(dv, "it is on the card, but the orb could not store it");
+        return session_on();
+    }
+    job_wait();
+    const bool refused = !strcmp(orb_theme_try_id(), committed) && orb_theme_try_why()[0];
+    delivered(dv, refused ? orb_theme_try_why() : NULL);
+    return session_on();
+}
+
+/* ---- the update prompt and the update (§9.5) --------------------------------------------------- */
+
+static void set_step(int x, int n)
+{
+    s_step_n = n;
+    s_step_x = x;
+}
+
+/* One app. Its result rides one report with what comes next — the next step, or at the run's
+ * end (a failure included) step null and the new holds — so a run of n apps costs the site's
+ * per-orb bucket 2n + 1 calls, not 3n + 2. False when the run stops (it failed, or the session
+ * ended). */
+static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
+{
+    set_step(x, n);
+    input_router_page_activity(NULL, false);       /* the carousel and the idle app hold still */
+    char path[sizeof P_APP + ORB_STUDIO_ID_MAX];
+    snprintf(path, sizeof path, "%s%s", P_APP, a->id);
+    const char *why = NULL;
+    bool ok = false;
+    {
+        dl_ctx_t d;
+        const int got = download(path, a->size, a->sha256, false, &d, &why);
+        if (got == DL_END) return false;
+        if (got == DL_GONE) why = "the site no longer offers this update";
+        if (got == DL_OK) {
+            /* The newer file replaces the card's copy of the same app (overwrite: a site update
+             * is always newer, ruling 56); then the installer, K1-3's signature check and all. */
+            const char *door = NULL;
+            const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
+            dl_release();
+            if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : "not a valid app file";
+        }
+        if (!why) {
+            input_router_page_activity(NULL, false);
+            const esp_err_t pe = orb_app_install_post(a->slug, true, NULL, 0);
+            if (pe != ESP_OK) {
+                why = "the orb is busy with another install";
+            } else {
+                job_wait();
+                const char *err = orb_app_install_try_error();
+                if (!strcmp(orb_app_install_try_stem(), a->slug) && err && err[0])
+                    why = orb_app_install_try_why()[0] ? orb_app_install_try_why() : err;
+                else ok = true;
+            }
+        }
+    }
+    const bool last = !ok || x == n;
+    orb_studio_holds_t h = { 0 };
+    if (last) holds_of(&h, true);
+    else set_step(x + 1, n);
+    const orb_studio_report_t res = { .app_slug = a->slug, .app_version = a->version, .app_ok = ok,
+                                      .app_sentence = why, .has_step = true,
+                                      .step_x = last ? 0 : x + 1, .step_n = last ? 0 : n,
+                                      .holds = last && h.n_themes >= 0 ? &h : NULL };
+    if (ok) ESP_LOGI(TAG, "update %d of %d: %s %s installed", x, n, a->slug, a->version);
+    else ESP_LOGW(TAG, "update %d of %d: %s %s failed: %s", x, n, a->slug, a->version, why);
+    if (report(&res) != ORB_STUDIO_V_ANSWER) return false;
+    return ok;
+}
+
+static void run_update(void)
+{
+    const int n = s_upd.n;
+    uint64_t need = 0;
+    for (int i = 0; i < n; i++) need += s_upd.a[i].size;
+    lock();
+    orb_studio_sm_pause(&s_sm, now_us());          /* the idle timer does not run meanwhile */
+    unlock();
+    if ((uint64_t)free_kb() * 1024u < need + ST_CARD_SPARE) {
+        const orb_studio_report_t r = { .app_slug = s_upd.a[0].slug, .app_version = s_upd.a[0].version,
+                                        .app_ok = false, .app_sentence = "not enough room on the card" };
+        (void)report(&r);
+    } else {
+        const orb_studio_report_t first = { .has_step = true, .step_x = 1, .step_n = n };
+        if (report(&first) == ORB_STUDIO_V_ANSWER)
+            for (int i = 0; i < n; i++)
+                if (!update_app(&s_upd.a[i], i + 1, n)) break;
+    }
+    set_step(0, 0);
+    lock();
+    orb_studio_sm_resume(&s_sm, now_us());
+    unlock();
+    /* A code app that was copied with the restart held back loads at the next boot: one restart
+     * for the whole run, and the session goes on after it (owed through RTC memory). */
+    const char *owed[1];
+    if (orb_app_install_owed(owed, 1) > 0) {
+        orb_studio_owe_session();
+        ESP_LOGI(TAG, "the updated apps load after a restart; the session goes on after it");
+        (void)orb_jobs_reboot_soon("site app update");
+    }
+}
+
+static void prompt(void)
+{
+    char body[ORB_CONFIRM_BODY_MAX + 1];
+    orb_studio_core_prompt(&s_upd, body, sizeof body);
+    if (!s_upd.n) return;                           /* a firmware alone: the row says it */
+    const orb_confirm_t a = orb_confirm_ask("UPDATES", body, ORB_CONFIRM_WAIT_MS);
+    if (a == ORB_CONFIRM_YES) {
+        ESP_LOGI(TAG, "update now: %d app%s", s_upd.n, s_upd.n == 1 ? "" : "s");
+        run_update();
+    } else if (a == ORB_CONFIRM_NO) {
+        /* Not now: the site leaves these versions out until a newer one exists or ask. */
+        const orb_studio_report_t r = { .has_declined = true,
+                                        .declined_fw = s_upd.fw ? s_upd.fw_version : NULL,
+                                        .declined_apps = s_upd.a, .n_declined = s_upd.n };
+        ESP_LOGI(TAG, "not now");
+        (void)report(&r);
+    } else {
+        ESP_LOGI(TAG, "the update prompt was not answered; asked again at the next session");
+    }
+}
+
+/* ---- the session (§9.2) ------------------------------------------------------------------------ */
+
+static void session_close(void)
+{
+    if (s_cli) {
+        orb_https_free(s_cli);
+        s_cli = NULL;
+    }
+    wipe(&s_link, sizeof s_link);
+    set_step(0, 0);
+}
+
+static void stop_for(int why)
+{
+    lock();
+    orb_studio_sm_stop(&s_sm, why);
+    unlock();
+}
+
+static void session_open(void)
+{
+    s_bad_logged = false;
+    if (!orb_claim_link_get(&s_link)) { stop_for(ORB_STUDIO_END_UNLINKED); return; }
+    if (!s_cli) s_cli = client_new(true);
+    if (!s_cli) {
+        ESP_LOGW(TAG, "studio mode: no memory for the connection");
+        stop_for(ORB_STUDIO_END_NETWORK);
+        return;
+    }
+    lock();
+    const bool ask = s_sm.ask;
+    unlock();
+    orb_studio_holds_t h;
+    holds_of(&h, false);
+    const int n = orb_studio_core_session_body(s_body, sizeof s_body, &h, ask);
+    if (n < 0) { stop_for(ORB_STUDIO_END_REFUSED); return; }
+    call_t c;
+    const int v = session_call(ORB_HTTPS_POST, P_SESSION, s_body, n, NULL, NULL, &c);
+    if (v != ORB_STUDIO_V_ANSWER) return;
+    if (c.status != 200) {
+        ESP_LOGW(TAG, "studio mode: the site refused the session (%d)", c.status);
+        stop_for(ORB_STUDIO_END_REFUSED);
+        return;
+    }
+    const int a = orb_studio_core_session(s_resp, s_resp_n, s_resp_over, ORB_APP_UPLOAD_MAX, &s_upd);
+    wipe(s_resp, sizeof s_resp);
+    lock();
+    orb_studio_sm_opened(&s_sm, now_us(), esp_random());
+    unlock();
+    ESP_LOGI(TAG, "studio mode: in session");
+    if (a == ORB_STUDIO_A_BAD) {
+        ESP_LOGW(TAG, "studio mode: the session answer broke a rule; no prompt this session");
+        s_bad_logged = true;
+        return;
+    }
+    if (s_upd.fw)
+        ESP_LOGI(TAG, "firmware %s is out; it needs the cable (/setup)", s_upd.fw_version);
+    prompt();
+}
+
+static void session_poll(void)
+{
+    call_t c;
+    const int v = session_call(ORB_HTTPS_GET, P_WORK, NULL, 0, NULL, NULL, &c);
+    if (v != ORB_STUDIO_V_ANSWER) return;
+    int a = ORB_STUDIO_A_NONE;
+    if (c.status == 200) a = orb_studio_core_work(s_resp, s_resp_n, s_resp_over, ORB_THEME_UPLOAD_MAX, &s_work);
+    else if (c.status != 204) a = ORB_STUDIO_A_BAD;
+    wipe(s_resp, sizeof s_resp);
+    if (a == ORB_STUDIO_A_END) {
+        ESP_LOGI(TAG, "studio mode: the owner ended the session on the site");
+        stop_for(ORB_STUDIO_END_SITE);
+        return;
+    }
+    if (a == ORB_STUDIO_A_BAD && !s_bad_logged) {
+        ESP_LOGW(TAG, "studio mode: a work answer broke a rule (%d); ignored whole", c.status);
+        s_bad_logged = true;
+    }
+    if (a == ORB_STUDIO_A_WORK)
+        for (int i = 0; i < s_work.n; i++)
+            if (!take_delivery(&s_work.d[i])) return;
+    lock();
+    orb_studio_sm_polled(&s_sm, now_us(), esp_random());
+    unlock();
+}
+
+static void session_step(void)
+{
+    lock();
+    const bool expired = orb_studio_sm_expire(&s_sm, now_us());
+    const int st = s_sm.state;
+    const bool due = orb_studio_sm_wait_ms(&s_sm, now_us()) == 0;
+    unlock();
+    if (expired) ESP_LOGI(TAG, "studio mode: 15 minutes with nothing sent; the session ends");
+    if (st == ORB_STUDIO_OFF || !due) return;
+    if (!s_hooks.leased || !s_hooks.leased()) {
+        /* no network: a transport failure, judged as one */
+        uint32_t wait = 0;
+        lock();
+        const int v = orb_studio_core_judge(&s_sm, false, 0, 0, 0, &wait);
+        if (v == ORB_STUDIO_V_AGAIN) s_sm.next_us = now_us() + (int64_t)wait * 1000;
+        unlock();
+        return;
+    }
+    if (st == ORB_STUDIO_OPENING) session_open();
+    else session_poll();
+}
+
+/* ---- the check-in (§9.6) ----------------------------------------------------------------------- */
+
+static const char *reset_word(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "poweron";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "wdt";
+    case ESP_RST_SW:       return "sw";
+    default:               return "other";
+    }
+}
+
+static void checkin(void)
+{
+    const int64_t now = now_us();
+    if (!s_checkin_on) { s_checkin_at = orb_studio_core_checkin_next(now, esp_random()); return; }
+    if (!s_hooks.leased || !s_hooks.leased() || !orb_claim_link_get(&s_link)) {
+        s_checkin_at = now + ST_CHECKIN_RETRY_US;
+        return;
+    }
+    orb_https_t *h = client_new(false);
+    if (!h) {
+        wipe(&s_link, sizeof s_link);
+        s_checkin_at = now + ST_CHECKIN_RETRY_US;
+        return;
+    }
+    orb_studio_holds_t hd;
+    holds_of(&hd, false);
+    const orb_studio_telemetry_t t = {
+        .on = s_telemetry_on,
+        .uptime_s = (uint32_t)(now / 1000000),
+        .resets = s_resets,
+        .last_reset = reset_word(),
+        .heap_min_kb = (uint32_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
+    };
+    const int n = orb_studio_core_checkin_body(s_body, sizeof s_body, &hd, &t);
+    /* One call. A wait the site asks for (429/503) or a transport failure moves the check-in
+     * that far on rather than holding the task, so a Studio Mode press is never queued behind
+     * it; the failure run (s_csm) lasts across those tries, and a third failure in a row gives
+     * the day up. */
+    if (s_csm.state == ORB_STUDIO_OFF) {
+        orb_studio_sm_init(&s_csm);
+        s_csm.state = ORB_STUDIO_POLLING;            /* the failure run alone */
+    }
+    const call_t c = n < 0 ? (call_t){ 0 } : call(h, ORB_HTTPS_POST, P_CHECKIN, s_body, n, NULL, NULL);
+    uint32_t wait = 0;
+    const int v = n < 0 ? ORB_STUDIO_V_END
+                        : orb_studio_core_judge(&s_csm, c.ok, c.status, c.ra, esp_random(), &wait);
+    if (v == ORB_STUDIO_V_AGAIN) {
+        orb_https_free(h);
+        wipe(s_resp, sizeof s_resp);
+        wipe(&s_link, sizeof s_link);
+        s_checkin_at = now_us() + (int64_t)wait * 1000;
+        return;
+    }
+    orb_studio_sm_stop(&s_csm, ORB_STUDIO_END_NONE);
+    orb_https_free(h);
+    if (v == ORB_STUDIO_V_UNLINK) {
+        unlink_now();
+    } else if (v == ORB_STUDIO_V_ANSWER && c.status == 200) {
+        if (orb_studio_core_checkin(s_resp, s_resp_n, s_resp_over, &s_cupd) == ORB_STUDIO_A_WORK) {
+            lock();
+            orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);
+            unlock();
+            ESP_LOGI(TAG, "check-in: %s", s_notice[0] ? s_notice : "nothing new");
+        } else {
+            ESP_LOGW(TAG, "check-in: the answer broke a rule; ignored");
+        }
+        s_pend_resets = true;                          /* counted from this check-in on */
+        if (s_hooks.post_nvs) (void)s_hooks.post_nvs();
+    }
+    wipe(s_resp, sizeof s_resp);
+    wipe(&s_link, sizeof s_link);
+    s_checkin_at = orb_studio_core_checkin_next(now_us(), esp_random());
+}
+
+/* ---- the task ----------------------------------------------------------------------------------- */
+
+static uint32_t idle_wait_ms(void)
+{
+    lock();
+    const bool on = s_sm.state != ORB_STUDIO_OFF;
+    uint32_t w = on ? orb_studio_sm_wait_ms(&s_sm, now_us()) : UINT32_MAX;
+    unlock();
+    if (!on && s_checkin_at) {
+        const int64_t left = s_checkin_at - now_us();
+        const uint32_t c = left <= 0 ? 0 : left / 1000 > 0x7fffffff ? 0x7fffffffu : (uint32_t)(left / 1000);
+        if (c < w) w = c;
+    }
+    return w;
+}
+
+static void studio_task(void *arg)
+{
+    (void)arg;
+    orb_tls_mem_psram_for_me();                     /* this task's TLS sessions live in PSRAM */
+    for (;;) {
+        const uint32_t w = idle_wait_ms();
+        if (w) ulTaskNotifyTake(pdTRUE, w == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(w) + 1);
+        if (s_owed && s_hooks.leased && s_hooks.leased()) {
+            s_owed = false;
+            (void)orb_studio_start(false);
+        }
+        if (session_on()) {
+            session_step();
+            if (!session_on()) {
+                session_close();
+                lock();
+                const int why = s_sm.why;
+                unlock();
+                ESP_LOGI(TAG, "studio mode: off (%d)", why);
+            }
+            continue;
+        }
+        session_close();
+        if (s_checkin_at && now_us() >= s_checkin_at) checkin();
+    }
+}
+
+static bool task_up(void)
+{
+    if (s_task) return true;
+    StackType_t *stk = heap_caps_malloc(ST_STACK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    StaticTask_t *tcb = heap_caps_calloc(1, sizeof *tcb, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (stk && tcb) s_task = xTaskCreateStatic(studio_task, "orbstudio", ST_STACK, NULL, ST_PRIO, stk, tcb);
+    if (!s_task) {
+        heap_caps_free(stk);
+        heap_caps_free(tcb);
+    }
+    return s_task != NULL;
+}
+
+/* ---- NVS ------------------------------------------------------------------------------------------ */
+
+static uint8_t nvs_u8(nvs_handle_t h, const char *k, uint8_t def)
+{
+    uint8_t v = def;
+    return nvs_get_u8(h, k, &v) == ESP_OK ? v : def;
+}
+
+/* A setting from the menu (LVGL task: internal stack, flash ok). */
+static void nvs_put_u8(const char *k, uint8_t v)
+{
+    nvs_handle_t h;
+    if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, k, v) == ESP_OK) (void)nvs_commit(h);
+    nvs_close(h);
+}
+
+void orb_studio_nvs_on_radio(void)
+{
+    if (s_pend_unlink) {
+        s_pend_unlink = false;
+        orb_claim_unlink_on_radio();
+    }
+    if (s_pend_resets) {
+        s_pend_resets = false;
+        s_resets = 0;
+        nvs_put_u8(ST_KEY_RESETS, 0);
+    }
+}
+
+/* ---- the doors the rest of the OS calls --------------------------------------------------------- */
+
+void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
+{
+    if (s_mu) return;
+    if (hooks) s_hooks = *hooks;
+    s_setup = setup_boot;
+    orb_studio_sm_init(&s_sm);
+    s_mu = xSemaphoreCreateMutexStatic(&s_mu_buf);
+    if (setup_boot) return;                          /* only the claim talks to the site there */
+    /* A session owed by the boot before this one (the claim's, or an update's restart): RTC
+     * memory, read once and cleared, and only after a restart this firmware asked for. */
+    if (s_rtc_owed == ST_OWED_MAGIC && esp_reset_reason() == ESP_RST_SW) s_owed = true;
+    s_rtc_owed = 0;
+    nvs_handle_t h;
+    if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        s_checkin_on = nvs_u8(h, ST_KEY_CHECKIN, 1) != 0;
+        s_telemetry_on = nvs_u8(h, ST_KEY_TELEMETRY, 0) != 0;
+        const uint8_t r = nvs_u8(h, ST_KEY_RESETS, 0);
+        s_resets = r < 255 ? r + 1 : 255;              /* this boot is a reset since the last */
+        if (nvs_set_u8(h, ST_KEY_RESETS, s_resets) == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+    }
+    s_checkin_at = orb_studio_core_checkin_first(now_us(), esp_random());
+    if (!task_up()) ESP_LOGE(TAG, "no memory for the studio task: no Studio Mode, no check-in");
+    ESP_LOGI(TAG, "check for updates: %s, telemetry: %s%s", s_checkin_on ? "on" : "off",
+             s_telemetry_on ? "on" : "off", s_owed ? "; a session is owed" : "");
+}
+
+void orb_studio_on_lease(void)
+{
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+void orb_studio_owe_session(void)
+{
+    s_rtc_owed = ST_OWED_MAGIC;
+    ESP_LOGI(TAG, "studio mode: one session is owed to the next boot");
+}
+
+bool orb_studio_start(bool ask)
+{
+    if (!s_mu || s_setup || !s_task || !orb_studio_linked()) return false;
+    lock();
+    const bool ok = orb_studio_sm_start(&s_sm, ask, now_us());
+    unlock();
+    if (ok) {
+        s_unlinked[0] = '\0';
+        ESP_LOGI(TAG, "studio mode: on%s", ask ? " (checking for updates)" : "");
+        xTaskNotifyGive(s_task);
+    }
+    return ok;
+}
+
+void orb_studio_stop(void)
+{
+    if (!s_mu) return;
+    stop_for(ORB_STUDIO_END_MENU);
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+bool orb_studio_on(void) { return s_mu && session_on(); }
+
+int orb_studio_left_s(void)
+{
+    if (!s_mu) return 0;
+    lock();
+    const int left = orb_studio_sm_left_s(&s_sm, now_us());
+    unlock();
+    return left;
+}
+
+bool orb_studio_step(int *x, int *n)
+{
+    const int nn = s_step_n, xx = s_step_x;
+    if (x) *x = xx;
+    if (n) *n = nn;
+    return nn > 0 && xx > 0;
+}
+
+void orb_studio_describe(char *out, unsigned outsz)
+{
+    if (!out || !outsz) return;
+    if (!s_mu || s_setup) { snprintf(out, outsz, "off - no network yet"); return; }
+    int x = 0, n = 0;
+    if (orb_studio_step(&x, &n)) { snprintf(out, outsz, "updating: step %d of %d", x, n); return; }
+    if (orb_studio_on()) {
+        const int left = orb_studio_left_s();
+        snprintf(out, outsz, "on - %d:%02d left", left / 60, left % 60);
+        return;
+    }
+    if (!orb_studio_linked()) {
+        if (s_unlinked[0]) snprintf(out, outsz, "not linked to %s", s_unlinked);
+        else snprintf(out, outsz, "not linked: set up at /setup");
+        return;
+    }
+    lock();
+    const int why = s_sm.why;
+    unlock();
+    snprintf(out, outsz, "%s", why == ORB_STUDIO_END_NETWORK ? "off - the site did not answer"
+                             : why == ORB_STUDIO_END_REFUSED ? "off - the site refused it"
+                             : "off - press to start");
+}
+
+bool orb_studio_checkin_enabled(void) { return s_checkin_on; }
+
+void orb_studio_set_checkin(bool on)
+{
+    s_checkin_on = on;
+    nvs_put_u8(ST_KEY_CHECKIN, on ? 1 : 0);
+}
+
+bool orb_studio_telemetry_enabled(void) { return s_telemetry_on; }
+
+void orb_studio_set_telemetry(bool on)
+{
+    s_telemetry_on = on;
+    nvs_put_u8(ST_KEY_TELEMETRY, on ? 1 : 0);
+}
+
+void orb_studio_notice(char *out, unsigned outsz)
+{
+    if (!out || !outsz) return;
+    out[0] = '\0';
+    if (!s_mu) return;
+    lock();
+    snprintf(out, outsz, "%s", s_notice);
+    unlock();
+}
+
+#else  /* !CONFIG_ORB_NET_ENABLE: no radio, no Studio Mode */
+
+void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot) { (void)hooks; (void)setup_boot; }
+void orb_studio_on_lease(void) {}
+void orb_studio_nvs_on_radio(void) {}
+void orb_studio_owe_session(void) {}
+bool orb_studio_start(bool ask) { (void)ask; return false; }
+void orb_studio_stop(void) {}
+bool orb_studio_on(void) { return false; }
+bool orb_studio_linked(void) { return false; }
+int  orb_studio_left_s(void) { return 0; }
+bool orb_studio_step(int *x, int *n) { if (x) *x = 0; if (n) *n = 0; return false; }
+void orb_studio_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
+bool orb_studio_checkin_enabled(void) { return false; }
+void orb_studio_set_checkin(bool on) { (void)on; }
+bool orb_studio_telemetry_enabled(void) { return false; }
+void orb_studio_set_telemetry(bool on) { (void)on; }
+void orb_studio_notice(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
+
+#endif

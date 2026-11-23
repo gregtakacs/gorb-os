@@ -616,6 +616,30 @@ static void orb_claim_usb_window(bool open) { g_usb_sets++; g_usb_until = open ?
 static int  orb_claim_usb_window_left_s(void) { return g_usb_until > g_usb_now ? (int)(g_usb_until - g_usb_now) : 0; }
 static void orb_claim_describe(char *out, unsigned outsz) { snprintf(out, outsz, "%s", g_usb_said); }
 
+/* O3 STUDIO MODE: Studio Mode's doors, kept as the module keeps them — a session on or off
+ * (only when linked), the two settings, the check-in's notice — so the walk below drives the
+ * page's every row. */
+static bool g_st_linked = true, g_st_on, g_st_ask, g_st_checkin = true, g_st_tel;
+static int  g_st_starts, g_st_stops;
+static char g_st_notice[64] = "";
+static bool orb_studio_on(void) { return g_st_on; }
+static bool orb_studio_start(bool ask)
+{
+    if (!g_st_linked || g_st_on) return false;
+    g_st_on = true; g_st_ask = ask; g_st_starts++;
+    return true;
+}
+static void orb_studio_stop(void) { g_st_on = false; g_st_stops++; }
+static void orb_studio_describe(char *out, unsigned outsz)
+{
+    snprintf(out, outsz, "%s", !g_st_linked ? "not linked: set up at /setup" : g_st_on ? "on - 15:00 left" : "off - press to start");
+}
+static bool orb_studio_checkin_enabled(void) { return g_st_checkin; }
+static void orb_studio_set_checkin(bool on) { g_st_checkin = on; }
+static bool orb_studio_telemetry_enabled(void) { return g_st_tel; }
+static void orb_studio_set_telemetry(bool on) { g_st_tel = on; }
+static void orb_studio_notice(char *out, unsigned outsz) { snprintf(out, outsz, "%s", g_st_notice); }
+
 /* FreeRTOS semaphore calls inside menu_view_service(): the lifted code must keep
  * its publish/take pair, so these are recorded rather than dropped — deleting the
  * mutex from the lift would silently test a different function. */
@@ -1149,13 +1173,15 @@ int main(void)
      * for the wrong reason the day the OS grows a row, and a suite that cries
      * wolf at a legitimate new row is a suite someone turns off. */
     const int OSN = top_os_rows(), EXIT = OSN;
-    ck("top page is the OS's seven rows, then exit — an app with options adds none",
-       OSN == 7 && page_rows() == 8);
-    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/SET UP OVER USB/exit",
+    /* O3 appended STUDIO MODE after SET UP OVER USB, last, so again no back_cur moved. */
+    ck("top page is the OS's eight rows, then exit — an app with options adds none",
+       OSN == 8 && page_rows() == 9);
+    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/SET UP OVER USB/STUDIO MODE/exit",
        !strcmp(rowline(0),"PAIRED") && !strcmp(rowline(1),"ABOUT") &&
        !strcmp(rowline(2),"DISPLAY") && !strcmp(rowline(3),"UNITS") &&
        !strcmp(rowline(4),"APPS") && !strcmp(rowline(5),"DEVELOPER") &&
-       !strcmp(rowline(6),"SET UP OVER USB") && !strcmp(rowline(EXIT),"exit"));
+       !strcmp(rowline(6),"SET UP OVER USB") && !strcmp(rowline(7),"STUDIO MODE") &&
+       !strcmp(rowline(EXIT),"exit"));
     /* UNITS (weather-plan §2.1): four knob-edited rows and back, each naming the
      * choice in force, and an edit's range is that quantity's choices. */
     { const page_t *spg = NULL; (void)spg;
@@ -1427,6 +1453,50 @@ int main(void)
     menu_view_set_armed(false);
     ck("the menu put away shuts the door", g_usb_until == 0);
     snprintf(g_usb_said, sizeof g_usb_said, "not linked to a site");
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
+
+    /* ---- O3 STUDIO MODE: the session, the two settings, the notice -------------------------
+     * docs/specs/o3-delivery-firmware.md: the first row turns Studio Mode on and off, the
+     * check for updates toggles, telemetry turns on only for a hand, and the notice row opens
+     * a session that asks for updates. */
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 7; s_busy = false; g_phys = true;
+    g_st_linked = true; g_st_on = false; g_st_checkin = true; g_st_tel = false; g_st_starts = g_st_stops = 0;
+    g_st_notice[0] = 0;
+    menu_view_apply_input(0, true);
+    ck("the STUDIO MODE row opens its page at the session row", s_pg == &s_pages[PG_STUDIO] && s_cur == 0);
+    ck("the page is the session, the two settings, the notice and back",
+       page_rows() == 5 && !strcmp(rowline(0), "off - press to start") &&
+       !strcmp(rowline(1), "check for updates: on") && !strcmp(rowline(2), "telemetry: off") &&
+       !strcmp(rowline(3), "check for updates now") && !strcmp(rowline(4), "<- back"));
+    ck("the page names itself", !strcmp(title_studio(), "STUDIO MODE") &&
+       !strcmp(page_hint(), "push: designs from the site reach this orb"));
+    menu_view_apply_input(0, true);
+    ck("a press turns Studio Mode on, not asking", g_st_on && !g_st_ask && g_st_starts == 1 &&
+       !strcmp(rowline(0), "on - 15:00 left"));
+    menu_view_apply_input(0, true);
+    ck("a second press turns it off", !g_st_on && g_st_stops == 1 && !strcmp(rowline(0), "off - press to start"));
+    s_cur = 1; menu_view_apply_input(0, true);
+    ck("the check for updates toggles off", !g_st_checkin && !strcmp(rowline(1), "check for updates: off"));
+    menu_view_apply_input(0, true);
+    ck("and on", g_st_checkin);
+    s_cur = 2; g_phys = false; menu_view_apply_input(0, true);
+    ck("an injected press never turns telemetry on", !g_st_tel);
+    g_phys = true; menu_view_apply_input(0, true);
+    ck("a hand turns telemetry on", g_st_tel && !strcmp(rowline(2), "telemetry: on"));
+    g_phys = false; menu_view_apply_input(0, true);
+    ck("any press turns it off", !g_st_tel);
+    g_phys = true;
+    snprintf(g_st_notice, sizeof g_st_notice, "weather v1.9.1 available");
+    ck("the check-in's notice shows on its row", !strcmp(rowline(3), "weather v1.9.1 available - update"));
+    s_cur = 3; menu_view_apply_input(0, true);
+    ck("its press opens a session that asks for updates", g_st_on && g_st_ask && g_st_starts == 2);
+    g_st_on = false; g_st_linked = false; s_cur = 0;
+    ck("not linked, the row says so", !strcmp(rowline(0), "not linked: set up at /setup"));
+    menu_view_apply_input(0, true);
+    ck("and a press starts nothing", !g_st_on && g_st_starts == 2);
+    s_cur = 4; menu_view_apply_input(0, true);
+    ck("back from STUDIO MODE lands on its top row", s_pg == &s_pages[PG_TOP] && s_cur == 7);
+    g_st_linked = true; g_st_notice[0] = 0;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
 
     /* ---- D19 and the themes, as an app's two sub-menus (2026-11-07) ----
@@ -3962,8 +4032,8 @@ def main():
           sorted(entry_ids) == sorted(["LANDING", "TOP", "APP", "DISPLAY", "CAPS",
                                        "APPS", "APPACT",
                                        "ABOUT", "SHARE", "UNITS", "GO", "PHONE",
-                                       "PAIR", "PAIRED", "RESET", "DEV", "USB"])
-          and len(entry_ids) == 17, ",".join(entry_ids))
+                                       "PAIR", "PAIRED", "RESET", "DEV", "USB", "STUDIO"])
+          and len(entry_ids) == 18, ",".join(entry_ids))
     # The ids land after PHONE and before the count, so every page number stored
     # before K2 keeps its meaning (the same rule the retired rows obey).
     enum_ids = re.findall(r"(PG_\w+)[, ]*\n",
@@ -3977,10 +4047,11 @@ def main():
     # meaning the page it meant then. The integration of K1 appends K1's confirm
     # card and DEVELOPER page after it, ahead of only the count.
     # O1-claim appends SET UP OVER USB after DEV, ahead of only the count, for the same reason.
-    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, O1's USB, then the count",
-          enum_ids[-5:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_USB", "PG_N"]
-          and enum_ids[-6] == "PG_PAIRED",
-          ",".join(enum_ids[-6:]))
+    # O3 appends STUDIO MODE after USB, ahead of only the count, for the same reason.
+    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, O1's USB, O3's STUDIO, then the count",
+          enum_ids[-6:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_USB", "PG_STUDIO", "PG_N"]
+          and enum_ids[-7] == "PG_PAIRED",
+          ",".join(enum_ids[-7:]))
     # A stored position into a card is a cursor into an ask that ended while the orb
     # was off the shelf, so neither card may be restored into.
     check("neither card is a page a stored position can restore into",
@@ -4070,8 +4141,8 @@ def main():
     # its row: it opens on a QR code for the orb's own page.
     # 2026-11-07: PERMISSIONS went into APPS (one page per app), and UNITS moved
     # above it, so every back_cur below was re-read against this order.
-    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, SET UP OVER USB",
-          labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER", "SET UP OVER USB"],
+    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, SET UP OVER USB, STUDIO MODE",
+          labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER", "SET UP OVER USB", "STUDIO MODE"],
           ",".join(labels))
     # K1-4: DEVELOPER is the last row of the OS run, after APPS, and its page
     # says its own parent row. It is deliberately absent from pos_restorable:

@@ -3,13 +3,16 @@
 <title>Flights bake check</title>
 <!-- Staged by bake_check.py beside the runtime's baker and fonts: bakes every preset (and
      the variants named in VARIANTS) through flights-bake.js and prints each theme as one
-     "B64 <name> <ms> <card slot> <arm period> <map 0|1> <base64>" line in #out for the driver to check. -->
+     "B64 <name> <ms> <card slot> <arm period> <map 0|1> <base64>" line in #out for the driver to check,
+     after an "ARM <name> <json>" line: the arm's sprite and price (f1-arms-design §6), and for a
+     picture arm the texel its pivot names and the price estimate4 puts on the bytes. -->
 <link rel="stylesheet" href="fonts.css">
 <script src="orbtheme-baker.js"></script>
 <script src="orbmap.js"></script>
 <script src="flights-art.js"></script>
 <script src="flights-map.js"></script>
 <script src="flights-bake.js"></script>
+<script src="arm-pictures.js"></script>
 <pre id="out"></pre>
 <script>
 (async function () {
@@ -62,6 +65,37 @@
   VARIANTS['blank'] = () => B.preset('blank');
   VARIANTS['blank-arm-over'] = () => { const d = B.preset('blank'); d.arm.layer = 'over'; d.planes.colour = true; return d; };
   VARIANTS['blank-saved-before-fields'] = () => { const d = B.preset('blank'); delete d.arm.layer; delete d.planes.heading; return B.complete(d); };
+  // F1 (f1-arms-design §8): the picture arm and the schema-3 numbers on a drawn one
+  const P = window.ArmPictures, SW = P.sweep960(), GH = P.gearHand(), JH = P.jpegHand();
+  const picArm = (d, pic, more) => { d.arm = Object.assign(B.armOf('picture', d.arm.period), { picture: Object.assign(B.pictureOf(), pic) }, more || {}); return d; };
+  VARIANTS['picture-sweep-960'] = (d) => picArm(d, { image: SW.url, pivot: SW.pivot });
+  const SB = P.sweep960(2000);   // drawn at 1024 on the bake's side; its pivot is still its own px
+  VARIANTS['picture-sweep-2000'] = (d) => picArm(d, { image: SB.url, pivot: SB.pivot });
+  VARIANTS['picture-gear-hub-shadow'] = () => { const d = picArm(B.preset('brass'), { image: GH.url, pivot: GH.pivot }, { layer: 'over', shadow: { on: true, opacity: 0.7, blur: 3 } });
+    d.arm.hub = Object.assign(B.hubOf('#E8C46A'), { on: true, size: 7, glow: 6, glowColour: '#FFE7A6' }); return d; };
+  VARIANTS['picture-jpeg-cut-tail'] = () => picArm(B.preset('paper'), { image: JH.url, cut: 'white' }, { tail: 30, tailColour: '#C2187A', strength: 0.6 });
+  VARIANTS['picture-turned-zoomed'] = (d) => picArm(d, { image: GH.url, pivot: GH.pivot, turn: 90, zoom: 0.6 }, { period: 4 });
+  VARIANTS['drawn-hub-strength-width'] = (d) => { d.arm.tail = 40; d.arm.strength = 0.8; d.arm.width = 5; d.arm.length = 1.2;
+    d.arm.hub = Object.assign(B.hubOf('#D8FFE8'), { on: true, size: 5, glow: 8 }); return d; };
+  VARIANTS['schema-2-migrated'] = (d) => { ['strength', 'width', 'picture', 'hub'].forEach((k) => delete d.arm[k]); return B.upgrade2(d); };
+  // refused, by design: a picture arm with no picture yet
+  const REFUSED = { 'picture-none-yet': /arm picture/ };
+  VARIANTS['picture-none-yet'] = (d) => picArm(d, {});
+  // the arm's row as baked: its box, pivot and price; a picture's pivot texel; estimate4's price
+  const armLine = async (name, d, r) => {
+    const sec = window.GorbBake.verifyBundle3(r.bytes).sections[0], els = sec.blob.elements;
+    const e = els.filter((x) => x['class'] === window.GorbBake.classId('aux') && (x.slot & 0xffff) === 0)[0];
+    const o = { x: e.x, y: e.y, w: e.w, h: e.h, px: e.pivot_x, py: e.pivot_y, fps: r.armCost.fps, ms: r.armCost.ms, ok: r.armCost.ok,
+      kpx: r.armCost.restored_kpx, pic: d.arm.kind === 'picture' };
+    // estimate4 prices a seconds sweep (60 s a turn); the arm's own model at 60 s beside it
+    const art = await B.armArt(d), px = art.c.getContext('2d').getImageData(0, 0, art.c.width, art.c.height).data, al = new Uint8Array(px.length / 4);
+    for (let i = 0; i < al.length; i++) al[i] = px[i * 4 + 3];
+    const mine60 = B.armCostOf(al, art.c.width, art.c.height, art.pivot, 60, B.SWEEP_FPS, B.armSmooth(d), window.GorbBake);
+    o.smooth = !!(e.flags & window.GorbBake.EF_SMOOTH);
+    const e4 = window.GorbBake.estimate4(sec), at20 = (e4.options || []).filter((x) => x.fps === 20)[0];
+    o.mine60 = mine60.plans[0].ms; o.est4 = at20 && at20.frame_ms != null ? at20.frame_ms : null;
+    say('ARM ' + name + ' ' + JSON.stringify(o));
+  };
   const jobs = (B.STARTS || B.PRESETS).map((f) => [f, B.preset(f)]);
   for (const k in VARIANTS) jobs.push([k, VARIANTS[k](B.preset('modern'))]);
   for (const [name, d] of jobs) {
@@ -69,9 +103,11 @@
       const t0 = performance.now();
       const doc = new TextEncoder().encode(JSON.stringify(Object.assign({ format: 'wc-design', schema: B.SCHEMA, app: 'flights' }, APPV ? { appVersion: APPV } : {}, { design: d })));
       const r = await B.bake(d, { design: doc });
+      await armLine(name, d, r);
       say('B64 ' + name + ' ' + Math.round(performance.now() - t0) + ' ' + (d.frames.card.place === 'auto' ? B.CARD_CLEAR_SLOT : B.CARD_SLOT) + ' ' + B.period(d) + ' ' + (d.map && d.map.on ? 1 : 0) + ' ' + b64(r.bytes));
     } catch (e) {
-      say('ERR ' + name + ' ' + (e && e.message ? e.message : e));
+      const why = e && e.message ? e.message : String(e);
+      say((REFUSED[name] && REFUSED[name].test(why) ? 'REFUSED ' : 'ERR ') + name + ' ' + why);
     }
   }
   say('DONE');

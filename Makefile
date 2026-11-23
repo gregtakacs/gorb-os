@@ -124,6 +124,9 @@ check-editor:
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
 	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js --scramble
+	@# the flights arm (f1-arms-design §8): schema 3's migration, the arm every schema-2 design drew,
+	@# the picture's fit and pivot, the frame-cost estimate, and the Arm step's words
+	cd apps/flights/editor/_selftest && $(NODE) headless-arm.test.js
 	@# the clock's formatter written down: the vectors tools/host_clock_text_test.py holds the app to
 	cd apps/clock/editor/_selftest && $(NODE) make_text_vectors.js --check
 	@# the orb bench steps' designs (docs/specs/clock-text-design.md, clock-bench-prototypes.md)

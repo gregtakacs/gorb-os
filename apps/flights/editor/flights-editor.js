@@ -43,6 +43,9 @@
     if (!x.scope.ticks || !x.scope.labels || !x.scope.rings || !x.scope.home || !x.scope.cross || !x.scope.lubber) return 'that design’s scope is missing a part';
     if (x.planes.family !== 'custom' && !A().families[x.planes.family]) return 'that design names a plane family this editor does not carry (' + x.planes.family + ')';
     if (!B.ARMS.some(function (a) { return a[0] === x.arm.kind; })) return 'that design names an arm this editor does not carry';
+    if (x.arm.picture != null && typeof x.arm.picture !== 'object') return FW('flights.arm.check-picture');
+    if (x.arm.picture && x.arm.picture.image != null && (typeof x.arm.picture.image !== 'string' || !/^data:image\//.test(x.arm.picture.image))) return FW('flights.arm.check-picture');
+    if (x.arm.picture && x.arm.picture.pivot != null && !(Array.isArray(x.arm.picture.pivot) && x.arm.picture.pivot.length === 2 && x.arm.picture.pivot.every(function (v) { return isFinite(+v); }))) return FW('flights.arm.check-pivot');
     if (!Array.isArray(x.planes.bands) || x.planes.bands.length !== 7) return 'that design’s planes are not seven altitude bands';
     if (!x.frames.card) return 'that design has no info card';
     return null;
@@ -114,7 +117,7 @@
   }
   function partsOf(d, c) {
     var plate = c.part('plate', JSON.stringify(d.scope), function () { return B.plateCanvas(d); });
-    var arm = c.part('arm', JSON.stringify(d.arm) + d.scope.face, async function () { var a = B.arm(d); return { c: await B.rast(a.svg, a.size[0], a.size[1]), piv: a.pivot }; });
+    var arm = c.part('arm', armKey(d) + d.scope.face, async function () { var a = await B.armArt(d); return { c: a.c, piv: a.pivot }; });
     var planes = c.part('planes', JSON.stringify(d.planes), async function () {
       var mk = B.markers(d);
       return { frames: await B.planeFrames(d), px: B.planeBox(d),
@@ -235,6 +238,165 @@
       if (st) st.dy = cb.clear && sel ? cardDy(cb.box, sel[0], sel[1], st.dy || 0) : 0;
       drawWords(x, d, parts.words, mode, st ? st.dy : 0);
     }
+  }
+
+  /* ---- the Arm step (f1-arms-design §3): every word from the flights words file ---- */
+  var FW = function (key, vars) {
+    var S = root.OrbStudio;
+    return S && typeof S.words === 'function' ? S.words('flights')(key, vars) : key;
+  };
+  var FWh = function (key) {
+    var S = root.OrbStudio;
+    return S && typeof S.words === 'function' ? S.words('flights').hint(key) : '';
+  };
+  // a row's label as the kit takes it: its key, its text, its hint as the row's tip
+  var FWL = function (key) {
+    var S = root.OrbStudio;
+    return S && typeof S.words === 'function' ? S.words('flights').label(key) : key;
+  };
+  // the arm's part key: its picture by length and tail, not its whole data URL, every frame
+  function armKey(d) {
+    return JSON.stringify(d.arm, function (k, v) { return k === 'image' && typeof v === 'string' ? v.length + ':' + v.slice(-48) : v; });
+  }
+  // what the arm measures and costs: the bake's own functions on the sprite it ships, worked out
+  // off the frame a quarter second after the arm last changed (a slider drags through many),
+  // into the editor's ui as {key, fit, cost}. Until it lands the last answer stands.
+  function armMeasure(c) {
+    var d = c.d, key = armKey(d) + '|' + d.scope.face, M = c.ui && c.ui.armM;
+    if (M && M.key === key) return M;
+    if (armMeasure.want !== key) {
+      armMeasure.want = key;
+      clearTimeout(armMeasure.timer);
+      armMeasure.timer = setTimeout(async function () {
+        if (armMeasure.want !== key) return;
+        var fit = null, cost = null;
+        try { fit = d.arm.kind === 'picture' ? await B.armPictureFit(d) : null; } catch (e) { fit = null; }
+        try { cost = d.arm.kind === 'none' ? null : await B.armCost(d); } catch (e) { cost = null; }
+        if (armMeasure.want === key && c.setUi) c.setUi({ armM: { key: key, fit: fit, cost: cost } });
+      }, 250);
+    }
+    return M || null;
+  }
+  // the pivot's thumbnail: the picture fitted into the canvas on a checker, the pivot a cross
+  function pivotThumb(el, d, fit) {
+    if (!el || !fit) return;
+    B.pictureSource(d.arm.picture).then(function (src) {
+      if (!src) return;
+      var x = el.getContext('2d'), W = el.width, s = Math.min((W - 8) / src.w, (W - 8) / src.h), ox = (W - src.w * s) / 2, oy = (W - src.h * s) / 2;
+      x.clearRect(0, 0, W, W);
+      for (var i = 0; i < W; i += 8) for (var j = 0; j < W; j += 8) { x.fillStyle = (i + j) % 16 ? '#2A2D33' : '#3A3E46'; x.fillRect(i, j, 8, 8); }
+      x.imageSmoothingQuality = 'high'; x.drawImage(src.c, ox, oy, src.w * s, src.h * s);
+      var px = ox + fit.pivot[0] * src.q * s, py = oy + fit.pivot[1] * src.q * s;
+      x.lineWidth = 3; x.strokeStyle = '#000';
+      x.beginPath(); x.moveTo(px - 9, py); x.lineTo(px + 9, py); x.moveTo(px, py - 9); x.lineTo(px, py + 9); x.stroke();
+      x.lineWidth = 1.5; x.strokeStyle = '#FF3B6B';
+      x.beginPath(); x.moveTo(px - 8, py); x.lineTo(px + 8, py); x.moveTo(px, py - 8); x.lineTo(px, py + 8); x.stroke();
+      el._map = { s: s * src.q, ox: ox, oy: oy, w: src.w0, h: src.h0 };   // the picture's own px
+    });
+  }
+  function armFields(c, F, h) {
+    var a = A(), d = c.d, K = c.K, upd = c.upd, setD = c.set, m = d.arm, opt = h.opt, C = h.C, num = h.num, pct = h.pct;
+    var p = m.picture || B.pictureOf(), pic = m.kind === 'picture', drawn = !pic && m.kind !== 'none';
+    var px = function (v) { return FW('flights.arm.px', { n: v }); };
+    var deg = function (v) { return FW('flights.arm.degrees', { n: v }); };
+    var chips = function (list) {
+      return K.mk({ label: ' ', isChips: true, opts: list.map(function (o) { return { label: o[0], bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: o[1] }; }) });
+    };
+    F.push(K.H(FW('flights.arm.head')));
+    F.push(K.Ch(FWL('flights.arm.style'), m.kind, opt(B.ARMS.map(function (r) { return [r[0], FW('flights.arm.kind.' + r[0])]; })), function (v) {
+      setD(function (o) {
+        var n = clone(o), was = o.arm;
+        n.arm = Object.assign(B.armOf(v, was.period), { length: was.length, layer: was.layer, shadow: was.shadow,
+          picture: was.picture || B.pictureOf(), hub: was.hub || B.hubOf(was.colour) });
+        return n;
+      });
+    }));
+    if (m.kind === 'none') return;
+    var M = armMeasure(c), fit = M && M.fit, cost = M && M.cost;
+    F.push(num(FWL('flights.arm.one-turn'), 'arm.period', B.PERIOD_MIN, B.PERIOD_MAX, 1, function (v) { return FW('flights.arm.seconds', { n: v }); }));
+    var reach = pic ? (fit ? fit.reach : 0) : a.ring_r * (+m.length || 1);
+    var jump = Math.round(2 * Math.PI * reach / (B.period(d) * B.SWEEP_FPS));
+    if (reach) F.push(K.Nt('', FW('flights.arm.jump-note', { jump: jump, fps: B.SWEEP_FPS })));
+    F.push(h.pick(FWL('flights.arm.depth'), 'arm.layer', [['under', FW('flights.arm.under')], ['over', FW('flights.arm.over')]]));
+    F.push(K.Nt('', FW('flights.arm.depth-note')));
+    if (drawn) {
+      F.push(K.Rg(FWL('flights.arm.length'), +m.length || 1, B.LENGTH_MIN, B.LENGTH_MAX, 0.01, function (nv) { upd('arm.length', nv); }, pct(+m.length || 1)));
+      F.push(C(FWL(m.kind === 'pointer' ? 'flights.arm.metal' : m.kind === 'needle' ? 'flights.arm.blade' : 'flights.arm.colour'), 'arm.colour'));
+      if (m.kind === 'wedge' || m.kind === 'needle') F.push(C(FWL(m.kind === 'needle' ? 'flights.arm.tip' : 'flights.arm.lead-line'), 'arm.lead'));
+      if (m.kind === 'wedge' || m.kind === 'line') F.push(num(FWL('flights.arm.line-width'), 'arm.width', 1, 12, 0.5, px));
+    }
+    if (pic) {
+      F.push(K.H(FW('flights.arm.picture-head')));
+      F.push(K.Fi(FWL('flights.arm.picture'), function (e) {
+        var f = e.target.files && e.target.files[0]; if (!f) return;
+        readPicture(f, B.PIC_MAX).then(function (v) {
+          setD(function (o) { var n = clone(o); n.arm.picture = Object.assign(B.pictureOf(), { image: v }); return n; });
+        }, function (er) { c.say(FW('flights.arm.not-read', { why: er.message })); });
+      }, p.image ? (fit ? fit.w + ' × ' + fit.h : '…') : FW('flights.arm.picture-none'), null, function (pk) {
+        setD(function (o) { var n = clone(o); n.arm.picture = Object.assign(B.pictureOf(), { image: pk.url }); return n; });
+      }));
+      if (!p.image) F.push(K.Nt('', FW('flights.arm.picture-hint')));
+      else {
+        if (fit) F.push(K.Nt('', FW('flights.arm.picture-note', { w: fit.w, h: fit.h, sw: Math.round(fit.w * fit.scale), sh: Math.round(fit.h * fit.scale),
+          reach: Math.round(fit.reach), ring: a.ring_r })));
+        var setPivot = function (e) {
+          var el = e.currentTarget, mp = el && el._map; if (!mp) return;
+          var r = el.getBoundingClientRect(), k = el.width / r.width;
+          var x = ((e.clientX - r.left) * k - mp.ox) / mp.s, y = ((e.clientY - r.top) * k - mp.oy) / mp.s;
+          upd('arm.picture.pivot', [Math.round(Math.max(0, Math.min(mp.w, x))), Math.round(Math.max(0, Math.min(mp.h, y)))]);
+        };
+        F.push(K.Cv(FWL('flights.arm.pivot'), function (el) { pivotThumb(el, d, fit); }, 112, 96, setPivot,
+          function (e) { if (e.buttons & 1) setPivot(e); }, FWh('flights.arm.pivot')));
+        F.push(K.Nt('', FW('flights.arm.pivot-note')));
+        if (fit) F.push(K.Rd('', FW(fit.auto ? 'flights.arm.pivot-found' : 'flights.arm.pivot-at', { x: Math.round(fit.pivot[0]), y: Math.round(fit.pivot[1]) })));
+        F.push(chips([
+          [FW('flights.arm.pivot-centre'), function () { if (fit) upd('arm.picture.pivot', [Math.round(fit.w / 2), Math.round(fit.h / 2)]); }],
+          [FW('flights.arm.pivot-foot'), function () { if (fit) upd('arm.picture.pivot', [Math.round(fit.w / 2), fit.h]); }],
+          [FW('flights.arm.pivot-find'), function () { upd('arm.picture.pivot', null); }]]));
+        var turn = +p.turn || 0, turnBy = function (k) { return function () { upd('arm.picture.turn', ((Math.round(turn + k) % 360) + 360) % 360); }; };
+        F.push(K.Rg(FWL('flights.arm.facing'), turn, 0, 359, 1, function (nv) { upd('arm.picture.turn', nv); }, deg(turn)));
+        F.push(chips([['−15°', turnBy(-15)], ['+15°', turnBy(15)], [FW('flights.arm.facing-12'), function () { upd('arm.picture.turn', 0); }]]));
+        var zoom = p.zoom == null ? 1 : +p.zoom;
+        F.push(K.Rg(FWL('flights.arm.size'), zoom, B.ZOOM_MIN, B.ZOOM_MAX, 0.01, function (nv) { upd('arm.picture.zoom', nv); }, FW('flights.arm.zoom', { n: zoom.toFixed(2) })));
+        F.push(chips([[FW('flights.arm.fit-ring'), function () {
+          if (fit) upd('arm.picture.zoom', +Math.max(B.ZOOM_MIN, Math.min(B.ZOOM_MAX, fit.ringZoom)).toFixed(3));
+        }], [FW('flights.arm.drawn-again'), function () {
+          setD(function (o) { var n = clone(o), was = o.arm; n.arm = Object.assign(B.armOf('line', was.period), { length: was.length, layer: was.layer, shadow: was.shadow, hub: was.hub || B.hubOf(was.colour) }); return n; });
+        }]]));
+        F.push(K.Ch(FWL('flights.arm.cut'), p.cut || 'none', opt(B.CUTS.map(function (k) { return [k, FW('flights.arm.cut.' + k)]; })), function (v) { upd('arm.picture.cut', v); }));
+      }
+    }
+    F.push(K.H(FW(pic ? 'flights.arm.tail-only-head' : 'flights.arm.tail-head')));
+    F.push(num(FWL('flights.arm.tail'), 'arm.tail', 0, 90, 1, function (v) { return v ? deg(v) : FW('flights.arm.none'); }));
+    if (m.tail) {
+      F.push(C(FWL('flights.arm.tail-colour'), 'arm.tailColour'));
+      F.push(K.Rg(FWL('flights.arm.tail-strength'), m.strength == null ? B.STRENGTH : +m.strength, 0.1, 1, 0.01, function (nv) { upd('arm.strength', nv); }, pct(m.strength == null ? B.STRENGTH : +m.strength)));
+    }
+    if (drawn) {
+      F.push(num(FWL('flights.arm.halo'), 'arm.halo', 0, 10, 0.5, function (v) { return v ? px(v) : FW('flights.arm.none'); }));
+      F.push(K.Nt('', FW('flights.arm.halo-note')));
+    }
+    var hub = m.hub || B.hubOf(m.colour);
+    F.push(K.H(FW('flights.arm.hub-head')));
+    F.push(K.Ch(FWL('flights.arm.hub'), hub.on ? 'on' : 'off', opt([['on', FW('flights.arm.hub-on')], ['off', FW('flights.arm.hub-off')]]), function (v) {
+      setD(function (o) { var n = clone(o); n.arm.hub = Object.assign(B.hubOf(o.arm.colour), o.arm.hub || {}, { on: v === 'on' }); return n; });
+    }));
+    if (hub.on) {
+      F.push(C(FWL('flights.arm.hub-colour'), 'arm.hub.colour'));
+      F.push(num(FWL('flights.arm.hub-size'), 'arm.hub.size', 1, 40, 0.5, px));
+      F.push(num(FWL('flights.arm.hub-glow'), 'arm.hub.glow', 0, 30, 0.5, function (v) { return v ? px(v) : FW('flights.arm.none'); }));
+      if (+hub.glow) F.push(C(FWL('flights.arm.hub-glow-colour'), 'arm.hub.glowColour'));
+    }
+    F.push(K.H(FW('flights.arm.shadow-head')));
+    F.push(h.onOff(FWL('flights.arm.shadow'), 'arm.shadow.on', FW('flights.arm.shadow-on'), FW('flights.arm.shadow-off')));
+    if (m.shadow && m.shadow.on) {
+      F.push(num(FWL('flights.arm.softness'), 'arm.shadow.blur', 0.5, 6, 0.5, px));
+      F.push(num(FWL('flights.arm.strength'), 'arm.shadow.opacity', 0.1, 1, 0.05, pct));
+    }
+    F.push(K.Nt('', FW('flights.arm.baked-note')));
+    F.push(K.Rd(FWL('flights.arm.cost'), !cost ? FW('flights.arm.cost-measuring')
+      : cost.fps >= B.SWEEP_FPS ? FW('flights.arm.cost-fps', { fps: cost.fps }) : FW('flights.arm.cost-slow', { fps: cost.fps, want: B.SWEEP_FPS }),
+      cost ? FW('flights.arm.cost-why', { kpx: cost.restored_kpx, walk: cost.walk_kpx, ms: cost.ms }) : ''));
   }
 
   /* ---- the fields of each step ---- */
@@ -402,33 +564,7 @@
         fields.push(K.Nt('', home ? 'The preview is your own home map, ' + home.name + ', drawn the way the orb draws it.' : 'Open this editor from the hub, with home set on the Orb tab, to preview the map on your own home.'));
       }
     } else if (step === 'arm') {
-      var m = d.arm;
-      fields.push(K.H('Radar arm'));
-      fields.push(K.Ch('Style', m.kind, opt(B.ARMS), function (v) {
-        setD(function (o) { var n = clone(o); n.arm = Object.assign(B.armOf(v, o.arm.period), { length: o.arm.length, layer: o.arm.layer, shadow: o.arm.shadow }); return n; });
-      }));
-      if (m.kind !== 'none') {
-        fields.push(num('One turn', 'arm.period', B.PERIOD_MIN, B.PERIOD_MAX, 1, function (v) { return v + ' s'; }));
-        var jump = Math.round(2 * Math.PI * a.ring_r * m.length / (B.period(d) * B.SWEEP_FPS));
-        fields.push(K.Nt('', 'Its tip jumps ' + jump + ' px a frame at ' + B.SWEEP_FPS + ' fps: a far jump tears; a slower turn, a tail or a halo smooths it.'));
-        fields.push(pick('Depth', 'arm.layer', [['under', 'Under the planes'], ['over', 'Over the planes']]));
-        fields.push(K.Nt('', 'Under the planes, they pass over the arm; over them, the arm sweeps across the planes and stays under the selection and emergency rings and the words. The orb draws it the same way.'));
-        fields.push(num('Length', 'arm.length', 0.5, 1, 0.01, pct));
-        fields.push(C(m.kind === 'pointer' ? 'Metal' : m.kind === 'needle' ? 'Blade' : 'Colour', 'arm.colour'));
-        if (m.kind === 'wedge' || m.kind === 'needle') fields.push(C(m.kind === 'needle' ? 'Tip' : 'Lead line', 'arm.lead'));
-        fields.push(K.H('Tail and halo'));
-        fields.push(num('Tail', 'arm.tail', 0, 90, 1, function (v) { return v ? v + '°' : 'none'; }));
-        if (m.tail) fields.push(C('Tail colour', 'arm.tailColour'));
-        fields.push(num('Halo', 'arm.halo', 0, 10, 0.5, function (v) { return v ? v + ' px' : 'none'; }));
-        fields.push(K.Nt('', 'The halo is a soft glow of the arm’s colour along its blade, as wide as the slider: it blurs the step between frames.'));
-        fields.push(K.H('Shadow'));
-        fields.push(onOff('Shadow', 'arm.shadow.on', 'Under it', 'None'));
-        if (m.shadow && m.shadow.on) {
-          fields.push(num('Softness', 'arm.shadow.blur', 0.5, 6, 0.5, function (v) { return v + ' px'; }));
-          fields.push(num('Strength', 'arm.shadow.opacity', 0.1, 1, 0.05, pct));
-        }
-        fields.push(K.Nt('', 'Tail, halo and shadow are baked into the arm’s picture: no extra drawing, only a few px more area to blend each frame.'));
-      }
+      armFields(c, fields, { C: C, onOff: onOff, num: num, pick: pick, pct: pct, opt: opt });
     } else if (step === 'planes') {
       var p = d.planes, custom = p.family === 'custom';
       fields.push(K.H('Planes'));
@@ -569,7 +705,8 @@
 
   var app = {
     slug: 'flights', title: 'Flights', schema: B.SCHEMA,
-    migrate: { 1: function (o) { o.design = B.upgrade1(o.design); return o; } },
+    // schema 1 -> 2 (the background's numbers), 2 -> 3 (the arm's picture, hub, strength, width)
+    migrate: { 1: function (o) { o.design = B.upgrade1(o.design); return o; }, 2: function (o) { o.design = B.upgrade2(o.design); return o; } },
     check: checkDesign, complete: B.complete,
     blank: { note: 'Plain greys, nothing preset', make: function () { return B.preset('blank'); } },
     templates: B.STARTS.map(function (k) {
@@ -583,7 +720,7 @@
     parts: [
       { id: 'scope', label: 'Scope', icon: '◎', note: function (d) { return B.GROUND_TITLES[d.scope.ground]; } },
       { id: 'map', label: 'Map', icon: '▦', note: function (d) { return d.map && d.map.on ? (M.LOOKS.find(function (l) { return l[0] === d.map.look; }) || [0, ''])[1] : 'none'; } },
-      { id: 'arm', label: 'Arm', icon: '◜', note: function (d) { return d.arm.kind === 'none' ? 'none' : d.arm.kind + ' · ' + B.period(d) + ' s'; } },
+      { id: 'arm', label: 'Arm', icon: '◜', note: function (d) { return d.arm.kind === 'none' ? FW('flights.arm.none') : FW('flights.arm.kind.' + d.arm.kind) + ' · ' + FW('flights.arm.seconds', { n: B.period(d) }); } },
       { id: 'planes', label: 'Planes', icon: '✈', note: function (d) { return d.planes.family === 'custom' ? 'your own' : A().families[d.planes.family].title; } },
       { id: 'words', label: 'Words', icon: 'A', note: function (d) { return d.words.face; }, also: ['frames'] },
     ],
@@ -601,6 +738,7 @@
     draw: draw,
     bake: function (d, o) {
       if (d.planes.family === 'custom' && !(d.planes.custom && d.planes.custom.image)) return Promise.reject(new Error('pick your plane picture on the Planes step first'));
+      if (d.arm.kind === 'picture' && !(d.arm.picture && d.arm.picture.image)) return Promise.reject(new Error(FW('flights.arm.need-picture')));
       return B.bake(d, o);
     },
     // the rows; the host adds the measured rate against the sweep's (theme-editor-kit-plan

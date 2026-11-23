@@ -12,6 +12,11 @@ the scale label's), the header,
 footer and range at 20, 21 and 23 and the card at 22 or, keeping clear, at 24, the far-contact
 dots at 18, 19 and 25..31 when the design shows them, the preview),
 the arm's vmax its turn in seconds (§12.5), with the design region carried.
+
+F1 (docs/specs/f1-arms-design.md §8): a picture arm's row hangs its pivot on the glass centre,
+the texel its pivot names is ink (the 960 x 960 sweep's: its light hub dot), its sprite is cut
+to the glass's reach, and its price is printed beside estimate4's for the same bytes; a picture
+arm with no picture is refused, as the page says it must be.
 """
 import base64
 import json
@@ -41,7 +46,7 @@ EXPECT_OVL = {"modern": OVL_TAG | 0x39FF14,               # the modern (scope) l
 
 
 def stage(stage_dir):
-    for src in (os.path.join(HERE, "bake.html"), os.path.join(EDITOR, "flights-art.js"),
+    for src in (os.path.join(HERE, "bake.html"), os.path.join(HERE, "arm-pictures.js"), os.path.join(EDITOR, "flights-art.js"),
                 os.path.join(EDITOR, "flights-bake.js"), os.path.join(EDITOR, "flights-map.js"),
                 os.path.join(RUNTIME, "maps@1", "orbmap.js"), os.path.join(RUNTIME, "baker@1", "orbtheme-baker.js"),
                 os.path.join(RUNTIME, "vendor", "fonts.css")):
@@ -87,7 +92,46 @@ def _pill_wears_frame(raw, sec, pill):
     return (seen - max(opaque)) * 100 >= 3 * seen  # a second colour is at least 3% of the ink
 
 
-def check(name, raw, exe, card, period, mapped):
+GLASS_R = 233                                  # flights-bake.js PIC_REACH: the glass's radius
+SHADOW_PAD = 2 * (15 + 2)                      # its shadow's reach past it (blur 6 x 2.5) and the margin
+
+
+def _arm_faults(sec, aux, info):
+    """F1: the arm row as main.c turns it. Every arm hangs its pivot on the glass centre; a
+    picture arm's pivot texel is ink, its box no larger than the glass's reach, and the 960 x
+    960 sweep's pivot is its own light hub dot."""
+    bad = []
+    e = aux.get(0)
+    if e is None or info is None:
+        return bad
+    if int(e["x"]) + int(e["pivot_x"]) != 233 or int(e["y"]) + int(e["pivot_y"]) != 233:
+        bad.append("the arm's pivot is not on the glass centre")
+    if [int(e["w"]), int(e["h"]), int(e["pivot_x"]), int(e["pivot_y"])] != [info["w"], info["h"], info["px"], info["py"]]:
+        bad.append("the arm row is not the sprite the bake measured")
+    # the price: the arm's own model at a seconds sweep's 60 s turn is estimate4's on these bytes
+    # (within 3%, or a ms: the arm is priced off the canvas, estimate4 off the stored alpha)
+    if info.get("est4") is None or abs(info["mine60"] - info["est4"]) > max(1.0, 0.03 * info["est4"]):
+        bad.append("the arm's price at 60 s, %s ms, is not estimate4's %s" % (info.get("mine60"), info.get("est4")))
+    if bool(info.get("smooth")) != bool(info.get("pic")):
+        bad.append("the arm row is %s: a picture arm turns smoothed, a drawn one nearest as before" % ("smoothed" if info.get("smooth") else "nearest"))
+    if not info.get("pic"):
+        return bad
+    if int(e["w"]) > 2 * GLASS_R + SHADOW_PAD or int(e["h"]) > 2 * GLASS_R + SHADOW_PAD:
+        bad.append("the picture arm is %dx%d, past the glass's reach" % (int(e["w"]), int(e["h"])))
+    sp = sec["blob"]["sprites"][int(e["frame0"])]
+    w, h = int(sp["w"]), int(sp["h"])
+    art = sec["art"][int(sp["off"]):int(sp["off"]) + int(sp["size"])]
+    i = int(e["pivot_y"]) * w + int(e["pivot_x"])
+    if len(art) < w * h * 3 or art[w * h * 2 + i] <= 200:
+        bad.append("the picture's pivot texel is not ink")
+    elif info.get("name") in ("picture-sweep-960", "picture-sweep-2000"):
+        v = art[i * 2] | (art[i * 2 + 1] << 8)
+        if (v >> 11) < 22 or ((v >> 5) & 0x3F) < 55:
+            bad.append("the sweep's pivot is not its light hub dot (0x%04x)" % v)
+    return bad
+
+
+def check(name, raw, exe, card, period, mapped, arm=None):
     bad = []
     path = os.path.join(tempfile.mkdtemp(prefix="flb."), name + ".orbtheme")
     open(path, "wb").write(raw)
@@ -149,6 +193,7 @@ def check(name, raw, exe, card, period, mapped):
         bad.append("a second card")
     if 0 in aux and int(aux[0]["vmax"]) != period:
         bad.append("the arm's vmax is %s, not its %d s turn" % (aux[0]["vmax"], period))
+    bad += _arm_faults(sec, aux, arm)
     if not any(int(e["class"]) == ts.CLASS_PREVIEW for e in els):
         bad.append("no preview")
     with open(path, "rb") as f:
@@ -175,8 +220,15 @@ def main():
     exe = H3.build()
     fails, seen = 0, 0
     keep = os.environ.get("FLIGHTS_BAKE_KEEP")    # a folder to keep the themes in, to look at
+    arms = {}
     for line in re.sub(r"<[^>]+>", "\n", dom).splitlines():
-        if line.startswith("ERR "):
+        if line.startswith("ARM "):
+            _, name, js = line.split(" ", 2)
+            arms[name] = dict(json.loads(js), name=name)
+        elif line.startswith("REFUSED "):
+            print("ok   %-18s refused, as it must be: %s" % tuple(line[8:].split(" ", 1)))
+            seen += 1
+        elif line.startswith("ERR "):
             print("FAIL " + line[4:])
             fails += 1
         elif line.startswith("B64 "):
@@ -185,8 +237,11 @@ def main():
             raw = base64.b64decode(b64)
             if keep:
                 open(os.path.join(keep, name + ".orbtheme"), "wb").write(raw)
-            bad, n, ov = check(name, raw, exe, int(card), int(period), mapped == "1")
-            print("%s %-18s %8d B  ovl=0x%08x  %s" % ("ok  " if not bad else "FAIL", name, n, ov, "; ".join(bad)))
+            arm = arms.get(name)
+            bad, n, ov = check(name, raw, exe, int(card), int(period), mapped == "1", arm)
+            price = ("  arm %dx%d ~%d fps %.1f ms (at 60 s: %.1f ms, estimate4 %s)" % (
+                arm["w"], arm["h"], arm["fps"], arm["ms"], arm["mine60"], arm["est4"])) if arm else ""
+            print("%s %-18s %8d B  ovl=0x%08x%s  %s" % ("ok  " if not bad else "FAIL", name, n, ov, price, "; ".join(bad)))
             fails += bool(bad)
     if "DONE" not in dom:
         print("FAIL the page did not finish (virtual time ran out, or it threw)")

@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "apps" / "sdk"))
 import orbauth  # noqa: E402  the reference ladder and wrap, for the random cross-check
 
-PAGE = (ROOT / "main/net/settings.html").read_text(encoding="utf-8")
+sys.path.insert(0, str(ROOT / "tools"))
+import orb_page_words  # noqa: E402  the build's own step: the page as the orb sends it
+PAGE = orb_page_words.built("settings")
 VECTORS = json.loads((ROOT / "tests/fixtures/k2-auth-vectors.json").read_text(encoding="utf-8"))
 BLOCK = re.search(r"// ---- orbauth\.js.*?// ---- end orbauth\.js", PAGE, re.S)
 JS = re.search(r"<script>(.*)</script>", PAGE, re.S).group(1)

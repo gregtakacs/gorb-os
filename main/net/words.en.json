@@ -1,0 +1,98 @@
+{
+ "orb.err.wrong_host": {
+  "text": "this orb answers only to its own address"
+ },
+ "orb.err.unpaired": {
+  "text": "pair with this orb first"
+ },
+ "orb.err.stale_boot": {
+  "text": "the orb restarted since this was signed"
+ },
+ "orb.err.stale_time": {
+  "text": "the request's time is more than five minutes from the orb's clock"
+ },
+ "orb.err.bad_signature": {
+  "text": "the request's signature did not check out"
+ },
+ "orb.err.replayed": {
+  "text": "this request was already used"
+ },
+ "orb.err.forbidden": {
+  "text": "this caller is not allowed to do that"
+ },
+ "orb.err.card_busy": {
+  "text": "another request is waiting on the orb's screen"
+ },
+ "orb.err.no_reset": {
+  "text": "that factory reset is not waiting any more"
+ },
+ "orb.err.too_late": {
+  "text": "the orb is already erasing itself"
+ },
+ "orb.err.reset_on_glass": {
+  "text": "a factory reset is waiting on the orb's screen"
+ },
+ "orb.err.confirm_on_glass": {
+  "text": "a confirmation is waiting on the orb's screen"
+ },
+ "orb.err.busy": {
+  "text": "too many signed requests at once; try again in a minute"
+ },
+ "orb.err.slow_down": {
+  "text": "too many knob events; slow down"
+ },
+ "orb.err.too_large": {
+  "text": "the request body is too large"
+ },
+ "orb.err.bad_request": {
+  "text": "the request is not valid"
+ },
+ "orb.err.json_only": {
+  "text": "send this as application/json"
+ },
+ "orb.err.full": {
+  "text": "this orb already has 8 paired callers; remove one first"
+ },
+ "orb.err.pairing_busy": {
+  "text": "another pairing is waiting on the orb's screen"
+ },
+ "orb.err.no_pairing": {
+  "text": "that pairing is not waiting any more"
+ },
+ "orb.err.bad_commit": {
+  "text": "the key does not match its commitment"
+ },
+ "orb.err.bad_key": {
+  "text": "that key cannot be used"
+ },
+ "orb.err.no_such_caller": {
+  "text": "no paired caller with that id"
+ },
+ "orb.err.no_such_app": {
+  "text": "no installed app by that name"
+ },
+ "orb.err.not_walkable": {
+  "text": "that app can't be put on the display"
+ },
+ "orb.err.pairing_on_glass": {
+  "text": "a pairing is waiting on the orb's screen"
+ },
+ "orb.err.not_app_on_glass": {
+  "text": "knob input goes to an app; show one first"
+ },
+ "orb.err.not_armed": {
+  "text": "a turn goes to an app that owns the knob; press first"
+ },
+ "orb.err.page_closed": {
+  "text": "this page has closed: open the page from the orb's settings or from Orb Manager"
+ },
+ "orb.err.no_page": {
+  "text": "this app has no page on this orb"
+ },
+ "orb.err.sd_busy": {
+  "text": "the card is busy: try again in a moment"
+ },
+ "orb.err.no_address": {
+  "text": "the orb could not read this request's address: try again"
+ }
+}

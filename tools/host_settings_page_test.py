@@ -22,7 +22,6 @@
 import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PAGE = os.path.join(ROOT, "main", "net", "settings.html")
 NET = os.path.join(ROOT, "main", "net", "orb_net.c")
 CMAKE = os.path.join(ROOT, "main", "CMakeLists.txt")
 
@@ -31,8 +30,12 @@ BUILTINS = {"fetch", "if", "else", "for", "while", "switch", "return", "typeof",
             "encodeURIComponent", "String", "Error", "Math", "JSON"}
 
 
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import orb_page_words  # noqa: E402  the build's own step: each page as the orb sends it
+
+
 def main():
-    page = open(PAGE, encoding="utf-8").read()
+    page = orb_page_words.built("settings")
     net = open(NET, encoding="utf-8").read()
     cmake = open(CMAKE, encoding="utf-8").read()
     fails = []
@@ -109,8 +112,10 @@ def main():
         check('"%s"' % key in units, "unit key %r is not one of orb_units.c's" % key)
 
     # served
-    check('net/settings.html' in cmake and 'target_add_binary_data' in cmake and 'gzip.compress' in cmake,
-          "the build does not embed main/net/settings.html, gzipped")
+    check('foreach(nm settings.html setup.html)' in cmake and 'orb_page_words.py' in cmake
+          and '"${CMAKE_CURRENT_BINARY_DIR}/settings.html"' in cmake and 'target_add_binary_data' in cmake
+          and 'gzip.compress' in cmake and '"${CMAKE_CURRENT_BINARY_DIR}/setup.html" TEXT' in cmake,
+          "the build does not embed main/net/settings.html with its words in, gzipped, and the setup page")
     check("settings_html_gz_start" in net and "s_setup_boot" in net,
           "h_index must serve the provisioning page in a setup boot and this page otherwise")
 
@@ -265,7 +270,7 @@ def main():
           "the switch is System, Light, Dark, and System stores nothing")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
-    check("/timezone" not in net.split("static const char HTML_LANDING")[1].split(";\n")[0],
+    check("/timezone" not in orb_page_words.built("setup"),
           "the provisioning page still links the retired clock page")
 
     if fails:

@@ -1,0 +1,134 @@
+{
+  "name": "k1-gorb",
+  "repo": "../..",
+  "base": "k1",
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "k1-1-sig-core",
+      "spec": "docs/specs/k1-1-sig-core.md",
+      "hard": true,
+      "scope": [
+        "main/sign/",
+        "main/CMakeLists.txt",
+        "keys/",
+        "tests/fixtures/keys/",
+        "tests/fixtures/k1/",
+        "tools/orbsign.py",
+        "tools/make_trusted_keys.py",
+        "tools/host_sig_driver.c",
+        "tools/host_sig_test.py",
+        "Makefile"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_sig_test.py > /tmp/k1-1-sig.log 2>&1; r=$?; tail -5 /tmp/k1-1-sig.log; test $r = 0 && python3 -c \"import re;n=int(re.search(r'(\\d+) checks, 0 failed',open('/tmp/k1-1-sig.log').read()).group(1));assert n>=120,n;print('checks',n)\" && python3 tools/host_sig_test.py --check-vectors && python3 tools/make_trusted_keys.py --check && { python3 tools/make_trusted_keys.py --release-check; test $? = 1; } && test -n \"$(ls tests/fixtures/keys/private)\" && test -z \"$(ls tests/fixtures/keys/private | grep -v '^TEST-ONLY-')\" && test -f tests/fixtures/k1/vectors.json && test -z \"$(ls keys/release keys/app keys/fleet | grep -v '^keys/' | grep -v '^$' | grep -v '.gitkeep')\" && git diff --exit-code k1 -- docs/signing.md docs/specs tools/orbapp.py && bash docs/specs/k1-idf-build.sh && bash docs/specs/k1-gate.sh"
+    },
+    {
+      "name": "k1-2-ota",
+      "spec": "docs/specs/k1-2-ota.md",
+      "hard": true,
+      "scope": [
+        "sdkconfig.defaults",
+        "main/app/orb_confirm.h",
+        "main/app/orb_confirm.c",
+        "main/app/orb_confirm_core.c",
+        "main/sign/orb_sigstore.h",
+        "main/sign/orb_sigstore.c",
+        "main/app/orb_app.c",
+        "main/app/orb_app.h",
+        "main/menu/menu_view.c",
+        "main/menu/menu_view.h",
+        "main/input/input_router.c",
+        "main/net/orb_net.c",
+        "main/main.c",
+        "main/CMakeLists.txt",
+        "tools/host_confirm_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_confirm_test.py 2>&1 | tail -5 && bash docs/specs/k1-idf-build.sh && grep -q '^CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y' sdkconfig && grep -q '^# CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT is not set' sdkconfig && grep -q '^# CONFIG_SECURE_BOOT is not set' sdkconfig && ! grep -q '^CONFIG_SECURE_FLASH_ENC_ENABLED=y' sdkconfig && python3 tools/orbsign.py sign-image --key tests/fixtures/keys/private/TEST-ONLY-release-a.pem build/gorb-os.bin /tmp/k1-2-signed.bin && python3 tools/host_sig_test.py --cli /tmp/k1-2-sig --keys-dir tests/fixtures/keys/trusted >/dev/null && /tmp/k1-2-sig fw /tmp/k1-2-signed.bin | grep '^ok release ' && { ! /tmp/k1-2-sig fw build/gorb-os.bin | grep -q '^ok'; } && /tmp/k1-2-sig fwver /tmp/k1-2-signed.bin && python3 -c \"import os;s=os.path.getsize('/tmp/k1-2-signed.bin');assert s<=0x2C0000,s;print('signed image',s)\" && git diff --exit-code delegate/k1-1-sig-core -- main/sign/orb_sig.c main/sign/orb_sig.h main/sign/orb_version.c main/sign/orb_version.h main/sign/orb_trusted_keys.c tools/orbsign.py tools/host_sig_test.py docs/signing.md docs/specs tests/fixtures keys partitions.csv && bash docs/specs/k1-gate.sh"
+    },
+    {
+      "name": "k1-3-app-install",
+      "spec": "docs/specs/k1-3-app-install.md",
+      "hard": true,
+      "scope": [
+        "main/app/orb_app_install.c",
+        "main/app/orb_app_install.h",
+        "main/app/orb_app.c",
+        "main/app/orb_app.h",
+        "main/sign/orb_sigstore.c",
+        "main/sign/orb_sigstore.h",
+        "main/app/orb_app_seal.h",
+        "main/app/orb_app_seal.c",
+        "main/net/orb_net.c",
+        "main/CMakeLists.txt",
+        "tools/host_orbapp_install_test.py",
+        "tools/host_app_seal_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_app_seal_test.py 2>&1 | tail -5 && python3 tools/host_orbapp_install_test.py 2>&1 | tail -5 && bash docs/specs/k1-idf-build.sh && git diff --exit-code delegate/k1-2-ota -- main/sign/orb_sig.c main/sign/orb_sig.h main/sign/orb_version.c main/app/orb_confirm.c main/app/orb_confirm_core.c main/menu main/input sdkconfig.defaults tools/orbsign.py docs/signing.md docs/specs tests/fixtures keys && bash docs/specs/k1-gate.sh"
+    },
+    {
+      "name": "k1-4-dev-mode",
+      "spec": "docs/specs/k1-4-dev-mode.md",
+      "hard": true,
+      "scope": [
+        "main/sign/orb_sigstore.c",
+        "main/sign/orb_sigstore.h",
+        "main/menu/menu_view.c",
+        "main/menu/menu_view.h",
+        "main/input/input_router.c",
+        "main/input/input_router.h",
+        "main/app/orb_dev_badge.c",
+        "main/app/orb_dev_badge.h",
+        "main/gfx/orb_gfx.h",
+        "main/main.c",
+        "main/net/orb_net.c",
+        "main/CMakeLists.txt",
+        "tools/host_menu_test.py",
+        "tools/host_dev_mode_test.py",
+        "tools/orb-manager/internal/orbfake/device.go"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_dev_mode_test.py 2>&1 | tail -5 && python3 tools/host_menu_test.py 2>&1 | tail -5 && bash docs/specs/k1-idf-build.sh && git diff --exit-code delegate/k1-3-app-install -- main/sign/orb_sig.c main/sign/orb_version.c main/app/orb_app_install.c main/app/orb_app_seal.c main/app/orb_confirm.c main/app/orb_confirm_core.c sdkconfig.defaults tools/orbsign.py docs/signing.md docs/specs tests/fixtures keys && bash docs/specs/k1-gate.sh"
+    },
+    {
+      "name": "k1-5-release-signing",
+      "spec": "docs/specs/k1-5-release-signing.md",
+      "hard": true,
+      "scope": [
+        "tools/orbsign.py",
+        "tools/host_orbsign_bundle_test.py",
+        "tools/release_assets_check.py",
+        "tools/host_release_assets_test.py",
+        ".github/workflows/release.yml",
+        ".github/workflows/release-check.yml",
+        "tools/release_notes.sh",
+        "RELEASING.md",
+        "BUILDING.md",
+        "docs/firmware-release-file.md",
+        "docs/specs/k1-5-verify.sh"
+      ],
+      "verify": "set -o pipefail; git diff --exit-code delegate/k1-4-dev-mode -- main sdkconfig.defaults docs/signing.md docs/specs ':!docs/specs/k1-5-verify.sh' tests/fixtures keys tools/orb-manager && bash docs/specs/k1-5-verify.sh"
+    },
+    {
+      "name": "k1-6-orb-manager",
+      "spec": "docs/specs/k1-6-orb-manager.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/internal/firmware/order.go",
+        "tools/orb-manager/internal/firmware/order_test.go",
+        "tools/orb-manager/adopt.go",
+        "tools/orb-manager/adopt_test.go",
+        "tools/orb-manager/installflow.go",
+        "tools/orb-manager/installflow_test.go",
+        "tools/orb-manager/internal/orbnet/apps.go",
+        "tools/orb-manager/internal/orbfake/orbfake.go",
+        "tools/orb-manager/internal/orbfake/device.go",
+        "tools/orb-manager/internal/orbfake/k1_test.go",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/device_contract_test.go",
+        "tools/orb-manager/webui_test.go",
+        "tests/fixtures/k1/version-order.json"
+      ],
+      "verify": "set -o pipefail; git diff --exit-code delegate/k1-5-release-signing -- main sdkconfig.defaults .github tools/orbsign.py docs/signing.md docs/specs keys tests/fixtures/keys tools/orb-manager/internal/firmware/bundle && bash docs/specs/k1-6-verify.sh"
+    }
+  ]
+}

@@ -587,6 +587,81 @@ setTimeout(() => {
           'and no cap is trailed at the seat any more — every hub has a plane that ships',
           'arcs on the hands tape: ' + JSON.stringify((subTape.geom || []).filter((e) => e.op === 'arc').map((e) => [Math.round(e.a[0]), Math.round(e.a[1]), +e.a[2].toFixed(1)])));
       }
+      // owner, 2026-11-21: a drawn hand's own colour and outline (Orb Studio's hands)
+      {
+        const hands = (extra) => [Object.assign({ id: 'h1', type: 'hand', host: 'dial', shows: 'hour' }, extra), { id: 'h2', type: 'hand', host: 'dial', shows: 'minute' }];
+        const cd = (extra) => E.canonDesign({ comps: hands(extra) });
+        const kept = cd({ color: '#8AA41C', outline: { width: 4.56, color: '#112233' } }).comps[0];
+        ok(kept.color === '#8AA41C' && kept.outline.width === 4.6 && kept.outline.color === '#112233', 'a hand keeps its own colour and outline', JSON.stringify(kept));
+        const bad = cd({ color: 'green', outline: { width: 0, color: '#112233' } }).comps[0];
+        ok(!('color' in bad) && !('outline' in bad), 'a colour that is no hex and an outline of no width are no fields', JSON.stringify(bad));
+        ok(cd({ outline: { width: 3, color: 'red' } }).comps[0].outline.color === '#000000' && cd({ outline: { width: 99 } }).comps[0].outline.width === 12 && cd({ color: 'none' }).comps[0].color === 'none',
+          'an outline colour defaults to black, its width stops at 12 px, and None (hollow) is a colour');
+        const fc = (extra) => E.face({ design: cd(extra), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1 });
+        const sp = (f) => f.hands.find((h) => h.id === 'h1').sp, plain = sp(fc({})), ringed = sp(fc({ outline: { width: 4, color: '#8aa41c' } }));
+        const outer = sp(fc({ outline: { width: 4, color: '#8aa41c', at: 'out' } }));
+        ok(ringed.c.width === plain.c.width + 4 && ringed.c.height === plain.c.height + 4 && ringed.px === plain.px + 2 && ringed.py === plain.py + 2,
+          'a centred outline (the default, as Orb Studio draws its edge) grows the plane by half its width on every side, the pivot with it', [plain.c.width, plain.c.height, ringed.c.width, ringed.c.height].join(','));
+        ok(outer.c.width === plain.c.width + 8 && outer.py === plain.py + 4 && cd({ outline: { width: 4, at: 'out' } }).comps[0].outline.at === 'out' && !('at' in cd({ outline: { width: 4, at: 'mid' } }).comps[0].outline),
+          'an outside outline grows it by its whole width, and only "out" is a field', [outer.c.width, outer.c.height].join(','));
+        const shF = (c) => E.face({ design: cd({}), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1, shColor: c });
+        ok(shF('#802040').handShadow(shF().hands[0]).color === 'rgb(128,32,64)' && shF().handShadow(shF().hands[0]).color === 'rgb(0,0,0)' && shF('red').handShadow(shF().hands[0]).color === 'rgb(0,0,0)',
+          'the dial\u2019s shadow colour reaches every hand\u2019s shadow, black unset or unreadable');
+        const coloured = fc({ color: '#8aa41c' }), named = fc({ finish: 'blued' });
+        ok(sp(coloured).c.width === plain.c.width && coloured.hands.find((h) => h.id === 'h1').fin.m === '#8aa41c' && named.hands.find((h) => h.id === 'h1').fin.m !== '#8aa41c',
+          'a colour is the hand\u2019s body and leaves its plane as it was');
+        // the hand generator (docs/specs/hand-gen-design.md): its numbers kept as numbers, its sprite sized by them
+        const g1 = cd({ style: 'gen', gen: { tipW: '3.04', tail: 40, tailW: -2, straight: 'yes', round: 0.333, hollow: 2, weight: { shape: 'star', r: 9, at: -40 }, junk: 1 } }).comps[0];
+        ok(JSON.stringify(g1.gen) === JSON.stringify({ tipW: 3, tail: 40, round: 0.33, hollow: 0.9, weight: { shape: 'round', r: 9, at: -40 } }),
+          'a generated hand keeps its numbers to a tenth, drops what says nothing, caps the hollow at 0.9 and takes an unknown weight as round', JSON.stringify(g1.gen));
+        ok(!('gen' in cd({ style: 'baton', gen: { tail: 40 } }).comps[0]), 'a hand of a drawn style carries no gen');
+        const gsp = (gen, extra) => sp(fc(Object.assign({ style: 'gen', length: 120, width: 8, gen }, extra || {})));
+        const g0 = gsp({}), gLong = gsp({ tail: 60 }), gNone = gsp({ tail: 0 }), gW = gsp({ tail: 0, weight: { r: 10, at: 150 } });
+        ok(g0.c && g0.c.height > 0 && gLong.c.height - g0.c.height >= 60 - 0.16 * 120 - 1 && gNone.c.height < g0.c.height,
+          'Generated with no numbers is a hand, and its tail sets how far the plane runs past the pivot', [g0.c.height, gLong.c.height, gNone.c.height].join(','));
+        // clock text (clock-text §4-5): a format compiles to the program the orb runs, and runs to
+        // what the editor's own formatter writes, for every day of a year and every case
+        {
+          const fmts = ['ddd DD MMM', 'DD', 'dddd D MMMM YYYY', '[Day] DDD - Do', '%a %d %b', '%-d/%-m/%y', '%j W WW Q E d', 'MMM.YY', 'dd D'], bad = [];
+          ['upper', 'lower', 'asis'].forEach((cs) => fmts.forEach((fm) => { for (let t = new Date(2026, 0, 1); t.getFullYear() === 2026; t.setDate(t.getDate() + 3)) { const a = E.dt.run(E.dt.compile(fm, cs), t, cs), b = E.fmtDate(fm, t, cs); if (a !== b && bad.length < 4) bad.push(fm + ' ' + cs + ' ' + t.toDateString() + ': ' + a + ' / ' + b); } }));
+          ok(!bad.length, 'a compiled format writes what fmtDate writes, every case, a year of days', bad.join(' | '));
+          ok(E.dt.run(E.dt.compile('DD \u00b7 MMM', 'upper'), new Date(2026, 0, 2), 'upper') === '02 ? JAN', 'a letter outside the orb\u2019s alphabet is written as ?, on the stage as on the orb');
+          const tm = new Date(2026, 10, 22, 7, 5, 9);
+          ok(E.dt.run(E.dt.compile('%H:%M:%S %I%p %-I', 'upper'), tm, 'upper') === '07:05:09 07AM 7' && E.fmtDate('%H:%M:%S', tm) === '07:05:09', 'and the time: hours, minutes, seconds, AM/PM', E.dt.run(E.dt.compile('%H:%M:%S %I%p %-I', 'upper'), tm, 'upper'));
+          const pl = (fm) => E.dt.plan({ icon: 'datetext', fmt: fm });
+          ok(pl('ddd DD MMM').mode === 'fixed' && pl('DD').parts.length === 2 && pl('%H:%M:%S').mode === 'glyph' && pl('%H:%M:%S').secs && pl('dddd D MMMM YYYY').mode === 'glyph',
+            'weekday, day and month names and numbers are fixed sets (a day as tens and units); the time, a year are glyph labels');
+          const gk = E.canonDesign({ comps: [{ id: 'g1', type: 'flare', host: 'dial', icon: 'datetext', fmt: 'DD', glow: { color: '#FFEEAA', blur: 30, opacity: 0.8 } }, { id: 'g2', type: 'flare', host: 'dial', icon: 'text', glow: { color: '#ffffff' } }] }).comps;
+          ok(JSON.stringify(gk[0].glow) === JSON.stringify({ color: '#FFEEAA', blur: 8 }) && !('glow' in gk[1]), 'a date word\u2019s glow keeps its colour, its blur to 8 px, its strength unless the default; other words carry none', JSON.stringify(gk[0].glow));
+          const f0 = E.dt.glyphFont({ icon: 'datetext', fmt: '%H', size: 9 }), f1 = E.dt.glyphFont({ icon: 'datetext', fmt: '%H', size: 9, glow: { color: '#ffffff', blur: 3 } }, '#88ff88');
+          ok(f0.bpp === 1 && !f0.halo && f1.bpp === 3 && f1.halo === 6 && f1.w === f0.w + 12 && f1.h === f0.h + 12, 'a glowing font is colour cells with a halo (blur 3: 6 px) round the plain cell', [f0.w, f0.h, f1.w, f1.h, f1.halo].join(','));
+          // bench prototype 1: the time as digit images (timeDigits): %H:%M is four cells of 3, 10, 6 and 10
+          const td = E.dt.plan({ icon: 'datetext', fmt: '%H:%M', timeDigits: true }), tdI = E.dt.plan({ icon: 'datetext', fmt: '%I', timeDigits: true });
+          const tdn = td.mode === 'fixed' ? td.parts.filter((p) => p.cell).map((p) => p.cell.texts.length).join(',') : td.mode;
+          const at0 = new Date(2026, 0, 1, 0, 7, 0), i0 = tdI.parts.map((p) => E.dt.cellValue(p.cell, at0)).join('');
+          ok(tdn === '3,10,6,10' && pl('%H:%M').mode === 'glyph' && i0 === '12', 'with timeDigits the time is digit images (%H:%M: 3+10+6+10), without it a glyph label; 12-hour midnight reads 12', tdn + ' ' + i0);
+          // bench prototypes 2 and 3: CRT lines and photo glare in the glass, kept to their ranges
+          const cg = E.canonDesign({ comps: [], crt: { strength: 2, spacing: 1, weight: 9 }, glare: { art: 'p1', mode: 'odd', opacity: 0.333 } }), cn = E.canonDesign({ comps: [], crt: 'x', glare: { mode: 'light' } });
+          ok(JSON.stringify(cg.crt) === JSON.stringify({ strength: 1, spacing: 2, weight: 3 }) && JSON.stringify(cg.glare) === JSON.stringify({ art: 'p1', mode: 'light', opacity: 0.33 }) && !('crt' in cn) && !('glare' in cn),
+            'CRT lines keep strength 0-1, spacing 2-8 px, weight 0.5-3 px; glare keeps its picture, light or as-is, and its strength; nonsense is no field', JSON.stringify([cg.crt, cg.glare]));
+          const fcg = E.face({ design: E.canonDesign({ comps: [], glare: { art: 'not-here', mode: 'light' } }), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1 });
+          ok(fcg.artLost.some((l) => l.slot === 'glare' && l.id === 'not-here'), 'a glare photo that is not loaded is a lost picture the bake refuses by name');
+          const dd = pl('DD').parts.map((p) => p.cell.texts.length).join(','), cv0 = E.dt.cellValue(pl('DD').parts[0].cell, new Date(2026, 0, 27)), cv1 = E.dt.cellValue(pl('DD').parts[1].cell, new Date(2026, 0, 27));
+          ok(dd === '4,10' && cv0 === 2 && cv1 === 7, 'the day is 4 tens and 10 units images, not 31 (the 27th: tens 2, units 7)', dd + ' ' + cv0 + cv1);
+        }
+        // words on a band (clock-text §3): corners and alignment kept when they say something, a curved
+        // line keeps its band
+        const fl = (c) => E.canonDesign({ comps: [Object.assign({ id: 'f1', type: 'flare', host: 'dial', icon: 'text', text: 'X' }, c)] }).comps[0];
+        const b1 = fl({ bg: '#102030', bgR: 55.55, align: 'start' }), b2 = fl({ icon: 'arctext', bg: '#102030', bgR: 4, bgShape: 'pill', align: 'end' }), b3 = fl({ bgR: 4, align: 'centre' });
+        ok(b1.bgR === 40 && b1.align === 'start' && b2.bg === '#102030' && b2.bgR === 4 && !('bgShape' in b2) && !('align' in b2) && !('bgR' in b3) && !('align' in b3),
+          'a band keeps its corners (to 40 px) and a straight line its alignment; a curved line keeps its band, not a plate shape', JSON.stringify([b1, b2, b3]));
+        // hollow h cuts out the blade at (1 - h) of its width: 0.4 on a 10 px hand leaves a 6 px cut-out
+        const pts = (path) => { const P = []; const x = { moveTo: (a, b) => P.push([a, b]), lineTo: (a, b) => P.push([a, b]), ellipse() {}, closePath() {} }; path(x); return P; };
+        const gp = E.genParts({ hollow: 0.4, tail: 30 }, 120, 10), cutAtPivot = Math.max(...pts(gp.cut[0]).filter((q) => Math.abs(q[1]) < 1e-9).map((q) => Math.abs(q[0])));
+        ok(gp.cut.length === 1 && Math.abs(cutAtPivot - 3) < 1e-9, 'a hollow of 0.4 cuts out 60% of the blade\u2019s width (Orb Studio\u2019s meaning)', 'cut half-width at the pivot ' + cutAtPivot);
+        ok(gW.py - gNone.py >= 150 + 10 - 120 - 1 && gW.c.width >= 2 * 10, 'a weight placed past the point grows the plane to hold it', [gNone.py, gW.py, gW.c.width].join(','));
+
+      }
       if (checked < 72) { fails++; console.log('FAIL only ' + checked + ' checks ran'); }
   console.log(fails ? '\n' + fails + ' FAILED' : '\nall green (' + checked + ' checks)');
     process.exit(fails ? 1 : 0);

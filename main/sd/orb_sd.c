@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_attr.h"               // EXT_RAM_BSS_ATTR: F13's longest-hold record lives in PSRAM
 #include "esp_vfs_fat.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
@@ -56,6 +57,10 @@ static bool               s_ring_lent;     /* this hold borrowed the tile ring (
  * holder giving the lock), one reader that tolerates a slightly-stale age, so
  * a plain volatile int64 is the whole protocol. */
 static volatile int64_t   s_lock_last_release_us;
+/* F13: the longest hold since the log door last read it, and who held it — the "# net:"
+ * line's readout. 16 B of PSRAM, no internal RAM; written by the holder at its unlock. */
+EXT_RAM_BSS_ATTR static uint32_t s_lock_max_ms;
+EXT_RAM_BSS_ATTR static char     s_lock_max_who[12];
 static bool               s_mounted;
 static volatile uint32_t s_mount_gen;   /* counts mounts: a reader sees a card come (back) */
 static esp_err_t          s_last_err = ESP_FAIL;
@@ -82,7 +87,7 @@ static bool s_share_held;   /* defined with its story below (the share window) *
  * that came up and whose filesystem FatFs refused). */
 static char s_tried[120];
 
-static esp_err_t mount_at_khz(uint32_t khz)
+static esp_err_t mount_at_khz(uint32_t khz, bool format_unreadable)
 {
     if (!s_bus_up) {
         const spi_bus_config_t bus = {
@@ -123,11 +128,15 @@ static esp_err_t mount_at_khz(uint32_t khz)
     slot.gpio_wp = SDSPI_SLOT_NO_WP;
 
     const esp_vfs_fat_mount_config_t mc = {
-        /* Never true. This is somebody's card — it carries their photos and
-         * other people's theme kits — and formatting one that merely holds
-         * exFAT or ext4 would be the most destructive line in the firmware. A
-         * card we cannot read is reported, not erased. */
-        .format_if_mount_failed = false,
+        /* False on every mount but one. This is somebody's card — it carries
+         * their photos and other people's theme kits — and formatting one that
+         * merely holds exFAT or ext4 would be the most destructive line in the
+         * firmware. A card we cannot read is reported, not erased. The one true
+         * is orb_sd_format_unreadable(): the setup erase (sdw-design §3.1)
+         * finishing its OWN interrupted format, on the card whose CID it stored
+         * before it started — tools/host_sdw_test.py pins that it has no other
+         * caller. */
+        .format_if_mount_failed = format_unreadable,
         /* Ten, not four. The ceiling is per-volume and every reader shares it,
          * so the HTTP handlers, the theme scanner and the MTP bridge all spend the
          * same four slots (esp_vfs_fat_sdmmc.c:418 opens each file with
@@ -166,7 +175,7 @@ static void log_card(const sdmmc_card_t *card, const char *verb)
     ESP_LOGI(TAG, "%s %s", verb, s_card_id);
 }
 
-static esp_err_t mount_now(void)
+static esp_err_t mount_ladder(bool format_unreadable)
 {
     s_last_try_us = esp_timer_get_time();
 
@@ -189,7 +198,7 @@ static esp_err_t mount_now(void)
     esp_err_t e = ESP_FAIL;
     s_tried[0] = '\0';
     for (unsigned i = 0; i < 3; i++) {
-        e = mount_at_khz(ladder[i]);
+        e = mount_at_khz(ladder[i], format_unreadable);
         const size_t used = strlen(s_tried);
         snprintf(s_tried + used, sizeof s_tried - used, "%s%" PRIu32 " kHz %s",
                  i ? ", " : "", ladder[i], esp_err_to_name(e));
@@ -225,6 +234,9 @@ static esp_err_t mount_now(void)
     orb_sd_ensure_store_dirs();
     return ESP_OK;
 }
+
+/* Every mount there is, but the setup erase's one: unreadable cards are reported. */
+static esp_err_t mount_now(void) { return mount_ladder(false); }
 
 void orb_sd_ensure_store_dirs(void)
 {
@@ -629,6 +641,107 @@ esp_err_t orb_sd_remount(void)
     return e;
 }
 
+/* ---- the setup erase's card side (docs/specs/sdw-design.md §3) ----------------------
+ *
+ * Four entry points, and main/sd/orb_sdw.c's boot step is their only caller
+ * (tools/host_sdw_test.py pins that): it runs before the jobs worker, the network and
+ * USB exist, so nothing else can hold a file on the volume while it is formatted. */
+
+/* The card's identity, packed: manufacturer, OEM, the 5-byte SD product name, revision,
+ * serial and date. What a STARTED erase compares, so a card swapped in during a power cut
+ * is never the one the resume formats. */
+static void cid_pack(const sdmmc_card_t *card, uint8_t out[ORB_SD_CID_LEN])
+{
+    const sdmmc_cid_t *c = &card->cid;
+    memset(out, 0, ORB_SD_CID_LEN);
+    out[0] = (uint8_t)c->mfg_id;
+    out[1] = (uint8_t)(c->oem_id >> 8);
+    out[2] = (uint8_t)c->oem_id;
+    memcpy(out + 3, c->name, 5);
+    out[8] = (uint8_t)c->revision;
+    out[9]  = (uint8_t)((uint32_t)c->serial >> 24);
+    out[10] = (uint8_t)((uint32_t)c->serial >> 16);
+    out[11] = (uint8_t)((uint32_t)c->serial >> 8);
+    out[12] = (uint8_t)c->serial;
+    out[13] = (uint8_t)(c->date >> 8);
+    out[14] = (uint8_t)c->date;
+}
+
+bool orb_sd_card_cid(uint8_t out[ORB_SD_CID_LEN])
+{
+    orb_sd_lock();
+    const bool ok = s_mounted && s_card;
+    if (ok) cid_pack(s_card, out);
+    orb_sd_unlock();
+    return ok;
+}
+
+esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN])
+{
+    orb_sd_lock();
+    if (s_mounted || s_usb_owns || s_raw_card) { orb_sd_unlock(); return ESP_ERR_INVALID_STATE; }
+    const uint32_t ladder[3] = { (uint32_t)CONFIG_ORB_SD_SPI_MAX_KHZ, 10000, 4000 };
+    sdmmc_card_t *card = NULL;
+    esp_err_t e = ESP_FAIL;
+    for (unsigned i = 0; i < 3 && e != ESP_OK; i++) e = raw_attach_at_khz(ladder[i], &card);
+    if (e == ESP_OK) {
+        cid_pack(card, out);
+        free(card);
+    }
+    /* Down to nothing again, so the formatting mount that follows inits the host its own
+     * way, exactly as a fresh mount_now() would find it. */
+    if (s_raw_dev >= 0) { (void)sdspi_host_remove_device(s_raw_dev); s_raw_dev = -1; }
+    if (s_raw_host_inited) { (void)sdspi_host_deinit(); s_raw_host_inited = false; }
+    orb_sd_unlock();
+    return e;
+}
+
+esp_err_t orb_sd_format_mounted(void)
+{
+    orb_sd_lock();
+    if (!s_mounted || !s_card || s_share_held || s_usb_owns) {
+        orb_sd_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* In place: f_mkfs on the volume the mount found, the MBR untouched. The 4 KB work
+     * buffer is ff_memalloc's, PSRAM by CONFIG_FATFS_ALLOC_PREFER_EXTRAM (pinned in
+     * sdkconfig.defaults); the sector bounces are the card arena's (orb_sd_dma.c),
+     * because this task holds the lock. */
+    ESP_LOGW(TAG, "formatting %s (setup erase)", s_card_id);
+    const int64_t t0 = esp_timer_get_time();
+    esp_err_t e = esp_vfs_fat_sdcard_format_cfg(ORB_SD_BASE, s_card, NULL);
+    uint64_t total = 0, avail = 0;
+    if (esp_vfs_fat_info(ORB_SD_BASE, &total, &avail) != ESP_OK) {
+        /* IDF's remount after f_mkfs failed and it recycled the context, card struct
+         * included (vfs_fat_sdmmc.c, "resources recycled"): the handle is gone. Mount
+         * afresh; a card that will not come back is the answer. */
+        s_card = NULL;
+        s_mounted = false;
+        s_card_id[0] = '\0';
+        const esp_err_t m = mount_now();
+        if (e == ESP_OK && m != ESP_OK) e = m;
+    } else {
+        s_mount_gen++;                   /* the pool reconciles against a new volume */
+        orb_sd_ensure_store_dirs();
+    }
+    ESP_LOGW(TAG, "format %s in %lld ms (%llu MB free)", esp_err_to_name(e),
+             (long long)((esp_timer_get_time() - t0) / 1000), (unsigned long long)(avail >> 20));
+    orb_sd_unlock();
+    return e;
+}
+
+esp_err_t orb_sd_format_unreadable(void)
+{
+    orb_sd_lock();
+    if (s_mounted || s_usb_owns || s_share_held) { orb_sd_unlock(); return ESP_ERR_INVALID_STATE; }
+    ESP_LOGW(TAG, "formatting the card our own interrupted erase left unreadable");
+    /* The one formatting mount: IDF repartitions (one MBR partition over the whole card)
+     * and formats only when f_mount says FR_NO_FILESYSTEM or FR_INT_ERR. */
+    const esp_err_t e = mount_ladder(true);
+    orb_sd_unlock();
+    return e;
+}
+
 uint32_t orb_sd_mount_gen(void) { return s_mount_gen; }
 
 bool orb_sd_mounted(void)        { return s_mounted; }
@@ -739,6 +852,12 @@ void orb_sd_unlock(void)
     orb_io_heavy_end();
     if (s_lock) {
         s_lock_last_release_us = esp_timer_get_time();
+        const int64_t held_ms = (s_lock_last_release_us - s_lock_taken_us) / 1000;
+        if (s_lock_taken_us && held_ms > (int64_t)s_lock_max_ms) {   /* F13: still the holder here */
+            s_lock_max_ms = held_ms > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)held_ms;
+            const char *nm = s_lock_holder ? pcTaskGetName(s_lock_holder) : NULL;
+            snprintf(s_lock_max_who, sizeof s_lock_max_who, "%s", nm ? nm : "?");
+        }
         s_lock_holder = NULL;
         s_lock_taken_us = 0;
         xSemaphoreGive(s_lock);
@@ -759,6 +878,26 @@ int64_t orb_sd_lock_held_ms(void)
     const TaskHandle_t h = s_lock_holder;
     if (!h) return 0;
     return (esp_timer_get_time() - s_lock_taken_us) / 1000;
+}
+
+/* F13: the longest hold since the last call, counting a hold still running (the
+ * holder named now), and start the next window. Unlocked on purpose, like
+ * orb_sd_lock_held_ms: the log door must never wait on the card it reports, and a
+ * hold that ends between the read and the reset is lost to one window at worst. */
+uint32_t orb_sd_lock_max_take(char *who, size_t whosz)
+{
+    uint32_t ms = s_lock_max_ms;
+    const char *nm = s_lock_max_who;
+    const TaskHandle_t h = s_lock_holder;
+    const int64_t now_ms = orb_sd_lock_held_ms();
+    if (h && now_ms > (int64_t)ms) {
+        ms = now_ms > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)now_ms;
+        nm = pcTaskGetName(h);
+    }
+    if (who && whosz) snprintf(who, whosz, "%s", (ms && nm && nm[0]) ? nm : "-");
+    s_lock_max_ms = 0;
+    s_lock_max_who[0] = '\0';
+    return ms;
 }
 
 /* ms since the card lock was last held — by anyone, including a release two
@@ -1200,6 +1339,11 @@ esp_err_t orb_sd_fm_write_close(void *h, bool commit)
 esp_err_t orb_sd_ensure_mounted(void) { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t orb_sd_init(void)           { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t orb_sd_remount(void)        { return ESP_ERR_NOT_SUPPORTED; }
+/* The setup erase has no card to read or format with the socket off (sdw-design §3). */
+bool      orb_sd_card_cid(uint8_t out[ORB_SD_CID_LEN]) { (void)out; return false; }
+esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN])  { (void)out; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t orb_sd_format_mounted(void)    { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t orb_sd_format_unreadable(void) { return ESP_ERR_NOT_SUPPORTED; }
 /* The share claim has nothing to hold with the socket off, and true would be the
  * wrong lie: an orb with no card never reaches an MTP window at all. */
 void      orb_sd_share_begin(void)  { }
@@ -1228,6 +1372,11 @@ void      orb_sd_unlock(void) { }
 /* With no socket there is no card to excuse a silent glass, so "idle forever"
  * is the honest answer and the stall probe's verdict stands on its own. */
 int64_t   orb_sd_lock_held_ms(void) { return 0; }
+uint32_t  orb_sd_lock_max_take(char *who, size_t whosz)
+{
+    if (who && whosz) snprintf(who, whosz, "-");
+    return 0;
+}
 int64_t   orb_sd_lock_idle_ms(void) { return INT64_MAX / 2; }
 
 bool orb_sd_fm_path(char *out, size_t outsz, const char *rel)

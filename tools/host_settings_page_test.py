@@ -83,6 +83,7 @@ def main():
     # doors: what the page talks to, and that each is a registered route
     doors = sorted(set(re.findall(r'"(/api/v1/[a-z/]+)', js)))
     want = ["/api/v1/apps", "/api/v1/apps/cfg", "/api/v1/apps/settings", "/api/v1/display",
+            "/api/v1/factory", "/api/v1/factory/cancel", "/api/v1/factory/wait",
             "/api/v1/home", "/api/v1/name", "/api/v1/places", "/api/v1/reprov", "/api/v1/sd",
             "/api/v1/sd/bundle", "/api/v1/sd/preview", "/api/v1/sound", "/api/v1/status",
             "/api/v1/units"]
@@ -92,6 +93,12 @@ def main():
         check(d in doors, "the page no longer uses %s" % d)
     for d in doors:
         check('.uri = "%s"' % d in net, "the page calls %s, which orb_net.c does not register" % d)
+
+    # k2b-design §5: the pairing belongs to the address the page was opened at. The page
+    # offers and probes the IP only: no .local literal, and no orb-<mac> name built anywhere.
+    check('".local"' not in page, 'the page carries a ".local" string literal again (k2b §5)')
+    check(not re.search(r"orb-.*\.local", page),
+          "the page builds an mDNS host again; k2b §5 says the address is the IP")
 
     # the unit keys are orb_units.c's, so a select can never post a key the orb refuses
     units = open(os.path.join(ROOT, "main", "net", "orb_units.c"), encoding="utf-8").read()
@@ -141,8 +148,12 @@ def main():
     check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
           "the page has its two tabs, Themes and Settings")
     secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
-    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Storage", "Orb"],
-          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Storage, Orb: %r" % [t for _, t in secs])
+    # The integration-9 merge: K2b's Factory reset is a fold right after Wi-Fi, and K2's Paired
+    # devices and API keys close the tab (shown only to a paired phone).
+    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Factory reset",
+                                   "Storage", "Orb", "Paired devices", "API keys"],
+          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Factory reset, Storage, "
+          "Orb, Paired devices, API keys: %r" % [t for _, t in secs])
 
     # 2026-11-21 (owner): Orb Manager's sound test, restart, theme removal and app install,
     # uninstall and delete, here; every destructive one asks first
@@ -196,7 +207,7 @@ def main():
           "a failed app's fault is cleared only after it asks, and the orb restarts to build it")
     check('postJSON("/api/v1/home", { clear: true })' in js and '"Forget"' in js,
           "Home can be forgotten (Orb Manager's Forget location), asked first")
-    check('postJSON("/api/v1/maps/source", { tilejson: q.value.trim() })' in js and "fetch(TILES)" in js
+    check('postJSON("/api/v1/maps/source", { tilejson: q.value.trim() })' in js and "orbRaw(TILES)" in js
           and "loadTiles().then(loadMaps)" in js,
           "the maps' tile source is the orb's (Orb Manager's Places card), read before any map is made")
     check('$("storage").addEventListener("toggle"' in js and "st.total_mb" in js and '"System/Maps"' in js

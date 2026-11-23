@@ -159,14 +159,10 @@ type LibraryFile struct {
 	// OSMin is the oldest OS release the app runs on, from the stamp in its editor region
 	// (app.json's os_min); empty when the app names none.
 	OSMin string `json:"os_min,omitempty"`
-	// Origin is the row's import record, read from the `.origin.json` sidecar beside its file,
-	// and its type belongs to its kind: a *ThemeOrigin on a theme row (where the design came from
-	// and which version was baked) and an *AppOrigin on an app row (which site added it, at which
-	// release and hash). One field because the JSON key is one key — a second field tagged
-	// `origin` at the same depth would cancel the first for both kinds, and themes already speak
-	// it. Nil for a file the hub never imported from a site (or whose sidecar will not read),
-	// which is the ordinary homemade case.
-	Origin any `json:"origin,omitempty"`
+	// SA1 step 3: a THEME row's provenance (`origin`, read from the `.orbtheme.origin.json`
+	// sidecar a site import wrote) is gone with the import that wrote it — as app provenance
+	// went in step 2. A library carried forward from an older hub may still hold those sidecar
+	// files; nothing reads them, and a theme's own replace or delete takes one with it.
 }
 
 var osMinRe = regexp.MustCompile(`"os_min":\s*"(v\d{1,2}\.\d{1,2}\.\d{1,2})"`)
@@ -221,8 +217,9 @@ type LibraryPayload struct {
 	// Restorable is what the Apps face's "Restore bundled apps" press would put back:
 	// the compiled-in apps this library lacks or holds only at an older version (seed.go).
 	Restorable []RestorableApp `json:"restorable"`
-	// Site says the door onto orb-studio.net is open on this hub (-site); the page shows it only then.
-	Site bool `json:"site"`
+	// SA1 step 3: the payload's `site` field said the door onto the design site was open on
+	// this hub. There is no door, so there is nothing to say, and the page has no face that
+	// reads it.
 	// #21: where the hub really writes (the resolved directory, or the user config dir when
 	// that one is read-only), and startup's own two lines about the resolution
 	// (LibStatusLines), so the Themes and Apps tabs say what the log says.
@@ -253,7 +250,6 @@ func (s *Server) h_library(r *http.Request) (any, error) {
 		listThemeLibrary(lib.ThemesDir, out)
 	}
 	out.Restorable = restorableApps(shippedLib, out.Apps)
-	out.Site = !s.siteHidden
 	return out, nil
 }
 
@@ -324,13 +320,10 @@ func listAppLibrary(dir string, out *LibraryPayload) {
 		row := LibraryFile{File: e.Name(), Slug: c.Slug, Title: c.Title,
 			Version: c.Version, Caps: c.CapNames(), Themes: c.HasThemes(),
 			HasEditor: c.HasEditor(), Bytes: len(body), OSMin: appOSMin(body)}
-		// A1 §7.3: an app the hub added from orb-studio.net wears where it came from. Filled only when
-		// the sidecar reads, so an app the hub has no record of leaves the key out entirely; the
-		// `.orbapp.origin.json` beside it is already no row and no refusal, since the loop above
-		// admits only files whose extension is .orbapp.
-		if o := readAppOrigin(filepath.Join(dir, e.Name())); o != nil {
-			row.Origin = o
-		}
+		// SA1 step 2: an app row never carries an `origin`. The `.orbapp.origin.json` a
+		// site-sourced shelf copy used to wear is a legacy file now — no longer read into the
+		// listing and no longer written by any door. A stray one beside a .orbapp is already no
+		// row and no refusal, since the loop above admits only files whose extension is .orbapp.
 		found = append(found, row)
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].Slug < found[j].Slug })
@@ -376,11 +369,9 @@ func listThemeLibrary(dir string, out *LibraryPayload) {
 		}
 		row := LibraryFile{File: e.Name(), Slug: c.ID, Title: c.Name,
 			Bytes: len(body), App: app, Design: c.DesignSize}
-		// Filled only when a record reads: an `any` field holding a typed nil is not a nil field,
-		// and everything downstream reads this one as "did a site send this theme".
-		if o := readThemeOrigin(filepath.Join(dir, e.Name())); o != nil {
-			row.Origin = o
-		}
+		// SA1 step 3: no provenance key on a theme row. A `.orbtheme.origin.json` beside a file
+		// on the shelf is a legacy file the hub never reads, and the listing never treats it as
+		// a row or a refusal either.
 		found = append(found, row)
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].Slug < found[j].Slug })
@@ -449,20 +440,13 @@ func (s *Server) h_libraryRm(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	kind, name := q.Get("kind"), strings.TrimSpace(q.Get("name"))
-	// §7.3: a removed library theme takes its orb-theme ledger entry with it, and the ledger
-	// keys by the theme's NAME — facts the file can state right up until it is deleted, which
-	// is why they are read before the drop and acted on only after it succeeds.
-	forgetName, forgetID := "", ""
-	if kind == "theme" && themeFileOK(name) {
-		forgetName, forgetID = s.orbOnlyThemeFacts(filepath.Join(s.library().writableThemesDir(), name+".orbtheme"))
-	}
+	// SA1 step 2: a removed library theme no longer clears an orb-theme ledger entry (the
+	// orb-only adoption machinery is gone). The door deletes exactly the file it always
+	// deleted; its answer is unchanged.
 	dest, err := s.library().Drop(kind, name)
 	if err != nil {
 		s.jsonErr(w, err.Error())
 		return
-	}
-	if forgetName != "" || forgetID != "" {
-		s.orbOnlyForget(forgetName, forgetID)
 	}
 	s.jsonOK(w, map[string]any{"removed": dest})
 }
@@ -518,12 +502,12 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 			// K9: the hub serves its library's editor, so a new copy retires every
 			// remembered region rather than leaving the old editor up for ten minutes
 			editorInvalidate()
-			// A1 §7.3: these bytes came off a disk in the owner's hand, so a record the store left
-			// beside this slug would now describe bytes the site did not send, and it comes down.
-			// A hand copy has no chip and no update offer; that is what "the shelf no longer holds
-			// the site's bytes" reads as on the face. Having no record to remove is the usual case.
-			if err := removeAppOrigin(dest); err != nil {
-				log.Printf("orb-manager: import kept %s but left its origin record standing: %v", dest, err)
+			// SA1 step 2: these bytes came off a disk in the owner's hand, so a legacy
+			// `.orbapp.origin.json` a site-sourced copy once wore beside this slug would now
+			// describe bytes the site did not send, and it comes down. Having none to remove is
+			// the usual case for a hand copy.
+			if err := removeLegacySidecar(dest); err != nil {
+				log.Printf("orb-manager: import kept %s but left a legacy provenance file standing beside it: %v", dest, err)
 				out["origin_refused"] = err.Error()
 			}
 		}
@@ -657,25 +641,40 @@ func (l *Library) Drop(kind, name string) (string, error) {
 		}
 		return "", fmt.Errorf("%s could not be deleted: %w", dest, err)
 	}
-	// A theme's origin record belongs to the theme and to nothing else, so it goes when
-	// the theme goes — including when /api/library/forget takes the whole entry. A theme
-	// with no record is the ordinary case, so a missing sidecar is not a failure, and a
-	// sidecar that would not leave is reported rather than swallowed.
+	// SA1 step 3: a theme's provenance sidecar is no longer read, so a theme's delete no longer
+	// has a record of its own to take with it. What it does take is a legacy
+	// `.orbtheme.origin.json` an older hub's site import left beside the file — the same quiet
+	// cleanup an app's delete has done since step 2, so a library carried forward from an older
+	// hub leaves nothing standing beside nothing.
 	if kind == "theme" {
-		if err := removeThemeOrigin(dest); err != nil {
-			return "", fmt.Errorf("%s could not be deleted along with its theme: %w", themeOriginPath(dest), err)
+		if err := removeLegacySidecar(dest); err != nil {
+			return "", fmt.Errorf("%s could not be deleted along with its theme: %w", dest+".origin.json", err)
 		}
 	}
-	// A1 §7.3: the app side of the same rule. An app's record belongs to the app and to nothing
-	// else, so it goes when the app goes — and a hand-carried or bundled copy never had one, so a
-	// missing sidecar is success here rather than a failure to report.
+	// SA1 step 2: an app's legacy `.orbapp.origin.json` belongs to the app and to nothing
+	// else, so it goes when the app goes — and a hand-carried or bundled copy never wrote one,
+	// so a missing sidecar is success here rather than a failure to report.
 	if kind == "app" {
-		if err := removeAppOrigin(dest); err != nil {
-			return "", fmt.Errorf("%s could not be deleted along with its app: %w", appOriginPath(dest), err)
+		if err := removeLegacySidecar(dest); err != nil {
+			return "", fmt.Errorf("%s could not be deleted along with its app: %w", dest+".origin.json", err)
 		}
 	}
 	log.Printf("orb-manager: library dropped %s", dest)
 	return dest, nil
+}
+
+// removeLegacySidecar deletes the `.origin.json` provenance file a site-sourced app or theme
+// used to wear beside its file (SA1 step 2 removed the app's door, step 3 the theme's: nothing
+// writes these any more). It is the one place that still clears one — on replace and on delete,
+// of an app or of a shelf theme — so a library carried over from an older hub leaves no orphan
+// file standing beside content that is no longer the site's, or beside nothing at all. Having no
+// such file is the ordinary case for every entry a hub built from here on keeps, so "not exist"
+// is success, not a failure to report.
+func removeLegacySidecar(path string) error {
+	if err := os.Remove(path + ".origin.json"); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // themeFileOK is the theme side of the same one-path-segment rule the app slug carries.

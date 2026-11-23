@@ -32,6 +32,8 @@ enum {
 typedef struct {
     int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
 } tm_t;
+
+#include "clk_text.h"
 typedef int64_t time_t;
 
 static bool localtime_of(time_t t, tm_t *out)
@@ -654,6 +656,60 @@ static void sound_policy(const tm_t *ti, time_t t, double frac, bool on_glass)
 }
 
 
+/* ---- the dial's words (docs/specs/clock-text-design.md) ------------------------------
+ * The theme's values are the clock's text table (clk_text.h): rows whose frames are a fixed
+ * set's values, picked when the value changes, and labels whose string the clock writes from
+ * its format when the string changes. Both happen at most once a second (a label showing the
+ * seconds), never per frame: an unchanged value or line costs a compare. */
+static uint8_t    s_tvals[1024];
+static clk_text_t s_texts[CLK_TEXT_MAX];
+static int16_t    s_trow[CLK_TEXT_MAX];
+static int16_t    s_tlast[CLK_TEXT_MAX];
+static char       s_tline[CLK_TEXT_MAX][CLK_TEXT_OUT];
+static int        s_ntexts;
+
+static void texts_load(void)
+{
+    s_ntexts = 0;
+    uint32_t ver = 0;
+    const uint32_t n = orb_stage_values(s_tvals, sizeof s_tvals, &ver);
+    if (!n || ver != CLK_TEXT_VER || n > sizeof s_tvals) return;
+    const int c = clk_text_parse(s_tvals, n, s_texts, CLK_TEXT_MAX);
+    if (c < 0) { orb_logf("text: the theme's text table is torn, no words drawn"); return; }
+    for (int k = 0; k < c; k++) {
+        s_trow[k] = -1; s_tlast[k] = -1; s_tline[k][0] = 1;      /* never a line: the first write lands */
+        for (uint16_t i = 0; i < G.n_rows; i++) if (G.rows[i].tag == s_texts[k].tag) { s_trow[k] = (int16_t)i; break; }
+    }
+    s_ntexts = c;
+    orb_logf("text: %d entr%s", c, c == 1 ? "y" : "ies");
+}
+
+static int32_t digit_of(uint8_t src, uint8_t digit, int32_t v);
+static bool comp_value(uint8_t src, const tm_t *ti, time_t t, int32_t *out);
+
+static void texts_update(const tm_t *ti, time_t t)
+{
+    for (int k = 0; k < s_ntexts; k++) {
+        const clk_text_t *e = &s_texts[k];
+        if (s_trow[k] < 0) continue;
+        if (e->kind == CLK_TEXT_PICK) {
+            int32_t v = 0;
+            if (!comp_value(e->src, ti, t, &v)) continue;
+            const int32_t f = digit_of(e->src, e->digit, v) - e->vmin;
+            if (f == s_tlast[k] || f < 0) continue;
+            s_tlast[k] = (int16_t)f;
+            orb_stage_frame(s_trow[k], f);
+        } else {
+            const clk_tm_t ct = { ti->tm_sec, ti->tm_min, ti->tm_hour, ti->tm_mday, ti->tm_mon, ti->tm_year + 1900, ti->tm_wday, ti->tm_yday };
+            char line[CLK_TEXT_OUT];
+            clk_text_format(e->prog, e->len, e->cs, &ct, line, sizeof line);
+            if (!strcmp(line, s_tline[k])) continue;
+            memcpy(s_tline[k], line, sizeof line);
+            orb_stage_text(s_trow[k], line, ORB_TONE_NORMAL);
+        }
+    }
+}
+
 /* ---- the frame -------------------------------------------------------------------- */
 
 static ease_t s_ease[CLK_ROW_MAX];
@@ -678,6 +734,7 @@ static void rows_pose(const tm_t *ti, time_t t, double frac)
         ox[i] = oy[i] = 0;
         if (!r->spr.show && i != s_info.car_row) { ang[i] = ORB_STAGE_HIDDEN; continue; }
         if (r->src == CLK_SRC_NONE) { ang[i] = 0; continue; }   /* a still row: unturned */
+        if (r->src == CLK_SRC_TEXT) { ang[i] = 0; continue; }   /* a label: placed, never turned */
         double u;
         if (!drive_units(r, &now, &u)) {
             ang[i] = ORB_STAGE_HIDDEN;
@@ -851,6 +908,7 @@ static void stage_apply(const orb_stage_info_t *in)
     s_nsnd = s_info.n_sounds < SND_MAX ? s_info.n_sounds : SND_MAX;
     for (uint32_t i = 0; i < s_nsnd; i++) orb_stage_sound((int32_t)i, &s_snds[i]);
     s_pattern = s_info.pattern;
+    texts_load();
     orb_logf("dial: %u rows, %u comps, %u sounds", (unsigned)G.n_rows, (unsigned)G.n_comps,
              (unsigned)s_nsnd);
 }
@@ -902,6 +960,7 @@ ORB_EXPORT("orb_tick") void orb_tick(uint32_t now_ms)
     const double frac = frac_ns / 1e9, wall = wall_ns / 1e9;
     rows_pose(&ti, t, frac);
     comps_value(&ti, t);
+    texts_update(&ti, t);
     sound_policy(&ti, t, wall, true);
 }
 

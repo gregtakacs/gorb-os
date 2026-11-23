@@ -56,9 +56,10 @@ that protect the *operation*, not the operator's identity:
    - **This launch's token**, in the `X-Orb-Token` header or the `orb_token` cookie.
      `main()` mints 16 random bytes once per process; `handleIndex` writes it into
      the page it serves and sets the cookie `HttpOnly; SameSite=Strict`. A page that
-     never loaded from this hub cannot produce it, and a cross-site form POST cannot
-     carry the cookie.
-   - **A same-origin check.** `Sec-Fetch-Site` must be `same-origin`/`same-site`, and
+     never loaded from this hub cannot produce it, and a form POST from another origin
+     cannot carry the cookie.
+   - **A same-origin check.** `Sec-Fetch-Site` must report the request as coming from this
+     hub's own origin, or from this same host on another port, and
      any `Origin` or `Referer` presented must match the host asked for. A client that
      sends neither (curl, an agent) is not exempt from the token: that is the scripted
      path, and it passes `-H "X-Orb-Token: …"` after fetching `/` once.
@@ -142,14 +143,15 @@ The editor port's whole route list: `/editor/`, `/editor/hub/`, `/runtime/`,
 `/apps/`, `/pageapi/`,
 `/api/library/{entries,design,keep,forget}`, `/api/design/save`, `/api/theme/{design,stem}`,
 `/api/editor/source`, the send door `/api/theme/{upload,commit,upload-status}` and
-`/api/orb/known`, an import's bake `/api/site/{bundle,keep}`, the map tool's two reads, and
+`/api/orb/known`, the map tool's two reads, and
 three allowlisted device reads (`/orb/…/api/v1/{home,places,units}`) through the proxy's own
 grant gate. Nothing else is mounted there: no flash, no erase, no device command, no library
-install. Every one of those calls is scoped to the app its Host and token named — a `?app=`, a
-body or a ticket naming another app is a 403 that says whose editor the request was signed in
+install. Every one of those calls is scoped to the app its Host and token named — a `?app=`
+or a body naming another app is a 403 that says whose editor the request was signed in
 as — so clock's editor holds clock's library and nothing else (`editororigin.go`,
 `editor_gate_test.go`). The control side refuses the editor's credential outright, and stopped
-accepting `Sec-Fetch-Site: same-site` as its own origin: a site is a host minus port, and
+treating a request the browser labels as coming from this same host on another port as its own
+origin: a site is a host minus port, and
 `clock.localhost` counts as a neighbour of `127.0.0.1`. It also answers only loopback Host
 names (`421` otherwise, off under `-allow-remote`) and serves its page with
 `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so an app cannot frame the hub and
@@ -278,6 +280,27 @@ Offsets are still never hardcoded: the manifest travels inside the bundle beside
 the exact bytes it describes, so a plan cannot mix one build's offsets with
 another build's images.
 
+### No orb-studio.net
+
+Orb Manager has no account, no sign-in and no door onto the design site: it never contacts
+orb-studio.net for themes, apps, firmware or anything else, and it checks nothing against it.
+Ruling 58 took that machinery out of the binary rather than defaulting it off, the `-site`
+switch with it — that flag is unknown now, and the doors it opened answer 404.
+
+Content from the site comes in by hand, like any other file. A design you downloaded there is
+an `.orbtheme` file: open an orb, its **Themes** tab, and press **Import a theme**, or use
+**Import a file** in the app's editor to put it in the Theme library without an orb. An app
+is its signed `.orbapp` file: press **Import an app** on the Apps tab, then **Install**. The
+apps that ship with Orb Manager are already on its shelf. An Orb Manager that once linked to
+the site may still hold `site-link.json` and a `site-inbox` folder in its config directory;
+nothing reads them now, and you may delete them.
+
+Everything else is an ordinary program's network. The **Maps** tab fetches OpenMapTiles tiles
+from the source its row names — OpenFreeMap's planet until you point it somewhere else — and
+the home card's map draws OpenStreetMap tiles in your own browser. The hub forwards the tile
+bytes a page asks for, as `gorb-os/<version>`, to the one source the row names and the hosts
+that source's TileJSON lists; it is not an open proxy.
+
 ### Flashing firmware that is not gorb-os
 
 The project gate refuses a foreign image by default, and that is the right default:
@@ -375,7 +398,7 @@ Three switches cover the exceptions:
 | `--repo=<clone root>` | serve the Theme Editor from the live clone instead of the copy built in |
 | `--addr=host:port` | bind somewhere other than `127.0.0.1:3779`; needs `--allow-remote` |
 | `--allow-remote` | permit `--addr` to name a non-loopback host, which the hub otherwise refuses at startup |
-| `--probe-cables=false` | never identify wired boards by itself. On by default: the hub resets every board on an attributable USB lead and reads its bootloader, at start, on every re-plug, when a cached answer expires, and when a wired board stops answering its HTTP door. This is the only identification trigger there is — no card offers a button to force one — so turning it off means a board on a lead you cannot name. Replaces the button that was removed on 2026-10-19; `orbprobe -port=...` is the explicit path left. Asks the board's own `/api/v1/status` door first, so a wired board that answers on the LAN costs nothing; one reboot goes to each that does not |
+| `--probe-cables=false` | never identify wired boards by itself, and never open a serial port unasked: no reset probe, no console `PING`, no serial re-read after a Wi-Fi update. Only a press reaches a lead (flash, console command, name, cable pair). On by default: the hub resets every board on an attributable USB lead and reads its bootloader, at start, on every re-plug, when a cached answer expires, and when a wired board stops answering its HTTP door. This is the only identification trigger there is — no card offers a button to force one — so turning it off means a board on a lead you cannot name. Replaces the button that was removed on 2026-10-19; `orbprobe -port=...` is the explicit path left. Asks the board's own `/api/v1/status` door first, so a wired board that answers on the LAN costs nothing; one reboot goes to each that does not |
 
 
 Chromium only, deliberately: the Theme Editor is a Blink canvas app whose file
@@ -549,8 +572,8 @@ A not-an-orb verdict is re-paid inside its own expiry window rather
 than left to age out of `identityTTL` and silently hand the lead back to the guess, so
 the same board cannot reappear on a cable half an hour after it stopped being one. It
 never touches a lead it cannot attribute, a lead a flash holds, or a board it left alone
-on purpose; pass `--probe-cables=false` to skip the whole sweep, and nothing identifies a
-board any more except the CLI.
+on purpose; pass `--probe-cables=false` to skip the whole sweep, the free console `PING`
+with it, and nothing identifies a board any more except the CLI.
 
 **Re-plugging always asks again.** Pulling a cable and putting it back voids whatever the
 hub believed about that lead, including the TTL-exempt not-an-orb verdict, and the board is
@@ -727,8 +750,8 @@ so a deliberate downgrade stays possible.
   `/editor/<orb-ip>/<app>/` (D37), from the hub's library copy when its version stamp
   equals the installed one and from the orb's card otherwise. `/editor/hub/<app>/` is the
   same editor with no orb at all: the region inside the `.orbapp` the hub's own app library
-  holds, the file this listing shows and `orb-manager extract-editors` unpacks, so Import
-  from orb-studio.net bakes a theme without waiting for a board that runs the app. The clock's
+  holds, the file this listing shows and `orb-manager extract-editors` unpacks, so a design
+  downloaded from anywhere bakes a theme without waiting for a board that runs the app. The clock's
   editor is the watch composer, whose sources live in `apps/clock/editor/`. Since D43 the
   pieces every editor builds with are the hub's **OS theme runtime**, compiled in under
   `web/runtime/` and served at `/runtime/<name>@<version>/`: the dc-runtime
@@ -865,80 +888,12 @@ so a deliberate downgrade stays possible.
     dropped at load, so a hostname cannot make the hub resolve something and a cable-only
     board never resurfaces as a phantom row; a version 1 or 2 file still loads (its name
     re-enters as the cache, its rooms, sockets and cable claims are read and dropped, its
-    grants come back unbound, and the next save rewrites the smaller shape). Since G3 it
-    carries one more word, `installId`: this installation's id, minted once on the first
-    run and never regenerated. It is an id and not a credential — it authenticates nothing
-    — and G3 sends it nowhere. It reaches the network only when H2 links this Orb Manager
-    to an account.
-
-### Newer than this hub
-
-Orb Manager asks the site whether a newer gorb-os release exists: once twenty seconds
-after start, and every day after that, over `GET <site>/api/hub/releases/latest` — the
-public endpoint the site ships, with no sign-in, no account and no install id in the
-request. The answer is compared against this binary's own `version` by the same
-`firmware.Compare` that colours the firmware dots, so an untagged `go build` (`dev`, or a
-`git describe`) parses as nothing and claims nothing: the check fails closed rather than
-promising an update it cannot order.
-
-What comes back is a cached fact — `{checkedAt, current, latest, notes, downloadUrl,
-verdict, fetched}` — that the web reads from `GET /api/release/latest` (launch token
-required), which never dials the site itself. A hub with no network therefore keeps
-showing the last answer it had, marked `fetched:false`, and reloading the page cannot
-turn into a hammer on the site's door.
-
-The one thing an upgrade offer leads to is **Download**, which opens the site's
-`/download`. G3 adds no self-update: the running binary is never swapped, and
-*"Updating itself in place may come later"* is the design's word, not a promise this hub
-keeps. The site origin is `GORB_SITE` — a whole `https://` origin — defaulting to
-`https://orb.takacsfamily.com`; anything set that is not an `https://` origin is ignored
-in favour of the default, so a typo cannot route the one public call this hub makes over
-plaintext.
-
-### Import from orb-studio.net
-
-**Import from orb-studio.net** sits in the **Theme library** on the home view, under the Orbs
-list, and opens a link field: paste a theme's page on the site, press Import. No orb is
-asked for — the hub fetches the design itself (`GET <site>/api/hub/theme/<id>`, no
-sign-in and no account, and the site never learns of a board), holds the bundle it gets
-back under a one-time ticket, and opens **its own** copy of the app's editor on it:
-`/editor/hub/<app>/`, the region inside the `.orbapp` the hub's app library holds. That
-editor is what bakes: the design comes out as a `.orbtheme` under the shared name the site
-gave it, `<name> by @<handle>`, and the hub keeps that bake in its library with a
-`<theme file>.origin.json` sidecar `{site, designId, version, importedAt}` — which is what
-the row's `from <site>` tag reads, on the library list and on an orb's Themes tab alike.
-Getting it ONTO a board stays that board's business: its Themes tab's `Install` is the same
-door it always was. **Upload to orb-studio.net** is shown disabled beside the door, since
-pushing a theme to an account needs this Orb Manager connected to one. Only `https://`
-links are accepted, with plain `http` allowed for `127.0.0.1`/`localhost` so a site under
-development can be imported from the bench.
-
-### Updates
-
-**Updates** is one list on the home view, under the Theme library: what the hub could do
-better than it does right now. An Orb Manager row comes from the release check above and
-needs no orb, the firmware and app rows restate the reads those tabs already make, and a
-theme row is the site's own answer about a design this hub imported — `GET
-<site>/api/hub/resolve`, read a moment after the row is asked about and never on a timer.
-Each row carries the buttons that apply to it: **Download** for Orb Manager itself (the site's
-page; the running binary is never swapped), **Skip this version**, **Keep my version**, and
-**Update** for a theme the site has moved. Skip hides one version and offers the next; Keep
-retires the origin record and stops checking for good, which is the only way a name stops
-tracking its design.
-
-A theme's **Update** applies in the order that keeps the theme: the hub fetches the design at
-the version the site names and bakes it into the library the same way an import does (its own
-editor for the app, `.orbtheme` plus a fresh sidecar at the new version), and only then installs
-it on every orb that holds the old copy — storing and selecting where the old one was the worn
-face, filing it unchosen where it was not, so no update decides what an orb draws. Only when
-every one of those installs landed does the old copy go, card first and then the shelf file with
-its sidecar. A bake or install that fails therefore leaves the old theme exactly where it was,
-worn and on the shelf, and the row can be pressed again; a removal that fails leaves the NEW
-theme installed and the old one still lying about, which is the row saying so and asking for a
-manual remove. When the site renamed the design, the button says so — **Update (renames to
-"…")** — and the update lands the new name on the orb and the shelf while the theme stays the
-same theme, still tracked, still selected. A design the site has retired is not an update: the
-row says the theme stays and Orb Manager will stop checking it, and **OK** retires the record.
+    grants come back unbound, and the next save rewrites the smaller shape). SA1 took out the
+    one word G3 had added, the installation id: the hub has no account to name itself to and no
+    call to send it on, so the file holds addresses, bindings and names as it always mostly did.
+    An older hub wrote the key, and removal rewrites nobody's config dir — a file that still
+    carries it loads with the key ignored and the rest of the file intact, and the next save the
+    hub drives drops it for good.
 
 ## Headless flasher
 
@@ -969,8 +924,8 @@ headless; a mismatch aborts before erasing.
 
 ## Headless commands
 
-Two commands the orb-os-net release pull runs (design §6.1, ruling 15) so the site unpacks
-the shelf with the hub's own readers instead of a second implementation of the container
+Two commands the release pull runs (design §6.1, ruling 15), so the shelf is unpacked with
+the hub's own readers instead of a second implementation of the container
 format in TypeScript. Both run before any flag is parsed, before the log file, the instance
 lock and the port, so they work while a hub is serving on the same machine.
 
@@ -1033,7 +988,6 @@ host. It needs a browser, so it is not part of `make check`.
 | `POST /api/theme/rescan` | `{"ip"}` — re-read the card without rebooting |
 | `POST /api/theme/upload` | `?ip[&overwrite=1]`, body = the raw `.orbtheme` — push a theme; never written to the hub's disk. No name: the orb files it under the name inside the container, and `overwrite` is the answer to the 409 it raises when a different theme already holds that name |
 | `POST /api/console` | `{"port","secs"}` — NDJSON of what the running app prints; read-only, and a port operation |
-| `GET  /api/release/latest` | the cached answer of the site release check: `{checkedAt, current, latest, notes, downloadUrl, verdict, fetched}`. It dials nothing itself — the check runs on start and daily; token-guarded like every door that reads more than the LAN |
 
 Every route above that CHANGES something (`/api/flash`, `/api/flash/cancel`,
 `/api/provision`, `/api/watch`, `/api/ports/probe`, `/api/firmware`,
@@ -1416,7 +1370,7 @@ make manager                                        # bin/orb-manager
 go build -o /tmp/orbfake ./cmd/orbfake
 /tmp/orbfake -advertise                             # announces, answers, goodbyes on stop
 ../bench/browse_mdns.py --iface 192.168.2.48 \
-    --expect-ip 192.168.2.34 --expect-mac 44bd8d782618   # python-zeroconf, not our browser
+    --expect-ip 192.0.2.34 --expect-mac 02cafe00fa4e   # python-zeroconf, not our browser
 curl -s localhost:3779/api/orbs                     # the hub's own card, tokenless read
 curl -sN localhost:3779/api/orbs/stream             # the same card, pushed; one frame on open
 ```

@@ -85,6 +85,16 @@ not help. They fail in two ways:
 Since firmware v1.8.2 the orb also mounts cards that refuse the checksum command at start-up,
 a quirk of some cheap cards that used to make the orb report no card at all.
 
+### Erasing the card during setup
+
+A card that came from another firmware (an orb that ran The Orb OS, say) still holds that
+firmware's files. While the orb is in setup, its setup page has **Erase SD card**. Press it,
+then press the knob on the orb to confirm, or turn the knob to keep the card. The card is
+reformatted when the orb restarts after joining your Wi-Fi, and the orb shows *erasing sd
+card* while it works. Apps you have installed keep running; their themes and the orb's maps
+are on the card, so send them again from Orb Manager. An orb with no card in it, or a card the
+orb cannot read, is left alone.
+
 An orb that already runs gorb-os shows up on its own once it is on the same network as
 your computer. If your network blocks the orb's announcements, use **Add an orb by
 its address** and type the address the orb shows on its **ABOUT** page.

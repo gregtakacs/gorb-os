@@ -25,6 +25,7 @@
 #include "orb_edge_arc.h"     /* the system arc, stamped into the tiles */
 #include "orb_ring.h"         /* the OS ring, the arc's twin on the rim (ring-design §8) */
 #include "orb_glass.h"        /* §70: the bench hold copy is a glass block */
+#include "orb_frames.h"       /* /api/v1/debug/frames: the commit stamps a window */
 
 #include <stdlib.h>
 #include <string.h>
@@ -1390,6 +1391,9 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
             const int64_t t_dma = esp_timer_get_time();
             int bands = dma_dirty_bands(disp);
             s_bench_dma_us += (uint64_t)(esp_timer_get_time() - t_dma);
+            /* GET /api/v1/debug/frames: a frame that reaches the panel, stamped at its
+             * TE-aligned commit (one PSRAM byte read when no window is open) */
+            if (bands > 0) orb_frames_stamp(t_dma);
 #if DISPLAY_CADENCE_PROBE
             s_cad_bands = (uint8_t)bands;
 #endif

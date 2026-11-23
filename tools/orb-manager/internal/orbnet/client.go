@@ -54,6 +54,11 @@ type Status struct {
 	Name       string `json:"name"`
 	AP         bool   `json:"ap"`
 	AssocFails uint32 `json:"assoc_fails"`
+	// Question is true while a question card is on the orb's glass (i8 bench F24). Every
+	// door that changes what the orb runs answers 409 confirm_busy then (F18), so the hub
+	// reads this before a large upload instead of sending megabytes the orb must drain on
+	// its one server task. An orb older than i9 never sends it: false, and the door decides.
+	Question bool `json:"question"`
 }
 
 // Client fetches orb JSON over plain HTTP with bounded timeouts.
@@ -139,9 +144,11 @@ func NewGatedStreamClient(respTimeout, firstByte time.Duration, lane Lane, class
 }
 
 func newClient(respTimeout, firstByte time.Duration, lane Lane, class Class) *Client {
+	// signRT sits over traceRT (see sign.go): the trace and the lane gate must see
+	// the signed request, and Preempting clones the transport under both wrappers.
 	return &Client{h: &http.Client{
 		Timeout: respTimeout,
-		Transport: &traceRT{class: class, base: &http.Transport{
+		Transport: &signRT{base: &traceRT{class: class, base: &http.Transport{
 			DialContext:           gatedDialer(lane, class),
 			ResponseHeaderTimeout: firstByte,
 			// Deliberately NO MaxConnsPerHost. One connection to an orb at a time
@@ -158,7 +165,7 @@ func newClient(respTimeout, firstByte time.Duration, lane Lane, class Class) *Cl
 			// connection per request, which is what an ungated bench client needs.
 			MaxIdleConnsPerHost: 2,
 			DisableKeepAlives:   true,
-		}},
+		}}},
 	}}
 }
 
@@ -184,15 +191,25 @@ func (c *Client) WithTimeout(d time.Duration) *Client {
 func (c *Client) Preempting() *Client {
 	cp := *c
 	hc := *c.h
-	rt := c.h.Transport.(*traceRT)
+	rt := underSign(c.h.Transport)
 	tr := rt.base.Clone()
 	dial := tr.DialContext
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return dial(WithPreempt(ctx), network, addr)
 	}
-	hc.Transport = &traceRT{class: rt.class, base: tr, preempt: true}
+	hc.Transport = &signRT{base: &traceRT{class: rt.class, base: tr, preempt: true}}
 	cp.h = &hc
 	return &cp
+}
+
+// underSign finds the traceRT in a client transport, signing wrapper or not, so
+// Preempting can clone what is under it and re-wrap the result the same way
+// newClient wrapped it.
+func underSign(rt http.RoundTripper) *traceRT {
+	if s, ok := rt.(*signRT); ok {
+		rt = s.base
+	}
+	return rt.(*traceRT)
 }
 
 // HTTP exposes the underlying http.Client so the same-origin proxy reuses the

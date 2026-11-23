@@ -128,15 +128,18 @@ async function upload(i, slot, secs, hz) {
     const i = mkSession();
     const app = loadHost();
     i.session;                                               // the OS's session refuses to start when the two numbers disagree
-    ok(i.DESIGN_SCHEMA === 2 && json.schema === 2 && app.schema === 2,
-      'the clock reads design schema 2', 'clock ' + i.DESIGN_SCHEMA + ', editor.json ' + json.schema + ', host ' + app.schema);
+    ok(i.DESIGN_SCHEMA === 3 && json.schema === 3 && app.schema === 3,
+      'the clock reads design schema 3 (hand-gen raised it from L0\u2019s 2)', 'clock ' + i.DESIGN_SCHEMA + ', editor.json ' + json.schema + ', host ' + app.schema);
     const step = app.migrate[1], own = i.DESIGN_MIGRATE[1], text = fs.readFileSync(path.join(__dirname, '..', 'clock-logic.js'), 'utf8');
-    ok(Object.keys(i.DESIGN_MIGRATE).join() === '1' && Object.keys(app.migrate).join() === '1'
+    ok(Object.keys(i.DESIGN_MIGRATE).join() === '1,2' && Object.keys(app.migrate).join() === '1,2'
       && typeof step === 'function' && step.name === 'migrateSoundFiles'
       // the host and the class name the same definition: one function, written down once
       && String(step) === String(own) && (text.match(/\bmigrateSoundFiles\b/g) || []).length === 2
       && JSON.stringify(step(JSON.parse(JSON.stringify(D1)))) === JSON.stringify(own(JSON.parse(JSON.stringify(D1)))),
       'the step from schema 1 to schema 2 is one step, defined once for both sessions');
+    const s2 = app.migrate[2], own2 = i.DESIGN_MIGRATE[2], d2 = { schema: 2, design: { comps: [{ id: 'h1', type: 'hand', shows: 'hour' }] } };
+    ok(typeof s2 === 'function' && s2.name === 'migrateHandGen' && String(s2) === String(own2) && JSON.stringify(s2(d2)) === JSON.stringify(d2) && s2(d2) !== d2,
+      'and schema 2 to 3 is the identity, one copy shared by both sessions (a schema-2 design is the same watch)');
   }
 
   // ---- 2. and 3. a pre-L0 design: opened with its sound, saved with a file in its place --
@@ -152,7 +155,7 @@ async function upload(i, slot, secs, hz) {
     const doc = await i.designDoc(true);
     const up = doc.sounds.up;
     openedWav = up.chime_hour.wav;
-    ok(doc.schema === 2 && up.chime_hour.wav === openedWav && !('pcm' in up.chime_hour)
+    ok(doc.schema === 3 && up.chime_hour.wav === openedWav && !('pcm' in up.chime_hour)
       && Object.keys(up.chime_hour).sort().join() === 'loop,name,wav' && !/"pcm"/.test(JSON.stringify(up)),
       'its next save stores a file', Object.keys(up.chime_hour).join('+'));
     const app = loadHost();

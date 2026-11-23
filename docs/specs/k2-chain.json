@@ -1,0 +1,116 @@
+{
+  "name": "k2-gorb",
+  "repo": "../..",
+  "base": "k2-lead",
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "k2-1-crypto",
+      "spec": "docs/specs/k2-1-crypto.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_crypto.h",
+        "main/net/orb_crypto.c",
+        "apps/sdk/orbauth.py",
+        "tests/fixtures/k2-auth-vectors.json",
+        "tools/host_crypto_test.py",
+        "main/CMakeLists.txt"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && python3 tools/host_crypto_test.py | tail -2 && python3 tools/host_crypto_test.py | tail -1 | grep -qE 'host_crypto_test: ([0-9]+)/\\1 passed' && python3 tools/host_crypto_test.py --mutations | tail -1 | grep -qE 'mutations: ([0-9]+)/\\1 caught' && python3 apps/sdk/orbauth.py --vectors | cmp - tests/fixtures/k2-auth-vectors.json && grep -q 4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742 tests/fixtures/k2-auth-vectors.json && make check-sandbox && test -z \"$(git diff --name-only k2-lead -- main/net/orb_net.c main/net/settings.html apps/sdk/orbsdk.py tools/orb-manager)\" && test -z \"$(git diff --name-only k2-lead -- tools/orb-manager/internal/firmware tools/orb-manager/cmd/orbpack tools/orb-manager/packaging .github/workflows/release.yml sdkconfig sdkconfig.defaults)\""
+    },
+    {
+      "name": "k2-2-auth-core",
+      "spec": "docs/specs/k2-2-auth-core.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_auth.h",
+        "main/net/orb_auth.c",
+        "tools/host_auth_test.py",
+        "main/CMakeLists.txt",
+        "main/net/orb_crypto.c"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && python3 tools/host_auth_test.py | tail -1 | grep -qE 'host_auth_test: ([0-9]+)/\\1 passed' && python3 tools/host_auth_test.py --mutations | tail -1 | grep -qE 'mutations: ([0-9]+)/\\1 caught' && python3 tools/host_crypto_test.py >/dev/null && ! grep -E '#include *[<\"](esp_|freertos|nvs)' main/net/orb_auth.c main/net/orb_auth.h && make check-sandbox && test -z \"$(git diff --name-only delegate/k2-1-crypto -- main/net/orb_net.c main/input main/menu main/net/settings.html apps/sdk tools/orb-manager tests/fixtures/k2-auth-vectors.json)\" && test -z \"$(git diff --name-only k2-lead -- tools/orb-manager/internal/firmware tools/orb-manager/cmd/orbpack tools/orb-manager/packaging .github/workflows/release.yml sdkconfig sdkconfig.defaults)\""
+    },
+    {
+      "name": "k2-3-firmware-gate",
+      "spec": "docs/specs/k2-3-firmware-gate.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_net.c",
+        "main/net/orb_net.h",
+        "main/net/orb_mdns.c",
+        "main/net/orb_mdns.h",
+        "main/input/input_router.c",
+        "main/input/input_router.h",
+        "tools/host_auth_gate_test.py",
+        "tools/host_tz_test.py",
+        "main/net/orb_auth.c",
+        "main/net/orb_auth.h",
+        "tools/host_auth_test.py"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && python3 tools/host_auth_gate_test.py | tail -3 && python3 tools/host_auth_gate_test.py --mutations | tail -1 | grep -qE 'mutations: ([0-9]+)/\\1 caught' && python3 tools/host_auth_test.py >/dev/null && python3 tools/host_tz_test.py >/dev/null && grep -q 'h_control_knob' main/net/orb_net.c && grep -q 'PAIR-ACK' main/net/orb_net.c && make check-sandbox && test -z \"$(git diff --name-only delegate/k2-2-auth-core -- main/menu main/net/settings.html apps/sdk tools/orb-manager tests/fixtures)\" && test -z \"$(git diff --name-only k2-lead -- tools/orb-manager/internal/firmware tools/orb-manager/cmd/orbpack tools/orb-manager/packaging .github/workflows/release.yml sdkconfig sdkconfig.defaults)\""
+    },
+    {
+      "name": "k2-4-glass",
+      "spec": "docs/specs/k2-4-glass.md",
+      "hard": true,
+      "scope": [
+        "main/menu/menu_view.c",
+        "main/menu/menu_view.h",
+        "main/input/input_router.c",
+        "main/app/orb_app.c",
+        "main/app/orb_app.h",
+        "tools/host_menu_test.py"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && python3 tools/host_menu_test.py | tail -2 && python3 tools/host_auth_gate_test.py >/dev/null && python3 tools/host_auth_test.py >/dev/null && grep -q 'PG_PAIRED' main/menu/menu_view.c && grep -q 'menu_view_pair_gate' main/input/input_router.c && grep -q 'orb_net_local_url' main/menu/menu_view.c && make check-sandbox && test -z \"$(git diff --name-only delegate/k2-3-firmware-gate -- main/net apps/sdk tools/orb-manager tests/fixtures)\" && test -z \"$(git diff --name-only k2-lead -- tools/orb-manager/internal/firmware tools/orb-manager/cmd/orbpack tools/orb-manager/packaging .github/workflows/release.yml sdkconfig sdkconfig.defaults)\""
+    },
+    {
+      "name": "k2-5-page",
+      "spec": "docs/specs/k2-5-page.md",
+      "hard": true,
+      "scope": [
+        "main/net/settings.html",
+        "tools/host_page_auth_test.py",
+        "tools/host_settings_page_test.py"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && command -v node && python3 tools/host_page_auth_test.py | tail -2 && ! python3 tools/host_page_auth_test.py | grep -q SKIP && python3 tools/host_page_auth_test.py --mutations | tail -1 | grep -qE 'caught' && python3 tools/host_settings_page_test.py >/dev/null && grep -q 'orbpair:v1' main/net/settings.html && grep -q 'Pair this phone' main/net/settings.html && make check-sandbox && test -z \"$(git diff --name-only delegate/k2-4-glass -- main/net/orb_net.c main/net/orb_auth.c main/menu main/input apps/sdk tools/orb-manager tests/fixtures)\" && test -z \"$(git diff --name-only k2-lead -- tools/orb-manager/internal/firmware tools/orb-manager/cmd/orbpack tools/orb-manager/packaging .github/workflows/release.yml sdkconfig sdkconfig.defaults)\""
+    },
+    {
+      "name": "k2-6-go-sdk-fake",
+      "spec": "docs/specs/k2-6-go-sdk-fake.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/internal/orbauth/",
+        "tools/orb-manager/internal/orbfake/auth.go",
+        "tools/orb-manager/internal/orbfake/auth_test.go",
+        "tools/orb-manager/internal/orbfake/orbfake.go",
+        "tools/orb-manager/cmd/orbfake/main.go",
+        "apps/sdk/orbsdk.py",
+        "tools/host_orbsdk_pair_test.py"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && R=$PWD && cd tools/orb-manager && go vet ./... && go test ./internal/orbauth/ ./internal/orbfake/ && cd $R && python3 tools/host_orbsdk_pair_test.py | tail -2 && ! python3 tools/host_orbsdk_pair_test.py | grep -q SKIP && sh docs/specs/s3-gotest.sh && make check-sandbox && test -z \"$(git diff --name-only delegate/k2-5-page -- main tools/orb-manager/web tools/orb-manager/internal/orbnet apps/sdk/orbauth.py tests/fixtures)\" && test -z \"$(git diff --name-only k2-lead -- tools/orb-manager/internal/firmware tools/orb-manager/cmd/orbpack tools/orb-manager/packaging .github/workflows/release.yml sdkconfig sdkconfig.defaults)\""
+    },
+    {
+      "name": "k2-7-orb-manager",
+      "spec": "docs/specs/k2-7-orb-manager.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/pairing.go",
+        "tools/orb-manager/pairing_test.go",
+        "tools/orb-manager/internal/orbnet/sign.go",
+        "tools/orb-manager/internal/orbnet/sign_test.go",
+        "tools/orb-manager/internal/orbnet/client.go",
+        "tools/orb-manager/main.go",
+        "tools/orb-manager/proxy.go",
+        "tools/orb-manager/proxy_test.go",
+        "tools/orb-manager/web/index.html",
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/web/app.css",
+        "tools/orb-manager/webui_test.go"
+      ],
+      "verify": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH && set -o pipefail && R=$PWD && cd tools/orb-manager && go vet ./... && go test -run 'Pair|Sign|Paired|Key|Proxy|Security|WebUI|PageScript|JS' ./ ./internal/orbnet/ && cd $R && sh docs/specs/s3-gotest.sh && python3 tools/host_orbsdk_pair_test.py | tail -1 && make check-hub && make check-sandbox && test -z \"$(git diff --name-only delegate/k2-6-go-sdk-fake -- main apps/sdk tools/orb-manager/internal/orbauth tools/orb-manager/internal/orbfake tools/orb-manager/security.go tools/orb-manager/firmware.go)\" && test -z \"$(git diff --name-only k2-lead -- tools/orb-manager/internal/firmware tools/orb-manager/cmd/orbpack tools/orb-manager/packaging .github/workflows/release.yml sdkconfig sdkconfig.defaults)\""
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+ "format": 1,
+ "cases": [
+  {
+   "name": "app-unsigned",
+   "kind": "app",
+   "file": "app-unsigned.orbapp",
+   "keys": "trusted",
+   "expect": "unsigned",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-a",
+   "kind": "app",
+   "file": "app-a.orbapp",
+   "keys": "trusted",
+   "expect": "ok app",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-b",
+   "kind": "app",
+   "file": "app-b.orbapp",
+   "keys": "trusted",
+   "expect": "ok app",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-release",
+   "kind": "app",
+   "file": "app-release.orbapp",
+   "keys": "trusted",
+   "expect": "ok release",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-untrusted",
+   "kind": "app",
+   "file": "app-untrusted.orbapp",
+   "keys": "trusted",
+   "expect": "unsigned",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-body-flipped",
+   "kind": "app",
+   "file": "app-body-flipped.orbapp",
+   "keys": "trusted",
+   "expect": "tampered",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-other-slug",
+   "kind": "app",
+   "file": "app-other-slug.orbapp",
+   "keys": "trusted",
+   "expect": "tampered",
+   "slug": "plainx",
+   "version": "",
+   "claim": true
+  },
+  {
+   "name": "app-other-version",
+   "kind": "app",
+   "file": "app-other-version.orbapp",
+   "keys": "trusted",
+   "expect": "tampered",
+   "slug": "plain",
+   "version": "9.9.9",
+   "claim": true
+  },
+  {
+   "name": "app-crc-wrong",
+   "kind": "app",
+   "file": "app-crc-wrong.orbapp",
+   "keys": "trusted",
+   "expect": "damaged",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-siglen-63",
+   "kind": "app",
+   "file": "app-siglen-63.orbapp",
+   "keys": "trusted",
+   "expect": "damaged",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-count-0",
+   "kind": "app",
+   "file": "app-count-0.orbapp",
+   "keys": "trusted",
+   "expect": "damaged",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-blocklen-past",
+   "kind": "app",
+   "file": "app-blocklen-past.orbapp",
+   "keys": "trusted",
+   "expect": "damaged",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-gap-byte",
+   "kind": "app",
+   "file": "app-gap-byte.orbapp",
+   "keys": "trusted",
+   "expect": "damaged",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-two-untrusted-a",
+   "kind": "app",
+   "file": "app-two-untrusted-a.orbapp",
+   "keys": "trusted",
+   "expect": "ok app",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "app-a-good-b-bad",
+   "kind": "app",
+   "file": "app-a-good-b-bad.orbapp",
+   "keys": "trusted",
+   "expect": "tampered",
+   "slug": "plain",
+   "version": ""
+  },
+  {
+   "name": "sums-good",
+   "kind": "sums",
+   "file": "sums-good.txt",
+   "sig": "sums-good.sig",
+   "tag": "v9.9.9-k1test",
+   "keys": "trusted",
+   "expect": "ok release"
+  },
+  {
+   "name": "image-unsigned",
+   "kind": "image",
+   "file": "image-unsigned.bin",
+   "keys": "trusted",
+   "expect": "unsigned"
+  },
+  {
+   "name": "image-release-a",
+   "kind": "image",
+   "file": "image-release-a.bin",
+   "keys": "trusted",
+   "expect": "ok release"
+  },
+  {
+   "name": "image-release-b-aonly",
+   "kind": "image",
+   "file": "image-release-b-aonly.bin",
+   "keys": "a-only",
+   "expect": "untrusted"
+  }
+ ]
+}

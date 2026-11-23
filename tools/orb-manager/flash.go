@@ -35,6 +35,53 @@ type flashRequest struct {
 	// name is mandatory on exactly this request, and this is where that rule is
 	// enforced — a client-side gate alone is a gate a second tab walks around.
 	Fresh bool `json:"fresh"`
+	// Confirm is the operator's yes to flashing a board that already runs this
+	// firmware, or a newer one (F11). Without it such a flash is refused before
+	// the cable is touched and the stream says what to ask; see cableFlashAsk.
+	Confirm bool `json:"confirm"`
+}
+
+// cableRunningFW is the firmware the board on this cable last reported: the
+// sighting names the board's MAC, and the fleet row keeps the stamp its status
+// reads, announcements and boot banners folded in. "" when nothing is known —
+// a blank board, a stranger, a board this hub never heard from.
+func (s *Server) cableRunningFW(port string) string {
+	if s.cables == nil || s.cables.list == nil || s.fleet == nil {
+		return ""
+	}
+	seen, _ := s.cables.refresh(time.Now())
+	for _, c := range seen {
+		if c.port == port && c.mac != "" {
+			if row, ok := s.fleet.Look(c.mac); ok {
+				return strings.TrimSpace(row.FW)
+			}
+		}
+	}
+	return ""
+}
+
+// cableFlashAsk is F11's rule (Bronze bench 2026-11-20; greg: "should probably
+// prompt but allow over cable"). The cable may write anything (ruling 53), but a
+// board that already runs the incoming firmware, or a newer one, is asked about
+// first: the orb's own order (firmware.Order) says identical or ask, and the
+// request must carry confirm. Over Wi-Fi the same pair is refused outright by
+// /api/orb/update; nothing here changes that. The answer is the event the page
+// turns into its prompt, or nil when the flash may go ahead.
+func cableFlashAsk(running, incoming string, confirm bool) map[string]string {
+	if confirm || running == "" || incoming == "" {
+		return nil
+	}
+	order := firmware.Order(running, incoming)
+	var say string
+	switch order {
+	case firmware.OrderIdentical:
+		say = "This orb already runs " + running + ". Flash it again over the cable?"
+	case firmware.OrderAsk:
+		say = "This orb runs " + running + ", and this flash would put " + incoming + " on it. Flash it over the cable anyway?"
+	default:
+		return nil
+	}
+	return map[string]string{"confirm": say, "running": running, "incoming": incoming, "verdict": string(order)}
 }
 
 // handleFlash runs one flash, streaming newline-delimited JSON events so the UI
@@ -89,6 +136,19 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Name = clean
+	}
+
+	// F11: a same-version or older flash waits for the operator's yes, asked
+	// before any lock is claimed, so a stale tab cannot skip the prompt. A blank
+	// board's first flash has nothing to compare and is never asked.
+	if !req.Fresh {
+		if fb := s.firmwareBundle(); fb != nil {
+			if ask := cableFlashAsk(s.cableRunningFW(req.Port), fb.Version, req.Confirm); ask != nil {
+				_ = json.NewEncoder(w).Encode(ask)
+				flusher.Flush()
+				return
+			}
+		}
 	}
 
 	// Claim the cable. This is the in-process belt to orbbind's cross-process

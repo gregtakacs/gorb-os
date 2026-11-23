@@ -25,6 +25,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbfleet"
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbmdns"
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
 )
 
 // handleOrbAdd is the Add-by-IP dialog's door. The address must be a plain IPv4
@@ -181,42 +183,46 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verdict := firmware.Compare(firmware.Release{Version: st.FW}, b.Release())
-	if !req.Force {
-		switch verdict {
-		case firmware.VerdictUpgrade:
-		case firmware.VerdictDowngrade:
-			// The one refusal on this route that has a yes behind it. The verdict
-			// travels as a field rather than only as prose so the page can recognise
-			// a downgrade without parsing a sentence, and so a scripted caller sees the
-			// same structure. Rollback is enabled in the bootloader, which is what makes
-			// retrying with force a recoverable act rather than a leap of faith.
-			s.jsonErrFields(w, ip+" runs "+st.FW+", newer than this hub's "+b.Version+
-				"; forcing it pushes a downgrade over Wi-Fi", map[string]any{
-				"verdict": string(verdict), "overridable": true,
-				"from": st.FW, "to": b.Version,
-			})
-			return
-		case firmware.VerdictSameVersion:
-			if st.FW == b.Version {
-				s.jsonErrFields(w, ip+" already runs this firmware ("+st.FW+")", map[string]any{
-					"verdict": string(verdict),
-				})
-				return
-			}
-			// Another build of the same release (a dev image on a bench orb, then the
-			// release itself): not the same bytes, so a second press may push the hub's.
-			s.jsonErrFields(w, ip+" runs another build of this release ("+st.FW+"); this hub carries "+
-				b.Version, map[string]any{
-				"verdict": string(verdict), "overridable": true,
-				"from": st.FW, "to": b.Version,
-			})
-			return
-		default:
-			s.jsonErrFields(w, ip+" already runs this firmware ("+st.FW+")", map[string]any{
-				"verdict": string(verdict),
-			})
-			return
+	// The gate itself is the orb's order, not the hub's older release comparison
+	// (docs/signing.md §5, ruling 56): identical is refused with or without
+	// force, and everything the orb would take only after a knob press is refused
+	// without it. Compare stays because the refusal reports the case in the
+	// verdict word the page already reads.
+	order := firmware.Order(st.FW, b.Version)
+	switch order {
+	case firmware.OrderIdentical:
+		// The one refusal on this route that force does not reach. Two builds of
+		// one release are not this pair — they differ byte for byte, the orb
+		// takes the second under force — and an orb that reports the stamp we
+		// carry has nothing to gain from a reboot.
+		s.jsonErrFields(w, ip+" already runs this firmware ("+st.FW+")", map[string]any{
+			"verdict": string(order), "overridable": false,
+		})
+		return
+	case firmware.OrderAsk:
+		if req.Force {
+			break
 		}
+		// The refusal that has a second press behind it. The verdict travels as
+		// a field rather than only as prose so the page can offer that press
+		// without parsing a sentence, and so a scripted caller sees the same
+		// structure; the old Compare word names the case where it has one
+		// ("downgrade", or "same-version" for another build of one release), and
+		// a stamp no parser read is the third word, "unknown". Rollback is
+		// enabled in the bootloader, which is what makes pushing anyway a
+		// recoverable act rather than a leap of faith — but the orb still asks,
+		// and the sentence says so before anyone spends a reboot.
+		word := string(firmware.VerdictUnknown)
+		switch verdict {
+		case firmware.VerdictDowngrade, firmware.VerdictSameVersion:
+			word = string(verdict)
+		}
+		s.jsonErrFields(w, ip+" runs "+st.FW+", this hub carries "+b.Version+
+			"; pushing it needs a knob press on the orb", map[string]any{
+			"verdict": word, "overridable": true,
+			"from": st.FW, "to": b.Version,
+		})
+		return
 	}
 
 	// h_ota takes Content-Length and erases exactly that much, so the client must
@@ -231,6 +237,26 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	// — which leaves the writer's byte count as the only live figure on the wire.
 	ctx, cancel := context.WithTimeout(r.Context(), otaTimeout)
 	defer cancel()
+	if order == firmware.OrderAsk {
+		// Forced, so the hub posts — but the yes is not the hub's to give: the
+		// orb paints a card and waits for the knob. Ruling 56 records every
+		// allowed downgrade on both sides of the wire, so the hub logs its half
+		// here, and the tracker carries the phase the page shows while the POST
+		// is open: an upload that will not finish until someone touches the orb
+		// is a different wait than one that is writing flash.
+		log.Printf("orb-manager: downgrade over Wi-Fi %s: %s -> %s (forced; the orb asks for a knob press)",
+			ip, st.FW, b.Version)
+		s.updSet(ip, "confirm on the orb", st.FW, b.Version, 0, int64(len(app)))
+	}
+	// i8 bench F24: a question card on the glass refuses the OTA (F18), and a refused
+	// upload still makes the orb drain the whole image on its one server task. Read the
+	// orb's status first and refuse here, with its own sentence, before a byte is sent.
+	if fresh, ferr := s.device.Status(ip); ferr == nil && fresh.Question {
+		s.updSet(ip, "failed", st.FW, b.Version, 0, int64(len(app)))
+		s.jsonErr(w, "the orb refused the update, and nothing changed on it — the dial refused it: "+
+			orbnet.GlassBusySentence)
+		return
+	}
 	s.updSet(ip, "uploading", st.FW, b.Version, 0, int64(len(app)))
 	res, err := s.ota.PostImageProgress(ctx, ip, "/api/v1/ota", "application/octet-stream", app,
 		func(sent, total int64) { s.updSent(ip, sent, total) })
@@ -239,7 +265,8 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		// all-or-nothing (esp_ota_end validates, set_boot_partition commits), so
 		// the honest report is "nothing moved" plus the device's own reason.
 		s.updSet(ip, "failed", st.FW, b.Version, 0, int64(len(app)))
-		s.jsonErr(w, "the orb refused the update: "+plainDialError(err)+deviceReason(res))
+		s.jsonErr(w, "the orb refused the update, and nothing changed on it: "+
+			plainDialError(err)+deviceReason(res))
 		return
 	}
 	s.updSet(ip, "staged", st.FW, b.Version, int64(len(app)), int64(len(app)))
@@ -425,16 +452,55 @@ func (s *Server) handleOrbUpdateProgress(w http.ResponseWriter, r *http.Request)
 // deviceReason appends the orb's own refusal text when it sent one, because
 // h_ota always answers with a reason and the operator deserves the device's
 // sentence rather than a bare HTTP status.
+//
+// Since k1-2 the device refuses in codes, not prose — {"error":"same_version"},
+// {"error":"signature","verdict":…,"detail":…} — because a machine-written reason
+// is a stable contract and a prose one is a string to translate by accident. The
+// codes therefore get sentences here, in the owner's words, and only an error this
+// hub has never seen falls through to the old form of quoting the device verbatim.
+// Every clause lands inside a message that already says nothing changed on the orb;
+// the sentences below do not contradict it: each names a refusal that left the
+// running image where it was.
 func deviceReason(body json.RawMessage) string {
 	if len(body) == 0 {
 		return ""
 	}
 	var j struct {
-		Error  string `json:"error"`
-		Detail string `json:"detail"`
+		Error   string `json:"error"`
+		Detail  string `json:"detail"`
+		Version string `json:"version"`
+		Verdict string `json:"verdict"`
 	}
 	if json.Unmarshal(body, &j) != nil || j.Error == "" {
 		return ""
+	}
+	switch j.Error {
+	case "same_version":
+		v := j.Version
+		if v == "" {
+			v = "that firmware"
+		}
+		return " — the orb already runs " + v
+	case "downgrade_not_confirmed":
+		return " — nobody pressed the knob on the orb within a minute; nothing changed"
+	case "confirm_busy":
+		if j.Detail != "" { // F18: the orb's own sentence, as the install door shows it
+			return " — the dial refused it: " + j.Detail
+		}
+		return " — the orb is already asking something on its glass; try again"
+	case "signature":
+		detail := j.Detail
+		if detail == "" {
+			detail = "the orb gave no reason"
+		}
+		return " — the orb refused the firmware's signature (" + j.Verdict + "): " + detail +
+			". Over Wi-Fi an orb takes only a release signed with the release key; the USB cable can flash anything."
+	case "not_an_image":
+		detail := j.Detail
+		if detail == "" {
+			detail = "the orb gave no reason"
+		}
+		return " — the orb says this is not a firmware image: " + detail
 	}
 	if j.Detail != "" {
 		return " (" + j.Error + ": " + j.Detail + ")"

@@ -115,7 +115,7 @@
   const screenInch = (css, cal) => css / (PANEL.cssInch * (cal > 0 ? cal : 1));
 
   const SEC_STYLES = { classic: 'Classic counterweight', lollipop: 'Lollipop', ring: 'Open ring', arrowtip: 'Arrow tip', paddle: 'Lume paddle', bolt: 'Lightning', boltarrow: 'Lightning \u00b7 arrow tip', crescent: 'Crescent tail', star: 'Star tail', needle: 'Long needle', station: 'Station · disc at tip', flieger: 'Flieger · three lume discs', disc: 'Lume disc · paddle tail' };
-  const HAND_STYLES = { station: 'Station bar', aviator: 'Aviator sword', cathedral: 'Cathedral', poire: 'Poire', fleur: 'Fleur-de-lis', serpentine: 'Serpentine', louis: 'Louis XV', breguet: 'Breguet', spade: 'Spade', leaf: 'Leaf', baton: 'Baton', sword: 'Sword', dauphine: 'Dauphine', pencil: 'Pencil', skeleton: 'Skeleton', framed: 'Framed lume', rails: 'Twin rail', arrow: 'Arrow', broad: 'Broad arrow', crescent: 'Crescent tip', diamond: 'Diamond tip', sunburst: 'Sunburst tip', pierced: 'Pierced ring', pennant: 'Pennant' };
+  const HAND_STYLES = { station: 'Station bar', aviator: 'Aviator sword', cathedral: 'Cathedral', poire: 'Poire', fleur: 'Fleur-de-lis', serpentine: 'Serpentine', louis: 'Louis XV', breguet: 'Breguet', spade: 'Spade', leaf: 'Leaf', baton: 'Baton', sword: 'Sword', dauphine: 'Dauphine', pencil: 'Pencil', skeleton: 'Skeleton', framed: 'Framed lume', rails: 'Twin rail', arrow: 'Arrow', broad: 'Broad arrow', crescent: 'Crescent tip', diamond: 'Diamond tip', sunburst: 'Sunburst tip', pierced: 'Pierced ring', pennant: 'Pennant', gen: 'Generated' };
   const HAND_FINISHES = { blued: 'Blued', gilt: 'Gilt', black: 'Black', steel: 'Steel', white: 'White', orange: 'Orange', red: 'Red', magenta: 'Magenta', yellow: 'Yellow', lime: 'Lime', mint: 'Mint', cyan: 'Cyan', violet: 'Violet', royal: 'Royal blue', green: 'Green' };
   const DENSITY = { all: () => true, even: (h) => h % 2 === 0, quarters: (h) => h % 3 === 0, twelve: (h) => h === 0, none: () => false };
   const NUMERALS = { all: 'All twelve', even: 'Even hours', quarters: 'Quarters', twelve: '12 only', none: 'None' };
@@ -959,7 +959,7 @@
     const iso = (() => { const t = new Date(Date.UTC(Y, M, D)), dn = (wd + 6) % 7; t.setUTCDate(t.getUTCDate() - dn + 3); const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 4)); return 1 + Math.round(((t - y0) / 864e5 - 3 + ((y0.getUTCDay() + 6) % 7)) / 7); })();
     const wsun = Math.floor((doy + 6 - wd) / 7), ord = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
     const T = { YYYY: Y, YY: p2(Y % 100), MMMM: LMONTHS[M], MMM: LMONTHS[M].slice(0, 3), MM: p2(M + 1), M: M + 1, DDDD: String(doy).padStart(3, '0'), DDD: doy, Do: ord(D), DD: p2(D), D, dddd: LDAYS[wd], ddd: LDAYS[wd].slice(0, 3), dd: LDAYS[wd].slice(0, 2), d: wd, E: wd || 7, WW: p2(iso), W: iso, Q: Math.floor(M / 3) + 1 };
-    const S = { Y, y: p2(Y % 100), B: LMONTHS[M], b: LMONTHS[M].slice(0, 3), h: LMONTHS[M].slice(0, 3), m: p2(M + 1), d: p2(D), e: String(D).padStart(2, ' '), j: String(doy).padStart(3, '0'), A: LDAYS[wd], a: LDAYS[wd].slice(0, 3), u: wd || 7, w: wd, V: p2(iso), U: p2(wsun), q: Math.floor(M / 3) + 1, '%': '%' };
+    const S = { Y, y: p2(Y % 100), B: LMONTHS[M], b: LMONTHS[M].slice(0, 3), h: LMONTHS[M].slice(0, 3), m: p2(M + 1), d: p2(D), e: String(D).padStart(2, ' '), j: String(doy).padStart(3, '0'), A: LDAYS[wd], a: LDAYS[wd].slice(0, 3), u: wd || 7, w: wd, V: p2(iso), U: p2(wsun), q: Math.floor(M / 3) + 1, '%': '%', H: p2(d.getHours()), I: p2(d.getHours() % 12 || 12), M: p2(d.getMinutes()), S: p2(d.getSeconds()), p: d.getHours() < 12 ? 'AM' : 'PM' };
     const out = String(fmt == null ? '' : fmt).replace(/\[([^\]]*)\]|%([-]?)([A-Za-z%])|YYYY|YY|MMMM|MMM|MM|M|DDDD|DDD|Do|DD|D|dddd|ddd|dd|d|E|WW|W|Q/g, (m, lit, dash, sp) => {
       if (lit != null) return '\u0000' + lit + '\u0001';
       if (sp != null) { let v = S[sp]; if (v == null) return m; v = String(v); return dash ? v.replace(/^[0 ]+(?=.)/, '') : v; }
@@ -2392,14 +2392,15 @@
   const surfaceEn = (en, style) => (style === 'metal' ? Object.assign({}, en, { ink: '#1a140c', dark: 0 }) : style === 'carbon' || style === 'forged' ? Object.assign({}, en, { ink: '#f2ede2', dark: 1 }) : en);
   // ---------- flares: logos, icons and doodads printed or applied onto their host
   const FW = { bold: '700', regular: '500', italic: 'italic 600' };
-  function flareMask(f, date) {
+  function flareMask(f, date, words) {
+    if (f.icon === 'datetext') return dtPlan(f).mode === 'fixed' ? dtFixedMask(f, date || new Date(), words && typeof words === 'object' ? words : words === 'static' ? 'static' : 'all').m : cv(S);
     const s0 = (+f.size || 16) * (f.icon === 'arctext' ? 1 : +f.fgScale || 1), isText = f.icon === 'text' || f.icon === 'arctext' || f.icon === 'datetext';
     // legibility: lettering is set at 2 x its size, never below LEGIBLE_PX
     const m = cv(S), x = m.getContext('2d'), s = isText ? Math.max(s0, LEGIBLE_PX / 2) : s0, txt = f.icon === 'datetext' ? fmtDate(f.fmt == null ? 'ddd DD MMM' : f.fmt, date || new Date(), f.fcase) : String(f.text == null ? 'BRAND' : f.text);
     const fam = (FONTS[f.font] && FONTS[f.font][1]) || SANS, font = (FW[f.weight] || '700') + ' ' + (s * 2).toFixed(1) + 'px ' + fam;
     x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
     if (f.icon === 'arctext') {
-      const R = Math.max(10, Math.hypot(f.x - f.hx, f.y - f.hy)), a0 = Math.atan2(f.x - f.hx, -(f.y - f.hy)), low = Math.cos(a0) < -0.01, sp = (+f.spacing || 0) * s;
+      const { R, a0, low } = arcPlace(f), sp = (+f.spacing || 0) * s;
       x.font = font;
       const ch = [...txt], ws = ch.map((c) => x.measureText(c).width + sp), tot = ws.reduce((a, b) => a + b, 0) - sp;
       let u = -tot / 2;
@@ -2411,7 +2412,7 @@
       return m;
     }
     x.translate(f.x, f.y); x.rotate(f.rot || 0);
-    if (f.icon === 'text' || f.icon === 'datetext') { x.font = font; if (sp0(f)) x.letterSpacing = sp0(f) * s + 'px'; x.fillText(txt, 0, 0); }
+    if (f.icon === 'text' || f.icon === 'datetext') { x.font = font; x.textAlign = ALIGN_CSS[f.align] || 'center'; if (sp0(f)) x.letterSpacing = sp0(f) * s + 'px'; x.fillText(txt, 0, 0); }
     else if (f.icon === 'image') {
       const im = IMAGES[f.img];
       if (im && im.width) { const k = (2 * s) / Math.max(im.width, im.height); x.drawImage(im, (-im.width * k) / 2, (-im.height * k) / 2, im.width * k, im.height * k); }
@@ -2423,6 +2424,404 @@
     return m;
   }
   const sp0 = (f) => +f.spacing || 0;
+  /* Words on a band (owner, 2026-11-21, docs/specs/clock-text-design.md §3). A curved line's
+   * circle: its radius about the centre it bends round, where it sits (clockwise from 12) and
+   * whether it runs along the bottom (anticlockwise, read upright). A straight line's alignment
+   * about its point. The arc line's length is measured as flareMask sets it. */
+  const ALIGN_CSS = { start: 'left', end: 'right', centre: 'center' };
+  const arcPlace = (f) => { const R = Math.max(10, Math.hypot(f.x - f.hx, f.y - f.hy)), a0 = Math.atan2(f.x - f.hx, -(f.y - f.hy)); return { R, a0, low: Math.cos(a0) < -0.01 }; };
+  function arcLength(f, txt) {
+    const s0 = +f.size || 16, s = Math.max(s0, LEGIBLE_PX / 2), fam = (FONTS[f.font] && FONTS[f.font][1]) || SANS, x = cv(4).getContext('2d'), sp = (+f.spacing || 0) * s;
+    x.font = (FW[f.weight] || '700') + ' ' + (s * 2).toFixed(1) + 'px ' + fam;
+    const ws = [...txt].map((c) => x.measureText(c).width + sp);
+    return { tot: ws.reduce((a, b) => a + b, 0) - sp, s };
+  }
+  /* The band's outline, filled white into bx (a canvas the size of the dial). A straight band
+   * is the plate behind the words: its shape, or a rectangle with corners of bgR px when that
+   * is set, moved by the alignment so it stays under the line. A curved band is an annulus
+   * sector behind the arc line: as tall as a straight band, the line's length plus the band's
+   * width margin, its ends rounded by bgR. */
+  /* ---------- clock text: date and time words the clock writes (docs/specs/clock-text-design.md)
+   * A datetext flare's format compiles to a small program the bake ships in the clock's values
+   * and the clock app runs (apps/clock/clk_text.h): literal bytes (already cased) and token bytes
+   * (0x80 | op; 0xC0 | op strips leading zeros and spaces, strftime's %-x). The same program draws
+   * the words on the stage, so the editor, the bake and the orb read one format one way.
+   * A format of fixed sets only (weekday and month names, the day and the month as numbers) is
+   * baked as one image per value, the numbers split into digits; anything else ships a glyph
+   * set and a label the orb composes when its string changes. */
+  const DT = { YYYY: 0x00, YY: 0x01, MMMM: 0x02, MMM: 0x03, MM: 0x04, M: 0x05, DDDD: 0x06, DDD: 0x07, Do: 0x08, DD: 0x09, D: 0x0A, dddd: 0x0B, ddd: 0x0C, dd: 0x0D, d: 0x0E, E: 0x0F, WW: 0x10, W: 0x11, Q: 0x12 };
+  const DT_STRF = { Y: 0x00, y: 0x01, B: 0x02, b: 0x03, h: 0x03, m: 0x04, d: 0x09, e: 0x13, j: 0x06, A: 0x0B, a: 0x0C, u: 0x0F, w: 0x0E, V: 0x10, U: 0x14, q: 0x12, H: 0x15, I: 0x16, M: 0x17, S: 0x18, p: 0x19 };
+  const DT_RE = /\[([^\]]*)\]|%([-]?)([A-Za-z%])|YYYY|YY|MMMM|MMM|MM|M|DDDD|DDD|Do|DD|D|dddd|ddd|dd|d|E|WW|W|Q/g;
+  const dtCase = (s, cs) => (cs === 'lower' ? s.toLowerCase() : cs === 'asis' ? s : s.toUpperCase());
+  function dtCompile(fmt, cs) {
+    const out = [], lit = (s) => { for (const ch of s) { const c = ch.charCodeAt(0); out.push(c >= 0x20 && c < 0x7F ? c : 0x3F); } };
+    const src = String(fmt == null ? 'ddd DD MMM' : fmt);
+    let at = 0, m;
+    DT_RE.lastIndex = 0;
+    while ((m = DT_RE.exec(src))) {
+      if (m.index > at) lit(dtCase(src.slice(at, m.index), cs));
+      at = DT_RE.lastIndex;
+      if (m[1] != null) { lit(m[1]); continue; }
+      if (m[3] != null) {
+        if (m[3] === '%') { lit('%'); continue; }
+        const op = DT_STRF[m[3]];
+        if (op == null) { lit(dtCase(m[0], cs)); continue; }
+        out.push((m[2] ? 0xC0 : 0x80) | op); continue;
+      }
+      out.push(0x80 | DT[m[0]]);
+    }
+    if (at < src.length) lit(dtCase(src.slice(at), cs));
+    return out;
+  }
+  const p2 = (n) => String(n).padStart(2, '0');
+  function dtIso(d) { const Y = d.getFullYear(), M = d.getMonth(), D = d.getDate(), wd = d.getDay(); const t = new Date(Date.UTC(Y, M, D)), dn = (wd + 6) % 7; t.setUTCDate(t.getUTCDate() - dn + 3); const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 4)); return 1 + Math.round(((t - y0) / 864e5 - 3 + ((y0.getUTCDay() + 6) % 7)) / 7); }
+  // one token's text at d (cased: names, the ordinal's suffix and AM/PM take the line's case)
+  function dtToken(op, d, cs) {
+    const Y = d.getFullYear(), M = d.getMonth(), D = d.getDate(), wd = d.getDay(), h = d.getHours(), mi = d.getMinutes(), s = d.getSeconds();
+    const doy = Math.round((Date.UTC(Y, M, D) - Date.UTC(Y, 0, 1)) / 864e5) + 1;
+    const ord = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+    switch (op) {
+      case 0x00: return String(Y);
+      case 0x01: return p2(Y % 100);
+      case 0x02: return dtCase(LMONTHS[M], cs);
+      case 0x03: return dtCase(LMONTHS[M].slice(0, 3), cs);
+      case 0x04: return p2(M + 1);
+      case 0x05: return String(M + 1);
+      case 0x06: return String(doy).padStart(3, '0');
+      case 0x07: return String(doy);
+      case 0x08: return dtCase(ord(D), cs);
+      case 0x09: return p2(D);
+      case 0x0A: return String(D);
+      case 0x0B: return dtCase(LDAYS[wd], cs);
+      case 0x0C: return dtCase(LDAYS[wd].slice(0, 3), cs);
+      case 0x0D: return dtCase(LDAYS[wd].slice(0, 2), cs);
+      case 0x0E: return String(wd);
+      case 0x0F: return String(wd || 7);
+      case 0x10: return p2(dtIso(d));
+      case 0x11: return String(dtIso(d));
+      case 0x12: return String(Math.floor(M / 3) + 1);
+      case 0x13: return String(D).padStart(2, ' ');
+      case 0x14: return p2(Math.floor((doy + 6 - wd) / 7));
+      case 0x15: return p2(h);
+      case 0x16: return p2(h % 12 || 12);
+      case 0x17: return p2(mi);
+      case 0x18: return p2(s);
+      case 0x19: return dtCase(h < 12 ? 'AM' : 'PM', cs);
+      default: return '';
+    }
+  }
+  function dtRun(prog, d, cs) {
+    let out = '';
+    for (const b of prog) {
+      if (b < 0x80) { out += String.fromCharCode(b); continue; }
+      const t = dtToken(b & 0x3F, d, cs);
+      out += b & 0x40 ? t.replace(/^[0 ]+(?=.)/, '') : t;
+    }
+    return out;
+  }
+  /* The fixed sets, as cells: each token a run of cells, each cell one value row (src, digit,
+   * vmin, its values' texts). A token outside them makes the format a glyph label. */
+  const DT_WD = (cs, n) => Array.from({ length: 7 }, (_, v) => dtCase(n ? LDAYS[(v + 1) % 7].slice(0, n) : LDAYS[(v + 1) % 7], cs));
+  const DT_MO = (cs, n) => Array.from({ length: 12 }, (_, v) => dtCase(n ? LMONTHS[v].slice(0, n) : LMONTHS[v], cs));
+  const digits = (lo, hi, blank0) => Array.from({ length: hi - lo + 1 }, (_, i) => (blank0 && i + lo === 0 ? blank0 : String(i + lo)));
+  const digitsOf = (lo, hi) => digits(lo, hi, null), digits3 = (lo, hi, strip) => digits(lo, hi, strip ? '' : null);
+  function dtCells(op, strip, cs, timeDigits) {
+    /* the time as digit images (bench prototype 1, docs/specs/clock-bench-prototypes.md): with
+     * the flare's timeDigits on, hours, minutes and seconds are fixed sets of digit images too */
+    if (timeDigits) switch (op) {
+      case 0x15: return [{ src: 'hour24', digit: 'tens', vmin: 0, texts: digits3(0, 2, strip) }, { src: 'hour24', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      case 0x16: return [{ src: 'hour12', digit: 'tens', vmin: 0, texts: digits3(0, 1, strip) }, { src: 'hour12', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      case 0x17: return [{ src: 'minute', digit: 'tens', vmin: 0, texts: digitsOf(0, 5) }, { src: 'minute', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      case 0x18: return [{ src: 'second', digit: 'tens', vmin: 0, texts: digitsOf(0, 5) }, { src: 'second', digit: 'units', vmin: 0, texts: digitsOf(0, 9) }];
+      default: break;
+    }
+    switch (op) {
+      case 0x0B: return [{ src: 'weekday', digit: 'whole', vmin: 0, texts: DT_WD(cs, 0) }];
+      case 0x0C: return [{ src: 'weekday', digit: 'whole', vmin: 0, texts: DT_WD(cs, 3) }];
+      case 0x0D: return [{ src: 'weekday', digit: 'whole', vmin: 0, texts: DT_WD(cs, 2) }];
+      case 0x02: return [{ src: 'month', digit: 'whole', vmin: 0, texts: DT_MO(cs, 0) }];
+      case 0x03: return [{ src: 'month', digit: 'whole', vmin: 0, texts: DT_MO(cs, 3) }];
+      case 0x09: return [{ src: 'date', digit: 'tens', vmin: 0, texts: digits(0, 3, strip ? '' : null) }, { src: 'date', digit: 'units', vmin: 0, texts: digits(0, 9) }];
+      case 0x0A: return [{ src: 'date', digit: 'tens', vmin: 0, texts: digits(0, 3, '') }, { src: 'date', digit: 'units', vmin: 0, texts: digits(0, 9) }];
+      case 0x13: return [{ src: 'date', digit: 'tens', vmin: 0, texts: digits(0, 3, strip ? '' : ' ') }, { src: 'date', digit: 'units', vmin: 0, texts: digits(0, 9) }];
+      case 0x04: return [{ src: 'month', digit: 'tens', vmin: 0, texts: digits(0, 1, strip ? '' : null) }, { src: 'month', digit: 'units', vmin: 0, texts: digits(0, 9) }];
+      case 0x05: return [{ src: 'month', digit: 'tens', vmin: 0, texts: digits(0, 1, '') }, { src: 'month', digit: 'units', vmin: 0, texts: digits(0, 9) }];
+      default: return null;
+    }
+  }
+  // a cell's value at d: the clock app's comp_value and digit_of (apps/clock/main.c)
+  function dtCellValue(c, d) {
+    let v = c.src === 'weekday' ? (d.getDay() + 6) % 7 : c.src === 'month' ? d.getMonth() : c.src === 'hour24' ? d.getHours() : c.src === 'hour12' ? d.getHours() % 12
+      : c.src === 'minute' ? d.getMinutes() : c.src === 'second' ? d.getSeconds() : d.getDate();
+    if (c.digit === 'whole') return v - c.vmin;
+    if (c.src === 'month') v += 1;
+    if (c.src === 'hour12') v = v || 12;
+    return (c.digit === 'units' ? v % 10 : Math.floor(v / 10) % 10) - c.vmin;
+  }
+  /* A datetext flare's words, planned: its program, and either its parts (literal runs and
+   * cells, mode 'fixed') or 'glyph'. Cached on the flare object (the layout's own copy). */
+  function dtPlan(f) {
+    const cs = f.fcase || 'upper', prog = dtCompile(f.fmt, cs), key = prog.join(',') + '|' + cs + (f.arc ? '|arc' : '') + (f.timeDigits === true ? '|td' : '');
+    if (f.__dt && f.__dt.key === key) return f.__dt;
+    const parts = [];
+    let fixed = true;
+    for (const b of prog) {
+      if (b < 0x80) { const last = parts[parts.length - 1]; if (last && last.lit != null) last.lit += String.fromCharCode(b); else parts.push({ lit: String.fromCharCode(b) }); continue; }
+      const cells = dtCells(b & 0x3F, !!(b & 0x40), cs, f.timeDigits === true);
+      if (!cells) { fixed = false; break; }
+      // round the dial, a name's images are bent and boxed whole: 7 weekdays or 12 months cost more
+      // than the glyphs that write them (a bench of '%A %-d %B': 334 KB of images), so a curved line
+      // with a name is a glyph label; its numbers alone stay images
+      if (f.arc && cells.some((c) => c.digit === 'whole')) { fixed = false; break; }
+      cells.forEach((c) => parts.push({ cell: c }));
+    }
+    const time = prog.some((b) => b >= 0x80 && [0x15, 0x16, 0x17, 0x18, 0x19].includes(b & 0x3F));
+    f.__dt = { key, prog, cs, mode: fixed ? 'fixed' : 'glyph', parts: fixed ? parts : null, time, secs: prog.some((b) => b >= 0x80 && (b & 0x3F) === 0x18) };
+    return f.__dt;
+  }
+  // the words' type, as flareMask sets every word: 2 x the size, never below LEGIBLE_PX
+  function dtFont(f) {
+    const s = Math.max(+f.size || 16, LEGIBLE_PX / 2), fam = (FONTS[f.font] && FONTS[f.font][1]) || SANS;
+    return { s, font: (FW[f.weight] || '700') + ' ' + (s * 2).toFixed(1) + 'px ' + fam, sp: (+f.spacing || 0) * s };
+  }
+  /* Fixed sets: the line's runs, each with its advance (a cell takes its widest value's), laid
+   * along the flare's line (straight, about its point by its alignment, turned by its rotation)
+   * or its arc (centred on its place). Answers each run's centre and angle. */
+  function dtLayout(f, x) {
+    const P = dtPlan(f), { s, font, sp } = dtFont(f);
+    x.font = font;
+    const runs = [];
+    P.parts.forEach((p) => {
+      if (p.lit != null) for (const ch of p.lit) runs.push({ ch, adv: x.measureText(ch).width + sp });
+      else runs.push({ cell: p.cell, adv: Math.max(...p.cell.texts.map((t) => (t ? x.measureText(t).width : 0))) + sp });
+    });
+    const tot = runs.reduce((a, r) => a + r.adv, 0) - sp;
+    if (f.icon === 'datetext' && f.arc) {
+      const { R, a0, low } = arcPlace(f);
+      let u = -tot / 2;
+      runs.forEach((r) => { const c = u + (r.adv - sp) / 2, da = c / R, an = low ? a0 - da : a0 + da; Object.assign(r, { x: f.hx + Math.sin(an) * R, y: f.hy - Math.cos(an) * R, rot: an + (low ? Math.PI : 0), an, R, low, cx: f.hx, cy: f.hy }); u += r.adv; });
+    } else {
+      const rot = f.rot || 0, ux = Math.cos(rot), uy = Math.sin(rot), start = f.align === 'start' ? 0 : f.align === 'end' ? -tot : -tot / 2;
+      let u = start;
+      runs.forEach((r) => { const c = u + (r.adv - sp) / 2; r.x = f.x + ux * c; r.y = f.y + uy * c; r.rot = rot; u += r.adv; });
+    }
+    return { runs, font, s, sp, tot };
+  }
+  // one run's text, centred on its point (a word in a cell along an arc letter by letter)
+  function dtRunText(x, L, r, txt) {
+    if (!txt) return;
+    if (r.R) {
+      const ws = [...txt].map((c) => x.measureText(c).width + L.sp), w = ws.reduce((a, b) => a + b, 0) - L.sp;
+      let u = -w / 2;
+      [...txt].forEach((c, i) => { const da = (u + (ws[i] - L.sp) / 2) / r.R, an = r.low ? r.an - da : r.an + da; x.save(); x.translate(r.cx + Math.sin(an) * r.R, r.cy - Math.cos(an) * r.R); x.rotate(an + (r.low ? Math.PI : 0)); x.fillText(c, 0, 0); x.restore(); u += ws[i]; });
+      return;
+    }
+    x.save(); x.translate(r.x, r.y); x.rotate(r.rot); x.fillText(txt, 0, 0); x.restore();
+  }
+  /* A fixed-set flare's mask (white on clear, the shape finishMask colours): 'all' at d, 'static'
+   * (the literal runs alone: what the plate carries), or one cell at one value (a tile). */
+  function dtFixedMask(f, d, which) {
+    const m = cv(S), x = m.getContext('2d'), L = dtLayout(f, x);
+    x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.font = L.font;
+    L.runs.forEach((r, i) => {
+      if (r.cell) {
+        if (which === 'static') return;
+        if (which && which.cell != null) { if (which.cell === i) dtRunText(x, L, r, r.cell.texts[which.value]); return; }
+        dtRunText(x, L, r, r.cell.texts[dtCellValue(r.cell, d)]);
+      } else if (!(which && which.cell != null)) dtRunText(x, L, r, r.ch);
+    });
+    return { m, runs: L.runs };
+  }
+
+  /* ---- glyph labels: a font of the glyphs a format can write, and the orb's composer ----
+   * The glyph cells are drawn as the bake ships them (coverage, coloured by the label's colour)
+   * and composed exactly as orb_label.c composes them (orb_font_measure's advances, its
+   * alignment, its straight-alpha blend; along an arc, orb_label_compose_arc's placement), so
+   * the stage shows the pixels the orb will. */
+  const FONT_ASCII_N = 95;
+  function dtCharset(P) {
+    const set = new Set();
+    const add = (s) => { for (const ch of s) set.add(ch); };
+    for (const b of P.prog) {
+      if (b < 0x80) { add(String.fromCharCode(b)); continue; }
+      const op = b & 0x3F;
+      if ([0x02, 0x03].includes(op)) LMONTHS.forEach((n) => add(dtCase(op === 0x03 ? n.slice(0, 3) : n, P.cs)));
+      else if ([0x0B, 0x0C, 0x0D].includes(op)) LDAYS.forEach((n) => add(dtCase(op === 0x0D ? n.slice(0, 2) : op === 0x0C ? n.slice(0, 3) : n, P.cs)));
+      else if (op === 0x08) { add('0123456789'); add(dtCase('stndrdth', P.cs)); }
+      else if (op === 0x19) add(dtCase('AMP', P.cs));
+      else add('0123456789');
+    }
+    set.delete(' ');
+    return [...set].filter((ch) => ch.charCodeAt(0) > 0x20 && ch.charCodeAt(0) < 0x7F).sort();
+  }
+  /* A word's glow (clock-text ruling 5): a light-coloured shadow all round, no offset, baked
+   * into the word's images so the orb does no glow work: blur px (0.5-8) and opacity. */
+  const wordGlow = (f) => (f.glow && isHex(f.glow.color) ? { color: f.glow.color, blur: Math.max(0.5, Math.min(8, +f.glow.blur || 3)), op: f.glow.opacity == null ? 0.8 : Math.max(0.05, Math.min(1, +f.glow.opacity)) } : null);
+  const haloOf = (g) => (g ? Math.min(16, Math.ceil(g.blur * 1.5) + 1) : 0);
+  /* The glyph cells: coverage (coloured on the orb by the label's colour), or with a glow,
+   * colour cells (the body in colour over its glow) with the body inset by the halo; the
+   * advances orb_font_measure takes (the ink's right edge + 1 + tracking, less the halo twice). */
+  function dtGlyphFont(f, colour) {
+    const P = dtPlan(f), { s, font, sp } = dtFont(f), G = wordGlow(f), H = haloOf(G);
+    const key = 'gf|' + P.key + '|' + font + '|' + sp + (G ? '|' + JSON.stringify(G) + '|' + colour : '');
+    if (f.__gf && f.__gf.key === key) return f.__gf;
+    const mx = cv(4).getContext('2d'); mx.font = font;
+    const chars = dtCharset(P), wMax = Math.max(1, ...chars.map((c) => mx.measureText(c).width));
+    const w0 = Math.ceil(wMax) + 3, h0 = Math.ceil(s * 2 * 1.32), base = Math.round(s * 2 * 1.0), w = w0 + 2 * H, h = h0 + 2 * H;
+    const cells = new Array(FONT_ASCII_N).fill(null), col = hexRgb(isHex(colour) ? colour : '#ffffff');
+    chars.forEach((ch) => {
+      const c = cv(w, h), x = c.getContext('2d'); x.font = font; x.textBaseline = 'alphabetic';
+      if (!G) {
+        x.fillStyle = '#fff'; x.fillText(ch, 1, base);
+        const a = x.getImageData(0, 0, w, h).data, cov = new Uint8Array(w * h);
+        for (let i = 0; i < cov.length; i++) cov[i] = a[i * 4 + 3];
+        cells[ch.charCodeAt(0) - 0x20] = cov;
+        return;
+      }
+      const sil = cv(w, h), sx = sil.getContext('2d'); sx.font = font; sx.textBaseline = 'alphabetic'; sx.fillStyle = G.color; sx.fillText(ch, H + 1, H + base);
+      x.save(); x.filter = 'blur(' + G.blur + 'px)'; x.globalAlpha = G.op; x.drawImage(sil, 0, 0); x.restore();
+      x.fillStyle = 'rgb(' + col.join(',') + ')'; x.fillText(ch, H + 1, H + base);
+      cells[ch.charCodeAt(0) - 0x20] = new Uint8Array(x.getImageData(0, 0, w, h).data);
+    });
+    const font0 = { w, h, n: FONT_ASCII_N, cells, bpp: G ? 3 : 1, halo: H, space: Math.max(1, Math.round(mx.measureText(' ').width)), track: Math.max(0, Math.round(sp)) };
+    const alphaAt = (cell, i) => (font0.bpp === 1 ? cell[i] : cell[i * 4 + 3]);
+    font0.adv = cells.map((cell) => {
+      if (!cell) return font0.space;
+      let right = -1;
+      for (let xx = w - 1; xx >= 0 && right < 0; xx--) for (let y = 0; y < h; y++) if (alphaAt(cell, y * w + xx)) { right = xx; break; }
+      return Math.max(1, Math.min(255, right < 0 ? font0.space : right + 1 + font0.track - 2 * H));
+    });
+    f.__gf = Object.assign(font0, { key });
+    return f.__gf;
+  }
+  // orb_glyph_next for the label alphabet: printable ASCII; anything else '?'
+  const glyphOf = (F, ch) => { const c = ch.charCodeAt(0); const gi = c >= 0x20 && c < 0x7F ? c - 0x20 : 0x1F; return F.cells[gi] ? gi : F.cells[0x1F] ? 0x1F : -1; };
+  function lineWidth(F, txt) { let lw = 0; for (const ch of txt) { const g = glyphOf(F, ch); lw += g < 0 ? F.space : F.adv[g]; } return lw; }
+  // straight-alpha "over", one coverage texel in colour c (r,g,b) onto an RGBA plane
+  function over(pl, i, a, c) {
+    if (!a) return;
+    const da = pl[i + 3];
+    if (a === 255 || !da) { pl[i] = c[0]; pl[i + 1] = c[1]; pl[i + 2] = c[2]; pl[i + 3] = a; return; }
+    const db = Math.floor(da * (255 - a) / 255), oa = a + db;
+    for (let k = 0; k < 3; k++) pl[i + k] = Math.floor((c[k] * a + pl[i + k] * db) / oa);
+    pl[i + 3] = oa;
+  }
+  /* orb_label_compose (straight): the plane w x h, the string aligned in the padded box. */
+  function labelCompose(F, txt, w, h, pad, halign, valign, rgb) {
+    const pl = new Uint8ClampedArray(w * h * 4), x0 = pad, y0 = pad, x1 = w - 1 - pad, y1 = h - 1 - pad;
+    const lw = lineWidth(F, txt), H = F.halo || 0, th = F.h - 2 * H;
+    const cx0 = Math.max(0, x0 - H), cy0 = Math.max(0, y0 - H), cx1 = Math.min(w - 1, x1 + H), cy1 = Math.min(h - 1, y1 + H);
+    let y = valign === 1 ? y0 + Math.floor(((y1 - y0 + 1) - th) / 2) : valign === 2 ? y1 + 1 - th : y0;
+    let x = halign === 1 ? x0 + Math.floor(((x1 - x0 + 1) - lw) / 2) : halign === 2 ? x1 + 1 - lw : x0;
+    for (const ch of txt) {
+      if (x > x1) break;
+      const g = glyphOf(F, ch);
+      if (g < 0) { x += F.space; continue; }
+      const cell = F.cells[g];
+      for (let yy = 0; yy < F.h; yy++) { const py = y - H + yy; if (py < cy0 || py > cy1) continue;
+        for (let xx = 0; xx < F.w; xx++) { const px = x - H + xx; if (px < cx0 || px > cx1) continue; const si = yy * F.w + xx;
+          if (F.bpp === 3) over(pl, (py * w + px) * 4, cell[si * 4 + 3], [cell[si * 4], cell[si * 4 + 1], cell[si * 4 + 2]]); else over(pl, (py * w + px) * 4, cell[si], rgb); } }
+      x += F.adv[g];
+    }
+    return pl;
+  }
+  /* orb_label_compose_arc: the line centred on angle zero (tenths, clockwise from 12) of the
+   * circle of radius |r| about (cx, cy) in the plane, clockwise along the top (r > 0) or
+   * anticlockwise along the bottom (r < 0, read upright); each glyph's cell centred on its point
+   * of the circle and turned to its tangent, sampled nearest. */
+  function labelComposeArc(F, txt, w, h, cx, cy, r, zero10, rgb) {
+    const pl = new Uint8ClampedArray(w * h * 4), R = Math.abs(r), low = r < 0, a0 = zero10 * Math.PI / 1800, lw = lineWidth(F, txt);
+    let u = -lw / 2;
+    for (const ch of txt) {
+      const g = glyphOf(F, ch), adv = g < 0 ? F.space : F.adv[g];
+      if (g >= 0) {
+        const c = u + adv / 2, da = c / R, an = low ? a0 - da : a0 + da, rot = an + (low ? Math.PI : 0);
+        const px = cx + Math.sin(an) * R, py = cy - Math.cos(an) * R, cs = Math.cos(rot), sn = Math.sin(rot), hx = (F.halo || 0) + adv / 2, hy = F.h / 2;
+        const rad = Math.ceil(Math.hypot(F.w, F.h)) + 1, cov = F.cells[g];
+        for (let Y = Math.floor(py - rad); Y <= Math.ceil(py + rad); Y++) { if (Y < 0 || Y >= h) continue;
+          for (let X = Math.floor(px - rad); X <= Math.ceil(px + rad); X++) { if (X < 0 || X >= w) continue;
+            const dx = X + 0.5 - px, dy = Y + 0.5 - py, lx = Math.floor(cs * dx + sn * dy + hx), ly = Math.floor(-sn * dx + cs * dy + hy);
+            if (lx < 0 || ly < 0 || lx >= F.w || ly >= F.h) continue;
+            const si = ly * F.w + lx;
+            if (F.bpp === 3) over(pl, (Y * w + X) * 4, cov[si * 4 + 3], [cov[si * 4], cov[si * 4 + 1], cov[si * 4 + 2]]); else over(pl, (Y * w + X) * 4, cov[si], rgb); } }
+      }
+      u += adv;
+    }
+    return pl;
+  }
+  const hexRgb = (hex) => { const v = parseInt(String(hex).slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
+  /* A glyph flare's label: its box on the dial, the alignment or arc, and its plane at d. The box
+   * holds the widest string the format can write (each token's widest value). */
+  function dtWidest(F, P) {
+    let w = 0;
+    const wd = (list) => Math.max(...list.map((t) => lineWidth(F, t)));
+    for (const b of P.prog) {
+      if (b < 0x80) { w += lineWidth(F, String.fromCharCode(b)); continue; }
+      const op = b & 0x3F, dg = Math.max(...'0123456789'.split('').map((c) => lineWidth(F, c)));
+      if ([0x02, 0x03].includes(op)) w += wd(LMONTHS.map((n) => dtCase(op === 0x03 ? n.slice(0, 3) : n, P.cs)));
+      else if ([0x0B, 0x0C, 0x0D].includes(op)) w += wd(LDAYS.map((n) => dtCase(op === 0x0D ? n.slice(0, 2) : op === 0x0C ? n.slice(0, 3) : n, P.cs)));
+      else if (op === 0x19) w += wd([dtCase('AM', P.cs), dtCase('PM', P.cs)]);
+      else if (op === 0x08) w += 2 * dg + wd(['st', 'nd', 'rd', 'th'].map((t) => dtCase(t, P.cs)));
+      else w += dg * (op === 0x00 ? 4 : op === 0x06 || op === 0x07 ? 3 : op === 0x0E || op === 0x0F || op === 0x12 ? 1 : 2);
+    }
+    return Math.ceil(w);
+  }
+  /* K: the dial's lens (the case's inset x the opening's zoom), through which compose draws the
+   * dial: a label is composed at the size and place it lands on the glass, never resampled. */
+  function dtLabel(f, K, colour) {
+    K = K || 1;
+    let lf = f;
+    if (K !== 1) {
+      const key = K + '|' + f.x + '|' + f.y + '|' + f.hx + '|' + f.hy + '|' + f.size;
+      if (!(f.__lk && f.__lk.key === key)) f.__lk = { key, lf: Object.assign({}, f, { size: Math.max(+f.size || 16, LEGIBLE_PX / 2) * K, x: C + (f.x - C) * K, y: C + (f.y - C) * K, hx: C + (f.hx - C) * K, hy: C + (f.hy - C) * K, __gf: null, __dt: null, __lk: null }) };
+      lf = f.__lk.lf;
+    }
+    const P = dtPlan(lf), F = dtGlyphFont(lf, colour), H = F.halo || 0, pad = 1 + H, W = dtWidest(F, P);
+    f = lf;
+    if (f.arc) {
+      const { R, a0, low } = arcPlace(f), half = (W / 2 + 2 + H) / R + 0.02, hh = F.h / 2 + 2;
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (let k = 0; k <= 32; k++) { const an = a0 - half + (2 * half * k) / 32; [R - hh, R + hh].forEach((rr) => { const X = f.hx + Math.sin(an) * rr, Y = f.hy - Math.cos(an) * rr; x0 = Math.min(x0, X); y0 = Math.min(y0, Y); x1 = Math.max(x1, X); y1 = Math.max(y1, Y); }); }
+      const bx = Math.max(0, Math.floor(x0) - 1), by = Math.max(0, Math.floor(y0) - 1), bw = Math.min(S, Math.ceil(x1) + 2) - bx, bh = Math.min(S, Math.ceil(y1) + 2) - by;
+      return { P, F, x: bx, y: by, w: bw, h: bh, pad: 0, arc: { r: low ? -Math.round(R) : Math.round(R), zero: ((Math.round(a0 * 1800 / Math.PI) % 3600) + 3600) % 3600, cx: Math.round(f.hx) - bx, cy: Math.round(f.hy) - by } };
+    }
+    const w = W + 2 * pad + 2, h = F.h - 2 * H + 2 * pad, al = f.align === 'start' ? 0 : f.align === 'end' ? 2 : 1;
+    const x = Math.round(al === 0 ? f.x - pad - 1 : al === 2 ? f.x - w + pad + 1 : f.x - w / 2), y = Math.round(f.y - h / 2);
+    return { P, F, x, y, w, h, pad, halign: al, valign: 1, arc: null };
+  }
+  function dtLabelPlane(f, d, L, colour, K) {
+    L = L || dtLabel(f, K, colour);
+    const txt = dtRun(L.P.prog, d, L.P.cs), rgb = hexRgb(colour || (isHex(f.color) ? f.color : '#ffffff'));
+    const pl = L.arc ? labelComposeArc(L.F, txt, L.w, L.h, L.arc.cx, L.arc.cy, L.arc.r, L.arc.zero, rgb)
+      : labelCompose(L.F, txt, L.w, L.h, L.pad, L.halign, L.valign, rgb);
+    const c = cv(L.w, L.h);
+    if (typeof ImageData !== 'undefined') c.getContext('2d').putImageData(new ImageData(pl, L.w, L.h), 0, 0);
+    return { canvas: c, txt, L, rgba: pl };
+  }
+
+  function bandPath(bx, f, s) {
+    let w = 2 * s * (+f.bgW || 1.6);
+    const hh = 2 * s * (+f.bgH || 1), sh = f.bgShape || 'rect', rr0 = f.bgR == null ? null : Math.max(0, +f.bgR || 0);
+    if (f.icon === 'arctext' || (f.icon === 'datetext' && f.arc)) {
+      const { R, a0 } = arcPlace(f), tot = f.icon === 'arctext' ? arcLength(f, String(f.text == null ? 'BRAND' : f.text)).tot
+        : dtPlan(f).mode === 'fixed' ? dtLayout(f, cv(4).getContext('2d')).tot : dtWidest(dtGlyphFont(f), dtPlan(f)), half = (tot / 2 + (w - 2 * s) / 2 + s * 0.5) / R;
+      const bh = hh / 2, r = Math.min(rr0 == null ? 0 : rr0, bh - 0.5, half * R), ri = R - bh + r, ro = R + bh - r, h2 = half - r / R;
+      const ang = (t) => t - Math.PI / 2;            // clockwise from 12 to canvas angle
+      bx.beginPath(); bx.arc(f.hx, f.hy, ro, ang(a0 - h2), ang(a0 + h2)); bx.arc(f.hx, f.hy, Math.max(0.5, ri), ang(a0 + h2), ang(a0 - h2), true); bx.closePath();
+      bx.fill();
+      if (r > 0) { bx.lineJoin = 'round'; bx.lineWidth = 2 * r; bx.strokeStyle = '#fff'; bx.stroke(); }
+      return;
+    }
+    // date words: the plate fits the line (its widest), with Plate width as the margin either side
+    if (f.icon === 'datetext') { const P = dtPlan(f); w = (P.mode === 'fixed' ? dtLayout(f, cv(4).getContext('2d')).tot : dtWidest(dtGlyphFont(f), P)) + 2 * s * Math.max(0, (+f.bgW || 1.6) - 1) + s; }
+    const dx = f.align === 'start' ? w / 2 - s : f.align === 'end' ? -(w / 2 - s) : 0;
+    bx.translate(f.x + (+f.bgX || 0) * s, f.y + (+f.bgY || 0) * s); bx.rotate(f.rot || 0); bx.beginPath();
+    if (rr0 != null && sh !== 'circle') bx.roundRect(dx - w / 2, -hh / 2, w, hh, Math.min(rr0, w / 2, hh / 2));
+    else if (sh === 'circle') bx.arc(dx, 0, Math.max(w, hh) / 2, 0, TAU);
+    else if (sh === 'pill' || sh === 'rounded') { const rr = sh === 'pill' ? Math.min(w, hh) / 2 : Math.min(w, hh) * 0.18; bx.roundRect(dx - w / 2, -hh / 2, w, hh, rr); }
+    else bx.rect(dx - w / 2, -hh / 2, w, hh);
+    bx.fill();
+  }
   function finishMask(ctx, m, st, o) {
     const t = cv(S), tx = t.getContext('2d'); tx.drawImage(m, 0, 0);
     if (o.fill) { tx.globalCompositeOperation = 'source-in'; tx.fillStyle = o.fill; tx.fillRect(0, 0, S, S); }
@@ -2460,22 +2859,32 @@
       ctx.save(); ctx.globalAlpha = op; ctx.drawImage(I, 0, 0); ctx.drawImage(e, 0, 0); ctx.restore();
     }
   }
-  function drawFlares(ctx, list, en, pal, date) {
+  function drawFlares(ctx, list, en, pal, date, words, K) {
     const _ = L();
     list.forEach((f) => {
-      const m = f.color === 'none' ? null : flareMask(f, date), st = f.style || 'print', s = +f.size || 16, ht = f.height == null ? 0 : +f.height;
+      const m = f.color === 'none' ? null : flareMask(f, date, words), st = f.style || 'print', s = +f.size || 16, ht = f.height == null ? 0 : +f.height;
       const auto = !f.color || f.color === 'auto', own = f.icon === 'image' && auto && IMAGES[f.img];
       const col = !auto ? f.color : st === 'lume' ? '#e8f4cf' : en.ink;
-      if (f.bg && f.bg !== 'none' && f.icon !== 'arctext') {
-        const bm = cv(S), bx = bm.getContext('2d'), w = 2 * s * (+f.bgW || 1.6), hh = 2 * s * (+f.bgH || 1), sh = f.bgShape || 'rect';
-        bx.translate(f.x + (+f.bgX || 0) * s, f.y + (+f.bgY || 0) * s); bx.rotate(f.rot || 0); bx.fillStyle = '#fff'; bx.beginPath();
-        if (sh === 'circle') bx.arc(0, 0, Math.max(w, hh) / 2, 0, TAU);
-        else if (sh === 'pill' || sh === 'rounded') { const rr = sh === 'pill' ? Math.min(w, hh) / 2 : Math.min(w, hh) * 0.18; bx.roundRect(-w / 2, -hh / 2, w, hh, rr); }
-        else bx.rect(-w / 2, -hh / 2, w, hh);
-        bx.fill();
+      if (f.bg && f.bg !== 'none' && !(words && typeof words === 'object')) {   // a word's tile: the band is the plate's
+        const bm = cv(S), bx = bm.getContext('2d');
+        bx.fillStyle = '#fff'; bandPath(bx, f, s);
         finishMask(ctx, bm, st === 'applied' || st === 'engraved' ? st : 'print', { fill: f.bg, op: f.opacity == null ? 1 : +f.opacity, height: ht });
       }
       if (f.color === 'none') return;
+      // the words a glyph label writes: the orb's composer's pixels, live; none on the plate
+      if (f.icon === 'datetext' && dtPlan(f).mode === 'glyph') {
+        if (words) return;
+        const k = K || 1, lp = dtLabelPlane(f, date || new Date(), null, isHex(col) ? col : '#ffffff', k);
+        ctx.save(); ctx.globalAlpha = f.opacity == null ? 1 : +f.opacity;
+        if (k !== 1) { ctx.translate(C, C); ctx.scale(1 / k, 1 / k); ctx.translate(-C, -C); }   // compose's lens lands it back on its pixels
+        ctx.drawImage(lp.canvas, lp.L.x, lp.L.y); ctx.restore();
+        return;
+      }
+      // a fixed set's glow: the words' silhouette in the glow's colour, blurred all round, under
+      // them -- in the plate and in every value's image alike (clock-text ruling 5)
+      const GW = f.icon === 'datetext' ? wordGlow(f) : null;
+      if (GW) { const gl = cv(S), gx = gl.getContext('2d'); gx.drawImage(m, 0, 0); gx.globalCompositeOperation = 'source-in'; gx.fillStyle = GW.color; gx.fillRect(0, 0, S, S);
+        ctx.save(); ctx.filter = 'blur(' + GW.blur + 'px)'; ctx.globalAlpha = GW.op * (f.opacity == null ? 1 : +f.opacity); ctx.drawImage(gl, 0, 0); ctx.restore(); }
       finishMask(ctx, m, st, { height: f.bg && f.bg !== 'none' ? 0 : ht, fill: own ? null : st === 'applied' && auto ? _.grad(ctx, f.x, f.y, s * 1.2, pal) : col, glow: col, op: f.opacity == null ? 1 : +f.opacity });
     });
   }
@@ -3014,6 +3423,34 @@
   const GLASS_STYLES = { domed: 'Domed', flat: 'Flat sapphire', box: 'Box acrylic', none: 'No glass' };
 
   // all glass and case art is authored for light from the upper left, then turned to the outer-light direction
+  /* Bench prototypes 2 and 3 (docs/specs/clock-bench-prototypes.md): what lies in the glass,
+   * the layer the orb already draws over everything. CRT screen lines (design.crt: strength
+   * 0-1, spacing 2-8 px, line weight 0.5-3 px), dark lines across the dial; and glare from a
+   * photo (design.glare: art, mode 'light' -- the photo's brightness as light, white with its
+   * luminance for alpha -- or 'asis', the photo itself; opacity), the picture cover-fitted to the
+   * dial. Both are pixels of the glass plane: a dial with a glass or case pays nothing more per
+   * frame; one with neither gains the glass row. */
+  function glassExtras(g, D) {
+    const crt = D.crt, gl = D.glare;
+    if (!crt && !(gl && gl.art)) return;
+    const x = g.getContext('2d');
+    x.save(); x.beginPath(); x.arc(C, C, DR + 1, 0, TAU); x.clip();
+    if (gl && gl.art && assetReady(gl.art)) {
+      const a = assetGet(gl.art), w = a.w, h = a.h, k = Math.max((2 * DR) / w, (2 * DR) / h), dw = w * k, dh = h * k, op = gl.opacity == null ? 0.5 : +gl.opacity;
+      const t = cv(S), tx = t.getContext('2d'); tx.imageSmoothingQuality = 'high'; tx.drawImage(a.el, C - dw / 2, C - dh / 2, dw, dh);
+      if (gl.mode === 'asis') { x.globalAlpha = op; x.drawImage(t, 0, 0); x.globalAlpha = 1; }
+      else {
+        let id = null; try { id = tx.getImageData(0, 0, S, S); } catch (e) { id = null; }
+        if (id) { const d = id.data; for (let i = 0; i < d.length; i += 4) { const l = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255; d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = Math.round(d[i + 3] * l * op); } tx.putImageData(id, 0, 0); x.drawImage(t, 0, 0); }
+      }
+    }
+    if (crt) {
+      const sp = Math.max(2, Math.min(8, +crt.spacing || 3)), lw = Math.max(0.5, Math.min(3, +crt.weight || 1)), st = Math.max(0, Math.min(1, crt.strength == null ? 0.35 : +crt.strength));
+      x.fillStyle = 'rgba(0,0,0,' + st + ')';
+      for (let y = C - DR - 1; y < C + DR + 1; y += sp) x.fillRect(C - DR - 1, y, 2 * DR + 2, lw);
+    }
+    x.restore();
+  }
   function buildGlass(k, style) {
     const c = cv(S), ctx = c.getContext('2d');
     if (style === 'none') return c;
@@ -3320,6 +3757,15 @@
     }
     return { c, px: ext, py: ext };
   }
+  /* A free colour as a hand finish (owner, 2026-11-21): the colour itself is the body (what a
+   * flat hand fills with), its tint and shade the highlight and the low side of the shaded hand's
+   * gradient, and a deep shade its edge -- the same four stops every named finish carries. */
+  const HAND_OUTLINE_MAX = 12;
+  function colorFin(hex) {
+    const v = parseInt(hex.slice(1), 16), ch = [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+    const mix = (t, k) => '#' + ch.map((q) => Math.round(q + (t - q) * k).toString(16).padStart(2, '0')).join('');
+    return { a: mix(0, 0.45), m: hex.toLowerCase(), b: mix(255, 0.55), edge: 'rgba(' + ch.map((q) => Math.round(q * 0.2)).join(',') + ',.85)' };
+  }
   function handFin(k) {
     const F = L().FIN;
     return ({
@@ -3559,16 +4005,89 @@
     Pp.push(circ(0, 0, w * 0.95));
     return { Pp, cut, span, lumeFrom, lumeOnly, lumeIns };
   }
-  function handSprite(style, kind, len, w, fin, sec, lume, flat) {
-    const tail = kind === 'second' ? len * 0.26 : kind === 'sub' ? len * 0.2 : len * 0.16;
-    const { Pp, cut, span, lumeFrom, lumeOnly, lumeIns } = handParts(style, kind, len, w, tail, sec);
+  /* The hand generator (owner, 2026-11-21; docs/specs/hand-gen-design.md): a drawn hand whose
+   * silhouette is the author's numbers rather than one of HAND_STYLES' drawings. `g` is the hand
+   * comp's `gen`; every field is optional and an absent one takes the default below. The blade
+   * runs from the counterweight's end (y = +tail) through the pivot to the point (y = -len), its
+   * half-width linear between the three (or one straight taper end to end), each end closed by
+   * a half-ellipse whose depth is `round` of its half-width. A balance weight is a part of its
+   * own, `over`: drawn after the hollow is cut, so a frame hand keeps a solid weight. Answers
+   * handParts' shape, plus the tail it decided. */
+  const GEN_HOLLOW_MAX = 0.9, GEN_WEIGHTS = { round: 'Round', square: 'Square', diamond: 'Diamond' };
+  // a generated hand's numbers as a design keeps them: px to a tenth, only the fields that say something
+  function canonGen(g) {
+    const o = {}, px = (v) => Math.round(+v * 10) / 10, ok = (v) => v != null && v !== '' && isFinite(+v);
+    ['tipW', 'tail', 'tailW'].forEach((k) => { if (ok(g[k]) && +g[k] >= 0) o[k] = px(Math.min(480, +g[k])); });
+    if (g.straight === true) o.straight = true;
+    if (ok(g.round) && +g.round !== 1) o.round = Math.round(Math.max(0, Math.min(1, +g.round)) * 100) / 100;
+    if (ok(g.hollow) && +g.hollow > 0) o.hollow = Math.round(Math.min(GEN_HOLLOW_MAX, +g.hollow) * 100) / 100;
+    const W = g.weight;
+    if (W && typeof W === 'object') {
+      const w = { shape: GEN_WEIGHTS[W.shape] ? W.shape : 'round' };
+      if (ok(W.r) && +W.r > 0) w.r = px(Math.min(120, +W.r));
+      if (ok(W.at)) w.at = px(Math.max(-480, Math.min(480, +W.at)));
+      o.weight = w;
+    }
+    return o;
+  }
+  function genParts(g, len, w) {
+    g = g || {};
+    const num = (v, d) => (v != null && v !== '' && isFinite(+v) ? +v : d);
+    const tipH = Math.max(0.25, num(g.tipW, 0.4 * w) / 2), tail = Math.max(0, num(g.tail, 0.16 * len));
+    const tailH = Math.max(0.25, num(g.tailW, 2 * tipH) / 2), rnd = Math.max(0, Math.min(1, num(g.round, 1)));
+    const straight = !!g.straight && tail > 0, hp = straight ? tailH + (tipH - tailH) * tail / (tail + len) : Math.max(0.25, w / 2);
+    const blade = (k, inset) => (x) => {
+      const a = tipH * k, b = hp * k, t = tailH * k, yT = -len + inset, yB = tail > 0 ? tail - inset : Math.min(0, -inset + b);
+      x.moveTo(tail > 0 ? t : b, yB);
+      if (!straight) x.lineTo(b, 0);
+      x.lineTo(a, yT);
+      x.ellipse(0, yT, a, Math.max(0.01, rnd * a), 0, 0, Math.PI, true);
+      if (!straight) x.lineTo(-b, 0);
+      const e = tail > 0 ? t : b;
+      x.lineTo(-e, yB);
+      x.ellipse(0, yB, e, Math.max(0.01, rnd * e), 0, Math.PI, 0, true);
+      x.closePath();
+    };
+    const Pp = [blade(1, 0)], cut = [], over = [];
+    const hol = Math.max(0, Math.min(GEN_HOLLOW_MAX, num(g.hollow, 0)));
+    // hollow h cuts out a copy of the blade at (1 - h) of its width (Orb Studio's meaning, the spec's:
+    // 0.4 leaves a frame round a cut-out 60% as wide), its ends pulled in by the frame's width
+    if (hol > 0) { const fr = Math.max(0.6, hp * hol); cut.push(blade(1 - hol, 2 * fr)); }
+    let span = Math.max(hp, tipH, tailH);
+    const W = g.weight;
+    if (W && typeof W === 'object') {
+      const r = Math.max(0.5, num(W.r, 1.6 * w)), cy = -num(W.at, -tail), sh = GEN_WEIGHTS[W.shape] ? W.shape : 'round';
+      over.push(sh === 'round' ? (x) => { x.moveTo(r, cy); x.arc(0, cy, r, 0, TAU); }
+        : sh === 'square' ? (x) => { x.rect(-r, cy - r, 2 * r, 2 * r); }
+        : (x) => { x.moveTo(0, cy - r); x.lineTo(r, cy); x.lineTo(0, cy + r); x.lineTo(-r, cy); x.closePath(); });
+      span = Math.max(span, r);
+    }
+    let up = len, down = tail;
+    if (W && typeof W === 'object') { const r = Math.max(0.5, num(W.r, 1.6 * w)), at = num(W.at, -tail); up = Math.max(up, at + r); down = Math.max(down, -at + r); }
+    return { Pp, cut, over, span: span + 1.5, tail, up, down };
+  }
+  /* deco (owner, 2026-11-21), absent for every hand before it: { outline: { width, color, at } }
+   * strokes the drawn hand's edge width px wide, centred on it (as Orb Studio draws its edge), or
+   * with at 'out' rings it outside the edge, under the hand; { hollow: true } draws the hand
+   * as its outline alone (a line along its edge and its cut-outs), in the outline's colour. The
+   * plane grows by what of the outline lies outside the edge (half its width centred, all of it
+   * 'out') on every side, and by nothing without one. */
+  function handSprite(style, kind, len, w, fin, sec, lume, flat, deco) {
+    const G0 = style === 'gen' ? genParts(deco && deco.gen, len, w) : null;
+    const tail = G0 ? G0.tail : kind === 'second' ? len * 0.26 : kind === 'sub' ? len * 0.2 : len * 0.16;
+    const { Pp, cut, span, lumeFrom, lumeOnly, lumeIns } = G0 || handParts(style, kind, len, w, tail, sec), over = (G0 && G0.over) || [];
     const xt = style === 'station' && kind !== 'sub' ? len * 0.24 - tail : kind === 'second' && sec === 'station' ? len * 0.33 - tail : 0;
-    const hw = Math.ceil(span + 3), top = 3, c = cv(hw * 2, Math.ceil(top + len + tail + Math.max(0, xt) + span + 4)), x = c.getContext('2d');
+    const ow = deco && deco.outline ? Math.max(0, Math.min(HAND_OUTLINE_MAX, +deco.outline.width || 0)) : 0, hollow = !!(deco && deco.hollow);
+    const outside = ow > 0 && deco.outline.at === 'out';                 // owner, 2026-11-21: centred unless asked
+    const P = Math.ceil(outside ? ow : ow / 2) + (hollow ? 1 : 0);
+    const above = G0 ? Math.ceil(Math.max(0, G0.up - len)) : 0, below = G0 ? Math.ceil(Math.max(0, G0.down - tail)) : 0;   // a weight past either end
+    const hw = Math.ceil(span + 3) + P, top = 3 + P + above, c = cv(hw * 2, Math.ceil(top + len + tail + Math.max(0, xt) + span + 4) + P + below), x = c.getContext('2d');
     const px = hw, py = top + len;
     x.translate(px, py);
     const out = cv(c.width, c.height), ox = out.getContext('2d');
     x.fillStyle = '#fff'; Pp.forEach((p) => { x.beginPath(); p(x); x.fill(); });
     x.globalCompositeOperation = 'destination-out'; cut.forEach((p) => { x.beginPath(); p(x); x.fill(); });
+    if (over.length) { x.globalCompositeOperation = 'source-over'; over.forEach((p) => { x.beginPath(); p(x); x.fill(); }); }
     x.globalCompositeOperation = 'source-atop';
     let g;
     if (flat) { x.fillStyle = fin.m; x.fillRect(-hw, -py, hw * 2, c.height); }
@@ -3593,16 +4112,42 @@
       if (!flat) { lx.globalCompositeOperation = 'source-atop'; } const lg = flat ? null : lx.createLinearGradient(-w, 0, w, 0); if (lg) { lg.addColorStop(0, 'rgba(255,255,255,.18)'); lg.addColorStop(0.5, 'rgba(255,255,255,0)'); lg.addColorStop(1, 'rgba(0,0,0,.16)'); lx.fillStyle = lg; lx.fillRect(-hw, -py, hw * 2, c.height); }
       x.globalCompositeOperation = 'source-over'; x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(lc, 0, 0); x.translate(px, py);
     }
+    // the outline and the hollow hand: drawn from the same outline paths as the body
+    const decorate = () => {
+      if (!ow && !hollow) return { c: out, px, py };
+      const r = cv(out.width, out.height), rx = r.getContext('2d'), oc = ow && isHex(deco.outline.color) ? deco.outline.color : ow ? '#000000' : fin.m;
+      rx.translate(px, py); rx.lineJoin = 'round'; rx.strokeStyle = rx.fillStyle = oc;
+      if (hollow) {
+        rx.lineWidth = Math.max(1.5, ow);
+        Pp.concat(cut, over).forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+        return { c: r, px, py };
+      }
+      if (!outside) {
+        // centred (Orb Studio's edge): half over the body, half outside it, along the edge and every cut-out
+        rx.setTransform(1, 0, 0, 1, 0, 0); rx.drawImage(out, 0, 0); rx.translate(px, py);
+        rx.lineWidth = ow;
+        Pp.concat(cut, over).forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+        return { c: r, px, py };
+      }
+      rx.lineWidth = 2 * ow;
+      Pp.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); rx.stroke(); });
+      rx.globalCompositeOperation = 'destination-out'; cut.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); });
+      rx.globalCompositeOperation = 'source-over'; cut.forEach((p) => { rx.beginPath(); p(rx); rx.stroke(); });
+      over.forEach((p) => { rx.beginPath(); p(rx); rx.fill(); rx.stroke(); });
+      rx.setTransform(1, 0, 0, 1, 0, 0); rx.drawImage(out, 0, 0);
+      return { c: r, px, py };
+    };
     // dark edge underneath so the hand reads on any dial colour
-    if (flat) { ox.drawImage(c, 0, 0); return { c: out, px, py }; }
+    if (flat) { ox.drawImage(c, 0, 0); return decorate(); }
     ox.translate(px, py); ox.fillStyle = ox.strokeStyle = fin.edge || '#000'; ox.lineWidth = 1.3; ox.lineJoin = 'round';
     Pp.forEach((p) => { ox.beginPath(); p(ox); ox.fill(); ox.stroke(); });
     ox.globalCompositeOperation = 'destination-out'; ox.lineWidth = 0;
     cut.forEach((p) => { ox.beginPath(); p(ox); ox.save(); ox.clip(); ox.fillRect(-hw, -py, hw * 2, out.height); ox.restore(); });
     ox.globalCompositeOperation = 'source-over'; ox.strokeStyle = fin.edge || '#000'; ox.lineWidth = 1.3;
     cut.forEach((p) => { ox.beginPath(); p(ox); ox.stroke(); });
+    over.forEach((p) => { ox.beginPath(); p(ox); ox.fill(); ox.stroke(); });
     ox.setTransform(1, 0, 0, 1, 0, 0); ox.drawImage(c, 0, 0);
-    return { c: out, px, py };
+    return decorate();
   }
   /* D41's ease, the same curves clock_view.c's ease_pose draws, read from the wall
    * clock instead of from state: how long since this row last stepped (the settle,
@@ -3875,7 +4420,7 @@
      * what older designs inherited onto each hand, once). */
     handSlots(lay, design).forEach((slot) => {
       const k = slot.kind, id = slot.id, hc = handComps(design).find((c) => c.id === id) || {};
-      const fin = handFin(pickF(hc)), g = (lay.G && lay.G[id]) || { x: C, y: C }, s = slot.sub ? subOf[slot.host] : null, num = (v) => v != null && v !== '' && isFinite(+v);
+      const fin = isHex(hc.color) ? colorFin(hc.color) : handFin(pickF(hc)), g = (lay.G && lay.G[id]) || { x: C, y: C }, s = slot.sub ? subOf[slot.host] : null, num = (v) => v != null && v !== '' && isFinite(+v);
       /* A hand's own px (owner, 2026-11-06): length to the tip, width, the arbour cap. A hand that
        * names none (one just added) takes the figures a hand of its kind was drawn at: a centre
        * hand's share of a 205 px reach, a calendar hand's, or one that fits the face it is on. */
@@ -3887,10 +4432,11 @@
       // a calendar hand's tip names its data by default (a small one takes the hand set's style)
       const calTip = cal && !small, style = pickS(hc, calTip ? CAL_DEF[k] : null), marker = MARKERS[style] && style !== 'hand' ? style : null;
       const art = marker ? null : artOf(hc, len), sprite = small ? 'sub' : sec ? 'second' : cal ? 'hour' : k;
-      const sp = art || (marker ? markerSprite(marker, len, w, fin) : handSprite(style, sprite, len, w, fin, calTip ? null : hc.sec || design.secStyle, pickL(hc), pickFlat(hc)));
+      const sp = art || (marker ? markerSprite(marker, len, w, fin) : handSprite(style, sprite, len, w, fin, calTip ? null : hc.sec || design.secStyle, pickL(hc), pickFlat(hc),
+        hc.outline || hc.color === 'none' || style === 'gen' ? { outline: hc.outline || null, hollow: hc.color === 'none', gen: style === 'gen' ? hc.gen || {} : null } : undefined));
       const base = baseTurn(k, hc);
       all[id] = { id, kind: k, host: s ? s.id : 'dial', x: g.x, y: g.y, rot: 0, sp, flat: pickFlat(hc), turn: base,
-        capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
+        capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, trim: !art && !marker && (style === 'gen' || !!hc.outline || hc.color === 'none'), artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
         scale: hc.scale && hc.scale.style && hc.scale.style !== 'none' ? hc.scale : null };
       // the hand's own direction (else the dial's) and its own zero; its path is its motion's
       const hd = all[id];
@@ -3953,9 +4499,11 @@
    * sealed plate, which is why "Cast shadows off" must reach this one and only
    * this one. shOp 0 flattens the art as well, and that is the author's other
    * choice, not the same one. */
+  // the dial's shadow colour (owner, 2026-11-21: cfg.shColor), as r,g,b for an rgba(); black unset
+  const shadowRgb = (hex) => (isHex(hex) ? [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(',') : '0,0,0');
   function shadowCfg(o, Lt) {
     const auto = !(+o.shAngle >= 0), a = auto ? Lt.outer + Math.PI : rad(+o.shAngle - 90);
-    return { dir: [Math.cos(a), Math.sin(a)], deg: Math.round((((a * 180) / Math.PI + 90) % 360 + 360) % 360), auto, dist: o.shDist == null ? 1 : +o.shDist, blur: o.shBlur == null ? 1 : +o.shBlur, op: o.shOp == null ? 1 : +o.shOp, rel: o.shRelief == null ? 1 : +o.shRelief, mv: o.shMove == null ? 1 : +o.shMove, kk: Math.min(1.5, Lt.outerK) };
+    return { col: shadowRgb(o.shColor), dir: [Math.cos(a), Math.sin(a)], deg: Math.round((((a * 180) / Math.PI + 90) % 360 + 360) % 360), auto, dist: o.shDist == null ? 1 : +o.shDist, blur: o.shBlur == null ? 1 : +o.shBlur, op: o.shOp == null ? 1 : +o.shOp, rel: o.shRelief == null ? 1 : +o.shRelief, mv: o.shMove == null ? 1 : +o.shMove, kk: Math.min(1.5, Lt.outerK) };
   }
   /* Canvas casts shadows in DEVICE space: shadowOffsetX/Y and shadowBlur ignore the CTM.
    * compose eases the "no case" opening through one scale about the centre and the chapter
@@ -3980,7 +4528,7 @@
       t.translate(hx, hy); t.rotate(handAngle(hd, date)); t.drawImage(hd.sp.c, -hd.sp.px, -hd.sp.py);
       const h = hd.h;
       if (mv > 0.01 && !hd.noShadow) [[ax * 1.6 * h * dm, ay * 1.6 * h * dm, 1.4 * h * bm, Math.min(1, 0.5 * kk * om)], [ax * 0.4 * h * dm, (ay * 0.4 * h + 0.3 * h) * dm, 0.6 * h * bm, Math.min(1, 0.35 * om)]].forEach(([ox, oy, b, a]) => {
-        ctx.save(); ctx.shadowColor = `rgba(0,0,0,${a})`; ctx.shadowBlur = b * sk; ctx.shadowOffsetX = (OFF + ox) * sk; ctx.shadowOffsetY = oy * sk;
+        ctx.save(); ctx.shadowColor = `rgba(${SH.col || '0,0,0'},${a})`; ctx.shadowBlur = b * sk; ctx.shadowOffsetX = (OFF + ox) * sk; ctx.shadowOffsetY = oy * sk;
         ctx.drawImage(HT.c, -OFF, 0); ctx.restore();
       });
       ctx.drawImage(HT.c, 0, 0);
@@ -4485,7 +5033,7 @@
       rot: +o.bgRot ? +o.bgRot * Math.PI / 180 : 0, finish: { style: o.bgSurface, tex: o.bgTexture, blend: o.bgFinishBlend, color: o.bgFinishColor, keyColor: o.bgFinishKey, keyTol: o.bgFinishKeyTol, seed: 11, weave: { ang: o.bgWeaveAngle, sc: o.bgWeaveScale } } });
     const hz = cv(S); hz.getContext('2d').globalCompositeOperation = 'lighter';
     _.sideWash(hz.getContext('2d'), 0.5, 200, '255,150,60', 0.55 * G, DR);
-    const haze = spun(hz, lr), rear = cv(S);
+    const haze = spun(hz, lr);
     const tp = (pts) => pts.map(([x, y]) => rotAbout(x, y, o.trainRot));
     const bw = rotAbout(_.BAL.x, _.BAL.y, lr);
     const cageAt = T.orbital ? [C, C] : T.cage ? bw : null, cageOff = T.orbital ? Math.atan2(bw[0] - C, -(bw[1] - C)) : 0;
@@ -4504,7 +5052,11 @@
       let ctx = out.getContext('2d'), cage = null;
       ctx.save(); ctx.beginPath(); ctx.arc(C, C, DR, 0, TAU); ctx.clip();
       if (_.REAR.length) {
-        const rx = rear.getContext('2d'); rx.globalCompositeOperation = 'source-over'; rx.clearRect(0, 0, S, S);
+        /* A fresh sheet for every frame (2026-11-22): one canvas kept across renders drew the first
+         * frame unlike every later one (Chromium rasters a canvas it has already blurred as a source
+         * differently), so a bank's bytes hung on which frame the ticker started the build at and
+         * on what was baked before it in the same page. A bake must be the design's alone. */
+        const rear = cv(S), rx = rear.getContext('2d');
         const rf = o.rearFinish && o.rearFinish !== 'train' ? o.rearFinish : T.rear || 'brass', rpal = rf === 'match' ? pal : rf === 'brass' ? _.BACK : _.FIN[rf] || _.BACK;
         _.REAR.forEach((gr) => _.drawGear(rx, gr, gr.p + gr.v * t, rpal, true, gold));
         rx.globalCompositeOperation = 'source-atop'; rx.fillStyle = rf === 'brass' ? 'rgba(14,7,2,.14)' : 'rgba(0,0,0,.3)'; rx.fillRect(0, 0, S, S);
@@ -4592,6 +5144,19 @@
     // opaque static1 cull. Built only when a dial-hosted disc exists; else fall back to
     // the holed dial (no apertures to seal).
     F.dialSealed = lay.dialHoles.some((h) => h.seal) ? buildDial(design, lay, en, pal, G, true, artClipR(o), dialK).canvas : bd.canvas;
+    /* The pictures the design names that this face could not draw, because their bytes were
+     * not decoded when it was built: the stage then shows the fallback the design otherwise
+     * describes, but a bake of this face would ship that fallback as the theme. The bake reads
+     * this list and refuses (clock-logic artLost3), so a missing picture is a sentence, never a
+     * plausible-looking wrong dial (Bronze, 2026-11-21). */
+    F.artLost = [];
+    if (!design.noDial) {
+      if (design.wdArt && !assetReady(design.wdArt)) F.artLost.push({ slot: 'wd', id: design.wdArt });
+      else if (!design.wdArt) ['sf', 'mk'].forEach((p) => { const id = design[p + 'Art']; if (id && !assetReady(id)) F.artLost.push({ slot: p, id }); });
+    }
+    const hcs = handComps(design);
+    F.hands.forEach((h) => { const hc = hcs.find((c) => c.id === h.id) || {}; if (hc.art && !h.art && !h.marker) F.artLost.push({ slot: 'hand', hand: h.id, id: hc.art }); });
+    if (design.glare && design.glare.art && !assetReady(design.glare.art)) F.artLost.push({ slot: 'glare', id: design.glare.art });
 
     /* The plate-slot backdrop under "no case" is NOT baked into the plate: the base frames
      * are banked once per movement and the opening can move while they are cached, and the
@@ -4607,13 +5172,20 @@
     // the art actually prints on
     const hostEn = (id, alt) => { const l = id ? F.subLayers.find((q) => q.id === id) : null; return !l || l.transparent ? F.dialEn : (l.en || alt || F.dialEn); };
     const dfHost = (f) => (f.host === 'dial' ? { x: C, y: C, r: DR, en: F.dialEn } : (() => { const s = lay.subs.find((q) => q.id === f.host); return s ? { x: s.x, y: s.y, r: s.r, en: hostEn(f.host, en) } : { x: C, y: C, r: DR, en: F.dialEn }; })());
-    const paintDF = (x, f, date, noClip) => { const h = dfHost(f); setFace(design.font || 'auto'); x.save(); x.beginPath(); if (noClip) x.rect(0, 0, S, S); else x.arc(h.x, h.y, h.r, 0, TAU); x.clip(); drawFlares(x, [f], h.en, pal, date); x.restore(); setFace(fontKey); };
+    const paintDF = (x, f, date, noClip, words) => { const h = dfHost(f); setFace(design.font || 'auto'); x.save(); x.beginPath(); if (noClip) x.rect(0, 0, S, S); else x.arc(h.x, h.y, h.r, 0, TAU); x.clip(); drawFlares(x, [f], h.en, pal, date, words, (F.inset || 1) * (F.dynK || 1)); x.restore(); setFace(fontKey); };
+    // the bake's reads of the words (clock-logic textPass3): one fixed-set cell at one value, on
+    // clear, in dial space (no band: the band is plate); and the colour a word is printed in
+    F.wordTile = (f, which) => { const c = cv(S); paintDF(c.getContext('2d'), f, new Date(2026, 0, 1), false, which); return c; };
+    F.wordColour = (f) => { const auto = !f.color || f.color === 'auto', st = f.style || 'print'; return !auto ? f.color : st === 'lume' ? '#e8f4cf' : dfHost(f).en.ink; };
     let dk = null, dv = null;
-    F.dateFlares = (date) => {
+    // words 'static': what the plate carries (the band and a fixed set's literals); the words the
+    // clock writes are rows. A format with the time keys its cache by the second it shows.
+    const dfTime = DF.some((f) => dtPlan(f).time);
+    F.dateFlares = (date, words) => {
       if (!DF.length) return null;
-      const key = date.toDateString(); if (key === dk) return dv;
+      const key = (words || '') + '|' + date.toDateString() + (dfTime && words !== 'static' ? '|' + date.getHours() + ':' + date.getMinutes() + ':' + date.getSeconds() : ''); if (key === dk) return dv;
       const out = { dial: cv(S), subs: {} };
-      DF.forEach((f) => { const t = f.host === 'dial' ? out.dial : out.subs[f.host] || (out.subs[f.host] = cv(S)); paintDF(t.getContext('2d'), f, date); });
+      DF.forEach((f) => { const t = f.host === 'dial' ? out.dial : out.subs[f.host] || (out.subs[f.host] = cv(S)); paintDF(t.getContext('2d'), f, date, false, words); });
       dk = key; dv = out; return out;
     };
     F.dateFlareSprites = () => {
@@ -4639,6 +5211,7 @@
     const OK = LIGHT.outerK;
     _.setTemp(o.outerTemp || o.temp || 2200, o.outerHue, o.outerSat);
     F.glass = buildGlass(OK, o.glassStyle); F.outer = buildOuter(OK, o.caseStyle, caseMetal(o), caseOpenR(o), design.bezelInk);
+    glassExtras(F.glass, design);
     // The dial's crown cap is baked into the crystal here rather than trailed after its
     // hand at draw time — see drawCaps. One paint, on the one plane every export path and
     // the device already stack above the hands. Lower arbours' caps stay in the hand stack.
@@ -4742,7 +5315,7 @@
     // The twin's own strength. The moving gate reads through it, so a bake asked
     // for no moving shadows ships no twin row at all: the FORMAT 2 kit export, the
     // FORMAT 3 aux twin and the in-browser bake all gate on this alpha alone.
-    F.handShadow = (hd) => ({ dx: SH.dir[0] * 1.6 * hd.h * SH.dist, dy: SH.dir[1] * 1.6 * hd.h * SH.dist, blur: 1.4 * hd.h * SH.blur, alpha: (SH.mv == null ? 1 : SH.mv) > 0.01 ? Math.min(1, 0.5 * SH.kk * SH.op) : 0 });
+    F.handShadow = (hd) => ({ color: 'rgb(' + (SH.col || '0,0,0') + ')', dx: SH.dir[0] * 1.6 * hd.h * SH.dist, dy: SH.dir[1] * 1.6 * hd.h * SH.dist, blur: 1.4 * hd.h * SH.blur, alpha: (SH.mv == null ? 1 : SH.mv) > 0.01 ? Math.min(1, 0.5 * SH.kk * SH.op) : 0 });
     F.hit = (x, y) => { for (let i = lay.hits.length - 1; i >= 0; i--) { const h = lay.hits[i]; if (Math.hypot(x - h.x, y - h.y) <= h.r) return h.id; } return null; };
     /* What sits under this pixel, top of the stack first -- the drawing order read
      * backwards: the hand sprites are the last thing before the glass, so a hand is
@@ -5004,7 +5577,7 @@
     if (Object.keys(ids).length) noHands = (noHands || []).concat(Object.keys(ids));
     const whole = {}; if (hidden.dial) whole.dial = 1; F.subLayers.forEach((sl) => { if (hidden.subdials || ids[sl.id]) whole[sl.id] = 1; });
     const view = Object.keys(ids).length || Object.keys(whole).length ? { except: ids, whole } : null;
-    const cp = F.comps(date, compOnly, view), df = F.dateFlares ? F.dateFlares(date) : null;
+    const cp = F.comps(date, compOnly, view), df = F.dateFlares ? F.dateFlares(date, hidden.liveWords ? 'static' : undefined) : null;
     if (!hidden.complications) dz(() => ctx.drawImage(cp.dial, 0, 0));
     // hidden.sealed: the dial as it ships under its value rows -- its date, moon and wheel
     // apertures uncut, because the device always composites a value over them. The bake's
@@ -5158,6 +5731,9 @@
     if (!d.secStyle || d.secStyle === 'classic') delete d.secStyle;
     if (d.noDial !== true) delete d.noDial;   // the dial removed (a part like any other); kept only when true
     if (d.dir !== 'ccw') delete d.dir;   // the dial's direction: clockwise is no field at all
+    // bench prototypes (docs/specs/clock-bench-prototypes.md): CRT lines and photo glare in the glass
+    if (d.crt && typeof d.crt === 'object') { const c0 = d.crt; d.crt = { strength: Math.round(Math.max(0, Math.min(1, c0.strength == null ? 0.35 : +c0.strength || 0)) * 100) / 100, spacing: Math.max(2, Math.min(8, Math.round(+c0.spacing || 3))), weight: Math.round(Math.max(0.5, Math.min(3, +c0.weight || 1)) * 10) / 10 }; } else delete d.crt;
+    if (d.glare && typeof d.glare === 'object' && typeof d.glare.art === 'string' && d.glare.art) d.glare = Object.assign({ art: d.glare.art, mode: d.glare.mode === 'asis' ? 'asis' : 'light' }, d.glare.opacity != null ? { opacity: Math.round(Math.max(0.05, Math.min(1, +d.glare.opacity || 0.5)) * 100) / 100 } : {}); else delete d.glare;
     /* Uploaded art is REFERENCED here, never embedded: a design carries the asset id
      * (and the placed geometry), the bytes live in the browser's asset store, and the
      * design document (in a theme or a design file) carries them. Every default is
@@ -5224,6 +5800,13 @@
         canonScale(c);
         ['length', 'width', 'cap'].forEach((k) => { if (!numOk(c[k]) || +c[k] < 0) delete c[k]; else c[k] = +c[k]; });
         if (c.proportion !== 'small') delete c.proportion;
+        // a drawn hand's own colour (a hex, or 'none': hollow, its outline alone) and outline
+        // (owner, 2026-11-21: Orb Studio's hands); absent, the finish and no outline as before
+        if (!isHex(c.color) && c.color !== 'none') delete c.color;
+        if (c.style !== 'gen' || !c.gen || typeof c.gen !== 'object') delete c.gen; else c.gen = canonGen(c.gen);
+        if (!c.outline || typeof c.outline !== 'object' || !numOk(c.outline.width) || +c.outline.width <= 0) delete c.outline;
+        else c.outline = Object.assign({ width: Math.min(HAND_OUTLINE_MAX, Math.round(+c.outline.width * 10) / 10), color: isHex(c.outline.color) ? c.outline.color : '#000000' },
+          c.outline.at === 'out' ? { at: 'out' } : {});   // centred is no field (owner, 2026-11-21: as Orb Studio draws its edge)
         // an art-backed hand keeps its reference plus the authored pivot, in source
         // pixels, so a re-render can rebuild the sprite without the file. The pivot is
         // allowed outside the ink (an arbour hidden under a subdial is a real case), so
@@ -5330,7 +5913,7 @@
         if (c.tex != null && (c.style === 'enamel' || !c.style)) delete c.tex;
         if (!(+c.open > 0)) c.open = 0;
       }
-      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none' || c.icon === 'arctext') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
+      if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale', 'bgR'].forEach((k) => delete c[k]); if (c.icon === 'arctext') ['bgShape', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.bgR != null && !(isFinite(+c.bgR) && +c.bgR >= 0)) delete c.bgR; else if (c.bgR != null) c.bgR = Math.min(40, Math.round(+c.bgR * 10) / 10); if (!['start', 'end'].includes(c.align) || !['text', 'datetext'].includes(c.icon)) delete c.align; if (c.icon !== 'datetext' || c.arc !== true) delete c.arc; if (c.arc) delete c.align; if (c.icon !== 'datetext' || c.timeDigits !== true) delete c.timeDigits; if (c.icon !== 'datetext' || !c.glow || typeof c.glow !== 'object' || !isHex(c.glow.color)) delete c.glow; else c.glow = Object.assign({ color: c.glow.color, blur: Math.round(Math.max(0.5, Math.min(8, +c.glow.blur || 3)) * 10) / 10 }, c.glow.opacity != null && +c.glow.opacity !== 0.8 ? { opacity: Math.round(Math.max(0.05, Math.min(1, +c.glow.opacity)) * 100) / 100 } : {}); if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
       if (c.type === 'window' && c.shows !== 'custom') { delete c.fmt; delete c.fcase; delete c.fit; }
       if (c.type === 'window' && c.fcase === 'upper') delete c.fcase; if (c.type === 'window') delete c.fit;
       if (c.type === 'window') ['discColor', 'textColor', 'wfont'].forEach((k) => { if (!c[k] || c[k] === 'auto' || c[k] === 'dial') delete c[k]; });
@@ -5370,7 +5953,7 @@
    * second copy of the number exists to drift. */
   window.WatchEngine = { SIZE: S, PRESETS, SCRATCH, template,
     TEETH_PER_LOOP: window.DialRenderer.TEETH_PER_LOOP,
-    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, HAND_STYLES, HAND_FINISHES, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
+    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,

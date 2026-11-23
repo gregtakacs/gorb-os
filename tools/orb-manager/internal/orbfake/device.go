@@ -10,12 +10,17 @@ package orbfake
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
 )
 
 // Device limits, copied from orb_net.c so a test can drive the fake into the same
@@ -151,6 +156,34 @@ type device struct {
 	// answer — the board restarting under the POST, exactly the wire shape of
 	// a lost ack. The hub that confirms via its next status read is the point.
 	RebootDies int
+
+	// KnobAnswer is the owner's hand on the glass (k1-2's confirm card, k1-3's
+	// install ask): "press" allows the act, "turn" cancels it, "none" lets the
+	// 60 s run out. The zero value answers "none" because that is what an orb
+	// with nobody standing at it does, and a double that defaulted to yes would
+	// let every push-through test in the repo quietly stand for a downgrade
+	// somebody physically approved.
+	KnobAnswer string
+	// RefuseSignature stands in for the seal check the double cannot run: the
+	// orb's verdict word for this push ("untrusted", "tampered", "damaged",
+	// "unsigned"), or "" for an image the orb's keys accept. It is a knob and
+	// not a computation on purpose — a Go re-implementation of k1-1's checker
+	// here would be a second thing to trust, and the point of this door is what
+	// the hub does with an orb that said no.
+	RefuseSignature string
+	// DevMode is orb_sigstore_devmode(): what this boot enforces, reported in
+	// both status frames as dev_mode. Nothing on the LAN can set it — the knob's
+	// DEVELOPER row owns that (k1-4) — so it is a fixture field here, and it
+	// holds dev-sealed rows exactly as the boot rule does.
+	DevMode bool
+	// StagedFW is the version stamp h_ota read out of the image it just staged,
+	// which is what serveReboot boots into when a test has not named a stamp of
+	// its own. The device reads it from the descriptor; so does the double, and
+	// that is the only way an identical push can be refused before any flash.
+	StagedFW string
+	// Downlog is orb_sigstore_downlog's ledger: one line per downgrade the knob
+	// allowed, in the order the orb recorded them, `what from -> to`.
+	Downlog []string
 	// Reprov counts accepted /api/v1/reprov calls — the D2 intent request. Kept apart
 	// from Rebooted because the two mean different things to a caller: one says "come
 	// back as you were", the other says "come back in your AP", and a hub test that
@@ -778,6 +811,190 @@ func offsetFor(tz string) int {
 	return 0
 }
 
+// --- the K1 confirm card, ki-2 contract 8 -------------------------------------------------
+
+// confirmWaitDefault is the double's patience with a hand at the glass, the firmware's
+// ORB_CONFIRM_WAIT_MS (main/app/orb_confirm.h) in Go's own unit: a minute, because that is
+// how long a person standing at the orb gets to decide. A test of that minute does not have
+// to wait it out — SetConfirmWait says how long to hold.
+const confirmWaitDefault = 60 * time.Second
+
+// otaConfirmWords copies main/net/orb_net.c's ota_confirm_words, words and all: the title is
+// the kind of not-provably-newer this is and the body the sentence under it. `which` keeps the
+// C function's numbering — 0 an older install, 1 a differently-built copy of the release being
+// run, 2 a stamp that cannot be read — and the stamps reach the card clamped to twenty of them,
+// runes here where the C counts bytes: a build stamp is ASCII by construction, and the clamp is
+// a display bound rather than an encoding question.
+func otaConfirmWords(from, to string, which int) (title, body string) {
+	trunc := func(s string) string {
+		if r := []rune(s); len(r) > 20 {
+			return string(r[:20])
+		}
+		return s
+	}
+	fc, tc := trunc(from), trunc(to)
+	switch which {
+	case 0:
+		return "OLDER FIRMWARE", fmt.Sprintf(
+			"Install firmware %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	case 1:
+		return "SAME RELEASE", fmt.Sprintf(
+			"Install another build of %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	default:
+		return "FIRMWARE", fmt.Sprintf("Install firmware %s? This orb can't tell if it is newer"+
+			" than %s. Press the knob to allow. Turn it to cancel.", tc, fc)
+	}
+}
+
+// appConfirmWords copies main/app/orb_app_install.c's app_confirm_words: the same three sentences
+// the OTA card speaks, with `app` where the firmware's says `firmware`, OLDER APP and APP as the
+// firmware's titles for the same two cases, and the same twenty-rune clamp on the stamps. The
+// install gate asks with these words, which is why one slot answers both askers: the firmware's
+// orb_confirm has exactly one core.
+func appConfirmWords(from, to string, which int) (title, body string) {
+	trunc := func(s string) string {
+		if r := []rune(s); len(r) > 20 {
+			return string(r[:20])
+		}
+		return s
+	}
+	fc, tc := trunc(from), trunc(to)
+	switch which {
+	case 0:
+		return "OLDER APP", fmt.Sprintf(
+			"Install app %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	case 1:
+		return "SAME RELEASE", fmt.Sprintf(
+			"Install another build of %s over %s? Press the knob to allow. Turn it to cancel.", tc, fc)
+	default:
+		return "APP", fmt.Sprintf("Install app %s? This orb can't tell if it is newer"+
+			" than %s. Press the knob to allow. Turn it to cancel.", tc, fc)
+	}
+}
+
+// confirmKind reads the order the route already reached — firmware.OrderAsk, which means
+// "not provably newer" — and names which of the three cards the firmware's wording splits that
+// into. Order folds the reasons into one verdict, so the reason comes from the stamps themselves
+// exactly as h_ota_body reads them: stamps that do not parse at all is the card that says so
+// (`which` 2), stamps that parse and sit equal is a rebuild of the same release (1), and anything
+// else the two stamps disagree about is the older install (0) — the C does not ask which way.
+func confirmKind(installed, incoming string) int {
+	a, aok := firmware.ParseVersion(installed)
+	b, bok := firmware.ParseVersion(incoming)
+	if !aok || !bok {
+		return 2
+	}
+	if a.Compare(b) == 0 {
+		return 1
+	}
+	return 0
+}
+
+// confirmBeginLocked is orb_confirm_ask's guard, on the auth session when the gate is up and on
+// the stash when it is down. Callers hold o.mu and nothing deeper: the session takes its own
+// lock inside, which is the one order this double is allowed (o.mu, then the session's) and the
+// order the race test proves it keeps.
+func (o *Orb) confirmBeginLocked(title, body string) bool {
+	if o.k2 != nil && o.k2.v != nil {
+		return o.k2.v.S.ConfirmBegin(title, body)
+	}
+	if o.confirmTitle != "" || o.confirmBody != "" {
+		return false // the slot is a slot with the gate down too
+	}
+	o.confirmTitle, o.confirmBody = title, body
+	if o.confirmKnob == nil {
+		o.confirmKnob = make(chan bool, 8)
+	}
+	return true
+}
+
+// confirmEndLocked is orb_confirm_hide from whoever holds the card: the session's slot when the
+// gate is up, the stash when it is down. Going down twice is the same no either way.
+func (o *Orb) confirmEndLocked() {
+	if o.k2 != nil && o.k2.v != nil {
+		o.k2.v.S.ConfirmEnd()
+		return
+	}
+	o.confirmTitle, o.confirmBody = "", ""
+}
+
+// ConfirmOnGlass is the double's own read of the slot, for a test and for any door that has to
+// tell a refusal from a hold: the card's two lines, and whether one is up at all.
+func (o *Orb) ConfirmOnGlass() (title, body string, ok bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.k2 != nil && o.k2.v != nil {
+		return o.k2.v.ConfirmOnGlass()
+	}
+	if o.confirmTitle == "" && o.confirmBody == "" {
+		return "", "", false
+	}
+	return o.confirmTitle, o.confirmBody, true
+}
+
+// confirmWaitLocked is the minute, or whatever SetConfirmWait filed in its place.
+func (o *Orb) confirmWaitLocked() time.Duration {
+	if o.confirmWait <= 0 {
+		return confirmWaitDefault
+	}
+	return o.confirmWait
+}
+
+// SetConfirmWait says how long a held confirm card waits for the knob before the orb gives up on
+// it. The double's default is the firmware's minute; a test names a fraction of one.
+func (o *Orb) SetConfirmWait(d time.Duration) {
+	o.mu.Lock()
+	o.confirmWait = d
+	o.mu.Unlock()
+}
+
+// holdResolved is the knob's answer as the held card saw it, and it is one of exactly three: a
+// press, a turn (which the firmware reads as the cancel it is), or nobody at the glass.
+type holdResolved int
+
+const (
+	holdNothing holdResolved = iota
+	holdPress
+	holdTurn
+)
+
+// holdLocked is what K1's confirm card really is: the handler stands in the router's task with
+// the card on the glass, holding no lock while it waits — o.mu goes back, or the caller's own
+// press could never be taken — until the knob answers, the patience runs out, or the caller hangs
+// up. The returned func is the hide, and every caller runs it deferred with the lock back in
+// hand; the card coming down is the one thing all three answers have in common.
+func (o *Orb) holdLocked(k *k2, ctx context.Context, wait time.Duration) (holdResolved, func()) {
+	ch := o.confirmKnob
+	if k != nil && k.knob != nil {
+		ch = k.knob
+	}
+	// The same drain the firmware's ask runs before it waits: a press that landed on a card whose
+	// asker had already given up has no business answering this one.
+	select {
+	case <-ch:
+	default:
+	}
+	hide := func() { o.confirmEndLocked() }
+	if ch == nil { // no waiter at all: nobody is at this glass
+		return holdNothing, hide
+	}
+	o.mu.Unlock()
+	select {
+	case press := <-ch:
+		o.mu.Lock()
+		if press {
+			return holdPress, hide
+		}
+		return holdTurn, hide
+	case <-ctx.Done(): // the caller gave up on the request
+		o.mu.Lock()
+		return holdNothing, hide
+	case <-time.After(wait):
+		o.mu.Lock()
+		return holdNothing, hide
+	}
+}
+
 // --- ota (h_ota, orb_net.c:3522) -------------------------------------------------
 //
 // The firmware's rules, mirrored rather than invented: Content-Length is
@@ -785,6 +1002,14 @@ func offsetFor(tz string) int {
 // an image (400), and the success body names the slot and points at the reboot
 // that activates it. The double stages bytes and waits; it does not apply them
 // until serveReboot says so.
+//
+// K1 (k1-2) adds what happens BEFORE any of that: the body is read for its version
+// stamp first, the stamp is ordered against the running one, and the answers come
+// in the order the firmware's h_ota_body gives them — `not_an_image` for bytes with
+// no descriptor, `same_version` for the identical stamp, the knob's card for a push
+// that is not provably newer, and the signature check last, on the staged slot. The
+// fake cannot verify a real ECDSA trailer, so `RefuseSignature` files the verdict the
+// checker would have reached; everything else it answers from the bytes it was sent.
 func (o *Orb) serveOTA(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength <= 0 {
 		writeJSON(w, 411, `{"error":"Content-Length required"}`)
@@ -799,9 +1024,108 @@ func (o *Orb) serveOTA(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, `{"error":"body too small to be an image"}`)
 		return
 	}
+	// Step 2, and in this order: the version comes off the image, so an orb that
+	// cannot read one never reaches the order gate and never flashes anything.
+	incoming, ok := firmware.ImageVersion(blob)
+	if !ok {
+		writeJSON(w, 400, `{"error":"not_an_image","detail":`+
+			strconv.Quote("no app descriptor in the first 4 KB")+`}`)
+		return
+	}
 	o.mu.Lock()
 	d := o.deviceLocked()
+	switch firmware.Order(d.FW, incoming) {
+	case firmware.OrderIdentical:
+		o.mu.Unlock()
+		writeJSON(w, 409, `{"error":"same_version","version":`+strconv.Quote(incoming)+`}`)
+		return
+	case firmware.OrderAsk:
+		// The card on the glass, answered by the fixture's knob rather than a hand on it.
+		// Only a press stages; a turn, a long press, and the minute with nobody at the orb
+		// all refuse the same way, and the refusal names both stamps because the card did.
+		//
+		// "hold" is the same card as the firmware runs it: the words go up, this handler
+		// waits for a knob that may never come, and the press, the turn, the timeout or the
+		// caller's own hang-up is what answers it. The second guard the C route runs before
+		// raising the card is not run here: orb_confirm_ask already answered no to that
+		// question by refusing the slot, and a check that ran anyway would be one more place
+		// for the two answers to drift.
+		if d.KnobAnswer == "hold" {
+			title, body := otaConfirmWords(d.FW, incoming, confirmKind(d.FW, incoming))
+			if !o.confirmBeginLocked(title, body) {
+				o.mu.Unlock()
+				writeJSON(w, 409, `{"error":"confirm_busy"}`)
+				return
+			}
+			// The line the glass shows, and the hand -autopress files for it: two seconds,
+			// which is past the arm delay the firmware ignores a sooner press for. The print
+			// is here rather than in k2.after, where the reset card's line prints, because
+			// the ask is gone by the time a response exists to print from — the answer to a
+			// held card IS the card's coming down.
+			fmt.Printf("confirm card: %q %s\n", title, body)
+			if k := o.k2; k != nil && k.press || o.autoPress {
+				time.AfterFunc(2*time.Second, func() {
+					if _, _, ok := o.ConfirmOnGlass(); ok { // the card this timer was for
+						o.Knob(true)
+					}
+				})
+			}
+			k := o.k2
+			wait := o.confirmWaitLocked()
+			answer, hide := o.holdLocked(k, r.Context(), wait)
+			d = o.deviceLocked() // the wait was long enough that the device is re-read
+			hide()               // orb_confirm_hide: the card goes down whatever the answer was
+			switch answer {
+			case holdPress:
+				d.Downlog = append(d.Downlog, "firmware "+d.FW+" -> "+incoming)
+			default:
+				o.mu.Unlock()
+				writeJSON(w, 409, `{"error":"downgrade_not_confirmed","from":`+
+					strconv.Quote(d.FW)+`,"to":`+strconv.Quote(incoming)+`}`)
+				return
+			}
+			break
+		}
+		// The immediate fixtures still go through the one slot, so a pairing or reset card on
+		// the glass refuses this ask exactly as it refuses a held one (the one-card rule).
+		if d.KnobAnswer != "busy" {
+			title, body := otaConfirmWords(d.FW, incoming, confirmKind(d.FW, incoming))
+			if !o.confirmBeginLocked(title, body) {
+				o.mu.Unlock()
+				writeJSON(w, 409, `{"error":"confirm_busy"}`)
+				return
+			}
+			o.confirmEndLocked()
+		}
+		switch d.KnobAnswer {
+		case "press":
+			d.Downlog = append(d.Downlog, "firmware "+d.FW+" -> "+incoming)
+		case "busy":
+			o.mu.Unlock()
+			writeJSON(w, 409, `{"error":"confirm_busy"}`)
+			return
+		default:
+			o.mu.Unlock()
+			writeJSON(w, 409, `{"error":"downgrade_not_confirmed","from":`+
+				strconv.Quote(d.FW)+`,"to":`+strconv.Quote(incoming)+`}`)
+			return
+		}
+	}
+	if d.RefuseSignature != "" {
+		// The staged slot erased: on the device the refusal runs after staging and
+		// un-stages it, and the double never writes a slot it means to refuse, so the
+		// observable state is the same — nothing staged, running image untouched.
+		verdict, detail := d.RefuseSignature, "the release key on this image is not one this orb trusts"
+		if verdict == "tampered" || verdict == "damaged" {
+			detail = "the trailer does not describe the bytes it came with"
+		}
+		o.mu.Unlock()
+		writeJSON(w, 403, `{"error":"signature","verdict":`+strconv.Quote(verdict)+
+			`,"detail":`+strconv.Quote(detail)+`}`)
+		return
+	}
 	d.Staged, d.StagedBytes = blob, len(blob)
+	d.StagedFW = incoming
 	o.mu.Unlock()
 	writeJSON(w, 200, `{"state":"staged","slot":"b","bytes":`+strconv.Itoa(len(blob))+
 		`,"reboot":"POST /api/v1/reboot"}`)
@@ -817,10 +1141,52 @@ func (o *Orb) OTAState() (stagedBytes int, bootedStaged bool, fw string) {
 	return d.StagedBytes, d.RebootedViaOTA, d.FW
 }
 
-// SetOTANextFW names the stamp the next staged-and-rebooted image will report,
-// the double's honest stand-in for a device that reads the version out of the
-// app image it just validated.
+// SetOTANextFW names the stamp the next staged-and-rebooted image will report.
+// The double now reads that stamp off the image it was given, so this is the
+// override rather than the source: it names a stamp no bytes carry, which is how a
+// test models the boot that took the slot and rolled back, reporting the old build
+// it woke on.
 func (o *Orb) SetOTANextFW(fw string) { o.mu.Lock(); o.deviceLocked().OTANextFW = fw; o.mu.Unlock() }
+
+// SetKnobAnswer files the owner's hand on the glass for the next confirm card:
+// "press" allows, "turn" cancels, "none" waits out the minute (the default), and
+// "busy" stands for a card already on the glass. K1's pushes are refused without a
+// press, so a test that wants one through names it here.
+//
+// "hold" is the odd one: it files no answer at all. The card goes up, the request waits, and
+// the hand that answers it is a real Orb.Knob — or the patience in SetConfirmWait, or the
+// caller hanging up. A double with no hand on it should say "none", which is what this flag
+// defaults to; a run that wants to behave like an orb somebody is standing at says "hold".
+func (o *Orb) SetKnobAnswer(answer string) {
+	o.mu.Lock()
+	o.deviceLocked().KnobAnswer = answer
+	o.mu.Unlock()
+}
+
+// SetRefuseSignature makes the seal check answer this verdict word for the next
+// image, app or firmware alike, and nothing stages. The double cannot run k1-1's
+// checker, so the verdict is a fixture rather than a computation — and a refusal
+// the hub can only be tested against by being typed.
+func (o *Orb) SetRefuseSignature(verdict string) {
+	o.mu.Lock()
+	o.deviceLocked().RefuseSignature = verdict
+	o.mu.Unlock()
+}
+
+// SetDevMode is the knob's DEVELOPER row, doubled: nothing on the LAN can write the
+// sigstore's flag, so a test files it the same way it files a scan result. It is
+// what /api/v1/status reports as dev_mode, and what decides whether an unsigned
+// install is taken as a dev seal or refused.
+func (o *Orb) SetDevMode(on bool) { o.mu.Lock(); o.deviceLocked().DevMode = on; o.mu.Unlock() }
+
+// Downlog is the orb's downgrade ledger — one line per allowed downgrade, oldest
+// first, `what from -> to`. k1-2 logs the act on the device and Orb Manager logs it
+// on the hub; a test that asserts the first half reads it back here.
+func (o *Orb) Downlog() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.deviceLocked().Downlog...)
+}
 
 // SetRebootDies arms the next N accepted /api/v1/reboot calls to boot the
 // staged slot and then die before answering — the lost-ack race, doubled.
@@ -842,8 +1208,16 @@ func (o *Orb) serveReboot(w http.ResponseWriter) {
 	// the reboot is a second request (orb_net.c says so in the body it echoes).
 	if d.StagedBytes > 0 {
 		d.RebootedViaOTA = true
-		if d.OTANextFW != "" {
+		// A board boots the image it was given, so the stamp it comes back with is
+		// the one read off that image at the upload. OTANextFW stays the override it
+		// was written to be — it names the stamp a test wants reported no matter what
+		// the bytes carried, which is how the lost-ack tests model an image that
+		// never took and rolled back on its own.
+		switch {
+		case d.OTANextFW != "":
 			d.FW = d.OTANextFW
+		case d.StagedFW != "":
+			d.FW = d.StagedFW
 		}
 		d.Staged, d.StagedBytes = nil, 0
 	}
@@ -978,6 +1352,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	if fw == "" {
 		fw = "orbfake"
 	}
+	devMode := d.DevMode
 	if tz == "" {
 		tz, reason = "UTC", "OK"
 	}
@@ -986,30 +1361,64 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// "[]" would let a hub test pass against an orb that has apps on it.
 	ledger := o.ledgerJSONLocked()
 	o.mu.Unlock()
+	// dev_mode is K1-4's key, and since K1 the fake carries the flag for real:
+	// the knob's DEVELOPER row owns it (no LAN door writes it), a test files it
+	// with SetDevMode, and both frames below answer it through devModeRewrite —
+	// which spells the word as the base fake does and what the hub's status
+	// contract pairs with h_status, and rewrites the one word only for an orb
+	// that has actually been put into the mode.
+	// K2 §10: both bodies carry the flag and the boot id. With the gate down this double says
+	// auth:0 and a boot of zeros, which is what every pre-K2 caller reads today and what keeps the
+	// hub's suite signing nothing; enforcing, it says what a device says. The keys are the same and
+	// in the same places either way, which is what the firmware's own format strings do too.
+	auth, boot, epoch := o.statusAuth()
+	const zeroBoot = "00000000000000000000000000000000"
+	if boot == "" {
+		boot = zeroBoot
+	}
 	if r.URL.Query().Get("full") != "1" {
-		writeJSON(w, 200, `{"state":"`+state+`","ip":"`+ip+`","mac":"`+mac+
+		writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","mac":"`+mac+
 			`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 			`"art_ready":true,"art_bytes":8388608,"slot":"a","img":"valid",`+
 			`"synced":`+fmt.Sprint(state == "connected")+
-			`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
+			`,"epoch":`+strconv.FormatInt(epoch, 10)+`,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 			`,"name":"`+name+`"`+
 			`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
-			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"}`)
+			`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`","rst":3,"rst_name":"sw"`+
+			`,"auth":`+auth+`,"boot":"`+boot+`",`+
+			`"question":false,"sd":{"wipe":"","wipe_card":"none"},`+
+			`"dev_mode":false}`))
 		return
 	}
-	writeJSON(w, 200, `{"state":"`+state+`","ip":"`+ip+`","mac":"`+mac+
+	writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","mac":"`+mac+
 		`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 		`"heap_internal":131072,"heap_internal_largest":65536,"heap_psram":2097152,`+
 		`"art_ready":true,"art_bytes":8388608,"art_pages":2048,"art_banks":8,"art_refusals":0,`+
 		`"slot":"a","img":"valid","synced":`+fmt.Sprint(state == "connected")+
-		`,"epoch":1760000000,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
+		`,"epoch":`+strconv.FormatInt(epoch, 10)+`,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
 		`,"name":"`+name+`"`+
 		`,"ap":`+fmt.Sprint(ap)+`,"assoc_fails":`+strconv.FormatUint(uint64(fails), 10)+
 		`,"wifi_reason":0,"wifi_reason_name":"`+jsonSafe(reason)+`",`+
+		`"dev_mode":false,`+
 		`"knob":{"raw":4000,"det":100,"spd10":40,"span":9,"valley":2,"ab":3,"vhits":90,"shits":10},`+
 		`"idle":{"on":true,"dimmed":false,"since_s":12,"timeout_s":60,"lit_pct":80,`+
 		`"dim_pct":20,"wakes":3,"worst_mg":44,"worst_dark_mg":12,"stamps":6,"writes_failed":0},`+
-		`"apps":`+ledger+`}`)
+		`"auth":`+auth+`,"boot":"`+boot+`",`+
+		`"apps":`+ledger+`}`))
+}
+
+// devModeRewrite answers the status frames' `dev_mode` for the orb this double
+// actually is. The frames spell the key with tf(false)'s word — an orb nobody
+// put into developer mode, which is the pairing the hub-side contract test and
+// the sandbox lint both read off the shipped text — and an orb a test filed
+// into the mode has that single word rewritten before the frame goes out. The
+// pattern is assembled from tf() rather than spelled whole so the frames'
+// pinned text stays exactly two occurrences.
+func devModeRewrite(on bool, frame string) string {
+	if !on {
+		return frame
+	}
+	return strings.Replace(frame, `"dev_mode":`+tf(false), `"dev_mode":`+tf(true), 1)
 }
 
 // --- shared helpers --------------------------------------------------------------
@@ -1192,4 +1601,39 @@ func (o *Orb) serveSoundTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.serveSound(w)
+}
+
+// --- setup/sdwipe (h_setup_sdwipe + orb_sdw_core's orb_sdw_door, sdw-design §4) ---------------
+
+// sdwConfirm is the door's body word, ORB_SDW_CONFIRM.
+var sdwConfirm = regexp.MustCompile(`"confirm"\s*:\s*"ERASE"`)
+
+// serveSetupSdwipe is the setup page's "Erase SD card" ask, in the firmware's order: outside a
+// setup boot 409 not_setup whoever signed, a non-JSON body 415, no {"confirm":"ERASE"} 400, a
+// second ask while the card is up 409 busy, and otherwise 200 waiting — a card, never an erase.
+func (o *Orb) serveSetupSdwipe(w http.ResponseWriter, r *http.Request) {
+	body, ok := readBoundedBody(w, r, ConfigBodyMax)
+	if !ok {
+		return
+	}
+	if !o.setupBoot() {
+		writeJSON(w, 409, `{"error":"not_setup"}`)
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		writeJSON(w, 415, `{"error":"json_only"}`)
+		return
+	}
+	if !sdwConfirm.Match(body) {
+		writeJSON(w, 400, `{"error":"confirm"}`)
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.sdwCard == "waiting" {
+		writeJSON(w, 409, `{"error":"busy"}`)
+		return
+	}
+	o.sdwCard = "waiting"
+	writeJSON(w, 200, `{"state":"waiting"}`)
 }

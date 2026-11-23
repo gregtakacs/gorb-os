@@ -42,15 +42,18 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_app_desc.h"   /* ABOUT: the running image's own stamp */
+#include <time.h>           /* K2 §9: PAIRED's last-use phrases, in the owner's own day */
 
 #include "orb_net.h"
 #include "orb_sd.h"
 #include "orb_app.h"
+#include "orb_confirm.h"   /* K1-2: the knob confirm card reads the pending ask */
 #include "themes_page.h"
 #include "orb_theme.h"     /* theme-cache-plan: why an app's theme is missing */
 #include "theme_strip.h"   /* §61: the Themes row opens the theme carousel */     /* §58: an app's Themes sub-menu */
 #include "orb_rotation.h"     /* §59: the owner's rotation */
 #include "orb_app_install.h"   /* APPS: the uninstall and fault-clear doors (P5.3) */
+#include "orb_sigstore.h"      /* K1-4: DEVELOPER reads and writes the sigstore's flag */
 #include "orb_app_scan.h"      /* D38: the APPS catalog walks the card too */
 #include "idle_dim.h"          /* DISPLAY submenu: the two runtime settings */
 #include "input_router.h"     /* exit -> input_router_menu_exit() */
@@ -100,6 +103,21 @@ typedef enum {
     PG_UNITS,         /* weather-plan §2.1: temperature, speed, distance for every app */
     PG_GO,            /* plan §51: the app list a hold opens, then settings */
     PG_PHONE,         /* §67.9: the carousel's Phone card: the page's QR, one press leaves */
+    PG_PAIR,          /* K2 §9: the pairing card — forced over any page while a pairing waits */
+    PG_PAIRED,        /* K2 §9: who is paired, and the two-press door to take it away */
+    PG_RESET,         /* k2b-3: the factory-reset card — the same frame for the one
+                       * request that erases everything this page is about */
+    PG_CONFIRM,       /* K1-2: the knob confirm card, forced over any page. It is
+                       * deliberately NOT a row of s_pages — the table is the list of
+                       * where the owner can go, and the card is nowhere one can go;
+                       * it is the slot s_pg holds while an ask owns the glass, and
+                       * the dispatcher reads its zero-filled entry the way it reads
+                       * LANDING's. Appended after K2's pages, just before PG_N, so
+                       * every stored page number keeps meaning. */
+    PG_DEV,           /* K1-4: the DEVELOPER page. The flag it shows and arms is the
+                       * sigstore's, and this page's two physical presses are the
+                       * only hand that may move it. Also appended just before PG_N,
+                       * for the stored page numbers' sake. */
     PG_N
 } page_t;
 
@@ -194,8 +212,21 @@ static const char *title_appact(void); static const char *hint_appact(void);
 static void act_appact(int);     static int  ord_appact(void);
 static int  rows_about(void);    static void label_about(int, char *, size_t, bool *);
 static const char *title_about(void);
+static int  rows_dev(void);      static void label_dev(int, char *, size_t, bool *);
+static const char *title_dev(void);    static const char *hint_dev(void);
+static void act_dev(int);
 static int  rows_share(void);    static void label_share(int, char *, size_t, bool *);
 static const char *title_share(void);  static const char *hint_share(void);
+/* K2 §9: the pairing card's four answers, same shape as the share card's — its
+ * rows are zero because during a pairing there is nothing to choose and one
+ * gesture to make. The PAIRED list's answers are declared with the page block. */
+static int  rows_pair(void);     static void label_pair(int, char *, size_t, bool *);
+static const char *title_pair(void);  static const char *hint_pair(void);
+/* k2b-3: the reset card's four answers, the pairing card's shape for the same
+ * reason — zero rows because during a reset ask there is nothing to choose and
+ * one gesture to make, and the body of words is the card's own. */
+static int  rows_reset(void);    static void label_reset(int, char *, size_t, bool *);
+static const char *title_reset(void);  static const char *hint_reset(void);
 static int  top_os_rows(void);   static int app_row_index(const orb_app_t *);
 static void go_to(int to, int cur);
 static int  cap_pack(const orb_app_t *, int row);
@@ -479,6 +510,11 @@ static lv_obj_t *s_scr;
 static lv_obj_t *s_title;
 static lv_obj_t *s_status;
 static lv_obj_t *s_hint;
+/* K2 §9: the pairing card's shared code, large. Its own object because the one
+ * other 48 px text on this screen is the page title, and the card needs both —
+ * "PAIR" as the page's name and the number the owner is comparing. Built once
+ * at init, hidden except while the card is painted. */
+static lv_obj_t *s_pair_lbl;
 static lv_obj_t *s_row[ROW_MAX];
 static lv_obj_t *s_row_lbl[ROW_MAX];
 
@@ -600,6 +636,12 @@ static void shape_check(int rows)
  * code for the orb's own page, which is where settings grow from here on, so
  * the first row of the menu is the way to a phone. */
 static const menu_row_t s_top[] = {
+    /* PAIRED (K2 §9) took the first row from ABOUT, one place up: this is the
+     * page that answers "who can write to this orb right now", and the row that
+     * lets a new caller in (ABOUT's QR) is only useful once the owner can see
+     * who is already let in — with the list capped at 8, the removal door has to
+     * be reachable without a walk down first. */
+    { "PAIRED",      PG_PAIRED,      NULL },
     { "ABOUT",       PG_ABOUT,       NULL },
     /* TZ is gone from the dial (owner ruling, 2026-11-01): the home location
      * sets the zone, and it is set from the hub, where a map and a city search
@@ -615,6 +657,11 @@ static const menu_row_t s_top[] = {
      * per-app rows that followed exit are gone into it. The '*' this row can carry
      * is the refusal signal, not an ask (D19): an app the gate closed this boot. */
     { "APPS",        PG_APPS,        NULL },
+    /* K1-4 (docs/specs/k1-4-dev-mode.md): developer mode is set here and nowhere
+     * else — no LAN route reaches it, and the row itself only moves for two
+     * physical presses. It joins the run without moving any other row, so every
+     * back_cur into the run above keeps its number. */
+    { "DEVELOPER",   PG_DEV,         NULL },
 };
 
 /* §58: a row that is a sentence rather than an action ("More on Orb Manager") shows
@@ -840,6 +887,91 @@ static void act_display(int row)
     /* The timeout row never lands here: it is knob-edited (edit_display). */
     if (row == 0) { job_post(job_dim_en, 0); repaint(); }
 }
+
+/* ---- K1-4: DEVELOPER (docs/specs/k1-4-dev-mode.md) -------------------------
+ *
+ * The page that turns developer mode on and off, and the only place in the
+ * firmware that can. Its row reads the sigstore's flag, its two presses are the
+ * UNINSTALL arm's own pattern (s_uninst_arm: arm on the first press of a row,
+ * commit on the second press of the SAME row, a detent kills the arm — see
+ * unarm_arms and the cursor path), and both presses must come from the encoder:
+ * `input_router_press_physical()` is the router's raw latch, set before the
+ * injection fold, so an h_screen press or an orb.inject frame can neither arm
+ * this row nor confirm on it. It reads the latch at the two moments that matter
+ * rather than trusting the caller's folded flag for the same reason
+ * orb_app_confirm_gate takes the phys_ names: dispatch ordering is the router's
+ * business and must not be able to colour a security gate.
+ *
+ * Every change restarts the orb (k1-design decision 6): the flag decides which
+ * apps the boot rule lets LOAD, so mid-run there is nothing to unload or reload
+ * honestly. The restart is the one-minute orb_jobs_reboot_soon job, not a call
+ * from this task, and it is queued only once the write is accepted: a store that
+ * refuses leaves the flag, the row and the uptime exactly as they were. */
+static int  s_dev_arm = -1;    /* 0 = armed on the mode row; -1 = at rest       */
+static bool s_dev_on_at_arm;   /* the flag as the first press found it: the way the toggle turns */
+static bool s_dev_err;         /* the last confirm's write was refused          */
+static bool s_dev_restarting;  /* the last confirm wrote; the reboot job is coming */
+
+static void dev_disarm(void)
+{
+    s_dev_arm = -1;
+}
+
+static int rows_dev(void) { return 2; }                        /* the mode, the back */
+
+static void label_dev(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    if (row == 0) {
+        /* One row, four states, in the order the owner earns them: the flag, the
+         * arm's ask, the accepted write's answer, the refused write's. */
+        if (sel_hi) *sel_hi = !s_dev_restarting && !s_dev_err;
+        if (s_dev_restarting) snprintf(out, outsz, "restarting...");
+        else if (s_dev_err)   snprintf(out, outsz, "could not save; nothing changed");
+        else if (s_dev_arm == 0)
+            snprintf(out, outsz, "%s",
+                     s_dev_on_at_arm ? "press again to turn off (unsigned apps stop; restarts)"
+                                     : "press again to turn on (unsigned apps run; restarts)");
+        else {
+            const bool on = orb_sigstore_devmode();
+            snprintf(out, outsz, "developer mode:  %s", on ? "on" : "off");
+            if (sel_hi) *sel_hi = on;            /* the switch's own word, lit when on */
+        }
+        return;
+    }
+    snprintf(out, outsz, "<- back");
+}
+
+static const char *title_dev(void) { return "DEVELOPER"; }
+static const char *hint_dev(void)  { return "rotate: choose   push: change"; }
+
+static void act_dev(int row)
+{
+    if (row != 0) return;                       /* "<- back" is go_back's, centrally */
+    if (!input_router_press_physical()) {       /* an injected press never arms and */
+        dev_disarm();                           /* never confirms — and it disarms   */
+        repaint();
+        return;                                 /* whatever was pending             */
+    }
+    if (s_dev_arm != 0) {                       /* first PHYSICAL press: ask        */
+        s_dev_arm = 0;
+        s_dev_on_at_arm = orb_sigstore_devmode();
+        s_dev_err = false;
+        s_dev_restarting = false;
+        repaint();
+        return;
+    }
+    /* second PHYSICAL press on the same row: the toggle, then the restart. */
+    const esp_err_t e = orb_sigstore_set_devmode(!s_dev_on_at_arm);
+    s_dev_arm = -1;                             /* the ask is spent either way */
+    if (e != ESP_OK) {
+        s_dev_err = true;                       /* `could not save; nothing changed` */
+        repaint();
+        return;                                 /* and no restart: nothing changed   */
+    }
+    s_dev_restarting = true;                    /* the row's `restarting...`          */
+    orb_jobs_reboot_soon("developer mode");
+    repaint();
+}
 /* ---- P5.3: APPS, its doors, and ABOUT (plan §7 items 2 and 4) --------------
  *
  * The catalog is the registry's installed tier (perm_rows/perm_row), because `orb_app_at()` hides the
@@ -916,6 +1048,13 @@ static int s_doormode   = 0;                      /* 0 registry row, 1 card file
 static int s_card_sub   = -1;
 static int s_uninst_arm = -1;
 static int s_cardrm_arm = -1;
+/* K2 §9: the PAIRED list's removal arm — the row, and the name that was on it
+ * when the press armed. The name rides along because the list is another
+ * caller's state: the hub can remove a caller between the two presses, and an
+ * arm that fired at whatever slid into the row would delete a caller nobody
+ * confirmed. unarm_arms() is the only other way out. */
+static int  s_paired_arm = -1;
+EXT_RAM_BSS_ATTR static char s_paired_arm_name[33];   /* PSRAM (integration-9) */
 
 /* The card walk's snapshot — the menu's private copy of h_apps_list's card
  * tier, sized at the listing's own cap. s_card_n reads -1 until the first walk
@@ -1039,8 +1178,13 @@ static void unarm_arms(void)
 {
     s_uninst_arm = -1;
     s_cardrm_arm = -1;
+    dev_disarm();                  /* K1-4: the developer arm never survives a cursor
+                                    * move, and every long press runs this too */
+    s_paired_arm = -1;
+    s_paired_arm_name[0] = '\0';
     if (strstr(s_ui.status, "press uninstall again to confirm") ||
-        strstr(s_ui.status, "press again to erase the card copy"))
+        strstr(s_ui.status, "press again to erase the card copy") ||
+        strstr(s_ui.status, "press again to remove"))
         s_ui.status[0] = '\0';
 }
 
@@ -1634,6 +1778,138 @@ static void job_cardrm(void *arg)
     worker_publish(&out);
 }
 
+/* ---- K2 §9: the PAIRED list --------------------------------------------------
+ *
+ * Who can write to this orb, from the auth store's own answers, and the door
+ * that takes that away. Read fresh on every repaint — the hub can pair a caller
+ * or delete one while this page is on the glass, and a list cached here would be
+ * a claim about the device rather than a reading of it. The count and the labels
+ * both ask, so a page cannot draw a row its press would refuse.
+ *
+ * Removal is two presses on the same row, the app doors' shape: the first arms
+ * the sentence on the row itself, the second answers. A detent ends the arm with
+ * every other arm (unarm_arms), and re-entering the page ends it too, because
+ * rows move when the list moves and an arm keyed to a position could otherwise
+ * delete whoever slid into it. */
+
+/* Days since 1970-01-01 in the orb's own zone. Hinnant's civil-days, hand-rolled
+ * for the same reason orb_net.c's copy is: this newlib exports localtime_r and
+ * gmtime_r but no timegm(), so there is no function to ask for the day number of
+ * a UTC timestamp. Measured through localtime_r, which is what makes "today" the
+ * owner's today and not the hub's. */
+static long paired_local_day(time_t at)
+{
+    struct tm lt;
+    if (!localtime_r(&at, &lt)) return 0;
+    long y = (long)lt.tm_year + 1900;
+    const long m = (long)lt.tm_mon + 1, d = (long)lt.tm_mday;
+    y -= (m <= 2);
+    const long era = (y >= 0 ? y : y - 399) / 400;
+    const long yoe = y - era * 400;
+    const long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+/* Last use, in the words the owner reads. Three honest answers and one that
+ * refuses to guess: the sentinel 0 needs no clock ("never used"); before the
+ * first SNTP the stored timestamp says nothing about how long ago, and a
+ * subtraction from 1970 would print a number of days that is a lie about the
+ * device's history, so the row says the clock is the reason (orb_net's own rule
+ * for the dial: a stale reading beats a fabricated one). */
+static void paired_use_phrase(char *out, size_t outsz, uint32_t last_use)
+{
+    if (last_use == 0) { snprintf(out, outsz, "never used"); return; }
+    if (!orb_net_time_synced()) { snprintf(out, outsz, "used (no clock)"); return; }
+    const long days = paired_local_day(time(NULL)) - paired_local_day((time_t)last_use);
+    if (days <= 0) { snprintf(out, outsz, "used today"); return; }   /* a stepped clock can read ahead */
+    snprintf(out, outsz, "used %ld day%s ago", days, days == 1 ? "" : "s");
+}
+
+static int rows_paired(void)
+{
+    const int n = orb_net_paired_count();
+    return (n > 0 ? n : 1) + 1;        /* +1: back. An empty list still shows one row. */
+}
+
+static void label_paired(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    if (sel_hi) *sel_hi = false;
+    out[0] = '\0';
+    const int n = orb_net_paired_count();
+    const int callers = n > 0 ? n : 1;                  /* the empty list's one inert row */
+    if (row >= callers) { snprintf(out, outsz, "<- back"); return; }
+    if (n <= 0) { snprintf(out, outsz, "nobody is paired"); return; }
+    char name[33];
+    const char *kind = "";
+    uint32_t last = 0;
+    if (!orb_net_paired_row(row, name, sizeof name, &kind, &last)) {
+        snprintf(out, outsz, "?");                      /* the list moved under the paint */
+        return;
+    }
+    if (s_paired_arm == row && !strcmp(s_paired_arm_name, name)) {
+        snprintf(out, outsz, "press again to remove %.14s", name);
+        return;
+    }
+    char use[40];                     /* paired_use_phrase's %ld worst case: "used <20 digits> days ago" */
+    paired_use_phrase(use, sizeof use, last);
+    /* `name  kind  used …` on a 320 px strip of 14 px text: the name gives way
+     * first, because the kind and the phrase are the two facts the owner cannot
+     * get from the name alone, and a name clipped at the end still reads as the
+     * caller they named. Two spaces, the ABOUT rows' own separator: the shipped
+     * face carries no middot, and the glyph floor check says so. */
+    int room = 40 - (int)(strlen(kind) + strlen(use)) - 6;
+    if (room < 4) room = 4;
+    snprintf(out, outsz, "%.*s  %s  %s", room, name, kind && kind[0] ? kind : "?", use);
+}
+
+static void act_paired(int row)
+{
+    const int n = orb_net_paired_count();
+    if (n <= 0 || row >= n) return;        /* the inert empty row; the back row is activate()'s */
+    char name[33];
+    const char *kind = "";
+    uint32_t last = 0;
+    if (!orb_net_paired_row(row, name, sizeof name, &kind, &last)) {
+        s_paired_arm = -1;
+        s_paired_arm_name[0] = '\0';
+        repaint();
+        return;
+    }
+    if (s_paired_arm == row && !strcmp(s_paired_arm_name, name)) {
+        const bool gone = orb_net_paired_remove_row(row);
+        s_paired_arm = -1;
+        s_paired_arm_name[0] = '\0';
+        /* Says which one, and says a refusal: orb_net keeps RAM and NVS in step
+         * here, so the only way this row is still on the glass after the press is
+         * that somebody else removed it first. */
+        snprintf(s_ui.status, sizeof s_ui.status, gone ? "\"%.20s\" removed"
+                                                       : "\"%.20s\": already gone", name);
+    } else {
+        s_paired_arm = row;
+        strlcpy(s_paired_arm_name, name, sizeof s_paired_arm_name);
+        snprintf(s_ui.status, sizeof s_ui.status, "\"%.20s\": press again to remove", name);
+    }
+    repaint();
+}
+
+static void enter_paired(void)
+{
+    /* Rows move when the list moves, so an arm carried across a visit is an arm
+     * on a position, and a position is not a caller. */
+    s_paired_arm = -1;
+    s_paired_arm_name[0] = '\0';
+}
+
+static const char *title_paired(void) { return "PAIRED"; }
+static const char *hint_paired(void)
+{
+    /* The empty list cannot be chosen out of or removed from, so it does not
+     * claim a door it will not open — ABOUT's inert wording. */
+    return orb_net_paired_count() > 0 ? "rotate: choose   push: remove"
+                                      : "rotate: read   push: nothing here";
+}
+
 /* ABOUT is a read-only list and says so in its hint: five facts, then the data the
  * OS draws from and whose it is, no press that changes anything. Every getter here
  * is a RAM read — no NVS, no card, no queue — so the page paints instantly and
@@ -1783,6 +2059,371 @@ bool menu_view_share_gate(bool press)
     (void)press;
     return false;
 #endif
+}
+
+/* ---- K1-2: the knob confirm card --------------------------------------------------
+ *
+ * An OTA that the version order cannot bless (older, or a differently-built same
+ * release) asks the owner with this card: the words of the ask, and the seconds
+ * left of the handler's patience. Like the share card it is forced over any
+ * page and paints on the edge — but its claim is narrower and deliberate: the
+ * router hands it the PHYSICAL knob values, latched before the injection fold,
+ * so a bench turn or an h_screen press can never answer it (input_router.c).
+ * A press allows; a turn or a long press cancels; the timeout cancels by itself.
+ * The ask lives in orb_confirm.c; the card only reads and answers it.
+ *
+ * The card is not a table page (see PG_CONFIRM): it has no rows and no door, so
+ * it needs none of the rows_/label_/title_/hint_ hooks the table dispatches —
+ * repaint() below draws it straight from the pending ask. */
+static const menu_page_t *s_confirm_prev;              /* the page under the card      */
+static bool s_confirm_on;                              /* the card is on the glass     */
+static bool s_confirm_took;                            /* the card pulled the glass off home */
+static uint32_t s_confirm_secs;                        /* seconds the last paint named */
+
+/** The card's claim on the dial, one poll at a time. True means the ask spent
+ *  this poll's PHYSICAL knob — injected values never reach here, and while the
+ *  card is up no event reaches an app or the menu either.
+ *
+ *  F4 (bench, Bronze, 2026-11-19): claiming the MENU's page is not taking the
+ *  glass. With the clock current the card painted on the menu's screen and no
+ *  card was ever seen; the orb waited its 60 s and refused, while the same ask
+ *  under Settings appeared at once. The card now goes where the pairing card
+ *  goes — home, on every poll that finds the glass off home — and gives the
+ *  glass back the pairing card's way when the ask ends, so the entry that stood
+ *  under it returns on its own. The menu's own page is remembered, and walked
+ *  back to, only when the card came up over the menu itself. */
+bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress)
+{
+    const char *t, *b; uint32_t left;
+    if (!orb_confirm_pending(&t, &b, &left)) {
+        if (!s_confirm_prev) return false;  /* no card up: the ordinary poll */
+        /* The ask ended — answered, refused, or past its window — and the card is
+         * what the glass holds. Step off, once: the memory of the page under the
+         * card doubles as the card-up flag, so no later poll says the exit twice,
+         * and the up-edge below keys on it rather than on s_pg, which the home
+         * switch's show hook can put a normal page back on. */
+        const menu_page_t *prev = s_confirm_prev;
+        const bool took = s_confirm_took;
+        s_confirm_prev = NULL;
+        s_confirm_took = false;
+        s_confirm_on   = false;             /* a later ask is a fresh ask     */
+        if (took) {
+            /* The glass showed an entry other than home when the ask arrived:
+             * give it back the way the pairing card comes off, to the entry the
+             * router remembers under the shell. */
+            ESP_LOGI(TAG, "confirm ask over — the glass goes back where it stood");
+            input_router_menu_exit();
+        } else {
+            if (prev) s_pg = prev;
+            repaint();
+        }
+        return false;                                 /* the poll is the dial's again */
+    }
+    if (!s_confirm_prev) {                            /* the up-edge, once per ask */
+        s_confirm_prev = s_pg;
+        s_confirm_took = input_router_current() != orb_app_home();
+        idle_dim_activity("card");  /* a dimmed glass lights for the ask */
+    }
+    /* Claim the page before anything can repaint this screen: the home switch
+     * below runs the menu's show hook, and a landing card painted over an ask
+     * waiting for a hand is the door this card exists to be (the pairing
+     * card's order). Re-claimed on every poll, because that show hook can put
+     * a normal page back while the ask is still open. */
+    s_pg  = P(PG_CONFIRM);
+    s_cur = 0;
+    /* Every poll that finds the glass off home goes back home: set_screen()
+     * re-activates a target it already holds, so the pairing card's != guard
+     * must stay (and it re-asks for the glass if anything moved it underneath
+     * the card). The switch's disarm puts PG_LANDING back, so the page is
+     * claimed again after it (F9; this card still drew, because repaint asks
+     * orb_confirm_pending() first, but the page was the landing's until the
+     * next poll). */
+    if (input_router_current() != orb_app_home()) {
+        input_router_home();
+        s_pg  = P(PG_CONFIRM);
+        s_cur = 0;
+    }
+    /* Paint on the edge and at the second: the card is one frame when it goes
+     * up, then one line of its own text moves once a second until it leaves. */
+    if (!s_confirm_on || left != s_confirm_secs) repaint();
+    if (press) orb_confirm_answer(true);
+    else if (delta || lpress) orb_confirm_answer(false);
+    return true;                            /* the ask spent this poll's knob */
+}
+
+
+
+/* ---- K2 §9: the pairing card ------------------------------------------------
+ *
+ * A caller has begun a pairing and the orb has committed to a code; the owner's
+ * hand is the second factor (k2-design §3). The card is the whole dial while
+ * that waits, for the same reason the share card is: a pairing the owner cannot
+ * see is a pairing they will not answer, and a card half-hidden behind a page
+ * they have to walk to is the difference between a door and a trap.
+ *
+ * The router calls menu_view_pair_gate() on every poll (input_router.c), next
+ * after the share gate — the share window outranks this one, because during a
+ * window no frame reaches the panel at all and a card painted under it is a
+ * painting of the past. The poll's gesture belongs to the card absolutely: a
+ * press is the yes, a turn or a long press is the no, and what the router's own
+ * K2 block left there is only ever a hand, because it erased the injected and
+ * control events first (§7). PG_PAIR is reachable from no row: only a live
+ * pairing puts it on the glass, and only the pairing ending takes it off.
+ *
+ * Three states, all of them the gate's:
+ *   s_pair_up      — the card is the dial, so its exit is owed once.
+ *   s_pair_painted — what the LAST repaint drew (-1 a normal page, 0 the card),
+ *                    which is how a card that a worker's repaint overwrote gets
+ *                    put back, and how the exit is not said twice.
+ *   the code, name and kind — the words the painter reads, refreshed only when
+ *                    the pairing changed, so the encode and the fold run per
+ *                    pairing rather than per poll. */
+static int   s_pair_up;
+static int   s_pair_painted = -1;      /* stamped 0 by repaint()'s card branch and again by
+                                      * the gate below: twice because a host build stubs
+                                      * the paint, once would not be enough to see it   */
+static char  s_pair_code[8];             /* "123 456": the code, with its space  */
+EXT_RAM_BSS_ATTR static char s_pair_name[33];   /* PSRAM; who is asking, as they named themselves */
+static const char *s_pair_kind = "";     /* "manager" "phone" "sdk" "key"        */
+EXT_RAM_BSS_ATTR static char  s_pair_copy[224];  /* the body, once per pairing — PSRAM (F2),
+                                                   * CPU-only text read by the painter */
+
+static int rows_pair(void) { return 0; }  /* nothing to choose: one gesture to make */
+static void label_pair(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    (void)row;
+    if (sel_hi) *sel_hi = false;
+    snprintf(out, outsz, "%s", "press the knob to pair");
+}
+static const char *title_pair(void) { return "PAIR"; }
+static const char *hint_pair(void)  { return s_pair_copy; }
+
+/* The number the two screens compare, painted with the space the phone's copy
+ * uses, so the owner is matching the same seven characters on both glasses. */
+static void pair_code(char *out, size_t outsz, const char code[7])
+{
+    if (strlen(code) == 6) snprintf(out, outsz, "%.3s %.3s", code, code + 3);
+    else snprintf(out, outsz, "%s", code);   /* never 6 digits: show what came */
+}
+
+/* The card's one body of words: who, what they want, the test, and both doors.
+ * The caller names itself, so this is the only place a pairing can be read as
+ * somebody's request rather than the orb's; the fixed half is pure ASCII, so the
+ * fold pass cannot grow it in the card's own scratch. */
+static void pair_copy_build(void)
+{
+    snprintf(s_pair_copy, sizeof s_pair_copy, "\"%.32s\" (%.8s) wants to pair. "
+             "If your screen shows the same number, press the knob. "
+             "Turn it to cancel.", s_pair_name, s_pair_kind);
+}
+
+bool menu_view_pair_gate(int32_t delta, bool press, bool lpress)
+{
+    char code[7], name[33];
+    const char *kind = "";
+    if (!orb_net_pair_on_glass(code, name, &kind)) {
+        if (!s_pair_up) return false;                /* the ordinary poll */
+        /* The pairing is over — answered, refused, or past its answer window —
+         * and the card is what the glass holds. Take it off the way every other
+         * way out of the menu does, once: the owner pressed on the card or the
+         * caller gave up, and either way the dial goes back to whatever it was
+         * showing before the pairing began rather than to a settings page nobody
+         * asked for while a stranger was knocking. */
+        s_pair_up = false;
+        s_pair_painted = -1;
+        ESP_LOGI(TAG, "pairing over — the card comes off the glass");
+        input_router_menu_exit();
+        return false;                                /* the poll is the dial's again */
+    }
+#if CONFIG_ORB_USB_MSC
+    /* The share window outranks the pairing: the router already asked it first,
+     * and this guard is the window that opened between the two asks. */
+    if (orb_usb_msc_window_open()) return false;
+#endif
+    char want_code[8];
+    pair_code(want_code, sizeof want_code, code);
+    /* Claim the page before anything can repaint this screen: the home switch
+     * below runs the menu's show hook, and a landing card painted over a pairing
+     * that is waiting for a hand is the door this card exists to be. */
+    s_pg  = P(PG_PAIR);
+    s_cur = 0;
+    const bool was_up = s_pair_up;
+    s_pair_up = true;
+    if (!was_up) idle_dim_activity("card");  /* a dimmed glass lights for the pairing */
+    if (input_router_current() != orb_app_home()) {
+        input_router_home();
+        /* F9 (bench 2026-11-20): the switch's disarm is the menu's set_armed(false),
+         * which puts PG_LANDING back and paints it, so the claim above does not
+         * survive it. Claimed again, or the edge paint below draws SETTINGS /
+         * push to open over a card the knob is still answering. */
+        s_pg  = P(PG_PAIR);
+        s_cur = 0;
+    }
+    /* Paint on the edge: once per pairing, once more when a *different* pairing
+     * takes its place (a second caller after a timeout), and again whenever a
+     * worker's repaint or a home switch put a normal page back on the glass. */
+    if (s_pair_painted != 0 || strcmp(want_code, s_pair_code) || strcmp(name, s_pair_name)) {
+        strlcpy(s_pair_code, want_code, sizeof s_pair_code);
+        strlcpy(s_pair_name, name, sizeof s_pair_name);
+        s_pair_kind = kind && kind[0] ? kind : "";
+        pair_copy_build();
+        repaint();
+        s_pair_painted = 0;                        /* repaint stamps this; stamped again so
+                                                     * the edge holds with the paint stubbed  */
+        if (!was_up)
+            ESP_LOGI(TAG, "pairing card up for \"%.32s\" (%s) — the knob is the answer",
+                     s_pair_name, s_pair_kind);
+    }
+    if (press) orb_net_pair_answer(true);            /* the yes wins a poll that had both */
+    else if (delta != 0 || lpress) orb_net_pair_answer(false);
+    return true;                                     /* the card spent this poll's knob */
+}
+
+/* ---- k2b-3: the factory-reset card ----------------------------------------------
+ *
+ * A caller who is already paired — Orb Manager, a phone, an SDK caller with a
+ * user-authorized key — has asked the orb to forget itself, and k2b-1 committed
+ * the ask to the core's one-card slot with an answer window running. This is the
+ * glass half of it, and it is the whole door: the card takes the dial the way the
+ * pairing card takes it, and the physical knob is the only hand that can press it.
+ *
+ * The difference from a pairing is the reason the card exists. A pairing asks the
+ * owner to check a number the caller can already see; an erase asks for something
+ * no screen on the caller's side can prove, and an erase confirmed from the device
+ * being erased is not a confirmation. So there is no number on this card, its body
+ * says what goes and what stays, and every event that did not come off the encoder
+ * is thrown away upstream (input_router.c) before this gate is ever asked. The
+ * request's own page keeps showing its pending state and polling: the answer that
+ * counts is the one the knob gives. (§3.3)
+ *
+ * Four states, all of them the gate's:
+ *   s_reset_up       — the card is the dial, so its exit is owed once.
+ *   s_reset_painted  — what the LAST repaint drew (-1 a normal page, 0 the card):
+ *                      twice-stamped for the pairing card's reason, that a host
+ *                      build stubs the paint and a worker's repaint must be seen.
+ *   s_reset_yes      — the press landed. Only this card's own press can set it,
+ *                      which is what makes the knob the door: the core answers a
+ *                      confirming press once and the glass then stops asking it.
+ *   the name, kind and copy — the words the painter reads, refreshed once per card
+ *                      so the fold runs per ask rather than per poll. */
+static int  s_reset_up;
+static int  s_reset_painted = -1;
+static bool s_reset_yes;                 /* this card's press landed; the body changed */
+EXT_RAM_BSS_ATTR static char s_reset_name[33];  /* PSRAM; who asked, as they named themselves        */
+static const char *s_reset_kind = "";    /* "manager" "phone" "sdk" "key"              */
+EXT_RAM_BSS_ATTR static char s_reset_copy[208];  /* the body, once per ask; PSRAM (F2): the
+                                           * painter reads it with its own CPU. The WAITING
+                                           * form is the long one, at 154 bytes with a
+                                           * 32-byte name and an 8-byte kind */
+
+static int rows_reset(void) { return 0; }  /* nothing to choose: one gesture to make */
+static void label_reset(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    (void)row;
+    if (sel_hi) *sel_hi = false;
+    /* The short form of the body's one instruction, and after the press the whole
+     * instruction: what is left to say is what is happening. Three dots, not the one
+     * glyph: the face carries no U+2026 and dial_text() folds it to these same three
+     * bytes at the paint boundary, so this is the design's row written in the
+     * characters the house asks for on the glass. */
+    snprintf(out, outsz, "%s",
+             s_reset_yes ? "erasing..." : "press the knob to erase");
+}
+static const char *title_reset(void) { return "RESET"; }
+static const char *hint_reset(void)  { return s_reset_copy; }
+
+/* The card's one body of words. Before the press it is the ask, in the caller's
+ * own name, with the scope stated rather than a "are you sure" that would leave
+ * the owner doing the arithmetic: the three things this erases, the one thing it
+ * does not, and both doors. After the press it is what is happening now, and it
+ * stays on the glass until the restart takes the orb down (k2b-design §3.3). */
+static void reset_copy_build(void)
+{
+    if (s_reset_yes) {
+        snprintf(s_reset_copy, sizeof s_reset_copy,
+                 "Erasing. The orb restarts as a new orb in a moment.");
+        return;
+    }
+    snprintf(s_reset_copy, sizeof s_reset_copy, "\"%.32s\" (%.8s) asks to erase this orb: "
+             "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+             "Turn it to cancel.", s_reset_name, s_reset_kind);
+}
+
+bool menu_view_reset_gate(int32_t delta, bool press, bool lpress)
+{
+    char name[33];
+    const char *kind = "";
+    if (!orb_net_reset_on_glass(name, &kind)) {
+        if (!s_reset_up) return false;               /* the ordinary poll */
+        /* The ask is gone — erased, cancelled, refused by its own window, or
+         * answered on a glass we never saw it leave — and the card is what the dial
+         * holds. Take it off the way the pairing card comes off, once: back to
+         * whatever this screen was before somebody asked to wipe it, because
+         * nobody navigating from home was part of the decision. */
+        s_reset_up = false;
+        s_reset_painted = -1;
+        s_reset_yes = false;                         /* a later ask is a fresh ask */
+        ESP_LOGI(TAG, "factory reset ask over — the card comes off the glass");
+        input_router_menu_exit();
+        return false;                                /* the poll is the dial's again */
+    }
+#if CONFIG_ORB_USB_MSC
+    /* The share window outranks the erase: during a window no frame reaches the
+     * panel at all, and the card that says "shared" is the truer one. */
+    if (orb_usb_msc_window_open()) return false;
+#endif
+    /* Claim the page before anything can repaint this screen, for the pairing
+     * card's reason: the home switch below runs the menu's show hook, and a home
+     * screen painted over an erase waiting for a hand is how a door becomes a trap. */
+    s_pg  = P(PG_RESET);
+    s_cur = 0;
+    const bool was_up = s_reset_up;
+    s_reset_up = true;
+    if (!was_up) idle_dim_activity("card");  /* a dimmed glass lights for the erase */
+    if (input_router_current() != orb_app_home()) {
+        input_router_home();
+        s_pg  = P(PG_RESET);                     /* the pairing card's F9 re-claim */
+        s_cur = 0;
+    }
+    /* Paint on the edge: once per ask, once more when a *different* caller's card
+     * takes its place, once more when a press turns the ask into an erasing (the
+     * painted flag drops below so this block runs again), and whenever a worker's
+     * repaint or a home switch put a normal page back on the glass. The words are
+     * rebuilt from the states here, so a repaint that arrives late cannot put a
+     * spent ask back on the screen. */
+    if (s_reset_painted != 0 || strcmp(name, s_reset_name)) {
+        if (strcmp(name, s_reset_name)) {            /* a different card: a fresh ask */
+            strlcpy(s_reset_name, name, sizeof s_reset_name);
+            s_reset_kind = kind && kind[0] ? kind : "";
+            s_reset_yes = false;
+        }
+        reset_copy_build();
+        repaint();
+        s_reset_painted = 0;                        /* repaint stamps this; stamped again so
+                                                      * the edge holds with the paint stubbed  */
+        if (!was_up)
+            ESP_LOGI(TAG, "factory reset card up for \"%.32s\" (%s) — the knob is the door",
+                     s_reset_name, s_reset_kind);
+    }
+    /* The gesture, last and only while the ask is still open: a press is the yes and
+     * the core decides whether it is the one that counts (its own arm delay makes a
+     * press in the first 1.5 s neither a yes nor a no, §3.2), and a turn or a hold is
+     * the no. Once the yes lands the knob is spent — the card says Erasing and
+     * answers nothing, because no second press can unerase an orb. The yes repaints
+     * on the spot rather than on the next poll: the words on the glass are a promise
+     * about the knob, and leaving the promise up one poll after the owner already
+     * committed is the one state here that would be a lie. */
+    if (!s_reset_yes) {
+        if (press) {
+            if (orb_net_reset_answer(true)) {
+                s_reset_yes = true;
+                reset_copy_build();
+                repaint();
+                s_reset_painted = 0;
+            }
+        } else if (delta != 0 || lpress) orb_net_reset_answer(false);
+    }
+    return true;                                     /* the card spent this poll's knob */
 }
 
 
@@ -1971,7 +2612,20 @@ static int  s_qr_side;                        /* modules per side, quiet zone in
 
 static void qr_url(char *out, size_t outsz)
 {
-    snprintf(out, outsz, "http://%s/", orb_net_ip_str());
+    /* k2b-3: the address the code carries is the orb's IP, not its mDNS name. Two
+     * reasons, both about the phone that scanned it. First, Android: a good share of
+     * Android phones have no working `.local` resolution at all, so a code that
+     * points there is a code that opens nothing on the device most owners hold.
+     * Second, and the one that decides it: the page's pairing belongs to the address
+     * the phone opened, and that address is the IP the lease gave — a name that
+     * outlives the lease is the better bookmark, but it is not the session.
+     * orb_net_page_url() answers "" between an association and a lease (or an AP
+     * address), and there is genuinely no address to point at then: the empty string
+     * is the honest answer, and qr_build() encodes nothing and the painter shows
+     * rows instead of a code. At 48 bytes this buffer holds the longest form,
+     * `http://255.255.255.255/`, inside a version-4 code's 62. */
+    const char *page = orb_net_page_url();
+    snprintf(out, outsz, "%s", (page && page[0]) ? page : "");
 }
 
 /* Encode once per address: the paint asks every repaint, the work happens on
@@ -1980,6 +2634,11 @@ static bool qr_build(void)
 {
     char url[sizeof s_qr_url];
     qr_url(url, sizeof url);
+    /* k2b-3: with no lease there is no address to point a phone at, and a code that
+     * encodes nothing is a square of noise that reads as a broken orb. This is the
+     * same answer as "it does not fit" two lines below — the plane comes down, the
+     * rows stand — so the caller has one failure path to handle, not two. */
+    if (!url[0]) { s_qr_side = 0; return false; }
     if (s_qr_side && !strcmp(url, s_qr_url)) return true;
     uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VER_MAX)];
     uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VER_MAX)];
@@ -2067,6 +2726,26 @@ static void paint_preview(void)
     lv_obj_remove_flag(s_pv_img, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* F10 (bench 2026-11-20): the confirm card's title is whatever the asker named,
+ * and the glass is round. The title label is TOP_MID at y=60, so a Montserrat-48
+ * line puts its cap tops near y=69, where the 466 px circle is only ~331 px
+ * wide. "OLDER FIRMWARE" measures 470 px in that face, wider than the panel
+ * itself, and the bench read "DER FIRMWA"; "SAME RELEASE" (381 px) loses its
+ * end letters the same way. A title keeps the cards' 48 px face while it
+ * measures within CARD_TITLE_MAX_W, which leaves ~15 px of black on each side
+ * at the cap line ("OLDER APP" is 293 px and stays large). A longer one drops
+ * to the 28 px face, where the cap line sits near y=65 with a ~323 px chord and
+ * the longest title shipped (OLDER FIRMWARE, 275 px) clears it by 24 px a side.
+ * Same words, same place, only the size changes. */
+#define CARD_TITLE_MAX_W 300
+static const lv_font_t *card_title_font(const char *title)
+{
+    lv_point_t sz;
+    lv_text_get_size(&sz, title, &lv_font_montserrat_48, 0, 0, LV_COORD_MAX,
+                     LV_TEXT_FLAG_EXPAND);
+    return sz.x <= CARD_TITLE_MAX_W ? &lv_font_montserrat_48 : &lv_font_montserrat_28;
+}
+
 /* Repaint from the model. Called only from the LVGL task (via apply_input or
  * service), never from the worker — which is the entire point of the queue. */
 static void repaint(void)
@@ -2111,9 +2790,105 @@ static void repaint(void)
     }
 #endif
 
+    /* K1-2: the knob confirm card owns the glass while an ask is pending —
+     * every paint path that lands here during one paints the card and stops,
+     * including a worker result that would otherwise repaint the page under it
+     * (the share card's discipline, one tier narrower: only a live ask). */
+    {
+        const char *ct, *cb; uint32_t cleft;
+        if (orb_confirm_pending(&ct, &cb, &cleft)) {
+            char gl[160];
+            for (int i = 0; i < ROW_MAX; i++) {
+                lv_label_set_text(s_row_lbl[i], "");
+                lv_obj_set_style_bg_color(s_row[i], lv_color_black(), 0);
+            }
+            /* No preview plane under the card either: the answer waits on a
+             * picture, and a stale theme swatch over the question is a lie. */
+            s_pv_stamp = 0;
+            lv_obj_add_flag(s_pv_img, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_font(s_title, card_title_font(ct), 0);
+            lv_label_set_text(s_title, ct);
+            /* The body through the share card's own fold, so a non-ASCII byte
+             * from any path can neither grow the card's scratch nor draw a box. */
+            dial_text(gl, sizeof gl, cb);
+            lv_label_set_text(s_status, gl);
+            /* The patience line: whole seconds, and the door named next to it
+             * so the number never reads as a countdown to an action nobody
+             * chose. ASCII by construction. */
+            char hint[64];
+            snprintf(hint, sizeof hint,
+                     "%u s left   press: allow   turn: cancel", (unsigned)cleft);
+            lv_label_set_text(s_hint, hint);
+            s_confirm_on = true;
+            s_confirm_secs = cleft;
+            lv_obj_invalidate(s_scr);
+            return;
+        }
+    }
+
+    /* K2 §9: the pairing card owns the glass for the pairing's whole life, the
+     * way the share card owns it for the window's. Same discipline: blank the
+     * strips, take the plane down, and say the one thing the screen exists to
+     * say here — the page's name, the number, and who is waiting behind it. */
+    if (s_pg == P(PG_PAIR)) {
+        char gl[sizeof s_pair_copy + 32];          /* the fold can widen a glyph */
+        for (int i = 0; i < ROW_MAX; i++) {
+            lv_label_set_text(s_row_lbl[i], "");
+            lv_obj_set_style_bg_color(s_row[i], lv_color_black(), 0);
+        }
+        s_pv_stamp = 0;
+        lv_obj_add_flag(s_pv_img, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_font(s_title, &lv_font_montserrat_48, 0);
+        lv_label_set_text(s_title, title_pair());
+        /* The number the two screens compare, at the title's own size: six digits
+         * a hand must match across two glasses is not a footnote. */
+        lv_label_set_text(s_pair_lbl, s_pair_code);
+        lv_obj_remove_flag(s_pair_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_pair_lbl);
+        dial_text(gl, sizeof gl, s_pair_copy);
+        lv_label_set_text(s_status, gl);
+        lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_text(s_hint, "");
+        s_pair_painted = 0;
+        lv_obj_invalidate(s_scr);
+        return;
+    }
+
+    /* k2b-3: the reset card owns the glass the same way, and it is the pairing
+     * card's screen with the number taken out of it — there is nothing to compare
+     * across two glasses here, because this is not a test of what the caller can
+     * see but of what the owner is willing to lose. Title, body, and the one door
+     * at the bottom of the glass where a hint normally lives. */
+    if (s_pg == P(PG_RESET)) {
+        char gl[sizeof s_reset_copy + 32];          /* the fold can widen a glyph */
+        char rw[32];
+        for (int i = 0; i < ROW_MAX; i++) {
+            lv_label_set_text(s_row_lbl[i], "");
+            lv_obj_set_style_bg_color(s_row[i], lv_color_black(), 0);
+        }
+        s_pv_stamp = 0;
+        lv_obj_add_flag(s_pv_img, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_pair_lbl, LV_OBJ_FLAG_HIDDEN);      /* no number on this card */
+        lv_obj_set_style_text_font(s_title, &lv_font_montserrat_48, 0);
+        lv_label_set_text(s_title, title_reset());
+        dial_text(gl, sizeof gl, s_reset_copy);
+        lv_label_set_text(s_status, gl);
+        lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_LEFT, 0);
+        label_reset(0, rw, sizeof rw, NULL);        /* the row, as the card's last word */
+        dial_text(gl, sizeof gl, rw);
+        lv_label_set_text(s_hint, gl);
+        s_reset_painted = 0;
+        lv_obj_invalidate(s_scr);
+        return;
+    }
+
     const int rows = page_rows();
     s_painted_rows = rows;
     s_share_painted = -1;            /* a normal page is on the glass now        */
+    s_confirm_on = false;            /* and no confirm card is                   */
+    s_pair_painted = -1;             /* and neither card: the gate puts one back  */
+    s_reset_painted = -1;            /* ...including the reset card's             */
+    lv_obj_add_flag(s_pair_lbl, LV_OBJ_FLAG_HIDDEN);
     cursor_fit(rows);
 
     /* Window the list around the cursor so a 62-row zone table scrolls inside
@@ -2170,6 +2945,7 @@ static void repaint(void)
         dial_text(gl, sizeof gl, page_hint());
         lv_label_set_text(s_hint, gl);
         char url[sizeof s_qr_url];
+        url[0] = '\0';                             /* k2b-3: no address, no line under the code */
         if (qr) qr_url(url, sizeof url);
         dial_text(gl, sizeof gl, qr ? url : s_ui.status);
         lv_label_set_text(s_status, gl);
@@ -2205,6 +2981,11 @@ static void repaint(void)
 
 esp_err_t menu_view_init(void)
 {
+    /* K1-2: the registry hands the knob to this screen's confirm card through
+     * one stored pointer, not a name (C6): the router asks orb_app_confirm_gate,
+     * and only this init says which card answers. */
+    orb_app_install_confirm_gate(menu_view_confirm_gate);
+
     /* No task of its own: the shell's single orb_jobs worker runs this
      * screen's NVS writes alongside every app's blocking work. */
     s_res_mx = xSemaphoreCreateMutex();
@@ -2290,6 +3071,18 @@ esp_err_t menu_view_init(void)
     lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
     lv_label_set_text(s_hint, "push to open");
     lv_obj_align(s_hint, LV_ALIGN_BOTTOM_MID, 0, -34);
+
+    /* K2 §9: the pairing card's number, in the title's own face, on the line the
+     * card's blanked strips leave open between the title and the body block.
+     * Hidden until the card is painted: on every other page it would be six
+     * stray digits over a list. */
+    s_pair_lbl = lv_label_create(s_scr);
+    if (!s_pair_lbl) goto nomem;
+    lv_obj_set_style_text_color(s_pair_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(s_pair_lbl, &lv_font_montserrat_48, 0);
+    lv_label_set_text(s_pair_lbl, "");
+    lv_obj_align(s_pair_lbl, LV_ALIGN_TOP_MID, 0, 132);
+    lv_obj_add_flag(s_pair_lbl, LV_OBJ_FLAG_HIDDEN);
 
     /* The preview plane, created last so it paints over every other child. It
      * carries no style of its own: an RGB565 plane is opaque, and the design
@@ -2388,7 +3181,8 @@ static bool s_pos_loaded;         /* the record has been read once this boot */
  * from its id alone is a fact about this file's navigation rather than the
  * table's. A page absent here is left out on purpose: APP/APPACT name an app that
  * may have uninstalled since, CAPS needs a selected slot, SHARE is the window's,
- * and LANDING is unarmed. */
+ * PAIR and RESET are a card's — a stored position into either would be a cursor
+ * into an ask that ended while the orb was off — and LANDING is unarmed. */
 static bool pos_restorable(int pg)
 {
     const unsigned ok = (1u << PG_TOP) | (1u << PG_DISPLAY)
@@ -2575,6 +3369,7 @@ static void go_to(int to, int cur)
     s_note[0] = '\0';                     /* nor does a message box */
     if (to == MENU_GO_EXIT) { input_router_menu_exit(); return; }
     edit_end();                          /* an edit never outlives its page */
+    dev_disarm();                        /* K1-4: nor does the developer arm */
     if (s_pg->leave) s_pg->leave();
     s_pg  = P(to);
     s_cur = cur;
@@ -2674,35 +3469,61 @@ const menu_page_t s_pages[PG_N] = {
                      .leave = leave_app, .back_to = PG_TOP, .back_cur = 0, .edit = edit_app },
     [PG_DISPLAY] = { .rows = rows_display, .label = label_display, .title = title_display,
                      .hint = hint_display, .act = act_display,
-                     .back_to = PG_TOP, .back_cur = 1, .edit = edit_display },
+                     .back_to = PG_TOP, .back_cur = 2, .edit = edit_display },
     /* §58: back is go_back's, onto the app's page at its Permissions row. */
     [PG_CAPS]    = { .rows = rows_caps, .label = label_caps, .title = title_caps,
                      .hint = hint_caps, .act = act_caps, .back_to = PG_APPS, .back_cur = 0 },
     /* APPS is the catalog and the two doors' only path on the glass (B4);
      * ABOUT is inert. Both sit in the OS's own run of the top page, so the
-     * dynamic app rows and exit shift down two without any arithmetic here
-     * changing — rows_top() reads TOP_OS_N by sizeof. */
+     * dynamic app rows and exit shift down with that run without any arithmetic
+     * here changing — rows_top() reads TOP_OS_N by sizeof. K2 §9 put PAIRED at
+     * the head of that run, which moved every back_cur into it down one. */
     [PG_APPS]    = { .rows = rows_apps, .label = label_apps, .title = title_apps,
                      .hint = hint_apps, .act = act_apps, .enter = enter_apps,
-                     .back_to = PG_TOP, .back_cur = 3, .edit = edit_apps },
+                     .back_to = PG_TOP, .back_cur = 4, .edit = edit_apps },
     [PG_APPACT]  = { .rows = rows_appact, .label = label_appact, .title = title_appact,
                      .hint = hint_appact, .act = act_appact,
                      .ordinal = ord_appact,
                      .back_to = PG_APPS, .back_cur = 0 },
     [PG_UNITS]   = { .rows = rows_units, .label = label_units, .title = title_units,
-                     .hint = hint_units, .back_to = PG_TOP, .back_cur = 2, .edit = edit_units },
+                     .hint = hint_units, .back_to = PG_TOP, .back_cur = 3, .edit = edit_units },
     [PG_PHONE]   = { .rows = rows_phone, .label = label_phone, .title = title_phone,
                      .hint = hint_phone, .back_to = MENU_GO_EXIT },
+    /* PAIRED (K2 §9): the auth store's list, and the two-press door. Not in
+     * pos_restorable, on APPS's grounds: the rows are another caller's state, so
+     * a stored position into it is a cursor on nothing. */
+    [PG_PAIRED]  = { .rows = rows_paired, .label = label_paired, .title = title_paired,
+                     .hint = hint_paired, .act = act_paired, .enter = enter_paired,
+                     .back_to = PG_TOP, .back_cur = 0 },
     [PG_ABOUT]   = { .rows = rows_about, .label = label_about, .title = title_about,
-                     .hint = hint_about, .back_to = PG_TOP, .back_cur = 0 },
+                     .hint = hint_about, .back_to = PG_TOP, .back_cur = 1 },
     /* The share card: reachable from no row, carrying no rows of its own, and
      * answering no press with navigation — the whole page is the door. The
      * table holds it so the paint path stays the table's; the window installs
      * it (menu_view_share_gate), and only the window can take it off. */
     [PG_SHARE]   = { .rows = rows_share, .label = label_share, .title = title_share,
                      .hint = hint_share, .back_to = MENU_GO_NONE, .back_cur = 0 },
+    /* The pairing card (K2 §9): the same shape for the same reasons — the
+     * pairing installs it (menu_view_pair_gate) and only the pairing ending
+     * takes it off, and the press is the gate's answer, not a navigation. */
+    [PG_PAIR]    = { .rows = rows_pair, .label = label_pair, .title = title_pair,
+                     .hint = hint_pair, .back_to = MENU_GO_NONE, .back_cur = 0 },
+    /* The reset card (k2b-3): the pairing card's shape for the same reasons, and
+     * with the same one exception worth saying twice — the pairing's press answers a
+     * test the caller can show, this card's press ends the owner's setup. The
+     * requester can put it on the glass and cannot take it off, and no row anywhere
+     * reaches it: only a live ask installs it (menu_view_reset_gate). */
+    [PG_RESET]   = { .rows = rows_reset, .label = label_reset, .title = title_reset,
+                     .hint = hint_reset, .back_to = MENU_GO_NONE, .back_cur = 0 },
     [PG_GO]      = { .rows = rows_go, .label = label_go, .title = title_go,
                      .act = act_go, .back_to = MENU_GO_NONE, .back_cur = 0 },
+    /* K1-4: DEVELOPER. The mode row's press goes through act_dev's two-press gate;
+     * the back row is the table's own (back_to/back_cur), and back lands on the
+     * top page's DEVELOPER row — the sixth of the service run now that K2 §9's
+     * PAIRED leads it (PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER). */
+    [PG_DEV]     = { .rows = rows_dev, .label = label_dev, .title = title_dev,
+                     .hint = hint_dev, .act = act_dev,
+                     .back_to = PG_TOP, .back_cur = 5 },
 };
 
 /* ---- docs/knob-edit-plan.md §1.1: the edit mode --------------------------------------
@@ -3016,6 +3837,14 @@ bool menu_view_opt_long(void)
      * gate above this function swallows the hold and answers with the release,
      * and this hook must not grow a second, quieter door out of the window. */
     if (s_pg == P(PG_SHARE)) return false;
+    /* K2 §9: the same refusal for the pairing card — the gate above this function
+     * already heard the hold and answered it as a no, so a hook that went on to
+     * exit the menu here would open a second, quieter door out of a pairing the
+     * owner was about to cancel anyway. */
+    if (s_pg == P(PG_PAIR)) return false;
+    unarm_arms();                        /* K1-4: the hold is a leaving, and no
+                                          * armed confirmation — removal, card
+                                          * copy or developer mode — survives one */
     input_router_menu_exit();
     return true;
 }

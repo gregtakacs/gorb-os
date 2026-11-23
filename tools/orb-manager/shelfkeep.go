@@ -130,6 +130,13 @@ func (l *Library) keepTheme(body []byte, fold bool) (string, error) {
 	if err := writeFileAtomic(dest, body); err != nil {
 		return "", err
 	}
+	// SA1 step 3: these bytes were baked here or kept from a file the operator handed the hub,
+	// so a legacy `.orbtheme.origin.json` an older site import left beside this theme would now
+	// describe content the hub did not import. It comes down, on a replace exactly as on a
+	// delete; having none to remove is the usual case.
+	if err := removeLegacySidecar(dest); err != nil {
+		log.Printf("theme shelf: kept %s but left a legacy provenance file standing beside it: %v", dest, err)
+	}
 	if dd := l.designsDir(app); fold && dd != "" {
 		if err := os.Remove(filepath.Join(dd, designFile(c.Name))); err == nil {
 			log.Printf("theme shelf: %q's draft folded into its theme", c.Name)

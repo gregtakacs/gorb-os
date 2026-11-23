@@ -85,3 +85,10 @@ int orb_mdns_build_answer(const orb_mdns_id_t *id, uint32_t sta_ip,
  * than holding a ghost until the 80 s expiry. Returns the encoded length. */
 int orb_mdns_build_announce(const orb_mdns_id_t *id, uint32_t ip,
                             bool goodbye, uint8_t *tx, int cap);
+
+/* The name this orb answers to: `orb-<mac>.local`, or "" before any interface is
+ * up. The K2 auth gate checks a request's Host: against this (§8 step 1), and
+ * Settings prints it as this orb's address (§10) — both read the responder's own
+ * words rather than rebuilding them. The pointer stays valid: it names a static
+ * buffer the responder refills in place when the identity is rebuilt. */
+const char *orb_mdns_hostname(void);

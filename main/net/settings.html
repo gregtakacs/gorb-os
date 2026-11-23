@@ -21,8 +21,11 @@ try { var lk = localStorage.getItem("orblook"); if (lk === "light" || lk === "da
      and every app's settings, on a phone or a laptop on the same network. Served from
      flash by h_index when the orb has a network; a setup boot serves the provisioning
      page instead. Everything here talks to the orb's own /api/v1 doors, the same ones
-     Orb Manager uses; nothing is cached and nothing is stored in the browser.
-     tools/host_settings_page_test.py parses the script and pins its doors. -->
+     Orb Manager uses. Since K2 (ruling 55) the page pairs as a caller and signs every
+     request it sends: the pairing (docs/specs/k2-design.md §3–§5) runs in this page's own
+     JavaScript, and the one secret it learns lives in localStorage under orbpair:v1.
+     tools/host_settings_page_test.py parses the script and pins its doors;
+     tools/host_page_auth_test.py drives the signing library below through node. -->
 <style>
 /* Orb Studio's paper and ink (owner, 2026-11-21: the page in the Studio's design language, light
    and dark, following the system unless the header's switch says otherwise). The tokens are the
@@ -53,7 +56,8 @@ header{padding:8px 0 14px}
 #nm{font:600 26px/1.25 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:transparent;border:0;border-bottom:1px solid transparent;color:var(--fg);width:100%;padding:2px 0}
 #nm:focus{outline:none;border-bottom-color:var(--acc)}
 .sub{color:var(--dim);font-size:14px}
-section{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 14px;padding:2px 16px}
+.pairc{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 14px;padding:2px 16px}
+[hidden]{display:none!important}
 h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:14px 0 2px;font-weight:600}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px 14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}
 h2+.row,h2+div>.row:first-child{border-top:0}
@@ -189,7 +193,17 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   <div class="msg" id="nmmsg"></div>
 </header>
 
-<nav class="tabs" role="tablist" aria-label="Orb page">
+<div class="pairc" id="pairSec" hidden>
+  <h2>Pair this phone</h2>
+  <div class="row">
+    <div class="lab">Pairing<div class="help">Pairing lets this phone change the orb's settings. The orb and this page each show six digits; if they match, press the orb's knob.</div></div>
+    <div class="ctl"><input type="text" id="pairName" maxlength="32" value="Phone" autocomplete="off" aria-label="Name this phone"><button class="pri" id="pairBtn" type="button">Pair this phone</button></div>
+    <div class="msg" id="pairMsg"></div>
+  </div>
+  <div class="row"><div class="lab help" id="locHint"></div></div>
+</div>
+
+<nav class="tabs" id="tabs" role="tablist" aria-label="Orb page">
   <button type="button" role="tab" id="t-themes" aria-controls="p-themes">Themes</button>
   <button type="button" role="tab" id="t-settings" aria-controls="p-settings">Settings</button>
 </nav>
@@ -320,6 +334,17 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
+<details class="sec" id="resetSec">
+  <summary><span class="t">Factory reset</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">Erase this orb<div class="help">Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything.</div></div>
+      <button class="act" id="rs" type="button">Factory reset</button>
+      <div class="msg" id="rsmsg"></div>
+    </div>
+  </div>
+</details>
+
 <details class="sec" id="storage">
   <summary><span class="t">Storage</span></summary>
   <div class="body">
@@ -341,7 +366,30 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
+<details class="sec" id="pairedSec" hidden>
+  <summary><span class="t">Paired devices</span></summary>
+  <div class="body">
+    <div id="paired"></div>
+    <div class="row"><div class="lab help">Up to eight callers at once. Removing one makes its very next request fail until it pairs again.</div></div>
+  </div>
+</details>
+
+<details class="sec" id="keysSec" hidden>
+  <summary><span class="t">API keys</span></summary>
+  <div class="body">
+    <div id="keysForm"></div>
+    <div id="keyOut"></div>
+    <div class="row">
+      <div class="lab">A bearer key can only put an app on the display and send it knob input. Anyone on your Wi-Fi who sees it can use it.</div>
+    </div>
+  </div>
+</details>
+
 </div>
+
+
+
+
 
 <p class="foot" id="home"></p>
 <p class="foot">Installing apps and making themes are in Orb Manager.</p>
@@ -378,20 +426,8 @@ function queued(fn) {
   return p;
 }
 // Every door answers JSON; a refusal is {"error":"..."} with a 4xx, said in the orb's words.
-function call(url, opt) {
-  return queued(function () { return fetch(url, opt || {}); }).then(function (r) {
-    return r.text().then(function (t) {
-      var j = null;
-      try { j = t ? JSON.parse(t) : {}; } catch (e) { j = null; }
-      if (!r.ok) { var er = new Error((j && j.error) || ("HTTP " + r.status)); er.status = r.status; throw er; }
-      if (j === null) throw new Error("the orb's answer was not readable");
-      return j;
-    });
-  });
-}
-function postJSON(url, body) {
-  return call(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-}
+// call() and postJSON — the page's two ways of asking, both through orbFetch — are below,
+// after the signing library they depend on.
 function say(m, text, bad) {
   m.textContent = text || "";
   m.className = "msg" + (bad ? " bad" : "");
@@ -415,8 +451,522 @@ function seg(choices, now, pick) {
   return box;
 }
 
-// ---- the header: the orb's name, firmware, address ----
+// ---- orbauth.js — K2's primitives in the page's own JS: plain http gives no crypto.subtle,
+// so SHA-256, HMAC-SHA256 and X25519 (RFC 7748's ladder over BigInt) live here, one object,
+// no external code, pinned by tools/host_page_auth_test.py against tests/fixtures.
+var big = typeof BigInt === "function" ? BigInt : null;
+var B8 = big && big(8), B255 = big && big(255), B121665 = big && big(121665),
+    BP = big && (big(2) ** B255 - big(19));
+var X9 = new Uint8Array(32); X9[0] = 9;
+var HX_MSG = "hex is even-length lower case";
+var LBL_CODE = "GORB-CODE-1", LBL_PAIR = "GORB-PAIR-1", LBL_WRAP = "GORB-WRAP-1";
+var KX = "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2", K0 = [];
+for (var KQ = 0; KQ < 512; KQ += 8) K0.push(parseInt(KX.substr(KQ, 8), 16));
+var OA = {
+  sha256: function (msg) {
+    var n = msg.length, blocks = ((n + 72) >> 6) << 6;
+    var st = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var w = new Int32Array(64), buf = new Uint8Array(blocks), i, j;
+    buf.set(msg);
+    buf[n] = 0x80;
+    var bits = n * 8, hi = Math.floor(bits / 4294967296), lo = bits >>> 0;
+    buf[blocks - 8] = hi >>> 24 & 255; buf[blocks - 7] = hi >>> 16 & 255; buf[blocks - 6] = hi >>> 8 & 255; buf[blocks - 5] = hi & 255;
+    buf[blocks - 4] = lo >>> 24 & 255; buf[blocks - 3] = lo >>> 16 & 255; buf[blocks - 2] = lo >>> 8 & 255; buf[blocks - 1] = lo & 255;
+    for (i = 0; i < blocks; i += 64) {
+      var dv = new DataView(buf.buffer, buf.byteOffset + i, 64);
+      for (j = 0; j < 16; j++) w[j] = dv.getInt32(j * 4, false);
+      for (j = 16; j < 64; j++) {
+        var x1 = w[j - 15], s0 = ((x1 >>> 7) | (x1 << 25)) ^ ((x1 >>> 18) | (x1 << 14)) ^ (x1 >>> 3);
+        var x2 = w[j - 2], s1 = ((x2 >>> 17) | (x2 << 15)) ^ ((x2 >>> 19) | (x2 << 13)) ^ (x2 >>> 10);
+        w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+      }
+      var a0 = st[0], b0 = st[1], c0 = st[2], d0 = st[3], e0 = st[4], f0 = st[5], g0 = st[6], h0 = st[7];
+      for (j = 0; j < 64; j++) {
+        var S1 = ((e0 >>> 6) | (e0 << 26)) ^ ((e0 >>> 11) | (e0 << 21)) ^ ((e0 >>> 25) | (e0 << 7));
+        var ch = (e0 & f0) ^ (~e0 & g0);
+        var t1 = (h0 + S1 + ch + K0[j] + w[j]) | 0;
+        var S0 = ((a0 >>> 2) | (a0 << 30)) ^ ((a0 >>> 13) | (a0 << 19)) ^ ((a0 >>> 22) | (a0 << 10));
+        var mj = (a0 & b0) ^ (a0 & c0) ^ (b0 & c0);
+        var t2 = (S0 + mj) | 0;
+        h0 = g0; g0 = f0; f0 = e0; e0 = (d0 + t1) | 0; d0 = c0; c0 = b0; b0 = a0; a0 = (t1 + t2) | 0;
+      }
+      st[0] = (st[0] + a0) | 0; st[1] = (st[1] + b0) | 0; st[2] = (st[2] + c0) | 0; st[3] = (st[3] + d0) | 0;
+      st[4] = (st[4] + e0) | 0; st[5] = (st[5] + f0) | 0; st[6] = (st[6] + g0) | 0; st[7] = (st[7] + h0) | 0;
+    }
+    var out = new Uint8Array(32), ov = new DataView(out.buffer);
+    for (j = 0; j < 8; j++) ov.setInt32(j * 4, st[j], false);
+    return out;
+  },
+  hmac: function (key, msg) {
+    var k = key.length > 64 ? OA.sha256(key) : key;
+    var pad = new Uint8Array(64), i;
+    for (i = 0; i < k.length; i++) pad[i] = k[i];
+    for (i = 0; i < 64; i++) pad[i] ^= 0x36;
+    var inner = new Uint8Array(64 + msg.length);
+    inner.set(pad); inner.set(msg, 64);
+    var z = OA.sha256(inner);
+    for (i = 0; i < 64; i++) pad[i] ^= 0x6a;
+    var outer = new Uint8Array(96);
+    outer.set(pad); outer.set(z, 64);
+    return OA.sha256(outer);
+  },
+  x25519: function (scalar, u) {
+    if (!big || scalar.length !== 32 || u.length !== 32) throw new Error("x25519 takes 32 bytes");
+    function powm(v, p) { var r = big(1), base = v % BP; while (p > big(0)) { if (p & big(1)) r = r * base % BP; base = base * base % BP; p >>= big(1); } return r % BP; }
+    function le(b) { var v = big(0); for (var q = 31; q >= 0; q--) v = (v << B8) | big(b[q] & 255); return v; }
+    var s = new Uint8Array(scalar);
+    s[0] &= 248; s[31] = (s[31] & 127) | 64;
+    var m = new Uint8Array(u); m[31] &= 127;
+    var k = le(s), x1 = le(m) % BP, x2 = big(1), z2 = big(0), x3 = x1, z3 = big(1), swap = 0, t;
+    for (t = 254; t >= 0; t--) {
+      var kt = (k >> big(t)) & big(1) ? 1 : 0;
+      swap ^= kt;
+      if (swap) { var tx = x2; x2 = x3; x3 = tx; var tz = z2; z2 = z3; z3 = tz; }
+      swap = kt;
+      var a = (x2 + z2) % BP, aa = a * a % BP, b = (x2 - z2 + BP) % BP, bb = b * b % BP, e = (aa - bb + BP) % BP;
+      var c = (x3 + z3) % BP, d = (x3 - z3 + BP) % BP, da = d * a % BP, cb = c * b % BP;
+      x3 = powm((da + cb) % BP, big(2));
+      z3 = x1 * powm((da - cb + BP) % BP, big(2)) % BP;
+      x2 = aa * bb % BP;
+      z2 = e * (aa + B121665 * e % BP) % BP;
+    }
+    if (swap) { var fx = x2; x2 = x3; x3 = fx; var fz = z2; z2 = z3; z3 = fz; }
+    if (z2 === big(0)) return new Uint8Array(32);
+    var xz = powm(z2, BP - big(2)) * x2 % BP, out = new Uint8Array(32);
+    for (t = 0; t < 32; t++) { out[t] = parseInt(xz & big(255), 10); xz >>= B8; }
+    return out;
+  },
+  x25519Base: function (scalar) { return OA.x25519(scalar, X9); },
+  hex: function (b) {
+    for (var s = "", i = 0; i < b.length; i++) { s += "0123456789abcdef".charAt(b[i] >> 4); s += "0123456789abcdef".charAt(b[i] & 15); }
+    return s;
+  },
+  unhex: function (t) {
+    if (typeof t !== "string" || !t.length || t.length % 2) throw new Error(HX_MSG);
+    var out = new Uint8Array(t.length / 2);
+    for (var i = 0; i < t.length; i++) {
+      var c = t.charCodeAt(i);
+      var v = c >= 97 && c <= 102 ? c - 87 : c >= 48 && c <= 57 ? c - 48 : -1;
+      if (v < 0) throw new Error(HX_MSG);
+      out[i >> 1] |= v << (4 * (1 - i % 2));
+    }
+    return out;
+  },
+  utf8: function (t) { return new TextEncoder().encode(t); },
+  random: function (n) {
+    var b = new Uint8Array(n);
+    crypto.getRandomValues(b);
+    return b;
+  },
+  code: function (pkC, pkO) {
+    var h = OA.sha256(cat([OA.utf8(LBL_CODE), pkC, pkO]));
+    return String(((h[0] * 16777216 + h[1] * 65536 + h[2] * 256 + h[3]) >>> 0) % 1000000).padStart(6, "0");
+  },
+  secret: function (shared, pkC, pkO) {
+    var i, allz = shared.length === 32;
+    for (i = 0; i < 32; i++) if (shared[i]) { allz = false; break; }
+    if (allz) throw new Error("that key cannot be used");
+    return OA.sha256(cat([OA.utf8(LBL_PAIR), shared, pkC, pkO]));
+  },
+  canonical: function (method, target, bodyHex, t, nonceHex, bootHex, callerHex) {
+    return ["GORB-HMAC-1", String(method).toUpperCase(), String(target), String(bodyHex), String(t),
+            String(nonceHex), String(bootHex), String(callerHex)].join("\n");
+  },
+  unwrap: function (wrappedHex, creatorSecret, keyIdHex, nonceHex) {
+    var wrapped = OA.unhex(wrappedHex), sec = OA.unhex(creatorSecret);
+    if (wrapped.length !== 32 || sec.length !== 32) throw new Error("a wrapped key is 32 bytes");
+    if (!/^[0-9a-f]{16}$/.test(keyIdHex) || !/^[0-9a-f]{32}$/.test(nonceHex))
+      throw new Error("the wrap needs the key id and this request's nonce");
+    var mask = OA.sha256(cat([OA.utf8(LBL_WRAP), sec, OA.utf8(keyIdHex), OA.utf8(nonceHex)]));
+    var out = new Uint8Array(32), i;
+    for (i = 0; i < 32; i++) out[i] = wrapped[i] ^ mask[i];
+    return out;
+  },
+  eq: function (a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var d = 0, i = 0; i < a.length; i++) d |= a[i] ^ b[i];
+    return d === 0;
+  }
+};
+function cat(parts) {
+  var n = 0, i, o;
+  for (i = 0; i < parts.length; i++) n += parts[i].length;
+  o = new Uint8Array(n); n = 0;
+  for (i = 0; i < parts.length; i++) { o.set(parts[i], n); n += parts[i].length; }
+  return o;
+}
+// ---- end orbauth.js
+
+// ---- pairing and signing: the page's caller side (design §3–§5) ----
+// The one place the secret is kept: localStorage["orbpair:v1"], per origin. K2b §5: the page
+// is opened at the orb's IP, and this phone's pairing belongs to that address — a new IP
+// means pairing again here. The secret never enters the DOM and nothing logs it.
+var STORE = "orbpair:v1";
+var pairSec = null, pairName = null, pairBtn = null, pairMsg = null, locHint = null;
+var CUR = null;                  // {id, secret(64 hex), mac} while paired to this orb
+var ORB_NEEDS = false;           // status said auth:1: this firmware signs everything
+var ORB_CLOCK = { offset: 0, boot: "" };
+var PAIR_URLS = { "/api/v1/pair/begin": 1, "/api/v1/pair/reveal": 1, "/api/v1/pair/wait": 1 };
+var OPEN_URLS = { "/api/v1/status": 1, "/api/v1/sd/preview": 1 };
+var pairFlow = 0;                // generations: Cancel or a new flow stops the old wait loop
+
+function pairStore(p) {
+  try { localStorage.setItem(STORE, JSON.stringify(p)); } catch (e) { }
+}
+function pairForget() {
+  try { localStorage.removeItem(STORE); } catch (e) { }
+  CUR = null;
+  ORB_CLOCK.boot = "";
+}
+function pairRecall(mac) {
+  try {
+    var p = JSON.parse(localStorage.getItem(STORE) || "null");
+    if (!p || typeof p.id !== "string" || typeof p.secret !== "string" ||
+        !/^[0-9a-f]{16}$/.test(p.id) || !/^[0-9a-f]{64}$/.test(p.secret)) return null;
+    return p.mac === mac ? p : null;      // another orb answered at this address
+  } catch (e) { return null; }
+}
+function clockSync(s) {
+  if (s && s.epoch !== undefined) ORB_CLOCK.offset = Math.floor(+s.epoch) - Math.floor(Date.now() / 1000);
+  if (s && typeof s.boot === "string") ORB_CLOCK.boot = s.boot;
+}
+function nowO() { return Math.floor(Date.now() / 1000) + ORB_CLOCK.offset; }
+// A bare request to the orb that never carries X-Orb-* headers (the pairing handshake, the
+// first status). The caller is inside the lane and reads the answer itself.
+function orbRaw(url, opt) {
+  return fetch(url, opt);
+}
+function orbRawCall(url, body) {
+  return orbRaw(url, { method: "POST", headers: { "Content-Type": "application/json" },
+                       body: JSON.stringify(body), credentials: "omit" })
+    .then(function (r) {
+      return r.text().then(function (t) {
+        var j = null, code = "";
+        try { j = t ? JSON.parse(t) : {}; } catch (e) { j = null; }
+        if (j && j.code) code = j.code;
+        return { status: r.status, j: j, code: code };
+      });
+    });
+}
+function bodyBytes(b) {
+  if (typeof b === "string") return Promise.resolve(OA.utf8(b));
+  if (b instanceof Uint8Array) return Promise.resolve(b);
+  if (b instanceof ArrayBuffer) return Promise.resolve(new Uint8Array(b));
+  if (b && typeof b.arrayBuffer === "function") return b.arrayBuffer().then(function (x) { return new Uint8Array(x); });
+  return Promise.resolve(new Uint8Array(0));
+}
+// The one door between this page and the orb: it hashes the exact body bytes before sending,
+// signs with the stored pairing and the learned clock (§4), re-syncs and retries once on a
+// stale_time or stale_boot refusal, and forgets the pairing on unpaired. Every refusal keeps
+// its status and parsed body on the thrown Error, so the pairing flow can read codes and the
+// call() layer can keep saying the orb's own sentence.
+function orbSign(url, opt, body) {
+  var u = new URL(url, location.href), c = opt || {};
+  var method = (c.method || "GET").toUpperCase();
+  return bodyBytes(body).then(function (bytes) {
+    var bodyHex = OA.hex(OA.sha256(bytes));
+    var headers = {};
+    var src = c.headers;
+    if (src) {
+      if (typeof src.forEach === "function") src.forEach(function (v, k) { headers[k] = v; });
+      else for (var k2 in src) headers[k2] = src[k2];
+    }
+    headers["X-Orb-Caller"] = CUR.id;
+    headers["X-Orb-Boot"] = ORB_CLOCK.boot;
+    headers["X-Orb-Time"] = String(nowO());
+    headers["X-Orb-Nonce"] = OA.hex(OA.random(16));
+    headers["X-Orb-Body"] = bodyHex;
+    var nonce = headers["X-Orb-Nonce"];
+    orbSign.lastNonce = nonce;
+    headers["X-Orb-Sig"] = OA.hex(OA.hmac(OA.unhex(CUR.secret),
+      OA.utf8(OA.canonical(method, u.pathname + u.search, bodyHex, headers["X-Orb-Time"], nonce,
+                    ORB_CLOCK.boot, CUR.id))));
+    var o2 = { method: method, headers: headers, credentials: "omit" };
+    if (bytes.length && method !== "GET" && method !== "HEAD") o2.body = bytes;  // a GET never carries one
+    return orbRaw(u.pathname + u.search, o2);
+  });
+}
+function orbFetch(url, opt) {
+  var u = new URL(url, location.href), c = opt || {}, body = c.body === undefined ? null : c.body;
+  c = { method: c.method, headers: c.headers, mode: c.mode, cache: c.cache, credentials: "omit", body: body === null ? undefined : body };
+  if (!ORB_NEEDS || !CUR || PAIR_URLS[u.pathname] || !ORB_CLOCK.boot) return orbRaw(url, c);
+  return orbSign(url, c, body).then(function (r) {
+    if (r.status !== 401) return r;
+    return r.clone().text().then(function (t) {
+      var j = null, code = "";
+      try { j = t ? JSON.parse(t) : {}; } catch (e) { }
+      code = (j && j.code) || "";
+      if (code === "stale_time" || code === "stale_boot") {
+        clockSync(j);                                  // §4: the refusal carries epoch and boot
+        return orbSign(url, c, body);                   // retried once, with a new nonce
+      }
+      if (code === "unpaired") {                        // removed on the dial, or a factory reset
+        pairForget();
+        authView("unpaired");
+        say(pairMsg, "this phone is not paired here any more", true);
+      }
+      return r;
+    });
+  });
+}
+// call() and postJSON keep their shapes: a refusal carries its status and parsed body on the
+// thrown Error (pairing reads orbStatus and orbCode off it) and says the orb's own sentence.
+function call(url, opt) {
+  return queued(function () { return orbFetch(url, opt || {}); }).then(function (r) {
+    return r.text().then(function (t) {
+      var j = null;
+      try { j = t ? JSON.parse(t) : {}; } catch (e) { j = null; }
+      if (!r.ok) {
+        var er = new Error((j && j.error) || ("HTTP " + r.status));
+        er.orbCode = (j && j.code) || "";
+        er.orbStatus = r.status;
+        er.orbBody = j;
+        er.status = r.status;   /* photos-perm 5: the uninstall card's delete reads it */
+        throw er;
+      }
+      if (j === null) throw new Error("the orb's answer was not readable");
+      return j;
+    });
+  });
+}
+function postJSON(url, body) {
+  return call(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+// ---- the pairing flow, design §3: commit, reveal, six digits, the knob, wait ----
+function pairInit() {
+  pairSec = $("pairSec"); pairName = $("pairName"); pairBtn = $("pairBtn");
+  pairMsg = $("pairMsg"); locHint = $("locHint");
+  pairBtn.onclick = function () {
+    var nm = pairName.value.trim();
+    if (!nm.length || nm.length > 32) { say(pairMsg, "the name is 1 to 32 characters", true); return; }
+    pairBtn.disabled = true;
+    say(pairMsg, "pairing…");
+    var skC = OA.random(32), pkC = OA.x25519Base(skC);
+    orbRawCall("/api/v1/pair/begin", { name: nm, kind: "phone", commit: OA.hex(OA.sha256(pkC)) })
+      .then(function (d) {
+        if (d.status !== 200) throw pairErr(d);
+        return orbRawCall("/api/v1/pair/reveal", { pair: d.j.pair, pub: OA.hex(pkC) })
+          .then(function (e) {
+            if (e.status !== 200) throw pairErr(e);
+            pairShowCode(skC, pkC, d.j.orb_pub, d.j.pair, e.code);
+          });
+      }, function (e) {
+        pairBack();
+        say(pairMsg, e.message, true);
+      });
+  };
+}
+function pairErr(d) {
+  var er = new Error((d.j && d.j.error) || ("HTTP " + d.status));
+  er.orbCode = d.code;
+  er.orbStatus = d.status;
+  return er;
+}
+function pairBack() {
+  pairFlow++;
+  pairBtn.textContent = "Pair this phone";
+  pairBtn.disabled = false;
+  var conf = $("pairConf");
+  if (conf) pairSec.removeChild(conf);
+}
+function pairShowCode(skC, pkC, pkoHex, id, code) {
+  var pkO = OA.unhex(pkoHex), shared = OA.x25519(skC, pkO), secret;
+  try { secret = OA.secret(shared, pkC, pkO); }
+  catch (e) { say(pairMsg, "that key cannot be used", true); pairBack(); return; }
+  var digits = OA.code(pkC, pkO), shown = digits.slice(0, 3) + " " + digits.slice(3);
+  var conf = el("div", "row");
+  conf.id = "pairConf";
+  var lab = el("div", "lab");
+  lab.appendChild(el("div", "help", "This phone's number:"));
+  lab.appendChild(el("div", "", shown));
+  lab.appendChild(el("div", "help", "Check the orb shows the same number, then press its knob."));
+  var cancel = el("a", "", "Cancel");
+  cancel.href = "#";
+  cancel.onclick = function () { pairBack(); say(pairMsg, ""); return false; };
+  conf.appendChild(lab);
+  conf.appendChild(el("div", "ctl"));
+  conf.appendChild(cancel);
+  pairSec.appendChild(conf);
+  say(pairMsg, "");
+  pairBtn.textContent = "Pairing…";
+  pairPoll({ gen: pairFlow + 1, id: id, secret: secret, tries: 0 });
+}
+function pairPoll(d) {
+  if (d.gen !== pairFlow + 1) return;                   // cancelled, or a newer flow started
+  orbRawCall("/api/v1/pair/wait", { pair: d.id }).then(function (r) {
+    if (d.gen !== pairFlow + 1) return;
+    if (r.status === 410 || r.code === "no_pairing") { pairBack(); say(pairMsg, "Pairing ended. Try again.", true); return; }
+    if (r.code === "full") { pairBack(); say(pairMsg, "this orb already has 8 paired callers; remove one first", true); return; }
+    if (r.status === 200 && r.j && r.j.state === "paired") { pairOk(d, r.j.id); return; }
+    if (++d.tries > 130) { pairBack(); say(pairMsg, "Pairing ended. Try again.", true); return; }
+    setTimeout(function () { pairPoll(d); }, 1000);      // about once a second, §3 step 4
+  }, function () {
+    if (d.gen !== pairFlow + 1) return;
+    if (++d.tries > 130) { pairBack(); say(pairMsg, "Pairing ended. Try again.", true); return; }
+    setTimeout(function () { pairPoll(d); }, 1000);
+  });
+}
+function pairOk(d, callerId) {
+  CUR = { id: callerId, secret: OA.hex(d.secret), mac: STATUS_MAC };
+  pairStore(CUR);
+  pairFlow++;
+  pairBack();
+  say(pairMsg, "");
+  pairedRun();
+}
+
+// ---- Paired and API keys (design §9, §5): shown only while paired ----
+var pairedBox = null, keysBox = null, keysBody = null;   // top-level so they hold across reloads
+var keyTypeNow = 0;
+var KEY_SCOPES = ["read", "settings", "themes", "apps", "control"];
+var keyCB = [];
+
+function kindText(c) {
+  var k = c.kind;
+  if (k === "manager") return "Orb Manager";
+  if (k === "sdk") return "orbsdk";
+  if (k === "phone") return "phone";
+  var sc = (c.scopes || []).join(", ");
+  return "API key (" + (c.type === "bearer" ? "control" : sc) + ")";
+}
+function useText(c) {
+  if (!c.last_use) return "never used";
+  var days = Math.floor((nowO() - c.last_use) / 86400);
+  if (days <= 0) return "used today";
+  return "used " + days + " day" + (days === 1 ? "" : "s") + " ago";
+}
+function loadPaired() {
+  if (!pairedBox) return Promise.resolve(null);
+  return call("/api/v1/paired").then(function (d) { pairedDraw(d); return d; });
+}
+function pairedDraw(d) {
+  var box = pairedBox;
+  box.innerHTML = "";
+  (d.callers || []).forEach(function (c) {
+    var row = el("div", "row"), lab = el("div", "lab"), ctl = el("div", "ctl"), msg = el("div", "msg");
+    var nm = el("div", "", c.name);
+    if (d.you && c.id === d.you) nm.appendChild(el("span", "", " · this phone"));
+    lab.appendChild(nm);
+    lab.appendChild(el("div", "help", kindText(c) + " · " + useText(c)));
+    var rm = el("button", "act", "Remove");
+    rm.type = "button";
+    rm.onclick = function () {
+      if (!confirm("Remove " + c.name + "? It will have to pair again.")) return;
+      rm.disabled = true;
+      call("/api/v1/paired/remove", { method: "POST", headers: { "Content-Type": "application/json" },
+                                       body: JSON.stringify({ id: c.id }) })
+        .then(function () {
+          if (d.you && c.id === d.you) { pairForget(); authView("unpaired"); return; }
+          say(msg, "removed");
+          loadPaired();
+        }, function (e) { rm.disabled = false; say(msg, e.message, true); });
+    };
+    ctl.appendChild(rm);
+    row.appendChild(lab); row.appendChild(ctl); row.appendChild(msg);
+    box.appendChild(row);
+  });
+}
+function keysDraw() {
+  var box = keysBox;
+  box.innerHTML = "";
+  var row = el("div", "row"), lab = el("div", "lab"), ctl = el("div", "ctl"), msg = el("div", "msg");
+  lab.appendChild(el("div", "", "New key"));
+  lab.appendChild(el("div", "help", "A key signs like any caller, or goes in one Authorization header; the orb shows a new key's secret once, here."));
+  var nm = el("input");
+  nm.type = "text"; nm.maxLength = 32; nm.value = "Key"; nm.autocomplete = "off";
+  nm.setAttribute("aria-label", "Key name");
+  var typeRow = el("div", "row"), tCtl = el("div", "ctl");
+  typeRow.appendChild(el("div", "lab", "Type"));
+  var tSel = el("select");
+  tSel.setAttribute("aria-label", "Key type");
+  [["signed", "signed — scopes below"], ["bearer", "bearer — control only"]].forEach(function (o, i) {
+    var op = el("option", "", o[0] + ": " + o[1]);
+    op.value = String(i);
+    tSel.appendChild(op);
+  });
+  var scRow = el("div", "row"), scCtl = el("div", "ctl");
+  scRow.appendChild(el("div", "lab", "Permissions"));
+  keyCB = [];
+  KEY_SCOPES.forEach(function (s) {
+    var l = el("label"), cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = s === "read" || s === "settings";
+    l.appendChild(cb);
+    l.appendChild(document.createTextNode(" " + s));
+    scCtl.appendChild(l);
+    keyCB.push({ box: cb, name: s });
+  });
+  var mkBtn = el("button", "pri", "Create key");
+  mkBtn.type = "button";
+  var syncType = function () {
+    var bearer = +tSel.value === 1;
+    keyCB.forEach(function (x) { x.box.disabled = bearer; });
+  };
+  tSel.onchange = syncType;
+  syncType();
+  mkBtn.onclick = function () { keyMake(nm.value.trim(), +tSel.value, msg); };
+  ctl.appendChild(nm);
+  ctl.appendChild(mkBtn);
+  row.appendChild(lab); row.appendChild(ctl); row.appendChild(msg);
+  box.appendChild(row);
+  box.appendChild(typeRow); box.appendChild(tCtl);
+  box.appendChild(scRow); box.appendChild(scCtl);
+  tCtl.appendChild(tSel);
+}
+function keyScopes(picked) {
+  var names = [];
+  keyCB.forEach(function (x) { if (x.box.checked) names.push(x.name); });
+  return names;
+}
+function keyMake(nm, typeIdx, msg) {
+  if (!nm.length || nm.length > 32) { say(msg, "the name is 1 to 32 characters", true); return; }
+  var scopes = typeIdx === 1 ? ["control"] : keyScopes();
+  if (!scopes.length) { say(msg, "tick at least one scope", true); return; }
+  postJSON("/api/v1/keys", { name: nm, type: typeIdx === 1 ? "bearer" : "signed", scopes: scopes })
+    .then(function (d) { keyShowOnce(d, msg); },
+          function (e) { say(msg, e.message, true); });
+}
+function keyShowOnce(d, msg) {
+  var secret = OA.hex(OA.unwrap(d.wrapped, CUR.secret, d.id, orbSign.lastNonce));
+  while (keysBody.lastChild) keysBody.removeChild(keysBody.lastChild);
+  var row = el("div", "row"), lab = el("div", "lab"), ctl = el("div", "ctl");
+  if (d.type === "bearer") lab.appendChild(el("div", "", "Authorization: Bearer orbk_" + d.id + "_" + secret));
+  else {
+    lab.appendChild(el("div", "", "id " + d.id));
+    lab.appendChild(el("div", "", "secret " + secret));
+  }
+  lab.appendChild(el("div", "help", "Copy it now: the orb never shows it again."));
+  var cp = el("button", "act", "Copy");
+  cp.type = "button";
+  cp.onclick = function () {
+    var lines = [];
+    lab.childNodes.forEach(function (nd) { lines.push(nd.textContent); });
+    copyText(lines[0]);
+  };
+  var dn = el("button", "act", "Done");
+  dn.type = "button";
+  dn.onclick = function () { while (keysBody.lastChild) keysBody.removeChild(keysBody.lastChild); say(msg, ""); };
+  ctl.appendChild(cp); ctl.appendChild(dn);
+  row.appendChild(lab); row.appendChild(ctl);
+  keysBody.appendChild(row);
+  say(msg, "made");
+}
+function copyText(t) {
+  if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(t); return; }
+  var ta = el("textarea");
+  ta.value = t;
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); } catch (e) { }
+  document.body.removeChild(ta);
+}
+
+
+// ---- the header: the orb's name, firmware, address; and the K2 gate on the rest ----
 var NAME = "";
+var STATUS_MAC = "";
+var MAIN = document.querySelector("main");
 function loadStatus() {
   return call("/api/v1/status").then(function (s) {
     NAME = s.name || "";
@@ -426,38 +976,65 @@ function loadStatus() {
     var q = s.rssi >= -60 ? "strong" : s.rssi >= -70 ? "good" : s.rssi >= -80 ? "weak" : "poor";
     homeTip(s);
     $("wifi").textContent = s.state === "connected" ? "Connected, " + q + " signal (" + s.rssi + " dBm)" : "Not connected (" + s.state + ")";
+    STATUS_MAC = s.mac || "";
+    clockSync(s);
+    ORB_NEEDS = s.auth === 1;
+    if (!ORB_NEEDS) return pairedRun();           // older firmware: no pairing, unsigned as before
+    CUR = pairRecall(STATUS_MAC);
+    if (CUR) return pairedRun();
+    authView("unpaired");
+    return null;
   });
 }
-// The home-screen tip. An icon added from an IP address breaks when the router hands the orb
-// a new one. The orb also answers to orb-<last six of its MAC>.local (orb_mdns), which
-// iPhones resolve and many Android phones do not, so the page asks once whether this phone
-// reaches that name (an opaque no-cors request: it only has to arrive) and suggests it if
-// so; otherwise it suggests a fixed address from the router.
+// Everything past the header needs a pairing. The sections all live in the page's HTML;
+// this is the one place that says which are showing: legacy (pre-K2 firmware: as before K2,
+// unsigned), unpaired (only the pair card), paired (everything, plus Paired and API keys).
+function authView(mode) {
+  // Since the two tabs (owner, 2026-11-21) the page's parts are the tab bar, the two panels
+  // and, outside them, the pair card; Factory reset, Paired devices and API keys are folds in
+  // the Settings panel. The tabs keep their own open/closed class; this is the hidden attribute.
+  var unp = mode === "unpaired", paired = mode === "paired";
+  ["tabs", "p-themes", "p-settings", "resetSec"].forEach(function (id) { $(id).hidden = unp; });
+  pairSec.hidden = !unp;
+  $("pairedSec").hidden = !paired;
+  $("keysSec").hidden = !paired;
+  if (mode === "unpaired") {
+    pairBack();
+    // K2b §5: the pairing belongs to the address this page was opened at, so no mDNS name is
+    // offered here: many Android phones cannot resolve one, and pairing under it would not
+    // survive the router anyway. The IP in the QR is the address that counts.
+    locHint.textContent = "This phone pairs once per address. If the orb's address changed, pair again here; the old pairing can be removed on the orb in Settings, PAIRED.";
+  }
+  if (mode === "paired") {
+    pairedBox = $("paired");
+    keysBox = $("keysForm");
+    keysBody = $("keyOut");
+    keysDraw();
+    loadPaired().then(null, function (e) { fail(e); });
+  }
+}
+function pairedRun() {
+  // One at a time through the page's lane, as K2 asks; the tiles' source before the maps
+  // (they are made from it), and the idle settings and the apps before the dial's order
+  // sorts the panes (the theme panes want the apps' titles and the order).
+  var jobs = [loadDisplay, loadUnits, loadSound, loadLocs, function () { return loadTiles().then(loadMaps); }, loadIdle];
+  var chain = Promise.resolve();
+  jobs.forEach(function (f) { chain = chain.then(function () { return f(); }, function (e) { fail(e); }); });
+  return chain.then(null, fail).then(function () {   /* the last loader's refusal too: the view still opens */
+    authView("paired");
+    return loadApps().then(null, fail);
+  }).then(function () { sortApps(); return loadThemes(); }).then(null, fail);
+}
+// The home-screen tip. Since K2b (ruling 55 as amended) the QR and this icon point at the
+// orb's IP: the pairing lives in this origin's storage, so it belongs to the address the phone
+// opened, and a new IP means pairing again. No mDNS name is probed or suggested — many Android
+// phones cannot resolve one, an opaque no-cors probe said nothing useful either way, and the
+// pairing would not follow the name even when the probe arrived.
 function homeTip(s) {
   var standalone = window.navigator.standalone ||
                    (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
   if (standalone || !s.mac) return;
-  var p = $("home"), host = "orb-" + String(s.mac).slice(-6) + ".local";
-  p.textContent = "Add this page to your home screen to open it like an app.";
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)) return;
-  var done = false;
-  // after the page's own requests, but outside the lane: a name that never resolves can
-  // take many seconds to fail, and nothing else may wait behind it
-  var ask = lane.then(function () { return fetch("http://" + host + "/api/v1/status", { mode: "no-cors", cache: "no-store" }); });
-  setTimeout(function () { if (!done) { done = true; noName(); } }, 4000);
-  ask.then(function () {
-    if (done) return;
-    done = true;
-    p.textContent = "Add this page to your home screen to open it like an app: open ";
-    var a = el("a", "", "http://" + host + "/");
-    a.href = "http://" + host + "/";
-    p.appendChild(a);
-    p.appendChild(document.createTextNode(" first, so the icon keeps working if the orb's address changes."));
-  }, function () { if (!done) { done = true; noName(); } });
-  function noName() {
-    p.textContent = "Add this page to your home screen to open it like an app. Give the orb a fixed " +
-                    "address in your router first, so the icon keeps working.";
-  }
+  $("home").textContent = "Add this page to your home screen to open it like an app. Give the orb a fixed address in your router first: the icon and this phone's pairing belong to this address.";
 }
 $("nm").onchange = function () {
   var v = $("nm").value.trim();
@@ -848,7 +1425,7 @@ function mapsPlaces() {
   });
 }
 function mapsListing() {
-  return queued(function () { return fetch("/api/v1/sd/ls?path=" + encodeURIComponent(MAPS_DIR)); }).then(function (r) {
+  return queued(function () { return orbFetch("/api/v1/sd/ls?path=" + encodeURIComponent(MAPS_DIR)); }).then(function (r) {
     return r.json().then(function (d) {
       if (!r.ok) { if (/no such directory/.test(d.error || "")) return {}; throw new Error(d.error || "the card answered " + r.status); }
       var files = {};
@@ -873,7 +1450,7 @@ function mapsCompute() {
 }
 // A tile, or null where the host has none (open sea); a gzipped body is unwrapped.
 function tile(url) {
-  return fetch(url).then(function (r) {
+  return orbRaw(url).then(function (r) {
     if (r.status === 204 || r.status === 404) return null;
     if (!r.ok) throw new Error("the tile host answered " + r.status);
     return r.arrayBuffer().then(function (buf) {
@@ -887,7 +1464,7 @@ function tile(url) {
 }
 function tileTemplate() {
   var who = TILES === TILES_DEFAULT ? "OpenFreeMap" : "the map tiles source";
-  return fetch(TILES).then(function (r) {
+  return orbRaw(TILES).then(function (r) {
     if (!r.ok) throw new Error(who + " answered " + r.status);
     return r.json();
   }).then(function (tj) {
@@ -914,7 +1491,7 @@ function level(G, tmpl, pl, z, onTile) {
 }
 // A card write, retried while the card is busy (a theme job holds it).
 function cardPost(url, body, tries) {
-  return queued(function () { return fetch(url, { method: "POST", body: body }); }).then(function (r) {
+  return queued(function () { return orbFetch(url, { method: "POST", body: body }); }).then(function (r) {
     if (r.status === 503 && (tries || 0) < 10)
       return new Promise(function (ok) { setTimeout(ok, 2000); }).then(function () { return cardPost(url, body, (tries || 0) + 1); });
     return r.text().then(function (t) {
@@ -1106,7 +1683,7 @@ function prevPrune(themes) {
 // thumb=4 asks the orb for its preview box-averaged to 116 px ([w][h][RGB565], 27 KB): a few
 // seconds of the orb's one web task, where the whole 466 px disc took twelve.
 function previewImg(t) {
-  return queued(function () { return fetch("/api/v1/sd/preview?thumb=4&id=" + encodeURIComponent(t.id)); }).then(function (r) {
+  return queued(function () { return orbFetch("/api/v1/sd/preview?thumb=4&id=" + encodeURIComponent(t.id)); }).then(function (r) {
     if (r.status === 503) throw new Error("busy");
     if (!r.ok) throw new Error("none");
     return r.arrayBuffer();
@@ -1767,7 +2344,7 @@ $("arr").onclick = function () {
 // ---- the card's storage (owner, 2026-11-21: "how much storage is taken up by what"; Orb Manager's
 // Files tab goes): the total and the free from the orb, the rest by walking the card's own folders
 // once the fold opens (one listing a folder, through the page's one-at-a-time lane) ----
-var STORE = [
+var STORE_KINDS = [   /* what the card holds, each kind of file; not the pairing STORE above */
   { n: "Themes", c: "var(--accent)", d: ["themes"] },
   { n: "Photos", c: "var(--good)", d: ["images"] },
   { n: "Apps", c: "var(--ink)", d: ["apps"], top: true },        /* the packages, not the apps' folders */
@@ -1775,7 +2352,7 @@ var STORE = [
   { n: "App data", c: "var(--line-2)", d: ["System/blobs"] }
 ];
 function sdList(path) {
-  return queued(function () { return fetch("/api/v1/sd/ls?path=" + encodeURIComponent(path)); }).then(function (r) {
+  return queued(function () { return orbFetch("/api/v1/sd/ls?path=" + encodeURIComponent(path)); }).then(function (r) {
     return r.json().then(function (d) {
       if (!r.ok) { if (/no such directory/.test(d.error || "")) return { entries: [] }; throw new Error(d.error || "the card answered " + r.status); }
       return d;
@@ -1801,7 +2378,7 @@ function loadStorage() {
     var total = st.total_mb * 1048576, free = st.free_mb * 1048576, cut = { at: false };
     $("sttot").textContent = mb(total - free) + " used of " + mb(total) + " \u00b7 " + mb(free) + " free";
     var sizes = [], run = Promise.resolve();
-    STORE.forEach(function (k, i) {
+    STORE_KINDS.forEach(function (k, i) {
       run = run.then(function () {
         return k.d.reduce(function (p, dir) {
           return p.then(function (acc) { return sdSize(dir, !!k.top, cut).then(function (n) { return acc + n; }); });
@@ -1810,7 +2387,7 @@ function loadStorage() {
     });
     return run.then(function () {
       var known = sizes.reduce(function (a, b) { return a + b; }, 0), other = Math.max(0, total - free - known);
-      var rows = STORE.map(function (k, i) { return { n: k.n, c: k.c, v: sizes[i] }; })
+      var rows = STORE_KINDS.map(function (k, i) { return { n: k.n, c: k.c, v: sizes[i] }; })
         .concat([{ n: "Other", c: "repeating-linear-gradient(45deg,var(--ink-3) 0 2px,transparent 2px 5px)", v: other }, { n: "Free", c: "var(--well)", v: free }]);
       var bar = $("sbar"), list = $("slist");
       bar.innerHTML = "";
@@ -1849,7 +2426,7 @@ function restartOrb(msg, btn) {
   saving(msg, postJSON("/api/v1/reboot", {}), "restarting\u2026 this page reconnects by itself").then(function () {
     var t0 = Date.now();
     var back = function () {                  /* gone first, then answering again: reload */
-      fetch("/api/v1/status", { cache: "no-store" }).then(function (r) {
+      orbRaw("/api/v1/status", { cache: "no-store" }).then(function (r) {   /* OPEN: unsigned */
         if (r.ok && Date.now() - t0 > 8000) location.reload(); else setTimeout(back, 2000);
       }, function () { setTimeout(back, 2000); });
     };
@@ -1865,14 +2442,95 @@ $("rp").onclick = function () {
          "restarting into setup: scan the code on the orb's glass");
 };
 
+// ---- Factory reset (k2b-design §6): ask, follow the knob's answer, cancel ----
+// The card waits on the orb's glass and only its physical knob can confirm it; this page
+// learns the answer by polling /api/v1/factory/wait about once a second. One flow at a
+// time: a generation counter, as pairFlow's, makes a Cancel, an answer or a newer request
+// stop the old poll loop. Every request is a postJSON: orbFetch signs it, and a refusal
+// shows the orb's own sentence, never markup. A page-side Cancel takes this phone's own
+// card off; a turn of the orb's knob cancels too, and the flow learns that from the 410.
+var rsBtn = null, rsMsg = null;
+var resetFlow = 0;                        // generations: Cancel or an answer stops the wait loop
+var resetWait = false;                    // our card is on the glass, waiting for the knob
+var resetId = "";                         // the 16 hex digits this flow was answered
+function resetInit() {
+  rsBtn = $("rs"); rsMsg = $("rsmsg");
+  // a second click while the ask is still in flight does nothing: there is no card
+  // to cancel yet (resetId is the card's id, empty between flows)
+  rsBtn.onclick = function () {
+    if (resetWait && resetId) resetCancel();
+    else if (!resetWait) resetAsk();
+  };
+}
+function resetBack() {
+  resetWait = false;
+  rsBtn.textContent = "Factory reset";
+  rsBtn.disabled = false;
+}
+function resetAsk() {
+  var gen = ++resetFlow;                  // any older flow's answer is now dead
+  resetWait = true;
+  resetId = "";                           // no card until the orb names one
+  postJSON("/api/v1/factory", { confirm: "ALL" }).then(function (d) {
+    if (gen !== resetFlow) return;
+    resetId = d.reset;
+    rsBtn.textContent = "Cancel";
+    say(rsMsg, "Press the knob on the orb to erase it. Turn the knob to cancel.");
+    resetPoll(gen);
+  }, function (e) {
+    if (gen !== resetFlow) return;        // §6 step 5: the orb's own sentence, button unchanged
+    resetBack();
+    say(rsMsg, e.message, true);
+  });
+}
+function resetPoll(gen) {
+  if (gen !== resetFlow) return;
+  postJSON("/api/v1/factory/wait", { reset: resetId }).then(function (d) {
+    if (gen !== resetFlow) return;
+    if (d.state === "resetting") {        // §6 step 3: the knob was pressed; this is final
+      resetFlow++;
+      resetWait = false;
+      pairForget();                       // the orb restarts as a new orb; this pairing is done
+      rsBtn.textContent = "Factory reset";
+      rsBtn.disabled = true;
+      say(rsMsg, "The orb is erasing itself and restarting. Set it up again from its own Wi-Fi hotspot, then pair this phone again.");
+      return;
+    }
+    setTimeout(function () { resetPoll(gen); }, 1000);   // still waiting, about once a second
+  }, function (e) {
+    if (gen !== resetFlow) return;
+    resetFlow++;                          // every answer below stops this loop
+    resetBack();
+    if (e.orbStatus === 410) {            // §6 step 4: turned on the dial, or two minutes gone
+      say(rsMsg, "Cancelled on the orb, or no answer in two minutes. Nothing was erased.");
+    } else if (e.orbStatus) {             // some other refusal on the poll: the orb's sentence
+      say(rsMsg, e.message, true);
+    } else {                              // §6 step 6: gone mid-card — most likely erasing
+      say(rsMsg, "The orb stopped answering. If you pressed its knob, it is erasing itself.", true);
+    }
+  });
+}
+function resetCancel() {
+  if (!resetWait) return;
+  resetFlow++;                            // the wait loop stops here, before the answer
+  resetWait = false;
+  postJSON("/api/v1/factory/cancel", { reset: resetId }).then(function () {
+    resetBack();                          // §6 step 2
+    say(rsMsg, "Cancelled. Nothing was erased.");
+  }, function (e) {
+    resetBack();                          // e.g. too_late: the knob was faster
+    say(rsMsg, e.message, true);
+  });
+}
+
 function fail(e) { $("sub").textContent = "could not reach the orb: " + e.message; }
-[loadStatus, loadDisplay, loadUnits, loadSound, loadLocs].forEach(function (f) { f().then(null, fail); });
-loadTiles().then(loadMaps);
-// the theme panes want the apps' titles and the dial's order, so both answer first
-var idleP = loadIdle().then(null, fail);
-loadApps().then(function () { return idleP; }, function (e) { fail(e); return idleP; })
-  .then(function () { sortApps(); return loadThemes(); }).then(null, fail);
+pairInit();
+resetInit();
 showTab(location.hash === "#settings" ? "settings" : "themes");
+// K2: status first. Pre-K2 firmware (no auth in status): everything as before, unsigned.
+// A K2 orb this phone has not paired: the header's facts and the pair card, nothing else.
+// Paired: everything, with the Paired and API keys folds (pairedRun).
+loadStatus().then(null, fail);
 </script>
 </body>
 </html>

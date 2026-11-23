@@ -184,7 +184,10 @@ void gfx_commit_consumed(void);
  * shows only in parts). Set it where the chrome is shown; clear it where the
  * chrome hides, and the clear re-marks the kept-out rect so the next commit
  * repaints it whole. One rect a chrome, by its slot. */
-enum { GFX_KO_CHIP, GFX_KO_CREDIT, GFX_KO_N };
+/* K1-4: GFX_KO_DEV is the DEV badge's pill (main/app/orb_dev_badge.c) — the same
+ * promise for the same reason, and it goes LAST before GFX_KO_N so the two
+ * slots' stored numbers keep their meaning. */
+enum { GFX_KO_CHIP, GFX_KO_CREDIT, GFX_KO_DEV, GFX_KO_N };
 void gfx_keepout_set(int slot, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 void gfx_keepout_clear(int slot);
 

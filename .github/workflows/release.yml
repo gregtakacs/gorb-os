@@ -26,7 +26,95 @@ defaults:
     working-directory: tools/orb-manager
 
 jobs:
+  # The release key signs the built-in firmware bundle and the built-in shelf apps once,
+  # here (docs/specs/k1-5-release-signing.md), so every desktop build of this tag ships
+  # the same signed embeds. A by-hand run has no tag and no secret: the job skips, the
+  # build proceeds from the committed embeds, and the jobs that care say out loud that
+  # the release is unsigned. The secret is read by the one step that signs and nowhere
+  # else (RELEASING.md, "Signing (K1)").
+  sign:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    environment: release
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v7
+      # orbsign.py needs the cryptography package (RELEASING.md's openssl line generates
+      # the key it signs with; the Python does the PSS math and the SBv2 block). A venv in
+      # RUNNER_TEMP, on this job's PATH, from the runner's own python.
+      - name: Python with cryptography
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      # The refusal is its own step: a by-hand run cannot reach this branch, so an
+      # unconfigured or half-removed secret fails here, in words, and not at the sign.
+      - name: The key is in the environment
+        env:
+          HAVE: ${{ secrets.ORB_RELEASE_SIGNING_KEY != '' }}
+        run: |
+          if [ "$HAVE" != true ]; then
+            echo "::error::ORB_RELEASE_SIGNING_KEY is not set in the release environment"
+            exit 1
+          fi
+      - name: The pinned key lists are in shape
+        run: |
+          python3 tools/make_trusted_keys.py --check
+          python3 tools/make_trusted_keys.py --release-check
+      - name: Sign the built-in bundle and the shelf apps
+        env:
+          KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          umask 077
+          key="$RUNNER_TEMP/release-key.pem"
+          trap 'rm -f "$key" "$key.pub"' EXIT
+          printf '%s' "$KEY" | base64 -d > "$key"
+          openssl pkey -in "$key" -pubout -out "$key.pub"
+          key_id=$(python3 tools/orbsign.py key-id "$key.pub")
+          # The key must be one of keys/release/'s ids (docs/specs/k1-5-release-signing.md):
+          # compare by computed id, since the files are named for the key and year, not hex.
+          pinned=0
+          for pub in keys/release/*.pem; do
+            [ -e "$pub" ] || continue
+            if [ "$(python3 tools/orbsign.py key-id "$pub")" = "$key_id" ]; then
+              pinned=1
+            fi
+          done
+          test "$pinned" = 1 \
+            || { echo "::error::the signing key ($key_id) is not one of the ids in keys/release/"; exit 1; }
+          bundle=tools/orb-manager/internal/firmware/bundle/orb-firmware.zip
+          python3 tools/orbsign.py sign-bundle --key "$key" "$bundle" "$bundle.new"
+          mv "$bundle.new" "$bundle"
+          for app in tools/orb-manager/apps/*.orbapp; do
+            python3 tools/orbsign.py sign-app --key "$key" "$app" "$app.new"
+            mv "$app.new" "$app"
+          done
+      - name: The signatures verify against the pinned keys
+        run: |
+          set -eu
+          python3 tools/orbsign.py verify-bundle \
+            tools/orb-manager/internal/firmware/bundle/orb-firmware.zip --keys-dir keys
+          for app in tools/orb-manager/apps/*.orbapp; do
+            python3 tools/orbsign.py verify-app "$app" --keys-dir keys
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-embeds
+          path: |
+            tools/orb-manager/internal/firmware/bundle/orb-firmware.zip
+            tools/orb-manager/apps/*.orbapp
+          if-no-files-found: error
+
+  # A pushed tag runs every OS. A workflow_dispatch run goes to Linux only, so the manual
+  # smoke test has a package: signing, notarizing and publishing stay tag-only.
   build:
+    # A tag build waits for the signed embeds; a build must not run past a failed sign,
+    # and a by-hand run carries no sign job at all and proceeds from the committed embeds.
+    needs: [sign]
+    if: ${{ !cancelled() && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -51,6 +139,29 @@ jobs:
             [ "$v" = "$GITHUB_REF_NAME" ] || { echo "::error::git describe says $v, not $GITHUB_REF_NAME"; exit 1; }
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
+      # The signed embeds land before anything reads the tree: the version-stamp check,
+      # the suite, and `make release` must all see the files the sign job signed, and the
+      # hub compiles what the tag actually ships.
+      - uses: actions/download-artifact@v8
+        if: github.ref_type == 'tag'
+        with:
+          name: signed-embeds
+          path: .
+          merge-multiple: true
+      - name: The signed embeds verify
+        if: github.ref_type == 'tag'
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
+          "$RUNNER_TEMP/venv/bin/python3" ../../tools/orbsign.py verify-bundle internal/firmware/bundle/orb-firmware.zip --keys-dir ../../keys
+          for app in apps/*.orbapp; do
+            "$RUNNER_TEMP/venv/bin/python3" ../../tools/orbsign.py verify-app "$app" --keys-dir ../../keys
+          done
+      - name: Unsigned embeds
+        if: ${{ needs.sign.result == 'skipped' }}
+        run: |
+          echo "::notice::by-hand run: the built-in firmware and shelf apps are unsigned"
       # A tag's notes open with what it brings users, written by hand in
       # docs/releases/<tag>.md (docs/releases/README.md). Checked first, so a missing file
       # fails in seconds rather than after the build and the signing.
@@ -97,10 +208,152 @@ jobs:
       # editors. The Linux build just made lays out the runtime, so it is this release's.
       - name: Web release file
         run: packaging/orb-web.sh '${{ steps.v.outputs.version }}' bin/web bin/release/orb-manager-linux-amd64/orb-manager
+      # Kept as `web-release` and not `dist-web`, so publish never merges it into dist and the
+      # release attaches no orb-web file: the public site's release pull refuses a file it has
+      # no place for (`names no platform the download page knows`), and the runtimes zip below is
+      # what carries the runtime to a site now. A site pinned to an orb-web build makes one
+      # itself with `make web` from the commit its lock names (RELEASING.md).
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-web
+          name: web-release
           path: tools/orb-manager/bin/web/*.tar.gz
+      # The editor runtimes as a release file of their own (docs/specs/sh1-design.md, SH1):
+      # every runtime id this hub serves, the migration runner and the editor API contract, with
+      # the orb-runtimes.json manifest the site's release pull reads. The same program a laptop
+      # runs through `make runtimes` packs it, reproducibly, from the Linux build above.
+      - name: Runtimes release file
+        run: python3 packaging/orb-runtimes.py '${{ steps.v.outputs.version }}' bin/runtimes bin/release/orb-manager-linux-amd64/orb-manager
+      # Verified on the way out exactly as the firmware asset is, in the job below: unpacked
+      # with Python's own reader, every digest the manifest declares recomputed with sha256sum
+      # (a different implementation from the one that wrote them), and then the program's own
+      # --check, which applies the site's rules to the archive and the manifest inside it. A bad
+      # asset fails this job, on this job's logs, instead of costing the release at publish.
+      - name: The runtimes file verifies
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          zips=(bin/runtimes/orb-runtimes-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/runtimes holds ${#zips[@]} runtimes files, and the release attaches one"; exit 1; }
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          python3 -m zipfile -e "${zips[0]}" "$dir"
+          python3 - "$dir/orb-runtimes.json" >"$dir/expected.txt" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          for runtime in doc["runtimes"]:
+              for entry in sorted(runtime["files"], key=lambda f: f["name"]):
+                  print("%s  runtime/%s/%s" % (entry["sha256"], runtime["id"], entry["name"]))
+          for entry in sorted(doc["runner"], key=lambda f: f["name"]):
+              print("%s  runner/%s" % (entry["sha256"], entry["name"]))
+          if doc["contract"] is not None:
+              print("%s  contract/editor-api.json" % doc["contract"]["sha256"])
+          PY
+          (cd "$dir" && sha256sum --quiet -c expected.txt) ||
+            { echo "::error::${zips[0]} carries a member that does not match its own orb-runtimes.json"; exit 1; }
+          python3 packaging/orb-runtimes.py --check "${zips[0]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-runtimes
+          path: tools/orb-manager/bin/runtimes/orb-runtimes-*.zip
+
+  # The firmware file the release attaches (docs/specs/o0-design.md): the same build
+  # ci.yml runs on every pull request, on the same image, packed by the same script a
+  # laptop runs. Its own job because the asset needs ESP-IDF and the ubuntu-latest the
+  # build job runs on carries none; on the release path it runs on a tag, which is the
+  # only moment these bytes are published. The `dist-firmware` name is the whole
+  # publishing mechanism: publish already merges pattern: dist-* and its
+  # `sha256sum -- *` line already covers whatever lands in dist, so the checksum is
+  # written down once and the only new logic there is an assertion.
+  firmware:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    container: espressif/idf:v5.5.6   # ci.yml's firmware job's image, and the image's own IDF version (BUILDING.md:53)
+    # No job-wide working-directory: idf.py builds the project at the repo root, and
+    # tools/orb-manager has no CMakeLists.txt to find there.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the build's version stamp carries the commit SHA
+      - name: Build
+        working-directory: .
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . "$IDF_PATH/export.sh"
+          idf.py build
+      # The asset is named for the OS release, read from the file and not from git
+      # describe: a hub-only rebuild tag (v1.8.4-2) ships these same firmware bytes and
+      # must keep one file name. Verbatim, v and all, as orb-sdk and orb-web are named.
+      - id: os
+        name: OS version
+        working-directory: tools/orb-manager
+        run: |
+          os=$(cat ../../version.txt)
+          echo "os=$os" >> "$GITHUB_OUTPUT"
+      - name: Release firmware file
+        working-directory: tools/orb-manager
+        run: packaging/orb-firmware.sh '${{ steps.os.outputs.os }}' bin/dist
+      # The asset is packed unsigned, exactly as a laptop packs it, and signed right
+      # here: the .sig covers the release's own bytes, flash.json and all (sign-bundle
+      # rewrites the plan against the embedded images first). The key lives only in
+      # this step's env and is deleted on every exit path (RELEASING.md, Signing (K1)).
+      - name: Sign the release firmware file
+        if: github.ref_type == 'tag'
+        working-directory: tools/orb-manager
+        env:
+          KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          . "$IDF_PATH/export.sh" >/dev/null 2>&1   # orbsign.py needs the IDF venv's cryptography
+          umask 077
+          key="$RUNNER_TEMP/release-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEY" | base64 -d > "$key"
+          shopt -s nullglob
+          zips=(bin/dist/orb-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/dist holds ${#zips[@]} firmware files, and the release signs exactly one"; exit 1; }
+          python3 ../../tools/orbsign.py sign-bundle --key "$key" "${zips[0]}" "${zips[0]}.sig-ed"
+          mv "${zips[0]}.sig-ed" "${zips[0]}"
+      # Verified on the way out and not only on the way in: unpacked with Python's own
+      # reader, each digest recomputed with sha256sum (a different implementation from
+      # the one that wrote them), and then the same --check the script runs at pack time
+      # and publish runs on the merged dist. On a tag the file under check is the signed
+      # one, and orbsign's own verify adds the key and the chain to what was just read.
+      # A bad asset fails this job, on this job's
+      # logs, instead of costing the whole release at publish.
+      - name: The asset verifies
+        working-directory: tools/orb-manager
+        run: |
+          set -o pipefail
+          . "$IDF_PATH/export.sh" >/dev/null 2>&1   # the last line's orbsign needs the IDF venv's cryptography
+          shopt -s nullglob
+          zips=(bin/dist/orb-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/dist holds ${#zips[@]} firmware files, and the release attaches one"; exit 1; }
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          python3 -m zipfile -e "${zips[0]}" "$dir"
+          python3 - "$dir/flash.json" >"$dir/expected.txt" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          for image in doc["plans"]["full"]["images"]:
+              print("%s  %s" % (image["sha256"], image["file"]))
+          PY
+          (cd "$dir" && sha256sum --quiet -c expected.txt) ||
+            { echo "::error::${zips[0]} carries a member that does not match its own flash.json"; exit 1; }
+          packaging/orb-firmware.sh --check "${zips[0]}"
+          python3 ../../tools/orbsign.py verify-bundle "${zips[0]}" --keys-dir ../../keys
+      # The tag path signed above and hard-failed if it could not; a dispatch run skips
+      # the key entirely and says so instead of shipping the silence.
+      - name: Unsigned by-hand build
+        if: github.ref_type != 'tag'
+        working-directory: tools/orb-manager
+        run: |
+          echo "::notice::this firmware file is unsigned: only a pushed tag signs (orb-firmware-*.zip carries no .sig; docs/specs/k1-5-release-signing.md)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-firmware
+          path: tools/orb-manager/bin/dist/orb-firmware-*.zip
 
   windows:
     needs: build
@@ -270,8 +523,9 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, windows, macos]
+    needs: [build, firmware, windows, macos]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     env:
@@ -291,8 +545,47 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
+      # One file per release, one checksum file: the sums are written here, once, over whatever
+      # the run merged out of the dist-* artifacts, and every step after this one holds the
+      # release to them. The two checks below are the two halves of that, from the two sides:
+      # `--dist` says the directory about to be drafted matches its own sums, and `--release`
+      # says the draft GitHub made carries exactly those files, with GitHub's own digests. A
+      # release whose files and checksums disagree is refused whole by the public site's release
+      # pull, and v1.7.0 to v1.8.3 were published that way: nothing had ever compared the two.
       - name: Checksums
         run: cd dist && sha256sum -- * > sha256sums.txt && cat sha256sums.txt
+      # The sums file is signed before anything reads it, so every consumer that arrives
+      # by name — the site's release pull, `gh release download`, a person with curl —
+      # can get sha256sums.txt and its detached .sig and check the release against the
+      # pinned key without trusting this run. --tag binds the signature to this version:
+      # a sums file moved onto another tag does not verify (docs/signing.md §4). The key
+      # is this step's env only and dies with the step.
+      - name: Sign the checksums
+        env:
+          KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          umask 077
+          key="$RUNNER_TEMP/release-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEY" | base64 -d > "$key"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
+          "$RUNNER_TEMP/venv/bin/python3" tools/orbsign.py sign-sums --key "$key" --tag "$VERSION" \
+            dist/sha256sums.txt dist/sha256sums.txt.sig
+          "$RUNNER_TEMP/venv/bin/python3" tools/orbsign.py verify-sums --keys-dir keys --tag "$VERSION" \
+            dist/sha256sums.txt dist/sha256sums.txt.sig
+      # Before anything is drafted: every file the merge put in dist is named by the sums and
+      # every name the sums carry is a file in dist with that digest. The three requires are the
+      # files this release must not lose on the way here — a whole platform or the firmware or
+      # the runtimes going missing is a failed upload, not a smaller release. The firmware is
+      # named from version.txt and not git describe's: a rebuild tag's -N suffix is a fact about
+      # the hub, and the firmware file keeps its name (docs/specs/o0-design.md).
+      - name: Every file is listed, every listed file is here
+        run: |
+          os=$(sed 's/-[0-9]*$//' version.txt)   # version.txt verbatim, the tag's -N is not in it
+          python3 tools/release_assets_check.py --dist dist --require-sig \
+            --require "orb-firmware-$os.zip" --require "orb-runtimes-$VERSION.zip" --require "orb-sdk-$os.tar.gz"
       # The hand-written docs/releases/<tag>.md on top, the template every release carries
       # (firmware, apps, downloads, signing), then every commit since the previous tag,
       # folded. tools/release_notes.sh previews the same on a laptop before tagging.
@@ -300,6 +593,23 @@ jobs:
         run: |
           tools/release_notes.sh "$VERSION" > notes.md
           cat notes.md
+      # The gate's first clause, both halves, before anything is drafted: this release
+      # carries orb-firmware-<version>.zip, and this release's own sha256sums.txt verifies
+      # it. Grepping the name out of the checksums file would prove only that someone typed
+      # it, so the check is `sha256sum -c`, from inside dist because the file lists bare
+      # names. The version is version.txt's and not git describe's: a rebuild tag's -N
+      # suffix is a fact about the hub, and the firmware file keeps its name (docs/specs/
+      # o0-design.md). A release that lost the artifact is not published, which is the point.
+      - name: The release carries its firmware
+        run: |
+          set -o pipefail
+          os=$(sed 's/-[0-9]*$//' version.txt)   # version.txt verbatim, the tag's -N is not in it
+          test -f "dist/orb-firmware-$os.zip" || { echo "::error::no orb-firmware-$os.zip in this release"; exit 1; }
+          # grep without -q, output thrown away: -q stops reading, and pipefail then reads
+          # the SIGPIPE sha256sum died of as a release whose checksums do not verify.
+          (cd dist && sha256sum -c sha256sums.txt --ignore-missing) | grep "^orb-firmware-$os.zip: OK$" >/dev/null \
+            || { echo "::error::sha256sums.txt does not verify orb-firmware-$os.zip"; exit 1; }
+          echo "the release carries orb-firmware-$os.zip, and its checksum verifies"
       # A tag moved and pushed again re-deploys: the draft it made last time is replaced.
       # A published release is never replaced; a fix after publishing takes a new tag
       # (v1.2.6-2 for a hub-only rebuild of the same OS).
@@ -314,3 +624,55 @@ jobs:
             gh release delete "$VERSION" --yes
           fi
           gh release create "$VERSION" dist/* --draft --verify-tag --title "Orb Manager $VERSION" --notes-file notes.md
+      # The draft as GitHub wrote it, not as the job meant it: names, GitHub's own sha256 for
+      # each asset, and the state each is in, against the sums file the draft itself carries.
+      # This is what the site does with the published release, run a step earlier and on the
+      # draft; `release-check.yml` runs the same program again the moment anyone publishes.
+      # An asset left in state starter, or one GitHub never computed a digest for, is refused
+      # too: the release must be whole and checkable before a person reads it over.
+      - name: The draft carries exactly what sha256sums.txt lists
+        run: |
+          gh release view "$VERSION" --json assets > "$RUNNER_TEMP/assets.json"
+          python3 tools/release_assets_check.py --release "$RUNNER_TEMP/assets.json" --sums dist/sha256sums.txt --require-sig || {
+            echo "::error::the draft of $VERSION does not match its sha256sums.txt: delete the draft and push the tag again"
+            exit 1
+          }
+
+  # The shelf apps ride the release (the public site's rulings 45 and 57): every one of them
+  # is an ordinary app there, owned by the owner's developer account, and this job posts the
+  # raised ones — each shelf app whose apps/<slug>/version.txt went up since the previous
+  # release tag — through the site's CI door with apps/sdk/orbsdk.py publish, one developer
+  # token for the whole shelf, and reports the site's answer per app. Unchanged apps are the
+  # site's already and are not re-sent. The job runs after publish, so a failed release
+  # never sends anything and a refused app never costs the release: the draft is out by
+  # then, and pushing the tag again re-publishes (the site answers a re-send duplicate).
+  # Only a tag pushed to this repository runs it — the owner's act, and all a single shared
+  # token can be trusted with: no pull request, no fork, no by-hand run ever sees it. The
+  # token lives in the one step that needs it, never in the job's env, where every step
+  # could read it; its sibling step dry-runs without one. RELEASING.md, "Publishing the
+  # shelf apps to the site", sets up the secret and the ORB_SITE variable it publishes to.
+  apps:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}
+      ORB_SITE: ${{ vars.ORB_SITE || 'orb.takacsfamily.com' }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the previous release is found among the tags
+          persist-credentials: false
+      - name: No site token
+        if: env.HAS_SITE_TOKEN != 'true'
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$GITHUB_REF_NAME" --dry-run && echo "::notice::ORB_SITE_TOKEN is not set, so no shelf app was published to $ORB_SITE (RELEASING.md)"
+      - name: Publish the shelf apps
+        if: env.HAS_SITE_TOKEN == 'true'
+        env:
+          ORB_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN }}
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$GITHUB_REF_NAME"

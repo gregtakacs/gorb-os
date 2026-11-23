@@ -139,45 +139,14 @@ type Server struct {
 	// nil means no library was resolved, which the pane reports as an empty library
 	// rather than as an error — the hub still serves everything else it can.
 	lib *Library
-	// siteClient is the client "Import from orb-studio.net" dials a design site with
-	// (siteimport.go). Nil is the hub's own default: a minute of patience for a bundle's
-	// tens of megabytes, and no redirect followed. A test hands itself one.
-	siteClient *http.Client
-	// siteTickets holds the bundles that door fetched and no bake has kept yet — the
-	// one-time imports /api/site/bundle and /api/site/keep work from. See siteimport.go.
-	siteTickets siteTicketStore
-	// siteInboxMu orders the minute's inbox pass against the tray's doors: one writer
-	// at a time over the hold directory, so a settle never races an Add's rewrite.
-	siteInboxMu sync.Mutex
-	// siteCatalogue is the store read GET /api/site/apps serves: one held copy and when it
-	// was fetched, so the face's reads share a dial and an unreachable site still has an
-	// answer. Memory only — a hub never persists a catalogue it can no longer confirm. appstore.go.
-	siteCatalogue siteCatalogueCache
-	// siteAttempt is the connect in flight (sitelink.go): the one loopback listener that
-	// exists between the press and the death of an attempt, and not one second longer.
-	// nil means no connect is open. siteLinkMu guards it and the whole-and-rename writes
-	// of site-link.json, the credential's only home.
-	siteLinkMu  sync.Mutex
-	siteAttempt *siteAttempt
-	// themeBake is g3-3's seam onto H1b's own-editor bake: it turns a site's design bundle
-	// into the .orbtheme the update keeps under the design's current name. nil — which is
-	// every hub main() builds — means this hub has no baker of its own, and the apply door
-	// then holds the bundle as an import ticket and asks the operator's open editor to bake
-	// it, the same half-door the Import button drives. A test sets it to stand the editor in
-	// for the browser, the way fetchEditor stands a board in for the network. See updates.go.
-	themeBake siteBakeFn
-	// applyMu guards applyBusy, the single update in flight: a rename bakes, installs and
-	// then removes, and two of those interleaving on one shelf would be one rename half
-	// applied twice. See updates.go.
-	applyMu   sync.Mutex
-	applyBusy bool
+	// SA1 step 3: the doors onto the design site are gone, and with them the client that
+	// dialed it, the bundle ticket store, the inbox's lock and the connect attempt that held
+	// the hub's only non-loopback listener. Site content now comes in by hand, through the
+	// library's own import doors; everything else the hub dials is what the owner pointed it
+	// at — an orb address, or the map source the Maps row names.
 	// noAutoInstall turns the join-time install off and leaves every press intact (-no-autoseed),
 	// for a bench run that must not touch a board it is about to instrument.
 	noAutoInstall bool
-	// siteHidden keeps the door onto orb-studio.net shut until the site opens (-site turns it on):
-	// no Import/Upload on the Theme library and no /api/site routes. The zero value is the
-	// door open, so a test's bare Server still reaches it.
-	siteHidden bool
 	// onlyOrb is -only-orb's canonical MAC: a development hub sees, lists and dials that
 	// one board and no other. Empty — every release launch — is every orb. See onlyorb.go.
 	onlyOrb string
@@ -312,9 +281,12 @@ type Server struct {
 	expectedSelfReboot map[string]time.Time
 	// owed is the silence escalation for the identity pass currently running: MACs whose
 	// wired dial went quiet and whose question is therefore due regardless of how fresh the
-	// cached answer looks. Set and cleared inside one identifyCables pass, so it needs no
-	// lock and lives only as long as that pass.
-	owed map[string]bool
+	// cached answer looks. Set and cleared inside one identifyCables pass and read only
+	// by it, so identifyMu, which makes the passes one at a time, is its lock: the launch
+	// identify and the watcher's first tick both start at launch, and two passes at once
+	// raced on this field, the second clearing the first's silence flags mid-pass.
+	identifyMu sync.Mutex
+	owed       map[string]bool
 	// slate holds the chips this hub has just written its FIRST gorb-os into. The
 	// automatic join-time install reads it once and wipes what it found, because the
 	// owner's rule is that an adopted board arrives with the shipped baseline and
@@ -348,20 +320,13 @@ type Server struct {
 	// that cannot persist says so once in the log instead of silently forgetting.
 	statePath string
 	stateErr  error
-	// installID is this installation's id (state.go, §7.2): minted once by armState,
-	// read back from the state file ever after, and sent nowhere in this step.
-	installID string
-	// updateChoices is what the operator refused on the Updates list (§7.6, ruling 26),
-	// the in-memory half of hubState.UpdateChoices (state.go) and guarded by pmu like
-	// every other piece of the state file's shape: a refusal is written under pmu, and
-	// pmu is then released before saveState, which takes it itself.
-	updateChoices map[string]UpdateChoice
-	pmu           sync.Mutex
-
-	// rel is the cached answer of the site release check (release.go), guarded by
-	// relMu: written by the check's own loop, read by GET /api/release/latest.
-	relMu sync.Mutex
-	rel   releaseInfo
+	// SA1 step 3: the installation id state.go used to mint is gone with the site link it was
+	// minted for. An older state.json that still carries its key loads and the next save drops
+	// it, as the stored refusals did before it (step 2).
+	// pmu guards the state file's shape on both sides of a save: s.lib's swap and, once,
+	// the stored refusals the Updates list kept. Those refusals are gone (SA1 step 2); the
+	// lock stays because h_library and saveState still read s.lib under it.
+	pmu sync.Mutex
 
 	// browse is the _orb._tcp discovery cache, started by main and not by newHub:
 	// the suite builds servers by the dozen, and one of them holding UDP 5353 makes
@@ -379,12 +344,43 @@ type Server struct {
 	// about the machine it runs on.
 	cables *cableCache
 
+	// pairOrbs is this hub's half of §2's list: the orbs it is a caller of, keyed by
+	// the chip MAC the pairing was done with, each holding the secret every later
+	// signature is an HMAC of (pairing.go). pairPath is the file it persists to and
+	// exists as a field for the same reason every other seam in this struct does: a
+	// test that writes pairings must not write the operator's real ones. pairMu is
+	// held across the load-modify-save, because two pairings landing at once must
+	// not lose a row.
+	pairMu   sync.Mutex
+	pairPath string
+	pairOrbs map[string]pairedOrb
+
+	// pairSess is the LAN handshakes in flight, one per orb (§3: a second press on
+	// a board this hub is already pairing with is refused, not raced).
+	pairSessMu sync.Mutex
+	pairSess   map[string]*pairSession
+
+	// pairCable is the cable pairing's one line down a held port, and the seam a
+	// test drives in its place: the real one opens a serial device, and the suite
+	// must never open one it did not ask to open (the prover's reason, exactly).
+	pairCable func(ctx context.Context, port, name string) (id, secretHex, nak string, err error)
+
 	// prover is the throttle and the seam behind the free cable read
 	// (cableproof.go): the PING the hub sends itself down a lead it already owns, so
 	// an orb on a cable becomes a card with no reboot, no packet and no dial. Its
 	// round trip is wired by main beside enableCables, for the cables reason: the
 	// suite must never open a serial device it did not ask to open.
 	prover *cableProof
+
+	// cablesHandsOff is -probe-cables=false: no lead is opened unless the operator asks
+	// for it. The free PING, the paid bootloader probe, the silence escalation and the
+	// post-update serial re-read each open a lead on their own, and on a USB-Serial-JTAG
+	// board the open alone moves DTR/RTS. So every one of them asks
+	// mayTouchCablesUnasked first, and only a press (flash, console, name, cable pair)
+	// still reaches a port. The sysfs sweep opens nothing and keeps running, so a cable
+	// is still drawn as one. The zero value is the flag's default, so a hub newHub builds
+	// probes the way a release launch does.
+	cablesHandsOff bool
 
 	// rereadPause spaces the post-update serial re-read from the reboot that
 	// update just caused. Zero means cableAfterUpdatePause; a suite sets a
@@ -492,6 +488,47 @@ func (s *Server) bootFor(mac string) *bootVerdict {
 	return &copied
 }
 
+// launchFlags is every value a launch flag binds into. It exists as a type so the whole flag
+// surface can be registered by one function, on a FlagSet the caller chooses.
+type launchFlags struct {
+	addr, editorAddr, browser, repo, fwPath, orbPort, onlyOrb string
+	libPath, libApps, libThemes                               string
+	noAutoInstall, noWindow, allowRemote, traceOrb            bool
+	allowForeignFirmware, probeCablesOnLaunch                 bool
+	// noAutoSeedAlias is the deprecated spelling of -no-autoinstall, kept working.
+	noAutoSeedAlias bool
+}
+
+// newFlagSet registers the hub's whole launch surface on fs and answers with the variables
+// the flags bind into. main passes flag.CommandLine; a test builds the same set on a FlagSet
+// of its own, which is the seam TestTheSiteFlagIsUnknown needs: the only honest way to prove
+// a flag is NOT defined is to parse the set that defines all the others. SA1 step 3 removed
+// the last flag that opened a door onto the design site: it is gone, not defaulted off.
+func newFlagSet(fs *flag.FlagSet) *launchFlags {
+	var v launchFlags
+	fs.StringVar(&v.addr, "addr", fmt.Sprintf("127.0.0.1:%d", listenPort), "host:port to bind")
+	fs.StringVar(&v.editorAddr, "editor-addr", "",
+		"host:port of the editor listener (default 127.0.0.1:<control port + 1>; an ephemeral port if that is taken), which serves app editors on <app>.localhost and nothing else; the same loopback rules as -addr apply")
+	fs.StringVar(&v.repo, "repo", "", "path to the gorb-os clone root, for the Theme Editor; empty detects it")
+	fs.StringVar(&v.libPath, "library", "", "the app/theme library root (apps/ and themes/ inside it); empty resolves it: beside the executable, then the user config dir, then the clone")
+	fs.StringVar(&v.libApps, "library-apps", "", "the app library directory, overriding -library and the resolution order")
+	fs.StringVar(&v.libThemes, "library-themes", "", "the theme library directory, overriding -library and the resolution order")
+	fs.StringVar(&v.fwPath, "firmware", "", "a firmware bundle (.zip) or whole-flash image (.bin) to flash instead of the one built into this binary")
+	fs.BoolVar(&v.allowForeignFirmware, "allow-foreign", false, "accept a firmware whose image descriptor names a project other than gorb-os; with -firmware it applies to that file, and picked files still need the confirm on the card")
+	fs.StringVar(&v.browser, "browser", "", "path to a Chromium/Edge binary; empty autodetects, \"browser\" opens a normal tab")
+	fs.BoolVar(&v.noWindow, "no-window", false, "serve only and print the URL (bench, SSH, CI)")
+	fs.BoolVar(&v.traceOrb, "trace-orb", false, "log one line per request the hub sends an orb (path, lane class, status, bytes, timing); a bench diagnostic for matching the orb's serial log to the hub's traffic")
+	fs.BoolVar(&v.allowRemote, "allow-remote", false, "permit -addr to bind somewhere other than loopback; every control route still needs this launch's token")
+	fs.StringVar(&v.orbPort, "orb-port", "80", "TCP port the hub dials on an orb; the device's httpd listens on 80, and only a bench run against cmd/orbfake has a reason to change it")
+	fs.StringVar(&v.onlyOrb, "only-orb", "", "development: see, list and dial only the orb with this base MAC, leaving every other board to the hub that owns it (make run passes the clone's .orb-target ORB_BASE_MAC); empty is every orb")
+	fs.BoolVar(&v.noAutoInstall, "no-autoinstall", false, "do not install the library clock onto a freshly joined orb; the Library card Install press still works")
+	// The flag shipped its first cut named -no-autoseed; the verb the operator reads is
+	// Install now, and a shortcut built against the old spelling keeps working.
+	fs.BoolVar(&v.noAutoSeedAlias, "no-autoseed", false, "deprecated spelling of -no-autoinstall")
+	fs.BoolVar(&v.probeCablesOnLaunch, "probe-cables", true, "at launch, identify every board on an attributable USB lead by resetting it and reading its bootloader, so the hub never decides from a MAC which firmware a cable carries; costs each wired board one reboot per hub start, and a board with no orb on it is otherwise drawn as one forever. false opens no serial port unasked: no probe, no console PING, no post-update re-read; only a press (flash, console, name, cable pair) reaches a lead")
+	return &v
+}
+
 func main() {
 	// The headless commands answer first (extract.go): a release pull must work while a hub
 	// is running on this machine, must not bind a port, claim the one-hub lock or take a
@@ -500,34 +537,14 @@ func main() {
 		os.Exit(code)
 	}
 
-	var addr, editorAddr, browser, repo, fwPath, orbPort, onlyOrb string
-	var libPath, libApps, libThemes string
-	var noAutoInstall, site bool
-	var noWindow, allowRemote, allowForeignFirmware, probeCablesOnLaunch, traceOrb bool
-
-	flag.StringVar(&addr, "addr", fmt.Sprintf("127.0.0.1:%d", listenPort), "host:port to bind")
-	flag.StringVar(&editorAddr, "editor-addr", "",
-		"host:port of the editor listener (default 127.0.0.1:<control port + 1>; an ephemeral port if that is taken), which serves app editors on <app>.localhost and nothing else; the same loopback rules as -addr apply")
-	flag.StringVar(&repo, "repo", "", "path to the gorb-os clone root, for the Theme Editor; empty detects it")
-	flag.StringVar(&libPath, "library", "", "the app/theme library root (apps/ and themes/ inside it); empty resolves it: beside the executable, then the user config dir, then the clone")
-	flag.StringVar(&libApps, "library-apps", "", "the app library directory, overriding -library and the resolution order")
-	flag.StringVar(&libThemes, "library-themes", "", "the theme library directory, overriding -library and the resolution order")
-	flag.StringVar(&fwPath, "firmware", "", "a firmware bundle (.zip) or whole-flash image (.bin) to flash instead of the one built into this binary")
-	flag.BoolVar(&allowForeignFirmware, "allow-foreign", false, "accept a firmware whose image descriptor names a project other than gorb-os; with -firmware it applies to that file, and picked files still need the confirm on the card")
-	flag.StringVar(&browser, "browser", "", "path to a Chromium/Edge binary; empty autodetects, \"browser\" opens a normal tab")
-	flag.BoolVar(&noWindow, "no-window", false, "serve only and print the URL (bench, SSH, CI)")
-	flag.BoolVar(&traceOrb, "trace-orb", false, "log one line per request the hub sends an orb (path, lane class, status, bytes, timing); a bench diagnostic for matching the orb's serial log to the hub's traffic")
-	flag.BoolVar(&allowRemote, "allow-remote", false, "permit -addr to bind somewhere other than loopback; every control route still needs this launch's token")
-	flag.StringVar(&orbPort, "orb-port", "80", "TCP port the hub dials on an orb; the device's httpd listens on 80, and only a bench run against cmd/orbfake has a reason to change it")
-	flag.StringVar(&onlyOrb, "only-orb", "", "development: see, list and dial only the orb with this base MAC, leaving every other board to the hub that owns it (make run passes the clone's .orb-target ORB_BASE_MAC); empty is every orb")
-	flag.BoolVar(&site, "site", false, "show the door onto orb-studio.net (the Theme library's Import and Upload, and the /api/site routes); off until the site opens")
-	flag.BoolVar(&noAutoInstall, "no-autoinstall", false, "do not install the library clock onto a freshly joined orb; the Library card Install press still works")
-	// The flag shipped its first cut named -no-autoseed; the verb the operator reads is
-	// Install now, and a shortcut built against the old spelling keeps working.
-	var noAutoSeedAlias bool
-	flag.BoolVar(&noAutoSeedAlias, "no-autoseed", false, "deprecated spelling of -no-autoinstall")
-	flag.BoolVar(&probeCablesOnLaunch, "probe-cables", true, "at launch, identify every board on an attributable USB lead by resetting it and reading its bootloader, so the hub never decides from a MAC which firmware a cable carries; costs each wired board one reboot per hub start, and a board with no orb on it is otherwise drawn as one forever")
+	v := newFlagSet(flag.CommandLine)
 	flag.Parse()
+	addr, editorAddr, browser, repo, fwPath, orbPort, onlyOrb :=
+		v.addr, v.editorAddr, v.browser, v.repo, v.fwPath, v.orbPort, v.onlyOrb
+	libPath, libApps, libThemes := v.libPath, v.libApps, v.libThemes
+	noAutoInstall, noWindow, allowRemote, allowForeignFirmware, probeCablesOnLaunch, traceOrb,
+		noAutoSeedAlias := v.noAutoInstall, v.noWindow, v.allowRemote, v.allowForeignFirmware,
+		v.probeCablesOnLaunch, v.traceOrb, v.noAutoSeedAlias
 
 	// Windowed mode on Windows can start with no console (double-click on a
 	// -H windowsgui build), and log output must not die with it; a console
@@ -681,6 +698,12 @@ func main() {
 	// is, by construction, interruptible. theme.go's warmClients is the seam.
 	s.warm = orbnet.NewGatedStreamClient(specListBudget, 30*time.Second, dial, orbnet.ClassBackground)
 	s.gate = dial
+	// Every orb dial this hub makes after this point is signed with this hub's own
+	// pair whenever it has one (§4): the transport asks the pairing store, so the
+	// doors that make pairs and the transport that spends them cannot disagree about
+	// who this hub is. An orb the store has no row for is dialled unsigned, which is
+	// how every hub without a pairing still behaves.
+	orbnet.SetSigner(s.pairingFor)
 	// The free identity question (launchprobe.go's lanProof), on the same client and the
 	// same orb-shaped answer the liveness sweeper already pays for every remembered
 	// address. Written as a closure over s rather than bound to the client directly
@@ -741,7 +764,6 @@ func main() {
 		s.lib = resolve()
 	}
 	s.noAutoInstall = noAutoInstall || noAutoSeedAlias
-	s.siteHidden = !site
 	if onlyOrb = strings.TrimSpace(onlyOrb); onlyOrb != "" {
 		mac, why := orbmdns.CanonicalMAC(onlyOrb)
 		if why != "" {
@@ -755,12 +777,15 @@ func main() {
 	}
 
 	// The dial port is validated here rather than at first use, so a typo surfaces as
-	// a startup message instead of as every orb timing out.
+	// a startup message instead of as every orb timing out. This reads the flag itself
+	// rather than asking net.LookupPort: a service name in -orb-port was never the bench
+	// setting the flag describes, and the flag's own help says a number: from 1 to 65535,
+	// and nothing else.
 	if orbPort == "" {
 		orbPort = "80"
 	}
-	if _, err := net.LookupPort("tcp", orbPort); err != nil {
-		log.Fatalf("orb-manager: -orb-port %q is not a TCP port: %v", orbPort, err)
+	if n, err := strconv.Atoi(orbPort); err != nil || n < 1 || n > 65535 {
+		log.Fatalf("orb-manager: -orb-port %q is not a TCP port: want a number from 1 to 65535", orbPort)
 	}
 	s.orb.DevicePort = orbPort
 	s.device.DevicePort = orbPort
@@ -787,16 +812,11 @@ func main() {
 	defer stopListen()
 	s.startListening(listenCtx)
 
-	// The site release check (release.go, §7.6): once after a boot delay and then daily,
-	// over HTTPS, with no sign-in and no install id in the request. Its verdict is a cached
-	// fact the Updates list reads; G3 applies nothing from it. It rides the discovery
-	// context's shutdown because it is the same shape of background work — one loop, no
-	// operation registry, pointless the moment the hub is closing.
-	// The release check asks the site, so it waits behind the same door as Import and Upload:
-	// with -site off (every release until the site opens) the hub contacts no orb-studio.net host.
-	if !s.siteHidden {
-		go s.releaseCheckLoop(listenCtx)
-	}
+	// SA1 step 3: the design site's doors are shut for good. Steps 1 and 2 took the page's
+	// faces and the store, the Updates list and the release check; this one takes the import,
+	// the link, the inbox, Upload and the asset doors, and the -site flag with them. What
+	// listens is discovery, and what is dialed is what the owner named — no account, no
+	// catalog and no release check behind any of it.
 
 	// The cable half of the one list (roster.go). Enabled here rather than in newHub so
 	// the suite never pays for a sysfs read, and watched on the same shutdown as
@@ -813,18 +833,7 @@ func main() {
 	// to reach the cancel: the deferred one above only runs when main returns, and
 	// main returns only after quit has already waited out the shelter.
 	s.stopCables = stopCables
-	go s.watchCables(cableCtx)
-	// Once before the first tick, so a hub started with a cable already in it is not
-	// three minutes late to its own bench.
-	go s.proveCables(cableCtx)
-	// And the paid question, once, before the card is believed (launchprobe.go). The
-	// free read above can only ever say a board IS an orb: it is a PING, and a PING
-	// that says nothing is indistinguishable from an asleep orb. Only a reboot reads
-	// the bootloader and can say a board on this lead is running something else, which
-	// is the fact the descriptor cannot supply and the one a reflash invalidates.
-	if probeCablesOnLaunch {
-		go s.probeCablesAtLaunch(cableCtx)
-	}
+	s.startCableLoops(cableCtx, probeCablesOnLaunch)
 
 	// The liveness verdicts Forget is gated on (liveness.go). The probe is the same
 	// status fetch the post-flash watch uses — one GET, orb-shaped answer or nothing —
@@ -878,11 +887,8 @@ func main() {
 		return true, true
 	}
 	go s.probeLiveness(cableCtx)
-	// H3 §7.1 hub step 2: the site inbox client, once a minute after a short boot
-	// delay, on the same context the liveness loop runs on so shutdown ends it.
-	if !s.siteHidden {
-		go s.siteInboxLoop(cableCtx)
-	}
+	// SA1 step 3: the site inbox's minute loop (H3) is gone with the inbox itself; cableCtx
+	// now carries the liveness probe and nothing else that talks to anyone.
 	// The sweeper's verdict doubles as the read-ahead's starting gun: a board the
 	// hub just watched answer for the first time (boot, wake, join) gets its card
 	// learned before any page presses it, so the Themes face opens warm. It is a
@@ -972,6 +978,34 @@ const opQuitBudget = 5 * time.Minute
 // below the context, in an open or close that ignores it, and bench logs from
 // 2026-10-26 show a cmd holding quit for the full opQuitBudget this way.
 var quietQuitBudget = 10 * time.Second
+
+// startCableLoops starts the background cable work on cableCtx: the watcher tick, one
+// free read before that tick, and the launch identify. It is main's, split out so the
+// suite can start a hub's loops exactly as a launch does. probeCablesOnLaunch is the
+// -probe-cables flag, and false is a promise about the serial ports, not only about
+// the launch sweep: the watcher keeps enumerating (sysfs, no open), and every door
+// that would open a lead unasked stands down (mayTouchCablesUnasked).
+func (s *Server) startCableLoops(cableCtx context.Context, probeCablesOnLaunch bool) {
+	s.cablesHandsOff = !probeCablesOnLaunch
+	go s.watchCables(cableCtx)
+	// Once before the first tick, so a hub started with a cable already in it is not
+	// three minutes late to its own bench.
+	go s.proveCables(cableCtx)
+	// And the paid question, once, before the card is believed (launchprobe.go). The
+	// free read above can only ever say a board IS an orb: it is a PING, and a PING
+	// that says nothing is indistinguishable from an asleep orb. Only a reboot reads
+	// the bootloader and can say a board on this lead is running something else, which
+	// is the fact the descriptor cannot supply and the one a reflash invalidates.
+	if probeCablesOnLaunch {
+		go s.probeCablesAtLaunch(cableCtx)
+	}
+}
+
+// mayTouchCablesUnasked reports whether the hub may open a serial lead on its own,
+// with no press behind it. -probe-cables=false says no to all of them: the 2026-11-19
+// bench ran that way and a PING still opened Bronze's lead eight seconds after start,
+// which on USB-Serial-JTAG is a DTR/RTS edge, and left it in ROM download mode.
+func (s *Server) mayTouchCablesUnasked() bool { return !s.cablesHandsOff }
 
 // quit releases the listener. Window-close and Ctrl-C both land here. The order is
 // the point: srv.Shutdown waits a bounded 3 s and then returns, and main returning
@@ -1381,6 +1415,21 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// Generic serial command door (name/scan/mode/reset/ping) on a configured orb:
 	// the wired twin of the fleet card's write, for a board with no reachable address.
 	mux.Handle("/api/orb/cmd", s.requireControl(http.HandlerFunc(s.handleOrbCmd)))
+	// The pairing doors (pairing.go, §3 and §5): who this hub is paired with, how a
+	// pairing starts over the LAN or down a held cable, how a code in flight is
+	// followed, how a caller gets forgotten, and how a bearer key gets minted. All
+	// of them are this hub's own calls to the device, signed with its own pair — not
+	// part of the page's proxy, and so not in the proxy's allowlist either: the
+	// proxy answers /pair/* and /keys with not_over_proxy precisely because the
+	// answer to those is the hub's identity, not the page's.
+	mux.Handle("/api/orb/paired", s.requireControl(http.HandlerFunc(s.h_orbPaired)))
+	mux.Handle("/api/orb/pair", s.requireControl(http.HandlerFunc(s.h_orbPair)))
+	mux.Handle("/api/orb/pair/status", s.requireControl(http.HandlerFunc(s.h_orbPairStatus)))
+	mux.Handle("/api/orb/paired/remove", s.requireControl(http.HandlerFunc(s.h_orbPairedRemove)))
+	mux.Handle("/api/orb/keys", s.requireControl(http.HandlerFunc(s.h_orbKeys)))
+	// Which way the Reset dialog's settings reset travels: the LAN K2b ask when the
+	// orb is paired and answers, the cable otherwise (resetpath.go, F15).
+	mux.Handle("/api/orb/reset/path", s.requireControl(http.HandlerFunc(s.h_orbResetPath)))
 	// Read-only USB console: a port operation, because holding the cable to read it
 	// must exclude a flash for the same reason writing one does.
 	mux.Handle("/api/console", s.requireControl(http.HandlerFunc(s.handleConsole)))
@@ -1398,24 +1447,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.routesEditor(mux)
 	s.routesDesigns(mux)
 	s.routesLibraryEntries(mux)
-	// orb-os-net §7.1 H1: paste a design's link, and the hub holds its bundle for the
-	// editor's bake. The app side of this lives in the Themes tab, not here.
-	if !s.siteHidden {
-		s.routesSiteImport(mux)
-		// A1 §7.1: the store read, the same door as the import's site surface.
-		s.routesAppStore(mux)
-		// H2 §5: the press that starts a connect and the one question of its status.
-		s.routesSiteLink(mux)
-		// §7.6 G3: the site release check's cached verdict, read-only, for the Updates list.
-		mux.Handle("/api/release/latest", s.requireControl(http.HandlerFunc(s.serveReleaseLatest)))
-		// §7.6 G3-2: the one Updates list and its two refusals.
-		s.routesUpdates(mux)
-		// H3 §7.1 hub step 2: the site inbox's tray doors, disk-only reads and two POSTs.
-		s.routesSiteInbox(mux)
-		// H3 §7.3 hub step 4: themes that live only on an orb, asked by name and adopted
-		// through the apply path.
-		s.routesOrbOnly(mux)
-	}
+	// SA1 step 3: nothing here is behind a flag any more. The design site's import (H1), the
+	// link (H2), the inbox (H3) and Upload (H4) registered no routes, and the door that used
+	// to decide whether they did is gone with them: content comes in through the library's
+	// own import doors, from a file in the operator's hand.
 	// radar-plan §2.4: the map tool's tile forwarder and its source.
 	s.routesMaps(mux)
 }

@@ -3930,19 +3930,18 @@ PMUT = [
      '{ .uri = "/api/v1/apps/settings", .method = HTTP_GET, .handler = h_app_settings },',
      '{ .uri = "/api/v1/apps/settings*", .method = HTTP_GET, .handler = h_app_settings },',
      "lint-net"),
-    ("W-gate-all: an OS route registers bare, ungated",
-     'u.handler = orb_page_os_gate;',
-     'u.handler = uris[i].handler;   /* mutant: Origin null reaches every OS route */',
+    ("W-gate-all: an OS route is dispatched bare, past the Origin gate",
+     'e = page_row ? entry->handler(req) : orb_page_os_gate(req);',
+     'e = entry->handler(req);   /* mutant: Origin null reaches every OS route */',
      "lint-net"),
-    ("W-gate-all: the gate copy loses its way back to the real handler",
-     'u.user_ctx = (void *)&uris[i];',
-     'u.user_ctx = NULL;             /* mutant: the gate has nothing to dispatch */',
-     "lint-net"),
+    ("W-gate-all: the Origin gate gets another row than the entry",
+     '    req->user_ctx = (void *)entry;\n    e = page_row',
+     '    req->user_ctx = NULL;\n    e = page_row', "lint-net"),
     ("W-gate-all: the page entry itself gets wrapped",
-     'if (u.handler != orb_page_h_page && u.handler != orb_page_h_api &&',
-     'if (u.handler != orb_page_h_api &&', "lint-net"),
+     'const bool page_row = entry->handler == orb_page_h_page || entry->handler == orb_page_h_api ||',
+     'const bool page_row = entry->handler == orb_page_h_api ||', "lint-net"),
     ("W-gate-all: the loop registers the table entry instead of its gated copy",
-     'httpd_register_uri_handler(s_server, &u)',
+     'httpd_register_uri_handler(s_server, &gated)',
      'httpd_register_uri_handler(s_server, &uris[i])', "lint-net"),
     ("W-init-seal: the page tables never boot",
      '    orb_page_init();\n',
@@ -3952,8 +3951,8 @@ PMUT = [
      '    (void)0;                   /* mutant: no seal: routes could appear at runtime */',
      "lint-net"),
     ("W-ceiling: the ceiling stays at the old number",
-     'cfg.max_uri_handlers  = 84;',
-     'cfg.max_uri_handlers  = 76;', "lint-net"),
+     'cfg.max_uri_handlers  = 96;',
+     'cfg.max_uri_handlers  = 84;', "lint-net"),
     ("W-no-cors-in-net: a CORS header reaches orb_net.c",
      '#include "orb_page.h"       /* gal5: the page server\'s handlers, its gate on every '
      'other route */',
@@ -4139,9 +4138,9 @@ W_IDS = ("W-matcher", "W-last-four", "W-gate-all", "W-init-seal", "W-ceiling",
 W_BLURBS = {
     "W-matcher": "httpd matches by wildcard, and only the four page templates carry one",
     "W-last-four": "the table's last four entries are the page routes, in order",
-    "W-gate-all": "the loop wraps every non-page entry in the OS gate and hands it &uris[i]",
+    "W-gate-all": "h_gate sends every non-page row through the OS gate with the row as ctx",
     "W-init-seal": "orb_page_init precedes the registration loop and orb_page_seal follows it",
-    "W-ceiling": "max_uri_handlers is 84 and the textual count fits under it",
+    "W-ceiling": "max_uri_handlers is 96 and the textual count fits under it",
     "W-no-cors-in-net": "orb_net.c never names a CORS header: main/page/ owns CORS alone",
     "W-page-key": "h_app_settings asks orb_page_has and answers the page key after the title",
     "W-editor-key": "the card row says editor after editor_crc, and a silent card keeps the old word",
@@ -4200,17 +4199,22 @@ def lint_net_wiring(text):
                     break
     check(loop is not None, "W-gate-all: the registration loop is where the lint looks")
     lc = _code_of(loop or "")
-    check("httpd_uri_t u = uris[i];" in lc,
-          "W-gate-all: the loop copies the entry before it changes the handler")
-    check("u.handler = orb_page_os_gate;" in lc,
-          "W-gate-all: the copy's handler is orb_page_os_gate")
-    check("u.user_ctx = (void *)&uris[i];" in lc,
-          "W-gate-all: the copy's user_ctx is &uris[i] — the gate's way back to the real handler")
-    guard = re.findall(r"u\.handler != (orb_page_h_\w+)", lc)
+    # Since the integration-9 merge the loop registers K2's h_gate for every row (one door, one
+    # guard: host_auth_gate_test pins that), and h_gate is where the OS gate is applied: it
+    # dispatches every row but the page server's three through orb_page_os_gate, with the row
+    # itself in req->user_ctx, the gate's way back to the real handler.
+    gfn = _fn_body(text, "static esp_err_t h_gate(httpd_req_t *req)\n{")
+    gc = _code_of(gfn or "")
+    check(gfn is not None, "W-gate-all: h_gate is where the lint looks")
+    check("e = page_row ? entry->handler(req) : orb_page_os_gate(req);" in gc,
+          "W-gate-all: h_gate dispatches a non-page row through orb_page_os_gate")
+    check(re.search(r"req->user_ctx = \(void \*\)entry;\s*e = page_row", gc) is not None,
+          "W-gate-all: the row itself is req->user_ctx when the OS gate runs — its way back to the real handler")
+    guard = re.findall(r"entry->handler == (orb_page_h_\w+)", gc)
     check(sorted(guard) == sorted(PAGE_HANDLERS),
           "W-gate-all: the only handlers left unwrapped are the page server's three (%s)"
           % ",".join(sorted(guard)))
-    check("httpd_register_uri_handler(s_server, &u)" in lc
+    check("httpd_register_uri_handler(s_server, &gated)" in lc
           and "httpd_register_uri_handler(s_server, &uris[i])" not in lc,
           "W-gate-all: the loop registers the copy, never the table entry itself")
     check("raise max_uri_handlers" in lc,
@@ -4227,7 +4231,7 @@ def lint_net_wiring(text):
     mcap = re.search(r"max_uri_handlers\s*=\s*(\d+)", text)
     cap = int(mcap.group(1)) if mcap else -1
     nroutes = text.count('{ .uri = "')
-    check(cap == 84, "W-ceiling: cfg.max_uri_handlers is 84 (it is %d)" % cap)
+    check(cap == 96, "W-ceiling: cfg.max_uri_handlers is 96 (it is %d)" % cap)
     check(0 < nroutes <= cap,
           "W-ceiling: the textual count of routes (%d) fits the ceiling (%d)" % (nroutes, cap))
     n5 = checks

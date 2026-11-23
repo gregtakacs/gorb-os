@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -495,5 +496,110 @@ func TestPreemptingClientCutsABackgroundHolder(t *testing.T) {
 	}
 	if err := <-cut; err == nil || !LaneCut(err) {
 		t.Fatalf("the pass's dial was not cut: %v", err)
+	}
+}
+
+// B3 (docs/bugs.md), the gate's own half: a preempt cut that lands while the
+// background holder is still DIALING — the socket has not opened, so the old
+// cut found "nothing to close" and dropped the interrupt entirely: no stamp,
+// no cut, and the pass's strike logic later met the failure with no cut to
+// name. The cut is an intent, not a lookup: Interrupt reports it, stamps it,
+// and the stamp reaches the socket one beat later.
+func TestInterruptStampsACutWhileTheHolderIsStillDialing(t *testing.T) {
+	g := NewDialGate()
+	const host = "127.0.0.1:9" // never dialed: the holder below has the lane, not a socket
+	rel, err := g.Acquire(context.Background(), host, ClassBackground)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel()
+
+	began := time.Now()
+	if !g.Interrupt(host) {
+		t.Fatal("Interrupt dropped a cut aimed at a background holder whose socket had not opened (B3)")
+	}
+	if !g.CutSince(host, began) {
+		t.Fatal("the cut-while-dialing left no stamp")
+	}
+
+	// Delivery: the socket the still-dialing holder opens AFTER the cut is the
+	// one the cut was aimed at — noteConn must close it, and the stamp stands.
+	sock, _ := net.Pipe()
+	g.noteConn(host, sock)
+	if _, rerr := sock.Read(make([]byte, 1)); rerr == nil {
+		t.Fatal("the cut never reached the socket filed after it")
+	}
+	if !g.CutSince(host, began) {
+		t.Fatal("delivering the cut lost the stamp")
+	}
+
+	// And the cut is generation-bound: the next holder on this host is born
+	// clean — its socket registers and stays open. (This is the half that
+	// keeps a stale stamp from eating the resumed pass's own dial.)
+	rel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	h2 := strings.TrimPrefix(srv.URL, "http://")
+	ip2, port2 := h2[:strings.LastIndex(h2, ":")], h2[strings.LastIndex(h2, ":")+1:]
+	c := NewGatedStreamClient(3*time.Second, 3*time.Second, g, ClassBackground)
+	c.DevicePort = port2
+	if _, cerr := c.GetConfig(ip2); cerr != nil {
+		t.Fatalf("the generation after the cut failed anyway: %v", cerr)
+	}
+}
+
+// B3's actual wound: the hub's spec-list read dies on its own budget while the
+// warm pass's next dial queues behind it; the release hands the lane to that
+// waiter WITHOUT clearing the dead holder's filed socket, and the next noteConn
+// closes the NEW holder's fresh socket for a registration it never made. The
+// pass saw a bare "use of closed network connection" with no cut stamp anywhere
+// — and paid a plane strike for the hub's own bookkeeping. The handoff must
+// register the next holder's socket, not close it.
+func TestHandoffRegistersTheNextBackgroundHoldersSocket(t *testing.T) {
+	var n int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt64(&n, 1) == 1 {
+			time.Sleep(300 * time.Millisecond) // the spec-list read, about to be abandoned
+			_, _ = w.Write([]byte("slow"))
+			return
+		}
+		_, _ = w.Write([]byte("fast")) // the resumed pass's pick
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	ip, port := host[:strings.LastIndex(host, ":")], host[strings.LastIndex(host, ":")+1:]
+
+	g := NewDialGate()
+	c := NewGatedStreamClient(5*time.Second, 4*time.Second, g, ClassBackground)
+	c.DevicePort = port
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := c.GetConfig(ip)
+		first <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // holder 1 owns the lane, socket filed
+
+	// The resumed plane dial queues behind it — then holder 1's release hands
+	// the lane over while its dead socket is still filed against the lane.
+	second := make(chan error, 1)
+	go func() {
+		_, err := c.GetConfig(ip)
+		second <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // waiter is in line before the release
+
+	if err := <-first; err != nil {
+		t.Fatalf("the slow holder's own request failed: %v", err)
+	}
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("the request granted by handoff failed — noteConn closed its fresh socket: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handoff never granted the waiting dial")
 	}
 }

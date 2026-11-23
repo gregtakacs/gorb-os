@@ -30,7 +30,9 @@
 #include "orb_units.h"
 #include "orb_tls_mem.h"
 #include "orb_svc.h"
+#include "orb_sigstore.h"   /* K1-2: the downgrade log printed once at boot */
 #include "orb_carousel.h"
+#include "orb_dev_badge.h"  /* K1-4: the DEV pill, created once at boot under the flag */
 #include "knob.h"
 #include "orb_strip.h"
 #include "input_router.h"
@@ -40,10 +42,12 @@
 #include "orb_net.h"
 #include "setup_view.h"     /* §66: the setup boot's one screen */
 #include "orb_sd.h"
+#include "orb_sdw.h"        /* sdw: a confirmed setup erase runs before anything uses the card */
 #include "orb_usb_mtp.h"   /* the file-share mode's one-shot claim; stub false when off */   /* D37: the MTP mode's, on the same boot-ladder terms  */
 #include "orb_usb_msc.h"   /* D38: the disk mode's claim, same seam, opposite mount rule  */
 #include "orb_log.h"       /* the RAM log ring: /api/v1/log's only source */
 #include "orb_panic.h"     /* the last panic, kept across its reset for /api/v1/status */
+#include "orb_restart.h"   /* why the last software restart happened (bench F8) */
 #include "orb_layout_carry.h" /* storage across the Layout B -> C table change */
 #include "orb_theme.h"
 #include "art_bank.h"
@@ -208,6 +212,10 @@ void app_main(void)
      * kept can say how many boots ago it happened. */
     orb_panic_boot();
     orb_bigalloc_init();          /* memory plan step 1: the general PSRAM heap's big blocks */
+    /* And name the restart this boot came out of, once, from the note its caller left
+     * in RTC memory (orb_restart.h): rst_name "sw" alone cannot say which of a dozen
+     * esp_restart() callers it was, or what the OTA door was doing at the time. */
+    orb_restart_boot((int)esp_reset_reason());
     /* mbedTLS's allocator before anything uses it: the radio's supplicant
      * allocates through it from esp_wifi_start on (net/orb_tls_mem.c). */
     orb_tls_mem_init();
@@ -233,9 +241,11 @@ void app_main(void)
      * its credentials at the old offset, and nothing else on this boot could find them. */
     orb_layout_carry_storage();
 
-    /* A serial RESET ALL acked last boot lands its erase HERE, at the top of the
-     * heap's rich moment — before the theme, Wi-Fi, or the display have anything
-     * to say about the internal pool. A no-op unless the RTC intent is set. */
+    /* A factory reset acked last boot (serial RESET ALL or the knob) lands its
+     * erase HERE, at the top of the heap's rich moment — before the theme, Wi-Fi,
+     * or the display have anything to say about the internal pool. A no-op unless
+     * the RTC intent is set. After nvs_flash_init on purpose: the apply erases the
+     * partition this just mounted and mounts it again (F20). */
     orb_net_apply_pending_factory_reset();
 
     /* Shield the web server's stack before the theme can fragment it. One board
@@ -331,6 +341,13 @@ void app_main(void)
     /* Arm the LVGL flush on the panel that came up before the theme (§6.2).
      * The overlay's "ready" frame is the last thing the glass shows before the
      * first real commit paints over it. */
+#if CONFIG_ORB_SD_ENABLE
+    /* sdw-design §3.1: a card erase the owner confirmed on the setup screen runs here, the
+     * boot after it was pressed, while the overlay still owns the glass and before the jobs
+     * worker, the network or USB can hold a file on the volume. No stored request: one NVS
+     * read. The mount it makes is the one orb_sd_init() below would have made anyway. */
+    orb_sdw_boot();
+#endif
     orb_boot_overlay("ready", 0, 0, 0);
     ESP_ERROR_CHECK(display_init());
     /* The dial owns the glass from here, so the overlay gives back its band of
@@ -375,6 +392,11 @@ void app_main(void)
      * (plan §8, the P3 pass line). Inert until an app calls through it; the
      * compiled-in pair reaches the OS directly until P6, as §14 records. */
     ESP_ERROR_CHECK(orb_svc_init());
+    /* K1-2: the downgrades this orb has already swallowed, printed once on the
+     * boot log where a cable owner can read them. After the service (the fact
+     * the log records outlives any app) and against `storage`, which is up by
+     * now; a machine with no log says nothing. */
+    orb_sigstore_print_downlog();
     /* §43.3: a secret lives only as long as an installed app declares it; the card
      * table is complete here, and NVS is up. */
     orb_app_cred_sweep();
@@ -408,6 +430,14 @@ void app_main(void)
     if (carousel_err != ESP_OK)
         ESP_LOGE("carousel", "chip refused (%s) — the knob walks without a peek",
                  esp_err_to_name(carousel_err));
+
+    /* K1-4: the DEV badge, after the carousel so the top layer is already the
+     * chrome's ground like everything else on it. Created at boot and only at boot,
+     * only while the sigstore's flag was on going into this boot — the mode cannot
+     * change mid-run without the restart the DEVELOPER row queues (k1-4 spec). Not
+     * an ESP_ERROR_CHECK: a dial that cannot paint a badge must still boot. */
+    if (orb_sigstore_devmode())
+        (void)orb_dev_badge_init();
 
     /* Rotary knob: GPIO edge ISRs feed the detent + press streams. */
     ESP_ERROR_CHECK(knob_init());

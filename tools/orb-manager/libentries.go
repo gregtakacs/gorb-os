@@ -35,10 +35,10 @@ type LibTheme struct {
 	MadeWith  string `json:"made_with,omitempty"` // the design's appVersion
 	CanReopen bool   `json:"can_reopen"`          // it carries a design the editor can read
 	Stale     string `json:"stale,omitempty"`     // why an orb would refuse it: it needs a rebake
-	// Origin is where an imported theme came from, read from the sidecar the import keep
-	// wrote beside it (siteimport.go). nil = the shelf holds no record of this theme being
-	// anyone's design, which is what every theme baked here has until H1 says otherwise.
-	Origin *ThemeOrigin `json:"origin,omitempty"`
+	// SA1 step 3: no provenance on a theme row. The `.orbtheme.origin.json` sidecar an import
+	// from the design site used to write is gone with the import, and the `/api/library` payload
+	// stopped carrying the same record for the same reason. What a row says is what the shelf
+	// says: a file, its bake, and whether the editor can reopen it.
 }
 
 // LibEntry is one name in an app's library.
@@ -124,7 +124,7 @@ func (l *Library) entries(app string) ([]LibEntry, error) {
 			if t.Design != nil {
 				th.MadeWith = madeWith(t.Design)
 			}
-			th.Origin = readThemeOrigin(p)
+			// SA1 step 3: no provenance read here — see LibTheme.
 			e.Theme, e.path = th, p
 		})
 	}
@@ -360,17 +360,14 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if what == "all" && e.Theme != nil {
-		// §7.3: the whole-erase path takes the ledger entry with the theme, beside the
-		// sidecar Drop's own removeThemeOrigin does.
-		originID := ""
-		if e.Theme.Origin != nil {
-			originID = e.Theme.Origin.DesignID
-		}
+		// SA1 step 2: the whole-erase path drops the theme, and no longer clears an orb-theme
+		// ledger entry — the orb-only adoption machinery is gone. Step 3: Drop still takes the
+		// theme's legacy provenance sidecar with it, as it takes an app's. The door's answer is
+		// unchanged.
 		if _, err := lib.Drop("theme", e.Theme.Stem); err != nil {
 			s.jsonErr(w, err.Error())
 			return
 		}
-		s.orbOnlyForget(e.Name, originID)
 	}
 	s.jsonOK(w, map[string]any{"name": name, "what": what})
 }

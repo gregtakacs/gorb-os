@@ -163,3 +163,13 @@ separate licence-check tool in the tree; `host_vendored_shelf_test.py` asserts t
    `vendored.json` together.
 4. A later gallery release repeats 1–3 with a raised version; the same version with
    different bytes is refused by `vendor_app.py` and by ruling 39.
+
+## 10. Owner rulings (greg, 2026-11-22)
+
+- **One publisher: the gorb-os release job** (§7 as built). It signs and publishes every shelf
+  app, the vendored ones included. orb-apps' CI builds and attaches the unsigned `.orbapp` (and
+  its NOTICES file) to its own tag, and never publishes to the site or signs with the release key.
+- **A vendored app has no shelf default theme** until one actually needs it (it would need a
+  vendored `.orbtheme` too). *Superseded the same day by the apps split: radar, weather and
+  pomodoro needed theirs, so vendored default themes were built (apps-split-design §3, G1).*
+- The NOTICE wording ("proprietary, free to use with gorb-os") stands for now (owner, 2026-11-22).

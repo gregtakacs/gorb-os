@@ -1,8 +1,10 @@
 // Command orbpack turns an ESP-IDF build directory into the firmware bundle the
 // hub embeds. It runs at release time, on the machine that has the toolchain —
-// never on the machine that flashes an orb.
+// never on the machine that flashes an orb. With -flashjson it writes the release's
+// flash plan (docs/specs/o0-design.md) into that bundle beside the images it names,
+// generated from the same manifest the packer read.
 //
-//	orbpack -build ../../build -out internal/firmware/bundle/orb-firmware.zip
+//	orbpack -build ../../build -out internal/firmware/bundle/orb-firmware.zip -flashjson
 package main
 
 import (
@@ -19,6 +21,7 @@ func main() {
 	build := flag.String("build", "", "ESP-IDF build dir (has flasher_args.json)")
 	out := flag.String("out", "", "bundle zip to write")
 	force := flag.Bool("force", false, "ship a build with no declared version")
+	flashJSON := flag.Bool("flashjson", false, "write the release's flash plan (flash.json) into the bundle beside the images")
 	flag.Parse()
 
 	if *build == "" || *out == "" {
@@ -26,13 +29,13 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	os.Exit(pack(*build, *out, *force))
+	os.Exit(pack(*build, *out, *force, *flashJSON))
 }
 
 // pack is main's body with the exit code returned rather than raised, so a test can
 // drive the whole release step — including the version gate below — without a
 // subprocess and without a toolchain.
-func pack(buildDir, outPath string, force bool) int {
+func pack(buildDir, outPath string, force, flashJSON bool) int {
 	// The manifest's own paths are the only thing read here, and only at release
 	// time. ../assets/clock_assets.bin resolves against the build dir exactly as
 	// idf.py means it to, and lands inside the bundle as a plain entry.
@@ -83,12 +86,42 @@ func pack(buildDir, outPath string, force bool) int {
 		}
 		fmt.Fprintf(os.Stderr, "orbpack: shipping dirty build %q by request\n", b.Version)
 	}
+	// -flashjson is the release step's switch: the same invocation that packs the
+	// images writes the plan that describes them, beside them. It runs after the two
+	// refusals above, because the version it records is the fact they just read — the
+	// app image's own stamp, in the one form a reader can see it: Declared() answers
+	// v1.8.3 for a stamp of v1.8.3+e1a2b3c, nothing stripped and nothing re-added. A
+	// -force bench build whose stamp is not a version at all keeps its raw stamp, so
+	// the file never claims a release the bundle does not declare.
+	if flashJSON {
+		declared := b.Version
+		if ok {
+			declared = v.Declared()
+		}
+		blob, err = firmware.WriteBundleRelease(manifest, open, declared, firmware.ReleaseChip)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "orbpack:", err)
+			return 1
+		}
+		// Round-tripped again for the same reason as the first pass: the member is in
+		// the file the hub loads, so it is checked as part of the file, and a refusal
+		// still leaves the committed bundle as it was.
+		b, err = firmware.Load(blob, filepath.Base(outPath))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "orbpack: wrote a bundle the hub cannot load:", err)
+			return 1
+		}
+	}
+	planNote := ""
+	if flashJSON {
+		planNote = ", flash.json written"
+	}
 	if err := os.WriteFile(outPath, blob, 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, "orbpack:", err)
 		return 1
 	}
-	fmt.Printf("orbpack: %s - %d image(s), %s %s, %d B -> %s (%d B)\n",
-		filepath.Base(outPath), len(b.Images), b.Project, b.Version, len(manifest), outPath, len(blob))
+	fmt.Printf("orbpack: %s - %d image(s), %s %s, %d B -> %s (%d B)%s\n",
+		filepath.Base(outPath), len(b.Images), b.Project, b.Version, len(manifest), outPath, len(blob), planNote)
 	return 0
 }
 

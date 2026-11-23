@@ -234,7 +234,7 @@ func newIPGrants(ttl time.Duration) *ipGrants {
 }
 
 // learn records an address the hub has legitimate business with, with no board
-// attached to it.
+// attached to it by this call (a board a live grant is already bound to stays bound).
 func (g *ipGrants) learn(ip string) { g.learnAt(ip, "") }
 
 // learnAs records an address AND the board the operator meant to be there. The MAC is
@@ -258,6 +258,16 @@ func (g *ipGrants) learnAt(ip, mac string) {
 	gr := grant{at: now, since: now, mac: c}
 	if had {
 		gr.since = prev.since
+		// A learn that names no board is weaker news about the same address, not a
+		// contradiction of the board a live grant is bound to: the card read's allow,
+		// a cable prov's lease and a provision all arrive without a MAC. Only another
+		// MAC replaces a binding; forget, revoke and expiry drop the grant whole.
+		// Clearing it here was F12 (Bronze bench 2026-11-20): the binding is what keys
+		// the pairing store after a restart, before any mDNS claim is live again, so
+		// the restarted hub dialled its own paired orb unsigned.
+		if c == "" && (g.ttl <= 0 || now.Sub(prev.at) <= g.ttl) {
+			gr.mac = prev.mac
+		}
 	}
 	g.byIP[ip] = gr
 }
@@ -488,17 +498,31 @@ var deviceRoutes = map[string][]string{
 	// policy: the device already refuses traversal, the device-owned
 	// directories, and non-empty trees with its own sentences, and a hub that
 	// filtered paths a second way would be a second authority that can
-	// disagree. /factory is allowed because the Firmware tab's Reset button
-	// must reach a board on a wall — that is its whole point — and it is
-	// POST-only, confirm=ALL, with the typed confirmation living in the page.
-	"/api/v1/factory":  {http.MethodPost},
-	"/api/v1/sd/ls":    {http.MethodGet},
-	"/api/v1/sd/mkdir": {http.MethodPost},
-	"/api/v1/sd/rm":    {http.MethodPost},
-	"/api/v1/sd/write": {http.MethodPost},
+	// disagree. /factory is allowed because the Manager's reset dialog must
+	// reach a board on a wall — that is its whole point. A K2 orb answers that
+	// door with a card on its glass which only its knob confirms, never a typed
+	// word; the two watch paths beside it carry the card's answer back to the
+	// dialog (/factory/wait) and take a waiting card down (/factory/cancel).
+	// Older firmware takes neither a card nor a body: it reads the confirm word
+	// from the query, which is why /factory alone stays reachable that way too.
+	"/api/v1/factory":        {http.MethodPost},
+	"/api/v1/factory/wait":   {http.MethodPost},
+	"/api/v1/factory/cancel": {http.MethodPost},
+	"/api/v1/sd/ls":          {http.MethodGet},
+	"/api/v1/sd/mkdir":       {http.MethodPost},
+	"/api/v1/sd/rm":          {http.MethodPost},
+	"/api/v1/sd/write":       {http.MethodPost},
 	// §71.6: an uninstalled photo app's photos, by its slug; the device refuses a bad id, an
 	// installed app and a card it does not hold with its own sentences, as for /sd/rm above.
 	"/api/v1/images/delete": {http.MethodPost},
+	// K2 (orb-os-net ruling 55): the paired list and the two control doors, which the hub
+	// signs like every other device call. The pairing handshake (/api/v1/pair/*) and key
+	// creation (/api/v1/keys) are deliberately absent: the hub runs them itself, so the
+	// key agreement and the key unwrap never pass through a page.
+	"/api/v1/paired":        {http.MethodGet},
+	"/api/v1/paired/remove": {http.MethodPost},
+	"/api/v1/control/show":  {http.MethodPost},
+	"/api/v1/control/knob":  {http.MethodPost},
 }
 
 // Byte caps for one proxied exchange. The orb's httpd is real and sometimes slow, so

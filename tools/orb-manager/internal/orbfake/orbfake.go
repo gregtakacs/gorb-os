@@ -57,6 +57,11 @@ type Theme struct {
 	// h_sd reports its size and GET /api/v1/sd/design streams it with its size and CRC
 	// headers. Empty means the theme carries none (404, the device's sentence).
 	Design []byte
+	// sha is the SHA-256 of the bytes the theme door last filed under this id, or zero
+	// for a seeded row no upload ever sent. The upload door's byte-identical rule (bench
+	// F3, which the firmware's theme door follows too) compares it: the double cannot read
+	// a card, so it keeps the digest of what it would hold.
+	sha [32]byte
 }
 
 // Orb is the fake. The zero value is not useful; build one with New.
@@ -79,6 +84,22 @@ type Orb struct {
 	// not a sleep a slow runner can outrun.
 	PreviewGate chan struct{}
 
+	// The K1 confirm card, ki-2 contract 8: one ask on the glass at a time, mirroring orb_confirm.
+	// confirmWait is how long a held ask waits for a hand before the minute is up, and it
+	// is a field rather than the firmware's constant because the same 60 s the board gives
+	// a person would only slow a test of the timeout down. The two words and the waiter
+	// are a mode-agnostic copy of the slot: the enforcing double asks the auth session,
+	// and this is what a gate with the auth down leaves on the glass instead — and it is
+	// still a slot, which is why a second ask is refused rather than queued.
+	confirmWait  time.Duration
+	confirmTitle string    // stash: the gate is down, so there is no Session to ask
+	confirmBody  string    // ... and this is the body that goes with it
+	confirmKnob  chan bool // the waiter the stash holds pend on; nil until a card is up
+
+	// sdwCard is the setup screen's SD card erase card (sdw-design §4.1): "" none, "waiting"
+	// once POST /api/v1/setup/sdwipe raised it. The double has no knob, so it only ever waits.
+	sdwCard string
+
 	// The staged-commit contract, mirrored field-for-field from main/art/orb_theme.c's
 	// s_up/s_stage_tok: a duplicate refusal KEEPS the verified body (the firmware keeps
 	// the scratch on the card), issues a one-shot token, and the next empty POST with
@@ -90,9 +111,21 @@ type Orb struct {
 	stageN    uint32
 	tryID     string
 	tryWhy    string
-	stagedID  string
-	stagedWhy string
-	calls     []string
+	// tryStem and tryStemWhy are h_apps_list's install witness — the slug of the
+	// install the ladder refused and the sentence it refused with — which is a
+	// different fact from the theme try pair above and travels in different keys, so
+	// the two are held apart rather than one field answering for two doors.
+	tryStem    string
+	tryStemWhy string
+	stagedID   string
+	stagedWhy  string
+	calls      []string
+
+	// tryStemCode is the code word beside tryStem/tryStemWhy (F7, i6-1: h_apps_list's
+	// try_error), and installRefuse the refusal a test filed with SetInstallRefusal. Both
+	// under mu, like the try pair.
+	tryStemCode   string
+	installRefuse installRefusal
 
 	// Card is the SD card id h_sd reports when mounted.
 	Card string
@@ -166,12 +199,23 @@ type Orb struct {
 	// fm is v1.1.18's file-manager volume (see fm.go), seeded empty so a test
 	// counts exactly what it created.
 	fm *fakeFS
+
+	// k2 is the enforcing mode's whole state (see auth.go) and nil while the gate is down, which
+	// is the default: the hub's suite drives the pre-K2 surface and must not have to sign for it.
+	// autoPress and k2file are the two -paired flags remembered before Enforce turns the mode on.
+	k2        *k2
+	autoPress bool
+	k2file    string
+	// k2listen and k2port are -addr, the listener the §8 host step counts as one of the
+	// device's own names, remembered before Enforce the same way.
+	k2listen string
+	k2port   int
 }
 
 // New returns a fake orb seeded with the given themes, ids recomputed from each name
 // so a caller cannot seed a row whose id disagrees with its name.
 func New(themes ...Theme) *Orb {
-	o := &Orb{Card: "SDSC-8G", Mounted: true,
+	o := &Orb{Card: "SDSC-8G", Mounted: true, confirmWait: confirmWaitDefault,
 		apps: map[string]*CardApp{}, fm: newFakeFS()}
 	// Seed the inside-the-firmware rows first, in device order. h_status walks the registry
 	// from row zero, so a double that omits them answers a status request with "apps":[]
@@ -287,6 +331,14 @@ func writeJSON(w http.ResponseWriter, code int, body string) {
 // surface, with the same methods. An unknown route is a 404 in the firmware's shape.
 func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.record(r)
+	// K2's gate, in front of every route below it and off by default (auth.go). It answers the
+	// refusals, the pairing handshake, the list and the two control doors itself; a device route it
+	// let through falls on down the switch with its body put back for the handler to read.
+	if o.enforcing() {
+		if o.serveGate(w, r) {
+			return
+		}
+	}
 	switch {
 	case r.URL.Path == "/api/v1/status" && r.Method == http.MethodGet:
 		o.serveStatus(w, r)
@@ -296,6 +348,8 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveWifiJoin(w, r)
 	case r.URL.Path == "/api/v1/wifi/ap" && r.Method == http.MethodPost:
 		o.serveWifiAP(w, r)
+	case r.URL.Path == "/api/v1/setup/sdwipe" && r.Method == http.MethodPost:
+		o.serveSetupSdwipe(w, r)
 	case r.URL.Path == "/api/v1/wifi/mode" && r.Method == http.MethodPost:
 		o.serveWifiMode(w, r)
 	case r.URL.Path == "/api/v1/config" && r.Method == http.MethodGet:
@@ -338,6 +392,16 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveOTA(w, r)
 	case r.URL.Path == "/api/v1/reprov" && r.Method == http.MethodPost:
 		o.serveReprov(w)
+	// K2's paired list and control doors, and only with the gate down: enforcing, serveGate has
+	// answered all four routes above and never falls through for them. This (non-enforcing) double
+	// has no paired callers, so it answers what an orb says to an unsigned caller.
+	case (r.URL.Path == "/api/v1/paired" && r.Method == http.MethodGet) ||
+		(r.Method == http.MethodPost && (r.URL.Path == "/api/v1/paired/remove" ||
+			r.URL.Path == "/api/v1/control/show" || r.URL.Path == "/api/v1/control/knob")):
+		writeJSON(w, http.StatusUnauthorized, `{"error":"pair with this orb first","code":"unpaired"}`)
+	// K2b's three RESET routes answer through the gate's Session when it stands (serveGate →
+	// orbauth's reset handler); with the gate down this is the older orb's one factory door, and
+	// /factory/wait and /factory/cancel have no case at all — 404, no such door here.
 	case r.URL.Path == "/api/v1/factory" && r.Method == http.MethodPost:
 		o.serveFactory(w, r)
 	case r.URL.Path == "/api/v1/sd/ls" && r.Method == http.MethodGet:
@@ -669,8 +733,24 @@ func (o *Orb) serveUpload(w http.ResponseWriter, r *http.Request) {
 	// stored-and-chose on every upload would let a hub pass a test for a device behaviour it
 	// never implemented, which is the reason this branch exists.
 	keep := r.URL.Query().Get("keep") == "1"
+	// The firmware's byte-identical rule (orb_theme_upload_end, bench F3's rule on the
+	// theme door): a file already filed under this id is "unchanged" only when its bytes
+	// match to the bit, never because its name merely hashes to the same id. A seeded row
+	// carries no digest and is never identical.
+	sum := sha256.Sum256(body)
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	for _, t := range o.themes {
+		if t.ID == id && t.sha != ([32]byte{}) && t.sha == sum {
+			// ORB_THEME_UPLOAD_KEPT: nothing is written (bytes and serial stay), the
+			// scratch is dropped, and h_theme_upload queues the same store a fresh
+			// filing queues — so the reply is the ESP_OK one plus "unchanged":true.
+			o.stageBody, o.stageID, o.stageTok = nil, "", ""
+			state := o.fileUpload(t, id, keep)
+			writeJSON(w, 200, fmt.Sprintf(`{"state":%q,"id":%q,"bytes":%d,"reboot":"none","unchanged":true}`, state, id, len(body)))
+			return
+		}
+	}
 	for _, t := range o.themes {
 		if t.ID == id && !overwrite {
 			// The staged-commit mirror: the refusal KEEPS the verified body the way
@@ -684,47 +764,19 @@ func (o *Orb) serveUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// h_theme_upload does not merely file the bytes: after a verified upload it
-	// queues orb_theme_post_bundle(id) and answers reboot:none. The double
-	// lands that queued store synchronously — the same concession serveBundle
-	// already makes ("the double has no worker for the copy to lag behind") — so a
-	// hub that watches for the stored witness after an upload, as theme.go's
-	// waitForStore does, sees the same lifecycle the real board walks through.
-	land := func(t *Theme) {
-		if o.TearStore {
-			o.stagedID, o.stagedWhy = id, "the copy reached the slot but its header did not"
-			return
-		}
-		for _, x := range o.themes {
-			x.Active = false
-		}
-		t.Stored, t.Active = true, true
-		o.active = t.Name
-		o.stagedID, o.stagedWhy = "", ""
-	}
-	// file answers what this upload does to the row: unkept, and kept-onto-an-app-that-already
-	// wears it, both land the queued store; kept-onto-an-app-wearing-something-else files the
-	// bytes and leaves every Active flag and the slot's name witness alone. worn is asked per
-	// row rather than per request because that distinction IS the row.
-	file := func(t *Theme) string {
-		if !keep || t.Active {
-			land(t)
-			return "stored"
-		}
-		t.Stored = true
-		return "filed"
-	}
+	file := func(t *Theme) string { return o.fileUpload(t, id, keep) }
 	for _, t := range o.themes {
 		if t.ID == id {
 			t.Bytes = len(body)
 			t.Serial++
 			t.OK, t.Why = true, ""
+			t.sha = sum
 			writeJSON(w, 200, fmt.Sprintf(`{"state":%q,"id":%q,"bytes":%d,"reboot":"none"}`, file(t), id, len(body)))
 			return
 		}
 	}
 	fresh := &Theme{Name: name, App: containerSlug(body, "clock"), ID: id, Bytes: len(body), Serial: 1,
-		OK: true, Stored: !o.TearStore && !keep, Active: !o.TearStore && !keep}
+		OK: true, Stored: !o.TearStore && !keep, Active: !o.TearStore && !keep, sha: sum}
 	o.themes = append(o.themes, fresh)
 	state := file(fresh)
 	if state == "stored" && !o.TearStore {
@@ -734,6 +786,38 @@ func (o *Orb) serveUpload(w http.ResponseWriter, r *http.Request) {
 		o.active = name
 	}
 	writeJSON(w, 200, fmt.Sprintf(`{"state":%q,"id":%q,"bytes":%d,"reboot":"none"}`, state, id, len(body)))
+}
+
+// fileUpload answers what a verified upload does to its row, under o.mu.
+//
+// h_theme_upload does not merely file the bytes: after a verified upload it
+// queues orb_theme_post_bundle(id) and answers reboot:none. The double
+// lands that queued store synchronously — the same concession serveBundle
+// already makes ("the double has no worker for the copy to lag behind") — so a
+// hub that watches for the stored witness after an upload, as theme.go's
+// waitForStore does, sees the same lifecycle the real board walks through.
+//
+// Unkept, and kept-onto-an-app-that-already wears it, both land the queued store;
+// kept-onto-an-app-wearing-something-else files the bytes and leaves every Active flag
+// and the slot's name witness alone. Worn is asked per row rather than per request
+// because that distinction IS the row. A byte-identical re-send (KEPT) walks the same
+// road: the firmware queues the store for it exactly as for a fresh filing.
+func (o *Orb) fileUpload(t *Theme, id string, keep bool) string {
+	if !keep || t.Active {
+		if o.TearStore {
+			o.stagedID, o.stagedWhy = id, "the copy reached the slot but its header did not"
+			return "stored"
+		}
+		for _, x := range o.themes {
+			x.Active = false
+		}
+		t.Stored, t.Active = true, true
+		o.active = t.Name
+		o.stagedID, o.stagedWhy = "", ""
+		return "stored"
+	}
+	t.Stored = true
+	return "filed"
 }
 
 // serveCommit is orb_theme_upload_recommit: the empty POST that spends a refusal's
@@ -757,6 +841,7 @@ func (o *Orb) serveCommit(w http.ResponseWriter, tok string) {
 			t.Bytes = len(body)
 			t.Serial++
 			t.OK, t.Why = true, ""
+			t.sha = sha256.Sum256(body)
 			if o.TearStore {
 				o.stagedID, o.stagedWhy = id, "the copy reached the slot but its header did not"
 			} else {

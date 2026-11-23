@@ -22,18 +22,21 @@ the start (see capf.py): the run begins from a fresh boot.
 
 Usage: heap_watch.py [--minutes 90] [--low 4096] [--after 120] [--poll 2] [--out DIR]
 """
-import argparse, fcntl, json, os, subprocess, sys, threading, time, urllib.request
+import argparse, fcntl, json, os, subprocess, sys, threading, time
 
 import serial
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import orb_bind
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import orbsign        # noqa: E402  (k2b §9: status is OPEN, so this stays one request)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--minutes", type=float, default=90.0, help="give up after this long without a drop")
 ap.add_argument("--low", type=int, default=4096, help="largest-block threshold that counts as stranded")
 ap.add_argument("--after", type=float, default=120.0, help="seconds to keep recording after the drop")
 ap.add_argument("--poll", type=float, default=2.0, help="seconds between /status polls")
+ap.add_argument("--store", help="pairing store for the signed routes (default: the SDK's)")
 ap.add_argument("--out", default="", help="output directory (default /tmp/heapwatch-<time>)")
 args = ap.parse_args()
 
@@ -85,8 +88,14 @@ def read_serial():
 
 
 def status():
-    with urllib.request.urlopen("http://%s/api/v1/status?full=1" % ip, timeout=8) as r:
-        return json.load(r)
+    """One status read. It is an OPEN route (K2 §6), so orbsign sends it unsigned with
+    no status probe first: the poll costs exactly what it cost before the bench tools
+    signed, and --store is here only for the day a watch of this kind needs a signature."""
+    st, raw, _h = orbsign.request(ip, "GET", "/api/v1/status?full=1", timeout=8,
+                                  store=args.store)
+    if st != 200:
+        raise RuntimeError("/api/v1/status answered %d" % st)
+    return json.loads(raw)
 
 
 def connections():

@@ -392,7 +392,7 @@ class Component extends DCLogic {
     // the finish blended onto the plate-slot art is the DIAL's, so the surface that owns
     // the texture has to travel with it: changing Surface re-bakes these base frames
     if (bg.bgFinishBlend && bg.bgFinishBlend !== 'off') { bg.bgSurface = dsg.surface || 'enamel'; if (dsg.texture != null) bg.bgTexture = dsg.texture; if (dsg.weaveAngle != null) bg.bgWeaveAngle = dsg.weaveAngle; if (dsg.weaveScale != null) bg.bgWeaveScale = dsg.weaveScale; }
-    return Object.assign({ finish: c.finish, plate: c.plate, tick: c.tick, glow: +c.glow, beats: +c.balance, spokes: c.spokes, etching: c.etching, pinion: c.pinion, center: c.center, temp: +c.temp, innerAngle: +c.innerAngle, outerLight: +c.outerLight, outerAngle: +c.outerAngle, outerTemp: +c.outerTemp, hue: +c.hue, hueSat: +c.hueSat, outerHue: +c.outerHue, outerSat: +c.outerSat, plateAngle: +c.plateAngle, plateScale: +c.plateScale, orbD: +c.orbD, orbTip: +c.orbTip, cageD: +c.cageD, rearFinish: c.rearFinish, shAngle: +c.shAngle, shDist: +c.shDist, shBlur: +c.shBlur, shOp: +c.shOp, shMove: +c.shMove, shRelief: c.shRelief == null ? 1 : +c.shRelief, trainAngle: this.ready ? this.train(id).deg : 0, caseStyle: s.caseStyle, caseMetal: s.caseMetal, caseOpen: +s.caseOpen, glassStyle: s.glassStyle, train: s.train, seeds: s.seeds, frames: noframes ? 0 : this.B, tempo: noframes ? 0 : this.F }, bg);
+    return Object.assign({ finish: c.finish, plate: c.plate, tick: c.tick, glow: +c.glow, beats: +c.balance, spokes: c.spokes, etching: c.etching, pinion: c.pinion, center: c.center, temp: +c.temp, innerAngle: +c.innerAngle, outerLight: +c.outerLight, outerAngle: +c.outerAngle, outerTemp: +c.outerTemp, hue: +c.hue, hueSat: +c.hueSat, outerHue: +c.outerHue, outerSat: +c.outerSat, plateAngle: +c.plateAngle, plateScale: +c.plateScale, orbD: +c.orbD, orbTip: +c.orbTip, cageD: +c.cageD, rearFinish: c.rearFinish, shAngle: +c.shAngle, shDist: +c.shDist, shBlur: +c.shBlur, shOp: +c.shOp, shMove: +c.shMove, shRelief: c.shRelief == null ? 1 : +c.shRelief, ...(WatchEngine.isHex(c.shColor) ? { shColor: c.shColor } : {}), trainAngle: this.ready ? this.train(id).deg : 0, caseStyle: s.caseStyle, caseMetal: s.caseMetal, caseOpen: +s.caseOpen, glassStyle: s.glassStyle, train: s.train, seeds: s.seeds, frames: noframes ? 0 : this.B, tempo: noframes ? 0 : this.F }, bg);
   }
   mvKey(noframes) { const o = this.opts(null, noframes); ['tick', 'outerLight', 'outerAngle', 'outerTemp', 'outerHue', 'outerSat', 'shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'caseStyle', 'caseMetal', 'caseOpen', 'glassStyle'].forEach((k) => delete o[k]); // under "no case" the plate-slot backdrop is built by the FACE, not baked into these frames -- the opening must be able to move without resampling it -- so the bank depends on which side of that option it was priced for
     o.noCase = this.state.caseStyle === 'none' ? 1 : 0; if (noframes) delete o.frames; return JSON.stringify(o); }
@@ -668,6 +668,7 @@ class Component extends DCLogic {
     if (d.sfArt) out.push({ id: d.sfArt, usedBy: 'painted surface', slot: 'sf' });
     if (d.mkArt) out.push({ id: d.mkArt, usedBy: 'dial markings', slot: 'mk' });
     if (d.wdArt) out.push({ id: d.wdArt, usedBy: 'whole dial', slot: 'wd' });
+    if (d.glare && d.glare.art) out.push({ id: d.glare.art, usedBy: 'glare in the glass', slot: 'glare' });
     (d.comps || []).forEach((h) => { if (h.type === 'hand' && h.art) out.push({ id: h.art, usedBy: 'hand ' + h.id, slot: 'hand:' + h.id }); });
     (d.comps || []).forEach((c) => { if (c.icon === 'image' && c.img) out.push({ id: c.img, usedBy: c.type + ' #' + c.id, slot: 'comp:' + c.id }); });
     return out;
@@ -749,7 +750,7 @@ class Component extends DCLogic {
     if (tab === 'comps') { this.upd((d) => { d.comps = JSON.parse(JSON.stringify(P.design.comps || [])); if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; }); this.setState({ sel: null, selKind: null }); say('Parts'); }
     // the hands' shared look: the defaults, each hand's own look back to the preset's, and (owner,
     // P5d.3k) their depth in the stack; their place and what they show are Parts, and stay
-    if (tab === 'hands') { this.upd((d) => { if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say('Hand set'); }
+    if (tab === 'hands') { this.upd((d) => { if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'color', 'outline', 'gen', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say('Hand set'); }
     if (tab === 'timing') { drop(['tick', 'favour', 'plan', 'balance']); this.upd((d) => { d.comps.forEach((h) => { if (h.type === 'hand' && h.shows === 'second' && h.motion) { delete h.motion.cadence; delete h.motion.steps; } }); }); say('Timing'); }
     if (tab === 'move') { drop(['rearFinish', 'spokes', 'etching', 'pinion', 'center', 'finish', 'trainAngle', 'orbD', 'orbTip', 'cageD']); this.setState({ train: P.train || 'classic' }); say('Geartrain'); }
     if (tab === 'insides') { drop(['plateAngle', 'plateScale', 'plate']); say('Clock insides'); }
@@ -2155,6 +2156,18 @@ class Component extends DCLogic {
         || this._mk !== this.mvKey()) return null;
     return { M, gt, B, fps, fc };
   }
+  /* A picture the design names that the face could not draw (WatchEngine face().artLost: its
+   * bytes were not decoded when the face was built) is refused in words. The stage may show the
+   * design's fallback for it, but a bake would ship that fallback as the theme: a cream face and
+   * plain hands that look plausible and are not the design (Bronze, 2026-11-21). */
+  artLost3(fc) {
+    const lost = (fc && fc.artLost) || [];
+    if (!lost.length) return null;
+    const what = { wd: 'the dial picture', sf: 'the dial surface picture', mk: 'the dial markings picture', glare: 'the glare picture' };
+    const one = (l) => (l.slot === 'hand' ? 'the picture of hand ' + l.hand + ' (\u2018' + l.id + '\u2019)' : what[l.slot] + ' \u2018' + l.id + '\u2019');
+    return lost.map(one).join(', ') + ' did not reach the bake: ' + (lost.length > 1 ? 'their images are' : 'its image is')
+      + ' not loaded in this editor \u2014 reopen the design with its pictures, or remove ' + (lost.length > 1 ? 'them' : 'it');
+  }
   /* §49.15: the sweep's beat a banked dial ships — its plan's hand grid (7.5 names 8), once a
    * bake has priced the plans. A carriage keeps Oct 23's rule: its own beat binds the sweep. */
   sweepBeat3(pol) {
@@ -2220,6 +2233,8 @@ class Component extends DCLogic {
       return;
     }
     let M = s0.M, gt = s0.gt, B = s0.B, fps = s0.fps, fc = s0.fc;
+    const lost0 = this.artLost3(fc);
+    if (lost0) { this.setState({ status: 'Not baked: ' + lost0 }); return; }
     // Every comp the plan can plate: static art (custom windows, openings, engravings)
     // rides the plate frames; a planned row's own plates must not.
     const liveIds = plan.rows.map((r) => r.id);
@@ -2263,6 +2278,8 @@ class Component extends DCLogic {
       return;
     }
     M = s1.M; gt = s1.gt; B = s1.B; fps = s1.fps; fc = s1.fc;
+    const lost1 = this.artLost3(fc);
+    if (lost1) { this.setState({ status: 'Not baked: ' + lost1 }); return; }
     /* The plate is measured WITHOUT the carriage (hidden.cage): its orbit is not the
      * plate's motion, and pricing the plate off a swept circle refused the carriage
      * carrier on every orbital dial — then shipped the carriage frozen into the bank.
@@ -2270,7 +2287,7 @@ class Component extends DCLogic {
     const m3 = { frames: B, fps, unionPx: 0, bboxW: 0, bboxH: 0, otherB: 0, hasCage: !!M.cageAt, orbital: !!M.orbital };
     // the plate ships under its value rows and wheels, so it is walked with the sealed dial (D43 P5d.3)
     const rowsOff = compRows.length || wheelRows.length;
-    const pxs = this.measureFrames3((f) => this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined), m3);
+    const pxs = this.measureFrames3((f) => this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, liveWords: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined), m3);
     if (m3.hasCage) {
       const cb = this.measureCarriage3(gt, m3.frames);
       if (cb) { m3.carriageW = cb[0]; m3.carriageH = cb[1]; }
@@ -2384,8 +2401,35 @@ class Component extends DCLogic {
    * kind of element, one kind of pane). r is the hand's view model (renderVals0's handRows):
    * its handlers take an event, so each kit row hands them one. Sections: what it shows, where
    * it stands, how it moves, how it looks, and its artwork. */
+  /* The hand generator's Shape fold (hand-gen, docs/specs/hand-gen-design.md): the numbers a
+   * Generated hand is drawn from, each shown at the value the engine draws when it is unset. */
+  setGen(id, patch) {
+    const hc = this.handComp(id) || {}, g = Object.assign({}, hc.gen || {}, patch);
+    Object.keys(g).forEach((k) => { if (g[k] == null || g[k] === '') delete g[k]; });
+    this.setHand(id, { gen: g });
+  }
+  genFields(hc, K, len, w) {
+    const { H, Rg, Sl, Ch, Nt } = K, E = WatchEngine, g = hc.gen || {}, id = hc.id, put = (k) => (v) => this.setGen(id, { [k]: +v });
+    const n = (v, d) => (v != null && v !== '' && isFinite(+v) ? +v : d), tipW = n(g.tipW, 0.4 * w), tail = n(g.tail, 0.16 * len), W = g.weight || null;
+    const F = [H('Shape'),
+      Rg('Tip width', +tipW.toFixed(1), 0.5, 30, 0.5, put('tipW'), tipW.toFixed(1) + 'px'),
+      Rg('Tail', +tail.toFixed(1), 0, 160, 1, put('tail'), tail ? tail.toFixed(0) + 'px' : 'none'),
+      Rg('Tail end width', +n(g.tailW, tipW).toFixed(1), 0.5, 30, 0.5, put('tailW'), n(g.tailW, tipW).toFixed(1) + 'px'),
+      Ch('Taper', g.straight ? 'straight' : 'pivot', [{ v: 'pivot', label: 'Widest at the pivot' }, { v: 'straight', label: 'One straight taper' }], (v) => this.setGen(id, { straight: v === 'straight' ? true : null })),
+      Rg('Round ends', n(g.round, 1), 0, 1, 0.05, put('round'), Math.round(n(g.round, 1) * 100) + '%'),
+      Rg('Hollow', n(g.hollow, 0), 0, E.GEN_HOLLOW_MAX, 0.05, (v) => this.setGen(id, { hollow: +v > 0 ? +v : null }), n(g.hollow, 0) ? Math.round(n(g.hollow, 0) * 100) + '%' : 'solid'),
+      Sl('Weight', W ? W.shape || 'round' : 'none', [{ v: 'none', label: 'None' }, ...Object.entries(E.GEN_WEIGHTS).map(([v, label]) => ({ v, label }))],
+        (v) => this.setGen(id, { weight: v === 'none' ? null : Object.assign({}, ((this.handComp(id) || {}).gen || {}).weight || {}, { shape: v }) }))];
+    if (W) {
+      const r = n(W.r, 1.6 * w), at = n(W.at, -tail), wNow = () => ((this.handComp(id) || {}).gen || {}).weight || {}, wput = (k) => (v) => this.setGen(id, { weight: Object.assign({}, wNow(), { [k]: +v }) });
+      F.push(Rg('Weight size', +r.toFixed(1), 0.5, 40, 0.5, wput('r'), r.toFixed(1) + 'px'),
+        Rg('Weight at', +at.toFixed(0), -160, 240, 1, wput('at'), at > 0 ? at.toFixed(0) + 'px toward the tip' : at < 0 ? (-at).toFixed(0) + 'px along the tail' : 'on the pivot'));
+    }
+    F.push(Nt('', 'Drawn in the editor into the same hand image the orb already turns: the numbers cost the orb nothing more than the hand\u2019s own size.'));
+    return F;
+  }
   handFields(r, K, hc) {
-    const { H, Rg, Sl, Ch, Nt, Tx, Fi, Cv, mk } = K, E = WatchEngine, ev = (f) => (v) => f({ target: { value: v } });
+    const { H, Rg, Sl, Ch, Nt, Tx, Fi, Cv, Co, mk } = K, E = WatchEngine, ev = (f) => (v) => f({ target: { value: v } });
     const opts = (list) => (list || []).map((o) => ({ v: o.v, label: o.label })), selOf = (list, d) => ((list || []).find((o) => o.sel) || { v: d }).v;
     const F = [];
     F.push(this.nameField(hc, r.defaultName, Tx));
@@ -2421,8 +2465,19 @@ class Component extends DCLogic {
       Nt('', r.isMarker ? 'How far from the arbour the indicator sits.' : 'Arbour to tip. An uploaded picture is fitted so its tip lands here.'));
     if (r.showWid) F.push(Rg(r.isMarker ? 'Size' : 'Width', r.widPx, 0.3, r.isMarker ? 30 : 24, 0.1, r.onWidPx, r.widPx + 'px'));
     if (!r.isMarker && !r.hasArt) F.push(Rg('Cap', r.capPx, 0, 16, 0.1, r.onCapPx, r.capPx ? r.capPx + 'px' : 'none'));
+    if (hc && hc.style === 'gen' && !r.hasArt) F.push(...this.genFields(hc, K, +r.lenPx || 100, +r.widPx || 6));
     F.push(Sl('Finish', selOf(r.finOpts, 'auto'), opts(r.finOpts), ev(r.onFinish)), Sl('Shading', selOf(r.shadeOpts, 'auto'), opts(r.shadeOpts), ev(r.onShade)),
       Sl('Lume', selOf(r.lumeOpts, 'auto'), opts(r.lumeOpts), ev(r.onLume)));
+    /* owner, 2026-11-21: a drawn hand in any colour, with an outline, or as its outline alone
+     * (Colour: None) -- Orb Studio's hands. A picture hand is its picture: neither applies. */
+    if (!r.hasArt && Co && hc) {
+      const ol = hc.outline || null, ow = ol ? +ol.width || 0 : 0;
+      F.push(Co('Colour', hc.color, (v) => this.setHand(hc.id, { color: E.isHex(v) || v === 'none' ? v : null }), 'Finish', undefined, { none: true }),
+        Rg('Outline', ow, 0, 12, 0.5, (v) => this.setHand(hc.id, { outline: +v > 0 ? Object.assign({}, ol || {}, { width: +v, color: (ol && ol.color) || '#000000' }) : null }), ow ? ow + 'px' : 'none'));
+      if (ow) F.push(Co('Outline colour', ol.color, (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { color: E.isHex(v) ? v : '#000000' }) }), 'Black'),
+        Ch('Outline sits', ol.at === 'out' ? 'out' : 'mid', [{ v: 'mid', label: 'On the edge' }, { v: 'out', label: 'Outside it' }], (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { at: v === 'out' ? 'out' : undefined }) })));
+      if (hc.color === 'none') F.push(Nt('', 'Colour None draws the hand as its outline alone, in the outline\u2019s colour (or a 1.5 px line in the finish with no outline).'));
+    }
     F.push(H('Artwork'), Fi('Picture', r.onArtFile, r.artLabel, 'image/png,image/svg+xml', r.onArtLib), Nt('', r.artNote));
     if (r.hasArt) {
       F.push(Cv('Pivot', r.artRef, 112, 96, r.onArtDown, r.onArtMove, 'Click or drag to set the pivot: the point the orb turns this hand about'),
@@ -2656,6 +2711,73 @@ class Component extends DCLogic {
     const buf = new Uint8Array(len); let at = 0; for (const p of parts) { buf.set(p, at); at += p.length; }
     return G.crc32(buf) >>> 0;
   }
+  /* The dial's words as rows (docs/specs/clock-text-design.md §4-5). A fixed set (weekday and
+   * month names, the day and the month as numbers) bakes each cell as one frame per value, cut to
+   * the box all its values share, at the place and through the lens compose draws them; the clock
+   * picks the frame when the value changes. Any other format bakes the glyphs it can write (a
+   * coverage font in the word's colour) and a label the clock writes its string into. */
+  textPass3(fc, pixOf) {
+    const E = WatchEngine, W = 466, C = 233;
+    const flares = ((fc.lay && fc.lay.flares) || []).filter((f) => f.icon === 'datetext' && f.host !== 'plate' && f.color !== 'none');
+    if (!flares.length) return null;
+    const K = (fc.inset || 1) * (fc.dynK || 1);
+    const lensed = (src) => { if (K === 1) return src; const c = document.createElement('canvas'); c.width = c.height = W; const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.translate(C, C); x.scale(K, K); x.translate(-C, -C); x.drawImage(src, 0, 0); return c; };
+    const out = { fonts: [], picks: [], labels: [] };
+    for (const f of flares) {
+      const P = E.dt.plan(f);
+      if (P.mode === 'fixed') {
+        const runs = E.dt.fixedMask(f, new Date(2026, 0, 1), 'static').runs;
+        for (let ri = 0; ri < runs.length; ri++) {
+          const cell = runs[ri].cell; if (!cell) continue;
+          const reads = cell.texts.map((_, v) => pixOf(lensed(fc.wordTile(f, { cell: ri, value: v }))));
+          let x0 = W, y0 = W, x1 = -1, y1 = -1;
+          reads.forEach((px) => { for (let p = 0; p < W * W; p++) if (px[p * 4 + 3]) { const x = p % W, y = (p / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } });
+          if (x1 < 0) continue;                                 // a cell that never draws anything (all blank)
+          const w = x1 - x0 + 1, h = y1 - y0 + 1;
+          const planes = reads.map((px) => { const o = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) o.set(px.subarray(((y0 + y) * W + x0) * 4, ((y0 + y) * W + x0 + w) * 4), y * w * 4); return { rgba: o, w, h }; });
+          out.picks.push({ x: x0, y: y0, w, h, planes, src: cell.src, digit: cell.digit, vmin: cell.vmin });
+        }
+      } else {
+        if (out.fonts.length >= 15) return { refuse: 'the dial\u2019s words need more than 15 type faces and sizes' };
+        const col = fc.wordColour(f), L = E.dt.label(f, K, col), F = L.F, fi = out.fonts.length;
+        // a glowing font's cells carry their colours (balanced like every plane); a plain one is coverage
+        const planes = F.cells.map((cell) => { if (!cell) return null; if (F.bpp === 3) return { rgba: this.wbPix(new Uint8Array(cell)), w: F.w, h: F.h };
+          const o = new Uint8Array(F.w * F.h * 4); for (let i = 0; i < cell.length; i++) { o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = 255; o[i * 4 + 3] = cell[i]; } return { rgba: o, w: F.w, h: F.h }; });
+        const c6 = /^#[0-9a-f]{6}$/i.test(col) ? col : '#ffffff', wb = this.wbPix(new Uint8Array([parseInt(c6.slice(1, 3), 16), parseInt(c6.slice(3, 5), 16), parseInt(c6.slice(5, 7), 16), 255]));   // balanced as every plane is
+        out.fonts.push({ w: F.w, h: F.h, space: F.space, track: F.track, colour: '#' + [wb[0], wb[1], wb[2]].map((v) => v.toString(16).padStart(2, '0')).join(''), planes, halo: F.halo | 0, colourCells: F.bpp === 3 });
+        if (L.x < 0 || L.y < 0 || L.x + L.w > W || L.y + L.h > W) return { refuse: 'the words \u201c' + f.id + '\u201d run off the glass: their widest line needs ' + L.w + ' px from x ' + L.x };
+        out.labels.push({ x: L.x, y: L.y, w: L.w, h: L.h, panel: { rgba: new Uint8Array(L.w * L.h * 4), w: L.w, h: L.h }, font: fi, pad: L.pad, halign: L.halign | 0, valign: L.valign | 0,
+          arc: L.arc, prog: P.prog, cs: P.cs === 'asis' ? 1 : P.cs === 'lower' ? 2 : 0 });
+      }
+    }
+    return out.picks.length || out.labels.length ? out : null;
+  }
+  /* A picture hand's plane, trimmed to what it shows. handSpriteAsset draws the whole upload at
+   * the scale its tip needs (a 1024 px square, mostly transparent round a hand in the middle,
+   * lands as a 300-400 px square), and every texel of a row is theme data the orb holds in
+   * PSRAM at 3 bytes. So the row ships only the visible texels (alpha > 0) at the size the hand
+   * is drawn, with a 1 px margin, and the pivot carried into the cropped plane -- the device
+   * turns a row about its own pivot column wherever it sits in the plane (orb_clock3.c
+   * fill_sprite), so the crop moves nothing on the glass. The pivot is kept inside the plane
+   * (the row door refuses one outside it), so a hand whose arbour lies off its ink keeps the
+   * strip between them. The design and the stage keep the whole picture. */
+  trimArt3(c, px, py) {
+    const w = c.width, h = c.height, d = c.getContext('2d').getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!d[(y * w + x) * 4 + 3]) continue;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (x1 < 0) return { c, w, h, px, py };            // no ink at all: the row's own refusal, not this trim's
+    const M = 1;
+    x0 = Math.max(0, Math.min(x0 - M, px)); y0 = Math.max(0, Math.min(y0 - M, py));
+    x1 = Math.min(w - 1, Math.max(x1 + M, px)); y1 = Math.min(h - 1, Math.max(y1 + M, py));
+    const tw = x1 - x0 + 1, th = y1 - y0 + 1;
+    if (tw === w && th === h) return { c, w, h, px, py };
+    const t = document.createElement('canvas'); t.width = tw; t.height = th;
+    t.getContext('2d').drawImage(c, -x0, -y0);      // a straight copy of the stored texels
+    return { c: t, w: tw, h: th, px: px - x0, py: py - y0 };
+  }
   /* The seated hands and their cast shadows as bake rows (sprite, pivot, place, drive), through
    * the face's lens. One builder for the export (t3bake) and the live plan price (livePlan4), so
    * the price is of the rows the bake ships. */
@@ -2672,10 +2794,13 @@ class Component extends DCLogic {
       if (ROLE[h.id] === undefined || !h.sp) continue;
       const mo = (this.handComp(h.id, Dm) || {}).motion;
       if (mo && (mo.path === 'slide-x' || mo.path === 'slide-y')) continue;   // a slide rides the pointer table
-      const w = Math.max(1, Math.round(h.sp.c.width * K)), hh = Math.max(1, Math.round(h.sp.c.height * K)), px = Math.round(h.sp.px * K), py = Math.round(h.sp.py * K);
-      const c = document.createElement('canvas'); c.width = w; c.height = hh;
+      let w = Math.max(1, Math.round(h.sp.c.width * K)), hh = Math.max(1, Math.round(h.sp.c.height * K)), px = Math.round(h.sp.px * K), py = Math.round(h.sp.py * K);
+      let c = document.createElement('canvas'); c.width = w; c.height = hh;
       if (K === 1) c.getContext('2d').drawImage(h.sp.c, 0, 0);
       else { const cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(h.sp.c, 0, 0, w, hh); }
+      // a picture hand, and a drawn hand the generator or an outline drew (hand-gen step 3), ship
+      // trimmed; today's drawn hands keep their planes, so their bakes keep their bytes
+      if (h.art || h.trim) { const t = this.trimArt3(c, px, py); c = t.c; w = t.w; hh = t.h; px = t.px; py = t.py; }
       oth += w * hh * 3;
       /* The id is the hand's name in depthOrder: without it the baker could not find a slot
        * hand in the author's stack, and Skeleton's hour rode its seconds pointer's rung. */
@@ -2704,7 +2829,7 @@ class Component extends DCLogic {
       if (sh.alpha > 0.01) {
         const sil = document.createElement('canvas'); sil.width = w; sil.height = hh;
         const sx = sil.getContext('2d'); sx.drawImage(c, 0, 0);
-        sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#000'; sx.fillRect(0, 0, w, hh);
+        sx.globalCompositeOperation = 'source-in'; sx.fillStyle = sh.color || '#000'; sx.fillRect(0, 0, w, hh);
         const mc = document.createElement('canvas'); mc.width = w + 2 * pd; mc.height = hh + 2 * pd;
         const mx = mc.getContext('2d'); mx.globalAlpha = sh.alpha;
         if (bl > 0.1) mx.filter = 'blur(' + (bl / 2).toFixed(2) + 'px)';
@@ -2748,7 +2873,7 @@ class Component extends DCLogic {
       const T = G.DELTA_TOL || 16, rects = [], walked = [];
       let canvas = null, first = null;
       for (let f = 0; f <= B; f++) {
-        const cur = f < B ? pixOf(this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined)) : first;
+        const cur = f < B ? pixOf(this.frameCanvas(f, { hands: 1, glass: 1, outer: 1, cage: 1, liveWords: 1, sealed: rowsOff ? 1 : 0 }, null, rowsOff ? onlyBase : undefined)) : first;
         if (f < B) walked.push(cur);
         if (!first) { first = cur; canvas = cur.slice(); }
         else {
@@ -3087,6 +3212,13 @@ class Component extends DCLogic {
      * and the hub's Theme card all paint this plane, and a theme without one reads
      * as an unfinished export rather than a smaller theme. Keyframe 0 at the
      * design pose, so this line cannot drift the serial the next fold computes. */
+    /* The dial's words (docs/specs/clock-text-design.md): the plate walked above carries their
+     * bands and a fixed set's literals (hidden.liveWords); what changes is rows the clock drives. */
+    {
+      const ct = this.textPass3(fc, pixOf);
+      if (ct && ct.refuse) { this.setState({ status: 'Not baked: ' + ct.refuse }); return; }
+      if (ct) opts.clockText = ct;
+    }
     opts.preview = { plane: this.previewPlane3(), x: 0, y: 0 };
     /* D39: the Sound tab's slots ride the same bake, at the head of the bank. */
     Object.assign(opts, this.sndBake());
@@ -3178,7 +3310,7 @@ class Component extends DCLogic {
       hour12: (v) => new Date(2026, 0, 1, v, 0, 0),
       hour24: (v) => new Date(2026, 0, 1, v, 0, 0)
     };
-    const base = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1 }, null, onlyBase));
+    const base = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1 }, null, onlyBase));
     const kids = {};
     plan.rows.forEach((r) => { if (r.hosted) (kids[r.hosted] = kids[r.hosted] || []).push(r.id); });
     // D43 P5e: no hand rides a comp tile any more — every hand is its own pointer row
@@ -3193,7 +3325,7 @@ class Component extends DCLogic {
       let bx = W, by = W, bx2 = -1, by2 = -1;
       const rends = [];
       for (let v = 0; v < r.count; v++) {
-        const px = pixOf(this.frameCanvas(0, { glass: 1, outer: 1 }, DATE3[r.src](v), only, ptrIds || []));
+        const px = pixOf(this.frameCanvas(0, { glass: 1, outer: 1, liveWords: 1 }, DATE3[r.src](v), only, ptrIds || []));
         rends.push(px);
         for (let p = 0, i = 0; p < PANEL; p++, i += 4) {
           if (px[i] !== base[i] || px[i + 1] !== base[i + 1] || px[i + 2] !== base[i + 2]) {
@@ -3402,8 +3534,8 @@ class Component extends DCLogic {
       } else {
       let hand, bare;
       try {
-        hand = pixOf(this.frameCanvas(0, { glass: 1, outer: 1 }, pose, [String(r.id)], null, 1));   // no cast shadow: the twin carries it
-        bare = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1 }, pose, [String(r.id)]));
+        hand = pixOf(this.frameCanvas(0, { glass: 1, outer: 1, liveWords: 1 }, pose, [String(r.id)], null, 1));   // no cast shadow: the twin carries it
+        bare = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1 }, pose, [String(r.id)]));
       } finally { if (fz) delete fz.freeze; }
       bx = W; by = W; let bx2 = -1, by2 = -1;
       for (let p = 0, i = 0; p < PANEL; p++, i += 4) {
@@ -3472,7 +3604,7 @@ class Component extends DCLogic {
           const sil = document.createElement('canvas'); sil.width = w; sil.height = h;
           const ix = sil.getContext('2d');
           ix.putImageData(new ImageData(new Uint8ClampedArray(o.buffer, 0, o.length), w, h), 0, 0);
-          ix.globalCompositeOperation = 'source-in'; ix.fillStyle = '#000'; ix.fillRect(0, 0, w, h);
+          ix.globalCompositeOperation = 'source-in'; ix.fillStyle = sh.color || '#000'; ix.fillRect(0, 0, w, h);
           const tw = w + 2 * pd, th = h + 2 * pd, tx0 = bx - pd + dx, ty0 = by - pd + dy;
           const tc = document.createElement('canvas'); tc.width = tw; tc.height = th;
           const txc = tc.getContext('2d'); txc.globalAlpha = sh.alpha;
@@ -3498,7 +3630,7 @@ class Component extends DCLogic {
    * window.__ORB_APP) and a schema this editor reads. Art rides along unless the author
    * leaves it out or the file would pass the orb's upload cap, when it goes without and
    * says so. The OS keeps the bytes and never reads them. */
-  DESIGN_SCHEMA = 2;
+  DESIGN_SCHEMA = 3;
   /* Compatibility (owner ruling, 2026-11-02, option b): a breaking change to the design
    * document bumps DESIGN_SCHEMA and adds ONE pure step here, DESIGN_MIGRATE[n](doc) -> the
    * same watch as schema n+1, so every theme ever baked stays editable. Steps are never
@@ -3508,7 +3640,15 @@ class Component extends DCLogic {
    * L0 step 3 (l0-hub-3-clock) is the first such change: an uploaded sound stops being a list
    * of samples in the design and becomes the owner's own file, §3.1's WAV data URL, so the
    * site's file, a download and the voice bank are one sound with no second encode. */
-  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles };
+  /* hand-gen (owner, 2026-11-21; docs/specs/hand-gen-design.md): schema 3 holds a drawn hand's
+   * own colour, outline and generated shape. A schema-2 design means the same watch unchanged,
+   * so its step is the identity; the schema moves so that an older editor refuses a design that
+   * carries them instead of drawing its template hands in their place.
+   * Schema 3 is OPEN (greg, 2026-11-22): this round's additions (hand generator, band, text) all
+   * land in it, no schema-3 fixture is saved and this step is not frozen until the round is in
+   * (docs/specs/hand-gen-design.md, "Schema 3 stays open"); nothing of schema 3 is released. */
+  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen };
+  static migrateHandGen(doc) { return JSON.parse(JSON.stringify(doc)); }
   /* The ONE 1 → 2 step, shared by the class's session and the hub's host (clock-host.js
    * registers this very function as its app.migrate): every upload entry becomes what soundWrite
    * writes — its samples encoded ONCE into the entry's own file, and no inline pcm left behind.
@@ -3923,6 +4063,23 @@ class Component extends DCLogic {
         if (sel.icon === 'datetext') {
           selFields.push(Tx('Format', sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
           Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
+          // clock-text: along a line or round the dial, and how the orb gets the words
+          selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          // a glow baked into the words' images (clock-text ruling 5): colour, softness, strength
+          {
+            const gw = sel.glow || null, putG = (patch) => this.setComp(sel.id, { glow: patch === null ? undefined : Object.assign({ color: (gw && gw.color) || '#fff6c8', blur: (gw && gw.blur) || 3 }, gw || {}, patch) });
+            selFields.push(Co('Glow', gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), 'None', null, { none: true, noAuto: true }));
+            if (gw) selFields.push(Rg('Glow softness', +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), (+gw.blur || 3) + ' px'),
+              Rg('Glow strength', gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+              Nt('', 'Baked into the words\u2019 images: the orb draws no glow, the images are larger (see the bake\u2019s size).'));
+          }
+          {
+            const P = E.dt.plan(Object.assign({}, sel));
+            const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
+            selFields.push(Nt('', P.mode === 'fixed'
+              ? 'Baked as ' + n + ' small images, one per value (numbers by digit); the orb shows the right one when the day changes.'
+              : 'Written by the orb from its own glyphs when the line changes' + (P.secs ? ' (every second)' : P.time ? ' (every minute)' : ' (once a day)') + '; letters outside A-Z, a-z, 0-9 and common punctuation show as ?.'));
+          }
           selFields.push(K.Rd('Preview', E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt('Tokens', 'YYYY YY · MMMM MMM MM M · DD D Do · DDDD DDD (day of year) · dddd ddd dd · d E (weekday no.) · WW W (ISO week) · Q · strftime: %Y %y %B %b %m %d %-d %e %j %A %a %u %V %U · [text] stays literal'));
         }
         if (sel.icon === 'text' || sel.icon === 'arctext' || sel.icon === 'datetext') {
@@ -4085,18 +4242,20 @@ class Component extends DCLogic {
       }
       if (sel.type === 'flare') {
         selFields.push(Co(sel.icon === 'arctext' ? 'Colour' : 'Foreground', sel.color, set('color'), sel.style === 'applied' ? 'Metal' : 'Dial ink', null, { none: true }));
-        if (sel.icon !== 'arctext') {
-          selFields.push(Co('Background', sel.bg || 'none', (v) => this.setComp(sel.id, { bg: v }), 'None', null, { none: true, noAuto: true }));
-          if (!sel.bg || sel.bg === 'none') selFields.push(Nt('', 'Pick a background colour to add a plate behind the icon; plate shape, size, offset and icon size appear here.'));
-          else {
-            if (sel.color !== 'none') R('Icon size', 'fgScale', 0.2, 2, 0.02, (v) => Math.round(v * 100) + '%', 1);
-            Cx('Plate', 'bgShape', [{ v: 'rect', label: 'Square' }, { v: 'rounded', label: 'Rounded' }, { v: 'pill', label: 'Pill' }, { v: 'circle', label: 'Circle' }], 'rect');
-            R('Plate width', 'bgW', 0.6, 8, 0.05, (v) => v.toFixed(2) + '×', 1.6);
-            R('Plate height', 'bgH', 0.4, 4, 0.05, (v) => v.toFixed(2) + '×', 1);
-            R('Plate offset ←→', 'bgX', -6, 6, 0.05, (v) => v.toFixed(2), 0);
-            R('Plate offset ↑↓', 'bgY', -4, 4, 0.05, (v) => v.toFixed(2), 0);
-          }
+        // words on a band (owner, 2026-11-21): straight words and icons keep their plate; curved
+        // words take a band bent along their arc. Corners in px, and a straight line's alignment
+        const arc = sel.icon === 'arctext', words = sel.icon === 'text' || sel.icon === 'datetext';
+        selFields.push(Co(arc ? 'Band' : 'Background', sel.bg || 'none', (v) => this.setComp(sel.id, { bg: v }), 'None', null, { none: true, noAuto: true }));
+        if (!sel.bg || sel.bg === 'none') selFields.push(Nt('', arc ? 'Pick a colour to lay a band behind the words, bent along their arc.' : 'Pick a background colour to add a plate behind the icon; plate shape, size, offset and icon size appear here.'));
+        else {
+          if (!arc && sel.color !== 'none') R('Icon size', 'fgScale', 0.2, 2, 0.02, (v) => Math.round(v * 100) + '%', 1);
+          if (!arc) Cx('Plate', 'bgShape', [{ v: 'rect', label: 'Square' }, { v: 'rounded', label: 'Rounded' }, { v: 'pill', label: 'Pill' }, { v: 'circle', label: 'Circle' }], 'rect');
+          R(arc ? 'Band margin' : 'Plate width', 'bgW', 0.6, 8, 0.05, (v) => v.toFixed(2) + '×', 1.6);
+          R(arc ? 'Band height' : 'Plate height', 'bgH', 0.4, 4, 0.05, (v) => v.toFixed(2) + '×', 1);
+          if (sel.bgShape !== 'circle' || arc) R('Corners', 'bgR', 0, 40, 0.5, (v) => (v ? v + 'px' : 'square'), 0);
+          if (!arc) { R('Plate offset ←→', 'bgX', -6, 6, 0.05, (v) => v.toFixed(2), 0); R('Plate offset ↑↓', 'bgY', -4, 4, 0.05, (v) => v.toFixed(2), 0); }
         }
+        if (words) Cx('Align', 'align', [{ v: 'start', label: 'Start' }, { v: 'centre', label: 'Centre' }, { v: 'end', label: 'End' }], 'centre');
         R('Height', 'height', -2, 3, 0.05, (v) => (v < 0 ? 'sunk ' + (-v).toFixed(2) : v === 0 ? 'flush' : 'raised ' + v.toFixed(2)), 0);
         R('Opacity', 'opacity', 0.1, 1, 0.05, (v) => Math.round(v * 100) + '%', 1);
       }
@@ -4134,6 +4293,23 @@ class Component extends DCLogic {
         {
           selFields.push(Tx('Format', sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
           Cx('Case', 'fcase', [{ v: 'upper', label: 'UPPER' }, { v: 'asis', label: 'As written' }, { v: 'lower', label: 'lower' }], 'upper');
+          // clock-text: along a line or round the dial, and how the orb gets the words
+          selFields.push(Ch('Line', sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: 'Straight' }, { v: 'arc', label: 'Round the dial' }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
+          // a glow baked into the words' images (clock-text ruling 5): colour, softness, strength
+          {
+            const gw = sel.glow || null, putG = (patch) => this.setComp(sel.id, { glow: patch === null ? undefined : Object.assign({ color: (gw && gw.color) || '#fff6c8', blur: (gw && gw.blur) || 3 }, gw || {}, patch) });
+            selFields.push(Co('Glow', gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), 'None', null, { none: true, noAuto: true }));
+            if (gw) selFields.push(Rg('Glow softness', +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), (+gw.blur || 3) + ' px'),
+              Rg('Glow strength', gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+              Nt('', 'Baked into the words\u2019 images: the orb draws no glow, the images are larger (see the bake\u2019s size).'));
+          }
+          {
+            const P = E.dt.plan(Object.assign({}, sel));
+            const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
+            selFields.push(Nt('', P.mode === 'fixed'
+              ? 'Baked as ' + n + ' small images, one per value (numbers by digit); the orb shows the right one when the day changes.'
+              : 'Written by the orb from its own glyphs when the line changes' + (P.secs ? ' (every second)' : P.time ? ' (every minute)' : ' (once a day)') + '; letters outside A-Z, a-z, 0-9 and common punctuation show as ?.'));
+          }
           selFields.push(K.Rd('Preview', E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'));
           selFields.push(Nt('Tokens', 'YYYY YY · MMMM MMM MM M · DD D Do · DDDD DDD (day of year) · dddd ddd dd · d E (weekday no.) · WW W (ISO week) · Q · strftime: %Y %y %B %b %m %d %-d %e %j %A %a %u %V %U · [text] stays literal'));
         }
@@ -4389,6 +4565,8 @@ class Component extends DCLogic {
         Rg('Distance', +c0.shDist, 0, 3, 0.05, cf('shDist'), (+c0.shDist).toFixed(2) + '×'),
         Rg('Softness', +c0.shBlur, 0, 3, 0.05, cf('shBlur'), (+c0.shBlur).toFixed(2) + '×'),
         Rg('Opacity', +c0.shOp, 0, 2, 0.05, cf('shOp'), Math.round(+c0.shOp * 100) + '%'),
+        // the dial's one shadow colour (owner, 2026-11-21): the same twin rows, recoloured
+        K.Co('Colour', c0.shColor, (v) => this.setCfg('shColor', E.isHex(v) ? v : undefined), 'Black'),
         H('Defaults'), Ch('Shading', D.handShade || '3d', [{ v: '3d', label: '3D · bevelled' }, { v: 'flat', label: 'Flat' }], (v) => this.upd((d) => { d.handShade = v; })), Co('Lume', D.handLume, (v) => this.upd((d) => { d.handLume = v; }), 'None'), Sl('Seconds style', D.secStyle || 'classic', opt(E.SEC_STYLES), (v) => this.upd((d) => { d.secStyle = v; })), Sl('Finish', s.handFinish, [{ v: 'auto', label: 'Preset · ' + E.HAND_FINISHES[PR.handFinish] }, ...opt(E.HAND_FINISHES)], (v) => this.setState({ handFinish: v })));
     }
     if (ready && s.tab === 'move') {
@@ -4523,6 +4701,21 @@ class Component extends DCLogic {
       fields.push(H('Case metal'), Ch('Metal', s.caseMetal, ['auto', 'brass', 'copper', 'gunmetal', 'steel', 'rose', 'green'].map((id) => ({ v: id, label: id === 'auto' ? 'Match movement' : cap(id) })), (v) => this.setState({ caseMetal: v })));
       // every bezel and the enamel insert take an insert colour; black unless the design says
       if (E.BEZEL[s.caseStyle] || s.caseStyle === 'insert') { const D2 = this.design() || {}; fields.push(H('Bezel insert'), Co('Insert colour', D2.bezelInk, (v) => this.upd((d) => { d.bezelInk = v; }), 'Black')); }
+      /* Bench prototypes 2 and 3 (docs/specs/clock-bench-prototypes.md): in the glass the orb
+       * already draws over everything, screen lines and a photo's glare. A dial with no glass and
+       * no case gains the glass row for them, which is per-frame work the bench measures. */
+      {
+        const D3 = this.design() || {}, crt = D3.crt || null, gl = D3.glare || null, putC = (p) => this.upd((d) => { d.crt = p === null ? undefined : Object.assign({ strength: 0.35, spacing: 3, weight: 1 }, d.crt || {}, p); });
+        const putG = (p) => this.upd((d) => { d.glare = p === null ? undefined : Object.assign({ mode: 'light' }, d.glare || {}, p); });
+        fields.push(H('In the glass'), Ch('Screen lines', crt ? 'on' : 'off', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'CRT lines' }], (v) => putC(v === 'on' ? {} : null)));
+        if (crt) fields.push(Rg('Line strength', +crt.strength, 0, 1, 0.05, (v) => putC({ strength: +v }), Math.round(+crt.strength * 100) + '%'),
+          Rg('Line spacing', +crt.spacing, 2, 8, 1, (v) => putC({ spacing: +v }), crt.spacing + ' px'), Rg('Line weight', +crt.weight, 0.5, 3, 0.5, (v) => putC({ weight: +v }), crt.weight + ' px'));
+        fields.push(Fi('Glare photo', (e) => { const file = e.target.files && e.target.files[0]; if (!file) return; this.pickArt(file, 'glare', (id) => putG({ art: id })); }, gl && gl.art ? (E.assetReady(gl.art) ? 'loaded' : 'missing') : '', 'image/png,image/jpeg'));
+        if (gl && gl.art) fields.push(Ch('Glare', gl.mode === 'asis' ? 'asis' : 'light', [{ v: 'light', label: 'Light only' }, { v: 'asis', label: 'As it is' }], (v) => putG({ mode: v })),
+          Rg('Glare strength', gl.opacity == null ? 0.5 : +gl.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gl.opacity == null ? 0.5 : +gl.opacity) * 100) + '%'),
+          mk({ label: ' ', isChips: true, opts: [{ label: 'Remove the glare', bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => putG(null) }] }));
+        if ((crt || gl) && s.glassStyle === 'none' && s.caseStyle === 'none') fields.push(Nt('', 'This dial has no glass or case: the lines and the glare add the glass row the orb draws over everything every frame.'));
+      }
       /* The opening is only authorable under "no case": every other style owns its own rim
        * geometry, and a slider that changed nothing (or fought the bezel) would be a lie.
        * Under "none" it is a measurement the author declares about the hardware, and it
@@ -4567,7 +4760,7 @@ class Component extends DCLogic {
       seamText: s.seam, status: s.status,
       isDial: s.tab === 'dial', isComps: s.tab === 'comps', isHands: s.tab === 'hands', isMove: s.tab === 'move', isCase: s.tab === 'case', isExport: s.tab === 'export',
       fields, noSel: !sel,
-      resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
+      resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.color; delete hc.outline; delete hc.gen; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
       dials: (ready ? Object.keys(E.PRESETS) : []).map((id) => ({
         ...on(id === s.dial), ref: this.cb('dialEls', id, (i) => this.drawDialThumb(i)), id,
         // the start flow's tile hands its own canvas (§8.10)
@@ -4654,8 +4847,9 @@ class Component extends DCLogic {
           isSec: secHand,
           notSec: !secHand,
           // a seconds hand's shapes are the seconds list's; an indicator is a style, so it rides here too
-          secOpts: mark([{ v: 'auto', label: 'Hand set \u00b7 ' + ((E && E.SEC_STYLES[D.secStyle || 'classic']) || '') }, ...(ready ? opt(E.SEC_STYLES) : []), ...markerOpts], isMarker ? hc.style : hc.sec || 'auto'),
-          onSec: (e) => { const v = e.target.value; if (E.MARKERS[v] && v !== 'hand') this.setHand(id, { style: v }); else this.setHand(id, { sec: v, style: isMarker ? null : hc.style }); },
+          secOpts: mark([{ v: 'auto', label: 'Hand set \u00b7 ' + ((E && E.SEC_STYLES[D.secStyle || 'classic']) || '') }, ...(ready ? opt(E.SEC_STYLES) : []), { v: 'gen', label: 'Generated' }, ...markerOpts], isMarker || hc.style === 'gen' ? hc.style : hc.sec || 'auto'),
+          // a seconds hand drawn from numbers is the Generated style, as on any hand (hand-gen)
+          onSec: (e) => { const v = e.target.value; if (v === 'gen' || (E.MARKERS[v] && v !== 'hand')) this.setHand(id, { style: v }); else this.setHand(id, { sec: v, style: isMarker || hc.style === 'gen' ? null : hc.style }); },
           ...this.motionProps(id, hc, E.DRIVE_DOM && E.DRIVE_DOM[k] ? k : null, ready, mark),
           lumeOpts: mark([{ v: 'auto', label: 'Hand set \u00b7 ' + (D.handLume && D.handLume !== 'none' ? 'lume' : 'no lume') }, { v: 'none', label: 'No lume' }, { v: '#cfe8b0', label: 'Lume · green' }, { v: '#e8d6a0', label: 'Lume · old radium' }, { v: '#9fd8ff', label: 'Lume · blue' }, { v: '#f4f1e6', label: 'Lume · white' }, { v: '#ff9a3c', label: 'Lume · orange' }, { v: '#ff7bd5', label: 'Lume · pink' }], hc.lume || 'auto'),
           onLume: (e) => this.setHand(id, { lume: e.target.value }),

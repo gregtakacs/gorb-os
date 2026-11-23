@@ -222,18 +222,16 @@ An app moves into this repo unchanged:
    `orbsdk.py`, writes the shelf ones into `tools/orb-manager/apps/`, and the hub
    compiles them in.
 4. Commit the directory and the container.
-5. **Reserve its slug on orb-studio.net before it ships.** The site hands a slug to the first
-   outside developer whose release of it is approved, and holds it for anyone with a release
-   of it pending (orb-studio.net ruling 44). A shelf app's slug is protected only once it is in
-   the site's reserved list, `RESERVED_SLUGS` in orb-studio.net `src/lib/slug-claims.ts`, or once
-   a gorb-os release carrying it has been loaded there. Add the slug to that list in the same
-   change that adds `"shelf": true`; otherwise someone could claim the name first, and the
-   site's shelf loader would then refuse the whole orb-web load until the clash is resolved.
+5. **Claim its slug on the site before it ships.** The shelf apps are ordinary apps owned by
+   the owner's developer account (orb-studio.net rulings 45 and 57): claim the new slug on the
+   site's `/dev` with that account — a first upload claims it — and from then on every release
+   whose `apps/<slug>/version.txt` went up publishes it through the CI door (RELEASING.md,
+   "Publishing the shelf apps to the site"). A developer token publishes apps, it cannot
+   create a slug, so an unclaimed name is refused at the door until someone claims it.
 
-Shelf apps are a transitional arrangement. They are meant to become ordinary apps, authored
-by the owner under a developer account and published, reviewed and versioned through the
-same door and rules as any other app (orb-studio.net ruling 45). Until then, step 5 is what keeps
-their names safe.
+The arrangement is no longer transitional in that sense: a shelf app is an ordinary app that
+the hub also carries built in. Its versions are reviewed by the site's rules like any app's,
+and its name is held by owning it on the site, not by a reserved list.
 
 `make_factory_apps.py --check` (part of `make check`) holds the committed containers
 to their sources. `--unreleased DIR` writes the `"shelf": false` apps to DIR for a
@@ -278,6 +276,32 @@ Update when the shelf holds another build of the orb's release.
 (`POST /api/v1/apps/install?id=<slug>`). You can also install from the dial's
 APPS page, or import the file in Orb Manager. Installing a code app reboots the orb,
 because modules load only at boot.
+
+The install request waits up to 3 s for the orb's first decision and answers with it.
+A refusal costs no erase: the slot and the card are left as they were.
+
+| Status | Body | Means |
+|---|---|---|
+| 200 | `{"state":"installing","stem":…,"checked":true}` | every check passed; the copy is starting |
+| 200 | `{"state":"installing","stem":…,"checked":false}` | no decision within the wait; the job runs on |
+| 200 | `{"state":"confirming","stem":…,"from":…,"to":…}` | an older version: the orb asks for a knob press to allow it |
+| 400 | `{"error":"id is missing or not a usable app name"}` | bad `id` |
+| 409 | `{"error":"a card job is already running"}` | the card worker is busy: wait and send it again |
+| 503 | `{"error":"the install queue is full"}` | the job queue is full: wait and send it again |
+| 403 | `signature` (+ `verdict`: `unsigned`, `damaged`, `tampered`) | the signature check refused it; `unsigned` installs with developer mode on |
+| 404 | `not_found` | no such app on the card, or no readable card |
+| 409 | `same_version` (+ `version`) | that exact build is already installed |
+| 422 | `bad_file` | the container failed the reader, its checksum or its settings table |
+| 500 | `install_failed` | any other refusal before the copy |
+| 503 | `no_app_storage`, `no_memory` | this board has no app storage, or ran out of memory for the check |
+| 507 | `no_room` | the app does not fit: size, slot, quota or the dial's cap |
+
+A refusal body is `{"error":"<code>","stem":"<stem>","detail":"<sentence>"}`, where
+`detail` is the sentence the orb shows. The outcome of a knob ask, and anything that
+fails after the copy starts, is read from the apps list's `try_stem`, `try_why` and
+`try_error` (`downgrade_not_confirmed`, `confirm_busy`, `no_room`, `flash`, or any code
+above). Firmware before this change answers every install with
+`{"state":"installing","stem":…}` and reports every refusal there.
 
 An app is installed or it is not. There is no off switch. Uninstall erases the
 slot along with every setting, secret, grant and fault record the app had, and

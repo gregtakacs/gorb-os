@@ -2,7 +2,7 @@ package main
 
 // H1b ruling 32: the hub's own editor door. `/editor/hub/<slug>/<file>` serves the region
 // inside the `.orbapp` this hub's app library holds, and it is the door Import from
-// orb-studio.net bakes with — an import cannot be made to wait for an orb that runs the app.
+// a design site bakes with — an import cannot be made to wait for an orb that runs the app.
 //
 // What these tests are mostly about is what this door must NOT do: no address is checked,
 // no ledger is read, no dial is opened. The hub here is built with no orbfake at all, with
@@ -300,10 +300,12 @@ func TestHubEditorLetsGoWhenTheFileChanges(t *testing.T) {
 	}
 }
 
-// A shelf theme that came from a site wears its origin record on its /api/library row, so a
-// listing with no orb in hand can still say where a theme came from. A theme the hub never
-// imported carries no key at all, and a sidecar is never a row or a refusal.
-func TestLibraryOriginOnThemeRows(t *testing.T) {
+// SA1 step 3: /api/library describes the shelf and nothing else. A theme row carries no origin
+// record — the hub keeps no provenance for a theme it holds — and the payload carries no key for
+// a linked site. A `<stem>.orbtheme.origin.json` left on the shelf by an older hub is neither a
+// row nor a refusal: the listing ignores it, which is what lets a theme keep working while the
+// file rots.
+func TestLibraryCarriesNoOriginRowsAndNoSiteField(t *testing.T) {
 	root := t.TempDir()
 	themes := filepath.Join(root, "themes")
 	if err := os.MkdirAll(themes, 0o755); err != nil {
@@ -322,9 +324,9 @@ func TestLibraryOriginOnThemeRows(t *testing.T) {
 	imported := put("tourbillon.orbtheme", orbfake.Container("Tourbillon"))
 	put("aurora.orbtheme", orbfake.Container("Aurora"))
 	cloneFixture(t, filepath.Join(root, "apps"), "sentinel")
-	if err := writeThemeOrigin(imported, &ThemeOrigin{
-		Site: "https://orb-studio.net", DesignID: siteDesignID, Version: 9, ImportedAt: 1730000000000,
-	}); err != nil {
+	// The provenance sidecar an older hub wrote when this theme arrived over a link.
+	legacy := imported + ".origin.json"
+	if err := os.WriteFile(legacy, []byte(`{"site":"https://bench.example","designId":"1","version":9}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -337,6 +339,7 @@ func TestLibraryOriginOnThemeRows(t *testing.T) {
 		Data struct {
 			Apps    []map[string]any `json:"apps"`
 			Themes  []map[string]any `json:"themes"`
+			Site    *string          `json:"site"`
 			Refused []struct {
 				File string `json:"file"`
 			} `json:"refused"`
@@ -352,20 +355,13 @@ func TestLibraryOriginOnThemeRows(t *testing.T) {
 	if len(byName) != 2 {
 		t.Fatalf("themes = %v, want two rows and no sidecar among them", env.Data.Themes)
 	}
-	o, ok := byName["tourbillon.orbtheme"]["origin"].(map[string]any)
-	if !ok {
-		t.Fatalf("the imported row = %v, want an origin object", byName["tourbillon.orbtheme"])
-	}
-	if o["site"] != "https://orb-studio.net" || o["designId"] != siteDesignID || o["version"] != float64(9) {
-		t.Errorf("origin = %v, want the site, the design id and the version imported", o)
-	}
-	if at, isNum := o["importedAt"].(float64); !isNum || at == 0 {
-		t.Errorf("origin = %v, want when it arrived", o)
-	}
-	if raw, bad := byName["aurora.orbtheme"]["origin"]; bad {
-		t.Errorf("a theme the hub never imported carries %v, want no origin key", raw)
+	if env.Data.Site != nil {
+		t.Errorf("the payload carries a link = %q, want no link key at all", *env.Data.Site)
 	}
 	for _, th := range env.Data.Themes {
+		if raw, bad := th["origin"]; bad {
+			t.Errorf("the theme row %v carries %v; the hub keeps no theme provenance", th["file"], raw)
+		}
 		if strings.Contains(th["file"].(string), ".origin.json") {
 			t.Errorf("a sidecar was listed as a theme: %v", th)
 		}
@@ -375,12 +371,15 @@ func TestLibraryOriginOnThemeRows(t *testing.T) {
 	}
 	for _, app := range env.Data.Apps {
 		if raw, bad := app["origin"]; bad {
-			t.Errorf("the app row %v carries %v; an origin is a theme's record", app["file"], raw)
+			t.Errorf("the app row %v carries %v; an origin is nothing the hub records", app["file"], raw)
 		}
 	}
 	for _, r := range env.Data.Refused {
 		if strings.Contains(r.File, ".origin.json") {
 			t.Errorf("a sidecar was refused: %s", r.File)
 		}
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Error("a listing wrote to the shelf:", err)
 	}
 }

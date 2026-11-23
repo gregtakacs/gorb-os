@@ -37,6 +37,8 @@ import json, os, sys, time, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import orb_bind
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench"))
+import orbsign
 
 _CFG = orb_bind.load()          # refuses while this clone is unbound
 IP = orb_bind.gate_ip(_CFG, sys.argv[1] if len(sys.argv) > 1 else None)
@@ -125,8 +127,14 @@ while time.time() - t0 < SECS:
     if dimmed_at and woke_at is None and WAKE_AFTER \
             and time.time() - dimmed_at >= WAKE_AFTER:
         note("injecting one detent over HTTP (?turn=1)")
-        with urllib.request.urlopen(BASE + "/api/v1/screen?turn=1", timeout=8):
-            pass
+        try:
+            st, raw, _h = orbsign.request(IP, "GET", "/api/v1/screen?turn=1", timeout=8)
+        except orbsign.NotPaired as e:
+            sys.stderr.write("%s\n" % e)          # the watch is open routes; the wake is not
+            sys.exit(2)
+        if st != 200:
+            raise RuntimeError("/api/v1/screen?turn=1 answered %d: %s"
+                               % (st, raw[:60].decode("utf-8", "replace")))
     time.sleep(EVERY)
 
 if dimmed_at is None:

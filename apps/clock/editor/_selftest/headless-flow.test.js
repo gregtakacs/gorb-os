@@ -313,6 +313,24 @@ const stepOf = (it) => it.stepNow()[0];
     V().dials.find((x) => /Triple calendar/.test(x.name)).pick();
     ok(it.state.caseStyle === 'polished' && it.state.glassStyle === 'domed' && +it.cfg().glow > 0 && +it.cfg().outerLight > 0, 'and the next template comes with its own case, glass and light', JSON.stringify([it.state.caseStyle, it.state.glassStyle, it.cfg().glow, it.cfg().outerLight]));
   }
+  // hand-gen (owner, 2026-11-21): a Generated hand's Shape fold reaches every number, each row sets it
+  {
+    const it = mount('modern'), h = it.design().comps.find((c) => c.type === 'hand' && c.shows === 'hour');
+    it.setHand(h.id, { style: 'gen' });
+    const rows = [], K = { H: (l) => rows.push({ head: l }), Nt: () => ({}), Rg: (l, v, a, b, st, on) => ({ l, v, on }), Sl: (l, v, o, on) => ({ l, v, on }), Ch: (l, v, o, on) => ({ l, v, on }) };
+    const F = it.genFields(it.handComp(h.id), K, 120, 8).filter((f) => f && f.l), by = (l) => F.find((f) => f.l === l);
+    ok(['Tip width', 'Tail', 'Tail end width', 'Taper', 'Round ends', 'Hollow', 'Weight'].every((l) => by(l)), 'the Shape fold offers every number of a generated hand', F.map((f) => f.l).join(','));
+    by('Tail').on(40); by('Taper').on('straight'); by('Hollow').on(0.5); by('Weight').on('diamond');
+    const F2 = it.genFields(it.handComp(h.id), K, 120, 8).filter((f) => f && f.l), by2 = (l) => F2.find((f) => f.l === l);
+    by2('Weight at').on(90); by2('Weight size').on(7);
+    const g = it.handComp(h.id).gen;
+    ok(g.tail === 40 && g.straight === true && g.hollow === 0.5 && g.weight.shape === 'diamond' && g.weight.at === 90 && g.weight.r === 7,
+      'and each row sets its number on the hand', JSON.stringify(g));
+    by2('Weight').on('none'); by2('Hollow').on(0); by2('Taper').on('pivot');
+    const g2 = it.handComp(h.id).gen;
+    ok(!('weight' in g2) && !('hollow' in g2) && !('straight' in g2) && g2.tail === 40, 'and taking one back leaves no field behind', JSON.stringify(g2));
+    ok(E.canonDesign(JSON.parse(JSON.stringify(it.design()))).comps.find((c) => c.id === h.id).gen.tail === 40, 'what the pane wrote survives canon');
+  }
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })();

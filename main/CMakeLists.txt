@@ -3,8 +3,24 @@ idf_component_register(
         "main.c"
         "app/orb_app.c"
 
+        # K1 (docs/signing.md): the image-integrity verdict core (orb_sig.c), the
+        # semver-lite comparator behind its version rule (orb_version.c), and the
+        # generated trusted-key list (orb_trusted_keys.c — regenerate with
+        # `make trusted-keys`; committed as an empty list until M0 ships).
+        "sign/orb_sig.c"
+        "sign/orb_version.c"
+        "sign/orb_trusted_keys.c"
+        # K1-2: the NVS downgrade log behind the knob confirm card, and the
+        # ask itself — the pure state machine (host-tested by
+        # tools/host_confirm_test.py) plus its FreeRTOS glue.
+        "sign/orb_sigstore.c"
+        "app/orb_confirm_core.c"
+        "app/orb_confirm.c"
 
         "app/orb_app_install.c"
+        # K1-3: the slot seal — pack/parse and the boot's load rule, pure C so
+        # tools/host_app_seal_test.py compiles this exact file on the host.
+        "app/orb_app_seal.c"
         "app/orb_app_manifest.c"
         "app/orb_app_scan.c"
         # P7.2: the wasm3 behaviour module. Own TU because it is the only file in the
@@ -16,6 +32,9 @@ idf_component_register(
         "app/orb_ui.c"
         "app/orb_carousel.c"
         "app/orb_map_credit.c"
+        # K1-4: the DEV badge of developer mode - top-layer pill, boot-gated on the
+        # sigstore's flag, its box claimed in the keep-out registry.
+        "app/orb_dev_badge.c"
         "app/orb_jobs.c"
         # §43: the HTTPS service a wasm app fetches through (the flight feed's gate
         # and TLS discipline, with no idea what a flight is) and the per-app
@@ -32,6 +51,8 @@ idf_component_register(
         # host-tested by tools/host_wake_test.py, driven by the thin entry in orb_svc.c.
         "app/orb_wake.c"
         "display/display.c"
+        "display/orb_frames_core.c"  # /api/v1/debug/frames, pure (tools/host_frames_test.py)
+        "display/orb_frames.c"       # its window: PSRAM samples, the stamp/close handoff
         # C2 (theme-delta plan §6.2): the boot/install overlay — the one painter
         # that runs with LVGL unarmed, on esp_lcd_panel_draw_bitmap alone.
         "display/orb_boot_overlay.c"
@@ -108,6 +129,11 @@ idf_component_register(
         # manifest reader's harness, which no other main/ TU makes possible.
         "assets/orb_assets.c"
         "assets/orb_ui_icons.c"
+        # k2-1: SHA-256, HMAC-SHA256, X25519 and the hex/constant-time helpers, as portable C
+        # with no ESP-IDF and no mbedTLS in sight — the same file tools/host_crypto_test.py
+        # builds on host gcc, so the vectors are run against the code that ships (design §1).
+        "net/orb_crypto.c"
+        "net/orb_auth.c"
         "net/orb_net.c"
         "net/orb_https.c"
         "setup/setup_view.c"
@@ -151,6 +177,8 @@ idf_component_register(
         "sd/orb_sd.c"
         "sd/orb_sd_dma.c"     # the card's own DMA arena (heap_caps wraps below)
         "sd/orb_files.c"
+        "sd/orb_sdw_core.c"   # sdw: the setup erase card + boot plan, pure (tools/host_sdw_test.py)
+        "sd/orb_sdw.c"        # sdw: its NVS record, the boot step, the setup-boot glue
         # D38: the MTP file-share mode, in its own file because the SD layer it
         # borrows the card from is not its owner. MSC is out of the tree, not out
         # of the menu — see docs/history/usb-sd-msc-plan.md §13.1.
@@ -165,11 +193,15 @@ idf_component_register(
         "util/orb_panic.c"
         "util/orb_bigalloc.c"
         "util/orb_flash_read.c"
+        # Why the last software restart happened and the OTA door's last stage, kept in
+        # RTC memory across it and printed at boot (bench F8, 2026-11-19).
+        "util/orb_restart.c"
         "util/orb_layout_carry.c"
         "util/orb_io_window.c"
     INCLUDE_DIRS
         "."
         "app"
+        "sign"
         "display"
         "gfx"
         "stage"

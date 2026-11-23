@@ -167,3 +167,13 @@ the question on its own:
 
 `cmake -LA | grep ORB_VERSION` shows what a configure resolved. If that disagrees with
 `tools/orb_version.sh`, the cache is stale and the fix is `idf.py reconfigure`.
+
+## The release asset
+
+A published firmware release ships its bundle as the GitHub asset
+`orb-firmware-<version>.zip` — the stamped version from above, in the file name —
+alongside a `sha256sums.txt` that covers it. A hub installs a release by fetching that
+asset, checking the digest, and following the plans in the bundle's `flash.json`
+member; [docs/firmware-release-file.md](docs/firmware-release-file.md) is the reader's
+contract for all of it, and the stamp rules here are what make the asset's name and the
+`version` inside the file say the same thing.

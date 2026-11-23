@@ -11,6 +11,7 @@
 #   make sdk            write build/orb-sdk-<version>.tar.gz, the standalone app SDK
 #   make dist           the hub's release archives (unsigned), into tools/orb-manager/bin/dist/
 #   make web            the release's web file, into tools/orb-manager/bin/web/ (design §6.1)
+#   make runtimes       the release's runtimes file, into tools/orb-manager/bin/runtimes/ (SH1)
 #   make check-web      open the shipped editors in headless Chromium: needs Go, Chromium, minutes
 #   make check-pictures the studio kit's picture fitter in headless Chromium: needs Node, Chromium
 #   make check-svg-live  the SVG rules' live gate, in headless Chromium: needs Node, Chromium
@@ -22,7 +23,7 @@
 PYTHON ?= python3
 NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-gorb/bin/node 2>/dev/null)
 
-.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations rebake firmware apps hub sdk dist web
+.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-migrations trusted-keys trusted-keys-check vectors rebake firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -72,6 +73,20 @@ check-host:
 	done; rm -f /tmp/gorb-host-$$$$.log; exit $$fail
 	tools/orb_version.sh --self-test
 
+## trusted-keys: regenerate main/sign/orb_trusted_keys.c from the public halves of the
+## PEMs in keys/trusted/ (the firmware list and the hub's bundle must stay one file —
+## tools/host_sig_test.py fails on drift)
+trusted-keys:
+	$(PYTHON) tools/make_trusted_keys.py
+
+## trusted-keys-check: fail if the generated table is stale or keys/ is malformed
+trusted-keys-check:
+	$(PYTHON) tools/make_trusted_keys.py --check
+
+## vectors: regenerate the host_sig_test vectors under tests/fixtures/k1/
+vectors:
+	$(PYTHON) tools/host_sig_test.py --gen-vectors
+
 ## check-apps: the SDK matches the firmware, every app builds, the shelf is fresh, and no
 ## closed app's source is in the tree
 check-apps: check-closed
@@ -103,6 +118,14 @@ check-editor:
 	cd apps/clock/editor/_selftest && $(NODE) headless-test.js
 	@# the same clock suite under an explicit host description: kind "hub" must change nothing
 	cd apps/clock/editor/_selftest && GORB_HOST='{"kind":"hub"}' NODE_OPTIONS="--require=$(CURDIR)/tools/orb-manager/web/runtime/_selftest/gorb-host-preload.js" $(NODE) headless-test.js
+	@# the bake as the orb shows it, against the editor's own picture: the hosted editor bakes
+	@# through the migration runner, and the theme painted as the orb paints it must match the
+	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
+	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js
+	@# the clock's formatter written down: the vectors tools/host_clock_text_test.py holds the app to
+	cd apps/clock/editor/_selftest && $(NODE) make_text_vectors.js --check
+	@# the orb bench steps' designs (docs/specs/clock-text-design.md, clock-bench-prototypes.md)
+	cd apps/clock/editor/_selftest && $(NODE) make_bench_designs.js --check
 	@# the .orbtheme suite runs the Python baker as its reference: any python3 with pillow + numpy
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) headless-test.js
 	@# the browser baker's moving-row rules against theme_schema's and the shipped orb_clock3.c (32 rows, picked frames)
@@ -207,3 +230,6 @@ dist:
 
 web:
 	$(MAKE) -C tools/orb-manager web
+
+runtimes:
+	$(MAKE) -C tools/orb-manager runtimes

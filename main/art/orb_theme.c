@@ -4653,6 +4653,54 @@ esp_err_t orb_theme_upload_data(orb_theme_up_t *u, const void *buf, size_t n)
     return ESP_OK;
 }
 
+/* Byte-for-byte compare two card files: the app door's F3 comparison
+ * (app_upload_bytes_identical in orb_app_install.c), on the theme door. Sizes first
+ * (stat), then the bytes in chunks. Used only when the header identity tuple already
+ * matched, so "identical" here means the two files really are the same bytes — not
+ * merely the same name, geometry, pixels and serial. The tuple cannot see the
+ * header's bake stamps or the D43 P7 design an app carries after its banks, and
+ * only this comparison may call a re-upload unchanged.
+ *
+ * Returns true only when the two files are the same length AND every byte agrees.
+ * A stat/open/read failure is "different" (never identical — the door fails safe
+ * toward replacing or refusing, and a card read that died must not be filed as a
+ * quiet re-send). The two read buffers are one PSRAM block, not the httpd task's
+ * stack and not internal RAM (DIRAM is what F2 just won back). Each half is
+ * RD_BOUNCE_MIN, not the app door's 512 B: a theme runs to 8 MB, and rd_at sends a
+ * PSRAM read of RD_BOUNCE_MIN or more through the display tile as whole-sector
+ * multi-block reads, where a 512 B read into PSRAM is one bounced sector command at
+ * ~600 KB/s (§60.3) — 27 s of card lock for two full slots. Freed on every path. */
+enum { THEME_CMP_CHUNK = RD_BOUNCE_MIN };
+static bool theme_upload_bytes_identical(const char *path_new, const char *path_old)
+{
+    struct stat sn, so;
+    if (stat(path_new, &sn) != 0 || stat(path_old, &so) != 0)
+        return false;                              /* unreadable: not identical */
+    if (sn.st_size != so.st_size)
+        return false;                              /* different sizes are different */
+
+    const int f_new = open(path_new, O_RDONLY);
+    if (f_new < 0) return false;
+    const int f_old = open(path_old, O_RDONLY);
+    if (f_old < 0) { close(f_new); return false; }
+
+    uint8_t *buf = heap_caps_malloc(2 * THEME_CMP_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool same = (buf != NULL);                     /* no buffer: not identical */
+    size_t npos = 0, opos = 0;
+    while (same && npos < (size_t)sn.st_size) {
+        size_t want = (size_t)sn.st_size - npos;
+        if (want > THEME_CMP_CHUNK) want = THEME_CMP_CHUNK;
+        if (rd_at(f_new, &npos, buf, want) != (ssize_t)want) same = false;
+        else if (rd_at(f_old, &opos, buf + THEME_CMP_CHUNK, want) != (ssize_t)want) same = false;
+        else if (memcmp(buf, buf + THEME_CMP_CHUNK, want) != 0) same = false;
+    }
+    if (buf) heap_caps_free(buf);
+    close(f_new); close(f_old);
+    if (!same)
+        ESP_LOGI(TAG, "upload: \"%s\" shares its identity but not its bytes", path_old);
+    return same;
+}
+
 esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **why,
                                char *committed_id)
 {
@@ -4701,31 +4749,45 @@ esp_err_t orb_theme_upload_end(orb_theme_up_t **u, bool overwrite, const char **
     if (!r && !theme_file(id, final, sizeof final)) r = "the theme name is not one the card can hold";
 
     /* Duplicate policy (plan §5). If a file already sits at this id's path, compare
-     * the §6 identity tuple — geometry, pixels, and the install serial. Byte-identical
-     * is the same theme re-sent: succeed quietly and leave the file that is there
-     * (which the dial may already be drawing from flash), so a double-submit or a
-     * retried request is not an error. Different bytes under the same name are a real
-     * collision: refuse without ?overwrite=1, because silently replacing a theme the
-     * owner liked is the surprise this whole rule exists to prevent. */
+     * the §6 identity tuple — geometry, pixels, and the install serial — as a cheap
+     * first test, then the bytes. Byte-identical is the same theme re-sent: succeed
+     * quietly and leave the file that is there (which the dial may already be drawing
+     * from flash), so a double-submit or a retried request is not an error. Different
+     * bytes under the same name are a real collision: refuse without ?overwrite=1,
+     * because silently replacing a theme the owner liked is the surprise this whole
+     * rule exists to prevent. A file at that path the card will not open (anything
+     * but ENOENT) is one this door cannot call identical, so it is a collision too:
+     * filing over it unasked, or saying "stored" over it, are both the bug below. */
     bool replace = false;
     if (!r) {
         const int efd = open(final, O_RDONLY);
-        if (efd >= 0) {
+        const int oe = errno;
+        if (efd >= 0 || oe != ENOENT) {
             orb_bundle3_hdr_t oh3;
             uint32_t ohfsz = 0;
-            const char *or_ = card_check3(efd, &oh3, &ohfsz);
-            close(efd);
+            const char *or_ = efd >= 0 ? card_check3(efd, &oh3, &ohfsz)
+                                       : "the card file is there but will not open";
+            if (efd >= 0) close(efd);
             if (!or_ && oh3.geom_crc == b3.geom_crc &&
                 oh3.art_crc == b3.art_crc &&
                 oh3.serial == b3.serial && strcmp(oh3.name, b3.name) == 0) {
-                /* Idempotent: identical bundle, discard the scratch, nothing changed.
-                 * The id is still reported so the caller re-stores the one it already
-                 * has — an upload armed the slot, so the only way out is a store. */
-                unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
-                if (committed_id) strlcpy(committed_id, id, ORB_THEME_HANDLE_MAX + 1);
-                stage_forget();
-                ESP_LOGI(TAG, "upload of \"%s\" (%s) is unchanged — kept as is", b3.name, id);
-                return ESP_OK;
+                /* A tuple match is only a cheap first test, never the verdict. The
+                 * tuple cannot see the header's bake stamps (baked_ms, baked_s) or the
+                 * D43 P7 design an app carries after its banks — so a re-bake that
+                 * changed only those compared equal, the new bytes were dropped, and
+                 * the reply said "stored" (the theme twin of bench F3). A file is
+                 * unchanged ONLY when it is byte-identical; a same-identity file that
+                 * differs falls through to the refuse/replace decision below. */
+                if (theme_upload_bytes_identical(up->tmp, final)) {
+                    /* Idempotent: identical bundle, discard the scratch, nothing
+                     * changed. The id is still reported so the caller re-stores the
+                     * one it already has — the owner sent it to wear it. */
+                    unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
+                    if (committed_id) strlcpy(committed_id, id, ORB_THEME_HANDLE_MAX + 1);
+                    stage_forget();
+                    ESP_LOGI(TAG, "upload of \"%s\" (%s) is byte-identical — kept as is", b3.name, id);
+                    return ORB_THEME_UPLOAD_KEPT;
+                }
             }
             if (!overwrite) {
                 /* Same name, different bytes: the existing file stays, and the

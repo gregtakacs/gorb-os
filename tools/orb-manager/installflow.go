@@ -984,7 +984,45 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 	// read that failed above is not a claim of live landing either. Every wait below is
 	// chosen by that word and never by a version constant.
 	live := listing.LandsLive()
-	if !force {
+	// The version order (docs/signing.md §5, ruling 56), between this blob's declared
+	// version and the row the orb itself lists. Either half missing is not a verdict:
+	// a pre-K1 row carries no `version`, and a card-only press has no blob to read, and
+	// both keep the behaviour of the row loop below untouched. A row whose version equals
+	// the blob's, though — that is refused with or without `force`, which inverts every
+	// other ask on this route: an identical install is the reboot an orb pays for bytes
+	// it already has.
+	blobVer := ""
+	if hdr, perr := orbnet.ParseApp(blob); perr == nil {
+		blobVer = strings.TrimSpace(hdr.Version)
+	}
+	rowVer := ""
+	order := firmware.OrderVerdict("")
+	if row, found := installedRow(listing, slug); found && row.Version != "" && blobVer != "" {
+		rowVer = row.Version
+		order = firmware.Order(rowVer, blobVer)
+	}
+	// restoreOnly is the identical row's one permitted act: the card copy of the very
+	// version the row already names, back on the card.
+	restoreOnly := false
+	switch {
+	case order == firmware.OrderIdentical:
+		if row, found := installedRow(listing, slug); found && needsCardBytes(row) && !cardHolds(listing, slug) {
+			send(installStep{Step: slug, Action: "installing",
+				Note: "the row stands but the card copy is gone — sending the bytes"})
+			restoreOnly = true
+		} else {
+			send(installStep{Step: slug, Action: "skipped", Note: "already runs " + rowVer})
+			return nil
+		}
+	case order == firmware.OrderAsk && force:
+		// The press that says "cross it anyway" does not own the yes: the orb paints a
+		// card and waits for the knob (k1-2, k1-3). The hub logs its half of the
+		// downgrade and says out loud what the next wait on this step now is for.
+		log.Printf("orb-manager: app downgrade %s on %s: %s -> %s (forced; the orb asks for a knob press)",
+			slug, ip, rowVer, blobVer)
+		send(installStep{Step: slug, Action: "installing",
+			Note: "the orb asks for a knob press to install " + blobVer + " over " + rowVer})
+	case !force:
 		for _, row := range listing.Installed {
 			if row.Slug != slug {
 				continue
@@ -1082,22 +1120,44 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		}
 		send(installStep{Step: slug, Action: "uploaded"})
 	}
+	if restoreOnly {
+		// The file the row already names is back on the card, and that is the whole
+		// of what this press may do: the dial runs this version already, so no
+		// install request follows and the orb keeps its slot and its uptime.
+		send(installStep{Step: slug, Action: "skipped",
+			Note: "restored the card copy; " + rowVer + " is already installed"})
+		return nil
+	}
 
 	// The install: queue it, then watch the ledger for the row.
 	// A busy worker (a theme fill or a card reconcile, v1.6.0) answers 409: wait it
 	// out on the install's own hard leash, saying so, instead of failing the run.
 	busyUntil := time.Now().Add(installHard)
+	var answer orbnet.InstallAnswer
 	for told := false; ; {
 		var err error
+		var raw json.RawMessage
 		if deferred {
-			_, err = s.device.AppInstallCardDeferred(ip, slug)
+			raw, err = s.device.AppInstallCardDeferred(ip, slug)
 		} else {
-			_, err = s.device.AppInstallCard(ip, slug)
+			raw, err = s.device.AppInstallCard(ip, slug)
 		}
 		if err == nil {
+			// F7: the door's first decision. A body this hub cannot read is the old
+			// "installing": the ledger poll below decides either way.
+			answer, _ = orbnet.ParseInstallAnswer(raw)
 			break
 		}
 		var de *orbnet.DeviceError
+		// F7 (i6-1): a refusal decided before the copy comes back in the reply, with the
+		// code and the very sentence the ledger's try_why would carry, so it is reported
+		// now in the words the poll below reports it in — no ledger read, no busy wait,
+		// and a 409 same_version is never taken for the worker's 409.
+		if errors.As(err, &de) {
+			if _, detail, ok := de.AppRefusal(); ok {
+				return fmt.Errorf("the dial refused %s: %s", slug, detail)
+			}
+		}
 		if !errors.As(err, &de) || !de.CardJobBusy() || time.Now().After(busyUntil) {
 			return fmt.Errorf("installing %s: %w", slug, plainDeviceErr(err, 0))
 		}
@@ -1111,7 +1171,16 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		case <-time.After(installPoll):
 		}
 	}
-	send(installStep{Step: slug, Action: "installing"})
+	if answer.Confirming() && !(order == firmware.OrderAsk && force) {
+		// The orb raised the knob card where the hub's own read of the versions did not
+		// expect one (a row with no stamp in the listing, or a listing older than the
+		// slot), so the forced branch above has not said what this wait is for. The
+		// card's outcome comes from the ledger poll, like anything after the reply.
+		send(installStep{Step: slug, Action: "installing",
+			Note: "the orb asks for a knob press to install " + answer.To + " over " + answer.From})
+	} else {
+		send(installStep{Step: slug, Action: "installing"})
+	}
 	deadline := time.Now().Add(installWait)
 	hard := time.Now().Add(installHard)
 	// The dial reboots 750 ms after the slot write (orb_jobs_reboot_soon), so this poll
@@ -1140,14 +1209,20 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		if err == nil {
 			waitBuilt = false
 		}
+		// The job's answer, for either ladder: the post cleared the pair first, so a
+		// naming here is THIS press refused, not an earlier one remembered. The
+		// row-present success below cannot be trusted to mean this install landed —
+		// a rejected push over an installed row leaves that row standing, and a hub
+		// that read its presence as success would report installed over the dial's
+		// own sentence (k1-3's refusals are the whole point of the pair).
+		if err == nil && list.TryStem == slug && list.TryWhy != "" {
+			return fmt.Errorf("the dial refused %s: %s", slug, list.TryWhy)
+		}
 		if err == nil && deferred {
 			// the old row stands until the restart, so only the owed list says it copied
 			if list.Owes(slug) {
 				send(installStep{Step: slug, Action: "installed", Note: "copied; the orb restarts once the rest are in"})
 				return nil
-			}
-			if list.TryStem == slug && list.TryWhy != "" {
-				return fmt.Errorf("the dial refused %s: %s", slug, list.TryWhy)
 			}
 			// On live firmware a NEW app is deliberately not in restart_owed — step C's item 5
 			// keeps an install that owes nothing out of the list — so the row's own built word
@@ -1956,6 +2031,9 @@ func (s *Server) waitOrbBack(ctx context.Context, ip string, budget time.Duratio
 // deviceSentence unwraps an orbnet.DeviceError to the firmware's own words, so a refusal
 // streamed here is the sentence the door gave and not Go's.
 func deviceSentence(err error) error {
+	if s, ok := glassBusySentence(err); ok {
+		return fmt.Errorf("%s", s)
+	}
 	if de, ok := err.(*orbnet.DeviceError); ok {
 		var env struct {
 			Error  string `json:"error"`
@@ -1970,6 +2048,20 @@ func deviceSentence(err error) error {
 		}
 	}
 	return err
+}
+
+// glassBusySentence is F18's refusal in the words F14's install refusal uses ("the dial refused
+// …: <the orb's sentence>"), for every door a question card on the glass closes.
+func glassBusySentence(err error) (string, bool) {
+	var de *orbnet.DeviceError
+	if !errors.As(err, &de) {
+		return "", false
+	}
+	detail, ok := de.GlassBusy()
+	if !ok {
+		return "", false
+	}
+	return "the dial refused it: " + detail, true
 }
 
 // plainDeviceErr words a failed device call for a screen instead of a log. deviceSentence
@@ -2005,6 +2097,9 @@ func (s *Server) storeAfterBusy(ctx context.Context, ip, id string, send func(in
 			_, serr := s.device.ThemeStore(ip, id)
 			if serr == nil {
 				return nil
+			}
+			if _, glass := glassBusySentence(serr); glass { // F18: a card's question, not the worker
+				return serr
 			}
 			if !strings.Contains(serr.Error(), "INVALID_STATE") && !strings.Contains(serr.Error(), "busy") {
 				return serr

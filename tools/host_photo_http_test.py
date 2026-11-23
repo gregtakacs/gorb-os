@@ -5503,7 +5503,8 @@ def ck_lints():
     check(not net_order(net.replace("    orb_photo_http_init();\n", "")),
           "the order pin bites: an orb_net.c that never calls init leaves the gallery out")
     cap = int(re.search(r"max_uri_handlers\s*=\s*(\d+)", net).group(1))
-    check(cap == 84, "max_uri_handlers is back to 84 with the gallery off httpd's table (got %d)" % cap)
+    # 96 since the integration-9 merge: K2's eight rows beside gal5's four (88 textual).
+    check(cap == 96, "max_uri_handlers is 96 with the gallery off httpd's table (got %d)" % cap)
     check(net.count('{ .uri = "') <= cap,
           "orb_net.c's own table fits its cap (%d in %d)" % (net.count('{ .uri = "'), cap))
 

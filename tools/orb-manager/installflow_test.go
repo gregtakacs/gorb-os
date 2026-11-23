@@ -300,9 +300,11 @@ func TestThemeStepIsPerApp(t *testing.T) {
 // needs v1.2.30: it reads the orb's places (orb_place, radar-plan §2.1), merged in that release.
 // Weather and flights need v1.2.37: their themes' fonts carry the accent marks (radar-plan
 // §6.22), 129 glyphs, which an earlier reader refuses. Clock and flights need v1.9.0: their
-// themes ship a clear label panel as an empty frame, which only v1.9.0's reader takes.
+// themes ship a clear label panel as an empty frame, which only v1.9.0's reader takes; so do
+// the vendored weather, radar and pomodoro, whose orb-apps bakers ship them the same way.
 func TestShelfAppsCarryTheirOSFloor(t *testing.T) {
-	for slug, want := range map[string]string{"flights": "v1.9.0", "weather": "v1.2.38", "clock": "v1.9.0"} {
+	for slug, want := range map[string]string{"flights": "v1.9.0", "weather": "v1.9.0", "clock": "v1.9.0",
+		"radar": "v1.9.0", "pomodoro": "v1.9.0"} {
 		body, err := os.ReadFile(filepath.Join("apps", slug+".orbapp"))
 		if err != nil {
 			t.Fatalf("%s: %v", slug, err)
@@ -821,7 +823,9 @@ func TestAnUpgradeKeepsTheWornTheme(t *testing.T) {
 	}
 }
 
-// TestANewAppsSeedFollowsItsInstall pins the run's order on both firmware postures. A NEW
+// TestANewAppsSeedFollowsItsInstall pins the run's order on a choosing store at the weather's
+// floor (v1.9.0), and below it the floor's refusal with nothing sent (the storing posture,
+// before v1.6.0, no longer installs any shelf app that brings a theme). A NEW
 // app's theme is seeded after its install on every firmware: the store refuses a theme for an
 // app that is not installed ("no installed app wears that theme"; Gold, 2026-11-10, a first
 // Flights install). The 2026-11-09 reorder that seeded ahead of the install never worked for a
@@ -843,7 +847,9 @@ func TestANewAppsSeedFollowsItsInstall(t *testing.T) {
 		chooses bool
 		slug    string
 	}{
-		{"v1.6.4+aaaaaaa", true, "weather"},
+		{"v1.9.0+aaaaaaa", true, "weather"}, // at the weather's floor (v1.9.0)
+		// below the floor the hub refuses the weather before anything reaches the card: no
+		// shelf app with a theme installs on an orb that would store rather than choose it
 		{"v1.5.9+aaaaaaa", false, "weather"},
 		// the theme only dresses the app the owner asked for, and on choosing firmware the seed
 		// now sits in front of it — so a clock the shelf has no face for is refused there, and
@@ -930,6 +936,20 @@ func TestANewAppsSeedFollowsItsInstall(t *testing.T) {
 		err := s.installRun(context.Background(), "127.0.0.1", c.slug, false, false,
 			func(st installStep) { steps = append(steps, st) })
 		srv.Close()
+		if !c.chooses {
+			mu.Lock()
+			sent := []string{}
+			for _, l := range calls {
+				if strings.HasPrefix(l, "POST ") {
+					sent = append(sent, l)
+				}
+			}
+			mu.Unlock()
+			if err == nil || !strings.Contains(err.Error(), "weather needs firmware v1.9.0 or newer") || len(sent) != 0 {
+				t.Fatalf("%s: below the weather's floor the run ended %v after %v; want the floor's refusal and nothing sent", c.fw, err, sent)
+			}
+			continue
+		}
 		if c.slug == "clock" {
 			// The refusal is the run's last word, and the clock is still on the card.
 			if err == nil || !strings.Contains(err.Error(), "no theme for clock") {

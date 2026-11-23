@@ -130,7 +130,8 @@
   var CLOCK_CLICKS = [[0, 0.35, 1.0], [3.5, 0.6, 1.5], [9.0, 1.0, 1.5]];
   var POCKET_CLICKS = [[0, 0.4, 0.6], [1.8, 0.7, 0.6], [4.5, 1.0, 0.8]];
   var WRIST_CLICKS = [[0, 0.4, 0.4], [1.0, 0.7, 0.4], [2.6, 1.0, 0.5]];
-  var QUARTZ_CLICKS = [[0, 1.0, 0.5], [2.2, 0.3, 0.4]];   // the motor's step and its small rebound
+  var QUARTZ_CLICKS = [[0, 1.0, 0.5], [2.2, 0.3, 0.4]];
+  var WOOD_CLICKS = [[0, 0.35, 2.5], [3.5, 0.6, 3.0], [9.0, 1.0, 3.0]];   // CLOCK_CLICKS' timing, struck softer: a duller, woodier knock   // the motor's step and its small rebound
 
   var BELL = [[0.5, 0.35, 1.0], [1.0, 1.0, 0.55], [1.19, 0.45, 0.4], [1.5, 0.3, 0.3], [2.0, 0.5, 0.22],
               [2.51, 0.2, 0.15], [2.66, 0.15, 0.13], [3.01, 0.12, 0.1], [4.07, 0.08, 0.07]];
@@ -428,10 +429,15 @@
   }
   /* name: [label, beat(i, nb, period), beat_error_ms, jitter_ms, amp_db, rates] */
   var VOICES = {
-    mantel: ['Mantel clock', pair(B([[3200, 18, 1.0], [5100, 25, 0.6], [1800, 12, 0.5]], 12, CLOCK_CLICKS, 0.08),
-                                  B([[2600, 16, 1.0], [4300, 22, 0.5], [1500, 10, 0.6]], 12, CLOCK_CLICKS, 0.08)), 6, 1.0, 1.0],
-    grandfather: ['Grandfather', pair(B([[1900, 20, 1.0], [3100, 25, 0.5], [900, 10, 0.5]], 30, CLOCK_CLICKS, 0.15, 380, 0.25),
-                                      B([[1600, 20, 1.0], [2700, 25, 0.5], [800, 10, 0.5]], 30, CLOCK_CLICKS, 0.15, 340, 0.3)), 8, 1.5, 1.0],
+    /* Mantel and Grandfather, warmed (owner, 2026-11-23: "beef ours up so they match closer" to
+     * Orb Studio's recordings). The mantel recording is a wooden ~1 kHz knock ringing 30-70 ms;
+     * the grandfather's tick sits near 1.2 kHz and its tock near 0.6 kHz, ringing 35-55 ms with a
+     * ~25 ms beat error. The speaker (and finishLoop's high-pass) has nothing under ~350 Hz, so
+     * the warmth is built from 550-1000 Hz modes, a case body and the room tail (Q). */
+    mantel: ['Mantel clock', pair(Q([[900, 8, 1.0], [1300, 10, 0.5], [600, 6, 0.8], [2700, 16, 0.1]], 22, 0.5, 760, 0.55, 0.16, 0.35, WOOD_CLICKS),
+                                  Q([[840, 8, 1.0], [1250, 10, 0.45], [570, 6, 0.85], [2600, 16, 0.1]], 22, 0.5, 700, 0.55, 0.16, 0.35, WOOD_CLICKS)), 6, 1.0, 1.0],
+    grandfather: ['Grandfather', pair(Q([[1150, 10, 1.0], [1700, 14, 0.35], [680, 7, 0.7]], 30, 0.5, 880, 0.45, 0.2, 0.4, WOOD_CLICKS),
+                                      Q([[600, 7, 1.0], [820, 8, 0.5], [1150, 10, 0.15]], 34, 0.5, 540, 0.6, 0.2, 0.4, WOOD_CLICKS)), 25, 1.5, 1.0],
     soft: ['Soft', pair(B([[2200, 8, 1.0], [1200, 6, 0.6]], 8, CLOCK_CLICKS, 0.06), B([[2200, 8, 1.0], [1200, 6, 0.6]], 8, CLOCK_CLICKS, 0.06)), 0, 1.0, 1.5],
     pocket: ['Pocket watch', pair(B([[4200, 25, 1.0], [6800, 30, 0.5], [2600, 15, 0.4]], 6, POCKET_CLICKS, 0.04),
                                   B([[4000, 25, 1.0], [6500, 30, 0.5], [2500, 15, 0.4]], 6, POCKET_CLICKS, 0.04)), 1.5, 0.3, 1.0],

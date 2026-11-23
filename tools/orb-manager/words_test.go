@@ -308,7 +308,9 @@ func TestHubWordsEveryKeyThePageNamesIsInTheWordsFile(t *testing.T) {
 func TestHubRefusalCodesAreWords(t *testing.T) {
 	words := hubWords(t)
 	files, _ := filepath.Glob("*.go")
-	codeRe := regexp.MustCompile(`\brefuse\("([a-z0-9.-]+)"`)
+	// every way a sentence leaves the hub by its code: a refusal, a plain page's English, a stream
+	// frame's line, a step's note, a plan entry's label
+	codeRe := regexp.MustCompile(`\b(?:refuse|hubSay|say|planLabel)\("([a-z0-9.-]+)"|\bsayFrame\("[a-z_]+", "([a-z0-9.-]+)"`)
 	seen := map[string]bool{}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -319,9 +321,10 @@ func TestHubRefusalCodesAreWords(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range codeRe.FindAllStringSubmatch(string(raw), -1) {
-			seen[m[1]] = true
-			if _, ok := words[m[1]]; !ok {
-				t.Errorf("%s refuses with %q, which words:hub@en lacks", f, m[1])
+			code := m[1] + m[2]
+			seen[code] = true
+			if _, ok := words[code]; !ok {
+				t.Errorf("%s says %q, which words:hub@en lacks", f, code)
 			}
 		}
 	}
@@ -420,5 +423,35 @@ func TestHubRefusalAnswersCarryCodeAndVars(t *testing.T) {
 	env = designCall(t, s, http.MethodPost, "/api/design/save?app=clock&name=a%2Fb", designDoc("x", "v1.2.16", 1))
 	if env["code"] != "hub.refuse.name-characters" || env["error"] != themeNameRefusalChars {
 		t.Errorf("the character rule answers %v / %q", env["code"], env["error"])
+	}
+}
+
+// a stream frame, a step's note and a plan entry's label carry their words beside the English,
+// and a sentence riding in another's vars reaches the page as {code, vars}
+func TestStreamLinesCarryTheirWords(t *testing.T) {
+	const code, want = "hub.refuse.no-such-entry", "no “Luna” in the clock library on this hub"
+	f := sayFrame("log", code, "name", "Luna", "app", "clock")
+	if f["log"] != want || f["code"] != code || f["vars"].(map[string]any)["name"] != "Luna" {
+		t.Errorf("sayFrame = %v", f)
+	}
+	st := installStep{Step: "clock", Action: "refused"}.say(code, "name", "Luna", "app", "clock")
+	b, _ := json.Marshal(st)
+	if st.Note != want || !strings.Contains(string(b), `"code":"`+code+`"`) || !strings.Contains(string(b), `"vars":{"app":"clock","name":"Luna"}`) {
+		t.Errorf("installStep.say = %s", b)
+	}
+	p := planLabel(code, "check", "wait", 30, "name", "Luna", "app", "clock")
+	if p.Label != want || p.Code != code || p.ID != "check" || p.Budget != 30 {
+		t.Errorf("planLabel = %+v", p)
+	}
+	outer := refuse("hub.refuse.no-such-entry", "name", refuse(code, "name", "Moon", "app", "clock"), "app", "clock")
+	if !strings.Contains(outer.Error(), "no “Moon” in the clock library") {
+		t.Errorf("a nested sentence reads %q in English", outer.Error())
+	}
+	nb, _ := json.Marshal(outer)
+	if !strings.Contains(string(nb), `"name":{"code":"`+code+`","vars":{"app":"clock","name":"Moon"}}`) {
+		t.Errorf("a nested sentence marshals as %s", nb)
+	}
+	if hubSay(code, "name", "Luna", "app", "clock") != want {
+		t.Errorf("hubSay = %q", hubSay(code, "name", "Luna", "app", "clock"))
 	}
 }

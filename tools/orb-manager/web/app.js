@@ -37,12 +37,18 @@ function fillWords(root) {
 }
 fillWords(document);
 
-// said is what a hub answer refuses with, in words (P1-11c): a refusal with a code the words
-// hold is drawn from the words with its vars, anything else (an orb's own answer, an uncoded
-// refusal) is its error as sent.
-function said(j) {
-  if (j && j.code && W.has(j.code)) return W(j.code, j.vars || {});
-  return j ? j.error : undefined;
+// said is a hub answer's sentence in words (P1-11c): a refusal, or a stream frame's line, with a
+// code the words hold is drawn from the words with its vars (a var that is itself {code, vars} is
+// drawn the same way), anything else (an orb's own answer, a line with no code) is field's text
+// as sent: field is "error" for a refusal, the frame's kind ("log", "done", "note", "label"…)
+// for a line.
+function said(j, field) {
+  if (j && j.code && W.has(j.code)) {
+    const v = {};
+    for (const [k, x] of Object.entries(j.vars || {})) v[k] = (x && typeof x === "object" && x.code) ? said(x) : x;
+    return W(j.code, v);
+  }
+  return j ? j[field || "error"] : undefined;
 }
 
 // ORB_TOKEN arrives inlined into index.html by the hub at serve time, one value per

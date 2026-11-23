@@ -175,6 +175,18 @@ type installStep struct {
 	// on the orb the theme just landed on (§63): the theme is filed and chosen for later,
 	// and the page offers the install the row could not do itself.
 	AppMissing string `json:"app_missing,omitempty"`
+	// Code and Vars are Note's words (P1-11c): the page draws the note from them, and Note keeps
+	// the English for a reader that is not a page. say sets all three from one entry.
+	Code string         `json:"code,omitempty"`
+	Vars map[string]any `json:"vars,omitempty"`
+}
+
+// say is the step with its note from the hub's words: code an entry of web/words.en.js, kv its
+// placeholders as name, value pairs.
+func (st installStep) say(code string, kv ...any) installStep {
+	r := refuse(code, kv...)
+	st.Note, st.Code, st.Vars = r.Error(), r.Code, r.Vars
+	return st
 }
 
 // planStep is one entry of a run's plan. Kind is "bytes" for a transfer the bar can
@@ -185,6 +197,16 @@ type planStep struct {
 	Label  string `json:"label"`
 	Kind   string `json:"kind"`
 	Budget int    `json:"budget,omitempty"`
+	// Label's words, as installStep's Code and Vars are its Note's
+	Code string         `json:"code,omitempty"`
+	Vars map[string]any `json:"vars,omitempty"`
+}
+
+// planLabel is a plan entry whose label is the hub's words: code an entry of web/words.en.js,
+// kv its placeholders as name, value pairs, after the entry's id, kind and budget
+func planLabel(code, id, kind string, budget int, kv ...any) planStep {
+	r := refuse(code, kv...)
+	return planStep{ID: id, Label: r.Error(), Kind: kind, Budget: budget, Code: r.Code, Vars: r.Vars}
 }
 
 // runPhases stamps each line of a run with the plan entry it belongs to. The ladder's own

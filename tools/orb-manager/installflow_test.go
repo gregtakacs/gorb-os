@@ -140,7 +140,7 @@ func TestThemeStepStandsDownWithoutDialingTheDoor(t *testing.T) {
 	s.ota.DevicePort = portOf(srv.URL)
 
 	step, note := "", ""
-	if err := s.installTheme(context.Background(), "127.0.0.1", "clock",
+	if err := s.installTheme(context.Background(), "127.0.0.1", "clock", false,
 		func(st installStep) { step, note = st.Action, st.Note }); err != nil {
 		t.Fatalf("the theme step refused a card holding its owner's themes: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestThemeStepRidesOutASlowCardWalk(t *testing.T) {
 	s.device.DevicePort = portOf(srv.URL)
 
 	step := ""
-	if err := s.installTheme(context.Background(), "127.0.0.1", "clock",
+	if err := s.installTheme(context.Background(), "127.0.0.1", "clock", false,
 		func(st installStep) { step = st.Action }); err != nil {
 		t.Fatalf("a slow card walk refused the run: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestThemeStepUnreadCardIsNotARefusal(t *testing.T) {
 	s.ota.DevicePort = portOf(srv.URL)
 
 	step := ""
-	if err := s.installTheme(context.Background(), "127.0.0.1", "clock",
+	if err := s.installTheme(context.Background(), "127.0.0.1", "clock", false,
 		func(st installStep) { step = st.Action }); err != nil {
 		t.Fatalf("an unread theme list refused the run: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestThemeStepDoesNotSeedABusyCard(t *testing.T) {
 		s.ota = orbnet.NewClient(otaTimeout)
 		s.ota.DevicePort = portOf(srv.URL)
 		step := ""
-		if err := s.installTheme(context.Background(), "127.0.0.1", "clock",
+		if err := s.installTheme(context.Background(), "127.0.0.1", "clock", false,
 			func(st installStep) { step = st.Action }); err != nil {
 			t.Fatalf("%s: a busy card refused the run: %v", busy, err)
 		}
@@ -278,7 +278,7 @@ func TestThemeStepIsPerApp(t *testing.T) {
 		s.device = orbnet.NewClient(deviceTimeout)
 		s.device.DevicePort = portOf(srv.URL)
 		step := ""
-		err := s.installTheme(context.Background(), "127.0.0.1", "flights", func(st installStep) { step = st.Action })
+		err := s.installTheme(context.Background(), "127.0.0.1", "flights", false, func(st installStep) { step = st.Action })
 		srv.Close()
 		if label == "clock only" && (err == nil || !strings.Contains(err.Error(), "no theme for flights")) {
 			t.Errorf("%s: the flights seed stood down (step %q, err %v); the clock's themes are not flights'", label, step, err)
@@ -1031,6 +1031,140 @@ func TestANewAppsSeedFollowsItsInstall(t *testing.T) {
 		}
 		if !back {
 			t.Errorf("%s: the run never waited for the orb to come back with the app: %+v", c.fw, steps[max(0, len(steps)-3):])
+		}
+	}
+}
+
+// TestAnUpdateBringsTheNewDefaultTheme is Gold bench F31 (owner, 2026-11-23): weather
+// v1.9.0 went on over a card holding weather's older Silver, and Gold kept wearing Silver —
+// the seed stood down because the card held "a theme for weather". An update now asks the
+// card for the shelf's default by ID: absent, the run uploads it with no keep (the store
+// chooses it, so the orb wears it); present, even unworn, the owner's choice stands. A first
+// landing over a card holding the app's own theme still leaves it. The fake is the board's
+// own record of every call, on both firmware postures.
+func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
+	op, ow, og, oh := installPoll, installRebootWait, cycleQuietGrace, installHard
+	tp, tb := themeStorePoll, themeStoreBudget
+	installPoll, installRebootWait, cycleQuietGrace, installHard = 10*time.Millisecond, 300*time.Millisecond, 50*time.Millisecond, 2*time.Second
+	themeStorePoll, themeStoreBudget = 10*time.Millisecond, 2*time.Second
+	defer func() {
+		installPoll, installRebootWait, cycleQuietGrace, installHard = op, ow, og, oh
+		themeStorePoll, themeStoreBudget = tp, tb
+	}()
+	scope, err := fs.ReadFile(shippedLib, path.Join(libThemesSubdir, "weather-scope.orbtheme"))
+	if err != nil {
+		t.Skipf("no shipped weather theme: %v", err)
+	}
+	sc, err := orbnet.ContainerName(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, "weather.orbapp"))
+	if err != nil {
+		t.Skipf("no shipped weather app: %v", err)
+	}
+	silver := `{"name":"Silver","app":"weather","id":"weather-silver","ok":true,"chosen":true,"stored":true}`
+	scopeIdle := `{"name":"Scope","app":"weather","id":"` + sc.ID + `","ok":true,"chosen":false,"stored":false}`
+	for _, c := range []struct {
+		what      string
+		fw        string
+		installed bool
+		card      []string
+		want      bool // the run uploads Scope
+	}{
+		{"an update over Silver (choosing firmware)", "v1.9.0+aaaaaaa", true, []string{silver}, true},
+		{"an update over Silver (rebooting store)", "v1.5.9+aaaaaaa", true, []string{silver}, true},
+		{"an update with Scope already on the card", "v1.9.0+aaaaaaa", true, []string{silver, scopeIdle}, false},
+		{"a first landing over a weather theme", "v1.9.0+aaaaaaa", false, []string{silver}, false},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "weather.orbapp"), app, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "weather-scope.orbtheme"), scope, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var uploads []string
+		landed := c.installed
+		card := append([]string(nil), c.card...)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/api/v1/status":
+				w.Write([]byte(`{"state":"connected","ip":"127.0.0.1","fw":"` + c.fw + `"}`))
+			case r.URL.Path == "/api/v1/sd" && r.Method == http.MethodGet:
+				w.Write([]byte(fmt.Sprintf(`{"mounted":true,"card_count":%d,"themes":[%s]}`, len(card), strings.Join(card, ","))))
+			case r.URL.Path == "/api/v1/sd/theme":
+				b, _ := io.ReadAll(r.Body)
+				tc, err := orbnet.ContainerName(b)
+				if err != nil {
+					http.Error(w, `{"error":"the card refused the container"}`, http.StatusBadRequest)
+					return
+				}
+				uploads = append(uploads, tc.ID+"?"+r.URL.RawQuery)
+				chosen, stored := "true", "false"
+				if strings.HasPrefix(c.fw, "v1.5") {
+					chosen, stored = "false", "true"
+				}
+				card = []string{`{"name":"Silver","app":"weather","id":"weather-silver","ok":true}`,
+					`{"name":"Scope","app":"weather","id":"` + tc.ID + `","ok":true,"chosen":` + chosen + `,"stored":` + stored + `}`}
+				w.Write([]byte(`{"state":"staged","id":"` + tc.ID + `","reboot":"none"}`))
+			case r.URL.Path == "/api/v1/sd/app":
+				io.Copy(io.Discard, r.Body)
+				w.Write([]byte(`{"state":"stored"}`))
+			case r.URL.Path == "/api/v1/apps" && r.Method == http.MethodGet:
+				if !landed {
+					w.Write([]byte(`{"mounted":true,"apps":[],"installed":[]}`))
+					return
+				}
+				w.Write([]byte(`{"mounted":true,"apps":[{"stem":"weather","ok":true}],` +
+					`"installed":[{"slug":"weather","version":"v1.8.2"}]}`))
+			case r.URL.Path == "/api/v1/apps/install":
+				landed = true
+				w.Write([]byte(`{"state":"installing"}`))
+			case r.URL.Path == "/api/v1/reboot":
+				w.Write([]byte(`{"state":"rebooting"}`))
+			default:
+				w.Write([]byte(`{}`))
+			}
+		}))
+		s := newHub()
+		s.lib = &Library{AppsDir: dir, ThemesDir: dir}
+		for _, cl := range []*orbnet.Client{s.device, s.ota, s.orb} {
+			cl.DevicePort = portOf(srv.URL)
+		}
+		var steps []installStep
+		err := s.installRun(context.Background(), "127.0.0.1", "weather", false, false,
+			func(st installStep) { steps = append(steps, st) })
+		srv.Close()
+		if err != nil {
+			t.Errorf("%s: the run refused: %v", c.what, err)
+			continue
+		}
+		mu.Lock()
+		got := append([]string(nil), uploads...)
+		mu.Unlock()
+		planned := false
+		for _, p := range steps[0].Plan {
+			planned = planned || p.ID == "theme-send:weather"
+		}
+		if c.want {
+			if len(got) != 1 || !strings.HasPrefix(got[0], sc.ID+"?") || strings.Contains(got[0], "keep=1") {
+				t.Errorf("%s: uploads %v, want weather's new default %s sent once, to be worn (no keep)", c.what, got, sc.ID)
+			}
+			if !planned {
+				t.Errorf("%s: the plan did not list the theme it then sent", c.what)
+			}
+		} else {
+			if len(got) != 0 {
+				t.Errorf("%s: uploads %v, want none: the owner's card already answers this run", c.what, got)
+			}
+			if planned {
+				t.Errorf("%s: the plan listed a seed the run would not make", c.what)
+			}
 		}
 	}
 }

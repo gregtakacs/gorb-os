@@ -231,9 +231,10 @@ func (p *runPhases) phaseOf(st installStep) string {
 // card already carries a theme) is still listed, and the panel marks it skipped, so the
 // count an owner reads at the start is the count they watch finish.
 //
-// A theme seed's rows are listed only for an app whose card carries no theme of its own
-// (seeded names the ones that do): on a card with themes every seed row read "not needed"
-// under every app (owner, 2026-11-09). seeded nil (the card did not answer) lists them all.
+// A theme seed's rows are listed only for an app the card does not already dress (seeded
+// names the ones it does, by cardHoldsSeed's rule): on a card with themes every seed row
+// read "not needed" under every app (owner, 2026-11-09). seeded nil (the card did not
+// answer) lists them all.
 //
 // The restart row follows the same rule one step further (§63): on firmware that lands a new
 // app live, a run of new apps cannot owe a restart at all, and a plan row that can only end
@@ -323,11 +324,40 @@ func installedSet(list *orbnet.AppList, slugs []string) map[string]bool {
 	return set
 }
 
+// cardHoldsSeed is the seed gate's card half: does the card already carry what a seed for
+// this app would bring? A card the answer did not list is the owner's, left alone. For a
+// first landing any theme of the app's own is enough — the owner's shelf, not the hub's
+// default. For an update (the app already has a row on the dial) the question is whether the
+// card holds the shelf's default theme for the app by its container ID: an update whose
+// release brings a new default puts that default on the card and wears it, once (Gold bench
+// F31, owner 2026-11-23: weather v1.9.0 landed and Gold kept wearing Silver until the owner
+// loaded Scope by hand). Once the default is on the card, a later update leaves the owner's
+// choice alone, even when the owner went back to another theme; nothing on the card is
+// deleted. A shelf with no readable default for the app answers as a first landing does.
+func cardHoldsSeed(lib *Library, tl *orbnet.ThemeList, slug string, update bool) bool {
+	if len(tl.Themes) == 0 && tl.CardCount > 0 {
+		return true
+	}
+	want := ""
+	if update {
+		want = lib.appThemeID(slug)
+	}
+	for _, t := range tl.Themes {
+		if app := t.App; app == slug || (app == "" && slug == "clock") {
+			if want == "" || t.ID == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // seedSlug is the seed gate, written once because the plan, the pre-app seed and the
 // post-app seed all walk it: the clock always asks (a clock with no face draws nothing, and
 // a library with no theme is an error worth saying); another app only when the library has
-// one for it; and neither when the card already carries a theme for it, which is why the
-// plan lists no rows for it either (seeded nil — the card did not answer — lists them all).
+// one for it; and neither when the card already carries what the seed would bring
+// (cardHoldsSeed), which is why the plan lists no rows for it either (seeded nil — the card
+// did not answer — lists them all).
 func seedSlug(lib *Library, slug string, seeded map[string]bool) bool {
 	if slug != "clock" && !lib.hasAppTheme(slug) {
 		return false
@@ -671,22 +701,6 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 		return fmt.Errorf("a card-only install names exactly one slug")
 	}
 	phases := &runPhases{cur: "check", chooses: !s.storeReboots(ip)}
-	var seeded map[string]bool
-	if tl, terr := s.themeListRidingOutLane(ip); terr == nil {
-		seeded = map[string]bool{}
-		for _, t := range tl.Themes {
-			app := t.App
-			if app == "" {
-				app = "clock"
-			}
-			seeded[app] = true
-		}
-		if len(tl.Themes) == 0 && tl.CardCount > 0 { // a card the answer did not list: the owner's
-			for _, slug := range slugs {
-				seeded[slug] = true
-			}
-		}
-	}
 	// The plan's restart row is decided by the same fact the run's waits are gated on, and the
 	// plan is the run's first streamed line, so the ledger is asked before the plan is written.
 	// The read below stays the run's authority — it is the one that waits a boot out and
@@ -697,6 +711,15 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 	var installed map[string]bool
 	if preErr == nil {
 		installed = installedSet(preRead, slugs)
+	}
+	// Which slugs the card already dresses, read after the ledger because an update asks a
+	// different question than a first landing (cardHoldsSeed).
+	var seeded map[string]bool
+	if tl, terr := s.themeListRidingOutLane(ip); terr == nil {
+		seeded = map[string]bool{}
+		for _, slug := range slugs {
+			seeded[slug] = cardHoldsSeed(lib, tl, slug, installed[slug])
+		}
 	}
 	send(installStep{Step: "install", Action: "plan", Phase: "check", Plan: installPlan(lib, slugs, card, phases.chooses, live, installed, seeded)})
 	send = phases.stamp(send)
@@ -792,7 +815,7 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 			}
 			phases.theme = slug
 			phases.cur = "theme-send:" + slug
-			if err := s.installTheme(ctx, ip, slug, send); err != nil {
+			if err := s.installTheme(ctx, ip, slug, true, send); err != nil {
 				if seedErr == nil {
 					seedErr = err
 				}
@@ -919,7 +942,7 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 			}
 			phases.theme = slug
 			phases.cur = "theme-send:" + slug
-			if err := s.installTheme(ctx, ip, slug, send); err != nil {
+			if err := s.installTheme(ctx, ip, slug, installed[slug], send); err != nil {
 				return err
 			}
 		}
@@ -1580,7 +1603,7 @@ func (s *Server) installAppLive(ip, slug string) bool {
 // resolved themes/ directory holds. There is no built-in theme any more, and that is the
 // point — a hub whose library has no theme says so instead of quietly sending the one a
 // build embedded.
-func (s *Server) installTheme(ctx context.Context, ip, slug string, send func(installStep)) error {
+func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool, send func(installStep)) error {
 	// The card walk gets the page's ride, not a bare 8 s control dial: a board that
 	// has just rebuilt an app re-walks a cold card, and an orb short on internal RAM
 	// answered /api/v1/sd in 16 s idle (bench, 2026-10-31). And an unanswered list
@@ -1613,17 +1636,18 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, send func(in
 	// Per app since the theme pool: each app wears its own theme, so the question is
 	// whether the card carries one of THIS app's (a row with no app is an old clock row).
 	// A count with no rows is a card the answer did not list: the owner's, left alone.
+	//
+	// update is the run's word that the app already had a row: the card is then asked for
+	// the shelf's default by ID, not for any theme of the app's (cardHoldsSeed).
+	lib := s.library()
 	if len(tl.Themes) == 0 && tl.CardCount > 0 {
 		send(installStep{Step: "theme", Action: "skipped", Note: "the card already carries themes"})
 		return nil
 	}
-	for _, t := range tl.Themes {
-		if app := t.App; app == slug || (app == "" && slug == "clock") {
-			send(installStep{Step: "theme", Action: "skipped", Note: "the card already carries themes for " + slug})
-			return nil
-		}
+	if cardHoldsSeed(lib, tl, slug, update) {
+		send(installStep{Step: "theme", Action: "skipped", Note: "the card already carries themes for " + slug})
+		return nil
 	}
-	lib := s.library()
 	name, blob, err := lib.appTheme(slug)
 	if err != nil {
 		return err

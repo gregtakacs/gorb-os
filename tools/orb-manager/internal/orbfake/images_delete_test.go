@@ -8,13 +8,14 @@ import (
 )
 
 // TestImagesDeleteMatchesTheDevice pins the double's /api/v1/images/delete (§71.6) to
-// h_images_delete: the same four refusal sentences, scraped from orb_net.c, and the same
-// effect on the card — the tree of an app that is not installed goes, and only that tree.
+// h_images_delete: the same four refusal sentences, scraped from orb_net.c (each now followed
+// by its words code, words-all), and the same effect on the card — the tree of an app that is
+// not installed goes, and only that tree.
 func TestImagesDeleteMatchesTheDevice(t *testing.T) {
 	net := glueC.ReplaceAllString(firmwareSrc(t, "net", "orb_net.c"), "")
 	for _, s := range []string{"id is missing", "bad id", "the app is installed: uninstall it first",
 		"no photos for that app"} {
-		if !strings.Contains(net, `{\"error\":\"`+s+`\"}`) {
+		if !strings.Contains(net, `{\"error\":\"`+s+`\",\"code\":\"`) {
 			t.Errorf("orb_net.c no longer answers %q: the double's wording has nothing to match", s)
 		}
 	}

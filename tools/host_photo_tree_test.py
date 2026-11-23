@@ -550,7 +550,10 @@ def ck_main_lint(ck):
     ck(ph == ["main/x.c:%d" % i for i in range(1, 7)] + ["main/CMakeLists.txt:2"],
        "§71.8: and the lint names every planted pattern by file:line, sparing only the build's "
        "own source-folder line (%s)" % ph)
-    st = re.search(r'\{ n: "Photos",[^}]*\}', texts.get("main/net/settings.html", ""))
+    # the page as the build sends it: its kinds' names are words since words-all (W("Photos"))
+    sys.path.insert(0, HERE)
+    import orb_page_words
+    st = re.search(r'\{ n: W\("Photos"\),[^}]*\}', orb_page_words.built("settings"))
     ck(st is not None and 'd: ["images"]' in st.group(0) and '"Photos"]' not in st.group(0),
        "§71.8: the settings page's storage row counts images/, not Photos/ (%s)"
        % (st.group(0) if st else None))

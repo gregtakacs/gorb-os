@@ -1,608 +1,570 @@
 {
-  "orb.err.already_provisioning": {
-    "text": "already provisioning"
-  },
-  "orb.err.app_installed": {
-    "text": "the app is installed: uninstall it first"
-  },
-  "orb.err.app_not_known": {
-    "text": "no app by that name is known to this dial"
-  },
-  "orb.err.app_unknown": {
-    "text": "no such app"
-  },
-  "orb.err.bad_app_id": {
-    "text": "id is missing or not a usable app name"
-  },
-  "orb.err.bad_commit": {
-    "text": "the key does not match its commitment"
-  },
-  "orb.err.bad_file": {
-    "text": "bad_file"
-  },
-  "orb.err.bad_id": {
-    "text": "bad id"
-  },
-  "orb.err.bad_key": {
-    "text": "that key cannot be used"
-  },
-  "orb.err.bad_path": {
-    "text": "bad path"
-  },
-  "orb.err.bad_request": {
-    "text": "the request is not valid"
-  },
-  "orb.err.bad_signature": {
-    "text": "the request's signature did not check out"
-  },
-  "orb.err.bad_theme_id": {
-    "text": "id is missing or not a theme id"
-  },
-  "orb.err.bad_thumb": {
-    "text": "thumb is 2 to 8"
-  },
-  "orb.err.body_length": {
-    "text": "body length"
-  },
-  "orb.err.body_outgrew": {
-    "text": "body outgrew the declared size"
-  },
-  "orb.err.body_read_failed": {
-    "text": "body read failed"
-  },
-  "orb.err.body_too_large": {
-    "text": "body too large"
-  },
-  "orb.err.busy": {
-    "text": "too many signed requests at once; try again in a minute"
-  },
-  "orb.err.card_busy": {
-    "text": "another request is waiting on the orb's screen"
-  },
-  "orb.err.card_filled_up": {
-    "text": "the card filled up"
-  },
-  "orb.err.card_job_busy": {
-    "text": "a card job is running — try again when it finishes"
-  },
-  "orb.err.card_job_running": {
-    "text": "a card job is already running"
-  },
-  "orb.err.card_no_room": {
-    "text": "the card has no room for that"
-  },
-  "orb.err.card_refused_delete": {
-    "text": "the card refused the delete"
-  },
-  "orb.err.card_refused_flush": {
-    "text": "the card refused the closing flush"
-  },
-  "orb.err.card_refused_mkdir": {
-    "text": "the card refused the mkdir"
-  },
-  "orb.err.card_refused_read": {
-    "text": "the card refused the read"
-  },
-  "orb.err.card_refused_write": {
-    "text": "the card refused the write"
-  },
-  "orb.err.card_with_host": {
-    "text": "the card is with the host"
-  },
-  "orb.err.changed_while_asking": {
-    "text": "changed_while_asking"
-  },
-  "orb.err.confirm_busy": {
-    "text": "confirm_busy"
-  },
-  "orb.err.confirm_on_glass": {
-    "text": "a confirmation is waiting on the orb's screen"
-  },
-  "orb.err.content_length_required": {
-    "text": "content-length required"
-  },
-  "orb.err.coords_extra": {
-    "text": "extra characters after longitude"
-  },
-  "orb.err.coords_no_comma": {
-    "text": "put a comma between the two"
-  },
-  "orb.err.delete_failed": {
-    "text": "delete failed"
-  },
-  "orb.err.dial_would_not_leave": {
-    "text": "the dial would not leave the app — try again"
-  },
-  "orb.err.dim_pct_range": {
-    "text": "dim_pct runs 0 to 100"
-  },
-  "orb.err.downgrade_not_confirmed": {
-    "text": "downgrade_not_confirmed"
-  },
-  "orb.err.fault_not_cleared": {
-    "text": "the fault record would not clear — the app stays failed"
-  },
-  "orb.err.file_exists": {
-    "text": "it exists — pass overwrite to replace it"
-  },
-  "orb.err.file_in_the_way": {
-    "text": "a file is in the way"
-  },
-  "orb.err.file_too_large": {
-    "text": "too large"
-  },
-  "orb.err.flash": {
-    "text": "flash"
-  },
-  "orb.err.flash_not_erased": {
-    "text": "the flash would not erase — the app is still installed"
-  },
-  "orb.err.forbidden": {
-    "text": "this caller is not allowed to do that"
-  },
-  "orb.err.form_missing": {
-    "text": "the form did not arrive"
-  },
-  "orb.err.form_too_long": {
-    "text": "the form is too long"
-  },
-  "orb.err.full": {
-    "text": "this orb already has 8 paired callers; remove one first"
-  },
-  "orb.err.header_name": {
-    "text": "header name must be letters, digits and dashes, at most 32"
-  },
-  "orb.err.home_not_ready": {
-    "text": "home not ready"
-  },
-  "orb.err.home_not_stored": {
-    "text": "home not stored (nvs)"
-  },
-  "orb.err.home_not_stored_open": {
-    "text": "home not stored (nvs open)"
-  },
-  "orb.err.home_too_large": {
-    "text": "home too large"
-  },
-  "orb.err.hotspot_not_needed": {
-    "text": "the setup hotspot opens only when the orb has no working network"
-  },
-  "orb.err.id_and_key_required": {
-    "text": "id and key are required"
-  },
-  "orb.err.id_missing": {
-    "text": "id is missing"
-  },
-  "orb.err.id_required": {
-    "text": "id is required"
-  },
-  "orb.err.id_too_long": {
-    "text": "id too long"
-  },
-  "orb.err.idle_not_installed": {
-    "text": "the idle app is not an installed app"
-  },
-  "orb.err.install_answer_too_large": {
-    "text": "the install answer does not fit"
-  },
-  "orb.err.install_failed": {
-    "text": "install_failed"
-  },
-  "orb.err.install_queue_full": {
-    "text": "the install queue is full"
-  },
-  "orb.err.interval_range": {
-    "text": "the interval runs 10 s to a day"
-  },
-  "orb.err.job_refused": {
-    "text": "job refused: {err}"
-  },
-  "orb.err.json_only": {
-    "text": "send this as application/json"
-  },
-  "orb.err.key_chars": {
-    "text": "key has a space, quote, backslash or non-ASCII character"
-  },
-  "orb.err.key_length": {
-    "text": "key must be 8 to 128 characters"
-  },
-  "orb.err.key_not_stored": {
-    "text": "key not stored (nvs)"
-  },
-  "orb.err.key_not_stored_open": {
-    "text": "key not stored (nvs open)"
-  },
-  "orb.err.lat_lon_required": {
-    "text": "lat and lon required"
-  },
-  "orb.err.lat_not_number": {
-    "text": "latitude is not a number"
-  },
-  "orb.err.lat_out_of_range": {
-    "text": "latitude is past +-90"
-  },
-  "orb.err.lit_pct_range": {
-    "text": "lit_pct runs 5 to 100"
-  },
-  "orb.err.lon_not_number": {
-    "text": "longitude is not a number"
-  },
-  "orb.err.lon_out_of_range": {
-    "text": "longitude is past +-180"
-  },
-  "orb.err.name_not_string": {
-    "text": "name not a string, or too long"
-  },
-  "orb.err.name_rejected": {
-    "text": "name rejected"
-  },
-  "orb.err.name_unprintable": {
-    "text": "name unprintable or too long"
-  },
-  "orb.err.no_address": {
-    "text": "the orb could not read this request's address: try again"
-  },
-  "orb.err.no_ap_fallback": {
-    "text": "no AP fallback in this build"
-  },
-  "orb.err.no_app_storage": {
-    "text": "no_app_storage"
-  },
-  "orb.err.no_card": {
-    "text": "no card"
-  },
-  "orb.err.no_codec": {
-    "text": "no codec: sound is off on this board"
-  },
-  "orb.err.no_display_setting": {
-    "text": "no display setting in body"
-  },
-  "orb.err.no_escapes": {
-    "text": "no escapes"
-  },
-  "orb.err.no_fault_record": {
-    "text": "that app has no fault record to clear"
-  },
-  "orb.err.no_free_voice": {
-    "text": "no free voice"
-  },
-  "orb.err.no_lease": {
-    "text": "no lease — the AP is the only way in"
-  },
-  "orb.err.no_mem": {
-    "text": "no memory"
-  },
-  "orb.err.no_memory": {
-    "text": "no_memory"
-  },
-  "orb.err.no_order": {
-    "text": "no order was given"
-  },
-  "orb.err.no_page": {
-    "text": "this app has no page on this orb"
-  },
-  "orb.err.no_pairing": {
-    "text": "that pairing is not waiting any more"
-  },
-  "orb.err.no_parent_directory": {
-    "text": "a parent directory is missing"
-  },
-  "orb.err.no_photos": {
-    "text": "no photos for that app"
-  },
-  "orb.err.no_preview": {
-    "text": "this theme carries no preview"
-  },
-  "orb.err.no_psram_sounds": {
-    "text": "no PSRAM for the bench sounds"
-  },
-  "orb.err.no_reset": {
-    "text": "that factory reset is not waiting any more"
-  },
-  "orb.err.no_room": {
-    "text": "no_room"
-  },
-  "orb.err.no_room_for_plane": {
-    "text": "no room for the plane"
-  },
-  "orb.err.no_sound": {
-    "text": "no sound in body"
-  },
-  "orb.err.no_sound_setting": {
-    "text": "no sound setting in body"
-  },
-  "orb.err.no_such_app": {
-    "text": "no installed app by that name"
-  },
-  "orb.err.no_such_app_or_setting": {
-    "text": "no such app or setting"
-  },
-  "orb.err.no_such_caller": {
-    "text": "no paired caller with that id"
-  },
-  "orb.err.no_such_directory": {
-    "text": "no such directory"
-  },
-  "orb.err.no_such_place": {
-    "text": "no such place (0-2)"
-  },
-  "orb.err.no_such_secret": {
-    "text": "the app declares no such secret"
-  },
-  "orb.err.no_such_setting": {
-    "text": "the app declares no such setting"
-  },
-  "orb.err.no_such_theme": {
-    "text": "no such theme on the card"
-  },
-  "orb.err.no_theme_for_id": {
-    "text": "no theme on the card answers that id"
-  },
-  "orb.err.no_tilejson": {
-    "text": "no tilejson in body"
-  },
-  "orb.err.no_unit": {
-    "text": "no unit in body"
-  },
-  "orb.err.no_zone": {
-    "text": "no zone"
-  },
-  "orb.err.not_app_name": {
-    "text": "not a usable app name"
-  },
-  "orb.err.not_app_on_glass": {
-    "text": "knob input goes to an app; show one first"
-  },
-  "orb.err.not_armed": {
-    "text": "a turn goes to an app that owns the knob; press first"
-  },
-  "orb.err.not_empty": {
-    "text": "not empty — pass recursive to take the contents too"
-  },
-  "orb.err.not_found": {
-    "text": "not_found"
-  },
-  "orb.err.not_installed": {
-    "text": "no app by that name is installed on this dial"
-  },
-  "orb.err.not_stored_nvs": {
-    "text": "not stored (nvs)"
-  },
-  "orb.err.not_walkable": {
-    "text": "that app can't be put on the display"
-  },
-  "orb.err.offset_range": {
-    "text": "offset runs 0..500 ms"
-  },
-  "orb.err.only_app": {
-    "text": "it is the only app the dial can show — nowhere to move"
-  },
-  "orb.err.out_of_memory": {
-    "text": "out of memory"
-  },
-  "orb.err.page_closed": {
-    "text": "this page has closed: open the page from the orb's settings or from Orb Manager"
-  },
-  "orb.err.pairing_busy": {
-    "text": "another pairing is waiting on the orb's screen"
-  },
-  "orb.err.pairing_on_glass": {
-    "text": "a pairing is waiting on the orb's screen"
-  },
-  "orb.err.path_missing": {
-    "text": "path is missing"
-  },
-  "orb.err.pattern_range": {
-    "text": "pattern is -1 (the theme's) or 0..4"
-  },
-  "orb.err.place_index_required": {
-    "text": "i (0-2) required"
-  },
-  "orb.err.place_not_stored": {
-    "text": "place not stored (nvs)"
-  },
-  "orb.err.place_not_stored_open": {
-    "text": "place not stored (nvs open)"
-  },
-  "orb.err.place_not_string": {
-    "text": "place not a string, or too long"
-  },
-  "orb.err.place_unprintable": {
-    "text": "place unprintable or too long"
-  },
-  "orb.err.places_not_ready": {
-    "text": "places not ready"
-  },
-  "orb.err.position_out_of_range": {
-    "text": "position out of range"
-  },
-  "orb.err.preview_unreadable": {
-    "text": "the preview could not be read"
-  },
-  "orb.err.preview_unverified": {
-    "text": "the preview row did not verify"
-  },
-  "orb.err.preview_vanished": {
-    "text": "the preview vanished"
-  },
-  "orb.err.quiet_both_ends": {
-    "text": "quiet hours need both ends, or neither"
-  },
-  "orb.err.quiet_half_hour": {
-    "text": "quiet hours start and end on the hour or the half hour"
-  },
-  "orb.err.quiet_hour_range": {
-    "text": "quiet hours are an hour 0..23, or -1 for none"
-  },
-  "orb.err.radio_scanning": {
-    "text": "the radio is scanning"
-  },
-  "orb.err.reboot_schedule": {
-    "text": "reboot schedule"
-  },
-  "orb.err.reboot_timer": {
-    "text": "reboot timer"
-  },
-  "orb.err.refused": {
-    "text": "refused"
-  },
-  "orb.err.registry_holds_it": {
-    "text": "it came off the flash but the registry still holds it"
-  },
-  "orb.err.replayed": {
-    "text": "this request was already used"
-  },
-  "orb.err.reset_on_glass": {
-    "text": "a factory reset is waiting on the orb's screen"
-  },
-  "orb.err.same_version": {
-    "text": "same_version"
-  },
-  "orb.err.scan_failed": {
-    "text": "scan failed"
-  },
-  "orb.err.scan_timed_out": {
-    "text": "scan timed out"
-  },
-  "orb.err.sd_busy": {
-    "text": "the card is busy: try again in a moment"
-  },
-  "orb.err.sd_status_too_large": {
-    "text": "sd status too large"
-  },
-  "orb.err.sdw_confirm": {
-    "text": "confirm"
-  },
-  "orb.err.sdw_json_only": {
-    "text": "json_only"
-  },
-  "orb.err.sdw_not_setup": {
-    "text": "not_setup"
-  },
-  "orb.err.setting_refused": {
-    "text": "{key} refused: {err}"
-  },
-  "orb.err.settings_not_saved": {
-    "text": "settings could not be saved"
-  },
-  "orb.err.settings_store_unavailable": {
-    "text": "settings store unavailable"
-  },
-  "orb.err.setup_busy": {
-    "text": "busy"
-  },
-  "orb.err.shell_not_removable": {
-    "text": "the shell menu is part of the dial — it cannot be uninstalled"
-  },
-  "orb.err.signature": {
-    "text": "signature"
-  },
-  "orb.err.slow_down": {
-    "text": "too many knob events; slow down"
-  },
-  "orb.err.sound_too_large": {
-    "text": "sound body too large"
-  },
-  "orb.err.ssid_required": {
-    "text": "ssid required or too long"
-  },
-  "orb.err.stale_boot": {
-    "text": "the orb restarted since this was signed"
-  },
-  "orb.err.stale_time": {
-    "text": "the request's time is more than five minutes from the orb's clock"
-  },
-  "orb.err.status_too_large": {
-    "text": "status too large"
-  },
-  "orb.err.theme_job_holds_card": {
-    "text": "a theme job holds the card"
-  },
-  "orb.err.theme_job_running": {
-    "text": "a theme job is already running"
-  },
-  "orb.err.tilejson_not_string": {
-    "text": "tilejson not a string, or too long"
-  },
-  "orb.err.tilejson_required": {
-    "text": "a body {\"tilejson\":URL} is required"
-  },
-  "orb.err.tiles_not_url": {
-    "text": "a map tiles source is an http(s) URL with a host"
-  },
-  "orb.err.timeout_positive": {
-    "text": "timeout_s must be positive"
-  },
-  "orb.err.too_large": {
-    "text": "the request body is too large"
-  },
-  "orb.err.too_late": {
-    "text": "the orb is already erasing itself"
-  },
-  "orb.err.tree_too_big": {
-    "text": "that tree is bigger than one rm may take"
-  },
-  "orb.err.tz_empty": {
-    "text": "tz empty (send \"UTC\")"
-  },
-  "orb.err.tz_not_ascii": {
-    "text": "tz must be printable ASCII"
-  },
-  "orb.err.tz_not_stored": {
-    "text": "tz not stored (nvs)"
-  },
-  "orb.err.tz_not_string": {
-    "text": "tz not a string, or too long"
-  },
-  "orb.err.tz_quotes": {
-    "text": "tz may not contain quotes"
-  },
-  "orb.err.tz_rejected": {
-    "text": "tz rejected"
-  },
-  "orb.err.tz_too_long": {
-    "text": "tz too long"
-  },
-  "orb.err.units_not_ready": {
-    "text": "units not ready"
-  },
-  "orb.err.units_not_stored": {
-    "text": "units not stored (nvs)"
-  },
-  "orb.err.units_not_stored_open": {
-    "text": "units not stored (nvs open)"
-  },
-  "orb.err.unknown_bench_sound": {
-    "text": "unknown bench sound (ding, tick, loop, burst)"
-  },
-  "orb.err.unknown_unit": {
-    "text": "unknown unit"
-  },
-  "orb.err.unpaired": {
-    "text": "pair with this orb first"
-  },
-  "orb.err.upload_aborted": {
-    "text": "upload aborted by client"
-  },
-  "orb.err.upload_holds_card": {
-    "text": "an upload holds the card"
-  },
-  "orb.err.value_too_long": {
-    "text": "value too long"
-  },
-  "orb.err.volume_range": {
-    "text": "volume runs 0..100"
-  },
-  "orb.err.wrong_host": {
-    "text": "this orb answers only to its own address"
-  },
-  "orb.err.zone_not_string": {
-    "text": "zone not a string, or too long"
-  },
-  "orb.err.zone_unknown": {
-    "text": "zone not in the zone table"
-  },
-  "orb.err.zone_unprintable": {
-    "text": "zone name unprintable or too long"
-  }
+  "orb.page.loading": {"text": "loading…"},
+  "orb.page.look-system": {"text": "System"},
+  "orb.page.look-light": {"text": "Light"},
+  "orb.page.look-dark": {"text": "Dark"},
+  "orb.page.look-label": {"text": "Page colours"},
+  "orb.settings.title": {"text": "Orb settings"},
+  "orb.settings.app-name": {"text": "Orb"},
+  "orb.settings.name-placeholder": {"text": "Name this orb"},
+  "orb.settings.name-label": {"text": "Orb name"},
+  "orb.settings.pair-this-phone": {"text": "Pair this phone"},
+  "orb.settings.pairing": {"text": "Pairing"},
+  "orb.settings.pair-help": {"text": "Pairing lets this phone change the orb's settings. The orb and this page each show six digits; if they match, press the orb's knob."},
+  "orb.settings.pair-name-default": {"text": "Phone"},
+  "orb.settings.pair-name-label": {"text": "Name this phone"},
+  "orb.settings.tabs-label": {"text": "Orb page"},
+  "orb.settings.themes": {"text": "Themes"},
+  "orb.settings.settings": {"text": "Settings"},
+  "orb.settings.app-previous": {"text": "Previous app"},
+  "orb.settings.app-next": {"text": "Next app"},
+  "orb.settings.themes-help": {"text": "Tap a theme to wear it. Making and editing themes is Orb Manager’s."},
+  "orb.settings.display": {"text": "Display"},
+  "orb.settings.brightness": {"text": "Brightness"},
+  "orb.settings.when-idle": {"text": "When idle"},
+  "orb.settings.every": {"text": "Every"},
+  "orb.settings.rotate-every": {"text": "Rotate every"},
+  "orb.settings.rotation-apps": {"text": "Apps in the rotation"},
+  "orb.settings.idle-app": {"text": "Idle app"},
+  "orb.settings.idle-app-help": {"text": "Comes up when the orb is idle; a turn, a press or picking it up goes back."},
+  "orb.settings.idle-after": {"text": "Idle after"},
+  "orb.settings.idle-after-label": {"text": "Idle after, in minutes"},
+  "orb.settings.minutes-short": {"text": "min"},
+  "orb.settings.dim-when-idle": {"text": "Dim when idle"},
+  "orb.settings.dim-help": {"text": "The dial dims when it goes idle; turning or pressing the knob wakes it."},
+  "orb.settings.dimmed-to": {"text": "Dimmed to"},
+  "orb.settings.dimmed-to-help": {"text": "0 % turns the glass dark until it wakes."},
+  "orb.settings.dimmed-label": {"text": "Dimmed brightness"},
+  "orb.settings.units": {"text": "Units"},
+  "orb.settings.sound": {"text": "Sound"},
+  "orb.settings.volume": {"text": "Volume"},
+  "orb.settings.quiet-hours": {"text": "Quiet hours"},
+  "orb.settings.quiet-help": {"text": "No sound between these times; the dial still lights."},
+  "orb.settings.quiet-from": {"text": "From"},
+  "orb.settings.quiet-from-label": {"text": "Quiet hours from"},
+  "orb.settings.quiet-until": {"text": "until"},
+  "orb.settings.quiet-until-label": {"text": "Quiet hours until"},
+  "orb.settings.sound-test": {"text": "Test"},
+  "orb.settings.sound-test-help": {"text": "The orb plays its own chime at this volume."},
+  "orb.settings.sound-test-play": {"text": "Play a test sound"},
+  "orb.settings.locations": {"text": "Locations"},
+  "orb.settings.maps": {"text": "Maps"},
+  "orb.settings.maps-help": {"text": "Radar, Flights and Weather draw a map around each location. This page makes them and sends them to the orb by itself whenever a location changes."},
+  "orb.settings.try-again": {"text": "Try again"},
+  "orb.settings.map-tiles": {"text": "Map tiles"},
+  "orb.settings.change": {"text": "Change"},
+  "orb.settings.home-zone-help": {"text": "Home sets the orb's time zone."},
+  "orb.settings.apps": {"text": "Apps"},
+  "orb.settings.order": {"text": "Order"},
+  "orb.settings.order-help": {"text": "The order the knob and the carousel walk the apps in."},
+  "orb.settings.arrange": {"text": "Arrange"},
+  "orb.settings.wifi": {"text": "Wi-Fi"},
+  "orb.settings.wifi-help": {"text": "To move the orb to another network, set it up again: it restarts as its own hotspot and shows a code to scan."},
+  "orb.settings.wifi-setup-again": {"text": "Set up again"},
+  "orb.settings.factory-reset": {"text": "Factory reset"},
+  "orb.settings.reset-erase": {"text": "Erase this orb"},
+  "orb.settings.reset-help": {"text": "Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything."},
+  "orb.settings.storage": {"text": "Storage"},
+  "orb.settings.storage-help": {"text": "The orb's card. Apps, themes and photos are removed in their own places: Apps, Themes, and the gallery's page."},
+  "orb.settings.storage-label": {"text": "What the card holds"},
+  "orb.settings.restart": {"text": "Restart"},
+  "orb.settings.restart-help": {"text": "The orb starts again and comes back to the app it was showing; this page reconnects by itself."},
+  "orb.settings.paired-devices": {"text": "Paired devices"},
+  "orb.settings.paired-help": {"text": "Up to eight callers at once. Removing one makes its very next request fail until it pairs again."},
+  "orb.settings.api-keys": {"text": "API keys"},
+  "orb.settings.keys-help": {"text": "A bearer key can only put an app on the display and send it knob input. Anyone on your Wi-Fi who sees it can use it."},
+  "orb.settings.foot": {"text": "Installing apps and making themes are in Orb Manager."},
+  "orb.settings.maps-making": {"text": "Making maps"},
+  "orb.settings.maps-line": {"text": "Radar, Flights and Weather need a map around each location. Keep this page open; it takes about a minute."},
+  "orb.settings.ok": {"text": "OK"},
+  "orb.settings.saving": {"text": "saving…"},
+  "orb.settings.saved": {"text": "saved"},
+  "orb.settings.refused": {"text": "the orb refused it: {why}"},
+  "orb.settings.auth-hex": {"text": "hex is even-length lower case"},
+  "orb.settings.auth-x25519": {"text": "x25519 takes 32 bytes"},
+  "orb.settings.bad-key": {"text": "that key cannot be used"},
+  "orb.settings.auth-wrap-size": {"text": "a wrapped key is 32 bytes"},
+  "orb.settings.auth-wrap-needs": {"text": "the wrap needs the key id and this request's nonce"},
+  "orb.settings.pair-gone": {"text": "this phone is not paired here any more"},
+  "orb.settings.answer-unreadable": {"text": "the orb's answer was not readable"},
+  "orb.settings.name-length": {"text": "the name is 1 to 32 characters"},
+  "orb.settings.pair-sending": {"text": "pairing…"},
+  "orb.settings.pair-number": {"text": "This phone's number:"},
+  "orb.settings.pair-check": {"text": "Check the orb shows the same number, then press its knob."},
+  "orb.settings.cancel": {"text": "Cancel"},
+  "orb.settings.pair-waiting": {"text": "Pairing…"},
+  "orb.settings.pair-ended": {"text": "Pairing ended. Try again."},
+  "orb.settings.pair-full": {"text": "this orb already has 8 paired callers; remove one first"},
+  "orb.settings.kind-manager": {"text": "Orb Manager"},
+  "orb.settings.kind-sdk": {"text": "orbsdk"},
+  "orb.settings.kind-phone": {"text": "phone"},
+  "orb.settings.kind-key": {"text": "API key ({scopes})"},
+  "orb.settings.never-used": {"text": "never used"},
+  "orb.settings.used-today": {"text": "used today"},
+  "orb.settings.used-days": {"text": {"one": "used {n} day ago", "other": "used {n} days ago"}},
+  "orb.settings.paired-you": {"text": " · this phone"},
+  "orb.settings.paired-line": {"text": "{kind} · {use}"},
+  "orb.settings.remove": {"text": "Remove"},
+  "orb.settings.paired-remove-ask": {"text": "Remove {name}? It will have to pair again."},
+  "orb.settings.removed": {"text": "removed"},
+  "orb.settings.key-new": {"text": "New key"},
+  "orb.settings.key-new-help": {"text": "A key signs like any caller, or goes in one Authorization header; the orb shows a new key's secret once, here."},
+  "orb.settings.key-name-default": {"text": "Key"},
+  "orb.settings.key-name": {"text": "Key name"},
+  "orb.settings.key-type": {"text": "Type"},
+  "orb.settings.key-type-label": {"text": "Key type"},
+  "orb.settings.key-type-signed": {"text": "signed: signed — scopes below"},
+  "orb.settings.key-type-bearer": {"text": "bearer: bearer — control only"},
+  "orb.settings.key-scopes": {"text": "Permissions"},
+  "orb.settings.key-create": {"text": "Create key"},
+  "orb.settings.key-no-scope": {"text": "tick at least one scope"},
+  "orb.settings.key-id": {"text": "id {id}"},
+  "orb.settings.key-secret": {"text": "secret {secret}"},
+  "orb.settings.key-copy-now": {"text": "Copy it now: the orb never shows it again."},
+  "orb.settings.copy": {"text": "Copy"},
+  "orb.settings.done": {"text": "Done"},
+  "orb.settings.key-made": {"text": "made"},
+  "orb.settings.doc-title": {"text": "{name} settings"},
+  "orb.settings.signal-strong": {"text": "strong"},
+  "orb.settings.signal-good": {"text": "good"},
+  "orb.settings.signal-weak": {"text": "weak"},
+  "orb.settings.signal-poor": {"text": "poor"},
+  "orb.settings.wifi-connected": {"text": "Connected, {signal} signal ({rssi} dBm)"},
+  "orb.settings.wifi-down": {"text": "Not connected ({state})"},
+  "orb.settings.pair-to-open": {"text": "Pair this phone to open {slug}'s page."},
+  "orb.settings.pair-address": {"text": "This phone pairs once per address. If the orb's address changed, pair again here; the old pairing can be removed on the orb in Settings, PAIRED."},
+  "orb.settings.home-tip": {"text": "Add this page to your home screen to open it like an app. Give the orb a fixed address in your router first: the icon and this phone's pairing belong to this address."},
+  "orb.settings.named": {"text": "named"},
+  "orb.settings.name-cleared": {"text": "name cleared"},
+  "orb.settings.every-10s": {"text": "10 s"},
+  "orb.settings.every-30s": {"text": "30 s"},
+  "orb.settings.every-1min": {"text": "1 min"},
+  "orb.settings.every-5min": {"text": "5 min"},
+  "orb.settings.every-15min": {"text": "15 min"},
+  "orb.settings.every-1h": {"text": "1 hour"},
+  "orb.settings.idle-stay-help": {"text": "The app on the glass stays."},
+  "orb.settings.idle-rotate-help": {"text": "The dial moves along the apps below while nobody touches it."},
+  "orb.settings.idle-show-help": {"text": "The idle app comes up when the orb is idle; a turn, a press or picking it up goes back."},
+  "orb.settings.idle-stay": {"text": "Stay"},
+  "orb.settings.idle-rotate": {"text": "Rotate apps"},
+  "orb.settings.idle-show": {"text": "Show an app"},
+  "orb.settings.idle-none": {"text": "there is no app to show"},
+  "orb.settings.dim-idle-app-help": {"text": "The idle app dims one idle period after it comes up; a turn, a press or picking it up goes back."},
+  "orb.settings.every-seconds": {"text": "{n} s"},
+  "orb.settings.off": {"text": "Off"},
+  "orb.settings.on": {"text": "On"},
+  "orb.settings.idle-range": {"text": "between 1 and 120 minutes"},
+  "orb.settings.unit-temp": {"text": "Temperature"},
+  "orb.settings.unit-speed": {"text": "Speed"},
+  "orb.settings.unit-dist": {"text": "Distance"},
+  "orb.settings.unit-time": {"text": "Time"},
+  "orb.settings.unit-24h": {"text": "24-hour"},
+  "orb.settings.unit-12h": {"text": "12-hour"},
+  "orb.settings.unit-pressure": {"text": "Pressure"},
+  "orb.settings.silent": {"text": "silent"},
+  "orb.settings.map-offline": {"text": "the map could not load (is the phone online?)"},
+  "orb.settings.map-loading": {"text": "loading the map…"},
+  "orb.settings.loc-how": {"text": "Search, type coordinates, or tap the map."},
+  "orb.settings.loc-set-button": {"text": "Set"},
+  "orb.settings.loc-find-placeholder": {"text": "a city, or 33.4484, -112.074"},
+  "orb.settings.loc-find": {"text": "Find a city or type coordinates"},
+  "orb.settings.loc-name": {"text": "Name"},
+  "orb.settings.loc-asking": {"text": "asking the orb…"},
+  "orb.settings.loc-proposal": {"text": "{place} · {zone} ({lat}, {lon})"},
+  "orb.settings.loc-here": {"text": "here"},
+  "orb.settings.loc-unplaced": {"text": "the orb could not place that: {why}"},
+  "orb.settings.loc-no-city": {"text": "no city by that name in the orb's list; try coordinates or the map"},
+  "orb.settings.loc-set": {"text": "set"},
+  "orb.settings.map-credit": {"text": "© OpenStreetMap"},
+  "orb.settings.not-set": {"text": "Not set"},
+  "orb.settings.add": {"text": "Add"},
+  "orb.settings.forget": {"text": "Forget"},
+  "orb.settings.loc-remove-ask": {"text": "Remove {name}?"},
+  "orb.settings.home-forget-ask": {"text": "Forget the orb's home?\n\nThe clock keeps its time zone; Radar, Flights and Weather lose their home until it is set again."},
+  "orb.settings.home": {"text": "Home"},
+  "orb.settings.place-named": {"text": "Place {n}: {name}"},
+  "orb.settings.place": {"text": "Place {n}"},
+  "orb.settings.kit-dead": {"text": "the map kit did not load"},
+  "orb.settings.kit-missing": {"text": "the orb did not serve the map kit"},
+  "orb.settings.card-answered": {"text": "the card answered {status}"},
+  "orb.settings.tiles-host-answered": {"text": "the tile host answered {status}"},
+  "orb.settings.tiles-openfreemap": {"text": "OpenFreeMap"},
+  "orb.settings.tiles-source": {"text": "the map tiles source"},
+  "orb.settings.tiles-answered": {"text": "{who} answered {status}"},
+  "orb.settings.tiles-none": {"text": "{who} named no tiles"},
+  "orb.settings.tiles-stop": {"text": "the tile source stops at z{n}"},
+  "orb.settings.maps-no-place": {"text": "Set a location first."},
+  "orb.settings.maps-need": {"text": {"one": "{n} location has no maps yet: {places}.", "other": "{n} locations have no maps yet: {places}."}},
+  "orb.settings.maps-all": {"text": "Every location has its maps."},
+  "orb.settings.maps-unread": {"text": "the maps could not be read: {why}"},
+  "orb.settings.maps-set-first": {"text": "set a location first"},
+  "orb.settings.maps-reading": {"text": "reading OpenFreeMap…"},
+  "orb.settings.maps-removing": {"text": "removing the old maps…"},
+  "orb.settings.maps-step": {"text": "Step {step} of {n}: {place}, level {z} ({tiles} tiles)"},
+  "orb.settings.maps-step-send": {"text": "Step {step} of {n}: sending {place} level {z} ({kb} KB)"},
+  "orb.settings.maps-old": {"text": {"one": "{n} old map file removed", "other": "{n} old map files removed"}},
+  "orb.settings.maps-done-old": {"text": "DONE: {places} — {n} levels from {tiles} tiles, {old}. Apps redraw their maps now."},
+  "orb.settings.maps-done": {"text": "DONE: {places} — {n} levels from {tiles} tiles. Apps redraw their maps now."},
+  "orb.settings.maps-done-only-old": {"text": "DONE: {old}."},
+  "orb.settings.maps-stopped": {"text": "Maps stopped: {why}"},
+  "orb.settings.maps-not-made": {"text": "The maps were not made: {why}"},
+  "orb.settings.tiles-default": {"text": "OpenFreeMap's planet (the default)"},
+  "orb.settings.tiles-label": {"text": "TileJSON address"},
+  "orb.settings.tiles-help": {"text": "A TileJSON address, like a self-hosted planet. Empty is OpenFreeMap's."},
+  "orb.settings.save": {"text": "Save"},
+  "orb.settings.tiles-remake-ask": {"text": "Make every map again from this source now?\n\nThe maps on the orb are replaced; it takes about a minute a location."},
+  "orb.settings.maps-old-stuck": {"text": "the old maps could not be removed: {why}"},
+  "orb.settings.maps-leave": {"text": "The maps are still being made."},
+  "orb.settings.maps-made": {"text": "Maps made"},
+  "orb.settings.maps-failed": {"text": "Maps not made"},
+  "orb.settings.close": {"text": "Close"},
+  "orb.settings.theme-remove-worn-ask": {"text": "Remove the theme “{name}” from the orb?\n\nIt is deleted from the orb's card. {app} is wearing it: it puts on another of its themes, or its own face if none is left."},
+  "orb.settings.theme-remove-ask": {"text": "Remove the theme “{name}” from the orb?\n\nIt is deleted from the orb's card."},
+  "orb.settings.removing": {"text": "removing…"},
+  "orb.settings.theme-not-removed": {"text": "The orb did not remove it: {why}"},
+  "orb.settings.theme-wearing-now": {"text": "putting it on…"},
+  "orb.settings.theme-refused": {"text": "refused: {why}"},
+  "orb.settings.theme-slow": {"text": "still storing; check the dial"},
+  "orb.settings.page-not-one": {"text": "the orb's answer was not a page of {slug}"},
+  "orb.settings.themes-no-card": {"text": "No card in the orb, so no themes to choose."},
+  "orb.settings.themes-none": {"text": "No themes on the card."},
+  "orb.settings.theme-worn": {"text": "wearing"},
+  "orb.settings.theme-card-worn": {"text": "{app} theme {name}, wearing"},
+  "orb.settings.theme-card": {"text": "{app} theme {name}"},
+  "orb.settings.theme-no-preview": {"text": "no preview"},
+  "orb.settings.theme-remove-label": {"text": "Remove {app} theme {name} from the orb"},
+  "orb.settings.theme-remove-some": {"text": "Remove a theme…"},
+  "orb.settings.theme-wearing": {"text": "wearing {name}"},
+  "orb.settings.on-dial": {"text": "on the dial"},
+  "orb.settings.page-photos-help": {"text": "{app}'s look is its photos: add them, crop them for the round glass and sort them into albums on its own page."},
+  "orb.settings.page-own-help": {"text": "{app} has a page of its own."},
+  "orb.settings.page-photos": {"text": "Manage photos"},
+  "orb.settings.page-open": {"text": "Open {app}'s page"},
+  "orb.settings.cfg-saved": {"text": "saved; the app reads it at once"},
+  "orb.settings.cfg-range": {"text": "between {min} and {max}"},
+  "orb.settings.cfg-off": {"text": "off"},
+  "orb.settings.cfg-on": {"text": "on"},
+  "orb.settings.colour-custom": {"text": "custom"},
+  "orb.settings.cfg-unreadable-why": {"text": "unreadable: {why}"},
+  "orb.settings.cfg-not-set": {"text": "not set"},
+  "orb.settings.cfg-unreadable": {"text": "unreadable"},
+  "orb.settings.cfg-place-help": {"text": "Pick it in Orb Manager, on its map."},
+  "orb.settings.cfg-secret-paste": {"text": "paste the {label}"},
+  "orb.settings.cfg-secret-set": {"text": "set (…{tail}), sent only to {host}"},
+  "orb.settings.cfg-secret-unset": {"text": "not set; sent only to {host}"},
+  "orb.settings.cfg-secret-own-host": {"text": "the app's own host"},
+  "orb.settings.cfg-secret-empty": {"text": "paste the value first"},
+  "orb.settings.cfg-none": {"text": "No settings to change here."},
+  "orb.settings.cfg-no-answer": {"text": "The orb did not answer: {why}"},
+  "orb.settings.apps-none": {"text": "No apps installed."},
+  "orb.settings.app-failed": {"text": "failed: {why}"},
+  "orb.settings.unknown": {"text": "unknown"},
+  "orb.settings.app-failed-head": {"text": "Failed: {why}"},
+  "orb.settings.app-clear-help": {"text": "Clear the fault and the orb restarts to load {app} again. If it fails the same way, the fault comes back."},
+  "orb.settings.app-clear": {"text": "Clear fault"},
+  "orb.settings.app-clear-ask": {"text": "Clear {app}'s fault and restart the orb?"},
+  "orb.settings.app-cleared": {"text": "cleared"},
+  "orb.settings.app-uninstall": {"text": "Uninstall"},
+  "orb.settings.app-uninstall-help": {"text": "Takes {app} off the dial. Its package stays on the card, so it can be installed again."},
+  "orb.settings.app-uninstall-photos-ask": {"text": "Uninstall {app}?\n\nIts settings on the orb are wiped; installing it again starts fresh. Its photos stay on the card, in images/{slug}."},
+  "orb.settings.app-uninstall-ask": {"text": "Uninstall {app}?\n\nIts settings on the orb are wiped; installing it again starts fresh."},
+  "orb.settings.app-uninstalling": {"text": "uninstalling…"},
+  "orb.settings.photos-delete-ask": {"text": "Delete {app}'s photos from the card too?\n\nimages/{slug} and everything in it goes. This cannot be undone."},
+  "orb.settings.photos-deleting": {"text": "deleting photos…"},
+  "orb.settings.photos-partial": {"text": "photos deleted, {n} files stayed"},
+  "orb.settings.photos-deleted": {"text": "photos deleted"},
+  "orb.settings.photos-none": {"text": "no photos to delete"},
+  "orb.settings.card-apps": {"text": "On the card, not installed"},
+  "orb.settings.card-apps-help": {"text": "Apps copied onto the orb's card. Install puts one on the dial; Delete removes its package from the card."},
+  "orb.settings.card-app-bad": {"text": "cannot be installed: {why}"},
+  "orb.settings.card-app-install": {"text": "Install"},
+  "orb.settings.card-app-delete": {"text": "Delete"},
+  "orb.settings.card-app-delete-ask": {"text": "Delete {app} from the orb's card?\n\nIts package is erased; it can only come back from Orb Manager."},
+  "orb.settings.card-app-deleted": {"text": "deleted"},
+  "orb.settings.app-installing": {"text": "installing…"},
+  "orb.settings.app-installed": {"text": "installed"},
+  "orb.settings.app-install-slow": {"text": "still installing; check the dial"},
+  "orb.settings.order-earlier": {"text": "Move {app} earlier"},
+  "orb.settings.order-later": {"text": "Move {app} later"},
+  "orb.settings.order-moved": {"text": "{app} is now number {n}"},
+  "orb.settings.storage-photos": {"text": "Photos"},
+  "orb.settings.storage-app-data": {"text": "App data"},
+  "orb.settings.storage-counting": {"text": "counting…"},
+  "orb.settings.storage-no-card": {"text": "No card in the orb"},
+  "orb.settings.storage-total": {"text": "{used} used of {total} · {free} free"},
+  "orb.settings.storage-other": {"text": "Other"},
+  "orb.settings.storage-free": {"text": "Free"},
+  "orb.settings.storage-other-help": {"text": "The card's own bookkeeping, and each small file rounded up to a whole block"},
+  "orb.settings.storage-holds": {"text": "What the used space holds: {list}"},
+  "orb.settings.storage-cut": {"text": "Some folders hold more files than one listing shows; their share is at least this."},
+  "orb.settings.storage-unread": {"text": "the card could not be read: {why}"},
+  "orb.settings.sound-played": {"text": "played"},
+  "orb.settings.restart-ask": {"text": "Restart the orb?\n\nIt is back in about half a minute, on the app it was showing."},
+  "orb.settings.restarting": {"text": "restarting… this page reconnects by itself"},
+  "orb.settings.wifi-setup-ask": {"text": "Set up Wi-Fi again?\n\nThe orb restarts as its own hotspot and shows a code to scan. If nobody sets it up within 10 minutes it goes back to this network."},
+  "orb.settings.wifi-setup-going": {"text": "restarting into setup: scan the code on the orb's glass"},
+  "orb.settings.reset-press": {"text": "Press the knob on the orb to erase it. Turn the knob to cancel."},
+  "orb.settings.reset-going": {"text": "The orb is erasing itself and restarting. Set it up again from its own Wi-Fi hotspot, then pair this phone again."},
+  "orb.settings.reset-lapsed": {"text": "Cancelled on the orb, or no answer in two minutes. Nothing was erased."},
+  "orb.settings.reset-gone": {"text": "The orb stopped answering. If you pressed its knob, it is erasing itself."},
+  "orb.settings.reset-cancelled": {"text": "Cancelled. Nothing was erased."},
+  "orb.settings.unreachable": {"text": "could not reach the orb: {why}"},
+  "orb.setup.title": {"text": "Orb setup"},
+  "orb.setup.heading": {"text": "Set up your orb"},
+  "orb.setup.heading-sub": {"text": "Connect it to your Wi-Fi"},
+  "orb.setup.wifi": {"text": "Your Wi-Fi"},
+  "orb.setup.networks": {"text": "Wi-Fi networks"},
+  "orb.setup.password-for": {"text": "Password for"},
+  "orb.setup.password-placeholder": {"text": "Leave empty if open"},
+  "orb.setup.show": {"text": "Show"},
+  "orb.setup.connect": {"text": "Connect"},
+  "orb.setup.scan-again": {"text": "Scan again"},
+  "orb.setup.connected": {"text": "Connected"},
+  "orb.setup.done-on": {"text": "Your orb is on"},
+  "orb.setup.done-at": {"text": ". Its page is at:"},
+  "orb.setup.address": {"text": "The orb's address"},
+  "orb.setup.copy": {"text": "Copy"},
+  "orb.setup.by-name": {"text": "or by name, on most computers and iPhones:"},
+  "orb.setup.host": {"text": "The orb's name on your network"},
+  "orb.setup.step-copy": {"text": "Copy the address."},
+  "orb.setup.step-tap": {"text": "Tap"},
+  "orb.setup.done": {"text": "Done"},
+  "orb.setup.step-done": {"text": ". The orb finishes setting up and restarts, and your phone goes back to your Wi-Fi."},
+  "orb.setup.step-browser": {"text": "Open your browser (Chrome, Safari…) and paste the address there. This sign-in window can’t open it."},
+  "orb.setup.sd": {"text": "SD card"},
+  "orb.setup.sd-intro": {"text": "Erase everything on the orb's SD card, including files from other firmware. Apps you've installed stay."},
+  "orb.setup.sd-erase": {"text": "Erase SD card"},
+  "orb.setup.cant-join-why": {"text": "Can’t join {ssid} yet (attempt {n}, {why}). Check the password and tap Connect again, or pick another network."},
+  "orb.setup.cant-join": {"text": "Can’t join {ssid} yet (attempt {n}). Check the password and tap Connect again, or pick another network."},
+  "orb.setup.connecting": {"text": "Connecting to {ssid}…"},
+  "orb.setup.pick-reason": {"text": "Pick your Wi-Fi network. (last reason {n})"},
+  "orb.setup.pick": {"text": "Pick your Wi-Fi network."},
+  "orb.setup.waiting": {"text": "Waiting for the orb…"},
+  "orb.setup.unreachable": {"text": "Can’t reach the orb. Is this phone still on its setup network?"},
+  "orb.setup.signal-strong": {"text": "strong"},
+  "orb.setup.signal-good": {"text": "good"},
+  "orb.setup.signal-weak": {"text": "weak"},
+  "orb.setup.looking": {"text": "Looking for networks…"},
+  "orb.setup.none-found": {"text": "No networks found. Tap Scan again."},
+  "orb.setup.net-open": {"text": "{signal} · open"},
+  "orb.setup.net-locked": {"text": "{signal} · locked"},
+  "orb.setup.enter-password": {"text": "Enter the password for {ssid} and tap Connect."},
+  "orb.setup.cant-scan": {"text": "Couldn’t scan: {why}"},
+  "orb.setup.pick-first": {"text": "Pick a network first."},
+  "orb.setup.join-refused": {"text": "join rejected: {why}"},
+  "orb.setup.copied-button": {"text": "Copied"},
+  "orb.setup.copied": {"text": "Copied."},
+  "orb.setup.copied-next": {"text": "Copied. Now tap Done, then paste it in your browser."},
+  "orb.setup.copy-blocked": {"text": "This window blocked the copy. The address is selected: press and hold it to copy it, or write it down."},
+  "orb.setup.your-wifi": {"text": "your Wi-Fi"},
+  "orb.setup.closing": {"text": "Closing the setup network. The orb restarts on your Wi-Fi; open the address in your browser."},
+  "orb.setup.sd-set": {"text": "The card will be erased when the orb restarts."},
+  "orb.setup.sd-kept": {"text": "Kept: the card will not be erased."},
+  "orb.setup.sd-lapsed": {"text": "No answer on the orb: the card will not be erased."},
+  "orb.setup.sd-failed": {"text": "Couldn't save the erase: nothing will be erased."},
+  "orb.setup.sd-wait": {"text": "Press the knob on the orb to erase the card. Turn the knob to keep it."},
+  "orb.setup.sd-unasked": {"text": "could not ask the orb: {why}"},
+  "orb.setup.hide": {"text": "Hide"},
+  "orb.err.wrong_host": {"text": "this orb answers only to its own address"},
+  "orb.err.unpaired": {"text": "pair with this orb first"},
+  "orb.err.stale_boot": {"text": "the orb restarted since this was signed"},
+  "orb.err.stale_time": {"text": "the request's time is more than five minutes from the orb's clock"},
+  "orb.err.bad_signature": {"text": "the request's signature did not check out"},
+  "orb.err.replayed": {"text": "this request was already used"},
+  "orb.err.forbidden": {"text": "this caller is not allowed to do that"},
+  "orb.err.card_busy": {"text": "another request is waiting on the orb's screen"},
+  "orb.err.no_reset": {"text": "that factory reset is not waiting any more"},
+  "orb.err.too_late": {"text": "the orb is already erasing itself"},
+  "orb.err.reset_on_glass": {"text": "a factory reset is waiting on the orb's screen"},
+  "orb.err.confirm_on_glass": {"text": "a confirmation is waiting on the orb's screen"},
+  "orb.err.busy": {"text": "too many signed requests at once; try again in a minute"},
+  "orb.err.slow_down": {"text": "too many knob events; slow down"},
+  "orb.err.too_large": {"text": "the request body is too large"},
+  "orb.err.bad_request": {"text": "the request is not valid"},
+  "orb.err.json_only": {"text": "send this as application/json"},
+  "orb.err.full": {"text": "this orb already has 8 paired callers; remove one first"},
+  "orb.err.pairing_busy": {"text": "another pairing is waiting on the orb's screen"},
+  "orb.err.no_pairing": {"text": "that pairing is not waiting any more"},
+  "orb.err.bad_commit": {"text": "the key does not match its commitment"},
+  "orb.err.bad_key": {"text": "that key cannot be used"},
+  "orb.err.no_such_caller": {"text": "no paired caller with that id"},
+  "orb.err.no_such_app": {"text": "no installed app by that name"},
+  "orb.err.not_walkable": {"text": "that app can't be put on the display"},
+  "orb.err.pairing_on_glass": {"text": "a pairing is waiting on the orb's screen"},
+  "orb.err.not_app_on_glass": {"text": "knob input goes to an app; show one first"},
+  "orb.err.not_armed": {"text": "a turn goes to an app that owns the knob; press first"},
+  "orb.err.page_closed": {"text": "this page has closed: open the page from the orb's settings or from Orb Manager"},
+  "orb.err.no_page": {"text": "this app has no page on this orb"},
+  "orb.err.sd_busy": {"text": "the card is busy: try again in a moment"},
+  "orb.err.no_address": {"text": "the orb could not read this request's address: try again"},
+  "orb.err.already_provisioning": {"text": "already provisioning"},
+  "orb.err.app_installed": {"text": "the app is installed: uninstall it first"},
+  "orb.err.app_not_known": {"text": "no app by that name is known to this dial"},
+  "orb.err.app_unknown": {"text": "no such app"},
+  "orb.err.bad_app_id": {"text": "id is missing or not a usable app name"},
+  "orb.err.bad_file": {"text": "bad_file"},
+  "orb.err.bad_id": {"text": "bad id"},
+  "orb.err.bad_path": {"text": "bad path"},
+  "orb.err.bad_theme_id": {"text": "id is missing or not a theme id"},
+  "orb.err.bad_thumb": {"text": "thumb is 2 to 8"},
+  "orb.err.body_length": {"text": "body length"},
+  "orb.err.body_outgrew": {"text": "body outgrew the declared size"},
+  "orb.err.body_read_failed": {"text": "body read failed"},
+  "orb.err.body_too_large": {"text": "body too large"},
+  "orb.err.card_filled_up": {"text": "the card filled up"},
+  "orb.err.card_job_busy": {"text": "a card job is running — try again when it finishes"},
+  "orb.err.card_job_running": {"text": "a card job is already running"},
+  "orb.err.card_no_room": {"text": "the card has no room for that"},
+  "orb.err.card_refused_delete": {"text": "the card refused the delete"},
+  "orb.err.card_refused_flush": {"text": "the card refused the closing flush"},
+  "orb.err.card_refused_mkdir": {"text": "the card refused the mkdir"},
+  "orb.err.card_refused_read": {"text": "the card refused the read"},
+  "orb.err.card_refused_write": {"text": "the card refused the write"},
+  "orb.err.card_with_host": {"text": "the card is with the host"},
+  "orb.err.changed_while_asking": {"text": "changed_while_asking"},
+  "orb.err.confirm_busy": {"text": "confirm_busy"},
+  "orb.err.content_length_required": {"text": "content-length required"},
+  "orb.err.coords_extra": {"text": "extra characters after longitude"},
+  "orb.err.coords_no_comma": {"text": "put a comma between the two"},
+  "orb.err.delete_failed": {"text": "delete failed"},
+  "orb.err.dial_would_not_leave": {"text": "the dial would not leave the app — try again"},
+  "orb.err.dim_pct_range": {"text": "dim_pct runs 0 to 100"},
+  "orb.err.downgrade_not_confirmed": {"text": "downgrade_not_confirmed"},
+  "orb.err.fault_not_cleared": {"text": "the fault record would not clear — the app stays failed"},
+  "orb.err.file_exists": {"text": "it exists — pass overwrite to replace it"},
+  "orb.err.file_in_the_way": {"text": "a file is in the way"},
+  "orb.err.file_too_large": {"text": "too large"},
+  "orb.err.flash": {"text": "flash"},
+  "orb.err.flash_not_erased": {"text": "the flash would not erase — the app is still installed"},
+  "orb.err.form_missing": {"text": "the form did not arrive"},
+  "orb.err.form_too_long": {"text": "the form is too long"},
+  "orb.err.header_name": {"text": "header name must be letters, digits and dashes, at most 32"},
+  "orb.err.home_not_ready": {"text": "home not ready"},
+  "orb.err.home_not_stored": {"text": "home not stored (nvs)"},
+  "orb.err.home_not_stored_open": {"text": "home not stored (nvs open)"},
+  "orb.err.home_too_large": {"text": "home too large"},
+  "orb.err.hotspot_not_needed": {"text": "the setup hotspot opens only when the orb has no working network"},
+  "orb.err.id_and_key_required": {"text": "id and key are required"},
+  "orb.err.id_missing": {"text": "id is missing"},
+  "orb.err.id_required": {"text": "id is required"},
+  "orb.err.id_too_long": {"text": "id too long"},
+  "orb.err.idle_not_installed": {"text": "the idle app is not an installed app"},
+  "orb.err.install_answer_too_large": {"text": "the install answer does not fit"},
+  "orb.err.install_failed": {"text": "install_failed"},
+  "orb.err.install_queue_full": {"text": "the install queue is full"},
+  "orb.err.interval_range": {"text": "the interval runs 10 s to a day"},
+  "orb.err.job_refused": {"text": "job refused: {err}"},
+  "orb.err.key_chars": {"text": "key has a space, quote, backslash or non-ASCII character"},
+  "orb.err.key_length": {"text": "key must be 8 to 128 characters"},
+  "orb.err.key_not_stored": {"text": "key not stored (nvs)"},
+  "orb.err.key_not_stored_open": {"text": "key not stored (nvs open)"},
+  "orb.err.lat_lon_required": {"text": "lat and lon required"},
+  "orb.err.lat_not_number": {"text": "latitude is not a number"},
+  "orb.err.lat_out_of_range": {"text": "latitude is past +-90"},
+  "orb.err.lit_pct_range": {"text": "lit_pct runs 5 to 100"},
+  "orb.err.lon_not_number": {"text": "longitude is not a number"},
+  "orb.err.lon_out_of_range": {"text": "longitude is past +-180"},
+  "orb.err.name_not_string": {"text": "name not a string, or too long"},
+  "orb.err.name_rejected": {"text": "name rejected"},
+  "orb.err.name_unprintable": {"text": "name unprintable or too long"},
+  "orb.err.no_ap_fallback": {"text": "no AP fallback in this build"},
+  "orb.err.no_app_storage": {"text": "no_app_storage"},
+  "orb.err.no_card": {"text": "no card"},
+  "orb.err.no_codec": {"text": "no codec: sound is off on this board"},
+  "orb.err.no_display_setting": {"text": "no display setting in body"},
+  "orb.err.no_escapes": {"text": "no escapes"},
+  "orb.err.no_fault_record": {"text": "that app has no fault record to clear"},
+  "orb.err.no_free_voice": {"text": "no free voice"},
+  "orb.err.no_lease": {"text": "no lease — the AP is the only way in"},
+  "orb.err.no_mem": {"text": "no memory"},
+  "orb.err.no_memory": {"text": "no_memory"},
+  "orb.err.no_order": {"text": "no order was given"},
+  "orb.err.no_parent_directory": {"text": "a parent directory is missing"},
+  "orb.err.no_photos": {"text": "no photos for that app"},
+  "orb.err.no_preview": {"text": "this theme carries no preview"},
+  "orb.err.no_psram_sounds": {"text": "no PSRAM for the bench sounds"},
+  "orb.err.no_room": {"text": "no_room"},
+  "orb.err.no_room_for_plane": {"text": "no room for the plane"},
+  "orb.err.no_sound": {"text": "no sound in body"},
+  "orb.err.no_sound_setting": {"text": "no sound setting in body"},
+  "orb.err.no_such_app_or_setting": {"text": "no such app or setting"},
+  "orb.err.no_such_directory": {"text": "no such directory"},
+  "orb.err.no_such_place": {"text": "no such place (0-2)"},
+  "orb.err.no_such_secret": {"text": "the app declares no such secret"},
+  "orb.err.no_such_setting": {"text": "the app declares no such setting"},
+  "orb.err.no_such_theme": {"text": "no such theme on the card"},
+  "orb.err.no_theme_for_id": {"text": "no theme on the card answers that id"},
+  "orb.err.no_tilejson": {"text": "no tilejson in body"},
+  "orb.err.no_unit": {"text": "no unit in body"},
+  "orb.err.no_zone": {"text": "no zone"},
+  "orb.err.not_app_name": {"text": "not a usable app name"},
+  "orb.err.not_empty": {"text": "not empty — pass recursive to take the contents too"},
+  "orb.err.not_found": {"text": "not_found"},
+  "orb.err.not_installed": {"text": "no app by that name is installed on this dial"},
+  "orb.err.not_stored_nvs": {"text": "not stored (nvs)"},
+  "orb.err.offset_range": {"text": "offset runs 0..500 ms"},
+  "orb.err.only_app": {"text": "it is the only app the dial can show — nowhere to move"},
+  "orb.err.out_of_memory": {"text": "out of memory"},
+  "orb.err.path_missing": {"text": "path is missing"},
+  "orb.err.pattern_range": {"text": "pattern is -1 (the theme's) or 0..4"},
+  "orb.err.place_index_required": {"text": "i (0-2) required"},
+  "orb.err.place_not_stored": {"text": "place not stored (nvs)"},
+  "orb.err.place_not_stored_open": {"text": "place not stored (nvs open)"},
+  "orb.err.place_not_string": {"text": "place not a string, or too long"},
+  "orb.err.place_unprintable": {"text": "place unprintable or too long"},
+  "orb.err.places_not_ready": {"text": "places not ready"},
+  "orb.err.position_out_of_range": {"text": "position out of range"},
+  "orb.err.preview_unreadable": {"text": "the preview could not be read"},
+  "orb.err.preview_unverified": {"text": "the preview row did not verify"},
+  "orb.err.preview_vanished": {"text": "the preview vanished"},
+  "orb.err.quiet_both_ends": {"text": "quiet hours need both ends, or neither"},
+  "orb.err.quiet_half_hour": {"text": "quiet hours start and end on the hour or the half hour"},
+  "orb.err.quiet_hour_range": {"text": "quiet hours are an hour 0..23, or -1 for none"},
+  "orb.err.radio_scanning": {"text": "the radio is scanning"},
+  "orb.err.reboot_schedule": {"text": "reboot schedule"},
+  "orb.err.reboot_timer": {"text": "reboot timer"},
+  "orb.err.refused": {"text": "refused"},
+  "orb.err.registry_holds_it": {"text": "it came off the flash but the registry still holds it"},
+  "orb.err.same_version": {"text": "same_version"},
+  "orb.err.scan_failed": {"text": "scan failed"},
+  "orb.err.scan_timed_out": {"text": "scan timed out"},
+  "orb.err.sd_status_too_large": {"text": "sd status too large"},
+  "orb.err.sdw_confirm": {"text": "confirm"},
+  "orb.err.sdw_json_only": {"text": "json_only"},
+  "orb.err.sdw_not_setup": {"text": "not_setup"},
+  "orb.err.setting_refused": {"text": "{key} refused: {err}"},
+  "orb.err.settings_not_saved": {"text": "settings could not be saved"},
+  "orb.err.settings_store_unavailable": {"text": "settings store unavailable"},
+  "orb.err.setup_busy": {"text": "busy"},
+  "orb.err.shell_not_removable": {"text": "the shell menu is part of the dial — it cannot be uninstalled"},
+  "orb.err.signature": {"text": "signature"},
+  "orb.err.sound_too_large": {"text": "sound body too large"},
+  "orb.err.ssid_required": {"text": "ssid required or too long"},
+  "orb.err.status_too_large": {"text": "status too large"},
+  "orb.err.theme_job_holds_card": {"text": "a theme job holds the card"},
+  "orb.err.theme_job_running": {"text": "a theme job is already running"},
+  "orb.err.tilejson_not_string": {"text": "tilejson not a string, or too long"},
+  "orb.err.tilejson_required": {"text": "a body {\"tilejson\":URL} is required"},
+  "orb.err.tiles_not_url": {"text": "a map tiles source is an http(s) URL with a host"},
+  "orb.err.timeout_positive": {"text": "timeout_s must be positive"},
+  "orb.err.tree_too_big": {"text": "that tree is bigger than one rm may take"},
+  "orb.err.tz_empty": {"text": "tz empty (send \"UTC\")"},
+  "orb.err.tz_not_ascii": {"text": "tz must be printable ASCII"},
+  "orb.err.tz_not_stored": {"text": "tz not stored (nvs)"},
+  "orb.err.tz_not_string": {"text": "tz not a string, or too long"},
+  "orb.err.tz_quotes": {"text": "tz may not contain quotes"},
+  "orb.err.tz_rejected": {"text": "tz rejected"},
+  "orb.err.tz_too_long": {"text": "tz too long"},
+  "orb.err.units_not_ready": {"text": "units not ready"},
+  "orb.err.units_not_stored": {"text": "units not stored (nvs)"},
+  "orb.err.units_not_stored_open": {"text": "units not stored (nvs open)"},
+  "orb.err.unknown_bench_sound": {"text": "unknown bench sound (ding, tick, loop, burst)"},
+  "orb.err.unknown_unit": {"text": "unknown unit"},
+  "orb.err.upload_aborted": {"text": "upload aborted by client"},
+  "orb.err.upload_holds_card": {"text": "an upload holds the card"},
+  "orb.err.value_too_long": {"text": "value too long"},
+  "orb.err.volume_range": {"text": "volume runs 0..100"},
+  "orb.err.zone_not_string": {"text": "zone not a string, or too long"},
+  "orb.err.zone_unknown": {"text": "zone not in the zone table"},
+  "orb.err.zone_unprintable": {"text": "zone name unprintable or too long"}
 }

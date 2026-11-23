@@ -755,62 +755,23 @@ if cc.returncode:
 # locally, only the compiler's concatenation breaks it, so reviewing source
 # lines one by one shows nothing.
 #
-# So: rebuild the page bytes the way the compiler does (concatenate the
-# adjacent literals inside HTML_LANDING, C-unescaping each) and parse the
-# script block. esprima is not stdlib — a missing parser is a loud SKIP (run
-# this file with a python that has it: pip install esprima); a missing page or
-# a broken script is a FAIL.
-def c_page(sym):
-    """Rebuild the page bytes the way the compiler does (concatenate the adjacent
-    literals, C-unescape each) after first refusing any line that is neither a
-    comment nor a whole C string fragment — the extractor below silently skips
-    lines it cannot match, so without this gate an unbalanced quote deletes
-    source from the bytes under test instead of failing (two real edits did
-    exactly that, and the parse checks stayed green on a page that had quietly
-    lost lines)."""
-    m = re.search(r'static const char ' + sym + r'\[\] =(.*?);\s*\n', src, re.S)
-    if not m:
-        return None, None, (sym + ' not found in orb_net.c — did it get renamed? '
-                            'This check dies loudly rather than silently stop covering.')
-    region = m.group(1)
-    base = src[:m.start()].count(chr(10)) + 1
-    bad, in_comment, kept = [], False, []
-    for off, line in enumerate(region.split(chr(10))):
-        t, where = line.strip(), base + off
-        if not t:
-            continue
-        if in_comment:
-            if '*/' in t:
-                in_comment = False
-            continue
-        if t.startswith('/*') or t.startswith('//'):
-            if t.startswith('/*') and '*/' not in t:
-                in_comment = True
-            continue
-        if re.fullmatch(r'"(?:[^"\\]|\\.)*";?', t):
-            kept.append(t)
-        else:
-            bad.append((where, t[:64]))
-    if bad:
-        for where, t in bad[:6]:
-            print(f'FAIL {sym}: line {where} is neither a comment nor a complete '
-                  f'C string fragment (unbalanced quote?): {t!r}')
-        print('       the extractor skips such lines, so they were NOT covered '
-              'by the parse/pin checks below.')
-        return None, None, sym + ' fragment integrity'
-    import ast
-    # fragments come ONLY from gate-classified string lines: a regex over the
-    # raw region also harvests "quoted words" from C comments and injects them
-    # into the bytes under test (one comment that wrote read as "last" shipped
-    # that word into the parsed page and past the forbidden-token pins).
-    fragments = [mm.group(1) for t in kept
-                 for mm in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', t)]
-    if not fragments:
-        return None, None, f'no string fragments inside {sym}'
-    page = ''.join(ast.literal_eval('"' + f + '"') for f in fragments)
+# The page left the C string for main/net/setup.html (words-all), but the lesson stands: a
+# syntax error is invisible until a phone loads it. So the page is built the way the firmware
+# build makes it (tools/orb_page_words.py fills its words in) and its script block is parsed.
+# esprima is not stdlib — a missing parser is a loud SKIP (run this file with a python that has
+# it: pip install esprima); a missing page, a word the build refuses or a broken script is a FAIL.
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import orb_page_words  # noqa: E402
+
+
+def built_page(name):
+    try:
+        page = orb_page_words.built(name)
+    except (orb_page_words.Refused, OSError) as e:
+        return None, None, 'the %s page does not build: %s' % (name, e)
     js = re.search(r'<script>(.*?)</script>', page, re.S)
     if not js:
-        return None, None, f'no <script> block in {sym}'
+        return None, None, 'no <script> block in the %s page' % name
     return page, js.group(1), None
 
 
@@ -869,7 +830,7 @@ def landing_page_js():
     rc = 0
     pages = {}
     for sym in ('HTML_LANDING',):
-        page, js, err = c_page(sym)
+        page, js, err = built_page('setup')
         if err:
             print(f'FAIL landing page: {err}'); return 1
         try:
@@ -930,7 +891,7 @@ def landing_page_js():
                    'navigator.clipboard': 'the modern copy path, tried when present',
                    'clearInterval(mainTmr)': 'status polling stops on success',
                    "$('eye').onclick": "the toggle's click wiring",
-                   "'Hide':'Show'": "the toggle's own label flips",
+                   'W("Hide"):W("Show")': "the toggle's own label flips (its words, built in)",
                    'if(scanning)return;': 'status() cannot overwrite the scan UX',
                    'fails<3': 'transient fetch loss is tolerated, not unreachable',
                    'wifi_reason_name': 'the 802.11 reason shown as a word'}.items():

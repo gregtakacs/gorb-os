@@ -264,6 +264,8 @@ def check(files, words):
     entries = {}
     say(isinstance(words, dict), "%s is one object" % WORDS)
     for k, v in (words if isinstance(words, dict) else {}).items():
+        if not k.startswith("orb.err."):
+            continue  # the pages' own entries (orb.settings.*, orb.setup.*, orb.page.*) share the file
         if not say(re.fullmatch(r"orb\.err\.[a-z0-9_]+", k) is not None, "key %r is orb.err.<snake>" % k):
             continue
         if not say(isinstance(v, dict) and list(v) == ["text"] and isinstance(v["text"], str),

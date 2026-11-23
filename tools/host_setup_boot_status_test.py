@@ -32,6 +32,8 @@ def read(*p):
 
 SCHED = read("main", "gfx", "orb_sched.c")
 NET = read("main", "net", "orb_net.c")
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import orb_page_words  # noqa: E402  the setup page as the build sends it (main/net/setup.html, its words in)
 FAILS = []
 
 
@@ -139,7 +141,7 @@ def t_status_frames():
 
 
 def t_page_reads_plain():
-    m = re.search(r"async function sdwPoll\(\)\{(.*?)\}\"", NET, re.S)
+    m = re.search(r"async function sdwPoll\(\)\{(.*?)\nasync function ", orb_page_words.built("setup"), re.S)
     check(m is not None, "the setup page has sdwPoll")
     if not m:
         return

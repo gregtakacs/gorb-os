@@ -22,7 +22,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGE = (ROOT / "main/net/settings.html").read_text(encoding="utf-8")
+sys.path.insert(0, str(ROOT / "tools"))
+import orb_page_words  # noqa: E402  the build's own step: the page as the orb sends it
+PAGE = orb_page_words.built("settings")
 
 # The k2b-design copy, verbatim: §6 steps 1-6 and §5's two sentences, plus the two
 # refusal sentences (k2b §4) the mock answers with.

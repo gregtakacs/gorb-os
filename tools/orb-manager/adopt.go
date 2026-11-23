@@ -25,6 +25,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -466,11 +467,27 @@ func deviceReason(body json.RawMessage) string {
 		Detail  string `json:"detail"`
 		Version string `json:"version"`
 		Verdict string `json:"verdict"`
+		Max     int64  `json:"max"`
 	}
 	if json.Unmarshal(body, &j) != nil || j.Error == "" {
 		return ""
 	}
 	switch j.Error {
+	case "too large":
+		// Layout E (docs/specs/layout-e-design.md §4b): the image is bigger than the orb's
+		// spare slot, refused before a byte was staged. A partition table never arrives over
+		// Wi-Fi, so an orb cabled before v1.9.0 keeps 2.75 MB slots until one cable install.
+		// Firmware since Layout E says so itself; an older one answers only the slot's size.
+		if j.Detail != "" {
+			return " — " + j.Detail
+		}
+		slot := "smaller than this firmware"
+		if j.Max > 0 {
+			slot = fmt.Sprintf("%d bytes", j.Max)
+		}
+		return " — this firmware is bigger than the orb's update slot (" + slot + "). An orb set up " +
+			"before v1.9.0 has the smaller slots: install this firmware once over the USB cable " +
+			"(Orb Manager's cable install), and its Wi-Fi, pairings, apps and themes stay"
 	case "same_version":
 		v := j.Version
 		if v == "" {

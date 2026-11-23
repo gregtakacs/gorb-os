@@ -360,6 +360,19 @@ happens only when they are not. No first fit, no compaction, no MOVING state.
 - **Release step owed:** `tools/orb-manager/api_test.go` pins the bundled table's `assets`
   (0x720000 + 0x800000); it moves to 0x5A0000 + 0x980000 with the bundle rebuild.
 
+### Layout E: the slots take the 1.5 MB back (2026-11-23, owner's ruling)
+
+- **The ruling:** "Can we increase the flash storage? now is the time to do it before we go
+  public." `ota_0`/`ota_1` 2.75 -> 3.5 MB, `assets` 0x720000 for 8 MB: 127 pages, was 151.
+  Row for row Layout C's table. The signed image was 2,752,512 B, 128 KB under 2.75 MB; it
+  has 896 KB under 3.5 MB. Design and numbers: `docs/specs/layout-e-design.md`.
+- **What it costs:** the shelf's five default themes take 140 display pages, so with all five
+  installed one of them (the least recently on the glass) lives on the card and fills when
+  its app opens (6-10 s; Skeleton ~20 s), as this cache was built to do. Voice banks stay.
+- **One image on every layout** still: a Layout D orb updated over Wi-Fi keeps its 151-page
+  pool. A cable install moves it: D's table is refused under the 8 MB pool
+  (`host_pool_test.py` `t_layout_e`), the pool starts empty and fills from the card.
+
 ### USB disk mode pays for its own buffer (2026-11-09, owner's ruling, Bronze)
 
 - **The ruling:** "take out the entire 8K and instead when user asks for USB mode 1) flip to

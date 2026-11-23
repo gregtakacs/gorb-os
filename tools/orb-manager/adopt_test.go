@@ -502,3 +502,47 @@ func TestK1FirmwareOrderEdgesOnTheUpdateDoor(t *testing.T) {
 		t.Errorf("an unparseable orb stamp + force was not pushed: %v", env["error"])
 	}
 }
+
+// Layout E (docs/specs/layout-e-design.md §4b): an image bigger than the orb's spare slot is
+// refused by the orb before a byte is staged, and the operator reads why and what to do — a
+// cable install once — rather than a status code. The fake answers this firmware's 413; an
+// older orb's bare {"error":"too large","max":N} gets the hub's own sentence with the size.
+func TestLayoutEUpdateTooLargeForTheSlot(t *testing.T) {
+	s := newHub()
+	s.adoptFirmware(stampedBundle(t, "v1.0.13+aaaaaaa"))
+	app := s.firmwareBundle().AppImage()
+	if len(app) == 0 {
+		t.Fatal("the stamped bundle carries no app image")
+	}
+	o := orbfake.New()
+	o.SetAddress("44bd8d782618", "127.0.0.1")
+	ip, _ := fakeOrbServer(t, s, o)
+	s.grants.learnAs(ip, "44:bd:8d:78:26:18")
+	o.SetFirmware("v1.0.0+aaaaaaa")
+
+	o.SetSlotBytes(int64(len(app)) - 1)
+	_, env := postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q}`, ip))
+	msg := fmt.Sprint(env["error"])
+	if env["ok"] == true || !strings.Contains(msg, "nothing changed on it") ||
+		!strings.Contains(msg, fmt.Sprintf("this firmware is %d bytes and this orb's update slot holds %d", len(app), len(app)-1)) ||
+		!strings.Contains(msg, "over the USB cable") {
+		t.Errorf("an image one byte over the slot -> %v, want the orb's cable sentence", env)
+	}
+	if staged, _, fw := o.OTAState(); staged != 0 || fw != "v1.0.0+aaaaaaa" {
+		t.Errorf("the refused push moved the board: staged=%d fw=%q", staged, fw)
+	}
+
+	o.SetSlotBytes(int64(len(app)))
+	if _, env = postJSONHandler(t, s.handleOrbUpdate, fmt.Sprintf(`{"ip":%q}`, ip)); env["ok"] != true {
+		t.Errorf("an image exactly the slot's size was refused: %v", env["error"])
+	}
+
+	old := deviceReason(json.RawMessage(`{"error":"too large","max":2883584}`))
+	if !strings.Contains(old, "update slot (2883584 bytes)") || !strings.Contains(old, "Orb Manager's cable install") ||
+		!strings.Contains(old, "pairings, apps and themes stay") {
+		t.Errorf("an older orb's bare 413 reads %q", old)
+	}
+	if bare := deviceReason(json.RawMessage(`{"error":"too large"}`)); !strings.Contains(bare, "smaller than this firmware") {
+		t.Errorf("a 413 with no max reads %q", bare)
+	}
+}

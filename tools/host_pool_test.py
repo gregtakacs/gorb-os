@@ -24,7 +24,9 @@ What it proves:
     entry's bytes matching its CRCs, every surviving entry's flash untouched, and either the
     old theme set less the evicted or the new one;
   - commit refuses a page already owned, a page count that is not the size, pages out of
-    order, and an app's second entry of a kind.
+    order, and an app's second entry of a kind;
+  - both layouts, both crossings: Layout C's 8 MB table under Layout D's 9.5 MB pool, and
+    Layout D's under Layout E's 8 MB (partitions.csv): refused, an empty pool that works.
 --mutations breaks each guard in turn and checks a test notices.
 """
 import os
@@ -51,7 +53,8 @@ HARNESS_C = r"""
 #include "esp_rom_crc.h"
 #include "orb_pool.h"
 
-/* The 8 MB layout most of these run on; t_layouts runs the 9.5 MB one beside it. The
+/* The 8 MB layout most of these run on (Layout E's, partitions.csv); t_layouts runs Layout
+ * D's 9.5 MB one beside it. The
  * simulated flash spans the larger, and an io's ctx is its partition's base in it. */
 #define ORB_POOL_PART_BYTES 0x800000u
 #define ORB_POOL_TABLE_A    ORB_POOL_TABLE_A_IN(ORB_POOL_PART_BYTES)
@@ -574,6 +577,42 @@ static void t_layouts(void)
     IO.part_bytes = ORB_POOL_PART_BYTES;
 }
 
+/* 2026-11-23, Layout E: the crossing back. A Layout D orb cabled to Layout E keeps its flash
+ * past the new table (the cable erases nothing), and the 8 MB `assets` ends where the 9.5 MB
+ * one did, 1.5 MB further from the flash's start: its tables sit where D's were. D's table,
+ * full of themes, is not this pool's: refused, an empty 127-page pool, which then works, and
+ * the bytes D's themes left in the pages are only free space to it. */
+static void t_layout_e(void)
+{
+    const uint32_t E_BASE = FL_BYTES - ORB_POOL_PART_BYTES;        /* 0x180000 into D's */
+    orb_pool_t p;
+    int w;
+    memset(fl, 0xFF, FL_BYTES);
+    power(-1);
+    IO.ctx = NULL;
+    IO.part_bytes = FL_BYTES;                                      /* Layout D's pool */
+    CK(orb_pool_load(&IO, &p, &w) == 0 && p.pages == 151u, "Layout D's pool is 151 pages");
+    CK(store(&p, &w, &CLOCK) == 0 && store(&p, &w, &FLIGHT) == 0 && store(&p, &w, &WX) == 0,
+       "three themes on Layout D");
+    CK(orb_pool_load(&IO, &p, &w) == 0 && p.n == 3u, "and its table says so");
+    IO.ctx = (void *)(uintptr_t)E_BASE;                            /* Layout E's pool */
+    IO.part_bytes = ORB_POOL_PART_BYTES;
+    CK(orb_pool_load(&IO, &p, &w) == 0 && w == 0 && p.n == 0 && p.pages == 127u,
+       "Layout D's table under Layout E: refused, an empty 127-page pool");
+    CK(orb_pool_cap(&p) == 127u * ORB_POOL_PAGE, "its capacity is its pages");
+    CK(store(&p, &w, &CLOCK) == 0 && store(&p, &w, &FLIGHT) == 0 && store(&p, &w, &WX) == 0,
+       "three themes on Layout E");
+    orb_pool_pages_t pg;
+    CK(orb_pool_reserve(&IO, &p, &w, "big", ORB_POOL_DISPLAY, 140u * ORB_POOL_PAGE, ORDER0, 0,
+                        NULL, &pg, NULL, NULL) != 0,
+       "a 140-page entry does not fit the 127-page pool");
+    orb_pool_t q;
+    int qw;
+    CK(orb_pool_load(&IO, &q, &qw) == 0 && q.pages == 127u && q.n == p.n && qw == w,
+       "and it loads back as Layout E's");
+    IO.ctx = NULL;
+}
+
 int main(int argc, char **argv)
 {
     g_quick = argc > 1 && !strcmp(argv[1], "--quick");
@@ -587,6 +626,7 @@ int main(int argc, char **argv)
     t_previews(); printf("ok    previews go first and take only free room\n");
     t_commit();   printf("ok    commit's refusals\n");
     t_layouts();  printf("ok    both layouts, and the old table refused under the new\n");
+    t_layout_e(); printf("ok    Layout D's table refused under Layout E's 8 MB pool\n");
     t_cuts();
     printf("%d failure%s\n", g_fail, g_fail == 1 ? "" : "s");
     return g_fail ? 1 : 0;

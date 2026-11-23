@@ -508,6 +508,71 @@ def run_mutations(exe_src):
     return fails
 
 
+# ---- Layout E: the 413 an image too large for the spare slot hears ------------------
+
+TOO_LARGE_MAIN = r"""
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+int main(int argc, char **argv)
+{
+    (void)argc;
+    char m[OTA_TOO_LARGE_BYTES];
+    ota_too_large_body(m, sizeof m, (uint32_t)strtoul(argv[1], 0, 0), (uint32_t)strtoul(argv[2], 0, 0));
+    fputs(m, stdout);
+    return 0;
+}
+"""
+
+
+def too_large_checks():
+    """docs/specs/layout-e-design.md §4b: compile ota_too_large_body() out of orb_net.c on its
+    own and read what a Layout D orb (2.75 MB slot) and a Layout E one (3.5 MB) answer."""
+    import json
+    src = read(os.path.join(ROOT, "main", "net", "orb_net.c"))
+    fails = 0
+
+    def ck(cond, what):
+        nonlocal fails
+        print(("ok    " if cond else "FAIL  ") + what)
+        fails += 0 if cond else 1
+
+    d_ = re.search(r"#define OTA_TOO_LARGE_BYTES \d+\n", src)
+    lo = src.find("static void ota_too_large_body(")
+    hi = src.find("\n}\n", lo)
+    if not d_ or lo < 0 or hi < 0:
+        ck(False, "too large: could not locate ota_too_large_body() and its buffer size")
+        return fails
+    unit = "#include <stdio.h>\n#include <stdint.h>\n" + d_.group(0) + src[lo:hi + 3] + TOO_LARGE_MAIN
+    with tempfile.TemporaryDirectory() as d:
+        c, exe = os.path.join(d, "t.c"), os.path.join(d, "t")
+        open(c, "w").write(unit)
+        r = subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wformat-truncation=2",
+                            "-o", exe, c], capture_output=True, text=True)
+        if r.returncode:
+            ck(False, "too large: ota_too_large_body() does not compile alone:\n" + r.stderr)
+            return fails
+        for size, mx, layout in ((0x2D0000, 0x2C0000, "D, an image 64 KB past its slot"), (0xFFFFFFFF, 0x380000, "E, the widest numbers")):
+            out = subprocess.run([exe, str(size), str(mx)], capture_output=True, text=True).stdout
+            try:
+                j = json.loads(out)
+            except ValueError:
+                ck(False, "too large (%s): the body is not JSON: %r" % (layout, out))
+                continue
+            ck(j.get("error") == "too large" and j.get("max") == mx,
+               "too large (%s): error and max, as every firmware since v1.2 answers" % layout)
+            ck(j.get("size") == size and ("%u bytes" % size) in j.get("detail", "")
+               and ("holds %u" % mx) in j.get("detail", ""),
+               "too large (%s): the image's size and the slot's, in the sentence" % layout)
+            ck("USB cable" in j.get("detail", "") and "stay" in j.get("detail", ""),
+               "too large (%s): the sentence sends the owner to the cable, and says what stays" % layout)
+    body = src[src.find("static esp_err_t h_ota_body("):src.find("static esp_err_t h_ota(")]
+    ia, ib, ic = (body.find("ota_too_large_body(m"), body.find("s_ota_busy = true"),
+                  body.find("esp_ota_begin(target"))
+    ck(0 <= ia < ib < ic, "too large: refused before the door is taken and before any erase")
+    return fails
+
+
 def main():
     src = read(CORE)
     fails = 0
@@ -524,6 +589,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         exe = build(src, read(HDR), d)
         fails += checks(exe)
+    fails += too_large_checks()
     if "--mutations" in sys.argv:
         fails += run_mutations(src)
         fails += run_glue_mutations()

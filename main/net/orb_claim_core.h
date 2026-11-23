@@ -1,0 +1,126 @@
+#pragma once
+/**
+ * orb_claim_core — every decision of the cable claim (docs/specs/o1-claim-design.md),
+ * with no IDF include and the clock always passed in, so tools/host_claim_test.py
+ * compiles this file verbatim and drives each hostile case without a radio.
+ *
+ *   - the serial door's line guard: an oversize line is dropped whole (§1.1);
+ *   - the CLAIM verb: its window, its two fields, the origin's grammar (§1, §2, §4.1);
+ *   - the state machine IDLE -> HELD -> CALLING -> IDLE, RAM only (§3);
+ *   - the claim call's body (§4) and the judgement of each answer, retries included (§4.2, §4.3);
+ *   - the one NVS record: origin, orb id and device token (§5).
+ *
+ * The glue (orb_claim.c) owns the task, the HTTPS client, NVS and the log; it holds a
+ * mutex around every call that takes an orb_claim_sm_t.
+ */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define ORB_CLAIM_CODE_LEN    32          /* 128 bits as lowercase hex (o2 §5.2)            */
+#define ORB_CLAIM_ORIGIN_MAX  63          /* orb_https.c keeps the origin in char[64]       */
+#define ORB_CLAIM_ID_MAX      64          /* the site's orb id (a cuid), printed in CLAIM-OK */
+#define ORB_CLAIM_TOKEN_LEN   48          /* "orbd." + 43 base64url (o2 src/lib/orbs.ts:41)  */
+#define ORB_CLAIM_HELD_US     (10LL * 60 * 1000000)  /* a code lives 10 minutes (o2 §5.2)   */
+#define ORB_CLAIM_DEADLINE_US (90LL * 1000000)       /* one call, every retry included      */
+#define ORB_CLAIM_RESP_MAX    1024        /* the most of an answer that is read             */
+#define ORB_CLAIM_BODY_MAX    192         /* the request body (four short keys)             */
+#define ORB_CLAIM_REC_MAX     (1 + 1 + ORB_CLAIM_ORIGIN_MAX + 1 + ORB_CLAIM_ID_MAX + 1 + ORB_CLAIM_TOKEN_LEN)
+#define ORB_CLAIM_CONNECT_RETRY_MS 3000   /* a connect that sent nothing: once more after   */
+#define ORB_CLAIM_BUSY_RETRIES     2      /* 429: this many more tries                      */
+#define ORB_CLAIM_BUSY_CAP_S       30     /* a Retry-After is waited at most this long      */
+#define ORB_CLAIM_BUSY_DEFAULT_S   5      /* a 429 that named no Retry-After                */
+
+/* ---- the serial door's line guard (§1.1) ---------------------------------------- */
+
+typedef struct { bool dropping; } orb_serial_guard_t;
+
+/** One fgets() result: buf NUL-terminated, cap the buffer's size. True when buf is a
+ *  whole line to dispatch; false when it is part of a line too long for the buffer,
+ *  which is dropped whole — every fragment up to and including its newline. *warn is
+ *  set true once per dropped line, at its first fragment. */
+bool orb_serial_guard_feed(orb_serial_guard_t *g, const char *buf, size_t cap, bool *warn);
+
+/* ---- the state machine (§3) ------------------------------------------------------ */
+
+enum { ORB_CLAIM_IDLE = 0, ORB_CLAIM_HELD, ORB_CLAIM_CALLING };
+
+typedef struct {
+    int     state;
+    char    code[ORB_CLAIM_CODE_LEN + 1];
+    char    origin[ORB_CLAIM_ORIGIN_MAX + 1];
+    int64_t held_us;            /* when the code was taken                    */
+    int64_t call_us;            /* when the call began                        */
+    int     connect_retries;    /* connect retries spent on this call         */
+    int     busy_retries;       /* 429 retries spent on this call             */
+} orb_claim_sm_t;
+
+void orb_claim_core_init(orb_claim_sm_t *sm);
+
+/** The CLAIM verb's operand (the text after "CLAIM "). Answers the whole reply line:
+ *  "CLAIM-ACK" or "CLAIM-NAK <word>". The window is checked first, so a closed door
+ *  answers the same to every line. */
+const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool window_open,
+                                bool allow_http, int64_t now_us);
+
+/** HELD and leased: the call begins (CALLING). True when it did. */
+bool orb_claim_core_start(orb_claim_sm_t *sm, bool leased, int64_t now_us);
+
+/** HELD for ORB_CLAIM_HELD_US with no call: dropped (IDLE). True when it was, and the
+ *  glue prints CLAIM-FAIL expired. */
+bool orb_claim_core_expire(orb_claim_sm_t *sm, int64_t now_us);
+
+/** The call ended, however: back to IDLE with the code wiped. */
+void orb_claim_core_finish(orb_claim_sm_t *sm);
+
+/** HELD or CALLING: a setup boot's reboot waits for this to clear. */
+bool orb_claim_core_busy(const orb_claim_sm_t *sm);
+
+/* ---- grammar ----------------------------------------------------------------------- */
+
+/** §4.1: https://host[:port], at most 63 bytes; http:// only when allow_http. */
+bool orb_claim_origin_ok(const char *origin, bool allow_http);
+
+/** The claim body, exactly {code, hardwareId, board, firmware}; its length, or -1 when it
+ *  does not fit cap. mac is the base MAC. */
+int orb_claim_core_body(char *out, size_t cap, const char *code, const uint8_t mac[6],
+                        const char *firmware);
+
+/* ---- one attempt's answer (§4.2, §4.3) --------------------------------------------- */
+
+enum {
+    ORB_CLAIM_T_STATUS = 0,     /* a status line arrived                               */
+    ORB_CLAIM_T_CONNECT,        /* the connection failed before a byte was sent        */
+    ORB_CLAIM_T_TLS,            /* the TLS handshake or the certificate failed         */
+    ORB_CLAIM_T_LOST,           /* the request went out and no status came back        */
+    ORB_CLAIM_T_NOMEM,          /* the orb could not make the call (memory)            */
+};
+
+typedef struct {
+    char origin[ORB_CLAIM_ORIGIN_MAX + 1];
+    char id[ORB_CLAIM_ID_MAX + 1];
+    char token[ORB_CLAIM_TOKEN_LEN + 1];
+} orb_claim_link_t;
+
+/** A status and its body, judged alone: NULL for a 200 that passed every rule (link->id
+ *  and link->token filled), else the CLAIM-FAIL word. over: the body passed
+ *  ORB_CLAIM_RESP_MAX. */
+const char *orb_claim_core_answer(int status, const char *body, size_t len, bool over,
+                                  orb_claim_link_t *link);
+
+/** One attempt, judged with the call's retry budget. Answers NULL with *retry_ms 0 for a
+ *  success (link filled, its origin the held one), NULL with *retry_ms > 0 to try again
+ *  after that long, or the CLAIM-FAIL word. */
+const char *orb_claim_core_judge(orb_claim_sm_t *sm, int transport, int status,
+                                 const char *body, size_t len, bool over,
+                                 uint32_t retry_after_s, int64_t now_us,
+                                 orb_claim_link_t *link, uint32_t *retry_ms);
+
+/* ---- the NVS record (§5) ----------------------------------------------------------- */
+
+/** The record's bytes; 0 when a field fails its grammar (nothing is written then). */
+size_t orb_claim_rec_write(const orb_claim_link_t *link, uint8_t *out, size_t cap);
+
+/** A stored record back; false (and *link zeroed) for any blob that is not exactly a
+ *  version-1 record whose every field passes its grammar. */
+bool orb_claim_rec_read(const uint8_t *buf, size_t n, orb_claim_link_t *link);

@@ -176,6 +176,19 @@ menu "Orb networking"
             (this file's sdkconfig caveat): a route compiled out answers 404, and
             every scripted walk that drives it fails with nothing in the log.
 
+    config ORB_CLAIM_ALLOW_HTTP
+        bool "Claim: accept an http:// site (development only)"
+        depends on ORB_NET_ENABLE
+        default n
+        help
+            docs/specs/o1-claim-design.md §4.1: the cable CLAIM names the site the orb
+            calls to trade its setup code for a device token, and a release build
+            refuses any origin but https://, checked against the bundled CA set. This
+            lets a developer point a bench orb at a site on plain http (a laptop's
+            `next dev`), which sends the setup code and receives the device token in
+            clear text. Never in a release: sdkconfig.defaults does not set it, and
+            tools/host_claim_test.py fails if it defaults to anything but n.
+
 endmenu
 
 menu "Orb microSD (theme storage)"

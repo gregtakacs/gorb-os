@@ -1,0 +1,51 @@
+#pragma once
+/**
+ * orb_claim — the cable claim's glue (docs/specs/o1-claim-design.md): the serial verbs
+ * CLAIM and FLASHING, the claim call's task, the device-token record in `storage`, and
+ * the window Settings -> SET UP OVER USB opens. Every decision is orb_claim_core's.
+ *
+ * Threads: orb_claim_serial / orb_claim_flashing / orb_claim_store_on_radio run on the
+ * radio task (orb_net's serial mailbox); orb_claim_on_lease on the default event loop;
+ * orb_claim_usb_window* on the LVGL task; the call on its own task. One mutex guards
+ * the state machine.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+
+/** What orb_net lends the claim: a lease query, and two posts onto its radio task. */
+typedef struct {
+    bool (*leased)(void);          /* the station holds a lease right now              */
+    bool (*post_store)(void);      /* run orb_claim_store_on_radio() on the radio task  */
+    void (*post_done)(void);       /* a claim ended (its line printed): NET_CMD_CLAIM_DONE */
+} orb_claim_hooks_t;
+
+/** Once, from orb_net_start, before the serial door opens. Loads the stored link. */
+void orb_claim_init(const orb_claim_hooks_t *hooks);
+
+/** The first-boot half of the window (§2): a setup boot with no stored credentials. */
+void orb_claim_set_first_boot(bool first_boot);
+
+/** CLAIM's operand (radio task). Prints CLAIM-ACK or CLAIM-NAK <word>. */
+void orb_claim_serial(const char *operand);
+
+/** FLASHING (radio task): FLASHING-ACK, and in a normal boot the dial parks (§6). */
+void orb_claim_flashing(bool setup_boot);
+
+/** A lease landed (event loop): a held code's call may go. */
+void orb_claim_on_lease(void);
+
+/** A code is held or its call is in flight: a setup boot's reboot waits. */
+bool orb_claim_busy(void);
+
+/** The record write the claim task asked for (radio task: internal stack, flash ok). */
+void orb_claim_store_on_radio(void);
+
+/** SET UP OVER USB (LVGL task): open for ORB_CLAIM_USB_WINDOW_US, or close. */
+#define ORB_CLAIM_USB_WINDOW_US (5LL * 60 * 1000000)
+void orb_claim_usb_window(bool open);
+/** Seconds left in the window, 0 when it is closed. */
+int  orb_claim_usb_window_left_s(void);
+
+/** The page's words for the claim (LVGL task): linked to a site, a claim going, or the
+ *  last result. Copies at most outsz bytes; never the token. */
+void orb_claim_describe(char *out, unsigned outsz);

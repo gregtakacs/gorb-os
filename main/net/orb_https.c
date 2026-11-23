@@ -116,6 +116,14 @@ void orb_https_free(orb_https_t *h)
 
 uint32_t orb_https_opens(const orb_https_t *h) { return h ? h->opens : 0; }
 
+esp_err_t orb_https_last_tls_error(orb_https_t *h, int *code, int *flags)
+{
+    if (code) *code = 0;
+    if (flags) *flags = 0;
+    if (!h || !h->c) return ESP_ERR_INVALID_ARG;
+    return esp_http_client_get_and_clear_last_tls_error(h->c, code, flags);
+}
+
 static esp_err_t get_once(orb_https_t *h, orb_https_method_t method, const char *path,
                           const void *body, size_t body_len,
                           orb_https_sink_fn sink, void *ctx, orb_https_result_t *r)

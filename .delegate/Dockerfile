@@ -38,7 +38,7 @@ ENV PATH=/usr/local/go/bin:/usr/lib/llvm-21/bin:${PATH} \
 # Firmware: ESP-IDF v5.5.6 for the esp32s3 (CI's container is espressif/idf:v5.5.6).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       flex=2.6.4-8.2+b4 bison=2:3.8.2+dfsg-1+b2 gperf=3.2.1-1 cmake=3.31.6-2 ninja-build=1.12.1-1 \
-      ccache=4.11.2-2 libffi-dev=3.4.8-2 libssl-dev=3.5.7-1~deb13u3 dfu-util=0.11-3 \
+      ccache=4.11.2-2 libffi-dev=3.4.8-2 libssl-dev=3.5.9-1~deb13u1 dfu-util=0.11-3 \
       libusb-1.0-0=2:1.0.28-1 wget=1.25.0-2 \
  && rm -rf /var/lib/apt/lists/* \
  && git clone --depth 1 --branch v5.5.6 --recursive --shallow-submodules \

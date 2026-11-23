@@ -62,9 +62,11 @@ func TestDeviceVerbBodiesAreTheFirmwaresOwnWords(t *testing.T) {
 		which  string
 		bodies []string
 	}{
-		{"scan", []string{`{"status":"scanning"}`, `{"error":"busy", "detail":"association in progress"}`, `{"error":"scan timed out"}`, `{"error":"scan failed"}`}},
-		{"join", []string{`{"state":"joining"}`, `{"error":"ssid required or too long"}`, `{"error":"body too large"}`, `{"error":"content-length required"}`, `{"error":"tz rejected"}`}},
-		{"ap", []string{`{"state":"ap_closing"}`, `{"error":"no lease — the AP is the only way in"}`, `{"error":"the setup hotspot opens only when the orb has no working network"}`}},
+		// words-all: the refusals of the doors the orb's own pages call carry their words code
+		// (orb.err.<code>, main/net/words.en.json); config's, the hub's door, do not.
+		{"scan", []string{`{"status":"scanning"}`, `{"error":"busy","code":"setup_busy", "detail":"association in progress"}`, `{"error":"scan timed out","code":"scan_timed_out"}`, `{"error":"scan failed","code":"scan_failed"}`}},
+		{"join", []string{`{"state":"joining"}`, `{"error":"ssid required or too long","code":"ssid_required"}`, `{"error":"body too large","code":"body_too_large"}`, `{"error":"content-length required","code":"content_length_required"}`, `{"error":"tz rejected","code":"tz_rejected"}`}},
+		{"ap", []string{`{"state":"ap_closing"}`, `{"error":"no lease — the AP is the only way in","code":"no_lease"}`, `{"error":"the setup hotspot opens only when the orb has no working network","code":"hotspot_not_needed"}`}},
 		{"confP", []string{`{"state":"zoned"`, `"tz\"`, `"posix\"`, `"tz_offset\"`, `{"error":"tz rejected"}`}},
 		// The name door's four bodies, including the two rejections that are identical
 		// to config's because they come from the same read-bounded-body preamble, and
@@ -72,7 +74,7 @@ func TestDeviceVerbBodiesAreTheFirmwaresOwnWords(t *testing.T) {
 		// a body without the key, which is the one place its contract splits from
 		// /api/v1/config, and a pin that did not name that would let the two drift
 		// toward whichever behaviour a later edit found convenient.
-		{"nameP", []string{`{"state":"named"`, `"name\"`, `{"error":"name rejected"}`, `{"error":"body too large"}`, `{"error":"content-length required"}`}},
+		{"nameP", []string{`{"state":"named"`, `"name\"`, `{"error":"name rejected","code":"name_rejected"}`, `{"error":"body too large","code":"body_too_large"}`, `{"error":"content-length required","code":"content_length_required"}`}},
 		{"boot", []string{`{"state":"rebooting"}`}},
 		{"scr", []string{`{"state":"accepted"}`, `{"error":"to, turn, push, push_turn or hold required"}`, `"unknown app"`}},
 	}

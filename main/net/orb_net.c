@@ -4802,10 +4802,31 @@ extern int httpd_default_send(httpd_handle_t hd, int sockfd, const char *buf, si
 /* The session table's size (net_start_httpd says why 5); net_sock_open's readout compares
  * against it. */
 #define NET_HTTPD_MAX_SOCKETS 5
+/* Gold bench F34 (owner, 2026-11-23): a large original from the gallery failed mid-file now
+ * and then ("error in send : 11", then "uri handler execution failed") while the page's own
+ * thumbnails were in flight, and the browser's retry always got it. One send window of 2 s
+ * with no byte taken is the radio's and the RAM's backpressure as often as a gone peer: on a
+ * busy board the TX buffers the radio needs come back in a beat. So a send that took nothing
+ * for one window is asked again, on the same bytes, up to NET_SEND_STALL_WAITS more windows,
+ * while the socket reports no error. The retry is exact: lwIP's send returns a partial count
+ * when a window ends after some bytes went, so a timeout means none of this slice was taken,
+ * and httpd_send_all resends nothing twice. A peer that has really stopped still ends here,
+ * after (1 + NET_SEND_STALL_WAITS) windows — 6 s, under the hub's 8 s control dial — and its
+ * close resets it as before. */
+#define NET_SEND_STALL_WAITS 2
 static volatile uint32_t s_send_stalls;
 static int net_send(httpd_handle_t hd, int fd, const char *buf, size_t len, int flags)
 {
-    const int r = httpd_default_send(hd, fd, buf, len, flags);
+    int r = httpd_default_send(hd, fd, buf, len, flags);
+    for (int wait = 1; r == HTTPD_SOCK_ERR_TIMEOUT && wait <= NET_SEND_STALL_WAITS; wait++) {
+        int soerr = 0;
+        socklen_t sl = sizeof soerr;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) != 0 || soerr != 0)
+            break;                               /* the socket itself failed: no wait helps */
+        ESP_LOGW(TAG, "httpd: a send on fd %d took no bytes for a window; asking again (%d of %d)",
+                 fd, wait, NET_SEND_STALL_WAITS);
+        r = httpd_default_send(hd, fd, buf, len, flags);
+    }
     if (r == HTTPD_SOCK_ERR_TIMEOUT) {
         const struct linger lg = { .l_onoff = 1, .l_linger = 0 };
         (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);

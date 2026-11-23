@@ -138,16 +138,23 @@ var editorEvalRuntimes = []string{"babel@7.29.0", "support@1"}
 // script-src; eval=true is the S2 byte string unchanged, so an app that opts into
 // Babel sees the policy it always had.
 func (s *Server) editorCSP(eval bool) string {
-	cp := strconv.Itoa(s.controlPort)
 	base := "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; " +
 		"style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
 		"media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; " +
 		"frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; " +
-		"frame-ancestors 'self' http://127.0.0.1:" + cp + " http://localhost:" + cp
+		editorFrameAncestors(s.controlPort)
 	if !eval {
 		return base
 	}
 	return strings.Replace(base, "'unsafe-inline' blob:", "'unsafe-inline' 'unsafe-eval' blob:", 1)
+}
+
+// editorFrameAncestors is the framing clause of everything the editor listener serves into
+// the pane: the hub page on the control port (under either loopback name the hub answers
+// on) is the only document allowed to show an editor or a hosted app page.
+func editorFrameAncestors(controlPort int) string {
+	cp := strconv.Itoa(controlPort)
+	return "frame-ancestors 'self' http://127.0.0.1:" + cp + " http://localhost:" + cp
 }
 
 // editorAllowsEval answers ruling 38's question for one app: does the copy of it on
@@ -393,6 +400,12 @@ func (s *Server) editorGuard(w http.ResponseWriter, r *http.Request) (string, bo
 	slug := ""
 	var okCred bool
 	if api {
+		if strings.HasPrefix(p, "/pageapi/") && r.Method == http.MethodOptions {
+			// A sandboxed page's relay call with a header past the safelist costs a
+			// preflight, which carries no credential by design (pagePreflight).
+			pagePreflight(w, r)
+			return "", false
+		}
 		if strings.HasPrefix(p, "/pageapi/") {
 			// The one guard branch gal7-5 adds: same Host-is-the-scope rule, same
 			// header credential, with the null-Origin allowance a CSP-sandboxed page
@@ -418,13 +431,17 @@ func (s *Server) editorGuard(w http.ResponseWriter, r *http.Request) (string, bo
 }
 
 // editorDocCredential decides an editor's file and runtime reads: the page's own
-// sub-resources plus the document load itself. Any one of four proofs is enough — the
+// sub-resources plus the document load itself. Any one of five proofs is enough — the
 // token in the URL (the document, a cross-site iframe load that cannot carry a header),
-// the token in the header (the shim's doing), a same-origin fetch marker, or a Referer
-// saying this page asked for its own file. A hostile document on another origin can
-// produce none of them, and a token for another app is no proof at all.
+// the token in the header (the shim's doing), the token as a hosted page's session
+// directory (pageDocTokenSeg: a sandboxed page's own relative loads, which Chromium sends
+// as Sec-Fetch-Site: cross-site with no Referer, so they carry their proof in the path
+// the way the orb's own /apps/<slug>/<session>/ does), a same-origin fetch marker, or a
+// Referer saying this page asked for its own file. A hostile document on another origin
+// can produce none of them, and a token for another app is no proof at all.
 func (s *Server) editorDocCredential(w http.ResponseWriter, r *http.Request, origin, label string) (string, bool) {
-	for _, tok := range []string{r.URL.Query().Get(editorTokenQuery), r.Header.Get(editorTokenHeader)} {
+	for _, tok := range []string{r.URL.Query().Get(editorTokenQuery), r.Header.Get(editorTokenHeader),
+		pageDocTokenSeg(r.URL.Path)} {
 		if tok == "" {
 			continue
 		}

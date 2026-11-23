@@ -40,12 +40,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,10 +56,14 @@ import (
 )
 
 const (
-	// orbPagePiece mirrors ORB_PAGE_PIECE (main/page/orb_page.h): the page server's own
-	// read window, and the cap this proxy holds one member to. A file the orb itself
-	// cannot read at once is not coming through a hub.
-	orbPagePiece = 32768
+	// pageMemberCap is how much of one member the proxy holds. The orb's page server
+	// streams a member of any size in ORB_PAGE_PIECE pieces (orb_page.c's page_file), so
+	// the piece is no bound on a file; the editor region a page lives in is
+	// (ORBAPP_EDITOR_MAX, 2 MiB, deflated), and the hub reads members inflated — the
+	// transport undoes the orb's gzip — so the cap leaves a page's text room to inflate.
+	// Until v1.9.0 this was the 32 KB piece, and the gallery's own 67 KB gallery.js
+	// answered 413 in the pane (pagelive's real-page run, 2026-11-23).
+	pageMemberCap = 8 << 20
 
 	// pageTokenTTL bounds the opened session's memo. The orb keeps a page session for 30
 	// minutes idle (page-auth-design §3.2) and every relayed call refreshes it, so the memo
@@ -469,27 +475,27 @@ func pageCopyHeaders(w http.ResponseWriter, hdr http.Header) {
 	}
 }
 
-// pageFrameAncestors is the framing clause the hub serves on hosted page bytes, spelled
-// in exactly one place in the hub's tree. It replaces the device's framing clause on bytes
-// leaving this door, because the frame they land in is the hub's own document; the device's
-// answer to a phone keeps its clause. The sandbox part rides along untouched — pageCSP
-// copies that clause from the device rather than retyping it, so an orb that later tightens
-// its sandbox tightens the pane too. pageproxy_test.go reads this file as text and asserts
-// the constant appears here once and that no other production file in this package
-// composes a page CSP, which is what "exactly one site" has to mean on a tree where the
-// editor proxy and the preview cache already carry their own framing rules.
-const pageFrameAncestors = "frame-ancestors 'self'"
+// The framing clause the hub serves on hosted page bytes is the editor's own,
+// editorFrameAncestors: the pane on the control port is the frame both kinds of surface
+// land in. It replaces the device's framing clause on bytes leaving this door, because the
+// frame they land in is the hub's own document; the device's answer to a phone keeps its
+// clause. Until v1.9.0 this clause said 'self' alone — the editor origin, which never frames
+// anything — so Chromium refused to render the page inside the pane at all
+// (pagelive_test.go). The sandbox part rides along untouched — pageCSP copies that clause
+// from the device rather than retyping it, so an orb that later tightens its sandbox
+// tightens the pane too.
 
 // pageCSP composes the hub's answer's policy: the sandbox clause read out of the
 // device's own header — not retyped, so a device that tightens it tightens the pane —
-// then the hub's pageFetchPolicy floor, then this file's framing clause, replacing the
-// device's 'none' because the frame is the hub's own document. A device with no CSP at
+// then the hub's pageFetchPolicy floor, then the editor listener's framing clause for this
+// hub's control port, replacing the device's 'none' because the frame is the hub's own
+// document. A device with no CSP at
 // all gets the OS default clause. Any other directive the device sent that the floor
 // does not already say goes out as a second policy in the same header (a browser
 // enforces every policy it is given, so the second can only narrow the first): a device
 // that tightens a fetch directive tightens the pane too, and none of the device's
 // directives can widen the hub's floor.
-func pageCSP(deviceCSP string) string {
+func pageCSP(deviceCSP string, controlPort int) string {
 	clause := ""
 	var rest []string
 	for _, dir := range strings.Split(deviceCSP, ";") {
@@ -509,7 +515,7 @@ func pageCSP(deviceCSP string) string {
 		}
 		clause = pageDefaultSandbox
 	}
-	out := clause + "; " + pageFetchPolicy + "; " + pageFrameAncestors
+	out := clause + "; " + pageFetchPolicy + "; " + editorFrameAncestors(controlPort)
 	if extra := strings.Join(rest, "; "); extra != "" && extra != pageFetchPolicy {
 		out += ", " + extra
 	}
@@ -653,8 +659,8 @@ func pageDocShim(cred string) []byte {
 // --- the two doors ---------------------------------------------------------------------
 
 // errPageTooBig names the one refusal that is a fact about the file, not about the dial:
-// past ORB_PAGE_PIECE the hub answers 413 rather than editorRefused's 502-with-blame.
-var errPageTooBig = errors.New("member past the orb's own read window")
+// past pageMemberCap the hub answers 413 rather than editorRefused's 502-with-blame.
+var errPageTooBig = errors.New("member past the hub's page member cap")
 
 // parsePagePath splits one of the two door families' paths into board, app and tail:
 // /apps/<ip>/<slug>[/<member…>] and /pageapi/<ip>/<slug>/<rest>. ok=false is "no shape
@@ -698,18 +704,19 @@ func editorPageMethods(next http.HandlerFunc) http.Handler {
 // header credential, never the query — /pageapi/ holds the page's writes, and a token in
 // a URL lands in histories and logs. The amendment: the device's own CSP sandboxes the
 // hosted document (that is why the phone's page sends Origin: null to the same routes),
-// so a real hosted page's fetches arrive marked cross-origin with a null Origin, and the
-// thing that scopes them is the credential the rewrite handed exactly this app's page.
-// Sec-Fetch-Site: same-site and cross-site are still refusals — cross-site is precisely
-// the forged request the header rule exists to stop.
+// and an opaque origin is same-site with nothing, so a real hosted page's fetches arrive
+// as Sec-Fetch-Site: cross-site with Origin: null (Chromium 156, pagelive_test.go; until
+// v1.9.0 this rule waited for a "cross-origin" no browser sends, and the pane's relay
+// refused every call). The thing that scopes them is the credential the rewrite handed
+// exactly this app's page. Same-site is still a refusal, and so is cross-site from any
+// origin a document can name — that is the forged request the header rule exists to stop.
 func (s *Server) pageAPICredential(w http.ResponseWriter, r *http.Request, origin, label string) (string, bool) {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" &&
-		!strings.EqualFold(site, "same-origin") && !strings.EqualFold(site, "cross-origin") {
+	if !pageFetchSiteOK(r) {
 		pageReject(w, r, http.StatusForbidden,
 			"cross-site request refused: the page relay answers only the hosted page of this app")
 		return "", false
 	}
-	if o := r.Header.Get("Origin"); o != "" && !strings.EqualFold(o, "null") && !editorSameOrigin(o, origin) {
+	if o := r.Header.Get("Origin"); o != "" && o != "null" && !editorSameOrigin(o, origin) {
 		pageReject(w, r, http.StatusForbidden,
 			"cross-origin request refused: the page relay answers only the hosted page of this app")
 		return "", false
@@ -723,12 +730,85 @@ func (s *Server) pageAPICredential(w http.ResponseWriter, r *http.Request, origi
 	return slug, true
 }
 
+// pageDocTokenSeg is the credential a hosted page's session directory carries:
+// the fourth segment of /apps/<ip>/<slug>/<credential>/…, "" for any other path. It is a
+// candidate only — editorDocCredential checks it as it checks the query's and the
+// header's, signature and app both.
+func pageDocTokenSeg(p string) string {
+	if !strings.HasPrefix(p, "/apps/") {
+		return ""
+	}
+	segs := strings.SplitN(p, "/", 6) // "", apps, ip, slug, credential, member…
+	if len(segs) < 5 {
+		return ""
+	}
+	return segs[4]
+}
+
+// pageFetchSiteOK is the relay's fetch-metadata rule: no marker (a client that sends
+// none), same-origin, or cross-site from the opaque origin a sandboxed page has — never
+// same-site, and never cross-site from a named origin.
+func pageFetchSiteOK(r *http.Request) bool {
+	switch site := strings.ToLower(r.Header.Get("Sec-Fetch-Site")); site {
+	case "", "same-origin":
+		return true
+	case "cross-site":
+		return r.Header.Get("Origin") == "null"
+	}
+	return false
+}
+
+// pagePreflightHeaders are the request headers a hosted page's relay call may carry past
+// the safelist: the generated orb-page.js's X-Orb-Page, the document shim's credential and
+// a JSON body's Content-Type.
+var pagePreflightHeaders = map[string]bool{
+	"x-orb-page": true, strings.ToLower(editorTokenHeader): true, "content-type": true,
+}
+
+// pagePreflight answers the CORS preflight a sandboxed page's relay call costs. A preflight
+// never carries a credential, and it grants nothing by itself: it says only that a call
+// from the opaque origin, by GET or POST with those headers, may be sent — and the call
+// itself then meets pageAPICredential like any other. Anything else is refused, so the
+// answer names exactly what the page's own code sends and no wider. The orb answers its
+// own page's preflight the same way (orb_page.c, page-auth §3.3's -1 row).
+func pagePreflight(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Origin") != "null" || !pageFetchSiteOK(r) {
+		pageReject(w, r, http.StatusForbidden,
+			"cross-origin preflight refused: the page relay answers only the hosted page of this app")
+		return
+	}
+	if m := r.Header.Get("Access-Control-Request-Method"); m != http.MethodGet && m != http.MethodPost {
+		pageReject(w, r, http.StatusForbidden, "the page relay answers GET and POST only")
+		return
+	}
+	for _, h := range strings.Split(r.Header.Get("Access-Control-Request-Headers"), ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" && !pagePreflightHeaders[h] {
+			pageReject(w, r, http.StatusForbidden, "the page relay takes no %s header", h)
+			return
+		}
+	}
+	w.Header().Set("Access-Control-Allow-Origin", "null")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Orb-Page, "+editorTokenHeader)
+	w.Header().Set("Access-Control-Max-Age", "600")
+	w.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // pageReject is reject's envelope for the two page families: the page's own fetch code
 // reads {"ok":false,"error":…}, and reject's /api/-prefix condition predates paths whose
 // scope is a Host rather than a prefix.
 func pageReject(w http.ResponseWriter, r *http.Request, code int, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	log.Printf("orb-manager: refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, msg)
+	if r.Header.Get("Origin") == "null" {
+		// The hosted page is opaque-origin: without this its fetch sees a network error
+		// instead of the hub's sentence. The sentence is no secret, and no answer that
+		// needed the credential is ever a refusal.
+		w.Header().Set("Access-Control-Allow-Origin", "null")
+		w.Header().Set("Vary", "Origin")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
@@ -745,12 +825,23 @@ func pageReject(w http.ResponseWriter, r *http.Request, code int, format string,
 // and reached here unchanged.
 func (s *Server) serveOrbPage(w http.ResponseWriter, r *http.Request) {
 	ip, slug, member, ok := parsePagePath(r.URL.Path, "/apps/")
-	if !ok || !pageSlugOK(slug) || !isIPv4(ip) || (member != "" && !pagePathOK(member)) {
+	if !ok || !pageSlugOK(slug) || !isIPv4(ip) {
 		http.NotFound(w, r)
 		return
 	}
 	if scope := editorScopeOf(r); scope != slug {
 		http.NotFound(w, r) // the guard scoped this to another app; unreachable, kept cheap
+		return
+	}
+	// The session directory: /apps/<ip>/<slug>/<credential>/<member…>. Its first segment
+	// is the credential the guard already weighed; what follows is the member.
+	seg, after, slashed := strings.Cut(member, "/")
+	inSession := seg != "" && subtle.ConstantTimeCompare([]byte(seg), []byte(s.editorToken(slug))) == 1
+	if inSession {
+		member = after
+	}
+	if member != "" && !pagePathOK(member) {
+		http.NotFound(w, r)
 		return
 	}
 	if ok, _ := s.mayDial(ip); !ok {
@@ -759,6 +850,22 @@ func (s *Server) serveOrbPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.pageHostable(r.Context(), ip, slug); err != nil {
 		pageServeFail(w, r, err) // the board's own no is a 404 in editorRefused's split
+		return
+	}
+	// The document is served only from inside its session directory, so that its
+	// relative loads carry the credential (pageDocTokenSeg). The pane's entry —
+	// /apps/<ip>/<slug>/?et=<credential>&… — and a directory named without its slash are
+	// redirected there, the rest of the query kept and the et pair dropped: the page sees
+	// the pane's look parameter and never a credential in its query.
+	if (!inSession && member == "") || (inSession && !slashed) {
+		q := r.URL.Query()
+		q.Del(editorTokenQuery)
+		loc := "/apps/" + ip + "/" + slug + "/" + s.editorToken(slug) + "/"
+		if enc := q.Encode(); enc != "" {
+			loc += "?" + enc
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, loc, http.StatusFound)
 		return
 	}
 	ctx := r.Context()
@@ -804,7 +911,7 @@ type pageForceStatus struct {
 func (p pageForceStatus) WriteHeader(int) { p.ResponseWriter.WriteHeader(p.code) }
 
 // pageMember fetches one member ("" is the document) from the session directory, capped
-// at the page server's own ORB_PAGE_PIECE window and retried once through a fresh open. A
+// at pageMemberCap and retried once through a fresh open. A
 // 302 is what a stale session looks like on a member (orb_page.c sends a closed session
 // back to the untokened entry): retire the memo, open again, send again — and a second
 // redirect is reported, not looped on.
@@ -842,8 +949,8 @@ func (s *Server) pageMember(ctx context.Context, ip, slug, member string) ([]byt
 	}
 }
 
-// dialMember reads one member's bytes, no further: capped at orbPagePiece plus one (a
-// file that overflows the orb's own read window is refused, not buffered whole), on the
+// dialMember reads one member's bytes, no further: capped at pageMemberCap plus one (a
+// file past it is refused, not buffered whole), on the
 // no-redirect transport so the caller can see a stale token for what it is.
 func (s *Server) dialMember(ctx context.Context, ip, slug, tok, member string) ([]byte, *http.Response, error) {
 	noFollow := s.pageClient()
@@ -857,13 +964,13 @@ func (s *Server) dialMember(ctx context.Context, ip, slug, tok, member string) (
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, orbPagePiece+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, pageMemberCap+1))
 	if err != nil {
 		return nil, resp, err
 	}
-	if len(body) > orbPagePiece {
-		return nil, resp, fmt.Errorf("%w: %d B past the orb's own %d B window",
-			errPageTooBig, len(body), orbPagePiece)
+	if len(body) > pageMemberCap {
+		return nil, resp, fmt.Errorf("%w: %d B past %d B",
+			errPageTooBig, len(body), pageMemberCap)
 	}
 	return body, resp, nil
 }
@@ -894,7 +1001,7 @@ func (s *Server) servePageBytes(w http.ResponseWriter, r *http.Request, resp *ht
 		body = insertEditorShim(body, pageDocShim(s.editorToken(slug)))
 	}
 	pageCopyHeaders(w, resp.Header)
-	w.Header().Set("Content-Security-Policy", pageCSP(resp.Header.Get("Content-Security-Policy")))
+	w.Header().Set("Content-Security-Policy", pageCSP(resp.Header.Get("Content-Security-Policy"), s.controlPort))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(body)
@@ -913,10 +1020,6 @@ const (
 	// applies to a card write: the device's own gates are smaller or equal, and an
 	// undeclared-length body never reaches the hub's relay at all.
 	pageRelayStreamCap = 8 << 20
-	// pageRelayAnswerCap bounds a relayed answer's buffering. App routes answer JSON
-	// the size of a settings blob; a route that streams megabytes is a bug this hub
-	// truncates with a log line rather than adopts into its heap.
-	pageRelayAnswerCap = 4 << 20
 )
 
 // relayOrbPageAPI is /pageapi/<ip>/<slug>/<rest>: the page's own routes, answered as the
@@ -989,20 +1092,29 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	send := func(token string) (*http.Response, []byte, error) {
+	send := func(token string) (*http.Response, []byte, func(), error) {
+		// No total deadline: a 16 MB original takes longer than any fixed budget over a
+		// busy radio. The bound is idleness instead — no byte either way for pageRelayIdle
+		// cancels the dial — so an answer that keeps moving is carried to its end and a
+		// board that stops is let go as fast as the control dial's own budget.
+		sctx, cancel := context.WithCancel(ctx)
+		idle := &pageIdle{t: time.AfterFunc(pageRelayIdle, cancel), d: pageRelayIdle}
+		done := func() { idle.t.Stop(); cancel() }
 		var body io.Reader
+		var n int64
 		switch {
 		case replay && buffered != nil:
-			body = bytes.NewReader(buffered)
+			body, n = pageProgress{io.NopCloser(bytes.NewReader(buffered)), idle}, int64(len(buffered))
 		case hasBody && !replay:
-			body = r.Body
+			body, n = pageProgress{r.Body, idle}, r.ContentLength
 		}
-		req, err := http.NewRequestWithContext(ctx, r.Method, target, body)
+		req, err := http.NewRequestWithContext(sctx, r.Method, target, body)
 		if err != nil {
-			return nil, nil, err
+			done()
+			return nil, nil, nil, err
 		}
-		if hasBody && !replay {
-			req.ContentLength = r.ContentLength
+		if body != nil {
+			req.ContentLength = n
 		}
 		req.Header.Set("Origin", "null")
 		req.Header.Set("X-Orb-Page", token)
@@ -1013,23 +1125,28 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 			req.Header.Set("Accept", ac)
 		}
 		noFollow := s.pageClient()
+		noFollow.Timeout = 0 // the idle watchdog above is this dial's bound
 		resp, err := noFollow.Do(req)
 		if err != nil {
-			return nil, nil, err
+			done()
+			return nil, nil, nil, err
 		}
-		defer resp.Body.Close()
-		out, err := io.ReadAll(io.LimitReader(resp.Body, pageRelayAnswerCap+1))
+		resp.Body = pageProgress{resp.Body, idle}
+		if resp.StatusCode != http.StatusForbidden {
+			return resp, nil, func() { resp.Body.Close(); done() }, nil
+		}
+		// A 403 may be a closed page (pageAnswerStale), so it is read whole to tell; a
+		// refusal is a sentence, never a file.
+		out, err := io.ReadAll(io.LimitReader(resp.Body, pageRelayRefusalCap))
+		resp.Body.Close()
+		done()
 		if err != nil {
-			return resp, nil, err
+			return resp, nil, nil, err
 		}
-		if len(out) > pageRelayAnswerCap {
-			log.Printf("orb-manager: page relay: answer from %s exceeded the hub's %d B cap and was truncated", ip, pageRelayAnswerCap)
-			out = out[:pageRelayAnswerCap]
-		}
-		return resp, out, nil
+		return resp, out, nil, nil
 	}
 
-	resp, out, err := send(tok)
+	resp, out, done, err := send(tok)
 	if err != nil {
 		pageReject(w, r, http.StatusBadGateway, "the orb did not answer its app route: %v", err)
 		return
@@ -1041,7 +1158,7 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 			pageReject(w, r, http.StatusBadGateway, "re-opening the page after it closed failed: %v", serr)
 			return
 		}
-		resp, out, err = send(tok2)
+		resp, out, done, err = send(tok2)
 		if err != nil {
 			pageReject(w, r, http.StatusBadGateway, "the orb did not answer its app route: %v", err)
 			return
@@ -1053,7 +1170,45 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pageServeRelay(w, resp, out, resp.StatusCode)
+	if done == nil { // a refusal, already read
+		pageServeRelay(w, resp, out, resp.StatusCode)
+		return
+	}
+	defer done()
+	pageStreamRelay(w, r, resp, ip)
+}
+
+// pageRelayIdle is how long the relay lets an app-route dial go with no byte moving either
+// way — the upload going out or the answer coming back — before it gives the dial up: the
+// control dial's own budget, so a silent board costs what it always did. A var so the
+// stall tests can shorten it.
+var pageRelayIdle = deviceTimeout
+
+// pageRelayRefusalCap bounds the one answer the relay reads whole: a 403, read to tell a
+// closed page from the route's own refusal.
+const pageRelayRefusalCap = 64 << 10
+
+// pageIdle is the relay's idle watchdog: touched by every byte that moves, it cancels the
+// dial when pageRelayIdle passes without one.
+type pageIdle struct {
+	t *time.Timer
+	d time.Duration
+}
+
+func (p *pageIdle) touch() { p.t.Reset(p.d) }
+
+// pageProgress is a body that touches the watchdog with every read that moved bytes.
+type pageProgress struct {
+	io.ReadCloser
+	idle *pageIdle
+}
+
+func (p pageProgress) Read(b []byte) (int, error) {
+	n, err := p.ReadCloser.Read(b)
+	if n > 0 {
+		p.idle.touch()
+	}
+	return n, err
 }
 
 // pageAnswerStale reads the device's 403 for a page session that is gone, wrong or
@@ -1073,12 +1228,31 @@ func pageAnswerStale(resp *http.Response, body []byte) bool {
 	return bytes.Contains(body, []byte(pageStaleSentence))
 }
 
-// pageServeRelay returns the device's answer as the device answered it: status, content
-// type and body verbatim. The CORS pair the device sets for a null-Origin pass rides
-// too — the hosted document is opaque-origin, so what the device grants the phone's copy
-// the browser needs from the hub's — and nothing is cached on a route that answers with
-// this moment's settings.
-func pageServeRelay(w http.ResponseWriter, resp *http.Response, out []byte, status int) {
+// pageStreamRelay carries an answer the relay did not need to read — every status but a
+// 403 — to the page as it arrives, so the hub never holds a gallery original in its heap
+// and never cuts one short (Gold bench F34's Orb Manager half: until v1.9.0 the relay read
+// at most 4 MB of an answer and served the rest as missing under a 200, inside the control
+// dial's 8 s for the whole body). An answer that stops part way aborts the connection
+// rather than ending the body cleanly, so the page's fetch sees a failure and never a short
+// file it would take for the photo.
+func pageStreamRelay(w http.ResponseWriter, r *http.Request, resp *http.Response, ip string) {
+	pageRelayHeaders(w, resp)
+	if resp.ContentLength >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+	}
+	w.WriteHeader(resp.StatusCode)
+	if r.Method == http.MethodHead {
+		return
+	}
+	n, err := io.Copy(w, resp.Body)
+	if err != nil {
+		log.Printf("orb-manager: page relay: the answer from %s stopped after %d B: %v", ip, n, err)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// pageRelayHeaders are the answer headers that ride back, streamed or read.
+func pageRelayHeaders(w http.ResponseWriter, resp *http.Response) {
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
@@ -1088,6 +1262,15 @@ func pageServeRelay(w http.ResponseWriter, resp *http.Response, out []byte, stat
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
+}
+
+// pageServeRelay returns the device's answer as the device answered it: status, content
+// type and body verbatim. The CORS pair the device sets for a null-Origin pass rides
+// too — the hosted document is opaque-origin, so what the device grants the phone's copy
+// the browser needs from the hub's — and nothing is cached on a route that answers with
+// this moment's settings.
+func pageServeRelay(w http.ResponseWriter, resp *http.Response, out []byte, status int) {
+	pageRelayHeaders(w, resp)
 	w.WriteHeader(status)
 	_, _ = w.Write(out)
 }

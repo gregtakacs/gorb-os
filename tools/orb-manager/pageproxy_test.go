@@ -65,9 +65,16 @@ type pageFake struct {
 	// noPages answers the settings row for the named slugs without the page key:
 	// firmware that knows the app and not the door.
 	noPages map[string]bool
-	bigOut  int              // bytes of big.bin the double managed to write
-	csp     string           // the policy every /apps/ answer wears: ORB_PAGE_CSP, read out of the C
-	srv     *httptest.Server // the board's socket, set by pageHubWith
+	bigOut  int      // bytes of big.bin the double managed to write
+	reports [][]byte // bodies POSTed to <slug>/report: what a live page saw (pagelive_test.go)
+	// big is what GET gallery/orig answers (F34's large download), in bigPiece writes
+	// bigGap apart; bigStallAt > 0 stops the answer there and holds the socket open.
+	big        []byte
+	bigPiece   int
+	bigGap     time.Duration
+	bigStallAt int
+	csp        string           // the policy every /apps/ answer wears: ORB_PAGE_CSP, read out of the C
+	srv        *httptest.Server // the board's socket, set by pageHubWith
 	// page-auth-design §3.1: the signed open. opens counts the opens that were answered,
 	// openSeen the headers of the last one; oldOS answers the open the way an orb from before
 	// page-auth does (a 403 forbidden on a K2 orb, httpd's 404 on an older one), with
@@ -267,7 +274,7 @@ func (p *pageFake) memberOut(w http.ResponseWriter, hdrs func(int), slug, path s
 		_, _ = w.Write([]byte("not found"))
 		return
 	}
-	if path == "big.bin" {
+	if path == "big.bin" || path == "huge.bin" {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		hdrs(http.StatusOK)
 		n, _ := w.Write(body)
@@ -284,6 +291,9 @@ func (p *pageFake) memberOut(w http.ResponseWriter, hdrs func(int), slug, path s
 func (p *pageFake) memberBytes(slug, path string) []byte {
 	if path == "big.bin" {
 		return bytes.Repeat([]byte("B"), 40960)
+	}
+	if path == "huge.bin" {
+		return bytes.Repeat([]byte("H"), pageMemberCap+1)
 	}
 	return p.member[slug+"/"+path]
 }
@@ -349,12 +359,51 @@ func (p *pageFake) appRoute(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"no such route"}`))
 		return
 	}
+	if rest == "orig" && p.big != nil {
+		p.serveBig(w, r)
+		return
+	}
+	if rest == "report" && r.Method == http.MethodPost {
+		p.mu.Lock()
+		p.reports = append(p.reports, body)
+		p.mu.Unlock()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Access-Control-Allow-Origin", "null")
 	w.Header().Set("Vary", "Origin")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, `{"slug":%q,"rest":%q,"ok":true}`, slug, rest)
+}
+
+// serveBig answers the large original the way the orb's gal_stream_file does: chunked (no
+// length), in pieces, with the board's own pace between them.
+func (p *pageFake) serveBig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Access-Control-Allow-Origin", "null")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	fl, _ := w.(http.Flusher)
+	piece := p.bigPiece
+	if piece <= 0 {
+		piece = 32768
+	}
+	for off := 0; off < len(p.big); off += piece {
+		if p.bigStallAt > 0 && off >= p.bigStallAt {
+			<-r.Context().Done() // a board that stopped sending and kept the socket
+			return
+		}
+		end := min(off+piece, len(p.big))
+		if _, err := w.Write(p.big[off:end]); err != nil {
+			return
+		}
+		if fl != nil {
+			fl.Flush()
+		}
+		if p.bigGap > 0 {
+			time.Sleep(p.bigGap)
+		}
+	}
 }
 
 // --- the fixture, built from the C's own words --------------------------------------------
@@ -497,7 +546,7 @@ func (h *pageHub) editorGET(t *testing.T, slug, path string, tokenInQuery, heade
 		req.Header.Set("Origin", "null")
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Sec-Fetch-Site", "cross-origin")
+		req.Header.Set("Sec-Fetch-Site", "cross-site") // what Chromium sends from the sandbox's opaque origin
 	} else {
 		req.Header.Set("Origin", h.s.editorOrigin(slug))
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -558,6 +607,17 @@ func (h *pageHub) pageCall(method, slug, path, token string, headerTok bool, bod
 	}
 	rec := httptest.NewRecorder()
 	h.s.editorHandler().ServeHTTP(rec, req)
+	// The document lives in its session directory (serveOrbPage): the pane's entry is a
+	// redirect there, which the frame follows the way Chromium does — the credential now in
+	// the path, no query token, no header, a cross-site load from an opaque origin.
+	if loc := rec.Header().Get("Location"); rec.Code == http.StatusFound && strings.HasPrefix(loc, "/apps/") {
+		next := httptest.NewRequest(method, loc, nil)
+		next.Host = req.Host
+		next.Header.Set("Accept", req.Header.Get("Accept"))
+		next.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec = httptest.NewRecorder()
+		h.s.editorHandler().ServeHTTP(rec, next)
+	}
 	return rec
 }
 
@@ -601,6 +661,8 @@ func pageFakeMime(path string) string {
 		return "text/html"
 	case strings.HasSuffix(path, ".css"):
 		return "text/css"
+	case strings.HasSuffix(path, ".svg"):
+		return "image/svg+xml"
 	default:
 		return "application/octet-stream"
 	}
@@ -629,13 +691,13 @@ func TestPageProxyServeAndDown(t *testing.T) {
 		t.Error("the orb's boot token leaked into the served document")
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "sandbox allow-scripts allow-forms") || !strings.HasSuffix(csp, "frame-ancestors 'self'") {
+	if !strings.Contains(csp, "sandbox allow-scripts allow-forms") || !strings.HasSuffix(csp, editorFrameAncestors(h.s.controlPort)) {
 		t.Errorf("CSP = %q, want the device's sandbox clause kept and the framing clause replaced", csp)
 	}
 	if strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Errorf("CSP = %q, the device's framing clause survived into the hub's answer", csp)
 	}
-	if want := pageDefaultSandbox + "; " + pageFetchPolicy + "; " + pageFrameAncestors; csp != want {
+	if want := pageDefaultSandbox + "; " + pageFetchPolicy + "; " + editorFrameAncestors(h.s.controlPort); csp != want {
 		t.Errorf("CSP = %q, want the floor alone (a v1.9.0 orb sends the floor's own directives):\n%q", csp, want)
 	}
 	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
@@ -907,6 +969,197 @@ func TestPageProxyRelayPassThroughAndCap(t *testing.T) {
 	}
 }
 
+// The browser's own dress for a hosted page (v1.9.0, owner 2026-11-23: the pane never worked
+// in Chromium). pagelive_test.go measured it: the document and its members load from the
+// sandbox's opaque origin as Sec-Fetch-Site: cross-site with no Referer and no header, and its
+// relay calls arrive cross-site with Origin: null behind a CORS preflight. Each rule the fix
+// adds is pinned here against the forgeries it must still refuse, and no refusal dials.
+func TestPageProxyBrowserDress(t *testing.T) {
+	f := newPageFake(t)
+	h := pageHubWith(t, f)
+	tok := h.s.editorToken("gallery")
+	host := editorHostLabel("gallery") + ".localhost:" + strconv.Itoa(h.s.editorPort)
+	do := func(method, path string, hdr map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Host = host
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.s.editorHandler().ServeHTTP(rec, req)
+		return rec
+	}
+	nav := map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+	sub := map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"}
+
+	// The pane's entry is a redirect into the session directory, the look kept, the et dropped.
+	// It is answered behind the gate (an app the board says has no page is the 404 at the
+	// URL the pane asked), so it costs the one settings read and nothing past it.
+	before := h.dialCount()
+	rec := do(http.MethodGet, "/apps/"+h.ip+"/gallery/?et="+tok+"&ui=dark", nav)
+	want := "/apps/" + h.ip + "/gallery/" + tok + "/?ui=dark"
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != want {
+		t.Fatalf("the entry: %d Location %q, want 302 to %q", rec.Code, rec.Header().Get("Location"), want)
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" || h.dialCount()-before != 1 {
+		t.Errorf("the entry's redirect: Cache-Control %q after %d dials, want no-store and the gate's one read",
+			rec.Header().Get("Cache-Control"), h.dialCount()-before)
+	}
+	// The directory named without its slash goes to the slash, so relative loads resolve inside it.
+	rec = do(http.MethodGet, "/apps/"+h.ip+"/gallery/"+tok, nav)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/apps/"+h.ip+"/gallery/"+tok+"/" {
+		t.Errorf("the slashless directory: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	// Inside it, the document and a member load on the path's credential alone.
+	rec = do(http.MethodGet, "/apps/"+h.ip+"/gallery/"+tok+"/", nav)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "the orb's own gallery page") {
+		t.Fatalf("the document in its session directory: %d %.200s", rec.Code, rec.Body)
+	}
+	rec = do(http.MethodGet, "/apps/"+h.ip+"/gallery/"+tok+"/style.css", sub)
+	if rec.Code != http.StatusOK || rec.Body.String() != "body{color:#e8eaee}" {
+		t.Errorf("a member in the session directory: %d %.100s", rec.Code, rec.Body)
+	}
+	// What a hostile document can produce is still refused, before any dial: a cross-site
+	// member load with no credential, another app's credential in the path, a forged one.
+	forged := "gallery." + strings.Repeat("0", 32)
+	for _, c := range []struct{ what, path string }{
+		{"no credential", "/apps/" + h.ip + "/gallery/style.css"},
+		{"pagefix's credential", "/apps/" + h.ip + "/gallery/" + h.s.editorToken("pagefix") + "/style.css"},
+		{"a forged credential", "/apps/" + h.ip + "/gallery/" + forged + "/style.css"},
+		{"a forged directory", "/apps/" + h.ip + "/gallery/" + forged + "/"},
+	} {
+		before = h.dialCount()
+		rec = do(http.MethodGet, c.path, sub)
+		if !isGuardRefusal(rec) || h.dialCount() != before {
+			t.Errorf("%s: %d after %d dials, want the guard's refusal paid for by nobody", c.what, rec.Code, h.dialCount()-before)
+		}
+	}
+
+	// The relay's preflight: granted to the opaque origin for exactly the page's own methods
+	// and headers, carrying no credential, and refused for anything else; never a dial.
+	pf := func(origin, site, method, headers string) *httptest.ResponseRecorder {
+		hdr := map[string]string{"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "cors",
+			"Access-Control-Request-Method": method, "Access-Control-Request-Headers": headers}
+		if origin != "" {
+			hdr["Origin"] = origin
+		}
+		return do(http.MethodOptions, "/pageapi/"+h.ip+"/gallery/add", hdr)
+	}
+	before = h.dialCount()
+	rec = pf("null", "cross-site", "POST", "content-type,x-orb-editor,x-orb-page")
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != "null" ||
+		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "X-Orb-Page") ||
+		rec.Header().Get("Access-Control-Allow-Methods") != "GET, POST" {
+		t.Errorf("the page's own preflight: %d %v", rec.Code, rec.Header())
+	}
+	for _, c := range []struct{ what, origin, site, method, headers string }{
+		{"a named origin", "https://evil.test", "cross-site", "POST", "content-type"},
+		{"no origin", "", "cross-site", "POST", "content-type"},
+		{"same-site", "null", "same-site", "POST", "content-type"},
+		{"PUT", "null", "cross-site", "PUT", "content-type"},
+		{"a header the page never sends", "null", "cross-site", "POST", "content-type,x-orb-token"},
+	} {
+		rec = pf(c.origin, c.site, c.method, c.headers)
+		if rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Methods") != "" {
+			t.Errorf("preflight with %s: %d %v, want a refusal granting nothing", c.what, rec.Code, rec.Header())
+		}
+	}
+	if h.dialCount() != before {
+		t.Errorf("the preflights dialed the orb %d times, want none", h.dialCount()-before)
+	}
+
+	// The call itself: cross-site from the opaque origin with the credential is the page;
+	// cross-site from a named origin, same-site, or no credential is not.
+	call := func(origin, site, cred string) *httptest.ResponseRecorder {
+		hdr := map[string]string{"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "cors", "Origin": origin}
+		if cred != "" {
+			hdr[editorTokenHeader] = cred
+		}
+		return do(http.MethodGet, "/pageapi/"+h.ip+"/gallery/state", hdr)
+	}
+	if rec = call("null", "cross-site", tok); rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "null" {
+		t.Errorf("the page's own relay call: %d %.200s", rec.Code, rec.Body)
+	}
+	for _, c := range []struct{ what, origin, site, cred string }{
+		{"a named origin", "https://evil.test", "cross-site", tok},
+		{"same-site", "null", "same-site", tok},
+		{"no credential", "null", "cross-site", ""},
+		{"another app's credential", "null", "cross-site", h.s.editorToken("pagefix")},
+	} {
+		before = h.dialCount()
+		rec = call(c.origin, c.site, c.cred)
+		if rec.Code != http.StatusForbidden || h.dialCount() != before {
+			t.Errorf("a relay call with %s: %d after %d dials, want 403 and none", c.what, rec.Code, h.dialCount()-before)
+		}
+	}
+}
+
+// Gold bench F34, Orb Manager's half: a large original through the relay. The orb streams a
+// gallery original of up to 16 MB (gal_part_cap) chunked and at the radio's pace; the relay
+// used to read at most 4 MB of it into the hub's heap (serving the rest as missing under a
+// 200) inside the control dial's 8 s for the whole body. Now it streams: a 12 MB answer
+// arrives whole and byte-identical; one that keeps moving past the dial's total budget is
+// still carried to its end; and one that stops is let go within the idle budget with the
+// connection aborted, so the page sees a failure and never a short photo.
+func TestPageRelayCarriesALargeOriginalWhole(t *testing.T) {
+	big := make([]byte, 12<<20)
+	for i := range big {
+		big[i] = byte(i*7 + i>>11)
+	}
+	f := newPageFake(t)
+	f.big = big
+	h := pageHubWith(t, f)
+	tok := h.s.editorToken("gallery")
+	rec := h.pageAPI(http.MethodGet, "gallery", "orig?name=p4.jpg", tok, nil, nil)
+	if rec.Code != http.StatusOK || rec.Body.Len() != len(big) || !bytes.Equal(rec.Body.Bytes(), big) {
+		t.Fatalf("a 12 MB original through the relay: %d, %d of %d B, identical %v",
+			rec.Code, rec.Body.Len(), len(big), bytes.Equal(rec.Body.Bytes(), big))
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "null" {
+		t.Errorf("the streamed answer's CORS pair = %q, want the device's own", got)
+	}
+
+	// Steady but slow: 2 MB in 64 KB pieces 40 ms apart, past a 300 ms total budget and
+	// under a 250 ms idle one.
+	old := pageRelayIdle
+	pageRelayIdle = 250 * time.Millisecond
+	t.Cleanup(func() { pageRelayIdle = old })
+	f.big, f.bigPiece, f.bigGap = big[:2<<20], 64<<10, 40*time.Millisecond
+	h.s.device = orbnet.NewClient(300 * time.Millisecond)
+	h.s.device.DevicePort = portOf(f.srv.URL)
+	t0 := time.Now()
+	rec = h.pageAPI(http.MethodGet, "gallery", "orig?name=p4.jpg", tok, nil, nil)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), big[:2<<20]) {
+		t.Fatalf("a slow, steady original: %d, %d of %d B after %v", rec.Code, rec.Body.Len(), 2<<20, time.Since(t0))
+	}
+	if time.Since(t0) < 300*time.Millisecond {
+		t.Fatalf("the steady case ran in %v, inside the total budget it is meant to outlast", time.Since(t0))
+	}
+
+	// Stopped: 256 KB, then nothing on an open socket. Served over a real listener, the
+	// way the pane reads it: the body must end in an error, not a clean short file.
+	f.bigGap, f.bigStallAt = 0, 256<<10
+	srv := httptest.NewServer(h.s.editorHandler())
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/pageapi/"+h.ip+"/gallery/orig?name=p4.jpg", nil)
+	req.Host = editorHostLabel("gallery") + ".localhost:" + strconv.Itoa(h.s.editorPort)
+	req.Header.Set(editorTokenHeader, tok)
+	req.Header.Set("Origin", "null")
+	t0 = time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("the stalled original: %v", err)
+	}
+	got, rerr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if rerr == nil {
+		t.Errorf("a stalled original ended cleanly after %d B: the page would keep a short photo", len(got))
+	}
+	if el := time.Since(t0); el > 3*time.Second {
+		t.Errorf("the stalled original held the relay %v, want about the idle budget", el)
+	}
+}
+
 // Scenarios 2 and 8's other half: the parse against the firmware's own format string
 // (a fixture built from orb_page_rules.c by the same function that builds the double's
 // bodies, so the C and the Go anchors can only agree by both being right), a body that
@@ -966,13 +1219,13 @@ func TestPageProxyJSRuleAndShims(t *testing.T) {
 	if !strings.Contains(shim, editorTokenHeader) {
 		t.Error("the page shim does not sign with the hub's editor credential")
 	}
-	if !strings.HasSuffix(pageCSP("sandbox allow-scripts allow-forms; frame-ancestors 'none'"), pageFrameAncestors) {
+	if !strings.HasSuffix(pageCSP("sandbox allow-scripts allow-forms; frame-ancestors 'none'", 9999), editorFrameAncestors(9999)) {
 		t.Error("pageCSP did not replace the device's framing clause")
 	}
-	if pageCSP("") != pageDefaultSandbox+"; "+pageFetchPolicy+"; "+pageFrameAncestors {
+	if pageCSP("", 9999) != pageDefaultSandbox+"; "+pageFetchPolicy+"; "+editorFrameAncestors(9999) {
 		t.Error("a device with no CSP must still get the OS's own sandbox and fetch floor")
 	}
-	if pageCSP("sandbox allow-scripts allow-modals; frame-ancestors 'none'") != "sandbox allow-scripts allow-modals; "+pageFetchPolicy+"; "+pageFrameAncestors {
+	if pageCSP("sandbox allow-scripts allow-modals; frame-ancestors 'none'", 9999) != "sandbox allow-scripts allow-modals; "+pageFetchPolicy+"; "+editorFrameAncestors(9999) {
 		t.Error("a device that tightens its sandbox must tighten the pane, not be retyped over")
 	}
 }
@@ -987,8 +1240,8 @@ func TestPageCSPFloorIsTheOrbs(t *testing.T) {
 	if want := pageDefaultSandbox + "; " + pageFetchPolicy + "; frame-ancestors 'none'"; orb != want {
 		t.Fatalf("the hub's floor is not ORB_PAGE_CSP with the framing clause moved:\n orb %q\n hub %q", orb, want)
 	}
-	floor := pageDefaultSandbox + "; " + pageFetchPolicy + "; " + pageFrameAncestors
-	if got := pageCSP(orb); got != floor {
+	floor := pageDefaultSandbox + "; " + pageFetchPolicy + "; " + editorFrameAncestors(9999)
+	if got := pageCSP(orb, 9999); got != floor {
 		t.Errorf("a v1.9.0 orb's own policy composes to %q, want the floor alone, one policy", got)
 	}
 	for _, tc := range []struct{ device, why string }{
@@ -999,7 +1252,7 @@ func TestPageCSPFloorIsTheOrbs(t *testing.T) {
 			"a board that answers a wider policy"},
 		{"default-src *; sandbox allow-scripts allow-forms", "a wider default-src ahead of the sandbox"},
 	} {
-		got := pageCSP(tc.device)
+		got := pageCSP(tc.device, 9999)
 		first, _, _ := strings.Cut(got, ",")
 		if first != floor {
 			t.Errorf("%s: the first policy is %q, want the floor intact:\n%q", tc.why, first, floor)
@@ -1010,7 +1263,7 @@ func TestPageCSPFloorIsTheOrbs(t *testing.T) {
 	}
 	// A device that narrows a fetch directive narrows the pane: its own directives ride as a
 	// second policy, which a browser enforces beside the first.
-	got := pageCSP("sandbox allow-scripts allow-forms; connect-src 'none'; frame-ancestors 'none'")
+	got := pageCSP("sandbox allow-scripts allow-forms; connect-src 'none'; frame-ancestors 'none'", 9999)
 	if got != floor+", connect-src 'none'" {
 		t.Errorf("a device that tightens connect-src: %q, want the floor plus its own directive as a second policy", got)
 	}
@@ -1019,8 +1272,8 @@ func TestPageCSPFloorIsTheOrbs(t *testing.T) {
 // The memos and their one expiry: the first member of a board pays the gate row and the
 // signed open along with itself, every later member pays exactly its own dial, and a
 // reboot — the device's sessions gone under the hub's feet — costs one redirect, one
-// fresh open and one retry before the file arrives at 200. A member past the page
-// server's own piece window is refused with the device's own 413, and the paths a slug
+// fresh open and one retry before the file arrives at 200. A member past the orb's piece
+// comes through whole, one past the hub's member cap is refused with a 413, and the paths a slug
 // rule already refuses are refused here, in the door's own 404, unpaid for by any dial.
 func TestPageProxyMemosStaleRetryAndCap(t *testing.T) {
 	f := newPageFake(t)
@@ -1064,12 +1317,17 @@ func TestPageProxyMemosStaleRetryAndCap(t *testing.T) {
 		t.Errorf("after recovering the hub paid %d dials for a member, want the memo's one", got)
 	}
 
-	// The piece cap: the device has the whole 40 KB, the page server's window is the
-	// device's own ORB_PAGE_PIECE, and a member past it is the device's 413 sentence,
-	// not the hub's failure screen.
+	// A member past the orb's 32 KB piece comes through whole: the page server streams any
+	// member in pieces, and the gallery's own gallery.js is 67 KB (v1.9.0, 2026-11-23: it
+	// answered 413 in the pane). The cap is the hub's pageMemberCap, and a member past it is
+	// the hub's 413 sentence, not the failure screen.
 	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/big.bin", docTok, false, nil, "")
+	if rec.Code != http.StatusOK || rec.Body.Len() != 40960 {
+		t.Fatalf("a 40 KB member, past the orb's piece: %d with %d B, want all of it", rec.Code, rec.Body.Len())
+	}
+	rec = h.pageCall(http.MethodGet, "gallery", "/apps/"+h.ip+"/gallery/huge.bin", docTok, false, nil, "")
 	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("a member past the piece window: %d, want 413", rec.Code)
+		t.Fatalf("a member past the hub's cap: %d, want 413", rec.Code)
 	}
 	f.mu.Lock()
 	wrote := f.bigOut

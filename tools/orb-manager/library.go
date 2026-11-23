@@ -779,6 +779,20 @@ func (l *Library) appTheme(slug string) (string, []byte, error) {
 	return name, blob, nil
 }
 
+// appThemeID is the container ID of the theme an install seeds for one app, "" when the
+// shelf has none or its file does not parse: the name the card's list files it under.
+func (l *Library) appThemeID(slug string) string {
+	_, blob, err := l.appTheme(slug)
+	if err != nil {
+		return ""
+	}
+	c, err := orbnet.ContainerName(blob)
+	if err != nil {
+		return ""
+	}
+	return c.ID
+}
+
 // hasAppTheme answers whether the shelf can seed a theme for the app.
 func (l *Library) hasAppTheme(slug string) bool { _, _, err := l.appTheme(slug); return err == nil }
 

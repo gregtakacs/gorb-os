@@ -175,6 +175,7 @@ function el(tag, cls, text) { return { tag: tag, cls: cls, textContent: text || 
   appendChild: function (c) { this.kids.push(c); }, insertBefore: function (c) { this.kids.unshift(c); } }; }
 function say(m, text, bad) { if (m) { m.textContent = text; m.bad = !!bad; } rec(["say", text, !!bad]); }
 var TITLES = { gallery: "Gallery" }, PANES = [], PANE = 0;
+function holdsPhotos(slug) { return slug === "gallery"; }   /* §71: the page's own, from the apps list */
 function fit() { }
 function fail(e) { rec(["fail", e.message]); }
 function pairedRun() { rec(["pairedRun"]); return Promise.resolve(null); }

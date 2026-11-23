@@ -776,7 +776,7 @@ MUTATIONS = [
      '            if (r <= 0) {\n                memset(body, 0, sizeof body);',
      '            if (r <= 0) break;\n                memset(body, 0, sizeof body);'),
     ("handler-cap-left-behind", "main/net/orb_net.c",
-     "    cfg.max_uri_handlers  = 96;", "    cfg.max_uri_handlers  = 84;"),
+     "    cfg.max_uri_handlers  = 104;", "    cfg.max_uri_handlers  = 84;"),
     ("status-not-gated", "main/net/orb_net.c",
      r'\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\",',
      r'\"rst\":%d,\"rst_name\":\"%s\",'),

@@ -10801,9 +10801,11 @@ static esp_err_t net_start_httpd(void)
      * count is 88, so the ceiling moves to 96, where the same one-quiet-404-away reasoning
      * has always put it. The clock bench's /api/v1/debug/frames (integration-9b) is the
      * 89th, §71.6's /api/v1/images/delete (v1.9.0) the 90th, page-auth's /api/v1/pages/open
-     * the 91st, and Windows' two captive probes (/connecttest.txt, /redirect) make 93, all
-     * under it. */
-    cfg.max_uri_handlers  = 96;
+     * the 91st, and Windows' two captive probes (/connecttest.txt, /redirect) make 93. Counted
+     * textually, as host_tz_test.py counts the table (every row, debug ones included), the
+     * v1.9.0 merge of all of them is 96 rows, exactly the old ceiling, so it moves to 104: the
+     * same one-quiet-404-away margin (httpd's table is one pointer a slot, 32 B more). */
+    cfg.max_uri_handlers  = 104;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
      * template here carries no trailing star or question mark, and

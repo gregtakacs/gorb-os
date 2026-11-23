@@ -202,7 +202,7 @@ before anything is committed. `Content-Length: 0` with a non-empty-string hash โ
 | `DEBUG` | every route registered under `CONFIG_ORB_DEBUG_HTTP` (`/api/v1/screen`, `/fb`, `/log`, `/api/v1/debug/*`) |
 | `PAIRADMIN` | GET `/api/v1/paired`, POST `/api/v1/paired/remove`, POST `/api/v1/keys` |
 | `CONTROL` | POST `/api/v1/control/show`, POST `/api/v1/control/knob` |
-| `FILES` | POST `/api/v1/sd/mkdir`, `/api/v1/sd/rm`, `/api/v1/sd/write` |
+| `FILES` | POST `/api/v1/sd/mkdir`, `/api/v1/sd/rm`, `/api/v1/sd/write`, `/api/v1/images/delete` (ยง71.6, v1.9.0) |
 | `THEMES` | POST `/api/v1/sd/theme`, `/api/v1/sd/bundle`, `/api/v1/sd/delete`, `/api/v1/sd/rescan` |
 | `APPS` | POST `/api/v1/apps/install`, `/api/v1/apps/face`, `/api/v1/apps/uninstall`, `/api/v1/apps/clear`, `/api/v1/sd/app` |
 | `SETTINGS` | every other POST in the table (config, name, home, places, places/maps, sound, sound/test, units, display, carousel, apps/cfg, reboot) |

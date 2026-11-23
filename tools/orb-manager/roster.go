@@ -385,7 +385,7 @@ func (s *Server) roster(lan []orbRow, now time.Time) ([]orbRow, string) {
 			if pr, had := proofs[c.port]; had {
 				r.ConsoleOrb = true
 				if r.IP == "" {
-					r.Refusal = cableProofRefusal(c.port, pr.state)
+					r.refusal(cableProofRefusal(c.port, pr.state))
 				}
 			}
 			continue
@@ -434,9 +434,8 @@ func (s *Server) rememberedRow(row orbfleet.Orb, now time.Time) orbRow {
 	r := orbRow{
 		Key: row.MAC, MAC: row.MAC, Instance: instanceForMAC(row.MAC),
 		IP: row.IP, Port: row.Port, Name: row.Name, Reachable: "unknown",
-		Refusal: "remembered from a previous run and not yet heard from: the hub is asking " +
-			"it now, and the row becomes clickable when it answers",
 	}
+	r.refusal(refuse("hub.refuse.row-remembered"))
 	// The stored facts ride the row at first paint. The state file carries the fw
 	// stamp and the state token the last dial or the last announce learned, and a
 	// card that showed a blank until a packet arrived was making the operator wait
@@ -461,14 +460,14 @@ func (s *Server) cableRow(mac, port string, now time.Time, proof cableVerdict) o
 	r := orbRow{
 		Key: mac, MAC: mac, Instance: instanceForMAC(mac), Identity: "descriptor",
 		OnCable: true, Via: []string{"usb"}, Ports: []string{port},
-		Refusal: "on a cable at " + port + " with no address yet: identify it or bring it onto Wi-Fi",
 	}
+	r.refusal(refuse("hub.refuse.row-cable-no-address", "port", port))
 	if proof.ack {
 		r.ConsoleOrb = true
 		// The hub just walked through the door this sentence points at, so pointing
 		// at it again would be the card arguing with itself. What is left to do is
 		// the thing the chip said it wanted.
-		r.Refusal = cableProofRefusal(port, proof.state)
+		r.refusal(cableProofRefusal(port, proof.state))
 	}
 	if s.fleet == nil {
 		return r
@@ -489,8 +488,9 @@ func (s *Server) cableRow(mac, port string, now time.Time, proof cableVerdict) o
 	// it is what mayDial judged, and the refusal carries the hub's own words rather than
 	// a bare "no address yet" — otherwise the operator cannot see what was refused.
 	if r.IP != "" {
-		may, why := s.mayDial(r.IP)
-		r.Dialable, r.Refusal = may, why
+		may, why := s.mayDialSaid(r.IP)
+		r.Dialable = may
+		r.refusal(why)
 		if b := s.grants.bound(r.IP); b != "" {
 			r.Bound = b == mac
 		}
@@ -504,11 +504,12 @@ func (s *Server) cableRow(mac, port string, now time.Time, proof cableVerdict) o
 // cannot tell the operator which cable to identify. It carries no MAC, so nothing that
 // keys on identity — naming, granting, forgetting — can act on it.
 func (s *Server) unknownCableRow(port string) orbRow {
-	return orbRow{
+	r := orbRow{
 		Key: "port:" + port, Instance: port, Identity: "unknown",
 		OnCable: true, Via: []string{"usb"}, Ports: []string{port},
-		Refusal: "this cable carries no serial descriptor: identify the orb over USB to give the row a mac",
 	}
+	r.refusal(refuse("hub.refuse.row-no-descriptor"))
+	return r
 }
 
 // identityOf labels a row the browse produced. confirmed means the fleet store holds a

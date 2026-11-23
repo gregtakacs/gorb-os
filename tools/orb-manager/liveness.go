@@ -243,11 +243,12 @@ func (s *Server) annotateReachability(rows []orbRow, now time.Time) {
 			r.Connected = true
 			// Same decision the proxy will make if this row is clicked, so the card
 			// cannot promise a dial the request would refuse.
-			if may, why := s.mayDial(r.IP); may {
-				r.Dialable, r.Refusal = true, ""
+			if may, why := s.mayDialSaid(r.IP); may {
+				r.Dialable = true
+				r.refusal(nil)
 				r.addVia("lan")
 			} else {
-				r.Refusal = why
+				r.refusal(why)
 			}
 			continue
 		}
@@ -262,8 +263,7 @@ func (s *Server) annotateReachability(rows []orbRow, now time.Time) {
 		r.Connected = r.OnCable
 		r.Dialable = false
 		r.dropVia("lan")
-		r.Refusal = "no answer at " + r.IP + ": this board is not reachable where it was " +
-			"last seen, which is why Forget is offered"
+		r.refusal(refuse("hub.refuse.row-dead", "ip", r.IP))
 	}
 }
 
@@ -284,21 +284,30 @@ func hasStr(hay []string, needle string) bool {
 // true only at the door: it authorises the synchronous dial when the cached verdict is
 // unknown, which is a cost the render path must not take.
 func (s *Server) forgetGate(mac string, now time.Time, confirm bool) (bool, string) {
+	ok, why := s.forgetGateSaid(mac, now, confirm)
+	if ok {
+		return true, ""
+	}
+	return false, why.Error()
+}
+
+// forgetGateSaid is forgetGate with its refusal as the hub's words (nil when Forget may go):
+// the row carries it as forgetSaid beside forgetWhy's English, and the door answers its code.
+func (s *Server) forgetGateSaid(mac string, now time.Time, confirm bool) (bool, *hubRefusal) {
 	if strings.TrimSpace(mac) == "" {
-		return false, "this row has no mac yet, so there is no fleet entry to forget"
+		return false, refuse("hub.refuse.forget-no-mac")
 	}
 	if port := s.cableOf(mac, now); port != "" {
-		return false, "the orb is on a cable at " + port + ": a board the hub can reach over " +
-			"USB re-earns its row on the next sweep — open Forget for the reset choices over that lead"
+		return false, refuse("hub.refuse.forget-on-cable", "port", port)
 	}
 	if s.fleet == nil {
-		return true, ""
+		return true, nil
 	}
 	row, known := s.fleet.Look(mac)
 	if !known {
 		// Nothing stored and no objection to say: the door reads this as a no-op, and a
 		// row the hub never kept has no address for it to revoke.
-		return true, ""
+		return true, nil
 	}
 	// Present-tense evidence that this chip runs no gorb-os outranks the presence
 	// clock below it, which is the rule handlePorts already applies to the port card
@@ -311,7 +320,7 @@ func (s *Server) forgetGate(mac string, now time.Time, confirm bool) (bool, stri
 	// answers nothing) and unforgettable at once, which is the floor the notOrb stamp
 	// exists to keep boards from falling between.
 	if s.lonely.has(mac) || s.provenNotOrb(mac) {
-		return true, ""
+		return true, nil
 	}
 	// A board the sweep has dialled dead at its remembered address is, by the hub's own
 	// fresh evidence, disconnected. The card says so — annotateReachability drops the
@@ -324,7 +333,7 @@ func (s *Server) forgetGate(mac string, now time.Time, confirm bool) (bool, stri
 	// no fresh verdict is not this: that is the hub not having asked, not an answer, and
 	// the clock below still decides it — so an unpriced row cannot be mistaken for gone.
 	if s.dialledDead(row.IP, now) {
-		return true, ""
+		return true, nil
 	}
 	if !row.LastSeen.IsZero() {
 		if quiet := now.Sub(row.LastSeen); quiet <= liveAnnounceGrace {
@@ -332,9 +341,7 @@ func (s *Server) forgetGate(mac string, now time.Time, confirm bool) (bool, stri
 			// unreachable advice: a board on a lead this hub believes is an orb is
 			// refused two checks above, so reaching this line means the dialog has no
 			// cable body to open. The action is the network, not the lead.
-			return false, row.DisplayName() + " announced itself " + agoWords(quiet) +
-				" ago: an orb that is broadcasting rebuilds this row on its next " +
-				"check-in, so take it off the network and Remove arms once the minute is up"
+			return false, refuse("hub.refuse.forget-still-announcing", "name", row.DisplayName(), "ago", agoWords(quiet))
 		}
 	}
 	if row.IP != "" && !softAPAddr(row.IP) {
@@ -347,18 +354,15 @@ func (s *Server) forgetGate(mac string, now time.Time, confirm bool) (bool, stri
 			// wired (a test hub, a hidden stream) dials nothing, files nothing, and the
 			// door falls through to the other two facts exactly as it always did.
 			if !confirm {
-				return false, row.IP + " has no fresh verdict: the hub is asking it now " +
-					"and will say alive or dead on the next frame"
+				return false, refuse("hub.refuse.forget-no-verdict", "ip", row.IP)
 			}
 			alive = s.live.check(row.IP)
 		}
 		if alive {
-			return false, row.IP + " still answers as an orb, so it is connected and the next " +
-				"check-in puts the row back — open Forget for the reset choices, both of which " +
-				"need the board on a lead of this hub"
+			return false, refuse("hub.refuse.forget-still-answers", "ip", row.IP)
 		}
 	}
-	return true, ""
+	return true, nil
 }
 
 // kickLostCables re-prices the addresses of boards that just left the bench. The cable
@@ -617,8 +621,11 @@ func (s *Server) dialledDead(ip string, now time.Time) bool {
 // button that can only fail.
 func (s *Server) annotateForget(rows []orbRow, now time.Time) {
 	for i := range rows {
-		ok, why := s.forgetGate(rows[i].MAC, now, false)
-		rows[i].Forgettable, rows[i].ForgetWhy = ok, why
+		ok, why := s.forgetGateSaid(rows[i].MAC, now, false)
+		rows[i].Forgettable, rows[i].ForgetWhy, rows[i].ForgetSaid = ok, "", why
+		if why != nil {
+			rows[i].ForgetWhy = why.Error()
+		}
 		// A live board whose plain Forget the gate refused is not a board the
 		// operator is stuck with: the page opens the forget dialog instead,
 		// which ends the board's orb life through the actions rather than by

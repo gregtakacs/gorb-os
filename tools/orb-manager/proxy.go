@@ -49,8 +49,8 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 	// allowed. Keep the call here rather than re-testing grants.allowed above: the two
 	// checks read the same state at different times, and a route that consulted only one
 	// of them is how a rebind becomes a successful dial of the wrong orb.
-	if ok, why := s.mayDial(host); !ok {
-		proxyError(w, http.StatusForbidden, errors.New(why))
+	if ok, why := s.mayDialSaid(host); !ok {
+		proxyError(w, http.StatusForbidden, why)
 		return
 	}
 	if !routeAllowed(route, r.Method) {
@@ -247,7 +247,12 @@ func (s *Server) answerFoldedName(w io.Writer, host string, resp *http.Response)
 func proxyError(w http.ResponseWriter, code int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	out := map[string]any{"error": err.Error()}
+	var r *hubRefusal
+	if errors.As(err, &r) { // the hub's own words reach the page as words; a lower layer's text as sent
+		out["code"], out["vars"] = r.Code, r.Vars
+	}
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // isIPv4 guards the proxy against open-proxy abuse.

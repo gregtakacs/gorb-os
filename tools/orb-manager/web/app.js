@@ -3129,10 +3129,12 @@ function paintFound(li, o) {
   label.disabled = !!o.contended;   // a cable row opens too: its cable doors are the manage state
   // The tile is the click target, so the row itself carries whether a press does anything.
   li.classList.toggle("noclick", !!o.contended);
-  label.title = !o.ip ? (o.refusal || W("hub.fleet.opens-over-the-cable-it-is-on"))
+  // the refusal in the hub's words when the row carries them (refusalSaid), else as sent
+  const refusal = (o.refusalSaid && said(o.refusalSaid)) || o.refusal;
+  label.title = !o.ip ? (refusal || W("hub.fleet.opens-over-the-cable-it-is-on"))
     : softAP ? W("hub.fleet.reachable-only-from-its-own-network")
     : o.contended ? W("hub.fleet.two-boards-both-announce-this")
-    : (o.refusal || ((o.dialable ? W("hub.fleet.already-an-address-this-hub-dials") : W("hub.fleet.fills-the-orb-ip-box-the-hub-dials"))));
+    : (refusal || ((o.dialable ? W("hub.fleet.already-an-address-this-hub-dials") : W("hub.fleet.fills-the-orb-ip-box-the-hub-dials"))));
   // The frame carries the address, so the row's door is rewritten with it: a handler left
   // on the snapshot the row was built from dials whatever lease the board held then.
   li._open = () => { openOrbByIP(o.ip || "", o.mac, o); };
@@ -3150,7 +3152,7 @@ function paintFound(li, o) {
   // permission is how a gate ends up guarding nothing. Fail closed, and say that is what
   // happened, so a silent field is a visible state rather than a live button.
   const forget = li._forget;
-  const why = typeof o.forgetWhy === "string" ? o.forgetWhy : "";
+  const why = (o.forgetSaid && said(o.forgetSaid)) || (typeof o.forgetWhy === "string" ? o.forgetWhy : "");
   const forgettable = nameable && o.forgettable === true;
   const liveForget = nameable && o.liveForget === true;
   li._forgettable = forgettable;

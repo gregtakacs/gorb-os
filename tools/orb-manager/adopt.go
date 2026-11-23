@@ -154,8 +154,8 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	// The same gate every other off-box dial passes: granted, and not contradicted
 	// by the fleet. /api/orb/update is the one route that may reach /api/v1/ota,
 	// and it reaches no address this hub has not already committed to.
-	if ok, why := s.mayDial(ip); !ok {
-		s.jsonErr(w, why)
+	if ok, why := s.mayDialSaid(ip); !ok {
+		s.jsonErrOf(w, why)
 		return
 	}
 	b := s.firmwareBundle()

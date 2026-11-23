@@ -1044,8 +1044,8 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 		pageReject(w, r, http.StatusNotFound, refuse("hub.refuse.page-relay-not-this-apps"))
 		return
 	}
-	if ok, why := s.mayDial(ip); !ok {
-		pageReject(w, r, http.StatusForbidden, errors.New(why))
+	if ok, why := s.mayDialSaid(ip); !ok {
+		pageReject(w, r, http.StatusForbidden, why)
 		return
 	}
 	if err := s.pageHostable(r.Context(), ip, slug); err != nil {

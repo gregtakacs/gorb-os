@@ -254,6 +254,9 @@ type orbRow struct {
 	// reason the proxy will answer with, not a paraphrase of it. A row that is simply
 	// not clickable with no explanation is a row the operator has to guess about.
 	Refusal string `json:"refusal,omitempty"`
+	// RefusalSaid is Refusal as the hub's words ({code, vars}), which the page draws; refusal()
+	// sets both
+	RefusalSaid *hubRefusal `json:"refusalSaid,omitempty"`
 
 	// Forgettable says the hub will not rebuild this row if the operator deletes it, so
 	// the card may offer Forget; ForgetWhy is the reason it may not when that is false.
@@ -271,6 +274,8 @@ type orbRow struct {
 	// costs nothing.
 	Forgettable bool   `json:"forgettable"`
 	ForgetWhy   string `json:"forgetWhy,omitempty"`
+	// ForgetSaid is ForgetWhy as the hub's words ({code, vars}), which the page draws
+	ForgetSaid *hubRefusal `json:"forgetSaid,omitempty"`
 
 	// LiveForget is the hub's answer for the board the plain Forget refuses
 	// because it is alive: the page must not leave a dead button on a live
@@ -430,7 +435,7 @@ func (s *Server) orbCard(now time.Time) (map[string]any, string) {
 	for _, c := range b.Candidates() {
 		// One call, one answer: the same decision the proxy will make if this row is
 		// clicked, so the card cannot promise a dial the request would refuse.
-		may, why := s.mayDial(c.IP)
+		may, why := s.mayDialSaid(c.IP)
 		r := orbRow{
 			Key: c.MAC, Instance: c.Instance, MAC: c.MAC, FW: c.FW, State: c.State,
 			IP: c.IP, Port: c.Port, TTL: c.TTL, Via: []string{"lan"},
@@ -439,9 +444,9 @@ func (s *Server) orbCard(now time.Time) (map[string]any, string) {
 			// not reach an address the operator has not committed to, and the card
 			// had better say so than let a click discover it.
 			Dialable: may,
-			Refusal:  why,
 			Bound:    s.grants.bound(c.IP) != "" && s.grants.bound(c.IP) == c.MAC,
 		}
+		r.refusal(why)
 		if s.fleet != nil {
 			if row0, ok := s.fleet.ByMAC(c.MAC); ok {
 				r.Name, r.Shared = row0.Name, row0.Shared
@@ -481,6 +486,14 @@ func (s *Server) orbCard(now time.Time) (map[string]any, string) {
 // text, and which interfaces the hub joined. A row's ttl and first-seen are in too, so a
 // record about to expire and a row that just arrived are different answers even when every
 // word on them matches.
+// refusal sets the row's refusal from the hub's words, or clears it on nil
+func (r *orbRow) refusal(why *hubRefusal) {
+	r.Refusal, r.RefusalSaid = "", why
+	if why != nil {
+		r.Refusal = why.Error()
+	}
+}
+
 func orbVersion(rows []orbRow, refused []map[string]any, ifaces []string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "ifaces %s\n", strings.Join(ifaces, ","))
@@ -492,6 +505,9 @@ func orbVersion(rows []orbRow, refused []map[string]any, ifaces []string) string
 		// an age ("announced itself 42s ago"), which moves on its own and would repaint
 		// the card every frame for a number nobody reads — AgeS's problem exactly.
 		a.ForgetWhy = ""
+		// the words twins are pointers, which %v would print as addresses: Refusal is
+		// digested as text already, and ForgetSaid wears ForgetWhy's age
+		a.RefusalSaid, a.ForgetSaid = nil, nil
 		fmt.Fprintf(h, "row %v\n", a)
 	}
 	for _, f := range refused {

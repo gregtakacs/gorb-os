@@ -123,11 +123,12 @@ func TestRelayAndProxyRefusalsAreCoded(t *testing.T) {
 	doorSaid(t, "a preflight naming a header", doorAnswer(t, "preflight", rec.Body.String()), "code",
 		"hub.refuse.page-relay-takes-no-header", "the page relay takes no x-evil header", map[string]any{"header": "x-evil"})
 
-	// the /orb/ proxy keeps the device's string-only envelope: the English from the words
+	// the /orb/ proxy's own refusals carry their code beside the English too (a lower layer's
+	// text, such as the dial's, goes as sent)
 	s := newHub()
 	rec = httptest.NewRecorder()
 	s.proxyOrb(rec, httptest.NewRequest(http.MethodGet, "/orb/not-an-ip/api/v1/status", nil))
-	if env := doorAnswer(t, "proxy", rec.Body.String()); env["error"] != "expected /orb/<ipv4>/api/v1/..." || len(env) != 1 {
+	if env := doorAnswer(t, "proxy", rec.Body.String()); env["error"] != "expected /orb/<ipv4>/api/v1/..." || env["code"] != "hub.refuse.expected-shape" {
 		t.Errorf("a proxy path with no address answers %v", env)
 	}
 

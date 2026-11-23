@@ -156,7 +156,13 @@
       }
       if (tx && tx.kind === 2) {                       // a label: the string the clock writes, as the stage composes it
         const F = b.fonts[e.str & 0xF], rgb = rgbOf(F.c), txt = E.dt.run(tx.prog, when, tx.cs);
-        const pl = e.span ? E.dt.composeArc(F, txt, e.w, e.h, e.dx, e.dy, e.span, e.zero, rgb) : E.dt.compose(F, txt, e.w, e.h, e.radius, e.digit, e.end, rgb);
+        // its panel under it when the theme ships one; an empty frame is none (orb_label_panel)
+        let panel = null;
+        if (b.spr[e.frame0].size) {
+          const r = b.sprite(e.frame0); panel = new Uint8Array(e.w * e.h * 4);
+          for (let i = 0; i < e.w * e.h; i++) { const c = rgbOf(r.codes[i]); panel[i * 4] = c[0]; panel[i * 4 + 1] = c[1]; panel[i * 4 + 2] = c[2]; panel[i * 4 + 3] = r.alpha[i]; }
+        }
+        const pl = e.span ? E.dt.composeArc(F, txt, e.w, e.h, e.dx, e.dy, e.span, e.zero, rgb, panel) : E.dt.compose(F, txt, e.w, e.h, e.radius, e.digit, e.end, rgb, panel);
         for (let y = 0; y < e.h; y++) for (let x = 0; x < e.w; x++) { const i4 = (y * e.w + x) * 4; blend(e.x + x, e.y + y, to565(pl[i4], pl[i4 + 1], pl[i4 + 2]), pl[i4 + 3]); }
         return;
       }
@@ -236,7 +242,8 @@
     // what the words cost the theme: their fonts, the fixed sets' images, the labels' panels
     const wsz = { fonts: Object.values(b.fonts).map((F) => F.w + 'x' + F.h + (F.bpp === 3 ? ' colour, halo ' + F.halo : ' coverage') + ': ' + F.bytes + ' B'),
       picks: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 1).map((e) => e.n_frames + 'x' + e.w + 'x' + e.h + ': ' + Array.from({ length: e.n_frames }, (_, k) => b.spr[e.frame0 + k].size).reduce((p, q) => p + q, 0) + ' B'),
-      labels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => e.w + 'x' + e.h + (e.span ? ' arc' : '') + ': panel ' + b.spr[e.frame0].size + ' B + plane ' + e.w * e.h * 3 + ' B') };
+      labels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => e.w + 'x' + e.h + (e.span ? ' arc' : '') + ': panel ' + b.spr[e.frame0].size + ' B + plane ' + e.w * e.h * 3 + ' B'),
+      panels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => b.spr[e.frame0].size) };
     return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
              rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }

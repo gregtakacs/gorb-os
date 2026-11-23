@@ -6,7 +6,8 @@
 The shipped orb_label.c compiles with gcc against a synthetic font: glyph g is a block of
 ink (g % 5) + 1 columns wide in colour g, the space has none. The checks read the plane
 back: advances, the UTF-8 map, alignment across and down, clipping to the padded box, and
-the glyph laid over the panel in straight alpha. --mutations breaks each guarded line in a
+the glyph laid over the panel in straight alpha, and a label with no panel (an empty frame)
+composed onto a cleared plane. --mutations breaks each guarded line in a
 private copy and expects a check to fail.
 """
 import os
@@ -134,6 +135,30 @@ int main(void)
     orb_label_compose(plane, PW, PH, NULL, NULL, "E", 0, 0, 0);
     CK(alp(0, 1) == 0, "no font: the panel alone");
 
+    /* ---- no panel (a clear one ships as an empty frame): the plane is cleared, not copied,
+     * and draws what a clear panel drew, byte for byte, over a plane still holding a red
+     * panel and an older string ---- */
+    {
+      static uint8_t want[PW * PH * 3];
+      memset(panel, 0, sizeof panel);
+      orb_label_compose(plane, PW, PH, panel, &f, "AB\nE", 2, 1, 1);
+      memcpy(want, plane, sizeof want);
+      for (int i = 0; i < PW * PH; i++) { ((uint16_t *)plane)[i] = 0xF800; plane[PW * PH * 2 + i] = 255; }
+      orb_label_compose(plane, PW, PH, NULL, &f, "AB\nE", 2, 1, 1);
+      CK(!memcmp(plane, want, sizeof want), "no panel: the string over a cleared plane is a clear panel's, byte for byte");
+      CK(alp(PW - 1, PH - 1) == 0 && col(PW - 1, PH - 1) == 0, "no panel: nothing of the plane's old pixels stands");
+      /* the row's answer: its bank pixels, or none when the reader found an empty frame */
+      static uint8_t bank[64];
+      clk_row_t r;
+      memset(&r, 0, sizeof r);
+      r.spr.color_off = 16; r.shape = CLK_SHAPE_TEXT;
+      CK(orb_label_panel(&r, bank) == bank + 16, "a panel the bake shipped: the bank's pixels at its offset");
+      r.flags = CLK_FLAG_LABEL_CLEAR;
+      CK(orb_label_panel(&r, bank) == NULL, "a clear label (an empty frame): no panel, the plane cleared");
+      r.flags = CLK_FLAG_AUX_SHADOW;
+      CK(orb_label_panel(&r, bank) == bank + 16, "another flag is not a clear label");
+    }
+
     /* ---- coverage fonts (OS v1.2.12): the shapes the colour font has, coloured live ---- */
     orb_font_t c;
     cover_font(&c, CLK_FONT_GLYPHS, 0x07E0, 0x07E0);
@@ -256,12 +281,21 @@ MUTANTS = (
     ("the clip across", "if (px < x0 || px > x1) continue;", "if (px < x0) continue;"),
     ("the clip down", "if (py < y0 || py > y1) continue;", "if (py < y0) continue;"),
     ("the line split", "lines += *p == '\\n';", "lines += 0;"),
-    ("the mix", "pa[di] = (uint8_t)oa;", "pa[di] = (uint8_t)a;"),
+    # the straight blit's (blit_turned has its own copy, host_label_arc_test's)
+    ("the mix", "pc[di] = (uint16_t)((r << 11) | (gg << 5) | b);\n            pa[di] = (uint8_t)oa;",
+     "pc[di] = (uint16_t)((r << 11) | (gg << 5) | b);\n            pa[di] = (uint8_t)a;"),
     ("a coverage glyph's stride", "(f->bpp == 1 ? 1u : 3u)", "3u"),
-    ("a coverage glyph's alpha", "const uint8_t *ga = cov ? g :", "const uint8_t *ga = cov ? g + 1 :"),
+    ("a coverage glyph's alpha", "const uint8_t *ga = cov ? g : g + (uint32_t)f->w * f->h * 2u;\n    uint16_t *pc = (uint16_t *)plane;\n    uint8_t *pa = plane + pw * ph * 2u;\n    for (int y",
+     "const uint8_t *ga = cov ? g + 1 : g + (uint32_t)f->w * f->h * 2u;\n    uint16_t *pc = (uint16_t *)plane;\n    uint8_t *pa = plane + pw * ph * 2u;\n    for (int y"),
     ("the gradient's direction", "const uint32_t t = (uint32_t)y * 256u / (uint32_t)(f->h - 1), u = 256u - t;",
      "const uint32_t u = (uint32_t)y * 256u / (uint32_t)(f->h - 1), t = 256u - u;"),
     ("the live colour", "const uint16_t c = cov ? rc : gc[si];", "const uint16_t c = gc[si];"),
+    ("a clear label's panel", "return (r->flags & CLK_FLAG_LABEL_CLEAR) ? NULL : blob + r->spr.color_off;",
+     "return blob + r->spr.color_off;"),
+    ("a clear label's flag alone", "return (r->flags & CLK_FLAG_LABEL_CLEAR) ? NULL : blob + r->spr.color_off;",
+     "return r->flags ? NULL : blob + r->spr.color_off;"),
+    ("no panel: the cleared plane", "else memset(plane, 0, (size_t)w * h * 3u);\n    if (!f || !f->glyphs || !text) return;",
+     "if (!f || !f->glyphs || !text) return;"),
 )
 
 

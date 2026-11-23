@@ -2706,9 +2706,12 @@
     for (let k = 0; k < 3; k++) pl[i + k] = Math.floor((c[k] * a + pl[i + k] * db) / oa);
     pl[i + 3] = oa;
   }
-  /* orb_label_compose (straight): the plane w x h, the string aligned in the padded box. */
-  function labelCompose(F, txt, w, h, pad, halign, valign, rgb) {
-    const pl = new Uint8ClampedArray(w * h * 4), x0 = pad, y0 = pad, x1 = w - 1 - pad, y1 = h - 1 - pad;
+  /* orb_label_compose (straight): the plane w x h, the string aligned in the padded box, over
+   * `panel` (RGBA w x h) when the label ships one, else a cleared plane (orb_label_panel: a clear
+   * panel ships as an empty frame, so the stage and every bake of the editor compose on none). */
+  const labelPlane = (w, h, panel) => (panel ? new Uint8ClampedArray(panel) : new Uint8ClampedArray(w * h * 4));
+  function labelCompose(F, txt, w, h, pad, halign, valign, rgb, panel) {
+    const pl = labelPlane(w, h, panel), x0 = pad, y0 = pad, x1 = w - 1 - pad, y1 = h - 1 - pad;
     const lw = lineWidth(F, txt), H = F.halo || 0, th = F.h - 2 * H;
     const cx0 = Math.max(0, x0 - H), cy0 = Math.max(0, y0 - H), cx1 = Math.min(w - 1, x1 + H), cy1 = Math.min(h - 1, y1 + H);
     let y = valign === 1 ? y0 + Math.floor(((y1 - y0 + 1) - th) / 2) : valign === 2 ? y1 + 1 - th : y0;
@@ -2729,8 +2732,8 @@
    * circle of radius |r| about (cx, cy) in the plane, clockwise along the top (r > 0) or
    * anticlockwise along the bottom (r < 0, read upright); each glyph's cell centred on its point
    * of the circle and turned to its tangent, sampled nearest. */
-  function labelComposeArc(F, txt, w, h, cx, cy, r, zero10, rgb) {
-    const pl = new Uint8ClampedArray(w * h * 4), R = Math.abs(r), low = r < 0, a0 = zero10 * Math.PI / 1800, lw = lineWidth(F, txt);
+  function labelComposeArc(F, txt, w, h, cx, cy, r, zero10, rgb, panel) {
+    const pl = labelPlane(w, h, panel), R = Math.abs(r), low = r < 0, a0 = zero10 * Math.PI / 1800, lw = lineWidth(F, txt);
     let u = -lw / 2;
     for (const ch of txt) {
       const g = glyphOf(F, ch), adv = g < 0 ? F.space : F.adv[g];

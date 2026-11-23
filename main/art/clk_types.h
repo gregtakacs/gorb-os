@@ -191,7 +191,7 @@ enum {
     CLK_FLAG_WRAP       = 1 << 5,   /* aux hand: keep sweeping past value_max */
     CLK_FLAG_BLINK      = 1 << 6,   /* comp: draw every other second */
     CLK_FLAG_DISABLED   = 1 << 7,   /* parsed and validated, deliberately not drawn */
-    CLK_FLAG_AUX_SHADOW = 1 << 8    /* aux row: the blur/offset TWIN of the row
+    CLK_FLAG_AUX_SHADOW = 1 << 8,   /* aux row: the blur/offset TWIN of the row
                                      * before it, same tag+src. It owns pixels and
                                      * a centre (the hand's, moved by the light
                                      * vector) and no input of its own: the driver
@@ -199,6 +199,13 @@ enum {
                                      * a pointer over its plate gets a shadow
                                      * without a second record's worth of state.
                                      * Mirrors theme_schema.FLAG_AUX_SHADOW. */
+    CLK_FLAG_LABEL_CLEAR = 1 << 9   /* text row: the bake shipped no panel (its one
+                                     * frame is empty, 0x0 in 0 B, where a clear
+                                     * panel would draw nothing), so the stage
+                                     * composes onto a cleared plane and the row's
+                                     * color_off names no pixels. orb_clock3.c sets
+                                     * it from the catalogue; no bake writes it.
+                                     * theme_schema.check_label_panel's rule. */
 };
 
 #define CLK_STRIP_GLYPHS_MAX 8   /* glyph image objects per strip, and the cap a

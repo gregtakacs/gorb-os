@@ -1401,7 +1401,7 @@ static void label_compose(uint16_t i)
 {
     row_state_t *st = &s_row[i];
     const clk_row_t *r = &orb_theme_geo()->rows[i];
-    const uint8_t *panel = blob() + r->spr.color_off;
+    const uint8_t *panel = orb_label_panel(r, blob());   /* NULL: no panel, a cleared plane */
     if (!s_text || !s_text_sec) {
         orb_label_compose(st->tplane + LABEL_PLANE_OFF, r->spr.w, r->spr.h, panel, NULL, NULL,
                           0, 0, 0);
@@ -2110,6 +2110,13 @@ static void clock_layers_build(orb_app_t *self)
         if (gidx != 0xFFu && pick_cls[k] == ORB_ASSET_AUX && s_row && s_row[gidx].tplane) {
             d.plane = s_row[gidx].tplane;      /* a label: the plane the stage composes */
             d.art.off = LABEL_PLANE_OFF;
+            d.art.bytes = (uint32_t)el.w * el.h * 3u;   /* its plane's, panel shipped or not */
+        } else if (gidx != 0xFFu && pick_cls[k] == ORB_ASSET_AUX &&
+                   (g_geo->rows[gidx].flags & CLK_FLAG_LABEL_CLEAR)) {
+            /* a label with no panel and no plane (its PSRAM was refused, already said):
+             * the bank holds nothing to draw at its offset, so it claims no row */
+            refused++;
+            continue;
         }
         const int h = svc->layer_add(self, &d);
         if (h < 0) {                          /* full, malformed, or no heap: the
@@ -2424,7 +2431,9 @@ esp_err_t stage_init(orb_app_t *self)
                         ESP_LOGE(TAG, "label at slot %u: no PSRAM for its plane", (unsigned)r->tag);
                         break;
                     }
-                    memcpy(s_row[i].tplane + LABEL_PLANE_OFF, blob() + r->spr.color_off, pb);
+                    const uint8_t *panel = orb_label_panel(r, blob());
+                    if (panel) memcpy(s_row[i].tplane + LABEL_PLANE_OFF, panel, pb);
+                    else memset(s_row[i].tplane + LABEL_PLANE_OFF, 0, pb);   /* no panel: clear */
                     s_row[i].tseq = 0;
                     clk_sprite_t ts = r->spr;
                     ts.color_off = LABEL_PLANE_OFF;

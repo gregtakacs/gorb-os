@@ -225,7 +225,8 @@ static const char *cadence_check(const orb_bundle_elem_t *e)
  * moving row names a cadence, a domain wide enough to divide and somewhere to go,
  * within one turn and on the panel; a wrap only where P1 looks like P0. */
 /* theme-text-plan §2.2: a label. The app places it and says what it reads, so it names
- * no motion; its art is one panel; its fonts are checked against the table after the
+ * no motion; its art is one panel (or, a clear one, an empty frame: the catalogue walk's
+ * rule, theme_schema.check_label_panel); its fonts are checked against the table after the
  * walk. Mirrors theme_schema.check_label rule for rule. */
 static const char *label_check(const orb_bundle_elem_t *e, uint16_t slot)
 {
@@ -1054,6 +1055,11 @@ const char *orb_clock3_parse(const orb_bundle_sec_t *sec, orb_clock3_io_t *io)
                 io->out_values_ver = e.src;
             } else if (e.cls == CLS_TEXT && !sp.size && !sp.w && !sp.h) {
                 /* a glyph the font does not carry (OS v1.2.17): its cells are checked above */
+            } else if (e.cls == CLS_AUX && e.kind == CLK_SHAPE_TEXT && !sp.size && !sp.w &&
+                       !sp.h && !sp.diffx && !sp.diffy) {
+                /* a label with no panel (theme_schema.check_label_panel): its clear panel
+                 * shipped as an empty frame, and the stage composes onto a cleared plane
+                 * of the row's own w x h (CLK_FLAG_LABEL_CLEAR, set below) */
             } else if (f == 0u || !delta_stream) {
                 if (sp.w != e.w || sp.h != e.h)
                     return reject("element %u is %ux%u while its plane is %lux%lu: the "
@@ -1261,6 +1267,8 @@ const char *orb_clock3_parse(const orb_bundle_sec_t *sec, orb_clock3_io_t *io)
         r->cad_arg   = e.cad_arg;
         r->ease      = e.ease;
         r->flags     = (e.flags & AUX_F_SHADOW) ? CLK_FLAG_AUX_SHADOW : 0u;
+        if (e.kind == CLK_SHAPE_TEXT && !sp.size)     /* the walk above proved it empty */
+            r->flags |= CLK_FLAG_LABEL_CLEAR;
         r->delay_ms  = e.delay;
         r->parent_row = row_par[at_aux[slot]];   /* an element index + 1 until below */
         if (e.kind == CLK_SHAPE_DRUM) {
@@ -1352,7 +1360,7 @@ const char *orb_clock3_parse(const orb_bundle_sec_t *sec, orb_clock3_io_t *io)
         return "the plate pixels lie outside the declared payload";
     for (uint32_t k = 0; k < io->out_n_rows; k++) {
         const clk_sprite_t *h = &io->rows[k].spr;
-        if (h->show && h->w && h->h &&
+        if (h->show && h->w && h->h && !(io->rows[k].flags & CLK_FLAG_LABEL_CLEAR) &&
             (uint64_t)h->color_off + SPRITE_BYTES_T(h) > art)
             return "row pixels lie outside the declared payload";
     }

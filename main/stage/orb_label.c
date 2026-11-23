@@ -163,6 +163,11 @@ static void blit(uint8_t *plane, uint32_t pw, uint32_t ph, const orb_font_t *f, 
     }
 }
 
+const uint8_t *orb_label_panel(const clk_row_t *r, const uint8_t *blob)
+{
+    return (r->flags & CLK_FLAG_LABEL_CLEAR) ? NULL : blob + r->spr.color_off;
+}
+
 void orb_label_compose(uint8_t *plane, uint32_t w, uint32_t h, const uint8_t *panel,
                        orb_font_t *f, const char *text, int pad, int halign, int valign)
 {

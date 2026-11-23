@@ -940,9 +940,10 @@ def label_fonts(str_col):
     return [(int(str_col) >> (4 * k)) & 0xF for k in range(len(TONES))]
 
 
-def check_label(rec, where):
+def check_label(rec, where, sprite=None):
     """theme-text-plan §2.2's row-local rules for a label. Mirrored by orb_clock3.c's
-    row_check and the baker's checkElement."""
+    row_check and the baker's checkElement. With `sprite` (its frame's catalogue row,
+    (off, size, w, h)) also its panel (check_label_panel)."""
     if SOURCES[int(rec["src"])] != "text":
         raise ValueError("%s.src: a text row draws the app's string, so it reads source "
                          "text, not %r" % (where, SOURCES[int(rec["src"])]))
@@ -979,6 +980,36 @@ def check_label(rec, where):
     if pad > LABEL_PAD_MAX or 2 * pad >= w or 2 * pad >= h:
         raise ValueError("%s.radius: a padding of %d leaves no room in a %dx%d panel "
                          "(at most %d)" % (where, pad, w, h, LABEL_PAD_MAX))
+    if sprite is not None:
+        check_label_panel(rec, sprite, where)
+
+
+def check_label_panel(rec, sprite, where="label"):
+    """A label's one frame, its catalogue row `sprite` (off, size, w, h): the panel, a whole
+    RGB565A8 plane of the row's own w x h, or an empty frame (0x0 in 0 B) when the panel is
+    clear, so the bank carries none of it and the stage composes onto a cleared plane
+    (clock-text, after v1.9.0: CLK_FLAG_LABEL_CLEAR). True for the empty frame. Mirrors
+    orb_clock3.c's catalogue walk rule for rule."""
+    size, sw, sh = int(sprite[1]), int(sprite[2]), int(sprite[3])
+    if not size and not sw and not sh:
+        return True
+    w, h = int(rec["w"]), int(rec["h"])
+    if (sw, sh) != (w, h) or size != w * h * 3:
+        raise ValueError("%s: a text row's panel is %dx%d in %d B: its own %dx%d plane is "
+                         "%d B, or an empty frame (0x0, 0 B) for no panel"
+                         % (where, sw, sh, size, w, h, w * h * 3))
+    return False
+
+
+def check_label_panels(recs, sprites):
+    """check_label_panel for every label of a table, against its catalogue `sprites` (each
+    (off, size, w, h, ...)). The number of labels that ship no panel."""
+    clear = 0
+    for r in recs:
+        if int(r["class"]) != CLASS_AUX or int(r["kind"]) != SHAPE_TEXT:
+            continue
+        clear += check_label_panel(r, sprites[int(r["frame0"])], "ptr%d" % int(r["slot"]))
+    return clear
 
 
 # OS v1.2.12: a square picture stored as its disc (main/art/orb_disc.h): the plate (or a

@@ -330,7 +330,10 @@ function compare(cases) {
       console.log('     ' + s.name + ': ' + tag + (s.unposed.length ? ', rows not posed: ' + s.unposed.join(',') : ''));
       // what each hand costs the orb: its row's plane (the bake cost greg's rule asks for)
       console.log('       hand rows: ' + s.rows.map((r) => r.src + ' ' + r.w + 'x' + r.h + ' (' + (r.w * r.h * 3) + ' B)').join(', '));
-      if (c && c.words) console.log('       words: fonts ' + s.words.fonts.join('; ') + ' | fixed-set cells ' + s.words.picks.join('; ') + ' | labels ' + s.words.labels.join('; '));
+      if (c && (c.words || (c.own && s.words.labels.length))) console.log('       words: fonts ' + s.words.fonts.join('; ') + ' | fixed-set cells ' + s.words.picks.join('; ') + ' | labels ' + s.words.labels.join('; '));
+      // a glyph label's panel is plate paint (a band), so the label ships none: an empty frame,
+      // not its box of clear texels (the orb composes onto a cleared plane, orb_label_panel)
+      if (c && c.words) ok(s.words.panels.length > 0 && s.words.panels.every((n) => n === 0), s.name + ': its glyph labels ship no panel (an empty frame each)', 'panels ' + s.words.panels.join(', ') + ' B');
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
       ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);

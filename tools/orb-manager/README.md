@@ -176,7 +176,13 @@ every relative member load carries its proof in the path, and `/pageapi/` answer
 preflight the page's relay calls cost (`Origin: null`, GET or POST, the page's own three
 headers, nothing else). Relayed answers stream, bounded by idleness rather than a total
 budget, so a gallery original of any size the orb serves arrives whole or visibly fails.
-`pagelive_test.go` proves the whole path in a headless Chromium. `GET /api/editor/origin` answers `hosted` beside the origin and
+The pane passes this page's light or dark in the fragment, `#look=light|dark`. That is how the
+orb's own page opens a hosted page and how a hosted page reads its look. It is not the editors'
+`?ui=`, which no hosted page reads. The fragment is never sent to a server, and it survives
+the redirect (`pageFrameURL` in `web/app.js`).
+`pagelive_test.go` proves the whole path in a headless Chromium. With `$GALLERY_PAGE` pointing
+at orb-apps' `apps/gallery/page`, it also checks that the real Gallery wears the pane's look,
+both ways round, over the opposite system scheme. `GET /api/editor/origin` answers `hosted` beside the origin and
 token when the call names an `ip`, and that is the whole control-side change.
 
 Since page-auth (docs/specs/page-auth-design.md §3.6) only a signed, paired caller opens a

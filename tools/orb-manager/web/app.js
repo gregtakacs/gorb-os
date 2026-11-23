@@ -4085,11 +4085,26 @@ async function pageFrameSrc(slug, pathAndQuery) {
     throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
+  const T = window.OrbUI && window.OrbUI.theme;
   return {
     origin: origin,
     hosted: j.data.hosted === true,
-    src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token) + uiThemeParam(),
+    src: pageFrameURL(origin, pathAndQuery, j.data.token, T ? T.get() : "light"),
   };
+}
+
+// pageFrameURL is the hosted page's address in the pane. The look rides in the fragment,
+// #look=light|dark, the way the orb's own page opens one (settings.html's withLook) and the
+// way a hosted page reads it (the gallery's index.html): a sandboxed page keeps no storage
+// of its own, and the editors' ?ui= is a word no hosted page reads (owner B7, 2026-11-23).
+// It is always named, so the page never falls back to the system's look over this page's.
+// The fragment never reaches a server and outlives the hub's redirect off the ?et= entry.
+function pageFrameURL(origin, pathAndQuery, token, look) {
+  const i = pathAndQuery.indexOf("#");
+  const base = i < 0 ? pathAndQuery : pathAndQuery.slice(0, i);
+  const frag = i < 0 ? "" : pathAndQuery.slice(i + 1);
+  return origin + base + (base.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(token) +
+    "#" + (frag ? frag + "&" : "") + "look=" + (look === "dark" ? "dark" : "light");
 }
 
 // openThemePage opens the pane on the page. The plumbing is the editor's — veil,

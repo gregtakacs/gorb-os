@@ -289,7 +289,7 @@ func (p *runPhases) phaseOf(st installStep) string {
 // "not needed" is a row the owner should never have been shown. installed names the run's
 // slugs that already have a row — the updates, whose restart step C keeps owed — so live
 // firmware lists the row only when the run can still reach it.
-func installPlan(lib *Library, slugs []string, card, chooses, live bool, installed map[string]bool, seeded map[string]bool) []planStep {
+func installPlan(lib *Library, slugs []string, card, chooses, live bool, installed map[string]bool, seeded, keeps map[string]bool) []planStep {
 	titles := map[string]string{}
 	p := &LibraryPayload{}
 	listAppLibrary(lib.AppsDir, p)
@@ -317,7 +317,13 @@ func installPlan(lib *Library, slugs []string, card, chooses, live bool, install
 			if !seedSlug(lib, slug, seeded) || early(slug) != before {
 				continue
 			}
-			for _, st := range themeSteps(refuse("hub.line.install.title-s-theme", "title", title(slug)), restart, chooses) {
+			steps := themeSteps(refuse("hub.line.install.title-s-theme", "title", title(slug)), restart, chooses)
+			if keeps[slug] {
+				// an update over the owner's choice only files its seed: the copy is its one
+				// stage (owner B5, keepsOwners)
+				steps = []planStep{planLabel("hub.line.install.plan-copying-the-new-default", "theme-send", "bytes", 0, "title", title(slug))}
+			}
+			for _, st := range steps {
 				st.ID += ":" + slug
 				rows = append(rows, st)
 			}
@@ -377,10 +383,12 @@ func installedSet(list *orbnet.AppList, slugs []string) map[string]bool {
 // first landing any theme of the app's own is enough — the owner's shelf, not the hub's
 // default. For an update (the app already has a row on the dial) the question is whether the
 // card holds the shelf's default theme for the app by its container ID: an update whose
-// release brings a new default puts that default on the card and wears it, once (Gold bench
-// F31, owner 2026-11-23: weather v1.9.0 landed and Gold kept wearing Silver until the owner
-// loaded Scope by hand). Once the default is on the card, a later update leaves the owner's
-// choice alone, even when the owner went back to another theme; nothing on the card is
+// release brings a new default puts that default on the card (Gold bench F31, owner
+// 2026-11-23: weather v1.9.0 landed and Gold had no Scope until the owner loaded it by hand)
+// and the app keeps wearing the theme the owner chose (owner B5, 2026-11-23: "new default on
+// the card, keep the owner's choice"; installTheme files it with keep). A default the owner
+// deleted comes back on the card the same way and is still never worn (keepsOwners). Once
+// the default is on the card a later update asks nothing more; nothing on the card is
 // deleted. A shelf with no readable default for the app answers as a first landing does.
 func cardHoldsSeed(lib *Library, tl *orbnet.ThemeList, slug string, update bool) bool {
 	if len(tl.Themes) == 0 && tl.CardCount > 0 {
@@ -395,6 +403,22 @@ func cardHoldsSeed(lib *Library, tl *orbnet.ThemeList, slug string, update bool)
 			if want == "" || t.ID == want {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// keepsOwners answers whether an update's seed for this app is filed without being worn
+// (owner B5, 2026-11-23: "new default on the card, keep the owner's choice"): the card
+// carries a theme of the app's that is not the seed (cardHoldsSeed already said the seed is
+// absent), so the app wears the owner's choice and keeps wearing it, and a default the owner
+// deleted goes back on the card unworn. A card with no theme of the app's holds no choice to
+// keep: the seed is worn as a first landing's is, or the app has no face at all (the clock
+// draws nothing; the join run's seed, 2026-10-29).
+func keepsOwners(tl *orbnet.ThemeList, slug string) bool {
+	for _, t := range tl.Themes {
+		if app := t.App; app == slug || (app == "" && slug == "clock") {
+			return true
 		}
 	}
 	return false
@@ -449,7 +473,7 @@ func themeSteps(what any, restart int, chooses bool) []planStep {
 func themePhase(action string, chooses bool) string {
 	if chooses {
 		switch action {
-		case "uploading", "uploaded-theme", "skipped", "unchecked":
+		case "uploading", "uploaded-theme", "skipped", "unchecked", "filed":
 			return "theme-send"
 		case "storing", "checking-file", "making-room", "moving", "stored", "rebooting", "worn":
 			return "theme-check"
@@ -457,7 +481,7 @@ func themePhase(action string, chooses bool) string {
 		return ""
 	}
 	switch action {
-	case "uploading", "uploaded-theme", "skipped", "unchecked":
+	case "uploading", "uploaded-theme", "skipped", "unchecked", "filed":
 		return "theme-send"
 	case "storing", "checking-file":
 		return "theme-check"
@@ -762,14 +786,19 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 	}
 	// Which slugs the card already dresses, read after the ledger because an update asks a
 	// different question than a first landing (cardHoldsSeed).
-	var seeded map[string]bool
+	// keeps names the updates whose seed is filed without being chosen (keepsOwners), which
+	// an orb before removeNoRebootFW cannot do: there such an update brings no theme rather
+	// than one the app would then wear (owner B5).
+	var seeded, keeps map[string]bool
 	if tl, terr := s.themeListRidingOutLane(ip); terr == nil {
-		seeded = map[string]bool{}
+		files := !s.firmwareBefore(ip, removeNoRebootFW)
+		seeded, keeps = map[string]bool{}, map[string]bool{}
 		for _, slug := range slugs {
-			seeded[slug] = cardHoldsSeed(lib, tl, slug, installed[slug])
+			keeps[slug] = installed[slug] && keepsOwners(tl, slug)
+			seeded[slug] = cardHoldsSeed(lib, tl, slug, installed[slug]) || (keeps[slug] && !files)
 		}
 	}
-	send(installStep{Step: "install", Action: "plan", Phase: "check", Plan: installPlan(lib, slugs, card, phases.chooses, live, installed, seeded)})
+	send(installStep{Step: "install", Action: "plan", Phase: "check", Plan: installPlan(lib, slugs, card, phases.chooses, live, installed, seeded, keeps)})
 	send = phases.stamp(send)
 	st, err := s.device.Status(ip)
 	if err != nil {
@@ -1675,6 +1704,14 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 		send(installStep{Step: "theme", Action: "skipped"}.say("hub.line.theme.the-card-already-carries-themes-for", "slug", slug))
 		return nil
 	}
+	// An update over a theme the owner chose files its new default and leaves the face
+	// alone (owner B5, keepsOwners): an orb that cannot file without choosing gets nothing,
+	// as installRun's gate already planned.
+	keep := update && keepsOwners(tl, slug)
+	if keep && s.firmwareBefore(ip, removeNoRebootFW) {
+		send(installStep{Step: "theme", Action: "skipped"}.say("hub.line.theme.the-new-default-stays-off-the-card", "slug", slug))
+		return nil
+	}
 	name, blob, err := lib.appTheme(slug)
 	if err != nil {
 		return err
@@ -1694,9 +1731,21 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 		tLast = pct
 		send(installStep{Step: "theme", Action: "uploading"}.kbLine(sent, int64(tTotal)))
 	}
-	doUp := func() error { _, e := s.ota.ThemeUploadProgress(ip, blob, false, progress); return e }
-	terr := doUp()
+	doUp := func() (json.RawMessage, error) {
+		if keep {
+			return s.ota.ThemeUpgradeProgress(ip, blob, progress)
+		}
+		return s.ota.ThemeUploadProgress(ip, blob, false, progress)
+	}
+	raw, terr := doUp()
 	if terr != nil && storeJobRefused(terr) {
+		if keep {
+			// the file is on the card, which is all an update promises: a store pressed
+			// after the busy worker would choose it, so none is
+			s.dropThemeCache(ip)
+			send(installStep{Step: "theme", Action: "filed"}.say("hub.line.theme.the-new-default-is-on-the-card", "slug", slug))
+			return nil
+		}
 		// the file is on the card; only the store's queueing lost to a busy worker
 		terr = s.storeAfterBusy(ctx, ip, c.ID, send, "theme")
 	}
@@ -1722,6 +1771,15 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 	// h_theme_delete). Same law, same verb; dropPreviews alone left the list standing.
 	s.dropThemeCache(ip)
 	send(installStep{Step: "theme", Action: "uploaded-theme"})
+	// keep answers "filed" when the app wears another theme, which is the update's whole
+	// promise; "stored" means the app already wore this ID, and the store is followed below.
+	var ans struct {
+		State string `json:"state"`
+	}
+	if keep && json.Unmarshal(raw, &ans) == nil && ans.State == "filed" {
+		send(installStep{Step: "theme", Action: "filed"}.say("hub.line.theme.the-new-default-is-on-the-card", "slug", slug))
+		return nil
+	}
 	// The upload door files the bytes and queues the store itself (h_theme_upload's
 	// post_bundle tail) — a second ThemeStore press here would be a second copy for the
 	// same promise, so the wait starts at the door's ack where handleThemeUpload's does.

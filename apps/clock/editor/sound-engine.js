@@ -130,6 +130,11 @@
   var CLOCK_CLICKS = [[0, 0.35, 1.0], [3.5, 0.6, 1.5], [9.0, 1.0, 1.5]];
   var POCKET_CLICKS = [[0, 0.4, 0.6], [1.8, 0.7, 0.6], [4.5, 1.0, 0.8]];
   var WRIST_CLICKS = [[0, 0.4, 0.4], [1.0, 0.7, 0.4], [2.6, 1.0, 0.5]];
+  var QUARTZ_CLICKS = [[0, 1.0, 0.5], [2.2, 0.3, 0.4]];
+  /* the Vintage pocket watch's two halves (see VOICES.pocket_vintage); Q is hoisted */
+  var PV_TICK = Q([[3700, 22, 0.6], [7950, 30, 1.0], [9450, 32, 0.6], [5600, 24, 0.25]], 14, 0.5, 2600, 0.15, 0.08, 0.25, POCKET_CLICKS);
+  var PV_TOCK = Q([[3650, 22, 0.55], [7900, 30, 1.0], [9400, 32, 0.65], [5500, 24, 0.25]], 14, 0.5, 2550, 0.15, 0.08, 0.25, POCKET_CLICKS, 0.8);
+  var WOOD_CLICKS = [[0, 0.35, 2.5], [3.5, 0.6, 3.0], [9.0, 1.0, 3.0]];   // CLOCK_CLICKS' timing, struck softer: a duller, woodier knock   // the motor's step and its small rebound
 
   var BELL = [[0.5, 0.35, 1.0], [1.0, 1.0, 0.55], [1.19, 0.45, 0.4], [1.5, 0.3, 0.3], [2.0, 0.5, 0.22],
               [2.51, 0.2, 0.15], [2.66, 0.15, 0.13], [3.01, 0.12, 0.1], [4.07, 0.08, 0.07]];
@@ -387,6 +392,19 @@
   }
   function pair(a, b) { return function (i) { return (i % 2 === 0 ? a : b)(); }; }
   function B(modes, decay, clicks, dur, th, tg, vr) { return function () { return beat(modes, decay, clicks, dur, th || 0, tg || 0, vr); }; }
+  /* a quartz step with its case and room: the motor's click (beat), a low-Q case body ringing
+   * ~45 ms at bodyHz (±1% per beat), then a short room tail. clicks defaults to the motor's
+   * step and rebound; g scales the whole beat (a weak step of an alternating pair). */
+  function Q(modes, decay, vr, bodyHz, bodyGain, tail, wet, clicks, g) {
+    return function () {
+      var x = beat(modes, decay, clicks || QUARTZ_CLICKS, 0.1, 0, 0, vr);
+      var b = tick(0.1, [[bodyHz * (1 + 0.01 * R.n()), 6, 1.0]], 0.6, 45);
+      var px = peak(x) || 1, pb = peak(b) || 1, y = Z(Math.max(x.length, b.length));
+      for (var i = 0; i < y.length; i++) y[i] = (x[i] || 0) + (b[i] || 0) * bodyGain * px / pb;
+      y = reverb(y, tail, wet);
+      return g === undefined ? y : scale(y, g);
+    };
+  }
   function buzz(f) {
     var n = len(0.035), out = Z(n);
     for (var i = 0; i < n; i++) {
@@ -414,10 +432,15 @@
   }
   /* name: [label, beat(i, nb, period), beat_error_ms, jitter_ms, amp_db, rates] */
   var VOICES = {
-    mantel: ['Mantel clock', pair(B([[3200, 18, 1.0], [5100, 25, 0.6], [1800, 12, 0.5]], 12, CLOCK_CLICKS, 0.08),
-                                  B([[2600, 16, 1.0], [4300, 22, 0.5], [1500, 10, 0.6]], 12, CLOCK_CLICKS, 0.08)), 6, 1.0, 1.0],
-    grandfather: ['Grandfather', pair(B([[1900, 20, 1.0], [3100, 25, 0.5], [900, 10, 0.5]], 30, CLOCK_CLICKS, 0.15, 380, 0.25),
-                                      B([[1600, 20, 1.0], [2700, 25, 0.5], [800, 10, 0.5]], 30, CLOCK_CLICKS, 0.15, 340, 0.3)), 8, 1.5, 1.0],
+    /* Mantel and Grandfather, warmed (owner, 2026-11-23: "beef ours up so they match closer" to
+     * Orb Studio's recordings). The mantel recording is a wooden ~1 kHz knock ringing 30-70 ms;
+     * the grandfather's tick sits near 1.2 kHz and its tock near 0.6 kHz, ringing 35-55 ms with a
+     * ~25 ms beat error. The speaker (and finishLoop's high-pass) has nothing under ~350 Hz, so
+     * the warmth is built from 550-1000 Hz modes, a case body and the room tail (Q). */
+    mantel: ['Mantel clock', pair(Q([[900, 8, 1.0], [1300, 10, 0.5], [600, 6, 0.8], [2700, 16, 0.1]], 22, 0.5, 760, 0.55, 0.16, 0.35, WOOD_CLICKS),
+                                  Q([[840, 8, 1.0], [1250, 10, 0.45], [570, 6, 0.85], [2600, 16, 0.1]], 22, 0.5, 700, 0.55, 0.16, 0.35, WOOD_CLICKS)), 6, 1.0, 1.0],
+    grandfather: ['Grandfather', pair(Q([[1150, 10, 1.0], [1700, 14, 0.35], [680, 7, 0.7]], 30, 0.5, 880, 0.45, 0.2, 0.4, WOOD_CLICKS),
+                                      Q([[600, 7, 1.0], [820, 8, 0.5], [1150, 10, 0.15]], 34, 0.5, 540, 0.6, 0.2, 0.4, WOOD_CLICKS)), 25, 1.5, 1.0],
     soft: ['Soft', pair(B([[2200, 8, 1.0], [1200, 6, 0.6]], 8, CLOCK_CLICKS, 0.06), B([[2200, 8, 1.0], [1200, 6, 0.6]], 8, CLOCK_CLICKS, 0.06)), 0, 1.0, 1.5],
     pocket: ['Pocket watch', pair(B([[4200, 25, 1.0], [6800, 30, 0.5], [2600, 15, 0.4]], 6, POCKET_CLICKS, 0.04),
                                   B([[4000, 25, 1.0], [6500, 30, 0.5], [2500, 15, 0.4]], 6, POCKET_CLICKS, 0.04)), 1.5, 0.3, 1.0],
@@ -425,6 +448,38 @@
                                B([[5300, 30, 1.0], [7900, 30, 0.5], [3400, 20, 0.3]], 4, WRIST_CLICKS, 0.03, 0, 0, 0.7)), 0.6, 0.15, 0.8],
     classic: ['Classic movement', pair(B([[3000, 20, 1.0], [4800, 25, 0.5], [1900, 12, 0.5]], 8, POCKET_CLICKS, 0.05),
                                        B([[3000, 20, 1.0], [4800, 25, 0.5], [1900, 12, 0.5]], 8, POCKET_CLICKS, 0.05)), 1.0, 0.3, 0.8],
+    /* Quartz movements (owner, 2026-11-23: Orb Studio's two recorded battery-clock ticks, made
+     * here instead of shipped). A stepping motor, not an escapement: no beat error, almost no
+     * timing jitter, and the two steps differ only as the motor's alternate polarity does.
+     * battery: one narrow click near 2.5 kHz with a 3 kHz partner and a faint case body, very
+     * short and very even (the recording: 86% of its energy at 2–4 kHz, -20 dB inside ~7 ms).
+     * battery_medium: a louder wall clock whose steps alternate strong and weak, the strong one
+     * with a ~850 Hz case thunk, the weak one a brighter click about 7 dB down. */
+    /* The recordings' depth is their case and room: their tails fall to silence over ~70-120 ms
+     * where a bare click stops inside 20 ms. quartz() adds a low-Q case body that rings longer
+     * than the click and a short room tail (the engine's reverb), both seeded per beat. */
+    battery: ['Battery clock', pair(Q([[2480, 28, 1.0], [3060, 24, 0.55], [640, 6, 0.22]], 5, 0.1, 700, 0.18, 0.12, 0.3),
+                                    Q([[2420, 28, 1.0], [2980, 24, 0.5], [620, 6, 0.25]], 8, 0.1, 660, 0.2, 0.12, 0.3)), 0, 0.05, 0.2],
+    battery_medium: ['Medium battery clock', pair(
+      Q([[860, 9, 0.5], [1650, 12, 0.8], [3250, 18, 1.0], [4600, 22, 0.3], [5400, 22, 0.25]], 14, 0.6, 840, 0.5, 0.14, 0.35, [[0, 0.45, 0.5], [1.6, 1.0, 0.7]]),
+      Q([[3300, 20, 1.0], [5000, 24, 0.4], [1700, 12, 0.5], [900, 8, 0.4]], 10, 0.6, 900, 0.35, 0.12, 0.3, [[0, 1.0, 0.5]], 0.42)),
+      0, 0.1, 0.6],
+    /* Vintage pocket watch (owner, 2026-11-23: Orb Studio's most used tick, 481 users). The
+     * recording is a fast 18,000 bph movement (5 beats a second) with a ~7.5 ms beat error, very
+     * bright (most energy above 7 kHz, peaks near 3.7 and 7.9 kHz), ringing ~20-30 ms to -20 dB in
+     * a small case. A real watch ticks that fast whatever its seconds hand shows, so the voice
+     * does too: at 4 or 8 beats a second each beat is one tick, and at 1 or 2 (the balance every
+     * dial under 12 frames a second keeps, and every imported theme) each beat carries 4 or 2
+     * ticks, so the watch always sounds at 4 a second or faster. The beat error (~7.5 ms) lives
+     * inside the sound, every second tick late, so it never shifts whole beats (v[2] = 0). */
+    pocket_vintage: ['Vintage pocket watch', function (i, nb, p) {
+      var k = Math.max(1, Math.round(p / 0.25)), ev = [];
+      for (var j = 0; j < k; j++) {
+        var g = i * k + j;
+        ev.push([j * p / k + (g % 2 ? 0.0075 : 0), (g % 2 ? PV_TOCK : PV_TICK)()]);
+      }
+      return seq(ev, 0);
+    }, 0, 0.3, 1.2, undefined, true],
     tourbillon: ['Tourbillon', function (i, nb) {
       var sw = 1 + 0.03 * Math.sin(TAU * i / nb);
       return scale(beat([[3400 * sw, 22, 1.0], [5600 * sw, 28, 0.5], [2200 * sw, 14, 0.4]], 7, POCKET_CLICKS, 0.05, 0, 0),
@@ -479,7 +534,10 @@
     for (var i = 0; i < nb; i++) {
       var gain = Math.pow(10, (amp * 0.5 * Math.sin(TAU * 2 * i / nb + ph) + amp * 0.5 * R.n()) / 20);
       var start = i * period + (i % 2 ? be / 1000 : 0) + R.n() * jit / 1000;
-      evs.push([start, scale(fit(v[1](i, nb, period), period), gain)]);
+      // v[6]: the voice times its own ticks inside the beat (pocket_vintage), so its tails run on
+      // into the next beat as a watch's do; every other voice is trimmed to its beat as before.
+      var sig = v[1](i, nb, period);
+      evs.push([start, scale(v[6] ? sig : fit(sig, period), gain)]);
     }
     return finishLoop(circ(evs, n));
   }

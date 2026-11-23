@@ -39,4 +39,9 @@ func TestPairSeedsAWipedCardWithTheClockOnly(t *testing.T) {
 	if !strings.Contains(seed, `streamInstall(ip, "clock", true, null, false, false)`) {
 		t.Error("the Pair seed must be the join's only=clock automatic run: the clock and its Skeleton face, nothing else")
 	}
+	// Bench integration-9b F29: a seed that did not go on says the run's own reason, in
+	// words, not only "press Install on Clock".
+	if !strings.Contains(seed, "why = gLastRefusal") || !strings.Contains(seed, `(why ? ": " + why : "")`) {
+		t.Error("a failed Pair seed does not say why: it must show the run's refusal (gLastRefusal)")
+	}
 }

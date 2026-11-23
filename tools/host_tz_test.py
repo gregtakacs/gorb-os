@@ -69,6 +69,12 @@ def lift(pattern):
 block = src[src.index("typedef struct { const char *name"):src.index("/* Validate, persist, apply")]
 jsonf = lift(r"static const char \*json_find\(const char \*body.*?\n\}")
 jsons = lift(r"static bool json_str\(const char \*body.*?\n\}")
+# Bench F25 (2026-11-22): the maps' tile source reads its body through json_str(), which answers
+# false for "", so the reset to the default ({"tilejson":""}) was refused as "no tilejson in body".
+# tiles_body_value() tells "" apart first; it and the URL rule it hands to are lifted with their size.
+tiles_defs = lift(r"#define NET_TILES_MAX +\d+")
+tiles_ok_fn = lift(r"static bool tiles_ok\(const char \*u\)\n\{.*?\n\}")
+tiles_body_fn = lift(r"static const char \*tiles_body_value\(const char \*body.*?\n\}")
 # The association ladder, lifted with its constants: retry_delay_s() decides how
 # long a device sits before retrying a network that rejected it, and also when
 # the rescue AP opens (the same counter). Both are invisible from the LAN and
@@ -302,8 +308,23 @@ static int nvs_get_str(nvs_handle_t h, const char *k, char *o, size_t *sz)
 {{ (void)h; (void)k; (void)sz; o[0] = '\\0'; return 1; }}
 {jsonf}
 {jsons}
+{tiles_defs}
+{tiles_ok_fn}
+{tiles_body_fn}
 {block}
 static int fails = 0;
+/* POST /api/v1/maps/source's body: want_rej 0 = accepted with value want (""= the reset), 1 = a
+ * reason; want_url 1 = the value then passes tiles_ok (the handler stores it), 0 = it would not. */
+static void tiles_case(const char *body, int want_rej, const char *want, int want_url)
+{{
+    char u[NET_TILES_MAX + 1];
+    const char *rej = tiles_body_value(body, strlen(body), u, sizeof u);
+    int pass = ((rej != NULL) == want_rej);
+    if (pass && !rej) pass = strcmp(u, want) == 0 && (!u[0] || (int)tiles_ok(u) == want_url);
+    if (!pass) fails++;
+    printf("%-5s tiles %-44.44s -> %s%s '%s'\\n", pass ? "ok" : "FAIL", body,
+           rej ? "reject: " : "value", rej ? rej : "", rej ? "" : u);
+}}
 /* --- the plan's negative table, one row per case -------------------------- */
 static void post(const char *body, int want_ok, const char *why, int want_clear)
 {{
@@ -541,6 +562,20 @@ int main(void)
     post("  {{\\"tz\\" : \\"UTC\\" }}  ", 1, NULL, 0);            /* leading whitespace */
     post("{{\\"a\\":{{\\"tz\\":\\"UTC\\"}}}}", 1, NULL, 0);      /* nested: still key position */
     post("{{\\"tz\\":\\"  \\"}}", 1, NULL, 0);                /* spaces: printable, accepted */
+    puts("== POST /api/v1/maps/source bodies (bench F25) ==");
+    tiles_case("{{\\"tilejson\\":\\"\\"}}", 0, "", 0);             /* the reset: "" is the default */
+    tiles_case("{{\\"tilejson\\" : \\"\\" }}", 0, "", 0);          /* same, spaced */
+    tiles_case("{{\\"tilejson\\":\\"https://example.com/t.json\\"}}", 0, "https://example.com/t.json", 1);
+    tiles_case("{{\\"tilejson\\":\\"ftp://example.com/t\\"}}", 0, "ftp://example.com/t", 0); /* read, then tiles_ok refuses */
+    tiles_case("{{}}", 1, NULL, 0);                                   /* absent: still refused */
+    tiles_case("{{\\"other\\":\\"\\"}}", 1, NULL, 0);
+    tiles_case("{{\\"tilejson\\":5}}", 1, NULL, 0);                 /* not a string */
+    {{
+        char lb[NET_TILES_MAX + 64], url[NET_TILES_MAX + 8];
+        memset(url, 'a', sizeof url - 1); url[sizeof url - 1] = '\\0';
+        snprintf(lb, sizeof lb, "{{\\"tilejson\\":\\"%s\\"}}", url);
+        tiles_case(lb, 1, NULL, 0);                                   /* over NET_TILES_MAX */
+    }}
     puts("== offset measured, not asked for ==");
     off("EST5EDT,M3.2.0,M11.1.0", 12, 0, 0, -240);            /* October: EDT */
     off("EST5EDT,M3.2.0,M11.1.0", 12, 0, 0, -240);
@@ -1086,6 +1121,10 @@ MUTATIONS = [
     # (29 routes registered as of P4a). Lowering the cap past the count is the bug:
     # httpd_register_uri_handler fails and the route 404s forever with nothing in
     # the log — and the live lint above already refuses cap < count.
+    # Bench F25: the reset to the default is the regression this pins.
+    ('tile source reset unreachable again (F25)',
+     'if (v + 1 < body + len && v[0] == \'"\' && v[1] == \'"\') return NULL;   /* "": the default */',
+     ''),
     ('httpd route cap lowered',
      'cfg.max_uri_handlers  = %s;' % re.search(r'max_uri_handlers\s*=\s*(\d+)',
                                                src).group(1),

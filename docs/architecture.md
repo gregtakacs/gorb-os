@@ -148,7 +148,7 @@ provisioning AP is LAN-isolated by design, and STA mode assumes a trusted LAN.
 | Apps | `GET /api/v1/apps`; `POST /api/v1/apps/install` `uninstall` `clear`; `GET POST /api/v1/apps/cfg` (one setting; a secret answers set/header/tail, never its value). No `factory`: D36 deleted the factory tier, so a seeded row arrives as an ordinary card file and has no restore door |
 | SD / themes | `GET /api/v1/sd`; `POST sd/app` `sd/theme` `sd/bundle` `sd/delete` `sd/rescan` |
 | Debug only (`CONFIG_ORB_DEBUG_HTTP`) | `GET /api/v1/screen` `/api/v1/fb` — framebuffer grabs for the bench |
-| Captive-portal probes | `GET /generate_204` `/gen_204` `/hotspot-detect.html` `/connect/test.php` `/favicon.ico` |
+| Captive-portal probes | `GET /generate_204` `/gen_204` `/hotspot-detect.html` `/connect/test.php` `/connecttest.txt` `/redirect` (each a 302 to the hotspot's page); `/favicon.ico` answers the icon |
 
 Handler registration is checked, not ignored: exceeding `max_uri_handlers`
 logs and fails loudly rather than silently 404-ing the last route. Discovery

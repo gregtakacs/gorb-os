@@ -672,6 +672,7 @@ func main() {
 	// pair. A hub with no readable library leaves the face saying "cannot compare" rather
 	// than "up to date" — the absence is the answer, not a bug to mask.
 	s.device.Containers = func(slug string) ([]byte, error) { return s.lib.Container(slug) }
+	s.device.LibraryTheme = func(slug string) bool { return s.library().hasAppTheme(slug) }
 	s.ota = orbnet.NewGatedClient(otaTimeout, dial, orbnet.ClassBulk)
 	// The preview client streams ~100 KB planes from a single-task httpd that
 	// can open the connection and then wedge mid-send-loop (45 s of zero

@@ -21,7 +21,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 // POST (SameSite=Strict withholds it), and this header is the half a scripted agent
 // can supply and a cross-site page cannot forge. A page that never loaded from this
 // hub has neither.
-const ORB_TOKEN = (window.__ORB_TOKEN__ === "__ORB_TOKEN__" || !window.__ORB_TOKEN__)
+let ORB_TOKEN = (window.__ORB_TOKEN__ === "__ORB_TOKEN__" || !window.__ORB_TOKEN__)
   ? "" : String(window.__ORB_TOKEN__);
 
 // A picker's accept list is a hint the dialog's "All files" escapes, so every import
@@ -36,10 +36,63 @@ function pickedAs(f, exts, what) {
 // hubFetch is fetch() with the launch token attached, for every call that can alter
 // something — a flash, a provision, a device route. GETs of /api/ports and the like
 // use plain fetch, so a read never carries the credential it does not need.
+//
+// Bench integration-9b note: a tab left open across a hub restart kept sending the old launch's
+// token, and every press and proxied read met "missing or wrong X-Orb-Token" until somebody
+// reloaded it. The hub's refusal is recognised here, once per request: the page asks its own
+// origin for this launch's page (what a reload would do: same origin, so only this page can
+// read it), takes the token out of it and sends the request again. A hub that cannot be asked
+// puts a line on the page that says to reload, rather than failing every press in silence.
 async function hubFetch(url, opts = {}) {
-  const h = Object.assign({}, opts.headers || {});
-  if (ORB_TOKEN) h["X-Orb-Token"] = ORB_TOKEN;
-  return fetch(url, Object.assign({}, opts, { headers: h }));
+  const send = () => {
+    const h = Object.assign({}, opts.headers || {});
+    if (ORB_TOKEN) h["X-Orb-Token"] = ORB_TOKEN;
+    return fetch(url, Object.assign({}, opts, { headers: h }));
+  };
+  const r = await send();
+  if (r.status !== 403) return r;
+  const why = await r.clone().text().catch(() => "");
+  if (!hubTokenRefused(why)) return r;
+  if (await hubTokenRenew()) return send();
+  hubTokenStale();
+  return r;
+}
+
+// hubTokenRefused: the hub's own sentence for a request that carried no token or another
+// launch's (security.go requireControl), and nothing else that says 403.
+function hubTokenRefused(text) {
+  return /missing or wrong X-Orb-Token/.test(String(text || ""));
+}
+
+// hubTokenRenew reads this launch's token out of this launch's page, once for any number of
+// refused requests in flight together. True when the page carried a token, now ORB_TOKEN.
+let hubTokenAsk = null;
+function hubTokenRenew() {
+  if (!hubTokenAsk) {
+    hubTokenAsk = (async () => {
+      try {
+        const r = await fetch("/", { cache: "no-store", credentials: "same-origin" });
+        if (!r.ok) return false;
+        const m = /window\.__ORB_TOKEN__ = "([^"]+)"/.exec(await r.text());
+        if (!m || m[1] === "__ORB_TOKEN__" || m[1] === ORB_TOKEN) return false;
+        ORB_TOKEN = m[1];
+        return true;
+      } catch (e) { return false; }
+    })().finally(() => { setTimeout(() => { hubTokenAsk = null; }, 2000); });
+  }
+  return hubTokenAsk;
+}
+
+// hubTokenStale: the one line that says what a reload fixes, put on the page once.
+function hubTokenStale() {
+  if (document.getElementById("hub-stale")) return;
+  const d = document.createElement("div");
+  d.id = "hub-stale";
+  d.className = "row pairbar";
+  d.setAttribute("role", "alert");
+  d.textContent = "Orb Manager restarted since this page loaded, and this page could not pick up " +
+    "its new launch: reload the page.";
+  document.body.insertBefore(d, document.body.firstChild);
 }
 
 async function getJSON(url) {
@@ -576,6 +629,15 @@ $("#ff-go").onclick = async () => {
       await refreshBuild();
     }
     if (current.port) {
+      // Bench integration-9b note: with a RESET card up the Wi-Fi Update is refused (F18,
+      // "another question is on the orb's glass") while the cable would flash straight
+      // through it — the chip's bootloader answers no card. A cable is physical access, so
+      // the orb cannot gate it; the hub asks the orb first and says the same sentence. An
+      // orb that does not answer (hung, no Wi-Fi) is exactly what the cable is for: go on.
+      if (await ffGlassBusy()) {
+        throw new Error("Nothing was flashed, and nothing changed on the orb: another question " +
+          "is on the orb's glass (a reset or pairing card). Answer it with the knob, then press again.");
+      }
       // The cable hands off to the progress panel and then the join dialog, so the
       // modal steps out of the way before either appears.
       $("#ff-mask").hidden = true;
@@ -593,6 +655,16 @@ $("#ff-go").onclick = async () => {
   }
 };
 
+
+// ffGlassBusy: the orb's own word that a question card is on its glass (status `question`,
+// i8 F24). False whenever the orb cannot be asked: the cable then decides alone.
+async function ffGlassBusy() {
+  if (!current.ip) return false;
+  try {
+    const st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/status"));
+    return !!(st && st.question === true);
+  } catch (e) { return false; }
+}
 
 // ---- the streaming core ------------------------------------------------------
 // streamPost POSTs payload to url and feeds each newline-delimited JSON event
@@ -1636,6 +1708,14 @@ function onWatchResult(res) {
         " — the cable is still a door; Rescan re-reads its network list and the form writes over the wire.";
       populateSerialNetworks([]);
       serialRescan(true);
+      // F28: the pair needs only the cable, so it is not left for later. The seed needs the
+      // address and runs when the join sees the orb on the LAN (joinDone, which finds it paired).
+      joinPair("").then((why) => {
+        if ($("#wj-mask").hidden) return;
+        watch.textContent += why
+          ? " Orb Manager could not pair with it over the cable: " + why + "."
+          : " Orb Manager paired with it over the cable; its clock goes on once the orb is on the LAN.";
+      });
     } else {
       watch.textContent = "orb did not announce itself: " +
         (res.reason || "it is flashed and holding — add it by address once you know where it lives") + ".";
@@ -1717,12 +1797,54 @@ function joinDone(ip, st) {
   // gate (firmware floor, mounted card, port claim, and now the post-write verify); this call is
   // the moment, not the decision. The home goes first, so the seed's reboot brings the
   // clock up on the orb's own zone.
-  $("#ob-watch").textContent = "connected — setting its home\u2026";
-  setJoinHome(ip).then((line) => {
-    $("#ob-done-msg").textContent += " " + line[0].toUpperCase() + line.slice(1) + ".";
-    autoInstall(ip);
+  // F28 (owner ruling, 2026-11-22): a board this session flashed and put on Wi-Fi is paired
+  // over the cable before anything signed goes to it — the erase took its pairing with it, so
+  // the home and the seed both met 401 and the seed never ran (bench integration-9b). Then
+  // the seed runs, every time: the clock and its Skeleton, a no-op the hub says out loud when
+  // they are already there. A pair that does not land says why and how to pair by hand, and
+  // releases the window; it is never a silent wait.
+  $("#ob-watch").textContent = "connected — pairing Orb Manager over the cable\u2026";
+  joinPair(ip).then((why) => {
+    if (why) {
+      seedVerdict = "not paired: " + why;
+      installTried.set(ip, seedVerdict);
+      releaseSeed($("#ob-watch"), "Orb Manager could not pair with the orb over the cable: " + why +
+        ". Open the orb, press Pair on its Pairing face and confirm with the knob, then press " +
+        "Install on Clock on the Apps tab.");
+      return;
+    }
+    $("#ob-watch").textContent = "paired over the cable — setting its home\u2026";
+    setJoinHome(ip).then((line) => {
+      $("#ob-done-msg").textContent += " " + line[0].toUpperCase() + line.slice(1) + ".";
+      autoInstall(ip);
+    });
   });
   pullFound();
+}
+
+// joinPair is F28's step between the Wi-Fi and the seed: "" once this hub signs for the orb at
+// ip, else the sentence why not. A hub the orb already lists is left as it is (a second cable
+// pair would only add a caller row); otherwise the cable verb pairs with no knob press, over the
+// port this session flashed. No cable left is said, not waited on.
+async function joinPair(ip) {
+  if (ip) {
+    try {
+      const r = await hubFetch("/api/orb/paired?ip=" + encodeURIComponent(ip));
+      if (r.ok) return "";
+    } catch (e) { /* the pair below is the answer */ }
+  }
+  if (!provPort) return "the cable is no longer connected";
+  try {
+    const r = await hubFetch("/api/orb/pair", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip, cable: true, port: provPort }),
+    });
+    const d = await r.json().catch(() => null);
+    if (r.ok && d && d.state === "paired") return "";
+    return (d && d.error) || ("HTTP " + r.status);
+  } catch (e) {
+    return String((e && e.message) || e);
+  }
 }
 
 // seedGateButtons opens or shuts the three done-panel exits together. On (true) the window is

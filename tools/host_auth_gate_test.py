@@ -65,8 +65,12 @@ AUDIT = {
     # The four streaming routes open their destination before the bytes arrive, which is what
     # streaming is; what §4 asks of them is that a failed read closes it discarding the write.
     "h_ota_body": r"ota_reject\(", "h_sd_write": r"orb_sd_fm_write_close\(w, false\)",
-    "h_app_upload": r"orb_app_upload_cancel\(&up\)",
-    "h_theme_upload": r"orb_theme_upload_cancel\(&up\)",
+    # Bench integration-9b F27: the two upload doors hand their body to the bulk lane's worker,
+    # so the reads (and the unwinds) live in their body functions now, and the one read helper
+    # they share answers -1 on a failed recv before anything is written.
+    "app_upload_body": r"orb_app_upload_cancel\(&up\)",
+    "theme_upload_body": r"orb_theme_upload_cancel\(&up\)",
+    "bulk_recv_slice": None,
 }
 # The K2 routes that read a body: each one through gate_body, none of them through the socket.
 GATE_BODY_ROUTES = ["h_pair_begin", "h_pair_reveal", "h_pair_wait", "h_paired_remove",
@@ -81,7 +85,7 @@ PAIR_VERB = "gate_pair_verb"
 # reader these may only appear after the failed-read guard.
 WRITE_RE = (r"\bnvs_(set|commit|erase)|\borb_[a-z0-9_]*(set|write|commit|save|add|remove|clear|"
             r"erase|park|create)[a-z0-9_]*\(")
-READ_RE = r"\b(?:httpd_req_recv|gate_body)\s*\("
+READ_RE = r"\b(?:httpd_req_recv|gate_body|bulk_recv_slice)\s*\("
 GUARD_RE = (r"if \([a-z_]+ <= 0\)|if \([a-z_]+ != ESP_OK\)|if \(gate_body\(|"
               r"!= \(size_t\)clen\)")
 
@@ -831,10 +835,17 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     wrap = func(net, "static int orb_gate_recv(", "orb_gate_recv")
     check("(httpd_req_recv)(req, buf, len)" in wrap,
           "the wrapper calls the real recv without parentheses: it recurses into itself")
-    check("s_gate_body.armed" in wrap and "orb_auth_body_feed(&s_gate_body" in wrap,
+    # F27: the wrapper digests against the context gate_body_for() picks for the request: the
+    # gate's own, or the bulk lane's for the one upload a worker is reading (h_gate resets the
+    # gate's for every request it sees, so a handed body needs its own).
+    pick = func(net, "static orb_auth_body_t *gate_body_for(", "gate_body_for")
+    check("&s_gate_body" in pick and "req == s_bulk_req" in pick and "&s_bulk_body" in pick,
+          "gate_body_for does not answer the gate's digest for every request but the lane's")
+    check("orb_auth_body_t *const b = gate_body_for(req);" in wrap and "b->armed" in wrap
+          and "orb_auth_body_feed(b," in wrap,
           "the wrapper does not feed the digest")
     check("HTTPD_SOCK_ERR_FAIL" in wrap, "a mismatched read does not fail like a socket error")
-    check("s_gate_body.bad" in wrap,
+    check("b->bad" in wrap,
           "the wrapper does not stay failed after a mismatch: bytes past the lie would be digested")
     check(wrap.count("ESP_LOG") == 1 and '"gate: body does not match its signature"' in wrap,
           "the mismatch is not reported exactly once, in the words §4's wrapper names")

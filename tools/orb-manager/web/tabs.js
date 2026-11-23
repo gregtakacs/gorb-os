@@ -2148,6 +2148,7 @@ $("#mn-resetbtn").onclick = async () => {
   $("#rt-firmware").checked = false;
   $("#rt-word").value = "";
   $("#rt-state").textContent = "";
+  $("#rt-cancel").textContent = "Cancel";       // a settled reset left it reading Close
   $("#rt-choices").hidden = false;
   $("#rt-settings").checked = true;
   $("#rt-settings").disabled = false;
@@ -2343,11 +2344,46 @@ function rtWatch(gen, state, btn) {
     if (st === "resetting") {
       state.textContent = "The orb is erasing itself and restarting as its own setup hotspot.";
       pullFound();                       // the row must stop claiming its hub
+      rtGone(gen, state, Date.now());    // the bench's "it just stays": watch it go, then say so
       return;
     }
     state.textContent = "Cancelled on the orb, or no answer in two minutes. Nothing was erased.";
     btn.disabled = false;
   }, 1000);
+}
+
+// rtGone ends a confirmed LAN reset (bench integration-9b note: the modal "has no way of
+// knowing it succeeded so it just stays"). The orb answers `resetting`, then restarts into its
+// setup hotspot and leaves this LAN, so the end the panel can see is the orb going quiet: the
+// first status that does not answer ends it with the result in words and Close in place of
+// Cancel. An orb still answering after RT_GONE_MS says that instead — never a silent wait.
+const RT_GONE_MS = 45000;
+function rtGone(gen, state, since) {
+  rtTimer = setTimeout(async () => {
+    rtTimer = null;
+    if (gen !== rtGen) return;
+    let up = false;
+    try {
+      const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/status");
+      up = r.ok;
+    } catch (e) { up = false; }
+    if (gen !== rtGen) return;
+    if (!up) {
+      state.textContent = "Done: the orb erased its settings and restarted as its own setup " +
+        "hotspot, so it has left this network. Set it up again from its hotspot or over the cable.";
+      $("#rt-cancel").textContent = "Close";
+      pullFound();
+      return;
+    }
+    if (Date.now() - since >= RT_GONE_MS) {
+      state.textContent = "The orb said it would erase, but it still answers on this network " +
+        "after " + Math.round(RT_GONE_MS / 1000) + " s. Look at its glass: if it shows the setup " +
+        "code, the reset is done.";
+      $("#rt-cancel").textContent = "Close";
+      return;
+    }
+    rtGone(gen, state, since);
+  }, 1500);
 }
 
 // The face's own test hook for the LAN factory flow, shared with the human's
@@ -2444,6 +2480,19 @@ function pairRenderList(rows, own) {
     ul.appendChild(li);
     return;
   }
+  // Bench integration-9b note: re-pairing from a fresh config left the old caller listed
+  // beside the new one (two "Orb Manager on Legion7Pro", two "bench-laptop"). The rule: the orb
+  // keeps every pairing — a fresh config's pairing is a new caller with its own secret, and
+  // neither the orb nor this hub can prove the old row's secret is gone (a backup, a second
+  // checkout, another machine with the same name). The same device re-pairing from the config
+  // that holds its old row has it retired by the hub on the spot (retireCaller); from a fresh
+  // config the hub cannot know the old row, so this face names the pair of rows and the owner
+  // removes the stale one, which its last use tells apart.
+  const sameName = new Map();
+  for (const c of rows) {
+    const k = (c.kind || "") + "\u0000" + (c.name || "");
+    sameName.set(k, (sameName.get(k) || 0) + 1);
+  }
   for (const c of rows) {
     const li = document.createElement("li");
     const what = c.kind === "key" ? (c.type === "bearer" ? "bearer key" : "signed key") : c.kind;
@@ -2462,6 +2511,12 @@ function pairRenderList(rows, own) {
       tag.className = "tag";
       tag.textContent = "this hub";
       li.appendChild(tag);
+    } else if (c.name && sameName.get((c.kind || "") + "\u0000" + c.name) > 1) {
+      const dup = document.createElement("span");
+      dup.className = "hint";
+      dup.textContent = " \u00b7 another caller has this name: if this is an earlier pairing of the same " +
+        "device, Remove it";
+      li.appendChild(dup);
     }
     const off = document.createElement("button");
     off.type = "button";
@@ -2590,12 +2645,16 @@ async function pairSeedWiped(ip) {
   pairSeeded.add(ip);
   const msg = $("#pr-msg");
   msg.textContent = "The SD card was just erased: putting the clock and its Skeleton face back\u2026";
-  let ok = false;
-  try { ok = await streamInstall(ip, "clock", true, null, false, false); }
-  catch (e) { ok = false; }
+  let ok = false, why = "";
+  try { ok = await streamInstall(ip, "clock", true, null, false, false); why = gLastRefusal; }
+  catch (e) { ok = false; why = String(e.message || e); }
+  // Bench integration-9b F29: the run's own sentence, not a guess. The hub checks the clock
+  // will install before the Skeleton goes on, and takes a refused copy back off the card, so
+  // the sentence says what is (and is not) on the orb.
   msg.textContent = ok
     ? "The clock and its Skeleton face are back on the orb."
-    : "The clock didn't go back on: press Install on Clock on the Apps tab.";
+    : "The clock didn't go back on" + (why ? ": " + why : "") +
+      ". Press Install on Clock on the Apps tab once that is fixed.";
 }
 
 async function pairCablePress() {

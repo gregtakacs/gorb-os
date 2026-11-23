@@ -820,7 +820,7 @@ func TestGateOrder(t *testing.T) {
 	}
 	// A captive probe comes with whatever Host its device guessed, and step 1 has to let it by.
 	for _, target := range []string{"/generate_204", "/hotspot-detect.html", "/gen_204",
-		"/connect/test.php", "/favicon.ico"} {
+		"/connect/test.php", "/favicon.ico", "/connecttest.txt", "/redirect"} {
 		if d := v.Gate(at(http.MethodGet, target, "everythingtest.example")); d.Err != nil {
 			t.Errorf("the probe %s: %v", target, d.Err)
 		}

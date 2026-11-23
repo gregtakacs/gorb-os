@@ -93,5 +93,23 @@
     "uses your themes": "the apps' caps sentences (APP_CAP_WORDS), pinned word for word against orb-os-net's caps.ts: they move with the site's (P1-11a)",
     "uses nothing beyond its own screen": "the apps' caps sentences (APP_CAP_WORDS), pinned word for word against orb-os-net's caps.ts: they move with the site's (P1-11a)",
     ", and ": "the apps' caps sentences (APP_CAP_WORDS), pinned word for word against orb-os-net's caps.ts: they move with the site's (P1-11a)"
+  },
+  "main/net/settings.html": {
+    "HTTP ": "the protocol's status line (\"HTTP 503\"), said only when an orb's answer carried no sentence to say: a status code, not prose",
+    "Authorization: Bearer orbk_": "the bearer key as the HTTP header the owner copies into a client, byte for byte (k2-design §5; host_page_auth_test pins orbk_<id>_<secret>): a protocol line, not prose",
+    "busy": "previewImg's sentinel for a 503, compared by prevNext (e.message === \"busy\") to retry; never shown: a preview that fails draws \"no preview\"",
+    "none": "previewImg's sentinel for a missing or malformed preview, never shown: the queue draws \"no preview\" for it",
+    "Ruby": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Ember": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Amber": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Lime": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Emerald": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Teal": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Sky": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Sapphire": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Indigo": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Violet": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Magenta": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own",
+    "Pearl": "the dial's twelve palette names, orb_setui.c's table copied name for name (host_setui_test.py pins the pair, TestAppSettingsColourPickerIsWiredInTheFace the copy): the page names a colour as the glass names it, so the two move into words together, with the dial's own"
   }
 }

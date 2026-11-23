@@ -204,7 +204,10 @@ func TestALonelyEndingLeavesNoStoryOnTheFleetCard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lonely.go: %v", err)
 	}
-	if !strings.Contains(string(hub), `"the flash is erased: its settings, name and credentials went with it`) {
+	// The line is a sentence of the hub's words now: the door names its entry, and the
+	// entry still says what the write did.
+	if !strings.Contains(string(hub), `sayFrame("done", "hub.line.lonely.erased")`) ||
+		!strings.HasPrefix(hubSay("hub.line.lonely.erased"), "the flash is erased: its settings, name and credentials went with it") {
 		t.Error("the erase door no longer reports what it did in the log it streams")
 	}
 }

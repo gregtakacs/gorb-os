@@ -3,23 +3,10 @@
   "confirm on the orb": "the Wi-Fi update tracker's phase word, a protocol token: /api/orb/update/progress answers it as data and the page matches it (ffWatchStart) to choose its own words (hub.orb.*); no person reads it",
   "staged, no reboot ack": "the Wi-Fi update tracker's phase word, a protocol token: /api/orb/update/progress answers it as data and the page matches it (ffWatchStart) to choose its own words (hub.orb.*); no person reads it"
  },
- "console.go": {
-  "%d line(s) read from %s": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "bad request: ": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
-  "no output in the window — the orb prints only when something changes": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "no serial port selected": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "reading %s for %d s — nothing is sent to the orb": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "streaming unsupported on this listener": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
- },
  "designs.go": {
   "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
   "expected ?app=<slug>": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
   "expected ?rev=<the save this design continues>": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)"
- },
- "discover.go": {
-  "GET only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "streaming unsupported on this listener": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
  },
  "editor.go": {
   "expected /editor/<ipv4>/<slug>/<file>": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
@@ -46,45 +33,6 @@
   "this editor route answers %s only": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
   "this is Orb Manager's editor port: it answers only <app>.localhost:%d": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)"
  },
- "firmware.go": {
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "no firmware file sent": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "short read of ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "unreadable firmware file: ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
- },
- "flash.go": {
-  "\" but the card kept its old word: ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "\" did not reach the chip (": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "\" — the card now says so": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "\" — the orb acknowledged it over the cable": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "); the orb will name it again as soon as it has an address": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  ", which is not gorb-os: ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "a new orb must be named before it is flashed": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "bad request: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "finds on the board and seed the clock and the skeleton face": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "first gorb-os flash on this chip: the hub will wipe what it ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "flash cancelled - the orb is still in its bootloader, not running a partial image. Flash it again to finish.": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "flash complete - orb rebooting into the new firmware": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "flashing %d image(s) to %s": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "no serial port selected": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "note: the orb holds \"": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "streaming unsupported": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "the hub will not treat it as an orb on this lead": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "the name \"": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "the name was refused: ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "the orb introduced itself as \"": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "this board now runs ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do"
- },
- "fleet.go": {
-  " to name: it has never announced and no cable carries it now": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  " to name: on a cable at ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  " with no address yet, so there is nothing to write to — identify it or bring it onto the LAN first": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "GET only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "bad request: ": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
-  "no fleet is configured on this hub": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "no orb ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
- },
  "journal.go": {
   "GET only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
   "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
@@ -110,19 +58,6 @@
   "the hub will not forward it: ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
   "the upload did not arrive: ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
  },
- "lonely.go": {
-  " - the board was already written, and this hub has forgotten it as an orb": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  " — this erases the flash and writes over the orb's firmware, and it takes the fleet row and the name with it": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "bad request: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "erase cancelled - the board is still in its bootloader with a partial image, and this hub has forgotten it as an orb. Flash it, base image or orb, and one of them finishes cleanly.": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "erase refused: the request must confirm with the word ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "erasing the flash of %s completely — it will stop being an orb, keep no settings, and boot a base image that holds its port": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "no firmware bundle loaded — the full erase borrows its bootloader and partition table from one": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "no serial port selected": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "streaming unsupported": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "the flash is erased: its settings, name and credentials went with it, and it boots a base image that holds its port until you flash it into something else": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do"
- },
  "main.go": {
   "embedded UI missing: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)"
  },
@@ -134,23 +69,6 @@
   "the tile host did not answer: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
   "the tile host's answer broke off: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
   "the tile host's answer is over 8 MB": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)"
- },
- "ops.go": {
-  "GET only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "no serial port named": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "nothing is running on %s": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
- },
- "orbcmd.go": {
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "bad request: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "credentials may remain on the board. Re-run RESET ALL, and reflash with wipe if it repeats.": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "no verdict from ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "note: name set on the orb but not yet on the card: ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "note: reset landed but the card kept its word: ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "orb reset was PARTIAL — one NVS partition survived; ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "port is required": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "streaming unsupported": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)"
  },
  "pageproxy.go": {
   ": this relay answers only the hosted page this hub opened": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
@@ -177,16 +95,6 @@
   "the ip is not an IPv4 address": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
   "the key request is over the orb's 512 byte body gate": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
   "the scopes are the five K2 names, each once": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
- },
- "provision.go": {
-  " — that is a firmware bug, not a bad passphrase; report the line with the fw= stamp. Credentials never persist without a lease, so the board is unchanged.": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "bad request: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "opening the console (this reboots the orb into its app)...": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "port and ssid are required": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "provisioning cancelled. If the PROV line already reached the orb, its credentials may be saved - check the orb's own screen before re-provisioning.": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "streaming unsupported": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "the board crashed ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do"
  },
  "proxy.go": {
   " is not one the hub forwards. ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
@@ -228,25 +136,7 @@
   "the hub has no live address for ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
   "the ledger answers no clock row, so nothing reached the dial": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
  },
- "watch.go": {
-  " the cable named": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  " — dialing it": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  ") answers as ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  ", not the ": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "POST only": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "bad request: ": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "it announced setup mode, not a lease — the join did not land": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "it opened its setup network instead: ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "its lease moved: ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "looking for the orb at ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "still waiting - ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "streaming unsupported": "Go's plain-text error page (http.Error) for a request no page makes, such as a broken link: English like Go's own (P1-11c)",
-  "the board says it is still provisioning — the join did not land, and the passphrase is the suspect; the form re-writes it over the cable": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "the orb announced itself at ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "the orb is back at ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do",
-  "waiting for the orb to announce itself - ": "a streamed run's progress line (install, flash, console, update, warm-up): the stream frames carry text, not {code, vars}, so the line moves when the frames do"
- },
  "wipe.go": {
-  "its firmware was erased": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
+  "its firmware was erased": "the reason dropPairing writes into the hub's own log (pairing.go's log.Printf beside the orb's MAC and the caller id), never sent to a page or a client: a log line the helper's name makes the lint read as an answer"
  }
 }

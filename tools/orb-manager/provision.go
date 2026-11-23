@@ -39,24 +39,24 @@ type provisionRequest struct {
 // idle) are never touched.
 func (s *Server) handleProvision(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req provisionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, hubSay("hub.refuse.bad-request", "err", err.Error()), http.StatusBadRequest)
 		return
 	}
 	req.Port = strings.TrimSpace(req.Port)
 	req.SSID = strings.TrimSpace(req.SSID)
 	if req.Port == "" || req.SSID == "" {
-		http.Error(w, "port and ssid are required", http.StatusBadRequest)
+		http.Error(w, hubSay("hub.http.port-and-ssid-required"), http.StatusBadRequest)
 		return
 	}
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		http.Error(w, hubSay("hub.http.streaming-unsupported"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -71,7 +71,7 @@ func (s *Server) handleProvision(w http.ResponseWriter, r *http.Request) {
 	// A different cable stays free: one operator, two orbs.
 	job, ctx, oerr := s.ops.start(r.Context(), req.Port, opProvision, provisionBudget)
 	if oerr != nil {
-		send(map[string]any{"error": oerr.Error()})
+		send(portErrFrame(oerr))
 		return
 	}
 	defer s.ops.finish(job)
@@ -94,13 +94,13 @@ func (s *Server) handleProvision(w http.ResponseWriter, r *http.Request) {
 	}
 	defer pt.Close()
 
-	send(map[string]any{"log": "opening the console (this reboots the orb into its app)..."})
+	send(sayFrame("log", "hub.line.provision.opening-console"))
 	res, err := esprom.ProvisionOn(ctx, pt, req.SSID, req.Pass, 22*time.Second, 20*time.Second, 40*time.Second, func(l string) {
-		send(map[string]any{"log": "console: " + l})
+		send(sayFrame("log", "hub.line.serial.console", "line", l))
 	})
 	if err != nil {
 		if esprom.IsCancelled(err) {
-			send(map[string]any{"error": "provisioning cancelled. If the PROV line already reached the orb, its credentials may be saved - check the orb's own screen before re-provisioning."})
+			send(sayFrame("error", "hub.line.provision.cancelled"))
 			return
 		}
 		send(map[string]any{"error": err.Error()})
@@ -110,12 +110,11 @@ func (s *Server) handleProvision(w http.ResponseWriter, r *http.Request) {
 		// The console said the quiet part the ack silence hid: the board died on
 		// the command (or on its way to the lease). Say which, quote the line, and
 		// send the operator to report firmware rather than to retype a passphrase.
-		when := "while answering the provisioning command"
 		if res.Ack {
-			when = "after acknowledging, before any lease — the join did not land"
+			send(sayFrame("error", "hub.line.provision.crashed-after-ack", "crash", res.Crash))
+		} else {
+			send(sayFrame("error", "hub.line.provision.crashed-on-command", "crash", res.Crash))
 		}
-		send(map[string]any{"error": "the board crashed " + when + ": " + res.Crash +
-			" — that is a firmware bug, not a bad passphrase; report the line with the fw= stamp. Credentials never persist without a lease, so the board is unchanged."})
 		return
 	}
 	if res.IP != "" {

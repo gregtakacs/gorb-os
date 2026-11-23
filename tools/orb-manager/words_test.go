@@ -297,10 +297,21 @@ func TestHubWordsEveryKeyThePageNamesIsInTheWordsFile(t *testing.T) {
 		}
 	}
 	for k := range words {
-		if !used[k] && !strings.HasPrefix(k, "hub.refuse.") {
+		if !used[k] && !hubSaidByGo(k) {
 			t.Errorf("words:hub@en holds %q and no page file names it", k)
 		}
 	}
+}
+
+// hubSaidByGo is a key the hub's Go names, not a page: a refusal, a streamed run's line or
+// plan label, a plain page's sentence (TestHubRefusalCodesAreWords holds each to an answer)
+func hubSaidByGo(k string) bool {
+	for _, p := range []string{"hub.refuse.", "hub.line.", "hub.http.", "hub.shared."} {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // P1-11c: every code the hub answers a refusal with is an entry of words:hub@en, and every
@@ -332,8 +343,8 @@ func TestHubRefusalCodesAreWords(t *testing.T) {
 		t.Errorf("only %d refusal codes found; the scan is not reading the handlers", len(seen))
 	}
 	for k := range words {
-		if strings.HasPrefix(k, "hub.refuse.") && !seen[k] {
-			t.Errorf("words:hub@en holds the refusal %q and no handler answers it", k)
+		if hubSaidByGo(k) && !seen[k] {
+			t.Errorf("words:hub@en holds the refusal or line %q and no handler answers it", k)
 		}
 	}
 	// the English a refusal answers is its entry's, filled

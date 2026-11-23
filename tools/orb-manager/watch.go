@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -54,17 +53,17 @@ var (
 // bootloader's, and after reset it carries IDF console output only.
 func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req watchRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, hubSay("hub.refuse.bad-request", "err", err.Error()), http.StatusBadRequest)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		http.Error(w, hubSay("hub.http.streaming-unsupported"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -93,7 +92,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 			if nets == nil {
 				nets = []esprom.ScanNet{}
 			}
-			send(map[string]any{"log": "it opened its setup network instead: " + v.apSSID})
+			send(sayFrame("log", "hub.line.watch.setup-network", "ssid", v.apSSID))
 			send(map[string]any{"result": map[string]any{
 				"mode":     "ap",
 				"ap_ssid":  v.apSSID,
@@ -122,12 +121,13 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	// no sweep, no neighbour table, no self-declared stranger dialled by the
 	// join window (owner ruling, 2026-10-29, on the flow this message used to
 	// end: "why can't we just connect using what the orb told us?").
+	// source is where the address came from, a phrase of its own riding in the reason's vars
 	ip := strings.TrimSpace(req.IP)
-	source := "read off the USB console"
+	source := refuse("hub.line.watch.source-usb-console")
 	if ip == "" {
 		if v := s.bootFor(macNorm(req.MAC)); v != nil && strings.TrimSpace(v.ip) != "" {
 			ip = strings.TrimSpace(v.ip)
-			source = "read off the boot console during the flash"
+			source = refuse("hub.line.watch.source-boot-console")
 		}
 	}
 	want, _ := orbmdns.CanonicalMAC(req.MAC)
@@ -139,8 +139,8 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 			}
 			if a.IP != "" {
 				ip = a.IP
-				source = "announced by the orb, and answered as the chip the cable named"
-				send(map[string]any{"log": "the orb announced itself at " + ip + " — dialing it"})
+				source = refuse("hub.line.watch.source-announced")
+				send(sayFrame("log", "hub.line.watch.announced-dialing", "ip", ip))
 			}
 		}
 		if ip == "" {
@@ -153,8 +153,8 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				ip = a.IP
-				source = "announced by the orb, and answered as the chip the cable named"
-				send(map[string]any{"log": "the orb announced itself at " + ip + " — dialing it"})
+				source = refuse("hub.line.watch.source-announced")
+				send(sayFrame("log", "hub.line.watch.announced-dialing", "ip", ip))
 			}
 		}
 	}
@@ -162,15 +162,11 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		// Nothing on the wire, nothing on the air. The honest exit: with a cable
 		// bound it re-arms the serial door, and the sentence says which failure
 		// this is — a board that announces nothing never joined.
-		reason := "the orb joined its network but announced no lease on the console - enter its IP to manage it"
+		reason := refuse("hub.line.watch.no-lease")
 		if want != "" {
-			reason = "no lease on the console, and no announcement naming " + req.MAC +
-				" within the budget — the join did not land or the board is not on this LAN"
+			reason = refuse("hub.line.watch.no-lease-no-announce", "mac", req.MAC)
 		}
-		send(map[string]any{"result": map[string]any{
-			"mode":   "no_ip",
-			"reason": reason,
-		}})
+		send(map[string]any{"result": watchReason("no_ip", reason)})
 		return
 	}
 
@@ -188,7 +184,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	// produces no news for 45 s is indistinguishable from a hung tool, which is
 	// what the operator reported (bench, 2026-10-15). Elapsed-and-still-looking
 	// is the cheapest proof there is that the hub is alive and still trying.
-	send(map[string]any{"log": "looking for the orb at " + ip})
+	send(sayFrame("log", "hub.line.watch.looking", "ip", ip))
 	attempt := 0
 	for {
 		if st, err := s.orb.Status(ip); err == nil {
@@ -199,10 +195,8 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 					// answers on the LAN cannot both be this board; adopting it
 					// would put the wrong face on the wrong watch, so the watch
 					// refuses and says which two names disagree.
-					send(map[string]any{"result": map[string]any{
-						"mode":   "unknown",
-						"reason": ip + " (" + source + ") answers as " + st.MAC + ", not the " + req.MAC + " the cable named",
-					}})
+					send(map[string]any{"result": watchReason("unknown", refuse("hub.line.watch.other-chip",
+						"ip", ip, "source", source, "got", st.MAC, "mac", req.MAC))})
 					return
 				}
 			}
@@ -213,7 +207,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 			s.grants.learnAs(ip, st.MAC)
 			s.setOrbIP(ip)
 			s.saveState()
-			send(map[string]any{"log": "the orb is back at " + ip})
+			send(sayFrame("log", "hub.line.watch.back", "ip", ip))
 			send(map[string]any{"result": map[string]any{"mode": "lan", "ip": ip, "status": st}})
 			return
 		}
@@ -226,9 +220,9 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		// the watch holds, and must be the address the exit names.
 		if want != "" {
 			if a, ok := s.announcedFor(want); ok && !a.Provisioning && a.IP != "" && a.IP != ip {
-				send(map[string]any{"log": "its lease moved: " + ip + " to " + a.IP})
+				send(sayFrame("log", "hub.line.watch.lease-moved", "from", ip, "to", a.IP))
 				ip = a.IP
-				source = "announced by the orb, and answered as the chip the cable named"
+				source = refuse("hub.line.watch.source-announced")
 			}
 		}
 		if !time.Now().Before(deadline) {
@@ -239,9 +233,8 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		// turns the console into noise, and the point is proof of life, not a
 		// stopwatch.
 		if attempt == 1 || attempt%2 == 0 {
-			send(map[string]any{"log": "still waiting - " +
-				strconv.Itoa(int(time.Since(watchStart).Seconds())) + "s of " +
-				strconv.Itoa(int(watchLanBudget.Seconds())) + "s"})
+			send(sayFrame("log", "hub.line.watch.still-waiting",
+				"secs", int(time.Since(watchStart).Seconds()), "budget", int(watchLanBudget.Seconds())))
 		}
 		// Abandon the poll the moment the panel goes away. This loop holds no port
 		// lock — it dials one known IP over the LAN — so it is not dangerous, just
@@ -260,16 +253,20 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	// truth: the join landed, the answer never arrived inside the budget, and a
 	// weak link with the firmware's retry ladder is the suspect. Only a learned
 	// or typed address gets the re-check wording.
-	breakReason := ip + " (" + source + ") did not answer as an orb - re-check the IP, or the network it joined"
-	if source == "read off the USB console" {
-		breakReason = "the board read its lease on the console, so it joined — but it never answered at " +
-			ip + " within the budget: a weak link can hold the join on the firmware's retry ladder, and the cable is still a door"
+	breakReason := refuse("hub.line.watch.not-an-orb", "ip", ip, "source", source)
+	if source.Code == "hub.line.watch.source-usb-console" {
+		breakReason = refuse("hub.line.watch.joined-no-answer", "ip", ip)
 	}
-	send(map[string]any{"result": map[string]any{
-		"mode":   "unknown",
-		"reason": breakReason,
-		"ip":     ip,
-	}})
+	res := watchReason("unknown", breakReason)
+	res["ip"] = ip
+	send(map[string]any{"result": res})
+}
+
+// watchReason is a watch result that ends without an orb: its mode, and the sentence
+// saying why as reason's English beside its code and vars, which the join dialog draws
+// through the words (said(res, "reason")).
+func watchReason(mode string, why *hubRefusal) map[string]any {
+	return map[string]any{"mode": mode, "reason": why.Error(), "code": why.Code, "vars": why.Vars}
 }
 
 // --- the orb's second voice: its own announcement, keyed to the cable's fact ---
@@ -331,9 +328,8 @@ func (s *Server) waitAnnounced(r *http.Request, send func(map[string]any), want 
 		}
 		attempt++
 		if attempt == 1 || attempt%2 == 0 {
-			send(map[string]any{"log": "waiting for the orb to announce itself - " +
-				strconv.Itoa(int(time.Since(start).Seconds())) + "s of " +
-				strconv.Itoa(int(watchLanBudget.Seconds())) + "s"})
+			send(sayFrame("log", "hub.line.watch.waiting-announce",
+				"secs", int(time.Since(start).Seconds()), "budget", int(watchLanBudget.Seconds())))
 		}
 		select {
 		case <-r.Context().Done():
@@ -349,11 +345,8 @@ func (s *Server) waitAnnounced(r *http.Request, send func(map[string]any), want 
 // patience, not the router — and the form under the dialog is the cure, so the
 // dialog stays open rather than dead-ending at a text box.
 func sendNoJoin(send func(map[string]any)) {
-	send(map[string]any{"log": "it announced setup mode, not a lease — the join did not land"})
-	send(map[string]any{"result": map[string]any{
-		"mode":   "no_ip",
-		"reason": "the board says it is still provisioning — the join did not land, and the passphrase is the suspect; the form re-writes it over the cable",
-	}})
+	send(sayFrame("log", "hub.line.watch.setup-mode-not-lease"))
+	send(map[string]any{"result": watchReason("no_ip", refuse("hub.line.watch.still-provisioning"))})
 }
 
 // --- pure console classifiers (unit-tested) ---------------------------------

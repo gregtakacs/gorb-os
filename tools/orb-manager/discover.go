@@ -387,7 +387,7 @@ func (r orbRow) provesOrb() bool {
 // thing that decides what a row means.
 func (s *Server) handleDiscovered(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	body, _ := s.orbCard(time.Now())
@@ -583,12 +583,12 @@ var orbStreamResync = 2 * time.Minute
 // longer hat, and TestHubHasNoRouteThatAsks holds over it.
 func (s *Server) handleOrbsStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		s.jsonErr(w, "streaming unsupported on this listener")
+		s.jsonErrOf(w, refuse("hub.refuse.streaming-unsupported-on-this-listener"))
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")

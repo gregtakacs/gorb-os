@@ -55,11 +55,19 @@ func flashEvents(t *testing.T, s *Server, body string) []map[string]string {
 	case <-time.After(60 * time.Second):
 		t.Fatal("/api/flash did not answer")
 	}
+	// A frame whose sentence is words carries vars (an object) beside its strings, so
+	// each frame is read whole and its string fields kept: the English is what is asserted.
 	var out []map[string]string
 	sc := bufio.NewScanner(strings.NewReader(rec.Body.String()))
 	for sc.Scan() {
-		m := map[string]string{}
-		if json.Unmarshal(sc.Bytes(), &m) == nil {
+		raw := map[string]any{}
+		if json.Unmarshal(sc.Bytes(), &raw) == nil {
+			m := map[string]string{}
+			for k, v := range raw {
+				if str, ok := v.(string); ok {
+					m[k] = str
+				}
+			}
 			out = append(out, m)
 		}
 	}
@@ -135,7 +143,8 @@ func TestCableFlashPagePrompts(t *testing.T) {
 	}
 	app := string(b)
 	body := jsFuncBody(t, app, "async function cableFlash(wipe)")
-	for _, want := range []string{"askConfirm(", "ask.confirm", "confirm: true", "if (!yes) return;"} {
+	// the hub's question is drawn through the words: said(ask, "confirm") draws its code
+	for _, want := range []string{"askConfirm(", `said(ask, "confirm")`, "confirm: true", "if (!yes) return;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("cableFlash lost %q", want)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -67,21 +68,22 @@ func (s *Server) cableRunningFW(port string) string {
 // request must carry confirm. Over Wi-Fi the same pair is refused outright by
 // /api/orb/update; nothing here changes that. The answer is the event the page
 // turns into its prompt, or nil when the flash may go ahead.
-func cableFlashAsk(running, incoming string, confirm bool) map[string]string {
+func cableFlashAsk(running, incoming string, confirm bool) map[string]any {
 	if confirm || running == "" || incoming == "" {
 		return nil
 	}
 	order := firmware.Order(running, incoming)
-	var say string
+	var ask map[string]any
 	switch order {
 	case firmware.OrderIdentical:
-		say = "This orb already runs " + running + ". Flash it again over the cable?"
+		ask = sayFrame("confirm", "hub.line.flash.ask-identical", "running", running)
 	case firmware.OrderAsk:
-		say = "This orb runs " + running + ", and this flash would put " + incoming + " on it. Flash it over the cable anyway?"
+		ask = sayFrame("confirm", "hub.line.flash.ask-older", "running", running, "incoming", incoming)
 	default:
 		return nil
 	}
-	return map[string]string{"confirm": say, "running": running, "incoming": incoming, "verdict": string(order)}
+	ask["running"], ask["incoming"], ask["verdict"] = running, incoming, string(order)
+	return ask
 }
 
 // handleFlash runs one flash, streaming newline-delimited JSON events so the UI
@@ -91,17 +93,17 @@ func cableFlashAsk(running, incoming string, confirm bool) map[string]string {
 // the operator, and they are re-read from the same bytes this write sends.
 func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req flashRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, hubSay("hub.refuse.bad-request", "err", err.Error()), http.StatusBadRequest)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		http.Error(w, hubSay("hub.http.streaming-unsupported"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -110,9 +112,15 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{kind: msg})
 		flusher.Flush()
 	}
+	// say sends a frame whose sentence is words (sayFrame, portErrFrame); send stays for
+	// the frames that are data, and for the lines the flasher and the orb wrote themselves
+	say := func(frame map[string]any) {
+		_ = json.NewEncoder(w).Encode(frame)
+		flusher.Flush()
+	}
 
 	if req.Port == "" {
-		send("error", "no serial port selected")
+		say(sayFrame("error", "hub.refuse.no-serial-port-selected"))
 		return
 	}
 
@@ -123,7 +131,7 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 	// first, so an orb never accepts a word the page then cannot display.
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Fresh && req.Name == "" {
-		send("error", "a new orb must be named before it is flashed")
+		say(sayFrame("error", "hub.line.flash.new-orb-needs-a-name"))
 		return
 	}
 	if req.Name != "" {
@@ -132,7 +140,7 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 			nerr = orbfleet.CheckNameASCII(clean)
 		}
 		if nerr != nil {
-			send("error", "the name was refused: "+nerr.Error())
+			say(sayFrame("error", "hub.line.flash.name-refused", "err", nerr.Error()))
 			return
 		}
 		req.Name = clean
@@ -157,14 +165,14 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 	// context is the parent, so closing the panel is itself a cancellation.
 	job, ctx, oerr := s.ops.start(r.Context(), req.Port, opFlash, 0)
 	if oerr != nil {
-		send("error", oerr.Error())
+		say(portErrFrame(oerr))
 		return
 	}
 	defer s.ops.finish(job)
 
 	b, plan, err := s.planFor(req.Mode)
 	if err != nil {
-		send("error", err.Error())
+		say(portErrFrame(err))
 		return
 	}
 
@@ -228,7 +236,7 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 	var bootNetworks []esprom.ScanNet
 	var provscanEnd bool
 	opts.ObserveBoot = func(line string) bool {
-		send("log", "console: "+line)
+		say(sayFrame("log", "hub.line.serial.console", "line", line))
 		if bootAP == "" {
 			bootAP = provisioningSSID(line)
 		}
@@ -256,13 +264,13 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return bootAssocSeen || (bootAP != "" && provscanEnd)
 	}
 
-	send("log", fmt.Sprintf("flashing %d image(s) to %s", len(plan.Images), req.Port))
+	say(sayFrame("log", "hub.line.flash.flashing-images", "n", len(plan.Images), "port", req.Port))
 	if err := esprom.Session(pt, opts); err != nil {
 		if esprom.IsCancelled(err) {
 			// Say what happened, and say what state the orb is in: the chip is
 			// still in the ROM, so a reflash is always safe and nothing half-
 			// written will boot.
-			send("error", "flash cancelled - the orb is still in its bootloader, not running a partial image. Flash it again to finish.")
+			say(sayFrame("error", "hub.line.flash.cancelled"))
 			return
 		}
 		send("error", err.Error())
@@ -296,8 +304,7 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 			// record in the store deliberately SURVIVES, because it is the lead a
 			// later reflash back to gorb-os has to find.
 			s.forgetBoot(macNorm(flashedMAC))
-			send("log", "this board now runs "+b.Project+", which is not gorb-os: "+
-				"the hub will not treat it as an orb on this lead")
+			say(sayFrame("log", "hub.line.flash.foreign-image", "project", b.Project))
 		} else {
 			s.setBoot(macNorm(flashedMAC), bootAP, bootAssocSeen, bootIP, bootNetworks)
 			// The eFuse read that named this flash is a cable sighting too: the
@@ -322,8 +329,7 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 			if s.fleet != nil {
 				if prior, known := s.fleetKnown(macNorm(flashedMAC)); !known || !storeProvesOrb(prior) {
 					s.slate.mark(macNorm(flashedMAC))
-					send("log", "first gorb-os flash on this chip: the hub will wipe what it "+
-						"finds on the board and seed the clock and the skeleton face")
+					say(sayFrame("log", "hub.line.flash.first-flash-on-chip"))
 				}
 			}
 			if s.fleet != nil {
@@ -350,10 +356,10 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 		defer ncancel()
 		nline := esprom.SerialLine("NAME", esprom.ProvField(req.Name))
 		nres, nerr := esprom.RunCommand(nctx, pt, nline, []string{"NAME-ACK"}, func(l string) {
-			send("log", "console: "+l)
+			say(sayFrame("log", "hub.line.serial.console", "line", l))
 		})
 		if nerr == nil && nres != nil && nres.Ack && nres.Nak == "" {
-			send("log", "named \""+req.Name+"\" — the orb acknowledged it over the cable")
+			say(sayFrame("log", "hub.line.flash.named", "name", req.Name))
 			// The chip holds the word; the card must not wait on a LAN poll to say
 			// so. A flash-time name that lands only in NVS leaves the store row
 			// nameless, and a nameless cable-only row proves nothing to
@@ -363,19 +369,21 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 			// to the chip directly, so it owes the store the write itself.
 			if flashedMAC != "" && s.fleet != nil {
 				if _, _, werr := s.fleet.NoteDeviceName(macNorm(flashedMAC), req.Name); werr != nil {
-					send("log", "note: the orb holds \""+req.Name+"\" but the card kept its old word: "+werr.Error())
+					say(sayFrame("log", "hub.line.flash.name-not-on-card", "name", req.Name, "err", werr.Error()))
 				} else {
 					s.saveState()
 				}
 			}
 		} else {
-			why := "no NAME-ACK inside 20 s"
+			// why is the lower layer's own error text, or a phrase of the hub's (a sentence of
+			// its own, riding in the line's vars as words)
+			var why any = refuse("hub.line.flash.no-name-ack")
 			if nerr != nil {
 				why = nerr.Error()
 			} else if nres != nil && nres.Nak != "" {
-				why = "the orb refused it: " + nres.Nak
+				why = refuse("hub.line.flash.orb-refused-name", "nak", nres.Nak)
 			}
-			send("log", "the name \""+req.Name+"\" did not reach the chip ("+why+"); the orb will name it again as soon as it has an address")
+			say(sayFrame("log", "hub.line.flash.name-missed", "name", req.Name, "why", why))
 		}
 	}
 	// A re-flash preserves NVS, so a board that already had a name says it again on
@@ -387,10 +395,21 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if req.Name == "" && bootName != "" && flashedMAC != "" {
 		if s.foldBootName(flashedMAC, bootName) {
 			s.saveState()
-			send("log", "the orb introduced itself as \""+bootName+"\" — the card now says so")
+			say(sayFrame("log", "hub.line.flash.introduced-itself", "name", bootName))
 		}
 	}
-	send("done", "flash complete - orb rebooting into the new firmware")
+	say(sayFrame("done", "hub.line.flash.complete"))
+}
+
+// portErrFrame is a stream's error frame for err: a coded refusal (the cable's claim, the
+// plan) carries its code and vars beside the English, so the page draws it through the
+// words; any other error (the port lock's, the flasher's) is that layer's own text.
+func portErrFrame(err error) map[string]any {
+	var r *hubRefusal
+	if errors.As(err, &r) {
+		return map[string]any{"error": r.Error(), "code": r.Code, "vars": r.Vars}
+	}
+	return map[string]any{"error": err.Error()}
 }
 
 // flashReason words the identity record a flash leaves behind, in the voice of the
@@ -399,12 +418,12 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 // card says what it thinks is running and why it thinks so.
 func flashReason(b *firmware.Bundle) string {
 	if b == nil {
-		return "flashed by this hub"
+		return hubSay("hub.line.flash.flashed-by-this-hub")
 	}
 	if b.Foreign {
-		return "flashed by this hub with an image that is not gorb-os (" + b.Project + ")"
+		return hubSay("hub.line.flash.flashed-foreign", "project", b.Project)
 	}
-	return "flashed by this hub"
+	return hubSay("hub.line.flash.flashed-by-this-hub")
 }
 
 // planFor resolves the flash manifest for a mode out of the selected firmware
@@ -419,7 +438,7 @@ func flashReason(b *firmware.Bundle) string {
 func (s *Server) planFor(mode string) (*firmware.Bundle, esprom.FlashPlan, error) {
 	b := s.firmwareBundle()
 	if b == nil {
-		return nil, esprom.FlashPlan{}, fmt.Errorf("no firmware loaded - restart the hub, or pick a firmware file on the Onboard card")
+		return nil, esprom.FlashPlan{}, refuse("hub.refuse.no-firmware-loaded")
 	}
 	// Always the full manifest. A partial write is the thing that leaves an orb
 	// bricked-looking, and an end user has no way to know which half they asked

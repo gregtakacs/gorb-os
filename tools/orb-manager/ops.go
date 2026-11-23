@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"sort"
@@ -136,7 +135,7 @@ func (r *opRegistry) startSweep(parent context.Context, port string, kind opKind
 
 func (r *opRegistry) claim(parent context.Context, port string, kind opKind, budget time.Duration, background bool) (*op, context.Context, error) {
 	if port == "" {
-		return nil, nil, fmt.Errorf("no serial port named")
+		return nil, nil, refuse("hub.refuse.no-serial-port-named")
 	}
 	key := orbbind.CanonicalPortPath(port)
 	preemptBy := time.Now().Add(preemptWait)
@@ -165,8 +164,8 @@ func (r *opRegistry) claim(parent context.Context, port string, kind opKind, bud
 		}
 		evict := kind.writesFlash() && live.yields() && time.Now().Before(preemptBy)
 		if !evict {
-			err := fmt.Errorf("port %s is busy: %s running since %s - cancel it or wait it out",
-				key, live.Kind, live.Started.Format("15:04:05"))
+			err := refuse("hub.refuse.port-busy", "port", key, "kind", string(live.Kind),
+				"since", live.Started.Format("15:04:05"))
 			r.mu.Unlock()
 			return nil, nil, err
 		}
@@ -333,7 +332,7 @@ func (r *opRegistry) waitWhere(ctx context.Context, pred func(*op) bool) error {
 // running" about nothing in particular.
 func (s *Server) handleOps(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	type opView struct {
@@ -363,19 +362,19 @@ func (s *Server) handleOps(w http.ResponseWriter, r *http.Request) {
 // arrives. The caller learns the outcome from the flash stream's own final event.
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
 		Port string `json:"port"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Port == "" {
-		s.jsonErr(w, "no serial port named")
+		s.jsonErrOf(w, refuse("hub.refuse.no-serial-port-named"))
 		return
 	}
 	o, ok := s.ops.cancel(req.Port)
 	if !ok {
-		s.jsonErr(w, fmt.Sprintf("nothing is running on %s", orbbind.CanonicalPortPath(req.Port)))
+		s.jsonErrOf(w, refuse("hub.refuse.nothing-running-on-port", "port", orbbind.CanonicalPortPath(req.Port)))
 		return
 	}
 	log.Printf("orb-manager: cancel requested for %s (%s)", o.Port, o.Kind)

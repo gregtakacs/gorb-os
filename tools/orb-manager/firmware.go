@@ -37,7 +37,7 @@ func (s *Server) adoptFirmware(b *firmware.Bundle) {
 // deep in the flasher.
 func loadFirmwareFile(name string, raw []byte, o firmware.Options) (*firmware.Bundle, error) {
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("%s is empty", name)
+		return nil, refuse("hub.refuse.firmware-file-empty", "name", name)
 	}
 	b, err := firmware.LoadWithOptions(raw, name, o)
 	if err != nil {
@@ -137,23 +137,23 @@ func (s *Server) describeFirmware(*http.Request) (any, error) {
 // decision.
 func (s *Server) handleFirmwareUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, firmware.MaxBytes())
 	if err := r.ParseMultipartForm(firmware.MaxBytes()); err != nil {
-		s.jsonErr(w, "unreadable firmware file: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.firmware-unreadable", "err", err.Error()))
 		return
 	}
 	file, hdr, err := r.FormFile("firmware")
 	if err != nil {
-		s.jsonErr(w, "no firmware file sent")
+		s.jsonErrOf(w, refuse("hub.refuse.no-firmware-file-sent"))
 		return
 	}
 	defer file.Close()
 	raw := make([]byte, hdr.Size)
 	if _, err := io.ReadFull(file, raw); err != nil {
-		s.jsonErr(w, "short read of "+hdr.Filename+": "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.firmware-short-read", "name", hdr.Filename, "err", err.Error()))
 		return
 	}
 	allowForeign := r.FormValue("allow_foreign") == "1"
@@ -171,7 +171,7 @@ func (s *Server) handleFirmwareUpload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	// A probe reports and does not adopt. Everything the modal needs to label its
@@ -202,7 +202,7 @@ func foreignProjectName(err error) string {
 // browsed-in downgrade is always reversible without restarting anything.
 func (s *Server) handleFirmwareReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	b, err := firmware.BuiltIn()

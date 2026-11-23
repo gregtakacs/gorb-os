@@ -43,14 +43,14 @@ import (
 // than as a mysterious timeout eight seconds later.
 func (s *Server) handleOrbAdd(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
 		IP string `json:"ip"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	ip := strings.TrimSpace(req.IP)
@@ -113,7 +113,8 @@ func (s *Server) handleOrbAdd(w http.ResponseWriter, r *http.Request) {
 	row := map[string]any{"ip": ip, "mac": bind, "fw": st.FW, "name": st.Name,
 		"inFleet": known}
 	if badMac != "" {
-		row["note"] = "the device answered as an orb but reported no mac, so it is reachable and unverified"
+		note := refuse("hub.line.update.reported-no-mac") // the English, and its words for a page
+		row["note"], row["code"], row["vars"] = note.Error(), note.Code, note.Vars
 	}
 	s.jsonOK(w, row)
 }
@@ -134,7 +135,7 @@ func plainDialError(err error) string {
 // upload never costs a household its clock.
 func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
@@ -142,7 +143,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		Force bool   `json:"force"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	ip := strings.TrimSpace(req.IP)
@@ -264,7 +265,7 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		// all-or-nothing (esp_ota_end validates, set_boot_partition commits), so
 		// the honest report is "nothing moved" plus the device's own reason.
 		s.updSet(ip, "failed", st.FW, b.Version, 0, int64(len(app)))
-		s.jsonRefuse(w, refuse("hub.refuse.the-orb-refused-the-update", "why", plainDialError(err), "reason", deviceReason(res)), nil)
+		s.jsonRefuse(w, refuse("hub.refuse.the-orb-refused-the-update", "why", plainDialError(err), "reason", deviceReasonWords(res)), nil)
 		return
 	}
 	s.updSet(ip, "staged", st.FW, b.Version, int64(len(app)), int64(len(app)))
@@ -313,14 +314,14 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 	// a board with no cable, or one still booting past the budget, loses
 	// nothing the Wi-Fi probe will not fold moments later.
 	go s.rereadCableAfterUpdate(st.MAC)
-	note := "the orb leaves the wire for one boot and returns with the new stamp"
+	note := refuse("hub.line.update.leaves-the-wire-for-one-boot")
 	if !acked {
-		note = "the reboot's ack died on the wire; the orb answered the follow-up probe already running the new stamp"
+		note = refuse("hub.line.update.the-reboot-ack-died")
 	}
 	s.jsonOK(w, map[string]any{
 		"ip": ip, "mac": st.MAC, "from": st.FW, "to": b.Version,
 		"verdict": string(verdict), "rebooting": true,
-		"note": note,
+		"note": note.Error(), "code": note.Code, "vars": note.Vars,
 	})
 }
 
@@ -415,7 +416,7 @@ func (s *Server) updSent(ip string, sent, total int64) {
 // nothing at all, which is the whole reason this route exists.
 func (s *Server) handleOrbUpdateProgress(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		s.jsonErr(w, "GET only")
+		s.jsonErrOf(w, refuse("hub.http.get-only"))
 		return
 	}
 	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
@@ -458,7 +459,11 @@ func (s *Server) handleOrbUpdateProgress(w http.ResponseWriter, r *http.Request)
 // Every clause lands inside a message that already says nothing changed on the orb;
 // the sentences below do not contradict it: each names a refusal that left the
 // running image where it was.
-func deviceReason(body json.RawMessage) string {
+func deviceReason(body json.RawMessage) string { return fmt.Sprint(deviceReasonWords(body)) }
+
+// deviceReasonWords is deviceReason as the hub's words: "" for a body with no reason, else the
+// clause as a sentence (a *hubRefusal) the refusal carries in its vars, so the page draws it.
+func deviceReasonWords(body json.RawMessage) any {
 	if len(body) == 0 {
 		return ""
 	}
@@ -472,6 +477,13 @@ func deviceReason(body json.RawMessage) string {
 	if json.Unmarshal(body, &j) != nil || j.Error == "" {
 		return ""
 	}
+	// the orb's own detail, or the hub's word that it gave none
+	detail := func() any {
+		if j.Detail == "" {
+			return refuse("hub.refuse.update-why-no-reason")
+		}
+		return j.Detail
+	}
 	switch j.Error {
 	case "too large":
 		// Layout E (docs/specs/layout-e-design.md §4b): the image is bigger than the orb's
@@ -479,44 +491,33 @@ func deviceReason(body json.RawMessage) string {
 		// Wi-Fi, so an orb cabled before v1.9.0 keeps 2.75 MB slots until one cable install.
 		// Firmware since Layout E says so itself; an older one answers only the slot's size.
 		if j.Detail != "" {
-			return " — " + j.Detail
+			return refuse("hub.refuse.update-why-detail", "detail", j.Detail)
 		}
-		slot := "smaller than this firmware"
+		var slot any = refuse("hub.refuse.update-why-slot-smaller")
 		if j.Max > 0 {
-			slot = fmt.Sprintf("%d bytes", j.Max)
+			slot = refuse("hub.refuse.update-why-slot-bytes", "size", j.Max)
 		}
-		return " — this firmware is bigger than the orb's update slot (" + slot + "). An orb set up " +
-			"before v1.9.0 has the smaller slots: install this firmware once over the USB cable " +
-			"(Orb Manager's cable install), and its Wi-Fi, pairings, apps and themes stay"
+		return refuse("hub.refuse.update-why-too-large", "slot", slot)
 	case "same_version":
-		v := j.Version
-		if v == "" {
-			v = "that firmware"
+		var v any = j.Version
+		if j.Version == "" {
+			v = refuse("hub.refuse.update-why-that-firmware")
 		}
-		return " — the orb already runs " + v
+		return refuse("hub.refuse.update-why-same-version", "version", v)
 	case "downgrade_not_confirmed":
-		return " — nobody pressed the knob on the orb within a minute; nothing changed"
+		return refuse("hub.refuse.update-why-downgrade-not-confirmed")
 	case "confirm_busy":
 		if j.Detail != "" { // F18: the orb's own sentence, as the install door shows it
-			return " — the dial refused it: " + j.Detail
+			return refuse("hub.refuse.update-why-the-dial-refused-it", "detail", j.Detail)
 		}
-		return " — the orb is already asking something on its glass; try again"
+		return refuse("hub.refuse.update-why-confirm-busy")
 	case "signature":
-		detail := j.Detail
-		if detail == "" {
-			detail = "the orb gave no reason"
-		}
-		return " — the orb refused the firmware's signature (" + j.Verdict + "): " + detail +
-			". Over Wi-Fi an orb takes only a release signed with the release key; the USB cable can flash anything."
+		return refuse("hub.refuse.update-why-signature", "verdict", j.Verdict, "detail", detail())
 	case "not_an_image":
-		detail := j.Detail
-		if detail == "" {
-			detail = "the orb gave no reason"
-		}
-		return " — the orb says this is not a firmware image: " + detail
+		return refuse("hub.refuse.update-why-not-an-image", "detail", detail())
 	}
 	if j.Detail != "" {
-		return " (" + j.Error + ": " + j.Detail + ")"
+		return refuse("hub.refuse.update-why-device-code-detail", "error", j.Error, "detail", j.Detail)
 	}
-	return " (" + j.Error + ")"
+	return refuse("hub.refuse.update-why-device-code", "error", j.Error)
 }

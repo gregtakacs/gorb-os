@@ -24,7 +24,6 @@ same table: two ends of one mapping that refuse differently are two mappings.
     python3 tools/host_clock3_test.py --mutations   # and the C mutants
 """
 import atexit
-import json
 import os
 import re
 import shutil
@@ -1360,10 +1359,6 @@ def label_panel_faults(sec, out):
 SHELF_THEMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orb-manager", "themes")
 
 
-# the shelf's vendored default themes (tools/orb-manager/themes/vendored.json): baked elsewhere
-VENDORED_THEMES = frozenset(r["file"] for r in json.load(open(os.path.join(SHELF_THEMES, "vendored.json")))["themes"])
-
-
 def shelf_label_battery(exe):
     """The shelf's themes as each app's reader opens them (its slug): every clear label ships
     the empty frame and is flagged, every drawn one ships whole (label_panel_faults)."""
@@ -1379,15 +1374,7 @@ def shelf_label_battery(exe):
         if rc:
             continue
         bad = label_panel_faults(sec, out)
-        if name in VENDORED_THEMES:
-            # built in gregtakacs/orb-apps, not here: its bake is that repo's to change (the
-            # clear-panel bakers are ported there, shelf-clear-panels' cb6bedb7); until it is
-            # re-vendored, a full panel is reported, and the reader must still load it whole
-            if bad:
-                print("  NOTE shelf %s (vendored): %d clear label(s) still ship a full panel; "
-                      "re-bake it in orb-apps" % (name, len(bad)))
-        else:
-            ck(not bad, "shelf %s: %s" % (name, "; ".join(bad)))
+        ck(not bad, "shelf %s: %s" % (name, "; ".join(bad)))
         seen += 1
     ck(seen >= 5, "the shelf battery read %d themes, not the five defaults" % seen)
     print("  shelf: %d themes, each through its app's reader, labels checked for clear panels" % seen)

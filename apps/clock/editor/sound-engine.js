@@ -388,6 +388,19 @@
   }
   function pair(a, b) { return function (i) { return (i % 2 === 0 ? a : b)(); }; }
   function B(modes, decay, clicks, dur, th, tg, vr) { return function () { return beat(modes, decay, clicks, dur, th || 0, tg || 0, vr); }; }
+  /* a quartz step with its case and room: the motor's click (beat), a low-Q case body ringing
+   * ~45 ms at bodyHz (±1% per beat), then a short room tail. clicks defaults to the motor's
+   * step and rebound; g scales the whole beat (a weak step of an alternating pair). */
+  function Q(modes, decay, vr, bodyHz, bodyGain, tail, wet, clicks, g) {
+    return function () {
+      var x = beat(modes, decay, clicks || QUARTZ_CLICKS, 0.1, 0, 0, vr);
+      var b = tick(0.1, [[bodyHz * (1 + 0.01 * R.n()), 6, 1.0]], 0.6, 45);
+      var px = peak(x) || 1, pb = peak(b) || 1, y = Z(Math.max(x.length, b.length));
+      for (var i = 0; i < y.length; i++) y[i] = (x[i] || 0) + (b[i] || 0) * bodyGain * px / pb;
+      y = reverb(y, tail, wet);
+      return g === undefined ? y : scale(y, g);
+    };
+  }
   function buzz(f) {
     var n = len(0.035), out = Z(n);
     for (var i = 0; i < n; i++) {
@@ -433,11 +446,14 @@
      * short and very even (the recording: 86% of its energy at 2–4 kHz, -20 dB inside ~7 ms).
      * battery_medium: a louder wall clock whose steps alternate strong and weak, the strong one
      * with a ~850 Hz case thunk, the weak one a brighter click about 7 dB down. */
-    battery: ['Battery clock', pair(B([[2480, 28, 1.0], [3060, 24, 0.55], [640, 6, 0.22]], 5, QUARTZ_CLICKS, 0.03, 0, 0, 0.1),
-                                    B([[2420, 28, 1.0], [2980, 24, 0.5], [620, 6, 0.25]], 8, QUARTZ_CLICKS, 0.04, 0, 0, 0.1)), 0, 0.05, 0.2],
+    /* The recordings' depth is their case and room: their tails fall to silence over ~70-120 ms
+     * where a bare click stops inside 20 ms. quartz() adds a low-Q case body that rings longer
+     * than the click and a short room tail (the engine's reverb), both seeded per beat. */
+    battery: ['Battery clock', pair(Q([[2480, 28, 1.0], [3060, 24, 0.55], [640, 6, 0.22]], 5, 0.1, 700, 0.18, 0.12, 0.3),
+                                    Q([[2420, 28, 1.0], [2980, 24, 0.5], [620, 6, 0.25]], 8, 0.1, 660, 0.2, 0.12, 0.3)), 0, 0.05, 0.2],
     battery_medium: ['Medium battery clock', pair(
-      B([[860, 9, 0.5], [1650, 12, 0.8], [3250, 18, 1.0], [4600, 22, 0.3], [5400, 22, 0.25]], 14, [[0, 0.45, 0.5], [1.6, 1.0, 0.7]], 0.06, 850, 0.06, 0.6),
-      function () { return scale(beat([[3300, 20, 1.0], [5000, 24, 0.4], [1700, 12, 0.5], [900, 8, 0.4]], 10, [[0, 1.0, 0.5]], 0.05, 0, 0, 0.6), 0.42); }),
+      Q([[860, 9, 0.5], [1650, 12, 0.8], [3250, 18, 1.0], [4600, 22, 0.3], [5400, 22, 0.25]], 14, 0.6, 840, 0.5, 0.14, 0.35, [[0, 0.45, 0.5], [1.6, 1.0, 0.7]]),
+      Q([[3300, 20, 1.0], [5000, 24, 0.4], [1700, 12, 0.5], [900, 8, 0.4]], 10, 0.6, 900, 0.35, 0.12, 0.3, [[0, 1.0, 0.5]], 0.42)),
       0, 0.1, 0.6],
     tourbillon: ['Tourbillon', function (i, nb) {
       var sw = 1 + 0.03 * Math.sin(TAU * i / nb);

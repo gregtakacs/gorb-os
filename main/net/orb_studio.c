@@ -353,16 +353,26 @@ static bool dl_sink(const char *buf, size_t len, void *ctx)
     return true;
 }
 
+static void dl_release(void)
+{
+    orb_net_copy_quiet(false);
+    orb_net_bulk_give();
+}
+
+/* The scratch deleted (nothing of it can be listed or loaded), the lane and the arc given back. */
 static void dl_cancel(dl_ctx_t *d)
 {
     if (d->tup) orb_theme_upload_cancel(&d->tup);
     if (d->aup) orb_app_upload_cancel(&d->aup);
+    dl_release();
 }
 
 /* GET path into the store door's or the app door's scratch, hashed as it lands. DL_OK: the
- * whole file came and its hash is sha_hex, and the scratch is still open (the caller files
- * it); anything else: the scratch is gone and nothing was filed. The bulk lane and the copy
- * arc are the caller's. */
+ * whole file came and its hash is sha_hex, and the scratch is still open (the caller files it,
+ * then gives back the bulk lane and the copy arc with dl_release); anything else: the scratch is
+ * gone, nothing was filed, and the lane and the arc are already given back. Each try holds the
+ * lane (one body on the card at a time, the LAN doors' rule) and the arc only for its own
+ * transfer: a Retry-After wait never freezes the dial or shuts the LAN doors. */
 static int download(const char *path, uint32_t size, const char *sha_hex, bool theme, dl_ctx_t *d,
                     const char **why)
 {
@@ -372,11 +382,17 @@ static int download(const char *path, uint32_t size, const char *sha_hex, bool t
         d->h = s_cli;
         d->theme = theme;
         orb_studio_dl_begin(&d->dl, size);
+        if (!orb_net_bulk_take(5000)) {
+            *why = "the card is taken by an upload";
+            return DL_CARD;
+        }
         const esp_err_t be = theme ? orb_theme_upload_begin(&d->tup) : orb_app_upload_begin(&d->aup);
         if (be != ESP_OK) {
+            orb_net_bulk_give();
             *why = be == ESP_ERR_NOT_FOUND ? "there is no card in the orb" : "the card is busy";
             return DL_CARD;
         }
+        orb_net_copy_quiet(true);
         mbedtls_sha256_init(&s_sha);
         mbedtls_sha256_starts(&s_sha, 0);
         if (!session_on()) { mbedtls_sha256_free(&s_sha); dl_cancel(d); return DL_END; }
@@ -455,19 +471,12 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
         delivered(dv, "not enough room on the card");
         return session_on();
     }
-    if (!orb_net_bulk_take(5000)) {
-        ESP_LOGI(TAG, "delivery %s: the card is taken by an upload; at the next poll", dv->id);
-        return true;
-    }
     char path[sizeof P_DELIVERY + ORB_STUDIO_ID_MAX];
     snprintf(path, sizeof path, "%s%s", P_DELIVERY, dv->id);
-    orb_net_copy_quiet(true);
     dl_ctx_t d;
     const char *why = NULL;
     const int got = download(path, dv->size, dv->sha256, true, &d, &why);
     if (got != DL_OK) {
-        orb_net_copy_quiet(false);
-        orb_net_bulk_give();
         if (got == DL_END) return false;
         if (got == DL_GONE) {                       /* not ours any more: nothing to report */
             lock();
@@ -496,8 +505,7 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
     const char *door = NULL;
     char committed[ORB_THEME_HANDLE_MAX + 1] = "";
     const esp_err_t ee = orb_theme_upload_end(&d.tup, dv->overwrite, &door, committed);
-    orb_net_copy_quiet(false);
-    orb_net_bulk_give();
+    dl_release();
     if (ee == ORB_THEME_UPLOAD_E_DUP) {
         delivered(dv, "a different theme with that name is already on this orb");
         return session_on();
@@ -541,23 +549,19 @@ static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
     snprintf(path, sizeof path, "%s%s", P_APP, a->id);
     const char *why = NULL;
     bool ok = false;
-    if (!orb_net_bulk_take(5000)) {
-        why = "the card is taken by an upload";
-    } else {
-        orb_net_copy_quiet(true);
+    {
         dl_ctx_t d;
         const int got = download(path, a->size, a->sha256, false, &d, &why);
-        if (got == DL_END) { orb_net_copy_quiet(false); orb_net_bulk_give(); return false; }
+        if (got == DL_END) return false;
         if (got == DL_GONE) why = "the site no longer offers this update";
         if (got == DL_OK) {
             /* The newer file replaces the card's copy of the same app (overwrite: a site update
              * is always newer, ruling 56); then the installer, K1-3's signature check and all. */
             const char *door = NULL;
             const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
+            dl_release();
             if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : "not a valid app file";
         }
-        orb_net_copy_quiet(false);
-        orb_net_bulk_give();
         if (!why) {
             input_router_page_activity(NULL, false);
             const esp_err_t pe = orb_app_install_post(a->slug, true, NULL, 0);

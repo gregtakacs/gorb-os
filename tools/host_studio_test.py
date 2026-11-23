@@ -785,8 +785,16 @@ def lint_checks(files):
     ck("F2 an unknown kind or a full card fails without a fetch",
        td.find("this orb can't take that kind of delivery") < td.find("download(") and
        td.find("not enough room on the card") < td.find("download("))
-    ck("F2 the download holds the bulk lane the LAN doors take",
-       td.find("orb_net_bulk_take(") < td.find("download(") and td.count("orb_net_bulk_give()") >= 2)
+    dc = fn_body(glue, "static void dl_cancel(dl_ctx_t *d)")
+    ck("F2 each try holds the bulk lane the LAN doors take, and gives it back on every road",
+       dlb.find("orb_net_bulk_take(") < dlb.find("orb_theme_upload_begin(") < dlb.find("orb_net_copy_quiet(true)") and
+       re.search(r"if \(be != ESP_OK\) \{\s*orb_net_bulk_give\(\);", dlb) is not None and
+       "dl_release();" in dc and
+       re.search(r"orb_theme_upload_end\(&d\.tup, dv->overwrite, &door, committed\);\s*dl_release\(\);", td) is not None and
+       re.search(r"orb_app_upload_end\(&d\.aup, true, &door\);\s*dl_release\(\);", fn_body(glue, "static bool update_app(")) is not None and
+       glue.count("orb_net_bulk_take(") == 1)
+    ck("F2 a Retry-After wait holds neither the lane nor the arc",
+       re.search(r"if \(v != ORB_STUDIO_V_ANSWER\) dl_cancel\(d\);[\s\S]{0,200}if \(nap\(wait\)\) continue;", dlb) is not None)
     ck("store door: the delivery ceiling passed is the store door's own",
        "orb_studio_core_work(s_resp, s_resp_n, s_resp_over, ORB_THEME_UPLOAD_MAX, &s_work)" in glue and
        "#define ORB_THEME_UPLOAD_MAX  (0x00800000u + 0x20000u)" in theme_h)
@@ -927,6 +935,7 @@ MUTANTS = [
     ("a refusal's body on the card", G, "    if (!d->is200) {                     /* a refusal's body never reaches the card */",
      "    if (false) {                     /* a refusal's body never reaches the card */"),
     ("a damaged download kept", G, "        if (*why) { dl_cancel(d); return DL_DAMAGED; }", "        if (*why) { return DL_DAMAGED; }"),
+    ("the lane kept after a refused download", G, "    if (d->aup) orb_app_upload_cancel(&d->aup);\n    dl_release();", "    if (d->aup) orb_app_upload_cancel(&d->aup);"),
     ("filed before the hash", G, "*why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);", "*why = NULL;"),
     ("401 does not unlink", G, "    s_pend_unlink = true;\n", ""),
     ("a failed step leaves the step showing", G, "const bool last = !ok || x == n;", "const bool last = x == n;"),

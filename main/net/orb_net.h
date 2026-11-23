@@ -274,3 +274,12 @@ bool orb_net_card_on_glass(void);
  *  the address the phone opened. The mDNS name still answers orb_mdns_hostname(), and
  *  the host check still checks it. A static buffer, as that one is. */
 const char *orb_net_page_url(void);
+
+/* ---- O3: what Studio Mode (main/net/orb_studio.c) borrows from the doors --------------------
+ * A delivery or an app update downloaded from the site lands on the card through the store
+ * door's own calls, so it takes the same bulk lane the LAN upload doors take (one body on the
+ * card at a time: the LAN door answers 409 "an upload is already in progress" meanwhile) and
+ * shows the same copy arc. Any task but httpd's. */
+bool orb_net_bulk_take(uint32_t wait_ms);
+void orb_net_bulk_give(void);
+void orb_net_copy_quiet(bool on);

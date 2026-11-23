@@ -33,6 +33,7 @@
 #include "orb_sigstore.h"   /* K1-2: the downgrade log printed once at boot */
 #include "orb_carousel.h"
 #include "orb_dev_badge.h"  /* K1-4: the DEV pill, created once at boot under the flag */
+#include "orb_link_badge.h" /* O3: Studio Mode's link mark */
 #include "knob.h"
 #include "orb_strip.h"
 #include "input_router.h"
@@ -438,6 +439,9 @@ void app_main(void)
      * an ESP_ERROR_CHECK: a dial that cannot paint a badge must still boot. */
     if (orb_sigstore_devmode())
         (void)orb_dev_badge_init();
+    /* O3: Studio Mode's link mark, hidden until a session is up (its own timer shows it). */
+    if (orb_link_badge_init() != ESP_OK)
+        ESP_LOGW("linkbadge", "no link mark on the glass this boot");
 
     /* Rotary knob: GPIO edge ISRs feed the detent + press streams. */
     ESP_ERROR_CHECK(knob_init());

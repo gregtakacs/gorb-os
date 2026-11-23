@@ -1,0 +1,993 @@
+#!/usr/bin/env python3
+"""host_studio_test.py — Studio Mode, the site's delivery road to the orb (O3), on host gcc.
+
+main/net/orb_studio_core.c is every decision Studio Mode makes: the judgement of each answer
+(a status, Retry-After, the failure run), the session, work and check-in answers read as one
+bounded JSON object, the session's state machine (the 15 s poll and its jitter, the 15-minute
+idle timer, how a session ends), a download's length and hash verdict, the bodies the orb
+sends and the check-in's schedule. It is pure C with the clock and the randomness passed in, so
+it is compiled VERBATIM here beside main/app/orb_json.c and a harness that drives the firmware
+hostile cases F1-F7 of orb-os-net docs/specs/o3-delivery-design.md §10 — no radio, no site.
+
+The lints then pin what a host build cannot see: no call without the link; the token never
+reaches a log, a print or a LAN answer; nothing is filed on the card before the hash matched;
+the update run stops at its first failure and installs through the installer's own signature
+check; the 401 erase runs on the radio task; the menu's telemetry needs a hand. --mutations
+proves the checks bite.
+
+Run:  python3 tools/host_studio_test.py              (rc 0 = pass)
+      python3 tools/host_studio_test.py --mutations  (also prove the checks bite)
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+NET = os.path.join(ROOT, "main", "net")
+CORE = os.path.join(NET, "orb_studio_core.c")
+JSON_C = os.path.join(ROOT, "main", "app", "orb_json.c")
+
+RAN = [0]                                 # checks run, for the summary line
+QUIET = False                             # a mutant's sanitizer report is its death, not news
+THEME_MAX = 0x00800000 + 0x20000          # ORB_THEME_UPLOAD_MAX (orb_theme.h), pinned below
+APP_MAX = 3000000
+
+HARNESS = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "orb_studio_core.h"
+
+static orb_studio_sm_t sm;
+
+static int unhexb(const char *h, char *out, size_t cap)
+{
+    size_t n = strlen(h);
+    if (n == 1 && h[0] == '-') { out[0] = 0; return 0; }
+    if (n % 2 || n / 2 + 1 > cap) return -1;
+    for (size_t i = 0; i < n / 2; i++) { unsigned v; if (sscanf(h + 2 * i, "%2x", &v) != 1) return -1; out[i] = (char)v; }
+    out[n / 2] = 0;
+    return (int)(n / 2);
+}
+
+/* "k=v" lines, for the body builders */
+static char kv_buf[16384];
+static const char *kv(const char *k)
+{
+    size_t kl = strlen(k);
+    for (char *p = kv_buf; p && *p; ) {
+        char *nl = strchr(p, '\n');
+        if (!strncmp(p, k, kl) && p[kl] == '=') {
+            static char v[8][4096]; static int vi;
+            char *o = v[vi++ & 7];
+            size_t n = nl ? (size_t)(nl - p - kl - 1) : strlen(p + kl + 1);
+            memcpy(o, p + kl + 1, n); o[n] = 0;
+            return o;
+        }
+        p = nl ? nl + 1 : NULL;
+    }
+    return NULL;
+}
+static long kvn(const char *k, long d) { const char *v = kv(k); return v ? strtol(v, NULL, 10) : d; }
+
+static orb_studio_app_t   apps[64];
+static char               app_s[64][128], app_v[64][128];
+static orb_studio_theme_t themes[80];
+static char               theme_s[80][128];
+static orb_studio_app_upd_t decl[40];
+
+/* "slug=ver;slug=ver" */
+static int parse_apps(const char *s, orb_studio_app_t *out, int max)
+{
+    int n = 0;
+    while (s && *s && n < max) {
+        const char *e = strchr(s, ';'); size_t len = e ? (size_t)(e - s) : strlen(s);
+        char item[128]; if (len >= sizeof item) len = sizeof item - 1;
+        memcpy(item, s, len); item[len] = 0;
+        char *eq = strchr(item, '=');
+        if (eq) { *eq = 0; snprintf(app_s[n], 128, "%s", item); snprintf(app_v[n], 128, "%s", eq + 1);
+                  out[n].slug = app_s[n]; out[n].version = app_v[n]; n++; }
+        s = e ? e + 1 : NULL;
+    }
+    return n;
+}
+
+static int parse_holds(orb_studio_holds_t *h)
+{
+    if (!kv("holds_fw")) return 0;
+    memset(h, 0, sizeof *h);
+    h->firmware = kv("holds_fw");
+    h->apps = apps; h->n_apps = parse_apps(kv("holds_apps"), apps, 64);
+    h->themes = themes;
+    const char *s = kv("holds_themes"); int n = 0;
+    while (s && *s && n < 80) {
+        const char *e = strchr(s, ';'); size_t len = e ? (size_t)(e - s) : strlen(s);
+        char item[128]; if (len >= sizeof item) len = sizeof item - 1;
+        memcpy(item, s, len); item[len] = 0;
+        char *eq = strchr(item, '=');
+        if (eq) { *eq = 0; snprintf(theme_s[n], 128, "%s", item); themes[n].id = theme_s[n];
+                  themes[n].serial = (uint32_t)strtoul(eq + 1, NULL, 10); n++; }
+        s = e ? e + 1 : NULL;
+    }
+    h->n_themes = n;
+    h->free_kb = (uint32_t)strtoul(kv("holds_free") ? kv("holds_free") : "0", NULL, 10);
+    return 1;
+}
+
+static void print_upd(int r, const orb_studio_updates_t *u)
+{
+    printf("UPD %d %d %d %s %d", r, u->fw, u->fw_cable, u->fw ? u->fw_version : "", u->n);
+    for (int i = 0; i < u->n; i++)
+        printf(" %s,%s,%s,%u,%s", u->a[i].slug, u->a[i].version, u->a[i].id[0] ? u->a[i].id : "-",
+               u->a[i].size, u->a[i].sha256[0] ? u->a[i].sha256 : "-");
+    printf("\n");
+}
+
+int main(void)
+{
+    static char ln[65536];
+    static char body[20000];
+    static char out[20000];
+    orb_studio_sm_init(&sm);
+    while (fgets(ln, sizeof ln, stdin)) {
+        ln[strcspn(ln, "\n")] = 0;
+        char op = ln[0];
+        const char *a = ln + (ln[0] && ln[1] ? 2 : 1);
+        long long now = 0; unsigned rnd = 0;
+        if (op == 'I') { orb_studio_sm_init(&sm); puts("INIT"); }
+        else if (op == 'S') { int ask; sscanf(a, "%lld %d", &now, &ask);
+            const bool r = orb_studio_sm_start(&sm, ask, now);
+            printf("START %d %d %d\n", r, sm.state, sm.ask); }
+        else if (op == 'P') { sscanf(a, "%lld %u", &now, &rnd); orb_studio_sm_opened(&sm, now, rnd);
+            printf("OPENED %d %lld\n", sm.state, (long long)sm.next_us); }
+        else if (op == 'Q') { sscanf(a, "%lld %u", &now, &rnd); orb_studio_sm_polled(&sm, now, rnd);
+            printf("POLLED %d %lld\n", sm.state, (long long)sm.next_us); }
+        else if (op == 'D') { sscanf(a, "%lld", &now); orb_studio_sm_delivery(&sm, now); puts("DELIV"); }
+        else if (op == 'Z') { sscanf(a, "%lld", &now); orb_studio_sm_pause(&sm, now); printf("PAUSE %d\n", sm.updating); }
+        else if (op == 'Y') { sscanf(a, "%lld", &now); orb_studio_sm_resume(&sm, now); printf("RESUME %d\n", sm.updating); }
+        else if (op == 'X') { sscanf(a, "%lld", &now); const bool r = orb_studio_sm_expire(&sm, now);
+            printf("EXPIRE %d %d %d\n", r, sm.state, sm.why); }
+        else if (op == 'L') { sscanf(a, "%lld", &now); printf("LEFT %d\n", orb_studio_sm_left_s(&sm, now)); }
+        else if (op == 'W') { sscanf(a, "%lld", &now); printf("WAIT %u\n", orb_studio_sm_wait_ms(&sm, now)); }
+        else if (op == 'T') { int why; sscanf(a, "%d", &why); orb_studio_sm_stop(&sm, why);
+            printf("STOP %d %d\n", sm.state, sm.why); }
+        else if (op == 'J') { int ok, st; unsigned ra; sscanf(a, "%d %d %u %u", &ok, &st, &ra, &rnd);
+            uint32_t w = 99;
+            const int v = orb_studio_core_judge(&sm, ok, st, ra, rnd, &w);
+            printf("JUDGE %d %u %d %d %d\n", v, w, sm.state, sm.why, sm.fails); }
+        else if (op == 'R') { unsigned ra; sscanf(a, "%u %u", &ra, &rnd); printf("RETRY %u\n", orb_studio_core_retry_ms(ra, rnd)); }
+        else if (op == 'K') { char id[200]; if (unhexb(a, id, sizeof id) < 0) { puts("BAD"); continue; }
+            printf("BROKE %d\n", orb_studio_core_fetch_broke(&sm, id)); }
+        else if (op == 'k') { char id[200]; if (unhexb(a, id, sizeof id) < 0) { puts("BAD"); continue; }
+            orb_studio_core_fetch_done(&sm, id); puts("DONE"); }
+        else if (op == 'A') {                 /* A <w|s|c> <over> <max> <hex body> */
+            char kind; int over; unsigned max; char hx[sizeof ln];
+            if (sscanf(a, "%c %d %u %s", &kind, &over, &max, hx) != 4) { puts("BAD"); continue; }
+            const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            if (kind == 'w') {
+                orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
+                const int r = orb_studio_core_work(body, (size_t)n, over, max, &w);
+                printf("WORK %d %d", r, w.n);
+                for (int i = 0; i < w.n && i < ORB_STUDIO_DELIV_MAX; i++)
+                    printf(" %s,%s,%u,%s,%d,%d", w.d[i].id, w.d[i].kind, w.d[i].size, w.d[i].sha256,
+                           w.d[i].overwrite, w.d[i].takeable);
+                printf("\n");
+            } else {
+                orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+                const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, over, max, &u)
+                                          : orb_studio_core_checkin(body, (size_t)n, over, &u);
+                print_upd(r, &u);
+            }
+        }
+        else if (op == 'N') {                 /* N <cap> <hex session body>: the prompt and the notice */
+            unsigned cap; char hx[sizeof ln];
+            if (sscanf(a, "%u %s", &cap, hx) != 2) { puts("BAD"); continue; }
+            const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            orb_studio_updates_t u;
+            orb_studio_core_session(body, (size_t)n, false, 3000000, &u);
+            char p[400], q[400];
+            orb_studio_core_prompt(&u, p, cap);
+            orb_studio_core_notice(&u, q, cap);
+            printf("TEXT %s|%s\n", p, q);
+        }
+        else if (op == 'V') {                 /* V <want> <declared> <feeds,> <digest hex> <sha hex> */
+            unsigned want; long long decl_len; char feeds[512], dg[80], sh[200];
+            if (sscanf(a, "%u %lld %511s %79s %199s", &want, &decl_len, feeds, dg, sh) != 5) { puts("BAD"); continue; }
+            orb_studio_dl_t dl; orb_studio_dl_begin(&dl, want);
+            int dok = orb_studio_dl_declared(&dl, decl_len);
+            char fr[600] = ""; size_t fl = 0;
+            for (char *t = strtok(feeds, ","); t; t = strtok(NULL, ","))
+                if (strcmp(t, "-")) fl += (size_t)snprintf(fr + fl, sizeof fr - fl, "%d", orb_studio_dl_feed(&dl, strtoul(t, NULL, 10)));
+            uint8_t d[32]; char tmp[80];
+            if (unhexb(dg, tmp, sizeof tmp) != 32) { puts("BAD"); continue; }
+            memcpy(d, tmp, 32);
+            const char *v = orb_studio_dl_verdict(&dl, d, strcmp(sh, "-") ? sh : "");
+            printf("DL %d %s %u %d %s\n", dok, fr[0] ? fr : "-", dl.got, dl.over, v ? v : "OK");
+        }
+        else if (op == 'B' || op == 'E' || op == 'C') {   /* <hex of k=v lines> */
+            if (unhexb(a, kv_buf, sizeof kv_buf) < 0) { puts("BAD"); continue; }
+            const size_t cap = (size_t)kvn("cap", 4096);
+            orb_studio_holds_t h; const int hh = parse_holds(&h);
+            int r;
+            if (op == 'B') r = orb_studio_core_session_body(out, cap, hh ? &h : NULL, kvn("ask", 0));
+            else if (op == 'C') {
+                orb_studio_telemetry_t t = { kvn("tel", 0), (uint32_t)kvn("up", 0), (uint32_t)kvn("resets", 0),
+                                             kv("last"), (uint32_t)kvn("heap", 0) };
+                r = orb_studio_core_checkin_body(out, cap, hh ? &h : NULL, &t);
+            } else {
+                orb_studio_report_t rp; memset(&rp, 0, sizeof rp);
+                rp.dl_id = kv("dl_id"); rp.dl_ok = kvn("dl_ok", 0); rp.dl_sentence = kv("dl_sentence");
+                rp.app_slug = kv("app_slug"); rp.app_version = kv("app_version"); rp.app_ok = kvn("app_ok", 0);
+                rp.app_sentence = kv("app_sentence");
+                rp.has_step = kvn("has_step", 0); rp.step_x = (int)kvn("step_x", 0); rp.step_n = (int)kvn("step_n", 0);
+                rp.has_declined = kvn("has_declined", 0); rp.declined_fw = kv("declined_fw");
+                if (kv("declined")) {
+                    orb_studio_app_t tmp[40]; const int dn = parse_apps(kv("declined"), tmp, 40);
+                    for (int i = 0; i < dn; i++) { memset(&decl[i], 0, sizeof decl[i]);
+                        snprintf(decl[i].slug, sizeof decl[i].slug, "%s", tmp[i].slug);
+                        snprintf(decl[i].version, sizeof decl[i].version, "%s", tmp[i].version); }
+                    rp.declined_apps = decl; rp.n_declined = dn;
+                }
+                rp.holds = hh ? &h : NULL;
+                r = orb_studio_core_report_body(out, cap, &rp);
+            }
+            if (r < 0) puts("BODY -1"); else printf("BODY %d %s\n", r, out);
+        }
+        else if (op == 'F') { int which; sscanf(a, "%d %lld %u", &which, &now, &rnd);
+            printf("SCHED %lld\n", (long long)(which == 1 ? orb_studio_core_checkin_first(now, rnd)
+                                                          : orb_studio_core_checkin_next(now, rnd))); }
+        else if (op == 'G') { char s[300]; if (unhexb(a, s + 1, sizeof s - 1) < 0) { puts("BAD"); continue; }
+            printf("GRAM %d %d %d %d\n", orb_studio_id_ok(s + 1), orb_studio_slug_ok(s + 1),
+                   orb_studio_version_ok(s + 1), orb_studio_theme_id_ok(s + 1)); }
+        else puts("BAD");
+        fflush(stdout);
+    }
+    return 0;
+}
+"""
+
+
+def build(core_src=None, strict=True):
+    """Compile the core (or a mutated copy) + orb_json + the harness; the binary's path.
+    A mutant builds without -Werror, so it is judged by what it does, not by a warning."""
+    d = tempfile.mkdtemp(prefix="studio-")
+    core = os.path.join(d, "orb_studio_core.c")
+    with open(core, "w") as f:
+        f.write(core_src if core_src is not None else open(CORE).read())
+    h = os.path.join(d, "harness.c")
+    with open(h, "w") as f:
+        f.write(HARNESS)
+    exe = os.path.join(d, "studio")
+    cmd = ["gcc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra"] + (["-Werror"] if strict else []) + [
+        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", NET,
+        "-I", os.path.join(ROOT, "main", "app"), "-o", exe, h, core, JSON_C]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("COMPILE failed:\n" + r.stderr[-3000:])
+    return exe
+
+
+class Studio:
+    def __init__(self, exe):
+        self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  stderr=subprocess.DEVNULL if QUIET else None)
+
+    def op(self, line):
+        self.p.stdin.write(line + "\n")
+        self.p.stdin.flush()
+        out = self.p.stdout.readline().rstrip("\n")
+        if not out:
+            raise RuntimeError("harness died on: " + line[:120])
+        return out
+
+    def close(self):
+        self.p.stdin.close()
+        rc = self.p.wait()
+        if rc != 0:
+            raise RuntimeError("harness exited %d (a sanitizer report?)" % rc)
+
+
+def hx(s):
+    return (s.encode() if isinstance(s, str) else s).hex() or "-"
+
+
+def kvs(**kw):
+    return hx("\n".join("%s=%s" % (k, v) for k, v in kw.items()))
+
+
+SEC = 1000000
+MIN = 60 * SEC
+SHA = "ab" * 32
+DEL = {"id": "cm3x9k2l40000abcd", "kind": "theme", "size": 1234567, "sha256": SHA, "overwrite": False}
+V_ANSWER, V_AGAIN, V_END, V_UNLINK = 0, 1, 2, 3
+A_BAD, A_NONE, A_END, A_WORK = -1, 0, 1, 2
+OFF, OPENING, POLLING = 0, 1, 2
+E_NONE, E_IDLE, E_MENU, E_SITE, E_UNLINKED, E_NETWORK, E_REFUSED = range(7)
+
+
+def core_checks(exe):
+    fails = []
+
+    def ck(name, ok):
+        RAN[0] += 1
+        if not ok:
+            fails.append(name)
+
+    c = Studio(exe)
+    try:
+        def work(doc, over=0, mx=THEME_MAX):
+            b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
+            return c.op("A w %d %d %s" % (over, mx, hx(b)))
+
+        def wr(r):
+            return int(r.split()[1])
+
+        def sess(doc, over=0, mx=APP_MAX, kind="s"):
+            b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
+            return c.op("A %s %d %d %s" % (kind, over, mx, hx(b)))
+
+        def d(**kw):
+            x = dict(DEL)
+            x.update(kw)
+            return {k: v for k, v in x.items() if v is not ...}
+
+        # ---- F1: the work answer ------------------------------------------------------------
+        r = work({"name": "Kitchen orb", "deliveries": [DEL]})
+        ck("F1 a good work answer is read", r == "WORK 2 1 cm3x9k2l40000abcd,theme,1234567,%s,0,1" % SHA)
+        ck("F1 an empty list is work with nothing in it", work({"name": "K", "deliveries": []}) == "WORK 2 0")
+        ck("F1 end:true ends the session", wr(work({"end": True})) == A_END)
+        ck("F1 end:true wins over deliveries", work({"end": True, "deliveries": [DEL]}) == "WORK 1 0")
+        ck("F1 end:false is plain work", wr(work({"end": False, "deliveries": []})) == A_WORK)
+        ck("F1 end not a bool is refused", wr(work('{"end":"true"}')) == A_BAD)
+        ok4 = [d(id="d%d" % i) for i in range(4)]
+        ck("F1 four deliveries are read", work({"deliveries": ok4}).startswith("WORK 2 4 "))
+        ck("F1 five deliveries: ignored whole", work({"deliveries": ok4 + [d(id="d9")]}) == "WORK -1 0")
+        big = json.dumps({"deliveries": [DEL], "pad": "x" * 8200})
+        ck("F1 a work answer over 8 KiB is ignored whole", work(big) == "WORK -1 0")
+        exact = '{"deliveries":[%s],"pad":"' % json.dumps(DEL)
+        exact = exact + "x" * (8192 - len(exact) - 2) + '"}'
+        ck("F1 exactly 8 KiB is read", len(exact) == 8192 and wr(work(exact)) == A_WORK)
+        ck("F1 the read cap flagged over is refused", wr(work({"deliveries": []}, over=1)) == A_BAD)
+        for name, doc in [("an array", "[]"), ("a string", '"x"'), ("a number", "7"), ("null", "null"),
+                          ("empty", ""), ("half an object", '{"deliveries":['), ("two objects", "{}{}")]:
+            ck("F1 not one object (%s) is refused" % name, wr(work(doc)) == A_BAD)
+        ck("F1 trailing bytes are refused", wr(work(json.dumps({"deliveries": []}) + "x")) == A_BAD)
+        ck("F1 trailing white space is fine", wr(work(json.dumps({"deliveries": []}) + " \r\n\t")) == A_WORK)
+        dl = json.dumps(DEL)
+        ck("F1 a duplicate deliveries key is refused", wr(work('{"deliveries":[],"deliveries":[%s]}' % dl)) == A_BAD)
+        ck("F1 a duplicate end key is refused", wr(work('{"end":false,"end":true}')) == A_BAD)
+        ck("F1 a duplicate name key is refused", wr(work('{"name":"a","name":"b"}')) == A_BAD)
+        for k in ["id", "kind", "size", "sha256", "overwrite"]:
+            dup = dl[:-1] + ',"%s":%s}' % (k, json.dumps(DEL[k]))
+            ck("F1 a duplicate %s in a delivery is refused" % k, wr(work('{"deliveries":[%s]}' % dup)) == A_BAD)
+            ck("F1 a delivery without %s is refused" % k, wr(work({"deliveries": [d(**{k: ...})]})) == A_BAD)
+        ck("F1 the same delivery id twice is refused", wr(work({"deliveries": [DEL, DEL]})) == A_BAD)
+        for bad in ["", "a" * 65, "a b", "../x", "a/b", "é", "a.b", 7, None]:
+            ck("F1 a bad id %r is refused" % (bad,), wr(work({"deliveries": [d(id=bad)]})) == A_BAD)
+        ck("F1 a 64-char id is read", wr(work({"deliveries": [d(id="A-_" + "z" * 61)]})) == A_WORK)
+        for bad in [7, None, "Theme", "the me", "", "x" * 17, ["theme"]]:
+            ck("F1 a bad kind %r is refused" % (bad,), wr(work({"deliveries": [d(kind=bad)]})) == A_BAD)
+        r = work({"deliveries": [d(kind="app")]})
+        ck("F1 a well-formed kind the orb does not take is read, not takeable", r.startswith("WORK 2 1 ") and r.endswith(",app,1234567,%s,0,0" % SHA))
+        for bad in [0, -1, 1.5, THEME_MAX + 1, "12", None, True, 1e30]:
+            ck("F1 a bad size %r is refused" % (bad,), wr(work({"deliveries": [d(size=bad)]})) == A_BAD)
+        ck("F1 size 1 is read", wr(work({"deliveries": [d(size=1)]})) == A_WORK)
+        ck("F1 size at the store door's ceiling is read", wr(work({"deliveries": [d(size=THEME_MAX)]})) == A_WORK)
+        ck("F1 size 1e3 (a whole number) is read", ",1000," in work('{"deliveries":[%s]}' % dl.replace("1234567", "1e3")))
+        for bad in ["ab" * 31 + "a", "ab" * 32 + "a", "AB" * 32, "g" * 64, "", 7]:
+            ck("F1 a bad sha256 %r is refused" % (bad,)[:40], wr(work({"deliveries": [d(sha256=bad)]})) == A_BAD)
+        for bad in ["true", 1, None]:
+            ck("F1 a bad overwrite %r is refused" % (bad,), wr(work({"deliveries": [d(overwrite=bad)]})) == A_BAD)
+        ck("F1 overwrite true is read", work({"deliveries": [d(overwrite=True)]}).endswith(",1,1"))
+        ck("F1 deliveries not an array is refused", wr(work({"deliveries": DEL})) == A_BAD)
+        ck("F1 a delivery not an object is refused", wr(work({"deliveries": ["x"]})) == A_BAD)
+        unk = dict(DEL, future={"a": [1, {"b": 2}]}, more=[1, 2, {"x": None}], s="text")
+        ck("F1 unknown keys are ignored, at any depth",
+           work({"deliveries": [unk], "later": {"deep": [[{}]]}, "n": 1}).startswith("WORK 2 1 "))
+        ck("F1 a NUL escape anywhere is refused", wr(work('{"deliveries":[],"x":"a\\u0000b"}')) == A_BAD)
+        ck("F1 nesting past the reader's depth is refused", wr(work('{"x":' + "[" * 20 + "]" * 20 + "}")) == A_BAD)
+        ck("F1 a key longer than the reader's is never taken for a known key",
+           wr(work('{"%s":true}' % ("end" + "x" * 40))) == A_WORK)
+
+        # ---- the session answer (§3.1) ---------------------------------------------------------
+        APPU = {"id": "rel1", "slug": "weather", "version": "v1.9.1", "size": 123456, "sha256": SHA}
+        S_OK = {"orb": {"name": "Kitchen orb"}, "poll": 15, "idle": 900,
+                "updates": {"firmware": {"version": "v1.9.1", "cable": True}, "apps": [APPU]}}
+        r = sess(S_OK)
+        ck("session: a good answer is read", r == "UPD 2 1 1 v1.9.1 1 weather,v1.9.1,rel1,123456,%s" % SHA)
+        ck("session: firmware null, no apps", sess({"updates": {"firmware": None, "apps": []}}) == "UPD 2 0 0  0")
+        ck("session: updates null", sess({"updates": None}) == "UPD 2 0 0  0")
+        ck("session: no updates key", sess({"orb": {}}) == "UPD 2 0 0  0")
+        ck("session: cable false is still the cable (no OTA in O3)",
+           sess({"updates": {"firmware": {"version": "v1.9.1", "cable": False}}}).startswith("UPD 2 1 1 "))
+        for name, fw in [("no version", {"cable": True}), ("a bad stamp", {"version": "1.9.1"}),
+                         ("a long stamp", {"version": "v1.9.1-" + "a" * 30}), ("a number", {"version": 191}),
+                         ("not an object", "v1.9.1")]:
+            ck("session: a firmware with %s is refused" % name, sess({"updates": {"firmware": fw}}).startswith("UPD -1 "))
+        ck("session: a stamp with prerelease and build is read",
+           sess({"updates": {"firmware": {"version": "v1.10.2-rc.1+1a2b3c4-dirty"}}}).startswith("UPD 2 1 1 v1.10.2-rc.1+1a2b3c4-dirty"))
+        for k in ["id", "slug", "version", "size", "sha256"]:
+            a2 = {kk: vv for kk, vv in APPU.items() if kk != k}
+            ck("session: an app update without %s is refused" % k, sess({"updates": {"apps": [a2]}}).startswith("UPD -1 "))
+        ck("session: an app over the app door's ceiling is refused",
+           sess({"updates": {"apps": [dict(APPU, size=APP_MAX + 1)]}}).startswith("UPD -1 "))
+        ck("session: the same slug twice is refused",
+           sess({"updates": {"apps": [APPU, dict(APPU, id="rel2")]}}).startswith("UPD -1 "))
+        ck("session: the same release id twice is refused",
+           sess({"updates": {"apps": [APPU, dict(APPU, slug="clock")]}}).startswith("UPD -1 "))
+        many = [dict(APPU, id="r%d" % i, slug="app%d" % i) for i in range(16)]
+        ck("session: 16 app updates are read", sess({"updates": {"apps": many}}).startswith("UPD 2 0 0  16 "))
+        ck("session: 17 are refused",
+           sess({"updates": {"apps": many + [dict(APPU, id="r99", slug="app99")]}}).startswith("UPD -1 "))
+        for bad in ["Weather", "w e", "", "x" * 33]:
+            ck("session: a bad slug %r is refused" % bad, sess({"updates": {"apps": [dict(APPU, slug=bad)]}}).startswith("UPD -1 "))
+        for bad in ["1.9", "v1.9.1.2", "va.b.c", "v12345.1.1", "1.9.1-rc"]:
+            ck("session: a bad version %r is refused" % bad, sess({"updates": {"apps": [dict(APPU, version=bad)]}}).startswith("UPD -1 "))
+        ck("session: a version without its v is read", ",1.9.1,rel1," in sess({"updates": {"apps": [dict(APPU, version="1.9.1")]}}))
+        ck("session: trailing bytes are refused", sess(json.dumps(S_OK) + "]").startswith("UPD -1 "))
+        ck("session: a duplicate updates key is refused", sess('{"updates":null,"updates":{}}').startswith("UPD -1 "))
+        ck("session: a duplicate apps key is refused", sess('{"updates":{"apps":[],"apps":[]}}').startswith("UPD -1 "))
+        ck("session: over 8 KiB is refused", sess(json.dumps(dict(S_OK, pad="x" * 8200))).startswith("UPD -1 "))
+        ck("session: a refused answer leaves nothing behind", sess("[]") == "UPD -1 0 0  0")
+        # the check-in's answer: notices only
+        ck("check-in: slug and version only",
+           sess({"updates": {"firmware": None, "apps": [{"slug": "weather", "version": "v1.9.1"}]}}, kind="c")
+           == "UPD 2 0 0  1 weather,v1.9.1,-,0,-")
+        ck("check-in: an app without its version is refused",
+           sess({"updates": {"apps": [{"slug": "weather"}]}}, kind="c").startswith("UPD -1 "))
+        ck("check-in: extra keys on an app are ignored",
+           sess({"updates": {"apps": [dict(APPU)]}}, kind="c").startswith("UPD 2 0 0  1 weather,v1.9.1,-,0,-"))
+
+        # ---- the prompt and the notice (§9.5, §9.6) ------------------------------------------------
+        two = {"updates": {"firmware": {"version": "v1.9.1", "cable": True},
+                           "apps": [APPU, dict(APPU, id="r2", slug="pomodoro", version="v1.9.2")]}}
+        t = c.op("N 161 " + hx(json.dumps(two)))[5:]
+        p, n = t.split("|", 1)
+        ck("prompt: names each app, the firmware's cable line and the knob", p ==
+           "weather v1.9.1, pomodoro v1.9.2. firmware v1.9.1 needs the cable (/setup). push: update now  turn: not now")
+        ck("prompt: fits the confirm card (160 printable ASCII)", len(p) <= 160 and all(32 <= ord(ch) < 127 for ch in p))
+        ck("notice: the first app and how many more", n == "weather v1.9.1 available (+1 more)")
+        t = c.op("N 161 " + hx(json.dumps({"updates": {"apps": many}})))[5:]
+        p, n = t.split("|", 1)
+        ck("prompt: sixteen apps still fit, cut with an ellipsis", len(p) <= 160 and "..." in p and p.endswith("turn: not now"))
+        t = c.op("N 161 " + hx(json.dumps({"updates": {"firmware": {"version": "v1.9.1"}}})))[5:]
+        p, n = t.split("|", 1)
+        ck("prompt: a firmware alone asks nothing; the notice says the cable", "push" not in p and n == "firmware v1.9.1: use the cable (/setup)")
+        ck("notice: nothing new is no notice", c.op("N 161 " + hx("{}")) == "TEXT |")
+
+        # ---- F2: a download --------------------------------------------------------------------------
+        data = b"orbtheme" * 1000
+        dg = hashlib.sha256(data).hexdigest()
+        n8 = len(data)
+
+        def dlr(want, decl, feeds, digest, sha):
+            return c.op("V %d %d %s %s %s" % (want, decl, feeds, digest, sha))
+        ck("F2 the whole file with its hash: OK", dlr(n8, n8, "4000,4000", dg, dg) == "DL 1 11 8000 0 OK")
+        ck("F2 no declared length is fine", dlr(n8, -1, "8000", dg, dg) == "DL 1 1 8000 0 OK")
+        ck("F2 one byte short: damaged", dlr(n8, -1, "7999", hashlib.sha256(data[:-1]).hexdigest(), dg).endswith("the download was damaged"))
+        r = dlr(n8, -1, "4000,4001", dg, dg)
+        ck("F2 one byte long: the feed stops it, damaged", r == "DL 1 10 4000 1 the download was damaged")
+        ck("F2 a declared length that is not the size: damaged", dlr(n8, n8 + 1, "8000", dg, dg).startswith("DL 0 ") and
+           dlr(n8, n8 + 1, "8000", dg, dg).endswith("damaged"))
+        other = hashlib.sha256(b"x" + data[1:]).hexdigest()
+        ck("F2 the right length with another hash: damaged", dlr(n8, n8, "8000", other, dg).endswith("the download was damaged"))
+        ck("F2 an uppercase expected hash never matches", dlr(n8, n8, "8000", dg, dg.upper()).endswith("damaged"))
+        ck("F2 a missing expected hash never matches", dlr(n8, n8, "8000", dg, "-").endswith("damaged"))
+        ck("F2 nothing at all: damaged", dlr(n8, -1, "-", dg, dg).endswith("damaged"))
+        ck("F2 a feed after an overflow is refused too", dlr(10, -1, "11,1", dg, dg) == "DL 1 00 0 1 the download was damaged")
+
+        # ---- F3: the waits --------------------------------------------------------------------------
+        def retry(ra, rnd):
+            return int(c.op("R %d %d" % (ra, rnd)).split()[1])
+        for ra, lo, hi in [(0, 15000, 18000), (5, 5000, 6000), (400, 300000, 360000), (300, 300000, 360000), (1, 1000, 1200)]:
+            vals = [retry(ra, rnd) for rnd in (0, 1, 1000, 2000, 2001, 4000, 123456789, 4294967295)]
+            ck("F3 Retry-After %d waits %d..%d ms" % (ra, lo, hi), all(lo <= v <= hi for v in vals))
+            ck("F3 Retry-After %d's jitter reaches both ends" % ra, min(vals) == lo and max(vals) == hi)
+        c.op("I"); c.op("S 0 0")
+        r = c.op("J 1 429 5 0")
+        ck("F3 429 waits Retry-After and counts no failure", r == "JUDGE 1 5000 1 0 0")
+        ck("F3 503 waits its Retry-After", c.op("J 1 503 30 2000") == "JUDGE 1 36000 1 0 0")
+        ck("F3 503 with none waits 15 s", c.op("J 1 503 0 0") == "JUDGE 1 15000 1 0 0")
+        ck("F3 a 503 run never ends the session", all(c.op("J 1 503 0 0").startswith("JUDGE 1 ") for _ in range(10)))
+
+        # ---- F4: 401 on any call ---------------------------------------------------------------------
+        ck("F4 401: unlink, the session off, why unlinked", c.op("J 1 401 0 0") == "JUDGE 3 0 0 %d 0" % E_UNLINKED)
+        c.op("I")
+        ck("F4 401 with no session running still says unlink (the check-in)", c.op("J 1 401 0 0").startswith("JUDGE 3 "))
+
+        # ---- the failure run (§9.2) ------------------------------------------------------------------
+        c.op("I"); c.op("S 0 0")
+        ck("run: a lost status line waits 30 s", c.op("J 0 0 0 0") == "JUDGE 1 30000 1 0 1")
+        ck("run: a second waits 60 s", c.op("J 1 500 0 0") == "JUDGE 1 60000 1 0 2")
+        ck("run: the third in a row ends it (and the run is cleared)", c.op("J 1 302 0 0") == "JUDGE 2 0 0 %d 0" % E_NETWORK)
+        c.op("I"); c.op("S 0 0")
+        c.op("J 0 0 0 0"); c.op("J 0 0 0 0")
+        ck("run: an answer resets the run", c.op("J 1 204 0 0") == "JUDGE 0 0 1 0 0")
+        ck("run: after a reset one failure waits 30 s again", c.op("J 0 0 0 0") == "JUDGE 1 30000 1 0 1")
+        for st in (200, 204, 400, 404, 409, 413, 415, 422):
+            c.op("I"); c.op("S 0 0")
+            ck("run: %d is an answer to read" % st, c.op("J 1 %d 0 0" % st) == "JUDGE 0 0 1 0 0")
+        for st in (100, 301, 500, 502, 504):
+            c.op("I"); c.op("S 0 0")
+            ck("run: %d counts as a failure" % st, c.op("J 1 %d 0 0" % st) == "JUDGE 1 30000 1 0 1")
+
+        # ---- the state machine (§9.2) ----------------------------------------------------------------
+        c.op("I")
+        ck("sm: off answers no wait and no time left", c.op("W 0") == "WAIT 0" and c.op("L 0") == "LEFT 0")
+        ck("sm: start opens now", c.op("S 1000 0") == "START 1 1 0" and c.op("W 1000") == "WAIT 0")
+        ck("sm: a second start is refused", c.op("S 2000 1") == "START 0 1 0")
+        ck("sm: the idle timer starts at the start", c.op("L 1000") == "LEFT 900")
+        r = c.op("P %d 0" % (10 * SEC))
+        ck("sm: the session answer polls 15 s on", r == "OPENED 2 %d" % (25 * SEC))
+        ck("sm: with the most jitter, 16 s on", c.op("Q %d 1000" % (10 * SEC)) == "POLLED 2 %d" % (26 * SEC))
+        ck("sm: jitter is 0..1000 ms", c.op("Q %d 1001" % (10 * SEC)) == "POLLED 2 %d" % (25 * SEC))
+        ck("sm: the wait counts down", c.op("W %d" % (20 * SEC)) == "WAIT 5000")
+        ck("sm: 14:59 is not idle", c.op("X %d" % (1000 + 15 * MIN - 1)) == "EXPIRE 0 2 0")
+        c.op("D %d" % (10 * MIN))
+        ck("sm: a delivery restarts the timer", c.op("X %d" % (15 * MIN + 1000)) == "EXPIRE 0 2 0" and
+           c.op("L %d" % (10 * MIN)) == "LEFT 900")
+        c.op("Z %d" % (12 * MIN))
+        ck("sm: paused, the timer does not run", c.op("X %d" % (40 * MIN)) == "EXPIRE 0 2 0" and
+           c.op("L %d" % (40 * MIN)) == "LEFT 780")
+        c.op("Y %d" % (40 * MIN))
+        ck("sm: resumed, the pause is not idle time", c.op("L %d" % (40 * MIN)) == "LEFT 780")
+        ck("sm: 13 minutes after the resume it is idle",
+           c.op("X %d" % (53 * MIN - 1)) == "EXPIRE 0 2 0" and c.op("X %d" % (53 * MIN)) == "EXPIRE 1 0 %d" % E_IDLE)
+        ck("sm: expired, the timer is off", c.op("L %d" % (53 * MIN)) == "LEFT 0" and c.op("X %d" % (90 * MIN)) == "EXPIRE 0 0 1")
+        ck("sm: a new start after the end", c.op("S %d 1" % (60 * MIN)) == "START 1 1 1")
+        ck("sm: the menu stops it", c.op("T %d" % E_MENU) == "STOP 0 %d" % E_MENU)
+        ck("sm: a stopped session ignores polls and deliveries",
+           c.op("Q 0 0") == "POLLED 0 %d" % (60 * MIN) and c.op("X %d" % (200 * MIN)) == "EXPIRE 0 0 %d" % E_MENU)
+        c.op("I"); c.op("S 0 0"); c.op("Z 0")
+        ck("sm: a pause past an hour still never expires", c.op("X %d" % (90 * MIN)) == "EXPIRE 0 1 0")
+        c.op("T %d" % E_MENU)
+        ck("sm: a stop clears the pause", c.op("Y %d" % (90 * MIN)) == "RESUME 0")
+
+        # ---- the one retry of a broken fetch (§9.3) ----------------------------------------------------
+        c.op("I"); c.op("S 0 0")
+        ck("broke: the first break is fetched again", c.op("K " + hx("d1")) == "BROKE 1")
+        ck("broke: another id has its own retry", c.op("K " + hx("d2")) == "BROKE 1")
+        ck("broke: the second break is reported", c.op("K " + hx("d1")) == "BROKE 0")
+        ck("broke: and after that the id has a retry again", c.op("K " + hx("d1")) == "BROKE 1")
+        c.op("k " + hx("d2"))
+        ck("broke: a reported delivery forgets its retry", c.op("K " + hx("d2")) == "BROKE 1")
+        c.op("T %d" % E_MENU); c.op("S 0 0")
+        ck("broke: a new session starts with fresh retries", c.op("K " + hx("d1")) == "BROKE 1")
+
+        # ---- the bodies -------------------------------------------------------------------------------
+        def body(op, **kw):
+            r = c.op("%s %s" % (op, kvs(**kw)))
+            if r == "BODY -1":
+                return None
+            m = re.match(r"BODY (\d+) (.*)$", r)
+            return (int(m.group(1)), m.group(2)) if m else ("?", r)
+
+        HF = "v1.9.0+1a2b3c4"
+        b = body("B", ask=1, holds_fw=HF, holds_apps="clock=v1.9.0;weather=1.9.0", holds_free=20480)
+        j = json.loads(b[1]) if b else {}
+        ck("body: the session body is exactly §3.1's keys, in order", b and list(j) == ["firmware", "apps", "freeKb", "ask"] and
+           j == {"firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}, {"slug": "weather", "version": "1.9.0"}],
+                 "freeKb": 20480, "ask": True} and b[0] == len(b[1]))
+        b = body("B", ask=0, holds_fw='v1"\\\x01', holds_apps="Bad=v1.0.0;ok=1.0;dup=1.0.0;dup=2.0.0;x y=1.0.0", holds_free=99999999)
+        j = json.loads(b[1]) if b else {}
+        ck("body: strings are escaped, bad and repeated apps left out, freeKb capped",
+           j.get("firmware") == 'v1"\\\x01' and j.get("apps") == [{"slug": "dup", "version": "1.0.0"}] and
+           j.get("freeKb") == 16777215 and j.get("ask") is False)
+        b = body("B", ask=0, holds_fw=HF, holds_apps=";".join("a%d=1.0.0" % i for i in range(40)), holds_free=1)
+        ck("body: at most 32 apps go", b and len(json.loads(b[1])["apps"]) == 32)
+        ck("body: a cap too small is refused, not cut", body("B", cap=40, holds_fw=HF, holds_free=1) is None)
+
+        b = body("E", dl_id="cm3x9k2l40000abcd", dl_ok=1)
+        ck("report: a delivery installed", b and json.loads(b[1]) == {"delivery": {"id": "cm3x9k2l40000abcd", "ok": True}})
+        b = body("E", dl_id="d1", dl_ok=0, dl_sentence="this orb doesn't have the clock app")
+        ck("report: a delivery failed carries its sentence",
+           b and json.loads(b[1]) == {"delivery": {"id": "d1", "ok": False, "sentence": "this orb doesn't have the clock app"}})
+        b = body("E", dl_id="d1", dl_ok=0, dl_sentence="x" * 200)
+        ck("report: a sentence is cut at 120", b and len(json.loads(b[1])["delivery"]["sentence"]) == 120)
+        b = body("E", dl_id="d1", dl_ok=0, dl_sentence="a\tb\x1bc\x7fd é\"q")
+        s = json.loads(b[1])["delivery"]["sentence"] if b else ""
+        ck("report: control bytes and non-ASCII are replaced, quotes escaped",
+           s == 'a b c d ??"q' and all(32 <= ord(ch) < 127 for ch in s))
+        b = body("E", dl_id="d1", dl_ok=0)
+        ck("report: a failure with no sentence still gives one", b and json.loads(b[1])["delivery"]["sentence"] == "the orb gave no reason")
+        ck("report: a bad delivery id is never sent", body("E", dl_id="a b", dl_ok=1) is None)
+        ck("report: an empty report is never sent", body("E") is None)
+        b = body("E", app_slug="weather", app_version="v1.9.1", app_ok=0, app_sentence="the signature did not check")
+        ck("F7 report: an app step that failed says so with its sentence",
+           b and json.loads(b[1]) == {"app": {"slug": "weather", "version": "v1.9.1", "ok": False,
+                                              "sentence": "the signature did not check"}})
+        b = body("E", has_step=1, step_x=2, step_n=5)
+        ck("report: step x of n", b and json.loads(b[1]) == {"step": {"x": 2, "n": 5}})
+        b = body("E", has_step=1, step_n=0)
+        ck("report: step null clears it", b and json.loads(b[1]) == {"step": None})
+        for x, n in [(0, 5), (6, 5), (1, 33)]:
+            ck("report: step %d of %d is never sent" % (x, n), body("E", has_step=1, step_x=x, step_n=n) is None)
+        b = body("E", has_declined=1, declined_fw="v1.9.1", declined="weather=v1.9.1;pomodoro=v1.9.2")
+        ck("report: Not now declines the firmware and the apps",
+           b and json.loads(b[1]) == {"declined": {"firmware": "v1.9.1", "apps": [
+               {"slug": "weather", "version": "v1.9.1"}, {"slug": "pomodoro", "version": "v1.9.2"}]}})
+        b = body("E", has_declined=1, declined="weather=v1.9.1")
+        ck("report: declined with no firmware", b and json.loads(b[1]) == {"declined": {"apps": [{"slug": "weather", "version": "v1.9.1"}]}})
+        themes = ";".join("clock-skeleton-%012x=%d" % (i, 4294967295) for i in range(64))
+        apps32 = ";".join("app%02d=v1000.1000.1000" % i for i in range(32))
+        b = body("E", dl_id="d" * 64, dl_ok=0, dl_sentence="y" * 200, holds_fw=HF, holds_apps=apps32,
+                 holds_themes=themes, holds_free=16777215)
+        j = json.loads(b[1]) if b else {}
+        ck("report: holds with 64 themes and 32 apps fit 4 KiB, themes cut, still one object",
+           b and b[0] <= 4095 and list(j.get("holds", {})) == ["firmware", "apps", "themes", "freeKb"] and
+           0 < len(j["holds"]["themes"]) < 64 and len(j["holds"]["apps"]) == 32)
+        b = body("E", dl_id="d1", dl_ok=1, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes="clock-skeleton-1a2b3c4d5e6f=7;Bad Id=1", holds_free=20480)
+        ck("report: holds is §3.5's shape; a theme id outside the grammar is left out",
+           b and json.loads(b[1]) == {"delivery": {"id": "d1", "ok": True}, "holds": {
+               "firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}],
+               "themes": [{"id": "clock-skeleton-1a2b3c4d5e6f", "serial": 7}], "freeKb": 20480}})
+        ck("report: the token has no field to ride in", "token" not in open(CORE).read())
+
+        b = body("C", tel=0, holds_fw=HF, holds_apps="clock=v1.9.0", holds_free=20480)
+        ck("check-in: telemetry off is false", b and json.loads(b[1]) == {
+            "firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}], "freeKb": 20480, "telemetry": False})
+        b = body("C", tel=1, up=86400, resets=0, last="poweron", heap=41, holds_fw=HF, holds_free=1)
+        j = json.loads(b[1]) if b else {}
+        ck("check-in: telemetry on is exactly the four fields",
+           j.get("telemetry") == {"uptimeS": 86400, "resets": 0, "lastReset": "poweron", "heapMinKb": 41})
+        b = body("C", tel=1, up=1, resets=900, last="exploded", heap=99999, holds_fw=HF, holds_free=1)
+        j = json.loads(b[1]) if b else {}
+        ck("check-in: resets and heap capped, an unknown reset word is other",
+           j.get("telemetry") == {"uptimeS": 1, "resets": 255, "lastReset": "other", "heapMinKb": 65535})
+
+        # ---- the schedule (§9.1) ----------------------------------------------------------------------
+        H = 3600 * SEC
+        firsts = [int(c.op("F 1 %d %d" % (5 * SEC, rnd)).split()[1]) for rnd in (0, 1, 86400, 86401, 4294967295, 12345)]
+        ck("schedule: the first check-in is boot + 1..25 h", all(5 * SEC + H <= v <= 5 * SEC + 25 * H for v in firsts) and
+           min(firsts) == 5 * SEC + H and max(firsts) == 5 * SEC + 25 * H)
+        nexts = [int(c.op("F 2 %d %d" % (H, rnd)).split()[1]) for rnd in (0, 1800, 3600, 3601, 4294967295)]
+        ck("schedule: then every 24 h +/- 30 min", all(H + 24 * H - 1800 * SEC <= v <= H + 24 * H + 1800 * SEC for v in nexts) and
+           min(nexts) == H + 24 * H - 1800 * SEC and max(nexts) == H + 24 * H + 1800 * SEC)
+
+        # ---- grammar ------------------------------------------------------------------------------------
+        def gram(s):
+            return c.op("G " + hx(s))[5:]
+        ck("grammar: an id", gram("cm3x9K_-") == "1 0 0 0")
+        ck("grammar: a slug and a theme id", gram("clock-skeleton_1") == "1 1 0 1")
+        ck("grammar: a version", gram("v1.9.0") == "0 0 1 0" and gram("1.9.0") == "0 0 1 0" and gram("v1.9") == "0 0 0 0")
+        ck("grammar: a 33-char slug is not one, a 64-char theme id is", gram("a" * 33) == "1 0 0 1" and gram("a" * 65) == "0 0 0 0")
+    finally:
+        c.close()
+    return fails
+
+
+# ---- lints over the glue ---------------------------------------------------------------------
+
+def read(*p):
+    with open(os.path.join(ROOT, *p)) as f:
+        return f.read()
+
+
+def code_only(src):
+    src = re.sub(r"/\*[\s\S]*?\*/", "", src)
+    return re.sub(r"//[^\n]*", "", src)
+
+
+def fn_body(src, sig):
+    m = re.search(re.escape(sig) + r"[^{;]*\{([\s\S]*?)\n\}", src)
+    return m.group(1) if m else ""
+
+
+def functions(src):
+    """{name: body} of every function defined at file scope (braces matched, so a one-line
+    function is its own body)."""
+    out = {}
+    for m in re.finditer(r"\n(?:static )?(?:const )?[A-Za-z_][\w ]*?\**\s*\b(\w+)\(([^;{()]*(?:\([^()]*\)[^;{()]*)*)\)\s*\{", src):
+        i, depth = m.end(), 1
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        out.setdefault(m.group(1), src[m.end():i - 1])   # the first: the #else stubs come last
+    return out
+
+
+def lint_checks(files):
+    fails = []
+
+    def ck(name, ok):
+        RAN[0] += 1
+        if not ok:
+            fails.append(name)
+
+    glue = code_only(files["main/net/orb_studio.c"])
+    core = code_only(files["main/net/orb_studio_core.c"])
+    net = code_only(files["main/net/orb_net.c"])
+    claim = code_only(files["main/net/orb_claim.c"])
+    menu = code_only(files["main/menu/menu_view.c"])
+    cmake = files["main/CMakeLists.txt"]
+    theme_h = files["main/art/orb_theme.h"]
+
+    # F6: the token never in a log, a print, a LAN answer or a body.
+    logs = re.findall(r"\b(?:ESP_LOG[EWIDV]|printf|puts|fprintf|snprintf)\s*\(([^;]*)\);", glue)
+    tok_logs = [a for a in logs if re.search(r"token|s_auth", a)]
+    ck("F6 the lint found the glue's log and print calls", len(logs) > 30)
+    ck("F6 only the Authorization value is ever printed with the token, into its own buffer",
+       tok_logs == ['s_auth, sizeof s_auth, "Bearer %s", s_link.token'])
+    ck("F6 the Authorization value goes only to the header and is wiped",
+       re.search(r"orb_https_set_header\(h, \"Authorization\", s_auth\);\s*wipe\(s_auth, sizeof s_auth\);", glue) is not None and
+       glue.count("s_auth") == 6)
+    ck("F6 the token is named nowhere else in the glue", glue.count("token") == 1)
+    ck("F6 the core has no token at all", "token" not in core)
+    handlers = re.findall(r"static esp_err_t (h_[a-z0-9_]+)\(httpd_req_t \*req\)\n\{([\s\S]*?)\n\}", net)
+    ck("F6 the lint found the LAN handlers", len(handlers) > 20)
+    ck("F6 no LAN handler reaches Studio Mode or the link",
+       not any(re.search(r"orb_studio_|orb_claim_link_get|orb_https_status", b) for _, b in handlers))
+    ck("F6 the link is read only through the claim module", "orb_claim_link_get" not in net and '"link"' not in glue)
+
+    # F5: no record, no call.
+    ck("F5 one place makes a client, for the link's own origin",
+       glue.count("orb_https_new(") == 1 and "orb_https_new(s_link.origin," in fn_body(glue, "static orb_https_t *client_new(bool keep)"))
+    fns = functions(glue)
+    callers = [n for n, b in fns.items() if "client_new(" in b]
+    ck("F5 the client is made in exactly the session's open and the check-in", sorted(callers) == ["checkin", "session_open"])
+    so = fn_body(glue, "static void session_open(void)")
+    ci = fn_body(glue, "static void checkin(void)")
+    ck("F5 the session opens only with a link in hand",
+       re.search(r"if \(!orb_claim_link_get\(&s_link\)\) \{[^}]*return; \}", so) is not None and
+       so.find("orb_claim_link_get") < so.find("client_new("))
+    ck("F5 the check-in goes only with a link in hand",
+       re.search(r"!orb_claim_link_get\(&s_link\)\) \{[^}]*return;", ci) is not None and
+       ci.find("orb_claim_link_get") < ci.find("client_new("))
+    st = fn_body(glue, "bool orb_studio_start(bool ask)")
+    ck("F5 Studio Mode turns on only when linked", "!orb_studio_linked()" in st and st.find("orb_studio_linked") < st.find("orb_studio_sm_start"))
+    ck("F5 every network call goes through call() on the session or check-in client",
+       glue.count("orb_https_request(") == 1 and "orb_https_get(" not in glue and
+       all(x in ("s_cli", "h") for x in re.findall(r"\bcall\((\w+),", glue)))
+    ck("F5 the session's calls run only with a client the open made",
+       re.search(r"if \(st == ORB_STUDIO_OPENING\) session_open\(\);\s*else session_poll\(\);", glue) is not None)
+
+    # The session's client: one, kept open, the token set once.
+    ck("session: one kept-open client", "s_cli = client_new(true)" in so and "client_new(false)" in ci)
+    ck("session: the client is freed and the link copy wiped at the end",
+       re.search(r"static void session_close\(void\)\n\{[\s\S]*?orb_https_free\(s_cli\);[\s\S]*?wipe\(&s_link, sizeof s_link\);", glue) is not None)
+    ck("session: the task's TLS lives in PSRAM", "orb_tls_mem_psram_for_me();" in fn_body(glue, "static void studio_task(void *arg)"))
+    ck("session: the task's stack is PSRAM", re.search(r"heap_caps_malloc\(ST_STACK, MALLOC_CAP_SPIRAM", glue) is not None)
+
+    # F2: nothing filed before the hash matched; a refusal's body never reaches the card.
+    sink = fn_body(glue, "static bool dl_sink(const char *buf, size_t len, void *ctx)")
+    ck("F2 the sink writes only a 200, only after the length check",
+       re.search(r"if \(!d->is200\) \{", sink) is not None and
+       sink.find("orb_studio_dl_feed") < sink.find("orb_theme_upload_data") and
+       sink.find("is200 = orb_https_status(d->h) == 200") < sink.find("orb_theme_upload_data"))
+    dlb = fn_body(glue, "static int download(const char *path, uint32_t size, const char *sha_hex, bool theme, dl_ctx_t *d,")
+    bad_returns = re.findall(r"[^\n]*return DL_(?:DAMAGED|BROKE|GONE|END)[^\n]*", dlb)
+    ck("F2 every refused download deletes its scratch",
+       len(bad_returns) >= 6 and all("dl_cancel(d)" in l or "!= ORB_STUDIO_V_ANSWER) return DL_END" in l or
+                                     l.strip().startswith("return DL_BROKE") for l in bad_returns) and
+       "if (v != ORB_STUDIO_V_ANSWER) dl_cancel(d);" in dlb and
+       re.search(r"dl_cancel\(d\);\s*\*why = \"the download was damaged\";\s*return DL_BROKE;", dlb) is not None)
+    ck("F2 the verdict is the core's, over the running hash",
+       re.search(r"\*why = orb_studio_dl_verdict\(&d->dl, digest, sha_hex\);\s*if \(\*why\) \{ dl_cancel\(d\); return DL_DAMAGED; \}\s*return DL_OK;", dlb) is not None
+       and "mbedtls_sha256_update(&s_sha" in sink)
+    td = fn_body(glue, "static bool take_delivery(const orb_studio_delivery_t *dv)")
+    ck("F2 the store door files only after download() said OK",
+       td.find("if (got != DL_OK) {") < td.find("orb_theme_upload_end(") and td.count("orb_theme_upload_end(") == 1 and
+       "orb_theme_upload_end(&d.tup, dv->overwrite, &door, committed)" in td)
+    ck("F2 then the store job, as a hub send", td.find("orb_theme_upload_end(") < td.find("orb_theme_post_bundle(committed)"))
+    ck("F2 an unknown kind or a full card fails without a fetch",
+       td.find("this orb can't take that kind of delivery") < td.find("download(") and
+       td.find("not enough room on the card") < td.find("download("))
+    ck("F2 the download holds the bulk lane the LAN doors take",
+       td.find("orb_net_bulk_take(") < td.find("download(") and td.count("orb_net_bulk_give()") >= 2)
+    ck("store door: the delivery ceiling passed is the store door's own",
+       "orb_studio_core_work(s_resp, s_resp_n, s_resp_over, ORB_THEME_UPLOAD_MAX, &s_work)" in glue and
+       "#define ORB_THEME_UPLOAD_MAX  (0x00800000u + 0x20000u)" in theme_h)
+
+    # F4: 401 erases the record on the radio task and says so.
+    ck("F4 every judge of a 401 unlinks", glue.count("if (v == ORB_STUDIO_V_UNLINK) unlink_now();") == 2 and
+       "if (v == ORB_STUDIO_V_UNLINK) {\n        unlink_now();" in ci)
+    un = fn_body(glue, "static void unlink_now(void)")
+    ck("F4 the unlink is posted to the radio task", "s_pend_unlink = true;" in un and "s_hooks.post_nvs()" in un)
+    nr = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
+    ck("F4 the radio task's turn erases the record", re.search(r"if \(s_pend_unlink\) \{\s*s_pend_unlink = false;\s*orb_claim_unlink_on_radio\(\);", nr) is not None)
+    ck("F4 the radio task runs it", re.search(r"case NET_CMD_STUDIO_NVS:\s*orb_studio_nvs_on_radio\(\);", net) is not None)
+    ul = fn_body(claim, "void orb_claim_unlink_on_radio(void)")
+    ck("F4 the eraser removes the link key and commits", "nvs_erase_key(h, CLAIM_NVS_KEY)" in ul and "nvs_commit(h)" in ul and
+       "s_cur_ok = false;" in ul)
+    ck("F4 the row says not linked to the host", 'snprintf(out, outsz, "not linked to %s", s_unlinked);' in glue)
+
+    # F7: the update run stops at its first failure, installs through the installer.
+    ru = fn_body(glue, "static void run_update(void)")
+    ck("F7 the run stops at its first failed step", "if (!update_app(&s_upd.a[i], i + 1, n)) break;" in ru)
+    ck("F7 the session goes on after the run (the idle timer resumes, nothing stops it)",
+       "orb_studio_sm_resume(&s_sm, now_us());" in ru and "stop_for(" not in ru)
+    ua = fn_body(glue, "static bool update_app(const orb_studio_app_upd_t *a, int x, int n)")
+    ck("F7 an app comes through the same download and hash check",
+       "download(path, a->size, a->sha256, false, &d, &why)" in ua and
+       ua.find("if (got == DL_OK) {") < ua.find("orb_app_upload_end("))
+    ck("F7 and installs through the installer (K1-3's signature check unchanged)",
+       "orb_app_install_post(a->slug, true, NULL, 0)" in ua and "orb_app_install_image" not in glue and
+       ua.find("orb_app_upload_end(") < ua.find("orb_app_install_post("))
+    ck("F7 each result is reported with its sentence",
+       ".app_ok = ok" in ua and ".app_sentence = why" in ua)
+    ck("F7 the carousel holds still during the run", ua.count("input_router_page_activity(NULL, false);") >= 2)
+    pr = fn_body(glue, "static void prompt(void)")
+    ck("prompt: the knob's card asks; Not now reports declined; a timeout asks again later",
+       'orb_confirm_ask("UPDATES", body, ORB_CONFIRM_WAIT_MS)' in pr and
+       re.search(r"else if \(a == ORB_CONFIRM_NO\) \{[\s\S]*?\.has_declined = true", pr) is not None and
+       re.search(r"if \(a == ORB_CONFIRM_YES\) \{[^}]*run_update\(\);", pr) is not None)
+
+    # The PSRAM stack never writes flash: NVS only from the menu, init and the radio task.
+    for f in ("static void checkin(void)", "static void session_open(void)", "static void session_poll(void)",
+              "static bool take_delivery(const orb_studio_delivery_t *dv)", "static void run_update(void)",
+              "static bool update_app(const orb_studio_app_upd_t *a, int x, int n)", "static void studio_task(void *arg)",
+              "static int report(const orb_studio_report_t *r)"):
+        ck("flash: %s touches no NVS" % f.split("(")[0].split()[-1], "nvs_" not in fn_body(glue, f) and fn_body(glue, f) != "")
+    puts = [n for n, b in fns.items() if "nvs_put_u8(" in b]
+    ck("flash: the settings are written only by the menu's setters and the radio task",
+       sorted(puts) == ["orb_studio_nvs_on_radio", "orb_studio_set_checkin", "orb_studio_set_telemetry"])
+
+    # The menu: telemetry needs a hand; the row toggles the session.
+    act = fn_body(menu, "static void act_studio(int row)")
+    ck("menu: telemetry turns on only for a physical press",
+       re.search(r"else if \(input_router_press_physical\(\)\) orb_studio_set_telemetry\(true\);", act) is not None)
+    ck("menu: the session row toggles", re.search(r"if \(orb_studio_on\(\)\) orb_studio_stop\(\);\s*else \(void\)orb_studio_start\(false\);", act) is not None)
+    ck("menu: the notice row opens a session that asks", "(void)orb_studio_start(true);" in act)
+
+    # The claim's one session.
+    ck("claim: CLAIM-OK opens one session, after the commit",
+       re.search(r"s_store_rc == ESP_OK[\s\S]{0,400}CLAIM-OK[\s\S]{0,300}s_cur_ok = true;[\s\S]{0,120}s_hooks\.linked\(\)", claim) is not None)
+    ck("claim: a setup boot owes it to the dial's boot",
+       re.search(r"if \(s_setup_boot\) orb_studio_owe_session\(\);\s*else \(void\)orb_studio_start\(false\);", net) is not None)
+    ini = fn_body(glue, "void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)")
+    ck("claim: an owed session is honoured only after a software restart, once",
+       "s_rtc_owed == ST_OWED_MAGIC && esp_reset_reason() == ESP_RST_SW" in ini and "s_rtc_owed = 0;" in ini)
+    ck("setup boot: nothing calls the site but the claim", re.search(r"if \(setup_boot\) return;", ini) is not None and
+       ini.find("if (setup_boot) return;") < ini.find("task_up()"))
+
+    # Build and purity.
+    ck("build: both studio files are in the component", '"net/orb_studio_core.c"' in cmake and '"net/orb_studio.c"' in cmake)
+    ck("build: the core includes nothing of IDF",
+       not re.search(r'#include\s+[<"](esp_|freertos|nvs|mbedtls|lwip)', files["main/net/orb_studio_core.c"]))
+    return fails
+
+
+SOURCES = ["main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_net.c", "main/net/orb_claim.c",
+           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h"]
+
+G = "main/net/orb_studio.c"
+MUTANTS = [
+    # core
+    ("the read cap ignored", CORE, "len > ORB_STUDIO_ANSWER_MAX ||", ""),
+    ("the over flag ignored", CORE, "if (over || !body || len == 0", "if (!body || len == 0"),
+    ("trailing bytes accepted", CORE, "    if (!tail_clean(&j)) goto bad;\n    if (end) {", "    if (end) {"),
+    ("a duplicate deliveries key accepted", CORE, 'if (!once(&seen, 2) || r != ORB_JSON_ARR) goto bad;', 'if (r != ORB_JSON_ARR) goto bad;'),
+    ("a duplicate id in a delivery accepted", CORE, "if (!once(&seen, 1) || !take_str(&t, r, o->id", "if (!take_str(&t, r, o->id"),
+    ("five deliveries read", CORE, "if (q != ORB_JSON_OBJ || w->n >= ORB_STUDIO_DELIV_MAX) goto bad;", "if (q != ORB_JSON_OBJ || w->n >= ORB_STUDIO_DELIV_MAX + 1) goto bad;"),
+    ("a missing field accepted", CORE, "    if (seen != 31) return false;                  /* every one of the five, each once */",
+     "    if (!(seen & 1)) return false;"),
+    ("the same id twice accepted", CORE, "                    if (!strcmp(w->d[k].id, w->d[w->n].id)) goto bad;\n", ""),
+    ("a fractional size accepted", CORE, "    if ((double)v != t->num) return false;\n", ""),
+    ("a size past the store door accepted", CORE, "t->num > (double)max", "t->num > (double)max * 2"),
+    ("uppercase sha accepted", CORE, "if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return false;\n    return true;",
+     "if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F'))) return false;\n    return true;"),
+    ("an id alphabet loosened", CORE, "        if (!((c >= 'A' && c <= 'Z') || is_lower_digit(c) || c == '-' || c == '_')) return false;",
+     "        if (c == ' ') return false;"),
+    ("the NUL escape let through", CORE, " || has_nul_escape(body, len))\n        return false;", ")\n        return false;"),
+    ("end:true loses to deliveries", CORE, "    if (end) {\n        memset(w, 0, sizeof *w);\n        return ORB_STUDIO_A_END;\n    }\n", ""),
+    ("an unknown kind taken", CORE, 'o->takeable = !strcmp(o->kind, "theme");', "o->takeable = true;"),
+    ("Retry-After uncapped", CORE, "    if (s > ORB_STUDIO_RA_CAP_S) s = ORB_STUDIO_RA_CAP_S;\n", ""),
+    ("no jitter on Retry-After", CORE, "    return base + (uint32_t)((uint64_t)base * (rnd % 2001u) / 10000u);   /* + 0..20.00 % */", "    return base;"),
+    ("absent Retry-After waits nothing", CORE, "uint32_t s = retry_after_s ? retry_after_s : ORB_STUDIO_RA_DEFAULT_S;", "uint32_t s = retry_after_s;"),
+    ("401 not an unlink", CORE, "    if (transport_ok && status == 401) {", "    if (transport_ok && status == 4010) {"),
+    ("429 counted as a failure", CORE, "if (transport_ok && (status == 429 || status == 503)) {", "if (transport_ok && status == 503) {"),
+    ("5xx read as an answer", CORE, "status >= 500;", "status >= 600;"),
+    ("the failure run never ends", CORE, "    if (sm->fails >= ORB_STUDIO_FAILS_END) {", "    if (sm->fails >= 100) {"),
+    ("an answer keeps the run", CORE, "        sm->fails = 0;\n        return ORB_STUDIO_V_ANSWER;", "        return ORB_STUDIO_V_ANSWER;"),
+    ("the idle timer runs during an update", CORE, "    if (sm->state == ORB_STUDIO_OFF || sm->updating) return false;\n    if (now_us - sm->idle_from_us",
+     "    if (sm->state == ORB_STUDIO_OFF) return false;\n    if (now_us - sm->idle_from_us"),
+    ("a delivery does not restart the timer", CORE, "    sm->idle_from_us = now_us;\n    if (sm->updating)", "    if (sm->updating)"),
+    ("the pause counts as idle", CORE, "    if (now_us > sm->paused_us) sm->idle_from_us += now_us - sm->paused_us;  /* the pause is not idle */\n", ""),
+    ("no poll jitter", CORE, "ORB_STUDIO_POLL_MS + rnd % (ORB_STUDIO_JITTER_MS + 1)", "ORB_STUDIO_POLL_MS"),
+    ("a second start accepted", CORE, "    if (sm->state != ORB_STUDIO_OFF) return false;\n    const int why", "    const int why"),
+    ("a broken fetch retried forever", CORE, "            sm->broken[i][0] = '\\0';          /* the second break: report it, forget it */\n            return false;",
+     "            return true;"),
+    ("one byte long accepted", CORE, "    if (dl->over || n > dl->want - dl->got) {", "    if (dl->over) {"),
+    ("one byte short accepted", CORE, "if (dl->over || dl->got != dl->want ||", "if (dl->over ||"),
+    ("a declared length ignored", CORE, "    if (content_len >= 0 && content_len != (int64_t)dl->want) {", "    if (false) {"),
+    ("the hash not compared", CORE, "            return \"the download was damaged\";\n    return NULL;", "            return NULL;\n    return NULL;"),
+    ("a sentence not cut", CORE, "    char b[ORB_STUDIO_SENTENCE_MAX + 1];\n    size_t n = 0;\n    for (; s && *s && n < ORB_STUDIO_SENTENCE_MAX; s++) {",
+     "    char b[400];\n    size_t n = 0;\n    for (; s && *s && n < 399; s++) {"),
+    ("a control byte kept", CORE, "b[n++] = c < 0x20 || c == 0x7f ? ' ' :", "b[n++] = c == 0x7f ? ' ' :"),
+    ("themes not cut to the cap", CORE, "        if (w->n + 100 + reserve > w->cap) break;\n", ""),
+    ("telemetry sent when off", CORE, "    if (!t || !t->on) {", "    if (!t) {"),
+    ("the first check-in too early", CORE, "return boot_us + HOUR_US + ", "return boot_us + "),
+    ("no spread on the next check-in", CORE, "((int64_t)(rnd % 3601u) - 1800) * 1000000", "0"),
+    ("the firmware's cable dropped", CORE, "    u->fw_cable = true;\n    u->fw = true;", "    u->fw = true;"),
+    ("17 app updates read", CORE, "if (q != ORB_JSON_OBJ || u->n >= ORB_STUDIO_UPD_MAX) return false;", "if (q != ORB_JSON_OBJ || u->n > ORB_STUDIO_UPD_MAX) return false;"),
+    # glue
+    ("the token logged", G, 'ESP_LOGI(TAG, "studio mode: in session");', 'ESP_LOGI(TAG, "studio mode: in session %s", s_link.token);'),
+    ("the Authorization buffer kept", G, "    wipe(s_auth, sizeof s_auth);\n", ""),
+    ("a session without a link", G, "    if (!orb_claim_link_get(&s_link)) { stop_for(ORB_STUDIO_END_UNLINKED); return; }\n", "    (void)orb_claim_link_get(&s_link);\n"),
+    ("Studio Mode on without a link", G, "if (!s_mu || s_setup || !s_task || !orb_studio_linked()) return false;", "if (!s_mu || s_setup || !s_task) return false;"),
+    ("a check-in without a link", G, "!s_hooks.leased() || !orb_claim_link_get(&s_link)) {", "!s_hooks.leased()) {"),
+    ("a refusal's body on the card", G, "    if (!d->is200) {                     /* a refusal's body never reaches the card */",
+     "    if (false) {                     /* a refusal's body never reaches the card */"),
+    ("a damaged download kept", G, "        if (*why) { dl_cancel(d); return DL_DAMAGED; }", "        if (*why) { return DL_DAMAGED; }"),
+    ("filed before the hash", G, "*why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);", "*why = NULL;"),
+    ("401 does not unlink", G, "    s_pend_unlink = true;\n", ""),
+    ("the run goes on past a failure", G, "if (!update_app(&s_upd.a[i], i + 1, n)) break;", "(void)update_app(&s_upd.a[i], i + 1, n);"),
+    ("the check-in writes NVS on the PSRAM stack", G, "        s_pend_resets = true;                          /* counted from this check-in on */",
+     "        nvs_put_u8(ST_KEY_RESETS, 0);"),
+    ("a kept client for the check-in", G, "orb_https_t *h = client_new(false);", "orb_https_t *h = client_new(true);"),
+    ("an owed session on any boot", G, "s_rtc_owed == ST_OWED_MAGIC && esp_reset_reason() == ESP_RST_SW", "s_rtc_owed == ST_OWED_MAGIC"),
+    ("telemetry by injection", "main/menu/menu_view.c", "else if (input_router_press_physical()) orb_studio_set_telemetry(true);",
+     "else orb_studio_set_telemetry(true);"),
+    ("a LAN door reaches the studio", "main/net/orb_net.c", "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n",
+     "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n    orb_studio_stop();\n"),
+    ("the radio task never erases", "main/net/orb_net.c", "            orb_studio_nvs_on_radio();    /* flash from this internal stack, never the studio task's */", ""),
+]
+
+
+def run_suite(exe, files):
+    return core_checks(exe) + lint_checks(files)
+
+
+def main():
+    files = {p: read(*p.split("/")) for p in SOURCES}
+    try:
+        exe = build()
+    except RuntimeError as e:
+        print(e)
+        return 1
+    fails = run_suite(exe, files)
+    for f in fails:
+        print("FAIL", f)
+    if fails:
+        print("host_studio_test: %d FAILED" % len(fails))
+        return 1
+    print("host_studio_test: all %d checks pass" % RAN[0])
+    if "--mutations" in sys.argv:
+        global QUIET
+        QUIET = True
+        survived = []
+        for name, path, old, new in MUTANTS:
+            rel = os.path.relpath(path, ROOT) if os.path.isabs(path) else path
+            src = open(os.path.join(ROOT, rel)).read()
+            if src.count(old) != 1:
+                print("MUTANT %r: its anchor is not unique in %s (%d)" % (name, rel, src.count(old)))
+                survived.append(name)
+                continue
+            mutated = src.replace(old, new)
+            if rel == os.path.relpath(CORE, ROOT):
+                try:
+                    mexe = build(core_src=mutated, strict=False)
+                except RuntimeError:
+                    print("mutant killed (no compile): %s" % name)
+                    continue
+                f2 = dict(files)
+                f2[rel] = mutated
+                try:
+                    mf = core_checks(mexe) + lint_checks(f2)
+                except RuntimeError:
+                    print("mutant killed (the harness died under the sanitizer): %s" % name)
+                    continue
+            else:
+                f2 = dict(files)
+                f2[rel] = mutated
+                mf = core_checks(exe) + lint_checks(f2)
+            if mf:
+                print("mutant killed: %s (%d checks)" % (name, len(mf)))
+            else:
+                print("MUTANT SURVIVED: %s" % name)
+                survived.append(name)
+        if survived:
+            print("host_studio_test: %d mutants survived" % len(survived))
+            return 1
+        print("host_studio_test: all %d mutants killed" % len(MUTANTS))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

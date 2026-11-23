@@ -226,6 +226,11 @@ esp_err_t orb_https_get(orb_https_t *h, const char *path, orb_https_sink_fn sink
 
 const char *orb_https_resp_headers(const orb_https_t *h) { return h ? h->hdrs : ""; }
 
+int orb_https_status(const orb_https_t *h)
+{
+    return (h && h->c) ? esp_http_client_get_status_code(h->c) : 0;
+}
+
 esp_err_t orb_https_del_header(orb_https_t *h, const char *name)
 {
     if (!h || !h->c || !name) return ESP_ERR_INVALID_ARG;

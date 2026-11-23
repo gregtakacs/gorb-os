@@ -46,6 +46,7 @@
 
 #include "orb_net.h"
 #include "orb_claim.h"           /* O1-claim: SET UP OVER USB opens the cable CLAIM window */
+#include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates, telemetry */
 #include "orb_sd.h"
 #include "orb_app.h"
 #include "orb_confirm.h"   /* K1-2: the knob confirm card reads the pending ask */
@@ -122,6 +123,9 @@ typedef enum {
     PG_USB,           /* O1-claim: SET UP OVER USB, the cable claim's window — a physical
                        * press opens it for 5 minutes (docs/specs/o1-claim-design.md §2).
                        * Appended just before PG_N, for the stored page numbers' sake. */
+    PG_STUDIO,        /* O3: STUDIO MODE — the site's delivery session on or off, the daily
+                       * check for updates, telemetry, and the check-in's notice
+                       * (docs/specs/o3-delivery-firmware.md). Appended just before PG_N. */
     PG_N
 } page_t;
 
@@ -222,6 +226,9 @@ static void act_dev(int);
 static int  rows_usb(void);      static void label_usb(int, char *, size_t, bool *);
 static const char *title_usb(void);    static const char *hint_usb(void);
 static void act_usb(int);        static void leave_usb(void);
+static int  rows_studio(void);   static void label_studio(int, char *, size_t, bool *);
+static const char *title_studio(void); static const char *hint_studio(void);
+static void act_studio(int);
 static int  rows_share(void);    static void label_share(int, char *, size_t, bool *);
 static const char *title_share(void);  static const char *hint_share(void);
 /* K2 §9: the pairing card's four answers, same shape as the share card's — its
@@ -672,6 +679,9 @@ static const menu_row_t s_top[] = {
     /* O1-claim (docs/specs/o1-claim-design.md §2): the one place a configured orb lets
      * /setup hand it a claim over the cable. Last in the run, so no back_cur above moves. */
     { "SET UP OVER USB", PG_USB,     NULL },
+    /* O3 (docs/specs/o3-delivery-firmware.md): the site's road to this orb. Last in the run,
+     * so no back_cur above moves. */
+    { "STUDIO MODE", PG_STUDIO,      NULL },
 };
 
 /* §58: a row that is a sentence rather than an action ("More on Orb Manager") shows
@@ -1029,6 +1039,61 @@ static void act_usb(int row)
 }
 
 static void leave_usb(void) { orb_claim_usb_window(false); }
+
+/* ---- O3: STUDIO MODE (orb-os-net docs/specs/o3-delivery-design.md §9) ----------------------
+ *
+ * The first row is the session: on with its idle timer counting down, off, or why it cannot be
+ * (not linked; the last end). A press turns it on or off. Then the owner's two settings — the
+ * daily check for updates (default on) and telemetry (default off, and only a hand turns it
+ * on: an injected press never shares anything) — then the check-in's notice, whose press opens
+ * a session that asks for updates whatever was declined before ("check for updates now" when
+ * there is no notice). */
+static int rows_studio(void) { return 5; }        /* session, check, telemetry, notice, back */
+
+static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    if (sel_hi) *sel_hi = false;
+    if (row == 0) {
+        if (sel_hi) *sel_hi = orb_studio_on();
+        orb_studio_describe(out, (unsigned)outsz);
+        return;
+    }
+    if (row == 1) {
+        snprintf(out, outsz, "check for updates: %s", orb_studio_checkin_enabled() ? "on" : "off");
+        return;
+    }
+    if (row == 2) {
+        snprintf(out, outsz, "telemetry: %s", orb_studio_telemetry_enabled() ? "on" : "off");
+        return;
+    }
+    if (row == 3) {
+        char n[64];
+        orb_studio_notice(n, sizeof n);
+        if (n[0]) snprintf(out, outsz, "%s - update", n);
+        else snprintf(out, outsz, "check for updates now");
+        return;
+    }
+    snprintf(out, outsz, "<- back");
+}
+
+static const char *title_studio(void) { return "STUDIO MODE"; }
+static const char *hint_studio(void)  { return "push: designs from the site reach this orb"; }
+
+static void act_studio(int row)
+{
+    if (row == 0) {
+        if (orb_studio_on()) orb_studio_stop();
+        else (void)orb_studio_start(false);
+    } else if (row == 1) {
+        orb_studio_set_checkin(!orb_studio_checkin_enabled());
+    } else if (row == 2) {
+        if (orb_studio_telemetry_enabled()) orb_studio_set_telemetry(false);
+        else if (input_router_press_physical()) orb_studio_set_telemetry(true);
+    } else if (row == 3) {
+        (void)orb_studio_start(true);
+    }
+    repaint();
+}
 /* ---- P5.3: APPS, its doors, and ABOUT (plan §7 items 2 and 4) --------------
  *
  * The catalog is the registry's installed tier (perm_rows/perm_row), because `orb_app_at()` hides the
@@ -3586,6 +3651,10 @@ const menu_page_t s_pages[PG_N] = {
     [PG_USB]     = { .rows = rows_usb, .label = label_usb, .title = title_usb,
                      .hint = hint_usb, .act = act_usb, .leave = leave_usb,
                      .back_to = PG_TOP, .back_cur = 6 },
+    /* O3: STUDIO MODE, the eighth of the service run; back lands on its row. */
+    [PG_STUDIO]  = { .rows = rows_studio, .label = label_studio, .title = title_studio,
+                     .hint = hint_studio, .act = act_studio,
+                     .back_to = PG_TOP, .back_cur = 7 },
 };
 
 /* ---- docs/knob-edit-plan.md §1.1: the edit mode --------------------------------------
@@ -3938,6 +4007,16 @@ void menu_view_service(void)
         if (left != s_usb_left || strcmp(said, s_usb_said)) {
             s_usb_left = left;
             memcpy(s_usb_said, said, sizeof said);
+            repaint();
+        }
+    }
+    /* O3: STUDIO MODE counts its idle timer down and shows the session's words as they move. */
+    if (s_armed && s_pg == P(PG_STUDIO)) {
+        static char s_studio_said[48];
+        char said[sizeof s_studio_said];
+        orb_studio_describe(said, sizeof said);
+        if (strcmp(said, s_studio_said)) {
+            memcpy(s_studio_said, said, sizeof said);
             repaint();
         }
     }

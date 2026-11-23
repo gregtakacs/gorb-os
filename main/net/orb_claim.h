@@ -12,11 +12,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "orb_claim_core.h"   /* orb_claim_link_t (O3) */
+
 /** What orb_net lends the claim: a lease query, and two posts onto its radio task. */
 typedef struct {
     bool (*leased)(void);          /* the station holds a lease right now              */
     bool (*post_store)(void);      /* run orb_claim_store_on_radio() on the radio task  */
     void (*post_done)(void);       /* a claim ended (its line printed): NET_CMD_CLAIM_DONE */
+    void (*linked)(void);          /* O3: CLAIM-OK was printed; the claim opens one session */
 } orb_claim_hooks_t;
 
 /** Once, from orb_net_start, before the serial door opens. Loads the stored link. */
@@ -49,3 +52,15 @@ int  orb_claim_usb_window_left_s(void);
 /** The page's words for the claim (LVGL task): linked to a site, a claim going, or the
  *  last result. Copies at most outsz bytes; never the token. */
 void orb_claim_describe(char *out, unsigned outsz);
+
+/* ---- O3: the link's one reader and its one eraser (docs/specs/o3-delivery-firmware.md) ---- */
+
+/** A copy of the stored link (origin, orb id, token): false, and *out zeroed, when this orb
+ *  is not linked. Any task. The caller wipes its copy when it is done with it, and never
+ *  logs, prints or serves the token: Studio Mode (orb_studio.c) is the only caller, and it
+ *  sends the token to the link's own origin and nowhere else. */
+bool orb_claim_link_get(orb_claim_link_t *out);
+
+/** The site answered 401: the token is dead. Erase the record (radio task: internal stack,
+ *  flash ok); the orb keeps everything it holds and is "not linked" until a new claim. */
+void orb_claim_unlink_on_radio(void);

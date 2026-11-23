@@ -1,0 +1,59 @@
+#pragma once
+/**
+ * orb_studio — Studio Mode and the daily check-in: the orb's half of the site's delivery road
+ * (orb-os-net docs/specs/o3-delivery-design.md §9; as built in docs/specs/o3-delivery-firmware.md).
+ * Every decision is orb_studio_core's; this file owns the task, the one kept-open HTTPS client
+ * of a session, the card writes through the store door and the app door, the prompt, and the
+ * owner's two settings.
+ *
+ * Nothing here calls the site without the link O1's claim stored (orb_claim_link_get): no
+ * record, no session, no check-in, no call at all (ruling 52). The token rides only the
+ * `authorization` header of calls to the link's own origin; it is never logged, printed or put
+ * in any LAN answer, and no LAN route reaches this module.
+ *
+ * Threads: the session and the check-in run on the module's own task ("orbstudio", its stack
+ * and its TLS in PSRAM). orb_studio_init on orb_net_start's task; orb_studio_nvs_on_radio on the
+ * radio task (internal stack: the flash writes a PSRAM stack cannot host); the menu's calls on
+ * the LVGL task; orb_studio_on_lease on the default event loop. One mutex guards the session.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    bool (*leased)(void);        /* the station holds a lease right now                      */
+    bool (*post_nvs)(void);      /* run orb_studio_nvs_on_radio() on the radio task           */
+} orb_studio_hooks_t;
+
+/** Once, from orb_net_start, after orb_claim_init. A setup boot calls nothing. */
+void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot);
+/** A lease landed (event loop): an owed session or a due check-in may go. */
+void orb_studio_on_lease(void);
+/** The radio task's turn: the 401 unlink, the reset count. */
+void orb_studio_nvs_on_radio(void);
+
+/** The claim's one session, from a setup boot that reboots next: the dial's boot opens it
+ *  (RTC memory: a power cut forgets it). Also how an update that ends in a restart goes on
+ *  into its session after the restart. */
+void orb_studio_owe_session(void);
+
+/** Studio Mode on (the menu row, the claim, a notice's Update with ask). False when this orb
+ *  is not linked or a session already runs. */
+bool orb_studio_start(bool ask);
+/** Studio Mode off (the menu row pressed again). */
+void orb_studio_stop(void);
+bool orb_studio_on(void);
+bool orb_studio_linked(void);
+/** Seconds left on the idle timer; 0 when off. */
+int  orb_studio_left_s(void);
+/** An update's step on the glass: x of n, false when none runs. */
+bool orb_studio_step(int *x, int *n);
+/** The STUDIO MODE row's words: on and its time left, off, not linked, or the last end. */
+void orb_studio_describe(char *out, unsigned outsz);
+
+/** The owner's two settings (Settings -> STUDIO MODE), NVS `storage` / `orb.site`. */
+bool orb_studio_checkin_enabled(void);          /* "Check for updates", default on  */
+void orb_studio_set_checkin(bool on);
+bool orb_studio_telemetry_enabled(void);        /* "Telemetry", default off          */
+void orb_studio_set_telemetry(bool on);
+/** The last check-in's notice ("weather v1.9.1 available"), "" when there is none. */
+void orb_studio_notice(char *out, unsigned outsz);

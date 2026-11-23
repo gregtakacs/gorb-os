@@ -58,3 +58,26 @@ fixed, set its status to `fixed`, add the commit or release, and leave the entry
   and `TestInterruptStampsACutWhileTheHolderIsStillDialing` (both red pre-fix, race-clean post-fix).
 - **Notes:** with the cause closed, the retry shim `i4-gate.sh` grew for this suite (commit 35a4dd8e)
   is now belt-and-braces only.
+
+## B4. The editor's header fps can disagree with the flights Arm step
+
+- **Status:** open (known limitation; owner ruling B23, 2026-11-23: later, documented)
+- **Reported:** 2026-11-22, found while building F1 (custom arms for flights)
+- **Area:** the editor host's frame-rate verdict (`theme@1/measure.js` `OrbTheme.pace`, asked in
+  `host@1/host.js`), against flights' own arm model (`FlightsBake.armCost`)
+- **Symptom:** for a smoothed picture arm, the header promises a faster rate than the Arm step.
+  For the picture gear hand (100 × 300, hub, shadow, 8 s turn), the header reads *Fits · 15 fps*
+  and the Arm step's *On the orb* row reads *about 12 fps*.
+- **Cause:** the header diffs preview frames and prices them with estimate4's fit
+  (`0.744 · restored + 0.507 · walk + 7.2` ms), which has no term for bilinear smoothing.
+  `armCost` adds 1.277 ms per walked kpx on smoothed rows, so the gear hand costs 42.3 ms a
+  frame and holds 12 fps. The Arm step's number is the one to trust. Drawn arms are not
+  smoothed, so the term the header leaves out is zero for them. Nothing is refused on either
+  number.
+- **Repro:** in the flights editor, choose a picture arm with the gear hand from §6 of
+  `docs/specs/f1-arms-design.md`, then compare the top bar with the Arm step's *On the orb* row.
+- **Follow-up:** let an app's own model stand in for the sampled pace. Today the host's sampled
+  rate replaces any `pace` the app's `fit(d, view)` returns. This change reaches every app, so
+  it is its own slice, with tests in the measure and host suites and a check that the gear hand
+  reads 12 in both places. Not in v1.9.0.
+- **Notes:** `docs/specs/f1-arms-design.md` §6.1 and `docs/theme-editor-kit-plan.md` §8.9.

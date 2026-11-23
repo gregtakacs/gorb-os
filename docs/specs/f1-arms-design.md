@@ -202,7 +202,7 @@ on **estimate4's own row geometry**, which the baker now hands out as `GorbBake.
   and the words do not move. The Render step's verdict (`OrbTheme.pace`, frames diffed in the
   host) is the host's and stays as it is: it prices changed pixels without the bilinear term,
   so it reads a picture arm faster than this (the gear hand: 15 there, 12 here); the Arm step's
-  reading is the honest one. (Named, not changed: the host is every app's.)
+  reading is the honest one. (Named, not changed: the host is every app's; see §6.1.)
 
 **The cap** is the glass: a picture's ink further than 233 px from its pivot is cut (it never
 shows), so a sprite is at most 466 × 466 plus its shadow; nothing refuses a slow arm (owner
@@ -229,6 +229,35 @@ The 960 × 960 picture in the design's acceptance is fitted to 466 (0.485), trim
 turned at about 10 fps; a turn of 8 s at 10 fps steps 4.5° a frame (17 px at its tip). Orb
 Studio's own note on the same kind of art measured 240-458 ms frames before it trimmed: a
 trimmed sprite is the whole of what can be done without changing the compositor.
+
+### 6.1 Known limitation: the header and the Arm step can give two rates
+
+The owner ruled (B23, 2026-11-23): leave it for later and document it. This is tracked as
+[B4 in the bug ledger](../bugs.md#b4-the-editors-header-fps-can-disagree-with-the-flights-arm-step).
+
+- **What the owner sees.** For the picture gear hand (100 × 300, hub, shadow, 8 s turn), the
+  editor's header reads *Fits · 15 fps* and the Arm step's *On the orb* row reads *about 12 fps*.
+  The Arm step's number is the one to trust: it prices the sprite the bake ships, with the
+  smoothing cost included.
+- **Why they differ.** Each uses a different model:
+  - The header (`OrbTheme.fit`, with its rate from `OrbTheme.pace` in
+    `theme@1/measure.js`) diffs preview frames in the host. It prices restored and walked kpx
+    with estimate4's fit, `0.744 · restored + 0.507 · walk + 7.2`, and has no smoothing term.
+  - `FlightsBake.armCost` adds `1.277 · walk` for each smoothed (bilinear) row. That puts the
+    gear hand at 42.3 ms a frame, which holds 12 fps and not 15.
+  - So the header reads a smoothed picture arm as faster than it is, and the gap grows with
+    the walked kpx: the bigger the picture, the bigger the gap.
+  - Drawn arms (wedge, line, needle) are not smoothed, so the term the header leaves out is
+    zero for them.
+- **What the bake does.** Nothing changes. Neither number gates or refuses the bake (owner
+  question 3), so the only cost is a header that promises more than the orb gives.
+- **The follow-up.** Let an app's own model stand in for the sampled pace in the host. Today the
+  host's sampled rate replaces any `pace` the app's `fit(d, view)` returns (`host@1/host.js`,
+  where the verdict is asked). It could keep the app's model instead (for flights, `armCost`'s
+  rate when it is the slower one). The header
+  would then say what the Arm step says. This is a host change, and the host serves every app,
+  so it needs its own slice with its own tests: the measure and host suites, plus a check that
+  the gear hand reads 12 in both places. It is not part of F1 or v1.9.0.
 
 ## 7. The Orb Studio converter (for the importer in orb-os-net)
 
@@ -319,4 +348,5 @@ worth a line in the report: *the arm turns at about N fps on the orb* (`FlightsB
 5. **Two rates on screen.** The header's verdict (the host's frame-diff pace) says 15 fps for
    the gear hand where the Arm step's estimate says 12. Recommendation: a follow-up that lets an
    app's own model stand in for the sampled pace in the host (`fit().pace` is overwritten today),
-   for every app; not in this slice.
+   for every app; not in this slice. **Ruled (B23, 2026-11-23):** later; documented as a known
+   limitation (§6.1) and tracked as bug-ledger B4.

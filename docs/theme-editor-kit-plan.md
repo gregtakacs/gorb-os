@@ -1001,6 +1001,14 @@ most, so it moves after the contract has carried the other three.
   traffic was live near home while the preview flies its twelve made-up aircraft, so this
   one point is not a calibration and the model was left as it is. On these two the estimate
   is right for Weather (20) and cautious for Flights (15 where Gold held 18.5 of 20).
+- **Known limitation: the rate leaves out smoothing (F1, 2026-11-23).** `frameCost` has no
+  bilinear term, so the header reads a smoothed picture arm as faster than the orb draws it.
+  Flights' picture gear hand reads *Fits · 15 fps* in the top bar but *about 12 fps* on the Arm
+  step, whose `FlightsBake.armCost` adds 1.277 ms per walked kpx on smoothed rows (42.3 ms a
+  frame). The Arm step is the one to trust. Drawn arms are not smoothed, so the missing term
+  is zero for them. The owner ruled (B23): later, and documented. The follow-up is to let an
+  app's own model stand in for the sampled pace, for every app: today the host's sampled rate
+  replaces any `pace` the app's `fit(d, view)` returns (`host@1/host.js`). See f1-arms-design §6.1 and bug-ledger B4.
 - **Suites.** `headless-measure` (30 checks) adds the frame cost (still, one mover, the gap
   rule both ways) and the pace (a small mover holds 20, a whole-glass change does not, the
   wanted rate and the grid's top cap it, 7.5 on 8 scans). `headless-host` (57) adds the

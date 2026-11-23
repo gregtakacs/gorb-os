@@ -61,10 +61,11 @@
   // a plane's heading cue (§12.8): drawn into its picture, so it turns with the track
   var HEADINGS = [['none', 'None'], ['trail', 'Trail'], ['arrow', 'Arrow']];
   var MARKS = [['ring', 'Ring'], ['dashed', 'Dashed'], ['double', 'Double'], ['brackets', 'Brackets'], ['crosshair', 'Crosshair'], ['diamond', 'Diamond']];
-  var ARMS = [['wedge', 'Phosphor wedge'], ['line', 'Line'], ['needle', 'Instrument needle'], ['pointer', 'Brass pointer'], ['drafting', 'Drafting line'], ['none', 'None']];
+  var ARMS = [['wedge', 'Phosphor wedge'], ['line', 'Line'], ['needle', 'Instrument needle'], ['pointer', 'Brass pointer'], ['drafting', 'Drafting line'], ['picture', 'Your picture'], ['none', 'None']];
 
-  /* ---- the design (schema 2) and the presets: the five families, each on its ground ---- */
-  var SCHEMA = 2;
+  /* ---- the design (schema 3) and the presets: the five families, each on its ground ---- */
+  // schema 3 (f1-arms-design §1): the arm's picture, its hub, the tail's strength and the line's width
+  var SCHEMA = 3;
   var PRESETS = ['modern', 'silver', 'brass', 'blueprint', 'paper', 'celestial', 'station', 'sectional'];
   // each ground's own scope: the old art's numbers, now the design's
   var SCOPES = {
@@ -110,8 +111,19 @@
     needle: { colour: '#F1F2EE', tailColour: '#F1F2EE', lead: '#F0662E', tail: 0, halo: 0 },
     pointer: { colour: '#C9A24E', tailColour: '#E8C46A', lead: '#C9A24E', tail: 0, halo: 0 },
     drafting: { colour: '#F4F8FF', tailColour: '#F4F8FF', lead: '#F4F8FF', tail: 0, halo: 0 },
+    picture: { colour: '#E8E4DC', tailColour: '#3DFF8E', lead: '#E8E4DC', tail: 0, halo: 0 },
     none: { colour: '#3DFF8E', tailColour: '#3DFF8E', lead: '#D8FFE8', tail: 0, halo: 0 },
   };
+  // the arm's schema-3 fields at today's numbers (f1-arms-design §2): a design that leaves them
+  // here draws the arm it drew at schema 2, byte for byte
+  var STRENGTH = 0.42, LINE_W = 2, HUB_SIZE = 6;
+  var LENGTH_MIN = 0.5, LENGTH_MAX = 1.25, ZOOM_MIN = 0.1, ZOOM_MAX = 3;
+  // the picture arm's limits: an upload's longer side (the shelf's art limit), and the reach
+  // past which ink is never on the glass (its radius: the pivot is the glass's centre)
+  var PIC_MAX = 1024, PIC_REACH = 233;
+  var CUTS = ['none', 'white', 'black'];
+  function pictureOf() { return { image: null, pivot: null, turn: 0, zoom: 1, cut: 'none' }; }
+  function hubOf(colour) { return { on: false, colour: colour, size: HUB_SIZE, glow: 0, glowColour: colour }; }
   var WORDS = {
     scope: { face: 'IBM Plex Sans', size: 16, body: '#E6F0EA', accent: '#39FF14', accent2: null, quiet: '#8A9A90', warning: '#FFB23C' },
     chart: { face: 'IBM Plex Sans', size: 16, body: '#14202C', accent: '#1E6B2E', accent2: null, quiet: '#5B5240', warning: '#B85C00' },
@@ -195,7 +207,11 @@
   }
   // the container's word (§2): the tag 0x01 names a colour, and only overlayOf answers the string
   function overlayWord(d) { return (0x01000000 | (parseInt(overlayOf(d).slice(1), 16) & 0xFFFFFF)) >>> 0; }
-  function armOf(kind, period) { return Object.assign({ kind: kind, period: period || 8, length: 1 }, clone(ARM_LOOKS[kind] || ARM_LOOKS.wedge)); }
+  function armOf(kind, period) {
+    var m = Object.assign({ kind: kind, period: period || 8, length: 1 }, clone(ARM_LOOKS[kind] || ARM_LOOKS.wedge));
+    m.strength = STRENGTH; m.width = LINE_W; m.picture = pictureOf(); m.hub = hubOf(m.colour);
+    return m;
+  }
   // the blank start (§12.9): every part present, in plain greys on a plain ground, so nothing
   // is a family's look to work against; its own values are what the colour rows offer back
   function blank() {
@@ -208,6 +224,7 @@
       lubber: { on: false, colour: '#BDBDBD' }, rings: { n: 2, colour: '#3A3A3A', opacity: 0.8, width: 1, dash: 'solid' }, home: { colour: '#FFFFFF', size: 3 } };
     d.arm = Object.assign(armOf('line', 8), { colour: '#BDBDBD', tailColour: '#BDBDBD', lead: '#FFFFFF', tail: 0, halo: 0,
       shadow: { on: false, opacity: 0.6, blur: 2.5 }, layer: 'under' });
+    d.arm.hub = hubOf(d.arm.colour);
     Object.assign(d.planes, { family: 'modern', form: 'types', colour: false, ground: 0.5, groundGrey: true, sel: '#FFFFFF', em: '#FF3B30',
       dots: { show: 'plain', colour: '#D0D0D0', size: 6 },
       heading: { style: 'none', length: 1, colour: '#FFFFFF' } });
@@ -224,6 +241,7 @@
     d.scope = scopeOf('sectional'); d.scope.image = null;
     d.arm = Object.assign(armOf('line', 8), { colour: '#C2187A', tailColour: '#C2187A', lead: '#C2187A', tail: 18, halo: 0,
       shadow: { on: false, opacity: 0.6, blur: 2.5 }, layer: 'under', length: 1 });
+    d.arm.hub = hubOf(d.arm.colour);
     Object.assign(d.planes, { family: 'sectional', colour: true, bands: SECTIONAL_BANDS.slice(), ground: 0.7, groundGrey: false,
       sel: '#1F2A44', em: '#E00000', selStyle: 'ring', emStyle: 'double', dots: { show: 'bands', colour: '#1F2A44', size: 6 },
       shadow: { on: true, opacity: 0.35, blur: 1.5 } });
@@ -245,6 +263,7 @@
       home: { colour: '#E3000F', size: 4 } };
     d.arm = Object.assign(armOf('line', 8), { colour: '#E3000F', tailColour: '#E3000F', lead: '#E3000F', tail: 0, halo: 0,
       shadow: { on: false, opacity: 0.6, blur: 2.5 }, layer: 'under', length: 1 });
+    d.arm.hub = hubOf(d.arm.colour);
     Object.assign(d.planes, { family: 'station', colour: true, bands: ['#8A8A8A', '#B0B0B0', '#E3000F', '#D9480F', '#2E7D32', '#1F4E8C', '#111111'],
       ground: 0.7, groundGrey: false, sel: '#111111', em: '#E3000F', dots: { show: 'bands', colour: '#111111', size: 6 } });
     d.words = { face: 'Jost', size: 18, body: '#111111', accent: '#E3000F', accent2: null, quiet: '#555555', warning: '#E3000F' };
@@ -274,6 +293,7 @@
     d.arm.shadow = { on: false, opacity: 0.6, blur: 2.5 };
     d.arm.layer = 'under';   // §12.9: under the planes, or over them (still under the rings and words)
     if (X.arm) Object.assign(d.arm, X.arm);
+    d.arm.hub = hubOf(d.arm.colour);
     if (X.frame) d.frames.style = X.frame;
     if (fam === 'silver') {                     // look parity: graphite under a silver bezel, as the radar's and the weather's Silver
       d.scope = Object.assign(scopeOf('brass'), { face: '#2C3138', detail: '#C8CED6', image: null });
@@ -324,6 +344,17 @@
     d.frames = { style: 'rounded', edge: 1.5, pad: 8, fill: w.card.fill, opacity: +w.card.opacity, line: w.card.edge,
       card: { width: 240, place: 'bottom' } };
     return complete(d);
+  }
+  // schema 2 -> 3 (f1-arms-design §2): the arm's new fields at today's numbers, so the arm it
+  // draws is the arm it drew; nothing else is touched, and a schema-3 design walks through as is
+  function upgrade2(x) {
+    var d = clone(x), m = d.arm;
+    if (!m || typeof m !== 'object') return d;
+    if (m.strength == null) m.strength = STRENGTH;
+    if (m.width == null) m.width = LINE_W;
+    if (!m.picture || typeof m.picture !== 'object') m.picture = pictureOf();
+    if (!m.hub || typeof m.hub !== 'object') m.hub = hubOf(m.colour || ARM_LOOKS.wedge.colour);
+    return d;
   }
 
   /* ---- colour ---- */
@@ -571,12 +602,13 @@
 
   /* ---- the arm: any blade, its length, a fading tail behind it and a halo along it, pivot
    * at (0, 0) pointing up; the row turns it clockwise ---- */
-  function tailSvg(L, deg, colour) {
+  function tailSvg(L, deg, colour, peak) {
     var n = Math.max(8, Math.round(deg * 0.8)), s = '';
+    if (peak == null) peak = STRENGTH;
     for (var i = 0; i < n; i++) {
       var a0 = -deg * i / n, a1 = -deg * (i + 1) / n, p0 = pt(L, a0), p1 = pt(L, a1);
       s += '<path d="M0 0L' + p0[0].toFixed(2) + ' ' + p0[1].toFixed(2) + 'A' + L + ' ' + L + ' 0 0 0 ' + p1[0].toFixed(2) + ' ' + p1[1].toFixed(2) +
-        'Z" fill="' + colour + '" fill-opacity="' + (0.42 * Math.pow(1 - i / n, 2)).toFixed(3) + '"/>';
+        'Z" fill="' + colour + '" fill-opacity="' + (peak * Math.pow(1 - i / n, 2)).toFixed(3) + '"/>';
     }
     return s;
   }
@@ -614,17 +646,40 @@
       '<circle cx="0" cy="0" r="6.5" fill="' + hub + '" stroke="' + colour + '" stroke-width="2"/>' +
       '<line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="' + colour + '" stroke-width="1.2"/><line x1="0" y1="-3.5" x2="0" y2="3.5" stroke="' + colour + '" stroke-width="1.2"/>' };
   }
+  // the arm's numbers, each in its range: the tail's strength, the line's width, the hub
+  function strengthOf(m) { return m.strength == null ? STRENGTH : Math.max(0.1, Math.min(1, +m.strength || STRENGTH)); }
+  function widthOf(m) { return m.width == null ? LINE_W : Math.max(1, Math.min(12, +m.width || LINE_W)); }
+  function hubOn(m) { return !!(m.kind !== 'none' && m.hub && m.hub.on); }
+  function hubR(m) { return Math.max(1, Math.min(40, +m.hub.size || HUB_SIZE)); }
+  function hubGlow(m) { return Math.max(0, Math.min(30, +m.hub.glow || 0)); }
+  // the hub (f1-arms-design §1): a cap on the pivot over the arm, and its glow, a soft ring of
+  // the glow colour fading out past the cap's edge; about (0, 0)
+  function hubSvg(m) {
+    var h = m.hub, r = hubR(m), g = hubGlow(m), s = '', defs = '';
+    if (g) {
+      var o = (r / (r + g)).toFixed(3);
+      defs = '<radialGradient id="hub-glow" cx="0" cy="0" r="' + (r + g) + '" gradientUnits="userSpaceOnUse">' +
+        '<stop offset="' + o + '" stop-color="' + (h.glowColour || h.colour) + '" stop-opacity="0.6"/>' +
+        '<stop offset="1" stop-color="' + (h.glowColour || h.colour) + '" stop-opacity="0"/></radialGradient>';
+      s += '<circle cx="0" cy="0" r="' + (r + g) + '" fill="url(#hub-glow)"/>';
+    }
+    s += '<circle cx="0" cy="0" r="' + r + '" fill="' + (h.colour || m.colour) + '"/>';
+    return { defs: defs, body: s, r: r + g };
+  }
   function arm(d) {
     var m = d.arm, R = A().ring_r;
     if (m.kind === 'none') return { svg: svgDoc('0 0 2 2', ''), pivot: [1, 1], size: [2, 2] };
-    var L = Math.round(R * Math.max(0.5, Math.min(1, +m.length || 1))) - (m.kind === 'needle' || m.kind === 'pointer' ? 4 : 0);
-    var tail = Math.max(0, Math.min(90, +m.tail || 0)), halo = Math.max(0, Math.min(10, +m.halo || 0));
+    var L = Math.round(R * Math.max(LENGTH_MIN, Math.min(LENGTH_MAX, +m.length || 1))) - (m.kind === 'needle' || m.kind === 'pointer' ? 4 : 0);
+    var tail = Math.max(0, Math.min(90, +m.tail || 0)), halo = Math.max(0, Math.min(10, +m.halo || 0)), lw = widthOf(m);
     var blade = m.kind === 'needle' ? needle(L, m.colour, m.lead) : m.kind === 'pointer' ? pointer(L, m.colour)
       : m.kind === 'drafting' ? drafting(L, m.colour, shade(d.scope.face, -0.2))
-      : { back: 4, w: 4, body: '<line x1="0" y1="0" x2="0" y2="' + (-L) + '" stroke="' + (m.kind === 'wedge' ? m.lead : m.colour) + '" stroke-width="2"/>' };
+      : { back: 4, w: Math.max(4, Math.ceil(lw / 2) + 3), body: '<line x1="0" y1="0" x2="0" y2="' + (-L) + '" stroke="' + (m.kind === 'wedge' ? m.lead : m.colour) + '" stroke-width="' + lw + '"/>' };
     var glow = halo ? '<filter id="halo" x="-200%" y="-5%" width="500%" height="110%"><feGaussianBlur stdDeviation="' + (halo * 0.55).toFixed(2) + '"/></filter>' : '';
-    var body = (tail ? tailSvg(L, tail, m.tailColour) : '') +
-      (halo ? '<line x1="0" y1="0" x2="0" y2="' + (-L) + '" stroke="' + m.colour + '" stroke-width="' + (2 + halo * 1.2).toFixed(1) + '" filter="url(#halo)"/>' : '') + blade.body;
+    var hub = hubOn(m) ? hubSvg(m) : null;
+    if (hub) glow += hub.defs;
+    var body = (tail ? tailSvg(L, tail, m.tailColour, strengthOf(m)) : '') +
+      (halo ? '<line x1="0" y1="0" x2="0" y2="' + (-L) + '" stroke="' + m.colour + '" stroke-width="' + (2 + halo * 1.2).toFixed(1) + '" filter="url(#halo)"/>' : '') + blade.body +
+      (hub ? hub.body : '');
     // the shadow: a soft dark copy of the whole arm under it, baked into the art (§12.6). It
     // falls all round, not to one side: the art turns with the arm, so a side would turn too
     var sh = m.shadow && m.shadow.on ? Math.max(0.5, Math.min(6, +m.shadow.blur || 2.5)) : 0;
@@ -637,10 +692,223 @@
     var pad = Math.ceil(halo * 1.5 + sh * 2.5);
     var x0 = -Math.ceil(Math.max(blade.w, tail ? L * Math.sin(tail * Math.PI / 180) : 0)) - pad - 4;
     var x1 = blade.w + pad + 4, y0 = -L - 4 - Math.max(Math.ceil(halo), Math.ceil(sh * 2.5)), y1 = blade.back + 4 + Math.ceil(sh * 2.5);
+    if (hub) {                                   // the cap's box, and its shadow's, round the pivot
+      var hr = Math.ceil(hub.r + sh * 2.5) + 2;
+      x0 = Math.min(x0, -hr); x1 = Math.max(x1, hr); y0 = Math.min(y0, -hr); y1 = Math.max(y1, hr);
+    }
     var vb = [x0, y0, x1 - x0, y1 - y0];
     return { svg: svgDoc(vb.join(' '), body, glow), pivot: [-x0, -y0], size: [vb[2], vb[3]] };
   }
   function period(d) { return Math.max(PERIOD_MIN, Math.min(PERIOD_MAX, Math.round(+d.arm.period || 8))); }
+
+  /* ---- the picture arm (f1-arms-design §1, §4): the author's picture as the blade, fitted,
+   * turned to face 12 and hung on its pivot, with the tail, hub and shadow every arm bakes ---- */
+  function zoomOf(p) { return p && p.zoom != null ? Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, +p.zoom || 1)) : 1; }
+  // the fit: the picture's longer side into the glass, never enlarged, times the zoom
+  function picScale(w, h, p) { return Math.min(1, G / Math.max(1, w, h)) * zoomOf(p); }
+  // the cut: a plain white or black ground keyed out by its distance from that colour, the
+  // near ones gone and a ramp past them so an antialiased edge stays soft. RGBA in place.
+  var CUT_NEAR = 28, CUT_RAMP = 48;
+  function cutOut(px, cut) {
+    if (cut !== 'white' && cut !== 'black') return;
+    var k = cut === 'white' ? 255 : 0;
+    for (var i = 0; i < px.length; i += 4) {
+      var dd = Math.max(Math.abs(px[i] - k), Math.abs(px[i + 1] - k), Math.abs(px[i + 2] - k));
+      if (dd < CUT_NEAR) px[i + 3] = 0;
+      else if (dd < CUT_NEAR + CUT_RAMP) px[i + 3] = Math.round(px[i + 3] * (dd - CUT_NEAR) / CUT_RAMP);
+    }
+  }
+  // the pivot when the author has not set one. A square picture (sides within a tenth) is a
+  // dial-sized sweep drawn about its centre. Any other is a hand, and a hand turns on its
+  // boss: the widest part across it. Along the picture's long side, each line's ink (alpha >=
+  // 40) is measured across; the run of lines within a tenth of the widest, about the widest,
+  // is the boss, and its middle line's ink centre the pivot.
+  function autoPivot(px, w, h) {
+    if (Math.abs(w - h) <= 0.1 * Math.max(w, h)) return [w / 2, h / 2];
+    var tall = h >= w, n = tall ? h : w, m = tall ? w : h, lo = new Int32Array(n).fill(-1), hi = new Int32Array(n).fill(-1);
+    for (var i = 0; i < n; i++) for (var j = 0; j < m; j++) {
+      var a = px[((tall ? i * w + j : j * w + i) << 2) + 3];
+      if (a < 40) continue;
+      if (lo[i] < 0) lo[i] = j;
+      hi[i] = j;
+    }
+    var best = -1, bw = 0;
+    for (i = 0; i < n; i++) if (lo[i] >= 0 && hi[i] - lo[i] + 1 > bw) { bw = hi[i] - lo[i] + 1; best = i; }
+    if (best < 0) return [w / 2, h / 2];
+    var s0 = best, s1 = best, ok = function (k) { return lo[k] >= 0 && hi[k] - lo[k] + 1 >= 0.9 * bw; };
+    while (s0 > 0 && ok(s0 - 1)) s0--;
+    while (s1 < n - 1 && ok(s1 + 1)) s1++;
+    var mid = (s0 + s1) >> 1, across = (lo[mid] + hi[mid] + 1) / 2, along = (s0 + s1 + 1) / 2;
+    return tall ? [across, along] : [along, across];
+  }
+  // the pivot in the drawn copy's px (the design names it in the picture's own: a picture past
+  // PIC_MAX is drawn smaller, and its pivot with it)
+  function pivotOf(p, src) {
+    var v = p && p.pivot;
+    if (v && v.length === 2 && isFinite(+v[0]) && isFinite(+v[1])) return [+v[0] * src.q, +v[1] * src.q];
+    return autoPivot(src.px, src.w, src.h);
+  }
+  // how far the ink (alpha >= 8) reaches from the pivot, in the picture's own px
+  function reachOf(px, w, h, piv) {
+    var r2 = 0;
+    for (var i = 3, p = 0; i < px.length; i += 4, p++) {
+      if (px[i] < 8) continue;
+      var dx = p % w + 0.5 - piv[0], dy = ((p / w) | 0) + 0.5 - piv[1], q = dx * dx + dy * dy;
+      if (q > r2) r2 = q;
+    }
+    return Math.sqrt(r2);
+  }
+  // the picture at its own size (at most PIC_MAX on its longer side), cut: {c, w, h, px, q, w0,
+  // h0}: the copy, its alpha, and how it scales the picture's own w0 x h0. An SVG without a size
+  // of its own is drawn at the glass's.
+  var picMemo = { key: null, val: null };
+  async function pictureSource(p) {
+    if (!p || !p.image) return null;
+    var key = (p.cut || 'none') + '|' + p.image;
+    if (picMemo.key === key) return picMemo.val;
+    var im = await image(p.image);
+    var w0 = im.naturalWidth || im.width || G, h0 = im.naturalHeight || im.height || G, q = Math.min(1, PIC_MAX / Math.max(w0, h0));
+    var w = Math.max(1, Math.round(w0 * q)), h = Math.max(1, Math.round(h0 * q)), c = canvas(w, h), x = c.getContext('2d');
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(im, 0, 0, w, h);
+    var data = x.getImageData(0, 0, w, h);
+    cutOut(data.data, p.cut);
+    x.putImageData(data, 0, 0);
+    picMemo = { key: key, val: { c: c, w: w, h: h, px: data.data, q: w / w0, w0: w0, h0: h0 } };
+    return picMemo.val;
+  }
+  // what the picture measures as placed, in its own px: its size and pivot, the scale onto the
+  // glass, and the ink's reach there from the pivot -- the Arm step's reading
+  async function armPictureFit(d) {
+    var p = d.arm.picture, src = await pictureSource(p);
+    if (!src) return null;
+    var piv = pivotOf(p, src), k = picScale(src.w, src.h, p), reach = reachOf(src.px, src.w, src.h, piv) * k;
+    return { w: src.w0, h: src.h0, pivot: [piv[0] / src.q, piv[1] / src.q], auto: !(p.pivot && p.pivot.length === 2), scale: k * src.q,
+      reach: reach, ringZoom: reach > 0 ? zoomOf(p) * A().ring_r / reach : 1 };
+  }
+  // the box of a canvas's ink, alpha >= a
+  function inkBox(c, a) {
+    var w = c.width, h = c.height, px = c.getContext('2d').getImageData(0, 0, w, h).data, x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (var i = 3, p = 0; i < px.length; i += 4, p++) {
+      if (px[i] < a) continue;
+      var x = p % w, y = (p / w) | 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    return x1 < 0 ? null : [x0, y0, x1 + 1, y1 + 1];
+  }
+  // the picture arm's sprite: {c, pivot, size}, or null with no picture. Composed on a square
+  // about the pivot as large as the glass can show (its radius, and the shadow's reach past
+  // it), the tail under the picture, the hub over it, the shadow under all three, then
+  // trimmed to its ink with the pivot carried along (the orb pays for the rotated box)
+  async function pictureArt(d) {
+    var m = d.arm, p = m.picture || {}, src = await pictureSource(p);
+    if (!src) return null;
+    var piv = pivotOf(p, src), k = picScale(src.w, src.h, p), turn = (+p.turn || 0) * Math.PI / 180;
+    var reach = Math.min(PIC_REACH, reachOf(src.px, src.w, src.h, piv) * k);
+    var tail = Math.max(0, Math.min(90, +m.tail || 0));
+    var sh = m.shadow && m.shadow.on ? Math.max(0.5, Math.min(6, +m.shadow.blur || 2.5)) : 0;
+    var RR = PIC_REACH + Math.ceil(sh * 2.5) + 2, S = 2 * RR;
+    var art = canvas(S, S), ax = art.getContext('2d');
+    ax.save(); ax.beginPath(); ax.arc(RR, RR, PIC_REACH, 0, 2 * Math.PI); ax.clip();
+    if (tail && reach >= 8) {
+      var tl = Math.round(reach), tx = Math.ceil(tl * Math.sin(Math.min(90, tail) * Math.PI / 180)) + 2, tvb = [-tx, -tl - 2, tx + 2, tl + 4];
+      var tc = await rast(svgDoc(tvb.join(' '), tailSvg(tl, tail, m.tailColour, strengthOf(m))), tvb[2], tvb[3]);
+      ax.drawImage(tc, RR + tvb[0], RR + tvb[1]);
+    }
+    ax.translate(RR, RR); ax.rotate(turn); ax.scale(k, k);
+    ax.imageSmoothingEnabled = true; ax.imageSmoothingQuality = 'high';
+    ax.drawImage(src.c, -piv[0], -piv[1]);
+    ax.restore();
+    if (hubOn(m)) {
+      var hb = hubSvg(m), hr = Math.ceil(hb.r) + 1;
+      ax.drawImage(await rast(svgDoc([-hr, -hr, 2 * hr, 2 * hr].join(' '), hb.body, hb.defs), 2 * hr, 2 * hr), RR - hr, RR - hr);
+    }
+    var c = canvas(S, S), x = c.getContext('2d');
+    if (sh) {                                    // the arm's own shadow numbers (arm()'s filter)
+      var sil = canvas(S, S), sx = sil.getContext('2d');
+      sx.drawImage(art, 0, 0); sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#000'; sx.fillRect(0, 0, S, S);
+      x.filter = 'blur(' + sh + 'px)'; x.globalAlpha = Math.max(0.1, Math.min(1, +m.shadow.opacity || 0.6));
+      x.drawImage(sil, 0, 0);
+      x.filter = 'none'; x.globalAlpha = 1;
+    }
+    x.drawImage(art, 0, 0);
+    var b = inkBox(c, 3) || [RR - 1, RR - 1, RR + 1, RR + 1];
+    b = [Math.min(b[0], RR - 1), Math.min(b[1], RR - 1), Math.max(b[2], RR + 1), Math.max(b[3], RR + 1)];   // the pivot inside the box
+    var out = canvas(b[2] - b[0], b[3] - b[1]);
+    out.getContext('2d').drawImage(c, -b[0], -b[1]);
+    return { c: out, pivot: [RR - b[0], RR - b[1]], size: [out.width, out.height] };
+  }
+  // the arm as the orb turns it: {c, pivot, size}. A drawn arm is its SVG rasterised, as it
+  // always was; a picture arm its picture (a picture arm with none yet draws the plain line)
+  async function armArt(d) {
+    if (d.arm.kind === 'picture') { var pa = await pictureArt(d); if (pa) return pa; }
+    var a = arm(d);
+    return { c: await rast(a.svg, a.size[0], a.size[1]), pivot: a.pivot, size: a.size };
+  }
+
+  /* ---- what the arm costs a frame (f1-arms-design §6): estimate4's own row geometry and
+   * compositor numbers (GorbBake.geom4, EST4; app-platform-plan §49.15) on the arm row alone.
+   * Each frame restores, per screen row, the set of the arm's spans at its old and new pose
+   * (one span less its widest gap, as orb_gfx.c keeps it) and walks its new spans there, paying
+   * the bilinear term when the row is smoothed (a picture arm); the step between poses is the
+   * arm's own, 360 / (period x H) degrees at grid rate H (a seconds sweep's 6 / H at 60 s). ---- */
+  var COST_POSES = 12;
+  // the arm sprite as estimate4 reads a row: its alpha plane, its box and pivot on the glass
+  function armRow(alpha, w, h, piv, G4) {
+    var art = new Uint8Array(w * h * 3), sp = { off: 0, w: w, h: h };
+    art.set(alpha, w * h * 2);
+    return { e: { x: CX - piv[0], y: CX - piv[1], pivot_x: piv[0], pivot_y: piv[1] }, sp: sp, ink: G4.inkStrips4(art, sp) };
+  }
+  // one frame from the pose `ang10` (tenths) on by `step10`: the px restored and walked
+  function frameOf(row, ang10, step10, G4) {
+    var a = G4.spans4(row, ang10), b = G4.spans4(row, ang10 + step10), RS = G4.segNew4(), R = 0, W = 0, y;
+    for (y = 0; y < G; y++) {
+      G4.segPieces4(a, y).forEach(function (q) { G4.segAdd4(RS, y, q[0], q[1]); });
+      G4.segPieces4(b, y).forEach(function (q) { G4.segAdd4(RS, y, q[0], q[1]); });
+    }
+    for (y = 0; y < G; y++) {
+      var rp = G4.segPieces4(RS, y);
+      rp.forEach(function (q) { R += q[1] - q[0] + 1; });
+      G4.segPieces4(b, y).forEach(function (j) {
+        rp.forEach(function (q) { var lo = Math.max(j[0], q[0]), hi = Math.min(j[1], q[1]); if (hi >= lo) W += hi - lo + 1; });
+      });
+    }
+    return { R: R, W: W };
+  }
+  // the price at each rate of the 60 Hz grid up to `want`: the fastest that holds (the frame
+  // x (1 + SLOP) + MARGIN within its period, estimate4's need4), its frame and its terms
+  function armCostOf(alpha, w, h, piv, periodS, want, smooth, GB) {
+    var E = GB.EST4, grid = GB.GRID4, G4 = GB.geom4, row = armRow(alpha, w, h, piv, G4), plans = [], at = null, ink = 0;
+    for (var i = 0; i < alpha.length; i++) if (alpha[i]) ink++;
+    for (var g = 0; g < grid.length; g++) {
+      var H = grid[g]; if (H > want + 1e-6) continue;
+      var step10 = 3600 / (periodS * H), Rs = 0, Ws = 0;
+      for (var k = 0; k < COST_POSES; k++) { var f = frameOf(row, k * 3600 / COST_POSES, step10, G4); Rs += f.R; Ws += f.W; }
+      var R = Rs / COST_POSES / 1000, W = Ws / COST_POSES / 1000;
+      var ms = R ? E.R * R + E.W * W + (smooth ? E.AA * W : 0) + E.FIXED : E.FIXED;
+      var per = Math.floor(60 / H) * E.SCAN, fits = ms * (1 + E.SLOP) + E.MARGIN <= per;
+      var pl = { fps: H, ms: +ms.toFixed(1), period_ms: +per.toFixed(1), fits: fits,
+                 restored_kpx: +R.toFixed(1), walk_kpx: +W.toFixed(1), step_deg: +(step10 / 10).toFixed(3) };
+      plans.push(pl);
+      if (fits && !at) at = pl;
+    }
+    var ok = !!at;
+    if (!at) at = plans[plans.length - 1];
+    return { fps: at.fps, ms: at.ms, ok: ok, want: want, smooth: !!smooth, plans: plans, restored_kpx: at.restored_kpx, walk_kpx: at.walk_kpx,
+             ink_kpx: +(ink / 1000).toFixed(1), box: [w, h] };
+  }
+  // a picture arm turns bilinear (EF_SMOOTH on its row): its detail would shimmer nearest
+  function armSmooth(d) { return d.arm.kind === 'picture' && !!(d.arm.picture && d.arm.picture.image); }
+  // the arm's price as the orb draws it, from the very sprite the bake ships; null on a runtime
+  // whose baker does not carry estimate4's geometry
+  async function armCost(d, art) {
+    var GB = root.GorbBake;
+    if (!GB || !GB.EST4 || !GB.GRID4 || !GB.geom4) return null;
+    art = art || await armArt(d);
+    var w = art.c.width, h = art.c.height, px = art.c.getContext('2d').getImageData(0, 0, w, h).data, alpha = new Uint8Array(w * h);
+    for (var i = 0; i < alpha.length; i++) alpha[i] = px[i * 4 + 3];
+    return armCostOf(alpha, w, h, art.pivot, period(d), SWEEP_FPS, armSmooth(d), GB);
+  }
 
   /* ---- the planes: a family's drawings (one per category, or its one detailed plane), or
    * the author's own picture, tinted by altitude or as drawn. Ground traffic fades to its
@@ -945,13 +1213,13 @@
   }
   // a design's picture, drawing only the frames the picture shows
   async function thumb(d, size) {
-    var px = planeBox(d), ar = arm(d), frames = [];
+    var px = planeBox(d), ar = await armArt(d), frames = [];
     var all = d.planes.family === 'custom' ? await planeFrames(d) : null;
     for (var si = 0; si < 7; si++) for (var bi = 0; bi < 7; bi++) {
       var used = THUMB.some(function (p) { return p[0] === si && p[1] === bi; });
       frames.push(all ? all[si * 7 + bi] : used ? shadowed(await rast(planeSvg(d, si, bi), planePx(d), planePx(d)), d) : null);
     }
-    return picture(await plateCanvas(d), await rast(ar.svg, ar.size[0], ar.size[1]), ar.pivot, frames, px, size, await mapPicture(d));
+    return picture(await plateCanvas(d), ar.c, ar.pivot, frames, px, size, await mapPicture(d));
   }
   // the map under the picture (flights-map-plan §6): maps@1's made-up place, as the orb draws
   // it at the third range, its names in the map's face
@@ -978,10 +1246,13 @@
     var plateC = await plateCanvas(d);
     S.row({ n: S.id(), class: GB.classId('plate'), slot: 0, x: 0, y: 0, w: a.glass, h: a.glass, order: 0, alpha: 255, n_frames: 1 },
       plane(plateC), false, true);
-    var ar = arm(d), armC = await rast(ar.svg, ar.size[0], ar.size[1]);
-    S.row({ n: S.id(), class: AUX, slot: 0, x: a.cx - ar.pivot[0], y: a.cx - ar.pivot[1], w: ar.size[0], h: ar.size[1],
+    // the arm: a drawn one as it always was, or the author's picture (f1-arms-design §4)
+    if (d.arm.kind === 'picture' && !(d.arm.picture && d.arm.picture.image)) throw new Error('pick your arm picture on the Arm step first');
+    var ar = await armArt(d), armC = ar.c;
+    S.row(Object.assign({ n: S.id(), class: AUX, slot: 0, x: a.cx - ar.pivot[0], y: a.cx - ar.pivot[1], w: ar.size[0], h: ar.size[1],
       pivot_x: ar.pivot[0], pivot_y: ar.pivot[1], order: d.arm.layer === 'over' ? 3 : 1, alpha: 255, n_frames: 1,
-      src: GB.SOURCES.indexOf('second'), span: 3600, vmax: period(d), cadence: 1, cad_arg: SWEEP_FPS, end: 0 }, plane(armC), true, true);
+      src: GB.SOURCES.indexOf('second'), span: 3600, vmax: period(d), cadence: 1, cad_arg: SWEEP_FPS, end: 0 },
+      armSmooth(d) ? { flags: GB.EF_SMOOTH } : {}), plane(armC), true, true);
     var px = planeBox(d), frames = await planeFrames(d);
     var rows = [];
     for (var i = 0; i < PLANE_ROWS; i++) rows.push({ slot: 1 + i, x: a.cx - (px >> 1), y: a.cx - (px >> 1), order: 2 });
@@ -1053,7 +1324,7 @@
     var out = S.finish({ name: d.name || 'Flights', slug: 'flights', serial: o.serial || serialOf(d, o.design), abi: GB.GEOM_ABI6, design: o.design || null,
                          overlay: overlayWord(d),
                          bakedS: o.bakedS != null ? o.bakedS : Math.floor(Date.now() / 1000) });
-    return { bytes: out.bytes, meter: out.meter, est: out.est, rows: S.elements.length };
+    return { bytes: out.bytes, meter: out.meter, est: out.est, rows: S.elements.length, armCost: await armCost(d, ar) };
   }
 
   // the bake's serial is its content (§12.9): the hub calls a card copy with the same name
@@ -1098,9 +1369,14 @@
     PLANE_ROWS: PLANE_ROWS, SWEEP_FPS: SWEEP_FPS, PILL_SLOT: PILL_SLOT, pillCanvas: pillCanvas, CARD_SLOT: CARD_SLOT, CARD_CLEAR_SLOT: CARD_CLEAR_SLOT,
     DOT_SLOTS: DOT_SLOTS, DOTS: DOTS, dotFrames: dotFrames, dotBox: dotBox,
     FRAME_STYLES: FRAME_STYLES, MARKS: MARKS, HEADINGS: HEADINGS, serialOf: serialOf, GRID_W: GRID_W,
-    preset: preset, upgrade1: upgrade1, complete: complete, pictureFit: pictureFit, panelCanvas: panelCanvas, planeBox: planeBox, markers: markers, scopeOf: scopeOf, armOf: armOf, bake: bake, thumb: thumb, period: period, overlayOf: overlayOf, overlayWord: overlayWord,
+    preset: preset, upgrade1: upgrade1, upgrade2: upgrade2, complete: complete, pictureFit: pictureFit, panelCanvas: panelCanvas, planeBox: planeBox, markers: markers, scopeOf: scopeOf, armOf: armOf, bake: bake, thumb: thumb, period: period, overlayOf: overlayOf, overlayWord: overlayWord,
     // the preview draws from the same parts
-    planeSvg: planeSvg, planeFrames: planeFrames, planePx: planePx, arm: arm, markerSvg: markerSvg, panelSvg: panelSvg, layout: layout, sizes: sizes,
+    planeSvg: planeSvg, planeFrames: planeFrames, planePx: planePx, arm: arm, armArt: armArt, markerSvg: markerSvg,
+    // the arm's schema-3 parts (f1-arms-design): the picture's fit and pivot, the frame cost
+    STRENGTH: STRENGTH, LINE_W: LINE_W, LENGTH_MIN: LENGTH_MIN, LENGTH_MAX: LENGTH_MAX, ZOOM_MIN: ZOOM_MIN, ZOOM_MAX: ZOOM_MAX,
+    PIC_MAX: PIC_MAX, PIC_REACH: PIC_REACH, CUTS: CUTS, pictureOf: pictureOf, hubOf: hubOf, hubSvg: hubSvg,
+    picScale: picScale, cutOut: cutOut, autoPivot: autoPivot, reachOf: reachOf, armPictureFit: armPictureFit, pictureSource: pictureSource,
+    armCostOf: armCostOf, armCost: armCost, armSmooth: armSmooth, panelSvg: panelSvg, layout: layout, sizes: sizes,
     plateCanvas: plateCanvas, rast: rast, font: font, svgImage: svgImage, image: image, shade: shade,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

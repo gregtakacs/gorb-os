@@ -1,0 +1,267 @@
+#!/usr/bin/env node
+// The flights arm, schema 3 (docs/specs/f1-arms-design.md): the migration, the arm every
+// schema-2 design drew (its SVG, against the list captured before F1), the hub, the tail's
+// strength and the line's width, the picture's fit, pivot and cut, the frame-cost geometry and
+// its grid rule, and the Arm step's every word from the words file. Node alone: what needs a
+// canvas is bake_check.py's, in Chrome.
+//
+//   node headless-arm.test.js
+//   ROOT=<a gorb-os tree> node headless-arm.test.js --capture <file>   (the before list: run once,
+//                                       on the tree before F1, with this file's case list)
+'use strict';
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+let fails = 0, checked = 0;
+const ok = (c, n, x) => { checked++; if (!c || process.env.VERBOSE) console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  [' + x + ']' : '')); if (!c) fails++; };
+
+const HERE = __dirname;
+const ROOT = process.env.ROOT || path.resolve(HERE, '..', '..', '..', '..');
+const RT = path.join(ROOT, 'tools', 'orb-manager', 'web', 'runtime');
+const ED = path.join(ROOT, 'apps', 'flights', 'editor');
+const capture = process.argv[2] === '--capture' ? process.argv[3] : null;
+
+global.window = globalThis;
+global.React = { Fragment: Symbol('fragment'), createElement: (type, props, ...kids) => ({ type, props: props || {}, kids }),
+  useRef: (v) => ({ current: v }), useLayoutEffect: () => {}, useEffect: () => {}, useState: (v) => [v, () => {}] };
+// the page's order (editor.json): the lookup, the kit's words, the app's words, then the modules
+require(path.join(RT, 'ui@1', 'words.js'));
+require(path.join(RT, 'studio@1', 'words.en.js'));
+global.GorbBake = require(path.join(RT, 'baker@1', 'orbtheme-baker.js'));
+require(path.join(RT, 'theme@1', 'preview.js'));
+require(path.join(RT, 'theme@1', 'measure.js'));
+require(path.join(RT, 'studio@1', 'studio.js'));
+require(path.join(RT, 'maps@1', 'orbmap.js'));
+if (!capture) require(path.join(ED, 'flights-words.en.js'));
+require(path.join(ED, 'flights-art.js'));
+require(path.join(ED, 'flights-map.js'));
+require(path.join(ED, 'flights-bake.js'));
+const B = window.FlightsBake;
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+/* ---- the cases: every start, the blank, each drawn kind three ways, the bake check's arm
+ * variants, and a schema-1 design walked forward. Built with what the tree before F1 had. ---- */
+const V1 = { name: 'Old brass', scope: { bg: 'brass', colour: '#161815', image: null, rings: 3, ringColour: '#C9A24E', ringOpacity: 0.45, home: '#E8C46A' },
+  arm: { kind: 'wedge', trail: 45, colour: '#3DFF8E', lead: '#D8FFE8' },
+  planes: { family: 'brass', form: 'types', size: 38, shapes: B.SHAPES.slice(), colour: false, bands: ['#888888', '#C0C0C0', '#FF5A3C', '#FFB23C', '#C8FF3C', '#39FF14', '#3CE0FF'], ground: 0.45, sel: '#E8C46A', em: '#FF2020' },
+  words: { face: 'Cormorant Garamond', body: '#F2E6C8', accent: '#F8E7A8', accent2: '#B8892E', quiet: '#A8946A', warning: '#FF9A3C', card: { fill: '#161815', opacity: 0.88, edge: '#C9A24E' }, plaques: true } };
+function cases() {
+  const out = [];
+  (B.STARTS || B.PRESETS).forEach((k) => out.push(['start:' + k, B.preset(k)]));
+  out.push(['blank', B.preset('blank')]);
+  ['wedge', 'line', 'needle', 'pointer', 'drafting', 'none'].forEach((k) => {
+    const plain = B.preset('modern'); plain.arm = Object.assign(B.armOf(k, 8), { shadow: { on: false, opacity: 0.6, blur: 2.5 }, layer: 'under' });
+    out.push(['kind:' + k, plain]);
+    const tail = clone(plain); tail.arm.tail = 45; tail.arm.halo = 4; tail.arm.length = 0.6; tail.arm.layer = 'over';
+    out.push(['kind:' + k + ':tail-halo-short', tail]);
+    const sh = clone(plain); sh.arm.shadow = { on: true, opacity: 0.8, blur: 6 }; sh.arm.colour = '#123456'; sh.arm.lead = '#ABCDEF';
+    out.push(['kind:' + k + ':shadow', sh]);
+  });
+  const w90 = B.preset('modern'); w90.arm = B.armOf('wedge', 30); w90.arm.tail = 90; w90.arm.halo = 10; out.push(['wedge-90-slow', w90]);
+  const ps = B.preset('modern'); ps.arm = B.armOf('pointer', 12); ps.arm.length = 0.6; ps.arm.tail = 40; ps.arm.halo = 4; out.push(['pointer-short', ps]);
+  out.push(['from-schema-1', B.upgrade1(clone(V1))]);
+  const sb = B.preset('paper'); delete sb.arm.shadow; out.push(['saved-before-fields', B.complete(sb)]);
+  const bo = B.preset('blank'); bo.arm.layer = 'over'; out.push(['blank-arm-over', bo]);
+  return out;
+}
+// a design as schema 2 saved it: no arm field F1 added
+const NEW_FIELDS = ['strength', 'width', 'picture', 'hub'];
+const asSchema2 = (d) => { const x = clone(d); NEW_FIELDS.forEach((k) => delete x.arm[k]); return x; };
+
+if (capture) {
+  const list = {};
+  cases().forEach(([name, d]) => { list[name] = sha(B.arm(d).svg); });
+  fs.writeFileSync(capture, JSON.stringify({ note: 'sha256 of FlightsBake.arm(d).svg per headless-arm.test.js case, captured before F1', cases: list }, null, 1) + '\n');
+  console.log('captured ' + Object.keys(list).length + ' arm SVGs to ' + capture);
+  process.exit(0);
+}
+
+/* ---- the schema and the migration ---- */
+ok(B.SCHEMA === 3, 'the design is schema 3', B.SCHEMA);
+ok(JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8')).schema === 3, "editor.json's schema is the bake's");
+{
+  const d2 = asSchema2(B.preset('brass')), d3 = B.upgrade2(d2);
+  ok(d3.arm.strength === B.STRENGTH && d3.arm.width === B.LINE_W, 'the migration adds the tail strength and line width at their schema-2 numbers', d3.arm.strength + ' ' + d3.arm.width);
+  ok(JSON.stringify(d3.arm.picture) === JSON.stringify(B.pictureOf()), 'the migration adds an empty picture', JSON.stringify(d3.arm.picture));
+  ok(d3.arm.hub && d3.arm.hub.on === false && d3.arm.hub.colour === d2.arm.colour && d3.arm.hub.glowColour === d2.arm.colour, 'the migration adds a hub, off, in the arm colour', JSON.stringify(d3.arm.hub));
+  const rest = (x) => { const y = clone(x); NEW_FIELDS.forEach((k) => delete y.arm[k]); return JSON.stringify(y); };
+  ok(rest(d3) === rest(d2), 'the migration touches nothing else');
+  ok(JSON.stringify(B.upgrade2(d3)) === JSON.stringify(d3), 'the migration is idempotent: a schema-3 design walks through as is');
+  const set = clone(d3); set.arm.strength = 0.9; set.arm.hub.on = true; set.arm.picture.zoom = 2;
+  ok(JSON.stringify(B.upgrade2(set)) === JSON.stringify(set), 'the migration keeps a schema-3 design’s own values');
+  ok(JSON.stringify(d2) === JSON.stringify(asSchema2(B.preset('brass'))), 'the migration does not change the design it was handed');
+  const v13 = B.upgrade2(B.upgrade1(clone(V1)));
+  ok(v13.arm.kind === 'wedge' && v13.arm.tail === 45 && v13.arm.strength === B.STRENGTH && v13.arm.hub && v13.arm.picture, 'a schema-1 design walks to 3 through both steps', JSON.stringify(v13.arm).slice(0, 120));
+  ok(B.upgrade2({ name: 'no arm' }).name === 'no arm', 'a design with no arm walks through without a throw');
+  // the editor registers both steps with the migration runner's numbering
+  require(path.join(ED, 'flights-editor.js'));
+  const app = window.FlightsEditor.app;
+  ok(app.schema === 3 && typeof app.migrate[1] === 'function' && typeof app.migrate[2] === 'function', 'the editor registers the steps from 1 and from 2');
+  const o = app.migrate[2]({ design: asSchema2(B.preset('silver')) });
+  ok(o.design.arm.hub && o.design.arm.picture && o.design.arm.width === 2, "the editor's step 2 is upgrade2");
+}
+
+/* ---- byte-identical: every schema-2 case draws the arm it drew before F1 ---- */
+{
+  const before = JSON.parse(fs.readFileSync(path.join(HERE, 'arm-svg-before.json'), 'utf8')).cases;
+  const now = cases(), off = [], offMig = [];
+  let n = 0;
+  now.forEach(([name, d]) => {
+    if (!(name in before)) { off.push(name + ': not in the before list'); return; }
+    n++;
+    if (sha(B.arm(d).svg) !== before[name]) off.push(name);
+    if (sha(B.arm(B.upgrade2(asSchema2(d))).svg) !== before[name]) offMig.push(name);
+  });
+  ok(n === Object.keys(before).length && n >= 30, 'every case of the before list is drawn (' + n + ')', Object.keys(before).length);
+  ok(!off.length, 'every start and variant draws its arm SVG byte for byte as before F1', off.join(', '));
+  ok(!offMig.length, 'every one, saved as schema 2 and migrated, draws it byte for byte too', offMig.join(', '));
+}
+
+/* ---- the new numbers in the drawn arm ---- */
+{
+  const base = () => { const d = B.preset('modern'); d.arm = B.armOf('wedge', 8); d.arm.tail = 30; d.arm.halo = 0; return d; };
+  const d0 = base(), s0 = B.arm(d0).svg;
+  ok(/fill-opacity="0\.420"/.test(s0), 'the tail starts at 0.42 by default', (s0.match(/fill-opacity="[0-9.]+"/) || [''])[0]);
+  const d1 = base(); d1.arm.strength = 0.8;
+  ok(/fill-opacity="0\.800"/.test(B.arm(d1).svg), 'Tail strength sets the tail’s strength at the blade');
+  d1.arm.strength = 7; ok(/fill-opacity="1\.000"/.test(B.arm(d1).svg), 'and is held to 1');
+  const dw = base(); dw.arm.width = 6;
+  const sw = B.arm(dw);
+  ok(/stroke-width="6"/.test(sw.svg) && sw.size[0] >= B.arm(d0).size[0], 'Line width draws the lead line that wide, in a box that holds it');
+  const dl = base(); dl.arm.length = 1.25; dl.arm.tail = 0;
+  ok(/y2="-230"/.test(B.arm(dl).svg), 'Length 125% reaches the glass’s edge, 230 px', (B.arm(dl).svg.match(/y2="[-0-9]+"/) || [''])[0]);
+  dl.arm.length = 3; ok(/y2="-230"/.test(B.arm(dl).svg), 'and no further');
+  const dh = base(); dh.arm.hub = Object.assign(B.hubOf('#FFCC00'), { on: true, size: 9 });
+  const sh = B.arm(dh);
+  ok(/<circle cx="0" cy="0" r="9" fill="#FFCC00"\/>/.test(sh.svg) && !/hub-glow/.test(sh.svg), 'the hub is a cap of its size and colour on the pivot');
+  ok(sh.svg.lastIndexOf('r="9"') > sh.svg.indexOf('stroke-width'), 'drawn over the blade');
+  dh.arm.hub.glow = 6; dh.arm.hub.glowColour = '#00FFAA';
+  const sg = B.arm(dh);
+  ok(/radialGradient id="hub-glow"[^>]*r="15"/.test(sg.svg) && /stop-color="#00FFAA"/.test(sg.svg), 'its glow fades out 6 px past the cap in the glow colour');
+  ok(-sg.pivot[0] <= -17 && sg.size[1] - sg.pivot[1] >= 17, 'and the box holds the glow round the pivot', sg.pivot + ' ' + sg.size);
+  const dn = base(); dn.arm.kind = 'none'; dn.arm.hub.on = true;
+  ok(!/circle/.test(B.arm(dn).svg), 'no hub on an arm that is not drawn');
+  ok(B.ARMS.some((r) => r[0] === 'picture') && B.ARMS[B.ARMS.length - 1][0] === 'none', 'Your picture is a style, before None');
+}
+
+/* ---- the picture's fit, pivot, reach and cut ---- */
+{
+  ok(Math.abs(B.picScale(960, 960, { zoom: 1 }) - 466 / 960) < 1e-9, 'a 960 × 960 picture fits the 466 px glass');
+  ok(B.picScale(100, 300, { zoom: 1 }) === 1, 'a small picture keeps its own pixels: never enlarged');
+  ok(B.picScale(100, 300, { zoom: 2 }) === 2 && B.picScale(100, 300, { zoom: 9 }) === B.ZOOM_MAX && B.picScale(100, 300, { zoom: 0.01 }) === B.ZOOM_MIN, 'Size multiplies the fit, within 0.1..3');
+  ok(B.picScale(1024, 512, null) === 466 / 1024, 'the fit is the longer side’s');
+  const ff = B.pictureFit(B.preset('modern'));
+  ok(Array.isArray(ff) && ff.length === 2 && typeof B.armPictureFit === 'function' && B.armPictureFit !== B.pictureFit, 'the frame picture’s fit and the arm picture’s are two functions, neither hiding the other', JSON.stringify(ff));
+  const rgba = (w, h, f) => { const px = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = f(x, y); if (v) { const i = (y * w + x) * 4; px[i] = v[0]; px[i + 1] = v[1]; px[i + 2] = v[2]; px[i + 3] = v[3]; } } return px; };
+  const sq = rgba(100, 96, (x, y) => (x > 60 && y < 30 ? [255, 255, 255, 255] : null));
+  ok(JSON.stringify(B.autoPivot(sq, 100, 96)) === '[50,48]', 'a square picture turns about its centre, wherever its ink is', JSON.stringify(B.autoPivot(sq, 100, 96)));
+  // a hand pointing up: a 4 px blade, a 30 px boss about (25, 200), a 10 px counterweight below
+  const hand = rgba(50, 240, (x, y) => {
+    if ((x - 25) ** 2 + (y - 200) ** 2 <= 15 * 15) return [200, 160, 80, 255];
+    if (y < 200 && Math.abs(x - 25) <= 2) return [40, 60, 120, 255];
+    if (y > 200 && y < 232 && Math.abs(x - 25) <= 5) return [40, 60, 120, 255];
+    return null;
+  });
+  const hp = B.autoPivot(hand, 50, 240);
+  ok(Math.abs(hp[0] - 25.5) <= 1 && Math.abs(hp[1] - 200.5) <= 1.5, 'a hand turns about its boss, the widest part across it', JSON.stringify(hp));
+  const side = rgba(240, 50, (x, y) => ((x - 40) ** 2 + (y - 25) ** 2 <= 144 || (x > 40 && Math.abs(y - 25) <= 2) ? [255, 0, 0, 255] : null));
+  const sp = B.autoPivot(side, 240, 50);
+  ok(Math.abs(sp[0] - 40.5) <= 1.5 && Math.abs(sp[1] - 25.5) <= 1, 'a hand drawn lying down too', JSON.stringify(sp));
+  ok(JSON.stringify(B.autoPivot(new Uint8ClampedArray(30 * 80 * 4), 30, 80)) === '[15,40]', 'a picture with no ink falls back to its centre');
+  ok(Math.abs(B.reachOf(hand, 50, 240, [25.5, 200.5]) - 200) < 1.5, 'the reach is the farthest ink from the pivot', B.reachOf(hand, 50, 240, [25.5, 200.5]).toFixed(1));
+  const wb = rgba(3, 1, (x) => [[255, 255, 255, 255], [240, 236, 238, 255], [20, 30, 40, 255]][x]);
+  B.cutOut(wb, 'white');
+  ok(wb[3] === 0 && wb[7] === 0 && wb[11] === 255, 'Cut out white keys a white and a near-white ground out and keeps the ink', [wb[3], wb[7], wb[11]].join(','));
+  const ramp = rgba(1, 1, () => [200, 200, 200, 255]); B.cutOut(ramp, 'white');
+  ok(ramp[3] > 0 && ramp[3] < 255, 'an edge between the two is ramped, not cut hard', ramp[3]);
+  const bk = rgba(2, 1, (x) => [[0, 0, 0, 255], [255, 255, 255, 255]][x]); B.cutOut(bk, 'black');
+  ok(bk[3] === 0 && bk[7] === 255, 'Cut out black keys black');
+  const keep = rgba(1, 1, () => [255, 255, 255, 255]); B.cutOut(keep, 'none');
+  ok(keep[3] === 255, 'Keep the background keys nothing');
+}
+
+/* ---- what a frame costs (f1-arms-design §6): estimate4's geometry and numbers ---- */
+{
+  const GB = GorbBake, E = GB.EST4;
+  ok(GB.geom4 && ['inkStrips4', 'spans4', 'segNew4', 'segAdd4', 'segPieces4'].every((k) => typeof GB.geom4[k] === 'function'), "the baker hands out estimate4's row geometry");
+  const solid = (w, h) => new Uint8Array(w * h).fill(255);
+  const cost = (al, w, h, piv, per, smooth) => B.armCostOf(al, w, h, piv, per, B.SWEEP_FPS, smooth, GB);
+  const none = cost(new Uint8Array(1), 1, 1, [0, 0], 8, true);
+  ok(none.fps === B.SWEEP_FPS && none.ok && none.ms === +E.FIXED.toFixed(1), 'an arm with no ink costs the fixed frame and holds the arm’s rate', none.ms);
+  const thin = cost(solid(4, 184), 4, 184, [2, 184], 8, false);
+  ok(thin.fps === 20 && thin.ok, 'a 4 × 184 line, nearest, holds 20 fps', thin.ms + ' ms');
+  const thinS = cost(solid(4, 184), 4, 184, [2, 184], 8, true);
+  ok(Math.abs(thinS.plans[0].ms - (thin.plans[0].ms + E.AA * thin.plans[0].walk_kpx)) < 0.15, 'smoothing adds the bilinear term on what it walks', thin.plans[0].ms + ' -> ' + thinS.plans[0].ms);
+  const big = cost(solid(466, 466), 466, 466, [233, 233], 8, true);
+  ok(big.fps <= 4 && big.ms > 250, 'a dial-sized opaque picture prices at a few fps', big.fps + ' fps, ' + big.ms + ' ms');
+  const p = big.plans.filter((x) => x.fps === big.fps)[0];
+  ok(p && p.fits === (p.ms * (1 + E.SLOP) + E.MARGIN <= Math.floor(60 / p.fps) * E.SCAN), 'a rate holds when its frame x 1.15 + 20 ms fits its period (estimate4’s rule)');
+  ok(thin.plans.every((x) => x.fps <= B.SWEEP_FPS) && thin.plans[0].fps === B.SWEEP_FPS, 'no rate past the arm’s own is offered');
+  const at60 = cost(solid(4, 184), 4, 184, [2, 184], 60, false);
+  ok(Math.abs(at60.plans[0].step_deg - 0.3) < 1e-6 && Math.abs(thin.plans[0].step_deg - 2.25) < 1e-6, 'the step is the arm’s own: 2.25° a frame for an 8 s turn at 20 fps, a seconds sweep’s 0.3° at 60 s');
+  ok(at60.plans[0].restored_kpx < thin.plans[0].restored_kpx, 'a faster turn restores more each frame', at60.plans[0].restored_kpx + ' < ' + thin.plans[0].restored_kpx);
+  const mid = cost(solid(100, 300), 100, 300, [50, 236], 8, true);
+  ok(big.ms > mid.ms && mid.ms > thinS.ms, 'more ink costs more', [thinS.ms, mid.ms, big.ms].join(' < '));
+  const ring = new Uint8Array(200 * 200);
+  for (let y = 0; y < 200; y++) for (let x = 0; x < 200; x++) { const r = Math.hypot(x - 99.5, y - 99.5); if (r < 100 && r > 90) ring[y * 200 + x] = 255; }
+  const rc = cost(ring, 200, 200, [100, 100], 8, true), disc = cost(solid(200, 200), 200, 200, [100, 100], 8, true);
+  ok(rc.restored_kpx < disc.restored_kpx * 0.6, 'a ring’s hollow middle is not restored (the gap the firmware keeps)', rc.restored_kpx + ' vs ' + disc.restored_kpx);
+}
+
+/* ---- the Arm step: every word it draws is the flights words file's ---- */
+{
+  const S = window.OrbStudio;
+  const K = S.fieldKit({ drafts: {}, refresh: () => {}, scope: () => 'arm' });
+  const app = window.FlightsEditor.app;
+  const getIn = (o, p) => p.split('.').reduce((v, k) => (v == null ? v : v[k]), o);
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const designs = ['wedge', 'line', 'needle', 'pointer', 'drafting', 'picture', 'none'].map((k) => {
+    const d = B.preset('modern'); d.arm = Object.assign(B.armOf(k, 8), { shadow: { on: true, opacity: 0.6, blur: 2.5 }, layer: 'under', tail: 30 });
+    d.arm.hub.on = true; d.arm.hub.glow = 4;
+    if (k === 'picture') d.arm.picture.image = PNG;
+    return [k, d];
+  });
+  const fit = { w: 100, h: 300, pivot: [50, 236], auto: true, scale: 1, reach: 230, ringZoom: 0.8 };
+  const cost = { fps: 12, ms: 54.5, ok: true, restored_kpx: 19.8, walk_kpx: 18.2 };
+  const strayText = [], strayKeys = [];
+  let rows = 0, heads = 0, pivotRow = false, costRow = false;
+  designs.forEach(([k, d]) => {
+    const key = JSON.stringify(d.arm, (kk, v) => (kk === 'image' && typeof v === 'string' ? v.length + ':' + v.slice(-48) : v)) + '|' + d.scope.face;
+    const ui = { armM: { key: key, fit: k === 'picture' ? fit : null, cost: k === 'none' ? null : cost } };
+    const F = app.fields('arm', { d: d, K: K, upd: () => {}, set: () => {}, base: B.preset('modern'), say: () => {}, getIn: getIn, ui: ui, setUi: () => {} });
+    F.forEach((f) => {
+      rows++;
+      if (f.isHead) heads++;
+      if (f.isCanvas) pivotRow = true;
+      if (f.key === 'flights.arm.cost') costRow = costRow || /12 fps/.test(f.valText);
+      const said = (t, where) => {
+        if (t == null || t === '' || t === ' ') return;
+        const kk = S.words.keyOf(t);
+        if (!/^flights\./.test(kk)) strayText.push(k + ' ' + where + ': ' + t);
+      };
+      said(f.label, 'label'); if (f.isNote) said(f.note, 'note');
+      if ((f.isSelect || f.isChips || (f.opts && f.opts.length && !f.isColor))) f.opts.forEach((o) => {
+        if (!/^[−+]15°$/.test(o.label)) said(o.label, 'option');
+      });
+      if (f.label && f.key && !/^flights\./.test(f.key)) strayKeys.push(f.key);
+    });
+  });
+  ok(rows > 60 && heads >= 20, 'the Arm step draws its rows for every style', rows + ' rows, ' + heads + ' heads');
+  ok(!strayText.length, 'every label, note and choice of the Arm step is a flights words entry', strayText.slice(0, 6).join(' | '));
+  ok(!strayKeys.length, 'every row label carries its flights key', strayKeys.slice(0, 4).join(', '));
+  ok(!S.words.missing().filter((x) => /^flights\./.test(x)).length, 'no flights key it asks for is missing from the file', S.words.missing().join(', '));
+  ok(pivotRow, 'a picture arm offers the pivot thumbnail');
+  ok(costRow, 'the arm’s price reads on the step: about 12 fps');
+  // and the file holds no entry the code never asks for (a stale word is a lie in waiting)
+  const src = fs.readFileSync(path.join(ED, 'flights-editor.js'), 'utf8');
+  const unused = Object.keys(window.OrbData['words:flights@en']).filter((key) => {
+    if (src.indexOf("'" + key + "'") >= 0) return false;
+    const m = key.match(/^(flights\.arm\.(?:kind|cut))\.([a-z]+)$/);
+    return !(m && src.indexOf("'" + m[1] + ".'") >= 0);
+  });
+  ok(!unused.length, 'every entry of the words file is one the editor asks for', unused.join(', '));
+}
+
+console.log(fails ? 'FAIL ' + fails + ' of ' + checked : 'all green (' + checked + ' checks)');
+process.exit(fails ? 1 : 0);

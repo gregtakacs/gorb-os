@@ -12,7 +12,9 @@ than that row assumed: 992 Orb Studio themes from 640 users carry a sweep pictur
 reach from the pivot ≤ 238 px, 87 with the hub on).
 
 Status: **built on branch `f1-arms`** (from `release/v1.9.0-full` c28fc135). Owner questions at
-the end.
+the end. Where this section differs from the first draft (commit 896602aa) the build taught it:
+the pivot finder, the smoothing of a picture arm (§5), the estimate on estimate4's own geometry
+(§6), and the converter's inputs (§7).
 
 ## Reference, not source
 
@@ -70,11 +72,15 @@ arm: {
   sets `zoom` so the ink's reach from the pivot lands on the outer ring (the clock's
   length-fit, as one press, `handSpriteAsset`'s `fitTo`), and the reading under the slider says
   the reach in px against the ring's 184.
-- **The pivot** (`null`) is found the way the clock finds a hand's hub: the alpha-weighted
-  centroid of the ink (`watch-engine.js` `inkCentroidOf`) — except a square picture (sides
-  within 10 %), which is a dial-sized sweep drawn about its centre, takes the centre. The step
-  sets it by click or drag on the picture, or by **Pivot at the centre**, **Pivot at the foot**
-  (bottom centre: a hand drawn pointing up) and **Pivot on the ink** (back to auto).
+- **The pivot** (`null`) is found: a square picture (sides within 10 %) is a dial-sized sweep
+  drawn about its centre, and takes the centre; any other is a hand, and a hand turns on its
+  boss, the widest part across it — along the picture's long side each line's ink (alpha ≥ 40) is
+  measured across, the run of lines within a tenth of the widest about the widest is the boss,
+  and its middle is the pivot. (The clock's rule, the ink's centroid, was tried first: on a hand
+  with a long blade it lands mid-blade, and the hand wobbles.) The step sets it by click or drag
+  on the picture, or by **Pivot at the centre**, **Pivot at the foot** (bottom centre: a hand
+  drawn pointing up) and **Find the pivot** (back to found). The pivot is in the picture's own
+  px whatever size the picture is drawn at.
 - **The picture replaces the blade**, as in Orb Studio, but keeps what the flights arm already
   bakes around a blade: the tail (a picture can trail a phosphor wedge), the shadow, the depth
   and the hub. The halo is a blade's glow and is not drawn for a picture.
@@ -122,16 +128,19 @@ is its own slice; named, not done here).
 - **Radar arm**: Style (+ *Your picture*), One turn, the tip-jump note, Depth, Length (to 125 %),
   Colour / Metal / Blade, Lead line / Tip, **Line width** (line and wedge).
 - **Picture** (kind picture): *Picture* (file or library, PNG/SVG/JPEG/WebP, 1024 px); its
-  note (name, size, the size it ships at); **Pivot** (the clock's 112 px click-or-drag canvas:
-  the picture, a cross on the pivot); chips *Pivot at the centre*, *Pivot at the foot*, *Pivot
-  on the ink*; **Facing** (0..359°) with *−15°*, *+15°*, *Facing to 12*; **Size** (zoom) with
-  the reach reading and *Fit to the outer ring*; **Cut out** (*Keep the background*, *White*,
-  *Black*); *Back to the drawn arm*.
-- **Tail and halo**: Tail, Tail colour, **Tail strength**, Halo (not for a picture).
+  note (its size, the size it is on the glass, its reach against the ring's 184); **Pivot** (the
+  clock's 112 px click-or-drag canvas: the picture on a checker, a cross on the pivot) and its
+  numbers (*found* when found); chips *Pivot at the centre*, *Pivot at the foot*, *Find the
+  pivot*; **Facing** (0..359°) with *−15°*, *+15°*, *Facing to 12*; **Size** (zoom, 0.1..3) with
+  *Fit to the outer ring* and *Back to the drawn arm*; **Cut out** (*Keep the background*, *A
+  white background*, *A black background*). Row hints ride the labels as tips (`W.label`).
+- **Tail and halo** (a picture: **Tail**): Tail, Tail colour, **Tail strength**, Halo (not for a
+  picture).
 - **Hub**: Hub (*On the pivot* / *None*), Colour, Size, Glow, Glow colour.
 - **Shadow**: as before.
-- **On the orb** (a reading, every kind): *~N fps, frames ~X ms* from §5's estimate, warned
-  when under the arm's 20 fps; its hover names what it priced.
+- **On the orb** (a reading, every kind): *about N fps* from §6's estimate, *about N fps, under
+  the arm's 20* when it cannot hold the arm's rate; its hover says the restored and walked kpx,
+  the frame's ms and what it priced. Worked out a quarter second after the arm last changed.
 
 The preview draws the arm from the same canvas the bake ships (`armArt`), turning about the
 pivot at the period, so the editor shows exactly the sprite the orb turns.
@@ -150,7 +159,9 @@ pivot at the period, so the editor shows exactly the sprite the orb turns.
   disc about the pivot and trimmed to its ink. `bake`, `thumb` and the editor's preview part all
   draw from `armArt`.
 - The arm stays **slot 0**, class aux, `src: second`, `cadence: 1`, `cad_arg: SWEEP_FPS`, `vmax:
-  period`, `pivot_x/y` the sprite's pivot, `order` 1 or 3 — the row `main.c` already reads.
+  period`, `pivot_x/y` the sprite's pivot, `order` 1 or 3 — the row `main.c` already reads. A
+  picture arm's row also carries **EF_SMOOTH** (bilinear): a picture's detail shimmers when it is
+  turned nearest. A drawn arm's row carries nothing new (its bytes are schema 2's).
 - A picture arm with no picture is refused at Send with the words *Pick your arm picture on
   the Arm step first* (as a custom plane family with no picture is).
 - `bake()` answers `armCost` beside `est` (no bytes change).
@@ -159,92 +170,149 @@ pivot at the period, so the editor shows exactly the sprite the orb turns.
 
 **No change.** `main.c` already finds the arm row at slot 0 and turns it every frame about the
 row's pivot (`orb_stage_pose(s_arm, angle, 0, 0)`, `angle = (now % period) · 3600 / period`); the
-stage rotates any aux row about its `pivot_x/y` and samples a seconds-source row bilinear
-(EF_SMOOTH, the stage bake's rule since §49.15). A picture arm is that row with other pixels:
-the tail, the hub and the shadow are in its pixels, so they turn with it at no extra draw.
+stage rotates any aux row about its `pivot_x/y`, and samples it bilinear when the row carries
+EF_SMOOTH (`orb_stage.c` clk_row_desc: `d->smooth` for an aux row with the bit; `orb_gfx.c`'s 2×2
+path). The stage bake itself sets no EF_SMOOTH (only `bakeClock3` does), so a drawn flights arm
+is turned nearest, as it always was, and a picture arm asks for the filter on its own row (§4).
+A picture arm is that row with other pixels: the tail, the hub and the shadow are in its pixels,
+so they turn with it at no extra draw.
 
 ## 6. What it costs: the frame estimate
 
 The arm re-poses every frame, so its cost is the frame's floor. `FlightsBake.armCost(d)` prices
-it with the clock's compositor model (estimate4, `GorbBake.EST4`, app-platform-plan §49.15):
+the very sprite the bake ships with the clock's estimator (estimate4, app-platform-plan §49.15),
+on **estimate4's own row geometry**, which the baker now hands out as `GorbBake.geom4`
+(`inkStrips4`, `spans4`, `segNew4`, `segAdd4`, `segPieces4`; exported, not changed):
 
-    frame_ms = R · restored_kpx + W · walk_kpx + AA · smoothed_kpx + FIXED
-             = 0.744 · R + 0.507 · W + 1.277 · W + 7.2   (the arm row is smoothed)
+    frame_ms = R · restored_kpx + W · walk_kpx + AA · walk_kpx (smoothed rows only) + FIXED
+             = 0.744 · restored + 0.507 · walk (+ 1.277 · walk for a picture arm) + 7.2
 
-- *restored*: per screen row, the union of the arm's ink span at the old pose and at the new
-  one (one span, less the widest inkless gap when it is ≥ `GAP_MIN`); *walk*: the new pose's
-  ink spans (the arm walks all of them, it is the turning row). Ink spans are measured per
-  row of the sprite's alpha (≥ 8), forward-mapped exactly, at 12 poses round the dial.
-- The step between poses is the arm's own: `360 / (period × H)` degrees at grid rate `H` (a
-  clock's seconds sweep is `6 / H`: estimate4's case is `period = 60`, and the test holds the two
-  together there).
+- *restored*: per screen row, the set (one span less its widest gap ≥ `GAP_MIN`) of the arm's
+  spans at the old pose and the new one, each span the padded quad of an 8-row ink strip as
+  `orb_gfx.c` marks it; *walk*: the new pose's spans inside it. Averaged over 12 poses round the
+  dial, as estimate4 does.
+- The step between poses is the arm's own: `360 / (period × H)` degrees at grid rate `H`. A
+  clock's seconds sweep is the case `period = 60` (`6 / H`), and there the two agree: on every
+  bake of `bake_check.py` the arm's price at a 60 s turn is estimate4's on the same bytes to
+  within 3 % (the arm is priced off the canvas, estimate4 off the stored alpha).
 - A rate `H` on the 60 Hz grid (20, 15, 12, 10, 7.5, 6, 5, 4) holds when
   `frame_ms × 1.15 + 20 ≤ floor(60 / H) × 16.94` (estimate4's `need4`); the answer is the
   fastest that holds up to the arm's 20 fps.
-- It prices **the arm alone**: the planes re-pose a few pixels a second and add to it, the plate
-  and the words do not move. The Render step's host verdict (`OrbTheme.pace`, frames diffed)
-  stays as it is: it prices changed pixels without the smoothing term, so it reads a picture
-  arm faster than this; the Arm step's reading is the honest one. (Named, not changed: the host
-  is shared by every app.)
+- It prices **the arm alone**: the planes re-pose a few pixels a second and add to it; the plate
+  and the words do not move. The Render step's verdict (`OrbTheme.pace`, frames diffed in the
+  host) is the host's and stays as it is: it prices changed pixels without the bilinear term,
+  so it reads a picture arm faster than this (the gear hand: 15 there, 12 here); the Arm step's
+  reading is the honest one. (Named, not changed: the host is every app's.)
 
-Numbers (headless Chrome, this branch, `headless-arm` / `arm-cost` page; 8 s turn):
+**The cap** is the glass: a picture's ink further than 233 px from its pivot is cut (it never
+shows), so a sprite is at most 466 × 466 plus its shadow; nothing refuses a slow arm (owner
+question 3).
 
-<!-- filled from the measured run in step 4 -->
+Numbers (headless Chrome, `bake_check.py` on this branch; an 8 s turn unless named):
+
+| arm | sprite (px) | frame | holds |
+|---|---|---|---|
+| Modern start (wedge, 30° tail, halo 3) | 114 × 199 | 22.7 ms | 20 fps |
+| Paper start (needle) / Brass start (pointer) / Blank (line) | 36 × 230 / 36 × 228 / 16 × 196 | 13.1 / 14.0 / 10.6 ms | 20 fps |
+| wedge, 40° tail, hub with glow, width 5, length 120 % | 167 × 243 | 36.3 ms | 15 fps |
+| **picture: the 960 × 960 sweep** (a 48° fan to 440 px, pivot at its centre; reach 213 px on the glass) | 162 × 224 | 70.3 ms | 10 fps |
+| the same sweep drawn at 2000 × 2000 | 163 × 225 | 70.4 ms | 10 fps |
+| picture: gear hand 100 × 300, hub, shadow | 74 × 294 | 42.3 ms | 12 fps |
+| picture: hand on white JPEG, cut, 30° tail | 118 × 249 | 57.3 ms | 10 fps |
+| picture: gear hand turned 90°, size 0.6, 4 s turn | 174 × 40 | 20.0 ms | 20 fps |
+| Orb Studio's own, baked (local renders): the brass gear hand 86 × 272 (652 themes) | — | 39.3 ms | 15 fps |
+| … the blue gear hand 84 × 278 / the hubbed line 105 × 119 | — | 37.9 / 18.4 ms | 15 / 20 fps |
+| … the textured cone 296 × 277 (72 themes) | — | 156.2 ms | 5 fps |
+| a dial-sized opaque picture (466 × 466, smoothed) | 466 × 466 | > 250 ms | ≤ 4 fps |
+
+The 960 × 960 picture in the design's acceptance is fitted to 466 (0.485), trimmed to its ink and
+turned at about 10 fps; a turn of 8 s at 10 fps steps 4.5° a frame (17 px at its tip). Orb
+Studio's own note on the same kind of art measured 240-458 ms frames before it trimmed: a
+trimmed sprite is the whole of what can be done without changing the compositor.
 
 ## 7. The Orb Studio converter (for the importer in orb-os-net)
 
-The importer converts a theme's `radar` section when Orb Studio's `touchedScreens` says it
-differs (design §15.6). It runs Orb Studio's own bake (`buildThemeFiles`) for the clock plate
-already; the arm takes that bake's `radar_sweep.png` and `radar_style.json`, so the picture is
-the one the owner saw on the orb. What it emits on the flights design (schema 3):
+`orb-os-net src/lib/orb-studio-flights.ts` converts a theme's `radar` section (its own fields,
+`StudioTheme.radar`, and the pictures the run spilled) when Orb Studio's `touchedScreens` says it
+differs (design §15.6). Today it drops the sweep picture (`dropped: the sweep picture (the image
+arm is slice F1)`). With F1 it emits, on the schema-3 flights design (`doc.schema = 3`):
 
-| Orb Studio | flights `d.arm` |
+| Orb Studio `radar` | flights `d.arm` |
 |---|---|
-| `sweepOn: false` (`sweepEnabled`) | `kind: 'none'` |
-| `sweepImage` set (`sweepTypeImage`) | `kind: 'picture'`; `picture.image` = `radar_sweep.png` as a `data:image/png;base64,…` URL; `picture.pivot = [sweepPivotX, sweepPivotY]` from `radar_style.json` (already in that file's px); `picture.zoom = 1`, `picture.turn = 0`, `picture.cut = 'none'` (scale, baseline and key are already in the file: a ≤ 466 px picture fits at 1, so it lands at its own size, its pivot on the centre) |
-| drawn, `sweepTrailDeg > 0` | `kind: 'wedge'`, `tail = round(sweepTrailDeg)` (0..90), `tailColour = sweep`, `colour = sweep`, `lead = sweepLeadColor`, `strength = clamp(sweepOpacity × 0.7, 0.1, 1)` (its fan of lines reads lighter than a filled wedge of the same peak), `width = clamp(sweepLeadWidth, 1, 12)`, `halo = 0` |
-| drawn, `sweepTrailDeg = 0` | `kind: 'line'`, `colour = lead = sweepLeadColor`, `width = clamp(sweepLeadWidth, 1, 12)`, `tail = 0`, `halo = 0` |
-| `sweepLength` (px, drawn only) | `length = clamp(sweepLength / 184, 0.5, 1.25)` |
-| `sweepSpeed` (deg/s) | `period = clamp(round(360 / sweepSpeed), 2, 30)` |
-| `sweepHubOn/Color/Size/Glow/GlowColor` (`sweepHubRadius` in the style file) | `hub = {on, colour, size: clamp(size, 1, 40), glow: clamp(glow, 0, 30), glowColour}` |
-| sweep after aircraft in `layerOrder` (`sweepAbove`) | `layer: 'over'`, else `'under'` |
+| `sweepOn === false` | `kind: 'none'` (as today) |
+| `sweepImage` a picture the run decoded | `kind: 'picture'`, and the rows below; `tail: 0`, `halo: 0` (Orb Studio draws no fan with a picture) |
+| … the picture (W × H) | `picture.image`: its PNG as a `data:image/png;base64,…` URL. Larger than 1024 px: drawn down to 1024 on its longer side first, and the pivot below scaled with it (the editor's own upload does the same; past 466 the fit makes the rest moot) |
+| … `sweepPivotX`, `sweepPivotY` | `picture.pivot = [x, y]` in the PNG's px: `x = sweepPivotX ≥ 0 ? sweepPivotX : W / 2`, `y = sweepPivotY ≥ 0 ? sweepPivotY : H` (Orb Studio's bottom-centre default), each times `W / sweepImageW` (`H / sweepImageH`) when the recorded size differs from the PNG's. When `sweepImageW` is 0 (a theme from before Orb Studio measured, whose pivot it discards and re-guesses itself): `pivot: null`, the editor finds it |
+| … `sweepScale` | `picture.zoom = clamp(sweepScale, 0.1, 3)`: both fit the longer side into 466 without enlarging, then multiply, so the size is the same (0.05..0.1 is lifted to 0.1, noted) |
+| … `sweepBaselineDeg` | `picture.turn = (360 − round(sweepBaselineDeg)) mod 360` (Orb Studio turns the picture back by its baseline; `turn` is clockwise) |
+| … `sweepBlend` | `picture.cut`: `'multiply'` → `'white'`, `'screen'` → `'black'`, `'normal'` → `'none'`; a key other than none is noted as approximated (the two keys' thresholds differ) |
+| drawn, `sweepTrailDeg > 0` | `kind: 'wedge'`, `tail = round(sweepTrailDeg)` (0..90), `colour = tailColour = sweep`, `lead = sweepLeadColor` (the trail is Orb Studio's `sweep` colour; today's converter paints the tail in the lead's colour when the lead is changed, which F1's mapping corrects) |
+| drawn, `sweepTrailDeg = 0` | `kind: 'line'`, `colour = lead = sweepLeadColor`, `tail = 0` |
+| … `sweepOpacity` (0..1) | `strength = clamp(round(sweepOpacity × 0.7, 2), 0.1, 1)`: Orb Studio's default 0.6 is the flights default 0.42 |
+| … `sweepLeadWidth` (px) | `width = clamp(sweepLeadWidth, 1, 12)` |
+| … `sweepLength` (px, 0..233) | `length = clamp(sweepLength / 184, 0.5, 1.25)` (184: the flights outer ring; was clamped to 1 before F1) |
+| drawn, `halo` | `0` |
+| `sweepSpeed` (deg/s) | `period = clamp(round(360 / sweepSpeed), 2, 30)` (as today) |
+| `sweepHubOn`, `sweepHubColor`, `sweepHubSize`, `sweepHubGlow`, `sweepHubGlowColor` | `hub = { on: sweepHubOn === true, colour: sweepHubColor, size: clamp(sweepHubSize, 1, 40), glow: clamp(sweepHubGlow, 0, 30), glowColour: sweepHubGlowColor }`, colours `'#RRGGBB'` upper case; the hub is drawn on a picture arm too, as in Orb Studio |
+| `layerOrder`: 0 (sweep) after 1 (aircraft) | `layer: 'over'`, else `'under'` |
 | `sweepTrailSteps`, `sweepTrailWidth` | dropped, noted: the flights tail is a smooth filled wedge |
-| colours as integers in `radar_style.json` | `'#' + hex(6)`, upper case |
 
-Everything else on `d.arm` (`shadow`) takes the preset's value. Until this lands on the site's
-flights editor the converter keeps §15.6's fallback (the nearest drawn arm).
+`shadow` takes the preset's value (off). The emitted design passes the editor's `checkDesign`
+(a picture must be a `data:image/` URL, a pivot two numbers) and bakes through the editor (§15's
+"through the real editors"). A theme whose arm then prices under 10 fps (the cone family) is
+worth a line in the report: *the arm turns at about N fps on the orb* (`FlightsBake.armCost`).
 
 ## 8. Tests
 
-- `apps/flights/editor/_selftest/headless-arm.test.js` (node, in `make check-editor`): the
-  migration (adds, idempotent, schema-1 → 3 through both steps), the arm SVG of every start and
-  variant against `arm-svg-before.json`, the hub/strength/width SVG, the fit and pivot
-  arithmetic, `armCost`'s span geometry against hand-worked cases and its grid rule.
+- `apps/flights/editor/_selftest/headless-arm.test.js` (node, in `make check-editor`, 60
+  checks): the migration (adds, idempotent, schema-1 → 3 through both steps, the editor's
+  steps), the arm SVG of 32 starts and variants against `arm-svg-before.json` (captured at
+  c28fc135) as built and as saved at schema 2 and migrated, the hub/strength/width/length SVG,
+  the fit, the pivot finder and the cut, the cost model (fixed frame, AA term, step, grid rule,
+  a ring's gap), and the Arm step drawn through the real field kit: every label, note and choice
+  a flights words entry, no key missing, no entry unused.
 - `_selftest/bake.html` + `bake_check.py` (Chrome): picture-arm variants (the 960 × 960 sweep,
   a hand with its pivot off-centre, a picture with a tail, hub and shadow, a cut-out JPEG, an
   Orb Studio style import) bake, read back through `orbbundle`/`theme_schema`, project under the
-  flights slug, and their arm row's pivot lands the picture's pivot on the glass centre; the
-  estimate is printed per theme.
-- `_fixtures/schema-3.orbdesign`: a picture arm; the migration runner opens schema 1, 2 and 3.
+  flights slug, their arm row is the measured sprite with its pivot on the glass centre and the
+  picture's pivot texel ink (the sweep's light hub dot, at 960 and at 2000 px), a picture arm
+  row smoothed and a drawn one not; the price is printed per theme and held to estimate4's at a
+  60 s turn; a picture arm with no picture is refused. 46 themes.
+- The cross-version bake: the 38 designs of c28fc135's `bake.html`, baked by that commit and by
+  this branch (each saved as schema 2 and migrated), with one design document, serial and bake
+  time, in one Chrome: all 38 bundles byte-identical.
+- `_fixtures/schema-3.orbdesign`: a picture arm (a gear hand, hub on); `_runner/migrate.js
+  --bake` opens schema 1, 2 and 3 to 3, stable, and bakes all three.
 
 ## 9. Bench (greg, on an orb)
 
 1. Send the *F1 sweep 960* design (a 960 × 960 picture, pivot at its centre): the picture turns
-   about the glass centre, no wobble, at the editor's period; the reading's fps against the
-   log's `stage %u fps`.
-2. Send *F1 gear hand* (an off-centre pivot, Orb Studio's most common arm shape, with hub):
-   the gear stays on the centre all the way round.
-3. An existing flights theme re-sent after the update: looks as before.
+   about the glass centre, no wobble, at the editor's period; the Arm step's *about 10 fps*
+   against what the glass holds (the log's per-second frame line).
+2. Send *F1 gear hand* (the `schema-3` fixture: an off-centre pivot, hub on): the gear stays on
+   the centre all the way round; the edges look smooth (bilinear) while it turns.
+3. An imported cone sweep (the 296 × 277 Orb Studio arm, ~5 fps estimated): is it acceptable on
+   the glass, and do the planes still move evenly under it? (owner questions 3 and 4)
+4. An existing flights theme re-sent after the update: looks and runs as before.
 
 ## Owner questions
 
 1. **Fit by the picture's own size, not by length.** The clock fits a hand picture so its tip
    lands on the Length; the flights picture keeps its own size (fitted into the glass) and
    *Fit to the outer ring* does the clock's fit on a press. Recommendation: keep it — it is
-   what Orb Studio's 992 arms were drawn for, so they import exactly, and the press gives the
-   clock's behaviour when wanted.
+   what Orb Studio's 992 arms were drawn for, so they import at exactly the size their owners
+   saw, and the press gives the clock's behaviour when wanted.
 2. **Arms longer than the ring.** Length now reaches 125 % (the glass edge), so an Orb Studio
-   drawn arm of 210-233 px keeps its length; it crosses the bezel ticks. Recommendation: keep.
-3. **A slow arm is said, not refused.** A dial-sized opaque picture prices at about 2-3 fps; the
-   bake ships it and the Arm step says so in the warning colour. Recommendation: keep (refusing
-   would block imports); revisit if the bench shows the planes stutter under a big arm.
+   drawn arm of 210-233 px keeps its length; it crosses the bezel ticks. Orb Studio's picture arms
+   reach 229 px too. Recommendation: keep.
+3. **A slow arm is said, not refused.** The 72 cone-sweep themes price at about 5 fps, a
+   dial-sized opaque picture at 2-4. The bake ships it and the Arm step says so. Recommendation:
+   keep (refusing would block imports); bench the cone (§9) and decide from the glass.
+4. **Smoothing a picture arm.** Bilinear costs 1.277 ms per walked kpx: the cone would price
+   about 100 ms nearest against 156 smoothed. Recommendation: smoothed (a turned photograph
+   shimmers nearest); if the cone's bench is too slow, offer nearest as a choice rather than
+   change the default.
+5. **Two rates on screen.** The header's verdict (the host's frame-diff pace) says 15 fps for
+   the gear hand where the Arm step's estimate says 12. Recommendation: a follow-up that lets an
+   app's own model stand in for the sampled pace in the host (`fit().pace` is overwritten today),
+   for every app; not in this slice.

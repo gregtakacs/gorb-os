@@ -316,13 +316,14 @@ func hubSaidEntry(k string) bool {
 }
 
 // P1-11c: every code the hub answers a refusal with is an entry of words:hub@en, and every
-// hub.refuse entry is a code some handler answers.
+// hub.refuse, hub.http, hub.line and hub.shared entry is a sentence some handler says.
 func TestHubRefusalCodesAreWords(t *testing.T) {
 	words := hubWords(t)
 	files, _ := filepath.Glob("*.go")
 	// every way a sentence leaves the hub by its code: a refusal, a plain page's English, a stream
-	// frame's line, a step's note, a plan entry's label
-	codeRe := regexp.MustCompile(`\b(?:refuse|hubSay|say|planLabel)\("([a-z0-9.-]+)"|\bsayFrame\("[a-z_]+", "([a-z0-9.-]+)"`)
+	// frame's line, a step's note, a plan entry's label, a seed gate's sentence, a sentence said
+	// as its cause (sayAs)
+	codeRe := regexp.MustCompile(`\b(?:refuse|hubSay|say|planLabel|errSeed)\("([a-z0-9.-]+)"|\b(?:sayFrame\("[a-z_]+"|sayAs\([^,()]+), "([a-z0-9.-]+)"`)
 	seen := map[string]bool{}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {

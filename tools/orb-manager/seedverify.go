@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbmdns"
@@ -57,13 +58,13 @@ func (s *Server) verifySeed(ctx context.Context, ip string) (seedFacts, error) {
 	}
 	switch {
 	case !f.RowFound:
-		return f, errSeed("the ledger answers no clock row, so nothing reached the dial")
+		return f, errSeed("hub.line.seed.no-clock-row")
 	case f.Failed:
-		return f, errSeed("the dial refused the clock container it has")
+		return f, errSeed("hub.line.seed.dial-refused-the-clock")
 	case !f.CardBytes:
-		return f, errSeed("the clock row stands but its card copy is gone")
+		return f, errSeed("hub.line.seed.card-copy-gone")
 	case f.CardCount == 0:
-		return f, errSeed("the card holds no theme, so the clock has no face to wear")
+		return f, errSeed("hub.line.seed.card-holds-no-theme")
 	}
 	return f, nil
 }
@@ -80,11 +81,29 @@ func (s *Server) cardThemeCount(ctx context.Context, ip string) int {
 
 // errSeed is a verification refusal, named so h_libraryInstall can tell its own "the baseline
 // did not land" from a device refusal and retry the whole adoption instead.
-type seedError struct{ msg string }
+// Its sentence is the hub's words: the run's verify line says it with its code (seedStep).
+type seedError struct{ r *hubRefusal }
 
-func (e *seedError) Error() string { return e.msg }
+func (e *seedError) Error() string { return e.r.Error() }
+func (e *seedError) Unwrap() error { return e.r }
 
-func errSeed(format string) error { return &seedError{msg: format} }
+func errSeed(code string, kv ...any) error { return &seedError{r: refuse(code, kv...)} }
+
+// seedStep is the run's verify line saying a sentence: its English as the note, its code and
+// vars beside it, which the page draws through said(ev, "note").
+func seedStep(action string, r *hubRefusal) installStep {
+	return installStep{Step: "verify", Action: action, Note: r.Error(), Code: r.Code, Vars: r.Vars}
+}
+
+// seedStepOf is the refused verify line for verifySeed's error: its own words when it is one
+// of the gate's sentences, the device's error as its note when the read itself failed.
+func seedStepOf(err error) installStep {
+	var se *seedError
+	if errors.As(err, &se) {
+		return seedStep("refused", se.r)
+	}
+	return installStep{Step: "verify", Action: "refused", Note: err.Error()}
+}
 
 // verifySeedRun wraps verifySeed with the step stream the run speaks, so a seed that verified
 // shows the operator "verified" and one that did not shows the sentence the caller refuses with.
@@ -93,11 +112,10 @@ func errSeed(format string) error { return &seedError{msg: format} }
 func (s *Server) verifySeedRun(ctx context.Context, ip string, send func(installStep)) error {
 	f, err := s.verifySeed(ctx, ip)
 	if err != nil {
-		send(installStep{Step: "verify", Action: "refused", Note: err.Error()})
+		send(seedStepOf(err))
 		return err
 	}
-	send(installStep{Step: "verify", Action: "verified",
-		Note: seedNote(f)})
+	send(seedStep("verified", seedNote(f)))
 	return nil
 }
 
@@ -112,15 +130,15 @@ func (s *Server) verifySeedRun(ctx context.Context, ip string, send func(install
 func (s *Server) verifySeededGlass(ctx context.Context, ip string, send func(installStep)) error {
 	f, err := s.verifySeed(ctx, ip)
 	if err != nil {
-		send(installStep{Step: "verify", Action: "refused", Note: err.Error()})
+		send(seedStepOf(err))
 		return err
 	}
 	if !f.OnGlass {
-		why := "the clock is enabled, card-backed and themed, and the dial is not showing it — flick the knob onto the clock"
-		send(installStep{Step: "verify", Action: "refused", Note: why})
-		return errSeed(why)
+		why := errSeed("hub.line.seed.not-on-glass")
+		send(seedStepOf(why))
+		return why
 	}
-	send(installStep{Step: "verify", Action: "verified", Note: seedNote(f)})
+	send(seedStep("verified", seedNote(f)))
 	return nil
 }
 
@@ -137,11 +155,11 @@ func (s *Server) verifySeededGlass(ctx context.Context, ip string, send func(ins
 // an operator cannot act on is an alarm, not a sentence. The flick is named even though the
 // retry button sits next to it, because the flick finishes the orb either way and the retry
 // only re-asks a dial that may already be compliant.
-func seedNote(f seedFacts) string {
+func seedNote(f seedFacts) *hubRefusal {
 	if f.OnGlass {
-		return "clock on the glass, theme on the card"
+		return refuse("hub.line.seed.verified-on-glass")
 	}
-	return "clock enabled and on the card; the glass shows something else, and only the knob moves it from here"
+	return refuse("hub.line.seed.verified-off-glass")
 }
 
 // isSeedFailure names the refusal class that must leave the adoption mark standing.
@@ -159,7 +177,7 @@ func isSeedFailure(err error) bool {
 // has to be able to tell "this chip is not on the LAN" from "the hub lost the row".
 func (s *Server) h_orbWhere(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	want, why := orbmdns.CanonicalMAC(r.URL.Query().Get("mac"))
@@ -176,14 +194,14 @@ func (s *Server) h_orbWhere(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if want == "" {
-		s.jsonErr(w, "no usable mac: "+why)
+		s.jsonErrOf(w, refuse("hub.refuse.no-usable-mac", "why", why))
 		return
 	}
 	if ip := s.liveIPforMAC(want); ip != "" {
 		s.jsonOK(w, map[string]any{"ip": ip, "mac": want})
 		return
 	}
-	s.jsonErr(w, "the hub has no live address for "+want+" yet — the board has not checked in since it rebooted")
+	s.jsonErrOf(w, refuse("hub.refuse.no-live-address-yet", "mac", want))
 }
 
 // liveIPforMAC resolves a canonical MAC to the address the board answers at right now. Fleet

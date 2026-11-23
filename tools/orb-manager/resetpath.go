@@ -141,7 +141,7 @@ func (s *Server) resetLAN(r *http.Request, ip string) string {
 // It changes nothing: two reads of the orb, signed the way every hub dial is.
 func (s *Server) h_orbResetPath(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		pairSay(w, http.StatusMethodNotAllowed, "GET only")
+		pairRefuse(w, http.StatusMethodNotAllowed, refuse("hub.http.get-only"))
 		return
 	}
 	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
@@ -150,7 +150,7 @@ func (s *Server) h_orbResetPath(w http.ResponseWriter, r *http.Request) {
 	}
 	port := strings.TrimSpace(r.URL.Query().Get("port"))
 	if len(port) > 256 {
-		pairSay(w, http.StatusBadRequest, "the port name is too long")
+		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.reset-port-name-too-long"))
 		return
 	}
 	plan := resetPath(resetFacts{IP: ip, Port: port, LAN: s.resetLAN(r, ip)})

@@ -18,7 +18,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -126,7 +125,7 @@ func (s *Server) routesDesigns(mux *http.ServeMux) {
 func (s *Server) designApp(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	app := r.URL.Query().Get("app")
 	if !designAppRe.MatchString(app) {
-		s.jsonErr(w, "expected ?app=<slug>")
+		s.jsonErrOf(w, refuse("hub.refuse.expected-shape", "shape", "?app=<slug>"))
 		return "", "", false
 	}
 	dir := s.library().designsDir(app)
@@ -144,7 +143,7 @@ func listDesigns(dir string) ([]DesignRow, error) {
 		return rows, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the designs folder %s cannot be read: %w", dir, err)
+		return nil, sayAs(err, "hub.refuse.designs-folder-unreadable", "dir", dir, "err", err.Error())
 	}
 	for _, e := range entries {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".orbdesign" {
@@ -169,7 +168,7 @@ func listDesigns(dir string) ([]DesignRow, error) {
 // the body. The envelope must be a design of this app; "saved" is the hub's to write.
 func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	app, dir, ok := s.designApp(w, r)
@@ -235,7 +234,8 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("rev"); raw != "" {
 		rev, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || rev < 0 {
-			s.jsonErr(w, "expected ?rev=<the save this design continues>")
+			// the angle brackets' phrase is a sentence of its own, said inside the shape
+			s.jsonErrOf(w, refuse("hub.refuse.expected-rev", "what", refuse("hub.refuse.rev-the-save-this-design-continues")))
 			return
 		}
 		if e := s.library().entry(app, name); e != nil && entryRev(e) != rev {

@@ -741,8 +741,12 @@
         "status": 400,
         "contentType": "application/json",
         "body": {
+          "code": "hub.refuse.expected-shape",
           "error": "expected ?app=<slug>",
-          "ok": false
+          "ok": false,
+          "vars": {
+            "shape": "?app=<slug>"
+          }
         }
       }
     },
@@ -912,8 +916,10 @@
         "status": 400,
         "contentType": "application/json",
         "body": {
+          "code": "hub.refuse.forget-what",
           "error": "what must be draft or all",
-          "ok": false
+          "ok": false,
+          "vars": {}
         }
       }
     },

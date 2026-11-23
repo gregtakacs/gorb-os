@@ -161,8 +161,102 @@ on the radio task, the name write on the radio task; `--mutations`), `tools/host
 
 ## 8. As built
 
-(filled in when built)
+| Part | Where |
+|---|---|
+| The seed in the session answer, read as a document of its own; the plan; the resume waits; the Content-Range check; a resume's declared length; the seed report | `main/net/orb_studio_core.c` (`read_seed`, `orb_studio_core_seed_plan`, `_resume_ms`, `_content_range`, `orb_studio_dl_resume`) |
+| The name reader (session `orb.name`, work `name`, check-in `orb.name`), the grammar, the precedence | `orb_studio_core.c` (`read_orb`, `orb_studio_core_name_ok`, `_name_due`) |
+| The seed run (`run_seed`, `seed_app`, `seed_theme`), the resumed fetch (`seed_fetch`), the 206 sink | `main/net/orb_studio.c` |
+| The handover (`handover`, `key_refused`), forgetWifi (`forget_now`), the name write (`site_name`), the radio task's new turns | `orb_studio.c` (`orb_studio_nvs_on_radio`) |
+| The handover answer's judgement | `main/net/orb_claim_core.c` `orb_claim_core_handover` |
+| The new record on the radio task; the content reset callable from Studio Mode | `main/net/orb_claim.c` `orb_claim_relink_on_radio`, `orb_claim_reset_content` |
+| Forget the network; a claim clears the name mark | `main/net/orb_net.c` `orb_net_forget_network_on_radio`, `claim_linked` |
+| The reset's places and home | `main/art/orb_theme.c` `reset_all_job` |
+| The card's words | `main/net/orb_claim_words.h` |
+| The kit's per-orb verdict | `tools/orb-manager/web/runtime/theme@1/send.js` (`orbsVerdict`), `studio@1/words.en.js` (`send.orbs.*`) |
+
+Deviations, each the closest thing to the intent:
+
+1. **The verdict lives in `theme@1/send.js`**, not `session.js` (the task named session.js; the send
+   verdict and its words are send.js's and `studio@1/words.en.js`'s).
+2. **The seed's report rides `ok:true` with a sentence for the skip** ("this orb already has a clock"),
+   so the site clears the seed; a failure always carries its sentence.
+3. **A different theme of the seed's name already on the card is kept** (the store door's `E_DUP`): the
+   seed reports ok with "a theme with that name is already on this orb" rather than overwrite it.
+4. **forgetWifi is honoured** (the O4 design's make-claimable option; O4's firmware half had named it
+   out): after the new token's first answer and the content reset, the stored network is erased and
+   the orb restarts into setup (a first boot: the cable claim's window is open for the new owner).
+5. **The check-in's 401 runs the handover too** (B12 named session and work calls): otherwise a moved
+   orb that only checks in would erase the record the handover could have saved.
+6. **The name is not taken from the claim's own answer** (O1's reader keeps two strings); the claim
+   clears the mark and the dial's first session answer brings the name.
+
+Measured:
+
+- **Flash** (`idf.py size`, the gate's image, sdkconfig.defaults, Layout E): `9706b25d` total image
+  **2,738,715 B**; this branch **2,749,511 B — +10,796 B**. The padded `.bin` stays 0x2A0000 in the
+  0x380000 slot: **917,504 B (25%) free**, unchanged (920,505 B unpadded). Stack budget green
+  (`tools/stack_budget.py`: every frame within 2048 B).
+- **RAM**: every new buffer is PSRAM (`EXT_RAM_BSS_ATTR`: the name, the handover's link, the seed
+  struct inside the updates struct); the handover's client is made and freed in the call. A seed costs
+  the internal pool what a poll does (the client's 1 KiB read buffer on the PSRAM stack, the TLS in
+  PSRAM); the 4.7 MB never sits in RAM.
+- **Host tests**: `tools/host_studio_test.py` 406 checks, `--mutations` 84 killed (25 new);
+  `tools/host_claim_test.py` all checks, `--mutations` 59 killed (7 new); `headless-send.test.js`
+  47 checks (12 new); `host_menu_test.py` green.
+- **End to end** (orb-os-net `o3-extras` behind a TLS terminator with a test CA, a throwaway Postgres,
+  this branch's two cores built on the host, K1's reference checker as the installer's signature
+  rung; the lead's `drive.py`): see §10.
 
 ## 9. Bench (greg's spare orb, both halves on test.theorb.studio)
 
-(filled in when built)
+Only what the hardware shows. Console: `tools/capf.py <secs> <log> --no-reset` (bounded). The beta
+needs `npm run orb-seed -- set <gorb-os>/tools/orb-manager/themes/skeleton.orbtheme` once, and a live
+signed clock release.
+
+1. **Seed in low memory, with a break.** Erase the card's apps (or use a fresh card), `/setup` the orb.
+   The dial's boot logs `studio mode: on`, `seed: the clock and its theme (4771980 B)`, the pill shows
+   `update 1/2` then `2/2`. Halfway through the clock, switch the AP off for ~10 s: the log says
+   `broke off at … of 1276836 B; resuming in 2000 ms` and then `GET /api/orb/v1/seed/app: 206`. Read
+   each call's `int_free_min` in the `… B in … ms` lines. Then `seed: clock v1.9.0 installed`,
+   `"Skeleton" stored for the clock`, and the dial shows the clock wearing Skeleton.
+2. **Never over a clock.** Claim an orb that already holds a clock: `seed: this orb already has a clock;
+   nothing fetched`, nothing changes on the dial.
+3. **The name.** Rename the orb on `/me/orbs` during a session: within 15 s the log says
+   `name: the site's name "…" applies`; `curl http://<ip>/api/v1/status | grep name`. Rename it in Orb
+   Manager: it stays that way through the next session.
+4. **The handover.** Make the orb claimable on `/me/orbs` (reset content on, forget Wi-Fi off), claim it
+   as account B on `/claim`. In a session (or at the next one) the log says
+   `the site answered 401: asking /api/orb/v1/handover…`, `site link: the handover's new link is
+   stored`, `reset content: … place(s) and the home location cleared`, then `studio mode: on` again;
+   `/me/orbs` lists it for B. Reboot: `site link: linked` (the new record survived).
+5. **forgetWifi.** Repeat 4 with *forget Wi-Fi* on: after the new session answers, the orb restarts into
+   setup (hotspot up, the cable claim window open).
+6. **The takeover's reset.** Set places and a home on the Orb tab, then take the orb over at `/setup`
+   (O4 bench 1): the log's reset line counts the places and the home; the Orb tab shows none.
+7. **The editor's verdict.** Send a design from the clock studio to two orbs, one in Studio Mode and one
+   not: the editor says `installed on 1 orb · queued for 1 orb until it is in Studio Mode`.
+
+## 10. The end-to-end proof
+
+orb-os-net `o3-extras` 81068f2 (built, `next start`) against a throwaway Postgres 16, behind a Python
+TLS terminator with a test CA's certificate for `site.test` / `orbs.test` (`ORB_DEVICE_HOST`); the orb
+is this branch's `orb_claim_core.c` and `orb_studio_core.c` compiled on the host by their suites'
+`build()`, driven as `orb_claim.c` / `orb_studio.c` drive them; Python is the transport (the test CA the
+only anchor, the host name checked), the card, and the installer's K1 rung (`tools/orbsign.py
+verify-app` over `tests/fixtures/keys/trusted`). The clock release is the shelf's `clock.orbapp` signed
+with `TEST-ONLY-app-a`; the seed theme the shipped `skeleton.orbtheme`, registered by the site's own
+`npm run orb-seed -- set`. **45 checks, 0 failed** (`drive.py`, kept with the lead's evidence):
+
+| # | What ran | Result |
+|---|---|---|
+| 1 | `/setup` claim of a blank orb → the first session | the answer's seed names the live signed clock and the Skeleton by sha256; the plan is clock then theme; the clock broke off at 300,000 B and was resumed once (Range → 206, Content-Range checked by the core), the theme broke twice and was resumed twice; both hashes matched; the clock's K1 signature verified; one seed report (204); the site cleared the seed; the next session offered none |
+| 2 | the seed doors | 404 once reported; `bytes=size-1-` a one-byte 206 with its range; `size-`, `-5`, `1-2`, a list, another unit 416 each; no token / a made-up token 401 |
+| 3 | the name | the claim's name applied at the first session; a rename on `/me/orbs` → the next poll `200 {name}`, then 204, applied; a local rename stood through a session; the next site rename won |
+| 4 | a move by code (reset content on) | the poll's 401 ran the handover once with the old token: a new token stored as the record, the same poll made again and answered; themes, places and home cleared; the site: B's orb, the handover over, nothing pending; the old token replayed at the handover 401, read as unlinked; B's name applied |
+| 5 | a move to a handle, then a release before the orb called | the poll's 401, the handover's 401 (after release), not linked |
+| 6 | a takeover with the press | resetContent: themes, places, home cleared; the seed pending again; the orb has a clock → no fetch, `ok` "this orb already has a clock"; the site stopped offering |
+| 7 | hostile seeds | a clock signed by an untrusted key: hash fine, refused by the installer's rung with its own sentence, nothing installed, counted; a forged file (one byte changed on the site's disk): "the download was damaged"; the third failure gave the seed up; then no offer; a seed report replayed 404 |
+| 8 | forgetWifi through the handover | the new token's first call answered, then the network goes and the orb restarts into setup |
+
+Not run on the host: the card and the store door (`orb_theme_upload_*`, the store job), the app door and
+the live landing, NVS, the jobs worker's reset job and the radio task — each a bench step in §9.

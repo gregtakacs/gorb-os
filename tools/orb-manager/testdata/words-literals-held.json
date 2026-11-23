@@ -226,6 +226,7 @@
  },
  "pageproxy.go": {
   ": this relay answers only the hosted page this hub opened": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
+  "cross-origin preflight refused: the page relay answers only the hosted page of this app": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
   "cross-origin request refused: the page relay answers only the hosted page of this app": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
   "cross-site request refused: the page relay answers only the hosted page of this app": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
   "missing or wrong ": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
@@ -236,7 +237,8 @@
   "reading the relay body: %v": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",
   "the orb did not answer its app route: %v": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
   "the orb's app routes want a declared Content-Length": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
-  "the page relay answers GET and POST only": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves"
+  "the page relay answers GET and POST only": "not yet a code: a door the pages draw through said(j) as sent; it becomes a hub.refuse code (refuse() and an entry in web/words.en.js) when its door moves",
+  "the page relay takes no %s header": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)"
  },
  "pairing.go": {
   "GET only": "a refusal of a request the hub's own pages never send (the wrong method, a malformed body or query, a cross-origin or untokened call): read by a developer in the hub's log and the browser's network panel, not drawn for a person (P1-11c)",

@@ -120,7 +120,7 @@
     var full = !known || pace >= want, near = !known || pace >= want * 0.75;
     var state = !fits ? 'over' : full ? 'full' : 'slow', C = OrbTheme.FIT_COLORS[state];
     return {
-      fits: fits, full: full, near: near, state: state, pace: pace, want: want, from: from,
+      fits: fits, full: full, near: near, state: state, pace: pace, want: want, from: from, rows: rows, cap: cap, known: known,
       text: !fits ? '✕ Too many live layers for the orb' : full ? '✓ Fits the orb'
         : near ? '✓ Fits — runs a little slower than designed' : '✓ Fits — the orb paints it slower than designed',
       note: (known ? '~' + pace + ' of ' + want + ' fps · ' : '') + rows + ' of ' + cap + ' live rows',

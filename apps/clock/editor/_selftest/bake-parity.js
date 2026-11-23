@@ -38,7 +38,7 @@ const RP = require('./runtime-paths.js');
 const ROOT = RP.ROOT, RUNTIME = RP.RUNTIME, ED = path.dirname(HERE);
 const arg = (n, f) => { const i = process.argv.indexOf('--' + n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : f; };
 const args = (n) => process.argv.map((a, i) => (a === '--' + n ? process.argv[i + 1] : null)).filter(Boolean);
-const ONLY = arg('only', ''), OUT = arg('out', ''), PY = process.env.PY || 'python3';
+const ONLY = arg('only', ''), OUT = arg('out', ''), PY = process.env.PY || 'python3', SCRAMBLE = process.argv.includes('--scramble');
 // 10:10:30 on a Tuesday: every hand apart, the seconds on the half
 const WHEN = [2026, 0, 6, 10, 10, 30];
 // the tolerances: a texel is "off" when every one of the baked texel and its eight neighbours
@@ -222,7 +222,7 @@ function makeCases(dir) {
     const lost = JSON.parse(JSON.stringify(pic));
     lost.design.wdArt = 'pd-dial-lost';
     lost.assets = ASSETS.map((a) => (a.id === 'pd-dial' ? Object.assign({}, a, { id: 'pd-dial-lost', dataUrl: 'data:image/png;base64,AAAA' }) : a));
-    put('lost-picture', Object.assign(lost, { themeName: 'Parity lost' }), { refuse: /the dial picture ‘pd-dial-lost’ did not reach the bake/ });
+    put('lost-picture', Object.assign(lost, { themeName: 'Parity lost' }), { refuse: /^clock\.(not-baked-lost$|map-did-not-reach-the-bake-)/ });
     args('design').forEach((f) => { const n = path.basename(f).replace(/\.[^.]+$/, ''); const t = path.join(dir, n + '.orbdesign'); fs.copyFileSync(f, t); out.push({ name: n, file: t, own: true }); });
     return out.filter((c) => !ONLY || c.name === ONLY);
   })();
@@ -249,12 +249,38 @@ function bake(editor, outDir, files, json) {
   });
 }
 
+// ---- --scramble (clock-bench-phase1-design §4.5 layer 3): the words cannot reach a bake --------
+/* Every words value replaced by a hostile but lint-valid one: right-to-left text and emoji, as long
+ * as the lint allows, its own placeholders kept so the code still fills it. */
+function scrambled(v) {
+  if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = scrambled(v[k]); return o; }
+  const ph = (String(v).match(/\{[a-z]+\}/g) || []).join(' ');
+  let t = 'שלום 🌍 ' + ph + ' مرحبا 🎨';
+  while (t.length < 120) t += ' עוד ✨';
+  return t;
+}
+function scrambleFile(file, extraLocale) {
+  const raw = fs.readFileSync(file, 'utf8'), m = /^([\s\S]*?\] = )(\{[\s\S]*\});\s*$/.exec(raw);
+  const data = JSON.parse(m[2]), out = {};
+  for (const [k, e] of Object.entries(data)) { out[k] = {}; for (const f of Object.keys(e)) out[k][f] = scrambled(e[f]); }
+  fs.writeFileSync(file, m[1] + JSON.stringify(out) + ';\n');
+  // a second locale with every key, beside it (no page picks it: it must change nothing either)
+  if (extraLocale) fs.writeFileSync(file.replace(/\.en\.js$/, '.' + extraLocale + '.js'), m[1].replace(/@en"\]/, '@' + extraLocale + '"]') + JSON.stringify(out) + ';\n');
+}
+function copyTree(from, to) {
+  fs.mkdirSync(to, { recursive: true });
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const a = path.join(from, e.name), b = path.join(to, e.name);
+    if (e.isDirectory()) copyTree(a, b); else fs.copyFileSync(a, b);
+  }
+}
+
 // ---- the comparison page -------------------------------------------------------------------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2' };
 const PAGE = ['<!doctype html><meta charset="utf-8"><title>bake-parity</title>',
   '<link rel="stylesheet" href="/rt/vendor/fonts.css"><body>',
   '<script>window.React = { createRef: () => ({ current: null }) };</script>',
-  ...['/ed/dial-renderer.js', '/ed/watch-engine.js', '/ed/stack.js', '/ed/sound-engine.js', '/rt/baker@1/orbtheme-baker.js',
+  ...['/rt/ui@1/words.js', '/rt/studio@1/words.en.js', '/ed/clock-words.en.js', '/ed/dial-renderer.js', '/ed/watch-engine.js', '/ed/stack.js', '/ed/sound-engine.js', '/rt/baker@1/orbtheme-baker.js',
     '/rt/theme@1/send.js', '/rt/theme@1/session.js', '/rt/theme@1/preview.js', '/rt/theme@1/measure.js', '/ed/clock-logic.js',
     '/ed/_selftest/bake-parity.page.js'].map((s) => '<script src="' + s + '"></script>')].join('\n');
 function compare(cases) {
@@ -304,7 +330,7 @@ function compare(cases) {
     const bakeOf = (c) => res.find((r) => r.file === c.file) || {};
     for (const c of cases) {
       const r = bakeOf(c), f = path.join(work, 'bakes', c.name + '.orbtheme');
-      if (c.refuse) { ok(typeof r.bake === 'string' && c.refuse.test(r.bake) && !fs.existsSync(f), c.name + ': a picture that cannot be drawn refuses the bake in words', r.bake); continue; }
+      if (c.refuse) { ok(typeof r.bake === 'string' && c.refuse.test(r.bakeKey || '') && !fs.existsSync(f), c.name + ': a picture that cannot be drawn refuses the bake in words, by its entry (' + r.bakeKey + ')', r.bakeKey + ': ' + r.bake); continue; }
       ok(typeof r.bake === 'number' && fs.existsSync(f), c.name + ': the hosted editor bakes it', typeof r.bake === 'number' ? r.bake + ' B' : r.bake || b.log.slice(-300));
       if (fs.existsSync(f)) c.bake = f;
     }
@@ -320,6 +346,40 @@ function compare(cases) {
       const regions = (f) => { const b = fs.readFileSync(f), w = (i) => b.readUInt32LE(i * 4); return Buffer.concat([b.subarray(w(4), w(4) + w(5)), b.subarray(w(13), w(13) + w(7))]); };
       const moved = again.filter((c) => { const f2 = path.join(dir2, c.name + '.orbtheme'); return !fs.existsSync(f2) || !regions(c.bake).equals(regions(f2)); }).map((c) => c.name);
       ok(!moved.length, 'every bake is the same bytes baked alone, first or after the others in one session (' + again.length + ' designs, reverse order)', moved.join(', ') || 'all identical');
+    }
+    /* --scramble: the same cases baked by an editor whose words (the clock's and the kit's) are all
+     * hostile — right-to-left and emoji, a second locale beside them — must come out with the same
+     * geometry and art regions byte for byte, and the same design once its `made` stamp is set aside */
+    if (SCRAMBLE) {
+      const ed2 = path.join(tmp, 'editor-scrambled'), rt2 = path.join(tmp, 'runtime-scrambled'), dir3 = path.join(tmp, 'bakes-scrambled');
+      copyTree(path.join(tmp, 'editor'), ed2); copyTree(RUNTIME, rt2); fs.mkdirSync(dir3, { recursive: true });
+      const words = fs.readdirSync(ed2).filter((n) => /-words\.en\.js$/.test(n));
+      words.forEach((n) => scrambleFile(path.join(ed2, n), 'de'));
+      scrambleFile(path.join(rt2, 'studio@1', 'words.en.js'), 'de');
+      ok(words.length >= 1, '--scramble: the packed editor carries its words file (' + words.join(', ') + ')');
+      const lint = spawnSync(process.execPath, [path.join(RUNTIME, '_selftest', 'data-lint.js')].concat(words.map((n) => path.join(ed2, n)), [path.join(rt2, 'studio@1', 'words.en.js')]), { encoding: 'utf8' });
+      ok(lint.status === 0, '--scramble: the hostile words are lint-valid, so only the lint could have stopped them', (lint.stdout || '').split('\n').filter((l) => /FAIL/.test(l)).slice(0, 3).join(' | '));
+      const sb = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(RUNTIME, '_runner', 'migrate.js'), '--runtime', rt2, '--editor', ed2,
+          '--chrome', CHROME, '--bake', dir3, '--json', path.join(tmp, 'runner3.json'), '--timeout', '900'].concat(cases.map((c) => c.file)), { stdio: ['ignore', 'pipe', 'pipe'] });
+        let log = ''; child.stdout.on('data', (d) => { log += d; }); child.stderr.on('data', (d) => { log += d; });
+        child.on('exit', () => { let j = null; try { j = JSON.parse(fs.readFileSync(path.join(tmp, 'runner3.json'), 'utf8')); } catch (e) { /* the log says */ } resolve({ log, json: j }); });
+      });
+      const G = require(RP.BAKER);
+      const regions = (f) => { const b = fs.readFileSync(f), w = (i) => b.readUInt32LE(i * 4); return Buffer.concat([b.subarray(w(4), w(4) + w(5)), b.subarray(w(13), w(13) + w(7))]); };
+      const designOf = (f) => { const d = G.readDesign3(new Uint8Array(fs.readFileSync(f))); if (!d.design) throw new Error(d.why); const doc = JSON.parse(Buffer.from(d.design).toString('utf8')); delete doc.made; return JSON.stringify(doc); };
+      const res3 = (sb.json && sb.json.results) || [];
+      for (const c of cases) {
+        const f3 = path.join(dir3, c.name + '.orbtheme'), r3 = res3.find((r) => r.file === c.file) || {};
+        if (c.refuse) { ok(typeof r3.bake === 'string' && c.refuse.test(r3.bakeKey || '') && !fs.existsSync(f3), c.name + ': with every word scrambled it still refuses, by its entry (' + r3.bakeKey + ')', r3.bakeKey + ': ' + r3.bake); continue; }
+        if (!c.bake) continue;
+        ok(fs.existsSync(f3) && regions(c.bake).equals(regions(f3)), c.name + ': scrambled words, the same geometry and art bytes', fs.existsSync(f3) ? regions(f3).length + ' B' : (r3.bake || sb.log.slice(-300)));
+        if (fs.existsSync(f3)) {
+          let same = false, why = '';
+          try { same = designOf(c.bake) === designOf(f3); } catch (e) { why = e.message; }
+          ok(same, c.name + ': and the same design, its made stamp aside', why);
+        }
+      }
     }
     const shown = await compare(cases.filter((c) => c.bake));
     for (const s of shown) {

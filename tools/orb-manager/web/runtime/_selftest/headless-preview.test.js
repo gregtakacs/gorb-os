@@ -19,6 +19,9 @@ global.localStorage = {
   setItem: (k, v) => { if (refuse) throw new Error('blocked'); store.set(k, String(v)); },
 };
 const G = global.GorbBake = require(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'));
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(path.join(__dirname, '..', 'theme@1', 'preview.js'));
 const T = OrbTheme, S = OrbTheme.screen;
 const near = (a, b, e) => Math.abs(a - b) <= (e || 1e-9);

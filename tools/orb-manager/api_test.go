@@ -132,7 +132,7 @@ func TestAPIPortsEndpointWrapsThePortsArray(t *testing.T) {
 // between them: api.go may not return a bare list, and app.js may not stop
 // destructuring the field it reads.
 func TestPortPickerContractMatchesTheHandler(t *testing.T) {
-	appJS, err := webFS.ReadFile("web/app.js")
+	appJS, err := readPageFS("web/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestPortPickerContractMatchesTheHandler(t *testing.T) {
 // readAppJS loads the client so a test can read the field names off it.
 func readAppJS(t *testing.T) string {
 	t.Helper()
-	raw, err := webFS.ReadFile("web/app.js")
+	raw, err := readPageFS("web/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func readAppJS(t *testing.T) string {
 // readTabsJS is tabs.js, the later script: a handler it assigns replaces app.js's.
 func readTabsJS(t *testing.T) string {
 	t.Helper()
-	raw, err := webFS.ReadFile("web/tabs.js")
+	raw, err := readPageFS("web/tabs.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func readFile(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatalf("read %s: %v (the pin is meaningless without it)", name, err)
 	}
-	return string(raw)
+	return pageAsRead(t, name, string(raw))
 }
 
 // The hub must never fall back to an ESP-IDF build dir. That coupling is what
@@ -837,7 +837,7 @@ func interpolations(body, field string) []string {
 func TestFirmwareUploadReportsARefusedProject(t *testing.T) {
 	src := readAppJS(t)
 	state := blockContaining(t, src, "async function ffProbe")
-	if !strings.Contains(state, "j.error") {
+	if !strings.Contains(state, "said(j)") {
 		t.Error("ffProbe must surface the hub's error text, or a refused bundle looks like a stalled upload")
 	}
 	// The refusal is drawn, not appended to a sentence: the modal shows the hub's

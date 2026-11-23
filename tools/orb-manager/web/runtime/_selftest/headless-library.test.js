@@ -70,6 +70,9 @@ const tick = async (n) => { for (let i = 0; i < (n || 4); i++) await new Promise
 const flush = async () => { for (let k = 0; k < 3; k++) { const q = QUEUE.splice(0); for (const f of q) { try { await f(); } catch (e) { /* an effect that throws is a FAIL in the check that reads its tree */ } } await tick(2); } };
 
 global.GorbBake = require(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'));
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(require('path').join(__dirname, '..', 'ui@1', 'words.js'));
+require(require('path').join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(path.join(__dirname, '..', 'theme@1', 'send.js'));
 require(path.join(__dirname, '..', 'theme@1', 'session.js'));
 require(path.join(__dirname, '..', 'studio@1', 'studio.js'));

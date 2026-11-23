@@ -55,10 +55,10 @@ func (l *Library) designsDir(app string) string {
 func designName(raw string) (string, error) {
 	n := strings.TrimSpace(raw)
 	if n == "" {
-		return "", errors.New("a design needs a name")
+		return "", refuse("hub.refuse.a-design-needs-a-name")
 	}
 	if len([]rune(n)) > 64 {
-		return "", errors.New("a design's name is at most 64 characters")
+		return "", refuse("hub.refuse.a-design-name-is-at-most-64")
 	}
 	return n, nil
 }
@@ -129,7 +129,7 @@ func (s *Server) designApp(w http.ResponseWriter, r *http.Request) (string, stri
 	}
 	dir := s.library().designsDir(app)
 	if dir == "" {
-		s.jsonErr(w, "the hub has no writable library directory to keep designs in")
+		s.jsonRefuse(w, refuse("hub.refuse.no-writable-library-directory"), nil)
 		return "", "", false
 	}
 	return app, dir, true
@@ -176,7 +176,7 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := designName(r.URL.Query().Get("name"))
 	if err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	// S3b: a save under a name this app's library has never held chooses that name for
@@ -184,31 +184,31 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 	// repeats a name exactly is the same draft written again and keeps the older, wider
 	// rules it may have been filed under.
 	if err := s.checkNewName(app, name); err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, designMaxBytes+1))
 	if err != nil {
-		s.jsonErr(w, "reading the design: "+err.Error())
+		s.jsonRefuse(w, refuse("hub.refuse.reading-the-design", "why", err.Error()), nil)
 		return
 	}
 	if len(body) > designMaxBytes {
-		s.jsonErr(w, fmt.Sprintf("that design is over the %d MB a saved design may be", designMaxBytes>>20))
+		s.jsonRefuse(w, refuse("hub.refuse.that-design-is-over-the-limit", "mb", designMaxBytes>>20), nil)
 		return
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(body, &doc) != nil {
-		s.jsonErr(w, "that is not a design document")
+		s.jsonRefuse(w, refuse("hub.refuse.that-is-not-a-design-document"), nil)
 		return
 	}
 	var h designHead
 	_ = json.Unmarshal(body, &h)
 	if h.Format != "wc-design" {
-		s.jsonErr(w, "that is not a design document")
+		s.jsonRefuse(w, refuse("hub.refuse.that-is-not-a-design-document"), nil)
 		return
 	}
 	if h.App != "" && h.App != app {
-		s.jsonErr(w, "that design is the "+h.App+" app’s, not "+app+"’s")
+		s.jsonRefuse(w, refuse("hub.refuse.that-design-is-another-apps", "theirs", h.App, "app", app), nil)
 		return
 	}
 	saved := designSaved{Name: name, At: time.Now().UnixMilli()}
@@ -222,12 +222,12 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		s.jsonErr(w, "the designs folder could not be made: "+err.Error())
+		s.jsonRefuse(w, refuse("hub.refuse.the-designs-folder-could-not-be-made", "why", err.Error()), nil)
 		return
 	}
 	dest := filepath.Join(dir, designFile(name))
 	if err := writeFileAtomic(dest, out); err != nil {
-		s.jsonErr(w, "the design could not be written: "+err.Error())
+		s.jsonRefuse(w, refuse("hub.refuse.the-design-could-not-be-written", "why", err.Error()), nil)
 		return
 	}
 	s.jsonOK(w, DesignRow{Name: name, At: saved.At, Bytes: len(out), AppVersion: h.AppVersion, Made: h.Made, Extra: saved.Extra})

@@ -15,6 +15,36 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
+// Orb Manager's words (clock-bench-phase1-design §4.2, P1-11). Every sentence the page shows is a
+// keyed entry of web/words.en.js (words:hub@en), looked up through ui@1/words.js, the lookup the
+// editors share: W(key, vars) is the text, a key no file holds draws as ‹key›. The page's own
+// words are attributes: data-w names the entry an element's text is, data-w-title (and
+// -placeholder, -aria-label, -alt) the entry an attribute is; a paragraph of several sentences
+// names their keys in order, space-separated. An element with children names
+// each one data-w-slot="<name>", and the entry places it as {name}, so a label and its control
+// stay one sentence. fillWords runs before anything else reads the page.
+const W = OrbStudio.words("hub");
+function fillWords(root) {
+  for (const el of root.querySelectorAll("[data-w]")) {
+    const slots = {};
+    for (const c of el.children) if (c.dataset.wSlot) slots[c.dataset.wSlot] = c;
+    if (Object.keys(slots).length) el.replaceChildren(...W.rich(el.dataset.w, slots));
+    else el.textContent = el.dataset.w.split(" ").map((k) => W(k)).join(" ");
+  }
+  for (const a of ["title", "placeholder", "aria-label", "alt"]) {
+    for (const el of root.querySelectorAll("[data-w-" + a + "]")) el.setAttribute(a, W(el.getAttribute("data-w-" + a)));
+  }
+}
+fillWords(document);
+
+// said is what a hub answer refuses with, in words (P1-11c): a refusal with a code the words
+// hold is drawn from the words with its vars, anything else (an orb's own answer, an uncoded
+// refusal) is its error as sent.
+function said(j) {
+  if (j && j.code && W.has(j.code)) return W(j.code, j.vars || {});
+  return j ? j.error : undefined;
+}
+
 // ORB_TOKEN arrives inlined into index.html by the hub at serve time, one value per
 // launch. The hub demands it on every request that changes anything, alongside the
 // HttpOnly cookie the browser attaches by itself: the cookie stops a cross-site form
@@ -30,7 +60,7 @@ let ORB_TOKEN = (window.__ORB_TOKEN__ === "__ORB_TOKEN__" || !window.__ORB_TOKEN
 function pickedAs(f, exts, what) {
   const n = String((f && f.name) || "").toLowerCase();
   if (exts.some((x) => n.endsWith(x))) return null;
-  return "\u201c" + ((f && f.name) || "that file") + "\u201d is not " + what + " \u2014 pick a " + exts.join(" or ") + " file";
+  return W("hub.ui.f-is-not-what-pick-a-exts-file", { f: (f && f.name) || W("hub.ui.that-file"), what: what, exts: exts.join(" or ") });
 }
 
 // hubFetch is fetch() with the launch token attached, for every call that can alter
@@ -98,7 +128,7 @@ function hubTokenStale() {
 async function getJSON(url) {
   const r = await fetch(url);
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error || ("GET " + url + " failed"));
+  if (!j.ok) throw new Error(said(j) || (W("hub.ui.get-url-failed", { url: url })));
   return j.data;
 }
 
@@ -112,13 +142,13 @@ async function readDeviceJSON(r) {
   let d = null;
   try { d = JSON.parse(text); } catch (e) { d = null; }
   if (d === null || typeof d !== "object") {
-    throw new Error((text.trim() || ("HTTP " + r.status)));
+    throw new Error((text.trim() || (W("hub.pair.http-status", { status: r.status }))));
   }
   // K2's switch-over sentence, caught once at the one choke every proxied call
   // passes: any orb answer that says pair-first puts the bar up, wherever it
   // came from. The tabs face owns what the bar does; this only lifts it.
   if (!r.ok && typeof d.error === "string" && typeof pairNoticed === "function") pairNoticed(d.error);
-  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  if (!r.ok) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
   return d;
 }
 
@@ -177,7 +207,7 @@ function route() {
 (async () => {
   try {
     const m = await getJSON("/api/status");
-    $("#meta").textContent = `${m.platform} · firmware ${m.firmware || "none"}`;
+    $("#meta").textContent = W("hub.ui.platform-firmware-firmware", { platform: m.platform, firmware: m.firmware || "none" });
   } catch (e) { $("#meta").textContent = e.message; }
 })();
 
@@ -242,7 +272,7 @@ function renderBlankGate() {
   $("#ob-blankone").hidden = blanks.length !== 1;
   $("#ob-blanknone").hidden = blanks.length !== 0;
   if (blanks.length === 1) {
-    $("#ob-blankone").textContent = "Flashing the ESP32-S3 on " + blankLabel(blanks[0]);
+    $("#ob-blankone").textContent = W("hub.ports.flashing-the-esp32-s3-on-blanklabel", { blanklabel: blankLabel(blanks[0]) });
   }
   gateFlashButton();
 }
@@ -286,7 +316,7 @@ function newOrbStep(step) {
   $("#nf-form").hidden = step !== "form";
   $("#nf-run").hidden = step !== "run";
   $("#ob-go").hidden = step !== "form";
-  $("#no-foot .ghost").textContent = step === "run" ? "Close" : "Cancel";
+  $("#no-foot .ghost").textContent = (step === "run" ? W("hub.page.close") : W("hub.page.cancel"));
 }
 
 // blankLabel is all the New Orb panel says about a candidate board: the port
@@ -302,9 +332,9 @@ function newOrbStep(step) {
 function blankLabel(entry) {
   const who = entry.usbMac ? entry.port + "  —  " + entry.usbMac : entry.port;
   if (entry.notOrb === true) {
-    return who + "  ·  runs " + (entry.project || "other firmware") + ", not gorb-os";
+    return W("hub.ports.who-runs-project-not-gorb-os", { who: who, project: entry.project || W("hub.ports.other-firmware") });
   }
-  if (entry.lonely === true) return who + "  ·  left lonely";
+  if (entry.lonely === true) return W("hub.ports.who-left-lonely", { who: who });
   return who;
 }
 
@@ -316,8 +346,8 @@ function portLabel(p, entry) {
   if (typeof entry === "string" || !entry) { return p; }
   if (entry.probed) {
     return entry.isOrb
-      ? p + "  —  " + (entry.mac || entry.usbMac || "orb") + "  ·  " + (entry.version || "version unknown")
-      : p + "  —  " + (entry.reason || "not an orb");
+      ? p + "  —  " + (entry.mac || entry.usbMac || "orb") + "  ·  " + (entry.version || W("hub.orb.version-unknown"))
+      : p + "  —  " + (entry.reason || W("hub.ports.not-an-orb"));
   }
   // A board that answers its own network door has said the thing a reboot is bought to
   // hear, for one GET and no blank glass. It is not a probe and not a PING: the version
@@ -326,17 +356,16 @@ function portLabel(p, entry) {
   // because a door answer outranks a console echo and must not be labelled "not
   // identified" — and it stays below the probe branch, which knows more.
   if (entry.lanProof && entry.isOrb) {
-    return p + "  \u2014  " + (entry.usbMac || entry.mac || "orb") + "  \u00b7  " +
-      (entry.version || "an orb") + ", answering on the LAN";
+    return W("hub.ports.p-usbmac-version-answering-on-the", { p: p, usbmac: entry.usbMac || entry.mac || "orb", version: entry.version || W("hub.ports.an-orb") });
   }
   // The free cable answer, filed and never paid for with a reboot. It says the chip is
   // an orb and nothing else, so the label stops there: no version, no verdict, and not
   // the "not identified" a bare descriptor still earns.
   if (entry.cableProof && entry.isOrb) {
-    return p + "  \u2014  " + (entry.usbMac || entry.mac || "orb") + "  \u00b7  an orb, answered over the cable";
+    return W("hub.ports.p-usbmac-an-orb-answered-over-the", { p: p, usbmac: entry.usbMac || entry.mac || "orb" });
   }
-  if (entry.usbMac) { return p + "  —  " + entry.usbMac + "  ·  not identified"; }
-  if (entry.hint) { return p + "  —  " + entry.hint + "  ·  not identified"; }
+  if (entry.usbMac) { return W("hub.ports.p-usbmac-not-identified", { p: p, usbmac: entry.usbMac }); }
+  if (entry.hint) { return W("hub.ports.p-hint-not-identified", { p: p, hint: entry.hint }); }
   return p;
 }
 
@@ -344,6 +373,14 @@ function portLabel(p, entry) {
 // looking at. It never probes: the whole point of the cache is that
 // identifying an orb costs a reboot, and the hub is the one that decides when to pay
 // it. This renders what that reboot already bought.
+// idEl is one element of the identity card, its text set as text.
+function idEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.textContent = text;
+  return e;
+}
+
 function renderIdentity(list) {
   const card = $("#ob-idcard"), state = $("#ob-idstate");
   const chosen = (list || allPorts).find((e) => e && e.port === (current.port || ""));
@@ -351,20 +388,20 @@ function renderIdentity(list) {
   card.hidden = false;
   const rows = [];
   if (chosen.isOrb) {
-    rows.push("<b>Orb " + esc(chosen.mac || "MAC unknown") + "</b>");
-    rows.push("running " + esc(chosen.project || "gorb-os") + " " + esc(chosen.version || "?") +
-      (chosen.compileTime ? ' <span class="hint">built ' + esc(chosen.compileTime) + "</span>" : ""));
-    if (chosen.ip) rows.push('on the LAN at <code>' + esc(chosen.ip) + "</code>");
-    rows.push('<span class="verdict v-' + esc(chosen.verdict || "unknown") + '">' + verdictText(chosen.verdict) + "</span>");
+    rows.push([idEl("b", "", W("hub.ports.orb-mac", { mac: chosen.mac || W("hub.ports.mac-unknown") }))]);
+    const run = [W("hub.ports.running-project-version", { project: chosen.project || "gorb-os", version: chosen.version || "?" })];
+    if (chosen.compileTime) run.push(" ", idEl("span", "hint", W("hub.ports.built-when", { when: chosen.compileTime })));
+    rows.push(run);
+    if (chosen.ip) rows.push(W.rich("hub.ports.on-the-lan-at-ip", { ip: idEl("code", "", chosen.ip) }));
+    rows.push([idEl("span", "verdict v-" + (chosen.verdict || "unknown"), verdictText(chosen.verdict))]);
   } else {
-    rows.push("<b>Not an orb</b> — " + esc(chosen.reason || "could not identify"));
+    rows.push(W.rich("hub.ports.not-an-orb-reason", { notorb: idEl("b", "", W("hub.ports.not-an-orb-title")), reason: chosen.reason || W("hub.ports.could-not-identify") }));
   }
-  card.innerHTML = rows.join("<br>");
+  card.replaceChildren(...rows.flatMap((r, i) => (i ? [document.createElement("br")] : []).concat(r)));
   // The cost belongs on the card in every state, not only before the first answer: the
   // hub reboots this board on its own schedule, so "identified 20:31" without that
   // context reads like a fact the hub simply knew.
-  state.textContent = (chosen.probedAt ? "identified " + esc(chosen.probedAt) + " \u2014 " : "")
-    + "the hub reboots this board to read it, about 10 seconds";
+  state.textContent = (chosen.probedAt ? W("hub.ports.identified-when-the-hub-reboots", { when: esc(chosen.probedAt) }) : W("hub.ports.the-hub-reboots-this-board-to-read"));
 }
 
 // verdictText words the comparison for someone who did not build either image.
@@ -372,11 +409,11 @@ function renderIdentity(list) {
 // replace a working orb on no evidence.
 function verdictText(v) {
   switch (v) {
-    case "upgrade": return "The firmware ready to flash is NEWER than this orb's — safe to load.";
-    case "downgrade": return "The firmware ready to flash is OLDER than this orb's — loading it is a downgrade.";
-    case "same": return "This orb already runs the firmware ready to flash.";
-    case "same-version": return "Same version, different build — loading it replaces nothing meaningful.";
-    default: return "Cannot tell which is newer: one of the builds has no usable timestamp.";
+    case "upgrade": return W("hub.ports.the-firmware-ready-to-flash-is-newer");
+    case "downgrade": return W("hub.ports.the-firmware-ready-to-flash-is-older");
+    case "same": return W("hub.ports.this-orb-already-runs-the-firmware");
+    case "same-version": return W("hub.ports.same-version-different-build-loading");
+    default: return W("hub.ports.cannot-tell-which-is-newer-one-of");
   }
 }
 
@@ -389,7 +426,7 @@ async function refreshBuild() {
   const el = $("#ob-build");
   try {
     const b = await getJSON("/api/build");
-    if (!b.present) { el.textContent = "no firmware is loaded — restart orb-manager"; return; }
+    if (!b.present) { el.textContent = W("hub.flash.no-firmware-is-loaded-restart-orb"); return; }
     // Same discipline as the port picker: .length and .map on a value the server
     // could hand back as null or undefined throws, and the catch below then
     // blames the browser for what is a payload-shape bug.
@@ -398,14 +435,16 @@ async function refreshBuild() {
     // in a file the operator picked off disk. They are not trusted text: esc them
     // like every other server string, and say so at the source of the value so the
     // next field added here is not added raw.
-    const who = b.version ? esc((b.project || "gorb-os") + " " + b.version) : esc(b.source || "unknown firmware");
-    if (!imgs.length) { el.textContent = "firmware " + who + " lists no images"; return; }
-    el.innerHTML = "<b>Firmware " + who + "</b> - " + (b.source === "built-in" ? "built into this app" : "your file: " + esc(b.source)) +
-      (b.foreign ? ' <span class="tag err">not gorb-os</span>' : "") +
-      (b.merged ? ' <span class="tag err">whole-flash</span>' : "") +
-      '<br><span class="hint">' + imgs.length + " image(s) - " +
-      imgs.map((i) => esc(i.offset) + " " + esc(i.name) + " (" + (Number(i.bytes) || 0) + " B)").join(" - ") +
-      (b.sha256 ? " - sha256 " + esc(String(b.sha256).slice(0, 16)) + "\u2026" : "") + "</span>";
+    const who = b.version ? esc((b.project || "gorb-os") + " " + b.version) : esc(b.source || W("hub.flash.unknown-firmware"));
+    const whoText = b.version ? (b.project || "gorb-os") + " " + b.version : b.source || W("hub.flash.unknown-firmware");
+    if (!imgs.length) { el.textContent = W("hub.flash.firmware-who-lists-no-images", { who: who }); return; }
+    el.innerHTML = "<b>" + esc(W("hub.flash.firmware-who", { who: whoText })) + "</b> - " +
+      esc(b.source === "built-in" ? W("hub.flash.built-into-this-app") : W("hub.flash.your-file-source", { source: b.source })) +
+      (b.foreign ? ' <span class="tag err">' + esc(W("hub.flash.not-gorb-os")) + "</span>" : "") +
+      (b.merged ? ' <span class="tag err">' + esc(W("hub.flash.whole-flash")) + "</span>" : "") +
+      '<br><span class="hint">' + esc(W("hub.flash.n-images", { n: imgs.length })) + " - " +
+      imgs.map((i) => esc(W("hub.flash.image-offset-name-bytes", { offset: i.offset, name: i.name, bytes: Number(i.bytes) || 0 }))).join(" - ") +
+      (b.sha256 ? " - " + esc(W("hub.flash.sha256", { sha: String(b.sha256).slice(0, 16) })) : "") + "</span>";
     hubFirmware = b;
     gateFwButtons();
   } catch (e) { el.textContent = e.message; }
@@ -429,13 +468,13 @@ let ffPicked = null;   // the probed file on the disk branch, cleared on every o
 function openFlashModal() {
   const port = current.port, ip = current.ip;
   const sub = [];
-  if (port) sub.push("on cable " + port);
-  if (ip) sub.push("at " + ip);
-  $("#ff-sub").textContent = sub.length ? sub.join(" \u00b7 ") : "not reachable from here";
+  if (port) sub.push(W("hub.orb.on-cable-port", { port: port }));
+  if (ip) sub.push(W("hub.orb.at-ip", { ip: ip }));
+  $("#ff-sub").textContent = sub.length ? sub.join(" \u00b7 ") : W("hub.flash.not-reachable-from-here");
   $("#ff-none").hidden = !!(port || ip);
   $("#ff-choices").hidden = !(port || ip);
   if (!port && !ip) {
-    $("#ff-none-msg").textContent = "This orb is neither on a cable of this computer nor answering on the LAN. Plug a cable in to flash it.";
+    $("#ff-none-msg").textContent = W("hub.flash.this-orb-is-neither-on-a-cable-of");
   }
   // Disk is a cable-only choice. It could be pushed over Wi-Fi in principle, and
   // there it would mean an unverified blob through a door the orb's rollback guards,
@@ -451,8 +490,8 @@ function openFlashModal() {
   ffUploadOpen = false;
   ffCancelLabel();
   document.querySelectorAll('input[name="ff-src"]').forEach((r) => { r.checked = r.value === "hub"; });
-  $("#ff-hub-label").textContent = "This hub \u2014 " + (hubFirmware && hubFirmware.version
-    ? hubFirmware.project + " " + hubFirmware.version : (hubFirmware && hubFirmware.source) || "loading\u2026");
+  $("#ff-hub-label").textContent = W("hub.flash.this-hub-project", { project: hubFirmware && hubFirmware.version
+    ? hubFirmware.project + " " + hubFirmware.version : (hubFirmware && hubFirmware.source) || W("hub.page.loading") });
   $("#ff-state").textContent = "";
   ffNote();
   $("#ff-mask").hidden = false;
@@ -470,9 +509,7 @@ function ffSource() {
 function ffNote() {
   const src = ffSource(), el = $("#ff-note");
   if (src === "disk") {
-    el.textContent = ffPicked
-      ? "Written over the cable. This replaces the bootloader, the partition table and both app slots."
-      : "Pick a .zip release bundle or a whole-flash .bin.";
+    el.textContent = (ffPicked ? W("hub.flash.written-over-the-cable-this-replaces") : W("hub.flash.pick-a-zip-release-bundle-or-a-whole"));
     return;
   }
   if (current.port) {
@@ -480,11 +517,10 @@ function ffNote() {
     // cable no matter which source is picked, and a cable write runs esptool
     // INSTEAD of the app — the glass cannot report a transfer the firmware is
     // not executing. Say so here, where the operator can still unplug.
-    el.textContent = "Written over the cable: bootloader, partition table and app slots. " +
-      "The dial shows nothing through a cable write: the chip is in its bootloader, and the updating overlay lives in the firmware the cable overwrites.";
+    el.textContent = W("hub.flash.written-over-the-cable-bootloader");
     return;
   }
-  el.textContent = "Pushed to the spare slot over Wi-Fi. The bootloader rolls back if the new image never marks itself valid.";
+  el.textContent = W("hub.flash.pushed-to-the-spare-slot-over-wi-fi");
 }
 
 // ffProbe asks the hub what a file is before anything is adopted, and the answer
@@ -499,7 +535,7 @@ async function ffProbe(file) {
   const res = await hubFetch("/api/firmware", { method: "POST", body: form });
   const j = await res.json().catch(() => ({}));
   if (!res.ok || j.ok === false) {
-    return { error: j.error || ("HTTP " + res.status) };
+    return { error: said(j) || (W("hub.pair.http-status", { status: res.status })) };
   }
   const d = j.data || {};
   return { file, name: file.name, project: d.project || "", version: d.version || "",
@@ -514,7 +550,7 @@ function ffGate() {
   // ffForced keeps its own wording ("Flash anyway over Wi-Fi"), set by the
   // downgrade branch of wifiUpdate and untouched by the ffGate that the
   // press's finally block runs afterwards.
-  if (!ffForced) go.textContent = current.port ? "Flash over cable" : "Update over Wi-Fi";
+  if (!ffForced) go.textContent = (current.port ? W("hub.flash.flash-over-cable") : W("hub.flash.update-over-wi-fi"));
 }
 
 // gateFwButtons lights the card's single Flash button. It is reachable whenever the
@@ -531,18 +567,15 @@ function gateFwButtons() {
   // An update reads the way the Apps and Themes faces read one: amber chip, amber press,
   // a count on the tab. Without one the press is a plain door to the flash dialog.
   const update = fwUpdateDue();
-  btn.textContent = update ? "Update firmware" : "Flash firmware\u2026";
+  btn.textContent = (update ? W("hub.flash.update-firmware") : W("hub.page.flash-firmware"));
   btn.classList.toggle("upd", update);
-  btn.title = update ? "Install this hub's newer firmware on this orb" : "Flash this orb";
-  if (typeof tabBadge === "function") tabBadge("fw", update ? 1 : 0, "a firmware update is available");
+  btn.title = (update ? W("hub.flash.install-this-hub-s-newer-firmware-on") : W("hub.page.flash-this-orb"));
+  if (typeof tabBadge === "function") tabBadge("fw", update ? 1 : 0, W("hub.flash.a-firmware-update-is-available"));
   const hub = $("#mn-hubfw");
   if (hub) {
     const mine = fwRelease(hubFirmware && hubFirmware.version);
     const theirs = fwRelease(current.fw);
-    hub.textContent = !mine ? ""
-      : update ? mine + " is ready to install from this hub."
-      : theirs && theirs === mine ? "Up to date \u2014 this hub carries the same release."
-      : "This hub carries " + mine + ".";
+    hub.textContent = (!mine ? "" : (update ? W("hub.flash.mine-is-ready-to-install-from-this", { mine: mine }) : (theirs && theirs === mine ? W("hub.flash.up-to-date-this-hub-carries-the-same") : W("hub.flash.this-hub-carries-mine", { mine: mine }))));
   }
 }
 
@@ -569,7 +602,7 @@ $("#mn-flashbtn").onclick = openFlashModal;
 // nobody can perform, and the upload runs to its end either way.
 let ffUploadOpen = false;
 function ffDismiss() { $("#ff-mask").hidden = true; }
-function ffCancelLabel() { $("#ff-cancel").textContent = ffUploadOpen ? "Close" : "Cancel"; }
+function ffCancelLabel() { $("#ff-cancel").textContent = (ffUploadOpen ? W("hub.page.close") : W("hub.page.cancel")); }
 $("#ff-cancel").onclick = ffDismiss;
 $("#ff-mask").addEventListener("click", (e) => { if (e.target === $("#ff-mask")) ffDismiss(); });
 $("#ff-pick").onclick = () => $("#ob-fwfile").click();
@@ -583,9 +616,9 @@ $("#ob-fwfile").onchange = async (e) => {
   const f = e.target.files && e.target.files[0];
   e.target.value = "";            // let the same file be picked again
   if (!f) return;
-  const bad = pickedAs(f, [".zip", ".bin"], "a firmware image");
+  const bad = pickedAs(f, [".zip", ".bin"], W("hub.flash.a-firmware-image"));
   if (bad) { ffPicked = null; $("#ff-file").textContent = ""; $("#ff-state").textContent = bad; ffNote(); ffGate(); return; }
-  $("#ff-file").textContent = "reading " + f.name + "\u2026";
+  $("#ff-file").textContent = W("hub.apps.reading-name", { name: f.name });
   const r = await ffProbe(f);
   if (r.error) {
     ffPicked = null;
@@ -598,8 +631,7 @@ $("#ob-fwfile").onchange = async (e) => {
   $("#ff-filebox").hidden = false;
   // The row names the project the hub read, which is the one thing an operator
   // needs to spot a wrong file before pressing Flash rather than after.
-  $("#ff-file").textContent = r.name + (r.foreign ? " \u2014 " + r.project + ", not gorb-os"
-    : (r.version ? " \u2014 " + r.version : ""));
+  $("#ff-file").textContent = (r.foreign ? W("hub.flash.name-project-not-gorb-os", { name: r.name, project: r.project }) : (r.version ? W("hub.flash.name-version", { name: r.name, version: r.version }) : W("hub.flash.name", { name: r.name })));
   $("#ff-state").textContent = "";
   ffNote(); ffGate();
 };
@@ -614,13 +646,13 @@ $("#ff-go").onclick = async () => {
   go.disabled = true;
   try {
     if (src === "disk") {
-      state.textContent = "loading " + ffPicked.name + "\u2026";
+      state.textContent = W("hub.flash.loading-name", { name: ffPicked.name });
       const form = new FormData();
       form.append("firmware", ffPicked.file, ffPicked.name);
       form.append("allow_foreign", "1");
       const res = await hubFetch("/api/firmware", { method: "POST", body: form });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok || j.ok === false) throw new Error(j.error || ("HTTP " + res.status));
+      if (!res.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: res.status })));
       await refreshBuild();
     } else if (hubFirmware && hubFirmware.source && hubFirmware.source !== "built-in") {
       // Choosing "this hub" while the hub still carries a previous disk pick means
@@ -683,12 +715,12 @@ async function streamPost(url, payload, onEvent) {
       body: JSON.stringify(payload),
     });
   } catch (e) {
-    onEvent({ error: "cannot reach the orb-manager (" + e.message + ") — it may have restarted. Reload this page and retry." });
+    onEvent({ error: W("hub.flash.cannot-reach-the-orb-manager-message", { message: e.message }) });
     return false;
   }
   if (!r.ok || !r.body) {
     const t = await r.text().catch(() => "");
-    onEvent({ error: "orb-manager answered HTTP " + r.status + (t.trim() ? ": " + t.trim() : " — retry, or reload if it persists") });
+    onEvent({ error: (t.trim() ? W("hub.flash.orb-manager-answered-http-status-t", { status: r.status, t: t.trim() }) : W("hub.flash.orb-manager-answered-http-status", { status: r.status })) });
     return false;
   }
   const reader = r.body.getReader();
@@ -703,7 +735,7 @@ async function streamPost(url, payload, onEvent) {
       const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
       if (!line) continue;
       let ev;
-      try { ev = JSON.parse(line); } catch (e) { onEvent({ error: "malformed reply: " + line }); continue; }
+      try { ev = JSON.parse(line); } catch (e) { onEvent({ error: W("hub.flash.malformed-reply-line", { line: line }) }); continue; }
       onEvent(ev);
     }
   }
@@ -745,13 +777,12 @@ async function streamFlash(url, payload, ui) {
   let ask = null;      // the hub's question before a same-version cable flash (F11)
   const port = payload.port || "";
   const loneling = url === "/api/lonely";
-  ui.doing.textContent = loneling ? "freeing " + port : "flashing " + port;
+  ui.doing.textContent = (loneling ? W("hub.flash.freeing-port", { port: port }) : W("hub.flash.flashing-port", { port: port }));
   cancelBtn.hidden = false;
   cancelBtn.disabled = false;
   cancelBtn.onclick = async () => {
     cancelBtn.disabled = true;
-    liveEl.textContent = "cancelling the write on " + port +
-      " — it stops at the next block boundary; the chip stays in its bootloader, and one flash of either image finishes cleanly";
+    liveEl.textContent = W("hub.flash.cancelling-the-write-on-port-it", { port: port });
     try { await hubFetch("/api/flash/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ port }) }); }
     catch (e) { /* the stream's own log line says what happened */ }
   };
@@ -769,8 +800,7 @@ async function streamFlash(url, payload, ui) {
         const pct = Number.isFinite(p.pct) ? p.pct
           : (p.total ? Math.round((p.written / p.total) * 100) : 0);
         bar.style.width = pct + "%";
-        bar.title = "image " + (p.image + 1) + "/" + p.of + " at " + p.offset +
-          " \u00b7 " + p.written + "/" + p.total + " B \u00b7 " + pct + "% of " + p.bytes + " B";
+        bar.title = W("hub.flash.image-image-of-at-offset-written", { image: p.image + 1, of: p.of, offset: p.offset, written: p.written, total: p.total, pct: pct, bytes: p.bytes });
         opEl.textContent = pct + "% \u00b7 " + (p.image + 1) + "/" + p.of;
       }
       log.scrollTop = log.scrollHeight;
@@ -811,8 +841,7 @@ function fpLock(on) {
   fpBusy = on;
   const b = $("#fp-close");
   b.disabled = on;
-  b.title = on ? "The orb is still working — this closes when the run ends."
-               : "Hide this panel. A running flash keeps going; Cancel is what stops it.";
+  b.title = (on ? W("hub.flash.the-orb-is-still-working-this-closes") : W("hub.page.hide-this-panel-a-running-flash"));
 }
 window.addEventListener("beforeunload", (e) => {
   if (!fpBusy) return;
@@ -829,7 +858,7 @@ async function showLiveOp(port, el) {
     const { ops } = await getJSON("/api/ops");
     const mine = (ops || []).filter((o) => !port || o.port === port || o.asked === port);
     el.textContent = mine.length
-      ? mine.map((o) => o.kind + " running on " + o.port + " (" + o.seconds + "s)").join("; ")
+      ? mine.map((o) => W("hub.flash.kind-running-on-port-seconds-s", { kind: o.kind, port: o.port, seconds: o.seconds })).join("; ")
       : "";
   } catch (e) { /* the flash bar is the primary voice here */ }
 }
@@ -880,11 +909,11 @@ function openOrbByIP(ip, mac, row) {
   };
   orbIP = current.ip;                       // the scan/join doors dial this, one source
   paintOrbHead();                           // an address until the board says its name
-  $("#mn-orbident").textContent = [current.mac && ("mac " + current.mac), current.ip && ("at " + current.ip),
-    current.port && ("on cable " + current.port)].filter(Boolean).join("  \u00b7  ");
+  $("#mn-orbident").textContent = [current.mac && (W("hub.orb.mac-mac", { mac: current.mac })), current.ip && (W("hub.orb.at-ip", { ip: current.ip })),
+    current.port && (W("hub.orb.on-cable-port", { port: current.port }))].filter(Boolean).join("  \u00b7  ");
   $('#ob-identify').hidden = !current.port;
   gateFwButtons();
-  $("#mn-curfw").textContent = "loading\u2026";
+  $("#mn-curfw").textContent = W("hub.page.loading");
   $("#mn-fwtech").textContent = "";
   $("#mn-verdict").textContent = "";
   $("#ob-idcard").hidden = true;
@@ -932,7 +961,7 @@ async function loadOrb(returned) {
   // It decides below whether the dormant faces re-arm.
   const wasBack = orbWaking || returned === true;
   if (!current.ip) {
-    $("#mn-curfw").textContent = "not on the LAN: the doors that work over the cable stay lit";
+    $("#mn-curfw").textContent = W("hub.orb.not-on-the-lan-the-doors-that-work");
     return;
   }
   const tok = current.mac || current.ip;
@@ -957,9 +986,8 @@ async function loadOrb(returned) {
     // The release is the owner's fact; the build tail, the link state and the signal
     // are the bench's, and live under Technical details.
     current.fw = st.fw || "";
-    $("#mn-curfw").textContent = "This orb runs " + (fwRelease(st.fw) || "an unknown version");
-    $("#mn-fwtech").textContent = "running " + (st.fw || "version unknown") +
-      " \u00b7 state " + (st.state || "?") + (st.rssi ? " \u00b7 rssi " + st.rssi : "");
+    $("#mn-curfw").textContent = W("hub.orb.this-orb-runs-fwrelease", { fwrelease: fwRelease(st.fw) || W("hub.orb.an-unknown-version") });
+    $("#mn-fwtech").textContent = (st.rssi ? W("hub.orb.running-fw-state-state-rssi-rssi", { fw: st.fw || W("hub.orb.version-unknown"), state: st.state || "?", rssi: st.rssi }) : W("hub.orb.running-fw-state-state", { fw: st.fw || W("hub.orb.version-unknown"), state: st.state || "?" }));
     // No tz paint here: the zone display is the Orb face's picker's own read
     // (its /api/v1/config fetch carries the truth), and the join form sends
     // no zone, so a status tick has nothing on this page it needs to draw.
@@ -985,19 +1013,18 @@ async function loadOrb(returned) {
     // wake-wait budget a real reboot is owed (bench, 2026-10-31: a hub start's
     // read-ahead made the very first status read say "no orb answering").
     if (String((e && e.message) || e).indexOf("orb busy") >= 0) {
-      $("#mn-curfw").textContent = "the orb is finishing a transfer \u2014 reading it again";
+      $("#mn-curfw").textContent = W("hub.orb.the-orb-is-finishing-a-transfer");
       orbWakeTmr = setTimeout(() => {
         orbWakeTmr = 0;
         if ((current.mac || current.ip) === tok) loadOrb(returned);
       }, 1500);
       return;
     }
-    $("#mn-curfw").textContent = "no orb answering at " + current.ip + " \u2014 " + e.message +
-      "; it may be mid-reboot, re-reading as it comes back";
+    $("#mn-curfw").textContent = W("hub.orb.no-orb-answering-at-ip-message-it", { ip: current.ip, message: e.message });
     // The Firmware face owns the detailed line, but it is a tab now: the ident
     // row, always visible under the name, carries the failure too, so an open
     // but silent board says so on the face the operator is looking at.
-    $("#mn-orbident").textContent = "no orb answering at " + current.ip + " \u2014 " + e.message;
+    $("#mn-orbident").textContent = W("hub.orb.no-orb-answering-at-ip-message", { ip: current.ip, message: e.message });
     gateFwButtons();
     orbWakeTmr = setTimeout(async () => {
       orbWakeTmr = 0;
@@ -1016,14 +1043,13 @@ async function loadOrb(returned) {
             current.ip = f.data.ip;
             orbIP = f.data.ip;
             paintOrbHead();
-            $("#mn-orbident").textContent = "mac " + current.mac + "  \u00b7  at " + current.ip;
+            $("#mn-orbident").textContent = W("hub.orb.mac-mac-at-ip", { mac: current.mac, ip: current.ip });
             orbWakeTok = current.mac || current.ip;   // the handle moved; the wait is still this board's
           }
         }
       } catch (e) { /* the re-read below reports the real failure */ }
       if (++orbWakeN > ORB_WAKE_MAX) {
-        $("#mn-curfw").textContent = "no orb answering at " + current.ip +
-          " \u2014 press Re-read when it is back";
+        $("#mn-curfw").textContent = W("hub.orb.no-orb-answering-at-ip-press-re-read", { ip: current.ip });
         return;
       }
       orbWaking = true;               // keep the count this wait has already spent
@@ -1049,8 +1075,8 @@ async function cableFlash(wipe) {
     { port, mode: "full", wipe: !!wipe }, fpUI());
   if (ask) {
     fpClose();                          // the question stands alone, not under the panel
-    const yes = await askConfirm({ title: "Flash this orb again?", body: ask.confirm,
-      yes: "Flash over the cable", no: "Cancel" });
+    const yes = await askConfirm({ title: W("hub.orb.flash-this-orb-again"), body: ask.confirm,
+      yes: W("hub.orb.flash-over-the-cable"), no: W("hub.page.cancel") });
     if (!yes) return;                   // nothing was written: the hub refused before the cable
     fpOpen();
     ({ mac, ok } = await streamFlash("/api/flash",
@@ -1059,7 +1085,7 @@ async function cableFlash(wipe) {
   if (ok) {
     // The card's headline names the channel this stamp arrived on, until the
     // board's own next answer overwrites it with the truth of the boot.
-    $("#mn-curfw").textContent = "flashed over the cable on " + port;
+    $("#mn-curfw").textContent = W("hub.orb.flashed-over-the-cable-on-port", { port: port });
     await refreshPorts();
     if (!current.mac && mac) current.mac = mac;
     // A reflash that kept its settings usually lands back on the network it was
@@ -1083,7 +1109,7 @@ async function cableFlash(wipe) {
 // credentials, so the form is its next step by definition.
 async function flashJoinedAgain(port, mac) {
   const doing = $("#ob-doing");
-  doing.textContent = "waiting for the orb to restart";
+  doing.textContent = W("hub.orb.waiting-for-the-orb-to-restart");
   let joined = null;
   await streamPost("/api/watch", { port, mac: mac || "", skip_ap: true, ip: "" }, (ev) => {
     if (ev.log) doing.textContent = ev.log;
@@ -1091,8 +1117,8 @@ async function flashJoinedAgain(port, mac) {
     if (r && r.mode === "lan" && r.status && r.status.state === "connected") joined = r;
   });
   if (!joined) return false;
-  doing.textContent = "back on Wi-Fi at " + joined.ip;
-  $("#mn-curfw").textContent = "flashed over the cable, back on Wi-Fi at " + joined.ip;
+  doing.textContent = W("hub.orb.back-on-wi-fi-at-ip", { ip: joined.ip });
+  $("#mn-curfw").textContent = W("hub.orb.flashed-over-the-cable-back-on-wi-fi", { ip: joined.ip });
   pullFound();
   fpClose();
   return true;
@@ -1140,13 +1166,13 @@ function ffWatchStart(ip) {
       if (fill && typeof p.pct === "number") fill.style.width = p.pct + "%";
       const kb = (n) => Math.round((n || 0) / 1024);
       const line = p.phase === "uploading"
-        ? "sending " + kb(p.sent) + " of " + kb(p.total) + " KB \u2014 " + p.pct + "%"
-        : p.phase === "confirm on the orb" ? "waiting for the knob: press it on the orb, and it takes this build"
-        : p.phase === "staged" ? "staged in the spare slot; asking the orb to reboot\u2026"
-        : p.phase === "confirming" ? "the reboot answer died on the wire; waiting for the orb to come back on the new stamp"
-        : p.phase === "staged, no reboot ack" ? "staged, but the orb never answered the reboot; it boots the new image at its next restart"
-        : p.phase === "rebooting" ? "rebooting into the new image; it leaves the wire for one boot"
-        : p.phase === "failed" ? "the orb refused the upload"
+        ? W("hub.orb.sending-sent-of-total-kb-pct", { sent: kb(p.sent), total: kb(p.total), pct: p.pct })
+        : p.phase === "confirm on the orb" ? W("hub.orb.waiting-for-the-knob-press-it-on-the")
+        : p.phase === "staged" ? W("hub.orb.staged-in-the-spare-slot-asking-the")
+        : p.phase === "confirming" ? W("hub.orb.the-reboot-answer-died-on-the-wire")
+        : p.phase === "staged, no reboot ack" ? W("hub.orb.staged-but-the-orb-never-answered")
+        : p.phase === "rebooting" ? W("hub.orb.rebooting-into-the-new-image-it")
+        : p.phase === "failed" ? W("hub.orb.the-orb-refused-the-upload")
         : p.phase || "";
       if (line) $("#ff-state").textContent = line;
     } catch (e) { /* a hub mid-restart: the POST's own outcome will land */ }
@@ -1156,7 +1182,7 @@ function ffWatchStart(ip) {
 async function wifiUpdate() {
   if (!current.ip) return;
   const state = $("#ff-state"), go = $("#ff-go");
-  state.textContent = "uploading to " + current.ip + "\u2026";
+  state.textContent = W("hub.orb.uploading-to-ip", { ip: current.ip });
   ffUploadOpen = true; ffCancelLabel();
   ffWatchStart(current.ip);
   try {
@@ -1173,19 +1199,19 @@ async function wifiUpdate() {
       // bootloader is what makes the press recoverable rather than hopeful.
       if (j.overridable && !ffForced) {
         ffForced = true;
-        go.textContent = "Push it anyway (press the knob on the orb when it asks)";
+        go.textContent = W("hub.orb.push-it-anyway-press-the-knob-on-the");
         go.disabled = false;
         $("#ff-bar").hidden = true;
-        state.textContent = j.error + " The orb asks for a press of its knob before it takes this build.";
+        state.textContent = W("hub.orb.error-the-orb-asks-for-a-press-of", { error: said(j) });
         return;
       }
       // Everything else, the identical version included, is the hub's last word: no
       // second press exists for it, so the button stays where it was and the sentence
       // the hub wrote is what the operator reads.
-      throw new Error(j.error || ("HTTP " + r.status));
+      throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     }
     const d = j.data || {};
-    $("#mn-curfw").textContent = "staged and rebooting over Wi-Fi: " + d.from + " \u2192 " + d.to;
+    $("#mn-curfw").textContent = W("hub.orb.staged-and-rebooting-over-wi-fi-from", { from: d.from, to: d.to });
     $("#mn-verdict").textContent = "";
     $("#ff-mask").hidden = true;   // the card carries the rest; it is not a dead end
     pullFound();
@@ -1237,11 +1263,11 @@ async function updAllRotation(ip, form) {
 $("#ob-go").onclick = async () => {
   const port = blanks.length === 1 ? blanks[0].port : $("#ob-port").value;
   if (!port || !blanks.some((b) => b.port === port)) {
-    $("#ob-blankstate").textContent = "that cable no longer reads as a blank board — the list follows the physical ports";
+    $("#ob-blankstate").textContent = W("hub.flash.that-cable-no-longer-reads-as-a");
     return;
   }
   const name = ($("#ob-name").value || "").trim();
-  if (!name) { $("#ob-blankstate").textContent = "the orb needs a name before it can be flashed"; return; }
+  if (!name) { $("#ob-blankstate").textContent = W("hub.flash.the-orb-needs-a-name-before-it-can"); return; }
   newOrbStep("run");
   $("#ob-blankstate").textContent = "";
   const go = $("#ob-go"), close = $("#no-close");
@@ -1272,7 +1298,7 @@ $("#ob-go").onclick = async () => {
       // provisioning AP and its scan are the whole story.
       openJoinDialog(port, mac, "");
     } else {
-      $("#ob-blankstate").textContent = "the flash stopped before its end — the log under the bar says why";
+      $("#ob-blankstate").textContent = W("hub.flash.the-flash-stopped-before-its-end-the");
       nfSteps.finish(false);
     }
   } finally {
@@ -1361,13 +1387,12 @@ function paintForgetDialog() {
   const li = fjRow;
   if (!li || fjBusy) return;
   const mode = forgetMode(li);
-  const shown = li._shown || li.dataset.mac || "this orb";
+  const shown = li._shown || li.dataset.mac || W("hub.forget.this-orb");
   const why = li._forgetWhy || "";
   const log = $("#fj-log"), note = $("#fj-note");
   if (mode !== fjMode) { log.hidden = true; log.textContent = ""; }
   fjMode = mode;
-  $("#fj-title").textContent = mode === "cable" ? "What do you want to do?"
-    : mode === "drop" ? "Remove this orb?" : "This orb can't be removed yet";
+  $("#fj-title").textContent = (mode === "cable" ? W("hub.forget.what-do-you-want-to-do") : (mode === "drop" ? W("hub.forget.remove-this-orb") : W("hub.forget.this-orb-can-t-be-removed-yet")));
   $("#fj-cable").hidden = mode !== "cable";
   $("#fj-gone").hidden = mode !== "drop";
   $("#fj-wait").hidden = mode !== "wait";
@@ -1375,19 +1400,19 @@ function paintForgetDialog() {
   $("#fj-forget").disabled = mode !== "drop";
   $("#fj-cancel").disabled = false;
   if (mode === "cable") {
-    $("#fj-who").textContent = "This orb is plugged in and still yours to use, so hiding it from the list won't stick. Pick what to do with it instead.";
-    note.textContent = "Your choice happens right away.";
+    $("#fj-who").textContent = W("hub.forget.this-orb-is-plugged-in-and-still");
+    note.textContent = W("hub.forget.your-choice-happens-right-away");
     return;
   }
   if (mode === "drop") {
-    $("#fj-who").textContent = shown + " isn't plugged in and hasn't been seen for a while, so this just removes it from your list.";
-    $("#fj-gone-what").textContent = "Nothing is sent to the orb. It keeps its software, name and settings, and appears again the next time you plug it in or it comes online.";
-    note.textContent = "You can add it back later if you change your mind.";
+    $("#fj-who").textContent = W("hub.forget.shown-isn-t-plugged-in-and-hasn-t", { shown: shown });
+    $("#fj-gone-what").textContent = W("hub.forget.nothing-is-sent-to-the-orb-it-keeps");
+    note.textContent = W("hub.forget.you-can-add-it-back-later-if-you");
     return;
   }
-  $("#fj-who").textContent = shown + " is connected right now, so this page waits for your next move.";
-  $("#fj-wait").textContent = why || "The orb is still connected somewhere. Unplug it first, then try again.";
-  note.textContent = "There's nothing to click yet. This card updates on its own, and Remove lights up when it's safe.";
+  $("#fj-who").textContent = W("hub.forget.shown-is-connected-right-now-so-this", { shown: shown });
+  $("#fj-wait").textContent = why || W("hub.forget.the-orb-is-still-connected-somewhere");
+  note.textContent = W("hub.forget.there-s-nothing-to-click-yet-this");
 }
 
 function openForgetDialog(li) {
@@ -1425,7 +1450,7 @@ $("#fj-lonely").onclick = async () => {
   if (!port) { paintForgetDialog(); return; }   // the lead went quiet since the last frame
   fjBusy = true;
   $("#fj-lonely").disabled = true; $("#fj-reset").disabled = true;
-  const log = $("#fj-log"); log.hidden = false; log.textContent = "Erasing this orb completely…\n";
+  const log = $("#fj-log"); log.hidden = false; log.textContent = (W("hub.forget.erasing-this-orb-completely") + "\n");
   let ok = false;
   try {
     await streamPost("/api/lonely", { port, confirm: "LONELY" }, (ev) => {
@@ -1455,7 +1480,7 @@ $("#fj-reset").onclick = async () => {
   if (!port) { paintForgetDialog(); return; }   // the lead went quiet since the last frame
   fjBusy = true;
   $("#fj-lonely").disabled = true; $("#fj-reset").disabled = true;
-  const log = $("#fj-log"); log.hidden = false; log.textContent = "Clearing the orb's settings…\n";
+  const log = $("#fj-log"); log.hidden = false; log.textContent = (W("hub.forget.clearing-the-orb-s-settings") + "\n");
   let acked = false;
   try {
     await streamPost("/api/orb/cmd", { port, mac, command: "reset", operand: "ALL" }, (ev) => {
@@ -1463,9 +1488,7 @@ $("#fj-reset").onclick = async () => {
       else if (ev.error) log.textContent += "\n\u2717 " + ev.error + "\n";
       else if (ev.result) {
         acked = ev.result.ack === true;
-        log.textContent += (acked ? "\n\u2713 Done — the orb is ready to set up again\n"
-                                  : "\n\u2717 The orb didn't accept the reset" +
-                                    (ev.result.crash ? " — it crashed taking it: " + ev.result.crash : "") + "\n");
+        log.textContent += ((acked ? ("\n" + W("hub.forget.done-the-orb-is-ready-to-set-up") + "\n") : (ev.result.crash ? ("\n" + W("hub.forget.the-orb-didn-t-accept-the-reset-it", { crash: ev.result.crash }) + "\n") : ("\n" + W("hub.forget.the-orb-didn-t-accept-the-reset") + "\n"))));
       }
       log.scrollTop = log.scrollHeight;
     });
@@ -1475,7 +1498,7 @@ $("#fj-reset").onclick = async () => {
   if (acked) {
     pullFound();
     closeForgetDialog();
-    $("#mn-find-note").textContent = "Settings cleared — this orb is ready to set up again.";
+    $("#mn-find-note").textContent = W("hub.forget.settings-cleared-this-orb-is-ready");
   }
 };
 
@@ -1491,7 +1514,7 @@ $("#fj-forget").onclick = async () => {
   if (!mac || li._livePort || !li._forgettable) { paintForgetDialog(); return; }
   fjBusy = true;
   const go = $("#fj-forget"); go.disabled = true;
-  const log = $("#fj-log"); log.hidden = false; log.textContent = "dropping the row for " + mac + "\n";
+  const log = $("#fj-log"); log.hidden = false; log.textContent = (W("hub.forget.dropping-the-row-for-mac", { mac: mac }) + "\n");
   let dropped = false, refusal = "";
   try {
     const r = await hubFetch("/api/fleet/forget", {
@@ -1500,17 +1523,17 @@ $("#fj-forget").onclick = async () => {
     });
     const j = await r.json().catch(() => ({}));
     dropped = r.ok && j.ok !== false;
-    if (!dropped) refusal = j.error || ("the hub refused with HTTP " + r.status);
+    if (!dropped) refusal = said(j) || (W("hub.forget.the-hub-refused-with-http-status", { status: r.status }));
   } catch (e) { refusal = e.message; }
   finally { fjBusy = false; }
   await pullFound();                       // the row leaves the list, and that closes this
   if (dropped) {
     if (fjRow === li) closeForgetDialog();
-    $("#mn-find-note").textContent = "Removed from your list. The orb itself wasn't changed.";
+    $("#mn-find-note").textContent = W("hub.forget.removed-from-your-list-the-orb");
     return;
   }
   log.textContent += "\n\u2717 " + refusal + "\n";
-  if (fjRow === li) { paintForgetDialog(); $("#fj-note").textContent = "\u2717 the hub refused this press"; }
+  if (fjRow === li) { paintForgetDialog(); $("#fj-note").textContent = W("hub.forget.the-hub-refused-this-press"); }
 };
 
 
@@ -1577,13 +1600,13 @@ const lockIntro = $("#wj-lock-msg").textContent;
 // and status the install panel shows, and a clear sign when it is DONE). The seed row is a
 // placeholder the hub's own plan replaces when the run says what it holds.
 const JOURNEY = [
-  { id: "flash", label: "Write the firmware", kind: "bytes" },
-  { id: "boot", label: "Start up and look for Wi-Fi networks", kind: "wait" },
-  { id: "choose", label: "Choose its network and where it lives", kind: "you" },
-  { id: "join", label: "Join the network", kind: "wait" },
-  { id: "home", label: "Set its home", kind: "wait" },
-  { id: "seed", label: "Install the clock and its face", kind: "wait" },
-  { id: "maps", label: "Make its home maps", kind: "wait" },
+  { id: "flash", label: W("hub.join.write-the-firmware"), kind: "bytes" },
+  { id: "boot", label: W("hub.join.start-up-and-look-for-wi-fi-networks"), kind: "wait" },
+  { id: "choose", label: W("hub.join.choose-its-network-and-where-it"), kind: "you" },
+  { id: "join", label: W("hub.join.join-the-network"), kind: "wait" },
+  { id: "home", label: W("hub.join.set-its-home"), kind: "wait" },
+  { id: "seed", label: W("hub.join.install-the-clock-and-its-face"), kind: "wait" },
+  { id: "maps", label: W("hub.join.make-its-home-maps"), kind: "wait" },
 ];
 let journey = null;
 function journeyAt(id) { if (journey) journey.enter(id); }
@@ -1593,9 +1616,9 @@ function openJoinDialog(port, mac, skipAp) {
   provMac = mac || "";
   orbIP = "";
   const gen = ++watchGen;
-  $("#ob-watch").textContent = "waiting for the orb to boot…";
+  $("#ob-watch").textContent = W("hub.page.waiting-for-the-orb-to-boot");
   $("#ob-console").textContent = "";
-  $("#wj-title").textContent = "Setting up your orb";
+  $("#wj-title").textContent = W("hub.page.setting-up-your-orb");
   $("#wj-ready").hidden = true;
   $("#wj-consoledetails").hidden = false;
   if (journey) clearInterval(journey.tick);
@@ -1677,25 +1700,23 @@ function onWatchResult(res) {
   if (!(res.mode === "lan" && res.status && res.status.state === "connected")) journeyAt("choose");
   if (res.mode === "lan") {
     if (res.status && res.status.state === "connected") {
-      watch.textContent = "orb is on the LAN at " + res.ip + ", already connected.";
+      watch.textContent = W("hub.join.orb-is-on-the-lan-at-ip-already", { ip: res.ip });
       joinDone(res.ip, res.status);
       return;
     } else {
       // Reachable but NOT connected — wrong passphrase after a router change —
       // is the case the form is for: wired door, boot-scan list, no AP hop.
       populateSerialNetworks(res.networks || []);
-      watch.textContent = "orb answered at " + res.ip +
-        " but is not on Wi-Fi (state: " + (res.status ? res.status.state : "unknown") + ") — the form writes over the cable.";
+      watch.textContent = W("hub.join.orb-answered-at-ip-but-is-not-on-wi", { ip: res.ip, state: res.status ? res.status.state : "unknown" });
     }
   } else if (res.mode === "serial") {
     populateSerialNetworks(res.networks || []);
-    watch.textContent = "the boot scan read " + (res.networks || []).length +
-      " network" + ((res.networks || []).length === 1 ? "" : "s") + " off the console — wired door, the form writes over the cable.";
+    watch.textContent = W("hub.join.the-boot-scan-read-networks-networks", { n: (res.networks || []).length });
     if (!(res.networks || []).length) serialRescan(true); // the boot window closed before the scan was read
   } else if (res.mode === "ap") {
     provApSsid = res.ap_ssid || "";
     populateSerialNetworks(res.networks || []);
-    watch.textContent = "orb opened its own provisioning AP — the hub can still write over the cable.";
+    watch.textContent = W("hub.join.orb-opened-its-own-provisioning-ap");
     if (!(res.networks || []).length) serialRescan(true); // the flash missed the boot rows; drive a fresh scan now
   } else {
     // no_ip / unknown: the hub has no address for it. With a cable bound that is
@@ -1704,21 +1725,19 @@ function onWatchResult(res) {
     // showing whatever the last round happened to leave, and say what the cable
     // can still do instead of pointing only at an address nobody has.
     if (provPort) {
-      watch.textContent = "no address yet: " + (res.reason || "it has not announced itself") +
-        " — the cable is still a door; Rescan re-reads its network list and the form writes over the wire.";
+      watch.textContent = W("hub.join.no-address-yet-reason-the-cable-is", { reason: res.reason || W("hub.join.it-has-not-announced-itself") });
       populateSerialNetworks([]);
       serialRescan(true);
       // F28: the pair needs only the cable, so it is not left for later. The seed needs the
       // address and runs when the join sees the orb on the LAN (joinDone, which finds it paired).
       joinPair("").then((why) => {
         if ($("#wj-mask").hidden) return;
-        watch.textContent += why
-          ? " Orb Manager could not pair with it over the cable: " + why + "."
-          : " Orb Manager paired with it over the cable; its clock goes on once the orb is on the LAN.";
+        watch.textContent += " " + (why
+          ? W("hub.join.orb-manager-could-not-pair-with-it-over", { why })
+          : W("hub.join.orb-manager-paired-with-it-over-the"));
       });
     } else {
-      watch.textContent = "orb did not announce itself: " +
-        (res.reason || "it is flashed and holding — add it by address once you know where it lives") + ".";
+      watch.textContent = W("hub.join.orb-did-not-announce-itself-reason", { reason: res.reason || W("hub.join.it-is-flashed-and-holding-add-it-by") });
     }
   }
 }
@@ -1745,8 +1764,8 @@ async function serialRescan(auto) {
       else if (ev.error) {
         const jlog = $("#sp-log");
         jlog.hidden = false;
-        jlog.textContent += "rescan: " + ev.error + "\n";
-        if (!auto) $("#ob-watch").textContent = "the rescan did not complete — the console says why below; the typed SSID still works.";
+        jlog.textContent += (W("hub.join.rescan-error", { error: ev.error }) + "\n");
+        if (!auto) $("#ob-watch").textContent = W("hub.join.the-rescan-did-not-complete-the");
       }
       else if (ev.result) {
         const nets = ev.result.networks || [];
@@ -1757,8 +1776,7 @@ async function serialRescan(auto) {
         // read "the orb's own scan read 7 networks" as a new mystery while the
         // real sentence, why the LAN answer died, was already gone (bench,
         // 2026-10-29). On auto the rows appear and the sentence stands.
-        if (!auto) $("#ob-watch").textContent = "the orb's own scan read " + nets.length +
-          " network" + (nets.length === 1 ? "" : "s") + " over the cable.";
+        if (!auto) $("#ob-watch").textContent = W("hub.join.the-orb-s-own-scan-read-nets", { n: nets.length });
       }
     });
   } finally {
@@ -1777,7 +1795,7 @@ function joinDone(ip, st) {
   // its next reboot (owner report, 2026-10-29 PM: the bounce off the orb page).
   if (!provMac && st && st.mac) provMac = String(st.mac).replace(/[^0-9a-fA-F]/g, "").toLowerCase();
   $("#ob-done-msg").textContent =
-    "connected at " + ip + " — " + (st.rssi || "?") + " dBm, fw " + (st.fw || "?") + ".";
+    W("hub.join.connected-at-ip-rssi-dbm-fw-fw", { ip: ip, rssi: st.rssi || "?", fw: st.fw || "?" });
   $("#ob-join").hidden = true;
   $("#ob-done").hidden = false;
   // The panel's headline says "Bring it onto Wi-Fi" right up until the moment the orb is
@@ -1792,7 +1810,7 @@ function joinDone(ip, st) {
   // hub is still writing (owner ruling, bench 2026-10-29: the provisioning window must hold
   // until the baseline is on the glass). autoInstall lifts this once it has a verdict.
   seedGateButtons(true);
-  $("#ob-watch").textContent = "connected — seeding the clock and its face, keep this window open\u2026";
+  $("#ob-watch").textContent = W("hub.join.connected-seeding-the-clock-and-its");
   // S6 restores the join-time install S5 deleted, narrowed to the clock. The hub holds the real
   // gate (firmware floor, mounted card, port claim, and now the post-write verify); this call is
   // the moment, not the decision. The home goes first, so the seed's reboot brings the
@@ -1803,17 +1821,15 @@ function joinDone(ip, st) {
   // the seed runs, every time: the clock and its Skeleton, a no-op the hub says out loud when
   // they are already there. A pair that does not land says why and how to pair by hand, and
   // releases the window; it is never a silent wait.
-  $("#ob-watch").textContent = "connected — pairing Orb Manager over the cable\u2026";
+  $("#ob-watch").textContent = W("hub.join.connected-pairing-orb-manager-over-the");
   joinPair(ip).then((why) => {
     if (why) {
-      seedVerdict = "not paired: " + why;
+      seedVerdict = W("hub.join.not-paired-why", { why });
       installTried.set(ip, seedVerdict);
-      releaseSeed($("#ob-watch"), "Orb Manager could not pair with the orb over the cable: " + why +
-        ". Open the orb, press Pair on its Pairing face and confirm with the knob, then press " +
-        "Install on Clock on the Apps tab.");
+      releaseSeed($("#ob-watch"), W("hub.join.orb-manager-could-not-pair-with-the-orb", { why }));
       return;
     }
-    $("#ob-watch").textContent = "paired over the cable — setting its home\u2026";
+    $("#ob-watch").textContent = W("hub.join.paired-over-the-cable-setting-its");
     setJoinHome(ip).then((line) => {
       $("#ob-done-msg").textContent += " " + line[0].toUpperCase() + line.slice(1) + ".";
       autoInstall(ip);
@@ -1871,16 +1887,16 @@ async function autoInstall(ip) {
     const prior = installTried.get(ip);
     if (prior === true) {
       seedVerdict = "skipped";
-      releaseSeed(watch, "already seeded this session — the hub verified it once this page load.");
+      releaseSeed(watch, W("hub.join.already-seeded-this-session-the-hub"));
     } else {
-      seedVerdict = prior || "the clock did not install on join";
-      releaseSeed(watch, "the seed did not finish: " + seedVerdict + " \u2014 open the orb and press Install on Clock on the Apps tab to run it again.");
+      seedVerdict = prior || W("hub.join.the-clock-did-not-install-on-join");
+      releaseSeed(watch, W("hub.join.the-seed-did-not-finish-seedverdict-2", { seedverdict: seedVerdict }));
     }
     return;
   }
   // Pessimistic placeholder: a run killed by a page reload left standing no verdict, and the
   // next join must replay "died midway", not claim a seed. The real verdict overwrites it below.
-  installTried.set(ip, "the install died before it answered; nothing was verified");
+  installTried.set(ip, W("hub.join.the-install-died-before-it-answered"));
   // The guard stands from here to the verdict. Every exit tests it, so the operator cannot
   // dismiss the window, hit Escape, or click the scrim until this line's twin below clears it.
   seedBusy = true;
@@ -1892,7 +1908,7 @@ async function autoInstall(ip) {
   // a first flash seeded nothing (bench, 2026-10-29). The hub holds that rule now, in
   // shelfHoldsOwnersContent, next to the adoption mark the page cannot see — and it streams
   // back a `skipped` step when the owner's shelf stands, which this line then shows.
-  if (watch) watch.textContent = "installing the clock from the hub library\u2026";
+  if (watch) watch.textContent = W("hub.join.installing-the-clock-from-the-hub");
   // The join dialog drives its own bar, the same bar the flash panel uses, from
   // the hub's `uploading` steps (owner ask, 2026-10-29: the seed showed only a
   // wall of KB text). The Library panel's streamSteps owns a frame it does not
@@ -1917,24 +1933,23 @@ async function autoInstall(ip) {
     stalled = true;
     released = true;
     clearInterval(watchdog);
-    installTried.set(ip, "the hub stopped answering mid-seed");
-    seedVerdict = "the hub stopped answering mid-seed \u2014 the card may be half-written";
-    releaseSeed(watch, "the hub stopped answering this seed \u2014 the card may be half-written. " +
-      "Open the orb and press Install on Clock on the Apps tab to finish it.");
+    installTried.set(ip, W("hub.join.the-hub-stopped-answering-mid-seed"));
+    seedVerdict = W("hub.join.the-hub-stopped-answering-mid-seed-2");
+    releaseSeed(watch, W("hub.join.the-hub-stopped-answering-this-seed"));
   }, 5000);
   // The journey is the seed's frame: the hub's plan replaces the seed row, the bar moves
   // with its bytes, and each step's sentence sits under its own row.
   const frame = journey ? { list: journey, splice: "seed" } : null;
-  if (watch) watch.textContent = "keep this window open \u2014 it closes its own steps as the orb finishes them";
+  if (watch) watch.textContent = W("hub.join.keep-this-window-open-it-closes-its");
   let noCard = ""; // the hub's sentence when the orb has no usable SD card
   const done = await streamInstall(ip, "clock", true, frame, false, false, (j, t) => {
     lastBeatAt = Date.now();
     if (j.action === "nocard") {
-      noCard = j.note || "this orb has no SD card, so no apps were copied";
-      if (journey) journey.skip("waits for an SD card");
+      noCard = j.note || W("hub.join.this-orb-has-no-sd-card-so-no-apps");
+      if (journey) journey.skip(W("hub.join.waits-for-an-sd-card"));
     }
     if (released) {
-      if (watch) watch.textContent = t + " \u2014 the hub spoke again after the window released; check the orb's Apps face";
+      if (watch) watch.textContent = W("hub.join.t-the-hub-spoke-again-after-the", { t: t });
       return;
     }
     watchLog(t);
@@ -1944,7 +1959,7 @@ async function autoInstall(ip) {
     if (done) installTried.set(ip, true); // the late verdict was a real finish
     return;
   }
-  installTried.set(ip, done ? true : (gLastRefusal || "the clock did not install on join"));
+  installTried.set(ip, done ? true : (gLastRefusal || W("hub.join.the-clock-did-not-install-on-join")));
   // A no-card ending wrote nothing, so the next join of this board runs the seed again: by
   // then the owner may have put a card in.
   if (done && noCard) installTried.delete(ip);
@@ -1957,25 +1972,22 @@ async function autoInstall(ip) {
   // No card is a finished setup, not a failed one (owner, 2026-11-07): the firmware and the
   // WiFi are on the orb, and the hub's sentence names the one thing left for the owner.
   if (done && !noCard) await journeyMaps(ip);
-  else if (done && journey) { journeyAt("maps"); journey.skip("waits for an SD card"); }
+  else if (done && journey) { journeyAt("maps"); journey.skip(W("hub.join.waits-for-an-sd-card")); }
   if (done && noCard) {
     seedVerdict = "nocard";
     releaseSeed(watch, noCard.charAt(0).toUpperCase() + noCard.slice(1) + ".");
   } else if (done) {
     seedVerdict = "verified";
-    releaseSeed(watch, gLastVerifyNote
-      ? "clock seeded \u2014 " + gLastVerifyNote + "."
-      : "clock seeded and verified by the hub.");
+    releaseSeed(watch, (gLastVerifyNote ? W("hub.join.clock-seeded-glastverifynote", { glastverifynote: gLastVerifyNote }) : W("hub.join.clock-seeded-and-verified-by-the-hub")));
   } else {
-    seedVerdict = gLastRefusal || "the clock did not install on join";
+    seedVerdict = gLastRefusal || W("hub.join.the-clock-did-not-install-on-join");
     // The hub's own refusal is printed whole when it already names what to do — the seeding
     // arm's sentence says "flick the knob onto the clock" (owner ruling, 2026-10-29: a verdict
     // an operator cannot act on reads as the hub failing). Only a refusal with no lever in it
     // gets the page's generic one appended, because "the seed did not finish" alone is a dead
     // end and the page cannot see which lever the dial needs.
-    const lever = /flick the knob|press Install/.test(seedVerdict) ? ""
-      : " Open the orb and press Install on Clock on the Apps tab to run it again.";
-    releaseSeed(watch, "the seed did not finish: " + seedVerdict + "." + lever);
+    const lever = (/flick the knob|press Install/.test(seedVerdict) ? "" : (" " + W("hub.join.open-the-orb-and-press-install-on")));
+    releaseSeed(watch, W("hub.join.the-seed-did-not-finish-seedverdict", { seedverdict: seedVerdict, lever: lever }));
   }
 }
 
@@ -1987,14 +1999,14 @@ async function journeyMaps(ip) {
   if (!journey || typeof buildPlaceMaps !== "function") return;
   journeyAt("maps");
   const watch = $("#ob-watch");
-  if (watch) watch.textContent = "making its home maps \u2014 keep this window open\u2026";
+  if (watch) watch.textContent = W("hub.join.making-its-home-maps-keep-this");
   try {
-    const r = await buildPlaceMaps(ip, (t) => { journey.note(t); if (/writing /.test(t)) watchLog(t); });
-    if (!r) journey.skip("no home set: Make maps on the Orb tab once it has one");
-    else watchLog("home maps made: " + r.levels + " levels from " + r.tiles + " tiles");
+    const r = await buildPlaceMaps(ip, (t, at) => { journey.note(t); if (at && at.writing) watchLog(t); });
+    if (!r) journey.skip(W("hub.join.no-home-set-make-maps-on-the-orb-tab"));
+    else watchLog(W("hub.join.home-maps-made-levels-levels-from", { levels: r.levels, tiles: r.tiles }));
   } catch (e) {
-    journey.skip("not made: " + e.message + " \u2014 Make maps on the Orb tab");
-    watchLog("the home maps were not made: " + e.message);
+    journey.skip(W("hub.join.not-made-message-make-maps-on-the", { message: e.message }));
+    watchLog(W("hub.join.the-home-maps-were-not-made-message", { message: e.message }));
   }
 }
 
@@ -2013,12 +2025,10 @@ function releaseSeed(watch, msg) {
   // ticked, a green banner, and the title saying so.
   const ready = seedVerdict === "verified" || seedVerdict === "skipped" || seedVerdict === "nocard";
   const title = $("#wj-title");
-  if (title) title.textContent = ready ? "Setup complete" : "Setup did not finish";
+  if (title) title.textContent = (ready ? W("hub.join.setup-complete") : W("hub.join.setup-did-not-finish"));
   if (journey) {
     journey.finish(ready);
-    if (ready) $("#wj-stephead").textContent = seedVerdict === "nocard"
-      ? "Set up \u00b7 the apps wait for an SD card"
-      : "All " + journey.plan.length + " steps done";
+    if (ready) $("#wj-stephead").textContent = (seedVerdict === "nocard" ? W("hub.join.set-up-the-apps-wait-for-an-sd-card") : W("hub.join.all-plans-steps-done", { plans: journey.plan.length }));
   }
   $("#wj-ready").hidden = !ready;
   if (ready) $("#wj-ready-msg").textContent = msg;
@@ -2144,12 +2154,12 @@ function stepList(ui) {
     if (!st || st.state !== "active" || st.kind === "you") return;
     const t = stepClock(elapsed());
     st.li.querySelector(".fp-time").textContent =
-      st.kind === "wait" && st.budget ? t + " · gives up at " + stepClock(st.budget) : t;
+      st.kind === "wait" && st.budget ? W("hub.join.t-gives-up-at-stepclock", { t: t, stepclock: stepClock(st.budget) }) : t;
     if (ui.op && st.kind === "wait") ui.op.textContent = t;
   };
   sl.headline = function () {
     const st = sl.plan[sl.at];
-    if (ui.head && st) ui.head.textContent = "Step " + (sl.at + 1) + " of " + sl.plan.length + " · " + st.label;
+    if (ui.head && st) ui.head.textContent = W("hub.join.step-at-of-plans-label", { at: sl.at + 1, plans: sl.plan.length, label: st.label });
   };
   sl.enter = function (id) {
     const k = sl.plan.findIndex((p) => p.id === id);
@@ -2161,12 +2171,12 @@ function stepList(ui) {
       for (let i = k + 1; i <= sl.at; i++) sl.mark(sl.plan[i], "pending", "");
     } else {
       if (cur && cur.state === "active") sl.mark(cur, "done", cur.kind === "you" ? "" : stepClock(elapsed()));
-      for (let i = sl.at + 1; i < k; i++) if (sl.plan[i].state === "pending") sl.mark(sl.plan[i], "skipped", "not needed");
+      for (let i = sl.at + 1; i < k; i++) if (sl.plan[i].state === "pending") sl.mark(sl.plan[i], "skipped", W("hub.join.not-needed"));
     }
     sl.at = k;
     sl.since = Date.now();
     const st = sl.plan[k];
-    sl.mark(st, "active", st.kind === "you" ? "your turn" : "");
+    sl.mark(st, "active", (st.kind === "you" ? W("hub.join.your-turn") : ""));
     // A plan longer than its list scrolls; the running stage stays in view.
     st.li.scrollIntoView({ block: "nearest" });
     sl.headline();
@@ -2174,7 +2184,7 @@ function stepList(ui) {
       const bar = ui.bar.parentElement;
       bar.hidden = st.kind === "you";
       bar.classList.toggle("sweep", st.kind === "wait");
-      if (st.kind === "wait") ui.bar.title = "the orb ends this one; the clock says how long it has taken";
+      if (st.kind === "wait") ui.bar.title = W("hub.join.the-orb-ends-this-one-the-clock-says");
       if (st.kind === "bytes") ui.bar.style.width = "0%";
     }
     if (ui.op) ui.op.textContent = "";
@@ -2204,10 +2214,10 @@ function stepList(ui) {
     if (ui.bar) ui.bar.parentElement.classList.remove("sweep");
     const st = sl.plan[sl.at];
     if (st && st.state === "active") sl.mark(st, ok ? "done" : "failed", st.kind === "you" ? "" : stepClock(elapsed()));
-    if (ok) sl.plan.forEach((p) => { if (p.state === "pending") sl.mark(p, "skipped", "not needed"); });
+    if (ok) sl.plan.forEach((p) => { if (p.state === "pending") sl.mark(p, "skipped", W("hub.join.not-needed")); });
     if (ui.op) ui.op.textContent = "";
     if (ok && ui.bar) ui.bar.style.width = "100%";
-    if (!ok && st && ui.head) ui.head.textContent = "Stopped at step " + (sl.at + 1) + " of " + sl.plan.length + " · " + st.label;
+    if (!ok && st && ui.head) ui.head.textContent = W("hub.join.stopped-at-step-at-of-plans-label", { at: sl.at + 1, plans: sl.plan.length, label: st.label });
   };
   return sl;
 }
@@ -2233,7 +2243,7 @@ async function streamSteps(q, frame, ip, onStep, body) {
     if (!frame) return;
     // With a plan, the hub's own sentence sits under the running stage, where it belongs.
     if (planned) { sl.note(describeStep(j)); return; }
-    if (frame.doing) frame.doing.textContent = "working on " + ip + " — " + describeStep(j);
+    if (frame.doing) frame.doing.textContent = W("hub.join.working-on-ip-describestep", { ip: ip, describestep: describeStep(j) });
   };
   const panel = !!(frame && frame.steps);
   if (panel) fpLock(true);
@@ -2243,14 +2253,14 @@ async function streamSteps(q, frame, ip, onStep, body) {
     const r = await hubFetch(q, body ? { method: "POST", headers, body } : { method: "POST", headers });
     if (!r.ok || !r.body) {
       const t = await r.text().catch(() => "");
-      line("refused: HTTP " + r.status + " — " + t);
+      line(W("hub.join.refused-http-status-t", { status: r.status, t: t }));
       // The hub's refusals before a stream starts are one JSON error; its sentence is the
       // headline, not a line in the fold (a v1.2.12 owner saw only "the hub refused it",
       // with the reason behind "the bytes behind the bar").
       let why = t.trim();
-      try { const j = JSON.parse(why); if (j && j.error) why = j.error; } catch (e) { /* plain text */ }
-      gLastRefusal = why || "HTTP " + r.status;
-      if (frame && frame.doing) frame.doing.textContent = "Refused: " + gLastRefusal;
+      try { const j = JSON.parse(why); if (j && j.error) why = said(j); } catch (e) { /* plain text */ }
+      gLastRefusal = why || W("hub.pair.http-status", { status: r.status });
+      if (frame && frame.doing) frame.doing.textContent = W("hub.join.refused-glastrefusal", { glastrefusal: gLastRefusal });
       return false;
     }
     const rd = r.body.getReader(), dec = new TextDecoder();
@@ -2267,7 +2277,7 @@ async function streamSteps(q, frame, ip, onStep, body) {
         let j;
         try { j = JSON.parse(raw); } catch (e) { continue; }
         // A route that refused before its stream began answers one JSON error instead.
-        if (j.ok === false && j.error) { refusal = j.error; gLastRefusal = refusal; line("refused: " + j.error); continue; }
+        if (j.ok === false && j.error) { refusal = said(j); gLastRefusal = refusal; line(W("hub.join.refused-error", { error: refusal })); continue; }
         if (j.action === "plan") {
           if (sl && Array.isArray(j.plan) && j.plan.length) {
             if (frame.splice) sl.splice(frame.splice, j.plan); else sl.set(j.plan);
@@ -2280,7 +2290,7 @@ async function streamSteps(q, frame, ip, onStep, body) {
         if (planned && (j.action === "skipped" || j.action === "unchecked") && sl.plan[sl.at] && j.phase === sl.plan[sl.at].id) {
           // The hub's own note wins: "already there" is the wrong sentence for a stage the
           // orb skipped for a reason of its own (a live install's restart row, §63).
-          sl.skip(j.note || (j.action === "skipped" ? "already there" : "not checked"));
+          sl.skip(j.note || ((j.action === "skipped" ? W("hub.join.already-there") : W("hub.join.not-checked"))));
         }
         const t = j.step + ": " + j.action + (j.note ? " — " + j.note : "");
         line(t);
@@ -2293,13 +2303,12 @@ async function streamSteps(q, frame, ip, onStep, body) {
         // and move into flash.
         if (sl && (j.action === "uploading" || j.action === "making-room" || j.action === "moving")) sl.bytes(j.note);
         if (j.action === "done") ok = true;
-        if (j.action === "refused") { refusal = j.note || "the hub refused the run"; gLastRefusal = refusal; }
+        if (j.action === "refused") { refusal = j.note || W("hub.join.the-hub-refused-the-run"); gLastRefusal = refusal; }
         if (j.step === "verify" && j.action === "verified") gLastVerifyNote = j.note || "";
       }
     }
     if (frame) {
-      if (frame.doing) frame.doing.textContent = ok ? "Done · the orb is back"
-        : "Refused: " + (refusal || "the run ended without saying why \u2014 the log below has every line");
+      if (frame.doing) frame.doing.textContent = (ok ? W("hub.join.done-the-orb-is-back") : W("hub.join.refused-refusal", { refusal: refusal || W("hub.join.the-run-ended-without-saying-why-the") }));
       if (sl && planned) sl.finish(ok);
       // A refusal leaves its own line as the panel's last word, and the panel open: the
       // rules for this panel say an operation never closes its own completion row.
@@ -2307,7 +2316,7 @@ async function streamSteps(q, frame, ip, onStep, body) {
     }
     return ok;
   } catch (e) {
-    line("the hub did not answer: " + (e && e.message ? e.message : e));
+    line(W("hub.apps.the-hub-did-not-answer-message", { message: e && e.message ? e.message : e }));
     if (sl && planned) sl.finish(false);
     return false;
   } finally {
@@ -2321,39 +2330,39 @@ async function streamSteps(q, frame, ip, onStep, body) {
 // while they wait.
 function describeStep(j) {
   switch (j.action) {
-    case "uploading": return "sending " + j.step + " (" + (j.note || "") + ")";
-    case "uploaded": return j.step + " sent; asking the orb to install it";
-    case "installing": return "the orb is writing " + j.step + " to its app slot";
-    case "installed": return j.step + " installed";
+    case "uploading": return W("hub.join.sending-step-note", { step: j.step, note: j.note || "" });
+    case "uploaded": return W("hub.join.step-sent-asking-the-orb-to-install", { step: j.step });
+    case "installing": return W("hub.join.the-orb-is-writing-step-to-its-app", { step: j.step });
+    case "installed": return W("hub.join.step-installed", { step: j.step });
     // A live landing (§63): the app is on the glass and nothing rebooted, so the headline
     // says that instead of the reboot sentence an older orb's "restarted" earns.
-    case "loaded": return j.note || j.step + " loaded \u2014 no restart";
+    case "loaded": return j.note || W("hub.join.step-loaded-no-restart", { step: j.step });
     // The clean slate's three words. A panel that ran a wipe and printed nothing would
     // read as a hub that did something to an orb without saying what (owner rule,
     // 2026-10-29: every erase the hub performs is said on the panel).
-    case "wiping": return "clearing the board for its first flash" + (j.note ? " (" + j.note + ")" : "");
-    case "uninstalled": return j.step + " uninstalled (clean slate)";
-    case "erased": return j.step + " erased from the card (clean slate)";
-    case "checking": return j.note || "checking the orb";
-    case "restarting": return j.note || "the orb is restarting";
-    case "restarted": return j.note || "the orb restarted";
-    case "storing": return "the orb is checking the file before it stores it";
-    case "checking-file": return "the orb is checking the theme file and parking the dial";
-    case "making-room": return "packing the other apps' themes together" + (j.note ? " (" + j.note + ")" : "");
-    case "moving": return "copying the theme from the SD card into flash" + (j.note ? " (" + j.note + ")" : "");
-    case "stored": return "theme stored";
-    case "rebooting": return "the orb is rebooting after the store";
-    case "skipped": return j.step + " was already there" + (j.note ? " (" + j.note + ")" : "");
+    case "wiping": return (j.note ? W("hub.join.clearing-the-board-for-its-first", { note: j.note }) : W("hub.join.clearing-the-board-for-its-first-2"));
+    case "uninstalled": return W("hub.join.step-uninstalled-clean-slate", { step: j.step });
+    case "erased": return W("hub.join.step-erased-from-the-card-clean", { step: j.step });
+    case "checking": return j.note || W("hub.join.checking-the-orb");
+    case "restarting": return j.note || W("hub.join.the-orb-is-restarting");
+    case "restarted": return j.note || W("hub.join.the-orb-restarted");
+    case "storing": return W("hub.join.the-orb-is-checking-the-file-before");
+    case "checking-file": return W("hub.join.the-orb-is-checking-the-theme-file");
+    case "making-room": return (j.note ? W("hub.join.packing-the-other-apps-themes", { note: j.note }) : W("hub.join.packing-the-other-apps-themes-2"));
+    case "moving": return (j.note ? W("hub.join.copying-the-theme-from-the-sd-card", { note: j.note }) : W("hub.join.copying-the-theme-from-the-sd-card-2"));
+    case "stored": return W("hub.join.theme-stored");
+    case "rebooting": return W("hub.join.the-orb-is-rebooting-after-the-store");
+    case "skipped": return (j.note ? W("hub.join.step-was-already-there-note", { step: j.step, note: j.note }) : W("hub.join.step-was-already-there", { step: j.step }));
     // A wait's beat: the panel's own clock already counts, so the line keeps what the hub
     // is waiting for and the last error it took, not a second running count.
-    case "waiting": return (j.note || "waiting for the orb")
+    case "waiting": return (j.note || W("hub.join.waiting-for-the-orb"))
       .replace(/ \u2014 still waiting for the orb: \d+s of \d+s/, "");
     // A step the hub could not decide, so it wrote nothing: not a failure of the run.
-    case "unchecked": return j.step + " not checked — " + (j.note || "the orb did not answer");
-    case "reseeding": return "the shelf did not verify; refilling the baseline (" + (j.note || "") + ")";
-    case "verified": return "verified: " + (j.note || "the board answers clean");
-    case "nocard": return j.note || "no SD card: the apps wait for one";
-    case "refused": return "refused: " + (j.note || "no reason given");
+    case "unchecked": return W("hub.join.step-not-checked-note", { step: j.step, note: j.note || W("hub.reset.the-orb-did-not-answer") });
+    case "reseeding": return W("hub.join.the-shelf-did-not-verify-refilling", { note: j.note || "" });
+    case "verified": return W("hub.join.verified-note", { note: j.note || W("hub.join.the-board-answers-clean") });
+    case "nocard": return j.note || W("hub.join.no-sd-card-the-apps-wait-for-one");
+    case "refused": return W("hub.join.refused-note", { note: j.note || W("hub.apps.no-reason-given") });
     case "done": return "done";
     default: return j.step + " \u2014 " + j.action;
   }
@@ -2363,7 +2372,7 @@ function describeStep(j) {
 $("#ob-rejoin").onclick = () => {
   $("#ob-done").hidden = true;
   $("#ob-join").hidden = false;
-  $("#ob-watch").textContent = "pick a network and connect again — the form writes over the cable.";
+  $("#ob-watch").textContent = W("hub.join.pick-a-network-and-connect-again-the");
 };
 $("#ob-manage").onclick = async () => {
   if (seedGuard()) return;
@@ -2412,16 +2421,16 @@ function populateSerialNetworks(nets) {
   nets.forEach((n) => {
     const o = document.createElement("option");
     o.value = n.ssid;
-    o.textContent = n.ssid + "  (ch " + n.ch + ", " + n.rssi + " dBm" + (n.open ? ", open" : "") + ")";
+    o.textContent = (n.open ? W("hub.join.ssid-ch-ch-rssi-dbm-open", { ssid: n.ssid, ch: n.ch, rssi: n.rssi }) : W("hub.join.ssid-ch-ch-rssi-dbm", { ssid: n.ssid, ch: n.ch, rssi: n.rssi }));
     sel.appendChild(o);
   });
   const manual = document.createElement("option");
   manual.value = "__manual__";
-  manual.textContent = "Other — type the network name";
+  manual.textContent = W("hub.wifi.other-type-the-network-name");
   sel.appendChild(manual);
   const ap = document.createElement("option");
   ap.value = "__ap__";
-  ap.textContent = "No Wi-Fi — run on the orb's own AP";
+  ap.textContent = W("hub.join.no-wi-fi-run-on-the-orb-s-own-ap");
   sel.appendChild(ap);
   if (nets.some((n) => n.ssid === prev)) sel.value = prev;
   else if (nets.length) sel.selectedIndex = 0;
@@ -2437,9 +2446,7 @@ function applySsidChoice() {
   const msg = $("#wj-apmsg");
   msg.hidden = v !== "__ap__";
   if (v === "__ap__") {
-    msg.textContent = "The orb answers on its own open access point" +
-      (provApSsid ? " " + provApSsid : "") +
-      " — connect to it with your phone and configure the orb there, at http://192.168.4.1/.";
+    msg.textContent = (provApSsid ? W("hub.join.the-orb-answers-on-its-own-open", { provapssid: provApSsid }) : W("hub.join.the-orb-answers-on-its-own-open-2"));
   }
 }
 $("#sp-ssid").onchange = applySsidChoice;
@@ -2453,9 +2460,7 @@ $("#sp-ssid").onchange = applySsidChoice;
 // point once it is, and the orb names the place and the zone itself.
 function joinWhereShow(msg) {
   $("#sp-where").value = joinHome ? (joinHome.place || joinHome.lat + ", " + joinHome.lon) : "";
-  $("#sp-wherestate").textContent = msg || (joinHome
-    ? "Home: " + (joinHome.place || "these coordinates") + ". The orb takes its time zone from it."
-    : "The clock's time zone comes from this.");
+  $("#sp-wherestate").textContent = msg || ((joinHome ? W("hub.join.home-place-the-orb-takes-its-time", { place: joinHome.place || W("hub.join.these-coordinates") }) : W("hub.page.the-clock-s-time-zone-comes-from")));
 }
 
 function joinWhereHits(list) {
@@ -2494,20 +2499,20 @@ $("#sp-where").addEventListener("keydown", function (ev) {
   }
   const first = $("#sp-hits").firstChild;
   if (first) first.click();
-  else $("#sp-wherestate").textContent = "no city by that name in the orb's list — try a bigger one nearby, or type coordinates";
+  else $("#sp-wherestate").textContent = W("hub.join.no-city-by-that-name-in-the-orb-s");
 });
 
 $("#sp-loc").onclick = () => {
   if (!navigator.geolocation || !window.isSecureContext) {
-    joinWhereShow("this browser will only share its location with a page on localhost or https — search for a city instead");
+    joinWhereShow(W("hub.join.this-browser-will-only-share-its"));
     return;
   }
-  $("#sp-wherestate").textContent = "asking this browser where it is…";
+  $("#sp-wherestate").textContent = W("hub.loc.asking-this-browser-where-it-is");
   navigator.geolocation.getCurrentPosition((p) => {
     joinHome = { lat: +p.coords.latitude.toFixed(4), lon: +p.coords.longitude.toFixed(4), place: "" };
-    joinWhereShow("Home: this browser's location (" + joinHome.lat + ", " + joinHome.lon + "). The orb takes its time zone from it.");
+    joinWhereShow(W("hub.join.home-this-browser-s-location-lat-lon", { lat: joinHome.lat, lon: joinHome.lon }));
   }, (e) => {
-    joinWhereShow("the browser did not say (" + (e.message || "denied") + ") — search for a city instead");
+    joinWhereShow(W("hub.join.the-browser-did-not-say-message", { message: e.message || "denied" }));
   }, { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
 };
 
@@ -2517,7 +2522,7 @@ $("#sp-loc").onclick = () => {
 // the point travels. A refusal is reported and the seed still runs; the Orb face's Home
 // sets it later. Answers the sentence the done panel shows.
 async function setJoinHome(ip) {
-  if (!joinHome) return "no home set — the clock runs on UTC until you set one on the Orb face";
+  if (!joinHome) return W("hub.join.no-home-set-the-clock-runs-on-utc");
   let last = null;
   for (let i = 0; i < 3; i++) {
     try {
@@ -2526,14 +2531,14 @@ async function setJoinHome(ip) {
         // a picked town keeps its own name: the orb's table names only the big cities
         body: JSON.stringify(joinHome.name ? { lat: joinHome.lat, lon: joinHome.lon, place: joinHome.name } : { lat: joinHome.lat, lon: joinHome.lon }),
       }));
-      if (!d || !d.home || !d.home.set) throw new Error("the orb did not store it");
-      return "home " + d.home.place + ", clock on " + (d.zone_label || d.tz);
+      if (!d || !d.home || !d.home.set) throw new Error(W("hub.join.the-orb-did-not-store-it"));
+      return W("hub.join.home-place-clock-on-zonelabel", { place: d.home.place, zonelabel: d.zone_label || d.tz });
     } catch (e) {
       last = e;
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
-  return "the orb did not take its home (" + (last && last.message) + ") — set it on the Orb face";
+  return W("hub.join.the-orb-did-not-take-its-home-last", { last: last && last.message });
 }
 
 // The join dialog's own doors, wired here rather than inline: Cancel abandons
@@ -2554,7 +2559,7 @@ document.addEventListener("keydown", (e) => {
 function seedGuard() {
   if (!seedBusy) return false;
   const w = $("#ob-watch");
-  if (w) w.textContent = "finishing the seed first — the hub is still writing to the orb\u2026";
+  if (w) w.textContent = W("hub.join.finishing-the-seed-first-the-hub-is");
   return true;
 }
 
@@ -2569,10 +2574,10 @@ $("#sp-go").onclick = async () => {
   const picked = $("#sp-ssid").value;
   if (picked === "__ap__") { applySsidChoice(); return; } // the option's own line is the answer
   const ssid = (picked === "__manual__" ? $("#sp-manual").value.trim() : picked).trim();
-  if (!ssid) { jlog.textContent = "pick a network or type its name first"; return; }
-  if (!provPort) { jlog.textContent = "no bound serial port — flash first"; return; }
+  if (!ssid) { jlog.textContent = W("hub.join.pick-a-network-or-type-its-name"); return; }
+  if (!provPort) { jlog.textContent = W("hub.join.no-bound-serial-port-flash-first"); return; }
   if (!joinHome) {
-    jlog.textContent = "say where the orb lives first — the clock's time zone comes from it";
+    jlog.textContent = W("hub.join.say-where-the-orb-lives-first-the");
     $("#sp-where").focus();
     return;
   }
@@ -2583,15 +2588,13 @@ $("#sp-go").onclick = async () => {
   try {
     await streamPost("/api/provision", { port: provPort, ssid, pass: $("#sp-pass").value }, (ev) => {
       if (ev.log) watchLog(ev.log);
-      else if (ev.error) jlog.textContent += "error: " + ev.error + "\n";
+      else if (ev.error) jlog.textContent += (W("hub.join.error-error", { error: ev.error }) + "\n");
       else if (ev.result) {
         const n = ev.result;
         if (n.ack && n.ip) {
-          jlog.textContent += `accepted "${ssid}" — joined, lease ${n.ip} read over USB.\n`;
+          jlog.textContent += (W("hub.join.accepted-ssid-joined-lease-ip-read", { ssid: ssid, ip: n.ip }) + "\n");
         } else {
-          jlog.textContent += (n.ack
-            ? `accepted "${ssid}" — the hub read no lease on the console; waiting for the board to announce itself.`
-            : `no PROV-ACK for "${ssid}" — check the passphrase, or the orb may already be configured (use its AP page).`) + "\n";
+          jlog.textContent += (n.ack ? (W("hub.join.accepted-ssid-the-hub-read-no-lease", { ssid: ssid }) + "\n") : (W("hub.join.no-prov-ack-for-ssid-check-the", { ssid: ssid }) + "\n"));
         }
         if (n.ack) streamWatch(watchGen, provPort, provMac, true, n.ip || ""); // confirm the USB lease, else re-probe the LAN
         else journeyAt("choose");
@@ -2641,9 +2644,9 @@ let scanTimer = null;
 // healthy board). Those get eight waits; anything else still prints at once.
 async function loadNetworks(fresh, busyTries, polling) {
   const jlog = $("#j-log");
-  if (!orbIP) { jlog.textContent = "no orb selected yet"; return; }
+  if (!orbIP) { jlog.textContent = W("hub.wifi.no-orb-selected-yet"); return; }
   const sel = $("#j-ssid");
-  jlog.textContent = "scanning " + orbIP + "…";
+  jlog.textContent = W("hub.wifi.scanning-orbip", { orbip: orbIP });
   clearTimeout(scanTimer);
   try {
     const r = await hubFetch(`/orb/${orbIP}/api/v1/wifi/scan` + (fresh ? "?fresh=1" : ""));
@@ -2658,12 +2661,12 @@ async function loadNetworks(fresh, busyTries, polling) {
     for (const n of list) {
       const o = document.createElement("option");
       o.value = n.ssid;
-      o.textContent = `${n.ssid}  (${n.rssi} dBm${n.open ? ", open" : ""})`;
+      o.textContent = (n.open ? W("hub.wifi.ssid-rssi-dbm-open", { ssid: n.ssid, rssi: n.rssi }) : W("hub.wifi.ssid-rssi-dbm", { ssid: n.ssid, rssi: n.rssi }));
       sel.appendChild(o);
     }
     const manual = document.createElement("option");
     manual.value = "__manual__";
-    manual.textContent = "Other — type the network name";
+    manual.textContent = W("hub.wifi.other-type-the-network-name");
     sel.appendChild(manual);
     // A scan that saw nothing still leaves the typed name as a way out, so the
     // picker is never the dead end it once was (same doctrine as the dialog's).
@@ -2671,9 +2674,7 @@ async function loadNetworks(fresh, busyTries, polling) {
     else if (list.length) sel.selectedIndex = 0;
     else sel.value = "__manual__";
     applyWifiChoice();
-    jlog.textContent = list.length
-      ? list.length + " network(s). Pick one, enter the password."
-      : "no networks found — a hidden network can still be typed; or try Rescan";
+    jlog.textContent = (list.length ? W("hub.wifi.lists-network-s-pick-one-enter-the", { lists: list.length }) : W("hub.wifi.no-networks-found-a-hidden-network"));
   } catch (e) {
     const tries = busyTries || 0;
     const m = String((e && e.message) || e);
@@ -2681,17 +2682,16 @@ async function loadNetworks(fresh, busyTries, polling) {
     const sweeping = polling && (m.indexOf("unreachable") >= 0 || m.indexOf("timeout") >= 0
       || m.indexOf("timed out") >= 0);
     if ((busy && tries < 4) || (sweeping && tries < 8)) {
-      jlog.textContent = sweeping ? "still scanning \u2014 the orb's radio is sweeping the channels\u2026"
-                                  : "waiting for the orb \u2014 a transfer is finishing\u2026";
+      jlog.textContent = (sweeping ? W("hub.wifi.still-scanning-the-orb-s-radio-is") : W("hub.wifi.waiting-for-the-orb-a-transfer-is"));
       scanTimer = setTimeout(() => loadNetworks(fresh, tries + 1, polling), 1500);
       return;
     }
-    let msg = "\u2717 scan failed: " + e.message + " — check the IP; Rescan to retry.";
+    let msg = W("hub.wifi.scan-failed-message-check-the-ip", { message: e.message });
     // 192.168.4.1 is the orb's own AP; a hub wired to the LAN has no route to
     // it, so the honest instruction is to reach the orb's config page from a
     // machine that joined the AP — not to keep hammering an unreachable IP.
     if (orbIP === "192.168.4.1") {
-      msg += "\nThis hub is wired to the LAN and cannot reach the orb's AP at 192.168.4.1. Join the orb's open AP from this laptop, or enter the orb's LAN IP once it is on your network, then Rescan.";
+      msg += ("\n" + W("hub.wifi.this-hub-is-wired-to-the-lan-and"));
     }
     jlog.textContent = msg;
   }
@@ -2705,13 +2705,13 @@ $("#j-go").onclick = async () => {
   // The sentinel is never the answer sent: under "Other" the name is what the
   // operator typed, exactly as the New Orb flow reads its own write-in.
   const ssid = (picked === "__manual__" ? $("#j-manual").value.trim() : picked).trim();
-  if (!ip) { log.textContent = "enter the orb's LAN IP"; return; }
-  if (!ssid) { log.textContent = "pick or type a network first (Rescan if the list is empty)"; return; }
+  if (!ip) { log.textContent = W("hub.wifi.enter-the-orb-s-lan-ip"); return; }
+  if (!ssid) { log.textContent = W("hub.wifi.pick-or-type-a-network-first-rescan"); return; }
   orbIP = ip;
   // No tz key at all: the zone is the Orb face's picker's door, and the
   // firmware reads an absent key as "keep the stored one".
   const body = { ssid, pass: $("#j-pass").value };
-  log.textContent = "→ joining " + ssid + "…";
+  log.textContent = W("hub.wifi.joining-ssid", { ssid: ssid });
   try {
     const r = await hubFetch(`/orb/${ip}/api/v1/wifi/join`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -2728,7 +2728,7 @@ $("#j-go").onclick = async () => {
       const r = await hubFetch(`/orb/${ip}/api/v1/status`);
       const s = await r.json();
       if (s.state === "connected") {
-        log.textContent += "\n\u2713 connected — the orb is on " + ssid + " at " + ip + ".";
+        log.textContent += ("\n" + W("hub.wifi.connected-the-orb-is-on-ssid-at-ip", { ssid: ssid, ip: ip }));
         // This door serves the join dialog when it is the one that knocked, and
         // the orb view's own card otherwise; the branch reads the open frame,
         // not the caller, so both roads land on the same sentence.
@@ -2739,16 +2739,16 @@ $("#j-go").onclick = async () => {
       }
       log.textContent += "\n" + s.state + (s.wifi_reason_name ? " (" + s.wifi_reason_name + ")" : "");
       if (s.wifi_reason_name && /auth|wrong/.test(s.wifi_reason_name) && s.assoc_fails > 2) {
-        log.textContent += "\n\u2717 the network refused the credentials — check the password and retry.";
+        log.textContent += ("\n" + W("hub.wifi.the-network-refused-the-credentials"));
         return;
       }
     } catch (e) { /* the join drops requests mid-flight; the next tick recovers */ }
   }
-  log.textContent += "\nstill not connected after 30 s — check the Orbs list in a moment.";
+  log.textContent += ("\n" + W("hub.wifi.still-not-connected-after-30-s-check"));
 };
 
 async function postOrb(ip, path, body, out) {
-  out.hidden = false; out.textContent = "\u2192 POST " + path;
+  out.hidden = false; out.textContent = W("hub.wifi.post-path", { path: path });
   try {
     const r = await hubFetch("/orb/" + ip + path, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -2797,7 +2797,7 @@ function applyFound(d) {
   const unproven = raw.filter((o) => isBlankRow(o) && o && o.onCable).length;
   $("#mn-empty").hidden = orbs.length !== 0;
   const fresh = orbs.filter((o) => o.update === true).length;
-  if (fresh) $("#mn-find-note").textContent = fresh + " orb(s) carry older firmware than this hub; the amber tag names them.";
+  if (fresh) $("#mn-find-note").textContent = W("hub.fleet.fresh-orb-s-carry-older-firmware", { fresh: fresh });
   const live = new Set();
   for (const o of orbs) {
     // Keyed on the roster key, not the mac: a cable the host cannot attribute has no
@@ -2828,23 +2828,17 @@ function applyFound(d) {
   // The header describes what the list is a view of. A deaf mDNS listener no longer
   // empties it: rows on cables are as real as rows from packets, and the old card that
   // cleared itself on a bind failure is the bug the merge exists to fix.
-  const beat = "check-ins every " + (d.checkinS || 60) + " s";
+  const beat = W("hub.fleet.check-ins-every-checkins-s", { checkins: d.checkinS || 60 });
   const onCable = orbs.filter((o) => o.onCable).length;
   const lanN = orbs.filter((o) => (o.via || []).indexOf("lan") >= 0).length;
   const parts = [];
-  if (lanN) parts.push(lanN + " by LAN");
-  if (onCable) parts.push(onCable + " on cable");
-  state.textContent = (!d.listening
-    ? "\u2717 no LAN listener: " + (d.error || "unknown reason")
-    : orbs.length
-      ? orbs.length + " orb" + (orbs.length === 1 ? "" : "s") + " \u2014 " + parts.join(" + ") + " (" + beat + ")"
-      : unproven
-        // On the lead and silent, so not a card: the chip did not answer the one
-        // question that costs it nothing. The line under the empty list names the
-        // door that fits a board running no orb, which is the New Orb flash.
-        ? unproven + " board" + (unproven === 1 ? "" : "s") + " on a cable, silent when asked: none announced, and none proven an orb"
-        : "no orb seen: none announced, and none on a cable")
-    + (d.cableError ? "  \u00b7  port list failed: " + d.cableError : "");
+  if (lanN) parts.push(W("hub.fleet.lann-by-lan", { lann: lanN }));
+  if (onCable) parts.push(W("hub.fleet.oncable-on-cable", { oncable: onCable }));
+  const head = !d.listening ? W("hub.fleet.no-lan-listener-error", { error: d.error || W("hub.fleet.unknown-reason") })
+    : orbs.length ? W("hub.fleet.n-orbs-parts-beat", { n: orbs.length, parts: parts.join(" + "), beat: beat })
+    : unproven ? W("hub.fleet.n-boards-on-a-cable-silent", { n: unproven })
+    : W("hub.fleet.no-orb-seen-none-announced-and-none");
+  state.textContent = head + (d.cableError ? "  \u00b7  " + W("hub.fleet.port-list-failed-error", { error: d.cableError }) : "");
 }
 
 // drawRefused replaces the refused tail, and only when its content moved. Those lines are the
@@ -2858,7 +2852,7 @@ function drawRefused(list, tail) {
   for (const f of tail) {
     const li = document.createElement("li");
     li.className = "found refused";
-    li.textContent = "refused " + (f.name || "a packet") + ": " + f.reason;
+    li.textContent = W("hub.fleet.refused-name-reason", { name: f.name || W("hub.fleet.a-packet"), reason: f.reason });
     list.appendChild(li);
   }
 }
@@ -2871,7 +2865,7 @@ async function pullFound() {
   try {
     applyFound(await getJSON("/api/orbs"));
   } catch (e) {
-    state.textContent = "\u2717 discovery unread: " + e.message;
+    state.textContent = W("hub.fleet.discovery-unread-message", { message: e.message });
   }
 }
 
@@ -2889,7 +2883,7 @@ async function watchOrbs() {
     const r = await fetch("/api/orbs/stream", {
       signal: ctrl.signal, headers: { Accept: "application/x-ndjson" },
     });
-    if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
+    if (!r.ok || !r.body) throw new Error(W("hub.pair.http-status", { status: r.status }));
     const rd = r.body.getReader(), dec = new TextDecoder();
     let buf = "";
     for (;;) {
@@ -2904,7 +2898,7 @@ async function watchOrbs() {
         if (!line || line.charAt(0) === ":") continue;
         let j;
         try { j = JSON.parse(line); } catch (e) { continue; }
-        if (!j.ok) { state.textContent = "\u2717 " + (j.error || "the hub refused the stream"); continue; }
+        if (!j.ok) { state.textContent = "\u2717 " + (said(j) || W("hub.fleet.the-hub-refused-the-stream")); continue; }
         applyFound(j.data);
       }
     }
@@ -2920,7 +2914,7 @@ async function watchOrbs() {
       // dialog is acting on. A dialog over a fleet it can no longer see is a button with
       // no hub behind it, so it goes with the rows.
       closeForgetDialog();
-      state.textContent = "\u2717 discovery stream lost: " + e.message;
+      state.textContent = W("hub.fleet.discovery-stream-lost-message", { message: e.message });
     }
   }
   if (orbAbort === ctrl) {
@@ -2935,7 +2929,7 @@ async function watchOrbs() {
 setInterval(() => {
   if (!orbAbort || !orbBytesAt) return;
   if (Date.now() - orbBytesAt < 90000) return;
-  $("#mn-find-state").textContent = "\u2717 discovery stream went quiet \u2014 reopening";
+  $("#mn-find-state").textContent = W("hub.fleet.discovery-stream-went-quiet");
   orbAbort.abort();
 }, 10000);
 
@@ -2959,7 +2953,7 @@ function foundRow(o) {
   title.className = "found-name";
   const upd = document.createElement("span");
   upd.className = "tag update"; upd.textContent = "update"; upd.hidden = true;
-  upd.title = "this hub carries newer firmware than this orb runs — open it to load";
+  upd.title = W("hub.fleet.this-hub-carries-newer-firmware-than");
   label.append(title, upd);
 
   // What the board is, in one muted line under the name: where to reach it, its mac,
@@ -2991,7 +2985,7 @@ function foundRow(o) {
   });
 
   const forget = document.createElement("button");
-  forget.className = "ghost"; forget.textContent = "Forget";
+  forget.className = "ghost"; forget.textContent = W("hub.page.forget");
   // Forget is the one removal this list offers: the hub remembers every board it has
   // seen and never needs a press to add one. The press never answers with a browser
   // popup — it opens the page's own forget dialog, which says what the hub will accept
@@ -3007,8 +3001,8 @@ function foundRow(o) {
   // action that changes that is the probe: it costs a reboot, so the hub offers it here
   // and pays for it on the Onboard card, where the port is already the thing under test.
   const identify = document.createElement("button");
-  identify.className = "ghost"; identify.textContent = "Identify"; identify.hidden = true;
-  identify.title = "open this board and read the chip once; costs a reboot";
+  identify.className = "ghost"; identify.textContent = W("hub.fleet.identify"); identify.hidden = true;
+  identify.title = W("hub.fleet.open-this-board-and-read-the-chip");
   identify.onclick = () => {
     openOrbByIP(o.ip || "", o.mac, o);
   };
@@ -3039,13 +3033,13 @@ function statusBadge(o) {
   if (o.connected !== true) {
     if (o.onCable) {
       const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
-      return "on cable" + where;
+      return W("hub.fleet.on-cable-where", { where: where });
     }
     return o.reachable === "unknown" ? "asking" : "disconnected";
   }
   if (o.onCable && (!Array.isArray(o.via) || o.via.indexOf("lan") < 0)) {
     const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
-    return "on cable" + where;
+    return W("hub.fleet.on-cable-where", { where: where });
   }
   return "connected";
 }
@@ -3080,7 +3074,7 @@ function paintFound(li, o) {
   }
   const softAP = !!o.provisioning && String(o.ip).indexOf("192.168.4.") === 0;
   const shown = o.name || o.instance || o.mac || o.key || "?";
-  const addr = o.ip ? o.ip + ":" + o.port : "no address";
+  const addr = (o.ip ? W("hub.fleet.ip-port", { ip: o.ip, port: o.port }) : W("hub.fleet.no-address"));
   li.dataset.mac = o.mac || "";
   li._port = (o.ports && o.ports.length) ? o.ports[0] : "";
   // Every text write on this row is conditional. The frame arrives on whichever packet
@@ -3092,7 +3086,7 @@ function paintFound(li, o) {
     li._shown = shown;
     li._title.textContent = shown;
   }
-  const detailText = [addr, o.mac ? "mac " + o.mac : "no mac", o.fw ? "fw " + o.fw : "",
+  const detailText = [addr, (o.mac ? W("hub.orb.mac-mac", { mac: o.mac }) : W("hub.fleet.no-mac")), (o.fw ? W("hub.fleet.fw-fw", { fw: o.fw }) : ""),
     typeof o.ageS === "number" ? o.ageS + "s" : "",
     // Only the exceptions ride this line. The orb's own TXT state is "normal" whenever it
     // is not provisioning (main/net/orb_mdns.c sends one or the other), so a token every
@@ -3102,8 +3096,8 @@ function paintFound(li, o) {
     // on the tile anywhere: it is the hub's accounting, and the operator's one question
     // is answered by the status badge above it.
     o.state && o.state !== "normal" ? o.state.toUpperCase() : "",
-    o.contended ? "CONTESTED" : "",
-    o.shared ? "shared name" : ""].filter(Boolean).join("  \u00b7  ");
+    (o.contended ? W("hub.fleet.contested") : ""),
+    (o.shared ? W("hub.fleet.shared-name") : "")].filter(Boolean).join("  \u00b7  ");
   if (li._detailText !== detailText) {
     li._detailText = detailText;
     li._detail.textContent = detailText;
@@ -3124,11 +3118,10 @@ function paintFound(li, o) {
   label.disabled = !!o.contended;   // a cable row opens too: its cable doors are the manage state
   // The tile is the click target, so the row itself carries whether a press does anything.
   li.classList.toggle("noclick", !!o.contended);
-  label.title = !o.ip ? (o.refusal || "opens over the cable it is on")
-    : softAP ? "reachable only from its own network; the hub cannot dial a SoftAP address"
-    : o.contended ? "two boards both announce this address, so the hub will not dial either"
-    : (o.refusal || (o.dialable ? "already an address this hub dials"
-      : "fills the Orb IP box; the hub dials it only once you load it"));
+  label.title = !o.ip ? (o.refusal || W("hub.fleet.opens-over-the-cable-it-is-on"))
+    : softAP ? W("hub.fleet.reachable-only-from-its-own-network")
+    : o.contended ? W("hub.fleet.two-boards-both-announce-this")
+    : (o.refusal || ((o.dialable ? W("hub.fleet.already-an-address-this-hub-dials") : W("hub.fleet.fills-the-orb-ip-box-the-hub-dials"))));
   // The frame carries the address, so the row's door is rewritten with it: a handler left
   // on the snapshot the row was built from dials whatever lease the board held then.
   li._open = () => { openOrbByIP(o.ip || "", o.mac, o); };
@@ -3157,20 +3150,18 @@ function paintFound(li, o) {
   // body that says why. Only a row with neither — no mac, or a hub that sent no verdict
   // at all — is a dead button, and it says that too.
   forget.disabled = !(forgettable || liveForget);
-  forget.title = !nameable ? "Nothing to remove yet — this orb hasn't finished setting up."
-    : forgettable ? "Remove this orb from the list. Nothing is sent to it."
-    : liveForget ? (li._livePort
-        ? "This orb is plugged in, so choose Reset settings or Erase flash completely."
-        : "This orb is still connected, so it can't be removed yet. Open Forget to see why.")
-    : (why || "This orb can't be removed right now.");
+  forget.title = !nameable ? W("hub.fleet.nothing-to-remove-yet-this-orb-hasn")
+    : forgettable ? W("hub.fleet.remove-this-orb-from-the-list")
+    : liveForget ? ((li._livePort ? W("hub.fleet.this-orb-is-plugged-in-so-choose") : W("hub.fleet.this-orb-is-still-connected-so-it")))
+    : (why || W("hub.fleet.this-orb-can-t-be-removed-right-now"));
   // The reason goes on the row as well as in the title. A greyed button with no text is a
   // fault to diagnose rather than a rule to learn, and the operator should not have to
   // hover every row to find out which of the three facts is holding the button back.
   const fwhy = li._fwhy;
   fwhy.hidden = forgettable || liveForget || !nameable;
-  fwhy.textContent = !nameable ? "Nothing to remove yet — this orb hasn't finished setting up."
+  fwhy.textContent = !nameable ? W("hub.fleet.nothing-to-remove-yet-this-orb-hasn")
     : (forgettable || liveForget) ? ""
-    : (why || "This orb can't be removed right now. Reload the page.");
+    : (why || W("hub.fleet.this-orb-can-t-be-removed-right-now-2"));
   li._identify.hidden = o.identity !== "unknown";
   li._ip = o.ip;
   // The dialog reads its row, so the row's new verdict is the dialog's new body. This is
@@ -3255,7 +3246,7 @@ function waitRanOut(e) {
 // that sentence is what the operator should read.
 function orbWaitWords(e) {
   if (waitRanOut(e)) {
-    return "the hub was still waiting on the orb when this page's own wait ran out; the card walk is slow, not lost";
+    return W("hub.themes.the-hub-was-still-waiting-on-the-orb");
   }
   return String((e && e.message) || e);
 }
@@ -3271,7 +3262,7 @@ async function themeGet(path, timeoutMs) {
   if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) opts.signal = AbortSignal.timeout(timeoutMs || 20000);
   const r = await hubFetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+  if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   return j.data;
 }
 
@@ -3290,7 +3281,7 @@ function renderThemeTabs() {
   const apps = themeAppsRows.slice();
   if (head) {
     const sc = apps.length ? themeFaceScope() : "";
-    head.textContent = sc ? themeAppTitle(sc) + " themes" : "";
+    head.textContent = (sc ? W("hub.themes.themeapptitle-themes", { themeapptitle: themeAppTitle(sc) }) : "");
   }
   if (!apps.length) return;
   apps.sort((x, y) => (x.slug < y.slug ? -1 : 1));
@@ -3314,9 +3305,8 @@ function renderThemeTabs() {
     const n = apps[0].count | 0;
     const lab = document.createElement("span");
     lab.className = "tablabel";
-    lab.textContent = themeAppTitle(apps[0].slug) + " themes"
-      + (n ? " (" + n + ")" : " (none)");
-    lab.title = "This orb's only theme-capable app. Compose new theme in the toolbar draws one.";
+    lab.textContent = (n ? W("hub.themes.themeapptitle-themes-n", { themeapptitle: themeAppTitle(apps[0].slug), n: n }) : W("hub.themes.themeapptitle-themes-none", { themeapptitle: themeAppTitle(apps[0].slug) }));
+    lab.title = W("hub.themes.this-orb-s-only-theme-capable-app");
     lab.dataset.slug = apps[0].slug;
     nav.appendChild(lab);
     paintThemeSubBadges();
@@ -3331,7 +3321,7 @@ function renderThemeTabs() {
   const scope = themeFaceScope();
   for (const a of apps) {
     const n = a.count | 0;
-    mk(a.slug, themeAppTitle(a.slug) + (n ? " (" + n + ")" : " (none)"), scope === a.slug);
+    mk(a.slug, (n ? W("hub.themes.themeapptitle-n", { themeapptitle: themeAppTitle(a.slug), n: n }) : W("hub.themes.themeapptitle-none", { themeapptitle: themeAppTitle(a.slug) })), scope === a.slug);
   }
   paintThemeSubBadges();
   paintThemeEvalNotice(nav, apps);
@@ -3353,8 +3343,8 @@ function paintThemeEvalNotice(nav, apps) {
   if (!row || !row.has_editor || !row.editor_eval) return;
   const s = document.createElement("span");
   s.className = "edeval on";
-  s.textContent = "This app's editor may run eval (it uses babel@7.29.0 or support@1).";
-  s.title = "Its editor.json lists a runtime that compiles code in the browser, so this hub serves its editor, on its own origin only, with 'unsafe-eval'. Every other app's editor runs without it.";
+  s.textContent = W("hub.themes.this-app-s-editor-may-run-eval-it");
+  s.title = W("hub.themes.its-editor-json-lists-a-runtime-that");
   nav.appendChild(s);
 }
 
@@ -3371,8 +3361,8 @@ function paintThemeSubBadges() {
     if (!n) { if (b) b.remove(); return; }
     if (!b) { b = document.createElement("span"); b.className = "badge"; t.appendChild(b); }
     b.textContent = String(n);
-    b.title = [c.ups ? c.ups + " theme update" + (c.ups === 1 ? "" : "s") : "",
-      c.rebakes ? c.rebakes + " theme" + (c.rebakes === 1 ? "" : "s") + " needing a rebake" : ""].filter(Boolean).join(", ");
+    b.title = [(c.ups ? W("hub.themes.ups-theme-updates", { n: c.ups }) : ""),
+      (c.rebakes ? W("hub.themes.rebakes-themes-needing-a-rebake", { n: c.rebakes }) : "")].filter(Boolean).join(", ");
   });
 }
 
@@ -3419,7 +3409,7 @@ async function themePost(path, payload, timeoutMs) {
   if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) opts.signal = AbortSignal.timeout(timeoutMs || 20000);
   const r = await hubFetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+  if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   return j.data;
 }
 
@@ -3438,7 +3428,7 @@ async function themePreviewPlane(el, t, mark) {
     if (!mark) return;
     mark.className = "pvq";            /* stop the spinner: this read ended */
     mark.textContent = "?";
-    mark.title = why + " \u2014 click to try again";
+    mark.title = W("hub.themes.why-click-to-try-again", { why: why });
     mark.hidden = false;
     // The chip is the retry: a dial that timed out once usually lands on the
     // second try, and the hub's ten-minute cache makes a retried GOOD plane
@@ -3469,27 +3459,27 @@ async function themePreviewPlane(el, t, mark) {
       const why = await r.json().catch(() => ({}));
       const msg = (why && why.error) ? String(why.error) : "";
       if (msg && !/carries no preview/i.test(msg)) {
-        return fail("preview read failed: " + msg);
+        return fail(W("hub.themes.preview-read-failed-msg", { msg: msg }));
       }
       if (mark) { mark.hidden = true; mark.onclick = null; }
       return;
     }
     if (!r.ok) {
-      let why = "HTTP " + r.status;
-      try { const j = await r.json(); if (j && j.error) why = j.error; } catch (e) {}
-      return fail("preview read failed: " + why);
+      let why = W("hub.pair.http-status", { status: r.status });
+      try { const j = await r.json(); if (j && j.error) why = said(j); } catch (e) {}
+      return fail(W("hub.themes.preview-read-failed-why", { why: why }));
     }
     b = await r.arrayBuffer().catch(() => null);
   } catch (e) {
     if (e && e.name === "AbortError") return;   // the page moved on; this read no longer belongs to anyone
-    return fail("preview read failed: " + (e && e.message ? e.message : String(e)));
+    return fail(W("hub.themes.preview-read-failed-message", { message: e && e.message ? e.message : String(e) }));
   } finally {
     if (previewCtrl === ctrl) previewCtrl = null;
   }
-  if (!b || b.byteLength < 4) return fail("preview came back empty");
+  if (!b || b.byteLength < 4) return fail(W("hub.themes.preview-came-back-empty"));
   const bad = drawPlane(el, b);
   if (bad) return fail(bad);
-  el.title = "how this bake poses its dial";
+  el.title = W("hub.themes.how-this-bake-poses-its-dial");
   el.hidden = false;
   if (mark) { mark.hidden = true; mark.onclick = null; }
 }
@@ -3503,8 +3493,8 @@ async function themePreviewPlane(el, t, mark) {
 function drawPlane(el, b) {
   const dv = new DataView(b);
   const w = dv.getUint16(0, true), h = dv.getUint16(2, true);
-  if (w < 1 || h < 1) return "preview named no plane";
-  if (dv.byteLength < 4 + w * h * 2) return "preview came short: " + dv.byteLength + " of " + (4 + w * h * 2) + " B";
+  if (w < 1 || h < 1) return W("hub.themes.preview-named-no-plane");
+  if (dv.byteLength < 4 + w * h * 2) return W("hub.themes.preview-came-short-bytelength-of", { bytelength: dv.byteLength, value: 4 + w * h * 2 });
   el.width = w;
   el.height = h;
   const cx = el.getContext("2d");
@@ -3533,34 +3523,34 @@ async function shelfPreviewPlane(el, mark, name) {
     if (!mark) return;
     mark.className = "pvq";
     mark.textContent = "?";
-    mark.title = why + " \u2014 click to try again";
+    mark.title = W("hub.themes.why-click-to-try-again", { why: why });
     mark.hidden = false;
     mark.onclick = () => { mark.onclick = null; shelfPreviewPlane(el, mark, name); };
   };
-  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = "reading this plane"; mark.hidden = false; }
+  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = W("hub.themes.reading-this-plane"); mark.hidden = false; }
   let r, b;
   try {
     r = await hubFetch("/api/theme/shelf-preview?name=" + encodeURIComponent(name));
     if (r.status === 404) {
       const why = await r.json().catch(() => ({}));
       const msg = (why && why.error) ? String(why.error) : "";
-      if (msg && !/carries no preview/i.test(msg)) return fail("preview read failed: " + msg);
+      if (msg && !/carries no preview/i.test(msg)) return fail(W("hub.themes.preview-read-failed-msg", { msg: msg }));
       if (mark) { mark.hidden = true; mark.onclick = null; }
       return;
     }
     if (!r.ok) {
-      let why = "HTTP " + r.status;
-      try { const j = await r.json(); if (j && j.error) why = j.error; } catch (e) {}
-      return fail("preview read failed: " + why);
+      let why = W("hub.pair.http-status", { status: r.status });
+      try { const j = await r.json(); if (j && j.error) why = said(j); } catch (e) {}
+      return fail(W("hub.themes.preview-read-failed-why", { why: why }));
     }
     b = await r.arrayBuffer().catch(() => null);
   } catch (e) {
-    return fail("preview read failed: " + (e && e.message ? e.message : String(e)));
+    return fail(W("hub.themes.preview-read-failed-message", { message: e && e.message ? e.message : String(e) }));
   }
-  if (!b || b.byteLength < 4) return fail("preview came back empty");
+  if (!b || b.byteLength < 4) return fail(W("hub.themes.preview-came-back-empty"));
   const bad = drawPlane(el, b);
   if (bad) return fail(bad);
-  el.title = "how this bake poses its dial";
+  el.title = W("hub.themes.how-this-bake-poses-its-dial");
   el.hidden = false;
   if (mark) { mark.hidden = true; mark.onclick = null; }
 }
@@ -3583,7 +3573,7 @@ const previewQueue = [];
 
 function queuePreview(el, t, mark) {
   const gen = previewGen;
-  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = "waiting its turn for the card"; mark.hidden = false; }
+  if (mark) { mark.className = "pvq spin"; mark.textContent = ""; mark.title = W("hub.themes.waiting-its-turn-for-the-card"); mark.hidden = false; }
   previewQueue.push({ el, t, mark, gen });
   if (!previewRunning) runPreviewQueue();
 }
@@ -3608,7 +3598,7 @@ function runPreviewQueue() {
       job = null;
     }
     if (!job) { previewRunning = false; return; }
-    if (job.mark) { job.mark.className = "pvq spin"; job.mark.textContent = ""; job.mark.title = "reading this plane"; }
+    if (job.mark) { job.mark.className = "pvq spin"; job.mark.textContent = ""; job.mark.title = W("hub.themes.reading-this-plane"); }
     const done = () => next();
     Promise.resolve(themePreviewPlane(job.el, job.t, job.mark)).then(done, done);
   };
@@ -3715,7 +3705,7 @@ async function themeBadgeFrom(ip, rows) {
   themeUpsByApp = {};
   for (const a of Object.keys(lib)) themeUpsByApp[a] = themeUpdateCounts(rows.filter((t) => (t.app || "clock") === a), lib);
   paintThemeSubBadges();
-  tabBadge("themes", ups + rebakes, [ups ? ups + " theme update" + (ups === 1 ? "" : "s") : "", rebakes ? rebakes + " theme" + (rebakes === 1 ? "" : "s") + " needing a rebake" : ""].filter(Boolean).join(", ") + " for this orb");
+  tabBadge("themes", ups + rebakes, W("hub.themes.filter-for-this-orb", { filter: [(ups ? W("hub.themes.ups-theme-updates", { n: ups }) : ""), (rebakes ? W("hub.themes.rebakes-themes-needing-a-rebake", { n: rebakes }) : "")].filter(Boolean).join(", ") }));
 }
 
 // themeBadgePass is the unopened face's read: the card listing, then the count.
@@ -3731,7 +3721,7 @@ async function loadThemes(ip) {
   if (!ip) { orbThemeListHidden(); return; }
   themeIP = ip;
   orbThemeListShown();          // the sub-tab owns the reveal, not this fetch
-  state.textContent = "reading which apps on this orb can take themes\u2026";
+  state.textContent = W("hub.themes.reading-which-apps-on-this-orb-can");
   state.classList.add("spin-wait");
   list.innerHTML = "";
   renderThemeEditRow("");   // a stale door from the last read edits the last card
@@ -3750,8 +3740,7 @@ async function loadThemes(ip) {
   } catch (e) {
     if (gen !== themeLoadGen) return;   // the words belong to a read already retired
     state.classList.remove("spin-wait");
-    state.textContent = "no theme list from " + ip + ": " + orbWaitWords(e)
-      + (themeAppsErr ? " (and no app enumeration: " + themeAppsErr + ")" : "");
+    state.textContent = (themeAppsErr ? W("hub.themes.no-theme-list-from-ip-orbwaitwords", { ip: ip, orbwaitwords: orbWaitWords(e), themeappserr: themeAppsErr }) : W("hub.themes.no-theme-list-from-ip-orbwaitwords-2", { ip: ip, orbwaitwords: orbWaitWords(e) }));
     return;
   }
   if (gen !== themeLoadGen) return;   // superseded mid-walk: the newer read paints
@@ -3760,8 +3749,7 @@ async function loadThemes(ip) {
   themeRowsAll = rows;
   renderThemeTabs();
   if (!d.mounted) {
-    state.textContent = "no SD card mounted on this orb — themes live on the card"
-      + (themeAppsErr ? "; " + themeAppsErr : "");
+    state.textContent = (themeAppsErr ? W("hub.themes.no-sd-card-mounted-on-this-orb", { themeappserr: themeAppsErr }) : W("hub.themes.no-sd-card-mounted-on-this-orb-2"));
     themeEmptyPane(list, null);
     return;
   }
@@ -3774,19 +3762,21 @@ async function loadThemes(ip) {
   // the listing's one OS-wide `active` name is only the fallback for a face with no app
   const scopeRow = scope ? themeAppsRows.find((a) => a.slug === scope) : null;
   const wears = scopeRow ? (scopeRow.wearing || (shown.find((t) => t.chosen) || shown.find((t) => t.stored) || {}).name || "") : "";
-  state.textContent = shown.length + " theme" + (shown.length === 1 ? "" : "s")
-    + (scope ? " for " + themeAppTitle(scope) + (themeAppsRows.length === 1 ? " \u2014 the only theme-capable app on this orb" : "")
-             : (themeAppsRows.length > 1 ? " for any app on this orb" : ""))
-    + " on " + (d.card || "the card") +
-    (scope ? (wears ? ", " + themeAppTitle(scope) + " wears \"" + wears + "\"" : ", " + themeAppTitle(scope) + " wears no theme yet")
-           : ", drawing \"" + (d.active || "?") + "\"")
-    + (d.free_mb ? ", " + d.free_mb + " MB free" : "")
+  // the card's line: whole clauses (how many themes, for which app, on which card; what the face
+  // wears; the room left), joined as a list
+  const app = scope ? themeAppTitle(scope) : "";
+  const onCard = d.card || W("hub.themes.the-card");
+  const count = W(scope ? (themeAppsRows.length === 1 ? "hub.themes.n-themes-for-the-only-app" : "hub.themes.n-themes-for-app")
+    : (themeAppsRows.length > 1 ? "hub.themes.n-themes-for-any-app" : "hub.themes.n-themes-on-card"), { n: shown.length, app, card: onCard });
+  const wearing = scope ? (wears ? W("hub.themes.app-wears-name", { app, name: wears }) : W("hub.themes.app-wears-no-theme-yet", { app }))
+    : W("hub.themes.drawing-name", { name: d.active || "?" });
+  state.textContent = [count, wearing, d.free_mb ? W("hub.themes.n-mb-free", { n: d.free_mb }) : ""].filter(Boolean).join(", ")
     + (themeAppsErr ? " (" + themeAppsErr + ")" : "");
   // theme-cache-plan: why this app's theme is missing, in the orb's own sentence
   const absent = scope && Array.isArray(d.absent) ? d.absent.find((a) => a.app === scope) : null;
   if (absent && absent.why) state.textContent += " \u00b7 " + absent.why;
   // K10: the face is two lists, what this orb's card holds and what the hub's library holds
-  if (shown.length) list.appendChild(themeSection("On " + (current.name || ip), null));
+  if (shown.length) list.appendChild(themeSection(W("hub.themes.on-name", { name: current.name || ip }), null));
   for (const t of shown) list.appendChild(themeRow(t, state, d));
   // K10: the app's library on the hub — every draft and every shelf theme, one entry per
   // name — is the face's second list. A theme in it and not on the card offers Install,
@@ -3801,7 +3791,7 @@ async function loadThemes(ip) {
   if (gen !== themeLoadGen) return;   // the newer read draws its own library rows
   libThemeCount = lib.length;
   // the count joins the line once this read has it (it used to print the last read's)
-  if (libThemeCount) state.textContent += " \u00b7 " + libThemeCount + " in the hub library";
+  if (libThemeCount) state.textContent += (" · " + W("hub.themes.libthemecount-in-the-hub-library", { libthemecount: libThemeCount }));
   const shelfN = themeLibraryRows(libApp, rows, state, lib);
   // updates: card rows with a newer shelf bake, or a card copy newer than the drawing
   const ups = Array.from(list.querySelectorAll("li.trow[data-name]:not([data-rebake])")).filter((r) => r.querySelector(".tag.upd")).length;
@@ -3810,8 +3800,8 @@ async function loadThemes(ip) {
   const rebakes = list.querySelectorAll("li.trow[data-rebake]").length;
   // the tab counts every app's themes, not just this sub-tab's (themeBadgeFrom)
   themeBadgeFrom(ip, rows).catch(() => {});
-  if (ups) state.textContent += " \u00b7 " + ups + " update" + (ups === 1 ? "" : "s") + " in the hub library";
-  if (rebakes) state.textContent += " \u00b7 " + rebakes + " need" + (rebakes === 1 ? "s" : "") + " a rebake for this firmware";
+  if (ups) state.textContent += W("hub.themes.ups-updates-in-the-hub-library", { n: ups });
+  if (rebakes) state.textContent += W("hub.themes.rebakes-need-a-rebake-for-this", { n: rebakes });
   if (!shown.length && !shelfN) themeEmptyPane(list, scope);
   renderThemeEditRow(scope);
   if (d.mounted) warmOrbCard(ip);   // the face is painted; the hub can read the rest ahead
@@ -3847,7 +3837,7 @@ function warmOrbCard(ip) {
     if (!state) return;
     if (st.phase === "planes" || st.phase === "regions" || st.phase === "listing") {
       if (!state.dataset.base) state.dataset.base = state.textContent;
-      state.textContent = state.dataset.base + " \u00b7 reading ahead " + st.done + " of " + st.total + "\u2026";
+      state.textContent = W("hub.themes.base-reading-ahead-done-of-total", { base: state.dataset.base, done: st.done, total: st.total });
       setTimeout(tick, 1500);
     } else if (state.dataset.base) {
       // The pass's closing words are the honest end of the line it started: a
@@ -3877,12 +3867,7 @@ function themeEmptyPane(list, sub) {
   // The app is named in the sentence even when there is only one of them and no tab was
   // pressed: an operator reading a bare "this app" cannot tell whether the face knows
   // which app it is standing on.
-  li.textContent = row
-    ? themeAppTitle(slug) + " takes themes and this orb has none for it yet."
-      + (row.has_page ? " Its own page is the pane: press Open page to see it hosted."
-        : row.has_editor ? " Use Compose new theme above to draw the first one."
-                        : " Its container ships no editor, so themes for it arrive as .orbtheme files.")
-    : (slug ? "the card holds no themes for " + slug + " yet" : "the card holds no themes yet");
+  li.textContent = (row ? (row.has_page ? W("hub.themes.themeapptitle-takes-themes-and-this", { themeapptitle: themeAppTitle(slug) }) : (row.has_editor ? W("hub.themes.themeapptitle-takes-themes-and-this-2", { themeapptitle: themeAppTitle(slug) }) : W("hub.themes.themeapptitle-takes-themes-and-this-3", { themeapptitle: themeAppTitle(slug) }))) : (slug ? W("hub.themes.the-card-holds-no-themes-for-slug", { slug: slug }) : W("hub.themes.the-card-holds-no-themes-yet")));
   list.appendChild(li);
 }
 
@@ -3905,8 +3890,8 @@ function themeEditButton(sub) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Compose new theme";
-  btn.title = "Draw a new theme in the " + themeAppTitle(slug) + " editor. It lands on the hub's shelf; Install puts it on this orb.";
+  btn.textContent = W("hub.themes.compose-new-theme");
+  btn.title = W("hub.themes.draw-a-new-theme-in-the", { themeapptitle: themeAppTitle(slug) });
   btn.onclick = () => openThemeEditor(row);
   return btn;
 }
@@ -3940,7 +3925,7 @@ function showSafariNotice() {
   n.id = "mn-safari-note";
   n.setAttribute("role", "status");
   n.style.cssText = "position:sticky;top:0;z-index:50;padding:8px 14px;background:#5c4a12;color:#fff3c4;font:14px system-ui,sans-serif";
-  n.textContent = "Theme editors don't open in Safari. Use Chrome, Edge or Firefox to edit, import or rebake themes; everything else works here.";
+  n.textContent = W("hub.themes.theme-editors-don-t-open-in-safari");
   document.body.prepend(n);
 }
 document.addEventListener("DOMContentLoaded", showSafariNotice);
@@ -3954,7 +3939,7 @@ async function editorFrameSrc(slug, pathAndQuery) {
   const r = await hubFetch("/api/editor/origin?app=" + encodeURIComponent(slug));
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
-    throw new Error((j && j.error) || ("HTTP " + r.status));
+    throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
   return { origin: origin, src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token) };
@@ -3971,7 +3956,7 @@ function editorOpenRefused(gen, pane, state, e) {
   if (gen !== editorOpenGen) return;
   themeEditorBusy = false;
   if (pane) pane.classList.remove("loading");
-  const why = "The editor could not be opened: " + ((e && e.message) || String(e));
+  const why = W("hub.themes.the-editor-could-not-be-opened-e", { e: (e && e.message) || String(e) });
   const veil = $("#mn-theme-editor .edveil");
   if (veil) veil.textContent = why;
   if (state) state.textContent = why;
@@ -3992,8 +3977,8 @@ function themeReopenButton(slug, theme) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Edit";
-  btn.title = "Open this theme again in the " + themeAppTitle(row.slug) + " editor, from the design it carries. Send then replaces it on the card.";
+  btn.textContent = W("hub.editor.edit");
+  btn.title = W("hub.themes.open-this-theme-again-in-the", { themeapptitle: themeAppTitle(row.slug) });
   btn.onclick = () => openThemeEditor(row, theme);
   return btn;
 }
@@ -4024,7 +4009,7 @@ async function openThemeEditor(row, theme) {
     (orbName ? "&label=" + encodeURIComponent(orbName) : "") +
     (theme && theme.id ? "&theme=" + encodeURIComponent(theme.id) + (theme.src === "shelf" ? "&src=shelf" : "") : "") +
     (theme && theme.entry ? "&entry=" + encodeURIComponent(theme.entry) : "") + (theme && theme.rebake ? "&rebake=1" : "");
-  title.textContent = themeAppTitle(row.slug) + " theme editor";
+  title.textContent = W("hub.themes.themeapptitle-theme-editor", { themeapptitle: themeAppTitle(row.slug) });
   state.textContent = "";
   themeEditorFrom = "orb";
   themeEditorApp = row.slug;
@@ -4060,8 +4045,8 @@ function themePageButton(sub) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
-  btn.textContent = "Open page";
-  btn.title = "See the " + themeAppTitle(slug) + " page as the orb serves it, hosted by the hub. The page keeps its own sandbox; the hub only relays what it asks for.";
+  btn.textContent = W("hub.editor.open-page");
+  btn.title = W("hub.editor.see-the-themeapptitle-page-as-the", { themeapptitle: themeAppTitle(slug) });
   btn.onclick = () => openThemePage(row);
   return btn;
 }
@@ -4075,7 +4060,7 @@ async function pageFrameSrc(slug, pathAndQuery) {
   const r = await hubFetch("/api/editor/origin?app=" + encodeURIComponent(slug) + "&ip=" + encodeURIComponent(themeIP));
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
-    throw new Error((j && j.error) || ("HTTP " + r.status));
+    throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
   return {
@@ -4094,8 +4079,8 @@ async function openThemePage(row) {
   if (!pane || !frame || !row.page_url) return;
   const app = themeAppTitle(row.slug);
   const veil = $("#mn-theme-editor .edveil");
-  if (veil) veil.textContent = "Opening the " + app + " page\u2026";
-  title.textContent = app + "'s page";
+  if (veil) veil.textContent = W("hub.editor.opening-the-app-page", { app: app });
+  title.textContent = W("hub.editor.app-s-page", { app: app });
   frame.setAttribute("title", app + "'s page");
   state.textContent = "";
   pane.hidden = false;
@@ -4108,12 +4093,12 @@ async function openThemePage(row) {
   catch (e) { editorOpenRefused(gen, pane, state, e); return; }
   if (gen !== editorOpenGen) return;
   if (!opened.hosted) {
-    editorOpenRefused(gen, pane, state, new Error("this orb does not host " + app + "'s page right now"));
+    editorOpenRefused(gen, pane, state, new Error(W("hub.editor.this-orb-does-not-host-app-s-page", { app: app })));
     return;
   }
   themeEditorOrigin = opened.origin;
   frame.src = opened.src;
-  state.textContent = app + "'s page, served by the orb and hosted by the hub.";
+  state.textContent = W("hub.editor.app-s-page-served-by-the-orb-and", { app: app });
 }
 // editorVeilSource says on the veil which editor is loading and why. The hub serves its own
 // copy for the orb's release and reads the orb's off the card otherwise (editor.go,
@@ -4123,8 +4108,8 @@ let editorVeilGen = 0;
 async function editorVeilSource(slug) {
   const veil = $("#mn-theme-editor .edveil");
   if (!veil) return;
-  const gen = ++editorVeilGen, app = themeAppTitle(slug), orb = current.name || themeIP || "the orb";
-  veil.textContent = "Opening the " + app + " editor\u2026";
+  const gen = ++editorVeilGen, app = themeAppTitle(slug), orb = current.name || themeIP || W("hub.editor.the-orb");
+  veil.textContent = W("hub.editor.opening-the-app-editor", { app: app });
   let d = null;
   try {
     const r = await hubFetch("/api/editor/source?ip=" + encodeURIComponent(themeIP) + "&slug=" + encodeURIComponent(slug));
@@ -4132,11 +4117,10 @@ async function editorVeilSource(slug) {
     if (j && j.ok) d = j.data;
   } catch (e) { /* the plain sentence stands */ }
   if (gen !== editorVeilGen || !d) return;
-  if (d.source === "library") veil.textContent = "Opening the " + app + " editor " + (d.hub_version || "") + " from the hub\u2026";
+  if (d.source === "library") veil.textContent = W("hub.editor.opening-the-app-editor-hubversion", { app: app, hubversion: d.hub_version || "" });
   else if (d.relation === "newer" && d.orb_version && d.hub_version)
-    veil.textContent = "Reading the " + app + " editor off " + orb + "'s card. It runs " + d.orb_version + " and the hub has " + d.hub_version +
-      ", so its own editor opens until the app is updated on it. This takes a few seconds over Wi-Fi.";
-  else veil.textContent = "Reading the " + app + " editor off " + orb + "'s card" + (d.orb_version ? " (" + d.orb_version + ")" : "") + ". This takes a few seconds over Wi-Fi.";
+    veil.textContent = W("hub.editor.reading-the-app-editor-off-orb-s-3", { app: app, orb: orb, orbversion: d.orb_version, hubversion: d.hub_version });
+  else veil.textContent = (d.orb_version ? W("hub.editor.reading-the-app-editor-off-orb-s", { app: app, orb: orb, orbversion: d.orb_version }) : W("hub.editor.reading-the-app-editor-off-orb-s-2", { app: app, orb: orb }));
 }
 
 // The veil's one release. A load event means a document arrived — but which one:
@@ -4249,7 +4233,7 @@ async function themeBridge(ev) {
     if (m.type === "theme.ready") { back({ state: "ok" }); return; }
     if (m.type === "theme.close") { closeThemeEditor(); return; }
     if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
-    back({ state: "error", message: "this frame is a hosted page, not an editor: it does not get the hub\u2019s send" });
+    back({ state: "error", message: W("hub.editor.this-frame-is-a-hosted-page-not-an") });
     return;
   }
   if (m.type === "theme.ready") { back({ state: "ok" }); return; }
@@ -4267,28 +4251,28 @@ async function themeBridge(ev) {
     // which is the one voice this page may ask in (jscheck_test.go), and which falls back
     // to a plain confirm when its markup is not on the page.
     if (!await askConfirm({
-      title: "Update the " + m.app + " app?",
-      body: "Update the " + m.app + " app on " + (current.name || themeIP) + " now?",
-      detail: "The editor asked for it. Orb Manager installs its own copy of the app.",
-      yes: "Update", safe: true,
-    })) { say("update not started"); return; }
-    say("updating " + m.app + " on " + themeIP + "\u2026");
+      title: W("hub.editor.update-the-app-app", { app: m.app }),
+      body: W("hub.editor.update-the-app-app-on-name-now", { app: m.app, name: current.name || themeIP }),
+      detail: W("hub.editor.the-editor-asked-for-it-orb-manager"),
+      yes: W("hub.apps.update"), safe: true,
+    })) { say(W("hub.editor.update-not-started")); return; }
+    say(W("hub.editor.updating-app-on-themeip", { app: m.app, themeip: themeIP }));
     let ok = false;
     try {
       ok = await streamInstall(themeIP, m.app, false, null, true, false, (j, t) => { if (t) say(t); });
-    } catch (e) { say("update refused: " + e.message); return; }
-    if (!ok) { say("the update did not finish \u2014 the Apps page shows why"); return; }
-    say("updated " + m.app + "; reopening the editor\u2026");
+    } catch (e) { say(W("hub.editor.update-refused-message", { message: e.message })); return; }
+    if (!ok) { say(W("hub.editor.the-update-did-not-finish-the-apps")); return; }
+    say(W("hub.editor.updated-app-reopening-the-editor", { app: m.app }));
     if (pane) pane.classList.add("loading");
     frame.src = frame.src;   // a cross-origin frame cannot be reloaded from here (S2)
     return;
   }
   if (m.type !== "theme.save") return;
   if (!m.container || typeof m.container !== "string") {
-    back({ state: "error", message: "the editor sent no container" }); return;
+    back({ state: "error", message: W("hub.editor.the-editor-sent-no-container") }); return;
   }
   const name = typeof m.name === "string" ? m.name : "";
-  say("storing " + name + "\u2026");
+  say(W("hub.editor.storing-name", { name: name }));
   try {
     // The bytes go to the SAME door the "Import a theme" button uses — the whole point
     // of the bridge: an app's editor buys nothing at the firmware boundary, and
@@ -4300,19 +4284,19 @@ async function themeBridge(ev) {
     // asked for NDJSON; the last line names the id the theme was filed under.
     fpOpen();
     const ui = fpUI();
-    ui.doing.textContent = "sending " + (name || "the theme") + " to " + themeIP;
+    ui.doing.textContent = W("hub.editor.sending-name-to-themeip", { name: name || W("hub.editor.the-theme"), themeip: themeIP });
     ui.log.textContent = ""; ui.bar.style.width = "0%"; ui.bar.title = ""; ui.op.textContent = "";
     ui.live.textContent = "";
     let id = "";
     const ok = await streamSteps("/api/theme/upload?ip=" + encodeURIComponent(themeIP) + "&overwrite=1",
       ui, themeIP, (j) => { if (j.action === "done") id = j.step || ""; }, body);
-    if (!ok) throw new Error(gLastRefusal || "the orb did not take it \u2014 the progress panel says why");
+    if (!ok) throw new Error(gLastRefusal || W("hub.editor.the-orb-did-not-take-it-the-progress"));
     fpClose();
-    say("stored \u201c" + (name || "?") + "\u201d (" + (id || "?") + ")");
+    say(W("hub.editor.stored-name-id", { name: name || "?", id: id || "?" }));
     back({ state: "stored", themeId: id });
     await loadThemes(themeIP);
   } catch (e) {
-    say("refused: " + e.message);
+    say(W("hub.editor.refused-message", { message: e.message }));
     back({ state: "error", message: e.message });
   }
 }
@@ -4360,7 +4344,7 @@ function themeRow(t, state, list) {
   const id = document.createElement("span");
   id.className = "tag id";
   id.textContent = t.id;
-  id.title = "the orb files this theme under sha256(name)[:12]; install and delete name it this way";
+  id.title = W("hub.editor.the-orb-files-this-theme-under");
   li.appendChild(id);
   if (t.active) {
     const tag = document.createElement("span");
@@ -4373,10 +4357,8 @@ function themeRow(t, state, list) {
   if (t.chosen) {
     const pool = document.createElement("span");
     pool.className = "tag " + (t.stored ? "on" : "mut");
-    pool.textContent = t.stored ? "in the pool" : "on the card only";
-    pool.title = t.stored
-      ? "This app's theme has a copy in the orb's theme memory: it opens at once."
-      : "This app's theme was moved out of the orb's theme memory to make room for another app's. It is copied back from the card, with its preview on the glass, the next time the app opens.";
+    pool.textContent = (t.stored ? W("hub.editor.in-the-pool") : W("hub.editor.on-the-card-only"));
+    pool.title = (t.stored ? W("hub.editor.this-app-s-theme-has-a-copy-in-the") : W("hub.editor.this-app-s-theme-was-moved-out-of"));
     li.appendChild(pool);
   }
   // An overwrite leaves the name, and so the id, alone: the row can read active while
@@ -4385,8 +4367,8 @@ function themeRow(t, state, list) {
   if (t.changed) {
     const stale = document.createElement("span");
     stale.className = "tag upd";
-    stale.textContent = "update ready \u2014 Activate to draw the card's newer copy";
-    stale.title = "the installed slot holds an older copy of this theme; use it again to draw this one";
+    stale.textContent = W("hub.editor.update-ready-activate-to-draw-the");
+    stale.title = W("hub.editor.the-installed-slot-holds-an-older");
     li.appendChild(stale);
   }
   if (!t.ok) {
@@ -4398,9 +4380,9 @@ function themeRow(t, state, list) {
     const rebake = /re-bake/i.test(t.why || "");
     const bad = document.createElement("span");
     bad.className = "tag " + (rebake ? "warn" : "err");
-    bad.textContent = rebake ? "needs a rebake" : "not loadable: " + (t.why || "unknown");
+    bad.textContent = (rebake ? W("hub.editor.needs-a-rebake") : W("hub.editor.not-loadable-why", { why: t.why || "unknown" }));
     if (rebake) {
-      bad.title = "This orb's firmware refuses this bake: " + t.why + ". Rebake it from the hub library's copy, or make it again in the editor.";
+      bad.title = W("hub.editor.this-orb-s-firmware-refuses-this", { why: t.why });
       li.dataset.rebake = "1";
     }
     li.appendChild(bad);
@@ -4413,7 +4395,7 @@ function themeRow(t, state, list) {
   if (list && list.try_id === t.id && list.try_why && !t.chosen) {
     const why = document.createElement("span");
     why.className = "tag err";
-    why.textContent = "last try failed: " + list.try_why;
+    why.textContent = W("hub.editor.last-try-failed-trywhy", { trywhy: list.try_why });
     li.appendChild(why);
   }
   // Migration 1's torn-store witness, keyed by id. In owner words this is ONE
@@ -4426,7 +4408,7 @@ function themeRow(t, state, list) {
   if (list && list.staged_id === t.id && list.staged_why) {
     const why = document.createElement("span");
     why.className = "tag warn";
-    why.textContent = "last store did not finish \u2014 press Activate again";
+    why.textContent = W("hub.editor.last-store-did-not-finish-press");
     why.title = list.staged_why;
     li.appendChild(why);
   }
@@ -4436,7 +4418,7 @@ function themeRow(t, state, list) {
   // press — the store of a card file into the slot, and the reboot that draws
   // it — but the row is answering "put this on the wall", which is what
   // activate says and Store, beside an Install button, did not.
-  use.textContent = "Activate";
+  use.textContent = W("hub.editor.activate");
   use.disabled = !t.ok || (t.active && !t.changed);   // a changed active row redraws on a press
   if (t.changed && t.ok) use.className = "upd";
   // Migration 1 made this the ONE press: the door answers once the copy is queued and
@@ -4445,7 +4427,7 @@ function themeRow(t, state, list) {
   // says rebooting, stored, or refused — never a silent no-op.
   use.onclick = async () => {
     use.disabled = true;
-    state.textContent = "storing " + t.name + " \u2014 queued; the copy takes a few seconds";
+    state.textContent = W("hub.editor.storing-name-queued-the-copy-takes-a", { name: t.name });
     // The POST carries the hub's whole wait: the queue ahead of the dial, the copy
     // of up to 8 MB, and the reboot witness — theme.go gives that 150 s, so the
     // page gives it 165. The order is the invariant (see the same rule on
@@ -4461,7 +4443,7 @@ function themeRow(t, state, list) {
       if (!waitRanOut(e)) {
         // The hub answered with its own refusal sentence — no lead held, the dial
         // unreachable at the dial. That sentence is the verdict; show it.
-        state.textContent = "store refused: " + orbWaitWords(e);
+        state.textContent = W("hub.editor.store-refused-orbwaitwords", { orbwaitwords: orbWaitWords(e) });
         use.disabled = false;
         return;
       }
@@ -4469,7 +4451,7 @@ function themeRow(t, state, list) {
     }
     // Out of a wait that ran out there is no verdict yet, and the job is the orb's
     // own: follow it to its witness like every other path of this press does.
-    if (postRanOut) state.textContent = "storing " + t.name + " \u2014 still following the job";
+    if (postRanOut) state.textContent = W("hub.editor.storing-name-still-following-the-job", { name: t.name });
     await watchThemeJob(state, t);
     use.disabled = false;
   };
@@ -4488,7 +4470,7 @@ function themeRow(t, state, list) {
   // two rows can share a name across a re-bake and never share an id.
   const del = document.createElement("button");
   del.className = "ghost";
-  del.textContent = "Remove from card";
+  del.textContent = W("hub.apps.remove-from-card");
   // D38 gives the active row's press a second consequence: removing the theme
   // its app wears lets it go (orb_theme_delete's clear tail), and the app draws
   // its base face (a reboot before v1.6.4). The ask says so BEFORE the press,
@@ -4501,23 +4483,19 @@ function themeRow(t, state, list) {
   del.onclick = async () => {
     const activeNow = !!t.active;
     if (!await askConfirm({
-      title: "Remove from card?",
-      body: "\u201c" + t.name + "\u201d (" + t.id + ") comes off " + (t.ip || themeIP || "this orb") + "'s card.",
-      detail: "The firmware's delete is a plain unlink, so there is no undo from here."
-        + (activeNow
-          ? " It is the theme its app wears: the app goes back to its no-theme face "
-            + "and stays there until a theme is stored again."
-          : ""),
-      yes: "Remove from card",
+      title: W("hub.editor.remove-from-card"),
+      body: W("hub.editor.name-id-comes-off-ip-s-card", { name: t.name, id: t.id, ip: t.ip || themeIP || W("hub.forget.this-orb") }),
+      detail: (activeNow ? W("hub.editor.the-firmware-s-delete-is-a-plain") : W("hub.editor.the-firmware-s-delete-is-a-plain-2")),
+      yes: W("hub.apps.remove-from-card"),
     })) return;
     del.disabled = true;
-    state.textContent = "removing " + t.name + "\u2026";
+    state.textContent = W("hub.editor.removing-name", { name: t.name });
     try {
       const d = await themePost("/api/theme/delete", { ip: themeIP, id: t.id });
       // Firmware from v1.6.4 lets a worn theme go without a restart; the hub says
       // which (restarts), and only an older orb is waited for.
       if (d && d.deactivated && d.restarts !== false) {
-        state.textContent = "removed " + t.name + " \u2014 the dial is rebooting onto its base face";
+        state.textContent = W("hub.editor.removed-name-the-dial-is-rebooting", { name: t.name });
         await themeWaitBack(state, t.name);
       }
       // Un-load the card faces BEFORE the re-read, the order the Apps face's own
@@ -4527,7 +4505,7 @@ function themeRow(t, state, list) {
       // twice. A later un-load costs nothing: the poll re-fires on the next tick.
       cardChanged();   // the Apps face draws the same card: its file listing is now this theme's shorter
       await loadThemes(themeIP);
-    } catch (e) { state.textContent = "remove refused: " + e.message; del.disabled = false; }
+    } catch (e) { state.textContent = W("hub.editor.remove-refused-message", { message: e.message }); del.disabled = false; }
   };
   li.appendChild(del);
   tidyRow(li, [use, ed, null, del]);
@@ -4591,21 +4569,21 @@ function themeLibraryRows(app, deviceRows, state, entries) {
   if (stale.length && canEdit) {
     rb = document.createElement("button");
     rb.className = "ghost";
-    rb.textContent = "Rebake all (" + stale.length + ")";
-    rb.title = "Open the " + themeAppTitle(app) + " editor and rebake every theme an orb on the current firmware would refuse, from the design each carries. The new bakes replace the old ones in the hub library; nothing is sent to an orb.";
+    rb.textContent = W("hub.editor.rebake-all-stales", { stales: stale.length });
+    rb.title = W("hub.editor.open-the-themeapptitle-editor-and", { themeapptitle: themeAppTitle(app) });
     rb.onclick = () => openThemeEditor(edRow, { rebake: true });
   }
-  list.appendChild(themeSection("In the hub library", rb));
+  list.appendChild(themeSection(W("hub.editor.in-the-hub-library"), rb));
   const forget = async (e, what, btn) => {
     btn.disabled = true;
     try {
       const r = await hubFetch("/api/library/forget?app=" + encodeURIComponent(app) + "&name=" + encodeURIComponent(e.name) + "&what=" + what, { method: "POST" });
       const d = await r.json().catch(() => null);
-      if (!d || !d.ok) throw new Error((d && d.error) || ("HTTP " + r.status));
-      state.textContent = what === "draft" ? "discarded the unsent changes to " + e.name : e.name + " \u00b7 removed from the hub library";
+      if (!d || !d.ok) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
+      state.textContent = (what === "draft" ? W("hub.editor.discarded-the-unsent-changes-to-name", { name: e.name }) : W("hub.editor.name-removed-from-the-hub-library", { name: e.name }));
       loadThemes(themeIP);
     } catch (x) {
-      state.textContent = "the hub refused it: " + x.message;
+      state.textContent = W("hub.editor.the-hub-refused-it-message", { message: x.message });
       btn.disabled = false;
     }
   };
@@ -4648,13 +4626,13 @@ function themeLibraryRows(app, deviceRows, state, entries) {
       if (tip) t.title = tip;
       li.appendChild(t);
     };
-    if (!th) tag("draft", "mut", "Saved in the editor, never baked: Edit opens it, and Send to orb there bakes it into a theme");
-    else if (th.stale) tag("needs a rebake", "warn", "An orb on the current firmware would refuse this bake: " + th.stale);
-    else tag(e.state === "changed" ? "theme \u00b7 unsent changes" : "theme", e.state === "changed" ? "warn" : "",
-      e.state === "changed" ? "Changes saved in the editor that have not been baked: Edit opens them, Send to orb there bakes them in" : "Baked, in the hub library");
-    if (th && th.made_with) tag("made with " + th.made_with, "mut", "The editor release that made this design; opening it in a newer editor updates it when saved or sent");
+    if (!th) tag("draft", "mut", W("hub.editor.saved-in-the-editor-never-baked-edit"));
+    else if (th.stale) tag(W("hub.editor.needs-a-rebake"), "warn", W("hub.editor.an-orb-on-the-current-firmware-would", { stale: th.stale }));
+    else tag((e.state === "changed" ? W("hub.editor.theme-unsent-changes") : W("hub.editor.theme")), e.state === "changed" ? "warn" : "",
+      (e.state === "changed" ? W("hub.editor.changes-saved-in-the-editor-that") : W("hub.editor.baked-in-the-hub-library")));
+    if (th && th.made_with) tag(W("hub.editor.made-with-madewith", { madewith: th.made_with }), "mut", W("hub.editor.the-editor-release-that-made-this"));
     const card = onCard[e.name.toLowerCase()], cardSerial = card ? card.serial : 0;
-    const orbLabel = current.name || themeIP || "this orb";
+    const orbLabel = current.name || themeIP || W("hub.forget.this-orb");
     // A different serial is a different bake, not a newer one: a flights serial is its
     // content's hash. Which bake is newer is the header's bake time (word 10), which the orb
     // reports on each card row; Update is offered only when both carry one and the library's
@@ -4672,27 +4650,27 @@ function themeLibraryRows(app, deviceRows, state, entries) {
     // Update belongs to the card's row (owner, 2026-11-04): that is the copy being updated,
     // from this one. The library row only says it is the newer of the two.
     const cardLi = refusedLi || (newer || unsure ? list.querySelector('li.trow[data-name="' + CSS.escape(e.name.toLowerCase()) + '"]') : null);
-    if (refusedLi && !fixes) tag("needs a rebake for " + orbLabel, "warn", "This orb's firmware refuses its copy, and this bake too would be refused: Rebake on the card's row bakes it again from its design");
-    else if (older) tag("older than " + orbLabel + "'s copy", "mut", "This orb's card holds a later bake of this theme than the hub library does");
-    else if (unsure) tag("differs from " + orbLabel + "'s copy", "mut", "The two are different bakes, and one carries no bake time, so the hub cannot say which is newer; the card row above can replace the orb's copy with this one");
+    if (refusedLi && !fixes) tag(W("hub.editor.needs-a-rebake-for-orblabel", { orblabel: orbLabel }), "warn", W("hub.editor.this-orb-s-firmware-refuses-its-copy"));
+    else if (older) tag(W("hub.editor.older-than-orblabel-s-copy", { orblabel: orbLabel }), "mut", W("hub.editor.this-orb-s-card-holds-a-later-bake"));
+    else if (unsure) tag(W("hub.editor.differs-from-orblabel-s-copy", { orblabel: orbLabel }), "mut", W("hub.editor.the-two-are-different-bakes-and-one"));
     else if (newer) {
-      tag("newer than " + orbLabel + "'s copy", "mut", "This orb's card holds an older bake of this theme; its row above has Update");
+      tag(W("hub.editor.newer-than-orblabel-s-copy", { orblabel: orbLabel }), "mut", W("hub.editor.this-orb-s-card-holds-an-older-bake"));
       if (cardLi) {
         const u = document.createElement("span");
         u.className = "tag upd";
-        u.textContent = "update available";
-        u.title = "The hub library holds a newer bake of this theme: Update sends it over this copy";
+        u.textContent = W("hub.editor.update-available");
+        u.title = W("hub.editor.the-hub-library-holds-a-newer-bake");
         cardLi.querySelector(".ttags").appendChild(u);
       }
-    } else if (th && cardSerial) tag("on " + (current.name || themeIP || "this orb"), "mut", "This orb's card holds a theme by this name");
-    if (th) tag(Math.round((th.bytes || 0) / 1024) + " KB", "mut");
+    } else if (th && cardSerial) tag(W("hub.editor.on-name", { name: current.name || themeIP || W("hub.forget.this-orb") }), "mut", W("hub.editor.this-orb-s-card-holds-a-theme-by"));
+    if (th) tag(W("hub.editor.bytes-kb", { bytes: Math.round((th.bytes || 0) / 1024) }), "mut");
     let ed = null, dc = null;
     if (canEdit && (e.draft || (th && th.can_reopen))) {
       ed = document.createElement("button");
       ed.type = "button";
       ed.className = "ghost";
-      ed.textContent = "Edit";
-      ed.title = "Open it in the " + themeAppTitle(app) + " editor" + (e.state === "changed" ? ", with its unsent changes" : "") + ". Send to orb there bakes it under the same name.";
+      ed.textContent = W("hub.editor.edit");
+      ed.title = (e.state === "changed" ? W("hub.editor.open-it-in-the-themeapptitle-editor-2", { themeapptitle: themeAppTitle(app) }) : W("hub.editor.open-it-in-the-themeapptitle-editor-3", { themeapptitle: themeAppTitle(app) }));
       ed.onclick = () => openThemeEditor(edRow, { entry: e.name });
       li.appendChild(ed);
       // the refused card copy's own fix when this bake will not do: bake it again in the editor
@@ -4701,8 +4679,8 @@ function themeLibraryRows(app, deviceRows, state, entries) {
         const rb2 = document.createElement("button");
         rb2.type = "button";
         rb2.className = "upd";
-        rb2.textContent = "Rebake";
-        rb2.title = "Open it in the " + themeAppTitle(app) + " editor from the hub library's design. Send to orb there bakes it for this firmware and replaces the refused copy.";
+        rb2.textContent = W("hub.editor.rebake");
+        rb2.title = W("hub.editor.open-it-in-the-themeapptitle-editor", { themeapptitle: themeAppTitle(app) });
         rb2.onclick = () => openThemeEditor(edRow, { entry: e.name });
         cardActs.replaceChild(rb2, cardActs.children[1]);
       }
@@ -4716,32 +4694,27 @@ function themeLibraryRows(app, deviceRows, state, entries) {
       // and a handler reading `inst` then threw on its first line after the confirm (owner, 2026-11-05)
       const btn = inst = document.createElement("button");
       inst.className = newer ? "upd" : "ghost";
-      inst.textContent = newer ? "Update" : unsure ? "Replace" : "Install";
+      inst.textContent = newer ? W("hub.apps.update") : unsure ? W("hub.editor.replace") : W("hub.apps.install");
       // OS v1.6.0+: a store chooses the theme and the app wears it, no restart; an upgrade of
       // a theme its app does not wear (keep) only replaces the card's copy
-      const wears = keep ? " Its app keeps the theme it wears." : " " + themeAppTitle(app) + " wears it, with no restart.";
-      inst.title = newer ? "Replace this orb's copy with the hub library's newer bake." + wears
-        : unsure ? "Send the hub library's bake over this orb's copy. One of the two carries no bake time, so the hub cannot tell which is newer." + wears
-        : "Send this theme to the orb in hand. The orb stores it the moment it verifies." + wears;
+      const wears = (keep ? (" " + W("hub.editor.its-app-keeps-the-theme-it-wears")) : (" " + W("hub.editor.themeapptitle-wears-it-with-no", { themeapptitle: themeAppTitle(app) })));
+      inst.title = (newer ? W("hub.editor.replace-this-orb-s-copy-with-the-hub", { wears: wears }) : (unsure ? W("hub.editor.send-the-hub-library-s-bake-over", { wears: wears }) : W("hub.editor.send-this-theme-to-the-orb-in-hand", { wears: wears })));
       inst.onclick = async () => {
-        if (!themeIP) { state.textContent = "no orb in hand \u2014 connect one first."; return; }
+        if (!themeIP) { state.textContent = W("hub.apps.no-orb-in-hand-connect-one-first"); return; }
         const orbName = current.name || themeIP;
         if (typeof askConfirm === "function" && !await askConfirm({
-          title: (newer ? "Update " : unsure ? "Replace " : "Install ") + (f.title || f.file) + "?",
-          body: keep ? orbName + "'s card gets the newer " + (f.title || f.file) + "; " + themeAppTitle(app) + " keeps the theme it wears."
-            : newer ? orbName + " gets the newer " + (f.title || f.file) + "; " + themeAppTitle(app) + " wears it."
-            : unsure ? orbName + "'s copy of " + (f.title || f.file) + " is replaced with the hub's; " + themeAppTitle(app) + " wears it."
-            : orbName + " gets " + (f.title || f.file) + "; " + themeAppTitle(app) + " wears it.",
-          detail: "No restart: the app changes its look the next time it is on the dial, at once if it is there now.",
-          yes: newer ? "Update" : unsure ? "Replace" : "Install",
+          title: (newer ? W("hub.editor.update-title", { title: f.title || f.file }) : (unsure ? W("hub.editor.replace-title", { title: f.title || f.file }) : W("hub.editor.install-title", { title: f.title || f.file }))),
+          body: (keep ? W("hub.editor.orbname-s-card-gets-the-newer-title", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : (newer ? W("hub.editor.orbname-gets-the-newer-title", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : (unsure ? W("hub.editor.orbname-s-copy-of-title-is-replaced", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : W("hub.editor.orbname-gets-title-themeapptitle", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) })))),
+          detail: W("hub.editor.no-restart-the-app-changes-its-look"),
+          yes: (newer ? W("hub.apps.update") : (unsure ? W("hub.editor.replace") : W("hub.apps.install"))),
         })) return;
         btn.disabled = true;
         fpOpen();
         const ui = fpUI();
-        ui.doing.textContent = "installing " + (f.title || f.file) + " on " + themeIP;
+        ui.doing.textContent = W("hub.editor.installing-title-on-themeip", { title: f.title || f.file, themeip: themeIP });
         ui.log.textContent = ""; ui.bar.style.width = "0%"; ui.bar.title = "";
         ui.op.textContent = "pushing"; ui.live.textContent = "";
-        state.textContent = "installing " + (f.title || f.file) + " \u2014 the file is crossing";
+        state.textContent = W("hub.editor.installing-title-the-file-is", { title: f.title || f.file });
         // The push streams its steps exactly like an app install: the bar moves
         // with the bytes, and the panel is the single place a refusal is read.
         // §63: a theme whose app is not on this orb files and chooses for later, and the
@@ -4753,21 +4726,21 @@ function themeLibraryRows(app, deviceRows, state, entries) {
           + "&ip=" + encodeURIComponent(themeIP) + (over ? "&overwrite=1" : "") + (keep ? "&keep=1" : ""),
           ui, themeIP, (j) => { if (j.app_missing) appMissing = j.app_missing; });
         if (!okPush) {
-          state.textContent = "install refused \u2014 read the progress panel";
+          state.textContent = W("hub.editor.install-refused-read-the-progress");
           btn.disabled = false;
           return;
         }
         try {
           // The push answers done only once the orb has stored the theme and come back from
           // its reboot, so this wait is a belt: it returns on the first answer.
-          state.textContent = (f.title || f.file) + " is stored and the orb is back \u2014 re-reading the card";
+          state.textContent = W("hub.editor.title-is-stored-and-the-orb-is-back", { title: f.title || f.file });
           await themeWaitBack(state, f.title || f.file);
           fpClose();
           await loadThemes(themeIP);
         } catch (e) {
-          ui.doing.textContent = "theme install refused";
+          ui.doing.textContent = W("hub.editor.theme-install-refused");
           ui.log.textContent = "\u2717 " + e.message;   // the panel stays open with its reason
-          state.textContent = "install refused: " + e.message;
+          state.textContent = W("hub.editor.install-refused-message", { message: e.message });
           btn.disabled = false;
         }
         if (appMissing) {
@@ -4777,19 +4750,19 @@ function themeLibraryRows(app, deviceRows, state, entries) {
           const a = ((libCache && libCache.apps) || []).find((x) => x.slug === appMissing);
           const aTitle = (a && a.title) || appMissing;
           if (a && typeof askConfirm === "function" && await askConfirm({
-            title: "Install " + aTitle + "?",
-            body: (f.title || f.file) + " is on " + orbName + "'s card, but " + aTitle + " isn't installed on it.",
-            detail: "Installing it puts " + aTitle + " on the dial wearing this theme.",
-            yes: "Install " + aTitle,
+            title: W("hub.editor.install-atitle-2", { atitle: aTitle }),
+            body: W("hub.editor.title-is-on-orbname-s-card-but", { title: f.title || f.file, orbname: orbName, atitle: aTitle }),
+            detail: W("hub.editor.installing-it-puts-atitle-on-the", { atitle: aTitle }),
+            yes: W("hub.editor.install-atitle", { atitle: aTitle }),
           })) {
-            state.textContent = "installing " + aTitle + " on " + themeIP + "\u2026";
+            state.textContent = W("hub.editor.installing-atitle-on-themeip", { atitle: aTitle, themeip: themeIP });
             let okApp = false;
             try {
               okApp = await streamInstall(themeIP, appMissing, false, null, true, false,
                 (j, t) => { if (t) state.textContent = t; });
-            } catch (e) { state.textContent = aTitle + " install refused: " + e.message; }
-            if (!okApp) { state.textContent = aTitle + " did not install \u2014 the Apps face says why"; return; }
-            state.textContent = aTitle + " installed; re-reading the card";
+            } catch (e) { state.textContent = W("hub.editor.atitle-install-refused-message", { atitle: aTitle, message: e.message }); }
+            if (!okApp) { state.textContent = W("hub.editor.atitle-did-not-install-the-apps-face", { atitle: aTitle }); return; }
+            state.textContent = W("hub.editor.atitle-installed-re-reading-the-card", { atitle: aTitle });
             await loadThemes(themeIP);
             try { await loadApps(); } catch (e) { /* the Apps face re-reads itself */ }
           }
@@ -4804,21 +4777,21 @@ function themeLibraryRows(app, deviceRows, state, entries) {
     if (e.state === "changed") {
       dc = document.createElement("button");
       dc.className = "ghost";
-      dc.textContent = "Discard changes";
-      dc.title = "Drop the unsent changes and keep the theme as it was baked";
+      dc.textContent = W("hub.editor.discard-changes");
+      dc.title = W("hub.editor.drop-the-unsent-changes-and-keep-the");
       dc.onclick = () => forget(e, "draft", dc);
       li.appendChild(dc);
     }
     const rm = document.createElement("button");
     rm.className = "ghost";
-    rm.textContent = "Remove from hub library";
-    rm.title = "Take " + e.name + " out of this hub's library" + (th ? ", baked theme and all" : "") + ". No orb and no SD card is touched.";
+    rm.textContent = W("hub.apps.remove-from-hub-library");
+    rm.title = (th ? W("hub.editor.take-name-out-of-this-hub-s-library", { name: e.name }) : W("hub.editor.take-name-out-of-this-hub-s-library-2", { name: e.name }));
     rm.onclick = async () => {
       if (typeof askConfirm === "function" && !await askConfirm({
-        title: "Remove it from the hub library?",
-        body: e.name + (th ? " and its baked theme are" : " is") + " removed from the hub.",
-        detail: "An orb already drawing it keeps drawing it. This removes only the hub's copy.",
-        yes: "Remove from library",
+        title: W("hub.editor.remove-it-from-the-hub-library"),
+        body: (th ? W("hub.editor.name-and-its-baked-theme-are-removed", { name: e.name }) : W("hub.editor.name-is-removed-from-the-hub", { name: e.name })),
+        detail: W("hub.editor.an-orb-already-drawing-it-keeps"),
+        yes: W("hub.editor.remove-from-library"),
       })) return;
       forget(e, "all", rm);
     };
@@ -4837,7 +4810,7 @@ async function themeWaitBack(state, name) {
   for (let n = 0; n < 100; n++) {
     await new Promise((res) => setTimeout(res, 1500));
     try { await themePost("/api/theme/list", { ip: themeIP }, 45000); return; }
-    catch (e) { state.textContent = name + " is away \u2014 the orb is rebooting (" + (n * 1.5 | 0) + " s)"; }
+    catch (e) { state.textContent = W("hub.editor.name-is-away-the-orb-is-rebooting-n", { name: name, n: n * 1.5 | 0 }); }
   }
 }
 
@@ -4857,10 +4830,10 @@ async function watchThemeJob(state, t) {
     // walk (hub budget 30 s on a cold FatFs cache), and at the old 20 s default a
     // slow walk on a live board read as the mid-reboot miss one line below.
     try { d = await themePost("/api/theme/list", { ip: themeIP }, 45000); }
-    catch (e) { state.textContent = "storing " + t.name + " \u2014 the orb is mid-reboot; waiting"; continue; }
-    if (d.job_busy) { state.textContent = "storing " + t.name + " \u2014 the copy is running, " + n + " s"; continue; }
+    catch (e) { state.textContent = W("hub.editor.storing-name-the-orb-is-mid-reboot", { name: t.name }); continue; }
+    if (d.job_busy) { state.textContent = W("hub.editor.storing-name-the-copy-is-running-n-s", { name: t.name, n: n }); continue; }
     if (d.try_id === t.id && d.try_why) {
-      state.textContent = "could not store " + t.name + ": " + d.try_why;
+      state.textContent = W("hub.editor.could-not-store-name-trywhy", { name: t.name, trywhy: d.try_why });
       // Re-read the rows: since §31 the orb marks an undrawable bundle not-loadable
       // at the list itself, so a refusal is very likely already a greyed Store button
       // and a reason tag on this row. An operator who watches only the state line
@@ -4869,29 +4842,29 @@ async function watchThemeJob(state, t) {
       return;
     }
     if (d.staged_id === t.id) {
-      state.textContent = "the last store of " + t.name + " did not finish \u2014 press Activate again to complete it";
+      state.textContent = W("hub.editor.the-last-store-of-name-did-not", { name: t.name });
       return;
     }
     if (d.active === t.name) {
-      state.textContent = "the dial is drawing " + t.name;
+      state.textContent = W("hub.editor.the-dial-is-drawing-name", { name: t.name });
       await loadThemes(themeIP);
       return;
     }
     const row = (d.themes || []).find((x) => x.id === t.id);
     if (row && row.chosen) {            // OS v1.6.0+: chosen, no restart
-      state.textContent = t.name + " is chosen \u2014 its app wears it";
+      state.textContent = W("hub.editor.name-is-chosen-its-app-wears-it", { name: t.name });
       await loadThemes(themeIP);
       return;
     }
     if (row && row.stored) {            // older firmware: the store reboots onto it
-      state.textContent = "stored " + t.name + " \u2014 the orb is rebooting onto it";
+      state.textContent = W("hub.editor.stored-name-the-orb-is-rebooting", { name: t.name });
       continue;
     }
-    state.textContent = "storing " + t.name + " finished without its witness \u2014 the rows were re-read";
+    state.textContent = W("hub.editor.storing-name-finished-without-its", { name: t.name });
     await loadThemes(themeIP);
     return;
   }
-  state.textContent = "storing " + t.name + " still going after two minutes \u2014 re-read the card";
+  state.textContent = W("hub.editor.storing-name-still-going-after-two", { name: t.name });
 }
 
 // The preview overlay: a thumbnail is 44 px and a bake is judged on a dial.
@@ -4949,15 +4922,12 @@ function showOverlay(i) {
     ovCanvas.height = r.canvas.height;
     ovCanvas.getContext("2d").drawImage(r.canvas, 0, 0);
   }
-  const why = r.t.active ? "the dial is already drawing it"
-            : !r.t.ok ? "not loadable \u2014 nothing to store"
-            : failed ? "this read failed \u2014 retry it on the row"
-            : "scroll = previous / next theme \u00b7 click = store it on the dial";
+  const why = (r.t.active ? W("hub.editor.the-dial-is-already-drawing-it") : (!r.t.ok ? W("hub.editor.not-loadable-nothing-to-store") : (failed ? W("hub.editor.this-read-failed-retry-it-on-the-row") : W("hub.editor.scroll-previous-next-theme-click"))));
   ovCap.textContent = "";
   const b = document.createElement("b");
   b.textContent = r.t.name;
   const hint = document.createElement("span");
-  hint.textContent = (ovIdx + 1) + " of " + ovRows.length + " \u2014 " + why;
+  hint.textContent = W("hub.editor.ovidx-of-ovrows-why", { ovidx: ovIdx + 1, ovrows: ovRows.length, why: why });
   ovCap.appendChild(b);
   ovCap.appendChild(hint);
 }
@@ -4982,7 +4952,7 @@ function hoverOverlay(row) {
 $("#mn-rescan").onclick = async () => {
   if (!themeIP) return;
   const state = $("#mn-themestate");
-  state.textContent = "asking the orb to re-read its card\u2026";
+  state.textContent = W("hub.editor.asking-the-orb-to-re-read-its-card");
   // The hub's rescan now rides a lane held by its own streams, and the 45 s
   // window below prices that ride. The outer retry is the belt for the shape
   // the hub cannot wait out: a board that refused the press outright.
@@ -4993,10 +4963,10 @@ $("#mn-rescan").onclick = async () => {
     } catch (e) {
       const why = e && e.message ? e.message : String(e);
       if (tries >= 2 || why.indexOf("orb busy") < 0) {
-        state.textContent = "refused: " + why;
+        state.textContent = W("hub.editor.refused-why", { why: why });
         return;
       }
-      state.textContent = "the card is mid-transfer \u2014 waiting to ask again\u2026";
+      state.textContent = W("hub.editor.the-card-is-mid-transfer-waiting-to");
       await new Promise((r) => setTimeout(r, 2300));
     }
   }
@@ -5068,7 +5038,7 @@ function libWhere(el, data, kind) {
   const line = (Array.isArray(data.status) ? data.status : []).find((l) => l.indexOf(kind + " =") >= 0 || l.indexOf("no " + kind + " directory") >= 0) || "";
   const dir = kind === "themes" ? data.themesDir : data.appsDir;
   const writes = kind === "themes" ? data.writableThemesDir : data.writableAppsDir;
-  el.textContent = line.replace(/^library: /, "") + (writes && writes !== dir ? " \u00b7 writes to " + writes : "");
+  el.textContent = (writes && writes !== dir ? W("hub.library.replace-writes-to-writes", { replace: line.replace(/^library: /, ""), writes: writes }) : W("hub.library.replace", { replace: line.replace(/^library: /, "") }));
   el.hidden = !el.textContent;
 }
 
@@ -5078,10 +5048,10 @@ async function loadLibThemes() {
   try {
     const r = await hubFetch("/api/library");
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
+    if (!r.ok || !j || j.ok !== true) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     data = j.data || {};
   } catch (e) {
-    if (state) state.textContent = "the library could not be read: " + e.message;
+    if (state) state.textContent = W("hub.library.the-library-could-not-be-read", { message: e.message });
     return;
   }
   libApps = Array.isArray(data.apps) ? data.apps : [];
@@ -5100,7 +5070,7 @@ async function loadLibThemes() {
     if (!themes.length) {
       const li = document.createElement("li");
       li.className = "hint";
-      li.textContent = "No themes yet. Keep one from an orb\u2019s Themes tab.";
+      li.textContent = W("hub.library.no-themes-yet-keep-one-from-an-orb-s");
       list.appendChild(li);
     }
     for (const t of themes) {
@@ -5123,7 +5093,7 @@ async function loadLibThemes() {
         if (tip) el.title = tip;
         tags.appendChild(el);
       };
-      tag(libAppTitle(t.app), "mut", "A theme for the " + libAppTitle(t.app) + " app");
+      tag(libAppTitle(t.app), "mut", W("hub.library.a-theme-for-the-libapptitle-app", { libapptitle: libAppTitle(t.app) }));
       info.append(name, tags);
       li.appendChild(info);
       list.appendChild(li);
@@ -5131,7 +5101,7 @@ async function loadLibThemes() {
   }
   if (state) {
     const n = themes.length;
-    state.textContent = `${n} theme${n === 1 ? "" : "s"}`;
+    state.textContent = W("hub.library.n-themes", { n: n });
   }
 }
 
@@ -5139,12 +5109,11 @@ async function loadLibThemes() {
 function watchSendState(ip, st, f) {
   stopSendWatch();
   const words = {
-    uploading: (d) => "sending to the orb: " + Math.floor((d.sent || 0) * 100 / (d.total || 1)) +
-      "% of " + (d.total || 0) + " B",
-    queued: () => "on the orb \u2014 store armed, copy next",
-    storing: () => "storing \u2014 its app puts it on the dial when the copy lands",
-    duplicate: () => "the card holds a different \u201c" + (f && f.name) + "\u201d \u2014 press Upload again to replace",
-    rejected: (d) => "the orb refused the upload" + (d.note ? ": " + d.note : "")
+    uploading: (d) => W("hub.library.sending-to-the-orb-sent-of-total-b", { sent: Math.floor((d.sent || 0) * 100 / (d.total || 1)), total: d.total || 0 }),
+    queued: () => W("hub.library.on-the-orb-store-armed-copy-next"),
+    storing: () => W("hub.library.storing-its-app-puts-it-on-the-dial"),
+    duplicate: () => W("hub.library.the-card-holds-a-different-f-press", { f: f && f.name }),
+    rejected: (d) => (d.note ? W("hub.library.the-orb-refused-the-upload-note", { note: d.note }) : W("hub.orb.the-orb-refused-the-upload"))
   };
   sendWatchTimer = setInterval(async () => {
     try {
@@ -5162,33 +5131,32 @@ function watchSendState(ip, st, f) {
 function stopSendWatch() { if (sendWatchTimer) { clearInterval(sendWatchTimer); sendWatchTimer = null; } }
 function storeVerdictSentence(d, f) {
   if (d.store === "torn")
-    return "the copy tore before its header \u2014 the base face boots until one re-store";
-  if (d.store === "refused") return "the store refused: " + (d.store_note || "no reason from the orb");
-  if (d.store === "lost") return "filed on the card; the store outcome stayed unreported \u2014 re-read the rows";
-  return "stored \u2014 its app wears it";
+    return W("hub.library.the-copy-tore-before-its-header-the");
+  if (d.store === "refused") return W("hub.library.the-store-refused-storenote", { storenote: d.store_note || W("hub.library.no-reason-from-the-orb") });
+  if (d.store === "lost") return W("hub.library.filed-on-the-card-the-store-outcome");
+  return W("hub.library.stored-its-app-wears-it");
 }
 $("#mn-fw-file").onchange = async (e) => {
   const f = e.target.files && e.target.files[0];
   const st = $("#mn-up-state");
   e.target.value = "";
   if (!f) return;
-  const bad = pickedAs(f, [".orbtheme"], "a theme");
+  const bad = pickedAs(f, [".orbtheme"], W("hub.library.a-theme"));
   if (bad) { st.textContent = bad; return; }
-  if (!themeIP) { st.textContent = "load an orb first"; return; }
+  if (!themeIP) { st.textContent = W("hub.library.load-an-orb-first"); return; }
   pendingReplace = null;
-  st.textContent = "asking the orb about \u201c" + f.name + "\u201d\u2026";
+  st.textContent = W("hub.library.asking-the-orb-about-name", { name: f.name });
   try {
     const pre = await hubFetch("/api/theme/upload?ip=" + encodeURIComponent(themeIP) + "&precheck=1",
       { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
     const pj = await pre.json().catch(() => ({}));
     if (pre.ok && pj.ok && pj.data && pj.data.duplicate) {
       pendingReplace = { f };
-      st.textContent = "\u201c" + (pj.data.name || f.name) + "\u201d is already on the card as a different dial" +
-        (pj.data.note ? " (" + pj.data.note + ")" : "") + " \u2014 press Import a theme again to replace it";
+      st.textContent = (pj.data.note ? W("hub.library.name-is-already-on-the-card-as-a", { name: pj.data.name || f.name, note: pj.data.note }) : W("hub.library.name-is-already-on-the-card-as-a-2", { name: pj.data.name || f.name }));
       return;
     }
   } catch (err) { /* a hub that cannot answer the question does not veto the send; the device still decides */ }
-  st.textContent = "sending " + f.size + " B\u2026";
+  st.textContent = W("hub.library.sending-size-b", { size: f.size });
   watchSendState(themeIP, st, f);
   try {
     const r = await hubFetch("/api/theme/upload?ip=" + encodeURIComponent(themeIP),
@@ -5203,37 +5171,36 @@ $("#mn-fw-file").onchange = async (e) => {
       // the copy on its card, and offers to file the keep for an empty POST.
       // The token lives on the hold so the second press can take the short road;
       // a refusal without one (older firmware) keeps the re-upload it always was.
-      const why = j.error || ("HTTP " + r.status);
+      const why = said(j) || (W("hub.pair.http-status", { status: r.status }));
       if (why.indexOf("already on the card") >= 0) {
         pendingReplace = { f, commit: j.commit || "" };
-        st.textContent = "the orb refused: " + why + " \u2014 press Import a theme again to " +
-          (j.commit ? "file the copy already on its card" : "replace it");
+        st.textContent = (j.commit ? W("hub.library.the-orb-refused-why-press-import-a", { why: why }) : W("hub.library.the-orb-refused-why-press-import-a-2", { why: why }));
         return;
       }
       throw new Error(why);
     }
     const d = j.data || {};
-    st.textContent = "stored \u201c" + (d.name || "?") + "\u201d (" + (d.id || "?") + ") \u2014 " + storeVerdictSentence(d, f);
+    st.textContent = W("hub.library.stored-name-id-storeverdictsentence", { name: d.name || "?", id: d.id || "?", storeverdictsentence: storeVerdictSentence(d, f) });
     await loadThemes(themeIP);
-  } catch (err) { stopSendWatch(); st.textContent = "upload failed: " + err.message; }
+  } catch (err) { stopSendWatch(); st.textContent = W("hub.library.upload-failed-message", { message: err.message }); }
 };
 
 // uploadTheme pushes the file, with the firmware's ?overwrite=1 set only on the second
 // press of the inline replace prompt above. It watches the same status witness the
 // button's first press armed, and reports the hub's store verdict, not a hope.
 async function uploadTheme(f, overwrite, st) {
-  st.textContent = "replacing " + f.size + " B\u2026";
+  st.textContent = W("hub.library.replacing-size-b", { size: f.size });
   watchSendState(themeIP, st, f);
   try {
     const r = await hubFetch("/api/theme/upload?ip=" + encodeURIComponent(themeIP) + (overwrite ? "&overwrite=1" : ""),
       { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
     const j = await r.json().catch(() => ({}));
     stopSendWatch();
-    if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+    if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
-    st.textContent = "replaced \u201c" + (d.name || "?") + "\u201d (" + (d.id || "?") + ") \u2014 " + storeVerdictSentence(d, f);
+    st.textContent = W("hub.library.replaced-name-id", { name: d.name || "?", id: d.id || "?", storeverdictsentence: storeVerdictSentence(d, f) });
     await loadThemes(themeIP);
-  } catch (err) { stopSendWatch(); st.textContent = "upload failed: " + err.message; }
+  } catch (err) { stopSendWatch(); st.textContent = W("hub.library.upload-failed-message", { message: err.message }); }
 }
 
 // commitTheme spends a duplicate refusal's one-shot token: POST /api/theme/commit
@@ -5243,20 +5210,19 @@ async function uploadTheme(f, overwrite, st) {
 // swap, another upload since), the file ships the long way instead — the operator
 // confirmed the replacement, and a dead token must not quietly cancel it.
 async function commitTheme(f, tok, st) {
-  st.textContent = "filing the copy already on the orb\u2026";
+  st.textContent = W("hub.library.filing-the-copy-already-on-the-orb");
   try {
     const r = await hubFetch("/api/theme/commit", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ip: themeIP, commit: tok })
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+    if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
-    st.textContent = "replaced \u201c" + f.name + "\u201d (" + (d.id || "?") + ") from the copy on the card \u2014 " +
-      (d.reboot === "automatic" ? "the orb is rebooting onto it" : "chosen: the app wears it the next time it opens");
+    st.textContent = (d.reboot === "automatic" ? W("hub.library.replaced-name-id-from-the-copy-on", { name: f.name, id: d.id || "?" }) : W("hub.library.replaced-name-id-from-the-copy-on-2", { name: f.name, id: d.id || "?" }));
     await loadThemes(themeIP);
   } catch (err) {
-    st.textContent = "commit refused (" + err.message + ") \u2014 sending the file again\u2026";
+    st.textContent = W("hub.library.commit-refused-message-sending-the", { message: err.message });
     uploadTheme(f, true, st);
   }
 }
@@ -5299,7 +5265,7 @@ function startPolling(ip) {
       // is stale, the Apps face's "needs firmware" chips first among them: re-read the
       // board as a return, which re-arms the faces, and let loadOrb restart this poll.
       if (st.fw && current.ip === ip && st.fw !== current.fw) { loadOrb(true); pullFound(); return; }
-      row.textContent = "This orb runs " + (fwRelease(st.fw) || "an unknown version");
+      row.textContent = W("hub.orb.this-orb-runs-fwrelease", { fwrelease: fwRelease(st.fw) || W("hub.orb.an-unknown-version") });
       pollDelay = 15000;
     } catch (e) {
       pollDelay = Math.min(pollDelay * 2, 240000);
@@ -5318,9 +5284,9 @@ let consoleLive = false;
 async function readConsole() {
   const port = $("#mn-con-port").value;
   const log = $("#mn-con-log"), state = $("#mn-con-state");
-  if (!port || port.startsWith("(")) { state.textContent = "no port selected"; return; }
+  if (!port || port.startsWith("(")) { state.textContent = W("hub.console.no-port-selected"); return; }
   log.textContent = "";
-  state.textContent = "listening on " + port + "\u2026";
+  state.textContent = W("hub.console.listening-on-port", { port: port });
   $("#mn-con-go").disabled = true;
   $("#mn-con-stop").hidden = false;
   consoleLive = true;
@@ -5397,7 +5363,7 @@ document.addEventListener("keydown", (e) => {
 });
 $("#ad-check").onclick = async () => {
   const ip = $("#ad-ip").value.trim(), err = $("#ad-err"), go = $("#ad-check");
-  if (!ip) { err.textContent = "type the address the orb is answering at"; err.hidden = false; return; }
+  if (!ip) { err.textContent = W("hub.dialog.type-the-address-the-orb-is"); err.hidden = false; return; }
   go.disabled = true;
   err.hidden = true;
   err.textContent = "";
@@ -5406,16 +5372,16 @@ $("#ad-check").onclick = async () => {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip }),
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+    if (!r.ok || j.ok === false) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
     const d = j.data || {};
     closeDialog();
-    $("#mn-find-note").textContent = "added " + (d.name || d.mac || "") + " at " + ip + " — the hub dials it as an orb.";
+    $("#mn-find-note").textContent = W("hub.dialog.added-name-at-ip-the-hub-dials-it-as", { name: d.name || d.mac || "", ip: ip });
     await pullFound();
     openOrbByIP(ip, d.mac, null);
   } catch (e) {
     // The refusal stays in the dialog, which is where the typing happened: the
     // operator either corrects the address or cancels. Nothing else moved.
-    err.textContent = (e.message || String(e)) + " — nothing was added. Try another address, or Cancel.";
+    err.textContent = W("hub.dialog.message-nothing-was-added-try", { message: e.message || String(e) });
     err.hidden = false;
     go.disabled = false;
     return;
@@ -5446,14 +5412,14 @@ function askConfirm(spec) {
   if (!mask || !ok || !no) return Promise.resolve(window.confirm(spec.body));
   return new Promise((done) => {
     const back = document.activeElement;
-    $("#cf-title").textContent = spec.title || "Are you sure?";
+    $("#cf-title").textContent = spec.title || W("hub.page.are-you-sure");
     $("#cf-body").textContent = spec.body;
     const detail = $("#cf-detail");
     detail.textContent = spec.detail || "";
     detail.hidden = !spec.detail;
-    ok.textContent = spec.yes || "Confirm";
+    ok.textContent = spec.yes || W("hub.page.confirm");
     ok.className = spec.safe ? "primary" : "danger";
-    no.textContent = spec.no || "Cancel";
+    no.textContent = spec.no || W("hub.page.cancel");
     const settle = (v) => {
       mask.hidden = true;
       document.removeEventListener("keydown", onKey, true);

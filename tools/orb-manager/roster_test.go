@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -366,7 +367,7 @@ func TestRosterIsDocumentedAndBadged(t *testing.T) {
 		t.Error(`docs/history/orb-manager-plan.md lost its "one list, both doors" spec`)
 	}
 	page := readWebFile(t, "index.html")
-	if !strings.Contains(page, "<h3>Orbs</h3>") {
+	if !regexp.MustCompile(`<h3[^>]*>Orbs</h3>`).MatchString(page) {
 		t.Error("the card is no longer titled Orbs; it lists more than the LAN now")
 	}
 	js := readWebFile(t, "app.js")

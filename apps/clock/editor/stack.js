@@ -43,19 +43,27 @@
   var ROW_CAP = 24;
   // Turns per day, for coaxial order: a slower hand belongs lower on a shared arbor.
   var SPEED = { second: 1440, minute: 24, hour: 2, hours24: 1, gmt: 1, day: 1 / 7, date: 1 / 30.4, month: 1 / 365 };
-  var HAND_NAME = { hour: 'Hour hand', minute: 'Minute hand', second: 'Seconds hand',
-                    hours24: '24-hour hand', gmt: 'GMT hand', day: 'Day hand', date: 'Date hand', month: 'Month hand' };
+  /* the clock's words (clock-words.en.js, loaded before this file): a hand's name by what it
+   * shows (the `hand` family) and the fixed layers' by their kind (the `layer` family) */
+  var CW = function (k, v) { var S = root.OrbStudio; return S && S.words ? S.words('clock')(k, v) : '\u2039' + k + '\u203a'; };
+  var HAND_SHOWS = { hour: 1, minute: 1, second: 1, hours24: 1, gmt: 1, day: 1, date: 1, month: 1 };
+  var LAYER_KINDS = { case: 1, glass: 1, dial: 1, geartrain: 1, carriage: 1, movement: 1 };
+  var handName = function (shows) { return HAND_SHOWS[shows] ? CW('hand.' + shows) : ''; };
+
+  /* the families the walk holds the words file to (§4.2): every hand a part can show, every fixed
+   * layer kind */
+  var FAMILIES = { hand: HAND_SHOWS, layer: LAYER_KINDS };
 
   function compTitle(c, E) {
-    if (c.type === 'wheel') return ((E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || 'Date') + (c.digit === 'tens' ? ' tens' : c.digit === 'units' ? ' units' : '') + ' wheel';
-    if (c.type === 'cutout') return 'Cutout' + (c.shape && c.shape !== 'window' ? ' · ' + c.shape : '');
-    if (c.type === 'index') return 'Index · ' + ((E && E.INDEX_STYLES && E.INDEX_STYLES[c.istyle]) || 'Laser');
-    if (c.type === 'subdial') return 'Sub-dial';
-    if (c.type === 'window') return ((E && E.SHOWS && E.SHOWS[c.shows]) || 'Date') + ' window';
-    if (c.type === 'moon') return 'Moon phase';
-    if (c.type === 'flare') return 'Flare' + (E && E.FLARE_ICONS && E.FLARE_ICONS[c.icon] ? ' · ' + E.FLARE_ICONS[c.icon] : '');
-    if (c.show === 'balance') return 'Escapement opening';
-    return 'Opening';
+    if (c.type === 'wheel') return (c.digit === 'tens' ? CW('clock.e-tens-wheel', { e: (E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || CW('clock.date') }) : (c.digit === 'units' ? CW('clock.e-units-wheel', { e: (E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || CW('clock.date') }) : CW('clock.e-wheel', { e: (E && E.WHEEL_SHOWS && E.WHEEL_SHOWS[c.shows]) || CW('clock.date') })));
+    if (c.type === 'cutout') return (c.shape && c.shape !== 'window' ? CW('clock.cutout-shape', { shape: c.shape }) : CW('clock.cutout'));
+    if (c.type === 'index') return CW('clock.index-e', { e: (E && E.INDEX_STYLES && E.INDEX_STYLES[c.istyle]) || CW('clock.laser') });
+    if (c.type === 'subdial') return CW('clock.sub-dial');
+    if (c.type === 'window') return CW('clock.e-window', { e: (E && E.SHOWS && E.SHOWS[c.shows]) || CW('clock.date') });
+    if (c.type === 'moon') return CW('clock.moon-phase');
+    if (c.type === 'flare') return (E && E.FLARE_ICONS && E.FLARE_ICONS[c.icon] ? CW('clock.flare-flareicons', { flareicons: E.FLARE_ICONS[c.icon] }) : CW('clock.flare'));
+    if (c.show === 'balance') return CW('clock.escapement-opening');
+    return CW('clock.opening');
   }
 
   /* A part's name: the author's own (owner, 2026-11-05: every part has one, editable), else a
@@ -64,7 +72,7 @@
   function partName(c, comps, E) {
     if (!c) return '';
     if (c.name && String(c.name).trim()) return String(c.name).trim();
-    var base = function (x) { return x.type === 'hand' ? (HAND_NAME[x.shows] || 'Hand') : compTitle(x, E); };
+    var base = function (x) { return x.type === 'hand' ? (handName(x.shows) || CW('clock.hand')) : compTitle(x, E); };
     // counted in design order, the dial's own hands before the hands aligned to a face: the
     // centre seconds hand is "Seconds hand", a sub-dial's is "Seconds hand 2"
     var rank = function (x) { return x.type === 'hand' && x.host && x.host !== 'dial' ? 1 : 0; };
@@ -101,20 +109,20 @@
       comps.forEach(function (c) {
         if (c.type === 'cutout' && c.host === w.id)
           push({ id: 'comp:' + c.id, ref: c.id, kind: 'cutout', band: 'rows', label: partName(c, comps, E), parent: 'comp:' + w.id, host: hostKey,
-                 hide: 'complications', sel: { kind: 'comp', id: c.id }, badge: 'cut through ' + (hostKey === 'dial' ? 'the dial' : 'its face'), movable: true, group: 'cuts:' + w.id });
+                 hide: 'complications', sel: { kind: 'comp', id: c.id }, badge: (hostKey === 'dial' ? CW('clock.cut-through-the-dial') : CW('clock.cut-through-its-face')), movable: true, group: 'cuts:' + w.id });
       });
     };
     var hostOf = function (c) { return c.host && c.host !== 'dial' && byId[c.host] ? c.host : (c.host === 'plate' ? 'plate' : 'dial'); };
     var items = [];
     var push = function (it) { items.push(it); return it; };
 
-    push({ id: 'outer', kind: 'case', label: 'Case & outer shine', band: 'crystal', hide: 'outer', badge: 'crystal overlay', movable: false });
-    push({ id: 'glass', kind: 'glass', label: 'Glass', band: 'crystal', hide: 'glass', badge: 'crystal overlay', movable: false });
+    push({ id: 'outer', kind: 'case', label: CW('layer.case'), band: 'crystal', hide: 'outer', badge: CW('clock.crystal-overlay'), movable: false });
+    push({ id: 'glass', kind: 'glass', label: CW('layer.glass'), band: 'crystal', hide: 'glass', badge: CW('clock.crystal-overlay'), movable: false });
     // P5d.3n: an index is painted on the crystal, over the wheel it reads
     comps.forEach(function (c) {
       if (c.type !== 'index' || !byId[c.host]) return;
-      push({ id: 'comp:' + c.id, ref: c.id, kind: 'index', band: 'crystal', label: partName(c, comps, E) + ' · reads ' + partName(byId[c.host], comps, E).toLowerCase(), parent: 'glass',
-             hide: 'glass', sel: { kind: 'comp', id: c.id }, badge: 'on the glass', movable: false });
+      push({ id: 'comp:' + c.id, ref: c.id, kind: 'index', band: 'crystal', label: CW('clock.partname-reads-partnamex', { partname: partName(c, comps, E), partnamex: partName(byId[c.host], comps, E).toLowerCase() }), parent: 'glass',
+             hide: 'glass', sel: { kind: 'comp', id: c.id }, badge: CW('clock.on-the-glass'), movable: false });
     });
 
     var order = liveKeys(input);
@@ -129,7 +137,7 @@
       var fold = !!foldIn[sb.id];
       push({ id: 'comp:' + sb.id, ref: sb.id, kind: 'subdial', group: live ? 'live' : 'subdials', band: 'rows', label: partName(sb, comps, E),
              host: 'dial', hide: 'subdials', sel: { kind: 'comp', id: sb.id }, lifted: !!live,
-             badge: fold ? 'baked in · nothing passes under it' : live ? 'above the hands · drawn once' : (sb.transparent ? 'baked in · open' : 'baked in'), movable: true });
+             badge: (fold ? CW('clock.baked-in-nothing-passes-under-it') : (live ? CW('clock.above-the-hands-drawn-once') : (sb.transparent ? CW('clock.baked-in-open') : CW('clock.baked-in')))), movable: true });
       // its hands, top first: they turn above its face and ride it wherever it goes
       for (var q = hands.length - 1; q >= 0; q--) {
         var ph = hands[q];
@@ -141,13 +149,13 @@
       comps.forEach(function (c) {
         if (c.type === 'flare' && hostOf(c) === sb.id)
           push({ id: 'comp:' + c.id, ref: c.id, kind: 'flare', band: 'rows', label: partName(c, comps, E), parent: 'comp:' + sb.id,
-                 host: 'comp:' + sb.id, hide: 'subdials', sel: { kind: 'comp', id: c.id }, badge: 'printed on it', movable: false });
+                 host: 'comp:' + sb.id, hide: 'subdials', sel: { kind: 'comp', id: c.id }, badge: CW('clock.printed-on-it'), movable: false });
       });
       comps.forEach(function (c) {
         if (isDisc(c) && hostOf(c) === sb.id)
           push({ id: 'comp:' + c.id, ref: c.id, kind: 'disc', group: 'discs:' + sb.id, band: 'rows', label: partName(c, comps, E),
                  parent: 'comp:' + sb.id, host: 'comp:' + sb.id, hide: 'complications', sel: { kind: 'comp', id: c.id },
-                 badge: 'live · value plate', movable: true });
+                 badge: CW('clock.live-value-plate'), movable: true });
         if (c.type === 'wheel' && hostOf(c) === sb.id) cutoutsOf(c, 'comp:' + sb.id);
       });
     };
@@ -165,82 +173,86 @@
     // the sub-dial faces still on the dial, top first, each with what it prints and frames
     for (var s2 = subs.length - 1; s2 >= 0; s2--) if (!lifted[subs[s2].id]) subBlock(subs[s2], false);
     // the dial: what is printed on it and cut through it rides it
-    push({ id: 'dial', kind: 'dial', band: 'rows', label: 'Dial', hide: 'dial', sel: { kind: 'dial', id: 'dial' },
-           badge: 'baked in', movable: false });
+    push({ id: 'dial', kind: 'dial', band: 'rows', label: CW('layer.dial'), hide: 'dial', sel: { kind: 'dial', id: 'dial' },
+           badge: CW('clock.baked-in'), movable: false });
     comps.forEach(function (c) {
       if (c.type === 'flare' && hostOf(c) === 'dial')
         push({ id: 'comp:' + c.id, ref: c.id, kind: 'flare', band: 'rows', label: partName(c, comps, E), parent: 'dial', host: 'dial',
-               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: 'printed on it', movable: false });
+               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: CW('clock.printed-on-it'), movable: false });
       if (c.type === 'opening')
         push({ id: 'comp:' + c.id, ref: c.id, kind: 'opening', band: 'rows', label: partName(c, comps, E), parent: 'dial', host: 'dial',
-               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: 'cut through it', movable: false });
+               hide: 'dial', sel: { kind: 'comp', id: c.id }, badge: CW('clock.cut-through-it'), movable: false });
     });
     // the discs the dial frames, top first
     var dDiscs = comps.filter(function (c) { return isDisc(c) && hostOf(c) === 'dial'; });
     for (var k = dDiscs.length - 1; k >= 0; k--) {
       var dc = dDiscs[k];
       push({ id: 'comp:' + dc.id, ref: dc.id, kind: 'disc', group: 'discs:dial', band: 'rows', label: partName(dc, comps, E), parent: 'dial',
-             host: 'dial', hide: 'complications', sel: { kind: 'comp', id: dc.id }, badge: 'live · value plate', movable: true });
+             host: 'dial', hide: 'complications', sel: { kind: 'comp', id: dc.id }, badge: CW('clock.live-value-plate'), movable: true });
       if (dc.type === 'wheel') cutoutsOf(dc, 'dial');
     }
-    push({ id: 'geartrain', kind: 'geartrain', band: 'plate', label: input.carriage ? 'Geartrain & carriage' : 'Geartrain',
-           hide: 'geartrain', sel: { kind: 'move', id: 'geartrain' }, badge: input.carriage ? 'plate bank · carriage live' : 'plate bank', movable: false });
-    push({ id: 'movement', kind: 'movement', band: 'plate', label: 'Clock insides', hide: 'movement', sel: { kind: 'move', id: 'movement' }, badge: 'plate', movable: false });
+    push({ id: 'geartrain', kind: 'geartrain', band: 'plate', label: input.carriage ? CW('layer.carriage') : CW('layer.geartrain'),
+           hide: 'geartrain', sel: { kind: 'move', id: 'geartrain' }, badge: (input.carriage ? CW('clock.plate-bank-carriage-live') : CW('clock.plate-bank')), movable: false });
+    push({ id: 'movement', kind: 'movement', band: 'plate', label: CW('layer.movement'), hide: 'movement', sel: { kind: 'move', id: 'movement' }, badge: 'plate', movable: false });
     comps.forEach(function (c) {
       if (c.type === 'flare' && hostOf(c) === 'plate')
         push({ id: 'comp:' + c.id, ref: c.id, kind: 'flare', band: 'plate', label: partName(c, comps, E), parent: 'movement', host: 'movement',
-               hide: 'movement', sel: { kind: 'comp', id: c.id }, badge: 'printed on the plate', movable: false });
+               hide: 'movement', sel: { kind: 'comp', id: c.id }, badge: CW('clock.printed-on-the-plate'), movable: false });
     });
     return items;
   }
 
   var find = function (items, id) { for (var i = 0; i < items.length; i++) if (items[i].id === id) return i; return -1; };
 
+  // a refusal: its sentence, and its code (the words key) and vars, which a caller and a suite
+  // read instead of the sentence (a rewording or a translation changes only the sentence)
+  function why(key, vars) { return { reason: CW(key, vars), code: key, vars: vars || {} }; }
+
   /* Why the move of `it` across `nb` (the layer it would pass, toward `dir`: -1 up,
    * +1 down) is refused, or null if the two share a group and may trade places. */
   function refusal(it, nb, dir) {
     if (!it.movable) {
-      if (it.kind === 'dial') return 'R7: the dial is the face every other layer is placed against, so it does not move';
-      if (it.kind === 'flare' || it.kind === 'opening') return 'R3: ' + it.label + ' is part of ' + (it.parent === 'dial' ? 'the dial' : 'its host') + ' — move the host instead';
-      return 'R1: the crystal and the plate are pinned';
+      if (it.kind === 'dial') return why('clock.r7-the-dial-is-the-face-every-other');
+      if (it.kind === 'flare' || it.kind === 'opening') return (it.parent === 'dial' ? why('clock.r3-label-is-part-of-the-dial-move', { label: it.label }) : why('clock.r3-label-is-part-of-its-host-move', { label: it.label }));
+      return why('clock.r1-the-crystal-and-the-plate-are');
     }
-    if (!nb) return dir < 0 ? 'R1: nothing goes above the glass and the case' : 'R1: nothing goes below the movement plate';
-    if (nb.band === 'crystal') return 'R1: nothing goes above the glass and the case';
-    if (nb.band === 'plate') return 'R1: nothing goes below the movement plate';
+    if (!nb) return (dir < 0 ? why('clock.r1-nothing-goes-above-the-glass-and') : why('clock.r1-nothing-goes-below-the-movement'));
+    if (nb.band === 'crystal') return why('clock.r1-nothing-goes-above-the-glass-and');
+    if (nb.band === 'plate') return why('clock.r1-nothing-goes-below-the-movement');
     if (nb.group && nb.group === it.group) return null;
     // leaving its group: name the rule the neighbour stands for
     // the live band and the sub-dial faces trade through lifting (move() handles it)
     if (it.group === 'live' && dir > 0 && nb.kind === 'subdial') return null;
     if (it.group === 'subdials' && dir < 0 && nb.group === 'live') return null;
     if (it.kind === 'subdial' && it.lifted && dir > 0) return null;
-    if (it.kind === 'pointer') return 'R3: a hand aligned to a sub-dial sits in that face\u2019s layer \u2014 drag it onto another face, or among the dial\u2019s hands, to align it there';
-    if (it.kind === 'hand' && dir > 0) return 'R3: a hand turns above the dial, so it stays above the dial’s face';
-    if (it.kind === 'subdial' && dir > 0) return 'R3: a sub-dial sits on the dial, so it stays above the dial’s face';
-    if (it.kind === 'cutout') return 'R4: a cutout reveals its wheel \u2014 drag it onto another wheel to read that one';
-    if (it.kind === 'disc' && dir < 0) return 'R4: a disc stays under the face that frames it' + (it.host === 'dial' ? ' (the dial)' : '');
-    if (it.kind === 'disc' && dir > 0) return 'R4: a disc stays with the face that frames it';
-    return 'R3: ' + it.label + ' stays with its host';
+    if (it.kind === 'pointer') return why('clock.r3-a-hand-aligned-to-a-sub-dial-sits');
+    if (it.kind === 'hand' && dir > 0) return why('clock.r3-a-hand-turns-above-the-dial-so-it');
+    if (it.kind === 'subdial' && dir > 0) return why('clock.r3-a-sub-dial-sits-on-the-dial-so-it');
+    if (it.kind === 'cutout') return why('clock.r4-a-cutout-reveals-its-wheel-drag');
+    if (it.kind === 'disc' && dir < 0) return (it.host === 'dial' ? why('clock.r4-a-disc-stays-under-the-face-that') : why('clock.r4-a-disc-stays-under-the-face-that-2'));
+    if (it.kind === 'disc' && dir > 0) return why('clock.r4-a-disc-stays-with-the-face-that');
+    return why('clock.r3-label-stays-with-its-host', { label: it.label });
   }
 
   /* One step of `id` up (dir -1) or down (+1). Returns { ok, reason } or
    * { ok: true, order?: design.order, comps?: design.comps } — the new field values. */
   function move(input, id, dir) {
     var items = build(input), i = find(items, id);
-    if (i < 0) return { ok: false, reason: 'no layer ' + id };
+    if (i < 0) return Object.assign({ ok: false }, why('clock.no-layer-id', { id: id }));
     var it = items[i];
-    if (it.kind === 'shadow') return { ok: false, reason: 'R2: a shadow is its hand’s — move the hand' };
+    if (it.kind === 'shadow') return Object.assign({ ok: false }, why('clock.r2-a-shadow-is-its-hand-s-move-the'));
     // the neighbour it would pass: a child layer outside the mover's own group (what is
     // printed on a sub-dial, the discs it frames — the mover's own or a neighbour's)
     // travels with its host, so the move passes over it to the next layer that counts
     var j = i + dir;
     while (j >= 0 && j < items.length && items[j].parent && items[j].group !== it.group) j += dir;
-    var nb = items[j] || null, why = refusal(it, nb, dir);
-    if (why) return { ok: false, reason: why };
+    var nb = items[j] || null, no = refusal(it, nb, dir);
+    if (no) return Object.assign({ ok: false }, no);
     var full = liveKeys(input);
     var key = function (x) { return x.kind === 'subdial' ? 'comp:' + x.ref : x.ref; };
     if (it.group === 'live' && nb.group === 'live') {
       var a = full.indexOf(key(it)), b = full.indexOf(key(nb));
-      if (a < 0 || b < 0) return { ok: false, reason: 'a layer missing from the order' };
+      if (a < 0 || b < 0) return Object.assign({ ok: false }, why('clock.a-layer-missing-from-the-order'));
       full[a] = key(nb); full[b] = key(it);            // the two trade slots
       return { ok: true, order: full };
     }
@@ -262,7 +274,7 @@
     var comps = (input.comps || []).slice();
     var ca = -1, cb = -1;
     comps.forEach(function (c, n) { if (c.id === it.ref) ca = n; if (c.id === nb.ref) cb = n; });
-    if (ca < 0 || cb < 0) return { ok: false, reason: 'no comp to trade with' };
+    if (ca < 0 || cb < 0) return Object.assign({ ok: false }, why('clock.no-comp-to-trade-with'));
     var tc = comps[ca]; comps[ca] = comps[cb]; comps[cb] = tc;
     return { ok: true, comps: comps };
   }
@@ -294,13 +306,13 @@
    * The crystal and the plate are pinned (R1), and nothing turns under the dial (R3). */
   function place(input, id, targetId, where) {
     var items = build(input), i = find(items, id), t = find(items, targetId);
-    if (i < 0 || t < 0) return { ok: false, reason: 'no such layer' };
+    if (i < 0 || t < 0) return Object.assign({ ok: false }, why('clock.no-such-layer'));
     if (i === t) return { ok: true, same: true };
     var it = items[i], tg = items[t], above = where !== 'below';
-    if (!it.movable) return { ok: false, reason: refusal(it, null, 1) };
-    if (tg.band === 'crystal' && !(tg.id === 'glass' && !above)) return { ok: false, reason: 'R1: nothing goes above the glass and the case' };
+    if (!it.movable) return Object.assign({ ok: false }, refusal(it, null, 1));
+    if (tg.band === 'crystal' && !(tg.id === 'glass' && !above)) return Object.assign({ ok: false }, why('clock.r1-nothing-goes-above-the-glass-and'));
     if (tg.band === 'crystal') { tg = items[t + 1]; above = true; }        // just under the glass is the top of the stack
-    if (tg.band === 'plate') return { ok: false, reason: 'R1: nothing goes below the movement plate' };
+    if (tg.band === 'plate') return Object.assign({ ok: false }, why('clock.r1-nothing-goes-below-the-movement'));
     var live = liveKeys(input), comps = (input.comps || []).map(function (c) { return Object.assign({}, c); });
     var byId = {}; comps.forEach(function (c) { byId[c.id] = c; });
     var faceOf = function (x) { return x.kind === 'subdial' ? x.ref : (x.parent && x.parent.indexOf('comp:') === 0 ? x.parent.slice(5) : null); };
@@ -330,13 +342,13 @@
 
     if (it.kind === 'hand' || it.kind === 'pointer') {
       var hid = it.ref, hc = byId[hid];
-      if (!hc) return { ok: false, reason: 'no hand ' + hid };
+      if (!hc) return Object.assign({ ok: false }, why('clock.no-hand-hid', { hid: hid }));
       live = live.filter(function (e) { return e !== hid; });
       // into a face's group: the hand is aligned to that sub-dial (its layer and its centre),
       // staying where it stands on the dial (owner, 2026-11-05: a face never bounds a hand)
       var into = face && (tg.kind === 'pointer' || tg.kind === 'flare' || (tg.kind === 'subdial' && !above)) ? face : null;
       if (into) {
-        if (byId[into].type !== 'subdial') return { ok: false, reason: 'R3: a hand aligns to the dial or to a sub-dial' };
+        if (byId[into].type !== 'subdial') return Object.assign({ ok: false }, why('clock.r3-a-hand-aligns-to-the-dial-or-to-a'));
         rehost(hc, into);
         // display is top first and design.comps bottom first: above a sibling is after it
         var sibs = comps.filter(function (x) { return x.type === 'hand' && x.host === into && x.id !== hid; });
@@ -345,7 +357,7 @@
         return { ok: true, order: live, comps: comps, host: into };
       }
       if (tg.kind === 'disc' || (onDial(tg) && !(tg.kind === 'dial' && above)))
-        return { ok: false, reason: onDial(tg) ? 'R3: a hand turns above the dial, never under it' : 'R3: a hand turns above its face, never under what the face frames' };
+        return { ok: false, reason: (onDial(tg) ? CW('clock.r3-a-hand-turns-above-the-dial-never') : CW('clock.r3-a-hand-turns-above-its-face-never')) };
       rehost(hc, 'dial');
       if (tLive) {
         var anchor = tg.kind === 'subdial' || tg.kind === 'hand' ? tg : items[find(items, 'comp:' + face)];
@@ -375,7 +387,7 @@
         if (subsOnDial.length) moveComp(sid, subsOnDial[0].id, false);
         return { ok: true, order: live, comps: comps };
       }
-      return { ok: false, reason: 'R3: a sub-dial sits on the dial, so it stays above the dial’s face' };
+      return Object.assign({ ok: false }, why('clock.r3-a-sub-dial-sits-on-the-dial-so-it'));
     }
     if (it.kind === 'disc') {
       // the face it lands under: the one whose discs, cutouts or prints it is dropped among, or
@@ -385,10 +397,10 @@
         : tg.kind === 'subdial' && !above && !lifted(tg.ref) ? tg.ref
         : tg.kind === 'dial' && !above ? 'dial'
         : (tg.kind === 'flare' || tg.kind === 'opening' || tg.kind === 'pointer') ? (tg.parent === 'dial' ? 'dial' : faceOf(tg)) : null;
-      if (!dest) return { ok: false, reason: 'R4: a disc turns under a face \u2014 drop it among that face\u2019s discs, or on the face itself' };
+      if (!dest) return Object.assign({ ok: false }, why('clock.r4-a-disc-turns-under-a-face-drop-it'));
       var dc = byId[it.ref], from = dc.host && dc.host !== 'dial' ? dc.host : 'dial';
       if (dest !== from) {
-        if (dest !== 'dial' && lifted(dest)) return { ok: false, reason: 'R4: that face is lifted among the hands \u2014 a disc turns only under a face on the dial' };
+        if (dest !== 'dial' && lifted(dest)) return Object.assign({ ok: false }, why('clock.r4-that-face-is-lifted-among-the'));
         rehost(dc, dest);
       }
       if (tg.kind === 'disc') moveComp(it.ref, tg.ref, above);
@@ -398,17 +410,17 @@
     if (it.kind === 'cutout') {
       // a cutout reveals the wheel it is dropped on (or the wheel of the cutout it lands beside)
       var wid = tg.kind === 'disc' && byId[tg.ref] && byId[tg.ref].type === 'wheel' ? tg.ref : tg.kind === 'cutout' ? byId[tg.ref].host : null;
-      if (!wid) return { ok: false, reason: 'R4: a cutout reveals a wheel \u2014 drop it on a wheel, or beside one of its cutouts' };
+      if (!wid) return Object.assign({ ok: false }, why('clock.r4-a-cutout-reveals-a-wheel-drop-it'));
       byId[it.ref].host = wid;
       if (tg.kind === 'cutout') moveComp(it.ref, tg.ref, !above);
       return { ok: true, comps: comps, host: wid };
     }
-    return { ok: false, reason: refusal(it, null, 1) };
+    return Object.assign({ ok: false }, refusal(it, null, 1));
   }
   // the old drop: onto a row, landing where the row is (above it when moving up)
   function moveTo(input, id, targetId) {
     var items = build(input), from = find(items, id), to = find(items, targetId);
-    if (from < 0 || to < 0) return { ok: false, reason: 'no such layer' };
+    if (from < 0 || to < 0) return Object.assign({ ok: false }, why('clock.no-such-layer'));
     return place(input, id, targetId, to < from ? 'above' : 'below');
   }
 
@@ -421,11 +433,9 @@
         var a = hands[lo], b = hands[hi];          // a is drawn below b
         var same = Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1;
         if (same && (SPEED[a.kind] || 0) > (SPEED[b.kind] || 0))
-          out.push({ rule: 'R8', id: 'hand:' + b.id, text: 'Coaxial order: the ' + (HAND_NAME[b.kind] || b.kind).toLowerCase() + ' sits above the faster ' +
-                     (HAND_NAME[a.kind] || a.kind).toLowerCase() + ' on one arbor; a tube-in-tube movement stacks the slower hand lower' });
+          out.push({ rule: 'R8', id: 'hand:' + b.id, text: CW('clock.coaxial-order-the-handname-sits', { handname: (handName(b.kind) || b.kind).toLowerCase(), handnamex: (handName(a.kind) || a.kind).toLowerCase() }) });
         if (!same && a.len && Math.hypot(a.x - b.x, a.y - b.y) < a.len)
-          out.push({ rule: 'R8', id: 'hand:' + a.id, text: 'Through an arbor: the ' + (HAND_NAME[a.kind] || a.kind).toLowerCase() + ' sweeps through the arbor of the ' +
-                     (HAND_NAME[b.kind] || b.kind).toLowerCase() + ' stacked above it' });
+          out.push({ rule: 'R8', id: 'hand:' + a.id, text: CW('clock.through-an-arbor-the-handname-sweeps', { handname: (handName(a.kind) || a.kind).toLowerCase(), handnamex: (handName(b.kind) || b.kind).toLowerCase() }) });
       }
     }
     return out;
@@ -445,7 +455,7 @@
     return { rows: n, cap: ROW_CAP, over: n > ROW_CAP };
   }
 
-  var api = { compTitle: compTitle, partName: partName, build: build, move: move, moveTo: moveTo, place: place, liveKeys: liveKeys, warnings: warnings, rowCount: rowCount, ROW_CAP: ROW_CAP };
+  var api = { FAMILIES: FAMILIES, compTitle: compTitle, partName: partName, build: build, move: move, moveTo: moveTo, place: place, liveKeys: liveKeys, warnings: warnings, rowCount: rowCount, ROW_CAP: ROW_CAP };
   root.OrbStack = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

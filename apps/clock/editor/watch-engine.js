@@ -10,6 +10,8 @@
 // elevated dials · hands · glass · case & outer light. A design = chapter ring + an ordered list of complications;
 // the layout it produces decides where every hand sits and how long it is.
 (function () {
+  // the clock's words (clock-words.en.js, loaded before this file): the engine's own sentences
+  const CW = (k, v) => (window.OrbStudio && window.OrbStudio.words ? window.OrbStudio.words('clock')(k, v) : '\u2039' + k + '\u203a');
   const S = 466, C = 233, DR = 221, WIN = 160, TAU = Math.PI * 2, OFF = 3000;
   const SERIF0 = '"Cormorant Garamond", Georgia, serif', SANS0 = '"IBM Plex Sans", "Helvetica Neue", Arial, sans-serif';
   let SERIF = SERIF0, SANS = SANS0;
@@ -303,7 +305,7 @@
       if (!file) { res({ error: 'No file chosen' }); return; }
       const mime = String(file.type || '');
       const png = mime === 'image/png', svg = mime === 'image/svg+xml';
-      if (!png && !svg) { res({ error: 'Accepted types are image/png and image/svg+xml (got ' + (mime || 'unknown') + ')' }); return; }
+      if (!png && !svg) { res({ error: CW('clock.accepted-types-are-image-png-and', { mime: mime || 'unknown' }) }); return; }
       /* Ruling 35, amended by S3b: the studio kit scales a picked picture down to fit
        * 1024 × 1024 and keeps an SVG as the text it arrived as, so the art a design holds
        * is a PNG the site accepts or an SVG the site's rules accept, and the 1.5 MB limit
@@ -317,25 +319,25 @@
           const url = String((r && r.dataUrl) || '');
           const kept = /^data:image\/svg/i.test(url);
           let n = 0; try { n = bytesOf(url).length; } catch (e) { }
-          if (!/^data:image\//i.test(url)) { res({ error: 'That ' + (kept ? 'SVG' : 'PNG') + ' could not be decoded: ' + file.name }); return; }
-          if (!kept && n > MAX_ASSET_BYTES) { res({ error: file.name + ' is ' + (n / 1024).toFixed(0) + ' KB; the limit is ' + (MAX_ASSET_BYTES / 1e6).toFixed(1) + ' MB' }); return; }
+          if (!/^data:image\//i.test(url)) { res({ error: (kept ? CW('clock.that-svg-could-not-be-decoded-name', { name: file.name }) : CW('clock.that-png-could-not-be-decoded-name', { name: file.name })) }); return; }
+          if (!kept && n > MAX_ASSET_BYTES) { res({ error: CW('clock.name-is-value-kb-the-limit-is-valuex', { name: file.name, value: (n / 1024).toFixed(0), valuex: (MAX_ASSET_BYTES / 1e6).toFixed(1) }) }); return; }
           let sha = 'unread'; try { sha = sha32(bytesOf(url)); } catch (e) { }
           const stem = (file.name.replace(/\.[a-z0-9]+$/i, '').replace(/[^\w.-]+/g, '-') || 'art').slice(0, 40);
           const a = assetPut({ id: stem + '-' + sha.slice(0, 8), name: file.name, mime: kept ? 'image/svg+xml' : 'image/png', dataUrl: url, sha, w: r.width, h: r.height });
-          assetLoad(a, () => a.missing ? res({ error: 'That ' + (kept ? 'SVG' : 'PNG') + ' could not be decoded: ' + file.name }) : res(a));
-        }, (er) => res({ error: String((er && er.message) || er || 'That file is not a picture this browser can read: a picture must be PNG, JPEG, GIF, WebP or SVG that this browser can decode, at most 1024 × 1024 px') + ': ' + file.name }));
+          assetLoad(a, () => a.missing ? res({ error: (kept ? CW('clock.that-svg-could-not-be-decoded-name', { name: file.name }) : CW('clock.that-png-could-not-be-decoded-name', { name: file.name })) }) : res(a));
+        }, (er) => res({ error: String((er && er.message) || er || CW('clock.that-file-is-not-a-picture-this')) + ': ' + file.name }));
         return;
       }
-      if (file.size > MAX_ASSET_BYTES) { res({ error: file.name + ' is ' + (file.size / 1024).toFixed(0) + ' KB; the limit is ' + (MAX_ASSET_BYTES / 1e6).toFixed(1) + ' MB' }); return; }
+      if (file.size > MAX_ASSET_BYTES) { res({ error: CW('clock.name-is-value-kb-the-limit-is-valuex', { name: file.name, value: (file.size / 1024).toFixed(0), valuex: (MAX_ASSET_BYTES / 1e6).toFixed(1) }) }); return; }
       const rd = new FileReader();
-      rd.onerror = () => res({ error: 'That file could not be read' });
+      rd.onerror = () => res({ error: CW('clock.that-file-could-not-be-read') });
       rd.onload = () => {
         let url = String(rd.result);
         if (svg) url = svgStamp(url);
         let sha = 'unread'; try { sha = sha32(bytesOf(url)); } catch (e) { }
         const stem = (file.name.replace(/\.[a-z0-9]+$/i, '').replace(/[^\w.-]+/g, '-') || 'art').slice(0, 40);
         const a = assetPut({ id: stem + '-' + sha.slice(0, 8), name: file.name, mime, dataUrl: url, sha });
-        assetLoad(a, () => a.missing ? res({ error: (svg ? 'That SVG could not be decoded' : 'That PNG could not be decoded') + ': ' + file.name }) : res(a));
+        assetLoad(a, () => a.missing ? res({ error: (svg ? CW('clock.that-svg-could-not-be-decoded-name', { name: file.name }) : CW('clock.that-png-could-not-be-decoded-name', { name: file.name })) }) : res(a));
       };
       rd.readAsDataURL(file);
     });
@@ -353,13 +355,13 @@
       const url = pick && typeof pick.url === 'string' ? pick.url : '';
       const mime = String((pick && pick.mediaType) || '');
       const png = mime === 'image/png', svg = mime === 'image/svg+xml';
-      if (!url || url.slice(0, 5) !== 'data:') { res({ error: 'That library picture holds no bytes' }); return; }
-      if (!png && !svg) { res({ error: 'Accepted types are image/png and image/svg+xml (got ' + (mime || 'unknown') + ')' }); return; }
+      if (!url || url.slice(0, 5) !== 'data:') { res({ error: CW('clock.that-library-picture-holds-no-bytes') }); return; }
+      if (!png && !svg) { res({ error: CW('clock.accepted-types-are-image-png-and', { mime: mime || 'unknown' }) }); return; }
       let sha = 'unread'; try { sha = sha32(bytesOf(url)); } catch (e) { }
       const sha256 = String((pick && pick.sha256) || '');
       const stem = (String(pick.name || 'art').replace(/\.[a-z0-9]+$/i, '').replace(/[^\w.-]+/g, '-') || 'art').slice(0, 40);
       const a = assetPut({ id: stem + '-' + sha256.slice(0, 8), name: pick.name || stem, mime, dataUrl: url, sha });
-      assetLoad(a, () => a.missing ? res({ error: (svg ? 'That SVG could not be decoded' : 'That PNG could not be decoded') + ': ' + (pick.name || '') }) : res(a));
+      assetLoad(a, () => a.missing ? res({ error: (svg ? CW('clock.that-svg-could-not-be-decoded-name', { name: pick.name || '' }) : CW('clock.that-png-could-not-be-decoded-name', { name: pick.name || '' })) }) : res(a));
     });
   }
   const assetGet = (id) => (id ? ASSETS.get(id) || null : null);
@@ -379,7 +381,7 @@
    * magnifies nothing, stretch ignores the aspect on each axis. */
   function assetFits(id, w, h, fit, zoom) {
     const a = assetGet(id);
-    if (!a) return { ok: false, why: 'asset ' + id + ' is not in this browser — load its .wckit bundle' };
+    if (!a) return { ok: false, why: CW('clock.asset-id-is-not-in-this-browser-load', { id: id }) };
     const z = zoom == null ? 1 : Math.max(0.05, +zoom || 1);
     if (a.kind === 'svg') return { ok: true, vector: true, srcW: a.w, srcH: a.h, drawW: w * z, drawH: h * z };
     w = w * z; h = h * z;                        // the zoomed box is the box that gets drawn, so it is the box that gets priced
@@ -387,7 +389,7 @@
     const f = fit || 'cover';
     const k = f === 'contain' ? Math.min(w / iw, h / ih) : f === 'stretch' ? Math.max(w / iw, h / ih) : Math.max(w / iw, h / ih);
     if (k > 1.02) return { ok: false, upscale: true, fit: f, srcW: a.w, srcH: a.h, drawW: w, drawH: h, scale: +k.toFixed(3),
-      why: a.name + ' is ' + a.w + '×' + a.h + ' but ' + f + '-fills a ' + Math.round(w) + '×' + Math.round(h) + ' box at ' + k.toFixed(2) + '× — re-export the art at or above ' + Math.ceil(iw * k) + '×' + Math.ceil(ih * k) };
+      why: CW('clock.name-is-w-h-but-f-fills-a-wx-hx-box', { name: a.name, w: a.w, h: a.h, f: f, wx: Math.round(w), hx: Math.round(h), value: k.toFixed(2), iw: Math.ceil(iw * k), ih: Math.ceil(ih * k) }) };
     return { ok: true, fit: f, srcW: a.w, srcH: a.h, drawW: w, drawH: h, scale: +k.toFixed(3) };
   }
   /* Draw centred on (o.x, o.y) into a w×h box. cover fills the box and lets the

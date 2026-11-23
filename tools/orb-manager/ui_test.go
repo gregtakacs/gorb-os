@@ -20,7 +20,7 @@ func readWebFile(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatalf("read web/%s: %v", name, err)
 	}
-	return string(b)
+	return pageAsRead(t, "web/"+name, string(b))
 }
 
 var (
@@ -708,7 +708,18 @@ func TestThemeCardCaptionsSayWhatTheyDo(t *testing.T) {
 			t.Errorf("%q is back: a prompt and the caption it names must be the same words", gone)
 		}
 	}
-	if n := strings.Count(app, "press Import a theme again"); n != 2 {
+	// both refusal paths draw sentences of words:hub@en that name the door: the lines of
+	// app.js that ask for one are the paths
+	n := 0
+	for _, line := range strings.Split(readWebFileRaw(t, "app.js"), "\n") {
+		for k := range hubWords(t) {
+			if strings.Contains(line, `"`+k+`"`) && strings.Contains(hubText(t, k), "press Import a theme again") {
+				n++
+				break
+			}
+		}
+	}
+	if n != 2 {
 		t.Errorf("%d second-press prompts name the import door; both refusal paths must", n)
 	}
 }
@@ -1345,7 +1356,7 @@ func TestLibraryInstallRefetchesTheLedgerItJustChanged(t *testing.T) {
 		}
 	}
 	// A row the ledger lists says so wherever it is drawn, not only after a press.
-	if !strings.Contains(tabs, "on the dial\"") {
+	if !strings.Contains(tabs, `"hub.apps.n-apps-on-the-dial"`) || !strings.Contains(strings.Join(hubForms(t, "hub.apps.n-apps-on-the-dial"), "|"), " on the dial") {
 		t.Error("library rows no longer mark the containers the ledger says are installed")
 	}
 }
@@ -1412,7 +1423,7 @@ func TestThemesFaceNamesItsAppEvenWithOnlyOne(t *testing.T) {
 	if !strings.Contains(tabs, "apps.length === 1") {
 		t.Error("renderThemeTabs has no single-app branch")
 	}
-	if !strings.Contains(tabs, `" themes"`) {
+	if !strings.Contains(tabs, `} themes`) {
 		t.Error("the single-app tab does not say themes, so the pane wears no label")
 	}
 	// The single-app branch drew a BUTTON whose click re-read the list already on
@@ -1466,7 +1477,7 @@ func TestThemesFaceIsOneTabPerApp(t *testing.T) {
 	if strings.Contains(sc, "on_glass") {
 		t.Error("with no tab pressed the face opens on the app on the glass again, not the first tab")
 	}
-	if !strings.Contains(app, "scopeRow.wearing") || !strings.Contains(app, `" wears \""`) {
+	if !strings.Contains(app, "scopeRow.wearing") || !strings.Contains(app, ` wears \"`) {
 		t.Error("the Themes state line no longer says what the app in view wears")
 	}
 }
@@ -1694,7 +1705,7 @@ func TestImportPickersOfferOnlyTheirOwnFiles(t *testing.T) {
 func TestThemesFaceListsTheLibraryByEntry(t *testing.T) {
 	app := readAppJS(t)
 	load := blockOf(t, app, "async function loadThemes(ip)")
-	for _, want := range []string{`themeSection("On "`, `/api/library/entries?app=`} {
+	for _, want := range []string{`themeSection("On `, `/api/library/entries?app=`} {
 		if !strings.Contains(load, want) {
 			t.Errorf("loadThemes has no %s", want)
 		}
@@ -1704,7 +1715,7 @@ func TestThemesFaceListsTheLibraryByEntry(t *testing.T) {
 	}
 	rows := blockOf(t, app, "function themeLibraryRows")
 	for _, want := range []string{`themeSection("In the hub library"`, `"Rebake all (`, `{ rebake: true }`, `{ entry: e.name }`,
-		`"Discard changes"`, `forget(e, "draft"`, `forget(e, "all"`, `"needs a rebake"`, "\"theme \\u00b7 unsent changes\"", `"made with "`, `tag("draft"`} {
+		`"Discard changes"`, `forget(e, "draft"`, `forget(e, "all"`, `"needs a rebake"`, "\"theme · unsent changes\"", `"made with `, `tag("draft"`} {
 		if !strings.Contains(rows, want) {
 			t.Errorf("the library rows have no %s", want)
 		}
@@ -1841,7 +1852,7 @@ func TestEditorFrameCrossesItsOwnOrigin(t *testing.T) {
 	}
 	// An open that never got an address says so in the pane rather than spinning forever,
 	refused := blockOf(t, app, "function editorOpenRefused(")
-	if !strings.Contains(refused, `"The editor could not be opened: "`) || !strings.Contains(refused, `pane.classList.remove("loading")`) {
+	if !strings.Contains(refused, `"The editor could not be opened: {e}"`) || !strings.Contains(refused, `pane.classList.remove("loading")`) {
 		t.Error("a failed open leaves the veil standing or says nothing about why")
 	}
 }

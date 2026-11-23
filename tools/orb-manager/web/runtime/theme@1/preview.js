@@ -17,6 +17,8 @@
 (function (root) {
   'use strict';
   var OrbTheme = root.OrbTheme = root.OrbTheme || {};
+  /* the kit's words (clock-bench-phase1-design §4.2), from ui@1/words.js, which loads first*/
+  var Wd = function (key, vars) { var S = root.OrbStudio; return S && S.words ? S.words('kit')(key, vars) : '\u2039' + key + '\u203a'; };
   var W = 466;
 
   /* ---- the screen. A page cannot measure its own monitor: it knows css px, and a css
@@ -88,10 +90,10 @@
    * stops growing and the frame scrolls through it: every layer is drawn at 466 px, so a
    * bigger view enlarges the artwork without inventing detail. */
   OrbTheme.VIEWS = [
-    ['fit', 'Fit', 'The whole face as large as the stage holds it.'],
-    ['full', '1:1', 'The artwork at its own 466 px: one canvas pixel per screen pixel.'],
-    ['true', 'True size', 'The face at the size the panel really is: the only preview that tells you how print will read. Calibrate this screen once.'],
-    ['zoom', 'Magnify', 'Scroll a bigger frame through the stage to inspect the print. The layers are drawn at 466 px, so this enlarges them; it does not add detail.'],
+    ['fit', Wd('preview.fit'), Wd('preview.the-whole-face-as-large-as-the-stage')],
+    ['full', '1:1', Wd('preview.the-artwork-at-its-own-466-px-one')],
+    ['true', Wd('preview.true-size'), Wd('preview.the-face-at-the-size-the-panel')],
+    ['zoom', Wd('preview.magnify'), Wd('preview.scroll-a-bigger-frame-through-the')],
   ];
   OrbTheme.ZOOMS = [1.5, 2, 3, 4];
   OrbTheme.viewK = function (s) {
@@ -110,22 +112,15 @@
     for (var i = 0; i <= mm; i++) ticks.push({ left: (i / mm) * 100, h: i % 10 === 0 ? 14 : i % 5 === 0 ? 10 : 6, op: i % 5 === 0 ? '0.9' : '0.45', lab: i % 10 === 0 ? String(i) : '' });
     return {
       k: k, css: css, win: zoomed ? W : css, zoomed: zoomed, ring: ring, flow: zoomed ? 'auto' : 'hidden', inch: inch,
-      tag: v === 'fit' ? 'Fit · ' + k.toFixed(2) + '×' : v === 'full' ? '1:1 · 466 px' : v === 'true' ? 'True size · ' + inch.toFixed(2) + ' in' : k + '× · scroll to pan',
+      tag: (v === 'fit' ? Wd('preview.fit-value', { value: k.toFixed(2) }) : (v === 'full' ? Wd('preview.1-1-466-px') : (v === 'true' ? Wd('preview.true-size-value-in', { value: inch.toFixed(2) }) : Wd('preview.k-scroll-to-pan', { k: k })))),
       // the ruler belongs to true size only: the others magnify the artwork, and a physical
       // claim drawn there would be a claim about the zoom, not the orb
       showRuler: v === 'true', rulerPx: screen.rulerPx(cal), rulerMm: mm, rulerTicks: ticks, card: screen.cardCss(cal),
-      calText: cal.toFixed(3) + '× · ' + Math.round(screen.PANEL.cssInch * cal) + ' css px per screen in',
-      text: (v === 'fit'
-        ? 'Fitted to the stage: ' + k.toFixed(2) + '× the artwork, ' + inch.toFixed(2) + ' in across on this screen'
-        : v === 'full'
-        ? 'Shown at the artwork’s own scale: ' + inch.toFixed(2) + ' in across on this screen, ' + (inch / screen.PANEL.inch).toFixed(1) + '× the 1.75 in panel'
-        : v === 'zoom'
-          ? 'Magnified ' + k.toFixed(2) + '× — the frame is drawn at 466 px, so this enlarges it without adding detail'
-          : s.calibrated
-            ? 'True size: ' + inch.toFixed(2) + ' in on this screen, the 1.75 in panel at ' + mmPanel + ' mm'
+      calText: Wd('preview.value-cssinch-css-px-per-screen-in', { value: cal.toFixed(3), cssinch: Math.round(screen.PANEL.cssInch * cal) }),
+      text: (v === 'fit' ? Wd('preview.fitted-to-the-stage-value-the', { value: k.toFixed(2), valuex: inch.toFixed(2), valuey: screen.MM_PER_PX.toFixed(4) }) : (v === 'full' ? Wd('preview.shown-at-the-artwork-s-own-scale', { value: inch.toFixed(2), valuex: (inch / screen.PANEL.inch).toFixed(1), valuey: screen.MM_PER_PX.toFixed(4) }) : (v === 'zoom' ? Wd('preview.magnified-value-the-frame-is-drawn', { value: k.toFixed(2), valuex: screen.MM_PER_PX.toFixed(4) }) : s.calibrated
+            ? Wd('preview.true-size-calibrated', { inch: inch.toFixed(2), panel: mmPanel, mm: screen.MM_PER_PX.toFixed(4) })
             // uncalibrated, 168 px is only an assumption: say so, and point at the fix
-            : 'True size drawn at the 96 px/in standard, so the 1.75 in panel is ' + inch.toFixed(2) + ' in on this screen — on a denser monitor that is smaller than the orb; match the ruler or a bank card once and it is exact')
-        + ' · 1 px = ' + screen.MM_PER_PX.toFixed(4) + ' mm on the glass',
+            : Wd('preview.true-size-uncalibrated', { inch: inch.toFixed(2), mm: screen.MM_PER_PX.toFixed(4) })))),
     };
   };
 
@@ -156,9 +151,9 @@
     return true;
   };
   OrbTheme.RENDERS = [
-    ['design', 'Design', 'The artwork as the editor draws it: 8 bits a channel, smooth blending.'],
-    ['panel', 'Panel', 'RGB565, what the orb will show: the plate as the bake stores it (RGB565, dithered), the moving rows and the glass blended the way the device blends them. Banding and the slight darkening the glass adds show here.'],
-    ['compare', 'Split', 'Panel on the left of the split, Design on the right. Move the split with the slider.'],
+    ['design', Wd('preview.design'), Wd('preview.the-artwork-as-the-editor-draws-it-8')],
+    ['panel', Wd('preview.panel'), Wd('preview.rgb565-what-the-orb-will-show-the')],
+    ['compare', Wd('preview.split'), Wd('preview.panel-on-the-left-of-the-split')],
   ];
 
   /* ---- the frame clock. fps() is read at each start, so an editor that re-prices its

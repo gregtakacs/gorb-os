@@ -121,7 +121,7 @@ check-editor:
 	@# the bake as the orb shows it, against the editor's own picture: the hosted editor bakes
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
-	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js
+	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js --scramble
 	@# the clock's formatter written down: the vectors tools/host_clock_text_test.py holds the app to
 	cd apps/clock/editor/_selftest && $(NODE) make_text_vectors.js --check
 	@# the orb bench steps' designs (docs/specs/clock-text-design.md, clock-bench-prototypes.md)
@@ -135,6 +135,13 @@ check-editor:
 	$(PYTHON) tools/host_disc_test.py
 	@# the hub's map tool (maps@1) against tools/orbmap.py's bytes and orb_map_raster.c's pixels
 	$(PYTHON) tools/host_orbmap_js_test.py
+	@# the data files (words, templates, depth) are data: the strict shape, the keys, the limits,
+	@# and every hostile fixture refused for its reason (clock-bench-phase1-design §4.5)
+	$(NODE) tools/orb-manager/web/runtime/_selftest/data-lint.js
+	@# the words moved into files without changing a word: every text the kit's and the clock's
+	@# suites drew before the move (captured at 8ce86ca9's code) is drawn identically now
+	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check kit-text-before.json
+	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check $(CURDIR)/apps/clock/editor/_selftest/clock-text-before.json
 	@# the studio kit's own suite, node alone: the SVG rules' byte half, since node has no XML parser
 	cd tools/orb-manager/web/runtime/_selftest && $(NODE) headless-studio.test.js
 	@# and the same rules' full answer sheet, the shared vectors file, in a headless Chromium
@@ -174,6 +181,9 @@ check-pictures:
 check-web: web
 	$(MAKE) check-pictures
 	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
+	@# Orb Manager's own words moved into web/words.en.js without changing a word: every text the
+	@# hub's page drew live before the move (captured at 8ce86ca9's code) is drawn identically now
+	$(NODE) tools/orb-manager/web/runtime/_selftest/hub-text-live.js --check tools/orb-manager/web/runtime/_selftest/hub-text-before.json
 	@tmp=$$(mktemp -d); \
 	  tar -xzf "$$(ls tools/orb-manager/bin/web/orb-web-*.tar.gz | head -1)" -C "$$tmp"; \
 	  root=$$(find "$$tmp" -mindepth 1 -maxdepth 1 -type d | head -1); \

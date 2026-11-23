@@ -233,7 +233,7 @@ if(b instanceof ArrayBuffer)b=new Uint8Array(b);
 if(!(b instanceof Uint8Array)){out.bake='the editor’s bake returned nothing';return;}
 out.bake=b.length;
 return post('/__runner/bake?i='+i,b,'application/octet-stream');
-},function(e){out.bake=msg(e);});
+},function(e){out.bake=msg(e);var ws=window.OrbStudio&&window.OrbStudio.words;out.bakeKey=(e&&e.code)||(ws&&ws.keyOf?ws.keyOf(out.bake):'')||'';});
  });
  });
  }).then(null,function(e){out.ok=false;out.why=(e&&e.refuse)?e.refuse:('threw: '+msg(e));})
@@ -418,7 +418,7 @@ function verdict(d) {
       : 'no answer from the editor before the timeout';
     return v;
   }
-  v.from = r.from; v.to = r.to; v.appVersion = r.appVersion; v.stable = !!r.stable; v.bake = r.bake;
+  v.from = r.from; v.to = r.to; v.appVersion = r.appVersion; v.stable = !!r.stable; v.bake = r.bake; v.bakeKey = r.bakeKey || '';
   if (!r.ok) { v.why = r.why; return v; }
   if (!r.stable) { v.why = 'opened, but a second open and save changed it'; return v; }
   if (SCHEMA !== null && r.to !== null && r.to !== SCHEMA) {

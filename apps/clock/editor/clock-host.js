@@ -17,6 +17,9 @@
   'use strict';
   var R = root.React, h = R.createElement, S = root.OrbStudio;
   var E = function () { return root.WatchEngine; };
+  // the clock's words (clock-words.en.js, §4.2) and its refusals as codes, their message the English
+  var CW = S && S.words ? S.words('clock') : function (k) { return '\u2039' + k + '\u203a'; };
+  var clockRefusal = function (code, vars, message) { return S && S.refusal ? S.refusal(code, vars, message) : Object.assign(new Error(message), { code: code, vars: vars || {} }); };
   var cx = function () { return Array.prototype.filter.call(arguments, Boolean).join(' '); };
   var list = function (a) { return Array.isArray(a) ? a : []; };
 
@@ -257,8 +260,8 @@
     var Rv = useCtl(c); R.useEffect(afterDraw);
     var L = ctl.studioVals(Rv).studioLayers || {};
     return h(S.Layers, L,
-      h('button', { className: cx('wc-switch', Rv.mechCls), onClick: Rv.toggleMech, title: 'Mechanical: warn when the stack could not be built as a real movement (R8). Warnings never block a move or a bake.' },
-        h('i', null), 'Mechanical'),
+      h('button', { className: cx('wc-switch', Rv.mechCls), onClick: Rv.toggleMech, title: CW('clock.mechanical-warn-when-the-stack-could') },
+        h('i', null), CW('clock.mechanical')),
       h('span', { className: 'wc-warn' }, Rv.warnCount));
   }
   function Stage(c) {
@@ -273,9 +276,9 @@
       h('div', { className: 'ui-mono ui-mut' }, Rv.metaLabel),
       h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' } },
         h('span', { className: 'ui-mono', style: { minWidth: '110px' } }, Rv.frameLabel),
-        h('button', { onClick: Rv.prev, title: 'Previous bank frame' }, '←'),
-        h('button', { onClick: Rv.next, title: 'Next bank frame' }, '→'),
-        h('button', { onClick: Rv.toggleSlow, title: 'Play at a fifth of the pace' }, Rv.slowLabel)),
+        h('button', { onClick: Rv.prev, title: CW('clock.previous-bank-frame') }, '←'),
+        h('button', { onClick: Rv.next, title: CW('clock.next-bank-frame') }, '→'),
+        h('button', { onClick: Rv.toggleSlow, title: CW('clock.play-at-a-fifth-of-the-pace') }, Rv.slowLabel)),
       h('div', { className: 'ui-mono ui-mut', style: { fontSize: '11px', textAlign: 'center' } }, Rv.seamText));
   }
   function Tool(c) {
@@ -284,10 +287,10 @@
     return h(R.Fragment, null,
       T.play ? h('button', { className: 'st-play', onClick: T.play.on, title: T.play.label }, T.play.icon) : null,
       seg(T.time),
-      T.render ? h('span', { className: 'ui-mut st-lab' }, 'Render') : null, seg(T.render),
-      T.wipe ? h('input', { type: 'range', min: 0, max: 466, step: 1, value: T.wipe.value, onChange: T.wipe.on, title: 'Where the split sits', style: { width: '120px' } }) : null,
-      h('button', { className: cx('ui-ghost', g.cls), onClick: Rv.pickGuide, title: (g.label || 'Guide') + ': the alignment guide. Auto shows it while a dial or hand is selected and during a drag; press to cycle on, off, auto' }, '⌖'),
-      h('button', { className: cx('ui-ghost', Rv.diagCls), onClick: Rv.toggleDiag, title: 'Diagnostics: frame stepping, the seam check and the bank' }, '⌗'));
+      T.render ? h('span', { className: 'ui-mut st-lab' }, CW('clock.render')) : null, seg(T.render),
+      T.wipe ? h('input', { type: 'range', min: 0, max: 466, step: 1, value: T.wipe.value, onChange: T.wipe.on, title: CW('clock.where-the-split-sits'), style: { width: '120px' } }) : null,
+      h('button', { className: cx('ui-ghost', g.cls), onClick: Rv.pickGuide, title: CW('clock.label-the-alignment-guide-auto-shows', { label: g.label || CW('clock.guide') }) }, '⌖'),
+      h('button', { className: cx('ui-ghost', Rv.diagCls), onClick: Rv.toggleDiag, title: CW('clock.diagnostics-frame-stepping-the-seam') }, '⌗'));
   }
   function tiles(opts, sz) {
     return h('div', { className: 'wc-tiles' }, list(opts).map(function (t, i) {
@@ -303,7 +306,7 @@
         h('div', { className: 'ui-label' }, Rv.inspKind),
         h('div', { className: 'wc-ititle' }, h('span', null, Rv.inspTitle),
           h('span', { className: 'wc-iacts' },
-            Rv.hasTabReset ? h('button', { className: 'ui-ghost wc-sm', onClick: Rv.tabReset, title: Rv.tabResetLabel }, 'Reset') : null,
+            Rv.hasTabReset ? h('button', { className: 'ui-ghost wc-sm', onClick: Rv.tabReset, title: Rv.tabResetLabel }, CW('clock.reset')) : null,
             Rv.hasSelAny ? h('button', { className: 'ui-ghost wc-sm', onClick: Rv.clearSel, title: Rv.clearLabel, style: { opacity: Rv.clearOp } }, '✕') : null)),
         Rv.hasSubs ? h('div', { className: 'ui-seg wc-subs' }, list(Rv.subOpts).map(function (t, i) { return h('button', { key: i, className: t.cls, onClick: t.pick }, t.label); })) : null),
       h('div', { className: 'wc-ibody', ref: ctl.paneRef },
@@ -311,31 +314,31 @@
           return h('button', { key: i, className: 'wc-card', onClick: t.pick, title: t.blurb, style: { background: t.bg, borderColor: t.bd, color: t.fg } }, h('b', null, t.name), h('span', null, t.short));
         })) : null,
         Rv.isComps && Rv.noSel ? h(R.Fragment, null,
-          h('div', { className: 'wc-hint', style: { paddingTop: '8px' } }, 'Select a part on the dial or in Layers, or add one:'),
+          h('div', { className: 'wc-hint', style: { paddingTop: '8px' } }, CW('clock.select-a-part-on-the-dial-or-in')),
           h('div', { className: 'wc-cards' }, list(Rv.catOpts).map(function (a, i) {
             return h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label), h('span', null, a.blurb));
           }))) : null,
-        Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, 'Case'), tiles(Rv.caseOpts, 112),
-          h('div', { className: 'wc-sec', 'data-a': 'case-glass' }, 'Glass'), tiles(Rv.glassOpts, 112)) : null,
+        Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112),
+          h('div', { className: 'wc-sec', 'data-a': 'case-glass' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,
         Rv.handGrid ? h(R.Fragment, null,
-          h('div', { className: 'wc-sec first', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, 'Default style',
-            h('button', { className: 'ui-ghost wc-sm', onClick: Rv.resetHands, title: 'Every hand back to the default style' }, 'Reset')),
+          h('div', { className: 'wc-sec first', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, CW('clock.default-style'),
+            h('button', { className: 'ui-ghost wc-sm', onClick: Rv.resetHands, title: CW('clock.every-hand-back-to-the-default-style') }, CW('clock.reset'))),
           tiles(Rv.handOpts, 104)) : null,
         h(S.Fields, F)),
-      Rv.hasDel ? h('div', { className: 'wc-ifoot' }, h('button', { className: 'ui-danger', onClick: Rv.delSel }, 'Remove ' + Rv.delLabel)) : null);
+      Rv.hasDel ? h('div', { className: 'wc-ifoot' }, h('button', { className: 'ui-danger', onClick: Rv.delSel }, CW('clock.remove-dellabel', { dellabel: Rv.delLabel }))) : null);
   }
 
   /* ---- what the host asks of the clock ---- */
   var presets = function () { return root.WatchEngine ? Object.keys(root.WatchEngine.PRESETS) : []; };
   var app = {
-    slug: 'clock', title: 'Clock', schema: 3,
+    slug: 'clock', title: CW('clock.clock'), schema: 3,
     // the very functions the class's own session walks (clock-logic.js): the hub's editor and an
     // .orbdesign opened in the clock agree on what each step means (L0's sound files; hand-gen's
     // identity step, schema 3 holding the hands' own colour, outline and shape; schema 3 stays
     // open until this round is in, see clock-logic.js above DESIGN_MIGRATE)
     migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen },
-    check: function (d) { return d && d.design && Array.isArray(d.design.comps) && root.WatchEngine && (d.scratch || root.WatchEngine.template(d.dial)) ? null : 'that design has no watch in it'; },
-    blank: { note: 'Nothing yet: no dial, hands, case or glass', make: scratchSnap },
+    check: function (d) { return d && d.design && Array.isArray(d.design.comps) && root.WatchEngine && (d.scratch || root.WatchEngine.template(d.dial)) ? null : CW('clock.that-design-has-no-watch-in-it'); },
+    blank: { note: CW('clock.nothing-yet-no-dial-hands-case-or'), make: scratchSnap },
     get templates() {
       return presets().map(function (id) {
         var P = root.WatchEngine.template(id);
@@ -344,7 +347,7 @@
     },
     start: 'skeleton',
     picture: async function (d, px) { if (!ctl || !ctl.ready) await new Promise(function (r) { setTimeout(r, 300); }); return pictureOf(d, px); },
-    steps: [['movement', 'Movement'], ['dial', 'Dial'], ['parts', 'Parts'], ['finish', 'Finish']],
+    steps: [['movement', CW('clock.movement')], ['dial', CW('layer.dial')], ['parts', CW('clock.parts')], ['finish', CW('clock.finish')]],
     adopt: adopt,
     // the clock's files: designContent's own shape, both ways
     toDoc: async function (d, withArt) {
@@ -393,17 +396,18 @@
           var n = (ctl.gt || []).filter(Boolean).length, of = ctl.B || 0;
           if (n !== seen) { seen = n; moved = Date.now(); }
           if (Date.now() - t0 > root.ClockHost.SAY_AFTER_MS) {
-            var line = 'Waiting for the movement to finish drawing (' + n + ' of ' + of + ' frames) \u2014 keep this window in front';
+            var line = CW('clock.waiting-for-the-movement-to-finish', { n: n, of: of });
             if (line !== told) { told = line; say(line); }
           }
           if (Date.now() - moved > root.ClockHost.STALL_MS)
-            throw new Error('the movement stopped drawing at ' + n + ' of ' + of + ' frames \u2014 if this window is hidden or minimised, bring it to the front and press again');
+            throw clockRefusal('clock.the-movement-stopped-drawing-at-n-of', { n: n, of: of }, 'the movement stopped drawing at ' + n + ' of ' + of + ' frames \u2014 if this window is hidden or minimised, bring it to the front and press again');
           await new Promise(function (r) { setTimeout(r, 250); });
         }
         ctl._quietBake = true; ctl._quietLast = ''; ctl._bakedBytes = null;
         try { await ctl._export3Body({ send: 'bytes' }); } finally { ctl._quietBake = false; }
         var bytes = ctl._bakedBytes; ctl._bakedBytes = null;
-        if (!bytes) throw new Error(String(ctl._quietLast || 'the bake did not finish').replace(/^Not baked: /, ''));
+        // the class's own refusal line, already in words, carried as the refusal's sentence
+        if (!bytes) { var said = String(ctl._quietLast || CW('clock.the-bake-did-not-finish')).replace(/^Not baked: /, ''); throw clockRefusal('clock.bake-refused', { why: said }, said); }
         return { bytes: bytes };
       } finally { clearInterval(pump); }
     },

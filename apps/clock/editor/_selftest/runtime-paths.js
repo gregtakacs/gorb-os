@@ -15,4 +15,6 @@ module.exports = {
   PREVIEW: path.join(RUNTIME, 'theme@1', 'preview.js'),
   MEASURE: path.join(RUNTIME, 'theme@1', 'measure.js'),
   STUDIO: path.join(RUNTIME, 'studio@1', 'studio.js'),
+  WORDS: path.join(RUNTIME, 'ui@1', 'words.js'),
+  KIT_WORDS: path.join(RUNTIME, 'studio@1', 'words.en.js'),
 };

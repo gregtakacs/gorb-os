@@ -11,9 +11,9 @@
     },
     {
       "slug": "gallery",
-      "version": "v1.0.0",
-      "sha256": "5faabf101603b10c1a515d4752d7c1d2659b2a874831d77a95b88820dd809b5a",
-      "source": "gregtakacs/orb-apps gallery-v1.0.0 (dc983ad)",
+      "version": "v1.9.0",
+      "sha256": "b2bc52984623c481bd1e55165e380030c66faafa69f839c773903b5d0447fbb6",
+      "source": "gregtakacs/orb-apps gallery-v1.9.0 (44858cf)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     },

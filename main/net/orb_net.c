@@ -5651,6 +5651,23 @@ static esp_err_t h_wifi_ap(httpd_req_t *req)
 
 static bool s_ota_busy;   /* one upload at a time; httpd has 3 slots */
 
+/* The 413 an image larger than the spare slot hears, before a byte is staged. `error` and
+ * `max` are what every firmware since v1.2 answers (Orb Manager reads them from an older
+ * orb); `size` and the sentence are Layout E's (docs/specs/layout-e-design.md §4b): a
+ * partition table never arrives over the air, so an orb cabled before v1.9.0 keeps 2.75 MB
+ * slots until one cable install gives it 3.5 MB ones. The sentence carries no client bytes.
+ * Pure (snprintf only): host_confirm_test.py compiles it on its own and parses the JSON. */
+#define OTA_TOO_LARGE_BYTES 384
+static void ota_too_large_body(char *out, size_t cap, uint32_t size, uint32_t max)
+{
+    snprintf(out, cap,
+             "{\"error\":\"too large\",\"max\":%u,\"size\":%u,\"detail\":\"this firmware is %u bytes "
+             "and this orb's update slot holds %u. An orb set up before v1.9.0 has the smaller "
+             "slots: install this firmware once over the USB cable (Orb Manager's cable install, "
+             "or the setup page), and its Wi-Fi, pairings, apps and themes stay\"}",
+             (unsigned)max, (unsigned)size, (unsigned)size, (unsigned)max);
+}
+
 static esp_err_t ota_reject(httpd_req_t *req, esp_ota_handle_t *h,
                             const char *status, const char *msg, esp_err_t logged)
 {
@@ -5814,8 +5831,10 @@ static esp_err_t h_ota_body(httpd_req_t *req)
                           "next update slot is the running one", ESP_OK);
     }
     if ((size_t)clen > target->size) {
-        static char m[96];
-        snprintf(m, sizeof(m), "{\"error\":\"too large\",\"max\":%u}", (unsigned)target->size);
+        EXT_RAM_BSS_ATTR static char m[OTA_TOO_LARGE_BYTES];   /* PSRAM: internal RAM is the board's cliff */
+        ota_too_large_body(m, sizeof m, (uint32_t)clen, (uint32_t)target->size);
+        ESP_LOGE(TAG, "ota: %d B refused, the spare slot %s holds %u B",
+                 clen, target->label, (unsigned)target->size);
         httpd_resp_set_status(req, "413 Payload Too Large");
         return httpd_resp_sendstr(req, m);
     }

@@ -31,8 +31,9 @@
 #define ORB_POOL_PAGE        0x10000u                      /* the MMU page: an entry's unit */
 #define ORB_POOL_FIRST       0x0u                          /* the one slot is entry 0 */
 /* The pool is the `assets` partition as the device's own table sizes it, so one image runs
- * on both layouts: 8 MB (127 pages, an orb only ever updated over Wi-Fi keeps its table)
- * and 9.5 MB (151 pages, partitions.csv since 2026-11-09). The tables are its last two
+ * on every layout: 8 MB (127 pages: Layouts C and E, partitions.csv since 2026-11-23) and
+ * 9.5 MB (151 pages: Layout D, 2026-11-09 to 11-23, which an orb only ever updated over
+ * Wi-Fi since then keeps, because OTA cannot rewrite its table). The tables are its last two
  * sectors and the pages everything before them. A table of another page count is not this
  * pool's: it is refused, and the pool starts empty. */
 #define ORB_POOL_PAGES_MAX   160u                          /* the arrays' bound: a 10 MB partition */

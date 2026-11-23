@@ -171,6 +171,10 @@ type device struct {
 	// here would be a second thing to trust, and the point of this door is what
 	// the hub does with an orb that said no.
 	RefuseSignature string
+	// SlotBytes is the spare app slot's size, 0 for no limit: an upload whose
+	// Content-Length is over it hears the firmware's 413 before a byte is read
+	// (h_ota_body; Layout D's orbs have 0x2C0000, Layout E's 0x380000).
+	SlotBytes int64
 	// DevMode is orb_sigstore_devmode(): what this boot enforces, reported in
 	// both status frames as dev_mode. Nothing on the LAN can set it — the knob's
 	// DEVELOPER row owns that (k1-4) — so it is a fixture field here, and it
@@ -1015,6 +1019,18 @@ func (o *Orb) serveOTA(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 411, `{"error":"Content-Length required"}`)
 		return
 	}
+	o.mu.Lock()
+	slot := o.deviceLocked().SlotBytes
+	o.mu.Unlock()
+	if slot > 0 && r.ContentLength > slot {
+		// The firmware's 413, byte for byte the shape ota_too_large_body() builds.
+		writeJSON(w, 413, fmt.Sprintf(`{"error":"too large","max":%d,"size":%d,"detail":"this firmware is %d bytes `+
+			`and this orb's update slot holds %d. An orb set up before v1.9.0 has the smaller `+
+			`slots: install this firmware once over the USB cable (Orb Manager's cable install, `+
+			`or the setup page), and its Wi-Fi, pairings, apps and themes stay"}`,
+			slot, r.ContentLength, r.ContentLength, slot))
+		return
+	}
 	blob, err := io.ReadAll(io.LimitReader(r.Body, r.ContentLength+1))
 	if err != nil || int64(len(blob)) != r.ContentLength {
 		writeJSON(w, 400, `{"error":"upload aborted by client"}`)
@@ -1160,6 +1176,13 @@ func (o *Orb) SetOTANextFW(fw string) { o.mu.Lock(); o.deviceLocked().OTANextFW 
 func (o *Orb) SetKnobAnswer(answer string) {
 	o.mu.Lock()
 	o.deviceLocked().KnobAnswer = answer
+	o.mu.Unlock()
+}
+
+// SetSlotBytes sets the spare app slot's size the OTA door checks (0: no limit).
+func (o *Orb) SetSlotBytes(n int64) {
+	o.mu.Lock()
+	o.deviceLocked().SlotBytes = n
 	o.mu.Unlock()
 }
 

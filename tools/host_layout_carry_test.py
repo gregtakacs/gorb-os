@@ -7,7 +7,9 @@
 The carry moves the owner's Wi-Fi credentials across the Layout B -> C table change,
 and a wrong answer either strands a board off the LAN or resurrects credentials a
 RESET ALL wiped. The shipped file is compiled as is against a 16 MB in-memory flash
-with Layout C's `assets` and `storage` rows; the esp_partition_* leaves read and
+with Layout C's `assets` and `storage` rows, which are Layout E's (partitions.csv
+since 2026-11-23; Layout D's `assets` also holds 0xD60000, so the carry reads the same
+bytes on both); the esp_partition_* leaves read and
 write that array, and the NVS it must recognise is made by IDF's own
 nvs_partition_gen.py, so "is this NVS" is measured against the real format rather
 than against bytes this suite typed.

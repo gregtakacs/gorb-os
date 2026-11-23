@@ -20,6 +20,11 @@
        chrome --headless=new --disable-gpu --no-sandbox --virtual-time-budget=180000 \
          --dump-dom 'file://<win-path>/_selftest/bake3-test.html'
 -->
+<!-- the words (clock-bench-phase1-design §4.2): every sentence the engine, the logic and the kit
+     say is a key; without these the page reads ‹keys› and a check on a sentence fails -->
+<script src="../words.js"></script>
+<script src="../words.en.js"></script>
+<script src="../clock-words.en.js"></script>
 <script src="../dial-renderer.js"></script>
 <script src="../watch-engine.js"></script>
 <script>window.React = { createRef: () => ({ current: null }) };</script>

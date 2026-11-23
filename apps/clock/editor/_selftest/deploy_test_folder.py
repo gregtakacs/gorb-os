@@ -28,7 +28,10 @@ RUNTIME = os.path.join(ED, "..", "..", "..", "tools", "orb-manager", "web", "run
 # ../watch-engine.js, so the folder depth is part of the contract. (source, name):
 # the app's own files from here, the runtime's from the hub.
 APP_FILES = [(os.path.join(ED, f), f) for f in
-             ("clock-logic.js", "dial-renderer.js", "watch-engine.js", "sound-engine.js", "stack.js")] + [
+             ("clock-words.en.js", "clock-logic.js", "dial-renderer.js", "watch-engine.js", "sound-engine.js",
+              "stack.js")] + [
+             (os.path.join(RUNTIME, "ui@1", "words.js"), "words.js"),
+             (os.path.join(RUNTIME, "studio@1", "words.en.js"), "words.en.js"),
              (os.path.join(RUNTIME, "support@1", "support.js"), "support.js"),
              (os.path.join(RUNTIME, "baker@1", "orbtheme-baker.js"), "orbtheme-baker.js"),
              (os.path.join(RUNTIME, "ui@1", "ui.css"), "ui.css"),

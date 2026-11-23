@@ -529,13 +529,14 @@ static void set_step(int x, int n)
     s_step_x = x;
 }
 
-/* One app: false when the run stops (it failed, or the session ended). */
+/* One app. Its result rides one report with what comes next — the next step, or at the run's
+ * end (a failure included) step null and the new holds — so a run of n apps costs the site's
+ * per-orb bucket 2n + 1 calls, not 3n + 2. False when the run stops (it failed, or the session
+ * ended). */
 static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
 {
-    const orb_studio_report_t st = { .has_step = true, .step_x = x, .step_n = n };
     set_step(x, n);
     input_router_page_activity(NULL, false);       /* the carousel and the idle app hold still */
-    if (report(&st) != ORB_STUDIO_V_ANSWER) return false;
     char path[sizeof P_APP + ORB_STUDIO_ID_MAX];
     snprintf(path, sizeof path, "%s%s", P_APP, a->id);
     const char *why = NULL;
@@ -571,8 +572,14 @@ static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
             }
         }
     }
+    const bool last = !ok || x == n;
+    orb_studio_holds_t h = { 0 };
+    if (last) holds_of(&h, true);
+    else set_step(x + 1, n);
     const orb_studio_report_t res = { .app_slug = a->slug, .app_version = a->version, .app_ok = ok,
-                                      .app_sentence = why };
+                                      .app_sentence = why, .has_step = true,
+                                      .step_x = last ? 0 : x + 1, .step_n = last ? 0 : n,
+                                      .holds = last && h.n_themes >= 0 ? &h : NULL };
     if (ok) ESP_LOGI(TAG, "update %d of %d: %s %s installed", x, n, a->slug, a->version);
     else ESP_LOGW(TAG, "update %d of %d: %s %s failed: %s", x, n, a->slug, a->version, why);
     if (report(&res) != ORB_STUDIO_V_ANSWER) return false;
@@ -592,17 +599,12 @@ static void run_update(void)
                                         .app_ok = false, .app_sentence = "not enough room on the card" };
         (void)report(&r);
     } else {
-        for (int i = 0; i < n; i++)
-            if (!update_app(&s_upd.a[i], i + 1, n)) break;
+        const orb_studio_report_t first = { .has_step = true, .step_x = 1, .step_n = n };
+        if (report(&first) == ORB_STUDIO_V_ANSWER)
+            for (int i = 0; i < n; i++)
+                if (!update_app(&s_upd.a[i], i + 1, n)) break;
     }
     set_step(0, 0);
-    if (session_on()) {
-        orb_studio_holds_t h;
-        holds_of(&h, true);
-        const orb_studio_report_t r = { .has_step = true, .step_n = 0,
-                                        .holds = h.n_themes >= 0 ? &h : NULL };
-        (void)report(&r);
-    }
     lock();
     orb_studio_sm_resume(&s_sm, now_us());
     unlock();
@@ -783,18 +785,26 @@ static void checkin(void)
         .heap_min_kb = (uint32_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
     };
     const int n = orb_studio_core_checkin_body(s_body, sizeof s_body, &hd, &t);
-    orb_studio_sm_init(&s_csm);
-    s_csm.state = ORB_STUDIO_POLLING;                 /* the failure run alone */
-    int v = ORB_STUDIO_V_END;
-    call_t c = { 0 };
-    for (int tries = 0; n >= 0 && tries < 4; tries++) {
-        c = call(h, ORB_HTTPS_POST, P_CHECKIN, s_body, n, NULL, NULL);
-        uint32_t wait = 0;
-        v = orb_studio_core_judge(&s_csm, c.ok, c.status, c.ra, esp_random(), &wait);
-        if (v != ORB_STUDIO_V_AGAIN) break;
-        vTaskDelay(pdMS_TO_TICKS(wait));
-        v = ORB_STUDIO_V_END;
+    /* One call. A wait the site asks for (429/503) or a transport failure moves the check-in
+     * that far on rather than holding the task, so a Studio Mode press is never queued behind
+     * it; the failure run (s_csm) lasts across those tries, and a third failure in a row gives
+     * the day up. */
+    if (s_csm.state == ORB_STUDIO_OFF) {
+        orb_studio_sm_init(&s_csm);
+        s_csm.state = ORB_STUDIO_POLLING;            /* the failure run alone */
     }
+    const call_t c = n < 0 ? (call_t){ 0 } : call(h, ORB_HTTPS_POST, P_CHECKIN, s_body, n, NULL, NULL);
+    uint32_t wait = 0;
+    const int v = n < 0 ? ORB_STUDIO_V_END
+                        : orb_studio_core_judge(&s_csm, c.ok, c.status, c.ra, esp_random(), &wait);
+    if (v == ORB_STUDIO_V_AGAIN) {
+        orb_https_free(h);
+        wipe(s_resp, sizeof s_resp);
+        wipe(&s_link, sizeof s_link);
+        s_checkin_at = now_us() + (int64_t)wait * 1000;
+        return;
+    }
+    orb_studio_sm_stop(&s_csm, ORB_STUDIO_END_NONE);
     orb_https_free(h);
     if (v == ORB_STUDIO_V_UNLINK) {
         unlink_now();

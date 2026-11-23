@@ -601,6 +601,13 @@ def core_checks(exe):
         ck("F7 report: an app step that failed says so with its sentence",
            b and json.loads(b[1]) == {"app": {"slug": "weather", "version": "v1.9.1", "ok": False,
                                               "sentence": "the signature did not check"}})
+        b = body("E", app_slug="weather", app_version="v1.9.1", app_ok=1, has_step=1, step_x=2, step_n=3)
+        ck("F7 report: a result rides with the next step, in §3.5's order",
+           b and list(json.loads(b[1])) == ["app", "step"] and json.loads(b[1])["step"] == {"x": 2, "n": 3})
+        b = body("E", app_slug="weather", app_version="v1.9.1", app_ok=0, app_sentence="no", has_step=1, step_n=0,
+                 holds_fw="v1.9.0", holds_free=5)
+        ck("F7 report: the run's last result clears the step and carries the holds",
+           b and list(json.loads(b[1])) == ["app", "step", "holds"] and json.loads(b[1])["step"] is None)
         b = body("E", has_step=1, step_x=2, step_n=5)
         ck("report: step x of n", b and json.loads(b[1]) == {"step": {"x": 2, "n": 5}})
         b = body("E", has_step=1, step_n=0)
@@ -811,6 +818,11 @@ def lint_checks(files):
        ua.find("orb_app_upload_end(") < ua.find("orb_app_install_post("))
     ck("F7 each result is reported with its sentence",
        ".app_ok = ok" in ua and ".app_sentence = why" in ua)
+    ck("F7 a failure is the run's last report: step null and the holds",
+       "const bool last = !ok || x == n;" in ua and ".step_x = last ? 0 : x + 1, .step_n = last ? 0 : n," in ua and
+       ".holds = last && h.n_themes >= 0 ? &h : NULL" in ua)
+    ck("F7 the first step is reported before the first fetch",
+       re.search(r"\.has_step = true, \.step_x = 1, \.step_n = n \};\s*if \(report\(&first\) == ORB_STUDIO_V_ANSWER\)", ru) is not None)
     ck("F7 the carousel holds still during the run", ua.count("input_router_page_activity(NULL, false);") >= 2)
     pr = fn_body(glue, "static void prompt(void)")
     ck("prompt: the knob's card asks; Not now reports declined; a timeout asks again later",
@@ -917,6 +929,7 @@ MUTANTS = [
     ("a damaged download kept", G, "        if (*why) { dl_cancel(d); return DL_DAMAGED; }", "        if (*why) { return DL_DAMAGED; }"),
     ("filed before the hash", G, "*why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);", "*why = NULL;"),
     ("401 does not unlink", G, "    s_pend_unlink = true;\n", ""),
+    ("a failed step leaves the step showing", G, "const bool last = !ok || x == n;", "const bool last = x == n;"),
     ("the run goes on past a failure", G, "if (!update_app(&s_upd.a[i], i + 1, n)) break;", "(void)update_app(&s_upd.a[i], i + 1, n);"),
     ("the check-in writes NVS on the PSRAM stack", G, "        s_pend_resets = true;                          /* counted from this check-in on */",
      "        nvs_put_u8(ST_KEY_RESETS, 0);"),

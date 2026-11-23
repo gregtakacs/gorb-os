@@ -10,7 +10,9 @@
 // A text written whole in the old page must be one of the built page's texts exactly; a piece of a
 // sentence the old code assembled with + must sit inside one of them (the entry that says the whole
 // sentence now, its {placeholders} where the code's values went). A text the move deliberately
-// changed is named in the list's "fixed" with its new form and the reason, and checked as that.
+// changed is named in the list's "fixed" with its new form and the reason, and checked as that; a
+// literal the old code joined to another through a variable (a table's cells said as one line) is
+// named in "joined" with the reason, and checked as a piece.
 //
 //   PY=python3 node orb-page-text.js --write <file>    capture (the pages before the move)
 //   PY=python3 node orb-page-text.js --check <file>    build the pages and compare
@@ -124,7 +126,7 @@ if (opt('--write')) {
     pages[name] = pageTexts(built(name)).filter((t) => { const k = t.whole + '\u0000' + t.text; if (seen.has(k)) return false; seen.add(k); return true; })
       .sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : a.whole - b.whole));
   }
-  fs.writeFileSync(opt('--write'), JSON.stringify({ pages, fixed: [] }, null, 0).replace(/\},\{/g, '},\n{') + '\n');
+  fs.writeFileSync(opt('--write'), JSON.stringify({ pages, fixed: [], joined: [] }, null, 0).replace(/\},\{/g, '},\n{') + '\n');
   console.log('wrote ' + Object.entries(pages).map(([n, l]) => n + ' ' + l.length).join(', ') + ' texts');
   process.exit(0);
 }
@@ -135,7 +137,13 @@ if (opt('--check')) {
   for (const name of Object.keys(PAGES)) {
     const have = pageTexts(built(name));
     const fixed = (want.fixed || []).filter((f) => f.page === name);
-    const list = want.pages[name].map((w) => { const f = fixed.find((x) => x.was === w.text); return f ? { text: f.now, whole: w.whole } : w; });
+    const joined = (want.joined || []).filter((f) => f.page === name);
+    const list = want.pages[name].map((w) => {
+      const f = fixed.find((x) => x.was === w.text);
+      if (f) return { text: f.now, whole: w.whole };
+      return joined.some((x) => x.text === w.text) ? { text: w.text, whole: false } : w;
+    });
+    joined.forEach((f) => { if (!want.pages[name].some((w) => w.text === f.text)) why.push(name + ': "joined" names ' + JSON.stringify(f.text) + ', which the list does not hold'); if (!f.why) why.push(name + ': the join of ' + JSON.stringify(f.text) + ' names no reason'); });
     fixed.forEach((f) => { if (!want.pages[name].some((w) => w.text === f.was)) why.push(name + ': "fixed" names ' + JSON.stringify(f.was) + ', which the list does not hold'); if (!f.why) why.push(name + ': the fix of ' + JSON.stringify(f.was) + ' names no reason'); });
     lost(list, have).forEach((w) => why.push(name + ': no longer shown' + (w.whole ? '' : ' (a piece of a sentence)') + ': ' + JSON.stringify(w.text)));
     n += list.length;

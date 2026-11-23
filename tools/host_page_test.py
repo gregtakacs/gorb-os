@@ -4483,7 +4483,7 @@ def lint_html_wiring(text):
           "w.location.replace(withLook(u))" in pb and "w.close()" in pb and "window.open(url" not in pb,
           'W-open-button: the button opens an empty window with no opener, then the signed open\'s URL')
     check("if (url) pageBox(p, url)" in text, "W-open-button: no page, no box")
-    check("window.open" not in oa and 'el("div", "row sub", "No settings to change here.")' in oa,
+    check("window.open" not in oa and 'el("div", "row sub", W("No settings to change here."))' in oa,
           "W-open-button: the settings fold opens nothing, and says so when it has nothing")
     return [checks - n0]
 

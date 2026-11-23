@@ -108,7 +108,8 @@ def main():
 
     # the unit keys are orb_units.c's, so a select can never post a key the orb refuses
     units = open(os.path.join(ROOT, "main", "net", "orb_units.c"), encoding="utf-8").read()
-    for key in re.findall(r'\["([a-z0-9]+)", "[^"]*"\]', js.split("var UNITS")[1].split("];")[0]):
+    # a choice's label is the unit's symbol, or its words (W("24-hour")) since words-all
+    for key in re.findall(r'\["([a-z0-9]+)", (?:"[^"]*"|W\("[^"]*"\))\]', js.split("var UNITS")[1].split("];")[0]):
         check('"%s"' % key in units, "unit key %r is not one of orb_units.c's" % key)
 
     # served
@@ -200,15 +201,15 @@ def main():
     check("var ph = holdsPhotos(app.slug);" in un and "if (gone && ph) { offerPhotoDelete(app, t, msg); return; }" in un
           and un.count("offerPhotoDelete(") == 1 and "/api/v1/images/delete" not in un,
           "only an app that held photos is offered the delete, once its row is gone")
-    check('" Its photos stay on the card, in images/" + app.slug + "."' in un,
+    check('Its photos stay on the card, in images/{slug}."' in un and "slug: app.slug" in un,
           "the uninstall question says where the photos stay")
     check("PHOTOS[a.slug] = String(a.caps || \"\").split(\", \").indexOf(\"photos\") >= 0;" in js
           and "function holdsPhotos(slug) { return PHOTOS[slug] === true; }" in js,
           "a photo app is one whose granted caps hold photos, read from /api/v1/apps")
-    check('"photos deleted"' in od and '"photos deleted, " + r.kept + " files stayed"' in od
-          and '"no photos to delete"' in od and '"the orb refused it: " + e.message' in od,
+    check('W("photos deleted")' in od and 'W("photos deleted, {n} files stayed", { n: r.kept })' in od
+          and 'W("no photos to delete")' in od and 'W("the orb refused it: {why}", { why: e.message })' in od,
           "the delete's four answers, each in the page's own words")
-    check('{ n: "Photos", c: "var(--good)", d: ["images"] }' in js,
+    check('{ n: W("Photos"), c: "var(--good)", d: ["images"] }' in js,
           "Storage counts the photo trees under images/")
     check('"gallery"' not in page and "'gallery'" not in page,
           "no app is named by slug in the page (§71 ruling 1)")
@@ -266,7 +267,7 @@ def main():
           "a form's commas go as they are: the orb does not read %2C, so a list never matched an app")
     check('id="arr"' in page and 'id="order"' in page and "slugs.sort(byDial)" in js,
           "the Apps fold arranges the order, and the theme panes follow it")
-    check('seg(["System", "Light", "Dark"]' in js and 'localStorage.removeItem("orblook")' in js,
+    check('seg([W("System"), W("Light"), W("Dark")]' in js and 'localStorage.removeItem("orblook")' in js,
           "the switch is System, Light, Dark, and System stores nothing")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)

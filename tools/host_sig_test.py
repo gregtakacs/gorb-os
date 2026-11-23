@@ -681,8 +681,19 @@ def keylist_cases(workdir):
     code, out = run(["--release-check", "--keys-dir", fresh])
     check("release-check passes real keys", code == 0, " ".join(out)[:120])
     shutil.rmtree(fresh)
+    # an empty release role, in a tree of its own: the repository's keys/ holds the real
+    # release key since v1.9.0, so it is not the empty case any more
+    empty = os.path.join(workdir, "empty")
+    for role in ("release", "app", "fleet"):
+        os.makedirs(os.path.join(empty, role), exist_ok=True)
+    code, out = run(["--release-check", "--keys-dir", empty])
+    check("release-check fails on an empty release role", code == 1, " ".join(out)[:120])
+    shutil.rmtree(empty)
+    # and the repository's own keys/ answers by what it holds: a release key, or a refusal
+    has_rel = any(n.endswith(".pem") for n in os.listdir(os.path.join(ROOT, "keys", "release")))
     code, out = run(["--release-check"])
-    check("release-check fails on empty keys/", code == 1, " ".join(out)[:120])
+    check("release-check on keys/ %s" % ("passes (it holds a release key)" if has_rel else "fails (no release key)"),
+          code == (0 if has_rel else 1), " ".join(out)[:120])
     code, out = run(["--release-check", "--keys-dir", TRUSTED])
     check("release-check fails on test keys", code == 1, " ".join(out)[:120])
 

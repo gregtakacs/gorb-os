@@ -23,10 +23,10 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -62,7 +62,7 @@ var pageLiveMembers = map[string]string{
 	"big.js":      "window.__big=1;/*" + strings.Repeat("x", 40000) + "*/",
 	"img/dot.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>`,
 	"app.js": `(function(){
-var r={script:true,violations:[],search:location.search,framed:window.parent!==window};
+var r={script:true,violations:[],search:location.search,hash:location.hash,framed:window.parent!==window};
 document.addEventListener("securitypolicyviolation",function(e){r.violations.push(e.violatedDirective+" "+e.blockedURI);});
 function st(p){return p.then(function(a){return a.status;},function(e){return "ERR "+e;});}
 window.addEventListener("load",function(){
@@ -84,6 +84,7 @@ type pageLiveReport struct {
 	Script     bool     `json:"script"`
 	Framed     bool     `json:"framed"`
 	Search     string   `json:"search"`
+	Hash       string   `json:"hash"`
 	CSS        string   `json:"css"`
 	Img        int      `json:"img"`
 	OrbPage    bool     `json:"orbPage"`
@@ -120,14 +121,31 @@ type pageLiveStatus struct {
 
 func (p *pageLiveStatus) WriteHeader(c int) { p.code = c; p.ResponseWriter.WriteHeader(c) }
 
-func TestHostedPageLiveInChromium(t *testing.T) {
+// pageFrameURLSource is app.js's own pageFrameURL, read out of the shipped file, so the
+// stand-in pane builds the frame's address with the code the real pane runs (owner B7: the
+// look rides as #look=, the way hosted pages read it).
+func pageFrameURLSource(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("web", "app.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\nfunction pageFrameURL\(.*?\n}\n`).Find(b)
+	if m == nil {
+		t.Fatal("web/app.js has no pageFrameURL: the pane's frame address is built elsewhere now")
+	}
+	return string(m)
+}
+
+// pageLiveOpen puts a real headless Chromium in front of a real editor listener and a stand-in
+// pane on the control origin, frames slug's page the way openThemePage does (pageFrameSrc's
+// address from app.js's pageFrameURL, wearing look) and waits for the page's first report
+// through its relay. flags go to Chromium as they are.
+func pageLiveOpen(t *testing.T, f *pageFake, slug, look string, flags ...string) []byte {
+	t.Helper()
 	chrome := pageLiveChrome()
 	if chrome == "" {
 		t.Skip("no Chromium on PATH (set $CHROME): the hosted page's live check needs one")
-	}
-	f := newPageFake(t)
-	for k, v := range pageLiveMembers {
-		f.member["pagefix/"+k] = []byte(v)
 	}
 	h := pageHubWith(t, f)
 
@@ -159,28 +177,28 @@ func TestHostedPageLiveInChromium(t *testing.T) {
 	})}
 	go func() { _ = edSrv.Serve(edLn) }()
 	t.Cleanup(func() { _ = edSrv.Close() })
-	// The stand-in pane: a document on the control origin framing the page, as app.js's
-	// openThemePage does (frame.src = origin + page_url + ?et=<token>&ui=<look>).
+	// The stand-in pane: a document on the control origin framing the page, its address
+	// made by app.js's pageFrameURL from the hub's origin, the page's path and the token.
+	args, _ := json.Marshal([]string{h.s.editorOrigin(slug), "/apps/" + h.ip + "/" + slug + "/", h.s.editorToken(slug), look})
+	paneDoc := `<!doctype html><title>pane</title><iframe style="width:800px;height:600px"></iframe><script>` +
+		pageFrameURLSource(t) + `var a=` + string(args) + `;document.querySelector("iframe").src=pageFrameURL(a[0],a[1],a[2],a[3]);</script>`
 	pane := http.NewServeMux()
 	pane.HandleFunc("/pane", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<!doctype html><title>pane</title><iframe style="width:800px;height:600px" src="%s"></iframe>`,
-			strings.ReplaceAll(r.URL.Query().Get("src"), `"`, "&quot;"))
+		_, _ = w.Write([]byte(paneDoc))
 	})
 	ctlSrv := &http.Server{Handler: pane}
 	go func() { _ = ctlSrv.Serve(ctlLn) }()
 	t.Cleanup(func() { _ = ctlSrv.Close() })
-
-	src := h.s.editorOrigin("pagefix") + "/apps/" + h.ip + "/pagefix/?et=" +
-		url.QueryEscape(h.s.editorToken("pagefix")) + "&ui=dark"
-	paneURL := fmt.Sprintf("http://127.0.0.1:%d/pane?src=%s", h.s.controlPort, url.QueryEscape(src))
+	paneURL := fmt.Sprintf("http://127.0.0.1:%d/pane", h.s.controlPort)
 
 	profile := t.TempDir()
-	cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+	cmdArgs := append([]string{"--headless=new", "--no-sandbox", "--disable-gpu",
 		"--disable-dev-shm-usage", "--disable-background-networking", "--disable-component-update",
 		"--no-first-run", "--disable-extensions", "--mute-audio",
 		"--host-resolver-rules=MAP *.localhost 127.0.0.1",
-		"--user-data-dir="+profile, paneURL)
+		"--user-data-dir=" + profile}, flags...)
+	cmd := exec.Command(chrome, append(cmdArgs, paneURL)...)
 	var chromeOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &chromeOut, &chromeOut
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -208,11 +226,23 @@ func TestHostedPageLiveInChromium(t *testing.T) {
 		t.Fatalf("the hosted page never reported through its relay in 45 s: the frame, its members "+
 			"or the relay failed.\nhub log:\n%s", hubLog.String())
 	}
+	if strings.Contains(string(raw), f.token) {
+		t.Errorf("the orb's page session reached the browser")
+	}
+	t.Logf("the page reported: %s", raw)
+	return raw
+}
+
+func TestHostedPageLiveInChromium(t *testing.T) {
+	f := newPageFake(t)
+	for k, v := range pageLiveMembers {
+		f.member["pagefix/"+k] = []byte(v)
+	}
+	raw := pageLiveOpen(t, f, "pagefix", "dark")
 	var rep pageLiveReport
 	if err := json.Unmarshal(raw, &rep); err != nil {
 		t.Fatalf("report %q: %v", raw, err)
 	}
-	t.Logf("the page reported: %s", raw)
 	if !rep.Script || !rep.Framed {
 		t.Errorf("the page's script did not run inside the pane's frame: %s", raw)
 	}
@@ -229,16 +259,84 @@ func TestHostedPageLiveInChromium(t *testing.T) {
 		t.Errorf("a 40 KB script, past the orb's page piece, did not load")
 	}
 	if fmt.Sprint(rep.Get) != "200" || fmt.Sprint(rep.Post) != "200" {
-		t.Errorf("the page's own routes through the relay: GET %v, JSON POST %v, want 200 and 200\nhub log:\n%s",
-			rep.Get, rep.Post, hubLog.String())
+		t.Errorf("the page's own routes through the relay: GET %v, JSON POST %v, want 200 and 200",
+			rep.Get, rep.Post)
 	}
-	if !strings.Contains(rep.Search, "ui=dark") || strings.Contains(rep.Search, "et=") {
-		t.Errorf("the document's query %q: want the pane's look kept and no credential in it", rep.Search)
+	// the look outlives the hub's redirect off the ?et= entry, in the fragment a hosted page
+	// reads (owner B7), and the credential is gone from the document's address
+	if rep.Hash != "#look=dark" || strings.Contains(rep.Search, "et=") {
+		t.Errorf("the document's address: query %q fragment %q; want #look=dark and no credential", rep.Search, rep.Hash)
 	}
 	if len(rep.Violations) != 0 {
 		t.Errorf("CSP violations in the hosted page: %v", rep.Violations)
 	}
-	if strings.Contains(string(raw), f.token) {
-		t.Errorf("the orb's page session reached the browser")
+}
+
+// galleryLiveReport is what the reporter added to the real Gallery page sees.
+type galleryLiveReport struct {
+	Theme      string   `json:"theme"`
+	Bg         string   `json:"bg"`
+	Hash       string   `json:"hash"`
+	SystemDark bool     `json:"systemDark"`
+	Violations []string `json:"violations"`
+}
+
+// TestGalleryPageWearsThePanesLook is owner B7 (2026-11-23) on the real Gallery page: the
+// pane passes the look the way the orb's own page does (#look=), and Gallery wears it over
+// the system's scheme, both ways round. Gallery is closed source (orb-apps), so its page/
+// directory comes from $GALLERY_PAGE (orb-apps' apps/gallery/page) and the test skips
+// without it; the real members are served unchanged, with one reporter script added in
+// front of </body>. Against the editors' ?ui= look the page never read, Gallery followed the
+// system: data-theme unset, dark under a dark system whatever the pane wore.
+func TestGalleryPageWearsThePanesLook(t *testing.T) {
+	dir := os.Getenv("GALLERY_PAGE")
+	if dir == "" {
+		t.Skip("$GALLERY_PAGE unset: point it at orb-apps' apps/gallery/page to run the real Gallery page")
+	}
+	reporter := `(function(){var v=[];
+document.addEventListener("securitypolicyviolation",function(e){v.push(e.violatedDirective+" "+e.blockedURI);});
+window.addEventListener("load",function(){setTimeout(function(){
+orbPage.fetch("report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+theme:document.documentElement.getAttribute("data-theme")||"",bg:getComputedStyle(document.body).backgroundColor,
+hash:location.hash,systemDark:matchMedia("(prefers-color-scheme: dark)").matches,violations:v})});},300);});})();`
+	for _, c := range []struct {
+		look, bg string
+		flags    []string
+	}{
+		{"dark", "rgb(20, 18, 16)", nil},                               // under a light system
+		{"light", "rgb(245, 245, 244)", []string{"--force-dark-mode"}}, // under a dark system
+	} {
+		t.Run(c.look, func(t *testing.T) {
+			f := newPageFake(t)
+			for _, name := range []string{"index.html", "gallery.js", "gallery.css"} {
+				b, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatalf("the real Gallery page: %v", err)
+				}
+				if name == "index.html" {
+					if !bytes.Contains(b, []byte("</body>")) {
+						t.Fatal("Gallery's index.html has no </body> to add the reporter in front of")
+					}
+					b = bytes.Replace(b, []byte("</body>"), []byte(`<script src="zz-report.js"></script></body>`), 1)
+				}
+				f.member["gallery/"+name] = b
+			}
+			f.member["gallery/zz-report.js"] = []byte(reporter)
+			raw := pageLiveOpen(t, f, "gallery", c.look, c.flags...)
+			var rep galleryLiveReport
+			if err := json.Unmarshal(raw, &rep); err != nil {
+				t.Fatalf("report %q: %v", raw, err)
+			}
+			if rep.SystemDark != (c.look == "light") {
+				t.Fatalf("the system scheme was not the opposite of the pane's look (systemDark=%v): the case proves nothing", rep.SystemDark)
+			}
+			if rep.Theme != c.look || rep.Bg != c.bg {
+				t.Errorf("Gallery under a pane wearing %s: data-theme %q, background %s, fragment %q; want %q and %s",
+					c.look, rep.Theme, rep.Bg, rep.Hash, c.look, c.bg)
+			}
+			if len(rep.Violations) != 0 {
+				t.Errorf("CSP violations in the Gallery page: %v", rep.Violations)
+			}
+		})
 	}
 }

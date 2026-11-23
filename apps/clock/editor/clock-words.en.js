@@ -1392,6 +1392,8 @@
   "clock.opt.voice.pocket": { "text": "Pocket watch" },
   "clock.opt.voice.wrist": { "text": "Wristwatch" },
   "clock.opt.voice.classic": { "text": "Classic movement" },
+  "clock.opt.voice.battery": { "text": "Battery clock" },
+  "clock.opt.voice.battery-medium": { "text": "Medium battery clock" },
   "clock.opt.voice.tourbillon": { "text": "Tourbillon" },
   "clock.opt.voice.station-relay": { "text": "Station relay" },
   "clock.opt.voice.regulator": { "text": "Regulator" },

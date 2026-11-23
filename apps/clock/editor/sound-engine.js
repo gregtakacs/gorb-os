@@ -130,6 +130,7 @@
   var CLOCK_CLICKS = [[0, 0.35, 1.0], [3.5, 0.6, 1.5], [9.0, 1.0, 1.5]];
   var POCKET_CLICKS = [[0, 0.4, 0.6], [1.8, 0.7, 0.6], [4.5, 1.0, 0.8]];
   var WRIST_CLICKS = [[0, 0.4, 0.4], [1.0, 0.7, 0.4], [2.6, 1.0, 0.5]];
+  var QUARTZ_CLICKS = [[0, 1.0, 0.5], [2.2, 0.3, 0.4]];   // the motor's step and its small rebound
 
   var BELL = [[0.5, 0.35, 1.0], [1.0, 1.0, 0.55], [1.19, 0.45, 0.4], [1.5, 0.3, 0.3], [2.0, 0.5, 0.22],
               [2.51, 0.2, 0.15], [2.66, 0.15, 0.13], [3.01, 0.12, 0.1], [4.07, 0.08, 0.07]];
@@ -425,6 +426,19 @@
                                B([[5300, 30, 1.0], [7900, 30, 0.5], [3400, 20, 0.3]], 4, WRIST_CLICKS, 0.03, 0, 0, 0.7)), 0.6, 0.15, 0.8],
     classic: ['Classic movement', pair(B([[3000, 20, 1.0], [4800, 25, 0.5], [1900, 12, 0.5]], 8, POCKET_CLICKS, 0.05),
                                        B([[3000, 20, 1.0], [4800, 25, 0.5], [1900, 12, 0.5]], 8, POCKET_CLICKS, 0.05)), 1.0, 0.3, 0.8],
+    /* Quartz movements (owner, 2026-11-23: Orb Studio's two recorded battery-clock ticks, made
+     * here instead of shipped). A stepping motor, not an escapement: no beat error, almost no
+     * timing jitter, and the two steps differ only as the motor's alternate polarity does.
+     * battery: one narrow click near 2.5 kHz with a 3 kHz partner and a faint case body, very
+     * short and very even (the recording: 86% of its energy at 2–4 kHz, -20 dB inside ~7 ms).
+     * battery_medium: a louder wall clock whose steps alternate strong and weak, the strong one
+     * with a ~850 Hz case thunk, the weak one a brighter click about 7 dB down. */
+    battery: ['Battery clock', pair(B([[2480, 28, 1.0], [3060, 24, 0.55], [640, 6, 0.22]], 5, QUARTZ_CLICKS, 0.03, 0, 0, 0.1),
+                                    B([[2420, 28, 1.0], [2980, 24, 0.5], [620, 6, 0.25]], 8, QUARTZ_CLICKS, 0.04, 0, 0, 0.1)), 0, 0.05, 0.2],
+    battery_medium: ['Medium battery clock', pair(
+      B([[860, 9, 0.5], [1650, 12, 0.8], [3250, 18, 1.0], [4600, 22, 0.3], [5400, 22, 0.25]], 14, [[0, 0.45, 0.5], [1.6, 1.0, 0.7]], 0.06, 850, 0.06, 0.6),
+      function () { return scale(beat([[3300, 20, 1.0], [5000, 24, 0.4], [1700, 12, 0.5], [900, 8, 0.4]], 10, [[0, 1.0, 0.5]], 0.05, 0, 0, 0.6), 0.42); }),
+      0, 0.1, 0.6],
     tourbillon: ['Tourbillon', function (i, nb) {
       var sw = 1 + 0.03 * Math.sin(TAU * i / nb);
       return scale(beat([[3400 * sw, 22, 1.0], [5600 * sw, 28, 0.5], [2200 * sw, 14, 0.4]], 7, POCKET_CLICKS, 0.05, 0, 0),

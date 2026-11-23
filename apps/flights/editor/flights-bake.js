@@ -1019,9 +1019,9 @@
         pivot_x: Math.min(nf.space, nf.w), pivot_y: nf.track }, nf.glyphs.map(plane), Mp.ink.names, null);
       var nw = 240, nh = nf.h + 2, na = Math.round(255 * M().alphaOf(Mp, 'names'));
       for (var ni = 0; ni < M().N_NAMES; ni++)
-        S.row({ n: S.id(), class: AUX, slot: M().NAME_SLOT0 + ni, kind: 2, src: GB.SOURCES.indexOf('text'), x: a.cx - (nw >> 1), y: a.cx - (nh >> 1),
+        S.label({ n: S.id(), class: AUX, slot: M().NAME_SLOT0 + ni, kind: 2, src: GB.SOURCES.indexOf('text'), x: a.cx - (nw >> 1), y: a.cx - (nh >> 1),
           w: nw, h: nh, pivot_x: nw >> 1, pivot_y: nh >> 1, order: 1, alpha: Math.max(1, na), n_frames: 1, str: toneStr([FONTS.length, NONE, NONE, NONE]),
-          radius: 1, digit: 1, end: 1 }, plane(canvas(nw, nh)), true, false);
+          radius: 1, digit: 1, end: 1 }, null);   // no panel: an empty frame (the baker's label)
     }
     // the scale's length label (fscale-2): its own font 6, from the theme's quiet words, on every
     // theme (map or no map); its values row is written next, unconditionally, at layout 2
@@ -1033,18 +1033,19 @@
     S.values(scaleBytes(M().valuesBytes(Mp || M().preset('blank', W.face, W.size)), d), M().VALUES_VER);
     for (var lab of LABELS) {
       var L = Lay[lab.name], b = L.box, slot = lab.name === 'card' && L.clear ? CARD_CLEAR_SLOT : lab.slot;
-      S.row({ n: S.id(), class: AUX, slot: slot, kind: 2, src: GB.SOURCES.indexOf('text'), x: b[0], y: b[1], w: b[2], h: b[3],
+      // a label with no frame draws no panel, which ships as an empty frame (the baker's label)
+      S.label({ n: S.id(), class: AUX, slot: slot, kind: 2, src: GB.SOURCES.indexOf('text'), x: b[0], y: b[1], w: b[2], h: b[3],
         pivot_x: b[2] >> 1, pivot_y: b[3] >> 1, order: 4, alpha: 255, n_frames: 1, str: toneStr(lab.tones), radius: L.pad,
-        digit: 1, end: 1 }, plane(await panelCanvas(d, lab.name)), true, false);
+        digit: 1, end: 1 }, plane(await panelCanvas(d, lab.name)));
     }
     var pf = await font(W.face, PILL_PX, '#FFFFFF', null), ph = pf.h + 2 + PILL_GROW;
     // the pill's words wear the theme's accent (fscale-3, §7.5): the scope green, with the
     // accent's own foot where a family has one, exactly as the accent font (slot 1) does
     S.font({ n: S.id(), class: TEXT, slot: PILL_FONT, x: 0, y: 0, w: pf.w, h: pf.h, order: 0,
       pivot_x: Math.min(pf.space, pf.w), pivot_y: pf.track }, pf.glyphs.map(plane), W.accent, W.accent2 || null);
-    S.row({ n: S.id(), class: AUX, slot: PILL_SLOT, kind: 2, src: GB.SOURCES.indexOf('text'), x: a.cx - (PILL_W >> 1), y: a.cx - (ph >> 1),
+    S.label({ n: S.id(), class: AUX, slot: PILL_SLOT, kind: 2, src: GB.SOURCES.indexOf('text'), x: a.cx - (PILL_W >> 1), y: a.cx - (ph >> 1),
       w: PILL_W, h: ph, pivot_x: PILL_W >> 1, pivot_y: ph >> 1, order: 4, alpha: 255, n_frames: 1, str: toneStr([PILL_FONT, NONE, NONE, NONE]),
-      radius: 8, digit: 1, end: 1 }, plane(await pillCanvas(d, PILL_W, ph)), true, false);
+      radius: 8, digit: 1, end: 1 }, plane(await pillCanvas(d, PILL_W, ph)));
     // §60: the whole glass, deflated by the baker and inflated by the orb (owner, 2026-11-07)
     S.preview({ plane: plane(await picture(plateC, armC, ar.pivot, frames, px, 466, await mapPicture(d))), x: 0, y: 0, order: 3 });
     // the bake time rides the header (word 10) so the hub can tell a newer copy from an older one;

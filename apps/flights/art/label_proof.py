@@ -95,7 +95,8 @@ def proof(L, path):
                 fi = ts.label_fonts(e["str"])[0]
             w, h = int(e["w"]), int(e["h"])
             pp = spr[int(e["frame0"])]
-            panel = ctypes.create_string_buffer(art[pp["off"]:pp["off"] + pp["size"]])
+            # an empty frame (0x0, 0 B) is a clear panel: the orb composes onto a cleared plane
+            panel = ctypes.create_string_buffer(art[pp["off"]:pp["off"] + pp["size"]]) if pp["size"] else None
             plane = ctypes.create_string_buffer(w * h * 3)
             L.orb_label_compose(plane, w, h, panel, ctypes.byref(fonts[fi]), text.encode(),
                                 int(e["radius"]), int(e["digit"]), int(e["end"]))

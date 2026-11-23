@@ -1229,6 +1229,7 @@ def rows_battery(exe, base):
            (ts.SHAPE_TEXT, ts.SOURCES.index("text"), 1, 1), "fonts: the label projected as %s" % lab)
         ck(not lab["flags"] & CLK_FLAG_LABEL_CLEAR, "fonts: a label with its panel was flagged clear: %s" % lab)
     label_panel_battery(exe, base)
+    shelf_label_battery(exe)
     print("  rows: a fan, a slide, a digit ring, a still bridge and its twin; the tempo "
           "the rows ask for; two fonts and a label; a label with no panel")
 
@@ -1316,6 +1317,67 @@ def label_panel_battery(exe, base):
     except ValueError as e:
         why = str(e)
     ck(why is not None, "theme_schema.check_label_panels accepted a sized 0 B label panel")
+
+
+def label_panel_faults(sec, out):
+    """Every app's labels after clock-text's empty frame (owner, 2026-11-22: every shelf app
+    uses it), for an app's bake check and the shelf battery below. `sec` is one read_bundle
+    section, `out` the reader's --dump3f of the same theme. A label whose panel draws nothing
+    (every alpha 0) must ship the empty frame (0x0, 0 B), never w*h*3 clear bytes; a drawn one
+    ships whole; theme_schema.check_label_panels agrees; and the reader flags exactly the
+    empty ones CLK_FLAG_LABEL_CLEAR, keeping each label's own w x h. The faults, as strings."""
+    bad = []
+    b, art = sec["blob"], sec["art"]
+    labs = [e for e in b["elements"] if int(e["class"]) == ts.CLASS_AUX and int(e["kind"]) == ts.SHAPE_TEXT]
+    clear = set()
+    for e in labs:
+        sp = b["sprites"][int(e["frame0"])]
+        off, size, w, h = int(sp["off"]), int(sp["size"]), int(e["w"]), int(e["h"])
+        if not size:
+            clear.add(int(e["slot"]))
+        elif not any(art[off + 2 * w * h:off + 3 * w * h]):
+            bad.append("label %d ships a clear %dx%d panel of %d B, not the empty frame"
+                       % (int(e["slot"]), w, h, size))
+    try:
+        n = ts.check_label_panels(labs, _sprites(b["sprites"]))
+        if n != len(clear):
+            bad.append("theme_schema.check_label_panels counted %d clear labels, not %d" % (n, len(clear)))
+    except ValueError as e:
+        bad.append("theme_schema.check_label_panels refused it: %s" % e)
+    rows = {r["tag"]: r for r in parsed(out)["rows"] if r["shape"] == ts.SHAPE_TEXT}
+    flagged = {t for t, r in rows.items() if r["flags"] & CLK_FLAG_LABEL_CLEAR}
+    if flagged != clear:
+        bad.append("the reader flagged labels %s clear, the bank ships %s empty"
+                   % (sorted(flagged), sorted(clear)))
+    for e in labs:
+        r = rows.get(int(e["slot"]))
+        if r is None or (r["spr"]["w"], r["spr"]["h"]) != (int(e["w"]), int(e["h"])):
+            bad.append("label %d projected as %s, not its %dx%d" % (int(e["slot"]), r, int(e["w"]), int(e["h"])))
+    return bad
+
+
+SHELF_THEMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orb-manager", "themes")
+
+
+def shelf_label_battery(exe):
+    """The shelf's themes as each app's reader opens them (its slug): every clear label ships
+    the empty frame and is flagged, every drawn one ships whole (label_panel_faults)."""
+    seen = 0
+    for name in sorted(os.listdir(SHELF_THEMES)):
+        if not name.endswith(".orbtheme"):
+            continue
+        path = os.path.join(SHELF_THEMES, name)
+        sec = ob.read_bundle(path)[1][0]
+        slug = sec["blob"]["slug"] or None
+        rc, out, err = run(exe, "--dump3f", path, slug)
+        ck(rc == 0, "shelf %s: the reader refused it under %r: %r" % (name, slug, (out or err)[:240]))
+        if rc:
+            continue
+        bad = label_panel_faults(sec, out)
+        ck(not bad, "shelf %s: %s" % (name, "; ".join(bad)))
+        seen += 1
+    ck(seen >= 5, "the shelf battery read %d themes, not the five defaults" % seen)
+    print("  shelf: %d themes, each through its app's reader, labels checked for clear panels" % seen)
 
 
 # ---------------------------------------------------------------------------

@@ -868,7 +868,7 @@ design". ~800 lines.
 (light and dark), `ui.css`'s `:root` block gone, the editor-side literals moved, radius tokens,
 Inter and Geist Mono vendored into `fonts@1` as shared assets, the dark-mode switch (light by
 default), the token lint.
-- `node data-lint.js` (tokens: both themes complete, colours parse, contrast ≥ 4.5:1)
+- `node tokens-lint.js` (tokens: both themes complete, colours parse, contrast ≥ 4.5:1)
 - a literal-colour lint in `headless-studio.test.js`: no hex or `rgb(` in `studio.css`,
   `studio.js`, `host.js`, `clock-host.js` or `clock-logic.js` outside the allowlist
 - `make check-hub` (the vendored-runtime manifest; `runtime_test.go`'s token test in its new

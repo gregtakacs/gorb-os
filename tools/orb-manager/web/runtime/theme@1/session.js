@@ -529,7 +529,7 @@
         var accept = function () {
           var v = inp.value.trim();
           var why = api.checkName(v);
-          if (why) { note.textContent = why; note.style.color = '#f85149'; btn.disabled = true; return; }
+          if (why) { note.textContent = why; note.style.color = 'var(--danger)'; btn.disabled = true; return; }
           done(v);
         };
         var box = d.createElement('div');

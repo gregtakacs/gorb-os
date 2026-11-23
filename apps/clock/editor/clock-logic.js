@@ -667,7 +667,7 @@ class Component extends DCLogic {
    * are drawn). The stage's view, zoom, true size and screen calibration are the host's
    * (theme@1/preview through Orb Manager's host); E7 retired the clock's copies. */
   viewVals() {
-    const sel = (b) => ({ cls: b ? 'on' : '', bg: b ? '#1f3a5f' : '#1c2330', bd: b ? '#58a6ff' : '#2b3540', fg: '#e6edf3' });
+    const sel = (b) => ({ cls: b ? 'on' : '', bg: b ? 'var(--prim)' : 'var(--raise)', bd: b ? 'var(--prim)' : 'var(--line-2)', fg: b ? 'var(--prim-fg)' : 'var(--fg)' });
     return {
       renderOpts: window.OrbTheme.RENDERS.map(([id, label, tip]) => ({ label, tip, pick: () => this.setState({ render: id }), ...sel((this.state.render || 'design') === id) })),
       isCompare: this.state.render === 'compare', wipeVal: this.state.wipe,
@@ -1450,7 +1450,7 @@ class Component extends DCLogic {
    * arrow already says, on hover, which rule keeps that layer where it is. */
   stackVals() {
     const S = window.OrbStack, inp = this.stackInput(), s = this.state, d = this.design() || {};
-    const off = { stackRows: [], stackWarns: [], stackCap: '', stackCapShort: '', mechCls: '', warnCount: '', stackCapFg: '#8b98a5', mech: { bg: '#1c2330', bd: '#2b3540', fg: '#8b98a5' }, toggleMech: () => this.upd((dd) => { if (dd.mechanical) delete dd.mechanical; else dd.mechanical = 1; }) };
+    const off = { stackRows: [], stackWarns: [], stackCap: '', stackCapShort: '', mechCls: '', warnCount: '', stackCapFg: 'var(--mut)', mech: { bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--mut)' }, toggleMech: () => this.upd((dd) => { if (dd.mechanical) delete dd.mechanical; else dd.mechanical = 1; }) };
     if (!S || !inp) return off;
     const items = S.build(inp), warns = d.mechanical ? S.warnings(inp) : [], rc = S.rowCount(inp);
     let liftCov = null;   // null: the pace model could not price this design, so say nothing
@@ -1511,9 +1511,9 @@ class Component extends DCLogic {
         if (ri >= 0) rows.splice(at.where === 'below' ? ri + 1 : ri, 0, gap);
       }
     }
-    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? '#f85149' : '#8b98a5',
+    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)',
       stackCapShort: rc.rows + ' / ' + rc.cap, mechCls: d.mechanical ? 'on' : '', warnCount: (warns.length ? (warns.length === 1 ? CW('clock.warns-warning', { warns: warns.length }) : CW('clock.warns-warnings', { warns: warns.length })) : ''),
-      mech: d.mechanical ? { bg: '#1f3a5f', bd: '#58a6ff', fg: '#e6edf3' } : off.mech, toggleMech: off.toggleMech };
+      mech: d.mechanical ? { bg: 'var(--prim)', bd: 'var(--prim)', fg: 'var(--prim-fg)' } : off.mech, toggleMech: off.toggleMech };
   }
   /* D43 §5.2: the Panel view. The stage is split the way the device stacks it (the plate
    * under the hands, the hands, the glass and case over them) and handed to the OS's panel
@@ -2481,7 +2481,7 @@ class Component extends DCLogic {
     F.push(H(CW.label('clock.placement')), Sl(CW.label('clock.aligned-to'), selOf(r.hostOpts, 'dial'), opts(r.hostOpts), ev(r.onHost)),
       Nt('', CW('clock.the-centre-this-hand-stands-about')),
       Rg(CW.label('clock.angle'), r.posAngle, 0, 359, 1, r.onAngle, r.posAngle + '\u00b0'), Rg(CW.label('clock.distance'), r.posDist, 0, 220, 0.5, r.onDist, r.posDist + 'px'));
-    if (r.canFit) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.fitLabel, bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: r.onFit }] }),
+    if (r.canFit) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.fitLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onFit }] }),
       Nt('', CW('clock.copies-the-face-s-arc-track-or-zero')));
     if (r.canMove) {
       F.push(H(CW.label('clock.motion')), Sl(CW.label('clock.path'), selOf(r.pathOpts, 'rotate'), opts(r.pathOpts), ev(r.onPath)));
@@ -2493,11 +2493,11 @@ class Component extends DCLogic {
       F.push(Sl(CW.label('clock.cadence'), selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
       if (!r.stepsOff) F.push(Rg(CW.label('clock.steps'), r.steps, 1, 8, 1, (v) => r.onSteps({ target: { value: v } }), CW('clock.steps-a-unit', { steps: r.steps })));
       if (!r.easeOff) F.push(Rg((r.isRetro || r.isSlide ? CW.label('clock.flyback') : CW.label('clock.settle')), r.ease, 0, 1000, 10, (v) => r.onEase({ target: { value: v } }), (r.ease ? CW('clock.ease-ms', { ease: r.ease }) : CW('clock.none-2'))), Nt('', r.easeTip));
-      if (r.showCalib) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.calibLabel, bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: r.onCalib }] }),
+      if (r.showCalib) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.calibLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onCalib }] }),
         Nt('', CW('clock.set-from-the-art-click-where-the')));
     }
     F.push(...this.scaleFields(hc, K));
-    F.push(H(CW.label('clock.look')), mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.edit-the-hand-set'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' }) }] }),
+    F.push(H(CW.label('clock.look')), mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.edit-the-hand-set'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' }) }] }),
       Nt('', CW('clock.the-hand-set-is-the-style-every-hand')));
     if (r.isSec) F.push(Sl(CW.label('clock.seconds-style'), selOf(r.secOpts, 'auto'), opts(r.secOpts), ev(r.onSec)));
     else F.push(Sl(CW.label('clock.style'), selOf(r.styleOpts, 'auto'), opts(r.styleOpts), ev(r.onStyle)));
@@ -2526,7 +2526,7 @@ class Component extends DCLogic {
         Rg(CW.label('clock.facing'), r.rot0, 0, 359, 1, (v) => r.onRot0({ target: { value: v } }), r.rot0 + '\u00b0'),
         Rg(CW.label('clock.zoom'), r.zoom, 0.05, 4, 0.05, (v) => r.onZoom({ target: { value: v } }), r.zoom.toFixed(2) + '\u00d7'),
         mk({ label: ' ', isChips: true, opts: [['\u221215\u00b0', r.onFacingDown], ['+15\u00b0', r.onFacingUp], [CW('clock.facing-to-12'), r.onFacingReset], [CW('clock.pivot-on-the-hub-ink'), r.onPivotHub], [CW('clock.pivot-at-the-centre'), r.onPivotCentre], [CW('clock.back-to-the-drawn-hand'), r.onArtClear]]
-          .map(([label, pick]) => ({ label, bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick })) }));
+          .map(([label, pick]) => ({ label, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick })) }));
     }
     return F;
   }
@@ -3858,9 +3858,9 @@ class Component extends DCLogic {
     const tabs = st[2], ready = !!(this.ready && E), d = ready ? (this.design() || {}) : {};
     const head = (f) => f && f.isHead;
     const out = {
-      stepOpts: this.STEPS.map(([id, label, , tip], i) => ({ num: i + 1, label, tip, cls: id === step ? 'on' : '', bg: id === step ? '#1f3a5f' : 'transparent', fg: id === step ? '#e6edf3' : '#8b98a5', pick: () => this.goStep(id) })),
+      stepOpts: this.STEPS.map(([id, label, , tip], i) => ({ num: i + 1, label, tip, cls: id === step ? 'on' : '', bg: id === step ? 'var(--prim)' : 'transparent', fg: id === step ? 'var(--prim-fg)' : 'var(--mut)', pick: () => this.goStep(id) })),
       hasSubs: tabs.length > 1 && step !== 'parts',
-      subOpts: tabs.map((t) => ({ label: this.SUBLABEL[t] || t, cls: s.tab === t ? 'on' : '', bg: s.tab === t ? '#1f3a5f' : 'transparent', bd: s.tab === t ? '#58a6ff' : '#2b3540', fg: s.tab === t ? '#e6edf3' : '#8b98a5', pick: () => this.setState({ step, tab: t }) })),
+      subOpts: tabs.map((t) => ({ label: this.SUBLABEL[t] || t, cls: s.tab === t ? 'on' : '', bg: s.tab === t ? 'var(--prim)' : 'transparent', bd: s.tab === t ? 'var(--prim)' : 'var(--line-2)', fg: s.tab === t ? 'var(--prim-fg)' : 'var(--mut)', pick: () => this.setState({ step, tab: t }) })),
       isStart: step === 'start',
       hasTabReset: step === 'start' ? false : v.hasTabReset,   // Start's gallery carries its own Reset everything
       isComps: step === 'parts' && (v.isComps || (v.isHands && !(s.selKind === 'hand' && s.sel != null))), isHands: v.isHands && step === 'parts' && s.selKind === 'hand' && s.sel != null,
@@ -3868,7 +3868,7 @@ class Component extends DCLogic {
       // D43 §4.2: the studio's chrome
       playIcon: s.playing ? '\u275a\u275a' : '\u25b6',
       addLabel: CW('clock.add-a-part'), toggleAdd: () => this.setState({ sel: null, selKind: null, step: 'parts', tab: 'comps' }),
-      fitShort: '', fitDot: '#5d6b78',
+      fitShort: '', fitDot: 'var(--dim)',
       fromScratch: () => this.fromScratch(),
     };
     const short = (t, n) => String(t || '').split(/ · |[.;:\u2014]/).slice(0, n).join(' · ').trim();
@@ -3907,7 +3907,7 @@ class Component extends DCLogic {
       const isMood = (vals) => keys.every((k) => +c[k] === +(vals[k] !== undefined ? vals[k] : this.DEF[k]));
       const proto = fields.find((f) => f.isRow) || {};
       const moodRow = Object.assign({}, proto, { key: 'clock.mood', tag: '', label: CW('clock.mood'), valText: '', isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
-        opts: this.MOODS.map(([id, label, vals]) => ({ label, bg: isMood(vals) ? '#1f3a5f' : '#1c2330', bd: isMood(vals) ? '#58a6ff' : '#2b3540', fg: isMood(vals) ? '#e6edf3' : '#e6edf3', pick: () => this.setMood(vals) })) });
+        opts: this.MOODS.map(([id, label, vals]) => ({ label, bg: isMood(vals) ? 'var(--prim)' : 'var(--raise)', bd: isMood(vals) ? 'var(--prim)' : 'var(--line-2)', fg: isMood(vals) ? 'var(--prim-fg)' : 'var(--fg)', pick: () => this.setMood(vals) })) });
       const moodHead = Object.assign({}, fields.find(head) || proto, { key: 'clock.lighting', tag: '', label: CW('clock.lighting'), isHead: true, isRow: false });
       fields = [moodHead, moodRow].concat(this.foldRows(fields, 'light', 0));
     }
@@ -4010,7 +4010,7 @@ class Component extends DCLogic {
     const stop = (fn) => () => this.setState((st) => ({ playing: false, frame: fn(st.frame) }));
     const E = window.WatchEngine, ready = !!(this.ready && E);
     const PR = ready ? this.preset() : null, D = ready ? this.design() : { comps: [], centre: {} };
-    const on = (b) => ({ cls: b ? 'on' : '', bg: b ? '#1f3a5f' : '#1c2330', bd: b ? '#58a6ff' : '#2b3540', fg: b ? '#e6edf3' : '#e6edf3' });
+    const on = (b) => ({ cls: b ? 'on' : '', bg: b ? 'var(--prim)' : 'var(--raise)', bd: b ? 'var(--prim)' : 'var(--line-2)', fg: b ? 'var(--prim-fg)' : 'var(--fg)' });
     const fc = ready ? this.face() : null, tr = ready ? this.train() : { deg: 0, by: null };
     const cap = (t) => t[0].toUpperCase() + t.slice(1);
     const subs = D.comps.filter((c) => c.type === 'subdial');
@@ -4139,7 +4139,7 @@ class Component extends DCLogic {
           // the old wording promised the upload was gone at reload; it persists now, so
           // the line states what actually governs: the asset store, and the bundle
           selFields.push(Nt('', (fa ? CW('clock.name-kind-w-h-source-dataurls-kb', { name: fa.name, kind: fa.kind, w: fa.w, h: fa.h, dataurls: Math.round(fa.dataUrl.length / 1024) }) : (sel.img ? CW('clock.that-reference-has-no-bytes-in-this') : CW('clock.png-or-svg-colour-auto-keeps-the')))));
-          if (fa) selFields.push(mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'x', label: CW('clock.remove-image'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.setComp(sel.id, { img: undefined }) }] }));
+          if (fa) selFields.push(mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'x', label: CW('clock.remove-image'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setComp(sel.id, { img: undefined }) }] }));
         }
       }
       if (!cut && sel.type !== 'wheel' && (sel.type !== 'opening' && !(sel.type === 'flare' && sel.icon === 'arctext') || (sel.shape && sel.shape !== 'circle'))) R(CW.label('clock.rotation'), 'rot', -180, 180, 1, (v) => v + '°');
@@ -4318,7 +4318,7 @@ class Component extends DCLogic {
         if (sel.style === 'carbon' || sel.style === 'forged') R((sel.style === 'carbon' ? CW.label('clock.weave-size') : CW.label('clock.flake-size')), 'weaveScale', 0.4, 3, 0.05, (v) => v.toFixed(2) + '×', D.weaveScale == null ? 1 : +D.weaveScale);
         if (sel.style && sel.style !== 'enamel') R(CW.label('clock.texture'), 'tex', 0, 2.5, 0.05, (v) => v.toFixed(2) + '×', D.texture == null ? 1 : +D.texture);
         const cv = sel.color || 'match', setC = set('color');
-        selFields.push(Sw(CW.label('clock.colour'), cv, E.COLOR_GROUPS.classic, setC, [{ k: 'match', label: CW('clock.match-dial'), text: '=', bg: '#1c2330', bd: cv === 'match' ? '#e6edf3' : '#2b3540', pick: () => setC('match') }]));
+        selFields.push(Sw(CW.label('clock.colour'), cv, E.COLOR_GROUPS.classic, setC, [{ k: 'match', label: CW('clock.match-dial'), text: '=', bg: 'var(--raise)', bd: cv === 'match' ? 'var(--fg)' : 'var(--line-2)', pick: () => setC('match') }]));
         selFields.push(Sw(CW.label('clock.vivid'), cv, E.COLOR_GROUPS.vivid, setC));
         selFields.push(Co(CW.label('clock.custom'), E.isHex(cv) ? cv : null, (v) => setC(v === 'auto' ? 'match' : v), CW('clock.preset')));
       }
@@ -4414,7 +4414,7 @@ class Component extends DCLogic {
         const kt = D[p + 'KeyTol'] == null ? E.SEE_TOL_DEF : +D[p + 'KeyTol'], ke = D[p + 'KeyEdge'] == null ? E.SEE_EDGE_DEF : +D[p + 'KeyEdge'];
         const picking = this.state.pickKey === p;
         out.push(Co(CW.label('clock.see-through-colour'), D[p + 'Key'], (v) => this.upd((d) => { d[p + 'Key'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p + 'see', { none: true, noAuto: true }),
-          mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'pick', label: (picking ? CW('clock.click-the-image-on-the-dial-press-to') : CW('clock.pick-from-the-dial')), bg: '#1c2330', bd: picking ? '#58a6ff' : '#2b3540', fg: '#e6edf3', pick: () => this.setState({ pickKey: picking ? null : p }) }] }),
+          mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'pick', label: (picking ? CW('clock.click-the-image-on-the-dial-press-to') : CW('clock.pick-from-the-dial')), bg: 'var(--raise)', bd: picking ? 'var(--accent)' : 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setState({ pickKey: picking ? null : p }) }] }),
           Nt('', (isHexColor(D[p + 'Key']) ? (p === 'wd' ? CW('clock.within-kt-of-d-is-clear-from-ke-out', { kt: kt, d: D[p + 'Key'], ke: ke }) : (p === 'mk' ? CW('clock.within-kt-of-d-is-clear-from-ke-out-2', { kt: kt, d: D[p + 'Key'], ke: ke }) : CW('clock.within-kt-of-d-is-clear-from-ke-out-3', { kt: kt, d: D[p + 'Key'], ke: ke }))) : CW('clock.optional-pick-the-colour-of-the'))));
         if (isHexColor(D[p + 'Key'])) out.push(Rg(CW.label('clock.clear-within'), kt, 0, 255, 1, ud(p + 'KeyTol'), kt + ' / 255'), Rg(CW.label('clock.solid-beyond'), ke, 0, 255, 1, ud(p + 'KeyEdge'), (ke <= kt ? CW('clock.ke-255-hard-edge', { ke: ke }) : CW('clock.ke-255', { ke: ke }))));
       }
@@ -4445,7 +4445,7 @@ class Component extends DCLogic {
       const line = !E.assetReady(id) ? CW('clock.no-bytes-for-id-in-this-browser-open', { id: id })
         : fits && fits.ok ? price : fits.why;
       out.push(Nt('', a ? CW('clock.name-kind-w-h-source-into-a-box-box', { name: a.name, kind: a.kind, w: a.w, h: a.h, box: box, dataurls: Math.round(a.dataUrl.length / 1024), line: line }) : line),
-        mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'snap', label: CW('clock.snap-to-dial'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => this.snapArt(p) }, { v: 'drag', label: ((this.state.artSlot === p ? CW('clock.dragging-the-dial-pans-this-image') : CW('clock.drag-the-dial-to-pan-this-image'))), bg: '#1c2330', bd: this.state.artSlot === p ? '#58a6ff' : '#2b3540', fg: '#e6edf3', pick: () => this.setState(this.state.artSlot === p ? { artSlot: null } : { artSlot: p, guide: 'on' }) }, { v: 'x', label: CW('clock.remove-this-image'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: drop }] }));
+        mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'snap', label: CW('clock.snap-to-dial'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => this.snapArt(p) }, { v: 'drag', label: ((this.state.artSlot === p ? CW('clock.dragging-the-dial-pans-this-image') : CW('clock.drag-the-dial-to-pan-this-image'))), bg: 'var(--raise)', bd: this.state.artSlot === p ? 'var(--accent)' : 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setState(this.state.artSlot === p ? { artSlot: null } : { artSlot: p, guide: 'on' }) }, { v: 'x', label: CW('clock.remove-this-image'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: drop }] }));
       return out;
     };
     if (ready && s.tab === 'dial' && D.noDial) {
@@ -4734,7 +4734,7 @@ class Component extends DCLogic {
         fields.push(Fi(CW.label('clock.glare-photo'), (e) => { const file = e.target.files && e.target.files[0]; if (!file) return; this.pickArt(file, 'glare', (id) => putG({ art: id })); }, gl && gl.art ? (E.assetReady(gl.art) ? 'loaded' : 'missing') : '', 'image/png,image/jpeg'));
         if (gl && gl.art) fields.push(Ch(CW.label('clock.glare'), gl.mode === 'asis' ? 'asis' : 'light', [{ v: 'light', label: CW('clock.light-only') }, { v: 'asis', label: CW('clock.as-it-is') }], (v) => putG({ mode: v })),
           Rg(CW.label('clock.glare-strength'), gl.opacity == null ? 0.5 : +gl.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gl.opacity == null ? 0.5 : +gl.opacity) * 100) + '%'),
-          mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.remove-the-glare'), bg: '#1c2330', bd: '#2b3540', fg: '#e6edf3', pick: () => putG(null) }] }));
+          mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.remove-the-glare'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => putG(null) }] }));
         if ((crt || gl) && s.glassStyle === 'none' && s.caseStyle === 'none') fields.push(Nt('', CW('clock.this-dial-has-no-glass-or-case-the')));
       }
       /* The opening is only authorable under "no case": every other style owns its own rim
@@ -4766,7 +4766,7 @@ class Component extends DCLogic {
       clearSel: () => this.clearSel(), clearLabel: (s.sel != null ? (s.selKind === 'hand' ? CW('clock.deselect-hand-esc') : (s.selKind === 'dial' ? CW('clock.deselect-dial-esc') : CW('clock.deselect-item-esc'))) : CW('clock.deselect-esc')),
       clearOp: s.sel != null || s.selKind != null ? 1 : 0.45,
       pickGuide: () => this.cycleGuide(),
-      g: (() => { const lab = CW('clock.guide-guide', { guide: s.guide }), lit = s.guide !== 'off'; return { label: lab, cls: lit ? 'on' : '', bg: lit ? '#1c2330' : '#1c2330', bd: lit ? '#58a6ff' : '#2b3540', fg: lit ? '#e6edf3' : '#8b98a5' }; })(),
+      g: (() => { const lab = CW('clock.guide-guide', { guide: s.guide }), lit = s.guide !== 'off'; return { label: lab, cls: lit ? 'on' : '', bg: lit ? 'var(--prim)' : 'var(--raise)', bd: lit ? 'var(--prim)' : 'var(--line-2)', fg: lit ? 'var(--prim-fg)' : 'var(--mut)' }; })(),
       frameLabel: CW('clock.frame-pad-b-ratetxt-prc', { pad: pad(s.frame + 1), b: B, ratetxt: rateTxt, prc: PRC }),
       playLabel: (s.playing ? CW('clock.pause') : CW('clock.play')),
       slowLabel: s.slow ? CW('clock.value-fps', { value: Math.max(1, Math.round(DEV / 5)) }) : rateTxt,
@@ -4938,7 +4938,7 @@ class Component extends DCLogic {
       ...this.stackVals(),
       layers: this.LAYERS.map(([id, n, name, note]) => ({
         ref: this.cb('layerEls', id, (i) => this.drawLayer(i)), num: n, name, note,
-        eye: s.hidden[id] ? 'hidden' : 'shown', eyeFg: s.hidden[id] ? '#8b98a5' : '#58a6ff', op: s.hidden[id] ? 0.45 : 1,
+        eye: s.hidden[id] ? 'hidden' : 'shown', eyeFg: s.hidden[id] ? 'var(--dim)' : 'var(--accent-ink)', op: s.hidden[id] ? 0.45 : 1,
         toggle: () => this.setState((st) => ({ hidden: { ...st.hidden, [id]: !st.hidden[id] } })),
       })),
       // §31: the FORMAT 3 bake, measured and split in the click path itself; the device

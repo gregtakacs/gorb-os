@@ -188,7 +188,7 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   const ch = K.Ch('Arm', 'wedge', [{ v: 'wedge', label: 'Wedge' }, { v: 'needle', label: 'Needle' }], set);
   ok(ch.isChips && ch.opts[0].cls === 'on' && ch.opts[1].cls === '' && (ch.opts[1].pick(), got === 'needle'), 'chips mark the choice and pick');
   const sw = K.Sw('Band', 'b2', [{ k: 'b1', label: 'Green', bg: '#0f0' }, { k: 'b2', label: 'Amber', bg: '#fa0' }], set, [{ label: 'Same as scope', text: '=', bg: '#1c2330', bd: '#2b3540', pick: () => set('inherit') }], (o) => 'inherit');
-  ok(sw.isSwatch && sw.valText === 'Amber' && sw.opts.length === 3 && sw.opts[2].bd === '#e6edf3' && sw.hasLink && !('v' in sw.opts[0]), 'swatches name the chosen one; an extra option stays as given', JSON.stringify(sw.opts[0]));
+  ok(sw.isSwatch && sw.valText === 'Amber' && sw.opts.length === 3 && sw.opts[2].bd === 'var(--fg)' && sw.hasLink && !('v' in sw.opts[0]), 'swatches name the chosen one; an extra option stays as given', JSON.stringify(sw.opts[0]));
   const co = K.Co('Ink', '#112233', set);
   S.setPalette('classic');
   ok(co.isColor && co.value === '#112233' && co.hexTitle === 'rgb 17, 34, 51' && co.opts.length === 1 + S.PALETTES.classic.length && !co.picker && !co.pre, 'a colour: Auto and the classic palette, no picker, no preset named');
@@ -202,7 +202,7 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   // §12.5: the preset's colour first, and the palette chosen once for every row
   const pc = K.Co('Ink', '#112233', set, '', 'x', { noAuto: true, preset: '#3DFF8E' });
   ok(pc.pre && pc.pre.bg === '#3DFF8E' && pc.pre.text === 'P' && (pc.pre.pick(), got === '#3DFF8E'), 'the preset’s colour is offered first, and picks it');
-  ok(K.Co('Ink', '#3dff8e', set, '', 'x', { preset: '#3DFF8E' }).pre.bd === '#e6edf3', 'the preset swatch is marked while the colour is the preset’s, in any case');
+  ok(K.Co('Ink', '#3dff8e', set, '', 'x', { preset: '#3DFF8E' }).pre.bd === 'var(--fg)', 'the preset swatch is marked while the colour is the preset’s, in any case');
   const tabs = pc.palTabs.map((t) => t.label).join();
   pc.palTabs[1].pick();
   const vv = K.Co('Ink', '#112233', set, '', 'x', { noAuto: true });
@@ -321,7 +321,7 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(rows.filter((x) => x.isHead).map((x) => x.label).join() === 'On top,Moving,Plate' && rows.length === 8, 'a head per band', rows.filter((x) => x.isHead).map((x) => x.label).join());
   const R = (id) => rows.find((x) => x.id === id);
   ok(R('arm').indent === 0 && R('jet').indent === 14 && R('tag').indent === 28 && R('tag').pad === 38, 'a row indents by its depth under its parent');
-  ok(R('jet').cls === 'on child' && R('jet').bg === '#1f3a5f' && R('tag').cls === ' child dragging', 'the selection and the dragged row are marked');
+  ok(R('jet').cls === 'on child' && R('jet').bg === 'var(--sel)' && R('tag').cls === ' child dragging', 'the selection and the dragged row are marked');
   ok(R('glass').op === 0.45 && R('glass').eye === 'hidden' && R('glass').eyeIcon === '○' && R('arm').eye === 'shown', 'a hidden layer is dimmed and its eye closed');
   ok(R('arm').upOp === 0.35 && R('arm').upTip === 'R2: the arm stays under the glass' && R('arm').downTip === 'Down one' && R('glass').arrows === 'hidden', 'arrows say why they cannot move');
   ok(R('tag').warn === ' ⚠' && R('arm').title === 'Arm · turns · Drag onto another layer, or use the arrows' && R('glass').title === 'Glass · R2: the arm stays under the glass', 'warnings flag the row; the explanation is the tooltip', R('glass').title);
@@ -425,6 +425,90 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   let threw = '';
   try { S.checkSvg(open + '<rect width="2" height="2"/>' + close); } catch (e) { threw = String((e && e.message) || e); }
   ok(/parser/.test(threw), 'checkSvg: asked to parse where no parser is, it says so instead of saying yes', threw || 'no error at all');
+}
+
+// ---- the look through tokens (Clock Bench phase 1, §3.5, P1-9): the dark-mode switch and the literal-colour lint
+{
+  const fs = require('fs'), vm = require('vm');
+  const THEME_JS = fs.readFileSync(path.join(__dirname, '..', 'ui@1', 'theme.js'), 'utf8');
+  // one page: a window with an address, a root element, storage (or storage that throws) and a parent
+  const page = (o) => {
+    o = o || {};
+    const attrs = {}, store = o.store || {}, posted = [], listeners = [];
+    const storage = o.noStorage ? { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } }
+      : { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+    const parent = { postMessage: (m, to) => posted.push([m, to]) };
+    const win = { document: { documentElement: { setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; } } },
+      localStorage: storage, location: { search: o.search || '' }, URLSearchParams,
+      addEventListener: (t, f) => { if (t === 'message') listeners.push(f); } };
+    win.parent = o.framed ? parent : win;
+    vm.runInNewContext(THEME_JS, { window: win, globalThis: win, URLSearchParams });
+    return { win, T: win.OrbUI.theme, attrs, store, posted, parent, send: (ev) => listeners.forEach((f) => f(ev)) };
+  };
+  const a = page();
+  ok(a.T.get() === 'light' && !('data-theme' in a.attrs) && a.T.label() === 'Dark mode', 'theme.js: light unless chosen, and the switch offers Dark mode');
+  a.T.toggle();
+  ok(a.T.get() === 'dark' && a.attrs['data-theme'] === 'dark' && a.store['orb.ui.theme'] === 'dark' && a.T.label() === 'Light mode' && !a.posted.length,
+    'theme.js: the switch sets data-theme on the root and remembers it per browser; a top-level page posts nothing');
+  ok(page({ store: { 'orb.ui.theme': 'dark' } }).attrs['data-theme'] === 'dark', 'theme.js: a remembered dark opens dark');
+  const bare = page({ noStorage: true });
+  ok(bare.T.get() === 'light' && bare.T.toggle() === 'dark' && bare.attrs['data-theme'] === 'dark',
+    'theme.js: a browser without storage shows light and still switches for the visit');
+  const q = page({ search: '?app=clock&ui=dark', store: { 'orb.ui.theme': 'light' } });
+  ok(q.T.get() === 'dark' && q.attrs['data-theme'] === 'dark' && q.store['orb.ui.theme'] === 'dark', 'theme.js: the hub’s ?ui=dark wins over this origin’s own memory, and becomes it');
+  ok(page({ search: '?ui=dark', noStorage: true }).T.get() === 'dark', 'theme.js: with no storage the hub’s choice still reaches the editor by its address');
+  ok(page({ search: '?ui=purple' }).T.get() === 'light', 'theme.js: an address naming no theme is ignored');
+  const f = page({ framed: true });
+  let seen = [];
+  f.T.on((t) => seen.push(t));
+  f.T.toggle();
+  ok(f.posted.length === 1 && f.posted[0][0].type === 'theme.ui' && f.posted[0][0].theme === 'dark' && seen.join() === 'dark',
+    'theme.js: an editor’s switch tells the hub (its parent) in a theme.ui message', JSON.stringify(f.posted));
+  f.send({ source: f.parent, data: { type: 'theme.ui', theme: 'light' } });
+  ok(f.T.get() === 'light' && f.posted.length === 1 && seen.join() === 'dark,light', 'theme.js: the parent’s choice is taken, quietly (no echo back)');
+  f.send({ source: {}, data: { type: 'theme.ui', theme: 'dark' } });
+  f.send({ source: f.parent, data: { type: 'theme.ui', theme: '<b>' } });
+  f.send({ source: f.parent, data: 'theme.ui dark' });
+  ok(f.T.get() === 'light' && !('data-theme' in f.attrs), 'theme.js: a message from any other window, or naming no theme, changes nothing');
+  ok(f.T.set('sepia') === 'light', 'theme.js: set takes only light or dark');
+
+  // the top bar's switch: drawn only on a page that loaded theme.js, its words the theme's opposite
+  global.OrbUI = { theme: { get: () => 'light', on: () => () => {}, toggle: fn } };
+  let sw = by(render(S.TopBar, { crumb: 'Clock', primary: { label: 'Send to orb', on: fn } }), 'button', 'st-theme');
+  ok(sw.length === 1 && text(sw[0]) === 'Dark mode' && sw[0].props['aria-pressed'] === 'false', 'the top bar carries the Dark mode switch');
+  const tog = fn;
+  global.OrbUI = { theme: { get: () => 'dark', on: () => () => {}, toggle: tog } };
+  sw = by(render(S.TopBar, { crumb: 'Clock' }), 'button', 'st-theme');
+  ok(text(sw[0]) === 'Light mode' && sw[0].props['aria-pressed'] === 'true', 'and reads Light mode in dark');
+  delete global.OrbUI;
+
+  // the literal-colour lint: the kit's and the clock's UI code names colours only through the
+  // tokens. Allowed, each for its reason: the design palettes and design defaults (a design's own
+  // colours), the glass's black (the orb is black whatever the page), and what is drawn on a
+  // canvas (the stage's guides over the glass, the hand thumbnails), which no stylesheet reaches.
+  const REPO = path.join(__dirname, '..', '..', '..', '..', '..');
+  const RT = path.join(__dirname, '..');
+  const CANVAS = /\b(fillStyle|strokeStyle|shadowColor|wheelFill)\s*=/;
+  const LINT = [
+    [path.join(RT, 'studio@1', 'studio.css'), [/\bbackground:#000[;}]/]],
+    [path.join(RT, 'studio@1', 'studio.js'), [/^\s*S\.INKS = /, /^\s*(classic|vivid): /, /^\s*\['#00e5a0', 'Mint'\]/, /isColor: true, value: hex \|\| '#ffffff'/]],
+    [path.join(RT, 'host@1', 'host.js'), [CANVAS]],
+    [path.join(REPO, 'apps', 'clock', 'editor', 'clock-host.js'), []],
+    [path.join(REPO, 'apps', 'clock', 'editor', 'clock-logic.js'), [CANVAS, /color: \((ol|gw) && (ol|gw)\.color\) \|\| '#/, /color: E\.isHex\(v\) \? v : '#000000'/,
+      /const c6 = /, /lumeOpts: mark\(/]],
+  ];
+  const COLOUR = /#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{1,5})?\b|\brgba?\(|\bhsla?\(/;
+  const bad = [];
+  for (const [file, allow] of LINT) {
+    fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+      const code = line.replace(/^\s*(\/\/|\/?\*).*$/, '').replace(/\/\*.*?\*\//g, '');
+      if (COLOUR.test(code) && !allow.some((r) => r.test(code))) bad.push(path.basename(file) + ':' + (i + 1) + ' ' + code.trim().slice(0, 90));
+    });
+  }
+  ok(!bad.length, 'no literal colour in studio.css, studio.js, host.js, clock-host.js or clock-logic.js outside the allowlist', bad.slice(0, 8).join(' | '));
+  // the lint itself: a literal slipped back into a style object is caught
+  const probe = "    const on = (b) => ({ bg: b ? '#1f3a5f' : 'var(--raise)' });";
+  ok(COLOUR.test(probe) && !LINT[4][1].some((r) => r.test(probe)), 'the colour lint catches a hex literal back in a style object');
 }
 
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

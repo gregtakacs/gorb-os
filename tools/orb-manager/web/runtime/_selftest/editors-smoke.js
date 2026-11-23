@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // editors-smoke.js — the shelf's editors, opened exactly as a gorb-os release ships them.
 //
-//   node editors-smoke.js --runtime <dir> --editors <dir> [--chrome <path>] [--only <slug>]
+//   node editors-smoke.js --runtime <dir> --editors <dir> [--chrome <path>] [--only <slug>] [--shots <dir>]
 //
 // <runtime> is an `orb-manager export-runtime` tree and <editors> an `orb-manager
 // extract-editors` tree — what `orb-web.sh` packed and a site then unpacked, so this is the
@@ -14,6 +14,10 @@
 // same three pages are read for their words: under a web host nothing on screen may name the
 // hub, offer a Send to orb or point at the Themes tab, and the two hub cases must paint
 // exactly the strings they paint today.
+//
+// Then every editor on the theme runtime is shot at 1280x720 in light and in dark (Clock Bench
+// phase 1, P1-9: the look through tokens, for the owner to look at): two PNGs each, into --shots
+// or a fresh temporary directory, their paths printed.
 //
 // Deliberately not named headless-*.test.js: headless-test.js runs suites against the tree,
 // with no browser and no unpacked editor, and this needs both. `make check-web` runs it.
@@ -42,6 +46,7 @@ function arg(name, fallback) {
 const RUNTIME = path.resolve(arg('runtime', '') || '');
 const EDITORS = path.resolve(arg('editors', '') || '');
 const ONLY = arg('only', null);
+const SHOTS = arg('shots', null);
 if (!RUNTIME || !EDITORS) {
   console.log('usage: editors-smoke.js --runtime <export-runtime dir> --editors <extract-editors dir> [--chrome <path>] [--only <slug>]');
   process.exit(2);
@@ -220,6 +225,17 @@ function open(url) {
   });
 }
 
+// a picture of one page at 1280x720, as the owner would see it in a desktop window
+function shoot(url, file) {
+  return new Promise((resolve) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-shot-'));
+    const child = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--hide-scrollbars',
+      '--user-data-dir=' + dir, '--window-size=1280,720', '--virtual-time-budget=15000', '--screenshot=' + file, url], { stdio: 'ignore' });
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) { /* gone */ } }, 120000);
+    child.on('exit', () => { clearTimeout(timer); fs.rmSync(dir, { recursive: true, force: true }); resolve(fs.existsSync(file) ? fs.statSync(file).size : 0); });
+  });
+}
+
 // the probe posts when the page has settled; the browser can be gone before that lands
 async function reported() {
   for (let i = 0; i < 40 && !load.report; i++) await sleep(50);
@@ -345,6 +361,17 @@ const rows = (report.apps || []).filter((a) => a.status === 'ok' && (!ONLY || a.
   for (const r of rows) bySlug[r.slug] = r;
   await new Promise((res) => server.listen(0, '127.0.0.1', res));
   for (const row of rows) await smoke(row);
+  const shotDir = SHOTS ? path.resolve(SHOTS) : fs.mkdtempSync(path.join(os.tmpdir(), 'orb-smoke-shots-'));
+  fs.mkdirSync(shotDir, { recursive: true });
+  for (const row of rows.filter(usesTheme)) {
+    for (const theme of ['light', 'dark']) {
+      load = { requests: [], report: null, hub: null, host: CASES[1].host };
+      const file = path.join(shotDir, row.slug + '-' + theme + '.png');
+      const bytes = await shoot('http://127.0.0.1:' + server.address().port + CASES[1].base + row.slug + '/?ui=' + theme, file);
+      ok(bytes > 10000, row.slug + ' ' + theme + ': a 1280x720 picture of the editor (' + bytes + ' B)', file);
+      console.log('shot ' + file);
+    }
+  }
   server.close();
   console.log(fails ? fails + ' FAILED' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);

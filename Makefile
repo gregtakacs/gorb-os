@@ -142,6 +142,8 @@ check-editor:
 	@# suites drew before the move (captured at 8ce86ca9's code) is drawn identically now
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check kit-text-before.json
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check $(CURDIR)/apps/clock/editor/_selftest/clock-text-before.json
+	@# the token set's lint (Clock Bench §4.5): both themes whole, colours that parse, text at 4.5:1
+	cd tools/orb-manager/web/runtime/_selftest && $(NODE) tokens-lint.js
 	@# the studio kit's own suite, node alone: the SVG rules' byte half, since node has no XML parser
 	cd tools/orb-manager/web/runtime/_selftest && $(NODE) headless-studio.test.js
 	@# and the same rules' full answer sheet, the shared vectors file, in a headless Chromium

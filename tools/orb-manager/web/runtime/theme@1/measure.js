@@ -104,10 +104,11 @@
              worst_ms: at ? at.worst_ms : 0 };
   };
 
+  // the verdict's colours are ui@1/tokens.css's status tokens, so they follow light and dark
   OrbTheme.FIT_COLORS = {
-    over: { fg: '#f85149', bd: '#5c2326', bg: '#2a1416' },
-    full: { fg: '#3fb950', bd: '#23502c', bg: '#12241a' },
-    slow: { fg: '#d29922', bd: '#5a4614', bg: '#241d0e' },
+    over: { fg: 'var(--bad)', bd: 'var(--bad)', bg: 'var(--bad-bg)' },
+    full: { fg: 'var(--good)', bd: 'var(--good)', bg: 'var(--good-bg)' },
+    slow: { fg: 'var(--warn)', bd: 'var(--warn)', bg: 'var(--warn-bg)' },
   };
   /* rows, cap: the live rows the design ships and the most the orb seats. want: the rate it
    * was designed for. pace: the app's own model of the rate the glass holds; est: a

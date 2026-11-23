@@ -552,7 +552,7 @@
     fit = Object.assign({}, fit, { text: W('host.fit-and-size', { fit: fit.text, size: sz.short }),
       panel: [{ label: W('host.live-rows'), text: W('fit.note', { rows: verdict.rows, cap: verdict.cap }) },
         { label: W('host.frame-rate'), text: size.state === 'done' ? H.paceWords(paceNow) : W('host.when-the-size-is-measured') },
-        { label: W('host.size'), text: sz.line }] }, sz.over ? { dot: '#f85149' } : {});
+        { label: W('host.size'), text: sz.line }] }, sz.over ? { dot: 'var(--danger)' } : {});
 
     /* ---- the right pane: the step's fields, the start's hint, or Render ---- */
     var K = S.fieldKit({ drafts: drafts, refresh: redraw, scope: function () { return step; } });

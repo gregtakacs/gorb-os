@@ -3924,7 +3924,7 @@ function showSafariNotice() {
   const n = document.createElement("div");
   n.id = "mn-safari-note";
   n.setAttribute("role", "status");
-  n.style.cssText = "position:sticky;top:0;z-index:50;padding:8px 14px;background:#5c4a12;color:#fff3c4;font:14px system-ui,sans-serif";
+  n.className = "safari-notice";
   n.textContent = W("hub.themes.theme-editors-don-t-open-in-safari");
   document.body.prepend(n);
 }
@@ -3942,7 +3942,15 @@ async function editorFrameSrc(slug, pathAndQuery) {
     throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
   }
   const origin = j.data.origin;
-  return { origin: origin, src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token) };
+  return { origin: origin, src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token) + uiThemeParam() };
+}
+
+// uiThemeParam hands this page's light or dark to the editor it opens (Clock Bench phase 1,
+// §3.5): the editor lives on its own origin, whose storage this page's choice never reaches,
+// so the choice rides in its address, always named so the editor's own memory cannot disagree.
+function uiThemeParam() {
+  const T = window.OrbUI && window.OrbUI.theme;
+  return "&ui=" + (T ? T.get() : "light");
 }
 
 // editorOpenGen counts opens: each one (and each close) outranks the answer still on its
@@ -4066,7 +4074,7 @@ async function pageFrameSrc(slug, pathAndQuery) {
   return {
     origin: origin,
     hosted: j.data.hosted === true,
-    src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token),
+    src: origin + pathAndQuery + (pathAndQuery.includes("?") ? "&" : "?") + "et=" + encodeURIComponent(j.data.token) + uiThemeParam(),
   };
 }
 
@@ -4225,6 +4233,13 @@ async function themeBridge(ev) {
   const back = (payload) => {
     try { ev.source.postMessage(Object.assign({ type: "theme.status" }, payload), ev.origin); } catch (e) {}
   };
+  // the editor's (or a hosted page's) own dark-mode switch: one switch for the hub and its
+  // frame, so the hub follows. Only the two words are read; nothing is answered.
+  if (m.type === "theme.ui") {
+    const T = window.OrbUI && window.OrbUI.theme;
+    if (T && (m.theme === "dark" || m.theme === "light")) T.set(m.theme, true);
+    return;
+  }
   // gal7-5: a hosted page's document is the app author's bytes exactly as an editor's
   // are, but it is not an editor. It may say it is ready, say it is busy, and ask the
   // pane away; save, update and import are claims it has no standing to make, because
@@ -4302,6 +4317,24 @@ async function themeBridge(ev) {
 }
 
 if (window.addEventListener) window.addEventListener("message", themeBridge);
+
+// The header's dark-mode switch (ui@1/theme.js, Clock Bench phase 1 P1-10): light unless chosen,
+// remembered per browser, and an editor open in the Themes pane is told of a change at once, on
+// the origin this page opened it at and nowhere else.
+(function wireThemeSwitch() {
+  const T = window.OrbUI && window.OrbUI.theme, btn = document.getElementById("ui-theme");
+  if (!T || !btn) return;
+  const paint = () => { btn.textContent = W(T.get() === "dark" ? "hub.page.light-mode" : "hub.page.dark-mode"); btn.setAttribute("aria-pressed", String(T.get() === "dark")); };
+  btn.onclick = () => T.toggle();
+  T.on((t) => {
+    paint();
+    const f = $("#mn-theme-editor-frame");
+    if (f && f.contentWindow && themeEditorOrigin) {
+      try { f.contentWindow.postMessage({ type: "theme.ui", theme: t }, themeEditorOrigin); } catch (e) { /* the frame went away */ }
+    }
+  });
+  paint();
+})();
 
 
 

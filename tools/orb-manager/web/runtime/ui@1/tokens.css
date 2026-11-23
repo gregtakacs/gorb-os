@@ -1,0 +1,31 @@
+/* ui@1/tokens.css — the one token set (Clock Bench phase 1, §3.5): Orb Manager's own pages and
+   every app's editor read their colours, faces, corners and shadows from here and nowhere else.
+   Zion's file: the first values are the Clock Bench prototype's (paper, ink and terracotta).
+   Light unless the page's switch sets data-theme="dark" on the root (ui@1/theme.js).
+   Only custom properties, only these two blocks: the token lint (_selftest/tokens-lint.js)
+   refuses a selector, a url( or an @import here, a colour that does not parse, a token the dark
+   block lacks, and text below 4.5:1 against its background. */
+:root{
+  --paper:#f5f5f4; --paper-2:#ebebea; --card:#ffffff; --line:#e0e0df; --line-2:#cfcfce;
+  --ink:#2a2622; --ink-2:#5c5a57; --ink-3:#8a8885; --accent:#a65e3f; --accent-ink:#9a330a; --hi:#f1e3d9;
+  --good:#3d7a4f; --warn:#a8741a; --bad:#a3392a; --good-bg:#e5efe7; --warn-bg:#f5ecd9; --bad-bg:#f5e1dd;
+  --stage:#e9e8e6; --scrim:rgba(42,38,34,.38); --on-warn:#1a1300;
+  --shadow:0 1px 0 rgba(42,38,34,.04),0 8px 24px -16px rgba(42,38,34,.25);
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --display:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --r:3px; --r-pill:999px;
+  /* the kit's names (studio.css, ui.css, the apps' modules and the hub's app.css read these) */
+  --bg:var(--paper); --well:var(--paper-2); --raise:var(--card);
+  --fg:var(--ink); --mut:var(--ink-2); --dim:var(--ink-3);
+  --hover:var(--hi); --sel:var(--hi); --focus:var(--accent);
+  --prim:var(--ink); --prim-fg:var(--paper);
+  --acc:var(--good); --danger:var(--bad);
+}
+:root[data-theme="dark"]{
+  --paper:#141210; --paper-2:#1a1714; --card:#1e1a15; --line:#332c22; --line-2:#453c2f;
+  --ink:#f2ede3; --ink-2:#c4baa8; --ink-3:#a39683; --accent:#cba36a; --accent-ink:#d9b47c; --hi:#3a2f22;
+  --good:#8cc29a; --warn:#e0b25c; --bad:#e58a78; --good-bg:#1f2b22; --warn-bg:#2f2717; --bad-bg:#2f1d18;
+  --stage:#100e0c; --scrim:rgba(0,0,0,.6); --on-warn:#1a1300;
+  --shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);
+}

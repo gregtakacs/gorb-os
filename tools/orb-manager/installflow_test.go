@@ -1093,7 +1093,9 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 		want      bool // the run uploads Scope
 	}{
 		{"an update over Silver (choosing firmware)", "v1.9.0+aaaaaaa", true, []string{silver}, true},
-		{"an update over Silver (rebooting store)", "v1.5.9+aaaaaaa", true, []string{silver}, true},
+		// below the weather's floor (v1.9.0, vendor-clear-panels) the storing posture no longer
+		// installs it: the hub refuses before anything reaches the card
+		{"an update over Silver (rebooting store)", "v1.5.9+aaaaaaa", true, []string{silver}, false},
 		{"an update with Scope already on the card", "v1.9.0+aaaaaaa", true, []string{silver, scopeIdle}, false},
 		{"a first landing over a weather theme", "v1.9.0+aaaaaaa", false, []string{silver}, false},
 	} {
@@ -1160,6 +1162,15 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 		err := s.installRun(context.Background(), "127.0.0.1", "weather", false, false,
 			func(st installStep) { steps = append(steps, st) })
 		srv.Close()
+		if strings.HasPrefix(c.fw, "v1.5") {
+			mu.Lock()
+			got := append([]string(nil), uploads...)
+			mu.Unlock()
+			if err == nil || !strings.Contains(err.Error(), "weather needs firmware v1.9.0 or newer") || len(got) != 0 {
+				t.Errorf("%s: below the weather's floor the run ended %v after %v; want the floor's refusal and nothing sent", c.what, err, got)
+			}
+			continue
+		}
 		if err != nil {
 			t.Errorf("%s: the run refused: %v", c.what, err)
 			continue

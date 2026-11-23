@@ -873,5 +873,20 @@
   "baker.a-plate-at-extent-x-y-w-h-of-a-scrw": { "text": "a plate at extent ({x},{y},{w},{h}) of a {scrw}x{scrh} panel: the compiled clock draws its background full-screen, so a plate that is not the whole panel is not a plate" },
   "baker.the-baked-delta-bank-does-not-2": { "text": "the baked delta bank does not composite back to the frames it was handed, or close its loop back to the keyframe: the round trip drifted, and a drifting chain corrupts every later frame — refused, not shipped" },
   "baker.sound-slot-slot-carries-a-stored": { "text": "sound slot {slot} carries a stored sound whose bytes do not match its length: {num} samples in encoding {enc} are {numx} B, and the file carries {numy}" },
-  "baker.voice-bank-over": { "text": "this theme's sounds come to {total} KB: an app's voice bank holds at most {max} KB, so it is {over} KB over" }
+  "baker.voice-bank-over": { "text": "this theme's sounds come to {total} KB: an app's voice bank holds at most {max} KB, so it is {over} KB over" },
+  "door.editor-port-only": { "text": "this is Orb Manager's editor port: it answers only {host}" },
+  "door.files-get-only": { "text": "an editor's files are served by GET only" },
+  "door.not-this-apps-editor": { "text": "not this app's editor" },
+  "door.files-only-in-own-page": { "text": "the editor's files load only inside its own page" },
+  "door.cross-origin": { "text": "cross-origin request refused: the editor API answers only its own editor page" },
+  "door.editor-token-missing": { "text": "missing or wrong {header}: this route answers only the editor page this hub opened" },
+  "door.not-an-editor-route": { "text": "not an editor route" },
+  "door.route-answers-only": { "text": "this editor route answers {method} only" },
+  "door.scope-other-app": { "text": "this editor is the {scope} app's: it cannot reach the {app} app's themes" },
+  "door.scope-no-app": { "text": "this editor is the {scope} app's: name its app (?{param}={scope})" },
+  "door.scope-commit-not-sent": { "text": "this editor is the {scope} app's: it can only commit a theme it sent" },
+  "journal.expected-jrev": { "text": "expected jrev=<{what}>" },
+  "journal.jrev-the-journals-revision": { "text": "the journal's revision" },
+  "journal.head-over-its-size": { "text": "the journal is over its size" },
+  "journal.head-does-not-read": { "text": "the journal on the hub's disk does not read" }
 };

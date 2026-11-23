@@ -66,6 +66,16 @@
   // the key of the entry that said a line ('' when none did)
   var keyOf = function (t) { var S = root.OrbStudio; return S && S.words && S.words.keyOf ? S.words.keyOf(t) : ''; };
   var refusal = function (code, vars, message) { var e = new Error(message); e.code = code; e.vars = vars || {}; return e; };
+  // a hub refusal in the kit's words: {words, vars} an entry of words:kit@en holds (the journal's,
+  // the editor listener's doors), a sentence riding in its vars ({words, vars} too) said the same
+  // way; '' when the answer names no entry, and the caller shows its English
+  var kitSaid = function (j) {
+    var S = root.OrbStudio, KW = S && S.words ? S.words('kit') : null;
+    if (!KW || !j || typeof j.words !== 'string' || !KW.has(j.words)) return '';
+    var v = {}, vars = j.vars && typeof j.vars === 'object' ? j.vars : {};
+    Object.keys(vars).forEach(function (k) { var x = vars[k]; v[k] = x && typeof x === 'object' ? kitSaid(x) : x; });
+    return KW(j.words, v);
+  };
 
   // GorbHost: the page sets window.GorbHost before the editor loads; with no GorbHost, or
   // kind "hub", nothing changes (the Orb Manager default). Under kind "web" the hub's paths
@@ -262,7 +272,7 @@
       var r = await fetch(path, opts), j = null;
       try { j = await r.json(); } catch (e) { j = null; }
       if (!r.ok || !j || j.ok === false) {
-        var x = new Error((j && j.error) || W('session.the-hub-answered-status-2', { status: r.status }));
+        var x = new Error(kitSaid(j) || (j && j.error) || W('session.the-hub-answered-status-2', { status: r.status }));
         x.status = r.status; x.refusal = j && typeof j === 'object' ? j : {};
         if (j && j.updated && typeof j.updated === 'object' && !Array.isArray(j.updated) &&
           typeof j.updated.version === 'string' && VER.test(j.updated.version)) x.updated = { version: j.updated.version };
@@ -999,8 +1009,7 @@
       try { r = await fetch(u, opts); } catch (e) { return { status: 0, error: err(e) }; }
       try { j = await r.json(); } catch (e) { j = null; }
       // a refusal the kit's words hold (j.words, j.vars) is said in them; any other as it was sent
-      var KW = root.OrbStudio && root.OrbStudio.words ? root.OrbStudio.words('kit') : null;
-      var said = j && typeof j.words === 'string' && KW && KW.has(j.words) ? KW(j.words, j.vars && typeof j.vars === 'object' ? j.vars : {}) : (j && j.error) || '';
+      var said = kitSaid(j) || (j && j.error) || '';
       var out = { status: r.status, ok: !!r.ok && !!j && j.ok === true, data: j && j.data, error: said, code: (j && j.code) || '', j: j || {} };
       if (j && j.updated && typeof j.updated === 'object' && typeof j.updated.version === 'string' && VER.test(j.updated.version)) out.updated = j.updated.version;
       return out;

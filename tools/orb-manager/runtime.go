@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -105,7 +106,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request) {
 	id, rel, ok := strings.Cut(rest, "/")
 	e, known := runtimeCatalog[id]
 	if !ok || !known || rel == "" || strings.Contains(rel, "..") || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") {
-		http.Error(w, "not a runtime file", http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.not-a-runtime-file"), http.StatusNotFound)
 		return
 	}
 	rel = path.Clean("/" + rel)[1:]
@@ -115,13 +116,13 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request) {
 			allowed = allowed || rel == f
 		}
 		if !allowed {
-			http.Error(w, "not a file of "+id, http.StatusNotFound)
+			http.Error(w, hubSay("hub.http.not-a-file-of-the-runtime", "id", id), http.StatusNotFound)
 			return
 		}
 	}
 	data, err := webFS.ReadFile(runtimeEmbedDir + "/" + e.dir + "/" + rel)
 	if err != nil {
-		http.Error(w, "this hub does not carry "+id+"/"+rel, http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.runtime-file-not-carried", "file", id+"/"+rel), http.StatusNotFound)
 		return
 	}
 	if e.vendor {
@@ -196,9 +197,43 @@ func (s *Server) editorVersions(ip, slug string) editorVersionPair {
 // `orb-manager extract-editors` writes it into a report, so a site's release pull and the
 // hub's own refusal cannot drift apart.
 func runtimeMissingSentence(slug string, missing []string) string {
-	return fmt.Sprintf("the %s editor needs %s, and this hub carries %s",
-		slug, strings.Join(missing, ", "), strings.Join(runtimeIDs(), ", "))
+	return runtimeMissing(slug, missing).Error()
 }
+
+// runtimeMissing is that line as the hub's words.
+func runtimeMissing(slug string, missing []string) *hubRefusal {
+	return refuse("hub.refuse.editor-runtime-missing", "app", slug,
+		"needs", strings.Join(missing, ", "), "carries", strings.Join(runtimeIDs(), ", "))
+}
+
+// hubHTML is a sentence of the hub's words written into a page the hub serves whole: the
+// entry's text with &, < and > escaped, each var's value HTML-escaped as fmt prints it, and the
+// vars named in html written as the markup they are (a <code> or <b> the sentence wraps round a
+// value), so the words hold the sentence and the page keeps its markup.
+func hubHTML(r *hubRefusal, html map[string]string) string {
+	marks := map[string]any{}
+	for k := range r.Vars {
+		marks[k] = "\ue000" + k + "\ue001"
+	}
+	for k := range html {
+		marks[k] = "\ue000" + k + "\ue001"
+	}
+	text := hubHTMLText.Replace(hubSentence(r.Code, marks))
+	return hubHTMLMark.ReplaceAllStringFunc(text, func(m string) string {
+		k := m[len("\ue000") : len(m)-len("\ue001")]
+		if h, ok := html[k]; ok {
+			return h
+		}
+		return template.HTMLEscapeString(fmt.Sprint(r.Vars[k]))
+	})
+}
+
+var (
+	hubHTMLText = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	hubHTMLMark = regexp.MustCompile("\ue000[a-z]+\ue001")
+	// a sentence in a script's single-quoted string literal
+	hubJSText = strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "<", `\x3c`)
+)
 
 // runtimeRefused answers an editor this hub cannot run: a page for the frame, JSON for
 // anything else. When the cause is an orb running an older release of the app than the
@@ -206,7 +241,8 @@ func runtimeMissingSentence(slug string, missing []string) string {
 // words and offers the fix: a button that asks the hub page (the frame's parent) to run
 // the Apps face's own Update for this app on this orb, then reopen the editor.
 func runtimeRefused(w http.ResponseWriter, r *http.Request, slug string, missing []string, v editorVersionPair) {
-	sentence := runtimeMissingSentence(slug, missing)
+	said := runtimeMissing(slug, missing)
+	sentence := said.Error()
 	cmp, comparable := orbnet.AppVersionCompare(v.hub, v.orb)
 	orbOlder := comparable && cmp > 0
 	w.Header().Set("Cache-Control", "no-store")
@@ -224,31 +260,43 @@ func runtimeRefused(w http.ResponseWriter, r *http.Request, slug string, missing
 			`button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}` +
 			`button.back{background:none;color:var(--fg);border-color:var(--line-2)}button[disabled]{opacity:.6;cursor:default}.why{color:var(--mut);font-size:13px;margin-top:1.5rem}</style>`
 		// '*': the hub page is on another origin (S2); it checks source and origin itself
-		back := `<button class="back" onclick="try{parent.postMessage({type:'theme.close'},'*')}catch(e){}">Back to themes</button>`
+		back := `<button class="back" onclick="try{parent.postMessage({type:'theme.close'},'*')}catch(e){}">` +
+			hubHTML(refuse("hub.http.editor-back-to-themes"), nil) + `</button>`
 		if orbOlder {
 			esc := template.HTMLEscapeString
 			// '*': the hub page is on another origin (S2); it checks source and origin itself
-			_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Update the %[1]s app on this orb</title>%[4]s`+
-				`<h1>This orb's %[1]s app is older than the hub's</h1>`+
-				`<p>The orb runs <b>%[1]s %[2]s</b>; this hub has <b>%[1]s %[3]s</b>. The editor comes from the app, so update the app on the orb to open the current editor.</p>`+
-				`<button id="u">Update %[1]s on this orb</button>%[7]s<p id="s"></p>`+
-				`<p class="why">Why: <code>%[5]s</code>.</p>`+
+			_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%[1]s</title>%[4]s`+
+				`<h1>%[2]s</h1>`+
+				`<p>%[3]s</p>`+
+				`<button id="u">%[5]s</button>%[7]s<p id="s"></p>`+
+				`<p class="why">%[8]s</p>`+
 				`<script>document.getElementById('u').onclick=function(){this.disabled=true;`+
-				`document.getElementById('s').textContent='Asking the hub to update the app… its progress shows at the foot of this window.';`+
-				`try{parent.postMessage({type:'theme.update',app:%[6]q},'*');}catch(e){document.getElementById('s').textContent='The hub page did not answer: update it from the Apps page.';}};</script>`,
-				esc(slug), esc(v.orb), esc(v.hub), css, esc(sentence), slug, back)
+				`document.getElementById('s').textContent='%[9]s';`+
+				`try{parent.postMessage({type:'theme.update',app:%[6]q},'*');}catch(e){document.getElementById('s').textContent='%[10]s';}};</script>`,
+				hubHTML(refuse("hub.http.editor-update-title", "app", slug), nil),
+				hubHTML(refuse("hub.http.editor-orb-app-older", "app", slug), nil),
+				hubHTML(refuse("hub.http.editor-orb-runs-hub-has"), map[string]string{
+					"orb": "<b>" + esc(slug) + " " + esc(v.orb) + "</b>", "hub": "<b>" + esc(slug) + " " + esc(v.hub) + "</b>"}),
+				css,
+				hubHTML(refuse("hub.http.editor-update-on-this-orb", "app", slug), nil),
+				slug, back,
+				hubHTML(refuse("hub.http.editor-why"), map[string]string{"why": "<code>" + esc(sentence) + "</code>"}),
+				hubJSText.Replace(hubSay("hub.http.editor-asking-the-hub-to-update")),
+				hubJSText.Replace(hubSay("hub.http.editor-hub-page-did-not-answer")))
 			return
 		}
-		_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Editor needs a newer hub or app</title>%s`+
-			`<h1>This editor and this hub do not match</h1><p><code>%s</code>.</p>`+
-			`<p>An entry with no version (no <code>@</code>) is an editor from before the hub served its own theme runtime: `+
-			`install the current release of the app. A version this hub does not carry means the app is newer than the hub: update the hub.</p>%s`,
-			css, template.HTMLEscapeString(sentence), back)
+		_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title>%s`+
+			`<h1>%s</h1><p><code>%s</code>.</p>`+
+			`<p>%s</p>%s`,
+			hubHTML(refuse("hub.http.editor-needs-a-newer-hub-or-app"), nil), css,
+			hubHTML(refuse("hub.http.editor-and-hub-do-not-match"), nil), template.HTMLEscapeString(sentence),
+			hubHTML(refuse("hub.http.editor-runtime-how-to-match"), map[string]string{"at": "<code>@</code>"}), back)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusConflict)
-	_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q,"missing":%s,"orb_version":%q,"hub_version":%q}`, sentence, mustJSON(missing), v.orb, v.hub)
+	_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q,"missing":%s,"orb_version":%q,"hub_version":%q,"code":%q,"vars":%s}`,
+		sentence, mustJSON(missing), v.orb, v.hub, said.Code, mustJSON(said.Vars))
 }
 
 func mustJSON(v any) string {

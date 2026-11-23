@@ -106,7 +106,7 @@ func TestTheSeedingRefusalNamesTheLever(t *testing.T) {
 // glass as it found it and may not promise anything about it. An operator reads this sentence as a
 // green run, so it states what the hub read and stops there.
 func TestTheToleratedSkipDescribesAndPromisesNothing(t *testing.T) {
-	got := seedNote(seedFacts{OnGlass: false})
+	got := seedNote(seedFacts{OnGlass: false}).Error()
 	if !strings.Contains(got, "only the knob") {
 		t.Errorf("the tolerated skip hides the one lever: %s", got)
 	}

@@ -298,12 +298,12 @@ func editorDoctypeEnd(body []byte) int {
 // which an editor token leaves the hub.
 func (s *Server) handleEditorOrigin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	slug := r.URL.Query().Get("app")
 	if !orbnet.AppStemOK(slug) {
-		s.jsonErr(w, "expected ?app=<app>")
+		s.jsonErrOf(w, refuse("hub.refuse.expected-shape", "shape", "?app=<app>"))
 		return
 	}
 	// gal7-5 (ruling 27) grows this answer one field: hosted says the app's own page is
@@ -376,8 +376,8 @@ func (s *Server) editorGuard(w http.ResponseWriter, r *http.Request) (string, bo
 	// reading an editor's storage: the label is not a name to resolve, it is the scope.
 	label, ok := editorHostLabelOf(r.Host, s.editorPort)
 	if !ok {
-		reject(w, r, http.StatusMisdirectedRequest,
-			"this is Orb Manager's editor port: it answers only <app>.localhost:%d", s.editorPort)
+		rejectKit(w, r, http.StatusMisdirectedRequest, "door.editor-port-only",
+			"host", "<app>.localhost:"+strconv.Itoa(s.editorPort))
 		return "", false
 	}
 	p := r.URL.Path
@@ -393,7 +393,7 @@ func (s *Server) editorGuard(w http.ResponseWriter, r *http.Request) (string, bo
 	}
 	if static && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		reject(w, r, http.StatusMethodNotAllowed, "an editor's files are served by GET only")
+		rejectKit(w, r, http.StatusMethodNotAllowed, "door.files-get-only")
 		return "", false
 	}
 	origin := "http://" + label + ".localhost:" + strconv.Itoa(s.editorPort)
@@ -424,7 +424,7 @@ func (s *Server) editorGuard(w http.ResponseWriter, r *http.Request) (string, bo
 	// because a Host cannot carry an underscore: color_picker's page asks for
 	// /editor/203.0.113.7/color_picker/ on color-picker.localhost, and that is one app.
 	if ps := editorPathSlug(p); ps != "" && editorHostLabel(ps) != label {
-		reject(w, r, http.StatusNotFound, "not this app's editor")
+		rejectKit(w, r, http.StatusNotFound, "door.not-this-apps-editor")
 		return "", false
 	}
 	return slug, true
@@ -455,7 +455,7 @@ func (s *Server) editorDocCredential(w http.ResponseWriter, r *http.Request, ori
 	if r.Header.Get("Sec-Fetch-Site") == "" && editorRefersFrom(r, origin) {
 		return editorScopeFromPathOrLabel(r.URL.Path, label), true
 	}
-	reject(w, r, http.StatusForbidden, "the editor's files load only inside its own page")
+	rejectKit(w, r, http.StatusForbidden, "door.files-only-in-own-page")
 	return "", false
 }
 
@@ -466,19 +466,16 @@ func (s *Server) editorDocCredential(w http.ResponseWriter, r *http.Request, ori
 // browser was manipulated into sending is refused before its credential is weighed.
 func (s *Server) editorAPICredential(w http.ResponseWriter, r *http.Request, origin, label string) (string, bool) {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && !strings.EqualFold(site, "same-origin") {
-		reject(w, r, http.StatusForbidden,
-			"cross-origin request refused: the editor API answers only its own editor page")
+		rejectKit(w, r, http.StatusForbidden, "door.cross-origin")
 		return "", false
 	}
 	if o := r.Header.Get("Origin"); o != "" && !editorSameOrigin(o, origin) {
-		reject(w, r, http.StatusForbidden,
-			"cross-origin request refused: the editor API answers only its own editor page")
+		rejectKit(w, r, http.StatusForbidden, "door.cross-origin")
 		return "", false
 	}
 	slug, ok := s.editorScoped(r.Header.Get(editorTokenHeader), label)
 	if !ok {
-		reject(w, r, http.StatusForbidden,
-			"missing or wrong "+editorTokenHeader+": this route answers only the editor page this hub opened")
+		rejectKit(w, r, http.StatusForbidden, "door.editor-token-missing", "header", editorTokenHeader)
 		return "", false
 	}
 	return slug, true
@@ -655,7 +652,7 @@ func (s *Server) editorOrb(w http.ResponseWriter, r *http.Request) {
 	segs := strings.Split(strings.Trim(route, "/"), "/")
 	if len(segs) != 4 || !isIPv4(segs[0]) || segs[1] != "api" || segs[2] != "v1" ||
 		!editorOrbRoutes["/"+segs[1]+"/"+segs[2]+"/"+segs[3]] {
-		reject(w, r, http.StatusNotFound, "not an editor route")
+		rejectKit(w, r, http.StatusNotFound, "door.not-an-editor-route")
 		return
 	}
 	s.proxyOrb(w, r)
@@ -671,7 +668,7 @@ func editorMethod(method string, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method && !(method == http.MethodGet && r.Method == http.MethodHead) {
 			w.Header().Set("Allow", method)
-			reject(w, r, http.StatusMethodNotAllowed, "this editor route answers %s only", method)
+			rejectKit(w, r, http.StatusMethodNotAllowed, "door.route-answers-only", "method", method)
 			return
 		}
 		next(w, r)
@@ -695,16 +692,14 @@ func editorMethod(method string, next http.HandlerFunc) http.Handler {
 
 // editorScopeOther is the refusal for a request that named an app and named the wrong one.
 func editorScopeOther(w http.ResponseWriter, r *http.Request, scope, app string) {
-	reject(w, r, http.StatusForbidden,
-		"this editor is the %s app's: it cannot reach the %s app's themes", scope, app)
+	rejectKit(w, r, http.StatusForbidden, "door.scope-other-app", "scope", scope, "app", app)
 }
 
 // editorScopeNoApp is the refusal for a request that named no app at all. The hint names
 // the parameter the route actually reads: ?app= for the library and design doors, ?slug=
 // for the one door this hub already addresses by slug.
 func editorScopeNoApp(w http.ResponseWriter, r *http.Request, scope, param string) {
-	reject(w, r, http.StatusForbidden,
-		"this editor is the %s app's: name its app (?%s=%s)", scope, param, scope)
+	rejectKit(w, r, http.StatusForbidden, "door.scope-no-app", "scope", scope, "param", param)
 }
 
 // editorScopeApp requires ?app= and requires it to be this editor's own app. The handlers
@@ -781,8 +776,7 @@ func (s *Server) editorScopeCommit(next http.HandlerFunc) http.HandlerFunc {
 		}
 		switch app := s.commitAppOf(q.Commit); {
 		case app == "":
-			reject(w, r, http.StatusForbidden,
-				"this editor is the %s app's: it can only commit a theme it sent", scope)
+			rejectKit(w, r, http.StatusForbidden, "door.scope-commit-not-sent", "scope", scope)
 		case app != scope:
 			editorScopeOther(w, r, scope, app)
 		default:

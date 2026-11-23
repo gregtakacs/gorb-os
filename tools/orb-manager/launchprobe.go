@@ -364,7 +364,8 @@ func (s *Server) lanProof(c cableSighting) (bool, bool) {
 		Name:    st.Name,
 		IDF:     st.IDF,
 		IP:      row.IP,
-		Reason:  "answered /api/v1/status at " + row.IP + ": no reset needed",
+		// esprom's Reason is a string the ports list carries as it is: the English of the words
+		Reason: hubSay("hub.line.probe.lan-answer-no-reset", "ip", row.IP),
 	})
 	// The facts the door carried belong on the row as much as on the port: fw, state
 	// and the board's own name, folded and persisted by the same routine the ten-second
@@ -408,7 +409,7 @@ func (s *Server) probeCableNow(ctx context.Context, c cableSighting, why string)
 	if lerr != nil {
 		log.Printf("orb-manager: probe of %s abandoned before the reset: the port is held (%s)",
 			c.port, lerr)
-		s.identities.doneFailed(c.port, "port busy: "+lerr.Error())
+		s.identities.doneFailed(c.port, hubSay("hub.line.probe.port-busy", "err", lerr.Error()))
 		return false
 	}
 	// The courtesy window before the pulse, not after. This probe's own reboot

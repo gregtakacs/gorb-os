@@ -202,6 +202,15 @@ func appOSMin(body []byte) string {
 type LibraryRefusal struct {
 	File string `json:"file"`
 	Why  string `json:"why"`
+	// Code and Vars are Why's words when the hub said it (P1-11c): the Library card draws the
+	// row from them (said(r, "why")); a refusal a container reader wrote is its Why alone
+	Code string         `json:"code,omitempty"`
+	Vars map[string]any `json:"vars,omitempty"`
+}
+
+// libRefused is a library row refused in the hub's words.
+func libRefused(file string, r *hubRefusal) LibraryRefusal {
+	return LibraryRefusal{File: file, Why: r.Error(), Code: r.Code, Vars: r.Vars}
 }
 
 // LibraryPayload is GET /api/library's data: both listings, both resolved dirs, and the
@@ -258,7 +267,7 @@ func (s *Server) h_library(r *http.Request) (any, error) {
 // it touches no dial and no card; the restored rows then offer their own Install.
 func (s *Server) h_libraryRestore(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	lib := s.library()
@@ -271,7 +280,7 @@ func (s *Server) h_libraryRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	restored, err := restoreShippedApps(shippedLib, lib, ledgerRoot)
 	if err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	s.jsonOK(w, map[string]any{"restored": restored})
@@ -284,8 +293,8 @@ func (s *Server) h_libraryRestore(w http.ResponseWriter, r *http.Request) {
 func listAppLibrary(dir string, out *LibraryPayload) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		out.Refused = append(out.Refused, LibraryRefusal{File: dir,
-			Why: "the directory cannot be read: " + err.Error()})
+		out.Refused = append(out.Refused, libRefused(dir,
+			refuse("hub.refuse.library-dir-unreadable", "err", err.Error())))
 		return
 	}
 	var found []LibraryFile
@@ -295,8 +304,8 @@ func listAppLibrary(dir string, out *LibraryPayload) {
 		}
 		body, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
-			out.Refused = append(out.Refused, LibraryRefusal{File: e.Name(),
-				Why: "the file cannot be read: " + err.Error()})
+			out.Refused = append(out.Refused, libRefused(e.Name(),
+				refuse("hub.refuse.library-file-unreadable", "err", err.Error())))
 			continue
 		}
 		c, err := orbnet.ParseApp(body)
@@ -312,9 +321,8 @@ func listAppLibrary(dir string, out *LibraryPayload) {
 		// library lying about its own contents, and the honest answer is a refusal
 		// naming both, not a listing that quietly picked one.
 		if stem := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name())); stem != c.Slug {
-			out.Refused = append(out.Refused, LibraryRefusal{File: e.Name(),
-				Why: fmt.Sprintf("the file is named %s.orbapp and its header names itself %q",
-					stem, c.Slug)})
+			out.Refused = append(out.Refused, libRefused(e.Name(),
+				refuse("hub.refuse.library-file-names-another", "stem", stem, "slug", strconv.Quote(c.Slug))))
 			continue
 		}
 		row := LibraryFile{File: e.Name(), Slug: c.Slug, Title: c.Title,
@@ -338,8 +346,8 @@ func listAppLibrary(dir string, out *LibraryPayload) {
 func listThemeLibrary(dir string, out *LibraryPayload) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		out.Refused = append(out.Refused, LibraryRefusal{File: dir,
-			Why: "the directory cannot be read: " + err.Error()})
+		out.Refused = append(out.Refused, libRefused(dir,
+			refuse("hub.refuse.library-dir-unreadable", "err", err.Error())))
 		return
 	}
 	var found []LibraryFile
@@ -349,8 +357,8 @@ func listThemeLibrary(dir string, out *LibraryPayload) {
 		}
 		body, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
-			out.Refused = append(out.Refused, LibraryRefusal{File: e.Name(),
-				Why: "the file cannot be read: " + err.Error()})
+			out.Refused = append(out.Refused, libRefused(e.Name(),
+				refuse("hub.refuse.library-file-unreadable", "err", err.Error())))
 			continue
 		}
 		c, err := orbnet.ContainerName(body)
@@ -435,7 +443,7 @@ func (l *Library) ContainerStamp(slug string) string {
 // the ordering when an operator asks for the whole erase.
 func (s *Server) h_libraryRm(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	q := r.URL.Query()
@@ -445,7 +453,7 @@ func (s *Server) h_libraryRm(w http.ResponseWriter, r *http.Request) {
 	// deleted; its answer is unchanged.
 	dest, err := s.library().Drop(kind, name)
 	if err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	s.jsonOK(w, map[string]any{"removed": dest})
@@ -453,7 +461,7 @@ func (s *Server) h_libraryRm(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
@@ -461,15 +469,15 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 	keep := r.URL.Query().Get("keep") == "1"
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(appUploadMax)+1))
 	if err != nil {
-		s.jsonErr(w, "the upload did not arrive: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.upload-did-not-arrive", "err", err.Error()))
 		return
 	}
 	if len(body) == 0 {
-		s.jsonErr(w, "no container in the request body")
+		s.jsonErrOf(w, refuse("hub.refuse.no-container-in-the-body"))
 		return
 	}
 	if len(body) > appUploadMax {
-		s.jsonErr(w, "that file is over the size the device's own door takes")
+		s.jsonErrOf(w, refuse("hub.refuse.app-over-the-device-door"))
 		return
 	}
 	// Parsed locally, first, whatever the caller asked for next. The slug the rest of the
@@ -477,11 +485,12 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 	// rule and is why a rename on the way cannot smuggle one container in as another.
 	c, perr := orbnet.ParseApp(body)
 	if perr != nil {
-		s.jsonErr(w, "the hub will not forward it: "+strings.TrimPrefix(perr.Error(), "orbnet: "))
+		s.jsonErrOf(w, refuse("hub.refuse.hub-will-not-forward-it", "why", strings.TrimPrefix(perr.Error(), "orbnet: ")))
 		return
 	}
 	out := map[string]any{"slug": c.Slug, "title": c.Title, "version": c.Version,
 		"kept": "", "keep_refused": "", "installed": false}
+	var kerr error // the keep's refusal, said again if nothing else landed
 
 	// Keep first, and a failed keep is reported rather than swallowed: a press that asked
 	// to keep and silently did not would leave the operator believing a library that is not
@@ -493,8 +502,8 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 		// longer installs, and the answer names what happened rather than leaving the
 		// operator to wonder whether the shelf holds the old bytes or the new.
 		_, existed := os.Stat(filepath.Join(s.library().writableAppsDir(), c.Slug+".orbapp"))
-		dest, kerr := s.library().KeepOver(c.Slug, body, r.URL.Query().Get("replace") == "1")
-		if kerr != nil {
+		dest, err := s.library().KeepOver(c.Slug, body, r.URL.Query().Get("replace") == "1")
+		if kerr = err; kerr != nil {
 			out["keep_refused"] = kerr.Error()
 		} else {
 			out["kept"] = dest
@@ -514,7 +523,7 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if install {
 		if ip == "" {
-			s.jsonErr(w, "install=1 needs an ip")
+			s.jsonErrOf(w, refuse("hub.refuse.install-needs-an-ip"))
 			return
 		}
 		if _, ok := s.checkedTarget(w, ip, "", false); !ok {
@@ -522,7 +531,7 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 		}
 		release, rerr := s.holdDevicePort(r.Context(), ip, deviceTimeout)
 		if rerr != nil {
-			s.jsonErr(w, rerr.Error())
+			s.jsonErrOf(w, rerr)
 			return
 		}
 		defer release()
@@ -533,7 +542,7 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 		res, uerr := s.ota.AppUploadProgress(ip, body, true, func(n int64) { sent = int(n) })
 		if uerr != nil {
 			if out["kept"] == "" {
-				s.jsonErr(w, "writing "+c.Slug+" to the card: "+plainDeviceErr(uerr, sent).Error())
+				s.jsonErrOf(w, refuse("hub.refuse.writing-app-to-the-card", "app", c.Slug, "why", sayable(plainDeviceErr(uerr, sent))))
 				return
 			}
 			// The file is in the library; the dial failed. That is a half-done press and it
@@ -545,7 +554,7 @@ func (s *Server) h_appsImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if out["kept"] == "" && out["keep_refused"] != "" && !out["installed"].(bool) {
-		s.jsonErr(w, "the hub kept nothing: "+out["keep_refused"].(string))
+		s.jsonErrOf(w, refuse("hub.refuse.the-hub-kept-nothing", "why", sayable(kerr)))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -573,30 +582,29 @@ func (l *Library) Keep(slug string, body []byte) (string, error) {
 // the caller says so by passing true, and the response reports it.
 func (l *Library) KeepOver(slug string, body []byte, overwrite bool) (string, error) {
 	if slug == "" {
-		return "", fmt.Errorf("the container named no slug to file it under")
+		return "", refuse("hub.refuse.keep-no-slug")
 	}
 	root := l.writableAppsDir()
 	if root == "" {
-		return "", fmt.Errorf("no writable library directory — the resolved apps dir is %q, and -library names the root an operator can write",
-			l.AppsDir)
+		return "", refuse("hub.refuse.keep-no-writable-dir", "dir", strconv.Quote(l.AppsDir))
 	}
 	dest := filepath.Join(root, slug+".orbapp")
 	if _, err := os.Stat(dest); err == nil && !overwrite {
-		return "", fmt.Errorf("%s is already in the library; import it again with replace to overwrite it, or move it aside by hand", dest)
+		return "", refuse("hub.refuse.keep-already-in-the-library", "file", dest)
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
-		return "", fmt.Errorf("the library directory %s could not be created: %w", root, err)
+		return "", sayAs(err, "hub.refuse.keep-dir-not-created", "dir", root, "err", err.Error())
 	}
 	// Written beside the target and renamed, the store's own discipline: a half-written
 	// container left as apps/slug.orbapp by a crash is a library entry that lists as a
 	// refusal, and the next seed run has nothing good to send.
 	tmp := dest + ".part"
 	if err := os.WriteFile(tmp, body, 0o644); err != nil {
-		return "", fmt.Errorf("the library file could not be written: %w", err)
+		return "", sayAs(err, "hub.refuse.keep-file-not-written", "err", err.Error())
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		_ = os.Remove(tmp)
-		return "", fmt.Errorf("the library file could not be filed: %w", err)
+		return "", sayAs(err, "hub.refuse.keep-file-not-filed", "err", err.Error())
 	}
 	log.Printf("orb-manager: library kept %s (%d B)", dest, len(body))
 	return dest, nil
@@ -617,29 +625,28 @@ func (l *Library) Drop(kind, name string) (string, error) {
 	case "app":
 		dir, suffix = l.writableAppsDir(), ".orbapp"
 		if !orbnet.AppStemOK(name) {
-			return "", fmt.Errorf("%q is not an app name the library files under", name)
+			return "", refuse("hub.refuse.drop-not-an-app-name", "name", strconv.Quote(name))
 		}
 	case "theme":
 		dir, suffix = l.writableThemesDir(), ".orbtheme"
 		if !themeFileOK(name) {
-			return "", fmt.Errorf("%q is not a theme filename the library files under", name)
+			return "", refuse("hub.refuse.not-a-theme-filename", "name", strconv.Quote(name))
 		}
 	default:
-		return "", fmt.Errorf("kind must be app or theme, not %q", kind)
+		return "", refuse("hub.refuse.drop-kind", "kind", strconv.Quote(kind))
 	}
 	if dir == "" {
-		return "", fmt.Errorf("no writable library directory for %ss — the resolved dirs are %q and %q",
-			kind, l.AppsDir, l.ThemesDir)
+		return "", refuse("hub.refuse.drop-no-writable-dir", "kind", kind, "apps", strconv.Quote(l.AppsDir), "themes", strconv.Quote(l.ThemesDir))
 	}
 	dest := filepath.Join(dir, name+suffix)
 	if filepath.Dir(dest) != filepath.Clean(dir) {
-		return "", fmt.Errorf("%q is not a name inside the library directory", name)
+		return "", refuse("hub.refuse.drop-outside-the-library", "name", strconv.Quote(name))
 	}
 	if err := os.Remove(dest); err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("%s is not in the library at %s", filepath.Base(dest), dir)
+			return "", refuse("hub.refuse.drop-not-in-the-library", "file", filepath.Base(dest), "dir", dir)
 		}
-		return "", fmt.Errorf("%s could not be deleted: %w", dest, err)
+		return "", sayAs(err, "hub.refuse.drop-not-deleted", "file", dest, "err", err.Error())
 	}
 	// SA1 step 3: a theme's provenance sidecar is no longer read, so a theme's delete no longer
 	// has a record of its own to take with it. What it does take is a legacy
@@ -648,7 +655,7 @@ func (l *Library) Drop(kind, name string) (string, error) {
 	// hub leaves nothing standing beside nothing.
 	if kind == "theme" {
 		if err := removeLegacySidecar(dest); err != nil {
-			return "", fmt.Errorf("%s could not be deleted along with its theme: %w", dest+".origin.json", err)
+			return "", sayAs(err, "hub.refuse.drop-sidecar-with-theme", "file", dest+".origin.json", "err", err.Error())
 		}
 	}
 	// SA1 step 2: an app's legacy `.orbapp.origin.json` belongs to the app and to nothing
@@ -656,7 +663,7 @@ func (l *Library) Drop(kind, name string) (string, error) {
 	// so a missing sidecar is success here rather than a failure to report.
 	if kind == "app" {
 		if err := removeLegacySidecar(dest); err != nil {
-			return "", fmt.Errorf("%s could not be deleted along with its app: %w", dest+".origin.json", err)
+			return "", sayAs(err, "hub.refuse.drop-sidecar-with-app", "file", dest+".origin.json", "err", err.Error())
 		}
 	}
 	log.Printf("orb-manager: library dropped %s", dest)
@@ -761,7 +768,7 @@ func dirWritable(dir string) bool {
 // skeleton.orbtheme, the flight tracker's flights-scope.orbtheme.
 func (l *Library) appTheme(slug string) (string, []byte, error) {
 	if l == nil || l.ThemesDir == "" {
-		return "", nil, fmt.Errorf("no theme library is resolved, so there is nothing to seed")
+		return "", nil, refuse("hub.refuse.no-theme-library-to-seed")
 	}
 	name, path := "", ""
 	shelfThemes(l.ThemesDir, func(p string, _ os.FileInfo, t *orbnet.ShelfThemeInfo) {
@@ -770,7 +777,7 @@ func (l *Library) appTheme(slug string) (string, []byte, error) {
 		}
 	})
 	if path == "" {
-		return "", nil, fmt.Errorf("the theme library at %s holds no theme for %s", l.ThemesDir, slug)
+		return "", nil, refuse("hub.refuse.theme-library-holds-none-for", "dir", l.ThemesDir, "app", slug)
 	}
 	blob, err := os.ReadFile(path)
 	if err != nil {
@@ -809,14 +816,14 @@ type themeBlob struct {
 
 func (l *Library) namedTheme(stem string) (themeBlob, error) {
 	if l == nil || l.ThemesDir == "" {
-		return themeBlob{}, fmt.Errorf("no theme library is resolved, so there is nothing to send")
+		return themeBlob{}, refuse("hub.refuse.no-theme-library-to-send")
 	}
 	if stem != "" && !themeFileOK(stem) {
-		return themeBlob{}, fmt.Errorf("%q is not a theme filename the library files under", stem)
+		return themeBlob{}, refuse("hub.refuse.not-a-theme-filename", "name", strconv.Quote(stem))
 	}
 	entries, err := os.ReadDir(l.ThemesDir)
 	if err != nil {
-		return themeBlob{}, fmt.Errorf("the theme library at %s cannot be read: %w", l.ThemesDir, err)
+		return themeBlob{}, sayAs(err, "hub.refuse.theme-library-unreadable", "dir", l.ThemesDir, "err", err.Error())
 	}
 	names := []string{}
 	for _, e := range entries {
@@ -842,11 +849,11 @@ func (l *Library) namedTheme(stem string) (themeBlob, error) {
 	}
 	if len(names) == 0 {
 		if stem != "" {
-			return themeBlob{}, fmt.Errorf("the theme library at %s holds no %s.orbtheme", l.ThemesDir, stem)
+			return themeBlob{}, refuse("hub.refuse.theme-library-holds-no-stem", "dir", l.ThemesDir, "stem", stem)
 		}
-		return themeBlob{}, fmt.Errorf("the theme library at %s holds no .orbtheme", l.ThemesDir)
+		return themeBlob{}, refuse("hub.refuse.theme-library-holds-no-theme", "dir", l.ThemesDir)
 	}
-	return themeBlob{}, fmt.Errorf("every .orbtheme in %s was refused; the Library card names why", l.ThemesDir)
+	return themeBlob{}, refuse("hub.refuse.theme-library-all-refused", "dir", l.ThemesDir)
 }
 
 // LibStatusLines is what startup prints about the resolution — two lines, one per kind,

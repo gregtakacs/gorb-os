@@ -297,20 +297,33 @@ func TestHubWordsEveryKeyThePageNamesIsInTheWordsFile(t *testing.T) {
 		}
 	}
 	for k := range words {
-		if !used[k] && !strings.HasPrefix(k, "hub.refuse.") {
+		if !used[k] && !hubSaidByGo(k) {
 			t.Errorf("words:hub@en holds %q and no page file names it", k)
 		}
 	}
 }
 
+// hubSaidByGo names the entries the hub's Go says rather than a page: a JSON refusal, a plain
+// error page's sentence, a streamed run's line, a sentence two areas share.
+// TestHubRefusalCodesAreWords holds each of them to a handler that answers it.
+func hubSaidByGo(k string) bool {
+	for _, p := range []string{"hub.refuse.", "hub.http.", "hub.line.", "hub.shared."} {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // P1-11c: every code the hub answers a refusal with is an entry of words:hub@en, and every
-// hub.refuse entry is a code some handler answers.
+// hub.refuse, hub.http, hub.line and hub.shared entry is a sentence some handler says.
 func TestHubRefusalCodesAreWords(t *testing.T) {
 	words := hubWords(t)
 	files, _ := filepath.Glob("*.go")
 	// every way a sentence leaves the hub by its code: a refusal, a plain page's English, a stream
-	// frame's line, a step's note, a plan entry's label
-	codeRe := regexp.MustCompile(`\b(?:refuse|hubSay|say|planLabel)\("([a-z0-9.-]+)"|\bsayFrame\("[a-z_]+", "([a-z0-9.-]+)"`)
+	// frame's line, a step's note, a plan entry's label, a seed gate's sentence, a sentence said
+	// as its cause (sayAs)
+	codeRe := regexp.MustCompile(`\b(?:refuse|hubSay|say|planLabel|errSeed)\("([a-z0-9.-]+)"|\b(?:sayFrame\("[a-z_]+"|sayAs\([^,()]+), "([a-z0-9.-]+)"`)
 	seen := map[string]bool{}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -332,8 +345,8 @@ func TestHubRefusalCodesAreWords(t *testing.T) {
 		t.Errorf("only %d refusal codes found; the scan is not reading the handlers", len(seen))
 	}
 	for k := range words {
-		if strings.HasPrefix(k, "hub.refuse.") && !seen[k] {
-			t.Errorf("words:hub@en holds the refusal %q and no handler answers it", k)
+		if hubSaidByGo(k) && !seen[k] {
+			t.Errorf("words:hub@en holds the hub's sentence %q and no handler answers it", k)
 		}
 	}
 	// the English a refusal answers is its entry's, filled

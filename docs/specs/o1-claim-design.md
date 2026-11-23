@@ -52,7 +52,7 @@ lost on the wire must not turn into a refusal on the re-push.
 line used to arrive as several "lines", each dispatched (the tail of an oversize `PROV` could be read
 as a verb). Now a fragment that fills the buffer without a newline marks the line oversize, and the
 whole line — that fragment and every fragment up to its newline — is dropped with one warning
-`serial door: line over 527 bytes dropped`. The rule is the pure `orb_serial_guard_feed`
+`serial door: line over 526 bytes dropped` (the buffer less its newline and NUL). The rule is the pure `orb_serial_guard_feed`
 (`orb_claim_core.c`), host-tested. No valid verb is near the limit: the longest `PROV` is 198 bytes,
 the longest `CLAIM` 165.
 
@@ -274,7 +274,7 @@ lints the glue; `--mutations` proves each check bites.
 
 | # | Hostile case | Expected | Test |
 |---|---|---|---|
-| A1 | a line over 527 bytes; one exactly at the buffer; a run of fragments; a newline-only line | the oversize line dropped whole (no fragment dispatched), the next line read normally | core `guard` |
+| A1 | a line over 526 bytes; one of exactly 526 plus its newline; a run of fragments; a newline-only line | the oversize line dropped whole (no fragment dispatched), the next line read normally | core `guard` |
 | A2 | `CLAIM` with 0, 1, 3 fields; a 31/33-char code; uppercase hex; odd-length or bad-nibble origin hex; `-` as origin | `bad-code` / `bad-origin` | core `line` |
 | A3 | origins: `http://` (release), `ftp://`, userinfo, a path, `?q`, `#f`, port 0, 65536, 6 digits, empty host, `..`, a trailing `.`, a leading `-`, 64 bytes, an embedded NUL | `bad-origin`; with the dev option, `http://` only is let through | core `origin` |
 | A4 | `CLAIM` outside the window (normal boot; recovery setup boot; the USB window expired, closed, or armed by an injected press) | `not-in-setup`, nothing held | core `line` + menu test + glue lint |
@@ -299,6 +299,43 @@ test CA; the host build of `orb_claim_core.c` builds each body and judges each a
 `ssl` standing in for esp_http_client + the CA bundle (the one part the host cannot run). Codes come
 from the site's own `POST /api/orbs/claims` with a seeded session.
 
+### 12.1 As built
+
+`drive.py` (kept with the lead's evidence, not in this repo) ran 24 checks green against
+o2-setup 8efe5c6 with `ORB_DEVICE_HOST=orbs.test:8443`: a code from `POST /api/orbs/claims` claimed
+(`CLAIM-OK`, the row A's, `tokenHash` = sha256 of the token the core kept, the record round-trips);
+the replay `used`; an unknown code `invalid`; an expired one `expired`; B's code for A's orb
+`owned` with A's token untouched and B's code unspent; a certificate from another CA and one for
+another name each `tls`, the code unspent by either, then claimed; the owner's re-claim `CLAIM-OK`
+with a new token and the old revoked; `http://` `bad-origin`; a closed window `not-in-setup`; the
+main host 404 on `/api/orb/v1/claim` once a device host is set; and a burst the site throttled,
+each `Retry-After` waited out (60 s capped to 30) and every call still ending in the site's answer.
+
 ## 13. Bench (greg, the spare orb, `/setup` on test.theorb.studio once v1.9.0 is loaded)
 
-In the report, with what each step proves.
+Each step names what only the hardware can show. The console is the page's own log; a separate
+read is `tools/capf.py <secs> <log> --no-reset` (bounded; never a held-open port).
+
+1. **Blank or erased orb, the whole way.** `/setup` → Connect → Install (full) → name it → Wi-Fi →
+   claim. The console shows `CLAIM-ACK`, `PROV-ACK`, `associated: …`, `claim call: status 200 …`,
+   `CLAIM-OK <id>`, then `setup done (…): rebooting into the dial`; the page says "… is yours" and
+   `/me/orbs` lists it. Proves the first-boot window, the claim landing **before** the setup boot's
+   reboot, TLS against the real certificate with the bundle, and the handshake fitting a setup
+   boot's memory (read the `… B in … ms` figure). After the reboot the boot log says
+   `site link: linked`: the record survived.
+2. **Nothing leaks.** `curl -s "http://<ip>/api/v1/status?full=1" | grep -c orbd.` → `0`.
+3. **The door shut.** Run `/setup` again on the configured orb with *Keep its Wi-Fi*: the page says
+   the setup door is closed (`CLAIM-NAK not-in-setup`).
+4. **The door opened by a hand.** Settings → SET UP OVER USB → press: the row counts down from
+   `open 5:00`. Run the claim again: `CLAIM-OK` for the same orb id; the page's poll turns
+   "claimed"; the words row reads `linked to test.theorb.studio`.
+5. **Not by an injection.** With the page open and the door shut,
+   `curl "http://<ip>/api/v1/screen?push=1"` (the bench door): the row stays
+   `press to open for 5 minutes`. With it open, the same request closes it.
+6. **The clock shuts it.** Open it and wait 5 minutes on the page: the row returns to
+   `press to open…`, and a CLAIM is `not-in-setup`.
+7. **FLASHING.** Update an orb on an older v1.9.0 build from `/setup` (the update plan): the glass
+   reads `updating over usb` while the page writes, instead of a frozen face. Typing `FLASHING` on a
+   console alone parks the dial, and it returns by itself after 3 minutes.
+8. **Release and claim again.** Release the orb on `/me/orbs`, then claim it from `/setup` with the
+   window open: `CLAIM-OK`, a new token (the old one is refused by the site).

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -85,7 +84,7 @@ func (m *mapsFwd) set(src string) {
 func mapsURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-		return nil, errors.New("a map tiles source is an http(s) URL with a host, like " + defaultMapTiles)
+		return nil, refuse("hub.refuse.maps-source-is-a-url", "example", defaultMapTiles)
 	}
 	return u, nil
 }
@@ -137,6 +136,10 @@ func (s *Server) routesMaps(mux *http.ServeMux) {
 	mux.Handle("/api/maps/fetch", s.requireControl(http.HandlerFunc(s.handleMapsFetch)))
 }
 
+// mapsSourceShape is the body the source door reads, as its refusal names it: a protocol
+// token, the same in every language, so it rides in the words' {shape}
+const mapsSourceShape = `{"tilejson": URL}`
+
 // GET answers {tilejson, default}; POST {"tilejson": URL} sets it ("" = the default).
 func (s *Server) handleMapsSource(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -146,20 +149,20 @@ func (s *Server) handleMapsSource(w http.ResponseWriter, r *http.Request) {
 			TileJSON string `json:"tilejson"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
-			s.jsonErr(w, "expected {\"tilejson\": URL}")
+			s.jsonErrOf(w, refuse("hub.refuse.expected-shape", "shape", mapsSourceShape))
 			return
 		}
 		src := strings.TrimSpace(in.TileJSON)
 		if src != "" {
 			if _, err := mapsURL(src); err != nil {
-				s.jsonErr(w, err.Error())
+				s.jsonErrOf(w, err)
 				return
 			}
 		}
 		s.maps.set(src)
 		s.saveState()
 	default:
-		http.Error(w, "GET or POST", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-or-post"), http.StatusMethodNotAllowed)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -181,7 +184,7 @@ func (s *Server) handleMapsFetch(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, isSource := s.maps.allowed(u)
 	if !ok {
-		http.Error(w, "the hub fetches only the Map tiles source ("+s.maps.source()+") and the tile hosts it names", http.StatusForbidden)
+		http.Error(w, hubSay("hub.http.maps-fetch-only-the-source", "source", s.maps.source()), http.StatusForbidden)
 		return
 	}
 	select {
@@ -196,17 +199,17 @@ func (s *Server) handleMapsFetch(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("User-Agent", mapsUserAgent())
 	resp, err := s.maps.client.Do(req)
 	if err != nil {
-		http.Error(w, "the tile host did not answer: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, hubSay("hub.http.tile-host-did-not-answer", "err", err.Error()), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, mapsBodyMax+1))
 	if err != nil {
-		http.Error(w, "the tile host's answer broke off: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, hubSay("hub.http.tile-host-answer-broke-off", "err", err.Error()), http.StatusBadGateway)
 		return
 	}
 	if len(body) > mapsBodyMax {
-		http.Error(w, "the tile host's answer is over 8 MB", http.StatusBadGateway)
+		http.Error(w, hubSay("hub.http.tile-host-answer-over-8-mb"), http.StatusBadGateway)
 		return
 	}
 	if isSource && resp.StatusCode == http.StatusOK {

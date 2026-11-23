@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -82,18 +81,15 @@ func (s *Server) requireControl(h http.HandlerFunc) http.Handler {
 		// wrongly, and an app that learned to write its editor token into the control
 		// header is exactly the bug worth having a log line for.
 		if r.Header.Get(editorTokenHeader) != "" || r.URL.Query().Get(editorTokenQuery) != "" {
-			reject(w, r, http.StatusForbidden,
-				"the editor token opens only the editor API, never Orb Manager's controls")
+			reject(w, r, http.StatusForbidden, refuse("hub.refuse.editor-token-is-not-control"))
 			return
 		}
 		if !s.originOK(r) {
-			reject(w, r, http.StatusForbidden,
-				"cross-origin request refused: this hub acts only on requests from its own page")
+			reject(w, r, http.StatusForbidden, refuse("hub.refuse.cross-origin-control"))
 			return
 		}
 		if !s.tokenOK(r) {
-			reject(w, r, http.StatusForbidden,
-				"missing or wrong "+tokenHeader+": reload the Orb Manager page to pick up this launch's token, or send the header when scripting the hub")
+			reject(w, r, http.StatusForbidden, refuse("hub.refuse.control-token-missing", "header", tokenHeader))
 			return
 		}
 		h(w, r)
@@ -154,17 +150,34 @@ func (s *Server) originOK(r *http.Request) bool {
 
 // reject answers a refusal in the envelope every client here already parses, so a
 // blocked flash reports a reason instead of a bare 403 that app.js would render as
-// "HTTP 403" with no clue what was refused.
-func reject(w http.ResponseWriter, r *http.Request, code int, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
+// "HTTP 403" with no clue what was refused. The sentence is a code of the hub's words
+// (P1-11c): the JSON answer carries code and vars beside its English, which the page draws
+// through said(j), and a plain page is that English.
+func reject(w http.ResponseWriter, r *http.Request, status int, rr *hubRefusal) {
+	rejectAs(w, r, status, rr.Error(), map[string]any{"code": rr.Code, "vars": rr.Vars})
+}
+
+// rejectKit is reject for a door only an editor's page reaches (the editor listener): its
+// sentence is the kit's words (web/runtime/studio@1/words.en.js, which every editor loads, not
+// Orb Manager's), answered as words and vars beside the English, as the journal's refusals are.
+func rejectKit(w http.ResponseWriter, r *http.Request, status int, words string, kv ...any) {
+	vars := refuse(words, kv...).Vars
+	rejectAs(w, r, status, kitSentence(words, vars), map[string]any{"words": words, "vars": vars})
+}
+
+func rejectAs(w http.ResponseWriter, r *http.Request, status int, msg string, said map[string]any) {
 	log.Printf("orb-manager: refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, msg)
 	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/orb/") {
+		out := map[string]any{"ok": false, "error": msg}
+		for k, v := range said {
+			out[k] = v
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(out)
 		return
 	}
-	http.Error(w, msg, code)
+	http.Error(w, msg, status)
 }
 
 // controlHostGuard answers only the names a loopback hub is actually reached on, unless it
@@ -193,8 +206,7 @@ func (s *Server) controlHostGuard(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		reject(w, r, http.StatusMisdirectedRequest,
-			"this hub answers only http://127.0.0.1:%d or http://localhost:%d", s.controlPort, s.controlPort)
+		reject(w, r, http.StatusMisdirectedRequest, refuse("hub.refuse.control-host-only", "port", s.controlPort))
 	})
 }
 
@@ -594,7 +606,7 @@ func isLoopbackHost(addr string) bool {
 // whatever a page puts in that box.
 func (s *Server) handleAllowIP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
@@ -602,12 +614,12 @@ func (s *Server) handleAllowIP(w http.ResponseWriter, r *http.Request) {
 		MAC string `json:"mac"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	ip := strings.TrimSpace(req.IP)
 	if net.ParseIP(ip) == nil || strings.Contains(ip, ":") {
-		s.jsonErr(w, "not an IPv4 address: "+ip)
+		s.jsonErrOf(w, refuse("hub.refuse.not-an-ipv4-address", "ip", ip))
 		return
 	}
 	// The MAC is optional and it is not trusted: it is what the operator clicked, and
@@ -625,14 +637,14 @@ func (s *Server) handleAllowIP(w http.ResponseWriter, r *http.Request) {
 // the dialable set without restarting the hub.
 func (s *Server) handleForgetIP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
 		IP string `json:"ip"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	ip := strings.TrimSpace(req.IP)
@@ -670,4 +682,42 @@ func (s *Server) setOrbIP(ip string) {
 	s.imu.Lock()
 	s.orbIP = ip
 	s.imu.Unlock()
+}
+
+// saidAs is a coded sentence that is also, to errors.Is, the cause it reports: a sentinel the
+// caller sorts by (a page that is not hostable, a member past the cap, an app with no editor)
+// or the lower layer's error it read, so the answer keeps its status and the page still gets
+// the words. Its English is the sentence's alone.
+type saidAs struct {
+	r  *hubRefusal
+	is error
+}
+
+func (e *saidAs) Error() string   { return e.r.Error() }
+func (e *saidAs) Unwrap() []error { return []error{e.r, e.is} }
+
+func sayAs(is error, code string, kv ...any) error { return &saidAs{r: refuse(code, kv...), is: is} }
+
+// saidOf is the coded sentence an error is, whole: a refusal itself or one said as its cause,
+// nil for any other error (whose English is then not one of the hub's entries).
+func saidOf(err error) *hubRefusal {
+	switch e := err.(type) {
+	case *hubRefusal:
+		return e
+	case *saidAs:
+		return e.r
+	}
+	return nil
+}
+
+// sayable is an error as a sentence's var: a coded one as itself (it marshals as {code, vars},
+// and said() draws it inside the outer sentence), any other as its message.
+func sayable(err error) any {
+	if r := saidOf(err); r != nil {
+		return r
+	}
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

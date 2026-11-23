@@ -1363,7 +1363,8 @@ def t_glass_gate():
             j = json.loads(body)
         except ValueError:
             j = None
-        check(j == {"error": "confirm_busy", "stem": stem, "detail": sent} and int(n) == len(body),
+        check(j == {"error": "confirm_busy", "code": "confirm_busy", "stem": stem, "detail": sent}
+              and int(n) == len(body),
               "the glass refusal for %s: %r" % (t[:60], r))
     check(P.v("glassj", hx("/api/v1/ota"), 40)[1].startswith("-1:"), "a short buffer was overrun")
     # the card half of orb_confirm_would_busy: a waiting RESET card and a pairing card hold the

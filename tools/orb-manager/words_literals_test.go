@@ -35,6 +35,13 @@ var wordsAnswerHelpers = map[string]bool{
 	"jshape": true,
 }
 
+// the stream frames' types, and the fields of theirs a page shows: a literal written into one of
+// them is a sentence as much as one handed to a helper
+var wordsFrameTypes = map[string]bool{"installStep": true, "planStep": true}
+var wordsFrameFields = map[string]bool{"Note": true, "Label": true}
+
+var wordsFragment = regexp.MustCompile(`\pL{2,}`)
+
 var wordsProse = regexp.MustCompile(`\pL{2,}.*\s.*\pL{2,}|^\pL{2,}.*[.!?…]$`)
 
 type goLiteral struct {
@@ -70,26 +77,58 @@ func hubAnswerLiterals(t *testing.T) []goLiteral {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(af, func(n ast.Node) bool {
-			c, ok := n.(*ast.CallExpr)
-			if !ok || !wordsAnswerHelpers[goCallName(c.Fun)] {
-				return true
-			}
-			for _, a := range c.Args {
-				ast.Inspect(a, func(m ast.Node) bool {
-					if fl, ok := m.(*ast.FuncLit); ok && fl != nil {
-						return false // a callback's body is code of its own
-					}
-					bl, ok := m.(*ast.BasicLit)
-					if !ok || bl.Kind != token.STRING {
-						return true
-					}
-					s, err := strconv.Unquote(bl.Value)
-					if err == nil && wordsProse.MatchString(s) {
-						out = append(out, goLiteral{file: f, text: s, line: fs.Position(bl.Pos()).Line})
-					}
+		collectAs := func(a ast.Node, prose *regexp.Regexp) {
+			ast.Inspect(a, func(m ast.Node) bool {
+				if fl, ok := m.(*ast.FuncLit); ok && fl != nil {
+					return false // a callback's body is code of its own
+				}
+				bl, ok := m.(*ast.BasicLit)
+				if !ok || bl.Kind != token.STRING {
 					return true
-				})
+				}
+				s, err := strconv.Unquote(bl.Value)
+				if err == nil && prose.MatchString(s) {
+					out = append(out, goLiteral{file: f, text: s, line: fs.Position(bl.Pos()).Line})
+				}
+				return true
+			})
+		}
+		collect := func(a ast.Node) { collectAs(a, wordsProse) }
+		// a frame's field is shown whole, so any word in it is words: "Sending " + title + "…"
+		collectFrag := func(a ast.Node) { collectAs(a, wordsFragment) }
+		ast.Inspect(af, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if wordsAnswerHelpers[goCallName(x.Fun)] {
+					for _, a := range x.Args {
+						collect(a)
+					}
+				}
+			case *ast.CompositeLit: // a stream line's note or a plan entry's label, written in place
+				lits := []*ast.CompositeLit{x}
+				if at, ok := x.Type.(*ast.ArrayType); ok && wordsFrameTypes[goCallName(at.Elt)] {
+					lits = lits[:0] // []planStep{{…}, {…}}: the entries name no type of their own
+					for _, e := range x.Elts {
+						if el, ok := e.(*ast.CompositeLit); ok && el.Type == nil {
+							lits = append(lits, el)
+						}
+					}
+				} else if !wordsFrameTypes[goCallName(x.Type)] {
+					lits = nil
+				}
+				for _, cl := range lits {
+					for _, e := range cl.Elts {
+						if kv, ok := e.(*ast.KeyValueExpr); ok && wordsFrameFields[goCallName(kv.Key)] {
+							collectFrag(kv.Value)
+						}
+					}
+				}
+			case *ast.AssignStmt: // st.Note = "…", label = "…" set before the line is sent
+				for i, l := range x.Lhs {
+					if se, ok := l.(*ast.SelectorExpr); ok && wordsFrameFields[se.Sel.Name] && i < len(x.Rhs) {
+						collectFrag(x.Rhs[i])
+					}
+				}
 			}
 			return true
 		})

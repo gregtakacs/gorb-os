@@ -99,10 +99,6 @@ const (
 	// a page session. The hub's device transport signs it with this hub's pairing.
 	pageOpenPath = "/api/v1/pages/open"
 
-	// pageOldOSSentence is the hub's answer to an orb that does not know the open route
-	// (owner, 2026-11-22: no fallback to the old scrape; a new hub ships with a new OS).
-	pageOldOSSentence = "this orb's OS must be updated to open its app pages from Orb Manager"
-
 	// pageDefaultSandbox is the sandbox clause served when a device answers no CSP at
 	// all: the OS's own (ORB_PAGE_CSP's first directive), so the hub's floor is the
 	// device's floor.
@@ -254,8 +250,9 @@ func pageTokenFromURL(path, slug string) string {
 
 // errPageOldOS is an orb that answered the open as a door it does not have: a K2 orb from
 // before page-auth answers 403 forbidden (an unknown route is NEVER there), an older one
-// httpd's 404. There is no fallback to the unsigned scrape (owner, 2026-11-22).
-var errPageOldOS = errors.New(pageOldOSSentence)
+// httpd's 404. There is no fallback to the unsigned scrape (owner, 2026-11-22: a new hub ships
+// with a new OS).
+var errPageOldOS error = refuse("hub.refuse.page-old-os")
 
 // pageOpen is the signed open (page-auth-design §3.6): POST /api/v1/pages/open
 // {"slug":…} through the device client, which signs it with this hub's pairing, and the
@@ -291,7 +288,7 @@ func (s *Server) pageOpen(ctx context.Context, ip, slug string) (string, error) 
 	case resp.StatusCode == http.StatusOK:
 		tok := pageTokenFromURL(ans.URL, slug)
 		if tok == "" {
-			return "", fmt.Errorf("the orb opened %s's page with no session in its answer", slug)
+			return "", refuse("hub.refuse.page-open-no-session", "app", slug)
 		}
 		return tok, nil
 	case resp.StatusCode == http.StatusNotFound && ans.Code == "no_page":
@@ -305,7 +302,7 @@ func (s *Server) pageOpen(ctx context.Context, ip, slug string) (string, error) 
 	if say == "" {
 		say = strings.TrimSpace(string(body))
 	}
-	return "", fmt.Errorf("the orb would not open %s's page (%s): %s", slug, resp.Status, say)
+	return "", refuse("hub.refuse.page-open-refused", "app", slug, "status", resp.Status, "why", say)
 }
 
 // pageToken returns this app's page session as remembered, opening one on miss or when
@@ -343,7 +340,7 @@ func pageTokenStale(ip, slug string) {
 // errPageNotHostable is the gate's own no, spoken by the board: an app it does not
 // hold, or holds without a page. It is a 404 at the door and a false at the origin
 // route; its counterpart — any other error — is a board that did not answer.
-var errPageNotHostable = errors.New("this app has no page on this orb")
+var errPageNotHostable error = refuse("hub.refuse.page-not-hostable")
 
 type pageGateKey struct{ ip, slug string }
 
@@ -386,7 +383,7 @@ func (s *Server) pageHostable(ctx context.Context, ip, slug string) error {
 	if err != nil {
 		var dev *orbnet.DeviceError
 		if !errors.As(err, &dev) || dev.Status != http.StatusNotFound {
-			return fmt.Errorf("the orb would not answer its settings row: %w", err)
+			return sayAs(err, "hub.refuse.page-settings-row-unanswered", "err", err.Error())
 		}
 		// A 404 from the settings door is the board's own "no such app": an answer,
 		// not silence, and it files beside the no-page row.
@@ -660,7 +657,7 @@ func pageDocShim(cred string) []byte {
 
 // errPageTooBig names the one refusal that is a fact about the file, not about the dial:
 // past pageMemberCap the hub answers 413 rather than editorRefused's 502-with-blame.
-var errPageTooBig = errors.New("member past the hub's page member cap")
+var errPageTooBig error = refuse("hub.refuse.page-member-over-cap")
 
 // parsePagePath splits one of the two door families' paths into board, app and tail:
 // /apps/<ip>/<slug>[/<member…>] and /pageapi/<ip>/<slug>/<rest>. ok=false is "no shape
@@ -694,7 +691,7 @@ func editorPageMethods(next http.HandlerFunc) http.Handler {
 			next(w, r)
 		default:
 			w.Header().Set("Allow", "GET, HEAD, POST")
-			reject(w, r, http.StatusMethodNotAllowed, "the page relay answers GET and POST only")
+			reject(w, r, http.StatusMethodNotAllowed, refuse("hub.refuse.page-relay-get-and-post-only"))
 		}
 	})
 }
@@ -712,19 +709,16 @@ func editorPageMethods(next http.HandlerFunc) http.Handler {
 // origin a document can name — that is the forged request the header rule exists to stop.
 func (s *Server) pageAPICredential(w http.ResponseWriter, r *http.Request, origin, label string) (string, bool) {
 	if !pageFetchSiteOK(r) {
-		pageReject(w, r, http.StatusForbidden,
-			"cross-site request refused: the page relay answers only the hosted page of this app")
+		pageReject(w, r, http.StatusForbidden, refuse("hub.refuse.page-relay-cross-site"))
 		return "", false
 	}
 	if o := r.Header.Get("Origin"); o != "" && o != "null" && !editorSameOrigin(o, origin) {
-		pageReject(w, r, http.StatusForbidden,
-			"cross-origin request refused: the page relay answers only the hosted page of this app")
+		pageReject(w, r, http.StatusForbidden, refuse("hub.refuse.page-relay-cross-origin"))
 		return "", false
 	}
 	slug, ok := s.editorScoped(r.Header.Get(editorTokenHeader), label)
 	if !ok {
-		pageReject(w, r, http.StatusForbidden,
-			"missing or wrong "+editorTokenHeader+": this relay answers only the hosted page this hub opened")
+		pageReject(w, r, http.StatusForbidden, refuse("hub.refuse.page-relay-token-missing", "header", editorTokenHeader))
 		return "", false
 	}
 	return slug, true
@@ -773,17 +767,16 @@ var pagePreflightHeaders = map[string]bool{
 // own page's preflight the same way (orb_page.c, page-auth §3.3's -1 row).
 func pagePreflight(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Origin") != "null" || !pageFetchSiteOK(r) {
-		pageReject(w, r, http.StatusForbidden,
-			"cross-origin preflight refused: the page relay answers only the hosted page of this app")
+		pageReject(w, r, http.StatusForbidden, refuse("hub.refuse.page-relay-cross-origin-preflight"))
 		return
 	}
 	if m := r.Header.Get("Access-Control-Request-Method"); m != http.MethodGet && m != http.MethodPost {
-		pageReject(w, r, http.StatusForbidden, "the page relay answers GET and POST only")
+		pageReject(w, r, http.StatusForbidden, refuse("hub.refuse.page-relay-get-and-post-only"))
 		return
 	}
 	for _, h := range strings.Split(r.Header.Get("Access-Control-Request-Headers"), ",") {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" && !pagePreflightHeaders[h] {
-			pageReject(w, r, http.StatusForbidden, "the page relay takes no %s header", h)
+			pageReject(w, r, http.StatusForbidden, refuse("hub.refuse.page-relay-takes-no-header", "header", h))
 			return
 		}
 	}
@@ -798,9 +791,11 @@ func pagePreflight(w http.ResponseWriter, r *http.Request) {
 
 // pageReject is reject's envelope for the two page families: the page's own fetch code
 // reads {"ok":false,"error":…}, and reject's /api/-prefix condition predates paths whose
-// scope is a Host rather than a prefix.
-func pageReject(w http.ResponseWriter, r *http.Request, code int, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
+// scope is a Host rather than a prefix. A refusal that is one of the hub's sentences (saidOf)
+// carries its code and vars beside the English; another error, a board's or a lower layer's
+// own, is its message alone.
+func pageReject(w http.ResponseWriter, r *http.Request, code int, err error) {
+	msg := err.Error()
 	log.Printf("orb-manager: refused %s %s from %s: %s", r.Method, r.URL.Path, r.RemoteAddr, msg)
 	if r.Header.Get("Origin") == "null" {
 		// The hosted page is opaque-origin: without this its fetch sees a network error
@@ -809,9 +804,13 @@ func pageReject(w http.ResponseWriter, r *http.Request, code int, format string,
 		w.Header().Set("Access-Control-Allow-Origin", "null")
 		w.Header().Set("Vary", "Origin")
 	}
+	out := map[string]any{"ok": false, "error": msg}
+	if rr := saidOf(err); rr != nil {
+		out["code"], out["vars"] = rr.Code, rr.Vars
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // serveOrbPage is the document and member door: GET /apps/<ip>/<slug>[/member…] on the
@@ -935,7 +934,7 @@ func (s *Server) pageMember(ctx context.Context, ip, slug, member string) ([]byt
 			return nil, resp, err
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return nil, resp, fmt.Errorf("the orb would not stop redirecting this member: the page token will not settle")
+			return nil, resp, refuse("hub.refuse.page-token-will-not-settle")
 		}
 	}
 	switch resp.StatusCode {
@@ -944,8 +943,7 @@ func (s *Server) pageMember(ctx context.Context, ip, slug, member string) ([]byt
 	case http.StatusNotFound:
 		return nil, resp, errPageGone(string(body))
 	default:
-		return nil, resp, fmt.Errorf("the orb answered its page door with %s: %s",
-			resp.Status, strings.TrimSpace(string(body)))
+		return nil, resp, refuse("hub.refuse.page-door-answered", "status", resp.Status, "body", strings.TrimSpace(string(body)))
 	}
 }
 
@@ -969,8 +967,7 @@ func (s *Server) dialMember(ctx context.Context, ip, slug, tok, member string) (
 		return nil, resp, err
 	}
 	if len(body) > pageMemberCap {
-		return nil, resp, fmt.Errorf("%w: %d B past %d B",
-			errPageTooBig, len(body), pageMemberCap)
+		return nil, resp, sayAs(errPageTooBig, "hub.refuse.page-member-over-cap-by", "size", len(body), "cap", pageMemberCap)
 	}
 	return body, resp, nil
 }
@@ -1011,7 +1008,7 @@ func (s *Server) servePageBytes(w http.ResponseWriter, r *http.Request, resp *ht
 // something that is not an answer: the entry chain and the member fetch both follow
 // redirects and retire stale tokens, so a redirect left at the end is a board in a
 // shape this door does not know, and the failure screen says so.
-var errPageRelayFail = errors.New("the orb's page door did not answer with an answer")
+var errPageRelayFail error = refuse("hub.refuse.page-door-no-answer")
 
 // --- the route relay ---------------------------------------------------------------------
 
@@ -1040,19 +1037,19 @@ const (
 func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 	ip, slug, rest, ok := parsePagePath(r.URL.Path, "/pageapi/")
 	if !ok || !pageSlugOK(slug) || !isIPv4(ip) || !pageRestOK(rest) {
-		pageReject(w, r, http.StatusNotFound, "not a page route of this app")
+		pageReject(w, r, http.StatusNotFound, refuse("hub.refuse.page-relay-not-a-route"))
 		return
 	}
 	if scope := editorScopeOf(r); scope != slug {
-		pageReject(w, r, http.StatusNotFound, "not this app's page routes")
+		pageReject(w, r, http.StatusNotFound, refuse("hub.refuse.page-relay-not-this-apps"))
 		return
 	}
-	if ok, why := s.mayDial(ip); !ok {
-		pageReject(w, r, http.StatusForbidden, "%s", why)
+	if ok, why := s.mayDialSaid(ip); !ok {
+		pageReject(w, r, http.StatusForbidden, why)
 		return
 	}
 	if err := s.pageHostable(r.Context(), ip, slug); err != nil {
-		pageReject(w, r, pageGateStatus(err), "%v", err)
+		pageReject(w, r, pageGateStatus(err), err)
 		return
 	}
 	ctx := r.Context()
@@ -1060,7 +1057,7 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 	ctx = orbnet.WithPreempt(ctx)
 	tok, err := s.pageToken(ctx, ip, slug, false)
 	if err != nil {
-		pageReject(w, r, http.StatusBadGateway, "%v", err)
+		pageReject(w, r, http.StatusBadGateway, err)
 		return
 	}
 
@@ -1073,15 +1070,15 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 	if hasBody {
 		switch {
 		case r.ContentLength < 0:
-			pageReject(w, r, http.StatusLengthRequired, "the orb's app routes want a declared Content-Length")
+			pageReject(w, r, http.StatusLengthRequired, refuse("hub.refuse.page-relay-wants-length"))
 			return
 		case r.ContentLength > pageRelayStreamCap:
-			pageReject(w, r, http.StatusRequestEntityTooLarge, "page upload over the hub's %d B relay cap", pageRelayStreamCap)
+			pageReject(w, r, http.StatusRequestEntityTooLarge, refuse("hub.refuse.page-relay-upload-over-cap", "cap", pageRelayStreamCap))
 			return
 		case r.ContentLength <= pageRelayReplayCap:
 			buffered, err = io.ReadAll(io.LimitReader(r.Body, pageRelayReplayCap+1))
 			if err != nil {
-				pageReject(w, r, http.StatusBadGateway, "reading the relay body: %v", err)
+				pageReject(w, r, http.StatusBadGateway, refuse("hub.refuse.page-relay-body-unread", "err", err.Error()))
 				return
 			}
 			replay = true
@@ -1148,19 +1145,19 @@ func (s *Server) relayOrbPageAPI(w http.ResponseWriter, r *http.Request) {
 
 	resp, out, done, err := send(tok)
 	if err != nil {
-		pageReject(w, r, http.StatusBadGateway, "the orb did not answer its app route: %v", err)
+		pageReject(w, r, http.StatusBadGateway, refuse("hub.refuse.page-relay-no-answer", "err", err.Error()))
 		return
 	}
 	if pageAnswerStale(resp, out) && replay {
 		pageTokenStale(ip, slug)
 		tok2, serr := s.pageToken(ctx, ip, slug, true)
 		if serr != nil {
-			pageReject(w, r, http.StatusBadGateway, "re-opening the page after it closed failed: %v", serr)
+			pageReject(w, r, http.StatusBadGateway, refuse("hub.refuse.page-relay-reopen-failed", "err", serr.Error()))
 			return
 		}
 		resp, out, done, err = send(tok2)
 		if err != nil {
-			pageReject(w, r, http.StatusBadGateway, "the orb did not answer its app route: %v", err)
+			pageReject(w, r, http.StatusBadGateway, refuse("hub.refuse.page-relay-no-answer", "err", err.Error()))
 			return
 		}
 		if pageAnswerStale(resp, out) {

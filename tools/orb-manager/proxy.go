@@ -34,14 +34,14 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/orb/")
 	host, apiPath, ok := strings.Cut(rest, "/")
 	if !ok || !isIPv4(host) {
-		proxyError(w, http.StatusBadRequest, "expected /orb/<ipv4>/api/v1/...")
+		proxyError(w, http.StatusBadRequest, refuse("hub.refuse.expected-shape", "shape", "/orb/<ipv4>/api/v1/..."))
 		return
 	}
 	// Normalise the path before matching: the allowlist is exact, so a trailing
 	// slash or a doubled one must not smuggle a route past it.
 	route := "/" + strings.Trim(apiPath, "/")
 	if !strings.HasPrefix(route, "/api/v1/") || route == "/api/v1/" {
-		proxyError(w, http.StatusBadRequest, "expected /orb/<ipv4>/api/v1/...")
+		proxyError(w, http.StatusBadRequest, refuse("hub.refuse.expected-shape", "shape", "/orb/<ipv4>/api/v1/..."))
 		return
 	}
 	// One gate, one answer: the grant set decides reachability and the fleet may still
@@ -49,13 +49,12 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 	// allowed. Keep the call here rather than re-testing grants.allowed above: the two
 	// checks read the same state at different times, and a route that consulted only one
 	// of them is how a rebind becomes a successful dial of the wrong orb.
-	if ok, why := s.mayDial(host); !ok {
+	if ok, why := s.mayDialSaid(host); !ok {
 		proxyError(w, http.StatusForbidden, why)
 		return
 	}
 	if !routeAllowed(route, r.Method) {
-		proxyError(w, http.StatusForbidden, "route "+r.Method+" "+route+" is not one the hub forwards. "+
-			"Device firmware, not an arbitrary path, is flashed from the Onboard card.")
+		proxyError(w, http.StatusForbidden, refuse("hub.refuse.proxy-route-not-forwarded", "method", r.Method, "route", route))
 		return
 	}
 	// A proxied device read IS the page dialing the orb — the zone table on the
@@ -94,11 +93,11 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 	streaming := route == "/api/v1/sd/write" && r.Method == http.MethodPost
 	if streaming {
 		if r.ContentLength <= 0 {
-			proxyError(w, http.StatusBadRequest, "the orb's file write needs a declared Content-Length")
+			proxyError(w, http.StatusBadRequest, refuse("hub.refuse.proxy-write-wants-length"))
 			return
 		}
 		if r.ContentLength > fmUploadCap {
-			proxyError(w, http.StatusRequestEntityTooLarge, "file over the orb's 128 MB write gate")
+			proxyError(w, http.StatusRequestEntityTooLarge, refuse("hub.refuse.proxy-file-over-write-gate"))
 			return
 		}
 	}
@@ -106,18 +105,18 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 	if !streaming && r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 		raw, rerr := io.ReadAll(io.LimitReader(r.Body, proxyRequestCap+1))
 		if rerr != nil {
-			proxyError(w, http.StatusBadGateway, "reading the request body: "+rerr.Error())
+			proxyError(w, http.StatusBadGateway, refuse("hub.refuse.proxy-body-unread", "err", rerr.Error()))
 			return
 		}
 		if int64(len(raw)) > proxyRequestCap {
-			proxyError(w, http.StatusRequestEntityTooLarge, "request body over the proxy's 4 MiB cap")
+			proxyError(w, http.StatusRequestEntityTooLarge, refuse("hub.refuse.proxy-body-over-cap"))
 			return
 		}
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, r.Method, target, body)
 	if err != nil {
-		proxyError(w, http.StatusBadGateway, err.Error())
+		proxyError(w, http.StatusBadGateway, err)
 		return
 	}
 	if streaming {
@@ -136,7 +135,7 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 		// it must not be dressed as "unreachable": a board streaming a plane
 		// to this hub is reachable by definition.
 		if errors.Is(err, orbnet.ErrLaneBusy) {
-			proxyError(w, http.StatusServiceUnavailable, "orb busy: another transfer is on its lane; retry shortly")
+			proxyError(w, http.StatusServiceUnavailable, refuse("hub.refuse.proxy-orb-busy"))
 			return
 		}
 		// A wired-only hub cannot reach an orb sitting on its own provisioning
@@ -144,7 +143,7 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 		// the plaintext http.Error body — the client parses every /orb reply as
 		// the device API's JSON, and a bare string there surfaces only as a
 		// cryptic "is not valid JSON" parse error instead of this reason.
-		proxyError(w, http.StatusBadGateway, "orb unreachable: "+err.Error())
+		proxyError(w, http.StatusBadGateway, refuse("hub.refuse.proxy-orb-unreachable", "err", err.Error()))
 		return
 	}
 	defer resp.Body.Close()
@@ -241,11 +240,19 @@ func (s *Server) answerFoldedName(w io.Writer, host string, resp *http.Response)
 
 // proxyError writes a hub-side proxy failure in the same {"error":...} envelope
 // the device API uses, so /orb/... never hands the browser a non-JSON body to
-// JSON.parse. The status still carries the real HTTP code for logging.
-func proxyError(w http.ResponseWriter, code int, msg string) {
+// JSON.parse. The status still carries the real HTTP code for logging. The sentence is the
+// hub's words when it is one of the hub's (refuse()), but the envelope stays the device's own:
+// strings only, {"error"} and nothing else, so a client that reads /orb/ answers as the
+// device API's (map[string]string) reads this one too. The page shows the English.
+func proxyError(w http.ResponseWriter, code int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	out := map[string]any{"error": err.Error()}
+	var r *hubRefusal
+	if errors.As(err, &r) { // the hub's own words reach the page as words; a lower layer's text as sent
+		out["code"], out["vars"] = r.Code, r.Vars
+	}
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // isIPv4 guards the proxy against open-proxy abuse.

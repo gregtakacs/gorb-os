@@ -49,17 +49,17 @@ const lonelyConfirmWord = "LONELY"
 // in the same geometry this wrote, byte for byte.
 func (s *Server) handleLonely(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req lonelyRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, hubSay("hub.refuse.bad-request", "err", err.Error()), http.StatusBadRequest)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		http.Error(w, hubSay("hub.http.streaming-unsupported"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -68,19 +68,23 @@ func (s *Server) handleLonely(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{kind: msg})
 		flusher.Flush()
 	}
+	// say sends a frame whose sentence is words, as flash.go's does
+	say := func(frame map[string]any) {
+		_ = json.NewEncoder(w).Encode(frame)
+		flusher.Flush()
+	}
 
 	if strings.TrimSpace(req.Port) == "" {
-		send("error", "no serial port selected")
+		say(sayFrame("error", "hub.refuse.no-serial-port-selected"))
 		return
 	}
 	if strings.TrimSpace(req.Confirm) != lonelyConfirmWord {
-		send("error", "erase refused: the request must confirm with the word "+lonelyConfirmWord+
-			" — this erases the flash and writes over the orb's firmware, and it takes the fleet row and the name with it")
+		say(sayFrame("error", "hub.line.lonely.confirm-word", "word", lonelyConfirmWord))
 		return
 	}
 	job, ctx, oerr := s.ops.start(r.Context(), req.Port, opLonely, 0)
 	if oerr != nil {
-		send("error", oerr.Error())
+		say(portErrFrame(oerr))
 		return
 	}
 	defer s.ops.finish(job)
@@ -90,7 +94,7 @@ func (s *Server) handleLonely(w http.ResponseWriter, r *http.Request) {
 	// bundle still frees the port it took the moment this returns.
 	bundle := s.firmwareBundle()
 	if bundle == nil {
-		send("error", "no firmware bundle loaded — the full erase borrows its bootloader and partition table from one")
+		say(sayFrame("error", "hub.line.lonely.no-bundle"))
 		return
 	}
 	plan, err := bundle.LonelyPlan(lonelyImage)
@@ -149,7 +153,7 @@ func (s *Server) handleLonely(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	send("log", fmt.Sprintf("erasing the flash of %s completely — it will stop being an orb, keep no settings, and boot a base image that holds its port", req.Port))
+	say(sayFrame("log", "hub.line.lonely.erasing", "port", req.Port))
 	lerr := esprom.Session(pt, opts)
 	// The ending runs on the chip read, not on the session's return. The eFuse MAC is
 	// read before anything is erased, so a hub that reaches this line knows exactly
@@ -173,26 +177,30 @@ func (s *Server) handleLonely(w http.ResponseWriter, r *http.Request) {
 		// row that had never gone. The untouched board's row says so, by MAC
 		// where the hub's own records name the port.
 		if lonelyMAC == "" {
-			hint := ""
-			if m := s.macKnownForPort(req.Port); m != "" {
-				hint = " — the hub still lists " + m + " on this port"
+			// Whether the ROM read was cancelled or never answered, and whether the hub's
+			// records still name a chip on this port: four whole sentences, one each.
+			m, cancelled := s.macKnownForPort(req.Port), esprom.IsCancelled(lerr)
+			switch {
+			case cancelled && m != "":
+				say(sayFrame("error", "hub.line.lonely.cancelled-unwritten-listed", "err", lerr.Error(), "mac", m))
+			case cancelled:
+				say(sayFrame("error", "hub.line.lonely.cancelled-unwritten", "err", lerr.Error()))
+			case m != "":
+				say(sayFrame("error", "hub.line.lonely.never-answered-listed", "err", lerr.Error(), "mac", m))
+			default:
+				say(sayFrame("error", "hub.line.lonely.never-answered", "err", lerr.Error()))
 			}
-			say := "the chip never answered the ROM read that precedes the erase, so nothing was written and it is still an orb with its row"
-			if esprom.IsCancelled(lerr) {
-				say = "the erase was cancelled before the chip was written, and it is still an orb with its row"
-			}
-			send("error", lerr.Error()+" - "+say+hint)
 			return
 		}
 		if esprom.IsCancelled(lerr) {
-			send("error", "erase cancelled - the board is still in its bootloader with a partial image, and this hub has forgotten it as an orb. Flash it, base image or orb, and one of them finishes cleanly.")
+			say(sayFrame("error", "hub.line.lonely.cancelled"))
 			return
 		}
-		send("error", lerr.Error()+" - the board was already written, and this hub has forgotten it as an orb")
+		say(sayFrame("error", "hub.line.lonely.written-then-failed", "err", lerr.Error()))
 		return
 	}
 
-	send("done", "the flash is erased: its settings, name and credentials went with it, and it boots a base image that holds its port until you flash it into something else")
+	say(sayFrame("done", "hub.line.lonely.erased"))
 }
 
 // endAsLonely is the pair the lonely door performs on the chip it just blanked: mark

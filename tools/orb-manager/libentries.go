@@ -246,7 +246,7 @@ func (s *Server) handleLibEntries(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.library().entries(app)
 	if err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	s.jsonOK(w, out)
@@ -285,7 +285,7 @@ func (s *Server) handleLibDesign(w http.ResponseWriter, r *http.Request) {
 // baked half of an entry and leaves its unsent changes standing.
 func (s *Server) handleLibKeep(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	app, _, ok := s.designApp(w, r)
@@ -329,7 +329,7 @@ func (s *Server) handleLibKeep(w http.ResponseWriter, r *http.Request) {
 // theme's unsent changes, or take the whole entry out of the library. No orb is touched.
 func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	app, dir, ok := s.designApp(w, r)
@@ -343,7 +343,7 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 	}
 	what := r.URL.Query().Get("what")
 	if what != "draft" && what != "all" {
-		s.jsonErr(w, "what must be draft or all")
+		s.jsonErrOf(w, refuse("hub.refuse.forget-what"))
 		return
 	}
 	lib := s.library()
@@ -357,7 +357,7 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 	// P1-8a: the entry's unsaved changes go with what they were made on, either way: discarding
 	// the draft makes the theme the entry's newest design, which they were not made against
 	if err := removeJournal(dir, name); err != nil {
-		s.jsonErr(w, "the unsaved changes could not be removed: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.unsaved-changes-not-removed", "why", err.Error()))
 		return
 	}
 	if e.Draft != nil {
@@ -372,7 +372,7 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 		// theme's legacy provenance sidecar with it, as it takes an app's. The door's answer is
 		// unchanged.
 		if _, err := lib.Drop("theme", e.Theme.Stem); err != nil {
-			s.jsonErr(w, err.Error())
+			s.jsonErrOf(w, err)
 			return
 		}
 	}

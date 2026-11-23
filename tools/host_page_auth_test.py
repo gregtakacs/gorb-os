@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "apps" / "sdk"))
 import orbauth  # noqa: E402  the reference ladder and wrap, for the random cross-check
 
-PAGE = (ROOT / "main/net/settings.html").read_text(encoding="utf-8")
+sys.path.insert(0, str(ROOT / "tools"))
+import orb_page_words  # noqa: E402  the build's own step: the page as the orb sends it
+PAGE = orb_page_words.built("settings")
 VECTORS = json.loads((ROOT / "tests/fixtures/k2-auth-vectors.json").read_text(encoding="utf-8"))
 BLOCK = re.search(r"// ---- orbauth\.js.*?// ---- end orbauth\.js", PAGE, re.S)
 JS = re.search(r"<script>(.*)</script>", PAGE, re.S).group(1)
@@ -44,7 +46,8 @@ def ok(cond, name):
 def node(driver_text, env):
     """Run one node driver with the library spliced in ahead of it."""
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
-        f.write(BLOCK.group(0) + "\nglobalThis.OA = OA; globalThis.cat = cat;\n" + driver_text)
+        # the library says its refusals in the page's words: W comes with it (words-all)
+        f.write(js_fn(JS, "W") + "\n" + BLOCK.group(0) + "\nglobalThis.OA = OA; globalThis.cat = cat;\n" + driver_text)
         path = f.name
     try:
         p = subprocess.run(["node", path], capture_output=True, text=True, timeout=300,
@@ -135,7 +138,7 @@ MUTATIONS = [
 
 
 # ---- page-auth-design §5 case 28: the Open button and /#open=, run under node --------------
-OPEN_FNS = ["pageOpen", "withLook", "pageBox", "openAskOf", "openAsked", "pairOk", "loadStatus"]
+OPEN_FNS = ["W", "pageOpen", "withLook", "pageBox", "openAskOf", "openAsked", "pairOk", "loadStatus"]
 
 
 def js_fn(js, name):
@@ -311,7 +314,7 @@ OPEN_MUTATIONS = [
      "    if (!u)"),
     ("another app's session is taken", ' || u.split("/")[2] !== slug)', ")"),
     ("#open= takes any word", "var m = /^#open=([a-z0-9_]{1,23})$/.exec(h || \"\");", "var m = /^#open=(.+)$/.exec(h || \"\");"),
-    ("the unpaired phone is not told why", '    if (OPEN_ASK) say(pairMsg, "Pair this phone to open " + OPEN_ASK + "\'s page.");\n', ""),
+    ("the unpaired phone is not told why", '    if (OPEN_ASK) say(pairMsg, W("Pair this phone to open {slug}\'s page.", { slug: OPEN_ASK }));\n', ""),
     ("a paired load ignores #open=", "    if (CUR) return OPEN_ASK ? openAsked() : pairedRun();", "    if (CUR) return pairedRun();"),
     ("the pairing forgets where it was going", "  if (OPEN_ASK) openAsked();", "  if (0) openAsked();"),
     ("#open= opens a popup", "  return pageOpen(slug).then(function (u) { location.replace(withLook(u)); }",

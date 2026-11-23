@@ -4457,6 +4457,13 @@ def lint_net_wiring(text):
     return [n1 - n0, n2 - n1, n3 - n2, n4 - n3, n5 - n4, n6 - n5, n7 - n6, checks - n7]
 
 
+def settings_built():
+    """The settings page as the build sends it (its words filled in by tools/orb_page_words.py)."""
+    sys.path.insert(0, P("tools"))
+    import orb_page_words
+    return orb_page_words.built("settings")
+
+
 def lint_html_wiring(text):
     """The app's page button (moved 2026-11-21 from the app's settings to its pane in the theme
     carousel, owner): the URL only from d.page and only an /apps/ one, no page no box, opened
@@ -4476,7 +4483,7 @@ def lint_html_wiring(text):
           "w.location.replace(withLook(u))" in pb and "w.close()" in pb and "window.open(url" not in pb,
           'W-open-button: the button opens an empty window with no opener, then the signed open\'s URL')
     check("if (url) pageBox(p, url)" in text, "W-open-button: no page, no box")
-    check("window.open" not in oa and 'el("div", "row sub", "No settings to change here.")' in oa,
+    check("window.open" not in oa and 'el("div", "row sub", W("No settings to change here."))' in oa,
           "W-open-button: the settings fold opens nothing, and says so when it has nothing")
     return [checks - n0]
 
@@ -4488,7 +4495,7 @@ def section_wiring():
           "the suite ships %d mutants: gal5-2's 166 plus gal5-3's wiring, at least 8"
           % (len(MUTATIONS) + len(PMUT)))
     net = lint_net_wiring(open(NET_C, encoding="utf-8", errors="replace").read())
-    html = lint_html_wiring(open(SETTINGS_HTML, encoding="utf-8").read())
+    html = lint_html_wiring(settings_built())
     for i, n in zip(W_IDS, net + html):
         check(n >= 1, "%s carries at least one assertion" % i)
         check(len(re.findall(re.escape(i) + r"[: ]", src)) >= 1,
@@ -4588,7 +4595,7 @@ def main():
     inst_src, hdr_src = open(INSTALL_C).read(), open(PAGE_H).read()
     cmake_src = open(CMAKE).read()
     net_src = open(NET_C, encoding="utf-8", errors="replace").read()
-    html_src = open(SETTINGS_HTML, encoding="utf-8").read()
+    html_src = settings_built()
     with tempfile.TemporaryDirectory(prefix="hostpage") as tmp:
         section_lints(rules_src, zip_src)
         if mode_mut:

@@ -3,7 +3,8 @@
 
     python3 tools/host_setup_page_test.py
 
-HTML_LANDING (main/net/orb_net.c) is rebuilt the way the compiler concatenates it, and its whole
+The setup page (main/net/setup.html, HTML_LANDING's bytes since words-all) is built the way the
+firmware build makes it, its words filled in by tools/orb_page_words.py, and its whole
 <script> runs under node against a small stub DOM, test-owned timers and a mock orb that records
 every request. Each scenario re-runs the script from a fresh scope and clicks the button. Checked:
 the copy verbatim; the ask is a JSON POST with {"confirm":"ERASE"}; the waiting, confirmed,
@@ -18,7 +19,6 @@ the API is absent or refuses, and the fallback that selects the address box and 
 by hand. A join that does not land keeps the list and says why. SKIPs (exit 0) only when node is
 absent.
 """
-import ast
 import json
 import os
 import re
@@ -28,7 +28,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NET = open(os.path.join(ROOT, "main", "net", "orb_net.c"), encoding="utf-8").read()
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import orb_page_words  # noqa: E402  the build's own step: the page as the orb sends it
 
 SENT = {
     "intro": "Erase everything on the orb's SD card, including files from other firmware. Apps you've installed stay.",
@@ -41,29 +42,10 @@ SENT = {
 
 
 def landing():
-    m = re.search(r"static const char HTML_LANDING\[\] =(.*?);\s*\n", NET, re.S)
-    if not m:
-        sys.exit("FAIL HTML_LANDING not found in orb_net.c")
-    frags, in_c = [], False
-    for line in m.group(1).split("\n"):
-        t = line.strip()
-        if not t:
-            continue
-        if in_c:
-            in_c = "*/" not in t
-            continue
-        if t.startswith("/*"):
-            in_c = "*/" not in t
-            continue
-        if t.startswith("//"):
-            continue
-        if not re.fullmatch(r'"(?:[^"\\]|\\.)*";?', t):
-            sys.exit("FAIL HTML_LANDING line is not a whole C string fragment: %r" % t[:60])
-        frags.append(re.fullmatch(r'"((?:[^"\\]|\\.)*)";?', t).group(1))
-    page = "".join(ast.literal_eval('"' + f + '"') for f in frags)
+    page = orb_page_words.built("setup")
     js = re.search(r"<script>(.*?)</script>", page, re.S)
     if not js:
-        sys.exit("FAIL no <script> in HTML_LANDING")
+        sys.exit("FAIL no <script> in the setup page")
     return page, js.group(1)
 
 

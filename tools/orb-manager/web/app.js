@@ -37,12 +37,18 @@ function fillWords(root) {
 }
 fillWords(document);
 
-// said is what a hub answer refuses with, in words (P1-11c): a refusal with a code the words
-// hold is drawn from the words with its vars, anything else (an orb's own answer, an uncoded
-// refusal) is its error as sent.
-function said(j) {
-  if (j && j.code && W.has(j.code)) return W(j.code, j.vars || {});
-  return j ? j.error : undefined;
+// said is a hub answer's sentence in words (P1-11c): a refusal, or a stream frame's line, with a
+// code the words hold is drawn from the words with its vars (a var that is itself {code, vars} is
+// drawn the same way), anything else (an orb's own answer, a line with no code) is field's text
+// as sent: field is "error" for a refusal, the frame's kind ("log", "done", "note", "label"…)
+// for a line.
+function said(j, field) {
+  if (j && j.code && W.has(j.code)) {
+    const v = {};
+    for (const [k, x] of Object.entries(j.vars || {})) v[k] = (x && typeof x === "object" && x.code) ? said(x) : x;
+    return W(j.code, v);
+  }
+  return j ? j[field || "error"] : undefined;
 }
 
 // ORB_TOKEN arrives inlined into index.html by the hub at serve time, one value per
@@ -717,7 +723,10 @@ async function streamPost(url, payload, onEvent) {
     return false;
   }
   if (!r.ok || !r.body) {
-    const t = await r.text().catch(() => "");
+    let t = await r.text().catch(() => "");
+    // A door that refuses before its stream starts answers the hub's JSON refusal: a coded
+    // one is drawn in the page's words, anything else is quoted as it came.
+    try { const j = JSON.parse(t); if (j && j.code && W.has(j.code)) t = said(j); } catch (e) { /* a plain page */ }
     onEvent({ error: (t.trim() ? W("hub.flash.orb-manager-answered-http-status-t", { status: r.status, t: t.trim() }) : W("hub.flash.orb-manager-answered-http-status", { status: r.status })) });
     return false;
   }
@@ -788,9 +797,9 @@ async function streamFlash(url, payload, ui) {
   showLiveOp(port, liveEl);
   try {
     await streamPost(url, payload, (ev) => {
-      if (ev.log) log.textContent += ev.log + "\n";
-      else if (ev.error) log.textContent += "\n\u2717 " + ev.error + "\n";
-      else if (ev.done) { log.textContent += "\n\u2713 " + ev.done + "\n"; ok = true; }
+      if (ev.log) log.textContent += said(ev, "log") + "\n";
+      else if (ev.error) log.textContent += "\n\u2717 " + said(ev) + "\n";
+      else if (ev.done) { log.textContent += "\n\u2713 " + said(ev, "done") + "\n"; ok = true; }
       else if (ev.mac) mac = ev.mac;
       else if (ev.confirm) ask = ev;
       else if (ev.progress) {
@@ -1073,7 +1082,7 @@ async function cableFlash(wipe) {
     { port, mode: "full", wipe: !!wipe }, fpUI());
   if (ask) {
     fpClose();                          // the question stands alone, not under the panel
-    const yes = await askConfirm({ title: W("hub.orb.flash-this-orb-again"), body: ask.confirm,
+    const yes = await askConfirm({ title: W("hub.orb.flash-this-orb-again"), body: said(ask, "confirm"),
       yes: W("hub.orb.flash-over-the-cable"), no: W("hub.page.cancel") });
     if (!yes) return;                   // nothing was written: the hub refused before the cable
     fpOpen();
@@ -1110,7 +1119,7 @@ async function flashJoinedAgain(port, mac) {
   doing.textContent = W("hub.orb.waiting-for-the-orb-to-restart");
   let joined = null;
   await streamPost("/api/watch", { port, mac: mac || "", skip_ap: true, ip: "" }, (ev) => {
-    if (ev.log) doing.textContent = ev.log;
+    if (ev.log) doing.textContent = said(ev, "log");
     const r = ev.result;
     if (r && r.mode === "lan" && r.status && r.status.state === "connected") joined = r;
   });
@@ -1452,9 +1461,9 @@ $("#fj-lonely").onclick = async () => {
   let ok = false;
   try {
     await streamPost("/api/lonely", { port, confirm: "LONELY" }, (ev) => {
-      if (ev.log) log.textContent += ev.log + "\n";
-      else if (ev.error) log.textContent += "\n\u2717 " + ev.error + "\n";
-      else if (ev.done) { log.textContent += "\n\u2713 " + ev.done + "\n"; ok = true; }
+      if (ev.log) log.textContent += said(ev, "log") + "\n";
+      else if (ev.error) log.textContent += "\n\u2717 " + said(ev) + "\n";
+      else if (ev.done) { log.textContent += "\n\u2713 " + said(ev, "done") + "\n"; ok = true; }
       log.scrollTop = log.scrollHeight;
     });
   } finally {
@@ -1482,8 +1491,8 @@ $("#fj-reset").onclick = async () => {
   let acked = false;
   try {
     await streamPost("/api/orb/cmd", { port, mac, command: "reset", operand: "ALL" }, (ev) => {
-      if (ev.log) log.textContent += ev.log + "\n";
-      else if (ev.error) log.textContent += "\n\u2717 " + ev.error + "\n";
+      if (ev.log) log.textContent += said(ev, "log") + "\n";
+      else if (ev.error) log.textContent += "\n\u2717 " + said(ev) + "\n";
       else if (ev.result) {
         acked = ev.result.ack === true;
         log.textContent += ((acked ? ("\n" + W("hub.forget.done-the-orb-is-ready-to-set-up") + "\n") : (ev.result.crash ? ("\n" + W("hub.forget.the-orb-didn-t-accept-the-reset-it", { crash: ev.result.crash }) + "\n") : ("\n" + W("hub.forget.the-orb-didn-t-accept-the-reset") + "\n"))));
@@ -1677,12 +1686,12 @@ function closeJoinDialog() {
 async function streamWatch(gen, port, mac, skipAp, ip) {
   await streamPost("/api/watch", { port, mac, skip_ap: !!skipAp, ip: ip || "" }, (ev) => {
     if (gen !== watchGen) return;
-    if (ev.log) watchLog(ev.log);
+    if (ev.log) watchLog(said(ev, "log"));
     else if (ev.error) {
       // A watch that cannot answer is still an answer: the orb is on its own
       // AP or off the cable. The dropdown still carries its typed-name and
       // AP-mode answers, so unlocking onto one never shows a dead picker.
-      $("#ob-watch").textContent = ev.error;
+      $("#ob-watch").textContent = said(ev);
       populateSerialNetworks([]);
       joinLock(false);
       journeyAt("choose");
@@ -1723,7 +1732,7 @@ function onWatchResult(res) {
     // showing whatever the last round happened to leave, and say what the cable
     // can still do instead of pointing only at an address nobody has.
     if (provPort) {
-      watch.textContent = W("hub.join.no-address-yet-reason-the-cable-is", { reason: res.reason || W("hub.join.it-has-not-announced-itself") });
+      watch.textContent = W("hub.join.no-address-yet-reason-the-cable-is", { reason: said(res, "reason") || W("hub.join.it-has-not-announced-itself") });
       populateSerialNetworks([]);
       serialRescan(true);
       // F28: the pair needs only the cable, so it is not left for later. The seed needs the
@@ -1735,7 +1744,7 @@ function onWatchResult(res) {
           : W("hub.join.orb-manager-paired-with-it-over-the"));
       });
     } else {
-      watch.textContent = W("hub.join.orb-did-not-announce-itself-reason", { reason: res.reason || W("hub.join.it-is-flashed-and-holding-add-it-by") });
+      watch.textContent = W("hub.join.orb-did-not-announce-itself-reason", { reason: said(res, "reason") || W("hub.join.it-is-flashed-and-holding-add-it-by") });
     }
   }
 }
@@ -1758,11 +1767,11 @@ async function serialRescan(auto) {
   try {
     await streamPost("/api/orb/cmd", { port: provPort, command: "scan" }, (ev) => {
       if (gen !== watchGen) return;
-      if (ev.log) watchLog(ev.log);
+      if (ev.log) watchLog(said(ev, "log"));
       else if (ev.error) {
         const jlog = $("#sp-log");
         jlog.hidden = false;
-        jlog.textContent += (W("hub.join.rescan-error", { error: ev.error }) + "\n");
+        jlog.textContent += (W("hub.join.rescan-error", { error: said(ev) }) + "\n");
         if (!auto) $("#ob-watch").textContent = W("hub.join.the-rescan-did-not-complete-the");
       }
       else if (ev.result) {
@@ -2276,6 +2285,10 @@ async function streamSteps(q, frame, ip, onStep, body) {
         try { j = JSON.parse(raw); } catch (e) { continue; }
         // A route that refused before its stream began answers one JSON error instead.
         if (j.ok === false && j.error) { refusal = said(j); gLastRefusal = refusal; line(W("hub.join.refused-error", { error: refusal })); continue; }
+        // A step's note and a plan row's label arrive as words ({code, vars} beside the English):
+        // drawn here once, every reader below (the headline, the rows, the join relay) reads them.
+        if (j.code) j.note = said(j, "note");
+        if (Array.isArray(j.plan)) j.plan = j.plan.map((p) => (p && p.code ? Object.assign({}, p, { label: said(p, "label") }) : p));
         if (j.action === "plan") {
           if (sl && Array.isArray(j.plan) && j.plan.length) {
             if (frame.splice) sl.splice(frame.splice, j.plan); else sl.set(j.plan);
@@ -2585,8 +2598,8 @@ $("#sp-go").onclick = async () => {
   journeyAt("join");
   try {
     await streamPost("/api/provision", { port: provPort, ssid, pass: $("#sp-pass").value }, (ev) => {
-      if (ev.log) watchLog(ev.log);
-      else if (ev.error) jlog.textContent += (W("hub.join.error-error", { error: ev.error }) + "\n");
+      if (ev.log) watchLog(said(ev, "log"));
+      else if (ev.error) jlog.textContent += (W("hub.join.error-error", { error: said(ev) }) + "\n");
       else if (ev.result) {
         const n = ev.result;
         if (n.ack && n.ip) {
@@ -3116,10 +3129,12 @@ function paintFound(li, o) {
   label.disabled = !!o.contended;   // a cable row opens too: its cable doors are the manage state
   // The tile is the click target, so the row itself carries whether a press does anything.
   li.classList.toggle("noclick", !!o.contended);
-  label.title = !o.ip ? (o.refusal || W("hub.fleet.opens-over-the-cable-it-is-on"))
+  // the refusal in the hub's words when the row carries them (refusalSaid), else as sent
+  const refusal = (o.refusalSaid && said(o.refusalSaid)) || o.refusal;
+  label.title = !o.ip ? (refusal || W("hub.fleet.opens-over-the-cable-it-is-on"))
     : softAP ? W("hub.fleet.reachable-only-from-its-own-network")
     : o.contended ? W("hub.fleet.two-boards-both-announce-this")
-    : (o.refusal || ((o.dialable ? W("hub.fleet.already-an-address-this-hub-dials") : W("hub.fleet.fills-the-orb-ip-box-the-hub-dials"))));
+    : (refusal || ((o.dialable ? W("hub.fleet.already-an-address-this-hub-dials") : W("hub.fleet.fills-the-orb-ip-box-the-hub-dials"))));
   // The frame carries the address, so the row's door is rewritten with it: a handler left
   // on the snapshot the row was built from dials whatever lease the board held then.
   li._open = () => { openOrbByIP(o.ip || "", o.mac, o); };
@@ -3137,7 +3152,7 @@ function paintFound(li, o) {
   // permission is how a gate ends up guarding nothing. Fail closed, and say that is what
   // happened, so a silent field is a visible state rather than a live button.
   const forget = li._forget;
-  const why = typeof o.forgetWhy === "string" ? o.forgetWhy : "";
+  const why = (o.forgetSaid && said(o.forgetSaid)) || (typeof o.forgetWhy === "string" ? o.forgetWhy : "");
   const forgettable = nameable && o.forgettable === true;
   const liveForget = nameable && o.liveForget === true;
   li._forgettable = forgettable;
@@ -3841,7 +3856,8 @@ function warmOrbCard(ip) {
       // The pass's closing words are the honest end of the line it started: a
       // stand-down in front of this queue, a card that stopped answering, or a
       // quiet done. The next ordinary state write replaces the sentence.
-      const tail = (st.note && (st.phase === "done" || st.phase === "failed")) ? " \u00b7 " + st.note : "";
+      const note = said(st, "note");
+      const tail = (note && (st.phase === "done" || st.phase === "failed")) ? " \u00b7 " + note : "";
       state.textContent = state.dataset.base + tail;
       delete state.dataset.base;
     }
@@ -5144,7 +5160,7 @@ function watchSendState(ip, st, f) {
     queued: () => W("hub.library.on-the-orb-store-armed-copy-next"),
     storing: () => W("hub.library.storing-its-app-puts-it-on-the-dial"),
     duplicate: () => W("hub.library.the-card-holds-a-different-f-press", { f: f && f.name }),
-    rejected: (d) => (d.note ? W("hub.library.the-orb-refused-the-upload-note", { note: d.note }) : W("hub.orb.the-orb-refused-the-upload"))
+    rejected: (d) => (d.note ? W("hub.library.the-orb-refused-the-upload-note", { note: said(d, "note") }) : W("hub.orb.the-orb-refused-the-upload"))
   };
   sendWatchTimer = setInterval(async () => {
     try {
@@ -5183,7 +5199,7 @@ $("#mn-fw-file").onchange = async (e) => {
     const pj = await pre.json().catch(() => ({}));
     if (pre.ok && pj.ok && pj.data && pj.data.duplicate) {
       pendingReplace = { f };
-      st.textContent = (pj.data.note ? W("hub.library.name-is-already-on-the-card-as-a", { name: pj.data.name || f.name, note: pj.data.note }) : W("hub.library.name-is-already-on-the-card-as-a-2", { name: pj.data.name || f.name }));
+      st.textContent = (pj.data.note ? W("hub.library.name-is-already-on-the-card-as-a", { name: pj.data.name || f.name, note: said(pj.data, "note") }) : W("hub.library.name-is-already-on-the-card-as-a-2", { name: pj.data.name || f.name }));
       return;
     }
   } catch (err) { /* a hub that cannot answer the question does not veto the send; the device still decides */ }
@@ -5324,9 +5340,9 @@ async function readConsole() {
   await streamPost("/api/console", { port }, (ev) => {
     if (!consoleLive) return;
     if (ev.line) log.textContent += ev.line + "\n";
-    else if (ev.log) log.textContent += ev.log + "\n";
-    else if (ev.done) state.textContent = ev.done;
-    else if (ev.error) state.textContent = ev.error;
+    else if (ev.log) log.textContent += said(ev, "log") + "\n";
+    else if (ev.done) state.textContent = said(ev, "done");
+    else if (ev.error) state.textContent = said(ev);
     log.scrollTop = log.scrollHeight;
   });
   consoleLive = false;

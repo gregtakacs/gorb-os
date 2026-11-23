@@ -2023,7 +2023,7 @@ int orb_auth_glass_busy_json(const char *target, char *out, size_t cap)
     b.n = 0;
     b.cap = cap;
     b.over = false;
-    sb_str(&b, "{\"error\":\"confirm_busy\",\"stem\":");
+    sb_str(&b, "{\"error\":\"confirm_busy\",\"code\":\"confirm_busy\",\"stem\":");
     if (stem[0]) { sb_ch(&b, '"'); sb_str(&b, stem); sb_ch(&b, '"'); }
     else sb_str(&b, "null");
     sb_str(&b, ",\"detail\":\"another question is on the orb's glass; try again\"}");

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -39,16 +38,16 @@ const (
 // they come.
 func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req consoleRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	if req.Port == "" {
-		s.jsonErr(w, "no serial port selected")
+		s.jsonErrOf(w, refuse("hub.refuse.no-serial-port-selected"))
 		return
 	}
 	secs := req.Secs
@@ -61,7 +60,7 @@ func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		s.jsonErr(w, "streaming unsupported on this listener")
+		s.jsonErrOf(w, refuse("hub.refuse.streaming-unsupported-on-this-listener"))
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -75,7 +74,7 @@ func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
 	// write, and so the Cancel button and the guarded quit cover this too.
 	job, ctx, oerr := s.ops.start(r.Context(), req.Port, opConsole, time.Duration(secs+15)*time.Second)
 	if oerr != nil {
-		s.jsonErr(w, oerr.Error())
+		s.jsonErrOf(w, oerr)
 		return
 	}
 	defer s.ops.finish(job)
@@ -87,7 +86,7 @@ func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
 	}
 	defer lock.Release()
 
-	send(map[string]any{"log": fmt.Sprintf("reading %s for %d s — nothing is sent to the orb", req.Port, secs)})
+	send(sayFrame("log", "hub.line.console.reading", "port", req.Port, "secs", secs))
 	lines, err := esprom.ReadConsole(ctx, req.Port, secs)
 	for _, l := range lines {
 		send(map[string]any{"line": l})
@@ -100,8 +99,8 @@ func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
 		// Silence is a result. IDF drops console bytes unless a host holds the port
 		// with DTR asserted, so an empty window usually means the orb is quiet, not
 		// broken — and saying so beats an empty box the operator reads as a fault.
-		send(map[string]any{"done": "no output in the window — the orb prints only when something changes"})
+		send(sayFrame("done", "hub.line.console.silent"))
 		return
 	}
-	send(map[string]any{"done": fmt.Sprintf("%d line(s) read from %s", len(lines), req.Port)})
+	send(sayFrame("done", "hub.line.console.lines-read", "n", len(lines), "port", req.Port))
 }

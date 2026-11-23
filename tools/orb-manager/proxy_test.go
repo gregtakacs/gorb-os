@@ -55,11 +55,13 @@ func TestProxyBadPathIsJSON(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rr.Code)
 	}
-	var body map[string]string
+	var body struct { // a coded refusal also carries code and vars (an object), read elsewhere
+		Error string `json:"error"`
+	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatalf("error body is not JSON (%q): %v", rr.Body.String(), err)
 	}
-	if body["error"] == "" {
+	if body.Error == "" {
 		t.Errorf("error field empty; body = %q", rr.Body.String())
 	}
 }
@@ -79,12 +81,14 @@ func TestProxyUnreachableIsJSON(t *testing.T) {
 	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
-	var body map[string]string
+	var body struct { // a coded refusal also carries code and vars (an object), read elsewhere
+		Error string `json:"error"`
+	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatalf("error body is not JSON (%q): %v", rr.Body.String(), err)
 	}
-	if !strings.HasPrefix(body["error"], "orb unreachable:") {
-		t.Errorf("error = %q, want it to start with 'orb unreachable:'", body["error"])
+	if !strings.HasPrefix(body.Error, "orb unreachable:") {
+		t.Errorf("error = %q, want it to start with 'orb unreachable:'", body.Error)
 	}
 }
 

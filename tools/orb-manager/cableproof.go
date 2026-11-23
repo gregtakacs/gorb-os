@@ -562,18 +562,18 @@ func cableConsolePing(ctx context.Context, port string) (cableVerdict, error) {
 // stateWords turns the firmware's own token into the clause a row's refusal ends
 // with. An unrecognised token is reported as that token rather than guessed at: it is
 // the board's word, and the hub does not improve on it.
-func stateWords(state string) string {
+func stateWords(state string) *hubRefusal {
 	switch state {
 	case "b":
-		return "it waits for a network: provision it to give the row an address"
+		return refuse("hub.line.cable-state-b")
 	case "c-ap":
-		return "it holds its AP isolated, so it announces nowhere this hub listens"
+		return refuse("hub.line.cable-state-c-ap")
 	case "c-sta":
-		return "it has credentials and has taken no address this hub can hear"
+		return refuse("hub.line.cable-state-c-sta")
 	case "":
-		return "it reports no state and no address"
+		return refuse("hub.line.cable-state-none")
 	default:
-		return "it reports state " + state + " and no address"
+		return refuse("hub.line.cable-state-other", "state", state)
 	}
 }
 
@@ -581,8 +581,8 @@ func stateWords(state string) string {
 // speak and still has nothing to dial. The words it replaces said "identify it", and
 // the hub has just done that for free, so pointing at the same door again would be the
 // card arguing with itself. What is left is the thing the chip asked for.
-func cableProofRefusal(port, state string) string {
-	return "on a cable at " + port + ", answering the orb console door, " + stateWords(state)
+func cableProofRefusal(port, state string) *hubRefusal {
+	return refuse("hub.refuse.row-cable-proven", "port", port, "state", stateWords(state))
 }
 
 // consoleProofs reports which of this sweep's sightings the hub has a standing

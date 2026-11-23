@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -32,14 +31,9 @@ type orbCmdRequest struct {
 	Operand string `json:"operand,omitempty"` // name text, or mode "ap"/"sta"
 }
 
-// errorString is a tiny error type so serialCmd can return reasons without importing
-// fmt just for errors.New at each branch.
-type errorString string
-
-func (e errorString) Error() string { return string(e) }
-
 // serialCmd builds the wire line + expected ack token for one request, or an error for
-// an unknown verb or a missing operand. Hex encoding matches the firmware parser exactly
+// an unknown verb or a missing operand (a sentence of the hub's words, which the door
+// answers as a plain page). Hex encoding matches the firmware parser exactly
 // (esprom.ProvField: "-" is the empty operand).
 func serialCmd(req orbCmdRequest) (line string, ack string, err error) {
 	switch strings.ToLower(strings.TrimSpace(req.Command)) {
@@ -54,12 +48,12 @@ func serialCmd(req orbCmdRequest) (line string, ack string, err error) {
 	case "mode":
 		m := strings.ToLower(strings.TrimSpace(req.Operand))
 		if m != "ap" && m != "sta" {
-			return "", "", errorString("mode must be ap or sta")
+			return "", "", refuse("hub.http.cmd-mode-ap-or-sta")
 		}
 		return esprom.SerialLine("MODE", esprom.ProvField(m)), "MODE-ACK", nil
 	case "reset":
 		if strings.TrimSpace(req.Operand) != "ALL" {
-			return "", "", errorString("reset requires the guard operand ALL")
+			return "", "", refuse("hub.http.cmd-reset-guard")
 		}
 		// Two acks. The firmware reboots even when only one of its two NVS partitions
 		// erased — a half-wiped board is neither configured nor clean — and says
@@ -70,11 +64,11 @@ func serialCmd(req orbCmdRequest) (line string, ack string, err error) {
 		return esprom.SerialLine("PING", ""), "ORB-PING", nil
 	case "prov":
 		if strings.TrimSpace(req.SSID) == "" {
-			return "", "", errorString("prov requires an ssid")
+			return "", "", refuse("hub.http.cmd-prov-needs-ssid")
 		}
 		return esprom.ProvLine(req.SSID, req.Pass), "PROV-ACK", nil
 	default:
-		return "", "", errorString("unknown serial command")
+		return "", "", refuse("hub.http.cmd-unknown")
 	}
 }
 
@@ -86,17 +80,17 @@ func serialCmd(req orbCmdRequest) (line string, ack string, err error) {
 // already keys on; a lease read after a PROV is learned so the proxy may dial it.
 func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	var req orbCmdRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, hubSay("hub.refuse.bad-request", "err", err.Error()), http.StatusBadRequest)
 		return
 	}
 	req.Port = strings.TrimSpace(req.Port)
 	if req.Port == "" {
-		http.Error(w, "port is required", http.StatusBadRequest)
+		http.Error(w, hubSay("hub.http.port-required"), http.StatusBadRequest)
 		return
 	}
 	line, ack, cerr := serialCmd(req)
@@ -107,7 +101,7 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		http.Error(w, hubSay("hub.http.streaming-unsupported"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -121,7 +115,7 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 	// with a concurrent flash on the same wire, and so it is cancellable and visible.
 	job, ctx, oerr := s.ops.start(r.Context(), req.Port, opCmd, cmdBudget)
 	if oerr != nil {
-		send(map[string]any{"error": oerr.Error()})
+		send(portErrFrame(oerr))
 		return
 	}
 	defer s.ops.finish(job)
@@ -143,10 +137,9 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 	acks := strings.Split(ack, ",")
 	res, err := esprom.RunCommand(ctx, pt, line, acks, func(l string) {
 		if strings.Contains(l, "RESET-PART") {
-			send(map[string]any{"log": "orb reset was PARTIAL — one NVS partition survived; " +
-				"credentials may remain on the board. Re-run RESET ALL, and reflash with wipe if it repeats."})
+			send(sayFrame("log", "hub.line.orbcmd.reset-partial"))
 		}
-		send(map[string]any{"log": "console: " + l})
+		send(sayFrame("log", "hub.line.serial.console", "line", l))
 	})
 	// A cancelled or timed-out operation reports through the op registry, so say so.
 	// A read error AFTER the ack is the orb vanishing on reboot — that is a success.
@@ -154,13 +147,14 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 		if res != nil && res.Crash != "" {
 			// The budget died on a panic voice from the console: say crashed,
 			// not merely unanswered — the difference is retype vs report.
-			err = fmt.Errorf("%w — the board crashed on the command: %s", err, res.Crash)
+			send(sayFrame("error", "hub.line.orbcmd.crashed-on-command", "err", err.Error(), "crash", res.Crash))
+			return
 		}
 		send(map[string]any{"error": err.Error()})
 		return
 	}
 	if res == nil {
-		send(map[string]any{"error": "no verdict from " + req.Port})
+		send(sayFrame("error", "hub.line.orbcmd.no-verdict", "port", req.Port))
 		return
 	}
 
@@ -172,7 +166,7 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 		// in state.json so the row still reads by name at the next launch. A status
 		// read re-checks the copy the moment the board is reachable again.
 		if _, changed, werr := s.fleet.NoteDeviceName(req.MAC, req.Operand); werr != nil {
-			send(map[string]any{"log": "note: name set on the orb but not yet on the card: " + werr.Error()})
+			send(sayFrame("log", "hub.line.orbcmd.name-not-on-card", "err", werr.Error()))
 		} else if changed {
 			s.saveState()
 		}
@@ -205,7 +199,7 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 	// device gives (the next owner's word) corrects it on the next fold.
 	if strings.EqualFold(req.Command, "reset") && res.Ack && req.MAC != "" && s.fleet != nil {
 		if _, _, werr := s.fleet.NoteDeviceName(macNorm(req.MAC), defaultOrbName); werr != nil {
-			send(map[string]any{"log": "note: reset landed but the card kept its word: " + werr.Error()})
+			send(sayFrame("log", "hub.line.orbcmd.reset-not-on-card", "err", werr.Error()))
 		} else {
 			s.saveState()
 			s.wakeOrbs()

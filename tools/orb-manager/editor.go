@@ -33,6 +33,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -271,7 +272,7 @@ func (s *Server) editorRegionDialed(ip, slug string, dial editorFetchFn) (*zip.R
 	if err == nil {
 		zr, err = zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 		if err != nil {
-			err = fmt.Errorf("the editor region for %s is not a ZIP archive: %w", slug, err)
+			err = sayAs(err, "hub.refuse.editor-region-not-zip", "app", slug, "err", err.Error())
 		} else {
 			s.editorCache.put(name, raw)
 		}
@@ -333,7 +334,7 @@ func (s *Server) libraryEditorRegion(installed *orbnet.AppInstalledRow, slug str
 	}
 	zr, err := zip.NewReader(bytes.NewReader(region), int64(len(region)))
 	if err != nil {
-		return nil, fmt.Errorf("the library editor region for %s is not a ZIP archive: %w", slug, err)
+		return nil, sayAs(err, "hub.refuse.library-editor-region-not-zip", "app", slug, "err", err.Error())
 	}
 	return zr, nil
 }
@@ -366,7 +367,7 @@ func editorRelation(hub, orb string) string {
 func (s *Server) handleEditorSource(w http.ResponseWriter, r *http.Request) {
 	ip, slug := strings.TrimSpace(r.URL.Query().Get("ip")), r.URL.Query().Get("slug")
 	if !isIPv4(ip) || !designAppRe.MatchString(slug) {
-		s.jsonErr(w, "expected ?ip=<ipv4>&slug=<app>")
+		s.jsonErrOf(w, refuse("hub.refuse.expected-shape", "shape", "?ip=<ipv4>&slug=<app>"))
 		return
 	}
 	out := map[string]any{"source": "orb"}
@@ -396,7 +397,7 @@ func (s *Server) serveEditor(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/editor/")
 	ip, rest, ok := strings.Cut(rest, "/")
 	if !ok || !isIPv4(ip) {
-		http.Error(w, "expected /editor/<ipv4>/<slug>/<file>", http.StatusBadRequest)
+		http.Error(w, hubSay("hub.refuse.expected-shape", "shape", "/editor/<ipv4>/<slug>/<file>"), http.StatusBadRequest)
 		return
 	}
 	// The same learned-address gate every theme dial passes: the hub reaches orbs it
@@ -410,11 +411,11 @@ func (s *Server) serveEditor(w http.ResponseWriter, r *http.Request) {
 		slug, file = rest, ""
 	}
 	if !orbnet.AppStemOK(slug) {
-		http.Error(w, "not an app name", http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.not-an-app-name"), http.StatusNotFound)
 		return
 	}
 	if strings.Contains(file, "..") || strings.HasPrefix(file, "/") {
-		http.Error(w, "not found", http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.not-found"), http.StatusNotFound)
 		return
 	}
 	file = path.Clean("/" + strings.ReplaceAll(file, "\\", "/"))[1:]
@@ -444,11 +445,11 @@ func (s *Server) serveHubEditor(w http.ResponseWriter, r *http.Request) {
 		slug, file = rest, ""
 	}
 	if !orbnet.AppStemOK(slug) {
-		http.Error(w, "not an app name", http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.not-an-app-name"), http.StatusNotFound)
 		return
 	}
 	if strings.Contains(file, "..") || strings.HasPrefix(file, "/") {
-		http.Error(w, "not found", http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.not-found"), http.StatusNotFound)
 		return
 	}
 	file = path.Clean("/" + strings.ReplaceAll(file, "\\", "/"))[1:]
@@ -493,7 +494,7 @@ func (s *Server) libraryContainerEditorRegion(slug string) (*zip.Reader, error) 
 		return nil, err
 	}
 	if body == nil {
-		return nil, fmt.Errorf("%w: Orb Manager carries no %s app", orbnet.ErrNoEditor, slug)
+		return nil, sayAs(orbnet.ErrNoEditor, "hub.refuse.editor-hub-carries-no-app", "base", orbnet.ErrNoEditor.Error(), "app", slug)
 	}
 	if _, err := orbnet.ParseApp(body); err != nil {
 		return nil, err
@@ -503,11 +504,11 @@ func (s *Server) libraryContainerEditorRegion(slug string) (*zip.Reader, error) 
 		return nil, err
 	}
 	if len(region) == 0 {
-		return nil, fmt.Errorf("%w: Orb Manager’s copy of the %s app has no editor", orbnet.ErrNoEditor, slug)
+		return nil, sayAs(orbnet.ErrNoEditor, "hub.refuse.editor-hub-copy-has-no-editor", "base", orbnet.ErrNoEditor.Error(), "app", slug)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(region), int64(len(region)))
 	if err != nil {
-		return nil, fmt.Errorf("the library editor region for %s is not a ZIP archive: %w", slug, err)
+		return nil, sayAs(err, "hub.refuse.library-editor-region-not-zip", "app", slug, "err", err.Error())
 	}
 	return zr, nil
 }
@@ -552,7 +553,7 @@ func (s *Server) serveEditorFile(w http.ResponseWriter, r *http.Request, ip, slu
 	// caller that a fixture is in there. Both doors reach it here, which is why the
 	// guard lives below the manifest rather than in either of them.
 	if file == editorFixturesDir || strings.HasPrefix(file, editorFixturesDir+"/") {
-		http.Error(w, "this app's editor ships no "+file, http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.editor-ships-no-file", "file", file), http.StatusNotFound)
 		return
 	}
 	data, found, err := editorBytes(zr, file)
@@ -561,7 +562,7 @@ func (s *Server) serveEditorFile(w http.ResponseWriter, r *http.Request, ip, slu
 		return
 	}
 	if !found {
-		http.Error(w, "this app's editor ships no "+file, http.StatusNotFound)
+		http.Error(w, hubSay("hub.http.editor-ships-no-file", "file", file), http.StatusNotFound)
 		return
 	}
 	// D43 §9: an editor document runs against the runtime its editor.json names. One
@@ -614,19 +615,26 @@ func editorRefused(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(code)
 		escaped := template.HTMLEscapeString(err.Error())
-		_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Editor did not load</title>`+
+		_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title>`+
 			`<style>body{font:15px/1.5 system-ui,sans-serif;margin:2rem;color:#222}code{background:#f2f2f2;padding:.1em .3em;border-radius:3px}`+
 			`a.button{display:inline-block;margin-top:1rem;padding:.5em 1.2em;background:#3b5bdb;color:#fff;border-radius:6px;text-decoration:none}</style>`+
-			`<h1>The editor did not load</h1><p>The hub asked this orb for its editor and got nothing usable back:</p>`+
+			`<h1>%s</h1><p>%s</p>`+
 			`<p><code>%s</code></p>`+
-			`<p>A board mid-reboot, a radio that dropped the stream, or a card still waking all answer like this. `+
-			`The read retried once on its own; this page did not corrupt anything.</p>`+
-			`<a class="button" href="">Retry</a>`, escaped)
+			`<p>%s</p>`+
+			`<a class="button" href="">%s</a>`,
+			hubHTML(refuse("hub.http.editor-did-not-load-title"), nil), hubHTML(refuse("hub.http.editor-did-not-load"), nil),
+			hubHTML(refuse("hub.http.editor-got-nothing-usable"), nil), escaped,
+			hubHTML(refuse("hub.http.editor-why-it-may-pass"), nil), hubHTML(refuse("hub.http.editor-retry"), nil))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
+	if r := saidOf(err); r != nil {
+		// the refusal's words beside its English, which a page draws through said(j)
+		_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q,"code":%q,"vars":%s}`, err.Error(), r.Code, mustJSON(r.Vars))
+		return
+	}
 	_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q}`, err.Error())
 }
 
@@ -645,8 +653,8 @@ func editorBytes(zr *zip.Reader, name string) ([]byte, bool, error) {
 			continue
 		}
 		if f.UncompressedSize64 > uint64(editorMaxEntry) {
-			return nil, false, fmt.Errorf("the editor member %q claims %d B, past the %d B one file may ship",
-				name, f.UncompressedSize64, editorMaxEntry)
+			return nil, false, refuse("hub.refuse.editor-member-claims-past-cap", "name", strconv.Quote(name),
+				"size", f.UncompressedSize64, "cap", editorMaxEntry)
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -658,8 +666,7 @@ func editorBytes(zr *zip.Reader, name string) ([]byte, bool, error) {
 			return nil, true, err
 		}
 		if len(b) > editorMaxEntry {
-			return nil, true, fmt.Errorf("the editor member %q is larger than the %d B one file may ship",
-				name, editorMaxEntry)
+			return nil, true, refuse("hub.refuse.editor-member-past-cap", "name", strconv.Quote(name), "cap", editorMaxEntry)
 		}
 		return b, true, nil
 	}
@@ -712,24 +719,24 @@ type hostedPage struct {
 // that ships its own entry page. A hosted manifest that cannot be served says why: a
 // contract this hub does not know, no host@1 in its runtime, or a module that is not a
 // plain .js file of the region.
-func hostedEditor(raw []byte, zr *zip.Reader) (hostedPage, bool, string) {
+func hostedEditor(raw []byte, zr *zip.Reader) (hostedPage, bool, *hubRefusal) {
 	var m struct {
 		Host    *int     `json:"host"`
 		Module  []string `json:"module"`
 		Runtime []string `json:"runtime"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil || m.Host == nil {
-		return hostedPage{}, false, ""
+		return hostedPage{}, false, nil
 	}
 	if *m.Host != 1 {
-		return hostedPage{}, true, fmt.Sprintf("this editor asks for host contract %d; this hub serves contract 1", *m.Host)
+		return hostedPage{}, true, refuse("hub.refuse.hosted-editor-contract", "contract", *m.Host)
 	}
 	listed := map[string]bool{}
 	for _, id := range m.Runtime {
 		listed[id] = true
 	}
 	if !listed["host@1"] {
-		return hostedPage{}, true, "a hosted editor lists host@1 in its runtime"
+		return hostedPage{}, true, refuse("hub.refuse.hosted-editor-lists-host")
 	}
 	var p hostedPage
 	for _, x := range hostedExtras {
@@ -738,38 +745,38 @@ func hostedEditor(raw []byte, zr *zip.Reader) (hostedPage, bool, string) {
 		}
 	}
 	if len(m.Module) == 0 {
-		return hostedPage{}, true, "a hosted editor names its module files"
+		return hostedPage{}, true, refuse("hub.refuse.hosted-editor-names-modules")
 	}
 	for _, f := range m.Module {
 		if f == "" || strings.ContainsAny(f, "/\\") || strings.HasPrefix(f, ".") || !strings.HasSuffix(strings.ToLower(f), ".js") {
-			return hostedPage{}, true, fmt.Sprintf("the module %q is not a plain .js file of the editor", f)
+			return hostedPage{}, true, refuse("hub.refuse.hosted-editor-module-not-plain", "file", strconv.Quote(f))
 		}
 		if _, found := editorMember(zr, f); !found {
-			return hostedPage{}, true, fmt.Sprintf("the module %s is not in the editor", f)
+			return hostedPage{}, true, refuse("hub.refuse.hosted-editor-module-missing", "file", f)
 		}
 		p.Modules = append(p.Modules, f)
 	}
-	return p, true, ""
+	return p, true, nil
 }
 
 var hostedTmpl = template.Must(template.ParseFS(webFS, runtimeEmbedDir+"/host@1/page.html"))
 
 // serveHostedEditor writes Orb Manager's editor page for a hosted app, after the same
 // runtime check an app's own entry page passes.
-func (s *Server) serveHostedEditor(w http.ResponseWriter, r *http.Request, ip, slug string, raw []byte, p hostedPage, why string) {
-	if why != "" {
+func (s *Server) serveHostedEditor(w http.ResponseWriter, r *http.Request, ip, slug string, raw []byte, p hostedPage, why *hubRefusal) {
+	if why != nil {
 		// the app's manifest is wrong, not the board: no Retry would help
-		http.Error(w, slug+"’s editor cannot open: "+why, http.StatusUnprocessableEntity)
+		http.Error(w, hubSay("hub.http.editor-cannot-open", "app", slug, "why", why), http.StatusUnprocessableEntity)
 		return
 	}
 	if missing := editorRuntimeMissing(raw); len(missing) > 0 {
 		runtimeRefused(w, r, slug, missing, s.editorVersions(ip, slug))
 		return
 	}
-	p.Title = slug + " theme editor"
+	p.Title = hubSay("hub.http.editor-page-title", "app", slug)
 	var buf bytes.Buffer
 	if err := hostedTmpl.Execute(&buf, p); err != nil {
-		http.Error(w, "the editor page could not be written: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, hubSay("hub.http.editor-page-not-written", "err", err.Error()), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

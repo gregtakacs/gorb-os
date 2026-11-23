@@ -363,9 +363,9 @@ func (o *Orb) serveWifiScan(w http.ResponseWriter, r *http.Request) {
 	case scan:
 		writeJSON(w, 200, `{"status":"scanning"}`)
 	case busy:
-		writeJSON(w, 409, `{"error":"busy", "detail":"association in progress"}`)
+		writeJSON(w, 409, `{"error":"busy","code":"setup_busy", "detail":"association in progress"}`)
 	case fail != "":
-		writeJSON(w, 500, `{"error":`+quoteJSONString(fail)+`}`)
+		writeJSON(w, 500, errBody(fail))
 	default:
 		writeJSON(w, 200, body)
 	}
@@ -407,7 +407,7 @@ func scanRows(nets []Net) string {
 // (orb_net.c:2270-2283). The double answers cleanly; the hub's tolerance for a lost
 // reply is the thing to test against a real orb, not invented here.
 func (o *Orb) serveWifiJoin(w http.ResponseWriter, r *http.Request) {
-	body, ok := readBoundedBody(w, r, JoinBodyMax)
+	body, ok := readBoundedBodyCoded(w, r, JoinBodyMax)
 	if !ok {
 		return
 	}
@@ -418,12 +418,12 @@ func (o *Orb) serveWifiJoin(w http.ResponseWriter, r *http.Request) {
 		Name *string `json:"name"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		writeJSON(w, 400, `{"error":"ssid required or too long"}`)
+		writeJSON(w, 400, errBody("ssid required or too long"))
 		return
 	}
 	ssid, pass, tz := dereq(req.SSID), dereq(req.Pass), dereq(req.TZ)
 	if ssid == "" || len(ssid) > SSIDMax || len(pass) > PassMax || len(tz) > TZMax {
-		writeJSON(w, 400, `{"error":"ssid required or too long"}`)
+		writeJSON(w, 400, errBody("ssid required or too long"))
 		return
 	}
 	o.mu.Lock()
@@ -460,7 +460,7 @@ func (o *Orb) serveWifiJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	o.mu.Unlock()
 	if why != "" {
-		writeJSON(w, 400, `{"error":`+quoteJSONString(why)+`}`)
+		writeJSON(w, 400, errBody(why))
 		return
 	}
 	writeJSON(w, 200, `{"state":"joining"}`)
@@ -475,7 +475,7 @@ func (o *Orb) serveWifiJoin(w http.ResponseWriter, r *http.Request) {
 // rescue path exists for, so "ok, closed" there would be actively harmful
 // (orb_net.c:2363-2372).
 func (o *Orb) serveWifiAP(w http.ResponseWriter, r *http.Request) {
-	body, ok := readBoundedBody(w, r, ConfigBodyMax)
+	body, ok := readBoundedBodyCoded(w, r, ConfigBodyMax)
 	if !ok {
 		return
 	}
@@ -493,7 +493,7 @@ func (o *Orb) serveWifiAP(w http.ResponseWriter, r *http.Request) {
 	if closeNow {
 		if !d.StaUp {
 			o.mu.Unlock()
-			writeJSON(w, 409, `{"error":"no lease — the AP is the only way in"}`)
+			writeJSON(w, 409, errBody("no lease — the AP is the only way in"))
 			return
 		}
 		d.APOpen = false
@@ -514,7 +514,7 @@ const (
 	noModeBody     = `{"error":"mode required (\"sta\")"}`
 	badModeBody    = `{"error":"mode must be \"sta\""}`
 	modeGoneBody   = `{"error":"the orb is a network device; the AP-only mode is gone"}`
-	apOpenGoneBody = `{"error":"the setup hotspot opens only when the orb has no working network"}`
+	apOpenGoneBody = `{"error":"the setup hotspot opens only when the orb has no working network","code":"hotspot_not_needed"}`
 )
 
 // --- wifi/mode (h_wifi_mode) -----------------------------------------------------
@@ -769,7 +769,7 @@ func (o *Orb) serveConfigPost(w http.ResponseWriter, r *http.Request) {
 // and a body missing it can only be a broken client. A test that conflates the two
 // would pass against a firmware that rejects a request the real device accepts.
 func (o *Orb) serveNamePost(w http.ResponseWriter, r *http.Request) {
-	body, ok := readBoundedBody(w, r, NameBodyMax)
+	body, ok := readBoundedBodyCoded(w, r, NameBodyMax)
 	if !ok {
 		return
 	}
@@ -777,7 +777,7 @@ func (o *Orb) serveNamePost(w http.ResponseWriter, r *http.Request) {
 		Name *string `json:"name"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		writeJSON(w, 400, `{"error":"name rejected"}`)
+		writeJSON(w, 400, errBody("name rejected"))
 		return
 	}
 	o.mu.Lock()
@@ -786,7 +786,7 @@ func (o *Orb) serveNamePost(w http.ResponseWriter, r *http.Request) {
 		name := *req.Name
 		if name != "" && (nameRejected(name) || rawNameEscaped(body)) {
 			o.mu.Unlock()
-			writeJSON(w, 400, `{"error":"name rejected"}`)
+			writeJSON(w, 400, errBody("name rejected"))
 			return
 		}
 		d.Name = name
@@ -1451,20 +1451,61 @@ func devModeRewrite(on bool, frame string) string {
 // overlong body is a 413 rather than a clip (h_wifi_join :2192-2201, h_config_post
 // :1721-1728, h_wifi_ap :2331). Clipping is the worse failure mode in each case.
 func readBoundedBody(w http.ResponseWriter, r *http.Request, max int) ([]byte, bool) {
+	return readBounded(w, r, max, false)
+}
+
+// readBoundedBodyCoded is readBoundedBody for a door whose refusals carry their words code
+// (words-all: the doors the orb's own pages call, h_wifi_join, h_wifi_ap, h_name_post);
+// h_config_post is the hub's door and still answers without one.
+func readBoundedBodyCoded(w http.ResponseWriter, r *http.Request, max int) ([]byte, bool) {
+	return readBounded(w, r, max, true)
+}
+
+func readBounded(w http.ResponseWriter, r *http.Request, max int, coded bool) ([]byte, bool) {
+	say := func(why string) string {
+		if coded {
+			return errBody(why)
+		}
+		return `{"error":` + quoteJSONString(why) + `}`
+	}
 	if r.ContentLength < 0 {
-		writeJSON(w, 400, `{"error":"content-length required"}`)
+		writeJSON(w, 400, say("content-length required"))
 		return nil, false
 	}
 	if r.ContentLength > int64(max) {
-		writeJSON(w, 413, `{"error":"body too large"}`)
+		writeJSON(w, 413, say("body too large"))
 		return nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(max)+1))
 	if err != nil || len(body) > max {
-		writeJSON(w, 400, `{"error":"body read failed"}`)
+		writeJSON(w, 400, say("body read failed"))
 		return nil, false
 	}
 	return body, true
+}
+
+// errCodes are the words codes the firmware sends beside these sentences (orb.err.<code> in
+// main/net/words.en.json, which the orb's pages draw): the double's coded refusals carry the
+// same code, so a body here is the device's byte for byte.
+var errCodes = map[string]string{
+	"content-length required":              "content_length_required",
+	"body too large":                       "body_too_large",
+	"body read failed":                     "body_read_failed",
+	"scan timed out":                       "scan_timed_out",
+	"scan failed":                          "scan_failed",
+	"ssid required or too long":            "ssid_required",
+	"tz rejected":                          "tz_rejected",
+	"name rejected":                        "name_rejected",
+	"no lease — the AP is the only way in": "no_lease",
+}
+
+// errBody is {"error":why,"code":its code}, or {"error":why} for a sentence (a test's own
+// JoinFailure) the firmware never codes.
+func errBody(why string) string {
+	if c, ok := errCodes[why]; ok {
+		return `{"error":` + quoteJSONString(why) + `,"code":"` + c + `"}`
+	}
+	return `{"error":` + quoteJSONString(why) + `}`
 }
 
 func dereq(s *string) string {

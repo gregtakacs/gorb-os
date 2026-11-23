@@ -97,12 +97,12 @@ int orb_sdw_door(orb_sdw_card_t *c, bool setup_boot, bool json_ct, const char *b
 {
     int st;
     const char *ans;
-    if (!setup_boot)                 { st = 409; ans = "{\"error\":\"not_setup\"}"; }
-    else if (!json_ct)               { st = 415; ans = "{\"error\":\"json_only\"}"; }
-    else if (!confirm_ok(body, n))   { st = 400; ans = "{\"error\":\"confirm\"}"; }
+    if (!setup_boot)                 { st = 409; ans = "{\"error\":\"not_setup\",\"code\":\"sdw_not_setup\"}"; }
+    else if (!json_ct)               { st = 415; ans = "{\"error\":\"json_only\",\"code\":\"sdw_json_only\"}"; }
+    else if (!confirm_ok(body, n))   { st = 400; ans = "{\"error\":\"confirm\",\"code\":\"sdw_confirm\"}"; }
     else {
         const int r = orb_sdw_card_request(c, now);
-        if (r < 0)       { st = 409; ans = "{\"error\":\"busy\"}"; }
+        if (r < 0)       { st = 409; ans = "{\"error\":\"busy\",\"code\":\"setup_busy\"}"; }
         else if (r == 1) { st = 200; ans = "{\"state\":\"confirmed\"}"; }
         else             { st = 200; ans = "{\"state\":\"waiting\"}"; }
     }

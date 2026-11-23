@@ -14,8 +14,10 @@ import (
 // vars its placeholders' values, and error the same sentence in English, read from that very
 // entry, so a caller that only prints error reads what it always read and the pages draw the
 // code through the words, in whatever language the page speaks. The English lives once, in the
-// words file. Go's plain-text error pages (http.Error) stay English: people opening a broken
-// link read them, not the pages.
+// words file. Go's plain-text error pages (http.Error) stay plain pages, their sentence read from
+// the same words (hubSay), and a streamed run's lines carry {code, vars} beside their English
+// (sayFrame, installStep's and planStep's Code and Vars), so every sentence the hub writes for a
+// person is an entry of the words.
 
 // hubRefusal is an error that is a coded refusal.
 type hubRefusal struct {
@@ -24,6 +26,24 @@ type hubRefusal struct {
 }
 
 func (r *hubRefusal) Error() string { return hubSentence(r.Code, r.Vars) }
+
+// MarshalJSON writes a sentence as {code, vars}: a sentence riding inside another's vars (a
+// stream line's reason, say) reaches the page as words too, and said() draws it there.
+func (r *hubRefusal) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]any{"code": r.Code, "vars": r.Vars})
+}
+
+// hubSay is a sentence's English from the hub's words, for an answer that stays plain text:
+// Go's plain-text error pages (http.Error) and the English a frame carries beside its code.
+func hubSay(code string, kv ...any) string { return refuse(code, kv...).Error() }
+
+// sayFrame is a stream frame whose one sentence is words: {kind: the English, code, vars}. The
+// page draws code and vars through the words (said(ev, kind)); a reader that is not a page, such
+// as orbflash or a script, reads kind's English as it always did.
+func sayFrame(kind, code string, kv ...any) map[string]any {
+	r := refuse(code, kv...)
+	return map[string]any{kind: r.Error(), "code": r.Code, "vars": r.Vars}
+}
 
 // refuse builds a refusal from a code and its vars as name, value pairs.
 func refuse(code string, kv ...any) *hubRefusal {

@@ -2733,7 +2733,7 @@ static esp_err_t h_status(httpd_req_t *req)
             orb_sigstore_devmode() ? "true" : "false");
         if (sn < 0 || (size_t)sn >= sizeof(json)) {
             httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "{\"error\":\"status too large\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"status too large\",\"code\":\"status_too_large\"}");
         }
         httpd_resp_set_type(req, "application/json");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -3068,7 +3068,7 @@ static esp_err_t h_status(httpd_req_t *req)
          * to parse it and render nothing. */
         ESP_LOGE(TAG, "status body overflow (%d B)", n);
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"status too large\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"status too large\",\"code\":\"status_too_large\"}");
     }
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -3428,7 +3428,7 @@ static esp_err_t gate_answer_refusal(httpd_req_t *req, int status, const char *j
         httpd_resp_set_hdr(req, "Retry-After", "1");
     snprintf(line, sizeof line, "%d %s", status, gate_reason(status));
     httpd_resp_set_status(req, line);
-    return httpd_resp_sendstr(req, json && json[0] ? json : "{\"error\":\"refused\"}");
+    return httpd_resp_sendstr(req, json && json[0] ? json : "{\"error\":\"refused\",\"code\":\"refused\"}");
 }
 
 /* A small JSON answer with the status the caller chose (200 and the core's body
@@ -3583,8 +3583,9 @@ static esp_err_t h_gate(httpd_req_t *req)
      * reads a byte. Asked after the auth lock is given back: the probe takes it itself
      * (the other cards' guard), in the ask's own lock order. */
     if (orb_auth_glass_gated(rq.target, rq.method) && orb_confirm_would_busy()) {
-        /* PSRAM, not h_gate's frame: every route runs on top of this frame */
-        EXT_RAM_BSS_ATTR static char out[160];
+        /* PSRAM, not h_gate's frame: every route runs on top of this frame. 192: the body
+         * with its words code and a 64-byte stem is 181 B */
+        EXT_RAM_BSS_ATTR static char out[192];
         const int n = orb_auth_glass_busy_json(rq.target, out, sizeof out);
         const size_t plen = strcspn(rq.target, "?");
         ESP_LOGW(TAG, "glass: refused %s %.*s confirm_busy — a question is on the glass",
@@ -3961,6 +3962,114 @@ static esp_err_t h_config_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, resp);
 }
 
+/* words-all (owner, 2026-11-23: "all of it in 1.9.0"): the orb's pages draw a refusal from its
+ * code, orb.err.<code> in main/net/words.en.json, and say `error` as sent only for a code their
+ * words lack. A literal answer carries its code in the literal; these are the sentences a door
+ * answers through a "%s" — a reason function's (orb_home, orb_places, orb_geo, orb_sound,
+ * orb_units, orb_rotation, the app doors and the credential store's) or the handler's own — so
+ * the code is found by the sentence, at the one moment it is sent. The table only names: the
+ * English stays the function's, and tools/host_err_words_test.py holds every row to its entry
+ * and every reason those functions can return to a row. */
+static const struct { const char *code, *text; } ERR_WHY[] = {
+    { "no_tilejson",            "no tilejson in body" },
+    { "tilejson_not_string",    "tilejson not a string, or too long" },
+    { "lat_not_number",         "latitude is not a number" },
+    { "coords_no_comma",        "put a comma between the two" },
+    { "lon_not_number",         "longitude is not a number" },
+    { "coords_extra",           "extra characters after longitude" },
+    { "lat_out_of_range",       "latitude is past +-90" },
+    { "lon_out_of_range",       "longitude is past +-180" },
+    { "lat_lon_required",       "lat and lon required" },
+    { "no_escapes",             "no escapes" },
+    { "tz_not_string",          "tz not a string, or too long" },
+    { "zone_not_string",        "zone not a string, or too long" },
+    { "place_not_string",       "place not a string, or too long" },
+    { "name_not_string",        "name not a string, or too long" },
+    { "place_index_required",   "i (0-2) required" },
+    { "home_not_ready",         "home not ready" },
+    { "position_out_of_range",  "position out of range" },
+    { "place_unprintable",      "place unprintable or too long" },
+    { "zone_unprintable",       "zone name unprintable or too long" },
+    { "name_unprintable",       "name unprintable or too long" },
+    { "tz_too_long",            "tz too long" },
+    { "tz_not_ascii",           "tz must be printable ASCII" },
+    { "tz_quotes",              "tz may not contain quotes" },
+    { "tz_empty",               "tz empty (send \"UTC\")" },
+    { "tz_not_stored",          "tz not stored (nvs)" },
+    { "no_zone",                "no zone" },
+    { "home_not_stored_open",   "home not stored (nvs open)" },
+    { "home_not_stored",        "home not stored (nvs)" },
+    { "places_not_ready",       "places not ready" },
+    { "zone_unknown",           "zone not in the zone table" },
+    { "no_such_place",          "no such place (0-2)" },
+    { "place_not_stored_open",  "place not stored (nvs open)" },
+    { "place_not_stored",       "place not stored (nvs)" },
+    { "no_mem",                 "no memory" },
+    { "no_sound_setting",       "no sound setting in body" },
+    { "no_sound",               "no sound in body" },
+    { "volume_range",           "volume runs 0..100" },
+    { "quiet_hour_range",       "quiet hours are an hour 0..23, or -1 for none" },
+    { "quiet_both_ends",        "quiet hours need both ends, or neither" },
+    { "quiet_half_hour",        "quiet hours start and end on the hour or the half hour" },
+    { "offset_range",           "offset runs 0..500 ms" },
+    { "pattern_range",          "pattern is -1 (the theme's) or 0..4" },
+    { "settings_store_unavailable", "settings store unavailable" },
+    { "settings_not_saved",     "settings could not be saved" },
+    { "no_codec",               "no codec: sound is off on this board" },
+    { "no_psram_sounds",        "no PSRAM for the bench sounds" },
+    { "no_free_voice",          "no free voice" },
+    { "unknown_bench_sound",    "unknown bench sound (ding, tick, loop, burst)" },
+    { "no_unit",                "no unit in body" },
+    { "units_not_ready",        "units not ready" },
+    { "unknown_unit",           "unknown unit" },
+    { "units_not_stored_open",  "units not stored (nvs open)" },
+    { "units_not_stored",       "units not stored (nvs)" },
+    { "no_display_setting",     "no display setting in body" },
+    { "timeout_positive",       "timeout_s must be positive" },
+    { "lit_pct_range",          "lit_pct runs 5 to 100" },
+    { "dim_pct_range",          "dim_pct runs 0 to 100" },
+    { "no_such_secret",         "the app declares no such secret" },
+    { "key_length",             "key must be 8 to 128 characters" },
+    { "key_chars",              "key has a space, quote, backslash or non-ASCII character" },
+    { "header_name",            "header name must be letters, digits and dashes, at most 32" },
+    { "key_not_stored_open",    "key not stored (nvs open)" },
+    { "key_not_stored",         "key not stored (nvs)" },
+    { "no_order",               "no order was given" },
+    { "interval_range",         "the interval runs 10 s to a day" },
+    { "idle_not_installed",     "the idle app is not an installed app" },
+    { "not_app_name",           "not a usable app name" },
+    { "card_job_busy",          "a card job is running — try again when it finishes" },
+    { "not_installed",          "no app by that name is installed on this dial" },
+    { "shell_not_removable",    "the shell menu is part of the dial — it cannot be uninstalled" },
+    { "app_not_known",          "no app by that name is known to this dial" },
+    { "no_fault_record",        "that app has no fault record to clear" },
+    { "fault_not_cleared",      "the fault record would not clear — the app stays failed" },
+    { "only_app",               "it is the only app the dial can show — nowhere to move" },
+    { "dial_would_not_leave",   "the dial would not leave the app — try again" },
+    { "flash_not_erased",       "the flash would not erase — the app is still installed" },
+    { "registry_holds_it",      "it came off the flash but the registry still holds it" },
+    { "preview_unverified",     "the preview row did not verify" },
+    { "preview_vanished",       "the preview vanished" },
+};
+
+static const char *err_why_code(const char *why)
+{
+    if (!why) return NULL;
+    for (size_t i = 0; i < sizeof ERR_WHY / sizeof ERR_WHY[0]; i++)
+        if (strcmp(ERR_WHY[i].text, why) == 0) return ERR_WHY[i].code;
+    return NULL;
+}
+
+/* {"error":"<why>","code":"<its code>"} into the caller's buffer: the bytes the "%s" answer
+ * always sent, plus the code. A sentence the table does not name (a lower layer's own reason,
+ * a bench line) goes out as before, without one, and so does a coded answer that would not fit. */
+static void err_why_json(char *out, size_t cap, const char *why)
+{
+    const char *c = err_why_code(why);
+    const int n = c ? snprintf(out, cap, "{\"error\":\"%s\",\"code\":\"%s\"}", why, c) : -1;
+    if (n < 0 || (size_t)n >= cap) snprintf(out, cap, "{\"error\":\"%s\"}", why);
+}
+
 /* GET /api/v1/maps/source -> {"tilejson":URL,"default":URL}; POST {"tilejson":URL} sets it, and
  * "" goes back to the default (Orb Manager's /api/maps/source, on the orb: plan §67.11). A source
  * is an http(s) URL with a host, printable, no quote and no backslash, so it is echoed as is. */
@@ -4014,14 +4123,14 @@ static esp_err_t h_maps_source_post(httpd_req_t *req)
     const int clen = (int)req->content_len;
     if (clen <= 0 || clen >= (int)sizeof body) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"a body {\\\"tilejson\\\":URL} is required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"a body {\\\"tilejson\\\":URL} is required\",\"code\":\"tilejson_required\"}");
     }
     int got = 0;
     while (got < clen) {
         const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
         if (r <= 0) {
             httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
         }
         got += r;
     }
@@ -4029,7 +4138,7 @@ static esp_err_t h_maps_source_post(httpd_req_t *req)
     const char *rej = tiles_body_value(body, (size_t)got, u, sizeof u);
     if (rej) {
         char eb[96];
-        snprintf(eb, sizeof eb, "{\"error\":\"%s\"}", rej);
+        err_why_json(eb, sizeof eb, rej);
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, eb);
     }
@@ -4037,10 +4146,10 @@ static esp_err_t h_maps_source_post(httpd_req_t *req)
         nvs_erase_key(s_nvs, NET_TILES_KEY);
     } else if (!tiles_ok(u)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"a map tiles source is an http(s) URL with a host\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"a map tiles source is an http(s) URL with a host\",\"code\":\"tiles_not_url\"}");
     } else if (nvs_set_str(s_nvs, NET_TILES_KEY, u) != ESP_OK) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"not stored (nvs)\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"not stored (nvs)\",\"code\":\"not_stored_nvs\"}");
     }
     if (nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "map tiles: commit failed (kept until reboot)");
     return h_maps_source_get(req);
@@ -4090,7 +4199,7 @@ static esp_err_t home_reply(httpd_req_t *req, const char *state, const orb_home_
     char *json = heap_caps_malloc(768, MALLOC_CAP_SPIRAM);
     if (!json) {
         httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "{\"error\":\"no memory\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no memory\",\"code\":\"no_mem\"}");
     }
     orb_home_t h;
     orb_home_get(&h);
@@ -4119,7 +4228,7 @@ static esp_err_t home_reply(httpd_req_t *req, const char *state, const orb_home_
     esp_err_t r;
     if (n < 0 || n >= 768) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        r = httpd_resp_sendstr(req, "{\"error\":\"home too large\"}");
+        r = httpd_resp_sendstr(req, "{\"error\":\"home too large\",\"code\":\"home_too_large\"}");
     } else {
         r = httpd_resp_sendstr(req, json);
     }
@@ -4167,7 +4276,7 @@ static esp_err_t h_home_get(httpd_req_t *req)
     if (why) {
         httpd_resp_set_status(req, "400 Bad Request");
         char b[96];
-        snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
+        err_why_json(b, sizeof b, why);
         return httpd_resp_sendstr(req, b);
     }
     orb_home_prop_t p;
@@ -4183,18 +4292,18 @@ static esp_err_t h_home_post(httpd_req_t *req)
     const int clen = (int)req->content_len;
     if (clen <= 0) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\",\"code\":\"content_length_required\"}");
     }
     if (clen > NET_HOME_BODY_MAX) {
         httpd_resp_set_status(req, "413 Payload Too Large");
-        return httpd_resp_sendstr(req, "{\"error\":\"body too large\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"body too large\",\"code\":\"body_too_large\"}");
     }
     int got = 0;
     while (got < clen) {
         const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
         if (r <= 0) {
             httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
         }
         got += r;
     }
@@ -4235,7 +4344,7 @@ static esp_err_t h_home_post(httpd_req_t *req)
         ESP_LOGW(TAG, "home: refused (%s)", why);
         httpd_resp_set_status(req, "400 Bad Request");
         char b[112];
-        snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
+        err_why_json(b, sizeof b, why);
         return httpd_resp_sendstr(req, b);
     }
     return home_reply(req, "homed", NULL);
@@ -4259,7 +4368,7 @@ static esp_err_t places_reply(httpd_req_t *req, const char *state)
     char *json = heap_caps_malloc(1024, MALLOC_CAP_SPIRAM);
     if (!json) {
         httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "{\"error\":\"no memory\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no memory\",\"code\":\"no_mem\"}");
     }
     int n = snprintf(json, 1024, "{%s%s%s\"gen\":%lu,\"places\":[", state ? "\"state\":\"" : "",
                      state ? state : "", state ? "\"," : "", (unsigned long)orb_places_gen());
@@ -4320,18 +4429,18 @@ static esp_err_t h_places_post(httpd_req_t *req)
     const int clen = (int)req->content_len;
     if (clen <= 0) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\",\"code\":\"content_length_required\"}");
     }
     if (clen > NET_PLACES_BODY_MAX) {
         httpd_resp_set_status(req, "413 Payload Too Large");
-        return httpd_resp_sendstr(req, "{\"error\":\"body too large\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"body too large\",\"code\":\"body_too_large\"}");
     }
     int got = 0;
     while (got < clen) {
         const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
         if (r <= 0) {
             httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
         }
         got += r;
     }
@@ -4364,7 +4473,7 @@ static esp_err_t h_places_post(httpd_req_t *req)
         ESP_LOGW(TAG, "places: refused (%s)", why);
         httpd_resp_set_status(req, "400 Bad Request");
         char b[112];
-        snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
+        err_why_json(b, sizeof b, why);
         return httpd_resp_sendstr(req, b);
     }
     return places_reply(req, clr ? "cleared" : "placed");
@@ -4408,7 +4517,7 @@ static esp_err_t sound_reply(httpd_req_t *req)
     char *json = heap_caps_malloc(SOUND_JSON_MAX, MALLOC_CAP_SPIRAM);
     if (!json) {
         httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "{\"error\":\"no memory\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no memory\",\"code\":\"no_mem\"}");
     }
     const int n = snprintf(json, SOUND_JSON_MAX,
         "{\"ready\":%s,\"volume\":%u,\"tick\":%s,\"chimes\":%s,\"strikes\":%s,"
@@ -4429,7 +4538,7 @@ static esp_err_t sound_reply(httpd_req_t *req)
     esp_err_t r;
     if (n < 0 || n >= SOUND_JSON_MAX) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        r = httpd_resp_sendstr(req, "{\"error\":\"sound body too large\"}");
+        r = httpd_resp_sendstr(req, "{\"error\":\"sound body too large\",\"code\":\"sound_too_large\"}");
     } else {
         r = httpd_resp_sendstr(req, json);
     }
@@ -4451,7 +4560,7 @@ static int sound_body(httpd_req_t *req, char *body, size_t cap)
     const int clen = (int)req->content_len;
     if (clen < 0 || (size_t)clen > cap) {
         httpd_resp_set_status(req, clen < 0 ? "400 Bad Request" : "413 Payload Too Large");
-        httpd_resp_sendstr(req, "{\"error\":\"body length\"}");
+        httpd_resp_sendstr(req, "{\"error\":\"body length\",\"code\":\"body_length\"}");
         return -1;
     }
     int got = 0;
@@ -4459,7 +4568,7 @@ static int sound_body(httpd_req_t *req, char *body, size_t cap)
         const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
         if (r <= 0) {
             httpd_resp_set_status(req, "400 Bad Request");
-            httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
             return -1;
         }
         got += r;
@@ -4468,12 +4577,18 @@ static int sound_body(httpd_req_t *req, char *body, size_t cap)
     return got;
 }
 
-/* The refusal reply: `why` is fixed device prose, never client text. */
+/* The refusal reply: `why` is fixed device prose, never client text, and its code is
+ * ERR_WHY's (none for a sentence the table does not name: the bench's burst line). */
 static esp_err_t sound_refuse(httpd_req_t *req, const char *why)
 {
+    const char *code = err_why_code(why);
     httpd_resp_set_status(req, "400 Bad Request");
     httpd_resp_sendstr_chunk(req, "{\"error\":\"");
     httpd_resp_sendstr_chunk(req, why);
+    if (code) {
+        httpd_resp_sendstr_chunk(req, "\",\"code\":\"");
+        httpd_resp_sendstr_chunk(req, code);
+    }
     httpd_resp_sendstr_chunk(req, "\"}");
     return httpd_resp_sendstr_chunk(req, NULL);
 }
@@ -4685,18 +4800,18 @@ static esp_err_t h_name_post(httpd_req_t *req)
     const int clen = (int)req->content_len;
     if (clen < 0) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\",\"code\":\"content_length_required\"}");
     }
     if (clen > NET_NAME_BODY_MAX) {
         httpd_resp_set_status(req, "413 Payload Too Large");
-        return httpd_resp_sendstr(req, "{\"error\":\"body too large\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"body too large\",\"code\":\"body_too_large\"}");
     }
     int got = 0;
     while (got < clen) {
         const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
         if (r <= 0) {
             httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
         }
         got += r;
     }
@@ -4719,7 +4834,7 @@ static esp_err_t h_name_post(httpd_req_t *req)
          * caller to render attacker-chosen text. The 400 is the contract. */
         ESP_LOGW(TAG, "name: rejected (%s)", why);
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"name rejected\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"name rejected\",\"code\":\"name_rejected\"}");
     }
 
     /* Reports the EFFECT rather than the request, by the same rule as
@@ -5458,17 +5573,17 @@ static esp_err_t h_wifi_scan(httpd_req_t *req)
              * frees the driver's list (see scan_collect's non-SCANNING arm). */
             s_scan_state = SCAN_FAILED;
             httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "{\"error\":\"scan timed out\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"scan timed out\",\"code\":\"scan_timed_out\"}");
         }
         return httpd_resp_sendstr(req, "{\"status\":\"scanning\"}");
     case SCAN_READY:
         return httpd_resp_sendstr(req, s_scan_json);
     case SCAN_BUSY:
         httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"busy\", \"detail\":\"association in progress\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"busy\",\"code\":\"setup_busy\", \"detail\":\"association in progress\"}");
     default: /* SCAN_FAILED */
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"scan failed\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"scan failed\",\"code\":\"scan_failed\"}");
     }
 }
 
@@ -5495,13 +5610,13 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
     const int clen = (int)req->content_len;
     if (clen < 0) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"content-length required\",\"code\":\"content_length_required\"}");
     }
     if (clen > JOIN_BODY_MAX) {
         /* Reject rather than clip: see json_str()'s rationale — a truncated SSID
          * that is silently accepted becomes a network that does not exist. */
         httpd_resp_set_status(req, "413 Payload Too Large");
-        return httpd_resp_sendstr(req, "{\"error\":\"body too large\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"body too large\",\"code\":\"body_too_large\"}");
     }
 
     int got = 0;
@@ -5509,7 +5624,7 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
         const int r = httpd_req_recv(req, body + got, (size_t)(clen - got));
         if (r <= 0) {                       /* 0 = closed, -1 = recv/timeout error */
             httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
         }
         got += r;
     }
@@ -5520,7 +5635,7 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
     static char pass[NET_PASS_MAX + 1];
     if (!json_str(body, len, "ssid", ssid, sizeof(ssid))) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"ssid required or too long\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"ssid required or too long\",\"code\":\"ssid_required\"}");
     }
     if (!json_str(body, len, "pass", pass, sizeof(pass)))
         pass[0] = '\0';                              /* open network */
@@ -5540,7 +5655,7 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
     if (tz_why) {
         ESP_LOGW(TAG, "join: tz rejected (%s)", tz_why);
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"tz rejected\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"tz rejected\",\"code\":\"tz_rejected\"}");
     }
 
     /* Same rule as the zone directly above it, and the reason to name an orb
@@ -5557,7 +5672,7 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
     if (name_why) {
         ESP_LOGW(TAG, "join: name rejected (%s)", name_why);
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"name rejected\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"name rejected\",\"code\":\"name_rejected\"}");
     }
 
     /* One line, so an operator watching the console during onboarding sees the
@@ -5709,14 +5824,14 @@ static esp_err_t h_wifi_ap(httpd_req_t *req)
     const int clen = (int)req->content_len;
     if (clen > NET_CONFIG_BODY_MAX) {
         httpd_resp_set_status(req, "413 Payload Too Large");
-        return httpd_resp_sendstr(req, "{\"error\":\"body too large\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"body too large\",\"code\":\"body_too_large\"}");
     }
     int n = 0;
     while (n < clen) {
         const int r = httpd_req_recv(req, body + n, (size_t)(clen - n));
         if (r <= 0) {
             httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
         }
         n += r;
     }
@@ -5747,13 +5862,13 @@ static esp_err_t h_wifi_ap(httpd_req_t *req)
         if (!s_sta_up) {
             httpd_resp_set_status(req, "409 Conflict");
             return httpd_resp_sendstr(req,
-                       "{\"error\":\"no lease — the AP is the only way in\"}");
+                       "{\"error\":\"no lease — the AP is the only way in\",\"code\":\"no_lease\"}");
         }
         net_post(NET_CMD_AP_EXPIRED, 0);   /* the one path that closes a leased AP */
         return httpd_resp_sendstr(req, "{\"state\":\"ap_closing\"}");
     }
     httpd_resp_set_status(req, "409 Conflict");
-    return httpd_resp_sendstr(req, "{\"error\":\"the setup hotspot opens only when the orb has no working network\"}");
+    return httpd_resp_sendstr(req, "{\"error\":\"the setup hotspot opens only when the orb has no working network\",\"code\":\"hotspot_not_needed\"}");
 }
 
 /* -------------------------------------------------------------------------
@@ -6223,13 +6338,13 @@ static esp_err_t h_reboot(httpd_req_t *req)
         if (esp_timer_create(&ta, &s_reboot_timer) != ESP_OK) {
             ESP_LOGE(TAG, "ota: could not create reboot timer");
             httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "{\"error\":\"reboot timer\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"reboot timer\",\"code\":\"reboot_timer\"}");
         }
     }
     if (esp_timer_start_once(s_reboot_timer, 750 * 1000) != ESP_OK) {
         ESP_LOGE(TAG, "ota: could not arm reboot timer");
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"reboot schedule\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"reboot schedule\",\"code\":\"reboot_schedule\"}");
     }
     ESP_LOGW(TAG, "ota: rebooting in 750 ms");
     /* Park the glass on the way out, after the response leaves: an owner who
@@ -6276,14 +6391,14 @@ static esp_err_t h_reprov(httpd_req_t *req)
         /* Already there. Rebooting a device that is mid-provisioning would restart the
          * sojourn clock for no reason and drop the very page the operator is using. */
         httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"already provisioning\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"already provisioning\",\"code\":\"already_provisioning\"}");
     }
     if (!orb_net_request_provisioning()) {
         /* CONFIG_ORB_NET_AP_FALLBACK=n leaves no SoftAP behind, so "provisioning" would
          * be a state with no way in and no way out. Refuse rather than take someone's
          * wall clock down to a dead end. */
         httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"no AP fallback in this build\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no AP fallback in this build\",\"code\":\"no_ap_fallback\"}");
     }
 
     static esp_timer_handle_t s_reprov_timer;
@@ -6293,14 +6408,14 @@ static esp_err_t h_reprov(httpd_req_t *req)
             prov_intent_disarm();
             ESP_LOGE(TAG, "reprov: could not create reboot timer");
             httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "{\"error\":\"reboot timer\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"reboot timer\",\"code\":\"reboot_timer\"}");
         }
     }
     if (esp_timer_start_once(s_reprov_timer, 750 * 1000) != ESP_OK) {
         prov_intent_disarm();
         ESP_LOGE(TAG, "reprov: could not arm reboot timer");
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"reboot schedule\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"reboot schedule\",\"code\":\"reboot_schedule\"}");
     }
     ESP_LOGW(TAG, "reprov: provisioning boot armed, rebooting in 750 ms");
     return httpd_resp_sendstr(req, "{\"state\":\"rebooting\",\"into\":\"provisioning\"}");
@@ -7871,7 +7986,7 @@ static esp_err_t h_sd(httpd_req_t *req)
     }
     if (too_big || off < 0 || (size_t)off >= sizeof json) {
         ESP_LOGE(TAG, "sd status overflow (%d B) — raise the json[] bound", off);
-        return httpd_resp_sendstr(req, "{\"error\":\"sd status too large\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"sd status too large\",\"code\":\"sd_status_too_large\"}");
     }
     size_t left = 0;
     bool budgeted = false;
@@ -7903,25 +8018,26 @@ static esp_err_t h_bundle_install(httpd_req_t *req)
     char id[ORB_THEME_HANDLE_MAX + 1] = "";
     if (!q_param(req, "id", id, sizeof id) || !orb_theme_id_ok(id)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a theme id\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a theme id\",\"code\":\"bad_theme_id\"}");
     }
     const esp_err_t e = orb_theme_post_bundle(id);
     if (e == ESP_ERR_INVALID_STATE) {
         /* Same 409 discipline as the install route: a double press is a wait,
          * not a defect in the file. */
         httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"a theme job is already running\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"a theme job is already running\",\"code\":\"theme_job_running\"}");
     }
     if (e != ESP_OK) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        char b[96];
-        snprintf(b, sizeof b, "{\"error\":\"job refused: %s\"}", esp_err_to_name(e));
+        char b[144];                      /* the coded answer at the longest esp_err name */
+        snprintf(b, sizeof b, "{\"error\":\"job refused: %s\",\"code\":\"job_refused\","
+                 "\"vars\":{\"err\":\"%s\"}}", esp_err_to_name(e), esp_err_to_name(e));
         return httpd_resp_sendstr(req, b);
     }
     char b[192];
     const int n = snprintf(b, sizeof b,
         "{\"state\":\"storing\",\"id\":\"%s\",\"reboot\":\"none\"}", id);
-    if (n < 0 || (size_t)n >= sizeof b) return httpd_resp_sendstr(req, "{\"error\":\"id too long\"}");
+    if (n < 0 || (size_t)n >= sizeof b) return httpd_resp_sendstr(req, "{\"error\":\"id too long\",\"code\":\"id_too_long\"}");
     return httpd_resp_sendstr(req, b);
 }
 
@@ -7934,7 +8050,7 @@ static esp_err_t h_theme_del(httpd_req_t *req)
     char id[ORB_THEME_HANDLE_MAX + 1] = "";
     if (!q_param(req, "id", id, sizeof id) || !orb_theme_id_ok(id)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a theme id\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a theme id\",\"code\":\"bad_theme_id\"}");
     }
     /* D38: a delete that lands on a worn theme lets it go, and its app draws its base
      * face without a reboot (2026-11-09). The answer says whether it was worn.
@@ -7951,11 +8067,11 @@ static esp_err_t h_theme_del(httpd_req_t *req)
     const esp_err_t e = orb_theme_delete(id, next, &deactivating);
     if (e == ESP_ERR_NOT_FOUND) {
         httpd_resp_set_status(req, "404 Not Found");
-        return httpd_resp_sendstr(req, "{\"error\":\"no such theme on the card\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no such theme on the card\",\"code\":\"no_such_theme\"}");
     }
     if (e != ESP_OK) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"delete failed\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"delete failed\",\"code\":\"delete_failed\"}");
     }
     char b[224];
     const int n = snprintf(b, sizeof b,
@@ -7964,7 +8080,7 @@ static esp_err_t h_theme_del(httpd_req_t *req)
               "\"reboot\":\"none\"}"
             : "{\"state\":\"deleted\",\"id\":\"%s\",\"deactivated\":false}",
         id);
-    if (n < 0 || (size_t)n >= sizeof b) return httpd_resp_sendstr(req, "{\"error\":\"id too long\"}");
+    if (n < 0 || (size_t)n >= sizeof b) return httpd_resp_sendstr(req, "{\"error\":\"id too long\",\"code\":\"id_too_long\"}");
     return httpd_resp_sendstr(req, b);
 }
 
@@ -8113,29 +8229,29 @@ static esp_err_t h_sd_preview(httpd_req_t *req)
     if (!q_param(req, "id", id, sizeof id) || !orb_theme_id_ok(id)) {
         httpd_resp_set_status(req, "400 Bad Request");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a theme id\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a theme id\",\"code\":\"bad_theme_id\"}");
     }
     if (!orb_sd_mounted()) {
         httpd_resp_set_status(req, "404 Not Found");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        return httpd_resp_sendstr(req, "{\"error\":\"no theme on the card answers that id\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no theme on the card answers that id\",\"code\":\"no_theme_for_id\"}");
     }
     if (orb_theme_upload_busy()) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        return httpd_resp_sendstr(req, "{\"error\":\"an upload holds the card\",\"retry\":\"later\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"an upload holds the card\",\"code\":\"upload_holds_card\",\"retry\":\"later\"}");
     }
     if (scan_on_air()) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        return httpd_resp_sendstr(req, "{\"error\":\"the radio is scanning\",\"retry\":\"later\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"the radio is scanning\",\"code\":\"radio_scanning\",\"retry\":\"later\"}");
     }
     /* A store holds the card for its whole copy; this read would wait it out on the
      * one httpd task, so it answers busy instead and the hub waits it out. */
     if (orb_jobs_busy()) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        return httpd_resp_sendstr(req, "{\"error\":\"a theme job holds the card\",\"retry\":\"later\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"a theme job holds the card\",\"code\":\"theme_job_holds_card\",\"retry\":\"later\"}");
     }
     char why[128] = "";
     uint16_t w = 0, h = 0;
@@ -8143,11 +8259,11 @@ static esp_err_t h_sd_preview(httpd_req_t *req)
     if (a == ORB_ASSET_NO_SLOT || a == ORB_ASSET_NO_CONTENT) {
         httpd_resp_set_status(req, "404 Not Found");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        return httpd_resp_sendstr(req, "{\"error\":\"this theme carries no preview\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"this theme carries no preview\",\"code\":\"no_preview\"}");
     }
     if (a != ORB_ASSET_OK || !w || !h) {
         char body[224];
-        snprintf(body, sizeof body, "{\"error\":\"%s\"}", why[0] ? why : "the preview row did not verify");
+        err_why_json(body, sizeof body, why[0] ? why : "the preview row did not verify");
         httpd_resp_set_status(req, "422 Unprocessable Entity");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         httpd_resp_set_type(req, "application/json");
@@ -8163,7 +8279,7 @@ static esp_err_t h_sd_preview(httpd_req_t *req)
         if (n < 2 || n > 8) {
             httpd_resp_set_status(req, "400 Bad Request");
             httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            return httpd_resp_sendstr(req, "{\"error\":\"thumb is 2 to 8\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"thumb is 2 to 8\",\"code\":\"bad_thumb\"}");
         }
         const uint16_t tw = (uint16_t)(w / n), tht = (uint16_t)(h / n);
         uint8_t *full = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -8173,7 +8289,7 @@ static esp_err_t h_sd_preview(httpd_req_t *req)
             heap_caps_free(t);
             httpd_resp_set_status(req, "503 Service Unavailable");
             httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-            return httpd_resp_sendstr(req, "{\"error\":\"the preview could not be read\",\"retry\":\"later\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"the preview could not be read\",\"code\":\"preview_unreadable\",\"retry\":\"later\"}");
         }
         t[0] = (uint8_t)(tw & 0xff); t[1] = (uint8_t)(tw >> 8);
         t[2] = (uint8_t)(tht & 0xff); t[3] = (uint8_t)(tht >> 8);
@@ -8227,7 +8343,7 @@ static esp_err_t h_sd_preview(httpd_req_t *req)
     if (!px) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        return httpd_resp_sendstr(req, "{\"error\":\"no room for the plane\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no room for the plane\",\"code\":\"no_room_for_plane\"}");
     }
     px[0] = (uint8_t)(w & 0xff); px[1] = (uint8_t)(w >> 8);
     px[2] = (uint8_t)(h & 0xff); px[3] = (uint8_t)(h >> 8);
@@ -8235,7 +8351,7 @@ static esp_err_t h_sd_preview(httpd_req_t *req)
     if (a != ORB_ASSET_OK) {                          /* raced into gone/unsound */
         heap_caps_free(px);
         char body[224];
-        snprintf(body, sizeof body, "{\"error\":\"%s\"}", why[0] ? why : "the preview vanished");
+        err_why_json(body, sizeof body, why[0] ? why : "the preview vanished");
         httpd_resp_set_status(req, "404 Not Found");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         httpd_resp_set_type(req, "application/json");
@@ -8875,7 +8991,7 @@ static esp_err_t h_apps_list(httpd_req_t *req)
         if (!ent) {
             ESP_LOGE(TAG, "apps listing: no PSRAM for the row block");
             httpd_resp_set_status(req, "503 Service Unavailable");
-            return httpd_resp_sendstr(req, "{\"error\":\"out of memory\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"out of memory\",\"code\":\"out_of_memory\"}");
         }
     }
     const int n = orb_app_scan(ent, ORB_APP_SCAN_MAX);
@@ -9022,7 +9138,7 @@ static esp_err_t h_apps_install(httpd_req_t *req)
     char stem[ORB_SD_NAME_MAX + 1] = "";
     if (!q_param(req, "id", stem, sizeof stem) || !orb_sd_name_ok(stem)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a usable app name\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing or not a usable app name\",\"code\":\"bad_app_id\"}");
     }
     /* defer=1: copy now, restart later (the hub's batched update ends its run with
      * one /api/v1/reboot, or with an install that does not defer) */
@@ -9052,16 +9168,17 @@ static esp_err_t h_apps_install(httpd_req_t *req)
          * 409, not 422 — the app may be perfectly installable and the answer is to
          * wait for the first to finish and reload. */
         httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"a card job is already running\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"a card job is already running\",\"code\":\"card_job_running\"}");
     }
     if (e == ESP_ERR_NO_MEM) {
         httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "{\"error\":\"the install queue is full\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"the install queue is full\",\"code\":\"install_queue_full\"}");
     }
     if (e != ESP_OK) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        char b[96];
-        snprintf(b, sizeof b, "{\"error\":\"job refused: %s\"}", esp_err_to_name(e));
+        char b[144];                      /* the coded answer at the longest esp_err name */
+        snprintf(b, sizeof b, "{\"error\":\"job refused: %s\",\"code\":\"job_refused\","
+                 "\"vars\":{\"err\":\"%s\"}}", esp_err_to_name(e), esp_err_to_name(e));
         return httpd_resp_sendstr(req, b);
     }
     /* i6-1: the answer is s_ans_door's — rendered pure, so the host test can
@@ -9070,7 +9187,7 @@ static esp_err_t h_apps_install(httpd_req_t *req)
                                        s_ans_body, sizeof s_ans_body);
     if (n < 0) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"the install answer does not fit\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"the install answer does not fit\",\"code\":\"install_answer_too_large\"}");
     }
     httpd_resp_set_status(req, s_ans_status);
     return httpd_resp_sendstr(req, s_ans_body);
@@ -9173,14 +9290,14 @@ static esp_err_t h_app_clear(httpd_req_t *req)
     char id[ORB_APP_SLUG_MAX + 1] = "";
     if (!q_param(req, "id", id, sizeof id)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is missing\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing\",\"code\":\"id_missing\"}");
     }
     char why[144] = "";
     const esp_err_t e = orb_app_clear_faults(id, why, sizeof why);
     if (e != ESP_OK) {
         httpd_resp_set_status(req, door_http_status(e));
         char b[208];
-        snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
+        err_why_json(b, sizeof b, why);
         return httpd_resp_sendstr(req, b);
     }
     char b[224];
@@ -9202,20 +9319,20 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
     char id[ORB_APP_SLUG_MAX + 1] = "", key[16] = "", val[ORB_APP_CRED_MAX + 1] = "";
     if (!q_param(req, "id", id, sizeof id) || !q_param(req, "key", key, sizeof key)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id and key are required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id and key are required\",\"code\":\"id_and_key_required\"}");
     }
     (void)q_param(req, "value", val, sizeof val);          /* absent = "" (a STRING clear) */
     orb_app_t *a = (orb_app_t *)orb_app_find_slug(id);
     if (!a) {
         httpd_resp_set_status(req, "404 Not Found");
-        return httpd_resp_sendstr(req, "{\"error\":\"no such app\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no such app\",\"code\":\"app_unknown\"}");
     }
     const orb_setting_desc_t *d = NULL;
     for (int i = 0; i < a->n_settings && !d; i++)
         if (!strcmp(a->settings[i].id, key)) d = &a->settings[i];
     if (!d) {
         httpd_resp_set_status(req, "404 Not Found");
-        return httpd_resp_sendstr(req, "{\"error\":\"the app declares no such setting\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"the app declares no such setting\",\"code\":\"no_such_setting\"}");
     }
     if (d->type == ORB_SET_SECRET) {
         /* §43: the value goes to the credential store, never the app's settings. It may
@@ -9227,7 +9344,7 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
         const int clen = (int)req->content_len;
         if (clen > (int)sizeof body - 1) {
             httpd_resp_set_status(req, "413 Payload Too Large");
-            return httpd_resp_sendstr(req, "{\"error\":\"body too large\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"body too large\",\"code\":\"body_too_large\"}");
         }
         int got = 0;
         while (got < clen) {
@@ -9239,7 +9356,7 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
             if (r <= 0) {
                 memset(body, 0, sizeof body);
                 httpd_resp_set_status(req, "400 Bad Request");
-                return httpd_resp_sendstr(req, "{\"error\":\"body read failed\"}");
+                return httpd_resp_sendstr(req, "{\"error\":\"body read failed\",\"code\":\"body_read_failed\"}");
             }
             got += r;
         }
@@ -9248,7 +9365,7 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
             if (strchr(body, '\\')) {
                 memset(body, 0, sizeof body);
                 httpd_resp_set_status(req, "400 Bad Request");
-                return httpd_resp_sendstr(req, "{\"error\":\"no escapes\"}");
+                return httpd_resp_sendstr(req, "{\"error\":\"no escapes\",\"code\":\"no_escapes\"}");
             }
             if (!json_str(body, (size_t)got, "value", val, sizeof val)) val[0] = 0;
             if (json_find(body, (size_t)got, "header")) (void)json_str(body, (size_t)got, "header", hdr, sizeof hdr);
@@ -9259,7 +9376,7 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
         if (why) {
             httpd_resp_set_status(req, "400 Bad Request");
             char b[160];
-            snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
+            err_why_json(b, sizeof b, why);
             return httpd_resp_sendstr(req, b);
         }
         char b[96];
@@ -9268,7 +9385,7 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
     }
     if (strlen(val) >= 40) {                                /* a STRING's own width */
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"value too long\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"value too long\",\"code\":\"value_too_long\"}");
     }
     const orb_svc_t *svc = orb_svc_table();
     esp_err_t e;
@@ -9281,8 +9398,10 @@ static esp_err_t h_app_cfg(httpd_req_t *req)
     }
     if (e != ESP_OK) {
         httpd_resp_set_status(req, door_http_status(e));
-        char b[160];
-        snprintf(b, sizeof b, "{\"error\":\"%s refused: %s\"}", key, esp_err_to_name(e));
+        char b[192];                      /* a 15-byte key and the longest esp_err name, coded */
+        snprintf(b, sizeof b, "{\"error\":\"%s refused: %s\",\"code\":\"setting_refused\","
+                 "\"vars\":{\"key\":\"%s\",\"err\":\"%s\"}}",
+                 key, esp_err_to_name(e), key, esp_err_to_name(e));
         return httpd_resp_sendstr(req, b);
     }
     char b[96];
@@ -9343,13 +9462,13 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
     EXT_RAM_BSS_ATTR static char apps[ORB_ROTATION_MAX * ORB_ROTATION_SLUG];
     if (req->content_len >= sizeof body) {
         httpd_resp_set_status(req, "413 Payload Too Large");
-        return httpd_resp_sendstr(req, "{\"error\":\"the form is too long\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"the form is too long\",\"code\":\"form_too_long\"}");
     }
     int got = 0;
     while (got < (int)req->content_len) {
         const int r = httpd_req_recv(req, body + got, req->content_len - got);
         if (r <= 0) { httpd_resp_set_status(req, "400 Bad Request");
-                      return httpd_resp_sendstr(req, "{\"error\":\"the form did not arrive\"}"); }
+                      return httpd_resp_sendstr(req, "{\"error\":\"the form did not arrive\",\"code\":\"form_missing\"}"); }
         got += r;
     }
     body[got] = '\0';
@@ -9380,7 +9499,7 @@ static esp_err_t h_carousel_post(httpd_req_t *req)
     if (why) {
         char b[160], e[120];
         json_put(e, sizeof e, why);
-        snprintf(b, sizeof b, "{\"error\":\"%s\"}", e);
+        err_why_json(b, sizeof b, e);
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, b);
     }
@@ -9399,12 +9518,12 @@ static esp_err_t h_app_settings(httpd_req_t *req)
     char id[ORB_APP_SLUG_MAX + 1] = "";
     if (!q_param(req, "id", id, sizeof id)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is required\",\"code\":\"id_required\"}");
     }
     const orb_app_t *a = orb_app_find_slug(id);
     if (!a || !a->installed) {
         httpd_resp_set_status(req, "404 Not Found");
-        return httpd_resp_sendstr(req, "{\"error\":\"no such app\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no such app\",\"code\":\"app_unknown\"}");
     }
     char b[256], e_slug[2 * ORB_APP_SLUG_MAX], e_title[2 * 40];
     json_put(e_slug, sizeof e_slug, a->slug);
@@ -9458,7 +9577,7 @@ static esp_err_t h_app_cfg_get(httpd_req_t *req)
     char id[ORB_APP_SLUG_MAX + 1] = "", key[16] = "";
     if (!q_param(req, "id", id, sizeof id) || !q_param(req, "key", key, sizeof key)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id and key are required\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id and key are required\",\"code\":\"id_and_key_required\"}");
     }
     const orb_app_t *a = orb_app_find_slug(id);
     const orb_setting_desc_t *d = NULL;
@@ -9466,7 +9585,7 @@ static esp_err_t h_app_cfg_get(httpd_req_t *req)
         if (!strcmp(a->settings[i].id, key)) d = &a->settings[i];
     if (!d) {
         httpd_resp_set_status(req, "404 Not Found");
-        return httpd_resp_sendstr(req, "{\"error\":\"no such app or setting\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no such app or setting\",\"code\":\"no_such_app_or_setting\"}");
     }
     char b[224];
     if (d->type == ORB_SET_SECRET) {
@@ -9501,14 +9620,14 @@ static esp_err_t h_app_uninstall(httpd_req_t *req)
     char id[ORB_APP_SLUG_MAX + 1] = "";
     if (!q_param(req, "id", id, sizeof id)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is missing\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing\",\"code\":\"id_missing\"}");
     }
     char why[144] = "";
     const esp_err_t e = orb_app_uninstall(id, why, sizeof why);
     if (e != ESP_OK) {
         httpd_resp_set_status(req, door_http_status(e));
         char b[208];
-        snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
+        err_why_json(b, sizeof b, why);
         return httpd_resp_sendstr(req, b);
     }
     char b[192];
@@ -9535,7 +9654,7 @@ static esp_err_t h_sd_ls(httpd_req_t *req)
     char abs[ORB_SD_FM_PATH_MAX + 32];
     if (!orb_sd_fm_path(abs, sizeof abs, rel)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"bad path\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"bad path\",\"code\":\"bad_path\"}");
     }
 
     /* The entry block is PSRAM static, on h_apps_list's argument: the httpd
@@ -9546,7 +9665,7 @@ static esp_err_t h_sd_ls(httpd_req_t *req)
                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!ents) {
         httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "{\"error\":\"out of memory\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"out of memory\",\"code\":\"out_of_memory\"}");
     }
     int n = 0;
     bool trunc = false;
@@ -9557,10 +9676,10 @@ static esp_err_t h_sd_ls(httpd_req_t *req)
                                       : e == ESP_ERR_INVALID_STATE ? "409 Conflict"
                                       : "500 Internal Server Error");
         return httpd_resp_sendstr(req, e == ORB_SD_FM_NO_CARD
-            ? "{\"error\":\"no card\"}"
-            : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"the card is with the host\"}"
-            : e == ESP_ERR_NOT_FOUND ? "{\"error\":\"no such directory\"}"
-            : "{\"error\":\"the card refused the read\"}");
+            ? "{\"error\":\"no card\",\"code\":\"no_card\"}"
+            : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"the card is with the host\",\"code\":\"card_with_host\"}"
+            : e == ESP_ERR_NOT_FOUND ? "{\"error\":\"no such directory\",\"code\":\"no_such_directory\"}"
+            : "{\"error\":\"the card refused the read\",\"code\":\"card_refused_read\"}");
     }
 
     /* One array, dirs and files together — the manager sorts, the device
@@ -9608,7 +9727,7 @@ static const char *fm_query_path(httpd_req_t *req, char *buf, size_t bufsz)
     buf[0] = '\0';
     if (!q_param_path(req, "path", buf, bufsz) || buf[0] == '\0') {
         httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_sendstr(req, "{\"error\":\"path is missing\"}");
+        httpd_resp_sendstr(req, "{\"error\":\"path is missing\",\"code\":\"path_missing\"}");
         return NULL;
     }
     return buf;
@@ -9628,16 +9747,16 @@ static esp_err_t h_sd_mkdir(httpd_req_t *req)
         httpd_resp_set_status(req, e == ORB_SD_FM_NO_CARD ? "503 Service Unavailable"
                                                           : door_http_status(e));
         return httpd_resp_sendstr(req,
-            e == ORB_SD_FM_NO_CARD ? "{\"error\":\"no card\"}"
-          : e == ESP_ERR_INVALID_ARG ? "{\"error\":\"bad path\"}"
-          : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"a file is in the way\"}"
-          : "{\"error\":\"the card refused the mkdir\"}");
+            e == ORB_SD_FM_NO_CARD ? "{\"error\":\"no card\",\"code\":\"no_card\"}"
+          : e == ESP_ERR_INVALID_ARG ? "{\"error\":\"bad path\",\"code\":\"bad_path\"}"
+          : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"a file is in the way\",\"code\":\"file_in_the_way\"}"
+          : "{\"error\":\"the card refused the mkdir\",\"code\":\"card_refused_mkdir\"}");
     }
     char esc[ORB_SD_FM_PATH_MAX * 2 + 8];
     json_put(esc, sizeof esc, rel);
     char b[sizeof esc + 40];
     const int bn = snprintf(b, sizeof b, "{\"state\":\"created\",\"path\":\"%s\"}", esc);
-    return httpd_resp_sendstr(req, bn > 0 ? b : "{\"error\":\"bad path\"}");
+    return httpd_resp_sendstr(req, bn > 0 ? b : "{\"error\":\"bad path\",\"code\":\"bad_path\"}");
 }
 
 /* POST /api/v1/sd/rm?path=REL[&recursive=1] — one file, or one tree with the
@@ -9656,18 +9775,18 @@ static esp_err_t h_sd_rm(httpd_req_t *req)
         httpd_resp_set_status(req, e == ORB_SD_FM_NO_CARD ? "503 Service Unavailable"
                                                           : door_http_status(e));
         return httpd_resp_sendstr(req,
-            e == ORB_SD_FM_NO_CARD ? "{\"error\":\"no card\"}"
-          : e == ESP_ERR_INVALID_ARG ? "{\"error\":\"bad path\"}"
-          : e == ESP_ERR_INVALID_SIZE ? "{\"error\":\"that tree is bigger than one rm may take\"}"
-          : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"not empty — pass recursive to take the contents too\"}"
-          : "{\"error\":\"the card refused the delete\"}");
+            e == ORB_SD_FM_NO_CARD ? "{\"error\":\"no card\",\"code\":\"no_card\"}"
+          : e == ESP_ERR_INVALID_ARG ? "{\"error\":\"bad path\",\"code\":\"bad_path\"}"
+          : e == ESP_ERR_INVALID_SIZE ? "{\"error\":\"that tree is bigger than one rm may take\",\"code\":\"tree_too_big\"}"
+          : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"not empty — pass recursive to take the contents too\",\"code\":\"not_empty\"}"
+          : "{\"error\":\"the card refused the delete\",\"code\":\"card_refused_delete\"}");
     }
     char esc[ORB_SD_FM_PATH_MAX * 2 + 8];
     json_put(esc, sizeof esc, rel);
     char b[sizeof esc + 64];
     const int bn = snprintf(b, sizeof b,
                             "{\"state\":\"deleted\",\"path\":\"%s\",\"removed\":%d}", esc, removed);
-    return httpd_resp_sendstr(req, bn > 0 ? b : "{\"error\":\"bad path\"}");
+    return httpd_resp_sendstr(req, bn > 0 ? b : "{\"error\":\"bad path\",\"code\":\"bad_path\"}");
 }
 
 /* POST /api/v1/images/delete?id=<slug> — §71 ruling 6: an uninstalled photo app's photos stay
@@ -9687,19 +9806,19 @@ static esp_err_t h_images_delete(httpd_req_t *req)
     char id[ORB_APP_SLUG_MAX + 1] = "";
     if (!q_param(req, "id", id, sizeof id)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"id is missing\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"id is missing\",\"code\":\"id_missing\"}");
     }
     if (!orb_page_slug_ok(id)) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"bad id\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"bad id\",\"code\":\"bad_id\"}");
     }
     if (orb_app_find_slug(id) != NULL) {
         httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"the app is installed: uninstall it first\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"the app is installed: uninstall it first\",\"code\":\"app_installed\"}");
     }
     if (orb_sd_ensure_mounted() != ESP_OK || !orb_sd_write_begin()) {
         httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "{\"error\":\"no card\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no card\",\"code\":\"no_card\"}");
     }
     orb_photo_forget(id);                       /* harmless when it is not the owner */
     static const orb_photo_tree_lock_t lk = { images_lock, images_unlock };
@@ -9720,10 +9839,10 @@ static esp_err_t h_images_delete(httpd_req_t *req)
     }
     if (r == -2) {
         httpd_resp_set_status(req, "404 Not Found");
-        return httpd_resp_sendstr(req, "{\"error\":\"no photos for that app\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no photos for that app\",\"code\":\"no_photos\"}");
     }
     httpd_resp_set_status(req, "500 Internal Server Error");
-    return httpd_resp_sendstr(req, "{\"error\":\"the card refused the delete\"}");
+    return httpd_resp_sendstr(req, "{\"error\":\"the card refused the delete\",\"code\":\"card_refused_delete\"}");
 }
 
 /* POST /api/v1/sd/write?path=REL[&overwrite=1], body = the file's bytes.
@@ -9745,7 +9864,7 @@ static esp_err_t h_sd_write(httpd_req_t *req)
     if (clen <= 0 || clen > (int)ORB_SD_FM_WRITE_MAX) {
         httpd_resp_set_status(req, "413 Payload Too Large");
         char b[80];
-        snprintf(b, sizeof b, "{\"error\":\"too large\",\"max\":%u}",
+        snprintf(b, sizeof b, "{\"error\":\"too large\",\"code\":\"file_too_large\",\"max\":%u}",
                  (unsigned)ORB_SD_FM_WRITE_MAX);
         return httpd_resp_sendstr(req, b);
     }
@@ -9760,11 +9879,11 @@ static esp_err_t h_sd_write(httpd_req_t *req)
           : e == ESP_ERR_INVALID_SIZE ? "413 Payload Too Large"
           : "400 Bad Request");
         return httpd_resp_sendstr(req,
-            e == ESP_ERR_NO_MEM ? "{\"error\":\"the card has no room for that\"}"
-          : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"it exists — pass overwrite to replace it\"}"
-          : e == ESP_ERR_NOT_FOUND ? "{\"error\":\"a parent directory is missing\"}"
-          : e == ESP_ERR_INVALID_SIZE ? "{\"error\":\"too large\"}"
-          : "{\"error\":\"bad path\"}");
+            e == ESP_ERR_NO_MEM ? "{\"error\":\"the card has no room for that\",\"code\":\"card_no_room\"}"
+          : e == ESP_ERR_INVALID_STATE ? "{\"error\":\"it exists — pass overwrite to replace it\",\"code\":\"file_exists\"}"
+          : e == ESP_ERR_NOT_FOUND ? "{\"error\":\"a parent directory is missing\",\"code\":\"no_parent_directory\"}"
+          : e == ESP_ERR_INVALID_SIZE ? "{\"error\":\"too large\",\"code\":\"file_too_large\"}"
+          : "{\"error\":\"bad path\",\"code\":\"bad_path\"}");
     }
 
     static char fm_rx[4096];                     /* h_app_upload's rx, one per door */
@@ -9776,7 +9895,7 @@ static esp_err_t h_sd_write(httpd_req_t *req)
         if (r <= 0) {
             orb_sd_fm_write_close(w, false);      /* no corpse behind, same rule */
             httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "{\"error\":\"upload aborted by client\"}");
+            return httpd_resp_sendstr(req, "{\"error\":\"upload aborted by client\",\"code\":\"upload_aborted\"}");
         }
         const esp_err_t de = orb_sd_fm_write_data(w, fm_rx, (size_t)r);
         if (de != ESP_OK) {
@@ -9785,23 +9904,23 @@ static esp_err_t h_sd_write(httpd_req_t *req)
                                           : de == ESP_ERR_NO_MEM ? "507 Insufficient Storage"
                                           : "500 Internal Server Error");
             return httpd_resp_sendstr(req, de == ESP_ERR_INVALID_SIZE
-                ? "{\"error\":\"body outgrew the declared size\"}"
-                : de == ESP_ERR_NO_MEM ? "{\"error\":\"the card filled up\"}"
-                : "{\"error\":\"the card refused the write\"}");
+                ? "{\"error\":\"body outgrew the declared size\",\"code\":\"body_outgrew\"}"
+                : de == ESP_ERR_NO_MEM ? "{\"error\":\"the card filled up\",\"code\":\"card_filled_up\"}"
+                : "{\"error\":\"the card refused the write\",\"code\":\"card_refused_write\"}");
         }
         got += r;
     }
     e = orb_sd_fm_write_close(w, true);
     if (e != ESP_OK) {
         httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"the card refused the closing flush\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"the card refused the closing flush\",\"code\":\"card_refused_flush\"}");
     }
     char esc[ORB_SD_FM_PATH_MAX * 2 + 8];
     json_put(esc, sizeof esc, rel);
     char b[sizeof esc + 64];
     const int bn = snprintf(b, sizeof b,
                             "{\"state\":\"written\",\"path\":\"%s\",\"bytes\":%d}", esc, got);
-    return httpd_resp_sendstr(req, bn > 0 ? b : "{\"error\":\"bad path\"}");
+    return httpd_resp_sendstr(req, bn > 0 ? b : "{\"error\":\"bad path\",\"code\":\"bad_path\"}");
 }
 
 
@@ -10415,229 +10534,12 @@ static esp_err_t h_theme_upload(httpd_req_t *req)
 }
 
 /* The setup boot's page (§66), served from flash by h_index on the orb's own hotspot and
- * mostly read inside a phone's captive sign-in sheet. It wears the settings page's look
- * (main/net/settings.html: Orb Studio's paper and ink, light / dark / the system's, the same
- * "orblook" choice) with system fonts only: the hotspot has no internet to fetch any from.
- * Owner, 2026-11-22 bench: once the join lands, the network list and the rejoin controls
- * go (they cannot work any more), and so does "open in a new tab" (an Android sign-in
- * sheet stays bound to the hotspot and never reaches the home network). The page shows the
- * orb's new address and its .local name, each with a copy button, and asks for the real
- * browser. tools/host_setup_page_test.py drives the script; host_tz_test.py pins it. */
-static const char HTML_LANDING[] =
-"<!doctype html><html lang=en><head><meta charset=utf-8>"
-"<meta name=viewport content='width=device-width,initial-scale=1'>"
-"<meta name=color-scheme content='light dark'>"
-"<meta name=theme-color content='#f5f5f4' media='(prefers-color-scheme: light)'>"
-"<meta name=theme-color content='#141210' media='(prefers-color-scheme: dark)'>"
-"<title>Orb setup</title>"
-/* The colours before the page draws, as settings.html does: the system's unless this
-   browser chose. A captive sheet may refuse storage; the system's look is the answer then. */
-"<script data-early>try{var lk=localStorage.getItem('orblook');"
-"if(lk=='light'||lk=='dark')document.documentElement.setAttribute('data-theme',lk)}catch(e){}</script>"
-"<style>"
-":root{--bg:#f5f5f4;--card:#fff;--well:#ebebea;--line:#e0e0df;--line-2:#cfcfce;--fg:#2a2622;--dim:#5c5a57;"
-"--acc:#a65e3f;--on-acc:#fff;--hi:#f1e3d9;--good:#3d7a4f;--bad:#a3392a;"
-"--shadow:0 1px 0 rgba(42,38,34,.04),0 8px 24px -16px rgba(42,38,34,.25);color-scheme:light}"
-"@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141210;--card:#1e1a15;--well:#1a1714;"
-"--line:#332c22;--line-2:#453c2f;--fg:#f2ede3;--dim:#a39683;--acc:#cba36a;--on-acc:#1a1409;--hi:#3a2f22;"
-"--good:#8cc29a;--bad:#e58a78;--shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);color-scheme:dark}}"
-":root[data-theme=dark]{--bg:#141210;--card:#1e1a15;--well:#1a1714;"
-"--line:#332c22;--line-2:#453c2f;--fg:#f2ede3;--dim:#a39683;--acc:#cba36a;--on-acc:#1a1409;--hi:#3a2f22;"
-"--good:#8cc29a;--bad:#e58a78;--shadow:0 1px 0 rgba(0,0,0,.3),0 8px 24px -16px rgba(0,0,0,.6);color-scheme:dark}"
-"*{box-sizing:border-box}[hidden]{display:none!important}"
-"body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
-"main{max-width:560px;margin:0 auto;padding:16px 16px 40px}"
-"header{padding:8px 0 14px}h1{font-size:26px;line-height:1.25;font-weight:600;margin:0 0 4px}"
-".sub,.help{color:var(--dim);font-size:14px}"
-".hrow{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}"
-".card{background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);margin:0 0 14px;padding:2px 16px 16px}"
-"h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:14px 0 10px;font-weight:600}"
-"p{margin:0 0 10px}"
-"#state{padding:10px 12px;border-radius:3px;background:var(--well);border:1px solid var(--line);font-size:15px}"
-"#state.ok,#sdwt.ok{color:var(--good)}#state.bad,#sdwt.bad{color:var(--bad)}#state.bad{border-color:var(--bad)}"
-".hits{list-style:none;margin:8px 0 0;padding:0}"
-".hits button{display:flex;width:100%;min-height:48px;align-items:center;justify-content:space-between;gap:12px;"
-"text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;color:var(--fg);padding:10px 6px}"
-".hits b{font-weight:500;min-width:0;overflow-wrap:anywhere}.hits span{color:var(--dim);font-size:13px;white-space:nowrap}"
-".hits button.on{background:var(--hi)}"
-"label{display:block;margin:14px 0 6px;font-size:15px}"
-"input{background:var(--well);color:var(--fg);border:1px solid var(--line-2);border-radius:3px;padding:10px;font:inherit;width:100%;min-width:0}"
-".prow{display:flex;gap:8px}.btns{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}"
-"button{font:inherit;cursor:pointer;border-radius:3px}button:disabled{opacity:.4;cursor:default}"
-".pri{background:var(--acc);color:var(--on-acc);border:1px solid var(--acc);padding:10px 18px;font-weight:600}"
-".quiet{background:transparent;color:var(--dim);border:1px solid var(--line-2);padding:8px 14px}"
-".act{background:transparent;color:var(--bad);border:1px solid var(--bad);padding:8px 14px}"
-":focus-visible{outline:2px solid var(--acc);outline-offset:2px}"
-".seg{display:inline-flex;border:1px solid var(--line-2);border-radius:3px;overflow:hidden}"
-".seg button{background:transparent;color:var(--dim);border:0;border-radius:0;padding:5px 11px;font-size:13px}"
-".seg button+button{border-left:1px solid var(--line)}.seg button:focus-visible{outline-offset:-3px}"
-".seg button[aria-pressed=true]{background:var(--acc);color:var(--on-acc)}"
-".addr{display:flex;gap:8px;margin:0 0 10px}"
-".addr input{font:600 18px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:12px 10px}"
-".addr button{flex:none;min-width:6.2em}#hrow input{font-size:15px;font-weight:500}"
-"ol{margin:4px 0 12px;padding-left:1.4em}li{margin:6px 0}"
-"#tip,#bye{margin:0 0 12px;font-size:15px;color:var(--good)}#bye{margin:12px 0 0}#tip.bad{color:var(--bad)}"
-"#tip:empty,#bye:empty{margin:0}"
-"</style></head><body><main>"
-"<header><h1>Set up your orb</h1>"
-"<div class=hrow><div class=sub>Connect it to your Wi-Fi</div>"
-"<div class='seg' id=look role=group aria-label='Page colours'>"
-"<button type=button data-v=system>System</button><button type=button data-v=light>Light</button>"
-"<button type=button data-v=dark>Dark</button></div></div></header>"
-"<section class=card id=wifi><h2>Your Wi-Fi</h2>"
-"<div id=state role=status aria-live=polite>loading&hellip;</div>"
-"<ul id=ns class=hits aria-label='Wi-Fi networks'></ul>"
-"<div id=pick hidden><label for=pass>Password for <b id=pnm></b></label>"
-"<div class=prow><input id=pass type=password placeholder='Leave empty if open' autocomplete=off autocapitalize=none>"
-"<button type=button class=quiet id=eye aria-controls=pass>Show</button></div>"
-"<div class=btns><button type=button class=pri id=go>Connect</button></div></div>"
-"<div class=btns><button type=button class=quiet id=rs>Scan again</button></div></section>"
-/* The joined card. Its addresses are filled from the plain status frame (ip, host). */
-"<section class=card id=done hidden><h2>Connected</h2>"
-"<p>Your orb is on <b id=dnet></b>. Its page is at:</p>"
-"<div class=addr><input id=addr readonly aria-label='The orb\\'s address'>"
-"<button type=button class=pri id=cpa>Copy</button></div>"
-"<div id=hrow hidden><p class=help>or by name, on most computers and iPhones:</p>"
-"<div class=addr><input id=hst readonly aria-label='The orb\\'s name on your network'>"
-"<button type=button class=quiet id=cph>Copy</button></div></div>"
-"<div id=tip role=status aria-live=polite></div>"
-"<ol><li>Copy the address.</li>"
-"<li>Tap <b>Done</b>. The orb finishes setting up and restarts, and your phone goes back to your Wi-Fi.</li>"
-"<li>Open your browser (Chrome, Safari&hellip;) and paste the address there. This sign-in window can&rsquo;t open it.</li></ol>"
-"<button type=button class=pri id=fin>Done</button>"
-"<div id=bye role=status aria-live=polite></div></section>"
-/* sdw-design §2: the SD card erase ask. The button only raises a card on the orb's glass:
-   the knob decides, and the erase runs when the orb restarts after joining. */
-"<section class=card id=sdw><h2>SD card</h2>"
-"<p id=sdwt>Erase everything on the orb's SD card, including files from other firmware. Apps you've installed stay.</p>"
-"<button type=button class=act id=sdwb>Erase SD card</button></section>"
-"</main><script>"
-"var sel=null,selB=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false,joined=false,sdwTmr=0,sdwAsked=false;"
-"function $(i){return document.getElementById(i)}"
-"function say(t,c){var e=$('state');e.textContent=t;e.className=c||''}"
-"async function j(u,o){var r=await fetch(u,o);if(!r.ok)throw new Error((await r.json()).error||r.status);return r.json()}"
-/* The page's colours, as settings.html's header switch: System (nothing stored), Light, Dark. */
-"function lookMark(v){[].forEach.call(document.querySelectorAll('#look button'),function(b){"
-"b.setAttribute('aria-pressed',b.getAttribute('data-v')==v?'true':'false')})}"
-"function look(v){var h=document.documentElement;if(v=='system')h.removeAttribute('data-theme');else h.setAttribute('data-theme',v);"
-"try{if(v=='system')localStorage.removeItem('orblook');else localStorage.setItem('orblook',v)}catch(e){}lookMark(v)}"
-"try{var lt=document.documentElement.getAttribute('data-theme');lookMark(lt=='light'||lt=='dark'?lt:'system');"
-"[].forEach.call(document.querySelectorAll('#look button'),function(b){b.onclick=function(){look(b.getAttribute('data-v'))}})}catch(e){}"
-"async function status(){if(done)return;try{var d=await j('/api/v1/status');fails=0;"
-"if(d.state=='connected'){success(d);return}"
-"if(scanning)return;"
-"if(d.state=='joining'&&sel){if(d.assoc_fails){say('Can\\u2019t join '+sel+' yet (attempt '+d.assoc_fails"
-"+(d.wifi_reason_name?', '+d.wifi_reason_name:'')+'). Check the password and tap Connect again, or pick another network.','bad');return}"
-"say('Connecting to '+sel+'\\u2026');return}"
-"if(!sel)say('Pick your Wi-Fi network.'+(d.wifi_reason&&!d.assoc_fails?' (last reason '+d.wifi_reason+')':''))}"
-"catch(e){if(++fails<3){say('Waiting for the orb\\u2026');return}say('Can\\u2019t reach the orb. Is this phone still on its setup network?','bad')}}"
-"var scanTmr=0;"
-"function scanStop(){clearTimeout(scanTmr);scanTmr=0}"
-"function sig(r){return r>-60?'strong':r>-72?'good':'weak'}"
-"async function scan1(force){var ns=$('ns');scanning=1;"
-"say('Looking for networks\\u2026');ns.innerHTML='';"
-"try{var d=await j('/api/v1/wifi/scan'+(force?'?fresh=1':''));"
-"if(d.status=='scanning'){scanStop();scanTmr=setTimeout(function(){scan1(false)},1200);return}"
-"scanStop();scanning=0;var list=d.networks||[],seen={};"
-"if(!list.length){say('No networks found. Tap Scan again.','bad');return}"
-/* One row a name: a mesh answers from several radios under one SSID. SSIDs are the air's,
-   so they go in as text, never as markup. */
-"list.forEach(function(n){if(!n.ssid||seen[n.ssid])return;seen[n.ssid]=1;"
-"var li=document.createElement('li');var b=document.createElement('button');b.type='button';"
-"var t=document.createElement('b');t.textContent=n.ssid;var m=document.createElement('span');"
-"m.textContent=sig(n.rssi)+(n.open?' \\u00b7 open':' \\u00b7 locked');b.appendChild(t);b.appendChild(m);"
-"b.onclick=function(){sel=n.ssid;if(selB)selB.className='';selB=b;b.className='on';"
-"$('pnm').textContent=n.ssid;$('pick').hidden=false;"
-"say('Enter the password for '+n.ssid+' and tap Connect.');$('pass').focus()};"
-"li.appendChild(b);ns.appendChild(li)});if(!sel)say('Pick your Wi-Fi network.')}"
-"catch(e){scanStop();scanning=0;say('Couldn\\u2019t scan: '+e.message,'bad')}}"
-"function scan(force){scanStop();scan1(!!force)}"
-"async function join(){if(!sel){say('Pick a network first.','bad');return}"
-"joined=true;sdwBtn(false);"
-"var p=$('pass').value;"
-"say('Connecting to '+sel+'\\u2026');"
-"try{await j('/api/v1/wifi/join',{method:'POST',headers:{'Content-Type':'application/json'},"
-"body:JSON.stringify({ssid:sel,pass:p})});}"
-"catch(e){var m=''+((e&&e.message)||'');"
-"/* Losing the reply is the normal outcome, not a failure: the orb drops"
-"   this very connection to try the new credentials, so the answer is often"
-"   lost on the way back. Only call it a rejection when an answer came"
-"   back with a reason in it. */"
-"if(/tz|ssid|body|content|large/i.test(m)){say('join rejected: '+m,'bad');return}}"
-"clearInterval(timer);timer=setInterval(status,1500);status()}"
-/* The provisioning handoff. Deliberately NOT automatic: Android binds its
-captive-portal webview to the AP it just joined, so the instant the SoftAP goes
-away the webview is torn down with it, and closing the AP as soon as this page
-rendered the confirmation yanked the page away before anyone could read the
-orb's new address (first live phone test). The AP comes down only on Done here
-(which ends the setup boot with a reboot into the dial); CONFIG_ORB_NET_AP_HOLD_S
-from the lease stays the backstop for a page nobody acknowledged. A copy no
-longer closes it: there are two addresses to copy now, and the steps ask for Done.
-no-cors keeps this a simple request, because the phone may already be back on the
-home network when the retry fires and the absolute-IP fallback has to survive
-being cross-origin without a preflight the orb does not answer. */
-"var lanip='',addr=null;"
-"function apkill(){var b=JSON.stringify({on:'off'});"
-"fetch('/api/v1/wifi/ap',{method:'POST',mode:'no-cors',body:b}).catch(function(){"
-"if(lanip)fetch('http://'+lanip+'/api/v1/wifi/ap',{method:'POST',mode:'no-cors',body:b})});}"
-"function tiptxt(t,c){var e=$('tip');e.textContent=t;e.className=c||''}"
-"function ack(t){if(apSent)return;apSent=true;clearInterval(timer);clearInterval(mainTmr);"
-"$('fin').disabled=true;$('bye').textContent=t;apkill()}"
-/* Three copy paths. navigator.clipboard first when it exists, but it is undefined on an
-   insecure origin and this page IS http://192.168.4.1, so on a phone the answer is
-   execCommand on a hidden read-only textarea (no keyboard), whose boolean says whether the
-   copy landed. When neither does, the address box itself is selected and the page says so:
-   a long press copies it on every phone. */
-"function cpx(u){try{var t=document.createElement('textarea');t.value=u;t.setAttribute('readonly','');"
-"t.style.cssText='position:fixed;top:0;left:0;opacity:0;font-size:16px';document.body.appendChild(t);"
-"t.focus();t.select();t.setSelectionRange(0,u.length);var ok=document.execCommand('copy');"
-"document.body.removeChild(t);return ok}catch(e){return false}}"
-"function cp(u,box,btn){function res(ok){if(ok){btn.textContent='Copied';"
-"setTimeout(function(){btn.textContent='Copy'},2500);"
-"tiptxt(apSent?'Copied.':'Copied. Now tap Done, then paste it in your browser.');return}"
-"try{box.focus();box.select();box.setSelectionRange(0,box.value.length)}catch(e){}"
-"tiptxt('This window blocked the copy. The address is selected: press and hold it to copy it, or write it down.','bad')}"
-"if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).then(function(){res(true)},"
-"function(){res(cpx(u))});return}res(cpx(u))}"
-"function success(d){if(done)return;done=true;lanip=d.ip;clearInterval(timer);clearInterval(mainTmr);scanStop();"
-"var u='http://'+d.ip;say('Connected','ok');"
-"$('wifi').hidden=true;$('ns').innerHTML='';$('done').hidden=false;"
-"$('dnet').textContent=sel||'your Wi-Fi';"
-"addr=$('addr');addr.readOnly=true;addr.value=d.ip;addr.onclick=function(){addr.select()};"
-"$('cpa').onclick=function(){cp(u,addr,this)};"
-"if(d.host){var h=$('hst');h.value=d.host;h.onclick=function(){h.select()};$('hrow').hidden=false;"
-"$('cph').onclick=function(){cp('http://'+d.host,h,this)}}"
-"$('fin').onclick=function(){ack('Closing the setup network. The orb restarts on your Wi-Fi; open the address in your browser.')};"
-/* The erase ask is off for good once Connect is pressed (sdw-design §2); a card nobody
-   asked for goes, one that was asked keeps saying its answer. */
-"if(sdwAsked)$('sdwb').hidden=true;else $('sdw').hidden=true}"
-"function sdwSay(t,c){var e=$('sdwt');e.textContent=t;e.className=c||''}"
-"function sdwBtn(on){$('sdwb').disabled=!on||joined}"
-"function sdwEnd(){clearInterval(sdwTmr);sdwTmr=0}"
-"var SDW_SET='The card will be erased when the orb restarts.';"
-"async function sdwPoll(){try{var d=await j('/api/v1/status');var w=d.sd&&d.sd.wipe_card;"
-"if(w=='confirmed'){sdwEnd();sdwSay(SDW_SET,'ok');return}"
-"if(w=='declined'){sdwEnd();sdwSay('Kept: the card will not be erased.');sdwBtn(true);return}"
-"if(w=='expired'){sdwEnd();sdwSay('No answer on the orb: the card will not be erased.');sdwBtn(true);return}"
-"if(w=='failed'){sdwEnd();sdwSay('Couldn\\'t save the erase: nothing will be erased.','bad');sdwBtn(true)}}catch(e){}}"
-"async function sdwAsk(){sdwBtn(false);"
-"try{var d=await j('/api/v1/setup/sdwipe',{method:'POST',headers:{'Content-Type':'application/json'},"
-"body:JSON.stringify({confirm:'ERASE'})});sdwAsked=true;"
-"if(d.state=='confirmed'){sdwSay(SDW_SET,'ok');return}"
-"sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
-"sdwEnd();sdwTmr=setInterval(sdwPoll,1500)}"
-"catch(e){if(e.message=='busy'){sdwAsked=true;sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');"
-"sdwEnd();sdwTmr=setInterval(sdwPoll,1500);return}"
-"sdwSay('could not ask the orb: '+e.message,'bad');sdwBtn(true)}}"
-"$('sdwb').onclick=sdwAsk;"
-"$('go').onclick=join;"
-"$('rs').onclick=function(){scan(true)};"
-"$('pass').onkeydown=function(e){if(e.key=='Enter')join()};"
-"$('eye').onclick=function(){var p=$('pass');"
-"var s=p.type=='password';p.type=s?'text':'password';this.textContent=s?'Hide':'Show';"
-"p.focus();};"
-"status();scan();mainTmr=setInterval(function(){if(!sel&&!done)status()},3000);"
-"</script></body></html>";
+ * mostly read inside a phone's captive sign-in sheet: main/net/setup.html, its words filled in
+ * from main/net/words.en.json by the build (tools/orb_page_words.py, main/CMakeLists.txt) and
+ * embedded as TEXT, so the symbol ends in a NUL and h_index sends it with HTTPD_RESP_USE_STRLEN
+ * exactly as it sent the array that lived here. Not gzipped: a captive sheet is the one reader
+ * this page has, and it is sent once. tools/host_setup_page_test.py drives its script. */
+extern const char HTML_LANDING[] asm("_binary_setup_html_start");
 
 /* main/net/settings.html, gzipped by the build (§67.10: 46 KB -> ~12 KB on the air, a quarter
  * of the segments a stalled peer can pin). */

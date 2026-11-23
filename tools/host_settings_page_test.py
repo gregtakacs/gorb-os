@@ -22,7 +22,6 @@
 import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PAGE = os.path.join(ROOT, "main", "net", "settings.html")
 NET = os.path.join(ROOT, "main", "net", "orb_net.c")
 CMAKE = os.path.join(ROOT, "main", "CMakeLists.txt")
 
@@ -31,8 +30,12 @@ BUILTINS = {"fetch", "if", "else", "for", "while", "switch", "return", "typeof",
             "encodeURIComponent", "String", "Error", "Math", "JSON"}
 
 
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import orb_page_words  # noqa: E402  the build's own step: each page as the orb sends it
+
+
 def main():
-    page = open(PAGE, encoding="utf-8").read()
+    page = orb_page_words.built("settings")
     net = open(NET, encoding="utf-8").read()
     cmake = open(CMAKE, encoding="utf-8").read()
     fails = []
@@ -105,12 +108,15 @@ def main():
 
     # the unit keys are orb_units.c's, so a select can never post a key the orb refuses
     units = open(os.path.join(ROOT, "main", "net", "orb_units.c"), encoding="utf-8").read()
-    for key in re.findall(r'\["([a-z0-9]+)", "[^"]*"\]', js.split("var UNITS")[1].split("];")[0]):
+    # a choice's label is the unit's symbol, or its words (W("24-hour")) since words-all
+    for key in re.findall(r'\["([a-z0-9]+)", (?:"[^"]*"|W\("[^"]*"\))\]', js.split("var UNITS")[1].split("];")[0]):
         check('"%s"' % key in units, "unit key %r is not one of orb_units.c's" % key)
 
     # served
-    check('net/settings.html' in cmake and 'target_add_binary_data' in cmake and 'gzip.compress' in cmake,
-          "the build does not embed main/net/settings.html, gzipped")
+    check('foreach(nm settings.html setup.html)' in cmake and 'orb_page_words.py' in cmake
+          and '"${CMAKE_CURRENT_BINARY_DIR}/settings.html"' in cmake and 'target_add_binary_data' in cmake
+          and 'gzip.compress' in cmake and '"${CMAKE_CURRENT_BINARY_DIR}/setup.html" TEXT' in cmake,
+          "the build does not embed main/net/settings.html with its words in, gzipped, and the setup page")
     check("settings_html_gz_start" in net and "s_setup_boot" in net,
           "h_index must serve the provisioning page in a setup boot and this page otherwise")
 
@@ -195,15 +201,15 @@ def main():
     check("var ph = holdsPhotos(app.slug);" in un and "if (gone && ph) { offerPhotoDelete(app, t, msg); return; }" in un
           and un.count("offerPhotoDelete(") == 1 and "/api/v1/images/delete" not in un,
           "only an app that held photos is offered the delete, once its row is gone")
-    check('" Its photos stay on the card, in images/" + app.slug + "."' in un,
+    check('Its photos stay on the card, in images/{slug}."' in un and "slug: app.slug" in un,
           "the uninstall question says where the photos stay")
     check("PHOTOS[a.slug] = String(a.caps || \"\").split(\", \").indexOf(\"photos\") >= 0;" in js
           and "function holdsPhotos(slug) { return PHOTOS[slug] === true; }" in js,
           "a photo app is one whose granted caps hold photos, read from /api/v1/apps")
-    check('"photos deleted"' in od and '"photos deleted, " + r.kept + " files stayed"' in od
-          and '"no photos to delete"' in od and '"the orb refused it: " + e.message' in od,
+    check('W("photos deleted")' in od and 'W("photos deleted, {n} files stayed", { n: r.kept })' in od
+          and 'W("no photos to delete")' in od and 'W("the orb refused it: {why}", { why: e.message })' in od,
           "the delete's four answers, each in the page's own words")
-    check('{ n: "Photos", c: "var(--good)", d: ["images"] }' in js,
+    check('{ n: W("Photos"), c: "var(--good)", d: ["images"] }' in js,
           "Storage counts the photo trees under images/")
     check('"gallery"' not in page and "'gallery'" not in page,
           "no app is named by slug in the page (§71 ruling 1)")
@@ -261,11 +267,11 @@ def main():
           "a form's commas go as they are: the orb does not read %2C, so a list never matched an app")
     check('id="arr"' in page and 'id="order"' in page and "slugs.sort(byDial)" in js,
           "the Apps fold arranges the order, and the theme panes follow it")
-    check('seg(["System", "Light", "Dark"]' in js and 'localStorage.removeItem("orblook")' in js,
+    check('seg([W("System"), W("Light"), W("Dark")]' in js and 'localStorage.removeItem("orblook")' in js,
           "the switch is System, Light, Dark, and System stores nothing")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
-    check("/timezone" not in net.split("static const char HTML_LANDING")[1].split(";\n")[0],
+    check("/timezone" not in orb_page_words.built("setup"),
           "the provisioning page still links the retired clock page")
 
     if fails:

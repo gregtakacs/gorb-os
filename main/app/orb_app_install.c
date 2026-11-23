@@ -941,8 +941,8 @@ int orb_app_answer_reply(const orb_app_answer_t *a, const char *stem,
             snprintf(e_extra, sizeof e_extra, ",\"verdict\":\"%s\"", e_from);
         }
         strlcpy(status, ans_status_line(a->http ? a->http : 500), statussz);
-        n = snprintf(body, bodysz, "{\"error\":\"%s\",\"stem\":\"%s\"%s,\"detail\":\"%s\"}",
-                     e_code, e_stem, e_extra, e_why);
+        n = snprintf(body, bodysz, "{\"error\":\"%s\",\"code\":\"%s\",\"stem\":\"%s\"%s,\"detail\":\"%s\"}",
+                     e_code, e_code, e_stem, e_extra, e_why);
     } else if (a->state == ORB_APP_ANS_CONFIRMING) {
         ans_escape(e_from, sizeof e_from, a->from);
         ans_escape(e_ver, sizeof e_ver, a->version);

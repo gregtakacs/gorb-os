@@ -331,7 +331,9 @@ func TestTheLadderIsPatientAcrossItsOwnReboots(t *testing.T) {
 	app := readFile(t, "web/app.js")
 	tabs := readFile(t, "web/tabs.js")
 	checks := []struct{ where, src, want string }{
-		{"the ladder's head", src, "waiting through its boot before the run"},
+		// the head's sentence is words now: the code in the ladder, its English in the entry
+		{"the ladder's head", src, `"hub.line.install.waiting-through-its-boot-before-the-run"`},
+		{"the ladder's head's words", hubSentence("hub.line.install.waiting-through-its-boot-before-the-run", nil), "waiting through its boot before the run"},
 		{"the reboot budget", src, "installRebootWait = 3 * time.Minute"},
 		{"the verify gate", src, "if live, ok := s.waitOrbBack(ctx, ip, installRebootWait); ok {"},
 		{"the slate's erase", src, "_, e = s.device.SDRemove(ip, tree, true)"},

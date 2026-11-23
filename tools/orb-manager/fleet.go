@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -41,16 +40,24 @@ import (
 // make a granted address unreachable, and only when staying silent would mean dialing
 // a board other than the one the operator named.
 func (s *Server) mayDial(ip string) (bool, string) {
+	ok, why := s.mayDialSaid(ip)
+	if ok {
+		return true, ""
+	}
+	return false, why.Error()
+}
+
+// mayDialSaid is mayDial with its refusal as the hub's words (nil when the dial may go), for
+// a door that answers it (refuse's code reaches the page) and a row that carries it.
+func (s *Server) mayDialSaid(ip string) (bool, *hubRefusal) {
 	if !s.grants.allowed(ip) {
-		return false, "the hub will not dial " + ip +
-			": it is not an orb address this hub learned over USB or was given. Enter the orb's address in the Manage card first."
+		return false, refuse("hub.refuse.dial-not-granted", "ip", ip)
 	}
 	if mac := s.grants.bound(ip); !s.admitsMAC(mac) {
-		return false, "the hub will not dial " + ip + ": it belongs to " + mac +
-			", and this development hub runs for " + s.onlyOrb + " only (-only-orb)."
+		return false, refuse("hub.refuse.dial-only-orb", "ip", ip, "mac", mac, "only", s.onlyOrb)
 	}
 	if s.fleet == nil {
-		return true, ""
+		return true, nil
 	}
 	claims := s.fleet.ClaimedBy(ip)
 	switch len(claims) {
@@ -60,7 +67,7 @@ func (s *Server) mayDial(ip string) (bool, string) {
 		// contradiction is not proof of identity, so this path stays available —
 		// refusing it would make the hub unusable on a LAN it cannot browse —
 		// but the card marks the grant unbound rather than pretending otherwise.
-		return true, ""
+		return true, nil
 	case 1:
 		bound := s.grants.bound(ip)
 		if bound != "" && claims[0].MAC != bound {
@@ -68,11 +75,9 @@ func (s *Server) mayDial(ip string) (bool, string) {
 			// different one. Revoking rather than merely refusing is the point:
 			// the next click has to be a fresh decision by a human, not a retry.
 			s.grants.revoke(ip)
-			return false, ip + " now announces itself as " + claims[0].MAC +
-				", but this address was allowed for " + bound +
-				". The grant is revoked; browse again and load the orb you want."
+			return false, refuse("hub.refuse.dial-now-announces", "ip", ip, "mac", claims[0].MAC, "bound", bound)
 		}
-		return true, ""
+		return true, nil
 	default:
 		macs := make([]string, 0, len(claims))
 		here := false
@@ -88,9 +93,8 @@ func (s *Server) mayDial(ip string) (bool, string) {
 			// for a board that is not among them. That is not a transient: the board
 			// they meant is gone and somebody else holds its lease.
 			s.grants.revoke(ip)
-			return false, ip + " is announced by " + lenWord(len(claims)) + " boards (" +
-				strings.Join(macs, ", ") + "), none of them " + bound +
-				", the board this address was allowed for. The grant is revoked."
+			return false, refuse("hub.refuse.dial-claimed-by-others", "ip", ip, "count", lenWord(len(claims)),
+				"macs", strings.Join(macs, ", "), "bound", bound)
 		}
 		// The committed board is one of the claimants, so this is a contention that may
 		// resolve by itself: two rows appearing for one address is what a DHCP
@@ -98,19 +102,19 @@ func (s *Server) mayDial(ip string) (bool, string) {
 		// within a TTL. Refusing to dial is the safe answer for now; destroying a
 		// commitment the operator made for the contention to blow over is not, because
 		// it would mean re-clicking the orb every time the router moved a lease.
-		return false, ip + " is announced by " + lenWord(len(claims)) + " boards (" +
-			strings.Join(macs, ", ") + "); the hub cannot tell which one the page meant, so it dials neither"
+		return false, refuse("hub.refuse.dial-contended", "ip", ip, "count", lenWord(len(claims)),
+			"macs", strings.Join(macs, ", "))
 	}
 }
 
-func lenWord(n int) string {
+func lenWord(n int) *hubRefusal {
 	if n == 2 {
-		return "two"
+		return refuse("hub.line.count-two")
 	}
 	if n == 3 {
-		return "three"
+		return refuse("hub.line.count-three")
 	}
-	return "several"
+	return refuse("hub.line.count-several")
 }
 
 // reconcileFleet folds the current browse cache into the fleet and lets a board that
@@ -219,7 +223,7 @@ func (s *Server) markCable(mac string) {
 // dangerous surface is the one that sends a packet.
 func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	if s.fleet == nil {
@@ -280,11 +284,11 @@ func (s *Server) handleFleetSet(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	if s.fleet == nil {
-		s.jsonErr(w, "no fleet is configured on this hub")
+		s.jsonErrOf(w, refuse("hub.refuse.no-fleet"))
 		return
 	}
 	// Cleaned and checked against the DEVICE's rules before the store is touched or
@@ -315,12 +319,11 @@ func (s *Server) handleFleetSet(w http.ResponseWriter, r *http.Request) {
 				// does not un-see it. What it does not do is put a name on the file —
 				// the write goes to the board, and there is no board address to reach.
 				s.seeCable(canon, port)
-				s.jsonErr(w, "no orb "+req.MAC+" to name: on a cable at "+port+
-					" with no address yet, so there is nothing to write to — identify it or bring it onto the LAN first")
+				s.jsonErrOf(w, refuse("hub.refuse.fleet-name-on-cable", "mac", req.MAC, "port", port))
 				return
 			}
 		}
-		s.jsonErr(w, "no orb "+req.MAC+" to name: it has never announced and no cable carries it now")
+		s.jsonErrOf(w, refuse("hub.refuse.fleet-name-unknown", "mac", req.MAC))
 		return
 	}
 	// The cross-lock BEFORE the dial. Order matters more here than anywhere else in
@@ -338,7 +341,7 @@ func (s *Server) handleFleetSet(w http.ResponseWriter, r *http.Request) {
 	// most sharply on a clear, where an empty cache and a device carrying a name look
 	// identical from here and the board would keep the old word forever.
 	if err := s.writeNameToDevice(row, clean); err != nil {
-		s.jsonErr(w, err.Error())
+		s.jsonErrOf(w, err)
 		return
 	}
 	// The device accepted it, so the hub's copy is now the board's word: fold it in and
@@ -571,15 +574,15 @@ func (s *Server) writeNameToDevice(row orbfleet.Orb, name string) error {
 			return s.serialName(port, row.MAC, name)
 		}
 		if s.chipRead(row.MAC) {
-			return fmt.Errorf("%s is on a cable but the hub cannot say which port: identify it first", row.DisplayName())
+			return refuse("hub.refuse.fleet-name-port-unknown", "name", row.DisplayName())
 		}
-		return fmt.Errorf("%s has no address the hub can dial: name it from the Manage card once its address is known", row.DisplayName())
+		return refuse("hub.refuse.fleet-name-no-address", "name", row.DisplayName())
 	}
-	if ok, why := s.mayDial(row.IP); !ok {
-		return fmt.Errorf("%s: %s", row.DisplayName(), why)
+	if ok, why := s.mayDialSaid(row.IP); !ok {
+		return refuse("hub.refuse.fleet-name-undialable", "name", row.DisplayName(), "why", why)
 	}
 	if _, err := s.device.PostName(row.IP, name); err != nil {
-		return fmt.Errorf("%s refused the name (%v); nothing was renamed", row.DisplayName(), err)
+		return refuse("hub.refuse.fleet-name-refused", "name", row.DisplayName(), "err", err.Error())
 	}
 	return nil
 }
@@ -591,7 +594,7 @@ func (s *Server) writeNameToDevice(row orbfleet.Orb, name string) error {
 func (s *Server) serialName(port, mac, name string) error {
 	pt, oerr := esprom.OpenPort(port)
 	if oerr != nil {
-		return fmt.Errorf("%s: %s unreachable for a serial write: %v", mac, port, oerr)
+		return refuse("hub.refuse.fleet-name-serial-unreachable", "mac", mac, "port", port, "err", oerr.Error())
 	}
 	defer pt.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -599,13 +602,13 @@ func (s *Server) serialName(port, mac, name string) error {
 	line := esprom.SerialLine("NAME", esprom.ProvField(name))
 	res, err := esprom.RunCommand(ctx, pt, line, []string{"NAME-ACK"}, nil)
 	if res != nil && res.Nak != "" {
-		return fmt.Errorf("%s refused the name (%s); nothing was renamed", mac, res.Nak)
+		return refuse("hub.refuse.fleet-name-refused", "name", mac, "err", res.Nak)
 	}
 	if err != nil {
-		return fmt.Errorf("%s: serial name on %s failed: %v", mac, port, err)
+		return refuse("hub.refuse.fleet-name-serial-failed", "mac", mac, "port", port, "err", err.Error())
 	}
 	if res == nil || !res.Ack {
-		return fmt.Errorf("%s did not acknowledge the name over %s; nothing was renamed", mac, port)
+		return refuse("hub.refuse.fleet-name-no-ack", "mac", mac, "port", port)
 	}
 	return nil
 }
@@ -691,15 +694,15 @@ func (s *Server) handleFleetForget(w http.ResponseWriter, r *http.Request) {
 		MAC string `json:"mac"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	if s.fleet == nil {
-		s.jsonErr(w, "no fleet is configured on this hub")
+		s.jsonErrOf(w, refuse("hub.refuse.no-fleet"))
 		return
 	}
-	if ok, why := s.forgetGate(req.MAC, time.Now(), true); !ok {
-		s.jsonErr(w, why)
+	if ok, why := s.forgetGateSaid(req.MAC, time.Now(), true); !ok {
+		s.jsonErrOf(w, why)
 		return
 	}
 	// The pairing goes with the board, and before the row does: the signed call that

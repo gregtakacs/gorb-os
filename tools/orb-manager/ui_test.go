@@ -1908,11 +1908,19 @@ func TestAppSettingsColourPickerIsWiredInTheFace(t *testing.T) {
 		`(s.specials || []).slice(0, 4)`,
 		`["Ruby", 0xd62828]`,
 		`["Pearl", 0xededf3]`,
-		`"custom"`,
+		`W("orb.settings.colour-custom")`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf(`the orb's page lost %q: its App settings no longer draw a colour row`, want)
 		}
+	}
+	// "custom" is a word since words-all: the page names its entry, and the words file says it
+	words, err := os.ReadFile(filepath.Join("..", "..", "main", "net", "words.en.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(words), `"orb.settings.colour-custom": {"text": "custom"}`) {
+		t.Error(`the orb's words no longer say "custom" for a colour off the dial's palette`)
 	}
 	if n := strings.Count(page, `", 0x`); n != 12 {
 		t.Errorf("the orb's page copies %d palette colours and the dial steps 12 (ring-design §9.1)", n)

@@ -1476,7 +1476,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := webFS.ReadFile("web/index.html")
 	if err != nil {
-		http.Error(w, "embedded UI missing: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, hubSay("hub.http.embedded-ui-missing", "err", err.Error()), http.StatusInternalServerError)
 		return
 	}
 	// Two channels, same secret: the cookie is what the browser attaches to every

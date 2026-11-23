@@ -8,6 +8,13 @@
 // A held entry the file no longer has fails too, so the list never outlives its text.
 // The pages' static HTML is held the same way: an element's text needs data-w, an attribute
 // people read (title, placeholder, aria-label, alt) its data-w-<attribute>.
+// The orb's own two pages (main/net/settings.html, setup.html: words-all) have no runtime lookup:
+// their markup says {{key}} and their scripts W("key"), filled in by the build (tools/
+// orb_page_words.py). Their scripts are read like the files above, and stricter: a literal handed
+// to a call that shows text (say, saving, el's text, confirm, an Error, .textContent = …) is words
+// whatever its shape ("saved" reads as words there), and every W("orb.…", {vars}) must pass exactly
+// the {placeholders} its entry has (n too for a plural). Their markup's texts and read attributes
+// (title, placeholder, aria-label, alt, value) must be {{key}}s.
 //
 // Where the line is drawn, and why (named, not guessed):
 //   - a refusal's English message (refusal / clockRefusal / OrbStudio.refusal's third argument)
@@ -37,6 +44,13 @@ const FILES = [
   'tools/orb-manager/web/app.js', 'tools/orb-manager/web/tabs.js',
 ];
 const PAGES = ['tools/orb-manager/web/index.html', 'tools/orb-manager/web/runtime/host@1/page.html'];
+const ORB_PAGES = ['main/net/settings.html', 'main/net/setup.html'];
+const ORB_WORDS = 'main/net/words.en.json';
+// the calls on the orb's pages that put their argument in front of a person: callee -> argument
+const ORB_SINKS = {
+  'main/net/settings.html': { say: 1, saving: 2, el: 2, confirm: 0, alert: 0, 'window.alert': 0, Error: 0 },
+  'main/net/setup.html': { say: 0, sdwSay: 0, tiptxt: 0, ack: 0, Error: 0 },
+};
 
 // ---- what reads as words
 const LETTERS = /\p{L}{2,}/u;
@@ -51,6 +65,7 @@ function prose(s) {
   if (/^(\.|#|\[|@|:|\*|https?:|data:|blob:|javascript:)/.test(t) && !/\s\p{Ll}{2,}\s\p{Ll}{2,}/u.test(t)) return false;   // a selector, a URL
   if (/[;{]/.test(t) && /[\w-]+\s*:\s*[^;]+;?/.test(t) && !/\s\p{Ll}{3,}\s\p{Ll}{3,}\s/u.test(t.replace(/[\w-]+\s*:\s*[^;]+;?/g, ''))) return false;   // css
   if (/^[\w-]+\s*:\s*[^\s;]+;?$/.test(t)) return false;                       // one css declaration
+  if (/^(repeating-)?(linear|radial|conic)-gradient\(/.test(t)) return false;  // a css gradient
   if (/^(italic |bold |normal )?\d{3}?\s*[\d.]+px/.test(t) || /^\d+px /.test(t)) return false;   // a canvas font
   if (/^[\w-]+(\s+[\w-]+)*$/.test(t) && /^[a-z]/.test(t) && /(^|\s)[a-z]+-/.test(t) && !/\s[a-z]{3,}\s[a-z]{3,}\s/.test(t.replace(/\S*-\S*/g, ''))) return false;   // class lists
   if (/^\p{Lu}\p{Ll}+$/u.test(t)) return true;                                  // a capitalised word: a label
@@ -111,9 +126,31 @@ function climb(chain) {
   return { node: chain[i], parent: chain[i - 1] || null, up: [chain[i - 2], chain[i - 3]] };
 }
 
+// a literal on an orb page that a call shows to a person: an argument of one of the page's sinks
+// (or a cell of the seg() choices it draws), or a .textContent / .placeholder / .title assigned
+function sunk(c, sinks) {
+  const p = c.parent;
+  if (!p) return false;
+  if ((p.type === 'CallExpression' || p.type === 'NewExpression') && p.arguments.includes(c.node)) {
+    const name = calleeName(p.callee), i = p.arguments.indexOf(c.node);
+    return Object.prototype.hasOwnProperty.call(sinks, name) && sinks[name] === i;
+  }
+  if (p.type === 'ArrayExpression' && c.up[0] && c.up[0].type === 'CallExpression' && calleeName(c.up[0].callee) === 'seg' && c.up[0].arguments[0] === p) return true;
+  return p.type === 'AssignmentExpression' && p.right === c.node && p.left.type === 'MemberExpression' && !p.left.computed &&
+    /^(textContent|placeholder|title)$/.test(p.left.property.name);
+}
+// the orb pages' own code calls: el's tag and class, $'s id, W's key
+function orbCode(c) {
+  const p = c.parent;
+  if (!p || p.type !== 'CallExpression' || !p.arguments.includes(c.node)) return false;
+  const name = calleeName(p.callee), i = p.arguments.indexOf(c.node);
+  return (name === 'el' && i < 2) || (name === '$' && i === 0) || (name === 'W' && i === 0);
+}
+
 // every literal of one source that reads as words, outside the contexts that are code
-function literals(src, file) {
+function literals(src, file, orb) {
   const ast = B.packages.parser.parse(src, { sourceType: 'script', allowReturnOutsideFunction: true, plugins: ['jsx'] });
+  const sinks = orb ? orb.sinks : null;
   const out = [], chain = [];
   const SKIP = new Set(['loc', 'start', 'end', 'leadingComments', 'trailingComments', 'innerComments', 'extra', 'range']);
   (function walk(n) {
@@ -123,10 +160,13 @@ function literals(src, file) {
     const p = chain[chain.length - 2];
     // p + 'Art': a field's name built from its prefix (camelCase), not a word
     const built = p && p.type === 'BinaryExpression' && p.operator === '+' && p.right === n && p.left.type === 'Identifier' && /^[A-Z][A-Za-z]*$/.test(t || '');
-    if (t != null && n.type !== 'TemplateLiteral' && !built && prose(t)) {
+    if (t != null && n.type !== 'TemplateLiteral' && !built && (prose(t) || (sinks && LETTERS.test(t)))) {
       const c = climb(chain);
-      if (!codeContext(c.node, c.parent, c.up)) out.push({ file, line: n.loc.start.line, text: t });
+      const shown = sinks && LETTERS.test(t) && sunk(c, sinks);
+      const ctx = orb && orbCode(c) ? 'orb code' : codeContext(c.node, c.parent, c.up);
+      if (shown || (prose(t) && !ctx)) out.push({ file, line: n.loc.start.line + (orb ? orb.line - 1 : 0), text: t });
     }
+    if (orb && n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'W') orb.calls.push({ n, line: n.loc.start.line + orb.line - 1 });
     if (n.type === 'TemplateLiteral' && n.quasis.some((q) => prose(q.value.cooked || ''))) {
       const c = climb(chain);
       if (!codeContext(c.node, c.parent, c.up)) n.quasis.forEach((q) => { if (prose(q.value.cooked || '')) out.push({ file, line: q.loc.start.line, text: q.value.cooked }); });
@@ -160,6 +200,51 @@ function pageLiterals(src, file) {
     }
   }
   return out;
+}
+
+// one orb page: its scripts' literals (with the sinks' rule), its markup's words that are not
+// {{key}}s, and every W call's vars against its entry's placeholders
+const KEYREF = /\{\{orb\.[a-z0-9._-]+\}\}/g;
+function orbPageLiterals(src, file, words) {
+  const out = [], calls = [];
+  const lineAt = (i) => src.slice(0, i).split('\n').length;
+  const blank = (m) => m.replace(/[^\n]/g, ' ');
+  const text = src.replace(/\{\{#[\s\S]*?\}\}/g, blank);
+  const sc = /(<script\b[^>]*>)([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = sc.exec(text))) {
+    const at = m.index + m[1].length;
+    out.push(...literals(m[2], file, { sinks: ORB_SINKS[file] || {}, line: lineAt(at), calls }));
+  }
+  const body = text.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, blank).replace(/<!--[\s\S]*?-->/g, blank);
+  const tag = /<([a-zA-Z][\w-]*)((?:\s+[^\s=>]+(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*\/?>([^<]*)/g;
+  while ((m = tag.exec(body))) {
+    const t = m[3].replace(KEYREF, ' ').replace(/&[a-z]+;|&#\d+;/g, ' ').replace(/\s+/g, ' ').trim();
+    if (/\p{L}{2,}/u.test(t)) out.push({ file, line: lineAt(m.index), text: t });
+    const ar = /\s(title|placeholder|aria-label|alt|value)=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+    let a;
+    while ((a = ar.exec(m[2]))) {
+      const v = (a[2] != null ? a[2] : a[3] != null ? a[3] : a[4]).replace(KEYREF, ' ');
+      if (/\p{L}{2,}/u.test(v)) out.push({ file, line: lineAt(m.index), text: a[1] + '=' + v.trim() });
+    }
+  }
+  const why = [];
+  for (const { n, line } of calls) {
+    if (!n.arguments[0] || n.arguments[0].type !== 'StringLiteral') continue;   // a sentence already said (orbSaid's table)
+    const key = n.arguments[0].value;
+    if (!/^orb\./.test(key)) { why.push(file + ':' + line + ': W("' + key + '") names no key of the orb\'s words'); continue; }
+    const e = words[key];
+    if (!e) { why.push(file + ':' + line + ': W("' + key + '") has no entry in ' + ORB_WORDS); continue; }
+    const forms = typeof e.text === 'string' ? [e.text] : [e.text.one, e.text.other];
+    const want = new Set(forms.flatMap((f) => [...String(f).matchAll(/\{([a-z]+)\}/g)].map((x) => x[1])));
+    if (typeof e.text !== 'string') want.add('n');
+    const v = n.arguments[1];
+    if (v && v.type !== 'ObjectExpression') continue;                 // a vars object built elsewhere
+    const got = new Set(v ? v.properties.map((p) => (p.key.type === 'Identifier' ? p.key.name : p.key.value)) : []);
+    const miss = [...want].filter((x) => !got.has(x)), extra = [...got].filter((x) => !want.has(x));
+    if (miss.length || extra.length) why.push(file + ':' + line + ': W("' + key + '") ' + (miss.length ? 'leaves {' + miss.join('}, {') + '} unfilled' : '') + (miss.length && extra.length ? ' and ' : '') + (extra.length ? 'passes ' + extra.join(', ') + ', which its words never say' : ''));
+  }
+  return { found: out, why };
 }
 
 // the files against the held list: answers the reasons, [] when clean
@@ -211,6 +296,16 @@ function selfCheck() {
   });
   const page = pageLiterals('<p>Plain words</p><p data-w="k.a">Kept</p><button title="Tip">x</button><button data-w-title="k.b" title="Tip">x</button>', 'p.html');
   if (page.length !== 2) why.push('self-check: the page lint should find 2 (a text, a title), found ' + JSON.stringify(page.map((g) => g.text)));
+  const orbSrc = '<title>{{orb.settings.t}}</title><p>Plain words</p><p>{{orb.settings.t}} <b>x</b></p><input placeholder="Type here" aria-label="{{orb.settings.t}}">' +
+    '<script>say(m, "saved"); say(m, W("orb.settings.t")); el("div", "row sub", "Nothing here"); el("div", "row sub"); x.textContent = cond ? "on" : W("orb.settings.t");' +
+    ' W("orb.settings.f", { name: a }); W("orb.settings.f"); W("orb.settings.f", { name: a, why: b }); W("orb.settings.p", { n: 2 }); W("orb.settings.p", { m: 2 }); W("orb.settings.gone");</script>';
+  const orbWords = { 'orb.settings.t': { text: 'Title' }, 'orb.settings.f': { text: 'Hello {name}' }, 'orb.settings.p': { text: { one: '{n} day', other: '{n} days' } } };
+  const orbHit = orbPageLiterals(orbSrc, 'main/net/settings.html', orbWords);
+  const orbWant = ['saved', 'Nothing here', 'on', 'Plain words', 'placeholder=Type here'];
+  if (JSON.stringify(orbHit.found.map((g) => g.text)) !== JSON.stringify(orbWant)) why.push('self-check: the orb page lint should find ' + JSON.stringify(orbWant) + ', found ' + JSON.stringify(orbHit.found.map((g) => g.text)));
+  const varsWhy = orbHit.why.map((w) => w.replace(/^[^:]+:\d+: /, ''));
+  const varsWant = ['W("orb.settings.f") leaves {name} unfilled', 'W("orb.settings.f") passes why, which its words never say', 'W("orb.settings.p") leaves {n} unfilled and passes m, which its words never say', 'W("orb.settings.gone") has no entry in main/net/words.en.json'];
+  if (JSON.stringify(varsWhy) !== JSON.stringify(varsWant)) why.push('self-check: the W vars check should say ' + JSON.stringify(varsWant) + ', said ' + JSON.stringify(varsWhy));
   const stale = lint([], { 'a.js': { 'Gone words': 'a reason' } }, ['a.js']);
   if (!stale.some((s) => /no longer in the file/.test(s))) why.push('self-check: a stale held entry was not refused');
   const bare = lint([{ file: 'a.js', line: 1, text: 'Kept words' }], { 'a.js': { 'Kept words': '' } }, ['a.js']);
@@ -223,18 +318,25 @@ if (require.main === module) {
   const found = [];
   for (const f of FILES) found.push(...literals(fs.readFileSync(path.join(ROOT, f), 'utf8'), f));
   for (const f of PAGES) found.push(...pageLiterals(fs.readFileSync(path.join(ROOT, f), 'utf8'), f));
+  const orbWords = JSON.parse(fs.readFileSync(path.join(ROOT, ORB_WORDS), 'utf8'));
+  const orbWhy = [];
+  for (const f of ORB_PAGES) {
+    const r = orbPageLiterals(fs.readFileSync(path.join(ROOT, f), 'utf8'), f, orbWords);
+    found.push(...r.found);
+    orbWhy.push(...r.why);
+  }
   if (process.argv.includes('--list')) {
     found.forEach((f) => console.log(f.file + ':' + f.line + '\t' + ((held[f.file] || {})[f.text] ? 'held\t' : 'NEW\t') + JSON.stringify(f.text)));
     process.exit(0);
   }
-  const why = lint(found, held, FILES.concat(PAGES)).concat(selfCheck());
+  const why = lint(found, held, FILES.concat(PAGES, ORB_PAGES)).concat(orbWhy, selfCheck());
   if (why.length) {
     why.forEach((w) => console.log('FAIL ' + w));
     console.log('FAIL the words literal lint: ' + why.length + ' problem(s)');
     process.exit(1);
   }
   const n = Object.values(held).reduce((a, h) => a + Object.keys(h).length, 0);
-  console.log('PASS words literals: ' + (FILES.length + PAGES.length) + ' files, no words outside the words files but the ' + n + ' held by name; self-check refused every hostile case');
+  console.log('PASS words literals: ' + (FILES.length + PAGES.length + ORB_PAGES.length) + ' files, no words outside the words files but the ' + n + ' held by name; self-check refused every hostile case');
 }
 
-module.exports = { literals, pageLiterals, lint, prose };
+module.exports = { literals, pageLiterals, orbPageLiterals, lint, prose };

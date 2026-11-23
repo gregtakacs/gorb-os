@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,18 +94,17 @@ func faceMinVersion() firmware.Version {
 func (s *Server) parkGlass(ctx context.Context, ip string, send func(installStep)) (bool, error) {
 	st, err := s.device.Status(ip)
 	if err != nil {
-		return false, fmt.Errorf("asking the dial before parking the glass: %w", plainDeviceErr(err, 0))
+		return false, refuse("hub.line.install.asking-the-dial-before-parking", "err", errWords(plainDeviceErr(err, 0)))
 	}
 	v, ok := firmware.ParseVersion(st.FW)
 	if !ok || v.Compare(faceMinVersion()) < 0 {
-		send(installStep{Step: "face", Action: "skipped",
-			Note: fmt.Sprintf("%s has no glass door: flick the knob onto the clock to finish", st.FW)})
+		send(installStep{Step: "face", Action: "skipped"}.say("hub.line.install.no-glass-door", "fw", st.FW))
 		return false, nil
 	}
-	send(installStep{Step: "face", Action: "parking", Note: "putting the clock on the glass"})
+	send(installStep{Step: "face", Action: "parking"}.say("hub.line.install.putting-the-clock-on-the-glass"))
 	body, err := s.device.AppFace(ip, "clock")
 	if err != nil {
-		return true, fmt.Errorf("the dial refused the face: %w", plainDeviceErr(err, 0))
+		return true, refuse("hub.line.install.the-dial-refused-the-face", "err", errWords(plainDeviceErr(err, 0)))
 	}
 	var ans struct {
 		State string `json:"state"`
@@ -114,7 +114,7 @@ func (s *Server) parkGlass(ctx context.Context, ip string, send func(installStep
 		state = ans.State
 	}
 	if state == "parked" {
-		send(installStep{Step: "face", Action: "parked", Note: "the clock already wore the glass"})
+		send(installStep{Step: "face", Action: "parked"}.say("hub.line.install.the-clock-already-wore-the-glass"))
 		return true, nil
 	}
 	// The door armed a boot 750 ms out. Wait it out on the CYCLE, the shape every
@@ -126,13 +126,12 @@ func (s *Server) parkGlass(ctx context.Context, ip string, send func(installStep
 	// so the verify dialed a mid-reboot ledger, found the menu still on the glass,
 	// and refused a park that had actually landed.
 	live, ok := s.waitOrbCycle(ctx, ip, installRebootWait,
-		beatFor(send, "face", "waiting through the park's reboot"))
+		beatFor(send, "face", refuse("hub.line.install.waiting-through-the-park-s-reboot")))
 	if !ok {
-		return true, fmt.Errorf("the dial did not come back after the face park within %d s",
-			int(installRebootWait/time.Second))
+		return true, refuse("hub.line.install.no-return-after-the-face-park", "secs", int(installRebootWait/time.Second))
 	}
 	s.setOrbIP(live)
-	send(installStep{Step: "face", Action: "parked", Note: "the clock is the glass"})
+	send(installStep{Step: "face", Action: "parked"}.say("hub.line.install.the-clock-is-the-glass"))
 	return true, nil
 }
 
@@ -175,6 +174,45 @@ type installStep struct {
 	// on the orb the theme just landed on (§63): the theme is filed and chosen for later,
 	// and the page offers the install the row could not do itself.
 	AppMissing string `json:"app_missing,omitempty"`
+	// Code and Vars are Note's words (P1-11c): the page draws the note from them, and Note keeps
+	// the English for a reader that is not a page. say sets all three from one entry.
+	Code string         `json:"code,omitempty"`
+	Vars map[string]any `json:"vars,omitempty"`
+}
+
+// say is the step with its note from the hub's words: code an entry of web/words.en.js, kv its
+// placeholders as name, value pairs.
+func (st installStep) say(code string, kv ...any) installStep {
+	r := refuse(code, kv...)
+	st.Note, st.Code, st.Vars = r.Error(), r.Code, r.Vars
+	return st
+}
+
+// sayErr is the step with its note from an error: a sentence of the hub's words keeps its code
+// and vars, so the page draws it; any other error (an orb's own sentence, a lower layer's) is
+// its text, as every note was before.
+func (st installStep) sayErr(err error) installStep {
+	if r, ok := err.(*hubRefusal); ok {
+		st.Note, st.Code, st.Vars = r.Error(), r.Code, r.Vars
+		return st
+	}
+	st.Note = err.Error()
+	return st
+}
+
+// errWords is an error as another sentence's var: a sentence of the hub's words rides as itself
+// (it marshals as {code, vars}, and said() draws it), anything else as its text, which is data.
+func errWords(err error) any {
+	if r, ok := err.(*hubRefusal); ok {
+		return r
+	}
+	return err.Error()
+}
+
+// kbLine is a byte-counted stage's note, "N of M KB": the page's bar reads sent and total off
+// its vars, and a reader that is not a page reads the English as it always did.
+func (st installStep) kbLine(done, total int64) installStep {
+	return st.say("hub.line.install.kb-of-kb", "sent", done/1024, "total", total/1024)
 }
 
 // planStep is one entry of a run's plan. Kind is "bytes" for a transfer the bar can
@@ -185,6 +223,16 @@ type planStep struct {
 	Label  string `json:"label"`
 	Kind   string `json:"kind"`
 	Budget int    `json:"budget,omitempty"`
+	// Label's words, as installStep's Code and Vars are its Note's
+	Code string         `json:"code,omitempty"`
+	Vars map[string]any `json:"vars,omitempty"`
+}
+
+// planLabel is a plan entry whose label is the hub's words: code an entry of web/words.en.js,
+// kv its placeholders as name, value pairs, after the entry's id, kind and budget
+func planLabel(code, id, kind string, budget int, kv ...any) planStep {
+	r := refuse(code, kv...)
+	return planStep{ID: id, Label: r.Error(), Kind: kind, Budget: budget, Code: r.Code, Vars: r.Vars}
 }
 
 // runPhases stamps each line of a run with the plan entry it belongs to. The ladder's own
@@ -269,14 +317,14 @@ func installPlan(lib *Library, slugs []string, card, chooses, live bool, install
 			if !seedSlug(lib, slug, seeded) || early(slug) != before {
 				continue
 			}
-			for _, st := range themeSteps(title(slug)+"'s theme", restart, chooses) {
+			for _, st := range themeSteps(refuse("hub.line.install.title-s-theme", "title", title(slug)), restart, chooses) {
 				st.ID += ":" + slug
 				rows = append(rows, st)
 			}
 		}
 		return rows
 	}
-	plan := []planStep{{ID: "check", Label: "Checking the orb", Kind: "wait", Budget: restart}}
+	plan := []planStep{planLabel("hub.line.install.plan-checking-the-orb", "check", "wait", restart)}
 	// On firmware whose store chooses without rebooting, the seed rows come FIRST: the run
 	// seeds every theme it can and installs the apps behind them, so the one restart it
 	// ends with boots each app wearing its theme. The rows are listed where the run walks
@@ -284,12 +332,12 @@ func installPlan(lib *Library, slugs []string, card, chooses, live bool, install
 	plan = append(plan, seedRows(true)...)
 	for _, slug := range slugs {
 		if !card {
-			plan = append(plan, planStep{ID: "send:" + slug, Label: "Sending " + title(slug) + " to the orb's card", Kind: "bytes"})
+			plan = append(plan, planLabel("hub.line.install.plan-sending-to-the-card", "send:"+slug, "bytes", 0, "title", title(slug)))
 		}
-		plan = append(plan, planStep{ID: "install:" + slug, Label: "Installing " + title(slug), Kind: "wait", Budget: secs(installHard)})
+		plan = append(plan, planLabel("hub.line.install.plan-installing", "install:"+slug, "wait", secs(installHard), "title", title(slug)))
 	}
 	if !live || owesOne(slugs, installed) {
-		plan = append(plan, planStep{ID: "restart", Label: "Restarting the orb to load it", Kind: "wait", Budget: restart})
+		plan = append(plan, planLabel("hub.line.install.plan-restarting-the-orb", "restart", "wait", restart))
 	}
 	plan = append(plan, seedRows(false)...)
 	return plan
@@ -376,19 +424,23 @@ func seedSlug(lib *Library, slug string, seeded map[string]bool) bool {
 // (storeNoRebootFW) has two: the copy to the card, then the check and the choice that put
 // it on the dial; the move into flash is the app's fill, behind its own face, after the run
 // (owner, 2026-11-09: "way too many steps that are no longer applicable").
-func themeSteps(what string, restart int, chooses bool) []planStep {
+//
+// what names the theme: a name (data) or a phrase of the hub's words such as "Clock's theme"
+// (a *hubRefusal, which rides the label's vars as {code, vars}).
+func themeSteps(what any, restart int, chooses bool) []planStep {
+	store := int(themeStoreBudget / time.Second)
 	if chooses {
 		return []planStep{
-			{ID: "theme-send", Label: "Copying " + what + " to the orb's SD card", Kind: "bytes"},
-			{ID: "theme-check", Label: "Putting the theme on the dial", Kind: "wait", Budget: int(themeStoreBudget / time.Second)},
+			planLabel("hub.line.install.plan-copying-to-the-sd-card", "theme-send", "bytes", 0, "what", what),
+			planLabel("hub.line.install.plan-putting-the-theme-on-the-dial", "theme-check", "wait", store),
 		}
 	}
 	return []planStep{
-		{ID: "theme-send", Label: "Copying " + what + " to the orb's SD card", Kind: "bytes"},
-		{ID: "theme-check", Label: "Checking the theme file", Kind: "wait", Budget: int(themeStoreBudget / time.Second)},
-		{ID: "theme-room", Label: "Making room in the orb's flash", Kind: "bytes"},
-		{ID: "theme-store", Label: "Moving the theme into flash", Kind: "bytes"},
-		{ID: "theme-restart", Label: "Putting the theme on the dial", Kind: "wait", Budget: restart},
+		planLabel("hub.line.install.plan-copying-to-the-sd-card", "theme-send", "bytes", 0, "what", what),
+		planLabel("hub.line.install.plan-checking-the-theme-file", "theme-check", "wait", store),
+		planLabel("hub.line.install.plan-making-room-in-flash", "theme-room", "bytes", 0),
+		planLabel("hub.line.install.plan-moving-the-theme-into-flash", "theme-store", "bytes", 0),
+		planLabel("hub.line.install.plan-putting-the-theme-on-the-dial", "theme-restart", "wait", restart),
 	}
 }
 
@@ -438,11 +490,11 @@ func storeStages(send func(installStep), step string) storeStage {
 			return
 		}
 		last, lastPct = stage, pct
-		note := ""
+		st := installStep{Step: step, Action: action}
 		if total > 0 {
-			note = fmt.Sprintf("%d of %d KB", done/1024, total/1024)
+			st = st.kbLine(int64(done), int64(total))
 		}
-		send(installStep{Step: step, Action: action, Note: note})
+		send(st)
 	}
 }
 
@@ -455,7 +507,7 @@ func storeStages(send func(installStep), step string) storeStage {
 // it writes to somebody's board.
 func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
@@ -475,7 +527,7 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if automatic && s.noAutoInstall {
-		s.jsonErr(w, "the automatic install is off (-no-autoinstall); press Install on Clock on the Apps tab")
+		s.jsonErrOf(w, refuse("hub.refuse.the-automatic-install-is-off"))
 		return
 	}
 	release, rerr := s.holdDevicePort(r.Context(), ip, deviceTimeout)
@@ -503,8 +555,8 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 		raw := send
 		send = func(st installStep) {
 			if st.Action == "plan" {
-				st.Plan = append(st.Plan, planStep{ID: "verify", Label: "Checking the orb is ready",
-					Kind: "wait", Budget: int(installRebootWait / time.Second)})
+				st.Plan = append(st.Plan, planLabel("hub.line.install.plan-checking-the-orb-is-ready",
+					"verify", "wait", int(installRebootWait/time.Second)))
 			}
 			if verifying && st.Phase == "" {
 				st.Phase = "verify"
@@ -540,24 +592,22 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 				// reseeded, not skipped — the ladder's own hollow-row gate refills a dead
 				// promise and installTheme stands down the moment the card carries themes.
 				if verr := s.verifySeedRun(ctx, ip, send); verr == nil {
-					send(installStep{Step: "install", Action: "skipped",
-						Note: "the card or the registry already holds what the owner put there"})
+					send(installStep{Step: "install", Action: "skipped"}.say("hub.line.install.the-owner-s-shelf-stands"))
 					send(installStep{Step: "install", Action: "done"})
 					return
 				} else {
 					log.Printf("orb-manager: the standing shelf on %s did not verify (%s); reseeding the baseline", ip, verr.Error())
-					send(installStep{Step: "install", Action: "reseeding",
-						Note: verr.Error() + " — refilling it from the library"})
+					send(installStep{Step: "install", Action: "reseeding"}.say("hub.line.install.refilling-it-from-the-library", "why", errWords(verr)))
 				}
 			}
 		}
 	}
 	if slateMAC != "" && s.slate.pending(slateMAC) {
-		send(installStep{Step: "slate", Action: "wiping", Note: "first flash of a new orb"})
+		send(installStep{Step: "slate", Action: "wiping"}.say("hub.line.install.first-flash-of-a-new-orb"))
 		if err := s.cleanSlate(ctx, ip, send); err != nil {
 			log.Printf("orb-manager: the clean slate on %s was refused: %s", ip, err.Error())
-			send(installStep{Step: "slate", Action: "refused", Note: err.Error()})
-			s.jsonErr(w, err.Error())
+			send(installStep{Step: "slate", Action: "refused"}.sayErr(err))
+			s.jsonErrOf(w, err)
 			return
 		}
 	}
@@ -569,7 +619,7 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 		// after the tab is gone.
 		log.Printf("orb-manager: the library install on %s was refused (only=%q force=%v card=%v): %s",
 			ip, only, force, card, err.Error())
-		send(installStep{Step: "install", Action: "refused", Note: err.Error()})
+		send(installStep{Step: "install", Action: "refused"}.sayErr(err))
 		return
 	}
 	// On the automatic arm the run's `done` is not the end of the story. installRun reports
@@ -583,7 +633,7 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 	// row lost) is exactly a board whose green must be earned, and verify reads only.
 	if automatic && only == "clock" {
 		verifying = true
-		send(installStep{Step: "verify", Action: "checking", Note: "reading back the clock, its face and the glass"})
+		send(installStep{Step: "verify", Action: "checking"}.say("hub.line.install.reading-back-the-clock"))
 		// The ladder's last steps reboot the board, and the chip may answer at a
 		// different address when it comes back. Verify the CHIP, not the address
 		// the run happened to start on.
@@ -601,7 +651,7 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 		gated, prerr := s.parkGlass(ctx, ip, send)
 		if prerr != nil {
 			log.Printf("orb-manager: the join seed on %s could not park the glass: %s", ip, prerr.Error())
-			send(installStep{Step: "install", Action: "refused", Note: prerr.Error()})
+			send(installStep{Step: "install", Action: "refused"}.sayErr(prerr))
 			return
 		}
 		var verr error
@@ -612,7 +662,7 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 		}
 		if verr != nil {
 			log.Printf("orb-manager: the join seed on %s did not verify: %s", ip, verr.Error())
-			send(installStep{Step: "install", Action: "refused", Note: verr.Error()})
+			send(installStep{Step: "install", Action: "refused"}.sayErr(verr))
 			return
 		}
 	}
@@ -644,7 +694,7 @@ func (s *Server) seedEndsWithoutCard(ip, slateMAC string, send func(installStep)
 	if slateMAC != "" {
 		s.slate.clear(slateMAC)
 	}
-	send(installStep{Step: "install", Action: "nocard", Note: noCardSentence(listing.Why)})
+	send(installStep{Step: "install", Action: "nocard"}.sayErr(noCardSentence(listing.Why)))
 	send(installStep{Step: "install", Action: "done"})
 	return true
 }
@@ -654,13 +704,11 @@ func (s *Server) seedEndsWithoutCard(ip, slateMAC string, send func(installStep)
 // an empty socket answers "no card answered" after its boot try, a card in a format the orb
 // cannot read names the format. The Apps tab's Install press is the same ladder the seed
 // runs, and a clock install brings its face with it.
-func noCardSentence(why string) string {
-	head := "this orb has no SD card, so no apps were copied"
+func noCardSentence(why string) *hubRefusal {
 	if why != "" && !strings.HasPrefix(why, "no card") {
-		head = "this orb cannot use its SD card (" + why + "), so no apps were copied"
+		return refuse("hub.line.install.cannot-use-the-sd-card", "why", why)
 	}
-	return head + ". Everything else is set up. Insert a microSD card (FAT32), then press Install " +
-		"on Clock on the Apps tab: its face comes with it, and any other app installs the same way"
+	return refuse("hub.line.install.no-sd-card")
 }
 
 // installRun is the route's body. With only set it sends that one slug and nothing else —
@@ -694,11 +742,11 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 			slugs = append(slugs, a.Slug)
 		}
 		if len(slugs) == 0 {
-			return fmt.Errorf("the library at %s holds no loadable app to install", lib.AppsDir)
+			return refuse("hub.line.install.no-loadable-app", "dir", lib.AppsDir)
 		}
 	}
 	if card && len(slugs) != 1 {
-		return fmt.Errorf("a card-only install names exactly one slug")
+		return refuse("hub.line.install.card-only-names-one-slug")
 	}
 	phases := &runPhases{cur: "check", chooses: !s.storeReboots(ip)}
 	// The plan's restart row is decided by the same fact the run's waits are gated on, and the
@@ -731,23 +779,21 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 		// behind it (owner report, 2026-10-29 PM: every join seed died here, and
 		// the clock and theme never went out). Wait the boot out on the CHIP —
 		// following its lease — and only then call the run refused.
-		send(installStep{Step: "install", Action: "waiting",
-			Note: "the orb is not answering yet — waiting through its boot before the run"})
+		send(installStep{Step: "install", Action: "waiting"}.say("hub.line.install.waiting-through-its-boot-before-the-run"))
 		var back bool
 		ip, back = s.waitOrbBack(ctx, ip, installRebootWait,
-			beatFor(send, "install", "waiting through its boot"))
+			beatFor(send, "install", refuse("hub.line.install.waiting-through-its-boot")))
 		if !back {
-			return fmt.Errorf("the orb did not answer its status: %w", err)
+			return refuse("hub.line.install.no-status", "err", errWords(err))
 		}
 		if st, err = s.device.Status(ip); err != nil {
-			return fmt.Errorf("the orb did not answer its status: %w", err)
+			return refuse("hub.line.install.no-status", "err", errWords(err))
 		}
 	}
 	if v, ok := firmware.ParseVersion(st.FW); !ok {
-		return fmt.Errorf("the dial reports %q, which is not a versioned firmware: flash it to %s first", st.FW, installMinFW)
+		return refuse("hub.line.install.not-a-versioned-firmware", "fw", strconv.Quote(st.FW), "need", installMinFW)
 	} else if v.Compare(installMinVersion()) < 0 {
-		return fmt.Errorf("this orb runs firmware %s, and these apps need %s or newer: update its firmware first (Firmware tab, or flash it over the cable), then install the apps",
-			st.FW, installMinFW)
+		return refuse("hub.line.install.firmware-too-old", "fw", st.FW, "need", installMinFW)
 	}
 	listing, err := s.device.AppsList(ip)
 	if err != nil {
@@ -757,23 +803,22 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 		// control dial allows. The read that opens the run gets one silence-first
 		// wait and one re-hand (bench, 2026-10-29 PM: a seed died on exactly this
 		// ledger dial thirty seconds into a boot it was otherwise surviving).
-		send(installStep{Step: "install", Action: "waiting",
-			Note: "the orb did not answer its ledger — waiting through its boot before the run"})
+		send(installStep{Step: "install", Action: "waiting"}.say("hub.line.install.no-ledger-waiting-through-its-boot"))
 		var back bool
 		ip, back = s.waitOrbCycle(ctx, ip, installRebootWait,
-			beatFor(send, "install", "waiting through its boot for the ledger"))
+			beatFor(send, "install", refuse("hub.line.install.waiting-through-its-boot-for-the-ledger")))
 		if back {
 			listing, err = s.device.AppsList(ip)
 		}
 		if err != nil {
-			return fmt.Errorf("the orb did not answer its app ledger: %w", err)
+			return refuse("hub.line.install.no-app-ledger", "err", errWords(err))
 		}
 	}
 	if !listing.Mounted {
 		if listing.Why != "" && listing.Why != "no card in the socket" {
-			return fmt.Errorf("the orb's SD card is not usable — %s. Apps are installed onto the card", listing.Why)
+			return refuse("hub.line.install.the-sd-card-is-not-usable", "why", listing.Why)
 		}
-		return fmt.Errorf("no card in the socket — the install lands files on the card, so insert or mount one first")
+		return refuse("hub.line.install.no-card-in-the-socket")
 	}
 
 	// The theme goes on BEFORE the apps whenever the store chooses rather than reboots
@@ -801,8 +846,8 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 			if err != nil {
 				return err
 			}
-			if why := preflightRefusal(slug, b, st, preRead); why != "" {
-				return errors.New(why)
+			if why := preflightRefusal(slug, b, st, preRead); why != nil {
+				return why
 			}
 		}
 	}
@@ -820,7 +865,7 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 					seedErr = err
 				}
 				log.Printf("orb-manager: %s: seeding %s before the apps: %v", ip, slug, err)
-				send(installStep{Step: "theme", Action: "refused", Note: err.Error()})
+				send(installStep{Step: "theme", Action: "refused"}.sayErr(err))
 				continue
 			}
 		}
@@ -842,7 +887,7 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 		owed = 0
 		log.Printf("orb-manager: %s took its apps without a restart each; restarting it once", ip)
 		if _, err := s.device.Reboot(ip); err != nil {
-			return fmt.Errorf("the apps landed but the orb refused the restart that loads them: %w", err)
+			return refuse("hub.line.install.refused-the-restart", "err", errWords(err))
 		}
 		rebooted, cycled = true, false
 		return nil
@@ -855,18 +900,17 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 				return err
 			}
 			if shipped {
-				send(installStep{Step: slug, Action: "checking",
-					Note: "the hub library's copy is for older firmware; sending the copy built into this hub (Restore bundled apps puts it in the library)"})
+				send(installStep{Step: slug, Action: "checking"}.say("hub.line.install.sending-the-built-in-copy"))
 			}
 			// The app's own floor (app.json os_min): an older OS loads it as a failed row
 			// with no reason (Gold, 2026-11-04), so the hub says it before a byte moves.
 			if need := appOSMin(b); need != "" {
 				if nv, ok := firmware.ParseVersion(need); ok && fwv.Compare(nv) < 0 {
-					return fmt.Errorf("%s needs firmware %s or newer, and this orb runs %s: update its firmware on the Firmware tab first", slug, need, st.FW)
+					return refuse("hub.line.install.app-needs-newer-firmware", "slug", slug, "need", need, "fw", st.FW)
 				}
 			}
 			if len(b) == 0 {
-				return fmt.Errorf("%s is not in the library at %s", slug, lib.AppsDir)
+				return refuse("hub.line.install.not-in-the-library", "slug", slug, "dir", lib.AppsDir)
 			}
 			blob = b
 		}
@@ -931,9 +975,9 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 			if !waited {
 				waited = true
 				phases.cur = "restart"
-				send(installStep{Step: "install", Action: "restarting", Note: "the orb restarts to load the app"})
+				send(installStep{Step: "install", Action: "restarting"}.say("hub.line.install.the-orb-restarts-to-load-the-app"))
 				if back, ok := s.waitOrbCycle(ctx, ip, installRebootWait,
-					beatFor(send, "theme", "waiting for the orb to come back before its theme")); ok {
+					beatFor(send, "theme", refuse("hub.line.install.waiting-for-the-orb-before-its-theme"))); ok {
 					ip = back
 				}
 			}
@@ -961,10 +1005,10 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 	// the live-new-app case.
 	if !waited {
 		phases.cur = "restart"
-		send(installStep{Step: "install", Action: "restarting", Note: "the orb restarts to load the app"})
+		send(installStep{Step: "install", Action: "restarting"}.say("hub.line.install.the-orb-restarts-to-load-the-app"))
 		if _, ok := s.waitOrbCycle(ctx, ip, installRebootWait,
-			beatFor(send, "install", "waiting for the orb to come back with the app")); !ok {
-			return fmt.Errorf("the app landed but the orb has not answered again within %s", installRebootWait)
+			beatFor(send, "install", refuse("hub.line.install.waiting-for-the-orb-with-the-app"))); !ok {
+			return refuse("hub.line.install.no-answer-after-the-app", "wait", installRebootWait.String())
 		}
 	}
 	// The apps landed and the orb is back wearing them; a seed the run could not dress them
@@ -1004,7 +1048,7 @@ func installMinVersion() firmware.Version {
 func runBlob(lib *Library, slug string) ([]byte, bool, error) {
 	b, err := lib.Container(slug)
 	if err != nil {
-		return nil, false, fmt.Errorf("reading %s from the library: %w", slug, err)
+		return nil, false, refuse("hub.line.install.reading-from-the-library", "slug", slug, "err", errWords(err))
 	}
 	if orbnet.AppFormatOlder(b) {
 		if sb, serr := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, slug+".orbapp")); serr == nil {
@@ -1017,36 +1061,33 @@ func runBlob(lib *Library, slug string) ([]byte, bool, error) {
 }
 
 // preflightRefusal is the install's answer the hub can know before a byte moves (bench
-// integration-9b F29), in the words the run ends with, or "". A damaged signature trailer is
+// integration-9b F29), in the words the run ends with, or nil. A damaged signature trailer is
 // refused on every orb; an unsigned app is refused by an orb whose status says developer mode
 // is off (an orb older than K1 sends no dev_mode and checks nothing). A row that already runs
 // these very bytes' version is skipped by the run, not installed, so nothing is asked of it.
 // A trailer whose key the orb does not trust cannot be told from here — the orb lists no keys
 // — so that refusal still comes from the orb, and installOneApp takes the copy back off.
-func preflightRefusal(slug string, blob []byte, st *orbnet.Status, listing *orbnet.AppList) string {
+func preflightRefusal(slug string, blob []byte, st *orbnet.Status, listing *orbnet.AppList) *hubRefusal {
 	if len(blob) == 0 {
-		return ""
+		return nil
 	}
 	if listing != nil {
 		if hdr, err := orbnet.ParseApp(blob); err == nil && hdr.Version != "" {
 			if row, found := installedRow(listing, slug); found && row.Version != "" &&
 				firmware.Order(row.Version, strings.TrimSpace(hdr.Version)) == firmware.OrderIdentical {
-				return ""
+				return nil
 			}
 		}
 	}
 	switch orbnet.AppSignature(blob) {
 	case orbnet.AppSigDamaged:
-		return "the library's " + slug + " has a damaged signature block, which the orb refuses " +
-			"whatever developer mode says: nothing was sent. Restore bundled apps, or sign it again"
+		return refuse("hub.line.install.damaged-signature", "slug", slug)
 	case orbnet.AppSigUnsigned:
 		if st != nil && st.DevMode != nil && !*st.DevMode {
-			return "the library's " + slug + " is not signed, and this orb installs only signed apps " +
-				"while developer mode is off: nothing was sent. Put a signed copy in the library, " +
-				"or turn on developer mode in the orb's Settings"
+			return refuse("hub.line.install.not-signed", "slug", slug)
 		}
 	}
-	return ""
+	return nil
 }
 
 // installOneApp brings one library slug onto the dial: on the card, in a slot, turned on.
@@ -1059,7 +1100,7 @@ func preflightRefusal(slug string, blob []byte, st *orbnet.Status, listing *orbn
 func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte, force, deferred bool, send func(installStep)) error {
 	listing, err := s.device.AppsList(ip)
 	if err != nil {
-		return fmt.Errorf("the orb did not answer its app ledger: %w", err)
+		return refuse("hub.line.install.no-app-ledger", "err", errWords(err))
 	}
 	// §63's fact, from the ledger this run already read and before anything was touched: an
 	// orb that answers no live_install is the firmware that reboots for a new app, and the
@@ -1089,11 +1130,10 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 	switch {
 	case order == firmware.OrderIdentical:
 		if row, found := installedRow(listing, slug); found && needsCardBytes(row) && !cardHolds(listing, slug) {
-			send(installStep{Step: slug, Action: "installing",
-				Note: "the row stands but the card copy is gone — sending the bytes"})
+			send(installStep{Step: slug, Action: "installing"}.say("hub.line.install.the-card-copy-is-gone"))
 			restoreOnly = true
 		} else {
-			send(installStep{Step: slug, Action: "skipped", Note: "already runs " + rowVer})
+			send(installStep{Step: slug, Action: "skipped"}.say("hub.line.install.already-runs", "version", rowVer))
 			return nil
 		}
 	case order == firmware.OrderAsk && force:
@@ -1102,8 +1142,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		// downgrade and says out loud what the next wait on this step now is for.
 		log.Printf("orb-manager: app downgrade %s on %s: %s -> %s (forced; the orb asks for a knob press)",
 			slug, ip, rowVer, blobVer)
-		send(installStep{Step: slug, Action: "installing",
-			Note: "the orb asks for a knob press to install " + blobVer + " over " + rowVer})
+		send(installStep{Step: slug, Action: "installing"}.say("hub.line.install.knob-press-to-install", "to", blobVer, "from", rowVer))
 	case !force:
 		for _, row := range listing.Installed {
 			if row.Slug != slug {
@@ -1118,11 +1157,10 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 			// the hub printed installed while no byte had ever crossed). A built-in
 			// row carries its code in the image and has no card copy to miss.
 			if needsCardBytes(row) && !cardHolds(listing, slug) {
-				send(installStep{Step: slug, Action: "installing",
-					Note: "the row stands but the card copy is gone — sending the bytes"})
+				send(installStep{Step: slug, Action: "installing"}.say("hub.line.install.the-card-copy-is-gone"))
 				break
 			}
-			send(installStep{Step: slug, Action: "skipped", Note: "already on the dial"})
+			send(installStep{Step: slug, Action: "skipped"}.say("hub.line.install.already-on-the-dial"))
 			return nil
 		}
 	}
@@ -1152,12 +1190,11 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 				// orb that took v1.2.32's firmware from v1.2.16 held four (owner,
 				// 2026-11-08). Any other refusal stays the operator's fact to read.
 				if !row.OK && len(blob) > 0 && strings.HasPrefix(row.Why, "app format ") {
-					send(installStep{Step: slug, Action: "installing",
-						Note: "the card copy is for older firmware (" + row.Why + ") — replacing it"})
+					send(installStep{Step: slug, Action: "installing"}.say("hub.line.install.the-card-copy-is-for-older-firmware", "why", row.Why))
 					break
 				}
 				if !row.OK {
-					return fmt.Errorf("%s.orbapp sits on the card but the dial refuses it: %s", slug, row.Why)
+					return refuse("hub.line.install.the-dial-refuses-the-card-copy", "slug", slug, "why", row.Why)
 				}
 				onCard = true
 				break
@@ -1168,7 +1205,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 	// between the ledger read the face painted from and this one — the file moved
 	// out from under the button. Name that, do not "upload" zero bytes.
 	if len(blob) == 0 && !onCard {
-		return fmt.Errorf("%s.orbapp is no longer readable on the card — re-read the list and press again", slug)
+		return refuse("hub.line.install.no-longer-readable-on-the-card", "slug", slug)
 	}
 	if !onCard {
 		// The bulk client, not the control client. h_app_upload writes the whole container
@@ -1192,8 +1229,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 					return
 				}
 				last = pct
-				send(installStep{Step: slug, Action: "uploading",
-					Note: fmt.Sprintf("%d of %d KB", sent/1024, int64(total)/1024)})
+				send(installStep{Step: slug, Action: "uploading"}.kbLine(sent, int64(total)))
 			})
 			// A refused card write is the driver's moment, not the file's: the orb deletes
 			// the part file and a second crossing usually lands (Gold 2026-11-08 went
@@ -1201,14 +1237,13 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 			if uerr == nil || try == cardWriteTries || !cardWriteRefused(uerr) {
 				break
 			}
-			send(installStep{Step: slug, Action: "uploading",
-				Note: fmt.Sprintf("the card refused the write; sending it again (%d of %d)", try+1, cardWriteTries)})
+			send(installStep{Step: slug, Action: "uploading"}.say("hub.line.install.the-card-refused-the-write", "try", try+1, "tries", cardWriteTries))
 			time.Sleep(cardWriteRetryPause)
 		}
 		if uerr != nil {
 			// sentLast, not total: a refusal that claims the whole file crossed when it
 			// stalled at a fifth of it sends the operator to blame the wrong thing.
-			return fmt.Errorf("writing %s to the card: %w", slug, plainDeviceErr(uerr, int(sentLast)))
+			return refuse("hub.line.install.writing-to-the-card", "name", slug, "err", errWords(plainDeviceErr(uerr, int(sentLast))))
 		}
 		send(installStep{Step: slug, Action: "uploaded"})
 		uploaded = true
@@ -1217,8 +1252,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		// The file the row already names is back on the card, and that is the whole
 		// of what this press may do: the dial runs this version already, so no
 		// install request follows and the orb keeps its slot and its uptime.
-		send(installStep{Step: slug, Action: "skipped",
-			Note: "restored the card copy; " + rowVer + " is already installed"})
+		send(installStep{Step: slug, Action: "skipped"}.say("hub.line.install.restored-the-card-copy", "version", rowVer))
 		return nil
 	}
 
@@ -1248,14 +1282,14 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		// and a 409 same_version is never taken for the worker's 409.
 		if errors.As(err, &de) {
 			if _, detail, ok := de.AppRefusal(); ok {
-				return refused(fmt.Errorf("the dial refused %s: %s", slug, detail))
+				return refused(refuse("hub.line.install.the-dial-refused", "slug", slug, "why", detail))
 			}
 		}
 		if !errors.As(err, &de) || !de.CardJobBusy() || time.Now().After(busyUntil) {
-			return fmt.Errorf("installing %s: %w", slug, plainDeviceErr(err, 0))
+			return refuse("hub.line.install.installing-failed", "slug", slug, "err", errWords(plainDeviceErr(err, 0)))
 		}
 		if !told {
-			send(installStep{Step: slug, Action: "waiting", Note: "the orb is finishing another card job"})
+			send(installStep{Step: slug, Action: "waiting"}.say("hub.line.install.finishing-another-card-job"))
 			told = true
 		}
 		select {
@@ -1269,8 +1303,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		// expect one (a row with no stamp in the listing, or a listing older than the
 		// slot), so the forced branch above has not said what this wait is for. The
 		// card's outcome comes from the ledger poll, like anything after the reply.
-		send(installStep{Step: slug, Action: "installing",
-			Note: "the orb asks for a knob press to install " + answer.To + " over " + answer.From})
+		send(installStep{Step: slug, Action: "installing"}.say("hub.line.install.knob-press-to-install", "to", answer.To, "from", answer.From))
 	} else {
 		send(installStep{Step: slug, Action: "installing"})
 	}
@@ -1309,12 +1342,12 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 		// that read its presence as success would report installed over the dial's
 		// own sentence (k1-3's refusals are the whole point of the pair).
 		if err == nil && list.TryStem == slug && list.TryWhy != "" {
-			return refused(fmt.Errorf("the dial refused %s: %s", slug, list.TryWhy))
+			return refused(refuse("hub.line.install.the-dial-refused", "slug", slug, "why", list.TryWhy))
 		}
 		if err == nil && deferred {
 			// the old row stands until the restart, so only the owed list says it copied
 			if list.Owes(slug) {
-				send(installStep{Step: slug, Action: "installed", Note: "copied; the orb restarts once the rest are in"})
+				send(installStep{Step: slug, Action: "installed"}.say("hub.line.install.copied-restarts-once-the-rest-are-in"))
 				return nil
 			}
 			// On live firmware a NEW app is deliberately not in restart_owed — step C's item 5
@@ -1323,12 +1356,12 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 			// a card the ladder rejected is reported, not waited on.
 			if row, found := installedRow(list, slug); live && found {
 				if row.IsBuilt() {
-					send(installStep{Step: slug, Action: "loaded", Note: "the orb loaded it without a restart"})
+					send(installStep{Step: slug, Action: "loaded"}.say("hub.line.install.loaded-without-a-restart"))
 					return nil
 				}
 				waitBuilt = true
 				if !toldLoad {
-					send(installStep{Step: slug, Action: "installing", Note: "the orb is loading it on the glass"})
+					send(installStep{Step: slug, Action: "installing"}.say("hub.line.install.loading-it-on-the-glass"))
 					toldLoad = true
 				}
 			}
@@ -1342,7 +1375,7 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 				if live && row.Built != nil && !row.IsBuilt() {
 					waitBuilt = true
 					if !toldLoad {
-						send(installStep{Step: slug, Action: "installing", Note: "the orb is loading it on the glass"})
+						send(installStep{Step: slug, Action: "installing"}.say("hub.line.install.loading-it-on-the-glass"))
 						toldLoad = true
 					}
 					break
@@ -1352,12 +1385,12 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 					// a slot written and a reboot owed, which is the wait this landing does not
 					// owe. The sub-step's "restarted" is a claim about a reboot that did not
 					// happen, so it goes too.
-					send(installStep{Step: slug, Action: "loaded", Note: "the orb loaded it without a restart"})
+					send(installStep{Step: slug, Action: "loaded"}.say("hub.line.install.loaded-without-a-restart"))
 					return nil
 				}
 				send(installStep{Step: slug, Action: "installed"})
 				if silent {
-					send(installStep{Step: slug, Action: "restarted", Note: "the orb restarted to load it while it installed"})
+					send(installStep{Step: slug, Action: "restarted"}.say("hub.line.install.restarted-while-it-installed"))
 				}
 				return nil
 			}
@@ -1366,16 +1399,15 @@ func (s *Server) installOneApp(ctx context.Context, ip, slug string, blob []byte
 			// on a board that has already said no.
 			for _, row := range list.Apps {
 				if row.Stem == slug && !row.OK {
-					return refused(fmt.Errorf("the dial refused %s after the install: %s", slug, row.Why))
+					return refused(refuse("hub.line.install.the-dial-refused-after-the-install", "slug", slug, "why", row.Why))
 				}
 			}
 		}
 		if time.Now().After(hard) {
 			if waitBuilt {
-				return fmt.Errorf("%s copied but never loaded: the orb still says its row is not built — press Install again to check", slug)
+				return refuse("hub.line.install.copied-but-never-loaded", "slug", slug)
 			}
-			return fmt.Errorf("%s did not land within %s — the copy may still be running; press Install again to check",
-				slug, installHard)
+			return refuse("hub.line.install.did-not-land", "slug", slug, "wait", installHard.String())
 		}
 		if time.Now().After(deadline) {
 			deadline = time.Now().Add(installWait) // one full extension, then the hard stop
@@ -1390,13 +1422,10 @@ func (s *Server) takeBackRefused(ip, slug string, send func(installStep)) {
 	card := "apps/" + slug + ".orbapp"
 	if _, err := s.device.SDRemove(ip, card, false); err != nil {
 		log.Printf("orb-manager: %s: the refused %s stays on the card: %s", ip, card, plainDeviceErr(err, 0))
-		send(installStep{Step: slug, Action: "checking",
-			Note: "the refused copy of " + slug + " is still on the card (" + plainDeviceErr(err, 0).Error() +
-				"): remove it from the Apps tab"})
+		send(installStep{Step: slug, Action: "checking"}.say("hub.line.install.the-refused-copy-stays", "slug", slug, "err", errWords(plainDeviceErr(err, 0))))
 		return
 	}
-	send(installStep{Step: slug, Action: "checking",
-		Note: "took the refused copy of " + slug + " back off the card"})
+	send(installStep{Step: slug, Action: "checking"}.say("hub.line.install.took-the-refused-copy-back", "slug", slug))
 }
 
 // installedRow is the ledger's row for one slug, and the bool that says whether the ledger
@@ -1456,10 +1485,10 @@ func cardHolds(listing *orbnet.AppList, slug string) bool {
 func (s *Server) cleanSlate(ctx context.Context, ip string, send func(installStep)) error {
 	list, err := s.device.AppsList(ip)
 	if err != nil {
-		return fmt.Errorf("the orb did not answer its app ledger: %w", err)
+		return refuse("hub.line.install.no-app-ledger", "err", errWords(err))
 	}
 	if !list.Mounted {
-		return fmt.Errorf("no card in the socket — a clean slate needs one to write into")
+		return refuse("hub.line.install.a-clean-slate-needs-a-card")
 	}
 	for _, row := range list.Installed {
 		if row.Compiled {
@@ -1478,15 +1507,15 @@ func (s *Server) cleanSlate(ctx context.Context, ip string, send func(installSte
 			// mid-erase on boards that were simply rebooting).
 			var back bool
 			if ip, back = s.waitOrbBack(ctx, ip, installRebootWait,
-				beatFor(send, "install", "waiting through a reboot before re-handing the uninstall of "+row.Slug)); back {
+				beatFor(send, "install", refuse("hub.line.install.re-handing-the-uninstall", "slug", row.Slug))); back {
 				_, e = s.device.AppUninstall(ip, row.Slug)
 			}
 			if e != nil {
-				return fmt.Errorf("clearing %s: %w", row.Slug, plainDeviceErr(e, 0))
+				return refuse("hub.line.install.clearing-failed", "slug", row.Slug, "err", errWords(plainDeviceErr(e, 0)))
 			}
 		}
 		s.grants.learnAs(ip, s.macFor(ip))
-		send(installStep{Step: row.Slug, Action: "uninstalled", Note: "clean slate"})
+		send(installStep{Step: row.Slug, Action: "uninstalled"}.say("hub.line.install.clean-slate"))
 	}
 	// Both library trees, by the names the device files them under. A card that holds
 	// neither answers an error, which the caller reads as nothing to erase: a brand-new
@@ -1504,17 +1533,17 @@ func (s *Server) cleanSlate(ctx context.Context, ip string, send func(installSte
 		if _, e := s.device.SDRemove(ip, tree, true); e != nil {
 			var back bool
 			if ip, back = s.waitOrbBack(ctx, ip, installRebootWait,
-				beatFor(send, "install", "waiting through a reboot before re-handing the erase of "+tree)); back {
+				beatFor(send, "install", refuse("hub.line.install.re-handing-the-erase", "tree", tree))); back {
 				_, e = s.device.SDRemove(ip, tree, true)
 			}
 			if e != nil {
 				log.Printf("orb-manager: clean slate on %s left %s alone: %s", ip, tree, plainDeviceErr(e, 0))
-				send(installStep{Step: tree, Action: "skipped", Note: "nothing to erase"})
+				send(installStep{Step: tree, Action: "skipped"}.say("hub.line.install.nothing-to-erase"))
 				continue
 			}
 		}
 		s.grants.learnAs(ip, s.macFor(ip))
-		send(installStep{Step: tree, Action: "erased", Note: "clean slate"})
+		send(installStep{Step: tree, Action: "erased"}.say("hub.line.install.clean-slate"))
 	}
 	// The rows the hub remembered are now false on every count, and the card list with
 	// them. Same law the theme store obeys after a write: the next read must be a dial.
@@ -1614,16 +1643,14 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 	// flow's verify still catches a board left with no theme (seedverify.go).
 	tl, err := s.themeListRidingOutLane(ip)
 	if err != nil {
-		send(installStep{Step: "theme", Action: "unchecked",
-			Note: "the orb did not answer its theme list, so no theme was seeded: " + err.Error()})
+		send(installStep{Step: "theme", Action: "unchecked"}.say("hub.line.theme.no-theme-list", "err", errWords(err)))
 		return nil
 	}
 	// An upload or a store in flight owns the card, and the orb answers the list
 	// without walking it: card_count reads 0 for a card that may be full. That is
 	// "not read", never "empty" — seeding on it would push a theme over the owner's.
 	if tl.Uploading || tl.JobBusy {
-		send(installStep{Step: "theme", Action: "unchecked",
-			Note: "the orb's card is busy with a theme job, so no theme was seeded"})
+		send(installStep{Step: "theme", Action: "unchecked"}.say("hub.line.theme.the-card-is-busy"))
 		return nil
 	}
 	// The seed's question is "does the CARD carry themes", and card_count is the
@@ -1641,11 +1668,11 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 	// the shelf's default by ID, not for any theme of the app's (cardHoldsSeed).
 	lib := s.library()
 	if len(tl.Themes) == 0 && tl.CardCount > 0 {
-		send(installStep{Step: "theme", Action: "skipped", Note: "the card already carries themes"})
+		send(installStep{Step: "theme", Action: "skipped"}.say("hub.line.theme.the-card-already-carries-themes"))
 		return nil
 	}
 	if cardHoldsSeed(lib, tl, slug, update) {
-		send(installStep{Step: "theme", Action: "skipped", Note: "the card already carries themes for " + slug})
+		send(installStep{Step: "theme", Action: "skipped"}.say("hub.line.theme.the-card-already-carries-themes-for", "slug", slug))
 		return nil
 	}
 	name, blob, err := lib.appTheme(slug)
@@ -1654,7 +1681,7 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 	}
 	c, err := orbnet.ContainerName(blob)
 	if err != nil {
-		return fmt.Errorf("%s does not parse: %w", name, err)
+		return refuse("hub.line.theme.does-not-parse", "name", name, "err", errWords(err))
 	}
 	// The theme is the largest single file in the library, so it gets the same live byte
 	// count the app does rather than the older silent stretch.
@@ -1665,8 +1692,7 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 			return
 		}
 		tLast = pct
-		send(installStep{Step: "theme", Action: "uploading",
-			Note: fmt.Sprintf("%d of %d KB", sent/1024, int64(tTotal)/1024)})
+		send(installStep{Step: "theme", Action: "uploading"}.kbLine(sent, int64(tTotal)))
 	}
 	doUp := func() error { _, e := s.ota.ThemeUploadProgress(ip, blob, false, progress); return e }
 	terr := doUp()
@@ -1685,7 +1711,7 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 	// in the fleet, so nothing left on this path needs a boot the enable never got.
 	// A real no-card failure is the honest error below, untouched.
 	if terr != nil {
-		return fmt.Errorf("writing %s to the card: %w", name, plainDeviceErr(terr, 0))
+		return refuse("hub.line.install.writing-to-the-card", "name", name, "err", errWords(plainDeviceErr(terr, 0)))
 	}
 	// The card gained a file, so everything the hub remembers about it is retired —
 	// not just the ID photos. A push ends at the device's own upload door, which never
@@ -1701,20 +1727,20 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 	// same promise, so the wait starts at the door's ack where handleThemeUpload's does.
 	send(installStep{Step: "theme", Action: "storing"})
 	outcome, note := s.waitForStoreStaged(ctx, ip, c.ID, storeStages(send, "theme"),
-		beatFor(send, "theme", "waiting for the orb to store the theme"))
+		beatFor(send, "theme", refuse("hub.line.theme.waiting-for-the-store")))
 	if outcome != "stored" {
-		return fmt.Errorf("the store did not land: %s", note)
+		return refuse("hub.line.theme.the-store-did-not-land", "why", note)
 	}
 	send(installStep{Step: "theme", Action: "stored"})
 	if !s.storeReboots(ip) {
-		send(installStep{Step: "theme", Action: "worn", Note: "the orb wears it without a restart"})
+		send(installStep{Step: "theme", Action: "worn"}.say("hub.line.theme.worn-without-a-restart"))
 		s.dropThemeCache(ip)
 		return nil
 	}
 	send(installStep{Step: "theme", Action: "rebooting"})
-	live, back := s.installWaitBack(ip, beatFor(send, "theme", "waiting for it to come back wearing the new face"))
+	live, back := s.installWaitBack(ip, beatFor(send, "theme", refuse("hub.line.theme.waiting-for-the-new-face")))
 	if !back {
-		return fmt.Errorf("the dial stored the theme but has not answered again within %s", installRebootWait)
+		return refuse("hub.line.theme.the-dial-stored-no-answer", "wait", installRebootWait.String())
 	}
 	ip = live
 	// Back on the network and wearing the new face — and the reads the reboot's own
@@ -1739,7 +1765,7 @@ func (s *Server) installTheme(ctx context.Context, ip, slug string, update bool,
 // the hub's own reason. The face's streamSteps reader drives the progress panel from these.
 func (s *Server) h_libraryPush(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	q := r.URL.Query()
@@ -1750,7 +1776,7 @@ func (s *Server) h_libraryPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind != "app" && kind != "theme" {
-		s.jsonErr(w, "kind must be app or theme, not \""+kind+"\"")
+		s.jsonErrOf(w, refuse("hub.refuse.kind-must-be-app-or-theme", "kind", kind))
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -1769,32 +1795,31 @@ func (s *Server) h_libraryPush(w http.ResponseWriter, r *http.Request) {
 	if kind == "theme" && r.URL.Query().Get("keep") == "1" {
 		// an upgrade of a theme its app does not wear: the copy is the whole of it
 		send(installStep{Step: kind, Action: "plan", Phase: "theme-send",
-			Plan: []planStep{{ID: "theme-send", Label: "Copying the newer " + name + " to the orb's SD card", Kind: "bytes"}}})
+			Plan: []planStep{planLabel("hub.line.install.plan-copying-the-newer-to-the-sd-card", "theme-send", "bytes", 0, "name", name)}})
 		raw := send
 		send = func(st installStep) { st.Phase = "theme-send"; raw(st) }
 	} else if kind == "theme" {
 		send = themeRunSend(send, name, !s.storeReboots(ip))
 	} else {
 		send(installStep{Step: kind, Action: "plan", Phase: "send",
-			Plan: []planStep{{ID: "send", Label: "Copying " + name + " to the orb's SD card", Kind: "bytes"}}})
+			Plan: []planStep{planLabel("hub.line.install.plan-copying-to-the-sd-card", "send", "bytes", 0, "what", name)}})
 		raw := send
 		send = func(st installStep) { st.Phase = "send"; raw(st) }
 	}
 	release, rerr := s.holdDevicePort(r.Context(), ip, deviceTimeout)
 	if rerr != nil {
-		send(installStep{Step: kind, Action: "refused", Note: rerr.Error()})
+		send(installStep{Step: kind, Action: "refused"}.sayErr(rerr))
 		return
 	}
 	defer release()
 	if kind == "app" {
 		blob, err := lib.Container(name)
 		if err != nil {
-			send(installStep{Step: name, Action: "refused", Note: err.Error()})
+			send(installStep{Step: name, Action: "refused"}.sayErr(err))
 			return
 		}
 		if len(blob) == 0 {
-			send(installStep{Step: name, Action: "refused",
-				Note: fmt.Sprintf("%s.orbapp is not in the library at %s", name, lib.AppsDir)})
+			send(installStep{Step: name, Action: "refused"}.say("hub.line.install.orbapp-not-in-the-library", "name", name, "dir", lib.AppsDir))
 			return
 		}
 		total := len(blob)
@@ -1806,30 +1831,27 @@ func (s *Server) h_libraryPush(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			last = pct
-			send(installStep{Step: name, Action: "uploading",
-				Note: fmt.Sprintf("%d of %d KB", sent/1024, int64(total)/1024)})
+			send(installStep{Step: name, Action: "uploading"}.kbLine(sent, int64(total)))
 		})
 		if uerr != nil {
-			send(installStep{Step: name, Action: "refused",
-				Note: fmt.Sprintf("writing %s to the card: %s", name, plainDeviceErr(uerr, int(sentLast)))})
+			send(installStep{Step: name, Action: "refused"}.say("hub.line.install.writing-to-the-card", "name", name, "err", errWords(plainDeviceErr(uerr, int(sentLast)))))
 			return
 		}
 		// A file on the card is a changed card, whatever kind it was: the Themes
 		// face's chooser counts themes per app from the card enumeration, and the
 		// Apps face lists what the card holds. Both would ride this two-minute echo.
 		s.dropThemeCache(ip)
-		send(installStep{Step: name, Action: "done", Note: "file on the card; nothing installed"})
+		send(installStep{Step: name, Action: "done"}.say("hub.line.install.file-on-the-card-nothing-installed"))
 		return
 	}
 	body, err := lib.namedTheme(name)
 	if err != nil {
-		send(installStep{Step: name, Action: "refused", Note: err.Error()})
+		send(installStep{Step: name, Action: "refused"}.sayErr(err))
 		return
 	}
 	c, err := orbnet.ContainerName(body.blob)
 	if err != nil {
-		send(installStep{Step: name, Action: "refused",
-			Note: fmt.Sprintf("%s does not parse: %v", body.name, err)})
+		send(installStep{Step: name, Action: "refused"}.say("hub.line.theme.does-not-parse", "name", body.name, "err", err.Error()))
 		return
 	}
 	// overwrite=1 is the Themes face's Update: the card holds an older bake under this
@@ -1842,7 +1864,7 @@ func (s *Server) h_libraryPush(w http.ResponseWriter, r *http.Request) {
 // what is going on) and returns the send that stamps each later line with its row. The
 // Themes face's push and the theme editor's send both run through it, so the two show the
 // same five steps (owner, 2026-11-06).
-func themeRunSend(send func(installStep), what string, chooses bool) func(installStep) {
+func themeRunSend(send func(installStep), what any, chooses bool) func(installStep) {
 	restart := int((cycleQuietGrace + installRebootWait) / time.Second)
 	send(installStep{Step: "theme", Action: "plan", Phase: "theme-send", Plan: themeSteps(what, restart, chooses)})
 	phase := "theme-send"
@@ -1901,22 +1923,21 @@ func (s *Server) themeAppMissing(ip string, c *orbnet.ThemeContainer) (string, s
 // themeDone is a run's final line on a theme that landed, with §63's offer riding it when
 // the theme's app is not on the orb: the same note, the title of the missing app said in
 // it, and the slug in AppMissing for the page to install.
-func (s *Server) themeDone(ip string, c *orbnet.ThemeContainer, send func(installStep), note string) {
-	st := installStep{Step: c.ID, Action: "done", Note: note}
+func (s *Server) themeDone(ip string, c *orbnet.ThemeContainer, send func(installStep), note *hubRefusal) {
+	st := installStep{Step: c.ID, Action: "done"}.sayErr(note)
 	if slug, title := s.themeAppMissing(ip, c); slug != "" {
 		if title == "" {
 			title = slug
 		}
 		st.AppMissing = slug
-		st.Note = note + "; " + title + " is not installed on this orb"
+		st = st.say("hub.line.theme.done-its-app-is-not-installed", "note", note, "title", title)
 	}
 	send(st)
 }
 
 func (s *Server) streamThemeStore(ctx context.Context, ip string, blob []byte, label string, c *orbnet.ThemeContainer, overwrite, keep bool, send func(installStep)) bool {
 	if keep && s.firmwareBefore(ip, removeNoRebootFW) {
-		send(installStep{Step: c.ID, Action: "skipped",
-			Note: "this orb's firmware would make it the theme its app wears; it updates after the firmware does"})
+		send(installStep{Step: c.ID, Action: "skipped"}.say("hub.line.theme.updates-after-the-firmware"))
 		return true
 	}
 	total := len(blob)
@@ -1934,15 +1955,13 @@ func (s *Server) streamThemeStore(ctx context.Context, ip string, blob []byte, l
 			return
 		}
 		last = pct
-		send(installStep{Step: c.ID, Action: "uploading",
-			Note: fmt.Sprintf("%d of %d KB", sent/1024, int64(total)/1024)})
+		send(installStep{Step: c.ID, Action: "uploading"}.kbLine(sent, int64(total)))
 	})
 	if uerr != nil && storeJobRefused(uerr) {
 		uerr = s.storeAfterBusy(ctx, ip, c.ID, send, c.ID)
 	}
 	if uerr != nil {
-		send(installStep{Step: c.ID, Action: "refused",
-			Note: fmt.Sprintf("writing %s to the card: %s", label, plainDeviceErr(uerr, int(sentLast)))})
+		send(installStep{Step: c.ID, Action: "refused"}.say("hub.line.install.writing-to-the-card", "name", label, "err", errWords(plainDeviceErr(uerr, int(sentLast)))))
 		return false
 	}
 	// Retire the whole card memory, not just the ID photos: the list the hub remembered
@@ -1953,7 +1972,7 @@ func (s *Server) streamThemeStore(ctx context.Context, ip string, blob []byte, l
 		State string `json:"state"`
 	}
 	if keep && json.Unmarshal(raw, &ans) == nil && ans.State == "filed" {
-		s.themeDone(ip, c, send, "the newer bake is on the card; its app keeps the theme it wears")
+		s.themeDone(ip, c, send, refuse("hub.line.theme.the-newer-bake-is-on-the-card"))
 		return true
 	}
 	// The upload door queued the store itself (h_theme_upload's post_bundle tail): the
@@ -1961,29 +1980,28 @@ func (s *Server) streamThemeStore(ctx context.Context, ip string, blob []byte, l
 	// that to the end, as the install run's theme step does, and holds the lead through
 	// it. It used to answer `done` here, and the page then read the theme list while
 	// the orb was mid-copy and mid-reboot, and timed out (owner report, 2026-11-03).
-	send(installStep{Step: c.ID, Action: "storing", Note: "the orb is copying it from the card to its flash"})
+	send(installStep{Step: c.ID, Action: "storing"}.say("hub.line.theme.copying-it-to-flash"))
 	restarted := false
 	outcome, note, back := s.followStoreStaged(ctx, ip, c.ID, storeStages(send, c.ID), func() {
 		restarted = true
 		send(installStep{Step: c.ID, Action: "stored"})
-		send(installStep{Step: c.ID, Action: "rebooting", Note: "stored; the orb reboots onto it"})
-	}, beatFor(send, c.ID, "waiting for the orb to store the theme and come back"))
+		send(installStep{Step: c.ID, Action: "rebooting"}.say("hub.line.theme.stored-the-orb-reboots-onto-it"))
+	}, beatFor(send, c.ID, refuse("hub.line.theme.waiting-for-the-store-and-the-return")))
 	if outcome == "stored" && !restarted {
 		// firmware whose store chooses and does not reboot (storeNoRebootFW)
 		send(installStep{Step: c.ID, Action: "stored"})
-		s.themeDone(ip, c, send, "stored; the orb wears it without a restart")
+		s.themeDone(ip, c, send, refuse("hub.line.theme.stored-worn-without-a-restart"))
 		return true
 	}
 	if outcome != "stored" {
-		send(installStep{Step: c.ID, Action: "refused", Note: "the store did not land: " + note})
+		send(installStep{Step: c.ID, Action: "refused"}.say("hub.line.theme.the-store-did-not-land", "why", note))
 		return false
 	}
 	if !back {
-		send(installStep{Step: c.ID, Action: "refused",
-			Note: fmt.Sprintf("the orb stored the theme but has not answered again within %s", installRebootWait)})
+		send(installStep{Step: c.ID, Action: "refused"}.say("hub.line.theme.the-orb-stored-no-answer", "wait", installRebootWait.String()))
 		return false
 	}
-	s.themeDone(ip, c, send, "stored, and the orb is back drawing it")
+	s.themeDone(ip, c, send, refuse("hub.line.theme.stored-and-back-drawing-it"))
 	return true
 }
 
@@ -1992,19 +2010,19 @@ func (s *Server) streamThemeStore(ctx context.Context, ip string, blob []byte, l
 // "for a really long time" while the hub sat inside a legitimate multi-minute wait; the fix is
 // to say the wait is alive and how far it has gone, on the step the run is already on. It
 // claims the WAIT, never the board: only a real answer earns a coming-back step.
-func beatFor(send func(installStep), step, doing string) waitBeat {
+func beatFor(send func(installStep), step string, doing *hubRefusal) waitBeat {
 	return func(elapsed, budget time.Duration, lastErr error) {
-		note := fmt.Sprintf("%s — still waiting for the orb: %ds of %ds",
-			doing, int(elapsed/time.Second), int(budget/time.Second))
+		kv := []any{"doing", doing, "elapsed", int(elapsed / time.Second), "budget", int(budget / time.Second)}
+		st := installStep{Step: step, Action: "waiting"}.say("hub.line.install.still-waiting", kv...)
 		// A probe that misses inside a wait is the wait working, not a failure: the orb is
 		// rebooting or busy moving flash. Quoting the miss as plainDeviceErr's sentence told
 		// an owner the upload had failed while the store was making room (2026-11-06), so
 		// the panel hears that silence is expected and the raw error goes to the hub's log.
 		if lastErr != nil {
-			note += " (it does not answer while it works; that is expected)"
-			log.Printf("orb-manager: %s: %s", doing, lastErr.Error())
+			st = st.say("hub.line.install.still-waiting-silent", kv...)
+			log.Printf("orb-manager: %s: %s", doing.Error(), lastErr.Error())
 		}
-		send(installStep{Step: step, Action: "waiting", Note: note})
+		send(st)
 	}
 }
 
@@ -2141,8 +2159,8 @@ func (s *Server) waitOrbBack(ctx context.Context, ip string, budget time.Duratio
 // deviceSentence unwraps an orbnet.DeviceError to the firmware's own words, so a refusal
 // streamed here is the sentence the door gave and not Go's.
 func deviceSentence(err error) error {
-	if s, ok := glassBusySentence(err); ok {
-		return fmt.Errorf("%s", s)
+	if r, ok := glassBusyRefusal(err); ok {
+		return r
 	}
 	if de, ok := err.(*orbnet.DeviceError); ok {
 		var env struct {
@@ -2163,15 +2181,24 @@ func deviceSentence(err error) error {
 // glassBusySentence is F18's refusal in the words F14's install refusal uses ("the dial refused
 // …: <the orb's sentence>"), for every door a question card on the glass closes.
 func glassBusySentence(err error) (string, bool) {
-	var de *orbnet.DeviceError
-	if !errors.As(err, &de) {
-		return "", false
-	}
-	detail, ok := de.GlassBusy()
+	r, ok := glassBusyRefusal(err)
 	if !ok {
 		return "", false
 	}
-	return "the dial refused it: " + detail, true
+	return r.Error(), true
+}
+
+// glassBusyRefusal is glassBusySentence as the hub's words, for a door that answers it coded.
+func glassBusyRefusal(err error) (*hubRefusal, bool) {
+	var de *orbnet.DeviceError
+	if !errors.As(err, &de) {
+		return nil, false
+	}
+	detail, ok := de.GlassBusy()
+	if !ok {
+		return nil, false
+	}
+	return refuse("hub.refuse.the-dial-refused-it", "why", detail), true
 }
 
 // plainDeviceErr words a failed device call for a screen instead of a log. deviceSentence
@@ -2200,7 +2227,7 @@ func storeJobRefused(err error) bool {
 // storeAfterBusy waits for the orb's job worker to go idle (up to a minute) and then asks for
 // the store of the file the upload already put on the card: one request, not a second crossing.
 func (s *Server) storeAfterBusy(ctx context.Context, ip, id string, send func(installStep), step string) error {
-	send(installStep{Step: step, Action: "waiting", Note: "the file is on the card; the orb is busy, so the store waits its turn"})
+	send(installStep{Step: step, Action: "waiting"}.say("hub.line.theme.the-store-waits-its-turn"))
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if tl, err := s.device.ThemeList(ip); err == nil && !tl.JobBusy {
@@ -2221,7 +2248,7 @@ func (s *Server) storeAfterBusy(ctx context.Context, ip, id string, send func(in
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return fmt.Errorf("the file is on the card, but the orb stayed busy for a minute and never took the store: press Store on the Themes face")
+	return refuse("hub.line.theme.the-orb-stayed-busy")
 }
 
 // cardWriteTries is how many times an app crosses to the card when the orb refuses the
@@ -2261,16 +2288,13 @@ func plainDeviceErr(err error, sent int) error {
 	switch {
 	case isTimeout(err):
 		if sent > 0 {
-			return fmt.Errorf("the orb stopped answering after %d KB of the upload — a card write "+
-				"this size can outrun the hub's wait and often finishes anyway; check the app list "+
-				"before pressing Install again", sent/1024)
+			return refuse("hub.line.device.stopped-answering-after-kb", "kb", sent/1024)
 		}
-		return fmt.Errorf("the orb stopped answering mid-request; it is probably busy writing the card — " +
-			"check what it lists before pressing Install again")
+		return refuse("hub.line.device.stopped-answering-mid-request")
 	case strings.Contains(s, "connection refused"):
-		return fmt.Errorf("the orb refused the connection — it reboots after a card write, so it may be coming back up")
+		return refuse("hub.line.device.refused-the-connection")
 	case strings.Contains(s, "no such host"), strings.Contains(s, "unreachable"):
-		return fmt.Errorf("the orb is not answering on the network any more")
+		return refuse("hub.line.device.not-answering-on-the-network")
 	}
 	return deviceSentence(err)
 }

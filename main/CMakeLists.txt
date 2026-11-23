@@ -307,10 +307,27 @@ target_link_libraries(${COMPONENT_LIB} INTERFACE
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u orb_lv_rgb565_with_opa"
                       "-u orb_lv_rgb565_with_mask" "-u orb_lv_rgb565_mix_mask_opa")
 
-# §67.10: the settings page and the hub's map builder (maps@1/orbmap.js, the one source
-# host_orbmap_js_test pins), gzipped at build time and served with Content-Encoding: gzip:
+# words-all (B25/B26): the orb's two pages keep no English of their own. tools/orb_page_words.py
+# fills each one's words in from main/net/words.en.json (and refuses a missing key, an unused
+# entry, a sentence its W cannot fill) before anything else reads it, so the image carries the
+# English bytes it always did and the orb looks nothing up at run time.
+set(orb_words "${CMAKE_CURRENT_SOURCE_DIR}/net/words.en.json")
+set(orb_page_words "${CMAKE_CURRENT_SOURCE_DIR}/../tools/orb_page_words.py")
+foreach(nm settings.html setup.html)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${nm}"
+                       COMMAND ${python} "${orb_page_words}" inline "${CMAKE_CURRENT_SOURCE_DIR}/net/${nm}"
+                               "${orb_words}" "${CMAKE_CURRENT_BINARY_DIR}/${nm}"
+                       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/net/${nm}" "${orb_words}" "${orb_page_words}" VERBATIM)
+endforeach()
+# The setup boot's page (§66), sent as it is (TEXT: the symbol ends in a NUL for h_index's strlen).
+add_custom_target(words_setup.html DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/setup.html")
+add_dependencies(${COMPONENT_LIB} words_setup.html)
+target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/setup.html" TEXT)
+
+# §67.10: the settings page (its words in) and the hub's map builder (maps@1/orbmap.js, the one
+# source host_orbmap_js_test pins), gzipped at build time and served with Content-Encoding: gzip:
 # 46 KB and 42 KB become ~12 KB each on the air. mtime=0 keeps the image reproducible.
-foreach(src "${CMAKE_CURRENT_SOURCE_DIR}/net/settings.html"
+foreach(src "${CMAKE_CURRENT_BINARY_DIR}/settings.html"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/orb-manager/web/runtime/maps@1/orbmap.js")
     get_filename_component(nm "${src}" NAME)
     set(gz "${CMAKE_CURRENT_BINARY_DIR}/${nm}.gz")

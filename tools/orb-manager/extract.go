@@ -420,8 +420,8 @@ func extractEditorRegion(root *os.Root, slug string, region []byte) (regionOutco
 			if !hosted {
 				return skipped("editor.json names no entry the hub can open"), nil
 			}
-			if why != "" {
-				return skipped(why), nil
+			if why != nil {
+				return skipped(why.Error()), nil
 			}
 			if seenName[hostedEntryName] {
 				return skipped("a hosted editor carries its own " + hostedEntryName + ", which the hub's page would stand in for"), nil
@@ -429,7 +429,7 @@ func extractEditorRegion(root *os.Root, slug string, region []byte) (regionOutco
 			if missing := editorRuntimeMissing(bodies[editorManifestName]); len(missing) > 0 {
 				return skipped(runtimeMissingSentence(slug, missing)), nil
 			}
-			p.Title = slug + " theme editor"
+			p.Title = hubSay("hub.http.editor-page-title", "app", slug) // the page serveHostedEditor writes
 			var buf bytes.Buffer
 			if err := hostedTmpl.Execute(&buf, p); err != nil {
 				return skipped("the hosted editor page could not be written: " + err.Error()), nil

@@ -171,10 +171,10 @@ type journalRefusal struct {
 
 func (e *journalRefusal) Error() string { return e.msg }
 
-// jshape is a refusal of a request's shape no session sends (a missing or malformed query): its
-// English is for whoever reads the hub's answers by hand, like Go's own error pages.
-func jshape(status int, msg string) *journalRefusal {
-	return &journalRefusal{status: status, code: "bad", msg: msg}
+// MarshalJSON writes a sentence riding inside another's vars as {words, vars}, which the
+// session draws in the kit's words as it draws the outer one.
+func (e *journalRefusal) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]any{"words": e.words, "vars": e.vars})
 }
 
 // jrefuse builds a journal refusal from its status, its code, its words key and the key's vars
@@ -331,7 +331,7 @@ func readJournalHead(dir string) (*JournalHead, error) {
 		return nil, err
 	}
 	if len(body) > journalMaxFileBytes {
-		return nil, errors.New("the journal is over its size")
+		return nil, jrefuse(http.StatusInternalServerError, "damaged", "journal.head-over-its-size")
 	}
 	var h struct {
 		Format string            `json:"format"`
@@ -341,7 +341,7 @@ func readJournalHead(dir string) (*JournalHead, error) {
 		Jrev   int64             `json:"jrev"`
 	}
 	if err := json.Unmarshal(body, &h); err != nil || h.Format != journalFormat || h.Jrev < 1 || h.Jrev != journalJrev(dir) {
-		return nil, errors.New("the journal on the hub's disk does not read")
+		return nil, jrefuse(http.StatusInternalServerError, "damaged", "journal.head-does-not-read")
 	}
 	return &JournalHead{Anchor: h.Anchor, Steps: len(h.Steps), At: h.At, Jrev: h.Jrev}, nil
 }
@@ -515,7 +515,7 @@ func (s *Server) routesJournal(mux *http.ServeMux) {
 // head=1 leaves the journal and the art out.
 func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	app, designs, name, ok := s.journalSlot(w, r)
@@ -552,7 +552,7 @@ func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
 		err = json.Unmarshal(body, &j)
 	}
 	if err != nil {
-		out["damaged"] = "the journal on the hub's disk does not read"
+		out["damaged"] = kitSentence("journal.head-does-not-read", nil)
 		s.jsonOK(w, out)
 		return
 	}
@@ -583,7 +583,7 @@ func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
 // refused 409 with the entry's rev.
 func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	app, designs, name, ok := s.journalSlot(w, r)
@@ -593,7 +593,9 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 	seenRaw := r.URL.Query().Get("jrev")
 	seen, err := strconv.ParseInt(seenRaw, 10, 64)
 	if err != nil || seen < 0 || len(seenRaw) > 15 {
-		s.journalErr(w, jshape(http.StatusBadRequest, "expected jrev=<the journal's revision>"))
+		// the angle brackets' phrase is a sentence of its own, said inside the shape
+		s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "journal.expected-jrev",
+			"what", jrefuse(http.StatusBadRequest, "bad", "journal.jrev-the-journals-revision")))
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, journalMaxBody+1))
@@ -736,7 +738,7 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 // word wins, and the jrev it moves on to is the answer.
 func (s *Server) handleJournalClear(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	_, designs, name, ok := s.journalSlot(w, r)

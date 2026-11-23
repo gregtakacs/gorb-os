@@ -1799,7 +1799,7 @@ async function renderLibrary() {
   for (const r of refused) {
     const row = document.createElement("p");
     row.className = "hint";
-    row.textContent = "\u2717 " + r.file + " \u2014 " + r.why;
+    row.textContent = "\u2717 " + r.file + " \u2014 " + said(r, "why"); // the hub's words, or the reader's own
     list.appendChild(row);
   }
   syncRestoreButton();

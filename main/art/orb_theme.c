@@ -4208,6 +4208,55 @@ esp_err_t orb_theme_delete(const char *id, const char *next, bool *deactivating)
     return ESP_OK;
 }
 
+/* O4 (orb-os-net docs/specs/o4-ownership-design.md §5.3): an orb that changed owner lets
+ * every theme go, so the previous owner's private designs don't leave with it. One job: every
+ * theme file on the card is unlinked through orb_theme_delete's verified walk (no clear posted
+ * from in here — this job is the one outstanding), then every app's stored theme and choice go
+ * through clear_job, run inline on this same worker, one app at a time. With no file left, each
+ * app draws its plain face; nothing reboots. */
+#define RESET_SCAN_MAX 24
+static void reset_all_job(void *arg)
+{
+    (void)arg;
+    EXT_RAM_BSS_ATTR static orb_theme_entry_t ent[RESET_SCAN_MAX];
+    EXT_RAM_BSS_ATTR static char slugs[ORB_POOL_ENTRIES + CACHE_APPS][ORB_POOL_SLUG_MAX];
+    int removed = 0, failed = 0;
+    for (int pass = 0; pass < 8; pass++) {             /* a card with more than one scan's worth */
+        const int n = orb_theme_scan(ent, RESET_SCAN_MAX);
+        if (n <= 0) break;
+        int gone = 0;
+        for (int i = 0; i < n; i++) {
+            if (!orb_theme_id_ok(ent[i].id)) continue;
+            if (orb_theme_delete(ent[i].id, NULL, NULL) == ESP_OK) gone++;
+            else failed++;
+        }
+        removed += gone;
+        if (gone == 0) break;
+    }
+    int ns = 0;
+    const int np = s_pool ? (int)s_pool->n : 0;
+    for (int k = 0; k < np + (int)s_cache.n_choice && ns < (int)(ORB_POOL_ENTRIES + CACHE_APPS); k++) {
+        const char *sl = k < np ? s_pool->e[k].slug : s_cache.c[k - np].slug;
+        if (!sl[0]) continue;
+        bool seen = false;
+        for (int j = 0; j < ns && !seen; j++) seen = !strcmp(slugs[j], sl);
+        if (!seen) strlcpy(slugs[ns++], sl, ORB_POOL_SLUG_MAX);
+    }
+    for (int j = 0; j < ns; j++) {
+        clear_req_t r;
+        memset(&r, 0, sizeof r);
+        strlcpy(r.slug, slugs[j], sizeof r.slug);
+        clear_job(&r);
+    }
+    ESP_LOGI(TAG, "reset content: %d theme file(s) removed, %d app(s) let go%s", removed, ns,
+             failed ? " (some files would not go)" : "");
+}
+
+esp_err_t orb_theme_post_reset_all(void)
+{
+    return orb_jobs_post(reset_all_job, NULL, 0);
+}
+
 /* The §6 installed-slot comparison, as a pure function of the slot's captured
  * identity and one container's header, so tools/host_sd_test.py lifts it and drives
  * every case with vectors. Two rules, and the difference between them is the whole

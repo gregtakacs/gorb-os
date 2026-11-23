@@ -8,7 +8,10 @@
  *   - the CLAIM verb: its window, its two fields, the origin's grammar (§1, §2, §4.1);
  *   - the state machine IDLE -> HELD -> CALLING -> IDLE, RAM only (§3);
  *   - the claim call's body (§4) and the judgement of each answer, retries included (§4.2, §4.3);
- *   - the one NVS record: origin, orb id and device token (§5).
+ *   - the one NVS record: origin, orb id and device token (§5);
+ *   - O4 (orb-os-net docs/specs/o4-ownership-design.md §5, gorb-os docs/specs/o4-takeover-design.md):
+ *     the takeover the site offers on a 409, asked on the glass (ASKING) and, on a physical press,
+ *     made as a second call that carries the orb's own token; and the resetContent flag of a 200.
  *
  * The glue (orb_claim.c) owns the task, the HTTPS client, NVS and the log; it holds a
  * mutex around every call that takes an orb_claim_sm_t.
@@ -43,7 +46,7 @@ bool orb_serial_guard_feed(orb_serial_guard_t *g, const char *buf, size_t cap, b
 
 /* ---- the state machine (§3) ------------------------------------------------------ */
 
-enum { ORB_CLAIM_IDLE = 0, ORB_CLAIM_HELD, ORB_CLAIM_CALLING };
+enum { ORB_CLAIM_IDLE = 0, ORB_CLAIM_HELD, ORB_CLAIM_CALLING, ORB_CLAIM_ASKING };
 
 typedef struct {
     int     state;
@@ -53,6 +56,9 @@ typedef struct {
     int64_t call_us;            /* when the call began                        */
     int     connect_retries;    /* connect retries spent on this call         */
     int     busy_retries;       /* 429 retries spent on this call             */
+    bool    offered;            /* O4: the site's 409 orb_owned said takeover:true */
+    bool    takeover;           /* O4: this call is the takeover (the bearer goes) */
+    bool    reset;              /* O4: the 200 said resetContent:true          */
 } orb_claim_sm_t;
 
 void orb_claim_core_init(orb_claim_sm_t *sm);
@@ -73,8 +79,26 @@ bool orb_claim_core_expire(orb_claim_sm_t *sm, int64_t now_us);
 /** The call ended, however: back to IDLE with the code wiped. */
 void orb_claim_core_finish(orb_claim_sm_t *sm);
 
-/** HELD or CALLING: a setup boot's reboot waits for this to clear. */
+/** HELD, CALLING or ASKING: a setup boot's reboot waits for this to clear. */
 bool orb_claim_core_busy(const orb_claim_sm_t *sm);
+
+/* ---- O4: the takeover ------------------------------------------------------------------ */
+
+/** The call ended "owned" with the site's takeover offered: ask on the glass? Only when this
+ *  was not already the takeover, the orb is not in a setup boot (no menu runs there to paint
+ *  the card), and the stored record names this same origin — the token belongs to that
+ *  server and is never sent to another. True moves CALLING -> ASKING. linked_origin is the
+ *  stored record's origin ("" or NULL when there is none). */
+bool orb_claim_core_ask(orb_claim_sm_t *sm, const char *linked_origin, bool setup_boot);
+
+/** The glass answered. yes (a physical press): ASKING -> CALLING as the takeover, with a
+ *  fresh deadline and retry budget; true. Anything else: false, and the glue finishes the
+ *  claim as CLAIM-FAIL not-confirmed. */
+bool orb_claim_core_answered(orb_claim_sm_t *sm, bool yes, int64_t now_us);
+
+/** A top-level member `key` whose value is JSON true, in one object; false for anything
+ *  else (absent, another type, a NUL escape, malformed). */
+bool orb_claim_core_flag(const char *body, size_t len, const char *key);
 
 /* ---- grammar ----------------------------------------------------------------------- */
 

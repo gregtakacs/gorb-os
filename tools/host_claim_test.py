@@ -15,6 +15,14 @@ and drops oversize lines through the guard; the window is the first-boot latch o
 physical press; a setup boot's reboot waits for a claim in flight. --mutations proves the
 checks bite.
 
+O4 (orb-os-net docs/specs/o4-ownership-design.md §5, docs/specs/o4-takeover-design.md): the core's
+takeover — the site's offer on a 409, the ask only with this server's record and never in a setup
+boot, ASKING's answers to the door, a press turning it into the takeover call with its own clock,
+a 401 read as owned, the resetContent flag — and the glue's: CLAIM-CONFIRM before K1's knob card,
+the token read on the radio task only for the origin called, sent only as the takeover's
+Authorization and wiped after, never logged; the reset taken from a committed record and posted
+after the result line; the theme module's one-job reset.
+
 Run:  python3 tools/host_claim_test.py              (rc 0 = pass)
       python3 tools/host_claim_test.py --mutations  (also prove the checks bite)
 """
@@ -131,6 +139,28 @@ int main(void)
             orb_claim_link_t l;
             const bool ok = orb_claim_rec_read(buf, (size_t)n, &l);
             printf("READ %d %s|%s|%s\n", ok, l.origin, l.id, l.token);
+        } else if (op == 'Q') {                           /* Q <hex linked origin | -> <setup boot> (O4) */
+            char hx[512]; int setup = 0;
+            if (sscanf(a, "%511s %d", hx, &setup) != 2) { puts("BAD"); continue; }
+            int n = unhexb(hx, buf, sizeof buf - 1); if (n < 0) { puts("BAD"); continue; }
+            buf[n] = 0;
+            const bool r = orb_claim_core_ask(&sm, n ? (const char *)buf : NULL, setup);
+            printf("ASK %d %d\n", r, sm.state);
+        } else if (op == 'Y') {                           /* Y <yes> <now> (O4) */
+            int yes; long long now;
+            if (sscanf(a, "%d %lld", &yes, &now) != 2) { puts("BAD"); continue; }
+            const bool r = orb_claim_core_answered(&sm, yes, now);
+            printf("ANSWERED %d %d %d %lld\n", r, sm.state, sm.takeover, (long long)sm.call_us);
+        } else if (op == 'X') {                           /* X <hex key> <hex body> (O4) */
+            char hk[128], hx[8192];
+            if (sscanf(a, "%127s %8191s", hk, hx) != 2) { puts("BAD"); continue; }
+            unsigned char key[64];
+            int k = unhexb(hk, key, sizeof key - 1); if (k < 0) { puts("BAD"); continue; }
+            key[k] = 0;
+            int n = unhexb(hx, buf, sizeof buf - 1); if (n < 0) { puts("BAD"); continue; }
+            printf("FLAG %d\n", orb_claim_core_flag((const char *)buf, (size_t)n, (const char *)key));
+        } else if (op == 'M') {                           /* M: the O4 flags of the machine */
+            printf("SM %d %d %d %d\n", sm.state, sm.offered, sm.takeover, sm.reset);
         } else {
             puts("BAD");
         }
@@ -192,6 +222,7 @@ ORIGIN = "https://test.theorb.studio"
 TOKEN = "orbd." + "A" * 20 + "b" * 20 + "-_9"
 OKBODY = '{"orb":{"id":"cm3x9k2l40000abcd","name":"Kitchen orb"},"token":"%s"}' % TOKEN
 MIN = 60 * 1000000
+ORB_HELD = 10 * MIN
 
 
 def core_checks(exe):
@@ -386,6 +417,77 @@ def core_checks(exe):
         ck("A7 a replayed code (410 claim_used) -> used", judge(0, 410, err("claim_used")) == "FAIL used|0|1")
         c.op("F")
 
+        # ---- O4: the takeover (o4-ownership-design §5.1) ----
+        def fresh(now=0):
+            c.op("F"); c.op("L %d 1 0 %s" % (now, ok_line)); c.op("S %d 1" % now)
+        own = '{"error":"orb_owned","message":"x","takeover":true}'
+        fresh()
+        ck("T1 a 409 orb_owned with takeover:true is owned, the offer noted",
+           judge(0, 409, own) == "FAIL owned|0|1" and c.op("M") == "SM 2 1 0 0")
+        fresh()
+        ck("T1 a 409 orb_owned without the field is no offer", judge(0, 409, err("orb_owned")) == "FAIL owned|0|1" and c.op("M") == "SM 2 0 0 0")
+        for name, body in [("takeover:false", own.replace("true", "false")), ('takeover:"true"', own.replace("true", '"true"')),
+                           ("takeover:1", own.replace("true", "1")), ("nested", '{"error":"orb_owned","x":{"takeover":true}}'),
+                           ("twice", own[:-1] + ',"takeover":true}'), ("a NUL escape", own[:-1] + ',"m":"\\u0000"}'),
+                           ("trailing bytes", own + "x")]:
+            fresh()
+            judge(0, 409, body)
+            ck("T1 %s is no offer" % name, c.op("M") == "SM 2 0 0 0")
+        fresh()
+        ck("T1 a 409 orb_limit never offers", judge(0, 409, '{"error":"orb_limit","takeover":true}') == "FAIL limit|0|1" and c.op("M") == "SM 2 0 0 0")
+        fresh()
+        judge(0, 409, own, over=1)
+        ck("T1 an offer past the 1 KiB flag is no offer", c.op("M") == "SM 2 0 0 0")
+
+        fresh()
+        judge(0, 409, err("orb_owned"))
+        ck("T2 no offer from the site: no ask, even with this server's record", c.op("Q %s 0" % hx(ORIGIN)) == "ASK 0 2")
+        fresh()
+        judge(0, 409, own)
+        ck("T2 no stored record: no ask", c.op("Q - 0") == "ASK 0 2")
+        ck("T2 a record for another server: no ask (its token is never sent there)", c.op("Q %s 0" % hx("https://other.example")) == "ASK 0 2")
+        ck("T2 a setup boot: no ask (no menu runs to paint the card)", c.op("Q %s 1" % hx(ORIGIN)) == "ASK 0 2")
+        ck("T2 the record for this server, a normal boot: ASKING", c.op("Q %s 0" % hx(ORIGIN)) == "ASK 1 3")
+        ck("T3 while ASKING the same CLAIM line is ACKed", c.op("L 5 1 0 %s" % ok_line).startswith("CLAIM-ACK|3|"))
+        ck("T3 while ASKING another code is busy", c.op("L 5 1 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-NAK busy|3|"))
+        ck("T3 ASKING holds the setup reboot", c.op("K") == "BUSY 1")
+        ck("T3 ASKING is not dropped as a held code", c.op("E %d" % (ORB_HELD + 1)).startswith("EXPIRE 0 3"))
+        ck("T4 a no (turned, timed out, busy) does not go on", c.op("Y 0 7") == "ANSWERED 0 3 0 0")
+        ck("T4 a press goes on as the takeover with its own clock", c.op("Y 1 70000000") == "ANSWERED 1 2 1 70000000")
+        ck("T4 a second press changes nothing", c.op("Y 1 80000000") == "ANSWERED 0 2 1 70000000")
+        ck("T5 the takeover's 409 is never offered again", judge(0, 409, own, now=70000000) == "FAIL owned|0|1" and c.op("M") == "SM 2 0 1 0")
+        ck("T2 no ask during the takeover itself", c.op("Q %s 0" % hx(ORIGIN)) == "ASK 0 2")
+        ck("T5 the takeover's 401 (not this orb's token) is owned", judge(0, 401, '{"error":"not_this_orb"}', now=70000000) == "FAIL owned|0|1")
+        ck("T5 the takeover's 409 not_owned is owned", judge(0, 409, '{"error":"not_owned"}', now=70000000) == "FAIL owned|0|1")
+        ck("T5 the takeover's 409 orb_limit is limit", judge(0, 409, err("orb_limit"), now=70000000) == "FAIL limit|0|1")
+        ck("T5 the takeover's 410 claim_used is used", judge(0, 410, err("claim_used"), now=70000000) == "FAIL used|0|1")
+        ck("T6 the takeover's 429 waits within its own 90 s", judge(0, 429, "", ra=7, now=70000000 + 61 * 1000000) == "RETRY 7000")
+        r = judge(0, 200, OKBODY[:-1] + ',"resetContent":true}', now=70000000 + 70 * 1000000)
+        ck("T5 the takeover's 200 is OK with its origin", r == "OK cm3x9k2l40000abcd|%s|%s" % (TOKEN, ORIGIN))
+        ck("T7 resetContent:true is read", c.op("M") == "SM 2 0 1 1")
+        c.op("F")
+        ck("T7 finish forgets the takeover and the reset", c.op("M") == "SM 0 0 0 0")
+        ck("T2 IDLE never asks", c.op("Q %s 0" % hx(ORIGIN)) == "ASK 0 0")
+        ck("T4 IDLE never answers", c.op("Y 1 1") == "ANSWERED 0 0 0 0")
+        fresh()
+        ck("T7 a plain claim's 200 carries resetContent too", judge(0, 200, '{"resetContent":true,' + OKBODY[1:]).startswith("OK ") and c.op("M") == "SM 2 0 0 1")
+        fresh()
+        judge(0, 200, OKBODY)
+        ck("T7 no field, no reset", c.op("M") == "SM 2 0 0 0")
+        for name, body in [('"true"', OKBODY[:-1] + ',"resetContent":"true"}'), ("1", OKBODY[:-1] + ',"resetContent":1}'),
+                           ("nested", '{"orb":{"id":"cm3x9k2l40000abcd","resetContent":true},"token":"%s"}' % TOKEN),
+                           ("twice", OKBODY[:-1] + ',"resetContent":true,"resetContent":true}')]:
+            fresh()
+            judge(0, 200, body)
+            ck("T7 resetContent %s is no reset" % name, c.op("M") == "SM 2 0 0 0")
+        c.op("F")
+        for name, key, body, want in [
+            ("true", "k", '{"k":true}', 1), ("false", "k", '{"k":false}', 0), ("null", "k", '{"k":null}', 0),
+            ("absent", "k", '{"j":true}', 0), ("an array", "k", "[true]", 0), ("malformed", "k", '{"k":tru}', 0),
+            ("after a skipped object", "k", '{"a":{"k":false,"b":[1,{"k":true}]},"k":true}', 1), ("empty", "k", "", 0),
+        ]:
+            ck("T8 flag %s" % name, c.op("X %s %s" % (hx(key), hx(body))) == "FLAG %d" % want)
+
         # ---- A13: the record ----
         r = c.op("W %s cm3x9k2l40000abcd %s" % (ORIGIN, TOKEN))
         m = re.match(r"REC (\d+) ([0-9a-f]+)$", r)
@@ -505,11 +607,62 @@ def lint_checks(files):
        "skip_cert_common_name_check" not in glue and "crt_bundle_attach = NULL" not in glue)
     ck("TLS: the claim posts to the site's door", '"/api/orb/v1/claim"' in glue)
     ck("build: both claim files are in the component", '"net/orb_claim_core.c"' in cmake and '"net/orb_claim.c"' in cmake)
+
+    # ---- O4: the takeover's glue (o4-ownership-design §5.2-§5.4) ----
+    tk = re.search(r"static const char \*takeover\(const char \*word, int blen, const char \*ua\)\n\{([\s\S]*?)\n\}", glue)
+    tb = tk.group(1) if tk else ""
+    ck("O4 the glue has its takeover step", bool(tk))
+    ck("O4 CLAIM-CONFIRM is printed after the core agreed to ask, before the card",
+       re.search(r"if \(!ask\) return word;\s*ESP_LOGI\(TAG, \"CLAIM-CONFIRM\"\);\s*const orb_confirm_t a = orb_confirm_ask\(", tb) is not None)
+    ck("O4 the card is K1's physical-knob ask, with the words file's title and body",
+       re.search(r"orb_confirm_ask\(ORB_CLAIM_W_TAKEOVER_TITLE, ORB_CLAIM_W_TAKEOVER_BODY,\s*ORB_CONFIRM_WAIT_MS\)", tb) is not None)
+    ck("O4 only a YES goes on, and a no returns before the token is read",
+       re.search(r"orb_claim_core_answered\(&s_sm, a == ORB_CONFIRM_YES, now_us\(\)\)", tb) is not None and
+       re.search(r"if \(!go\) \{[^}]*return \"not-confirmed\";\s*\}", tb) is not None and
+       tb.find('return "not-confirmed"') < tb.find("load_bearer()") < tb.find("call_site(TAKEOVER_PATH"))
+    ck("O4 the bearer is wiped right after the takeover call, and when the read failed",
+       re.search(r"call_site\(TAKEOVER_PATH, s_bearer, blen, ua\);\s*wipe\(s_bearer, sizeof s_bearer\);", tb) is not None and
+       re.search(r"if \(!load_bearer\(\)\) \{\s*wipe\(s_bearer, sizeof s_bearer\);", tb) is not None)
+    ck("O4 the bearer goes only as Authorization, only from call_site",
+       glue.count('"Authorization"') == 1 and re.search(r'if \(bearer\) orb_https_set_header\(h, "Authorization", bearer\);', glue) is not None and
+       glue.count("call_site(TAKEOVER_PATH") == 1 and glue.count("call_site(CLAIM_PATH, NULL") == 1)
+    ck("O4 no log or print call names the bearer", not any(re.search(r"bearer", a, re.I) for a in logs))
+    ld = re.search(r"void orb_claim_load_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue)
+    lb = ld.group(1) if ld else ""
+    ck("O4 the token is read only for the origin being called",
+       re.search(r"orb_claim_rec_read\(rec, n, &l\) &&\s*strcmp\(l\.origin, s_origin\) == 0", lb) is not None and
+       re.search(r"if \(ok\) \{[^}]*memcpy\(s_bearer \+ 7, l\.token", lb) is not None and "wipe(&l, sizeof l)" in lb)
+    ck("O4 the read runs on the radio task", re.search(r"case NET_CMD_CLAIM_LOAD:\s*orb_claim_load_on_radio\(\);", net) is not None
+       and ".post_load = claim_post_load" in net)
+    ck("O4 the takeover posts to its own door", '#define TAKEOVER_PATH       "/api/orb/v1/takeover"' in files["main/net/orb_claim.c"])
+    rc = re.search(r"static void run_call\(void\)\n\{([\s\S]*?)\n\}", glue)
+    rb2 = rc.group(1) if rc else ""
+    ck("O4 the takeover is tried only after the claim said owned",
+       re.search(r'if \(word && !strcmp\(word, "owned"\)\) word = takeover\(word, blen, ua\);', rb2) is not None)
+    ck("O4 the reset is taken only from a committed record, and posted after the result line",
+       re.search(r'ESP_LOGI\(TAG, "CLAIM-OK %s", s_link->id\);\s*reset = s_sm\.reset;', rb2) is not None and
+       re.search(r"finish\(word\);\s*if \(reset\) \{[^}]*post_reset\(\);", rb2) is not None)
+    ck("O4 the setup boot is latched for the claim", "orb_claim_set_setup_boot(s_setup_boot);" in net)
+    ck("O4 the ask is given the stored record's origin and the setup boot",
+       "orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot)" in glue)
+    words = files["main/net/orb_claim_words.h"]
+    t = re.search(r'#define ORB_CLAIM_W_TAKEOVER_TITLE "([^"]*)"', words)
+    b = re.findall(r'"([^"]*)"', words.split("ORB_CLAIM_W_TAKEOVER_BODY", 1)[1]) if "ORB_CLAIM_W_TAKEOVER_BODY" in words else []
+    body = "".join(b)
+    ck("O4 the card's words fit K1's card (title <= 15, body <= 160, printable ASCII)",
+       bool(t) and 0 < len(t.group(1)) <= 15 and 0 < len(body) <= 160 and all(32 <= ord(ch) < 127 for ch in t.group(1) + body))
+    theme = code_only(files["main/art/orb_theme.c"])
+    ra = re.search(r"static void reset_all_job\(void \*arg\)\n\{([\s\S]*?)\n\}", theme)
+    rab = ra.group(1) if ra else ""
+    ck("O4 the reset deletes each file without posting a clear, then clears each app inline",
+       "orb_theme_delete(ent[i].id, NULL, NULL)" in rab and "clear_job(&r);" in rab and "orb_jobs_post" not in rab)
+    ck("O4 the reset is one job", re.search(r"esp_err_t orb_theme_post_reset_all\(void\)\s*\{\s*return orb_jobs_post\(reset_all_job, NULL, 0\);", theme) is not None)
     return fails
 
 
 SOURCES = ["main/net/orb_claim.c", "main/net/orb_net.c", "main/Kconfig", "sdkconfig.defaults",
-           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/net/orb_https.c"]
+           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/net/orb_https.c",
+           "main/net/orb_claim_words.h", "main/art/orb_theme.c"]
 
 # (name, file, old, new): each must turn the suite red.
 MUTANTS = [
@@ -525,7 +678,7 @@ MUTANTS = [
     ("an origin of 64 bytes", CORE, "len > ORB_CLAIM_ORIGIN_MAX", "len > ORB_CLAIM_ORIGIN_MAX + 1"),
     ("uppercase code accepted", CORE, "(s[i] >= 'a' && s[i] <= 'f')", "(s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')"),
     ("a different code while CALLING replaces it", CORE,
-     '    if (sm->state == ORB_CLAIM_CALLING) return "CLAIM-NAK busy";\n', ""),
+     '    if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING) return "CLAIM-NAK busy";\n', ""),
     ("the re-push is refused", CORE, '    if (same) return "CLAIM-ACK";', '    if (same && sm->state == ORB_CLAIM_IDLE) return "CLAIM-ACK";'),
     ("a held code never expires", CORE, "now_us - sm->held_us < ORB_CLAIM_HELD_US) return false;",
      "true) return false;"),
@@ -562,6 +715,29 @@ MUTANTS = [
      "    if (false) {          /* O1: a hand, never an injection */"),
     ("the setup reboot ignores the claim", "main/net/orb_net.c", "        if (orb_claim_busy()) {", "        if (false) {"),
     ("CLAIM-OK before the commit", "main/net/orb_claim.c", "if (got && s_store_rc == ESP_OK) {", "if (got) {"),
+    # O4: the takeover
+    ("the ask ignores the record's origin", CORE, "    if (!linked_origin || !linked_origin[0] || strcmp(linked_origin, sm->origin) != 0) return false;\n", ""),
+    ("the ask in a setup boot", CORE, "sm->takeover || setup_boot) return false;", "sm->takeover) return false;"),
+    ("the ask without the site's offer", CORE, "if (sm->state != ORB_CLAIM_CALLING || !sm->offered ||", "if (sm->state != ORB_CLAIM_CALLING ||"),
+    ("a no goes on", CORE, "if (sm->state != ORB_CLAIM_ASKING || !yes) return false;", "if (sm->state != ORB_CLAIM_ASKING) return false;"),
+    ("the takeover keeps the claim's clock", CORE, "    sm->call_us = now_us;                      /* the takeover call's own 90 s */\n", ""),
+    ("ASKING takes a new code", CORE, "if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING) return \"CLAIM-NAK busy\";",
+     "if (sm->state == ORB_CLAIM_CALLING) return \"CLAIM-NAK busy\";"),
+    ("the takeover's 401 read as server", CORE, '    if (sm->takeover && status == 401) return "owned";\n', ""),
+    ("an offer during the takeover", CORE, "if (status == 409 && !sm->takeover && !strcmp(w, \"owned\") && !over)", "if (status == 409 && !strcmp(w, \"owned\") && !over)"),
+    ("the flag takes any value", CORE, "            found = r == ORB_JSON_TRUE;", "            found = true;"),
+    ("the flag takes the last of two", CORE, "            if (found) return false;            /* twice: refused, never \"the last one wins\" */\n", ""),
+    ("the reset never read", CORE, '        sm->reset = orb_claim_core_flag(body, len, "resetContent");   /* O4 §5.3 */\n', ""),
+    ("finish keeps the takeover", CORE, "    sm->offered = sm->takeover = sm->reset = false;\n", ""),
+    ("the takeover call without the press", "main/net/orb_claim.c", "    if (!go) {", "    if (false) {"),
+    ("the bearer logged", "main/net/orb_claim.c", 'ESP_LOGW(TAG, "takeover: the link record could not be read");',
+     'ESP_LOGW(TAG, "takeover: the link record could not be read %s", s_bearer);'),
+    ("the token read for any origin", "main/net/orb_claim.c", " &&\n             strcmp(l.origin, s_origin) == 0;", ";"),
+    ("the reset before the record", "main/net/orb_claim.c", "            reset = s_sm.reset;\n", ""),
+    ("the setup boot never latched", "main/net/orb_net.c", "        orb_claim_set_setup_boot(s_setup_boot);   /* O4: no takeover card without a menu */\n", ""),
+    ("the bearer kept after the call", "main/net/orb_claim.c", "    const char *w = call_site(TAKEOVER_PATH, s_bearer, blen, ua);\n    wipe(s_bearer, sizeof s_bearer);",
+     "    const char *w = call_site(TAKEOVER_PATH, s_bearer, blen, ua);"),
+    ("the reset posts a clear per file", "main/art/orb_theme.c", "orb_theme_delete(ent[i].id, NULL, NULL)", "orb_theme_delete(ent[i].id, NULL, &(bool){false})"),
 ]
 
 

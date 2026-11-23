@@ -570,6 +570,11 @@ void orb_theme_upload_unpark(void);
  *  lands. */
 esp_err_t orb_theme_delete(const char *id, const char *next, bool *deactivating);
 
+/** O4: an orb that changed owner removes every theme — each card file, then each app's
+ *  stored theme and choice — in one jobs-worker job, so the previous owner's private designs
+ *  don't leave with it. ESP_ERR_INVALID_STATE while another job is outstanding (try again). */
+esp_err_t orb_theme_post_reset_all(void);
+
 /** Deactivate the worn theme without touching any card file: erase the active
  *  slot's header and reboot onto the base face. The dial menu's "wear nothing"
  *  press. Refuses with ESP_ERR_INVALID_STATE if no theme is currently worn. */

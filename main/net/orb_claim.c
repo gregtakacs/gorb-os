@@ -23,6 +23,8 @@
 #include "nvs.h"
 
 #include "orb_claim_core.h"
+#include "orb_claim_words.h"  /* O4: the takeover card's words */
+#include "orb_confirm.h"      /* O4: K1's knob card asks the takeover on the glass */
 #include "orb_https.h"
 #include "orb_jobs.h"
 #include "orb_theme.h"       /* FLASHING: the store door's own park (orb_theme_upload_park) */
@@ -40,6 +42,7 @@ static const char *TAG = "orb_site";   /* the tag the site's fake orb prints the
 #define CLAIM_NVS_NAMESPACE "orb.site"
 #define CLAIM_NVS_KEY       "link"
 #define CLAIM_PATH          "/api/orb/v1/claim"
+#define TAKEOVER_PATH       "/api/orb/v1/takeover"   /* O4 §3.2: the bearer goes here alone */
 #define CLAIM_TIMEOUT_MS    10000
 #define CLAIM_STACK         8192       /* mbedTLS handshake + cert verify; PSRAM (appnet's) */
 #define CLAIM_PRIO          2          /* appnet's: below the radio, the jobs worker and lvgl */
@@ -56,6 +59,8 @@ static StaticSemaphore_t   s_store_buf;
 static TaskHandle_t        s_task;
 static volatile esp_err_t  s_store_rc;
 static volatile bool       s_first_boot;
+static volatile bool       s_setup_boot;     /* O4: no menu runs to paint a takeover card */
+static volatile bool       s_load_ok;        /* O4: load_on_radio found this origin's token */
 static portMUX_TYPE        s_win_mux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t             s_usb_until_us;
 
@@ -68,6 +73,8 @@ EXT_RAM_BSS_ATTR static char     s_held[ORB_CLAIM_CODE_LEN + 1];
 EXT_RAM_BSS_ATTR static char     s_origin[ORB_CLAIM_ORIGIN_MAX + 1];
 EXT_RAM_BSS_ATTR static char     s_body[ORB_CLAIM_BODY_MAX];
 EXT_RAM_BSS_ATTR static char     s_resp[ORB_CLAIM_RESP_MAX];
+/* O4: "Bearer <token>" for the one takeover call, wiped as soon as it was sent. */
+EXT_RAM_BSS_ATTR static char     s_bearer[sizeof "Bearer " + ORB_CLAIM_TOKEN_LEN];
 static size_t                    s_resp_n;
 static bool                      s_resp_over;
 /* The page's words: the stored link's origin (never its token), and the last result. */
@@ -117,6 +124,31 @@ void orb_claim_store_on_radio(void)
     }
     wipe(rec, sizeof rec);
     s_store_rc = e;
+    if (s_store_sem) xSemaphoreGive(s_store_sem);
+}
+
+/* O4 §5.2: the record's token for the takeover call, read here on the radio task's internal
+ * stack and copied out only when its origin is the one this claim calls (§14.7: a token is
+ * never sent to another server). */
+void orb_claim_load_on_radio(void)
+{
+    nvs_handle_t h;
+    uint8_t rec[ORB_CLAIM_REC_MAX];
+    size_t n = sizeof rec;
+    orb_claim_link_t l;
+    bool ok = false;
+    if (nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        ok = nvs_get_blob(h, CLAIM_NVS_KEY, rec, &n) == ESP_OK && orb_claim_rec_read(rec, n, &l) &&
+             strcmp(l.origin, s_origin) == 0;
+        nvs_close(h);
+    }
+    if (ok) {                                  /* copied, never formatted: no print call names it */
+        memcpy(s_bearer, "Bearer ", 7);
+        memcpy(s_bearer + 7, l.token, ORB_CLAIM_TOKEN_LEN + 1);
+    }
+    wipe(&l, sizeof l);
+    wipe(rec, sizeof rec);
+    s_load_ok = ok;
     if (s_store_sem) xSemaphoreGive(s_store_sem);
 }
 
@@ -172,18 +204,14 @@ static void finish(const char *word)
     if (s_hooks.post_done) s_hooks.post_done();
 }
 
-static void run_call(void)
+/* One call to `path`, every retry the core allows: NULL on a 200 that passed (s_link
+ * filled), else the CLAIM-FAIL word. O4: with `bearer` (the takeover), the orb's own token
+ * goes as Authorization and nowhere else; the header is the client's copy, freed with it. */
+static const char *call_site(const char *path, const char *bearer, int blen, const char *ua)
 {
-    const char *ver = esp_app_get_description()->version;
-    uint8_t mac[6] = { 0 };
-    const bool have_mac = esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK;
-    const int blen = have_mac ? orb_claim_core_body(s_body, sizeof s_body, s_held, mac, ver) : -1;
-    const char *word = blen < 0 ? "orb-error" : NULL;
-    bool ok = false;
-    char ua[64];
-    snprintf(ua, sizeof ua, "gorb-os/%s (claim)", ver);
-    ESP_LOGI(TAG, "claim call: POST %s%s", s_origin, CLAIM_PATH);
-    while (!word && !ok) {
+    const char *word = NULL;
+    ESP_LOGI(TAG, "claim call: POST %s%s", s_origin, path);
+    for (;;) {
         int tr = ORB_CLAIM_T_STATUS, status = 0;
         uint32_t ra = 0, retry = 0;
         s_resp_n = 0;
@@ -193,9 +221,10 @@ static void run_call(void)
             tr = ORB_CLAIM_T_NOMEM;
         } else {
             orb_https_set_header(h, "Content-Type", "application/json");
+            if (bearer) orb_https_set_header(h, "Authorization", bearer);
             orb_https_result_t r;
             memset(&r, 0, sizeof r);
-            const esp_err_t e = orb_https_request(h, ORB_HTTPS_POST, CLAIM_PATH, s_body, (size_t)blen,
+            const esp_err_t e = orb_https_request(h, ORB_HTTPS_POST, path, s_body, (size_t)blen,
                                                   sink, NULL, &r);
             status = r.status;
             ra = r.retry_after_s;
@@ -209,15 +238,96 @@ static void run_call(void)
                                     s_link, &retry);
         xSemaphoreGive(s_mu);
         wipe(s_resp, sizeof s_resp);
-        if (word) break;
-        if (retry) {
-            ESP_LOGI(TAG, "claim call: trying again in %u ms", (unsigned)retry);
-            vTaskDelay(pdMS_TO_TICKS(retry));
-            continue;
-        }
-        ok = true;
+        if (word) return word;
+        if (!retry) return NULL;
+        ESP_LOGI(TAG, "claim call: trying again in %u ms", (unsigned)retry);
+        vTaskDelay(pdMS_TO_TICKS(retry));
     }
-    if (ok) {
+}
+
+/* O4 §5.2: the stored record's token as "Bearer <token>", read on the radio task (a flash
+ * read from this task's PSRAM stack would assert) and only when the record names the origin
+ * this claim calls. False when there is none to send. */
+static bool load_bearer(void)
+{
+    s_load_ok = false;
+    (void)xSemaphoreTake(s_store_sem, 0);
+    const bool got = s_hooks.post_load && s_hooks.post_load() &&
+                     xSemaphoreTake(s_store_sem, pdMS_TO_TICKS(CLAIM_STORE_WAIT_MS)) == pdTRUE;
+    return got && s_load_ok;
+}
+
+/* O4 §5.1-§5.2: the site offered a takeover of an orb another account owns. Ask on the glass
+ * (K1's card: only the encoder answers, never an injected event) and, on a press, make the
+ * takeover call with the orb's own token. Answers the claim's word as run_call goes on. */
+static const char *takeover(const char *word, int blen, const char *ua)
+{
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool ask = orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot);
+    xSemaphoreGive(s_mu);
+    if (!ask) return word;
+    ESP_LOGI(TAG, "CLAIM-CONFIRM");
+    const orb_confirm_t a = orb_confirm_ask(ORB_CLAIM_W_TAKEOVER_TITLE, ORB_CLAIM_W_TAKEOVER_BODY,
+                                            ORB_CONFIRM_WAIT_MS);
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool go = orb_claim_core_answered(&s_sm, a == ORB_CONFIRM_YES, now_us());
+    xSemaphoreGive(s_mu);
+    if (!go) {
+        ESP_LOGI(TAG, "takeover: not confirmed on the glass (%s)",
+                 a == ORB_CONFIRM_NO ? "turned" : a == ORB_CONFIRM_TIMEOUT ? "no answer" : "the glass was busy");
+        return "not-confirmed";
+    }
+    if (!load_bearer()) {
+        wipe(s_bearer, sizeof s_bearer);
+        ESP_LOGW(TAG, "takeover: the link record could not be read");
+        return "orb-error";
+    }
+    const char *w = call_site(TAKEOVER_PATH, s_bearer, blen, ua);
+    wipe(s_bearer, sizeof s_bearer);
+    return w;
+}
+
+static void reset_retry_cb(void *arg);
+static esp_timer_handle_t s_reset_timer;
+static int s_reset_tries;
+
+/* O4 §5.3: the answer said resetContent — every theme goes, on the jobs worker. A busy worker
+ * is tried again every 5 s for a minute. */
+static void post_reset(void)
+{
+    if (orb_theme_post_reset_all() == ESP_OK) {
+        ESP_LOGI(TAG, "reset content: the themes are being removed (the orb has a new owner)");
+        return;
+    }
+    if (!s_reset_timer) {
+        const esp_timer_create_args_t a = { .callback = reset_retry_cb, .name = "orbreset" };
+        if (esp_timer_create(&a, &s_reset_timer) != ESP_OK) s_reset_timer = NULL;
+    }
+    if (s_reset_timer && s_reset_tries++ < 12) {
+        esp_timer_start_once(s_reset_timer, 5 * 1000000ULL);
+        return;
+    }
+    ESP_LOGE(TAG, "reset content: the jobs worker stayed busy; the themes were NOT removed");
+}
+
+static void reset_retry_cb(void *arg)
+{
+    (void)arg;
+    post_reset();
+}
+
+static void run_call(void)
+{
+    const char *ver = esp_app_get_description()->version;
+    uint8_t mac[6] = { 0 };
+    const bool have_mac = esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK;
+    const int blen = have_mac ? orb_claim_core_body(s_body, sizeof s_body, s_held, mac, ver) : -1;
+    char ua[64];
+    snprintf(ua, sizeof ua, "gorb-os/%s (claim)", ver);
+    const char *word = blen < 0 ? "orb-error" : call_site(CLAIM_PATH, NULL, blen, ua);
+    if (word && !strcmp(word, "owned")) word = takeover(word, blen, ua);
+    bool reset = false;
+    if (!word) {
         /* The record goes down on the radio task, and CLAIM-OK waits for its commit: the
          * page reads CLAIM-OK as "the token is stored" (o2 §2.4). */
         s_store_rc = ESP_FAIL;
@@ -227,6 +337,7 @@ static void run_call(void)
         if (got && s_store_rc == ESP_OK) {
             snprintf(s_linked_origin, sizeof s_linked_origin, "%s", s_link->origin);
             ESP_LOGI(TAG, "CLAIM-OK %s", s_link->id);
+            reset = s_sm.reset;
         } else {
             ESP_LOGW(TAG, "claim: the site answered, but the link could not be saved (%s)",
                      esp_err_to_name(got ? s_store_rc : ESP_ERR_TIMEOUT));
@@ -237,6 +348,10 @@ static void run_call(void)
         ESP_LOGI(TAG, "CLAIM-FAIL %s", word);
     }
     finish(word);
+    if (reset) {
+        s_reset_tries = 0;
+        post_reset();
+    }
 }
 
 static void claim_task(void *arg)
@@ -305,6 +420,8 @@ int orb_claim_usb_window_left_s(void)
 }
 
 void orb_claim_set_first_boot(bool first_boot) { s_first_boot = first_boot; }
+
+void orb_claim_set_setup_boot(bool setup_boot) { s_setup_boot = setup_boot; }
 
 /* ---- the verbs ------------------------------------------------------------------------- */
 
@@ -418,6 +535,8 @@ void orb_claim_flashing(bool setup_boot) { (void)setup_boot; }
 void orb_claim_on_lease(void) {}
 bool orb_claim_busy(void) { return false; }
 void orb_claim_store_on_radio(void) {}
+void orb_claim_load_on_radio(void) {}
+void orb_claim_set_setup_boot(bool setup_boot) { (void)setup_boot; }
 void orb_claim_usb_window(bool open) { (void)open; }
 int  orb_claim_usb_window_left_s(void) { return 0; }
 void orb_claim_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }

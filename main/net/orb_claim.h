@@ -16,6 +16,7 @@
 typedef struct {
     bool (*leased)(void);          /* the station holds a lease right now              */
     bool (*post_store)(void);      /* run orb_claim_store_on_radio() on the radio task  */
+    bool (*post_load)(void);       /* O4: run orb_claim_load_on_radio() on the radio task */
     void (*post_done)(void);       /* a claim ended (its line printed): NET_CMD_CLAIM_DONE */
 } orb_claim_hooks_t;
 
@@ -24,6 +25,9 @@ void orb_claim_init(const orb_claim_hooks_t *hooks);
 
 /** The first-boot half of the window (§2): a setup boot with no stored credentials. */
 void orb_claim_set_first_boot(bool first_boot);
+
+/** O4: this boot is a setup boot (first or recovery): no menu runs, so no takeover card. */
+void orb_claim_set_setup_boot(bool setup_boot);
 
 /** CLAIM's operand (radio task). Prints CLAIM-ACK or CLAIM-NAK <word>. */
 void orb_claim_serial(const char *operand);
@@ -39,6 +43,10 @@ bool orb_claim_busy(void);
 
 /** The record write the claim task asked for (radio task: internal stack, flash ok). */
 void orb_claim_store_on_radio(void);
+
+/** O4: the record read the takeover asked for (radio task), its token kept only for the
+ *  origin being called. */
+void orb_claim_load_on_radio(void);
 
 /** SET UP OVER USB (LVGL task): open for ORB_CLAIM_USB_WINDOW_US, or close. */
 #define ORB_CLAIM_USB_WINDOW_US (5LL * 60 * 1000000)

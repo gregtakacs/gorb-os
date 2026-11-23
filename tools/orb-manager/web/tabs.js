@@ -2101,7 +2101,7 @@ $("#mn-resetbtn").onclick = async () => {
   $("#rt-firmware").checked = false;
   $("#rt-word").value = "";
   $("#rt-state").textContent = "";
-  $("#rt-cancel").textContent = "Cancel";       // a settled reset left it reading Close
+  $("#rt-cancel").textContent = W("hub.page.cancel");       // a settled reset left it reading Close
   $("#rt-choices").hidden = false;
   $("#rt-settings").checked = true;
   $("#rt-settings").disabled = false;
@@ -2322,17 +2322,14 @@ function rtGone(gen, state, since) {
     } catch (e) { up = false; }
     if (gen !== rtGen) return;
     if (!up) {
-      state.textContent = "Done: the orb erased its settings and restarted as its own setup " +
-        "hotspot, so it has left this network. Set it up again from its hotspot or over the cable.";
-      $("#rt-cancel").textContent = "Close";
+      state.textContent = W("hub.reset.done-the-orb-erased-its-settings-and");
+      $("#rt-cancel").textContent = W("hub.page.close");
       pullFound();
       return;
     }
     if (Date.now() - since >= RT_GONE_MS) {
-      state.textContent = "The orb said it would erase, but it still answers on this network " +
-        "after " + Math.round(RT_GONE_MS / 1000) + " s. Look at its glass: if it shows the setup " +
-        "code, the reset is done.";
-      $("#rt-cancel").textContent = "Close";
+      state.textContent = W("hub.reset.the-orb-said-it-would-erase-but-it", { s: Math.round(RT_GONE_MS / 1000) });
+      $("#rt-cancel").textContent = W("hub.page.close");
       return;
     }
     rtGone(gen, state, since);
@@ -2465,8 +2462,7 @@ function pairRenderList(rows, own) {
     } else if (c.name && sameName.get((c.kind || "") + "\u0000" + c.name) > 1) {
       const dup = document.createElement("span");
       dup.className = "hint";
-      dup.textContent = " \u00b7 another caller has this name: if this is an earlier pairing of the same " +
-        "device, Remove it";
+      dup.textContent = " \u00b7 " + W("hub.pair.another-caller-has-this-name-if-this");
       li.appendChild(dup);
     }
     const off = document.createElement("button");

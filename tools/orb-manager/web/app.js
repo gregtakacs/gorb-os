@@ -120,8 +120,7 @@ function hubTokenStale() {
   d.id = "hub-stale";
   d.className = "row pairbar";
   d.setAttribute("role", "alert");
-  d.textContent = "Orb Manager restarted since this page loaded, and this page could not pick up " +
-    "its new launch: reload the page.";
+  d.textContent = W("hub.page.orb-manager-restarted-since-this-page");
   document.body.insertBefore(d, document.body.firstChild);
 }
 
@@ -667,8 +666,7 @@ $("#ff-go").onclick = async () => {
       // the orb cannot gate it; the hub asks the orb first and says the same sentence. An
       // orb that does not answer (hung, no Wi-Fi) is exactly what the cable is for: go on.
       if (await ffGlassBusy()) {
-        throw new Error("Nothing was flashed, and nothing changed on the orb: another question " +
-          "is on the orb's glass (a reset or pairing card). Answer it with the knob, then press again.");
+        throw new Error(W("hub.flash.nothing-was-flashed-and-nothing-changed"));
       }
       // The cable hands off to the progress panel and then the join dialog, so the
       // modal steps out of the way before either appears.
@@ -1849,7 +1847,7 @@ async function joinPair(ip) {
       if (r.ok) return "";
     } catch (e) { /* the pair below is the answer */ }
   }
-  if (!provPort) return "the cable is no longer connected";
+  if (!provPort) return W("hub.join.the-cable-is-no-longer-connected");
   try {
     const r = await hubFetch("/api/orb/pair", {
       method: "POST", headers: { "Content-Type": "application/json" },

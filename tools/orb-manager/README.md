@@ -165,10 +165,18 @@ relays the page's own `fetch()` calls to the device's app route with exactly fou
 headers. The gate is the device's answer — the `page` key of its
 `GET /api/v1/apps/settings?id=<app>` row, the same read the orb's own settings screen draws
 its Open button from — so nothing here is per-app: an app is hostable when its board says
-so (`pageproxy.go`, `pageproxy_test.go`). The document keeps the device's sandbox CSP with
-one edit, `frame-ancestors 'self'`, because it is this page that frames it; the hub's rewrite
-of the generated `orb-page.js` points its two API holes at `/pageapi/` and swaps the boot
-token for the launch's own. `GET /api/editor/origin` answers `hosted` beside the origin and
+so (`pageproxy.go`, `pageproxy_test.go`). The document keeps the device's sandbox CSP and
+fetch floor with one edit, the editor's own `frame-ancestors` (the hub page on the control
+port), because it is that page that frames it; the hub's rewrite of the generated
+`orb-page.js` points its two API holes at `/pageapi/` and swaps the boot token for the
+launch's own. A sandboxed document is opaque-origin, so Chromium sends its loads as
+`Sec-Fetch-Site: cross-site` with no Referer: the pane's `?et=` entry redirects into
+`/apps/<orb-ip>/<app>/<credential>/`, the way the orb's own page lives under its session, so
+every relative member load carries its proof in the path, and `/pageapi/` answers the CORS
+preflight the page's relay calls cost (`Origin: null`, GET or POST, the page's own three
+headers, nothing else). Relayed answers stream, bounded by idleness rather than a total
+budget, so a gallery original of any size the orb serves arrives whole or visibly fails.
+`pagelive_test.go` proves the whole path in a headless Chromium. `GET /api/editor/origin` answers `hosted` beside the origin and
 token when the call names an `ip`, and that is the whole control-side change.
 
 Since page-auth (docs/specs/page-auth-design.md §3.6) only a signed, paired caller opens a

@@ -115,6 +115,66 @@ the page and both cards is in `main/net/orb_claim_words.h`.
 
 Plus the end-to-end proof against the real site (orb-os-net WL §4; the lead's evidence).
 
-## 7. Bench (greg's spare orb, test.theorb.studio)
+## 7. As built
 
-(filled in with the build)
+| Part | Where |
+|---|---|
+| Every decision (bodies, judgements, pace, card, glass text) | `main/net/orb_link_core.c` / `.h`, pure C |
+| The hand-over to O1's machine | `orb_claim_core_take` (`main/net/orb_claim_core.c`) |
+| The glue: the run on the `orbclaim` task, one `attempt()` shared with the claim, the page's readers | `main/net/orb_claim.c` (`link_run`, `orb_claim_link_*`) |
+| O4's card worded for this road | `takeover()` in `orb_claim.c`, `ORB_LINK_W_TAKEOVER_BODY` |
+| The page | `main/menu/menu_view.c` `PG_LINK` (`rows_link` … `leave_link`, `link_qr_on`, the service tick) |
+| Words | `main/net/orb_claim_words.h` (`ORB_LINK_W_*`) |
+| The default site | `main/Kconfig` `ORB_LINK_DEFAULT_ORIGIN` |
+| Tests | `tools/host_link_test.py` (51 mutants killed); `host_claim_test.py` (52) and `host_menu_test.py` (147) grew the takeover body and the page |
+
+Deviations from §3–§5, each the closest thing to the intent:
+
+1. The poll holds the carousel and the idle app off the glass (`input_router_page_activity`, the
+   phone page's hold) so the code stays up for its 10 minutes; the dim never comes meanwhile.
+2. A press while a cable claim is held or in flight answers `the site is busy` (one claim machine).
+3. Every ending of the core (a start or poll word) leaves it IDLE with every code wiped; the glue's
+   `link_end` only records the word.
+
+**Measured** (`xtensa-esp32s3-elf-size`, clean builds of 9706b25d and this branch, sdkconfig.defaults,
+Layout E): `.flash.text` +8,984 B, `.flash.rodata` +1,824 B (≈ +10.8 KB of image); DIRAM `.data`
++16 B, `.bss` +184 B; PSRAM `.bss` +1,352 B (the link machine, its body and card buffers). The padded
+`gorb-os.bin` stays 0x2A0000 = 2,752,512 B in the 0x380000 slot: **917,504 B (25 %) free**, unchanged.
+
+**Proof without hardware** (the lead's `drive_wl.py`, not in this repo): orb-os-net `wifi-link` 0ea64e0
+against a throwaway Postgres behind a TLS terminator with a test CA (`ORB_DEVICE_HOST=orbs.test:8443`),
+the orb played by this branch's two cores compiled on the host with Python as the transport, the clock
+and the knob — **53 checks, 0 failed**: the whole road (press, code + QR to the main site's `/link`,
+confirm, poll, card, CLAIM-OK, the record, O3's session 200, the `claimed/wifi` event, the mail);
+replay (`invalid_grant`, `code_used`, `claim_used`); a link's setup code refused for another hardware
+id and left unspent; a code entered by an attacker reaching the glass as a card naming the attacker,
+turned away with nothing claimed; deny → `declined`; expiry on both sides; `slow_down` growing the
+interval; start and guessing throttles; an owned orb moved only by O4's card and its token
+(`taken_over/wifi`, reset, both mails, the old token 401), and refused as `owned` without a record;
+an orb already in the account re-linked with a new token; no route, another CA and another host name
+(`no-internet` after one retry, `tls`); the main host 404 on the orb's door; `/link` signed out → login.
+
+## 8. Bench (greg's spare orb, test.theorb.studio)
+
+The beta has no device host, so the bench build sets `CONFIG_ORB_LINK_DEFAULT_ORIGIN="https://test.theorb.studio"`
+in its own sdkconfig (or uses an orb that already holds a record for it). Console:
+`tools/capf.py <secs> <log> --no-reset`. Each step names what only the hardware shows.
+
+1. **The whole road on an orb set up by Orb Manager** (no record: `site link: not linked` at boot).
+   Settings → LINK TO ACCOUNT reads `not linked - links to test.theorb.studio`. Press: `getting a
+   code...`, then the code is the title, the QR and `test.theorb.studio/link   id <tail>` under it.
+   Scan it with a phone signed in as A, check the page names the orb and the tail, press *Yes, link it*.
+   Within an interval the glass shows **Link this orb?** *To @<A> on test.theorb.studio…*; press. The
+   console: `link: confirmed on the site by @<A>`, `claim call: …/claim`, `CLAIM-OK <id>`, then
+   `studio mode: on`. Shows: the QR scans off the round glass, the TLS handshakes from the claim task in
+   the dial's memory (read the `… B in … ms` lines), the card over the menu.
+2. **Nothing leaks.** `curl -s "http://<ip>/api/v1/status?full=1" | grep -c -E "orbd\.|[B-Z]{4}-[B-Z]{4}"` → 0;
+   the console shows no user code.
+3. **Not by an injection.** On the page, `curl "http://<ip>/api/v1/screen?push=1"`: no code; with a code up, the same request stops it.
+4. **A turn refuses.** Start again, confirm on the site as B, turn the knob on the card: `link: not confirmed`, the row
+   `not confirmed on the orb`, `/me/orbs` for B unchanged.
+5. **The QR rests.** Leave a code up 2 minutes: the QR gives way to `code XXXX-XXXX - turn to show it`; turn back to the row: it returns.
+6. **Leaving stops it.** With a code up, long-press out of the page: the code dies (the site's page stays *waiting*, then expires).
+7. **Owned by another account.** With the orb A's (step 1), link it as B and press both cards (**Link this orb?**, then **Move
+   this orb?** naming @B): `CLAIM-OK`, the themes removed, A mailed.
+8. **No Wi-Fi.** Forget the network (or power the AP off) and press: `not on Wi-Fi: join a network first`, nothing sent.

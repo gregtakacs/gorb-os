@@ -554,6 +554,13 @@ and the editor the hub serves is the hub's own copy.
 - **Autosave is gone.** The ruling that an unexported upload is lost on reload (§7 K2) applies
   to the whole session: a reload starts from the preset, a saved design, or a theme.
   Calibration stays per browser (§0.1 ruling 2).
+  **Autosave returns as a journal in the library, 2026-11-22, owner.** The principle above stands
+  (nothing depends on browser storage), and its "autosave is gone" line is lifted: `theme@1/session`
+  keeps a journal of the undo steps made since an entry's last explicit save, anchored to that save,
+  in the library's store (the hub's disk or the site's design store), never in the browser, never an
+  entry or a version (one journal per entry, one unsaved slot per app); a reload replays it on top of
+  the save. Designed in `docs/specs/clock-bench-phase1-design.md` §3.6 (steps P1-8a to P1-8c); not
+  built yet.
 - **The shelf keeps what was sent.** A theme the hub stores on an orb (Send from an editor,
   Import a theme) is written to the shelf, filed by its app and its baked name: a theme
   under a name the shelf already holds for that app replaces that file, so the shelf holds

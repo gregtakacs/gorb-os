@@ -361,7 +361,7 @@ func TestTheRunSaysItsPlanFirst(t *testing.T) {
 	// them so its one restart boots the app already wearing its face (owner, 2026-11-09)
 	planIDs := func(chooses bool, seeded map[string]bool) string {
 		var out []string
-		for _, p := range installPlan(&Library{}, []string{"clock"}, true, chooses, false, nil, seeded) {
+		for _, p := range installPlan(&Library{}, []string{"clock"}, true, chooses, false, nil, seeded, nil) {
 			out = append(out, p.ID)
 		}
 		return strings.Join(out, " ")
@@ -1055,13 +1055,17 @@ func TestANewAppsSeedFollowsItsInstall(t *testing.T) {
 	}
 }
 
-// TestAnUpdateBringsTheNewDefaultTheme is Gold bench F31 (owner, 2026-11-23): weather
-// v1.9.0 went on over a card holding weather's older Silver, and Gold kept wearing Silver —
-// the seed stood down because the card held "a theme for weather". An update now asks the
-// card for the shelf's default by ID: absent, the run uploads it with no keep (the store
-// chooses it, so the orb wears it); present, even unworn, the owner's choice stands. A first
-// landing over a card holding the app's own theme still leaves it. The fake is the board's
-// own record of every call, on both firmware postures.
+// TestAnUpdateBringsTheNewDefaultTheme is Gold bench F31 as the owner ruled it (B5,
+// 2026-11-23: "new default on the card, keep the owner's choice"): weather v1.9.0 went on
+// over a card holding weather's older Silver and Scope never reached the card. An update now
+// asks the card for the shelf's default by ID: absent while the card carries another theme
+// of the app's (the owner's choice, or a default the owner deleted), the run files it with
+// keep, so it is on the card and the app keeps wearing the owner's theme; present, even
+// unworn, nothing is sent. A card with no theme of the app's holds no choice to keep, and the
+// default is sent to be worn, on an update as on a first landing; a first landing over the
+// app's own theme leaves the card alone. Below the weather's floor (v1.9.0) the run refuses before anything
+// reaches the card. The fake is the board's own record of every call and of what each app
+// wears, with the firmware's keep rule (filed, stored only when the app already wears it).
 func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 	op, ow, og, oh := installPoll, installRebootWait, cycleQuietGrace, installHard
 	tp, tb := themeStorePoll, themeStoreBudget
@@ -1083,21 +1087,34 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 	if err != nil {
 		t.Skipf("no shipped weather app: %v", err)
 	}
-	silver := `{"name":"Silver","app":"weather","id":"weather-silver","ok":true,"chosen":true,"stored":true}`
-	scopeIdle := `{"name":"Scope","app":"weather","id":"` + sc.ID + `","ok":true,"chosen":false,"stored":false}`
+	type row struct{ name, id string }
+	silver := row{"Silver", "weather-silver"}
+	scopeRow := row{"Scope", sc.ID}
 	for _, c := range []struct {
 		what      string
 		fw        string
 		installed bool
-		card      []string
-		want      bool // the run uploads Scope
+		card      []row
+		worn      string // what weather wears before the run ("" nothing)
+		upload    string // "" none, "keep" filed without choosing, "wear" sent to be worn
+		wornAfter string
+		busy      bool // the keep upload's store lost to a busy worker
 	}{
-		{"an update over Silver (choosing firmware)", "v1.9.0+aaaaaaa", true, []string{silver}, true},
+		// a release's new default and a default the owner deleted look the same to the hub:
+		// the default is absent and the owner wears another theme of the app's
+		{"an update over the owner's Silver", "v1.9.0+aaaaaaa", true, []row{silver}, silver.id, "keep", silver.id, false},
+		{"an update over the owner's Silver, not worn this boot", "v1.9.0+aaaaaaa", true, []row{silver}, "", "keep", "", false},
+		// the file is on the card and the worker was busy: no store is pressed after it, as
+		// a store would choose the default
+		{"an update over Silver while the store worker is busy", "v1.9.0+aaaaaaa", true, []row{silver}, silver.id, "keep", silver.id, true},
+		// no theme of the app's on the card: no choice to keep, so the default is worn
+		{"an update on a card with no weather theme left", "v1.9.0+aaaaaaa", true, nil, "", "wear", sc.ID, false},
+		{"an update with Scope already on the card, unworn", "v1.9.0+aaaaaaa", true, []row{silver, scopeRow}, silver.id, "", silver.id, false},
+		{"a first landing on a card with no weather theme", "v1.9.0+aaaaaaa", false, nil, "", "wear", sc.ID, false},
+		{"a first landing over a weather theme", "v1.9.0+aaaaaaa", false, []row{silver}, silver.id, "", silver.id, false},
 		// below the weather's floor (v1.9.0, vendor-clear-panels) the storing posture no longer
 		// installs it: the hub refuses before anything reaches the card
-		{"an update over Silver (rebooting store)", "v1.5.9+aaaaaaa", true, []string{silver}, false},
-		{"an update with Scope already on the card", "v1.9.0+aaaaaaa", true, []string{silver, scopeIdle}, false},
-		{"a first landing over a weather theme", "v1.9.0+aaaaaaa", false, []string{silver}, false},
+		{"an update over Silver (rebooting store)", "v1.5.9+aaaaaaa", true, []row{silver}, silver.id, "", silver.id, false},
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "weather.orbapp"), app, 0o644); err != nil {
@@ -1107,9 +1124,10 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 			t.Fatal(err)
 		}
 		var mu sync.Mutex
-		var uploads []string
+		var uploads, stores []string
 		landed := c.installed
-		card := append([]string(nil), c.card...)
+		card := append([]row(nil), c.card...)
+		worn := c.worn
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -1118,7 +1136,11 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 			case r.URL.Path == "/api/v1/status":
 				w.Write([]byte(`{"state":"connected","ip":"127.0.0.1","fw":"` + c.fw + `"}`))
 			case r.URL.Path == "/api/v1/sd" && r.Method == http.MethodGet:
-				w.Write([]byte(fmt.Sprintf(`{"mounted":true,"card_count":%d,"themes":[%s]}`, len(card), strings.Join(card, ","))))
+				var rows []string
+				for _, t := range card {
+					rows = append(rows, fmt.Sprintf(`{"name":%q,"app":"weather","id":%q,"ok":true,"chosen":%t}`, t.name, t.id, t.id == worn))
+				}
+				w.Write([]byte(fmt.Sprintf(`{"mounted":true,"card_count":%d,"themes":[%s]}`, len(card), strings.Join(rows, ","))))
 			case r.URL.Path == "/api/v1/sd/theme":
 				b, _ := io.ReadAll(r.Body)
 				tc, err := orbnet.ContainerName(b)
@@ -1127,13 +1149,23 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 					return
 				}
 				uploads = append(uploads, tc.ID+"?"+r.URL.RawQuery)
-				chosen, stored := "true", "false"
-				if strings.HasPrefix(c.fw, "v1.5") {
-					chosen, stored = "false", "true"
+				card = append(card, row{"Scope", tc.ID})
+				if c.busy {
+					http.Error(w, `{"error":"store job refused: ESP_ERR_INVALID_STATE"}`, http.StatusServiceUnavailable)
+					return
 				}
-				card = []string{`{"name":"Silver","app":"weather","id":"weather-silver","ok":true}`,
-					`{"name":"Scope","app":"weather","id":"` + tc.ID + `","ok":true,"chosen":` + chosen + `,"stored":` + stored + `}`}
+				// the firmware's keep rule (OS v1.6.4): filed, and stored only when the app
+				// already wears that ID; without keep the store chooses it
+				if r.URL.Query().Get("keep") == "1" && worn != tc.ID {
+					w.Write([]byte(`{"state":"filed","id":"` + tc.ID + `"}`))
+					return
+				}
+				worn = tc.ID
 				w.Write([]byte(`{"state":"staged","id":"` + tc.ID + `","reboot":"none"}`))
+			case r.URL.Path == "/api/v1/sd/bundle":
+				stores = append(stores, r.URL.Query().Get("id"))
+				worn = r.URL.Query().Get("id")
+				w.Write([]byte(`{"state":"staged"}`))
 			case r.URL.Path == "/api/v1/sd/app":
 				io.Copy(io.Discard, r.Body)
 				w.Write([]byte(`{"state":"stored"}`))
@@ -1162,10 +1194,10 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 		err := s.installRun(context.Background(), "127.0.0.1", "weather", false, false,
 			func(st installStep) { steps = append(steps, st) })
 		srv.Close()
+		mu.Lock()
+		got, wornNow, pressed := append([]string(nil), uploads...), worn, append([]string(nil), stores...)
+		mu.Unlock()
 		if strings.HasPrefix(c.fw, "v1.5") {
-			mu.Lock()
-			got := append([]string(nil), uploads...)
-			mu.Unlock()
 			if err == nil || !strings.Contains(err.Error(), "weather needs firmware v1.9.0 or newer") || len(got) != 0 {
 				t.Errorf("%s: below the weather's floor the run ended %v after %v; want the floor's refusal and nothing sent", c.what, err, got)
 			}
@@ -1175,27 +1207,48 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 			t.Errorf("%s: the run refused: %v", c.what, err)
 			continue
 		}
-		mu.Lock()
-		got := append([]string(nil), uploads...)
-		mu.Unlock()
-		planned := false
+		var planned []string
 		for _, p := range steps[0].Plan {
-			planned = planned || p.ID == "theme-send:weather"
-		}
-		if c.want {
-			if len(got) != 1 || !strings.HasPrefix(got[0], sc.ID+"?") || strings.Contains(got[0], "keep=1") {
-				t.Errorf("%s: uploads %v, want weather's new default %s sent once, to be worn (no keep)", c.what, got, sc.ID)
+			if strings.HasSuffix(p.ID, ":weather") && strings.HasPrefix(p.ID, "theme-") {
+				planned = append(planned, p.ID)
 			}
-			if !planned {
+		}
+		filed, wore := false, false
+		for _, st := range steps {
+			filed = filed || (st.Step == "theme" && st.Action == "filed")
+			wore = wore || (st.Step == "theme" && (st.Action == "worn" || st.Action == "rebooting"))
+		}
+		switch c.upload {
+		case "keep":
+			if len(got) != 1 || !strings.HasPrefix(got[0], sc.ID+"?") || !strings.Contains(got[0], "keep=1") {
+				t.Errorf("%s: uploads %v, want weather's new default %s filed once with keep", c.what, got, sc.ID)
+			}
+			if !filed || wore {
+				t.Errorf("%s: the run said filed=%v worn=%v; want the default filed and never worn", c.what, filed, wore)
+			}
+			if len(planned) != 1 || planned[0] != "theme-send:weather" {
+				t.Errorf("%s: the plan listed %v; want the one copy row the run walks", c.what, planned)
+			}
+		case "wear":
+			if len(got) != 1 || !strings.HasPrefix(got[0], sc.ID+"?") || strings.Contains(got[0], "keep=1") {
+				t.Errorf("%s: uploads %v, want weather's default %s sent once, to be worn (no keep)", c.what, got, sc.ID)
+			}
+			if len(planned) == 0 {
 				t.Errorf("%s: the plan did not list the theme it then sent", c.what)
 			}
-		} else {
+		default:
 			if len(got) != 0 {
 				t.Errorf("%s: uploads %v, want none: the owner's card already answers this run", c.what, got)
 			}
-			if planned {
-				t.Errorf("%s: the plan listed a seed the run would not make", c.what)
+			if len(planned) != 0 {
+				t.Errorf("%s: the plan listed %v, a seed the run would not make", c.what, planned)
 			}
+		}
+		if len(pressed) != 0 {
+			t.Errorf("%s: the run pressed a store of %v after the upload; want none", c.what, pressed)
+		}
+		if wornNow != c.wornAfter {
+			t.Errorf("%s: weather wears %q after the run, want %q", c.what, wornNow, c.wornAfter)
 		}
 	}
 }
@@ -1629,7 +1682,7 @@ func TestAPlanOnLiveFirmwareSaysNoRestart(t *testing.T) {
 	// only the check, the install and — when it is owed — the restart row.
 	ids := func(live bool, installed map[string]bool) []string {
 		var out []string
-		for _, p := range installPlan(&Library{}, []string{"weather"}, true, false, live, installed, map[string]bool{"clock": true}) {
+		for _, p := range installPlan(&Library{}, []string{"weather"}, true, false, live, installed, map[string]bool{"clock": true}, nil) {
 			out = append(out, p.ID)
 		}
 		return out

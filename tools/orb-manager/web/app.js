@@ -2282,6 +2282,10 @@ async function streamSteps(q, frame, ip, onStep, body) {
         try { j = JSON.parse(raw); } catch (e) { continue; }
         // A route that refused before its stream began answers one JSON error instead.
         if (j.ok === false && j.error) { refusal = said(j); gLastRefusal = refusal; line(W("hub.join.refused-error", { error: refusal })); continue; }
+        // A step's note and a plan row's label arrive as words ({code, vars} beside the English):
+        // drawn here once, every reader below (the headline, the rows, the join relay) reads them.
+        if (j.code) j.note = said(j, "note");
+        if (Array.isArray(j.plan)) j.plan = j.plan.map((p) => (p && p.code ? Object.assign({}, p, { label: said(p, "label") }) : p));
         if (j.action === "plan") {
           if (sl && Array.isArray(j.plan) && j.plan.length) {
             if (frame.splice) sl.splice(frame.splice, j.plan); else sl.set(j.plan);
@@ -3847,7 +3851,8 @@ function warmOrbCard(ip) {
       // The pass's closing words are the honest end of the line it started: a
       // stand-down in front of this queue, a card that stopped answering, or a
       // quiet done. The next ordinary state write replaces the sentence.
-      const tail = (st.note && (st.phase === "done" || st.phase === "failed")) ? " \u00b7 " + st.note : "";
+      const note = said(st, "note");
+      const tail = (note && (st.phase === "done" || st.phase === "failed")) ? " \u00b7 " + note : "";
       state.textContent = state.dataset.base + tail;
       delete state.dataset.base;
     }
@@ -5150,7 +5155,7 @@ function watchSendState(ip, st, f) {
     queued: () => W("hub.library.on-the-orb-store-armed-copy-next"),
     storing: () => W("hub.library.storing-its-app-puts-it-on-the-dial"),
     duplicate: () => W("hub.library.the-card-holds-a-different-f-press", { f: f && f.name }),
-    rejected: (d) => (d.note ? W("hub.library.the-orb-refused-the-upload-note", { note: d.note }) : W("hub.orb.the-orb-refused-the-upload"))
+    rejected: (d) => (d.note ? W("hub.library.the-orb-refused-the-upload-note", { note: said(d, "note") }) : W("hub.orb.the-orb-refused-the-upload"))
   };
   sendWatchTimer = setInterval(async () => {
     try {
@@ -5189,7 +5194,7 @@ $("#mn-fw-file").onchange = async (e) => {
     const pj = await pre.json().catch(() => ({}));
     if (pre.ok && pj.ok && pj.data && pj.data.duplicate) {
       pendingReplace = { f };
-      st.textContent = (pj.data.note ? W("hub.library.name-is-already-on-the-card-as-a", { name: pj.data.name || f.name, note: pj.data.note }) : W("hub.library.name-is-already-on-the-card-as-a-2", { name: pj.data.name || f.name }));
+      st.textContent = (pj.data.note ? W("hub.library.name-is-already-on-the-card-as-a", { name: pj.data.name || f.name, note: said(pj.data, "note") }) : W("hub.library.name-is-already-on-the-card-as-a-2", { name: pj.data.name || f.name }));
       return;
     }
   } catch (err) { /* a hub that cannot answer the question does not veto the send; the device still decides */ }

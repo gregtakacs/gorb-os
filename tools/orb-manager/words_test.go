@@ -297,10 +297,22 @@ func TestHubWordsEveryKeyThePageNamesIsInTheWordsFile(t *testing.T) {
 		}
 	}
 	for k := range words {
-		if !used[k] && !strings.HasPrefix(k, "hub.refuse.") {
+		if !used[k] && !hubSaidEntry(k) {
 			t.Errorf("words:hub@en holds %q and no page file names it", k)
 		}
 	}
+}
+
+// hubSaidEntry is an entry the hub says by its code rather than the page by its key: a refusal,
+// a plain page's sentence, a streamed run's line. The page draws them through said(), and
+// TestHubRefusalCodesAreWords holds each to a Go file that says it.
+func hubSaidEntry(k string) bool {
+	for _, p := range []string{"hub.refuse.", "hub.http.", "hub.line.", "hub.shared."} {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // P1-11c: every code the hub answers a refusal with is an entry of words:hub@en, and every
@@ -332,8 +344,8 @@ func TestHubRefusalCodesAreWords(t *testing.T) {
 		t.Errorf("only %d refusal codes found; the scan is not reading the handlers", len(seen))
 	}
 	for k := range words {
-		if strings.HasPrefix(k, "hub.refuse.") && !seen[k] {
-			t.Errorf("words:hub@en holds the refusal %q and no handler answers it", k)
+		if hubSaidEntry(k) && !seen[k] {
+			t.Errorf("words:hub@en holds the hub's sentence %q and no handler says it", k)
 		}
 	}
 	// the English a refusal answers is its entry's, filled

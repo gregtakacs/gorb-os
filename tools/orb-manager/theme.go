@@ -837,7 +837,7 @@ func (s *Server) handleThemePreview(w http.ResponseWriter, r *http.Request) {
 // in the reader's own sentence, which the editor shows as is.
 func (s *Server) handleThemeDesign(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	q := r.URL.Query()
@@ -891,7 +891,7 @@ const designTimeout = 3 * time.Minute
 // before it reaches a path builder, exactly as the push and delete doors hold it.
 func (s *Server) handleThemeShelfPreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.get-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	stem := strings.TrimSpace(r.URL.Query().Get("name"))
@@ -911,7 +911,8 @@ func (s *Server) handleThemeShelfPreview(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"ok":false,"error":"this theme carries no preview"}`))
+		no := refuse("hub.refuse.this-theme-carries-no-preview")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": no.Error(), "code": no.Code, "vars": no.Vars})
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -970,7 +971,7 @@ func (s *Server) handleThemeStem(w http.ResponseWriter, r *http.Request) {
 // and every caller keeps its inline replace prompt wired for exactly that case.
 func (s *Server) handleThemeUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
 	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
@@ -980,11 +981,11 @@ func (s *Server) handleThemeUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(orbnet.MaxThemeUpload)+1))
 	if err != nil {
-		s.jsonErr(w, "reading the upload: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.reading-the-upload", "err", err.Error()))
 		return
 	}
 	if len(body) > orbnet.MaxThemeUpload {
-		s.jsonErr(w, "that file is over the "+strconv.Itoa(orbnet.MaxThemeUpload)+" B an orb will accept")
+		s.jsonErrOf(w, refuse("hub.refuse.the-file-is-over-the-cap", "max", strconv.Itoa(orbnet.MaxThemeUpload)))
 		return
 	}
 	// The precheck body is a head slice, not the file: the strict parse would refuse it
@@ -1005,11 +1006,16 @@ func (s *Server) handleThemeUpload(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("precheck") == "1" {
 		verdict, note := s.themeDuplicate(ip, c)
 		s.setSend(ip, func(st *themeSend) {
-			st.Phase, st.ID, st.Total, st.Sent, st.Note = verdict, c.ID, int64(len(body)), 0, note
+			st.Phase, st.ID, st.Total, st.Sent = verdict, c.ID, int64(len(body)), 0
+			st.tell(note)
 			st.App = containerApp(c)
 		})
-		s.jsonOK(w, map[string]any{"duplicate": verdict == "duplicate", "exact": verdict == "exact",
-			"note": note, "name": c.Name, "id": c.ID, "serial": c.Serial})
+		out := map[string]any{"duplicate": verdict == "duplicate", "exact": verdict == "exact",
+			"note": noteText(note), "name": c.Name, "id": c.ID, "serial": c.Serial}
+		if r, ok := note.(*hubRefusal); ok { // the note's words, for said(data, "note")
+			out["code"], out["vars"] = r.Code, r.Vars
+		}
+		s.jsonOK(w, out)
 		return
 	}
 	// A page that asks for NDJSON (the theme editor's Send) gets the store as steps, the
@@ -1034,7 +1040,8 @@ func (s *Server) handleThemeUpload(w http.ResponseWriter, r *http.Request) {
 	// the operator watched a card that never changed (the theme-twin of h_ota's
 	// ~2 MB reasoning above).
 	s.setSend(ip, func(st *themeSend) {
-		st.Phase, st.ID, st.Total, st.Sent, st.Note = "uploading", c.ID, int64(len(body)), 0, ""
+		st.Phase, st.ID, st.Total, st.Sent = "uploading", c.ID, int64(len(body)), 0
+		st.tell("")
 		st.App = containerApp(c)
 	})
 	// A theme shipping changes what the card would answer for its id's preview
@@ -1050,17 +1057,18 @@ func (s *Server) handleThemeUpload(w http.ResponseWriter, r *http.Request) {
 		// commit instead of a second upload; an empty token is an older firmware that
 		// deleted the scratch, and the page's only path stays the re-upload.
 		s.setSend(ip, func(st *themeSend) {
-			st.Phase, st.Note = "duplicate", "a different theme with that name is already on the card"
+			st.Phase = "duplicate"
+			st.tell(refuse("hub.line.theme.a-different-theme-with-that-name"))
 		})
 		s.holdForShelf(de.CommitToken(), body)
 		s.holdCommitApp(de.CommitToken(), containerApp(c))
-		s.jsonErrFields(w, de.Error()+" — send it again with overwrite to replace it", map[string]any{
+		s.jsonRefuse(w, refuse("hub.refuse.send-it-again-with-overwrite", "why", de.Error()), map[string]any{
 			"duplicate": true, "commit": de.CommitToken(),
 		})
 		return
 	}
 	if err != nil {
-		s.setSend(ip, func(st *themeSend) { st.Phase, st.Note = "rejected", err.Error() })
+		s.setSend(ip, func(st *themeSend) { st.Phase = "rejected"; st.tell(errWords(err)) })
 		s.themeReply(w, nil, err)
 		return
 	}
@@ -1084,14 +1092,14 @@ func (s *Server) handleThemeUpload(w http.ResponseWriter, r *http.Request) {
 	outcome, note, back := s.followStore(r.Context(), ip, c.ID, func() {
 		s.setSend(ip, func(st *themeSend) { st.Phase = "rebooting" })
 	})
-	s.setSend(ip, func(st *themeSend) { st.Phase, st.Note = outcome, note })
+	s.setSend(ip, func(st *themeSend) { st.Phase = outcome; st.tell(note) })
 	if outcome == "stored" {
 		s.keepOnShelf(body)
 	}
 	payload["store"] = outcome
 	payload["back"] = back
-	if note != "" {
-		payload["store_note"] = note
+	if t := noteText(note); t != "" {
+		payload["store_note"] = t
 	}
 	s.jsonOK(w, payload)
 }
@@ -1109,10 +1117,10 @@ func (s *Server) streamThemeUpload(w http.ResponseWriter, r *http.Request, ip st
 		if flusher != nil {
 			flusher.Flush()
 		}
-	}, "\u201c"+c.Name+"\u201d", !s.storeReboots(ip))
+	}, refuse("hub.line.theme.quoted-name", "name", c.Name), !s.storeReboots(ip))
 	release, rerr := s.holdDevicePort(r.Context(), ip, otaTimeout)
 	if rerr != nil {
-		send(installStep{Step: c.ID, Action: "refused", Note: rerr.Error()})
+		send(installStep{Step: c.ID, Action: "refused"}.sayErr(rerr))
 		return
 	}
 	defer release()
@@ -1121,7 +1129,8 @@ func (s *Server) streamThemeUpload(w http.ResponseWriter, r *http.Request, ip st
 	// scopes the progress line by it). A streamed run tells its later words as its own step
 	// lines, so the witness carries this door's two verdicts rather than every stage.
 	s.setSend(ip, func(st *themeSend) {
-		st.Phase, st.ID, st.Total, st.Sent, st.Note = "uploading", c.ID, int64(len(body)), 0, ""
+		st.Phase, st.ID, st.Total, st.Sent = "uploading", c.ID, int64(len(body)), 0
+		st.tell("")
 		st.App = containerApp(c)
 	})
 	s.dropThemeCache(ip)
@@ -1142,13 +1151,13 @@ func (s *Server) streamThemeUpload(w http.ResponseWriter, r *http.Request, ip st
 // with back false and no wait. The card memory is retired either way: the card holds
 // the bytes this ship wrote, and the reboot's gap could have refilled the memory with
 // the card as it was before. rebooting, when given, runs once the store has landed.
-func (s *Server) followStore(ctx context.Context, ip, id string, rebooting func(), beats ...waitBeat) (string, string, bool) {
+func (s *Server) followStore(ctx context.Context, ip, id string, rebooting func(), beats ...waitBeat) (string, any, bool) {
 	return s.followStoreStaged(ctx, ip, id, nil, rebooting, beats...)
 }
 
 // followStoreStaged is followStore with the store's stages reported as they change: the
 // streamed runs give each its own step row (storeStages).
-func (s *Server) followStoreStaged(ctx context.Context, ip, id string, onStage storeStage, rebooting func(), beats ...waitBeat) (string, string, bool) {
+func (s *Server) followStoreStaged(ctx context.Context, ip, id string, onStage storeStage, rebooting func(), beats ...waitBeat) (string, any, bool) {
 	outcome, note := s.waitForStoreStaged(ctx, ip, id, onStage, beats...)
 	s.dropThemeCache(ip)
 	if outcome != "stored" {
@@ -1242,7 +1251,7 @@ func (s *Server) handleThemeCommit(w http.ResponseWriter, r *http.Request) {
 		Commit string `json:"commit"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return
 	}
 	t, ok := s.checkedTarget(w, q.IP, "", false)
@@ -1250,7 +1259,7 @@ func (s *Server) handleThemeCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Commit == "" {
-		s.jsonErr(w, "no commit token given — the token came with the duplicate refusal")
+		s.jsonErrOf(w, refuse("hub.refuse.no-commit-token-given"))
 		return
 	}
 	release, rerr := s.holdDevicePort(r.Context(), t.IP, deviceTimeout)
@@ -1300,7 +1309,7 @@ func (s *Server) handleThemeCommit(w http.ResponseWriter, r *http.Request) {
 // never a claim of failure. The context is detached from the request on purpose:
 // a browser tab closing must not release the claim while the board is mid-erase —
 // the exact window this function exists to hold.
-func (s *Server) waitForStore(ctx context.Context, ip, id string, beats ...waitBeat) (string, string) {
+func (s *Server) waitForStore(ctx context.Context, ip, id string, beats ...waitBeat) (string, any) {
 	return s.waitForStoreStaged(ctx, ip, id, nil, beats...)
 }
 
@@ -1309,8 +1318,9 @@ func (s *Server) waitForStore(ctx context.Context, ip, id string, beats ...waitB
 type storeStage func(stage string, done, total uint32)
 
 // waitForStoreStaged is waitForStore with each answered poll's store stage handed to
-// onStage, when one is given.
-func (s *Server) waitForStoreStaged(ctx context.Context, ip, id string, onStage storeStage, beats ...waitBeat) (string, string) {
+// onStage, when one is given. The note is the orb's own sentence (a string, data) or the
+// hub's (a *hubRefusal, words), and "" with stored.
+func (s *Server) waitForStoreStaged(ctx context.Context, ip, id string, onStage storeStage, beats ...waitBeat) (string, any) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	s.armSelfRebootFor(ip)
@@ -1360,7 +1370,10 @@ func (s *Server) waitForStoreStaged(ctx context.Context, ip, id string, onStage 
 				break
 			}
 			if list.StagedID != "" && list.StagedID == id {
-				return "torn", firstNonEmptyStr(list.StagedWhy, "the copy reached the slot but its header did not — one re-store recovers it")
+				if list.StagedWhy != "" {
+					return "torn", list.StagedWhy
+				}
+				return "torn", refuse("hub.line.theme.the-copy-tore")
 			}
 			if list.TryID == id && list.TryWhy != "" {
 				return "refused", list.TryWhy
@@ -1378,21 +1391,19 @@ func (s *Server) waitForStoreStaged(ctx context.Context, ip, id string, onStage 
 				}
 			}
 			if sawBusy {
-				return "lost", "the store job ended without landing, tearing, or a refusal sentence"
+				return "lost", refuse("hub.line.theme.the-store-job-ended-unsaid")
 			}
 			// Not picked up yet: a longer job sat in front of it on the worker. Keep
 			// waiting; the budget is the answer for a press that never starts.
 		}
 		if !time.Now().Before(deadline) {
 			if sawBusy && !time.Now().Before(hardStop) {
-				return "lost", "the orb still reported the store live at the " +
-					strconv.Itoa(int(themeStoreBusyCeiling/time.Second)) +
-					" s busy ceiling — the claim held throughout; the copy may still be running"
+				return "lost", refuse("hub.line.theme.live-at-the-busy-ceiling", "secs", int(themeStoreBusyCeiling/time.Second))
 			}
 			if sawBusy {
-				return "lost", "the orb stopped answering after a live store job — the commit's own reboot may have taken it"
+				return "lost", refuse("hub.line.theme.silent-after-a-live-store")
 			}
-			return "lost", "no store witness within " + strconv.Itoa(int(themeStoreBudget/time.Second)) + " s — the copy may still be running"
+			return "lost", refuse("hub.line.theme.no-store-witness", "secs", int(themeStoreBudget/time.Second))
 		}
 		// The store wait is the ladder's longest silence — the board copies a
 		// container and reboots to wear it — so it speaks on the same beat as
@@ -1417,7 +1428,7 @@ func (s *Server) waitForStoreStaged(ctx context.Context, ip, id string, onStage 
 		}
 		select {
 		case <-ctx.Done():
-			return "lost", "the wait was cancelled while the store ran"
+			return "lost", refuse("hub.line.theme.the-wait-was-cancelled")
 		case <-time.After(sleep):
 		}
 	}
@@ -1533,12 +1544,12 @@ func macBare(s string) string {
 // themeTarget decodes and checks a JSON theme request.
 func (s *Server) themeTarget(w http.ResponseWriter, r *http.Request, needID bool) (themeTarget, bool) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return themeTarget{}, false
 	}
 	var t themeTarget
 	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
-		s.jsonErr(w, "bad request: "+err.Error())
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
 		return themeTarget{}, false
 	}
 	if !s.checkedTargetInto(w, &t, needID) {
@@ -1567,20 +1578,20 @@ func (s *Server) checkedTarget(w http.ResponseWriter, ip, id string, needID bool
 func (s *Server) checkedTargetInto(w http.ResponseWriter, t *themeTarget, needID bool) bool {
 	t.IP = strings.TrimSpace(t.IP)
 	if t.IP == "" {
-		s.jsonErr(w, "no orb address given — enter it on the Manage card first")
+		s.jsonErrOf(w, refuse("hub.refuse.no-orb-address-given"))
 		return false
 	}
 	if net.ParseIP(t.IP) == nil || strings.Contains(t.IP, ":") {
-		s.jsonErr(w, "not an IPv4 address: "+t.IP)
+		s.jsonErrOf(w, refuse("hub.refuse.not-an-ipv4-address", "ip", t.IP))
 		return false
 	}
 	if !s.grants.allowed(t.IP) {
-		s.jsonErr(w, "the hub will not dial "+t.IP+": it is not an orb address this hub learned over USB or was given. Enter the orb's address on the Manage card first.")
+		s.jsonErrOf(w, refuse("hub.refuse.the-hub-will-not-dial", "ip", t.IP))
 		return false
 	}
 	t.ID = strings.TrimSpace(t.ID)
 	if needID && t.ID == "" {
-		s.jsonErr(w, "no theme chosen — pick one from the list, which is where the orb's own ids come from")
+		s.jsonErrOf(w, refuse("hub.refuse.no-theme-chosen"))
 		return false
 	}
 	if t.ID != "" {
@@ -1597,8 +1608,8 @@ func (s *Server) checkedTargetInto(w http.ResponseWriter, t *themeTarget, needID
 // "a theme job is already running" and "no such theme on the card" are the two an
 // operator has to be able to act on, and paraphrasing them loses the distinction.
 func (s *Server) themeReply(w http.ResponseWriter, raw json.RawMessage, err error) {
-	if g, ok := glassBusySentence(err); ok { // F18: the orb's own sentence, not the transport's
-		s.jsonErr(w, g)
+	if g, ok := glassBusyRefusal(err); ok { // F18: the orb's own sentence, not the transport's
+		s.jsonRefuse(w, g, nil)
 		return
 	}
 	if err != nil {
@@ -1632,7 +1643,12 @@ type themeSend struct {
 	Sent  int64  `json:"sent"`
 	Total int64  `json:"total"`
 	Note  string `json:"note,omitempty"`
-	At    int64  `json:"at"`
+	// Code and Vars are Note's words when the note is the hub's own sentence (P1-11c): the page
+	// draws it from them (said(d, "note")), and Note keeps the English for every other reader.
+	// An orb's own sentence is Note alone.
+	Code string         `json:"code,omitempty"`
+	Vars map[string]any `json:"vars,omitempty"`
+	At   int64          `json:"at"`
 	// App is the app the send's own container named, held so the editor listener can refuse
 	// one app's editor the progress line of another app's send (H3-hub-1). It is never part of
 	// the answer: the witness of a send says where a transfer is, not whose it was.
@@ -1647,6 +1663,15 @@ func containerApp(c *orbnet.ThemeContainer) string {
 		return ""
 	}
 	return c.Sections[0]
+}
+
+// tell sets the witness's note: an orb's sentence (a string) as it is, the hub's (a *hubRefusal)
+// with its words.
+func (st *themeSend) tell(note any) {
+	st.Note, st.Code, st.Vars = noteText(note), "", nil
+	if r, ok := note.(*hubRefusal); ok {
+		st.Code, st.Vars = r.Code, r.Vars
+	}
 }
 
 func (s *Server) setSend(ip string, f func(*themeSend)) {
@@ -1692,13 +1717,13 @@ func (s *Server) sendSnapshot(ip string) themeSend {
 // A stale or missing memory falls back to the strict riding-out-lane dial below,
 // and the device's own overwrite-conflict answer remains the final gate either
 // way: a precheck that guesses "clear" costs a refused POST, never a lost theme.
-func (s *Server) themeDuplicate(ip string, c *orbnet.ThemeContainer) (string, string) {
+func (s *Server) themeDuplicate(ip string, c *orbnet.ThemeContainer) (string, any) {
 	list := s.freshList(ip)
 	if list == nil {
 		var err error
 		list, err = s.themeListRidingOutLane(ip)
 		if err != nil {
-			return "clear", "the hub could not ask the orb, so it will not promise there is no collision: " + err.Error()
+			return "clear", refuse("hub.line.theme.could-not-ask-the-orb", "err", errWords(err))
 		}
 	}
 	for _, row := range list.Themes {
@@ -1706,9 +1731,9 @@ func (s *Server) themeDuplicate(ip string, c *orbnet.ThemeContainer) (string, st
 			continue
 		}
 		if row.Serial == c.Serial {
-			return "exact", "the card already holds this exact theme; a re-send would only reboot onto it"
+			return "exact", refuse("hub.line.theme.the-card-holds-this-exact-theme")
 		}
-		return "duplicate", "the card holds a different build of this name (serial " + strconv.FormatUint(uint64(row.Serial), 10) + ")"
+		return "duplicate", refuse("hub.line.theme.a-different-build-of-this-name", "serial", strconv.FormatUint(uint64(row.Serial), 10))
 	}
 	return "clear", ""
 }
@@ -1958,8 +1983,8 @@ func (s *Server) appsLedgerRiding(ip string, c *orbnet.Client, cuttable bool) (*
 // contention wearing a head start.
 type warmRun struct {
 	seq   uint64
-	phase string // listing, planes, regions, done, failed
-	note  string
+	phase string      // listing, planes, regions, done, failed
+	note  *hubRefusal // the pass's last word, in the hub's words; nil says nothing
 	total int
 	done  int
 	at    time.Time
@@ -2354,7 +2379,7 @@ func (s *Server) warmWaitQuiet(ip string, w *warmRun) bool {
 	if !s.plainDemandLive(ip) {
 		return true
 	}
-	s.warmStep(ip, w, func(w *warmRun) { w.note = "waiting: the page is reading this orb" })
+	s.warmStep(ip, w, func(w *warmRun) { w.note = refuse("hub.line.warm.waiting-the-page-is-reading") })
 	deadline := time.Now().Add(warmParkMax)
 	for s.plainDemandLive(ip) {
 		if s.warmStopped(ip, w) {
@@ -2362,7 +2387,7 @@ func (s *Server) warmWaitQuiet(ip string, w *warmRun) bool {
 		}
 		if time.Now().After(deadline) {
 			s.warmStep(ip, w, func(w *warmRun) {
-				w.phase, w.note = "failed", "read-ahead gave up waiting: the page kept this orb's lane past the patience bound"
+				w.phase, w.note = "failed", refuse("hub.line.warm.gave-up-waiting")
 			})
 			return false
 		}
@@ -2472,7 +2497,7 @@ func warmPlaneOrder(list *orbnet.ThemeList) []orbnet.ThemeEntry {
 func (s *Server) warmOrb(ip string, w *warmRun, list *orbnet.ThemeList) {
 	planes := warmPlaneOrder(list)
 	var regions []string
-	regionNote := ""
+	var regionNote *hubRefusal
 	regionsLoaded := false
 	total := len(planes)
 	s.warmStep(ip, w, func(w *warmRun) { w.total, w.phase, w.done = total, "planes", 0 })
@@ -2488,7 +2513,7 @@ func (s *Server) warmOrb(ip string, w *warmRun, list *orbnet.ThemeList) {
 		regionsLoaded = true
 		_, apps, err := s.cardAppsReadWarm(ip)
 		if err != nil {
-			regionNote = "regions skipped: " + err.Error()
+			regionNote = refuse("hub.line.warm.regions-skipped", "err", errWords(err))
 			return
 		}
 		// Only the editor the operator has open is worth reading ahead. A region is
@@ -2523,7 +2548,7 @@ func (s *Server) warmOrb(ip string, w *warmRun, list *orbnet.ThemeList) {
 		}
 		if len(planes) > 0 && s.pageFetching(ip) {
 			planes = nil
-			s.warmStep(ip, w, func(w *warmRun) { w.note = "planes left to the page's own queue" })
+			s.warmStep(ip, w, func(w *warmRun) { w.note = refuse("hub.line.warm.planes-left-to-the-page") })
 		}
 		b := s.warmBoostFor(ip)
 		wantRegion := b.face == "apps" || (b.face == "edit" && b.slug != "")
@@ -2566,9 +2591,9 @@ func (s *Server) warmOrb(ip string, w *warmRun, list *orbnet.ThemeList) {
 				// Said, not swallowed: warm-status carries why a plane went unread, so a
 				// pass that ends with planes missing explains itself (a CI run saw one end
 				// with no plane dialed and nothing to say why).
-				why := "plane " + t.ID + " not read: " + perr.Error()
+				why := refuse("hub.line.warm.plane-not-read", "id", t.ID, "err", errWords(perr))
 				if aborted {
-					why = "plane " + t.ID + " cut for a page read"
+					why = refuse("hub.line.warm.plane-cut-for-a-page-read", "id", t.ID)
 				}
 				s.warmStep(ip, w, func(w *warmRun) { w.note = why })
 				if aborted {
@@ -2578,7 +2603,7 @@ func (s *Server) warmOrb(ip string, w *warmRun, list *orbnet.ThemeList) {
 				strikes++
 				if strikes >= 3 {
 					s.warmStep(ip, w, func(w *warmRun) {
-						w.phase, w.note = "failed", "read-ahead stopped: the card did not answer the plane reads (the page's own retries still work)"
+						w.phase, w.note = "failed", refuse("hub.line.warm.read-ahead-stopped")
 					})
 					return
 				}
@@ -2592,7 +2617,7 @@ func (s *Server) warmOrb(ip string, w *warmRun, list *orbnet.ThemeList) {
 		return
 	}
 	s.warmStep(ip, w, func(w *warmRun) {
-		if regionNote != "" {
+		if regionNote != nil {
 			w.note = regionNote
 		}
 		if w.phase != "done" && w.phase != "failed" {
@@ -2678,7 +2703,11 @@ func (s *Server) warmView(ip string) map[string]any {
 		}
 		return map[string]any{"phase": "idle"}
 	}
-	return map[string]any{"phase": w.phase, "done": w.done, "total": w.total, "note": w.note}
+	out := map[string]any{"phase": w.phase, "done": w.done, "total": w.total, "note": ""}
+	if w.note != nil { // the English for any reader, its words for the page (said(st, "note"))
+		out["note"], out["code"], out["vars"] = w.note.Error(), w.note.Code, w.note.Vars
+	}
+	return out
 }
 
 // cachedList returns the remembered rows with no dial, for a kick that must
@@ -2720,14 +2749,14 @@ func (s *Server) macFor(ip string) string {
 // withStoreOutcome adds the hub's store verdict to the device's own reply without
 // disturbing the device's fields: the theme doors answer first and finish second, so
 // the body stays the device's words and the hub adds only what it watched.
-func withStoreOutcome(raw json.RawMessage, outcome, note string) json.RawMessage {
+func withStoreOutcome(raw json.RawMessage, outcome string, note any) json.RawMessage {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return raw
 	}
 	m["store"] = outcome
-	if note != "" {
-		m["store_note"] = note
+	if t := noteText(note); t != "" {
+		m["store_note"] = t
 	}
 	out, err := json.Marshal(m)
 	if err != nil {
@@ -2751,11 +2780,13 @@ func withField(raw json.RawMessage, key string, v any) json.RawMessage {
 	return out
 }
 
-func firstNonEmptyStr(a, b string) string {
-	if a != "" {
-		return a
+// noteText is a store's note in English: the orb's own sentence as it said it, or the hub's
+// sentence from its words.
+func noteText(note any) string {
+	if note == nil {
+		return ""
 	}
-	return b
+	return fmt.Sprint(note)
 }
 
 func ternaryStr(cond bool, a, b string) string {

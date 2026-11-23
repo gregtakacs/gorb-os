@@ -23,10 +23,13 @@
 #include "nvs.h"
 
 #include "orb_claim_core.h"
+#include "orb_link_core.h"    /* WL: the Wi-Fi link's every decision */
 #include "orb_claim_words.h"  /* O4: the takeover card's words */
 #include "orb_confirm.h"      /* O4: K1's knob card asks the takeover on the glass */
 #include "orb_https.h"
 #include "orb_jobs.h"
+#include "orb_net.h"         /* WL: the orb's own name, sent with the link's start */
+#include "input_router.h"    /* WL: the link holds the carousel and the idle app off its code */
 #include "orb_theme.h"       /* FLASHING: the store door's own park (orb_theme_upload_park) */
 #include "orb_tls_mem.h"
 
@@ -43,6 +46,13 @@ static const char *TAG = "orb_site";   /* the tag the site's fake orb prints the
 #define CLAIM_NVS_KEY       "link"
 #define CLAIM_PATH          "/api/orb/v1/claim"
 #define TAKEOVER_PATH       "/api/orb/v1/takeover"   /* O4 §3.2: the bearer goes here alone */
+#define LINK_START_PATH     "/api/orb/v1/link/start" /* WL §2.1 */
+#define LINK_POLL_PATH      "/api/orb/v1/link/poll"  /* WL §2.2 */
+#ifdef CONFIG_ORB_LINK_DEFAULT_ORIGIN
+#define LINK_DEFAULT_ORIGIN CONFIG_ORB_LINK_DEFAULT_ORIGIN   /* WL §2: Kconfig, never a literal here */
+#else
+#define LINK_DEFAULT_ORIGIN ""
+#endif
 #define CLAIM_TIMEOUT_MS    10000
 #define CLAIM_STACK         8192       /* mbedTLS handshake + cert verify; PSRAM (appnet's) */
 #define CLAIM_PRIO          2          /* appnet's: below the radio, the jobs worker and lvgl */
@@ -83,6 +93,18 @@ EXT_RAM_BSS_ATTR static char     s_linked_origin[ORB_CLAIM_ORIGIN_MAX + 1];
 EXT_RAM_BSS_ATTR static orb_claim_link_t s_cur;
 static bool                      s_cur_ok;
 static char                      s_last[16];
+/* WL: the Wi-Fi link (orb_link_core), guarded by s_mu like the claim machine. Its device,
+ * user and setup codes live only here and are wiped when the link ends. */
+EXT_RAM_BSS_ATTR static orb_link_sm_t s_lk;
+EXT_RAM_BSS_ATTR static char     s_link_body[ORB_LINK_BODY_MAX];
+EXT_RAM_BSS_ATTR static char     s_card[ORB_CONFIRM_BODY_MAX + 1];
+static char                      s_link_last[16];
+static volatile bool             s_link_via;      /* the claim in flight came from the link */
+
+/* attempt() answers one transport outcome to both cores: their numberings must agree. */
+_Static_assert((int)ORB_LINK_T_STATUS == (int)ORB_CLAIM_T_STATUS && (int)ORB_LINK_T_CONNECT == (int)ORB_CLAIM_T_CONNECT &&
+               (int)ORB_LINK_T_TLS == (int)ORB_CLAIM_T_TLS && (int)ORB_LINK_T_LOST == (int)ORB_CLAIM_T_LOST &&
+               (int)ORB_LINK_T_NOMEM == (int)ORB_CLAIM_T_NOMEM, "the link's transport words are the claim's");
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 
@@ -209,6 +231,35 @@ static void finish(const char *word)
     if (s_hooks.post_done) s_hooks.post_done();
 }
 
+/* One POST of `body` to s_origin + `path`, its answer in s_resp (at most ORB_CLAIM_RESP_MAX).
+ * `what` names the call in the log ("claim call", "link call"). The transport outcome is
+ * ORB_CLAIM_T_* (ORB_LINK_T_* is the same numbering). */
+static void attempt(const char *what, const char *path, const char *body, int blen,
+                    const char *bearer, const char *ua, int *tr, int *status, uint32_t *ra)
+{
+    *tr = ORB_CLAIM_T_STATUS;
+    *status = 0;
+    *ra = 0;
+    s_resp_n = 0;
+    s_resp_over = false;
+    orb_https_t *h = internal_room() ? orb_https_new(s_origin, ua, false, CLAIM_TIMEOUT_MS) : NULL;
+    if (!h) {
+        *tr = ORB_CLAIM_T_NOMEM;
+        return;
+    }
+    orb_https_set_header(h, "Content-Type", "application/json");
+    if (bearer) orb_https_set_header(h, "Authorization", bearer);
+    orb_https_result_t r;
+    memset(&r, 0, sizeof r);
+    const esp_err_t e = orb_https_request(h, ORB_HTTPS_POST, path, body, (size_t)blen, sink, NULL, &r);
+    *status = r.status;
+    *ra = r.retry_after_s;
+    if (*status <= 0) *tr = classify(h, e);
+    ESP_LOGI(TAG, "%s: status %d (%s), %u B in %u ms", what, *status, esp_err_to_name(e),
+             (unsigned)s_resp_n, (unsigned)r.total_ms);
+    orb_https_free(h);
+}
+
 /* One call to `path`, every retry the core allows: NULL on a 200 that passed (s_link
  * filled), else the CLAIM-FAIL word. O4: with `bearer` (the takeover), the orb's own token
  * goes as Authorization and nowhere else; the header is the client's copy, freed with it. */
@@ -219,25 +270,7 @@ static const char *call_site(const char *path, const char *bearer, int blen, con
     for (;;) {
         int tr = ORB_CLAIM_T_STATUS, status = 0;
         uint32_t ra = 0, retry = 0;
-        s_resp_n = 0;
-        s_resp_over = false;
-        orb_https_t *h = internal_room() ? orb_https_new(s_origin, ua, false, CLAIM_TIMEOUT_MS) : NULL;
-        if (!h) {
-            tr = ORB_CLAIM_T_NOMEM;
-        } else {
-            orb_https_set_header(h, "Content-Type", "application/json");
-            if (bearer) orb_https_set_header(h, "Authorization", bearer);
-            orb_https_result_t r;
-            memset(&r, 0, sizeof r);
-            const esp_err_t e = orb_https_request(h, ORB_HTTPS_POST, path, s_body, (size_t)blen,
-                                                  sink, NULL, &r);
-            status = r.status;
-            ra = r.retry_after_s;
-            if (status <= 0) tr = classify(h, e);
-            ESP_LOGI(TAG, "claim call: status %d (%s), %u B in %u ms", status, esp_err_to_name(e),
-                     (unsigned)s_resp_n, (unsigned)r.total_ms);
-            orb_https_free(h);
-        }
+        attempt("claim call", path, s_body, blen, bearer, ua, &tr, &status, &ra);
         xSemaphoreTake(s_mu, portMAX_DELAY);
         word = orb_claim_core_judge(&s_sm, tr, status, s_resp, s_resp_n, s_resp_over, ra, now_us(),
                                     s_link, &retry);
@@ -267,13 +300,18 @@ static bool load_bearer(void)
  * takeover call with the orb's own token. Answers the claim's word as run_call goes on. */
 static const char *takeover(const char *word, int blen, const char *ua)
 {
+    /* WL §4: on the Wi-Fi road the card names the account that confirmed on the site. */
+    const char *body = ORB_CLAIM_W_TAKEOVER_BODY;
     xSemaphoreTake(s_mu, portMAX_DELAY);
+    if (s_link_via &&
+        orb_link_core_card(s_card, sizeof s_card, ORB_LINK_W_TAKEOVER_BODY, s_lk.account,
+                           ORB_LINK_W_NOHANDLE, s_origin) > 0)
+        body = s_card;
     const bool ask = orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot);
     xSemaphoreGive(s_mu);
     if (!ask) return word;
     ESP_LOGI(TAG, "CLAIM-CONFIRM");
-    const orb_confirm_t a = orb_confirm_ask(ORB_CLAIM_W_TAKEOVER_TITLE, ORB_CLAIM_W_TAKEOVER_BODY,
-                                            ORB_CONFIRM_WAIT_MS);
+    const orb_confirm_t a = orb_confirm_ask(ORB_CLAIM_W_TAKEOVER_TITLE, body, ORB_CONFIRM_WAIT_MS);
     xSemaphoreTake(s_mu, portMAX_DELAY);
     const bool go = orb_claim_core_answered(&s_sm, a == ORB_CONFIRM_YES, now_us());
     xSemaphoreGive(s_mu);
@@ -364,6 +402,278 @@ static void run_call(void)
     }
 }
 
+/* ---- WL: the Wi-Fi link (docs/specs/wl-wifi-link-firmware.md) ------------------------------ */
+
+static bool task_up(void);
+
+/* §2: the stored link's origin (the server that issued this orb's token), else the build's
+ * default. False when neither passes O1's grammar: nothing is called. */
+static bool link_origin(char *out, size_t cap)
+{
+    const char *o = s_linked_origin[0] ? s_linked_origin : LINK_DEFAULT_ORIGIN;
+    if (!orb_claim_origin_ok(o, CLAIM_ALLOW_HTTP)) { out[0] = '\0'; return false; }
+    snprintf(out, cap, "%s", o);
+    return true;
+}
+
+static void link_end(const char *word)
+{
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    orb_link_core_finish(&s_lk);
+    snprintf(s_link_last, sizeof s_link_last, "%s", word ? word : "ok");
+    xSemaphoreGive(s_mu);
+    wipe(s_link_body, sizeof s_link_body);
+    wipe(s_resp, sizeof s_resp);
+    wipe(s_card, sizeof s_card);
+    ESP_LOGI(TAG, "link: ended (%s)", word ? word : "linked");
+}
+
+/* Still in `state`? A press or the page left can stop the link from the LVGL task at any time;
+ * whatever an answer says then, it is not acted on. */
+static bool link_still(int state)
+{
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool same = s_lk.state == state;
+    xSemaphoreGive(s_mu);
+    return same;
+}
+
+/* Sleep until `t` (monotonic us) or a stop: false when the link left `state` meanwhile. */
+static bool link_wait(int state, int64_t t)
+{
+    for (;;) {
+        if (!link_still(state)) return false;
+        const int64_t left = t - now_us();
+        if (left <= 0) return true;
+        const int64_t ms = left / 1000 + 1;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms > 1000 ? 1000 : ms));
+    }
+}
+
+static void link_run(void)
+{
+    const char *ver = esp_app_get_description()->version;
+    uint8_t mac[6] = { 0 };
+    char ua[64];
+    snprintf(ua, sizeof ua, "gorb-os/%s (link)", ver);
+    if (!link_origin(s_origin, sizeof s_origin)) { link_end("no-site"); return; }
+    if (esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK) { link_end("orb-error"); return; }
+    if (!(s_hooks.leased && s_hooks.leased())) { link_end("no-wifi"); return; }
+
+    /* The start: a hand pressed; ask the site for the codes. */
+    const int blen = orb_link_core_start_body(s_link_body, sizeof s_link_body, mac, ver, orb_net_name());
+    if (blen < 0) { link_end("orb-error"); return; }
+    ESP_LOGI(TAG, "link call: POST %s%s", s_origin, LINK_START_PATH);
+    for (;;) {
+        int tr, status;
+        uint32_t ra, retry = 0;
+        attempt("link call", LINK_START_PATH, s_link_body, blen, NULL, ua, &tr, &status, &ra);
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        const bool live = s_lk.state == ORB_LINK_STARTING;
+        const char *w = live ? orb_link_core_started(&s_lk, tr, status, s_resp, s_resp_n, s_resp_over, ra,
+                                                     CLAIM_ALLOW_HTTP, now_us(), &retry)
+                             : NULL;
+        xSemaphoreGive(s_mu);
+        wipe(s_resp, sizeof s_resp);
+        if (!live) return;                              /* stopped meanwhile */
+        if (w) { link_end(w); return; }
+        if (!retry) break;
+        ESP_LOGI(TAG, "link call: trying again in %u ms", (unsigned)retry);
+        if (!link_wait(ORB_LINK_STARTING, now_us() + (int64_t)retry * 1000)) return;
+    }
+    wipe(s_link_body, sizeof s_link_body);
+    ESP_LOGI(TAG, "link: a code is on the glass; waiting for the site (every %u s)", (unsigned)s_lk.interval_s);
+
+    /* The poll, at the site's pace and within the orb's own bounds (orb_link_core). */
+    for (;;) {
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        const bool showing = s_lk.state == ORB_LINK_SHOWING;
+        const bool expired = orb_link_core_expired(&s_lk, now_us());
+        const bool due = orb_link_core_due(&s_lk, now_us());
+        const int64_t next = s_lk.next_us < s_lk.until_us ? s_lk.next_us : s_lk.until_us;
+        xSemaphoreGive(s_mu);
+        if (!showing) return;
+        if (expired) { link_end("expired"); return; }
+        input_router_page_activity(NULL, false);       /* the code stays on the glass */
+        if (!due) {
+            if (!link_wait(ORB_LINK_SHOWING, next)) return;
+            continue;
+        }
+        int tr = ORB_LINK_T_LOST, status = 0;
+        uint32_t ra = 0;
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        const int plen = orb_link_core_poll_body(&s_lk, s_link_body, sizeof s_link_body, mac);
+        xSemaphoreGive(s_mu);
+        if (plen < 0) { link_end("orb-error"); return; }
+        if (s_hooks.leased && s_hooks.leased())         /* no lease: a failure, nothing sent */
+            attempt("link poll", LINK_POLL_PATH, s_link_body, plen, NULL, ua, &tr, &status, &ra);
+        wipe(s_link_body, sizeof s_link_body);
+        const char *w = NULL;
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        const bool live = s_lk.state == ORB_LINK_SHOWING;
+        const int go = live ? orb_link_core_polled(&s_lk, tr, status, s_resp, s_resp_n, s_resp_over, ra, now_us(), &w)
+                            : ORB_LINK_GO_WAIT;
+        xSemaphoreGive(s_mu);
+        wipe(s_resp, sizeof s_resp);
+        if (!live) return;
+        if (go == ORB_LINK_GO_END) { link_end(w); return; }
+        if (go == ORB_LINK_GO_ASK) break;
+    }
+
+    /* Confirmed on the site: name the account on the glass, and claim only on a press. */
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const int n = orb_link_core_card(s_card, sizeof s_card, ORB_LINK_W_ASK_BODY, s_lk.account,
+                                     ORB_LINK_W_NOHANDLE, s_origin);
+    ESP_LOGI(TAG, "link: confirmed on the site by %s; asking on the glass",
+             s_lk.account[0] ? s_lk.account : "an account with no handle");
+    xSemaphoreGive(s_mu);
+    if (n <= 0) { link_end("orb-error"); return; }
+    const orb_confirm_t a = orb_confirm_ask(ORB_LINK_W_ASK_TITLE, s_card, ORB_CONFIRM_WAIT_MS);
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool asking = s_lk.state == ORB_LINK_ASKING;
+    const bool yes = asking && orb_link_core_answered(&s_lk, a == ORB_CONFIRM_YES);
+    const bool took = yes && orb_claim_core_take(&s_sm, s_lk.code, s_origin, CLAIM_ALLOW_HTTP, now_us());
+    if (took) memcpy(s_held, s_sm.code, sizeof s_held);
+    wipe(s_lk.code, sizeof s_lk.code);                  /* the claim machine holds it now */
+    xSemaphoreGive(s_mu);
+    if (!asking) return;                                /* stopped while the card was up */
+    if (!yes) {
+        ESP_LOGI(TAG, "link: not confirmed on the glass (%s)",
+                 a == ORB_CONFIRM_NO ? "turned" : a == ORB_CONFIRM_TIMEOUT ? "no answer" : "the glass was busy");
+        link_end("not-confirmed");
+        return;
+    }
+    if (!took) { link_end("busy"); return; }
+    /* From here it is the cable's claim: the call, its record before CLAIM-OK, O3's session,
+     * O4's takeover card (worded for this road while s_link_via holds). */
+    s_link_via = true;
+    run_call();
+    s_link_via = false;
+    link_end(strcmp(s_last, "ok") ? s_last : NULL);
+}
+
+void orb_claim_link_press(bool physical)
+{
+    if (!s_mu) return;
+    bool begun = false, stopped = false;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    if (s_lk.state != ORB_LINK_IDLE) {
+        stopped = orb_link_core_cancel(&s_lk);          /* any press stops a running link */
+        if (stopped) snprintf(s_link_last, sizeof s_link_last, "stopped");
+    } else if (physical) {                              /* only a hand starts one */
+        begun = s_sm.state == ORB_CLAIM_IDLE && orb_link_core_begin(&s_lk, now_us());
+        if (!begun) snprintf(s_link_last, sizeof s_link_last, "busy");
+        else s_link_last[0] = '\0';
+    }
+    xSemaphoreGive(s_mu);
+    if (stopped) ESP_LOGI(TAG, "link: stopped");
+    if (begun && !task_up()) {
+        ESP_LOGW(TAG, "link: no memory for the claim's task");
+        link_end("orb-error");
+        return;
+    }
+    if ((begun || stopped) && s_task) xTaskNotifyGive(s_task);
+}
+
+void orb_claim_link_leave(void)
+{
+    if (!s_mu) return;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool stopped = orb_link_core_cancel(&s_lk);
+    if (stopped) snprintf(s_link_last, sizeof s_link_last, "stopped");
+    xSemaphoreGive(s_mu);
+    if (stopped) {
+        ESP_LOGI(TAG, "link: stopped (the page was left)");
+        if (s_task) xTaskNotifyGive(s_task);
+    }
+}
+
+int orb_claim_link_state(void)
+{
+    if (!s_mu) return ORB_LINK_IDLE;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const int st = s_lk.state;
+    xSemaphoreGive(s_mu);
+    return st;
+}
+
+bool orb_claim_link_glass(char *qr, size_t qrcap, char *user, size_t usercap, char *typed, size_t typedcap)
+{
+    if (qr && qrcap) qr[0] = '\0';
+    if (user && usercap) user[0] = '\0';
+    if (typed && typedcap) typed[0] = '\0';
+    if (!s_mu) return false;
+    char where[ORB_LINK_URI_MAX + 1], tail[8];
+    uint8_t mac[6] = { 0 };
+    const bool have_mac = esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool on = s_lk.state == ORB_LINK_SHOWING;
+    if (on) {
+        if (qr) orb_link_core_qr_text(&s_lk, qr, qrcap);
+        if (user) snprintf(user, usercap, "%s", s_lk.user);
+        orb_link_core_typed(&s_lk, where, sizeof where);
+    }
+    xSemaphoreGive(s_mu);
+    if (on && typed) {
+        if (have_mac) orb_link_core_tail(mac, tail, sizeof tail);
+        else tail[0] = '\0';
+        snprintf(typed, typedcap, ORB_LINK_W_TYPE, where, tail);
+    }
+    return on;
+}
+
+static const char *link_result(const char *w)
+{
+    static char other[40];
+    if (!w || !w[0]) return ORB_LINK_W_IDLE;
+    if (!strcmp(w, "ok"))            return ORB_LINK_W_R_OK;
+    if (!strcmp(w, "no-wifi"))       return ORB_LINK_W_R_NO_WIFI;
+    if (!strcmp(w, "no-site"))       return ORB_LINK_W_NO_SITE;
+    if (!strcmp(w, "no-internet"))   return ORB_LINK_W_R_NO_INTERNET;
+    if (!strcmp(w, "tls"))           return ORB_LINK_W_R_TLS;
+    if (!strcmp(w, "server"))        return ORB_LINK_W_R_SERVER;
+    if (!strcmp(w, "refused"))       return ORB_LINK_W_R_REFUSED;
+    if (!strcmp(w, "busy"))          return ORB_LINK_W_R_BUSY;
+    if (!strcmp(w, "expired") || !strcmp(w, "used") || !strcmp(w, "invalid")) return ORB_LINK_W_R_EXPIRED;
+    if (!strcmp(w, "declined"))      return ORB_LINK_W_R_DECLINED;
+    if (!strcmp(w, "not-confirmed")) return ORB_LINK_W_R_NOT_CONFIRMED;
+    if (!strcmp(w, "owned"))         return ORB_LINK_W_R_OWNED;
+    if (!strcmp(w, "limit"))         return ORB_LINK_W_R_LIMIT;
+    if (!strcmp(w, "orb-error"))     return ORB_LINK_W_R_ORB_ERROR;
+    if (!strcmp(w, "stopped"))       return ORB_LINK_W_R_STOPPED;
+    snprintf(other, sizeof other, ORB_LINK_W_R_OTHER, w);
+    return other;
+}
+
+void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested)
+{
+    if (!out || !outsz) return;
+    char user[ORB_LINK_USER_LEN + 1] = "", last[sizeof s_link_last];
+    if (!s_mu) { snprintf(out, outsz, "%s", ORB_LINK_W_IDLE); return; }
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const int st = s_lk.state;
+    if (st == ORB_LINK_SHOWING) snprintf(user, sizeof user, "%s", s_lk.user);
+    snprintf(last, sizeof last, "%s", s_link_last);
+    xSemaphoreGive(s_mu);
+    switch (st) {
+    case ORB_LINK_STARTING: snprintf(out, outsz, "%s", ORB_LINK_W_STARTING); break;
+    case ORB_LINK_SHOWING:  snprintf(out, outsz, qr_rested ? ORB_LINK_W_SHOWING_HID : ORB_LINK_W_SHOWING, user); break;
+    case ORB_LINK_ASKING:   snprintf(out, outsz, "%s", ORB_LINK_W_ASKING); break;
+    case ORB_LINK_CLAIMING: snprintf(out, outsz, "%s", ORB_LINK_W_CLAIMING); break;
+    default:                snprintf(out, outsz, "%s", link_result(last)); break;
+    }
+}
+
+void orb_claim_link_site(char *out, unsigned outsz)
+{
+    if (!out || !outsz) return;
+    char o[ORB_CLAIM_ORIGIN_MAX + 1];
+    const bool linked = s_linked_origin[0] != '\0';
+    if (!link_origin(o, sizeof o)) { snprintf(out, outsz, "%s", ORB_LINK_W_NO_SITE); return; }
+    const char *host = strstr(o, "://");
+    snprintf(out, outsz, linked ? ORB_LINK_W_LINKED_TO : ORB_LINK_W_LINKS_TO, host ? host + 3 : o);
+}
+
 static void claim_task(void *arg)
 {
     (void)arg;
@@ -386,6 +696,7 @@ static void claim_task(void *arg)
             finish("expired");
         }
         if (go) run_call();
+        if (orb_claim_link_state() == ORB_LINK_STARTING) link_run();   /* WL: a hand pressed */
     }
 }
 
@@ -584,5 +895,17 @@ int  orb_claim_usb_window_left_s(void) { return 0; }
 void orb_claim_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 bool orb_claim_link_get(orb_claim_link_t *out) { if (out) memset(out, 0, sizeof *out); return false; }
 void orb_claim_unlink_on_radio(void) {}
+void orb_claim_link_press(bool physical) { (void)physical; }
+void orb_claim_link_leave(void) {}
+int  orb_claim_link_state(void) { return 0; }
+bool orb_claim_link_glass(char *qr, size_t qrcap, char *user, size_t usercap, char *typed, size_t typedcap)
+{
+    if (qr && qrcap) qr[0] = '\0';
+    if (user && usercap) user[0] = '\0';
+    if (typed && typedcap) typed[0] = '\0';
+    return false;
+}
+void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested) { (void)qr_rested; if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
+void orb_claim_link_site(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
 
 #endif

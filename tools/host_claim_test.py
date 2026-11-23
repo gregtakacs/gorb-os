@@ -615,7 +615,11 @@ def lint_checks(files):
     ck("O4 CLAIM-CONFIRM is printed after the core agreed to ask, before the card",
        re.search(r"if \(!ask\) return word;\s*ESP_LOGI\(TAG, \"CLAIM-CONFIRM\"\);\s*const orb_confirm_t a = orb_confirm_ask\(", tb) is not None)
     ck("O4 the card is K1's physical-knob ask, with the words file's title and body",
-       re.search(r"orb_confirm_ask\(ORB_CLAIM_W_TAKEOVER_TITLE, ORB_CLAIM_W_TAKEOVER_BODY,\s*ORB_CONFIRM_WAIT_MS\)", tb) is not None)
+       re.search(r"orb_confirm_ask\(ORB_CLAIM_W_TAKEOVER_TITLE, body, ORB_CONFIRM_WAIT_MS\)", tb) is not None and
+       # WL: the body is the words file's, the Wi-Fi road's own only while that road runs the claim
+       re.search(r"const char \*body = ORB_CLAIM_W_TAKEOVER_BODY;\s*xSemaphoreTake\(s_mu, portMAX_DELAY\);\s*"
+                 r"if \(s_link_via &&\s*orb_link_core_card\(s_card, sizeof s_card, ORB_LINK_W_TAKEOVER_BODY,[^;]*\) > 0\)\s*"
+                 r"body = s_card;", tb) is not None)
     ck("O4 only a YES goes on, and a no returns before the token is read",
        re.search(r"orb_claim_core_answered\(&s_sm, a == ORB_CONFIRM_YES, now_us\(\)\)", tb) is not None and
        re.search(r"if \(!go\) \{[^}]*return \"not-confirmed\";\s*\}", tb) is not None and
@@ -647,7 +651,9 @@ def lint_checks(files):
        "orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot)" in glue)
     words = files["main/net/orb_claim_words.h"]
     t = re.search(r'#define ORB_CLAIM_W_TAKEOVER_TITLE "([^"]*)"', words)
-    b = re.findall(r'"([^"]*)"', words.split("ORB_CLAIM_W_TAKEOVER_BODY", 1)[1]) if "ORB_CLAIM_W_TAKEOVER_BODY" in words else []
+    # the macro's own string pieces only (its continuation lines), not the words that follow it
+    bm = re.search(r"#define ORB_CLAIM_W_TAKEOVER_BODY[ \t]*\\?\s*((?:\"[^\"]*\"[ \t]*\\?\s*)+)", words)
+    b = re.findall(r'"([^"]*)"', bm.group(1)) if bm else []
     body = "".join(b)
     ck("O4 the card's words fit K1's card (title <= 15, body <= 160, printable ASCII)",
        bool(t) and 0 < len(t.group(1)) <= 15 and 0 < len(body) <= 160 and all(32 <= ord(ch) < 127 for ch in t.group(1) + body))

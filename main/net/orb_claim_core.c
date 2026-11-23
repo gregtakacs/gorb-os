@@ -156,7 +156,7 @@ const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool wi
     const bool same = sm->state != ORB_CLAIM_IDLE &&
                       !memcmp(sm->code, operand, ORB_CLAIM_CODE_LEN) && !strcmp(sm->origin, origin);
     if (same) return "CLAIM-ACK";                         /* a re-push of the line held */
-    if (sm->state == ORB_CLAIM_CALLING) return "CLAIM-NAK busy";
+    if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING) return "CLAIM-NAK busy";
     /* IDLE takes it; HELD takes the newest (the page started the claim again) */
     memcpy(sm->code, operand, ORB_CLAIM_CODE_LEN);
     sm->code[ORB_CLAIM_CODE_LEN] = '\0';
@@ -191,9 +191,32 @@ void orb_claim_core_finish(orb_claim_sm_t *sm)
     sm->state = ORB_CLAIM_IDLE;
     sm->held_us = sm->call_us = 0;
     sm->connect_retries = sm->busy_retries = 0;
+    sm->offered = sm->takeover = sm->reset = false;
 }
 
 bool orb_claim_core_busy(const orb_claim_sm_t *sm) { return sm->state != ORB_CLAIM_IDLE; }
+
+/* ---- O4: the takeover (o4-ownership-design §5.1) ---------------------------------------- */
+
+bool orb_claim_core_ask(orb_claim_sm_t *sm, const char *linked_origin, bool setup_boot)
+{
+    if (sm->state != ORB_CLAIM_CALLING || !sm->offered || sm->takeover || setup_boot) return false;
+    if (!linked_origin || !linked_origin[0] || strcmp(linked_origin, sm->origin) != 0) return false;
+    sm->state = ORB_CLAIM_ASKING;
+    return true;
+}
+
+bool orb_claim_core_answered(orb_claim_sm_t *sm, bool yes, int64_t now_us)
+{
+    if (sm->state != ORB_CLAIM_ASKING || !yes) return false;
+    sm->state = ORB_CLAIM_CALLING;
+    sm->takeover = true;
+    sm->offered = false;
+    sm->call_us = now_us;                      /* the takeover call's own 90 s */
+    sm->connect_retries = 0;
+    sm->busy_retries = 0;
+    return true;
+}
 
 /* ---- the body ------------------------------------------------------------------------- */
 
@@ -312,6 +335,29 @@ static void error_word(const char *body, size_t len, char *out, size_t cap)
     }
 }
 
+bool orb_claim_core_flag(const char *body, size_t len, const char *key)
+{
+    if (!body || len == 0 || len > ORB_CLAIM_RESP_MAX || !key || has_nul_escape(body, len)) return false;
+    orb_json_t j;
+    orb_json_tok_t t;
+    orb_json_begin(&j, body, len);
+    if (orb_json_next(&j, &t) != ORB_JSON_OBJ || t.depth != 0) return false;
+    bool found = false;
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_OBJ_END && t.depth == 0) break;
+        if (!t.key_trunc && !strcmp(t.key, key)) {
+            if (found) return false;            /* twice: refused, never "the last one wins" */
+            found = r == ORB_JSON_TRUE;
+            if (!found) return false;
+            continue;
+        }
+        if ((r == ORB_JSON_OBJ || r == ORB_JSON_ARR) && orb_json_skip(&j) == ORB_JSON_ERROR) return false;
+    }
+    return found && tail_clean(&j);
+}
+
 const char *orb_claim_core_answer(int status, const char *body, size_t len, bool over,
                                   orb_claim_link_t *link)
 {
@@ -360,8 +406,15 @@ const char *orb_claim_core_judge(orb_claim_sm_t *sm, int transport, int status,
     const char *w = orb_claim_core_answer(status, body, len, over, link);
     if (!w) {
         snprintf(link->origin, sizeof link->origin, "%s", sm->origin);
+        sm->reset = orb_claim_core_flag(body, len, "resetContent");   /* O4 §5.3 */
         return NULL;
     }
+    /* O4 §3.2: the takeover door answers a token that is not this orb's with 401; to the
+     * person at the cable that is "owned": it can't be moved from here. */
+    if (sm->takeover && status == 401) return "owned";
+    /* O4 §3.1: an orb another account owns, with the site's offer to take it over. */
+    if (status == 409 && !sm->takeover && !strcmp(w, "owned") && !over)
+        sm->offered = orb_claim_core_flag(body, len, "takeover");
     if (status == 429 && sm->busy_retries < ORB_CLAIM_BUSY_RETRIES) {
         uint32_t s = retry_after_s ? retry_after_s : ORB_CLAIM_BUSY_DEFAULT_S;
         if (s > ORB_CLAIM_BUSY_CAP_S) s = ORB_CLAIM_BUSY_CAP_S;

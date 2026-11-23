@@ -239,6 +239,7 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
                                    here, on this internal stack — the reader's PSRAM
                                    stack cannot host their NVS writes (bench 2026-10-27) */
        NET_CMD_CLAIM_STORE,     /* O1-claim: the site's answer passed; write the link record */
+       NET_CMD_CLAIM_LOAD,      /* O4: read the link record's token for a takeover call */
        NET_CMD_CLAIM_DONE,      /* O1-claim: a claim ended; a setup boot's held reboot may go */
        NET_CMD_STUDIO_NVS };    /* O3: Studio Mode's NVS work (the 401 unlink, the reset count) */
 static QueueHandle_t      s_net_q;
@@ -1770,6 +1771,13 @@ static bool claim_post_store(void)
                       pdMS_TO_TICKS(200)) == pdTRUE;
 }
 
+static bool claim_post_load(void)
+{
+    if (!s_net_q) return false;
+    return xQueueSend(s_net_q, &(net_msg_t){ .cmd = NET_CMD_CLAIM_LOAD },
+                      pdMS_TO_TICKS(200)) == pdTRUE;
+}
+
 static void claim_post_done(void) { net_post(NET_CMD_CLAIM_DONE, 0); }
 
 /* O3: CLAIM-OK opens one Studio Mode session. A setup boot reboots into the dial as soon as the
@@ -2002,6 +2010,10 @@ static void net_task_loop(void *arg)
 
         case NET_CMD_CLAIM_STORE:
             orb_claim_store_on_radio();   /* flash from this internal stack, never the claim's */
+            break;
+
+        case NET_CMD_CLAIM_LOAD:
+            orb_claim_load_on_radio();    /* O4: the same rule for the takeover's read */
             break;
 
         case NET_CMD_STUDIO_NVS:
@@ -11388,6 +11400,7 @@ esp_err_t orb_net_start(void)
          * credentials refused, or a re-provision asked for over the LAN) is no proof
          * that anyone is standing at the orb, so it does not open it. */
         orb_claim_set_first_boot(s_setup_boot && !s_prov_recovery_session);
+        orb_claim_set_setup_boot(s_setup_boot);   /* O4: no takeover card without a menu */
 #if CONFIG_ORB_NET_MDNS
         /* Set before the AP comes up, so the very first announcement this boot
          * can make already says "provisioning" rather than making item 5's
@@ -11567,8 +11580,8 @@ esp_err_t orb_net_start(void)
      * buffer; the task is never respawned and PSRAM is 8 MB — cheaper than the door.) */
     /* O1-claim: the claim's state and its stored link, before the door can hand it a line. */
     static const orb_claim_hooks_t claim_hooks = {
-        .leased = claim_leased, .post_store = claim_post_store, .post_done = claim_post_done,
-        .linked = claim_linked,
+        .leased = claim_leased, .post_store = claim_post_store, .post_load = claim_post_load,
+        .post_done = claim_post_done, .linked = claim_linked,
     };
     orb_claim_init(&claim_hooks);
     /* O3: Studio Mode and the check-in, after the link is loaded. A setup boot has no dial and

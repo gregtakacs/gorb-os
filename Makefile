@@ -141,7 +141,7 @@ check-editor:
 	@# and every hostile fixture refused for its reason (clock-bench-phase1-design §4.5)
 	$(NODE) tools/orb-manager/web/runtime/_selftest/data-lint.js
 	@# the words moved into files without changing a word: every text the kit's and the clock's
-	@# suites drew before the move (captured at 8ce86ca9's code) is drawn identically now
+	@# suites drew before the move (the kit list: captured at this line's pre-words merge, 259dc1b1) is drawn identically now
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check kit-text-before.json
 	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check $(CURDIR)/apps/clock/editor/_selftest/clock-text-before.json
 	@# the token set's lint (Clock Bench §4.5): both themes whole, colours that parse, text at 4.5:1

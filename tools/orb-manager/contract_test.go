@@ -47,7 +47,9 @@ const (
 
 // contractVolatile lists the JSON object keys whose values are replaced by 0 wherever
 // they appear: the millisecond stamps the hub writes, and the file system reports back.
-var contractVolatile = []string{"at"}
+// P1-8a adds a save's anchor: its rev (the same stamp) and the hash of the bytes it filed,
+// which hold that stamp, so both move with the clock; a hash is normalised to "".
+var contractVolatile = []string{"at", "rev", "docHash"}
 
 // The fixture's shapes, one struct per level, so the members keep this order in the file.
 
@@ -194,6 +196,10 @@ func (c *contractRun) normalise(v any) any {
 					t[k] = json.Number("0")
 					continue
 				}
+				if _, text := val.(string); text {
+					t[k] = ""
+					continue
+				}
 			}
 			t[k] = c.normalise(val)
 		}
@@ -272,6 +278,35 @@ func (c *contractRun) scenario() {
 	c.call("refuse to forget something else", http.MethodPost, "/api/library/forget?app=clock&name=Big%20sub&what=some", "", nil)
 	c.call("refuse another app's theme", http.MethodPost, "/api/library/keep?app=flights", rawCT, theme("v1.2.16", 6))
 	c.call("refuse a GET at the save door", http.MethodGet, "/api/design/save?app=clock&name=x", "", nil)
+
+	// P1-8a: the autosave journal, in the app's unsaved slot (an entry's journal names the
+	// entry's rev, which is a clock reading, so the story keeps to the slot and one refusal)
+	one := contractJournalPut(t1(c), "", 0, "", 1, true)
+	two := contractJournalPut(t1(c), "", 0, "", 2, false)
+	// the entry's refusal carries no starting document: an entry's journal never does
+	entryPut := journalBody(c.t, testJournal("Big sub", 1, strings.Repeat("0", 64), 1), false, false)
+	c.call("read an empty unsaved slot", http.MethodGet, "/api/library/journal?app=clock", "", nil)
+	c.call("keep a journal in the unsaved slot", http.MethodPost, "/api/library/journal/put?app=clock&jrev=0", jsonCT, one)
+	c.call("read the unsaved slot back", http.MethodGet, "/api/library/journal?app=clock", "", nil)
+	c.call("read the unsaved slot's head", http.MethodGet, "/api/library/journal?app=clock&head=1", "", nil)
+	c.call("replace the journal", http.MethodPost, "/api/library/journal/put?app=clock&jrev=1", jsonCT, two)
+	c.call("clear the unsaved slot", http.MethodPost, "/api/library/journal/clear?app=clock", "", nil)
+	c.call("read the cleared slot", http.MethodGet, "/api/library/journal?app=clock", "", nil)
+	c.call("refuse a second writer", http.MethodPost, "/api/library/journal/put?app=clock&jrev=2", jsonCT, one)
+	c.call("refuse a journal over a save made since", http.MethodPost, "/api/library/journal/put?app=clock&name=Big%20sub&jrev=0", jsonCT, entryPut)
+	c.call("refuse a patch outside the design", http.MethodPost, "/api/library/journal/put?app=clock&jrev=0", jsonCT,
+		bytes.Replace(one, []byte(`"/themeName"`), []byte(`"/__proto__/polluted"`), 1))
+}
+
+// t1 hands the scenario's test to the journal builder.
+func t1(c *contractRun) *testing.T { return c.t }
+
+// contractJournalPut is a put's body: a journal of n steps over a small base, its anchor the
+// unsaved slot's (name "") or an entry's, with the starting document and one picture when
+// withArt (the slot's first write carries both).
+func contractJournalPut(t *testing.T, name string, rev int64, docHash string, n int, withArt bool) []byte {
+	t.Helper()
+	return journalBody(t, testJournal(name, rev, docHash, n), withArt, true)
 }
 
 // stemOf reads the shelf stem an entry listing carries for a name, the handle the Edit
@@ -373,8 +408,8 @@ func firstDiffLine(want, got []byte) int {
 // what the fixture is a picture of. The wording inside them it does not invent.
 func assertScenario(t *testing.T, steps []contractStep) {
 	t.Helper()
-	if len(steps) != 25 {
-		t.Fatalf("%d steps recorded, want 25", len(steps))
+	if len(steps) != 35 {
+		t.Fatalf("%d steps recorded, want 35", len(steps))
 	}
 	// Every step of the story answers 200. Four of them hand the editor a design document
 	// as the body; the rest answer with the hub's ok envelope.
@@ -430,7 +465,8 @@ func assertScenario(t *testing.T, steps []contractStep) {
 		t.Errorf("flights sees %+v, want the clock's entries kept from it", es)
 	}
 	// The refusals answer a 4xx, and the ones that answer in JSON give the hub's reason.
-	for _, s := range steps[17:] {
+	assertJournalScenario(t, steps[25:])
+	for _, s := range append(append([]contractStep{}, steps[17:25]...), steps[32:]...) {
 		if s.Response.Status < 400 || s.Response.Status > 499 {
 			t.Errorf("%q: %d %s, want a 4xx", s.Name, s.Response.Status, s.Response.BodyText)
 			continue
@@ -444,6 +480,50 @@ func assertScenario(t *testing.T, steps []contractStep) {
 		}
 		if msg, _ := env["error"].(string); msg == "" {
 			t.Errorf("%q: a refusal with no reason: %s", s.Name, s.Response.Body)
+		}
+	}
+}
+
+// assertJournalScenario reads the journal's half of the story: an empty slot, a journal kept
+// and read back with its art, its head, a replace, a clear, then the refusals by code.
+func assertJournalScenario(t *testing.T, steps []contractStep) {
+	t.Helper()
+	data := func(i int) map[string]any {
+		env := contractJSON(t, steps[i])
+		d, _ := env["data"].(map[string]any)
+		if env["ok"] != true || d == nil {
+			t.Fatalf("%q: not ok: %s", steps[i].Name, steps[i].Response.Body)
+		}
+		return d
+	}
+	if d := data(0); d["store"] != journalStore || d["journal"] != nil || d["jrev"] != float64(0) {
+		t.Errorf("an empty slot = %v, want the store named and no journal", d)
+	}
+	if d := data(1); d["jrev"] != float64(1) {
+		t.Errorf("the first put = %v, want jrev 1", d)
+	}
+	if d := data(2); d["journal"] == nil || len(d["art"].(map[string]any)) != 1 {
+		t.Errorf("the slot read back = %.300v, want the journal and its one picture", d)
+	}
+	if d := data(3); d["journal"] != nil || d["steps"] != float64(1) || d["jrev"] != float64(1) {
+		t.Errorf("the head = %v, want one step and no patches", d)
+	}
+	if d := data(4); d["jrev"] != float64(2) || d["steps"] != float64(2) {
+		t.Errorf("the replace = %v, want jrev 2 with two steps", d)
+	}
+	if d := data(5); d["jrev"] != float64(3) {
+		t.Errorf("the clear = %v, want it cleared", d)
+	}
+	if d := data(6); d["journal"] != nil || d["steps"] != float64(0) || d["jrev"] != float64(3) {
+		t.Errorf("the cleared slot = %v, want nothing", d)
+	}
+	for i, want := range map[int]struct {
+		status int
+		code   string
+	}{7: {409, "jrev"}, 8: {409, "saved-elsewhere"}, 9: {400, "bad"}} {
+		env := contractJSON(t, steps[i])
+		if steps[i].Response.Status != want.status || env["code"] != want.code {
+			t.Errorf("%q: %d %v, want %d %s", steps[i].Name, steps[i].Response.Status, env["code"], want.status, want.code)
 		}
 	}
 }
@@ -495,7 +575,11 @@ var hostUrlCall = regexp.MustCompile(`OrbTheme\.hostUrl\('(/[^'?]+)`)
 // which a hosted editor never has (design §6.3), and is exempt; so are the site-only
 // doors a hosted editor calls under GorbHost's assets flag (an image by hash, a shared
 // design's bundle), which the hub never serves and its editors never ask.
-var siteOnly = map[string]bool{"/asset": true, "/shared/bundle": true}
+// P1-8b: the journal reads the owner's library listing (/assets) only on a host that takes no art
+// bytes in a journal (the site), to write only while the library holds every picture it names
+// (ruling 42: there is no upload from an editor there); the hub takes the bytes in the journal
+// itself and never asks it.
+var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true}
 
 // hubOnly is the mirror case (H1 step h1-2): the hub's own import doors, which only the
 // hub serves and only an import page asks. A scenario cannot record them — the ticket one

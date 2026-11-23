@@ -130,11 +130,12 @@ async function scenario(host, pathname, themeQuery, map) {
   // ---- 4. web mode: same behaviour at /studio-api, no editor/source, the theme opens by id
   {
     const w = await scenario({ kind: 'web', api: '/studio-api', send: false, publish: true, inbox: true }, '/v1.4.2/', '?theme=abc123', true);
-    const keep = global.__hubBase.filter((c) => !/editor\/source/.test(c[1]));
+    // the journal's doors are the hub's alone until a site's GorbHost says `journal` (P1-8b)
+    const keep = global.__hubBase.filter((c) => !/editor\/source/.test(c[1]) && !/\/library\/journal/.test(c[1]));
     const want = keep.map((c) => [c[0], /\/theme\/design/.test(c[1]) ? '/studio-api/theme/design?id=abc123' : '/studio-api' + c[1].slice(4)]);
     ok(w.calls.every((c) => c[1].indexOf('/studio-api/') === 0) && w.calls.every((c) => c[1].indexOf('/api/') !== 0), 'every web url is under /studio-api and none is under /api', w.calls.map((c) => c[1]).join(' '));
     ok(!w.calls.some((c) => /editor\/source/.test(c[1])), 'a web host asks no editor/source');
-    ok(JSON.stringify(w.calls) === JSON.stringify(want), 'the web recording is the hub’s moved under /studio-api, minus editor/source, theme opened by id', JSON.stringify(w.calls) + ' vs ' + JSON.stringify(want));
+    ok(JSON.stringify(w.calls) === JSON.stringify(want), 'the web recording is the hub’s moved under /studio-api, minus editor/source and the journal, theme opened by id', JSON.stringify(w.calls) + ' vs ' + JSON.stringify(want));
     ok(w.hubOrb && w.hubOrb.slug === 'tint' && w.hubOrb.ip === null, 'hubOrb is truthy under web, so the library UI works unchanged', JSON.stringify(w.hubOrb));
     ok(w.sawOne && w.applied[0] === 'the library', 'the draft round-trips on the site’s library');
     ok(w.status === 'Opening the design…', 'the web open’s status line is verbatim Opening the design…', w.status);

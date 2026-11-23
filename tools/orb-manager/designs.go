@@ -20,11 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -225,10 +227,46 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 		s.jsonRefuse(w, refuse("hub.refuse.the-designs-folder-could-not-be-made", "why", err.Error()), nil)
 		return
 	}
+	// P1-8a: the save and the clear of the entry's journal are one act under the journal's
+	// lock, and a save that names the rev it continues is refused when the entry has been
+	// saved since (another window, another device): its newer stamp rides on the refusal.
+	journalMu.Lock()
+	defer journalMu.Unlock()
+	if raw := r.URL.Query().Get("rev"); raw != "" {
+		rev, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || rev < 0 {
+			s.jsonErr(w, "expected ?rev=<the save this design continues>")
+			return
+		}
+		if e := s.library().entry(app, name); e != nil && entryRev(e) != rev {
+			jr := jrefuse(http.StatusConflict, "saved-elsewhere", "“"+name+"” was saved elsewhere since this design was opened")
+			jr.extra = map[string]any{"at": entryRev(e)}
+			s.journalErr(w, jr)
+			return
+		}
+	}
 	dest := filepath.Join(dir, designFile(name))
 	if err := writeFileAtomic(dest, out); err != nil {
 		s.jsonRefuse(w, refuse("hub.refuse.the-design-could-not-be-written", "why", err.Error()), nil)
 		return
 	}
-	s.jsonOK(w, DesignRow{Name: name, At: saved.At, Bytes: len(out), AppVersion: h.AppVersion, Made: h.Made, Extra: saved.Extra})
+	if _, err := endJournal(dir, name); err != nil {
+		log.Printf("design save: %q saved, but its journal could not be ended: %v", name, err)
+	}
+	// &unsaved=1: the editor was on the app's unsaved new design, which this save made an entry
+	if r.URL.Query().Get("unsaved") == "1" {
+		if _, err := endJournal(dir, ""); err != nil {
+			log.Printf("design save: %q saved, but the unsaved design's journal could not be ended: %v", name, err)
+		}
+	}
+	s.jsonOK(w, designSaveAnswer{DesignRow: DesignRow{Name: name, At: saved.At, Bytes: len(out), AppVersion: h.AppVersion, Made: h.Made, Extra: saved.Extra},
+		Rev: saved.At, DocHash: sha256Hex(out)})
+}
+
+// designSaveAnswer is a save's answer: the row, and the anchor the next journal starts on (the
+// rev a later save names, the hash of the bytes the library now serves for this name).
+type designSaveAnswer struct {
+	DesignRow
+	Rev     int64  `json:"rev"`
+	DocHash string `json:"docHash"`
 }

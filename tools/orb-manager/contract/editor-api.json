@@ -3,7 +3,9 @@
   "about": "Every request an editor's library calls make, and every answer the hub gave, recorded from the hub's own handlers by TestEditorAPIContract so another server can replay them; the send door's /api/orb/known, /api/theme/upload, /api/theme/commit and /api/theme/upload-status and /api/editor/source stay out because a hosted editor never calls them.",
   "generator": "tools/orb-manager/contract_test.go TestEditorAPIContract",
   "volatile": [
-    "at"
+    "at",
+    "rev",
+    "docHash"
   ],
   "steps": [
     {
@@ -74,11 +76,13 @@
             "appVersion": "v1.2.16",
             "at": 0,
             "bytes": 422,
+            "docHash": "",
             "extra": {
               "dial": "skeleton"
             },
             "made": "2026-11-04T00:00:00Z",
-            "name": "Big sub"
+            "name": "Big sub",
+            "rev": 0
           },
           "ok": true
         }
@@ -131,11 +135,13 @@
             "appVersion": "v1.2.16",
             "at": 0,
             "bytes": 426,
+            "docHash": "",
             "extra": {
               "dial": "skeleton"
             },
             "made": "2026-11-04T00:00:00Z",
-            "name": "Big sub"
+            "name": "Big sub",
+            "rev": 0
           },
           "ok": true
         }
@@ -242,7 +248,8 @@
         "body": {
           "data": {
             "file": "clock-tourbillon-732ba1d7.orbtheme",
-            "name": "Tourbillon"
+            "name": "Tourbillon",
+            "rev": 0
           },
           "ok": true
         }
@@ -295,11 +302,13 @@
             "appVersion": "v1.2.16",
             "at": 0,
             "bytes": 420,
+            "docHash": "",
             "extra": {
               "dial": "skeleton"
             },
             "made": "2026-11-04T00:00:00Z",
-            "name": "Tourbillon"
+            "name": "Tourbillon",
+            "rev": 0
           },
           "ok": true
         }
@@ -522,7 +531,8 @@
         "body": {
           "data": {
             "file": "clock-tourbillon-732ba1d7.orbtheme",
-            "name": "Tourbillon"
+            "name": "Tourbillon",
+            "rev": 0
           },
           "ok": true
         }
@@ -954,6 +964,647 @@
         "status": 405,
         "contentType": "text/plain; charset=utf-8",
         "bodyText": "POST only\n"
+      }
+    },
+    {
+      "name": "read an empty unsaved slot",
+      "request": {
+        "method": "GET",
+        "path": "/api/library/journal",
+        "query": [
+          [
+            "app",
+            "clock"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "data": {
+            "anchor": null,
+            "at": null,
+            "bytes": 0,
+            "design": null,
+            "journal": null,
+            "jrev": 0,
+            "name": "",
+            "steps": 0,
+            "store": "journal@1"
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "keep a journal in the unsaved slot",
+      "request": {
+        "method": "POST",
+        "path": "/api/library/journal/put",
+        "query": [
+          [
+            "app",
+            "clock"
+          ],
+          [
+            "jrev",
+            "0"
+          ]
+        ],
+        "contentType": "application/json",
+        "body": {
+          "anchor": {
+            "appVersion": "v1.2.16",
+            "baseHash": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+            "docHash": "",
+            "from": "blank",
+            "name": "",
+            "rev": 0,
+            "schema": 3
+          },
+          "anchorDoc": {
+            "app": "clock",
+            "format": "wc-design",
+            "schema": 3,
+            "themeName": "Untitled clock"
+          },
+          "app": "clock",
+          "art": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": {
+              "prefix": "data:image/png;base64",
+              "size": 82
+            }
+          },
+          "at": 0,
+          "base": {
+            "assets": [],
+            "themeName": "Untitled clock"
+          },
+          "format": "orb-journal",
+          "steps": [
+            {
+              "after": "caa0c419ed4b5d7628d1ce29a28ca67850f779c4d929febffc192a514f1e186e",
+              "at": 0,
+              "before": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+              "n": 1,
+              "ops": [
+                {
+                  "op": "replace",
+                  "path": "/themeName",
+                  "value": "Step 1"
+                },
+                {
+                  "op": "add",
+                  "path": "/assets/0",
+                  "value": {
+                    "dataUrl": "orb-asset:4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234",
+                    "id": "bg-1"
+                  }
+                }
+              ]
+            }
+          ],
+          "upload": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": "YSBwaWN0dXJlIHRoZSBvd25lciB1cGxvYWRlZCwgc3RhbmRpbmcgaW4gZm9yIGl0cyBQTkcgYnl0ZXMsIGxvbmcgZW5vdWdoIHRvIGJlIG9uZQ=="
+          },
+          "v": 1
+        }
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "data": {
+            "bytes": 873,
+            "jrev": 1,
+            "steps": 1
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "read the unsaved slot back",
+      "request": {
+        "method": "GET",
+        "path": "/api/library/journal",
+        "query": [
+          [
+            "app",
+            "clock"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "data": {
+            "anchor": null,
+            "art": {
+              "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": "YSBwaWN0dXJlIHRoZSBvd25lciB1cGxvYWRlZCwgc3RhbmRpbmcgaW4gZm9yIGl0cyBQTkcgYnl0ZXMsIGxvbmcgZW5vdWdoIHRvIGJlIG9uZQ=="
+            },
+            "at": 0,
+            "bytes": 873,
+            "design": null,
+            "journal": {
+              "anchor": {
+                "appVersion": "v1.2.16",
+                "baseHash": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+                "docHash": "",
+                "from": "blank",
+                "name": "",
+                "rev": 0,
+                "schema": 3
+              },
+              "anchorDoc": {
+                "app": "clock",
+                "format": "wc-design",
+                "schema": 3,
+                "themeName": "Untitled clock"
+              },
+              "app": "clock",
+              "art": {
+                "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": {
+                  "prefix": "data:image/png;base64",
+                  "size": 82
+                }
+              },
+              "at": 0,
+              "base": {
+                "assets": [],
+                "themeName": "Untitled clock"
+              },
+              "format": "orb-journal",
+              "jrev": 1,
+              "steps": [
+                {
+                  "after": "caa0c419ed4b5d7628d1ce29a28ca67850f779c4d929febffc192a514f1e186e",
+                  "at": 0,
+                  "before": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+                  "n": 1,
+                  "ops": [
+                    {
+                      "op": "replace",
+                      "path": "/themeName",
+                      "value": "Step 1"
+                    },
+                    {
+                      "op": "add",
+                      "path": "/assets/0",
+                      "value": {
+                        "dataUrl": "orb-asset:4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234",
+                        "id": "bg-1"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "v": 1
+            },
+            "jrev": 1,
+            "name": "",
+            "steps": 1,
+            "store": "journal@1"
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "read the unsaved slot's head",
+      "request": {
+        "method": "GET",
+        "path": "/api/library/journal",
+        "query": [
+          [
+            "app",
+            "clock"
+          ],
+          [
+            "head",
+            "1"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "data": {
+            "anchor": null,
+            "at": 0,
+            "bytes": 873,
+            "design": null,
+            "journal": null,
+            "jrev": 1,
+            "name": "",
+            "steps": 1,
+            "store": "journal@1"
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "replace the journal",
+      "request": {
+        "method": "POST",
+        "path": "/api/library/journal/put",
+        "query": [
+          [
+            "app",
+            "clock"
+          ],
+          [
+            "jrev",
+            "1"
+          ]
+        ],
+        "contentType": "application/json",
+        "body": {
+          "anchor": {
+            "appVersion": "v1.2.16",
+            "baseHash": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+            "docHash": "",
+            "from": "blank",
+            "name": "",
+            "rev": 0,
+            "schema": 3
+          },
+          "anchorDoc": {
+            "app": "clock",
+            "format": "wc-design",
+            "schema": 3,
+            "themeName": "Untitled clock"
+          },
+          "app": "clock",
+          "art": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": {
+              "prefix": "data:image/png;base64",
+              "size": 82
+            }
+          },
+          "at": 0,
+          "base": {
+            "assets": [],
+            "themeName": "Untitled clock"
+          },
+          "format": "orb-journal",
+          "steps": [
+            {
+              "after": "caa0c419ed4b5d7628d1ce29a28ca67850f779c4d929febffc192a514f1e186e",
+              "at": 0,
+              "before": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+              "n": 1,
+              "ops": [
+                {
+                  "op": "replace",
+                  "path": "/themeName",
+                  "value": "Step 1"
+                },
+                {
+                  "op": "add",
+                  "path": "/assets/0",
+                  "value": {
+                    "dataUrl": "orb-asset:4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234",
+                    "id": "bg-1"
+                  }
+                }
+              ]
+            },
+            {
+              "after": "7a89f07afb4d1b977149fc8b7f2a180057b5e742d5d31d5339a2b3ec23427d26",
+              "at": 0,
+              "before": "caa0c419ed4b5d7628d1ce29a28ca67850f779c4d929febffc192a514f1e186e",
+              "n": 2,
+              "ops": [
+                {
+                  "op": "replace",
+                  "path": "/themeName",
+                  "value": "Step 2"
+                }
+              ]
+            }
+          ],
+          "v": 1
+        }
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "data": {
+            "bytes": 1104,
+            "jrev": 2,
+            "steps": 2
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "clear the unsaved slot",
+      "request": {
+        "method": "POST",
+        "path": "/api/library/journal/clear",
+        "query": [
+          [
+            "app",
+            "clock"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "data": {
+            "jrev": 3
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "read the cleared slot",
+      "request": {
+        "method": "GET",
+        "path": "/api/library/journal",
+        "query": [
+          [
+            "app",
+            "clock"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "data": {
+            "anchor": null,
+            "at": null,
+            "bytes": 0,
+            "design": null,
+            "journal": null,
+            "jrev": 3,
+            "name": "",
+            "steps": 0,
+            "store": "journal@1"
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "refuse a second writer",
+      "request": {
+        "method": "POST",
+        "path": "/api/library/journal/put",
+        "query": [
+          [
+            "app",
+            "clock"
+          ],
+          [
+            "jrev",
+            "2"
+          ]
+        ],
+        "contentType": "application/json",
+        "body": {
+          "anchor": {
+            "appVersion": "v1.2.16",
+            "baseHash": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+            "docHash": "",
+            "from": "blank",
+            "name": "",
+            "rev": 0,
+            "schema": 3
+          },
+          "anchorDoc": {
+            "app": "clock",
+            "format": "wc-design",
+            "schema": 3,
+            "themeName": "Untitled clock"
+          },
+          "app": "clock",
+          "art": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": {
+              "prefix": "data:image/png;base64",
+              "size": 82
+            }
+          },
+          "at": 0,
+          "base": {
+            "assets": [],
+            "themeName": "Untitled clock"
+          },
+          "format": "orb-journal",
+          "steps": [
+            {
+              "after": "caa0c419ed4b5d7628d1ce29a28ca67850f779c4d929febffc192a514f1e186e",
+              "at": 0,
+              "before": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+              "n": 1,
+              "ops": [
+                {
+                  "op": "replace",
+                  "path": "/themeName",
+                  "value": "Step 1"
+                },
+                {
+                  "op": "add",
+                  "path": "/assets/0",
+                  "value": {
+                    "dataUrl": "orb-asset:4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234",
+                    "id": "bg-1"
+                  }
+                }
+              ]
+            }
+          ],
+          "upload": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": "YSBwaWN0dXJlIHRoZSBvd25lciB1cGxvYWRlZCwgc3RhbmRpbmcgaW4gZm9yIGl0cyBQTkcgYnl0ZXMsIGxvbmcgZW5vdWdoIHRvIGJlIG9uZQ=="
+          },
+          "v": 1
+        }
+      },
+      "response": {
+        "status": 409,
+        "contentType": "application/json",
+        "body": {
+          "code": "jrev",
+          "error": "these changes are being kept by another window",
+          "jrev": 3,
+          "ok": false
+        }
+      }
+    },
+    {
+      "name": "refuse a journal over a save made since",
+      "request": {
+        "method": "POST",
+        "path": "/api/library/journal/put",
+        "query": [
+          [
+            "app",
+            "clock"
+          ],
+          [
+            "name",
+            "Big sub"
+          ],
+          [
+            "jrev",
+            "0"
+          ]
+        ],
+        "contentType": "application/json",
+        "body": {
+          "anchor": {
+            "appVersion": "v1.2.16",
+            "baseHash": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+            "docHash": "",
+            "from": "draft",
+            "name": "Big sub",
+            "rev": 0,
+            "schema": 3
+          },
+          "app": "clock",
+          "art": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": {
+              "prefix": "data:image/png;base64",
+              "size": 82
+            }
+          },
+          "at": 0,
+          "base": {
+            "assets": [],
+            "themeName": "Untitled clock"
+          },
+          "format": "orb-journal",
+          "steps": [
+            {
+              "after": "caa0c419ed4b5d7628d1ce29a28ca67850f779c4d929febffc192a514f1e186e",
+              "at": 0,
+              "before": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+              "n": 1,
+              "ops": [
+                {
+                  "op": "replace",
+                  "path": "/themeName",
+                  "value": "Step 1"
+                },
+                {
+                  "op": "add",
+                  "path": "/assets/0",
+                  "value": {
+                    "dataUrl": "orb-asset:4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234",
+                    "id": "bg-1"
+                  }
+                }
+              ]
+            }
+          ],
+          "v": 1
+        }
+      },
+      "response": {
+        "status": 409,
+        "contentType": "application/json",
+        "body": {
+          "code": "saved-elsewhere",
+          "error": "“Big sub” was saved elsewhere after these changes were made",
+          "ok": false,
+          "rev": 0
+        }
+      }
+    },
+    {
+      "name": "refuse a patch outside the design",
+      "request": {
+        "method": "POST",
+        "path": "/api/library/journal/put",
+        "query": [
+          [
+            "app",
+            "clock"
+          ],
+          [
+            "jrev",
+            "0"
+          ]
+        ],
+        "contentType": "application/json",
+        "body": {
+          "anchor": {
+            "appVersion": "v1.2.16",
+            "baseHash": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+            "docHash": "",
+            "from": "blank",
+            "name": "",
+            "rev": 0,
+            "schema": 3
+          },
+          "anchorDoc": {
+            "app": "clock",
+            "format": "wc-design",
+            "schema": 3,
+            "themeName": "Untitled clock"
+          },
+          "app": "clock",
+          "art": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": {
+              "prefix": "data:image/png;base64",
+              "size": 82
+            }
+          },
+          "at": 0,
+          "base": {
+            "assets": [],
+            "themeName": "Untitled clock"
+          },
+          "format": "orb-journal",
+          "steps": [
+            {
+              "after": "caa0c419ed4b5d7628d1ce29a28ca67850f779c4d929febffc192a514f1e186e",
+              "at": 0,
+              "before": "19e6bd2cd5bf609698c0c4a92280ad54d614eca1576244d9c9916b3721560278",
+              "n": 1,
+              "ops": [
+                {
+                  "op": "replace",
+                  "path": "/__proto__/polluted",
+                  "value": "Step 1"
+                },
+                {
+                  "op": "add",
+                  "path": "/assets/0",
+                  "value": {
+                    "dataUrl": "orb-asset:4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234",
+                    "id": "bg-1"
+                  }
+                }
+              ]
+            }
+          ],
+          "upload": {
+            "4d07ec415a9e9a75f6f2c73126df21d17c975210206863c223f48af5d5ad5234": "YSBwaWN0dXJlIHRoZSBvd25lciB1cGxvYWRlZCwgc3RhbmRpbmcgaW4gZm9yIGl0cyBQTkcgYnl0ZXMsIGxvbmcgZW5vdWdoIHRvIGJlIG9uZQ=="
+          },
+          "v": 1
+        }
+      },
+      "response": {
+        "status": 400,
+        "contentType": "application/json",
+        "body": {
+          "code": "bad",
+          "error": "that journal names a path outside the design at step 1",
+          "ok": false
+        }
       }
     }
   ]

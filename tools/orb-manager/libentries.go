@@ -49,7 +49,9 @@ type LibEntry struct {
 	At    int64      `json:"at"`           // the newest of the two halves, for ordering
 	Draft *DesignRow `json:"draft,omitempty"`
 	Theme *LibTheme  `json:"theme,omitempty"`
-	path  string     // the shelf file, for forget
+	// P1-8a: the unsaved changes kept for this entry (journal.go), when there are any
+	Journal *JournalHead `json:"journal,omitempty"`
+	path    string       // the shelf file, for forget
 }
 
 // shelfApp is the app a shelf theme themes: its section slug, or the clock for a theme
@@ -158,6 +160,11 @@ func (l *Library) entries(app string) ([]LibEntry, error) {
 		if e.Draft != nil && e.Draft.At > e.At {
 			e.At = e.Draft.At
 		}
+		if dd := l.designsDir(app); dd != "" {
+			if h, err := readJournalHead(journalDir(dd, e.Name)); err == nil && h != nil {
+				e.Journal = h
+			}
+		}
 		out = append(out, *e)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -229,6 +236,7 @@ func (s *Server) routesLibraryEntries(mux *http.ServeMux) {
 	mux.Handle("/api/library/design", s.requireControl(http.HandlerFunc(s.handleLibDesign)))
 	mux.Handle("/api/library/keep", s.requireControl(http.HandlerFunc(s.handleLibKeep)))
 	mux.Handle("/api/library/forget", s.requireControl(http.HandlerFunc(s.handleLibForget)))
+	s.routesJournal(mux)
 }
 
 func (s *Server) handleLibEntries(w http.ResponseWriter, r *http.Request) {
@@ -262,20 +270,7 @@ func (s *Server) handleLibDesign(w http.ResponseWriter, r *http.Request) {
 		s.jsonRefuse(w, refuse("hub.refuse.no-such-entry", "name", name, "app", app), nil)
 		return
 	}
-	var body []byte
-	if e.Draft != nil && !(r.URL.Query().Get("from") == "theme" && e.Theme != nil) {
-		body, err = os.ReadFile(filepath.Join(dir, designFile(name)))
-	} else {
-		var raw []byte
-		if raw, err = os.ReadFile(e.path); err == nil {
-			var t *orbnet.ShelfThemeInfo
-			if t, err = orbnet.ShelfTheme(raw); err == nil {
-				if body = t.Design; body == nil {
-					err = orbnet.ErrNoDesign
-				}
-			}
-		}
-	}
+	body, err := s.library().entryDesign(dir, e, r.URL.Query().Get("from") == "theme")
 	if err != nil {
 		s.jsonErr(w, strings.TrimPrefix(err.Error(), "orbnet: "))
 		return
@@ -323,7 +318,11 @@ func (s *Server) handleLibKeep(w http.ResponseWriter, r *http.Request) {
 		s.jsonRefuse(w, refuse("hub.refuse.the-theme-could-not-be-kept", "why", err.Error()), nil)
 		return
 	}
-	s.jsonOK(w, map[string]any{"name": c.Name, "file": filepath.Base(dest)})
+	ans := map[string]any{"name": c.Name, "file": filepath.Base(dest)}
+	if e := s.library().entry(app, c.Name); e != nil {
+		ans["rev"] = entryRev(e) // the save the next journal of this name anchors to
+	}
+	s.jsonOK(w, ans)
 }
 
 // handleLibForget answers POST /api/library/forget?app=&name=&what=draft|all: discard a
@@ -348,9 +347,17 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lib := s.library()
+	journalMu.Lock()
+	defer journalMu.Unlock()
 	e := lib.entry(app, name)
 	if e == nil {
 		s.jsonRefuse(w, refuse("hub.refuse.no-such-entry", "name", name, "app", app), nil)
+		return
+	}
+	// P1-8a: the entry's unsaved changes go with what they were made on, either way: discarding
+	// the draft makes the theme the entry's newest design, which they were not made against
+	if err := removeJournal(dir, name); err != nil {
+		s.jsonErr(w, "the unsaved changes could not be removed: "+err.Error())
 		return
 	}
 	if e.Draft != nil {

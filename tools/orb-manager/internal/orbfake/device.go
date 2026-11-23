@@ -1377,7 +1377,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 		boot = zeroBoot
 	}
 	if r.URL.Query().Get("full") != "1" {
-		writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","mac":"`+mac+
+		writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","host":"`+mdnsHost(mac)+`","mac":"`+mac+
 			`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 			`"art_ready":true,"art_bytes":8388608,"slot":"a","img":"valid",`+
 			`"synced":`+fmt.Sprint(state == "connected")+
@@ -1390,7 +1390,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 			`"dev_mode":false}`))
 		return
 	}
-	writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","mac":"`+mac+
+	writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","host":"`+mdnsHost(mac)+`","mac":"`+mac+
 		`","rssi":`+strconv.Itoa(rssi)+`,"fw":"`+fw+`","idf":"v5.4",`+
 		`"heap_internal":131072,"heap_internal_largest":65536,"heap_psram":2097152,`+
 		`"art_ready":true,"art_bytes":8388608,"art_pages":2048,"art_banks":8,"art_refusals":0,`+

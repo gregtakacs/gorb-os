@@ -34,37 +34,49 @@ func refuse(code string, kv ...any) *hubRefusal {
 	return &hubRefusal{Code: code, Vars: vars}
 }
 
-var (
-	hubWordsRunOnce sync.Once
-	hubWordsRun     map[string]struct {
+// a words file the hub embeds, read once: the entries' texts by key
+type embeddedWords struct {
+	path, id string
+	once     sync.Once
+	run      map[string]struct {
 		Text json.RawMessage `json:"text"`
 	}
-	hubWordsRe  = regexp.MustCompile(`(?s)\["words:hub@en"\] = (\{.*\});\s*$`)
-	hubPlaceRe  = regexp.MustCompile(`\{([a-z]+)\}`)
-	errNoWords  = errors.New("the hub's words file is missing or not one words:hub@en assignment")
-	hubWordsBad error
+	bad error
+}
+
+var (
+	hubWordsFile = &embeddedWords{path: "web/words.en.js", id: "words:hub@en"}
+	// the kit's words (web/runtime/studio@1/words.en.js): the sentences of the doors only an
+	// editor's session reads, such as the journal's, are the kit's, which every editor loads
+	kitWordsFile = &embeddedWords{path: "web/runtime/studio@1/words.en.js", id: "words:kit@en"}
+	hubPlaceRe   = regexp.MustCompile(`\{([a-z]+)\}`)
 )
 
 // hubSentence is a refusal's English: its entry's text (a plural's form by vars["n"]), each
 // {placeholder} filled from vars as ui@1/words.js fills it (a value as fmt prints it, a
 // placeholder with no value as nothing). A code the words lack answers the code itself, which
 // TestHubRefusalCodesAreWords makes impossible for every code the hub answers.
-func hubSentence(code string, vars map[string]any) string {
-	hubWordsRunOnce.Do(func() {
-		raw, err := webFS.ReadFile("web/words.en.js")
+func hubSentence(code string, vars map[string]any) string { return hubWordsFile.sentence(code, vars) }
+
+// kitSentence is hubSentence over the kit's words.
+func kitSentence(code string, vars map[string]any) string { return kitWordsFile.sentence(code, vars) }
+
+func (f *embeddedWords) sentence(code string, vars map[string]any) string {
+	f.once.Do(func() {
+		raw, err := webFS.ReadFile(f.path)
 		if err != nil {
-			hubWordsBad = err
+			f.bad = err
 			return
 		}
-		m := hubWordsRe.FindSubmatch(raw)
+		m := regexp.MustCompile(`(?s)\["` + regexp.QuoteMeta(f.id) + `"\] = (\{.*\});\s*$`).FindSubmatch(raw)
 		if m == nil {
-			hubWordsBad = errNoWords
+			f.bad = errors.New(f.path + " is missing or not one " + f.id + " assignment")
 			return
 		}
-		hubWordsBad = json.Unmarshal(m[1], &hubWordsRun)
+		f.bad = json.Unmarshal(m[1], &f.run)
 	})
-	e, ok := hubWordsRun[code]
-	if hubWordsBad != nil || !ok {
+	e, ok := f.run[code]
+	if f.bad != nil || !ok {
 		return code
 	}
 	var text string

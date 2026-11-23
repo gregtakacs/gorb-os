@@ -252,6 +252,17 @@ func pairSay(w http.ResponseWriter, status int, sentence string) {
 	writePairJSON(w, status, `{"error":`+jsonString(sentence)+`}`)
 }
 
+// pairRefuse is pairSay for a coded refusal (P1-11c): the sentence as error, read from its entry
+// of web/words.en.js, and the entry's code and vars, which the page draws through said(j).
+func pairRefuse(w http.ResponseWriter, status int, r *hubRefusal) {
+	b, err := json.Marshal(map[string]any{"error": r.Error(), "code": r.Code, "vars": r.Vars})
+	if err != nil {
+		pairSay(w, status, r.Error())
+		return
+	}
+	writePairJSON(w, status, string(b))
+}
+
 // jsonString is encoding/json for one string, falling back to the empty string
 // the way every other hand-built body in this hub does.
 func jsonString(s string) string {
@@ -324,7 +335,7 @@ func (s *Server) h_orbPaired(w http.ResponseWriter, r *http.Request) {
 	}
 	var m map[string]any
 	if json.Unmarshal(body, &m) != nil {
-		pairSay(w, http.StatusBadGateway, "the orb did not answer the paired list as JSON")
+		pairRefuse(w, http.StatusBadGateway, refuse("hub.refuse.pair-list-not-json"))
 		return
 	}
 	own := ""
@@ -356,7 +367,7 @@ func (s *Server) h_orbPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.orb == nil {
-		pairSay(w, http.StatusServiceUnavailable, "this hub is not dialing orbs")
+		pairRefuse(w, http.StatusServiceUnavailable, refuse("hub.refuse.pair-not-dialing"))
 		return
 	}
 	sessions := s.pairSessions()
@@ -364,7 +375,7 @@ func (s *Server) h_orbPair(w http.ResponseWriter, r *http.Request) {
 	host, _, _ := strings.Cut(base, ":")
 	if old, busy := sessions[base]; busy {
 		if st, _, _, _ := old.peek(); st == "starting" || st == "confirm" {
-			pairSay(w, http.StatusConflict, "this hub is already pairing with that orb")
+			pairRefuse(w, http.StatusConflict, refuse("hub.refuse.pair-already-pairing"))
 			return
 		}
 		delete(sessions, base)
@@ -392,7 +403,7 @@ func (s *Server) h_orbPair(w http.ResponseWriter, r *http.Request) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	pairSay(w, http.StatusGatewayTimeout, "the orb did not answer the pairing handshake")
+	pairRefuse(w, http.StatusGatewayTimeout, refuse("hub.refuse.pair-no-handshake"))
 }
 
 // h_orbPairStatus answers GET /api/orb/pair/status?ip= for the page that is
@@ -669,7 +680,7 @@ func (s *Server) h_orbKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	name, _ := body["name"].(string)
 	if !orbauth.NameOK(name) {
-		pairSay(w, http.StatusBadRequest, "a caller name is 1 to 32 characters")
+		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-caller-name"))
 		return
 	}
 	kind, _ := body["type"].(string)
@@ -693,7 +704,7 @@ func (s *Server) h_orbKeys(w http.ResponseWriter, r *http.Request) {
 		list = []string{"control"} // §5: a bearer token watches the LAN and reaches CONTROL only
 	}
 	if len(list) == 0 {
-		pairSay(w, http.StatusBadRequest, "a key needs at least one scope")
+		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-no-scope"))
 		return
 	}
 	host, _, _ := strings.Cut(ip, ":")
@@ -746,7 +757,7 @@ func (s *Server) h_orbKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.Unmarshal(out, &m) != nil || hexLen(m.ID, orbauth.IDHex) != nil ||
 		hexLen(m.Wrapped, orbauth.SigHex) != nil {
-		pairSay(w, http.StatusBadGateway, "the orb did not answer the key as §5 says")
+		pairRefuse(w, http.StatusBadGateway, refuse("hub.refuse.pair-key-answer"))
 		return
 	}
 	s.pairMu.Lock()
@@ -755,7 +766,7 @@ func (s *Server) h_orbKeys(w http.ResponseWriter, r *http.Request) {
 	s.pairMu.Unlock()
 	creatorSecret, err := hex.DecodeString(creator)
 	if err != nil {
-		pairSay(w, http.StatusInternalServerError, "this hub's own secret is unreadable; pair again")
+		pairRefuse(w, http.StatusInternalServerError, refuse("hub.refuse.pair-secret-unreadable"))
 		return
 	}
 	wrapped, _ := hex.DecodeString(m.Wrapped)
@@ -802,8 +813,8 @@ func (s *Server) h_orbPairedRemove(w http.ResponseWriter, r *http.Request) {
 		serr := s.savePairings()
 		s.pairMu.Unlock()
 		if serr != nil {
-			pairSay(w, http.StatusInternalServerError,
-				"the orb forgot this hub and this hub could not write that down: "+serr.Error())
+			pairRefuse(w, http.StatusInternalServerError,
+				refuse("hub.refuse.pair-forget-not-written", "why", serr.Error()))
 			return
 		}
 		log.Printf("orb-manager: unpaired from orb %s at its own request", own)
@@ -824,7 +835,7 @@ func orbCallerIDOK(id string) bool {
 // the id, the name and a sentence, and the secret goes straight to the store.
 func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 	if s.cables == nil || s.cables.list == nil {
-		pairSay(w, http.StatusConflict, "this orb is not on a cable Orb Manager holds")
+		pairRefuse(w, http.StatusConflict, refuse("hub.refuse.pair-no-cable"))
 		return
 	}
 	// The store is keyed by the orb's MAC, and the cable is what names it: the
@@ -850,11 +861,11 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 		}
 	}
 	if port == "" || mac == "" {
-		pairSay(w, http.StatusConflict, "this orb is not on a cable Orb Manager holds")
+		pairRefuse(w, http.StatusConflict, refuse("hub.refuse.pair-no-cable"))
 		return
 	}
 	if want != "" && want != mac {
-		pairSay(w, http.StatusConflict, "the orb on that cable is not the orb at this address")
+		pairRefuse(w, http.StatusConflict, refuse("hub.refuse.pair-other-orb-on-cable"))
 		return
 	}
 	fn := s.pairCable
@@ -870,15 +881,15 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 			pairSay(w, http.StatusConflict, cableNakSentence(nak))
 			return
 		}
-		pairSay(w, http.StatusConflict, "the orb did not answer the cable pairing request")
+		pairRefuse(w, http.StatusConflict, refuse("hub.refuse.pair-cable-no-answer"))
 		return
 	}
 	if !orbCallerIDOK(id) {
-		pairSay(w, http.StatusConflict, "the orb sent a cable pairing answer this hub could not read")
+		pairRefuse(w, http.StatusConflict, refuse("hub.refuse.pair-cable-unreadable"))
 		return
 	}
 	if _, ok := orbauth.Hex(secretHex, orbauth.SigHex); !ok {
-		pairSay(w, http.StatusConflict, "the orb sent a cable pairing answer this hub could not read")
+		pairRefuse(w, http.StatusConflict, refuse("hub.refuse.pair-cable-unreadable"))
 		return
 	}
 	s.pairMu.Lock()
@@ -888,7 +899,7 @@ func (s *Server) pairCableDoor(w http.ResponseWriter, ip, port string) {
 	serr := s.savePairings()
 	s.pairMu.Unlock()
 	if serr != nil {
-		pairSay(w, http.StatusInternalServerError, "the pairing worked and this hub could not keep it: "+serr.Error())
+		pairRefuse(w, http.StatusInternalServerError, refuse("hub.refuse.pair-not-kept", "why", serr.Error()))
 		return
 	}
 	if ip != "" {
@@ -987,7 +998,7 @@ func relayOrbError(w http.ResponseWriter, err error) {
 		pairSay(w, st, say)
 		return
 	}
-	pairSay(w, http.StatusBadGateway, "the orb could not be reached: "+err.Error())
+	pairRefuse(w, http.StatusBadGateway, refuse("hub.refuse.pair-unreachable", "why", err.Error()))
 }
 
 // relayBodyError forwards what the orb answered on a door call: the same status

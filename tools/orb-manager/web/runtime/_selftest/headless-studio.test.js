@@ -431,6 +431,8 @@ Object.defineProperty(global, 'fn', { get: mkfn });
 {
   const fs = require('fs'), vm = require('vm');
   const THEME_JS = fs.readFileSync(path.join(__dirname, '..', 'ui@1', 'theme.js'), 'utf8');
+  // the switch's words are the kit's: the lookup and the kit's words file load beside it, as on a page
+  const WORDS_JS = ['ui@1/words.js', 'studio@1/words.en.js'].map((f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')).join('\n');
   // one page: a window with an address, a root element, storage (or storage that throws) and a parent
   const page = (o) => {
     o = o || {};
@@ -442,7 +444,7 @@ Object.defineProperty(global, 'fn', { get: mkfn });
       localStorage: storage, location: { search: o.search || '' }, URLSearchParams,
       addEventListener: (t, f) => { if (t === 'message') listeners.push(f); } };
     win.parent = o.framed ? parent : win;
-    vm.runInNewContext(THEME_JS, { window: win, globalThis: win, URLSearchParams });
+    vm.runInNewContext(WORDS_JS + '\n' + THEME_JS, { window: win, globalThis: win, URLSearchParams, Intl });
     return { win, T: win.OrbUI.theme, attrs, store, posted, parent, send: (ev) => listeners.forEach((f) => f(ev)) };
   };
   const a = page();

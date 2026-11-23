@@ -239,7 +239,7 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e := s.library().entry(app, name); e != nil && entryRev(e) != rev {
-			jr := jrefuse(http.StatusConflict, "saved-elsewhere", "“"+name+"” was saved elsewhere since this design was opened")
+			jr := jrefuse(http.StatusConflict, "saved-elsewhere", "journal.saved-elsewhere-since-opened", "name", name)
 			jr.extra = map[string]any{"at": entryRev(e)}
 			s.journalErr(w, jr)
 			return

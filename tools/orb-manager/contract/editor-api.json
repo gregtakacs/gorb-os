@@ -1439,7 +1439,9 @@
           "code": "jrev",
           "error": "these changes are being kept by another window",
           "jrev": 3,
-          "ok": false
+          "ok": false,
+          "vars": {},
+          "words": "journal.another-window"
         }
       }
     },
@@ -1519,7 +1521,11 @@
           "code": "saved-elsewhere",
           "error": "“Big sub” was saved elsewhere after these changes were made",
           "ok": false,
-          "rev": 0
+          "rev": 0,
+          "vars": {
+            "name": "Big sub"
+          },
+          "words": "journal.saved-elsewhere"
         }
       }
     },
@@ -1603,7 +1609,11 @@
         "body": {
           "code": "bad",
           "error": "that journal names a path outside the design at step 1",
-          "ok": false
+          "ok": false,
+          "vars": {
+            "step": 1
+          },
+          "words": "journal.bad-path"
         }
       }
     }

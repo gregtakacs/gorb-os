@@ -81,7 +81,7 @@
     var st = R.useState(T.get());
     R.useEffect(function () { return T.on(function (t) { st[1](t); }); }, []);
     return h('button', { className: 'ui-ghost st-sm st-theme', type: 'button', 'aria-pressed': st[0] === 'dark' ? 'true' : 'false',
-      title: 'Switch between light and dark', onClick: function () { T.toggle(); } }, st[0] === 'dark' ? 'Light mode' : 'Dark mode');
+      title: W('studio.switch-between-light-and-dark'), onClick: function () { T.toggle(); } }, st[0] === 'dark' ? W('studio.light-mode') : W('studio.dark-mode'));
   };
 
   /* back: fn or null · crumb · name: {value, placeholder, title, onChange} · steps: [{label, tip,
@@ -191,7 +191,10 @@
     'clock.not-baked-refuses-the-orbtheme-note', 'clock.not-baked-the-motion-split-chose-the',
     'clock.not-baked-nm-is-not-a-theme-name-the', 'clock.not-baked-the-motion-split-chose-the-2',
     'clock.not-baked-the-loaded-watch-engine-js', 'clock.not-baked-the-walked-plate-came-back',
-    'clock.seam-check-n-px-differ-max-max', 'clock.the-movement-stopped-drawing-at-n-of']], ['busy', [
+    'clock.seam-check-n-px-differ-max-max', 'clock.the-movement-stopped-drawing-at-n-of',
+    'session.not-saved-name-was-saved-elsewhere', 'session.journal.could-not-restore',
+    'session.journal.could-not-restore-first', 'session.journal.could-not-undo']], ['busy', [
+    'session.journal.keeping', 'session.journal.undo-restored',
     'host.measuring', 'host.baking-name', 'studio.your-library-2', 'studio.building-the-theme',
     'studio.opening-your-library', 'studio.baking-it-to-measure-its-size',
     'studio.measuring-its-size-when-you-pause', 'studio.cancelling', 'studio.waiting-for-the-orb',
@@ -1427,8 +1430,8 @@
     }
     var off = sendOff();
     return { open: !!sending, line: status || W('studio.building-the-theme'),
-      hint: (!sending ? '' : (off ? W('studio.the-orbtheme-downloads-when-the-bake') : (sending.cancelling ? W('studio.cancelling-the-send-stops-before') : W('studio.value', { value: sending.canCancel ? 'Nothing has reached the orb yet, so Cancel stops it cleanly.'
-        : 'The orb is storing it and rebooting onto it. That cannot be stopped part way, so this waits until the orb is back.' })))),
+      hint: (!sending ? '' : (off ? W('studio.the-orbtheme-downloads-when-the-bake') : (sending.cancelling ? W('studio.cancelling-the-send-stops-before') : (sending.canCancel ? W('studio.nothing-has-reached-the-orb-yet')
+        : W('studio.the-orb-is-storing-it-and-rebooting'))))),
       noCancel: !(sending && sending.canCancel),
       // past the commit the button is a promise of the verdict, not a Cancel it cannot keep
       cancelLabel: (!sending ? W('studio.cancel') : (sending.cancelling ? W('studio.cancelling') : (sending.canCancel ? W('studio.cancel') : W('studio.waiting-for-the-orb')))), onCancel: onCancel };

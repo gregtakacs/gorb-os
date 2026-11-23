@@ -100,6 +100,9 @@ global.fetch = async (url, o) => {
   if (down) throw new TypeError('Failed to fetch');
   return fh.fetch(url, o);
 };
+// the words lookup and the kit's words, loaded first as host@1/page.html loads them
+require(path.join(__dirname, '..', 'ui@1', 'words.js'));
+require(path.join(__dirname, '..', 'studio@1', 'words.en.js'));
 require(process.env.JOURNAL_SESSION || path.join(__dirname, '..', 'theme@1', 'session.js'));
 const ON_HUB = '/editor/192.0.2.7/tint/';
 

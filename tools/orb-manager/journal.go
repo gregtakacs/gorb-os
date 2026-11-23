@@ -156,27 +156,48 @@ type JournalHead struct {
 
 // journalRefusal is a refusal with the HTTP status the session reads it by and a code it
 // branches on: the sentence is for a person, the code for the page.
+//
+// Its sentence is an entry of the kit's words (web/runtime/studio@1/words.en.js, the words every
+// editor loads): words names it and vars fills it, and msg is that entry's English, so a caller
+// that only prints error reads what it always read and the session draws it in the page's words.
 type journalRefusal struct {
 	status int
 	code   string
+	words  string
+	vars   map[string]any
 	msg    string
 	extra  map[string]any
 }
 
 func (e *journalRefusal) Error() string { return e.msg }
 
-func jrefuse(status int, code, msg string) *journalRefusal {
-	return &journalRefusal{status: status, code: code, msg: msg}
+// jshape is a refusal of a request's shape no session sends (a missing or malformed query): its
+// English is for whoever reads the hub's answers by hand, like Go's own error pages.
+func jshape(status int, msg string) *journalRefusal {
+	return &journalRefusal{status: status, code: "bad", msg: msg}
+}
+
+// jrefuse builds a journal refusal from its status, its code, its words key and the key's vars
+// as name, value pairs.
+func jrefuse(status int, code, words string, kv ...any) *journalRefusal {
+	vars := map[string]any{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		vars[fmt.Sprint(kv[i])] = kv[i+1]
+	}
+	return &journalRefusal{status: status, code: code, words: words, vars: vars, msg: kitSentence(words, vars)}
 }
 
 func (s *Server) journalErr(w http.ResponseWriter, err error) {
 	var jr *journalRefusal
 	if !errors.As(err, &jr) {
-		jr = jrefuse(http.StatusBadRequest, "bad", err.Error())
+		jr = &journalRefusal{status: http.StatusBadRequest, code: "bad", msg: err.Error()}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(jr.status)
 	out := map[string]any{"ok": false, "error": jr.msg, "code": jr.code}
+	if jr.words != "" {
+		out["words"], out["vars"] = jr.words, jr.vars
+	}
 	for k, v := range jr.extra {
 		out[k] = v
 	}
@@ -378,106 +399,106 @@ func journalPathOK(p string, op string) bool {
 // checkJournal holds a journal a browser wrote to the shape and the caps. app and name are
 // the slot it was put to; the journal must say the same.
 func checkJournal(j *journalDoc, app, name string) error {
-	bad := func(msg string) error { return jrefuse(http.StatusBadRequest, "bad", "that journal "+msg) }
+	bad := func(words string, kv ...any) error { return jrefuse(http.StatusBadRequest, "bad", words, kv...) }
 	if j.Format != journalFormat || j.V != 1 {
-		return bad("is not an Orb journal this hub reads")
+		return bad("journal.not-an-orb-journal")
 	}
 	if j.App != app {
-		return bad("is not the " + app + " app’s")
+		return bad("journal.not-the-app-s", "app", app)
 	}
 	a := j.Anchor
 	if a.Name != name {
-		return bad("names another design")
+		return bad("journal.names-another-design")
 	}
 	if (name == "" && !journalFromUnsaved.MatchString(a.From)) || (name != "" && !journalFromEntry.MatchString(a.From)) {
-		return bad("names a start it cannot have")
+		return bad("journal.bad-start")
 	}
 	if !journalVerRe.MatchString(a.AppVersion) || a.Schema < 1 || a.Schema > 10000 {
-		return bad("names an editor it cannot have")
+		return bad("journal.bad-editor")
 	}
 	if !journalHexRe.MatchString(a.BaseHash) {
-		return bad("has no base hash")
+		return bad("journal.no-base-hash")
 	}
 	if name == "" {
 		if a.Rev != 0 || a.DocHash != "" {
-			return bad("for an unsaved design names a save")
+			return bad("journal.unsaved-names-a-save")
 		}
 	} else if a.Rev <= 0 || !journalHexRe.MatchString(a.DocHash) {
-		return bad("does not name the save it continues")
+		return bad("journal.no-save")
 	}
 	if len(j.Base) == 0 || j.Base[0] != '{' {
-		return bad("has no base document")
+		return bad("journal.no-base-document")
 	}
 	// the starting document: an unsaved design's journal carries it on every write, as a
 	// design of this app; an entry's never does (its anchor is the entry's save)
 	if name != "" && len(j.AnchorDoc) > 0 {
-		return bad("for an entry carries a starting document of its own")
+		return bad("journal.entry-carries-a-start")
 	}
 	if name == "" && len(j.Steps) > 0 && len(j.AnchorDoc) == 0 {
-		return bad("for an unsaved design does not carry the document it started from")
+		return bad("journal.unsaved-carries-no-start")
 	}
 	if len(j.AnchorDoc) > 0 {
 		if len(j.AnchorDoc) > journalMaxAnchorDoc {
-			return jrefuse(http.StatusRequestEntityTooLarge, "cap", "that journal's starting document is over 1 MB")
+			return jrefuse(http.StatusRequestEntityTooLarge, "cap", "journal.start-over-1-mb")
 		}
 		var h designHead
 		if j.AnchorDoc[0] != '{' || json.Unmarshal(j.AnchorDoc, &h) != nil || h.Format != "wc-design" || (h.App != "" && h.App != app) {
-			return bad("starts from a document that is not a design of the " + app + " app’s")
+			return bad("journal.start-not-the-app-s", "app", app)
 		}
 	}
 	if j.At < 0 {
-		return bad("has a time it cannot have")
+		return bad("journal.bad-time")
 	}
 	if len(j.Steps) > journalMaxSteps {
-		return jrefuse(http.StatusRequestEntityTooLarge, "cap", fmt.Sprintf("that journal is over the %d steps a journal may hold: save to the library", journalMaxSteps))
+		return jrefuse(http.StatusRequestEntityTooLarge, "cap", "journal.over-steps", "max", journalMaxSteps)
 	}
 	prev, patch := a.BaseHash, 0
 	for i := range j.Steps {
 		st := &j.Steps[i]
 		if st.N != i+1 || st.At < 0 || !journalHexRe.MatchString(st.Before) || !journalHexRe.MatchString(st.After) {
-			return bad(fmt.Sprintf("has a step %d it cannot have", i+1))
+			return bad("journal.bad-step", "step", i+1)
 		}
 		if st.Before != prev {
-			return bad(fmt.Sprintf("breaks its chain at step %d", i+1))
+			return bad("journal.broken-chain", "step", i+1)
 		}
 		prev = st.After
 		if len(st.Ops) == 0 || len(st.Ops) > journalMaxOpsInStep {
-			return bad(fmt.Sprintf("has a step %d with no patch", i+1))
+			return bad("journal.no-patch", "step", i+1)
 		}
 		for _, op := range st.Ops {
 			switch op.Op {
 			case "add", "replace":
 				if len(op.Value) == 0 {
-					return bad(fmt.Sprintf("has an %s with no value at step %d", op.Op, i+1))
+					return bad("journal.op-with-no-value", "op", op.Op, "step", i+1)
 				}
 			case "remove":
 				if len(op.Value) != 0 {
-					return bad(fmt.Sprintf("has a remove with a value at step %d", i+1))
+					return bad("journal.remove-with-value", "step", i+1)
 				}
 			default:
-				return bad(fmt.Sprintf("has an operation it cannot have at step %d", i+1))
+				return bad("journal.bad-op", "step", i+1)
 			}
 			if !journalPathOK(op.Path, op.Op) {
-				return bad(fmt.Sprintf("names a path outside the design at step %d", i+1))
+				return bad("journal.bad-path", "step", i+1)
 			}
 			patch += len(op.Path) + len(op.Value) + 24
 		}
 		if patch > journalMaxPatchBytes {
-			return jrefuse(http.StatusRequestEntityTooLarge, "cap", fmt.Sprintf("that journal is over the %d MB of changes a journal may hold: save to the library", journalMaxPatchBytes>>20))
+			return jrefuse(http.StatusRequestEntityTooLarge, "cap", "journal.over-changes", "mb", journalMaxPatchBytes>>20)
 		}
 	}
 	if len(j.Art) > journalMaxArt {
-		return jrefuse(http.StatusRequestEntityTooLarge, "cap", fmt.Sprintf("that journal names over %d pictures and sounds", journalMaxArt))
+		return jrefuse(http.StatusRequestEntityTooLarge, "cap", "journal.over-art", "max", journalMaxArt)
 	}
 	var total int64
 	for h, x := range j.Art {
 		if !journalHexRe.MatchString(h) || !journalPrefixRe.MatchString(x.Prefix) || x.Size < 1 || x.Size > journalMaxArtOne {
-			return bad("names a picture or sound it cannot have")
+			return bad("journal.bad-art")
 		}
 		total += x.Size
 	}
 	if total > journalMaxArtTotal {
-		return jrefuse(http.StatusRequestEntityTooLarge, "cap", fmt.Sprintf("that journal's pictures and sounds are over %d MB", journalMaxArtTotal>>20))
+		return jrefuse(http.StatusRequestEntityTooLarge, "cap", "journal.over-art-bytes", "mb", journalMaxArtTotal>>20)
 	}
 	return nil
 }
@@ -572,21 +593,21 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 	seenRaw := r.URL.Query().Get("jrev")
 	seen, err := strconv.ParseInt(seenRaw, 10, 64)
 	if err != nil || seen < 0 || len(seenRaw) > 15 {
-		s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "expected jrev=<the journal's revision>"))
+		s.journalErr(w, jshape(http.StatusBadRequest, "expected jrev=<the journal's revision>"))
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, journalMaxBody+1))
 	if err != nil {
-		s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "reading the journal: "+err.Error()))
+		s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "journal.reading", "why", err.Error()))
 		return
 	}
 	if len(body) > journalMaxBody {
-		s.journalErr(w, jrefuse(http.StatusRequestEntityTooLarge, "cap", "that journal is over what the hub keeps: save to the library"))
+		s.journalErr(w, jrefuse(http.StatusRequestEntityTooLarge, "cap", "journal.over-the-hub-s-keep"))
 		return
 	}
 	var j journalDoc
 	if err := decodeStrict(body, &j); err != nil {
-		s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "that is not a journal"))
+		s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "journal.not-a-journal"))
 		return
 	}
 	if err := checkJournal(&j, app, name); err != nil {
@@ -601,12 +622,12 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 	for h, b64 := range j.Upload {
 		x, named := j.Art[h]
 		if !named {
-			s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "that journal uploads a picture or sound it does not use"))
+			s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "journal.uploads-unused-art"))
 			return
 		}
 		b, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil || int64(len(b)) != x.Size || sha256Hex(b) != h {
-			s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "a picture or sound arrived as other bytes than its hash"))
+			s.journalErr(w, jrefuse(http.StatusBadRequest, "bad", "journal.art-not-its-hash"))
 			return
 		}
 		up[h] = b
@@ -619,7 +640,7 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 	dir := journalDir(designs, name)
 	have := journalJrev(dir)
 	if seen != have {
-		jr := jrefuse(http.StatusConflict, "jrev", "these changes are being kept by another window")
+		jr := jrefuse(http.StatusConflict, "jrev", "journal.another-window")
 		jr.extra = map[string]any{"jrev": have}
 		s.journalErr(w, jr)
 		return
@@ -629,16 +650,16 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 	if name != "" {
 		e := lib.entry(app, name)
 		if e == nil {
-			s.journalErr(w, jrefuse(http.StatusConflict, "gone", "“"+name+"” is no longer in the "+app+" library on this hub"))
+			s.journalErr(w, jrefuse(http.StatusConflict, "gone", "journal.gone", "name", name, "app", app))
 			return
 		}
 		b, err := lib.entryDesign(designs, e, false)
 		if err != nil {
-			s.journalErr(w, jrefuse(http.StatusConflict, "gone", "“"+name+"” has no design on this hub to continue"))
+			s.journalErr(w, jrefuse(http.StatusConflict, "gone", "journal.no-design", "name", name))
 			return
 		}
 		if entryRev(e) != j.Anchor.Rev || sha256Hex(b) != j.Anchor.DocHash {
-			jr := jrefuse(http.StatusConflict, "saved-elsewhere", "“"+name+"” was saved elsewhere after these changes were made")
+			jr := jrefuse(http.StatusConflict, "saved-elsewhere", "journal.saved-elsewhere", "name", name)
 			jr.extra = map[string]any{"rev": entryRev(e)}
 			s.journalErr(w, jr)
 			return
@@ -651,7 +672,7 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if fi, err := os.Stat(filepath.Join(dir, journalArtDir, h)); err != nil || fi.Size() != j.Art[h].Size {
-			jr := jrefuse(http.StatusBadRequest, "missing-art", "the hub does not hold a picture or sound these changes use")
+			jr := jrefuse(http.StatusBadRequest, "missing-art", "journal.missing-art")
 			jr.extra = map[string]any{"missing": h}
 			s.journalErr(w, jr)
 			return
@@ -664,40 +685,40 @@ func (s *Server) handleJournalPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(out) > journalMaxFileBytes {
-		s.journalErr(w, jrefuse(http.StatusRequestEntityTooLarge, "cap", "that journal is over what the hub keeps: save to the library"))
+		s.journalErr(w, jrefuse(http.StatusRequestEntityTooLarge, "cap", "journal.over-the-hub-s-keep"))
 		return
 	}
 	disk := func(what string, err error) bool {
 		if err == nil {
 			return false
 		}
-		s.journalErr(w, jrefuse(http.StatusInternalServerError, "disk", what+": "+err.Error()))
+		s.journalErr(w, jrefuse(http.StatusInternalServerError, "disk", what, "why", err.Error()))
 		return true
 	}
-	if disk("the journal's folder could not be made", os.MkdirAll(filepath.Join(dir, journalArtDir), 0o755)) {
+	if disk("journal.disk-folder", os.MkdirAll(filepath.Join(dir, journalArtDir), 0o755)) {
 		return
 	}
 	for h, b := range up {
-		if disk("a picture could not be kept", writeFileAtomic(filepath.Join(dir, journalArtDir, h), b)) {
+		if disk("journal.disk-art", writeFileAtomic(filepath.Join(dir, journalArtDir, h), b)) {
 			return
 		}
 	}
 	// the anchor copy: the entry's saved bytes, taken at the journal's first write; the unsaved
 	// design's starting document, as every write carries it
 	if name == "" && len(j.AnchorDoc) > 0 {
-		if disk("the journal's anchor could not be kept", writeFileAtomic(filepath.Join(dir, journalAnchorFile), j.AnchorDoc)) {
+		if disk("journal.disk-anchor", writeFileAtomic(filepath.Join(dir, journalAnchorFile), j.AnchorDoc)) {
 			return
 		}
 	} else if _, err := os.Stat(filepath.Join(dir, journalAnchorFile)); name != "" && err != nil {
-		if disk("the journal's anchor could not be kept", writeFileAtomic(filepath.Join(dir, journalAnchorFile), entryBytes)) {
+		if disk("journal.disk-anchor", writeFileAtomic(filepath.Join(dir, journalAnchorFile), entryBytes)) {
 			return
 		}
 	}
 	// jrev first: a journal.json whose jrev is not the folder's is one that does not read
-	if disk("the journal could not be written", writeFileAtomic(filepath.Join(dir, journalJrevFile), []byte(strconv.FormatInt(j.Jrev, 10)))) {
+	if disk("journal.disk-write", writeFileAtomic(filepath.Join(dir, journalJrevFile), []byte(strconv.FormatInt(j.Jrev, 10)))) {
 		return
 	}
-	if disk("the journal could not be written", writeFileAtomic(filepath.Join(dir, journalFile), out)) {
+	if disk("journal.disk-write", writeFileAtomic(filepath.Join(dir, journalFile), out)) {
 		return
 	}
 	// art no step uses any more goes
@@ -726,7 +747,7 @@ func (s *Server) handleJournalClear(w http.ResponseWriter, r *http.Request) {
 	defer journalMu.Unlock()
 	jrev, err := endJournal(designs, name)
 	if err != nil {
-		s.journalErr(w, jrefuse(http.StatusInternalServerError, "disk", "the journal could not be removed: "+err.Error()))
+		s.journalErr(w, jrefuse(http.StatusInternalServerError, "disk", "journal.not-removed", "why", err.Error()))
 		return
 	}
 	s.jsonOK(w, map[string]any{"jrev": jrev})

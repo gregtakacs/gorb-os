@@ -136,6 +136,10 @@ idf_component_register(
         "net/orb_auth.c"
         "net/orb_net.c"
         "net/orb_https.c"
+        # O1-claim (docs/specs/o1-claim-design.md): the cable CLAIM, its call and the device
+        # token; the core is pure C, compiled verbatim by tools/host_claim_test.py.
+        "net/orb_claim_core.c"
+        "net/orb_claim.c"
         "setup/setup_view.c"
         "net/orb_home.c"
         # radar-plan §2.1: the three places beside home, one OS setting.
@@ -248,6 +252,7 @@ idf_component_register(
         esp_event              # "
         esp_http_server        # plain-HTTP config API (TLS terminated upstream)
         esp_http_client        # orb_https: the outbound client the flight feed polls through
+        esp-tls                # orb_claim: esp_tls_errors.h, a refused handshake told from no network
         lwip                   # "
         esp_app_format         # esp_app_get_description() for the status endpoint
         app_update             # OTA: esp_ota_begin/write/end + set_boot_partition + rollback confirm

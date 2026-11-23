@@ -67,3 +67,9 @@ const char *orb_https_resp_headers(const orb_https_t *h);
 
 /* Connections opened since orb_https_new (each one a handshake). */
 uint32_t orb_https_opens(const orb_https_t *h);
+
+/* The last esp-tls error of this client's connection, cleared by the read: *code the
+ * esp-tls / mbedTLS error, *flags the certificate verification flags (0 = none). The
+ * claim (orb_claim.c) tells a failed handshake ("tls") from a network that is not there
+ * ("no-internet") by it. */
+esp_err_t orb_https_last_tls_error(orb_https_t *h, int *code, int *flags);

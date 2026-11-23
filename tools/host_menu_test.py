@@ -606,6 +606,16 @@ static void orb_jobs_reboot_soon(const char *why)
 static bool g_phys = true;                /* input_router_press_physical, per check */
 static bool input_router_press_physical(void) { return g_phys; }
 
+/* O1-claim SET UP OVER USB: the claim module's window, kept as the module keeps it — a
+ * deadline the page opens and closes — with a settable clock, and the words row fed from a
+ * settable string, so the walk below scripts the window's whole life. */
+static long long g_usb_now, g_usb_until;  /* seconds; the window is open while now < until */
+static int  g_usb_sets;                   /* orb_claim_usb_window calls                    */
+static char g_usb_said[48] = "not linked to a site";
+static void orb_claim_usb_window(bool open) { g_usb_sets++; g_usb_until = open ? g_usb_now + 300 : 0; }
+static int  orb_claim_usb_window_left_s(void) { return g_usb_until > g_usb_now ? (int)(g_usb_until - g_usb_now) : 0; }
+static void orb_claim_describe(char *out, unsigned outsz) { snprintf(out, outsz, "%s", g_usb_said); }
+
 /* FreeRTOS semaphore calls inside menu_view_service(): the lifted code must keep
  * its publish/take pair, so these are recorded rather than dropped — deleting the
  * mutex from the lift would silently test a different function. */
@@ -1128,7 +1138,8 @@ int main(void)
     snprintf(g_opt_label0, sizeof g_opt_label0, "diver");
     snprintf(g_opt_val0, sizeof g_opt_val0, "on the dial");
     snprintf(g_opt_label1, sizeof g_opt_label1, "neon"); g_opt_val1[0] = '\0';
-    /* Six OS rows — PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER (K2-4 added
+    /* Seven OS rows — PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, SET UP OVER USB
+     * (O1-claim appended the cable claim's window last, so no back_cur moved; K2-4 added
      * PAIRED on top, K1-4 added DEVELOPER at the end of the run: developer mode is
      * set on the dial and nowhere else; 2026-11-01: TZ left because the hub sets
      * the home and the home the zone; 2026-11-07: PERMISSIONS and the per-app rows
@@ -1138,13 +1149,13 @@ int main(void)
      * for the wrong reason the day the OS grows a row, and a suite that cries
      * wolf at a legitimate new row is a suite someone turns off. */
     const int OSN = top_os_rows(), EXIT = OSN;
-    ck("top page is the OS's six rows, then exit — an app with options adds none",
-       OSN == 6 && page_rows() == 7);
-    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/exit",
+    ck("top page is the OS's seven rows, then exit — an app with options adds none",
+       OSN == 7 && page_rows() == 8);
+    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/SET UP OVER USB/exit",
        !strcmp(rowline(0),"PAIRED") && !strcmp(rowline(1),"ABOUT") &&
        !strcmp(rowline(2),"DISPLAY") && !strcmp(rowline(3),"UNITS") &&
        !strcmp(rowline(4),"APPS") && !strcmp(rowline(5),"DEVELOPER") &&
-       !strcmp(rowline(EXIT),"exit"));
+       !strcmp(rowline(6),"SET UP OVER USB") && !strcmp(rowline(EXIT),"exit"));
     /* UNITS (weather-plan §2.1): four knob-edited rows and back, each naming the
      * choice in force, and an edit's range is that quantity's choices. */
     { const page_t *spg = NULL; (void)spg;
@@ -1365,6 +1376,58 @@ int main(void)
     ck("the walk leaves the shell clean for the checks below it",
        s_pg == &s_pages[PG_TOP] && s_cur == 0);
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
+
+    /* ---- O1-claim SET UP OVER USB: the cable claim's window ---------------------------
+     * docs/specs/o1-claim-design.md §2: a physical press opens it for five minutes, and
+     * everything else closes it — an injected press, a second press, leaving the page, the
+     * menu put away, and the clock. */
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 6; s_busy = false;
+    g_usb_now = 1000; g_usb_until = 0; g_usb_sets = 0; g_phys = true;
+    menu_view_apply_input(0, true);
+    ck("the SET UP OVER USB row opens its page at the door row, the door shut",
+       s_pg == &s_pages[PG_USB] && s_cur == 0 && g_usb_until == 0);
+    ck("the page is the door, the claim's words and back",
+       page_rows() == 3 && !strcmp(rowline(0), "press to open for 5 minutes") &&
+       !strcmp(rowline(1), "not linked to a site") && !strcmp(rowline(2), "<- back"));
+    ck("the page names itself and says what a press does",
+       !strcmp(title_usb(), "SET UP OVER USB") && !strcmp(page_hint(), "push: let /setup claim this orb"));
+    g_phys = false;
+    menu_view_apply_input(0, true);
+    ck("an injected press does not open the door", g_usb_until == 0);
+    g_phys = true;
+    menu_view_apply_input(0, true);
+    ck("a physical press opens it for five minutes, and the row counts it",
+       g_usb_until == g_usb_now + 300 && !strcmp(rowline(0), "open 5:00 - finish on /setup"));
+    g_usb_now += 61;
+    ck("the row counts down", !strcmp(rowline(0), "open 3:59 - finish on /setup"));
+    g_phys = false;
+    menu_view_apply_input(0, true);
+    ck("an injected press while open closes it", g_usb_until == 0);
+    g_phys = true;
+    menu_view_apply_input(0, true);
+    menu_view_apply_input(0, true);
+    ck("a second physical press closes it", g_usb_until == 0 &&
+       !strcmp(rowline(0), "press to open for 5 minutes"));
+    menu_view_apply_input(0, true);
+    g_usb_now += 300;
+    ck("five minutes on, the door is shut by the clock", !strcmp(rowline(0), "press to open for 5 minutes"));
+    menu_view_apply_input(0, true);
+    s_cur = 1;
+    menu_view_apply_input(0, true);
+    ck("a press on the words row does nothing", s_pg == &s_pages[PG_USB] && g_usb_until > g_usb_now);
+    snprintf(g_usb_said, sizeof g_usb_said, "linking to the site...");
+    ck("the words row is the claim's own", !strcmp(rowline(1), "linking to the site..."));
+    s_cur = 2;
+    menu_view_apply_input(0, true);
+    ck("back from SET UP OVER USB lands on its top row, and leaving shut the door",
+       s_pg == &s_pages[PG_TOP] && s_cur == 6 && g_usb_until == 0);
+    s_cur = 6;
+    menu_view_apply_input(0, true);
+    menu_view_apply_input(0, true);
+    menu_view_set_armed(false);
+    ck("the menu put away shuts the door", g_usb_until == 0);
+    snprintf(g_usb_said, sizeof g_usb_said, "not linked to a site");
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
 
     /* ---- D19 and the themes, as an app's two sub-menus (2026-11-07) ----
      * Declare-at-install is the grant, so nothing here approves anything: the
@@ -3899,8 +3962,8 @@ def main():
           sorted(entry_ids) == sorted(["LANDING", "TOP", "APP", "DISPLAY", "CAPS",
                                        "APPS", "APPACT",
                                        "ABOUT", "SHARE", "UNITS", "GO", "PHONE",
-                                       "PAIR", "PAIRED", "RESET", "DEV"])
-          and len(entry_ids) == 16, ",".join(entry_ids))
+                                       "PAIR", "PAIRED", "RESET", "DEV", "USB"])
+          and len(entry_ids) == 17, ",".join(entry_ids))
     # The ids land after PHONE and before the count, so every page number stored
     # before K2 keeps its meaning (the same rule the retired rows obey).
     enum_ids = re.findall(r"(PG_\w+)[, ]*\n",
@@ -3913,10 +3976,11 @@ def main():
     # K2 pages have: a page number a device stored before this shipped has to keep
     # meaning the page it meant then. The integration of K1 appends K1's confirm
     # card and DEVELOPER page after it, ahead of only the count.
-    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, then the count",
-          enum_ids[-4:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_N"]
-          and enum_ids[-5] == "PG_PAIRED",
-          ",".join(enum_ids[-5:]))
+    # O1-claim appends SET UP OVER USB after DEV, ahead of only the count, for the same reason.
+    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, O1's USB, then the count",
+          enum_ids[-5:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_USB", "PG_N"]
+          and enum_ids[-6] == "PG_PAIRED",
+          ",".join(enum_ids[-6:]))
     # A stored position into a card is a cursor into an ask that ended while the orb
     # was off the shelf, so neither card may be restored into.
     check("neither card is a page a stored position can restore into",
@@ -4006,8 +4070,8 @@ def main():
     # its row: it opens on a QR code for the orb's own page.
     # 2026-11-07: PERMISSIONS went into APPS (one page per app), and UNITS moved
     # above it, so every back_cur below was re-read against this order.
-    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER",
-          labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER"],
+    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, SET UP OVER USB",
+          labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER", "SET UP OVER USB"],
           ",".join(labels))
     # K1-4: DEVELOPER is the last row of the OS run, after APPS, and its page
     # says its own parent row. It is deliberately absent from pos_restorable:

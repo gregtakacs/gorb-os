@@ -73,6 +73,8 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_rotation.h"   /* §59: /api/v1/carousel */
 #include "orb_units.h"   /* /api/v1/home: the OS home location (flight-tracker-design §6.4) */
 #include "orb_net.h"
+#include "orb_claim.h"   /* O1-claim: CLAIM / FLASHING on the serial door, the device token */
+#include "orb_claim_core.h"   /* O1-claim §1.1: the door's line guard */
 #include "input_router.h"
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
 #include "orb_sig.h"        /* K1-2: POST /api/v1/ota accepts signed images only */
@@ -232,9 +234,11 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
        NET_CMD_LEASE_WATCH,   /* associated but no lease: rearm the watch or drop it */
        NET_CMD_STORE_CREDS,   /* a lease verified the pending pair: write it to NVS now  */
        NET_CMD_AP_LEASE_POLL,   /* DIAGNOSTIC: watch the SoftAP's lease table after a join */
-       NET_CMD_SERIAL };        /* the console line parked in s_serial_line; verbs run
+       NET_CMD_SERIAL,          /* the console line parked in s_serial_line; verbs run
                                    here, on this internal stack — the reader's PSRAM
                                    stack cannot host their NVS writes (bench 2026-10-27) */
+       NET_CMD_CLAIM_STORE,     /* O1-claim: the site's answer passed; write the link record */
+       NET_CMD_CLAIM_DONE };    /* O1-claim: a claim ended; a setup boot's held reboot may go */
 static QueueHandle_t      s_net_q;
 static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
@@ -1455,6 +1459,21 @@ static void prov_promote_apsta(void)   /* RADIO TASK ONLY */
     ESP_LOGI(TAG, "provisioning: station interface added (AP -> APSTA)");
 }
 
+/* O1-claim §5: a setup boot whose AP closed while a claim was held or in flight. The
+ * reboot waits for the claim's result line (NET_CMD_CLAIM_DONE); the claim is bounded
+ * (ORB_CLAIM_DEADLINE_US, a held code ORB_CLAIM_HELD_US), so the wait is too. */
+static bool s_setup_reboot_wait;
+
+/* RADIO TASK ONLY. §66: setup ends at its one door, a lease, with a reboot into the dial. */
+static void setup_reboot(const char *why)
+{
+    ESP_LOGW(TAG, "setup done (%s): rebooting into the dial", why);
+    vTaskDelay(pdMS_TO_TICKS(300));      /* the page's close request gets its reply */
+    orb_svc_note_clean_reboot();
+    orb_restart_note("setup done");
+    esp_restart();
+}
+
 /* RADIO TASK ONLY. */
 static void ap_close(const char *why)
 {
@@ -1469,12 +1488,16 @@ static void ap_close(const char *why)
         /* §66: setup ends at its one door, a lease. Nothing of the dial was started
          * in this boot, so it is started the only clean way: a reboot into the normal
          * branch. The credential write the lease authorised was posted to this same
-         * queue at on_ip(), ahead of the close, so it has already landed. */
-        ESP_LOGW(TAG, "setup done (%s): rebooting into the dial", why);
-        vTaskDelay(pdMS_TO_TICKS(300));      /* the page's close request gets its reply */
-        orb_svc_note_clean_reboot();
-        orb_restart_note("setup done");
-        esp_restart();
+         * queue at on_ip(), ahead of the close, so it has already landed.
+         *
+         * O1-claim §5: a claim held or in flight finishes first — the code lives in RAM
+         * only, so a reboot now would lose it, and the page reads the result line. */
+        if (orb_claim_busy()) {
+            s_setup_reboot_wait = true;
+            ESP_LOGW(TAG, "setup done (%s): rebooting once the claim ends", why);
+            return;
+        }
+        setup_reboot(why);
     }
 }
 
@@ -1735,6 +1758,18 @@ static bool net_post_serial(const char *line)
     return true;
 }
 
+/* O1-claim: what orb_net lends the claim module (orb_claim_hooks_t). */
+static bool claim_leased(void) { return s_sta_up; }
+
+static bool claim_post_store(void)
+{
+    if (!s_net_q) return false;
+    return xQueueSend(s_net_q, &(net_msg_t){ .cmd = NET_CMD_CLAIM_STORE },
+                      pdMS_TO_TICKS(200)) == pdTRUE;
+}
+
+static void claim_post_done(void) { net_post(NET_CMD_CLAIM_DONE, 0); }
+
 /* Arm the mailbox before the reader spawns: a door that cannot buffer a line
  * does not open, and says so, rather than swallowing commands forever. */
 static bool serial_mailbox_alloc(void)
@@ -1944,6 +1979,18 @@ static void net_task_loop(void *arg)
              * inside, and this flag dies with the reboot — no stuck slot. */
             dispatch_serial_cmd(s_serial_line, strcspn(s_serial_line, " "));
             s_serial_busy = false;
+            break;
+
+        case NET_CMD_CLAIM_STORE:
+            orb_claim_store_on_radio();   /* flash from this internal stack, never the claim's */
+            break;
+
+        case NET_CMD_CLAIM_DONE:
+            /* The claim printed its line; a setup boot that closed its AP meanwhile goes now. */
+            if (s_setup_reboot_wait) {
+                s_setup_reboot_wait = false;
+                setup_reboot("the claim ended");
+            }
             break;
 
         default:
@@ -2381,6 +2428,10 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     const esp_err_t se = esp_netif_sntp_start();
     if (se != ESP_OK)
         ESP_LOGW(TAG, "sntp_start: %s (clock keeps free-running)", esp_err_to_name(se));
+
+    /* O1-claim: a code the cable handed over before the join can be traded now. Only a
+     * task notify here — this is the default event loop. */
+    orb_claim_on_lease();
 }
 
 /* --------------------------------------------------------------------------
@@ -5043,6 +5094,20 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         return true;
     }
 
+    if (vlen == 5 && !memcmp(line, "CLAIM", 5)) {
+        /* O1-claim (docs/specs/o1-claim-design.md §1-§3): the setup code and the site's
+         * origin from /setup. The module checks the window first — a first boot, or
+         * Settings -> SET UP OVER USB armed by a physical press — and answers one line. */
+        orb_claim_serial(operand);
+        return true;
+    }
+
+    if (vlen == 8 && !memcmp(line, "FLASHING", 8)) {
+        /* O1-claim §6: /setup is about to write an update; the glass says so. */
+        orb_claim_flashing(s_setup_boot);
+        return true;
+    }
+
     ESP_LOGI(TAG, "serial cmd: unknown verb \"%.*s\"", (int)vlen, line);
     return true;
 }
@@ -5052,6 +5117,8 @@ static void prov_reader_task(void *arg)
     (void)arg;
     char line[4 * (2 * NET_PASS_MAX + 4)];   /* "PROV " + three hex fields, slack */
     bool use_select = true;                   /* console fd may not support select */
+    orb_serial_guard_t guard = { 0 };         /* O1-claim §1.1: oversize lines dropped whole */
+    bool warn = false;
 
     /* The default USB-Serial-JTAG console reads by polling: the VFS only wires
      * select() once the interrupt driver is installed (usb_serial_jtag_start_
@@ -5095,6 +5162,12 @@ static void prov_reader_task(void *arg)
         errno = 0;
         if (fgets(line, sizeof(line), stdin) == NULL) {
             vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        /* O1-claim §1.1: a line longer than this buffer used to arrive as several lines,
+         * each one dispatched. It is dropped whole now, every fragment to its newline. */
+        if (!orb_serial_guard_feed(&guard, line, sizeof(line), &warn)) {
+            if (warn) ESP_LOGW(TAG, "serial door: line over %u bytes dropped", (unsigned)(sizeof(line) - 2));
             continue;
         }
         size_t n = strlen(line);
@@ -11249,6 +11322,10 @@ esp_err_t orb_net_start(void)
          * always been: AP open with no deadline, because there is nothing to fall
          * back to and rebooting would return here. */
         s_prov_recovery_session = creds_in_flash;
+        /* O1-claim §2: the cable CLAIM's first-boot window. A recovery session (stored
+         * credentials refused, or a re-provision asked for over the LAN) is no proof
+         * that anyone is standing at the orb, so it does not open it. */
+        orb_claim_set_first_boot(s_setup_boot && !s_prov_recovery_session);
 #if CONFIG_ORB_NET_MDNS
         /* Set before the AP comes up, so the very first announcement this boot
          * can make already says "provisioning" rather than making item 5's
@@ -11426,6 +11503,11 @@ esp_err_t orb_net_start(void)
      * xTaskCreateWithCaps route it there. (vTaskDelete(NULL) at the reader's exit does
      * not free a static-alloc stack, so provisioning's end leaks this one 4 KB PSRAM
      * buffer; the task is never respawned and PSRAM is 8 MB — cheaper than the door.) */
+    /* O1-claim: the claim's state and its stored link, before the door can hand it a line. */
+    static const orb_claim_hooks_t claim_hooks = {
+        .leased = claim_leased, .post_store = claim_post_store, .post_done = claim_post_done,
+    };
+    orb_claim_init(&claim_hooks);
 #if CONFIG_SPIRAM && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
     const bool reader_up = serial_mailbox_alloc() &&
         xTaskCreateWithCaps(prov_reader_task, "orbserial", 4096, NULL, 3, NULL,
@@ -11437,7 +11519,7 @@ esp_err_t orb_net_start(void)
     if (!reader_up)
         ESP_LOGE(TAG, "serial reader: out of memory — the serial command door is disabled");
     else
-        ESP_LOGI(TAG, "serial door armed: PROV|NAME|SCAN|MODE|RESET|PING on the console");
+        ESP_LOGI(TAG, "serial door armed: PROV|NAME|SCAN|MODE|RESET|PING|CLAIM|FLASHING on the console");
 
     /* One line the hub greps to classify this board over the wire without a
      * reboot-probe. It is the same token PING returns, so a hub that missed boot can ask

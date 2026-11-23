@@ -88,7 +88,7 @@ for (const v of Object.keys(S.VOICES)) {
     }
   }
 }
-ok(loops === 18 * 4 + 2 + 2, 'every voice renders at every rate it offers', loops + ' loops');
+ok(loops === 19 * 4 + 2, 'every voice renders at every rate it offers', loops + ' loops');
 ok(!badSeam.length, 'every loop is 8 s and seamless by the circular second difference', badSeam.join(', ') || 'all');
 ok(lowWorst < 0.02, 'no loop puts 2% of its energy below the speaker’s 300 Hz floor',
    (100 * lowWorst).toFixed(2) + '% worst, ' + lowWho);

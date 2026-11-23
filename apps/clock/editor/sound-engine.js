@@ -131,6 +131,9 @@
   var POCKET_CLICKS = [[0, 0.4, 0.6], [1.8, 0.7, 0.6], [4.5, 1.0, 0.8]];
   var WRIST_CLICKS = [[0, 0.4, 0.4], [1.0, 0.7, 0.4], [2.6, 1.0, 0.5]];
   var QUARTZ_CLICKS = [[0, 1.0, 0.5], [2.2, 0.3, 0.4]];
+  /* the Vintage pocket watch's two halves (see VOICES.pocket_vintage); Q is hoisted */
+  var PV_TICK = Q([[3700, 22, 0.6], [7950, 30, 1.0], [9450, 32, 0.6], [5600, 24, 0.25]], 14, 0.5, 2600, 0.15, 0.08, 0.25, POCKET_CLICKS);
+  var PV_TOCK = Q([[3650, 22, 0.55], [7900, 30, 1.0], [9400, 32, 0.65], [5500, 24, 0.25]], 14, 0.5, 2550, 0.15, 0.08, 0.25, POCKET_CLICKS, 0.8);
   var WOOD_CLICKS = [[0, 0.35, 2.5], [3.5, 0.6, 3.0], [9.0, 1.0, 3.0]];   // CLOCK_CLICKS' timing, struck softer: a duller, woodier knock   // the motor's step and its small rebound
 
   var BELL = [[0.5, 0.35, 1.0], [1.0, 1.0, 0.55], [1.19, 0.45, 0.4], [1.5, 0.3, 0.3], [2.0, 0.5, 0.22],
@@ -464,12 +467,19 @@
     /* Vintage pocket watch (owner, 2026-11-23: Orb Studio's most used tick, 481 users). The
      * recording is a fast 18,000 bph movement (5 beats a second) with a ~7.5 ms beat error, very
      * bright (most energy above 7 kHz, peaks near 3.7 and 7.9 kHz), ringing ~20-30 ms to -20 dB in
-     * a small case. Offered at 4 and 8 a second (the clock's rates); the beat error is kept:
-     * v[2] is milliseconds at one beat a second, so 30 gives 7.5 ms at 4 a second. */
-    pocket_vintage: ['Vintage pocket watch', pair(
-      Q([[3700, 22, 0.6], [7950, 30, 1.0], [9450, 32, 0.6], [5600, 24, 0.25]], 14, 0.5, 2600, 0.15, 0.08, 0.25, POCKET_CLICKS),
-      Q([[3650, 22, 0.55], [7900, 30, 1.0], [9400, 32, 0.65], [5500, 24, 0.25]], 14, 0.5, 2550, 0.15, 0.08, 0.25, POCKET_CLICKS, 0.8)),
-      30, 0.3, 1.2, [4, 8]],
+     * a small case. A real watch ticks that fast whatever its seconds hand shows, so the voice
+     * does too: at 4 or 8 beats a second each beat is one tick, and at 1 or 2 (the balance every
+     * dial under 12 frames a second keeps, and every imported theme) each beat carries 4 or 2
+     * ticks, so the watch always sounds at 4 a second or faster. The beat error (~7.5 ms) lives
+     * inside the sound, every second tick late, so it never shifts whole beats (v[2] = 0). */
+    pocket_vintage: ['Vintage pocket watch', function (i, nb, p) {
+      var k = Math.max(1, Math.round(p / 0.25)), ev = [];
+      for (var j = 0; j < k; j++) {
+        var g = i * k + j;
+        ev.push([j * p / k + (g % 2 ? 0.0075 : 0), (g % 2 ? PV_TOCK : PV_TICK)()]);
+      }
+      return seq(ev, 0);
+    }, 0, 0.3, 1.2, undefined, true],
     tourbillon: ['Tourbillon', function (i, nb) {
       var sw = 1 + 0.03 * Math.sin(TAU * i / nb);
       return scale(beat([[3400 * sw, 22, 1.0], [5600 * sw, 28, 0.5], [2200 * sw, 14, 0.4]], 7, POCKET_CLICKS, 0.05, 0, 0),
@@ -524,7 +534,10 @@
     for (var i = 0; i < nb; i++) {
       var gain = Math.pow(10, (amp * 0.5 * Math.sin(TAU * 2 * i / nb + ph) + amp * 0.5 * R.n()) / 20);
       var start = i * period + (i % 2 ? be / 1000 : 0) + R.n() * jit / 1000;
-      evs.push([start, scale(fit(v[1](i, nb, period), period), gain)]);
+      // v[6]: the voice times its own ticks inside the beat (pocket_vintage), so its tails run on
+      // into the next beat as a watch's do; every other voice is trimmed to its beat as before.
+      var sig = v[1](i, nb, period);
+      evs.push([start, scale(v[6] ? sig : fit(sig, period), gain)]);
     }
     return finishLoop(circ(evs, n));
   }

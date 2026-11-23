@@ -13,7 +13,7 @@ browser. tools/host_setup_page_test.py drives the script; host_tz_test.py pins i
 <meta name=color-scheme content='light dark'>
 <meta name=theme-color content='#f5f5f4' media='(prefers-color-scheme: light)'>
 <meta name=theme-color content='#141210' media='(prefers-color-scheme: dark)'>
-<title>Orb setup</title>
+<title>{{orb.setup.title}}</title>
 {{# The colours before the page draws, as settings.html does: the system's unless this
    browser chose. A captive sheet may refuse storage; the system's look is the answer then. }}
 <script data-early>try{var lk=localStorage.getItem('orblook');
@@ -63,43 +63,48 @@ ol{margin:4px 0 12px;padding-left:1.4em}li{margin:6px 0}
 #tip,#bye{margin:0 0 12px;font-size:15px;color:var(--good)}#bye{margin:12px 0 0}#tip.bad{color:var(--bad)}
 #tip:empty,#bye:empty{margin:0}
 </style></head><body><main>
-<header><h1>Set up your orb</h1>
-<div class=hrow><div class=sub>Connect it to your Wi-Fi</div>
-<div class='seg' id=look role=group aria-label='Page colours'>
-<button type=button data-v=system>System</button><button type=button data-v=light>Light</button>
-<button type=button data-v=dark>Dark</button></div></div></header>
-<section class=card id=wifi><h2>Your Wi-Fi</h2>
-<div id=state role=status aria-live=polite>loading&hellip;</div>
-<ul id=ns class=hits aria-label='Wi-Fi networks'></ul>
-<div id=pick hidden><label for=pass>Password for <b id=pnm></b></label>
-<div class=prow><input id=pass type=password placeholder='Leave empty if open' autocomplete=off autocapitalize=none>
-<button type=button class=quiet id=eye aria-controls=pass>Show</button></div>
-<div class=btns><button type=button class=pri id=go>Connect</button></div></div>
-<div class=btns><button type=button class=quiet id=rs>Scan again</button></div></section>
+<header><h1>{{orb.setup.heading}}</h1>
+<div class=hrow><div class=sub>{{orb.setup.heading-sub}}</div>
+<div class='seg' id=look role=group aria-label="{{orb.page.look-label}}">
+<button type=button data-v=system>{{orb.page.look-system}}</button><button type=button data-v=light>{{orb.page.look-light}}</button>
+<button type=button data-v=dark>{{orb.page.look-dark}}</button></div></div></header>
+<section class=card id=wifi><h2>{{orb.setup.wifi}}</h2>
+<div id=state role=status aria-live=polite>{{orb.page.loading}}</div>
+<ul id=ns class=hits aria-label="{{orb.setup.networks}}"></ul>
+<div id=pick hidden><label for=pass>{{orb.setup.password-for}} <b id=pnm></b></label>
+<div class=prow><input id=pass type=password placeholder="{{orb.setup.password-placeholder}}" autocomplete=off autocapitalize=none>
+<button type=button class=quiet id=eye aria-controls=pass>{{orb.setup.show}}</button></div>
+<div class=btns><button type=button class=pri id=go>{{orb.setup.connect}}</button></div></div>
+<div class=btns><button type=button class=quiet id=rs>{{orb.setup.scan-again}}</button></div></section>
 {{# The joined card. Its addresses are filled from the plain status frame (ip, host). }}
-<section class=card id=done hidden><h2>Connected</h2>
-<p>Your orb is on <b id=dnet></b>. Its page is at:</p>
-<div class=addr><input id=addr readonly aria-label='The orb\'s address'>
-<button type=button class=pri id=cpa>Copy</button></div>
-<div id=hrow hidden><p class=help>or by name, on most computers and iPhones:</p>
-<div class=addr><input id=hst readonly aria-label='The orb\'s name on your network'>
-<button type=button class=quiet id=cph>Copy</button></div></div>
+<section class=card id=done hidden><h2>{{orb.setup.connected}}</h2>
+<p>{{orb.setup.done-on}} <b id=dnet></b>{{orb.setup.done-at}}</p>
+<div class=addr><input id=addr readonly aria-label="{{orb.setup.address}}">
+<button type=button class=pri id=cpa>{{orb.setup.copy}}</button></div>
+<div id=hrow hidden><p class=help>{{orb.setup.by-name}}</p>
+<div class=addr><input id=hst readonly aria-label="{{orb.setup.host}}">
+<button type=button class=quiet id=cph>{{orb.setup.copy}}</button></div></div>
 <div id=tip role=status aria-live=polite></div>
-<ol><li>Copy the address.</li>
-<li>Tap <b>Done</b>. The orb finishes setting up and restarts, and your phone goes back to your Wi-Fi.</li>
-<li>Open your browser (Chrome, Safari&hellip;) and paste the address there. This sign-in window can&rsquo;t open it.</li></ol>
-<button type=button class=pri id=fin>Done</button>
+<ol><li>{{orb.setup.step-copy}}</li>
+<li>{{orb.setup.step-tap}} <b>{{orb.setup.done}}</b>{{orb.setup.step-done}}</li>
+<li>{{orb.setup.step-browser}}</li></ol>
+<button type=button class=pri id=fin>{{orb.setup.done}}</button>
 <div id=bye role=status aria-live=polite></div></section>
 {{# sdw-design §2: the SD card erase ask. The button only raises a card on the orb's glass:
    the knob decides, and the erase runs when the orb restarts after joining. }}
-<section class=card id=sdw><h2>SD card</h2>
-<p id=sdwt>Erase everything on the orb's SD card, including files from other firmware. Apps you've installed stay.</p>
-<button type=button class=act id=sdwb>Erase SD card</button></section>
+<section class=card id=sdw><h2>{{orb.setup.sd}}</h2>
+<p id=sdwt>{{orb.setup.sd-intro}}</p>
+<button type=button class=act id=sdwb>{{orb.setup.sd-erase}}</button></section>
 </main><script>
 var sel=null,selB=null,timer=0,mainTmr=0,done=false,apSent=false,fails=0,scanning=false,joined=false,sdwTmr=0,sdwAsked=false;
 function $(i){return document.getElementById(i)}
 function say(t,c){var e=$('state');e.textContent=t;e.className=c||''}
-async function j(u,o){var r=await fetch(u,o);if(!r.ok)throw new Error((await r.json()).error||r.status);return r.json()}
+{{# The page's words, as settings.html's: the build put each entry's English where the source names its key;
+   W fills {placeholders} from vars. ORB_ERR is every orb.err entry: a coded refusal is said in its words. }}
+function W(s,v){if(s&&typeof s=='object')s=v&&+v.n===1?s.one:s.other;return String(s).replace(/\{([a-z]+)\}/g,function(x,n){return v&&Object.prototype.hasOwnProperty.call(v,n)?String(v[n]):''})}
+var ORB_ERR=/*orb.err*/{};
+function orbSaid(b){var c=b&&typeof b.code=='string'?b.code:'';if(c&&Object.prototype.hasOwnProperty.call(ORB_ERR,c))return W(ORB_ERR[c],b.vars||{});return b&&typeof b.error=='string'?b.error:''}
+async function j(u,o){var r=await fetch(u,o);if(!r.ok){var b=await r.json();throw new Error(orbSaid(b)||r.status)}return r.json()}
 {{# The page's colours, as settings.html's header switch: System (nothing stored), Light, Dark. }}
 function lookMark(v){[].forEach.call(document.querySelectorAll('#look button'),function(b){
 b.setAttribute('aria-pressed',b.getAttribute('data-v')==v?'true':'false')})}
@@ -110,36 +115,37 @@ try{var lt=document.documentElement.getAttribute('data-theme');lookMark(lt=='lig
 async function status(){if(done)return;try{var d=await j('/api/v1/status');fails=0;
 if(d.state=='connected'){success(d);return}
 if(scanning)return;
-if(d.state=='joining'&&sel){if(d.assoc_fails){say('Can\u2019t join '+sel+' yet (attempt '+d.assoc_fails
-+(d.wifi_reason_name?', '+d.wifi_reason_name:'')+'). Check the password and tap Connect again, or pick another network.','bad');return}
-say('Connecting to '+sel+'\u2026');return}
-if(!sel)say('Pick your Wi-Fi network.'+(d.wifi_reason&&!d.assoc_fails?' (last reason '+d.wifi_reason+')':''))}
-catch(e){if(++fails<3){say('Waiting for the orb\u2026');return}say('Can\u2019t reach the orb. Is this phone still on its setup network?','bad')}}
+if(d.state=='joining'&&sel){if(d.assoc_fails){say(d.wifi_reason_name
+?W("orb.setup.cant-join-why", {ssid:sel,n:d.assoc_fails,why:d.wifi_reason_name})
+:W("orb.setup.cant-join", {ssid:sel,n:d.assoc_fails}),'bad');return}
+say(W("orb.setup.connecting", {ssid:sel}));return}
+if(!sel)say(d.wifi_reason&&!d.assoc_fails?W("orb.setup.pick-reason", {n:d.wifi_reason}):W("orb.setup.pick"))}
+catch(e){if(++fails<3){say(W("orb.setup.waiting"));return}say(W("orb.setup.unreachable"),'bad')}}
 var scanTmr=0;
 function scanStop(){clearTimeout(scanTmr);scanTmr=0}
-function sig(r){return r>-60?'strong':r>-72?'good':'weak'}
+function sig(r){return r>-60?W("orb.setup.signal-strong"):r>-72?W("orb.setup.signal-good"):W("orb.setup.signal-weak")}
 async function scan1(force){var ns=$('ns');scanning=1;
-say('Looking for networks\u2026');ns.innerHTML='';
+say(W("orb.setup.looking"));ns.innerHTML='';
 try{var d=await j('/api/v1/wifi/scan'+(force?'?fresh=1':''));
 if(d.status=='scanning'){scanStop();scanTmr=setTimeout(function(){scan1(false)},1200);return}
 scanStop();scanning=0;var list=d.networks||[],seen={};
-if(!list.length){say('No networks found. Tap Scan again.','bad');return}
+if(!list.length){say(W("orb.setup.none-found"),'bad');return}
 {{# One row a name: a mesh answers from several radios under one SSID. SSIDs are the air's,
    so they go in as text, never as markup. }}
 list.forEach(function(n){if(!n.ssid||seen[n.ssid])return;seen[n.ssid]=1;
 var li=document.createElement('li');var b=document.createElement('button');b.type='button';
 var t=document.createElement('b');t.textContent=n.ssid;var m=document.createElement('span');
-m.textContent=sig(n.rssi)+(n.open?' \u00b7 open':' \u00b7 locked');b.appendChild(t);b.appendChild(m);
+m.textContent=n.open?W("orb.setup.net-open", {signal:sig(n.rssi)}):W("orb.setup.net-locked", {signal:sig(n.rssi)});b.appendChild(t);b.appendChild(m);
 b.onclick=function(){sel=n.ssid;if(selB)selB.className='';selB=b;b.className='on';
 $('pnm').textContent=n.ssid;$('pick').hidden=false;
-say('Enter the password for '+n.ssid+' and tap Connect.');$('pass').focus()};
-li.appendChild(b);ns.appendChild(li)});if(!sel)say('Pick your Wi-Fi network.')}
-catch(e){scanStop();scanning=0;say('Couldn\u2019t scan: '+e.message,'bad')}}
+say(W("orb.setup.enter-password", {ssid:n.ssid}));$('pass').focus()};
+li.appendChild(b);ns.appendChild(li)});if(!sel)say(W("orb.setup.pick"))}
+catch(e){scanStop();scanning=0;say(W("orb.setup.cant-scan", {why:e.message}),'bad')}}
 function scan(force){scanStop();scan1(!!force)}
-async function join(){if(!sel){say('Pick a network first.','bad');return}
+async function join(){if(!sel){say(W("orb.setup.pick-first"),'bad');return}
 joined=true;sdwBtn(false);
 var p=$('pass').value;
-say('Connecting to '+sel+'\u2026');
+say(W("orb.setup.connecting", {ssid:sel}));
 try{await j('/api/v1/wifi/join',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({ssid:sel,pass:p})});}
 catch(e){var m=''+((e&&e.message)||'');
@@ -147,7 +153,7 @@ catch(e){var m=''+((e&&e.message)||'');
    this very connection to try the new credentials, so the answer is often
    lost on the way back. Only call it a rejection when an answer came
    back with a reason in it. */
-if(/tz|ssid|body|content|large/i.test(m)){say('join rejected: '+m,'bad');return}}
+if(/tz|ssid|body|content|large/i.test(m)){say(W("orb.setup.join-refused", {why:m}),'bad');return}}
 clearInterval(timer);timer=setInterval(status,1500);status()}
 {{# The provisioning handoff. Deliberately NOT automatic: Android binds its
 captive-portal webview to the AP it just joined, so the instant the SoftAP goes
@@ -176,49 +182,49 @@ function cpx(u){try{var t=document.createElement('textarea');t.value=u;t.setAttr
 t.style.cssText='position:fixed;top:0;left:0;opacity:0;font-size:16px';document.body.appendChild(t);
 t.focus();t.select();t.setSelectionRange(0,u.length);var ok=document.execCommand('copy');
 document.body.removeChild(t);return ok}catch(e){return false}}
-function cp(u,box,btn){function res(ok){if(ok){btn.textContent='Copied';
-setTimeout(function(){btn.textContent='Copy'},2500);
-tiptxt(apSent?'Copied.':'Copied. Now tap Done, then paste it in your browser.');return}
+function cp(u,box,btn){function res(ok){if(ok){btn.textContent=W("orb.setup.copied-button");
+setTimeout(function(){btn.textContent=W("orb.setup.copy")},2500);
+tiptxt(apSent?W("orb.setup.copied"):W("orb.setup.copied-next"));return}
 try{box.focus();box.select();box.setSelectionRange(0,box.value.length)}catch(e){}
-tiptxt('This window blocked the copy. The address is selected: press and hold it to copy it, or write it down.','bad')}
+tiptxt(W("orb.setup.copy-blocked"),'bad')}
 if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).then(function(){res(true)},
 function(){res(cpx(u))});return}res(cpx(u))}
 function success(d){if(done)return;done=true;lanip=d.ip;clearInterval(timer);clearInterval(mainTmr);scanStop();
-var u='http://'+d.ip;say('Connected','ok');
+var u='http://'+d.ip;say(W("orb.setup.connected"),'ok');
 $('wifi').hidden=true;$('ns').innerHTML='';$('done').hidden=false;
-$('dnet').textContent=sel||'your Wi-Fi';
+$('dnet').textContent=sel||W("orb.setup.your-wifi");
 addr=$('addr');addr.readOnly=true;addr.value=d.ip;addr.onclick=function(){addr.select()};
 $('cpa').onclick=function(){cp(u,addr,this)};
 if(d.host){var h=$('hst');h.value=d.host;h.onclick=function(){h.select()};$('hrow').hidden=false;
 $('cph').onclick=function(){cp('http://'+d.host,h,this)}}
-$('fin').onclick=function(){ack('Closing the setup network. The orb restarts on your Wi-Fi; open the address in your browser.')};
+$('fin').onclick=function(){ack(W("orb.setup.closing"))};
 {{# The erase ask is off for good once Connect is pressed (sdw-design §2); a card nobody
    asked for goes, one that was asked keeps saying its answer. }}
 if(sdwAsked)$('sdwb').hidden=true;else $('sdw').hidden=true}
 function sdwSay(t,c){var e=$('sdwt');e.textContent=t;e.className=c||''}
 function sdwBtn(on){$('sdwb').disabled=!on||joined}
 function sdwEnd(){clearInterval(sdwTmr);sdwTmr=0}
-var SDW_SET='The card will be erased when the orb restarts.';
+var SDW_SET=W("orb.setup.sd-set");
 async function sdwPoll(){try{var d=await j('/api/v1/status');var w=d.sd&&d.sd.wipe_card;
 if(w=='confirmed'){sdwEnd();sdwSay(SDW_SET,'ok');return}
-if(w=='declined'){sdwEnd();sdwSay('Kept: the card will not be erased.');sdwBtn(true);return}
-if(w=='expired'){sdwEnd();sdwSay('No answer on the orb: the card will not be erased.');sdwBtn(true);return}
-if(w=='failed'){sdwEnd();sdwSay('Couldn\'t save the erase: nothing will be erased.','bad');sdwBtn(true)}}catch(e){}}
+if(w=='declined'){sdwEnd();sdwSay(W("orb.setup.sd-kept"));sdwBtn(true);return}
+if(w=='expired'){sdwEnd();sdwSay(W("orb.setup.sd-lapsed"));sdwBtn(true);return}
+if(w=='failed'){sdwEnd();sdwSay(W("orb.setup.sd-failed"),'bad');sdwBtn(true)}}catch(e){}}
 async function sdwAsk(){sdwBtn(false);
 try{var d=await j('/api/v1/setup/sdwipe',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({confirm:'ERASE'})});sdwAsked=true;
 if(d.state=='confirmed'){sdwSay(SDW_SET,'ok');return}
-sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');
+sdwSay(W("orb.setup.sd-wait"));
 sdwEnd();sdwTmr=setInterval(sdwPoll,1500)}
-catch(e){if(e.message=='busy'){sdwAsked=true;sdwSay('Press the knob on the orb to erase the card. Turn the knob to keep it.');
+catch(e){if(e.message=='busy'){sdwAsked=true;sdwSay(W("orb.setup.sd-wait"));
 sdwEnd();sdwTmr=setInterval(sdwPoll,1500);return}
-sdwSay('could not ask the orb: '+e.message,'bad');sdwBtn(true)}}
+sdwSay(W("orb.setup.sd-unasked", {why:e.message}),'bad');sdwBtn(true)}}
 $('sdwb').onclick=sdwAsk;
 $('go').onclick=join;
 $('rs').onclick=function(){scan(true)};
 $('pass').onkeydown=function(e){if(e.key=='Enter')join()};
 $('eye').onclick=function(){var p=$('pass');
-var s=p.type=='password';p.type=s?'text':'password';this.textContent=s?'Hide':'Show';
+var s=p.type=='password';p.type=s?'text':'password';this.textContent=s?W("orb.setup.hide"):W("orb.setup.show");
 p.focus();};
 status();scan();mainTmr=setInterval(function(){if(!sel&&!done)status()},3000);
 </script></body></html>

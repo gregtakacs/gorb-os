@@ -10,7 +10,8 @@ source names its key. The build fills the English in before the page is gzipped 
 the image carries the same English bytes it always did, with no lookup at run time and no words
 file on the orb. Three forms in a page's source:
 
-  {{orb.settings.key}}     in markup (text, an attribute's value): the entry's English, HTML-escaped
+  {{orb.settings.key}}     in markup (a text, a double-quoted attribute's value): the entry's English,
+                           HTML-escaped (& < >, and " in an attribute), so a text reads byte for byte
   W("orb.settings.key")    in a script: the key literal becomes the entry's English as a JS string
   W("orb.settings.key", {name: v})   literal (a plural entry, a {one, other} object); the page's own
                            small W(s, vars) fills {name} from vars and picks a plural by vars.n
@@ -130,7 +131,13 @@ def inline(src, words, page, used=None):
             t = entry(m.group(1))
             if not isinstance(t, str) or holes(t):
                 raise Refused("%s: %s fills markup, so it can have no plural and no placeholder" % (page, m.group(1)))
-            return html.escape(t, quote=True)
+            where = place(part, m.start())
+            if where == "text":                      # a text node: the English as it always read
+                return html.escape(t, quote=False)
+            if where == '"':                          # a double-quoted attribute value
+                return html.escape(t, quote=False).replace('"', "&quot;")
+            raise Refused("%s: %s sits in a %s attribute value; a key's attribute is written in double quotes"
+                          % (page, m.group(1), "single-quoted" if where == "'" else "bare"))
         out = MARK_RE.sub(one, part)
         if "{{" in out:
             raise Refused("%s: a {{ in the markup that is not a key: %r" % (page, out[out.index("{{"):][:60]))
@@ -154,6 +161,22 @@ def inline(src, words, page, used=None):
         at = m.end()
     parts.append(markup(text[at:]))
     return "".join(parts)
+
+
+def place(part, at):
+    """Where offset at of a markup run sits: "text", or inside a tag in a '"' / "'" value, or "bare"."""
+    lt = part.rfind("<", 0, at)
+    if lt < 0 or part.rfind(">", 0, at) > lt:
+        return "text"
+    q = None
+    for i in range(lt, at):
+        c = part[i]
+        if q:
+            if c == q:
+                q = None
+        elif c in "\"'":
+            q = c
+    return q or "bare"
 
 
 def page_name(path):

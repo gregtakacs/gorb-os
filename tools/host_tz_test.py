@@ -891,7 +891,7 @@ def landing_page_js():
                    'navigator.clipboard': 'the modern copy path, tried when present',
                    'clearInterval(mainTmr)': 'status polling stops on success',
                    "$('eye').onclick": "the toggle's click wiring",
-                   "'Hide':'Show'": "the toggle's own label flips",
+                   'W("Hide"):W("Show")': "the toggle's own label flips (its words, built in)",
                    'if(scanning)return;': 'status() cannot overwrite the scan UX',
                    'fails<3': 'transient fetch loss is tolerated, not unreachable',
                    'wifi_reason_name': 'the 802.11 reason shown as a word'}.items():

@@ -810,5 +810,5 @@
 {"text":"weak","whole":true},
 {"text":"width=device-width,initial-scale=1","whole":true},
 {"text":"wifi","whole":true},
-{"text":"your Wi-Fi","whole":true}]},"fixed":[],
+{"text":"your Wi-Fi","whole":true}]},"fixed":[{"page": "setup", "was": "The orb\\", "now": "The orb's address", "why": "HTML_LANDING wrote aria-label='The orb\\\\'s address' in single quotes, and HTML has no backslash escape: a screen reader got \"The orb\\\\\" (\"s address'\" was a stray attribute); the entry says the label the C meant"}],
 "joined":[{"page": "settings", "text": "signed — scopes below", "why": "keysDraw said each key type as o[0] + \": \" + o[1]: the option reads \"signed: signed — scopes below\", one entry now"}, {"page": "settings", "text": "bearer — control only", "why": "keysDraw said each key type as o[0] + \": \" + o[1]: the option reads \"bearer: bearer — control only\", one entry now"}]}

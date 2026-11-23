@@ -14,7 +14,7 @@
  *   OrbUI.theme.get()            'light' | 'dark'
  *   OrbUI.theme.set(t, quiet)    apply, remember, and (unless quiet) tell the parent frame
  *   OrbUI.theme.toggle()
- *   OrbUI.theme.label()          the switch's words: 'Dark mode' in light, 'Light mode' in dark
+ *   OrbUI.theme.label()          the switch's words (studio.dark-mode in light, studio.light-mode in dark)
  *   OrbUI.theme.on(fn)           fn(theme) after every change; returns the unsubscribe
  */
 (function (root) {
@@ -39,7 +39,11 @@
   var T = {
     KEY: KEY,
     get: function () { return cur; },
-    label: function () { return cur === 'dark' ? 'Light mode' : 'Dark mode'; },
+    // the kit's words (ui@1/words.js and studio@1/words.en.js, loaded by the time a switch is drawn)
+    label: function () {
+      var k = cur === 'dark' ? 'studio.light-mode' : 'studio.dark-mode', S = root.OrbStudio;
+      return S && S.words ? S.words('kit')(k) : '\u2039' + k + '\u203a';
+    },
     set: function (t, quiet) {
       if (!ok(t)) return cur;
       var changed = t !== cur;

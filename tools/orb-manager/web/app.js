@@ -1855,7 +1855,7 @@ async function joinPair(ip) {
     });
     const d = await r.json().catch(() => null);
     if (r.ok && d && d.state === "paired") return "";
-    return (d && d.error) || ("HTTP " + r.status);
+    return (d && said(d)) || W("hub.pair.http-status", { status: r.status });
   } catch (e) {
     return String((e && e.message) || e);
   }
@@ -2615,7 +2615,7 @@ for (const pair of [["#sp-pass", "#sp-pass-show"], ["#j-pass", "#j-pass-show"]])
     const show = inp.type === "password";
     inp.type = show ? "text" : "password";
     btn.textContent = show ? "hide" : "show";
-    btn.setAttribute("aria-label", (show ? "Hide" : "Show") + " the passphrase");
+    btn.setAttribute("aria-label", W(show ? "hub.page.hide-the-passphrase" : "hub.page.show-the-passphrase"));
     inp.focus();
   };
 }
@@ -4087,7 +4087,7 @@ async function openThemePage(row) {
   const veil = $("#mn-theme-editor .edveil");
   if (veil) veil.textContent = W("hub.editor.opening-the-app-page", { app: app });
   title.textContent = W("hub.editor.app-s-page", { app: app });
-  frame.setAttribute("title", app + "'s page");
+  frame.setAttribute("title", W("hub.editor.app-s-page", { app: app }));
   state.textContent = "";
   pane.hidden = false;
   document.body.classList.add("editing");
@@ -5351,7 +5351,7 @@ async function fillConsolePorts() {
     const { ports } = await getJSON("/api/ports");
     const list = Array.isArray(ports) ? ports : [];
     sel.innerHTML = "";
-    if (!list.length) { sel.innerHTML = "<option>(no serial ports found)</option>"; return; }
+    if (!list.length) { const o = document.createElement("option"); o.textContent = W("hub.flash.no-serial-ports-found"); sel.appendChild(o); return; }
     for (const entry of list) {
       const o = document.createElement("option");
       const p = typeof entry === "string" ? entry : entry.port;

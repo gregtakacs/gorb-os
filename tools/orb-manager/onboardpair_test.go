@@ -56,7 +56,7 @@ func TestOnboardingPairsOverTheCableBeforeTheHomeAndTheSeed(t *testing.T) {
 		`if (!provPort) return "the cable`, // the cable gone is said, not waited on
 		`cable: true, port: provPort`,      // the existing cable verb, no knob press
 		`d.state === "paired"`,
-		`(d && d.error)`, // the hub's own sentence on a refusal
+		`(d && said(d))`, // the hub's own sentence on a refusal, in words when it is coded
 	} {
 		if !strings.Contains(pair, want) {
 			t.Errorf("joinPair lacks %q", want)

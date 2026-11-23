@@ -442,7 +442,7 @@ function placeSearch(app, id, help, write, msg, encode) {
   const q = document.createElement("input");
   q.placeholder = W("hub.page.a-city-or-33-4484-112-074");
   q.autocomplete = "off";
-  q.setAttribute("aria-label", (app.title || app.slug) + " " + (help.label || id) + ": find a city, or type coordinates");
+  q.setAttribute("aria-label", W("hub.loc.app-field-find-a-city-or-type", { app: app.title || app.slug, field: help.label || id }));
   const hits = document.createElement("div");
   hits.className = "tzlist"; hits.setAttribute("role", "listbox"); hits.hidden = true;
   const btns = document.createElement("div");
@@ -457,7 +457,7 @@ function placeSearch(app, id, help, write, msg, encode) {
   next.className = "locnext"; next.hidden = true;
   const pendAt = document.createElement("span"), nm = document.createElement("input"), save = document.createElement("button");
   nm.size = 16; nm.autocomplete = "off"; nm.style.width = "12em";
-  nm.setAttribute("aria-label", "The name the orb shows for this place");
+  nm.setAttribute("aria-label", W("hub.loc.the-name-the-orb-shows-for-this-place"));
   nm.title = W("hub.loc.the-name-the-orb-shows-the-orb-keeps", { placemax: PLACE_MAX });
   save.type = "button"; save.className = "primary"; save.textContent = W("hub.page.save");
   next.append(nm, pendAt, save);
@@ -1436,7 +1436,7 @@ function appRow(e, opt) {
     row.dataset.sort = "1";
     grip.type = "button";
     grip.title = W("hub.apps.drag-to-move-title-in-the-carousel", { title: e.title || e.slug });
-    grip.setAttribute("aria-label", "Move " + (e.title || e.slug));
+    grip.setAttribute("aria-label", W("hub.apps.move-title", { title: e.title || e.slug }));
   }
   const rc = document.createElement("span");
   rc.className = "rotcell";

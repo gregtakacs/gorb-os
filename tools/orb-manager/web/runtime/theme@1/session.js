@@ -567,7 +567,7 @@
         box.className = 'st-modal st-rename';
         box.setAttribute('role', 'dialog');
         box.setAttribute('aria-modal', 'true');
-        box.setAttribute('aria-label', 'Rename to save');
+        box.setAttribute('aria-label', W('session.rename-to-save'));
         var card = d.createElement('div');
         var title = d.createElement('div');
         title.className = 'st-mtitle';
@@ -577,7 +577,7 @@
         body.textContent = W('session.from-is-already-in-the-library-so-it', { from: o.from, namechars: NAME_CHARS });
         var inp = d.createElement('input');
         inp.type = 'text';
-        inp.setAttribute('aria-label', 'New design name');
+        inp.setAttribute('aria-label', W('session.new-design-name'));
         // no stylesheet rule is borrowed from the studio here: the sheet is the session's own,
         // so it carries its own frame, in the studio's colours (the .st-num tokens, bigger)
         inp.style.cssText = 'width:100%;box-sizing:border-box;margin-top:12px;padding:7px 9px;font:13px var(--mono);' +
@@ -633,7 +633,7 @@
       try { saved = await saveDraft(entry.name, entry.doc, extrasOf(entry), asNew); }
       catch (e) {
         if (e && e.status === 409 && e.refusal && Object.prototype.hasOwnProperty.call(e.refusal, 'at')) {
-          say('Not saved: \u201c' + entry.name + '\u201d was saved elsewhere since you opened it — save it under another name to keep yours, or open it again from the library');
+          say(W('session.not-saved-name-was-saved-elsewhere', { name: entry.name }));
           return false;
         }
         // a site's stale refusal is the one that costs nothing: hand the design to the new editor
@@ -774,57 +774,67 @@
      * whatever the app's history did; an undo or redo walks the journal's own line back and
      * forward when it lands on a document the line holds. */
 
-    // every sentence the journal says, in one place (the words files take them over, P1-2)
+    // every sentence the journal says, in one place: each is an entry of the kit's words
+    // (session.journal.*), read when it is said, so a getter here is a lookup and not a copy
     var JW = {
-      saved: 'Saved',
-      kept: 'Unsaved changes kept',
-      keeping: 'Keeping your changes…',
-      failing: OrbTheme.hostText('Unsaved changes not kept: the hub can’t be reached — keep this page open',
-        'Unsaved changes not kept: the site can’t be reached — keep this page open'),
-      failingTip: 'Press to try again now',
-      keptAgain: 'Kept again',
-      soon: 'Save soon: many unsaved changes',
-      cap: 'Too many unsaved changes to keep: Save to library',
-      noStore: 'Save to keep your work',
-      noStoreTip: 'This page cannot keep unsaved changes: Save to library keeps your design',
-      other: function (n) { return n ? '“' + n + '” is being changed in another window' : 'Your unsaved new design is being changed in another window'; },
-      otherTip: 'Your changes stay on this page: Save to library under another name keeps a copy',
-      gone: function (n) { return '“' + n + '” is no longer in the library: Save to library to keep your work'; },
-      moved: function (n) { return '“' + n + '” was saved elsewhere: Save to library under another name to keep your changes'; },
-      refused: function (why) { return 'Unsaved changes not kept: ' + why; },
-      stale: 'This editor was updated: Save to library to keep your work',
-      steps: function (n) { return n + ' step' + (n === 1 ? '' : 's'); },
+      get saved() { return W('session.journal.saved'); },
+      get kept() { return W('session.journal.kept'); },
+      get keeping() { return W('session.journal.keeping'); },
+      get failing() { return W('session.journal.failing'); },
+      get failingTip() { return W('session.journal.failing-tip'); },
+      get keptAgain() { return W('session.journal.kept-again'); },
+      get soon() { return W('session.journal.soon'); },
+      get cap() { return W('session.journal.cap'); },
+      get noStore() { return W('session.journal.no-store'); },
+      get noStoreTip() { return W('session.journal.no-store-tip'); },
+      other: function (n) { return n ? W('session.journal.other', { name: n }) : W('session.journal.other-new'); },
+      get otherTip() { return W('session.journal.other-tip'); },
+      gone: function (n) { return W('session.journal.gone', { name: n }); },
+      moved: function (n) { return W('session.journal.moved', { name: n }); },
+      refused: function (why) { return W('session.journal.refused', { why: why }); },
+      get stale() { return W('session.journal.stale'); },
+      steps: function (n) { return W('session.journal.steps', { n: n }); },
       clock: function (at) { var d = new Date(at); return (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); },
-      restoreTitle: 'Restore your unsaved changes?',
-      restoreBody: function (n, at) { return 'Restore your unsaved changes (' + JW.steps(n) + ', last at ' + JW.clock(at) + ')'; },
-      restore: 'Restore', notNow: 'Not now',
-      partialBody: function (k, n, why) { return 'Step ' + (k + 1) + ' of ' + n + ' could not be replayed: ' + why + '. The ' + JW.steps(k) + ' before it can be restored.'; },
-      restoreSome: function (k) { return 'Restore ' + JW.steps(k); },
-      elsewhereTitle: 'Saved elsewhere',
-      elsewhereBody: function (n, k) { return '“' + n + '” was saved elsewhere after these ' + JW.steps(k) + ' were made'; },
-      asNew: 'Open them as a new design', discard: 'Discard them',
-      newerTitle: 'Made by a newer editor',
-      newer: function (s, mine) { return 'Your unsaved changes were made by a newer editor (design schema ' + s + '); this editor reads schema ' + mine + ' — update the app to restore them. They are kept.'; },
-      damagedTitle: 'Unsaved changes',
-      damaged: function (why) { return 'Your unsaved changes could not be read (' + why + ')'; },
-      replaceTitle: 'Replace your unsaved new design?',
-      replaceBody: function (n) { return 'Your unsaved new design (' + JW.steps(n) + ') will be replaced.'; },
-      saveIt: 'Save it to the library', replaceIt: 'Replace it', cancel: 'Cancel',
-      restored: function (n) { return 'Restored your unsaved changes (' + JW.steps(n) + '): Undo walks back through them'; },
-      restoredNew: function (n) { return 'Opened your unsaved changes (' + JW.steps(n) + ') as a new design'; },
-      discarded: 'Discarded the unsaved changes',
-      undoRestored: 'Undoing a restored step…',
-      undoneRestored: 'Undone',
-      copyName: function (n) { return n + ' (unsaved changes)'; },
-      carry: function (n, from, at) { return 'Carry on with your unsaved new design (' + JW.steps(n) + (from ? ', ' + from : '') + ', ' + JW.clock(at) + ')'; },
-      fromJournal: 'your unsaved changes',
-      noBase: 'the design it starts from is not the one recorded',
-      notNext: 'it does not follow the step before it',
-      noPath: 'it names a part of the design that is not there',
-      noArt: 'a picture or sound it uses is not in the store',
-      notInLibrary: 'This design uses a picture or sound that isn’t in your library. Add it on the Assets page, then save.',
-      notAfter: 'it did not come out as it was recorded',
-      notStep: 'it is not a step',
+      get restoreTitle() { return W('session.journal.restore-title'); },
+      restoreBody: function (n, at) { return W('session.journal.restore-body', { steps: JW.steps(n), at: JW.clock(at) }); },
+      get restore() { return W('session.journal.restore'); },
+      get notNow() { return W('session.journal.not-now'); },
+      partialBody: function (k, n, why) { return W('session.journal.partial-body', { k: k + 1, n: n, why: why, steps: JW.steps(k) }); },
+      restoreSome: function (k) { return W('session.journal.restore-some', { steps: JW.steps(k) }); },
+      get elsewhereTitle() { return W('session.journal.elsewhere-title'); },
+      elsewhereBody: function (n, k) { return W('session.journal.elsewhere-body', { name: n, steps: JW.steps(k) }); },
+      get asNew() { return W('session.journal.as-new'); },
+      get discard() { return W('session.journal.discard'); },
+      get newerTitle() { return W('session.journal.newer-title'); },
+      newer: function (s, mine) { return W('session.journal.newer', { schema: s, mine: mine }); },
+      get damagedTitle() { return W('session.journal.damaged-title'); },
+      damaged: function (why) { return W('session.journal.damaged', { why: why }); },
+      get replaceTitle() { return W('session.journal.replace-title'); },
+      replaceBody: function (n) { return W('session.journal.replace-body', { steps: JW.steps(n) }); },
+      get saveIt() { return W('session.journal.save-it'); },
+      get replaceIt() { return W('session.journal.replace-it'); },
+      get cancel() { return W('studio.cancel'); },
+      restored: function (n) { return W('session.journal.restored', { steps: JW.steps(n) }); },
+      restoredNew: function (n) { return W('session.journal.restored-new', { steps: JW.steps(n) }); },
+      get discarded() { return W('session.journal.discarded'); },
+      get undoRestored() { return W('session.journal.undo-restored'); },
+      get undoneRestored() { return W('session.journal.undone-restored'); },
+      copyName: function (n) { return W('session.journal.copy-name', { name: n }); },
+      carry: function (n, from, at) { return from ? W('session.journal.carry-from', { steps: JW.steps(n), from: from, at: JW.clock(at) }) : W('session.journal.carry', { steps: JW.steps(n), at: JW.clock(at) }); },
+      get fromJournal() { return W('session.journal.from-journal'); },
+      get noBase() { return W('session.journal.no-base'); },
+      get notNext() { return W('session.journal.not-next'); },
+      get noPath() { return W('session.journal.no-path'); },
+      get noArt() { return W('session.journal.no-art'); },
+      get notInLibrary() { return W('session.journal.not-in-library'); },
+      get notAfter() { return W('session.journal.not-after'); },
+      get notStep() { return W('session.journal.not-step'); },
+      // the journal's other status lines and answers
+      hostSaid: function (status) { return W('session.journal.host-answered', { status: status }); },
+      couldNotRestore: function (why) { return W('session.journal.could-not-restore', { why: why }); },
+      couldNotRestoreFirst: function (why) { return W('session.journal.could-not-restore-first', { why: why }); },
+      couldNotUndo: function (why) { return W('session.journal.could-not-undo', { why: why }); },
+      get ok() { return W('session.journal.ok'); },
     };
 
     var J_STEPS = 2000, J_PATCH = 4 << 20, J_SOON = 0.8, J_BIG = 2 << 20;
@@ -988,7 +998,10 @@
       var r = null, j = null;
       try { r = await fetch(u, opts); } catch (e) { return { status: 0, error: err(e) }; }
       try { j = await r.json(); } catch (e) { j = null; }
-      var out = { status: r.status, ok: !!r.ok && !!j && j.ok === true, data: j && j.data, error: (j && j.error) || '', code: (j && j.code) || '', j: j || {} };
+      // a refusal the kit's words hold (j.words, j.vars) is said in them; any other as it was sent
+      var KW = root.OrbStudio && root.OrbStudio.words ? root.OrbStudio.words('kit') : null;
+      var said = j && typeof j.words === 'string' && KW && KW.has(j.words) ? KW(j.words, j.vars && typeof j.vars === 'object' ? j.vars : {}) : (j && j.error) || '';
+      var out = { status: r.status, ok: !!r.ok && !!j && j.ok === true, data: j && j.data, error: said, code: (j && j.code) || '', j: j || {} };
       if (j && j.updated && typeof j.updated === 'object' && typeof j.updated.version === 'string' && VER.test(j.updated.version)) out.updated = j.updated.version;
       return out;
     };
@@ -1242,7 +1255,7 @@
         say(J.stopped.text); jSay(); return;
       }
       if (r.status === 413 || r.status === 403 || r.status === 400 || r.status === 401) {
-        J.stopped = { text: JW.refused(r.error || OrbTheme.hostText('the hub answered ', 'the server answered ') + r.status) };
+        J.stopped = { text: JW.refused(r.error || JW.hostSaid(r.status)) };
         if (r.status === 413) J.capped = true;
         say(J.stopped.text); jSay(); return;
       }
@@ -1363,9 +1376,9 @@
      * `o` is {name, rev, docHash, from, jrev, clearAfter} for the journal they continue */
     var jRestore = async function (Jd, rep, upto, o) {
       var docs = rep.docs.slice(0, upto + 1), sch = Jd.anchor.schema, ver = Jd.anchor.appVersion;
-      try { docs = docs.map(function (d) { return jMigrated(d, sch, ver); }); } catch (e) { say('Could not restore your unsaved changes: ' + err(e)); return false; }
+      try { docs = docs.map(function (d) { return jMigrated(d, sch, ver); }); } catch (e) { say(JW.couldNotRestore(err(e))); return false; }
       var why = jOpenDoc(docs[docs.length - 1], host.schema(), api.version());
-      if (why) { say('Could not restore your unsaved changes: ' + why); return false; }
+      if (why) { say(JW.couldNotRestore(why)); return false; }
       api.restart();
       var J = jBegin(o);
       if (!J) return true;
@@ -1403,7 +1416,7 @@
       say(JW.undoRestored);
       api.restoring = true; api.snapAt = 0;
       var why = jOpenDoc(m[J_MARK], host.schema(), api.version());
-      if (why) { api.restoring = false; say('Could not undo: ' + why); return false; }
+      if (why) { api.restoring = false; say(JW.couldNotUndo(why)); return false; }
       say(text);
       return true;
     };
@@ -1444,7 +1457,7 @@
       if (rd.damaged) { await jDamaged('', rd.damaged); return false; }
       if (rd.head) jslot = rd.head;
       var Jd = rd.journal;
-      if (Jd.anchor.schema > host.schema()) { await api.offer({ title: JW.newerTitle, body: JW.newer(Jd.anchor.schema, host.schema()), buttons: [{ label: 'OK', value: 'ok', primary: true }] }); say(JW.newer(Jd.anchor.schema, host.schema())); return false; }
+      if (Jd.anchor.schema > host.schema()) { await api.offer({ title: JW.newerTitle, body: JW.newer(Jd.anchor.schema, host.schema()), buttons: [{ label: JW.ok, value: 'ok', primary: true }] }); say(JW.newer(Jd.anchor.schema, host.schema())); return false; }
       var rep = await jReplay(Jd, rd.art);
       if (ask) {
         var v = await api.offer(rep.why
@@ -1457,7 +1470,7 @@
           return false;
         }
       }
-      if (!rep.good && rep.why) { say('Could not restore your unsaved changes: step 1 ' + rep.why); return false; }
+      if (!rep.good && rep.why) { say(JW.couldNotRestoreFirst(rep.why)); return false; }
       var okd = await jRestore(Jd, rep, rep.good, { from: Jd.anchor.from, jrev: rd.head.jrev, anchorDoc: jAnchorDocOf(Jd) });
       if (okd) say(JW.restored(rep.good));
       return okd;

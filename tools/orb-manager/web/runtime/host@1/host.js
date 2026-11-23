@@ -637,7 +637,7 @@
       library: {
         rows: S.libraryRows(ses.library(), { version: ses.version(), armed: mineDel, arm: setMineDel,
           meta: function (m) {
-            var t = m.design && tmpl(A, m.design.base), jl = m.journal && m.journal.steps ? 'unsaved changes waiting, ' + m.journal.steps + ' step' + (m.journal.steps === 1 ? '' : 's') + ' · ' : '';
+            var t = m.design && tmpl(A, m.design.base), jl = m.journal && m.journal.steps ? W('host.unsaved-changes-waiting', { n: m.journal.steps }) + ' · ' : '';
             return (t ? t.name + ' · ' : '') + jl;
           },
           open: function (nm) { ses.openEntry(nm); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),

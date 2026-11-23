@@ -491,7 +491,7 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   const CANVAS = /\b(fillStyle|strokeStyle|shadowColor|wheelFill)\s*=/;
   const LINT = [
     [path.join(RT, 'studio@1', 'studio.css'), [/\bbackground:#000[;}]/]],
-    [path.join(RT, 'studio@1', 'studio.js'), [/^\s*S\.INKS = /, /^\s*(classic|vivid): /, /^\s*\['#00e5a0', 'Mint'\]/, /isColor: true, value: hex \|\| '#ffffff'/]],
+    [path.join(RT, 'studio@1', 'studio.js'), [/^\s*S\.INKS = /, /^\s*(classic|vivid): /, /^\s*\['#00e5a0', (?:'Mint'|W\('studio\.mint'\))\]/, /isColor: true, value: hex \|\| '#ffffff'/]],
     [path.join(RT, 'host@1', 'host.js'), [CANVAS]],
     [path.join(REPO, 'apps', 'clock', 'editor', 'clock-host.js'), []],
     [path.join(REPO, 'apps', 'clock', 'editor', 'clock-logic.js'), [CANVAS, /color: \((ol|gw) && (ol|gw)\.color\) \|\| '#/, /color: E\.isHex\(v\) \? v : '#000000'/,

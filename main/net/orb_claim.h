@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "esp_err.h"
 #include "orb_claim_core.h"   /* orb_claim_link_t (O3) */
 
 /** What orb_net lends the claim: a lease query, and two posts onto its radio task. */
@@ -68,6 +69,15 @@ void orb_claim_describe(char *out, unsigned outsz);
  *  logs, prints or serves the token: Studio Mode (orb_studio.c) is the only caller, and it
  *  sends the token to the link's own origin and nowhere else. */
 bool orb_claim_link_get(orb_claim_link_t *out);
+
+/** B12: the handover's new link replaces the stored one (radio task: internal stack, flash
+ *  ok) — one blob, one commit, so a power cut leaves the old record or the new one — and the
+ *  RAM copy with it. ESP_OK when it is stored; anything else leaves the old record as it was. */
+esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link);
+
+/** B12/B15: the content reset a new owner's link asks for (resetContent): every theme, the
+ *  places and the home location go, in one job on the jobs worker (retried while it is busy). */
+void orb_claim_reset_content(void);
 
 /** The site answered 401: the token is dead. Erase the record (radio task: internal stack,
  *  flash ok); the orb keeps everything it holds and is "not linked" until a new claim. */

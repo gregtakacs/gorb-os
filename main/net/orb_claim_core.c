@@ -358,6 +358,20 @@ bool orb_claim_core_flag(const char *body, size_t len, const char *key)
     return found && tail_clean(&j);
 }
 
+const char *orb_claim_core_handover(int status, const char *body, size_t len, bool over,
+                                    orb_claim_link_t *link, bool *reset, bool *forget)
+{
+    *reset = false;
+    *forget = false;
+    if (status != 200 || orb_claim_core_answer(200, body, len, over, link) != NULL) {
+        memset(link, 0, sizeof *link);
+        return "unlinked";
+    }
+    *reset = orb_claim_core_flag(body, len, "resetContent");
+    *forget = orb_claim_core_flag(body, len, "forgetWifi");
+    return NULL;
+}
+
 const char *orb_claim_core_answer(int status, const char *body, size_t len, bool over,
                                   orb_claim_link_t *link)
 {

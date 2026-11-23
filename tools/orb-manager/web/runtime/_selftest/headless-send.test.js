@@ -216,6 +216,53 @@ const busyTargets = () => posted.filter((p) => p.m.type === 'theme.busy').map((p
     ok(re.test(h.status), 'a ' + store + ' store is said plainly', h.status);
   }
 
+  // ---- B28: a host that sends to several orbs says what each did (the site's studio)
+  const siteSend = async (orbs, extra) => {
+    scen = { known: 'your orbs' };
+    xhr = null;
+    const m = mk();
+    const states = [];
+    const s2 = OrbTheme.sender({ say: (t) => { m.h.status = t; }, ask: () => {}, sending: (v) => { if (v) states.push(v); }, orb: () => {} });
+    const run = s2.send('Dial', () => s2.post(bake(), meta, false));
+    await tick();
+    answer({ ok: true, data: Object.assign({ name: 'Dial', id: meta.stem, orbs }, extra || {}) });
+    await run;
+    const done = states.filter((v) => v.done).pop();
+    return { status: m.h.status, outcome: done && done.outcome };
+  };
+  {
+    const r = await siteSend({ installed: 2, queued: 1, arriving: 0, refused: 1, refusals: [{ orb: 'Kitchen', sentence: 'a different theme with that name is already on this orb' }] },
+      { store: 'refused', store_note: 'Kitchen: a different theme with that name is already on this orb' });
+    ok(/installed on 2 orbs · queued for 1 orb until it is in Studio Mode · refused by 1 orb \(Kitchen: a different theme with that name is already on this orb\)/.test(r.status),
+      'the verdict counts installed, queued and refused per orb', r.status);
+    ok(!/stored on the card|the store refused/.test(r.status), 'and never says the hub’s "stored on the card"', r.status);
+    ok(r.outcome === 'warn', 'an install beside a refusal is a warning', r.outcome);
+  }
+  {
+    const r = await siteSend({ installed: 0, queued: 3, arriving: 0, refused: 0, refusals: [] });
+    ok(/queued for 3 orbs until they are in Studio Mode/.test(r.status) && !/installed/.test(r.status), 'all queued: says queued, not stored', r.status);
+    ok(r.outcome === 'warn', 'queued is a warning, not a success', r.outcome);
+  }
+  {
+    const r = await siteSend({ installed: 1, queued: 0, arriving: 0, refused: 0, refusals: [] }, { store: 'stored', back: true });
+    ok(/installed on 1 orb$/.test(r.status), 'one installed', r.status);
+    ok(r.outcome === 'ok', 'all installed is ok', r.outcome);
+  }
+  {
+    const r = await siteSend({ installed: 0, queued: 0, arriving: 2, refused: 0, refusals: [] });
+    ok(/still arriving on 2 orbs in Studio Mode/.test(r.status), 'arriving after the wait', r.status);
+  }
+  {
+    const r = await siteSend({ installed: 0, queued: 0, arriving: 0, refused: 2, refusals: [{ orb: 'Hall', sentence: '' }, { orb: 'Desk', sentence: 'x' }] });
+    ok(/refused by 2 orbs \(Hall: no reason from the orb, and others\)/.test(r.status), 'refusals name the first orb', r.status);
+    ok(r.outcome === 'fail', 'nothing installed and a refusal is a failure', r.outcome);
+  }
+  {
+    // junk counts are not counted: the hub's store words come back
+    const r = await siteSend({ installed: 'two', queued: -1, refused: null }, { store: 'stored', back: true });
+    ok(/stored into the one slot, and the orb is back drawing it/.test(r.status), 'an orbs object with nothing countable falls back to the store words', r.status);
+  }
+
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL threw: ' + (e && e.stack || e)); process.exit(1); });

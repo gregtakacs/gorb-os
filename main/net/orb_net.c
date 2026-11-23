@@ -997,6 +997,15 @@ int orb_net_name_max(void)
     return NET_NAME_MAX;
 }
 
+void orb_net_forget_network_on_radio(void)
+{
+    const esp_err_t e1 = nvs_erase_key(s_nvs, "ssid");
+    const esp_err_t e2 = nvs_erase_key(s_nvs, "pass");
+    const esp_err_t ec = nvs_commit(s_nvs);
+    ESP_LOGW(TAG, "network forgotten (the orb's new owner asked for it): %s/%s/%s",
+             esp_err_to_name(e1), esp_err_to_name(e2), esp_err_to_name(ec));
+}
+
 esp_err_t orb_net_name_set(const char *name)
 {
     if (!name) return ESP_ERR_INVALID_ARG;
@@ -1785,6 +1794,7 @@ static void claim_post_done(void) { net_post(NET_CMD_CLAIM_DONE, 0); }
  * boot instead (RTC memory, never flash: orb_studio_owe_session). */
 static void claim_linked(void)
 {
+    orb_studio_link_changed();       /* B11: the site's name applies again after a claim */
     if (s_setup_boot) orb_studio_owe_session();
     else (void)orb_studio_start(false);
 }
@@ -11835,6 +11845,7 @@ esp_err_t orb_net_tz_offset(time_t when, int32_t *offset_min)
 const char *orb_net_name(void) { return ""; }
 int orb_net_name_max(void) { return 32; }
 esp_err_t orb_net_name_set(const char *name) { return name ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG; }
+void orb_net_forget_network_on_radio(void) {}
 
 /* K2 accessors, disabled build: nothing is paired on a board that cannot answer
  * for itself, and the pages that ask get the honest zero — an empty list, no

@@ -301,7 +301,7 @@ static int s_reset_tries;
 static void post_reset(void)
 {
     if (orb_theme_post_reset_all() == ESP_OK) {
-        ESP_LOGI(TAG, "reset content: the themes are being removed (the orb has a new owner)");
+        ESP_LOGI(TAG, "reset content: the themes, places and home are being removed (the orb has a new owner)");
         return;
     }
     if (!s_reset_timer) {
@@ -312,12 +312,18 @@ static void post_reset(void)
         esp_timer_start_once(s_reset_timer, 5 * 1000000ULL);
         return;
     }
-    ESP_LOGE(TAG, "reset content: the jobs worker stayed busy; the themes were NOT removed");
+    ESP_LOGE(TAG, "reset content: the jobs worker stayed busy; the themes, places and home were NOT removed");
 }
 
 static void reset_retry_cb(void *arg)
 {
     (void)arg;
+    post_reset();
+}
+
+void orb_claim_reset_content(void)
+{
+    s_reset_tries = 0;
     post_reset();
 }
 
@@ -358,10 +364,7 @@ static void run_call(void)
         ESP_LOGI(TAG, "CLAIM-FAIL %s", word);
     }
     finish(word);
-    if (reset) {
-        s_reset_tries = 0;
-        post_reset();
-    }
+    if (reset) orb_claim_reset_content();
 }
 
 static void claim_task(void *arg)
@@ -507,6 +510,31 @@ bool orb_claim_link_get(orb_claim_link_t *out)
     return ok;
 }
 
+esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link)
+{
+    uint8_t rec[ORB_CLAIM_REC_MAX];               /* this task's internal stack: flash-safe */
+    esp_err_t e = ESP_ERR_INVALID_ARG;
+    const size_t n = link ? orb_claim_rec_write(link, rec, sizeof rec) : 0;
+    nvs_handle_t h;
+    if (n && (e = nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h)) == ESP_OK) {
+        /* One entry, one commit (O1 §5): the old token is overwritten in the same write. */
+        e = nvs_set_blob(h, CLAIM_NVS_KEY, rec, n);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    wipe(rec, sizeof rec);
+    if (e == ESP_OK) {
+        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+        s_cur = *link;                            /* the new link replaces the old whole */
+        s_cur_ok = true;
+        snprintf(s_linked_origin, sizeof s_linked_origin, "%s", link->origin);
+        if (s_mu) xSemaphoreGive(s_mu);
+    }
+    ESP_LOGI(TAG, "site link: the handover's new link %s (%s)", e == ESP_OK ? "is stored" : "was NOT stored",
+             esp_err_to_name(e));
+    return e;
+}
+
 void orb_claim_unlink_on_radio(void)
 {
     nvs_handle_t h;
@@ -583,6 +611,8 @@ void orb_claim_usb_window(bool open) { (void)open; }
 int  orb_claim_usb_window_left_s(void) { return 0; }
 void orb_claim_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 bool orb_claim_link_get(orb_claim_link_t *out) { if (out) memset(out, 0, sizeof *out); return false; }
+esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link) { (void)link; return ESP_ERR_NOT_SUPPORTED; }
+void orb_claim_reset_content(void) {}
 void orb_claim_unlink_on_radio(void) {}
 
 #endif

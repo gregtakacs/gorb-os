@@ -385,7 +385,12 @@ int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme
                 w->n++;
             }
         } else if (key_is(&t, "name")) {
-            if (!once(&seen, 4) || !skip_value(&j, r)) goto bad;   /* shown nowhere yet */
+            /* B11: the site's name for the orb; one that breaks the grammar is left out */
+            if (!once(&seen, 4) || !skip_value(&j, r)) goto bad;
+            if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_name_ok(t.str)) {
+                memcpy(w->name, t.str, strlen(t.str) + 1);
+                w->has_name = true;
+            }
         } else if (!skip_value(&j, r)) {
             goto bad;
         }
@@ -496,12 +501,103 @@ static bool read_updates(orb_json_t *j, bool notice, uint32_t app_max, orb_studi
     return true;
 }
 
-static int read_answer(const char *body, size_t len, bool over, bool notice, uint32_t app_max,
-                       orb_studio_updates_t *u)
+/* ---- B8: the seed, read as a document of its own ------------------------------------------- */
+
+/* seed.app or seed.theme, opened at depth d: every field once, each required. */
+static bool read_seed_part(orb_json_t *j, int d, bool app, uint32_t max, orb_studio_seed_t *s)
+{
+    unsigned seen = 0;
+    orb_json_tok_t t;
+    char slug[ORB_STUDIO_SLUG_MAX + 1] = "";
+    for (;;) {
+        const int32_t r = orb_json_next(j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_OBJ_END && t.depth == d) break;
+        if (app && key_is(&t, "slug")) {
+            if (!once(&seen, 1) || !take_str(&t, r, slug, sizeof slug)) return false;
+        } else if (app && key_is(&t, "version")) {
+            if (!once(&seen, 2) || !take_str(&t, r, s->app_version, sizeof s->app_version) ||
+                !orb_studio_version_ok(s->app_version))
+                return false;
+        } else if (!app && key_is(&t, "name")) {
+            if (!once(&seen, 2) || !take_str(&t, r, s->theme_name, sizeof s->theme_name) ||
+                !s->theme_name[0])
+                return false;
+            for (const char *c = s->theme_name; *c; c++)
+                if ((unsigned char)*c < 0x20 || *c == 0x7f) return false;
+        } else if (key_is(&t, "size")) {
+            if (!once(&seen, 4) || !take_size(&t, r, max, app ? &s->app_size : &s->theme_size)) return false;
+        } else if (key_is(&t, "sha256")) {
+            char *sha = app ? s->app_sha256 : s->theme_sha256;
+            if (!once(&seen, 8) || !take_str(&t, r, sha, 65) || !sha_ok(sha)) return false;
+        } else if (!skip_value(j, r)) {
+            return false;
+        }
+    }
+    if (app) return seen == 15u && !strcmp(slug, "clock");   /* the seed is the clock, only */
+    return seen == 14u;
+}
+
+/* The seed object's own text (one object, already skipped whole by the answer's reader). */
+static bool read_seed(const char *b, size_t n, uint32_t app_max, uint32_t theme_max, orb_studio_seed_t *s)
 {
     orb_json_t j;
     orb_json_tok_t t;
     unsigned seen = 0;
+    memset(s, 0, sizeof *s);
+    orb_json_begin(&j, b, n);
+    if (orb_json_next(&j, &t) != ORB_JSON_OBJ || t.depth != 0) return false;
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_OBJ_END && t.depth == 0) break;
+        if (key_is(&t, "app")) {
+            if (!once(&seen, 1) || r != ORB_JSON_OBJ || !read_seed_part(&j, 1, true, app_max, s)) return false;
+        } else if (key_is(&t, "theme")) {
+            if (!once(&seen, 2)) return false;
+            if (r == ORB_JSON_NULL) continue;
+            if (r != ORB_JSON_OBJ || !read_seed_part(&j, 1, false, theme_max, s)) return false;
+            s->theme = true;
+        } else if (!skip_value(&j, r)) {
+            return false;
+        }
+    }
+    if (!(seen & 1) || !tail_clean(&j)) return false;
+    s->on = true;
+    return true;
+}
+
+/* B11: "orb": {"name": …}, opened at depth 1. A name that breaks the grammar is left out. */
+static bool read_orb(orb_json_t *j, char *name, bool *has)
+{
+    unsigned seen = 0;
+    orb_json_tok_t t;
+    for (;;) {
+        const int32_t r = orb_json_next(j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_OBJ_END && t.depth == 1) break;
+        if (key_is(&t, "name")) {
+            if (!once(&seen, 1) || !skip_value(j, r)) return false;
+            if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_name_ok(t.str)) {
+                memcpy(name, t.str, strlen(t.str) + 1);
+                *has = true;
+            }
+        } else if (!skip_value(j, r)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int read_answer(const char *body, size_t len, bool over, bool notice, uint32_t app_max,
+                       uint32_t theme_max, orb_studio_updates_t *u)
+{
+    orb_json_t j;
+    orb_json_tok_t t;
+    unsigned seen = 0;
+    const char *seed_at = NULL;
+    size_t seed_n = 0;
+    bool seed_twice = false;
     memset(u, 0, sizeof *u);
     if (!doc_begin(&j, body, len, over)) goto bad;
     for (;;) {
@@ -512,11 +608,34 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
             if (!once(&seen, 1)) goto bad;
             if (r == ORB_JSON_NULL) continue;
             if (r != ORB_JSON_OBJ || !read_updates(&j, notice, app_max, u)) goto bad;
+        } else if (key_is(&t, "orb")) {
+            if (!once(&seen, 2)) goto bad;
+            if (r == ORB_JSON_OBJ) {
+                if (!read_orb(&j, u->name, &u->has_name)) goto bad;
+            } else if (!skip_value(&j, r)) {
+                goto bad;
+            }
+        } else if (!notice && key_is(&t, "seed")) {
+            /* Skipped whole here and read alone after: a broken seed drops the seed, never the
+             * answer (the prompt still comes). A second seed drops both. */
+            if (seen & 4) seed_twice = true;
+            seen |= 4;
+            const char *at = j.p;                   /* the opening brace, behind any blanks */
+            while (r == ORB_JSON_OBJ && at > body && *at != '{') at--;
+            if (!skip_value(&j, r)) goto bad;
+            if (r == ORB_JSON_OBJ && at >= body && *at == '{') {
+                seed_at = at;
+                seed_n = (size_t)(j.p - at);
+            } else {
+                seed_at = NULL;
+            }
         } else if (!skip_value(&j, r)) {
             goto bad;
         }
     }
     if (!tail_clean(&j)) goto bad;
+    if (seed_at && !seed_twice && !read_seed(seed_at, seed_n, app_max, theme_max, &u->seed))
+        memset(&u->seed, 0, sizeof u->seed);
     return ORB_STUDIO_A_WORK;
 bad:
     memset(u, 0, sizeof *u);
@@ -524,14 +643,106 @@ bad:
 }
 
 int orb_studio_core_session(const char *body, size_t len, bool over, uint32_t app_max,
-                            orb_studio_updates_t *u)
+                            uint32_t theme_max, orb_studio_updates_t *u)
 {
-    return read_answer(body, len, over, false, app_max, u);
+    return read_answer(body, len, over, false, app_max, theme_max, u);
 }
 
 int orb_studio_core_checkin(const char *body, size_t len, bool over, orb_studio_updates_t *u)
 {
-    return read_answer(body, len, over, true, 0, u);
+    return read_answer(body, len, over, true, 0, 0, u);
+}
+
+int orb_studio_core_seed_plan(const orb_studio_seed_t *s, bool has_clock, int mark)
+{
+    if (!s || !s->on) return ORB_STUDIO_SEED_NONE;
+    if (!has_clock) return ORB_STUDIO_SEED_BOTH;
+    if (mark != 1) return ORB_STUDIO_SEED_SKIP;          /* the owner's own clock: never touched */
+    return s->theme ? ORB_STUDIO_SEED_THEME : ORB_STUDIO_SEED_DONE;
+}
+
+uint32_t orb_studio_core_resume_ms(int n)
+{
+    static const uint32_t W[ORB_STUDIO_SEED_RESUMES] = { 2000, 4000, 8000, 16000, 30000, 30000 };
+    if (n < 1 || n > ORB_STUDIO_SEED_RESUMES) return 0;
+    return W[n - 1];
+}
+
+static bool hdr_name_is(const char *p, const char *e, const char *name)
+{
+    const size_t k = strlen(name);
+    if ((size_t)(e - p) != k) return false;
+    for (size_t i = 0; i < k; i++) {
+        char c = p[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != name[i]) return false;
+    }
+    return true;
+}
+
+/* A decimal of at most 10 digits whose value fits uint32_t, starting at *pp and moving it on. */
+static bool take_dec(const char **pp, const char *end, uint32_t *out)
+{
+    const char *p = *pp;
+    uint64_t v = 0;
+    int n = 0;
+    while (p < end && is_digit(*p) && n < 11) { v = v * 10u + (uint64_t)(*p - '0'); p++; n++; }
+    if (n == 0 || n > 10 || v > 0xFFFFFFFFull) return false;
+    *out = (uint32_t)v;
+    *pp = p;
+    return true;
+}
+
+bool orb_studio_core_content_range(const char *hdrs, uint32_t from, uint32_t size)
+{
+    if (!hdrs || size == 0 || from >= size) return false;
+    int found = 0;
+    bool good = false;
+    for (const char *l = hdrs; *l; ) {
+        const char *nl = strchr(l, '\n');
+        const char *e = nl ? nl : l + strlen(l);
+        const char *colon = memchr(l, ':', (size_t)(e - l));
+        if (colon && hdr_name_is(l, colon, "content-range")) {
+            found++;
+            const char *p = colon + 1;
+            while (p < e && (*p == ' ' || *p == '\t')) p++;
+            const char *v_end = e;
+            while (v_end > p && (v_end[-1] == ' ' || v_end[-1] == '\t' || v_end[-1] == '\r')) v_end--;
+            uint32_t a = 0, b = 0, total = 0;
+            good = (size_t)(v_end - p) > 6 && !memcmp(p, "bytes ", 6);
+            if (good) {
+                p += 6;
+                good = take_dec(&p, v_end, &a) && p < v_end && *p++ == '-' &&
+                       take_dec(&p, v_end, &b) && p < v_end && *p++ == '/' &&
+                       take_dec(&p, v_end, &total) && p == v_end;
+            }
+            good = good && a == from && b == size - 1 && total == size;
+        }
+        l = nl ? nl + 1 : e;
+    }
+    return found == 1 && good;                           /* one Content-Range, and the right one */
+}
+
+bool orb_studio_core_name_ok(const char *s)
+{
+    if (!s) return false;
+    const size_t n = strlen(s);
+    if (n < 1 || n > ORB_STUDIO_NAME_MAX) return false;
+    for (size_t i = 0; i < n; i++) {
+        const char c = s[i];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || is_digit(c) ||
+                        c == ' ' || c == '.' || c == '_' || c == '-';
+        if (!ok) return false;
+        if (i && ((c == ' ' && s[i - 1] == ' ') || (c == '.' && s[i - 1] == '.'))) return false;
+    }
+    const char a = s[0], z = s[n - 1];
+    if (a == ' ' || a == '.' || a == '_' || z == ' ' || z == '.' || z == '_') return false;
+    return true;
+}
+
+bool orb_studio_core_name_due(const char *site, const char *applied)
+{
+    return orb_studio_core_name_ok(site) && (!applied || strcmp(site, applied) != 0);
 }
 
 /* ---- a download (§9.4 step 3) ------------------------------------------------------------------ */
@@ -540,12 +751,18 @@ void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want)
 {
     dl->want = want;
     dl->got = 0;
+    dl->from = 0;
     dl->over = false;
+}
+
+void orb_studio_dl_resume(orb_studio_dl_t *dl)
+{
+    dl->from = dl->got;
 }
 
 bool orb_studio_dl_declared(orb_studio_dl_t *dl, int64_t content_len)
 {
-    if (content_len >= 0 && content_len != (int64_t)dl->want) {
+    if (content_len >= 0 && content_len != (int64_t)(dl->want - dl->from)) {
         dl->over = true;                        /* a declared length that is not the size */
         return false;
     }
@@ -706,6 +923,15 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
         put_str(&w, r->app_version);
         put(&w, r->app_ok ? ",\"ok\":true" : ",\"ok\":false,\"sentence\":");
         if (!r->app_ok) put_sentence(&w, r->app_sentence);
+        put(&w, "}");
+    }
+    if (r->has_seed) {
+        put(&w, parts++ ? ",\"seed\":" : "\"seed\":");
+        put(&w, r->seed_ok ? "{\"ok\":true" : "{\"ok\":false");
+        if (!r->seed_ok || r->seed_sentence) {
+            put(&w, ",\"sentence\":");
+            put_sentence(&w, r->seed_sentence);
+        }
         put(&w, "}");
     }
     if (r->has_step) {

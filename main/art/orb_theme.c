@@ -56,6 +56,8 @@
 #include "art_bank.h"
 #include "orb_sched.h"          /* store_park_dial: the tick's park gate is the task-safe half of §6.3 */
 #include "orb_app.h"            /* orb_app_home(): the row the store hands the glass to */
+#include "orb_home.h"           /* B15: a new owner's reset lets the home location go */
+#include "orb_places.h"         /* B15: ... and the three places */
 #include "idle_dim.h"           /* a stored theme is somebody at the orb: the idle clock restarts */
 #include "orb_app_wasm.h"       /* theme-cache-plan §2.4: orb_wasm_theme_landed */
 #include "lvgl.h"               /* theme-cache-plan §2.4: lv_async_call, a landed fill rebinds on the LVGL task */
@@ -4213,7 +4215,10 @@ esp_err_t orb_theme_delete(const char *id, const char *next, bool *deactivating)
  * theme file on the card is unlinked through orb_theme_delete's verified walk (no clear posted
  * from in here — this job is the one outstanding), then every app's stored theme and choice go
  * through clear_job, run inline on this same worker, one app at a time. With no file left, each
- * app draws its plain face; nothing reboots. */
+ * app draws its plain face; nothing reboots.
+ * B15 (gorb-os docs/specs/o3-extras-firmware.md §4): the same job then empties the three places
+ * and the home location — they are personal too. This worker's stack is internal, so their NVS
+ * writes are safe here. Units and the time zone stay: they are settings, not a location. */
 #define RESET_SCAN_MAX 24
 static void reset_all_job(void *arg)
 {
@@ -4248,8 +4253,20 @@ static void reset_all_job(void *arg)
         strlcpy(r.slug, slugs[j], sizeof r.slug);
         clear_job(&r);
     }
-    ESP_LOGI(TAG, "reset content: %d theme file(s) removed, %d app(s) let go%s", removed, ns,
-             failed ? " (some files would not go)" : "");
+    int places = 0, kept = 0;
+    for (int i = 0; i < ORB_PLACES_N; i++) {
+        orb_place_rec_t pl;
+        if (!orb_places_get(i, &pl)) continue;
+        if (orb_places_clear(i) == NULL) places++;
+        else kept++;
+    }
+    orb_home_t hm;
+    const bool had_home = orb_home_get(&hm);
+    const bool home_gone = had_home && orb_home_clear() == NULL;
+    if (had_home && !home_gone) kept++;
+    ESP_LOGI(TAG, "reset content: %d theme file(s) removed, %d app(s) let go, %d place(s) and %s cleared%s",
+             removed, ns, places, home_gone ? "the home location" : had_home ? "not the home location" : "no home location",
+             failed || kept ? " (some would not go)" : "");
 }
 
 esp_err_t orb_theme_post_reset_all(void)

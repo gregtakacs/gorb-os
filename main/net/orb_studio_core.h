@@ -35,6 +35,7 @@
 #define ORB_STUDIO_FW_MAX       31      /* the O2 stamp grammar's bound                    */
 #define ORB_STUDIO_KIND_MAX     16
 #define ORB_STUDIO_SENTENCE_MAX 120
+#define ORB_STUDIO_NAME_MAX     32      /* B11: an orb's name, the site's grammar          */
 #define ORB_STUDIO_FREEKB_MAX   16777215u
 
 #define ORB_STUDIO_POLL_MS      15000u  /* the work poll                                   */
@@ -130,6 +131,8 @@ typedef struct {
 typedef struct {
     int                   n;
     orb_studio_delivery_t d[ORB_STUDIO_DELIV_MAX];
+    bool                  has_name;             /* the answer's name passed the grammar     */
+    char                  name[ORB_STUDIO_NAME_MAX + 1];
 } orb_studio_work_t;
 
 /** The work answer (a 200's body): A_END for end:true, A_WORK with w filled (n may be 0),
@@ -146,33 +149,88 @@ typedef struct {
     char     sha256[65];
 } orb_studio_app_upd_t;
 
+/* B8 (docs/specs/o3-extras-firmware.md §1): the seed a freshly set-up orb is offered — the
+ * clock app (required) and, when the site has one, its seed theme (Skeleton). */
+#define ORB_STUDIO_SEED_NAME_MAX 64
+typedef struct {
+    bool     on;                                /* a well-formed seed was offered           */
+    char     app_version[ORB_STUDIO_VER_MAX + 1];
+    uint32_t app_size;
+    char     app_sha256[65];
+    bool     theme;                             /* ... with a theme part                    */
+    char     theme_name[ORB_STUDIO_SEED_NAME_MAX + 1];
+    uint32_t theme_size;
+    char     theme_sha256[65];
+} orb_studio_seed_t;
+
 typedef struct {
     bool                 fw;                    /* a firmware is announced                  */
     bool                 fw_cable;              /* ... and needs the cable (always, in O3)  */
     char                 fw_version[ORB_STUDIO_FW_MAX + 1];
     int                  n;
     orb_studio_app_upd_t a[ORB_STUDIO_UPD_MAX];
+    orb_studio_seed_t    seed;                  /* the session answer's seed (B8)           */
+    bool                 has_name;              /* orb.name passed the site's grammar (B11) */
+    char                 name[ORB_STUDIO_NAME_MAX + 1];
 } orb_studio_updates_t;
 
 /** The session answer: A_WORK with u filled (u->n may be 0), or A_BAD (the session goes
- *  on with no prompt). app_max is the app door's ceiling (ORB_APP_UPLOAD_MAX). */
+ *  on with no prompt). app_max is the app door's ceiling (ORB_APP_UPLOAD_MAX), theme_max the
+ *  store door's (ORB_THEME_UPLOAD_MAX) for the seed's theme. A broken `seed` drops the seed
+ *  alone (u->seed.on false); a name that breaks the site's grammar is left out (has_name). */
 int orb_studio_core_session(const char *body, size_t len, bool over, uint32_t app_max,
-                            orb_studio_updates_t *u);
+                            uint32_t theme_max, orb_studio_updates_t *u);
 
 /** The check-in answer: A_WORK with u filled (no ids, sizes or hashes: notices only), or
  *  A_BAD. */
 int orb_studio_core_checkin(const char *body, size_t len, bool over, orb_studio_updates_t *u);
+
+/* ---- B8: the seed (docs/specs/o3-extras-firmware.md §1) ------------------------------------------ */
+
+#define ORB_STUDIO_SEED_RESUMES 6       /* a broken seed fetch is resumed at most this often       */
+
+enum {
+    ORB_STUDIO_SEED_NONE = 0,   /* nothing offered: nothing to do or report                    */
+    ORB_STUDIO_SEED_SKIP,       /* the orb has a clock the seed did not bring: report, no fetch */
+    ORB_STUDIO_SEED_BOTH,       /* the app, then the theme (when offered)                       */
+    ORB_STUDIO_SEED_THEME,      /* the seed brought the clock earlier: the theme half is owed    */
+    ORB_STUDIO_SEED_DONE,       /* the seed brought the clock and there is no theme: report ok   */
+};
+
+/** What to do with an offered seed. has_clock: a card row named clock exists. mark: the NVS
+ *  seed mark (1 = the seed itself installed the clock and the theme is owed; else 0). */
+int orb_studio_core_seed_plan(const orb_studio_seed_t *s, bool has_clock, int mark);
+
+/** The wait before resume n (1-based) of a broken seed fetch: 2, 4, 8, 16, 30, 30 s; 0 past
+ *  ORB_STUDIO_SEED_RESUMES (give it up). */
+uint32_t orb_studio_core_resume_ms(int n);
+
+/** A 206's Content-Range among the response's "name: value\n" header lines: true only for
+ *  exactly "bytes <from>-<size-1>/<size>" (the name in any case, spaces around the value). */
+bool orb_studio_core_content_range(const char *hdrs, uint32_t from, uint32_t size);
+
+/* ---- B11: the name ----------------------------------------------------------------------------------- */
+
+/** The site's grammar: [A-Za-z0-9 ._-]{1,32}, no leading/trailing space, period or underscore,
+ *  no double space, no "..". */
+bool orb_studio_core_name_ok(const char *s);
+/** The site's name applies: it passes the grammar and is not the last one this orb applied. */
+bool orb_studio_core_name_due(const char *site, const char *applied);
 
 /* ---- a download (§9.4 step 3) ---------------------------------------------------------------- */
 
 typedef struct {
     uint32_t want;              /* the size the work answer named                          */
     uint32_t got;
+    uint32_t from;              /* B8: the byte this request's body starts at (a resume)   */
     bool     over;              /* more bytes than that came (or were declared)            */
 } orb_studio_dl_t;
 
 void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want);
-/** The declared Content-Length (-1 = none): false when it is not exactly `want`. */
+/** B8: the next request asks for the rest (Range: bytes=<got>-); its body starts at `got`. */
+void orb_studio_dl_resume(orb_studio_dl_t *dl);
+/** The declared Content-Length (-1 = none): false when it is not exactly what is left of
+ *  `want` from this request's start. */
 bool orb_studio_dl_declared(orb_studio_dl_t *dl, int64_t content_len);
 /** n more bytes arrived: false (stop, the file is deleted) when they pass `want`. */
 bool orb_studio_dl_feed(orb_studio_dl_t *dl, size_t n);
@@ -208,6 +266,8 @@ typedef struct {
     bool        has_declined;
     const char *declined_fw;                         /* NULL = no firmware declined         */
     const orb_studio_app_upd_t *declined_apps;  int n_declined;
+    /* seed (B8): has_seed false = absent */
+    bool        has_seed;   bool seed_ok; const char *seed_sentence;   /* a sentence rides ok too */
     /* holds: NULL = absent */
     const orb_studio_holds_t *holds;
 } orb_studio_report_t;

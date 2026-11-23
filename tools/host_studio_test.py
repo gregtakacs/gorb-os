@@ -179,7 +179,7 @@ int main(void)
                 printf("\n");
             } else {
                 orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
-                const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, over, max, &u)
+                const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, over, max, 0x00820000u, &u)
                                           : orb_studio_core_checkin(body, (size_t)n, over, &u);
                 print_upd(r, &u);
             }
@@ -189,7 +189,7 @@ int main(void)
             if (sscanf(a, "%u %s", &cap, hx) != 2) { puts("BAD"); continue; }
             const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
             orb_studio_updates_t u;
-            orb_studio_core_session(body, (size_t)n, false, 3000000, &u);
+            orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &u);
             char p[400], q[400];
             orb_studio_core_prompt(&u, p, cap);
             orb_studio_core_notice(&u, q, cap);
@@ -233,6 +233,7 @@ int main(void)
                         snprintf(decl[i].version, sizeof decl[i].version, "%s", tmp[i].version); }
                     rp.declined_apps = decl; rp.n_declined = dn;
                 }
+                rp.has_seed = kvn("has_seed", 0); rp.seed_ok = kvn("seed_ok", 0); rp.seed_sentence = kv("seed_sentence");
                 rp.holds = hh ? &h : NULL;
                 r = orb_studio_core_report_body(out, cap, &rp);
             }
@@ -244,6 +245,57 @@ int main(void)
         else if (op == 'G') { char s[300]; if (unhexb(a, s + 1, sizeof s - 1) < 0) { puts("BAD"); continue; }
             printf("GRAM %d %d %d %d\n", orb_studio_id_ok(s + 1), orb_studio_slug_ok(s + 1),
                    orb_studio_version_ok(s + 1), orb_studio_theme_id_ok(s + 1)); }
+        else if (op == 'H') {                 /* H <over> <hex session body>: the seed and the name (B8, B11) */
+            int over; char hx[sizeof ln];
+            if (sscanf(a, "%d %s", &over, hx) != 2) { puts("BAD"); continue; }
+            const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+            const int r = orb_studio_core_session(body, (size_t)n, over, 3000000, 0x00820000u, &u);
+            const orb_studio_seed_t *sd = &u.seed;
+            printf("SEED %d %d %s,%u,%s %d %s,%u,%s NAME %d %s UPD %d\n", r, sd->on,
+                   sd->on ? sd->app_version : "-", sd->on ? sd->app_size : 0, sd->on ? sd->app_sha256 : "-",
+                   sd->theme, sd->theme ? sd->theme_name : "-", sd->theme ? sd->theme_size : 0,
+                   sd->theme ? sd->theme_sha256 : "-", u.has_name, u.has_name ? u.name : "-", r == 2 ? u.n : -1);
+        }
+        else if (op == 'h') {                 /* h <hex check-in body>: the check-in's name */
+            const int n = unhexb(a, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+            const int r = orb_studio_core_checkin(body, (size_t)n, false, &u);
+            printf("CNAME %d %d %s %d\n", r, u.has_name, u.has_name ? u.name : "-", u.seed.on);
+        }
+        else if (op == 'O') {                 /* O <hex work body>: the work answer's name */
+            const int n = unhexb(a, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
+            const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, &w);
+            printf("WNAME %d %d %s %d\n", r, w.has_name, w.has_name ? w.name : "-", w.n);
+        }
+        else if (op == 'p') {                 /* p <on> <theme> <has_clock> <mark> */
+            int on, th, hc, mk; if (sscanf(a, "%d %d %d %d", &on, &th, &hc, &mk) != 4) { puts("BAD"); continue; }
+            orb_studio_seed_t sd; memset(&sd, 0, sizeof sd); sd.on = on; sd.theme = th;
+            printf("PLAN %d\n", orb_studio_core_seed_plan(&sd, hc, mk));
+        }
+        else if (op == 'r') { int k; sscanf(a, "%d", &k); printf("RESUME %u\n", orb_studio_core_resume_ms(k)); }
+        else if (op == 'c') {                 /* c <from> <size> <hex headers> */
+            unsigned from, size; char hx[sizeof ln];
+            if (sscanf(a, "%u %u %s", &from, &size, hx) != 3) { puts("BAD"); continue; }
+            if (unhexb(hx, body, sizeof body) < 0) { puts("BAD"); continue; }
+            printf("CR %d\n", orb_studio_core_content_range(body, from, size));
+        }
+        else if (op == 'n') {                 /* n <hex site> <hex applied|-> */
+            char site[300], ap[300]; char h1[700], h2[700];
+            if (sscanf(a, "%699s %699s", h1, h2) != 2 || unhexb(h1, site, sizeof site) < 0 || unhexb(h2, ap, sizeof ap) < 0) { puts("BAD"); continue; }
+            printf("NAMEOK %d %d\n", orb_studio_core_name_ok(site), orb_studio_core_name_due(site, strcmp(h2, "-") ? ap : NULL));
+        }
+        else if (op == 'u') {                 /* u <want> <first feed> <declared after resume> <second feed> */
+            unsigned want, f1, f2; long long dl2;
+            if (sscanf(a, "%u %u %lld %u", &want, &f1, &dl2, &f2) != 4) { puts("BAD"); continue; }
+            orb_studio_dl_t dl; orb_studio_dl_begin(&dl, want);
+            const int a1 = orb_studio_dl_feed(&dl, f1);
+            orb_studio_dl_resume(&dl);
+            const int d2 = orb_studio_dl_declared(&dl, dl2);
+            const int a2 = orb_studio_dl_feed(&dl, f2);
+            printf("RES %d %d %d %u %u %d\n", a1, d2, a2, dl.from, dl.got, dl.over);
+        }
         else puts("BAD");
         fflush(stdout);
     }
@@ -480,6 +532,10 @@ def core_checks(exe):
         ck("F2 a missing expected hash never matches", dlr(n8, n8, "8000", dg, "-").endswith("damaged"))
         ck("F2 nothing at all: damaged", dlr(n8, -1, "-", dg, dg).endswith("damaged"))
         ck("F2 a feed after an overflow is refused too", dlr(10, -1, "11,1", dg, dg) == "DL 1 00 0 1 the download was damaged")
+        ck("S3 a forged seed theme (its full size, another hash) is damaged",
+           dlr(3495144, 3495144, "1048576,1048576,1048576,349416", other, dg) == "DL 1 1111 3495144 0 the download was damaged")
+        ck("S5 an oversize seed app (one byte past its size) is stopped by the feed",
+           dlr(1276716, -1, "1276716,1", dg, dg) == "DL 1 10 1276716 1 the download was damaged")
 
         # ---- F3: the waits --------------------------------------------------------------------------
         def retry(ra, rnd):
@@ -664,6 +720,131 @@ def core_checks(exe):
         ck("grammar: a slug and a theme id", gram("clock-skeleton_1") == "1 1 0 1")
         ck("grammar: a version", gram("v1.9.0") == "0 0 1 0" and gram("1.9.0") == "0 0 1 0" and gram("v1.9") == "0 0 0 0")
         ck("grammar: a 33-char slug is not one, a 64-char theme id is", gram("a" * 33) == "1 0 0 1" and gram("a" * 65) == "0 0 0 0")
+
+        # ---- B8: the seed in the session answer (docs/specs/o3-extras-firmware.md §1) ----------------
+        SA, ST = "cd" * 32, "ef" * 32
+        APP = {"slug": "clock", "version": "v1.9.0", "size": 1276716, "sha256": SA}
+        THM = {"name": "Skeleton", "size": 3495144, "sha256": ST}
+        UPD = {"firmware": None, "apps": [{"id": "rel1", "slug": "weather", "version": "v1.9.1", "size": 1000, "sha256": SHA}]}
+
+        def seed(doc, over=0):
+            b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
+            return c.op("H %d %s" % (over, hx(b)))
+        GOOD = "SEED 2 1 v1.9.0,1276716,%s 1 Skeleton,3495144,%s" % (SA, ST)
+        r = seed({"orb": {"name": "Kitchen orb"}, "updates": UPD, "seed": {"app": APP, "theme": THM}})
+        ck("S0 a seed with its theme is read whole", r.startswith(GOOD + " NAME 1 Kitchen orb UPD 1"))
+        r = seed({"seed": {"app": APP}, "updates": UPD})
+        ck("S0 a seed without a theme is the app alone", r.startswith("SEED 2 1 v1.9.0,1276716,%s 0 -" % SA))
+        ck("S0 theme null is no theme", seed({"seed": {"app": APP, "theme": None}}).startswith("SEED 2 1 v1.9.0,1276716,%s 0 -" % SA))
+        ck("S0 seed null is no seed", seed({"seed": None, "updates": UPD}).startswith("SEED 2 0 "))
+        ck("S0 no seed key, no seed", seed({"updates": UPD}).startswith("SEED 2 0 "))
+        ck("S0 whitespace inside the seed object is fine",
+           seed('{"seed": {  "app" : %s , "theme":%s }  ,"updates":null}' % (json.dumps(APP), json.dumps(THM))).startswith(GOOD))
+        bad_seeds = [
+            ("seed an array", {"seed": [APP]}), ("seed a string", {"seed": "clock"}),
+            ("no app", {"seed": {"theme": THM}}),
+            ("the app not the clock", {"seed": {"app": dict(APP, slug="weather"), "theme": THM}}),
+            ("the app slug missing", {"seed": {"app": {k: v for k, v in APP.items() if k != "slug"}}}),
+            ("the app sha missing", {"seed": {"app": {k: v for k, v in APP.items() if k != "sha256"}}}),
+            ("the app version bad", {"seed": {"app": dict(APP, version="1.9")}}),
+            ("the app size 0", {"seed": {"app": dict(APP, size=0)}}),
+            ("the app size over the app door", {"seed": {"app": dict(APP, size=3000001)}}),
+            ("the app size fractional", {"seed": {"app": dict(APP, size=12.5)}}),
+            ("the app size a string", {"seed": {"app": dict(APP, size="12")}}),
+            ("the app sha uppercase", {"seed": {"app": dict(APP, sha256=SA.upper())}}),
+            ("the app sha short", {"seed": {"app": dict(APP, sha256=SA[:-2])}}),
+            ("the theme size over the store door", {"seed": {"app": APP, "theme": dict(THM, size=0x00820001)}}),
+            ("the theme name empty", {"seed": {"app": APP, "theme": dict(THM, name="")}}),
+            ("the theme name with a control byte", {"seed": {"app": APP, "theme": dict(THM, name="Ske\nleton")}}),
+            ("the theme sha missing", {"seed": {"app": APP, "theme": {"name": "Skeleton", "size": 5}}}),
+            ("the theme an array", {"seed": {"app": APP, "theme": [THM]}}),
+        ]
+        for name, doc in bad_seeds:
+            doc = dict(doc, updates=UPD)
+            r = seed(doc)
+            ck("S1 %s: the seed dropped, the answer read" % name, r.startswith("SEED 2 0 ") and r.endswith("UPD 1"))
+        dup_app = '{"seed":{"app":%s,"app":%s},"updates":%s}' % (json.dumps(APP), json.dumps(APP), json.dumps(UPD))
+        ck("S1 the app twice drops the seed", seed(dup_app).startswith("SEED 2 0 ") and seed(dup_app).endswith("UPD 1"))
+        dup_sz = '{"seed":{"app":{"slug":"clock","version":"v1.9.0","size":5,"size":6,"sha256":"%s"}},"updates":null}' % SA
+        ck("S1 a field twice drops the seed", seed(dup_sz).startswith("SEED 2 0 "))
+        two = '{"seed":{"app":%s},"seed":{"app":%s},"updates":%s}' % (json.dumps(APP), json.dumps(APP), json.dumps(UPD))
+        ck("S1 two seeds drop both", seed(two).startswith("SEED 2 0 ") and seed(two).endswith("UPD 1"))
+        ck("S1 an unknown key inside the seed is skipped", seed({"seed": {"app": dict(APP, extra={"a": [1]}), "later": 1}}).startswith("SEED 2 1 v1.9.0"))
+        ck("S1 a malformed seed breaks the answer as any malformed JSON does",
+           seed('{"seed":{"app":{"slug":"clock"},"updates":null}').startswith("SEED -1 0 "))
+        ck("S1 the answer past the read cap reads nothing", seed({"seed": {"app": APP}}, over=1).startswith("SEED -1 0 "))
+        r = sess({"seed": {"app": APP}, "updates": UPD})
+        ck("S1 the check-in never reads a seed", c.op("h " + hx(json.dumps({"seed": {"app": APP}, "updates": None}))) == "CNAME 2 0 - 0")
+
+        # the plan: never over a clock the seed did not bring
+        NONE, SKIP, BOTH, THEME, DONE = range(5)
+        def plan(on, th, hc, mk):
+            return int(c.op("p %d %d %d %d" % (on, th, hc, mk)).split()[1])
+        ck("S2 nothing offered, nothing done", plan(0, 1, 0, 0) == NONE and plan(0, 1, 1, 1) == NONE)
+        ck("S2 no clock: the app and the theme", plan(1, 1, 0, 0) == BOTH and plan(1, 0, 0, 0) == BOTH and plan(1, 1, 0, 1) == BOTH)
+        ck("S2 the owner's own clock is never touched", plan(1, 1, 1, 0) == SKIP and plan(1, 0, 1, 0) == SKIP and plan(1, 1, 1, 7) == SKIP)
+        ck("S2 the seed's own clock: only the owed theme", plan(1, 1, 1, 1) == THEME)
+        ck("S2 the seed's own clock and no theme: done", plan(1, 0, 1, 1) == DONE)
+
+        # resume: the waits, the range, the count after a resume
+        waits = [int(c.op("r %d" % k).split()[1]) for k in range(0, 8)]
+        ck("S6 the resume waits are 2, 4, 8, 16, 30, 30 s, then none", waits == [0, 2000, 4000, 8000, 16000, 30000, 30000, 0])
+        def cr(frm, size, h):
+            return c.op("c %d %d %s" % (frm, size, hx(h))) == "CR 1"
+        H0 = "content-type: application/octet-stream\n"
+        ck("S6 a 206's range for exactly the rest", cr(1000, 5000, H0 + "content-range: bytes 1000-4999/5000\n"))
+        ck("S6 the header name in any case, spaces around", cr(1000, 5000, "Content-Range:   bytes 1000-4999/5000  \r\n"))
+        for name, h in [("another start", "content-range: bytes 999-4999/5000\n"), ("another end", "content-range: bytes 1000-4998/5000\n"),
+                        ("another total", "content-range: bytes 1000-4999/5001\n"), ("a star total", "content-range: bytes 1000-4999/*\n"),
+                        ("no unit", "content-range: 1000-4999/5000\n"), ("another unit", "content-range: items 1000-4999/5000\n"),
+                        ("absent", H0), ("two of them", "content-range: bytes 1000-4999/5000\ncontent-range: bytes 1000-4999/5000\n"),
+                        ("trailing junk", "content-range: bytes 1000-4999/5000x\n"), ("a sign", "content-range: bytes +1000-4999/5000\n"),
+                        ("past 32 bits", "content-range: bytes 1000-4294967296/4294967297\n"),
+                        ("eleven digits", "content-range: bytes 00000001000-4999/5000\n")]:
+            ck("S5 a 206 with %s is refused" % name, not cr(1000, 5000, h))
+        ck("S5 a resume from 0 or past the end is no range", not cr(0, 5000, "content-range: bytes 0-4999/5000\n") is False and
+           not cr(5000, 5000, "content-range: bytes 5000-4999/5000\n"))
+        r = c.op("u 5000 1200 3800 3800")
+        ck("S6 after a break the declared length is the rest, and the count goes on", r == "RES 1 1 1 1200 5000 0")
+        ck("S5 a resume declaring the whole file is refused", c.op("u 5000 1200 5000 3800").split()[2] == "0")
+        ck("S5 a resume's bytes past the size are refused", c.op("u 5000 1200 -1 3801") == "RES 1 1 0 1200 1200 1")
+
+        # the seed report
+        b = body("E", has_seed=1, seed_ok=1)
+        ck("S9 the seed report: ok", b and json.loads(b[1]) == {"seed": {"ok": True}})
+        b = body("E", has_seed=1, seed_ok=1, seed_sentence="this orb already has a clock")
+        ck("S9 the seed report: ok with its note", b and json.loads(b[1]) == {"seed": {"ok": True, "sentence": "this orb already has a clock"}})
+        b = body("E", has_seed=1, seed_ok=0, seed_sentence="the download was damaged")
+        ck("S9 the seed report: failed with its sentence", b and json.loads(b[1]) == {"seed": {"ok": False, "sentence": "the download was damaged"}})
+        b = body("E", has_seed=1, seed_ok=0)
+        ck("S9 a failure always carries a sentence", b and json.loads(b[1]) == {"seed": {"ok": False, "sentence": "the orb gave no reason"}})
+
+        # ---- B11: the name ----------------------------------------------------------------------------
+        def nm(site, applied=None):
+            return c.op("n %s %s" % (hx(site), hx(applied) if applied is not None else "-"))
+        ck("N1 a plain name is due when none was applied", nm("Kitchen orb") == "NAMEOK 1 1")
+        ck("N1 the same name again is not due", nm("Kitchen orb", "Kitchen orb") == "NAMEOK 1 0")
+        ck("N1 a rename on the site is due", nm("Hall clock", "Kitchen orb") == "NAMEOK 1 1")
+        ck("N1 case is a change", nm("kitchen orb", "Kitchen orb") == "NAMEOK 1 1")
+        for bad in ["", " Kitchen", "Kitchen ", ".Kitchen", "Kitchen.", "_Kit", "Kit_", "Kit  chen", "Kit..chen", "Kit\"chen",
+                    "K<b>", "Kitch\u00e9n", "a" * 33, "Kit\tchen", "Kit/chen"]:
+            ck("N2 %r breaks the site's grammar" % bad, nm(bad) == "NAMEOK 0 0")
+        ck("N2 32 characters, dots and dashes are fine", nm("a.b-c_d " + "e" * 24) == "NAMEOK 1 1")
+        r = c.op("O " + hx(json.dumps({"name": "Hall clock"})))
+        ck("N3 a work 200 with only a name is nothing to fetch, its name read", r == "WNAME 2 1 Hall clock 0")
+        r = c.op("O " + hx(json.dumps({"name": "Hall  clock", "deliveries": [DEL]})))
+        ck("N3 a work name that breaks the grammar is left out, the work kept", r == "WNAME 2 0 - 1")
+        r = c.op("O " + hx(json.dumps({"name": 7})))
+        ck("N3 a work name that is not a string is left out", r == "WNAME 2 0 - 0")
+        r = c.op("O " + hx('{"name":"A","name":"B"}'))
+        ck("N3 a work name twice breaks the answer (as before)", r.startswith("WNAME -1 "))
+        ck("N4 the session's orb.name", seed({"orb": {"name": "Desk", "id": "x"}}).split(" NAME ")[1].startswith("1 Desk"))
+        ck("N4 a session orb that is not an object is ignored", seed({"orb": "Desk", "updates": UPD}).split(" NAME ")[1] == "0 - UPD 1")
+        ck("N4 orb twice breaks the answer", seed('{"orb":{"name":"A"},"orb":{"name":"B"}}').startswith("SEED -1 "))
+        ck("N4 orb.name twice breaks the answer", seed('{"orb":{"name":"A","name":"B"}}').startswith("SEED -1 "))
+        ck("N4 the check-in's orb.name", c.op("h " + hx(json.dumps({"orb": {"name": "Desk"}, "updates": None}))) == "CNAME 2 1 Desk 0")
+        ck("N4 a check-in name over 32 is left out",
+           c.op("h " + hx(json.dumps({"orb": {"name": "a" * 40}, "updates": None}))) == "CNAME 2 0 - 0")
     finally:
         c.close()
     return fails
@@ -736,8 +917,34 @@ def lint_checks(files):
     ck("F5 one place makes a client, for the link's own origin",
        glue.count("orb_https_new(") == 1 and "orb_https_new(s_link.origin," in fn_body(glue, "static orb_https_t *client_new(bool keep)"))
     fns = functions(glue)
+    so = fn_body(glue, "static void session_open(void)")
+    ci = fn_body(glue, "static void checkin(void)")
     callers = [n for n, b in fns.items() if "client_new(" in b]
-    ck("F5 the client is made in exactly the session's open and the check-in", sorted(callers) == ["checkin", "session_open"])
+    ck("F5 the client is made in exactly the session's open, the check-in and the handover",
+       sorted(callers) == ["checkin", "handover", "session_open"])
+    ho = fns.get("handover", "")
+    ck("B12 the handover runs only with a link in hand, once per handed-over link",
+       re.search(r"if \(s_fresh_handover \|\| !s_link\.id\[0\] \|\| !s_link\.origin\[0\]\) return false;", ho) is not None and
+       ho.find("return false;") < ho.find("client_new(false)"))
+    ck("B12 the handover is one POST to its door on a client of its own, freed at once",
+       re.search(r"orb_https_t \*hc = client_new\(false\);\s*if \(!hc\) return false;\s*const call_t c = call\(hc, ORB_HTTPS_POST, P_HANDOVER, NULL, 0, NULL, NULL\);\s*orb_https_free\(hc\);", ho) is not None and
+       '#define P_HANDOVER "/api/orb/v1/handover"' in files["main/net/orb_studio.c"])
+    ck("B12 the answer is the claim's reader's, the origin the one called, the record stored on the radio task before anything goes on",
+       "orb_claim_core_handover(" in ho and "const bool stored = radio_turn_wait() && s_relink_rc == ESP_OK;" in ho and
+       re.search(r"if \(!stored\) \{[^}]*return false;\s*\}", ho) is not None and "snprintf(nl.origin, sizeof nl.origin, \"%s\", s_link.origin);" in ho and
+       ho.find("s_pend_relink = true;") < ho.find("radio_turn_wait()") < ho.find("s_fresh_handover = true;") and
+       ho.find("radio_turn_wait()") < ho.find("orb_claim_reset_content()") and ho.find("radio_turn_wait()") < ho.find("s_forget_after = true;"))
+    ck("B12 the radio task stores the new link with the claim module's one writer, then gives the waiter",
+       re.search(r"if \(s_pend_relink\) \{[^}]*s_relink_rc = orb_claim_relink_on_radio\(&s_new_link\);\s*wipe\(&s_new_link, sizeof s_new_link\);\s*if \(s_nvs_sem\) xSemaphoreGive\(s_nvs_sem\);", fn_body(glue, "void orb_studio_nvs_on_radio(void)")) is not None)
+    kr = fns.get("key_refused", "")
+    ck("B12 a refused key is the handover, else O3's unlink", re.search(r"if \(handover\(\)\) \{[\s\S]*?return true;\s*\}\s*unlink_now\(\);\s*return false;", kr) is not None)
+    ck("B12 the new token's first answer ends the handover; forgetWifi only after it",
+       so.find("s_fresh_handover = false;") < so.find("if (s_forget_after) { forget_now(); return; }") and
+       "s_fresh_handover = false;" in ci and ci.find("s_fresh_handover = false;") < ci.find("forget_now();"))
+    fg = fns.get("forget_now", "")
+    ck("B12 forgetWifi waits for the reset, forgets on the radio task, then restarts",
+       fg.find("job_wait();") < fg.find("s_pend_forget = true;") < fg.find("radio_turn_wait()") < fg.find("orb_jobs_reboot_soon(") and
+       re.search(r"if \(s_pend_forget\) \{\s*s_pend_forget = false;\s*orb_net_forget_network_on_radio\(\);", fn_body(glue, "void orb_studio_nvs_on_radio(void)")) is not None)
     so = fn_body(glue, "static void session_open(void)")
     ci = fn_body(glue, "static void checkin(void)")
     ck("F5 the session opens only with a link in hand",
@@ -750,7 +957,8 @@ def lint_checks(files):
     ck("F5 Studio Mode turns on only when linked", "!orb_studio_linked()" in st and st.find("orb_studio_linked") < st.find("orb_studio_sm_start"))
     ck("F5 every network call goes through call() on the session or check-in client",
        glue.count("orb_https_request(") == 1 and "orb_https_get(" not in glue and
-       all(x in ("s_cli", "h") for x in re.findall(r"\bcall\((\w+),", glue)))
+       all(x in ("s_cli", "h", "hc") for x in re.findall(r"\bcall\((\w+),", glue)) and
+       re.findall(r"\bcall\((\w+),", glue).count("hc") == 1)
     ck("F5 the session's calls run only with a client the open made",
        re.search(r"if \(st == ORB_STUDIO_OPENING\) session_open\(\);\s*else session_poll\(\);", glue) is not None)
 
@@ -766,7 +974,9 @@ def lint_checks(files):
     ck("F2 the sink writes only a 200, only after the length check",
        re.search(r"if \(!d->is200\) \{", sink) is not None and
        sink.find("orb_studio_dl_feed") < sink.find("orb_theme_upload_data") and
-       sink.find("is200 = orb_https_status(d->h) == 200") < sink.find("orb_theme_upload_data"))
+       0 <= sink.find("const int st = orb_https_status(d->h);") < sink.find("d->is200 = st == 200;") < sink.find("orb_theme_upload_data") and
+       re.search(r"d->is200 = st == 206 &&\s*orb_studio_core_content_range\(orb_https_resp_headers\(d->h\), d->dl\.from, d->dl\.want\);", sink) is not None and
+       sink.find("if (d->dl.from == 0) {") < sink.find("d->is200 = st == 200;"))
     dlb = fn_body(glue, "static int download(const char *path, uint32_t size, const char *sha_hex, bool theme, dl_ctx_t *d,")
     bad_returns = re.findall(r"[^\n]*return DL_(?:DAMAGED|BROKE|GONE|END)[^\n]*", dlb)
     ck("F2 every refused download deletes its scratch",
@@ -792,7 +1002,7 @@ def lint_checks(files):
        "dl_release();" in dc and
        re.search(r"orb_theme_upload_end\(&d\.tup, dv->overwrite, &door, committed\);\s*dl_release\(\);", td) is not None and
        re.search(r"orb_app_upload_end\(&d\.aup, true, &door\);\s*dl_release\(\);", fn_body(glue, "static bool update_app(")) is not None and
-       glue.count("orb_net_bulk_take(") == 1)
+       glue.count("orb_net_bulk_take(") == 2)
     ck("F2 a Retry-After wait holds neither the lane nor the arc",
        re.search(r"if \(v != ORB_STUDIO_V_ANSWER\) dl_cancel\(d\);[\s\S]{0,200}if \(nap\(wait\)\) continue;", dlb) is not None)
     ck("store door: the delivery ceiling passed is the store door's own",
@@ -800,8 +1010,10 @@ def lint_checks(files):
        "#define ORB_THEME_UPLOAD_MAX  (0x00800000u + 0x20000u)" in theme_h)
 
     # F4: 401 erases the record on the radio task and says so.
-    ck("F4 every judge of a 401 unlinks", glue.count("if (v == ORB_STUDIO_V_UNLINK) unlink_now();") == 2 and
-       "if (v == ORB_STUDIO_V_UNLINK) {\n        unlink_now();" in ci)
+    ck("F4 every judge of a 401 asks for the handover, else unlinks",
+       glue.count("if (v == ORB_STUDIO_V_UNLINK) (void)key_refused(true);") == 3 and
+       re.search(r"if \(v == ORB_STUDIO_V_UNLINK\) \{\s*wipe\(s_resp, sizeof s_resp\);\s*if \(key_refused\(false\)\) \{", ci) is not None and
+       glue.count("unlink_now()") == 1)
     un = fn_body(glue, "static void unlink_now(void)")
     ck("F4 the unlink is posted to the radio task", "s_pend_unlink = true;" in un and "s_hooks.post_nvs()" in un)
     nr = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
@@ -866,6 +1078,59 @@ def lint_checks(files):
     ck("setup boot: nothing calls the site but the claim", re.search(r"if \(setup_boot\) return;", ini) is not None and
        ini.find("if (setup_boot) return;") < ini.find("task_up()"))
 
+    # B8: the seed (docs/specs/o3-extras-firmware.md §1).
+    rs = fns.get("run_seed", "")
+    ck("S2 the seed asks the card's registry for a clock before anything, and the core's plan decides",
+       "const bool has_clock = orb_app_card_has(ST_SEED_SLUG);" in rs and
+       "orb_studio_core_seed_plan(sd, has_clock, s_seed_mark)" in rs and
+       rs.find("orb_app_card_has(") < rs.find("seed_app(") and rs.find("orb_app_card_has(") < rs.find("seed_theme("))
+    ck("S2 the seed is the clock, by name", '#define ST_SEED_SLUG "clock"' in files["main/net/orb_studio.c"])
+    ck("S2 a full card or no card fails before any fetch",
+       rs.find('"there is no card in the orb"') < rs.find("seed_app(") and rs.find('"not enough room on the card"') < rs.find("seed_app("))
+    ck("S2 the clock first, then its theme; the mark only after the clock installed",
+       rs.find("seed_app(") < rs.find("seed_mark(1)") < rs.find("seed_theme(") and "if (!why) seed_mark(0);" in rs)
+    ck("S2 one report, after the work", rs.find("seed_theme(") < rs.find(".has_seed = true") and rs.count("report(&r)") == 1)
+    ck("S9 a seed the session lost is not reported", re.search(r"if \(end\) return;[^\n]*\n\s*if \(!why\) seed_mark\(0\);", rs) is not None)
+    sa = fns.get("seed_app", "")
+    ck("S3/S4 the app is filed only after the hash, then installed through the installer (K1-3)",
+       sa.find("seed_fetch(P_SEED_APP") < sa.find("if (got != DL_OK)") < sa.find("orb_app_upload_end(&d.aup, true, &door)") <
+       sa.find("orb_app_install_post(ST_SEED_SLUG, true, NULL, 0)") and "dl_release();" in sa)
+    st2 = fns.get("seed_theme", "")
+    ck("S3 the theme is filed only after the hash, then stored by the store job",
+       st2.find("seed_fetch(P_SEED_THEME") < st2.find("if (got != DL_OK)") < st2.find("orb_theme_upload_end(&d.tup, false, &door, committed)") <
+       st2.find("orb_theme_post_bundle(committed)") and "dl_release();" in st2)
+    sf = fns.get("seed_fetch", "")
+    sfl = sf.split("\n")
+    bad = [i for i, l in enumerate(sfl) if re.search(r"return DL_(?:DAMAGED|GONE|END)", l)]
+    ck("S5 every refused seed fetch deletes its scratch (on its line or the block's first lines)",
+       len(bad) >= 8 and all(any("seed_drop(d)" in sfl[k] or "dl_cancel(d)" in sfl[k] for k in range(max(0, i - 3), i + 1)) for i in bad) and
+       re.search(r"if \(v != ORB_STUDIO_V_ANSWER\) \{\s*seed_drop\(d\);", sf) is not None)
+    ck("S5 the seed's verdict is the core's over the running hash, before DL_OK",
+       re.search(r"\*why = orb_studio_dl_verdict\(&d->dl, digest, sha_hex\);\s*if \(\*why\) \{ dl_cancel\(d\); return DL_DAMAGED; \}\s*return DL_OK;", sf) is not None)
+    ck("S6 Range only on a resume, from the byte count, and taken off after the call",
+       re.search(r"const bool resuming = d->dl\.from > 0;[\s\S]*?if \(resuming\) \{\s*snprintf\(range, sizeof range, \"bytes=%u-\", \(unsigned\)d->dl\.from\);\s*\(void\)orb_https_set_header\(s_cli, \"Range\", range\);\s*\}\s*const call_t c = call\(s_cli, ORB_HTTPS_GET, path, NULL, 0, dl_sink, d\);\s*if \(resuming\) \(void\)orb_https_del_header\(s_cli, \"Range\"\);", sf) is not None)
+    ck("S6 a break resumes with the core's wait, and gives up when it says so",
+       re.search(r"if \(d->dl\.got < size\) \{[^}]*orb_studio_core_resume_ms\(\+\+resumes\);\s*if \(!ms\) \{ seed_drop\(d\);", sf) is not None and
+       "orb_studio_dl_resume(&d->dl);" in sf)
+    ck("S8 a 200 to a resume starts the file again", re.search(r"if \(resuming && c\.status == 200\) \{\s*seed_drop\(d\);[\s\S]{0,300}fresh = true;", sf) is not None)
+    ck("S5 a resume takes only a 206 with its range", "c.status != (resuming ? 206 : 200) || d->range_bad" in sf)
+    ck("S1 the seed's theme ceiling is the store door's", "ORB_THEME_UPLOAD_MAX, &s_upd);" in glue)
+    ck("S2 the seed runs before the prompt", so.find("run_seed(&s_upd.seed)") < so.find("prompt();"))
+    nr2 = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
+    ck("S2 the seed mark is written on the radio task", re.search(r"if \(s_pend_seed\) \{\s*s_pend_seed = false;\s*nvs_put_u8\(ST_KEY_SEED, s_seed_mark\);", nr2) is not None and
+       "nvs_" not in fns.get("seed_mark", "x"))
+
+    # B11: the name.
+    sn = fns.get("site_name", "")
+    ck("N5 the site's name applies only when the core says it is due, and only on the radio task",
+       "orb_studio_core_name_due(name, s_site_name)" in sn and "s_pend_name = true;" in sn and "orb_net_name_set" not in sn and "nvs_" not in sn)
+    ck("N5 the radio task applies it as POST /api/v1/name does and remembers it either way",
+       re.search(r"if \(orb_net_name_set\(nm\) != ESP_OK\)[\s\S]{0,200}nvs_put_str\(ST_KEY_SITENAME, nm\);", nr2) is not None)
+    ck("N5 every answer that carries the name is read for it",
+       "site_name(s_upd.has_name, s_upd.name);" in so and "site_name(s_work.has_name, s_work.name);" in glue and
+       "site_name(s_cupd.has_name, s_cupd.name);" in ci)
+    ck("N5 a claim, takeover or handover clears the mark", "orb_studio_link_changed();" in net and "orb_studio_link_changed();" in ho)
+
     # Build and purity.
     ck("build: both studio files are in the component", '"net/orb_studio_core.c"' in cmake and '"net/orb_studio.c"' in cmake)
     ck("build: the core includes nothing of IDF",
@@ -878,6 +1143,36 @@ SOURCES = ["main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_
 
 G = "main/net/orb_studio.c"
 MUTANTS = [
+    # B8, B11, B12 (docs/specs/o3-extras-firmware.md)
+    ("any app is a seed", CORE, '    if (app) return seen == 15u && !strcmp(slug, "clock");', "    if (app) return seen == 15u;"),
+    ("a seed field may be missing", CORE, "    return seen == 14u;\n}", "    return true;\n}"),
+    ("a broken seed breaks the answer", CORE, "        memset(&u->seed, 0, sizeof u->seed);\n    return ORB_STUDIO_A_WORK;", "        goto bad;\n    return ORB_STUDIO_A_WORK;"),
+    ("two seeds read", CORE, "    if (seed_at && !seed_twice && ", "    if (seed_at && "),
+    ("the owner's clock seeded over", CORE, "    if (mark != 1) return ORB_STUDIO_SEED_SKIP;", "    if (mark != 1) return ORB_STUDIO_SEED_BOTH;"),
+    ("the resume never gives up", CORE, "    if (n < 1 || n > ORB_STUDIO_SEED_RESUMES) return 0;", "    if (n < 1) return 0;\n    if (n > ORB_STUDIO_SEED_RESUMES) return 30000;"),
+    ("any range start taken", CORE, "            good = good && a == from && b == size - 1 && total == size;", "            good = good && b == size - 1 && total == size;"),
+    ("two ranges taken", CORE, "    return found == 1 && good;", "    return found >= 1 && good;"),
+    ("a resume's length is the whole file", CORE, "content_len != (int64_t)(dl->want - dl->from)", "content_len != (int64_t)dl->want"),
+    ("a double space in a name", CORE, "if (i && ((c == ' ' && s[i - 1] == ' ') || (c == '.' && s[i - 1] == '.'))) return false;", ""),
+    ("a name over 32", CORE, "    if (n < 1 || n > ORB_STUDIO_NAME_MAX) return false;", "    if (n < 1) return false;"),
+    ("the same name applied again", CORE, "(!applied || strcmp(site, applied) != 0)", "true"),
+    ("a seed report without a sentence on a failure", CORE, "        if (!r->seed_ok || r->seed_sentence) {", "        if (r->seed_sentence) {"),
+    ("the seed over the owner's clock", G, "orb_studio_core_seed_plan(sd, has_clock, s_seed_mark)", "orb_studio_core_seed_plan(sd, false, s_seed_mark)"),
+    ("the seed app filed before the hash", G, "        *why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);\n        if (*why) { dl_cancel(d); return DL_DAMAGED; }\n        return DL_OK;\n    }\n}\n\n/* Wait",
+     "        *why = NULL;\n        return DL_OK;\n    }\n}\n\n/* Wait"),
+    ("a damaged seed kept", G, "            if (!ms) { seed_drop(d); *why = \"the download was damaged\"; return DL_DAMAGED; }",
+     "            if (!ms) { *why = \"the download was damaged\"; return DL_DAMAGED; }"),
+    ("a resume takes a 200", G, "            d->is200 = st == 206 &&", "            d->is200 = (st == 206 || st == 200) &&"),
+    ("the handover twice", G, "    if (s_fresh_handover || !s_link.id[0] || !s_link.origin[0]) return false;", "    if (!s_link.id[0] || !s_link.origin[0]) return false;"),
+    ("the handover goes on unsaved", G, "    const bool stored = radio_turn_wait() && s_relink_rc == ESP_OK;", "    const bool stored = (radio_turn_wait(), true);"),
+    ("the handover's reset dropped", G, "    if (reset) orb_claim_reset_content();            /* themes, places and home (B15) */\n", ""),
+    ("a refused handover keeps the link", G, "    unlink_now();\n    return false;", "    return false;"),
+    ("forgetWifi before the site heard the new token", G, "    s_fresh_handover = false;                        /* the new token answered: the handover is over */\n    lock();",
+     "    if (s_forget_after) { forget_now(); return; }\n    s_fresh_handover = false;\n    lock();"),
+    ("the site's name on the studio task", G, "    s_pend_name = true;\n    if (s_hooks.post_nvs) (void)s_hooks.post_nvs();\n}",
+     "    (void)orb_net_name_set(name);\n}"),
+    ("the work's name ignored", G, "    if (a == ORB_STUDIO_A_WORK) site_name(s_work.has_name, s_work.name);\n", ""),
+    ("a claim keeps the site name mark", "main/net/orb_net.c", "    orb_studio_link_changed();       /* B11: the site's name applies again after a claim */\n", ""),
     # core
     ("the read cap ignored", CORE, "len > ORB_STUDIO_ANSWER_MAX ||", ""),
     ("the over flag ignored", CORE, "if (over || !body || len == 0", "if (!body || len == 0"),
@@ -915,7 +1210,7 @@ MUTANTS = [
      "            return true;"),
     ("one byte long accepted", CORE, "    if (dl->over || n > dl->want - dl->got) {", "    if (dl->over) {"),
     ("one byte short accepted", CORE, "if (dl->over || dl->got != dl->want ||", "if (dl->over ||"),
-    ("a declared length ignored", CORE, "    if (content_len >= 0 && content_len != (int64_t)dl->want) {", "    if (false) {"),
+    ("a declared length ignored", CORE, "    if (content_len >= 0 && content_len != (int64_t)(dl->want - dl->from)) {", "    if (false) {"),
     ("the hash not compared", CORE, "            return \"the download was damaged\";\n    return NULL;", "            return NULL;\n    return NULL;"),
     ("a sentence not cut", CORE, "    char b[ORB_STUDIO_SENTENCE_MAX + 1];\n    size_t n = 0;\n    for (; s && *s && n < ORB_STUDIO_SENTENCE_MAX; s++) {",
      "    char b[400];\n    size_t n = 0;\n    for (; s && *s && n < 399; s++) {"),
@@ -934,9 +1229,9 @@ MUTANTS = [
     ("a check-in without a link", G, "!s_hooks.leased() || !orb_claim_link_get(&s_link)) {", "!s_hooks.leased()) {"),
     ("a refusal's body on the card", G, "    if (!d->is200) {                     /* a refusal's body never reaches the card */",
      "    if (false) {                     /* a refusal's body never reaches the card */"),
-    ("a damaged download kept", G, "        if (*why) { dl_cancel(d); return DL_DAMAGED; }", "        if (*why) { return DL_DAMAGED; }"),
+    ("a damaged download kept", G, "        if (*why) { dl_cancel(d); return DL_DAMAGED; }\n        return DL_OK;\n    }\n}\n\n/* ---- B8: the seed's fetch", "        if (*why) { return DL_DAMAGED; }\n        return DL_OK;\n    }\n}\n\n/* ---- B8: the seed's fetch"),
     ("the lane kept after a refused download", G, "    if (d->aup) orb_app_upload_cancel(&d->aup);\n    dl_release();", "    if (d->aup) orb_app_upload_cancel(&d->aup);"),
-    ("filed before the hash", G, "*why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);", "*why = NULL;"),
+    ("filed before the hash", G, "*why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);\n        if (*why) { dl_cancel(d); return DL_DAMAGED; }\n        return DL_OK;\n    }\n}\n\n/* ---- B8: the seed's fetch", "*why = NULL;\n        if (*why) { dl_cancel(d); return DL_DAMAGED; }\n        return DL_OK;\n    }\n}\n\n/* ---- B8: the seed's fetch"),
     ("401 does not unlink", G, "    s_pend_unlink = true;\n", ""),
     ("a failed step leaves the step showing", G, "const bool last = !ok || x == n;", "const bool last = x == n;"),
     ("the run goes on past a failure", G, "if (!update_app(&s_upd.a[i], i + 1, n)) break;", "(void)update_app(&s_upd.a[i], i + 1, n);"),

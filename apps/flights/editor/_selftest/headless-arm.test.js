@@ -252,6 +252,44 @@ ok(JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8')).schema === 
   ok(!strayKeys.length, 'every row label carries its flights key', strayKeys.slice(0, 4).join(', '));
   ok(!S.words.missing().filter((x) => /^flights\./.test(x)).length, 'no flights key it asks for is missing from the file', S.words.missing().join(', '));
   ok(pivotRow, 'a picture arm offers the pivot thumbnail');
+  // drawn as the page draws them (S.Fields folds each note into the row above as its hover
+  // marker): no glyph stands alone where a font might not carry it, and no marker on a row
+  // with no label (a lone mark under nothing reads as a stray character)
+  const expand = (n) => {
+    if (n == null || typeof n !== 'object') return n;
+    if (Array.isArray(n)) return n.map(expand);
+    if (typeof n.type === 'function') return expand(n.type(Object.assign({}, n.props, n.kids.length ? { children: n.kids.length === 1 ? n.kids[0] : n.kids } : {})));
+    return { type: n.type, props: n.props, kids: [].concat(...n.kids.map((k) => (Array.isArray(k) ? k : [k]))).map(expand).filter((k) => k != null && k !== false) };
+  };
+  const lone = [], bare = [];
+  designs.forEach(([k, d]) => {
+    const key = JSON.stringify(d.arm, (kk, v) => (kk === 'image' && typeof v === 'string' ? v.length + ':' + v.slice(-48) : v)) + '|' + d.scope.face;
+    const F = app.fields('arm', { d: d, K: K, upd: () => {}, set: () => {}, base: B.preset('modern'), say: () => {}, getIn: getIn,
+      ui: { armM: { key: key, fit: k === 'picture' ? fit : null, cost: cost } }, setUi: () => {} });
+    const walk = (n, inTip, rowLabel) => {
+      if (n == null || n === false) return;
+      if (typeof n !== 'object') {
+        const t = String(n).trim();
+        if (t && /^[^\p{L}\p{N}]$/u.test(t) && !inTip && !/^[−+×°·▾▸…]$/.test(t)) lone.push(k + ': ' + t);
+        return;
+      }
+      const cls = String((n.props && n.props.className) || '');
+      if (/\bst-row\b/.test(cls)) {
+        const lab = (n.kids || []).filter((c) => c && c.type === 'label')[0];
+        const text = (x) => (x == null ? '' : typeof x !== 'object' ? String(x) : (x.kids || []).filter((c) => !(c && c.props && /st-tip/.test(c.props.className || ''))).map(text).join(''));
+        const tipped = lab && (lab.kids || []).some((c) => c && c.props && /st-tip/.test(c.props.className || ''));
+        if (tipped && !text(lab).trim()) bare.push(k + ': a row ' + JSON.stringify(text(n).slice(0, 40)));
+      }
+      (n.kids || []).forEach((c) => walk(c, inTip || /\bst-tip\b/.test(cls), rowLabel));
+    };
+    walk(expand(S.Fields({ fields: F })), false);
+  });
+  ok(!lone.length, 'no glyph of the Arm step stands alone outside the drawn hover marker', lone.slice(0, 6).join(' | '));
+  ok(!bare.length, 'no row of the Arm step carries a hover marker without a label of its own', bare.slice(0, 6).join(' | '));
+  const css = fs.readFileSync(path.join(RT, 'studio@1', 'studio.css'), 'utf8');
+  const tipRule = (css.match(/\.st-tip,\.st-row>label>span\.st-tip\{[^}]*\}/) || [''])[0];
+  ok(/font-size:0/.test(tipRule) && /display:inline-block/.test(tipRule) && /\.st-tip::before\{content:'i'/.test(css),
+    'the hover marker is drawn (its ⓘ set at size 0, an i in a ring), inline even inside a label: no font has to carry U+24D8', tipRule.slice(0, 80));
   ok(costRow, 'the arm’s price reads on the step: about 12 fps');
   // and the file holds no entry the code never asks for (a stale word is a lie in waiting)
   const src = fs.readFileSync(path.join(ED, 'flights-editor.js'), 'utf8');

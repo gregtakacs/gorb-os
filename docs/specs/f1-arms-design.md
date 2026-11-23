@@ -264,13 +264,17 @@ worth a line in the report: *the arm turns at about N fps on the orb* (`FlightsB
 
 ## 8. Tests
 
-- `apps/flights/editor/_selftest/headless-arm.test.js` (node, in `make check-editor`, 60
+- `apps/flights/editor/_selftest/headless-arm.test.js` (node, in `make check-editor`, 63
   checks): the migration (adds, idempotent, schema-1 → 3 through both steps, the editor's
   steps), the arm SVG of 32 starts and variants against `arm-svg-before.json` (captured at
   c28fc135) as built and as saved at schema 2 and migrated, the hub/strength/width/length SVG,
   the fit, the pivot finder and the cut, the cost model (fixed frame, AA term, step, grid rule,
   a ring's gap), and the Arm step drawn through the real field kit: every label, note and choice
-  a flights words entry, no key missing, no entry unused.
+  a flights words entry, no key missing, no entry unused; and, drawn through `S.Fields`, no glyph
+  standing alone outside the hover marker and no marker on a row without a label. The marker
+  itself (`studio@1/studio.css` `.st-tip`) is now drawn, an i in a ring, with its ⓘ set at size
+  0: a page whose fonts carry no U+24D8 (the gate image's Chromium) drew it as a box, and
+  `.st-row>label>span` put it on a line of its own. Kit-wide, pre-existing on c28fc135.
 - `_selftest/bake.html` + `bake_check.py` (Chrome): picture-arm variants (the 960 × 960 sweep,
   a hand with its pivot off-centre, a picture with a tail, hub and shadow, a cut-out JPEG, an
   Orb Studio style import) bake, read back through `orbbundle`/`theme_schema`, project under the

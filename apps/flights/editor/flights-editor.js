@@ -347,12 +347,12 @@
         };
         F.push(K.Cv(FWL('flights.arm.pivot'), function (el) { pivotThumb(el, d, fit); }, 112, 96, setPivot,
           function (e) { if (e.buttons & 1) setPivot(e); }, FWh('flights.arm.pivot')));
-        if (fit) F.push(K.Rd('', FW(fit.auto ? 'flights.arm.pivot-found' : 'flights.arm.pivot-at', { x: Math.round(fit.pivot[0]), y: Math.round(fit.pivot[1]) }), FWh('flights.arm.pivot')));
+        F.push(K.Nt('', FW('flights.arm.pivot-note')));
+        if (fit) F.push(K.Rd('', FW(fit.auto ? 'flights.arm.pivot-found' : 'flights.arm.pivot-at', { x: Math.round(fit.pivot[0]), y: Math.round(fit.pivot[1]) })));
         F.push(chips([
           [FW('flights.arm.pivot-centre'), function () { if (fit) upd('arm.picture.pivot', [Math.round(fit.w / 2), Math.round(fit.h / 2)]); }],
           [FW('flights.arm.pivot-foot'), function () { if (fit) upd('arm.picture.pivot', [Math.round(fit.w / 2), fit.h]); }],
           [FW('flights.arm.pivot-find'), function () { upd('arm.picture.pivot', null); }]]));
-        F.push(K.Nt('', FW('flights.arm.pivot-note')));
         var turn = +p.turn || 0, turnBy = function (k) { return function () { upd('arm.picture.turn', ((Math.round(turn + k) % 360) + 360) % 360); }; };
         F.push(K.Rg(FWL('flights.arm.facing'), turn, 0, 359, 1, function (nv) { upd('arm.picture.turn', nv); }, deg(turn)));
         F.push(chips([['−15°', turnBy(-15)], ['+15°', turnBy(15)], [FW('flights.arm.facing-12'), function () { upd('arm.picture.turn', 0); }]]));

@@ -85,11 +85,28 @@ if sign:
     need("make_trusted_keys.py --check" in allrun, "sign: make_trusted_keys.py --check")
     need("ORB_RELEASE_SIGNING_KEY is not set" in allrun, "sign: the missing-secret error names the secret")
     need("key-id" in allrun, "sign: the key's id is held to keys/release/")
-    i_sign = find(ss, lambda s: "sign-bundle" in run_of(s) and "sign-app" in run_of(s))
-    need(i_sign >= 0, "sign: one step signs the built-in bundle and the shelf apps")
+    # BF21 (bf-v191 firmware spec §21, one build per release): the built-in bundle is the
+    # firmware job's release file, signed there; the sign job takes it unchanged and signs
+    # only the shelf apps. The key's handling is held exactly as before, on that step.
+    sneeds = sign.get("needs", [])
+    sneeds = [sneeds] if isinstance(sneeds, str) else sneeds
+    need("firmware" in sneeds, "sign: needs firmware (it takes the one build's signed file)")
+    need("build" not in sneeds, "sign: does not wait on build (build embeds what sign uploads)")
+    i_sign = find(ss, lambda s: "sign-app" in run_of(s))
+    need(i_sign >= 0, "sign: one step signs the shelf apps")
     if i_sign >= 0:
         signing_step_ok(ss[i_sign], "sign")
-    need("verify-bundle" in allrun and "verify-app" in allrun, "sign: verifies what it signed")
+        need("key-id" in run_of(ss[i_sign]) and "keys/release/" in run_of(ss[i_sign]),
+             "sign: the signing step holds the key's id to keys/release/")
+    need("sign-bundle" not in allrun, "sign: never re-signs the bundle (the firmware job signed the one build)")
+    sdl = find(ss, lambda s: "download-artifact" in str(s.get("uses", "")) and (s.get("with", {}) or {}).get("name") == "dist-firmware")
+    need(sdl >= 0, "sign: downloads the firmware job's dist-firmware")
+    semb = find(ss, lambda s: "internal/firmware/bundle/orb-firmware.zip" in run_of(s) and "cp " in run_of(s))
+    need(sdl >= 0 and semb > sdl, "sign: the built-in bundle is dist-firmware's file, copied in")
+    if semb >= 0:
+        need("--digest-check" in run_of(ss[semb]) and "sha256sum" in run_of(ss[semb]),
+             "sign: the embedded bundle's digest is held to dist-firmware's")
+    need("verify-bundle" in allrun and "verify-app" in allrun, "sign: verifies the bundle and the apps it uploads")
     up = find(ss, lambda s: "upload-artifact" in str(s.get("uses", "")) and (s.get("with", {}) or {}).get("name") == "signed-embeds")
     need(up >= 0, "sign: uploads artifact signed-embeds")
 
@@ -98,13 +115,24 @@ build = jobs.get("build", {})
 needs = build.get("needs", [])
 needs = [needs] if isinstance(needs, str) else needs
 need("sign" in needs, "build: needs sign")
+need("firmware" in needs, "build: needs firmware (it embeds the one build)")
 bif = str(build.get("if", ""))
 need("needs.sign.result" in bif and "skipped" in bif and "cancelled" in bif, "build: runs after a skipped sign (by-hand run)")
+need("needs.firmware.result == 'success'" in bif, "build: runs only after the firmware job succeeded")
 bs = steps_of(build)
 dl = find(bs, lambda s: "download-artifact" in str(s.get("uses", "")) and (s.get("with", {}) or {}).get("name") == "signed-embeds")
 need(dl >= 0, "build: downloads signed-embeds")
 if dl >= 0:
     need("tag" in str(bs[dl].get("if", "")), "build: downloads signed-embeds only on a tag")
+fdl = find(bs, lambda s: "download-artifact" in str(s.get("uses", "")) and (s.get("with", {}) or {}).get("name") == "dist-firmware")
+need(fdl >= 0 and not bs[fdl].get("if"), "build: downloads dist-firmware on every run")
+need(fdl > dl >= 0, "build: dist-firmware lands after signed-embeds, so nothing overwrites the embedded bundle after its check")
+emb = find(bs, lambda s: "--digest-check" in run_of(s))
+need(emb > fdl >= 0, "build: the embed step follows the dist-firmware download")
+if emb >= 0:
+    er = run_of(bs[emb])
+    need("cp " in er and "internal/firmware/bundle/orb-firmware.zip" in er and 'want=$(sha256sum "${zips[0]}"' in er,
+         "build: the embedded bundle digest == dist-firmware's (want taken from the artifact)")
 need(any("::notice::" in run_of(s) and "unsigned" in run_of(s) for s in bs), "build: a by-hand run says it is unsigned")
 need(SECRET not in yaml.safe_dump(build), "build: never sees the release key")
 

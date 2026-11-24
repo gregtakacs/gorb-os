@@ -1342,9 +1342,15 @@ against the sketch:
   and refuses the pair unless `tools/release_bundle_check.py --digest-check` confirms the embedded
   bytes hash to the artifact's sha256 (A21.1 — `/api/build` reports sha256 of the embedded zip
   bytes, `digestOf` in `internal/firmware`, so the hub's number is the asset's number by
-  construction); `sign` follows `build` and still signs the shelf apps and the committed-bundle
-  copy a manual build from the tag would embed; `publish` gained `sign` in its needs so unsigned
-  embeds can never draft. The asset upload path did not move: publish still merges `dist-*` and
+  construction); `publish` gained `sign` in its needs so unsigned embeds can never draft.
+  *Corrected at the v1.9.1 integration (k1-5-workflow-check caught it):* step 18 had `sign`
+  follow `build` while `build` downloads `signed-embeds` on a tag — an artifact that could not
+  exist yet — and `sign` still re-signed the committed bundle instead of the run's own build.
+  The order is now `firmware` → `sign` → `build`: `sign` needs `firmware`, takes its signed
+  `dist-firmware` zip unchanged as the built-in bundle (digest-checked, never re-signed), signs
+  only the shelf apps, verifies both and uploads `signed-embeds`; `build` needs both, runs when
+  `firmware` succeeded and `sign` succeeded or was skipped (a by-hand run), and still embeds
+  `dist-firmware`'s exact zip behind the digest gate. The asset upload path did not move: publish still merges `dist-*` and
   its checksums still name exactly one firmware file.
 - The committed bundle is a dev convenience: RELEASING.md step 1 and the Makefile's `firmware`
   comment say so, and both say the tag must still carry a current one, because a manual

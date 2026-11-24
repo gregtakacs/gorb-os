@@ -78,6 +78,12 @@ name is still refused exactly as before.
   On a tag it downloads `signed-embeds` over the committed files before its tests and build (and
   verifies them again); otherwise it prints `::notice::by-hand run: the built-in firmware and
   shelf apps are unsigned`.
+  *Since BF21 (bf-v191 firmware spec §21, one build per release):* the order is `firmware` →
+  `sign` → `build`. `sign` needs `firmware` and takes its signed `dist-firmware` zip as the
+  built-in bundle unchanged (digest-checked, no second `sign-bundle`); the key rules above now
+  hold on its `sign-app` step. `build` needs `[firmware, sign]` and adds
+  `needs.firmware.result == 'success'` to the condition above, and embeds `dist-firmware`'s zip
+  behind `release_bundle_check.py --digest-check`. `k1-5-workflow-check.py` holds this order.
 - **`firmware`**: gains `environment: release`. After `orb-firmware.sh` packs, on a tag: the same
   secret-in-one-step rule, `sign-bundle` the packed zip in place (to a temp file, then moved),
   `orb-firmware.sh --check`, `verify-bundle` against `keys/`. Not a tag: the `::notice::` that

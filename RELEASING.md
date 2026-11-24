@@ -281,13 +281,15 @@ under `keys/`: `--check` already refuses a private key there, refuses a release-
 that is not RSA-3072 with e=65537, and refuses the same key twice. A test key that
 enters `keys/` has stopped being a test key.
 
-**What a tag release now runs.** `--check` and `--release-check` on the pinned lists,
-with `sign-bundle`/`sign-app` and a verify of each, in the `sign` job — after `build`,
-re-signing the committed embeds copy a manual build from the tag would use. The
-`firmware` job runs first (spec 21): the bundle stamp gate, the IDF build,
-`orb-firmware.sh`, `orb-firmware.sh --check`, `sign-bundle` and `verify-bundle` on the
-release's own file; then `build`, which overlays the signed shelf apps, refuses an
-embedded bundle whose digest differs from that artifact's, and compiles; then `publish`:
+**What a tag release now runs.** The `firmware` job runs first (spec 21, one build per
+release): the bundle stamp gate, the IDF build, `orb-firmware.sh`, `sign-bundle` with the
+release key and `orb-firmware.sh --check` + `verify-bundle` on the release's own file, uploaded
+as `dist-firmware`. Then `sign`: `--check` and `--release-check` on the pinned lists, the
+firmware job's signed file taken unchanged as the built-in bundle (its digest held to the
+artifact's; it is never signed twice), `sign-app` on every shelf app, and a verify of both,
+uploaded as `signed-embeds`. Then `build`, which waits for both: it overlays the signed
+embeds, embeds `dist-firmware`'s exact zip, refuses a bundle whose digest differs from that
+artifact's, and compiles; a by-hand run skips `sign` and builds unsigned. Then `publish`:
 `sign-sums`/`verify-sums` and `--require-sig` on both asset checks.
 `release-check.yml` runs `verify-sums-when-present` and the stamp gate again on every
 published release. Every refusal is an `::error::` naming the file and the key.

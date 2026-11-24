@@ -8,8 +8,9 @@ release asset refuses to compile - A21.1). What this file guards is the wiring a
 it, which no in-process test can reach:
 
   1 release.yml runs one firmware build: the firmware job carries no need on build,
-    the build job needs the firmware job, the sign job follows the build, and idf.py
-    is invoked exactly once in the workflow.
+    the sign job needs the firmware job (it takes that job's signed file as the built-in
+    bundle and never re-signs it), the build job needs both, and idf.py is invoked exactly
+    once in the workflow.
   2 the build job overwrites the embedded bundle with the dist-firmware artifact
     (download into embed-staging, cp over internal/firmware/bundle/) and refuses the
     pair unless the digests match (--digest-check, --want computed from the artifact).
@@ -114,8 +115,14 @@ def check(files):
          "the firmware job needs no build (it is the release's first build)")
     need(bd and re.search(r"needs: \[[^\]]*firmware[^\]]*\]", bd),
          "the build job needs the firmware job")
-    need(sg and re.search(r"needs: \[[^\]]*build[^\]]*\]", sg),
-         "the sign job follows the build")
+    need(sg and re.search(r"needs: \[[^\]]*firmware[^\]]*\]", sg) and not re.search(r"needs:.*\bbuild\b", sg),
+         "the sign job follows the firmware job, not the build")
+    need(bd and re.search(r"needs: \[[^\]]*\bsign\b[^\]]*\]", bd),
+         "the build job waits for sign (it embeds the signed shelf apps)")
+    need(sg and "sign-bundle" not in sg and "name: dist-firmware" in sg
+         and 'cp "${zips[0]}" tools/orb-manager/internal/firmware/bundle/orb-firmware.zip' in sg
+         and re.search(r"release_bundle_check\.py --digest-check(?!-)", sg),
+         "the sign job embeds the firmware job's signed file and never re-signs the bundle")
     need(pb and re.search(r"needs: \[[^\]]*sign[^\]]*\]", pb),
          "publish waits for sign, so unsigned embeds never draft")
     need(len(re.findall(r"^\s+idf\.py build\s*$", yml, re.M)) == 1,
@@ -236,15 +243,22 @@ TOOL = "tools/release_bundle_check.py"
 MUTANTS = {
     "firmware_back_on_build": (YML, "  firmware:\n    needs: []",
                                "  firmware:\n    needs: build"),
-    "build_needs_sign_again": (YML, "needs: [firmware]", "needs: [sign]"),
+    "build_skips_sign": (YML, "needs: [firmware, sign]", "needs: [firmware]"),
+    "build_skips_firmware": (YML, "needs: [firmware, sign]", "needs: [sign]"),
     "embed_overwrite_gone": (YML,
                              'cp "${zips[0]}" internal/firmware/bundle/orb-firmware.zip',
                              'cp "${zips[0]}" bin/dist/orb-firmware-unused.zip'),
     "embed_downloaded_elsewhere": (YML, "path: tools/orb-manager/embed-staging",
                                    "path: tools/orb-manager/bin/dist"),
-    "digest_gate_gone": (YML, "--digest-check", "--no-digest-check"),
+    "digest_gate_gone": (YML, "python3 ../../tools/release_bundle_check.py --digest-check",
+                         "python3 ../../tools/release_bundle_check.py --no-digest-check"),
+    "sign_digest_gate_gone": (YML, "python3 tools/release_bundle_check.py --digest-check",
+                              "python3 tools/release_bundle_check.py --no-digest-check"),
     "stamp_gate_gone": (YML, "--stamp-check", "--stamp-check-disabled"),
-    "sign_first_relapse": (YML, "  sign:\n    needs: [build]\n", "  sign:\n"),
+    "sign_first_relapse": (YML, "  sign:\n    needs: [firmware]\n", "  sign:\n"),
+    "sign_after_build_relapse": (YML, "  sign:\n    needs: [firmware]\n", "  sign:\n    needs: [build]\n"),
+    "sign_resigns_the_bundle": (YML, "          for app in tools/orb-manager/apps/*.orbapp; do\n            python3 tools/orbsign.py sign-app",
+                                "          python3 tools/orbsign.py sign-bundle --key \"$key\" b b.new\n          for app in tools/orb-manager/apps/*.orbapp; do\n            python3 tools/orbsign.py sign-app"),
     "publish_ignores_sign": (YML, "needs: [build, sign, windows, macos]",
                              "needs: [build, windows, macos]"),
     "stamp_gate_always_refuses": (TOOL, "if diff.returncode == 0:", "if True:"),

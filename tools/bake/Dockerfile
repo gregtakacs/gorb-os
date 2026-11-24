@@ -32,7 +32,7 @@ RUN printf '%s\n' \
 # with zlib1g-dev because rebake_shelf.py --check's label battery (BF11) builds the C reader.
 # Nothing else: no recommend tree, no editors, no network tools beyond apt's own.
 COPY pins.txt /tmp/bake-pins.txt
-RUN apt-get -o Acquire::Retries=5 -o APT::Immediate-Configure=0 install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 -o APT::Immediate-Configure=0 install -y --allow-downgrades --no-install-recommends \
         $(tr '\n' ' ' < /tmp/bake-pins.txt) && \
     rm -rf /var/lib/apt/lists/* /tmp/bake-pins.txt
 

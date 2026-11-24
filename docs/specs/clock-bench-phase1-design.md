@@ -837,6 +837,30 @@ experts line with Keep what I have), the blank note fixed in every app.
 - `node bake-parity.js --design <plain>` passes its parity tolerances; `make check-editor`,
   `make check-apps`, `make check-web`
 
+As built (P1-6): `PRESETS.plain` is three baton hands over a printed Arabic chapter, with surface,
+case and glass left out of the preset on purpose so the house defaults (cream enamel, polished,
+domed) stand — the bake of a `plain.orbdesign` is off the chapter by 0.017% of the dial and the
+hands by 0.4%. The sound mapping row already covered all seventeen presets, so this step adds the
+eighteenth on both sides (`{ tick: 'mantel', pattern: 'none', slots: {} }` — the quiet room the
+clock's own copy promises). `clock-templates.en.js` is a per-app data table (`recommend`, `names`,
+per-name `note`, one `untitled`); the host getter reads it through `OrbData`, so a translation
+swaps the file, not the code, and `data-lint` refuses a name no preset answers. The sheet ships as
+one `sheet` descriptor the host builds for the studio (the studio imports no table); its order is
+cards, gallery, experts line — §3.2's prose and the test matrix say so, and the ordering sentence
+"then the experts line, then the gallery" above is the outlier. In sheet mode the carry row loses
+its Continue copy and is drawn only when the hub actually carried a design in, so *Keep what I
+have* is one row and never drawn on a very first start. The blank note now arrives as the app
+writes it: `host.js` no longer appends *": a blank design, every part present"*, the clock's note
+is §3.2's sentence, and the flights note moved verbatim into `words:flights@en`; weather, radar
+and pomodoro are vendored containers this worktree cannot rebuild, so their note is only the
+wrapper's removal. The kit text list was re-captured for this rewrite (`text-snapshot.js --area
+kit --write kit-text-before.json`, the way P1-5 did): its diff is exactly the two combined
+blank-note strings gone, each note drawn unwrapped, and 45 new strings — the sheet's own copy and
+what the new recommend-app fixture draws reaching the colour step — with nothing else lost; the
+clock list passes with 4 new texts and none lost. The clock container was repacked and
+`apps/clock/version.txt` bumped to v1.9.2 — the app's own feature is the new module — and the
+dead wrapper key left `studio@1/words.en.js`, the two live fallback blank-note strings staying.
+
 **P1-7 Start over… and one reset per part.** The top bar, Keep what I have, a template from
 Start over as a new design (the prototype's names; the edited design left as it was), the question
 before replacing an unsaved new design or switching when the journal cannot be written, `compDefault`,

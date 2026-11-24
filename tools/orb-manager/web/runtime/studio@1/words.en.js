@@ -57,7 +57,6 @@
   "host.press-reset-again-to-put-name-back": { "text": "Press Reset again to put “{name}” back to {basename}" },
   "host.baked-name-bytes-kb": { "text": "Baked “{name}”: {bytes} KB" },
   "host.open-this-editor-from-orb-manager": { "text": "Open this editor from Orb Manager: its Themes tab has an Edit for each app." },
-  "host.note-a-blank-design-every-part": { "text": "{note}: a blank design, every part present" },
   "host.sheet-eyebrow": { "text": "New {title}" },
   "host.sheet-heading": { "text": "What should we start from?" },
   "host.sheet-line": { "text": "Every choice gives you a {title} that already works. Change anything afterwards." },

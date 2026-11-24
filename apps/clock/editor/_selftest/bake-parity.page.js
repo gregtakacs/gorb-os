@@ -227,6 +227,17 @@
     });
   }
 
+  // clock-yes 20 (Y2): the disc a glowing print is clipped to, in dial space (the host face's own
+  // disc; a transparent sub-dial is carried by the dial, so the dial's is its clip)
+  function glowDisc(doc, fc) {
+    const h = (doc.design.comps || []).find((q) => q.type === 'hand' && q.scale && q.scale.glow && q.scale.glow.color);
+    const dial = { x: C, y: C, r: E.DIAL_R };
+    const host = !h ? 'dial' : (h.host || 'dial');
+    if (host === 'dial') return dial;
+    const hs = (fc.lay.subs || []).find((q) => String(q.id) === String(host));
+    return !hs || hs.transparent ? dial : { x: hs.x, y: hs.y, r: hs.r };
+  }
+
   async function one(c, when) {
     const doc = await (await fetch(c.doc)).json();
     const bytes = new Uint8Array(await (await fetch(c.bake)).arrayBuffer());
@@ -239,13 +250,32 @@
     const fc = IT.face();
     const eng = pixOf(IT.frameCanvas(0, {}, when)), engNoHands = pixOf(IT.frameCanvas(0, { hands: 1 }, when));
     const b = decode(bytes), painted = paint(b, when), cmp = compare(eng, engNoHands, painted.codes);
+    /* clock-yes 20 (Y2): the containment probe. The same design with the glow off, drawn by the
+     * same engine at the same time: every texel the two differ by is the glow's own light, and a
+     * clip to the host's disc promises not one of them lies outside that disc. */
+    let probe = null;
+    if (c.glowOff) {
+      const off = await (await fetch(c.glowOff)).json();
+      if (IT.applyDesignContent(off, 'the parity twin')) throw new Error(c.name + ': the glow-free twin would not open');
+      IT.artDirty();
+      if (!await settle()) throw new Error(c.name + ': the glow-free twin never settled');
+      const twin = pixOf(IT.frameCanvas(0, { hands: 1 }, when)), disc = glowDisc(doc, fc);
+      let inN = 0, outN = 0, inMax = 0, outMax = 0;
+      for (let p = 0; p < S * S; p++) {
+        const d = Math.max(Math.abs(engNoHands[p * 4] - twin[p * 4]), Math.abs(engNoHands[p * 4 + 1] - twin[p * 4 + 1]), Math.abs(engNoHands[p * 4 + 2] - twin[p * 4 + 2]));
+        if (d <= 8) continue;
+        const x = p % S + 0.5, y = ((p / S) | 0) + 0.5;
+        if (Math.hypot(x - disc.x, y - disc.y) <= disc.r + 0.75) { inN++; inMax = Math.max(inMax, d); } else { outN++; outMax = Math.max(outMax, d); }
+      }
+      probe = { inN, outN, inMax, outMax, disc: [disc.x, disc.y, disc.r] };
+    }
     // what the words cost the theme: their fonts, the fixed sets' images, the labels' panels
     const wsz = { fonts: Object.values(b.fonts).map((F) => F.w + 'x' + F.h + (F.bpp === 3 ? ' colour, halo ' + F.halo : ' coverage') + ': ' + F.bytes + ' B'),
       picks: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 1).map((e) => e.n_frames + 'x' + e.w + 'x' + e.h + ': ' + Array.from({ length: e.n_frames }, (_, k) => b.spr[e.frame0 + k].size).reduce((p, q) => p + q, 0) + ' B'),
       labels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => e.w + 'x' + e.h + (e.span ? ' arc' : '') + ': panel ' + b.spr[e.frame0].size + ' B + plane ' + e.w * e.h * 3 + ' B'),
       panels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => b.spr[e.frame0].size) };
     return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
-             rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
+             probe, rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }
 
   (async () => {

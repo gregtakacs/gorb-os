@@ -133,6 +133,8 @@
   const COLOR_NAMES = Object.fromEntries(Object.keys(DIAL_COLORS).map((k) => [k, k[0].toUpperCase() + k.slice(1)]));
   const NO_TINT = ['cream', 'porcelain', 'ivory', 'white', 'charcoal', 'black'];
   const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+  // the lume ink: a lume finish's own glow, and the colour a new glow starts on (clock-yes 20)
+  const LUME_INK = '#e8f4cf';
   const shade = (hex, k) => '#' + [1, 3, 5].map((i) => Math.max(0, Math.min(255, Math.round(parseInt(hex.slice(i, i + 2), 16) * k))).toString(16).padStart(2, '0')).join('');
   function colorEn(base, key) {
     if (isHex(key)) { const n = parseInt(key.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255, dark = lum < 0.5, sat = Math.max(n >> 16, (n >> 8) & 255, n & 255) - Math.min(n >> 16, (n >> 8) & 255, n & 255);
@@ -2209,7 +2211,7 @@
         if (D.print === 'baton' || D.print === 'noir') after.push((ux) => { frame(ux); applied(ux, D, pal, frameHoles(holes, hd.x, hd.y, z, k, false)); ux.restore(); });
         if (NM) fins.push((ux) => {
           const okc = (v) => v && v !== 'auto', explicit = [D.numColor, D.n12Color, D.nQColor].some(okc), gx = C + (hd.x - C) * kk, gy = C + (hd.y - C) * kk;
-          finishMask(ux, NM, nst, { fill: explicit ? null : nst === 'applied' ? L().grad(ux, gx, gy, DR * 0.9 * k * kk, pal) : nst === 'lume' ? '#e8f4cf' : null, glow: okc(D.numColor) ? D.numColor : '#e8f4cf' });
+          finishMask(ux, NM, nst, { fill: explicit ? null : nst === 'applied' ? L().grad(ux, gx, gy, DR * 0.9 * k * kk, pal) : nst === 'lume' ? LUME_INK : null, glow: okc(D.numColor) ? D.numColor : LUME_INK });
         });
       } else if (fam === 'ring' && !fan && !slid) {
         const g2 = ringGeom(RING_UNITS[unit] || RING_UNITS.hours, R, sc.size, sc.between);
@@ -2888,7 +2890,7 @@
       [[2.2, 3, 0.6], [0.7, 0.8, 0.5]].forEach(([d, b, a]) => { ctx.save(); ctx.shadowColor = 'rgba(0,0,0,' + a + ')'; ctx.shadowBlur = b; [ctx.shadowOffsetX, ctx.shadowOffsetY] = away(d); ctx.drawImage(t, 0, 0); ctx.restore(); });
       ctx.drawImage(t, 0, 0);
     } else if (st === 'lume') {
-      ctx.shadowColor = o.glow || '#e8f4cf'; ctx.shadowBlur = 5; ctx.drawImage(t, 0, 0);
+      ctx.shadowColor = o.glow || LUME_INK; ctx.shadowBlur = 5; ctx.drawImage(t, 0, 0);
       ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 1.5; ctx.shadowOffsetY = 1; ctx.drawImage(t, 0, 0);
     } else if (st === 'engraved') {
       const hl = cv(S), hx = hl.getContext('2d'); hx.drawImage(m, 0, 0); hx.globalCompositeOperation = 'source-in'; hx.fillStyle = 'rgba(255,250,235,.4)'; hx.fillRect(0, 0, S, S);
@@ -2911,7 +2913,7 @@
     list.forEach((f) => {
       const m = f.color === 'none' ? null : flareMask(f, date, words), st = f.style || 'print', s = +f.size || 16, ht = f.height == null ? 0 : +f.height;
       const auto = !f.color || f.color === 'auto', own = f.icon === 'image' && auto && IMAGES[f.img];
-      const col = !auto ? f.color : st === 'lume' ? '#e8f4cf' : en.ink;
+      const col = !auto ? f.color : st === 'lume' ? LUME_INK : en.ink;
       if (f.bg && f.bg !== 'none' && !(words && typeof words === 'object')) {   // a word's tile: the band is the plate's
         const bm = cv(S), bx = bm.getContext('2d');
         bx.fillStyle = '#fff'; bandPath(bx, f, s);
@@ -5223,7 +5225,7 @@
     // the bake's reads of the words (clock-logic textPass3): one fixed-set cell at one value, on
     // clear, in dial space (no band: the band is plate); and the colour a word is printed in
     F.wordTile = (f, which) => { const c = cv(S); paintDF(c.getContext('2d'), f, new Date(2026, 0, 1), false, which); return c; };
-    F.wordColour = (f) => { const auto = !f.color || f.color === 'auto', st = f.style || 'print'; return !auto ? f.color : st === 'lume' ? '#e8f4cf' : dfHost(f).en.ink; };
+    F.wordColour = (f) => { const auto = !f.color || f.color === 'auto', st = f.style || 'print'; return !auto ? f.color : st === 'lume' ? LUME_INK : dfHost(f).en.ink; };
     let dk = null, dv = null;
     // words 'static': what the plate carries (the band and a fixed set's literals); the words the
     // clock writes are rows. A format with the time keys its cache by the second it shows.
@@ -6010,9 +6012,9 @@
   /* The bank depth and the teeth-per-loop constant live in dial-renderer.js; the
    * composer's copy and the packer both read them back through here so no
    * second copy of the number exists to drift. */
-  window.WatchEngine = { SIZE: S, PRESETS, SCRATCH, template,
+  window.WatchEngine = { SIZE: S, DIAL_R: DR, PRESETS, SCRATCH, template,
     TEETH_PER_LOOP: window.DialRenderer.TEETH_PER_LOOP,
-    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
+    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,

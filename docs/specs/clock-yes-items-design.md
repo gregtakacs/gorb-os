@@ -354,6 +354,28 @@ clears the journal. ~900 lines.
   the art bank sizes reported
 - `make check-editor`, `make check-apps`
 
+As built (Y2): the scale's `glow` is `{color, blur, opacity}` in `wordGlow`'s shape — a colour that
+is not a hex drops the glow, softness keeps to 0.5–8 px on half-pixel steps, strength to 0.05–1 at
+two decimals, and the defaults (blur 3, strength 0.8) stay off the record, so schema 3 is schema 3.
+`drawScales` lifts each glowing scale's print — chapter with its minute track and figure mask, ring
+with its perimeter, a sub-dial face with its ticks and band — onto a layer the size of everything it
+can reach, at the host plate's own resolution, and lays it back soft (a coloured shadow at the
+glow's blur, no offset, under `globalAlpha = opacity`) then plain, all under a clip to the host's
+disc; the layer comes down in the deferred pass applied batons already use, so lume and brushed
+still weather over both the print and its glow. The pane's three rows sit at the foot of Fine-tune,
+reusing the words' glow copy (`clock.glow-colour/softness/strength`) and one new note; a style or
+family change keeps the glow (`keep` list), the row's None clears it, and a part's Reset clears it
+with the rest of the scale. A new glow starts on the print's own colour when that is a hex and on
+the engine's lume ink otherwise — the ink is named once in `watch-engine.js` (`LUME_INK`), where the
+lume finish already spelled it six times, so the editor file holds no colour literal.
+`bake-parity`'s `print-glow` (Sectional's chapter) and `print-glow-sub` (Skeleton's small seconds
+face) print as the engine draws them (0.028 % and 0.018 % of the dial off, the same as their twins),
+their row tables are their glow-free twins' row for row, the pace the editor quotes is the twins',
+and no bake texel outside the host disc changes at all (11908 and 2593 texels light inside r=221 and
+r=78.5, 0 outside either). The bank moves by that one plate's compressed bytes and not more:
+Sectional 1153522 → 1153107 B (−0.04 %), Skeleton 3489361 → 3487000 B (−0.07 %) — the halo covers
+crisp print with soft light, which compresses smaller. No-glow bakes are byte-identical to before.
+
 **Y3 Picture adjustments.** Canon, `artInDial`'s ordered pipeline, the pane rows, parity cases.
 ~500 lines.
 - `node headless-test.js engine` (each adjustment's pixel effect on a test picture; the keyed

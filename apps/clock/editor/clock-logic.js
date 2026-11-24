@@ -2713,10 +2713,12 @@ class Component extends DCLogic {
     }
     if (track && fam !== 'face') F.push(Nt('', CW('clock.along-an-arc-or-a-track-this-look', { scalestyles: E.SCALE_STYLES[E.TRACK_OF[st]] || CW('clock.classic') })));
     // clock-yes 20 (Y2): a glow behind the print -- colour, softness, strength, at the
-    // section's foot (Fine-tune depth; the plumbing that folds tiers is P2-1, unlanded)
+    // section's foot (Fine-tune depth; the plumbing that folds tiers is P2-1, unlanded).
+    // A new glow starts on the print's own colour, or the engine's lume ink when the print
+    // takes the dial's ink; blur and strength read the engine's own defaults (canonScale).
     {
       const gw = sc.glow || null;
-      const putG = (patch) => this.setScale(id, { glow: patch === null ? null : Object.assign({ color: '#fff6c8', blur: 3, opacity: 0.8 }, gw || {}, patch) });
+      const putG = (patch) => this.setScale(id, { glow: patch === null ? null : Object.assign({ color: E.isHex(sc.color) ? sc.color : E.LUME_INK, blur: 3, opacity: 0.8 }, gw || {}, patch) });
       F.push(Co(CW.label('clock.glow-colour'), gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), CW('clock.none'), null, { none: true, noAuto: true }));
       if (gw) F.push(Rg(CW.label('clock.glow-softness'), +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), CW('clock.value-px', { value: +gw.blur || 3 })),
         Rg(CW.label('clock.glow-strength'), gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),

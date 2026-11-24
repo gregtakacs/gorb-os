@@ -139,7 +139,7 @@ function makeCases(dir) {
   const handsOf = (d) => (d.comps || []).filter((c) => c.type === 'hand' && (c.host || 'dial') === 'dial');
   // the pace the editor would quote for a mounted design (the crossed-plate device model), so a
   // twin pair can be shown to price the same (clock-yes 20: plate paint must not cost tempo)
-  const paceOf = (it) => it._devPace({ fps: 15, measured: true, car: false }).pace;
+  const paceOf = (it) => { const p = it._devPace({ fps: 15, measured: true, car: false }); return { pace: p.pace, need: p.need, cross: p.cross, cov: p.cov }; };
   /* the pictures case is Bronze's shape: a whole-dial picture, picture hands, and no other part.
    * No part (nor a hand's printed scale) names a face the page has still to load, so nothing re-keys the face once the
    * pictures land: the face built while they decoded is the one a bake meets, unless their
@@ -319,7 +319,8 @@ function compare(cases) {
         return;
       }
       if (u === '/' || u === '/page.html') return send(200, PAGE, TYPES['.html']);
-      if (u === '/cases') return send(200, JSON.stringify({ when: WHEN, cases: cases.map((c, i) => ({ name: c.name, doc: '/case/' + i + '/doc', bake: '/case/' + i + '/bake' })) }), TYPES['.json']);
+      if (u === '/cases') return send(200, JSON.stringify({ when: WHEN, cases: cases.map((c, i) => ({ name: c.name, doc: '/case/' + i + '/doc', bake: '/case/' + i + '/bake',
+        glowOff: c.sameRowsAs && cases.findIndex((q) => q.name === c.sameRowsAs) >= 0 ? '/case/' + cases.findIndex((q) => q.name === c.sameRowsAs) + '/doc' : null })) }), TYPES['.json']);
       let m = /^\/case\/(\d+)\/(doc|bake)$/.exec(u);
       if (m) { const c = cases[+m[1]]; return send(200, fs.readFileSync(m[2] === 'doc' ? c.file : c.bake), m[2] === 'doc' ? TYPES['.json'] : 'application/octet-stream'); }
       let f = null;
@@ -425,6 +426,24 @@ function compare(cases) {
         const o = shown.find((x) => x.name === c.sameShadowsAs);
         ok(!!o && s.shadows.length > 0 && JSON.stringify(s.shadows) === JSON.stringify(o.shadows), s.name + ': its shadow rows are ' + c.sameShadowsAs + '\u2019s, sizes and bytes, recoloured',
           JSON.stringify(s.shadows) + ' vs ' + JSON.stringify(o && o.shadows));
+      }
+      if (c && c.sameRowsAs) {
+        /* clock-yes 20 (Y2): a glow behind the print is plate paint on a plate that exists — the
+         * row table is the glow-free twin's row for row, the pace the editor quotes is its equal,
+         * and the texels the glow moves (the page renders the same design without it) lie inside
+         * the host face's disc. The art bank moves by the one glowing plate's bytes: reported. */
+        const o = shown.find((x) => x.name === c.sameRowsAs), oc = cases.find((x) => x.name === c.sameRowsAs);
+        const tab = (q) => JSON.stringify(q.rows.map((r) => [r.src, r.w, r.h, r.order, r.pivot, r.ink]));
+        ok(!!o && tab(s) === tab(o), s.name + ': its row table is ' + c.sameRowsAs + '\u2019s row for row: a glow is plate paint, not a new plane',
+          o ? s.rows.length + ' rows vs ' + o.rows.length : 'no ' + c.sameRowsAs + ' shown');
+        ok(!!oc && JSON.stringify(c.pace) === JSON.stringify(oc.pace), s.name + ': and its pace is ' + c.sameRowsAs + '\u2019s, the same plates the seconds sweep crosses',
+          JSON.stringify(c.pace) + ' vs ' + JSON.stringify(oc && oc.pace));
+        const g = o ? s.artSize - o.artSize : 0;
+        if (s.probe) console.log('       glow: art bank ' + s.artSize + ' B vs ' + o.artSize + ' B plain (' + (g >= 0 ? '+' : '') + g + ' B, ' + (100 * g / o.artSize).toFixed(1) + '%), texels moved ' + s.probe.inN + ' inside the host disc (r=' + s.probe.disc[2] + '), ' + s.probe.outN + ' outside, strongest ' + s.probe.inMax);
+        ok(!!s.probe && s.probe.outN === 0, s.name + ': the glow lies inside its host face\u2019s disc: no texel outside it changes',
+          s.probe ? 'inside ' + s.probe.inN + ', outside ' + s.probe.outN + ' (strongest outside ' + s.probe.outMax + ')' : 'the page probed nothing');
+        ok(!!s.probe && s.probe.inN > 0 && Math.abs(g) < s.artSize * 0.15, s.name + ': it lights the plate, and the bank grows by that plate\u2019s pixels only',
+          s.probe ? (g >= 0 ? '+' : '') + g + ' B (' + (100 * g / o.artSize).toFixed(1) + '%)' : 'no probe');
       }
       if (c && c.under) {
         // the small dial's hand under the centre's: below them in the engine's order and in the bake's rungs

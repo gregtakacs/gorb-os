@@ -1160,6 +1160,14 @@ void orb_studio_core_pill(char *out, size_t cap, int x, int n, int pct)
     snprintf(out, cap, "%s%s%s", ORB_STUDIO_W_PILL_RECV, cnt, pc);
 }
 
+/* ---- BF5: the cable's verbs ------------------------------------------------------------------------------ */
+
+int orb_studio_core_telemetry_arg(const char *operand)
+{
+    if (!operand || (operand[0] != '0' && operand[0] != '1') || operand[1]) return -1;
+    return operand[0] - '0';
+}
+
 /* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */
 
 static const char *const WORN_WHYS[] = { "no-app", "app-refused", "card-held", "overtaken", "glass-held",

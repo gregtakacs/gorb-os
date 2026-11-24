@@ -370,6 +370,11 @@ void orb_studio_core_pill(char *out, size_t cap, int x, int n, int pct);
 /** got of want as a whole percentage, 0..100, never above 100. */
 int orb_studio_core_pct(uint32_t got, uint32_t want);
 
+/* ---- BF5: the cable's verbs (§5, §6) ------------------------------------------------------------------- */
+
+/** TELEMETRY's operand: 0 or 1 exactly; -1 for anything else (absent, "2", "1 x"). */
+int orb_studio_core_telemetry_arg(const char *operand);
+
 /* ---- the schedule and the words ----------------------------------------------------------------- */
 
 /** The first check-in: boot + 1 h + rnd's 0-24 h (§9.1). */

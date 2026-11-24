@@ -28,6 +28,7 @@
 #include "orb_app.h"
 #include "orb_app_install.h"   /* the app door and the installer (K1-3's signature check) */
 #include "orb_claim.h"         /* the link: its one reader and its one eraser */
+#include "orb_claim_words.h"   /* BF v1.9.1: the glass's words */
 #include "orb_link_core.h"     /* SM: the link's states, for the move's dispatch */
 #include "orb_confirm.h"       /* the update prompt: the knob's own yes/no card */
 #include "orb_https.h"
@@ -1349,13 +1350,16 @@ static uint8_t nvs_u8(nvs_handle_t h, const char *k, uint8_t def)
     return nvs_get_u8(h, k, &v) == ESP_OK ? v : def;
 }
 
-/* A setting from the menu (LVGL task: internal stack, flash ok). */
-static void nvs_put_u8(const char *k, uint8_t v)
+/* A setting from the menu (LVGL task: internal stack, flash ok). ESP_OK once committed. */
+static esp_err_t nvs_put_u8(const char *k, uint8_t v)
 {
     nvs_handle_t h;
-    if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_u8(h, k, v) == ESP_OK) (void)nvs_commit(h);
+    esp_err_t e = nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_set_u8(h, k, v);
+    if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
+    return e;
 }
 
 static void nvs_put_str(const char *k, const char *v)
@@ -1556,6 +1560,24 @@ void orb_studio_set_telemetry(bool on)
     nvs_put_u8(ST_KEY_TELEMETRY, on ? 1 : 0);
 }
 
+/* §6: TELEMETRY <0|1> from the cable, on the radio task (its internal stack writes the flash).
+ * Only a linked orb has anywhere to send it; the answer comes after the commit, and switching
+ * it on says so on the glass for 5 s. */
+const char *orb_studio_telemetry_serial(const char *operand)
+{
+    const int v = orb_studio_core_telemetry_arg(operand);
+    if (v < 0) return "TELEMETRY-NAK bad";
+    if (!orb_studio_linked()) return "TELEMETRY-NAK not-linked";
+    if (nvs_put_u8(ST_KEY_TELEMETRY, (uint8_t)v) != ESP_OK) {
+        ESP_LOGW(TAG, "telemetry: the setting could not be written");
+        return "TELEMETRY-NAK orb-error";
+    }
+    s_telemetry_on = v == 1;
+    ESP_LOGI(TAG, "telemetry: %s, set over the cable", v ? "on" : "off");
+    if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);
+    return v ? "TELEMETRY-ACK 1" : "TELEMETRY-ACK 0";
+}
+
 void orb_studio_notice(char *out, unsigned outsz)
 {
     if (!out || !outsz) return;
@@ -1586,5 +1608,6 @@ void orb_studio_set_checkin(bool on) { (void)on; }
 bool orb_studio_telemetry_enabled(void) { return false; }
 void orb_studio_set_telemetry(bool on) { (void)on; }
 void orb_studio_notice(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
+const char *orb_studio_telemetry_serial(const char *operand) { (void)operand; return "TELEMETRY-NAK not-linked"; }
 
 #endif

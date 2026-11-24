@@ -63,5 +63,9 @@ bool orb_studio_checkin_enabled(void);          /* "Check for updates", default 
 void orb_studio_set_checkin(bool on);
 bool orb_studio_telemetry_enabled(void);        /* "Telemetry", default off          */
 void orb_studio_set_telemetry(bool on);
+/** BF5 (docs/specs/bf-v191-bench-fixes-firmware.md §6): the serial verb TELEMETRY <0|1>, on the
+ *  radio task. Answers the one line to print: TELEMETRY-ACK <v>, TELEMETRY-NAK not-linked |
+ *  bad | orb-error. */
+const char *orb_studio_telemetry_serial(const char *operand);
 /** The last check-in's notice ("weather v1.9.1 available"), "" when there is none. */
 void orb_studio_notice(char *out, unsigned outsz);

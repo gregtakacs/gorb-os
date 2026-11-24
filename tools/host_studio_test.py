@@ -353,6 +353,10 @@ int main(void)
                 orb_studio_core_pill(o, sizeof o, a1, a2, a3); printf("PILL %s\n", o); }
             else if (!strcmp(wd, "pct")) { unsigned g = 0, wn = 0; sscanf(rest, "%u %u", &g, &wn);
                 printf("PCT %d\n", orb_studio_core_pct(g, wn)); }
+            else if (!strcmp(wd, "tel")) { char o[64];
+                if (!strcmp(rest, "-")) printf("TEL %d\n", orb_studio_core_telemetry_arg(NULL));
+                else if (!rest[0] || unhexb(rest, o, sizeof o) < 0) puts("BAD");
+                else printf("TEL %d\n", orb_studio_core_telemetry_arg(o)); }
             /*@MORE@*/
             else puts("BAD");
         }
@@ -940,7 +944,7 @@ def core_checks(exe):
 # ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md §5-§8, §13) ------------------------------
 
 BF_SOURCES = ["main/art/orb_theme.c", "main/input/input_router.c", "main/app/orb_link_badge.c",
-              "main/net/orb_claim_words.h"]
+              "main/net/orb_claim_words.h", "main/main.c"]
 
 # §7.3 fates, as orb_studio_core.h numbers them
 SHOW_NONE, SHOW_PENDING, SHOW_ON_GLASS, SHOW_NO_APP, SHOW_REQUESTED = range(5)
@@ -1084,6 +1088,12 @@ def bf_core_checks(exe):
         pcts = [int(c.op("@ pct %d 1000" % g).split()[1]) for g in (0, 1, 9, 10, 430, 999, 1000, 5000)]
         ck("A7.1 the percentage is whole, monotone, never past 100", pcts == [0, 0, 0, 1, 43, 99, 100, 100])
         ck("§7.2 no size: 0", c.op("@ pct 5 0") == "PCT 0")
+        # ---- §6 / A6.2: TELEMETRY's operand ----
+        def tel(op):
+            return c.op("@ tel " + ("-" if op is None else (op.encode().hex() or "-")))
+        ck("A6.1 TELEMETRY 1 and 0 read", tel("1") == "TEL 1" and tel("0") == "TEL 0")
+        for bad in (None, "", "2", "1 x", "01", "11", " 1", "1 ", "on", "-1", "\x00"):
+            ck("A6.2 TELEMETRY %r is bad" % bad, tel(bad) == "TEL -1")
         #@BF-CORE@
     finally:
         c.close()
@@ -1154,6 +1164,26 @@ def bf_lint_checks(files):
     for w in ("ORB_STUDIO_W_ARRIVING", "ORB_STUDIO_W_ARRIVING_ANON", "ORB_STUDIO_W_ARRIVING_N", "ORB_STUDIO_W_PILL_RECV"):
         ck("words: %s lives in the words file" % w, "#define %s " % w in words)
     ck("words: the core spells none of the card's English", "Arriving" not in core_src and "receiving" not in core_src)
+    # §6: the verb, the order of its answers, the toast
+    ck("A6.1 the serial door routes TELEMETRY to the studio",
+       re.search(r'vlen == 9 && !memcmp\(line, "TELEMETRY", 9\)\)\s*\{\s*ESP_LOGI\(TAG, "%s", orb_studio_telemetry_serial\(', code_only(files["main/net/orb_net.c"])) is not None)
+    ts = fn_body(glue, "const char *orb_studio_telemetry_serial(const char *operand)")
+    netc = code_only(files["main/net/orb_net.c"])
+    ck("A6.1 the verb runs only from the serial dispatch (the radio task)",
+       netc.count("orb_studio_telemetry_serial(") == 1 and
+       "orb_studio_telemetry_serial(" in fn_body(netc, "static bool dispatch_serial_cmd(char *line, size_t vlen)") and
+       "dispatch_serial_cmd(s_serial_line" in netc)
+    ck("A6.2 a bad operand is refused before anything is read or written",
+       -1 < ts.find('if (v < 0) return "TELEMETRY-NAK bad";') < ts.find("orb_studio_linked()") < ts.find("nvs_put_u8("))
+    ck("A6.1 an unlinked orb: NAK, nothing written",
+       -1 < ts.find('if (!orb_studio_linked()) return "TELEMETRY-NAK not-linked";') < ts.find("nvs_put_u8("))
+    ck("A6.1 the ACK comes only after the commit",
+       -1 < ts.find("if (nvs_put_u8(ST_KEY_TELEMETRY, (uint8_t)v) != ESP_OK)") < ts.find("TELEMETRY-ACK 1"))
+    ck("A6.1 the setting is committed, not only set", "if (e == ESP_OK) e = nvs_commit(h);" in fn_body(glue, "static esp_err_t nvs_put_u8("))
+    ck("§6 switching it on shows the 5 s toast; off shows none",
+       "if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);" in ts)
+    ck("words: the toast lives in the words file", "#define ORB_STUDIO_W_TELEMETRY_ON " in files["main/net/orb_claim_words.h"])
+    ck("§6 the setup boot has the note card too", "orb_link_badge_init()" in fn_body(code_only(files["main/main.c"]), "static void setup_boot(void)"))
     #@BF-LINT@
     return fails
 
@@ -1364,7 +1394,8 @@ def lint_checks(files):
         ck("flash: %s touches no NVS" % f.split("(")[0].split()[-1], "nvs_" not in fn_body(glue, f) and fn_body(glue, f) != "")
     puts = [n for n, b in fns.items() if "nvs_put_u8(" in b]
     ck("flash: the settings are written only by the menu's setters and the radio task",
-       sorted(puts) == ["orb_studio_nvs_on_radio", "orb_studio_set_checkin", "orb_studio_set_telemetry"])
+       sorted(puts) == ["orb_studio_nvs_on_radio", "orb_studio_set_checkin", "orb_studio_set_telemetry",
+                        "orb_studio_telemetry_serial"])   # BF5: the serial verb, on the radio task
 
     # The menu: telemetry needs a hand; the row toggles the session.
     act = fn_body(menu, "static void act_studio(int row)")
@@ -1488,6 +1519,10 @@ MUTANTS = [
      "    if (one->has_name)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, one->name);"),
     ("A7.1 the percentage past 100", CORE, "    if (got >= want) return 100;\n", ""),
     ("§7.2 the card after the downloads", G, "        if (orb_studio_core_arrivals(&s_arrive, &s_work, card, sizeof card) > 0) {", "        if (0) {"),
+    ("A6.2 TELEMETRY 1x read as 1", CORE, "(operand[0] != '0' && operand[0] != '1') || operand[1]) return -1;", "(operand[0] != '0' && operand[0] != '1')) return -1;"),
+    ("A6.1 an unlinked orb's setting written", G, '    if (!orb_studio_linked()) return "TELEMETRY-NAK not-linked";\n', ""),
+    ("A6.1 the ACK before the commit", G, "    if (e == ESP_OK) e = nvs_commit(h);\n    nvs_close(h);\n    return e;", "    (void)nvs_commit(h);\n    nvs_close(h);\n    return e;"),
+    ("§6 the toast never shown", G, "    if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);\n", ""),
     ("A8.1 point B silent", TH, '            ESP_LOGW(TAG, "stored for %s but no installed app to show it (row: %s)", s_show_slug, row);\n', ""),
     ("§7.3 the router forgets the card drop", IR, "            watch_end((const orb_app_t *)s_requested, ORB_STUDIO_ROUTE_CARD_HELD);\n", ""),
     # B8, B11, B12 (docs/specs/o3-extras-firmware.md)

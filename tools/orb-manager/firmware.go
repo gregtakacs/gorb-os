@@ -111,16 +111,19 @@ func (s *Server) firmwareName() string {
 
 // describeFirmware feeds the Onboard "what will I be flashing" panel. Its keys
 // are a UI contract, pinned by TestBuildPanelFieldsMatchBetweenClientAndHandler:
-// app.js reads present, images, source, version, project and sha256 here, and
-// takes .length/.map on images, so that list must be a (possibly empty) array and
-// never null. semver travels beside version as structure for any reader that wants
-// the triple unparsed; app.js still renders the raw stamp, so adding it cannot
-// change what the panel shows.
+// app.js reads present, images, source, version, project, sha256 and signature
+// here, and takes .length/.map on images, so that list must be a (possibly empty)
+// array and never null. semver travels beside version as structure for any reader
+// that wants the triple unparsed; app.js still renders the raw stamp, so adding it
+// cannot change what the panel shows. signature is the same kind of structure for
+// BF19: the firmware's SBv2 sector, read the way docs/signing.md §2 reads it, so
+// the tab can say whether an orb would take what it is holding.
 func (s *Server) describeFirmware(*http.Request) (any, error) {
 	b := s.firmwareBundle()
 	if b == nil {
 		return map[string]any{"present": false, "merged": false, "foreign": false, "images": []any{}, "semver": semverPayload(""),
-			"source": "", "version": "", "project": "", "sha256": "", "built": "", "idf": ""}, nil
+			"source": "", "version": "", "project": "", "sha256": "", "built": "", "idf": "",
+			"signature": signaturePayload(firmware.SigVerdict{State: firmware.SigUnsigned})}, nil
 	}
 	return firmwareSummaryPayload(b), nil
 }
@@ -235,7 +238,35 @@ func firmwareSummaryPayload(b *firmware.Bundle) map[string]any {
 		// hub quietly running a vendor demo image is a hub that will confuse
 		// whoever opens it next.
 		"foreign": b.Foreign,
+		// signature is the same fact the orb's bootloader checks before it takes
+		// this image over WiFi, read off the bytes themselves: whether the app
+		// carries an SBv2 sector, and whose key signed it. An orb takes an
+		// unsigned or other-key image over USB only, and the tab has to say so
+		// before anyone stands in front of a device wondering why it refused.
+		"signature": signaturePayload(b.Signature()),
 	}
+}
+
+// signaturePayload is a SigVerdict as the panel wants it. short is the key id cut down
+// to the form the line is worded in — 6f4d9937…a513d1 — sent beside the full id rather
+// than instead of it, so the browser never has to slice a digest and the whole thing is
+// still there for anyone who wants to check it against keys/release.
+func signaturePayload(v firmware.SigVerdict) map[string]any {
+	state := v.State
+	if state == "" {
+		state = firmware.SigUnsigned
+	}
+	return map[string]any{"state": state, "key": v.Key, "short": shortKeyID(v.Key)}
+}
+
+// shortKeyID is a key id in the form the spec's sentence uses: the first eight hex
+// characters, an ellipsis, the last six. Anything too short to slice is passed
+// through: a state with no key to name shows no key.
+func shortKeyID(key string) string {
+	if len(key) < 16 {
+		return key
+	}
+	return key[:8] + "…" + key[len(key)-6:]
 }
 
 // semverPayload is the version as structure, so the UI never parses a stamp. An

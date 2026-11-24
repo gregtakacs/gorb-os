@@ -236,7 +236,7 @@ func TestBuildPanelFieldsMatchBetweenClientAndHandler(t *testing.T) {
 	src := readAppJS(t)
 	fields, block := clientFields(t, src, "/api/build")
 
-	want := []string{"present", "images", "version", "project", "source", "foreign", "merged", "sha256"}
+	want := []string{"present", "images", "version", "project", "source", "foreign", "merged", "sha256", "signature"}
 	if strings.Join(fields, ",") != strings.Join(want, ",") {
 		t.Errorf("the panel reads %v, want exactly %v — update this list and the handler together", fields, want)
 	}

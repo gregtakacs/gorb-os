@@ -1210,6 +1210,35 @@ prints only those. Orb Manager never reads the app image's SBv2 signature sector
 Size: S–M. Files: `tools/orb-manager/firmware.go`, `internal/firmware/sbv2.go` (new) and its
 test, `web/app.js`, `web/words.en.js`, `api_test.go`. Order: step 17.
 
+**As built (step 17, 2026-11-24).** `sbv2.go` walks the app image's own packed header (the same
+walk as `orb_sig_fw_image_len` and `orbsign.py`'s `image_len`) to find the sector, reads the three
+redundant blocks, and answers one of the four states the table names. Where it landed against the
+sketch:
+
+- The trust is embedded as the release **public** keys (`trusted_keys/*.pem`, `go:embed`), and the
+  block's own `(n, e)` is rebuilt into a SPKI digest to look them up — so a block cannot claim a
+  key by copying a digest field. `TestTrustedKeysMatchCheckout` fails if the copy drifts from
+  `keys/release`, which is the same single source of truth `make trusted-keys-check` reads for the
+  orb's own list.
+- The payload carries `key` as the full 64-hex id and `short` as the spec's form (`6f4d9937…a513d1`,
+  first 8 and last 6), so the browser never slices a digest and the panel prints exactly the table's
+  example line. A lone sector (`SignatureOfSector`, no image digest to compare) may read `other-key`
+  at best: without the image it cannot claim a release signature.
+- The rules mirror `fw_check`, including where it stops rather than falling through: a present block
+  with a broken CRC is `damaged` on the spot, a foreign key type counts as signed-but-untrusted, and
+  a sector that holds no block is fw_check's "no signature block" — `unsigned`, USB only. A file that
+  is not a walkable ESP image is `damaged`, never `unsigned`: guessing "no sector" is how a torn file
+  gets offered to an orb. A merged whole-flash image is read at its ota_0 slot; a bundle with nothing
+  app-shaped in it reports `unsigned`.
+- `TestBuildPanelFieldsMatchBetweenClientAndHandler` got the key, as ordered. The suite:
+  `internal/firmware/sbv2_test.go` (A19.1's shipped-image check, A19.2's four hostile rows plus a
+  forged signature, a wrong-exponent block, an erased flash and a sector swapped between two images
+  it did not sign), `firmware_sig_test.go` (the payload half: build/upload/reset answers, and an
+  in-test re-signed bundle that must read `other-key` at the upload door), and
+  `tools/host_firmware_sigline_test.py` (A19.3: the four sentences word for word, the closed
+  state→word table, the escaping, and no line for a state the handler never answers with; it lifts
+  the functions out of app.js and runs the render in node: 43 checks, 6 mutants). `tools/orb-manager/sbv2_mutants.py` mutates the eight refusal rules; all 8 are caught.
+
 ## 20. BF20 — the site's picture of the orb is stale (the firmware's part)
 
 **Evidence.** findings 2.x (holdings: *Holds 0 apps · 2 themes · 16384.0 MB free* after a wipe,

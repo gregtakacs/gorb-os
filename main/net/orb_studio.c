@@ -30,6 +30,7 @@
 #include "orb_claim.h"         /* the link: its one reader and its one eraser */
 #include "orb_link_core.h"     /* SM: the link's states, for the move's dispatch */
 #include "orb_confirm.h"       /* the update prompt: the knob's own yes/no card */
+#include "orb_edge_arc.h"      /* §17: the download's ring, one tenth at a time */
 #include "orb_https.h"
 #include "orb_jobs.h"
 #include "orb_net.h"           /* the bulk lane and the copy arc the LAN doors use */
@@ -502,6 +503,10 @@ static bool dl_sink(const char *buf, size_t len, void *ctx)
     const esp_err_t e = d->theme ? orb_theme_upload_data(d->tup, buf, len)
                                  : orb_app_upload_data(d->aup, buf, len);
     if (e != ESP_OK) { d->card_err = true; return false; }
+    /* §17 (BF17): the ring is the core's decision, not this loop's pace. It moves on a
+     * step that landed on the card, so a byte held by a full queue never bought a step. */
+    const int perm = orb_studio_core_arc(&d->dl);
+    if (perm >= 0) orb_edge_arc_set(perm);
     return true;
 }
 
@@ -1001,7 +1006,12 @@ static void run_seed(const orb_studio_seed_t *sd)
     if (end) return;                                    /* no session to report in: the next one */
     if (!why) seed_mark(0);
     else ESP_LOGW(TAG, "seed: %s", why);
-    const orb_studio_report_t r = { .has_seed = true, .seed_ok = why == NULL, .seed_sentence = why ? why : note };
+    /* BF20 (§20): with the holdings, the way a delivery reports: after a factory reset this
+     * is the first thing the orb says, and the site's picture of it starts here. */
+    orb_studio_holds_t hd;
+    holds_of(&hd, true);
+    const orb_studio_report_t r = { .has_seed = true, .seed_ok = why == NULL,
+                                    .seed_sentence = why ? why : note, .holds = &hd };
     (void)report(&r);
     const char *owed[1];
     if (!why && orb_app_install_owed(owed, 1) > 0) {
@@ -1044,7 +1054,7 @@ static void session_open(void)
     const bool ask = s_sm.ask;
     unlock();
     orb_studio_holds_t h;
-    holds_of(&h, false);
+    holds_of(&h, true);              /* BF20 (§20): the site's picture starts whole */
     const int n = orb_studio_core_session_body(s_body, sizeof s_body, &h, ask);
     if (n < 0) { stop_for(ORB_STUDIO_END_REFUSED); return; }
     call_t c;

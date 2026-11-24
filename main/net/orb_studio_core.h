@@ -236,6 +236,7 @@ typedef struct {
     uint32_t got;
     uint32_t from;              /* B8: the byte this request's body starts at (a resume)   */
     bool     over;              /* more bytes than that came (or were declared)            */
+    int      permille;          /* §17: what the ring was told last; -1 before the first   */
 } orb_studio_dl_t;
 
 void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want);
@@ -246,6 +247,16 @@ void orb_studio_dl_resume(orb_studio_dl_t *dl);
 bool orb_studio_dl_declared(orb_studio_dl_t *dl, int64_t content_len);
 /** n more bytes arrived: false (stop, the file is deleted) when they pass `want`. */
 bool orb_studio_dl_feed(orb_studio_dl_t *dl, size_t n);
+/** BF17 (§17): the download ring's value for this fetch, in permille, or -1 for "say nothing
+ *  about it": no size declared, a body that ran past its size, a size of 0 (there is no
+ *  percentage of nothing), and every step under a whole tenth.
+ *
+ *  A Studio download runs over the laptop's Wi-Fi and can be slow, so the edge's own
+ *  twice-a-second pace sample reads an uneven byte rate as real speed and paints a stalled
+ *  file as a sprint. The core owns the value and the step, and keeps in `dl` what the ring
+ *  was last told, so a caller that stores nothing of its own moves the ring only when this
+ *  answers something other than -1. */
+int orb_studio_core_arc(orb_studio_dl_t *dl);
 /** The whole verdict: NULL when exactly `want` bytes came whose sha256 (the 32 raw bytes
  *  the glue's running hash gave) is `sha_hex`; else the report's sentence. */
 const char *orb_studio_dl_verdict(const orb_studio_dl_t *dl, const uint8_t digest[32],

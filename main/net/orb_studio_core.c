@@ -778,6 +778,7 @@ void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want)
     dl->got = 0;
     dl->from = 0;
     dl->over = false;
+    dl->permille = -1;                     /* §17: the ring has been told nothing yet */
 }
 
 void orb_studio_dl_resume(orb_studio_dl_t *dl)
@@ -802,6 +803,20 @@ bool orb_studio_dl_feed(orb_studio_dl_t *dl, size_t n)
     }
     dl->got += (uint32_t)n;
     return true;
+}
+
+int orb_studio_core_arc(orb_studio_dl_t *dl)
+{
+    if (dl->over || !dl->want) return -1;                 /* no size, or a damaged body */
+    const uint32_t p = dl->got >= dl->want ? 1000u
+                                            : (uint32_t)(((uint64_t)dl->got * 1000u) / dl->want);
+    /* whole tenths only, and the last tenth is the whole ring; `dl` keeps what the ring
+     * was told, so the value never moves back down the glass - a stall that recovers is
+     * shown by the next step up, not by a ring that was never given back. */
+    const uint32_t perm = p >= 1000u ? 1000u : p / 10u * 10u;
+    if (dl->permille >= 0 && (int)perm <= dl->permille) return -1;        /* nothing to tell */
+    dl->permille = (int)perm;
+    return (int)perm;
 }
 
 const char *orb_studio_dl_verdict(const orb_studio_dl_t *dl, const uint8_t digest[32],
@@ -886,6 +901,30 @@ static void put_apps(wr_t *w, const orb_studio_app_t *apps, int n)
 
 static uint32_t clamp_kb(uint32_t kb) { return kb > ORB_STUDIO_FREEKB_MAX ? ORB_STUDIO_FREEKB_MAX : kb; }
 
+/* The themes held on the card, in the shape the site's Apps row already shows for apps: the
+ * id the site named the theme by, and the serial it carries. One writer for both bodies that
+ * carry them - a report's `holds` (§3.5) and, since BF20 (§20), the session's own `themes`.
+ * Cut from the back to leave `reserve` bytes for the tail: a body too full for the array
+ * says so by being short, and the site still learns what it can believe. */
+static void put_themes(wr_t *w, const orb_studio_holds_t *h, size_t reserve)
+{
+    put(w, "[");
+    int sent = 0;
+    for (int i = 0; i < h->n_themes && sent < ORB_STUDIO_THEMES_MAX && !w->bad; i++) {
+        const orb_studio_theme_t *t = &h->themes[i];
+        if (!orb_studio_theme_id_ok(t->id)) continue;
+        /* {"id":"<64>","serial":4294967295} and the comma between: at most 99 bytes. */
+        if (w->n + 100 + reserve > w->cap) break;
+        if (sent++) put(w, ",");
+        put(w, "{\"id\":");
+        put_str(w, t->id);
+        put(w, ",\"serial\":");
+        putf_u(w, t->serial);
+        put(w, "}");
+    }
+    put(w, "]");
+}
+
 int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t *h, bool ask)
 {
     wr_t w = { out, cap, 0, cap == 0 };
@@ -894,6 +933,14 @@ int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t
     put_str(&w, h->firmware);
     put(&w, ",\"apps\":");
     put_apps(&w, h->apps, h->n_apps);
+    /* BF20 (§20): what themes the card holds, in the shape the Apps row already reads for
+     * apps. A card that cannot be listed now (`n_themes` is -1) says nothing about its
+     * themes at all rather than an empty list the site would believe.
+     * ,"freeKb":999999,"ask":true} — the most the rest of this body can cost. */
+    if (h->n_themes >= 0) {
+        put(&w, ",\"themes\":");
+        put_themes(&w, h, 31);
+    }
     put(&w, ",\"freeKb\":");
     putf_u(&w, clamp_kb(h->free_kb));
     put(&w, ask ? ",\"ask\":true}" : ",\"ask\":false}");
@@ -907,21 +954,9 @@ static void put_holds(wr_t *w, const orb_studio_holds_t *h, size_t reserve)
     put_str(w, h->firmware);
     put(w, ",\"apps\":");
     put_apps(w, h->apps, h->n_apps);
-    put(w, ",\"themes\":[");
-    int sent = 0;
-    for (int i = 0; i < h->n_themes && sent < ORB_STUDIO_THEMES_MAX && !w->bad; i++) {
-        const orb_studio_theme_t *t = &h->themes[i];
-        if (!orb_studio_theme_id_ok(t->id)) continue;
-        /* {"id":"<64>","serial":4294967295}, + the comma: at most 99 bytes */
-        if (w->n + 100 + reserve > w->cap) break;
-        if (sent++) put(w, ",");
-        put(w, "{\"id\":");
-        put_str(w, t->id);
-        put(w, ",\"serial\":");
-        putf_u(w, t->serial);
-        put(w, "}");
-    }
-    put(w, "],\"freeKb\":");
+    put(w, ",\"themes\":");
+    put_themes(w, h, reserve);
+    put(w, ",\"freeKb\":");
     putf_u(w, clamp_kb(h->free_kb));
     put(w, "}");
 }

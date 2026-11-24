@@ -1113,6 +1113,18 @@ the ring does not jump back. This covers `download()` and `seed_fetch()`.
 
 Size: S. Order: step 16.
 
+**As built (step 16, 2026-11-24).** The rule is a pure function, `int orb_studio_core_arc(orb_studio_dl_t *dl)`
+in `main/net/orb_studio_core.{c,h}`: it takes the bytes the sink has just accepted and answers with the
+whole-tenth permille the ring should show, or `-1` when there is nothing new to say — no size, a body that ran
+past its size, a ring that has not reached the next whole tenth since it was last told, a transfer that is over. The answer is kept on the handle as
+`permille`, opened at `-1` by `orb_studio_dl_begin`, so a resume recomputes from `got` and the ring carries on
+where it stood instead of jumping back, which is what A17.1's resume case checks. `dl_sink` makes the one call,
+`orb_edge_arc_set()`, after an upload that returned successfully; it stays the only voice that moves the ring
+during a download, so `download()` and `seed_fetch()` are both covered by the one place. The suite is
+`tools/host_studio_test.py` with the arc faked: monotone from 0 to 1000, at most 201 calls for one transfer, a
+size of 0 never moving it off 0. A17.2 — the ring visibly filling on the glass — is a bench row and was not
+run here.
+
 ## 18. BF18 — Flights' "set home" line is clipped and points at a missing tab
 
 **Evidence.** findings 6.0b (greg: "…et home to the hub (Orb tab…").
@@ -1136,6 +1148,35 @@ Orb tab: home is set under **Location**.
 
 Size: XS. Files: `apps/flights/main.c`, the app's version bump and its shelf rebuild (§21's one
 build). Order: step 16.
+
+**As built (step 16, 2026-11-24).** The footer's homeless arm now says `No home set`, in the warning colour it
+had, and the pointer `Orb Manager > Location` is a second line of the app's own, both held in the app's string
+table (`LAB_UNSET_1`, `LAB_UNSET_2`) so renaming the tab is one edit. Three notes on where it landed:
+
+- **The second line stands above the footer, not below it.** The ink row the footer occupies sits at y≈450,
+  where the glass leaves 125 px after §18's margin; a line below it is nearer the pole and narrower still, so
+  the pointer would have been clipped exactly as badly as the line it replaces. One row higher, at y≈421, the
+  same measure leaves 263 px and the line's 180 px are whole. Nothing else moves: the ladder's other arms keep
+  their rows.
+- The theme writes four label rows and this is a fifth, so the pointer is a widget the app builds on every
+  face, hidden by the same door the footer's arm uses, and its copy is fitted once where it is built rather
+  than every second.
+- `>` rather than the typographic `›`: the baked theme's charset has no U+203A, and a missing glyph draws a box
+  over the words that are supposed to be the answer.
+
+The app has no text-width import, so `main.c` carries the two advance tables it needs (`FT_ADV_14`,
+`FT_ADV_18`, one ceil'd byte per code point, the suite checks them against the montserrat sources when the SDK's
+fonts are on the machine). A line's budget is the glass's chord at the ink's own y, less `FT_EDGE` 6 px off
+either end — the 12 px of margin §18 asks for — and on a themed face the theme's own 236 px box as well, less a
+fifth, since an app cannot measure the face a theme baked. `ft_fit()` keeps the whole line when it fits, else
+the longest start that fits with `...` on it, else the bare longest start that fits — a row too narrow for both
+letters and dots tells no lie about having cut something — and else nothing. The suite is
+`tools/host_flights_text_test.py`: it lifts the copy and the width code into a host binary and measures every
+status string Flights can print against the row it is printed on, which is §18's host row and A18.2; 150 checks
+and 9 mutants. A18.1's screenshot is a bench row. The app builds (`orbsdk.py build apps/flights`: 49014 B, 51
+imports, unchanged) and carries v1.9.1; the bump re-bakes its shelf default with §18's own editor (`tools/rebake_shelf.py
+flights`, which `tools/host_vendored_shelf_test.py` holds to), and repacking the app's shelf container belongs to
+`make check-apps` and the release build, not to this branch.
 
 ## 19. BF19 — Orb Manager's firmware tab never says the firmware is signed
 
@@ -1191,6 +1232,18 @@ first). Nothing else changes.
 
 Size: S. Order: step 16, after site step 13.
 
+**As built (step 16, 2026-11-24).** One writer serves both bodies: `static void put_themes(wr_t *w, const
+orb_studio_holds_t *h, size_t reserve)` in `main/net/orb_studio_core.c` emits the array of `{id, serial}` the
+holdings pass collects, counting every element against the writer's cap with the `reserve` its caller hands it.
+`put_holds`, which already carried themes in a report, now calls it instead of spelling the loop out. The
+session-open body gained the member and the cap's respect for it: it passes a reserve of 31, the most the tail
+it still owes (`,"freeKb":999999,"ask":false}`) can cost, and it emits the member only when the board actually
+knows its themes (`h->n_themes >= 0`) — a report that cannot say says nothing rather than filing an empty list
+the site would believe. `session_open()` now asks for the themes it used to skip, and the seed report passes the
+holds it already had. The order stands: site step 13 deploys first, per §1's contract that a new member is read
+before it is sent. A20.1 is in `tools/host_studio_test.py`, which builds both bodies and checks them inside the
+cap at the maximum theme count; the picture itself is the site's half (site step 13) and not this branch's.
+
 ## 21. BF21 — one release carries two version stamps
 
 **Evidence.** findings 0 and 7.2: the orb runs `v1.9.0+70252f0`, and Orb Manager v1.9.0 carries
@@ -1232,6 +1285,20 @@ Owner question Q12. Order: step 18.
 | one 0.66 s display flush after the Kids Watch landing | findings 2.x (`lvgl 597 ms/s` at 22:47:41) | I: the first frame of a fresh L4 theme | note only. Measure it again in A10.5's soak; act if greg saw a hitch | — |
 | `httpd_accept_conn: error in accept (128)`, once | findings 6.0 | I: socket exhaustion while Orb Manager polls (LWIP_MAX_SOCKETS 16) | watched by A10.5; no change | — |
 | the Gallery pane was not found in Orb Manager | findings 6.3 (NOT TESTED), `gallery.localhost:3780` 404 | unknown | owner question Q13 | — |
+
+**As built (step 16, 2026-11-24).** Row by row.
+
+- *the words around a cleared theme* — `main/art/orb_theme.c` logs `%d app(s) back on their plain face`, and
+  `tools/host_claim_test.py` checks the sentence and kills a mutant that puts the old one back.
+- *the 400 after every install* — untouched, as the row says: it asks for a pcap against `internal/orbfake` and
+  a real orb before anything changes, and this run has no bench.
+- *the Apps row that keeps its button and its count* — the face's own press was already honest (`tabs.js`:
+  `installRun` disables the button before the first byte leaves and re-reads the ledger when the run ends, with
+  the retry for a board that is mid-boot). The gap was the third door, `app.js`'s editor Update: it streamed an
+  install, reopened the editor and left the Apps face standing on the pre-press truth. It now re-reads it the
+  way the themes pane's own install does.
+- *the 0.66 s flush* and *the one accept error* — note-only and watched, as the rows say; no change here.
+- *the Gallery pane* — Q13: out of v1.9.1.
 
 ## Owner questions
 

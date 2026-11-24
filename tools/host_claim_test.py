@@ -710,6 +710,9 @@ def lint_checks(files):
     ck("B15 places and home go after the themes and the apps, in the same job",
        0 < rab.find("clear_job(&r);") < pi < rab.find("orb_home_clear()"))
     ck("B15 the takeover card says places and home go too", "its themes, places and home are removed" in body)
+    # BF22 (§22): the same line counted theme choices cleared and read like an uninstall.
+    ck("BF22 the reset's log says the apps are back on their plain face, not let go",
+       "%d app(s) back on their plain face" in rab and "app(s) let go" not in rab)
     # B12: the handover's caller (orb_studio.c) keeps its new link through the claim module only.
     ck("B12 the relink is one blob, one commit", re.search(
         r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link\)\n\{[\s\S]*?nvs_set_blob\(h, CLAIM_NVS_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);[\s\S]*?s_cur = \*link;", glue) is not None)
@@ -839,6 +842,7 @@ MUTANTS = [
     ("resetContent never read on a handover", CORE, '    *reset = orb_claim_core_flag(body, len, "resetContent");', '    *reset = false;'),
     ("the reset leaves the places", "main/art/orb_theme.c", "        if (orb_places_clear(i) == NULL) places++;", "        places++;"),
     ("the reset leaves home", "main/art/orb_theme.c", "had_home && orb_home_clear() == NULL", "had_home"),
+    ("the reset says the apps were let go", "main/art/orb_theme.c", "%d app(s) back on their plain face", "%d app(s) let go"),
     ("the relink before the commit", "main/net/orb_claim.c", "    wipe(rec, sizeof rec);\n    if (e == ESP_OK) {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; ",
      "    wipe(rec, sizeof rec);\n    {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; "),
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md)

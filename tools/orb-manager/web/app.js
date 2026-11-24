@@ -4306,6 +4306,10 @@ async function themeBridge(ev) {
       ok = await streamInstall(themeIP, m.app, false, null, true, false, (j, t) => { if (t) say(t); });
     } catch (e) { say(W("hub.editor.update-refused-message", { message: e.message })); return; }
     if (!ok) { say(W("hub.editor.the-update-did-not-finish-the-apps")); return; }
+    // BF22: this is an install's end too, so it re-reads the Apps face like the other two
+    // install-done handlers do. A row that still shows the pre-press button and a count that
+    // stands until a reload is the hub contradicting the board it just wrote.
+    try { await loadApps(); } catch (e) { /* the Apps face re-reads itself */ }
     say(W("hub.editor.updated-app-reopening-the-editor", { app: m.app }));
     if (pane) pane.classList.add("loading");
     frame.src = frame.src;   // a cross-origin frame cannot be reloaded from here (S2)

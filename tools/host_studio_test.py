@@ -4,7 +4,8 @@
 main/net/orb_studio_core.c is every decision Studio Mode makes: the judgement of each answer
 (a status, Retry-After, the failure run), the session, work and check-in answers read as one
 bounded JSON object, the session's state machine (the 15 s poll and its jitter, the 15-minute
-idle timer, how a session ends), a download's length and hash verdict, the bodies the orb
+idle timer, how a session ends), a download's length and hash verdict and the ring value its
+bytes earn (§17), the bodies the orb
 sends and the check-in's schedule. It is pure C with the clock and the randomness passed in, so
 it is compiled VERBATIM here beside main/app/orb_json.c and a harness that drives the firmware
 hostile cases F1-F7 of orb-os-net docs/specs/o3-delivery-design.md §10 — no radio, no site.
@@ -315,6 +316,29 @@ int main(void)
             const int d2 = orb_studio_dl_declared(&dl, dl2);
             const int a2 = orb_studio_dl_feed(&dl, f2);
             printf("RES %d %d %d %u %u %d\n", a1, d2, a2, dl.from, dl.got, dl.over);
+        }
+        else if (op == 'g') {          /* §17: g <want> <bytes>[x<count>]|R  (R = the fetch broke) */
+            char rest[1024];
+            if (sscanf(a, "%1023[^\n]", rest) < 1) { puts("BAD"); continue; }
+            orb_studio_dl_t dl; orb_studio_dl_begin(&dl, (uint32_t)strtoul(rest, NULL, 10));
+            char line[4096];
+            size_t n = (size_t)snprintf(line, sizeof line, "ARC");
+            int calls = 0, last = -1, mono = 1;
+            for (char *tok = strtok(rest + strspn(rest, "0123456789"), " "); tok; tok = strtok(NULL, " ")) {
+                if (!strcmp(tok, "R")) { orb_studio_dl_resume(&dl); continue; }
+                long f = 0; int rep = 1;
+                if (sscanf(tok, "%ldx%d", &f, &rep) < 1) continue;
+                for (int k = 0; k < rep; k++) {
+                    if (!orb_studio_dl_feed(&dl, (size_t)(f < 0 ? 0 : f))) break;   /* damaged: it stops */
+                    const int p = orb_studio_core_arc(&dl);
+                    if (p < 0) continue;                    /* the ring stays as it was */
+                    if (last >= 0 && p < last) mono = 0;
+                    last = p; calls++;
+                    if (n < sizeof line - 16) n += (size_t)snprintf(line + n, sizeof line - n, " %d", p);
+                    if (calls > 400) break;                 /* a broken step would run the line out */
+                }
+            }
+            printf("%s | calls %d mono %d perm %d\n", line, calls, mono, dl.permille);
         }
         else puts("BAD");
         fflush(stdout);
@@ -646,9 +670,10 @@ def core_checks(exe):
         HF = "v1.9.0+1a2b3c4"
         b = body("B", ask=1, holds_fw=HF, holds_apps="clock=v1.9.0;weather=1.9.0", holds_free=20480)
         j = json.loads(b[1]) if b else {}
-        ck("body: the session body is exactly §3.1's keys, in order", b and list(j) == ["firmware", "apps", "freeKb", "ask"] and
+        ck("body: the session body is exactly §3.1's keys, in order (§20 added themes)",
+           b and list(j) == ["firmware", "apps", "themes", "freeKb", "ask"] and
            j == {"firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}, {"slug": "weather", "version": "1.9.0"}],
-                 "freeKb": 20480, "ask": True} and b[0] == len(b[1]))
+                 "themes": [], "freeKb": 20480, "ask": True} and b[0] == len(b[1]))
         b = body("B", ask=0, holds_fw='v1"\\\x01', holds_apps="Bad=v1.0.0;ok=1.0;dup=1.0.0;dup=2.0.0;x y=1.0.0", holds_free=99999999)
         j = json.loads(b[1]) if b else {}
         ck("body: strings are escaped, bad and repeated apps left out, freeKb capped",
@@ -657,6 +682,24 @@ def core_checks(exe):
         b = body("B", ask=0, holds_fw=HF, holds_apps=";".join("a%d=1.0.0" % i for i in range(40)), holds_free=1)
         ck("body: at most 32 apps go", b and len(json.loads(b[1])["apps"]) == 32)
         ck("body: a cap too small is refused, not cut", body("B", cap=40, holds_fw=HF, holds_free=1) is None)
+        # BF20 (§20): the session's own body carries the themes, the way a report's holds do.
+        all64 = ";".join("clock-skeleton-%012x=%d" % (i, 4294967295) for i in range(64))
+        apps32 = ";".join("app%02d=v1000.1000.1000" % i for i in range(32))
+        b = body("B", ask=1, holds_fw=HF, holds_apps="clock=v1.9.0", holds_free=20480)
+        ck("G20 a session with nothing on the card says so with an empty themes list",
+           b and list(json.loads(b[1])) == ["firmware", "apps", "themes", "freeKb", "ask"] and
+           json.loads(b[1])["themes"] == [])
+        b = body("B", ask=0, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes="clock-skeleton-1a2b3c4d5e6f=7;Bad Id=1", holds_free=20480)
+        ck("G20 a session holds its themes in the shape the Apps row already reads, a broken id left out",
+           b and json.loads(b[1])["themes"] == [{"id": "clock-skeleton-1a2b3c4d5e6f", "serial": 7}])
+        b = body("B", ask=1, holds_fw=HF, holds_apps=apps32, holds_themes=all64, holds_free=16777215)
+        j = json.loads(b[1]) if b else {}
+        ck("G20 a session's themes fit the body cap at the most themes, cut from the back",
+           b and b[0] <= 4095 and list(j) == ["firmware", "apps", "themes", "freeKb", "ask"] and
+           0 < len(j["themes"]) < 64 and len(j["apps"]) == 32 and j["freeKb"] == 16777215)
+        ck("G20 the themes ride after the apps and before the free space",
+           b and b[1].find('"apps"') < b[1].find('"themes"') < b[1].find('"freeKb"'))
 
         b = body("E", dl_id="cm3x9k2l40000abcd", dl_ok=1)
         ck("report: a delivery installed", b and json.loads(b[1]) == {"delivery": {"id": "cm3x9k2l40000abcd", "ok": True}})
@@ -890,6 +933,28 @@ def core_checks(exe):
         ck("SM a session move twice breaks the answer", t[1] == "-1")
         t = mv("c", '{"move":"https://b.example"}')
         ck("SM a bare check-in with the order is an answer", t[1] == "2" and t[2] == "1")
+
+        # ---- G17 (v1.9.1 BF17): the ring's value is the core's, not this loop's pace ----
+        def ring(want, *feed):
+            line = c.op("g %d %s" % (want, " ".join(str(f) for f in feed)))
+            steps, tail = line.split(" | ")
+            return [int(x) for x in steps.split()[1:]], tail
+        slow, tail = ring(4096, "4x1024")               # a slow 4 KB file, four bytes at a time
+        ck("G17 a slow file's first byte moves the ring, to nothing", slow and slow[0] == 0)
+        ck("G17 a slow file's ring moves a tenth at a time", all(s % 10 == 0 for s in slow))
+        ck("G17 a slow file's ring is told at most 201 times", 0 < len(slow) <= 201)
+        ck("G17 and it never steps back", "mono 1" in tail and slow == sorted(slow))
+        ck("G17 the last thing it is told is the whole ring", slow[-1] == 1000)
+        ck("G17 the ring was told the same number of times as the steps printed",
+           tail.startswith("calls %d" % len(slow)))
+        ck("G17 a tenth of the bytes buys no step at all",
+           ring(100000, "50x19") == ([0], "calls 1 mono 1 perm 0"))
+        ck("G17 no size is no percentage: the ring is never asked",
+           ring(0, 0, 0, 0) == ([], "calls 0 mono 1 perm -1"))
+        broke, _ = ring(1000, 500, 600)                 # more than the size came: it stops there
+        ck("G17 a damaged body leaves the ring short of whole, never at 100%", broke == [500])
+        cut, tail = ring(10000, 1000, "R", 4000)        # the fetch broke at 10% and came back
+        ck("G17 a resume carries the ring on from where it stood", cut == [100, 500] and "mono 1" in tail)
     finally:
         c.close()
     return fails
@@ -1161,6 +1226,23 @@ def lint_checks(files):
     ck("S5 a resume takes only a 206 with its range", "c.status != (resuming ? 206 : 200) || d->range_bad" in sf)
     ck("S1 the seed's theme ceiling is the store door's", "ORB_THEME_UPLOAD_MAX, &s_upd);" in glue)
     ck("S2 the seed runs before the prompt", so.find("run_seed(&s_upd.seed)") < so.find("prompt();"))
+    # BF17 (§17): the download ring is the core's decision, made on a step that reached the card.
+    sink = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", fns.get("dl_sink", "x"))
+    ck("G17 a body step that the card took moves the ring through the core",
+       re.search(r"if \(e != ESP_OK\)[\s\S]{0,120}const int perm = orb_studio_core_arc\(&d->dl\);\s*"
+                 r"if \(perm >= 0\) orb_edge_arc_set\(perm\);", sink) is not None)
+    ck("G17 the ring is not moved by this loop's own arithmetic anywhere in the download path",
+       "orb_edge_arc_set" not in glue.replace("if (perm >= 0) orb_edge_arc_set(perm);", ""))
+    ck("G17 and the seam knows it: the edge's header is included for it",
+       re.search(r'#include "orb_edge_arc\.h"[^\n]*\n', files["main/net/orb_studio.c"]) is not None)
+    # BF20 (§20): the session open and the seed report both carry the themes.
+    ck("G20 the session open asks for the themes it holds",
+       re.search(r"holds_of\(&h, true\);[\s\S]{0,120}orb_studio_core_session_body\(s_body", so) is not None)
+    ck("G20 the seed's report carries the holdings, not the seed alone",
+       re.search(r"holds_of\(&hd, true\);\s*const orb_studio_report_t r = \{ \.has_seed = true,[\s\S]{0,160}\.holds = &hd \};\s*\(void\)report\(&r\);",
+                 fns.get("run_seed", "x")) is not None)
+    ck("G20 and the theme inventory is only gathered when someone asked for it",
+       re.search(r"if \(themes\) \{[\s\S]{0,80}gather_themes\(\);", glue) is not None)
     nr2 = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
     ck("S2 the seed mark is written on the radio task", re.search(r"if \(s_pend_seed\) \{\s*s_pend_seed = false;\s*nvs_put_u8\(ST_KEY_SEED, s_seed_mark\);", nr2) is not None and
        "nvs_" not in fns.get("seed_mark", "x"))
@@ -1203,6 +1285,18 @@ SOURCES = ["main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_
 
 G = "main/net/orb_studio.c"
 MUTANTS = [
+    # BF17 §17 and BF20 §20 (docs/specs/bf-v191-bench-fixes-firmware.md)
+    ("a size of 0 is asked for a percentage", CORE, "    if (dl->over || !dl->want) return -1;", "    if (dl->over) return -1;"),
+    ("the ring is told the tenth it already shows", CORE,
+     "    if (dl->permille >= 0 && (int)perm <= dl->permille) return -1;",
+     "    if (dl->permille >= 0 && (int)perm < dl->permille) return -1;"),
+    ("the download ring is moved by nobody", "main/net/orb_studio.c",
+     "    const int perm = orb_studio_core_arc(&d->dl);\n    if (perm >= 0) orb_edge_arc_set(perm);\n", ""),
+    ("the session open holds apps only", "main/net/orb_studio.c",
+     "    holds_of(&h, true);              /* BF20 (§20): the site's picture starts whole */",
+     "    holds_of(&h, false);"),
+    ("the seed reports the seed alone", "main/net/orb_studio.c",
+     "    orb_studio_holds_t hd;\n    holds_of(&hd, true);\n", ""),
     # B8, B11, B12 (docs/specs/o3-extras-firmware.md)
     ("any app is a seed", CORE, '    if (app) return seen == 15u && !strcmp(slug, "clock");', "    if (app) return seen == 15u;"),
     ("a seed field may be missing", CORE, "    return seen == 14u;\n}", "    return true;\n}"),

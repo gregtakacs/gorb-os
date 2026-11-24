@@ -49,6 +49,17 @@ static const char *const SRC_TXT[] = { "adsb.lol", "adsb.fi" };
 #define N_RANGES (int)(sizeof RANGE_NAME / sizeof RANGE_NAME[0])
 #define N_BG     (int)(sizeof BG_MS / sizeof BG_MS[0])
 
+/* The notice for the one thing the scope cannot do without: BF18 (§18). The line that stood
+ * here told the owner to `set home in the hub (Orb tab)`, which is twice wrong - flights can
+ * read a location and fly a scope from one, it cannot write either, and the place rows are on
+ * the hub's Location step, not the Orb tab. So it says what is missing, and where the change
+ * is made. Two lines because that is the shortest true version of it: the first is the fact,
+ * the second the way to the hub's own app. `>` rather than the sharper angle because a baked
+ * theme's fonts carry ASCII, the arrows and a degree sign and nothing else
+ * (art/bake_theme.py's CHARSET), so U+203A would draw a box. */
+#define LAB_UNSET_1  "No home set"
+#define LAB_UNSET_2  "Orb Manager > Location"
+
 enum { SRC_LOL = 0, SRC_FI = 1 };
 
 static int64_t now_ms(void) { return orb_uptime_us() / 1000; }
@@ -605,6 +616,10 @@ static __attribute__((noinline)) void merge(void)
 /* ---- pixels --------------------------------------------------------------------- */
 
 static int32_t s_cv, s_head, s_foot, s_card;
+/* The notice that there is no home to fly from, and where making one is: the app's own widget,
+ * on the themed face too, because a theme carries four label rows and this is a fifth (§18). */
+static int32_t s_unset;
+static bool    s_unset_was = true;         /* hidden, as it is built */
 static float   s_ring_cos[48], s_ring_sin[48];
 
 /* flight-tracker-design §11, theme-pool-plan P4: a theme of this app's in the pool puts the
@@ -629,6 +644,111 @@ enum { LAB_HEAD, LAB_FOOT, LAB_CARD, LAB_RNG, LAB_N };
 #define SEL_SLOT    16
 #define EM_SLOT     17
 #define PILL_SLOT   38                   /* the range, large on its backing, while it changes */
+
+/* ---- how wide a line may be (BF18 §18) ------------------------------------------- *
+ * The theme's label rows and the widgets that stand in for them are boxes, and a box on a
+ * round display can be wider than the glass it shows through: the shelf's footer box is 240 px
+ * of rectangle standing across the bottom of a 466 px circle, where the glass itself is only
+ * 170 px wide. The app therefore measures the copy it is about to print and cuts it to the
+ * chord before the row loses both ends. It has to measure it itself: apps/sdk has no text
+ * width, and the OS ellipsizes neither a themed row (orb_label_compose drops the glyph cells
+ * past the box) nor a widget (the SDK's label props have no long mode).
+ *
+ * FT_ADV_14 and FT_ADV_18 are the two system faces the app draws words with, per byte, in px
+ * and rounded up: glyph_dsc[1..95]'s adv_w / 16 for lv_font_montserrat_{14,18}.c, the faces
+ * at apps/sdk. Kerning only ever pulls a pair closer, so a sum of ceilings is never under the
+ * width the shipped face draws. A byte outside the printable range is not in the table: a
+ * UTF-8 tail (an arrow, a degree sign) costs nothing and its lead byte costs the widest cell
+ * there is, so a line of symbols errs towards being cut, never off the glass.
+ *
+ * A theme's face is not one of these: it is the shelf's own, at the row's px, and the app
+ * cannot measure it. The budget for a themed row is therefore taken a fifth off, which is
+ * room for every face the shelf bakes at these sizes (measured against the faces
+ * art/bake_theme.py draws with) and a little more over. */
+#define FT_FIRST       0x20
+#define FT_LAST        0x7E
+#define FT_BYTES       (FT_LAST - FT_FIRST + 1)
+#define FT_WIDE        21                  /* the widest byte in either table */
+static const unsigned char FT_ADV_14[FT_BYTES] = {
+    4, 4, 6, 10, 9, 12, 10, 3, 5, 5, 6, 9, 4, 6, 4, 5, 10, 6, 9, 8, 10, 9, 9, 9, 9, 9, 4, 4,
+    9, 9, 9, 8, 15, 11, 11, 11, 12, 10, 9, 11, 12, 5, 8, 11, 9, 14, 12, 12, 11, 12, 11, 9, 9,
+    12, 10, 16, 10, 10, 10, 5, 5, 5, 9, 7, 9, 9, 10, 8, 10, 9, 5, 10, 10, 4, 4, 9, 4, 15, 10,
+    9, 10, 10, 6, 7, 6, 10, 8, 13, 8, 8, 8, 5, 5, 5, 9 };
+static const unsigned char FT_ADV_18[FT_BYTES] = {
+    5, 5, 8, 13, 12, 16, 13, 4, 7, 7, 8, 11, 5, 7, 5, 7, 12, 7, 11, 11, 13, 11, 12, 11, 12,
+    12, 5, 5, 11, 11, 11, 11, 19, 14, 14, 13, 15, 13, 12, 14, 15, 6, 10, 13, 11, 18, 15, 16,
+    13, 16, 14, 12, 11, 15, 13, 21, 13, 12, 12, 6, 7, 6, 11, 9, 11, 11, 13, 11, 13, 11, 7,
+    13, 13, 5, 6, 12, 5, 19, 13, 12, 13, 13, 8, 9, 8, 13, 11, 17, 10, 11, 10, 7, 6, 7, 11 };
+
+/* The glass, and how much of a row's width the glass leaves: it is a 233 px disc about
+ * (233, 233), so the row of pixels decides the chord and the chord decides the line. */
+#define GLASS_R      233
+#define FT_EDGE      6                     /* §18's margin: 12 px in all, 6 off either end */
+/* The bottom row of pixels each single-line row's ink can reach, with its own box's pad held
+ * off: the theme's (art/bake_theme.py's LABELS) and the widget's own place on the glass. The
+ * card is left out: it wraps, and LVGL keeps its lines inside its box. */
+#define FT_INK_HEAD_T  34                  /* the theme's header box, 10..36 less 2 of pad */
+#define FT_INK_HEAD_W  37                  /* the widget: TOP_MID +16, 18 px line, 3 of leading */
+#define FT_INK_FOOT_T  450                 /* the theme's footer box, 428..452 less 2 of pad */
+#define FT_INK_FOOT_W  452                 /* the widget: BOTTOM_MID -14, 14 px line */
+#define FT_INK_UNSET   421                 /* the notice's second row: BOTTOM_MID -45 */
+#define FT_BOX_W       (240 - 2 * 2)       /* the theme's boxes: 240 px, 2 px of pad */
+#define FT_DOT         "..."               /* that is not the whole string, as themes write it */
+
+static int ft_adv(const unsigned char *tab, unsigned char c)
+{
+    if (c >= FT_FIRST && c <= FT_LAST) return tab[c - FT_FIRST];
+    return (c & 0xC0) == 0x80 ? 0 : FT_WIDE;
+}
+
+/* The width of `n` bytes of `s` in the face `tab`, as the ceiling sum described above. */
+static int ft_w(const unsigned char *tab, const char *s, size_t n)
+{
+    int w = 0;
+    for (const unsigned char *p = (const unsigned char *)s; n--; p++) w += ft_adv(tab, *p);
+    return w;
+}
+
+/* The half-chord the glass leaves at y, in px: 0 at and past the pole. */
+static int ft_chord(int y_ink)
+{
+    const long dy = y_ink - GLASS_R;
+    const long room = (long)GLASS_R * GLASS_R - dy * dy;
+    return room <= 0 ? 0 : (int)(2.0 * sqrt((double)room)) - 2 * FT_EDGE;
+}
+
+/* How much of a one-line header or footer can show on the face it is drawn with: the glass's
+ * chord where its ink stands, the theme's own box too when it has one, and a fifth off both for
+ * a face the app cannot measure. A widget row has no box of its own. */
+static int ft_row_w(int which, bool themed)
+{
+    const int ink = which == LAB_HEAD ? (themed ? FT_INK_HEAD_T : FT_INK_HEAD_W)
+                                      : (themed ? FT_INK_FOOT_T : FT_INK_FOOT_W);
+    int w = ft_chord(ink);
+    if (themed) {
+        if (w > FT_BOX_W) w = FT_BOX_W;
+        w = w * 4 / 5;
+    }
+    return w;
+}
+
+/* `s`, or its start with FT_DOT on the end when it is wider than max px: an unfinished place
+ * name says it was cut instead of losing both ends between the row's box and the glass. When the
+ * row is so narrow that even the ellipsis will not fit, what fits of the name is better than a
+ * lie about a cut, and the line is just its start. */
+static void ft_fit(const unsigned char *tab, char *o, size_t osz, const char *s, int max)
+{
+    const int len = (int)strlen(s);
+    if (ft_w(tab, s, len) <= max) return (void) snprintf(o, osz, "%s", s);
+    const int dots = (int)(sizeof FT_DOT - 1) * ft_adv(tab, '.');
+    int n = len;
+    while (n > 0 && ft_w(tab, s, n) + dots > max) n--;
+    if (!n) {
+        while (n < len && ft_w(tab, s, n + 1) <= max) n++;
+        return (void) snprintf(o, osz, "%.*s", n, s);
+    }
+    snprintf(o, osz, "%.*s%s", n, s, FT_DOT);
+}
 static orb_stage_info_t s_stage;
 static bool    s_themed;
 static int32_t s_arm = -1;
@@ -657,10 +777,19 @@ static void put_label(int32_t h, int slot, const char *s, uint32_t col);
 static void set_hidden(int32_t h, bool hide, bool *was);
 static int16_t s_card_cy, s_card_hw, s_card_hh, s_card_cx;   /* the card's box at home: centre, half size */
 
-/* Say `s` on label `which`: the theme's label in `tone`, or the widget in `col`. */
+/* Say `s` on label `which`: the theme's label in `tone`, or the widget in `col`. A single-line
+ * row is cut to the width its row can show - the glass's chord at that height, or the row's own
+ * box - so that no line of the app's ever loses both ends to the clip (§18). The card wraps
+ * rather than cuts, and the range figure is a figure. */
 static void say(int which, const char *s, int32_t tone, uint32_t col)
 {
     static const int32_t *const widget[LAB_N] = { &s_head, &s_foot, &s_card, &s_rng };
+    char fit[64];
+    if (which == LAB_HEAD || which == LAB_FOOT) {
+        ft_fit(which == LAB_HEAD ? FT_ADV_18 : FT_ADV_14, fit, sizeof fit, s,
+               ft_row_w(which, s_labels));
+        s = fit;
+    }
     if (s_labels) {
         orb_stage_text(s_lab[which], s, tone);
         orb_stage_pose(s_lab[which], 0, 0, which == LAB_CARD ? s_card_dy : 0);
@@ -935,12 +1064,15 @@ static __attribute__((noinline)) void draw_text(void)
 
     const int64_t age = F.pub_ms ? now_ms() - F.pub_ms : -1;
     uint32_t col = 0x909090;
-    if (!s_set.home_ok)         { snprintf(b, sizeof b, "%s", s_set.place[0] ? s_set.place : "set home in the hub (Orb tab)"); col = 0xFFB23C; }
+    if (!s_set.home_ok)         { snprintf(b, sizeof b, "%s", LAB_UNSET_1); col = 0xFFB23C; }
     else if (age < 0)           snprintf(b, sizeof b, F.skip_rest ? "feed refused, resting" : "waiting for the feed");
     else if (age < 20000)       snprintf(b, sizeof b, "live  %s", SRC_TXT[F.last_src & 1]);
     else if (age < 3 * VIS_MS)  snprintf(b, sizeof b, "%u s ago", (unsigned)(age / 1000));
     else { snprintf(b, sizeof b, "feed down %u min", (unsigned)(age / 60000 + 1)); col = 0xFFB23C; }
     say(LAB_FOOT, b, col == 0xFFB23C ? ORB_TONE_WARNING : ORB_TONE_NORMAL, col);
+    /* The notice's second row, above the footer's: shown when there is no centre to ask around
+     * and nothing is open over it. Its copy is fixed, so it is written once, at the widget. */
+    set_hidden(s_unset, s_set.home_ok || s_sel[0], &s_unset_was);
 
     static bool card_hidden = true;
     const int si = fm_find(&s_m, s_sel);
@@ -1398,6 +1530,15 @@ ORB_EXPORT("orb_init") int32_t orb_init(void)
         orb_ui_set(s_card, ORB_P_RADIUS, 10);
         orb_ui_set(s_card, ORB_P_HIDDEN, 1);
     }
+    /* The second line of the notice that there is no home, whatever the face: a theme's four
+     * label rows are baked, so the fifth line can only be the app's own widget. It stands above
+     * the footer's row, where the glass is wide enough for it - below, at the footer's own
+     * height, the chord is under its width and it would be clipped again. */
+    s_unset = text(ORB_FONT_14, 0xFFB23C, ORB_AL_BOTTOM_MID, -45);
+    char unset_line[48];
+    ft_fit(FT_ADV_14, unset_line, sizeof unset_line, LAB_UNSET_2, ft_chord(FT_INK_UNSET));
+    orb_ui_text(s_unset, unset_line);
+    orb_ui_set(s_unset, ORB_P_HIDDEN, 1);
     for (int a = 0; a < 48; a++) {
         const double t = a * M_PI / 24.0;
         s_ring_cos[a] = (float)cos(t);
@@ -1409,7 +1550,7 @@ ORB_EXPORT("orb_init") int32_t orb_init(void)
     char rng[12];
     range_text(rng, sizeof rng);
     orb_logf("flight tracker ready: %s, %d places, range %s, background %s",
-             s_set.home_ok ? place_said() : "no place set", s_nwhere, rng, BG_TXT[s_set.bg]);
+             s_set.home_ok ? place_said() : "no home", s_nwhere, rng, BG_TXT[s_set.bg]);
     return ORB_OK;
 }
 

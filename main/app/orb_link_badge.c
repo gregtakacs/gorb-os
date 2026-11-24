@@ -19,6 +19,9 @@
 #include "lvgl.h"
 #include "orb_gfx.h"
 #include "orb_studio.h"
+#include "orb_app.h"
+#include "orb_studio_core.h"   /* BF8: an app's title is cleaned like any untrusted name */
+#include "orb_claim_words.h"
 
 #define TAG "linkbadge"
 
@@ -97,9 +100,39 @@ static void note_tick(void)
     }
 }
 
+#define HELD_AFTER_US (15LL * 1000000)   /* the dial is up and its first app drawn by then */
+static bool s_held_said;
+
+void orb_link_badge_held(void)
+{
+    const orb_app_t *first = NULL;
+    int n = 0;
+    for (size_t i = 0; i < orb_app_rows(); i++) {
+        const orb_app_t *a = orb_app_row(i);
+        if (!a || !orb_app_is_card(a) || a->sig_state != ORB_APP_SIG_HELD || !a->slug ||
+            !orb_app_card_held(a->slug))
+            continue;
+        if (!n++) first = a;
+    }
+    if (!first) return;
+    char title[17];   /* <= 16 bytes, rune-whole: twice in the longer sentence (126 B) fits the 160 */
+    if (orb_studio_core_glass_name(first->title && first->title[0] ? first->title : first->slug, title,
+                                   sizeof title) == 0)
+        snprintf(title, sizeof title, "This app");
+    char text[ORB_LINK_NOTE_MAX + 1];
+    if (n > 1) snprintf(text, sizeof text, ORB_APP_W_HELD_MORE, title, n - 1, title);
+    else snprintf(text, sizeof text, ORB_APP_W_HELD, title, title);
+    ESP_LOGW(TAG, "held: %s (%d held)", first->slug, n);
+    orb_link_badge_note(text, 10000);
+}
+
 static void badge_tick(lv_timer_t *t)
 {
     (void)t;
+    if (!s_held_said && esp_timer_get_time() >= HELD_AFTER_US) {   /* BF8: once a boot */
+        s_held_said = true;
+        orb_link_badge_held();
+    }
     if (s_note) note_tick();
     char want[sizeof s_shown] = "";
     int x = 0, n = 0;

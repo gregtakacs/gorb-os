@@ -92,6 +92,8 @@ static int parse_apps(const char *s, orb_studio_app_t *out, int max)
         memcpy(item, s, len); item[len] = 0;
         char *eq = strchr(item, '=');
         if (eq) { *eq = 0; snprintf(app_s[n], 128, "%s", item); snprintf(app_v[n], 128, "%s", eq + 1);
+                  size_t vl = strlen(app_v[n]); out[n].held = vl && app_v[n][vl - 1] == '!';   /* BF8: "v1.0.0!" = held */
+                  if (out[n].held) app_v[n][vl - 1] = 0;
                   out[n].slug = app_s[n]; out[n].version = app_v[n]; n++; }
         s = e ? e + 1 : NULL;
     }
@@ -318,11 +320,11 @@ int main(void)
             printf("RES %d %d %d %u %u %d\n", a1, d2, a2, dl.from, dl.got, dl.over);
         }
         else if (op == '@') {                 /* BF v1.9.1: "@ <word> <args>" */
-            char wd[16]; int a1 = 0, a2 = 0, a3 = 0;
+            char wd[16]; int a1 = 0, a2 = 0, a3 = 0, a4 = 0;
             if (sscanf(a, "%15s", wd) != 1) { puts("BAD"); continue; }
             const char *rest = a + strlen(wd); while (*rest == ' ') rest++;
-            if (!strcmp(wd, "worn")) { sscanf(rest, "%d %d %d", &a1, &a2, &a3); const char *why = NULL;
-                const int v = orb_studio_core_worn(a1, a2, a3, &why); printf("WORN %d %s\n", v, why ? why : "-"); }
+            if (!strcmp(wd, "worn")) { sscanf(rest, "%d %d %d %d", &a1, &a2, &a3, &a4); const char *why = NULL;
+                const int v = orb_studio_core_worn(a1, a2, a4, a3, &why); printf("WORN %d %s\n", v, why ? why : "-"); }
             else if (!strcmp(wd, "row")) { sscanf(rest, "%d %d %d", &a1, &a2, &a3);
                 const char *r = orb_studio_core_show_row(a1, a2, a3); printf("ROW %s\n", r ? r : "-"); }
             else if (!strcmp(wd, "gname")) { static char in[4200]; char o[200];
@@ -1005,8 +1007,8 @@ def bf_core_checks(exe):
     c = Studio(exe)
     try:
         # ---- §7.3 / A7.4: each wornWhy has its own forced path ----
-        def worn(show, route, late=0):
-            return c.op("@ worn %d %d %d" % (show, route, late))
+        def worn(show, route, late=0, held=0):
+            return c.op("@ worn %d %d %d %d" % (show, route, late, held))
         ck("A7.4 already on the glass: worn", worn(SHOW_ON_GLASS, R_NONE) == "WORN 1 -")
         ck("A7.4 the switch landed: worn", worn(SHOW_REQUESTED, R_SHOWN) == "WORN 1 -")
         ck("A7.4 point B: no-app", worn(SHOW_NO_APP, R_NONE) == "WORN 0 no-app")
@@ -1036,7 +1038,7 @@ def bf_core_checks(exe):
         ck("worn:true rides an ok delivery", j and j["delivery"] == {"id": "d1", "ok": True, "worn": True})
         j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why="no-app")
         ck("worn:false carries its word", j and j["delivery"] == {"id": "d1", "ok": True, "worn": False, "wornWhy": "no-app"})
-        for word in ("no-app", "app-refused", "card-held", "overtaken", "glass-held", "timeout"):
+        for word in ("no-app", "app-refused", "card-held", "overtaken", "glass-held", "timeout", "app-held"):
             j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why=word)
             ck("the word %s is sent" % word, j and j["delivery"].get("wornWhy") == word)
         for bad in ("<script>", "", "No-App", "no-app ", "app-held2"):
@@ -1220,6 +1222,22 @@ def bf_core_checks(exe):
         ck("A13.3 a check-in seed for another app is no seed", cseed({"seed": {"app": dict(APPS, slug="weather")}}).startswith("CSEED 2 0 "))
         ck("A13.3 two seeds in a check-in: neither", cseed('{"seed":{"app":%s},"seed":{"app":%s}}' % (json.dumps(APPS), json.dumps(APPS))).startswith("CSEED 2 0 "))
         ck("A13.3 a check-in seed past the app ceiling is no seed", cseed({"seed": {"app": dict(APPS, size=3000001)}}).startswith("CSEED 2 0 "))
+        # ---- §8.4 / A8.7: a held app ----
+        ck("A8.7 a delivery for a held clock: worn:false, app-held",
+           worn(SHOW_REQUESTED, R_REFUSED, 0, 1) == "WORN 0 app-held" and worn(SHOW_REQUESTED, R_PENDING, 1, 1) == "WORN 0 app-held")
+        ck("A8.7 held, but shown anyway (never in practice): worn", worn(SHOW_REQUESTED, R_SHOWN, 0, 1) == "WORN 1 -")
+        ck("A8.7 held and not known yet: wait on", worn(SHOW_REQUESTED, R_PENDING, 0, 1) == "WORN -1 -")
+        ck("A8.7 a held row whose answer is a card: still app-held (the true cause)", worn(SHOW_REQUESTED, R_CARD, 0, 1) == "WORN 0 app-held")
+        b = c.op("B %s" % kvs(ask=0, holds_fw="v1.9.1", holds_apps="clock=v1.9.0!;weather=v1.9.0", holds_free=1))
+        j = json.loads(b.split(" ", 2)[2]) if b.startswith("BODY ") else {}
+        ck("§8.4 holds.apps[] says held:true on a held row, and nothing on the others",
+           j.get("apps") == [{"slug": "clock", "version": "v1.9.0", "held": True}, {"slug": "weather", "version": "v1.9.0"}])
+        ck("§8.4 held is never sent false (the site refuses held:false)", '"held":false' not in b)
+        r = c.op("E %s" % kvs(dl_id="d1", dl_ok=1, holds_fw="v1.9.1", holds_apps="clock=v1.9.0!"))
+        ck("§8.4 the report's holds carry held too", '"apps":[{"slug":"clock","version":"v1.9.0","held":true}]' in r)
+        # the plan sees has_clock false for a held clock (seed_has_clock, linted): it brings the clock
+        ck("A8.3 a held clock counts as none: the seed brings it", c.op("p 1 1 0 0") == "PLAN 2")
+        ck("A8.3 a signed clock and mark 0: skipped, as today", c.op("p 1 1 1 0") == "PLAN 1")
         #@BF-CORE@
     finally:
         c.close()
@@ -1266,7 +1284,7 @@ def bf_lint_checks(files):
     ck("§7.3 the wait pauses the idle timer and gives it back",
        -1 < ww.find("orb_studio_sm_pause(&s_sm, now_us());") < ww.find("orb_studio_sm_resume(&s_sm, now_us());"))
     ck("§7.3 the wait ends by the core's verdict, at most 10 s",
-       "ORB_STUDIO_WORN_WAIT_MS" in ww and "orb_studio_core_worn(show, route, late, &why)" in ww and
+       "ORB_STUDIO_WORN_WAIT_MS" in ww and "orb_studio_core_worn(show, route, held, late, &why)" in ww and
        "if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;" in ww)
     # §7.2: the card before any download, the name only through the sanitizer
     sp = fn_body(glue, "static void session_poll(void)")
@@ -1374,6 +1392,30 @@ def bf_lint_checks(files):
        "orb_studio_core_checkin(s_resp, s_resp_n, s_resp_over, ORB_APP_UPLOAD_MAX,\n                                               ORB_THEME_UPLOAD_MAX, &s_cupd);" in glue)
     for w in ("ORB_STUDIO_W_SEED_GETTING", "ORB_STUDIO_W_SEED_GAVE_UP"):
         ck("words: %s lives in the words file" % w, "#define %s " % w in files["main/net/orb_claim_words.h"])
+    # §8.4: the held row is not the owner's
+    shc = fns.get("seed_has_clock", "")
+    ck("A8.3 the seed's clock test skips a held clock",
+       "return orb_app_card_has(ST_SEED_SLUG) && !orb_app_card_held(ST_SEED_SLUG);" in shc)
+    ck("A8.3 SEED's has-clock asks the same test", 'if (seed_has_clock()) return "SEED-NAK has-clock";' in ss)
+    ck("A8.7 the worn wait names a held app", "const bool held = app && app->sig_state == ORB_APP_SIG_HELD;" in ww and
+       "orb_studio_core_worn(show, route, held, late, &why)" in ww)
+    ck("§8.4 holds flag held rows", "s_apps[n].held = a->sig_state == ORB_APP_SIG_HELD;" in fns.get("gather_apps", ""))
+    ini2 = fns.get("orb_studio_init", "")
+    ck("§8.4 a held clock on a linked orb orders the signed one, once per firmware",
+       re.search(r"if \(!s_order_due && orb_app_card_held\(ST_SEED_SLUG\) && orb_studio_linked\(\) &&\s*\(nvs_get_str\(h, ST_KEY_HELDSEED, seen, &sz2\) != ESP_OK \|\| strcmp\(seen, fw\) != 0\)\)", ini2) is not None and
+       "nvs_set_str(h, ST_KEY_HELDSEED, fw) == ESP_OK" in ini2)
+    badge2 = code_only(files["main/app/orb_link_badge.c"])
+    hb = fn_body(badge2, "void orb_link_badge_held(void)")
+    ck("§8.4 the held card names the first held app through the sanitizer, +N more",
+       "orb_app_card_held(a->slug)" in hb and "orb_studio_core_glass_name(" in hb and "ORB_APP_W_HELD_MORE, title, n - 1, title" in hb)
+    ck("§8.4 the held card comes once a boot, after the dial is up",
+       re.search(r"if \(!s_held_said && esp_timer_get_time\(\) >= HELD_AFTER_US\) \{[^}]*s_held_said = true;\s*orb_link_badge_held\(\);", badge2) is not None)
+    ck("§8.4 a refused switch to a held app raises the card",
+       "if (app->sig_state == ORB_APP_SIG_HELD) orb_link_badge_held();" in router)
+    for w in ("ORB_APP_W_HELD", "ORB_APP_W_HELD_MORE"):
+        ck("words: %s lives in the words file" % w, "#define %s " % w in files["main/net/orb_claim_words.h"])
+    m = re.search(r'#define ORB_APP_W_HELD_MORE "([^"]*)"', files["main/net/orb_claim_words.h"])
+    ck("§8.4 the longer card fits the note with two 16-byte titles", m and len(m.group(1)) - 6 + 1 + 32 <= 160)
     #@BF-LINT@
     return fails
 
@@ -1731,6 +1773,9 @@ MUTANTS = [
     ("A5.1 SEED's 401 unlinks the orb", G, "            if (v == ORB_STUDIO_V_UNLINK && !s_anon) (void)key_refused(!s_alone);   /* as session_call */",
      "            if (v == ORB_STUDIO_V_UNLINK) (void)key_refused(!s_alone);   /* as session_call */"),
     ("A13.2 the given-up order kept", G, "                if (nvs_erase_key(h, ST_KEY_ORDER) == ESP_OK) (void)nvs_commit(h);\n                ESP_LOGW(TAG, \"seed order: %d boots", "                ESP_LOGW(TAG, \"seed order: %d boots"),
+    ("A8.7 app-held never said", CORE, '    if (v == 0 && app_held) *why = "app-held";', '    (void)app_held;'),
+    ("§8.4 held:false sent", CORE, '        put(w, apps[i].held ? ",\\"held\\":true}" : "}");', '        put(w, apps[i].held ? ",\\"held\\":true}" : ",\\"held\\":false}");'),
+    ("A8.3 a held clock blocks the seed", G, "    return orb_app_card_has(ST_SEED_SLUG) && !orb_app_card_held(ST_SEED_SLUG);", "    return orb_app_card_has(ST_SEED_SLUG);"),
     ("A8.1 point B silent", TH, '            ESP_LOGW(TAG, "stored for %s but no installed app to show it (row: %s)", s_show_slug, row);\n', ""),
     ("§7.3 the router forgets the card drop", IR, "            watch_end((const orb_app_t *)s_requested, ORB_STUDIO_ROUTE_CARD_HELD);\n", ""),
     # B8, B11, B12 (docs/specs/o3-extras-firmware.md)

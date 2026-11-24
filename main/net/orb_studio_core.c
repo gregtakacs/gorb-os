@@ -904,7 +904,7 @@ static void put_apps(wr_t *w, const orb_studio_app_t *apps, int n)
         put_str(w, apps[i].slug);
         put(w, ",\"version\":");
         put_str(w, apps[i].version);
-        put(w, "}");
+        put(w, apps[i].held ? ",\"held\":true}" : "}");   /* BF8: true or absent, never false */
     }
     put(w, "]");
 }
@@ -1290,7 +1290,7 @@ void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *
 /* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */
 
 static const char *const WORN_WHYS[] = { "no-app", "app-refused", "card-held", "overtaken", "glass-held",
-                                         "timeout" };
+                                         "timeout", "app-held" };
 
 bool orb_studio_core_worn_why_ok(const char *w)
 {
@@ -1299,7 +1299,7 @@ bool orb_studio_core_worn_why_ok(const char *w)
     return false;
 }
 
-int orb_studio_core_worn(int show, int route, bool timed_out, const char **why)
+static int worn_verdict(int show, int route, bool timed_out, const char **why)
 {
     *why = NULL;
     if (show == ORB_STUDIO_SHOW_ON_GLASS) return 1;
@@ -1317,6 +1317,13 @@ int orb_studio_core_worn(int show, int route, bool timed_out, const char **why)
     if (!timed_out) return -1;
     *why = "timeout";
     return 0;
+}
+
+int orb_studio_core_worn(int show, int route, bool app_held, bool timed_out, const char **why)
+{
+    const int v = worn_verdict(show, route, timed_out, why);
+    if (v == 0 && app_held) *why = "app-held";        /* BF8 §8.4: one word for the true cause */
+    return v;
 }
 
 const char *orb_studio_core_show_row(bool found, bool installed, bool is_app)

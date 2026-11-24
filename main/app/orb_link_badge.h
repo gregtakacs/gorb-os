@@ -25,4 +25,9 @@ esp_err_t orb_link_badge_init(void);
 #define ORB_LINK_NOTE_MAX 160
 void orb_link_badge_note(const char *text, uint32_t ms);
 
+/* BF8 (§8.4): the held-app card, naming the first card app the load rule holds for want of a
+ * signature (and "+N more"); nothing when none is. The badge raises it once a boot after the
+ * dial is up; the router raises it again on a refused switch to a held app. LVGL task. */
+void orb_link_badge_held(void);
+
 #endif /* ORB_LINK_BADGE_H */

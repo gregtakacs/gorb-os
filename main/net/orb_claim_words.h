@@ -81,3 +81,8 @@
 /* §13: the seed on the glass while it runs, and when three boots could not get it */
 #define ORB_STUDIO_W_SEED_GETTING  "Getting the clock... %d/%d"
 #define ORB_STUDIO_W_SEED_GAVE_UP  "Couldn't get the clock: install it from Orb Manager"
+
+/* §8.4: a held (unsigned) app on the glass, once a boot and on a refused switch to it. {%s} the
+ * app's title (cleaned), twice; the second form adds how many more are held. */
+#define ORB_APP_W_HELD      "%s can't start: it isn't signed. Turn on Developer Mode to run it, or install the signed %s from Orb Manager or the site."
+#define ORB_APP_W_HELD_MORE "%s can't start: it isn't signed (+%d more). Turn on Developer Mode to run it, or install the signed %s from Orb Manager or the site."

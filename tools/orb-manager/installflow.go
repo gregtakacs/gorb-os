@@ -1633,7 +1633,29 @@ func (s *Server) shelfHoldsOwnersContent(ip string) (bool, error) {
 		}
 		return true, nil
 	}
-	return len(list.Apps) > 0, nil
+	// BF8 (bf-v191 firmware §8.4, owner Q8): a row the load rule holds for want of a signature
+	// is not the owner's app — it cannot run — so its container on the card is not the owner's
+	// shelf either, and the seed replaces it (the dial keeps the old file as .held). A damaged
+	// seal is not one of those holds, and stands as the firmware's own rule says.
+	held := map[string]bool{}
+	for _, r := range list.Installed {
+		if heldNotOwners(r) {
+			held[r.Slug] = true
+		}
+	}
+	owners := 0
+	for _, a := range list.Apps {
+		if !held[a.Stem] {
+			owners++
+		}
+	}
+	return owners > 0, nil
+}
+
+// heldNotOwners mirrors orb_seal_held_replaceable: held for developer mode, for no recorded
+// signature check, or for a seal that does not match — never for a damaged seal.
+func heldNotOwners(r orbnet.AppInstalledRow) bool {
+	return r.Sig == "held" && !strings.Contains(r.Held, "damaged seal")
 }
 
 // installClockLive asks the ledger the one question the theme gate needs, at the moment it

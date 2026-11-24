@@ -6,7 +6,9 @@
  */
 #include "orb_app_seal.h"
 
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static const uint8_t SEAL_MAGIC[8] = { 'O','S','E','A','L','1',0,0 };
 
@@ -95,4 +97,18 @@ const char *orb_seal_held_reason(orb_load_rule_t r)
         case ORB_LOAD_HELD_STALE:   return "seal does not match the app";
         default:                    return "";
     }
+}
+
+bool orb_seal_held_replaceable(orb_load_rule_t r)
+{
+    return r == ORB_LOAD_HELD_DEV || r == ORB_LOAD_HELD_NOCHECK || r == ORB_LOAD_HELD_STALE;
+}
+
+int orb_seal_keep_held(const char *final_path, char *held, size_t cap)
+{
+    if (!final_path || !held || !cap) return -1;
+    const int n = snprintf(held, cap, "%s" ORB_SEAL_HELD_EXT, final_path);
+    if (n < 0 || (size_t)n >= cap) { held[0] = '\0'; return -1; }
+    (void)unlink(held);                        /* one kept: the newest replaces it */
+    return rename(final_path, held) == 0 ? 0 : -1;
 }

@@ -266,7 +266,7 @@ const char *orb_studio_dl_verdict(const orb_studio_dl_t *dl, const uint8_t diges
 
 /* ---- the bodies (§3.1, §3.5, §3.6) -------------------------------------------------------- */
 
-typedef struct { const char *slug; const char *version; } orb_studio_app_t;
+typedef struct { const char *slug; const char *version; bool held; } orb_studio_app_t;   /* BF8: held */
 typedef struct { const char *id; uint32_t serial; } orb_studio_theme_t;
 
 typedef struct {
@@ -342,8 +342,9 @@ enum {
 #define ORB_STUDIO_WORN_WAIT_MS 10000u  /* the report waits this long for the switch (§7.3)  */
 
 /** The §7.3 verdict from the two fates: 1 worn, 0 not worn (*why its word), -1 not known yet
- *  (wait on). timed_out: the 10 s are up, so "not known" becomes timeout. */
-int orb_studio_core_worn(int show, int route, bool timed_out, const char **why);
+ *  (wait on). timed_out: the 10 s are up, so "not known" becomes timeout. app_held (BF8 §8.4):
+ *  the app that wears it is held by the load rule, so any not-worn verdict is app-held. */
+int orb_studio_core_worn(int show, int route, bool app_held, bool timed_out, const char **why);
 /** True for one of the report's wornWhy words. */
 bool orb_studio_core_worn_why_ok(const char *w);
 /** §8.3 step 6, point B: why a stored theme has no app to show it — NULL when the row is an

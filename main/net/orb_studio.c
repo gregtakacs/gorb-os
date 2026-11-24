@@ -50,6 +50,7 @@ static const char *TAG = "orb_studio";
 #define ST_KEY_SEED      "seed"        /* u8 (B8): 1 = the seed installed the clock; its theme is owed */
 #define ST_KEY_SITENAME  "sitename"    /* str (B11): the last site name this orb applied */
 #define ST_KEY_ORDER     ORB_STUDIO_ORDER_KEY   /* str (BF13): the seed order, kept across a reset */
+#define ST_KEY_HELDSEED  "heldseed"    /* str (BF8): the firmware that last ordered a held clock replaced */
 
 #if CONFIG_ORB_CLAIM_ALLOW_HTTP
 #define ST_ALLOW_HTTP true             /* development only: the claim's own Kconfig */
@@ -229,6 +230,7 @@ static int gather_apps(void)
         snprintf(s_app_ver[n], sizeof s_app_ver[n], "%s", a->version);
         s_apps[n].slug = s_app_slug[n];
         s_apps[n].version = s_app_ver[n];
+        s_apps[n].held = a->sig_state == ORB_APP_SIG_HELD;   /* BF8: the site says it can't run */
         n++;
     }
     return n;
@@ -765,7 +767,8 @@ static const char *wait_worn(uint32_t gen0)
         const orb_app_t *app = show != ORB_STUDIO_SHOW_NONE ? orb_app_find_slug(slug) : NULL;
         const int route = input_router_watch_fate(app);
         const bool late = now_us() >= until;
-        const int v = orb_studio_core_worn(show, route, late, &why);
+        const bool held = app && app->sig_state == ORB_APP_SIG_HELD;   /* BF8 §8.4: the bench's case */
+        const int v = orb_studio_core_worn(show, route, held, late, &why);
         if (v >= 0) {
             if (v == 1) why = "";
             break;
@@ -1041,10 +1044,11 @@ static void order_clear(const char *why)
     if (s_hooks.post_nvs) (void)s_hooks.post_nvs();
 }
 
-/* The clock the seed must never overwrite (o3-extras §1.2): a card row named clock. */
+/* The clock the seed must never overwrite (o3-extras §1.2): a card row named clock — BF8 §8.4:
+ * one the load rule holds (unsigned, unchecked, stale) is not the owner's and counts as none. */
 static bool seed_has_clock(void)
 {
-    return orb_app_card_has(ST_SEED_SLUG);
+    return orb_app_card_has(ST_SEED_SLUG) && !orb_app_card_held(ST_SEED_SLUG);
 }
 
 enum { SEED_R_DONE = 0, SEED_R_FAIL, SEED_R_END };
@@ -1643,6 +1647,24 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
         } else if (garbage) {
             if (nvs_erase_key(h, ST_KEY_ORDER) == ESP_OK) (void)nvs_commit(h);
             ESP_LOGW(TAG, "seed order: the record is unreadable; erased");
+        }
+        /* BF8 §8.4: the first boot of a firmware that finds the clock held (the cable update keeps
+         * the apps and the card) orders the signed clock: on a linked orb this boot's check-in
+         * brings it. Once per firmware, so a site with no seed is not asked every boot. */
+        char seen[ORB_STUDIO_FW_MAX + 1] = "";
+        size_t sz2 = sizeof seen;
+        const char *fw = esp_app_get_description()->version;
+        if (!s_order_due && orb_app_card_held(ST_SEED_SLUG) && orb_studio_linked() &&
+            (nvs_get_str(h, ST_KEY_HELDSEED, seen, &sz2) != ESP_OK || strcmp(seen, fw) != 0)) {
+            const orb_studio_order_t lk = { .kind = ORB_STUDIO_ORDER_LINKED };
+            char rec[ORB_STUDIO_ORDER_REC_MAX + 1];
+            const size_t rn = orb_studio_core_order_write(&lk, rec, sizeof rec);
+            if (rn && nvs_set_blob(h, ST_KEY_ORDER, rec, rn) == ESP_OK && nvs_set_str(h, ST_KEY_HELDSEED, fw) == ESP_OK &&
+                nvs_commit(h) == ESP_OK) {
+                s_order = lk;
+                s_order_due = true;
+                ESP_LOGW(TAG, "seed: the clock on this orb is held (not signed); the signed one is ordered");
+            }
         }
         const uint8_t r = nvs_u8(h, ST_KEY_RESETS, 0);
         s_resets = r < 255 ? r + 1 : 255;              /* this boot is a reset since the last */

@@ -33,6 +33,7 @@
 #include "orb_sd.h"          /* orb_sd_lock_idle_ms(): the stall probe's card excuse */
 #include "display.h"        /* display_bench_snapshot(): the M1 switch probe's frame counters */
 #include "orb_theme.h"      /* orb_theme_glass_held(): a store owns the glass until its reboot */
+#include "orb_link_badge.h"  /* BF8: the held-app card on a refused switch */
 #include "orb_studio_core.h" /* BF7/BF8: the watched switch's fate words (ORB_STUDIO_ROUTE_*) */
 #include "orb_net.h"        /* K2 §3: is a pairing card on the glass? the poll erases synthetic events while one is */
 #include "orb_confirm.h"    /* K1-2: and a confirm card: the same erasure while one is up */
@@ -57,6 +58,7 @@ static lv_timer_t      *s_poll_timer;
  * NULL means "nothing pending", and the registry's table is const-address
  * stable, so a posted pointer cannot go stale under the poll. */
 static volatile const orb_app_t *s_requested;
+static bool s_card_held;          /* F21: the last poll was spent by a question card's gate */
 /* BF7/BF8: the one switch a delivery's report watches, and what it met */
 static volatile const orb_app_t *s_watch;
 static volatile int s_watch_fate;
@@ -64,7 +66,6 @@ static void watch_end(const orb_app_t *app, int fate)
 {
     if (app && app == s_watch && s_watch_fate == ORB_STUDIO_ROUTE_PENDING) s_watch_fate = fate;
 }
-static bool s_card_held;          /* F21: the last poll was spent by a question card's gate */
 
 /* §68 (owner, 2026-11-20): the idle app. s_idle_up while the OS put it on the glass, with the
  * app it came from to go back to; the motion count it was put up at; s_idle_switching marks the
@@ -370,6 +371,7 @@ static esp_err_t set_screen(const orb_app_t *app, bool load)
             ESP_LOGE(TAG, "switch to %s refused (%s) — staying on %s",
                      screen_name(app), esp_err_to_name(err), screen_name(previous));
             watch_end(app, ORB_STUDIO_ROUTE_REFUSED);
+            if (app->sig_state == ORB_APP_SIG_HELD) orb_link_badge_held();   /* BF8 §8.4: say why */
             return err;
         }
     }

@@ -67,4 +67,17 @@ orb_load_rule_t orb_seal_load_rule(orb_seal_state_t st, const orb_seal_t *s, uin
 /* The exact sentence the apps list shows, for a held rule. */
 const char *orb_seal_held_reason(orb_load_rule_t r);
 
+/* BF8 (docs/specs/bf-v191-bench-fixes-firmware.md §8.4, owner Q8): a row held for wanting
+   developer mode, for no recorded signature check, or for a seal that does not match is not
+   the owner's app — it cannot run — so every seed and shelf rule treats it as absent, and the
+   signed copy may replace it. A damaged seal is not one of them. */
+bool orb_seal_held_replaceable(orb_load_rule_t r);
+
+/* The card keeps the container a replace took off: <final> becomes <final>.held, the
+   newest only (an older .held goes first). The walk lists only "*.orbapp", so a kept file
+   never loads; a developer installs it again by hand. 0 when it was kept, -1 when the
+   rename failed (the caller removes <final> as it always did). held: room for the name. */
+#define ORB_SEAL_HELD_EXT ".held"
+int orb_seal_keep_held(const char *final_path, char *held, size_t cap);
+
 #endif /* ORB_APP_SEAL_H */

@@ -67,8 +67,8 @@ new fields on an old line.
 | orb → page | `CLAIM-NAK not-in-setup` | **retired** | v1.9.1 never prints it. The site keeps a sentence for v1.9.0 orbs (site §3.2) |
 | page → orb | `SEED <hex-origin>\r\n` | **new, owner Q1** | §5 |
 | orb → page | `SEED-ACK` / `SEED-NAK <word>` | **new** | `bad-origin`, `has-clock`, `no-card` |
-| page → orb | `TELEMETRY <0\|1>\r\n` | **new** | §6 |
-| orb → page | `TELEMETRY-ACK <0\|1>` / `TELEMETRY-NAK not-linked` | **new** | |
+| page → orb | ~~`TELEMETRY <0\|1>\r\n`~~ | **removed by R1** | §6; now an unknown verb |
+| orb → page | ~~`TELEMETRY-ACK <0\|1>` / `TELEMETRY-NAK not-linked`~~ | **removed by R1** | |
 | page → orb | `SDWIPE\r\n` | as sdw-design | used by the site's erase (site §5) |
 | page → orb | `HOME <hex-origin>\r\n` | **new, BF14** | §14: the site that installed this orb. Kept in NVS as the fallback link origin |
 | orb → page | `HOME-ACK` / `HOME-NAK bad-origin` | **new** | |
@@ -1525,3 +1525,19 @@ here so both halves cite them alike.
    orb runs v1.9.0 and he accepts the plain message until it is on v1.9.1. Kept: R2's clean slate
    for flashing FROM ≤ v1.9.0, R3's and R4's plain messages, and the site still accepting a v1.9.0
    orb's existing device calls (reports, sessions, check-ins).
+
+### As built (round 3, branch `v191-setup2`)
+
+- **R1:** `orb_studio_telemetry_enabled()` is `orb_studio_linked()`, and the check-in's telemetry
+  (`.on`) follows it. The check-in runs only with the link in hand, so a claim turns usage data on
+  and a release (the 401 erase), an unlink or a move turns it off; there is no other state. Gone:
+  the `telemetry` NVS setting (no longer read; an old value is ignored), the STUDIO MODE menu row
+  (the page is now session, check for updates, notice, back), the `TELEMETRY` serial verb (now an
+  unknown verb) and its glass toast `ORB_STUDIO_W_TELEMETRY_ON`. Tests: `host_studio_test.py` lints
+  plus mutants (usage data without a link, the check-in ignoring the link, a returning menu row);
+  `host_menu_test.py` holds the four-row page.
+- **R5, firmware side:** no v1.9.0-only claim/link/takeover shim existed in `main/` to remove; the
+  v1.9.0 compatibility paths were all on the site (listed in its spec's as-built note).
+- R2–R4 are the site's (the clean slate sends `SDWIPE` after the full install; the knob still
+  confirms it, sdw ruling 6 unchanged).
+

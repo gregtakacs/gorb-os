@@ -168,11 +168,19 @@ function makeCases(dir) {
     // the dial's shadow colour: the same twin rows as drawn's, recoloured (owner, 2026-11-21)
     put('shadow-colour', await docOf('sectional', null, 'Parity shadow colour', { shColor: '#802040' }), { sameShadowsAs: 'drawn' });
     // drawn hands in their own colours and outlines (owner, 2026-11-21: Orb Studio's hands)
-    put('styled', await docOf('sectional', (d) => handsOf(d).forEach((h) => {
+    const sty = await docOf('sectional', (d) => handsOf(d).forEach((h) => {
       if (h.shows === 'hour') Object.assign(h, { color: '#e0c040', outline: { width: 4.5, color: '#8aa41c' } });
       if (h.shows === 'minute') Object.assign(h, { color: 'none', outline: { width: 2, color: '#ffffff' } });
       if (h.shows === 'second') Object.assign(h, { color: '#ff3300' });
-    }), 'Parity styled'), { styled: true });
+    }), 'Parity styled');
+    put('styled', sty, { styled: true });
+    // Your colours (clock-yes-items-design §5): the same design carrying a palette its hands follow
+    // bakes the same geometry and art bytes: the palette is the editor's, and no bake reads it
+    const pal = JSON.parse(JSON.stringify(sty)), ph = handsOf(pal.design);
+    const hid = (k) => (ph.find((h) => h.shows === k) || {}).id;
+    pal.palette = { on: true, slots: [{ name: 'Gold', hex: '#e0c040', role: 'hands' }, { name: 'Red', hex: '#ff3300', role: 'accent' }],
+      links: { ['comp:' + hid('hour') + '/color']: 0, ['comp:' + hid('second') + '/color']: 1, ['comp:' + hid('hour') + '/outline']: 0 } };
+    put('palette', pal, { styled: true, sameBytesAs: 'styled' });
     // words on a band (clock-text §3): straight words with a cornered plate, aligned to their
     // start; curved words along the top and the bottom on bands bent along their arcs
     put('band', await docOf('sectional', (d) => {
@@ -403,6 +411,10 @@ function compare(cases) {
       const regions = (f) => { const b = fs.readFileSync(f), w = (i) => b.readUInt32LE(i * 4); return Buffer.concat([b.subarray(w(4), w(4) + w(5)), b.subarray(w(13), w(13) + w(7))]); };
       const moved = again.filter((c) => { const f2 = path.join(dir2, c.name + '.orbtheme'); return !fs.existsSync(f2) || !regions(c.bake).equals(regions(f2)); }).map((c) => c.name);
       ok(!moved.length, 'every bake is the same bytes baked alone, first or after the others in one session (' + again.length + ' designs, reverse order)', moved.join(', ') || 'all identical');
+    }
+    for (const c of cases.filter((x) => x.sameBytesAs && x.bake)) {
+      const o = cases.find((x) => x.name === c.sameBytesAs), rg = (f) => { const b = fs.readFileSync(f), w = (i) => b.readUInt32LE(i * 4); return Buffer.concat([b.subarray(w(4), w(4) + w(5)), b.subarray(w(13), w(13) + w(7))]); };
+      ok(!!o && !!o.bake && rg(c.bake).equals(rg(o.bake)), c.name + ': the same geometry and art bytes as ' + c.sameBytesAs, o && o.bake ? rg(c.bake).length + ' B' : 'no bake of ' + c.sameBytesAs);
     }
     /* --scramble: the same cases baked by an editor whose words (the clock's and the kit's) are all
      * hostile — right-to-left and emoji, a second locale beside them — must come out with the same

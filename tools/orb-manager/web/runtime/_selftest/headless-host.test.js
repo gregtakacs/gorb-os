@@ -828,6 +828,229 @@ const last = () => draws[draws.length - 1];
     H.unmount(); location.search = ''; fh.themes.get('tint').delete('Old sea');
   }
 
+  // ---- Y1b: the Versions box under the stage (clock-yes-items-design §2): its states, from a
+  // stand-in session, and its acts handed to the session or the editor
+  {
+    const E = mount(HOST.Editor, { app });
+    await E.settle(20);
+    ok(!by(E.tree, 'section', 'hs-vers').length, 'the start step shows no Versions box');
+    by(E.tree, 'button', 'st-choice').filter((b) => text(by(b, 'b')[0]) === 'New')[0].props.onClick(); E.render(); await E.settle(60);
+    const vb = by(E.tree, 'section', 'hs-vers')[0];
+    ok(vb && /Versions/.test(text(vb)) && /Save this version/.test(text(vb)), 'once a design is chosen the Versions box is under the stage', vb && text(vb).slice(0, 80));
+    E.unmount();
+    const row = (n, o) => Object.assign({ n, label: '', pinned: false, at: Date.now() - n * 60000, appVersion: 'v1.9.1', by: 'save' }, o || {});
+    const fake = (list, o) => Object.assign({
+      versionsRev: 0, calls: [], fail: false, list: { versions: list, cap: 10 },
+      hubOrb: () => ({ ip: '192.0.2.7', slug: 'tint' }), versionsHere: () => true,
+      async versions() { if (this.fail) throw new Error('the hub is busy'); return JSON.parse(JSON.stringify(this.list)); },
+      async labelVersion(nm, v, x) { this.calls.push(['label', nm, v.n, x]); return true; },
+      async putVersion(nm, v) { this.calls.push(['put', nm, v.n]); return true; },
+      async deleteVersion(nm, v) { this.calls.push(['delete', nm, v.n]); return true; },
+    }, o || {});
+    const acts = [];
+    const panel = async (ses) => {
+      const P = mount(HOST.Versions, { ses, name: 'Sectional', rev: 0, ask: (x) => acts.push(['ask', x]),
+        saveVersion: async (l) => { acts.push(['save', l]); }, openVersion: async (v) => { acts.push(['open', v.n]); }, sendVersion: async (v) => { acts.push(['send', v.n]); } });
+      await P.settle(40);
+      return P;
+    };
+    let P = await panel(fake([], { versionsHere: () => false }));
+    ok(/kept on orb-studio\.net’s design page/.test(text(P.tree)) && !button(P, 'Save this version'), 'on a site: where its versions are kept, and nothing offered', text(P.tree));
+    P = await panel(fake([], { versionsHere: () => false, hubOrb: () => null }));
+    ok(/open this editor from Orb Manager/.test(text(P.tree)) && !button(P, 'Save this version'), 'off the hub: said, nothing offered', text(P.tree));
+    P = await panel(fake([]));
+    ok(/No saved versions yet/.test(text(P.tree)) && /0 of 10 kept/.test(text(P.tree)), 'no versions: the empty line and the count', text(P.tree));
+    const down = fake([], { fail: true });
+    P = await panel(down);
+    ok(/could not be read: the hub is busy/.test(text(P.tree)) && button(P, 'Try again'), 'the store down: said, with Try again', text(P.tree));
+    down.fail = false; down.list.versions = [row(1)];
+    await press(P, 'Try again'); await P.settle(40);
+    ok(/Saved/.test(text(by(P.tree, 'ul', 'hs-vlist')[0])) && !/could not be read/.test(text(P.tree)), 'and Try again reads them', text(P.tree));
+    const ses = fake([row(4, { label: 'Before the lume', pinned: true, by: 'named' }), row(3, { by: 'send' }), row(2, { missing: true }), row(1)]);
+    P = await panel(ses);
+    const items = by(P.tree, 'li').map((li) => text(by(li, 'span', 'hs-vlabel')[0]));
+    ok(items.join('|') === 'Before the lume|Sent to the orb|Saved|Saved' && /4 of 10 kept/.test(text(P.tree)), 'rows newest first: a label, else what kept it', items.join('|'));
+    ok(by(by(P.tree, 'li')[0], 'span', 'hs-vpin').length === 1 && !by(by(P.tree, 'li')[1], 'span', 'hs-vpin').length, 'a pinned version is marked');
+    const miss = by(P.tree, 'li')[2];
+    ok(/File missing/.test(text(miss)) && by(miss, 'button', 'hs-vload')[0].props.disabled, 'a missing file is listed and cannot be opened', text(miss));
+    by(by(P.tree, 'li')[1], 'button', 'hs-vload')[0].props.onClick(); await P.settle(5);
+    ok(acts.some((x) => x[0] === 'open' && x[1] === 3), 'a row opens its version through the editor', JSON.stringify(acts));
+    // Save this version: the name box, then the editor's explicit save with the label
+    await press(P, 'Save this version');
+    const inp = by(P.tree, 'input')[0];
+    ok(inp && inp.props.placeholder === 'Name this version', 'Save this version asks for a name');
+    inp.props.onChange({ target: { value: 'Tried a lume' } }); P.render();
+    await press(P, 'Save'); await P.settle(5);
+    ok(acts.some((x) => x[0] === 'save' && x[1] === 'Tried a lume') && !by(P.tree, 'input').length, 'Save keeps it under that name', JSON.stringify(acts));
+    // a row's actions
+    const more = () => by(by(P.tree, 'li')[1], 'button', 'hs-vmore')[0];
+    const shown = () => { if (more().props['aria-expanded'] !== 'true') { more().props.onClick(); P.render(); } };
+    shown();
+    const labels = by(by(P.tree, 'li')[1], 'button').map((b) => text(b).trim());
+    ok(['Send this version', 'Save over', 'Rename', 'Pin', 'Delete'].every((l) => labels.includes(l)), '⋯ shows Send this version, Save over, Rename, Pin and Delete', labels.join('|'));
+    await press(P, 'Send this version'); await P.settle(5);
+    ok(acts.some((x) => x[0] === 'send' && x[1] === 3), 'Send this version hands the version to the editor to open and send');
+    shown();
+    await press(P, 'Pin'); await P.settle(5);
+    ok(ses.calls.some((c) => c[0] === 'label' && c[2] === 3 && c[3].pinned === true), 'Pin pins it', JSON.stringify(ses.calls));
+    shown();
+    await press(P, 'Save over');
+    const q = acts.filter((x) => x[0] === 'ask').pop();
+    ok(q && /Save over “Sent to the orb”/.test(q[1].title) && !ses.calls.some((c) => c[0] === 'put'), 'Save over asks first, and writes nothing yet', q && q[1].title);
+    q[1].on(); await P.settle(5);
+    ok(ses.calls.some((c) => c[0] === 'put' && c[2] === 3), 'and on yes writes the version from the screen');
+    shown();
+    await press(P, 'Delete');
+    ok(!ses.calls.some((c) => c[0] === 'delete') && button(P, 'Press again'), 'Delete asks for a second press');
+    await press(P, 'Press again'); await P.settle(5);
+    ok(ses.calls.some((c) => c[0] === 'delete' && c[2] === 3), 'and the second press deletes');
+    shown();
+    await press(P, 'Rename');
+    const rn = by(P.tree, 'input')[0];
+    rn.props.onChange({ target: { value: 'Sunday' } }); P.render();
+    await press(P, 'Save'); await P.settle(5);
+    ok(ses.calls.some((c) => c[0] === 'label' && c[3].label === 'Sunday'), 'Rename names it', JSON.stringify(ses.calls.slice(-1)));
+    // ten pinned: the note, and Save this version disabled; over ten (a site design from before the rule): how many over
+    P = await panel(fake(Array.from({ length: 10 }, (x, i) => row(10 - i, { pinned: true, label: 'p' + i }))));
+    ok(/Every version is pinned: unpin one to keep more/.test(text(P.tree)) && button(P, 'Save this version').props.disabled, 'ten pinned: said, and Save this version refused', text(P.tree).slice(0, 200));
+    P = await panel(fake(Array.from({ length: 12 }, (x, i) => row(12 - i, { pinned: true, label: 'p' + i }))));
+    ok(/12 versions kept, 10 allowed: unpin or delete 2 to keep new ones/.test(text(P.tree)), 'over ten: how many to unpin or delete', text(P.tree).slice(0, 200));
+    // the box folds away, remembered for this viewer only
+    P = await panel(fake([row(1)]));
+    by(P.tree, 'button', 'hs-vtoggle')[0].props.onClick(); P.render();
+    ok(!by(P.tree, 'ul', 'hs-vlist').length && button(P, 'Save this version'), 'folded: the list hides, Save this version stays');
+  }
+
+  // ---- Y5 (clock-yes-items-design §5, Y4a and Y4b): Your colours, on a made-up app whose colour
+  // rows are host-drawn (their addresses are the paths they hand c.upd) with three roles
+  {
+    const H5 = HOST;
+    // the palette's rules alone first: five slots at most, a non-hex slot dropped with its links,
+    // a link to a slot or an address that is not there dropped, off holds no links
+    const A0 = { colourAt: (d, a) => (a in d ? d[a] : undefined), setColour: (d, a, v) => Object.assign({}, d, { [a]: v }) };
+    const c0 = H5.palCanon({ on: true, slots: [{ name: 'A', hex: '#111111' }, { name: 'bad', hex: 'red' }, { name: 'C', hex: '#333333' }, { hex: '#444444' }, { hex: '#555555' }, { hex: '#666666' }, { hex: '#777777' }],
+      links: { x: 0, y: 1, z: 2, w: 9, gone: 0, '__proto__': 0 } }, A0, { x: '#111111', y: '#222222', z: '#333333', w: '#000000' });
+    ok(c0.slots.length === 4 && c0.slots.map((x) => x.hex).join() === '#111111,#333333,#444444,#555555', 'five slots read at most, a non-hex one dropped', JSON.stringify(c0.slots.map((x) => x.hex)));
+    ok(JSON.stringify(c0.links) === JSON.stringify({ x: 0, z: 1 }), 'its links dropped, the later slots re-indexed, a missing slot and a gone address dropped', JSON.stringify(c0.links));
+    ok(!Object.keys(H5.palCanon({ on: false, slots: [{ hex: '#111111' }], links: { x: 0 } }, A0, { x: '#111111' }).links).length, 'off, a palette holds no links');
+    ok(H5.palOut(H5.palBlank()) === null, 'a palette never used is not written at all');
+
+    const roles = [{ addr: 'color', role: 'main', label: 'Colour' }, { addr: 'rim', role: 'main', label: 'Rim' }, { addr: 'band', role: 'main', label: 'Band' },
+      { addr: 'ink', role: 'ink', label: 'Ink' }, { addr: 'glow', role: 'main', label: 'Glow' }];
+    const app5 = Object.assign({}, app, {
+      slug: 'tint5', title: 'Tint5',
+      blank: { note: 'Plain', make: () => ({ name: 'Blank', color: '#808080', rim: '#808080', band: '#ff0000', ink: '#101010', glow: 'none', size: 1 }) },
+      templates: [], start: undefined,
+      colourRoles: () => roles, colourRoleNames: [['main', 'Main'], ['ink', 'Ink']],
+      paletteSeed: (d) => [{ name: 'Paper', hex: '#f3efe6', role: 'main' }, { name: 'Night', hex: '#0a0a20', role: '' }],
+    });
+    const E5 = mount(HOST.Editor, { app: app5 });
+    await E5.settle(20);
+    by(E5.tree, 'button', 'st-choice').filter((b) => text(by(b, 'b')[0]) === 'New')[0].props.onClick(); E5.render(); await E5.settle(20);
+    const ses = () => lastFields.c;   // the host's field context on the latest draw
+    const d5 = () => ses().d;
+    const co = (addr, X) => ses().K.Co('Colour', d5()[addr], (v) => ses().upd(addr, v), '', null, Object.assign({ addr }, X || {}));
+    const undoN = () => { const b = by(by(E5.tree, 'header')[0], 'button').filter((x) => x.props.title === 'Undo')[0]; return b ? b.props.style && b.props.style.opacity : null; };
+    ok(!co('color').yours && !by(E5.tree, 'div', 'hs-pal').length, 'off by default: a colour row is today’s picker, nothing of the palette drawn');
+    await press(E5, 'Your colours…');
+    const sheet = () => by(E5.tree, 'div', 'hs-pal')[0];
+    const onBox = () => by(sheet(), 'input').filter((i) => i.props.type === 'checkbox')[0];
+    ok(sheet() && !onBox().props.checked, 'Your colours… opens the sheet, off');
+    const before = JSON.stringify(d5());
+    onBox().props.onChange({ target: { checked: true } }); E5.render(); await E5.settle(5);
+    ok(JSON.stringify(d5()) === before, 'turning it on changes no colour the design has', d5().color);
+    const f1 = co('color', { none: true });
+    ok(f1.yours && f1.yours.slots.length === 2 && f1.yours.slots[0].bg === '#f3efe6', 'on: Your colours, seeded from the app’s suggestion', JSON.stringify(f1.yours && f1.yours.slots.map((x) => x.bg)));
+    ok(f1.lead === 2 && f1.opts[0].text === '∅' && f1.opts[1].text === 'A', 'None and Auto stay first, then Your colours', f1.lead);
+    // pick slot 0 for colour and for ink: written and linked; rim is not
+    co('color').yours.slots[0].pick(); E5.render(); await E5.settle(5);
+    co('ink').yours.slots[0].pick(); E5.render(); await E5.settle(5);
+    ok(d5().color === '#f3efe6' && d5().ink === '#f3efe6' && d5().rim === '#808080', 'a pick writes the slot’s hex into the field', JSON.stringify(d5()));
+    ok(co('color').yours.follows === 'Paper' && co('rim').yours.follows === '', 'and links it, the others not', co('color').yours.follows);
+    // a slot change: every linked field, and no other, in one undo step (past the edit burst)
+    await press(E5, 'Done'); await press(E5, 'Your colours…');
+    await wait(700);
+    const slotIn = () => by(sheet(), 'input').filter((i) => i.props.type === 'color')[0];
+    slotIn().props.onChange({ target: { value: '#204060' } }); E5.render(); await E5.settle(5);
+    ok(d5().color === '#204060' && d5().ink === '#204060' && d5().rim === '#808080' && d5().band === '#ff0000', 'a slot’s change updates every linked field and no other', JSON.stringify(d5()));
+    await press(E5, 'Done'); await wait(700);
+    by(by(E5.tree, 'header')[0], 'button').filter((x) => x.props.title === 'Undo')[0].props.onClick(); E5.render(); await E5.settle(5);
+    ok(d5().color === '#f3efe6' && d5().ink === '#f3efe6' && co('color').yours.slots[0].bg === '#f3efe6', 'one Undo puts the slot and both fields back', JSON.stringify(d5()));
+    by(by(E5.tree, 'header')[0], 'button').filter((x) => x.props.title === 'Redo')[0].props.onClick(); E5.render(); await E5.settle(5);
+    ok(d5().color === '#204060' && co('color').yours.follows === 'Paper', 'and Redo brings both back, still linked');
+    await wait(700);
+    // editing a linked field another way unlinks it, the other stays
+    co('ink').opts.filter((o) => o.text === '' && o.bg && o.bg[0] === '#')[0].pick(); E5.render(); await E5.settle(5);
+    ok(co('ink').yours.follows === '' && co('color').yours.follows === 'Paper', 'a hand edit unlinks that field alone', co('ink').yours.follows);
+    const inkNow = d5().ink;
+    await press(E5, 'Your colours…'); slotIn().props.onChange({ target: { value: '#306030' } }); E5.render(); await E5.settle(5); await press(E5, 'Done');
+    ok(d5().color === '#306030' && d5().ink === inkNow, 'so a slot change no longer reaches it', d5().ink);
+    // a hex typed into the linked field: unlinked too
+    co('color').onHex({ target: { value: '#123456' } }); E5.render(); await E5.settle(5);
+    ok(co('color').yours.follows === '' && d5().color === '#123456', 'typing a hex unlinks it');
+    co('color').yours.slots[0].pick(); E5.render(); await E5.settle(5);
+    await wait(700);
+    // a field whose part goes away (its address no longer resolves) loses its link, and Undo brings both back
+    ses().set((o) => { const n = Object.assign({}, o); delete n.color; return n; }); E5.render(); await E5.settle(5);
+    ok(co('color').yours.follows === '', 'a field that is gone loses its link');
+    await wait(700);
+    by(by(E5.tree, 'header')[0], 'button').filter((x) => x.props.title === 'Undo')[0].props.onClick(); E5.render(); await E5.settle(5);
+    ok(d5().color === '#306030' && co('color').yours.follows === 'Paper', 'and Undo brings the field and its link back together', d5().color + ' ' + co('color').yours.follows);
+    // off freezes every field and drops the links; on again brings none back
+    await press(E5, 'Your colours…');
+    onBox().props.onChange({ target: { checked: false } }); E5.render(); await E5.settle(5);
+    ok(d5().color === '#306030' && !co('color').yours, 'off: every field keeps its colour, the pickers are today’s');
+    onBox().props.onChange({ target: { checked: true } }); E5.render(); await E5.settle(5);
+    ok(co('color').yours && co('color').yours.follows === '', 'on again: no old link comes back');
+    slotIn().props.onChange({ target: { value: '#999999' } }); E5.render(); await E5.settle(5);
+    ok(d5().color === '#306030', 'so a slot change changes nothing by itself');
+    // five at most
+    for (let i = 0; i < 4; i++) { const b = button(E5, 'Add a colour'); if (b) { b.props.onClick(); E5.render(); await E5.settle(5); } }
+    ok(co('color').yours.slots.length === 5 && !button(E5, 'Add a colour') && /Five colours at most/.test(text(sheet())), 'five colours at most', co('color').yours.slots.length);
+    // a slot taken away: its links go, the fields keep their colours
+    co('rim').yours.slots[4].pick(); E5.render(); await E5.settle(5);
+    by(sheet(), 'button').filter((b) => /^Remove /.test(b.props['aria-label'] || ''))[4].props.onClick(); E5.render(); await E5.settle(5);
+    ok(co('rim').yours.slots.length === 4 && co('rim').yours.follows === '' && /^#/.test(d5().rim), 'removing a slot unlinks what followed it, keeping the colour', d5().rim);
+
+    // ---- Y4b: Recolour the design, deliberate, previewed, ticked, one step
+    const slotName = (i) => by(sheet(), 'input').filter((x) => x.props.type === 'text')[i];
+    const role = (i) => by(sheet(), 'select')[i];
+    role(0).props.onChange({ target: { value: 'main' } }); E5.render(); await E5.settle(5);
+    slotIn().props.onChange({ target: { value: '#808080' } }); E5.render(); await E5.settle(5);
+    ses().upd('band', '#ff0000'); ses().upd('color', '#808080'); ses().upd('rim', '#808080'); E5.render(); await E5.settle(5);
+    slotIn().props.onChange({ target: { value: '#c0ffee' } }); E5.render(); await E5.settle(5);
+    const dBefore = JSON.stringify(d5());
+    await wait(700);
+    await press(E5, 'Recolour the design with your colours…');
+    const rec = () => by(E5.tree, 'div', 'hs-rec')[0];
+    ok(rec() && JSON.stringify(d5()) === dBefore, 'the button shows the preview and changes nothing yet');
+    ok(by(rec(), 'canvas').length === 2 && /Now/.test(text(rec())) && /Recoloured/.test(text(rec())), 'the design now and recoloured, side by side');
+    const rows = () => by(rec(), 'label', 'hs-rrow');
+    const rowOf = (l) => rows().filter((r) => text(by(r, 'span', 'hs-rlabel')[0]) === l)[0];
+    const ticked = (l) => by(rowOf(l), 'input')[0].props.checked;
+    ok(rowOf('Colour') && rowOf('Rim') && rowOf('Band') && !rowOf('Ink') && !rowOf('Glow'), 'every field of the role a slot names, none of a role no slot names, nothing set to None', rows().map((r) => text(r)).join(' | '));
+    ok(ticked('Colour') && ticked('Rim') && !ticked('Band') && /set on its own/.test(text(rowOf('Band'))), 'ticked at first but a colour set on its own', rows().map((r) => text(r)).join(' | '));
+    // Cancel changes nothing
+    await press(E5, 'Cancel');
+    ok(!rec() && JSON.stringify(d5()) === dBefore, 'Cancel changes nothing');
+    await press(E5, 'Recolour the design with your colours…');
+    by(rowOf('Rim'), 'input')[0].props.onChange(); E5.render(); await E5.settle(5);
+    ok(!ticked('Rim') && /Recolour 1/.test(text(rec())), 'a field unticked');
+    await press(E5, 'Recolour 1');
+    ok(d5().color === '#c0ffee' && d5().rim === '#808080' && d5().band === '#ff0000' && d5().ink !== '#c0ffee', 'confirm changes exactly the ticked fields', JSON.stringify(d5()));
+    ok(co('color').yours.follows !== '', 'and links what it changed, so later slot edits follow');
+    by(by(E5.tree, 'header')[0], 'button').filter((x) => x.props.title === 'Undo')[0].props.onClick(); E5.render(); await E5.settle(5);
+    ok(JSON.stringify(d5()) === dBefore && co('color').yours.follows === '', 'one Undo puts every field and every link back', JSON.stringify(d5()));
+    // a whole role unticked: the role's fields untouched
+    await press(E5, 'Your colours…'); await press(E5, 'Recolour the design with your colours…');
+    by(by(rec(), 'legend')[0], 'input')[0].props.onChange(); E5.render(); await E5.settle(5);
+    ok(rows().every((r) => !by(r, 'input')[0].props.checked) && button(E5, 'Recolour 0').props.disabled, 'a role unticked leaves its fields alone, and nothing is left to do');
+    await press(E5, 'Cancel'); await press(E5, 'Done');
+    // switching on, editing a slot or seeding never ran it: those all happened above, and only the
+    // confirmed recolour changed band-role fields at once (checked by the dBefore comparisons)
+    E5.unmount();
+  }
+
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL threw: ' + (e && e.stack || e)); process.exit(1); });

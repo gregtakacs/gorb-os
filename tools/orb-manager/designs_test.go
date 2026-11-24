@@ -113,6 +113,20 @@ func zlibChunk(raw []byte) []byte {
 	return b.Bytes()
 }
 
+// draftFiles is a designs folder's files: the drafts, without the entries' versions and journal
+// folders beside them.
+func draftFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	es, _ := os.ReadDir(dir)
+	out := []string{}
+	for _, e := range es {
+		if !e.IsDir() {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
 func libHub(t *testing.T) (*Server, string, string) {
 	t.Helper()
 	s, ip, _, _ := fakeOrbHub(t)
@@ -170,7 +184,8 @@ func TestDraftsAreFilesOnTheHubOnePerName(t *testing.T) {
 		t.Fatalf("resave: %v", env)
 	}
 	dir := filepath.Join(root, "designs", "clock")
-	if files, _ := os.ReadDir(dir); len(files) != 1 {
+	// Y1a: the entry's versions folder sits beside its one draft file
+	if files := draftFiles(t, dir); len(files) != 1 {
 		t.Fatalf("%d files in %s after two saves under one name, want one", len(files), dir)
 	}
 	e := entriesOf(t, s, "clock")["Big sub"]
@@ -315,7 +330,7 @@ func TestKeepFoldsTheDraftAndReplacesAStaleBake(t *testing.T) {
 	if e := entriesOf(t, s, "clock")["Tourbillon"]; e.State != "theme" || e.Theme.Stale != "" {
 		t.Errorf("Tourbillon = %+v, want one current theme, its draft folded", e)
 	}
-	if d, _ := os.ReadDir(filepath.Join(root, "designs", "clock")); len(d) != 0 {
+	if d := draftFiles(t, filepath.Join(root, "designs", "clock")); len(d) != 0 {
 		t.Errorf("drafts = %v, want the draft folded into the theme", d)
 	}
 }

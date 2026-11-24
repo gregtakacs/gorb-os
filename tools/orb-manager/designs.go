@@ -245,6 +245,15 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Y1a: "Save this version" is this save with &version=named&label=: refused before anything
+	// is written when every version kept is pinned, so the entry stays exactly as it was
+	named := r.URL.Query().Get("version") == "named"
+	if named {
+		if err := versionRoomFor(versionsDir(dir, name)); err != nil {
+			s.jsonErrOf(w, err)
+			return
+		}
+	}
 	dest := filepath.Join(dir, designFile(name))
 	if err := writeFileAtomic(dest, out); err != nil {
 		s.jsonRefuse(w, refuse("hub.refuse.the-design-could-not-be-written", "why", err.Error()), nil)
@@ -252,6 +261,16 @@ func (s *Server) handleDesignSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := endJournal(dir, name); err != nil {
 		log.Printf("design save: %q saved, but its journal could not be ended: %v", name, err)
+	}
+	// Y1a: an explicit save keeps the design as a version, unnamed (dropped when every version is
+	// pinned: the save stands) or, from "Save this version", named and pinned
+	if named {
+		_, err = s.keepNamed(dir, name, out, r.URL.Query().Get("label"))
+	} else {
+		_, err = addVersion(dir, name, out, "save", "")
+	}
+	if err != nil && err != errAllPinned {
+		log.Printf("design save: %q saved, but no version of it was kept: %v", name, err)
 	}
 	// &unsaved=1: the editor was on the app's unsaved new design, which this save made an entry
 	if r.URL.Query().Get("unsaved") == "1" {

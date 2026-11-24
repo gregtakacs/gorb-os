@@ -16,6 +16,14 @@
 // store does not hold refused, a save / keep / clear ending a journal and moving jrev on,
 // forget removing it. opts.journal === false answers the routes as a host without them.
 //
+// Named versions (clock-yes-items-design §2, Y1a/Y1b) keep versions.go's rules: ten in total per
+// entry, pinned ones included; a save (/api/design/save) and a keep (fold) keep an unnamed one,
+// unless it repeats the newest version's design; &version=named&label= a named, pinned one,
+// refused before the save is written when every version is pinned; the oldest unpinned dropped
+// past ten; numbers never reused; forget what=all takes them, what=draft leaves them. The site
+// (opts.site) answers none of the version routes, as orb-os-net does not yet.
+//   hub.versions // Map app -> Map name -> {next, list: [{n, label, pinned, at, appVersion, by, sum, doc}]}
+//
 // opts.site: the site's half (orb-os-net site-journal) instead of the hub's, by its rules
 // (ruling 42: an editor there only uses the owner's library; a new asset is added on the Assets
 // page): no art bytes in a journal (an `upload` member is refused), every hash a journal names —
@@ -28,7 +36,7 @@
 const crypto = require('crypto');
 module.exports = function fakeHub(opts) {
   opts = opts || {};
-  const drafts = new Map(), themes = new Map(), journals = new Map(), calls = [], assets = new Map();
+  const drafts = new Map(), themes = new Map(), journals = new Map(), calls = [], assets = new Map(), versions = new Map();
   const res = (status, body) => ({ ok: status < 300, status, json: async () => JSON.parse(JSON.stringify(body)), arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer });
   const env = (data) => res(200, { ok: true, data });
   const no = (error) => res(400, { ok: false, error });
@@ -80,6 +88,29 @@ module.exports = function fakeHub(opts) {
     if (patch > 4 << 20) return [413, 'that journal is over the 4 MB of changes a journal may hold: save to the library'];
     return null;
   };
+  // versions.go's store, in short
+  const KEPT = 10;
+  const vsOf = (app, name) => { const m = of(versions, app); if (!m.has(name)) m.set(name, { next: 1, list: [] }); return m.get(name); };
+  const sumOf = (d) => { const c = Object.assign({}, d); delete c.made; delete c.saved; return sha(JSON.stringify(c, Object.keys(c).sort())); };
+  const cleanLabel = (raw) => String(raw || '').replace(/[^A-Za-z0-9._-]+/g, ' ').trim().slice(0, 60).trim();
+  const allPinned = (V) => V.list.filter((v) => v.pinned).length >= KEPT;
+  const PINNED = 'Every version is pinned: unpin one to keep more';
+  // keep doc as the entry's next version: null when none was made (a repeat, or every one pinned)
+  const addVersion = (app, name, doc, by, label) => {
+    const V = vsOf(app, name), sum = sumOf(doc);
+    if (label == null && V.list.length && V.list[0].sum === sum) return null;
+    while (V.list.length >= KEPT) {
+      const un = V.list.filter((v) => !v.pinned);
+      if (!un.length) return null;
+      const old = un.reduce((a, b) => (a.n < b.n ? a : b));
+      V.list.splice(V.list.indexOf(old), 1);
+    }
+    const n = V.next++;
+    const row = { n, label: label != null ? (cleanLabel(label) || 'Version ' + n) : '', pinned: label != null, at: ++hub.at, appVersion: doc.appVersion || '', by: label != null ? 'named' : by, sum, doc: JSON.parse(JSON.stringify(doc)) };
+    V.list.unshift(row);
+    return row;
+  };
+  const rowOut = (v) => { const o = Object.assign({}, v); delete o.doc; if (v.missing) o.missing = true; return o; };
   // a theme's name and design as the baker writes them: the header's name field (word 14,
   // 56 bytes) and the design the last three header words point at
   const readTheme = (b) => {
@@ -91,7 +122,7 @@ module.exports = function fakeHub(opts) {
     return { name, design, bytes: u.length };
   };
   const hub = {
-    drafts, themes, journals, calls, readTheme, sha, servedOf, assets, site: !!opts.site,
+    drafts, themes, journals, versions, calls, readTheme, sha, servedOf, assets, site: !!opts.site,
     journalStore: opts.journal !== false,   // false: a host with no journal routes (the site before its half)
     source: opts.source || { source: 'library', relation: 'same' },
     refuse: null,                       // a sentence: every save and keep answers with it
@@ -131,8 +162,11 @@ module.exports = function fakeHub(opts) {
           if (d.app && d.app !== app) return no('that design is the ' + d.app + ' app’s, not ' + app + '’s');
           const rv = u.searchParams.get('rev');
           if (rv !== null && (ds.has(name) || ts.has(name)) && +rv !== revOf(app, name)) return refuse(409, '“' + name + '” was saved elsewhere since this design was opened', { at: revOf(app, name), code: 'saved-elsewhere' });
+          const named = !hub.site && u.searchParams.get('version') === 'named';
+          if (named && allPinned(vsOf(app, name))) return refuse(400, PINNED, { code: 'hub.refuse.every-version-is-pinned' });
           d.saved = { name, at: ++hub.at, extra: (d.saved && d.saved.extra) || undefined };
           ds.set(name, d);
+          if (!hub.site) addVersion(app, name, d, 'save', named ? u.searchParams.get('label') || '' : null);
           end(app, name);
           if (u.searchParams.get('unsaved') === '1') end(app, '');
           return env({ name, rev: d.saved.at, docHash: sha(servedOf(app, name)) });
@@ -149,15 +183,57 @@ module.exports = function fakeHub(opts) {
           if (hub.refuse) return no(hub.refuse);
           const t = readTheme(o.body);
           ts.set(t.name, { design: t.design, stale: '', bytes: t.bytes, at: ++hub.at });
-          if (u.searchParams.get('fold') !== '0') { ds.delete(t.name); end(app, t.name); }
+          if (u.searchParams.get('fold') !== '0') { ds.delete(t.name); end(app, t.name); if (!hub.site && t.design) addVersion(app, t.name, t.design, 'send', null); }
           return env({ name: t.name, rev: revOf(app, t.name) });
         }
         case '/api/library/forget': {
           if (!ds.has(name) && !ts.has(name)) return no('no “' + name + '” in the ' + app + ' library on this hub');
           ds.delete(name);
-          if (u.searchParams.get('what') === 'all') ts.delete(name);
+          if (u.searchParams.get('what') === 'all') { ts.delete(name); of(versions, app).delete(name); }
           of(journals, app).delete(name);
           return env({ name });
+        }
+        case '/api/library/versions':
+        case '/api/library/version/save':
+        case '/api/library/version/get':
+        case '/api/library/version/label':
+        case '/api/library/version/put':
+        case '/api/library/version/delete': {
+          if (hub.site) return refuse(404, 'no route ' + u.pathname);
+          if (hub.versionsDown) return res(503, { ok: false, error: 'the hub is busy' });
+          if (!name) return no('a design needs a name');
+          const V = vsOf(app, name), op = u.pathname.split('/').pop();
+          if (op === 'versions') return env({ versions: V.list.map(rowOut).sort((a, b) => b.n - a.n), cap: KEPT });
+          if (op === 'save') {
+            const served = servedOf(app, name);
+            if (!ds.has(name) && !ts.has(name)) return no('no “' + name + '” in the ' + app + ' library on this hub');
+            if (served === null) return no('“' + name + '” has no design to keep as a version');
+            if (allPinned(V)) return refuse(400, PINNED, { code: 'hub.refuse.every-version-is-pinned' });
+            return env(rowOut(addVersion(app, name, JSON.parse(served), 'named', u.searchParams.get('label') || '')));
+          }
+          const raw = u.searchParams.get('n'), n = /^[1-9][0-9]*$/.test(raw || '') ? +raw : 0;
+          if (!n) return no('expected ?n=<version number>');
+          const v = V.list.find((x) => x.n === n);
+          if (!v) return no('there is no version ' + n + ' of “' + name + '”');
+          if (op === 'get') return v.missing ? no('version ' + n + ' is listed but its file is missing: delete it from the list') : res(200, v.doc);
+          if (op === 'delete') { V.list.splice(V.list.indexOf(v), 1); return env({ versions: V.list.map(rowOut), cap: KEPT }); }
+          if (op === 'put') {
+            let d; try { d = JSON.parse(o.body); } catch (e) { return no('that is not a design document'); }
+            if (!d || d.format !== 'wc-design') return no('that is not a design document');
+            if (d.app && d.app !== app) return no('that design is the ' + d.app + ' app’s, not ' + app + '’s');
+            Object.assign(v, { doc: d, at: ++hub.at, appVersion: d.appVersion || '', sum: sumOf(d), missing: false });
+            return env(rowOut(v));
+          }
+          const hasLabel = u.searchParams.has('label'), pin = u.searchParams.get('pinned');
+          if ((pin !== null && pin !== '0' && pin !== '1') || (!hasLabel && pin === null)) return no('expected &label=<name> or &pinned=1|0');
+          if (hasLabel) {
+            const l = cleanLabel(u.searchParams.get('label'));
+            if (!l) return no('a version\'s name needs at least one letter or number');
+            if (!v.label) v.pinned = true;
+            v.label = l;
+          }
+          if (pin !== null) v.pinned = pin === '1';
+          return env(rowOut(v));
         }
         case '/api/library/journal':
         case '/api/library/journal/put':

@@ -708,6 +708,106 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     global.sessionStorage = ssWas;
   }
 
+  // ---- Y5 (clock-yes-items-design §5): the palette rides in the envelope beside the design's
+  // own fields, through save and open; a host without one (an older editor) drops the key
+  {
+    delete global.GorbHost;
+    fh = fakeHub({ rest: (url, o) => hub(url, o) }); global.fetch = async (url, o) => fh.fetch(url, o);
+    location.pathname = ON_HUB; location.search = '';
+    const PAL = { on: true, slots: [{ name: 'Paper', hex: '#f3efe6', role: 'dial' }], links: { color: 0 } };
+    let held = null, got = [];
+    const p = mk({ palette: () => held, apply: (o) => { got.push(o.palette || null); p.set({ color: o.color, size: o.size }); return null; } });
+    ok(!('palette' in (await p.ses.doc(false))), 'a palette never used is not in the document');
+    held = PAL;
+    const dp = await p.ses.doc(true);
+    ok(JSON.stringify(dp.palette) === JSON.stringify(PAL) && dp.format === 'wc-design' && dp.color === 'red', 'the session writes the palette in the envelope, beside the design', JSON.stringify(dp.palette));
+    ok(await p.ses.saveDraft({ name: 'Pal', doc: dp }) && JSON.stringify(fh.drafts.get('tint').get('Pal').palette) === JSON.stringify(PAL), 'a save keeps it');
+    ok(await p.ses.openEntry('Pal') && JSON.stringify(got.pop()) === JSON.stringify(PAL), 'an open hands it back to the host');
+    const old = mk();
+    ok(await old.ses.openEntry('Pal') && !('palette' in (await old.ses.doc(true))), 'an editor that keeps no palette opens the design and drops the key: its colours keep their hexes');
+  }
+
+  // ---- Y1b: named versions (clock-yes-items-design §2) through the session, against fake-hub.js's
+  // copy of versions.go's rules: ten in total per entry, pinned ones included
+  {
+    delete global.GorbHost;
+    fh = fakeHub({ rest: (url, o) => hub(url, o) }); global.fetch = async (url, o) => fh.fetch(url, o);
+    location.pathname = ON_HUB; location.search = '';
+    const vdoc = (color, size) => ({ format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v1.3.0', color, size: size || 5, name: 'Sectional' });
+    const a = mk();
+    a.set({ name: 'Sectional' }); a.ses.track();
+    ok(a.ses.versionsHere(), 'on the hub an editor has versions');
+    ok((await a.ses.versions('Sectional')).versions.length === 0, 'an entry never saved has none');
+    ok(await a.ses.saveDraft({ name: 'Sectional', doc: vdoc('teal') }) && (await a.ses.versions('Sectional')).versions.length === 1, 'an explicit save keeps an unnamed version');
+    ok(await a.ses.saveVersion({ name: 'Sectional', doc: vdoc('rose') }, '  Rose / first  ') && said(a.state.status) === 'session.kept-label-as-a-version-of-name',
+      'Save this version saves and says what it kept', a.state.status);
+    let vs = (await a.ses.versions('Sectional')).versions;
+    ok(vs.length === 2 && vs[0].label === 'Rose first' && vs[0].pinned && vs[0].by === 'named' && fh.drafts.get('tint').get('Sectional').color === 'rose',
+      'as a named, pinned version, its label cleaned, the entry saved too', JSON.stringify(vs[0]));
+    ok(await a.ses.saveVersion({ name: 'Sectional', doc: vdoc('fern') }, '') && (await a.ses.versions('Sectional')).versions[0].label === 'Version 3', 'no label is Version n');
+    // open the unnamed first one: on screen, undoable, the version untouched
+    a.ses.track(); const undo0 = a.ses.undoStack.length;
+    vs = (await a.ses.versions('Sectional')).versions;
+    const first = vs.find((v) => v.n === 1), keep = JSON.stringify(fh.versions.get('tint').get('Sectional'));
+    ok(await a.ses.openVersion('Sectional', first) && a.state.color === 'teal' && said(a.state.status) === 'session.opened-label-undo-goes-back', 'a version opens', a.state.status);
+    a.ses.track();
+    ok(a.ses.undoStack.length === undo0 + 1 && JSON.stringify(fh.versions.get('tint').get('Sectional')) === keep, 'as one undo step, and nothing of the versions changed');
+    a.ses.undo(); a.ses.track();
+    ok(a.state.color !== 'teal', 'Undo goes back to what was there', a.state.color);
+    // rename, pin, unpin, save over, delete
+    ok(await a.ses.labelVersion('Sectional', first, { label: 'The start' }), 'rename');
+    vs = (await a.ses.versions('Sectional')).versions;
+    ok(vs.find((v) => v.n === 1).label === 'The start' && vs.find((v) => v.n === 1).pinned, 'naming an unnamed version pins it');
+    ok(await a.ses.labelVersion('Sectional', first, { pinned: false }) && !(await a.ses.versions('Sectional')).versions.find((v) => v.n === 1).pinned, 'unpin');
+    a.set({ color: 'ochre' }); a.ses.track();
+    ok(await a.ses.putVersion('Sectional', first) && fh.versions.get('tint').get('Sectional').list.find((v) => v.n === 1).doc.color === 'ochre', 'Save over writes what is on screen into the version');
+    ok(fh.versions.get('tint').get('Sectional').list.find((v) => v.n === 1).label === 'The start', 'and keeps its name');
+    ok(await a.ses.deleteVersion('Sectional', first) && !(await a.ses.versions('Sectional')).versions.some((v) => v.n === 1), 'delete');
+    // a version made by a newer schema is listed and refused on open, in words; the screen stays
+    const V = fh.versions.get('tint').get('Sectional');
+    V.list.unshift({ n: V.next++, label: 'From the future', pinned: true, at: ++fh.at, appVersion: 'v9.0.0', by: 'named', sum: 'x', doc: Object.assign(vdoc('violet'), { schema: 9, appVersion: 'v9.0.0' }) });
+    vs = (await a.ses.versions('Sectional')).versions;
+    ok(vs[0].label === 'From the future', 'a newer schema’s version is listed');
+    ok(!(await a.ses.openVersion('Sectional', vs[0])) && a.state.color === 'ochre' && said(a.state.status) === 'session.could-not-open-label-why' && /schema/.test(a.state.status),
+      'and refused on open in words, the design on screen kept', a.state.status);
+    // a version whose file went missing: listed, refused on open
+    V.list[0].missing = true;
+    ok(!(await a.ses.openVersion('Sectional', (await a.ses.versions('Sectional')).versions[0])) && said(a.state.status) === 'session.could-not-open-label-why', 'a missing file is refused on open', a.state.status);
+    V.list.shift();
+    // ten pinned: a plain save still saves, with no version, and says so; Save this version is refused, nothing saved
+    for (let i = 0; i < 12; i++) await a.ses.saveVersion({ name: 'Sectional', doc: vdoc('c' + i) }, 'p' + i);
+    vs = (await a.ses.versions('Sectional')).versions;
+    ok(vs.length === 10 && vs.every((v) => v.pinned) && a.ses.versionsFull({ versions: vs, cap: 10 }), 'ten pinned: the eleventh and twelfth named saves were refused', vs.length);
+    ok(said(a.state.status) === 'session.version-not-kept-why' && /Every version is pinned/.test(a.state.status), 'Save this version over ten pins is refused in those words', a.state.status);
+    ok(fh.drafts.get('tint').get('Sectional').color === 'c7', 'and the refused ones saved nothing (two pinned before, eight fitted)', fh.drafts.get('tint').get('Sectional').color);
+    ok(await a.ses.saveDraft({ name: 'Sectional', doc: vdoc('plain') }) && said(a.state.status) === 'session.line-every-version-is-pinned' && fh.drafts.get('tint').get('Sectional').color === 'plain',
+      'Save to library over ten pins saves, keeps no version, and says every version is pinned', a.state.status);
+    ok((await a.ses.versions('Sectional')).versions.length === 10, 'still ten');
+    // the store down: said, and the design stays on screen
+    fh.versionsDown = true;
+    const col = a.state.color;
+    let threw = null; try { await a.ses.versions('Sectional'); } catch (e) { threw = e; }
+    ok(threw && threw.status === 503, 'a list with the store down throws the hub’s answer', threw && threw.message);
+    ok(!(await a.ses.labelVersion('Sectional', vs[0], { pinned: false })) && said(a.state.status) === 'session.version-not-changed-why' && a.state.color === col, 'a change with the store down is said, the design kept', a.state.status);
+    fh.versionsDown = false;
+    // forget all takes them with the entry; Discard changes leaves them
+    await a.ses.forgetEntry('Sectional', 'draft');
+    ok(fh.versions.get('tint').has('Sectional'), 'Discard changes leaves the versions');
+    fh.drafts.get('tint').set('Sectional', Object.assign(vdoc('x'), { saved: { name: 'Sectional', at: ++fh.at } }));
+    await a.ses.forgetEntry('Sectional', 'all');
+    ok(!fh.versions.get('tint').has('Sectional'), 'forgetting the entry takes its versions');
+    // a site: no version route is asked, the panel says where its versions are; off the hub, none
+    global.GorbHost = { kind: 'web' }; location.pathname = '/v1.0.0/';
+    const w = mk(); fh.calls.length = 0;
+    ok(!w.ses.versionsHere() && (await w.ses.versions('Sectional')) === null && !(await w.ses.openVersion('Sectional', { n: 1 })) && !fh.calls.some((u) => /version/.test(u)),
+      'a site asks no version route', fh.calls.join());
+    ok(!(await w.ses.saveVersion({ name: 'Sectional', doc: vdoc('x') }, 'x')) && said(w.state.status) === 'session.versions-are-kept-on-the-hub', 'and Save this version there says why not', w.state.status);
+    delete global.GorbHost; location.pathname = '/';
+    const off = mk();
+    ok(!off.ses.versionsHere() && (await off.ses.versions('Sectional')) === null, 'off the hub there are none');
+    location.pathname = ON_HUB;
+  }
+
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL threw: ' + (e && e.stack || e)); process.exit(1); });

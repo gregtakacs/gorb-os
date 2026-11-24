@@ -173,6 +173,7 @@
   var NOTE_KIND = {};
   [['error', [
     'host.not-baked-bakewhy', 'host.the-title-bake-did-not-answer-in', 'studio.not-baked',
+    'session.version-not-kept-why', 'session.could-not-open-label-why', 'session.version-not-changed-why',
     'studio.not-baked-why', 'studio.not-sent', 'session.could-not-open-that-theme-why',
     'session.could-not-open-that-design-why', 'session.could-not-reopen-that-theme-why',
     'session.could-not-open-that-design-whyw', 'session.could-not-open-nm-why',
@@ -451,7 +452,8 @@
       })) : null);
   };
   /* the library's rows for StartFlow, from a session: o.version (the editor's), o.meta(entry),
-   * o.open(name), o.forget(name, what), o.armed (the name whose Delete was pressed once), o.arm(name) */
+   * o.open(name), o.forget(name, what), o.armed (the name whose Delete was pressed once), o.arm(name),
+   * o.armNote(name): optional, the versions the armed entry keeps (they are forgotten with it) */
   S.libraryRows = function (lib, o) {
     return list(lib).map(function (m) {
       var th = m.theme || {}, armed = o.armed === m.name, v = o.version || 'dev';
@@ -466,7 +468,8 @@
         meta: (o.meta ? o.meta(m) : '') + new Date(+m.at || 0).toLocaleDateString(),
         load: function () { o.open(m.name); }, loadTip: (m.state === 'changed' ? W('studio.open-it-with-its-unsent-changes') : W('studio.open-it-in-the-editor')),
         changed: m.state === 'changed', discard: function () { o.forget(m.name, 'draft'); },
-        delLabel: (armed ? W('studio.press-again') : W('studio.delete')), delTip: W('studio.take-it-out-of-the-hub-s-library'),
+        // Y1b: an entry with versions says, on the second press, that they go with it
+        delLabel: (armed ? (o.armNote && o.armNote(m.name) > 0 ? W('studio.press-again-n-versions-go-too', { n: o.armNote(m.name) }) : W('studio.press-again')) : W('studio.delete')), delTip: W('studio.take-it-out-of-the-hub-s-library'),
         del: function () { if (armed) { o.arm(null); o.forget(m.name, 'all'); } else o.arm(m.name); } };
     });
   };
@@ -1184,6 +1187,9 @@
   S.fieldKit = function (o) {
     o = o || {};
     var drafts = o.drafts || {}, refresh = o.refresh || function () {}, scopeOf = o.scope || function () { return ''; };
+    // Your colours (clock-yes-items-design §5): the host's palette, {on, slots, linked(addr),
+    // link(addr, i), unlink(addr), edit()}; off (or none) draws today's picker
+    var P = o.palette && o.palette.on ? o.palette : null;
     var inherit = o.inherit || [{ re: /^Default\b/, src: 'the defaults' }];
     var on = function (b) { return { cls: b ? 'on' : '', bg: b ? 'var(--prim)' : 'var(--raise)', bd: b ? 'var(--prim)' : 'var(--line-2)', fg: b ? 'var(--prim-fg)' : 'var(--fg)' }; };
     var mark = function (list, v) { return list.map(function (x) { return Object.assign({}, x, { sel: String(x.v) === String(v) }); }); };
@@ -1260,9 +1266,13 @@
     var hexRGB = function (v) { var n = parseInt(v.slice(1), 16); return (n >> 16) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255); };
     /* a colour: the preset's own, a palette (Classic, Vivid, or Any's picker), and a hex box
      * that keeps a half-typed draft per (scope, label). X: {none: offer None, noAuto: no Auto,
-     * preset: the value the design's preset gives this colour, offered first} */
-    var Co = function (label, value, onv, autoText, scope, X) {
+     * preset: the value the design's preset gives this colour, offered first, addr: the field's
+     * address (§5), which Your colours links by: picking a slot writes its hex and links the
+     * field; any other edit here unlinks it} */
+    var Co = function (label, value, onvRaw, autoText, scope, X) {
       X = X || {};
+      var addr = typeof X.addr === 'string' && X.addr ? X.addr : '', li = P && addr ? P.linked(addr) : -1;
+      var onv = function (v) { if (li >= 0) P.unlink(addr); onvRaw(v); };
       var key = (scope || scopeOf()) + ':' + (labelOf(label).key || labelOf(label).text), hex = value && /^#[0-9a-f]{6}$/i.test(value) ? value : null, dr = drafts[key];
       var pal = S.palette, ink = pal === 'any' ? [] : S.PALETTES[pal] || S.INKS, pre = X.preset && /^#[0-9a-f]{6}$/i.test(X.preset) ? X.preset : null;
       var same = function (a, b) { return !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase(); };
@@ -1277,7 +1287,13 @@
         cur: { label: W('studio.choose-a-colour'), text: value === 'none' ? '∅' : !hex ? 'A' : '', cls: 'st-sw-cur', bg: hex || 'var(--raise)', bd: 'var(--mut)' },
         opts: [].concat(X.none ? [{ label: W('studio.none'), text: '∅', bg: 'var(--raise)', bd: value === 'none' ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv('none'); } }] : [])
           .concat(X.noAuto ? [] : [{ label: autoText || W('studio.auto'), text: 'A', bg: 'var(--raise)', bd: !value || value === 'auto' ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv('auto'); } }])
-          .concat(ink.map(function (c) { return { label: c[1], text: '', bg: c[0], bd: same(c[0], value) ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv(c[0]); } }; })) });
+          .concat(ink.map(function (c) { return { label: c[1], text: '', bg: c[0], bd: same(c[0], value) ? 'var(--fg)' : 'var(--line-2)', pick: function () { onv(c[0]); } }; })),
+        addr: addr, lead: (X.none ? 1 : 0) + (X.noAuto ? 0 : 1),
+        yours: P && addr ? { edit: P.edit, follows: li >= 0 && P.slots[li] ? (P.slots[li].name || P.slots[li].hex) : '',
+          slots: P.slots.map(function (x, i) {
+            return { label: (i === li ? W('studio.name-this-follows-it', { name: x.name || x.hex }) : W('studio.name-pick-to-follow-it', { name: x.name || x.hex })), text: i === li ? '•' : '', cls: 'st-sw-yours', bg: x.hex,
+              bd: i === li ? 'var(--fg)' : 'var(--line-2)', pick: function () { delete drafts[key]; onvRaw(x.hex); P.link(addr, i); } };
+          }) } : null });
     };
     // a sample: `text` as it will read, style {color, background, fontFamily, fontSize, border}
     var Sa = function (label, text, style, note) { return mk({ label: label, isSample: true, value: text, style: style || {}, valText: note || '' }); };
@@ -1345,11 +1361,17 @@
             h('input', { type: 'text', value: f.hexText, onChange: f.onHex, onBlur: f.onHexBlur, placeholder: '#rrggbb', title: f.hexTitle, style: { flex: '1 1 80px', fontFamily: 'var(--mono)' } }),
             h('button', { className: 'ui-ghost st-pal-tog', onClick: function () { openS[1](!open); }, title: (open ? W('studio.close-the-palette') : W('studio.open-the-palette')) }, open ? '▴' : '▾')),
           open ? h('div', { className: 'st-pal-box' },
+            // Your colours on (§5): None and Auto stay first, then Your colours, then the palette
+            f.yours && f.lead ? h('div', { className: 'ui-chips', style: { alignItems: 'center' } }, list(f.opts).slice(0, f.lead).map(sw)) : null,
+            f.yours ? h('div', { className: 'st-yours' }, h('span', { className: 'ui-label' }, W('studio.your-colours')),
+              h('div', { className: 'ui-chips', style: { alignItems: 'center' } }, list(f.yours.slots).map(sw),
+                h('button', { className: 'ui-ghost st-sm', onClick: f.yours.edit }, W('studio.edit-your-colours')))) : null,
             h('div', { className: 'st-pal' }, list(f.palTabs).map(function (t, i) {
               return h('button', { key: i, className: t.on ? 'on' : '', onClick: t.pick, title: W('studio.show-the-label-colours-here-and-on', { label: t.label.toLowerCase() }) }, t.label);
             })),
-            h('div', { className: 'ui-chips', style: { alignItems: 'center' } }, list(f.opts).map(sw),
-              f.picker ? h('input', { type: 'color', value: f.value, onChange: f.on, title: W('studio.any-colour') }) : null)) : null)
+            h('div', { className: 'ui-chips', style: { alignItems: 'center' } }, list(f.opts).slice(f.yours ? f.lead : 0).map(sw),
+              f.picker ? h('input', { type: 'color', value: f.value, onChange: f.on, title: W('studio.any-colour') }) : null)) : null,
+          f.yours && f.yours.follows ? h('div', { className: 'st-follows' }, W('studio.follows-name', { name: f.yours.follows })) : null)
       : f.isColor ? h('div', { className: 'ui-chips', style: { alignItems: 'center' } }, list(f.opts).map(sw),
           h('input', { type: 'color', value: f.value, onChange: f.on, title: W('studio.custom-colour') }),
           h('input', { type: 'text', value: f.hexText, onChange: f.onHex, onBlur: f.onHexBlur, placeholder: '#rrggbb', title: f.hexTitle, style: { flex: '1 1 80px', fontFamily: 'var(--mono)' } }))

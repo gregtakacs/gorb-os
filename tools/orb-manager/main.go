@@ -1448,6 +1448,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.routesEditor(mux)
 	s.routesDesigns(mux)
 	s.routesLibraryEntries(mux)
+	s.routesVersions(mux)
 	// SA1 step 3: nothing here is behind a flag any more. The design site's import (H1), the
 	// link (H2), the inbox (H3) and Upload (H4) registered no routes, and the door that used
 	// to decide whether they did is gone with them: content comes in through the library's

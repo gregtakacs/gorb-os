@@ -319,6 +319,8 @@
     }));
   }
   function Right(c) {
+    // the host's palette (Your colours), read by the class's colour rows (its fieldKit)
+    if (ctl) ctl.palette = c.palette || null;
     var Rv = useCtl(c); R.useEffect(afterDraw); useStep(c, Rv);
     var F = ctl.studioVals(Rv).studioFields || { fields: [] };
     return h('div', { className: 'wc-right' },
@@ -349,6 +351,100 @@
           tiles(Rv.handOpts, 104)) : null,
         h(S.Fields, F)),
       Rv.hasDel ? h('div', { className: 'wc-ifoot' }, h('button', { className: 'ui-danger', onClick: Rv.delSel }, CW('clock.remove-dellabel', { dellabel: Rv.delLabel }))) : null);
+  }
+
+  /* ---- Your colours (clock-yes-items-design §5): every colour row the clock offers has an
+   * address over the host's snapshot, read and written here, so a slot's change reaches a field
+   * whose pane is closed. comp:<id>/<field> (a part's or a hand's own colour; outline, glow and
+   * scale/<field> inside it), dial/<field> (the design's), cfg/shColor (the shadows'). An address
+   * whose part is gone answers undefined, and its link is dropped. ---- */
+  var ART = ['wd', 'sf', 'mk', 'bg'];
+  var COMP_F = /^comp:([A-Za-z0-9_-]{1,32})\/(color|outline|glow|wbg|wink|accent|moonColor|moonColor2|moonBg|bg|discColor|textColor|scale\/(?:color|rim|color12|colorQ))$/;
+  var DIAL_F = /^dial\/(color|overlay|bezelInk|handLume|(?:wd|sf|mk|bg)(?:Key|FinishColor|FinishKey))$/;
+  var str = function (v) { return v == null ? '' : String(v); };
+  function colourAt(d, addr) {
+    var de = d && d.design, m = COMP_F.exec(String(addr || ''));
+    if (m) {
+      var c = de && list(de.comps).filter(function (q) { return String(q.id) === m[1]; })[0];
+      if (!c) return undefined;
+      if (m[2] === 'outline') return c.outline ? str(c.outline.color) : undefined;
+      if (m[2] === 'glow') return c.glow ? str(c.glow.color) : 'none';
+      if (m[2].indexOf('scale/') === 0) return c.scale ? str(c.scale[m[2].slice(6)]) : undefined;
+      return str(c[m[2]]);
+    }
+    m = DIAL_F.exec(String(addr || ''));
+    if (m) return !de ? undefined : m[1] === 'overlay' ? E().overlayOf(de) : str(de[m[1]]);
+    if (addr === 'cfg/shColor') return d ? str((d.cfg || {}).shColor) : undefined;
+    return undefined;
+  }
+  function setColour(d, addr, hex) {
+    if (colourAt(d, addr) === undefined || !/^#[0-9a-f]{6}$/i.test(String(hex || ''))) return d;
+    var n = JSON.parse(JSON.stringify(d)), m = COMP_F.exec(addr);
+    if (m) {
+      var c = n.design.comps.filter(function (q) { return String(q.id) === m[1]; })[0];
+      if (m[2] === 'outline') c.outline = Object.assign({}, c.outline, { color: hex });
+      else if (m[2] === 'glow') c.glow = Object.assign({ color: hex, blur: 3 }, c.glow || {}, { color: hex });
+      else if (m[2].indexOf('scale/') === 0) c.scale[m[2].slice(6)] = hex;
+      else c[m[2]] = hex;
+      return n;
+    }
+    m = DIAL_F.exec(addr);
+    if (m) { n.design[m[1]] = hex; return n; }
+    n.cfg = Object.assign({}, n.cfg, { shColor: hex });
+    return n;
+  }
+  /* the six roles (owner, 2026-11-22; Zion may rename them in the words), over every colour
+   * address but the pictures' see-through and key colours: those say which pixels of a picture go
+   * clear, not how anything is coloured, so recolouring never touches them */
+  var ROLE_NAMES = function () {
+    return [['dial', CW('clock.role-dial')], ['print', CW('clock.role-print')], ['hands', CW('clock.role-hands')],
+      ['accent', CW('clock.role-accent')], ['lume', CW('clock.role-lume')], ['case', CW('clock.role-case')]];
+  };
+  var SCALE_F = [['color', 'print', 'clock.colour'], ['rim', 'print', 'clock.plot-rim'], ['color12', 'print', 'clock.12-colour'], ['colorQ', 'print', 'clock.quarters-colour']];
+  function colourRoles(d) {
+    var de = (d && d.design) || {}, comps = list(de.comps), out = [];
+    var name = function (c) { try { return root.OrbStack && root.OrbStack.partName ? root.OrbStack.partName(c, comps, E()) : String(c.name || c.type); } catch (e) { return String(c.name || c.type); } };
+    var add = function (addr, role, label) { out.push({ addr: addr, role: role, label: label }); };
+    comps.forEach(function (c) {
+      var at = 'comp:' + c.id + '/', nm = name(c), lab = function (k) { return CW('clock.part-field', { part: nm, field: CW(k) }); };
+      if (c.type === 'hand') {
+        add(at + 'color', c.shows === 'second' ? 'accent' : 'hands', lab('clock.colour'));
+        if (c.outline) add(at + 'outline', 'hands', lab('clock.outline-colour'));
+        if (c.scale && c.scale.style && c.scale.style !== 'none') SCALE_F.forEach(function (f) {
+          var plots = /^(plots|framed|noir)$/.test(c.scale.style);
+          if (f[0] === 'rim' && !plots) return;
+          add(at + 'scale/' + f[0], f[0] === 'color' && plots ? 'lume' : f[1], CW('clock.part-field', { part: nm, field: CW('clock.scale') + ' · ' + CW(f[2]) }));
+        });
+        return;
+      }
+      if (c.type === 'index') add(at + 'color', 'accent', lab('clock.colour'));
+      else if (c.type === 'subdial') add(at + 'color', 'dial', lab('clock.colour'));
+      else if (c.type === 'wheel') { add(at + 'wbg', 'dial', lab('clock.disc-colour')); add(at + 'wink', 'print', lab('clock.figures')); add(at + 'accent', 'accent', lab('clock.accent')); }
+      else if (c.type === 'moon') { var neon = c.style === 'neon'; add(at + 'moonColor', neon ? 'lume' : 'print', lab(neon ? 'clock.glow-colour' : 'clock.moon-colour')); add(at + 'moonColor2', neon ? 'lume' : 'print', lab(neon ? 'clock.fade-colour' : 'clock.ring-colour')); add(at + 'moonBg', 'dial', lab('clock.background')); }
+      else if (c.type === 'window') { add(at + 'discColor', 'dial', lab('clock.background')); add(at + 'textColor', 'print', lab('clock.text-colour')); add(at + 'glow', 'lume', lab('clock.glow')); }
+      else if (c.type === 'flare') { add(at + 'color', 'print', lab('clock.colour')); add(at + 'bg', 'accent', lab(c.icon === 'arctext' ? 'clock.band' : 'clock.background')); if (c.icon === 'datetext') add(at + 'glow', 'lume', lab('clock.glow')); }
+    });
+    var dl = CW('layer.dial');
+    add('dial/color', 'dial', CW('clock.part-field', { part: dl, field: CW('clock.colour') }));
+    ART.forEach(function (p) { if (de[p + 'FinishBlend'] && de[p + 'FinishBlend'] !== 'off') add('dial/' + p + 'FinishColor', 'dial', CW('clock.part-field', { part: dl, field: CW('clock.blend-colour') })); });
+    add('dial/overlay', 'accent', CW('clock.the-os-s-overlay'));
+    if (de.bezelInk != null || (d && E().BEZEL && E().BEZEL[d.caseStyle]) || (d && d.caseStyle === 'insert')) add('dial/bezelInk', 'case', CW('clock.insert-colour'));
+    add('dial/handLume', 'lume', CW('clock.part-field', { part: CW('clock.hand-set'), field: CW('clock.lume') }));
+    add('cfg/shColor', 'hands', CW('clock.shadow-colour'));
+    return out;
+  }
+  // the seed (§5): the dial colour, the print colour, the hand colour, the accent, the lume
+  function paletteSeed(d) {
+    var Ee = E(), de = (d && d.design) || {}, hex = function (v) { return /^#[0-9a-f]{6}$/i.test(String(v || '')) ? String(v) : null; };
+    // a colour the design does not set is seeded from the engine's own dial colours (its data)
+    var DC = Ee.DIAL_COLORS, dc = function (k) { return DC[k][0]; };
+    var dial = hex(de.color) || (DC[de.color] ? dc(de.color) : dc('cream'));
+    var hands = list(de.comps).filter(function (c) { return c.type === 'hand'; });
+    var print = null, hand = null;
+    hands.forEach(function (c) { if (!print && c.scale) print = hex(c.scale.color); if (!hand && c.shows !== 'second') hand = hex(c.color); });
+    return [{ name: CW('clock.role-dial'), hex: dial, role: 'dial' }, { name: CW('clock.role-print'), hex: print || dc('black'), role: 'print' },
+      { name: CW('clock.role-hands'), hex: hand || dc('charcoal'), role: 'hands' }, { name: CW('clock.role-accent'), hex: Ee.overlayOf(de), role: 'accent' },
+      { name: CW('clock.role-lume'), hex: hex(de.handLume) || dc('mint'), role: 'lume' }];
   }
 
   /* ---- what the host asks of the clock ---- */
@@ -444,6 +540,8 @@
       } finally { clearInterval(pump); }
     },
     // the fit: the clock's own rows and its pace model (_devPace), not the host's sampling
+    // Your colours (§5): the addresses' reads and writes, the six roles, the seed
+    colourAt: colourAt, setColour: setColour, colourRoles: colourRoles, get colourRoleNames() { return ROLE_NAMES(); }, paletteSeed: paletteSeed,
     fit: function () {
       if (!ctl || !ctl.ready) return { rows: 0, cap: 0 };
       // the composer's own verdict's inputs (its Render badge): the rows against the dial's cap,

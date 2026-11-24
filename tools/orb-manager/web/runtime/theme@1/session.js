@@ -50,6 +50,7 @@
  *                                  // editor.json's in __ORB_APP.schema and the session
  *                                  // refuses to start if the two differ — and its steps {n: fn}
  *     content(withArt),            // async: the design's own fields, merged into the envelope
+ *     palette(),                   // optional: the envelope's palette (Your colours), or null
  *     apply(doc, from),            // put a checked design into the editor: null, or why not
  *     download(blob, name),        // optional: the page's download (default OrbTheme.download)
  *     bake(),                      // optional, async: the open design baked to .orbtheme bytes, or
@@ -369,6 +370,15 @@
       return Array.from(fresh, function (kv) { return [kv[0], kv[1]]; });
     };
 
+    /* the design's own fields, and beside them the envelope's palette (clock-yes-items-design §5:
+     * Your colours, the host's when it keeps one, host.palette()): editor data that no bake reads,
+     * so a document without one is exactly what it was, and an older editor drops the key */
+    var contentOf = async function (withArt) {
+      var c = await host.content(withArt), pal = typeof host.palette === 'function' ? host.palette() : null;
+      if (!pal) return c;
+      var o = Object.assign({}, c); o.palette = pal; return o;
+    };
+
     /* ---- history. A snapshot is the named keys' values by reference: an editor that
      * replaces the value an edit touches makes a snapshot free and a changed key one !==. */
     api.snapOf = function (st) { var o = {}; keys().forEach(function (k) { o[k] = st[k]; }); return o; };
@@ -438,7 +448,7 @@
       var m = /^\/editor\/hub\/([a-z0-9_-]{1,32})\//i.exec(String((root.location && root.location.pathname) || ''));
       return m ? { ip: null, slug: m[1] } : null;
     };
-    var saveDraft = async function (name, doc, extra, asNew) {
+    var saveDraft = async function (name, doc, extra, asNew, ver) {
       var flags = OrbTheme.hostInfo();
       var body = Object.assign({}, doc, { saved: { extra: extra || {} } });
       var fresh = [];
@@ -451,6 +461,8 @@
       var keeps = jn && !jn.dead && jallowed && jstore === 'yes', saveAs = asNew || (flags.designIds && (!api.opened || !api.opened.id));
       if (keeps && jn.name === name && jn.rev && !saveAs) u += '&rev=' + jn.rev;
       if (keeps && !jn.name) u += '&unsaved=1';
+      // Y1b: "Save this version" is this save, kept as a named, pinned version as well
+      if (ver) u += '&version=named&label=' + encodeURIComponent(ver.label || '');
       var data = await hubJson(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       // the site answers a renamed Save as a Save As: from now on this is that design
       if (flags.designIds && data && typeof data.design === 'string' && data.design) api.opened = { id: data.design, name: name };
@@ -622,7 +634,7 @@
     // quiet (Send to orb's first step): no line unless it fails, so the send's own lines stand
     // asNew: always a new design, whatever this session was opened from (Save As, and a renamed
     // Save under a host that saves by id — the site makes the new design and answers its id)
-    var saveEntry = async function (entry, quiet, asNew) {
+    var saveEntry = async function (entry, quiet, asNew, ver) {
       if (!api.hubOrb()) { if (!quiet) say(W('session.not-saved-offhub', { offhub: offHub })); return false; }
       var bad = api.checkName(entry.name);
       if (bad === NAME_CHARS && api.libraryEntry(entry.name) && !quiet) {
@@ -640,8 +652,9 @@
       }
       if (bad) { if (!quiet) say(W('session.not-saved-bad', { bad: bad })); return false; }
       var saved, wasSlot = !!jn && !jn.dead && !jn.name;
-      try { saved = await saveDraft(entry.name, entry.doc, extrasOf(entry), asNew); }
+      try { saved = await saveDraft(entry.name, entry.doc, extrasOf(entry), asNew, ver); }
       catch (e) {
+        if (ver) { say(W('session.version-not-kept-why', { why: err(e) })); return false; }
         if (e && e.status === 409 && e.refusal && Object.prototype.hasOwnProperty.call(e.refusal, 'at')) {
           say(W('session.not-saved-name-was-saved-elsewhere', { name: entry.name }));
           return false;
@@ -656,13 +669,87 @@
       }
       await api.libraryRefresh();
       await jSaved(entry.name, saved, wasSlot);
+      api.versionsRev++;
       if (quiet) return true;
+      var vs = await versionsQuiet(entry.name);
+      if (ver) {
+        var top = vs && vs.versions && vs.versions[0];
+        say(W('session.kept-label-as-a-version-of-name', { label: top ? top.label : '', name: entry.name }));
+        return true;
+      }
       var e = api.libraryEntry(entry.name);
-      say(e && e.state === 'changed' ? W('session.saved-as-unsent-changes', { name: entry.name }) : W('session.saved-as-a-draft', { name: entry.name }));
+      var line = e && e.state === 'changed' ? W('session.saved-as-unsent-changes', { name: entry.name }) : W('session.saved-as-a-draft', { name: entry.name });
+      say(vs && versionsFull(vs) ? W('session.line-every-version-is-pinned', { line: line }) : line);
       return true;
     };
     api.saveDraft = function (entry, quiet) { return saveEntry(entry, quiet, false); };
     api.saveAs = function (entry, quiet) { return saveEntry(entry, quiet, true); };
+
+    /* ---- named versions (clock-yes-items-design §2, Y1b): an entry keeps at most ten versions in
+     * all, pinned ones included, on the hub (versions.go). An explicit save or a send keeps an
+     * unnamed one; Save this version (an explicit save: the journal is cleared) a named, pinned
+     * one. Opening a version puts it on screen as one undo step, and so one journal step, never
+     * writing the version; Save over writes the version from what is on screen. A site answers no
+     * version route yet (its panel says where its versions are kept), and off the hub there are
+     * none. api.versionsRev moves on whenever versions may have changed, for a panel to refetch. */
+    api.versionsRev = 0;
+    api.versionsHere = function () { return !!api.hubOrb() && OrbTheme.hostInfo().kind !== 'web'; };
+    var vUrl = function (op, nm, q) {
+      return OrbTheme.hostUrl(op ? '/library/version/' + op : '/library/versions') + app() + '&name=' + encodeURIComponent(nm) + (q || '');
+    };
+    var versionsFull = function (vs) { return vs.versions.length >= vs.cap && vs.versions.every(function (v) { return v.pinned; }); };
+    var versionsQuiet = async function (nm) { if (!api.versionsHere()) return null; try { return await api.versions(nm); } catch (e) { return null; } };
+    // {versions: [{n, label, pinned, at, appVersion, by, missing}], cap}, newest first; null off the hub
+    api.versions = async function (nm) {
+      if (!api.versionsHere()) return null;
+      var v = await hubJson(vUrl('', nm));
+      return { versions: Array.isArray(v && v.versions) ? v.versions : [], cap: v && v.cap > 0 ? v.cap : 10 };
+    };
+    api.versionsFull = versionsFull;
+    api.saveVersion = function (entry, label) {
+      if (!api.versionsHere()) { say(W('session.versions-are-kept-on-the-hub')); return Promise.resolve(false); }
+      return saveEntry(entry, false, false, { label: String(label || '').trim() });
+    };
+    var labelOf = function (v) { return v.label || W('session.version-n', { n: v.n }); };
+    api.versionLabel = labelOf;
+    // what is on screen becomes version v (a row of api.versions): one undo step, one journal step
+    api.openVersion = async function (nm, v) {
+      if (!api.versionsHere()) { say(W('session.versions-are-kept-on-the-hub')); return false; }
+      var o = null;
+      try {
+        var r = await fetch(vUrl('get', nm, '&n=' + v.n));
+        try { o = await r.json(); } catch (e) { o = null; }
+        if (!r.ok || !o || o.ok === false) throw new Error(kitSaid(o) || (o && o.error) || W('session.the-hub-answered-status-2', { status: r.status }));
+      } catch (e) { say(W('session.could-not-open-label-why', { label: labelOf(v), why: err(e) })); return false; }
+      // a step of its own, never merged into an edit's burst: in the undo history, and in the
+      // journal, whose edit still settling is settled first
+      if (jn && !jn.dead && jn.pend && jn.pend.length) { clearTimeout(jn.settleT); await jSettle(jn); }
+      api.snapAt = 0;
+      var why = api.apply(o, W('session.a-version'));
+      if (why) { say(W('session.could-not-open-label-why', { label: labelOf(v), why: why })); return false; }
+      if (!api.lastMade) say(W('session.opened-label-undo-goes-back', { label: labelOf(v) }));
+      api.sayOpened(W('session.quoted-label', { label: labelOf(v) }));
+      return true;
+    };
+    var versionPost = async function (op, nm, q, body, done) {
+      if (!api.versionsHere()) { say(W('session.versions-are-kept-on-the-hub')); return false; }
+      try { await hubJson(vUrl(op, nm, q), body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body } : { method: 'POST' }); }
+      catch (e) { say(W('session.version-not-changed-why', { why: err(e) })); return false; }
+      api.versionsRev++;
+      if (done) say(done);
+      return true;
+    };
+    // rename (naming an unnamed version pins it), pin or unpin: o {label} and/or {pinned}
+    api.labelVersion = function (nm, v, o) {
+      var q = '&n=' + v.n + (o && typeof o.label === 'string' ? '&label=' + encodeURIComponent(o.label) : '') + (o && typeof o.pinned === 'boolean' ? '&pinned=' + (o.pinned ? 1 : 0) : '');
+      var done = o && typeof o.label === 'string' ? W('session.renamed-the-version') : o && o.pinned ? W('session.pinned-label', { label: labelOf(v) }) : W('session.unpinned-label', { label: labelOf(v) });
+      return versionPost('label', nm, q, null, done);
+    };
+    // Save over: the version's design becomes what is on screen, its number, name and pin kept
+    api.putVersion = async function (nm, v) {
+      return versionPost('put', nm, '&n=' + v.n, JSON.stringify(await api.doc(true)), W('session.saved-over-label', { label: labelOf(v) }));
+    };
+    api.deleteVersion = function (nm, v) { return versionPost('delete', nm, '&n=' + v.n, null, W('session.deleted-label', { label: labelOf(v) })); };
     // an entry's newest design (its draft, else its theme's), or its theme's with from='theme'
     var designOf = async function (nm, from) {
       var u = OrbTheme.hostUrl('/library/design') + app() + '&name=' + encodeURIComponent(nm) + (from ? '&from=' + from : '') + (OrbTheme.hostInfo().assets ? '&refs=1' : '');
@@ -919,7 +1006,7 @@
     };
     // what is on screen, as a journal document: {doc, text, hash}
     var capture = async function () {
-      var doc = await unart(jclone(await host.content(true)) || {});
+      var doc = await unart(jclone(await contentOf(true)) || {});
       var text = canon(doc);
       return { doc: doc, text: text, hash: await hashText(text) };
     };
@@ -1672,7 +1759,7 @@
      * document on its own. The OS keeps the bytes and never reads past the envelope. */
     api.doc = async function (withArt) {
       return Object.assign({ format: 'wc-design', schema: host.schema(), app: api.slug(), appVersion: api.version(), made: new Date().toISOString() },
-        await host.content(withArt));
+        await contentOf(withArt));
     };
     // an older schema walked forward one pure step at a time; {doc: null, why} when a step is missing
     api.migrate = function (o) {

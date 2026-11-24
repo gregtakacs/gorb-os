@@ -611,6 +611,14 @@ func (s *Server) routesEditorListener(mux *http.ServeMux) {
 	mux.Handle("/api/library/journal", editorMethod(http.MethodGet, s.editorScopeApp(s.handleJournalGet)))
 	mux.Handle("/api/library/journal/put", editorMethod(http.MethodPost, s.editorScopeApp(s.handleJournalPut)))
 	mux.Handle("/api/library/journal/clear", editorMethod(http.MethodPost, s.editorScopeApp(s.handleJournalClear)))
+	// Y1a: the versions of the editor's own app's entries (versions.go); Save over's body is a
+	// design document, so it is scoped the way a save is, by ?app= and by its envelope's app
+	mux.Handle("/api/library/versions", editorMethod(http.MethodGet, s.editorScopeApp(s.handleVersions)))
+	mux.Handle("/api/library/version/save", editorMethod(http.MethodPost, s.editorScopeApp(s.handleVersionSave)))
+	mux.Handle("/api/library/version/get", editorMethod(http.MethodGet, s.editorScopeApp(s.handleVersionGet)))
+	mux.Handle("/api/library/version/label", editorMethod(http.MethodPost, s.editorScopeApp(s.handleVersionLabel)))
+	mux.Handle("/api/library/version/put", editorMethod(http.MethodPost, s.editorScopeDesignSave(s.handleVersionPut)))
+	mux.Handle("/api/library/version/delete", editorMethod(http.MethodPost, s.editorScopeApp(s.handleVersionDelete)))
 	mux.Handle("/api/theme/design", editorMethod(http.MethodGet, s.editorScopeDesignAnswer(s.handleThemeDesign)))
 	mux.Handle("/api/theme/stem", editorMethod(http.MethodGet, s.editorScopeSlugDefault(s.handleThemeStem)))
 	mux.Handle("/api/editor/source", editorMethod(http.MethodGet, s.editorScopeSlug(s.handleEditorSource)))

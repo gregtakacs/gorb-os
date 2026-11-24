@@ -175,6 +175,277 @@
     return v;
   };
 
+  /* ---- Your colours (clock-yes-items-design §5, item 24): up to five named colours a design may
+   * carry, off by default. Every colour field still holds a plain hex: a field picked from a slot
+   * is linked to it, and a slot's change writes its new hex into every linked field, editor-side,
+   * through the app's own colourAt / setColour (A.colourAt(d, addr), A.setColour(d, addr, hex);
+   * a host-drawn app's addresses are the paths it hands c.upd, read and written here). The palette
+   * is the envelope's, kept beside the app's design in the history (keys d and pal), never inside
+   * it. Recolour the design is a deliberate act in the sheet alone (H.recolourPlan). ---- */
+  H.PAL_MAX = 5;
+  var HEXRE = /^#[0-9a-f]{6}$/i;
+  var sameHex = function (a, b) { return typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(); };
+  H.palBlank = function () { return { on: false, slots: [], links: {} }; };
+  // a field's colour through the app (undefined: the address resolves to nothing, a part deleted)
+  H.colourAt = function (A, d, addr) {
+    if (A.colourAt) return A.colourAt(d, addr);
+    var v = getIn(d, addr);
+    return typeof v === 'string' ? v : v == null ? (addr.indexOf('.') > 0 && getIn(d, addr.slice(0, addr.lastIndexOf('.'))) != null ? '' : undefined) : undefined;
+  };
+  H.setColour = function (A, d, addr, hex) { return A.setColour ? A.setColour(d, addr, hex) : setIn(d, addr, hex); };
+  /* a palette as the document may hold it, made safe: the first five slots with a hex (a name of
+   * at most 24 characters, a role the app knows or none), links to a slot that is there and to an
+   * address that still resolves; off, it holds no links */
+  H.palCanon = function (p, A, d, roles) {
+    var out = H.palBlank();
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return out;
+    var keep = [], map = {};
+    list(p.slots).slice(0, H.PAL_MAX).forEach(function (x, i) {
+      if (!x || typeof x !== 'object' || !HEXRE.test(String(x.hex || ''))) return;
+      map[i] = keep.length;
+      keep.push({ name: typeof x.name === 'string' ? x.name.slice(0, 24) : '', hex: x.hex.toLowerCase(), role: typeof x.role === 'string' && (!roles || roles.indexOf(x.role) >= 0) ? x.role : '' });
+    });
+    out.slots = keep; out.on = p.on === true;
+    if (out.on && p.links && typeof p.links === 'object' && !Array.isArray(p.links)) Object.keys(p.links).forEach(function (a) {
+      var i = p.links[a];
+      if (typeof i !== 'number' || !(i in map) || a.length > 200) return;
+      if (d && H.colourAt(A, d, a) === undefined) return;
+      out.links[a] = map[i];
+    });
+    return out;
+  };
+  // what the envelope carries: nothing while the feature was never used
+  H.palOut = function (p) { return p && (p.on || p.slots.length) ? { on: !!p.on, slots: p.slots.map(function (x) { return { name: x.name, hex: x.hex, role: x.role || '' }; }), links: p.on ? Object.assign({}, p.links) : {} } : null; };
+  // the links whose field no longer holds its slot's colour (edited another way, a Reset, a part
+  // deleted): dropped. Answers the same object when nothing changed
+  H.palReconcile = function (p, A, d) {
+    if (!p || !p.on) return p;
+    var n = null;
+    Object.keys(p.links).forEach(function (a) {
+      var sl = p.slots[p.links[a]], v = H.colourAt(A, d, a);
+      if (sl && v !== undefined && sameHex(v, sl.hex)) return;
+      n = n || Object.assign({}, p.links); delete n[a];
+    });
+    return n ? Object.assign({}, p, { links: n }) : p;
+  };
+  // a slot's new colour: the slot, and every field linked to it, in one design
+  H.palSetSlot = function (A, d, p, i, patch) {
+    var slots = p.slots.map(function (x, j) { return j === i ? Object.assign({}, x, patch) : x; }), nd = d;
+    if (patch.hex && HEXRE.test(patch.hex)) Object.keys(p.links).forEach(function (a) { if (p.links[a] === i) nd = H.setColour(A, nd, a, patch.hex.toLowerCase()); });
+    return { d: nd, pal: Object.assign({}, p, { slots: slots }) };
+  };
+  // a slot taken away: its links go, the later slots' move down one; the fields keep their hexes
+  H.palDropSlot = function (p, i) {
+    var links = {};
+    Object.keys(p.links).forEach(function (a) { var j = p.links[a]; if (j !== i) links[a] = j > i ? j - 1 : j; });
+    return Object.assign({}, p, { slots: p.slots.filter(function (x, j) { return j !== i; }), links: links });
+  };
+  // switching on seeds the slots once (A.paletteSeed) and links nothing; off drops every link
+  H.palSwitch = function (A, d, p, on) {
+    if (!on) return Object.assign({}, p, { on: false, links: {} });
+    var slots = p.slots.length ? p.slots : list(A.paletteSeed ? A.paletteSeed(d) : []).filter(function (x) { return x && HEXRE.test(String(x.hex || '')); }).slice(0, H.PAL_MAX)
+      .map(function (x) { return { name: String(x.name || '').slice(0, 24), hex: x.hex.toLowerCase(), role: x.role || '' }; });
+    return { on: true, slots: slots, links: {} };
+  };
+  /* Recolour (§5): every field of a role a slot names, grouped by role, with its colour now and the
+   * slot's; ticked at first unless it is "set on its own" (a hex apart from its role's most common
+   * one) or already following that slot or already that colour. A field set to None is left out:
+   * nothing is drawn there to colour. Answers [{role, label, slot, rows: [{addr, label, from, to,
+   * tick, why}]}] */
+  H.recolourPlan = function (A, d, p) {
+    if (!A.colourRoles) return [];
+    var roles = list(A.colourRoles(d)), names = {};
+    list(A.colourRoleNames).forEach(function (r) { names[r[0]] = r[1]; });
+    var groups = [];
+    p.slots.forEach(function (sl, si) {
+      if (!sl.role || groups.some(function (g) { return g.role === sl.role; })) return;   // the first slot naming a role colours it
+      var rows = [], count = {};
+      roles.filter(function (r) { return r.role === sl.role; }).forEach(function (r) {
+        var v = H.colourAt(A, d, r.addr);
+        if (v === undefined || v === 'none') return;
+        if (HEXRE.test(v)) count[v.toLowerCase()] = (count[v.toLowerCase()] || 0) + 1;
+        rows.push({ addr: r.addr, label: r.label, from: v });
+      });
+      var mode = null; Object.keys(count).forEach(function (k) { if (mode == null || count[k] > count[mode]) mode = k; });
+      rows.forEach(function (r) {
+        r.to = sl.hex;
+        r.why = p.links[r.addr] === si ? 'following' : sameHex(r.from, sl.hex) ? 'same' : HEXRE.test(r.from) && mode && !sameHex(r.from, mode) ? 'own' : '';
+        r.tick = r.why === '';
+      });
+      if (rows.length) groups.push({ role: sl.role, label: names[sl.role] || sl.role, slot: si, rows: rows });
+    });
+    return groups;
+  };
+  // the ticked rows applied: one design and the palette with each changed field linked
+  H.recolourApply = function (A, d, p, groups) {
+    var nd = d, links = Object.assign({}, p.links);
+    groups.forEach(function (g) { g.rows.forEach(function (r) { if (!r.tick) return; nd = H.setColour(A, nd, r.addr, r.to); links[r.addr] = g.slot; }); });
+    return { d: nd, pal: Object.assign({}, p, { links: links }) };
+  };
+
+  // a picture of a design on a canvas, for the recolour's before and after
+  function Pic(p) {
+    var ref = R.useRef(null), A = p.A;
+    R.useEffect(function () {
+      var c = ref.current, live = true;
+      if (!c || !A.picture) return undefined;
+      Promise.resolve(A.picture(p.d, 192)).then(function (im) {
+        if (!live || !im || !c.getContext) return;
+        var x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+      }, function () { /* the picture stays dark */ });
+      return function () { live = false; };
+    }, [p.k]);
+    return h('figure', { className: 'hs-pic' }, h('canvas', { ref: ref, width: 192, height: 192, 'aria-label': p.label }), h('figcaption', null, p.label));
+  }
+
+  /* the sheet: the switch, the slots (name, colour, role), and Recolour with its preview */
+  function YourColours(p) {
+    // the plan under review is the editor's state (p.plan, p.setPlan): a redraw keeps it
+    var A = p.A, pal = p.pal, plan = p.plan, setPlan = p.setPlan;
+    var roles = list(A.colourRoleNames);
+    var sw = function (hex, t) { return h('i', { className: 'hs-csw', style: { background: HEXRE.test(hex || '') ? hex : 'var(--raise)' }, title: t || hex || '' }, HEXRE.test(hex || '') ? '' : 'A'); };
+    if (plan) {
+      var n = 0; plan.forEach(function (g) { g.rows.forEach(function (r) { if (r.tick) n++; }); });
+      var after = H.recolourApply(A, p.d, pal, plan).d;
+      var tick = function (gi, ri) { setPlan(plan.map(function (g, i) { return i !== gi ? g : Object.assign({}, g, { rows: g.rows.map(function (r, j) { return (ri == null ? r.why !== 'following' && r.why !== 'same' : j === ri) ? Object.assign({}, r, { tick: ri == null ? !g.rows.some(function (x) { return x.tick; }) : !r.tick }) : r; }) }); })); };
+      return h('div', { className: 'st-modal', onClick: function () { setPlan(null); } },
+        h('div', { className: 'hs-rec', role: 'dialog', 'aria-modal': 'true', 'aria-label': W('host.recolour-the-design'), onClick: function (e) { e.stopPropagation(); } },
+          h('div', { className: 'st-mtitle' }, W('host.recolour-the-design')),
+          h('p', { className: 'hs-vwhy' }, W('host.recolour-why')),
+          h('div', { className: 'hs-pics' }, h(Pic, { A: A, d: p.d, k: keyOf(p.d), label: W('host.now') }), h(Pic, { A: A, d: after, k: keyOf(after), label: W('host.recoloured') })),
+          plan.length ? h('div', { className: 'hs-rgroups' }, plan.map(function (g, gi) {
+            var on = g.rows.some(function (r) { return r.tick; });
+            return h('fieldset', { key: g.role, className: 'hs-rgroup' },
+              h('legend', null, h('label', null, h('input', { type: 'checkbox', checked: on, onChange: function () { tick(gi, null); } }), ' ', g.label, ' ', sw(pal.slots[g.slot].hex, pal.slots[g.slot].name))),
+              g.rows.map(function (r, ri) {
+                return h('label', { key: r.addr, className: 'hs-rrow' + (r.tick ? ' on' : '') },
+                  h('input', { type: 'checkbox', checked: !!r.tick, disabled: r.why === 'following' || r.why === 'same', onChange: function () { tick(gi, ri); } }),
+                  h('span', { className: 'hs-rlabel' }, r.label),
+                  sw(r.from), h('span', { 'aria-hidden': 'true' }, '→'), sw(r.to),
+                  r.why ? h('small', { className: 'ui-mut' }, r.why === 'own' ? W('host.set-on-its-own') : r.why === 'following' ? W('host.already-following') : W('host.already-this-colour')) : null);
+              }));
+          })) : h('p', { className: 'hs-vwhy' }, W('host.nothing-to-recolour')),
+          h('div', { className: 'st-mfoot' },
+            h('button', { onClick: function () { setPlan(null); } }, W('studio.cancel')),
+            h('button', { className: 'ui-primary', disabled: !n, onClick: function () { var r = plan; setPlan(null); p.recolour(r); } }, W('host.recolour-n-colours', { n: n })))));
+    }
+    var canRec = !!A.colourRoles && pal.on && pal.slots.some(function (x) { return x.role; });
+    return h('div', { className: 'st-modal', onClick: p.close },
+      h('div', { className: 'hs-pal', role: 'dialog', 'aria-modal': 'true', 'aria-label': W('host.your-colours'), onClick: function (e) { e.stopPropagation(); } },
+        h('div', { className: 'st-mtitle' }, W('host.your-colours')),
+        h('p', { className: 'hs-vwhy' }, W('host.your-colours-why')),
+        h('label', { className: 'hs-palon' }, h('input', { type: 'checkbox', checked: pal.on, onChange: function (e) { p.setOn(e.target.checked); } }), ' ', W('host.use-your-colours-in-every-picker')),
+        pal.on ? h('div', { className: 'hs-slots' }, pal.slots.map(function (x, i) {
+          return h('div', { key: i, className: 'hs-slot' },
+            h('input', { type: 'color', value: x.hex, onChange: function (e) { p.setSlot(i, { hex: e.target.value }); }, 'aria-label': W('host.colour-of-name', { name: x.name || W('host.colour-n', { n: i + 1 }) }) }),
+            h('input', { type: 'text', value: x.name, maxLength: 24, placeholder: W('host.colour-n', { n: i + 1 }), 'aria-label': W('host.name-of-colour-n', { n: i + 1 }), onChange: function (e) { p.setSlot(i, { name: e.target.value }); } }),
+            roles.length ? h('select', { value: x.role || '', 'aria-label': W('host.what-colour-n-colours', { n: i + 1 }), onChange: function (e) { p.setSlot(i, { role: e.target.value }); } },
+              [h('option', { key: '', value: '' }, W('host.no-role'))].concat(roles.map(function (r) { return h('option', { key: r[0], value: r[0] }, r[1]); }))) : null,
+            h('button', { className: 'ui-ghost st-sm', onClick: function () { p.dropSlot(i); }, title: W('host.remove-name', { name: x.name || W('host.colour-n', { n: i + 1 }) }), 'aria-label': W('host.remove-name', { name: x.name || W('host.colour-n', { n: i + 1 }) }) }, '×'));
+        }), pal.slots.length < H.PAL_MAX ? h('button', { className: 'st-sm', onClick: p.addSlot }, W('host.add-a-colour')) : h('p', { className: 'hs-vwhy' }, W('host.five-at-most'))) : null,
+        pal.on ? h('div', { className: 'hs-recgo' },
+          h('button', { disabled: !canRec, onClick: function () { setPlan(H.recolourPlan(A, p.d, pal)); }, title: canRec ? W('host.recolour-tip') : A.colourRoles ? W('host.name-what-a-colour-colours') : W('host.this-editor-names-no-colour-roles') }, W('host.recolour-the-design-with-your-colours')),
+          h('p', { className: 'hs-vwhy' }, A.colourRoles ? W('host.recolour-is-never-run-by-itself') : W('host.this-editor-names-no-colour-roles'))) : null,
+        h('div', { className: 'st-mfoot' }, h('button', { className: 'ui-primary', onClick: p.close }, W('host.done')))));
+  }
+  H.YourColours = YourColours;
+
+  /* ---- Versions (clock-yes-items-design §2, Y1b): under the stage, the open entry's versions on
+   * the hub, ten in all, pinned ones included. Save this version is an explicit save kept as a
+   * named, pinned version; a row opens its version as one undo step; its actions rename, pin or
+   * unpin, save over (asked), send it, or delete it (pressed twice). A site has none yet. ---- */
+  H.agoWords = function (at, now) {
+    var s = Math.max(0, Math.round(((now || Date.now()) - (+at || 0)) / 1000));
+    if (s < 60) return W('host.just-now');
+    if (s < 3600) return W('host.n-min-ago', { n: Math.round(s / 60) });
+    if (s < 86400) return W('host.n-h-ago', { n: Math.round(s / 3600) });
+    return new Date(+at || 0).toLocaleDateString();
+  };
+  // a row's name: its label, or what kept it
+  H.versionName = function (v) { return v.label || (v.by === 'send' ? W('host.sent-to-the-orb') : W('host.saved')); };
+  function Versions(p) {
+    var ses = p.ses, u = function (v) { return R.useState(v); };
+    var stS = u({ state: 'reading', vs: null, why: '' }), st = stS[0], setSt = stS[1];
+    var openS = u(function () { try { return root.localStorage.getItem('orb.versions.open') !== '0'; } catch (e) { return true; } }), open = openS[0], setOpen = openS[1];
+    var nameS = u(null), naming = nameS[0], setNaming = nameS[1];        // the typed label, or null
+    var moreS = u(0), more = moreS[0], setMore = moreS[1];               // the row whose actions show
+    var renS = u(null), ren = renS[0], setRen = renS[1];                 // {n, label} while renaming
+    var armS = u(null), arm = armS[0], setArm = armS[1];                 // {n, at}: Delete pressed once
+    var busyS = u(false), busy = busyS[0], setBusy = busyS[1];
+    var here = ses.versionsHere(), nm = p.name;
+    var read = R.useCallback(function () {
+      if (!ses.versionsHere() || !nm) return;
+      ses.versions(nm).then(function (vs) { setSt({ state: 'done', vs: vs, why: '' }); },
+        function (e) { setSt({ state: 'error', vs: null, why: err(e) }); });
+    }, [nm]);
+    // a name being typed is a new entry at every key: read once the typing pauses
+    R.useEffect(function () { var t = setTimeout(read, 250); return function () { clearTimeout(t); }; }, [nm, p.rev, read]);
+    // the box grows and shrinks under the glass: the editor draws again so the glass fits what is left
+    R.useEffect(function () { if (p.changed) p.changed(); }, [st.state, st.vs, open, more, naming != null, ren != null]);
+    var toggle = function () { var n = !open; setOpen(n); try { root.localStorage.setItem('orb.versions.open', n ? '1' : '0'); } catch (e) { /* this page only */ } };
+    var act = function (f) { return function () { if (busy) return; setBusy(true); Promise.resolve(f()).then(function () { setBusy(false); read(); }, function () { setBusy(false); read(); }); }; };
+    var hd = function (extra) {
+      return h('div', { className: 'hs-vhd' },
+        h('button', { className: 'ui-ghost hs-vtoggle', onClick: toggle, 'aria-expanded': open ? 'true' : 'false', title: open ? W('host.hide-the-versions') : W('host.show-the-versions') },
+          h('span', { className: 'ui-label', id: 'hs-vh' }, W('host.versions')), h('span', { 'aria-hidden': 'true' }, open ? ' ▾' : ' ▸')),
+        extra);
+    };
+    if (!here) return h('section', { className: 'hs-vers', 'aria-labelledby': 'hs-vh' },
+      hd(null), open ? h('p', { className: 'hs-vwhy' }, ses.hubOrb() ? W('host.versions-are-kept-on-orb-studio') : W('host.versions-need-the-hub')) : null);
+    var vs = st.vs, rows = vs ? vs.versions : [], cap = vs ? vs.cap : 10;
+    var pins = rows.filter(function (v) { return v.pinned; }).length, full = pins >= cap;
+    var over = rows.length > cap ? rows.length - cap : 0;
+    var saveV = function () {
+      var l = String(naming || '').trim(); setNaming(null);
+      return p.saveVersion(l);
+    };
+    var saveBtn = h('button', { className: 'st-sm', disabled: busy || full || naming != null, title: full ? W('host.every-version-is-pinned') : W('host.save-this-version-tip'), onClick: function () { setNaming(''); } }, W('host.save-this-version'));
+    var count = vs ? h('span', { className: 'ui-mut hs-vcount' }, W('host.n-of-cap-kept', { n: rows.length, cap: cap })) : null;
+    var body = [];
+    if (naming != null) body.push(h('div', { key: 'name', className: 'hs-vname' },
+      h('input', { type: 'text', value: naming, maxLength: 60, placeholder: W('host.name-this-version'), 'aria-label': W('host.name-this-version'), autoFocus: true,
+        onChange: function (e) { setNaming(e.target.value); },
+        onKeyDown: function (e) { if (e.key === 'Enter') act(saveV)(); else if (e.key === 'Escape') setNaming(null); } }),
+      h('button', { className: 'ui-primary st-sm', onClick: act(saveV), disabled: busy }, W('host.save')),
+      h('button', { className: 'st-sm', onClick: function () { setNaming(null); } }, W('studio.cancel'))));
+    if (st.state === 'reading') body.push(h('p', { key: 'r', className: 'hs-vwhy' }, W('host.reading-the-versions')));
+    else if (st.state === 'error') body.push(h('p', { key: 'e', className: 'hs-vwhy hs-vbad' }, W('host.the-versions-could-not-be-read-why', { why: st.why }), ' ',
+      h('button', { className: 'st-sm', onClick: read }, W('host.try-again'))));
+    else if (!rows.length) body.push(h('p', { key: 'none', className: 'hs-vwhy' }, W('host.no-saved-versions-yet')));
+    else {
+      if (over) body.push(h('p', { key: 'over', className: 'hs-vwhy hs-vbad' }, W('host.n-versions-kept-cap-allowed', { n: rows.length, cap: cap, over: over })));
+      else if (full) body.push(h('p', { key: 'full', className: 'hs-vwhy' }, W('host.every-version-is-pinned')));
+      body.push(h('ul', { key: 'list', className: 'hs-vlist' }, rows.map(function (v) {
+        var name = H.versionName(v), armed = arm && arm.n === v.n && Date.now() - arm.at < 4000;
+        var acts = more === v.n ? h('div', { className: 'hs-vacts' },
+          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: act(function () { return p.sendVersion(v); }), title: W('host.send-this-version-tip') }, W('host.send-this-version')),
+          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: function () { p.ask({ title: W('host.save-over-name', { name: name }), body: W('host.its-design-becomes-what-is-on-screen'), yes: W('host.save-over'), on: act(function () { p.ask(null); return ses.putVersion(nm, v); }), cancel: function () { p.ask(null); } }); } }, W('host.save-over')),
+          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: function () { setRen({ n: v.n, label: v.label || '' }); } }, W('host.rename')),
+          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: act(function () { return ses.labelVersion(nm, v, { pinned: !v.pinned }); }) }, v.pinned ? W('host.unpin') : W('host.pin')),
+          h('button', { className: 'st-sm ui-danger', disabled: busy, onClick: armed ? act(function () { setArm(null); setMore(0); return ses.deleteVersion(nm, v); }) : function () { setArm({ n: v.n, at: Date.now() }); } }, armed ? W('studio.press-again') : W('studio.delete'))) : null;
+        var renaming = ren && ren.n === v.n;
+        var line = renaming ? h('div', { className: 'hs-vname' },
+          h('input', { type: 'text', value: ren.label, maxLength: 60, 'aria-label': W('host.new-name-for-name', { name: name }), autoFocus: true,
+            onChange: function (e) { setRen({ n: v.n, label: e.target.value }); },
+            onKeyDown: function (e) { if (e.key === 'Enter') act(function () { var l = ren.label; setRen(null); return ses.labelVersion(nm, v, { label: l }); })(); else if (e.key === 'Escape') setRen(null); } }),
+          h('button', { className: 'ui-primary st-sm', disabled: busy, onClick: act(function () { var l = ren.label; setRen(null); return ses.labelVersion(nm, v, { label: l }); }) }, W('host.save')),
+          h('button', { className: 'st-sm', onClick: function () { setRen(null); } }, W('studio.cancel')))
+          : h('div', { className: 'hs-vrow' },
+            h('button', { className: 'hs-vload', disabled: busy || !!v.missing, onClick: act(function () { return p.openVersion(v); }), title: v.missing ? W('host.its-file-is-missing') : W('host.open-this-version-undo-goes-back') },
+              v.pinned ? h('span', { className: 'hs-vpin', title: W('host.pinned'), 'aria-label': W('host.pinned') }, '●') : null,
+              h('span', { className: 'hs-vlabel' }, name),
+              h('span', { className: 'hs-vwhen' }, v.missing ? W('host.file-missing') : H.agoWords(v.at))),
+            h('button', { className: 'ui-ghost st-sm hs-vmore', 'aria-expanded': more === v.n ? 'true' : 'false', 'aria-label': W('host.more-for-name', { name: name }), title: W('host.more-for-name', { name: name }), onClick: function () { setMore(more === v.n ? 0 : v.n); setArm(null); } }, '⋯'));
+        return h('li', { key: v.n, className: v.missing ? 'hs-vmiss' : '' }, line, acts);
+      })));
+    }
+    return h('section', { className: 'hs-vers' + (open ? ' on' : ''), 'aria-labelledby': 'hs-vh' },
+      hd(h('span', { className: 'hs-vhd-r' }, count, saveBtn)),
+      open ? h('p', { className: 'hs-vwhy' }, W('host.versions-why')) : null,
+      open ? body : (naming != null ? body[0] : null));
+  }
+  H.Versions = Versions;
+
   function Editor(p) {
     var A = p.app;
     var u = function (v) { return R.useState(v); };
@@ -210,6 +481,12 @@
     var paceS = u(0), setPaceTick = paceS[1], paces = R.useRef({}).current, paceRun = R.useRef({ chain: Promise.resolve() }).current;
     var baked = R.useRef({ key: null, r: null, ms: 0, chain: Promise.resolve() }).current;
     var delS = u(null), mineDel = delS[0], setMineDel = delS[1];
+    var delNS = u({}), delN = delNS[0], setDelN = delNS[1];      // the armed entry's version count
+    var vtS = u(0), vtick = vtS[0], setVTick = vtS[1];            // versions may have changed
+    // Your colours (§5): the envelope's palette, kept beside the design in the history; the sheet
+    var palS = u(H.palBlank), pal = palS[0], setPal = palS[1];
+    var sheetS = u(false), palSheet = sheetS[0], setPalSheet = sheetS[1];
+    var planS = u(null), palPlan = planS[0], setPalPlan = planS[1];       // Recolour's list under review
     var drafts = R.useRef({}).current, memo = R.useRef({}).current, thumbs = R.useRef({}).current, parts = R.useRef({}).current;
     var clock = R.useRef({ t: 0, dt: 0 }).current;
     var canvasRef = R.useRef(null), stateRef = R.useRef({}), live = R.useRef({});
@@ -229,7 +506,7 @@
     R.useEffect(function () { return function () { clearTimeout(fadeT.current); }; }, []);
     var redraw = R.useCallback(function () { setTick(function (n) { return n + 1; }); }, []);
     var setUi = R.useCallback(function (x) { setUiS(function (o) { return Object.assign({}, o, typeof x === 'function' ? x(o) : x); }); }, []);
-    stateRef.current = { d: d, status: status, sending: sending };
+    stateRef.current = { d: d, pal: pal, status: status, sending: sending };
     live.current = { d: d, view: view, env: env, geo: geo, hidden: hidden, ui: ui, step: step, rend: rend, wipe: wipe };
 
     var scrRef = R.useRef(null);
@@ -252,9 +529,11 @@
     // the session's config: named so the migration runner's seam (below) can hand over both the
     // session api and the host side (ready/schema/bake) that Orb Manager's own session answers
     var CFG = {
-      slug: A.slug, keys: function () { return ['d']; }, state: function () { return stateRef.current; },
+      slug: A.slug, keys: function () { return ['d', 'pal']; }, state: function () { return stateRef.current; },
       set: redraw, ready: function () { return true; }, say: say,
-      restore: function (snap, text) { setD(snap.d); say(text); },
+      restore: function (snap, text) { setD(snap.d); setPal(snap.pal || H.palBlank()); say(text); },
+      // the envelope's palette (§5): what the session writes beside format and schema, none while unused
+      palette: function () { return H.palOut(stateRef.current.pal); },
       schema: function () { return A.schema; }, migrate: function () { return A.migrate || {}; },
       // an app whose files have a shape of their own converts both ways (toDoc, fromDoc)
       content: async function (withArt) { return A.toDoc ? A.toDoc(stateRef.current.d, withArt) : { design: stateRef.current.d }; },
@@ -266,7 +545,10 @@
           // Rebake all bakes straight after an open, before React draws again: the ref the bake
           // reads must hold the opened design now, not the one before it
           stateRef.current = Object.assign({}, stateRef.current, { d: nd });
-          setD(nd); setChosen(true); setStep(function (s) { return s === 'start' ? first : s; });
+          // a design opened carries its palette, or none: a template or a file without one is off
+          var np = H.palCanon(doc.palette, A, nd, list(A.colourRoleNames).map(function (r) { return r[0]; }));
+          stateRef.current = Object.assign({}, stateRef.current, { pal: np });
+          setD(nd); setPal(np); setChosen(true); setStep(function (s) { return s === 'start' ? first : s; });
         }
         return why;
       },
@@ -283,7 +565,7 @@
     }, []);
     var sender = R.useMemo(function () {
       // a send that ends may have kept the theme, folding the draft: the journal follows the entry
-      return T.sender({ say: say, ask: function (x) { setDup(x); }, sending: function (x) { setSending(x); if (!x && ses.reanchor) ses.reanchor(); } });
+      return T.sender({ say: say, ask: function (x) { setDup(x); }, sending: function (x) { setSending(x); if (!x && ses.reanchor) ses.reanchor(); if (!x) setVTick(function (n) { return n + 1; }); } });
     }, []);
     // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (⌘ on a Mac): the design's undo and redo, every app's, as
     // the clock's own page had them; a text box keeps its own (owner review, 2026-11-09)
@@ -309,7 +591,10 @@
       if (A.adopt) A.adopt(d);
     }, [d]);
     // history after the app was handed the design: the journal reads the app's own document
-    R.useEffect(function () { ses.track(); }, [d]);
+    R.useEffect(function () { ses.track(); }, [d, pal]);
+    // a linked field that no longer holds its slot's colour (edited another way, a part's Reset,
+    // a part deleted) is no longer linked; the change rides in the same history step
+    R.useEffect(function () { var n = H.palReconcile(pal, A, d); if (n !== pal) setPal(n); }, [d]);
     R.useEffect(function () { ses.boot().catch(function () {}).then(function () { return ses.openTheme(); }).catch(function () {}); }, []);
     R.useEffect(function () {
       var o = ses.hubOrb(); if (!o) return;
@@ -381,7 +666,31 @@
 
     var upd = function (path, v) { setD(function (old) { return setIn(old, path, v); }); };
     // what an app's own panes are given (A.panes, §8.12)
-    var paneCtx = function () { return Object.assign({ d: d, step: step, goStep: setStep, view: view, env: env, ui: ui, setUi: setUi, say: say, push: push, set: setD, chosen: chosen }, geoOf(geo, view)); };
+    /* the palette as every colour row sees it (S.fieldKit's palette): off draws today's picker */
+    var palApi = {
+      on: pal.on, slots: pal.slots,
+      linked: function (addr) { return addr && Object.prototype.hasOwnProperty.call(pal.links, addr) ? pal.links[addr] : -1; },
+      link: function (addr, i) { if (addr) setPal(function (o) { var l = Object.assign({}, o.links); l[addr] = i; return Object.assign({}, o, { links: l }); }); },
+      unlink: function (addr) { setPal(function (o) { if (!Object.prototype.hasOwnProperty.call(o.links, addr)) return o; var l = Object.assign({}, o.links); delete l[addr]; return Object.assign({}, o, { links: l }); }); },
+      edit: function () { setPalSheet(true); },
+    };
+    var paneCtx = function () { return Object.assign({ d: d, step: step, goStep: setStep, view: view, env: env, ui: ui, setUi: setUi, say: say, push: push, set: setD, chosen: chosen, palette: palApi }, geoOf(geo, view)); };
+    // the sheet's acts: each one history step (the design and the palette change together)
+    var palDo = function (r) { setD(r.d); setPal(r.pal); };
+    var palSheetProps = {
+      A: A, d: d, pal: pal, plan: palPlan, setPlan: setPalPlan, close: function () { setPalSheet(false); setPalPlan(null); },
+      setOn: function (on) { setPal(H.palSwitch(A, stateRef.current.d, pal, on)); say(on ? W('host.your-colours-are-on') : W('host.your-colours-are-off')); },
+      setSlot: function (i, patch) { palDo(H.palSetSlot(A, stateRef.current.d, pal, i, patch)); },
+      dropSlot: function (i) { setPal(H.palDropSlot(pal, i)); },
+      addSlot: function () { if (pal.slots.length < H.PAL_MAX) setPal(Object.assign({}, pal, { slots: pal.slots.concat([{ name: '', hex: pal.slots.length ? pal.slots[pal.slots.length - 1].hex : S.INKS[0][0], role: '' }]) })); },
+      recolour: function (plan) {
+        var r = H.recolourApply(A, stateRef.current.d, pal, plan), n = 0;
+        plan.forEach(function (g) { g.rows.forEach(function (x) { if (x.tick) n++; }); });
+        ses.snapAt = 0;                 // one undo step of its own, and so one journal step
+        palDo(r); setPalSheet(false);
+        say(W('host.recoloured-n-colours', { n: n }));
+      },
+    };
     var PN = A.panes || {};
     var base = R.useMemo(function () { return baseOf(A, d); }, [d.base]);
 
@@ -522,7 +831,8 @@
       } catch (e) { return null; }
     }
     function send() {
-      var nm = d.name;
+      // the design now (stateRef): Send this version opens a version and sends it in one press
+      var nm = stateRef.current.d.name;
       sender.send(nm, async function () {
         // the library keeps it first: a send the orb refuses still leaves the design on the hub
         await ses.saveDraft({ name: nm, doc: await ses.doc(true), thumb: await thumbOf(stateRef.current.d) }, true);
@@ -538,6 +848,11 @@
       say((w === 'saved' ? W('host.exported-name-as-nm', { name: d.name, nm: nm }) : (w === 'downloaded' ? W('host.exported-name-as-nm-your-browser', { name: d.name, nm: nm }) : W('host.not-exported'))));
     }
     async function saveLib() { await ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); }
+    // Y1b: the Versions panel's three acts that need the editor: an explicit save kept as a named
+    // version, a version opened as one undo step, and a version opened then sent
+    var saveVersion = async function (label) { var dd = stateRef.current.d; return ses.saveVersion({ name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }, label); };
+    var openVersion = function (v) { return ses.openVersion(stateRef.current.d.name, v); };
+    var sendVersion = async function (v) { if (await ses.openVersion(stateRef.current.d.name, v)) send(); };
     // import: into the library first, then open; a name already there asks before it is replaced.
     // Importing switches documents, so the design being left goes to the journal first (§3.3).
     function importFile(fl) {
@@ -589,7 +904,7 @@
         { label: W('host.size'), text: sz.line }] }, sz.over ? { dot: 'var(--danger)' } : {});
 
     /* ---- the right pane: the step's fields, the start's hint, or Render ---- */
-    var K = S.fieldKit({ drafts: drafts, refresh: redraw, scope: function () { return step; } });
+    var K = S.fieldKit({ drafts: drafts, refresh: redraw, scope: function () { return step; }, palette: palApi });
     var right;
     if (step === 'render') right = h('div', { className: 'hs-list' },
       h(S.RenderPanel, {
@@ -715,7 +1030,12 @@
           cls: d.base === t.key ? 'on' : '', draw: function (c) { drawThumb(t.key, c); }, on: function () { pick(t.key, t.name); } };
       }),
       library: {
-        rows: S.libraryRows(ses.library(), { version: ses.version(), armed: mineDel, arm: setMineDel,
+        rows: S.libraryRows(ses.library(), { version: ses.version(), armed: mineDel,
+          arm: function (nm) {
+            setMineDel(nm);
+            if (nm && ses.versionsHere()) ses.versions(nm).then(function (vs) { setDelN(function (o) { var n = Object.assign({}, o); n[nm] = vs.versions.length; return n; }); }, function () {});
+          },
+          armNote: function (nm) { return delN[nm] || 0; },
           meta: function (m) {
             var t = m.design && tmpl(A, m.design.base), jl = m.journal && m.journal.steps ? W('host.unsaved-changes-waiting', { n: m.journal.steps }) + ' · ' : '';
             return (t ? t.name + ' · ' : '') + jl;
@@ -765,7 +1085,8 @@
           pick: function (v) { if (v === 'start') setStartPick(''); if (STEPS.some(function (s) { return s[0] === v; })) toStep(v); } } : null,
         undo: chosen ? { on: function () { ses.undo(); }, tip: W('host.undo'), op: ses.undoStack.length ? 1 : 0.35 } : null,
         redo: chosen ? { on: function () { ses.redo(); }, tip: W('host.redo'), op: ses.redoStack.length ? 1 : 0.35 } : null,
-        extra: chosen && step !== 'start' ? [{ label: startOver.title, title: startOver.note, on: startOver.on }] : [],
+        extra: chosen && step !== 'start' ? [{ label: startOver.title, title: startOver.note, on: startOver.on },
+          { label: W('host.your-colours-button'), title: W('host.your-colours-tip'), on: function () { setPalSheet(true); } }] : [],
         saved: chosen && ses.journalStatus ? ses.journalStatus() : null,
         fit: chosen ? (A.nav === 'list' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null, primary: chosen ? { label: W('host.send-to-orb'), on: send, title: W('host.bake-and-send-this-theme') } : null,
       }),
@@ -789,12 +1110,15 @@
           view: tool.view, zoom: tool.zoom, screen: vw.toolScreen(),
           render: A.layers ? T.RENDERS.map(function (r) { return { label: r[1], tip: r[2], cls: r[0] === rend ? 'on' : '', pick: function () { setRend(r[0]); } }; }) : null,
           wipe: A.layers && rend === 'compare' ? { value: wipe, on: function (e) { setWipe(+e.target.value); } } : null,
-        }, PN.tool ? PN.tool(paneCtx()) : null)),
+        }, PN.tool ? PN.tool(paneCtx()) : null),
+        chosen && step !== 'start' ? h(Versions, { ses: ses, name: d.name, rev: ses.versionsRev + ':' + vtick, ask: setAsk, changed: redraw,
+          saveVersion: saveVersion, openVersion: openVersion, sendVersion: sendVersion }) : null),
       h(S.Pane, { side: 'right' }, right),
       h(S.OpeningModal, { line: ses.opening }),
       h(S.SendModal, S.sendProps(sending, status, function () { sender.cancel(); })),
       h(S.DupModal, S.dupProps(dup, function () { sender.replace(); }, function () { sender.dismiss(); })),
-      h(S.Confirm, Object.assign({ open: !!ask }, ask || {})));
+      h(S.Confirm, Object.assign({ open: !!ask }, ask || {})),
+      palSheet && chosen ? h(YourColours, palSheetProps) : null);
   }
 
   H.Editor = Editor;

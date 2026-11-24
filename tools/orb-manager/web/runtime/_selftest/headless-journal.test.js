@@ -37,6 +37,12 @@ const MUTANTS = {
   'unheld art is journaled anyway': [['if (lib.missing && lib.missing.length) r =', 'if (false) r =']],
   'the starting document’s art not checked': [['var named = refsIn(put.anchorDoc || null, new Set(used));', 'var named = new Set(used);']],
   'a patch path may name a prototype member': [["if (badSeg(u)) throw new Error(JW.noPath);", '']],
+  // Y1b (clock-yes-items-design §2): opening a version is one journal step and writes nothing to it
+  'opening a version merges into the last edit': [['      api.snapAt = 0;\n      var why = api.apply(o, W(\'session.a-version\'));', '      api.snapAt = Date.now();\n      var why = api.apply(o, W(\'session.a-version\'));']],
+  'opening a version leaves the last edit settling': [['if (jn && !jn.dead && jn.pend && jn.pend.length) { clearTimeout(jn.settleT); await jSettle(jn); }', '']],
+  'opening a version writes the version': [["if (!api.lastMade) say(W('session.opened-label-undo-goes-back'", "api.putVersion(nm, v); if (!api.lastMade) say(W('session.opened-label-undo-goes-back'"]],
+  'a journal write makes a version': [["if (!r) r = await jcall(jurl('put', J.name, '&jrev=' + J.jrev),", "if (!r && J.name) await fetch(vUrl('save', J.name, '&label=j'), { method: 'POST' }); if (!r) r = await jcall(jurl('put', J.name, '&jrev=' + J.jrev),"]],
+  'Save this version leaves the journal': [["if (ver) u += '&version=named&label=' + encodeURIComponent(ver.label || '');", "if (ver) { u = vUrl('save', name, '&label=' + encodeURIComponent(ver.label || '')); }"]],
 };
 if (process.argv.includes('--mutations')) {
   const fs = require('fs'), os = require('os'), { spawnSync } = require('child_process');
@@ -714,6 +720,55 @@ const quiet = () => advance(20000);
     await a.ses.libraryRefresh();
     const e = a.ses.libraryEntry('Sectional');
     ok(e && e.journal && e.journal.steps === 2 && a.ses.library().length === 1, 'an entry with a journal is listed as it was, with its step count beside it', JSON.stringify(e && e.journal));
+  }
+
+  // ---- Y1b: named versions and the journal (clock-yes-items-design §2). Only an explicit save
+  // makes a version, the journal never does; Save this version is an explicit save that clears the
+  // journal; opening a version is one step of its own, undoable, journaled, and writes no version;
+  // after a reload the journal brings the opened version back as its step.
+  {
+    fresh();
+    seed('Sectional', doc('teal'));
+    const a = await boot('?entry=Sectional', { burstMs: () => 600 });
+    const vlist = () => (fh.versions.get('tint') && fh.versions.get('tint').get('Sectional') || { list: [] }).list;
+    // each edit its own step under the 600 ms burst: the last one's window still open at the open
+    const slow = async (n, f) => { for (let i = 0; i < n; i++) { edit(a, f(i)); await advance(i < n - 1 ? 700 : 80); } };
+    const vcalls = () => fh.calls.filter((u) => /\/library\/version\/(save|put|label|delete)/.test(u)).length;
+    await slow(2, (i) => ({ size: 100 + i })); await quiet();
+    ok(body('Sectional') && body('Sectional').steps.length === 2 && !vlist().length && !vcalls(), 'two journaled edits make no version', vlist().length);
+    ok(await a.ses.saveVersion({ name: 'Sectional', doc: await a.ses.doc(true) }, 'Before the lume'), 'Save this version saves', a.state.status);
+    await quiet();
+    ok(vlist().length === 1 && vlist()[0].label === 'Before the lume' && vlist()[0].pinned && vlist()[0].doc.size === 101,
+      'Save this version keeps what is on screen as a named, pinned version', JSON.stringify(vlist().map((v) => [v.n, v.label, v.pinned])));
+    ok(!body('Sectional') && fh.drafts.get('tint').get('Sectional').size === 101, 'and is an explicit save: the entry is saved and its journal cleared', JSON.stringify(body('Sectional') && body('Sectional').steps.length));
+    await slow(3, (i) => ({ size: 200 + i }));
+    await a.ses.journalFlush(); await advance(10);
+    const steps0 = 3,  // the three edits since the save, the last still settling when the version opens
+       undo0 = a.ses.undoStack.length, before = JSON.stringify(vlist()), calls0 = vcalls();
+    ok(vlist().length === 1, 'three more edits, still one version', vlist().length);
+    // opened inside the burst window of the last edit: still a step of its own
+    const vs = await a.ses.versions('Sectional');
+    ok(await a.ses.openVersion('Sectional', vs.versions[0]), 'a version opens', a.state.status);
+    a.ses.track(); await quiet();
+    ok(a.state.size === 101 && OrbStudio.words.keyOf(a.state.status) === 'session.opened-label-undo-goes-back', 'what is on screen is the version', a.state.size + ' ' + a.state.status);
+    ok(a.ses.undoStack.length === undo0 + 1, 'opening a version is one undo step of its own', (a.ses.undoStack.length - undo0) + ' steps');
+    ok(a.ses.journal().steps.length === steps0 + 1 && body('Sectional').steps.length === steps0 + 1, 'and one journal step, written', (a.ses.journal().steps.length - steps0) + ' steps');
+    ok(JSON.stringify(vlist()) === before && vcalls() === calls0, 'opening never writes the version, nor any other', vcalls() - calls0);
+    a.ses.undo(); a.ses.track(); await quiet();
+    ok(a.state.size === 202 && a.ses.journal().steps.length === steps0, 'Undo puts back what was there before the open, journaled too', a.state.size + ' / ' + a.ses.journal().steps.length);
+    a.ses.redo(); a.ses.track(); await quiet();
+    const kept = a.ses.journal().steps.length;
+    // a reload: the journal offers the steps, the open among them, and Restore brings it back
+    const b = await boot('?entry=Sectional', {}, ['restore']);
+    ok(b.state.size === 101 && kept === steps0 + 1 && body('Sectional').steps.length === kept, 'after a reload, Restore brings the opened version back as the journal\'s last step', b.state.size + ' / ' + kept + ' / ' + body('Sectional').steps.length);
+    ok(JSON.stringify(vlist()) === before, 'and the reload wrote no version');
+    // a plain save makes an unnamed version; the same design saved again makes none
+    await b.ses.saveDraft({ name: 'Sectional', doc: await b.ses.doc(true) });
+    ok(vlist().length === 1, 'a save of the design the newest version holds keeps no second copy of it', vlist().length);
+    edit(b, { size: 300 }); await advance(80);
+    await b.ses.saveDraft({ name: 'Sectional', doc: await b.ses.doc(true) });
+    await b.ses.saveDraft({ name: 'Sectional', doc: await b.ses.doc(true) });
+    ok(vlist().length === 2 && !vlist()[0].pinned && vlist()[0].by === 'save', 'an explicit save keeps one unnamed version, and the same design again none', JSON.stringify(vlist().map((v) => [v.n, v.by])));
   }
 
   ok(!writes.length, 'over the whole suite, the journal never touched localStorage or sessionStorage', writes.join());

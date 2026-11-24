@@ -139,6 +139,13 @@ func (l *Library) keepTheme(body []byte, fold bool) (string, error) {
 		if _, err := endJournal(dd, c.Name); err != nil {
 			log.Printf("theme shelf: %q kept, but its journal could not be cleared: %v", c.Name, err)
 		}
+		// Y1a: a send (or a keep) keeps the design it carries as an unnamed version; a rebake
+		// (fold=0) re-files what was baked and makes none
+		if t, err := orbnet.ShelfTheme(body); err == nil && t.Design != nil {
+			if _, err := addVersion(dd, c.Name, t.Design, "send", ""); err != nil && err != errAllPinned {
+				log.Printf("theme shelf: %q kept, but no version of it was: %v", c.Name, err)
+			}
+		}
 	}
 	// SA1 step 3: these bytes were baked here or kept from a file the operator handed the hub,
 	// so a legacy `.orbtheme.origin.json` an older site import left beside this theme would now

@@ -1481,8 +1481,15 @@ def lint_checks(files):
     # F5: no record, no call.
     ck("F5 one place makes a client with the key, for the link's own origin (BF5: and one with none, for SEED's)",
        glue.count("orb_https_new(") == 2 and "orb_https_new(s_link.origin," in fn_body(glue, "static orb_https_t *client_new(bool keep)") and
-       "return orb_https_new(origin, ua, true, ST_TIMEOUT_MS);" in fn_body(glue, "static orb_https_t *client_anon(const char *origin)") and
-       "set_header" not in fn_body(glue, "static orb_https_t *client_anon(const char *origin)"))
+       "orb_https_t *h = orb_https_new(origin, ua, true, ST_TIMEOUT_MS);" in fn_body(glue, "static orb_https_t *client_anon(const char *origin)"))
+    ca_ = fn_body(glue, "static orb_https_t *client_anon(const char *origin)")
+    hdrs = re.findall(r"orb_https_set_header\(h, ([^,]+), ([^)]+)\)", ca_)
+    ck("A5.1 the key-less seed request carries x-orb-firmware with the stamp, and that header alone",
+       hdrs == [("ORB_STUDIO_SEED_FW_HEADER", "fw")] and "const char *fw = esp_app_get_description()->version;" in ca_ and
+       '#define ORB_STUDIO_SEED_FW_HEADER "x-orb-firmware"' in files["main/net/orb_studio_core.h"])
+    ck("A5.1 the key-less seed request never carries a key",
+       not re.search(r"Authorization|s_auth|s_link|Bearer", ca_) and "client_new(" not in fn_body(glue, "static void run_order(void)"))
+    ck("A5.1 a client that could not name its firmware is not used", "orb_https_free(h);\n        return NULL;" in ca_)
     fns = functions(glue)
     so = fn_body(glue, "static void session_open(void)")
     ci = fn_body(glue, "static void checkin(void)")
@@ -1723,7 +1730,7 @@ def lint_checks(files):
     return fails
 
 
-SOURCES = ["main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_net.c", "main/net/orb_claim.c",
+SOURCES = ["main/net/orb_studio_core.h", "main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_net.c", "main/net/orb_claim.c",
            "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h"] + BF_SOURCES
 
 G = "main/net/orb_studio.c"
@@ -1763,6 +1770,9 @@ MUTANTS = [
     ("§13 a record's origin unchecked", CORE, "    if (!orb_claim_origin_ok(o->origin, allow_http)) goto bad;\n    const char *p = sp + 1;", "    const char *p = sp + 1;"),
     ("A5.2 any size adopted", CORE, "    if (content_len < 1 || content_len > (int64_t)max) {", "    if (content_len < 1) {"),
     ("A13.3 the check-in seed ignored", CORE, '        } else if (key_is(&t, "seed")) {      /* BF13: the check-in\'s too */', '        } else if (!notice && key_is(&t, "seed")) {'),
+    ("A5.1 the seed fetch names no firmware", G, "    if (h && orb_https_set_header(h, ORB_STUDIO_SEED_FW_HEADER, fw) != ESP_OK) {", "    if (h && 0) {"),
+    ("A5.1 the seed fetch sends the key", G, "    orb_https_t *h = orb_https_new(origin, ua, true, ST_TIMEOUT_MS);\n    if (h && orb_https_set_header(h, ORB_STUDIO_SEED_FW_HEADER, fw)",
+     "    orb_https_t *h = orb_https_new(origin, ua, true, ST_TIMEOUT_MS);\n    if (h) (void)orb_https_set_header(h, \"Authorization\", s_auth);\n    if (h && orb_https_set_header(h, ORB_STUDIO_SEED_FW_HEADER, fw)"),
     ("A5.4 SEED over a clock", G, '    if (seed_has_clock()) return "SEED-NAK has-clock";', '    if (0) return "SEED-NAK has-clock";'),
     ("A13.4 the order every pass", G, "            s_order_due = false;                     /* BF13: once a boot (A13.4) */\n", ""),
     ("A13.2 a failed seed clears the order", G, "    if (!why) {\n        seed_mark(0);\n        order_clear(\"the seed is done\");\n    } else {\n        ESP_LOGW(TAG, \"seed: %s\", why);\n    }",

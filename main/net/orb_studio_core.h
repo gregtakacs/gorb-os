@@ -388,6 +388,7 @@ int orb_studio_core_telemetry_arg(const char *operand);
 enum { ORB_STUDIO_ORDER_NONE = 0, ORB_STUDIO_ORDER_LINKED, ORB_STUDIO_ORDER_UNLINKED };
 #define ORB_STUDIO_ORDER_TRIES 3        /* boots that act on one order, at most               */
 #define ORB_STUDIO_ORDER_REC_MAX 200    /* the NVS record's bytes, at most                    */
+#define ORB_STUDIO_SEED_FW_HEADER "x-orb-firmware"   /* the key-less seed fetch names its firmware */
 #define ORB_STUDIO_ORDER_KEY "seedord"  /* storage / orb.site: the record (the claim writes it too) */
 typedef struct {
     int     kind;

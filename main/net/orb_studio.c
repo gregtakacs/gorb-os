@@ -1133,13 +1133,20 @@ static int run_seed(const orb_studio_seed_t *sd)
 }
 
 /* A client for SEED's origin with no Authorization: the seed doors serve public shelf bytes,
- * and the only fact about the orb that goes up is the firmware in the User-Agent. */
+ * and the only fact about the orb that goes up is its firmware stamp, in x-orb-firmware (the
+ * site answers from the seed registry for that firmware; orb-os-net v191-site's contract). */
 static orb_https_t *client_anon(const char *origin)
 {
     char ua[64];
-    snprintf(ua, sizeof ua, "gorb-os/%s (studio)", esp_app_get_description()->version);
+    const char *fw = esp_app_get_description()->version;
+    snprintf(ua, sizeof ua, "gorb-os/%s (studio)", fw);
     if (!internal_room()) return NULL;
-    return orb_https_new(origin, ua, true, ST_TIMEOUT_MS);
+    orb_https_t *h = orb_https_new(origin, ua, true, ST_TIMEOUT_MS);
+    if (h && orb_https_set_header(h, ORB_STUDIO_SEED_FW_HEADER, fw) != ESP_OK) {
+        orb_https_free(h);
+        return NULL;
+    }
+    return h;
 }
 
 /* A seed with no session, on its own kept-open client: the linked order's check-in answer

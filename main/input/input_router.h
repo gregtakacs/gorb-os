@@ -136,6 +136,14 @@ bool input_router_switching(void);
  */
 void input_router_request(const orb_app_t *app);
 
+/** BF7/BF8 (docs/specs/bf-v191-bench-fixes-firmware.md §7.3): watch the next switch to app, so
+ *  a delivery's report can say what it met. Call before input_router_request(app). One watch at
+ *  a time; a new one replaces the last. Any task. */
+void input_router_watch(const orb_app_t *app);
+/** The watched switch's fate, an ORB_STUDIO_ROUTE_* value (orb_studio_core.h); ROUTE_NONE when
+ *  app is not the watched one. Any task. */
+int input_router_watch_fate(const orb_app_t *app);
+
 /** §68 (owner, 2026-11-20): a phone page for app `slug` is in use (any task). entry: just opened,
  *  which puts its app on the glass; every call holds the rotation and the idle app off for a
  *  minute after it and counts as a touch for the dim. */

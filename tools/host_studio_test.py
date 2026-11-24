@@ -236,6 +236,7 @@ int main(void)
                 }
                 rp.has_seed = kvn("has_seed", 0); rp.seed_ok = kvn("seed_ok", 0); rp.seed_sentence = kv("seed_sentence");
                 rp.holds = hh ? &h : NULL;
+                rp.has_worn = kvn("has_worn", 0); rp.worn = kvn("worn", 0); rp.worn_why = kv("worn_why");
                 r = orb_studio_core_report_body(out, cap, &rp);
             }
             if (r < 0) puts("BODY -1"); else printf("BODY %d %s\n", r, out);
@@ -315,6 +316,17 @@ int main(void)
             const int d2 = orb_studio_dl_declared(&dl, dl2);
             const int a2 = orb_studio_dl_feed(&dl, f2);
             printf("RES %d %d %d %u %u %d\n", a1, d2, a2, dl.from, dl.got, dl.over);
+        }
+        else if (op == '@') {                 /* BF v1.9.1: "@ <word> <args>" */
+            char wd[16]; int a1 = 0, a2 = 0, a3 = 0;
+            if (sscanf(a, "%15s", wd) != 1) { puts("BAD"); continue; }
+            const char *rest = a + strlen(wd); while (*rest == ' ') rest++;
+            if (!strcmp(wd, "worn")) { sscanf(rest, "%d %d %d", &a1, &a2, &a3); const char *why = NULL;
+                const int v = orb_studio_core_worn(a1, a2, a3, &why); printf("WORN %d %s\n", v, why ? why : "-"); }
+            else if (!strcmp(wd, "row")) { sscanf(rest, "%d %d %d", &a1, &a2, &a3);
+                const char *r = orb_studio_core_show_row(a1, a2, a3); printf("ROW %s\n", r ? r : "-"); }
+            /*@MORE@*/
+            else puts("BAD");
         }
         else puts("BAD");
         fflush(stdout);
@@ -897,6 +909,117 @@ def core_checks(exe):
 
 # ---- lints over the glue ---------------------------------------------------------------------
 
+# ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md §5-§8, §13) ------------------------------
+
+BF_SOURCES = ["main/art/orb_theme.c", "main/input/input_router.c"]
+
+# §7.3 fates, as orb_studio_core.h numbers them
+SHOW_NONE, SHOW_PENDING, SHOW_ON_GLASS, SHOW_NO_APP, SHOW_REQUESTED = range(5)
+R_NONE, R_PENDING, R_SHOWN, R_REFUSED, R_GLASS, R_CARD, R_OVER = range(7)
+
+
+def bf_core_checks(exe):
+    fails = []
+
+    def ck(name, ok):
+        RAN[0] += 1
+        if not ok:
+            fails.append(name)
+
+    c = Studio(exe)
+    try:
+        # ---- §7.3 / A7.4: each wornWhy has its own forced path ----
+        def worn(show, route, late=0):
+            return c.op("@ worn %d %d %d" % (show, route, late))
+        ck("A7.4 already on the glass: worn", worn(SHOW_ON_GLASS, R_NONE) == "WORN 1 -")
+        ck("A7.4 the switch landed: worn", worn(SHOW_REQUESTED, R_SHOWN) == "WORN 1 -")
+        ck("A7.4 point B: no-app", worn(SHOW_NO_APP, R_NONE) == "WORN 0 no-app")
+        ck("A7.4 point D: app-refused", worn(SHOW_REQUESTED, R_REFUSED) == "WORN 0 app-refused")
+        ck("A7.4 point E: card-held", worn(SHOW_REQUESTED, R_CARD) == "WORN 0 card-held")
+        ck("A7.4 point F: overtaken", worn(SHOW_REQUESTED, R_OVER) == "WORN 0 overtaken")
+        ck("A7.4 point C: glass-held", worn(SHOW_REQUESTED, R_GLASS) == "WORN 0 glass-held")
+        ck("A7.4 not known yet: wait on", worn(SHOW_PENDING, R_NONE) == "WORN -1 -" and
+           worn(SHOW_REQUESTED, R_PENDING) == "WORN -1 -" and worn(SHOW_NONE, R_NONE) == "WORN -1 -")
+        ck("A7.4 not known in 10 s: timeout", worn(SHOW_PENDING, R_NONE, 1) == "WORN 0 timeout" and
+           worn(SHOW_REQUESTED, R_PENDING, 1) == "WORN 0 timeout" and worn(SHOW_NONE, R_NONE, 1) == "WORN 0 timeout")
+        ck("A7.4 a known answer beats the clock", worn(SHOW_REQUESTED, R_SHOWN, 1) == "WORN 1 -" and
+           worn(SHOW_REQUESTED, R_CARD, 1) == "WORN 0 card-held")
+
+        # ---- §8.3 step 6 / A8.1: the three point-B row words ----
+        ck("A8.1 an installed app row: no line", c.op("@ row 1 1 1") == "ROW -")
+        ck("A8.1 no row: missing", c.op("@ row 0 0 0") == "ROW missing" and c.op("@ row 0 1 1") == "ROW missing")
+        ck("A8.1 a row not installed: not-installed", c.op("@ row 1 0 1") == "ROW not-installed")
+        ck("A8.1 an installed row that is not an app: not-app", c.op("@ row 1 1 0") == "ROW not-app")
+
+        # ---- §7.3: worn in the report body ----
+        def rbody(**kw):
+            r = c.op("E %s" % kvs(**kw))
+            m = re.match(r"BODY (\d+) (.*)$", r)
+            return json.loads(m.group(2)) if m else None
+        j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=1)
+        ck("worn:true rides an ok delivery", j and j["delivery"] == {"id": "d1", "ok": True, "worn": True})
+        j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why="no-app")
+        ck("worn:false carries its word", j and j["delivery"] == {"id": "d1", "ok": True, "worn": False, "wornWhy": "no-app"})
+        for word in ("no-app", "app-refused", "card-held", "overtaken", "glass-held", "timeout"):
+            j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why=word)
+            ck("the word %s is sent" % word, j and j["delivery"].get("wornWhy") == word)
+        for bad in ("<script>", "", "No-App", "no-app ", "app-held2"):
+            j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why=bad)
+            ck("an unknown word %r leaves worn out" % bad, j and j["delivery"] == {"id": "d1", "ok": True})
+        j = rbody(dl_id="d1", dl_ok=1)
+        ck("no worn asked: none sent (a v1.9.0 site's shape)", j and j["delivery"] == {"id": "d1", "ok": True})
+        #@BF-CORE@
+    finally:
+        c.close()
+    return fails
+
+
+def bf_lint_checks(files):
+    fails = []
+
+    def ck(name, ok):
+        RAN[0] += 1
+        if not ok:
+            fails.append(name)
+
+    glue = code_only(files["main/net/orb_studio.c"])
+    theme = code_only(files["main/art/orb_theme.c"])
+    router = code_only(files["main/input/input_router.c"])
+
+    # §8.3 step 6: point B's line, in the service, with the core's row word
+    svc = fn_body(theme, "void orb_theme_service(void)")
+    ck("A8.1 point B's log line is the spec's",
+       'ESP_LOGW(TAG, "stored for %s but no installed app to show it (row: %s)", s_show_slug, row);' in svc)
+    ck("A8.1 the row word comes from the core",
+       "orb_studio_core_show_row(app != NULL, app && app->installed," in svc)
+    ck("§7.3 the service watches the switch before asking for it",
+       -1 < svc.find("input_router_watch(app);") < svc.find("input_router_request(app);"))
+    ck("§7.3 the store moves the count on where it chooses a theme",
+       "s_show_fate = ORB_STUDIO_SHOW_PENDING;\n    s_show_gen++;" in theme)
+    # the router records each fate where it happens
+    for fate, near in (("ORB_STUDIO_ROUTE_GLASS_HELD", "a theme store holds the glass"),
+                       ("ORB_STUDIO_ROUTE_REFUSED", "staying on %s"),
+                       ("ORB_STUDIO_ROUTE_SHOWN", '"screen -> %s"'),
+                       ("ORB_STUDIO_ROUTE_CARD_HELD", "gave the glass back where it stood"),
+                       ("ORB_STUDIO_ROUTE_OVERTAKEN", "watch_end(was,")):
+        i = router.find(near)
+        ck("§7.3 the router records %s" % fate, i >= 0 and fate in router[i:i + 400])
+    # the glue: the wait runs after the store, paused, and only for a delivery that stored
+    td = fn_body(glue, "static bool take_delivery(const orb_studio_delivery_t *dv)")
+    ck("§7.3 the count is read before the store is posted",
+       -1 < td.find("(void)orb_theme_show_fate(NULL, 0, &gen0);") < td.find("orb_theme_post_bundle(committed);"))
+    ck("§7.3 the report waits for the switch after the store",
+       -1 < td.find("job_wait();") < td.find("refused ? NULL : wait_worn(gen0)"))
+    ww = fn_body(glue, "static const char *wait_worn(uint32_t gen0)")
+    ck("§7.3 the wait pauses the idle timer and gives it back",
+       -1 < ww.find("orb_studio_sm_pause(&s_sm, now_us());") < ww.find("orb_studio_sm_resume(&s_sm, now_us());"))
+    ck("§7.3 the wait ends by the core's verdict, at most 10 s",
+       "ORB_STUDIO_WORN_WAIT_MS" in ww and "orb_studio_core_worn(show, route, late, &why)" in ww and
+       "if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;" in ww)
+    #@BF-LINT@
+    return fails
+
+
 def read(*p):
     with open(os.path.join(ROOT, *p)) as f:
         return f.read()
@@ -1199,10 +1322,22 @@ def lint_checks(files):
 
 
 SOURCES = ["main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_net.c", "main/net/orb_claim.c",
-           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h"]
+           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h"] + BF_SOURCES
 
 G = "main/net/orb_studio.c"
+TH = "main/art/orb_theme.c"
+IR = "main/input/input_router.c"
 MUTANTS = [
+    # BF v1.9.1
+    ("A7.4 a refused switch reads worn", CORE, '        case ORB_STUDIO_ROUTE_REFUSED:    *why = "app-refused"; return 0;', '        case ORB_STUDIO_ROUTE_REFUSED:    return 1;'),
+    ("A7.4 the card reads as overtaken", CORE, '        case ORB_STUDIO_ROUTE_CARD_HELD:  *why = "card-held";   return 0;', '        case ORB_STUDIO_ROUTE_CARD_HELD:  *why = "overtaken";   return 0;'),
+    ("A7.4 no timeout: waits forever", CORE, "    if (!timed_out) return -1;\n", "    return -1;\n"),
+    ("§7.3 any wornWhy word sent", CORE, "        if (r->has_worn && (r->worn || orb_studio_core_worn_why_ok(r->worn_why))) {", "        if (r->has_worn) {"),
+    ("A8.1 not-app reads as installed", CORE, '    if (!is_app) return "not-app";\n', ""),
+    ("§7.3 the wait is not paused", G, "    lock();\n    orb_studio_sm_pause(&s_sm, now_us());\n    unlock();\n    const int64_t until", "    const int64_t until"),
+    ("§7.3 an old store's answer read", G, "        if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;      /* not this store's answer (yet) */\n", ""),
+    ("A8.1 point B silent", TH, '            ESP_LOGW(TAG, "stored for %s but no installed app to show it (row: %s)", s_show_slug, row);\n', ""),
+    ("§7.3 the router forgets the card drop", IR, "            watch_end((const orb_app_t *)s_requested, ORB_STUDIO_ROUTE_CARD_HELD);\n", ""),
     # B8, B11, B12 (docs/specs/o3-extras-firmware.md)
     ("any app is a seed", CORE, '    if (app) return seen == 15u && !strcmp(slug, "clock");', "    if (app) return seen == 15u;"),
     ("a seed field may be missing", CORE, "    return seen == 14u;\n}", "    return true;\n}"),
@@ -1323,7 +1458,7 @@ MUTANTS = [
 
 
 def run_suite(exe, files):
-    return core_checks(exe) + lint_checks(files)
+    return core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
 
 
 def main():
@@ -1361,14 +1496,14 @@ def main():
                 f2 = dict(files)
                 f2[rel] = mutated
                 try:
-                    mf = core_checks(mexe) + lint_checks(f2)
+                    mf = run_suite(mexe, f2)
                 except RuntimeError:
                     print("mutant killed (the harness died under the sanitizer): %s" % name)
                     continue
             else:
                 f2 = dict(files)
                 f2[rel] = mutated
-                mf = core_checks(exe) + lint_checks(f2)
+                mf = run_suite(exe, f2)
             if mf:
                 print("mutant killed: %s (%d checks)" % (name, len(mf)))
             else:

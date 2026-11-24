@@ -33,6 +33,7 @@
 #include "orb_sd.h"          /* orb_sd_lock_idle_ms(): the stall probe's card excuse */
 #include "display.h"        /* display_bench_snapshot(): the M1 switch probe's frame counters */
 #include "orb_theme.h"      /* orb_theme_glass_held(): a store owns the glass until its reboot */
+#include "orb_studio_core.h" /* BF7/BF8: the watched switch's fate words (ORB_STUDIO_ROUTE_*) */
 #include "orb_net.h"        /* K2 §3: is a pairing card on the glass? the poll erases synthetic events while one is */
 #include "orb_confirm.h"    /* K1-2: and a confirm card: the same erasure while one is up */
 #include "orb_io_window.h"  /* F8: an OTA's flash erase is a large transfer, not a stall */
@@ -56,6 +57,13 @@ static lv_timer_t      *s_poll_timer;
  * NULL means "nothing pending", and the registry's table is const-address
  * stable, so a posted pointer cannot go stale under the poll. */
 static volatile const orb_app_t *s_requested;
+/* BF7/BF8: the one switch a delivery's report watches, and what it met */
+static volatile const orb_app_t *s_watch;
+static volatile int s_watch_fate;
+static void watch_end(const orb_app_t *app, int fate)
+{
+    if (app && app == s_watch && s_watch_fate == ORB_STUDIO_ROUTE_PENDING) s_watch_fate = fate;
+}
 static bool s_card_held;          /* F21: the last poll was spent by a question card's gate */
 
 /* §68 (owner, 2026-11-20): the idle app. s_idle_up while the OS put it on the glass, with the
@@ -316,6 +324,7 @@ static esp_err_t set_screen(const orb_app_t *app, bool load)
      * home, the screen the store parked on, may stand. */
     if (app != orb_app_home() && orb_theme_glass_held()) {
         ESP_LOGW(TAG, "switch to %s refused: a theme store holds the glass", screen_name(app));
+        watch_end(app, ORB_STUDIO_ROUTE_GLASS_HELD);
         return ESP_ERR_INVALID_STATE;
     }
     const orb_app_t *previous = s_current;
@@ -360,6 +369,7 @@ static esp_err_t set_screen(const orb_app_t *app, bool load)
             s_sw_open_us = 0;      /* no window: nothing was switched, nothing to wait for */
             ESP_LOGE(TAG, "switch to %s refused (%s) — staying on %s",
                      screen_name(app), esp_err_to_name(err), screen_name(previous));
+            watch_end(app, ORB_STUDIO_ROUTE_REFUSED);
             return err;
         }
     }
@@ -367,6 +377,7 @@ static esp_err_t set_screen(const orb_app_t *app, bool load)
     ESP_LOGI(TAG, "switch %s sync %lld ms", screen_name(app),
              (long long)((esp_timer_get_time() - sw_t0) / 1000));
     ESP_LOGI(TAG, "screen -> %s", screen_name(app));
+    watch_end(app, ORB_STUDIO_ROUTE_SHOWN);
     page_remember(app);   /* this view is the glass's now — a reboot returns here */
     s_quiet_from = esp_timer_get_time();   /* §59: a new view starts its own interval */
 
@@ -721,6 +732,7 @@ static void poll_timer_cb(lv_timer_t *timer)
         if (s_requested) {
             ESP_LOGI(TAG, "a screen request made under a question card is dropped: the card "
                      "gave the glass back where it stood");
+            watch_end((const orb_app_t *)s_requested, ORB_STUDIO_ROUTE_CARD_HELD);
             s_requested = NULL;
         }
     }
@@ -998,7 +1010,20 @@ void input_router_request(const orb_app_t *app)
      * NULL is the "nothing pending" value, so a caller that could not resolve
      * a slug has already been refused at the route and cannot reach here. */
     if (!app) return;
+    const orb_app_t *was = (const orb_app_t *)s_requested;
+    if (was && was != app) watch_end(was, ORB_STUDIO_ROUTE_OVERTAKEN);   /* point F: one slot */
     s_requested = app;
+}
+
+void input_router_watch(const orb_app_t *app)
+{
+    s_watch_fate = ORB_STUDIO_ROUTE_PENDING;
+    s_watch = app;
+}
+
+int input_router_watch_fate(const orb_app_t *app)
+{
+    return app && app == s_watch ? s_watch_fate : ORB_STUDIO_ROUTE_NONE;
 }
 
 void input_router_inject(int32_t delta, bool pressed, bool lpress)

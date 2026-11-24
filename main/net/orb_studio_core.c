@@ -938,6 +938,10 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
         put_str(&w, r->dl_id);
         put(&w, r->dl_ok ? ",\"ok\":true" : ",\"ok\":false,\"sentence\":");
         if (!r->dl_ok) put_sentence(&w, r->dl_sentence);
+        if (r->has_worn && (r->worn || orb_studio_core_worn_why_ok(r->worn_why))) {
+            put(&w, r->worn ? ",\"worn\":true" : ",\"worn\":false,\"wornWhy\":");
+            if (!r->worn) put_str(&w, r->worn_why);
+        }
         put(&w, "}");
     }
     if (r->app_slug) {
@@ -1001,6 +1005,46 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
     }
     put(&w, "}");
     return (w.bad || parts == 0) ? -1 : (int)w.n;
+}
+
+/* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */
+
+static const char *const WORN_WHYS[] = { "no-app", "app-refused", "card-held", "overtaken", "glass-held",
+                                         "timeout" };
+
+bool orb_studio_core_worn_why_ok(const char *w)
+{
+    for (size_t i = 0; w && i < sizeof WORN_WHYS / sizeof WORN_WHYS[0]; i++)
+        if (!strcmp(w, WORN_WHYS[i])) return true;
+    return false;
+}
+
+int orb_studio_core_worn(int show, int route, bool timed_out, const char **why)
+{
+    *why = NULL;
+    if (show == ORB_STUDIO_SHOW_ON_GLASS) return 1;
+    if (show == ORB_STUDIO_SHOW_NO_APP) { *why = "no-app"; return 0; }
+    if (show == ORB_STUDIO_SHOW_REQUESTED) {
+        switch (route) {
+        case ORB_STUDIO_ROUTE_SHOWN:      return 1;
+        case ORB_STUDIO_ROUTE_REFUSED:    *why = "app-refused"; return 0;
+        case ORB_STUDIO_ROUTE_GLASS_HELD: *why = "glass-held";  return 0;
+        case ORB_STUDIO_ROUTE_CARD_HELD:  *why = "card-held";   return 0;
+        case ORB_STUDIO_ROUTE_OVERTAKEN:  *why = "overtaken";   return 0;
+        default: break;
+        }
+    }
+    if (!timed_out) return -1;
+    *why = "timeout";
+    return 0;
+}
+
+const char *orb_studio_core_show_row(bool found, bool installed, bool is_app)
+{
+    if (!found) return "missing";
+    if (!installed) return "not-installed";
+    if (!is_app) return "not-app";
+    return NULL;
 }
 
 static const char *const RESET_WORDS[] = { "poweron", "panic", "brownout", "wdt", "sw", "other" };

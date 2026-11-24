@@ -63,6 +63,7 @@
 #include "lvgl.h"               /* theme-cache-plan §2.4: lv_async_call, a landed fill rebinds on the LVGL task */
 #include "orb_io_window.h"      /* theme-cache-plan §2.4: the fill is heavy I/O to a guest's budget */
 #include "input_router.h"       /* input_router_request/current: the task-safe screen switch */
+#include "orb_studio_core.h"    /* BF7/BF8: the show fates a delivery's report reads (worn) */
 #include "orb_boot_overlay.h"   /* the store's progress frames (§6.3) */
 #include "display.h"            /* display_lvgl_passes: the store waits out a render before it unmaps */
 #include "freertos/task.h"      /* vTaskDelay: the park wait rides ticks, not a spin */
@@ -1000,6 +1001,11 @@ static volatile uint32_t s_fill_done, s_fill_total;   /* the fill's progress, fo
 EXT_RAM_BSS_ATTR static char s_fill_slug[ORB_POOL_SLUG_MAX];   /* the app being filled, "" for none        */
 EXT_RAM_BSS_ATTR static char s_hide_slug[ORB_POOL_SLUG_MAX];   /* a store is choosing for it: binds see none */
 EXT_RAM_BSS_ATTR static char s_refill_slug[ORB_POOL_SLUG_MAX]; /* chosen while on the glass: fill it there    */
+/* BF7/BF8 (bf-v191 firmware §7.3, §8.3): what became of the last chosen theme's switch, for the
+ * delivery's worn. The store sets PENDING and moves the count on; orb_theme_service the rest. */
+EXT_RAM_BSS_ATTR static char s_show_slug[ORB_POOL_SLUG_MAX];
+static volatile int      s_show_fate;         /* ORB_STUDIO_SHOW_* */
+static volatile uint32_t s_show_gen;
 
 /* The cache as the hub reads it (GET /api/v1/theme_cache): each app's choice, the order of
  * the glass, and the pool's entries. Answers the bytes written. */
@@ -2644,6 +2650,9 @@ static esp_err_t store_choose(const char *slug, const char *id, const char *name
     else
         voice_add(slug);
     s_hide_slug[0] = '\0';
+    strlcpy(s_show_slug, slug, sizeof s_show_slug);
+    s_show_fate = ORB_STUDIO_SHOW_PENDING;
+    s_show_gen++;
     strlcpy(s_refill_slug, slug, sizeof s_refill_slug);   /* its app comes up and fills */
     staged_clear();
     ESP_LOGI(TAG, "stored \"%s\" (%s) for %s: chosen, no reboot; %s comes up and fills from the "
@@ -4106,8 +4115,20 @@ void orb_theme_service(void)
          * read the hour the orb had sat alone, so the idle app took the glass back from the app
          * the moment it came up, and a dimmed glass stayed dark over the new theme. */
         idle_dim_activity("theme stored");
-        if (app && input_router_current() == app) orb_wasm_theme_changed(app);
-        else if (app && app->installed && app->kind == ORB_APP_KIND_APP) input_router_request(app);
+        const char *row = orb_studio_core_show_row(app != NULL, app && app->installed,
+                                                   app && app->kind == ORB_APP_KIND_APP);
+        if (app && input_router_current() == app) {
+            s_show_fate = ORB_STUDIO_SHOW_ON_GLASS;
+            orb_wasm_theme_changed(app);
+        } else if (!row) {
+            input_router_watch(app);                 /* the report learns what the switch met */
+            s_show_fate = ORB_STUDIO_SHOW_REQUESTED;
+            input_router_request(app);
+        } else {
+            /* §8.3 step 6, point B: the one place the glass stayed put without a word */
+            s_show_fate = ORB_STUDIO_SHOW_NO_APP;
+            ESP_LOGW(TAG, "stored for %s but no installed app to show it (row: %s)", s_show_slug, row);
+        }
     }
     /* after the boot has settled (the first app bound, the carousel's previews read), with
      * the worker free and no upload in flight; a refused post tries again next poll */
@@ -4116,6 +4137,13 @@ void orb_theme_service(void)
         orb_jobs_busy() || orb_theme_upload_busy() || s_fill_slug[0])
         return;
     if (orb_jobs_post(reconcile_job, NULL, 0) == ESP_OK) s_reconciled_gen = g;
+}
+
+int orb_theme_show_fate(char *slug, size_t cap, uint32_t *gen)
+{
+    if (gen) *gen = s_show_gen;
+    if (slug && cap) strlcpy(slug, s_show_slug, cap);
+    return s_show_gen ? s_show_fate : ORB_STUDIO_SHOW_NONE;
 }
 
 esp_err_t orb_theme_post_clear(void)

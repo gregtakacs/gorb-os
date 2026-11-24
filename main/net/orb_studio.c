@@ -685,20 +685,55 @@ static void job_wait(void)
 
 /* ---- a delivery (§9.4) ----------------------------------------------------------------------- */
 
-static void delivered(const orb_studio_delivery_t *dv, const char *why)
+/* worn: NULL = not known (absent from the report), else "" for worn or its wornWhy word */
+static void delivered_worn(const orb_studio_delivery_t *dv, const char *why, const char *worn)
 {
     orb_studio_holds_t h;
     holds_of(&h, true);
     const orb_studio_report_t r = {
         .dl_id = dv->id, .dl_ok = why == NULL, .dl_sentence = why,
         .holds = h.n_themes >= 0 ? &h : NULL,
+        .has_worn = !why && worn, .worn = worn && !worn[0], .worn_why = worn,
     };
     if (why) ESP_LOGW(TAG, "delivery %s failed: %s", dv->id, why);
-    else ESP_LOGI(TAG, "delivery %s installed", dv->id);
+    else if (worn && worn[0]) ESP_LOGW(TAG, "delivery %s installed, not worn: %s", dv->id, worn);
+    else ESP_LOGI(TAG, "delivery %s installed%s", dv->id, worn ? " and worn" : "");
     lock();
     orb_studio_core_fetch_done(&s_sm, dv->id);
     unlock();
     (void)report(&r);
+}
+
+static void delivered(const orb_studio_delivery_t *dv, const char *why) { delivered_worn(dv, why, NULL); }
+
+/* §7.3: after a store that chose a theme (its count moved past gen0), wait up to 10 s for the
+ * switch to the app that wears it, the idle timer paused. "" = worn, else the wornWhy word. */
+static const char *wait_worn(uint32_t gen0)
+{
+    lock();
+    orb_studio_sm_pause(&s_sm, now_us());
+    unlock();
+    const int64_t until = now_us() + (int64_t)ORB_STUDIO_WORN_WAIT_MS * 1000;
+    const char *why = NULL;
+    for (;;) {
+        char slug[ORB_STUDIO_SLUG_MAX + 1];
+        uint32_t gen = 0;
+        int show = orb_theme_show_fate(slug, sizeof slug, &gen);
+        if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;      /* not this store's answer (yet) */
+        const orb_app_t *app = show != ORB_STUDIO_SHOW_NONE ? orb_app_find_slug(slug) : NULL;
+        const int route = input_router_watch_fate(app);
+        const bool late = now_us() >= until;
+        const int v = orb_studio_core_worn(show, route, late, &why);
+        if (v >= 0) {
+            if (v == 1) why = "";
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    lock();
+    orb_studio_sm_resume(&s_sm, now_us());
+    unlock();
+    return why;
 }
 
 /* One delivery: false when the session ended under it. */
@@ -761,6 +796,8 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
         delivered(dv, door ? door : "not a valid theme file");
         return session_on();
     }
+    uint32_t gen0 = 0;
+    (void)orb_theme_show_fate(NULL, 0, &gen0);
     esp_err_t pe = orb_theme_post_bundle(committed);
     for (int w = 0; pe == ESP_ERR_INVALID_STATE && w < 40; w++) {
         vTaskDelay(pdMS_TO_TICKS(250));
@@ -772,7 +809,7 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
     }
     job_wait();
     const bool refused = !strcmp(orb_theme_try_id(), committed) && orb_theme_try_why()[0];
-    delivered(dv, refused ? orb_theme_try_why() : NULL);
+    delivered_worn(dv, refused ? orb_theme_try_why() : NULL, refused ? NULL : wait_worn(gen0));
     return session_on();
 }
 

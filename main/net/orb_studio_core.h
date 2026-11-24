@@ -282,6 +282,9 @@ typedef struct {
     bool        has_seed;   bool seed_ok; const char *seed_sentence;   /* a sentence rides ok too */
     /* holds: NULL = absent */
     const orb_studio_holds_t *holds;
+    /* BF7/BF8 (bf-v191 firmware §7.3): the delivery's worn, false = absent. worn_why is one
+     * of ORB_STUDIO_WORN_WHYS when !worn; a word outside it leaves worn out of the body. */
+    bool        has_worn;   bool worn;    const char *worn_why;
 } orb_studio_report_t;
 
 /** The report body: only the parts present, in §3.5's order; its length, or -1 when the
@@ -301,6 +304,38 @@ typedef struct {
 /** {"firmware","apps","freeKb","telemetry"}: telemetry false, or exactly §3.6's four fields. */
 int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t *h,
                                  const orb_studio_telemetry_t *t);
+
+/* ---- BF7/BF8: was the delivery worn (docs/specs/bf-v191-bench-fixes-firmware.md §7.3, §8) ------ */
+
+/* What orb_theme_service did with the app of the theme just stored (orb_theme_show_fate). */
+enum {
+    ORB_STUDIO_SHOW_NONE = 0,   /* no store chose a theme since the count was read              */
+    ORB_STUDIO_SHOW_PENDING,    /* stored; the service has not acted yet                         */
+    ORB_STUDIO_SHOW_ON_GLASS,   /* its app was on the glass already: it fills there             */
+    ORB_STUDIO_SHOW_NO_APP,     /* point B: no installed APP row wears it                       */
+    ORB_STUDIO_SHOW_REQUESTED,  /* the switch was asked of the router                            */
+};
+/* What the router did with that one watched switch (input_router_watch_fate). */
+enum {
+    ORB_STUDIO_ROUTE_NONE = 0,  /* not the app the router watches                                */
+    ORB_STUDIO_ROUTE_PENDING,   /* asked, not applied yet                                        */
+    ORB_STUDIO_ROUTE_SHOWN,     /* it is on the glass                                            */
+    ORB_STUDIO_ROUTE_REFUSED,   /* point D: its activation was refused                           */
+    ORB_STUDIO_ROUTE_GLASS_HELD,/* point C: a theme store held the glass                         */
+    ORB_STUDIO_ROUTE_CARD_HELD, /* point E: asked under a question card, dropped                 */
+    ORB_STUDIO_ROUTE_OVERTAKEN, /* point F: a later request took the single slot                 */
+};
+
+#define ORB_STUDIO_WORN_WAIT_MS 10000u  /* the report waits this long for the switch (§7.3)  */
+
+/** The §7.3 verdict from the two fates: 1 worn, 0 not worn (*why its word), -1 not known yet
+ *  (wait on). timed_out: the 10 s are up, so "not known" becomes timeout. */
+int orb_studio_core_worn(int show, int route, bool timed_out, const char **why);
+/** True for one of the report's wornWhy words. */
+bool orb_studio_core_worn_why_ok(const char *w);
+/** §8.3 step 6, point B: why a stored theme has no app to show it — NULL when the row is an
+ *  installed APP, else "missing", "not-installed" or "not-app" (the log line's row word). */
+const char *orb_studio_core_show_row(bool found, bool installed, bool is_app);
 
 /* ---- the schedule and the words ----------------------------------------------------------------- */
 

@@ -1,0 +1,3 @@
+# tools/bake — the baker image
+`make bake-image` builds `Dockerfile` into `gorb-os-bake:<hash>`: a digest-pinned debian:trixie with apt frozen at snapshot.debian.org and every installed package pinned in `pins.txt`, so a shelf bake (`make rebake-shelf`) is the same bytes on every machine. The clock bake runs with a network on purpose (the editor's sheet fonts ride Google's CDN and the committed Skeleton holds them); the flights bake runs under `--network none` — the Makefile encodes both rules.
+`bake_drift.py A B` compares a re-bake against the committed `.orbtheme` modulo the wall-clock stamps (bake time, serial, and the CRCs computed over them) that every honest re-bake must move: same bytes, or it says drift.

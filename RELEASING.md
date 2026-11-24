@@ -39,7 +39,11 @@ tell users how to get past the warning.
    `python3 tools/rebake_shelf.py --check` also walks every theme on the shelf through the
    device's own element reader (BF11: a clear label's empty panel is a panel, not a torn
    bundle), asserts the reader's mutant battery and the bench's pre-fix refusal counts, so
-   it needs the C toolchain and not just the stamps.
+   it needs the C toolchain and not just the stamps. Shelf bakes are made with
+   `make rebake-shelf`: the baker image of `tools/bake` (pinned base, pinned apt snapshot,
+   pinned packages), because a bake is only portable if every machine bakes in the same
+   environment — CI's bake-drift job holds the committed defaults to a forced re-bake in
+   that image, byte-for-byte apart from the wall-clock stamps every re-bake moves.
 2. Tag and push. The tag must equal `version.txt`. For a hub-only rebuild of the same
    OS, add a suffix, e.g. `v1.2.6-2`.
    ```sh

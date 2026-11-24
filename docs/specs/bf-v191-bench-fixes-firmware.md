@@ -1494,3 +1494,34 @@ body and sha256; no post for a journal step and none on Orb Manager's local hub 
 post only for a shared design, under both names; a 4xx that leaves the save green, says the one
 line, owes the design, retries at the next save and clears on success.
 `make check-editor && make check-closed` cover the rest.
+
+## Owner rulings, round 3 (greg, 2026-11-24): the /setup fix pass
+
+From benching the new /setup with a v1.9.0 orb after a wiped reinstall (BF23–BF25). Numbered
+here so both halves cite them alike.
+
+1. **R1, telemetry is bound to linking (BF24).** There is no separate usage-data question.
+   Linking an orb to an account *is* consent to usage data: "the price of the studio". The Link
+   step says so plainly, as part of what linking gives and costs. The orb turns telemetry on when
+   it is linked and off when it is released or unlinked. The privacy pages (PV1) and the telemetry
+   policy text say that linking = usage data, which fields are sent, and how to stop it (release
+   the orb). Overturns Q7 above and the opt-in half of ruling 52.
+2. **R2, install types: decided by what the orb runs *before* the install (flash FROM).**
+   - gorb-os ≤ v1.9.0, a blank board, or The Orb OS: the SD card is wiped and the person is
+     *told* (a clean slate, no choice);
+   - gorb-os ≥ v1.9.1: the page *offers* keep or wipe for the SD card.
+   The cutoff is the firmware the orb is flashed FROM, whatever it is flashed TO. v1.9.1 stands in
+   for v2.0.0 (the public launch) until launch: one constant, moved to v2.0.0 then.
+3. **R3, BF23: an orb owned by another account.** When the orb runs < v1.9.1, the Link step says
+   "Update this orb's firmware to move it here: the orb will ask you to confirm" (the takeover
+   needs the v1.9.1 glass card). The erase/wipe step says a wipe does not remove the orb from its
+   owner's account; only the owner releasing it does.
+4. **R4, BF25: say why, not a bare "no".** When the seed box was ticked but the orb can't take a
+   seed (firmware < v1.9.1), the Done card says "needs v1.9.1 firmware" instead of "Clock and
+   starter face: no". The same for any other step a v1.9.0 orb can't do.
+5. **R5, drop the v1.9.0 special cases.** The v1.9.0-only claim/link/takeover compatibility code
+   goes from site and firmware (the 3 s CLAIM re-send loop, the setup-window sentences, the
+   v1.9.0 replug/"Claim again" path, the "update and this step goes away" note). Only greg's one
+   orb runs v1.9.0 and he accepts the plain message until it is on v1.9.1. Kept: R2's clean slate
+   for flashing FROM ≤ v1.9.0, R3's and R4's plain messages, and the site still accepting a v1.9.0
+   orb's existing device calls (reports, sessions, check-ins).

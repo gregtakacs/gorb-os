@@ -407,7 +407,7 @@
     var C = function (label, path, X) {
       var v = getIn(d, path);
       return K.Co(label, v == null ? 'none' : v, function (nv) { upd(path, nv === 'none' ? null : nv); }, '', path,
-        Object.assign({ noAuto: true, preset: getIn(base, path) }, X || {}));
+        Object.assign({ noAuto: true, preset: getIn(base, path), addr: path }, X || {}));
     };
     var onOff = function (label, path, on, off) { return K.Ch(label, getIn(d, path) ? 'on' : 'off', opt([['on', on || 'On'], ['off', off || 'Off']]), function (v) { upd(path, v === 'on'); }); };
     var num = function (label, path, min, max, stp, fmt) { var v = +getIn(d, path); return K.Rg(label, v, min, max, stp, function (nv) { upd(path, nv); }, fmt ? fmt(v) : String(v)); };
@@ -498,7 +498,7 @@
       fields.push(K.Nt('', 'The round length the figure shows (1, 2, 5, 10…) is the largest that fits a ring’s scope, or the bar’s longest.'));
       fields.push(K.H("The OS's overlay"));
       fields.push(K.Co("The OS's overlay", B.overlayOf(d), function (nv) { upd('overlay', nv); }, '', 'overlay',
-        { noAuto: true, preset: getIn(base, 'words.accent') }));
+        { noAuto: true, preset: getIn(base, 'words.accent'), addr: 'overlay' }));
       fields.push(K.Nt('', 'The colour the orb’s own overlays — the ring, the battery, the notices — are drawn in over this look. It starts as the words’ accent; set it to something else to make the OS’s marks stand apart.'));
     } else if (step === 'map') {
       var mp = d.map, base0 = d.base;
@@ -586,7 +586,7 @@
       fields.push(K.H('Altitude colours'));
       fields.push(onOff(custom ? 'Tint' : 'Colours', 'planes.colour', 'By altitude', custom ? 'As drawn' : 'Off'));
       if (p.colour) a.bands.forEach(function (bd, i) {
-        fields.push(K.Co(bd[0], p.bands[i], function (v) { var s = d.planes.bands.slice(); s[i] = v; upd('planes.bands', s); }, '', 'band' + i, { noAuto: true, preset: base.planes.bands[i] }));
+        fields.push(K.Co(bd[0], p.bands[i], function (v) { var s = d.planes.bands.slice(); s[i] = v; upd('planes.bands', s); }, '', 'band' + i, { noAuto: true, preset: base.planes.bands[i], addr: 'planes.bands.' + i }));
       });
       fields.push(K.H('Heading'));
       fields.push(pick('Show', 'planes.heading.style', B.HEADINGS));

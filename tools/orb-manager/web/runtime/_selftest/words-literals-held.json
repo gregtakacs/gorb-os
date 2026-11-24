@@ -25,7 +25,8 @@
     "vector: rasterized at draw size": "design content: written into the design (its name, its art manifest, a stored sound's name), so it stays as written whatever the page's language (8db9ddf4)",
     "UPSAMPLED — see warning": "design content: written into the design (its name, its art manifest, a stored sound's name), so it stays as written whatever the page's language (8db9ddf4)",
     "downsampled or 1:1": "design content: written into the design (its name, its art manifest, a stored sound's name), so it stays as written whatever the page's language (8db9ddf4)",
-    "ddd DD MMM": "a date format pattern the engine reads (tokens, not words)"
+    "ddd DD MMM": "a date format pattern the engine reads (tokens, not words)",
+    "Key": "code: the see-through colour's field name inside a colour row's address (Your colours, clock-yes-items-design §5), never shown"
   },
   "tools/orb-manager/web/runtime/studio@1/studio.js": {
     "an SVG in it is ": "the SVG rules' sentences: the site's asset page loads studio.js alone, and they are the hub's (sitelimits.go) and the site's (svg-art.ts) word for word; each refusal carries its code (8c1ac084)",

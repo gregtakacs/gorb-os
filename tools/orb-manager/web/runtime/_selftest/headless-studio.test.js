@@ -248,6 +248,38 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   STATE.next = undefined;
   ok(by(openRow, 'div', 'st-pal-box').length === 1 && by(openRow, 'button', 'st-sw').length === 1 + co.opts.length && by(openRow, 'div', 'st-pal')[0].kids.length === 3,
     'open: the palette tabs and the palette’s swatches under it');
+  // Y5 (clock-yes-items-design §5): Your colours in the picker. Off (or no palette): today's
+  // picker, nothing of it drawn. On: None and Auto first, then Your colours with Edit your
+  // colours…, then the palette tabs; a pick writes the hex and links; any other edit unlinks
+  {
+    const calls = [], P = (on, linked) => ({ on, slots: [{ name: 'Paper', hex: '#f3efe6' }, { name: 'Ink', hex: '#101820' }],
+      linked: (a) => (a === 'h1' && linked != null ? linked : -1), link: (a, i) => calls.push(['link', a, i]), unlink: (a) => calls.push(['unlink', a]), edit: () => calls.push(['edit']) });
+    const got = [];
+    const row = (pal, X, open) => {
+      const KK = S.fieldKit({ palette: pal }), f = KK.Co('Hand', '#123456', (v) => got.push(v), 'Auto', 'x', Object.assign({ addr: 'h1' }, X || {}));
+      STATE.next = open ? true : undefined; const r = by(render(S.Fields, { fields: [f] }), 'div', 'st-row')[0]; STATE.next = undefined;
+      return { f, r };
+    };
+    const off = row(P(false), { none: true }, true), none = row(null, { none: true }, true);
+    ok(!off.f.yours && !by(off.r, 'div', 'st-yours').length && !none.f.yours && by(off.r, 'button', 'st-sw').length === by(none.r, 'button', 'st-sw').length,
+      'Your colours off, or no palette: the picker is today’s');
+    const on = row(P(true), { none: true }, true);
+    const box = by(on.r, 'div', 'st-pal-box')[0], parts = box.kids.map((k) => (k.props.className || '').split(' ')[0] || k.type);
+    ok(on.f.yours && parts[0] === 'ui-chips' && by(box.kids[0], 'button', 'st-sw').length === 2 && parts[1] === 'st-yours' && parts[2] === 'st-pal',
+      'on: None and Auto first, then Your colours, then the palette’s tabs', parts.join(','));
+    ok(/Your colours/.test(text(box.kids[1])) && by(box.kids[1], 'button', 'st-sw-yours').length === 2 && by(box.kids[1], 'button').some((b) => text(b) === 'Edit your colours…'),
+      'Your colours: its slots and Edit your colours…');
+    ok(!!row(P(true), {}, true).f.yours && !S.fieldKit({ palette: P(true) }).Co('No address', '#123456', () => {}, 'Auto').yours, 'a row with no address offers no slot to follow');
+    on.f.yours.slots[1].pick();
+    ok(got.pop() === '#101820' && JSON.stringify(calls.pop()) === JSON.stringify(['link', 'h1', 1]), 'a pick writes the slot’s hex and links the field');
+    const ln = row(P(true, 0), { none: true }, false);
+    ok(text(by(ln.r, 'div', 'st-follows')[0]) === 'Follows Paper', 'a linked field says what it follows', text(ln.r));
+    calls.length = 0;
+    ln.f.opts[0].pick(); ln.f.onHex({ target: { value: '#00ff00' } }); ln.f.on({ target: { value: '#0000ff' } }); ln.f.opts[2].pick();
+    ok(calls.filter((c) => c[0] === 'unlink').length === 4 && got.slice(-4).join() === 'none,#00ff00,#0000ff,' + ln.f.opts[2].bg, 'None, a typed hex, the system picker and a swatch each unlink it', JSON.stringify(calls));
+    by(by(on.r, 'div', 'st-yours')[0], 'button').filter((b) => text(b) === 'Edit your colours…')[0].props.onClick();
+    ok(JSON.stringify(calls.pop()) === JSON.stringify(['edit']), 'Edit your colours… opens the sheet');
+  }
   const lab5 = by(rowsF[4], 'label')[0];
   ok(lab5.props.title === 'a note' && by(rowsF[4], 'span', 'st-tip').length === 1 && !/a note/.test(text(F)), 'a note is the hover text of the row above it, marked, and not printed');
   const G2 = render(S.Fields, { fields: [K.H('Arm'), K.Nt('', 'about arms'), K.Nt('Rule', 'a labelled note')] });

@@ -175,6 +175,47 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .hs-pace{display:flex;flex-wrap:wrap;gap:2px 12px}
 .hs-pace>.ui-mut{flex-basis:100%}
 .hs-pace i{font-style:normal;color:var(--mut)}
+/* Y1b: the Versions box under the stage (the prototype's "Versions · Save this version") */
+.hs-vers{flex:none;width:min(560px,calc(100% - 20px));margin:0 auto 10px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:8px 12px;display:flex;flex-direction:column;gap:6px;max-height:42%;min-height:0}
+.hs-vhd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.hs-vhd-r{display:flex;align-items:center;gap:8px}
+.hs-vtoggle{border:0;padding:2px 0;color:var(--mut)}
+.hs-vcount{font:12px var(--mono)}
+.hs-vwhy{margin:0;font-size:12px;color:var(--dim);line-height:1.45}
+.hs-vbad{color:var(--danger)}
+.hs-vname{display:flex;gap:6px}
+.hs-vname input{flex:1}
+.hs-vlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;overflow-y:auto;min-height:0}
+.hs-vlist>li{border:1px solid var(--line);border-radius:var(--r);padding:4px 6px}
+.hs-vlist>li.hs-vmiss .hs-vlabel{color:var(--dim);text-decoration:line-through}
+.hs-vrow{display:flex;align-items:center;gap:6px}
+button.hs-vload{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px;border:0;background:none;padding:2px 0;text-align:left}
+.hs-vlabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hs-vwhen{margin-left:auto;font:12px var(--mono);color:var(--dim);white-space:nowrap}
+.hs-vpin{color:var(--accent-ink);font-size:9px}
+.hs-vmore{padding:0 8px}
+.hs-vacts{display:flex;flex-wrap:wrap;gap:4px;padding:6px 0 2px}
+/* Your colours (§5): in a picker, then the sheet with its slots, and Recolour with its preview */
+.st-yours{display:flex;flex-direction:column;gap:4px;padding:6px 0;border-bottom:1px solid var(--line);margin-bottom:6px}
+.st-follows{font-size:11px;color:var(--accent-ink);margin-top:3px}
+.hs-pal,.hs-rec{width:520px;max-width:94vw;max-height:88vh;overflow-y:auto;background:var(--card);border:1px solid var(--line-2);border-radius:var(--r);box-shadow:var(--shadow);padding:20px 22px;display:flex;flex-direction:column;gap:10px}
+.hs-rec{width:640px}
+.hs-palon{display:flex;align-items:center;gap:8px;font-weight:600}
+.hs-slots{display:flex;flex-direction:column;gap:6px}
+.hs-slot{display:grid;grid-template-columns:34px minmax(0,1fr) minmax(0,9em) auto;gap:6px;align-items:center}
+.hs-slot input[type=color]{width:34px;height:28px}
+.hs-recgo{border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+i.hs-csw{display:inline-grid;place-items:center;width:16px;height:16px;border:1px solid var(--line-2);border-radius:var(--r);font:600 9px/1 var(--mono);font-style:normal;color:var(--mut);vertical-align:-3px;flex:none}
+.hs-pics{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.hs-pic{margin:0;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;color:var(--mut)}
+.hs-pic canvas{width:160px;height:160px;border-radius:50%;background:var(--stage)}
+.hs-rgroups{display:flex;flex-direction:column;gap:8px}
+.hs-rgroup{border:1px solid var(--line);border-radius:var(--r);padding:6px 10px;margin:0;display:flex;flex-direction:column;gap:2px}
+.hs-rgroup legend{font-weight:600;padding:0 4px}
+.hs-rrow{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut)}
+.hs-rrow.on{color:var(--fg)}
+.hs-rlabel{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:760px){.hs-slot{grid-template-columns:34px minmax(0,1fr) auto}.hs-slot>button{grid-column:3;grid-row:1}.hs-slot select{grid-column:2/4;grid-row:2}.hs-pic canvas{width:120px;height:120px}}
 
 /* ---- LibraryPicker (S.LibraryPicker): the shared browse-from-library modal ---- */
 .st-lib { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; }
@@ -202,6 +243,10 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
   .st-steps{order:9;flex:1 1 100%;margin:0;overflow-x:auto;height:34px}
   .st-steps:empty{display:none}
   .st-stage{order:2;height:calc(100vw + 110px);min-height:420px}
+  .st-stage:has(.hs-vers){height:calc(100vw + 170px)}
+  .st-stage:has(.hs-vers.on){height:calc(100vw + 330px)}
+  .hs-vers{max-height:none}
+  .hs-vlist{max-height:200px}
   .st-left{order:3;border-right:0;border-top:1px solid var(--line);overflow:visible}
   .st-right{order:4;border-left:0;border-top:1px solid var(--line);overflow:visible}
   .st-list{overflow:visible}

@@ -26,7 +26,7 @@ function stubCtx() {
     shadowColor: 'rgba(0,0,0,0)', shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0,
     font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic', imageSmoothingQuality: null,
     imageSmoothingEnabled: true, letterSpacing: '0px',
-    createLinearGradient: () => ({ addColorStop() { } }),
+    createLinearGradient: function (x0, y0, x1, y1) { const g = { cs: [], ax: [x0, y0, x1, y1] }; g.addColorStop = (p, c) => g.cs.push(c); return g; },
     createRadialGradient: () => ({ addColorStop() { } }),
     createConicGradient: () => ({ addColorStop() { } }),
     createPattern: () => null,
@@ -53,6 +53,7 @@ function stubCtx() {
       this._w = s[0]; this._h = s[1];
       const d = { src: img && img._src, args: Array.prototype.slice.call(arguments, 1) };
       if (this.shadowColor && this.shadowColor !== 'rgba(0,0,0,0)') d.sh = { x: this.shadowOffsetX, y: this.shadowOffsetY, b: this.shadowBlur, c: this.shadowColor };
+      if (this.filter && this.filter !== 'none') d.fl = this.filter;
       this.draws.push(d);
       if (this.ops.length < 400) this.ops.push({ op: 'drawImage', src: img && img._src });
       if (img && img._src && ALPHAS[img._src] && c.canvas) c.canvas._alpha = ALPHAS[img._src];

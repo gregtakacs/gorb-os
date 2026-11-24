@@ -1276,6 +1276,21 @@
       jSay();
     };
     api.journalFlush = function () { return jFlush(true); };
+    /* P1-7: put what is on the screen on the hub and say whether it landed. A host switching away
+     * from a design asks this first, and asks its owner only when this says no: a write was
+     * refused, the journal stopped, or this hub keeps no journal at all. A write still in flight
+     * is waited for, briefly. */
+    api.journalKeep = async function () {
+      for (var i = 0; i < 40; i++) {
+        var J = jn;
+        if (!J || J.dead || J.nostore || J.stopped) return false;
+        if (!J.writing && J.ver === J.written) return true;
+        await jFlush(true, J);
+        if (J.writing || J.ver !== J.written) await new Promise(function (r) { setTimeout(r, 30); });
+      }
+      var K = jn;
+      return !!K && !K.dead && !K.nostore && !K.stopped && !K.writing && K.ver === K.written;
+    };
 
     // the address names what a reload reopens (K10's boot door): ?entry=<name>, or ?unsaved=1
     var jAddress = function (J) {

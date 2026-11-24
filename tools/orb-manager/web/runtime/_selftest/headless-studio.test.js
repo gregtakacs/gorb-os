@@ -155,7 +155,8 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(S.fitProps(V, 'tip').text === V.short && S.fitProps(V).dot === V.color, 'the top bar’s dot is the verdict');
   const send = fn, dl = fn;
   const r = render(S.RenderPanel, { badge: S.badgeProps(V, 'tip'), send: { note: 'pushes to 192.0.2.7', on: send }, downloads: [{ label: 'Download .orbtheme', note: 'FORMAT 3', on: dl }], note: '1/1 art asset held' });
-  ok(text(by(r, 'div', 'st-badge')[0]).includes(V.text) && text(by(r, 'div', 'st-badge')[0]).includes(V.note) && by(r, 'div', 'st-badge')[0].props.style.borderColor === V.border, 'the badge is the verdict');
+  const vw = S.verdictWords(V);   // §3.4: the badge says the verdict in the kit’s own words, not measure.js’s English
+  ok(text(by(r, 'div', 'st-badge')[0]).includes(vw.text) && text(by(r, 'div', 'st-badge')[0]).includes(vw.note) && by(r, 'div', 'st-badge')[0].props.style.borderColor === V.border, 'the badge is the verdict');
   const big = by(r, 'button', 'st-big');
   ok(big.length === 2 && big[0].props.onClick === send && /Send to orb/.test(text(big[0])) && big[1].props.onClick === dl, 'Send first, then the downloads');
   ok(/1\/1 art asset held/.test(text(r)), 'and the app’s warning line');

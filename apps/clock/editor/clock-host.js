@@ -261,7 +261,7 @@
     var L = ctl.studioVals(Rv).studioLayers || {};
     return h(S.Layers, L,
       h('button', { className: cx('wc-switch', Rv.mechCls), onClick: Rv.toggleMech, title: CW('clock.mechanical-warn-when-the-stack-could') },
-        h('i', null), CW('clock.mechanical')),
+        h('i', null), CW('clock.mechanical'), Rv.mechTag ? h('small', { className: 'st-etag' }, Rv.mechTag) : null),
       h('span', { className: 'wc-warn' }, Rv.warnCount));
   }
   function Stage(c) {
@@ -316,7 +316,7 @@
         Rv.isComps && Rv.noSel ? h(R.Fragment, null,
           h('div', { className: 'wc-hint', style: { paddingTop: '8px' } }, CW('clock.select-a-part-on-the-dial-or-in')),
           h('div', { className: 'wc-cards' }, list(Rv.catOpts).map(function (a, i) {
-            return h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label), h('span', null, a.blurb));
+            return h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label, a.tag ? h('small', { className: 'st-etag' }, a.tag) : null), h('span', null, a.blurb));
           }))) : null,
         Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112),
           h('div', { className: 'wc-sec', 'data-a': 'case-glass' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,
@@ -339,13 +339,20 @@
     migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen },
     check: function (d) { return d && d.design && Array.isArray(d.design.comps) && root.WatchEngine && (d.scratch || root.WatchEngine.template(d.dial)) ? null : CW('clock.that-design-has-no-watch-in-it'); },
     blank: { note: CW('clock.nothing-yet-no-dial-hands-case-or'), make: scratchSnap },
+    // the template table (spec §4.4): names, notes and the recommended start, Zion's words
+    // per locale. A preset with no entry falls back to the engine's own name and blurb.
     get templates() {
+      var tab = ((root.OrbData || {})['templates:clock@en'] || {}).names || {};
       return presets().map(function (id) {
-        var P = root.WatchEngine.template(id);
-        return { key: id, name: P.name, note: String(P.blurb || '').split(/ · |[.;:—]/).slice(0, 2).join(' · ').trim(), make: function () { return templateSnap(id); } };
+        var P = root.WatchEngine.template(id), w = tab[id] || {}, unt = w.untitled;
+        return { key: id, name: w.name || P.name,
+          note: w.note || String(P.blurb || '').split(/ · |[.;:—]/).slice(0, 2).join(' · ').trim(),
+          make: function () { var d = templateSnap(id); if (unt) d.name = unt; return d; } };
       });
     },
-    start: 'skeleton',
+    // the start sheet's recommended card (spec §3.2): the plain clock
+    get recommend() { return ((root.OrbData || {})['templates:clock@en'] || {}).recommend || undefined; },
+    start: 'plain',
     picture: async function (d, px) { if (!ctl || !ctl.ready) await new Promise(function (r) { setTimeout(r, 300); }); return pictureOf(d, px); },
     steps: [['movement', CW('clock.movement')], ['dial', CW('layer.dial')], ['parts', CW('clock.parts')], ['finish', CW('clock.finish')]],
     adopt: adopt,

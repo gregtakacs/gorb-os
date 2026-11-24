@@ -354,6 +354,28 @@ clears the journal. ~900 lines.
   the art bank sizes reported
 - `make check-editor`, `make check-apps`
 
+As built (Y2): the scale's `glow` is `{color, blur, opacity}` in `wordGlow`'s shape — a colour that
+is not a hex drops the glow, softness keeps to 0.5–8 px on half-pixel steps, strength to 0.05–1 at
+two decimals, and the defaults (blur 3, strength 0.8) stay off the record, so schema 3 is schema 3.
+`drawScales` lifts each glowing scale's print — chapter with its minute track and figure mask, ring
+with its perimeter, a sub-dial face with its ticks and band — onto a layer the size of everything it
+can reach, at the host plate's own resolution, and lays it back soft (a coloured shadow at the
+glow's blur, no offset, under `globalAlpha = opacity`) then plain, all under a clip to the host's
+disc; the layer comes down in the deferred pass applied batons already use, so lume and brushed
+still weather over both the print and its glow. The pane's three rows sit at the foot of Fine-tune,
+reusing the words' glow copy (`clock.glow-colour/softness/strength`) and one new note; a style or
+family change keeps the glow (`keep` list), the row's None clears it, and a part's Reset clears it
+with the rest of the scale. A new glow starts on the print's own colour when that is a hex and on
+the engine's lume ink otherwise — the ink is named once in `watch-engine.js` (`LUME_INK`), where the
+lume finish already spelled it six times, so the editor file holds no colour literal.
+`bake-parity`'s `print-glow` (Sectional's chapter) and `print-glow-sub` (Skeleton's small seconds
+face) print as the engine draws them (0.028 % and 0.018 % of the dial off, the same as their twins),
+their row tables are their glow-free twins' row for row, the pace the editor quotes is the twins',
+and no bake texel outside the host disc changes at all (11908 and 2593 texels light inside r=221 and
+r=78.5, 0 outside either). The bank moves by that one plate's compressed bytes and not more:
+Sectional 1153522 → 1153107 B (−0.04 %), Skeleton 3489361 → 3487000 B (−0.07 %) — the halo covers
+crisp print with soft light, which compresses smaller. No-glow bakes are byte-identical to before.
+
 **Y3 Picture adjustments.** Canon, `artInDial`'s ordered pipeline, the pane rows, parity cases.
 ~500 lines.
 - `node headless-test.js engine` (each adjustment's pixel effect on a test picture; the keyed
@@ -362,6 +384,30 @@ clears the journal. ~900 lines.
   colourised and washed; the plate backdrop washed): parity, row table equal, pace equal, two bakes
   identical, sizes reported
 - `make check-editor`, `make check-apps`
+
+As built (Y3): every static art slot (`wd`, `sf`, `mk`, `bg`) gains `<p>Adj`, canon-clamped in
+`stripArt` — darken 0–1 at two decimals, blur 0–8 px on half-pixel steps, strengths 0–1 at two
+decimals, the wash's angle rounded mod 360 — with every default left off the record (full strength
+and angle 0 are not written; a record of all-defaults is no field; no picture means no adjustments,
+so an untouched design still serialises byte-identically). A colourise colour or a wash colour that
+is not a hex drops that adjustment, and a half-chosen wash survives as a draft the engine ignores so
+the pane can grow its second colour. `artInDial` lays the picture on its own layer whenever an Adj
+arrives, and runs the order the spec names on that layer: see-through key, then `adjPicture` — the
+keyed alpha restored texel for texel, darken toward black, colourise carrying each texel's luminance
+in the tint — then blur as `ctx.filter` on a copy whose keyed alpha is put back after, then
+`gradWash` as a linear gradient laid `source-atop` at its strength, then the finish and the layer
+onto the face. A canvas whose pixels are refused (a foreign SVG tainting it) skips the pixel passes
+and draws the picture unadjusted, under the same promise the key already keeps. The pane grows the
+rows at the art section's foot, one `Adj` field per slot, reusing the words' Angle row. The engine
+suite pin the clamp set, the defensive re-read, the exact pixels of darken and colourise, and the
+keyed alpha (a hole stays a hole, an edge keeps its coverage) under the blur; the forms suite drives
+the rows, the draft wash, and None taking the field off. In `bake-parity` the whole-dial picture
+with all four at once paints as the engine renders it (0.007 % of the dial off, mean 0.67), its row
+table is the plain pictures' row for row, its pace the twin's, its 161143 moved texels all inside
+the panel the picture carries (0 outside), and the bank shrinks 1148987 → 1118291 B (−2.7 %) — blur
+and wash smooth the plate's noise, which compresses smaller; the Skeleton's washed plate backdrop
+likewise moves 14309 texels inside r=221, 0 outside, and the bank 3524033 → 3493432 B (−0.9 %).
+No-adjustment bakes are byte-identical to before, and every bake is the same bytes twice.
 
 **Y4a Your colours, live.** The envelope's `palette` (on, slots with their roles, links) kept
 beside the app's design in the host's history, `fieldKit({palette})`, `Co`'s first row and its

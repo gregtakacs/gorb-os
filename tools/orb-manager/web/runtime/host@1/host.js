@@ -4,7 +4,8 @@
  * module after it. The module registers what only the app knows; everything else is here,
  * the same for every app: the start step (four ways, one at a time: new, a template, the
  * library, import), the Render step (save to library, send to orb, export), the stage with its frame
- * clock, its render modes and its view controls, Reset, the fit, history and the send. An
+ * clock, its render modes and its view controls, Start over… (the start screen over the design,
+ * spec §3.3), the fit, history and the send. An
  * app cannot replace any of it.
  *
  *   OrbHost.register({
@@ -121,6 +122,17 @@
   }
   // what a colour row offers back as its preset, and what Reset returns to: the design's start
   function baseOf(A, d) { return made(A, tmpl(A, d.base) ? d.base : 'blank'); }
+  /* The start sheet's gallery (spec §3.2.4, for an app registered with `recommend`): every current
+   * preset but the recommended one, shuffled, first START_GALLERY shown (the prototype's grid holds
+   * about six to a row). The shuffle is the host's, on Math.random, and is not stored: a fresh
+   * handful each time the sheet opens, and a suite can seed it. */
+  var START_GALLERY = 6;
+  H.START_GALLERY = START_GALLERY;
+  function galleryOf(A) {
+    var ts = list(A.templates).filter(function (t) { return t.key !== A.recommend; });
+    for (var i = ts.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), x = ts[i]; ts[i] = ts[j]; ts[j] = x; }
+    return ts.slice(0, START_GALLERY);
+  }
   // a view's options, fixed or of the design and what setup loaded
   var optsOf = function (w, d, env, geo) {
     if (w.kind === 'place') {
@@ -185,7 +197,8 @@
     var playS = u(true), playing = playS[0], setPlaying = playS[1];
     var rendS = u(function () { var r = q('render'); return A.layers && T.RENDERS.some(function (x) { return x[0] === r; }) ? r : 'design'; }), rend = rendS[0], setRend = rendS[1];
     var wipeS = u(233), wipe = wipeS[0], setWipe = wipeS[1];
-    var armS = u(0), resetArm = armS[0] && Date.now() - armS[0] < 4000, setArm = armS[1];
+    // Start over… (§3.3): the step the sheet was opened from, or null when the sheet is the start's
+    var overS = u(null), overAt = overS[0], setOverAt = overS[1];
     var sendS = u(null), sending = sendS[0], setSending = sendS[1];
     var dupS = u(null), dup = dupS[0], setDup = dupS[1];
     var askS = u(null), ask = askS[0], setAsk = askS[1];
@@ -522,8 +535,11 @@
       say((w === 'saved' ? W('host.exported-name-as-nm', { name: d.name, nm: nm }) : (w === 'downloaded' ? W('host.exported-name-as-nm-your-browser', { name: d.name, nm: nm }) : W('host.not-exported'))));
     }
     async function saveLib() { await ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); }
-    // import: into the library first, then open; a name already there asks before it is replaced
+    // import: into the library first, then open; a name already there asks before it is replaced.
+    // Importing switches documents, so the design being left goes to the journal first (§3.3).
     function importFile(fl) {
+      (async function () {
+        if (chosen && !(await leaveKept())) return;
       ses.importFile(fl, {
         nameOf: function (doc) { var dd = A.fromDoc ? A.fromDoc(doc) : doc && doc.design; return dd && typeof dd.name === 'string' ? dd.name : ''; },
         thumb: function (doc) { return thumbOf(complete(A.fromDoc ? A.fromDoc(doc) : doc.design)); },
@@ -536,15 +552,26 @@
           });
         },
       });
+      })();
     }
-    // Reset: a second press within 4 s puts the design back to its start, its name kept, undoable
-    var baseName = d.base === 'blank' || !tmpl(A, d.base) ? W('host.blank') : tmpl(A, d.base).name;
-    function reset() {
-      if (!resetArm) { setArm(Date.now()); say(W('host.press-reset-again-to-put-name-back', { name: d.name, basename: baseName })); return; }
-      setArm(0);
-      setD(function (o) { var n = complete(baseOf(A, o)); n.name = o.name; return n; });
-      say(W('host.reset-to-basename-undo-brings-your', { basename: baseName }));
+    /* Start over… (spec §3.3): the top bar's one button opens the start screen over the design
+     * on the screen, which changes nothing until a choice is made. Every choice that starts a
+     * design writes the journal of the one being left first and waits for it; only when the
+     * write does not land does the owner hear about it, and can go on anyway. */
+    async function leaveKept() {
+      if (!ses.journalUnkept || !ses.journalUnkept()) return true;   // nothing the hub does not already hold
+      if (await ses.journalKeep()) return true;
+      for (;;) {
+        var v = await ses.offer({ title: W('host.your-changes-to-name-are-not-kept', { name: d.name }), body: '',
+          buttons: [{ label: W('host.try-again'), value: 'try' }, { label: W('host.open-without-keeping-them'), value: 'open' }, { label: W('studio.cancel'), value: 'cancel' }] });
+        if (v === 'try') { if (await ses.journalKeep()) return true; continue; }
+        return v === 'open';
+      }
     }
+    // Start over… (§3.3): the bar's one button, and the start step itself once a design is being
+    // edited (the two are the same door), opens the start screen over that design.
+    function toStep(id) { if (id === 'start' && chosen && step !== 'start') setOverAt(step); setStep(id); }
+    function openStartOver() { toStep('start'); setStartPick(''); }
 
     if (!ses.hubOrb()) return h('div', { className: 'st-sheet' }, h('div', { className: 'st-sheet-in' },
       h('h2', null, W('host.title-theme-editor', { title: A.title })), h('div', { className: 'ui-mut' }, W('host.open-this-editor-from-orb-manager'))));
@@ -617,19 +644,69 @@
       if (!thumbs[tk]) thumbs[tk] = { p: A.picture(made(A, k), 192).then(function (im) { thumbs[tk].im = im; return im; }) };
       thumbs[tk].p.then(paint, function () { /* the tile stays dark */ });
     };
-    // a fresh start replaces the app's unsaved new design: asked first when it holds steps (§3.6)
+    // a fresh start replaces the app's unsaved new design: asked first when it holds steps (§3.6).
+    // Opened over a design (Start over…, §3.3) it writes that design's journal first and waits,
+    // and the status line names the design being left as it is left.
     var fresh = function (go) {
-      if (!ses.freshNeedsAsk || !ses.freshNeedsAsk()) { go(); return; }
-      ses.beforeFresh({ save: async function () { return ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); } })
-        .then(function (yes) { if (yes) go(); });
+      var over = overAt;
+      (async function () {
+        if (over && !(await leaveKept())) return;
+        var J = ses.journal && ses.journal(), leftName = over && J && !J.dead ? (J.name || '') : '';
+        // Asked over a design (Start over…) it is asked whatever the boot read said: the write that
+        // has just landed may itself be steps to ask about, and beforeFresh reads the slot again.
+        if (ses.freshNeedsAsk() || over) {
+          var yes = await ses.beforeFresh({ save: async function () { return ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); } });
+          if (!yes) return;
+        }
+        go(over, leftName);
+      })();
     };
-    var pick = function (k, what) { fresh(function () { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say(W('host.starting-from-what-continue-when-you', { what: what })); }); };
-    // the start (§8.10): four ways, one at a time; New goes straight to editing
+    // the line a start says: the sheet's own, or Start over…'s (§3.3), which tells the owner the
+    // design they left is safe (and, when it is an unsaved one, only that a new one was started)
+    function started(over, leftName, what) {
+      if (!over) return what === null ? W('host.a-new-blank-design') : W('host.starting-from-what-continue-when-you', { what: what });
+      return leftName ? W('host.started-a-new-app-from-what-name', { app: A.title.toLowerCase(), what: what, name: leftName })
+        : W('host.started-a-new-app-from-what', { app: A.title.toLowerCase(), what: what });
+    }
+    var keepClose = function () { setStep(overAt || first); setOverAt(null); setChosen(true); };
+    var pick = function (k, what) { fresh(function (over, leftName) { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say(started(over, leftName, what)); if (over) { setOverAt(null); setChosen(true); setStep(first); } }); };
+    // What the bar's button and the Start screen it opens speak with: the button is the app's own
+    // “Start over…”, and the screen carries the quiet way back to the design on the screen (spec §3.3).
+    var startOver = {
+      on: openStartOver, title: W('host.start-over'), note: W('host.open-the-start-screen-again'),
+      keep: { on: keepClose, label: W('host.sheet-keep') }
+    };
+    // the start (§8.10): four ways, one at a time; New goes straight to editing. An app that
+    // registers a `recommend` gets the prototype's sheet instead (§3.2): three cards, a gallery
+    // of six presets drawn at random, and the experts line.
+    var recT = A.recommend ? tmpl(A, A.recommend) : null;
     var sheet = step === 'start' ? h(S.StartFlow, {
       title: W('host.start-a-title-theme', { title: A.title.toLowerCase() }),
       pick: startPick, setPick: setStartPick,
-      fresh: { note: (A.blank.note ? W('host.note-a-blank-design-every-part', { note: A.blank.note }) : W('host.a-blank-design-every-part-present')),
-        on: function () { fresh(function () { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(W('host.a-new-blank-design')); setChosen(true); setStep(first); }); } },
+      sheet: recT ? {
+        eyebrow: W('host.sheet-eyebrow', { title: A.title.toLowerCase() }),
+        heading: W('host.sheet-heading'),
+        line: W('host.sheet-line', { title: A.title.toLowerCase() }),
+        reco: { key: recT.key, name: recT.name, tag: W('host.sheet-recommended'), note: recT.note,
+          tip: W('host.start-from-name-note', { name: recT.name, note: recT.note }),
+          draw: function (c) { drawThumb(recT.key, c); },
+          on: function () { fresh(function (over, leftName) { setD(made(A, recT.key)); ses.restart({ from: 'template:' + recT.key }); say(started(over, leftName, recT.name)); setOverAt(null); setChosen(true); setStep(first); }); } },
+        myDesigns: { title: W('host.sheet-my-designs'), note: W('host.sheet-my-designs-note', { title: A.title.toLowerCase() }), on: function () { setStartPick('library'); } },
+        openFile: { title: W('host.sheet-open-file'), note: W('host.sheet-open-file-note') },
+        galleryLine: W('host.sheet-gallery', { title: A.title.toLowerCase() }),
+        gallery: galleryOf(A).map(function (t) {
+          // one press starts from that template, straight to editing (the sheet has no Continue)
+          return { key: t.key, name: t.name, short: t.note, tip: W('host.start-from-name-note', { name: t.name, note: t.note }),
+            draw: function (c) { drawThumb(t.key, c); },
+            on: function () { fresh(function (over, leftName) { setD(made(A, t.key)); ses.restart({ from: 'template:' + t.key }); say(started(over, leftName, t.name)); setOverAt(null); setChosen(true); setStep(first); }); } };
+        }),
+        experts: { lead: W('host.sheet-experts'), label: W('host.sheet-empty-case'), note: A.blank.note || '',
+          on: function () { fresh(function (over, leftName) { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(started(over, leftName, over ? W('host.blank') : null)); setOverAt(null); setChosen(true); setStep(first); }); } },
+        keep: overAt ? { label: W('host.sheet-keep'), on: keepClose } : null
+      } : null,
+      keep: recT || !chosen || !overAt ? null : { label: W('host.sheet-keep'), on: keepClose },
+      fresh: { note: A.blank.note || W('host.a-blank-design-every-part-present'),
+        on: function () { fresh(function (over, leftName) { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(started(over, leftName, over ? W('host.blank') : null)); setOverAt(null); setChosen(true); setStep(first); }); } },
       tiles: list(A.templates).map(function (t) {
         return { key: t.key, name: t.name, short: t.note, tip: W('host.start-from-name-note', { name: t.name, note: t.note }),
           cls: d.base === t.key ? 'on' : '', draw: function (c) { drawThumb(t.key, c); }, on: function () { pick(t.key, t.name); } };
@@ -640,10 +717,13 @@
             var t = m.design && tmpl(A, m.design.base), jl = m.journal && m.journal.steps ? W('host.unsaved-changes-waiting', { n: m.journal.steps }) + ' · ' : '';
             return (t ? t.name + ' · ' : '') + jl;
           },
-          open: function (nm) { ses.openEntry(nm); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),
+          open: function (nm) { (async function () {            // opened over a design (Start over…): the screen steps aside as a pick's does
+            if (chosen && !(await leaveKept())) return;
+            if (await ses.openEntry(nm)) { if (overAt) { setOverAt(null); setChosen(true); setStep(first); } }
+          })(); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),
         empty: W('host.nothing-saved-yet-this-list-holds') },
       importFile: { accept: '.orbtheme,.orbdesign,.json', on: function (e) { var fl = e.target.files[0]; e.target.value = ''; if (fl) importFile(fl); } },
-      foot: (ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)),
+      foot: (ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)), carry: true,
         on: function () { ses.carryOn(false).then(function (okd) { if (okd) { setChosen(true); setStep(first); } }); } }] : [])
         .concat([{ label: W('host.continue-with-name', { name: d.name }), primary: true, on: function () { setChosen(true); setStep(first); } }]),
     }) : null;
@@ -674,10 +754,10 @@
         back: function () { try { root.parent.postMessage({ type: 'theme.close' }, '*'); } catch (e) { /* not framed */ } },
         backTip: W('host.back-to-the-themes-page'), crumb: A.title,
         name: chosen ? { value: d.name, placeholder: W('host.theme-name'), title: W('host.the-theme-s-name-on-the-orb'), onChange: function (e) { upd('name', e.target.value); } } : null,
-        steps: chosen ? STEPS.map(function (s) { return { label: s[1], cls: s[0] === step ? 'on' : '', pick: function () { if (s[0] === 'start') setStartPick(''); setStep(s[0]); } }; }) : [],
+        steps: chosen ? STEPS.map(function (s) { return { label: s[1], cls: s[0] === step ? 'on' : '', pick: function () { if (s[0] === 'start') setStartPick(''); toStep(s[0]); } }; }) : [],
         undo: chosen ? { on: function () { ses.undo(); }, tip: W('host.undo'), op: ses.undoStack.length ? 1 : 0.35 } : null,
         redo: chosen ? { on: function () { ses.redo(); }, tip: W('host.redo'), op: ses.redoStack.length ? 1 : 0.35 } : null,
-        extra: chosen && step !== 'start' ? [{ label: (resetArm ? W('host.press-again-to-reset') : W('host.reset-to-basename', { basename: baseName })), title: W('host.put-this-theme-back-to-the-start-it'), on: reset }] : [],
+        extra: chosen && step !== 'start' ? [{ label: startOver.title, title: startOver.note, on: startOver.on }] : [],
         saved: chosen && ses.journalStatus ? ses.journalStatus() : null,
         fit: chosen ? fit : null, primary: chosen ? { label: W('host.send-to-orb'), on: send, title: W('host.bake-and-send-this-theme') } : null,
       }),

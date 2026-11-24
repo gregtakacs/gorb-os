@@ -793,6 +793,36 @@ refusals; the walk's "every field has a key" and "every refusal has a code" turn
   Clear within, Solid beyond, Key tolerance each drawn)
 - `node bake-parity.js --scramble`, `make check-editor`, `make check-apps`
 
+As built (P1-5): the table moved 19 values in `clock-words.en.js` and 9 in
+`studio@1/words.en.js`; no key moved, so a translation or a reword of the copy still lands. The
+first evidence line above cannot hold as written: §3.4's grey tags are *code*, not data, and most
+of them had no drawing code yet — nothing drew a tag at all. So the step also carries the calls
+that draw them, which is the one way in which it is not a data-only commit:
+the catalogue's cards (`clock-logic.js:3907-3918`, the owner's word in `label` and the engine's
+`COMP_TYPES[t]` in `tag`, with the rule's id `R6` joined to that tag on a card the cap refuses, and
+`next: rc.rows + 1` passed so the sentence fills), the cadence and path selects (`:2508`, `:2514`),
+the keying sliders and their tolerance (`:4442`, `:4468`, `tag:` from the code's own call),
+`stackVals`'s `mechTag: 'R8'` (`:1534`) drawn beside the Mechanical button, and a card's or the
+button's grey tag drawn in `clock-host.js` (`:264`, `:319`) through `OrbStudio.tagShown`, which
+hides a tag equal to the plain name. The catalogue's `+ Hand` card reads `clock.hand`: the engine's
+table has no hand row, so that card wears no grey tag, and `words-literals` refused the name
+written into the code. The table's one phrase "Make this colour see-through" is the value of both
+`clock.clear-within` and `clock.solid-beyond`; the two `hint`s and the code's tags tell them apart,
+which is what §3.4's third column is for. `clock.r6-the-live-rows-the-bake-ships` — the counter's
+tip, not in the table — was reworded with it, since "moving layers" and "a shadow is a layer of its
+own" is the ruling the tip has to carry (§3.4, Counting truthfully). The rows the copy moved are
+recorded again in both text snapshots, and four clock suites and two kit suites that matched the
+old words were updated to the new ones. `headless-words.test.js`'s tag check drives one calendar
+instance through the states the preset walk does not reach (the seconds hand on the railway, the
+rows filled to the cap, art keyed on both surfaces).
+
+The repack is not free here, as §7's rule says: `tools/make_factory_apps.py` wrote a
+`clock.orbapp` whose bytes differ from v1.9.0's, so `apps/clock/version.txt` moves to v1.9.1.
+Two refusals in `make check-apps` are the base's, not this step's, and were reproduced over a
+clean export of HEAD: the five vendored containers' bytes moved with the release-2026 signing
+commit (`70252f0c`) without `vendored.json` following it, and `flights.orbapp` is stale against
+HEAD's own sources. The clock's own container is fresh, and `tools/check_app_versions.py` passes.
+
 **P1-6 Start with a clock that tells the time.** `PRESETS.plain` and its sound mapping,
 `clock-templates.en.js`, the templates getter, `start: 'plain'`, the host's `recommend` and the
 prototype's start sheet (§3.2: the three cards, the gallery of six presets drawn at random, the
@@ -807,6 +837,30 @@ experts line with Keep what I have), the blank note fixed in every app.
 - `node bake-parity.js --design <plain>` passes its parity tolerances; `make check-editor`,
   `make check-apps`, `make check-web`
 
+As built (P1-6): `PRESETS.plain` is three baton hands over a printed Arabic chapter, with surface,
+case and glass left out of the preset on purpose so the house defaults (cream enamel, polished,
+domed) stand — the bake of a `plain.orbdesign` is off the chapter by 0.017% of the dial and the
+hands by 0.4%. The sound mapping row already covered all seventeen presets, so this step adds the
+eighteenth on both sides (`{ tick: 'mantel', pattern: 'none', slots: {} }` — the quiet room the
+clock's own copy promises). `clock-templates.en.js` is a per-app data table (`recommend`, `names`,
+per-name `note`, one `untitled`); the host getter reads it through `OrbData`, so a translation
+swaps the file, not the code, and `data-lint` refuses a name no preset answers. The sheet ships as
+one `sheet` descriptor the host builds for the studio (the studio imports no table); its order is
+cards, gallery, experts line — §3.2's prose and the test matrix say so, and the ordering sentence
+"then the experts line, then the gallery" above is the outlier. In sheet mode the carry row loses
+its Continue copy and is drawn only when the hub actually carried a design in, so *Keep what I
+have* is one row and never drawn on a very first start. The blank note now arrives as the app
+writes it: `host.js` no longer appends *": a blank design, every part present"*, the clock's note
+is §3.2's sentence, and the flights note moved verbatim into `words:flights@en`; weather, radar
+and pomodoro are vendored containers this worktree cannot rebuild, so their note is only the
+wrapper's removal. The kit text list was re-captured for this rewrite (`text-snapshot.js --area
+kit --write kit-text-before.json`, the way P1-5 did): its diff is exactly the two combined
+blank-note strings gone, each note drawn unwrapped, and 45 new strings — the sheet's own copy and
+what the new recommend-app fixture draws reaching the colour step — with nothing else lost; the
+clock list passes with 4 new texts and none lost. The clock container was repacked and
+`apps/clock/version.txt` bumped to v1.9.2 — the app's own feature is the new module — and the
+dead wrapper key left `studio@1/words.en.js`, the two live fallback blank-note strings staying.
+
 **P1-7 Start over… and one reset per part.** The top bar, Keep what I have, a template from
 Start over as a new design (the prototype's names; the edited design left as it was), the question
 before replacing an unsaved new design or switching when the journal cannot be written, `compDefault`,
@@ -819,6 +873,40 @@ before replacing an unsaved new design or switching when the journal cannot be w
   template's name with the edited design's document untouched (compared by hash), the history
   restarted; once P1-8 lands, the question before replacing an unsaved new design)
 - `make check-editor`, `make check-apps`
+  - *As built (P1-7)*: the top bar's `Reset to <base>` button is gone, and `openStartOver()` puts
+    the start screen over the live design instead; the sheet's only dismissal that keeps everything
+    is the new `keep:` line the kit's StartFlow draws (`Keep what I have`), which closes the modal
+    and returns to the step the author was on. Any other pick leaves through `leaveKept()`: the
+    journal is flushed first — `ses.journalKeep()` waits out the quiet window and returns whether
+    the slot is clean — and only then `ses.beforeFresh()`, which re-reads the slot and so catches
+    the write that has just landed even when the boot-time `freshNeedsAsk()` flag was still false.
+    A template, gallery entry or the empty case therefore starts a NEW document: the left design
+    stays byte for byte as it was (compared by hash in the host suite), its journal step is on the
+    hub before the session swaps, the new design sits in the unsaved slot under the template's own
+    name (`startPick` keeps §3.3's rule that the choice is named by what it is), and `ses.restart()`
+    rebuilds the session so Ctrl+Z cannot cross the break. One line in the status:
+    "Started a new clock from Sea." for a fresh boot, and with the name of what it left when that
+    was a saved design — "Started a new clock from Sea. “Brass” is as you left it in your library."
+    A second Start over… before any edit is a plain re-open, so it asks nothing again. When the
+    journal cannot be kept the three-question offer appears instead — "Your changes to “Brass” are
+    not kept." with Try again (rides the retry ladder; the 409 refusal stops journaling and adds
+    "Press to try again now") / Open without keeping them (goes, unsaved) / Cancel (stays). Opening
+    a library entry while the sheet is open counts as a start-over and clears the flag; a template
+    row or the empty case there does the same, and the question the slot asks is the session's own.
+    Clock side: `compDefault(type, host)` is the one default table (and `addComp` builds through
+    it); `resetPart(id)` covers the nine parts — the movement, case & glass and sound take
+    today's tab reset, the dial keeps the components and their order and returns only the
+    template's dial fields, the hand set no longer restores `order` (a hand's place in the stack
+    is its row's own, so the inspector's Reset moves it back), a sub-dial resets its face only,
+    and a part the author added is rebuilt from the template's `addOpts` for its kind; one press
+    makes one undo step and arms nothing. The inspector's tab-wide Reset is per-selection now
+    (`canResetSelection`/`resetSelection`), its tip naming the part and the template: "Put this
+    hand back the way Station had it". `resetDesign` and the `resetPresetLabel`/`resetAllLabel`
+    bindings are deleted, and the `clock.reset-*` words keys with them (one `t-put-it-back`
+    replaces six). The two text snapshots were re-captured for the strings that changed, as P1-5
+    and P1-6 did: the kit list loses the twelve reset and arm texts and gains the Start over…
+    copy, the clock list loses the old reset texts and gains `headless-reset.test.js`'s
+    inspector. `apps/clock/version.txt` is v1.9.3 and the container repacked.
 
 **P1-8a The hub's journal store and the `rev` check.** `handleDesignSave` (`designs.go:166`)
 takes an optional `rev` and refuses an older one 409 with the newer `at`, and answers the saved

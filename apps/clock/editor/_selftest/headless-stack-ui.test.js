@@ -23,7 +23,7 @@ const row = (re) => V().stackRows.find((r) => r.isRow && re.test(r.label));
 const v0 = V(), rows0 = v0.stackRows;
 ok(rows0.filter((r) => r.isHead).map((r) => r.label).join(' | ') === 'Crystal · pinned on top | Layers | Plate · pinned at the bottom', 'the three bands head the panel', rows0.filter((r) => r.isHead).map((r) => r.label).join(' | '));
 ok(rows0.filter((r) => r.isRow).length === window.OrbStack.build(it.stackInput()).length, 'one panel row per stack layer');
-ok(/^\d+ of 24 live rows$/.test(v0.stackCap), 'R6: the header counts the live rows against the cap', v0.stackCap);
+ok(/^\d+ of 24 moving layers$/.test(v0.stackCap), 'R6: the header counts the live rows against the cap', v0.stackCap);
 ok(rows0.filter((r) => r.isRow && r.pad === 22).length > 0, 'children are indented under their host');
 
 // the top hand down one: the live band (the dial's own hands, D43 P5d) with the top two traded

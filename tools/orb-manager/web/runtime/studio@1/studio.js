@@ -364,9 +364,25 @@
     return h('div', { className: cx('st-gc', t.cls), onClick: t.on, title: t.tip || '' },
       h('canvas', { ref: ref, width: 192, height: 192 }), h('b', null, t.name), h('span', null, t.short || ''));
   }
+  // the recommended card's own thumbnail (the sheet mode's): the same picture, framed by the card
+  function StartThumb(p) {
+    var R = root.React, ref = R.useRef(null);
+    R.useEffect(function () { if (ref.current && p.draw) p.draw(ref.current); });
+    return h('canvas', { ref: ref, width: 192, height: 192, className: 'st-start-img' });
+  }
+  /* the start's sheet mode (clock-bench-phase1-design §3.2, for an app registered with a
+   * `recommend`): eyebrow, heading and a line; three cards (Recommended · From my designs ·
+   * Open a file); a gallery of six presets the host drew at random; and the experts line, whose
+   * quiet button is the empty case and whose right-hand button, Keep what I have, closes the
+   * sheet (not drawn on the very first start, before any design was chosen).
+   *   · sheet: {eyebrow, heading, line, reco: {key,name,tag,note,tip,draw,on},
+   *       myDesigns: {title,note,on}, openFile: {title,note}, galleryLine, gallery: [tiles],
+   *       experts: {lead,label,note,on}, keep: {label,on} | null} */
+  // · keep: {label,on} | null — the same quiet line on the four-ways sheet, for Start over… (§3.3)
   S.StartFlow = function (p) {
     var fileRef = root.React.useRef(null), L = p.library || {}, I = p.importFile || {};
     var tiles = list(p.tiles), rows = list(L.rows), pick = p.pick || '';
+    var SH = p.sheet || null;
     var back = h('button', { className: 'ui-ghost st-sm st-back', onClick: function () { p.setPick(''); }, title: W('studio.back-to-the-four-ways-to-start') }, W('studio.all-ways-to-start'));
     var file = h('input', { ref: fileRef, type: 'file', accept: I.accept || '.orbtheme,.orbdesign', style: { display: 'none' }, onChange: I.on });
     var choice = function (key, icon, title, note, on, tip) {
@@ -390,6 +406,28 @@
             r.changed ? h('button', { className: 'ui-ghost st-sm', onClick: r.discard, title: W('studio.drop-the-unsent-changes-and-keep-the') }, W('studio.discard-changes')) : null,
             h('button', { className: 'ui-ghost st-sm', onClick: r.del, title: r.delTip }, r.delLabel));
         }));
+    } else if (SH) {
+      var card = function (key, on, tag, title, note, thumb) {
+        return h('button', { key: key, className: cx('st-start', tag && 'st-start-reco'), onClick: on, title: note },
+          thumb || null,
+          tag ? h('small', { className: 'st-start-tag' }, tag) : null,
+          h('b', null, title), h('span', null, note));
+      };
+      body = h(root.React.Fragment, null,
+        h('div', { className: 'st-sheet-eyebrow' }, SH.eyebrow),
+        h('h2', null, SH.heading),
+        h('div', { className: 'ui-mut st-cap' }, SH.line),
+        h('div', { className: 'st-starts' },
+          card('reco', SH.reco.on, SH.reco.tag, SH.reco.name, SH.reco.note, h(StartThumb, { draw: SH.reco.draw })),
+          card('library', SH.myDesigns.on, null, SH.myDesigns.title, SH.myDesigns.note),
+          card('import', function () { if (fileRef.current) fileRef.current.click(); }, null, SH.openFile.title, SH.openFile.note)),
+        h('div', { className: 'st-sheet-line' }, SH.galleryLine),
+        h('div', { className: 'st-gal st-tpls' }, list(SH.gallery).map(function (t) { return h(Tile, { key: t.key, t: t }); })),
+        h('div', { className: 'st-expert' },
+          h('span', { className: 'ui-mut' }, SH.experts.lead + ' '),
+          h('button', { className: 'ui-ghost st-expert-case', onClick: SH.experts.on, title: SH.experts.note },
+            h('b', null, SH.experts.label), SH.experts.note ? ' ' + SH.experts.note : ''),
+          SH.keep ? h('button', { className: 'ui-ghost', onClick: SH.keep.on, title: SH.keep.label }, SH.keep.label) : null));
     } else {
       var fr = p.fresh || {};
       body = h(root.React.Fragment, null, h('h2', null, p.title || W('studio.start-a-theme')),
@@ -398,11 +436,14 @@
           choice('new', '＋', W('studio.new'), fr.note || W('studio.a-blank-design-every-part-present'), fr.on, W('studio.start-from-a-blank-design-and-go')),
           choice('template', '◐', W('studio.from-a-template'), tiles.length ? W('studio.looks-to-start-from', { n: tiles.length }) : W('studio.none-for-this-app'), function () { p.setPick('template'); }, W('studio.see-the-app-s-looks-and-pick-one-to')),
           choice('library', '▤', W('studio.from-my-library'), rows.length ? W('studio.saved-designs', { n: rows.length }) : W('studio.nothing-saved-yet'), function () { p.setPick('library'); }, W('studio.your-drafts-and-themes-on-this-hub')),
-          choice('import', '⇪', W('studio.import-a-file'), W('studio.an-orbtheme-or-a-design-file-it-goes'), function () { if (fileRef.current) fileRef.current.click(); }, W('studio.add-a-theme-orbtheme-or-a-design'))));
+          choice('import', '⇪', W('studio.import-a-file'), W('studio.an-orbtheme-or-a-design-file-it-goes'), function () { if (fileRef.current) fileRef.current.click(); }, W('studio.add-a-theme-orbtheme-or-a-design'))),
+        // Start over… (spec §3.3): the quiet way back to what is on the screen, for an app without the sheet
+        p.keep ? h('div', { className: 'st-expert' },
+          h('button', { className: 'ui-ghost st-expert-case', onClick: p.keep.on, title: p.keep.label }, p.keep.label)) : null);
     }
     return h('div', { className: 'st-sheet' },
       h('div', { className: 'st-sheet-in' }, body, file),
-      pick === 'template' && list(p.foot).length ? h('div', { className: 'st-sheet-foot' }, list(p.foot).map(function (f, i) {
+      (pick === 'template' || (SH && list(p.foot).some(function (f) { return f.carry; }))) && list(p.foot).length ? h('div', { className: 'st-sheet-foot' }, (SH ? list(p.foot).filter(function (f) { return f.carry; }) : list(p.foot)).map(function (f, i) {
         return h('button', { key: i, className: f.primary ? 'ui-primary' : 'ui-ghost', onClick: f.on, title: f.tip || '' }, f.label);
       })) : null);
   };

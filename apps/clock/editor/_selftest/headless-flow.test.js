@@ -67,28 +67,28 @@ const stepOf = (it) => it.stepNow()[0];
   // D43 P5c: Parts is one view -- the catalogue, or the selected part's panel -- with no sub-tabs
   ok(stepOf(it) === 'parts' && v4.isComps && !v4.hasSubs && v4.noSel, 'Parts opens on the catalogue, one view with no sub-tabs');
   ok(v4.catOpts.length === Object.keys(E.COMP_TYPES).length + 1 && v4.catOpts.every((c) => c.blurb) && /Hand/.test(v4.catOpts[0].label), 'the catalogue offers every kind of part, a hand first among them, each with a line on what it is', v4.catOpts.map((c) => c.label).join());
-  v4.catOpts.find((c) => /Subdial/.test(c.label)).go();
+  v4.catOpts.find((c) => /Small dial/.test(c.label)).go();
   const sd = nonHand().find((c) => c.type === 'subdial');
   // owner, 2026-11-06: the face prints no scale; the small seconds hand it brings prints its own
   ok(!!sd && !('scale' in sd) && handsOn(sd.id).length === 1 && handsOn(sd.id)[0].shows === 'second' && handsOn(sd.id)[0].scale && handsOn(sd.id)[0].scale.style === 'classic',
      'a new sub-dial is a face that prints nothing, with a seconds hand that prints the scale', JSON.stringify(handsOn(sd && sd.id)));
   it.setState({ sel: null, selKind: null });
-  V().catOpts.find((c) => /Rendered display · text/.test(c.label)).go();
+  V().catOpts.find((c) => /Rendered display · text/.test(c.tag)).go();
   ok(nonHand().length === 2, 'adding from the catalogue adds to the design', nonHand().map((c) => c.type).join());
   // the selected complication's fields are grouped by part
   it.setState({ tab: 'comps', sel: sd.id, selKind: 'comp' });
   const heads = V().fields.filter((f) => f.isHead).map((f) => f.label);
   ok(heads[0] === 'Form' && heads[1] === 'Placement' && heads.includes('Shape'), 'a sub-dial\u2019s fields are grouped: its Form first, then Placement, Shape, Paint', heads.join(','));
   // the inspector names the selection, and Remove takes it off the dial
-  ok(V().inspKind === 'Subdial' || /Sub/i.test(V().inspKind), 'the inspector names the kind of the selected part', V().inspKind + ' / ' + V().inspTitle);
-  ok(V().hasDel && /subdial/i.test(V().delLabel), 'and offers to remove it', V().delLabel);
+  ok(/Small dial/i.test(V().inspKind), 'the inspector names the kind of the selected part', V().inspKind + ' / ' + V().inspTitle);
+  ok(V().hasDel && /small dial/i.test(V().delLabel), 'and offers to remove it', V().delLabel);
   const n0 = nonHand().length; V().delSel();
   ok(nonHand().length === n0 - 1 && !V().hasDel && handsOn(sd.id).length === 0, 'Remove takes the part off the dial, and its own hand with it', n0 + ' -> ' + nonHand().length);
   // the layers panel's Add opens the catalogue on the right, from any step
   V().stepOpts[2].pick(); it.setState({ sel: handsOn('dial')[0].id, selKind: 'hand' });
   V().toggleAdd();
   ok(stepOf(it) === 'parts' && V().isComps && V().noSel && V().catOpts.length > 3 && it.state.sel == null, 'the layers panel\u2019s Add opens the catalogue in the inspector, from any step');
-  V().catOpts.find((c) => /Flare/.test(c.label)).go();
+  V().catOpts.find((c) => /Logo or words/.test(c.label)).go();
   ok(nonHand().some((c) => c.type === 'flare') && it.state.selKind === 'comp', 'picking from it adds the part and selects it');
   // a hand is a part like the rest: added from the catalogue, it opens its own panel
   it.setState({ sel: null, selKind: null });
@@ -104,7 +104,7 @@ const stepOf = (it) => it.stepNow()[0];
   // every hand is arbitrary: ten on the dial is a legal design, priced against R6
   for (let k = handsOn('dial').length; k < 10; k++) { it.setState({ sel: null, selKind: null }); V().catOpts.find((c) => /^\+ Hand/.test(c.label)).go(); }
   ok(handsOn('dial').length === 10 && it.face().hands.filter((h) => !h.sub).length === 10, 'ten hands on the main dial draw', handsOn('dial').length + ' / ' + it.face().hands.length);
-  ok(/^\d+ of 24 live rows$/.test(V().stackCap) && V().stackRows.filter((r) => r.isRow && /hand/i.test(r.label) && r.arrows === 'visible').length >= 10, 'each is a layer with its own arrows, counted against the 24 live rows', V().stackCap);
+  ok(/^\d+ of 24 moving layers$/.test(V().stackCap) && V().stackRows.filter((r) => r.isRow && /hand/i.test(r.label) && r.arrows === 'visible').length >= 10, 'each is a layer with its own arrows, counted against the 24 live rows', V().stackCap);
   V().stepOpts[4].pick();
   let v6 = V();
   ok(stepOf(it) === 'finish' && v6.subOpts.map((t) => t.label).join() === 'Light,Case & glass,Sound', 'Finish holds light, case & glass and sound');
@@ -119,7 +119,7 @@ const stepOf = (it) => it.stepNow()[0];
   V().stepOpts[5].pick();
   const v7 = V();
   ok(stepOf(it) === 'render' && v7.isExport, 'Render shows the export');
-  ok(/Fits the orb/.test(v7.badgeText) && /live rows/.test(v7.badgeNote), 'the badge says whether it fits, with the pace and the rows', v7.badgeText + ' · ' + v7.badgeNote);
+  ok(/Fits on your Orb/.test(v7.badgeText) && /moving layers/.test(v7.badgeNote), 'the badge says whether it fits, with the pace and the rows', v7.badgeText + ' · ' + v7.badgeNote);
   ok(/^Fits/.test(v7.fitShort) && v7.fitDot === 'var(--good)', 'the top bar carries the same verdict in two words', v7.fitShort);
   // D43 P7: two files and nothing else, the baked theme and the design it carries
   ok(typeof v7.exportTheme === 'function'
@@ -194,7 +194,7 @@ const stepOf = (it) => it.stepNow()[0];
   ok(OLD.every((t) => it.STEPS.some((x) => x[2].includes(t))), 'every old tab belongs to a step');
 
   // every binding the pre-P5 template used is still bound (two renamed on purpose)
-  const PRE = 'addOpts artNote bundleNote calDown calMax calMin calStep calText calUp calVal caseOpts clearLabel clearOp clearSel compRows copyId cursor dateKitNote designId dials dupCancel dupNm dupNote dupOpen dupReplace dupStem dupStop exportBundle exportFrames exportKit exportTheme fields frameLabel glassOpts handOpts handRows hasSelHead hasTabReset hasZoom idInput isCase isCompare isComps isDial isExport isHands isHub isMove kitNote loadBundle loadDesign mainRef mech metaLabel next noSel onDown onIdInput onMove onUp paneRef pickGuide playLabel prev renderOpts resetCal resetDesign resetHands rulerPx rulerTicks seamText selTitle selectAll sendNote sendToOrb setCal setWipe showRuler slowLabel solve stackCap stackCapFg stackRows stackWarns stageCv stageDown stageFlow stageRing stageRing2 stageRound stageWin status tabReset tabResetLabel tabs themeNameIn themeNameLen themeNamePh themeNameVal themeNote timeOpts toggle toggleMech toggleSlow trainOpts viewOpts viewText wipeVal zipNote zoomOpts'.split(' ');
+  const PRE = 'addOpts artNote bundleNote calDown calMax calMin calStep calText calUp calVal caseOpts clearLabel clearOp clearSel compRows copyId cursor dateKitNote designId dials dupCancel dupNm dupNote dupOpen dupReplace dupStem dupStop exportBundle exportFrames exportKit exportTheme fields frameLabel glassOpts handOpts handRows hasSelHead hasTabReset hasZoom idInput isCase isCompare isComps isDial isExport isHands isHub isMove kitNote loadBundle loadDesign mainRef mech metaLabel next noSel onDown onIdInput onMove onUp paneRef pickGuide playLabel prev renderOpts resetCal resetHands rulerPx rulerTicks seamText selTitle selectAll sendNote sendToOrb setCal setWipe showRuler slowLabel solve stackCap stackCapFg stackRows stackWarns stageCv stageDown stageFlow stageRing stageRing2 stageRound stageWin status tabReset tabResetLabel tabs themeNameIn themeNameLen themeNamePh themeNameVal themeNote timeOpts toggle toggleMech toggleSlow trainOpts viewOpts viewText wipeVal zipNote zoomOpts'.split(' ');
   // D43 P7 retired the layer kit, the flattened frames, the .wckit and the Design ID: the
   // .orbtheme is the one file the editor writes (K10 retired the design-file download too)
   const RETIRED = new Set(['bundleNote', 'copyId', 'dateKitNote', 'designId', 'exportBundle', 'exportFrames', 'exportKit', 'idInput', 'kitNote', 'loadBundle', 'loadDesign', 'onIdInput', 'selectAll', 'zipNote']);
@@ -214,11 +214,12 @@ const stepOf = (it) => it.stepNow()[0];
   (panes.match(/\)\.studio[A-Z][A-Za-z0-9_]*|\bctl\.[a-z][A-Za-z0-9_]*Ref\b/g) || []).forEach((m) => bound.add(m.replace(/^\)\.|^ctl\./, '')));
   // E7: the chrome is Orb Manager's host now, drawn from the clock's own answers (the app
   // object in clock-host.js) rather than from the class's values: the steps and Render (isStart,
-  // stepOpts, isExport, Send, Export and their notes), the template panel and New (dials,
-  // resetDesign), the name, the duplicate question, the calibration, the true-size caption and
+  // stepOpts, isExport, Send, Export and their notes) and the start step's designs (dials,
+  // fromScratch), the name, the duplicate question, the calibration, the true-size caption and
   // ruler, and the stage's glass and status line. Those bindings are the host's, not lost.
+  // P1-7: `resetDesign` left that list with the whole-design reset it named.
   const HOSTED = new Set(['isStart', 'stepOpts', 'isExport', 'artNote', 'exportTheme', 'isHub', 'sendNote', 'sendToOrb', 'themeNote',
-    'dials', 'resetDesign', 'themeNameIn', 'themeNameLen', 'themeNamePh', 'themeNameVal',
+    'dials', 'themeNameIn', 'themeNameLen', 'themeNamePh', 'themeNameVal',
     'dupOpen', 'dupNm', 'dupNote', 'dupStem', 'dupStop', 'dupCancel', 'dupReplace',
     'calDown', 'calMax', 'calMin', 'calStep', 'calUp', 'calVal', 'resetCal', 'setCal', 'solve', 'viewText', 'showRuler', 'rulerPx', 'rulerTicks', 'calText',
     'stageCv', 'stageDown', 'stageFlow', 'stageRing', 'stageRing2', 'stageRound', 'stageWin', 'status', 'hasZoom', 'viewOpts', 'zoomOpts']);

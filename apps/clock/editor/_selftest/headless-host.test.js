@@ -22,6 +22,7 @@ global.React = window.React = {
 require(require('./runtime-paths.js').WORDS);
 require(require('./runtime-paths.js').KIT_WORDS);
 require(require('./runtime-paths.js').STUDIO);   // the shell's parts (fieldKit, Layers) the panes hand the class's values to
+require('../clock-templates.en.js');             // the template table, first in editor.json's modules after the words
 let app = null;
 window.OrbHost = { register: (a) => { app = a; } };
 window.__keys = []; window.addEventListener = (t, f) => { if (t === 'keydown') window.__keys.push(f); };
@@ -41,6 +42,29 @@ require('../clock-host.js');
   const blank = app.blank.make();
   ok(!app.check(blank) && blank.scratch && blank.dial === 'scratch', 'From scratch is the blank watch');
   ok(app.check({ design: {} }) && app.check(null), 'a file with no watch is refused');
+
+  // ---- the plain start (clock-bench-phase1-design §3.1, §4.4, P1-6): the table names it the
+  // recommended start, the app opens on it, and its words and design are the prototype's
+  {
+    const TAB = (window.OrbData || {})['templates:clock@en'];
+    ok(TAB && TAB.recommend === 'plain' && app.recommend === 'plain' && app.start === 'plain',
+       'the plain clock is the recommended start: the table says it, the app opens on it');
+    const noWord = Object.keys(E.PRESETS).filter((id) => !(TAB.names[id] && TAB.names[id].name));
+    ok(!noWord.length, 'every preset has its name in the table', noWord.join(','));
+    ok(TAB.names.plain.untitled === 'Untitled clock' && TAB.names.plain.note.startsWith('A dial, the twelve hours'),
+       'the plain entry carries the prototype’s note and its design’s name', TAB.names.plain.untitled);
+    const pt = T.filter((t) => t.key === 'plain')[0];
+    ok(pt.name === 'A plain clock' && /quickest way/.test(pt.note), 'the plain card says the table’s words, not the engine’s blurb', pt.name + ': ' + pt.note);
+    const pd = pt.make();
+    ok(pd.name === 'Untitled clock' && pd.dial === 'plain' && pd.scratch === false, 'the design it makes starts as Untitled clock', pd.name);
+    const pc = pd.design.comps;
+    ok(pc.length === 3 && pc.every((c) => c.type === 'hand' && c.host === 'dial') &&
+       pc.map((c) => c.shows).join() === ['hour', 'minute', 'second'].join(), 'three centre hands and nothing else', pc.map((c) => c.shows).join(','));
+    ok(pc.some((c) => c.shows === 'hour' && c.scale && c.scale.style === 'numerals'), 'the hour hand prints the twelve hours in arabic numerals', JSON.stringify(pc[0].scale || null));
+    ok(pd.caseStyle === 'polished' && pd.glassStyle === 'domed' && !('surface' in pd.design), 'the polished case and the domed glass; the dial is the default enamel', pd.caseStyle + ' ' + pd.glassStyle);
+    ok(/no dial and no hands, just the movement/.test(app.blank.note) && !/every part present/.test(app.blank.note),
+       'the blank note is a whole sentence of its own now', app.blank.note);
+  }
 
   // the host's c: what a pane is handed
   const pushed = [];
@@ -193,6 +217,11 @@ require('../clock-host.js');
   }
   const f = app.fit();
   ok(f.rows > 0 && f.cap >= f.rows && f.pace > 0, 'the fit: the rows against the cap, and the pace', JSON.stringify(f));
+
+  // the plain clock, adopted: the same verdict the composer's badge would give it (P1-6)
+  app.adopt(app.templates.filter((t) => t.key === 'plain')[0].make());
+  const fp = app.fit();
+  ok(fp.rows > 0 && fp.cap >= fp.rows && fp.pace > 0, 'and the plain clock fits with a verdict of its own', JSON.stringify(fp));
 
   ctl.stopTimer && ctl.stopTimer();
   console.log((fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'RESULT: PASS — ' + checked + ' checks'));

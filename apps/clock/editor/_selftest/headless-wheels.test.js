@@ -235,7 +235,7 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   ok(hs({ shRelief: 0 }) > 0 && hs({ shRelief: 0 }) === hs({}), 'relief off leaves the hands\u2019 cast shadows exactly as they were');
   ok(hs({ shMove: 0 }) === 0, 'and cast shadows off is their own switch');
 }
-// ---- P5d.3k: resets restore the stack; a disc dragged to another face lands there ---------------------
+// ---- P5d.3k (as P1-7 changed it): a part's reset leaves the stack; a disc dragged to another face lands there -----
 {
   const DCLogic = function () { };
   DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
@@ -247,13 +247,19 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   it.stackMove('hand:h4', 1); it.stackMove('comp:c3', -1);
   ok(JSON.stringify(rows()) !== JSON.stringify(fresh), 'a reorder changes the stack');
   it.state.tab = 'hands'; it.resetTab('hands');
-  ok(JSON.stringify(rows()) === JSON.stringify(fresh), 'the Hands tab\u2019s Reset puts the hands\u2019 depth back too', rows().join(' '));
+  // P1-7 (§3.3): the hand set's Reset puts the hands' look back, not their depth — a hand's place
+  // in the stack is its own row's, and that row's Reset is where it goes back from
+  ok(JSON.stringify(rows()) !== JSON.stringify(fresh), 'and the Hands tab’s Reset leaves the hands’ depth where the author left it', rows().join(' '));
   it.stackMove('hand:h4', 1); it.state.hidden = { ids: { h2: 1 } };
-  // D43 P6: Reset asks twice; the first press only arms it
-  it.renderVals().resetDesign();
-  ok(JSON.stringify(rows()) !== JSON.stringify(fresh) && /Press Reset again/.test(it.state.status) && it.renderVals().resetAllLabel === 'Press again to reset', 'the first Reset press only asks', it.state.status);
-  it.renderVals().resetDesign();
-  ok(JSON.stringify(rows()) === JSON.stringify(fresh) && !Object.keys(it.state.hidden.ids || {}).length, 'Reset everything restores the stack and the stage\u2019s eyes');
+  // P1-7: a part's Reset is one press with no arming — it is small and Ctrl+Z brings back what it changed
+  it.setState({ sel: 'c3', selKind: 'comp' });
+  const deep = rows();
+  it.renderVals().tabReset();
+  ok(/ reset$/.test(it.state.status) && rows().join(' ') === deep.join(' '), 'one press resets the part it names, and asks nothing else', it.state.status);
+  // and the drop, on a design the moves above did not rearrange: P1-7's reset leaves the stack
+  // where its author left it, so it no longer tidies up after a test the way the old one did
+  it.state.designs.modern = E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.modern.design)));
+  it.state.hidden = {};
   const inp = it.stackInput(), pl = global.OrbStack.place(inp, 'comp:c2', 'comp:c3', 'below');
   it.stackApply(pl);
   const w = it.design().comps.find((c) => c.id === 'c2');
@@ -268,7 +274,7 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   it.state.dial = 'modern'; it.state.playing = false; it.state.hidden = {};
   it.setState({ sel: null, selKind: null, step: 'dial', tab: 'timing' });
   const v0 = it.renderVals();
-  ok(!v0.isEdited && v0.resetPresetLabel === 'Reset Modern', 'the title bar names the preset it resets to, once edited');
+  ok(!v0.isEdited, 'a design that still matches its template is not an edited one');
   const fl = () => it.renderVals().fields, row = (re) => fl().find((f) => re.test(f.label || ''));
   const cen = row(/· centre/), sub = row(/ on /);
   ok(!!row(/^Each seconds hand$/) && cen && sub, 'with two seconds hands, each gets its own rhythm under the dial\u2019s', fl().map((f) => f.label).join('|'));
@@ -277,7 +283,7 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   ok(h('h4').cadence === 'sweep' && h('h1').cadence === 'jump', 'one sweeps while the other ticks', JSON.stringify([h('h4'), h('h1')]));
   const pr = it.pointerRows3(it.design(), B.compPlan3(it.design().comps)).rows.find((r) => r.id === 'h1');
   ok(pr && pr.cadence === 3, 'and the sub-dial\u2019s hand ships ticking (a jump row) beside the sweeping centre hand', JSON.stringify(pr && pr.cadence));
-  ok(it.renderVals().isEdited, 'which makes it an edited Modern, with its reset in the title bar');
+  ok(it.renderVals().isEdited, 'which makes it an edited Modern');
 }
 // ---- P5d.3m: exposed rings, the wheel's look, the cutout pane, sliders ------------------------------------
 {
@@ -519,7 +525,7 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   it.setComp(ks[1].id, { dx: 9, rot: 12 }); const al = it.renderVals().fields.find((x) => x.label === 'Align'); if (al) al.opts[0].pick();
   const k2 = it.design().comps.find((c) => c.id === ks[1].id);
   ok(!k2.dx && !k2.rot, 'Align to the figures puts a moved cutout back on them', JSON.stringify(k2));
-  ok(it.renderVals().catOpts.some((c) => /\+ Wheel/.test(c.label)) && it.renderVals().catOpts.some((c) => /\+ Cutout/.test(c.label)), 'the catalogue offers a wheel and a cutout');
+  ok(it.renderVals().catOpts.some((c) => /Turning wheel/.test(c.label)) && it.renderVals().catOpts.some((c) => /Window onto a wheel/.test(c.label)), 'the catalogue offers a wheel and a cutout');
 }
 
 // ---- a wheel added on a sub-dial, and the sub-dial's cutouts (owner, 2026-11-06) ----------------

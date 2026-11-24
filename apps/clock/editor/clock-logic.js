@@ -430,7 +430,7 @@ class Component extends DCLogic {
     // the backdrop travels with the dial, but it is drawn at the plate slot, so it has to
     // reach movement() through the movement options -- and mvKey() must see it, because
     // swapping the art swaps the base frames the whole budget is priced against
-    const bg = {}; ['bgArt', 'bgFit', 'bgZoom', 'bgX', 'bgY', 'bgSize', 'bgOpacity', 'bgRot', 'bgFinishBlend', 'bgFinishColor', 'bgFinishKey', 'bgFinishKeyTol'].forEach((k) => { if (dsg[k] != null && dsg[k] !== '') bg[k] = dsg[k]; });
+    const bg = {}; ['bgArt', 'bgFit', 'bgZoom', 'bgX', 'bgY', 'bgSize', 'bgOpacity', 'bgRot', 'bgAdj', 'bgFinishBlend', 'bgFinishColor', 'bgFinishKey', 'bgFinishKeyTol'].forEach((k) => { if (dsg[k] != null && dsg[k] !== '') bg[k] = dsg[k]; });
     // the finish blended onto the plate-slot art is the DIAL's, so the surface that owns
     // the texture has to travel with it: changing Surface re-bakes these base frames
     if (bg.bgFinishBlend && bg.bgFinishBlend !== 'off') { bg.bgSurface = dsg.surface || 'enamel'; if (dsg.texture != null) bg.bgTexture = dsg.texture; if (dsg.weaveAngle != null) bg.bgWeaveAngle = dsg.weaveAngle; if (dsg.weaveScale != null) bg.bgWeaveScale = dsg.weaveScale; }
@@ -496,6 +496,41 @@ class Component extends DCLogic {
       Object.keys(patch).forEach((k) => { if (patch[k] === null) delete c[k]; else c[k] = patch[k]; });
     });
   }
+  /* P1-7 (§3.3): what one part kind starts as, given only the face it stands on and the design it
+   * is added to. `addComp` puts these on a new part; `resetPart` puts a part the design's template
+   * does not have back to them — which is why they are a value of their own rather than lines
+   * inside addComp. Pure: it reads the design and answers fields; it changes nothing, names nothing
+   * and gives out no id. `angle`, `dist` and `at` are where a part stands rather than what it is,
+   * so they stay out: addComp works out the landing and a reset keeps the part's own place. */
+  compDefault(type, host, design) {
+    const E = WatchEngine, comps = (design && design.comps) || [];
+    const h0 = comps.find((c) => c.id === host), face = h0 && h0.type === 'subdial' ? h0 : null;
+    const W0 = E.NEW_COMP[type] || {}, out = {};
+    Object.keys(W0).forEach((k) => { if (k !== 'angle' && k !== 'dist' && k !== 'at') out[k] = JSON.parse(JSON.stringify(W0[k])); });
+    if (type === 'hand') {
+      // on the dial, the first of hour, minute and seconds that face lacks; on a sub-dial, seconds
+      const onFace = comps.filter((c) => c.type === 'hand' && c.host === (host || 'dial')).map((c) => c.shows);
+      out.shows = face ? 'second' : (['hour', 'minute', 'second'].find((k) => onFace.indexOf(k) < 0) || 'hour');
+      if (face) {
+        // a hand added on a face starts fitted to it (its arc, its track, its zero): a copy the
+        // hand then owns, so moving it off later changes nothing on the face
+        const f = E.faceFit({ type: 'hand', host: face.id, shows: 'second' }, face);
+        Object.keys(f).forEach((k) => { if (f[k] != null && k !== 'markR') out[k] = f[k]; });
+        // the face prints no scale (owner, 2026-11-06): the new hand prints one, just past its
+        // tip, and on a slider rides the slot as a dot with its track printed beside it
+        out.scale = { style: 'classic' };
+        if (face.form === 'slider') Object.assign(out, { style: 'dot', length: 0, width: f.markR || 4.5 }, { scale: { style: 'classic', gap: Math.max(10, +face.size || 50) } });
+      }
+    } else if (face) {
+      // on a sub-dial a part is sized to that face: a wheel is a radius in px, so it fills the
+      // face with its ring in the dial-sized default's proportions
+      const wr = Math.max(14, Math.round((+face.size || 50) * 0.94));
+      out.size = type === 'moon' || type === 'opening' ? Math.round(face.size * 0.5) : type === 'flare' ? Math.round(face.size * 0.22)
+        : type === 'wheel' ? wr : 1;
+      if (type === 'wheel' && W0.inner) out.inner = Math.round((wr * W0.inner) / (W0.size || 192));
+    }
+    return out;
+  }
   /* D43 P5c: every part, a hand included, comes in through here. A part lands on the
    * selected sub-dial when one is selected (a hand on a selected hand's sub-dial too),
    * else on the dial. A new sub-dial brings a seconds hand that prints its scale, and a new
@@ -524,31 +559,20 @@ class Component extends DCLogic {
       // P5d.3n: an index reads a wheel: the selected one, or the wheel of the selected cutout or index
       const w = sel0 && sel0.type === 'wheel' ? sel0 : sel0 && (sel0.type === 'cutout' || sel0.type === 'index') ? d0.comps.find((c) => c.id === sel0.host) : null;
       if (!w || w.shows === 'moon' || w.form === 'barrel') { this.setState({ status: CW('clock.an-index-marks-where-a-wheel-reads') }); return; }
-      add.push(Object.assign({ id: 'c' + n, type: 'index', host: w.id }, JSON.parse(JSON.stringify(E.NEW_COMP.index))));
+      add.push(Object.assign({ id: 'c' + n, type: 'index', host: w.id }, this.compDefault('index', w.id, d0)));
       this.upd((d) => { d.comps.push(...JSON.parse(JSON.stringify(add))); });
       this.setState({ sel: add[0].id, selKind: 'comp', step: 'parts', tab: 'comps' });
       return;
     }
     if (type === 'hand') {
-      const onDial = d0.comps.filter((c) => c.type === 'hand' && c.host === 'dial').map((c) => c.shows);
-      // a hand added on a face starts fitted to it (its arc, its track, its zero): a copy the
-      // hand then owns, so moving it off later changes nothing on the face
-      const h = { id: 'h' + n, type: 'hand', host, shows: host !== 'dial' ? 'second' : (['hour', 'minute', 'second'].find((k) => onDial.indexOf(k) < 0) || 'hour') };
-      if (host !== 'dial') {
-        const f = E.faceFit(h, sel); Object.keys(f).forEach((k) => { if (f[k] != null && k !== 'markR') h[k] = f[k]; });
-        // the face prints no scale (owner, 2026-11-06): the new hand prints one, just past its
-        // tip, and on a slider rides the slot as a dot with its track printed beside it
-        h.scale = { style: 'classic' };
-        if (sel.form === 'slider') Object.assign(h, { style: 'dot', length: 0, width: f.markR || 4.5 }, { scale: { style: 'classic', gap: Math.max(10, +sel.size || 50) } });
-      }
-      add.push(h);
+      add.push(Object.assign({ id: 'h' + n, type: 'hand', host }, this.compDefault('hand', host, d0)));
     } else {
-      // on a sub-dial a part is sized to that face: a wheel is a radius in px, so it fills the
-      // face with its ring in the dial-sized default's proportions (it was given size 1, the
-      // window's scale, and collapsed to a 10 px speck with a 140 px ring and a dot of an outline)
-      const W0 = E.NEW_COMP[type] || {}, wr = Math.max(14, Math.round(((sel && sel.size) || 50) * 0.94));
-      add.push({ id: 'c' + n, type, host, ...JSON.parse(JSON.stringify(W0)), ...(host !== 'dial' ? { dist: 0, size: type === 'moon' || type === 'opening' ? Math.round(sel.size * 0.5) : type === 'flare' ? Math.round(sel.size * 0.22)
-        : type === 'wheel' ? wr : 1, ...(type === 'wheel' && W0.inner ? { inner: Math.round((wr * W0.inner) / (W0.size || 192)) } : {}) } : {}) });
+      const W0 = E.NEW_COMP[type] || {};
+      // where it lands: on the dial at the kind's standing place, on a sub-dial at that face's centre
+      add.push(Object.assign({ id: 'c' + n, type, host },
+        W0.angle !== undefined ? { angle: W0.angle } : {},
+        W0.dist !== undefined ? { dist: host === 'dial' ? W0.dist : 0 } : (host !== 'dial' ? { dist: 0 } : {}),
+        this.compDefault(type, host, d0)));
       // a new face comes with a small seconds hand that prints its scale (the face prints none)
       if (type === 'subdial') add.push({ id: 'h' + (n + 1), type: 'hand', host: 'c' + n, shows: 'second', scale: { style: 'classic' } });
       // a new wheel comes with the cutout it is read through
@@ -791,16 +815,81 @@ class Component extends DCLogic {
     const drop = (keys) => this.setState((st) => { const c = { ...st.cfg }; keys.forEach((k) => delete c[k]); return { cfg: c }; });
     const P = this.preset(), say = (t) => this.setState({ status: CW('clock.t-reset', { t: t }) });
     if (tab === 'dial') { this.upd((d) => { const keep = { comps: d.comps, order: d.order }; Object.keys(d).forEach((k) => delete d[k]); Object.assign(d, JSON.parse(JSON.stringify(P.design)), keep); }); say(CW('layer.dial')); }
-    if (tab === 'comps') { this.upd((d) => { d.comps = JSON.parse(JSON.stringify(P.design.comps || [])); if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; }); this.setState({ sel: null, selKind: null }); say(CW('clock.parts')); }
-    // the hands' shared look: the defaults, each hand's own look back to the preset's, and (owner,
-    // P5d.3k) their depth in the stack; their place and what they show are Parts, and stay
-    if (tab === 'hands') { this.upd((d) => { if (P.design.order) d.order = JSON.parse(JSON.stringify(P.design.order)); else delete d.order; delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'color', 'outline', 'gen', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say(CW('clock.hand-set')); }
+    // the hands' shared look: the defaults and each hand's own look back to the preset's. Their
+    // depth in the stack (P5d.3k restored `order` here) is not part of the hand set, so P1-7's
+    // per-part reset leaves it: a hand's depth is its own row, and Reset reaches it from there.
+    if (tab === 'hands') { this.upd((d) => { delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'color', 'outline', 'gen', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say(CW('clock.hand-set')); }
     if (tab === 'timing') { drop(['tick', 'favour', 'plan', 'balance']); this.upd((d) => { d.comps.forEach((h) => { if (h.type === 'hand' && h.shows === 'second' && h.motion) { delete h.motion.cadence; delete h.motion.steps; } }); }); say(CW('clock.timing')); }
     if (tab === 'move') { drop(['rearFinish', 'spokes', 'etching', 'pinion', 'center', 'finish', 'trainAngle', 'orbD', 'orbTip', 'cageD']); this.setState({ train: P.train || 'classic' }); say(CW('layer.geartrain')); }
     if (tab === 'insides') { drop(['plateAngle', 'plateScale', 'plate']); say(CW('layer.movement')); }
     if (tab === 'light') { drop(['glow', 'temp', 'innerAngle', 'outerLight', 'outerAngle', 'outerTemp', 'hue', 'hueSat', 'outerHue', 'outerSat', 'wb']); say(CW('clock.light')); }
     if (tab === 'sound') { this.sndStop(); this.setState((st) => { const o = { ...st.sounds }; delete o[st.dial]; return { sounds: o, sndMsg: '' }; }); say(CW('clock.sound')); }
     if (tab === 'case') { this.setState({ caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', glassStyle: P.glassStyle || 'domed' }); say(CW('clock.case-glass')); }
+  }
+  /* P1-7 (§3.3): one part, back the way the design's template had it — the whole reset now works
+   * part by part rather than tab by tab, and no press arms a second one: a part reset is small and
+   * Undo brings back what it changed.
+   *  - a part the template has too (same id, same type): the template's own copy;
+   *  - a part it does not have, added by the author, or any part at all when the template is the
+   *    empty case: the defaults it came in with (compDefault), keeping its id, its place, its name
+   *    and what it shows;
+   *  - a sub-dial is its face only: the hands and windows on it are parts of their own and each
+   *    takes its own Reset;
+   *  - the dial, the geartrain and the movement keep their category's reset (resetTab), which is
+   *    what those rows are: the dial keeps its parts and their depth. */
+  resetPart(cid) {
+    const P = this.preset(), T = (P && P.design && P.design.comps) || [];
+    const c0 = (this.design().comps || []).find((c) => c.id === cid);
+    if (!c0) return;
+    this.upd((d) => {
+      const i = d.comps.findIndex((c) => c.id === cid), c = d.comps[i];
+      if (i < 0 || !c) return;
+      const t = T.find((q) => q.id === c.id && q.type === c.type);
+      // the template's copy goes back as it stands; an added part is rebuilt the way it was added
+      // (identity, then place, then the kind's own fields with the part's kept shows in its place,
+      // then the author's name) so the bytes come back as addComp wrote them
+      const back = t ? JSON.parse(JSON.stringify(t)) : (() => {
+        const def = this.compDefault(c.type, c.host, d);
+        const o = { id: c.id, type: c.type };
+        if (c.host !== undefined) o.host = c.host;
+        ['angle', 'dist', 'at'].forEach((k) => { if (c[k] !== undefined) o[k] = c[k]; });
+        Object.keys(def).forEach((k) => { o[k] = k === 'shows' && c.shows !== undefined ? c.shows : def[k]; });
+        if (c.shows !== undefined && !('shows' in def)) o.shows = c.shows;
+        if (c.name !== undefined) o.name = c.name;
+        return o;
+      })();
+      d.comps.splice(i, 1, back);
+    });
+    this.setState({ status: CW('clock.t-reset', { t: this.partLabel3(c0, this.design().comps) }) });
+  }
+  // a part's name for a line about it: the Layers panel's, with the kind's word as the fallback
+  partLabel3(c, comps) {
+    const E = WatchEngine;
+    return !c ? '' : (window.OrbStack ? window.OrbStack.partName(c, comps || [], E) : (E.COMP_TYPES && E.COMP_TYPES[c.type]) || c.type);
+  }
+  // the part the inspector is looking at, as a row of the Layers panel: the dial, the geartrain,
+  // the movement, or one part. Nothing selected — nothing to reset (the list is the way to a part).
+  canResetSelection() { const s = this.state; return !!(this.ready && s.selKind && s.sel != null); }
+  resetSelection() {
+    const s = this.state;
+    if (!this.canResetSelection()) return;
+    if (s.selKind === 'dial') return this.resetTab('dial');
+    if (s.selKind === 'move') return this.resetTab(s.sel === 'movement' ? 'insides' : 'move');
+    this.resetPart(s.sel);
+  }
+  // the tip on that Reset button, which says where the part goes back to: the template's copy when
+  // the template has this part (the dial and the movement rows always do), its own beginning when
+  // the author added it — which is every part when the template is the empty case
+  partResetTip() {
+    const s = this.state, P = this.preset(), name = (P && P.name) || '';
+    if (!this.canResetSelection()) return '';
+    if (s.selKind === 'dial' || s.selKind === 'move')
+      return CW('clock.t-put-it-back', { part: s.selKind === 'dial' ? CW('layer.dial') : s.sel === 'movement' ? CW('layer.movement') : CW('layer.geartrain'), template: name });
+    const c = (this.design().comps || []).find((q) => q.id === s.sel);
+    if (!c) return '';
+    const has = !!((P && P.design && P.design.comps) || []).find((q) => q.id === c.id && q.type === c.type);
+    return has ? CW('clock.t-put-it-back', { part: this.partLabel3(c, this.design().comps), template: name })
+      : CW('clock.t-put-it-back-added', { part: this.partLabel3(c, this.design().comps) });
   }
   roll(k) { this.setState((s) => ({ seeds: { ...s.seeds, [k]: Math.floor(Math.random() * 1e6) } })); }
 
@@ -1531,7 +1620,7 @@ class Component extends DCLogic {
         if (ri >= 0) rows.splice(at.where === 'below' ? ri + 1 : ri, 0, gap);
       }
     }
-    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)',
+    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)', mechTag: 'R8',
       stackCapShort: rc.rows + ' / ' + rc.cap, mechCls: d.mechanical ? 'on' : '', warnCount: (warns.length ? (warns.length === 1 ? CW('clock.warns-warning', { warns: warns.length }) : CW('clock.warns-warnings', { warns: warns.length })) : ''),
       mech: d.mechanical ? { bg: 'var(--prim)', bd: 'var(--prim)', fg: 'var(--prim-fg)' } : off.mech, toggleMech: off.toggleMech };
   }
@@ -2504,13 +2593,14 @@ class Component extends DCLogic {
     if (r.canFit) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.fitLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onFit }] }),
       Nt('', CW('clock.copies-the-face-s-arc-track-or-zero')));
     if (r.canMove) {
-      F.push(H(CW.label('clock.motion')), Sl(CW.label('clock.path'), selOf(r.pathOpts, 'rotate'), opts(r.pathOpts), ev(r.onPath)));
+      // the plain name is Zion's, the grey tag the engine's own (§3.4): a rewording cannot move it
+      F.push(H(CW.label('clock.motion')), Sl(CW.label('clock.path', { tag: E.MOTION_PATHS[selOf(r.pathOpts, 'rotate')] || '' }), selOf(r.pathOpts, 'rotate'), opts(r.pathOpts), ev(r.onPath)));
       if (!r.isRetro && !r.isSlide) F.push(Sl(CW.label('clock.direction'), selOf(r.dirOpts, 'auto'), opts(r.dirOpts), ev(r.onDir)));
       if (r.showStart) F.push(Rg((r.isDisc ? CW.label('clock.index-at') : CW.label('clock.zero')), r.startVal, -180, 359, 1, (v) => r.onStart({ target: { value: v } }), r.startVal + '\u00b0'));
       if (r.isRetro) F.push(Rg(CW.label('clock.start'), r.aVal, 0, 359, 1, (v) => r.onA({ target: { value: v } }), r.aVal + '\u00b0'), Rg(CW.label('clock.sweep'), r.bVal, -330, 330, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-anticlockwise', { value: -r.bVal }) : CW('clock.bval', { bval: r.bVal }))));
       if (r.isSlide) F.push(Rg(CW.label('clock.track-angle'), r.trackAngle, 0, 359, 1, (v) => r.onTrackAngle({ target: { value: v } }), r.trackAngle + '\u00b0'),
         Rg(CW.label('clock.from'), r.aVal, -220, 220, 1, (v) => r.onA({ target: { value: v } }), r.aVal + 'px'), Rg(CW.label('clock.travel'), r.bVal, -440, 440, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-px-back', { value: -r.bVal }) : CW('clock.bval-px', { bval: r.bVal }))));
-      F.push(Sl(CW.label('clock.cadence'), selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
+      F.push(Sl(CW.label('clock.cadence', { tag: E.CADENCES[selOf(r.cadOpts, 'inherit')] || '' }), selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
       if (!r.stepsOff) F.push(Rg(CW.label('clock.steps'), r.steps, 1, 8, 1, (v) => r.onSteps({ target: { value: v } }), CW('clock.steps-a-unit', { steps: r.steps })));
       if (!r.easeOff) F.push(Rg((r.isRetro || r.isSlide ? CW.label('clock.flyback') : CW.label('clock.settle')), r.ease, 0, 1000, 10, (v) => r.onEase({ target: { value: v } }), (r.ease ? CW('clock.ease-ms', { ease: r.ease }) : CW('clock.none-2'))), Nt('', r.easeTip));
       if (r.showCalib) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.calibLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onCalib }] }),
@@ -2577,7 +2667,7 @@ class Component extends DCLogic {
     // a new look keeps the size, typeface, colour and figure size; the fields only one family reads go
     const pick = (v) => {
       if (v === 'none') return this.setHand(id, { scale: null });
-      const keep = {}; ['at', 'radius', 'gap', 'font', 'color', 'size', 'orient'].forEach((q) => { if (sc[q] != null) keep[q] = sc[q]; });
+      const keep = {}; ['at', 'radius', 'gap', 'font', 'color', 'size', 'orient', 'glow'].forEach((q) => { if (sc[q] != null) keep[q] = sc[q]; });
       if (E.scaleFamily(v) === fam) Object.assign(keep, sc);
       else if (keep.at !== 'fixed') delete keep.gap;   // from the tip: the new look's own gap
       if (keep.orient && E.scaleFamily(v) !== fam) delete keep.orient;
@@ -2622,6 +2712,18 @@ class Component extends DCLogic {
         Ch(CW.label('clock.labels'), sc.between ? 'between' : 'ontick', [{ v: 'ontick', label: CW('clock.on-the-lines') }, { v: 'between', label: CW('clock.between-the-lines') }], (v) => this.setScale(id, { between: v === 'between' ? true : null })));
     }
     if (track && fam !== 'face') F.push(Nt('', CW('clock.along-an-arc-or-a-track-this-look', { scalestyles: E.SCALE_STYLES[E.TRACK_OF[st]] || CW('clock.classic') })));
+    // clock-yes 20 (Y2): a glow behind the print -- colour, softness, strength, at the
+    // section's foot (Fine-tune depth; the plumbing that folds tiers is P2-1, unlanded).
+    // A new glow starts on the print's own colour, or the engine's lume ink when the print
+    // takes the dial's ink; blur and strength read the engine's own defaults (canonScale).
+    {
+      const gw = sc.glow || null;
+      const putG = (patch) => this.setScale(id, { glow: patch === null ? null : Object.assign({ color: E.isHex(sc.color) ? sc.color : E.LUME_INK, blur: 3, opacity: 0.8 }, gw || {}, patch) });
+      F.push(Co(CW.label('clock.glow-colour'), gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), CW('clock.none'), null, { none: true, noAuto: true }));
+      if (gw) F.push(Rg(CW.label('clock.glow-softness'), +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), CW('clock.value-px', { value: +gw.blur || 3 })),
+        Rg(CW.label('clock.glow-strength'), gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+        Nt('', CW('clock.a-soft-light-behind-the-print')));
+    }
     return F;
   }
   /* A part's Name row: it shows the name the part goes by; typing sets it, and clearing it
@@ -3882,7 +3984,7 @@ class Component extends DCLogic {
       hasSubs: tabs.length > 1 && step !== 'parts',
       subOpts: tabs.map((t) => ({ label: this.SUBLABEL[t] || t, cls: s.tab === t ? 'on' : '', bg: s.tab === t ? 'var(--prim)' : 'transparent', bd: s.tab === t ? 'var(--prim)' : 'var(--line-2)', fg: s.tab === t ? 'var(--prim-fg)' : 'var(--mut)', pick: () => this.setState({ step, tab: t }) })),
       isStart: step === 'start',
-      hasTabReset: step === 'start' ? false : v.hasTabReset,   // Start's gallery carries its own Reset everything
+      hasTabReset: step === 'start' ? false : v.hasTabReset,   // P1-7: the inspector's Reset is one part's, and the start step selects nothing
       isComps: step === 'parts' && (v.isComps || (v.isHands && !(s.selKind === 'hand' && s.sel != null))), isHands: v.isHands && step === 'parts' && s.selKind === 'hand' && s.sel != null,
       diagOpen: !!s.diag, diagLabel: (s.diag ? CW('clock.hide-diagnostics') : CW('clock.diagnostics')), toggleDiag: () => this.setState((x) => ({ diag: !x.diag })), diagCls: s.diag ? 'on' : '',
       // D43 §4.2: the studio's chrome
@@ -3904,9 +4006,15 @@ class Component extends DCLogic {
       const BLURB = { wheel: CW('clock.a-printed-disc-under-the-dial-or-a'), cutout: CW('clock.another-window-onto-the-selected'), index: CW('clock.a-reading-line-on-the-glass-at-the'), hand: CW('clock.a-pointer-on-the-dial-or-a-sub-dial'), subdial: CW('clock.a-small-dial-of-its-own-seconds'), window: CW('clock.a-line-of-text-redrawn-for-each'),
         moon: CW('clock.the-moon-redrawn-for-each-phase-a'), flare: CW('clock.printed-or-applied-text-a-logo-or-a'), opening: CW('clock.a-cut-through-the-dial-that-shows') };
       const LIVE = { window: 1, moon: 1, hand: 1, wheel: 1 };
-      out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat([['hand', CW('clock.hand')]].concat(Object.entries(E.COMP_TYPES)).map(([t, label]) => {
-        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap }) : '');
-        return { label: (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: label }) : CW('clock.label', { label: label })), blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
+      const OWN = { hand: 'clock.hand' };   // the catalogue's first row is a hand, which the engine's table does not name: no grey tag
+      out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat([['hand', '']].concat(Object.entries(E.COMP_TYPES)).map(([t, engine]) => {
+        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 }) : '');
+        // the card is the owner's word, the grey tag the engine's own (§3.4); a row R6 refuses says so in the tag
+        const own = OWN[t] ? CW(OWN[t]) : CW('comp.' + t);
+        const name = (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: own }) : CW('clock.label', { label: own }));
+        // the card's grey tag: the engine's own name, and the rule's id where the cap refuses (§3.4)
+        const tg = [OrbStudio.tagShown(engine, own), why ? 'R6' : ''].filter(Boolean).join(' \u00b7 ');
+        return { label: name, tag: tg, blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
           op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => this.addComp(t) };
       }));
       // Render: does it fit the orb (the verdict is the OS's, theme@1/measure; the pace is
@@ -4397,7 +4505,7 @@ class Component extends DCLogic {
       const rot = Math.round(+D[p + 'Rot'] || 0);
       const bm = D[p + 'FinishBlend'] || 'off';
       const fits = id ? E.assetFits(id, box, box, D[p + 'Fit'] || 'cover', 1) : null;
-      const drop = () => { this.upd((d) => { [p + 'Art', p + 'Fit', p + 'Zoom', p + 'X', p + 'Y', p + 'Size', p + 'Opacity', p + 'Rot', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge'].forEach((k) => delete d[k]); }); if (this.state.artSlot === p || this.state.pickKey === p) this.setState({ artSlot: null, pickKey: null }); };
+      const drop = () => { this.upd((d) => { [p + 'Art', p + 'Fit', p + 'Zoom', p + 'X', p + 'Y', p + 'Size', p + 'Opacity', p + 'Rot', p + 'Adj', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge'].forEach((k) => delete d[k]); }); if (this.state.artSlot === p || this.state.pickKey === p) this.setState({ artSlot: null, pickKey: null }); };
       const out = [H(title, 'art-' + p),
         Fi(CW.label('clock.image'), (e) => {
           const file = e.target.files && e.target.files[0]; if (!file) return;
@@ -4438,7 +4546,7 @@ class Component extends DCLogic {
         out.push(Co(CW.label('clock.see-through-colour'), D[p + 'Key'], (v) => this.upd((d) => { d[p + 'Key'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p + 'see', { none: true, noAuto: true }),
           mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'pick', label: (picking ? CW('clock.click-the-image-on-the-dial-press-to') : CW('clock.pick-from-the-dial')), bg: 'var(--raise)', bd: picking ? 'var(--accent)' : 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setState({ pickKey: picking ? null : p }) }] }),
           Nt('', (isHexColor(D[p + 'Key']) ? (p === 'wd' ? CW('clock.within-kt-of-d-is-clear-from-ke-out', { kt: kt, d: D[p + 'Key'], ke: ke }) : (p === 'mk' ? CW('clock.within-kt-of-d-is-clear-from-ke-out-2', { kt: kt, d: D[p + 'Key'], ke: ke }) : CW('clock.within-kt-of-d-is-clear-from-ke-out-3', { kt: kt, d: D[p + 'Key'], ke: ke }))) : CW('clock.optional-pick-the-colour-of-the'))));
-        if (isHexColor(D[p + 'Key'])) out.push(Rg(CW.label('clock.clear-within'), kt, 0, 255, 1, ud(p + 'KeyTol'), kt + ' / 255'), Rg(CW.label('clock.solid-beyond'), ke, 0, 255, 1, ud(p + 'KeyEdge'), (ke <= kt ? CW('clock.ke-255-hard-edge', { ke: ke }) : CW('clock.ke-255', { ke: ke }))));
+        if (isHexColor(D[p + 'Key'])) out.push(Rg(CW.label('clock.clear-within', { tag: 'Clear within' }), kt, 0, 255, 1, ud(p + 'KeyTol'), kt + ' / 255'), Rg(CW.label('clock.solid-beyond', { tag: 'Solid beyond' }), ke, 0, 255, 1, ud(p + 'KeyEdge'), (ke <= kt ? CW('clock.ke-255-hard-edge', { ke: ke }) : CW('clock.ke-255', { ke: ke }))));
       }
       /* The surface finish the dial would wear with no art (Surface, under Colour) is
        * drawn UNDER the picture, so an opaque image buries it. This lays the texture
@@ -4462,7 +4570,33 @@ class Component extends DCLogic {
            * colour itself and nothing else, 128 lets most of the picture in. */
           Co(CW.label('clock.key-colour'), D[p + 'FinishKey'], (v) => this.upd((d) => { d[p + 'FinishKey'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p, { none: true, noAuto: true }),
           Nt('', (isHexColor(D[p + 'FinishKey']) ? CW('clock.only-the-pixels-already-within-tv-of', { tv: tv, d: D[p + 'FinishKey'], surfaces: optName(E.SURFACES, surf) || surf }) : CW('clock.optional-pick-a-colour-off-the-art'))));
-        if (isHexColor(D[p + 'FinishKey'])) out.push(Rg(CW.label('clock.key-tolerance'), tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
+        if (isHexColor(D[p + 'FinishKey'])) out.push(Rg(CW.label('clock.key-tolerance', { tag: 'Key tolerance' }), tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
+      }
+      /* clock-yes 21 (Y3): the picture adjustments -- darken, blur, colourise and a
+       * two-colour wash, run on the picture before it is baked into the plate, at this
+       * section's foot (Fine-tune depth; the plumbing that folds tiers is P2-1, unlanded).
+       * The engine reads every default itself (adjOf, canonDesign): a slot nobody adjusted
+       * carries no Adj field at all. */
+      {
+        const ad = D[p + 'Adj'] || {}, tn0 = ad.tint && isHexColor(ad.tint.color) ? ad.tint : null;
+        const gr0 = ad.grad && isHexColor(ad.grad.from) && isHexColor(ad.grad.to) ? ad.grad : null;
+        const putA = (patch) => this.upd((d) => {
+          const q = Object.assign({}, d[p + 'Adj'] || {}, patch);
+          Object.keys(q).forEach((k) => { if (q[k] == null || q[k] === 0) delete q[k]; });
+          if (q.tint && !q.tint.color) delete q.tint;
+          if (q.grad && !isHexColor(q.grad.from)) delete q.grad;
+          if (q.darken || q.blur || q.tint || q.grad) d[p + 'Adj'] = q; else delete d[p + 'Adj'];
+        });
+        const hexv = (v) => (/^#[0-9a-f]{6}$/i.test(v) ? v : null);
+        out.push(Rg(CW.label('clock.darken'), +ad.darken || 0, 0, 1, 0.05, (v) => putA({ darken: +v }), Math.round((+ad.darken || 0) * 100) + '%'),
+          Rg(CW.label('clock.blur'), +ad.blur || 0, 0, 8, 0.5, (v) => putA({ blur: +v }), CW('clock.value-px', { value: +ad.blur || 0 })),
+          Co(CW.label('clock.colourise'), tn0 ? tn0.color : 'none', (v) => putA({ tint: hexv(v) ? { color: hexv(v) } : null }), CW('clock.none'), 'adj-tint', { none: true, noAuto: true }));
+        if (tn0) out.push(Rg(CW.label('clock.colourise-strength'), tn0.amount == null ? 1 : +tn0.amount, 0, 1, 0.05, (v) => putA({ tint: Object.assign({}, tn0, { amount: +v }) }), Math.round((tn0.amount == null ? 1 : +tn0.amount) * 100) + '%'));
+        out.push(Co(CW.label('clock.gradient-from'), ad.grad && ad.grad.from ? ad.grad.from : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { from: hexv(v) }) : null }), CW('clock.none'), 'adj-from', { none: true, noAuto: true }));
+        if (ad.grad && ad.grad.from) out.push(Co(CW.label('clock.gradient-to'), isHexColor(ad.grad.to) ? ad.grad.to : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { to: hexv(v) }) : null }), CW('clock.none'), 'adj-to', { none: true, noAuto: true }));
+        if (gr0) out.push(Rg(CW.label('clock.angle'), Math.round(+gr0.angle || 0), 0, 359, 1, (v) => putA({ grad: Object.assign({}, gr0, { angle: Math.round(+v) }) }), Math.round(+gr0.angle || 0) + '\u00b0'),
+          Rg(CW.label('clock.gradient-strength'), gr0.amount == null ? 1 : +gr0.amount, 0, 1, 0.05, (v) => putA({ grad: Object.assign({}, gr0, { amount: +v }) }), Math.round((gr0.amount == null ? 1 : +gr0.amount) * 100) + '%'));
+        out.push(Nt('', CW('clock.adjustments-run-on-the-picture-before')));
       }
       const line = !E.assetReady(id) ? CW('clock.no-bytes-for-id-in-this-browser-open', { id: id })
         : fits && fits.ok ? price : fits.why;
@@ -4812,15 +4946,12 @@ class Component extends DCLogic {
         pick: () => this.setState((st) => (st.scratch ? { dial: id, sel: null, themeName: '', scratch: false, cfg: { ...(E.template(id).cfg || {}) }, train: E.template(id).train || 'classic',
           caseStyle: E.template(id).caseStyle || 'polished', caseMetal: E.template(id).caseMetal || 'auto', glassStyle: E.template(id).glassStyle || 'domed' } : { dial: id, sel: null, themeName: '', cfg: E.template(id).cfg ? { ...st.cfg, ...E.template(id).cfg } : E.template(st.dial).cfg ? Object.fromEntries(Object.entries(st.cfg).filter(([k]) => !(k in E.template(st.dial).cfg))) : st.cfg, train: E.template(id).train || (E.template(st.dial).train ? 'classic' : st.train), caseMetal: E.template(id).caseMetal || (E.template(st.dial).caseMetal ? 'auto' : st.caseMetal), caseStyle: E.template(id).caseStyle || (E.template(st.dial).caseStyle ? 'polished' : st.caseStyle) })),
       })),
-      // everything: the design (its parts and their depth), movement, case and light, and the stage's
-      // own view of it -- per-part eyes, selection, a drag in flight
-      resetDesign: () => {
-        // D43 P6: a reset asks twice (the second press within 4 s), and Ctrl+Z still brings it back
-        if (!(this.state.resetArm && Date.now() - this.state.resetArm < 4000)) { this.setState({ resetArm: Date.now(), status: CW('clock.press-reset-again-to-put-name-back', { name: (E.template(s.dial) || {}).name || CW('clock.this-watch') }) }); return; }
-        this.setState((st) => { const d = { ...st.designs }; delete d[st.dial]; const P = E.template(st.dial); this._dragRow = null; return { resetArm: 0, designs: d, sel: null, selKind: null, dropAt: null, dragging: null, hidden: { ...st.hidden, ids: {} }, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}) }, train: P.train || 'classic', caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', glassStyle: P.glassStyle || 'domed', status: CW('clock.reset-name-to-its-preset-ctrl-z', { name: P.name }) }; }); },
-      isEdited: !!(s.designs && s.designs[s.dial]), resetPresetLabel: (s.resetArm && Date.now() - s.resetArm < 4000 ? CW('clock.press-again-to-reset') : CW('clock.reset-name', { name: (E.template(s.dial) || {}).name || CW('clock.to-preset') })),
-      resetAllLabel: (s.resetArm && Date.now() - s.resetArm < 4000 ? CW('clock.press-again-to-reset') : CW('clock.reset-everything')),
-      tabReset: () => this.resetTab(s.tab), hasTabReset: s.tab !== 'export', tabResetLabel: CW('clock.reset-find', { find: (this.TABS.find((t) => t[0] === s.tab) || ['', ''])[1].toLowerCase() }),
+      // P1-7 (§3.3): the whole-design reset is gone from the clock — Start over… in the top bar
+      // opens a new clock and leaves this one where it was, and what the inspector offers is one
+      // part at a time (`tabReset` below). `isEdited` stays: it is what the duplicate and Send
+      // panes say an unsaved set of changes is.
+      isEdited: !!(s.designs && s.designs[s.dial]),
+      tabReset: () => this.resetSelection(), hasTabReset: this.canResetSelection(), tabResetLabel: this.partResetTip(),
       trainOpts: ready ? Object.entries(E.TRAINS).map(([id, t]) => ({ ...on(id === s.train), name: t.name, blurb: t.blurb, pick: () => this.setState({ train: id }) })) : [],
       compRows: D.comps.filter((c) => c.type !== 'hand').map((c, i) => ({
         ...on(c.id === s.sel), num: String(i + 1), title: compTitle(c), anchor: 'comp-' + c.id,

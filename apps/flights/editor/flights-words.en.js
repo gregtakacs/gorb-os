@@ -3,6 +3,7 @@
 // inline; they move here in a slice of their own. Data only: the lint (tools/orb-manager/web/
 // runtime/_selftest/data-lint.js) refuses anything but this one statement. Keys are the code's.
 (window.OrbData = window.OrbData || {})["words:flights@en"] = {
+  "flights.blank-note": { "text": "Plain greys with nothing preset: no planes, no arm, no words yet. You add every part yourself." },
   "flights.arm.head": { "text": "Radar arm" },
   "flights.arm.style": { "text": "Style" },
   "flights.arm.kind.wedge": { "text": "Phosphor wedge" },

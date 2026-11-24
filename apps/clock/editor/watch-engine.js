@@ -133,6 +133,8 @@
   const COLOR_NAMES = Object.fromEntries(Object.keys(DIAL_COLORS).map((k) => [k, k[0].toUpperCase() + k.slice(1)]));
   const NO_TINT = ['cream', 'porcelain', 'ivory', 'white', 'charcoal', 'black'];
   const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+  // the lume ink: a lume finish's own glow, and the colour a new glow starts on (clock-yes 20)
+  const LUME_INK = '#e8f4cf';
   const shade = (hex, k) => '#' + [1, 3, 5].map((i) => Math.max(0, Math.min(255, Math.round(parseInt(hex.slice(i, i + 2), 16) * k))).toString(16).padStart(2, '0')).join('');
   function colorEn(base, key) {
     if (isHex(key)) { const n = parseInt(key.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255, dark = lum < 0.5, sat = Math.max(n >> 16, (n >> 8) & 255, n & 255) - Math.min(n >> 16, (n >> 8) & 255, n & 255);
@@ -438,23 +440,54 @@
    * o.see: {color, tol, soft} -- a see-through colour. The art is drawn on a layer of its
    * own first and the key erases from that layer alone, so what it opens shows whatever
    * lies under the art (the surface, a painted surface, or the movement under a whole dial),
-   * never a hole punched through them. */
+   * never a hole punched through them.
+   * o.adj: {darken, blur, tint:{color, amount}, grad:{from, to, angle, amount}} -- the
+   * picture adjustments (clock-yes 21): the layer always exists with one, and the pipeline
+   * runs key, blur, darken, colourise, wash, in that order, before the layer is laid down. */
   function artInDial(ctx, id, o) {
     if (!id || !assetReady(id)) return false;
     ctx.save();
     const r = o.clipR == null ? DR : +o.clipR;
     if (r > 0) { ctx.beginPath(); ctx.arc(C, C, r, 0, TAU); ctx.clip(); }
-    const see = o.see && isHex(o.see.color) ? o.see : null, lay = see ? cv(S) : null, dst = lay ? lay.getContext('2d') : ctx;
+    const see = o.see && isHex(o.see.color) ? o.see : null, adj = adjOf(o.adj);
+    // an adjusted picture always draws on a layer of its own: the pipeline works on its pixels
+    const lay = (see || adj) ? cv(S) : null, dst = lay ? lay.getContext('2d') : ctx;
     const drew = drawAsset(dst, id, { x: C + (+o.x || 0), y: C + (+o.y || 0), w: o.size == null ? 2 * DR : +o.size, h: o.size == null ? 2 * DR : +o.size,
       fit: o.fit || 'cover', zoom: o.zoom, alpha: o.opacity == null ? 1 : +o.opacity, rot: o.rot });
     if (drew && lay) {
-      const kn = parseInt(String(see.color).slice(1), 16);
-      try {
-        const im = dst.getImageData(0, 0, S, S);
-        seeThrough(im.data, kn >> 16, (kn >> 8) & 255, kn & 255, see.tol == null ? SEE_TOL_DEF : +see.tol, see.edge == null ? SEE_EDGE_DEF : +see.edge);
-        dst.putImageData(im, 0, 0);
-      } catch (e) { /* a tainted canvas keeps the art whole: drawn, just not keyed */ }
-      ctx.drawImage(lay, 0, 0);
+      let use = lay;
+      if (see) {
+        const kn = parseInt(String(see.color).slice(1), 16);
+        try {
+          const im = dst.getImageData(0, 0, S, S);
+          seeThrough(im.data, kn >> 16, (kn >> 8) & 255, kn & 255, see.tol == null ? SEE_TOL_DEF : +see.tol, see.edge == null ? SEE_EDGE_DEF : +see.edge);
+          dst.putImageData(im, 0, 0);
+        } catch (e) { /* a tainted canvas keeps the art whole: drawn, just not keyed */ }
+      }
+      /* clock-yes 21 (Y3): the picture adjustments in their one order -- the key above on
+       * the picture's own colours, then blur, darken, colourise, then the wash. Blur is a
+       * canvas filter on a COPY of the keyed layer with that layer's own alpha put back
+       * texel for texel (adjPicture): colour may spread, edges may not, and a keyed hole
+       * stays a hole. A canvas that will not answer getImageData yields no pixel adjustment
+       * at all, the key's promise repeated: drawn, not adjusted; the wash reads no pixels
+       * and so rides a tainted canvas with the art as it is. */
+      if (adj) {
+        try {
+          if (adj.blur) {
+            const bc = cv(S), bx = bc.getContext('2d');
+            bx.filter = 'blur(' + adj.blur + 'px)'; bx.drawImage(lay, 0, 0); bx.filter = 'none';
+            const bl = bx.getImageData(0, 0, S, S);
+            adjPicture(bl.data, dst.getImageData(0, 0, S, S).data, adj);
+            bx.putImageData(bl, 0, 0);
+            if (adj.grad) gradWash(bx, adj.grad);
+            use = bc;
+          } else {
+            if (adj.darken || adj.tint) { const im = dst.getImageData(0, 0, S, S); adjPicture(im.data, null, adj); dst.putImageData(im, 0, 0); }
+            if (adj.grad) gradWash(dst, adj.grad);
+          }
+        } catch (e) { /* as above: drawn, not adjusted */ }
+      }
+      ctx.drawImage(use, 0, 0);
     }
     // The surface finish the dial would have worn without the art, laid back over it.
     // surface() prints UNDER the art, so an opaque image buries the texture; this is the
@@ -487,6 +520,59 @@
       px[i + 3] = Math.round(px[i + 3] * t);
     }
     return px;
+  }
+  /* The picture adjustments (clock-yes 21, Y3) as the engine reads them: canonDesign keeps
+   * the record clamped, this re-reads it defensively the way wordGlow does a design that
+   * never met canon. Every field off its default, no adjustment; a colour that is not a
+   * hex drops its adjustment, not the record. Blur keeps to half-pixel steps like a glow's
+   * softness; the wash's angle is degrees from the right, running clockwise, as a hand's is. */
+  function adjOf(a) {
+    if (!a || typeof a !== 'object') return null;
+    const o = {};
+    if (numOk(a.darken) && +a.darken > 0) o.darken = Math.min(1, +a.darken);
+    if (numOk(a.blur) && +a.blur > 0) o.blur = Math.min(8, Math.round(+a.blur * 2) / 2);
+    const tn = a.tint;
+    if (tn && typeof tn === 'object' && isHex(tn.color)) {
+      const am = numOk(tn.amount) ? Math.max(0, Math.min(1, +tn.amount)) : 1;
+      if (am > 0) o.tint = { color: tn.color, amount: am };
+    }
+    const gr = a.grad;
+    if (gr && typeof gr === 'object' && isHex(gr.from) && isHex(gr.to)) {
+      const am = numOk(gr.amount) ? Math.max(0, Math.min(1, +gr.amount)) : 1;
+      if (am > 0) o.grad = { from: gr.from, to: gr.to, angle: numOk(gr.angle) ? (((+gr.angle % 360) + 360) % 360) : 0, amount: am };
+    }
+    return o.darken || o.blur || o.tint || o.grad ? o : null;
+  }
+  /* The blur pass's promise as data: the blurred texels (px, off the filter copy) take the
+   * layer's own alpha (keyed) back texel for texel -- colour spread, edges did not, a keyed
+   * hole stays a hole -- and then darken (multiply toward black) and colourise (the texel's
+   * luminance carried in the tint colour, mixed toward it by amount), in that order, as the
+   * pipeline runs them. The wash is not here: gradWash is pure canvas work. Kept out of the
+   * canvas like seeThrough, so the suite can assert the pixels themselves. */
+  function adjPicture(px, keyed, a) {
+    const dk = a.darken ? 1 - Math.min(1, +a.darken) : 0;
+    const tn = a.tint && isHex(a.tint.color) ? a.tint : null;
+    const tc = tn && [1, 3, 5].map((i) => parseInt(tn.color.slice(i, i + 2), 16));
+    const ta = tn ? (tn.amount == null || tn.amount === '' || !isFinite(+tn.amount) ? 1 : Math.max(0, Math.min(1, +tn.amount))) : 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (keyed && keyed !== px) px[i + 3] = keyed[i + 3];
+      if (!px[i + 3]) continue;
+      if (dk) { px[i] = Math.round(px[i] * dk); px[i + 1] = Math.round(px[i + 1] * dk); px[i + 2] = Math.round(px[i + 2] * dk); }
+      if (tn && ta) {
+        const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        for (let c = 0; c < 3; c++) px[i + c] = Math.round(px[i + c] + (Math.round(tc[c] * lum / 255) - px[i + c]) * ta);
+      }
+    }
+    return px;
+  }
+  /* The two-colour wash: a linear gradient across the slot at its angle, laid source-atop
+   * so it covers the picture's texels and nothing beside them, at its strength. */
+  function gradWash(x, g) {
+    const a = (+g.angle || 0) * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a), L = S * Math.SQRT2 / 2;
+    const gr = x.createLinearGradient(C - ux * L, C - uy * L, C + ux * L, C + uy * L);
+    gr.addColorStop(0, g.from); gr.addColorStop(1, g.to);
+    x.save(); x.globalCompositeOperation = 'source-atop'; x.globalAlpha = g.amount == null ? 1 : +g.amount;
+    x.fillStyle = gr; x.fillRect(0, 0, S, S); x.restore();
   }
   /* Per-channel window, in 8-bit units, that a colour-key default opens: wide enough to
    * take the antialiased rim of the keyed region, narrow enough to leave a neighbouring
@@ -988,6 +1074,17 @@
   // Presets are just starting designs. angle: degrees clockwise from 12 · dist: px from the host's centre · rot: degrees.
   // Every hand is a comp of type 'hand' on its host's arbour, listed bottom to top (D43 P5c).
   const PRESETS = {
+    /* The starter design (spec §3.1, P1-6): the clock New opens — the default enamel dial,
+     * twelve hours in arabic numerals, hour, minute and seconds hands, nothing else. No
+     * finish keys at all: it carries the engine's defaults (cream enamel, polished steel,
+     * domed sapphire) on purpose, so it reads as "nothing preset" while still telling the
+     * time. The sound that comes with it is the sound engine's own `plain` preset. */
+    plain: { name: 'Plain', blurb: 'Enamel dial · Arabic chapter · three hands', hands: 'baton', handFinish: 'blued', design: {
+      comps: [
+        { id: 'h1', type: 'hand', host: 'dial', shows: 'hour', length: 135.3, width: 10.25, cap: 6.97, scale: { style: 'numerals', gap: 80.7 } },
+        { id: 'h2', type: 'hand', host: 'dial', shows: 'minute', length: 196.8, width: 7.79, cap: 6.97 },
+        { id: 'h3', type: 'hand', host: 'dial', shows: 'second', length: 196, width: 2.4, cap: 6.8 },
+      ] } },
     skeleton: { name: 'Skeleton', blurb: 'Open centre · Roman chapter · small seconds', hands: 'breguet', handFinish: 'blued', design: {
       comps: [
         { id: 'c1', type: 'opening', host: 'dial', angle: 0, dist: 0, rot: 0, size: 160, style: 'lip', show: 'free', hour: 12 },
@@ -2145,15 +2242,39 @@
   }
   /* Every scale of the hands on one host (the dial, or a sub-dial's plate), bottom hand first.
    * Returns what lands after the plate's weathering: .applied(ctx) lays the applied batons in the
-   * plate's own frame, .finish(ctx) composites a numeral finish's mask at the canvas's identity. */
+   * plate's own frame, .finish(ctx) composites a numeral finish's mask at the canvas's identity.
+   * A scale that glows (clock-yes 20) has its whole print lifted onto a layer and laid back down
+   * twice -- once soft (a coloured shadow, no offset) and faint, once plain -- under a clip to the
+   * host's own disc, so the glow lies inside the face it belongs to and no texel outside changes.
+   * The numeral finish's mask, the metal of applied batons and a lume finish's own fixed glow keep
+   * their light: the glow joins the print, not the hardware. */
   function drawScales(ctx, host, lay, en, holes, pal, lensK) {
-    const after = [], fins = [], kk = lensK || 1, subOf = {}; lay.subs.forEach((q) => { subOf[q.id] = q; });
+    const after = [], fins = [], kk = lensK || 1, RES = Math.max(1, kk), subOf = {}; lay.subs.forEach((q) => { subOf[q.id] = q; });
     (lay.__hands || []).forEach((hd) => {
       const sc = hd.scale, fam = sc && scaleFamily(sc.style); if (!fam) return;
       const hs = subOf[hd.host], on = hd.host === 'dial' || (hs && hs.transparent) ? 'dial' : hd.host;
       if (on !== host) return;
       const m = hd.motion || {}, R = scaleRadius(sc, hd), z = hd.rot || 0, ccw = hd.dir === 'ccw', unit = UNIT_OF[hd.kind] || 'hours';
       const fan = m.path === 'retrograde', slid = isSlide(m);
+      const glow = sc.glow && sc.glow.color ? { color: sc.glow.color, blur: sc.glow.blur == null ? 3 : sc.glow.blur, opacity: sc.glow.opacity == null ? 0.8 : sc.glow.opacity } : null;
+      // the host's own disc, in the plate's coordinates (a transparent sub-dial is carried by the dial)
+      const disc = on === 'dial' || !hs ? { x: C, y: C, r: DR } : { x: hs.x, y: hs.y, r: hs.r };
+      // the print of one hand on a layer, then the two passes back on the plate
+      const glowLayer = (half, dp) => {
+        const bx = { x0: hd.x - half, y0: hd.y - half, w: half * 2, h: half * 2 };
+        const lc = cv(bx.w * RES, bx.h * RES), lx = lc.getContext('2d');
+        lx.scale(RES, RES); lx.translate(bx.x0, bx.y0);
+        dp(lx);
+        const out = cv(bx.w * RES, bx.h * RES), ox = out.getContext('2d');
+        ox.save();
+        ox.beginPath(); ox.arc((disc.x - bx.x0) * RES, (disc.y - bx.y0) * RES, disc.r * RES, 0, TAU); ox.clip();
+        ox.globalAlpha = glow.opacity; ox.shadowColor = glow.color; ox.shadowBlur = glow.blur * RES;
+        ox.drawImage(lc, 0, 0);
+        ox.shadowColor = 'transparent'; ox.shadowBlur = 0; ox.globalAlpha = 1;
+        ox.drawImage(lc, 0, 0);
+        ox.restore();
+        after.push((ux) => { ux.save(); ux.beginPath(); ux.arc(disc.x, disc.y, disc.r, 0, TAU); ux.clip(); ux.drawImage(out, bx.x0, bx.y0, bx.w, bx.h); ux.restore(); });
+      };
       if (fam === 'chapter' && !fan && !slid) {
         const D = Object.assign({ print: CHAPTER_OF[sc.style], numerals: sc.figures, numOrient: sc.orient, numColor: sc.color, numScale: sc.size, n12Scale: sc.size12, nQScale: sc.sizeQ,
           n12Font: sc.font12, nQFont: sc.fontQ, n12Color: sc.color12, nQColor: sc.colorQ, numStyle: sc.finish, plotRim: sc.rim }, CHAPTER_UNITS[unit] || {});
@@ -2161,25 +2282,31 @@
         const nst = D.print !== 'baton' && D.numStyle && D.numStyle !== 'print' ? D.numStyle : null, NM = nst ? cv(S) : null, nx = NM && NM.getContext('2d');
         const frame = (x2) => { x2.save(); x2.translate(hd.x, hd.y); if (z) x2.rotate(z); if (k !== 1) x2.scale(k, k); x2.translate(-C, -C); };
         if (nx && kk !== 1) { nx.save(); nx.translate(C, C); nx.scale(kk, kk); nx.translate(-C, -C); }
-        frame(ctx); if (nx) frame(nx);
-        const unM = ccw ? mirrorPrint([ctx, nx]) : null;
-        setFace(sc.font || 'auto');
-        printMain(ctx, D, en, frameHoles(holes, hd.x, hd.y, z, k, ccw), nx);
-        if (unM) unM();
-        ctx.restore(); if (nx) nx.restore();
+        const dp = (x2) => {
+          frame(x2); if (nx) frame(nx);
+          const unM = ccw ? mirrorPrint([x2, nx]) : null;
+          setFace(sc.font || 'auto');
+          printMain(x2, D, en, frameHoles(holes, hd.x, hd.y, z, k, ccw), nx);
+          if (unM) unM();
+          x2.restore(); if (nx) nx.restore();
+        };
+        if (glow) glowLayer(k * 233 + 2 * glow.blur + 4, dp); else dp(ctx);
         if (nx && kk !== 1) nx.restore();
         if (D.print === 'baton' || D.print === 'noir') after.push((ux) => { frame(ux); applied(ux, D, pal, frameHoles(holes, hd.x, hd.y, z, k, false)); ux.restore(); });
         if (NM) fins.push((ux) => {
           const okc = (v) => v && v !== 'auto', explicit = [D.numColor, D.n12Color, D.nQColor].some(okc), gx = C + (hd.x - C) * kk, gy = C + (hd.y - C) * kk;
-          finishMask(ux, NM, nst, { fill: explicit ? null : nst === 'applied' ? L().grad(ux, gx, gy, DR * 0.9 * k * kk, pal) : nst === 'lume' ? '#e8f4cf' : null, glow: okc(D.numColor) ? D.numColor : '#e8f4cf' });
+          finishMask(ux, NM, nst, { fill: explicit ? null : nst === 'applied' ? L().grad(ux, gx, gy, DR * 0.9 * k * kk, pal) : nst === 'lume' ? LUME_INK : null, glow: okc(D.numColor) ? D.numColor : LUME_INK });
         });
       } else if (fam === 'ring' && !fan && !slid) {
-        const g = ringGeom(RING_UNITS[unit] || RING_UNITS.hours, R, sc.size, sc.between);
-        ctx.save(); ctx.translate(hd.x, hd.y); if (z) ctx.rotate(z); ctx.translate(-C, -C);
-        const unP = ccw ? mirrorPrint([ctx]) : null;
-        drawPerimeter(ctx, { perimColor: sc.color, perimFont: sc.font, perimOrient: sc.orient }, en, frameHoles(holes, hd.x, hd.y, z, 1, ccw), g);
-        if (unP) unP();
-        ctx.restore();
+        const g2 = ringGeom(RING_UNITS[unit] || RING_UNITS.hours, R, sc.size, sc.between);
+        const dp = (x2) => {
+          x2.save(); x2.translate(hd.x, hd.y); if (z) x2.rotate(z); x2.translate(-C, -C);
+          const unP = ccw ? mirrorPrint([x2]) : null;
+          drawPerimeter(x2, { perimColor: sc.color, perimFont: sc.font, perimOrient: sc.orient }, en, frameHoles(holes, hd.x, hd.y, z, 1, ccw), g2);
+          if (unP) unP();
+          x2.restore();
+        };
+        if (glow) glowLayer(g2.out + g2.fs + 10 + 2 * glow.blur, dp); else dp(ctx);
       } else {
         // a face of radius R about the arbour; an open plate it is centred on keeps its band
         const st = fan || slid ? (FACE_OF[sc.style] || TRACK_OF[sc.style] || 'classic') : FACE_OF[sc.style];
@@ -2192,7 +2319,8 @@
           const sw = hs && hs.slide ? hs.slide.sw : Math.max(5, Math.min(Math.max(14, R * 0.5) * 0.8, R * 0.16));
           f.slide = { len: Math.abs(tr), ang: ((ang % TAU) + TAU) % TAU, ux: V[0], uy: V[1], nx: -V[1], ny: V[0], sx: hd.x, sy: hd.y, u0: f0 + tr / 2, sw };
         }
-        printSub(ctx, f, en, holes, 'auto');
+        if (glow) glowLayer((slid ? f.slide.len / 2 + f.slide.sw : R) + 10 + 2 * glow.blur, (x2) => printSub(x2, f, en, holes, 'auto'));
+        else printSub(ctx, f, en, holes, 'auto');
       }
     });
     setFace('auto');
@@ -2846,7 +2974,7 @@
       [[2.2, 3, 0.6], [0.7, 0.8, 0.5]].forEach(([d, b, a]) => { ctx.save(); ctx.shadowColor = 'rgba(0,0,0,' + a + ')'; ctx.shadowBlur = b; [ctx.shadowOffsetX, ctx.shadowOffsetY] = away(d); ctx.drawImage(t, 0, 0); ctx.restore(); });
       ctx.drawImage(t, 0, 0);
     } else if (st === 'lume') {
-      ctx.shadowColor = o.glow || '#e8f4cf'; ctx.shadowBlur = 5; ctx.drawImage(t, 0, 0);
+      ctx.shadowColor = o.glow || LUME_INK; ctx.shadowBlur = 5; ctx.drawImage(t, 0, 0);
       ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 1.5; ctx.shadowOffsetY = 1; ctx.drawImage(t, 0, 0);
     } else if (st === 'engraved') {
       const hl = cv(S), hx = hl.getContext('2d'); hx.drawImage(m, 0, 0); hx.globalCompositeOperation = 'source-in'; hx.fillStyle = 'rgba(255,250,235,.4)'; hx.fillRect(0, 0, S, S);
@@ -2869,7 +2997,7 @@
     list.forEach((f) => {
       const m = f.color === 'none' ? null : flareMask(f, date, words), st = f.style || 'print', s = +f.size || 16, ht = f.height == null ? 0 : +f.height;
       const auto = !f.color || f.color === 'auto', own = f.icon === 'image' && auto && IMAGES[f.img];
-      const col = !auto ? f.color : st === 'lume' ? '#e8f4cf' : en.ink;
+      const col = !auto ? f.color : st === 'lume' ? LUME_INK : en.ink;
       if (f.bg && f.bg !== 'none' && !(words && typeof words === 'object')) {   // a word's tile: the band is the plate's
         const bm = cv(S), bx = bm.getContext('2d');
         bx.fillStyle = '#fff'; bandPath(bx, f, s);
@@ -2949,10 +3077,11 @@
     });
     return () => undo.forEach((u) => u());
   }
-  /* One art slot's placement as artInDial takes it, the see-through key included. */
+  /* One art slot's placement as artInDial takes it, the see-through key and the picture
+   * adjustments (clock-yes 21) included. */
   function slotArt(D, p, clipR) {
     return { x: D[p + 'X'], y: D[p + 'Y'], size: D[p + 'Size'], fit: D[p + 'Fit'], zoom: D[p + 'Zoom'], opacity: D[p + 'Opacity'], clipR: clipR,
-      rot: +D[p + 'Rot'] ? +D[p + 'Rot'] * Math.PI / 180 : 0, see: { color: D[p + 'Key'], tol: D[p + 'KeyTol'], edge: D[p + 'KeyEdge'] } };
+      rot: +D[p + 'Rot'] ? +D[p + 'Rot'] * Math.PI / 180 : 0, see: { color: D[p + 'Key'], tol: D[p + 'KeyTol'], edge: D[p + 'KeyEdge'] }, adj: D[p + 'Adj'] };
   }
   /* The whole-dial slot: the author's image IS the dial. The surface, the painted surface
    * and markings slots, the chapter print, numerals, applied markers and the perimeter ring
@@ -5034,7 +5163,7 @@
      * reason: that canvas is already blended every tick with or without the art. Under
      * "no case" the backdrop is NOT baked here at all — the face carries it as F.bgL and
      * compose() blends it untransformed, so the opening can move without resampling it. */
-    if (o.caseStyle !== 'none') artInDial(plate.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o),
+    if (o.caseStyle !== 'none') artInDial(plate.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o), adj: o.bgAdj,
       rot: +o.bgRot ? +o.bgRot * Math.PI / 180 : 0, finish: { style: o.bgSurface, tex: o.bgTexture, blend: o.bgFinishBlend, color: o.bgFinishColor, keyColor: o.bgFinishKey, keyTol: o.bgFinishKeyTol, seed: 11, weave: { ang: o.bgWeaveAngle, sc: o.bgWeaveScale } } });
     const hz = cv(S); hz.getContext('2d').globalCompositeOperation = 'lighter';
     _.sideWash(hz.getContext('2d'), 0.5, 200, '255,150,60', 0.55 * G, DR);
@@ -5168,7 +5297,7 @@
      * one promise of the option is that the author's own image is never resampled. So the
      * face carries it as its own layer and compose() blends it untransformed. */
     F.bgL = null;
-    if (o.caseStyle === 'none') { const g = cv(S); if (artInDial(g.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o),
+    if (o.caseStyle === 'none') { const g = cv(S); if (artInDial(g.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o), adj: o.bgAdj,
       rot: +o.bgRot ? +o.bgRot * Math.PI / 180 : 0, finish: { style: o.bgSurface, tex: o.bgTexture, blend: o.bgFinishBlend, color: o.bgFinishColor, keyColor: o.bgFinishKey, keyTol: o.bgFinishKeyTol, seed: 11, weave: { ang: o.bgWeaveAngle, sc: o.bgWeaveScale } } })) F.bgL = g; }
     const pf = lay.flares.filter((f) => f.host === 'plate' && f.icon !== 'datetext');
     const DF = lay.flares.filter((f) => f.icon === 'datetext' && f.host !== 'plate');
@@ -5181,7 +5310,7 @@
     // the bake's reads of the words (clock-logic textPass3): one fixed-set cell at one value, on
     // clear, in dial space (no band: the band is plate); and the colour a word is printed in
     F.wordTile = (f, which) => { const c = cv(S); paintDF(c.getContext('2d'), f, new Date(2026, 0, 1), false, which); return c; };
-    F.wordColour = (f) => { const auto = !f.color || f.color === 'auto', st = f.style || 'print'; return !auto ? f.color : st === 'lume' ? '#e8f4cf' : dfHost(f).en.ink; };
+    F.wordColour = (f) => { const auto = !f.color || f.color === 'auto', st = f.style || 'print'; return !auto ? f.color : st === 'lume' ? LUME_INK : dfHost(f).en.ink; };
     let dk = null, dv = null;
     // words 'static': what the plate carries (the band and a fixed set's literals); the words the
     // clock writes are rows. A format with the time keys its cache by the second it shows.
@@ -5720,6 +5849,18 @@
     if (fam === 'face' && (sc.weight === 'regular' || sc.weight === 'italic')) o.weight = sc.weight;
     if (fam === 'ring' && sc.between === true) o.between = true;
     Object.keys(o).forEach((k) => { if (o[k] != null) out[k] = o[k]; });
+    // clock-yes 20 (a glow behind the print): the shape a word's glow takes — a
+    // colour, a softness, a strength. No colour, no glow; the defaults (softness
+    // 3 px, strength 0.8) stay off the record, so a plain glow round a print reads
+    // as little changed as one can be.
+    const gl = sc.glow;
+    if (gl && typeof gl === 'object' && typeof gl.color === 'string' && gl.color.charAt(0) === '#') {
+      out.glow = { color: gl.color };
+      const bl = numOk(gl.blur) ? Math.min(8, Math.max(0.5, Math.round(+gl.blur * 2) / 2)) : 3;
+      if (bl !== 3) out.glow.blur = bl;
+      const op = numOk(gl.opacity) ? Math.min(1, Math.max(0.05, Math.round(+gl.opacity * 100) / 100)) : 0.8;
+      if (op !== 0.8) out.glow.opacity = op;
+    }
     c.scale = out;
   }
   function canonDesign(d) {
@@ -5745,7 +5886,7 @@
      * deleted on purpose, so an untouched watch serialises to the same design. */
     const blank = (v) => v == null || v === '';
     const stripArt = (p, defSize) => {
-      const keys = [p + 'Art', p + 'Fit', p + 'X', p + 'Y', p + 'Size', p + 'Zoom', p + 'Opacity', p + 'Rot', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge'];
+      const keys = [p + 'Art', p + 'Fit', p + 'X', p + 'Y', p + 'Size', p + 'Zoom', p + 'Opacity', p + 'Rot', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge', p + 'Adj'];
       if (blank(d[p + 'Art'])) { keys.forEach((k) => delete d[k]); return; }
       if (!d[p + 'Fit'] || d[p + 'Fit'] === 'cover') delete d[p + 'Fit'];
       [p + 'X', p + 'Y'].forEach((k) => { if (+d[k] === 0 || blank(d[k])) delete d[k]; });
@@ -5774,6 +5915,35 @@
         if (!d[p + 'Key'] || v === '' || v == null || !(+v >= 0) || +v > 255) delete d[k];
         else d[k] = Math.round(+v);
       });
+      /* clock-yes 21 (Y3): the picture adjustments. Clamped here; a colour that is not a hex
+       * drops its adjustment, not the record; and every default (darken 0, blur 0, full
+       * strength, angle 0) stays off the record, so a picture nobody touched canonicalises
+       * to no Adj field at all -- as little changed as a default can be. */
+      const A = d[p + 'Adj'];
+      delete d[p + 'Adj'];
+      if (A && typeof A === 'object') {
+        const q = {}, r2 = (v) => Math.round(v * 100) / 100;
+        const dk = numOk(A.darken) && +A.darken > 0 ? Math.min(1, r2(+A.darken)) : 0;
+        if (dk > 0) q.darken = dk;
+        const bl = numOk(A.blur) && +A.blur > 0 ? Math.min(8, Math.round(+A.blur * 2) / 2) : 0;
+        if (bl > 0) q.blur = bl;
+        const tn = A.tint;
+        if (tn && typeof tn === 'object' && isHex(tn.color)) {
+          const am = numOk(tn.amount) ? Math.max(0, Math.min(1, r2(+tn.amount))) : 1;
+          if (am > 0) q.tint = am < 1 ? { color: tn.color, amount: am } : { color: tn.color };
+        }
+        const gr = A.grad;
+        if (gr && typeof gr === 'object' && isHex(gr.from)) {
+          q.grad = { from: gr.from };
+          if (isHex(gr.to)) {
+            q.grad.to = gr.to;
+            const am = numOk(gr.amount) ? Math.max(0, Math.min(1, r2(gr.amount))) : 1;
+            const an = numOk(gr.angle) ? Math.round((((+gr.angle % 360) + 360) % 360)) : 0;
+            if (an) q.grad.angle = an; if (am < 1) q.grad.amount = am;
+          }
+        }
+        if (Object.keys(q).length) d[p + 'Adj'] = q;
+      }
     };
     stripArt('bg', 442);
     stripArt('sf', 442);
@@ -5956,11 +6126,11 @@
   /* The bank depth and the teeth-per-loop constant live in dial-renderer.js; the
    * composer's copy and the packer both read them back through here so no
    * second copy of the number exists to drift. */
-  window.WatchEngine = { SIZE: S, PRESETS, SCRATCH, template,
+  window.WatchEngine = { SIZE: S, DIAL_R: DR, PRESETS, SCRATCH, template,
     TEETH_PER_LOOP: window.DialRenderer.TEETH_PER_LOOP,
-    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
+    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,
-    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
+    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, adjOf, adjPicture, gradWash, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
 })();

@@ -125,16 +125,21 @@ function makeCases(dir) {
   DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
   const Comp = global.ClockLogic(DCLogic);
   const ej = JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8'));
-  const docOf = async (key, edit, name, cfg) => {
+  const docOf = async (key, edit, name, cfg, cap) => {
     const P = E.PRESETS[key], it = new Comp({});
     it.ready = true; it.rendering = false;
     Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}), ...(cfg || {}) }, train: P.train || 'classic',
       caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name });
     const d = JSON.parse(JSON.stringify(P.design)); if (edit) edit(d);
     it.state.designs = { [key]: E.canonDesign(d) };
-    return Object.assign({ format: 'wc-design', schema: ej.schema, app: 'clock' }, await it.designContent(false));
+    const doc = Object.assign({ format: 'wc-design', schema: ej.schema, app: 'clock' }, await it.designContent(false));
+    if (cap) cap.pace = paceOf(it);
+    return doc;
   };
   const handsOf = (d) => (d.comps || []).filter((c) => c.type === 'hand' && (c.host || 'dial') === 'dial');
+  // the pace the editor would quote for a mounted design (the crossed-plate device model), so a
+  // twin pair can be shown to price the same (clock-yes 20: plate paint must not cost tempo)
+  const paceOf = (it) => { const p = it._devPace({ fps: 15, measured: true, car: false }); return { pace: p.pace, need: p.need, cross: p.cross, cov: p.cov }; };
   /* the pictures case is Bronze's shape: a whole-dial picture, picture hands, and no other part.
    * No part (nor a hand's printed scale) names a face the page has still to load, so nothing re-keys the face once the
    * pictures land: the face built while they decoded is the one a bake meets, unless their
@@ -155,10 +160,11 @@ function makeCases(dir) {
   return (async () => {
     const out = [];
     const put = (name, doc, extra) => { const f = path.join(dir, name + '.orbdesign'); fs.writeFileSync(f, JSON.stringify(doc)); out.push(Object.assign({ name, file: f }, extra || {})); };
-    const pic = await docOf('sectional', pictures, 'Parity pictures');
+    const capPic = {}, capDrawn = {}, capSkel = {};
+    const pic = await docOf('sectional', pictures, 'Parity pictures', null, capPic);
     if (!(pic.design.wdArt === 'pd-dial' && handsOf(pic.design).filter((h) => h.art).length === 2)) throw new Error('the pictures case lost its pictures: ' + JSON.stringify(handsOf(pic.design)));
-    put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true });
-    put('drawn', await docOf('sectional', null, 'Parity drawn'));
+    put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true, pace: capPic.pace });
+    put('drawn', await docOf('sectional', null, 'Parity drawn', null, capDrawn), { pace: capDrawn.pace });
     // the dial's shadow colour: the same twin rows as drawn's, recoloured (owner, 2026-11-21)
     put('shadow-colour', await docOf('sectional', null, 'Parity shadow colour', { shColor: '#802040' }), { sameShadowsAs: 'drawn' });
     // drawn hands in their own colours and outlines (owner, 2026-11-21: Orb Studio's hands)
@@ -212,12 +218,50 @@ function makeCases(dir) {
     }, 'Parity small-dial seconds'), { under: 'sh1' });
     const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
     const skd = JSON.parse(Buffer.from(sk.design).toString('utf8'));
-    put('skeleton', skd);
+    await docOf('skeleton', null, 'Parity skeleton', null, capSkel);   // the preset's copy, for its pace twin below
+    put('skeleton', skd, { pace: capSkel.pace });
     // and a sub-dial's hand, which the bake turns as a pointer row
     const sub = JSON.parse(JSON.stringify(skd)), subHand = (sub.design.comps || []).find((c) => c.type === 'hand' && (c.host || 'dial') !== 'dial');
     if (!subHand) throw new Error('Skeleton has no sub-dial hand to style');
     Object.assign(subHand, { color: '#19d6ec', outline: { width: 2.5, color: '#101010' } });
     put('styled-sub', Object.assign(sub, { themeName: 'Parity styled sub' }), { styled: true });
+    /* a glow behind the print (clock-yes 20, Y2): the same designs with one scale glowing —
+     * Sectional's chapter on its hour hand, Skeleton's small seconds on its c2 hand. The bake
+     * is the editor's render within tolerance, the row table is its twin's row for row (the
+     * glow is plate paint: no plane grows, no row appears), and the pace the editor quotes is
+     * equal; the art banks, reported below, grow by the one glowing plate's bytes. */
+    const capPG = {}, capPGS = {};
+    put('print-glow', await docOf('sectional', (d) => {
+      const h = handsOf(d).find((q) => q.shows === 'hour' && q.scale);
+      if (!h) throw new Error('Sectional has no chaptered hour hand');
+      h.scale.glow = { color: '#fff6c8', blur: 3, opacity: 0.85 };
+    }, 'Parity print glow', null, capPG), { sameRowsAs: 'drawn', pace: capPG.pace });
+    const skg = JSON.parse(JSON.stringify(skd));
+    const gHand = (skg.design.comps || []).find((c) => c.type === 'hand' && (c.host || 'dial') === 'c2' && c.scale);
+    if (!gHand) throw new Error('Skeleton\u2019s small seconds prints no scale');
+    gHand.scale.glow = { color: '#9fe8ff', blur: 3, opacity: 0.85 };
+    await docOf('skeleton', (d) => { const q = (d.comps || []).find((x) => x.type === 'hand' && (x.host || 'dial') === 'c2'); q.scale.glow = gHand.scale.glow; }, 'Parity print glow sub', null, capPGS);
+    put('print-glow-sub', Object.assign(skg, { themeName: 'Parity print glow sub' }), { sameRowsAs: 'skeleton', pace: capPGS.pace });
+    /* clock-yes 21 (Y3): picture adjustments. The pictures dial with all four adjustments at
+     * once, and the Skeleton's open centre over a washed plate backdrop. The bake is the
+     * editor's render within tolerance, the row table is the unadjusted twin's row for row and
+     * the pace the editor quotes is its equal (the adjustments change the pixels of plates that
+     * exist, never the rows), two bakes are the same bytes (the reverse re-bake below), and the
+     * texels they move lie inside the dial's disc: the probe rides the glow's, with the twin
+     * being the same design with no Adj field at all. The art banks, reported below, move by
+     * the adjusted plates' re-encode. */
+    const capAdj = {}, capBG = {}, capBGA = {};
+    const adjDoc = await docOf('sectional', (d) => {
+      pictures(d);
+      d.wdAdj = { darken: 0.3, blur: 2, tint: { color: '#ff8000', amount: 0.6 }, grad: { from: '#203040', to: '#f0e0c0', angle: 35, amount: 0.55 } };
+    }, 'Parity art adjust', null, capAdj);
+    put('art-adjust', Object.assign(adjDoc, { art: true, assets: ASSETS }), { sameRowsAs: 'pictures', pace: capAdj.pace, adjusted: true });
+    put('plate-bg', Object.assign(await docOf('skeleton', (d) => { d.bgArt = 'pd-dial'; }, 'Parity plate backdrop', null, capBG), { art: true, assets: ASSETS }), { pace: capBG.pace });
+    const adjBDoc = await docOf('skeleton', (d) => {
+      d.bgArt = 'pd-dial';
+      d.bgAdj = { grad: { from: '#203040', to: '#f0e0c0', angle: 35, amount: 0.55 } };
+    }, 'Parity art adjust backdrop', null, capBGA);
+    put('art-adjust-bg', Object.assign(adjBDoc, { art: true, assets: ASSETS }), { sameRowsAs: 'plate-bg', pace: capBGA.pace, adjusted: true });
     // its own id: the engine's picture store keeps an id it has met, so pd-dial would be the good one
     const lost = JSON.parse(JSON.stringify(pic));
     lost.design.wdArt = 'pd-dial-lost';
@@ -295,7 +339,8 @@ function compare(cases) {
         return;
       }
       if (u === '/' || u === '/page.html') return send(200, PAGE, TYPES['.html']);
-      if (u === '/cases') return send(200, JSON.stringify({ when: WHEN, cases: cases.map((c, i) => ({ name: c.name, doc: '/case/' + i + '/doc', bake: '/case/' + i + '/bake' })) }), TYPES['.json']);
+      if (u === '/cases') return send(200, JSON.stringify({ when: WHEN, cases: cases.map((c, i) => ({ name: c.name, doc: '/case/' + i + '/doc', bake: '/case/' + i + '/bake',
+        glowOff: c.sameRowsAs && cases.findIndex((q) => q.name === c.sameRowsAs) >= 0 ? '/case/' + cases.findIndex((q) => q.name === c.sameRowsAs) + '/doc' : null })) }), TYPES['.json']);
       let m = /^\/case\/(\d+)\/(doc|bake)$/.exec(u);
       if (m) { const c = cases[+m[1]]; return send(200, fs.readFileSync(m[2] === 'doc' ? c.file : c.bake), m[2] === 'doc' ? TYPES['.json'] : 'application/octet-stream'); }
       let f = null;
@@ -401,6 +446,28 @@ function compare(cases) {
         const o = shown.find((x) => x.name === c.sameShadowsAs);
         ok(!!o && s.shadows.length > 0 && JSON.stringify(s.shadows) === JSON.stringify(o.shadows), s.name + ': its shadow rows are ' + c.sameShadowsAs + '\u2019s, sizes and bytes, recoloured',
           JSON.stringify(s.shadows) + ' vs ' + JSON.stringify(o && o.shadows));
+      }
+      if (c && c.sameRowsAs) {
+        /* clock-yes 20 (Y2) and 21 (Y3): a glow behind the print and a picture's adjustments are
+         * both plate paint on plates that exist — the row table is the twin's row for row and the
+         * pace the editor quotes is its equal, and the texels they move (the page renders the
+         * same design without the glow or the Adj field) lie inside the host face's disc. The art
+         * bank moves by the glowing or adjusted plates' bytes: reported, with the re-encode of an
+         * adjusted picture allowed to run either way (it can compress smaller than a blurred,
+         * washed one plainly did). */
+        const o = shown.find((x) => x.name === c.sameRowsAs), oc = cases.find((x) => x.name === c.sameRowsAs);
+        const what = c.adjusted ? 'the adjustments' : 'a glow';
+        const tab = (q) => JSON.stringify(q.rows.map((r) => [r.src, r.w, r.h, r.order, r.pivot, r.ink]));
+        ok(!!o && tab(s) === tab(o), s.name + ': its row table is ' + c.sameRowsAs + '\u2019s row for row: ' + what + ' is plate paint, not a new plane',
+          o ? s.rows.length + ' rows vs ' + o.rows.length : 'no ' + c.sameRowsAs + ' shown');
+        ok(!!oc && JSON.stringify(c.pace) === JSON.stringify(oc.pace), s.name + ': and its pace is ' + c.sameRowsAs + '\u2019s, the same plates the seconds sweep crosses',
+          JSON.stringify(c.pace) + ' vs ' + JSON.stringify(oc && oc.pace));
+        const g = o ? s.artSize - o.artSize : 0;
+        if (s.probe) console.log('       ' + (c.adjusted ? 'adjustments' : 'glow') + ': art bank ' + s.artSize + ' B vs ' + o.artSize + ' B plain (' + (g >= 0 ? '+' : '') + g + ' B, ' + (100 * g / o.artSize).toFixed(1) + '%), texels moved ' + s.probe.inN + ' inside the host disc (r=' + s.probe.disc[2] + '), ' + s.probe.outN + ' outside, strongest ' + s.probe.inMax);
+        ok(!!s.probe && s.probe.outN === 0, s.name + ': ' + what + ' lie inside the host face\u2019s disc: no texel outside it changes',
+          s.probe ? 'inside ' + s.probe.inN + ', outside ' + s.probe.outN + ' (strongest outside ' + s.probe.outMax + ')' : 'the page probed nothing');
+        ok(!!s.probe && s.probe.inN > 0 && Math.abs(g) < s.artSize * (c.adjusted ? 0.25 : 0.15), s.name + ': ' + (c.adjusted ? 'they move the plate they stand on, and the bank moves by that plate\u2019s pixels only' : 'it lights the plate, and the bank grows by that plate\u2019s pixels only'),
+          s.probe ? (g >= 0 ? '+' : '') + g + ' B (' + (100 * g / o.artSize).toFixed(1) + '%)' : 'no probe');
       }
       if (c && c.under) {
         // the small dial's hand under the centre's: below them in the engine's order and in the bake's rungs

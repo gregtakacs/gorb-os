@@ -670,6 +670,9 @@
       await api.libraryRefresh();
       await jSaved(entry.name, saved, wasSlot);
       api.versionsRev++;
+      // BF9: the site keeps this design's bake, so bake it now in the background and post it.
+      // Not awaited: a save is never held up by the bake, and its own line stays on screen.
+      api.postBake(entry, saved, quiet);
       if (quiet) return true;
       var vs = await versionsQuiet(entry.name);
       if (ver) {
@@ -682,6 +685,64 @@
       say(vs && versionsFull(vs) ? W('session.line-every-version-is-pinned', { line: line }) : line);
       return true;
     };
+    /* ---- BF9 (owner ruling Q5, 2026-11-24): the site keeps the bake ----
+     * The site holds one baked theme per design so a Send needs no editor page open. The editor
+     * is the only thing that can make that bake, so every explicit save on a site bakes again in
+     * the background — the save's own line already stands and nothing waits here — and posts the
+     * result to the site's bake door:
+     *   POST /studio-api/theme/bake?app=<app>&design=<id>&version=<n>&sha256=<hex>[&kind=credited]
+     * with the .orbtheme bytes as the body, under the design's own name and, when the design is
+     * shared, under the credited name `<name> by @<handle>` the site gave it (BF19). The journal's
+     * autosave steps are not saves and never come through here; a hub — Orb Manager's own
+     * /editor/hub/ page included — has no such door, so only a `web` host posts. A bake or a post
+     * that fails costs one status line and nothing else: Send still bakes for itself. The design is
+     * remembered as owed, and the next explicit save tries it again; a save that posts clears it. */
+    var bakeOwed = {}, bakeGoing = null;        // owed: design id -> the newest version not yet posted
+    api.postBake = async function (entry, saved, quiet) {
+      if (OrbTheme.hostInfo().kind !== 'web' || !host.bake || !entry || !entry.name) return false;
+      var id = (saved && typeof saved.design === 'string' && saved.design) ||
+        (api.opened && api.opened.id) || '';
+      var ent = api.libraryEntry(entry.name);
+      // the version the site keys its one bake by: the save's answer, or the entry's revision
+      var n = saved && Number.isInteger(saved.version) ? saved.version : Number((saved && saved.rev) || (ent && ent.at) || 0);
+      if (!id || !(n > 0)) return false;             // no door to post to until the site names the design
+      if (bakeGoing) { bakeOwed[id] = n; return true; }   // a bake is still out: this version joins the debt
+      var own = entry.name;
+      var credited = api.sharedName && api.sharedName !== own && api.sharedName.indexOf(NAME_SEP) > 0 ? api.sharedName : '';
+      var was = api.sharedName;
+      bakeGoing = (async function () {
+        var why = '';
+        for (var k = 0; k < (credited ? 2 : 1); k++) {
+          var kind = credited ? (k ? 'credited' : 'own') : 'own', want = kind === 'credited' ? credited : own;
+          api.sharedName = kind === 'credited' ? credited : null;   // the bake names itself off this
+          try {
+            var bytes = await host.bake();
+            if (bytes === null || bytes === undefined) throw new Error(String((host.state && host.state().status) || W('host.the-bake-did-not-finish')));
+            var v = root.GorbBake && typeof root.GorbBake.verifyBundle3 === 'function' ? root.GorbBake.verifyBundle3(bytes) : null;
+            var got = v ? String(v.name || (v.header && v.header.name) || '') : want;
+            if (got !== want) throw refusal('session.the-bake-came-out-named-got', { got: got }, 'the bake came out named ' + got);
+            var sha = await shaHex(bytes);
+            var u = OrbTheme.hostUrl('/theme/bake') + app() + '&design=' + encodeURIComponent(id) +
+              '&version=' + n + '&sha256=' + sha + (kind === 'credited' ? '&kind=credited' : '');
+            await hubJson(u, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes });
+            if (Number(bakeOwed[id] || 0) <= n) delete bakeOwed[id];   // only clears up to what this posted
+          } catch (e) {
+            why = err(e);
+            break;
+          } finally {
+            if (api.sharedName === (kind === 'credited' ? credited : null)) api.sharedName = was;
+          }
+        }
+        bakeGoing = null;
+        if (why) {
+          bakeOwed[id] = Math.max(Number(bakeOwed[id] || 0), n);
+          if (!quiet) say(W('session.couldn-t-prepare-the-quick'));   // one line, and the save stands
+        }
+        return !why;
+      })();
+      return true;
+    };
+    api.bakeOwed = function () { return Object.keys(bakeOwed); };
     api.saveDraft = function (entry, quiet) { return saveEntry(entry, quiet, false); };
     api.saveAs = function (entry, quiet) { return saveEntry(entry, quiet, true); };
 

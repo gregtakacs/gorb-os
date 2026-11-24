@@ -423,6 +423,7 @@
   "session.this-editor-cannot-rebake-its-themes": { "text": "This editor cannot rebake its themes" },
   "session.opened-nm-from-the-library": { "text": "Opened “{nm}” from the library" },
   "session.the-bake-came-out-named-got": { "text": "the bake came out named “{got}”" },
+  "session.couldn-t-prepare-the-quick": { "text": "couldn’t prepare the quick send; Send still works" },
   "session.nothing-in-the-library-needs-a": { "text": "Nothing in the library needs a rebake" },
   "session.baking-want-for-the-library": { "text": "Baking “{want}” for the library…" },
   "session.opening-nm-from-the-library": { "text": "Opening “{nm}” from the library…" },

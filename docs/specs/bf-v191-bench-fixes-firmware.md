@@ -461,3 +461,13 @@ repeated there.
 3. **Q3 (BF6): accept the residual risk H3.1** (software on a computer can claim an unclaimed orb
    unattended). It is your ruling as stated. Recorded so it is a decision, not an accident.
    **Recommend accept**, with the site's words saying an unclaimed orb links without a press.
+
+## Owner rulings (greg, 2026-11-24)
+
+- **Q1 seed:** yes. An unlinked orb fetches the clock and its starter face once, during /setup, when the box is ticked (on by default). Amends ruling 52.
+- **Q2:** yes. A linked orb asks on the glass before every cable claim, including a re-claim by the same account.
+- **Q3:** accepted. Software on a computer may claim an *unclaimed* orb unattended (BF6).
+- **Q4 erase:** both. "Erase and reinstall" is the visible choice; "Blank the chip" sits behind typing `ERASE`.
+- **Q5 bake:** the editor bakes on save and the site keeps one bake per design. **Q5b: yes**, bakes are kept for shared designs too, so anyone can Send a shared design without the editor. Overturns ruling 27. The design must now cover who bakes a shared design: the owner's save, with no server-side baking, and what happens to a shared design that has no bake yet.
+- **Q6:** yes. Install and Wi-Fi work without signing in; only Link needs an account.
+- **Q7:** yes. The usage-data question is asked once, after Link, and is off by default.
